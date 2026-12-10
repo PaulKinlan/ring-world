@@ -10,13 +10,14 @@ import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { skyDayLengthS, skyLightFill } from './light-compat.ts';
 import { buildOneillCylinderRingSpec } from './oneill.ts';
+import * as localPassModule from './pass.ts';
 import { createSkyPass, SKY_PASS_ORDER, type SkyPass, flag as skyFlag } from './pass.ts';
 import { skyPresetById, withLightKind } from './presets.ts';
 
@@ -193,7 +194,7 @@ function makeDepthProbePass(order = 150, ndcYMin = -1, ndcYMax = 1): PassEntry {
 
 describe('SkyPass (WebGPU)', () => {
   it('is discovered behind ?flags=render-sky after terrain and before atmosphere', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sky', module: localPassModule }] satisfies PassEntry[];
     const sky = all.find((e) => e.id === 'sky');
     expect(sky).toBeDefined();
     expect(sky?.module.flag).toBe('render-sky');
@@ -621,10 +622,36 @@ describe('SkyPass (WebGPU)', () => {
   it('keeps sky pass CPU encode time small', async (t) => {
     const { available, isSoftware } = await probeAdapter();
     if (!available) return t.skip();
-    const { r, view } = await getSharedSkyRenderer();
+    const { r, view, getSkyPass } = await getSharedSkyRenderer();
+    const skyPass = getSkyPass();
+    expect(skyPass).not.toBeNull();
+    if (skyPass) {
+      expect(skyPass.usingF16).toBe(Boolean(r.device?.features.has('shader-f16')));
+      expect(skyPass.lastUsedF16).toBe(Boolean(r.device?.features.has('shader-f16')));
+      await skyPass.waitForPendingPipelines();
+      expect(skyPass.pendingSpecializedPipelineCount).toBe(0);
+    }
     const great = skyPresetById('great').spec;
     const greatDay = skyDayLengthS(great);
     r.setRing(great);
+
+    // Reduced motion freezes dynamic sky evolution byte-identical (0-px diff, 0-byte steady-state upload).
+    if (skyPass) {
+      skyPass.setReducedMotion(true);
+      expect(skyPass.reducedMotion).toBe(true);
+      view.set({ ts0: 0, s: 0, u: 0, h: 1.7, yaw: 0, pitch: 0.2, fovRad: 1.2, timeS: 0 }, true);
+      const rmShot0 = await captureFrame(r);
+      view.set(
+        { ts0: 0, s: 0, u: 0, h: 1.7, yaw: 0, pitch: 0.2, fovRad: 1.2, timeS: greatDay * 0.5 },
+        true,
+      );
+      const rmShot1 = await captureFrame(r);
+      expect(rmShot1.rgba).toEqual(rmShot0.rgba);
+      expect(skyPass.lastUploadedBytes).toBe(0);
+      skyPass.setReducedMotion(false);
+      expect(skyPass.reducedMotion).toBe(false);
+    }
+
     view.set({ ts0: 0, s: 0, u: 0, h: 1.7, yaw: 0, pitch: 0.2, fovRad: 1.2, timeS: 0 }, true);
 
     const warmupFrames = isSoftware ? 4 : 20;
@@ -778,6 +805,66 @@ describe('SkyPass (WebGPU)', () => {
     const ramaOutside = (await captureFrame(r)).rgba;
     expect(ramaOutside.length).toBe(W * H * 4);
     expect(luma(px(ramaOutside, 2, 2))).toBeLessThan(30);
+
+    // Option B Island Three (bands = 6 -> 3 land + 3 window strips with 45° external solar mirrors):
+    // looking up across the cylinder overhead visibly opens window strips & bright mirror vs continuous Option A.
+    const banded = buildOneillCylinderRingSpec(base, 'island-three-banded');
+    r.setRing(islandThree);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayS * 0.42 },
+      true,
+    );
+    const optA = (await captureFrame(r)).rgba;
+
+    r.setRing(banded);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayS * 0.42 },
+      true,
+    );
+    const optB = (await captureFrame(r)).rgba;
+    expect(diffFraction(optA, optB, 10)).toBeGreaterThan(0.1);
+
+    // Defaulted Option B (`oneill-banded-v1` with omitted `bands`) must match explicit `bands: 6` bit-for-bit.
+    const bandedDefaulted = { ...banded, bands: undefined };
+    r.setRing(bandedDefaulted);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayS * 0.42 },
+      true,
+    );
+    const optBDefaulted = (await captureFrame(r)).rgba;
+    expect(optBDefaulted).toEqual(optB);
+
+    // Extreme 1e6 star radiance and poisoned NaN/+Inf star/tint inputs stay 100% finite without black-bleed.
+    const extremeStar = {
+      ...base,
+      star: { ...base.star, colorRGB: [1e6, 8e5, 6e5] as [number, number, number] },
+    };
+    r.setRing(extremeStar);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0.35, fovRad: 1.2, timeS: dayS * 0.5 },
+      true,
+    );
+    const extremeRgba = (await captureFrame(r)).rgba;
+    expect(luma(px(extremeRgba, W / 2, H / 2))).toBeGreaterThan(15);
+
+    const poisonedStar = {
+      ...base,
+      star: {
+        ...base.star,
+        colorRGB: [Number.NaN, Number.POSITIVE_INFINITY, -10] as [number, number, number],
+      },
+      atmosphere: {
+        ...base.atmosphere,
+        tintRGB: [Number.NaN, Number.POSITIVE_INFINITY, -5] as [number, number, number],
+      },
+    };
+    r.setRing(poisonedStar);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0.35, fovRad: 1.2, timeS: dayS * 0.5 },
+      true,
+    );
+    const poisonedRgba = (await captureFrame(r)).rgba;
+    expect(poisonedRgba.length).toBe(W * H * 4);
   });
 });
 

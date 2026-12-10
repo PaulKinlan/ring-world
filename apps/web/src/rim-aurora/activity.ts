@@ -18,17 +18,41 @@ export interface RimAuroraComputeResult {
 
 const lightScratch = createLightSample();
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownFiniteNumber(rec: Record<string, unknown>, key: string): number | null {
+  if (!Object.hasOwn(rec, key)) return null;
+  const v = rec[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
 function cleanZero(n: number): number {
   return n === 0 ? 0 : n;
 }
 
-function safeAbsS(pos: RingPos, circM: number): number {
-  const tilesPerRing = circM / TILE_BASE_M;
-  if (!Number.isFinite(tilesPerRing) || tilesPerRing <= 0) return 0;
-  const rawTs0 = Number.isFinite(pos.ts0) ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const rawS = Number.isFinite(pos.s) ? pos.s : 0;
-  const total = rawTs0 * TILE_BASE_M + rawS;
-  return Number.isFinite(total) ? floorMod(total, circM) : 0;
+/**
+ * Overflow-safe circumferential wrap for `pos` onto `[0, circM)`.
+ * Uses modular `TILE_BASE_M` arithmetic so huge `ts0 = 1e305` and `s = 1e308` stay finite (`-0 -> 0`).
+ */
+export function wrapRimAuroraAbsS(pos: RingPos, circM: number): number {
+  if (!isPlainRecord(pos) || !Number.isFinite(circM) || circM <= 0) return 0;
+  const ts0 = ownFiniteNumber(pos, 'ts0');
+  const s = ownFiniteNumber(pos, 's');
+  if (ts0 === null || s === null) return 0;
+  const absProd = ts0 * TILE_BASE_M;
+  if (Number.isFinite(absProd) && Number.isFinite(absProd + s)) {
+    return cleanZero(floorMod(absProd + s, circM));
+  }
+  const tileRem = floorMod(TILE_BASE_M, circM);
+  const ts0Mod = floorMod(ts0, circM);
+  const prod = ts0Mod * tileRem;
+  const wrappedS = floorMod(s, circM);
+  const total = Number.isFinite(prod)
+    ? floorMod(floorMod(prod, circM) + wrappedS, circM)
+    : wrappedS;
+  return Number.isFinite(total) ? cleanZero(total) : 0;
 }
 
 /**
@@ -41,17 +65,27 @@ export function computeRimAuroraActivity(
   timeS: number,
 ): RimAuroraComputeResult {
   if (
-    !spec ||
-    !pos ||
+    !isPlainRecord(spec) ||
+    !isPlainRecord(pos) ||
+    typeof spec.circumferenceM !== 'number' ||
     !Number.isFinite(spec.circumferenceM) ||
     spec.circumferenceM <= 0 ||
+    typeof spec.widthM !== 'number' ||
     !Number.isFinite(spec.widthM) ||
-    spec.widthM <= 0 ||
-    !Number.isFinite(pos.ts0) ||
-    !Number.isFinite(pos.s) ||
-    !Number.isFinite(pos.u) ||
-    !Number.isFinite(pos.h)
+    spec.widthM <= 0
   ) {
+    return {
+      activity: { skyLight: 0.5, eclipseBoost: 0, activityLevel: 0 },
+      curtains: [],
+      stormPercent: 0,
+      phaseLabel: 'QUIET',
+    };
+  }
+  const posTs0 = ownFiniteNumber(pos, 'ts0');
+  const posS = ownFiniteNumber(pos, 's');
+  const posU = ownFiniteNumber(pos, 'u');
+  const posH = ownFiniteNumber(pos, 'h');
+  if (posTs0 === null || posS === null || posU === null || posH === null) {
     return {
       activity: { skyLight: 0.5, eclipseBoost: 0, activityLevel: 0 },
       curtains: [],
@@ -72,9 +106,9 @@ export function computeRimAuroraActivity(
 
   const C = spec.circumferenceM;
   const halfW = spec.widthM * 0.5;
-  const absU = pos.u < 0 ? -pos.u : pos.u;
-  const clampedU = clamp(pos.u, -halfW, halfW);
-  const absS = safeAbsS(pos, C);
+  const absU = posU < 0 ? -posU : posU;
+  const clampedU = clamp(posU, -halfW, halfW);
+  const absS = wrapRimAuroraAbsS(pos as RingPos, C);
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
 
   lightAtInto(spec, absS, clampedU, safeTime, lightScratch);

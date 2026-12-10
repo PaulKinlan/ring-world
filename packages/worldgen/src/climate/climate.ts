@@ -12,7 +12,14 @@ import {
   PROVINCE_U_CELLS,
   type RingContext,
 } from '../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { evalRimHeight } from '../terrain/layers.ts';
+import {
+  isOneillOptionBClimateWindow,
+  ONEILL_CLIMATE_WINDOW_RAIN_DAMP,
+  oneillClimateBandPairCount,
+  resolveGeneratorClimateProfile,
+} from './profiles.ts';
 import {
   markActiveClimateGridWasm,
   tryBuildClimateGridWasm,
@@ -276,8 +283,8 @@ export function marchRow(
   out: Float64Array,
   qIn?: Float64Array,
 ): void {
-  if (!heights || !out) {
-    throw new RangeError('climate: heights and out buffers are required');
+  if (!(heights instanceof Float32Array) || !(out instanceof Float64Array)) {
+    throw new RangeError('climate: heights (Float32Array) and out (Float64Array) are required');
   }
   if (heights.length === 0) return;
   if (!Number.isFinite(waterM)) {
@@ -288,10 +295,8 @@ export function marchRow(
       `climate: out.length (${out.length}) < heights.length (${heights.length})`,
     );
   }
-  if (qIn && qIn.length < heights.length) {
-    throw new RangeError(
-      `climate: qIn.length (${qIn.length}) < heights.length (${heights.length})`,
-    );
+  if (qIn !== undefined && (!(qIn instanceof Float64Array) || qIn.length < heights.length)) {
+    throw new RangeError(`climate: qIn must be a Float64Array with length >= ${heights.length}`);
   }
   const k = stepK(cellM, rainoutM, rechargeM);
   marchRowAt(heights, windSign, waterM, k, out, qIn, 0, heights.length);
@@ -345,8 +350,8 @@ export function marchAcross(
   rechargeM: number,
   out: Float64Array,
 ): void {
-  if (!heights || !out) {
-    throw new RangeError('climate: heights and out buffers are required');
+  if (!(heights instanceof Float32Array) || !(out instanceof Float64Array)) {
+    throw new RangeError('climate: heights (Float32Array) and out (Float64Array) are required');
   }
   const nu = heights.length;
   if (nu === 0) return;
@@ -378,7 +383,14 @@ function blurRowsOnce(src: Float32Array, dst: Float32Array, ns: number, nu: numb
 
 /** Build (or fetch) the climate grid for a ring. Deterministic; about 2 to 20 ms once. */
 export function ringClimate(ctx: RingContext): RingClimate {
-  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     throw new RangeError('ringClimate: ctx and ctx.spec are required');
   }
   const hit = climates.get(ctx);
@@ -390,7 +402,15 @@ export function ringClimate(ctx: RingContext): RingClimate {
   const paramSeed = seed32(deriveSeed(climateSeed64, 'params'));
   const noiseSeed = seed32(deriveSeed(climateSeed64, 'noise'));
   const windSign = ringWindSign(paramSeed);
-  const seaLevelTempC = ringSeaLevelTemp(ctx, paramSeed);
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  const profile = resolveGeneratorClimateProfile(ctx.spec.generator ?? customGen?.id);
+  const optBPairs = oneillClimateBandPairCount(ctx.spec);
+  const hasCustomProfile =
+    profile.tempOffsetC !== 0 || profile.rainScale !== 1 || profile.rainFloorFactor !== 0;
+  const isCanonicalRingV1 = customGen === null && optBPairs === 0 && !hasCustomProfile;
+  const seaLevelTempC = isCanonicalRingV1
+    ? ringSeaLevelTemp(ctx, paramSeed)
+    : ringSeaLevelTemp(ctx, paramSeed) + profile.tempOffsetC;
 
   if (
     !Number.isFinite(ctx.spec.circumferenceM) ||
@@ -426,7 +446,9 @@ export function ringClimate(ctx: RingContext): RingClimate {
   const rechargeU = rainoutU * (RECHARGE_LENGTH_M / RAINOUT_LENGTH_M);
   const kU = stepK(cellUM, rainoutU, rechargeU);
 
-  const wasmBuilt = tryBuildClimateGridWasm(ctx, ns, nu, windSign, kRow, kU, noiseSeed);
+  const wasmBuilt = isCanonicalRingV1
+    ? tryBuildClimateGridWasm(ctx, ns, nu, windSign, kRow, kU, noiseSeed)
+    : null;
   let heightM: Float32Array;
   let rain: Float32Array;
   if (wasmBuilt) {
@@ -434,11 +456,41 @@ export function ringClimate(ctx: RingContext): RingClimate {
     rain = wasmBuilt.rain;
   } else {
     heightM = new Float32Array(ns * nu);
+    const colIsWindow = optBPairs > 0 ? new Uint8Array(ns) : null;
+    if (colIsWindow) {
+      for (let i = 0; i < ns; i++) {
+        colIsWindow[i] = isOneillOptionBClimateWindow(ctx.spec, i / ns) ? 1 : 0;
+      }
+    }
     for (let j = 0; j < nu; j++) {
       const uNorm = -1 + (2 * j) / (nu - 1);
       const uAbs = uNorm < 0 ? -uNorm : uNorm;
       const rowOff = j * ns;
-      for (let i = 0; i < ns; i++) heightM[rowOff + i] = coarseHeightAt(ctx, i / ns, uNorm, uAbs);
+      for (let i = 0; i < ns; i++) {
+        const sNorm = i / ns;
+        if (customGen !== null) {
+          const h = customGen.sampleCoarse(ctx, sNorm, uNorm).heightM;
+          heightM[rowOff + i] = Number.isFinite(h) ? h : 0;
+        } else {
+          heightM[rowOff + i] = coarseHeightAt(ctx, sNorm, uNorm, uAbs);
+        }
+      }
+    }
+
+    // On O'Neill Option B cylinders, recessed -8 m glass window strips are dry structural
+    // skylights, not evaporating oceans: clamp them above waterLevelM during moisture marching.
+    let marchHeights = heightM;
+    if (colIsWindow) {
+      marchHeights = new Float32Array(heightM);
+      const dryFloorM = ctx.waterLevelM + 1;
+      for (let j = 0; j < nu; j++) {
+        const rowOff = j * ns;
+        for (let i = 0; i < ns; i++) {
+          if (colIsWindow[i] === 1 && (marchHeights[rowOff + i] as number) <= ctx.waterLevelM) {
+            marchHeights[rowOff + i] = dryFloorM;
+          }
+        }
+      }
     }
 
     rain = new Float32Array(ns * nu);
@@ -446,7 +498,7 @@ export function ringClimate(ctx: RingContext): RingClimate {
     const qCentre = new Float64Array(ns);
     for (let j = 0; j < nu; j++) {
       marchRowAt(
-        heightM,
+        marchHeights,
         windSign,
         ctx.waterLevelM,
         kRow,
@@ -459,14 +511,55 @@ export function ringClimate(ctx: RingContext): RingClimate {
     // Across the ring: each cell keeps the wetter of the two moisture sources.
     for (let i = 0; i < ns; i++) {
       const qC = qCentre[i] as number;
-      marchColumnDir(heightM, i, ns, nu, -1, qC, ctx.waterLevelM, kU, rain, ACROSS_WEIGHT, true);
-      marchColumnDir(heightM, i, ns, nu, 1, qC, ctx.waterLevelM, kU, rain, ACROSS_WEIGHT, true);
+      marchColumnDir(
+        marchHeights,
+        i,
+        ns,
+        nu,
+        -1,
+        qC,
+        ctx.waterLevelM,
+        kU,
+        rain,
+        ACROSS_WEIGHT,
+        true,
+      );
+      marchColumnDir(
+        marchHeights,
+        i,
+        ns,
+        nu,
+        1,
+        qC,
+        ctx.waterLevelM,
+        kU,
+        rain,
+        ACROSS_WEIGHT,
+        true,
+      );
     }
 
     // Air mixes across the ring's width too: blur rows [1, 2, 1] twice (rows clamp at the rims).
     const tmp = new Float32Array(ns * nu);
     blurRowsOnce(rain, tmp, ns, nu);
     blurRowsOnce(tmp, rain, ns, nu);
+
+    if (!isCanonicalRingV1) {
+      for (let j = 0; j < nu; j++) {
+        const rowOff = j * ns;
+        for (let i = 0; i < ns; i++) {
+          let r = rain[rowOff + i] as number;
+          if (profile.rainFloorFactor > 0 && r < profile.rainFloorFactor) {
+            r = profile.rainFloorFactor;
+          }
+          r *= profile.rainScale;
+          if (colIsWindow && colIsWindow[i] === 1) {
+            r *= ONEILL_CLIMATE_WINDOW_RAIN_DAMP;
+          }
+          rain[rowOff + i] = r;
+        }
+      }
+    }
   }
 
   const noiseOctaves: Octaves = {
@@ -521,10 +614,17 @@ export function climateInto(
   out: ClimateSample,
   groundM?: number,
 ): ClimateSample {
-  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     throw new RangeError('climateInto: ctx and ctx.spec are required');
   }
-  if (!out || typeof out !== 'object') {
+  if (!out || typeof out !== 'object' || Array.isArray(out)) {
     throw new RangeError('climateInto: out sample object is required');
   }
   if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm)) {

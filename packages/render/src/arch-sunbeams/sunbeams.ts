@@ -1,12 +1,15 @@
 // Deterministic volumetric crepuscular light-shaft & god-ray GPU data packing
 // (`?flags=arch-sunbeams`, order 342, Refs #736). Zero GPU API dependencies.
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { isCappedCylinder } from '../sky/oneill.ts';
 import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
 
 export const ARCH_SUNBEAMS_FLAG = 'arch-sunbeams';
 export const ARCH_SUNBEAMS_PASS_ORDER = PASS_ORDER.clouds + 32; // 342, < PASS_ORDER.resolve (800)
 export const MAX_SUNBEAM_SHAFTS = 16;
 export const ARCH_SUNBEAMS_WCAG_MAX_DRIFT_HZ = 0.25;
+/** Hue-preserving HDR radiance ceiling for volumetric crepuscular sunbeam shafts. */
+export const ARCH_SUNBEAMS_HDR_CAP = 1.85;
 export const ARCH_SUNBEAMS_UNIFORM_FLOATS = 12; // 48 bytes (info, sunDir, tint)
 export const ARCH_SUNBEAMS_UNIFORM_BYTES = ARCH_SUNBEAMS_UNIFORM_FLOATS * 4;
 export const ARCH_SUNBEAMS_FLOATS_PER_SHAFT = 8; // 32 bytes (2 x vec4f)
@@ -47,6 +50,41 @@ function clamp(value: number, lo: number, hi: number): number {
   return clamped === 0 ? 0 : clamped;
 }
 
+/**
+ * Overflow-safe wrapped circumferential coordinate `s` on `[0, circumferenceM)`.
+ * Avoids `ts0 * TILE_BASE_M` float overflow even at extreme `ts0 = 1e305`.
+ */
+export function wrapArchSunbeamsAbsS(
+  pos: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsMod = floorMod(ts0, circumferenceM);
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const base = floorMod(tsMod * tileMod, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(base + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+/**
+ * Overflow-safe shortest signed circumferential delta on `[-circumferenceM / 2, circumferenceM / 2)`.
+ */
+export function safeArchSunbeamsDeltaS(
+  from: { readonly ts0: number; readonly s: number },
+  to: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const fromS = wrapArchSunbeamsAbsS(from, circumferenceM);
+  const toS = wrapArchSunbeamsAbsS(to, circumferenceM);
+  const half = circumferenceM * 0.5;
+  const d = floorMod(toS - fromS + half, circumferenceM) - half;
+  return d === 0 ? 0 : d;
+}
+
 export function sunbeamPaletteToId(palette: unknown): number {
   if (typeof palette === 'string' && Object.hasOwn(PALETTE_ID_MAP, palette)) {
     return PALETTE_ID_MAP[palette as SunbeamPaletteId];
@@ -54,7 +92,13 @@ export function sunbeamPaletteToId(palette: unknown): number {
   return 0;
 }
 
-export type SunbeamPackSkipReason = 'ok' | 'empty' | 'vacuum' | 'full-eclipse' | 'invalid';
+export type SunbeamPackSkipReason =
+  | 'ok'
+  | 'empty'
+  | 'cylinder-shielded'
+  | 'vacuum'
+  | 'full-eclipse'
+  | 'invalid';
 
 export interface SunbeamPackResult {
   readonly instances: number;
@@ -82,6 +126,10 @@ export function packSunbeamShaftsInto(
     storageOut.length < ARCH_SUNBEAMS_STORAGE_FLOATS
   ) {
     return { instances: 0, reason: 'invalid' };
+  }
+
+  if (isCappedCylinder(ring)) {
+    return { instances: 0, reason: 'cylinder-shielded' };
   }
 
   const airDensity = Number.isFinite(ring?.atmosphere?.density)
@@ -134,7 +182,7 @@ export function packSunbeamShaftsInto(
       continue;
     }
 
-    const ds = deltaPosS(viewPos, p, circM);
+    const ds = safeArchSunbeamsDeltaS(viewPos, p, circM);
     const du = p.u - viewPos.u;
     if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
 
@@ -183,7 +231,8 @@ export function packSunbeamShaftsInto(
     sz = 0.976;
   }
 
-  const safeTime = cleanFinite(timeS, 0);
+  const rawTime = reducedMotion ? 0 : floorMod(cleanFinite(timeS, 0), 3600);
+  const safeTime = rawTime === 0 ? 0 : rawTime;
   const starRgb = ring.star?.colorRGB;
   const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.2, 2) : 1;
   const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.2, 2) : 1;

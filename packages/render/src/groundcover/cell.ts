@@ -8,10 +8,12 @@ import {
   floorMod,
   type Quality,
   type RingPos,
+  type RingSpec,
   TILE_BASE_M,
   wrapTs,
 } from '@arcward/core';
-import { deltaAlong } from '../frame/view.ts';
+import { deltaAlong, ringFraction } from '../frame/view.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 /** World-anchored cell spacing in metres (`0.5 m` per cell -> `40,000 cells/ha`). */
 export const CELL_SIZE_M = 0.5;
@@ -543,4 +545,94 @@ export function computeGridFrameInto(
   out.instanceCount = cols * rows;
   out.coneCos = coneCos;
   return out;
+}
+
+/**
+ * True when an entire circumferential span `[s0, s1]` lies strictly inside a single O'Neill
+ * Option B transparent window strip (`p = fract(sNorm * bandPairs) >= 0.5`).
+ */
+export function isGroundCoverSpanStrictlyInOneillWindow(
+  s0: number,
+  s1: number,
+  circumferenceM: number,
+  bandPairs: number,
+): boolean {
+  if (
+    !Number.isFinite(bandPairs) ||
+    bandPairs <= 0 ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0) ||
+    !Number.isFinite(s0) ||
+    !Number.isFinite(s1)
+  ) {
+    return false;
+  }
+  const span = s1 - s0;
+  if (!(span >= 0)) return false;
+  const stripWidthM = circumferenceM / (2 * bandPairs);
+  if (span >= stripWidthM) return false;
+  const p0 = floorMod((floorMod(s0, circumferenceM) / circumferenceM) * bandPairs, 1);
+  const pSpan = (span / circumferenceM) * bandPairs;
+  return p0 >= 0.5 && p0 + pSpan <= 1.0;
+}
+
+const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
+
+function isDefaultedBandedOneill(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): boolean {
+  if (!ring || !isCappedCylinder(ring)) return false;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const missingBands =
+    rawBands === undefined ||
+    rawBands === null ||
+    (typeof rawBands === 'number' && !Number.isFinite(rawBands));
+  if (!missingBands) return false;
+  const gen = 'generator' in ring ? ring.generator : undefined;
+  return typeof gen === 'string' && gen.trim().toLowerCase() === 'oneill-banded-v1';
+}
+
+/**
+ * Number of O'Neill Option B `(land + window)` strip pairs for groundcover culling.
+ * Handles explicit `bands` (`6` -> `3` pairs, odd `3` -> `3` pairs) as well as defaulted
+ * `ends: 'caps'` + `generator: 'oneill-banded-v1'` specs where `bands` is omitted or non-finite (`3` pairs).
+ * Returns `0` for open rings and Option A continuous-land cylinders.
+ */
+export function groundCoverOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!isCappedCylinder(ring)) return 0;
+  if (isDefaultedBandedOneill(ring)) {
+    return windowBandPairCount(DEFAULT_BANDED_STRIP);
+  }
+  return windowBandPairCount(ring);
+}
+
+/**
+ * Multi-tile wrap-safe and overflow-safe O'Neill Option B glass-bay predicate matching `oneill-banded-v1`
+ * via `ringFraction(pos.ts0, pos.s, ring.circumferenceM)`.
+ */
+export function isGroundCoverPosInOneillWindow(
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const pairs = groundCoverOneillBandPairCount(ring);
+  if (pairs <= 0 || !ring) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
+    return false;
+  }
+  const sNorm = ringFraction(pos.ts0, pos.s, C);
+  if (isDefaultedBandedOneill(ring)) {
+    return isOneillWindowStrip(DEFAULT_BANDED_STRIP, sNorm);
+  }
+  return isOneillWindowStrip(ring, sNorm);
 }

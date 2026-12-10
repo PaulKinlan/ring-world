@@ -1,18 +1,12 @@
 // Deterministic op-log, placement validation, spatial queries, weathering patina, and atomic
 // snapshot import/export for Resonance Echo-Stones (docs/tasks/audio-echo-stones.md, #193).
 // Zero wall-clock (`Date.now()`) calls: all time derives strictly from caller-supplied `simTimeS`.
-import {
-  deltaPosS,
-  normalisePos,
-  type RingKey,
-  type RingPos,
-  type RingSpec,
-  type Water,
-} from '@arcward/core';
+import { deltaPosS, type RingKey, type RingPos, type RingSpec, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { FeatureSource } from '../atlas/state.ts';
 import { type CairnPhrase, isValidCairnPhrase } from '../cairns/phrases.ts';
 import { isSurfaceWater } from '../water/state.ts';
+import { isEchoStonePosOnOptionBWindow, normaliseEchoStonePosSafe } from './option-b.ts';
 import {
   ECHO_STONE_AUDIBLE_RANGE_M,
   ECHO_STONE_AUTHOR_LOCAL,
@@ -35,6 +29,11 @@ import {
   type NearbyEchoStone,
   type PlaceEchoStoneRequest,
 } from './types.ts';
+import {
+  createEchoStoneSpatialBuffer,
+  type EchoStoneSpatialBuffer,
+  scanCachedEchoStonesNearby,
+} from './wasm/runtime.ts';
 
 const MAX_ECHO_COORD = 1e15;
 
@@ -134,7 +133,7 @@ function sanitizeAuthor(author: unknown): string {
 function safeNormPos(pos: RingPos, circumferenceM: number): RingPos | null {
   if (!isFinitePos(pos)) return null;
   if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
-    const norm = normalisePos(clonePos(pos), circumferenceM);
+    const norm = normaliseEchoStonePosSafe(pos, circumferenceM);
     return isFinitePos(norm) ? norm : null;
   }
   return clonePos(pos);
@@ -151,11 +150,12 @@ function withinRadius2D(a: RingPos, b: RingPos, circumferenceM: number, radiusSq
  * (`0` fresh, `1` fully weathered after `ECHO_STONE_WEATHERING_WINDOW_S`).
  */
 export function computeEchoPatina(
-  stone: Pick<EchoStoneRecord, 'createdSimS'>,
+  stone: Pick<EchoStoneRecord, 'createdSimS'> | null | undefined,
   simTimeS: number,
   windowS = ECHO_STONE_WEATHERING_WINDOW_S,
 ): number {
   if (
+    !stone ||
     !Number.isFinite(simTimeS) ||
     !Number.isFinite(stone.createdSimS) ||
     !Number.isFinite(windowS) ||
@@ -188,9 +188,10 @@ export function validateEchoStonePlacement(
   req: PlaceEchoStoneRequest,
   ctx: EchoStoneValidationContext,
 ): EchoStoneRejectReason | null {
-  if (!isValidEchoTimbre(req.timbre)) return 'invalid-timbre';
+  if (!req || typeof req !== 'object' || !isValidEchoTimbre(req.timbre)) return 'invalid-timbre';
   if (!isValidEchoCadence(req.cadence)) return 'invalid-cadence';
   if (!isValidCairnPhrase(req.phrase)) return 'invalid-phrase';
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec) return 'out-of-bounds';
   if (!isFinitePos(req.pos) || !isFinitePos(ctx.playerPos)) return 'invalid-pos';
 
   const C = ctx.spec.circumferenceM;
@@ -202,6 +203,8 @@ export function validateEchoStonePlacement(
   const normPlayer = safeNormPos(ctx.playerPos, C);
   if (!normPos || !normPlayer) return 'invalid-pos';
 
+  if (isEchoStonePosOnOptionBWindow(ctx.spec, normPos)) return 'out-of-bounds';
+
   const ds = deltaPosS(normPlayer, normPos, C);
   const du = normPos.u - normPlayer.u;
   const dh = normPos.h - normPlayer.h;
@@ -211,7 +214,13 @@ export function validateEchoStonePlacement(
   }
 
   if (!req.ignoreCooldown) {
-    if (!Number.isFinite(ctx.tick) || ctx.tick - ctx.lastPlaceTick < ECHO_STONE_COOLDOWN_TICKS) {
+    const corruptLastTick =
+      ctx.lastPlaceTick !== Number.NEGATIVE_INFINITY && !Number.isFinite(ctx.lastPlaceTick);
+    if (
+      !Number.isFinite(ctx.tick) ||
+      corruptLastTick ||
+      ctx.tick - ctx.lastPlaceTick < ECHO_STONE_COOLDOWN_TICKS
+    ) {
       return 'cooldown';
     }
   }
@@ -221,7 +230,12 @@ export function validateEchoStonePlacement(
   }
 
   if (ctx.water) {
-    const sample = ctx.water.waterAt(normPos.ts0, normPos.s, normPos.u);
+    let sample: ReturnType<Water['waterAt']> | null = null;
+    try {
+      sample = ctx.water.waterAt(normPos.ts0, normPos.s, normPos.u);
+    } catch {
+      return 'in-water';
+    }
     if (
       sample &&
       isSurfaceWater(sample.kind) &&
@@ -240,13 +254,20 @@ export function validateEchoStonePlacement(
   }
 
   if (ctx.featureSource) {
-    const nearby = ctx.featureSource.featuresNear(ctx.spec, normPos, ECHO_STONE_PROTECTED_RADIUS_M);
-    for (let i = 0; i < nearby.length; i++) {
-      const f = nearby[i];
-      if (!f || !isFinitePos(f.pos)) continue;
-      const featurePos = safeNormPos(f.pos, C);
-      if (featurePos && withinRadius2D(featurePos, normPos, C, protectedSq)) {
-        return 'protected-zone';
+    let nearby: ReturnType<FeatureSource['featuresNear']> | null = null;
+    try {
+      nearby = ctx.featureSource.featuresNear(ctx.spec, normPos, ECHO_STONE_PROTECTED_RADIUS_M);
+    } catch {
+      nearby = null;
+    }
+    if (Array.isArray(nearby)) {
+      for (let i = 0; i < nearby.length; i++) {
+        const f = nearby[i];
+        if (!f || !isFinitePos(f.pos)) continue;
+        const featurePos = safeNormPos(f.pos, C);
+        if (featurePos && withinRadius2D(featurePos, normPos, C, protectedSq)) {
+          return 'protected-zone';
+        }
       }
     }
   }
@@ -261,6 +282,9 @@ export class RingEchoStoneLog {
   readonly #ops: EchoStoneOp[] = [];
   #nextSeq = 1;
   #dirty = false;
+  #spatialBuf: EchoStoneSpatialBuffer | null = null;
+  readonly #spatialRecords: EchoStoneRecord[] = [];
+  #spatialDirty = true;
 
   constructor(ringKey: RingKey) {
     this.ringKey = ringKey;
@@ -360,6 +384,7 @@ export class RingEchoStoneLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#spatialDirty = true;
     if (emitObs) {
       obs.count('echo_stones.place', 1);
       obs.event('echo_stones.place', { id, timbre, cadence, seq });
@@ -389,6 +414,7 @@ export class RingEchoStoneLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#spatialDirty = true;
     if (emitObs) {
       obs.count('echo_stones.remove', 1);
       obs.event('echo_stones.remove', { id, seq });
@@ -396,17 +422,47 @@ export class RingEchoStoneLog {
     return cloneOp(op);
   }
 
+  #syncSpatial(): EchoStoneSpatialBuffer {
+    const needed = Math.max(this.#stones.size, MAX_ECHO_STONES_PER_RING);
+    let buf = this.#spatialBuf;
+    if (!buf || buf.ts0.length < needed) {
+      buf = createEchoStoneSpatialBuffer(needed);
+      this.#spatialBuf = buf;
+      this.#spatialDirty = true;
+    }
+    if (this.#spatialDirty) {
+      let i = 0;
+      for (const rec of this.#stones.values()) {
+        if (i >= buf.ts0.length) break;
+        this.#spatialRecords[i] = rec;
+        buf.ts0[i] = rec.pos.ts0;
+        buf.s[i] = rec.pos.s;
+        buf.u[i] = rec.pos.u;
+        buf.h[i] = rec.pos.h;
+        buf.createdSimS[i] = rec.createdSimS;
+        i++;
+      }
+      this.#spatialRecords.length = i;
+      buf.count = i;
+      buf.version++;
+      this.#spatialDirty = false;
+    }
+    return buf;
+  }
+
   /**
    * Queries nearby Echo-Stones within `maxDistM` of `origin` using float64 `deltaPosS` wrap
    * across the `s = 0` seam, ordered deterministically by ascending distance then `id`.
    */
   queryNearby(
-    spec: Pick<RingSpec, 'circumferenceM'>,
+    spec: Pick<RingSpec, 'circumferenceM'> &
+      Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>,
     origin: RingPos,
     maxDistM = ECHO_STONE_AUDIBLE_RANGE_M,
     maxCount = 8,
     simTimeS = 0,
   ): NearbyEchoStone[] {
+    if (!spec) return [];
     const C = spec.circumferenceM;
     if (
       this.#stones.size === 0 ||
@@ -424,17 +480,27 @@ export class RingEchoStoneLog {
     if (!normOrigin) return [];
 
     const limit = Math.floor(maxCount);
+    const buf = this.#syncSpatial();
+    const scan = scanCachedEchoStonesNearby(
+      buf,
+      normOrigin.ts0,
+      normOrigin.s,
+      normOrigin.u,
+      normOrigin.h,
+      C,
+      simTimeS,
+      maxDistM,
+      ECHO_STONE_WEATHERING_WINDOW_S,
+    );
     const out: NearbyEchoStone[] = [];
-    for (const rec of this.#stones.values()) {
-      const ds = deltaPosS(normOrigin, rec.pos, C);
-      const du = rec.pos.u - normOrigin.u;
-      const dh = rec.pos.h - normOrigin.h;
-      const distM = Math.hypot(ds, du, dh);
-      if (!Number.isFinite(distM) || distM > maxDistM) continue;
+    for (let k = 0; k < scan.count; k++) {
+      const rec = this.#spatialRecords[scan.indices[k] as number];
+      if (!rec) continue;
+      if (isEchoStonePosOnOptionBWindow(spec, rec.pos)) continue;
       out.push({
         stone: cloneRecord(rec),
-        distanceM: distM,
-        patina: computeEchoPatina(rec, simTimeS),
+        distanceM: scan.distancesM[k] as number,
+        patina: scan.patinas[k] as number,
       });
     }
     out.sort((a, b) => {
@@ -465,7 +531,12 @@ export class RingEchoStoneLog {
    * Validates and atomically replaces state from `raw`. Invalid, corrupt, or wrong-ring
    * payloads return `false` and emit `echo_stones.store.rejected` without mutating live state.
    */
-  importSnapshot(raw: unknown, circumferenceM = 0): boolean {
+  importSnapshot(
+    raw: unknown,
+    circumferenceM = 0,
+    spec?: Pick<RingSpec, 'circumferenceM'> &
+      Partial<Pick<RingSpec, 'widthM' | 'ends' | 'bands' | 'generator'>>,
+  ): boolean {
     const reject = (reason: string): false => {
       obs.count('echo_stones.store.rejected', 1);
       obs.event('echo_stones.store.rejected', { reason });
@@ -515,6 +586,19 @@ export class RingEchoStoneLog {
       if (nextMap.has(s.id)) return reject('duplicate-id');
       const normPos = safeNormPos(s.pos, circumferenceM);
       if (!normPos) return reject('invalid-stone-pos');
+      if (spec) {
+        if (
+          typeof spec.widthM === 'number' &&
+          Number.isFinite(spec.widthM) &&
+          spec.widthM > 0 &&
+          Math.abs(normPos.u) > spec.widthM * 0.5
+        ) {
+          return reject('out-of-bounds');
+        }
+        if (isEchoStonePosOnOptionBWindow(spec, normPos)) {
+          return reject('option-b-window');
+        }
+      }
       if (s.seq > maxSeq) maxSeq = s.seq;
       nextMap.set(s.id, {
         id: s.id,
@@ -534,6 +618,7 @@ export class RingEchoStoneLog {
       if (
         !op ||
         typeof op !== 'object' ||
+        Array.isArray(op) ||
         !isValidId(op.id) ||
         !isValidSeq(op.seq) ||
         (op.author !== undefined && typeof op.author !== 'string') ||
@@ -587,6 +672,7 @@ export class RingEchoStoneLog {
     }
     this.#nextSeq = Math.max(snap.nextSeq, maxSeq + 1);
     this.#dirty = false;
+    this.#spatialDirty = true;
     return true;
   }
 }
@@ -601,12 +687,14 @@ export function replayEchoStoneOps(
   circumferenceM = 0,
 ): RingEchoStoneLog {
   const log = new RingEchoStoneLog(ringKey);
+  if (!Array.isArray(ops)) return log;
   const validOps: EchoStoneOp[] = [];
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
     if (
       !op ||
       typeof op !== 'object' ||
+      Array.isArray(op) ||
       !isValidId(op.id) ||
       !isValidSeq(op.seq) ||
       !Number.isFinite(op.simTimeS)

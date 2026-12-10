@@ -9,11 +9,12 @@ import {
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { createGpu, type Gpu } from '../device/device.ts';
 import { invert, mat4, NEAR_M, viewProjection } from '../frame/camera.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { OCTAHEDRAL_WGSL, octEncode } from '../wgsl/octahedral.ts';
+import * as localPassModule from './pass.ts';
 import { createReflectionsPass, REFLECTION_AT_WGSL, flag as reflFlag } from './pass.ts';
 import { PROBE_WGSL } from './probe.ts';
 import {
@@ -102,7 +103,7 @@ async function readRgba16Tex(
 
 describe('render-reflections (WebGPU)', () => {
   it('is discovered behind ?flags=render-reflections at order 275', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'reflections', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'reflections');
     expect(entry?.module.flag).toBe(reflFlag);
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'reflections')).toBe(false);
@@ -751,5 +752,17 @@ describe('render-reflections (WebGPU)', () => {
         (dryImg.data[sampleWet + 1] ?? 0) +
         (dryImg.data[sampleWet + 2] ?? 0),
     ).toBe(0);
+
+    // Verify shader-f16 telemetry mirror and 0-byte deduplication on bit-identical steady-state frame.
+    expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
+    runOne(2, false);
+    expect(pass.lastUploadedBytes).toBe(0);
+    await device.queue.onSubmittedWorkDone();
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

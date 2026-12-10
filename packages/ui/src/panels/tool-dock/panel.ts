@@ -27,7 +27,15 @@ export const TOOL_DOCK_CSS = `
 }
 .aw-panel.aw-p-tool-dock[hidden],
 html.aw-clean .aw-panel.aw-p-tool-dock,
-.aw-ui.aw-clean .aw-panel.aw-p-tool-dock {
+body.aw-clean .aw-panel.aw-p-tool-dock,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-tool-dock,
+.aw-ui.aw-clean .aw-panel.aw-p-tool-dock,
+.aw-clean .aw-panel.aw-p-tool-dock,
+html.aw-clean dialog.aw-tooldock-dialog,
+body.aw-clean dialog.aw-tooldock-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-tooldock-dialog,
+.aw-ui.aw-clean dialog.aw-tooldock-dialog,
+.aw-clean dialog.aw-tooldock-dialog {
   display: none;
 }
 .aw-ui button.aw-tooldock-open,
@@ -53,8 +61,8 @@ button.aw-tooldock-open:hover:not(:disabled) {
 }
 dialog.aw-tooldock-dialog {
   box-sizing: border-box;
-  width: min(36rem, calc(100vw - 2rem));
-  max-height: calc(100dvh - 2.5rem);
+  width: min(36rem, calc(100dvw - 2rem));
+  max-height: calc(100dvh - 140px);
   margin: auto;
   padding: 0.95rem 1.1rem;
   border-radius: 0.85em;
@@ -65,6 +73,27 @@ dialog.aw-tooldock-dialog {
   overflow-y: auto;
   overscroll-behavior: contain;
   font-size: calc(0.86rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-tooldock-dialog,
+:where(body:has(.aw-toast.aw-show)) dialog.aw-tooldock-dialog {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-tooldock-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-tooldock-dialog {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-tooldock-dialog {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-tooldock-dialog {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-tooldock-dialog,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-tooldock-dialog {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-tooldock-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-tooldock-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
@@ -193,38 +222,78 @@ button.aw-tooldock-item[data-selected="true"] {
   .aw-p-tool-dock *,
   dialog.aw-tooldock-dialog,
   dialog.aw-tooldock-dialog * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
-  dialog.aw-tooldock-dialog {
+  dialog.aw-tooldock-dialog,
+  .aw-tooldock-empty {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border: 2px solid CanvasText;
   }
   .aw-ui button.aw-tooldock-open,
+  .aw-ui button.aw-tooldock-open:hover:not(:disabled),
   button.aw-tooldock-open,
+  button.aw-tooldock-open:hover:not(:disabled),
   .aw-ui button.aw-tooldock-item,
+  .aw-ui button.aw-tooldock-item:hover:not(:disabled),
   button.aw-tooldock-item,
-  .aw-tooldock-dialog button {
+  button.aw-tooldock-item:hover:not(:disabled),
+  .aw-tooldock-dialog button,
+  .aw-tooldock-dialog button:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
   }
   .aw-ui button.aw-tooldock-item[data-selected="true"],
+  .aw-ui button.aw-tooldock-item[data-selected="true"]:hover:not(:disabled),
+  button.aw-tooldock-item[data-selected="true"],
+  button.aw-tooldock-item[data-selected="true"]:hover:not(:disabled),
   .aw-tooldock-badge[data-active="true"] {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-tooldock-badge {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-tooldock-item-label,
+  .aw-tooldock-item-desc {
+    color: inherit;
+  }
+  .aw-ui button.aw-tooldock-open:disabled,
+  button.aw-tooldock-open:disabled,
+  .aw-ui button.aw-tooldock-item:disabled,
+  button.aw-tooldock-item:disabled,
+  .aw-tooldock-dialog button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-tooldock-search {
+    forced-color-adjust: auto;
     background: Field;
     color: FieldText;
     border: 1px solid FieldText;
+  }
+  .aw-tooldock-search::placeholder {
+    color: GrayText;
+    opacity: 1;
+  }
+  .aw-ui button.aw-tooldock-open:focus-visible,
+  .aw-ui button.aw-tooldock-item:focus-visible,
+  .aw-tooldock-dialog button:focus-visible,
+  .aw-tooldock-search:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -321,15 +390,29 @@ const panel: Panel = {
     let listEl: HTMLDivElement | null = null;
     let returnFocusEl: HTMLElement | null = null;
 
-    const hasOpenModal = (): boolean =>
-      typeof doc.querySelector === 'function' &&
-      (doc.querySelector('dialog[open]') !== null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null);
+    const hasOpenModal = (): boolean => {
+      try {
+        return (
+          typeof doc.querySelector === 'function' &&
+          doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null
+        );
+      } catch {
+        return false;
+      }
+    };
 
-    const isClean = (): boolean =>
-      Boolean(
-        el.closest?.('.aw-ui.aw-clean') || doc.documentElement?.classList?.contains('aw-clean'),
-      );
+    const isClean = (): boolean => {
+      try {
+        return Boolean(
+          el.closest?.('.aw-ui.aw-clean') ||
+            el.closest?.('.aw-clean') ||
+            doc.documentElement?.classList?.contains('aw-clean') ||
+            doc.body?.classList?.contains('aw-clean'),
+        );
+      } catch {
+        return false;
+      }
+    };
 
     const setStyleActive = (need: boolean) => {
       if (need === styleAcquired) return;
@@ -341,14 +424,22 @@ const panel: Panel = {
     const closeDialog = () => {
       if (!dialog) return;
       if (dialog.open) {
-        if (typeof dialog.close === 'function') dialog.close();
-        else dialog.removeAttribute('open');
+        try {
+          if (typeof dialog.close === 'function') dialog.close();
+          else dialog.removeAttribute('open');
+        } catch {
+          dialog.removeAttribute('open');
+        }
       }
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
       const target = returnFocusEl?.isConnected ? returnFocusEl : openBtn;
       returnFocusEl = null;
       if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
-        target.focus();
+        try {
+          target.focus();
+        } catch {
+          // ignore focus restoration failures
+        }
       }
     };
 
@@ -359,7 +450,13 @@ const panel: Panel = {
         ...(item.flag ? { flag: item.flag } : {}),
         active: item.active,
       };
-      doc.dispatchEvent(new CustomEvent<ToolDockActionDetail>(TOOL_DOCK_ACTION_EVENT, { detail }));
+      try {
+        doc.dispatchEvent(
+          new CustomEvent<ToolDockActionDetail>(TOOL_DOCK_ACTION_EVENT, { detail }),
+        );
+      } catch {
+        // ignore event dispatch failures on detached documents
+      }
     };
 
     const renderList = () => {
@@ -439,10 +536,18 @@ const panel: Panel = {
       if (searchInput) searchInput.value = '';
       selectedIndex = 0;
       renderList();
-      if (typeof dialog.showModal === 'function') dialog.showModal();
-      else setAttr(dialog, 'open', '');
+      try {
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else setAttr(dialog, 'open', '');
+      } catch {
+        setAttr(dialog, 'open', '');
+      }
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'true');
-      searchInput?.focus();
+      try {
+        searchInput?.focus();
+      } catch {
+        // ignore focus failures on detached inputs
+      }
     };
 
     const ensureDom = () => {
@@ -489,7 +594,7 @@ const panel: Panel = {
         renderList();
       });
       searchInput.addEventListener('keydown', (e) => {
-        if (destroyed) return;
+        if (destroyed || e.isComposing || e.keyCode === 229) return;
         if (e.key === 'ArrowDown' && renderedItems.length > 0) {
           e.preventDefault();
           selectedIndex = (selectedIndex + 1) % renderedItems.length;
@@ -524,18 +629,29 @@ const panel: Panel = {
         listEl,
       ) as HTMLDialogElement;
       dialog.addEventListener('cancel', (e) => {
+        if (destroyed) return;
         e.preventDefault();
         closeDialog();
       });
       dialog.addEventListener('keydown', (e) => {
+        if (destroyed || e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Escape' && !e.defaultPrevented) {
           e.preventDefault();
           closeDialog();
         }
       });
       dialog.addEventListener('click', (e) => {
-        if (!dialog || e.target !== dialog) return;
+        if (destroyed || !dialog || e.target !== dialog) return;
+        if (typeof dialog.getBoundingClientRect !== 'function') return;
         const r = dialog.getBoundingClientRect();
+        if (
+          !Number.isFinite(r.left) ||
+          !Number.isFinite(r.right) ||
+          !Number.isFinite(r.top) ||
+          !Number.isFinite(r.bottom)
+        ) {
+          return;
+        }
         const inside =
           e.clientX >= r.left &&
           e.clientX <= r.right &&
@@ -582,6 +698,7 @@ const panel: Panel = {
         e.defaultPrevented ||
         e.repeat ||
         e.isComposing ||
+        e.keyCode === 229 ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||
@@ -590,7 +707,12 @@ const panel: Panel = {
         return;
       }
       if (e.code !== 'Slash' && e.key !== '/') return;
-      const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
+      let composed: EventTarget | undefined;
+      try {
+        composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
+      } catch {
+        composed = undefined;
+      }
       if (
         isEditableTarget(e.target) ||
         isEditableTarget(composed) ||
@@ -603,16 +725,24 @@ const panel: Panel = {
       openDialog();
     };
 
-    doc.addEventListener(TOOL_DOCK_EVENT, onDockEvent);
-    doc.addEventListener('keydown', onDocKeyDown);
-    doc.dispatchEvent(new CustomEvent(TOOL_DOCK_READY_EVENT));
+    try {
+      doc.addEventListener(TOOL_DOCK_EVENT, onDockEvent);
+      doc.addEventListener('keydown', onDocKeyDown);
+      doc.dispatchEvent(new CustomEvent(TOOL_DOCK_READY_EVENT));
+    } catch {
+      // ignore detached document listener/dispatch failures
+    }
 
     return {
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        doc.removeEventListener(TOOL_DOCK_EVENT, onDockEvent);
-        doc.removeEventListener('keydown', onDocKeyDown);
+        try {
+          doc.removeEventListener(TOOL_DOCK_EVENT, onDockEvent);
+          doc.removeEventListener('keydown', onDocKeyDown);
+        } catch {
+          // ignore teardown errors on detached documents
+        }
         teardownDom();
       },
     };

@@ -1,9 +1,19 @@
 import type { MainToSim, RingPos, RingSpec } from '@arcward/core';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import type { StartView } from '../integration/start-view-search.ts';
-import { attachNextOverlook, pickNextOverlookIndex, shouldIgnoreOverlookHotkey } from './boot.ts';
+import {
+  type AttachNextOverlookOptions,
+  attachNextOverlook,
+  isOverlookPosInOptionBWindow,
+  OVERLOOK_HUD_CSS,
+  pickNextOverlookIndex,
+  resolveOverlookOptionBPairs,
+  shouldIgnoreOverlookHotkey,
+  snapOverlookPosToLandStrip,
+  wrapOverlookAbsS,
+} from './boot.ts';
 
 function vista(s: number, over: Partial<StartView> = {}): StartView {
   return {
@@ -133,6 +143,86 @@ describe('shouldIgnoreOverlookHotkey (#1974)', () => {
         sel === '[aria-modal="true"]:not([hidden])' ? ({} as Element) : null,
     };
     expect(shouldIgnoreOverlookHotkey(baseEv(), modalDoc)).toBe(true);
+
+    // v2: IME keyCode 229 & body.aw-clean guard + throwing querySelector isolation
+    expect(shouldIgnoreOverlookHotkey({ ...baseEv(), keyCode: 229 }, fakeDoc())).toBe(true);
+    expect(
+      shouldIgnoreOverlookHotkey(baseEv(), {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+        querySelector: () => null,
+      }),
+    ).toBe(true);
+    expect(
+      shouldIgnoreOverlookHotkey(baseEv(), {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: () => {
+          throw new Error('stub');
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("v2: enforces O'Neill Option B 3L+3W Land-Strip snap (even 6, odd 3, defaulted/NaN) while honoring Option A & open rings + CSS contracts", () => {
+    const bandedBase = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const omittedB: RingSpec = {
+      ...bandedBase,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const nanB: RingSpec = {
+      ...bandedBase,
+      bands: Number.NaN,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+    const explicitA: RingSpec = {
+      ...bandedBase,
+      bands: 1,
+      generator: 'oneill-banded-v1',
+    };
+    const openBanded: RingSpec = {
+      ...ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+
+    expect(resolveOverlookOptionBPairs(bandedBase)).toBe(3);
+    expect(resolveOverlookOptionBPairs({ ...bandedBase, bands: 3 })).toBe(3);
+    expect(resolveOverlookOptionBPairs(omittedB)).toBe(3);
+    expect(resolveOverlookOptionBPairs(nanB)).toBe(3);
+    expect(resolveOverlookOptionBPairs(explicitA)).toBe(0);
+    expect(resolveOverlookOptionBPairs(openBanded)).toBe(0);
+
+    // Target inside Option B Window Strip 1/3 (0.25 * C) snaps safely onto solid Land Strip 1/3
+    const windowS = omittedB.circumferenceM * 0.25;
+    const glassPos: RingPos = {
+      ts0: Math.floor(windowS / 64),
+      s: windowS % 64,
+      u: 999_999,
+      h: omittedB.radiusM * 0.95,
+    };
+    expect(isOverlookPosInOptionBWindow(omittedB, glassPos)).toBe(true);
+    const snapped = snapOverlookPosToLandStrip(omittedB, glassPos);
+    expect(isOverlookPosInOptionBWindow(omittedB, snapped)).toBe(false);
+    expect(Math.abs(snapped.u)).toBeLessThanOrEqual(omittedB.widthM * 0.5);
+    expect(snapped.h).toBeLessThanOrEqual(omittedB.radiusM * 0.85);
+
+    // Explicit Option A preserves circumferential coordinate untouched
+    expect(isOverlookPosInOptionBWindow(explicitA, glassPos)).toBe(false);
+
+    // CSS contracts: 4-selector Clean View, caption/toast yields, mobile clamp, reduced-motion, forced-colors, zero !important
+    expect(OVERLOOK_HUD_CSS).not.toContain('!important');
+    expect(OVERLOOK_HUD_CSS).toContain('body.aw-clean button.aw-overlook-btn');
+    expect(OVERLOOK_HUD_CSS).toContain('.aw-p-audio-captions:not([hidden]):not(:empty)');
+    expect(OVERLOOK_HUD_CSS).toContain('.aw-toast.aw-show');
+    expect(OVERLOOK_HUD_CSS).toContain('@media (max-width: 600px)');
+    expect(OVERLOOK_HUD_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(OVERLOOK_HUD_CSS).toContain('@media (forced-colors: active)');
   });
 });
 
@@ -337,5 +427,60 @@ describe('attachNextOverlook lifecycle & race guards (#1974)', () => {
     await Promise.resolve();
     expect(collect).not.toHaveBeenCalled();
     detach();
+  });
+
+  it('guards 100dvw CSS, extreme ts0 wrap overflow, array/nullish specs & opts, and deep composedPath editable targets', () => {
+    expect(OVERLOOK_HUD_CSS).toContain('calc(100dvw - 24px)');
+    expect(OVERLOOK_HUD_CSS).not.toContain('100vw');
+
+    // Exact modular wrap stays finite at ts0 = 1e305 even with huge circumferenceM, and normalizes -0 -> 0.
+    const hugeCirc = 1e307;
+    const wrappedHuge = wrapOverlookAbsS({ ts0: 1e305, s: 1e306 }, hugeCirc);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(hugeCirc);
+    expect(Object.is(wrapOverlookAbsS({ ts0: -0, s: -0 }, 10_000), 0)).toBe(true);
+    expect(wrapOverlookAbsS([] as unknown as RingPos, 10_000)).toBe(0);
+
+    // Array spec/pos/overlooks guards.
+    expect(resolveOverlookOptionBPairs([] as unknown as RingSpec)).toBe(0);
+    expect(isOverlookPosInOptionBWindow([] as unknown as RingSpec, { ts0: 0, s: 0 })).toBe(false);
+    expect(
+      snapOverlookPosToLandStrip([] as unknown as RingSpec, { ts0: 0, s: 0, u: 0, h: 0 }),
+    ).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    expect(pickNextOverlookIndex(null as unknown as readonly StartView[], null, 0, 1000)).toBe(-1);
+
+    // Deep composedPath editable target & nullish event guard.
+    expect(shouldIgnoreOverlookHotkey(null as unknown as KeyboardEvent, undefined)).toBe(true);
+    const deepEditableEv = {
+      key: 'g',
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      target: { tagName: 'DIV' },
+      composedPath: () =>
+        [{ tagName: 'SPAN' }, { tagName: 'TEXTAREA' }] as unknown as EventTarget[],
+    };
+    expect(shouldIgnoreOverlookHotkey(deepEditableEv as unknown as KeyboardEvent, undefined)).toBe(
+      true,
+    );
+
+    // Nullish opts does not crash attachNextOverlook.
+    const app = {
+      spec: ringSpecFromName('safe-opts', { ringClass: 'ringlet' }).spec,
+      started: Promise.resolve(false),
+      sim: { send: vi.fn(), on: () => () => {} },
+      readLiveView: () => null,
+    } as unknown as App;
+    const detach = attachNextOverlook(app, null as unknown as AttachNextOverlookOptions);
+    expect(() => detach()).not.toThrow();
   });
 });

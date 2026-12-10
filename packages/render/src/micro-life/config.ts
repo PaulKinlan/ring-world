@@ -1,6 +1,14 @@
 // Pure deterministic CPU configuration & math for local GPU-instanced micro-life (#192 PR 2).
 // Zero per-frame heap allocations; zero ring-class name branching (decision 2026-12-08-open-ring-classes).
-import type { Quality, RingSpec, Seed } from '@arcward/core';
+import {
+  absS,
+  floorMod,
+  type Quality,
+  type RingPos,
+  type RingSpec,
+  type Seed,
+} from '@arcward/core';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Horizontal torus-wrap volume width/depth around the camera (metres). */
 export const MICRO_LIFE_BOX_XY_M = 28;
@@ -10,6 +18,9 @@ export const MICRO_LIFE_BOX_Z_M = 10;
 
 /** Hard WCAG 2.2 SC 2.3.1 upper bound on firefly pulse frequency (Hz; well below 3 Hz limit). */
 export const MICRO_LIFE_MAX_PULSE_HZ = 0.55;
+
+/** Hue-preserving peak additive HDR cap applied in `mlClampHdr`. */
+export const MICRO_LIFE_HDR_CAP = 2.4;
 
 /** Maximum GPU instanced billboards on `high` quality (1 draw call). */
 export const MICRO_LIFE_HIGH_COUNT = 384;
@@ -169,6 +180,57 @@ export function computeMicroLifeBlendInto(
 }
 
 /**
+ * Returns the number of alternating `(land + window)` strip pairs for an O'Neill Option B cylinder
+ * (`0` on open rings and Option A continuous-land cylinders). Normalizes even `bands: 6`, odd
+ * `bands: 3`, and omitted `bands` on `oneill-banded-v1` -> `3` pairs (`3L+3W`).
+ */
+export function microLifeOneillBandPairCount(
+  ring:
+    | Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if ('generator' in ring && ring.generator === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
+/**
+ * Returns `true` when `pos` lies over an O'Neill Option B (`ends === 'caps'`, `3L+3W`) structural
+ * Glass Window Strip where biological meadow pollen, fireflies, and leaves do not swarm.
+ * Always `false` on open Ringworlds and Option A continuous-land cylinders.
+ */
+export function isMicroLifeOnOneillWindow(
+  ring:
+    | Partial<Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'>>
+    | {
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly circumferenceM?: number;
+        readonly generator?: unknown;
+      }
+    | null
+    | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  if (!ring || !pos) return false;
+  const pairs = microLifeOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const sNorm = floorMod(absS(pos) / circ, 1);
+  const stripRing =
+    windowBandPairCount(ring) > 0 ? ring : ({ ends: 'caps', bands: pairs * 2 } as const);
+  return isOneillWindowStrip(stripRing, sNorm);
+}
+
+/**
  * Writes camera-basis vectors (matching `packages/render/src/frame/camera.ts`) and micro-life
  * uniform values into a pre-allocated 32-float buffer (`128 B`).
  */
@@ -182,10 +244,11 @@ export function packMicroLifeUniforms(
   blend: MicroLifeBlend,
   starRGB: readonly [number, number, number],
   sunDir: readonly [number, number, number],
+  reducedMotion = false,
 ): void {
   const safeYaw = Number.isFinite(yaw) ? yaw : 0;
   const safePitch = Number.isFinite(pitch) ? pitch : 0;
-  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
+  const safeTimeS = reducedMotion ? 0 : Number.isFinite(timeS) ? timeS : 0;
   const cy = Math.cos(safeYaw);
   const sy = Math.sin(safeYaw);
   const cp = Math.cos(safePitch);
@@ -202,7 +265,7 @@ export function packMicroLifeUniforms(
   out[5] = MICRO_LIFE_BOX_Z_M;
   const safeSeedU32 = Number.isFinite(seedU32) ? seedU32 >>> 0 : 1;
   out[6] = (safeSeedU32 & 0x00ff_ffff) / 16_777_216;
-  out[7] = MICRO_LIFE_MAX_PULSE_HZ;
+  out[7] = reducedMotion ? 0 : MICRO_LIFE_MAX_PULSE_HZ;
 
   // vec4 2: camRight (-sin yaw, cos yaw, 0, 0)
   out[8] = -sy;

@@ -3,7 +3,7 @@
 // allocations) unless `?flags=ring-thermals` is present in `world.flags`.
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
-import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type Water } from '@arcward/core';
+import { type Ground, INPUT_BUTTONS, type RingPos, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
@@ -32,7 +32,12 @@ import {
   sharedRingContext,
   waterEnabled,
 } from '../water/state.ts';
-import { collectThermalColumns, evaluateThermalField, isWithinDist2D } from './field.ts';
+import {
+  collectThermalColumns,
+  evaluateThermalField,
+  isWithinDist2D,
+  wrapThermalDeltaS,
+} from './field.ts';
 import { stepThermalGlide } from './glide.ts';
 import {
   getOrCreateThermalRuntime,
@@ -99,7 +104,8 @@ function posChangedExternally(
   copyPos(lastEye, scratchEyeWrap);
   wrapPos(scratchPrevWrap, circumferenceM);
   wrapPos(scratchEyeWrap, circumferenceM);
-  if (Math.abs(deltaPosS(scratchPrevWrap, scratchEyeWrap, circumferenceM)) > 1e-6) return true;
+  const ds = wrapThermalDeltaS(scratchPrevWrap, scratchEyeWrap, circumferenceM);
+  if (!Number.isFinite(ds) || Math.abs(ds) > 1e-6) return true;
   if (Math.abs(viewPrev.u - lastEye.u) > 1e-6) return true;
   if (Math.abs(viewPrev.h - lastEye.h) <= 1e-6) return false;
   // `player/system.ts` clamps `view.prev.h` upward to `groundH + EYE_HEIGHT_M` when
@@ -178,7 +184,7 @@ function maybeRefreshColumns(
   const C = ring.circumferenceM;
   let needRefresh = !rt.hasColumns || ringChanged;
   if (!needRefresh) {
-    const ds = deltaPosS(rt.columnOrigin, pos, C);
+    const ds = wrapThermalDeltaS(rt.columnOrigin, pos, C);
     const du = pos.u - rt.columnOrigin.u;
     const threshold = DEFAULT_THERMAL_TUNING.spireRefreshDistM;
     if (!isWithinDist2D(ds, du, threshold)) {
@@ -249,6 +255,27 @@ function resetRuntimeState(existing: ThermalRuntime, nextRing: World['ring']): v
   existing.lastRing = nextRing;
 }
 
+function clearStalePlayerVelocityOnGlideEnd(world: World, reason: 'touchdown' | 'water'): void {
+  const playerState = getPlayerState(world) as {
+    velS: number;
+    velU: number;
+    velH: number;
+    grounded: boolean;
+  } | null;
+  if (!playerState) return;
+  playerState.velS = 0;
+  playerState.velU = 0;
+  playerState.velH = 0;
+  playerState.grounded = reason === 'touchdown';
+}
+
+function resetGlideFovIfNeeded(world: World, yieldToCraft = false): void {
+  if (yieldToCraft || !world.view) return;
+  if (isTraversalFeelEnabled(world)) {
+    world.view.fovRad = DEFAULT_FOV_RAD;
+  }
+}
+
 /** Ringworld thermal field & MV2 glider system (`order: 125`). */
 export const system: System = {
   name: 'thermals',
@@ -257,7 +284,9 @@ export const system: System = {
     if (!world || typeof world !== 'object') return;
     if (!world.flags?.has(RING_THERMALS_FLAG) || !world.ring || !world.view?.pos) {
       const existing = peekThermalRuntime(world);
+      const wasActive = Boolean(existing?.glider.active);
       if (existing) resetRuntimeState(existing, world.ring ?? null);
+      if (wasActive) resetGlideFovIfNeeded(world, isCraftControllingView(world));
       setGliderControllingView(world, false);
       return;
     }
@@ -273,7 +302,10 @@ export const system: System = {
       ring.widthM <= 0
     ) {
       const existing = peekThermalRuntime(world);
+      const wasActive = Boolean(existing?.glider.active);
       if (existing) resetRuntimeState(existing, null);
+      if (wasActive) resetGlideFovIfNeeded(world, isCraftControllingView(world));
+      setGliderControllingView(world, false);
       return;
     }
 
@@ -300,6 +332,7 @@ export const system: System = {
 
     if (rt.glider.active && (yieldToOther || gliderTeleported)) {
       endGlide(rt, yieldToOther ? 'yield' : 'teleport');
+      resetGlideFovIfNeeded(world, isCraftControllingView(world));
       setGliderControllingView(world, false);
     }
 
@@ -364,10 +397,14 @@ export const system: System = {
 
       if (rt.glider.active && plungedIntoDeepWater(rt.glider.pos, rt.glider.velH, water)) {
         endGlide(rt, 'water');
+        clearStalePlayerVelocityOnGlideEnd(world, 'water');
+        resetGlideFovIfNeeded(world);
       } else if (!rt.glider.active) {
         const reason = touchedDeepWater(rt.glider.pos, water) ? 'water' : 'touchdown';
         rt.wasAirborne = false;
         rt.hasLastEye = false;
+        clearStalePlayerVelocityOnGlideEnd(world, reason);
+        resetGlideFovIfNeeded(world);
         safeObsEvent('thermals.glide.end', { reason });
       }
 
@@ -375,7 +412,7 @@ export const system: System = {
       view.pos.s = rt.glider.pos.s;
       view.pos.u = rt.glider.pos.u;
       view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
-      if (feelEnabled) {
+      if (feelEnabled && rt.glider.active) {
         const speedMps = Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH);
         stepDynamicFov(view, speedMps, dtS, feelReducedMotion);
       }
@@ -456,7 +493,7 @@ export const system: System = {
       view.pos.s = rt.glider.pos.s;
       view.pos.u = rt.glider.pos.u;
       view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
-      if (feelEnabled) {
+      if (feelEnabled && rt.glider.active) {
         const speedMps = Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH);
         stepDynamicFov(view, speedMps, dtS, feelReducedMotion);
       }
@@ -472,6 +509,8 @@ export const system: System = {
       if (!rt.glider.active) {
         const reason = touchedDeepWater(rt.glider.pos, water) ? 'water' : 'touchdown';
         rt.wasAirborne = false;
+        clearStalePlayerVelocityOnGlideEnd(world, reason);
+        resetGlideFovIfNeeded(world);
         safeObsEvent('thermals.glide.end', { reason });
       }
       return;

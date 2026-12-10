@@ -4,10 +4,16 @@ import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { LORE_CONCEPT_IDS } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { LORE_DECODER_FLAG } from '../flags/lore-decoder.ts';
-import { attachLoreDecoder, shouldIgnoreLoreHotkey } from './boot.ts';
+import {
+  attachLoreDecoder,
+  isLorePosInOptionBWindow,
+  LORE_OPTION_B_SEAM_MARGIN,
+  resolveLoreOptionBBandPairs,
+  shouldIgnoreLoreHotkey,
+} from './boot.ts';
 import {
   attachLoreInscriptionsRenderBridge,
   LORE_INSCRIPTIONS_PORT_FLAG,
@@ -15,7 +21,14 @@ import {
   type LoreInscriptionRenderItem,
   type LoreRingHistoryRenderSpec,
 } from './render-bridge.ts';
-import { createBrowserLoreStore, createMemoryLoreStore, sanitizeLoreProgress } from './store.ts';
+import {
+  createBrowserLoreStore,
+  createMemoryLoreStore,
+  MAX_LORE_MEMORY_RINGS,
+  MAX_LORE_STORE_BYTES,
+  MAX_LORE_STUDIED_SITES,
+  sanitizeLoreProgress,
+} from './store.ts';
 import {
   LORE_INSCRIPTIONS_EVENT,
   SCRIPT_DECODER_ACTION_EVENT,
@@ -378,11 +391,16 @@ describe('lore-decoder/boot (#1353)', () => {
     setPos({ ts0: 0, s: 12, u: 0, h: 500 });
 
     const channel = new MessageChannel();
+    let portDeliveries = 0;
+    const onPortMsg = (): void => {
+      portDeliveries++;
+    };
     scope.dispatchEvent(
       new MessageEvent('message', {
         data: { [LORE_INSCRIPTIONS_PORT_FLAG]: true, port: channel.port2 },
       }),
     );
+    channel.port2.addEventListener('message', onPortMsg);
 
     if (!app.spec) throw new Error('expected initial app.spec');
     hooks.onRing?.(app.spec);
@@ -406,56 +424,81 @@ describe('lore-decoder/boot (#1353)', () => {
     };
 
     const store = createMemoryLoreStore();
-    const ctrl = attachLoreDecoder(app, {
-      doc: env.doc as unknown as Document,
-      win: fakeWin as unknown as Window,
-      store,
-      intervalMs: 0,
-      renderPort: channel.port1,
-    });
+    try {
+      const beforeInit = portDeliveries;
+      const ctrl = attachLoreDecoder(app, {
+        doc: env.doc as unknown as Document,
+        win: fakeWin as unknown as Window,
+        store,
+        intervalMs: 0,
+        renderPort: channel.port1,
+      });
 
-    await new Promise((r) => setTimeout(r, 25));
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeInit), {
+        interval: 1,
+        timeout: 5_000,
+      });
 
-    const initialHistories = historyCalls.filter((h) => h !== null);
-    expect(initialHistories).toHaveLength(1);
-    expect(initialHistories[0]?.styleFamily).toBeDefined();
-    const firstBatch = itemBatches.at(-1) ?? [];
-    expect(firstBatch.length).toBeGreaterThanOrEqual(4);
-    expect(firstBatch[0]?.pos.h).not.toBe(500);
-    expect(firstBatch[0]?.normal).toEqual([0, 0, 1]);
-    expect(decodedCalls.at(-1)).toEqual([]);
-    expect(reducedCalls.at(-1)).toBe(false);
+      const initialHistories = historyCalls.filter((h) => h !== null);
+      expect(initialHistories).toHaveLength(1);
+      expect(initialHistories[0]?.styleFamily).toBeDefined();
+      const firstBatch = itemBatches.at(-1) ?? [];
+      expect(firstBatch.length).toBeGreaterThanOrEqual(4);
+      expect(firstBatch[0]?.pos.h).not.toBe(500);
+      expect(firstBatch[0]?.normal).toEqual([0, 0, 1]);
+      expect(decodedCalls.at(-1)).toEqual([]);
+      expect(reducedCalls.at(-1)).toBe(false);
 
-    // Study first site -> decoded inlay highlights without re-baking atlas!
-    const studied = firstBatch[0];
-    expect(studied).toBeDefined();
-    if (studied) {
-      expect(ctrl.studyInscription(studied.siteId)).toBe(true);
+      // Study first site -> decoded inlay highlights without re-baking atlas!
+      const beforeStudy = portDeliveries;
+      const studied = firstBatch[0];
+      expect(studied).toBeDefined();
+      if (studied) {
+        expect(ctrl.studyInscription(studied.siteId)).toBe(true);
+      }
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeStudy), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(historyCalls.filter((h) => h !== null)).toHaveLength(1);
+      expect((decodedCalls.at(-1) ?? []).length).toBeGreaterThan(0);
+
+      // Reduced-motion media query toggle relays cleanly without atlas rebuild.
+      expect(mqlHandlers).toHaveLength(1);
+      const beforeMotion = portDeliveries;
+      mqlHandlers[0]?.({ matches: true } as MediaQueryListEvent);
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeMotion), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(historyCalls.filter((h) => h !== null)).toHaveLength(1);
+      expect(reducedCalls.at(-1)).toBe(true);
+
+      // Ring swap clears & pushes new ring history + empty decoded state.
+      swapRing('amber-reach');
+      if (!app.spec) throw new Error('expected swapped app.spec');
+      hooks.onRing?.(app.spec);
+      await vi.waitFor(
+        () => {
+          expect(historyCalls.filter((h) => h !== null).length).toBeGreaterThanOrEqual(2);
+          expect(decodedCalls.at(-1)).toEqual([]);
+        },
+        { interval: 1, timeout: 5_000 },
+      );
+
+      // Stop clears decals and releases listener cleanly.
+      const beforeStop = portDeliveries;
+      ctrl.stop();
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeStop), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(itemBatches.at(-1)).toEqual([]);
+      expect(mqlHandlers).toHaveLength(0);
+    } finally {
+      channel.port2.removeEventListener('message', onPortMsg);
+      channel.port2.close();
     }
-    await new Promise((r) => setTimeout(r, 25));
-    expect(historyCalls.filter((h) => h !== null)).toHaveLength(1);
-    expect((decodedCalls.at(-1) ?? []).length).toBeGreaterThan(0);
-
-    // Reduced-motion media query toggle relays cleanly without atlas rebuild.
-    expect(mqlHandlers).toHaveLength(1);
-    mqlHandlers[0]?.({ matches: true } as MediaQueryListEvent);
-    await new Promise((r) => setTimeout(r, 25));
-    expect(historyCalls.filter((h) => h !== null)).toHaveLength(1);
-    expect(reducedCalls.at(-1)).toBe(true);
-
-    // Ring swap clears & pushes new ring history + empty decoded state.
-    swapRing('amber-reach');
-    if (!app.spec) throw new Error('expected swapped app.spec');
-    hooks.onRing?.(app.spec);
-    await new Promise((r) => setTimeout(r, 25));
-    expect(historyCalls.filter((h) => h !== null).length).toBeGreaterThanOrEqual(2);
-    expect(decodedCalls.at(-1)).toEqual([]);
-
-    // Stop clears decals and releases listener cleanly.
-    ctrl.stop();
-    await new Promise((r) => setTimeout(r, 25));
-    expect(itemBatches.at(-1)).toEqual([]);
-    expect(mqlHandlers).toHaveLength(0);
   });
 
   it('guards stub docs, .aw-ui.aw-clean (not .aw-ui[hidden]), extreme ts0, throwing store/teardown, and null storage (#2096)', () => {
@@ -657,5 +700,153 @@ describe('lore-decoder/boot (#1353)', () => {
         makeModalDoc(false),
       ),
     ).toBe(false);
+  });
+
+  it('excludes Option B glass bays, bounds store bytes before JSON.parse, caps memory rings, and guards IME 229 & body.aw-clean (v2)', () => {
+    // 1. Option B pair resolution & glass-bay exclusion on explicit & defaulted oneill-banded-v1.
+    expect(LORE_OPTION_B_SEAM_MARGIN).toBe(0.04);
+    expect(
+      resolveLoreOptionBBandPairs({ ends: 'rim', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolveLoreOptionBBandPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolveLoreOptionBBandPairs({ ends: 'caps', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(resolveLoreOptionBBandPairs({ ends: 'caps', bands: 3, generator: 'island-three' })).toBe(
+      3,
+    );
+    expect(
+      resolveLoreOptionBBandPairs({
+        ends: 'caps',
+        bands: undefined,
+        generator: '  ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+
+    const oneillSpec = {
+      ...ringSpecFromName('amber-reach', { ringClass: 'small' }).spec,
+      circumferenceM: 24_576,
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    // 3 pairs over 24,576 m -> 8,192 m/pair: land [0..4096), glass [4096..8192).
+    expect(isLorePosInOptionBWindow(oneillSpec, { ts0: 0, s: 2_048 })).toBe(false);
+    expect(isLorePosInOptionBWindow(oneillSpec, { ts0: 0, s: 6_144 })).toBe(true);
+
+    // Standing squarely in the middle of a glass bay produces 0 floating glass-bay inscriptions!
+    const env = makeStubEnv(false);
+    const fakeApp = {
+      spec: oneillSpec,
+      address: { ring: 'oneill-glass-test', overrides: {}, flags: [LORE_DECODER_FLAG] },
+      flags: [LORE_DECODER_FLAG],
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 96, s: 0, u: 0, h: 10 }, // 96 * 64 = 6,144 m (center of glass bay!)
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 96, s: 0, u: 0, h: 10 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+    const ctrl = attachLoreDecoder(fakeApp, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store: createMemoryLoreStore(),
+      intervalMs: 0,
+    });
+    const glassDetail = ctrl.refreshNow(true);
+    expect(glassDetail?.inscriptions).toEqual([]);
+    ctrl.stop();
+
+    // 2. Pre-JSON.parse byte cap in createBrowserLoreStore, control-char stripping & prototype safety.
+    expect(MAX_LORE_STORE_BYTES).toBe(65_536);
+    expect(MAX_LORE_STUDIED_SITES).toBe(256);
+    expect(MAX_LORE_MEMORY_RINGS).toBe(64);
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const huge = `{"version":1,"studiedSites":["${'a'.repeat(MAX_LORE_STORE_BYTES)}"]}`;
+      const browserStore = createBrowserLoreStore({
+        getItem: () => huge,
+        setItem: () => {},
+      } as unknown as Storage);
+      expect(browserStore.load('r1').studiedSites).toEqual([]);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    const inherited = Object.create({ version: 1, decoded: ['water'], studiedSites: ['s1'] });
+    expect(sanitizeLoreProgress(inherited, 'r1').decoded).toEqual([]);
+    const dirty = sanitizeLoreProgress(
+      { version: 1, sightings: { water: 3 }, decoded: ['water'], studiedSites: ['site\u0000\n1'] },
+      'r1',
+    );
+    expect(dirty.studiedSites).toEqual(['site1']);
+
+    // Memory store evicts oldest rings past MAX_LORE_MEMORY_RINGS.
+    const mem = createMemoryLoreStore();
+    for (let i = 0; i < MAX_LORE_MEMORY_RINGS + 5; i++) {
+      mem.save({
+        version: 1,
+        ringKey: `ring-${i}`,
+        sightings: { water: 1 },
+        decoded: ['water'],
+        studiedSites: [`site-${i}`],
+      });
+    }
+    expect(mem.load('ring-0').decoded).toEqual([]);
+    expect(mem.load(`ring-${MAX_LORE_MEMORY_RINGS + 4}`).decoded).toEqual(['water']);
+
+    // 3. IME keyCode 229, throwing composedPath, body.aw-clean & .aw-clean selector guards.
+    const keyBase = {
+      code: 'KeyL',
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      target: null,
+    } as unknown as KeyboardEvent;
+    expect(
+      shouldIgnoreLoreHotkey(
+        { ...keyBase, keyCode: 229 } as unknown as KeyboardEvent,
+        env.doc as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreLoreHotkey(
+        {
+          ...keyBase,
+          composedPath: () => {
+            throw new Error('composedPath boom');
+          },
+        } as unknown as KeyboardEvent,
+        env.doc as unknown as Document,
+      ),
+    ).toBe(false);
+    expect(
+      shouldIgnoreLoreHotkey(keyBase, {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+        querySelector: () => null,
+      } as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreLoreHotkey(keyBase, {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (sel: string) => (sel === '.aw-clean' ? {} : null),
+      } as unknown as Document),
+    ).toBe(true);
   });
 });

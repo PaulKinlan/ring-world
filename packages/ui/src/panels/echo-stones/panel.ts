@@ -57,7 +57,7 @@ import {
   type UiEchoTimbre,
 } from './types.ts';
 
-const CSS = `
+export const ECHO_STONES_CSS = `
 .aw-panel.aw-p-echo-stones {
   width: auto;
   max-width: min(26em, calc(100dvw - 24px));
@@ -67,9 +67,18 @@ const CSS = `
   gap: 0.48em;
   background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
 }
+.aw-panel.aw-p-echo-stones[hidden],
 .aw-ui.aw-clean .aw-p-echo-stones,
-.aw-ui.aw-clean .aw-echo-markers-layer {
-  display: none !important;
+html.aw-clean .aw-p-echo-stones,
+body.aw-clean .aw-p-echo-stones,
+body:has(.aw-ui.aw-clean) .aw-p-echo-stones,
+.aw-clean .aw-p-echo-stones,
+.aw-ui.aw-clean .aw-echo-markers-layer,
+html.aw-clean .aw-echo-markers-layer,
+body.aw-clean .aw-echo-markers-layer,
+body:has(.aw-ui.aw-clean) .aw-echo-markers-layer,
+.aw-clean .aw-echo-markers-layer {
+  display: none;
 }
 .aw-echo-bar {
   display: inline-flex;
@@ -250,6 +259,25 @@ const CSS = `
   color: var(--aw-text);
   box-shadow: 0 18px 48px rgb(0 0 0 / 0.68);
 }
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 328px);
+}
 .aw-echo-dialog::backdrop {
   background: rgb(5 8 14 / 0.62);
 }
@@ -395,25 +423,50 @@ const CSS = `
 @media (forced-colors: active) {
   .aw-echo-proximity,
   .aw-echo-dialog,
-  .aw-ui button.aw-echo-marker {
+  .aw-echo-preview-out {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border-color: Highlight;
+    border-color: CanvasText;
   }
+  .aw-ui button.aw-echo-marker,
+  button.aw-echo-marker,
+  .aw-ui button.aw-echo-open-btn,
+  button.aw-echo-open-btn,
   .aw-ui button.aw-echo-play-btn,
+  button.aw-echo-play-btn,
   .aw-ui button.aw-echo-policy-btn,
+  button.aw-echo-policy-btn,
   .aw-ui button.aw-echo-chip,
+  button.aw-echo-chip,
   .aw-ui button.aw-echo-submit,
-  .aw-ui button.aw-echo-secondary {
+  button.aw-echo-submit,
+  .aw-ui button.aw-echo-secondary,
+  button.aw-echo-secondary {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+    box-shadow: none;
+  }
+  .aw-echo-marker-label,
+  .aw-echo-marker-dist {
+    color: inherit;
   }
   .aw-ui button.aw-echo-policy-btn[aria-pressed="true"],
-  .aw-ui button.aw-echo-chip[aria-pressed="true"] {
+  button.aw-echo-policy-btn[aria-pressed="true"],
+  .aw-ui button.aw-echo-chip[aria-pressed="true"],
+  button.aw-echo-chip[aria-pressed="true"] {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-echo-field select {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border-color: FieldText;
   }
   .aw-echo-dir,
   .aw-echo-badge {
@@ -440,12 +493,20 @@ const CSS = `
   .aw-ui button.aw-echo-chip:focus-visible,
   .aw-ui button.aw-echo-submit:focus-visible,
   .aw-ui button.aw-echo-secondary:focus-visible,
+  button.aw-echo-marker:focus-visible,
+  button.aw-echo-open-btn:focus-visible,
+  button.aw-echo-play-btn:focus-visible,
+  button.aw-echo-policy-btn:focus-visible,
+  button.aw-echo-chip:focus-visible,
+  button.aw-echo-submit:focus-visible,
+  button.aw-echo-secondary:focus-visible,
   .aw-echo-field select:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
 }
 `;
+const CSS = ECHO_STONES_CSS;
 
 interface EchoMarkerSlot {
   button: HTMLButtonElement;
@@ -520,8 +581,16 @@ const panel: Panel = {
     let bridgeReadView: ((out: ReturnType<typeof emptyViewState>) => boolean) | undefined;
 
     const readActiveView = (): boolean => {
-      if (api.readViewSnapshot?.(viewScratch)) return true;
-      if (bridgeReadView?.(viewScratch)) return true;
+      try {
+        if (api.readViewSnapshot?.(viewScratch)) return true;
+      } catch {
+        // Fall through to bridge view reader if api snapshot throws.
+      }
+      try {
+        if (bridgeReadView?.(viewScratch)) return true;
+      } catch {
+        // Isolate throwing bridge view reader.
+      }
       return false;
     };
 
@@ -552,9 +621,15 @@ const panel: Panel = {
 
     const dispatchAction = (detail: EchoStonesActionDetail): void => {
       if (destroyed) return;
-      doc.dispatchEvent(
-        new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, { detail }),
-      );
+      try {
+        if (typeof CustomEvent === 'function') {
+          doc.dispatchEvent(
+            new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, { detail }),
+          );
+        }
+      } catch {
+        // Isolate throwing host listeners so echo-stone controls stay responsive.
+      }
     };
 
     const updateComposerControls = (): void => {
@@ -844,7 +919,11 @@ const panel: Panel = {
       if (destroyed || !active || stones.length === 0) return;
       projectMarkers();
       if (!destroyed && active && win && stones.length > 0 && hasViewReader()) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -854,7 +933,11 @@ const panel: Panel = {
         return;
       }
       if (rafId === 0 && win) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -1322,17 +1405,27 @@ const panel: Panel = {
       }
     };
 
-    doc.addEventListener(ECHO_STONES_EVENT, onEchoStonesEvent);
+    try {
+      doc.addEventListener(ECHO_STONES_EVENT, onEchoStonesEvent);
+    } catch {
+      // Isolate minimal host documents without event listener support.
+    }
 
     // `#959` async startup safety: if `?flags=echo-stones` already marked the document active
     // before `mountUi` ran, activate immediately; always dispatch `ECHO_STONES_READY_EVENT`
     // so the controller replays its latest snapshot.
-    if (doc.documentElement.dataset[ECHO_STONES_DATASET_KEY] === '1') {
+    if (doc.documentElement?.dataset?.[ECHO_STONES_DATASET_KEY] === '1') {
       active = true;
       el.hidden = false;
       ensureDom();
     }
-    doc.dispatchEvent(new CustomEvent(ECHO_STONES_READY_EVENT));
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(ECHO_STONES_READY_EVENT));
+      }
+    } catch {
+      // Isolate throwing replay listeners on mount.
+    }
 
     return {
       render(changed) {
@@ -1345,11 +1438,17 @@ const panel: Panel = {
         destroyed = true;
         active = false;
         stopLoop();
-        doc.removeEventListener(ECHO_STONES_EVENT, onEchoStonesEvent);
+        try {
+          doc.removeEventListener(ECHO_STONES_EVENT, onEchoStonesEvent);
+        } catch {
+          // Ignore teardown errors on minimal host documents.
+        }
         closeComposer();
         returnFocusTo = null;
         markersLayer?.remove();
         markersLayer = null;
+        el.replaceChildren();
+        el.hidden = true;
         stones = [];
         nearest = null;
         playback = null;

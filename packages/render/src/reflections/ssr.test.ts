@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import { unprojectReversedZ } from '../wgsl/depth.ts';
+import { PROBE_WGSL } from './probe.ts';
 import {
+  buildSsrWgsl,
   computeHiZMips,
+  HIZ_WGSL,
   intersectWaterCylinderCamRel,
   intersectWaterPlaneCamRel,
   projectCamRel,
@@ -184,7 +187,66 @@ describe('quarter-trace temporal resolve kernel (#736)', () => {
 
   it('declares SSR specialization overrides and wet-only classify gate (#736)', () => {
     expect(SSR_WGSL).toContain('override SSR_SAME_RES: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_USE_SPEC: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_HIZ_ENABLED: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_TEMPORAL: bool = true;');
+    expect(SSR_WGSL).toContain('override SSR_PROBE_ONLY: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_USE_WATER_DEPTH: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_SPEC_HIZ: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_SPEC_WATER_DEPTH: bool = false;');
+    expect(SSR_WGSL).toContain('fn refineSsrHit(');
+    expect(SSR_WGSL).not.toContain('var<workgroup> wgWetFound');
+    expect(SSR_WGSL).not.toContain('workgroupBarrier()');
     expect(SSR_CLASSIFY_WGSL).toContain('let wetOnly = sp.tile.w > 1.5;');
     expect(SSR_CLASSIFY_WGSL).toContain('if (!wetOnly)');
+    expect(SSR_CLASSIFY_WGSL).not.toContain('atomicAdd(&indirect[8]');
+    expect(SSR_CLASSIFY_WGSL).not.toContain('|| outW != sceneW || outH != sceneH');
+  });
+
+  it('builds shader-f16 variant only when enabled while keeping ray/fade math f32 (#736)', () => {
+    const f32 = buildSsrWgsl(false);
+    expect(f32).toBe(SSR_WGSL);
+    expect(f32).not.toContain('enable f16;');
+
+    const f16 = buildSsrWgsl(true);
+    expect(f16.startsWith('enable f16;\n')).toBe(true);
+    expect(f16).toContain('fn sampleProbe(dir: vec3<f32>, roughness: f32) -> vec3<f16>');
+    expect(f16).toContain('var outCol: vec3<f16>;');
+    expect(f16).toContain('var reflCol: vec3<f16>;');
+    expect(f16).toContain('fn traceSsr(');
+    expect(f16).toContain('-> vec4<f32>');
+    expect(HIZ_WGSL).toContain('textureGather(depthSrc, depthSampler');
+  });
+
+  it('uses 8-wide exact-order parallel hizMip1 prefetch with scalar tail in traceSsr (#736)', () => {
+    const hizLoop = SSR_WGSL.slice(SSR_WGSL.indexOf('let hizSize = sp.hiz.xy;'));
+    expect(hizLoop).toContain('if (i + 7 >= effSteps)');
+    expect(hizLoop).toContain('let cH = textureLoad(hizMip1,');
+    expect(hizLoop).toContain('if (mA || mB || mC || mD || mE || mF || mG || mH)');
+    expect(hizLoop).toContain('sPrev = sH;');
+    expect(hizLoop).toContain('i += 8;');
+    expect(hizLoop).toContain('for (; i < effSteps; i++)');
+    // Both f32 fallback and f16 variant preserve the exact-order 8-wide Hi-Z loop.
+    expect(buildSsrWgsl(true)).toContain('if (mA || mB || mC || mD || mE || mF || mG || mH)');
+  });
+
+  it('guards Metal-3-fast-math-safe ordered-comparison NaN and f16 overflow sanitization in probe.wgsl and ssr.wgsl', () => {
+    expect(PROBE_WGSL).toContain('fn sanitizeProbeRgb(rgb: vec3<f32>) -> vec3<f32>');
+    expect(PROBE_WGSL).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(65504.0))');
+    expect(PROBE_WGSL).toContain('let outCol = sanitizeProbeRgb(mix(groundCol, skyCol, upMix));');
+    expect(PROBE_WGSL).toContain('let blurred = sanitizeProbeRgb(');
+
+    expect(SSR_WGSL).toContain('fn sanitizeSsrRgb(rgb: vec3<f32>) -> vec3<f32>');
+    expect(SSR_WGSL).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(65504.0))');
+    expect(SSR_WGSL).toContain(
+      'sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb)',
+    );
+    const f16 = buildSsrWgsl(true);
+    expect(f16).toContain(
+      'vec3<f16>(sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb))',
+    );
+    expect(f16).toContain(
+      'return vec3<f16>(sanitizeSsrRgb(textureSampleLevel(probeTex, probeSampler, uv, lod).rgb));',
+    );
   });
 });

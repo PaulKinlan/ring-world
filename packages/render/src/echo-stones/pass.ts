@@ -5,13 +5,14 @@
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
 import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
@@ -26,6 +27,7 @@ import {
   ECHO_STONE_INSTANCE_FLOATS,
   ECHO_STONE_VERTEX_BYTES,
   ECHO_STONES_FLAG,
+  ECHO_STONES_HDR_CAP,
   ECHO_STONES_PASS_ORDER,
   type EchoStoneRenderItem,
   MAX_VISIBLE_ECHO_STONES,
@@ -34,17 +36,40 @@ import {
 
 /** Feature flag gating Resonance Echo-Stones (`?flags=echo-stones`). */
 export const flag = ECHO_STONES_FLAG;
+export { ECHO_STONES_HDR_CAP };
 
-/** Composed WGSL source verified by static WGSL lint & tests. */
-export const ECHO_STONES_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  CYLINDER_MATH_WGSL,
-  shadowAtWgsl(1),
-  ambientSampleWgsl(2),
-  echoStonesBodyWgsl,
-);
+const ES_F32_ALIASES = 'alias es_f = f32;\nalias es_v3 = vec3<f32>;';
+const ES_F16_ALIASES = 'enable f16;\nalias es_f = f16;\nalias es_v3 = vec3<f16>;';
+
+/** Composes `EchoStonesPass` WGSL with optional hardware `shader-f16` fragment ALU. */
+export function buildEchoStonesShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? ES_F16_ALIASES : ES_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    shadowAtWgsl(1),
+    ambientSampleWgsl(2),
+    echoStonesBodyWgsl,
+  );
+}
+
+/** Composed `f32` WGSL source verified by static WGSL lint & tests. */
+export const ECHO_STONES_SHADER_WGSL = buildEchoStonesShaderWgsl(false);
+
+/** Composed `shader-f16` WGSL source exported for hardware inspection & testing. */
+export const ECHO_STONES_SHADER_F16_WGSL = buildEchoStonesShaderWgsl(true);
 
 const ECHO_PARAMS_BYTES = 32;
+const ECHO_TIME_WRAP_S = 3600;
+
+// Numeric WebGPU spec bitflags so headless / Node callers without WebGPU globals run cleanly.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x8;
+const GPU_USAGE_INDEX = 0x10;
+const GPU_USAGE_VERTEX = 0x20;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   if (!resource) return;
@@ -69,6 +94,7 @@ export interface EchoStonesPassStats {
   lastDrawCalls: number;
   lastCoalesced: boolean;
   lastBindGroupRebuilds: number;
+  lastUploadedBytes: number;
 }
 
 export class EchoStonesPass implements RenderPass {
@@ -80,6 +106,7 @@ export class EchoStonesPass implements RenderPass {
     lastDrawCalls: 0,
     lastCoalesced: false,
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -98,6 +125,9 @@ export class EchoStonesPass implements RenderPass {
   readonly #monolithPending: [boolean, boolean, boolean, boolean] = [false, false, false, false];
   readonly #ringPipelines: [GPURenderPipeline | null, GPURenderPipeline | null] = [null, null];
   readonly #ringPending: [boolean, boolean] = [false, false];
+  #pendingSpecCount = 0;
+  #pendingWaiters: Array<() => void> = [];
+  #usingF16 = false;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
@@ -115,7 +145,23 @@ export class EchoStonesPass implements RenderPass {
   #drawDistanceM = ECHO_STONE_DRAW_DISTANCE_M;
 
   readonly #scratch = createEchoStonePackScratch(MAX_VISIBLE_ECHO_STONES);
+  readonly #instanceWords = new Uint32Array(
+    this.#scratch.instanceData.buffer,
+    this.#scratch.instanceData.byteOffset,
+    this.#scratch.instanceData.length,
+  );
+  readonly #uploadedInstanceWords = new Uint32Array(
+    MAX_VISIBLE_ECHO_STONES * ECHO_STONE_INSTANCE_FLOATS,
+  );
+  #uploadedInstanceWordCount = -1;
   readonly #paramsData = new Float32Array(8);
+  readonly #paramsWords = new Uint32Array(
+    this.#paramsData.buffer,
+    this.#paramsData.byteOffset,
+    this.#paramsData.length,
+  );
+  readonly #uploadedParamsWords = new Uint32Array(8);
+  #uploadedParamsValid = false;
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -132,6 +178,22 @@ export class EchoStonesPass implements RenderPass {
     colorAttachments: [this.#colorAttachment],
     depthStencilAttachment: this.#depthAttachment,
   };
+
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecCount;
+  }
+
+  /** Resolves once all in-flight specialized pipelines finish (or on destroy/re-init). */
+  waitForPendingPipelines(): Promise<void> {
+    if (this.#pendingSpecCount <= 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.#pendingWaiters.push(resolve);
+    });
+  }
 
   /** Replaces the active Echo-Stone list for the current ring cleanly. */
   setEchoStones(items: readonly EchoStoneRenderItem[] | null): void {
@@ -171,27 +233,25 @@ export class EchoStonesPass implements RenderPass {
     try {
       shadows = ShadowResources.acquire(device);
       ambient = AmbientResources.acquire(device);
-      const mod = device.createShaderModule({
-        label: 'echo-stones',
-        code: ECHO_STONES_SHADER_WGSL,
-      });
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16') === true;
 
       const layout = device.createBindGroupLayout({
         label: 'echo-stones',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -207,10 +267,30 @@ export class EchoStonesPass implements RenderPass {
           ? device.createRenderPipelineAsync(desc)
           : Promise.resolve(device.createRenderPipeline(desc));
 
-      const [monolithPipeline, ringPipeline] = await Promise.all([
-        makePipe(this.#monolithDesc(mod, pipeLayout, true, false)),
-        makePipe(this.#ringDesc(mod, pipeLayout, false)),
-      ]);
+      const compileMain = async (useF16: boolean) => {
+        const nextMod = device.createShaderModule({
+          label: useF16 ? 'echo-stones-f16' : 'echo-stones',
+          code: useF16 ? ECHO_STONES_SHADER_F16_WGSL : ECHO_STONES_SHADER_WGSL,
+        });
+        const [nextMono, nextRing] = await Promise.all([
+          makePipe(this.#monolithDesc(nextMod, pipeLayout, true, false)),
+          makePipe(this.#ringDesc(nextMod, pipeLayout, false)),
+        ]);
+        return { mod: nextMod, monolithPipeline: nextMono, ringPipeline: nextRing };
+      };
+
+      let usingF16 = wantsF16;
+      let compiled: Awaited<ReturnType<typeof compileMain>>;
+      try {
+        compiled = await compileMain(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || this.#initToken !== token || this.#destroyed) {
+          throw err;
+        }
+        usingF16 = false;
+        compiled = await compileMain(false);
+      }
+      const { mod, monolithPipeline, ringPipeline } = compiled;
 
       if (this.#initToken !== token || this.#destroyed) {
         safeRelease(shadows);
@@ -225,7 +305,7 @@ export class EchoStonesPass implements RenderPass {
       vertexBuffer = device.createBuffer({
         label: 'echo-stones-vertices',
         size: vBytes,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_VERTEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(
         vertexBuffer,
@@ -238,7 +318,7 @@ export class EchoStonesPass implements RenderPass {
       indexBuffer = device.createBuffer({
         label: 'echo-stones-indices',
         size: iBytes,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_INDEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(
         indexBuffer,
@@ -251,13 +331,13 @@ export class EchoStonesPass implements RenderPass {
       instanceBuffer = device.createBuffer({
         label: 'echo-stones-instances',
         size: MAX_VISIBLE_ECHO_STONES * ECHO_STONE_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'echo-stones-params',
         size: ECHO_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       if (this.#initToken !== token || this.#destroyed) {
@@ -285,6 +365,10 @@ export class EchoStonesPass implements RenderPass {
       this.#ambient = ambient;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
+      this.#usingF16 = usingF16;
+      this.#uploadedInstanceWordCount = -1;
+      this.#uploadedParamsValid = false;
+      this.stats.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(vertexBuffer);
       safeDestroy(indexBuffer);
@@ -399,6 +483,7 @@ export class EchoStonesPass implements RenderPass {
       const token = this.#initToken;
       const desc = makeDesc(mod, layout);
       if (typeof device.createRenderPipelineAsync === 'function') {
+        this.#pendingSpecCount++;
         void device
           .createRenderPipelineAsync(desc)
           .then((pipe) => {
@@ -410,7 +495,13 @@ export class EchoStonesPass implements RenderPass {
             // Retain base fallback pipeline safely if async specialization fails.
           })
           .finally(() => {
-            if (this.#initToken === token) pending[slot] = false;
+            if (this.#initToken === token) {
+              pending[slot] = false;
+              this.#pendingSpecCount = Math.max(0, this.#pendingSpecCount - 1);
+              if (this.#pendingSpecCount === 0) {
+                this.#flushPendingWaiters();
+              }
+            }
           });
       } else {
         cache[slot] = device.createRenderPipeline(desc);
@@ -468,9 +559,11 @@ export class EchoStonesPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
 
     const baseMonoPipe = this.#monolithPipelines[0];
     const baseRingPipe = this.#ringPipelines[0];
+    const ring = ctx?.ring ?? this.#ring;
     if (
       this.#destroyed ||
       !this.#device ||
@@ -483,7 +576,9 @@ export class EchoStonesPass implements RenderPass {
       !this.#paramsBuffer ||
       !this.#shadows ||
       !this.#ambient ||
-      !this.#ring ||
+      !ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
       this.#items.length === 0 ||
       this.#indexCount <= 0
     ) {
@@ -499,6 +594,21 @@ export class EchoStonesPass implements RenderPass {
       return;
     }
 
+    const hifi = ctx as HifiFrameContext;
+    const shared =
+      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth && hifi.sharedColorPass.encoder
+        ? hifi.sharedColorPass
+        : undefined;
+    if (
+      !shared &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
+    ) {
+      return;
+    }
+
     this.#camPos.ts0 = ctx.view.ts0;
     this.#camPos.s = ctx.view.s;
     this.#camPos.u = ctx.view.u;
@@ -507,12 +617,13 @@ export class EchoStonesPass implements RenderPass {
     const visible = packVisibleEchoStonesInto(
       this.#items,
       this.#camPos,
-      this.#ring.circumferenceM,
+      ring.circumferenceM,
       this.#scratch.instanceData,
       this.#scratch.selIdx,
       this.#scratch.selDistSq,
       this.#drawDistanceM,
       MAX_VISIBLE_ECHO_STONES,
+      ring,
     );
     if (visible <= 0) return;
 
@@ -523,16 +634,34 @@ export class EchoStonesPass implements RenderPass {
       this.#selectMonolithPipeline(ctx.quality !== 'low', this.#reducedMotion) ?? baseMonoPipe;
     const ringPipe = this.#selectRingPipeline(this.#reducedMotion) ?? baseRingPipe;
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instanceData.buffer,
-      this.#scratch.instanceData.byteOffset,
-      visible * ECHO_STONE_INSTANCE_FLOATS * 4,
-    );
+    const wordCount = visible * ECHO_STONE_INSTANCE_FLOATS;
+    let instanceDirty = this.#uploadedInstanceWordCount !== wordCount;
+    if (!instanceDirty) {
+      for (let i = 0; i < wordCount; i++) {
+        if (this.#instanceWords[i] !== this.#uploadedInstanceWords[i]) {
+          instanceDirty = true;
+          break;
+        }
+      }
+    }
+    let uploadedBytes = 0;
+    if (instanceDirty) {
+      const byteLength = wordCount * 4;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.instanceData.buffer,
+        this.#scratch.instanceData.byteOffset,
+        byteLength,
+      );
+      this.#uploadedInstanceWords.set(this.#instanceWords.subarray(0, wordCount));
+      this.#uploadedInstanceWordCount = wordCount;
+      uploadedBytes += byteLength;
+    }
 
     const fadeStart = Math.min(ECHO_STONE_FADE_START_M, this.#drawDistanceM * 0.85);
-    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const rawTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const safeTimeS = this.#reducedMotion ? 0 : floorMod(rawTimeS, ECHO_TIME_WRAP_S);
     const motionScale = this.#reducedMotion ? 0 : 1;
 
     this.#paramsData[0] = this.#drawDistanceM;
@@ -543,44 +672,49 @@ export class EchoStonesPass implements RenderPass {
     this.#paramsData[5] = 0;
     this.#paramsData[6] = 0;
     this.#paramsData[7] = 0;
-    this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+
+    let paramsDirty = !this.#uploadedParamsValid;
+    if (!paramsDirty) {
+      for (let i = 0; i < 8; i++) {
+        if (this.#paramsWords[i] !== this.#uploadedParamsWords[i]) {
+          paramsDirty = true;
+          break;
+        }
+      }
+    }
+    if (paramsDirty) {
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      this.#uploadedParamsWords.set(this.#paramsWords);
+      this.#uploadedParamsValid = true;
+      uploadedBytes += ECHO_PARAMS_BYTES;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     this.#shadows.flush();
 
-    const hifi = ctx as HifiFrameContext;
-    const shared =
-      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (shared) {
         pass = shared.encoder;
         this.stats.lastCoalesced = true;
-        const rawW =
-          hifi.targets &&
-          Number.isFinite(hifi.targets.internalWidth) &&
-          hifi.targets.internalWidth >= 1
-            ? hifi.targets.internalWidth
-            : ctx.width;
-        const rawH =
-          hifi.targets &&
-          Number.isFinite(hifi.targets.internalHeight) &&
-          hifi.targets.internalHeight >= 1
-            ? hifi.targets.internalHeight
-            : ctx.height;
-        const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
-        const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
-        if (fbW > 0 && fbH > 0) {
-          if (typeof pass.setViewport === 'function') {
-            pass.setViewport(0, 0, fbW, fbH, 0, 1);
-          }
-          if (typeof pass.setScissorRect === 'function') {
-            pass.setScissorRect(0, 0, fbW, fbH);
-          }
-        }
+        applySharedColorViewport(
+          pass,
+          hifi.targets?.internalWidth,
+          hifi.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          hifi.targets?.internalWidth,
+          hifi.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
       pass.setBindGroup(0, bg);
@@ -609,9 +743,24 @@ export class EchoStonesPass implements RenderPass {
     this.stats.lastDrawCalls = 2;
   }
 
+  #flushPendingWaiters(): void {
+    const waiters = this.#pendingWaiters;
+    if (waiters.length === 0) return;
+    this.#pendingWaiters = [];
+    for (let i = 0; i < waiters.length; i++) {
+      waiters[i]?.();
+    }
+  }
+
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#pendingSpecCount = 0;
+    this.#flushPendingWaiters();
+    this.#usingF16 = false;
+    this.#uploadedInstanceWordCount = -1;
+    this.#uploadedParamsValid = false;
+    this.stats.lastUploadedBytes = 0;
     try {
       this.#vertexBuffer?.destroy();
     } catch {}

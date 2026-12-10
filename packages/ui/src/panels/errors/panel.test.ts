@@ -2,7 +2,14 @@
 // `packages/ui/src/panels/errors/panel.ts` (#1955).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
-import panel, { ERRORS_CSS, ERRORS_STYLE_ID } from './panel.ts';
+import panel, {
+  ERRORS_CSS,
+  ERRORS_KEPT,
+  ERRORS_STYLE_ID,
+  MAX_ERROR_MSG_LEN,
+  MAX_ERROR_THREAD_LEN,
+  normalizeErrorRecord,
+} from './panel.ts';
 
 class FakeNode {
   readonly ownerDocument: FakeDocument;
@@ -124,16 +131,25 @@ describe('errors/panel (#1955)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, prefers-reduced-motion, and forced-colors CSS rules', () => {
+    expect(ERRORS_CSS).not.toContain('!important');
     expect(ERRORS_CSS).toContain(':focus-visible');
     expect(ERRORS_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(ERRORS_CSS).toContain('html.aw-clean .aw-panel.aw-p-errors');
+    expect(ERRORS_CSS).toContain('body.aw-clean .aw-panel.aw-p-errors');
+    expect(ERRORS_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-errors');
+    expect(ERRORS_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-errors');
+    expect(ERRORS_CSS).toContain('.aw-clean .aw-panel.aw-p-errors');
+    expect(ERRORS_CSS).toContain('overflow-wrap: anywhere');
     expect(ERRORS_CSS).toContain('@media (forced-colors: active)');
-    expect(ERRORS_CSS).toContain('forced-color-adjust: auto');
-    expect(ERRORS_CSS).toContain('Canvas');
-    expect(ERRORS_CSS).toContain('CanvasText');
-    expect(ERRORS_CSS).toContain('ButtonFace');
-    expect(ERRORS_CSS).toContain('ButtonText');
-    expect(ERRORS_CSS).toContain('Highlight');
+    const fcBlock = ERRORS_CSS.slice(ERRORS_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('Canvas');
+    expect(fcBlock).toContain('CanvasText');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Highlight');
+    expect(fcBlock).toContain('color: GrayText;');
   });
 
   it('injects zero styles when empty, ref-counts when errors arrive, and releases on Clear / destroy()', () => {
@@ -189,5 +205,84 @@ describe('errors/panel (#1955)', () => {
     expect(doc.getElementById(ERRORS_STYLE_ID)).not.toBeNull();
     instB.destroy?.();
     expect(doc.getElementById(ERRORS_STYLE_ID)).toBeNull();
+  });
+
+  it('sanitizes malformed/prototype/oversized error records and bounds retained entries', () => {
+    expect(normalizeErrorRecord(null)).toBeNull();
+    expect(normalizeErrorRecord([])).toBeNull();
+    expect(
+      normalizeErrorRecord(Object.create({ k: 'error', th: 'sim', msg: 'leaked' })),
+    ).toBeNull();
+
+    const inheritedFields = Object.assign(Object.create({ th: 'proto', msg: 'proto-msg' }), {
+      k: 'error',
+    });
+    expect(normalizeErrorRecord(inheritedFields)).toEqual({
+      th: 'unknown',
+      msg: 'Unknown error',
+    });
+
+    const sanitized = normalizeErrorRecord({
+      k: 'error',
+      th: ` \u0007sim\t${'x'.repeat(MAX_ERROR_THREAD_LEN + 20)} `,
+      msg: `line1\n\u001b[31mboom\u007f${'y'.repeat(MAX_ERROR_MSG_LEN + 50)}`,
+    });
+    expect(sanitized).not.toBeNull();
+    expect(sanitized?.th.length).toBeLessThanOrEqual(MAX_ERROR_THREAD_LEN);
+    expect(sanitized?.msg.length).toBeLessThanOrEqual(MAX_ERROR_MSG_LEN);
+    expect(sanitized?.th).not.toContain('\u0007');
+    expect(sanitized?.msg).not.toContain('\u001b');
+    expect(sanitized?.msg).not.toContain('\u007f');
+
+    // Surrogate-pair truncation avoids splitting a high surrogate at MAX_ERROR_THREAD_LEN.
+    const emojiTh = normalizeErrorRecord({
+      k: 'error',
+      th: `${'a'.repeat(MAX_ERROR_THREAD_LEN - 1)}🪐tail`,
+      msg: 'ok',
+    });
+    expect(emojiTh?.th.length).toBe(MAX_ERROR_THREAD_LEN - 1);
+
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+    const el = doc.createElement('section');
+    doc.body.append(el);
+    const inst = panel.mount({
+      api: {
+        presets: [],
+        initial: BASE_STATE,
+        dev: true,
+        setTimeScale() {},
+        setTimeOfDay() {},
+        setMode() {},
+      },
+      state: BASE_STATE,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+      invalidate() {},
+    } as unknown as PanelContext);
+
+    // Non-array input and malformed entries never throw.
+    expect(() => inst.records?.(null as unknown as never[])).not.toThrow();
+    const batch = [
+      null,
+      [],
+      Object.create({ k: 'error', th: 'bad', msg: 'bad' }),
+      ...Array.from({ length: ERRORS_KEPT + 10 }, (_, i) => ({
+        t: i,
+        th: 'render',
+        k: 'error',
+        msg: `err-${i}`,
+      })),
+    ];
+    inst.records?.(batch as unknown as never[]);
+    inst.render?.(new Set());
+
+    const items = el.findAll((n) => n.tagName === 'LI');
+    expect(items).toHaveLength(ERRORS_KEPT);
+    const heading = el.findAll((n) => n.tagName === 'H2')[0];
+    expect(heading?.textContent).toBe(`${ERRORS_KEPT + 10} errors`);
+
+    inst.destroy?.();
   });
 });

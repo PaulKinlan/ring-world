@@ -69,9 +69,32 @@ fn fs(@builtin(position) pos: vec4<f32>) -> LutOut {
     warmShift = (vec3<f32>(1.05, 0.46, 0.20) - dayCol) * wAmt * starCol * scale;
   }
 
+  // Keep LUT texels strictly finite inside rgba16float range (Metal-3 ordered finite bounds).
+  let dayInRange = (dayLit >= vec3<f32>(0.0)) & (dayLit <= vec3<f32>(1e20));
+  let daySafe = select(
+    select(vec3<f32>(0.0), vec3<f32>(1024.0), dayLit > vec3<f32>(1e20)),
+    dayLit,
+    dayInRange,
+  );
+  let dayPeak = max(daySafe.r, max(daySafe.g, daySafe.b));
+  let safeDayLit = select(daySafe, daySafe * (1024.0 / max(dayPeak, 1024.0)), dayPeak > 1024.0);
+
+  let warmInRange = (warmShift >= vec3<f32>(-1e20)) & (warmShift <= vec3<f32>(1e20));
+  let warmOver = warmShift > vec3<f32>(1e20);
+  let warmUnder = warmShift < vec3<f32>(-1e20);
+  let warmSafe = select(
+    select(select(vec3<f32>(0.0), vec3<f32>(-1024.0), warmUnder), vec3<f32>(1024.0), warmOver),
+    warmShift,
+    warmInRange,
+  );
+  let warmAbs = abs(warmSafe);
+  let warmPeak = max(warmAbs.r, max(warmAbs.g, warmAbs.b));
+  let safeWarmShift = select(warmSafe, warmSafe * (1024.0 / max(warmPeak, 1024.0)), warmPeak > 1024.0);
+  let safeT = select(1.0, clamp(T, 0.0, 1.0), T >= 0.0 && T <= 1.0);
+
   var out: LutOut;
-  out.transmittance = vec4<f32>(T, T, T, 1.0);
-  out.dayScatter = vec4<f32>(dayLit, 1.0 - T);
-  out.warmDelta = vec4<f32>(warmShift, T);
+  out.transmittance = vec4<f32>(safeT, safeT, safeT, 1.0);
+  out.dayScatter = vec4<f32>(safeDayLit, 1.0 - safeT);
+  out.warmDelta = vec4<f32>(safeWarmShift, safeT);
   return out;
 }

@@ -14,7 +14,11 @@ import { ShadowResources } from '../shadows/resources.ts';
 import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/octahedral.ts';
 import { buildStampAtlasTexture } from './atlas.ts';
-import { createWorldMarkingsPass } from './pass.ts';
+import {
+  createWorldMarkingsPass,
+  WORLD_MARKINGS_SHADER_F16_WGSL,
+  WORLD_MARKINGS_SHADER_WGSL,
+} from './pass.ts';
 import {
   MARKING_ATLAS_SIZE,
   MARKING_PIGMENT_IDS,
@@ -171,6 +175,20 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     const ring = makeRing();
     const pass = createWorldMarkingsPass();
     await pass.init(device, ring);
+    const hasF16 = device.features.has('shader-f16');
+    expect(pass.usingF16).toBe(hasF16);
+
+    // Verify both pure-f32 fallback and conditional shader-f16 modules compile cleanly.
+    const f32Info = await device
+      .createShaderModule({ label: 'wm-f32-check', code: WORLD_MARKINGS_SHADER_WGSL })
+      .getCompilationInfo();
+    expect(f32Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+    if (hasF16) {
+      const f16Info = await device
+        .createShaderModule({ label: 'wm-f16-check', code: WORLD_MARKINGS_SHADER_F16_WGSL })
+        .getCompilationInfo();
+      expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+    }
 
     const colorTex = device.createTexture({
       size: { width: W, height: H },
@@ -461,9 +479,10 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
       expect(shadowedChalk[0]).toBeLessThan(hifiChalk[0] * 0.45);
       expect(shadowedChalk[0]).toBeGreaterThan(baseWall[0] + 0.01);
 
-      // Under dark shadow + full GTAO occlusion, indirect ambient darkens further.
+      // Under dark shadow + full GTAO occlusion, indirect ambient darkens further and WM_HAS_AMBIENT activates.
       ambient.setPacked(darkAoTex.createView(), 1.0);
       const occludedChalk = await renderScenario({ markings: [freshChalk], useNr: true });
+      expect(pass.lastSpecKey).toBe(9);
       expect(occludedChalk[0]).toBeLessThan(shadowedChalk[0] * 0.7);
     } finally {
       shadows.setCloudShadow(null);
@@ -471,6 +490,18 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
       darkShadowTex.destroy();
       darkAoTex.destroy();
     }
+
+    // 9. Specialization key transitions & horizon distance fade (WM_HAS_DIST_FADE guard):
+    // near chalk at 3 m -> specKey=1 (nr=1, em=0, distFade=0); far chalk at 144 m -> specKey=5 (distFade=1) attenuates smoothly.
+    await renderScenario({ markings: [freshChalk], useNr: true });
+    expect(pass.lastSpecKey).toBe(1);
+    const horizonChalk = await renderScenario({
+      markings: [{ ...freshChalk, pos: { ts0: 0, s: 148, u: 0, h: 2.0 }, radiusM: 4.0 }],
+      useNr: true,
+      wallCenterS: 148,
+    });
+    expect(pass.lastSpecKey).toBe(5);
+    expect(horizonChalk[0]).toBeLessThan(hifiChalk[0]);
 
     pass.destroy();
     colorTex.destroy();
@@ -779,6 +810,7 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     // Warm up Apple Metal GPU DVFS clock to steady-state active frequency before timing.
     if (!software) {
       await benchRes(highW, highH, true, decals64);
+      await pass.waitForPendingPipelines();
       await benchRes(highW, highH, true, decals64);
     }
 
@@ -787,9 +819,11 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     const fhdHifi = await benchRes(highW, highH, true, decals64);
     const hdM1 = await benchRes(lowW, lowH, false, decals64);
     const fhdM1 = await benchRes(highW, highH, false, decals64);
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
 
     console.log(
-      `[world-markings gpu] adapter=${software ? 'software' : 'hardware'} ts=${hdHifi.hasTimestamp} atlas=${atlasMs.toFixed(2)}ms | empty(${highW}x${highH})=${emptyFhd.p50.toFixed(3)}ms | ${lowW}x${lowH}(hifi,64): p50=${hdHifi.p50.toFixed(3)}ms p95=${hdHifi.p95.toFixed(3)}ms | ${highW}x${highH}(hifi,64): p50=${fhdHifi.p50.toFixed(3)}ms p95=${fhdHifi.p95.toFixed(3)}ms | ${lowW}x${lowH}(m1,64): p50=${hdM1.p50.toFixed(3)}ms p95=${hdM1.p95.toFixed(3)}ms | ${highW}x${highH}(m1,64): p50=${fhdM1.p50.toFixed(3)}ms p95=${fhdM1.p95.toFixed(3)}ms`,
+      `[world-markings gpu] adapter=${software ? 'software' : 'hardware'} f16=${pass.usingF16} ts=${hdHifi.hasTimestamp} atlas=${atlasMs.toFixed(2)}ms | empty(${highW}x${highH})=${emptyFhd.p50.toFixed(3)}ms | ${lowW}x${lowH}(hifi,64): p50=${hdHifi.p50.toFixed(3)}ms p95=${hdHifi.p95.toFixed(3)}ms | ${highW}x${highH}(hifi,64): p50=${fhdHifi.p50.toFixed(3)}ms p95=${fhdHifi.p95.toFixed(3)}ms | ${lowW}x${lowH}(m1,64): p50=${hdM1.p50.toFixed(3)}ms p95=${hdM1.p95.toFixed(3)}ms | ${highW}x${highH}(m1,64): p50=${fhdM1.p50.toFixed(3)}ms p95=${fhdM1.p95.toFixed(3)}ms`,
     );
 
     querySet?.destroy();

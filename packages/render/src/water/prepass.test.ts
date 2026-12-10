@@ -311,6 +311,173 @@ describe('WaterPass prepass scheduling and stride-2 mid-range mesh (#794)', () =
       pass.preparePrepass(mkHighCtx(4));
       expect(pass.hasPrepassWork).toBe(false);
 
+      // High-altitude flight > PREPASS_WATER_MAX_DIST_M directly above wet tiles skips prepass
+      // via 3D clearance while still rendering the water lit pass cleanly.
+      pass.clearTiles();
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'stormy-sea'),
+      );
+      litDraws.length = 0;
+      const mkOrbitCtx = (frameSeq: number): WaterFrameContext =>
+        ({
+          ...mkCtx(frameSeq),
+          origin: { absS: 32, u: 32, h: 1950 },
+          view: { ts0: 0, s: 32, u: 32, h: 1950, yaw: 0, pitch: -1.45, fovRad: 1.0 },
+          passes: [reflPass],
+        }) as unknown as WaterFrameContext;
+      pass.preparePrepass(mkOrbitCtx(5));
+      expect(pass.hasPrepassWork).toBe(false);
+      pass.encode(mkOrbitCtx(5));
+      expect(litDraws).toHaveLength(1);
+      expect(litDraws[0]?.instanceCount).toBe(1);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('splits deep 100%-wet tiles into Early-Z no-discard prepass draws and promotes flat >= 260 m open water to coarse (#794)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 0x04, COPY_DST: 0x02 });
+
+    try {
+      const ring = debugRing();
+      const createdDescs: GPURenderPipelineDescriptor[] = [];
+      const createdPipes = new Map<GPURenderPipeline, GPURenderPipelineDescriptor>();
+      const prepassCalls: Array<{
+        constants: Record<string, number> | undefined;
+        indexCount: number;
+        instanceCount: number;
+      }> = [];
+      let activePipe: GPURenderPipeline | null = null;
+      const prepassEncoder = {
+        setPipeline: vi.fn((p: GPURenderPipeline) => {
+          activePipe = p;
+        }),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn((indexCount: number, instanceCount = 1) => {
+          const desc = activePipe ? createdPipes.get(activePipe) : undefined;
+          prepassCalls.push({
+            constants: desc?.fragment?.constants as Record<string, number> | undefined,
+            indexCount,
+            instanceCount,
+          });
+        }),
+      } as unknown as GPURenderPassEncoder;
+
+      const device = {
+        limits: { maxTextureArrayLayers: 64 },
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => {
+          const p = { tag: desc.label } as unknown as GPURenderPipeline;
+          createdDescs.push(desc);
+          createdPipes.set(p, desc);
+          return p;
+        }),
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        createTexture: vi.fn(
+          () =>
+            ({
+              createView: () => ({}) as GPUTextureView,
+              destroy: vi.fn(),
+            }) as unknown as GPUTexture,
+        ),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({
+        initialQuality: 'high',
+        cacheCapacity: 16,
+        farFadeStartM: 4800,
+        farFadeEndM: 5520,
+      });
+      await pass.init(device, ring);
+
+      // 1. Deep 100%-wet open sea at near range (ts=0) + >= 260 m flat sea (ts=6 -> 384 m) + mixed shoreline (ts=1).
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'stormy-sea'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 6, tu: 0 }, 'stormy-sea'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 1, tu: 0 }, 'river-bend'),
+      );
+
+      const ctx = {
+        device,
+        encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        width: 1920,
+        height: 1080,
+        quality: 'high',
+        timeS: 1,
+        frameSeq: 1,
+        ring,
+        origin: { absS: 0, u: 0, h: 12 },
+        view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.05, fovRad: 1.0 },
+        passes: [{ order: PASS_ORDER.reflections, name: 'reflections' }],
+      } as unknown as WaterFrameContext;
+
+      pass.preparePrepass(ctx);
+      expect(pass.hasPrepassWork).toBe(true);
+      pass.prepass(ctx, prepassEncoder);
+
+      const fineCount = buildTerrainGridMesh(64).indexCount;
+      const coarseCount = buildTerrainCoarseIndices(64, 4).length;
+      const noDiscDraws = prepassCalls.filter((c) => c.constants?.W_PREPASS_DISCARD === 0);
+      const discDraws = prepassCalls.filter((c) => c.constants?.W_PREPASS_DISCARD === 1);
+      // Both calm-sea tiles use Early-Z (W_PREPASS_DISCARD: 0); the >= 260 m flat tile promotes to coarse (stride-4).
+      expect(noDiscDraws).toHaveLength(2);
+      expect(noDiscDraws.map((d) => d.indexCount)).toEqual([fineCount, coarseCount]);
+      expect(noDiscDraws[0]?.constants).toMatchObject({
+        W_HAS_ONEILL_PREPASS: 0,
+        W_HAS_FAR_PREPASS: 0,
+        W_PREPASS_DISCARD: 0,
+      });
+      // Mixed river-bend stays in discard group on the fine mesh.
+      expect(discDraws).toHaveLength(1);
+      expect(discDraws[0]?.indexCount).toBe(fineCount);
+
+      // When a prepass tile's far corner exceeds farFadeStartM, W_HAS_FAR_PREPASS and discard stay enabled.
+      const shortFadePass = createWaterPass({
+        initialQuality: 'high',
+        cacheCapacity: 16,
+        farFadeStartM: 300,
+        farFadeEndM: 420,
+      });
+      await shortFadePass.init(device, ring);
+      shortFadePass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 6, tu: 0 }, 'stormy-sea'),
+      );
+      prepassCalls.length = 0;
+      const shortCtx = { ...ctx, frameSeq: 2 } as unknown as WaterFrameContext;
+      shortFadePass.preparePrepass(shortCtx);
+      shortFadePass.prepass(shortCtx, prepassEncoder);
+      expect(prepassCalls).toHaveLength(1);
+      expect(prepassCalls[0]?.constants).toMatchObject({
+        W_HAS_ONEILL_PREPASS: 0,
+        W_HAS_FAR_PREPASS: 1,
+        W_PREPASS_DISCARD: 1,
+      });
+
+      shortFadePass.destroy();
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();

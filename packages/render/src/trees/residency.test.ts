@@ -23,12 +23,16 @@ import { debugRing } from '../debug/ring.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
 import {
   createPlantSelectScratch,
+  isPlantSpanStrictlyInOneillLand,
+  isPlantSpanStrictlyInOneillWindow,
+  isTreePosInOneillWindow,
   PACKED_TREE_INSTANCE_BYTES,
   PACKED_TREE_INSTANCE_U32S,
   PlantResidency,
   PlantTilePool,
   packPlantTile,
   selectPlantTilesInto,
+  treeOneillBandPairCount,
   unpackPlantInstance,
 } from './residency.ts';
 
@@ -366,5 +370,228 @@ describe('PlantResidency streaming order and upload budget', () => {
       channel.port1.close();
       channel.port2.close();
     }
+  });
+
+  it('does not pin behind-camera distant tiles so extended flying wedges can evict old slots cleanly', async () => {
+    const pool = new DeferredJobClient();
+    const residency = new PlantResidency(pool, { capacity: 2, maxOutstanding: 8 });
+
+    // Preload two distant tiles at frame 1 (both behind the camera at frame 2).
+    residency.preload(
+      makePlantTile('ring-fly', 0, 0, 16),
+      { count: 16, minH: 0, maxH: 10, variantMaskLo: 1, variantMaskHi: 0 },
+      1,
+    );
+    residency.preload(
+      makePlantTile('ring-fly', 1, 0, 16),
+      { count: 16, minH: 0, maxH: 10, variantMaskLo: 1, variantMaskHi: 0 },
+      1,
+    );
+    expect(residency.pool.size).toBe(2);
+
+    // Frame 2: both resident tiles are behind camera (`inView: false`) while a new forward tile
+    // (`inView: true`) streams in. Behind-camera slots must remain evictable instead of deadlocking.
+    const selected = [
+      {
+        key: { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 },
+        keyStr: '2/0/0',
+        originCamRelS: -1200,
+        originCamRelU: 0,
+        minDistM: 1200,
+        maxDistM: 1456,
+        inView: false,
+      },
+      {
+        key: { level: PLANT_TILE_LEVEL, ts: 1, tu: 0 },
+        keyStr: '2/1/0',
+        originCamRelS: -944,
+        originCamRelU: 0,
+        minDistM: 944,
+        maxDistM: 1200,
+        inView: false,
+      },
+      {
+        key: { level: PLANT_TILE_LEVEL, ts: 16, tu: 0 },
+        keyStr: '2/16/0',
+        originCamRelS: 3840,
+        originCamRelU: 0,
+        minDistM: 3840,
+        maxDistM: 4096,
+        inView: true,
+      },
+    ];
+
+    residency.update(selected, selected.length, 'ring-fly', 2, 16, 1024 * 1024, () => undefined);
+    expect(pool.submitted).toHaveLength(1);
+    const req = pool.submitted[0];
+    if (!req) throw new Error('expected forward tile request');
+    req.resolve({ kind: 'plants', data: makePlantTile('ring-fly', 16, 0, 16) });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const draws = residency.update(
+      selected,
+      selected.length,
+      'ring-fly',
+      3,
+      32,
+      1024 * 1024,
+      () => ({ count: 16, minH: 0, maxH: 10, variantMaskLo: 1, variantMaskHi: 0 }),
+    );
+    expect(draws).toHaveLength(1);
+    expect(draws[0]?.selected.keyStr).toBe('2/16/0');
+    expect(residency.pool.evictions).toBe(1);
+  });
+
+  it('excludes O’Neill Option B window strips in selectPlantTilesInto and packPlantTile while keeping land & Option A intact', () => {
+    const bandedRing: RingSpec = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480, // 80 level-2 (256 m) tiles; 3 pairs -> 3,413.33 m per 60 deg strip
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const optionARing: RingSpec = {
+      ...bandedRing,
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+    };
+    const C = bandedRing.circumferenceM;
+
+    // Pure span predicates: Strip 0 Land [0, 3413.33), Strip 1 Window [3413.33, 6826.67).
+    expect(isPlantSpanStrictlyInOneillWindow(4_096, 4_352, C, 0)).toBe(false);
+    expect(isPlantSpanStrictlyInOneillLand(4_096, 4_352, C, 0)).toBe(true);
+    expect(isPlantSpanStrictlyInOneillWindow(1_024, 1_280, C, 3)).toBe(false);
+    expect(isPlantSpanStrictlyInOneillLand(1_024, 1_280, C, 3)).toBe(true);
+    expect(isPlantSpanStrictlyInOneillWindow(4_096, 4_352, C, 3)).toBe(true);
+    expect(isPlantSpanStrictlyInOneillLand(4_096, 4_352, C, 3)).toBe(false);
+    // Tile ts = 13 covers [3328, 3584) straddling p = 0.5 at 3413.33 m -> neither pure window nor pure land.
+    expect(isPlantSpanStrictlyInOneillWindow(13 * 256, 14 * 256, C, 3)).toBe(false);
+    expect(isPlantSpanStrictlyInOneillLand(13 * 256, 14 * 256, C, 3)).toBe(false);
+
+    // Tile selection around the p = 0.5 boundary (s = 3,413.33 m, ts0 = 53, s = 21.33 m):
+    const scratch = createPlantSelectScratch();
+    const bandedCount = selectPlantTilesInto(
+      {
+        ring: bandedRing,
+        cam: { ts0: 53, s: 21.3333, u: 0, h: 12 },
+        maxDistM: 1_500,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 16 / 9,
+        frustumCull: false,
+      },
+      scratch,
+    );
+    expect(bandedCount).toBeGreaterThan(0);
+    let sawBoundaryTile = false;
+    for (let i = 0; i < bandedCount; i++) {
+      const sel = scratch.tiles[i];
+      if (!sel) continue;
+      const s0 = sel.key.ts * 256;
+      expect(isPlantSpanStrictlyInOneillWindow(s0, s0 + 256, C, 3)).toBe(false);
+      if (sel.key.ts === 13 && sel.key.tu === 0) sawBoundaryTile = true;
+    }
+    expect(sawBoundaryTile).toBe(true);
+
+    // Option A selects strictly more tiles (including the window-zone tiles ts = 14..18).
+    const optACount = selectPlantTilesInto(
+      {
+        ring: optionARing,
+        cam: { ts0: 53, s: 21.3333, u: 0, h: 12 },
+        maxDistM: 1_500,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 16 / 9,
+        frustumCull: false,
+      },
+      scratch,
+    );
+    expect(optACount).toBeGreaterThan(bandedCount);
+
+    // packPlantTile on boundary-straddling tile ts = 13 [3328, 3584) with 2 land trees + 2 window trees:
+    const instances = new Float32Array(4 * PLANT_INSTANCE_FLOATS);
+    const setTree = (idx: number, ds: number) => {
+      const o = idx * PLANT_INSTANCE_FLOATS;
+      instances[o + PLANT_FIELD.ds] = ds;
+      instances[o + PLANT_FIELD.du] = 64;
+      instances[o + PLANT_FIELD.h] = 10;
+      instances[o + PLANT_FIELD.yaw] = 0.5;
+      instances[o + PLANT_FIELD.scale] = 1.2;
+      instances[o + PLANT_FIELD.species] = 0;
+      instances[o + PLANT_FIELD.variant] = 0;
+      instances[o + PLANT_FIELD.tint] = 0.5;
+    };
+    setTree(0, 20); // worldS = 3348 < 3413.33 -> Land (keep)
+    setTree(1, 70); // worldS = 3398 < 3413.33 -> Land (keep)
+    setTree(2, 120); // worldS = 3448 >= 3413.33 -> Window (drop)
+    setTree(3, 220); // worldS = 3548 >= 3413.33 -> Window (drop)
+    const straddleTile: PlantTile = {
+      ringKey: 'w:banded',
+      key: { level: PLANT_TILE_LEVEL, ts: 13, tu: 0 },
+      count: 4,
+      instances,
+    };
+    const out = new Uint32Array(16 * PACKED_TREE_INSTANCE_U32S);
+    const slotOf = () => 0;
+    const unfiltered = packPlantTile(straddleTile, out, slotOf, null);
+    expect(unfiltered.count).toBe(4);
+    const filtered = packPlantTile(straddleTile, out, slotOf, { circumferenceM: C, bandPairs: 3 });
+    expect(filtered.count).toBe(2);
+    expect(unpackPlantInstance(out, 0).ds).toBeCloseTo(20, 1);
+    expect(unpackPlantInstance(out, 1).ds).toBeCloseTo(70, 1);
+
+    // Pure window tile ts = 16 [4096, 4352) packs to 0 instances in O(1).
+    const windowTile: PlantTile = {
+      ringKey: 'w:banded',
+      key: { level: PLANT_TILE_LEVEL, ts: 16, tu: 0 },
+      count: 4,
+      instances,
+    };
+    expect(packPlantTile(windowTile, out, slotOf, { circumferenceM: C, bandPairs: 3 }).count).toBe(
+      0,
+    );
+
+    // Defaulted oneill-banded-v1 (ends: 'caps', omitted bands) resolves to 3 pairs (3L+3W),
+    // excludes glass-bay tiles in selectPlantTilesInto, and wraps multi-tile RingPos cleanly.
+    const defaultedBandedRing: RingSpec = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+    };
+    expect(treeOneillBandPairCount(debugRing())).toBe(0);
+    expect(treeOneillBandPairCount(optionARing)).toBe(0);
+    expect(treeOneillBandPairCount(bandedRing)).toBe(3);
+    expect(treeOneillBandPairCount({ ...bandedRing, bands: 3 })).toBe(3);
+    expect(treeOneillBandPairCount(defaultedBandedRing)).toBe(3);
+
+    // Multi-tile wrap-safe predicate: s = 1024 m (Land -> false), s = 4096 m (Window -> true),
+    // wrapped across +1 full circumference (ts0 = 20480/64 + 64 = 384 -> Window -> true).
+    expect(isTreePosInOneillWindow(defaultedBandedRing, { ts0: 16, s: 0 })).toBe(false);
+    expect(isTreePosInOneillWindow(defaultedBandedRing, { ts0: 64, s: 0 })).toBe(true);
+    expect(isTreePosInOneillWindow(defaultedBandedRing, { ts0: 384, s: 0 })).toBe(true);
+    expect(isTreePosInOneillWindow(optionARing, { ts0: 64, s: 0 })).toBe(false);
+
+    const defaultedCount = selectPlantTilesInto(
+      {
+        ring: defaultedBandedRing,
+        cam: { ts0: 53, s: 21.3333, u: 0, h: 12 },
+        maxDistM: 1_500,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 1.6,
+        frustumCull: false,
+      },
+      scratch,
+    );
+    expect(defaultedCount).toBe(bandedCount);
   });
 });

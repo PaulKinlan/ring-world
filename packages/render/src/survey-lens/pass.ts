@@ -13,6 +13,7 @@ import {
   applySharedColorViewport,
   createSharedColorPipelines,
   type HifiFrameContext,
+  READ_ONLY_DEPTH_STENCIL,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
@@ -38,6 +39,12 @@ export const SURVEY_LENS_SHADER_WGSL = composeWgsl(
   lensBodyWgsl,
 );
 
+// Numeric WebGPU spec bitflags so headless Node unit tests never require DOM globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+
 const ALPHA_BLEND: GPUBlendState = {
   color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
   alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
@@ -53,6 +60,7 @@ export class SurveyLensPass implements RenderPass {
     lastMode: 'standard',
     lastRangeM: 0,
     lastMarkerCount: 0,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -60,6 +68,11 @@ export class SurveyLensPass implements RenderPass {
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #baseDesc: GPURenderPipelineDescriptor | null = null;
+  readonly #specPipes = new Map<number, GPURenderPipeline>();
+  readonly #specPending = new Set<number>();
+  #pendingSpecCount = 0;
+  readonly #specWaiters = new Set<() => void>();
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -70,6 +83,13 @@ export class SurveyLensPass implements RenderPass {
   #lensState: SurveyLensState | null = null;
   #reducedMotion = false;
   readonly #uniforms = new Float32Array(SURVEY_LENS_UNIFORM_FLOATS);
+  readonly #uniformWords = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    SURVEY_LENS_UNIFORM_FLOATS,
+  );
+  readonly #uploadedUniformWords = new Uint32Array(SURVEY_LENS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -82,12 +102,31 @@ export class SurveyLensPass implements RenderPass {
 
   /** Updates active lens configuration (`null` or `{ active: false }` disables rendering at 0 cost). */
   setLensState(state: SurveyLensState | null): void {
-    this.#lensState = state;
+    this.#lensState = state && typeof state === 'object' && !Array.isArray(state) ? state : null;
   }
 
   /** Freezes animated scan sweeps and pulses cleanly when `prefers-reduced-motion` is enabled. */
   setReducedMotion(reduced: boolean): void {
-    this.#reducedMotion = reduced;
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  /** Number of async specialized pipeline variants currently compiling. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecCount;
+  }
+
+  /** Resolves once all in-flight specialized async pipeline compiles settle (or pass is destroyed). */
+  waitForPendingPipelines(): Promise<void> {
+    if (this.#pendingSpecCount === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.#specWaiters.add(resolve);
+    });
+  }
+
+  #notifySpecWaiters(): void {
+    if (this.#pendingSpecCount !== 0) return;
+    for (const resolve of this.#specWaiters) resolve();
+    this.#specWaiters.clear();
   }
 
   #releaseResources(): void {
@@ -98,11 +137,18 @@ export class SurveyLensPass implements RenderPass {
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
+    this.#baseDesc = null;
+    this.#specPipes.clear();
+    this.#specPending.clear();
+    this.#pendingSpecCount = 0;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#device = null;
+    this.#hasUploadedUniforms = false;
+    this.stats.lastUploadedBytes = 0;
+    this.#notifySpecWaiters();
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -120,24 +166,33 @@ export class SurveyLensPass implements RenderPass {
       const layout = device.createBindGroupLayout({
         label: 'survey-lens',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+          {
+            binding: 0,
+            visibility: GPU_STAGE_FRAGMENT | GPU_STAGE_VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_FRAGMENT | GPU_STAGE_VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
         ],
       });
+      const baseDesc: GPURenderPipelineDescriptor = {
+        label: 'survey-lens',
+        layout: device.createPipelineLayout({ label: 'survey-lens', bindGroupLayouts: [layout] }),
+        vertex: { module: mod, entryPoint: 'vs' },
+        fragment: {
+          module: mod,
+          entryPoint: 'fs',
+          targets: [{ format: SCENE_COLOR_FORMAT, blend: ALPHA_BLEND }],
+        },
+        primitive: { topology: 'triangle-list' },
+      };
       const pipes = await createSharedColorPipelines(
         device,
-        {
-          label: 'survey-lens',
-          layout: device.createPipelineLayout({ label: 'survey-lens', bindGroupLayouts: [layout] }),
-          vertex: { module: mod, entryPoint: 'vs' },
-          fragment: {
-            module: mod,
-            entryPoint: 'fs',
-            targets: [{ format: SCENE_COLOR_FORMAT, blend: ALPHA_BLEND }],
-          },
-          primitive: { topology: 'triangle-list' },
-        },
+        baseDesc,
         () => this.#destroyed || token !== this.#initToken,
       );
       if (!pipes) return;
@@ -145,7 +200,7 @@ export class SurveyLensPass implements RenderPass {
       paramsBuffer = device.createBuffer({
         label: 'survey-lens-uniforms',
         size: SURVEY_LENS_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -155,6 +210,7 @@ export class SurveyLensPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
+      this.#baseDesc = baseDesc;
       this.#pipeline = pipes.depthless;
       this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
@@ -174,13 +230,48 @@ export class SurveyLensPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.stats.lastDrawn = false;
     this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
-    const ring = this.#ring;
-    if (this.#destroyed || !device || !pipeline || !layout || !paramsBuffer || !ring) {
+    const ring = ctx?.ring ?? this.#ring;
+    if (
+      this.#destroyed ||
+      !device ||
+      !pipeline ||
+      !layout ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.depthView
+    ) {
+      return;
+    }
+
+    const hifi = ctx as HifiFrameContext;
+    const rawW =
+      hifi.targets?.internalWidth !== undefined &&
+      Number.isFinite(hifi.targets.internalWidth) &&
+      hifi.targets.internalWidth >= 1
+        ? hifi.targets.internalWidth
+        : ctx.width;
+    const rawH =
+      hifi.targets?.internalHeight !== undefined &&
+      Number.isFinite(hifi.targets.internalHeight) &&
+      hifi.targets.internalHeight >= 1
+        ? hifi.targets.internalHeight
+        : ctx.height;
+    if (!(Number.isFinite(rawW) && rawW > 0) || !(Number.isFinite(rawH) && rawH > 0)) {
+      return;
+    }
+
+    const shared = hifi.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const useShared = Boolean(shared?.encoder && sharedPipe);
+    if (!useShared && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function')) {
       return;
     }
 
@@ -196,13 +287,27 @@ export class SurveyLensPass implements RenderPass {
     this.stats.lastMarkerCount = packed.markerCount;
     if (!packed.active) return;
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      SURVEY_LENS_UNIFORM_BYTES,
-    );
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < SURVEY_LENS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#uploadedUniformWords[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      this.#uploadedUniformWords.set(this.#uniformWords);
+      this.#hasUploadedUniforms = true;
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        SURVEY_LENS_UNIFORM_BYTES,
+      );
+      this.stats.lastUploadedBytes = SURVEY_LENS_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
@@ -222,10 +327,24 @@ export class SurveyLensPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const hifi = ctx as HifiFrameContext;
-    const shared = hifi.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    const markerCount = Math.min(4, Math.max(0, packed.markerCount | 0));
+    const hasPulse = (this.#uniforms[8] ?? 0) > 0;
+    const hasContour = (this.#uniforms[4] ?? 0) > 1e-4;
+    const hasHydro = (this.#uniforms[5] ?? 0) > 1e-4;
+    const hasRuin = (this.#uniforms[6] ?? 0) > 1e-4;
+
+    if (useShared && shared && sharedPipe) {
+      const isRoDepth = shared.hasDepth && shared.hasReadOnlyDepth === true;
+      const activePipe = this.#pipelineFor(
+        device,
+        markerCount,
+        hasPulse,
+        hasContour,
+        hasHydro,
+        hasRuin,
+        isRoDepth,
+        sharedPipe,
+      );
       applySharedColorViewport(
         shared.encoder,
         hifi.targets?.internalWidth,
@@ -233,7 +352,7 @@ export class SurveyLensPass implements RenderPass {
         ctx.width,
         ctx.height,
       );
-      shared.encoder.setPipeline(sharedPipe);
+      shared.encoder.setPipeline(activePipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
       this.stats.lastDrawn = true;
@@ -241,18 +360,103 @@ export class SurveyLensPass implements RenderPass {
       return;
     }
 
+    const activePipe = this.#pipelineFor(
+      device,
+      markerCount,
+      hasPulse,
+      hasContour,
+      hasHydro,
+      hasRuin,
+      false,
+      pipeline,
+    );
     this.#colorAttachment.view = ctx.colorView;
     let rp: GPURenderPassEncoder | null = null;
     try {
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      applySharedColorViewport(
+        rp,
+        hifi.targets?.internalWidth,
+        hifi.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      rp.setPipeline(activePipe);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);
       this.stats.lastDrawn = true;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
+  }
+
+  #pipelineFor(
+    device: GPUDevice,
+    markerCount: number,
+    hasPulse: boolean,
+    hasContour: boolean,
+    hasHydro: boolean,
+    hasRuin: boolean,
+    isReadOnlyDepth: boolean,
+    fallback: GPURenderPipeline,
+  ): GPURenderPipeline {
+    const key =
+      (isReadOnlyDepth ? 128 : 0) |
+      ((markerCount & 7) << 4) |
+      (hasPulse ? 8 : 0) |
+      (hasContour ? 4 : 0) |
+      (hasHydro ? 2 : 0) |
+      (hasRuin ? 1 : 0);
+    const cached = this.#specPipes.get(key);
+    if (cached) return cached;
+    const baseDesc = this.#baseDesc;
+    if (
+      !this.#specPending.has(key) &&
+      baseDesc?.fragment &&
+      typeof device.createRenderPipelineAsync === 'function'
+    ) {
+      this.#specPending.add(key);
+      this.#pendingSpecCount++;
+      const token = this.#initToken;
+      const desc: GPURenderPipelineDescriptor = {
+        ...baseDesc,
+        label: isReadOnlyDepth ? 'survey-lens (ro-depth)' : 'survey-lens',
+        ...(isReadOnlyDepth ? { depthStencil: READ_ONLY_DEPTH_STENCIL } : {}),
+        fragment: {
+          ...baseDesc.fragment,
+          constants: {
+            SL_USE_SPEC: 1,
+            SL_MARKER_COUNT: markerCount,
+            SL_HAS_PULSE: hasPulse ? 1 : 0,
+            SL_HAS_CONTOUR: hasContour ? 1 : 0,
+            SL_HAS_HYDRO: hasHydro ? 1 : 0,
+            SL_HAS_RUIN: hasRuin ? 1 : 0,
+          },
+        },
+      };
+      device.createRenderPipelineAsync(desc).then(
+        (pipe) => {
+          if (token === this.#initToken && !this.#destroyed) {
+            this.#specPipes.set(key, pipe);
+            this.#specPending.delete(key);
+            this.#pendingSpecCount = Math.max(0, this.#pendingSpecCount - 1);
+            this.#notifySpecWaiters();
+          }
+        },
+        () => {
+          if (token === this.#initToken && !this.#destroyed) {
+            this.#specPending.delete(key);
+            this.#pendingSpecCount = Math.max(0, this.#pendingSpecCount - 1);
+            this.#notifySpecWaiters();
+          }
+        },
+      );
+    }
+    return fallback;
   }
 
   destroy(): void {

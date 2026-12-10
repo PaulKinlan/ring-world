@@ -42,9 +42,15 @@ interface CueRule {
   readonly enterThreshold: number;
   readonly exitThreshold: number;
   readonly airRequired: boolean;
+  /** True when sound conducts directly through water while submerged even without air. */
+  readonly underwaterConduction?: boolean;
   readonly maxSubmerged: number;
   readonly measure: (p: Readonly<SoundscapeParams>) => number;
   readonly pan: (p: Readonly<SoundscapeParams>) => number;
+}
+
+function finite01(v: number): number {
+  return clampFinite(v, 0, 1, 0);
 }
 
 const CUE_RULES: readonly CueRule[] = [
@@ -55,7 +61,7 @@ const CUE_RULES: readonly CueRule[] = [
     exitThreshold: 0.16,
     airRequired: true,
     maxSubmerged: 0.95,
-    measure: (p) => clamp01(p.rimProximity),
+    measure: (p) => finite01(p.rimProximity),
     pan: (p) => clampFinite(p.rimPan, -1, 1, 0),
   },
   {
@@ -65,7 +71,7 @@ const CUE_RULES: readonly CueRule[] = [
     exitThreshold: 0.2,
     airRequired: true,
     maxSubmerged: 0.5,
-    measure: (p) => clamp01(p.highAltitude),
+    measure: (p) => finite01(p.highAltitude),
     pan: () => 0,
   },
   {
@@ -75,7 +81,7 @@ const CUE_RULES: readonly CueRule[] = [
     exitThreshold: 0.2,
     airRequired: true,
     maxSubmerged: 0.85,
-    measure: (p) => clamp01(p.enclosure),
+    measure: (p) => finite01(p.enclosure),
     pan: () => 0,
   },
   {
@@ -85,10 +91,11 @@ const CUE_RULES: readonly CueRule[] = [
     exitThreshold: 0.12,
     airRequired: true,
     maxSubmerged: 0.49,
-    measure: (p) =>
-      p.enclosure > 0.25 && p.dripActivity > 0.05
-        ? clamp01(0.7 * p.dripActivity + 0.3 * p.enclosure)
-        : 0,
+    measure: (p) => {
+      const enc = finite01(p.enclosure);
+      const drip = finite01(p.dripActivity);
+      return enc > 0.25 && drip > 0.05 ? clamp01(0.7 * drip + 0.3 * enc) : 0;
+    },
     pan: () => 0,
   },
   {
@@ -106,9 +113,10 @@ const CUE_RULES: readonly CueRule[] = [
     label: 'Rushing water',
     enterThreshold: 0.35,
     exitThreshold: 0.18,
-    airRequired: false,
+    airRequired: true,
+    underwaterConduction: true,
     maxSubmerged: 1,
-    measure: (p) => clamp01(p.waterProximity),
+    measure: (p) => finite01(p.waterProximity),
     pan: (p) => clampFinite(p.waterPan, -1, 1, 0),
   },
   {
@@ -118,7 +126,7 @@ const CUE_RULES: readonly CueRule[] = [
     exitThreshold: 0.14,
     airRequired: true,
     maxSubmerged: 0.9,
-    measure: (p) => clamp01(p.waterfallProximity),
+    measure: (p) => finite01(p.waterfallProximity),
     pan: (p) => clampFinite(p.waterfallPan, -1, 1, 0),
   },
   {
@@ -129,8 +137,8 @@ const CUE_RULES: readonly CueRule[] = [
     airRequired: true,
     maxSubmerged: 0.25,
     measure: (p) =>
-      Math.max(clamp01(p.biomeChorus), clamp01(p.foliageRustle) * 0.85) *
-      (1 - Math.max(clamp01(p.enclosure), clamp01(p.hallResonance)) * 0.7),
+      Math.max(finite01(p.biomeChorus), finite01(p.foliageRustle) * 0.85) *
+      (1 - Math.max(finite01(p.enclosure), finite01(p.hallResonance)) * 0.7),
     pan: () => 0,
   },
   {
@@ -141,7 +149,7 @@ const CUE_RULES: readonly CueRule[] = [
     airRequired: true,
     maxSubmerged: 0.85,
     measure: (p) =>
-      clamp01(p.cliffEcho) * (1 - Math.max(clamp01(p.enclosure), clamp01(p.hallResonance))),
+      finite01(p.cliffEcho) * (1 - Math.max(finite01(p.enclosure), finite01(p.hallResonance))),
     pan: () => 0,
   },
   {
@@ -151,7 +159,7 @@ const CUE_RULES: readonly CueRule[] = [
     exitThreshold: 0.18,
     airRequired: true,
     maxSubmerged: 0.25,
-    measure: (p) => clamp01(p.craftAirspeed),
+    measure: (p) => finite01(p.craftAirspeed),
     pan: () => 0,
   },
   {
@@ -161,7 +169,7 @@ const CUE_RULES: readonly CueRule[] = [
     exitThreshold: 0.2,
     airRequired: true,
     maxSubmerged: 0.85,
-    measure: (p) => clamp01(p.hallResonance),
+    measure: (p) => finite01(p.hallResonance),
     pan: () => 0,
   },
 ];
@@ -215,7 +223,18 @@ export function evaluateSoundscapeCues(
   params: Readonly<SoundscapeParams>,
   nowMs: number,
 ): SoundscapeCueEvent[] {
-  if (!tracker || !params) return [];
+  if (
+    !tracker ||
+    typeof tracker !== 'object' ||
+    Array.isArray(tracker) ||
+    !tracker.active ||
+    !tracker.lastEmittedMs ||
+    !params ||
+    typeof params !== 'object' ||
+    Array.isArray(params)
+  ) {
+    return [];
+  }
   const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
   const hasAir =
     Number.isFinite(params.airDensity) &&
@@ -226,7 +245,9 @@ export function evaluateSoundscapeCues(
 
   const events: SoundscapeCueEvent[] = [];
   for (const rule of CUE_RULES) {
-    const eligible = (!rule.airRequired || hasAir) && sub <= rule.maxSubmerged;
+    const hasMedium =
+      !rule.airRequired || hasAir || (Boolean(rule.underwaterConduction) && sub > 0.05);
+    const eligible = hasMedium && sub <= rule.maxSubmerged;
     const intensity = eligible ? rule.measure(params) : 0;
     const wasActive = tracker.active[rule.kind];
 
@@ -239,7 +260,11 @@ export function evaluateSoundscapeCues(
 
     if (intensity >= rule.enterThreshold) {
       const last = tracker.lastEmittedMs[rule.kind];
-      if (safeNow < last || safeNow - last >= SOUNDSCAPE_CUE_COOLDOWN_MS) {
+      if (
+        !Number.isFinite(last) ||
+        safeNow < last ||
+        safeNow - last >= SOUNDSCAPE_CUE_COOLDOWN_MS
+      ) {
         tracker.active[rule.kind] = true;
         tracker.lastEmittedMs[rule.kind] = safeNow;
         const pan = rule.pan(params);

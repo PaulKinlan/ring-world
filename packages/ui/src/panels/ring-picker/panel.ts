@@ -24,22 +24,54 @@ import {
   tourStepLabel,
 } from './tour.ts';
 
+/** Maximum number of preset options rendered in the ring class selector. */
+export const MAX_RING_PICKER_PRESETS = 64;
+
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function isComposingKey(e: KeyboardEvent): boolean {
+  return Boolean(e.isComposing || e.keyCode === 229);
+}
+
+function safeFlags(flags: unknown): string[] {
+  return Array.isArray(flags) ? flags.filter((f): f is string => typeof f === 'string') : [];
+}
+
 function go(api: UiApi, a: WorldAddress, win: Window | null = null): void {
   const path = formatAddress(a);
-  if (api.navigate) api.navigate(path);
-  else (win ?? globalThis).location.assign(path);
+  try {
+    if (api.navigate) api.navigate(path);
+    else (win ?? globalThis).location?.assign(path);
+  } catch {
+    // ignore host navigation failures
+  }
 }
 
 function goTour(api: UiApi, a: WorldAddress, win: Window | null = null): void {
   setTourStored(true);
   const path = formatTourPath(a);
-  if (api.navigate) api.navigate(path);
-  else (win ?? globalThis).location.assign(path);
+  try {
+    if (api.navigate) api.navigate(path);
+    else (win ?? globalThis).location?.assign(path);
+  } catch {
+    // ignore host tour navigation failures
+  }
 }
 
 export const RING_PICKER_STYLE_ID = 'aw-ring-picker-style';
 
 export const RING_PICKER_CSS = `
+.aw-panel.aw-p-ring-picker[hidden],
+html.aw-clean .aw-panel.aw-p-ring-picker,
+body.aw-clean .aw-panel.aw-p-ring-picker,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker,
+.aw-ui.aw-clean .aw-panel.aw-p-ring-picker,
+.aw-clean .aw-panel.aw-p-ring-picker {
+  display: none;
+}
 .aw-p-ring-picker .aw-keep-view-row {
   gap: 0.35em;
   align-items: center;
@@ -98,25 +130,46 @@ export const RING_PICKER_CSS = `
   .aw-p-ring-picker,
   .aw-p-ring-picker *,
   .aw-p-ring-picker input.aw-keep-view::before {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
+  .aw-panel.aw-p-ring-picker {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
   .aw-p-ring-picker button,
-  .aw-p-ring-picker select {
+  .aw-p-ring-picker button:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
-  .aw-p-ring-picker button[aria-pressed="true"] {
+  .aw-p-ring-picker select {
+    forced-color-adjust: auto;
+    border: 1px solid FieldText;
+    background: Field;
+    color: FieldText;
+  }
+  .aw-p-ring-picker button[aria-pressed="true"],
+  .aw-p-ring-picker button[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
   }
-  .aw-p-ring-picker input.aw-keep-view::before {
+  .aw-p-ring-picker button:disabled,
+  .aw-p-ring-picker select:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-p-ring-picker input.aw-keep-view::before,
+  .aw-p-ring-picker input.aw-keep-view:hover:not(:disabled)::before {
     background: Canvas;
     border-color: ButtonText;
   }
@@ -253,14 +306,17 @@ const panel: Panel = {
       );
       btn.addEventListener('click', () => {
         if (destroyed) return;
+        const addr = state.address;
         goTour(
           api,
           {
             ring: state.ring.name,
-            overrides: { ringClass: state.ring.ringClass },
+            ...(addr?.shared ? { shared: true } : {}),
+            ...(addr?.gen !== undefined ? { gen: addr.gen } : {}),
+            overrides: { ...(addr?.overrides ?? {}), ringClass: state.ring.ringClass },
             look: [...v.look],
             t: state.dayFraction,
-            flags: state.address.flags,
+            flags: safeFlags(addr?.flags),
           },
           win,
         );
@@ -279,8 +335,16 @@ const panel: Panel = {
       );
       btn.addEventListener('click', () => {
         if (destroyed) return;
-        api.setTimeOfDay(tb.fraction);
-        set({ dayFraction: tb.fraction });
+        try {
+          api.setTimeOfDay(tb.fraction);
+        } catch {
+          // ignore host time-of-day callback failures
+        }
+        try {
+          set({ dayFraction: tb.fraction });
+        } catch {
+          // ignore state update callback failures
+        }
       });
       timeButtons.set(tb.id, btn);
       timeRow.append(btn);
@@ -464,7 +528,12 @@ const panel: Panel = {
     // Avoid re-calling `exitPointerLock()` on collapse click (`mountUi`'s `focusPanel` already calls
     // it once before expanding & focusing controls); still release held game keys cleanly.
     header.button.addEventListener('click', () => {
-      if (!destroyed && header.isExpanded()) api.releaseGameInput?.();
+      if (destroyed || !header.isExpanded()) return;
+      try {
+        api.releaseGameInput?.();
+      } catch {
+        // ignore game input release failures
+      }
     });
     header.heading.append(orreryBtn);
     el.append(header.heading, body);
@@ -473,8 +542,9 @@ const panel: Panel = {
       tourBtn.setAttribute('aria-expanded', tourOpen ? 'true' : 'false');
       tourBox.hidden = !tourOpen;
       if (!tourOpen) return;
-      setText(tourStepEl, tourStepLabel(api.presets, state.ring.ringClass, state.address.look));
-      const activeView = detectTourView(state.address.look);
+      const look = state.address?.look;
+      setText(tourStepEl, tourStepLabel(api.presets, state.ring.ringClass, look));
+      const activeView = detectTourView(look);
       for (const [id, btn] of viewButtons) {
         btn.setAttribute('aria-pressed', id === activeView ? 'true' : 'false');
       }
@@ -488,14 +558,17 @@ const panel: Panel = {
       if (destroyed) return;
       const next = adjacentTourPreset(api.presets, state.ring.ringClass, delta);
       if (!next) return;
+      const addr = state.address;
       goTour(
         api,
         {
           ring: state.ring.name,
+          ...(addr?.shared ? { shared: true } : {}),
+          ...(addr?.gen !== undefined ? { gen: addr.gen } : {}),
           overrides: { ringClass: next.id },
-          look: state.address.look ?? [0, 40],
+          look: addr?.look ?? [0, 40],
           t: state.dayFraction,
-          flags: state.address.flags,
+          flags: safeFlags(addr?.flags),
         },
         win,
       );
@@ -530,7 +603,7 @@ const panel: Panel = {
     tourBtn.addEventListener('click', () => setTourOpen(!tourOpen));
     exitBtn.addEventListener('click', () => setTourOpen(false));
     tourBox.addEventListener('keydown', (e) => {
-      if (destroyed || !tourOpen || e.key !== 'Escape') return;
+      if (destroyed || !tourOpen || isComposingKey(e) || e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
       setTourOpen(false);
@@ -543,7 +616,7 @@ const panel: Panel = {
       const g = computeOrreryGeometry(
         state.ring,
         state.dayFraction,
-        state.address.look,
+        state.address?.look,
         formatLength,
       );
       sightRay.setAttribute('x1', g.observerX.toFixed(1));
@@ -571,9 +644,21 @@ const panel: Panel = {
     });
 
     const fillOptions = () => {
-      const opts = api.presets.map((p) => h('option', { value: p.id }, p.name));
+      const presets: Array<{ id: string; name: string }> = [];
+      if (Array.isArray(api.presets)) {
+        for (let i = 0; i < api.presets.length && presets.length < MAX_RING_PICKER_PRESETS; i++) {
+          if (!Object.hasOwn(api.presets, i)) continue;
+          const p = api.presets[i];
+          const id = own(p, 'id');
+          const name = own(p, 'name');
+          if (typeof id === 'string' && id.length > 0 && typeof name === 'string') {
+            presets.push({ id, name });
+          }
+        }
+      }
+      const opts = presets.map((p) => h('option', { value: p.id }, p.name));
       // A ring whose class is not a preset (a typed override) still shows what it is.
-      if (!api.presets.some((p) => p.id === state.ring.ringClass)) {
+      if (!presets.some((p) => p.id === state.ring.ringClass)) {
         opts.unshift(h('option', { value: state.ring.ringClass }, state.ring.ringClass));
       }
       select.replaceChildren(...opts);
@@ -582,32 +667,50 @@ const panel: Panel = {
     fillOptions();
     // Avoid redundant `exitPointerLock()` when `mountUi` focuses the select after `KeyM`/`KeyR`.
     select.addEventListener('focus', () => {
-      if (!destroyed) api.releaseGameInput?.();
+      if (destroyed) return;
+      try {
+        api.releaseGameInput?.();
+      } catch {
+        // ignore game input release failures
+      }
     });
     select.addEventListener('change', () => {
       if (destroyed || select.value === state.ring.ringClass) return;
       if (api.switchPreset && keepViewInput.checked) {
-        api.switchPreset(select.value, { preserveView: true });
+        try {
+          api.switchPreset(select.value, { preserveView: true });
+        } catch {
+          // ignore host preset switch failures
+        }
         return;
       }
+      const addr = state.address;
       go(
         api,
         {
           ring: state.ring.name,
+          ...(addr?.shared ? { shared: true } : {}),
+          ...(addr?.gen !== undefined ? { gen: addr.gen } : {}),
           overrides: { ringClass: select.value },
-          flags: state.address.flags,
+          flags: safeFlags(addr?.flags),
         },
         win,
       );
     });
     newWorld.addEventListener('click', () => {
       if (destroyed) return;
+      let nextName = '';
+      try {
+        nextName = randomRingName(api.random ?? Math.random);
+      } catch {
+        nextName = randomRingName(Math.random);
+      }
       go(
         api,
         {
-          ring: randomRingName(api.random ?? Math.random),
+          ring: nextName,
           overrides: {},
-          flags: state.address.flags,
+          flags: safeFlags(state.address?.flags),
         },
         win,
       );
@@ -616,8 +719,9 @@ const panel: Panel = {
     return {
       render(changed) {
         if (destroyed) return;
+        const all = !changed || changed.size === 0;
         syncKeepView();
-        if (changed.size === 0 || changed.has('ring')) {
+        if (all || changed.has('ring')) {
           const r = state.ring;
           setText(title, r.name);
           setText(header.summary, r.name);
@@ -628,12 +732,7 @@ const panel: Panel = {
           setText(facts.day, formatDuration(r.dayLengthS));
           setText(facts.gravity, formatGravity(r.gravityG));
         }
-        if (
-          changed.size === 0 ||
-          changed.has('ring') ||
-          changed.has('address') ||
-          changed.has('dayFraction')
-        ) {
+        if (all || changed.has('ring') || changed.has('address') || changed.has('dayFraction')) {
           syncTourUi();
           syncOrrery();
         }

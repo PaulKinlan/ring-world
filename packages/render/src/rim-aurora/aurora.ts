@@ -1,7 +1,55 @@
 // Deterministic Ringworld magnetospheric rim-aurora ribbon geometry & zero-alloc GPU
 // data packing (`?flags=rim-aurora`, order 340, Refs #736). Zero GPU API dependencies.
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
-import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
+import { sincSafe } from '../wgsl/cylinder.ts';
+
+const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
+
+/**
+ * Returns the number of alternating Land/Window band pairs on an O'Neill Option B cylinder
+ * (normalizes explicit even/odd `bands >= 2` and omitted `bands` on `generator: 'oneill-banded-v1'`
+ * to `3` pairs; returns `0` for Option A `bands: 1` and open rings).
+ */
+export function rimAuroraOneillBandPairCount(ring: Readonly<RingSpec> | null | undefined): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/**
+ * Multi-tile wrap-safe `RingPos` helper (`absS(pos)` + `floorMod`) checking whether a position
+ * falls on an O'Neill Option B recessed glass window bay or retaining-wall seam.
+ */
+export function isRimAuroraPosInOneillWindow(
+  ring: Readonly<RingSpec> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  if (!ring || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const pairs = rimAuroraOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const rawS = absS({ ts0: pos.ts0, s: pos.s, u: 0, h: 0 });
+  const worldS = Number.isFinite(rawS) ? rawS : pos.ts0 * TILE_BASE_M + pos.s;
+  const sNorm = floorMod(worldS, C) / C;
+  const phase = floorMod(sNorm * pairs, 1);
+  return (
+    phase >= 0.5 - ONEILL_WINDOW_SEAM_MARGIN ||
+    phase < ONEILL_WINDOW_SEAM_MARGIN ||
+    phase > 1 - ONEILL_WINDOW_SEAM_MARGIN
+  );
+}
 
 export const RIM_AURORA_FLAG = 'rim-aurora';
 export const RIM_AURORA_PASS_ORDER = PASS_ORDER.clouds + 30; // 340, < PASS_ORDER.resolve (800)
@@ -9,6 +57,8 @@ export const MAX_AURORA_CURTAINS = 16;
 export const AURORA_SEGMENTS_PER_CURTAIN = 12;
 export const AURORA_WCAG_MAX_SHIMMER_HZ = 0.3;
 export const AURORA_BRIGHT_NOON_CUTOFF = 0.94;
+export const AURORA_MIN_DENSITY = 0.02;
+export const AURORA_MAX_HDR = 0.3;
 export const RIM_AURORA_UNIFORM_FLOATS = 12; // 48 bytes (info, camMeta, tint)
 export const RIM_AURORA_UNIFORM_BYTES = RIM_AURORA_UNIFORM_FLOATS * 4;
 export const RIM_AURORA_FLOATS_PER_CURTAIN = 8; // 32 bytes (2 x vec4f)
@@ -57,16 +107,58 @@ export function auroraPaletteToId(palette: unknown): number {
   return 0;
 }
 
-export type AuroraPackSkipReason = 'ok' | 'empty' | 'vacuum' | 'bright-noon' | 'invalid';
+export type AuroraPackSkipReason =
+  | 'ok'
+  | 'empty'
+  | 'cylinder-shielded'
+  | 'wrecked'
+  | 'vacuum'
+  | 'bright-noon'
+  | 'invalid';
 
 export interface AuroraPackResult {
   readonly instances: number;
   readonly reason: AuroraPackSkipReason;
 }
 
+export interface AuroraPackScratch {
+  readonly result: {
+    instances: number;
+    reason: AuroraPackSkipReason;
+  };
+}
+
+export function createAuroraPackScratch(): AuroraPackScratch {
+  return {
+    result: {
+      instances: 0,
+      reason: 'empty',
+    },
+  };
+}
+
+function cylinderCamRelDist(
+  ds: number,
+  du: number,
+  h: number,
+  camH: number,
+  radiusM: number,
+): number {
+  const R = Math.max(1000, radiusM);
+  const theta = ds / R;
+  const halfTheta = 0.5 * theta;
+  const s1 = sincSafe(theta);
+  const s2 = sincSafe(halfTheta);
+  const sinTheta = theta * s1;
+  const sinHalf = halfTheta * s2;
+  const rx = ds * s1 - h * sinTheta;
+  const rz = h - camH + ds * (s2 * sinHalf) - 2 * h * (sinHalf * sinHalf);
+  return Math.hypot(rx, du, rz);
+}
+
 /**
  * Wraps and packs up to `MAX_AURORA_CURTAINS` high-altitude aurora ribbons using `deltaPosS`
- * and `cylinderCamRelPos` distance culling without per-frame heap allocations.
+ * and cancellation-free cylindrical distance culling without per-frame heap allocations.
  */
 export function packAuroraCurtainsInto(
   uniformOut: Float32Array,
@@ -77,32 +169,49 @@ export function packAuroraCurtainsInto(
   activity: Readonly<AuroraActivityInput>,
   timeS: number,
   reducedMotion: boolean,
+  resultOut?: { instances: number; reason: AuroraPackSkipReason },
 ): AuroraPackResult {
+  const setRes = (instances: number, reason: AuroraPackSkipReason): AuroraPackResult => {
+    if (resultOut) {
+      resultOut.instances = instances;
+      resultOut.reason = reason;
+      return resultOut;
+    }
+    return { instances, reason };
+  };
+
   if (
     !uniformOut ||
     uniformOut.length < RIM_AURORA_UNIFORM_FLOATS ||
     !storageOut ||
     storageOut.length < RIM_AURORA_STORAGE_FLOATS
   ) {
-    return { instances: 0, reason: 'invalid' };
+    return setRes(0, 'invalid');
+  }
+
+  if (isCappedCylinder(ring)) {
+    return setRes(0, 'cylinder-shielded');
+  }
+  if (ring?.condition === 'wrecked') {
+    return setRes(0, 'wrecked');
   }
 
   const airDensity = Number.isFinite(ring?.atmosphere?.density)
     ? Math.max(0, ring.atmosphere.density)
     : 0;
-  if (airDensity <= 0.005) {
-    return { instances: 0, reason: 'vacuum' };
+  if (airDensity <= AURORA_MIN_DENSITY) {
+    return setRes(0, 'vacuum');
   }
 
   const skyLight = clamp(activity?.skyLight ?? 0.35, 0, 1);
   const eclipseBoost = clamp(activity?.eclipseBoost ?? 0, 0, 1);
-  const activityLevel = clamp(activity?.activityLevel ?? 0.5, 0, 1.5);
   if (skyLight > AURORA_BRIGHT_NOON_CUTOFF && eclipseBoost <= 0.15) {
-    return { instances: 0, reason: 'bright-noon' };
+    return setRes(0, 'bright-noon');
   }
+  const activityLevel = clamp(activity?.activityLevel ?? 0.5, 0, 1.5);
 
   if (!Array.isArray(curtains) || curtains.length === 0) {
-    return { instances: 0, reason: 'empty' };
+    return setRes(0, 'empty');
   }
 
   const circM =
@@ -117,7 +226,7 @@ export function packAuroraCurtainsInto(
     !Number.isFinite(viewPos.u) ||
     !Number.isFinite(viewPos.h)
   ) {
-    return { instances: 0, reason: 'invalid' };
+    return setRes(0, 'invalid');
   }
 
   const camH = cleanFinite(viewPos.h, 0);
@@ -147,8 +256,7 @@ export function packAuroraCurtainsInto(
     const intensity = clamp(item.intensity, 0, 1.5);
     if (intensity <= 0.02) continue;
 
-    const rel = cylinderCamRelPos(ds, du, baseAltitudeM, camH, radiusM);
-    const dist = Math.hypot(rel[0], rel[1], rel[2]);
+    const dist = cylinderCamRelDist(ds, du, baseAltitudeM, camH, radiusM);
     if (!Number.isFinite(dist) || dist > maxViewDistM + spanS) continue;
 
     const paletteId = auroraPaletteToId(item.palette);
@@ -167,7 +275,7 @@ export function packAuroraCurtainsInto(
   }
 
   if (count === 0) {
-    return { instances: 0, reason: 'empty' };
+    return setRes(0, 'empty');
   }
 
   const safeTime = cleanFinite(timeS, 0);
@@ -176,9 +284,12 @@ export function packAuroraCurtainsInto(
   const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.2, 2) : 1;
   const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.2, 2) : 1;
 
+  // Positive-wrapped time modulo 3600 (exact 0.30 Hz shimmer cycle = 10/3 s, 3600 = 1080 full cycles!).
+  const wrappedTime = reducedMotion ? 0 : ((safeTime % 3600) + 3600) % 3600;
+
   // vec4[0]: info (count, timeS, reducedMotion, shimmerHz <= 0.30 Hz)
   uniformOut[0] = count;
-  uniformOut[1] = safeTime;
+  uniformOut[1] = wrappedTime;
   uniformOut[2] = reducedMotion ? 1 : 0;
   uniformOut[3] = reducedMotion ? 0 : AURORA_WCAG_MAX_SHIMMER_HZ;
 
@@ -194,5 +305,5 @@ export function packAuroraCurtainsInto(
   uniformOut[10] = starB;
   uniformOut[11] = clamp(1 - skyLight * 0.75 + eclipseBoost * 0.5, 0.15, 1.35);
 
-  return { instances: count * AURORA_SEGMENTS_PER_CURTAIN, reason: 'ok' };
+  return setRes(count * AURORA_SEGMENTS_PER_CURTAIN, 'ok');
 }

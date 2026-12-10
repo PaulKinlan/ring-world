@@ -54,8 +54,9 @@
 // times its depth slope per texel, so a lit surface does not shade itself. Do not add a
 // bias of your own in the vertex shader.
 import type { FrameContext } from '@arcward/core';
-import type { CascadeFrame } from './cascades.ts';
-import { SHADOW_MAP_FORMAT } from './layout.ts';
+import { CASTER_REACH_M, type CascadeFrame } from './cascades.ts';
+import { MAX_CASCADES, SHADOW_MAP_FORMAT } from './layout.ts';
+import { tryCullShadowAabbsWasm, tryCullShadowSpheresWasm } from './wasm/runtime.ts';
 
 export { SHADOW_MAP_FORMAT };
 
@@ -178,19 +179,260 @@ export function shadowCasters(device: GPUDevice): readonly ShadowCaster[] {
  * The layout of group 0 in every caster pipeline: binding 0 is the `ShadowCascade`
  * uniform. One object per device, so pipelines and the shadow pass always agree.
  */
+const STAGE_VERTEX_FRAGMENT = 0x1 | 0x2;
+
 export function shadowCasterLayout(device: GPUDevice): GPUBindGroupLayout {
   const r = registryOf(device);
   if (!r.layout) {
+    const visibility =
+      typeof GPUShaderStage !== 'undefined'
+        ? GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
+        : STAGE_VERTEX_FRAGMENT;
     r.layout = device.createBindGroupLayout({
       label: 'shadow cascade',
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility,
           buffer: { type: 'uniform', minBindingSize: SHADOW_CASTER_UNIFORM_BYTES },
         },
       ],
     });
   }
   return r.layout;
+}
+
+function clampCullCount(
+  casterCount: number,
+  coordsLen: number,
+  stride: number,
+  outMasks: Uint32Array | Int32Array | Uint8Array,
+): number {
+  if (!Number.isFinite(casterCount) || casterCount <= 0) return 0;
+  return Math.max(
+    0,
+    Math.min(Math.floor(casterCount), Math.floor(coordsLen / stride), outMasks.length),
+  );
+}
+
+function normalizeReachM(reachM: number): number {
+  if (reachM === Number.POSITIVE_INFINITY) return Number.POSITIVE_INFINITY;
+  return Number.isFinite(reachM) && reachM > 0 ? reachM : 0;
+}
+
+/**
+ * Batch-culls packed camera-relative caster bounding spheres `(cx, cy, cz, radius)` against
+ * `cascades` along the star ray, writing per-caster cascade bitmasks into `outMasks` and
+ * returning the number of unculled casters (`mask !== 0`). Allocates nothing per call.
+ */
+export function cullShadowCasterSpheres(
+  cascades: CascadeFrame,
+  spheres: Float32Array | Float64Array,
+  casterCount: number,
+  outMasks: Uint32Array | Int32Array | Uint8Array,
+  reachM: number = CASTER_REACH_M,
+): number {
+  const safeCount = clampCullCount(casterCount, spheres.length, 4, outMasks);
+  if (safeCount === 0) return 0;
+  const count = Math.min(MAX_CASCADES, Math.max(0, cascades.count | 0));
+  const sunZ = cascades.sun[2] ?? 0;
+  if (count === 0 || !(sunZ > 0)) {
+    outMasks.fill(0, 0, safeCount);
+    return 0;
+  }
+  const safeReach = normalizeReachM(reachM);
+  const wasmActive = tryCullShadowSpheresWasm(
+    cascades,
+    count,
+    spheres,
+    safeCount,
+    outMasks,
+    safeReach,
+  );
+  if (wasmActive >= 0) return wasmActive;
+  return cullShadowCasterSpheresTs(cascades, spheres, safeCount, outMasks, safeReach);
+}
+
+/** Pure TypeScript reference implementation of `cullShadowCasterSpheres`. */
+export function cullShadowCasterSpheresTs(
+  cascades: CascadeFrame,
+  spheres: Float32Array | Float64Array,
+  casterCount: number,
+  outMasks: Uint32Array | Int32Array | Uint8Array,
+  reachM: number = CASTER_REACH_M,
+): number {
+  const safeCount = clampCullCount(casterCount, spheres.length, 4, outMasks);
+  if (safeCount === 0) return 0;
+  const count = Math.min(MAX_CASCADES, Math.max(0, cascades.count | 0));
+  const sunX = cascades.sun[0] ?? 0;
+  const sunY = cascades.sun[1] ?? 0;
+  const sunZ = cascades.sun[2] ?? 0;
+  if (count === 0 || !(sunZ > 0)) {
+    outMasks.fill(0, 0, safeCount);
+    return 0;
+  }
+  const safeReach = normalizeReachM(reachM);
+  const cSpheres = cascades.sphere;
+  let activeCount = 0;
+
+  for (let i = 0; i < safeCount; i++) {
+    const si = i * 4;
+    const cx = spheres[si] ?? 0;
+    const cy = spheres[si + 1] ?? 0;
+    const cz = spheres[si + 2] ?? 0;
+    const cr = spheres[si + 3] ?? 0;
+    let mask = 0;
+    if (
+      cr >= 0 &&
+      Number.isFinite(cx) &&
+      Number.isFinite(cy) &&
+      Number.isFinite(cz) &&
+      Number.isFinite(cr)
+    ) {
+      for (let c = 0; c < count; c++) {
+        const o = c * 4;
+        const sx = cSpheres[o] ?? 0;
+        const sy = cSpheres[o + 1] ?? 0;
+        const sz = cSpheres[o + 2] ?? 0;
+        const sr = cSpheres[o + 3] ?? 0;
+        if (!(sr > 0)) continue;
+        const rx = cx - sx;
+        const ry = cy - sy;
+        const rz = cz - sz;
+        const rSum = sr + cr;
+        const proj = rx * sunX + ry * sunY + rz * sunZ;
+        if (proj < -rSum || proj > rSum + safeReach) continue;
+        const perpSq = rx * rx + ry * ry + rz * rz - proj * proj;
+        if (perpSq <= rSum * rSum) {
+          mask |= 1 << c;
+        }
+      }
+    }
+    outMasks[i] = mask;
+    if (mask !== 0) activeCount++;
+  }
+  return activeCount;
+}
+
+/**
+ * Batch-culls packed camera-relative AABBs `(minX, minY, minZ, maxX, maxY, maxZ)` against
+ * each active cascade's orthographic clip bounds (`x, y in [-1, 1]`, `z <= 1` and upstream
+ * `reachM`), writing per-caster cascade bitmasks into `outMasks` and returning the active count.
+ * Allocates nothing per call.
+ */
+export function cullShadowCasterAabbs(
+  cascades: CascadeFrame,
+  aabbs: Float32Array | Float64Array,
+  casterCount: number,
+  outMasks: Uint32Array | Int32Array | Uint8Array,
+  reachM: number = CASTER_REACH_M,
+): number {
+  const safeCount = clampCullCount(casterCount, aabbs.length, 6, outMasks);
+  if (safeCount === 0) return 0;
+  const count = Math.min(MAX_CASCADES, Math.max(0, cascades.count | 0));
+  const sunZ = cascades.sun[2] ?? 0;
+  if (count === 0 || !(sunZ > 0)) {
+    outMasks.fill(0, 0, safeCount);
+    return 0;
+  }
+  const safeReach = normalizeReachM(reachM);
+  const wasmActive = tryCullShadowAabbsWasm(
+    cascades,
+    count,
+    aabbs,
+    safeCount,
+    outMasks,
+    safeReach,
+    CASTER_REACH_M,
+  );
+  if (wasmActive >= 0) return wasmActive;
+  return cullShadowCasterAabbsTs(cascades, aabbs, safeCount, outMasks, safeReach);
+}
+
+/** Pure TypeScript reference implementation of `cullShadowCasterAabbs`. */
+export function cullShadowCasterAabbsTs(
+  cascades: CascadeFrame,
+  aabbs: Float32Array | Float64Array,
+  casterCount: number,
+  outMasks: Uint32Array | Int32Array | Uint8Array,
+  reachM: number = CASTER_REACH_M,
+): number {
+  const safeCount = clampCullCount(casterCount, aabbs.length, 6, outMasks);
+  if (safeCount === 0) return 0;
+  const count = Math.min(MAX_CASCADES, Math.max(0, cascades.count | 0));
+  const sunZ = cascades.sun[2] ?? 0;
+  if (count === 0 || !(sunZ > 0)) {
+    outMasks.fill(0, 0, safeCount);
+    return 0;
+  }
+  const safeReach = normalizeReachM(reachM);
+  const vp = cascades.viewProj;
+  const dr = cascades.depthRangeM;
+  const isInfReach = safeReach === Number.POSITIVE_INFINITY;
+  let activeCount = 0;
+
+  for (let i = 0; i < safeCount; i++) {
+    const ai = i * 6;
+    const minX = aabbs[ai] ?? 0;
+    const minY = aabbs[ai + 1] ?? 0;
+    const minZ = aabbs[ai + 2] ?? 0;
+    const maxX = aabbs[ai + 3] ?? 0;
+    const maxY = aabbs[ai + 4] ?? 0;
+    const maxZ = aabbs[ai + 5] ?? 0;
+    let mask = 0;
+    if (
+      Number.isFinite(minX) &&
+      Number.isFinite(minY) &&
+      Number.isFinite(minZ) &&
+      Number.isFinite(maxX) &&
+      Number.isFinite(maxY) &&
+      Number.isFinite(maxZ) &&
+      minX <= maxX &&
+      minY <= maxY &&
+      minZ <= maxZ
+    ) {
+      const px = 0.5 * (minX + maxX);
+      const py = 0.5 * (minY + maxY);
+      const pz = 0.5 * (minZ + maxZ);
+      const ex = 0.5 * (maxX - minX);
+      const ey = 0.5 * (maxY - minY);
+      const ez = 0.5 * (maxZ - minZ);
+      for (let c = 0; c < count; c++) {
+        const mo = c * 16;
+        const m0 = vp[mo] ?? 0;
+        const m4 = vp[mo + 4] ?? 0;
+        const m8 = vp[mo + 8] ?? 0;
+        const m12 = vp[mo + 12] ?? 0;
+        const cx = m0 * px + m4 * py + m8 * pz + m12;
+        const rx = Math.abs(m0) * ex + Math.abs(m4) * ey + Math.abs(m8) * ez;
+        if (cx + rx < -1 || cx - rx > 1) continue;
+
+        const m1 = vp[mo + 1] ?? 0;
+        const m5 = vp[mo + 5] ?? 0;
+        const m9 = vp[mo + 9] ?? 0;
+        const m13 = vp[mo + 13] ?? 0;
+        const cy = m1 * px + m5 * py + m9 * pz + m13;
+        const ry = Math.abs(m1) * ex + Math.abs(m5) * ey + Math.abs(m9) * ez;
+        if (cy + ry < -1 || cy - ry > 1) continue;
+
+        const m2 = vp[mo + 2] ?? 0;
+        const m6 = vp[mo + 6] ?? 0;
+        const m10 = vp[mo + 10] ?? 0;
+        const m14 = vp[mo + 14] ?? 0;
+        const cz = m2 * px + m6 * py + m10 * pz + m14;
+        const rz = Math.abs(m2) * ex + Math.abs(m6) * ey + Math.abs(m10) * ez;
+        const depthSpan = dr[c] ?? 0;
+        const clipZMin =
+          !isInfReach && Number.isFinite(depthSpan) && depthSpan > 0
+            ? (CASTER_REACH_M - safeReach) / depthSpan
+            : Number.NEGATIVE_INFINITY;
+        if (cz + rz >= clipZMin && cz - rz <= 1) {
+          mask |= 1 << c;
+        }
+      }
+    }
+    outMasks[i] = mask;
+    if (mask !== 0) activeCount++;
+  }
+  return activeCount;
 }

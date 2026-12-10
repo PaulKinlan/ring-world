@@ -11,6 +11,7 @@ import {
 import { FOUNDATION_SHELL_MARGIN_M } from '../volume/foundation.ts';
 import { VOLUME_BAND_M } from '../volume/types.ts';
 import { type EntranceHit, sampleEntranceCylinderAt } from './entrances.ts';
+import { isCavePosInOneillWindow } from './profiles.ts';
 import {
   CAVE_MOD_CELL_M,
   CAVERN_CELL_M,
@@ -75,6 +76,7 @@ let lastColCavFx = 0;
 let lastColCavIy = 0;
 let lastColCavFy = 0;
 let lastColHasProvince = false;
+let lastColInGlass = false;
 let lastColTunnelGain = 1;
 let lastColCavernGain = 1;
 let lastColVertStretch = 1;
@@ -118,6 +120,11 @@ function ensureWasmColumnProvince(): void {
 function isValidCaveRingContext(ctx: RingContext | undefined | null): ctx is RingContext {
   return (
     !!ctx &&
+    typeof ctx === 'object' &&
+    !Array.isArray(ctx) &&
+    !!ctx.spec &&
+    typeof ctx.spec === 'object' &&
+    !Array.isArray(ctx.spec) &&
     Number.isFinite(ctx.tilesAround0) &&
     ctx.tilesAround0 > 0 &&
     Number.isFinite(ctx.halfWidthM) &&
@@ -127,6 +134,10 @@ function isValidCaveRingContext(ctx: RingContext | undefined | null): ctx is Rin
     Number.isFinite(ctx.invHalfWidthM) &&
     ctx.invHalfWidthM > 0
   );
+}
+
+function isCaveSampleOut(out: CaveSample | undefined | null): out is CaveSample {
+  return !!out && typeof out === 'object' && !Array.isArray(out);
 }
 
 function resetCaveSample(out: CaveSample): void {
@@ -253,10 +264,15 @@ function ensureColumnProvince(
       domTheme = prof.theme;
     }
   }
-  lastColTunnelGain = tunnelG > 0 ? tunnelG : 1;
-  lastColCavernGain = cavernG > 0 ? cavernG : 1;
-  lastColVertStretch = vStretch > 0.25 ? vStretch : 1;
-  lastColTheme = domTheme;
+  const genProf = cctx.generatorProfile;
+  const baseTunnel = tunnelG > 0 ? tunnelG : 1;
+  const baseCavern = cavernG > 0 ? cavernG : 1;
+  const baseStretch = vStretch > 0.25 ? vStretch : 1;
+  lastColTunnelGain = genProf.tunnelScale === 1 ? baseTunnel : baseTunnel * genProf.tunnelScale;
+  lastColCavernGain = genProf.cavernScale === 1 ? baseCavern : baseCavern * genProf.cavernScale;
+  lastColVertStretch =
+    genProf.verticalStretchScale === 1 ? baseStretch : baseStretch * genProf.verticalStretchScale;
+  lastColTheme = genProf.themeOverride ?? domTheme;
   lastColHasProvince = true;
   wasmColHeader.hasProvince = true;
   wasmColHeader.tunnelGain = lastColTunnelGain;
@@ -328,12 +344,14 @@ function resolveColumnState(ctx: RingContext, ts0: number, s: number, u: number)
   const nS = scratchTS[1];
 
   if (lastColCtx !== ctx || lastColTs0 !== nTs0 || lastColS !== nS || lastColU !== u) {
-    const ent = sampleEntranceCylinderAt(ctx, cctx, nTs0, nS, u);
+    const inGlass = isCavePosInOneillWindow(ctx.spec, nTs0, nS);
+    const ent = inGlass ? null : sampleEntranceCylinderAt(ctx, cctx, nTs0, nS, u);
     lastColCtx = ctx;
     lastColCctx = cctx;
     lastColTs0 = nTs0;
     lastColS = nS;
     lastColU = u;
+    lastColInGlass = inGlass;
     lastColEnt = ent;
     lastColHasProvince = false;
 
@@ -419,9 +437,9 @@ export function caveSampleIntoWithWasm(
   foundationH: number,
   out: CaveSample,
 ): void {
+  if (!isCaveSampleOut(out)) return;
   if (
     !isValidCaveRingContext(ctx) ||
-    !out ||
     !Number.isFinite(ts0) ||
     !Number.isFinite(s) ||
     !Number.isFinite(u) ||
@@ -429,7 +447,7 @@ export function caveSampleIntoWithWasm(
     !Number.isFinite(surfaceH) ||
     !Number.isFinite(foundationH)
   ) {
-    if (out) resetCaveSample(out);
+    resetCaveSample(out);
     return;
   }
   const floorDist = h - (foundationH + FOUNDATION_SHELL_MARGIN_M);
@@ -438,6 +456,10 @@ export function caveSampleIntoWithWasm(
     return;
   }
   resolveColumnState(ctx, ts0, s, u);
+  if (lastColInGlass) {
+    resetCaveSample(out);
+    return;
+  }
   if (!caveSampleIntoWasm(wasmColHeader, h, surfaceH, foundationH, ensureWasmColumnProvince, out)) {
     caveSampleIntoTs(ctx, ts0, s, u, h, surfaceH, foundationH, out);
   }
@@ -454,9 +476,9 @@ export function caveSampleIntoTs(
   foundationH: number,
   out: CaveSample,
 ): void {
+  if (!isCaveSampleOut(out)) return;
   if (
     !isValidCaveRingContext(ctx) ||
-    !out ||
     !Number.isFinite(ts0) ||
     !Number.isFinite(s) ||
     !Number.isFinite(u) ||
@@ -464,7 +486,7 @@ export function caveSampleIntoTs(
     !Number.isFinite(surfaceH) ||
     !Number.isFinite(foundationH)
   ) {
-    if (out) resetCaveSample(out);
+    resetCaveSample(out);
     return;
   }
 
@@ -476,6 +498,10 @@ export function caveSampleIntoTs(
   }
 
   resolveColumnState(ctx, ts0, s, u);
+  if (lastColInGlass) {
+    resetCaveSample(out);
+    return;
+  }
   const cctx = lastColCctx as CaveContext;
   const nTs0 = lastColTs0;
   const nS = lastColS;
@@ -652,9 +678,17 @@ export function caveSampleIntoTs(
  */
 export function applyCavesToDensity(baseDensityM: number, cave: CaveSample): number {
   const safeBase = Number.isFinite(baseDensityM) ? baseDensityM : 0;
-  const carveM = cave && Number.isFinite(cave.carveM) && cave.carveM > 0 ? cave.carveM : 0;
+  const carveM =
+    cave &&
+    typeof cave === 'object' &&
+    !Array.isArray(cave) &&
+    Number.isFinite(cave.carveM) &&
+    cave.carveM > 0
+      ? cave.carveM
+      : 0;
   const combined = carveM > 0 ? Math.min(safeBase, -carveM) : safeBase;
-  return clamp(combined, -VOLUME_BAND_M, VOLUME_BAND_M);
+  const clamped = clamp(combined, -VOLUME_BAND_M, VOLUME_BAND_M);
+  return clamped === 0 ? 0 : clamped;
 }
 
 /**
@@ -675,7 +709,7 @@ export function evalCaveColumnDensitiesInto(
   outOffset = 0,
 ): void {
   if (
-    !outDensity ||
+    !(outDensity instanceof Float64Array) ||
     !Number.isSafeInteger(count) ||
     count <= 0 ||
     !Number.isSafeInteger(outOffset) ||
@@ -697,6 +731,12 @@ export function evalCaveColumnDensitiesInto(
     return;
   }
   resolveColumnState(ctx, ts0, s, u);
+  if (lastColInGlass) {
+    for (let lh = 0; lh < count; lh++) {
+      outDensity[outOffset + lh] = clamp(surfaceH - (hStart + lh), -VOLUME_BAND_M, VOLUME_BAND_M);
+    }
+    return;
+  }
   if (
     evalCaveColumnDensitiesWasm(
       wasmColHeader,

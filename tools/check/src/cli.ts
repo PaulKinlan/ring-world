@@ -11,29 +11,38 @@ import { checkModels } from './models.ts';
 import { checkNoAwUiHidden } from './no-aw-ui-hidden.ts';
 import { checkNoInnerHtml } from './no-innerhtml.ts';
 import { checkTestPerfNow } from './perf-now.ts';
+import { checkPrQualityGuards } from './pr-quality-guards.ts';
+import { withRepoSnapshot } from './snapshot.ts';
 import { readTasks } from './tasks.ts';
+import { checkTestHygiene } from './test-hygiene.ts';
+import { checkUiHygiene } from './ui-hygiene.ts';
 import { checkWasmBudget } from './wasm-budget.ts';
 import { checkWgsl } from './wgsl.ts';
 import { readWorkspace } from './workspace.ts';
 
 export function runAll(root: string): string[] {
-  const pkgs = readWorkspace(root);
-  return [
-    ...checkLayers(pkgs),
-    ...checkImports(root, pkgs),
-    ...checkDeterminism(root),
-    ...readTasks(root).errors,
-    ...checkWgsl(root),
-    ...checkLockfile(root),
-    ...checkDecisions(root),
-    ...checkModels(root),
-    ...checkTestPerfNow(root),
-    ...checkExports(root),
-    ...checkWasmBudget(root),
-    ...checkNoInnerHtml(root),
-    ...checkNoAwUiHidden(root),
-    ...checkContentManifest(root),
-  ];
+  return withRepoSnapshot(root, () => {
+    const pkgs = readWorkspace(root);
+    return [
+      ...checkLayers(pkgs),
+      ...checkImports(root, pkgs),
+      ...checkDeterminism(root),
+      ...readTasks(root).errors,
+      ...checkWgsl(root),
+      ...checkLockfile(root),
+      ...checkDecisions(root),
+      ...checkModels(root),
+      ...checkTestPerfNow(root),
+      ...checkExports(root),
+      ...checkWasmBudget(root),
+      ...checkNoInnerHtml(root),
+      ...checkNoAwUiHidden(root),
+      ...checkUiHygiene(root),
+      ...checkContentManifest(root),
+      ...checkTestHygiene(root),
+      ...checkPrQualityGuards(root),
+    ];
+  });
 }
 
 if (import.meta.main) {
@@ -45,6 +54,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, content-manifest',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, ui-hygiene, content-manifest, test-hygiene, pr-quality-guards',
   );
 }

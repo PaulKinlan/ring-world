@@ -14,8 +14,11 @@ import {
   effectiveCellDensity,
   evalCellSample,
   GROUNDCOVER_RANGE_M,
+  groundCoverOneillBandPairCount,
   hashCell2D,
   hashToUnit,
+  isGroundCoverPosInOneillWindow,
+  isGroundCoverSpanStrictlyInOneillWindow,
   MAX_GROUNDCOVER_SPEED_MPS,
   TILE_WINDOW_SIDE,
   wrapWorldCellS,
@@ -268,5 +271,55 @@ describe('groundcover cell hash, invariance, fade, and density', () => {
       grid,
     );
     expect(grid.enabled).toBe(false);
+  });
+
+  it('detects spans strictly inside O’Neill Option B window strips without clipping land or boundaries', () => {
+    const C = 20_480;
+    expect(isGroundCoverSpanStrictlyInOneillWindow(4_000, 4_180, C, 0)).toBe(false);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(1_000, 1_180, C, 3)).toBe(false);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(4_000, 4_180, C, 3)).toBe(true);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(-300, -120, C, 3)).toBe(true);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(3_350, 3_530, C, 3)).toBe(false);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(6_750, 6_930, C, 3)).toBe(false);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(Number.NaN, 4_180, C, 3)).toBe(false);
+
+    // Defaulted oneill-banded-v1 (ends: 'caps', omitted bands) resolves to 3 pairs (3L+3W),
+    // while open rings & Option A stay 0; multi-tile RingPos wraps across circumferenceM cleanly.
+    const defaultedOptionB = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: C,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const optionA = { ...defaultedOptionB, bands: 1, generator: 'oneill-habitat-v1' as const };
+    expect(groundCoverOneillBandPairCount(debugRing())).toBe(0);
+    expect(groundCoverOneillBandPairCount(optionA)).toBe(0);
+    expect(groundCoverOneillBandPairCount({ ...defaultedOptionB, bands: 6 })).toBe(3);
+    expect(groundCoverOneillBandPairCount({ ...defaultedOptionB, bands: 3 })).toBe(3);
+    expect(groundCoverOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(
+      groundCoverOneillBandPairCount({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' Oneill-Banded-V1 ',
+      }),
+    ).toBe(3);
+
+    expect(isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: 16, s: 0 })).toBe(false);
+    expect(isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: 64, s: 0 })).toBe(true);
+    expect(isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: 384, s: 0 })).toBe(true);
+    // Exact float64 multiple of tilesPerRing (320) whose ts0 * 64 overflows to Infinity.
+    const hugeExactMultiple = 5 * 2 ** 1018;
+    expect(Number.isFinite(hugeExactMultiple)).toBe(true);
+    expect(Number.isFinite(hugeExactMultiple * TILE_BASE_M)).toBe(false);
+    expect(
+      isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: hugeExactMultiple, s: 4_096 }),
+    ).toBe(true);
+    expect(
+      isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: hugeExactMultiple, s: 1_024 }),
+    ).toBe(false);
+    expect(isGroundCoverPosInOneillWindow(optionA, { ts0: 64, s: 0 })).toBe(false);
   });
 });

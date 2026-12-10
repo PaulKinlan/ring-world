@@ -1,0 +1,463 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { TILE_BASE_M } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import {
+  compactChunkSnapshot,
+  HourlyEditRateLimiter,
+  queryChunkEdits,
+  rollbackSharedEditsByAuthor,
+  submitSharedEditOp,
+} from './store.ts';
+import {
+  checkSharedEditOpInput,
+  SHARED_EDIT_COMPACTION_THRESHOLD,
+  SHARED_EDIT_HOURLY_LIMIT_AGENT,
+  SHARED_EDIT_HOURLY_LIMIT_HUMAN,
+  SHARED_EDIT_MAX_DIG_RADIUS_M,
+} from './validate.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const migrationSql = readFileSync(
+  join(here, '..', '..', 'migrations', '2026-12-09-shared-edits.sql'),
+  'utf8',
+);
+
+const SMALL_CIRC_M = 262_144;
+
+function createSqliteD1(): { db: D1Database; close: () => void } {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(migrationSql);
+
+  const wrap = (sql: string, params: unknown[]): D1PreparedStatement =>
+    ({
+      bind(...next: unknown[]) {
+        return wrap(sql, next);
+      },
+      async first<T = unknown>() {
+        const row = sqlite.prepare(sql).get(...(params as never[])) as T | undefined;
+        return row ?? null;
+      },
+      async all<T = unknown>() {
+        const results = sqlite.prepare(sql).all(...(params as never[])) as T[];
+        return {
+          results,
+          success: true,
+          meta: {
+            changed_db: false,
+            changes: 0,
+            duration: 0,
+            last_row_id: 0,
+            rows_read: results.length,
+            rows_written: 0,
+            size_after: 0,
+          },
+        };
+      },
+      async run() {
+        const info = sqlite.prepare(sql).run(...(params as never[]));
+        return {
+          results: [],
+          success: true,
+          meta: {
+            changed_db: Number(info.changes) > 0,
+            changes: Number(info.changes),
+            duration: 0,
+            last_row_id: Number(info.lastInsertRowid),
+            rows_read: 0,
+            rows_written: Number(info.changes),
+            size_after: 0,
+          },
+        };
+      },
+    }) as unknown as D1PreparedStatement;
+
+  const db = {
+    prepare(sql: string) {
+      return wrap(sql, []);
+    },
+  } as unknown as D1Database;
+
+  return { db, close: () => sqlite.close() };
+}
+
+describe('Phase-3 authoritative shared digging & building edits (D1 migration + store)', () => {
+  it('enforces dig radius <= 3 m, 35 m wrap-safe protected zones, and agent: anti-spoofing', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const tilesAround = SMALL_CIRC_M / TILE_BASE_M;
+      const zones = [
+        {
+          id: 'spawn-seam',
+          kind: 'spawn' as const,
+          pos: { ts0: 0, s: 5, u: 0, h: 100 },
+        },
+        {
+          id: 'landmark-arch',
+          kind: 'landmark' as const,
+          pos: { ts0: 10, s: 0, u: 200, h: 100 },
+        },
+      ];
+
+      // 1. Dig radius > 3.0 m rejected (400).
+      const tooBig = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'dig',
+          action: 'carve',
+          entityId: 'dig-big',
+          clientOpId: 'op-big',
+          authorId: 'guest:tavu',
+          authorKind: 'human',
+          simTimeS: 10,
+          payload: {
+            pos: { ts0: 20, s: 10, u: 500, h: 100 },
+            radiusM: SHARED_EDIT_MAX_DIG_RADIUS_M + 0.5,
+          },
+        },
+        { circumferenceM: SMALL_CIRC_M, protectedZones: zones },
+      );
+      expect(tooBig.ok).toBe(false);
+      if (!tooBig.ok) expect(tooBig.status).toBe(400);
+
+      // 2. Edit 15 m before s=0 wrap seam (20 m from spawn at s=+5) blocked by 35 m protected zone (403)!
+      const nearSeamSpawn = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'dig',
+          action: 'carve',
+          entityId: 'dig-spawn',
+          clientOpId: 'op-spawn',
+          authorId: 'guest:tavu',
+          authorKind: 'human',
+          simTimeS: 11,
+          payload: {
+            pos: { ts0: tilesAround - 1, s: TILE_BASE_M - 15, u: 0, h: 100 },
+            radiusM: 2.0,
+          },
+        },
+        { circumferenceM: SMALL_CIRC_M, protectedZones: zones },
+      );
+      expect(nearSeamSpawn.ok).toBe(false);
+      if (!nearSeamSpawn.ok) {
+        expect(nearSeamSpawn.status).toBe(403);
+        expect(nearSeamSpawn.code).toBe('protected_zone');
+      }
+
+      // 3. Human spoofing `agent:` prefix rejected; agent missing `agent:` prefix rejected.
+      const humanSpoof = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'build',
+          action: 'place',
+          entityId: 'b-spoof',
+          clientOpId: 'op-spoof',
+          authorId: 'agent:mcp:fake',
+          authorKind: 'human',
+          simTimeS: 12,
+          payload: {
+            pos: { ts0: 20, s: 10, u: 500, h: 100 },
+            partKind: 'wall',
+            material: 'stone',
+            yawDeg: 0,
+          },
+        },
+        { circumferenceM: SMALL_CIRC_M },
+      );
+      expect(humanSpoof.ok).toBe(false);
+
+      const badAgent = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'build',
+          action: 'place',
+          entityId: 'b-bad-agent',
+          clientOpId: 'op-bad-agent',
+          authorId: 'guest:not-agent',
+          authorKind: 'agent',
+          simTimeS: 12,
+          payload: {
+            pos: { ts0: 20, s: 10, u: 500, h: 100 },
+            partKind: 'wall',
+            material: 'stone',
+            yawDeg: 0,
+          },
+        },
+        { circumferenceM: SMALL_CIRC_M },
+      );
+      expect(badAgent.ok).toBe(false);
+
+      // 4. Valid dig outside protected zones succeeds with radius <= 3.0 m!
+      const validDig = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'dig',
+          action: 'carve',
+          entityId: 'dig-ok-1',
+          clientOpId: 'op-dig-1',
+          authorId: 'guest:tavu',
+          authorKind: 'human',
+          simTimeS: 15,
+          payload: {
+            pos: { ts0: 20, s: 10, u: 500, h: 100 },
+            radiusM: 2.5,
+            strength: 0.8,
+          },
+        },
+        { circumferenceM: SMALL_CIRC_M, protectedZones: zones },
+      );
+      expect(validDig.ok).toBe(true);
+    } finally {
+      close();
+    }
+  });
+
+  it('enforces hourly quotas (256 human vs 128 agent), idempotent retries, and build remove ownership', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const limiter = new HourlyEditRateLimiter(
+        SHARED_EDIT_HOURLY_LIMIT_HUMAN,
+        SHARED_EDIT_HOURLY_LIMIT_AGENT,
+      );
+      const t0 = 1_700_000_000_000;
+      expect(limiter.limitFor('human')).toBe(256);
+      expect(limiter.limitFor('agent')).toBe(128);
+
+      // Exhaust agent quota (128 ops/hr) in 1ms, 129th blocked, human still has 256 remaining!
+      for (let i = 0; i < 128; i++) {
+        expect(limiter.allow('agent:mcp:digger-1', 'agent', t0)).toBe(true);
+      }
+      expect(limiter.allow('agent:mcp:digger-1', 'agent', t0)).toBe(false);
+      expect(limiter.remaining('guest:alice', 'human', t0)).toBe(256);
+
+      // Retry of an existing clientOpId succeeds idempotently even if limiter is exhausted; mismatch returns 409.
+      const tightLimiter = new HourlyEditRateLimiter(1, 1);
+      const first = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'build',
+          action: 'place',
+          entityId: 'part-1',
+          clientOpId: 'op-p1',
+          authorId: 'guest:alice',
+          authorKind: 'human',
+          simTimeS: 20,
+          payload: {
+            pos: { ts0: 5, s: 10, u: 60, h: 10 },
+            partKind: 'foundation',
+            material: 'basalt',
+            yawDeg: 90,
+          },
+        },
+        { circumferenceM: SMALL_CIRC_M, limiter: tightLimiter, now: () => t0 },
+      );
+      expect(first.ok).toBe(true);
+
+      const dup = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'build',
+          action: 'place',
+          entityId: 'part-1',
+          clientOpId: 'op-p1',
+          authorId: 'guest:alice',
+          authorKind: 'human',
+          simTimeS: 20,
+          payload: {
+            pos: { ts0: 5, s: 10, u: 60, h: 10 },
+            partKind: 'foundation',
+            material: 'basalt',
+            yawDeg: 90,
+          },
+        },
+        { circumferenceM: SMALL_CIRC_M, limiter: tightLimiter, now: () => t0 },
+      );
+      expect(dup.ok).toBe(true);
+      if (dup.ok) expect(dup.duplicate).toBe(true);
+
+      const conflict = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'build',
+          action: 'place',
+          entityId: 'part-1',
+          clientOpId: 'op-p1',
+          authorId: 'guest:alice',
+          authorKind: 'human',
+          simTimeS: 20,
+          payload: {
+            pos: { ts0: 5, s: 10, u: 60, h: 10 },
+            partKind: 'roof',
+            material: 'timber',
+            yawDeg: 0,
+          },
+        },
+        { circumferenceM: SMALL_CIRC_M, limiter: tightLimiter, now: () => t0 },
+      );
+      expect(conflict.ok).toBe(false);
+      if (!conflict.ok) expect(conflict.status).toBe(409);
+
+      // Different author cannot remove guest:alice's build part (403).
+      const stealRemove = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          chunkX: 10,
+          chunkY: 0,
+          chunkZ: 1,
+          rs: 0,
+          ru: 0,
+          kind: 'build',
+          action: 'remove',
+          entityId: 'part-1',
+          clientOpId: 'op-steal',
+          authorId: 'agent:mcp:griefer',
+          authorKind: 'agent',
+          simTimeS: 25,
+          payload: {},
+        },
+        { circumferenceM: SMALL_CIRC_M },
+      );
+      expect(stealRemove.ok).toBe(false);
+      if (!stealRemove.ok) {
+        expect(stealRemove.status).toBe(403);
+        expect(stealRemove.code).toBe('forbidden_owner');
+      }
+    } finally {
+      close();
+    }
+  });
+
+  it('triggers >256 ops/chunk snapshot compaction, serves snapshot+delta with hideAgents, and invalidates snapshots on 1-action rollback', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const pos = { ts0: 4, s: 8, u: 100, h: 10 };
+      let lastChunk = { chunkX: 0, chunkY: 0, chunkZ: 0 };
+
+      // Insert 257 ops into one chunk (1 human build + 256 agent digs) -> crosses >256 threshold!
+      const humanBuild = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'build',
+          action: 'place',
+          entityId: 'human-tower',
+          clientOpId: 'op-h-tower',
+          authorId: 'guest:builder',
+          authorKind: 'human',
+          simTimeS: 1,
+          payload: { pos, partKind: 'pillar', material: 'stone', yawDeg: 0 },
+        },
+        { circumferenceM: SMALL_CIRC_M },
+      );
+      expect(humanBuild.ok).toBe(true);
+      if (humanBuild.ok) {
+        lastChunk = humanBuild.op.chunk;
+        expect(humanBuild.needsCompaction).toBe(false);
+      }
+
+      let sawCompactionTrigger = false;
+      for (let i = 1; i <= SHARED_EDIT_COMPACTION_THRESHOLD; i++) {
+        const res = await submitSharedEditOp(
+          db,
+          'amber-hollow',
+          {
+            kind: 'dig',
+            action: 'carve',
+            entityId: `agent-dig-${i}`,
+            clientOpId: `op-ad-${i}`,
+            authorId: 'agent:mcp:excavator',
+            authorKind: 'agent',
+            simTimeS: 10 + i,
+            payload: { pos, radiusM: 1.5, strength: 0.5 },
+          },
+          { circumferenceM: SMALL_CIRC_M },
+        );
+        expect(res.ok).toBe(true);
+        if (res.ok && res.needsCompaction) sawCompactionTrigger = true;
+      }
+      expect(sawCompactionTrigger).toBe(true);
+
+      // Compact chunk snapshot with R2 offload metadata.
+      const snap = await compactChunkSnapshot(db, 'amber-hollow', lastChunk, {
+        r2Key: 'chunks/amber-hollow/8_0_3/v1.json',
+        now: () => 50_000,
+      });
+      expect(snap).not.toBeNull();
+      expect(snap?.opCount).toBe(257);
+      expect(snap?.payload.digOpCount).toBe(256);
+      expect(snap?.payload.activeBuilds.map((b) => b.entityId)).toEqual(['human-tower']);
+      expect(snap?.r2Key).toBe('chunks/amber-hollow/8_0_3/v1.json');
+
+      // Querying since=0 returns the compacted snapshot + 0 delta ops!
+      const qAll = await queryChunkEdits(db, 'amber-hollow', lastChunk);
+      expect(qAll.snapshot?.snapshotHash).toBe(snap?.snapshotHash);
+      expect(qAll.ops).toHaveLength(0);
+
+      // Querying with hideAgents=true returns only the human build op!
+      const qHuman = await queryChunkEdits(db, 'amber-hollow', lastChunk, { hideAgents: true });
+      expect(qHuman.ops.map((o) => o.entityId)).toEqual(['human-tower']);
+
+      // 1-action rollback of agent:mcp:excavator hides all 256 agent ops AND invalidates the stale chunk snapshot!
+      const rb = await rollbackSharedEditsByAuthor(db, 'agent:mcp:excavator', 'amber-hollow');
+      expect(rb).toEqual({ hiddenCount: 256, invalidatedChunks: 1 });
+
+      const qAfterRb = await queryChunkEdits(db, 'amber-hollow', lastChunk);
+      expect(qAfterRb.snapshot).toBeNull();
+      expect(qAfterRb.ops.map((o) => o.entityId)).toEqual(['human-tower']);
+    } finally {
+      close();
+    }
+  });
+
+  it('rejects out-of-range RingPos coordinates that would overflow D1 chunk/region integers', () => {
+    const baseOp = {
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'overflow-dig',
+      clientOpId: 'op-overflow',
+      authorId: 'guest:alice',
+      authorKind: 'human',
+      simTimeS: 5,
+      payload: {
+        pos: { ts0: 0, s: 10, u: 60, h: 10 },
+        radiusM: 1.0,
+        strength: 0.5,
+      },
+    };
+    for (const badPos of [
+      { ts0: 0x80000000, s: 10, u: 60, h: 10 },
+      { ts0: 0, s: 1e300, u: 60, h: 10 },
+      { ts0: 0, s: 10, u: 1e300, h: 10 },
+      { ts0: 0, s: 10, u: 60, h: 1e300 },
+    ]) {
+      const checked = checkSharedEditOpInput(
+        { ...baseOp, payload: { ...baseOp.payload, pos: badPos } },
+        SMALL_CIRC_M,
+      );
+      expect(checked.ok).toBe(false);
+    }
+
+    // Explicit null strength/yawDeg must be rejected (only undefined defaults), and NaN limiter bounds must not bypass quotas.
+    expect(
+      checkSharedEditOpInput(
+        { ...baseOp, payload: { ...baseOp.payload, strength: null } },
+        SMALL_CIRC_M,
+      ).ok,
+    ).toBe(false);
+    const nanLimiter = new HourlyEditRateLimiter(Number.NaN, Number.NaN, Number.NaN);
+    expect(nanLimiter.limitFor('human')).toBeGreaterThan(0);
+    expect(nanLimiter.limitFor('agent')).toBeGreaterThan(0);
+    expect(nanLimiter.allow('guest:nan-clock', 'human', Number.NaN)).toBe(true);
+  });
+});

@@ -6,7 +6,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
+import { classifyHabitatStrip, describeHabitatGeometry, resolveHabitatBands } from './habitat.ts';
 import { handleMcp } from './handler.ts';
+import { classifyWorldAccess, emitAgentPresencePose } from './presence-hook.ts';
 import { MCP_TOOLS } from './tools.ts';
 import { MCP_PROTOCOL_VERSION, parseMcpAgentIdentity } from './types.ts';
 
@@ -151,6 +153,19 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
         'place_cairn',
         'place_echo_stone',
         'render_topo_card',
+        'list_nearby_landmarks',
+        'plan_route',
+        'get_shared_world_activity',
+        'list_world_generators',
+        'submit_shared_edit',
+        'preview_world_generator',
+        'get_habitat_profile',
+        'list_world_activity',
+        'compare_world_generators',
+        'plan_scenic_circuit',
+        'find_landmark_vista',
+        'plan_orbital_launch',
+        'list_active_shared_worlds',
       ]);
 
       const badMethod = await handleMcp(
@@ -626,6 +641,489 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
       expect(r2.status).toBe(429);
       const errBody = (await r2.json()) as { error: { code: number } };
       expect(errBody.error.code).toBe(-32029);
+    } finally {
+      close();
+    }
+  });
+
+  it("reports O'Neill Cylinder habitat geometry, end-cap distance, land-vs-window strips (bands=6), and SVG habitat badge", async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const env = makeEnv(db);
+      const opts = { readLimiter: new RateLimiter(30, 30) };
+      const headers = { 'X-Arcward-Agent-Id': 'agent:mcp:oneill-scout' };
+
+      // Island Three Banded (C = 20,480 m, W = 32,000 m, ends = 'caps', bands = 6 -> 3 land + 3 window strips).
+      // f = 0.05 -> floor(0.05 * 6) = 0 -> 'land'; f = 0.25 -> floor(0.25 * 6) = 1 -> 'window'!
+      const landRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 30,
+            method: 'tools/call',
+            params: {
+              name: 'observe_surroundings',
+              arguments: {
+                ringKey: 'island-three-banded',
+                pos: { ts0: 16, s: 0, u: 12_000, h: 50 }, // s = 1024 m -> f = 0.05 (land), dist to starboard end cap = 4000 m
+              },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(landRes.status).toBe(200);
+      const landBody = (await landRes.json()) as {
+        result: {
+          structuredContent: {
+            habitat: {
+              ends: string;
+              bands: number;
+              isCylinder: boolean;
+              interiorDiameterM: number;
+              nearestEndCapDistM: number;
+              endCapSide: string;
+              stripStatus: string;
+              windowPairCount: number;
+            };
+          };
+        };
+      };
+      const habLand = landBody.result.structuredContent.habitat;
+      expect(habLand.ends).toBe('caps');
+      expect(habLand.bands).toBe(6);
+      expect(habLand.isCylinder).toBe(true);
+      expect(habLand.interiorDiameterM).toBeGreaterThan(6_000);
+      expect(habLand.nearestEndCapDistM).toBe(4_000);
+      expect(habLand.endCapSide).toBe('starboard');
+      expect(habLand.stripStatus).toBe('land');
+      expect(habLand.windowPairCount).toBe(3);
+
+      // Stand inside window strip #1 (s = 5,120 m = ts0 80 -> f = 0.25 -> floor(1.5) = 1 -> 'window')
+      const winCardRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 31,
+            method: 'tools/call',
+            params: {
+              name: 'render_topo_card',
+              arguments: {
+                ringKey: 'island-three-banded',
+                pos: { ts0: 80, s: 0, u: -10_000, h: 50 },
+                view: 'topdown',
+              },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(winCardRes.status).toBe(200);
+      const winCard = (await winCardRes.json()) as {
+        result: {
+          structuredContent: {
+            habitat: { stripStatus: string; endCapSide: string; nearestEndCapDistM: number };
+            svg: string;
+          };
+        };
+      };
+      expect(winCard.result.structuredContent.habitat.stripStatus).toBe('window');
+      expect(winCard.result.structuredContent.habitat.endCapSide).toBe('port');
+      expect(winCard.result.structuredContent.habitat.nearestEndCapDistM).toBe(6_000);
+      expect(winCard.result.structuredContent.svg).toContain('CAPS Ø');
+      expect(winCard.result.structuredContent.svg).toContain('WINDOW');
+    } finally {
+      close();
+    }
+  });
+
+  it('runs list_nearby_landmarks, plan_route (incl. window-strip & elevation profile), and get_shared_world_activity', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const env = makeEnv(db);
+      const opts = {
+        readLimiter: new RateLimiter(30, 30),
+        writeLimiter: new RateLimiter(10, 10),
+        now: () => 1_700_000_000_000,
+      };
+      const headers = { 'X-Arcward-Agent-Id': 'agent:mcp:navigator-1' };
+
+      // 1. list_nearby_landmarks within 5 km on amber-hollow.
+      const lmRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 40,
+            method: 'tools/call',
+            params: {
+              name: 'list_nearby_landmarks',
+              arguments: { ringKey: 'amber-hollow', radiusM: 5_000, maxItems: 12 },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(lmRes.status).toBe(200);
+      const lmBody = (await lmRes.json()) as {
+        result: {
+          structuredContent: {
+            habitat: { ends: string };
+            landmarks: { id: string; distM: number; bearingDeg: number }[];
+          };
+        };
+      };
+      expect(lmBody.result.structuredContent.habitat.ends).toBe('rim');
+      expect(Array.isArray(lmBody.result.structuredContent.landmarks)).toBe(true);
+      for (const item of lmBody.result.structuredContent.landmarks) {
+        expect(item.distM).toBeLessThanOrEqual(5_000);
+      }
+
+      // 2. plan_route across an O'Neill banded land -> window strip flags window_strip warning & recommends 'fly'!
+      const routeRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 41,
+            method: 'tools/call',
+            params: {
+              name: 'plan_route',
+              arguments: {
+                ringKey: 'island-three-banded',
+                pos: { ts0: 45, s: 0, u: 0, h: 10 }, // s = 2,880 m (land strip #0, border at 3,413 m)
+                target: { kind: 'bearing', bearingDeg: 0, distM: 2_000 }, // ends at s = 4,880 m (window strip #1!)
+                steps: 8,
+              },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(routeRes.status).toBe(200);
+      const routeBody = (await routeRes.json()) as {
+        result: {
+          structuredContent: {
+            route: {
+              totalDistanceM: number;
+              recommendedMode: string;
+              waypoints: { index: number; stripStatus: string }[];
+              warnings: { code: string }[];
+            };
+          };
+        };
+      };
+      expect(routeBody.result.structuredContent.route.waypoints).toHaveLength(9);
+      expect(routeBody.result.structuredContent.route.totalDistanceM).toBeCloseTo(2_000, 0);
+      expect(
+        routeBody.result.structuredContent.route.warnings.some((w) => w.code === 'window_strip'),
+      ).toBe(true);
+      expect(routeBody.result.structuredContent.route.recommendedMode).toBe('fly');
+
+      // 3. get_shared_world_activity returns empty gracefully on unvisited ring, then reads persisted D1 ops & honors hideAgents.
+      const emptyAct = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 42,
+            method: 'tools/call',
+            params: {
+              name: 'get_shared_world_activity',
+              arguments: { ringKey: 'untouched-quiet-ring' },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(emptyAct.status).toBe(200);
+      const emptyActBody = (await emptyAct.json()) as {
+        result: { structuredContent: { counts: { total: number }; recentOps: unknown[] } };
+      };
+      expect(emptyActBody.result.structuredContent.counts.total).toBe(0);
+
+      // Place an agent cairn via MCP, then read activity both with hideAgents=false and hideAgents=true.
+      const place = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 43,
+            method: 'tools/call',
+            params: {
+              name: 'place_cairn',
+              arguments: {
+                ringKey: 'amber-hollow',
+                pos: { ts0: 0, s: 20, u: 10, h: 80 },
+                cairnKind: 'trail',
+                phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'arch' },
+                entityId: 'act-cairn-1',
+                clientOpId: 'act-op-1',
+                simTimeS: 55,
+              },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(place.status).toBe(200);
+
+      const actAll = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 44,
+            method: 'tools/call',
+            params: {
+              name: 'get_shared_world_activity',
+              arguments: { ringKey: 'amber-hollow', hideAgents: false },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      const actAllBody = (await actAll.json()) as {
+        result: { structuredContent: { counts: { total: number; agents: number } } };
+      };
+      expect(actAllBody.result.structuredContent.counts.total).toBe(1);
+      expect(actAllBody.result.structuredContent.counts.agents).toBe(1);
+
+      const actHuman = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 45,
+            method: 'tools/call',
+            params: {
+              name: 'get_shared_world_activity',
+              arguments: { ringKey: 'amber-hollow', hideAgents: true },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      const actHumanBody = (await actHuman.json()) as {
+        result: { structuredContent: { counts: { total: number; agents: number } } };
+      };
+      expect(actHumanBody.result.structuredContent.counts.total).toBe(0);
+      expect(actHumanBody.result.structuredContent.counts.agents).toBe(0);
+    } finally {
+      close();
+    }
+  });
+
+  it('hardens MCP v12 Content-Type parsing, JSON-RPC id/args validation, sanitized errors, habitat Option A/B bands, and presence-hook guards', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const env = makeEnv(db);
+      const opts = { readLimiter: new RateLimiter(30, 30) };
+      const headers = { 'X-Arcward-Agent-Id': 'agent:mcp:v12-hardening' };
+
+      // 1. Spoofed Content-Type parameter (`text/plain; foo=application/json`) must be rejected with 415.
+      const spoofedCt = await handleMcp(
+        new Request('https://arcward.app/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain; foo=application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+        }),
+        env,
+        opts,
+      );
+      expect(spoofedCt.status).toBe(415);
+
+      // 2. Valid Content-Type with charset parameter succeeds.
+      const validCt = await handleMcp(
+        new Request('https://arcward.app/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 'ok-1', method: 'ping' }),
+        }),
+        env,
+        opts,
+      );
+      expect(validCt.status).toBe(200);
+
+      // 3. `notifications/initialized` without `id` returns 202 with `X-Content-Type-Options: nosniff`.
+      const notifRes = await handleMcp(
+        postMcp({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+        env,
+        opts,
+      );
+      expect(notifRes.status).toBe(202);
+      expect(notifRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+      // 4. Overlong (>256) or control-char JSON-RPC string `id` is rejected with 400 (and never treated as an omitted notification id).
+      const overlongId = await handleMcp(
+        postMcp({ jsonrpc: '2.0', id: 'a'.repeat(257), method: 'ping' }),
+        env,
+        opts,
+      );
+      expect(overlongId.status).toBe(400);
+      const ctrlId = await handleMcp(
+        postMcp({ jsonrpc: '2.0', id: 'bad\r\nid', method: 'notifications/initialized' }),
+        env,
+        opts,
+      );
+      expect(ctrlId.status).toBe(400);
+
+      // 5. Non-object/array `params.arguments` is rejected cleanly on `tools/call` and `prompts/get`.
+      const arrToolArgs = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 50,
+            method: 'tools/call',
+            params: { name: 'observe_surroundings', arguments: ['not', 'an', 'object'] },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(arrToolArgs.status).toBe(400);
+      const arrToolBody = (await arrToolArgs.json()) as { error: { message: string } };
+      expect(arrToolBody.error.message).toBe('tool arguments must be an object');
+
+      const primPromptArgs = await handleMcp(
+        postMcp({
+          jsonrpc: '2.0',
+          id: 51,
+          method: 'prompts/get',
+          params: { name: 'orient_explorer', arguments: 'bad' },
+        }),
+        env,
+        opts,
+      );
+      expect(primPromptArgs.status).toBe(400);
+      const primPromptBody = (await primPromptArgs.json()) as { error: { message: string } };
+      expect(primPromptBody.error.message).toBe('prompt arguments must be an object');
+
+      // 6. Unknown method & unknown tool echo strips control chars and caps length to 64 chars.
+      const dirtyMethod = await handleMcp(
+        postMcp({
+          jsonrpc: '2.0',
+          id: 52,
+          method: `bad\u0007\r\n${'x'.repeat(100)}`,
+        }),
+        env,
+        opts,
+      );
+      expect(dirtyMethod.status).toBe(404);
+      const dirtyMethodBody = (await dirtyMethod.json()) as { error: { message: string } };
+      expect(dirtyMethodBody.error.message).toBe(`method not found: bad${'x'.repeat(61)}`);
+
+      const dirtyTool = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 53,
+            method: 'tools/call',
+            params: { name: `tool\u001b\n${'y'.repeat(100)}` },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(dirtyTool.status).toBe(400);
+      const dirtyToolBody = (await dirtyTool.json()) as { error: { message: string } };
+      expect(dirtyToolBody.error.message).toBe(`unknown tool: tool${'y'.repeat(60)}`);
+
+      // 7. Habitat Option A/B bands parity: explicit bands < 2 (0, 0.5, 1) stay 1 on oneill-banded-v1,
+      //    omitted/NaN defaults to 6 (case-insensitive/trimmed), and large finite values cap at 12.
+      expect(resolveHabitatBands({ ends: 'caps', bands: 0, generator: 'oneill-banded-v1' })).toBe(
+        1,
+      );
+      expect(resolveHabitatBands({ ends: 'caps', bands: 0.5, generator: 'oneill-banded-v1' })).toBe(
+        1,
+      );
+      expect(resolveHabitatBands({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' })).toBe(
+        1,
+      );
+      expect(
+        resolveHabitatBands({ ends: 'caps', bands: Number.NaN, generator: ' ONEILL-BANDED-V1 ' }),
+      ).toBe(6);
+      expect(resolveHabitatBands({ ends: 'caps', bands: 99, generator: 'oneill-banded-v1' })).toBe(
+        12,
+      );
+      expect(
+        classifyHabitatStrip(
+          { circumferenceM: Number.NaN, ends: 'caps', bands: 6, generator: 'oneill-banded-v1' },
+          { ts0: 0, s: 0, u: 0, h: 0 },
+        ),
+      ).toEqual({ stripStatus: 'land', stripIndex: 0, windowPairCount: 3 });
+      const badGeom = describeHabitatGeometry(
+        {
+          id: 'bad',
+          name: 'bad',
+          seed: 1,
+          radiusM: Number.NaN,
+          widthM: Number.NaN,
+          circumferenceM: Number.NaN,
+          ends: 'caps',
+          bands: 0,
+          generator: 'oneill-banded-v1',
+        } as unknown as Parameters<typeof describeHabitatGeometry>[0],
+        { ts0: 0, s: 0, u: 0, h: 0 },
+      );
+      expect(badGeom.bands).toBe(1);
+      expect(badGeom.interiorDiameterM).toBe(0);
+      expect(badGeom.nearestEndCapDistM).toBe(0);
+
+      // 8. Presence-hook own-property & finite-coordinate fail-closed guards.
+      expect(classifyWorldAccess(null as unknown as Record<string, unknown>)).toBe('unspecified');
+      expect(classifyWorldAccess([] as unknown as Record<string, unknown>)).toBe('unspecified');
+      const inheritedArgs = Object.create({ worldMode: 'shared' }) as Record<string, unknown>;
+      expect(classifyWorldAccess(inheritedArgs)).toBe('unspecified');
+
+      let called = false;
+      const badPose = await emitAgentPresencePose(
+        {
+          ringKey: 'amber-hollow',
+          authorId: 'agent:mcp:v12-hardening',
+          mode: 'walk',
+          pos: { ts0: 0, s: Number.NaN, u: 0, h: 0 },
+          yawRad: 0,
+          pitchRad: 0,
+          circumferenceM: 20_480,
+        },
+        env,
+        () => {
+          called = true;
+        },
+      );
+      expect(badPose).toEqual({ emitted: false, shardId: '' });
+      expect(called).toBe(false);
+
+      const badCirc = await emitAgentPresencePose(
+        {
+          ringKey: 'amber-hollow',
+          authorId: 'agent:mcp:v12-hardening',
+          mode: 'walk',
+          pos: { ts0: 0, s: 0, u: 0, h: 0 },
+          yawRad: 0,
+          pitchRad: 0,
+          circumferenceM: 0,
+        },
+        env,
+        () => {
+          called = true;
+        },
+      );
+      expect(badCirc).toEqual({ emitted: false, shardId: '' });
+      expect(called).toBe(false);
     } finally {
       close();
     }

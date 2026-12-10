@@ -20,6 +20,9 @@ export function tablesFor(command: Command | undefined): Table[] {
       return ['hists'];
     case 'phone-report':
       return ['events'];
+    case 'worlds':
+    case 'activity':
+      return [];
     default:
       return [command];
   }

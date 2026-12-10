@@ -5,6 +5,7 @@ import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { computeRimAuroraActivity } from './activity.ts';
 import { createRimAuroraSender, type RimAuroraSender } from './render-bridge.ts';
 
@@ -26,13 +27,11 @@ export interface AttachRimAuroraOptions {
 }
 
 const STYLE_ID = 'aw-rim-aurora-styles';
+const styleRefCounts = new WeakMap<Document, number>();
 
-function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const RIM_AURORA_HUD_CSS = `
 .aw-ra-hud {
+  box-sizing: border-box;
   position: fixed;
   top: 204px;
   left: 50%;
@@ -41,6 +40,7 @@ function ensureStyles(doc: Document): void {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  max-width: calc(100dvw - 24px);
   padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid rgba(94, 248, 200, 0.36);
@@ -54,6 +54,7 @@ function ensureStyles(doc: Document): void {
   border-color: rgba(232, 114, 255, 0.74);
 }
 .aw-ra-btn {
+  box-sizing: border-box;
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 999px;
@@ -68,8 +69,28 @@ function ensureStyles(doc: Document): void {
   outline-offset: 2px;
 }
 html.aw-clean .aw-ra-hud,
+body.aw-clean .aw-ra-hud,
+.aw-clean .aw-ra-hud,
+[data-aw-clean] .aw-ra-hud,
+.aw-photo-mode .aw-ra-hud,
+[data-aw-photo-mode] .aw-ra-hud,
+.aw-hud-hidden .aw-ra-hud,
 body:has(.aw-ui.aw-clean) .aw-ra-hud {
   display: none;
+}
+@media (max-width: 600px) {
+  .aw-ra-hud {
+    top: auto;
+    bottom: 120px;
+    gap: 8px;
+    padding: 4px 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .aw-ra-btn {
+    min-height: 36px;
+    padding: 4px 10px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-ra-hud {
@@ -78,11 +99,13 @@ body:has(.aw-ui.aw-clean) .aw-ra-hud {
 }
 @media (forced-colors: active) {
   .aw-ra-hud {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
   .aw-ra-btn {
+    forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
@@ -92,14 +115,70 @@ body:has(.aw-ui.aw-clean) .aw-ra-hud {
   }
 }
 `;
+
+function acquireStyles(doc: Document): void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, prev + 1);
+  if (doc.getElementById?.(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = RIM_AURORA_HUD_CSS;
   (doc.head ?? doc.documentElement)?.appendChild(style);
 }
 
+function releaseStyles(doc: Document): void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next > 0) {
+    styleRefCounts.set(doc, next);
+    return;
+  }
+  styleRefCounts.delete(doc);
+  try {
+    if (typeof doc.querySelector !== 'function' || !doc.querySelector('.aw-ra-hud')) {
+      doc.getElementById?.(STYLE_ID)?.remove();
+    }
+  } catch {
+    // Ignore detached style errors.
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function safeRingKey(spec: RingSpec | null | undefined): string {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
+  try {
+    return ringKey(spec);
+  } catch {
+    return '';
+  }
+}
+
 function isCleanViewActive(doc: Document): boolean {
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (
+    doc.documentElement?.classList?.contains?.('aw-clean') ||
+    doc.documentElement?.classList?.contains?.('aw-photo-mode') ||
+    doc.documentElement?.classList?.contains?.('aw-hud-hidden') ||
+    doc.documentElement?.hasAttribute?.('data-aw-clean') ||
+    doc.documentElement?.hasAttribute?.('data-aw-photo-mode') ||
+    doc.body?.classList?.contains?.('aw-clean') ||
+    doc.body?.classList?.contains?.('aw-photo-mode') ||
+    doc.body?.classList?.contains?.('aw-hud-hidden') ||
+    doc.body?.hasAttribute?.('data-aw-clean') ||
+    doc.body?.hasAttribute?.('data-aw-photo-mode')
+  ) {
+    return true;
+  }
   if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    return (
+      doc.querySelector(
+        '.aw-clean, [data-aw-clean], .aw-photo-mode, [data-aw-photo-mode], .aw-hud-hidden',
+      ) != null
+    );
   } catch {
     return false;
   }
@@ -112,7 +191,11 @@ export function shouldIgnoreRimAuroraKeyEvent(e: KeyboardEvent, doc: Document): 
   if (e.code !== RIM_AURORA_HOTKEY_CODE) return true;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
   if (isCleanViewActive(doc)) return true;
-  if (hasOpenModalDialog(doc)) return true;
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+  } catch {
+    // Fall through cleanly if querySelector fails.
+  }
   if (typeof doc.querySelector === 'function') {
     try {
       if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
@@ -120,20 +203,32 @@ export function shouldIgnoreRimAuroraKeyEvent(e: KeyboardEvent, doc: Document): 
       // Fall through to editable target checks if querySelector fails.
     }
   }
-  const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
-  const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
-  if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
-    return true;
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i] as EventTarget | null)) return true;
+        }
+      }
+    } catch {
+      // Fall through to e.target / activeElement checks.
+    }
   }
+  if (isEditableKeyTarget(e.target)) return true;
   if (isEditableKeyTarget(doc.activeElement)) return true;
   return false;
 }
 
 export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): RimAuroraController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachRimAuroraOptions = isPlainRecord(opts)
+    ? (opts as AttachRimAuroraOptions)
+    : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const sender: RimAuroraSender | null =
-    opts.renderSender ?? (opts.renderPort ? createRimAuroraSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createRimAuroraSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let visible = true;
@@ -142,11 +237,11 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
   let activeKey = '';
   let lastPhase = 'QUIET';
   let lastRefreshMs = -1000;
-  let rafId: number | null = null;
+  let rafHandle: SharedRafHandle | null = null;
   let unsubRing: (() => void) | undefined;
   let mql: MediaQueryList | null = null;
 
-  ensureStyles(doc);
+  acquireStyles(doc);
   const host = doc.createElement('div');
   host.className = 'aw-ra-hud';
 
@@ -173,22 +268,35 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
 
   const refresh = (): void => {
     if (stopped || !activeSpec || !activeKey) return;
-    const view = app.readCurrentView?.();
+    let view: ReturnType<NonNullable<App['readCurrentView']>> | null = null;
+    try {
+      view = app?.readCurrentView?.() ?? null;
+    } catch {
+      view = null;
+    }
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 45 };
     const timeS = typeof view?.timeS === 'number' && Number.isFinite(view.timeS) ? view.timeS : 0;
     const result = computeRimAuroraActivity(activeSpec, pos, timeS);
 
-    sender?.send(activeKey, visible ? result.curtains : [], result.activity, {
-      active: visible,
-      reducedMotion,
-    });
+    try {
+      sender?.send(activeKey, visible ? result.curtains : [], result.activity, {
+        active: visible,
+        reducedMotion,
+      });
+    } catch {
+      // Ignore sender failures on torn-down ports.
+    }
 
     if (result.phaseLabel !== lastPhase) {
       lastPhase = result.phaseLabel;
-      obs.event('render.rim_aurora.phase', {
-        phase: result.phaseLabel,
-        stormPercent: result.stormPercent,
-      });
+      try {
+        obs.event('render.rim_aurora.phase', {
+          phase: result.phaseLabel,
+          stormPercent: result.stormPercent,
+        });
+      } catch {
+        // Ignore telemetry errors.
+      }
     }
 
     if (!visible) {
@@ -202,8 +310,10 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
 
   const onRing = (spec: RingSpec): void => {
     if (stopped) return;
+    const nextKey = safeRingKey(spec);
+    if (!nextKey) return;
     activeSpec = spec;
-    activeKey = ringKey(spec);
+    activeKey = nextKey;
     lastPhase = 'QUIET';
     lastRefreshMs = -1000;
     refresh();
@@ -214,7 +324,11 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
     const clean = Boolean(next);
     if (visible === clean) return;
     visible = clean;
-    obs.event('render.rim_aurora.toggle', { visible });
+    try {
+      obs.event('render.rim_aurora.toggle', { visible });
+    } catch {
+      // Ignore telemetry errors.
+    }
     refresh();
   };
 
@@ -224,10 +338,25 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
   };
 
   const onHostKeyDown = (e: KeyboardEvent): void => {
-    e.stopPropagation();
-    if (!stopped && !shouldIgnoreRimAuroraKeyEvent(e, doc)) {
+    if (stopped) return;
+    if (e.code === 'Escape') return;
+    if (e.code === 'KeyH' && !e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) return;
+    if (!shouldIgnoreRimAuroraKeyEvent(e, doc)) {
+      e.stopPropagation();
       e.preventDefault();
       toggleVisible();
+      return;
+    }
+    if (
+      e.code === 'Space' ||
+      e.code === 'Enter' ||
+      e.code === 'KeyW' ||
+      e.code === 'KeyA' ||
+      e.code === 'KeyS' ||
+      e.code === 'KeyD' ||
+      e.code.startsWith('Arrow')
+    ) {
+      e.stopPropagation();
     }
   };
   host.addEventListener('keydown', onHostKeyDown);
@@ -256,30 +385,39 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
   mql?.addEventListener?.('change', onReducedMotionChange);
 
   const tick = (frameMs: number): void => {
-    if (stopped) return;
+    if (stopped || doc.hidden === true) return;
     const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
     if (activeSpec && nowMs - lastRefreshMs >= 500) {
       lastRefreshMs = nowMs;
       refresh();
     }
-    if (!stopped && typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
-    }
   };
 
-  if (app.spec) {
+  const scheduleTick = (): void => {
+    if (stopped || rafHandle !== null) return;
+    rafHandle = subscribeSharedRaf(tick, { win, doc });
+  };
+
+  const cancelTick = (): void => {
+    rafHandle?.dispose();
+    rafHandle = null;
+  };
+
+  if (app?.spec) {
     onRing(app.spec);
   } else {
     renderHud('Monitoring rim aurora...', 'QUIET');
   }
 
-  unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) onRing(next.spec);
-  });
-
-  if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (!stopped && next?.spec) onRing(next.spec);
+    });
+  } catch {
+    unsubRing = undefined;
   }
+
+  scheduleTick();
 
   return {
     get visible() {
@@ -293,33 +431,48 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
     stop() {
       if (stopped) return;
       stopped = true;
-      if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
-        try {
-          win.cancelAnimationFrame(rafId);
-        } catch {
-          // Ignore teardown errors.
-        }
-        rafId = null;
+      cancelTick();
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore teardown errors.
       }
-      unsubRing?.();
-      win?.removeEventListener('keydown', onKeyDown);
-      host.removeEventListener('keydown', onHostKeyDown);
-      mql?.removeEventListener?.('change', onReducedMotionChange);
-      toggleBtn.removeEventListener('click', toggleVisible);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
+      try {
+        win?.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        host.removeEventListener('keydown', onHostKeyDown);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        mql?.removeEventListener?.('change', onReducedMotionChange);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        toggleBtn.removeEventListener('click', toggleVisible);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.close();
+      } catch {
+        // Ignore teardown errors.
+      }
       try {
         host.remove();
       } catch {
         // Ignore detached DOM errors.
       }
-      try {
-        if (typeof doc.querySelector !== 'function' || !doc.querySelector('.aw-ra-hud')) {
-          doc.getElementById(STYLE_ID)?.remove();
-        }
-      } catch {
-        // Ignore detached style errors.
-      }
+      releaseStyles(doc);
     },
   };
 }

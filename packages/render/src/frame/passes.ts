@@ -3,21 +3,15 @@
 //
 // A pass module default-exports a RenderPassFactory (core render-pass.ts). It may also
 // export `flag`: then the pass is created only when that flag is on (`?flags=<flag>`).
-import type { RenderPassFactory } from '@arcward/core';
+import type { PassEntry, PassModule } from './pass-filter.ts';
 
-export interface PassModule {
-  default: RenderPassFactory;
-  /** The pass runs only when this flag is set. */
-  flag?: string;
-  /** Optional flags that suppress this pass when active (e.g. `atmo-hifi` supersedes M1 sky/atmosphere). */
-  supersededBy?: readonly string[];
-}
-
-export interface PassEntry {
-  /** Folder name, for errors before the pass has a name. */
-  id: string;
-  module: PassModule;
-}
+export {
+  CLOSED_CYLINDER_AUTO_FLAGS,
+  enabledPasses,
+  isClosedCylinderRing,
+  type PassEntry,
+  type PassModule,
+} from './pass-filter.ts';
 
 /** The pass modules found in this package, sorted by folder name (order comes from `order`). */
 export function discoverPasses(): PassEntry[] {
@@ -28,16 +22,4 @@ export function discoverPasses(): PassEntry[] {
       id: path.split('/')[1] ?? path,
       module: found[path] as PassModule,
     }));
-}
-
-/** The entries that should run with these flags. */
-export function enabledPasses(
-  entries: readonly PassEntry[],
-  flags: ReadonlySet<string>,
-): PassEntry[] {
-  return entries.filter(
-    (e) =>
-      (e.module.flag === undefined || flags.has(e.module.flag)) &&
-      !(e.module.supersededBy?.some((f) => flags.has(f)) ?? false),
-  );
 }

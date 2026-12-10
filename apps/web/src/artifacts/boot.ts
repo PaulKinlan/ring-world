@@ -41,7 +41,6 @@ import {
   PHYSICAL_ARTIFACTS_ACTION_EVENT,
   PHYSICAL_ARTIFACTS_EVENT,
   PHYSICAL_ARTIFACTS_READY_EVENT,
-  type PhysicalArtifactsActionDetail,
   type PhysicalArtifactsPanelDetail,
   type UiArtifactItem,
 } from '@arcward/ui';
@@ -122,6 +121,9 @@ export function shouldIgnoreArtifactHotkey(
   }
   if (hasOpenModalDialog(doc)) return true;
   if ((doc as Document | undefined)?.documentElement?.classList?.contains('aw-clean')) {
+    return true;
+  }
+  if ((doc as Document | undefined)?.body?.classList?.contains?.('aw-clean')) {
     return true;
   }
   if (typeof doc?.querySelector === 'function') {
@@ -373,7 +375,12 @@ export function attachPhysicalArtifacts(
     const spec = activeSpec;
     const pose = currentPose();
     const originPos = pose?.pos ?? spawnAnchor ?? { ts0: 0, s: 0, u: 0, h: 0 };
-    const audible = spec && pose ? log.queryAudibleChimes(spec, pose.pos, pose.yaw) : [];
+    const isVacuum =
+      spec !== undefined &&
+      Number.isFinite(spec.atmosphere?.density) &&
+      (spec.atmosphere?.density ?? 1) <= 0.005;
+    const audible =
+      spec && pose && !isVacuum ? log.queryAudibleChimes(spec, pose.pos, pose.yaw) : [];
     const audibleId = syncChimeAudio(audible);
     const muted = ownedAudioCtx?.state !== 'running';
 
@@ -635,10 +642,12 @@ export function attachPhysicalArtifacts(
 
   const onAction = (ev: Event): void => {
     if (stopped) return;
-    const detail = (ev as CustomEvent<PhysicalArtifactsActionDetail | undefined>).detail;
-    if (!detail || typeof detail !== 'object') return;
+    const rawDetail = (ev as CustomEvent<unknown>).detail;
+    if (!rawDetail || typeof rawDetail !== 'object' || Array.isArray(rawDetail)) return;
+    const d = rawDetail as Record<string, unknown>;
+    const type = Object.hasOwn(d, 'type') ? d.type : undefined;
 
-    if (detail.type === 'dismiss-arrival') {
+    if (type === 'dismiss-arrival') {
       arrivalPreview = null;
       publish();
       return;
@@ -651,8 +660,9 @@ export function attachPhysicalArtifacts(
       return;
     }
 
-    if (detail.type === 'place-bottle') {
-      if (!isValidCairnPhrase(detail.phrase)) {
+    if (type === 'place-bottle') {
+      const phrase = Object.hasOwn(d, 'phrase') ? d.phrase : undefined;
+      if (!isValidCairnPhrase(phrase)) {
         setStatus('error', REJECT_MESSAGES['invalid-phrase']);
         publish();
         return;
@@ -667,7 +677,7 @@ export function attachPhysicalArtifacts(
       const w = ensureWater();
       const reject = validateBottlePlacement(
         log,
-        { pos: pose.pos, phrase: detail.phrase, author: ARTIFACT_AUTHOR_LOCAL },
+        { pos: pose.pos, phrase, author: ARTIFACT_AUTHOR_LOCAL },
         { spec, playerPos: pose.pos, tick, lastPlaceTick, water: w, featureSource, spawnAnchor },
       );
       if (reject) {
@@ -678,7 +688,7 @@ export function attachPhysicalArtifacts(
       }
       log.applyPlaceBottle(
         pose.pos,
-        detail.phrase,
+        phrase,
         lastSimTimeS,
         spec.circumferenceM,
         ARTIFACT_AUTHOR_LOCAL,
@@ -690,13 +700,15 @@ export function attachPhysicalArtifacts(
       return;
     }
 
-    if (detail.type === 'place-chime') {
-      if (!isValidChimeScale(detail.scale)) {
+    if (type === 'place-chime') {
+      const scale = Object.hasOwn(d, 'scale') ? d.scale : undefined;
+      const material = Object.hasOwn(d, 'material') ? d.material : undefined;
+      if (!isValidChimeScale(scale)) {
         setStatus('error', REJECT_MESSAGES['invalid-scale']);
         publish();
         return;
       }
-      if (!isValidChimeMaterial(detail.material)) {
+      if (!isValidChimeMaterial(material)) {
         setStatus('error', REJECT_MESSAGES['invalid-material']);
         publish();
         return;
@@ -712,8 +724,8 @@ export function attachPhysicalArtifacts(
         log,
         {
           pos: pose.pos,
-          scale: detail.scale,
-          material: detail.material,
+          scale,
+          material,
           author: ARTIFACT_AUTHOR_LOCAL,
         },
         { spec, playerPos: pose.pos, tick, lastPlaceTick, water, featureSource, spawnAnchor },
@@ -726,8 +738,8 @@ export function attachPhysicalArtifacts(
       }
       log.applyPlaceChime(
         pose.pos,
-        detail.scale,
-        detail.material,
+        scale,
+        material,
         lastSimTimeS,
         spec.circumferenceM,
         ARTIFACT_AUTHOR_LOCAL,
@@ -739,8 +751,11 @@ export function attachPhysicalArtifacts(
       return;
     }
 
-    if (detail.type === 'remove') {
-      const removed = log.applyRemove(detail.id, lastSimTimeS, ARTIFACT_AUTHOR_LOCAL);
+    const id = Object.hasOwn(d, 'id') ? d.id : undefined;
+    if (typeof id !== 'string' || id.length === 0) return;
+
+    if (type === 'remove') {
+      const removed = log.applyRemove(id, lastSimTimeS, ARTIFACT_AUTHOR_LOCAL);
       if (removed) {
         persistIfDirty();
         setStatus('info', 'Artifact removed.');
@@ -749,10 +764,10 @@ export function attachPhysicalArtifacts(
       return;
     }
 
-    const target = log.get(detail.id);
+    const target = log.get(id);
     if (!target) return;
 
-    if (detail.type === 'track-waypoint') {
+    if (type === 'track-waypoint') {
       const label =
         target.kind === 'bottle'
           ? `Bottle · ${formatCairnPhrase(target.phrase)}`
@@ -768,18 +783,23 @@ export function attachPhysicalArtifacts(
       return;
     }
 
-    if (detail.type === 'copy-permalink') {
+    if (type === 'copy-permalink') {
+      const permalinkOpts = {
+        origin,
+        overrides: app.address?.overrides,
+        shared: app.address?.shared,
+      };
       const url =
         target.kind === 'bottle'
           ? buildArtifactPermalink(
               spec,
               { kind: 'bottle', pos: target.pos, phrase: target.phrase },
-              { origin },
+              permalinkOpts,
             )
           : buildArtifactPermalink(
               spec,
               { kind: 'chime', pos: target.pos, scale: target.scale, material: target.material },
-              { origin },
+              permalinkOpts,
             );
       void (
         typeof navigator !== 'undefined' && navigator.clipboard?.writeText

@@ -21,18 +21,26 @@ export function utf8Length(s: string): number {
   return n;
 }
 
+/** Slices `s` to at most `max` UTF-16 code units without splitting a surrogate pair. */
+function sliceSafe(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const end =
+    max > 0 && s.charCodeAt(max - 1) >= 0xd800 && s.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
+  return s.slice(0, end);
+}
+
 /** A record too big for any batch on its own loses its bulk rather than being lost. */
 function shrink(r: ObsRecord): ObsRecord {
   if (r.k === 'error') {
-    const msg = typeof r.msg === 'string' ? r.msg.slice(0, 500) : String(r.msg ?? '').slice(0, 500);
+    const msg = sliceSafe(typeof r.msg === 'string' ? r.msg : String(r.msg ?? ''), 500);
     const out: ObsRecord = { k: 'error', th: r.th, t: r.t, msg };
-    if (typeof r.stack === 'string' && r.stack.length > 0) out.stack = r.stack.slice(0, 4000);
-    if (typeof r.src === 'string' && r.src.length > 0) out.src = r.src.slice(0, 500);
+    if (typeof r.stack === 'string' && r.stack.length > 0) out.stack = sliceSafe(r.stack, 4000);
+    if (typeof r.src === 'string' && r.src.length > 0) out.src = sliceSafe(r.src, 500);
     out.d = { truncated: true };
     return out;
   }
   if (r.k === 'event') {
-    const n = typeof r.n === 'string' ? r.n.slice(0, 200) : String(r.n ?? '').slice(0, 200);
+    const n = sliceSafe(typeof r.n === 'string' ? r.n : String(r.n ?? ''), 200);
     return { k: 'event', n, th: r.th, t: r.t, d: { truncated: true } };
   }
   return r;
@@ -93,6 +101,9 @@ export function takeNextBatch(
   records: readonly ObsRecord[],
   maxBytes: number = OBS_MAX_BATCH_BYTES,
 ): NextBatchResult {
+  if (!Array.isArray(records)) {
+    return { body: undefined, consumed: 0, dropped: 0 };
+  }
   const { head, tail, base } = batchEnvelope(ctx);
   if (!(base < maxBytes)) {
     return { body: undefined, consumed: records.length, dropped: records.length };
@@ -102,7 +113,10 @@ export function takeNextBatch(
   let dropped = 0;
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
-    if (!rec) continue;
+    if (!rec || typeof rec !== 'object') {
+      dropped++;
+      continue;
+    }
     const fitted = fitRecord(rec, base, maxBytes);
     if (!fitted) {
       dropped++;
@@ -128,6 +142,9 @@ export function splitBatches(
   records: readonly ObsRecord[],
   maxBytes: number = OBS_MAX_BATCH_BYTES,
 ): SplitResult {
+  if (!Array.isArray(records)) {
+    return { bodies: [], covers: [], dropped: 0 };
+  }
   const { head, tail, base } = batchEnvelope(ctx);
   if (!(base < maxBytes)) {
     return { bodies: [], covers: [], dropped: records.length };

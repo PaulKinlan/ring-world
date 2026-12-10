@@ -13,11 +13,14 @@ import {
 } from '@arcward/core';
 import { hash2, hash3, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
 import { createCarveSet, gatherRegion } from '../../water/carve/valley.ts';
+import { getLifePass2Kernel, MAX_LIFE_PASS2_CANDIDATES } from '../wasm/runtime.ts';
 import {
   type CompiledPlantSpecies,
   createTileCarveFast,
   createTileProvinceBounds,
+  ensureLifePass2RingParams,
   evalCellPreTerrain,
   evalCellTerrainProb,
   getPlantContext,
@@ -29,6 +32,7 @@ import {
   type TileProvinceBounds,
   updateTileProvinceBounds,
 } from './density.ts';
+import { isOptionBPhaseInWindow, isPlantTileEntirelyInOptionBWindow } from './profiles.ts';
 import { getPlacementNoiseKernel } from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -294,6 +298,22 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
 
   const pctx = getPlantContext(ctx);
   const baseTs0 = wrappedTs * (PLANT_TILE_EDGE_M / TILE_BASE_M);
+  const optionBBandPairs = pctx.optionBBandPairs;
+  if (
+    optionBBandPairs > 0 &&
+    isPlantTileEntirelyInOptionBWindow(
+      baseTs0 * ctx.invTilesAround0,
+      (PLANT_TILE_EDGE_M / TILE_BASE_M) * ctx.invTilesAround0,
+      optionBBandPairs,
+    )
+  ) {
+    return {
+      key: canonicalKey,
+      ringKey: ctx.ringKey,
+      count: 0,
+      instances: new Float32Array(0),
+    };
+  }
   const baseCellS = wrappedTs * PLANT_CELLS_PER_TILE;
   const baseCellU = key.tu * PLANT_CELLS_PER_TILE;
   const invHalfW = ctx.invHalfWidthM;
@@ -358,7 +378,7 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
   }
 
   ensureScratch(CELL_COUNT * Math.max(1, pctx.treeIndices.length));
-  cellHead.fill(-1);
+  const pass2 = getLifePass2Kernel();
 
   // Pass 1: collect pre-terrain surviving candidates across active species.
   let preCount = 0;
@@ -552,35 +572,111 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
 
   // Gather river/lake carve contributors once for the entire 256 m tile (+1 m border for
   // central-difference slopes) so rank-sorted Pass 2 never thrashes carvePoint's 64 m block cache.
-  const tileSMin = baseTs0 * TILE_BASE_M - 1;
-  const tileSMax = baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M + 1;
-  gatherRegion(
-    ctx,
-    baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M * 0.5,
-    PLANT_TILE_EDGE_M * 0.5 + 1,
-    uTileMin - 1,
-    uTileMax + 1,
-    tileCarveSet,
-  );
-  prepareTileCarveFast(
-    ctx,
-    tileCarveSet,
-    tileSMin,
-    tileSMax,
-    uTileMin - 1,
-    uTileMax + 1,
-    tileCarveFast,
-  );
+  // Non-default pluggable world generators bypass ring-v1 river carving and evaluate their own
+  // `heightAt` / `materialAt` directly inside `evalCellTerrainProb`.
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  if (customGen === null) {
+    const tileSMin = baseTs0 * TILE_BASE_M - 1;
+    const tileSMax = baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M + 1;
+    gatherRegion(
+      ctx,
+      baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M * 0.5,
+      PLANT_TILE_EDGE_M * 0.5 + 1,
+      uTileMin - 1,
+      uTileMax + 1,
+      tileCarveSet,
+    );
+    prepareTileCarveFast(
+      ctx,
+      tileCarveSet,
+      tileSMin,
+      tileSMax,
+      uTileMin - 1,
+      uTileMax + 1,
+      tileCarveFast,
+    );
+  }
 
   // Sort by ascending rank BEFORE terrain evaluation so same-cell suppression never lets a
   // higher-rank candidate evict an already-accepted lower-rank tree or run heightAt past cap/block.
+  if (pass2 && preCount <= MAX_LIFE_PASS2_CANDIDATES) {
+    ensureLifePass2RingParams(ctx, pass2);
+    pass2.candRankU32.set(candRank.subarray(0, preCount));
+    pass2.candSpI32.set(candSpecies.subarray(0, preCount));
+    pass2.candCellU16.set(candCell.subarray(0, preCount));
+    pass2.candDsF32.set(candDs.subarray(0, preCount));
+    pass2.candDuF32.set(candDu.subarray(0, preCount));
+    pass2.sortCandidates(preCount);
+    pass2.resetCellHeads();
+
+    const ord = pass2.orderI32;
+    let acceptedCount = 0;
+    for (let k = 0; k < preCount; k++) {
+      if (acceptedCount >= PLANT_TILE_CAP) break;
+      const idx = ord[k] as number;
+      const cellIdx = candCell[idx] as number;
+      const ds = candDs[idx] as number;
+      const du = candDu[idx] as number;
+      if (pass2.isBlockedInCell(cellIdx, ds, du) !== 0) continue;
+      if (optionBBandPairs > 0) {
+        let sNormCand = (baseTs0 + ds / TILE_BASE_M) * ctx.invTilesAround0;
+        if (sNormCand >= 1) sNormCand = 0;
+        if (isOptionBPhaseInWindow(sNormCand, optionBBandPairs)) continue;
+      }
+
+      const sp = pctx.species[candSpecies[idx] as number] as CompiledPlantSpecies;
+      const h = evalCellTerrainProb(
+        ctx,
+        sp,
+        preNTs0[idx] as number,
+        preNS[idx] as number,
+        preU[idx] as number,
+        preUAbs[idx] as number,
+        preUAccept[idx] as number,
+        preWeight[idx] as number,
+        preCover[idx] as number,
+        tileCarveSet,
+        bounds,
+        kernel,
+        tileCarveFast,
+        pass2,
+      );
+      if (!(h > ctx.waterLevelM)) continue;
+      const cellHi = preCellHi[idx] as number;
+      const attrSeedEff =
+        cellHi === 0 ? sp.attrSeed : (sp.attrSeed ^ Math.imul(cellHi, HI_S_ATTR_MUL)) | 0;
+      acceptedCount = pass2.emitInstance(
+        idx,
+        cellIdx,
+        h,
+        attrSeedEff,
+        preCellLo[idx] as number,
+        baseCellU + (cellIdx >> 6),
+      );
+    }
+
+    return {
+      key: canonicalKey,
+      ringKey: ctx.ringKey,
+      count: acceptedCount,
+      instances: pass2.outInstancesF32.slice(0, acceptedCount * PLANT_INSTANCE_FLOATS),
+    };
+  }
+
+  cellHead.fill(-1);
   if (preCount > 1) sortOrder(orderIdx, preCount);
 
   let acceptedCount = 0;
   for (let k = 0; k < preCount; k++) {
     if (acceptedCount >= PLANT_TILE_CAP) break;
     const idx = orderIdx[k] as number;
-    if (isBlockedInCell(idx, candDs[idx] as number, candDu[idx] as number)) continue;
+    const dsCand = candDs[idx] as number;
+    if (isBlockedInCell(idx, dsCand, candDu[idx] as number)) continue;
+    if (optionBBandPairs > 0) {
+      let sNormCand = (baseTs0 + dsCand / TILE_BASE_M) * ctx.invTilesAround0;
+      if (sNormCand >= 1) sNormCand = 0;
+      if (isOptionBPhaseInWindow(sNormCand, optionBBandPairs)) continue;
+    }
 
     const sp = pctx.species[candSpecies[idx] as number] as CompiledPlantSpecies;
     const h = evalCellTerrainProb(
@@ -597,6 +693,7 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       bounds,
       kernel,
       tileCarveFast,
+      pass2,
     );
     if (!(h > ctx.waterLevelM)) continue;
     emitInstance(idx, sp, h, baseCellU, acceptedCount++);

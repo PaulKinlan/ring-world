@@ -57,7 +57,9 @@ fn integrateHalfArcTrig(h: f32, n: f32, cosN: f32, sinN: f32) -> f32 {
 }
 
 fn packAoDepth(ao: f32, linZ: f32) -> u32 {
-  return pack2x16float(vec2<f32>(clamp(ao, 0.0, 1.0), clamp(linZ, 0.0, MAX_PACKED_DEPTH_M)));
+  let safeAo = select(1.0, clamp(ao, 0.0, 1.0), ao >= 0.0);
+  let safeZ = select(MAX_PACKED_DEPTH_M, clamp(linZ, 0.0, MAX_PACKED_DEPTH_M), linZ >= 0.0);
+  return pack2x16float(vec2<f32>(safeAo, safeZ));
 }
 
 fn safeNormalize3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -65,8 +67,9 @@ fn safeNormalize3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   return select(fallback, v * inverseSqrt(max(l2, 1e-12)), l2 > 1e-10);
 }
 
-fn sampleGtaoHorizon(
+fn evalGtaoTap(
   sampleCoord: vec2<i32>,
+  d: f32,
   P: vec3<f32>,
   N: vec3<f32>,
   V: vec3<f32>,
@@ -84,7 +87,6 @@ fn sampleGtaoHorizon(
   cosFloor: f32,
   cosH: f32,
 ) -> f32 {
-  let d = textureLoad(depthTex, sampleCoord, 0);
   // Precomputed reversed-Z bounds cull sky (d == 0) and |z - linZ| >= radiusM before division.
   if (d <= dMin || d >= dMax) {
     return cosH;
@@ -108,16 +110,15 @@ fn sampleGtaoHorizon(
   }
   let invDist = inverseSqrt(dist2);
   let hCos = dot(diff, V) * invDist;
-  if (hCos <= cosH) {
-    return cosH;
-  }
   let distM = dist2 * invDist;
   let invW = clamp(1.0 - max(0.0, distM - startM) * invFalloffSpan, 0.0, 1.0);
   let w = invW * invW;
   return max(cosH, mix(cosFloor, hCos, w));
 }
 
-@compute @workgroup_size(8, 8)
+// 8x32 workgroup (256 threads = 8 Apple SIMDgroups) raises latency occupancy over 8x8 by ~19-20%
+// on Metal 3 while remaining bit-exact (`gt=0, maxD=0`) and within baseline WebGPU limits (256).
+@compute @workgroup_size(8, 32)
 fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= cfg.dims.x || gid.y >= cfg.dims.y) {
     return;
@@ -248,19 +249,53 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     var cosH1 = cosMinH1;
     var cosH2 = cosMaxH2;
 
-    for (var j: u32 = 0u; j < steps; j = j + 1u) {
+    // Issue 4 depth loads back-to-back per 2-step burst to overlap L2/DRAM latency on Metal 3.
+    var j: u32 = 0u;
+    for (; j + 1u < steps; j = j + 2u) {
+      let s0 = f32(j) + noiseStep;
+      let s1 = s0 + 1.0;
+      let dp0 = dirStepFull * max(1.0, s0 * s0 * stepScale);
+      let dp1 = dirStepFull * max(1.0, s1 * s1 * stepScale);
+      let cP0 = clamp(vec2<i32>(round(centerFullF + dp0)), vec2<i32>(0), maxFull);
+      let cN0 = clamp(vec2<i32>(round(centerFullF - dp0)), vec2<i32>(0), maxFull);
+      let cP1 = clamp(vec2<i32>(round(centerFullF + dp1)), vec2<i32>(0), maxFull);
+      let cN1 = clamp(vec2<i32>(round(centerFullF - dp1)), vec2<i32>(0), maxFull);
+      let dP0 = textureLoad(depthTex, cP0, 0);
+      let dN0 = textureLoad(depthTex, cN0, 0);
+      let dP1 = textureLoad(depthTex, cP1, 0);
+      let dN1 = textureLoad(depthTex, cN1, 0);
+      cosH2 = evalGtaoTap(
+        cP0, dP0, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+        dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMaxH2, cosH2,
+      );
+      cosH1 = evalGtaoTap(
+        cN0, dN0, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+        dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMinH1, cosH1,
+      );
+      cosH2 = evalGtaoTap(
+        cP1, dP1, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+        dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMaxH2, cosH2,
+      );
+      cosH1 = evalGtaoTap(
+        cN1, dN1, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+        dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMinH1, cosH1,
+      );
+    }
+    if (j < steps) {
       let sOff = f32(j) + noiseStep;
       // Quadratic distribution concentrates precision on tight contact crevices near trunk bases.
       let offsetPx = max(1.0, sOff * sOff * stepScale);
       let deltaPx = dirStepFull * offsetPx;
       let cPos = clamp(vec2<i32>(round(centerFullF + deltaPx)), vec2<i32>(0), maxFull);
       let cNeg = clamp(vec2<i32>(round(centerFullF - deltaPx)), vec2<i32>(0), maxFull);
-      cosH2 = sampleGtaoHorizon(
-        cPos, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+      let dPos = textureLoad(depthTex, cPos, 0);
+      let dNeg = textureLoad(depthTex, cNeg, 0);
+      cosH2 = evalGtaoTap(
+        cPos, dPos, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
         dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMaxH2, cosH2,
       );
-      cosH1 = sampleGtaoHorizon(
-        cNeg, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+      cosH1 = evalGtaoTap(
+        cNeg, dNeg, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
         dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMinH1, cosH1,
       );
     }
@@ -294,7 +329,7 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   let distFade = smoothstep(fadeStart, fadeEndSafe, linZ);
   let powAo = select(
     0.0,
-    pow(max(rawAo, 1e-6), max(cfg.grading.x, 0.01)),
+    exp2(log2(max(rawAo, 1e-6)) * max(cfg.grading.x, 0.01)),
     rawAo > 1e-6,
   );
   let gradedAo = select(powAo, rawAo, abs(cfg.grading.x - 1.0) < 1e-3 || rawAo >= 0.9999);
@@ -302,32 +337,11 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   textureStore(packedOut, vec2<i32>(gid.xy), vec4<u32>(packAoDepth(ao, linZ), 0u, 0u, 0u));
 }
 
-// 10x10 unpacked shared tile (8x8 workgroup + 1-texel apron) cuts auxIn loads from 576 to 100
-// and unpack2x16float ops from 576 to 100 per workgroup (halved to 400 B when shader-f16 is active).
-var<workgroup> tileAoZ: array<bilat_v2, 100>;
+// 18x10 unpacked shared tile (16x8 workgroup + 1-texel apron) reduces apron amplification
+// from 1.56x to 1.41x and doubles horizontal coalescing (720 B when shader-f16 is active).
+var<workgroup> tileAoZ: array<bilat_v2, 180>;
 
-fn accumBilateralTap(
-  s: vec2<f32>,
-  centerZ: f32,
-  centerAo: f32,
-  depthK: f32,
-  maxDiffZ: f32,
-  wBase: f32,
-  aoAccum: ptr<function, f32>,
-  wAccum: ptr<function, f32>,
-  m1: ptr<function, f32>,
-  m2: ptr<function, f32>,
-) {
-  let diffZ = abs(s.y - centerZ);
-  let w = wBase * exp2((diffZ * diffZ) * depthK);
-  *aoAccum = *aoAccum + s.x * w;
-  *wAccum = *wAccum + w;
-  let clampedSample = select(centerAo, s.x, diffZ < maxDiffZ);
-  *m1 = *m1 + clampedSample;
-  *m2 = *m2 + clampedSample * clampedSample;
-}
-
-@compute @workgroup_size(8, 8)
+@compute @workgroup_size(16, 8)
 fn csTemporalBilateral(
   @builtin(global_invocation_id) gid: vec3<u32>,
   @builtin(local_invocation_id) lid: vec3<u32>,
@@ -336,12 +350,12 @@ fn csTemporalBilateral(
 ) {
   let halfSizeI = vec2<i32>(i32(cfg.dims.x), i32(cfg.dims.y));
   let maxHalf = max(halfSizeI - vec2<i32>(1), vec2<i32>(0));
-  let tileOrigin = vec2<i32>(wid.xy * 8u) - vec2<i32>(1);
+  let tileOrigin = vec2<i32>(wid.xy * vec2<u32>(16u, 8u)) - vec2<i32>(1);
 
-  // Uniform cooperative load + unpack of all 100 texels before barrier (no divergent early exit).
-  for (var slot: u32 = lidx; slot < 100u; slot = slot + 64u) {
-    let ty = i32(slot / 10u);
-    let tx = i32(slot % 10u);
+  // Uniform cooperative load + unpack of all 180 texels before barrier (no divergent early exit).
+  for (var slot: u32 = lidx; slot < 180u; slot = slot + 128u) {
+    let ty = i32(slot / 18u);
+    let tx = i32(slot % 18u);
     let sc = clamp(tileOrigin + vec2<i32>(tx, ty), vec2<i32>(0), maxHalf);
     tileAoZ[slot] = bilat_v2(unpack2x16float(textureLoad(auxIn, sc, 0).r));
   }
@@ -353,7 +367,7 @@ fn csTemporalBilateral(
   let coord = vec2<i32>(gid.xy);
   let lx = i32(lid.x) + 1;
   let ly = i32(lid.y) + 1;
-  let rowC = ly * 10 + lx;
+  let rowC = ly * 18 + lx;
   let center = vec2<f32>(tileAoZ[rowC]);
   let centerAo = center.x;
   let centerZ = center.y;
@@ -367,19 +381,27 @@ fn csTemporalBilateral(
   let depthSigma = max(0.12, centerZ * 0.05);
   let depthK = -INV_LN2 / (depthSigma * depthSigma);
   let maxDiffZ = 2.2 * depthSigma;
-  var aoAccum: f32 = centerAo;
-  var wAccum: f32 = 1.0;
-  var m1: f32 = centerAo;
-  var m2: f32 = centerAo * centerAo;
-
-  accumBilateralTap(vec2<f32>(tileAoZ[rowC - 11]), centerZ, centerAo, depthK, maxDiffZ, 0.25, &aoAccum, &wAccum, &m1, &m2);
-  accumBilateralTap(vec2<f32>(tileAoZ[rowC - 10]), centerZ, centerAo, depthK, maxDiffZ, 0.5, &aoAccum, &wAccum, &m1, &m2);
-  accumBilateralTap(vec2<f32>(tileAoZ[rowC - 9]), centerZ, centerAo, depthK, maxDiffZ, 0.25, &aoAccum, &wAccum, &m1, &m2);
-  accumBilateralTap(vec2<f32>(tileAoZ[rowC - 1]), centerZ, centerAo, depthK, maxDiffZ, 0.5, &aoAccum, &wAccum, &m1, &m2);
-  accumBilateralTap(vec2<f32>(tileAoZ[rowC + 1]), centerZ, centerAo, depthK, maxDiffZ, 0.5, &aoAccum, &wAccum, &m1, &m2);
-  accumBilateralTap(vec2<f32>(tileAoZ[rowC + 9]), centerZ, centerAo, depthK, maxDiffZ, 0.25, &aoAccum, &wAccum, &m1, &m2);
-  accumBilateralTap(vec2<f32>(tileAoZ[rowC + 10]), centerZ, centerAo, depthK, maxDiffZ, 0.5, &aoAccum, &wAccum, &m1, &m2);
-  accumBilateralTap(vec2<f32>(tileAoZ[rowC + 11]), centerZ, centerAo, depthK, maxDiffZ, 0.25, &aoAccum, &wAccum, &m1, &m2);
+  let n0 = vec2<f32>(tileAoZ[rowC - 18]);
+  let n1 = vec2<f32>(tileAoZ[rowC - 1]);
+  let n2 = vec2<f32>(tileAoZ[rowC + 1]);
+  let n3 = vec2<f32>(tileAoZ[rowC + 18]);
+  let d0 = vec2<f32>(tileAoZ[rowC - 19]);
+  let d1 = vec2<f32>(tileAoZ[rowC - 17]);
+  let d2 = vec2<f32>(tileAoZ[rowC + 17]);
+  let d3 = vec2<f32>(tileAoZ[rowC + 19]);
+  let axAo = vec4<f32>(n0.x, n1.x, n2.x, n3.x);
+  let axDz = abs(vec4<f32>(n0.y, n1.y, n2.y, n3.y) - centerZ);
+  let diAo = vec4<f32>(d0.x, d1.x, d2.x, d3.x);
+  let diDz = abs(vec4<f32>(d0.y, d1.y, d2.y, d3.y) - centerZ);
+  let axW = exp2((axDz * axDz) * depthK) * 0.5;
+  let diW = exp2((diDz * diDz) * depthK) * 0.25;
+  let ones4 = vec4<f32>(1.0);
+  let aoAccum = centerAo + dot(axAo, axW) + dot(diAo, diW);
+  let wAccum = 1.0 + dot(axW, ones4) + dot(diW, ones4);
+  let axC = select(vec4<f32>(centerAo), axAo, axDz < vec4<f32>(maxDiffZ));
+  let diC = select(vec4<f32>(centerAo), diAo, diDz < vec4<f32>(maxDiffZ));
+  let m1 = centerAo + dot(axC, ones4) + dot(diC, ones4);
+  let m2 = centerAo * centerAo + dot(axC, axC) + dot(diC, diC);
 
   let spatialAo = aoAccum / max(1e-4, wAccum);
   var finalAo = spatialAo;

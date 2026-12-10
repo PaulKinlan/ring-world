@@ -11,8 +11,10 @@ import {
 } from './client.ts';
 import {
   isSharedWorldPathname,
+  type SharedWorldHabitatMetadata,
   type SharedWorldRegionCoord,
   type SharedWorldSyncStatus,
+  type SharedWorldSyncTelemetry,
 } from './types.ts';
 
 /** CustomEvent dispatched on `document` whenever shared-world sync status updates. */
@@ -29,6 +31,8 @@ export interface AttachSharedWorldSyncOptions
 export interface SharedWorldSyncController {
   readonly client: SharedWorldSyncClient;
   status(): SharedWorldSyncStatus;
+  habitat(): SharedWorldHabitatMetadata;
+  telemetry(): SharedWorldSyncTelemetry;
   refreshPosition(): SharedWorldRegionCoord | null;
   setHideAgents(hide: boolean): void;
   syncNow(): Promise<{ sent: number; applied: number }>;
@@ -89,13 +93,18 @@ export function attachSharedWorldSync(
   app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachSharedWorldSyncOptions = {},
 ): SharedWorldSyncController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: AttachSharedWorldSyncOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const pathname = resolvePathname(safeOpts.pathname);
   const sharedMode = isSharedWorldPathname(pathname);
   const eventDoc =
     safeOpts.eventDoc !== undefined ? safeOpts.eventDoc : (globalThis.document ?? null);
 
+  let stopped = false;
+  let unsubRing: (() => void) | undefined;
+
   const dispatchStatus = (status: SharedWorldSyncStatus): void => {
+    if (stopped) return;
     if (safeOpts.onStatusChange) {
       try {
         safeOpts.onStatusChange(status);
@@ -115,13 +124,13 @@ export function attachSharedWorldSync(
     ...safeOpts,
     ringKey: safeRingKey(app?.spec),
     circumferenceM: app?.spec?.circumferenceM ?? 0,
+    generator: app?.spec?.generator,
+    ends: app?.spec?.ends,
+    bands: app?.spec?.bands,
     sharedMode,
     readPos: safeOpts.readPos ?? (() => readAppPos(app)),
     onStatusChange: dispatchStatus,
   });
-
-  let stopped = false;
-  let unsubRing: (() => void) | undefined;
 
   const initialPos = readAppPos(app);
   if (initialPos) client.setPosition(initialPos);
@@ -135,6 +144,11 @@ export function attachSharedWorldSync(
           safeRingKey(next.spec),
           next.spec.circumferenceM,
           isSharedWorldPathname(nextPathname),
+          {
+            generator: next.spec.generator,
+            ends: next.spec.ends,
+            bands: next.spec.bands,
+          },
         );
         const nextPos = next.spawn ?? readAppPos(app);
         if (nextPos) client.setPosition(nextPos);
@@ -149,6 +163,8 @@ export function attachSharedWorldSync(
   return {
     client,
     status: () => client.status(),
+    habitat: () => client.habitat(),
+    telemetry: () => client.telemetry(),
     refreshPosition: () => {
       if (stopped) return null;
       return client.setPosition(readAppPos(app));

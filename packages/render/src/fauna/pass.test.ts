@@ -1,0 +1,363 @@
+import { PASS_ORDER } from '@arcward/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
+import createFaunaPass, {
+  buildFaunaShaderWgsl,
+  FAUNA_SHADER_F16_WGSL,
+  FAUNA_SHADER_WGSL,
+  FaunaPass,
+  flag,
+} from './pass.ts';
+import { FAUNA_FLAG, FAUNA_PASS_ORDER, type FaunaRenderBatch } from './types.ts';
+
+function stubWebGpuGlobals(): void {
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+  vi.stubGlobal('GPUBufferUsage', {
+    VERTEX: 0x20,
+    INDEX: 0x10,
+    UNIFORM: 0x40,
+    STORAGE: 0x80,
+    COPY_DST: 0x08,
+  });
+  vi.stubGlobal('GPUTextureUsage', {
+    COPY_DST: 0x02,
+    TEXTURE_BINDING: 0x04,
+    RENDER_ATTACHMENT: 0x10,
+  });
+}
+
+function makeMockDevice(options: { useF16?: boolean; failAsyncPipeline?: boolean } = {}) {
+  const destroyedBuffers: string[] = [];
+  let bufSeq = 0;
+  const rpEncoder = {
+    setViewport: vi.fn(),
+    setScissorRect: vi.fn(),
+    setPipeline: vi.fn(),
+    setBindGroup: vi.fn(),
+    setVertexBuffer: vi.fn(),
+    setIndexBuffer: vi.fn(),
+    drawIndexed: vi.fn(),
+    end: vi.fn(),
+  };
+  const sharedEncoder = {
+    setViewport: vi.fn(),
+    setScissorRect: vi.fn(),
+    setPipeline: vi.fn(),
+    setBindGroup: vi.fn(),
+    setVertexBuffer: vi.fn(),
+    setIndexBuffer: vi.fn(),
+    drawIndexed: vi.fn(),
+  };
+
+  const device = {
+    features: new Set<string>(options.useF16 ? ['shader-f16'] : []),
+    createShaderModule: vi.fn(() => ({})),
+    createBindGroupLayout: vi.fn(() => ({})),
+    createPipelineLayout: vi.fn(() => ({})),
+    createRenderPipeline: vi.fn(() => ({})),
+    createRenderPipelineAsync: vi.fn(async () => {
+      if (options.failAsyncPipeline) {
+        throw new Error('simulated pipeline compile error');
+      }
+      return {};
+    }),
+    createBuffer: vi.fn((desc: { label?: string }) => {
+      const label = desc.label ?? `buf-${++bufSeq}`;
+      return {
+        destroy: vi.fn(() => {
+          destroyedBuffers.push(label);
+        }),
+      };
+    }),
+    createTexture: vi.fn(() => ({
+      createView: () => ({}),
+      destroy: vi.fn(),
+    })),
+    createSampler: vi.fn(() => ({})),
+    createBindGroup: vi.fn(() => ({})),
+    queue: {
+      writeBuffer: vi.fn(),
+      writeTexture: vi.fn(),
+    },
+  };
+
+  return {
+    device: device as unknown as GPUDevice,
+    raw: device,
+    rpEncoder,
+    sharedEncoder,
+    destroyedBuffers,
+  };
+}
+
+function makeBatch(ringKey: FaunaRenderBatch['ringKey']): FaunaRenderBatch {
+  return {
+    ringKey,
+    count: 1,
+    ts0: new Float64Array([0]),
+    s: new Float64Array([24]),
+    u: new Float64Array([0]),
+    h: new Float32Array([2]),
+    yawRad: new Float32Array([0]),
+    speedMps: new Float32Array([4]),
+    phaseOffset: new Float32Array([0]),
+    speciesId: new Uint16Array([0]),
+    species: [
+      {
+        id: 0,
+        bodyPlan: 'grazer',
+        bodyLengthM: 2.2,
+        shoulderHeightM: 1.1,
+        cruiseSpeedMps: 4,
+        baseRgb: [0.3, 0.4, 0.25],
+        accentRgb: [0.5, 0.35, 0.2],
+      },
+    ],
+  };
+}
+
+function makeCtx(
+  rpEncoder: ReturnType<typeof makeMockDevice>['rpEncoder'],
+  overrides: Partial<HifiFrameContext> = {},
+): HifiFrameContext {
+  return {
+    device: {} as GPUDevice,
+    encoder: {
+      beginRenderPass: vi.fn(() => rpEncoder),
+    } as unknown as GPUCommandEncoder,
+    colorView: {} as GPUTextureView,
+    depthView: {} as GPUTextureView,
+    frameUniforms: {} as GPUBuffer,
+    view: {
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 2,
+      yaw: 0,
+      pitch: 0,
+      fovRad: 1.15,
+      timeS: 1,
+      prevTs0: 0,
+      prevS: 0,
+      prevU: 0,
+      prevH: 2,
+      tick: 1,
+      tickTimeMs: 0,
+    },
+    origin: { ts0: 0, s: 0, u: 0, h: 2 },
+    ring: debugRing(),
+    timeS: 1,
+    quality: 'high',
+    width: 1280,
+    height: 720,
+    ...overrides,
+  } as HifiFrameContext;
+}
+
+describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle', () => {
+  beforeEach(() => stubWebGpuGlobals());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('auto-discovers behind ?flags=fauna and builds f32/f16 WGSL variants', () => {
+    const all = [{ id: 'fauna', module: localPassModule }] satisfies PassEntry[];
+    const entry = all.find((p) => p.id === 'fauna');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(FAUNA_FLAG);
+    expect(flag).toBe(FAUNA_FLAG);
+    expect(FAUNA_PASS_ORDER).toBeGreaterThan(PASS_ORDER.groundcover);
+    expect(FAUNA_PASS_ORDER).toBeLessThan(PASS_ORDER.sceneCopy);
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'fauna')).toBe(false);
+    expect(enabledPasses(all, new Set([FAUNA_FLAG])).some((p) => p.id === 'fauna')).toBe(true);
+    expect(buildFaunaShaderWgsl(false)).toBe(FAUNA_SHADER_WGSL);
+    expect(buildFaunaShaderWgsl(true)).toBe(FAUNA_SHADER_F16_WGSL);
+    expect(FAUNA_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(FAUNA_SHADER_WGSL).toContain('fn vsFauna');
+    expect(FAUNA_SHADER_WGSL).toContain('fn fsFauna');
+  });
+
+  it('guards null ctx, missing view/targets/encoder, and non-coalescible passes before writing buffers', async () => {
+    const mock = makeMockDevice({ useF16: true });
+    const ring = debugRing();
+    const pass = createFaunaPass() as FaunaPass;
+    await pass.init(mock.device, ring);
+    expect(pass.usingF16).toBe(true);
+    pass.setFaunaBatch(makeBatch('debug-ring' as FaunaRenderBatch['ringKey']));
+
+    const initWrites = mock.raw.queue.writeBuffer.mock.calls.length;
+    const initBindGroups = mock.raw.createBindGroup.mock.calls.length;
+
+    // 1. Null/partial ctx, missing view, non-coalesced missing views/encoder skip before writeBuffer or bindGroup creation.
+    pass.encode(null as unknown as HifiFrameContext);
+    pass.encode(
+      makeCtx(mock.rpEncoder, { view: undefined as unknown as HifiFrameContext['view'] }),
+    );
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: undefined,
+      }),
+    );
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        depthView: undefined as unknown as GPUTextureView,
+        sharedColorPass: undefined,
+      }),
+    );
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        prepassRan: true,
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+        },
+      }),
+    );
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        encoder: {} as unknown as GPUCommandEncoder,
+        sharedColorPass: undefined,
+      }),
+    );
+    pass.encode(makeCtx(mock.rpEncoder, { width: 0, height: 720 }));
+
+    expect(mock.raw.queue.writeBuffer).toHaveBeenCalledTimes(initWrites);
+    expect(mock.raw.createBindGroup).toHaveBeenCalledTimes(initBindGroups);
+    expect(pass.stats.lastBindGroupRebuilds).toBe(0);
+    expect(pass.stats.lastVisibleCount).toBe(0);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastCoalesced).toBe(false);
+
+    // 2. Writable-depth sharedColorPass coalesces with 5-arg viewport fallback when prepassRan !== true.
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: undefined as unknown as GPUTextureView,
+        targets: {
+          internalWidth: 0,
+          internalHeight: Number.NaN,
+          outputWidth: 1280,
+          outputHeight: 720,
+        } as unknown as HifiFrameContext['targets'],
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+        },
+      }),
+    );
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastVisibleCount).toBe(1);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(mock.sharedEncoder.setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(mock.sharedEncoder.setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
+
+    pass.destroy();
+  });
+
+  it('marks failed init destroyed cleanly, clears standalone attachments on draw error, and destroys idempotently', async () => {
+    const failMock = makeMockDevice({ failAsyncPipeline: true });
+    const failPass = new FaunaPass();
+    await expect(failPass.init(failMock.device, debugRing())).rejects.toThrow(
+      'simulated pipeline compile error',
+    );
+    expect(failMock.destroyedBuffers).toEqual(['shadow uniforms', 'ambient sample params']);
+    failPass.encode(makeCtx(failMock.rpEncoder));
+    expect(failPass.stats.lastDrawCalls).toBe(0);
+
+    const mock = makeMockDevice();
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    mock.rpEncoder.drawIndexed.mockImplementation(() => {
+      throw new Error('simulated fauna draw error');
+    });
+    const encoder = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        return mock.rpEncoder;
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    const ring = debugRing();
+    const pass = new FaunaPass();
+    await pass.init(mock.device, ring);
+    pass.setFaunaBatch(makeBatch('debug-ring' as FaunaRenderBatch['ringKey']));
+
+    expect(() =>
+      pass.encode(
+        makeCtx(mock.rpEncoder, {
+          encoder,
+          sharedColorPass: undefined,
+          targets: {
+            internalWidth: 960,
+            internalHeight: 540,
+            outputWidth: 1280,
+            outputHeight: 720,
+          } as unknown as HifiFrameContext['targets'],
+        }),
+      ),
+    ).toThrow('simulated fauna draw error');
+    expect(mock.rpEncoder.setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(mock.rpEncoder.end).toHaveBeenCalledTimes(1);
+    expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    expect(() => pass.destroy()).not.toThrow();
+    expect(() => pass.destroy()).not.toThrow();
+    expect(mock.destroyedBuffers).toEqual([
+      'fauna-vertices',
+      'fauna-indices',
+      'fauna-instances',
+      'fauna-params',
+      'shadow uniforms',
+      'ambient sample params',
+    ]);
+  });
+
+  it('initializes with zero browser WebGPU globals, falls back f16->f32, uploads 0 bytes steady-state under reducedMotion, and uses Metal-3 ordered WGSL guards', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevBuf = globalThis.GPUBufferUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = undefined;
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = undefined;
+    try {
+      const mock = makeMockDevice();
+      let attempts = 0;
+      const devWithF16 = {
+        ...mock.device,
+        features: { has: (f: string) => f === 'shader-f16' },
+        createRenderPipelineAsync: vi.fn(async () => {
+          attempts++;
+          if (attempts === 1) throw new Error('simulated f16 rejection');
+          return {} as GPURenderPipeline;
+        }),
+      } as unknown as GPUDevice;
+
+      const pass = new FaunaPass({ reducedMotion: true });
+      await pass.init(devWithF16, debugRing());
+      expect(pass.usingF16).toBe(false);
+      expect(attempts).toBe(2);
+      expect(pass.stats.lastUploadedBytes).toBe(0);
+
+      pass.setFaunaBatch(makeBatch('debug-ring' as FaunaRenderBatch['ringKey']));
+      // Frame 1 uploads params (16 B) + 1 instance (64 B) = 80 B.
+      pass.encode(makeCtx(mock.rpEncoder, { timeS: 10 }));
+      expect(pass.stats.lastUploadedBytes).toBe(80);
+      // Frame 2 with advancing timeS under reducedMotion freezes animTime and uploads 0 bytes.
+      pass.encode(makeCtx(mock.rpEncoder, { timeS: 25 }));
+      expect(pass.stats.lastUploadedBytes).toBe(0);
+
+      pass.destroy();
+      expect(pass.stats.lastUploadedBytes).toBe(0);
+
+      expect(FAUNA_SHADER_WGSL).toContain(
+        'distFade = select(0.0, distFade, (distFade > 0.0) && (distFade <= 1e20));',
+      );
+      expect(FAUNA_SHADER_WGSL).toContain('(color >= vec3<f32>(0.0)) & (color <= vec3<f32>(1e20))');
+      expect(FAUNA_SHADER_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBuf;
+    }
+  });
+});

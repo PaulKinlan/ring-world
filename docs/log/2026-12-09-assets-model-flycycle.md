@@ -64,4 +64,4 @@ scripts as `.txt`). Views: `hero.jpg`, `rear34.jpg`, `side.jpg`, `top.jpg`, `fro
 ids are compact and named with base names: 0 primary, 1 secondary, 2 accent, 3 metal,
 4 trim, 5 glass (glass moved from 7 to 5; looks are unchanged because the renderer maps by
 name). The test checks every used id is named and every name used, and checks names with a
-local mirror of `isModelMaterialName` until PR 2321 merges.
+`isModelMaterialName` from `@arcward/core` (the local mirror was swapped for the import after PR 2321 merged).

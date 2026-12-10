@@ -14,34 +14,188 @@ import {
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
-import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  applySharedColorViewport,
+  type FrameHookPass,
+  type HifiFrameContext,
+} from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { buildAlbedoMipLevels, overviewMipCount, prepareOverviewBand } from '../sky/overview.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   buildSkirtIndices,
+  horizonSkirtOneillBandPairCount,
+  isHorizonSkirtPosInOneillWindow,
   packSkirtUniforms,
   SKIRT_ANGULAR_SEGS,
   SKIRT_FLAG,
+  SKIRT_HDR_CAP,
   SKIRT_INDEX_COUNT,
+  SKIRT_INNER_MIN_M,
   SKIRT_PASS_ORDER,
   SKIRT_RADIAL_RINGS,
   SKIRT_UNIFORM_BYTES,
   SKIRT_UNIFORM_FLOATS,
   SKIRT_VERTEX_COUNT,
+  type SkirtTerrainOcclusion,
 } from './geometry.ts';
 import skirtBodyWgsl from './skirt.wgsl?raw';
 
+export { horizonSkirtOneillBandPairCount, isHorizonSkirtPosInOneillWindow, SKIRT_HDR_CAP };
 export const flag = SKIRT_FLAG;
+
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 1;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 2;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_INDEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+const GPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
 
 export interface OverviewSkirtOptions {
   /** Override base downward skirt bias in metres (default `SKIRT_BIAS_BASE_M = 18`). */
   readonly biasBaseM?: number;
   /** Override radial bias slope in metres per metre (default `SKIRT_BIAS_SLOPE = 0.008`). */
   readonly biasSlope?: number;
+  /** Tracks `prefers-reduced-motion` preference (horizon skirt is statically anchored). */
+  readonly reducedMotion?: boolean;
 }
 
-const SKIRT_WGSL = `${FRAME_UNIFORMS_WGSL}\n${OCTAHEDRAL_WGSL}\n${skirtBodyWgsl}`;
+/** Composes the horizon skirt shader with optional hardware `shader-f16` sky/reflection math. */
+export function buildOverviewSkirtShaderWgsl(enableF16: boolean): string {
+  const base = `${FRAME_UNIFORMS_WGSL}\n${OCTAHEDRAL_WGSL}\n${skirtBodyWgsl}`;
+  if (!enableF16) return base;
+  return `enable f16;\n${base
+    .replace('alias skf16 = f32;', 'alias skf16 = f16;')
+    .replace('alias skvec3 = vec3<f32>;', 'alias skvec3 = vec3<f16>;')}`;
+}
+
+export const OVERVIEW_SKIRT_SHADER_WGSL = buildOverviewSkirtShaderWgsl(false);
+export const OVERVIEW_SKIRT_SHADER_F16_WGSL = buildOverviewSkirtShaderWgsl(true);
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore lost-device destroy errors during teardown.
+  }
+}
+
+/** Forward-cone probe rings (m) for zero-allocation resident terrain occlusion sampling. */
+const TERRAIN_PROBE_RADII_M = [500, 1500, 4000, 8000, 14000] as const;
+/** Forward-cone yaw offsets (rad) so frustum-culled rear tiles never collapse coverage probes. */
+const TERRAIN_PROBE_YAW_OFFSETS = [0, -0.45, 0.45] as const;
+const TERRAIN_COMPLETE_MIN_INNER_M = 4000;
+const TERRAIN_COMPLETE_MIN_RELEASE_M = 24000;
+const TERRAIN_STREAMING_MIN_RELEASE_M = 4000;
+
+interface TerrainCoveragePass {
+  readonly name?: string;
+  readonly stats?: {
+    readonly selectedTiles?: number;
+    readonly drawnTiles?: number;
+    readonly residentTiles?: number;
+  };
+  sampleResidentHeight?(ts0: number, sOffsetM: number, uM: number): number | null;
+}
+
+interface MutableTerrainOcclusion {
+  active: boolean;
+  innerMinM: number;
+  nearFloorH: number;
+  nearReleaseM: number;
+}
+
+function findTerrainPass(passes: readonly RenderPass[] | undefined): TerrainCoveragePass | null {
+  if (!passes) return null;
+  for (let i = 0; i < passes.length; i++) {
+    const p = passes[i] as TerrainCoveragePass | undefined;
+    if (p && p.name === 'terrain') return p;
+  }
+  return null;
+}
+
+/**
+ * Inspects `TerrainPass` on `ctx.passes` (zero allocations) to compute a safe inner skirt radius
+ * and near-field floor ceiling so coarse multi-km overview texels never float above valleys,
+ * lakes, or foreground trees while `TerrainPass` is resident.
+ */
+function sampleTerrainOcclusionInto(
+  ctx: FrameContext,
+  ring: RingSpec,
+  out: MutableTerrainOcclusion,
+): void {
+  out.active = false;
+  out.innerMinM = 0;
+  out.nearFloorH = 0;
+  out.nearReleaseM = 0;
+
+  const terrain = findTerrainPass((ctx as HifiFrameContext).passes);
+  if (!terrain) return;
+  const stats = terrain.stats;
+  const drawn = stats?.drawnTiles ?? 0;
+  const selected = stats?.selectedTiles ?? 0;
+  const resident = stats?.residentTiles ?? 0;
+  if (!(drawn > 0) && !(resident > 0)) return;
+
+  const view = ctx.view;
+  const halfW = ring.widthM * 0.48;
+  const yaw = Number.isFinite(view.yaw) ? view.yaw : 0;
+  const probeFn =
+    typeof terrain.sampleResidentHeight === 'function' ? terrain.sampleResidentHeight : null;
+
+  let minSampledH = Number.POSITIVE_INFINITY;
+  let sampleCount = 0;
+  let farthestCompleteRingM = 0;
+
+  if (probeFn) {
+    const under = probeFn.call(terrain, view.ts0, view.s, view.u);
+    if (typeof under === 'number' && Number.isFinite(under)) {
+      minSampledH = under;
+      sampleCount = 1;
+    }
+    let allPrevRingsComplete = sampleCount > 0;
+    for (let ri = 0; ri < TERRAIN_PROBE_RADII_M.length; ri++) {
+      const radiusM = TERRAIN_PROBE_RADII_M[ri] as number;
+      let inBounds = 0;
+      let hits = 0;
+      for (let ai = 0; ai < TERRAIN_PROBE_YAW_OFFSETS.length; ai++) {
+        const ang = yaw + (TERRAIN_PROBE_YAW_OFFSETS[ai] as number);
+        const ds = Math.cos(ang) * radiusM;
+        const du = Math.sin(ang) * radiusM;
+        const probeU = view.u + du;
+        if (Math.abs(probeU) >= halfW) continue;
+        inBounds++;
+        const h = probeFn.call(terrain, view.ts0, view.s + ds, probeU);
+        if (typeof h === 'number' && Number.isFinite(h)) {
+          hits++;
+          sampleCount++;
+          if (h < minSampledH) minSampledH = h;
+        }
+      }
+      if (allPrevRingsComplete && inBounds > 0 && hits === inBounds) {
+        farthestCompleteRingM = radiusM;
+      } else if (inBounds > 0 && hits < inBounds) {
+        allPrevRingsComplete = false;
+      }
+    }
+  }
+
+  const terrainComplete = selected > 0 && drawn >= selected;
+  const refFloorH = sampleCount > 0 ? minSampledH : Math.min(0, view.h - 200);
+
+  out.active = true;
+  if (terrainComplete) {
+    out.innerMinM = Math.max(TERRAIN_COMPLETE_MIN_INNER_M, farthestCompleteRingM);
+    out.nearFloorH = Math.min(refFloorH - 150, Math.min(0, refFloorH) - 250);
+    out.nearReleaseM = Math.max(TERRAIN_COMPLETE_MIN_RELEASE_M, farthestCompleteRingM * 1.5);
+  } else {
+    out.innerMinM = Math.max(SKIRT_INNER_MIN_M, farthestCompleteRingM * 0.85);
+    out.nearFloorH = Math.min(refFloorH - 120, Math.min(0, refFloorH) - 150);
+    out.nearReleaseM = Math.max(TERRAIN_STREAMING_MIN_RELEASE_M, farthestCompleteRingM * 1.25);
+  }
+}
 
 export class OverviewSkirtPass implements FrameHookPass {
   readonly name = 'horizon-skirt';
@@ -51,6 +205,25 @@ export class OverviewSkirtPass implements FrameHookPass {
 
   readonly #options: OverviewSkirtOptions | undefined;
   readonly #uniformData = new Float32Array(SKIRT_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniformData.buffer,
+    this.#uniformData.byteOffset,
+    this.#uniformData.length,
+  );
+  readonly #lastUploadedUniformU32 = new Uint32Array(SKIRT_UNIFORM_FLOATS);
+  #hasUploadedUniform = false;
+  #lastUploadedBytes = 0;
+  readonly #terrainOcclusion: MutableTerrainOcclusion = {
+    active: false,
+    innerMinM: 0,
+    nearFloorH: 0,
+    nearReleaseM: 0,
+  };
+  readonly #packOptions: {
+    biasBaseM?: number;
+    biasSlope?: number;
+    terrain?: SkirtTerrainOcclusion | null;
+  } = {};
   #device: GPUDevice | null = null;
   #pipelineLayout: GPUPipelineLayout | null = null;
   #module: GPUShaderModule | null = null;
@@ -60,8 +233,12 @@ export class OverviewSkirtPass implements FrameHookPass {
   readonly #specColor: Array<GPURenderPipeline | null> = [null, null, null, null];
   readonly #specEqual: Array<GPURenderPipeline | null> = [null, null, null, null];
   readonly #specColorPending: boolean[] = [false, false, false, false];
+  readonly #specColorPromises: Array<Promise<void> | null> = [null, null, null, null];
   readonly #specPrepass: Array<GPURenderPipeline | null> = [null, null];
   readonly #specPrepassPending: boolean[] = [false, false];
+  readonly #specPrepassPromises: Array<Promise<void> | null> = [null, null];
+  #usingF16 = false;
+  #reducedMotion = false;
   #initToken = 0;
   #layout: GPUBindGroupLayout | null = null;
   #uniformBuffer: GPUBuffer | null = null;
@@ -105,6 +282,7 @@ export class OverviewSkirtPass implements FrameHookPass {
 
   constructor(options?: OverviewSkirtOptions) {
     this.#options = options;
+    this.#reducedMotion = Boolean(options?.reducedMotion);
     this.#passDesc = {
       label: 'horizon-skirt',
       colorAttachments: [this.#colorAttachment],
@@ -122,6 +300,68 @@ export class OverviewSkirtPass implements FrameHookPass {
     return this.#hasCompleteOverview;
   }
 
+  /** True when active skirt pipelines compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Mirror of `usingF16` matching other core render passes' diagnostic interface. */
+  get lastUsedF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Byte count uploaded to the skirt uniform buffer on the most recent uniform sync (`0` when deduplicated). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
+  }
+
+  /** True when `prefers-reduced-motion` is enabled (horizon skirt has zero animated sway). */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  /** Number of asynchronous specialized pipeline compilations currently in flight. */
+  get pendingSpecializedPipelineCount(): number {
+    let n = 0;
+    for (let i = 0; i < this.#specColorPending.length; i++) {
+      if (this.#specColorPending[i]) n++;
+    }
+    for (let i = 0; i < this.#specPrepassPending.length; i++) {
+      if (this.#specPrepassPending[i]) n++;
+    }
+    return n;
+  }
+
+  /** Resolves once all currently queued specialized pipeline compilations settle. */
+  async waitForPendingPipelines(): Promise<void> {
+    const pending: Promise<void>[] = [];
+    for (let i = 0; i < this.#specColorPromises.length; i++) {
+      const p = this.#specColorPromises[i];
+      if (p) pending.push(p);
+    }
+    for (let i = 0; i < this.#specPrepassPromises.length; i++) {
+      const p = this.#specPrepassPromises[i];
+      if (p) pending.push(p);
+    }
+    if (pending.length > 0) {
+      await Promise.allSettled(pending);
+    }
+  }
+
+  /** Latest terrain-aware skirt occlusion bounds (null when standalone without TerrainPass). */
+  get lastTerrainOcclusion(): Readonly<SkirtTerrainOcclusion> | null {
+    if (!this.#terrainOcclusion.active) return null;
+    return {
+      innerMinM: this.#terrainOcclusion.innerMinM,
+      nearFloorH: this.#terrainOcclusion.nearFloorH,
+      nearReleaseM: this.#terrainOcclusion.nearReleaseM,
+    };
+  }
+
   /** Tells `PrepassPass` whether the skirt has geometry to draw into the shared opaque prepass. */
   get hasPrepassWork(): boolean {
     return (
@@ -136,119 +376,143 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.destroy();
     this.#initToken++;
     this.#destroyed = false;
-    this.#device = device;
     try {
       this.#layout = device.createBindGroupLayout({
         label: 'horizon-skirt layout',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float' },
           },
           {
             binding: 3,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float' },
           },
           {
             binding: 4,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             sampler: { type: 'filtering' },
           },
         ],
       });
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
-      const module = device.createShaderModule({ label: 'horizon-skirt wgsl', code: SKIRT_WGSL });
-      this.#pipelineLayout = pipelineLayout;
-      this.#module = module;
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const baseConstants = {
         ANGULAR_SEGS: SKIRT_ANGULAR_SEGS,
         RADIAL_RINGS: SKIRT_RADIAL_RINGS,
         SKIRT_USE_SPEC: 0,
-      };
-      const vertexState: GPUVertexState = {
-        module,
-        entryPoint: 'vs',
-        constants: baseConstants,
       };
       const primitiveState: GPUPrimitiveState = {
         topology: 'triangle-list',
         frontFace: 'ccw',
         cullMode: 'none',
       };
-      this.#pipeline = device.createRenderPipeline({
-        label: 'horizon-skirt pipeline',
-        layout: pipelineLayout,
-        vertex: vertexState,
-        fragment: {
+      const buildBasePipelines = (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'horizon-skirt wgsl.f16' : 'horizon-skirt wgsl',
+          code: useF16 ? OVERVIEW_SKIRT_SHADER_F16_WGSL : OVERVIEW_SKIRT_SHADER_WGSL,
+        });
+        const vertexState: GPUVertexState = {
           module,
-          entryPoint: 'fs',
+          entryPoint: 'vs',
           constants: baseConstants,
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        primitive: primitiveState,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-      });
-      this.#pipelineEqual = device.createRenderPipeline({
-        label: 'horizon-skirt pipeline.equal',
-        layout: pipelineLayout,
-        vertex: vertexState,
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: baseConstants,
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        primitive: primitiveState,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        },
-      });
-      this.#prepassPipeline = device.createRenderPipeline({
-        label: 'horizon-skirt pipeline.prepass',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsPrepass',
-          constants: baseConstants,
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsPrepass',
-          constants: baseConstants,
-          targets: [
-            { format: RENDER_TARGETS.normalRoughness.format },
-            { format: RENDER_TARGETS.motion.format },
-          ],
-        },
-        primitive: primitiveState,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-      });
+        };
+        const pipeline = device.createRenderPipeline({
+          label: 'horizon-skirt pipeline',
+          layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: baseConstants,
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        });
+        const pipelineEqual = device.createRenderPipeline({
+          label: 'horizon-skirt pipeline.equal',
+          layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: baseConstants,
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        });
+        const prepassPipeline = device.createRenderPipeline({
+          label: 'horizon-skirt pipeline.prepass',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsPrepass',
+            constants: baseConstants,
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsPrepass',
+            constants: baseConstants,
+            targets: [
+              { format: RENDER_TARGETS.normalRoughness.format },
+              { format: RENDER_TARGETS.motion.format },
+            ],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        });
+        return { module, pipeline, pipelineEqual, prepassPipeline };
+      };
+      let usedF16 = hasF16;
+      let compiled: ReturnType<typeof buildBasePipelines>;
+      if (!hasF16) {
+        compiled = buildBasePipelines(false);
+      } else {
+        try {
+          compiled = buildBasePipelines(true);
+        } catch {
+          usedF16 = false;
+          compiled = buildBasePipelines(false);
+        }
+      }
+      this.#pipelineLayout = pipelineLayout;
+      this.#module = compiled.module;
+      this.#pipeline = compiled.pipeline;
+      this.#pipelineEqual = compiled.pipelineEqual;
+      this.#prepassPipeline = compiled.prepassPipeline;
+      this.#hasUploadedUniform = false;
+      this.#lastUploadedBytes = 0;
       this.#uniformBuffer = device.createBuffer({
         label: 'horizon-skirt uniforms',
         size: SKIRT_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#sampler = device.createSampler({
         label: 'horizon-skirt sampler',
@@ -258,25 +522,25 @@ export class OverviewSkirtPass implements FrameHookPass {
         minFilter: 'linear',
         mipmapFilter: 'linear',
       });
-      if (typeof GPUBufferUsage !== 'undefined' && typeof GPUBufferUsage.INDEX === 'number') {
-        const indices = buildSkirtIndices();
-        const indexBuffer = device.createBuffer({
-          label: 'horizon-skirt indices',
-          size: indices.byteLength,
-          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-          mappedAtCreation: true,
-        });
-        if (
-          typeof indexBuffer.getMappedRange === 'function' &&
-          typeof indexBuffer.unmap === 'function'
-        ) {
-          new Uint16Array(indexBuffer.getMappedRange()).set(indices);
-          indexBuffer.unmap();
-        } else {
-          device.queue.writeBuffer(indexBuffer, 0, indices as Uint16Array<ArrayBuffer>);
-        }
-        this.#indexBuffer = indexBuffer;
+      const indices = buildSkirtIndices();
+      const indexBuffer = device.createBuffer({
+        label: 'horizon-skirt indices',
+        size: indices.byteLength,
+        usage: GPU_BUF_INDEX | GPU_BUF_COPY_DST,
+        mappedAtCreation: true,
+      });
+      if (
+        typeof indexBuffer.getMappedRange === 'function' &&
+        typeof indexBuffer.unmap === 'function'
+      ) {
+        new Uint16Array(indexBuffer.getMappedRange()).set(indices);
+        indexBuffer.unmap();
+      } else {
+        device.queue.writeBuffer(indexBuffer, 0, indices as Uint16Array<ArrayBuffer>);
       }
+      this.#indexBuffer = indexBuffer;
+      this.#usingF16 = usedF16;
+      this.#device = device;
     } catch (err) {
       this.destroy();
       throw err;
@@ -291,6 +555,10 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#hasWater = true;
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
+    this.#terrainOcclusion.active = false;
+    this.#terrainOcclusion.innerMinM = 0;
+    this.#terrainOcclusion.nearFloorH = 0;
+    this.#terrainOcclusion.nearReleaseM = 0;
     this.#uploadedRows = 0;
     this.#rowReady?.fill(0);
   }
@@ -324,7 +592,7 @@ export class OverviewSkirtPass implements FrameHookPass {
         size: { width: band.width, height: band.height },
         mipLevelCount: mipCount,
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       let nextHeightsTex: GPUTexture | undefined;
       let nextAlbedoView: GPUTextureView;
@@ -334,21 +602,13 @@ export class OverviewSkirtPass implements FrameHookPass {
           label: 'horizon-skirt overview heights',
           size: { width: band.width, height: band.height },
           format: 'r16float',
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+          usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
         });
         nextAlbedoView = nextAlbedoTex.createView();
         nextHeightsView = nextHeightsTex.createView();
       } catch (err) {
-        try {
-          nextHeightsTex?.destroy();
-        } catch {
-          // Ignore secondary cleanup error during resize failure.
-        }
-        try {
-          nextAlbedoTex.destroy();
-        } catch {
-          // Ignore secondary cleanup error during resize failure.
-        }
+        safeDestroy(nextHeightsTex);
+        safeDestroy(nextAlbedoTex);
         throw err;
       }
       const prevAlbedo = this.#albedoTex;
@@ -456,6 +716,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       !heightsView ||
       !ring ||
       !view ||
+      !ctx.frameUniforms ||
       !(ring.circumferenceM > 0) ||
       !Number.isFinite(ring.circumferenceM) ||
       !(ring.widthM > 0) ||
@@ -468,6 +729,10 @@ export class OverviewSkirtPass implements FrameHookPass {
       return false;
     }
 
+    sampleTerrainOcclusionInto(ctx, ring, this.#terrainOcclusion);
+    this.#packOptions.biasBaseM = this.#options?.biasBaseM;
+    this.#packOptions.biasSlope = this.#options?.biasSlope;
+    this.#packOptions.terrain = this.#terrainOcclusion.active ? this.#terrainOcclusion : null;
     packSkirtUniforms(
       ring,
       ctx.view,
@@ -475,9 +740,9 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#overviewHeight,
       this.#overviewMaxMip,
       this.#uniformData,
-      this.#options,
+      this.#packOptions,
     );
-    device.queue.writeBuffer(uniformBuffer, 0, this.#uniformData);
+    this.#flushUniforms(device, uniformBuffer);
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -545,7 +810,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       SKIRT_HAS_WATER: idx,
     };
     try {
-      void device
+      const p = device
         .createRenderPipelineAsync({
           label: `horizon-skirt pipeline.prepass.spec(${idx})`,
           layout: pipelineLayout,
@@ -568,16 +833,22 @@ export class OverviewSkirtPass implements FrameHookPass {
         })
         .then(
           (pipe) => {
+            if (this.#initToken !== token) return;
             this.#specPrepassPending[idx] = false;
-            if (this.#destroyed || this.#initToken !== token) return;
+            if (this.#specPrepassPromises[idx] === p) this.#specPrepassPromises[idx] = null;
+            if (this.#destroyed) return;
             this.#specPrepass[idx] = pipe;
           },
           () => {
+            if (this.#initToken !== token) return;
             this.#specPrepassPending[idx] = false;
+            if (this.#specPrepassPromises[idx] === p) this.#specPrepassPromises[idx] = null;
           },
         );
+      this.#specPrepassPromises[idx] = p;
     } catch {
       this.#specPrepassPending[idx] = false;
+      this.#specPrepassPromises[idx] = null;
     }
     return fallback;
   }
@@ -622,7 +893,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       cullMode: 'none',
     };
     try {
-      void Promise.all([
+      const p = Promise.all([
         device.createRenderPipelineAsync({
           label: `horizon-skirt pipeline.spec(${idx})`,
           layout: pipelineLayout,
@@ -649,17 +920,23 @@ export class OverviewSkirtPass implements FrameHookPass {
         }),
       ]).then(
         ([pipeColor, pipeEqual]) => {
+          if (this.#initToken !== token) return;
           this.#specColorPending[idx] = false;
-          if (this.#destroyed || this.#initToken !== token) return;
+          if (this.#specColorPromises[idx] === p) this.#specColorPromises[idx] = null;
+          if (this.#destroyed) return;
           this.#specColor[idx] = pipeColor;
           this.#specEqual[idx] = pipeEqual;
         },
         () => {
+          if (this.#initToken !== token) return;
           this.#specColorPending[idx] = false;
+          if (this.#specColorPromises[idx] === p) this.#specColorPromises[idx] = null;
         },
       );
+      this.#specColorPromises[idx] = p;
     } catch {
       this.#specColorPending[idx] = false;
+      this.#specColorPromises[idx] = null;
     }
     return fallback;
   }
@@ -680,6 +957,34 @@ export class OverviewSkirtPass implements FrameHookPass {
       }
       this.#preparedReady = true;
       this.#preparedFrameSeq = seq !== undefined ? seq : -2;
+    } else if (this.#device && this.#uniformBuffer && ctx.ring) {
+      // TerrainPass.prepass() runs in Phase (b) between preparePrepass() and Phase (d): refresh
+      // uniform occlusion bounds only if terrain coverage changed (0 extra writes in steady state).
+      const prevActive = this.#terrainOcclusion.active;
+      const prevInner = this.#terrainOcclusion.innerMinM;
+      const prevFloor = this.#terrainOcclusion.nearFloorH;
+      const prevRelease = this.#terrainOcclusion.nearReleaseM;
+      sampleTerrainOcclusionInto(ctx, ctx.ring, this.#terrainOcclusion);
+      if (
+        this.#terrainOcclusion.active !== prevActive ||
+        this.#terrainOcclusion.innerMinM !== prevInner ||
+        this.#terrainOcclusion.nearFloorH !== prevFloor ||
+        this.#terrainOcclusion.nearReleaseM !== prevRelease
+      ) {
+        this.#packOptions.biasBaseM = this.#options?.biasBaseM;
+        this.#packOptions.biasSlope = this.#options?.biasSlope;
+        this.#packOptions.terrain = this.#terrainOcclusion.active ? this.#terrainOcclusion : null;
+        packSkirtUniforms(
+          ctx.ring,
+          ctx.view,
+          this.#overviewWidth,
+          this.#overviewHeight,
+          this.#overviewMaxMip,
+          this.#uniformData,
+          this.#packOptions,
+        );
+        this.#flushUniforms(this.#device, this.#uniformBuffer);
+      }
     }
     if (!this.#bindGroup || !this.#device) return;
     const activePrepass = this.#prepassPipelineFor(this.#device, prepassPipeline, this.#hasWater);
@@ -692,6 +997,20 @@ export class OverviewSkirtPass implements FrameHookPass {
     const pipeline = this.#pipeline;
     if (!pipeline || !ctx) return;
     const hifiCtx = ctx as HifiFrameContext;
+    const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
+    // Coalesce into TerrainPass's open read-only-depth TBDR pass when prepass populated depth (#1090).
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(useEqual && shared?.hasDepth && shared.encoder);
+    if (
+      !canCoalesce &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
+    ) {
+      return;
+    }
+
     const seq = hifiCtx.frameSeq;
     const reusedPrepass =
       this.#preparedReady &&
@@ -701,11 +1020,14 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#preparedReady = false;
 
     if (!reusedPrepass && !this.#prepareFrame(ctx)) {
+      this.#terrainOcclusion.active = false;
+      this.#terrainOcclusion.innerMinM = 0;
+      this.#terrainOcclusion.nearFloorH = 0;
+      this.#terrainOcclusion.nearReleaseM = 0;
       return;
     }
     if (!this.#bindGroup || !this.#device) return;
 
-    const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
     const hasAir = (this.#uniformData[15] ?? 0) > 0.5;
     const activePipeline = this.#colorPipelineFor(
       this.#device,
@@ -716,31 +1038,14 @@ export class OverviewSkirtPass implements FrameHookPass {
       useEqual,
     );
 
-    // Coalesce into TerrainPass's open read-only-depth TBDR pass when prepass populated depth (#1090).
-    const shared = hifiCtx.sharedColorPass;
-    if (useEqual && shared?.hasDepth) {
-      const rawW =
-        hifiCtx.targets &&
-        Number.isFinite(hifiCtx.targets.internalWidth) &&
-        hifiCtx.targets.internalWidth >= 1
-          ? hifiCtx.targets.internalWidth
-          : ctx.width;
-      const rawH =
-        hifiCtx.targets &&
-        Number.isFinite(hifiCtx.targets.internalHeight) &&
-        hifiCtx.targets.internalHeight >= 1
-          ? hifiCtx.targets.internalHeight
-          : ctx.height;
-      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
-      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
-      if (fbW > 0 && fbH > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, fbW, fbH);
-        }
-      }
+    if (canCoalesce && shared) {
+      applySharedColorViewport(
+        shared.encoder,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(activePipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       this.#drawSkirt(shared.encoder);
@@ -748,7 +1053,6 @@ export class OverviewSkirtPass implements FrameHookPass {
     }
 
     const desc = useEqual ? this.#passDescEqual : this.#passDesc;
-    let pass: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       if (useEqual) {
@@ -756,29 +1060,62 @@ export class OverviewSkirtPass implements FrameHookPass {
       } else {
         this.#depthAttachment.view = ctx.depthView;
       }
-      pass = ctx.encoder.beginRenderPass(desc);
-      pass.setPipeline(activePipeline);
-      pass.setBindGroup(0, this.#bindGroup);
-      this.#drawSkirt(pass);
-    } finally {
+      const pass = ctx.encoder.beginRenderPass(desc);
       try {
-        pass?.end();
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        pass.setPipeline(activePipeline);
+        pass.setBindGroup(0, this.#bindGroup);
+        this.#drawSkirt(pass);
       } finally {
-        const none = undefined as unknown as GPUTextureView;
-        this.#colorAttachment.view = none;
-        this.#depthAttachment.view = none;
-        this.#depthReadOnly.view = none;
+        pass.end();
+      }
+    } finally {
+      const none = undefined as unknown as GPUTextureView;
+      this.#colorAttachment.view = none;
+      this.#depthAttachment.view = none;
+      this.#depthReadOnly.view = none;
+    }
+  }
+
+  #flushUniforms(device: GPUDevice, uniformBuffer: GPUBuffer): void {
+    let unchanged = this.#hasUploadedUniform;
+    if (unchanged) {
+      for (let i = 0; i < this.#uniformU32.length; i++) {
+        if (this.#uniformU32[i] !== this.#lastUploadedUniformU32[i]) {
+          unchanged = false;
+          break;
+        }
       }
     }
+    if (unchanged) {
+      this.#lastUploadedBytes = 0;
+      return;
+    }
+    this.#lastUploadedUniformU32.set(this.#uniformU32);
+    this.#hasUploadedUniform = true;
+    this.#lastUploadedBytes = SKIRT_UNIFORM_BYTES;
+    device.queue.writeBuffer(uniformBuffer, 0, this.#uniformData);
   }
 
   destroy(): void {
     this.#destroyed = true;
     this.#initToken++;
+    this.#hasUploadedUniform = false;
+    this.#lastUploadedBytes = 0;
     this.#hasCompleteOverview = false;
     this.#hasWater = true;
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
+    this.#terrainOcclusion.active = false;
+    this.#terrainOcclusion.innerMinM = 0;
+    this.#terrainOcclusion.nearFloorH = 0;
+    this.#terrainOcclusion.nearReleaseM = 0;
     this.#uploadedRows = 0;
     this.#ringKey = null;
     this.#overviewWidth = 0;
@@ -787,8 +1124,11 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#specColor.fill(null);
     this.#specEqual.fill(null);
     this.#specColorPending.fill(false);
+    this.#specColorPromises.fill(null);
     this.#specPrepass.fill(null);
     this.#specPrepassPending.fill(false);
+    this.#specPrepassPromises.fill(null);
+    this.#usingF16 = false;
     const uniformBuffer = this.#uniformBuffer;
     const indexBuffer = this.#indexBuffer;
     const albedoTex = this.#albedoTex;
@@ -815,27 +1155,15 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#layout = null;
     this.#sampler = null;
     this.#device = null;
-    try {
-      uniformBuffer?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
-    try {
-      indexBuffer?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
-    try {
-      albedoTex?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
-    try {
-      heightsTex?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
+    safeDestroy(uniformBuffer);
+    safeDestroy(indexBuffer);
+    safeDestroy(albedoTex);
+    safeDestroy(heightsTex);
   }
+}
+
+export function createOverviewSkirtPass(options?: OverviewSkirtOptions): OverviewSkirtPass {
+  return new OverviewSkirtPass(options);
 }
 
 export default function create(): RenderPass {

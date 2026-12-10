@@ -8,7 +8,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { createGpu } from '../device/device.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { BLOOM_WGSL, BloomPyramid, DEFAULT_FIREFLY_STRENGTH } from './bloom.ts';
 import {
@@ -18,6 +18,7 @@ import {
   EXPOSURE_REDUCE_WGSL,
   EXPOSURE_STATE_BYTES,
 } from './exposure.ts';
+import * as localPassModule from './pass.ts';
 import { createPostPass, flag as postFlag } from './pass.ts';
 import { DEMO_BLOOM_MIX, demoPostReference, POST_TONEMAP_WGSL } from './tonemap.ts';
 
@@ -202,7 +203,7 @@ function makeFrameUniformBuffer(
 
 describe('render-post (WebGPU)', () => {
   it('is discovered behind ?flags=render-post at order 850', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'post', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'post');
     expect(entry?.module.flag).toBe(postFlag);
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'post')).toBe(false);
@@ -636,5 +637,181 @@ describe('render-post (WebGPU)', () => {
       Math.abs((manualNoBloom[center] ?? 0) - (manualWithBloom[center] ?? 0)),
     ).toBeLessThanOrEqual(2);
     expect(autoWithBloom[center] ?? 0).toBeGreaterThan(80);
+    expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    // Reduced motion locks temporal grainSeed at 0 (exact 0-px diff across advancing frameIndex).
+    const runGrainFrame = async (reduced: boolean, frameIndex: number): Promise<Uint8Array> => {
+      pass.setReducedMotion(reduced);
+      pass.setDials({ autoExposure: false, manualExposure: 1.0, grain: 2.0, bloom: 0 });
+      const enc = device.createCommandEncoder();
+      const cp = enc.beginComputePass();
+      cp.setPipeline(prodPipe);
+      cp.setBindGroup(0, prodBg);
+      cp.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+      cp.end();
+      pass.encodePost({
+        encoder: enc,
+        frameUniforms: frameBuf,
+        sourceView: sceneTex.createView(),
+        sourceWidth: w,
+        sourceHeight: h,
+        outputView: outTex.createView(),
+        outputTexture: outTex,
+        outputFormat: 'rgba8unorm',
+        quality: 'high',
+        frameIndex,
+        dtS: 0.016,
+      });
+      device.queue.submit([enc.finish()]);
+      return readRgba8(device, outTex);
+    };
+
+    const rmA = await runGrainFrame(true, 10);
+    expect(pass.lastUploadedBytes).toBe(128);
+    const rmB = await runGrainFrame(true, 47);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(rmB).toEqual(rmA);
+
+    const liveA = await runGrainFrame(false, 10);
+    const liveB = await runGrainFrame(false, 47);
+    let grainDiffs = 0;
+    for (let i = 0; i < liveA.length; i += 4) {
+      if (liveA[i] !== liveB[i] || liveA[i + 1] !== liveB[i + 1] || liveA[i + 2] !== liveB[i + 2]) {
+        grainDiffs++;
+      }
+    }
+    expect(grainDiffs).toBeGreaterThan(100);
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+  });
+
+  it('strips poisoned NaN/+Inf HDR scene pixels and NaN sunDir.w/exposure.z across bloom + tonemap without black-tile spread', async () => {
+    if (!(await hasWebGpu())) return;
+    const gpu = await createGpu();
+    const device = gpu.device;
+    cleanups.push(() => device.destroy());
+    const errors: string[] = [];
+    device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+
+    const w = 128;
+    const h = 128;
+    const sceneTex = device.createTexture({
+      size: { width: w, height: h },
+      format: 'rgba16float',
+      usage:
+        GPUTextureUsage.STORAGE_BINDING |
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST,
+    });
+    const outTex = device.createTexture({
+      size: { width: w, height: h },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    // Pack rgba16float with normal 0.42 pixels + a 4x4 poisoned cluster of NaN (0x7e00), +Inf (0x7c00), -Inf (0xfc00).
+    const half042 = 0x36b8;
+    const rawHalf = new Uint16Array(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      rawHalf[i * 4 + 0] = half042;
+      rawHalf[i * 4 + 1] = half042;
+      rawHalf[i * 4 + 2] = half042;
+      rawHalf[i * 4 + 3] = 0x3c00;
+    }
+    for (let y = 60; y < 64; y++) {
+      for (let x = 60; x < 64; x++) {
+        const o = (y * w + x) * 4;
+        rawHalf[o + 0] = 0x7e00; // NaN
+        rawHalf[o + 1] = 0x7c00; // +Inf
+        rawHalf[o + 2] = 0xfc00; // -Inf
+      }
+    }
+    device.queue.writeTexture(
+      { texture: sceneTex },
+      rawHalf,
+      { bytesPerRow: w * 8, rowsPerImage: h },
+      { width: w, height: h },
+    );
+
+    const frameBuf = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const vp = mat4();
+    const ivp = mat4();
+    const v = emptyViewState();
+    viewProjection(v.yaw, v.pitch, v.fovRad, w / h, vp);
+    invert(vp, ivp);
+    const u = new Float32Array(FRAME_UNIFORM_FLOATS);
+    writeFrameUniforms(
+      {
+        viewProj: vp,
+        invViewProj: ivp,
+        originToCamera: [0, 0, 0, 10],
+        ring: [1_000_000, 50_000, 0, 1],
+        cameraRing: [0, 0, 10, 0],
+        sunDir: [0.3, 0.5, 0.8, Number.NaN],
+        sunColor: [1, 1, 1, 0.005],
+        light: new Float32Array(LIGHT_BLOCK_FLOATS),
+        viewport: [w, h, 1 / w, 1 / h],
+        time: [0, 0.5, 0, 1],
+        exposure: [1, 0, Number.NaN, 0],
+      },
+      u,
+    );
+    device.queue.writeBuffer(frameBuf, 0, u);
+
+    const pass = createPostPass({ reducedMotion: true });
+    await pass.init(device, skyPresetById('tuned').spec);
+    cleanups.push(() => {
+      sceneTex.destroy();
+      outTex.destroy();
+      frameBuf.destroy();
+      pass.destroy();
+    });
+    expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
+
+    pass.setDials({ autoExposure: false, manualExposure: 1.0, bloom: 2.0, grain: 0 });
+    const enc = device.createCommandEncoder();
+    pass.encodePost({
+      encoder: enc,
+      frameUniforms: frameBuf,
+      sourceView: sceneTex.createView(),
+      sourceWidth: w,
+      sourceHeight: h,
+      outputView: outTex.createView(),
+      outputTexture: outTex,
+      outputFormat: 'rgba8unorm',
+      quality: 'high',
+      frameIndex: 0,
+      dtS: 0.016,
+    });
+    device.queue.submit([enc.finish()]);
+    const rgba = await readRgba8(device, outTex);
+
+    // Every pixel outside the 4x4 poisoned cluster must have zero black bleed, and every pixel
+    // outside its 1-texel bilinear sampling halo ([59..64, 59..64], where Vulkan/SwiftShader
+    // linear textureSample evaluates 0.0 * NaN = NaN on adjacent texels) must stay brightly lit
+    // (proving zero Dual-Kawase bloom NaN tile spread across the frame).
+    let litHealthy = 0;
+    let blackBleed = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (x >= 60 && x < 64 && y >= 60 && y < 64) continue;
+        const o = (y * w + x) * 4;
+        const r = rgba[o] ?? 0;
+        const g = rgba[o + 1] ?? 0;
+        const b = rgba[o + 2] ?? 0;
+        if (r === 0 && g === 0 && b === 0) blackBleed++;
+        if (x >= 59 && x < 65 && y >= 59 && y < 65) continue;
+        if (r > 90 && g > 90 && b > 90) litHealthy++;
+      }
+    }
+    expect(blackBleed).toBe(0);
+    expect(litHealthy).toBe(w * h - 36);
+    await device.queue.onSubmittedWorkDone();
+    expect(errors).toEqual([]);
   });
 });

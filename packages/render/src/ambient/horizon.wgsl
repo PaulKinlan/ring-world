@@ -56,17 +56,36 @@ fn csHorizon(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   var occ: f32 = 0.0;
   if (useLut) {
-    for (var k: u32 = 0u; k < HORIZON_DIRECTIONS; k = k + 1u) {
-      let lutBase = k * HORIZON_LUT_STEPS;
-      var maxSlope: f32 = 0.0;
-      var invDist: f32 = invTexel;
-      for (var s: u32 = 0u; s < params.steps; s = s + 1u) {
-        let dh = loadHeight(center + HORIZON_OFFSETS[lutBase + s], maxCoord) - h0;
-        maxSlope = max(maxSlope, dh * invDist);
-        invDist = invDist * 0.5;
+    if (params.steps == HORIZON_LUT_STEPS) {
+      // Unrolling the default 7-step LUT path lets Metal issue all 7 height loads concurrently
+      // and avoids serial loop-carried invDist multiplications (invTexel applied once per ray).
+      for (var k: u32 = 0u; k < HORIZON_DIRECTIONS; k = k + 1u) {
+        let lutBase = k * HORIZON_LUT_STEPS;
+        let h1 = loadHeight(center + HORIZON_OFFSETS[lutBase], maxCoord) - h0;
+        let h2 = loadHeight(center + HORIZON_OFFSETS[lutBase + 1u], maxCoord) - h0;
+        let h3 = loadHeight(center + HORIZON_OFFSETS[lutBase + 2u], maxCoord) - h0;
+        let h4 = loadHeight(center + HORIZON_OFFSETS[lutBase + 3u], maxCoord) - h0;
+        let h5 = loadHeight(center + HORIZON_OFFSETS[lutBase + 4u], maxCoord) - h0;
+        let h6 = loadHeight(center + HORIZON_OFFSETS[lutBase + 5u], maxCoord) - h0;
+        let h7 = loadHeight(center + HORIZON_OFFSETS[lutBase + 6u], maxCoord) - h0;
+        var maxSlope: f32 = max(max(h1, h2 * 0.5), max(h3 * 0.25, h4 * 0.125));
+        maxSlope = max(maxSlope, max(h5 * 0.0625, max(h6 * 0.03125, h7 * 0.015625))) * invTexel;
+        let clampedSlope = clamp(maxSlope, 0.0, 1e4);
+        occ = occ + clampedSlope * inverseSqrt(1.0 + clampedSlope * clampedSlope);
       }
-      let clampedSlope = clamp(maxSlope, 0.0, 1e4);
-      occ = occ + clampedSlope * inverseSqrt(1.0 + clampedSlope * clampedSlope);
+    } else {
+      for (var k: u32 = 0u; k < HORIZON_DIRECTIONS; k = k + 1u) {
+        let lutBase = k * HORIZON_LUT_STEPS;
+        var maxSlope: f32 = 0.0;
+        var invDist: f32 = invTexel;
+        for (var s: u32 = 0u; s < params.steps; s = s + 1u) {
+          let dh = loadHeight(center + HORIZON_OFFSETS[lutBase + s], maxCoord) - h0;
+          maxSlope = max(maxSlope, dh * invDist);
+          invDist = invDist * 0.5;
+        }
+        let clampedSlope = clamp(maxSlope, 0.0, 1e4);
+        occ = occ + clampedSlope * inverseSqrt(1.0 + clampedSlope * clampedSlope);
+      }
     }
   } else {
     for (var k: u32 = 0u; k < HORIZON_DIRECTIONS; k = k + 1u) {
@@ -85,6 +104,7 @@ fn csHorizon(@builtin(global_invocation_id) gid: vec3<u32>) {
       occ = occ + clampedSlope * inverseSqrt(1.0 + clampedSlope * clampedSlope);
     }
   }
-  let ao = clamp(1.0 - (occ * (1.0 / f32(HORIZON_DIRECTIONS))) * params.gain, 0.0, 1.0);
+  let rawAo = 1.0 - (occ * (1.0 / f32(HORIZON_DIRECTIONS))) * params.gain;
+  let ao = select(1.0, clamp(rawAo, 0.0, 1.0), rawAo >= 0.0);
   textureStore(aoOut, vec2<i32>(gid.xy), vec4<f32>(ao, 0.0, 0.0, 1.0));
 }

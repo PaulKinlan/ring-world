@@ -1,12 +1,25 @@
-import { PASS_ORDER, type RenderPass } from '@arcward/core';
+import { PASS_ORDER, type RenderPass, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createEcologyPass, { ECOLOGY_PASS_ORDER, type EcologyPass, flag } from './pass.ts';
 import { ECOLOGY_HERO_COUNT } from './types.ts';
+
+function maxByteDiff(a: Uint8Array, b: Uint8Array): number {
+  let diff = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const d = Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+    if (d > diff) diff = d;
+  }
+  return diff;
+}
 
 function sumRgb(rgba: Uint8Array): number {
   let total = 0;
@@ -46,7 +59,7 @@ describe('EcologyPass (WebGPU, ?flags=ecology)', () => {
   });
 
   it('registers behind ?flags=ecology at order between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'ecology', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'ecology');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -57,6 +70,8 @@ describe('EcologyPass (WebGPU, ?flags=ecology)', () => {
   });
 
   it('renders world-anchored pollen & moisture spores on WebGPU, skips dormant/vacuum, honors reducedMotion & reversed-Z occlusion, and coalesces cleanly', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoftware = adapter ? isSoftwareWebGpuAdapter(adapter) : true;
     const ring = { ...debugRing(), seed: 424242n };
     const vacuumRing = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
     const view = new FakeView();
@@ -85,6 +100,11 @@ describe('EcologyPass (WebGPU, ?flags=ecology)', () => {
     renderers.push(r);
     r.setRing(vacuumRing);
     await r.start();
+    const device = r.device;
+    if (!device) throw new Error('Expected initialized GPUDevice');
+    const expectF16 = device.features.has('shader-f16');
+    expect(pass.usingF16).toBe(expectF16);
+    device.pushErrorScope('validation');
 
     // 1. Vacuum ring skip emits zero instances and zero pixels.
     const vacFrame = await captureFrame(r);
@@ -113,13 +133,50 @@ describe('EcologyPass (WebGPU, ?flags=ecology)', () => {
     const activeFrame = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(ECOLOGY_HERO_COUNT);
     expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastUsedF16).toBe(expectF16);
     expect(sumRgb(activeFrame.rgba)).toBeGreaterThan(100);
 
-    // 4. Reduced motion mode renders calmly without zeroing vitality or throwing GPU errors.
+    // 4. Reduced motion freezes to exact 0-byte pixel diff across +40 s while staying visible.
     pass.setReducedMotion(true);
-    const reducedFrame = await captureFrame(r);
+    const reducedFrameA = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(ECOLOGY_HERO_COUNT);
-    expect(sumRgb(reducedFrame.rgba)).toBeGreaterThan(100);
+    expect(sumRgb(reducedFrameA.rgba)).toBeGreaterThan(100);
+    view.set({ timeS: 54.2 }, true);
+    const reducedFrameB = await captureFrame(r);
+    expect(maxByteDiff(reducedFrameA.rgba, reducedFrameB.rgba)).toBe(0);
+    pass.setReducedMotion(false);
+    view.set({ timeS: 14.2 }, true);
+
+    // 4b. O'Neill Option B 3L+3W glass bay fast-skips with 0 GPU draws while land strip draws cleanly.
+    const banded = ONEILL_CYLINDER_PRESETS['island-three-banded'];
+    const optBRing = {
+      ...ring,
+      radiusM: banded.radiusM,
+      widthM: banded.widthM,
+      circumferenceM: banded.circumferenceM,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    r.setRing(optBRing);
+    const glassAbsS = 0.25 * optBRing.circumferenceM;
+    const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+    view.set({ ts0: glassTs0, s: glassAbsS - glassTs0 * TILE_BASE_M, u: 0, h: 4 }, true);
+    const glassFrame = await captureFrame(r);
+    expect(pass.lastSkipReason).toBe('oneill-window');
+    expect(pass.lastInstanceCount).toBe(0);
+    expect(sumRgb(glassFrame.rgba)).toBe(0);
+
+    const landAbsS = 0.083 * optBRing.circumferenceM;
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    view.set({ ts0: landTs0, s: landAbsS - landTs0 * TILE_BASE_M, u: 0, h: 4 }, true);
+    await captureFrame(r);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastInstanceCount).toBe(ECOLOGY_HERO_COUNT);
+    expect(pass.lastUsedF16).toBe(expectF16);
+
+    view.set({ ts0: 0, s: 120, u: 40, h: 4, timeS: 14.2 }, true);
+    expect(await device.popErrorScope()).toBeNull();
 
     // 5. Reversed-Z near occluder (depth = 0.99) occludes every particle cleanly.
     const occPass = createEcologyPass() as EcologyPass;
@@ -175,8 +232,10 @@ describe('EcologyPass (WebGPU, ?flags=ecology)', () => {
     // 7. Rule-9 frame budget verification via measureBudget (real budget <= 0.35 ms, 10x CI cap 3.5 ms CPU/dispatch).
     const m = await measureBudget(() => rCoal.frame());
     console.info(
-      `[render-ecology] frame CPU+submit: best=${m.ms.toFixed(3)} ms (${m.normalisedMs.toFixed(3)} ms norm, factor ${m.runnerFactor.toFixed(2)}, 10x CI cap 50 ms)`,
+      `[render-ecology] frame CPU+submit: best=${m.ms.toFixed(3)} ms (${m.normalisedMs.toFixed(3)} ms norm, factor ${m.runnerFactor.toFixed(2)}, f16=${coalPass.usingF16}, sw=${isSoftware}, 10x CI cap 50 ms)`,
     );
-    expect(m.normalisedMs).toBeLessThan(50);
+    if (!isSoftware) {
+      expect(m.normalisedMs).toBeLessThan(50);
+    }
   });
 });

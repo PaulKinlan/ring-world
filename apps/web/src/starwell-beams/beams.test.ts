@@ -352,25 +352,122 @@ describe('Starwell Beams web module (`?flags=starwell-beams`)', () => {
 
     // Direct controller check + flag apply/stop lifecycle wait
     const stopApply = flag.apply?.(app);
-    await new Promise((res) => setTimeout(res, 25));
+    await vi.waitFor(() => expect(receivedBeams.length).toBeGreaterThan(0), {
+      interval: 1,
+      timeout: 5_000,
+    });
     stopApply?.();
     unconfigure?.();
 
     // Explicit channel delivery verification
     const ch = new MessageChannel();
+    let portDeliveries = 0;
+    const onPortMsg = (): void => {
+      portDeliveries++;
+    };
     for (const fn of workerListeners) {
       fn({ data: { __arcwardStarwellBeamsPort: true, port: ch.port2 } } as MessageEvent);
     }
-    const ctrl = attachStarwellBeams(app, { renderPort: ch.port1, doc, win });
-    await new Promise((res) => setTimeout(res, 25));
-    expect(receivedBeams.some((n) => n === 8)).toBe(true);
+    ch.port2.addEventListener('message', onPortMsg);
 
-    // Mismatched ringKey clear does not clobber active key; matching clear empties beams.
-    ch.port1.postMessage({ type: 'clear', ringKey: `${key}-other` });
-    await new Promise((res) => setTimeout(res, 15));
+    try {
+      const beforeAttach = portDeliveries;
+      const ctrl = attachStarwellBeams(app, { renderPort: ch.port1, doc, win });
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeAttach), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(receivedBeams.some((n) => n === 8)).toBe(true);
+
+      // Mismatched ringKey clear does not clobber active key; matching clear empties beams.
+      const beforeOtherClear = portDeliveries;
+      ch.port1.postMessage({ type: 'clear', ringKey: `${key}-other` });
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeOtherClear), {
+        interval: 1,
+        timeout: 5_000,
+      });
+
+      const beforeStop = portDeliveries;
+      ctrl.stop();
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeStop), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(receivedBeams[receivedBeams.length - 1]).toBe(0);
+      expect(bodyChildren.length).toBe(0);
+    } finally {
+      ch.port2.removeEventListener('message', onPortMsg);
+      ch.port2.close();
+    }
+  });
+
+  it('prevents BigInt(Infinity) crash at ts0 = 1e305 and hardens prototype payloads, CSS & post-stop no-ops', async () => {
+    const { wrapStarwellBeamsAbsS } = await import('./shafts.ts');
+    const {
+      createStarwellBeamsSender,
+      isStarwellPortMessage,
+      MAX_STARWELL_BEAMS_RING_KEY_CHARS,
+      sanitizeStarwellBeam,
+    } = await import('./render-bridge.ts');
+    const { STARWELL_BEAMS_CSS } = await import('./boot.ts');
+
+    const earth = makeEarthRing();
+    const wrappedHuge = wrapStarwellBeamsAbsS(
+      { ts0: 1e305, s: 1e308, u: 0, h: 45 },
+      earth.circumferenceM,
+    );
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(earth.circumferenceM);
+
+    // Extreme ts0 = 1e305 evaluates cleanly without throwing BigInt(Infinity) RangeError.
+    const fieldHuge = computeStarwellBeamField(earth, { ts0: 1e305, s: 12.5, u: 0, h: 45 }, 1200);
+    expect(fieldHuge.beams).toHaveLength(8);
+    expect(Number.isFinite(fieldHuge.skyLight)).toBe(true);
+
+    // Prototype-inherited beams & port messages are rejected.
+    expect(
+      sanitizeStarwellBeam(Object.create({ pos: { ts0: 0, s: 0, u: 0, h: 10 }, kind: 'biovent' })),
+    ).toBeNull();
+    const ch = new MessageChannel();
+    try {
+      expect(
+        isStarwellPortMessage(Object.create({ __arcwardStarwellBeamsPort: true, port: ch.port2 })),
+      ).toBe(false);
+      expect(isStarwellPortMessage({ __arcwardStarwellBeamsPort: true, port: [] })).toBe(false);
+
+      const posted: unknown[] = [];
+      const sender = createStarwellBeamsSender({
+        postMessage: (m: unknown) => posted.push(m),
+        close: () => {},
+      } as unknown as MessagePort);
+      sender.send('w'.repeat(MAX_STARWELL_BEAMS_RING_KEY_CHARS + 1), [], 0.8);
+      expect(posted).toHaveLength(0);
+    } finally {
+      ch.port1.close();
+      ch.port2.close();
+    }
+
+    // Complete 5-selector Clean View, mobile clamp, 36px touch target & forced-color-adjust CSS invariants.
+    expect(STARWELL_BEAMS_CSS).toContain('.aw-clean .aw-sw-hud');
+    expect(STARWELL_BEAMS_CSS).toContain('[data-aw-clean] .aw-sw-hud');
+    expect(STARWELL_BEAMS_CSS).toContain('.aw-photo-mode .aw-sw-hud');
+    expect(STARWELL_BEAMS_CSS).toContain('[data-aw-photo-mode] .aw-sw-hud');
+    expect(STARWELL_BEAMS_CSS).toContain('.aw-hud-hidden .aw-sw-hud');
+    expect(STARWELL_BEAMS_CSS).toContain('@media (max-width: 600px)');
+    expect(STARWELL_BEAMS_CSS).toContain('min-height: 36px');
+    expect(STARWELL_BEAMS_CSS).toContain('forced-color-adjust: auto');
+    expect(STARWELL_BEAMS_CSS).not.toContain('!important');
+
+    // Post-stop setVisible/toggleVisible are safe no-ops.
+    const { doc } = makeFakeDocument();
+    const win = makeFakeWindow();
+    const { app } = makeFakeApp(earth);
+    const ctrl = attachStarwellBeams(app, { doc, win });
     ctrl.stop();
-    await new Promise((res) => setTimeout(res, 15));
-    expect(receivedBeams[receivedBeams.length - 1]).toBe(0);
-    expect(bodyChildren.length).toBe(0);
+    const visAfterStop = ctrl.visible;
+    ctrl.setVisible(!visAfterStop);
+    ctrl.toggleVisible();
+    expect(ctrl.visible).toBe(visAfterStop);
   });
 });

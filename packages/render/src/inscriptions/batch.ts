@@ -1,5 +1,6 @@
 // Zero-allocation Float64 culling and packing for multi-glyph builders' inscription OBB decals.
-import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   INSCRIPTION_DRAW_DISTANCE_M,
   INSCRIPTION_INSTANCE_FLOATS,
@@ -30,10 +31,105 @@ export function createInscriptionPackScratch(
 
 function clamp(x: number, lo: number, hi: number): number {
   if (!Number.isFinite(x)) return lo;
-  return Math.max(lo, Math.min(hi, x));
+  const c = Math.max(lo, Math.min(hi, x));
+  return c === 0 ? 0 : c;
+}
+
+/**
+ * Overflow-safe wrapped along-ring arc coordinate `s in [0, circ)` for extreme `ts0`.
+ */
+export function wrapInscriptionAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circ: number,
+): number {
+  if (
+    !(circ > 0) ||
+    !Number.isFinite(circ) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return Number.NaN;
+  }
+  const tilesPerCirc = circ / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0 && Number.isInteger(tilesPerCirc)) {
+    const wrappedTiles = floorMod(pos.ts0, tilesPerCirc);
+    const wrapped = floorMod(wrappedTiles * TILE_BASE_M + pos.s, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const direct = absS(pos as RingPos);
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const reducedTiles = floorMod(pos.ts0, circ);
+  const wrapped = floorMod(reducedTiles * TILE_BASE_M + pos.s, circ);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+}
+
+/**
+ * Overflow-safe shortest signed along-ring delta `to - from` in `[-circ / 2, circ / 2]`.
+ */
+export function safeInscriptionDeltaS(
+  from: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  to: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circ: number,
+): number {
+  if (!(circ > 0) || !Number.isFinite(circ)) return Number.NaN;
+  const direct = deltaPosS(from as RingPos, to as RingPos, circ);
+  if (Number.isFinite(direct)) return direct;
+  const a = wrapInscriptionAbsS(from, circ);
+  const b = wrapInscriptionAbsS(to, circ);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+  let d = b - a;
+  const half = circ * 0.5;
+  if (d > half) d -= circ;
+  else if (d < -half) d += circ;
+  return d === 0 ? 0 : d;
+}
+
+/**
+ * Normalized O'Neill Option B land+window band-pair count for inscription exclusion.
+ * Defaults `generator: 'oneill-banded-v1'` (trimmed, case-insensitive) with omitted `bands` to 3
+ * while preserving explicit finite `bands` (including `0`).
+ */
+export function inscriptionOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || typeof ring !== 'object' || !isCappedCylinder(ring)) return 0;
+  const base = windowBandPairCount(ring);
+  if (base > 0) return base;
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (gen === 'oneill-banded-v1' && ring.bands === undefined) {
+    return 3;
+  }
+  return 0;
 }
 
 const DEFAULT_INLAY: readonly [number, number, number] = [0.88, 0.64, 0.24];
+const WINDOW_STRIP_MARGIN = 0.015;
+
+/**
+ * True when `pos` (or its `+-halfSpanM` circumferential extent) falls inside an O'Neill Option B
+ * recessed glass window strip (normalizes both even `6` and odd `3` band counts -> `3L+3W`,
+ * and defaults omitted `bands` on `'oneill-banded-v1'` to `3`).
+ */
+export function isInscriptionInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Readonly<RingPos>,
+  halfSpanM = 0,
+): boolean {
+  const pairs = inscriptionOneillBandPairCount(ring);
+  if (!ring || pairs <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!Number.isFinite(circ) || !(circ > 0)) return false;
+  const wrappedS = wrapInscriptionAbsS(pos, circ);
+  if (!Number.isFinite(wrappedS)) return false;
+  const safeHalfSpan = Number.isFinite(halfSpanM) ? Math.max(0, halfSpanM) : 0;
+  const margin = WINDOW_STRIP_MARGIN + safeHalfSpan / circ;
+  const sNorm = wrappedS / circ;
+  if (floorMod(sNorm * pairs, 1) >= 0.5) return true;
+  if (floorMod(floorMod(sNorm + margin, 1) * pairs, 1) >= 0.5) return true;
+  if (floorMod(floorMod(sNorm - margin, 1) * pairs, 1) >= 0.5) return true;
+  return false;
+}
 
 interface BasisScratch {
   tx: number;
@@ -172,8 +268,10 @@ export function packVisibleInscriptionsInto(
   scratch: InscriptionPackScratch,
   motionScale: number,
   maxDistM = INSCRIPTION_DRAW_DISTANCE_M,
+  ring?: RingSpec | null,
 ): number {
   if (
+    !Array.isArray(items) ||
     items.length === 0 ||
     !Number.isFinite(maxDistM) ||
     !(maxDistM > 0) ||
@@ -200,10 +298,16 @@ export function packVisibleInscriptionsInto(
   let worstPos = 0;
   let worstDistSq = -1;
 
+  const checkOneillWindow = Boolean(ring && inscriptionOneillBandPairCount(ring) > 0);
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (!item?.pos || !Array.isArray(item.concepts) || item.concepts.length === 0) continue;
-    const ds = deltaPosS(camPos, item.pos, circumferenceM);
+    if (checkOneillWindow) {
+      const bandHalfSpan =
+        clamp(item.glyphSizeM ?? 0.75, 0.3, 3.5) * Math.min(4, item.concepts.length) * 0.5;
+      if (isInscriptionInOneillWindow(ring, item.pos, bandHalfSpan)) continue;
+    }
+    const ds = safeInscriptionDeltaS(camPos, item.pos, circumferenceM);
     const du = item.pos.u - camPos.u;
     const dh = item.pos.h - camPos.h;
     if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) continue;
@@ -238,7 +342,7 @@ export function packVisibleInscriptionsInto(
   const out = scratch.instanceData;
   for (let k = 0; k < count; k++) {
     const item = items[selIdx[k] as number] as InscriptionRenderItem;
-    const ds = deltaPosS(camPos, item.pos, circumferenceM);
+    const ds = safeInscriptionDeltaS(camPos, item.pos, circumferenceM);
     const du = item.pos.u - camPos.u;
     const dh = item.pos.h - camPos.h;
 
@@ -324,24 +428,32 @@ export function generateProceduralInscriptions(
   };
 
   const items: InscriptionRenderItem[] = [];
-  for (let i = 0; i < count; i++) {
-    const angle = (i / Math.max(1, count)) * Math.PI * 2 + next() * 0.25;
+  const checkWindow = inscriptionOneillBandPairCount(ring) > 0;
+  const maxAttempts = Math.max(count, count * 4);
+  for (let attempt = 0; attempt < maxAttempts && items.length < count; attempt++) {
+    const i = items.length;
+    const angle = (attempt / Math.max(1, count)) * Math.PI * 2 + next() * 0.25;
     const dist = 8 + next() * (radiusM - 8);
-    const len = 2 + (i % 3); // 2..4 concepts
+    const len = 2 + (attempt % 3); // 2..4 concepts
+    const glyphSizeM = 0.72 + (attempt % 4) * 0.14;
+    const ds = Math.cos(angle) * dist;
+    const du = Math.sin(angle) * dist;
+    const pos: RingPos = { ts0: center.ts0, s: center.s + ds, u: center.u + du, h: center.h };
+    if (checkWindow && isInscriptionInOneillWindow(ring, pos, glyphSizeM * len * 0.5)) {
+      continue;
+    }
     const concepts: LoreConceptId[] = [];
     for (let g = 0; g < len; g++) {
       const idx = (i * 7 + g * 5 + Math.floor(next() * 11)) % LORE_CONCEPT_IDS.length;
       const c = LORE_CONCEPT_IDS[idx];
       if (c) concepts.push(c);
     }
-    const ds = Math.cos(angle) * dist;
-    const du = Math.sin(angle) * dist;
     items.push({
       siteId: `proc-inscription-${i}`,
-      pos: { ts0: center.ts0, s: center.s + ds, u: center.u + du, h: center.h },
+      pos,
       concepts,
       normal: [-Math.cos(angle), -Math.sin(angle), 0],
-      glyphSizeM: 0.72 + (i % 4) * 0.14,
+      glyphSizeM,
       weathering: 0.12 + (i % 5) * 0.15,
     });
   }

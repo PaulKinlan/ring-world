@@ -52,6 +52,9 @@ export const BROWSER_PROBE_TIMEOUT_MS = 15_000;
  */
 export const BROWSER_OPEN_PAGE_TIMEOUT_MS = 30_000;
 
+/** Per-attempt timeout when connecting to a shared Chromium BrowserServer (`ARCWARD_BROWSER_WS_ENDPOINT`). */
+export const BROWSER_CONNECT_ENDPOINT_TIMEOUT_MS = 5_000;
+
 /** Bounded close timeout when discarding a wedged browser or releasing a slot. */
 const BROWSER_CLOSE_TIMEOUT_MS = 10_000;
 
@@ -174,9 +177,16 @@ export async function probeBrowserReady(
   timeoutMs: number = BROWSER_PROBE_TIMEOUT_MS,
 ): Promise<void> {
   const holder: { context: BrowserContext | null } = { context: null };
+  let finished = false;
   const runProbe = async (): Promise<void> => {
-    holder.context = await browser.newContext();
-    const page = await holder.context.newPage();
+    const context = await browser.newContext();
+    if (finished) {
+      void safeDispose(() => context.close(), RETRY_DISPOSE_TIMEOUT_MS);
+      return;
+    }
+    holder.context = context;
+    const page = await context.newPage();
+    if (finished) return;
     await page.evaluate(() => 1);
   };
   try {
@@ -186,7 +196,9 @@ export async function probeBrowserReady(
       `Chromium readiness probe timed out after ${timeoutMs}ms`,
     );
   } finally {
+    finished = true;
     const toClose = holder.context;
+    holder.context = null;
     if (toClose) {
       await safeDispose(() => toClose.close(), RETRY_DISPOSE_TIMEOUT_MS);
     }
@@ -198,6 +210,14 @@ export async function probeBrowserReady(
  * page readiness, and retries transient startup timeouts or deadlocks up to `maxAttempts`.
  */
 export async function launchChromiumWithRetry(options: LaunchWithRetryOptions): Promise<Browser> {
+  if (
+    !options ||
+    typeof options !== 'object' ||
+    Array.isArray(options) ||
+    typeof options.launch !== 'function'
+  ) {
+    throw new TypeError('launchChromiumWithRetry: options.launch must be a function');
+  }
   const maxAttempts =
     typeof options.maxAttempts === 'number' && Number.isFinite(options.maxAttempts)
       ? Math.max(1, Math.floor(options.maxAttempts))
@@ -215,7 +235,7 @@ export async function launchChromiumWithRetry(options: LaunchWithRetryOptions): 
     let browser: Browser | null = null;
     try {
       browser = await options.launch(options.launchOptions);
-      if (!browser.isConnected()) {
+      if (!browser || typeof browser.isConnected !== 'function' || !browser.isConnected()) {
         throw new Error('Chromium launched but disconnected before session setup');
       }
       if (options.probe) {
@@ -224,7 +244,7 @@ export async function launchChromiumWithRetry(options: LaunchWithRetryOptions): 
       return browser;
     } catch (error) {
       lastError = error;
-      if (browser) {
+      if (browser && typeof browser.close === 'function') {
         const failedBrowser = browser;
         await safeDispose(() => failedBrowser.close(), RETRY_DISPOSE_TIMEOUT_MS);
       }
@@ -273,7 +293,7 @@ function resolveChromiumLaunchOptions(
     ...baseLaunch,
     args,
     headless: browser.headless,
-    timeout: baseLaunch.timeout ?? launchTimeoutMs,
+    timeout: sanitizeTimeoutMs(baseLaunch.timeout, launchTimeoutMs),
   };
   if (typeof browser.trace === 'object' && browser.trace.tracesDir) {
     resolved.tracesDir = browser.trace.tracesDir;
@@ -433,9 +453,9 @@ const sharedProcessSlots = new Map<string, SharedProcessSlot>();
 export async function acquireProcessBrowserSlot(
   options: AcquireSlotOptions = {},
 ): Promise<SlotLease> {
-  const opts = options && typeof options === 'object' ? options : {};
+  const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const dir =
-    typeof opts.dir === 'string' && opts.dir.trim().length > 0 ? opts.dir : defaultSlotDir();
+    typeof opts.dir === 'string' && opts.dir.trim().length > 0 ? opts.dir.trim() : defaultSlotDir();
   const prefix =
     typeof opts.prefix === 'string' && opts.prefix.trim().length > 0
       ? opts.prefix.trim()
@@ -459,7 +479,13 @@ export async function acquireProcessBrowserSlot(
       prefix,
       shouldAbort: () =>
         activeEntry.abortChecks.size > 0 &&
-        Array.from(activeEntry.abortChecks).every((predicate) => predicate()),
+        Array.from(activeEntry.abortChecks).every((predicate) => {
+          try {
+            return Boolean(predicate());
+          } catch {
+            return false;
+          }
+        }),
     });
   }
   const pendingPromise = activeEntry.pending;
@@ -506,6 +532,58 @@ export async function acquireProcessBrowserSlot(
   };
 }
 
+export interface SharedBrowserServer {
+  /** WebSocket endpoint to pass via `ARCWARD_BROWSER_WS_ENDPOINT`. */
+  readonly wsEndpoint: string;
+  /** Closes the shared Chromium BrowserServer idempotently with a bounded timeout. */
+  close(): Promise<void>;
+}
+
+export interface SharedBrowserServerOptions {
+  /** Bind address for the WebSocket server (default: `'127.0.0.1'` to avoid macOS IPv6 `::1` connect/openPage stalls). */
+  host?: string;
+  /** Playwright launch options (defaults to headless Chromium with WebGPU flags). */
+  launchOptions?: LaunchOptions;
+  /** Per-attempt launch timeout in ms (default: `BROWSER_LAUNCH_TIMEOUT_MS`). */
+  launchTimeoutMs?: number;
+}
+
+/**
+ * Starts one warm Playwright Chromium `BrowserServer` that multiple Vitest packages can
+ * connect to via `ARCWARD_BROWSER_WS_ENDPOINT`, avoiding repeated Chromium + GPU process
+ * cold launches across a multi-package `pnpm check` run.
+ *
+ * Binds IPv4 loopback (`127.0.0.1`) by default because Playwright's default IPv6 `ws://[::1]`
+ * bind triggers 5–30 s connect/openPage stalls under Vitest browser mode on macOS.
+ */
+export async function startSharedBrowserServer(
+  options: SharedBrowserServerOptions = {},
+): Promise<SharedBrowserServer> {
+  const safeOpts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const launchTimeoutMs = sanitizeTimeoutMs(safeOpts.launchTimeoutMs, BROWSER_LAUNCH_TIMEOUT_MS);
+  const host =
+    typeof safeOpts.host === 'string' && safeOpts.host.trim().length > 0
+      ? safeOpts.host.trim()
+      : '127.0.0.1';
+  const pw = await import('playwright');
+  const server = await pw.chromium.launchServer({
+    host,
+    headless: true,
+    ...safeOpts.launchOptions,
+    timeout: sanitizeTimeoutMs(safeOpts.launchOptions?.timeout, launchTimeoutMs),
+  });
+  const wsEndpoint = server.wsEndpoint();
+  let closed = false;
+  return {
+    wsEndpoint,
+    async close() {
+      if (closed) return;
+      closed = true;
+      await safeDispose(() => server.close(), BROWSER_CLOSE_TIMEOUT_MS);
+    },
+  };
+}
+
 /**
  * Drop-in replacement for `@vitest/browser-playwright`'s `playwright()` provider that
  * coordinates cross-process Chromium concurrency and retries transient startup hangs.
@@ -513,7 +591,7 @@ export async function acquireProcessBrowserSlot(
 export function resilientPlaywright(
   options: ResilientPlaywrightOptions = {},
 ): BrowserProviderOption<PlaywrightProviderOptions> {
-  const safeOpts = options && typeof options === 'object' ? options : {};
+  const safeOpts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const {
     launchTimeoutMs: rawLaunchTimeoutMs,
     probeTimeoutMs: rawProbeTimeoutMs,
@@ -537,11 +615,17 @@ export function resilientPlaywright(
       ? Math.min(rawRetryBackoffMs, MAX_TIMEOUT_MS)
       : LAUNCH_RETRY_BACKOFF_MS;
 
+  const baseLaunchOptions =
+    providerOptions.launchOptions &&
+    typeof providerOptions.launchOptions === 'object' &&
+    !Array.isArray(providerOptions.launchOptions)
+      ? providerOptions.launchOptions
+      : undefined;
   const effectiveProviderOptions: PlaywrightProviderOptions = {
     ...providerOptions,
     launchOptions: {
-      timeout: launchTimeoutMs,
-      ...providerOptions.launchOptions,
+      ...baseLaunchOptions,
+      timeout: sanitizeTimeoutMs(baseLaunchOptions?.timeout, launchTimeoutMs),
     },
   };
 
@@ -566,12 +650,16 @@ export function resilientPlaywright(
         shouldAbort,
       });
 
-      const shouldPrelaunchChromium =
-        project.config.browser.name === 'chromium' &&
-        !effectiveProviderOptions.connectOptions &&
-        !effectiveProviderOptions.persistentContext;
+      const wsEndpoint =
+        typeof effectiveProviderOptions.connectOptions?.wsEndpoint === 'string' &&
+        effectiveProviderOptions.connectOptions.wsEndpoint.trim().length > 0
+          ? effectiveProviderOptions.connectOptions.wsEndpoint.trim()
+          : undefined;
 
-      const launchFreshBrowser = shouldPrelaunchChromium
+      const shouldLaunchLocalChromium =
+        project.config.browser.name === 'chromium' && !effectiveProviderOptions.persistentContext;
+
+      const launchFreshBrowser = shouldLaunchLocalChromium
         ? async (): Promise<Browser> => {
             const pw = await import('playwright');
             const launchOptions = resolveChromiumLaunchOptions(
@@ -597,13 +685,42 @@ export function resilientPlaywright(
           }
         : null;
 
-      if (launchFreshBrowser) {
+      let activeProviderOptions: PlaywrightProviderOptions = effectiveProviderOptions;
+      const connectOpts = effectiveProviderOptions.connectOptions;
+      if (wsEndpoint && connectOpts && project.config.browser.name === 'chromium') {
+        try {
+          const pw = await import('playwright');
+          const { wsEndpoint: _ignored, ...restConnect } = connectOpts;
+          const connected = await withTimeout(
+            pw.chromium.connect(wsEndpoint, {
+              ...restConnect,
+              timeout: sanitizeTimeoutMs(restConnect.timeout, BROWSER_CONNECT_ENDPOINT_TIMEOUT_MS),
+            }),
+            BROWSER_CONNECT_ENDPOINT_TIMEOUT_MS,
+            `Connecting to shared Chromium server timed out after ${BROWSER_CONNECT_ENDPOINT_TIMEOUT_MS}ms`,
+          );
+          if (connected.isConnected()) {
+            browser = connected;
+          } else {
+            await safeDispose(() => connected.close(), RETRY_DISPOSE_TIMEOUT_MS);
+          }
+        } catch {
+          // Shared Chromium server unreachable or stale: fall back seamlessly to a local launch.
+          browser = null;
+        }
+        if (!browser) {
+          const { connectOptions: _drop, ...fallbackProviderOptions } = effectiveProviderOptions;
+          activeProviderOptions = fallbackProviderOptions;
+        }
+      }
+
+      if (!browser && launchFreshBrowser && !activeProviderOptions.connectOptions) {
         browser = await launchFreshBrowser();
       }
 
       const provider = new ResilientPlaywrightProvider(
         project,
-        effectiveProviderOptions,
+        activeProviderOptions,
         slot,
         openPageTimeoutMs,
         launchFreshBrowser,
@@ -617,12 +734,20 @@ export function resilientPlaywright(
       }
       return provider;
     } catch (error) {
-      offCancel();
-      if (browser) {
+      try {
+        offCancel();
+      } catch {
+        // Best-effort cancellation unsubscribe must not skip browser/slot cleanup.
+      }
+      if (browser && typeof browser.close === 'function') {
         const failedBrowser = browser;
         await safeDispose(() => failedBrowser.close(), RETRY_DISPOSE_TIMEOUT_MS);
       }
-      slot?.release();
+      try {
+        slot?.release();
+      } catch {
+        // Best-effort slot release must not mask the original launch error.
+      }
       throw error;
     }
   };

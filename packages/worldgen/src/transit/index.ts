@@ -6,6 +6,21 @@ export {
   stationById,
   stationsNear,
 } from './lattice.ts';
+export {
+  isTransitPosInOneillOptionBWindow,
+  isTransitRingPosInOneillOptionBWindow,
+  resolveTransitOptionBBandPairs,
+  snapTransitAbsSToOneillLandStrip,
+  TRANSIT_ONEILL_SEAM_MARGIN_PHASE,
+} from './option-b.ts';
+export {
+  type GeneratorTransitProfile,
+  hasCuratedTransitProfile,
+  listGeneratorTransitProfiles,
+  resolveGeneratorTransitProfile,
+  resolveTransitProfileForSpec,
+  type TransitNetworkTier,
+} from './profiles.ts';
 export { findTransitRoute } from './route.ts';
 export {
   TRANSIT_FLAG,

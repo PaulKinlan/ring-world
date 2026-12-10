@@ -1,4 +1,4 @@
-// Types and GPU uniform layout for whole-ring system-space reveal (`?flags=system-space`, #1394).
+// Types and GPU uniform layout for whole-ring system-space reveal (`?flags=system-space`, #1394, M6).
 import { PASS_ORDER, type RingPos } from '@arcward/core';
 
 /** Feature flag gating outside-the-ring system-space rendering (`?flags=system-space`). */
@@ -10,12 +10,23 @@ export const SYSTEM_SPACE_FLAG = 'system-space';
  */
 export const SYSTEM_SPACE_PASS_ORDER = PASS_ORDER.clouds + 25; // 335
 
-/** `16 * vec4<f32>` = `64` floats = `256` bytes packed uniform buffer for star-centered view. */
-export const SYSTEM_SPACE_UNIFORM_FLOATS = 64;
+/** `17 * vec4<f32>` = `68` floats = `272` bytes packed uniform buffer for star-centered view. */
+export const SYSTEM_SPACE_UNIFORM_FLOATS = 68;
 export const SYSTEM_SPACE_UNIFORM_BYTES = SYSTEM_SPACE_UNIFORM_FLOATS * 4;
 
 /** Maximum Builders' Gate beacons rendered around the system ring. */
 export const MAX_SYSTEM_GATE_BEACONS = 4;
+
+/** Habitat exterior rendering geometry class selected from `RingSpec`. */
+export type SystemSpaceHabitatMode = 'open-ring' | 'oneill-option-a' | 'oneill-option-b';
+
+/** Pure Float64 surface-to-space launch crossfade envelope returned by `computeSystemSpaceTransition`. */
+export interface SystemSpaceTransitionState {
+  readonly active: boolean;
+  readonly blendAlpha: number;
+  readonly altitudeFrac: number;
+  readonly mode: SystemSpaceHabitatMode;
+}
 
 /** Snapshot consumed by `SystemSpacePass.setSystemState(...)` (compatible with `sim-system-space`). */
 export interface SystemSpaceSnapshot {
@@ -40,6 +51,10 @@ export interface SystemSpaceSnapshot {
   readonly gateAnglesRad?: readonly number[];
   /** Optional shadow-square ring rotation override (rad). */
   readonly shadowPhaseRad?: number;
+  /** Optional O'Neill Option B 45° exterior solar mirror deployment `[0, 1]` (default `1` on Option B). */
+  readonly mirrorDeploy?: number;
+  /** Optional central star coronal helmet-streamer prominence `[0, 1]` (default `1`). */
+  readonly coronalStreamers?: number;
 }
 
 export interface SystemSpacePassStats {
@@ -47,4 +62,7 @@ export interface SystemSpacePassStats {
   lastDrawCalls: number;
   lastCoalesced: boolean;
   lastBindGroupRebuilds: number;
+  lastHabitatMode: SystemSpaceHabitatMode | null;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }

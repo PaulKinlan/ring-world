@@ -10,14 +10,15 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import {
   createLandingBeaconPackScratch,
   LANDING_BEACONS_FLAG,
+  LANDING_BEACONS_HDR_CAP,
   LANDING_BEACONS_HEADER_VEC4S,
   LANDING_BEACONS_ITEM_VEC4S,
   LANDING_BEACONS_PASS_ORDER,
@@ -30,13 +31,46 @@ import {
 } from './beacons.ts';
 import beaconsBodyWgsl from './beacons.wgsl?raw';
 
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x8;
+const BUFFER_USAGE_UNIFORM = 0x40;
+
 /** Feature flag gating landing-zone beacons rendering (`?flags=landing-beacons`). */
 export const flag = LANDING_BEACONS_FLAG;
 
-export { LANDING_BEACONS_PASS_ORDER };
+export { LANDING_BEACONS_HDR_CAP, LANDING_BEACONS_PASS_ORDER };
 
-/** Composed WGSL source exported for inspection & shader checks. */
-export const LANDING_BEACONS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${beaconsBodyWgsl}`;
+export interface LandingBeaconsPassOptions {
+  readonly active?: boolean;
+  readonly reducedMotion?: boolean;
+}
+
+const F32_ALIAS_WGSL = 'alias lb_f = f32;\nalias lb_vec3 = vec3<f32>;';
+const F16_ALIAS_WGSL = 'enable f16;\nalias lb_f = f16;\nalias lb_vec3 = vec3<f16>;';
+
+/** Composed pure-`f32` WGSL source exported for inspection & non-f16 fallback. */
+export const LANDING_BEACONS_SHADER_WGSL = composeWgsl(
+  F32_ALIAS_WGSL,
+  FRAME_UNIFORMS_WGSL,
+  beaconsBodyWgsl,
+);
+
+/** Composed `shader-f16` WGSL source for `LandingBeaconsPass`. */
+export const LANDING_BEACONS_SHADER_F16_WGSL = composeWgsl(
+  F16_ALIAS_WGSL,
+  FRAME_UNIFORMS_WGSL,
+  beaconsBodyWgsl,
+);
+
+async function createRenderPipelineCompat(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  return typeof device.createRenderPipelineAsync === 'function'
+    ? device.createRenderPipelineAsync(desc)
+    : device.createRenderPipeline(desc);
+}
 
 export type LandingBeaconsSkipReason =
   | 'ok'
@@ -63,9 +97,12 @@ export class LandingBeaconsPass implements RenderPass {
 
   #active = true;
   #reducedMotion = false;
+  #usingF16 = false;
   #beacons: readonly LandingBeaconRenderInput[] = [];
 
   readonly #uniforms = new Float32Array(LANDING_BEACONS_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(LANDING_BEACONS_UNIFORM_FLOATS);
+  #lastUploadedFloats = 0;
   readonly #scratch: LandingBeaconPackScratch = createLandingBeaconPackScratch();
   readonly #packResult: PackedLandingBeaconsResult = { instanceCount: 0 };
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -74,18 +111,35 @@ export class LandingBeaconsPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor;
 
   lastInstanceCount = 0;
   lastCoalesced = false;
   lastActive = false;
+  lastUsedF16 = false;
+  lastUploadedBytes = 0;
   lastSkipReason: LandingBeaconsSkipReason = 'uninitialized';
 
-  constructor() {
+  constructor(options?: LandingBeaconsPassOptions) {
+    if (options?.active !== undefined) {
+      this.#active = Boolean(options.active);
+    }
+    if (options?.reducedMotion !== undefined) {
+      this.#reducedMotion = Boolean(options.reducedMotion);
+    }
     this.#passDesc = {
       label: 'landing-beacons',
       colorAttachments: [this.#colorAttachment],
+      depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   get active(): boolean {
@@ -119,64 +173,76 @@ export class LandingBeaconsPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
+      const hasF16 = device.features?.has('shader-f16') === true;
       const module = device.createShaderModule({
-        label: 'landing-beacons',
-        code: LANDING_BEACONS_SHADER_WGSL,
+        label: hasF16 ? 'landing-beacons-f16' : 'landing-beacons',
+        code: hasF16 ? LANDING_BEACONS_SHADER_F16_WGSL : LANDING_BEACONS_SHADER_WGSL,
       });
       const layout = device.createBindGroupLayout({
         label: 'landing-beacons',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+          { binding: 0, visibility: SHADER_STAGE_VERTEX, buffer: { type: 'uniform' } },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'landing-beacons',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-                alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              },
-            },
-          ],
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          },
         },
-        primitive: { topology: 'triangle-strip', cullMode: 'none' },
-      };
+      ];
+      const primitive: GPUPrimitiveState = { topology: 'triangle-strip', cullMode: 'none' };
 
-      const pipes = await createSharedColorPipelines(
-        device,
-        pipelineDesc,
-        () => this.#initToken !== token,
-      );
-      if (!pipes || this.#initToken !== token) return;
+      const depthless = await createRenderPipelineCompat(device, {
+        label: 'landing-beacons',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { LB_HW_DEPTH: 0 } },
+        fragment: { module, entryPoint: 'fs', constants: { LB_HW_DEPTH: 0 }, targets },
+        primitive,
+      });
+      if (this.#initToken !== token) return;
+
+      const readOnlyDepth = await createRenderPipelineCompat(device, {
+        label: 'landing-beacons (ro-depth)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { LB_HW_DEPTH: 1 } },
+        fragment: { module, entryPoint: 'fs', constants: { LB_HW_DEPTH: 1 }, targets },
+        primitive,
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      });
+      if (this.#initToken !== token) return;
 
       paramsBuffer = device.createBuffer({
         label: 'landing-beacons-uniforms',
         size: LANDING_BEACONS_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
 
       this.#device = device;
       this.#layout = layout;
       this.#paramsBuffer = paramsBuffer;
-      this.#pipeline = pipes.depthless;
-      this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
+      this.#usingF16 = hasF16;
+      this.lastUsedF16 = hasF16;
+      this.#lastUploadedFloats = 0;
     } catch (err) {
       try {
         paramsBuffer?.destroy();
@@ -196,6 +262,7 @@ export class LandingBeaconsPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUploadedBytes = 0;
 
     if (!ctx || typeof ctx !== 'object') {
       this.lastSkipReason = 'uninitialized';
@@ -205,8 +272,21 @@ export class LandingBeaconsPass implements RenderPass {
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
-    const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring || !ctx.encoder || !ctx.view) {
+    const ring = (ctx as { readonly ring?: RingSpec }).ring ?? this.#ring;
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe =
+      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx.view ||
+      !ctx.frameUniforms ||
+      !ctx.depthView ||
+      (!sharedPipe &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
+    ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -222,10 +302,12 @@ export class LandingBeaconsPass implements RenderPass {
     }
 
     const targets = (ctx as HifiFrameContext).targets;
+    const targetW = targets?.internalWidth;
+    const targetH = targets?.internalHeight;
     const rawW =
-      targets && Number.isFinite(targets.internalWidth) ? targets.internalWidth : ctx.width;
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
     const rawH =
-      targets && Number.isFinite(targets.internalHeight) ? targets.internalHeight : ctx.height;
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
     const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
     const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
     if (w <= 0 || h <= 0) {
@@ -259,7 +341,23 @@ export class LandingBeaconsPass implements RenderPass {
 
     const uploadFloats =
       (LANDING_BEACONS_HEADER_VEC4S + packed.instanceCount * LANDING_BEACONS_ITEM_VEC4S) * 4;
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadFloats);
+    let uniformChanged = uploadFloats !== this.#lastUploadedFloats;
+    if (!uniformChanged) {
+      for (let i = 0; i < uploadFloats; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          uniformChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformChanged) {
+      device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadFloats);
+      for (let i = 0; i < uploadFloats; i++) {
+        this.#lastUploadedUniforms[i] = this.#uniforms[i] as number;
+      }
+      this.#lastUploadedFloats = uploadFloats;
+      this.lastUploadedBytes = uploadFloats * 4;
+    }
 
     if (
       !this.#bindGroup ||
@@ -283,10 +381,8 @@ export class LandingBeaconsPass implements RenderPass {
 
     // Draw 2 quads per beacon: ground landing ring (even) + sky-visible pillar (odd).
     const drawInstances = packed.instanceCount * 2;
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, w, h, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, drawInstances);
@@ -297,24 +393,23 @@ export class LandingBeaconsPass implements RenderPass {
       return;
     }
 
-    if (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
-      return;
-    }
-
+    const standalonePipe = this.#readOnlyDepthPipeline ?? pipeline;
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
-      try {
-        rp = ctx.encoder.beginRenderPass(this.#passDesc);
-        rp.setPipeline(pipeline);
-        rp.setBindGroup(0, this.#bindGroup);
-        rp.draw(4, drawInstances);
-      } finally {
-        rp?.end();
-      }
+      this.#depthAttachment.view = ctx.depthView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h, ctx.width, ctx.height);
+      rp.setPipeline(standalonePipe);
+      rp.setBindGroup(0, this.#bindGroup);
+      rp.draw(4, drawInstances);
     } finally {
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastInstanceCount = packed.instanceCount;
     this.lastActive = true;
@@ -336,13 +431,22 @@ export class LandingBeaconsPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#usingF16 = false;
+    this.#lastUploadedFloats = 0;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
   }
 }
 
-const createLandingBeaconsPass: RenderPassFactory = () => new LandingBeaconsPass();
-export default createLandingBeaconsPass;
+export function createLandingBeaconsPass(options?: LandingBeaconsPassOptions): LandingBeaconsPass {
+  return new LandingBeaconsPass(options);
+}
+
+const landingBeaconsPassFactory: RenderPassFactory = () => createLandingBeaconsPass();
+export default landingBeaconsPassFactory;

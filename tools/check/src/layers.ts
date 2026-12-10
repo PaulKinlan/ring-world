@@ -14,8 +14,16 @@ function hasValidExports(p: Pkg): boolean {
     if (!ALLOWED_EXPORT_CONDITIONS.has(key)) return false;
     if (typeof p.exportConditions[key] !== 'string') return false;
   }
-  if (p.exportConditions.default !== './src/index.ts') return false;
-  if ('workerd' in p.exportConditions && p.exportConditions.workerd !== './src/workerd.ts') {
+  if (
+    !Object.hasOwn(p.exportConditions, 'default') ||
+    p.exportConditions.default !== './src/index.ts'
+  ) {
+    return false;
+  }
+  if (
+    Object.hasOwn(p.exportConditions, 'workerd') &&
+    p.exportConditions.workerd !== './src/workerd.ts'
+  ) {
     return false;
   }
   return true;
@@ -27,7 +35,7 @@ export function checkLayers(pkgs: Pkg[]): string[] {
   for (const p of pkgs) {
     if (!p.name.startsWith('@arcward/'))
       errors.push(`${p.dir}: package name must start with @arcward/`);
-    if (typeof p.layer !== 'number') {
+    if (typeof p.layer !== 'number' || !Number.isInteger(p.layer) || p.layer < 0) {
       errors.push(`${p.name}: missing "arcward": { "layer": N } in package.json`);
       continue;
     }
@@ -42,7 +50,12 @@ export function checkLayers(pkgs: Pkg[]): string[] {
         errors.push(`${p.name}: depends on unknown workspace package ${d}`);
         continue;
       }
-      if (typeof dep.layer === 'number' && dep.layer >= p.layer) {
+      if (
+        typeof dep.layer === 'number' &&
+        Number.isInteger(dep.layer) &&
+        dep.layer >= 0 &&
+        dep.layer >= p.layer
+      ) {
         errors.push(
           `${p.name} (layer ${p.layer}) may not depend on ${d} (layer ${dep.layer}): dependencies must point to a lower layer`,
         );

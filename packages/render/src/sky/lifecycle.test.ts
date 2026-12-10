@@ -1,13 +1,13 @@
 // Lifecycle, GPU leak, bind-group invalidation, descriptor reuse, and non-finite input tests
 // (#707) covering SkyPass, SkyDelightersPass, and OverviewSkirtPass.
 import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { OverviewSkirtPass } from '../horizon-skirt/pass.ts';
 import { SkyDelightersPass } from '../sky-delighters/pass.ts';
 import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
-import { createSkyPass } from './pass.ts';
+import { createSkyPass, SKY_HDR_CAP, SKY_SHADER_F16_WGSL, SKY_SHADER_WGSL } from './pass.ts';
 import skyWgsl from './sky.wgsl?raw';
 
 interface TrackedResource {
@@ -528,7 +528,16 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
     let syncPipelines = 0;
     const g = globalThis as Record<string, unknown>;
     g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
-    g.GPUBufferUsage ??= { COPY_DST: 8, UNIFORM: 64 };
+    g.GPUBufferUsage ??= {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+      QUERY_RESOLVE: 512,
+    };
     g.GPUTextureUsage ??= { COPY_DST: 2, TEXTURE_BINDING: 4 };
 
     const syncDevice = {
@@ -619,5 +628,191 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
     expect(destroyed).toContain('sky uniforms');
     expect(destroyed).toContain('sky overview albedo');
     expect(destroyed).toContain('sky overview heights');
+  });
+
+  it('exports SKY_HDR_CAP and SKY_SHADER_F16_WGSL, tracks usingF16 and waitForPendingPipelines, and freezes time under reducedMotion', async () => {
+    expect(SKY_HDR_CAP).toBe(42.0);
+    expect(SKY_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(SKY_SHADER_F16_WGSL).toContain('alias hf = f16;');
+    expect(SKY_SHADER_WGSL.startsWith('enable f16;\n')).toBe(false);
+    for (const wgsl of [SKY_SHADER_WGSL, SKY_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn skyHdrClamp(');
+      expect(wgsl).toContain('rgb >= vec3<f32>(0.0)');
+      expect(wgsl).toContain('42.0 / max(peak, 1e-4)');
+      expect(wgsl).toContain('fn sanitizeSkyF16Rgb(');
+      expect(wgsl).toContain('stratLimb');
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+    }
+
+    const ring = debugRing();
+    const writtenUniforms: Float32Array[] = [];
+    const prewarmGates: Array<() => void> = [];
+    let asyncCallCount = 0;
+    const f16Device = {
+      features: new Set<string>(['shader-f16']),
+      limits: { maxTextureDimension2D: 4096 },
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}) as GPUTextureView, destroy() {} }),
+      createSampler: () => ({}) as GPUSampler,
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipeline: () => ({}) as GPURenderPipeline,
+      createRenderPipelineAsync: () => {
+        asyncCallCount++;
+        if (asyncCallCount === 1) return Promise.resolve({} as GPURenderPipeline);
+        return new Promise<GPURenderPipeline>((resolve) => {
+          prewarmGates.push(() => resolve({} as GPURenderPipeline));
+        });
+      },
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer(
+          _buf: GPUBuffer,
+          _off: number,
+          src: ArrayBufferLike,
+          byteOff = 0,
+          byteLen?: number,
+        ) {
+          writtenUniforms.push(new Float32Array(src, byteOff, (byteLen ?? 304) / 4).slice());
+        },
+        writeTexture() {},
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createSkyPass({ reducedMotion: true });
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.reducedMotion).toBe(true);
+    await pass.init(f16Device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(2);
+
+    const waitPromise = pass.waitForPendingPipelines();
+    for (const release of prewarmGates.splice(0)) release();
+    await waitPromise;
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    const makeCtx = (timeS: number): FrameContext =>
+      ({
+        device: f16Device,
+        encoder: {
+          beginRenderPass: () => ({
+            setViewport() {},
+            setScissorRect() {},
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {},
+            end() {},
+          }),
+        } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high' as const,
+        timeS,
+        dtS: 1 / 60,
+        frameIndex: 1,
+        origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+        view: { ...emptyViewState(), timeS },
+        ring,
+      }) as unknown as FrameContext;
+
+    // Under reducedMotion, advancing timeS keeps all sky uniform floats bit-identical and skips
+    // redundant writeBuffer uploads cleanly (0 bytes uploaded on steady-state frame).
+    pass.encode(makeCtx(120));
+    expect(writtenUniforms).toHaveLength(1);
+    expect(pass.lastUploadedBytes).toBe(304);
+    pass.encode(makeCtx(14_400));
+    expect(writtenUniforms).toHaveLength(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    // Disabling reducedMotion resumes live timeS evolution and uploads updated uniforms.
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    pass.encode(makeCtx(14_400));
+    expect(writtenUniforms).toHaveLength(2);
+    expect(pass.lastUploadedBytes).toBe(304);
+    expect(writtenUniforms[1]).not.toEqual(writtenUniforms[0]);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+  });
+
+  it('runs without global WebGPU enum stubs and falls back cleanly from rejected shader-f16 pipeline compilation to f32', async () => {
+    vi.unstubAllGlobals();
+    const ring = debugRing();
+    const shaderLabels: string[] = [];
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      limits: { maxTextureDimension2D: 4096 },
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}) as GPUTextureView, destroy() {} }),
+      createSampler: () => ({}) as GPUSampler,
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        shaderLabels.push(desc.label ?? '');
+        return { label: desc.label ?? '' } as unknown as GPUShaderModule;
+      },
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipeline: () => ({}) as GPURenderPipeline,
+      createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
+        const mod = desc.vertex.module as unknown as { label?: string };
+        if (mod.label?.includes('(f16)')) {
+          return Promise.reject(new Error('simulated sky f16 pipeline failure'));
+        }
+        return Promise.resolve({} as GPURenderPipeline);
+      },
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer() {},
+        writeTexture() {},
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createSkyPass();
+    await pass.init(device, ring);
+    await pass.waitForPendingPipelines();
+    expect(shaderLabels).toEqual(['sky (f16)', 'sky']);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    pass.encode({
+      device,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        }),
+      } as unknown as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1280,
+      height: 720,
+      quality: 'high' as const,
+      timeS: 120,
+      dtS: 1 / 60,
+      frameIndex: 1,
+      origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+      view: { ...emptyViewState(), timeS: 120 },
+      ring,
+    } as unknown as FrameContext);
+    expect(pass.lastUploadedBytes).toBe(304);
+
+    pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });

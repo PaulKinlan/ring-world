@@ -8,6 +8,11 @@ import {
   buildGroundCoverRockPrepassShaderWgsl,
   buildGroundCoverRockShaderWgsl,
   buildGroundCoverShaderWgsl,
+  GROUNDCOVER_HDR_CAP,
+  GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+  GROUNDCOVER_ROCK_SHADER_WGSL,
+  GROUNDCOVER_SHADER_F16_WGSL,
+  GROUNDCOVER_SHADER_WGSL,
   GroundCoverPass,
 } from './pass.ts';
 import rockWgsl from './rock.wgsl?raw';
@@ -451,7 +456,8 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
       'if (ndotl > -0.08) {',
       'let sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);',
       'sheen = h16 * 0.08 * trans * sheenMask;',
-      'let added = (safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI)));',
+      // foliage.wgsl wraps this sum in foliageSafeNonNeg3 (#4414); the terms are unchanged.
+      '(safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI)))',
     ]) {
       expect(shadeFoliageSrc).toContain(term);
     }
@@ -472,10 +478,545 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
 
     const prepassWgsl = buildGroundCoverPrepassShaderWgsl();
     expect(prepassWgsl).toContain('prevUvW: vec3<f32>');
+    expect(prepassWgsl).toContain('fn gcWindDispDual(');
+    expect(prepassWgsl).not.toContain('= windBladeDisplacementFromSample(');
     expect(prepassWgsl).toContain('let invR = 1.0 / max(1000.0, frame.ring.x);');
     expect(prepassWgsl).toContain(
       'let octP = N.xy * (0.5 / max(abs(N.x) + abs(N.y) + N.z, 1e-12)) + 0.5;',
     );
     expect(prepassWgsl).not.toContain('octEncode(N)');
+  });
+
+  it('packs near-field (< 25 m) micro-dressing shaders and freezes motion under reducedMotion', async () => {
+    // 1. WGSL invariants: shoreline reeds/pebbles, mossy stones/forest litter, warm-daylight pollen.
+    expect(scatterWgsl).toContain('const MICRO_MAX_RANGE_M: f32 = 25.0;');
+    expect(scatterWgsl).toContain('const MICRO_KIND_REED: u32 = 1u;');
+    expect(scatterWgsl).toContain('const MICRO_KIND_LITTER: u32 = 2u;');
+    expect(scatterWgsl).toContain('const MICRO_KIND_POLLEN: u32 = 3u;');
+    expect(scatterWgsl).toContain('isShorePebble');
+    expect(scatterWgsl).toContain('isMossyStone');
+
+    const litWgsl = buildGroundCoverShaderWgsl();
+    const prepassWgsl = buildGroundCoverPrepassShaderWgsl();
+    for (const shader of [litWgsl, prepassWgsl]) {
+      expect(shader).toContain('let isReed = microKind == 1u;');
+      expect(shader).toContain('let isLitter = microKind == 2u;');
+      expect(shader).toContain('let isPollen = microKind == 3u;');
+      expect(shader).toContain('let motionScale = params.windOrigin.z;');
+      expect(shader).toContain('let driftT = params.windOrigin.w * motionScale;');
+    }
+    expect(litWgsl).toContain('if (ao < 0.0)');
+    expect(rockWgsl).toContain('let nearDetail = 1.0 - smoothstep(14.0, 25.0, distM);');
+    expect(rockWgsl).toContain('let mossMottle =');
+    expect(rockWgsl).toContain('let wetPebbleMask =');
+
+    // 2. Uniform packing: reducedMotion zeroes windStrength, dt, motionScale, and microTimeS.
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+
+    const writtenParams: Float32Array[] = [];
+    const paramsBufTag = { destroy() {}, tag: 'params' };
+    const device = {
+      features: new Set<string>(),
+      limits: { maxTextureArrayLayers: 64 },
+      createBuffer(desc: GPUBufferDescriptor) {
+        if (desc.label === 'groundcover params') return paramsBufTag;
+        return { destroy() {} };
+      },
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: async () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      queue: {
+        writeBuffer(buf: unknown, _offset: number, data: ArrayBufferLike | ArrayBufferView) {
+          if (buf === paramsBufTag) {
+            const bytes = ArrayBuffer.isView(data)
+              ? new Float32Array(data.buffer, data.byteOffset, data.byteLength / 4)
+              : new Float32Array(data);
+            writtenParams.push(new Float32Array(bytes));
+          }
+        },
+        writeTexture() {},
+      },
+    } as unknown as GPUDevice;
+
+    const fakeSource: GroundCoverTerrainSource = {
+      ringKey: 'test',
+      heightView: {} as GPUTextureView,
+      slopeView: {} as GPUTextureView,
+      materialView: {} as GPUTextureView,
+      generation: 1,
+      lookupSlot: () =>
+        ({
+          layer: 0,
+          minH: -2,
+          maxH: 20,
+          centerH: 0,
+          occupied: true,
+        }) as unknown as ReturnType<GroundCoverTerrainSource['lookupSlot']>,
+    };
+
+    const ring = debugRing();
+    const pass = new GroundCoverPass({ terrainSource: fakeSource, reducedMotion: false });
+    expect(pass.reducedMotion).toBe(false);
+    await pass.init(device, ring);
+
+    const makeCtx = (timeS: number): FrameContext =>
+      ({
+        device,
+        encoder: {
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          beginRenderPass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            setVertexBuffer() {},
+            setIndexBuffer() {},
+            drawIndexedIndirect() {},
+            end() {},
+          }),
+        } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ...emptyViewState(), h: 2 },
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS,
+        quality: 'high',
+        width: 640,
+        height: 360,
+      }) as FrameContext;
+
+    pass.encode(makeCtx(12.5));
+    const active = writtenParams[0] as Float32Array;
+    expect(active[13]).toBeCloseTo(1.0, 5); // windStrength
+    expect(active[326]).toBe(1); // motionScale
+    expect(active[327]).toBeCloseTo(12.5, 4); // microTimeS
+
+    pass.setReducedMotion(true);
+    expect(pass.reducedMotion).toBe(true);
+    pass.encode(makeCtx(25.0));
+    const frozen = writtenParams[1] as Float32Array;
+    expect(frozen[13]).toBe(0); // windStrength frozen
+    expect(frozen[15]).toBe(0); // dt frozen
+    expect(frozen[326]).toBe(0); // motionScale frozen
+    expect(frozen[327]).toBe(0); // microTimeS frozen
+    expect(frozen[328]).toBe(0); // open ring -> oneillWindow.bandPairs = 0
+
+    // Advancing timeS under reducedMotion keeps wind & prevWind phase bytes bit-identical (0-byte diff).
+    pass.encode(makeCtx(85.0));
+    const frozenLater = writtenParams[2] as Float32Array;
+    for (const idx of [316, 317, 318, 320, 321, 322]) {
+      expect(frozenLater[idx]).toBe(frozen[idx]);
+    }
+
+    // On O'Neill Option B (Island Three Banded, C = 20,480 m, bands = 6):
+    // 1. Standing strictly inside Window Strip 1 (s = 4,480 m, > 90 m from boundary) skips compute dispatch!
+    const bandedRing = {
+      ...ring,
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const countBeforeSkip = writtenParams.length;
+    pass.encode({
+      ...makeCtx(30.0),
+      ring: bandedRing,
+      origin: { absS: 70 * 64, u: 0 },
+      view: { ...emptyViewState(), ts0: 70, s: 0, h: 2 },
+    } as FrameContext);
+    expect(writtenParams.length).toBe(countBeforeSkip);
+    expect(pass.stats.drawnCells).toBe(0);
+
+    // 2. Standing near the p = 0.5 boundary (ts0 = 53, s = 21.33 m) dispatches & packs oneillWindow!
+    pass.encode({
+      ...makeCtx(31.0),
+      ring: bandedRing,
+      origin: { absS: 53 * 64, u: 0 },
+      view: { ...emptyViewState(), ts0: 53, s: 21.3333, h: 2 },
+    } as FrameContext);
+    expect(writtenParams.length).toBe(countBeforeSkip + 1);
+    const bandedParams = writtenParams.at(-1) as Float32Array;
+    expect(bandedParams[328]).toBeCloseTo(3, 5);
+    expect(bandedParams[329]).toBeCloseTo(3 / 20_480, 7);
+    expect(bandedParams[330]).toBeCloseTo(0.5, 4);
+
+    pass.destroy();
+  });
+
+  it('selects shader-f16 grass & rock pipelines when supported, enforces power-free tipRim + HDR cap, and applies scaled standalone viewport + throw-safe view cleanup', async () => {
+    expect(GROUNDCOVER_HDR_CAP).toBe(3.2);
+    const f32Grass = buildGroundCoverShaderWgsl(false);
+    const f32Rock = buildGroundCoverRockShaderWgsl(false);
+    for (const f16Wgsl of [GROUNDCOVER_SHADER_F16_WGSL, GROUNDCOVER_ROCK_SHADER_F16_WGSL]) {
+      expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+      expect(f16Wgsl).toContain('alias gcf16 = f16;');
+      expect(f16Wgsl).toContain('alias gcvec3 = vec3<f16>;');
+    }
+    for (const f32Wgsl of [f32Grass, f32Rock]) {
+      expect(f32Wgsl).not.toContain('enable f16;');
+      expect(f32Wgsl).toContain('alias gcf16 = f32;');
+      expect(f32Wgsl).toContain('alias gcvec3 = vec3<f32>;');
+    }
+    for (const grassWgsl of [f32Grass, GROUNDCOVER_SHADER_F16_WGSL]) {
+      expect(grassWgsl).toContain('fn gcHdrClamp(');
+      expect(grassWgsl).toContain('tipRim');
+      expect(grassWgsl).toContain('sunWarmth');
+      expect(grassWgsl).not.toMatch(/\bpow\s*\(/);
+      expect(grassWgsl).not.toMatch(/\b(?:dpdx|dpdy|fwidth)\s*\(/);
+    }
+    for (const rWgsl of [f32Rock, GROUNDCOVER_ROCK_SHADER_F16_WGSL]) {
+      expect(rWgsl).toContain('fn rockHdrClamp(');
+      expect(rWgsl).toContain('sunWarmth');
+      expect(rWgsl).not.toMatch(/\bpow\s*\(/);
+      expect(rWgsl).not.toMatch(/\b(?:dpdx|dpdy|fwidth)\s*\(/);
+    }
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+
+    const createdModules: Array<{ label?: string; code: string }> = [];
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      limits: { maxTextureArrayLayers: 64 },
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        createdModules.push({ label: desc.label, code: desc.code });
+        return {};
+      },
+      createComputePipelineAsync: async () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      queue: { writeBuffer() {}, writeTexture() {} },
+    } as unknown as GPUDevice;
+
+    const fakeSource: GroundCoverTerrainSource = {
+      ringKey: 'test',
+      heightView: {} as GPUTextureView,
+      slopeView: {} as GPUTextureView,
+      materialView: {} as GPUTextureView,
+      generation: 1,
+      lookupSlot: () =>
+        ({
+          layer: 0,
+          minH: -2,
+          maxH: 20,
+          centerH: 0,
+          occupied: true,
+        }) as unknown as ReturnType<GroundCoverTerrainSource['lookupSlot']>,
+    };
+
+    const ring = debugRing();
+    const pass = new GroundCoverPass({ terrainSource: fakeSource });
+    expect(pass.usingF16).toBe(false);
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(
+      createdModules.some(
+        (m) => m.label === 'groundcover render.f16' && m.code === GROUNDCOVER_SHADER_F16_WGSL,
+      ),
+    ).toBe(true);
+    expect(
+      createdModules.some(
+        (m) =>
+          m.label === 'groundcover rock render.f16' && m.code === GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+      ),
+    ).toBe(true);
+
+    const standaloneCalls: string[] = [];
+    const openedDescs: GPURenderPassDescriptor[] = [];
+    let throwOnEnd = false;
+    const makeCtx = (): HifiFrameContext =>
+      ({
+        device,
+        encoder: {
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            openedDescs.push(desc);
+            return {
+              setViewport(x: number, y: number, w: number, h: number) {
+                standaloneCalls.push(`vp:${x},${y},${w},${h}`);
+              },
+              setScissorRect(x: number, y: number, w: number, h: number) {
+                standaloneCalls.push(`sc:${x},${y},${w},${h}`);
+              },
+              setPipeline() {},
+              setBindGroup() {},
+              setVertexBuffer() {},
+              setIndexBuffer() {},
+              drawIndexedIndirect() {},
+              end() {
+                if (throwOnEnd) throw new Error('simulated standalone end throw');
+              },
+            };
+          },
+        } as unknown as GPUCommandEncoder,
+        colorView: { id: 1 } as unknown as GPUTextureView,
+        depthView: { id: 2 } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ...emptyViewState(), h: 2 },
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 10,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        targets: {
+          internalWidth: 960,
+          internalHeight: 540,
+        } as unknown as HifiFrameContext['targets'],
+      }) as HifiFrameContext;
+
+    pass.encode(makeCtx());
+    expect(standaloneCalls[0]).toBe('vp:0,0,960,540');
+    expect(standaloneCalls[1]).toBe('sc:0,0,960,540');
+
+    // Even if rpass.end() throws, nested try/finally still clears attachment views.
+    throwOnEnd = true;
+    expect(() => pass.encode(makeCtx())).toThrow(/simulated standalone end throw/);
+    const thrownDesc = openedDescs.at(-1);
+    const colorAtts = Array.from(thrownDesc?.colorAttachments ?? []);
+    expect(colorAtts[0]?.view).toBeUndefined();
+    expect(thrownDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+  });
+
+  it('guards f16 sunCol overflow, NaN/Inf HDR clamps, safe numeric WebGPU bitflags, and waitForPendingPipelines()', async () => {
+    for (const wgsl of [
+      GROUNDCOVER_SHADER_WGSL,
+      GROUNDCOVER_SHADER_F16_WGSL,
+      GROUNDCOVER_ROCK_SHADER_WGSL,
+      GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+    ]) {
+      expect(wgsl).not.toContain('pow(');
+      expect(wgsl).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20))');
+      expect(wgsl).toContain('(rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12))');
+      expect(wgsl).toContain('gcvec3(min(sunCol, vec3<f32>(16.0)))');
+    }
+    expect(groundcoverWgsl).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+    expect(rockWgsl).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+    expect(scatterWgsl).toContain('rawSunVis >= 0.0 && rawSunVis <= 1.0');
+
+    // Track pendingSpecializedPipelineCount cleanly across async init() + waitForPendingPipelines().
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 });
+    let releaseCompute: () => void = () => {};
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      queue: { writeBuffer() {}, writeTexture() {} },
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: () =>
+        new Promise((resolve) => {
+          releaseCompute = () => resolve({});
+        }),
+      createRenderPipelineAsync: async () => ({}),
+    } as unknown as GPUDevice;
+
+    const pass = new GroundCoverPass();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    const initP = pass.init(device, debugRing());
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    const waitP = pass.waitForPendingPipelines();
+    releaseCompute();
+    await Promise.all([initP, waitP]);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    pass.destroy();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastParamsUploadedBytes).toBe(0);
+  });
+
+  it('falls back from shader-f16 to f32 on compile failure and deduplicates bit-exact params uploads on steady-state frames', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 });
+    const shaderLabels: string[] = [];
+    let paramsWrites = 0;
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      queue: {
+        writeBuffer(buf: unknown) {
+          if ((buf as { label?: string })?.label === 'groundcover params') {
+            paramsWrites++;
+          }
+        },
+        writeTexture() {},
+      },
+      createSampler: () => ({}),
+      createBuffer: (desc: GPUBufferDescriptor) => ({ label: desc.label, destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        shaderLabels.push(desc.label ?? '');
+        return { label: desc.label };
+      },
+      createComputePipelineAsync: async () => ({}),
+      createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
+        const modLabel = (desc.vertex?.module as unknown as { label?: string })?.label ?? '';
+        if (modLabel.endsWith('.f16')) {
+          return Promise.reject(new Error('simulated f16 compile rejection'));
+        }
+        return Promise.resolve({} as GPURenderPipeline);
+      },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const source: GroundCoverTerrainSource = {
+      ringKey: 'test',
+      generation: 1,
+      heightView: {} as GPUTextureView,
+      slopeView: {} as GPUTextureView,
+      materialView: {} as GPUTextureView,
+      lookupSlot: () =>
+        ({
+          layer: 0,
+          minH: -2,
+          maxH: 20,
+          centerH: 10,
+          occupied: true,
+        }) as unknown as ReturnType<GroundCoverTerrainSource['lookupSlot']>,
+    };
+    const pass = new GroundCoverPass({ terrainSource: source, reducedMotion: true });
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(shaderLabels).toContain('groundcover render.f16');
+    expect(shaderLabels).toContain('groundcover render');
+    expect(shaderLabels).toContain('groundcover rock render.f16');
+    expect(shaderLabels).toContain('groundcover rock render');
+
+    const encoder = {
+      beginComputePass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        dispatchWorkgroups() {},
+        end() {},
+      }),
+      beginRenderPass: () => ({
+        setViewport() {},
+        setScissorRect() {},
+        setPipeline() {},
+        setBindGroup() {},
+        setVertexBuffer() {},
+        setIndexBuffer() {},
+        drawIndexedIndirect() {},
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    const makeCtx = (timeS: number, frameSeq: number): HifiFrameContext =>
+      ({
+        device,
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 640,
+        height: 360,
+        quality: 'low',
+        ring,
+        frameSeq,
+        timeS,
+        view: {
+          ...emptyViewState(),
+          ts0: 0,
+          s: 16,
+          u: 16,
+          h: 11.7,
+          yaw: 0,
+          pitch: -0.2,
+          fovRad: 1.0,
+        },
+        origin: { absS: 16, u: 16, h: 11.7 },
+      }) as unknown as HifiFrameContext;
+
+    pass.encode(makeCtx(1.0, 1));
+    expect(paramsWrites).toBe(1);
+    expect(pass.lastParamsUploadedBytes).toBeGreaterThan(0);
+
+    // Identical steady-state frame under reducedMotion must skip paramsBuffer writeBuffer.
+    pass.encode(makeCtx(5.0, 2));
+    expect(paramsWrites).toBe(1);
+    expect(pass.lastParamsUploadedBytes).toBe(0);
+
+    // Disabling reducedMotion alters wind params and triggers a fresh upload.
+    pass.setReducedMotion(false);
+    pass.encode(makeCtx(5.0, 3));
+    expect(paramsWrites).toBe(2);
+    expect(pass.lastParamsUploadedBytes).toBeGreaterThan(0);
+
+    pass.destroy();
+    expect(pass.lastParamsUploadedBytes).toBe(0);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });

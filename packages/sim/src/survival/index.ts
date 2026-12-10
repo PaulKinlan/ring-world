@@ -1,4 +1,24 @@
 // Barrel exports for opt-in M5 Survival (`?flags=survival`, #1329).
+export {
+  computeGravityTraversalCost,
+  createSurvivalExposureSample,
+  evaluateSurvivalExposureInto,
+  evaluateSurvivalGatherYield,
+  type GravityTraversalCost,
+  isSurvivalPosOnOptionBWindow,
+  isSurvivalVacuumRing,
+  resolveSurvivalOptionBBandPairs,
+  SURVIVAL_GATHER_YIELD_TABLE,
+  SURVIVAL_MAX_GRAVITY_G,
+  SURVIVAL_MIN_GRAVITY_G,
+  type SurvivalExposureInputs,
+  type SurvivalExposureSample,
+  type SurvivalGatherBaseYield,
+  type SurvivalGatherNodeKind,
+  type SurvivalGatherYieldResult,
+  snapSurvivalPosToLandStripInto,
+  wrapSurvivalAbsS,
+} from './exposure.ts';
 export { computeAlertLevel, createSurvivalState, stepSurvivalState } from './model.ts';
 export {
   consumeNativeFood,

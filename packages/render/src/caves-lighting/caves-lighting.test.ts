@@ -1,16 +1,20 @@
 // Unit tests for render-caves-lighting CPU packing, seam wrap, fast-path skip, dynres viewport, and cleanup.
+import { TILE_BASE_M } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   CAVES_LIGHTING_PASS_ORDER,
+  CAVES_LIGHTING_SHADER_F16_WGSL,
   CAVES_LIGHTING_SHADER_WGSL,
   CavesLightingPass,
   flag,
+  wrapCavesLightingAbsS,
 } from './pass.ts';
 import {
   CAVES_LIGHTING_FLAG,
   CAVES_LIGHTING_UNIFORM_FLOATS,
+  computeSubterraneanSkyVeil,
   createCaveLightingPackResult,
   deltaAbsS,
   MAX_CAVE_POINT_LIGHTS,
@@ -253,7 +257,8 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
       sharedColorPass: undefined,
     } as unknown as HifiFrameContext);
     expect(pass.lastActive).toBe(false);
-    expect(raw.queue.writeBuffer).toHaveBeenCalledTimes(2);
+    // Frame 1 uploaded once; frame 2 had bit-identical uniforms (deduped) and frame 3 fast-skipped.
+    expect(raw.queue.writeBuffer).toHaveBeenCalledTimes(1);
 
     pass.destroy();
   });
@@ -583,5 +588,581 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     expect(writeBuffer).toHaveBeenCalledTimes(1);
     expect(draw).toHaveBeenCalledTimes(1);
     pass.destroy();
+  });
+
+  it('declares compile-time pipeline override constants and upfront bounce normal gating', () => {
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('override CL_USE_SPEC: bool = false;');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('override CL_HAS_POINTS: bool = true;');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('override CL_SHAFT_MODE: u32 = 2u;');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('override CL_HAS_BOUNCE: bool = true;');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('override CL_HAS_STARWELL: bool = true;');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('if (CL_USE_SPEC && CL_HAS_BOUNCE)');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('!(CL_USE_SPEC && CL_HAS_BOUNCE)');
+  });
+
+  it('specializes async pipelines lazily per active light/shaft/bounce/starwell combination without blocking', async () => {
+    const basePipeline = { tag: 'base' } as unknown as GPURenderPipeline;
+    const specPipe1 = { tag: 'spec-1' } as unknown as GPURenderPipeline;
+    const specPipe2 = { tag: 'spec-2' } as unknown as GPURenderPipeline;
+    const pendingResolvers = new Map<string, (p: GPURenderPipeline) => void>();
+    const createRenderPipelineAsync = vi.fn((desc: GPURenderPipelineDescriptor) => {
+      if (!desc.fragment?.constants) {
+        return Promise.resolve(basePipeline);
+      }
+      if (desc.label === 'caves-lighting-1-1-1-0' || desc.label === 'caves-lighting-0-2-1-1') {
+        const key = desc.label;
+        return new Promise<GPURenderPipeline>((r) => {
+          pendingResolvers.set(key, r);
+        });
+      }
+      return Promise.resolve({ tag: desc.label } as unknown as GPURenderPipeline);
+    });
+
+    const { device, raw, rpEncoder } = makeMockDevice();
+    (
+      raw as unknown as { createRenderPipelineAsync: typeof createRenderPipelineAsync }
+    ).createRenderPipelineAsync = createRenderPipelineAsync;
+
+    const ring = debugRing(9);
+    const pass = new CavesLightingPass();
+    await pass.init(device, ring);
+
+    pass.setCaveContext(35, 0.8);
+    pass.setShafts([
+      { absS: 20, u: 0, surfaceH: 40, floorH: -40, radiusM: 12, kind: 'sinkhole', intensity: 1 },
+    ]);
+    pass.setSuitHeadlamp({ enabled: true, radiusM: 24, intensity: 1.5 });
+
+    const ctx = {
+      device,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: -20, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: {
+        beginRenderPass: vi.fn(() => rpEncoder),
+      } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext;
+
+    // Two frames before async resolves: falls back cleanly to base pipeline and deduplicates compile calls.
+    pass.encode(ctx);
+    pass.encode(ctx);
+    expect(rpEncoder.setPipeline).toHaveBeenNthCalledWith(1, basePipeline);
+    expect(rpEncoder.setPipeline).toHaveBeenNthCalledWith(2, basePipeline);
+    expect(createRenderPipelineAsync).toHaveBeenCalledTimes(2);
+    expect(createRenderPipelineAsync.mock.calls[1]?.[0].fragment?.constants).toEqual({
+      CL_USE_SPEC: 1,
+      CL_HAS_POINTS: 1,
+      CL_SHAFT_MODE: 1,
+      CL_HAS_BOUNCE: 1,
+      CL_HAS_STARWELL: 0,
+    });
+
+    pendingResolvers.get('caves-lighting-1-1-1-0')?.(specPipe1);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    pass.encode(ctx);
+    expect(rpEncoder.setPipeline).toHaveBeenNthCalledWith(3, specPipe1);
+    expect(createRenderPipelineAsync).toHaveBeenCalledTimes(2);
+
+    // Switch to 6 shafts incl. starwell and no point lights -> CL_SHAFT_MODE=2, CL_HAS_STARWELL=1, CL_HAS_POINTS=0.
+    pass.setSuitHeadlamp({ enabled: false });
+    pass.setShafts(
+      Array.from({ length: 6 }, (_, i) => ({
+        absS: 18 + i * 10,
+        u: 0,
+        surfaceH: 40,
+        floorH: -40,
+        radiusM: 12,
+        kind: i === 0 ? ('starwell' as const) : ('sinkhole' as const),
+        intensity: 1,
+      })),
+    );
+    pass.encode(ctx);
+    expect(rpEncoder.setPipeline).toHaveBeenNthCalledWith(4, basePipeline);
+    expect(createRenderPipelineAsync).toHaveBeenCalledTimes(3);
+    expect(createRenderPipelineAsync.mock.calls[2]?.[0].fragment?.constants).toEqual({
+      CL_USE_SPEC: 1,
+      CL_HAS_POINTS: 0,
+      CL_SHAFT_MODE: 2,
+      CL_HAS_BOUNCE: 1,
+      CL_HAS_STARWELL: 1,
+    });
+
+    pendingResolvers.get('caves-lighting-0-2-1-1')?.(specPipe2);
+    await Promise.resolve();
+    await Promise.resolve();
+    pass.encode(ctx);
+    expect(rpEncoder.setPipeline).toHaveBeenNthCalledWith(5, specPipe2);
+    // Destroy discards stale async results safely if a late promise settles afterward.
+    pass.destroy();
+    pass.setShafts([
+      { absS: 18, u: 0, surfaceH: 40, floorH: -40, radiusM: 12, kind: 'sinkhole', intensity: 1 },
+    ]);
+    await pass.init(device, ring);
+    pass.destroy();
+  });
+
+  it('uses sync createRenderPipeline fallback and ignores stale specialization completions across destroy()', async () => {
+    const baseSync = { tag: 'sync-base' } as unknown as GPURenderPipeline;
+    const specSync = { tag: 'sync-spec' } as unknown as GPURenderPipeline;
+    const createRenderPipeline = vi.fn((desc: GPURenderPipelineDescriptor) =>
+      desc.fragment?.constants ? specSync : baseSync,
+    );
+    const { raw, device, rpEncoder } = makeMockDevice();
+    raw.createRenderPipelineAsync = undefined as unknown as typeof raw.createRenderPipelineAsync;
+    (raw as unknown as { createRenderPipeline: typeof createRenderPipeline }).createRenderPipeline =
+      createRenderPipeline;
+
+    const ring = debugRing(11);
+    const pass = new CavesLightingPass();
+    await pass.init(device, ring);
+    pass.setCaveContext(0, 0);
+    pass.setSuitHeadlamp({ enabled: true, radiusM: 20, intensity: 1.5 });
+
+    const ctx = {
+      device,
+      timeS: 4,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: 4, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext;
+
+    pass.encode(ctx);
+    expect(rpEncoder.setPipeline).toHaveBeenCalledWith(specSync);
+    expect(createRenderPipeline).toHaveBeenCalledTimes(2);
+    expect(createRenderPipeline.mock.calls[1]?.[0].fragment?.constants).toEqual({
+      CL_USE_SPEC: 1,
+      CL_HAS_POINTS: 1,
+      CL_SHAFT_MODE: 0,
+      CL_HAS_BOUNCE: 0,
+      CL_HAS_STARWELL: 0,
+    });
+
+    // Now test stale async resolution across destroy/re-init.
+    const staleResolvers: Array<(p: GPURenderPipeline) => void> = [];
+    const staleSpec = { tag: 'stale-spec' } as unknown as GPURenderPipeline;
+    const asyncDevice = makeMockDevice();
+    const staleAsyncCreate = vi.fn((desc: GPURenderPipelineDescriptor) => {
+      if (!desc.fragment?.constants) {
+        return Promise.resolve(baseSync);
+      }
+      return new Promise<GPURenderPipeline>((r) => {
+        staleResolvers.push(r);
+      });
+    });
+    (
+      asyncDevice.raw as unknown as { createRenderPipelineAsync: typeof staleAsyncCreate }
+    ).createRenderPipelineAsync = staleAsyncCreate;
+
+    const asyncCtx = {
+      ...ctx,
+      device: asyncDevice.device,
+      encoder: {
+        beginRenderPass: vi.fn(() => asyncDevice.rpEncoder),
+      } as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext;
+
+    await pass.init(asyncDevice.device, ring);
+    pass.encode(asyncCtx);
+    expect(staleResolvers).toHaveLength(1);
+    pass.destroy();
+    await pass.init(asyncDevice.device, ring);
+    staleResolvers[0]?.(staleSpec);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    pass.encode(asyncCtx);
+    // After re-init, the second pass instance should still request a fresh specialization rather than using staleSpec.
+    expect(asyncDevice.rpEncoder.setPipeline).toHaveBeenLastCalledWith(baseSync);
+    pass.destroy();
+  });
+
+  it('forwards suit headlamp focus after distance sorting, freezes torch pulse under reducedMotion, enables shader-f16, and applies standalone viewport', async () => {
+    const writes: Float32Array[] = [];
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const rpEncoder = {
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    };
+    const shaderCodes: string[] = [];
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: vi.fn((desc: { code: string }) => {
+        shaderCodes.push(desc.code);
+        return {};
+      }),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipelineAsync: vi.fn(async () => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: {
+        writeBuffer: vi.fn((_buf: unknown, _off: number, data: Float32Array) => {
+          writes.push(new Float32Array(data));
+        }),
+      },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing(13);
+    const pass = new CavesLightingPass({ reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+
+    pass.setCaveContext(40, 0.9);
+    pass.setSuitHeadlamp({ enabled: true, radiusM: 32, intensity: 1.6, focus: 0.85 });
+    pass.setPointLights([
+      {
+        absS: 8,
+        u: 0,
+        h: -20,
+        radiusM: 20,
+        colorRgb: [1.0, 0.6, 0.25],
+        intensity: 1.8,
+        phaseRad: 1.2,
+      },
+    ]);
+
+    const makeCtx = (timeS: number) =>
+      ({
+        device,
+        timeS,
+        width: 1920,
+        height: 1080,
+        targets: { internalWidth: 960, internalHeight: 540 },
+        quality: 'high',
+        ring,
+        view: { ts0: 0, s: 0, u: 0, h: -20, yaw: 0, pitch: 0, fovRad: 1.1 },
+        flags: new Set([flag]),
+        encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+      }) as unknown as HifiFrameContext;
+
+    pass.encode(makeCtx(10));
+    pass.encode(makeCtx(610));
+    // Bit-exact Uint32Array uniform dedup skips the redundant second upload under reducedMotion (+600 s frozen).
+    expect(writes).toHaveLength(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    // Standalone beginRenderPass pairs with applySharedColorViewport at scaled internal target dimensions.
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+
+    // lampFwd = (1, 0, 0, 1) and exactly one point-light lane carries headlamp focus 0.85 while torch carries 0.
+    const u0 = writes[0] as Float32Array;
+    expect(u0[136]).toBeCloseTo(1, 5);
+    expect(u0[137]).toBeCloseTo(0, 5);
+    expect(u0[138]).toBeCloseTo(0, 5);
+    expect(u0[139]).toBe(1);
+    const focuses = [u0[140], u0[141], u0[142], u0[143]].sort((a, b) => (b ?? 0) - (a ?? 0));
+    expect(focuses[0]).toBeCloseTo(0.85, 5);
+    expect(focuses[1]).toBe(0);
+
+    // Disabling reducedMotion lets torch pulse vary smoothly across time.
+    pass.setReducedMotion(false);
+    pass.encode(makeCtx(10));
+    pass.encode(makeCtx(11.4));
+    expect(writes).toHaveLength(3);
+    expect(Array.from(writes[1] ?? [])).not.toEqual(Array.from(writes[2] ?? []));
+
+    await pass.waitForPendingPipelines();
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+  });
+
+  it('veils subterranean backface/sky gaps monotonically with enclosure & depth while remaining exact 0 above ground (#3346)', async () => {
+    expect(computeSubterraneanSkyVeil(Number.NaN, 20)).toBe(0);
+    expect(computeSubterraneanSkyVeil(-0.5, 20)).toBe(0);
+    expect(computeSubterraneanSkyVeil(0, 20)).toBe(0);
+    expect(computeSubterraneanSkyVeil(0.05, 20)).toBe(0);
+    expect(computeSubterraneanSkyVeil(1.0, 0)).toBe(0);
+    expect(computeSubterraneanSkyVeil(1.0, 0.5)).toBe(0);
+    const midVeil = computeSubterraneanSkyVeil(0.5, 20);
+    expect(midVeil).toBeGreaterThan(0.35);
+    expect(midVeil).toBeLessThan(0.75);
+    expect(computeSubterraneanSkyVeil(0.95, 20)).toBeCloseTo(0.985, 5);
+    expect(computeSubterraneanSkyVeil(1.0, 23)).toBeCloseTo(0.985, 5);
+
+    // Deep subterranean cavern (-23 m, enclosure=1) with headlamp OFF and 0 shafts must still draw so sky veil runs.
+    const out = new Float32Array(CAVES_LIGHTING_UNIFORM_FLOATS);
+    const res = createCaveLightingPackResult();
+    packCaveLightingUniformsInto(
+      out,
+      {
+        camAbsS: 100,
+        camU: 0,
+        camH: -23,
+        camFwdX: 1,
+        camFwdY: 0,
+        camFwdZ: 0,
+        circumferenceM: 100_000_000,
+        ringRadiusM: 15_915_494,
+        timeS: 10,
+        depthBelowM: 23,
+        enclosure: 1.0,
+        skyLight: 0,
+        sunVisible: 0,
+        sunRgb: [1, 1, 1],
+        shafts: [],
+        pointLights: [],
+        headlamp: { enabled: false, radiusM: 28, intensity: 1.4, colorRgb: [1, 1, 1] },
+      },
+      res,
+    );
+    expect(res.shouldDraw).toBe(true);
+
+    // Above-ground threshold (enclosure <= 0.05) or surface enclosure (depthBelowM = 0) with 0 lights skips completely.
+    packCaveLightingUniformsInto(
+      out,
+      {
+        camAbsS: 100,
+        camU: 0,
+        camH: 10,
+        camFwdX: 1,
+        camFwdY: 0,
+        camFwdZ: 0,
+        circumferenceM: 100_000_000,
+        ringRadiusM: 15_915_494,
+        timeS: 10,
+        depthBelowM: 0,
+        enclosure: 0.05,
+        skyLight: 1,
+        sunVisible: 1,
+        sunRgb: [1, 1, 1],
+        shafts: [],
+        pointLights: [],
+        headlamp: { enabled: false, radiusM: 28, intensity: 1.4, colorRgb: [1, 1, 1] },
+      },
+      res,
+    );
+    expect(res.shouldDraw).toBe(false);
+
+    // Pass uses premultiplied-alpha superset blend and packs veil vec4 at offsets 144..147.
+    const writes: Float32Array[] = [];
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    const { device, raw, rpEncoder } = makeMockDevice();
+    (
+      raw as unknown as {
+        createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => Promise<unknown>;
+      }
+    ).createRenderPipelineAsync = vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push(desc);
+      return {};
+    });
+    raw.queue.writeBuffer = vi.fn((_buf: unknown, _off: number, data: Float32Array) => {
+      writes.push(new Float32Array(data));
+    });
+
+    const ring = debugRing(17);
+    const pass = new CavesLightingPass();
+    await pass.init(device, ring);
+    expect(pipelineDescs[0]?.fragment?.targets?.[0]?.blend?.color).toEqual({
+      srcFactor: 'one',
+      dstFactor: 'one-minus-src-alpha',
+      operation: 'add',
+    });
+
+    pass.setCaveContext(0, 1.0);
+    pass.setSuitHeadlamp({ enabled: false });
+    pass.encode({
+      device,
+      timeS: 12,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: -23, yaw: 0, pitch: 0, fovRad: 1.1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext);
+
+    expect(pass.lastActive).toBe(true);
+    expect(rpEncoder.draw).toHaveBeenCalledTimes(1);
+    const u = writes[0] as Float32Array;
+    expect(u.length).toBe(148);
+    expect(u[144]).toBeCloseTo(1.0, 5);
+    expect(u[145]).toBeCloseTo(0.985, 5);
+    expect(u[146]).toBeCloseTo(23, 5);
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('veil: vec4<f32>');
+    pass.destroy();
+  });
+
+  it('guards missing frameUniforms, depthView, or standalone targets/encoder before queue.writeBuffer and falls back via 5-arg viewport', async () => {
+    const { device, raw } = makeMockDevice();
+    const writeBuffer = vi.fn();
+    raw.queue.writeBuffer = writeBuffer;
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const rpEncoder = {
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    const ring = debugRing(17);
+    const pass = new CavesLightingPass();
+    await pass.init(device, ring);
+
+    pass.setCaveContext(0, 1.0);
+    pass.setSuitHeadlamp({ enabled: false });
+
+    const baseCtx = {
+      device,
+      timeS: 12,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: -23, yaw: 0, pitch: 0, fovRad: 1.1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext;
+
+    pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+    pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+    pass.encode({ ...baseCtx, colorView: undefined as unknown as GPUTextureView });
+    pass.encode({
+      ...baseCtx,
+      colorView: undefined as unknown as GPUTextureView,
+      sharedColorPass: {
+        encoder: undefined as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(pass.lastActive).toBe(false);
+
+    // Invalid internalWidth/internalHeight falls back cleanly to ctx.width/ctx.height via 5-arg applySharedColorViewport.
+    pass.encode({
+      ...baseCtx,
+      targets: { internalWidth: Number.NaN, internalHeight: 0 } as HifiFrameContext['targets'],
+    });
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
+    expect(pass.lastActive).toBe(true);
+
+    pass.destroy();
+  });
+
+  it('runs without WebGPU globals, falls back shader-f16 -> f32, stays finite at extreme ts0, and enforces Metal-3 ordered HDR clamp', async () => {
+    vi.unstubAllGlobals();
+    // 1. Metal-3 ordered finite WGSL guards across f32 & f16 shaders (zero self-equality).
+    for (const [label, code] of [
+      ['f32', CAVES_LIGHTING_SHADER_WGSL],
+      ['f16', CAVES_LIGHTING_SHADER_F16_WGSL],
+    ] as const) {
+      expect(code, `${label} must not use self-equality NaN check`).not.toMatch(
+        /\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/,
+      );
+      expect(code, `${label} must include clampCaveHdr`).toContain('fn clampCaveHdr(');
+      expect(code, `${label} must include caveSafeF16Vec3`).toContain('fn caveSafeF16Vec3(');
+    }
+
+    // 2. Overflow-safe wrapCavesLightingAbsS at extreme ts0 = 5 * 2 ** 1018.
+    const circ = 320 * TILE_BASE_M;
+    const hugeTs0 = 5 * 2 ** 1018;
+    expect(wrapCavesLightingAbsS({ ts0: hugeTs0, s: 256.25 }, circ)).toBeCloseTo(256.25, 6);
+    expect(Object.is(wrapCavesLightingAbsS({ ts0: hugeTs0, s: -0 }, circ), -0)).toBe(false);
+    expect(wrapCavesLightingAbsS({ ts0: Number.NaN, s: 12 }, circ)).toBe(0);
+
+    // 3. Init without GPUShaderStage/GPUBufferUsage globals + shader-f16 -> f32 compile fallback.
+    const shaderLabels: string[] = [];
+    const writeBuffer = vi.fn();
+    const rpEncoder = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    };
+    const device = {
+      features: new Set(['shader-f16']),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        shaderLabels.push(desc.label ?? '');
+        return { label: desc.label };
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        const modLabel = (desc.vertex.module as unknown as { label?: string }).label;
+        if (modLabel === 'caves-lighting.f16') {
+          throw new Error('simulated f16 compile failure');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      }),
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const ring = { ...debugRing(), circumferenceM: circ };
+    const pass = new CavesLightingPass({ reducedMotion: true });
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(shaderLabels).toEqual(['caves-lighting.f16', 'caves-lighting']);
+
+    pass.setCaveContext(0, 1.0);
+    const makeCtx = (timeS: number) =>
+      ({
+        device,
+        timeS,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        ring,
+        view: { ts0: hugeTs0, s: 100, u: 0, h: -20, yaw: 0, pitch: 0, fovRad: 1.1 },
+        flags: new Set([flag]),
+        encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+      }) as unknown as HifiFrameContext;
+
+    pass.encode(makeCtx(10));
+    expect(pass.lastUploadedBytes).toBe(592);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Steady-state frame with identical reducedMotion frozen uniforms skips writeBuffer.
+    pass.encode(makeCtx(120));
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

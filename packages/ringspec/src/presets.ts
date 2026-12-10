@@ -35,33 +35,47 @@ export const presets: Readonly<Record<string, RingOverrides>> = Object.freeze(
 
 /**
  * Closed O'Neill cylinder presets (design 36, #2219):
- * - `islandThree`: classic O'Neill Island Three (~6.52 km diameter × 32 km length, C = 20,480 m = 5 × 4,096 m, 1 g).
+ * - `islandThree`: Option A continuous-land Island Three (~6.52 km diameter × 32 km length, C = 20,480 m = 5 × 4,096 m, 1 g).
+ * - `islandThreeBanded`: Option B classic Island Three with 6 alternating 60° strips (3 land + 3 window, `bands: 6`, `oneill-banded-v1`).
  * - `rama`: Arthur C. Clarke Rama scale (~15.65 km diameter × 50 km length, C = 49,152 m = 12 × 4,096 m, 0.7 g).
  */
-export const cylinderPresets: Readonly<Record<'islandThree' | 'rama', RingOverrides>> =
-  Object.freeze({
-    islandThree: Object.freeze<RingOverrides>({
-      ringClass: 'bishop',
-      ends: 'caps',
-      bands: 1,
-      generator: 'oneill-habitat-v1',
-      radiusM:
-        quantiseCircumference(3_259.5, CYLINDER_RADIUS_RANGE_M, CYLINDER_CIRC_QUANTUM_M) / TWO_PI,
-      widthM: 32_000,
-      gravityG: 1,
-      light: 'artificial',
-      oceanFraction: 0.25,
-    }),
-    rama: Object.freeze<RingOverrides>({
-      ringClass: 'bishop',
-      ends: 'caps',
-      bands: 1,
-      generator: 'oneill-habitat-v1',
-      radiusM:
-        quantiseCircumference(7_822.8, CYLINDER_RADIUS_RANGE_M, CYLINDER_CIRC_QUANTUM_M) / TWO_PI,
-      widthM: 50_000,
-      gravityG: 0.7,
-      light: 'artificial',
-      oceanFraction: 0.35,
-    }),
-  });
+export const cylinderPresets: Readonly<
+  Record<'islandThree' | 'islandThreeBanded' | 'rama', RingOverrides>
+> = Object.freeze({
+  islandThree: Object.freeze<RingOverrides>({
+    ringClass: 'bishop',
+    ends: 'caps',
+    bands: 1,
+    generator: 'oneill-habitat-v1',
+    radiusM:
+      quantiseCircumference(3_259.5, CYLINDER_RADIUS_RANGE_M, CYLINDER_CIRC_QUANTUM_M) / TWO_PI,
+    widthM: 32_000,
+    gravityG: 1,
+    light: 'artificial',
+    oceanFraction: 0.25,
+  }),
+  islandThreeBanded: Object.freeze<RingOverrides>({
+    ringClass: 'bishop',
+    ends: 'caps',
+    bands: 6,
+    generator: 'oneill-banded-v1',
+    radiusM:
+      quantiseCircumference(3_259.5, CYLINDER_RADIUS_RANGE_M, CYLINDER_CIRC_QUANTUM_M) / TWO_PI,
+    widthM: 32_000,
+    gravityG: 1,
+    light: 'artificial',
+    oceanFraction: 0.25,
+  }),
+  rama: Object.freeze<RingOverrides>({
+    ringClass: 'bishop',
+    ends: 'caps',
+    bands: 1,
+    generator: 'oneill-habitat-v1',
+    radiusM:
+      quantiseCircumference(7_822.8, CYLINDER_RADIUS_RANGE_M, CYLINDER_CIRC_QUANTUM_M) / TWO_PI,
+    widthM: 50_000,
+    gravityG: 0.7,
+    light: 'artificial',
+    oceanFraction: 0.35,
+  }),
+});

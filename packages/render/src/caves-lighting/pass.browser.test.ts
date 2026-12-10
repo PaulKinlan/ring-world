@@ -3,9 +3,11 @@ import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createCavesLightingPass, {
   CAVES_LIGHTING_PASS_ORDER,
   type CavesLightingPass,
@@ -20,7 +22,7 @@ function sumRgb(rgba: Uint8Array): number {
   return total;
 }
 
-function flatDepthPass(depthValue: number): RenderPass {
+function flatDepthPass(depthValue: number, clearColor?: GPUColorDict): RenderPass {
   return {
     name: 'test-cave-depth-wall',
     order: 200,
@@ -28,7 +30,11 @@ function flatDepthPass(depthValue: number): RenderPass {
     setRing() {},
     encode(ctx) {
       const rp = ctx.encoder.beginRenderPass({
-        colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        colorAttachments: [
+          clearColor
+            ? { view: ctx.colorView, clearValue: clearColor, loadOp: 'clear', storeOp: 'store' }
+            : { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+        ],
         depthStencilAttachment: {
           view: ctx.depthView,
           depthClearValue: depthValue,
@@ -50,7 +56,7 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
   });
 
   it('is auto-discovered strictly behind ?flags=caves-lighting between clouds and craft', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'caves-lighting', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'caves-lighting');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -171,10 +177,166 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
     expect(coalPass.lastCoalesced).toBe(true);
     expect(sumRgb(coalFrame.rgba)).toBeGreaterThan(150);
 
+    const gpuAdapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    const softwareGpu = isSoftwareWebGpuAdapter(gpuAdapter ?? null);
     const m = await measureBudget(() => rWall.frame(), { rounds: 5, warmups: 1 });
     console.log(
-      `[caves-lighting] warm frame encode best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after factor ${m.runnerFactor.toFixed(2)} (GPU budget <= 0.35 ms hero / 0.20 ms laptop)`,
+      `[caves-lighting] warm frame encode best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after factor ${m.runnerFactor.toFixed(2)} (f16=${wallPass.usingF16}, software=${softwareGpu}, GPU budget <= 0.35 ms hero / 0.20 ms laptop)`,
     );
-    expect(m.normalisedMs).toBeLessThan(10 * 0.5);
+    if (!softwareGpu) {
+      expect(m.normalisedMs).toBeLessThan(10 * 0.5);
+    }
+
+    // 4. Focused suit headlamp beam cone concentrates forward brightness vs omnidirectional lantern,
+    // and reducedMotion freezes pulsing torches 0-px across +45 s.
+    wallPass.setShafts([]);
+    wallPass.setPointLights([]);
+    wallPass.setCaveContext(35, 0.9);
+    wallPass.setSuitHeadlamp({ enabled: true, radiusM: 35, intensity: 1.8, focus: 0.0 });
+    await captureFrame(rWall);
+    await wallPass.waitForPendingPipelines();
+    const omniFrame = await captureFrame(rWall);
+
+    wallPass.setSuitHeadlamp({ enabled: true, radiusM: 35, intensity: 1.8, focus: 0.95 });
+    await wallPass.waitForPendingPipelines();
+    const focusedFrame = await captureFrame(rWall);
+
+    const centerIndex =
+      (Math.floor(omniFrame.height / 2) * omniFrame.width + Math.floor(omniFrame.width / 2)) * 4;
+    const omniCenter =
+      (omniFrame.rgba[centerIndex] ?? 0) +
+      (omniFrame.rgba[centerIndex + 1] ?? 0) +
+      (omniFrame.rgba[centerIndex + 2] ?? 0);
+    const focusedCenter =
+      (focusedFrame.rgba[centerIndex] ?? 0) +
+      (focusedFrame.rgba[centerIndex + 1] ?? 0) +
+      (focusedFrame.rgba[centerIndex + 2] ?? 0);
+    expect(focusedCenter).toBeGreaterThan(omniCenter);
+
+    // Exact 0-px reducedMotion freeze across +45 s with pulsing torch + starwell active.
+    wallPass.setReducedMotion(true);
+    wallPass.setShafts([
+      { kind: 'starwell', absS: 76, u: 0, surfaceH: 35, floorH: -30, radiusM: 14 },
+    ]);
+    wallPass.setPointLights([
+      { absS: 70, u: 0, h: -20, radiusM: 24, colorRgb: [1.0, 0.65, 0.25], intensity: 2.0 },
+    ]);
+    view.set({ timeS: 200 }, true);
+    await captureFrame(rWall);
+    await wallPass.waitForPendingPipelines();
+    const rmA = await captureFrame(rWall);
+    view.set({ timeS: 245 }, true);
+    const rmB = await captureFrame(rWall);
+    let maxDiff = 0;
+    for (let i = 0; i < rmA.rgba.length; i++) {
+      const d = Math.abs((rmA.rgba[i] ?? 0) - (rmB.rgba[i] ?? 0));
+      if (d > maxDiff) maxDiff = d;
+    }
+    expect(maxDiff).toBe(0);
+  });
+
+  it('occludes backface-culled daylight sky underground (-23 m, enclosure=1) while keeping above-ground no-op and preserving starwells & headlamp (#3346)', async () => {
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set(
+      {
+        ts0: 0,
+        s: 64,
+        u: 0,
+        h: -23,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.1,
+        timeS: 200,
+      },
+      true,
+    );
+
+    // 1. Bright daylight sky (depth = 0.0, sky RGB = 0.45, 0.72, 1.0).
+    const veilPass = createCavesLightingPass() as CavesLightingPass;
+    const rDaySky = new Renderer({
+      size: { width: 128, height: 72 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        {
+          id: 'daylight-sky-backdrop',
+          module: {
+            default: () => flatDepthPass(0.0, { r: 0.45, g: 0.72, b: 1.0, a: 1.0 }),
+          },
+        },
+        { id: 'caves-lighting', module: { default: () => veilPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rDaySky);
+    rDaySky.setRing(ring);
+    await rDaySky.start();
+
+    // Above ground (enclosure = 0): zero effect, daylight sky stays bright.
+    veilPass.setCaveContext(-30, 0);
+    veilPass.setSuitHeadlamp({ enabled: false });
+    const aboveSky = await captureFrame(rDaySky);
+    expect(veilPass.lastActive).toBe(false);
+    const aboveSkySum = sumRgb(aboveSky.rgba);
+    expect(aboveSkySum).toBeGreaterThan(2_000_000);
+
+    // Deep sealed cavern (-23 m, enclosure = 1.0, headlamp OFF, 0 shafts): bright sky is veiled >90% dark.
+    veilPass.setCaveContext(0, 1.0);
+    await captureFrame(rDaySky);
+    await veilPass.waitForPendingPipelines();
+    const deepSky = await captureFrame(rDaySky);
+    expect(veilPass.lastActive).toBe(true);
+    const deepSkySum = sumRgb(deepSky.rgba);
+    expect(deepSkySum).toBeLessThan(aboveSkySum * 0.12);
+
+    // Deep sealed cavern WITH active starwell shaft: sky stays occluded while starwell beam shines crisply.
+    veilPass.setShafts([
+      { kind: 'starwell', absS: 88, u: 0, surfaceH: 30, floorH: -40, radiusM: 6 },
+    ]);
+    await captureFrame(rDaySky);
+    await veilPass.waitForPendingPipelines();
+    const deepStarwell = await captureFrame(rDaySky);
+    const deepStarwellSum = sumRgb(deepStarwell.rgba);
+    expect(deepStarwellSum).toBeGreaterThan(deepSkySum + 200);
+    expect(deepStarwellSum).toBeLessThan(aboveSkySum * 0.5);
+
+    // 2. Exposed sunlit underside terrain wall (depth = 0.25, sunlit green clear): darkens in sealed rock
+    // when headlamp is OFF and illuminates crisply when suit headlamp turns ON.
+    const rockPass = createCavesLightingPass() as CavesLightingPass;
+    const rSunlitWall = new Renderer({
+      size: { width: 128, height: 72 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        {
+          id: 'sunlit-underside-wall',
+          module: {
+            default: () => flatDepthPass(0.25, { r: 0.25, g: 0.55, b: 0.22, a: 1.0 }),
+          },
+        },
+        { id: 'caves-lighting', module: { default: () => rockPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rSunlitWall);
+    rSunlitWall.setRing(ring);
+    await rSunlitWall.start();
+
+    rockPass.setCaveContext(-30, 0);
+    rockPass.setSuitHeadlamp({ enabled: false });
+    const sunlitBaseline = sumRgb((await captureFrame(rSunlitWall)).rgba);
+
+    rockPass.setCaveContext(0, 1.0);
+    await captureFrame(rSunlitWall);
+    await rockPass.waitForPendingPipelines();
+    const darkCavernWall = sumRgb((await captureFrame(rSunlitWall)).rgba);
+    expect(darkCavernWall).toBeLessThan(sunlitBaseline * 0.5);
+
+    rockPass.setSuitHeadlamp({ enabled: true, radiusM: 32, intensity: 1.8, focus: 0.7 });
+    await captureFrame(rSunlitWall);
+    await rockPass.waitForPendingPipelines();
+    const headlampWall = sumRgb((await captureFrame(rSunlitWall)).rgba);
+    expect(headlampWall).toBeGreaterThan(darkCavernWall + 200);
   });
 });

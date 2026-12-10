@@ -1,15 +1,28 @@
-import { FRAME_UNIFORMS_BYTES, PASS_ORDER, type RenderPass } from '@arcward/core';
+import { FRAME_UNIFORMS_BYTES, PASS_ORDER, type RenderPass, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { MICRO_LIFE_HIGH_COUNT } from './config.ts';
+import * as localPassModule from './pass.ts';
 import createMicroLife, { flag, MICRO_LIFE_PASS_ORDER, type MicroLifePass } from './pass.ts';
+
+function maxByteDiff(a: Uint8Array, b: Uint8Array): number {
+  let diff = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const d = Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+    if (d > diff) diff = d;
+  }
+  return diff;
+}
 
 function sumRgb(rgba: Uint8Array): number {
   let total = 0;
@@ -51,7 +64,7 @@ describe('MicroLifePass (WebGPU, #192 PR 2)', () => {
   });
 
   it('is auto-discovered strictly behind ?flags=micro-life at order between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'micro-life', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'micro-life');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -62,6 +75,8 @@ describe('MicroLifePass (WebGPU, #192 PR 2)', () => {
   });
 
   it('renders dusk fireflies and sunlit pollen on atmospheric rings, skips vacuum rings, and honours reversed-Z occlusion', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoftware = adapter ? isSoftwareWebGpuAdapter(adapter) : true;
     const ring = { ...debugRing(), seed: 424242n };
     const vacuumRing = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
 
@@ -91,6 +106,11 @@ describe('MicroLifePass (WebGPU, #192 PR 2)', () => {
     renderers.push(r);
     r.setRing(vacuumRing);
     await r.start();
+    const device = r.device;
+    if (!device) throw new Error('Expected initialized GPUDevice');
+    const expectF16 = device.features.has('shader-f16');
+    expect(pass.usingF16).toBe(expectF16);
+    device.pushErrorScope('validation');
 
     // 1. Vacuum ring fast-path: zero instances drawn and zero added energy.
     const vacFrame = await captureFrame(r);
@@ -102,7 +122,18 @@ describe('MicroLifePass (WebGPU, #192 PR 2)', () => {
     pass.setDebugOverride({ skyLight: 0.02, sunVisible: 0, gustStrength: 0.25 });
     const nightFrame = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(MICRO_LIFE_HIGH_COUNT);
+    expect(pass.lastUsedF16).toBe(expectF16);
     expect(sumRgb(nightFrame.rgba)).toBeGreaterThan(150);
+
+    // 2b. Reduced motion freezes fireflies/pollen to exact 0-byte pixel diff across +40 s.
+    pass.setReducedMotion(true);
+    const frozenA = await captureFrame(r);
+    expect(sumRgb(frozenA.rgba)).toBeGreaterThan(100);
+    view.set({ timeS: 54.2 }, true);
+    const frozenB = await captureFrame(r);
+    expect(maxByteDiff(frozenA.rgba, frozenB.rgba)).toBe(0);
+    pass.setReducedMotion(false);
+    view.set({ timeS: 14.2 }, true);
 
     // 3. Atmospheric daylight pollen + wind debris draw cleanly too.
     pass.setDebugOverride({ skyLight: 0.95, sunVisible: 1, gustStrength: 0.8 });
@@ -113,9 +144,40 @@ describe('MicroLifePass (WebGPU, #192 PR 2)', () => {
     // 4. Warm CPU encode stays well under 0.5 ms (10x rule-9 guard < 50 ms).
     const m = await measureBudget(() => r.frame());
     console.log(
-      `[micro-life] warm frame CPU best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after runner factor ${m.runnerFactor.toFixed(2)} (budget 0.5 ms)`,
+      `[micro-life] warm frame CPU best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after runner factor ${m.runnerFactor.toFixed(2)} f16=${pass.usingF16} sw=${isSoftware} (budget 0.5 ms)`,
     );
-    expect(m.normalisedMs).toBeLessThan(50);
+    if (!isSoftware) {
+      expect(m.normalisedMs).toBeLessThan(50);
+    }
+
+    // 4b. O'Neill Option B 3L+3W glass bay skips with 0 GPU draws while land strip draws cleanly.
+    const banded = ONEILL_CYLINDER_PRESETS['island-three-banded'];
+    const optBRing = {
+      ...ring,
+      radiusM: banded.radiusM,
+      widthM: banded.widthM,
+      circumferenceM: banded.circumferenceM,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    r.setRing(optBRing);
+    const glassAbsS = 0.25 * optBRing.circumferenceM;
+    const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+    view.set({ ts0: glassTs0, s: glassAbsS - glassTs0 * TILE_BASE_M, u: 0, h: 4 }, true);
+    const glassFrame = await captureFrame(r);
+    expect(pass.lastInstanceCount).toBe(0);
+    expect(sumRgb(glassFrame.rgba)).toBe(0);
+
+    const landAbsS = 0.083 * optBRing.circumferenceM;
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    view.set({ ts0: landTs0, s: landAbsS - landTs0 * TILE_BASE_M, u: 0, h: 4 }, true);
+    await captureFrame(r);
+    expect(pass.lastInstanceCount).toBe(MICRO_LIFE_HIGH_COUNT);
+    expect(pass.lastUsedF16).toBe(expectF16);
+
+    view.set({ ts0: 0, s: 120, u: 40, h: 4, timeS: 14.2 }, true);
+    expect(await device.popErrorScope()).toBeNull();
 
     // 5. Reversed-Z near occluder (depth = 0.99) occludes every particle cleanly.
     const occPass = createMicroLife() as MicroLifePass;

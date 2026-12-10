@@ -8,6 +8,8 @@ export const CAIRNS_IDB_VERSION = 1;
 export const CAIRNS_IDB_STORE = 'rings';
 /** Coalescing delay between debounced private persistence writes, ms. */
 export const DEFAULT_CAIRN_SAVE_DEBOUNCE_MS = 5_000;
+/** Maximum accepted persisted OPFS cairn snapshot size before rejecting prior to JSON.parse. */
+export const MAX_CAIRN_SNAPSHOT_BYTES = 512 * 1024;
 
 export type CairnStorageBackend = 'opfs' | 'idb' | 'memory';
 
@@ -340,7 +342,15 @@ export function createCairnStore(opts: CairnStoreOptions = {}): CairnStore {
 
   return {
     async load(ringKey: RingKey, circumferenceM: number): Promise<CairnSnapshot | null> {
-      if (disposed || ringKey.length === 0) return null;
+      if (
+        disposed ||
+        typeof ringKey !== 'string' ||
+        ringKey.length === 0 ||
+        !Number.isFinite(circumferenceM) ||
+        circumferenceM <= 0
+      ) {
+        return null;
+      }
       const queued = pending.get(ringKey);
       if (queued !== undefined) return queued;
 
@@ -364,6 +374,10 @@ export function createCairnStore(opts: CairnStoreOptions = {}): CairnStore {
             activeBackend = !idbFailed ? 'idb' : 'memory';
           }
           if (text !== null) {
+            if (text.length > MAX_CAIRN_SNAPSHOT_BYTES) {
+              reportRejected(ringKey, { reason: 'parse-error' }, opts.onRejected);
+              return null;
+            }
             let parsed: unknown;
             try {
               parsed = JSON.parse(text);
@@ -400,7 +414,10 @@ export function createCairnStore(opts: CairnStoreOptions = {}): CairnStore {
           if (disposed) return null;
           if (raw !== undefined) {
             const candidate =
-              typeof raw === 'object' && raw !== null && 'snapshot' in raw
+              typeof raw === 'object' &&
+              raw !== null &&
+              !Array.isArray(raw) &&
+              Object.hasOwn(raw, 'snapshot')
                 ? (raw as { snapshot: unknown }).snapshot
                 : raw;
             const valid = validateSnapshotForRing(candidate, ringKey, circumferenceM);
@@ -418,7 +435,13 @@ export function createCairnStore(opts: CairnStoreOptions = {}): CairnStore {
     },
 
     save(snapshot: CairnSnapshot): void {
-      if (disposed || typeof snapshot.ringKey !== 'string' || snapshot.ringKey.length === 0) {
+      if (
+        disposed ||
+        !snapshot ||
+        typeof snapshot !== 'object' ||
+        typeof snapshot.ringKey !== 'string' ||
+        snapshot.ringKey.length === 0
+      ) {
         return;
       }
       pending.set(snapshot.ringKey, snapshot);

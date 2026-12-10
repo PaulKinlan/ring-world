@@ -2,6 +2,12 @@
 // (`docs/design/37-mcp-webmcp-and-shared-worlds.md`). Lets existing `Channel<In, Out>`
 // (`v: 1`, `rid`, `$reply`, timeouts, `AbortSignal`) run unchanged over Hibernating WebSockets
 // while also passing raw binary frames (e.g. 44-byte pose packets) with zero JSON overhead.
+import {
+  type LinkQualitySnapshot,
+  LinkQualityTracker,
+  ReconnectBackoff,
+  type ReconnectBackoffConfig,
+} from './link-quality.ts';
 import type { PortLike } from './port.ts';
 
 export const WS_READY_CONNECTING = 0;
@@ -43,7 +49,14 @@ export interface WebSocketPortOptions {
   readonly onError?: (err: Error, raw?: unknown) => void;
   /** Called once when the underlying WebSocket closes. */
   readonly onClose?: (code?: number, reason?: string) => void;
+  /** Optional external link-quality tracker (a bounded internal tracker is created by default). */
+  readonly linkQuality?: LinkQualityTracker;
+  /** Optional deterministic reconnect backoff config or instance. */
+  readonly reconnectBackoff?: ReconnectBackoff | ReconnectBackoffConfig;
 }
+
+const SHARED_TEXT_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+const MAX_WS_CLOSE_REASON_BYTES = 123;
 
 function toUint8Array(data: unknown): Uint8Array | null {
   if (data instanceof Uint8Array) return data;
@@ -55,10 +68,30 @@ function toUint8Array(data: unknown): Uint8Array | null {
 }
 
 function utf8ByteLength(str: string): number {
-  if (typeof TextEncoder === 'function') {
-    return new TextEncoder().encode(str).byteLength;
+  if (SHARED_TEXT_ENCODER) {
+    return SHARED_TEXT_ENCODER.encode(str).byteLength;
   }
   return str.length * 2;
+}
+
+function normalizeCloseCode(code: number): number {
+  if (!Number.isSafeInteger(code)) return 1000;
+  if (code === 1000 || (code >= 3000 && code <= 4999)) return code;
+  return 1000;
+}
+
+function truncateCloseReason(reason: string): string {
+  if (typeof reason !== 'string' || reason.length === 0) return '';
+  if (utf8ByteLength(reason) <= MAX_WS_CLOSE_REASON_BYTES) return reason;
+  let end = Math.min(reason.length, MAX_WS_CLOSE_REASON_BYTES);
+  while (end > 0 && utf8ByteLength(reason.slice(0, end)) > MAX_WS_CLOSE_REASON_BYTES) {
+    end -= 1;
+  }
+  if (end > 0) {
+    const last = reason.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
+  return reason.slice(0, end);
 }
 
 /**
@@ -74,6 +107,8 @@ export class WebSocketPort implements PortLike {
   readonly #deliverBinaryAsMessage: boolean;
   readonly #onError: (err: Error, raw?: unknown) => void;
   readonly #onClose: ((code?: number, reason?: string) => void) | undefined;
+  readonly #linkQuality: LinkQualityTracker;
+  readonly #reconnectBackoff: ReconnectBackoff;
   readonly #listeners = new Set<(ev: MessageEvent) => void>();
   readonly #queue: Array<string | Uint8Array> = [];
   #disposed = false;
@@ -83,27 +118,37 @@ export class WebSocketPort implements PortLike {
     if (!ws || typeof ws.send !== 'function') {
       throw new RangeError('WebSocketPort: invalid WebSocket');
     }
+    const safeOpts = opts ?? {};
     this.#ws = ws;
     this.#maxMessageBytes =
-      opts.maxMessageBytes !== undefined &&
-      Number.isFinite(opts.maxMessageBytes) &&
-      opts.maxMessageBytes > 0
-        ? Math.floor(opts.maxMessageBytes)
+      safeOpts.maxMessageBytes !== undefined &&
+      Number.isFinite(safeOpts.maxMessageBytes) &&
+      safeOpts.maxMessageBytes > 0
+        ? Math.floor(safeOpts.maxMessageBytes)
         : DEFAULT_WS_MAX_MESSAGE_BYTES;
-    this.#queueWhileConnecting = opts.queueWhileConnecting !== false;
+    this.#queueWhileConnecting = safeOpts.queueWhileConnecting !== false;
     this.#maxQueued =
-      opts.maxQueued !== undefined && Number.isFinite(opts.maxQueued) && opts.maxQueued >= 0
-        ? Math.floor(opts.maxQueued)
+      safeOpts.maxQueued !== undefined &&
+      Number.isFinite(safeOpts.maxQueued) &&
+      safeOpts.maxQueued >= 0
+        ? Math.floor(safeOpts.maxQueued)
         : DEFAULT_WS_MAX_QUEUED;
-    this.#onBinary = opts.onBinary;
+    this.#onBinary = safeOpts.onBinary;
     this.#deliverBinaryAsMessage =
-      opts.deliverBinaryAsMessage !== undefined
-        ? opts.deliverBinaryAsMessage
-        : opts.onBinary === undefined;
-    this.#onError = opts.onError ?? ((err) => console.error('[transport/ws]', err));
-    this.#onClose = opts.onClose;
+      safeOpts.deliverBinaryAsMessage !== undefined
+        ? safeOpts.deliverBinaryAsMessage
+        : safeOpts.onBinary === undefined;
+    this.#onError = safeOpts.onError ?? ((err) => console.error('[transport/ws]', err));
+    this.#onClose = safeOpts.onClose;
+    this.#linkQuality =
+      safeOpts.linkQuality ??
+      new LinkQualityTracker({ connected: ws.readyState === WS_READY_OPEN });
+    this.#reconnectBackoff =
+      safeOpts.reconnectBackoff instanceof ReconnectBackoff
+        ? safeOpts.reconnectBackoff
+        : new ReconnectBackoff(safeOpts.reconnectBackoff);
 
-    if (opts.acceptSocket && typeof ws.accept === 'function') {
+    if (safeOpts.acceptSocket && typeof ws.accept === 'function') {
       ws.accept();
     }
     // DOM `WebSocket` defaults to `'blob'`; switch to `'arraybuffer'` so binary pose frames
@@ -128,6 +173,31 @@ export class WebSocketPort implements PortLike {
 
   get disposed(): boolean {
     return this.#disposed;
+  }
+
+  /** Records a measured ping/pong round-trip time sample (ms) on this socket's link tracker. */
+  recordRttSample(rttMs: number): void {
+    this.#linkQuality.recordSample(rttMs);
+  }
+
+  /** Records a timed-out ping/heartbeat probe on this socket's link tracker. */
+  recordPingTimeout(): void {
+    this.#linkQuality.recordTimeout();
+  }
+
+  /** Returns the current EWMA RTT, jitter, packet-loss, and link-health snapshot. */
+  getLinkQuality(): LinkQualitySnapshot {
+    return this.#linkQuality.getSnapshot();
+  }
+
+  /** Computes the next deterministic capped exponential reconnect delay (ms) and increments attempts. */
+  nextReconnectDelayMs(): number {
+    return this.#reconnectBackoff.nextDelayMs();
+  }
+
+  /** Resets the reconnect backoff attempt counter cleanly. */
+  resetReconnectBackoff(): void {
+    this.#reconnectBackoff.reset();
   }
 
   postMessage(message: unknown, _transfer?: Transferable[]): void {
@@ -159,6 +229,11 @@ export class WebSocketPort implements PortLike {
       }
       if (typeof json !== 'string') {
         throw new TypeError('WebSocketPort: message serialized to undefined');
+      }
+      if (json.length > this.#maxMessageBytes) {
+        throw new RangeError(
+          `WebSocketPort: JSON payload (${json.length}+ B) exceeds maxMessageBytes (${this.#maxMessageBytes} B)`,
+        );
       }
       const bytes = utf8ByteLength(json);
       if (bytes > this.#maxMessageBytes) {
@@ -208,9 +283,18 @@ export class WebSocketPort implements PortLike {
   deliverMessage(rawData: string | ArrayBuffer | ArrayBufferView): void {
     if (this.#disposed) return;
     if (typeof rawData === 'string') {
+      if (rawData.length > this.#maxMessageBytes) {
+        this.#reportError(
+          new RangeError(
+            `WebSocketPort: inbound text frame (${rawData.length}+ B) exceeds maxMessageBytes (${this.#maxMessageBytes} B)`,
+          ),
+          rawData,
+        );
+        return;
+      }
       const bytes = utf8ByteLength(rawData);
       if (bytes > this.#maxMessageBytes) {
-        this.#onError(
+        this.#reportError(
           new RangeError(
             `WebSocketPort: inbound text frame (${bytes} B) exceeds maxMessageBytes (${this.#maxMessageBytes} B)`,
           ),
@@ -222,7 +306,7 @@ export class WebSocketPort implements PortLike {
       try {
         parsed = JSON.parse(rawData);
       } catch (err) {
-        this.#onError(
+        this.#reportError(
           err instanceof Error ? err : new SyntaxError('WebSocketPort: malformed JSON frame'),
           rawData,
         );
@@ -235,7 +319,7 @@ export class WebSocketPort implements PortLike {
     const bin = toUint8Array(rawData);
     if (bin !== null) {
       if (bin.byteLength > this.#maxMessageBytes) {
-        this.#onError(
+        this.#reportError(
           new RangeError(
             `WebSocketPort: inbound binary frame (${bin.byteLength} B) exceeds maxMessageBytes (${this.#maxMessageBytes} B)`,
           ),
@@ -247,7 +331,7 @@ export class WebSocketPort implements PortLike {
         try {
           this.#onBinary(bin);
         } catch (err) {
-          this.#onError(err instanceof Error ? err : new Error(String(err)), bin);
+          this.#reportError(err instanceof Error ? err : new Error(String(err)), bin);
         }
       }
       if (this.#deliverBinaryAsMessage) {
@@ -256,13 +340,14 @@ export class WebSocketPort implements PortLike {
       return;
     }
 
-    this.#onError(new TypeError('WebSocketPort: unsupported inbound frame payload'), rawData);
+    this.#reportError(new TypeError('WebSocketPort: unsupported inbound frame payload'), rawData);
   }
 
   /** Removes listeners, clears any queued frames, and optionally closes the underlying socket. */
   dispose(closeSocket = false, code = 1000, reason = ''): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#linkQuality.setConnected(false);
     this.#queue.length = 0;
     this.#listeners.clear();
     try {
@@ -279,10 +364,18 @@ export class WebSocketPort implements PortLike {
       this.#ws.readyState < WS_READY_CLOSING
     ) {
       try {
-        this.#ws.close(code, reason);
+        this.#ws.close(normalizeCloseCode(code), truncateCloseReason(reason));
       } catch {
         // Ignore close errors during teardown.
       }
+    }
+  }
+
+  #reportError(err: Error, raw?: unknown): void {
+    try {
+      this.#onError(err, raw);
+    } catch {
+      // Error callback failures must never propagate out of transport dispatch.
     }
   }
 
@@ -294,56 +387,72 @@ export class WebSocketPort implements PortLike {
       try {
         (snapshot[i] as (e: MessageEvent) => void)(ev);
       } catch (err) {
-        this.#onError(err instanceof Error ? err : new Error(String(err)), data);
+        this.#reportError(err instanceof Error ? err : new Error(String(err)), data);
       }
     }
   }
 
   readonly #handleOpen = (): void => {
     if (this.#disposed || this.#ws.readyState !== WS_READY_OPEN) return;
+    this.#linkQuality.setConnected(true);
+    this.#reconnectBackoff.reset();
     while (this.#queue.length > 0 && !this.#disposed && this.#ws.readyState === WS_READY_OPEN) {
       const next = this.#queue.shift();
       if (next === undefined) break;
       try {
         this.#ws.send(next);
       } catch (err) {
-        this.#onError(err instanceof Error ? err : new Error(String(err)), next);
+        this.#reportError(err instanceof Error ? err : new Error(String(err)), next);
       }
     }
   };
 
   readonly #handleMessage = (ev: unknown): void => {
     if (this.#disposed) return;
-    const data = ev && typeof ev === 'object' ? (ev as { data?: unknown }).data : undefined;
+    let data: unknown;
+    if (ev && typeof ev === 'object' && !Array.isArray(ev)) {
+      try {
+        data = (ev as { data?: unknown }).data;
+      } catch {
+        data = undefined;
+      }
+    }
     if (typeof data === 'string' || data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
       this.deliverMessage(data);
     } else {
-      this.#onError(new TypeError('WebSocketPort: unsupported MessageEvent.data'), ev);
+      this.#reportError(new TypeError('WebSocketPort: unsupported MessageEvent.data'), ev);
     }
   };
 
   readonly #handleClose = (ev: unknown): void => {
+    this.#linkQuality.setConnected(false);
     this.#queue.length = 0;
     if (this.#notifiedClose) return;
     this.#notifiedClose = true;
-    const code =
-      ev && typeof ev === 'object' && typeof (ev as { code?: unknown }).code === 'number'
-        ? (ev as { code: number }).code
-        : undefined;
-    const reason =
-      ev && typeof ev === 'object' && typeof (ev as { reason?: unknown }).reason === 'string'
-        ? (ev as { reason: string }).reason
-        : undefined;
+    const evObj = ev && typeof ev === 'object' && !Array.isArray(ev) ? ev : null;
+    let rawCode: unknown;
+    let rawReason: unknown;
+    if (evObj) {
+      try {
+        rawCode = (evObj as { code?: unknown }).code;
+        rawReason = (evObj as { reason?: unknown }).reason;
+      } catch {
+        rawCode = undefined;
+        rawReason = undefined;
+      }
+    }
+    const code = typeof rawCode === 'number' && Number.isFinite(rawCode) ? rawCode : undefined;
+    const reason = typeof rawReason === 'string' ? rawReason : undefined;
     try {
       this.#onClose?.(code, reason);
     } catch (err) {
-      this.#onError(err instanceof Error ? err : new Error(String(err)), ev);
+      this.#reportError(err instanceof Error ? err : new Error(String(err)), ev);
     }
   };
 
   readonly #handleSocketError = (ev: unknown): void => {
     if (this.#disposed) return;
     const err = ev instanceof Error ? ev : new Error('WebSocketPort: socket error');
-    this.#onError(err, ev);
+    this.#reportError(err, ev);
   };
 }

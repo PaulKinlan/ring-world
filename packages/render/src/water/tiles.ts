@@ -22,6 +22,10 @@ import {
 } from '@arcward/core';
 import { bakeWaterRippleMipsWithWasm, packWaterTileDataWithWasm } from './wasm.ts';
 
+const GPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+
 export const WATER_SAMPLES = TILE_MATERIAL_SAMPLES; // 65
 export const WATER_SAMPLE_COUNT = WATER_SAMPLES * WATER_SAMPLES;
 /** Maximum surface gradient (m/m) mapped to `slopeNorm = 1.0` for rapids/drop whitewater foam. */
@@ -44,6 +48,7 @@ export interface PackedWaterTile {
   readonly flatSurface: boolean;
   readonly dominantKind: number;
   readonly edgeM: number;
+  readonly allPositiveDepth?: boolean;
 }
 
 const NEIGHBOR_DX = [-1, 0, 1, -1, 1, -1, 0, 1] as const;
@@ -248,7 +253,18 @@ export function packWaterTileData(
     flatSurface,
     dominantKind,
     edgeM,
+    allPositiveDepth: computeAllPositiveDepth(wetCount, surfaceBed),
   };
+}
+
+function computeAllPositiveDepth(wetCount: number, surfaceBed: Float32Array): boolean {
+  if (wetCount < WATER_SAMPLE_COUNT) return false;
+  for (let i = 0; i < surfaceBed.length; i += 4) {
+    if (!((surfaceBed[i] as number) > (surfaceBed[i + 1] as number))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isWet(wKind: Uint8Array, wSurf: Float32Array, idx: number): boolean {
@@ -270,6 +286,8 @@ export interface ResidentWaterTile {
   flatSurface: boolean;
   dominantKind: number;
   lastTouched: number;
+  /** True when every 65x65 texel is wet with positive depth (`surfaceM > bedM`), enabling Early-Z prepass. */
+  allPositiveDepth: boolean;
   /** True when all four direct `(level - 1)` child quadrants are resident wet or known dry. */
   coveredByChildren: boolean;
   surfaceBedCpu: Float32Array;
@@ -278,10 +296,17 @@ export interface ResidentWaterTile {
 
 const MAX_DRY_WATER_KEYS = 1024;
 
-export function waterCacheCapacity(quality: Quality, maxArrayLayers: number): number {
-  // Match TerrainPass's 256-slot high-quality tile cache so high-altitude archipelago views do
-  // not evict visible wet tiles inside the 4.8 km far-fade radius (#1049).
-  const desired = quality === 'high' ? 256 : 96;
+/** Wet-tile slots on every quality tier (see `waterCacheCapacity`). */
+export const WATER_CACHE_SLOTS = 256;
+
+export function waterCacheCapacity(_quality: Quality, maxArrayLayers: number): number {
+  // 256 slots on every tier. A wide sea or tidal flat in view holds more than 96 wet tiles
+  // (the old `low` size), so the LRU kept evicting visible tiles: whole 64-512 m squares of water
+  // vanished to bare sand or fell back to a coarse parent, the blocky "staircase" shorelines
+  // seen on phones (all coarse-pointer devices start on `low`). 256 matches TerrainPass's `low`
+  // cache, which the wet tiles are a subset of, and still fits the 256-layer WebGPU default.
+  // Cost: ~21 MB of texture memory (rgba32float + rgba8unorm, 65x65 per layer) (#1049).
+  const desired = WATER_CACHE_SLOTS;
   const maxLayers = Number.isFinite(maxArrayLayers)
     ? Math.max(1, Math.floor(maxArrayLayers))
     : desired;
@@ -316,13 +341,13 @@ export class GpuWaterTileCache {
         label: 'water.surfaceBed',
         size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: this.#capacity },
         format: 'rgba32float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       metaTex = device.createTexture({
         label: 'water.meta',
         size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: this.#capacity },
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       this.#surfaceBedTex = surfaceBedTex;
       this.#metaTex = metaTex;
@@ -374,13 +399,13 @@ export class GpuWaterTileCache {
         label: 'water.surfaceBed',
         size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: nextCap },
         format: 'rgba32float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       nextMetaTex = this.#device.createTexture({
         label: 'water.meta',
         size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: nextCap },
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       nextSurfaceBedView = nextSurfaceBedTex.createView({ dimension: '2d-array' });
       nextMetaView = nextMetaTex.createView({ dimension: '2d-array' });
@@ -500,6 +525,8 @@ export class GpuWaterTileCache {
     const stamp = ++this.#stamp;
     this.#dryKeys.delete(packed.keyStr);
     let slot = this.#byKey.get(packed.keyStr);
+    const allPositiveDepth =
+      packed.allPositiveDepth ?? computeAllPositiveDepth(packed.wetCount, packed.surfaceBed);
     if (!slot) {
       let layer = this.#slots.indexOf(null);
       if (layer < 0) {
@@ -535,6 +562,7 @@ export class GpuWaterTileCache {
         flatSurface: packed.flatSurface,
         dominantKind: packed.dominantKind,
         lastTouched: stamp,
+        allPositiveDepth,
         coveredByChildren: false,
         surfaceBedCpu: packed.surfaceBed,
         metaCpu: packed.meta,
@@ -553,6 +581,7 @@ export class GpuWaterTileCache {
       slot.wetU1Frac = packed.wetU1Frac;
       slot.flatSurface = packed.flatSurface;
       slot.dominantKind = packed.dominantKind;
+      slot.allPositiveDepth = allPositiveDepth;
       slot.surfaceBedCpu = packed.surfaceBed;
       slot.metaCpu = packed.meta;
     }
@@ -759,7 +788,7 @@ export function createWaterRippleTexture(device: GPUDevice): {
       size: { width: RIPPLE_TEX_SIZE, height: RIPPLE_TEX_SIZE },
       mipLevelCount: RIPPLE_TEX_MIPS,
       format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
     });
     const sampler = device.createSampler({
       label: 'water.rippleRepeat',

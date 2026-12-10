@@ -250,9 +250,9 @@ export class ReflectionProbe {
   readonly #dummySkyTex: GPUTexture;
   readonly #dummySkyView: GPUTextureView;
   readonly #uniforms: GPUBuffer[] = [];
-  #bakeBindGroup: GPUBindGroup;
-  #boundSkyView: GPUTextureView;
-  #boundSkySampler: GPUSampler;
+  #bakeBindGroup: GPUBindGroup | null = null;
+  #boundSkyView: GPUTextureView | null;
+  #boundSkySampler: GPUSampler | null;
   #lastUseSkyView = false;
   #lastSkyViewRevision = -1;
   readonly #filterBindGroups: GPUBindGroup[] = [];
@@ -268,6 +268,19 @@ export class ReflectionProbe {
 
   constructor(device: GPUDevice) {
     this.#device = device;
+    const computeVisibility = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x4;
+    const uniformUsage =
+      typeof GPUBufferUsage !== 'undefined'
+        ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        : 0x0040 | 0x0008;
+    const probeTexUsage =
+      typeof GPUTextureUsage !== 'undefined'
+        ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING
+        : 0x04 | 0x08;
+    const dummySkyUsage =
+      typeof GPUTextureUsage !== 'undefined'
+        ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+        : 0x04 | 0x02;
     let texture: GPUTexture | null = null;
     let dummySkyTex: GPUTexture | null = null;
     try {
@@ -276,7 +289,7 @@ export class ReflectionProbe {
         size: { width: PROBE_SIZE, height: PROBE_SIZE },
         mipLevelCount: PROBE_MIPS,
         format: PROBE_FORMAT,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+        usage: probeTexUsage,
       });
       this.texture = texture;
       this.view = texture.createView({
@@ -305,7 +318,7 @@ export class ReflectionProbe {
           device.createBuffer({
             label: `reflections.probe.u${m}`,
             size: PROBE_PARAMS_BYTES,
-            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+            usage: uniformUsage,
           }),
         );
       }
@@ -314,7 +327,7 @@ export class ReflectionProbe {
         label: 'reflections.probe.dummySky',
         size: { width: 1, height: 1 },
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: dummySkyUsage,
       });
       this.#dummySkyTex = dummySkyTex;
       device.queue.writeTexture(
@@ -327,14 +340,14 @@ export class ReflectionProbe {
       const filterLayout = device.createBindGroupLayout({
         label: 'reflections.probe.shared',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 0, visibility: computeVisibility, buffer: { type: 'uniform' } },
           {
             binding: 1,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: computeVisibility,
             storageTexture: { access: 'write-only', format: PROBE_FORMAT },
           },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 2, visibility: computeVisibility, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: computeVisibility, sampler: { type: 'filtering' } },
         ],
       });
       this.#sharedLayout = filterLayout;
@@ -373,6 +386,8 @@ export class ReflectionProbe {
       dummySkyTex?.destroy();
       for (const u of this.#uniforms) u.destroy();
       this.#uniforms.length = 0;
+      this.#filterBindGroups.length = 0;
+      this.#mipViews.length = 0;
       texture?.destroy();
       throw err;
     }
@@ -408,7 +423,7 @@ export class ReflectionProbe {
     skySampler: GPUSampler | null = null,
     skyViewRevision = 0,
   ): boolean {
-    if (this.#destroyed) return false;
+    if (this.#destroyed || !light?.ring || !light.sunDir || !light.sunColor) return false;
     const safeCamUM = finiteOr(camUM, 0);
     const safeCamHM = finiteOr(camHM, 0);
     const useSkyView =
@@ -473,7 +488,7 @@ export class ReflectionProbe {
 
   /** Dispatches mip-0 bake and mip 1..4 octahedral pre-filtering inside an open compute pass. */
   encodeIntoPass(pass: GPUComputePassEncoder): void {
-    if (this.#destroyed || !this.#pendingDispatch) return;
+    if (this.#destroyed || !this.#pendingDispatch || !this.#bakeBindGroup || !pass) return;
     this.#pendingDispatch = false;
     this.#rebuildCount++;
     const wg0 = Math.ceil(PROBE_SIZE / PROBE_WG_SIZE);
@@ -494,8 +509,15 @@ export class ReflectionProbe {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#pendingDispatch = false;
+    this.#lastLight = null;
+    this.#boundSkyView = null;
+    this.#boundSkySampler = null;
+    this.#bakeBindGroup = null;
+    this.#filterBindGroups.length = 0;
+    this.#mipViews.length = 0;
     this.texture.destroy();
     this.#dummySkyTex.destroy();
     for (const u of this.#uniforms) u.destroy();
+    this.#uniforms.length = 0;
   }
 }

@@ -1,7 +1,7 @@
 // Per-texel plant-cover sampling and non-destructive band overlay over `OverviewData`
 // (task `worldgen-overview-plants`, design 03, 04 & 12). Pure Layer-4 exact arithmetic with
 // zero per-texel heap allocations in the inner loop.
-import { floorMod, type OverviewData } from '@arcward/core';
+import { floorMod, type OverviewData, type RingSpec } from '@arcward/core';
 import { clamp, smoothstep } from '@arcward/detmath';
 import { ECOLOGY_Q_MAX, type EcologyGrid, sampleEcologyInto } from '../../ecology/index.ts';
 import {
@@ -48,6 +48,43 @@ export interface OverviewPlantBlendOptions {
   readonly maxBlend?: number;
   /** Positive half-saturation constant (`> 0`). Default `OVERVIEW_PLANT_HALF_SAT`. */
   readonly halfSat?: number;
+  /**
+   * Optional explicit O'Neill Option B land/window pair count (`> 0` keeps transparent window
+   * strips & raised longitudinal steel mullions completely free of canopy tinting).
+   */
+  readonly optionBBandPairs?: number;
+  /** Optional `RingSpec` slice used to infer Option B `3L+3W` window strips automatically. */
+  readonly spec?: Pick<RingSpec, 'ends' | 'bands' | 'generator'>;
+}
+
+/**
+ * Resolves the active Option B alternating land/window pair count for overview plant tinting:
+ * - Explicit finite `optionBBandPairs > 0` -> clamped to `[1, 12]`.
+ * - Otherwise from `spec` (`ends === 'caps'`): even `bands >= 2` -> `bands / 2`, odd `bands >= 3`
+ *   -> `bands`, omitted or `<= 1` -> `3` on `'oneill-banded-v1'` and `0` (Option A) otherwise.
+ * - Always `0` for open rings (`ends !== 'caps'`) or omitted options.
+ */
+export function resolveOverviewPlantOptionBBandPairs(
+  opts?: Readonly<Pick<OverviewPlantBlendOptions, 'optionBBandPairs' | 'spec'>>,
+): number {
+  if (!opts) return 0;
+  const direct = opts.optionBBandPairs;
+  if (typeof direct === 'number' && Number.isFinite(direct)) {
+    const n = Math.floor(direct);
+    return n > 0 ? Math.min(12, n) : 0;
+  }
+  const spec = opts.spec;
+  if (spec?.ends !== 'caps') return 0;
+  const isBandedGen =
+    typeof spec.generator === 'string' && spec.generator.trim() === 'oneill-banded-v1';
+  const raw = spec.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const n = Math.floor(raw);
+    if (n <= 1) return isBandedGen ? 3 : 0;
+    const pairs = n % 2 === 0 ? n / 2 : n;
+    return Math.min(12, Math.max(1, pairs));
+  }
+  return isBandedGen ? 3 : 0;
 }
 
 export interface ApplyOverviewPlantsOptions extends OverviewPlantBlendOptions {
@@ -255,6 +292,14 @@ export function sampleOverviewPlantColorInto(
     densityScratch,
     'sampleOverviewPlantColorInto',
   );
+  const optionBBandPairs = resolveOverviewPlantOptionBBandPairs(opts);
+  if (
+    optionBBandPairs > 0 &&
+    Number.isFinite(sNorm) &&
+    floorMod(floorMod(sNorm, 1) * optionBBandPairs, 1) >= 0.5
+  ) {
+    return resetSample(out);
+  }
   return sampleOverviewPlantColorUnchecked(
     grid,
     palette,
@@ -506,8 +551,9 @@ function applyOverviewPlantsCore(
   const cols = grid.layout.cols;
   const rows = grid.layout.rows;
   const cur = grid.current;
+  const optionBBandPairs = resolveOverviewPlantOptionBBandPairs(opts);
 
-  if (allowWasm) {
+  if (allowWasm && optionBBandPairs === 0) {
     const wasmStatus = applyOverviewPlantsWasm(
       cur,
       cols,
@@ -624,6 +670,7 @@ function applyOverviewPlantsCore(
     }
 
     const rowBaseIdx = (y - r0) * width;
+    const invWidth = 1 / width;
 
     for (let x = 0; x < width; x++) {
       const idx = rowBaseIdx + x;
@@ -637,7 +684,9 @@ function applyOverviewPlantsCore(
       let nG = bG;
       let nB = bB;
 
-      if (bA !== 255) {
+      const inOptionBWindow =
+        optionBBandPairs > 0 && floorMod((x + 0.5) * invWidth * optionBBandPairs, 1) >= 0.5;
+      if (bA !== 255 && !inOptionBWindow) {
         const h = baseHeights[idx] as number;
         if (h > waterLevelM) {
           const heightAboveWaterM = h - waterLevelM;

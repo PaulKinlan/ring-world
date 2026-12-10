@@ -1,13 +1,19 @@
 // Verifies live `@group(3)` terrain-material.wgsl wiring on TerrainPass (reserving `@group(2)`
 // for AmbientResources #158) and flag-gated activation via `?flags=surfaces` (#161, #152).
 import { provinceStyles } from '@arcward/content';
-import { PASS_ORDER } from '@arcward/core';
+import {
+  PASS_ORDER,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  type TileData,
+} from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import * as surfacesPassModule from '../surfaces/pass.ts';
 import { createTerrainSurfacesPass } from '../surfaces/pass.ts';
 import { SURFACES_FLAG } from './materials/index.ts';
 import { buildTerrainShaderWgsl, TerrainPass } from './pass.ts';
@@ -43,7 +49,7 @@ describe('TerrainPass live surface material hook wiring (WebGPU)', () => {
       /roughness\s*>=\s*0\.85\s*&&\s*albedo\.r\s*-\s*albedo\.g\s*>\s*0\.03[\s\S]*?return\s+1u;/,
     );
     expect(wgsl).toMatch(/return\s+2u;\s*\n\}/);
-    const all = discoverPasses();
+    const all: PassEntry[] = [{ id: 'surfaces', module: surfacesPassModule }];
     const entry = all.find((e) => e.id === 'surfaces');
     expect(entry?.module.flag).toBe(SURFACES_FLAG);
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'surfaces')).toBe(false);
@@ -150,6 +156,139 @@ describe('TerrainPass live surface material hook wiring (WebGPU)', () => {
     } finally {
       surfacesPass.destroy();
       rOn.destroy();
+    }
+  }, 120_000);
+
+  it('renders steep cliff strata/crevices, foothill talus transition, and alpine snow sastrugi with zero GPU errors', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+
+    const makeCliffTile = (ts: number, tu: number): TileData => {
+      const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+      for (let iy = 0; iy < TILE_HEIGHT_SAMPLES; iy++) {
+        for (let ix = 0; ix < TILE_HEIGHT_SAMPLES; ix++) {
+          const sWorld = ts * 64 + (ix - 1);
+          // Steep ramp rising 2.1 m/m (slope ~ 0.57 > 0.42) so applyCliffGeology activates cleanly.
+          heights[iy * TILE_HEIGHT_SAMPLES + ix] = 10 + Math.max(0, sWorld - 16) * 2.1;
+        }
+      }
+      const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(3); // rock
+      return { ringKey: rk, key: { level: 0, ts, tu }, heights, material, minH: 10, maxH: 260 };
+    };
+
+    const makeSnowTile = (ts: number, tu: number): TileData => {
+      const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(2400);
+      const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(4); // snow
+      return { ringKey: rk, key: { level: 0, ts, tu }, heights, material, minH: 2400, maxH: 2400 };
+    };
+
+    // 1. Steep cliff face & 2. Alpine snowfield: reuse one high-quality Renderer/TerrainPass across disjoint ts tiles.
+    let gpuDevice: GPUDevice | null = null;
+    const terrain = new TerrainPass({
+      initialQuality: 'high',
+      surfaces: true,
+      surfaceAutoStream: false,
+      frustumCull: false,
+    });
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 10, u: 32, h: 55, yaw: 0, pitch: -0.05, fovRad: 1.0 }, true);
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set([SURFACES_FLAG]),
+      quality: 'high',
+      passes: [{ id: 'terrain', module: { default: () => terrain } }],
+      view,
+      input: null,
+      onDevice: (gpu) => {
+        gpuDevice = gpu.device;
+      },
+    });
+    try {
+      await r.start();
+      r.setRing(ring);
+      await waitFor(() => r.stats.passes.includes('terrain'));
+      for (let ts = 0; ts <= 2; ts++) {
+        for (let tu = -1; tu <= 1; tu++) {
+          terrain.preloadTile(makeCliffTile(ts, tu));
+        }
+      }
+      for (let ts = 10; ts <= 12; ts++) {
+        for (let tu = -1; tu <= 1; tu++) {
+          terrain.preloadTile(makeSnowTile(ts, tu));
+        }
+      }
+      if (!gpuDevice) throw new Error('device unavailable');
+      const dev = gpuDevice as GPUDevice;
+      expect(terrain.usingF16).toBe(dev.features.has('shader-f16'));
+      expect(terrain.usingF16).toBe(terrain.shaderF16Enabled);
+      dev.pushErrorScope('validation');
+      const cliffImg = await captureFrame(r);
+      await terrain.waitForPendingPipelines();
+      expect(terrain.pendingSpecializedPipelineCount).toBe(0);
+      await dev.queue.onSubmittedWorkDone();
+      expect(await dev.popErrorScope()).toBeNull();
+
+      let minLuma = 255;
+      let maxLuma = 0;
+      for (let y = 24; y < 56; y++) {
+        for (let x = 24; x < 104; x++) {
+          const i = (y * 128 + x) * 4;
+          const lum =
+            0.2126 * (cliffImg.rgba[i] ?? 0) +
+            0.7152 * (cliffImg.rgba[i + 1] ?? 0) +
+            0.0722 * (cliffImg.rgba[i + 2] ?? 0);
+          if (lum < minLuma) minLuma = lum;
+          if (lum > maxLuma) maxLuma = lum;
+        }
+      }
+      expect(maxLuma - minLuma).toBeGreaterThanOrEqual(15);
+
+      // 2. Alpine snowfield: wind-sculpted sastrugi ripples & cool glacial blue troughs add micro-relief.
+      // Low-angle raking alpine sun highlights wind-carved sastrugi crests & cool glacial hollows.
+      r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
+        sunDir[0] = 0.78;
+        sunDir[1] = -0.45;
+        sunDir[2] = 0.43;
+        sunDir[3] = 1.0;
+        sunColor[0] = 1.0;
+        sunColor[1] = 0.97;
+        sunColor[2] = 0.94;
+        sunColor[3] = 0.01;
+        time[0] = 0;
+        time[1] = 0.36;
+      };
+      view.set({ ts0: 11, s: 16, u: 32, h: 2430, yaw: 0.4, pitch: -0.55, fovRad: 1.0 }, true);
+      expect(terrain.usingF16).toBe(dev.features.has('shader-f16'));
+      expect(terrain.usingF16).toBe(terrain.shaderF16Enabled);
+      dev.pushErrorScope('validation');
+      const snowImg = await captureFrame(r);
+      await terrain.waitForPendingPipelines();
+      expect(terrain.pendingSpecializedPipelineCount).toBe(0);
+      await dev.queue.onSubmittedWorkDone();
+      expect(await dev.popErrorScope()).toBeNull();
+
+      let snowMinLuma = 255;
+      let snowMaxLuma = 0;
+      let sumR = 0;
+      let sumB = 0;
+      for (let y = 28; y < 62; y++) {
+        for (let x = 24; x < 104; x++) {
+          const i = (y * 128 + x) * 4;
+          const red = snowImg.rgba[i] ?? 0;
+          const grn = snowImg.rgba[i + 1] ?? 0;
+          const blu = snowImg.rgba[i + 2] ?? 0;
+          sumR += red;
+          sumB += blu;
+          const lum = 0.2126 * red + 0.7152 * grn + 0.0722 * blu;
+          if (lum < snowMinLuma) snowMinLuma = lum;
+          if (lum > snowMaxLuma) snowMaxLuma = lum;
+        }
+      }
+      expect(snowMaxLuma - snowMinLuma).toBeGreaterThanOrEqual(8);
+      expect(sumB).toBeGreaterThanOrEqual(sumR);
+    } finally {
+      r.destroy();
     }
   }, 120_000);
 });

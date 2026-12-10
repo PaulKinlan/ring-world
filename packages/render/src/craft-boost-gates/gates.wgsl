@@ -3,6 +3,17 @@
 // glowing chevrons and metallic ring rim composite cleanly with reversed-Z depth occlusion.
 
 const GATE_TWO_PI: f32 = 6.283185307179586;
+const BG_HDR_CAP: f32 = 1.65;
+
+// IEEE-754 NaN/+Inf-safe hue-preserving f32 HDR cap (avoids Metal 3 f16 overflow/NaN).
+fn clampBoostGateHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let finite = min(select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  if (peak > BG_HDR_CAP && peak > 1e-6) {
+    return finite * (BG_HDR_CAP / peak);
+  }
+  return finite;
+}
 
 struct GateInstance {
   // xyz: camera-relative gate center (m), w: stateCode (0=upcoming, 1=next, 2=cleared)
@@ -100,11 +111,17 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> Gat
 
 @fragment
 fn fs(frag: GateVOut) -> @location(0) vec4<f32> {
-  if (frag.distFade <= 0.002) {
+  let safeDistFade = clamp(select(0.0, frag.distFade, frag.distFade >= 0.0), 0.0, 1.0);
+  if (safeDistFade <= 0.002) {
     return vec4<f32>(0.0);
   }
 
-  // Reversed-Z occlusion check against terrain/opaque depth buffer.
+  let r2 = dot(frag.uv, frag.uv);
+  if (!(r2 >= 0.3844 && r2 <= 1.0)) {
+    return vec4<f32>(0.0);
+  }
+
+  // Reversed-Z occlusion check against terrain/opaque depth buffer (zero discard for Metal TBDR Early-Z).
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
   if (dims.x > 0 && dims.y > 0) {
     let px = clamp(vec2<i32>(frag.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
@@ -114,41 +131,50 @@ fn fs(frag: GateVOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let r = length(frag.uv);
-  if (r > 1.0 || r < 0.62) {
-    return vec4<f32>(0.0);
-  }
+  let r = gf16(sqrt(clamp(r2, 0.3844, 1.0)));
 
   // Ring annulus band [0.70, 0.94] plus outer halo + directional inner chevrons.
-  let ringBand = (1.0 - smoothstep(0.90, 0.96, r)) * smoothstep(0.68, 0.74, r);
-  let halo = exp(-(r - 0.82) * (r - 0.82) * 55.0);
+  let ringBand =
+    (gf16(1.0) - smoothstep(gf16(0.90), gf16(0.96), r)) * smoothstep(gf16(0.68), gf16(0.74), r);
+  let dr = r - gf16(0.82);
+  let halo = exp(-dr * dr * gf16(55.0));
 
-  // Octagonal / chevron tick modulation without trig singularities.
-  let ax = abs(frag.uv.x);
-  let ay = abs(frag.uv.y);
-  let chevronWave = 0.5 + 0.5 * cos((ax - ay) * 14.0 - frag.phase);
-  let chevronBoost = smoothstep(0.55, 0.95, chevronWave) * smoothstep(0.70, 0.78, r) * (1.0 - smoothstep(0.86, 0.92, r));
+  // Octagonal / chevron tick modulation without trig singularities (phase trig stays in f32).
+  let ax = gf16(clamp(abs(frag.uv.x), 0.0, 1.0));
+  let ay = gf16(clamp(abs(frag.uv.y), 0.0, 1.0));
+  let chevronWave = gf16(0.5 + 0.5 * cos(f32(ax - ay) * 14.0 - frag.phase));
+  let chevronBoost =
+    smoothstep(gf16(0.55), gf16(0.95), chevronWave) *
+    smoothstep(gf16(0.70), gf16(0.78), r) *
+    (gf16(1.0) - smoothstep(gf16(0.86), gf16(0.92), r));
 
   // Color palette: state 1 = next (cyan/gold HDR), state 2 = cleared (calm green), state 0 = upcoming (warm amber-cyan).
   let isNext = frag.stateCode > 0.5 && frag.stateCode < 1.5;
   let isCleared = frag.stateCode >= 1.5;
 
-  let upcomingRgb = vec3<f32>(0.22, 0.58, 0.78) + vec3<f32>(0.35, 0.25, 0.06) * chevronBoost;
-  let nextRgb = vec3<f32>(0.25, 0.95, 1.15) + vec3<f32>(1.1, 0.72, 0.15) * chevronBoost;
-  let clearedRgb = vec3<f32>(0.18, 0.72, 0.42);
+  let upcomingRgb = gvec3(0.22, 0.58, 0.78) + gvec3(0.35, 0.25, 0.06) * chevronBoost;
+  let nextRgb = gvec3(0.25, 0.95, 1.15) + gvec3(1.1, 0.72, 0.15) * chevronBoost;
+  let clearedRgb = gvec3(0.18, 0.72, 0.42);
 
   let baseRgb = select(
     select(upcomingRgb, nextRgb, isNext),
     clearedRgb,
     isCleared,
   );
-  let stateAlphaScale = select(
+  let stateAlphaScale = gf16(select(
     select(0.45, 0.92, isNext),
     0.22,
     isCleared,
-  );
+  ));
 
-  let alpha = clamp((ringBand * 0.88 + halo * 0.35) * stateAlphaScale * frag.distFade, 0.0, 0.96);
-  let rgb = baseRgb * alpha * select(1.15, 1.75, isNext);
-  return vec4<f32>(rgb, alpha);
+  let alpha = clamp(
+    (ringBand * gf16(0.88) + halo * gf16(0.35)) * stateAlphaScale * gf16(safeDistFade),
+    gf16(0.0),
+    gf16(0.96),
+  );
+  let rgb = baseRgb * alpha * gf16(select(1.15, 1.75, isNext));
+  let safeRgb = clampBoostGateHdr(vec3<f32>(f32(rgb.x), f32(rgb.y), f32(rgb.z)));
+  let safeAlphaF32 = f32(alpha);
+  let safeAlpha = select(0.0, clamp(safeAlphaF32, 0.0, 0.96), safeAlphaF32 >= 0.0);
+  return vec4<f32>(safeRgb, safeAlpha);
 }

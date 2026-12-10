@@ -6,11 +6,19 @@ import {
   floorMod,
   type Ground,
   INPUT_BUTTONS,
+  type RingEnds,
+  type RingOverrides,
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
+  type WorldGeneratorId,
 } from '@arcward/core';
-import { presets, ringKey as ringKeyForSpec, ringSpecFromName } from '@arcward/ringspec';
+import {
+  cylinderPresets,
+  presets,
+  ringKey as ringKeyForSpec,
+  ringSpecFromName,
+} from '@arcward/ringspec';
 import {
   type CairnKind,
   createWorld,
@@ -47,19 +55,54 @@ export interface CachedRingRuntime {
 
 const ringCache = new Map<string, CachedRingRuntime>();
 
-/** Resolves a ring key / preset name deterministically via `@arcward/ringspec` with bounded LRU cache. */
-export function resolveRingRuntime(rawKey: string): CachedRingRuntime | null {
+export interface RingHabitatOverrides {
+  readonly ends?: RingEnds;
+  readonly bands?: number;
+  readonly generator?: WorldGeneratorId;
+}
+
+function resolvePresetOverrides(key: string): RingOverrides | undefined {
+  if (Object.hasOwn(presets, key)) return presets[key];
+  if (key === 'island-three' || key === 'islandthree') return cylinderPresets.islandThree;
+  if (key === 'island-three-banded' || key === 'islandthree-banded') {
+    return {
+      ...cylinderPresets.islandThree,
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+  }
+  if (key === 'rama') return cylinderPresets.rama;
+  return undefined;
+}
+
+/** Resolves a ring key / preset (incl. O'Neill cylinder presets) deterministically with bounded LRU cache. */
+export function resolveRingRuntime(
+  rawKey: string,
+  overrides?: RingHabitatOverrides,
+): CachedRingRuntime | null {
   const key = parseRingKey(rawKey);
   if (!key) return null;
-  const cached = ringCache.get(key);
+  const cacheKey = overrides
+    ? `${key}|${overrides.ends ?? ''}|${overrides.bands ?? ''}|${overrides.generator ?? ''}`
+    : key;
+  const cached = ringCache.get(cacheKey);
   if (cached) {
     // Refresh LRU position.
-    ringCache.delete(key);
-    ringCache.set(key, cached);
+    ringCache.delete(cacheKey);
+    ringCache.set(cacheKey, cached);
     return cached;
   }
-  const preset = Object.hasOwn(presets, key) ? presets[key] : undefined;
-  const { spec } = ringSpecFromName(key, preset);
+  const basePreset = resolvePresetOverrides(key);
+  const mergedOverrides: RingOverrides | undefined =
+    basePreset || overrides
+      ? {
+          ...basePreset,
+          ...(overrides?.ends ? { ends: overrides.ends } : {}),
+          ...(overrides?.bands !== undefined ? { bands: overrides.bands } : {}),
+          ...(overrides?.generator ? { generator: overrides.generator } : {}),
+        }
+      : undefined;
+  const { spec } = ringSpecFromName(key, mergedOverrides);
   const ctx = ringContext(spec);
   const ground = groundFor(ctx);
   const entry: CachedRingRuntime = {
@@ -72,7 +115,7 @@ export function resolveRingRuntime(rawKey: string): CachedRingRuntime | null {
     const oldest = ringCache.keys().next().value;
     if (oldest !== undefined) ringCache.delete(oldest);
   }
-  ringCache.set(key, entry);
+  ringCache.set(cacheKey, entry);
   return entry;
 }
 
@@ -283,6 +326,7 @@ async function hydrateRegionOpsFromD1(
 
 export interface HeadlessMcpSessionOptions {
   readonly ringKey: string;
+  readonly habitat?: RingHabitatOverrides;
   readonly pos?: RingPos;
   readonly yawDeg?: number;
   readonly pitchDeg?: number;
@@ -305,7 +349,7 @@ export async function createHeadlessMcpSession(
   opts: HeadlessMcpSessionOptions,
   env: Env,
 ): Promise<HeadlessMcpSession | null> {
-  const runtime = resolveRingRuntime(opts.ringKey);
+  const runtime = resolveRingRuntime(opts.ringKey, opts.habitat);
   if (!runtime) return null;
 
   const world = createWorld([SIGNAL_CAIRNS_FLAG, ECHO_STONES_FLAG, 'no-sim-water']);

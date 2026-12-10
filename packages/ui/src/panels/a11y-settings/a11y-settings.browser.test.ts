@@ -116,16 +116,57 @@ describe('ui/panels/a11y-settings Chromium', () => {
     );
     rmBtn?.click();
     expect(uiRoot.getAttribute('data-aw-reduced-motion')).toBe('true');
+
+    // Motor & input accessibility controls: hold-vs-toggle, survey aim-assist, one-handed preset.
+    const holdToggleBtn = host.querySelector<HTMLButtonElement>(
+      'button.aw-a11y-toggle[data-pref="holdToToggleInput"]',
+    );
+    expect(holdToggleBtn).toBeTruthy();
+    holdToggleBtn?.click();
+    expect(holdToggleBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(uiRoot.getAttribute('data-aw-hold-toggle')).toBe('true');
+
+    const wideAssistBtn = host.querySelector<HTMLButtonElement>(
+      'button.aw-a11y-preset[data-survey-assist="wide"]',
+    );
+    expect(wideAssistBtn).toBeTruthy();
+    wideAssistBtn?.click();
+    expect(wideAssistBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(uiRoot.getAttribute('data-aw-survey-assist')).toBe('wide');
+
+    const leftHandBtn = host.querySelector<HTMLButtonElement>(
+      'button.aw-a11y-preset[data-one-handed="left-hand"]',
+    );
+    expect(leftHandBtn).toBeTruthy();
+    leftHandBtn?.click();
+    expect(leftHandBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(uiRoot.getAttribute('data-aw-one-handed')).toBe('left-hand');
+    expect(host.querySelector('.aw-a11y-hint')?.textContent).toContain('Q/E turn');
+    if (leftHandBtn) {
+      const st = getComputedStyle(leftHandBtn);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
     expect(changes.at(-1)?.uiScale).toBe(1.5);
     expect(changes.at(-1)?.highContrast).toBe(true);
     expect(changes.at(-1)?.reducedMotion).toBe(true);
-    expect(window.localStorage.getItem(A11Y_SETTINGS_STORAGE_KEY)).toContain('"highContrast":true');
+    expect(changes.at(-1)?.holdToToggleInput).toBe(true);
+    expect(changes.at(-1)?.surveyAimAssist).toBe('wide');
+    expect(changes.at(-1)?.oneHandedPreset).toBe('left-hand');
+    const savedRaw = window.localStorage.getItem(A11Y_SETTINGS_STORAGE_KEY) ?? '';
+    expect(savedRaw).toContain('"highContrast":true');
+    expect(savedRaw).toContain('"holdToToggleInput":true');
+    expect(savedRaw).toContain('"surveyAimAssist":"wide"');
+    expect(savedRaw).toContain('"oneHandedPreset":"left-hand"');
 
-    // Reset restores defaults and clears override tokens.
+    // Reset restores defaults and clears override tokens including motor settings.
     const resetBtn = host.querySelector<HTMLButtonElement>('button.aw-a11y-reset');
     resetBtn?.click();
     expect(uiRoot.style.getPropertyValue('--aw-scale')).toBe('1.00');
     expect(uiRoot.hasAttribute('data-aw-hc')).toBe(false);
+    expect(uiRoot.hasAttribute('data-aw-hold-toggle')).toBe(false);
+    expect(uiRoot.hasAttribute('data-aw-survey-assist')).toBe(false);
+    expect(uiRoot.hasAttribute('data-aw-one-handed')).toBe(false);
 
     // .aw-clean hides host cleanly.
     uiRoot.classList.add('aw-clean');

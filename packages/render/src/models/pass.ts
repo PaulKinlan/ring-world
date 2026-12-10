@@ -15,8 +15,10 @@
 // - Zero instances: no render pass is opened and nothing is uploaded, so the frame is the
 //   same as without this pass. `encode` allocates nothing in steady state.
 import {
+  absS,
   type DecodedModel,
   type FrameContext,
+  floorMod,
   MODEL_INSTANCE_FIELD,
   MODEL_INSTANCE_STRIDE,
   MODEL_LOD_COUNT,
@@ -26,10 +28,15 @@ import {
   RENDER_TARGETS,
   type RenderPass,
   type RenderPassFactory,
+  type RingPos,
   type RingSpec,
 } from '@arcward/core';
 import { AmbientResources } from '../ambient/resources.ts';
-import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  applySharedColorViewport,
+  type FrameHookPass,
+  type HifiFrameContext,
+} from '../frame/hifi-hooks.ts';
 import {
   registerShadowCaster,
   SHADOW_DEPTH_STENCIL,
@@ -38,6 +45,7 @@ import {
   shadowCasterLayout,
 } from '../shadows/casters.ts';
 import { ShadowResources } from '../shadows/resources.ts';
+import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   createLodPick,
   ditherKeepRange,
@@ -55,11 +63,11 @@ import {
 } from './material/index.ts';
 import { modelMaterialRolesWord } from './material/names.ts';
 import {
+  buildModelShaderWgsl,
   MODEL_AMBIENT_GROUP,
   MODEL_CASTER_WGSL,
   MODEL_GROUP,
   MODEL_MATERIAL_GROUP,
-  MODEL_SHADER_WGSL,
   MODEL_SHADOW_GROUP,
 } from './model.wgsl.ts';
 import {
@@ -82,6 +90,60 @@ const ROLE_SEED_MAX = 1 - 2 ** -14;
 /** Most instances `setInstances` takes; more are ignored. Each may be drawn twice. */
 export const MAX_MODEL_INSTANCES = 16384;
 
+/** O'Neill Option B glass-bay seam safety margin (fraction of cylinder circumference). */
+export const MODEL_ONEILL_SEAM_MARGIN = 0.015;
+
+const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
+
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_INDEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
+const GPU_BUF_VERTEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.VERTEX : 0x0020;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+
+/**
+ * Returns the O'Neill Option B glass/land band pair count for `ring`, normalizing defaulted
+ * `oneill-banded-v1` closed cylinders (omitted `bands`) to `3` pairs (`3L + 3W`).
+ */
+export function modelOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || typeof ring !== 'object') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  if (ring.ends === 'caps' && ring.generator === 'oneill-banded-v1' && ring.bands === undefined) {
+    return 3;
+  }
+  return 0;
+}
+
+/**
+ * Returns `true` when `pos` falls inside an O'Neill Option B transparent glass window strip
+ * (normalizing explicit even `6`, odd `3`, and defaulted `oneill-banded-v1` omitted `bands`
+ * -> `3L + 3W`, multi-tile `absS(pos)` + `floorMod` safe, with `MODEL_ONEILL_SEAM_MARGIN`
+ * clearance) so hero GLB models never float on glass.
+ */
+export function isModelPlacementInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos,
+): boolean {
+  if (!ring || typeof ring !== 'object') return false;
+  const explicitPairs = windowBandPairCount(ring);
+  const pairs = modelOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!Number.isFinite(circ) || circ <= 0) return false;
+  const rawS = absS(pos);
+  if (!Number.isFinite(rawS)) return false;
+  const effectiveRing = explicitPairs > 0 ? ring : DEFAULT_BANDED_STRIP;
+  const uNorm = floorMod(rawS, circ) / circ;
+  return (
+    isOneillWindowStrip(effectiveRing, uNorm) ||
+    isOneillWindowStrip(effectiveRing, floorMod(uNorm - MODEL_ONEILL_SEAM_MARGIN, 1)) ||
+    isOneillWindowStrip(effectiveRing, floorMod(uNorm + MODEL_ONEILL_SEAM_MARGIN, 1))
+  );
+}
+
 /**
  * Where an instance's model comes from: the decoded model holding level `lod`, or null when
  * it is not loaded (the pass then tries the other levels, coarser first).
@@ -95,6 +157,8 @@ export interface ModelPassOptions {
   lodBandOctaves?: number;
   /** Optional colour-free material overrides (culture seed, condition, province). */
   material?: Partial<ModelMaterialParams>;
+  /** Accessibility reduced-motion preference (models remain strictly rigid/static). */
+  reducedMotion?: boolean;
 }
 
 export interface ModelManifestOptions {
@@ -132,6 +196,8 @@ const BUCKETS_PER_MODEL = MODEL_LOD_COUNT * CLASSES;
 const INSTANCE_BYTES = MODEL_INSTANCE_STRIDE * 4;
 const MIN_ENTRY_CAPACITY = 256;
 const SPEC_ALL_MASK = 31;
+/** Distance margin above MODEL_DISTANT_MAT_DIST2 (100 m) ensuring every fragment in a macro-only bucket is >= 100 m. */
+const MODEL_MACRO_ONLY_CLEAR_M = 100.5;
 
 interface ModelSpecPipelines {
   readonly pPrepass: GPURenderPipeline;
@@ -139,6 +205,9 @@ interface ModelSpecPipelines {
   readonly pLit: GPURenderPipeline;
   readonly pLitFade: GPURenderPipeline;
   readonly pLitEqual: GPURenderPipeline;
+  readonly pLitMacro: GPURenderPipeline;
+  readonly pLitMacroFade: GPURenderPipeline;
+  readonly pLitMacroEqual: GPURenderPipeline;
 }
 
 interface GpuMesh {
@@ -247,6 +316,8 @@ export class ModelPass implements FrameHookPass {
   readonly #bucketCount = new Uint32Array(MAX_MODELS * BUCKETS_PER_MODEL);
   readonly #bucketStart = new Uint32Array(MAX_MODELS * BUCKETS_PER_MODEL + 1);
   readonly #bucketFill = new Uint32Array(MAX_MODELS * BUCKETS_PER_MODEL);
+  readonly #bucketMacroOnly = new Uint8Array(MAX_MODELS * MODEL_LOD_COUNT);
+  #hasMacroOnlyBuckets = false;
   readonly #radius = new Float32Array(MAX_MODELS);
   readonly #radiusKnown = new Uint8Array(MAX_MODELS);
   readonly #wasmRadii = new Float32Array(MAX_MODELS).fill(-1);
@@ -264,6 +335,9 @@ export class ModelPass implements FrameHookPass {
 
   readonly #meshes = new Map<DecodedModel, GpuMesh>();
   #meshBytes = 0;
+  #usingF16 = false;
+  #reducedMotion = false;
+  readonly #specWaiters = new Set<() => void>();
   readonly #retireBufPrev: GPUBuffer[] = [];
   readonly #retireBufNow: GPUBuffer[] = [];
 
@@ -313,6 +387,41 @@ export class ModelPass implements FrameHookPass {
     this.#thresholds = opts.lodThresholdsPx ?? MODEL_LOD_THRESHOLDS_PX;
     this.#band = opts.lodBandOctaves ?? MODEL_LOD_BAND_OCTAVES;
     this.#materialOverride = opts.material ?? null;
+    this.#reducedMotion = opts.reducedMotion === true;
+  }
+
+  /** Whether reduced-motion accessibility mode is enabled. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Updates reduced-motion accessibility mode (rigid models remain static). */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  /** Whether the active model shader module compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Number of async specialized pipeline masks currently compiling in the background. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#specPending.size;
+  }
+
+  /** Resolves once all in-flight specialized async pipeline compiles settle (or pass is destroyed). */
+  waitForPendingPipelines(): Promise<void> {
+    if (this.#specPending.size === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.#specWaiters.add(resolve);
+    });
+  }
+
+  #notifySpecWaiters(): void {
+    if (this.#specPending.size !== 0) return;
+    for (const resolve of this.#specWaiters) resolve();
+    this.#specWaiters.clear();
   }
 
   /**
@@ -413,24 +522,29 @@ export class ModelPass implements FrameHookPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
       });
       const materialLayout = createModelMaterialBindGroupLayout(device, 0);
 
-      const module = device.createShaderModule({ label: 'models', code: MODEL_SHADER_WGSL });
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const module = device.createShaderModule({
+        label: 'models',
+        code: buildModelShaderWgsl(undefined, hasF16),
+      });
       const casterModule = device.createShaderModule({
         label: 'models.shadow',
         code: MODEL_CASTER_WGSL,
@@ -539,12 +653,12 @@ export class ModelPass implements FrameHookPass {
       rolesBuffer = device.createBuffer({
         label: 'models.roles',
         size: this.#roles.byteLength,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
       });
       materialBuffer = device.createBuffer({
         label: 'models.material',
         size: MODEL_MATERIAL_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       const materialBindGroup = device.createBindGroup({
         label: 'models.material',
@@ -553,6 +667,7 @@ export class ModelPass implements FrameHookPass {
       });
       this.#shadows = shadows;
       this.#ambient = ambient;
+      this.#usingF16 = hasF16;
       this.#groupLayout = groupLayout;
       this.#rolesBuffer = rolesBuffer;
       this.#rolesDirty = true;
@@ -621,7 +736,6 @@ export class ModelPass implements FrameHookPass {
   }
 
   #ensureSpec(mask: number): void {
-    if (mask === SPEC_ALL_MASK) return;
     if (this.#specPipes.has(mask) || this.#specPending.has(mask)) return;
     const device = this.#device;
     const module = this.#shaderModule;
@@ -647,80 +761,148 @@ export class ModelPass implements FrameHookPass {
       MM_HAS_DUST: mask & 8 ? 1 : 0,
       MM_HAS_COVER: mask & 16 ? 1 : 0,
     };
+    const macroConstants: Record<string, number> = {
+      ...constants,
+      MODEL_MACRO_ONLY: 1,
+    };
     const writeDepth: GPUDepthStencilState = {
       format: 'depth32float',
       depthWriteEnabled: true,
       depthCompare: 'greater',
+    };
+    const equalDepth: GPUDepthStencilState = {
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'equal',
     };
     const prepassTargets: GPUColorTargetState[] = [
       { format: RENDER_TARGETS.normalRoughness.format },
       { format: RENDER_TARGETS.motion.format },
     ];
     const litTargets: GPUColorTargetState[] = [{ format: 'rgba16float' }];
+    const reuseBase = mask === SPEC_ALL_MASK;
     try {
       void Promise.all([
+        reuseBase && this.#pPrepass
+          ? Promise.resolve(this.#pPrepass)
+          : device.createRenderPipelineAsync({
+              label: `models.prepass.${mask}`,
+              layout,
+              vertex,
+              fragment: { module, entryPoint: 'fsPrepass', constants, targets: prepassTargets },
+              primitive,
+              depthStencil: writeDepth,
+            }),
+        reuseBase && this.#pPrepassFade
+          ? Promise.resolve(this.#pPrepassFade)
+          : device.createRenderPipelineAsync({
+              label: `models.prepass.fade.${mask}`,
+              layout,
+              vertex,
+              fragment: {
+                module,
+                entryPoint: 'fsPrepassFade',
+                constants,
+                targets: prepassTargets,
+              },
+              primitive,
+              depthStencil: writeDepth,
+            }),
+        reuseBase && this.#pLit
+          ? Promise.resolve(this.#pLit)
+          : device.createRenderPipelineAsync({
+              label: `models.lit.${mask}`,
+              layout,
+              vertex,
+              fragment: { module, entryPoint: 'fs', constants, targets: litTargets },
+              primitive,
+              depthStencil: writeDepth,
+            }),
+        reuseBase && this.#pLitFade
+          ? Promise.resolve(this.#pLitFade)
+          : device.createRenderPipelineAsync({
+              label: `models.lit.fade.${mask}`,
+              layout,
+              vertex,
+              fragment: { module, entryPoint: 'fsFade', constants, targets: litTargets },
+              primitive,
+              depthStencil: writeDepth,
+            }),
+        reuseBase && this.#pLitEqual
+          ? Promise.resolve(this.#pLitEqual)
+          : device.createRenderPipelineAsync({
+              label: `models.lit.equal.${mask}`,
+              layout,
+              vertex,
+              fragment: { module, entryPoint: 'fs', constants, targets: litTargets },
+              primitive,
+              depthStencil: equalDepth,
+            }),
         device.createRenderPipelineAsync({
-          label: `models.prepass.${mask}`,
+          label: `models.lit.macro.${mask}`,
           layout,
           vertex,
-          fragment: { module, entryPoint: 'fsPrepass', constants, targets: prepassTargets },
+          fragment: { module, entryPoint: 'fs', constants: macroConstants, targets: litTargets },
           primitive,
           depthStencil: writeDepth,
         }),
         device.createRenderPipelineAsync({
-          label: `models.prepass.fade.${mask}`,
+          label: `models.lit.macro.fade.${mask}`,
           layout,
           vertex,
-          fragment: { module, entryPoint: 'fsPrepassFade', constants, targets: prepassTargets },
-          primitive,
-          depthStencil: writeDepth,
-        }),
-        device.createRenderPipelineAsync({
-          label: `models.lit.${mask}`,
-          layout,
-          vertex,
-          fragment: { module, entryPoint: 'fs', constants, targets: litTargets },
-          primitive,
-          depthStencil: writeDepth,
-        }),
-        device.createRenderPipelineAsync({
-          label: `models.lit.fade.${mask}`,
-          layout,
-          vertex,
-          fragment: { module, entryPoint: 'fsFade', constants, targets: litTargets },
-          primitive,
-          depthStencil: writeDepth,
-        }),
-        device.createRenderPipelineAsync({
-          label: `models.lit.equal.${mask}`,
-          layout,
-          vertex,
-          fragment: { module, entryPoint: 'fs', constants, targets: litTargets },
-          primitive,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: false,
-            depthCompare: 'equal',
+          fragment: {
+            module,
+            entryPoint: 'fsFade',
+            constants: macroConstants,
+            targets: litTargets,
           },
+          primitive,
+          depthStencil: writeDepth,
+        }),
+        device.createRenderPipelineAsync({
+          label: `models.lit.macro.equal.${mask}`,
+          layout,
+          vertex,
+          fragment: { module, entryPoint: 'fs', constants: macroConstants, targets: litTargets },
+          primitive,
+          depthStencil: equalDepth,
         }),
       ]).then(
-        ([pPrepass, pPrepassFade, pLit, pLitFade, pLitEqual]) => {
+        ([
+          pPrepass,
+          pPrepassFade,
+          pLit,
+          pLitFade,
+          pLitEqual,
+          pLitMacro,
+          pLitMacroFade,
+          pLitMacroEqual,
+        ]) => {
           this.#specPending.delete(mask);
-          if (this.#initGen !== gen || this.#device !== device) return;
+          if (this.#initGen !== gen || this.#device !== device) {
+            this.#notifySpecWaiters();
+            return;
+          }
           this.#specPipes.set(mask, {
             pPrepass,
             pPrepassFade,
             pLit,
             pLitFade,
             pLitEqual,
+            pLitMacro,
+            pLitMacroFade,
+            pLitMacroEqual,
           });
+          this.#notifySpecWaiters();
         },
         () => {
           this.#specPending.delete(mask);
+          this.#notifySpecWaiters();
         },
       );
     } catch {
       this.#specPending.delete(mask);
+      this.#notifySpecWaiters();
     }
   }
 
@@ -776,6 +958,7 @@ export class ModelPass implements FrameHookPass {
 
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
+    if (!ctx.frameUniforms) return;
     this.#prepare(ctx);
     if (this.#visibleEntries === 0) return;
     const shadows = this.#shadows;
@@ -791,30 +974,34 @@ export class ModelPass implements FrameHookPass {
       ? (spec?.pLitEqual ?? this.#pLitEqual)
       : (spec?.pLitFade ?? this.#pLitFade);
     if (!solid || !fade) return;
+    const solidMacro = useEqual ? (spec?.pLitMacroEqual ?? null) : (spec?.pLitMacro ?? null);
+    const fadeMacro = useEqual ? (spec?.pLitMacroEqual ?? null) : (spec?.pLitMacroFade ?? null);
 
     shadows.flush();
     const shared = ctx.sharedColorPass;
     if (useEqual && shared?.hasDepth) {
-      const rawW = ctx.targets?.internalWidth ?? ctx.width;
-      const rawH = ctx.targets?.internalHeight ?? ctx.height;
-      const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-      if (fbW > 0 && fbH > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, fbW, fbH);
-        }
-      }
+      applySharedColorViewport(
+        shared.encoder,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setBindGroup(MODEL_GROUP, bindGroup);
       shared.encoder.setBindGroup(MODEL_SHADOW_GROUP, shadows.bindGroup);
       shared.encoder.setBindGroup(MODEL_AMBIENT_GROUP, ambient.bindGroup);
       shared.encoder.setBindGroup(MODEL_MATERIAL_GROUP, materialBindGroup);
-      this.#stats.drawsLit = this.#drawScreen(shared.encoder, solid, fade);
+      this.#stats.drawsLit = this.#drawScreenLit(
+        shared.encoder,
+        solid,
+        fade,
+        solidMacro,
+        fadeMacro,
+      );
       return;
     }
 
+    if (!ctx.colorView || !ctx.encoder || !ctx.depthView) return;
     let pass: GPURenderPassEncoder | null = null;
     try {
       this.#color.view = ctx.colorView;
@@ -827,17 +1014,27 @@ export class ModelPass implements FrameHookPass {
         desc = this.#passDesc;
       }
       pass = ctx.encoder.beginRenderPass(desc);
+      applySharedColorViewport(
+        pass,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setBindGroup(MODEL_GROUP, bindGroup);
       pass.setBindGroup(MODEL_SHADOW_GROUP, shadows.bindGroup);
       pass.setBindGroup(MODEL_AMBIENT_GROUP, ambient.bindGroup);
       pass.setBindGroup(MODEL_MATERIAL_GROUP, materialBindGroup);
-      this.#stats.drawsLit = this.#drawScreen(pass, solid, fade);
+      this.#stats.drawsLit = this.#drawScreenLit(pass, solid, fade, solidMacro, fadeMacro);
     } finally {
-      pass?.end();
-      const none = undefined as unknown as GPUTextureView;
-      this.#color.view = none;
-      this.#depth.view = none;
-      this.#depthReadOnly.view = none;
+      try {
+        pass?.end();
+      } finally {
+        const none = undefined as unknown as GPUTextureView;
+        this.#color.view = none;
+        this.#depth.view = none;
+        this.#depthReadOnly.view = none;
+      }
     }
   }
 
@@ -903,12 +1100,15 @@ export class ModelPass implements FrameHookPass {
     this.#specPrimitive = null;
     this.#specPipes.clear();
     this.#specPending.clear();
+    this.#usingF16 = false;
+    this.#notifySpecWaiters();
     this.#materialSpecMask = SPEC_ALL_MASK;
     this.#drawState.vb = null;
     this.#drawState.ib = null;
     this.#device = null;
     this.#ring = null;
     this.#preparedFor = null;
+    this.#preparedSeq = undefined;
     this.#entries = 0;
     this.#visibleEntries = 0;
     this.#radiusKnown.fill(0);
@@ -937,7 +1137,8 @@ export class ModelPass implements FrameHookPass {
     const getModel = this.#getModel;
     const store = this.#store;
     this.#stats.instances = n;
-    if (n === 0 || !device || (!getModel && !store) || !this.#groupLayout) {
+    this.#hasMacroOnlyBuckets = false;
+    if (n === 0 || !device || (!getModel && !store) || !this.#groupLayout || !ctx.frameUniforms) {
       this.#publish(0);
       return;
     }
@@ -1138,6 +1339,7 @@ export class ModelPass implements FrameHookPass {
     this.#ensureEntryCapacity(device, total, frameUniforms);
     const visibleEntries = wasm.pass2Pack(n);
     this.#tagRoles(device, wasm.staging, maxModel);
+    this.#markMacroBuckets(wasm.staging, maxModel);
     this.#entries = total;
     this.#visibleEntries = visibleEntries;
     device.queue.writeBuffer(
@@ -1282,6 +1484,7 @@ export class ModelPass implements FrameHookPass {
       }
     }
     this.#tagRoles(device, out, maxModel);
+    this.#markMacroBuckets(out, maxModel);
     this.#entries = total;
     this.#visibleEntries = visibleEntries;
     device.queue.writeBuffer(
@@ -1359,7 +1562,7 @@ export class ModelPass implements FrameHookPass {
       const next = device.createBuffer({
         label: 'models.instances',
         size: cap * INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
       });
       if (this.#instanceBuffer) this.#retireBufNow.push(this.#instanceBuffer);
       this.#instanceBuffer = next;
@@ -1420,6 +1623,103 @@ export class ModelPass implements FrameHookPass {
   }
 
   // ---- drawing ------------------------------------------------------------------------
+
+  /**
+   * Marks each `(m, lod)` bucket whose visible instances all sit beyond `MODEL_MACRO_ONLY_CLEAR_M`
+   * (+ scaled bounding radius), allowing `MODEL_MACRO_ONLY` lit pipelines to skip compiling 3D noise
+   * live registers for distant buckets with 100% bit-identical output.
+   */
+  #markMacroBuckets(out: Float32Array, maxModel: number): void {
+    let anyMacro = false;
+    const start = this.#bucketStart;
+    const flags = this.#bucketMacroOnly;
+    const last = Math.min(maxModel, MAX_MODELS - 1);
+    for (let m = 0; m <= last; m++) {
+      const baseR = this.#radius[m] as number;
+      const mBase = m * BUCKETS_PER_MODEL;
+      const fBase = m * MODEL_LOD_COUNT;
+      for (let lod = 0; lod < MODEL_LOD_COUNT; lod++) {
+        const b = mBase + lod * CLASSES;
+        const first = start[b + C_SOLID_VISIBLE] as number;
+        const end = start[b + C_FADE_OTHER_VISIBLE + 1] as number;
+        if (end <= first) {
+          flags[fBase + lod] = 0;
+          continue;
+        }
+        let allFar = true;
+        for (let e = first; e < end; e++) {
+          const at = e * MODEL_INSTANCE_STRIDE;
+          const x = out[at] as number;
+          const y = out[at + 1] as number;
+          const z = out[at + 2] as number;
+          const scale = out[at + 4] as number;
+          const clear = MODEL_MACRO_ONLY_CLEAR_M + baseR * Math.max(scale, 0);
+          if (x * x + y * y + z * z < clear * clear) {
+            allFar = false;
+            break;
+          }
+        }
+        flags[fBase + lod] = allFar ? 1 : 0;
+        if (allFar) anyMacro = true;
+      }
+    }
+    this.#hasMacroOnlyBuckets = anyMacro;
+  }
+
+  /** Lit screen draws: routes all-distant `(m, lod)` buckets through `MODEL_MACRO_ONLY` when ready. */
+  #drawScreenLit(
+    pass: GPURenderPassEncoder,
+    solid: GPURenderPipeline,
+    fade: GPURenderPipeline,
+    solidMacro: GPURenderPipeline | null,
+    fadeMacro: GPURenderPipeline | null,
+  ): number {
+    if (!this.#hasMacroOnlyBuckets || !solidMacro || !fadeMacro) {
+      return this.#drawScreen(pass, solid, fade);
+    }
+    this.#drawState.vb = null;
+    this.#drawState.ib = null;
+    let draws = 0;
+    const flags = this.#bucketMacroOnly;
+    const drawFiltered = (
+      pipe: GPURenderPipeline,
+      wantMacro: 0 | 1,
+      fromClass: number,
+      toClass: number,
+    ): void => {
+      let bound = false;
+      for (let m = 0; m <= this.#maxModel; m++) {
+        const fBase = m * MODEL_LOD_COUNT;
+        for (let lod = 0; lod < MODEL_LOD_COUNT; lod++) {
+          if (flags[fBase + lod] !== wantMacro) continue;
+          const b = m * BUCKETS_PER_MODEL + lod * CLASSES;
+          if (
+            (this.#bucketStart[b + toClass + 1] as number) <=
+            (this.#bucketStart[b + fromClass] as number)
+          ) {
+            continue;
+          }
+          if (!bound) {
+            pass.setPipeline(pipe);
+            bound = true;
+          }
+          draws += this.#drawRange(pass, m, lod, fromClass, toClass);
+        }
+      }
+    };
+    if (fade === solid && fadeMacro === solidMacro) {
+      drawFiltered(solid, 0, C_SOLID_VISIBLE, C_FADE_OTHER_VISIBLE);
+      drawFiltered(solidMacro, 1, C_SOLID_VISIBLE, C_FADE_OTHER_VISIBLE);
+    } else {
+      drawFiltered(solid, 0, C_SOLID_VISIBLE, C_SOLID_VISIBLE);
+      drawFiltered(solidMacro, 1, C_SOLID_VISIBLE, C_SOLID_VISIBLE);
+      drawFiltered(fade, 0, C_FADE_DOM_VISIBLE, C_FADE_OTHER_VISIBLE);
+      drawFiltered(fadeMacro, 1, C_FADE_DOM_VISIBLE, C_FADE_OTHER_VISIBLE);
+    }
+    this.#drawState.vb = null;
+    this.#drawState.ib = null;
+    return draws;
+  }
 
   /** Screen draws (prepass or lit). Returns the number of draw calls. */
   #drawScreen(
@@ -1577,7 +1877,7 @@ export class ModelPass implements FrameHookPass {
       vertexBuffer = device.createBuffer({
         label: 'models.vertices',
         size: Math.max(4, vertices.byteLength),
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_VERTEX | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(vertexBuffer, 0, vertices);
       const idx = model.indices;
@@ -1587,7 +1887,7 @@ export class ModelPass implements FrameHookPass {
       indexBuffer = device.createBuffer({
         label: 'models.indices',
         size: Math.max(4, indexBytes),
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_INDEX | GPU_BUF_COPY_DST,
       });
       if (indexBytes === idx.byteLength) {
         device.queue.writeBuffer(indexBuffer, 0, idx.buffer, idx.byteOffset, idx.byteLength);
@@ -1637,6 +1937,10 @@ function orderedLayouts(
   out[MODEL_AMBIENT_GROUP] = ambient;
   out[MODEL_MATERIAL_GROUP] = material;
   return out;
+}
+
+export function createModelPass(opts?: ModelPassOptions): ModelPass {
+  return new ModelPass(opts);
 }
 
 const factory: RenderPassFactory = () => new ModelPass() as RenderPass;

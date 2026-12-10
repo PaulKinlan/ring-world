@@ -6,9 +6,11 @@ import { buildRing } from '../world.ts';
 import {
   type AcousticWorldQueries,
   createWorldgenAcousticQueries,
+  isOneillOptionBWindowStrip,
   mapWorldgenMaterialToFootstep,
   probeWorldAcoustics,
   projectDirectionPan,
+  resolveOneillOptionBWindowPairs,
 } from './world-probe.ts';
 
 const DRY: WaterSample = {
@@ -258,5 +260,103 @@ describe('world-probe spatial acoustics (#1131, #1132)', () => {
         '' as unknown as ReturnType<NonNullable<AcousticWorldQueries['materialAt']>>,
     });
     expect(dryBadMat.surfaceMaterial).toBe('grass');
+  });
+
+  it("matches @arcward/worldgen O'Neill Option B glass strips (even 6 & odd 3) and suppresses canopy/chorus with foundation footsteps", () => {
+    const baseSpec = makeSpec();
+    const bandedEven = {
+      ...baseSpec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+      circumferenceM: 24_576,
+    };
+    const bandedOdd = { ...bandedEven, bands: 3 };
+    const bandedDefault = { ...bandedEven, bands: undefined };
+    const optionA = {
+      ...baseSpec,
+      ends: 'caps' as const,
+      bands: 1,
+      generator: 'oneill-habitat-v1' as const,
+    };
+
+    // Pair resolution matches worldgen.resolveCylinderBandPairs bit-for-bit.
+    for (const s of [baseSpec, optionA, bandedEven, bandedOdd, bandedDefault]) {
+      expect(resolveOneillOptionBWindowPairs(s)).toBe(worldgen.resolveCylinderBandPairs(s));
+    }
+    expect(resolveOneillOptionBWindowPairs(bandedEven)).toBe(3);
+    expect(resolveOneillOptionBWindowPairs(bandedOdd)).toBe(3);
+    expect(resolveOneillOptionBWindowPairs(bandedDefault)).toBe(3);
+    expect(resolveOneillOptionBWindowPairs(optionA)).toBe(0);
+    expect(resolveOneillOptionBWindowPairs(baseSpec)).toBe(0);
+
+    // Strip classification matches worldgen.isWindowStrip across the circumference.
+    for (let i = 0; i < 24; i++) {
+      const sNorm = (i + 0.37) / 24;
+      const sAbs = sNorm * bandedEven.circumferenceM;
+      expect(isOneillOptionBWindowStrip(bandedEven, sNorm)).toBe(
+        worldgen.isWindowStrip(bandedEven, sAbs),
+      );
+      expect(isOneillOptionBWindowStrip(bandedOdd, sNorm)).toBe(
+        worldgen.isWindowStrip(bandedOdd, sAbs),
+      );
+    }
+
+    // Probe on Land Strip (sNorm = 0.08 -> phase 0.24 < 0.5) vs Glass Strip (sNorm = 0.25 -> phase 0.75 >= 0.5).
+    const lushQueries: AcousticWorldQueries = {
+      heightAt: () => 0,
+      waterAt: () => DRY,
+      climateAt: () => ({ rainMm: 1200, tempC: 20, wetness: 0.7 }),
+      plantCover: () => 0.85,
+      materialAt: () => 'grass',
+    };
+    const onLand = probeWorldAcoustics(
+      bandedEven,
+      { ts0: 0, s: 0.08 * bandedEven.circumferenceM, u: 0, h: 1.7 },
+      0,
+      lushQueries,
+    );
+    expect(onLand.foliageRustle).toBeGreaterThan(0.5);
+    expect(onLand.biomeChorus).toBeGreaterThan(0.5);
+    expect(onLand.surfaceMaterial).toBe('grass');
+
+    const onWindow = probeWorldAcoustics(
+      bandedEven,
+      { ts0: 0, s: 0.25 * bandedEven.circumferenceM, u: 0, h: 1.7 },
+      0,
+      lushQueries,
+    );
+    expect(onWindow.foliageRustle).toBe(0);
+    expect(onWindow.biomeChorus).toBe(0);
+    expect(onWindow.surfaceMaterial).toBe('foundation');
+
+    // Case-insensitive defaulted `oneill-banded-v1` resolves to 3 pairs, and glass bays suppress coastal water & cliff echo.
+    expect(
+      resolveOneillOptionBWindowPairs({
+        ends: 'caps',
+        bands: undefined,
+        generator: ' ONEILL-BANDED-V1 ' as typeof bandedEven.generator,
+      }),
+    ).toBe(3);
+
+    const wetCanyonOnWindow = probeWorldAcoustics(
+      bandedEven,
+      { ts0: 0, s: 0.25 * bandedEven.circumferenceM, u: 0, h: 1.7 },
+      0,
+      {
+        heightAt: (_ts0, s, u) =>
+          Math.hypot(s - 0.25 * bandedEven.circumferenceM, u) > 5 ? 60 : 0,
+        waterAt: () => ({ kind: 'sea', surfaceM: 3, depthM: 3, flowS: 0, flowU: 0 }),
+        climateAt: () => ({ rainMm: 1400, tempC: 20, wetness: 0.9 }),
+        plantCover: () => 0.9,
+        materialAt: () => 'water',
+      },
+    );
+    expect(wetCanyonOnWindow.submerged).toBe(0);
+    expect(wetCanyonOnWindow.waterProximity).toBe(0);
+    expect(wetCanyonOnWindow.waterfallProximity).toBe(0);
+    expect(wetCanyonOnWindow.shelter).toBe(0);
+    expect(wetCanyonOnWindow.cliffEcho).toBe(0);
+    expect(wetCanyonOnWindow.surfaceMaterial).toBe('foundation');
   });
 });

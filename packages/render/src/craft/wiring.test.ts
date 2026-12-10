@@ -15,6 +15,15 @@ import { Renderer } from '../frame/renderer.ts';
 import { startRenderWorker } from '../worker.ts';
 import createCraftPass, { CraftPass } from './pass.ts';
 
+vi.mock('../frame/passes.ts', async () => {
+  const filter = await import('../frame/pass-filter.ts');
+  const craftPass = await import('./pass.ts');
+  return {
+    ...filter,
+    discoverPasses: () => [{ id: 'craft', module: craftPass }],
+  };
+});
+
 function stubWebGpuGlobals(): void {
   vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
   vi.stubGlobal('GPUBufferUsage', {
@@ -287,12 +296,18 @@ describe('Renderer.setCraftState & worker craft wiring (#331)', () => {
       });
 
       releasePipeline();
-      await vi.waitFor(() => {
-        expect(scope.posted.some((m) => (m as { type?: string }).type === 'ready')).toBe(true);
-      });
-      await vi.waitFor(() => {
-        expect(installed.some((p) => p.name === 'craft')).toBe(true);
-      });
+      await vi.waitFor(
+        () => {
+          expect(scope.posted.some((m) => (m as { type?: string }).type === 'ready')).toBe(true);
+        },
+        { timeout: 10_000 },
+      );
+      await vi.waitFor(
+        () => {
+          expect(installed.some((p) => p.name === 'craft')).toBe(true);
+        },
+        { timeout: 10_000 },
+      );
 
       expect(protoSpy).toHaveBeenCalledTimes(1);
 

@@ -82,7 +82,10 @@ export interface ResolutionGovernor {
   reset(): void;
 }
 
-const round1 = (x: number): number => Math.round(x * 10) / 10;
+const round1 = (x: number): number => {
+  const r = Math.round(x * 10) / 10;
+  return r === 0 ? 0 : r;
+};
 const MAX_RECENT_WINDOWS = 512;
 
 const finitePos = (v: number | undefined, fallback: number): number =>
@@ -92,12 +95,14 @@ const finiteNonNeg = (v: number | undefined, fallback: number): number =>
   v !== undefined && Number.isFinite(v) && v >= 0 ? v : fallback;
 
 export function createResolutionGovernor(opts: GovernorOptions): ResolutionGovernor {
+  const safeOpts: Partial<GovernorOptions> =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const d = GOVERNOR_DEFAULTS;
-  const minScale = finitePos(opts.minScale, d.minScale);
-  const step = finitePos(opts.step, d.step);
-  const downAboveMs = finitePos(opts.downAboveMs, d.downAboveMs);
-  const downWindowMs = finitePos(opts.downWindowMs, d.downWindowMs);
-  const baseUpBelowMs = finiteNonNeg(opts.upBelowMs, d.upBelowMs);
+  const minScale = finitePos(safeOpts.minScale, d.minScale);
+  const step = finitePos(safeOpts.step, d.step);
+  const downAboveMs = finitePos(safeOpts.downAboveMs, d.downAboveMs);
+  const downWindowMs = finitePos(safeOpts.downWindowMs, d.downWindowMs);
+  const baseUpBelowMs = finiteNonNeg(safeOpts.upBelowMs, d.upBelowMs);
   const upThreshold = (refresh: number | undefined): number =>
     // Never at or above the step-down threshold: frames counted slow must not count as headroom
     // (a 30 Hz screen measures 33 ms, and would otherwise climb and fall forever).
@@ -107,15 +112,15 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
         ? Math.max(baseUpBelowMs, refresh * 1.1)
         : baseUpBelowMs,
     );
-  let upBelowMs = upThreshold(opts.refreshMs);
-  const upHoldMs = finitePos(opts.upHoldMs, d.upHoldMs);
-  const minStepGapMs = finiteNonNeg(opts.minStepGapMs, d.minStepGapMs);
-  const failedProbeHoldMs = finiteNonNeg(opts.failedProbeHoldMs, d.failedProbeHoldMs);
+  let upBelowMs = upThreshold(safeOpts.refreshMs);
+  const upHoldMs = finitePos(safeOpts.upHoldMs, d.upHoldMs);
+  const minStepGapMs = finiteNonNeg(safeOpts.minStepGapMs, d.minStepGapMs);
+  const failedProbeHoldMs = finiteNonNeg(safeOpts.failedProbeHoldMs, d.failedProbeHoldMs);
   const maxProbeHoldMs = Math.max(
     failedProbeHoldMs,
-    finiteNonNeg(opts.maxProbeHoldMs, d.maxProbeHoldMs),
+    finiteNonNeg(safeOpts.maxProbeHoldMs, d.maxProbeHoldMs),
   );
-  const now = opts.now;
+  const now = safeOpts.now;
   let lastKnownNow = 0;
   const safeNow = (): number => {
     try {
@@ -131,12 +136,14 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
   };
 
   let maxScale =
-    Number.isFinite(opts.maxScale) && opts.maxScale > 0
-      ? Math.max(minScale, opts.maxScale)
+    typeof safeOpts.maxScale === 'number' &&
+    Number.isFinite(safeOpts.maxScale) &&
+    safeOpts.maxScale > 0
+      ? Math.max(minScale, safeOpts.maxScale)
       : minScale;
   const rawInitial =
-    opts.initialScale !== undefined && Number.isFinite(opts.initialScale)
-      ? opts.initialScale
+    safeOpts.initialScale !== undefined && Number.isFinite(safeOpts.initialScale)
+      ? safeOpts.initialScale
       : maxScale;
   let scale = clamp(rawInitial);
   /** Recent windows, newest last; only as many as cover `downWindowMs`. */
@@ -162,7 +169,7 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
 
   function notifyScale(from: number, to: number, reason: ScaleChange['reason'], p95: number): void {
     try {
-      opts.onScale?.({ from, to, reason, p95 });
+      safeOpts.onScale?.({ from, to, reason, p95 });
     } catch {
       // Isolate observer errors so governor state remains consistent.
     }

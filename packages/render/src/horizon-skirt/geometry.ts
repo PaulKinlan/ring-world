@@ -4,6 +4,71 @@
 // distant terrain edges.
 import type { RingPos, RingSpec } from '@arcward/core';
 import { ringFraction } from '../frame/view.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+
+/** Hue-preserving HDR radiance cap enforced on overview horizon skirt fragments. */
+export const SKIRT_HDR_CAP = 8;
+
+const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
+
+function isDefaultedBandedOneill(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): boolean {
+  if (!ring || !isCappedCylinder(ring)) return false;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const missingBands =
+    rawBands === undefined ||
+    rawBands === null ||
+    (typeof rawBands === 'number' && !Number.isFinite(rawBands));
+  if (!missingBands) return false;
+  const gen = 'generator' in ring ? ring.generator : undefined;
+  return typeof gen === 'string' && gen.trim().toLowerCase() === 'oneill-banded-v1';
+}
+
+/**
+ * Number of O'Neill Option B `(land + window)` strip pairs for the horizon overview skirt.
+ * Handles explicit `bands` (`6` -> `3` pairs, odd `3` -> `3` pairs) as well as defaulted
+ * `ends: 'caps'` + `generator: 'oneill-banded-v1'` specs where `bands` is omitted or non-finite (`3` pairs).
+ * Returns `0` for open rings and Option A continuous-land cylinders.
+ */
+export function horizonSkirtOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!isCappedCylinder(ring)) return 0;
+  if (isDefaultedBandedOneill(ring)) {
+    return windowBandPairCount(DEFAULT_BANDED_STRIP);
+  }
+  return windowBandPairCount(ring);
+}
+
+/**
+ * Multi-tile wrap-safe and overflow-safe O'Neill Option B glass-bay predicate matching `oneill-banded-v1`
+ * via `ringFraction(pos.ts0, pos.s, ring.circumferenceM)`.
+ */
+export function isHorizonSkirtPosInOneillWindow(
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const pairs = horizonSkirtOneillBandPairCount(ring);
+  if (pairs <= 0 || !ring) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
+    return false;
+  }
+  const sNorm = ringFraction(pos.ts0, pos.s, C);
+  if (isDefaultedBandedOneill(ring)) {
+    return isOneillWindowStrip(DEFAULT_BANDED_STRIP, sNorm);
+  }
+  return isOneillWindowStrip(ring, sNorm);
+}
 
 /** Feature flag gating OverviewSkirtPass during rollout (`?flags=overview-skirt`). */
 export const SKIRT_FLAG = 'overview-skirt';
@@ -19,8 +84,8 @@ export const SKIRT_VERTEX_COUNT = SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6;
 export const SKIRT_INDEX_COUNT = SKIRT_VERTEX_COUNT;
 /** Unique vertices in the shared `(ANGULAR_SEGS + 1) x (RADIAL_RINGS + 1)` polar grid (`5,313`). */
 export const SKIRT_UNIQUE_VERTEX_COUNT = (SKIRT_ANGULAR_SEGS + 1) * (SKIRT_RADIAL_RINGS + 1);
-/** Uniform buffer layout size in float32 lanes (5 × vec4<f32> = 80 bytes). */
-export const SKIRT_UNIFORM_FLOATS = 20;
+/** Uniform buffer layout size in float32 lanes (6 × vec4<f32> = 96 bytes). */
+export const SKIRT_UNIFORM_FLOATS = 24;
 export const SKIRT_UNIFORM_BYTES = SKIRT_UNIFORM_FLOATS * 4;
 
 /** Default inner radius (metres) around the camera where the fallback skirt starts. */
@@ -37,6 +102,20 @@ export interface SkirtRange {
   readonly innerM: number;
   readonly outerM: number;
   readonly logRatio: number;
+}
+
+/**
+ * Resident-terrain occlusion parameters keeping the coarse overview horizon skirt strictly
+ * outside/beneath settled CDLOD terrain so coarse multi-km overview texels never float above
+ * valleys, lakes, or foreground trees.
+ */
+export interface SkirtTerrainOcclusion {
+  /** Minimum inner radius (m) to start the skirt outside resident CDLOD terrain. */
+  readonly innerMinM?: number;
+  /** Upper elevation clamp (m) applied to skirt vertices inside resident terrain coverage. */
+  readonly nearFloorH?: number;
+  /** Radius (m) up to which `nearFloorH` holds before smoothly releasing to true overview relief. */
+  readonly nearReleaseM?: number;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -69,7 +148,11 @@ export function packSkirtUniforms(
   overviewHeight: number,
   maxMip: number,
   out: Float32Array,
-  options?: { readonly biasBaseM?: number; readonly biasSlope?: number },
+  options?: {
+    readonly biasBaseM?: number;
+    readonly biasSlope?: number;
+    readonly terrain?: SkirtTerrainOcclusion | null;
+  },
 ): void {
   const circ = Math.max(
     1,
@@ -92,6 +175,18 @@ export function packSkirtUniforms(
   const camU = finiteOr(camPos?.u, 0);
   const camH = finiteOr(camPos?.h, 0);
   const range = computeSkirtRange(ring);
+  const terrain = options?.terrain;
+  const rawInnerOverride = terrain?.innerMinM;
+  const effInnerM =
+    typeof rawInnerOverride === 'number' &&
+    Number.isFinite(rawInnerOverride) &&
+    rawInnerOverride > range.innerM
+      ? Math.min(range.outerM * 0.5, rawInnerOverride)
+      : range.innerM;
+  const effLogRatio =
+    effInnerM === range.innerM
+      ? range.logRatio
+      : Math.log(Math.max(1.0001, range.outerM / Math.max(1, effInnerM)));
   const biasBaseM = finiteOr(options?.biasBaseM, SKIRT_BIAS_BASE_M);
   const biasSlope = finiteOr(options?.biasSlope, SKIRT_BIAS_SLOPE);
   const tint = ring?.atmosphere?.tintRGB;
@@ -115,8 +210,8 @@ export function packSkirtUniforms(
   out[6] = camU / halfW;
   out[7] = 0;
   // radial: x = innerM, y = log(outerM / innerM), z = biasBaseM, w = biasSlope
-  out[8] = range.innerM;
-  out[9] = range.logRatio;
+  out[8] = effInnerM;
+  out[9] = effLogRatio;
   out[10] = biasBaseM;
   out[11] = biasSlope;
   // tex: x = 1 / width, y = 1 / height, z = maxMip, w = hasAir
@@ -129,6 +224,26 @@ export function packSkirtUniforms(
   out[17] = Math.max(0, finiteOr(tint?.[1], 0));
   out[18] = Math.max(0, finiteOr(tint?.[2], 0));
   out[19] = 1 / range.outerM;
+  // band: x = Option B O'Neill window bandPairs (0 on open rings & Option A; e.g. 3 for bands=6)
+  //       y = nearFloorH (m), z = nearReleaseM (m), w = 1 when terrain-aware near clamp is active
+  out[20] = horizonSkirtOneillBandPairCount(ring);
+  const rawFloorH = terrain?.nearFloorH;
+  const rawReleaseM = terrain?.nearReleaseM;
+  if (
+    typeof rawFloorH === 'number' &&
+    Number.isFinite(rawFloorH) &&
+    typeof rawReleaseM === 'number' &&
+    Number.isFinite(rawReleaseM) &&
+    rawReleaseM > 0
+  ) {
+    out[21] = rawFloorH;
+    out[22] = Math.min(range.outerM * 0.65, Math.max(effInnerM, rawReleaseM));
+    out[23] = 1;
+  } else {
+    out[21] = 0;
+    out[22] = 0;
+    out[23] = 0;
+  }
 }
 
 const SKIRT_INDEX_TILE_COLS = 16;

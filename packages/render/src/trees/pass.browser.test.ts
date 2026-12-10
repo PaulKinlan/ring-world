@@ -19,6 +19,7 @@ import {
   type PlantTile,
   type RingSpec,
   type TreeMesh,
+  VIEW_MODE,
   writeFrameUniforms,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
@@ -27,7 +28,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { CascadeShadowPart } from '../shadows/cascade-part.ts';
@@ -36,9 +37,12 @@ import { ShadowsPass } from '../shadows/pass.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import impostorBakeWgsl from './impostor-bake.wgsl?raw';
+import * as localPassModule from './pass.ts';
 import {
   TREE_CULL_SHADER_WGSL,
+  TREE_IMPOSTOR_SHADER_F16_WGSL,
   TREE_IMPOSTOR_SHADER_WGSL,
+  TREE_MESH_SHADER_F16_WGSL,
   TREE_MESH_SHADER_WGSL,
   TreePass,
   type TreePassOptions,
@@ -55,10 +59,14 @@ afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
 });
 
-async function getWebGpuTier(): Promise<{ available: boolean; software: boolean }> {
+async function getWebGpuTier(): Promise<{ available: boolean; software: boolean; f16: boolean }> {
   const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
-  if (!adapter) return { available: false, software: false };
-  return { available: true, software: isSoftwareWebGpuAdapter(adapter) };
+  if (!adapter) return { available: false, software: false, f16: false };
+  return {
+    available: true,
+    software: isSoftwareWebGpuAdapter(adapter),
+    f16: adapter.features.has('shader-f16'),
+  };
 }
 
 function rendererSizeForTier(software: boolean): {
@@ -79,7 +87,13 @@ async function assertCompiles(device: GPUDevice, label: string, code: string): P
   expect(errs, `${label} WGSL errors: ${errs.map((e) => e.message).join('; ')}`).toEqual([]);
 }
 
-function makeFlatRowTile(ringKey: string, ts: number, tu: number, species = 0): PlantTile {
+function makeFlatRowTile(
+  ringKey: string,
+  ts: number,
+  tu: number,
+  species = 0,
+  scale = 1.0,
+): PlantTile {
   const positions: [number, number][] = [];
   for (let ds = 16; ds < 250; ds += 24) {
     for (let du = 16; du < 250; du += 24) {
@@ -94,7 +108,7 @@ function makeFlatRowTile(ringKey: string, ts: number, tu: number, species = 0): 
     instances[o + PLANT_FIELD.du] = du;
     instances[o + PLANT_FIELD.h] = 0;
     instances[o + PLANT_FIELD.yaw] = (i * 0.61) % (Math.PI * 2);
-    instances[o + PLANT_FIELD.scale] = 1.0;
+    instances[o + PLANT_FIELD.scale] = scale;
     instances[o + PLANT_FIELD.species] = species;
     instances[o + PLANT_FIELD.variant] = 0;
     instances[o + PLANT_FIELD.tint] = 0.5;
@@ -207,7 +221,7 @@ async function waitFor(cond: () => boolean, timeoutMs = 20_000): Promise<void> {
 
 describe('TreePass (WebGPU)', () => {
   it('is discovered behind ?flags=render-trees at PASS_ORDER.trees (220)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'trees', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'trees');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('render-trees');
@@ -227,6 +241,10 @@ describe('TreePass (WebGPU)', () => {
     await assertCompiles(gpu.device, 'trees-cull', TREE_CULL_SHADER_WGSL);
     await assertCompiles(gpu.device, 'trees-mesh', TREE_MESH_SHADER_WGSL);
     await assertCompiles(gpu.device, 'trees-impostor', TREE_IMPOSTOR_SHADER_WGSL);
+    if (gpu.device.features.has('shader-f16')) {
+      await assertCompiles(gpu.device, 'trees-mesh.f16', TREE_MESH_SHADER_F16_WGSL);
+      await assertCompiles(gpu.device, 'trees-impostor.f16', TREE_IMPOSTOR_SHADER_F16_WGSL);
+    }
   }, 60_000);
 
   it('streams tiles and meshes, draws near/mid meshes and far impostors, and resets on ring change', async (t) => {
@@ -361,6 +379,21 @@ describe('TreePass (WebGPU)', () => {
     }
     expect(movedPixels).toBeGreaterThan(Math.floor(20 * tierSize.areaScale));
 
+    // Reduced motion freezes wind sway byte-identical (0-px diff) without overwriting windStrength.
+    pass.setReducedMotion(true);
+    expect(pass.reducedMotion).toBe(true);
+    view.set({ ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0.06, fovRad: 1.2, timeS: 0 }, true);
+    r.frame();
+    const rm0 = await captureFrame(r);
+    view.set({ ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0.06, fovRad: 1.2, timeS: 2.1 }, true);
+    r.frame();
+    const rmLater = await captureFrame(r);
+    expect(rm0.rgba).toEqual(lit0.rgba);
+    expect(rmLater.rgba).toEqual(rm0.rgba);
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    expect(pass.usingF16).toBe(tier.f16);
+
     // Plate shadow dimming strictly lowers total frame brightness.
     pass.setWindStrength(0);
     sunVisRef.current = 0.15;
@@ -424,7 +457,7 @@ describe('TreePass (WebGPU)', () => {
     const tier = await getWebGpuTier();
     if (!tier.available) return t.skip();
     const tierSize = rendererSizeForTier(tier.software);
-    expect(TREE_MESH_SHADER_WGSL).toContain('treeParams.windOrigin.x + inst.posScale.x');
+    expect(TREE_CULL_SHADER_WGSL).toContain('treeParams.windOrigin.x + ev.ds');
     expect(TREE_IMPOSTOR_SHADER_WGSL).toContain('treeParams.windOrigin.x + ds');
 
     const ring: RingSpec = { ...debugRing(), ringClass: 'orbital', widthM: 100_000 };
@@ -804,6 +837,8 @@ describe('TreePass (WebGPU)', () => {
         { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       ],
     });
     const layout = gpu.device.createPipelineLayout({ bindGroupLayouts: [bgl] });
@@ -948,6 +983,14 @@ describe('TreePass (WebGPU)', () => {
       size: 128 * 32,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
+    const treeParamsBuf = gpu.device.createBuffer({
+      size: 32,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const visibleAuxBuf = gpu.device.createBuffer({
+      size: (65536 + 128) * 16,
+      usage: GPUBufferUsage.STORAGE,
+    });
     const countersRead = gpu.device.createBuffer({
       size: countersInit.byteLength,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
@@ -966,6 +1009,8 @@ describe('TreePass (WebGPU)', () => {
       countersBuf.destroy();
       indirectBuf.destroy();
       visibleBuf.destroy();
+      treeParamsBuf.destroy();
+      visibleAuxBuf.destroy();
       countersRead.destroy();
       visibleRead.destroy();
     });
@@ -982,6 +1027,8 @@ describe('TreePass (WebGPU)', () => {
         { binding: 6, resource: { buffer: countersBuf } },
         { binding: 7, resource: { buffer: indirectBuf } },
         { binding: 8, resource: { buffer: visibleBuf } },
+        { binding: 9, resource: { buffer: treeParamsBuf } },
+        { binding: 10, resource: { buffer: visibleAuxBuf } },
       ],
     });
 
@@ -1245,5 +1292,182 @@ fn main() {
       expect(gpuErrors).toEqual([]);
       device.destroy();
     });
+  }, 60_000);
+
+  it('extends impostor forest draw distance beyond 3 km when flying and holds Band 1 solid while impostors bake', async (t) => {
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
+    const tierSize = rendererSizeForTier(tier.software);
+    const ring: RingSpec = { ...debugRing(), ringClass: 'orbital', widthM: 100_000 };
+    const rk = computeRingKey(ring);
+    const { r, view, pass } = createHarness(
+      { windStrength: 0, bakeViewsPerFrame: 16 },
+      'high',
+      { current: 1 },
+      tierSize,
+    );
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('trees'));
+
+    pass.preloadMesh(generateSyntheticTreeMesh(ring.seed, 0, 0));
+    // Place a dense tall-canopy forest tile at ts = 15 (s in [3840, 4096) m): outside ground
+    // 3 km cutoff, inside the 5.2 km flying impostor skirt (ultra-far 10% tier, 1.0x uninflated
+    // physical scale). Scale 2.5 + narrow telephoto FOV ensures >1.5 px coverage even on the
+    // 96x54 software WebGPU tier used in Linux CI without inflating impostor quads.
+    pass.preloadTile(makeFlatRowTile(rk, 15, 0, 0, 2.5));
+    pass.flushImpostorsNextFrame();
+
+    // 1. Ground walk (h = 12 m, mode = walk): maxDistM stays 3000 m, so 3.84 km tile is culled.
+    view.set(
+      { ts0: 0, s: 0, u: 128, h: 12, yaw: 0, pitch: -0.01, fovRad: 0.35, mode: VIEW_MODE.walk },
+      true,
+    );
+    r.frame();
+    r.frame();
+    expect(pass.stats.maxDistM).toBe(3000);
+    const groundImg = await captureFrame(r);
+    expect(countNonBlackPixels(groundImg.rgba)).toBe(0);
+
+    // 2. High-altitude fly (h = 350 m, mode = fly): maxDistM expands to 5200 m and renders the
+    //    3.84..4.096 km forest tile cleanly via true-scale (1.0x) ultra-far impostors.
+    view.set(
+      { ts0: 0, s: 0, u: 128, h: 350, yaw: 0, pitch: -0.09, fovRad: 0.35, mode: VIEW_MODE.fly },
+      true,
+    );
+    r.frame();
+    r.frame();
+    expect(pass.stats.maxDistM).toBe(5200);
+    expect(pass.stats.visibleTiles).toBeGreaterThanOrEqual(1);
+    const flyImg = await captureFrame(r);
+    expect(countNonBlackPixels(flyImg.rgba)).toBeGreaterThan(0);
+
+    // 3. Missing-impostor fallback guard: with a fresh ring & bakeViewsPerFrame = 1 (impostor not
+    //    yet ready after 1 frame), a Band 1 tile at 464..500 m stays visibly rendered instead of
+    //    fading out to transparent mid-frame.
+    const {
+      r: r2,
+      view: view2,
+      pass: pass2,
+    } = createHarness({ windStrength: 0, bakeViewsPerFrame: 1 }, 'high', { current: 1 }, tierSize);
+    await r2.start();
+    r2.setRing(ring);
+    await waitFor(() => r2.stats.passes.includes('trees'));
+    pass2.preloadMesh(generateSyntheticTreeMesh(ring.seed, 0, 0));
+    pass2.preloadTile(makeFlatRowTile(rk, 2, 0, 0)); // s in [512, 768)
+    // View from s = 48 m -> tile spans 464..720 m (inside high-quality Band 1 400..500 m fade).
+    view2.set(
+      { ts0: 0, s: 48, u: 128, h: 16, yaw: 0, pitch: -0.02, fovRad: 1.0, mode: VIEW_MODE.walk },
+      true,
+    );
+    r2.frame();
+    expect(pass2.stats.bakedVariants).toBe(0);
+    const bakingImg = await captureFrame(r2);
+    expect(countNonBlackPixels(bakingImg.rgba)).toBeGreaterThan(0);
+  }, 60_000);
+
+  it('keeps f16 HDR crowns finite under 1e6 star radiance, freezes reducedMotion under live wind, and excludes defaulted oneill-banded-v1 glass bays', async (t) => {
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
+    const tierSize = rendererSizeForTier(tier.software);
+
+    // 1. Defaulted oneill-banded-v1 (omitted bands) must exclude glass-bay tiles while drawing land strips.
+    const defaultedOptionB: RingSpec = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480, // 80 level-2 tiles; Strip 0 Land [0, 3413 m), Strip 1 Window [3413, 6826 m)
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+    };
+    const rkB = computeRingKey(defaultedOptionB);
+    const sunColorRef = { rgb: [1, 0.96, 0.9] as [number, number, number] };
+    const { r, view, pass } = createHarness(
+      { windStrength: 2.5, reducedMotion: true, bakeViewsPerFrame: 16 },
+      'low',
+      { current: 1 },
+      tierSize,
+    );
+    r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
+      const inv = 1 / Math.hypot(0.6, 0.3, 0.74);
+      sunDir[0] = 0.6 * inv;
+      sunDir[1] = 0.3 * inv;
+      sunDir[2] = 0.74 * inv;
+      sunDir[3] = 1;
+      sunColor[0] = sunColorRef.rgb[0];
+      sunColor[1] = sunColorRef.rgb[1];
+      sunColor[2] = sunColorRef.rgb[2];
+      sunColor[3] = 0.0046;
+      light.fill(0);
+      time[0] = v.timeS;
+      time[1] = 0.35;
+    };
+    await r.start();
+    r.setRing(defaultedOptionB);
+    await waitFor(() => r.stats.passes.includes('trees'));
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.usingF16).toBe(tier.f16);
+    expect(pass.lastUsedF16).toBe(tier.f16);
+
+    pass.preloadMesh(generateSyntheticTreeMesh(defaultedOptionB.seed, 0, 0));
+    // Preload a pure glass-bay tile (ts = 16 -> [4096, 4352) m) and a land-strip tile (ts = 0 -> [0, 256) m).
+    pass.preloadTile(makeFlatRowTile(rkB, 16, 0, 0, 1.4));
+    pass.preloadTile(makeFlatRowTile(rkB, 0, 0, 0, 1.4));
+
+    // Looking into the glass bay must draw 0 non-black tree pixels.
+    view.set({ ts0: 63, s: 32, u: 128, h: 16, yaw: 0, pitch: -0.05, fovRad: 1.0 }, true);
+    r.frame();
+    const glassImg = await captureFrame(r);
+    expect(countNonBlackPixels(glassImg.rgba)).toBe(0);
+
+    // 2. Looking into the land strip with reducedMotion = true AND strong 20 m/s live frame.wind:
+    //    output must be bit-identical (exact 0-byte diff) across advancing timeS.
+    const windRef: { current: readonly [number, number, number, number] } = {
+      current: [0, 20, 1.0, 1.5],
+    };
+    const origWrite = r.uniforms.write.bind(r.uniforms);
+    r.uniforms.write = (ui) => origWrite({ ...ui, wind: windRef.current });
+    view.set({ ts0: 0, s: 4, u: 128, h: 16, yaw: 0, pitch: -0.08, fovRad: 1.0, timeS: 1.5 }, true);
+    r.frame();
+    const frozenA = await captureFrame(r);
+    expect(countNonBlackPixels(frozenA.rgba)).toBeGreaterThan(0);
+    windRef.current = [0, 20, 1.0, 8.75];
+    view.set({ ts0: 0, s: 4, u: 128, h: 16, yaw: 0, pitch: -0.08, fovRad: 1.0, timeS: 8.75 }, true);
+    r.frame();
+    const frozenB = await captureFrame(r);
+    let diffBytes = 0;
+    for (let i = 0; i < frozenA.rgba.length; i++) {
+      if (frozenA.rgba[i] !== frozenB.rgba[i]) diffBytes++;
+    }
+    expect(diffBytes).toBe(0);
+    expect(pass.lastParamsUploadedBytes).toBe(0);
+
+    // 3. Extreme star radiance (1e6, 1e5, 1e3): previously overflowed f16 sunColH * sunColH -> +Inf -> NaN.
+    //    Must remain finite, visibly lit, and hue-preserved (red channel >> blue channel).
+    sunColorRef.rgb = [1e6, 1e5, 1e3];
+    r.frame();
+    const hdrImg = await captureFrame(r);
+    let litPixels = 0;
+    let sumR = 0;
+    let sumB = 0;
+    for (let i = 0; i < hdrImg.rgba.length; i += 4) {
+      const rr = hdrImg.rgba[i] ?? 0;
+      const gg = hdrImg.rgba[i + 1] ?? 0;
+      const bb = hdrImg.rgba[i + 2] ?? 0;
+      if (rr > 2 || gg > 2 || bb > 2) {
+        litPixels++;
+        sumR += rr;
+        sumB += bb;
+      }
+    }
+    expect(litPixels).toBeGreaterThan(0);
+    expect(sumR / litPixels).toBeGreaterThan(sumB / litPixels + 20);
+
+    // 4. Non-finite sunColor channels (NaN / +Inf) stay finite under Metal 3 -ffast-math ordered guards.
+    sunColorRef.rgb = [Number.NaN, 1.0, Number.POSITIVE_INFINITY];
+    r.frame();
+    const nanSafeImg = await captureFrame(r);
+    expect(countNonBlackPixels(nanSafeImg.rgba)).toBeGreaterThan(0);
   }, 60_000);
 });

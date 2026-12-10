@@ -117,6 +117,32 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     const toastRect = toast?.getBoundingClientRect();
     expect(toastRect).toBeTruthy();
     expect(toastRect?.bottom ?? 9999).toBeLessThanOrEqual(capRect.top + 1);
+
+    // Adding 1 and 2 live directional caption pills (.aw-cap-pill) must lift .aw-toast cleanly
+    // above the taller caption stack (#3053), and hiding pills drops it back.
+    const list = document.createElement('ul');
+    list.className = 'aw-cap-list';
+    const pill1 = document.createElement('li');
+    pill1.className = 'aw-cap-pill';
+    pill1.textContent = 'AHEAD · Shadow-edge stillness';
+    const pill2 = document.createElement('li');
+    pill2.className = 'aw-cap-pill';
+    pill2.textContent = 'LEFT · Canyon wind echo';
+    list.append(pill1);
+    captions.prepend(list);
+
+    const cap1Rect = captions.getBoundingClientRect();
+    const toast1Rect = toast?.getBoundingClientRect();
+    expect(toast1Rect?.bottom ?? 9999).toBeLessThanOrEqual(cap1Rect.top + 1);
+
+    list.append(pill2);
+    const cap2Rect = captions.getBoundingClientRect();
+    const toast2Rect = toast?.getBoundingClientRect();
+    expect(toast2Rect?.bottom ?? 9999).toBeLessThanOrEqual(cap2Rect.top + 1);
+
+    pill1.hidden = true;
+    pill2.hidden = true;
+    expect(getComputedStyle(toast as HTMLElement).bottom).toBe('64px');
   });
 
   it('keeps stacked M2 bottom-left action panels clear of top-left controls-hint at 1280x720 (#1259)', async () => {
@@ -160,5 +186,318 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     expect(getComputedStyle(bottomLeft).overflowY).toBe('auto');
     expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top);
     expect(hintRect.bottom).toBeLessThanOrEqual(blRect.top);
+  });
+
+  it('keeps expanded Performance HUD clear of Atlas, Cruise/Lock (.aw-iv2-pill), Privacy and Tools dock (.aw-p-tool-dock) at 1440x900', async () => {
+    await page.viewport(1440, 900);
+    const { root, panel, ui } = mountFake({ telemetry: true });
+    root.style.width = '1440px';
+    root.style.height = '900px';
+
+    // Show Tools dock in top-right, Atlas in bottom-right, and mount .aw-iv2-pill (Cruise | Lock)
+    // inside .aw-bottom-right alongside Privacy card (exact living-explore right-rail stack).
+    const toolDock = panel('tool-dock');
+    toolDock.hidden = false;
+    if (toolDock.childElementCount === 0) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Tools /';
+      btn.style.height = '38px';
+      toolDock.append(btn);
+    }
+
+    const atlasEl = panel('atlas');
+    atlasEl.hidden = false;
+    if (atlasEl.childElementCount === 0) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Atlas 0 J';
+      btn.style.height = '40px';
+      atlasEl.append(btn);
+    }
+
+    const bottomRight = root.querySelector<HTMLElement>('.aw-bottom-right');
+    expect(bottomRight).toBeTruthy();
+    const iv2Pill = document.createElement('div');
+    iv2Pill.className = 'aw-iv2-pill';
+    iv2Pill.style.height = '44px';
+    iv2Pill.style.flex = '0 0 auto';
+    iv2Pill.textContent = 'Cruise (V) | Lock (L)';
+    const privacyPanel = bottomRight?.querySelector('[data-panel="telemetry-notice"]');
+    if (privacyPanel) {
+      bottomRight?.insertBefore(iv2Pill, privacyPanel);
+    } else {
+      bottomRight?.append(iv2Pill);
+    }
+
+    ui.toggleHud(true);
+    const now = Date.now();
+    ui.sink.write(
+      [
+        'gpu.airglow',
+        'gpu.alpine',
+        'gpu.ambient',
+        'gpu.anticrepuscular',
+        'gpu.arch',
+        'gpu.atmo-hifi',
+        'gpu.atmosphere',
+        'gpu.clouds',
+        'gpu.contact',
+        'gpu.groundcover',
+        'gpu.reflections',
+        'gpu.shadows',
+        'gpu.sky',
+        'gpu.terrain',
+        'gpu.tonemap',
+        'gpu.trees',
+        'gpu.water',
+        'gpu.waterfalls',
+      ].map((name) => ({
+        k: 'hist' as const,
+        n: name,
+        th: 'render' as const,
+        t: now,
+        count: 60,
+        p50: 0.4,
+        p95: 0.8,
+        p99: 1.0,
+        max: 1.2,
+      })),
+    );
+    ui.flush();
+
+    const perfEl = panel('perf-hud');
+    const perfRect = perfEl.getBoundingClientRect();
+    const brRect = bottomRight?.getBoundingClientRect();
+    const atlasRect = atlasEl.getBoundingClientRect();
+    expect(brRect).toBeTruthy();
+    expect(getComputedStyle(perfEl).overflowY).toBe('auto');
+    expect(perfRect.bottom).toBeLessThanOrEqual((brRect?.top ?? 0) + 1);
+    expect(perfRect.bottom).toBeLessThanOrEqual(atlasRect.top + 1);
+  });
+
+  it('compacts and scrolls bottom-left rail cleanly when Fly, Time, Caves HUD, Survival, Pack and Building stack at 1440x900 (#3346)', async () => {
+    await page.viewport(1440, 900);
+    const { root, panel, ui } = mountFake();
+    root.style.width = '1440px';
+    root.style.height = '900px';
+    ui.flush();
+
+    const controlsHint = panel('controls-hint');
+    controlsHint.hidden = false;
+
+    const stackSpecs: ReadonlyArray<readonly [string, number]> = [
+      ['time', 110],
+      ['mode', 150],
+      ['caves-hud', 96],
+      ['survival', 142],
+      ['inventory', 30],
+      ['building', 120],
+    ];
+    for (const [id, minHeightPx] of stackSpecs) {
+      const el = panel(id);
+      el.hidden = false;
+      if (el.childElementCount === 0) {
+        const box = document.createElement('div');
+        box.style.minHeight = `${minHeightPx}px`;
+        box.textContent = id;
+        el.append(box);
+      }
+    }
+
+    const uiEl = root.querySelector<HTMLElement>('.aw-ui');
+    const topLeft = root.querySelector<HTMLElement>('.aw-top-left');
+    const bottomLeft = root.querySelector<HTMLElement>('.aw-bottom-left');
+    expect(uiEl).toBeTruthy();
+    expect(topLeft).toBeTruthy();
+    expect(bottomLeft).toBeTruthy();
+    if (!uiEl || !topLeft || !bottomLeft) return;
+
+    const tlRect = topLeft.getBoundingClientRect();
+    const blRect = bottomLeft.getBoundingClientRect();
+    const blStyle = getComputedStyle(bottomLeft);
+
+    expect(blStyle.overflowY).toBe('auto');
+    expect(blStyle.pointerEvents).toBe('auto');
+    expect(blStyle.rowGap).toBe('5px');
+    expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top + 1);
+    expect(blRect.bottom).toBeLessThanOrEqual(900);
+    expect(bottomLeft.scrollHeight).toBeGreaterThan(bottomLeft.clientHeight);
+
+    // Scroll to the bottom of the rail so the final card (`building`) is reachable inside the viewport.
+    bottomLeft.scrollTop = bottomLeft.scrollHeight;
+    const buildingRect = panel('building').getBoundingClientRect();
+    expect(buildingRect.bottom).toBeLessThanOrEqual(blRect.bottom + 1);
+
+    // Pointer-lock mode releases pointer events on the rail cleanly.
+    uiEl.classList.add('aw-locked');
+    expect(getComputedStyle(bottomLeft).pointerEvents).toBe('none');
+    uiEl.classList.remove('aw-locked');
+
+    // Hiding every bottom-left panel restores pointer-events: none so the canvas stays clickable.
+    for (const [id] of stackSpecs) panel(id).hidden = true;
+    expect(getComputedStyle(bottomLeft).pointerEvents).toBe('none');
+  });
+
+  it('prevents flex-shrink crushing on non-.aw-panel docked tools (Dig + Draw + Build) and excludes fixed audio-captions from bottom-left rail gating', async () => {
+    await page.viewport(1440, 900);
+    try {
+      const { root, panel, ui } = mountFake();
+      root.style.width = '1440px';
+      root.style.height = '900px';
+      ui.flush();
+
+      const controlsHint = panel('controls-hint');
+      controlsHint.hidden = false;
+
+      const captions = panel('audio-captions');
+      captions.hidden = false;
+      if (captions.childElementCount === 0) {
+        const capBtn = document.createElement('button');
+        capBtn.type = 'button';
+        capBtn.textContent = 'Captions: On';
+        captions.append(capBtn);
+      }
+
+      const inFlowPanels: ReadonlyArray<readonly [string, number]> = [
+        ['time', 120],
+        ['mode', 40],
+        ['world-markings', 44],
+        ['building', 260],
+      ];
+      for (const [id, minHeightPx] of inFlowPanels) {
+        const el = panel(id);
+        el.hidden = false;
+        if (el.childElementCount === 0) {
+          const box = document.createElement('div');
+          box.style.minHeight = `${minHeightPx}px`;
+          box.textContent = id;
+          el.append(box);
+        }
+      }
+
+      const topLeft = root.querySelector<HTMLElement>('.aw-top-left');
+      const bottomLeft = root.querySelector<HTMLElement>('.aw-bottom-left');
+      expect(topLeft).toBeTruthy();
+      expect(bottomLeft).toBeTruthy();
+      if (!topLeft || !bottomLeft) return;
+
+      // Append a non-.aw-panel docked tool matching `.aw-digging-hud` (or `.aw-eco-hud`).
+      const digHud = document.createElement('section');
+      digHud.className = 'aw-digging-hud';
+      digHud.style.minHeight = '220px';
+      digHud.textContent = 'Terrain Digging';
+      bottomLeft.append(digHud);
+
+      const tlRect = topLeft.getBoundingClientRect();
+      const blRect = bottomLeft.getBoundingClientRect();
+      const blStyle = getComputedStyle(bottomLeft);
+      const digStyle = getComputedStyle(digHud);
+
+      expect(digStyle.flexShrink).toBe('0');
+      expect(blStyle.overflowX).toBe('hidden');
+      expect(blStyle.overflowY).toBe('auto');
+      expect(blStyle.rowGap).toBe('5px');
+      expect(blStyle.pointerEvents).toBe('auto');
+      expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top + 1);
+      expect(blRect.bottom).toBeLessThanOrEqual(900);
+      expect(bottomLeft.scrollHeight).toBeGreaterThan(bottomLeft.clientHeight);
+
+      // Scrolling to the bottom brings the uncrushed docked tool cleanly inside the viewport.
+      bottomLeft.scrollTop = bottomLeft.scrollHeight;
+      const digRect = digHud.getBoundingClientRect();
+      expect(digRect.height).toBeGreaterThanOrEqual(220);
+      expect(digRect.bottom).toBeLessThanOrEqual(blRect.bottom + 1);
+
+      // Hiding all .aw-panel cards while leaving only the non-.aw-panel tool keeps scrolling interactive.
+      for (const [id] of inFlowPanels) panel(id).hidden = true;
+      expect(getComputedStyle(bottomLeft).pointerEvents).toBe('auto');
+
+      // Hiding the non-.aw-panel tool too leaves only fixed bottom-center audio-captions -> rail releases pointer-events.
+      digHud.hidden = true;
+      expect(getComputedStyle(bottomLeft).pointerEvents).toBe('none');
+
+      // Mobile <= 640px preserves (0,3,0) specificity for .aw-panel max-width: 100% over .aw-panel.aw-p-telemetry-notice.
+      await page.viewport(390, 844);
+      root.style.width = '390px';
+      root.style.height = '844px';
+      const privacy = panel('telemetry-notice');
+      privacy.hidden = false;
+      expect(getComputedStyle(privacy).maxWidth).toBe('100%');
+    } finally {
+      window.localStorage.clear();
+      await page.viewport(1280, 720);
+    }
+  });
+
+  it('keeps expanded Performance HUD clear of Privacy when Saved Vistas drawer opens in Share at 1440x900', async () => {
+    window.localStorage.clear();
+    await page.viewport(1440, 900);
+    try {
+      const { root, panel, ui } = mountFake({ telemetry: true });
+      root.style.width = '1440px';
+      root.style.height = '900px';
+
+      const toolDock = panel('tool-dock');
+      toolDock.hidden = false;
+      if (toolDock.childElementCount === 0) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Tools /';
+        btn.style.height = '38px';
+        toolDock.append(btn);
+      }
+
+      ui.toggleHud(true);
+      const now = Date.now();
+      ui.sink.write(
+        [
+          'gpu.ambient',
+          'gpu.atmo-hifi',
+          'gpu.clouds',
+          'gpu.contact',
+          'gpu.post',
+          'gpu.prepass',
+          'gpu.reflections',
+          'gpu.resolve',
+          'gpu.shadows',
+          'gpu.terrain',
+          'gpu.tonemap',
+          'gpu.water',
+        ].map((name) => ({
+          k: 'hist' as const,
+          n: name,
+          th: 'render' as const,
+          t: now,
+          count: 60,
+          p50: 0.4,
+          p95: 0.8,
+          p99: 1.0,
+          max: 1.2,
+        })),
+      );
+      ui.flush();
+
+      // Open Saved Vistas drawer and save two vistas so the top-right share card expands.
+      const bmToggle = root.querySelector<HTMLButtonElement>('[data-panel="share"] .aw-bm-toggle');
+      const bmSave = root.querySelector<HTMLButtonElement>('[data-panel="share"] .aw-bm-save');
+      expect(bmToggle).not.toBeNull();
+      expect(bmSave).not.toBeNull();
+      bmToggle?.click();
+      bmSave?.click();
+      ui.update({ dayFraction: 0.62 });
+      ui.flush();
+      bmSave?.click();
+
+      const perfEl = panel('perf-hud');
+      const privacyEl = panel('telemetry-notice');
+      const perfRect = perfEl.getBoundingClientRect();
+      const privacyRect = privacyEl.getBoundingClientRect();
+      expect(getComputedStyle(perfEl).overflowY).toBe('auto');
+      expect(perfRect.bottom).toBeLessThanOrEqual(privacyRect.top + 1);
+    } finally {
+      window.localStorage.clear();
+      await page.viewport(1280, 720);
+    }
   });
 });

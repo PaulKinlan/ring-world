@@ -12,6 +12,20 @@ import { type BuildingStateSnapshot, createBuildingInstanceBuffer } from './type
 
 class FakeScope extends EventTarget {}
 
+async function sendAndWaitPortMessage(port: MessagePort, emit: () => void): Promise<void> {
+  let delivered = false;
+  const onMessage = (): void => {
+    delivered = true;
+  };
+  port.addEventListener('message', onMessage, { once: true });
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
+}
+
 function makeSnapshot(rk: string, count: number): BuildingStateSnapshot {
   const parts = createBuildingInstanceBuffer(Math.max(4, count));
   parts.count = count;
@@ -86,8 +100,9 @@ describe('building render-bridge (#1717)', () => {
     // Buffer batch sent BEFORE onPasses arrives, then replay on registration.
     const sender = createBuildingRenderSender(channel.port1);
     const snap = makeSnapshot(rkA, 3);
-    sender.send(snap, true);
-    await new Promise((r) => setTimeout(r, 5));
+    await sendAndWaitPortMessage(channel.port2, () => {
+      sender.send(snap, true);
+    });
 
     hooks.onPasses?.([mockPass], specA);
     expect(reducedStates.at(-1)).toBe(true);
@@ -97,8 +112,9 @@ describe('building render-bridge (#1717)', () => {
     expect(received.at(-1)?.enclosed[0]).toBe(1);
 
     // Mismatched ring batch is ignored; clear zeros out pass state.
-    sender.send(makeSnapshot(rkB, 2), false);
-    await new Promise((r) => setTimeout(r, 5));
+    await sendAndWaitPortMessage(channel.port2, () => {
+      sender.send(makeSnapshot(rkB, 2), false);
+    });
     expect(received.at(-1)?.ringKey).toBe(rkA);
 
     sender.clear(rkA);
@@ -213,5 +229,67 @@ describe('building render-bridge (#1717)', () => {
     received.length = 0;
     hooks.onPasses?.([mockPass], specA);
     expect(received.at(-1)?.count).toBe(2);
+
+    // Reject spoofed non-TypedArray batch objects, prototype-inherited port handoffs, and malformed RingSpec hooks.
+    expect(
+      isBuildingRenderPortMessage(
+        Object.create({ __arcwardBuildingRenderPort: true, port: fakePort }),
+      ),
+    ).toBe(false);
+    expect(isBuildingRenderPortMessage([])).toBe(false);
+
+    const spoofVec = { length: 10 };
+    received.length = 0;
+    for (const h of messageHandlers) {
+      h({
+        data: {
+          type: 'setBatch',
+          ringKey: rkA,
+          reducedMotion: false,
+          batch: {
+            count: 2,
+            ts0: spoofVec,
+            s: spoofVec,
+            u: spoofVec,
+            h: spoofVec,
+            yawRad: spoofVec,
+            partKindId: spoofVec,
+            scaleX: spoofVec,
+            scaleY: spoofVec,
+            scaleZ: spoofVec,
+            enclosed: spoofVec,
+            patina: spoofVec,
+            seed: spoofVec,
+          },
+        },
+      } as MessageEvent);
+    }
+    expect(received).toEqual([]);
+    expect(() => hooks.onRing?.(null as unknown as typeof specA)).not.toThrow();
+    expect(() =>
+      hooks.onPasses?.(null as unknown as RenderPass[], null as unknown as typeof specA),
+    ).not.toThrow();
+    expect(() => hooks.onPasses?.([null as unknown as RenderPass, mockPass], specA)).not.toThrow();
+
+    // Nullish port and malformed snapshot.parts degrade cleanly without throwing.
+    const noopSender = createBuildingRenderSender(null as unknown as MessagePort);
+    expect(() => noopSender.send(snap)).not.toThrow();
+    expect(() => noopSender.clear()).not.toThrow();
+    expect(() => noopSender.close()).not.toThrow();
+
+    const posted: unknown[] = [];
+    const safeSender = createBuildingRenderSender({
+      postMessage(msg: unknown) {
+        posted.push(msg);
+      },
+      close() {},
+    } as unknown as MessagePort);
+    expect(() =>
+      safeSender.send({
+        ...snap,
+        parts: null as unknown as BuildingStateSnapshot['parts'],
+      }),
+    ).not.toThrow();
+    expect(posted.at(-1)).toEqual({ type: 'clear', ringKey: rkA });
   });
 });

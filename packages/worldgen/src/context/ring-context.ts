@@ -19,6 +19,11 @@ import { dcos } from '@arcward/detmath';
 import { fbm2, type Octaves } from '@arcward/noise';
 import { ringKey } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
+import {
+  calibrateSeaOffsetWasm,
+  sampleProvinceBatchWasm,
+  sampleProvinceWasm,
+} from './wasm/runtime.ts';
 
 /** Sea level in M1: h <= 0 is submerged seabed (water), h > 0 is dry land. */
 export const SEA_LEVEL_M = 0;
@@ -256,6 +261,10 @@ const MAX_SAFE_BUILDER_UNORM = 1e150;
 const MAX_PROVINCE_YP = 1e9;
 const MAX_PROVINCE_PERIOD_S = 0x7fffffff;
 
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
 /** Row-invariant terms (`yB`, `bands`) of `evalBuilderRaw` for a constant `uNorm` row. */
 export function evalBuilderRowTerms(
   builderSkew: number,
@@ -264,6 +273,7 @@ export function evalBuilderRowTerms(
   uNorm: number,
   out: { yB: number; bands: number },
 ): void {
+  if (!isPlainRecord(out)) return;
   if (
     !Number.isFinite(uNorm) ||
     !Number.isFinite(builderSkew) ||
@@ -339,6 +349,17 @@ function calibrateSeaOffset(
   builderBandAmp: number,
   builderOctaves: Octaves,
 ): number {
+  const wasmOffset = calibrateSeaOffsetWasm(
+    oceanFraction,
+    calSeed,
+    builderSeed,
+    builderPeriodS,
+    builderSkew,
+    builderBandPhase,
+    builderBandAmp,
+  );
+  if (wasmOffset !== null) return wasmOffset;
+
   const ns = 64;
   const nu = 17;
   const samples = new Float64Array(ns * nu);
@@ -377,7 +398,7 @@ function calibrateSeaOffset(
 /** Province jittered-grid column count around the full circumference for a ring geometry. */
 export function provincePeriodSOf(spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>): number {
   if (
-    !spec ||
+    !isPlainRecord(spec) ||
     !Number.isFinite(spec.circumferenceM) ||
     spec.circumferenceM <= 0 ||
     !Number.isFinite(spec.widthM) ||
@@ -392,14 +413,19 @@ export function provincePeriodSOf(spec: Pick<RingSpec, 'circumferenceM' | 'width
 
 /** Build the reusable per-ring generation context from a RingSpec. */
 export function ringContext(spec: RingSpec): RingContext {
-  if (!spec || typeof spec !== 'object') {
+  if (!isPlainRecord(spec)) {
     throw new RangeError('ringContext: spec must be an object');
   }
-  if (typeof spec.seed !== 'bigint') {
+  if (!Object.hasOwn(spec, 'seed') || typeof spec.seed !== 'bigint') {
     throw new RangeError('ringContext: spec.seed must be a bigint');
   }
-  if (typeof spec.gen !== 'string' || spec.gen.length === 0) {
-    throw new RangeError('ringContext: spec.gen must be a non-empty string');
+  if (
+    !Object.hasOwn(spec, 'gen') ||
+    typeof spec.gen !== 'string' ||
+    spec.gen.trim().length === 0 ||
+    spec.gen.includes(':')
+  ) {
+    throw new RangeError('ringContext: spec.gen must be a non-empty string without ":"');
   }
   const c = spec.circumferenceM;
   const isCylinder = spec.ends === 'caps';
@@ -441,7 +467,10 @@ export function ringContext(spec: RingSpec): RingContext {
   const builderCellM = isCylinder
     ? Math.max(4096, Math.min(32768, spec.widthM * 0.25))
     : Math.max(32768, spec.widthM * 0.5);
-  const builderPeriodS = Math.max(4, Math.min(4096, Math.round(c / builderCellM)));
+  const rawBuilderPeriod = Math.round(c / builderCellM);
+  const builderPeriodS = Number.isFinite(rawBuilderPeriod)
+    ? Math.max(4, Math.min(4096, rawBuilderPeriod))
+    : 4096;
   const builderOctaves: Octaves = {
     octaves: BUILDER_OCTAVE_COUNT,
     lacunarity: 2,
@@ -574,20 +603,35 @@ export function sampleProvinceInto(
   uNorm: number,
   out: ProvinceBlend,
 ): void {
-  if (!out) return;
-  const rawPeriodS = ctx?.provincePeriodS;
-  const styles = ctx?.provinceStyles;
-  const cdf = ctx?.provinceCdf;
   if (
-    !ctx ||
+    !isPlainRecord(out) ||
+    !(out.weights instanceof Float64Array) ||
+    out.weights.length < 9 ||
+    !(out.styleIndices instanceof Int32Array) ||
+    out.styleIndices.length < 9
+  ) {
+    return;
+  }
+  if (!isPlainRecord(ctx)) {
+    resetProvinceBlend(out);
+    return;
+  }
+  const rawPeriodS = ctx.provincePeriodS;
+  const styles = ctx.provinceStyles;
+  const cdf = ctx.provinceCdf;
+  if (
     !Number.isFinite(rawPeriodS) ||
     rawPeriodS < 1 ||
-    !styles ||
+    !Array.isArray(styles) ||
     styles.length === 0 ||
-    !cdf ||
+    !(cdf instanceof Float64Array) ||
     cdf.length === 0
   ) {
     resetProvinceBlend(out);
+    return;
+  }
+
+  if (sampleProvinceWasm(ctx.provinceSeed, rawPeriodS, cdf, styles, sNorm, uNorm, out)) {
     return;
   }
 
@@ -698,6 +742,81 @@ export function sampleProvinceInto(
   out.count = count;
 }
 
+const batchScratchBlend = createProvinceBlend();
+
+/**
+ * Evaluate a batch of `(sNorms[i], uNorms[i])` province partition queries into preallocated
+ * output arrays, using the WASM kernel when available and falling back transparently to TS.
+ */
+export function sampleProvinceBatch(
+  ctx: RingContext,
+  sNorms: Float64Array,
+  uNorms: Float64Array,
+  count: number,
+  outDominant: Int32Array,
+  outCellS: Int32Array,
+  outCellU: Int32Array,
+  outAmp: Float64Array,
+  outRidge: Float64Array,
+): void {
+  if (!Number.isFinite(count) || count <= 0) return;
+  if (
+    !(sNorms instanceof Float64Array) ||
+    !(uNorms instanceof Float64Array) ||
+    !(outDominant instanceof Int32Array) ||
+    !(outCellS instanceof Int32Array) ||
+    !(outCellU instanceof Int32Array) ||
+    !(outAmp instanceof Float64Array) ||
+    !(outRidge instanceof Float64Array)
+  ) {
+    return;
+  }
+  const n = Math.min(
+    Math.floor(count),
+    sNorms.length,
+    uNorms.length,
+    outDominant.length,
+    outCellS.length,
+    outCellU.length,
+    outAmp.length,
+    outRidge.length,
+  );
+  if (n <= 0) return;
+  if (
+    isPlainRecord(ctx) &&
+    Number.isFinite(ctx.provincePeriodS) &&
+    ctx.provincePeriodS >= 1 &&
+    Array.isArray(ctx.provinceStyles) &&
+    ctx.provinceStyles.length > 0 &&
+    ctx.provinceCdf instanceof Float64Array &&
+    ctx.provinceCdf.length > 0 &&
+    sampleProvinceBatchWasm(
+      ctx.provinceSeed,
+      ctx.provincePeriodS,
+      ctx.provinceCdf,
+      ctx.provinceStyles,
+      sNorms,
+      uNorms,
+      n,
+      outDominant,
+      outCellS,
+      outCellU,
+      outAmp,
+      outRidge,
+    )
+  ) {
+    return;
+  }
+  for (let i = 0; i < n; i++) {
+    sampleProvinceInto(ctx, sNorms[i] as number, uNorms[i] as number, batchScratchBlend);
+    outDominant[i] = batchScratchBlend.dominantIndex;
+    outCellS[i] = batchScratchBlend.cellS;
+    outCellU[i] = batchScratchBlend.cellU;
+    outAmp[i] = batchScratchBlend.heightAmplitudeM;
+    outRidge[i] = batchScratchBlend.ridgeWeight;
+  }
+}
+
 /** Convenience wrapper returning a freshly allocated ProvinceBlend at `(ts0, s, u)`. */
 export function provinceBlendAt(
   ctx: RingContext,
@@ -707,7 +826,7 @@ export function provinceBlendAt(
 ): ProvinceBlend {
   const out = createProvinceBlend();
   if (
-    !ctx ||
+    !isPlainRecord(ctx) ||
     !Number.isFinite(ctx.tilesAround0) ||
     !(ctx.tilesAround0 > 0) ||
     !Number.isFinite(ctx.invTilesAround0) ||

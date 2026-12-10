@@ -7,7 +7,12 @@ import type { App } from '../app.ts';
 import chordArcFlag, { CHORD_ARC_FLAG } from '../flags/chord-arc.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { collectRenderWorkerBridgeAttachers } from '../workers/render-bridges.ts';
-import { attachChordArc, buildScenicChordArc, planToChordArcPayload } from './boot.ts';
+import {
+  attachChordArc,
+  buildScenicChordArc,
+  planToChordArcPayload,
+  shouldIgnoreChordArcKeyEvent,
+} from './boot.ts';
 import {
   attachChordArcRenderBridge,
   type ChordArcPassTaker,
@@ -15,6 +20,8 @@ import {
   type ChordArcRenderPayload,
   type ChordArcSender,
   createChordArcSender,
+  isChordArcPortMessage,
+  MAX_CHORD_ARC_RING_KEY_CHARS,
   sanitizeChordArcPayload,
 } from './render-bridge.ts';
 
@@ -54,7 +61,7 @@ describe('chord-arc flag, render bridge, and ballistic projection (Lens 2 #4a)',
     expect(payload?.points[0]?.pos).toEqual(origin);
   });
 
-  it('sanitizes bridge payloads, gates by ringKey, and isolates throwing passes', () => {
+  it('sanitizes bridge payloads, gates by ringKey, and isolates throwing passes', async () => {
     expect(sanitizeChordArcPayload(null)).toBeNull();
     expect(sanitizeChordArcPayload({ points: [] })).toBeNull();
     expect(
@@ -118,26 +125,30 @@ describe('chord-arc flag, render bridge, and ballistic projection (Lens 2 #4a)',
     expect(scenic).not.toBeNull();
     if (!scenic) throw new Error('expected scenic payload');
 
-    return new Promise<void>((resolve, reject) => {
+    let delivered = 0;
+    const onMessage = (): void => {
+      delivered++;
+    };
+    channel.port2.addEventListener('message', onMessage);
+    try {
       // Mismatched ringKey B is ignored on ring A; matching key A delivers cleanly.
       sender.send(keyB, scenic);
       sender.send(keyA, scenic, { active: true });
       sender.setActive(false);
       sender.clear(keyA);
 
-      setTimeout(() => {
-        try {
-          expect(received.some((r) => r !== null && r.points.length >= 32)).toBe(true);
-          expect(received[received.length - 1]).toBeNull();
-          expect(activeFlags).toContain(false);
-          sender.close();
-          channel.port2.close();
-          resolve();
-        } catch (err) {
-          reject(err);
-        }
-      }, 40);
-    });
+      await vi.waitFor(() => expect(delivered).toBeGreaterThanOrEqual(4), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(received.some((r) => r !== null && r.points.length >= 32)).toBe(true);
+      expect(received[received.length - 1]).toBeNull();
+      expect(activeFlags).toContain(false);
+    } finally {
+      channel.port2.removeEventListener('message', onMessage);
+      sender.close();
+      channel.port2.close();
+    }
   });
 
   it('streams scenic arcs, syncs CHORD_DRIVE_EVENT updates, and cleans up on stop()', () => {
@@ -227,5 +238,81 @@ describe('chord-arc flag, render bridge, and ballistic projection (Lens 2 #4a)',
     const _checkPayload: ChordArcPortPayload = { type: 'clear' };
     expect(_checkPayload.type).toBe('clear');
     vi.restoreAllMocks();
+  });
+
+  it('guards own-prop payloads, oversized ringKey, NaN pollMs, Clean View/composedPath/keyCode 229 hotkeys, hidden polling, and array opts', () => {
+    const spec = makeSpec();
+    expect(buildScenicChordArc([] as never, { ts0: 0, s: 0, u: 0, h: 10 })).toBeNull();
+    expect(planToChordArcPayload([] as never, null)).toBeNull();
+
+    // Prototype-inherited points/port rejected.
+    expect(
+      sanitizeChordArcPayload(
+        Object.create({
+          points: [
+            { pos: { ts0: 0, s: 0, u: 0, h: 10 }, tNorm: 0 },
+            { pos: { ts0: 0, s: 100, u: 0, h: 50 }, tNorm: 1 },
+          ],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      isChordArcPortMessage(
+        Object.create({ __arcwardChordArcPort: true, port: { addEventListener: () => {} } }),
+      ),
+    ).toBe(false);
+    expect(isChordArcPortMessage([])).toBe(false);
+    expect(MAX_CHORD_ARC_RING_KEY_CHARS).toBe(256);
+
+    // Hotkey guards: nullish, IME keyCode 229, nested composedPath input, body.aw-clean, aria-modal.
+    expect(shouldIgnoreChordArcKeyEvent(null, null)).toBe(true);
+    const stubDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      querySelector: () => null,
+    } as unknown as Document;
+    const baseKey = {
+      repeat: false,
+      isComposing: false,
+      defaultPrevented: false,
+      keyCode: 67,
+      target: null,
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreChordArcKeyEvent(baseKey, stubDoc)).toBe(false);
+    expect(
+      shouldIgnoreChordArcKeyEvent({ ...baseKey, keyCode: 229 } as KeyboardEvent, stubDoc),
+    ).toBe(true);
+    expect(
+      shouldIgnoreChordArcKeyEvent(
+        {
+          ...baseKey,
+          composedPath: () => [{ tagName: 'DIV' }, { tagName: 'INPUT' }],
+        } as unknown as KeyboardEvent,
+        stubDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreChordArcKeyEvent(baseKey, {
+        ...stubDoc,
+        body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      } as unknown as Document),
+    ).toBe(true);
+
+    // NaN pollMs, array opts, throwing cleanup, and hidden-tab skip.
+    const fakeApp = {
+      spec,
+      readCurrentView: () => {
+        throw new Error('view boom');
+      },
+      onRingChange: () => () => {
+        throw new Error('ring unsub boom');
+      },
+    } as unknown as App;
+    const arrCtrl = attachChordArc(fakeApp, [] as never);
+    expect(() => arrCtrl.stop()).not.toThrow();
+
+    const nanCtrl = attachChordArc(fakeApp, { doc: stubDoc, pollMs: Number.NaN });
+    expect(() => nanCtrl.stop()).not.toThrow();
   });
 });

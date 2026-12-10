@@ -12,14 +12,17 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
+  READ_ONLY_DEPTH_STENCIL,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import {
+  METEOR_NODE_FLOATS,
   METEOR_SHOWER_FLAG,
+  METEOR_SHOWER_HDR_CAP,
   METEOR_SHOWER_PASS_ORDER,
   METEOR_STORAGE_BYTES,
   METEOR_STORAGE_FLOATS,
@@ -39,6 +42,19 @@ const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
 
+const MS_F32_ALIASES = 'alias msf16 = f32;\nalias msvec3 = vec3<f32>;';
+const MS_F16_ALIASES = 'enable f16;\nalias msf16 = f16;\nalias msvec3 = vec3<f16>;';
+
+function createPipeline(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  if (typeof device.createRenderPipelineAsync === 'function') {
+    return device.createRenderPipelineAsync(desc);
+  }
+  return Promise.resolve(device.createRenderPipeline(desc));
+}
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
     resource?.destroy();
@@ -48,9 +64,20 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export const flag = METEOR_SHOWER_FLAG;
-export { METEOR_SHOWER_PASS_ORDER };
+export { METEOR_SHOWER_HDR_CAP, METEOR_SHOWER_PASS_ORDER };
 
-export const METEOR_SHOWER_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${meteorsBodyWgsl}`;
+/** Composes WGSL for `MeteorShowerPass` (`shader-f16` packed color/varyings or `f32` fallback). */
+export function buildMeteorShowerShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? MS_F16_ALIASES : MS_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    meteorsBodyWgsl,
+  );
+}
+
+export const METEOR_SHOWER_SHADER_WGSL = buildMeteorShowerShaderWgsl(false);
+export const METEOR_SHOWER_SHADER_F16_WGSL = buildMeteorShowerShaderWgsl(true);
 
 export type MeteorShowerPassSkipReason =
   | MeteorSkipReason
@@ -78,9 +105,24 @@ export class MeteorShowerPass implements RenderPass {
   #reducedMotion = false;
   #daylight = 0;
   #nodes: readonly MeteorStreakInput[] = [];
+  #usingF16 = false;
 
   readonly #uniforms = new Float32Array(METEOR_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    METEOR_UNIFORM_FLOATS,
+  );
+  readonly #lastUniformU32 = new Uint32Array(METEOR_UNIFORM_FLOATS);
   readonly #storage = new Float32Array(METEOR_STORAGE_FLOATS);
+  readonly #storageU32 = new Uint32Array(
+    this.#storage.buffer,
+    this.#storage.byteOffset,
+    METEOR_STORAGE_FLOATS,
+  );
+  readonly #lastStorageU32 = new Uint32Array(METEOR_STORAGE_FLOATS);
+  #hasUploadedUniforms = false;
+  #lastUploadedInstances = -1;
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -91,7 +133,10 @@ export class MeteorShowerPass implements RenderPass {
   lastInstanceCount = 0;
   lastCoalesced = false;
   lastActive = false;
+  lastUsedF16 = false;
   lastSkipReason: MeteorShowerPassSkipReason = 'uninitialized';
+  /** Bytes uploaded via `writeBuffer` on the last frame (`0` on skip or steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor() {
     this.#passDesc = {
@@ -106,6 +151,10 @@ export class MeteorShowerPass implements RenderPass {
 
   get reducedMotion(): boolean {
     return this.#reducedMotion;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   setActive(active: boolean): void {
@@ -129,53 +178,96 @@ export class MeteorShowerPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
-    const module = device.createShaderModule({
-      label: 'meteor-shower',
-      code: METEOR_SHOWER_SHADER_WGSL,
-    });
-    const layout = device.createBindGroupLayout({
-      label: 'meteor-shower',
-      entries: [
-        { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
-        {
-          binding: 3,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          texture: { sampleType: 'depth' },
-        },
-      ],
-    });
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'meteor-shower',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    };
-
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
-
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
+      const wantsF16 = device.features?.has('shader-f16') === true;
+      const layout = device.createBindGroupLayout({
+        label: 'meteor-shower',
+        entries: [
+          { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+          {
+            binding: 3,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const compilePipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await createPipeline(device, desc);
+          } catch (asyncErr) {
+            if (this.#initToken !== token) throw asyncErr;
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+      const buildPipelines = async (
+        enableF16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'meteor-shower-f16' : 'meteor-shower-f32',
+          code: buildMeteorShowerShaderWgsl(enableF16),
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: 'meteor-shower',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-strip', cullMode: 'none' },
+        };
+
+        const depthless = await compilePipe(pipelineDesc);
+        if (this.#initToken !== token) return null;
+        const roConstants = { MS_HW_DEPTH: 1 };
+        const readOnlyDepth = await compilePipe({
+          ...pipelineDesc,
+          label: 'meteor-shower (ro-depth)',
+          vertex: { ...pipelineDesc.vertex, constants: roConstants },
+          fragment: pipelineDesc.fragment
+            ? { ...pipelineDesc.fragment, constants: roConstants }
+            : undefined,
+          depthStencil: { ...READ_ONLY_DEPTH_STENCIL, depthCompare: 'greater-equal' },
+        });
+        if (this.#initToken !== token) return null;
+        return { depthless, readOnlyDepth };
+      };
+
+      let useF16 = wantsF16;
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      try {
+        built = await buildPipelines(useF16);
+      } catch (err) {
+        if (!useF16 || this.#initToken !== token) throw err;
+        useF16 = false;
+        built = await buildPipelines(false);
+      }
+      if (!built || this.#initToken !== token) return;
+
       uniformBuffer = device.createBuffer({
         label: 'meteor-shower-uniforms',
         size: METEOR_UNIFORM_BYTES,
@@ -186,19 +278,31 @@ export class MeteorShowerPass implements RenderPass {
         size: METEOR_STORAGE_BYTES,
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token) {
+        safeDestroy(uniformBuffer);
+        safeDestroy(storageBuffer);
+        return;
+      }
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#uniformBuffer = uniformBuffer;
+      this.#storageBuffer = storageBuffer;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedInstances = -1;
+      this.lastUploadedBytes = 0;
+      this.#usingF16 = useF16;
+      this.lastUsedF16 = useF16;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
-      this.destroy();
+      if (this.#initToken === token) {
+        this.destroy();
+      }
       throw err;
     }
-
-    this.#device = device;
-    this.#layout = layout;
-    this.#uniformBuffer = uniformBuffer;
-    this.#storageBuffer = storageBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
   }
 
   setRing(ring: RingSpec): void {
@@ -209,23 +313,34 @@ export class MeteorShowerPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
-    const ring = this.#ring;
+    const layout = this.#layout;
+    const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const sharedPipe = pipeline
+      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
+      : null;
+    const canCoalesce = Boolean(shared?.encoder && sharedPipe);
+    const hasStandalone = Boolean(
+      ctx?.colorView && typeof ctx?.encoder?.beginRenderPass === 'function',
+    );
     if (
       !device ||
       !pipeline ||
       !uniformBuffer ||
       !storageBuffer ||
+      !layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.depthView ||
-      !ctx.colorView ||
-      !ctx.encoder
+      (!canCoalesce && !hasStandalone)
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -236,7 +351,7 @@ export class MeteorShowerPass implements RenderPass {
       return;
     }
 
-    const targets = (ctx as HifiFrameContext).targets;
+    const targets = hifiCtx.targets;
     const targetW = targets?.internalWidth;
     const targetH = targets?.internalHeight;
     const rawW =
@@ -265,16 +380,48 @@ export class MeteorShowerPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
-    device.queue.writeBuffer(storageBuffer, 0, this.#storage);
+    let uploaded = 0;
+    let uniformDirty = !this.#hasUploadedUniforms;
+    if (!uniformDirty) {
+      for (let i = 0; i < METEOR_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformDirty) {
+      device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      uploaded += METEOR_UNIFORM_BYTES;
+    }
+
+    const activeFloats = packed.instances * METEOR_NODE_FLOATS;
+    let storageDirty = this.#lastUploadedInstances !== packed.instances;
+    if (!storageDirty) {
+      for (let i = 0; i < activeFloats; i++) {
+        if (this.#storageU32[i] !== this.#lastStorageU32[i]) {
+          storageDirty = true;
+          break;
+        }
+      }
+    }
+    if (storageDirty) {
+      device.queue.writeBuffer(storageBuffer, 0, this.#storage, 0, activeFloats);
+      for (let i = 0; i < activeFloats; i++) {
+        this.#lastStorageU32[i] = this.#storageU32[i] ?? 0;
+      }
+      this.#lastUploadedInstances = packed.instances;
+      uploaded += activeFloats * 4;
+    }
+    this.lastUploadedBytes = uploaded;
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'meteor-shower',
         layout,
@@ -289,10 +436,8 @@ export class MeteorShowerPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+    if (canCoalesce && shared && sharedPipe) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(METEOR_VERTICES_PER_INSTANCE, packed.instances);
@@ -307,6 +452,7 @@ export class MeteorShowerPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(METEOR_VERTICES_PER_INSTANCE, packed.instances);
@@ -336,10 +482,15 @@ export class MeteorShowerPass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#usingF16 = false;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUsedF16 = false;
     this.lastSkipReason = 'uninitialized';
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstances = -1;
+    this.lastUploadedBytes = 0;
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);
   }

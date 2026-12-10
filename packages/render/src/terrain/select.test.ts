@@ -16,6 +16,7 @@ import {
   createSelectScratch,
   defaultMaxDrawDist,
   MIN_LOD_MULTIPLIER,
+  maxTerrainLevelForCircumference,
   type SelectedTile,
   type SelectParams,
   selectTiles,
@@ -420,6 +421,29 @@ describe('terrain CDLOD selectTiles', () => {
 
   it('guards non-finite LOD, morph, draw distance, and camera inputs without NaN tiles (#710)', () => {
     expect(Number.isFinite(computeLodMultiplier('high', Number.NaN, Number.NaN))).toBe(true);
+    expect(Number.isFinite(computeLodMultiplier('high', 1080, 1.2, Number.NaN))).toBe(true);
+    // Ground walking (<= 25 m AGL) is bit-identical; flying altitude smoothly extends LOD reach within cap.
+    const groundC = computeLodMultiplier('high', 1080, 1.2, 0);
+    expect(computeLodMultiplier('high', 1080, 1.2, 20)).toBe(groundC);
+    const flyMidC = computeLodMultiplier('high', 1080, 1.2, 160);
+    const flyHighC = computeLodMultiplier('high', 1080, 1.2, 500);
+    expect(flyMidC).toBeGreaterThan(groundC);
+    expect(flyHighC).toBeGreaterThan(flyMidC);
+    expect(flyHighC).toBeLessThanOrEqual(5.8);
+    expect(computeLodMultiplier('low', 1080, 1.2, 500)).toBeLessThanOrEqual(4.95);
+    // Flying altitude selection preserves 2:1 balance and strict maxTiles cap.
+    const flyingTiles = selectTiles(
+      makeParams({
+        cam: { ts0: 0, s: 10, u: 0, h: 400 },
+        refH: 0,
+        pitch: -0.25,
+        quality: 'high',
+        maxTiles: 256,
+      }),
+    );
+    expect(flyingTiles.length).toBeGreaterThan(0);
+    expect(flyingTiles.length).toBeLessThanOrEqual(256);
+    assertNeighbourDeltaAtMostOne(flyingTiles, makeParams().ring.circumferenceM);
     expect(Number.isFinite(computeMorphStartRatio(Number.NaN))).toBe(true);
     expect(Number.isFinite(computeMorphStartRatio(0))).toBe(true);
     expect(defaultMaxDrawDist('high', Number.NaN, 1_000_000)).toBeGreaterThan(0);
@@ -464,5 +488,73 @@ describe('terrain CDLOD selectTiles', () => {
       );
     }
     expect(capped[0]?.distanceM ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(150);
+  });
+
+  it('derives dynamic CDLOD root levels for native O-Neill cylinders (Island Three C=20,480 m, Rama C=49,152 m) while keeping open rings at level 12 (#2219)', () => {
+    // Exact root levels for native O'Neill cylinder presets & open rings
+    expect(maxTerrainLevelForCircumference(20_480)).toBe(6); // 5 × 4,096 m
+    expect(maxTerrainLevelForCircumference(49_152)).toBe(8); // 3 × 16,384 m
+    expect(maxTerrainLevelForCircumference(CIRC_QUANTUM_M)).toBe(MAX_LEVEL); // 262,144 m
+    expect(maxTerrainLevelForCircumference(CIRC_QUANTUM_M * 64)).toBe(MAX_LEVEL);
+    expect(maxTerrainLevelForCircumference(0)).toBe(0);
+    expect(maxTerrainLevelForCircumference(Number.NaN)).toBe(0);
+
+    // Island Three Banded (C = 20,480 m, R = 3,200 m, W = 32,000 m, bands = 6)
+    const islandThree = {
+      ...debugRing(),
+      radiusM: 3_200,
+      circumferenceM: 20_480,
+      widthM: 32_000,
+      ends: 'caps' as const,
+      bands: 6,
+    };
+    const itTiles = selectTiles(
+      makeParams({
+        ring: islandThree,
+        cam: { ts0: 26, s: 42.67, u: 0, h: 120 },
+        frustumCull: false,
+        quality: 'high',
+        maxTiles: 256,
+      }),
+    );
+    expect(itTiles.length).toBeGreaterThan(0);
+    const seen = new Set<string>();
+    for (const t of itTiles) {
+      expect(t.key.level).toBeLessThanOrEqual(6);
+      const n = tilesAround(t.key.level, islandThree.circumferenceM);
+      expect(t.key.ts).toBeGreaterThanOrEqual(0);
+      expect(t.key.ts).toBeLessThan(n);
+      const id = `${t.key.level}/${t.key.ts}/${t.key.tu}`;
+      expect(seen.has(id)).toBe(false);
+      seen.add(id);
+    }
+    assertNeighbourDeltaAtMostOne(itTiles, islandThree.circumferenceM);
+
+    // Rama (C = 49,152 m, R = 8,000 m, W = 50,000 m, bands = 1)
+    const rama = {
+      ...debugRing(),
+      radiusM: 8_000,
+      circumferenceM: 49_152,
+      widthM: 50_000,
+      ends: 'caps' as const,
+      bands: 1,
+    };
+    const ramaTiles = selectTiles(
+      makeParams({
+        ring: rama,
+        cam: { ts0: 0, s: 10, u: 0, h: 250 },
+        frustumCull: false,
+        quality: 'high',
+        maxTiles: 256,
+      }),
+    );
+    expect(ramaTiles.length).toBeGreaterThan(0);
+    for (const t of ramaTiles) {
+      expect(t.key.level).toBeLessThanOrEqual(8);
+      const n = tilesAround(t.key.level, rama.circumferenceM);
+      expect(t.key.ts).toBeGreaterThanOrEqual(0);
+      expect(t.key.ts).toBeLessThan(n);
+    }
+    assertNeighbourDeltaAtMostOne(ramaTiles, rama.circumferenceM);
   });
 });

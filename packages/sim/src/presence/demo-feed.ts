@@ -4,6 +4,7 @@
 import { floorMod, type RingKey, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { sectorNameAt } from '../survey/arch.ts';
+import { isValidPresenceSector, snapPresenceSNormToLandStrip } from './option-b.ts';
 import {
   DEFAULT_PRESENCE_VISIBILITY,
   isValidPresenceActivity,
@@ -43,9 +44,13 @@ export interface DemoPresenceFeedOptions {
 const DEMO_ACTIVITIES: readonly PresenceActivity[] = ['walking', 'gliding', 'camped'];
 
 function isFinitePos(pos: unknown): pos is RingPos {
-  if (!pos || typeof pos !== 'object') return false;
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
   const p = pos as Partial<RingPos>;
   return (
+    Object.hasOwn(p, 'ts0') &&
+    Object.hasOwn(p, 's') &&
+    Object.hasOwn(p, 'u') &&
+    Object.hasOwn(p, 'h') &&
     typeof p.ts0 === 'number' &&
     Number.isFinite(p.ts0) &&
     typeof p.s === 'number' &&
@@ -83,7 +88,7 @@ function buildDemoHeartbeats(
     activity: PresenceActivity,
     count: number,
   ): void => {
-    const sNorm = floorMod(sNormRaw, 1);
+    const sNorm = snapPresenceSNormToLandStrip(spec, sNormRaw);
     const uNorm = Math.min(0.82, Math.max(-0.82, uNormRaw));
     const sector = sectorNameAt(spec, sNorm * C, uNorm * halfW);
     out.push({
@@ -203,16 +208,19 @@ export function createDemoPresenceFeed(
         localHeartbeat = null;
       }
       // Privacy-safe aggregate event only: never logs coordinates or tags (32-telemetry-privacy.md).
-      obs.count('presence.visibility', 1);
-      obs.event('presence.visibility', { mode: visibility });
+      try {
+        obs.count('presence.visibility', 1);
+        obs.event('presence.visibility', { mode: visibility });
+      } catch {
+        // Isolate telemetry faults so visibility state transitions still notify subscribers.
+      }
       notify();
     },
 
     publishHeartbeat(hb) {
       if (disposed || visibility === 'stealth' || !hb || typeof hb !== 'object') return false;
       if (
-        typeof hb.sector !== 'string' ||
-        hb.sector.trim().length === 0 ||
+        !isValidPresenceSector(hb.sector) ||
         !isValidPresenceActivity(hb.activity) ||
         !Number.isFinite(hb.sNorm) ||
         !Number.isFinite(hb.uNorm) ||
@@ -220,6 +228,7 @@ export function createDemoPresenceFeed(
       ) {
         return false;
       }
+      const sector = hb.sector.trim();
       // Strip exact meter-level pose unless explicit public rally beacon with finite coordinates.
       const exactPos =
         hb.activity === 'rally' && isFinitePos(hb.exactPos)
@@ -231,7 +240,7 @@ export function createDemoPresenceFeed(
             }
           : undefined;
       localHeartbeat = {
-        sector: hb.sector,
+        sector,
         sNorm: floorMod(hb.sNorm, 1),
         uNorm: Math.min(1, Math.max(-1, hb.uNorm)),
         activity: hb.activity,

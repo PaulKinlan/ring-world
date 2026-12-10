@@ -5,9 +5,12 @@ import {
   formatFeatureKind,
   isEditableTarget,
   isExploreEnabled,
+  MAX_FEATURE_KIND_LEN,
+  MAX_GAMEPADS,
   safeFeatureRefKey,
   watchGamepadButton,
 } from './helpers.ts';
+import { ATLAS_CSS, ATLAS_STYLE_ID } from './panel.ts';
 import {
   filterByKind,
   formatCount,
@@ -156,5 +159,105 @@ describe('atlas virtual list helpers', () => {
     const noopPad = watchGamepadButton(null as unknown as Window, -1, () => true, vi.fn());
     expect(() => noopPad.sync()).not.toThrow();
     expect(() => noopPad.destroy()).not.toThrow();
+  });
+
+  it('includes zero-!important reduced-motion, Clean View, #3053/#3088 HUD-yield, and complete forced-colors CSS rules', () => {
+    expect(ATLAS_CSS).not.toContain('!important');
+    expect(ATLAS_CSS).toContain(':focus-visible');
+    expect(ATLAS_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(ATLAS_CSS).toContain('html.aw-clean .aw-panel.aw-p-atlas');
+    expect(ATLAS_CSS).toContain('body.aw-clean .aw-panel.aw-p-atlas');
+    expect(ATLAS_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-atlas');
+    expect(ATLAS_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-atlas');
+    expect(ATLAS_CSS).toContain('.aw-clean .aw-panel.aw-p-atlas');
+    expect(ATLAS_STYLE_ID).toBe('aw-atlas-style');
+    expect(ATLAS_CSS).toContain('calc(100dvh - 328px)');
+    const fcBlock = ATLAS_CSS.slice(ATLAS_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('.aw-ui button.aw-atlas-row:hover:not(:disabled)');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-atlas-filter[aria-pressed="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('.aw-atlas-row-meta');
+    expect(fcBlock).toContain('color: inherit;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('sanitizes control chars in unknown feature kinds, caps gamepad scans, and isolates throwing composedPath/callbacks', () => {
+    const cleanKind = formatFeatureKind(`  lava\u0000\n\u007f${'x'.repeat(120)}  `);
+    expect(cleanKind.length).toBeLessThanOrEqual(MAX_FEATURE_KIND_LEN);
+    expect(cleanKind.startsWith('Lava ')).toBe(true);
+    expect(safeFeatureRefKey([] as unknown as AtlasEntry['ref'])).toBe('0/0/0');
+
+    // Throwing composedPath degrades to e.target safely.
+    const fallbackTarget = { tagName: 'DIV' } as unknown as EventTarget;
+    expect(
+      atlasEventTarget({
+        target: fallbackTarget,
+        composedPath: () => {
+          throw new Error('path boom');
+        },
+      } as unknown as Event),
+    ).toBe(fallbackTarget);
+
+    // spinbutton role and contenteditable ancestor count as editable.
+    expect(
+      isEditableTarget({
+        tagName: 'DIV',
+        getAttribute: (k: string) => (k === 'role' ? 'spinbutton' : null),
+      } as unknown as EventTarget),
+    ).toBe(true);
+    expect(
+      isEditableTarget({
+        tagName: 'SPAN',
+        closest: () => ({}),
+      } as unknown as EventTarget),
+    ).toBe(true);
+
+    // Gamepad watcher caps scanned pads at MAX_GAMEPADS and isolates throwing proxies/callbacks.
+    let rafCb: (() => void) | null = null;
+    const fakeWin = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      requestAnimationFrame: vi.fn((cb: () => void) => {
+        rafCb = cb;
+        return 1;
+      }),
+      cancelAnimationFrame: vi.fn(),
+    } as unknown as Window;
+    let reads = 0;
+    const hugePads = new Proxy([] as (Gamepad | null)[], {
+      get(_target, prop) {
+        if (prop === 'length') return 10_000;
+        const idx = Number(prop);
+        if (Number.isInteger(idx)) {
+          reads++;
+          if (idx === 0) {
+            return {
+              connected: true,
+              mapping: 'standard',
+              buttons: [{ pressed: false }],
+            };
+          }
+          throw new Error('proxy boom');
+        }
+        return undefined;
+      },
+    });
+    const watcher = watchGamepadButton(
+      fakeWin,
+      0,
+      () => true,
+      () => {
+        throw new Error('press boom');
+      },
+      () => hugePads,
+    );
+    expect(() => watcher.sync()).not.toThrow();
+    expect(reads).toBe(MAX_GAMEPADS);
+    expect(() => rafCb?.()).not.toThrow();
+    watcher.destroy();
+    watcher.destroy();
   });
 });

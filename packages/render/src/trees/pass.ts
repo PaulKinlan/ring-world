@@ -28,12 +28,13 @@ import {
   type RingSpec,
   TILE_BASE_M,
   type TreeMesh,
+  VIEW_MODE,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import { NEAR_M } from '../frame/camera.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { registerShadowCaster } from '../shadows/casters.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -44,11 +45,16 @@ import { type Vec2Tuple, WIND_PERIOD_M, wrapWindOriginSU } from '../vegetation-l
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
 import { CYLINDER_MATH_WGSL, composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
+  advanceSmoothedAglM,
   BAND_BIT_FULL,
   BAND_BIT_IMPOSTOR,
   BAND_BIT_SIMPLE,
+  FLY_ALTITUDE_START_M,
+  type MutableTreeBandDistances,
   selectTileBands,
+  type TreeBandDistances,
   treeBandDistances,
+  treeBandDistancesInto,
 } from './bands.ts';
 import cullWgsl from './cull.wgsl?raw';
 import impostorDrawWgsl from './impostor-draw.wgsl?raw';
@@ -58,7 +64,15 @@ import {
   ImpostorAtlas,
   impostorBoundingSphere,
 } from './impostors.ts';
-import { TREE_LIGHTING_WGSL } from './lighting.ts';
+import {
+  TREE_F16_ALIASES_WGSL,
+  TREE_F32_ALIASES_WGSL,
+  TREE_HDR_CAP,
+  TREE_LIGHTING_WGSL,
+} from './lighting.ts';
+
+export { advanceSmoothedAglM, isTreePosInOneillWindow, TREE_HDR_CAP, treeOneillBandPairCount };
+
 import {
   MAX_TREE_VARIANTS,
   TREE_VERTEX_STRIDE_BYTES,
@@ -74,6 +88,7 @@ import {
 } from './palette.ts';
 import {
   createPlantSelectScratch,
+  isTreePosInOneillWindow,
   MAX_INSTANCES_PER_TILE,
   PACKED_TREE_INSTANCE_BYTES,
   PACKED_TREE_INSTANCE_U32S,
@@ -87,11 +102,21 @@ import {
   type SelectedPlantTile,
   selectPlantTilesInto,
   type TreeResidencyConfig,
+  treeOneillBandPairCount,
 } from './residency.ts';
 import { TreeShadowCaster, type TreeShadowSources } from './shadow-caster.ts';
 import treesWgsl from './trees.wgsl?raw';
 
 export const flag = 'render-trees';
+
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 1;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 2;
+const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 4;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_INDEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+const GPU_BUF_INDIRECT = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDIRECT : 0x0100;
 
 const BUCKET_GROUPS = 5; // 0: full opaque, 1: simple opaque, 2: full fade, 3: simple fade, 4: impostor
 const MESH_BUCKET_COUNT = MAX_TREE_VARIANTS * 4;
@@ -122,7 +147,11 @@ const VARIANT_TABLE_BYTES = MAX_TREE_VARIANTS * VARIANT_INFO_FLOATS * 4; // 3072
 const DRAW_BUCKET_BYTES = 32; // ids: vec4<u32>, dims: vec4<f32>
 const VISIBLE_TREE_BYTES = 32; // 2 x vec4<f32>
 const MAX_VISIBLE_MESH = 32_768;
-const MAX_VISIBLE_IMPOSTOR = 98_304;
+const MAX_VISIBLE_IMPOSTOR = 131_072;
+const MESH_AUX_STRIDE_VEC4 = 2;
+const IMP_AUX_STRIDE_VEC4 = 1;
+const VISIBLE_AUX_BYTES =
+  (MAX_VISIBLE_MESH * MESH_AUX_STRIDE_VEC4 + MAX_VISIBLE_IMPOSTOR * IMP_AUX_STRIDE_VEC4) * 16;
 const TREE_PARAMS_BYTES = 32;
 const WIND_PERIOD_S = 1024;
 const PERIODIC_ANCHOR_M = 4096;
@@ -173,33 +202,38 @@ const TREE_LIGHT_SURFACE_RET_ANCHOR =
   '  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter);';
 const TREE_LIGHT_SURFACE_RET_HOOKED =
   '  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter, viewDir, distM, camRelPos, screenUv, 1.0 / max(distM, 1e-4));';
-const TREE_LIGHT_RET_ANCHOR = [
-  '  let direct = shadedAlbedo * sunCol * ((litTerm + backScatter) * sunVis * 2.2);',
-  '  return shadedAlbedo * hemi + direct;',
-].join('\n');
+const TREE_LIGHT_RET_ANCHOR =
+  '  return treeHdrClamp(shadedAlbedo * (hemi + sunCol * ((litTerm + backScatter) * (sunVis * 2.2))) + rimAdd);';
 const TREE_LIGHT_RET_HOOKED = [
   '  var ao = 1.0;',
   '  // AmbientPass fades GTAO smoothly to 1.0 by 220 m linear depth; skip the 4-tap bilateral fetch past 240 m.',
   '  if (invLinZ > (1.0 / 240.0)) {',
   '    ao = ambientAt(screenUv, 1.0, distM);',
   '  }',
-  '  var sh = 1.0;',
-  '  if (sunVis > 1e-5) {',
-  '    sh = shadowAt(camRelPos, N);',
+  '  let ambLit = shadedAlbedo * hemi * ao;',
+  '  if (sunVis <= 1e-5) {',
+  '    return treeHdrClamp(ambLit);',
+  '  }',
+  '  let sh = shadowAt(camRelPos, N);',
+  '  if (sh <= 0.0) {',
+  '    return treeHdrClamp(ambLit);',
   '  }',
   '  let direct = shadedAlbedo * sunCol * ((litTerm + backScatter) * sunVis * 2.2) * sh;',
-  '  let baseLit = shadedAlbedo * hemi * ao + direct;',
+  '  let baseLit = ambLit + direct + rimAdd * sh;',
+  '  if (isLeaf <= 0.0) {',
+  '    return treeHdrClamp(baseLit);',
+  '  }',
   '  let thickness = mix(1.0, 0.35, isLeaf);',
-  '  return shadeFoliage(baseLit, shadedAlbedo, N, viewDir, L, sunCol * sunVis, thickness, sh);',
+  '  return treeHdrClamp(shadeFoliage(baseLit, shadedAlbedo, N, viewDir, L, sunCol * sunVis, thickness, sh));',
 ].join('\n');
 const TREE_PARAMS_WIND_ANCHOR = '  wind: vec4<f32>,';
 const TREE_PARAMS_WIND_HOOKED = '  wind: vec4<f32>,\n  windOrigin: vec4<f32>,';
 const TREE_POS_ANCHOR = '  @builtin(position) clipPos: vec4<f32>,';
 const TREE_POS_INVARIANT = '  @invariant @builtin(position) clipPos: vec4<f32>,';
-const TREE_MESH_VOUT_ANCHOR = '  @location(2) shadeData: vec3<f32>,';
+const TREE_MESH_VOUT_ANCHOR = '  @location(4) @interpolate(flat) fadeCode: f32,';
 const TREE_MESH_VOUT_HOOKED = [
-  '  @location(2) shadeData: vec3<f32>,',
   '  @location(3) camRelPos: vec3<f32>,',
+  '  @location(4) @interpolate(flat) fadeCode: f32,',
 ].join('\n');
 const TREE_MESH_WIND_ANCHOR = [
   '  let ds = inst.posScale.x + ls;',
@@ -207,8 +241,11 @@ const TREE_MESH_WIND_ANCHOR = [
   '  let h = inst.posScale.z + lh;',
 ].join('\n');
 const TREE_MESH_WIND_HOOKED = [
-  '  let windPos = vec3<f32>(treeParams.windOrigin.x + inst.posScale.x, treeParams.windOrigin.y + inst.posScale.y, inst.posScale.z);',
-  '  let sharedWind = windOffset(windPos, 1.0 - sway, phase, frame.wind);',
+  '  var sharedWind = vec3<f32>(0.0);',
+  '  if (sway > 0.0 && treeParams.windOrigin.z > 0.5) {',
+  '    let hw = aux1.xy;',
+  '    sharedWind = vec3<f32>(hw * sway, -min(dot(hw, hw) * (sway * sway) * 0.28, 0.35 * sway));',
+  '  }',
   '  let ds = inst.posScale.x + ls + sharedWind.x;',
   '  let du = inst.posScale.y + lu + sharedWind.y;',
   '  let h = inst.posScale.z + lh + sharedWind.z;',
@@ -219,13 +256,13 @@ const TREE_MESH_OUT_HOOKED = [
   '  out.camRelPos = camRelPos;',
 ].join('\n');
 const TREE_MESH_CALL_ANCHOR =
-  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z), 1.0);';
+  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);';
 const TREE_MESH_CALL_HOOKED = [
   '  let distSq = dot(in.camRelPos, in.camRelPos);',
   '  let invDist = inverseSqrt(max(distSq, 1e-8));',
-  '  let distM = distSq * invDist;',
+  '  let distM = select(240.0, distSq * invDist, in.clipPos.w > (1.0 / 240.0));',
   '  let viewDir = -in.camRelPos * invDist;',
-  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z, viewDir, distM, in.camRelPos, in.clipPos.xy * frame.internalSize.zw, in.clipPos.w), 1.0);',
+  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y, viewDir, distM, in.camRelPos, in.clipPos.xy * frame.internalSize.zw, in.clipPos.w), 1.0);',
 ].join('\n');
 const TREE_IMP_VOUT_ANCHOR = '  @location(3) @interpolate(flat) lightParams: vec2<f32>,';
 const TREE_IMP_VOUT_HOOKED = [
@@ -236,7 +273,7 @@ const TREE_IMP_VOUT_HOOKED = [
 const TREE_IMP_WIND_ANCHOR =
   '  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent) + worldSharedWind;';
 const TREE_IMP_WIND_HOOKED = [
-  '  if (topMask > 0.0 && distM < 600.0) {',
+  '  if (topMask > 0.0 && distM < 600.0 && treeParams.windOrigin.z > 0.5) {',
   '    let windFade = 1.0 - smoothstep(420.0, 600.0, distM);',
   '    let windPos = vec3<f32>(treeParams.windOrigin.x + ds, treeParams.windOrigin.y + du, baseH);',
   '    let sharedWind = windOffset(windPos, 1.0 - topMask * topMask, phase, frame.wind) * windFade;',
@@ -261,7 +298,7 @@ const TREE_MESH_PREPASS_WGSL = /* wgsl */ `
 struct TreeMeshPrepassVOut {
   @invariant @builtin(position) clipPos: vec4<f32>,
   @location(0) worldNormal: vec3<f32>,
-  @location(1) prevClip: vec4<f32>,
+  @location(1) prevUvNum: vec3<f32>,
   // x: signed fadeCode (flat per instance), y: isLeaf
   @location(2) prepassMeta: vec2<f32>,
 };
@@ -287,7 +324,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassV
     if (prevWindStr > 0.0) {
       let pAmp = prevWindStr * max(0.4, scale * (bucket.dims.x * 0.06));
       let pBend = sway * sqrt(sway);
-      let pPrimary = sin(prevWindT * 1.15 + phase) * (0.28 * pAmp * pBend);
+      let pPrimary = g.aux0.w * pBend;
       let pSecondary = cos(prevWindT * 1.87 + phase * 1.7 + g.lh * 0.22) * (0.13 * pAmp * sway * sway);
       var pFlutter = 0.0;
       if ((bucket.ids.x & 64u) == 0u && in.attrs.x > 0.0) {
@@ -297,27 +334,23 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassV
       prevLs += pPrimary * 0.84 - pSecondary * 0.54 + pFlutter;
       prevLu += pPrimary * 0.54 + pSecondary * 0.84 - pFlutter * 0.6;
     }
-    var dtWind = treeParams.wind.x - prevWindT;
-    if (dtWind < -512.0) { dtWind += 1024.0; } else if (dtWind > 512.0) { dtWind -= 1024.0; }
-    let prevFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - dtWind);
-    let windPos = vec3<f32>(
-      treeParams.windOrigin.x + inst.posScale.x,
-      treeParams.windOrigin.y + inst.posScale.y,
-      inst.posScale.z,
-    );
-    let prevSharedWind = windOffset(windPos, 1.0 - sway, phase, prevFrameWind);
-    prevCamRelPos = cylinderCamRelPos(
-      inst.posScale.x + prevLs + prevSharedWind.x,
-      inst.posScale.y + prevLu + prevSharedWind.y,
-      inst.posScale.z + g.lh + prevSharedWind.z,
+    prevCamRelPos = treeCylinderCamRelPos(
+      inst.posScale.x + prevLs,
+      inst.posScale.y + prevLu,
+      inst.posScale.z + g.lh,
       frame.cameraRing.z,
       frame.ring.x,
     );
   }
+  let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
   var out: TreeMeshPrepassVOut;
   out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
   out.worldNormal = g.worldNormal;
-  out.prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+  out.prevUvNum = vec3<f32>(
+    prevClip.x * 0.5 + prevClip.w * 0.5,
+    prevClip.w * 0.5 - prevClip.y * 0.5,
+    prevClip.w,
+  );
   out.prepassMeta = vec2<f32>(g.inst.yawTintFadePhase.z, clamp(in.attrs.x, 0.0, 1.0));
   return out;
 }
@@ -327,12 +360,9 @@ fn buildTreeMeshPrepass(in: TreeMeshPrepassVOut) -> TreePrepassOut {
   let roughness = mix(0.88, 0.72, in.prepassMeta.y);
   let curUv =
     in.clipPos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = in.prevClip;
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (prevClip.w > 1e-6) {
-    let prevNdc = prevClip.xy / prevClip.w;
-    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-    motionUv = curUv - prevUv;
+  if (in.prevUvNum.z > 1e-6) {
+    motionUv = curUv - (in.prevUvNum.xy / in.prevUvNum.z);
   }
   // Flag byte 3 = opaque/foliage vegetation.
   var out: TreePrepassOut;
@@ -355,17 +385,18 @@ fn fsPrepassFade(in: TreeMeshPrepassVOut) -> TreePrepassOut {
 }
 `;
 
-// Matches impostor-draw.wgsl (#409): omits `@builtin(frag_depth)` so Early-Z stays active
-// and `#impostorEqualPipeline` matches the invariant quad clip depth written here.
+// Matches impostor-draw.wgsl (#409): omits \`@builtin(frag_depth)\` so Early-Z stays active
+// and \`#impostorEqualPipeline\` matches the invariant quad clip depth written here.
 const TREE_IMP_PREPASS_WGSL = /* wgsl */ `
 struct TreeImpPrepassVOut {
   @invariant @builtin(position) clipPos: vec4<f32>,
   @location(0) quadUv: vec2<f32>,
-  @location(1) prevClip: vec4<f32>,
+  @location(1) prevUvNum: vec3<f32>,
   // x: cos(yaw), y: sin(yaw), z: sin(theta), w: cos(theta)
   @location(2) @interpolate(flat) rotTrig: vec4<f32>,
-  // x: azimuthIndex (0..7), y: elevT (0..1), z: signed fadeCode, w: distM
+  // x: azimuthIndex * invAzimuths, y: elevT (0..1), z: signed fadeCode, w: distM
   @location(3) @interpolate(flat) impMeta: vec4<f32>,
+  @location(4) @interpolate(flat) farOct: vec2<f32>,
 };
 
 struct TreeImpPrepassOut {
@@ -388,35 +419,25 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
     if (prevWindStr > 0.0) {
       prevSwayOffset = sin(prevWindT * 1.15 + phase) * (0.16 * prevWindStr * effScale * topSq);
     }
-    var dtWind = treeParams.wind.x - prevWindT;
-    if (dtWind < -512.0) { dtWind += 1024.0; } else if (dtWind > 512.0) { dtWind -= 1024.0; }
-    let prevFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - dtWind);
-    let windPos = vec3<f32>(
-      treeParams.windOrigin.x + g.posScale.x,
-      treeParams.windOrigin.y + g.posScale.y,
-      g.posScale.z,
-    );
-    let windFade = 1.0 - smoothstep(420.0, 600.0, g.distM);
-    let prevSharedWind = windOffset(windPos, 1.0 - topSq, phase, prevFrameWind) * windFade;
-    let sinTheta = g.rotTrig.z;
-    let cosTheta = g.rotTrig.w;
-    let prevWorldSharedWind = vec3<f32>(
-      prevSharedWind.x * cosTheta - prevSharedWind.z * sinTheta,
-      prevSharedWind.y,
-      prevSharedWind.x * sinTheta + prevSharedWind.z * cosTheta,
-    );
-    let prevWindDelta =
-      g.worldRight * (prevSwayOffset - g.windMeta.z) + (prevWorldSharedWind - g.worldSharedWind);
+    let prevWindDelta = g.worldRight * (prevSwayOffset - g.windMeta.z);
     prevCamRelPos = g.camRelPos + prevWindDelta;
   }
+  let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
   var out: TreeImpPrepassVOut;
   out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
   out.quadUv = g.quadUv;
-  out.prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+  out.prevUvNum = vec3<f32>(
+    prevClip.x * 0.5 + prevClip.w * 0.5,
+    prevClip.w * 0.5 - prevClip.y * 0.5,
+    prevClip.w,
+  );
   out.rotTrig = g.rotTrig;
   out.impMeta = vec4<f32>(g.atlasMeta.x, g.atlasMeta.y, g.atlasMeta.z, g.distM);
+  out.farOct = octEncode(vec3<f32>(-g.rotTrig.z, 0.0, g.rotTrig.w));
   return out;
 }
+
+override IMP_ALLOW_CLOSE_NORMAL: bool = true;
 
 @fragment
 fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
@@ -424,54 +445,49 @@ fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
     discard;
   }
   let elevT = in.impMeta.y;
-  var elevRow = 0.0;
-  if (elevT >= 1.0) {
-    elevRow = 1.0;
-  } else if (elevT > 0.0) {
+  var elevRow = select(0.0, IMPOSTOR_INV_ELEVATIONS, elevT >= 1.0);
+  if (elevT > 0.0 && elevT < 1.0) {
     let elevNoise = treeDitherNoise(in.clipPos.xy + vec2<f32>(17.0, 31.0));
-    elevRow = select(0.0, 1.0, elevNoise < elevT);
+    elevRow = select(0.0, IMPOSTOR_INV_ELEVATIONS, elevNoise < elevT);
   }
   let inset = clamp(in.quadUv, vec2<f32>(TILE_UV_MIN), vec2<f32>(TILE_UV_MAX));
   let atlasUv = vec2<f32>(
-    (in.impMeta.x + inset.x) * IMPOSTOR_INV_AZIMUTHS,
-    (elevRow + inset.y) * IMPOSTOR_INV_ELEVATIONS,
+    fma(inset.x, IMPOSTOR_INV_AZIMUTHS, in.impMeta.x),
+    fma(inset.y, IMPOSTOR_INV_ELEVATIONS, elevRow),
   );
   let layer = i32(bucket.ids.z);
   let albedoSample = textureSampleLevel(albedoAtlas, linearSampler, atlasUv, layer, 0.0);
   if (albedoSample.a < 0.45) {
     discard;
   }
-  let sinTheta = in.rotTrig.z;
-  let cosTheta = in.rotTrig.w;
-  var worldN: vec3<f32>;
+  var encN = in.farOct;
   // Beyond 240 m (past GTAO 220 m and contact-shadow 40 m fades; foliage roughness 0.76 never
-  // triggers wet SSR), skip the normalDepthAtlas fetch and write the cylinder-aligned canopy up normal.
-  if (in.impMeta.w > 240.0) {
-    worldN = vec3<f32>(-sinTheta, 0.0, cosTheta);
-  } else {
+  // triggers wet SSR), skip the normalDepthAtlas fetch and use the precomputed flat canopy up normal.
+  // On high quality (simpleFadeStartM > 240 m), pipeline specialization folds this branch away completely.
+  if (IMP_ALLOW_CLOSE_NORMAL && in.impMeta.w <= 240.0) {
     let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
     let nLocal = ndSample.rgb * 2.0 - 1.0;
     let cy = in.rotTrig.x;
     let sy = in.rotTrig.y;
+    let sinTheta = in.rotTrig.z;
+    let cosTheta = in.rotTrig.w;
     let nTanX = nLocal.x * cy - nLocal.y * sy;
     let nTanY = nLocal.x * sy + nLocal.y * cy;
-    worldN = normalize(vec3<f32>(
+    let worldN = normalize(vec3<f32>(
       nTanX * cosTheta - nLocal.z * sinTheta,
       nTanY,
       nTanX * sinTheta + nLocal.z * cosTheta,
     ));
+    encN = octEncode(worldN);
   }
-  let curJitUv = in.clipPos.xy * frame.internalSize.zw;
-  let curUv = curJitUv - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = in.prevClip;
+  let curUv =
+    in.clipPos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (prevClip.w > 1e-6) {
-    let prevNdc = prevClip.xy / prevClip.w;
-    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-    motionUv = curUv - prevUv;
+  if (in.prevUvNum.z > 1e-6) {
+    motionUv = curUv - (in.prevUvNum.xy / in.prevUvNum.z);
   }
   var out: TreeImpPrepassOut;
-  out.normalRoughness = vec4<f32>(octEncode(worldN), 0.76, 3.0 / 255.0);
+  out.normalRoughness = vec4<f32>(encN, 0.76, 3.0 / 255.0);
   out.motion = motionUv;
   return out;
 }
@@ -512,8 +528,8 @@ function buildTreeLightingWgsl(): string {
 /** Trees bind @group(0)=pass, @group(1)=bucket, @group(2)=shadows, leaving @group(3) for ambient within maxBindGroups=4. */
 const TREE_AMBIENT_BIND_GROUP = 3;
 
-/** Composes trees.wgsl with invariant clip position, M1.5 neutral hooks, and opaque/fade prepass. */
-export function buildTreeMeshShaderWgsl(): string {
+/** Composes trees.wgsl with invariant clip position, M1.5 neutral hooks, optional shader-f16, and opaque/fade prepass. */
+export function buildTreeMeshShaderWgsl(useF16 = false): string {
   let hooked = replaceAnchor(
     treesWgsl,
     TREE_PARAMS_WIND_ANCHOR,
@@ -531,6 +547,7 @@ export function buildTreeMeshShaderWgsl(): string {
     'trees.wgsl shade call',
   );
   return composeWgsl(
+    useF16 ? TREE_F16_ALIASES_WGSL : TREE_F32_ALIASES_WGSL,
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
@@ -544,8 +561,8 @@ export function buildTreeMeshShaderWgsl(): string {
   );
 }
 
-/** Composes impostor-draw.wgsl with invariant clip position, M1.5 neutral hooks, and fsPrepass. */
-export function buildTreeImpostorShaderWgsl(): string {
+/** Composes impostor-draw.wgsl with invariant clip position, M1.5 neutral hooks, optional shader-f16, and fsPrepass. */
+export function buildTreeImpostorShaderWgsl(useF16 = false): string {
   let hooked = replaceAnchor(
     impostorDrawWgsl,
     TREE_PARAMS_WIND_ANCHOR,
@@ -583,6 +600,7 @@ export function buildTreeImpostorShaderWgsl(): string {
     'impostor-draw.wgsl shade call',
   );
   return composeWgsl(
+    useF16 ? TREE_F16_ALIASES_WGSL : TREE_F32_ALIASES_WGSL,
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
@@ -597,9 +615,16 @@ export function buildTreeImpostorShaderWgsl(): string {
 }
 
 /** Compiled shader source exports so browser smoke tests can inspect them directly. */
-export const TREE_CULL_SHADER_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, cullWgsl);
-export const TREE_MESH_SHADER_WGSL = buildTreeMeshShaderWgsl();
-export const TREE_IMPOSTOR_SHADER_WGSL = buildTreeImpostorShaderWgsl();
+export const TREE_CULL_SHADER_WGSL = composeWgsl(
+  FRAME_UNIFORMS_WGSL,
+  CYLINDER_MATH_WGSL,
+  windWgsl,
+  cullWgsl,
+);
+export const TREE_MESH_SHADER_WGSL = buildTreeMeshShaderWgsl(false);
+export const TREE_MESH_SHADER_F16_WGSL = buildTreeMeshShaderWgsl(true);
+export const TREE_IMPOSTOR_SHADER_WGSL = buildTreeImpostorShaderWgsl(false);
+export const TREE_IMPOSTOR_SHADER_F16_WGSL = buildTreeImpostorShaderWgsl(true);
 
 export interface TreePassOptions {
   /** Worldgen `JobPool<GenJob, GenResult>` (or compatible `TileJobClient`). */
@@ -618,6 +643,8 @@ export interface TreePassOptions {
   frustumCull?: boolean;
   /** Wind sway amplitude multiplier (default `1`, `0` disables sway). */
   windStrength?: number;
+  /** Initial `prefers-reduced-motion` state freezing foliage wind sway & leaf flutter cleanly. */
+  reducedMotion?: boolean;
 }
 
 export interface TreePassStats {
@@ -673,8 +700,30 @@ export class TreePass implements RenderPass {
   readonly #cullTileU32 = new Uint32Array(this.#cullTileBuf);
   readonly #chunkData = new Uint32Array(MAX_CHUNKS);
   readonly #treeParamsData = new Float32Array(8);
+  readonly #treeParamsU32 = new Uint32Array(
+    this.#treeParamsData.buffer,
+    this.#treeParamsData.byteOffset,
+    this.#treeParamsData.length,
+  );
+  readonly #lastUploadedTreeParamsU32 = new Uint32Array(this.#treeParamsData.length);
+  #hasUploadedTreeParams = false;
+  #lastParamsUploadedBytes = 0;
   readonly #windOrigin: Vec2Tuple = [0, 0];
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #bandsScratch: MutableTreeBandDistances = {
+    fullFadeStartM: 0,
+    fullEndM: 0,
+    simpleFadeStartM: 0,
+    simpleEndM: 0,
+    impostorDenseFadeStartM: 0,
+    impostorDenseEndM: 0,
+    impostorMidFadeStartM: 0,
+    impostorMidEndM: 0,
+    impostorUltraFadeStartM: 0,
+    impostorUltraEndM: 0,
+    impostorFadeStartM: 0,
+    impostorEndM: 0,
+  };
   readonly #dynOffset: [number] = [0];
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -711,6 +760,10 @@ export class TreePass implements RenderPass {
   #quality: Quality;
   readonly #frustumCull: boolean;
   #windStrength: number;
+  #reducedMotion: boolean;
+  #usingF16 = false;
+  #pendingPipelines = 0;
+  #initPromise: Promise<void> | null = null;
   #bakeViewsPerFrame: number;
   #flushImpostors = false;
   #poolCapacity = 0;
@@ -727,6 +780,11 @@ export class TreePass implements RenderPass {
   #lastVisible = 0;
   #lastChunks = 0;
   #lastEncodeCpuMs = 0;
+  #lastLocalGroundH = Number.NaN;
+  #hasNearbyGround = false;
+  #smoothedAglM = 0;
+  #hasSmoothedAgl = false;
+  #lastMaxDistM = 0;
 
   #meshes: TreeMeshCache | null = null;
   #impostors: ImpostorAtlas | null = null;
@@ -744,6 +802,7 @@ export class TreePass implements RenderPass {
   #indirectArgsBuffer: GPUBuffer | null = null;
   #impostorIndexBuffer: GPUBuffer | null = null;
   #visibleInstancesBuffer: GPUBuffer | null = null;
+  #visibleAuxBuffer: GPUBuffer | null = null;
   #speciesPaletteBuffer: GPUBuffer | null = null;
   #treeParamsBuffer: GPUBuffer | null = null;
   #bucketUniformBuffer: GPUBuffer | null = null;
@@ -785,6 +844,7 @@ export class TreePass implements RenderPass {
   #treeParamsFrameSeq = -1;
   #ambient: AmbientResources | null = null;
   #impostorBindGroup: GPUBindGroup | null = null;
+  readonly #oneillWindowFilter = { circumferenceM: 0, bandPairs: 0 };
   #bucketBindGroup: GPUBindGroup | null = null;
   #boundUniforms: GPUBuffer | null = null;
   #boundPoolGen = -1;
@@ -802,6 +862,8 @@ export class TreePass implements RenderPass {
   #meshOpaquePrepassPipeline: GPURenderPipeline | null = null;
   #meshFadePrepassPipeline: GPURenderPipeline | null = null;
   #impostorPrepassPipeline: GPURenderPipeline | null = null;
+  #impostorPrepassFarPipeline: GPURenderPipeline | null = null;
+  #preparedImpSkipCloseNormal = false;
   #preparedFrameSeq = -1;
   #opaquePrepassFrameSeq = -1;
   #preparedReady = false;
@@ -859,6 +921,7 @@ export class TreePass implements RenderPass {
       opts.windStrength !== undefined && Number.isFinite(opts.windStrength)
         ? Math.max(0, opts.windStrength)
         : 1;
+    this.#reducedMotion = Boolean(opts.reducedMotion);
     const bakeViews = opts.bakeViewsPerFrame ?? DEFAULT_BAKE_VIEWS_PER_FRAME;
     this.#bakeViewsPerFrame = Number.isFinite(bakeViews)
       ? Math.max(1, Math.floor(bakeViews))
@@ -866,6 +929,7 @@ export class TreePass implements RenderPass {
     const cfg = this.#resolveResidencyConfig(this.#quality);
     this.#poolCapacity = cfg.capacity;
     this.#uploadBytesPerFrame = cfg.uploadBytesPerFrame;
+    this.#lastMaxDistM = treeBandDistances(this.#quality).impostorEndM;
     this.#residency = new PlantResidency(this.#poolClient, {
       capacity: cfg.capacity,
       maxOutstanding: cfg.maxOutstanding,
@@ -892,6 +956,48 @@ export class TreePass implements RenderPass {
     this.#paletteDirty = true;
   }
 
+  /** True when active mesh and impostor pipelines compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Mirror of `usingF16` matching other core render passes' diagnostic interface. */
+  get lastUsedF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Byte count uploaded to the tree params uniform buffer on the most recent distinct frame (`0` when deduplicated). */
+  get lastParamsUploadedBytes(): number {
+    return this.#lastParamsUploadedBytes;
+  }
+
+  /** Number of asynchronous GPU pipeline compilations currently in flight for this pass. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingPipelines;
+  }
+
+  /** Resolves once any in-flight asynchronous pipeline compilation settles. */
+  async waitForPendingPipelines(): Promise<void> {
+    const p = this.#initPromise;
+    if (p) {
+      await p.catch(() => undefined);
+    }
+  }
+
+  /** True when `prefers-reduced-motion` freezes canopy wind sway and leaf flutter cleanly. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables `prefers-reduced-motion` foliage wind freeze without overwriting `windStrength`. */
+  setReducedMotion(reduced: boolean): void {
+    const next = Boolean(reduced);
+    if (this.#reducedMotion !== next) {
+      this.#reducedMotion = next;
+      this.#treeParamsFrameSeq = -1;
+    }
+  }
+
   /** Adjusts the vertex-shader wind sway multiplier (`0` locks trees completely still). */
   setWindStrength(strength: number): void {
     if (Number.isFinite(strength)) {
@@ -907,7 +1013,12 @@ export class TreePass implements RenderPass {
   /** Synchronously inserts a `PlantTile` into the GPU slot pool (deterministic tests/workbenches). */
   preloadTile(tile: PlantTile): boolean {
     if (!this.#device || !this.#packedPoolBuffer || !this.#meshes) return false;
-    const meta = packPlantTile(tile, this.#packScratch, this.#variantSlotLookup);
+    const meta = packPlantTile(
+      tile,
+      this.#packScratch,
+      this.#variantSlotLookup,
+      this.#oneillWindowFilter.bandPairs > 0 ? this.#oneillWindowFilter : null,
+    );
     const slot = this.#residency.preload(tile, meta, this.#frame);
     if (!slot) return false;
     if (meta.count > 0) {
@@ -942,19 +1053,35 @@ export class TreePass implements RenderPass {
       inFlightMeshes: this.#meshes?.inFlightCount ?? 0,
       bakedVariants: this.#impostors?.queue.readyCount ?? 0,
       pendingBakeViews: this.#impostors?.queue.pendingViews ?? 0,
-      maxDistM: treeBandDistances(this.#quality).impostorEndM,
+      maxDistM: this.#lastMaxDistM,
       lastEncodeCpuMs: this.#lastEncodeCpuMs,
       stream: this.#residency.stats,
     };
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    const run = this.#initInternal(device, ring);
+    this.#initPromise = run;
+    try {
+      await run;
+    } finally {
+      if (this.#initPromise === run) {
+        this.#initPromise = null;
+      }
+    }
+  }
+
+  async #initInternal(device: GPUDevice, ring: RingSpec): Promise<void> {
     // Support clean re-initialization after device loss on the same instance.
     if (this.#device) this.destroy();
     const gen = ++this.#initGen;
+    this.#pendingPipelines = 1;
+    this.#hasUploadedTreeParams = false;
+    this.#lastParamsUploadedBytes = 0;
     try {
       this.#device = device;
       this.#ring = ring;
+      this.#syncOneillWindowFilter(ring);
       this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
       this.#bucketStrideBytes = Math.max(256, device.limits.minUniformBufferOffsetAlignment);
       if (this.#bucketUniformData.byteLength !== BUCKET_COUNT * this.#bucketStrideBytes) {
@@ -972,7 +1099,7 @@ export class TreePass implements RenderPass {
       this.#speciesPaletteBuffer = device.createBuffer({
         label: 'trees species palette',
         size: SPECIES_PALETTE_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(this.#speciesPaletteBuffer, 0, this.#speciesPaletteData);
       this.#paletteDirty = false;
@@ -983,53 +1110,58 @@ export class TreePass implements RenderPass {
       this.#cullConfigBuffer = device.createBuffer({
         label: 'trees cull config',
         size: CULL_CONFIG_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#variantTableBuffer = device.createBuffer({
         label: 'trees variant table',
         size: VARIANT_TABLE_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#cullTilesBuffer = device.createBuffer({
         label: 'trees cull tiles',
         size: MAX_CULL_TILES * CULL_TILE_STRIDE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
       });
       this.#chunksBuffer = device.createBuffer({
         label: 'trees cull chunks',
         size: MAX_CHUNKS * 4,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
       });
       this.#countersBuffer = device.createBuffer({
         label: 'trees counters',
         size: (COUNTERS_U32S + CHUNK_MASK_U32S) * 4,
-        usage: GPUBufferUsage.STORAGE,
+        usage: GPU_BUF_STORAGE,
       });
       this.#indirectArgsBuffer = device.createBuffer({
         label: 'trees indirect args',
         size: INDIRECT_ARGS_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
+        usage: GPU_BUF_STORAGE | GPU_BUF_INDIRECT,
       });
       this.#impostorIndexBuffer = device.createBuffer({
         label: 'trees impostor quad indices',
         size: IMPOSTOR_QUAD_INDICES.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_INDEX | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(this.#impostorIndexBuffer, 0, IMPOSTOR_QUAD_INDICES);
       this.#visibleInstancesBuffer = device.createBuffer({
         label: 'trees visible instances',
         size: (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES,
-        usage: GPUBufferUsage.STORAGE,
+        usage: GPU_BUF_STORAGE,
+      });
+      this.#visibleAuxBuffer = device.createBuffer({
+        label: 'trees visible aux',
+        size: VISIBLE_AUX_BYTES,
+        usage: GPU_BUF_STORAGE,
       });
       this.#treeParamsBuffer = device.createBuffer({
         label: 'trees params',
         size: TREE_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#bucketUniformBuffer = device.createBuffer({
         label: 'trees draw buckets',
         size: BUCKET_COUNT * this.#bucketStrideBytes,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#sampler = device.createSampler({
         label: 'trees impostor linear',
@@ -1042,15 +1174,17 @@ export class TreePass implements RenderPass {
       this.#cullBgl = device.createBindGroupLayout({
         label: 'trees cull',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 3, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 4, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 5, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 6, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+          { binding: 7, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+          { binding: 8, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+          { binding: 9, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 10, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
         ],
       });
       this.#bucketBgl = device.createBindGroupLayout({
@@ -1058,7 +1192,7 @@ export class TreePass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: DRAW_BUCKET_BYTES },
           },
         ],
@@ -1078,13 +1212,14 @@ export class TreePass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-          { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-          { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 1, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          { binding: 3, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 4, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 5, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
         ],
       });
       this.#impostorBgl = device.createBindGroupLayout({
@@ -1092,39 +1227,34 @@ export class TreePass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-          { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 1, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 3, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
           {
             binding: 4,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float', viewDimension: '2d-array' },
           },
           {
             binding: 5,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float', viewDimension: '2d-array' },
           },
-          { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 6, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 7, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
         ],
       });
 
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const cullModule = device.createShaderModule({
         label: 'trees cull',
         code: TREE_CULL_SHADER_WGSL,
       });
       const cullLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#cullBgl] });
-      const meshModule = device.createShaderModule({
-        label: 'trees mesh',
-        code: TREE_MESH_SHADER_WGSL,
-      });
-      const impostorModule = device.createShaderModule({
-        label: 'trees impostor',
-        code: TREE_IMPOSTOR_SHADER_WGSL,
-      });
 
       this.#shadows?.release();
       const shadows = ShadowResources.acquire(device);
@@ -1149,16 +1279,6 @@ export class TreePass implements RenderPass {
           ],
         },
       ];
-      const meshVertex: GPUVertexState = {
-        module: meshModule,
-        entryPoint: 'vs',
-        buffers: meshVertexBuffers,
-      };
-      const meshPrepassVertex: GPUVertexState = {
-        module: meshModule,
-        entryPoint: 'vsPrepass',
-        buffers: meshVertexBuffers,
-      };
 
       const impostorPipelineLayout = device.createPipelineLayout({
         bindGroupLayouts: [this.#impostorBgl, this.#bucketBgl, shadows.layout, ambient.layout],
@@ -1190,6 +1310,153 @@ export class TreePass implements RenderPass {
         depthCompare: 'equal',
       };
 
+      const buildDrawPipelines = (useF16: boolean) => {
+        const meshModule = device.createShaderModule({
+          label: useF16 ? 'trees mesh.f16' : 'trees mesh',
+          code: useF16 ? TREE_MESH_SHADER_F16_WGSL : TREE_MESH_SHADER_WGSL,
+        });
+        const impostorModule = device.createShaderModule({
+          label: useF16 ? 'trees impostor.f16' : 'trees impostor',
+          code: useF16 ? TREE_IMPOSTOR_SHADER_F16_WGSL : TREE_IMPOSTOR_SHADER_WGSL,
+        });
+        const meshVertex: GPUVertexState = {
+          module: meshModule,
+          entryPoint: 'vs',
+          buffers: meshVertexBuffers,
+        };
+        const meshPrepassVertex: GPUVertexState = {
+          module: meshModule,
+          entryPoint: 'vsPrepass',
+          buffers: meshVertexBuffers,
+        };
+        return Promise.all([
+          device.createRenderPipelineAsync({
+            label: 'trees mesh opaque',
+            layout: meshPipelineLayout,
+            vertex: meshVertex,
+            fragment: {
+              module: meshModule,
+              entryPoint: 'fsOpaque',
+              targets: [{ format: SCENE_COLOR_FORMAT }],
+            },
+            primitive: meshPrimitive,
+            depthStencil: depthGreater,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'trees mesh fade',
+            layout: meshPipelineLayout,
+            vertex: meshVertex,
+            fragment: {
+              module: meshModule,
+              entryPoint: 'fs',
+              targets: [{ format: SCENE_COLOR_FORMAT }],
+            },
+            primitive: meshPrimitive,
+            depthStencil: depthGreater,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'trees impostor',
+            layout: impostorPipelineLayout,
+            vertex: { module: impostorModule, entryPoint: 'vs' },
+            fragment: {
+              module: impostorModule,
+              entryPoint: 'fs',
+              targets: [{ format: SCENE_COLOR_FORMAT }],
+            },
+            primitive: impostorPrimitive,
+            depthStencil: depthGreater,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'trees mesh opaque equal',
+            layout: meshPipelineLayout,
+            vertex: meshVertex,
+            fragment: {
+              module: meshModule,
+              entryPoint: 'fsOpaque',
+              targets: [{ format: SCENE_COLOR_FORMAT }],
+            },
+            primitive: meshPrimitive,
+            depthStencil: depthEqual,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'trees impostor equal',
+            layout: impostorPipelineLayout,
+            vertex: { module: impostorModule, entryPoint: 'vs' },
+            fragment: {
+              module: impostorModule,
+              entryPoint: 'fsEqual',
+              targets: [{ format: SCENE_COLOR_FORMAT }],
+            },
+            primitive: impostorPrimitive,
+            depthStencil: depthEqual,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'trees mesh opaque prepass',
+            layout: meshPrepassPipelineLayout,
+            vertex: meshPrepassVertex,
+            fragment: {
+              module: meshModule,
+              entryPoint: 'fsPrepassOpaque',
+              targets: prepassTargets,
+            },
+            primitive: meshPrimitive,
+            depthStencil: depthGreater,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'trees mesh fade prepass',
+            layout: meshPrepassPipelineLayout,
+            vertex: meshPrepassVertex,
+            fragment: {
+              module: meshModule,
+              entryPoint: 'fsPrepassFade',
+              targets: prepassTargets,
+            },
+            primitive: meshPrimitive,
+            depthStencil: depthGreater,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'trees impostor prepass',
+            layout: impostorPrepassPipelineLayout,
+            vertex: { module: impostorModule, entryPoint: 'vsPrepass' },
+            fragment: {
+              module: impostorModule,
+              entryPoint: 'fsPrepass',
+              targets: prepassTargets,
+            },
+            primitive: impostorPrimitive,
+            depthStencil: depthGreater,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'trees impostor prepass far',
+            layout: impostorPrepassPipelineLayout,
+            vertex: { module: impostorModule, entryPoint: 'vsPrepass' },
+            fragment: {
+              module: impostorModule,
+              entryPoint: 'fsPrepass',
+              targets: prepassTargets,
+              constants: { IMP_ALLOW_CLOSE_NORMAL: 0 },
+            },
+            primitive: impostorPrimitive,
+            depthStencil: depthGreater,
+          }),
+        ]);
+      };
+
+      const compileDrawPipelines = async (): Promise<{
+        usedF16: boolean;
+        pipelines: Awaited<ReturnType<typeof buildDrawPipelines>>;
+      }> => {
+        if (!hasF16) {
+          return { usedF16: false, pipelines: await buildDrawPipelines(false) };
+        }
+        try {
+          return { usedF16: true, pipelines: await buildDrawPipelines(true) };
+        } catch (err) {
+          if (gen !== this.#initGen) throw err;
+          return { usedF16: false, pipelines: await buildDrawPipelines(false) };
+        }
+      };
+
       const impostorsPromise = ImpostorAtlas.create(device, this.#speciesPaletteBuffer).then(
         (impostors) => {
           if (gen !== this.#initGen) {
@@ -1211,13 +1478,35 @@ export class TreePass implements RenderPass {
         return shadowCaster;
       });
 
+      const [impostors, shadowCaster, clearP, countP, prefixP, scatterP, drawRes] =
+        await Promise.all([
+          impostorsPromise,
+          shadowCasterPromise,
+          device.createComputePipelineAsync({
+            label: 'trees cull clear',
+            layout: cullLayout,
+            compute: { module: cullModule, entryPoint: 'csClear' },
+          }),
+          device.createComputePipelineAsync({
+            label: 'trees cull count',
+            layout: cullLayout,
+            compute: { module: cullModule, entryPoint: 'csCount' },
+          }),
+          device.createComputePipelineAsync({
+            label: 'trees cull prefix',
+            layout: cullLayout,
+            compute: { module: cullModule, entryPoint: 'csPrefixSum' },
+          }),
+          device.createComputePipelineAsync({
+            label: 'trees cull scatter',
+            layout: cullLayout,
+            compute: { module: cullModule, entryPoint: 'csScatter' },
+          }),
+          compileDrawPipelines(),
+        ]);
+
+      if (gen !== this.#initGen || !impostors || !shadowCaster) return;
       const [
-        impostors,
-        shadowCaster,
-        clearP,
-        countP,
-        prefixP,
-        scatterP,
         meshOpaqueP,
         meshFadeP,
         impostorP,
@@ -1226,128 +1515,8 @@ export class TreePass implements RenderPass {
         meshOpaquePreP,
         meshFadePreP,
         impostorPreP,
-      ] = await Promise.all([
-        impostorsPromise,
-        shadowCasterPromise,
-        device.createComputePipelineAsync({
-          label: 'trees cull clear',
-          layout: cullLayout,
-          compute: { module: cullModule, entryPoint: 'csClear' },
-        }),
-        device.createComputePipelineAsync({
-          label: 'trees cull count',
-          layout: cullLayout,
-          compute: { module: cullModule, entryPoint: 'csCount' },
-        }),
-        device.createComputePipelineAsync({
-          label: 'trees cull prefix',
-          layout: cullLayout,
-          compute: { module: cullModule, entryPoint: 'csPrefixSum' },
-        }),
-        device.createComputePipelineAsync({
-          label: 'trees cull scatter',
-          layout: cullLayout,
-          compute: { module: cullModule, entryPoint: 'csScatter' },
-        }),
-        device.createRenderPipelineAsync({
-          label: 'trees mesh opaque',
-          layout: meshPipelineLayout,
-          vertex: meshVertex,
-          fragment: {
-            module: meshModule,
-            entryPoint: 'fsOpaque',
-            targets: [{ format: SCENE_COLOR_FORMAT }],
-          },
-          primitive: meshPrimitive,
-          depthStencil: depthGreater,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'trees mesh fade',
-          layout: meshPipelineLayout,
-          vertex: meshVertex,
-          fragment: {
-            module: meshModule,
-            entryPoint: 'fs',
-            targets: [{ format: SCENE_COLOR_FORMAT }],
-          },
-          primitive: meshPrimitive,
-          depthStencil: depthGreater,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'trees impostor',
-          layout: impostorPipelineLayout,
-          vertex: { module: impostorModule, entryPoint: 'vs' },
-          fragment: {
-            module: impostorModule,
-            entryPoint: 'fs',
-            targets: [{ format: SCENE_COLOR_FORMAT }],
-          },
-          primitive: impostorPrimitive,
-          depthStencil: depthGreater,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'trees mesh opaque equal',
-          layout: meshPipelineLayout,
-          vertex: meshVertex,
-          fragment: {
-            module: meshModule,
-            entryPoint: 'fsOpaque',
-            targets: [{ format: SCENE_COLOR_FORMAT }],
-          },
-          primitive: meshPrimitive,
-          depthStencil: depthEqual,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'trees impostor equal',
-          layout: impostorPipelineLayout,
-          vertex: { module: impostorModule, entryPoint: 'vs' },
-          fragment: {
-            module: impostorModule,
-            entryPoint: 'fsEqual',
-            targets: [{ format: SCENE_COLOR_FORMAT }],
-          },
-          primitive: impostorPrimitive,
-          depthStencil: depthEqual,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'trees mesh opaque prepass',
-          layout: meshPrepassPipelineLayout,
-          vertex: meshPrepassVertex,
-          fragment: {
-            module: meshModule,
-            entryPoint: 'fsPrepassOpaque',
-            targets: prepassTargets,
-          },
-          primitive: meshPrimitive,
-          depthStencil: depthGreater,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'trees mesh fade prepass',
-          layout: meshPrepassPipelineLayout,
-          vertex: meshPrepassVertex,
-          fragment: {
-            module: meshModule,
-            entryPoint: 'fsPrepassFade',
-            targets: prepassTargets,
-          },
-          primitive: meshPrimitive,
-          depthStencil: depthGreater,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'trees impostor prepass',
-          layout: impostorPrepassPipelineLayout,
-          vertex: { module: impostorModule, entryPoint: 'vsPrepass' },
-          fragment: {
-            module: impostorModule,
-            entryPoint: 'fsPrepass',
-            targets: prepassTargets,
-          },
-          primitive: impostorPrimitive,
-          depthStencil: depthGreater,
-        }),
-      ]);
-
-      if (gen !== this.#initGen || !impostors || !shadowCaster) return;
+        impostorPreFarP,
+      ] = drawRes.pipelines;
       this.#clearPipeline = clearP;
       this.#countPipeline = countP;
       this.#prefixPipeline = prefixP;
@@ -1360,6 +1529,8 @@ export class TreePass implements RenderPass {
       this.#meshOpaquePrepassPipeline = meshOpaquePreP;
       this.#meshFadePrepassPipeline = meshFadePreP;
       this.#impostorPrepassPipeline = impostorPreP;
+      this.#impostorPrepassFarPipeline = impostorPreFarP;
+      this.#usingF16 = drawRes.usedF16;
       this.#variantsDirty = true;
       if (this.#shadowCaster) {
         this.#unregisterShadowCaster = registerShadowCaster(device, this.#shadowCaster);
@@ -1368,11 +1539,16 @@ export class TreePass implements RenderPass {
     } catch (err) {
       if (gen === this.#initGen) this.destroy();
       throw err;
+    } finally {
+      if (gen === this.#initGen) {
+        this.#pendingPipelines = 0;
+      }
     }
   }
 
   setRing(ring: RingSpec, ringKey?: RingKey): void {
     this.#ring = ring;
+    this.#syncOneillWindowFilter(ring);
     if (ringKey !== undefined) this.#explicitRingKey = ringKey;
     const nextKey = this.#explicitRingKey ?? computeRingKey(ring);
     if (nextKey !== this.#ringKey) {
@@ -1395,6 +1571,11 @@ export class TreePass implements RenderPass {
     this.#preparedReady = false;
     this.#hasPrevWind = false;
     this.#treeParamsFrameSeq = -1;
+    this.#lastLocalGroundH = Number.NaN;
+    this.#hasNearbyGround = false;
+    this.#smoothedAglM = 0;
+    this.#hasSmoothedAgl = false;
+    this.#lastMaxDistM = treeBandDistances(this.#quality).impostorEndM;
   }
 
   get hasPrepassWork(): boolean {
@@ -1422,12 +1603,16 @@ export class TreePass implements RenderPass {
     ) {
       return;
     }
+    const impPrepass =
+      this.#preparedImpSkipCloseNormal && this.#impostorPrepassFarPipeline
+        ? this.#impostorPrepassFarPipeline
+        : this.#impostorPrepassPipeline;
     this.#opaquePrepassFrameSeq = ctx.frameSeq !== undefined ? ctx.frameSeq : -2;
     this.#recordDraws(
       rpass,
       this.#meshOpaquePrepassPipeline,
       this.#meshFadePrepassPipeline,
-      this.#impostorPrepassPipeline,
+      impPrepass,
       true,
       true,
       false,
@@ -1453,12 +1638,16 @@ export class TreePass implements RenderPass {
     const opaqueAlreadyRan =
       (seq !== undefined && this.#opaquePrepassFrameSeq === seq) ||
       (seq === undefined && this.#opaquePrepassFrameSeq === -2);
+    const impPrepass =
+      this.#preparedImpSkipCloseNormal && this.#impostorPrepassFarPipeline
+        ? this.#impostorPrepassFarPipeline
+        : this.#impostorPrepassPipeline;
     this.#opaquePrepassFrameSeq = -1;
     this.#recordDraws(
       rpass,
       this.#meshOpaquePrepassPipeline,
       this.#meshFadePrepassPipeline,
-      this.#impostorPrepassPipeline,
+      impPrepass,
       true,
       !opaqueAlreadyRan,
       true,
@@ -1489,38 +1678,44 @@ export class TreePass implements RenderPass {
     // `ctx.encoder` during `encode`), coalesce directly into `ctx.sharedColorPass` (#1170).
     const shared = ctx.sharedColorPass;
     if (reused && useEqual && shared?.hasDepth) {
-      const rawW = ctx.targets?.internalWidth ?? ctx.width;
-      const rawH = ctx.targets?.internalHeight ?? ctx.height;
-      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
-      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
-      if (fbW > 0 && fbH > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, fbW, fbH);
-        }
-      }
+      applySharedColorViewport(
+        shared.encoder,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       this.#recordDraws(shared.encoder, opaqueP, fadeP, impostorP);
     } else {
-      this.#color.view = ctx.colorView;
-      let desc: GPURenderPassDescriptor;
-      if (useEqual) {
-        this.#depthReadOnly.view = ctx.depthView;
-        desc = this.#passDescReadOnly;
-      } else {
-        this.#depth.view = ctx.depthView;
-        desc = this.#passDesc;
-      }
-      const rpass = ctx.encoder.beginRenderPass(desc);
+      let rpass: GPURenderPassEncoder | null = null;
       try {
+        this.#color.view = ctx.colorView;
+        let desc: GPURenderPassDescriptor;
+        if (useEqual) {
+          this.#depthReadOnly.view = ctx.depthView;
+          desc = this.#passDescReadOnly;
+        } else {
+          this.#depth.view = ctx.depthView;
+          desc = this.#passDesc;
+        }
+        rpass = ctx.encoder.beginRenderPass(desc);
+        applySharedColorViewport(
+          rpass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         this.#recordDraws(rpass, opaqueP, fadeP, impostorP);
       } finally {
-        rpass.end();
-        const none = undefined as unknown as GPUTextureView;
-        this.#color.view = none;
-        this.#depth.view = none;
-        this.#depthReadOnly.view = none;
+        try {
+          rpass?.end();
+        } finally {
+          const none = undefined as unknown as GPUTextureView;
+          this.#color.view = none;
+          this.#depth.view = none;
+          this.#depthReadOnly.view = none;
+        }
       }
     }
     this.#lastEncodeCpuMs = reused
@@ -1588,12 +1783,26 @@ export class TreePass implements RenderPass {
       this.#variantsDirty = true;
     }
 
-    const bands = treeBandDistances(ctx.quality);
     const cam = this.#camPos;
     cam.ts0 = ctx.view.ts0;
     cam.s = ctx.view.s;
     cam.u = ctx.view.u;
     cam.h = ctx.view.h;
+
+    const safeCamH = Number.isFinite(cam.h) ? cam.h : 0;
+    const localGroundH = Number.isFinite(this.#lastLocalGroundH) ? this.#lastLocalGroundH : 0;
+    const keepAerialFallback =
+      ctx.view.mode !== VIEW_MODE.walk ||
+      (this.#hasSmoothedAgl && this.#smoothedAglM > FLY_ALTITUDE_START_M);
+    const rawAglM = this.#hasNearbyGround
+      ? Math.max(0, safeCamH - localGroundH)
+      : keepAerialFallback
+        ? Math.max(0, safeCamH - localGroundH)
+        : 0;
+    this.#smoothedAglM = advanceSmoothedAglM(this.#smoothedAglM, this.#hasSmoothedAgl, rawAglM);
+    this.#hasSmoothedAgl = true;
+    const bands = treeBandDistancesInto(ctx.quality, this.#smoothedAglM, this.#bandsScratch);
+    this.#lastMaxDistM = bands.impostorEndM;
 
     const aspect = Math.max(1, ctx.width) / Math.max(1, ctx.height);
     const selectedCount = selectPlantTilesInto(
@@ -1620,6 +1829,22 @@ export class TreePass implements RenderPass {
       this.#uploadBytesPerFrame,
       this.#handleTileUpload,
     );
+
+    // Track local terrain elevation from the closest resident tiles (<= 1 km) so flying
+    // above elevated plateaus measures true AGL instead of elevation above sea datum.
+    let nearGroundSum = 0;
+    let nearGroundCount = 0;
+    for (let i = 0; i < residentDraws.length && nearGroundCount < 6; i++) {
+      const draw = residentDraws[i] as ResidentPlantDraw;
+      if (draw.selected.minDistM > 1024) break;
+      if (draw.slot.count <= 0) continue;
+      nearGroundSum += 0.5 * (draw.slot.minH + draw.slot.maxH);
+      nearGroundCount++;
+    }
+    this.#hasNearbyGround = nearGroundCount > 0;
+    if (nearGroundCount > 0) {
+      this.#lastLocalGroundH = nearGroundSum / nearGroundCount;
+    }
 
     meshes.retryPending(t0);
     const prevMeshBytes = meshes.byteLength;
@@ -1742,7 +1967,7 @@ export class TreePass implements RenderPass {
       aspect,
       variantCount,
       chunkCount,
-      ctx.quality,
+      bands,
     );
     device.queue.writeBuffer(this.#cullConfigBuffer, 0, this.#cullConfigBuf);
     device.queue.writeBuffer(
@@ -1925,11 +2150,16 @@ export class TreePass implements RenderPass {
 
   destroy(): void {
     this.#initGen++;
+    this.#usingF16 = false;
+    this.#pendingPipelines = 0;
+    this.#initPromise = null;
     this.#unregisterShadowCaster?.();
     this.#unregisterShadowCaster = null;
     this.#shadowCaster?.destroy();
     this.#shadowCaster = null;
     this.#treeParamsFrameSeq = -1;
+    this.#hasUploadedTreeParams = false;
+    this.#lastParamsUploadedBytes = 0;
     this.#residency.reset();
     this.#meshes?.destroy();
     this.#meshes = null;
@@ -1957,6 +2187,8 @@ export class TreePass implements RenderPass {
     this.#impostorIndexBuffer = null;
     this.#visibleInstancesBuffer?.destroy();
     this.#visibleInstancesBuffer = null;
+    this.#visibleAuxBuffer?.destroy();
+    this.#visibleAuxBuffer = null;
     this.#speciesPaletteBuffer?.destroy();
     this.#speciesPaletteBuffer = null;
     this.#treeParamsBuffer?.destroy();
@@ -1988,6 +2220,8 @@ export class TreePass implements RenderPass {
     this.#meshOpaquePrepassPipeline = null;
     this.#meshFadePrepassPipeline = null;
     this.#impostorPrepassPipeline = null;
+    this.#impostorPrepassFarPipeline = null;
+    this.#preparedImpSkipCloseNormal = false;
     this.#preparedFrameSeq = -1;
     this.#opaquePrepassFrameSeq = -1;
     this.#preparedReady = false;
@@ -2003,6 +2237,11 @@ export class TreePass implements RenderPass {
     this.#lastSelected = 0;
     this.#lastVisible = 0;
     this.#lastChunks = 0;
+    this.#lastLocalGroundH = Number.NaN;
+    this.#hasNearbyGround = false;
+    this.#smoothedAglM = 0;
+    this.#hasSmoothedAgl = false;
+    this.#lastMaxDistM = treeBandDistances(this.#quality).impostorEndM;
   }
 
   #variantActive(slot: number, maskLo: number, maskHi: number): boolean {
@@ -2030,7 +2269,7 @@ export class TreePass implements RenderPass {
     const next = device.createBuffer({
       label: `trees plant pool (${capacity})`,
       size: capacity * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
     });
     const prev = this.#packedPoolBuffer;
     if (prev) {
@@ -2044,8 +2283,22 @@ export class TreePass implements RenderPass {
     this.#poolGen++;
   }
 
+  #syncOneillWindowFilter(ring: RingSpec): void {
+    const pairs = treeOneillBandPairCount(ring);
+    this.#oneillWindowFilter.bandPairs = pairs;
+    this.#oneillWindowFilter.circumferenceM =
+      pairs > 0 && Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0
+        ? ring.circumferenceM
+        : 0;
+  }
+
   #packAndUploadTile(slotIndex: number, tile: PlantTile): PackedTileMeta {
-    const meta = packPlantTile(tile, this.#packScratch, this.#variantSlotLookup);
+    const meta = packPlantTile(
+      tile,
+      this.#packScratch,
+      this.#variantSlotLookup,
+      this.#oneillWindowFilter.bandPairs > 0 ? this.#oneillWindowFilter : null,
+    );
     if (meta.count > 0 && this.#device && this.#packedPoolBuffer) {
       const byteOffset = slotIndex * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES;
       this.#device.queue.writeBuffer(
@@ -2085,7 +2338,7 @@ export class TreePass implements RenderPass {
       vf[vo + 8] = s.heightM;
       vf[vo + 9] = s.radiusM;
       vf[vo + 10] = halfExtent;
-      vf[vo + 11] = 0;
+      vf[vo + 11] = halfExtent;
       this.#variantHeightsM[v] = s.heightM;
 
       for (let group = 0; group < BUCKET_GROUPS; group++) {
@@ -2111,8 +2364,8 @@ export class TreePass implements RenderPass {
     if (!this.#treeParamsBuffer) return;
     const seq = ctx.frameSeq;
     if (seq !== undefined && seq === this.#treeParamsFrameSeq) return;
-    const curWindTime = floorMod(ctx.timeS, WIND_PERIOD_S);
-    const curWindStrength = this.#windStrength;
+    const curWindTime = this.#reducedMotion ? 0 : floorMod(ctx.timeS, WIND_PERIOD_S);
+    const curWindStrength = this.#reducedMotion ? 0 : this.#windStrength;
     const camWindS = floorMod(ctx.view.ts0, TILES_PER_WIND_PERIOD) * TILE_BASE_M + ctx.view.s;
     const windOrigin = wrapWindOriginSU(camWindS, ctx.view.u, this.#windOrigin);
     this.#treeParamsData[0] = curWindTime;
@@ -2121,12 +2374,28 @@ export class TreePass implements RenderPass {
     this.#treeParamsData[3] = this.#hasPrevWind ? this.#prevWindStrength : curWindStrength;
     this.#treeParamsData[4] = windOrigin[0];
     this.#treeParamsData[5] = windOrigin[1];
-    this.#treeParamsData[6] = 0;
+    this.#treeParamsData[6] = this.#reducedMotion ? 0 : 1;
     this.#treeParamsData[7] = 0;
     this.#prevWindTime = curWindTime;
     this.#prevWindStrength = curWindStrength;
     this.#hasPrevWind = true;
     this.#treeParamsFrameSeq = seq ?? -1;
+    let unchanged = this.#hasUploadedTreeParams;
+    if (unchanged) {
+      for (let i = 0; i < this.#treeParamsU32.length; i++) {
+        if (this.#treeParamsU32[i] !== this.#lastUploadedTreeParamsU32[i]) {
+          unchanged = false;
+          break;
+        }
+      }
+    }
+    if (unchanged) {
+      this.#lastParamsUploadedBytes = 0;
+      return;
+    }
+    this.#lastUploadedTreeParamsU32.set(this.#treeParamsU32);
+    this.#hasUploadedTreeParams = true;
+    this.#lastParamsUploadedBytes = TREE_PARAMS_BYTES;
     device.queue.writeBuffer(this.#treeParamsBuffer, 0, this.#treeParamsData);
   }
 
@@ -2169,8 +2438,8 @@ export class TreePass implements RenderPass {
     s.packedPoolBuffer = packedPoolBuffer;
     s.poolGen = this.#poolGen;
     s.variantTableBuffer = variantTableBuffer;
-    s.windTimeS = floorMod(baseCtx.timeS, WIND_PERIOD_S);
-    s.windStrength = this.#windStrength;
+    s.windTimeS = this.#reducedMotion ? 0 : floorMod(baseCtx.timeS, WIND_PERIOD_S);
+    s.windStrength = this.#reducedMotion ? 0 : this.#windStrength;
     s.variantCount = variantCount;
     s.bucketHeightsM = this.#variantHeightsM;
     return s;
@@ -2183,7 +2452,7 @@ export class TreePass implements RenderPass {
     aspect: number,
     variantCount: number,
     chunkCount: number,
-    quality: Quality,
+    b: TreeBandDistances,
   ): void {
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
@@ -2208,10 +2477,10 @@ export class TreePass implements RenderPass {
     writeNormalizedPlane(f32, 12, fx + f * ux, fy + f * uy, fz + f * uz, 0);
     writeNormalizedPlane(f32, 16, fx - f * ux, fy - f * uy, fz - f * uz, 0);
 
-    const b = treeBandDistances(quality);
     f32[20] = b.fullFadeStartM;
     f32[21] = b.fullEndM;
     f32[22] = b.simpleFadeStartM;
+    this.#preparedImpSkipCloseNormal = b.simpleFadeStartM > 240.0;
     f32[23] = b.simpleEndM;
     f32[24] = b.impostorDenseFadeStartM;
     f32[25] = b.impostorDenseEndM;
@@ -2219,8 +2488,8 @@ export class TreePass implements RenderPass {
     f32[27] = b.impostorMidEndM;
     f32[28] = b.impostorFadeStartM;
     f32[29] = b.impostorEndM;
-    f32[30] = 0;
-    f32[31] = 0;
+    f32[30] = b.impostorUltraFadeStartM;
+    f32[31] = b.impostorUltraEndM;
 
     u32[32] = variantCount >>> 0;
     u32[33] = chunkCount >>> 0;
@@ -2248,7 +2517,9 @@ export class TreePass implements RenderPass {
       this.#packedPoolBuffer &&
       this.#countersBuffer &&
       this.#indirectArgsBuffer &&
-      this.#visibleInstancesBuffer
+      this.#visibleInstancesBuffer &&
+      this.#treeParamsBuffer &&
+      this.#visibleAuxBuffer
     ) {
       this.#cullBindGroup = device.createBindGroup({
         label: 'trees cull',
@@ -2263,6 +2534,8 @@ export class TreePass implements RenderPass {
           { binding: 6, resource: { buffer: this.#countersBuffer } },
           { binding: 7, resource: { buffer: this.#indirectArgsBuffer } },
           { binding: 8, resource: { buffer: this.#visibleInstancesBuffer } },
+          { binding: 9, resource: { buffer: this.#treeParamsBuffer } },
+          { binding: 10, resource: { buffer: this.#visibleAuxBuffer } },
         ],
       });
     }
@@ -2273,7 +2546,8 @@ export class TreePass implements RenderPass {
       this.#treeParamsBuffer &&
       this.#speciesPaletteBuffer &&
       this.#countersBuffer &&
-      this.#visibleInstancesBuffer
+      this.#visibleInstancesBuffer &&
+      this.#visibleAuxBuffer
     ) {
       this.#meshBindGroup = device.createBindGroup({
         label: 'trees mesh',
@@ -2284,6 +2558,7 @@ export class TreePass implements RenderPass {
           { binding: 2, resource: { buffer: this.#speciesPaletteBuffer } },
           { binding: 3, resource: { buffer: this.#countersBuffer } },
           { binding: 4, resource: { buffer: this.#visibleInstancesBuffer } },
+          { binding: 5, resource: { buffer: this.#visibleAuxBuffer } },
         ],
       });
     }
@@ -2294,7 +2569,8 @@ export class TreePass implements RenderPass {
       this.#treeParamsBuffer &&
       this.#countersBuffer &&
       this.#visibleInstancesBuffer &&
-      this.#sampler
+      this.#sampler &&
+      this.#visibleAuxBuffer
     ) {
       this.#impostorBindGroup = device.createBindGroup({
         label: 'trees impostor',
@@ -2307,6 +2583,7 @@ export class TreePass implements RenderPass {
           { binding: 4, resource: impostors.albedoView },
           { binding: 5, resource: impostors.normalDepthView },
           { binding: 6, resource: this.#sampler },
+          { binding: 7, resource: { buffer: this.#visibleAuxBuffer } },
         ],
       });
     }
@@ -2320,7 +2597,8 @@ export class TreePass implements RenderPass {
     const poolBytes = this.#poolCapacity * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES;
     const meshBytes = this.#meshes?.byteLength ?? 0;
     const impBytes = this.#impostors?.byteLength ?? 0;
-    const scratchBytes = (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES;
+    const scratchBytes =
+      (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES + VISIBLE_AUX_BYTES;
     obs.gauge(memMetric('trees'), poolBytes + meshBytes + impBytes + scratchBytes);
   }
 }

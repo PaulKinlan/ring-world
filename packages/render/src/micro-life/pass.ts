@@ -21,10 +21,12 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import {
   type CameraWrap,
   computeCameraWrapInto,
   computeMicroLifeBlendInto,
+  isMicroLifeOnOneillWindow,
   MICRO_LIFE_BOX_XY_M,
   MICRO_LIFE_UNIFORM_BYTES,
   MICRO_LIFE_UNIFORM_FLOATS,
@@ -36,6 +38,18 @@ import {
 import microLifeBodyWgsl from './micro-life.wgsl?raw';
 
 const DEFAULT_STAR_RGB: readonly [number, number, number] = [1, 1, 1];
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_BUF_COPY_DST = 0x8;
+const GPU_BUF_UNIFORM = 0x40;
+
+function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  try {
+    return Boolean(device?.features?.has?.('shader-f16'));
+  } catch {
+    return false;
+  }
+}
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -51,8 +65,24 @@ export const flag = 'micro-life';
 /** Runs after `clouds` (310) and before `resolve` (800) / `post` (850) so HDR bloom catches fireflies. */
 export const MICRO_LIFE_PASS_ORDER = PASS_ORDER.clouds + 10;
 
-/** Full composed WGSL source for the micro-life instanced billboard pass. */
-export const MICRO_LIFE_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${microLifeBodyWgsl}`;
+/** Builds the composed WGSL source for `MicroLifePass` with optional hardware `shader-f16`. */
+export function buildMicroLifeShaderWgsl(useF16: boolean): string {
+  const header = useF16
+    ? 'enable f16;\nalias mlf16 = f16;\nalias mlvec3 = vec3<f16>;'
+    : 'alias mlf16 = f32;\nalias mlvec3 = vec3<f32>;';
+  return composeWgsl(header, FRAME_UNIFORMS_WGSL, microLifeBodyWgsl);
+}
+
+/** Full composed WGSL source for the micro-life instanced billboard pass (`f32` fallback). */
+export const MICRO_LIFE_SHADER_WGSL = buildMicroLifeShaderWgsl(false);
+
+/** Full composed WGSL source for the micro-life instanced billboard pass (`shader-f16` color shading). */
+export const MICRO_LIFE_SHADER_F16_WGSL = buildMicroLifeShaderWgsl(true);
+
+export interface MicroLifeOptions {
+  /** Freezes particle drift and firefly pulse to exact 0-byte frames. */
+  readonly reducedMotion?: boolean;
+}
 
 export interface MicroLifeDebugOverride {
   /** Override `skyLight` in `[0, 1]` for deterministic daylight/night tests. */
@@ -81,6 +111,8 @@ export class MicroLifePass implements RenderPass {
   #seedU32 = 1;
   #initToken = 0;
   #override: MicroLifeDebugOverride | null = null;
+  #reducedMotion = false;
+  #usingF16 = false;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #uniforms = new Float32Array(MICRO_LIFE_UNIFORM_FLOATS);
@@ -100,11 +132,30 @@ export class MicroLifePass implements RenderPass {
   /** True when the last frame's draw coalesced into `ctx.sharedColorPass` instead of opening a pass. */
   lastCoalesced = false;
 
-  constructor() {
+  /** True when the last drawn frame ran on the hardware `shader-f16` pipeline. */
+  lastUsedF16 = false;
+
+  constructor(opts: MicroLifeOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
     this.#passDesc = {
       label: 'micro-life',
       colorAttachments: [this.#colorAttachment],
     };
+  }
+
+  /** True when the active pipeline was compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when drift and firefly pulsation are frozen to exact 0-byte frames. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables WCAG reduced-motion freeze. */
+  setReducedMotion(enabled: boolean): void {
+    this.#reducedMotion = Boolean(enabled);
   }
 
   /** Sets optional test/workbench overrides (`null` clears). */
@@ -118,24 +169,25 @@ export class MicroLifePass implements RenderPass {
     this.#ring = ring;
     this.#seedU32 = seedToU32(ring?.seed ?? 1);
 
+    const useF16 = deviceHasShaderF16(device);
     const module = device.createShaderModule({
-      label: 'micro-life',
-      code: MICRO_LIFE_SHADER_WGSL,
+      label: useF16 ? 'micro-life-f16' : 'micro-life',
+      code: useF16 ? MICRO_LIFE_SHADER_F16_WGSL : MICRO_LIFE_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'micro-life',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
         {
           binding: 2,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'depth' },
         },
       ],
     });
     const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'micro-life',
+      label: useF16 ? 'micro-life-f16' : 'micro-life',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
       fragment: {
@@ -164,13 +216,14 @@ export class MicroLifePass implements RenderPass {
     const paramsBuffer = device.createBuffer({
       label: 'micro-life-uniforms',
       size: MICRO_LIFE_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
     });
     this.#device = device;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#usingF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -181,11 +234,16 @@ export class MicroLifePass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
+    this.lastUsedF16 = false;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
     if (!device || !pipeline || !paramsBuffer || !ring) return;
+
+    if (isMicroLifeOnOneillWindow(ring, ctx.view)) {
+      return;
+    }
 
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
@@ -233,6 +291,7 @@ export class MicroLifePass implements RenderPass {
       this.#blend,
       ring.star?.colorRGB ?? DEFAULT_STAR_RGB,
       sample.sunDirLocal,
+      this.#reducedMotion,
     );
     device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
 
@@ -257,10 +316,10 @@ export class MicroLifePass implements RenderPass {
     }
 
     const instances = particleCountForQuality(ctx.quality);
+    const targets = (ctx as HifiFrameContext).targets;
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      const targets = (ctx as HifiFrameContext).targets;
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,
@@ -273,6 +332,7 @@ export class MicroLifePass implements RenderPass {
       shared.encoder.draw(4, instances);
       this.lastInstanceCount = instances;
       this.lastCoalesced = true;
+      this.lastUsedF16 = this.#usingF16;
       return;
     }
 
@@ -280,6 +340,13 @@ export class MicroLifePass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, instances);
@@ -291,6 +358,7 @@ export class MicroLifePass implements RenderPass {
       }
     }
     this.lastInstanceCount = instances;
+    this.lastUsedF16 = this.#usingF16;
   }
 
   destroy(): void {
@@ -304,10 +372,18 @@ export class MicroLifePass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#usingF16 = false;
+    this.lastInstanceCount = 0;
+    this.lastCoalesced = false;
+    this.lastUsedF16 = false;
     this.#device = null;
     safeDestroy(paramsBuffer);
   }
 }
 
-const createMicroLifePass: RenderPassFactory = () => new MicroLifePass();
-export default createMicroLifePass;
+export function createMicroLifePass(opts: MicroLifeOptions = {}): MicroLifePass {
+  return new MicroLifePass(opts);
+}
+
+const createMicroLifePassFactory: RenderPassFactory = () => createMicroLifePass();
+export default createMicroLifePassFactory;

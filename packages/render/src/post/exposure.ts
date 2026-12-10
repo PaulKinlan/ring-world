@@ -6,7 +6,14 @@ import { FRAME_UNIFORMS_WGSL, type Quality, type RingSpec } from '@arcward/core'
 import { composeWgsl } from '../wgsl/compose.ts';
 import exposureHistogramBodyWgsl from './exposure.wgsl?raw';
 
+const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x4;
+const GPU_BUF_COPY_SRC = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_SRC : 0x0004;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+
 export const HISTOGRAM_BINS = 64;
+/** Sample-space tile dimensions covered per `csHistogram` workgroup (`(16, 2, 1)` threads x `1x8`). */
 export const HISTOGRAM_WORKGROUP_X = 16;
 export const HISTOGRAM_WORKGROUP_Y = 16;
 export const HISTOGRAM_BUFFER_BYTES = HISTOGRAM_BINS * 4;
@@ -551,22 +558,22 @@ export class ExposureStage {
       paramsBuffer = device.createBuffer({
         label: 'post.exposure.params',
         size: EXPOSURE_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       histogramBuffer = device.createBuffer({
         label: 'post.exposure.histogram',
         size: HISTOGRAM_BUFFER_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_SRC | GPU_BUF_COPY_DST,
       });
       histogramSnapshotBuffer = device.createBuffer({
         label: 'post.exposure.histogram.snapshot',
         size: HISTOGRAM_BUFFER_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_SRC,
       });
       stateBuffer = device.createBuffer({
         label: 'post.exposure.state',
         size: EXPOSURE_STATE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_SRC | GPU_BUF_COPY_DST,
       });
       this.#paramsBuffer = paramsBuffer;
       this.histogramBuffer = histogramBuffer;
@@ -587,19 +594,19 @@ export class ExposureStage {
       this.#histLayout = device.createBindGroupLayout({
         label: 'post.exposure.histogram',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
         ],
       });
       const reduceLayout = device.createBindGroupLayout({
         label: 'post.exposure.reduce',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+          { binding: 3, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
         ],
       });
 

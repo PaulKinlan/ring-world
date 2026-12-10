@@ -184,5 +184,17 @@ describe('nextSpectacle almanac (#176)', () => {
       expect(ev.dayFraction).toBeGreaterThanOrEqual(0);
       expect(ev.dayFraction).toBeLessThan(1);
     }
+
+    // Overflowing timeS = Number.MAX_VALUE, invalid runtime kind, and array sub-blocks stay finite & valid.
+    const maxTimeEv = nextSpectacle(SQUARES, 0, Number.MAX_VALUE, 'dawn');
+    expect(Number.isFinite(maxTimeEv.timeS)).toBe(true);
+    expect(Number.isFinite(maxTimeEv.waitS)).toBe(true);
+    const badKindEv = nextSpectacle(SQUARES, 0, 500, 'bogus' as unknown as 'dawn');
+    expect(['dawn', 'dusk', 'eclipse']).toContain(badKindEv.kind);
+    const arraySubSpec = {
+      ...SQUARES,
+      light: { kind: 'squares', plates: [] as never },
+    } as RingSpec;
+    expect(nextSpectacle(arraySubSpec, 0, 100).waitS).toBe(0);
   });
 });

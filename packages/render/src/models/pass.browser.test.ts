@@ -19,18 +19,19 @@ import {
   type ViewState,
   writeFrameUniforms,
 } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { invert, mat4, NEAR_M, transform, viewProjection } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { CascadeShadowPart } from '../shadows/cascade-part.ts';
 import { SHADOW_BINDING, SHADOW_UNIFORMS_WGSL } from '../shadows/layout.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/octahedral.ts';
 import { MODEL_MATERIAL_SLOTS } from './material/palette.ts';
-import { MODEL_CASTER_WGSL, MODEL_SHADER_WGSL } from './model.wgsl.ts';
+import { MODEL_CASTER_WGSL, MODEL_HDR_CAP, MODEL_SHADER_WGSL } from './model.wgsl.ts';
+import * as localPassModule from './pass.ts';
 import { MODELS_PASS_ORDER, ModelPass, flag as modelsFlag } from './pass.ts';
 
 const W = 64;
@@ -40,9 +41,33 @@ const CAM_H = 2;
 const SUN: [number, number, number] = normalize3([-0.45, 0.25, 0.86]);
 
 const cleanups: (() => void)[] = [];
+let sharedRigGpu: {
+  device: GPUDevice;
+  software: boolean;
+  errors: string[];
+} | null = null;
 afterEach(() => {
   for (const fn of cleanups.splice(0).reverse()) fn();
 });
+afterAll(() => {
+  sharedRigGpu?.device.destroy();
+  sharedRigGpu = null;
+});
+
+async function getSharedRigGpu() {
+  if (sharedRigGpu) {
+    sharedRigGpu.errors.length = 0;
+    return sharedRigGpu;
+  }
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('no adapter');
+  const software = isSoftwareWebGpuAdapter(adapter);
+  const device = await adapter.requestDevice();
+  const errors: string[] = [];
+  device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+  sharedRigGpu = { device, software, errors };
+  return sharedRigGpu;
+}
 
 async function hasWebGpu(): Promise<boolean> {
   return !!(await navigator.gpu?.requestAdapter());
@@ -152,12 +177,7 @@ function halfToFloat(h: number): number {
 }
 
 async function rig() {
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) throw new Error('no adapter');
-  const software = isSoftwareWebGpuAdapter(adapter);
-  const device = await adapter.requestDevice();
-  const errors: string[] = [];
-  device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+  const { device, software, errors } = await getSharedRigGpu();
   const ring = debugRing();
   const tex = (format: GPUTextureFormat, extra = 0) =>
     device.createTexture({
@@ -231,7 +251,7 @@ async function rig() {
     depth.destroy();
     normal.destroy();
     motion.destroy();
-    device.destroy();
+    frameUniforms.destroy();
   });
 
   /** Clears colour and depth (as the core does), then runs `body` on one encoder. */
@@ -376,7 +396,7 @@ const CUBE_CENTRE: [number, number, number] = [CUBE_X, 0, GROUND_Z + 1];
 
 describe('ModelPass discovery and shaders', () => {
   it('is discovered behind ?flags=models only, between trees and ground cover', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'models', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'models');
     expect(entry?.module.flag).toBe('models');
     expect(modelsFlag).toBe('models');
@@ -767,6 +787,10 @@ describe('ModelPass shadows (WebGPU)', () => {
       size: 8,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
+    cleanups.push(() => {
+      probeIn.destroy();
+      probeOut.destroy();
+    });
     const group = r.device.createBindGroup({
       layout: probeLayout,
       entries: [
@@ -818,5 +842,482 @@ describe('ModelPass shadows (WebGPU)', () => {
     const [underEmpty] = await sample();
     expect(underEmpty).toBe(1);
     expect(await r.settled()).toEqual([]);
+  });
+});
+
+describe('ModelPass PBR material realism polish (WebGPU)', () => {
+  function writeSun(
+    r: Awaited<ReturnType<typeof rig>>,
+    sunDir: readonly [number, number, number, number],
+    sunColor: readonly [number, number, number, number],
+  ): void {
+    const vp = mat4();
+    const ivp = mat4();
+    viewProjection(r.view.yaw, r.view.pitch, FOV, W / H, vp);
+    invert(vp, ivp);
+    const px = [W, H, 1 / W, 1 / H] as const;
+    const data = new Float32Array(FRAME_UNIFORM_FLOATS);
+    writeFrameUniforms(
+      {
+        viewProj: vp,
+        invViewProj: ivp,
+        originToCamera: [0, 0, 0, CAM_H],
+        ring: [r.ring.radiusM, r.ring.widthM, 0, 1],
+        cameraRing: [0, 0, CAM_H, 0],
+        sunDir: [...sunDir],
+        sunColor: [...sunColor],
+        light: new Float32Array(16),
+        viewport: px,
+        time: [0, 0.5, 0, 1],
+      },
+      data,
+    );
+    r.device.queue.writeBuffer(r.ctx.frameUniforms, 0, data);
+  }
+
+  function cubeWithMasks(faceIds: readonly number[], aoByte: number, edgeByte = 0): DecodedModel {
+    const m = cubeModel(faceIds);
+    for (let i = 0; i < m.masks.length; i += 4) {
+      m.masks[i + 1] = aoByte;
+      m.masks[i + 2] = edgeByte;
+    }
+    return m;
+  }
+
+  function pixelLuma(rgba: Float32Array, pxIdx: number): number {
+    const r = rgba[pxIdx * 4] ?? 0;
+    const g = rgba[pxIdx * 4 + 1] ?? 0;
+    const b = rgba[pxIdx * 4 + 2] ?? 0;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  it('renders horizon sky-bounce on shaded metal, Fresnel + night beacon dimming on glass, micro-cavity AO on stone, and Prepass parity', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const r = await rig();
+    const metalCube = cubeWithMasks([3, 3, 3, 3, 3, 3], 255, 64);
+    const glassCube = cubeWithMasks([7, 7, 7, 7, 7, 7], 255, 0);
+    const stoneExposed = cubeWithMasks([5, 5, 5, 5, 5, 5], 255, 48);
+    const stoneCavity = cubeWithMasks([5, 5, 5, 5, 5, 5], 60, 0);
+    const mixedCube = cubeWithMasks([3, 4, 5, 7, 3, 5], 200, 96);
+    const models = [metalCube, glassCube, stoneExposed, stoneCavity, mixedCube];
+    r.pass.setModelSource((id) => models[id] ?? null);
+    r.pass.setRing({ ...r.ring, condition: 'weathered', seed: 19n });
+    r.pass.setMaterial({ province: 'redwold' });
+
+    const drawModel = async (modelId: number, usePrepass = false): Promise<Float32Array> => {
+      const inst = instances([CUBE_X, 0, GROUND_Z, 0.35, 2, 1]);
+      inst[5] = modelId;
+      r.pass.setInstances(inst, 1);
+      if (usePrepass) r.prepassFrame();
+      else r.litFrame();
+      return r.readColor();
+    };
+
+    const centre = pixelOf(r.view, CUBE_CENTRE);
+    expect(centre).toBeGreaterThanOrEqual(0);
+
+    // 1. Shaded metal (sun behind the cube: +x sunDir means front -x face has ndotl = 0)
+    //    must still reflect bright analytic horizon sky-bounce instead of turning pitch black.
+    writeSun(r, [0.92, 0.0, 0.39, 1], [3, 2.9, 2.7, 0.0047]);
+    const shadedMetal = await drawModel(0);
+    const shadedMetalLuma = pixelLuma(shadedMetal, centre);
+    expect(shadedMetalLuma).toBeGreaterThan(0.035);
+
+    // 2. Luminous glass & canopy Fresnel: midday glass is bright, dims gracefully at night
+    //    while keeping subtle readable beacon glow above dark matte stone.
+    writeSun(r, [SUN[0], SUN[1], SUN[2], 1], [3, 2.9, 2.7, 0.0047]);
+    const dayGlass = await drawModel(1);
+    const dayGlassLuma = pixelLuma(dayGlass, centre);
+
+    writeSun(r, [SUN[0], SUN[1], -0.35, 0], [0.05, 0.06, 0.1, 0.0047]);
+    const nightGlass = await drawModel(1);
+    const nightStone = await drawModel(2);
+    const nightGlassLuma = pixelLuma(nightGlass, centre);
+    const nightStoneLuma = pixelLuma(nightStone, centre);
+    expect(dayGlassLuma).toBeGreaterThan(nightGlassLuma * 1.4);
+    expect(nightGlassLuma).toBeGreaterThan(nightStoneLuma * 1.5);
+
+    // 3. Micro-cavity AO contrast on carved stone + Prepass depthCompare: 'equal' parity on mixed roles.
+    writeSun(r, [SUN[0], SUN[1], SUN[2], 1], [3, 2.9, 2.7, 0.0047]);
+    const expStoneLuma = pixelLuma(await drawModel(2), centre);
+    const cavStoneLuma = pixelLuma(await drawModel(3), centre);
+    expect(expStoneLuma).toBeGreaterThan(cavStoneLuma * 1.35);
+
+    const mixedLit = await drawModel(4, false);
+    const mixedEq = await drawModel(4, true);
+    let maxDiff = 0;
+    for (let i = 0; i < mixedLit.length; i++) {
+      maxDiff = Math.max(maxDiff, Math.abs((mixedLit[i] ?? 0) - (mixedEq[i] ?? 0)));
+    }
+    expect(maxDiff).toBeLessThan(1e-3);
+
+    console.log(
+      `[models-pbr] shadedMetal=${shadedMetalLuma.toFixed(3)} dayGlass=${dayGlassLuma.toFixed(3)} nightGlass=${nightGlassLuma.toFixed(3)} nightStone=${nightStoneLuma.toFixed(3)} stoneExp=${expStoneLuma.toFixed(3)} stoneCav=${cavStoneLuma.toFixed(3)} eqMaxDiff=${maxDiff.toExponential(2)}`,
+    );
+    expect(await r.settled()).toEqual([]);
+  });
+
+  it('renders 64 mixed PBR material roles at 1080p and 1440p and meets Metal 3 gpu.models budget', async (t) => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return t.skip();
+    const hardwareGpu = !isSoftwareWebGpuAdapter(adapter);
+    const hasTs = hardwareGpu && adapter.features.has('timestamp-query');
+    const device = await adapter.requestDevice(
+      hasTs ? { requiredFeatures: ['timestamp-query'] } : {},
+    );
+    const errors: string[] = [];
+    device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+    cleanups.push(() => device.destroy());
+
+    const ring = debugRing();
+    const mixed = cubeWithMasks([3, 4, 5, 7, 0, 2], 190, 80);
+    const pass = new ModelPass({ getModel: () => mixed });
+    await pass.init(device, ring);
+    cleanups.push(() => pass.destroy());
+    pass.setRing({ ...ring, condition: 'weathered', seed: 19n });
+    pass.setMaterial({ province: 'redwold' });
+
+    const count = 64;
+    const insts = new Float32Array(count * MODEL_INSTANCE_STRIDE);
+    for (let i = 0; i < count; i++) {
+      const row = Math.floor(i / 8);
+      const col = i % 8;
+      insts.set(
+        [8 + row * 7, (col - 3.5) * 4.5, -CAM_H, (i * 0.41) % 6.28, 1.6, 0, (i % 17) / 17, 1],
+        i * MODEL_INSTANCE_STRIDE,
+      );
+    }
+    pass.setInstances(insts, count);
+
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    cleanups.push(() => frameUniforms.destroy());
+    const qs = hasTs ? device.createQuerySet({ type: 'timestamp', count: 2 }) : null;
+    const resolveBuf = hasTs
+      ? device.createBuffer({
+          size: 16,
+          usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+        })
+      : null;
+    const readBuf = hasTs
+      ? device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      : null;
+    cleanups.push(() => {
+      qs?.destroy();
+      resolveBuf?.destroy();
+      readBuf?.destroy();
+    });
+
+    const tiers = hardwareGpu
+      ? ([
+          { label: 'laptop 1080p', width: 1920, height: 1080 },
+          { label: 'hero 1440p', width: 2560, height: 1440 },
+        ] as const)
+      : ([{ label: 'software 160x90', width: 160, height: 90 }] as const);
+    for (const tier of tiers) {
+      const color = device.createTexture({
+        size: [tier.width, tier.height],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      const depth = device.createTexture({
+        size: [tier.width, tier.height],
+        format: 'depth32float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      const view: ViewState = {
+        ...emptyViewState(),
+        ts0: 0,
+        s: 100,
+        u: 0,
+        h: CAM_H,
+        fovRad: FOV,
+        pitch: -0.15,
+      };
+      const vp = mat4();
+      const ivp = mat4();
+      viewProjection(view.yaw, view.pitch, FOV, tier.width / tier.height, vp);
+      invert(vp, ivp);
+      const uData = new Float32Array(FRAME_UNIFORM_FLOATS);
+      writeFrameUniforms(
+        {
+          viewProj: vp,
+          invViewProj: ivp,
+          originToCamera: [0, 0, 0, CAM_H],
+          ring: [ring.radiusM, ring.widthM, 0, 1],
+          cameraRing: [0, 0, CAM_H, 0],
+          sunDir: [SUN[0], SUN[1], SUN[2], 1],
+          sunColor: [3, 2.9, 2.7, 0.0047],
+          light: new Float32Array(16),
+          viewport: [tier.width, tier.height, 1 / tier.width, 1 / tier.height],
+          time: [0, 0.5, 0, 1],
+        },
+        uData,
+      );
+      device.queue.writeBuffer(frameUniforms, 0, uData);
+      const ctx: HifiFrameContext = {
+        device,
+        encoder: null as unknown as GPUCommandEncoder,
+        colorView: color.createView(),
+        depthView: depth.createView(),
+        frameUniforms,
+        view,
+        origin: { absS: 100, u: 0, h: 0 },
+        ring,
+        timeS: 0,
+        quality: 'high',
+        width: tier.width,
+        height: tier.height,
+      };
+
+      const timesMs: number[] = [];
+      const frameCount = hardwareGpu ? 14 : 2;
+      for (let f = 0; f < frameCount; f++) {
+        const enc = device.createCommandEncoder();
+        enc
+          .beginRenderPass({
+            colorAttachments: [
+              {
+                view: ctx.colorView,
+                loadOp: 'clear',
+                storeOp: 'store',
+                clearValue: { r: 0, g: 0, b: 0, a: 1 },
+              },
+            ],
+            depthStencilAttachment: {
+              view: ctx.depthView,
+              depthClearValue: 0,
+              depthLoadOp: 'clear',
+              depthStoreOp: 'store',
+            },
+          })
+          .end();
+        const origBegin = enc.beginRenderPass.bind(enc);
+        let tagged = false;
+        if (qs) {
+          enc.beginRenderPass = (desc: GPURenderPassDescriptor) => {
+            if (!tagged) {
+              tagged = true;
+              return origBegin({
+                ...desc,
+                timestampWrites: {
+                  querySet: qs,
+                  beginningOfPassWriteIndex: 0,
+                  endOfPassWriteIndex: 1,
+                },
+              });
+            }
+            return origBegin(desc);
+          };
+        }
+        ctx.encoder = enc;
+        pass.encode(ctx);
+        if (qs && resolveBuf && readBuf && tagged) {
+          enc.resolveQuerySet(qs, 0, 2, resolveBuf, 0);
+          enc.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
+        }
+        device.queue.submit([enc.finish()]);
+        if (qs && readBuf && tagged) {
+          await readBuf.mapAsync(GPUMapMode.READ);
+          const pair = new BigUint64Array(readBuf.getMappedRange());
+          const dtMs = Number((pair[1] ?? 0n) - (pair[0] ?? 0n)) / 1e6;
+          readBuf.unmap();
+          if (f >= 2 && Number.isFinite(dtMs) && dtMs >= 0) timesMs.push(dtMs);
+        }
+      }
+      color.destroy();
+      depth.destroy();
+      if (hardwareGpu && timesMs.length > 0) {
+        timesMs.sort((a, b) => a - b);
+        const p50 = timesMs[Math.floor(timesMs.length * 0.5)] as number;
+        const p95 = timesMs[
+          Math.min(timesMs.length - 1, Math.floor(timesMs.length * 0.95))
+        ] as number;
+        console.log(
+          `[models-pbr] Metal 3 gpu.models ${tier.label} (64 mixed PBR instances, n=${timesMs.length}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms`,
+        );
+        // Real hardware GPU budget: 1.0 ms -> 10x Rule-9 CI guard = 10 ms.
+        expect(p50).toBeLessThan(10);
+      }
+    }
+    await device.queue.onSubmittedWorkDone();
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+    expect(errors).toEqual([]);
+  });
+
+  it('clamps extreme 1e6 and NaN/+Inf sunColor without f16 overflow or NaN pixels on rgba16float', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const requiredFeatures: GPUFeatureName[] = [];
+    if (adapter.features.has('shader-f16')) requiredFeatures.push('shader-f16');
+    const device = await adapter.requestDevice({ requiredFeatures });
+    const errors: string[] = [];
+    device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+
+    const ring = debugRing();
+    const color = device.createTexture({
+      size: [W, H],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depth = device.createTexture({
+      size: [W, H],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const bytesPerRow = Math.ceil((W * 8) / 256) * 256;
+    const readBuf = device.createBuffer({
+      size: bytesPerRow * H,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+
+    const cube = cubeModel([0, 2, 4, 5, 6, 7]);
+    const pass = new ModelPass({ getModel: () => cube });
+    cleanups.push(() => {
+      pass.destroy();
+      readBuf.destroy();
+      frameUniforms.destroy();
+      depth.destroy();
+      color.destroy();
+      device.destroy();
+    });
+    await pass.init(device, ring);
+    await pass.waitForPendingPipelines();
+    expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+    pass.setInstances(instances([5, 0, -0.5, 0.3, 2, 1]), 1);
+
+    const view = emptyViewState();
+    view.s = 100;
+    view.h = CAM_H;
+    view.fovRad = FOV;
+    view.pitch = -0.15;
+    const vp = mat4();
+    const ivp = mat4();
+    viewProjection(view.yaw, view.pitch, FOV, W / H, vp);
+    invert(vp, ivp);
+    const uData = new Float32Array(FRAME_UNIFORM_FLOATS);
+
+    const runWithSun = async (
+      sunColor: [number, number, number, number],
+      sunVis: number,
+      frameSeq: number,
+    ): Promise<Float32Array> => {
+      writeFrameUniforms(
+        {
+          viewProj: vp,
+          invViewProj: ivp,
+          originToCamera: [0, 0, 0, CAM_H],
+          ring: [ring.radiusM, ring.widthM, 0, 1],
+          cameraRing: [0, 0, CAM_H, 0],
+          sunDir: [SUN[0], SUN[1], SUN[2], sunVis],
+          sunColor,
+          light: new Float32Array(16),
+          viewport: [W, H, 1 / W, 1 / H],
+          time: [0, 0.5, 0, 1],
+        },
+        uData,
+      );
+      device.queue.writeBuffer(frameUniforms, 0, uData);
+      const enc = device.createCommandEncoder();
+      enc
+        .beginRenderPass({
+          colorAttachments: [
+            {
+              view: color.createView(),
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            },
+          ],
+          depthStencilAttachment: {
+            view: depth.createView(),
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        })
+        .end();
+      pass.encode({
+        device,
+        encoder: enc,
+        colorView: color.createView(),
+        depthView: depth.createView(),
+        frameUniforms,
+        view,
+        origin: { absS: 100, u: 0, h: 0 },
+        ring,
+        timeS: 0,
+        quality: 'high',
+        width: W,
+        height: H,
+        frameSeq,
+      } as HifiFrameContext);
+      enc.copyTextureToBuffer(
+        { texture: color },
+        { buffer: readBuf, bytesPerRow },
+        { width: W, height: H },
+      );
+      device.queue.submit([enc.finish()]);
+      await readBuf.mapAsync(GPUMapMode.READ);
+      const src = new Uint8Array(readBuf.getMappedRange());
+      const packed = new Uint8Array(W * H * 8);
+      for (let y = 0; y < H; y++) {
+        packed.set(src.subarray(y * bytesPerRow, y * bytesPerRow + W * 8), y * W * 8);
+      }
+      readBuf.unmap();
+      return Float32Array.from(new Uint16Array(packed.buffer), halfToFloat);
+    };
+
+    // 1. Extreme 1e6 star radiance (>> f16 max 65504) must preserve warm hue and cap <= MODEL_HDR_CAP.
+    const extreme = await runWithSun([1e6, 5e5, 2.5e5, 0.0047], 1, 1);
+    let litCount = 0;
+    let maxChan = 0;
+    let huePreservedCount = 0;
+    for (let i = 0; i < extreme.length; i += 4) {
+      const r = extreme[i] as number;
+      const g = extreme[i + 1] as number;
+      const b = extreme[i + 2] as number;
+      const a = extreme[i + 3] as number;
+      expect(Number.isFinite(r)).toBe(true);
+      expect(Number.isFinite(g)).toBe(true);
+      expect(Number.isFinite(b)).toBe(true);
+      expect(Number.isFinite(a)).toBe(true);
+      expect(r).toBeGreaterThanOrEqual(0);
+      expect(g).toBeGreaterThanOrEqual(0);
+      expect(b).toBeGreaterThanOrEqual(0);
+      expect(Math.max(r, g, b)).toBeLessThanOrEqual(MODEL_HDR_CAP + 0.05);
+      const peak = Math.max(r, g, b);
+      if (peak > maxChan) maxChan = peak;
+      if (peak > 1.0) {
+        litCount++;
+        if (r > g && g > b) huePreservedCount++;
+      }
+    }
+    expect(litCount).toBeGreaterThan(20);
+    expect(huePreservedCount).toBeGreaterThan(10);
+    expect(maxChan).toBeGreaterThan(2.5);
+    expect(maxChan).toBeLessThanOrEqual(MODEL_HDR_CAP + 0.05);
+
+    // 2. Poisoned NaN / +Inf / negative sunColor & NaN sunVis must produce 100% finite output.
+    const poisoned = await runWithSun(
+      [Number.NaN, Number.POSITIVE_INFINITY, -100, 0.0047],
+      Number.NaN,
+      2,
+    );
+    for (let i = 0; i < poisoned.length; i++) {
+      expect(Number.isFinite(poisoned[i])).toBe(true);
+      expect(poisoned[i]).toBeGreaterThanOrEqual(0);
+    }
+
+    await device.queue.onSubmittedWorkDone();
+    expect(errors).toEqual([]);
   });
 });

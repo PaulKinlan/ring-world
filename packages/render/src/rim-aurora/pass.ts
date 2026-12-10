@@ -10,18 +10,16 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import {
-  applySharedColorViewport,
-  createSharedColorPipelines,
-  type HifiFrameContext,
-  resolveSharedColorPipeline,
-} from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import {
+  AURORA_MAX_HDR,
   type AuroraActivityInput,
   type AuroraCurtainRenderInput,
   type AuroraPackSkipReason,
+  createAuroraPackScratch,
   packAuroraCurtainsInto,
   RIM_AURORA_FLAG,
   RIM_AURORA_PASS_ORDER,
@@ -39,6 +37,10 @@ const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
 
+const AU_F32_ALIASES = 'alias auf16 = f32;\nalias auvec3 = vec3<f32>;\nalias auvec4 = vec4<f32>;';
+const AU_F16_ALIASES =
+  'enable f16;\nalias auf16 = f16;\nalias auvec3 = vec3<f16>;\nalias auvec4 = vec4<f16>;';
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
     resource?.destroy();
@@ -50,7 +52,30 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 export const flag = RIM_AURORA_FLAG;
 export { RIM_AURORA_PASS_ORDER };
 
-export const RIM_AURORA_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${auroraBodyWgsl}`;
+/** Composes WGSL for `RimAuroraPass` (`shader-f16` packed varyings or `f32` fallback). */
+export function buildRimAuroraShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? AU_F16_ALIASES : AU_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    auroraBodyWgsl,
+  );
+}
+
+export const RIM_AURORA_SHADER_WGSL = buildRimAuroraShaderWgsl(false);
+
+/** Full composed `shader-f16` WGSL source for hardware `shader-f16` devices. */
+export const RIM_AURORA_SHADER_F16_WGSL = buildRimAuroraShaderWgsl(true);
+
+/** Hue-preserving HDR ceiling enforced in `aurora.wgsl` (`clampAuroraHdr`). */
+export const RIM_AURORA_HDR_CAP = AURORA_MAX_HDR;
+
+export interface RimAuroraPassOptions {
+  /** Initial active state (default `true`). */
+  readonly active?: boolean;
+  /** Freezes geomagnetic shimmer for WCAG `prefers-reduced-motion` (default `false`). */
+  readonly reducedMotion?: boolean;
+}
 
 export type RimAuroraSkipReason =
   | AuroraPackSkipReason
@@ -63,9 +88,10 @@ export class RimAuroraPass implements RenderPass {
   readonly order = RIM_AURORA_PASS_ORDER;
 
   #initToken = 0;
+  #destroyed = false;
   #device: GPUDevice | null = null;
-  #pipeline: GPURenderPipeline | null = null;
-  #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #depthlessPipeline: GPURenderPipeline | null = null;
+  #earlyZPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #uniformBuffer: GPUBuffer | null = null;
   #storageBuffer: GPUBuffer | null = null;
@@ -83,6 +109,7 @@ export class RimAuroraPass implements RenderPass {
     activityLevel: 0.65,
   };
 
+  readonly #packScratch = createAuroraPackScratch();
   readonly #uniforms = new Float32Array(RIM_AURORA_UNIFORM_FLOATS);
   readonly #storage = new Float32Array(RIM_AURORA_STORAGE_FLOATS);
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -90,18 +117,31 @@ export class RimAuroraPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor;
 
   lastInstanceCount = 0;
   lastCoalesced = false;
   lastActive = false;
+  lastUsedF16 = false;
   lastSkipReason: RimAuroraSkipReason = 'uninitialized';
 
-  constructor() {
+  constructor(options: RimAuroraPassOptions = {}) {
+    if (options.active !== undefined) this.#active = Boolean(options.active);
+    if (options.reducedMotion !== undefined) this.#reducedMotion = Boolean(options.reducedMotion);
     this.#passDesc = {
       label: 'rim-aurora',
       colorAttachments: [this.#colorAttachment],
+      depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  /** Standard alias for `lastUsedF16` (true when compiled with hardware `shader-f16`). */
+  get usingF16(): boolean {
+    return this.lastUsedF16;
   }
 
   get active(): boolean {
@@ -139,12 +179,14 @@ export class RimAuroraPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
+    this.#destroyed = false;
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const useF16 = device.features?.has('shader-f16') === true;
     const module = device.createShaderModule({
       label: 'rim-aurora',
-      code: RIM_AURORA_SHADER_WGSL,
+      code: useF16 ? RIM_AURORA_SHADER_F16_WGSL : RIM_AURORA_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'rim-aurora',
@@ -163,32 +205,47 @@ export class RimAuroraPass implements RenderPass {
         },
       ],
     });
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'rim-aurora',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const makePipeline = (earlyZ: boolean): Promise<GPURenderPipeline> => {
+      const desc: GPURenderPipelineDescriptor = {
+        label: earlyZ ? 'rim-aurora (early-z)' : 'rim-aurora (depthless)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { AU_USE_HW_EARLY_Z: earlyZ ? 1 : 0 },
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
             },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+          ],
+        },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+        ...(earlyZ
+          ? {
+              depthStencil: {
+                format: SCENE_DEPTH_FORMAT,
+                depthWriteEnabled: false,
+                depthCompare: 'greater-equal',
+              },
+            }
+          : {}),
+      };
+      return typeof device.createRenderPipelineAsync === 'function'
+        ? device.createRenderPipelineAsync(desc)
+        : Promise.resolve(device.createRenderPipeline(desc));
     };
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    const [depthlessPipeline, earlyZPipeline] = await Promise.all([
+      makePipeline(false),
+      makePipeline(true),
+    ]);
+    if (this.#destroyed || this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
@@ -203,6 +260,11 @@ export class RimAuroraPass implements RenderPass {
         size: RIM_AURORA_STORAGE_BYTES,
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
+      if (this.#destroyed || this.#initToken !== token) {
+        safeDestroy(uniformBuffer);
+        safeDestroy(storageBuffer);
+        return;
+      }
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
@@ -214,8 +276,9 @@ export class RimAuroraPass implements RenderPass {
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
     this.#storageBuffer = storageBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#depthlessPipeline = depthlessPipeline;
+    this.#earlyZPipeline = earlyZPipeline;
+    this.lastUsedF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -228,21 +291,22 @@ export class RimAuroraPass implements RenderPass {
     this.lastActive = false;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
+    const depthlessPipeline = this.#depthlessPipeline;
+    const earlyZPipeline = this.#earlyZPipeline;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     const ring = this.#ring;
     if (
+      this.#destroyed ||
       !device ||
-      !pipeline ||
+      !depthlessPipeline ||
+      !earlyZPipeline ||
       !uniformBuffer ||
       !storageBuffer ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.depthView ||
-      !ctx.colorView ||
-      !ctx.encoder
+      !ctx.depthView
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -250,6 +314,23 @@ export class RimAuroraPass implements RenderPass {
 
     if (!this.#active) {
       this.lastSkipReason = 'inactive';
+      return;
+    }
+
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe = !shared?.encoder
+      ? null
+      : !shared.hasDepth
+        ? depthlessPipeline
+        : shared.hasReadOnlyDepth
+          ? earlyZPipeline
+          : null;
+    const isCoalesced = Boolean(shared && sharedPipe);
+    if (
+      !isCoalesced &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -276,6 +357,7 @@ export class RimAuroraPass implements RenderPass {
       this.#activity,
       ctx.timeS,
       this.#reducedMotion,
+      this.#packScratch.result,
     );
     if (packed.instances <= 0) {
       this.lastSkipReason = packed.reason;
@@ -306,10 +388,14 @@ export class RimAuroraPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(
+        shared.encoder,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, packed.instances);
@@ -323,8 +409,16 @@ export class RimAuroraPass implements RenderPass {
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      applySharedColorViewport(
+        rp,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      rp.setPipeline(earlyZPipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, packed.instances);
     } finally {
@@ -332,6 +426,7 @@ export class RimAuroraPass implements RenderPass {
         rp?.end();
       } finally {
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
     this.lastInstanceCount = packed.instances;
@@ -342,25 +437,33 @@ export class RimAuroraPass implements RenderPass {
   destroy(): void {
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
+    this.#destroyed = true;
     this.#initToken++;
     this.#uniformBuffer = null;
     this.#storageBuffer = null;
-    this.#pipeline = null;
-    this.#readOnlyDepthPipeline = null;
+    this.#depthlessPipeline = null;
+    this.#earlyZPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUsedF16 = false;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);
   }
 }
 
-const createRimAuroraPass: RenderPassFactory = () => new RimAuroraPass();
-export default createRimAuroraPass;
+/** Named factory for `RimAuroraPass` supporting optional WCAG reduced-motion config. */
+export function createRimAuroraPass(options?: RimAuroraPassOptions): RimAuroraPass {
+  return new RimAuroraPass(options);
+}
+
+const factory: RenderPassFactory = () => createRimAuroraPass();
+export default factory;

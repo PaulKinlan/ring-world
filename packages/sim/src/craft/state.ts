@@ -4,11 +4,19 @@ import type { Ground, RingPos, RingSpec, Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { wrapPos } from '../core/pos.ts';
 import type { World } from '../core/types.ts';
-import { copyPos } from '../core/world.ts';
+import { copyPos, DEFAULT_FOV_RAD } from '../core/world.ts';
 import { createFlatGround, EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { getPlayerGround } from '../player/system.ts';
+import { isTraversalFeelEnabled } from '../player/traversal-feel.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from '../water/state.ts';
 import { setCraftControllingView } from './control.ts';
+import {
+  CRAFT_ONEILL_INTERIOR_CEILING_FRAC,
+  CRAFT_OPTION_B_WINDOW_FLOOR_FLYCYCLE_M,
+  CRAFT_OPTION_B_WINDOW_FLOOR_SHIP_M,
+  isCraftPosOverOptionBWindow,
+  SHIP_SUMMON_CLEARANCE_M,
+} from './envelope.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
 import {
   createCraftState,
@@ -34,6 +42,8 @@ export interface CraftRuntime {
   prevBoostActive: boolean;
   /** Accessibility comfort flag attenuating first-person craft banking roll (`30-accessibility`). */
   reducedMotion: boolean;
+  /** Remaining smooth hover-settle damping window after mounting a craft, seconds. */
+  summonSettleS: number;
 }
 
 const runtimes = new WeakMap<World, CraftRuntime>();
@@ -89,6 +99,7 @@ export function getOrCreateCraftRuntime(world: World): CraftRuntime {
       suitDashActive: false,
       prevBoostActive: false,
       reducedMotion: false,
+      summonSettleS: 0,
     };
     runtimes.set(world, rt);
   }
@@ -181,8 +192,26 @@ export function mountCraft(world: World, tier: MountedCraftTier): void {
     const ground = resolveCraftGround(rt, world, ring);
     const water = resolveCraftWater(world, ring);
     const sup = sampleCraftSupport(rt.state.pos, ground, water);
-    const minMountH =
-      sup.supportH + (tier === 'flycycle' ? params.hoverTargetM : params.minClearanceM);
+    const overOptBWindow = isCraftPosOverOptionBWindow(ring, rt.state.pos);
+    let summonClearanceM =
+      tier === 'flycycle'
+        ? params.hoverTargetM
+        : !wasMounted
+          ? Math.max(params.minClearanceM, SHIP_SUMMON_CLEARANCE_M)
+          : params.minClearanceM;
+    if (overOptBWindow) {
+      const winFloor =
+        tier === 'ship'
+          ? CRAFT_OPTION_B_WINDOW_FLOOR_SHIP_M
+          : CRAFT_OPTION_B_WINDOW_FLOOR_FLYCYCLE_M;
+      if (winFloor > summonClearanceM) summonClearanceM = winFloor;
+    }
+    let minMountH = sup.supportH + summonClearanceM;
+    if (ring.ends === 'caps' && Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
+      const maxInteriorH = ring.radiusM * CRAFT_ONEILL_INTERIOR_CEILING_FRAC;
+      minMountH = Math.min(minMountH, maxInteriorH);
+      if (rt.state.pos.h > maxInteriorH) rt.state.pos.h = maxInteriorH;
+    }
     if (rt.state.pos.h < minMountH) rt.state.pos.h = minMountH;
   }
 
@@ -214,6 +243,7 @@ export function mountCraft(world: World, tier: MountedCraftTier): void {
   rt.wasAirborne = false;
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
+  rt.summonSettleS = 0.65;
   rt.lastRing = ring;
   resetCraftAux(rt.state, params.hoverTargetM);
   dryWaterState(getWaterState(world));
@@ -276,6 +306,7 @@ export function dismountCraft(world: World): void {
   rt.wasAirborne = false;
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
+  rt.summonSettleS = 0;
   resetCraftAux(rt.state);
   setCraftControllingView(world, false);
 
@@ -284,6 +315,9 @@ export function dismountCraft(world: World): void {
     world.view.pos.s = rt.state.pos.s;
     world.view.pos.u = rt.state.pos.u;
     world.view.pos.h = footH + EYE_HEIGHT_M;
+    if (isTraversalFeelEnabled(world)) {
+      world.view.fovRad = DEFAULT_FOV_RAD;
+    }
     if (world.view.prev) copyPos(world.view.pos, world.view.prev);
   }
 

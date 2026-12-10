@@ -1,7 +1,21 @@
 // Public exports for packages/worldgen/src/features (#1495, #2049).
 export {
+  FEATURE_ONEILL_SEAM_MARGIN_PHASE,
   featuresNear,
+  type GeneratorFeatureProfile,
+  getGeneratorFeatureProfile,
+  isFeatureInOneillOptionBWindow,
+  isFeaturePosInOneillOptionBWindow,
+  listGeneratorFeatureProfiles,
+  packSectorFeatures,
+  resolveFeatureOptionBBandPairs,
+  resolveFeatureProfileForSpec,
+  SECTOR_FEATURES_HEADER_BYTES,
+  SECTOR_FEATURES_PACK_MAGIC,
+  SECTOR_FEATURES_PACK_VERSION,
+  SECTOR_FEATURES_RECORD_BYTES,
   type SectorBounds,
   sectorBoundsFor,
   sectorFeatures,
+  unpackSectorFeatures,
 } from './index.ts';

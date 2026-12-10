@@ -2,7 +2,7 @@
 // Verifies every published runtime .glb model stays within MODEL_LIMITS, carries a valid
 // SOURCE.md (AGENTS.md Rule 5), matches its content-hash filename, and matches manifest.json.
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { type Dirent, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
 const GLB_MAGIC = 0x46546c67; // 'glTF'
@@ -57,19 +57,21 @@ function sha256Prefix8(bytes: Uint8Array): string {
 }
 
 function walkGlbDirs(baseDir: string, curDir: string, out: string[]): void {
-  let entries: string[];
+  let entries: Dirent[];
   try {
-    entries = readdirSync(curDir).sort();
+    entries = readdirSync(curDir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
   } catch {
     return;
   }
   let hasGlb = false;
-  for (const name of entries) {
-    const full = join(curDir, name);
-    const st = statSync(full);
-    if (st.isDirectory()) {
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const full = join(curDir, entry.name);
+    if (entry.isDirectory()) {
       walkGlbDirs(baseDir, full, out);
-    } else if (name.endsWith('.glb')) {
+    } else if (entry.isFile() && entry.name.endsWith('.glb')) {
       hasGlb = true;
     }
   }
@@ -159,7 +161,7 @@ function inspectRuntimeGlb(
   if (!isRecord(gltf)) return { errors: [`${relPath}: GLB JSON must be an object`] };
 
   for (const forbidden of ['materials', 'textures', 'images', 'samplers']) {
-    const val = gltf[forbidden];
+    const val = Object.hasOwn(gltf, forbidden) ? gltf[forbidden] : undefined;
     if (Array.isArray(val) && val.length > 0) {
       return {
         errors: [`${relPath}: forbidden glTF section '${forbidden}' (models must be colour-free)`],
@@ -176,16 +178,32 @@ function inspectRuntimeGlb(
   if (!isRecord(prim0) || !isRecord(prim0.attributes)) {
     return { errors: [`${relPath}: missing meshes[0].primitives[0].attributes`] };
   }
-  const posIdx = prim0.attributes.POSITION;
-  if (typeof posIdx !== 'number' || !isRecord(accessors[posIdx])) {
+  const posIdx = Object.hasOwn(prim0.attributes, 'POSITION')
+    ? prim0.attributes.POSITION
+    : undefined;
+  if (
+    typeof posIdx !== 'number' ||
+    !Number.isInteger(posIdx) ||
+    posIdx < 0 ||
+    posIdx >= accessors.length ||
+    !isRecord(accessors[posIdx])
+  ) {
     return { errors: [`${relPath}: missing POSITION accessor`] };
   }
   const posAcc = accessors[posIdx] as Record<string, unknown>;
-  const vertexCount = typeof posAcc.count === 'number' ? posAcc.count : 0;
-  const minArr =
-    Array.isArray(posAcc.min) && posAcc.min.length === 3 ? posAcc.min.map(Number) : [0, 0, 0];
-  const maxArr =
-    Array.isArray(posAcc.max) && posAcc.max.length === 3 ? posAcc.max.map(Number) : [0, 0, 0];
+  const vertexCount =
+    typeof posAcc.count === 'number' && Number.isInteger(posAcc.count) && posAcc.count >= 0
+      ? posAcc.count
+      : 0;
+  const toFiniteVec3 = (raw: unknown): [number, number, number] => {
+    if (!Array.isArray(raw) || raw.length !== 3) return [0, 0, 0];
+    const x = Number(raw[0]);
+    const y = Number(raw[1]);
+    const z = Number(raw[2]);
+    return [Number.isFinite(x) ? x : 0, Number.isFinite(y) ? y : 0, Number.isFinite(z) ? z : 0];
+  };
+  const minArr = toFiniteVec3(posAcc.min);
+  const maxArr = toFiniteVec3(posAcc.max);
 
   const extras =
     isRecord(mesh0.extras) && isRecord(mesh0.extras.arcward) ? mesh0.extras.arcward : null;
@@ -195,12 +213,16 @@ function inspectRuntimeGlb(
     if (!isRecord(l)) continue;
     lods.push({ firstIndex: Number(l.firstIndex), indexCount: Number(l.indexCount) });
   }
+  const indicesIdx = Object.hasOwn(prim0, 'indices') ? prim0.indices : undefined;
   if (
     lods.length === 0 &&
-    typeof prim0.indices === 'number' &&
-    isRecord(accessors[prim0.indices])
+    typeof indicesIdx === 'number' &&
+    Number.isInteger(indicesIdx) &&
+    indicesIdx >= 0 &&
+    indicesIdx < accessors.length &&
+    isRecord(accessors[indicesIdx])
   ) {
-    const idxAcc = accessors[prim0.indices] as Record<string, unknown>;
+    const idxAcc = accessors[indicesIdx] as Record<string, unknown>;
     lods.push({ firstIndex: 0, indexCount: Number(idxAcc.count ?? 0) });
   }
   const radius =
@@ -364,7 +386,7 @@ export function checkModels(root: string): string[] {
   const manifestEntries = manifest.models as unknown[];
   const seenManifestIds = new Set<string>();
   for (const rawEntry of manifestEntries) {
-    if (!isRecord(rawEntry) || typeof rawEntry.id !== 'string') {
+    if (!isRecord(rawEntry) || !Object.hasOwn(rawEntry, 'id') || typeof rawEntry.id !== 'string') {
       errors.push('assets/models/manifest.json: entry is missing string id');
       continue;
     }
@@ -381,24 +403,30 @@ export function checkModels(root: string): string[] {
       );
       continue;
     }
-    if (rawEntry.file !== actual.file) {
+    const entryFile = Object.hasOwn(rawEntry, 'file') ? rawEntry.file : undefined;
+    const entryBytes = Object.hasOwn(rawEntry, 'bytes') ? rawEntry.bytes : undefined;
+    const entryKind = Object.hasOwn(rawEntry, 'kind') ? rawEntry.kind : undefined;
+    const entryVertexCount = Object.hasOwn(rawEntry, 'vertexCount')
+      ? rawEntry.vertexCount
+      : undefined;
+    if (entryFile !== actual.file) {
       errors.push(
-        `assets/models/manifest.json: entry '${id}' file '${String(rawEntry.file)}' does not match '${actual.file}'`,
+        `assets/models/manifest.json: entry '${id}' file '${String(entryFile)}' does not match '${actual.file}'`,
       );
     }
-    if (rawEntry.bytes !== actual.bytes) {
+    if (entryBytes !== actual.bytes) {
       errors.push(
-        `assets/models/manifest.json: entry '${id}' bytes ${String(rawEntry.bytes)} does not match ${actual.bytes}`,
+        `assets/models/manifest.json: entry '${id}' bytes ${String(entryBytes)} does not match ${actual.bytes}`,
       );
     }
-    if (rawEntry.kind !== actual.kind) {
+    if (entryKind !== actual.kind) {
       errors.push(
-        `assets/models/manifest.json: entry '${id}' kind '${String(rawEntry.kind)}' does not match '${actual.kind}'`,
+        `assets/models/manifest.json: entry '${id}' kind '${String(entryKind)}' does not match '${actual.kind}'`,
       );
     }
-    if (rawEntry.vertexCount !== actual.vertexCount) {
+    if (entryVertexCount !== actual.vertexCount) {
       errors.push(
-        `assets/models/manifest.json: entry '${id}' vertexCount ${String(rawEntry.vertexCount)} does not match ${actual.vertexCount}`,
+        `assets/models/manifest.json: entry '${id}' vertexCount ${String(entryVertexCount)} does not match ${actual.vertexCount}`,
       );
     }
   }

@@ -2,7 +2,7 @@
 // casts a short-range ray via `digRaycastView`, computes a deterministic outward unit surface
 // normal via central differences on the active volume/heightfield, builds an orthonormal tangent
 // rotated by optional `rollRad`, and detects sheltered cave/overhang ceilings within 24 m overhead.
-import { normalisePos, type RingPos } from '@arcward/core';
+import type { RingPos } from '@arcward/core';
 import {
   baseDensityAt,
   type RingContext,
@@ -13,6 +13,7 @@ import {
 import type { View } from '../core/types.ts';
 import { digRaycastView } from '../digging/raycast.ts';
 import { viewDirection } from '../survey/arch.ts';
+import { isMarkingPosOnOptionBWindow, normaliseMarkingPosSafe } from './option-b.ts';
 import { MAX_MARKING_REACH_M, type MarkingSurfaceSample, type Vec3 } from './types.ts';
 
 const MAX_SAFE_RING_COORD = 1e15;
@@ -157,7 +158,12 @@ export function sampleMarkingSurface(
   }
 
   const reachM = Math.min(maxReachM, MAX_MARKING_REACH_M);
-  const rayHit = digRaycastView(ctx, store, view, reachM);
+  let rayHit: ReturnType<typeof digRaycastView>;
+  try {
+    rayHit = digRaycastView(ctx, store, view, reachM);
+  } catch {
+    return miss(false);
+  }
   if (!rayHit.hit) return miss(false);
   if (rayHit.material === ctx.materialIds.water) return miss(true);
   if (
@@ -171,7 +177,7 @@ export function sampleMarkingSurface(
     return miss(false);
   }
 
-  const hitPos = normalisePos(rayHit.pos, ctx.spec.circumferenceM);
+  const hitPos = normaliseMarkingPosSafe(rayHit.pos, ctx.spec.circumferenceM);
   if (
     !Number.isFinite(hitPos.ts0) ||
     !Number.isFinite(hitPos.s) ||
@@ -180,19 +186,30 @@ export function sampleMarkingSurface(
   ) {
     return miss(false);
   }
+  if (isMarkingPosOnOptionBWindow(ctx.spec, hitPos)) {
+    return miss(false);
+  }
   const rayDir = viewDirection(view.yaw, view.pitch);
   const backFallback = normalizeVec3(-rayDir[0], -rayDir[1], -rayDir[2], [0, 0, 1]);
 
   // Outward normal points along `-grad(densityM)` (densityM > 0 solid, < 0 open air).
-  const gx =
-    evalDensity(ctx, store, hitPos, GRAD_EPS_M, 0, 0) -
-    evalDensity(ctx, store, hitPos, -GRAD_EPS_M, 0, 0);
-  const gy =
-    evalDensity(ctx, store, hitPos, 0, GRAD_EPS_M, 0) -
-    evalDensity(ctx, store, hitPos, 0, -GRAD_EPS_M, 0);
-  const gz =
-    evalDensity(ctx, store, hitPos, 0, 0, GRAD_EPS_M) -
-    evalDensity(ctx, store, hitPos, 0, 0, -GRAD_EPS_M);
+  let gx = 0;
+  let gy = 0;
+  let gz = 0;
+  let sheltered = false;
+  try {
+    gx =
+      evalDensity(ctx, store, hitPos, GRAD_EPS_M, 0, 0) -
+      evalDensity(ctx, store, hitPos, -GRAD_EPS_M, 0, 0);
+    gy =
+      evalDensity(ctx, store, hitPos, 0, GRAD_EPS_M, 0) -
+      evalDensity(ctx, store, hitPos, 0, -GRAD_EPS_M, 0);
+    gz =
+      evalDensity(ctx, store, hitPos, 0, 0, GRAD_EPS_M) -
+      evalDensity(ctx, store, hitPos, 0, 0, -GRAD_EPS_M);
+  } catch {
+    return miss(false);
+  }
   let normal = normalizeVec3(-gx, -gy, -gz, backFallback);
 
   // Ensure the decal normal faces the approaching viewer on thin/double-sided walls.
@@ -202,7 +219,11 @@ export function sampleMarkingSurface(
   }
 
   const tangent = buildOrthonormalTangent(normal, view.yaw, rollRad);
-  const sheltered = detectSheltered(ctx, store, hitPos, normal);
+  try {
+    sheltered = detectSheltered(ctx, store, hitPos, normal);
+  } catch {
+    sheltered = false;
+  }
 
   return {
     hit: true,

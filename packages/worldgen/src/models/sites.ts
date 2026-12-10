@@ -30,11 +30,24 @@ import {
   tileEdgeM,
   tilesAround,
 } from '@arcward/core';
-import { smoothstep } from '@arcward/detmath';
+import { clamp, smoothstep } from '@arcward/detmath';
 import { deriveSeed, hash2, hash3, seed32, toUnit } from '@arcward/rng';
 import { provinceBlendAt, type RingContext } from '../context/ring-context.ts';
-import { groundAndWaterAt } from '../terrain/layers.ts';
+import { groundAndWaterAt, materialAt } from '../terrain/layers.ts';
 import type { WaterInfo } from '../water/carve/valley.ts';
+import {
+  isModelSitePosInOneillWindow,
+  ONEILL_MODEL_SITE_WINDOW_MARGIN_FRAC,
+  oneillModelSiteBandPairCount,
+  resolveModelSiteProfileForSpec,
+} from './option-b.ts';
+import {
+  clusterChanceAtWasm,
+  clusterChanceBatchWasm,
+  modelKindFromCode,
+  settlementBeltAtWasm,
+  tileCandidatesViewWasm,
+} from './wasm/runtime.ts';
 
 /** Edge of a placement cell, metres. One cluster at most per cell. A level-5 tile. */
 export const MODEL_SITE_CELL_M = 2048;
@@ -99,6 +112,9 @@ interface SiteSeeds {
   readonly cellsAround: number;
   readonly beltCellsAround: number;
   readonly rule: ConditionRule;
+  readonly optBPairs: number;
+  readonly optBWindowMargin: number;
+  readonly checkFoundationMat: boolean;
 }
 
 const seedsByCtx = new WeakMap<RingContext, SiteSeeds>();
@@ -107,15 +123,38 @@ function seedsFor(ctx: RingContext): SiteSeeds {
   let seeds = seedsByCtx.get(ctx);
   if (!seeds) {
     const spec = ctx.spec;
-    const rule = Object.hasOwn(MODEL_SITE_RULES, spec.condition)
+    const baseRule = Object.hasOwn(MODEL_SITE_RULES, spec.condition)
       ? MODEL_SITE_RULES[spec.condition]
       : MODEL_SITE_RULES.weathered;
+    const profile = resolveModelSiteProfileForSpec(spec);
+    const optBPairs = oneillModelSiteBandPairCount(spec);
+    const isCustomProfile = profile.densityScale !== 1 || profile.stationBias !== 1;
+    const rule: ConditionRule = isCustomProfile
+      ? {
+          clusterChance: clamp(
+            baseRule.clusterChance * profile.densityScale,
+            0.005,
+            MAX_CLUSTER_CHANCE,
+          ),
+          beltGain: baseRule.beltGain,
+          maxSites: baseRule.maxSites,
+          stationChance: clamp(baseRule.stationChance * profile.stationBias, 0.05, 0.95),
+        }
+      : baseRule;
     const validCirc = Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0;
+    const optBWindowMargin =
+      optBPairs > 0 && validCirc
+        ? ONEILL_MODEL_SITE_WINDOW_MARGIN_FRAC +
+          Math.min(0.05, (MODEL_SITE_FOOTPRINT_HALF_M + 2) / spec.circumferenceM)
+        : 0;
     seeds = {
       seed: seed32(deriveSeed(deriveSeed(spec.seed, 'worldgen', spec.gen), 'model-sites')),
       cellsAround: validCirc ? spec.circumferenceM / MODEL_SITE_CELL_M : 0,
       beltCellsAround: validCirc ? spec.circumferenceM / MODEL_SITE_BELT_CELL_M : 0,
       rule,
+      optBPairs,
+      optBWindowMargin,
+      checkFoundationMat: optBPairs > 0 || isCustomProfile,
     };
     seedsByCtx.set(ctx, seeds);
   }
@@ -130,6 +169,8 @@ export function settlementBeltAt(ctx: RingContext, sAbs: number): number {
   if (!Number.isFinite(sAbs)) return 0;
   const seeds = seedsFor(ctx);
   if (!Number.isFinite(seeds.beltCellsAround) || !(seeds.beltCellsAround > 0)) return 0;
+  const wasmBelt = settlementBeltAtWasm(seeds.seed, seeds.beltCellsAround, sAbs);
+  if (wasmBelt !== null) return wasmBelt;
   const rawX = sAbs / MODEL_SITE_BELT_CELL_M;
   const x =
     Math.abs(rawX) > 1e15 ? floorMod(sAbs, ctx.spec.circumferenceM) / MODEL_SITE_BELT_CELL_M : rawX;
@@ -152,6 +193,17 @@ export function clusterChanceAt(ctx: RingContext, cs: number, cu: number): numbe
   const seeds = seedsFor(ctx);
   if (!Number.isFinite(seeds.cellsAround) || !(seeds.cellsAround > 0)) return 0;
   const rule = seeds.rule;
+  const wasmChance = clusterChanceAtWasm(
+    ctx,
+    seeds.seed,
+    seeds.cellsAround,
+    seeds.beltCellsAround,
+    rule.clusterChance,
+    rule.beltGain,
+    cs,
+    cu,
+  );
+  if (wasmChance !== null) return wasmChance;
   const wrappedCs = cs >= 0 && cs < seeds.cellsAround ? cs : floorMod(cs, seeds.cellsAround);
   const sMid = (wrappedCs + 0.5) * MODEL_SITE_CELL_M;
   const uMid = (cu + 0.5) * MODEL_SITE_CELL_M;
@@ -165,6 +217,43 @@ export function clusterChanceAt(ctx: RingContext, cs: number, cu: number): numbe
   const provGain = 0.5 + toUnit(hash2(seeds.seed ^ SALT_PROVINCE, prov.cellS | 0, prov.cellU | 0));
   const p = rule.clusterChance * beltGain * provGain * rim;
   return Number.isFinite(p) ? Math.min(p, MAX_CLUSTER_CHANCE) : 0;
+}
+
+/** Batch-evaluates `clusterChanceAt` across `count` `(csList[i], cuList[i])` cell pairs. */
+export function clusterChanceBatch(
+  ctx: RingContext,
+  csList: Int32Array,
+  cuList: Int32Array,
+  count: number,
+  outChances: Float64Array,
+): void {
+  if (!(count > 0)) return;
+  const n = Math.min(count, csList.length, cuList.length, outChances.length);
+  if (n <= 0) return;
+  const seeds = seedsFor(ctx);
+  if (!Number.isFinite(seeds.cellsAround) || !(seeds.cellsAround > 0)) {
+    outChances.fill(0, 0, n);
+    return;
+  }
+  if (
+    clusterChanceBatchWasm(
+      ctx,
+      seeds.seed,
+      seeds.cellsAround,
+      seeds.beltCellsAround,
+      seeds.rule.clusterChance,
+      seeds.rule.beltGain,
+      csList,
+      cuList,
+      n,
+      outChances,
+    )
+  ) {
+    return;
+  }
+  for (let i = 0; i < n; i++) {
+    outChances[i] = clusterChanceAt(ctx, csList[i] as number, cuList[i] as number);
+  }
 }
 
 /** A site before terrain is consulted: absolute s along the ring (wrapped), u across. */
@@ -286,9 +375,21 @@ const candidates: Candidate[] = [];
 function standingHeight(ctx: RingContext, ts0: number, s: number, u: number): number {
   const f = MODEL_SITE_FOOTPRINT_HALF_M;
   if (Math.abs(u) + f > ctx.halfWidthM) return Number.NaN;
+  const seeds = seedsFor(ctx);
+  if (
+    seeds.optBPairs > 0 &&
+    (isModelSitePosInOneillWindow(ctx.spec, ts0, s, seeds.optBWindowMargin) ||
+      isModelSitePosInOneillWindow(ctx.spec, ts0, s + f, seeds.optBWindowMargin) ||
+      isModelSitePosInOneillWindow(ctx.spec, ts0, s - f, seeds.optBWindowMargin))
+  ) {
+    return Number.NaN;
+  }
   const sea = ctx.waterLevelM;
   const h0 = groundAndWaterAt(ctx, ts0, s, u, info);
   if (info.kind !== 0 || !Number.isFinite(h0) || !(h0 > sea)) return Number.NaN;
+  if (seeds.checkFoundationMat && materialAt(ctx, ts0, s, u) === ctx.materialIds.foundation) {
+    return Number.NaN;
+  }
   const hsp = groundAndWaterAt(ctx, ts0, s + f, u, info);
   if (info.kind !== 0 || !Number.isFinite(hsp) || !(hsp > sea)) return Number.NaN;
   const hsm = groundAndWaterAt(ctx, ts0, s - f, u, info);
@@ -309,6 +410,29 @@ function standingHeight(ctx: RingContext, ts0: number, s: number, u: number): nu
   if (!(gs * gs + gu * gu <= MAX_SLOPE_TAN_SQ)) return Number.NaN;
   if (!(d1 * d1 <= r) || !(d2 * d2 <= r) || !(d3 * d3 <= r) || !(d4 * d4 <= r)) return Number.NaN;
   return h0;
+}
+
+function appendSiteIfStanding(
+  ctx: RingContext,
+  sAbs: number,
+  u: number,
+  modelKind: ModelKind,
+  yawRad: number,
+  scale: number,
+  seed: number,
+  sites: ModelSite[],
+): void {
+  const ts0 = Math.floor(sAbs / TILE_BASE_M);
+  const s = sAbs - ts0 * TILE_BASE_M;
+  const h = standingHeight(ctx, ts0, s, u);
+  if (Number.isNaN(h)) return;
+  sites.push({
+    modelKind,
+    pos: { ts0, s, u, h },
+    yawRad,
+    scale,
+    seed,
+  });
 }
 
 /**
@@ -360,26 +484,49 @@ export function modelSitesFor(ctx: RingContext, key: TileKey): ModelSites {
   const cu0 = Math.floor(uMin / MODEL_SITE_CELL_M);
 
   try {
-    for (let i = 0; i < cellsPerEdge; i++) {
-      const cs = cs0 + i;
-      for (let j = 0; j < cellsPerEdge; j++) {
-        const cu = cu0 + j;
-        candidates.length = 0;
-        clusterCandidates(ctx, cs, cu, candidates);
-        for (let k = 0; k < candidates.length; k++) {
-          const c = candidates[k] as Candidate;
-          if (c.sAbs < sMin || c.sAbs >= sMax || c.u < uMin || c.u >= uMax) continue;
-          const ts0 = Math.floor(c.sAbs / TILE_BASE_M);
-          const s = c.sAbs - ts0 * TILE_BASE_M;
-          const h = standingHeight(ctx, ts0, s, c.u);
-          if (Number.isNaN(h)) continue;
-          sites.push({
-            modelKind: c.modelKind,
-            pos: { ts0, s, u: c.u, h },
-            yawRad: c.yawRad,
-            scale: c.scale,
-            seed: c.seed,
-          });
+    const seeds = seedsFor(ctx);
+    const view = tileCandidatesViewWasm(
+      ctx,
+      seeds.seed,
+      seeds.cellsAround,
+      seeds.beltCellsAround,
+      seeds.rule.clusterChance,
+      seeds.rule.beltGain,
+      seeds.rule.maxSites,
+      seeds.rule.stationChance,
+      cs0,
+      cu0,
+      cellsPerEdge,
+      sMin,
+      sMax,
+      uMin,
+      uMax,
+    );
+    if (view !== null) {
+      for (let k = 0; k < view.count; k++) {
+        appendSiteIfStanding(
+          ctx,
+          view.sAbs[k] as number,
+          view.u[k] as number,
+          modelKindFromCode(view.kind[k] as number),
+          view.yaw[k] as number,
+          view.scale[k] as number,
+          view.seed[k] as number,
+          sites,
+        );
+      }
+    } else {
+      for (let i = 0; i < cellsPerEdge; i++) {
+        const cs = cs0 + i;
+        for (let j = 0; j < cellsPerEdge; j++) {
+          const cu = cu0 + j;
+          candidates.length = 0;
+          clusterCandidates(ctx, cs, cu, candidates);
+          for (let k = 0; k < candidates.length; k++) {
+            const c = candidates[k] as Candidate;
+            if (c.sAbs < sMin || c.sAbs >= sMax || c.u < uMin || c.u >= uMax) continue;
+            appendSiteIfStanding(ctx, c.sAbs, c.u, c.modelKind, c.yawRad, c.scale, c.seed, sites);
+          }
         }
       }
     }

@@ -9,8 +9,11 @@ import {
   verifyAccessJwt,
 } from '../lib/access.ts';
 import { json, methodNotAllowed } from '../lib/body.ts';
+import { handleAdminActivity } from './admin-activity.ts';
 import { API_PREFIX, handleAdminApi } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
+import { handleAdminWorldSummary } from './shared-directory.ts';
+import { handleAdminSharedEditsRollback } from './shared-edits.ts';
 import { handleAdminWorldRollback } from './world.ts';
 
 export const ADMIN_PREFIX = '/admin';
@@ -30,11 +33,14 @@ export async function adminIdentity(
 ): Promise<AccessIdentity | undefined> {
   if (!request || !env) return undefined;
   if (env.ENV === 'dev') return { email: 'local dev', serviceToken: '', sub: 'dev' };
-  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return undefined;
-  const token = request.headers.get(ACCESS_JWT_HEADER);
+  const teamDomain =
+    typeof env.ACCESS_TEAM_DOMAIN === 'string' ? env.ACCESS_TEAM_DOMAIN.trim() : '';
+  const aud = typeof env.ACCESS_AUD === 'string' ? env.ACCESS_AUD.trim() : '';
+  if (!teamDomain || !aud) return undefined;
+  const token = request.headers.get(ACCESS_JWT_HEADER)?.trim() ?? '';
   if (!token) return undefined;
   try {
-    return await verify(token, { teamDomain: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD });
+    return await verify(token, { teamDomain, aud });
   } catch (e) {
     if (e instanceof AccessDenied) {
       console.warn(JSON.stringify({ arcward: 'admin-denied', reason: e.message }));
@@ -47,11 +53,36 @@ export async function adminIdentity(
 export async function handleAdmin(request: Request, env: Env): Promise<Response> {
   const who = await adminIdentity(request, env);
   if (!who) return json({ error: 'not found' }, 404);
-  const { pathname } = new URL(request.url);
+  let pathname: string;
+  try {
+    pathname = new URL(request.url).pathname;
+  } catch {
+    const bad = json({ error: 'invalid url' }, 400);
+    bad.headers.set('X-Robots-Tag', 'noindex');
+    return bad;
+  }
   let res: Response;
   if (pathname === `${API_PREFIX}/world/rollback`) {
     try {
       res = await handleAdminWorldRollback(request, env);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === `${API_PREFIX}/world/rollback-edits`) {
+    try {
+      res = await handleAdminSharedEditsRollback(request, env);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === `${API_PREFIX}/world/summary`) {
+    try {
+      res = await handleAdminWorldSummary(request, env);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === `${API_PREFIX}/activity`) {
+    try {
+      res = await handleAdminActivity(request, env);
     } catch (e) {
       res = json({ error: String(e) }, 500);
     }
@@ -65,9 +96,22 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   } else if (pathname === ADMIN_PREFIX || pathname === `${ADMIN_PREFIX}/`) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       res = methodNotAllowed();
+    } else if (request.method === 'HEAD') {
+      res = new Response(null, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
     } else {
       res = new Response(adminPage(who.email || who.serviceToken, env.ENV), {
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
     }
   } else {
@@ -75,5 +119,6 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   }
   res.headers.set('X-Robots-Tag', 'noindex');
   res.headers.set('Cache-Control', 'no-store');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
   return res;
 }

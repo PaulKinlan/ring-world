@@ -20,11 +20,22 @@ struct FoliageClumpSample {
 
 fn foliageSafeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len2 = dot(v, v);
-  return select(fallback, v * inverseSqrt(max(len2, 1e-10)), len2 > 1e-10);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-10)), len2 > 1e-10 && len2 <= 1e20);
 }
 
-fn foliageHash3(ix: u32, iy: u32, iz: u32) -> f32 {
-  var h = (ix * 0x27d4eb2du) ^ (iy * 0x165667b1u) ^ (iz * 0x9e3779b9u);
+// Metal-3 fast-math-safe ordered finite sanitizers (avoid self-equality idioms).
+fn foliageSafeNonNeg3(v: vec3<f32>) -> vec3<f32> {
+  let ok = (v >= vec3<f32>(0.0)) & (v <= vec3<f32>(1e20));
+  return select(select(vec3<f32>(0.0), vec3<f32>(1e20), v > vec3<f32>(1e20)), v, ok);
+}
+
+fn foliageSafeUnit(v: f32) -> f32 {
+  let ok = v >= 0.0 && v <= 1e20;
+  return select(select(0.0, 1.0, v > 1e20), min(v, 1.0), ok);
+}
+
+fn foliageHash3Mixed(mixed: u32) -> f32 {
+  var h = mixed;
   h ^= h >> 15u;
   h *= 0x85ebca6bu;
   h ^= h >> 13u;
@@ -33,48 +44,163 @@ fn foliageHash3(ix: u32, iy: u32, iz: u32) -> f32 {
   return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
 }
 
+fn foliageHash3(ix: u32, iy: u32, iz: u32) -> f32 {
+  return foliageHash3Mixed((ix * 0x27d4eb2du) ^ (iy * 0x165667b1u) ^ (iz * 0x9e3779b9u));
+}
+
 fn foliageWrapCoord(v: f32) -> f32 {
   let w = v - floor(v * FOLIAGE_INV_CLUMP_PERIOD) * FOLIAGE_CLUMP_PERIOD;
   return select(0.0, w, w >= 0.0 && w < FOLIAGE_CLUMP_PERIOD);
 }
 
+fn foliageWrapCoord3(v: vec3<f32>) -> vec3<f32> {
+  let w = v - floor(v * FOLIAGE_INV_CLUMP_PERIOD) * FOLIAGE_CLUMP_PERIOD;
+  return select(vec3<f32>(0.0), w, (w >= vec3<f32>(0.0)) & (w < vec3<f32>(FOLIAGE_CLUMP_PERIOD)));
+}
+
+fn foliageQuintic(t: f32) -> f32 {
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+fn foliageQuintic3(t: vec3<f32>) -> vec3<f32> {
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
 // Smooth C2 periodic 3D value noise (period 64) with zero derivatives so calls stay uniform-safe.
 fn foliageNoise3(p: vec3<f32>) -> f32 {
-  let wx = foliageWrapCoord(p.x);
-  let wy = foliageWrapCoord(p.y);
-  let wz = foliageWrapCoord(p.z);
-  let fx = floor(wx);
-  let fy = floor(wy);
-  let fz = floor(wz);
-  let tx = wx - fx;
-  let ty = wy - fy;
-  let tz = wz - fz;
-  let ux = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0);
-  let uy = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0);
-  let uz = tz * tz * tz * (tz * (tz * 6.0 - 15.0) + 10.0);
-  let x0 = u32(fx) & 63u;
-  let y0 = u32(fy) & 63u;
-  let z0 = u32(fz) & 63u;
-  let x1 = (x0 + 1u) & 63u;
-  let y1 = (y0 + 1u) & 63u;
-  let z1 = (z0 + 1u) & 63u;
+  let w = foliageWrapCoord3(p);
+  let f = floor(w);
+  let t = w - f;
+  let u = foliageQuintic3(t);
+  let i0 = vec3<u32>(f) & vec3<u32>(63u);
+  let i1 = (i0 + vec3<u32>(1u)) & vec3<u32>(63u);
+  let xm0 = i0.x * 0x27d4eb2du;
+  let xm1 = i1.x * 0x27d4eb2du;
+  let ym0 = i0.y * 0x165667b1u;
+  let ym1 = i1.y * 0x165667b1u;
+  let zm0 = i0.z * 0x9e3779b9u;
+  let zm1 = i1.z * 0x9e3779b9u;
+  let xy00 = xm0 ^ ym0;
+  let xy10 = xm1 ^ ym0;
+  let xy01 = xm0 ^ ym1;
+  let xy11 = xm1 ^ ym1;
 
-  let c000 = foliageHash3(x0, y0, z0);
-  let c100 = foliageHash3(x1, y0, z0);
-  let c010 = foliageHash3(x0, y1, z0);
-  let c110 = foliageHash3(x1, y1, z0);
-  let c001 = foliageHash3(x0, y0, z1);
-  let c101 = foliageHash3(x1, y0, z1);
-  let c011 = foliageHash3(x0, y1, z1);
-  let c111 = foliageHash3(x1, y1, z1);
+  let c000 = foliageHash3Mixed(xy00 ^ zm0);
+  let c100 = foliageHash3Mixed(xy10 ^ zm0);
+  let c010 = foliageHash3Mixed(xy01 ^ zm0);
+  let c110 = foliageHash3Mixed(xy11 ^ zm0);
+  let c001 = foliageHash3Mixed(xy00 ^ zm1);
+  let c101 = foliageHash3Mixed(xy10 ^ zm1);
+  let c011 = foliageHash3Mixed(xy01 ^ zm1);
+  let c111 = foliageHash3Mixed(xy11 ^ zm1);
 
-  let x00 = c000 + ux * (c100 - c000);
-  let x10 = c010 + ux * (c110 - c010);
-  let x01 = c001 + ux * (c101 - c001);
-  let x11 = c011 + ux * (c111 - c011);
-  let y0v = x00 + uy * (x10 - x00);
-  let y1v = x01 + uy * (x11 - x01);
-  return y0v + uz * (y1v - y0v);
+  let x00 = c000 + u.x * (c100 - c000);
+  let x10 = c010 + u.x * (c110 - c010);
+  let x01 = c001 + u.x * (c101 - c001);
+  let x11 = c011 + u.x * (c111 - c011);
+  let y0v = x00 + u.y * (x10 - x00);
+  let y1v = x01 + u.y * (x11 - x01);
+  return y0v + u.z * (y1v - y0v);
+}
+
+// Exact value + forward finite differences for 0 < eps < 1, reusing the 8 base lattice corners
+// (0 extra hashes when t + eps < 1; only 4 face-adjacent hashes when stepping into the next cell).
+fn foliageNoise3FiniteDiff(p: vec3<f32>, eps: f32) -> vec4<f32> {
+  let w = foliageWrapCoord3(p);
+  let f = floor(w);
+  let t = w - f;
+  let u = foliageQuintic3(t);
+  let i0 = vec3<u32>(f) & vec3<u32>(63u);
+  let i1 = (i0 + vec3<u32>(1u)) & vec3<u32>(63u);
+  let xm0 = i0.x * 0x27d4eb2du;
+  let xm1 = i1.x * 0x27d4eb2du;
+  let ym0 = i0.y * 0x165667b1u;
+  let ym1 = i1.y * 0x165667b1u;
+  let zm0 = i0.z * 0x9e3779b9u;
+  let zm1 = i1.z * 0x9e3779b9u;
+  let xy00 = xm0 ^ ym0;
+  let xy10 = xm1 ^ ym0;
+  let xy01 = xm0 ^ ym1;
+  let xy11 = xm1 ^ ym1;
+
+  let c000 = foliageHash3Mixed(xy00 ^ zm0);
+  let c100 = foliageHash3Mixed(xy10 ^ zm0);
+  let c010 = foliageHash3Mixed(xy01 ^ zm0);
+  let c110 = foliageHash3Mixed(xy11 ^ zm0);
+  let c001 = foliageHash3Mixed(xy00 ^ zm1);
+  let c101 = foliageHash3Mixed(xy10 ^ zm1);
+  let c011 = foliageHash3Mixed(xy01 ^ zm1);
+  let c111 = foliageHash3Mixed(xy11 ^ zm1);
+
+  let x00 = c000 + u.x * (c100 - c000);
+  let x10 = c010 + u.x * (c110 - c010);
+  let x01 = c001 + u.x * (c101 - c001);
+  let x11 = c011 + u.x * (c111 - c011);
+  let y0v = x00 + u.y * (x10 - x00);
+  let y1v = x01 + u.y * (x11 - x01);
+  let baseVal = y0v + u.z * (y1v - y0v);
+
+  let txE = t.x + eps;
+  var dx: f32;
+  if (txE < 1.0) {
+    let uxE = foliageQuintic(txE);
+    let dy0 = (c100 - c000) + u.y * ((c110 - c010) - (c100 - c000));
+    let dy1 = (c101 - c001) + u.y * ((c111 - c011) - (c101 - c001));
+    dx = (uxE - u.x) * (dy0 + u.z * (dy1 - dy0));
+  } else {
+    let uxE = foliageQuintic(txE - 1.0);
+    let xm2 = ((i1.x + 1u) & 63u) * 0x27d4eb2du;
+    let c200 = foliageHash3Mixed(xm2 ^ ym0 ^ zm0);
+    let c210 = foliageHash3Mixed(xm2 ^ ym1 ^ zm0);
+    let c201 = foliageHash3Mixed(xm2 ^ ym0 ^ zm1);
+    let c211 = foliageHash3Mixed(xm2 ^ ym1 ^ zm1);
+    let nx00 = c100 + uxE * (c200 - c100);
+    let nx10 = c110 + uxE * (c210 - c110);
+    let nx01 = c101 + uxE * (c201 - c101);
+    let nx11 = c111 + uxE * (c211 - c111);
+    let ny0 = nx00 + u.y * (nx10 - nx00);
+    let ny1 = nx01 + u.y * (nx11 - nx01);
+    dx = (ny0 + u.z * (ny1 - ny0)) - baseVal;
+  }
+
+  let tyE = t.y + eps;
+  var dy: f32;
+  if (tyE < 1.0) {
+    let uyE = foliageQuintic(tyE);
+    dy = (uyE - u.y) * ((x10 - x00) + u.z * ((x11 - x01) - (x10 - x00)));
+  } else {
+    let uyE = foliageQuintic(tyE - 1.0);
+    let ym2 = ((i1.y + 1u) & 63u) * 0x165667b1u;
+    let c020 = foliageHash3Mixed(xm0 ^ ym2 ^ zm0);
+    let c120 = foliageHash3Mixed(xm1 ^ ym2 ^ zm0);
+    let c021 = foliageHash3Mixed(xm0 ^ ym2 ^ zm1);
+    let c121 = foliageHash3Mixed(xm1 ^ ym2 ^ zm1);
+    let nx20 = c020 + u.x * (c120 - c020);
+    let nx21 = c021 + u.x * (c121 - c021);
+    let ny0 = x10 + uyE * (nx20 - x10);
+    let ny1 = x11 + uyE * (nx21 - x11);
+    dy = (ny0 + u.z * (ny1 - ny0)) - baseVal;
+  }
+
+  let tzE = t.z + eps;
+  var dz: f32;
+  if (tzE < 1.0) {
+    let uzE = foliageQuintic(tzE);
+    dz = (uzE - u.z) * (y1v - y0v);
+  } else {
+    let uzE = foliageQuintic(tzE - 1.0);
+    let zm2 = ((i1.z + 1u) & 63u) * 0x9e3779b9u;
+    let c002 = foliageHash3Mixed(xy00 ^ zm2);
+    let c102 = foliageHash3Mixed(xy10 ^ zm2);
+    let c012 = foliageHash3Mixed(xy01 ^ zm2);
+    let c112 = foliageHash3Mixed(xy11 ^ zm2);
+    let nx02 = c002 + u.x * (c102 - c002);
+    let nx12 = c012 + u.x * (c112 - c012);
+    let ny2 = nx02 + u.y * (nx12 - nx02);
+    dz = (y1v + uzE * (ny2 - y1v)) - baseVal;
+  }
+
+  return vec4<f32>(baseVal, dx, dy, dz);
 }
 
 fn foliageClumpField(q: vec3<f32>) -> f32 {
@@ -96,10 +222,12 @@ fn foliageClumpDetail(
   distM: f32,
 ) -> FoliageClumpSample {
   let nBase = foliageSafeNormalize(worldNormal, vec3<f32>(0.0, 0.0, 1.0));
-  let safeAlb = max(baseAlbedo, vec3<f32>(0.0));
-  let clampedThick = clamp(baseThickness, 0.0, 1.0);
-  let detailFade = 1.0 - smoothstep(45.0, 220.0, max(distM, 0.0));
-  let microFade = 1.0 - smoothstep(14.0, 75.0, max(distM, 0.0));
+  let safeAlb = foliageSafeNonNeg3(baseAlbedo);
+  let clampedThick = foliageSafeUnit(baseThickness);
+  let distOk = distM >= 0.0 && distM <= 1e20;
+  let safeDist = select(1e6, distM, distOk);
+  let detailFade = select(0.0, 1.0 - smoothstep(45.0, 220.0, safeDist), distOk);
+  let microFade = select(0.0, 1.0 - smoothstep(14.0, 75.0, safeDist), distOk);
 
   if (detailFade <= 0.001) {
     var farOut: FoliageClumpSample;
@@ -111,13 +239,12 @@ fn foliageClumpDetail(
   }
 
   let q = detailPos * 0.85;
-  let clump = foliageClumpField(q);
-
   let eps = 0.25;
-  let gx = foliageClumpField(q + vec3<f32>(eps, 0.0, 0.0)) - clump;
-  let gy = foliageClumpField(q + vec3<f32>(0.0, eps, 0.0)) - clump;
-  let gz = foliageClumpField(q + vec3<f32>(0.0, 0.0, eps)) - clump;
-  let perturbedN = foliageSafeNormalize(nBase - vec3<f32>(gx, gy, gz) * (0.48 * detailFade / eps), nBase);
+  let o0 = foliageNoise3FiniteDiff(q, eps);
+  let o1 = foliageNoise3FiniteDiff(q * 2.0 + vec3<f32>(13.7, 29.1, 7.3), eps * 2.0);
+  let clump = o0.x * 0.67 + o1.x * 0.33;
+  let grad = o0.yzw * 0.67 + o1.yzw * 0.33;
+  let perturbedN = foliageSafeNormalize(nBase - grad * (0.48 * detailFade / eps), nBase);
 
   let macroGain = mix(1.0, 0.64 + 0.72 * clump, detailFade);
   var microGain = 1.0;
@@ -126,7 +253,7 @@ fn foliageClumpDetail(
     microGain = mix(1.0, 0.86 + 0.28 * micro, microFade);
   }
   // Brighten protruding outer lobe tips slightly with a saturated warm-lifted hue shift.
-  let tipMask = smoothstep(0.60, 0.84, clump) * detailFade * (0.24 + 0.14 * clamp(tint, 0.0, 1.0));
+  let tipMask = smoothstep(0.60, 0.84, clump) * detailFade * (0.24 + 0.14 * foliageSafeUnit(tint));
   let tipTint = max(safeAlb * vec3<f32>(1.32, 1.24, 1.08) + vec3<f32>(0.03, 0.02, 0.005), safeAlb);
   let outAlbedo = mix(safeAlb * (macroGain * microGain), tipTint, tipMask);
 
@@ -144,7 +271,7 @@ fn foliageClumpDetail(
 // canopies (crimson -> amber-rose, green -> sunlit chartreuse) and alien palettes (turquoise, violet)
 // glow naturally without crushing any dominant channel.
 fn foliageTransmissionTint(albedo: vec3<f32>) -> vec3<f32> {
-  let safeAlb = max(albedo, vec3<f32>(0.0));
+  let safeAlb = foliageSafeNonNeg3(albedo);
   let invLuma = 1.0 / max(dot(safeAlb, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
   // Mild chroma enrichment mimics Beer-Lambert double-pass filtering inside thin leaves.
   let filtered = safeAlb * (0.58 + 0.42 * min(safeAlb * invLuma, vec3<f32>(2.1)));
@@ -173,11 +300,13 @@ fn shadeFoliage(
   thickness: f32,
   shadow: f32,
 ) -> vec3<f32> {
-  let safeBase = max(baseLit, vec3<f32>(0.0));
-  let trans = 1.0 - clamp(thickness, 0.0, 1.0);
-  let vis = clamp(shadow, 0.0, 1.0);
-  let safeSun = max(sunColor, vec3<f32>(0.0));
-  if (trans <= 0.0 || vis <= 0.0 || dot(safeSun, safeSun) <= 1e-12) {
+  let safeBase = foliageSafeNonNeg3(baseLit);
+  let thickOk = thickness >= -1e20 && thickness <= 1e20;
+  let trans = select(0.0, 1.0 - clamp(thickness, 0.0, 1.0), thickOk);
+  let vis = foliageSafeUnit(shadow);
+  let safeSun = foliageSafeNonNeg3(sunColor);
+  let sunLen2 = dot(safeSun, safeSun);
+  if (trans <= 0.0 || vis <= 0.0 || !(sunLen2 > 1e-12)) {
     return safeBase;
   }
 
@@ -190,7 +319,7 @@ fn shadeFoliage(
     curNdotv = dot(N, V);
   }
 
-  let safeAlb = max(albedo, vec3<f32>(0.0));
+  let safeAlb = foliageSafeNonNeg3(albedo);
   let ndotl = dot(N, L);
   let clampNdotl = max(ndotl, 0.0);
 
@@ -230,7 +359,9 @@ fn shadeFoliage(
     }
   }
 
-  let added = (safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI)));
+  let added = foliageSafeNonNeg3(
+    (safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI))),
+  );
   return safeBase + added;
 }
 
@@ -247,11 +378,17 @@ fn farForestTerrainColor(
   worldNormal: vec3<f32>,
   viewDir: vec3<f32>,
 ) -> vec3<f32> {
-  let safeTerrain = max(terrainAlbedo, vec3<f32>(0.0));
-  let cover = clamp(canopyCover, 0.0, 1.0);
+  let safeTerrain = foliageSafeNonNeg3(terrainAlbedo);
+  let cover = foliageSafeUnit(canopyCover);
+  let distOk = distM >= 0.0 && distM <= 1e20;
+  let startOk = impostorFadeStartM >= -1e20 && impostorFadeStartM <= 1e20;
+  let endOk = impostorFadeEndM >= -1e20 && impostorFadeEndM <= 1e20;
+  if (cover <= 0.0 || !distOk || !startOk || !endOk) {
+    return safeTerrain;
+  }
   let span = max(impostorFadeEndM - impostorFadeStartM, 1e-3);
   let fade = smoothstep(impostorFadeStartM, impostorFadeStartM + span, distM);
-  if (cover <= 0.0 || fade <= 0.0) {
+  if (fade <= 0.0) {
     return safeTerrain;
   }
 
@@ -261,7 +398,7 @@ fn farForestTerrainColor(
   let grazing = 1.0 - clamp(dot(N, V), 0.0, 1.0);
   let apparentCover = clamp(cover * (0.86 + 0.28 * grazing), 0.0, 0.94);
 
-  let safeCanopy = max(canopyAlbedo, vec3<f32>(0.0));
+  let safeCanopy = foliageSafeNonNeg3(canopyAlbedo);
   let luma = dot(safeCanopy, vec3<f32>(0.2126, 0.7152, 0.0722));
   // Match trees/lighting.ts chroma calming (> 500 m) and darken gently for trapped inter-crown cavities.
   let distCalm = clamp((distM - 500.0) / 3500.0, 0.0, 0.28);

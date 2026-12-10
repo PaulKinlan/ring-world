@@ -1,8 +1,10 @@
 // W3C WebMCP tool implementations for `?flags=webmcp` (Lens 4 Phase 1B).
 // Enforces rate limits, closed schemas, human pause/take-over sovereignty, and real sim physics.
 import {
+  fromAbsS,
   type PathKeyframe,
   PROTOCOL_VERSION,
+  type RingEnds,
   type RingPos,
   type ShaderDebugProbe,
 } from '@arcward/core';
@@ -22,12 +24,36 @@ import {
   sampleLocalGrid,
   scoutCandidates,
 } from '@arcward/sim';
+import { heightAt } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import {
   createWorkerFrameCapture,
   type WorkerFrameCaptureHandle,
 } from '../postcard/worker-capture.ts';
+import { inspectWebMcpSessionCapabilities } from './capabilities.ts';
+import {
+  buildWebMcpExpeditionBrief,
+  compareWebMcpGenerators,
+  WEBMCP_MAX_COMPARE_GENERATORS,
+} from './compare-brief.ts';
+import { buildWebMcpWorldCatalog, describeWebMcpHabitat } from './habitat.ts';
+import { buildWebMcpDetailedWorldCatalog, planWebMcpHabitatNavigation } from './navigation-v4.ts';
+import {
+  planWebMcpOrbitalLaunch,
+  queryWebMcpTransitAndCaves,
+  WEBMCP_MAX_CAVES,
+  WEBMCP_MAX_HUBS,
+  WEBMCP_MAX_TRANSIT_RADIUS_M,
+  WEBMCP_MIN_TRANSIT_RADIUS_M,
+} from './orbital-transit-caves.ts';
+import { planWebMcpRoute, type WebMcpPlanRouteTarget } from './route-planner.ts';
+import {
+  planWebMcpScenicCircuit,
+  WEBMCP_MAX_CIRCUIT_STOPS,
+  WEBMCP_MIN_CIRCUIT_STOPS,
+} from './scenic-circuit.ts';
 import { planAutopilotTrajectory, type ShadowWorldCache } from './shadow-world.ts';
+import { buildWebMcpEnvironmentTelemetry, previewWebMcpWorldGenerator } from './telemetry.ts';
 import {
   WEBMCP_CAPTURE_DEFAULT_DIM,
   WEBMCP_CAPTURE_MAX_DIM,
@@ -37,13 +63,23 @@ import {
   WEBMCP_OBSERVE_MIN_INTERVAL_MS,
   WEBMCP_PROBE_TIMEOUT_MS,
   type WebMcpCapturePayload,
+  type WebMcpLiveActivitySnapshot,
   type WebMcpLocomotionResponse,
   type WebMcpMoveResponse,
+  type WebMcpObserveSurroundingsResponse,
   type WebMcpProbeResponse,
   type WebMcpScoutResponse,
   type WebMcpToolDefinition,
   type WebMcpToolResult,
+  type WebMcpWeatherTelemetry,
 } from './types.ts';
+import {
+  buildWebMcpTerrainProfile,
+  findWebMcpLandmarkVista,
+  WEBMCP_MAX_VISTA_COUNT,
+  WEBMCP_MIN_VISTA_COUNT,
+  WEBMCP_VISTA_FEATURES,
+} from './vista-profile.ts';
 
 const DEG_TO_RAD = Math.PI / 180;
 const VALID_SCOUT_GOALS = new Set<AgentScoutGoal>([
@@ -130,6 +166,11 @@ export interface WebMcpToolsRuntime {
   readonly isPaused: () => boolean;
   readonly isStopped: () => boolean;
   readonly onActivity: (toolName: string | null) => void;
+  readonly getLatestWeather?: () => WebMcpWeatherTelemetry | null;
+  readonly getLiveActivity?: () => WebMcpLiveActivitySnapshot | null;
+  readonly doc?: Document | null;
+  readonly win?: Window | null;
+  readonly fetchFn?: typeof fetch | null;
   readonly capture?: WorkerFrameCaptureHandle | null;
   readonly encodeCapture?: (
     rgba: ArrayBuffer,
@@ -145,8 +186,9 @@ export interface WebMcpToolBundle {
 }
 
 /**
- * Builds the 7 rate-limited, human-sovereignty-gated WebMCP tools wired directly to `app`,
- * `@arcward/sim`'s `agent-api`, `captureFrame`, `probeShaderDebug`, and `followPath`.
+ * Builds the 9 rate-limited, human-sovereignty-gated WebMCP tools wired directly to `app`,
+ * `@arcward/sim`'s `agent-api`, `@arcward/worldgen` generators/route-planner, `captureFrame`,
+ * `probeShaderDebug`, and `followPath`.
  */
 export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
   let lastObserveMs = Number.NEGATIVE_INFINITY;
@@ -284,7 +326,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
       name: 'arcward_observe_surroundings',
       title: 'Observe Surroundings',
       description:
-        'Returns structured explorer pose, ring environment (sun/time/weather/thermals), sorted nearby radar contacts (landmarks, cairns, echo-stones, explorers), and forward obstacle/stuck hints.',
+        "Returns structured explorer pose, ring environment (sun/time/weather/thermals), O'Neill cylinder / ring habitat geometry & local effective gravity g(h), sorted nearby radar contacts, and forward obstacle/stuck hints.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {
         type: 'object',
@@ -310,7 +352,11 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
             radiusM,
             maxItems,
           });
-          return okResult(res);
+          const enriched: WebMcpObserveSurroundingsResponse = {
+            ...res,
+            habitat: describeWebMcpHabitat(synced.spec, res.pose.pos),
+          };
+          return okResult(enriched);
         }),
     },
     {
@@ -662,6 +708,738 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           const probe = await requestProbe(normX, normY);
           const payload: WebMcpProbeResponse = { probe };
           return okResult(payload);
+        }),
+    },
+    {
+      name: 'arcward_list_world_generators',
+      title: 'List World Generators & Habitat Presets',
+      description:
+        "Returns all registered pluggable @arcward/worldgen generators, curated Open Ringworld & O'Neill Cylinder Option A/B presets with physical parameters, and the currently loaded world summary.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      execute: () =>
+        runTool('arcward_list_world_generators', () => {
+          const limited = guardObserveRate('arcward_list_world_generators');
+          if (limited) return limited;
+          return okResult(buildWebMcpWorldCatalog(rt.app?.spec ?? null));
+        }),
+    },
+    {
+      name: 'arcward_plan_route',
+      title: 'Plan Deterministic Waypoint Route',
+      description:
+        "Computes a pure-CPU wrap-safe waypoint route over @arcward/worldgen with elevation profile (min/max height), slope/boundary warnings, optional O'Neill Option B window-strip ground avoidance, and recommended locomotion mode.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pos: {
+            type: 'object',
+            properties: {
+              ts0: { type: 'integer' },
+              s: { type: 'number' },
+              u: { type: 'number' },
+              h: { type: 'number' },
+            },
+            required: ['ts0', 's', 'u', 'h'],
+          },
+          targetS: { type: 'number' },
+          targetU: { type: 'number' },
+          bearingDeg: { type: 'number' },
+          distM: { type: 'number', minimum: 1, maximum: 10_000 },
+          steps: { type: 'integer', minimum: 4, maximum: 24 },
+          avoidWindowStrips: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_plan_route', () => {
+          const limited = guardObserveRate('arcward_plan_route');
+          if (limited) return limited;
+          const synced = rt.shadow.sync(rt.app);
+          if (!synced) return errResult('Ringworld is not initialized yet.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          let target: WebMcpPlanRouteTarget | null = null;
+          const parsedPos = parseRingPos(safeArgs.pos);
+          if (parsedPos) {
+            target = { kind: 'pos', pos: parsedPos };
+          } else {
+            const targetS = readFiniteNumber(safeArgs, 'targetS');
+            const targetU = readFiniteNumber(safeArgs, 'targetU');
+            if (targetS !== undefined && targetU !== undefined) {
+              const origin = synced.world.view.pos;
+              const circumferenceM = synced.spec.circumferenceM;
+              target = {
+                kind: 'pos',
+                pos:
+                  Number.isFinite(circumferenceM) && circumferenceM > 0
+                    ? fromAbsS(targetS, circumferenceM, targetU, origin.h)
+                    : { ts0: 0, s: targetS, u: targetU, h: origin.h },
+              };
+            } else {
+              const bearingDeg = readFiniteNumber(safeArgs, 'bearingDeg');
+              const distM = readFiniteNumber(safeArgs, 'distM');
+              if (bearingDeg !== undefined && distM !== undefined && distM > 0) {
+                target = { kind: 'bearing', bearingDeg, distM };
+              }
+            }
+          }
+          if (!target) {
+            return errResult(
+              'Provide { pos: { ts0, s, u, h } }, { targetS, targetU }, or { bearingDeg, distM }.',
+            );
+          }
+          const steps = readFiniteNumber(safeArgs, 'steps') ?? 12;
+          const avoidWindowStrips = safeArgs.avoidWindowStrips === true;
+          return okResult(planWebMcpRoute(synced, target, steps, { avoidWindowStrips }));
+        }),
+    },
+    {
+      name: 'arcward_get_environment_telemetry',
+      title: 'Get Live Environment & Habitat Telemetry',
+      description:
+        "Returns structured live context: habitat geometry (ends, bands, generator, radiusM, circumferenceM), exact O'Neill g(h) gravity, land-vs-window strip classification, tAt() daylight & solar phase, latest arcward:weather snapshot, and active feature flags.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      execute: () =>
+        runTool('arcward_get_environment_telemetry', () => {
+          const limited = guardObserveRate('arcward_get_environment_telemetry');
+          if (limited) return limited;
+          const weather = rt.getLatestWeather?.() ?? null;
+          const liveActivity = rt.getLiveActivity?.() ?? null;
+          const telemetry = buildWebMcpEnvironmentTelemetry(rt.app, weather, liveActivity);
+          if (!telemetry) return errResult('Ringworld is not initialized yet.');
+          return okResult(telemetry);
+        }),
+    },
+    {
+      name: 'arcward_preview_world_generator',
+      title: 'Preview Pluggable World Generator',
+      description:
+        'Evaluates a registered @arcward/worldgen generator (discovered dynamically via listWorldGenerators) over a compact deterministic terrain grid, returning min/max/mean elevation, ocean fraction, rim/caps compatibility, and a validated shareable launch URL.',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          generator: { type: 'string' },
+          seed: { type: 'string' },
+          ends: { type: 'string', enum: ['rim', 'caps'] },
+          bands: { type: 'integer', minimum: 1, maximum: 12 },
+          samples: { type: 'integer', minimum: 16, maximum: 64 },
+        },
+        required: ['generator'],
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_preview_world_generator', () => {
+          const limited = guardObserveRate('arcward_preview_world_generator');
+          if (limited) return limited;
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          const generator = typeof safeArgs.generator === 'string' ? safeArgs.generator.trim() : '';
+          if (!generator) return errResult('Provide a non-empty generator id.');
+          const rawEnds = safeArgs.ends;
+          let ends: RingEnds | undefined;
+          if (rawEnds !== undefined) {
+            if (rawEnds !== 'rim' && rawEnds !== 'caps') {
+              return errResult(`Unsupported ends "${String(rawEnds)}". Expected "rim" or "caps".`);
+            }
+            ends = rawEnds;
+          }
+          const seed = typeof safeArgs.seed === 'string' ? safeArgs.seed : undefined;
+          const bands = readFiniteNumber(safeArgs, 'bands');
+          const samples = readFiniteNumber(safeArgs, 'samples');
+          const preview = previewWebMcpWorldGenerator({
+            generator,
+            ...(seed !== undefined ? { seed } : {}),
+            ...(ends !== undefined ? { ends } : {}),
+            ...(bands !== undefined ? { bands } : {}),
+            ...(samples !== undefined ? { samples } : {}),
+          });
+          if (!preview.ok) return errResult(preview.error);
+          return okResult(preview.result);
+        }),
+    },
+    {
+      name: 'arcward_get_world_catalog',
+      title: 'Get Dynamic World Generator Catalog & Active Habitat',
+      description:
+        "Dynamically reads @arcward/worldgen's live pluggable generator registry (id, label, summary, rim/caps support) and reports the active world's habitat class (Ringworld / Island Three / Rama), ends, bands, normalized Option B strip counts, and current land-vs-window strip classification.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      execute: () =>
+        runTool('arcward_get_world_catalog', () => {
+          const limited = guardObserveRate('arcward_get_world_catalog');
+          if (limited) return limited;
+          return okResult(buildWebMcpDetailedWorldCatalog(rt.app));
+        }),
+    },
+    {
+      name: 'arcward_navigate_habitat',
+      title: 'Navigate Safely Across Ringworld or O’Neill Habitat',
+      description:
+        'Teleport-safe habitat navigation accepting { s?, u?, altitudeM?, mode?, avoidWindowStrips?, landStripIndex? }. Normalizes even & odd Option B bands (3L+3W), automatically snaps avoidWindowStrips!==false targets off glass window strips onto the nearest Land Strip interior, supports direct landStripIndex jumps, and clamps rim/end-cap/cylinder ceiling bounds.',
+      annotations: { readOnlyHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          s: { type: 'number' },
+          u: { type: 'number' },
+          altitudeM: { type: 'number' },
+          mode: { type: 'string', enum: ['walk', 'fly'] },
+          avoidWindowStrips: { type: 'boolean' },
+          landStripIndex: { type: 'integer', minimum: 0, maximum: 5 },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_navigate_habitat', () => {
+          const sim = rt.app?.sim;
+          const spec = rt.app?.spec;
+          if (!sim || !spec) return errResult('Ringworld or sim channel is not initialized yet.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+
+          const s = readFiniteNumber(safeArgs, 's');
+          const u = readFiniteNumber(safeArgs, 'u');
+          const altitudeM = readFiniteNumber(safeArgs, 'altitudeM');
+          const landStripIndex = readFiniteNumber(safeArgs, 'landStripIndex');
+          const rawMode = safeArgs.mode;
+          if (rawMode !== undefined && rawMode !== 'walk' && rawMode !== 'fly') {
+            return errResult(`Unsupported mode "${String(rawMode)}". Expected "walk" or "fly".`);
+          }
+          const avoidWindowStrips =
+            safeArgs.avoidWindowStrips === undefined ? true : Boolean(safeArgs.avoidWindowStrips);
+
+          const live = rt.app.readLiveView?.();
+          const cur = rt.app.readCurrentView?.();
+          const currentPos = live?.pos ?? cur?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+          const curLook = live?.look ?? cur?.look ?? [0, 0];
+          const synced = rt.shadow.sync(rt.app);
+
+          const planned = planWebMcpHabitatNavigation(
+            spec,
+            currentPos,
+            {
+              ...(s !== undefined ? { s } : {}),
+              ...(u !== undefined ? { u } : {}),
+              ...(altitudeM !== undefined ? { altitudeM } : {}),
+              ...(rawMode !== undefined ? { mode: rawMode } : {}),
+              avoidWindowStrips,
+              ...(landStripIndex !== undefined ? { landStripIndex } : {}),
+            },
+            synced
+              ? (ts0, localS, targetU) => heightAt(synced.ctx, ts0, localS, targetU)
+              : undefined,
+          );
+          if (!planned.ok) return errResult(planned.error);
+
+          abortActiveMove();
+          sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: planned.result.mode });
+          sim.send({
+            v: PROTOCOL_VERSION,
+            type: 'teleport',
+            pos: planned.result.pos,
+            look: [curLook[0], curLook[1]],
+          });
+          return okResult(planned.result);
+        }),
+    },
+    {
+      name: 'arcward_compare_generators',
+      title: 'Compare Multiple World Generators Side-by-Side',
+      description:
+        'Compares up to 6 live @arcward/worldgen generators in one read-only call: returns deterministic elevation range (minH, maxH, reliefM), landFraction/waterFraction, Option B ground-safe safePos, and canonical launchUrl for each biome.',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          generators: {
+            type: 'array',
+            minItems: 1,
+            maxItems: WEBMCP_MAX_COMPARE_GENERATORS,
+            items: { type: 'string' },
+          },
+          ringKey: { type: 'string' },
+          ends: { type: 'string', enum: ['rim', 'caps'] },
+          bands: { type: 'integer', minimum: 1, maximum: 12 },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_compare_generators', () => {
+          const limited = guardObserveRate('arcward_compare_generators');
+          if (limited) return limited;
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          let generators: string[] | undefined;
+          if (safeArgs.generators !== undefined) {
+            if (
+              !Array.isArray(safeArgs.generators) ||
+              safeArgs.generators.length === 0 ||
+              safeArgs.generators.length > WEBMCP_MAX_COMPARE_GENERATORS ||
+              safeArgs.generators.some((g) => typeof g !== 'string' || g.trim().length === 0)
+            ) {
+              return errResult(
+                `generators must be an array of 1..${WEBMCP_MAX_COMPARE_GENERATORS} non-empty generator IDs.`,
+              );
+            }
+            generators = safeArgs.generators as string[];
+          }
+          const rawEnds = safeArgs.ends;
+          if (rawEnds !== undefined && rawEnds !== 'rim' && rawEnds !== 'caps') {
+            return errResult(`Unsupported ends "${String(rawEnds)}". Expected "rim" or "caps".`);
+          }
+          const bands = readFiniteNumber(safeArgs, 'bands');
+          if (bands !== undefined && (!Number.isSafeInteger(bands) || bands < 1 || bands > 12)) {
+            return errResult('bands must be an integer between 1 and 12.');
+          }
+          const ringKey =
+            typeof safeArgs.ringKey === 'string' && safeArgs.ringKey.trim()
+              ? safeArgs.ringKey.trim()
+              : undefined;
+          const compared = compareWebMcpGenerators(
+            {
+              ...(generators ? { generators } : {}),
+              ...(ringKey ? { ringKey } : {}),
+              ...(rawEnds ? { ends: rawEnds } : {}),
+              ...(bands !== undefined ? { bands } : {}),
+            },
+            rt.app?.spec,
+            rt.app?.address?.ring,
+          );
+          if (!compared.ok) return errResult(compared.error);
+          return okResult(compared.result);
+        }),
+    },
+    {
+      name: 'arcward_get_expedition_brief',
+      title: 'Get Active World Expedition Field Briefing',
+      description:
+        'Synthesizes a concise structured JSON + 1-page Markdown field briefing of the live active world: habitat class (Ringworld / Island Three / Rama), active generator, live coordinates, normalized even/odd Option B Land Strip status & coordinates, and suggested next WebMCP exploration calls.',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      execute: () =>
+        runTool('arcward_get_expedition_brief', () => {
+          const limited = guardObserveRate('arcward_get_expedition_brief');
+          if (limited) return limited;
+          if (!rt.app?.spec) return errResult('Ringworld is not initialized yet.');
+          const synced = rt.shadow.sync(rt.app);
+          const brief = buildWebMcpExpeditionBrief(
+            rt.app.spec,
+            rt.app,
+            synced
+              ? (ts0, localS, targetU) => heightAt(synced.ctx, ts0, localS, targetU)
+              : undefined,
+          );
+          return okResult(brief);
+        }),
+    },
+    {
+      name: 'arcward_plan_scenic_circuit',
+      title: 'Plan Scenic Expedition Circuit & Optionally Launch Stop 1',
+      description:
+        "Deterministically builds a wrap-safe multi-waypoint scenic circuit (3..6 stops) on the live loaded Ringworld or O'Neill cylinder (all 18+ built-in generators), guaranteeing Option B land-strip targeting (normalizing even 6 & odd 3 bands -> 3L+3W), ocean-surface floor & <= 0.85 R cylinder ceiling clamping, leg distances, total km, and share URL. Pass startNow: true to smoothly orient and jump to Stop 1.",
+      annotations: { readOnlyHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          stops: {
+            type: 'integer',
+            minimum: WEBMCP_MIN_CIRCUIT_STOPS,
+            maximum: WEBMCP_MAX_CIRCUIT_STOPS,
+          },
+          mode: { type: 'string', enum: ['fly', 'soar', 'walk'] },
+          loop: { type: 'boolean' },
+          startNow: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_plan_scenic_circuit', () => {
+          const spec = rt.app?.spec;
+          if (!spec) return errResult('Ringworld is not initialized yet.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+
+          const stops = readFiniteNumber(safeArgs, 'stops');
+          if (
+            stops !== undefined &&
+            (!Number.isSafeInteger(stops) ||
+              stops < WEBMCP_MIN_CIRCUIT_STOPS ||
+              stops > WEBMCP_MAX_CIRCUIT_STOPS)
+          ) {
+            return errResult(
+              `stops must be an integer between ${WEBMCP_MIN_CIRCUIT_STOPS} and ${WEBMCP_MAX_CIRCUIT_STOPS}.`,
+            );
+          }
+
+          const rawMode = safeArgs.mode;
+          if (
+            rawMode !== undefined &&
+            rawMode !== 'fly' &&
+            rawMode !== 'soar' &&
+            rawMode !== 'walk'
+          ) {
+            return errResult(
+              `Unsupported mode "${String(rawMode)}". Expected "fly", "soar", or "walk".`,
+            );
+          }
+
+          const rawLoop = safeArgs.loop;
+          if (rawLoop !== undefined && typeof rawLoop !== 'boolean') {
+            return errResult('loop must be a boolean.');
+          }
+          const rawStartNow = safeArgs.startNow;
+          if (rawStartNow !== undefined && typeof rawStartNow !== 'boolean') {
+            return errResult('startNow must be a boolean.');
+          }
+          const startNow = rawStartNow === true;
+
+          if (!startNow) {
+            const limited = guardObserveRate('arcward_plan_scenic_circuit');
+            if (limited) return limited;
+          }
+
+          const synced = rt.shadow.sync(rt.app);
+          const ringKey = rt.app?.address?.ring ?? spec.name;
+          const outcome = planWebMcpScenicCircuit(
+            spec,
+            ringKey,
+            {
+              ...(stops !== undefined ? { stops } : {}),
+              ...(rawMode !== undefined ? { mode: rawMode } : {}),
+              ...(rawLoop !== undefined ? { loop: rawLoop } : {}),
+              startNow,
+            },
+            synced
+              ? (ts0, localS, targetU) => heightAt(synced.ctx, ts0, localS, targetU)
+              : undefined,
+          );
+          if (!outcome.ok) return errResult(outcome.error);
+
+          if (startNow) {
+            const sim = rt.app?.sim;
+            if (!sim) return errResult('Sim channel is not initialized yet.');
+            const stop1 = outcome.planned.response.waypoints[0];
+            if (stop1) {
+              abortActiveMove();
+              const simMode = outcome.planned.response.mode === 'walk' ? 'walk' : 'fly';
+              sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: simMode });
+              sim.send({
+                v: PROTOCOL_VERSION,
+                type: 'teleport',
+                pos: stop1.pos,
+                look: [outcome.planned.startLook[0], outcome.planned.startLook[1]],
+              });
+            }
+          }
+
+          return okResult(outcome.planned.response);
+        }),
+    },
+    {
+      name: 'arcward_find_landmark_vista',
+      title: 'Find Scenic Landmark Vistas & Optionally Jump to Rank',
+      description:
+        "Deterministically sweeps the live loaded ring's @arcward/worldgen heightfield across all 20+ built-in generators to rank top scenic viewpoints (1..5 vistas: peak, shoreline, valley, ridge, or option-b-seam) with Option B Land-Strip safety (normalizing even 6 & odd 3 bands -> 3L+3W) and <= 0.85 R cylinder altitude clamping. Pass jumpToRank (1..count) to teleport and orient the camera directly to that vista.",
+      annotations: { readOnlyHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          feature: { type: 'string', enum: [...WEBMCP_VISTA_FEATURES] },
+          count: {
+            type: 'integer',
+            minimum: WEBMCP_MIN_VISTA_COUNT,
+            maximum: WEBMCP_MAX_VISTA_COUNT,
+          },
+          jumpToRank: {
+            type: 'integer',
+            minimum: WEBMCP_MIN_VISTA_COUNT,
+            maximum: WEBMCP_MAX_VISTA_COUNT,
+          },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_find_landmark_vista', () => {
+          const spec = rt.app?.spec;
+          if (!spec) return errResult('Ringworld is not initialized yet.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+
+          const rawFeature = safeArgs.feature;
+          if (
+            rawFeature !== undefined &&
+            (typeof rawFeature !== 'string' ||
+              !(WEBMCP_VISTA_FEATURES as readonly string[]).includes(rawFeature))
+          ) {
+            return errResult(
+              `Unsupported feature "${String(rawFeature)}". Expected ${WEBMCP_VISTA_FEATURES.join(', ')}.`,
+            );
+          }
+
+          const count = readFiniteNumber(safeArgs, 'count');
+          if (
+            count !== undefined &&
+            (!Number.isSafeInteger(count) ||
+              count < WEBMCP_MIN_VISTA_COUNT ||
+              count > WEBMCP_MAX_VISTA_COUNT)
+          ) {
+            return errResult(
+              `count must be an integer between ${WEBMCP_MIN_VISTA_COUNT} and ${WEBMCP_MAX_VISTA_COUNT}.`,
+            );
+          }
+
+          const jumpToRank = readFiniteNumber(safeArgs, 'jumpToRank');
+          const effectiveCount = count ?? 3;
+          if (
+            jumpToRank !== undefined &&
+            (!Number.isSafeInteger(jumpToRank) || jumpToRank < 1 || jumpToRank > effectiveCount)
+          ) {
+            return errResult(`jumpToRank must be an integer between 1 and ${effectiveCount}.`);
+          }
+
+          if (jumpToRank === undefined) {
+            const limited = guardObserveRate('arcward_find_landmark_vista');
+            if (limited) return limited;
+          }
+
+          const synced = rt.shadow.sync(rt.app);
+          const ringKey = rt.app?.address?.ring ?? spec.name;
+          const outcome = findWebMcpLandmarkVista(
+            spec,
+            ringKey,
+            {
+              ...(rawFeature !== undefined
+                ? { feature: rawFeature as (typeof WEBMCP_VISTA_FEATURES)[number] }
+                : {}),
+              ...(count !== undefined ? { count } : {}),
+              ...(jumpToRank !== undefined ? { jumpToRank } : {}),
+            },
+            synced
+              ? (ts0, localS, targetU) => heightAt(synced.ctx, ts0, localS, targetU)
+              : undefined,
+          );
+          if (!outcome.ok) return errResult(outcome.error);
+
+          if (outcome.found.jumpTarget) {
+            const sim = rt.app?.sim;
+            if (!sim) return errResult('Sim channel is not initialized yet.');
+            abortActiveMove();
+            sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
+            sim.send({
+              v: PROTOCOL_VERSION,
+              type: 'teleport',
+              pos: outcome.found.jumpTarget.pos,
+              look: [outcome.found.jumpTarget.look[0], outcome.found.jumpTarget.look[1]],
+            });
+          }
+
+          return okResult(outcome.found.response);
+        }),
+    },
+    {
+      name: 'arcward_get_terrain_profile',
+      title: 'Get Geographic Terrain Cross-Section Profile',
+      description:
+        "Returns a compact geographic cross-section digest of the live loaded Ringworld or O'Neill cylinder: active generator (20+ built-in), habitat class, elevation min/max/mean/relief, ocean %, highest sampled land peak, 12-slice cross-section, Option B strip geometry, and curated live render flags.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      execute: () =>
+        runTool('arcward_get_terrain_profile', () => {
+          const limited = guardObserveRate('arcward_get_terrain_profile');
+          if (limited) return limited;
+          const spec = rt.app?.spec;
+          if (!spec) return errResult('Ringworld is not initialized yet.');
+          const synced = rt.shadow.sync(rt.app);
+          const ringKey = rt.app?.address?.ring ?? spec.name;
+          const profile = buildWebMcpTerrainProfile(
+            spec,
+            ringKey,
+            synced
+              ? (ts0, localS, targetU) => heightAt(synced.ctx, ts0, localS, targetU)
+              : undefined,
+          );
+          return okResult(profile);
+        }),
+    },
+    {
+      name: 'arcward_plan_orbital_launch',
+      title: 'Plan M6 Orbital Launch & Jump Gate Bearing',
+      description:
+        "Plans an M6 Beyond-the-Ring orbital launch from the live loaded Ringworld or O'Neill cylinder: returns nearest Rim Launch Port or O'Neill Axial Docking Hub (<= 0.85 * R, Option B even 6 / odd 3 -> 3L+3W Land-Strip safe), launch azimuth, solar-mirror geometry, Builders' Jump Gate bearing, and direct share URL (?flags=system-space,builders-gate,rim-launch-plumes,orbital-relays).",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          targetRingKey: {
+            type: 'string',
+            description: 'Optional destination ring key for inter-ring Jump Gate alignment.',
+          },
+        },
+        additionalProperties: false,
+      },
+      execute: (rawArgs) =>
+        runTool('arcward_plan_orbital_launch', () => {
+          const limited = guardObserveRate('arcward_plan_orbital_launch');
+          if (limited) return limited;
+          const spec = rt.app?.spec;
+          if (!spec) return errResult('Ringworld is not initialized yet.');
+          const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+          if (args.targetRingKey !== undefined && typeof args.targetRingKey !== 'string') {
+            return errResult('targetRingKey must be a string.');
+          }
+          const view = rt.app?.readLiveView?.() ?? rt.app?.readCurrentView?.();
+          const currentPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+          const ringKey = rt.app?.address?.ring ?? spec.name;
+          const outcome = planWebMcpOrbitalLaunch(spec, ringKey, currentPos, {
+            ...(typeof args.targetRingKey === 'string'
+              ? { targetRingKey: args.targetRingKey }
+              : {}),
+          });
+          if (!outcome.ok) return errResult(outcome.error);
+          return okResult(outcome.response);
+        }),
+    },
+    {
+      name: 'arcward_get_transit_and_caves',
+      title: 'Discover Nearby Option B–Safe Transit Hubs & Caves/Starwells',
+      description:
+        "Returns nearby Option B–safe Rim/Tube transit hubs and natural cave/starwell entrances on the active ring. Pass optional jumpToHubIndex (1..hubCount) to teleport the camera directly to that transit hub's safe approach perch (respecting Human Pause / Take Over sovereignty).",
+      annotations: { readOnlyHint: false, idempotentHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          radiusM: {
+            type: 'number',
+            minimum: WEBMCP_MIN_TRANSIT_RADIUS_M,
+            maximum: WEBMCP_MAX_TRANSIT_RADIUS_M,
+            description: 'Horizontal search radius in metres (1,000..60,000, default 40,000).',
+          },
+          maxHubs: {
+            type: 'integer',
+            minimum: 1,
+            maximum: WEBMCP_MAX_HUBS,
+            description: 'Maximum transit hubs to return (1..8, default 8).',
+          },
+          maxCaves: {
+            type: 'integer',
+            minimum: 1,
+            maximum: WEBMCP_MAX_CAVES,
+            description: 'Maximum cave/starwell entrances to return (1..8, default 8).',
+          },
+          jumpToHubIndex: {
+            type: 'integer',
+            minimum: 1,
+            maximum: WEBMCP_MAX_HUBS,
+            description:
+              'Optional 1-based transit hub index to jump the camera straight to (respects Human Pause).',
+          },
+        },
+        additionalProperties: false,
+      },
+      execute: (rawArgs) =>
+        runTool('arcward_get_transit_and_caves', () => {
+          const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+          const wantsJump = args.jumpToHubIndex !== undefined;
+          if (!wantsJump) {
+            const limited = guardObserveRate('arcward_get_transit_and_caves');
+            if (limited) return limited;
+          } else if (rt.isPaused()) {
+            return errResult('AI Explorer is paused by the human explorer.');
+          }
+          const spec = rt.app?.spec;
+          if (!spec) return errResult('Ringworld is not initialized yet.');
+          const synced = rt.shadow.sync(rt.app);
+          if (!synced) return errResult('World context is not initialized yet.');
+          if (args.radiusM !== undefined && typeof args.radiusM !== 'number') {
+            return errResult('radiusM must be a number.');
+          }
+          if (args.maxHubs !== undefined && typeof args.maxHubs !== 'number') {
+            return errResult('maxHubs must be an integer.');
+          }
+          if (args.maxCaves !== undefined && typeof args.maxCaves !== 'number') {
+            return errResult('maxCaves must be an integer.');
+          }
+          if (args.jumpToHubIndex !== undefined && typeof args.jumpToHubIndex !== 'number') {
+            return errResult('jumpToHubIndex must be an integer.');
+          }
+          const view = rt.app?.readLiveView?.() ?? rt.app?.readCurrentView?.();
+          const currentPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+          const ringKey = rt.app?.address?.ring ?? spec.name;
+          const outcome = queryWebMcpTransitAndCaves(spec, synced.ctx, ringKey, currentPos, {
+            ...(typeof args.radiusM === 'number' ? { radiusM: args.radiusM } : {}),
+            ...(typeof args.maxHubs === 'number' ? { maxHubs: args.maxHubs } : {}),
+            ...(typeof args.maxCaves === 'number' ? { maxCaves: args.maxCaves } : {}),
+            ...(typeof args.jumpToHubIndex === 'number'
+              ? { jumpToHubIndex: args.jumpToHubIndex }
+              : {}),
+          });
+          if (!outcome.ok) return errResult(outcome.error);
+
+          if (outcome.found.jumpTarget) {
+            const sim = rt.app?.sim;
+            if (!sim) return errResult('Sim channel is not initialized yet.');
+            abortActiveMove();
+            sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
+            sim.send({
+              v: PROTOCOL_VERSION,
+              type: 'teleport',
+              pos: outcome.found.jumpTarget.pos,
+              look: [outcome.found.jumpTarget.look[0], outcome.found.jumpTarget.look[1]],
+            });
+          }
+
+          return okResult(outcome.found.response);
+        }),
+    },
+    {
+      name: 'arcward_get_session_capabilities',
+      title: 'Inspect Live Session Capabilities & Hosted Health',
+      description:
+        "Read-only snapshot of live Arcward capabilities: 26/26 curated WASM worldgen generator discovery (+ 27+ fallback), O'Neill Option B 3L+3W safe-strip status, bare-/ traversal/craft/autopilot/share launcher state, and optional hosted GET /health build/commit metadata.",
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          includeHealth: {
+            type: 'boolean',
+            description:
+              'When true, fetches same-origin GET /health for hosted build/commit metadata (bounded timeout, never throws offline). Defaults to false.',
+          },
+        },
+      },
+      execute: (args) =>
+        runTool('arcward_get_session_capabilities', async () => {
+          const rateErr = guardObserveRate('arcward_get_session_capabilities');
+          if (rateErr) return rateErr;
+          const includeHealth = args.includeHealth === true;
+          const res = await inspectWebMcpSessionCapabilities({
+            app: rt.app,
+            ...(rt.doc !== undefined ? { doc: rt.doc } : {}),
+            ...(rt.win !== undefined ? { win: rt.win } : {}),
+            liveActivity: rt.getLiveActivity ? rt.getLiveActivity() : null,
+            includeHealth,
+            ...(rt.fetchFn !== undefined ? { fetchFn: rt.fetchFn } : {}),
+          });
+          return okResult(res);
         }),
     },
   ];

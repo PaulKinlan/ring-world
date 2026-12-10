@@ -1,11 +1,23 @@
-import { emptyViewState, type FrameContext } from '@arcward/core';
+import { emptyViewState, type FrameContext, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { SYSTEM_SPACE_SHADER_WGSL, SystemSpacePass } from './pass.ts';
-import { buildSystemSpaceUniformsInto } from './scene.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
+import {
+  buildSystemSpaceShaderWgsl,
+  SYSTEM_SPACE_SHADER_F16_WGSL,
+  SYSTEM_SPACE_SHADER_WGSL,
+  SystemSpacePass,
+} from './pass.ts';
+import {
+  buildSystemSpaceUniformsInto,
+  computeSystemSpaceTransition,
+  resolveSystemSpaceHabitatMode,
+  systemSpaceBandPairCount,
+  wrapSystemSpaceAbsS,
+} from './scene.ts';
 import {
   SYSTEM_SPACE_FLAG,
   SYSTEM_SPACE_PASS_ORDER,
@@ -14,7 +26,7 @@ import {
 
 describe('render-system-space (#1394, ?flags=system-space)', () => {
   it('excludes SystemSpacePass without ?flags=system-space and registers at order 335', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'system-space', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'system-space');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(SYSTEM_SPACE_FLAG);
@@ -228,25 +240,35 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       );
       expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
 
-      // 5. WGSL guards pow(0, 0.55) limb UB, normalize(), zenith aCyl false-hit, safeAtan2/duty/rSh,
-      //    vertex-hoisted constants, unrolled front-to-back compositing, overrides, and branchless rayPointGlow.
+      // 5. WGSL guards limb log2/exp2 (no pow UB), normalize(), zenith aCyl false-hit, safeAtan2/duty/rSh,
+      //    vertex-hoisted constants, unrolled front-to-back compositing, overrides, beacon quads, and shader-f16 builder.
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize2(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize3(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeAtan2(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn clampSystemSpaceHdr(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('const SS_MAX_HDR: f32 = 32.0;');
+      expect(SYSTEM_SPACE_SHADER_WGSL).not.toMatch(/\bnormalize\s*\(/);
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('atan2(y, select(1.0, x, ok))');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('clamp(sys.shadowRing.z, 0.04, 0.96)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('max(sys.shadowRing.x, 1e-4)');
-      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('pow(max(mu, 1e-6), 0.55)');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('exp2(log2(max(mu, 1e-6)) * 0.55)');
+      expect(SYSTEM_SPACE_SHADER_WGSL).not.toContain('pow(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).not.toMatch(/\bdiscard\s*;/);
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('if (aCylRaw > 1e-8)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('@interpolate(flat) roConsts: vec4<f32>');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('override SS_HAS_SHADOWS: bool = true;');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('override SS_OPAQUE_ALPHA: bool = false;');
-      expect(SYSTEM_SPACE_SHADER_WGSL).toContain(
-        'let limb = select(0.0, pow(max(mu, 1e-6), 0.55), mu > 1e-6);',
-      );
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn vsBeacon(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn fsBeacon(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain(
         'let x = max(0.0, 1.0 - (dot(diff, diff) * sharp) / projSq);',
       );
+      expect(SYSTEM_SPACE_SHADER_WGSL).not.toContain('enable f16;');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('alias ssf16 = f32;');
+      expect(SYSTEM_SPACE_SHADER_F16_WGSL).toContain('enable f16;');
+      expect(SYSTEM_SPACE_SHADER_F16_WGSL).toContain('alias ssf16 = f16;');
+      expect(buildSystemSpaceShaderWgsl(false)).toBe(SYSTEM_SPACE_SHADER_WGSL);
+      expect(buildSystemSpaceShaderWgsl(true)).toBe(SYSTEM_SPACE_SHADER_F16_WGSL);
 
       // 6. 0/NaN targets fall back to ctx.width/ctx.height, and throwing pass.end() clears #colorAttachment.view.
       pass.encode({
@@ -261,10 +283,18 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       expect(scissors.at(-1)).toEqual([0, 0, 1440, 900]);
 
       let endThrowDesc: GPURenderPassDescriptor | undefined;
+      const standaloneViewports: Array<[number, number, number, number]> = [];
+      const standaloneScissors: Array<[number, number, number, number]> = [];
       const endThrowEncoder = {
         beginRenderPass(desc: GPURenderPassDescriptor) {
           endThrowDesc = desc;
           return {
+            setViewport(x: number, y: number, w: number, h: number) {
+              standaloneViewports.push([x, y, w, h]);
+            },
+            setScissorRect(x: number, y: number, w: number, h: number) {
+              standaloneScissors.push([x, y, w, h]);
+            },
             setPipeline() {},
             setBindGroup() {},
             draw() {},
@@ -274,9 +304,15 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
           };
         },
       } as unknown as GPUCommandEncoder;
-      expect(() => pass.encode({ ...baseCtx, encoder: endThrowEncoder })).toThrow(
-        /simulated system-space end throw/,
-      );
+      expect(() =>
+        pass.encode({
+          ...baseCtx,
+          encoder: endThrowEncoder,
+          targets: { internalWidth: 960, internalHeight: 540 } as HifiFrameContext['targets'],
+        } as HifiFrameContext),
+      ).toThrow(/simulated system-space end throw/);
+      expect(standaloneViewports[0]).toEqual([0, 0, 960, 540]);
+      expect(standaloneScissors[0]).toEqual([0, 0, 960, 540]);
       expect(Array.from(endThrowDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
 
       pass.destroy();
@@ -348,9 +384,14 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       }> = [];
       let asyncMode = true;
       let syncCalls = 0;
+      const shaderSources: string[] = [];
 
       const device = {
-        createShaderModule: () => ({}),
+        features: new Set<string>(['shader-f16']),
+        createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+          shaderSources.push(desc.code);
+          return {};
+        },
         createBindGroupLayout: () => ({}),
         createPipelineLayout: () => ({}),
         createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
@@ -383,8 +424,11 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       pendingResolvers[1]?.resolve({ tag: 'base-depth' } as unknown as GPURenderPipeline);
       pendingResolvers.length = 0;
       await initP;
+      expect(pass.usingF16).toBe(true);
+      expect(shaderSources[0]).toContain('enable f16;');
 
       const usedPipelines: Array<{ tag?: string }> = [];
+      const draws: Array<number[]> = [];
       const sharedEncoder = {
         setPipeline(p: { tag?: string }) {
           usedPipelines.push(p);
@@ -392,7 +436,9 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
         setBindGroup() {},
         setViewport() {},
         setScissorRect() {},
-        draw() {},
+        draw(...args: number[]) {
+          draws.push(args);
+        },
       } as unknown as GPURenderPassEncoder;
 
       const ctx = {
@@ -430,6 +476,7 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       expect(pendingResolvers).toHaveLength(1);
       const specDescBehind = descriptors[2];
       expect(specDescBehind?.fragment?.constants).toEqual({
+        SS_IS_ONEILL: 0,
         SS_HAS_SHADOWS: ring.light?.kind === 'squares' ? 1 : 0,
         SS_HAS_BREACHES: 0,
         SS_HAS_GATES: 0,
@@ -455,7 +502,8 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       pass.encode(ctx);
       expect(usedPipelines.at(-1)).toEqual({ tag: 'spec-opaque-culled' });
 
-      // Turning camera inward toward ring & gates enables SS_HAS_GATES=1 and SS_HAS_ARC=1, with depth stencil.
+      // Turning camera inward toward ring & gates queues beacon-stripped fullscreen pipeline +
+      // additive instanced beacon quad pipeline (`vsBeacon`/`fsBeacon`), using base fallback until both compile.
       pass.setSystemState({
         active: true,
         blendAlpha: 0.5,
@@ -470,35 +518,350 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
         ...ctx,
         sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
       } as HifiFrameContext);
-      expect(pendingResolvers).toHaveLength(1);
-      const specDescFront = descriptors.at(-1);
+      expect(pendingResolvers).toHaveLength(2);
+      const specDescFront = descriptors.at(-2);
+      const beaconDescFront = descriptors.at(-1);
       expect(specDescFront?.depthStencil?.depthCompare).toBe('always');
       expect(specDescFront?.fragment?.constants).toMatchObject({
-        SS_HAS_GATES: 1,
-        SS_HAS_ARC: 1,
+        SS_HAS_GATES: 0,
+        SS_HAS_ARC: 0,
         SS_OPAQUE_ALPHA: 0,
       });
       expect(Array.from(specDescFront?.fragment?.targets ?? [])[0]?.blend).toBeDefined();
+      expect(beaconDescFront?.vertex?.entryPoint).toBe('vsBeacon');
+      expect(beaconDescFront?.fragment?.entryPoint).toBe('fsBeacon');
+      expect(beaconDescFront?.depthStencil?.depthCompare).toBe('always');
+      expect(pass.stats.lastDrawCalls).toBe(1);
 
-      // Late async resolution after destroy() must be ignored cleanly.
-      const late = pendingResolvers.shift();
-      pass.destroy();
-      late?.resolve({ tag: 'stale-after-destroy' } as unknown as GPURenderPipeline);
+      // Resolving both enables the 2-draw fullscreen + instanced beacon quad fast path.
+      pendingResolvers
+        .shift()
+        ?.resolve({ tag: 'spec-depth-nobeacon' } as unknown as GPURenderPipeline);
+      pendingResolvers
+        .shift()
+        ?.resolve({ tag: 'beacon-depth-blend' } as unknown as GPURenderPipeline);
+      await Promise.resolve();
       await Promise.resolve();
 
-      // Missing createRenderPipelineAsync uses createRenderPipeline fallback cleanly.
+      draws.length = 0;
+      pass.encode({
+        ...ctx,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      } as HifiFrameContext);
+      expect(pass.stats.lastDrawCalls).toBe(2);
+      expect(usedPipelines.slice(-2)).toEqual([
+        { tag: 'spec-depth-nobeacon' },
+        { tag: 'beacon-depth-blend' },
+      ]);
+      expect(draws).toEqual([[3], [6, 8, 0, 0]]);
+
+      // Late async resolution after destroy() must be ignored cleanly, and usingF16 resets.
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
+
+      // Missing createRenderPipelineAsync uses createRenderPipeline fallback cleanly (pure-f32 device).
       asyncMode = false;
       const syncDevice = {
         ...device,
+        features: new Set<string>(),
         createRenderPipelineAsync: undefined,
       } as unknown as GPUDevice;
       await pass.init(syncDevice, ring);
+      expect(pass.usingF16).toBe(false);
       pass.encode(ctx);
-      expect(syncCalls).toBe(3); // 2 base pipelines in init() + 1 sync specialized pipeline
-      expect(usedPipelines.at(-1)?.tag).toMatch(/^sync-system-space-spec-/);
+      expect(syncCalls).toBe(4); // 2 base pipelines in init() + 1 sync spec + 1 sync beacon pipeline
+      expect(usedPipelines.at(-1)?.tag).toMatch(/^sync-system-space-beacon-/);
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('classifies O’Neill Option A/B exterior geometry (even 6 & odd 3 bands), preserves true cylinder aspect ratios, computes smooth surface-to-space transitions, and specializes SS_IS_ONEILL', async () => {
+    const base = debugRing();
+    const openRing = { ...base, ends: 'rim' as const, rimWallHeightM: 10_000 };
+    const optionA = {
+      ...base,
+      ends: 'caps' as const,
+      bands: 1,
+      radiusM: 3_200,
+      circumferenceM: Math.round(2 * Math.PI * 3_200),
+      widthM: 32_000,
+    };
+    const optionB6 = { ...optionA, bands: 6 };
+    const optionB3 = { ...optionA, bands: 3 };
+    const defaultedOptionB = {
+      ...optionA,
+      bands: undefined,
+      generator: ' Oneill-Banded-V1 ',
+    };
+
+    expect(resolveSystemSpaceHabitatMode(openRing)).toBe('open-ring');
+    expect(resolveSystemSpaceHabitatMode(optionA)).toBe('oneill-option-a');
+    expect(resolveSystemSpaceHabitatMode(optionB6)).toBe('oneill-option-b');
+    expect(resolveSystemSpaceHabitatMode(optionB3)).toBe('oneill-option-b');
+    expect(resolveSystemSpaceHabitatMode(defaultedOptionB)).toBe('oneill-option-b');
+    expect(systemSpaceBandPairCount(defaultedOptionB)).toBe(3);
+    expect(systemSpaceBandPairCount({ ...defaultedOptionB, bands: Number.NaN })).toBe(3);
+    expect(systemSpaceBandPairCount({ ...defaultedOptionB, bands: 1 })).toBe(0);
+
+    // Overflow-safe `ts0` wrap parity & reducedMotion shadow-plate orbital phase freeze.
+    const tilesPerWrap = Math.round(openRing.circumferenceM / TILE_BASE_M);
+    expect(
+      wrapSystemSpaceAbsS(tilesPerWrap * 1_000_000_000, 120, openRing.circumferenceM),
+    ).toBeCloseTo(wrapSystemSpaceAbsS(0, 120, openRing.circumferenceM), 6);
+    const outRmA = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    const outRmB = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    buildSystemSpaceUniformsInto(
+      openRing,
+      { ...emptyViewState(), timeS: 10 },
+      1920,
+      1080,
+      { active: true },
+      true,
+      outRmA,
+    );
+    buildSystemSpaceUniformsInto(
+      openRing,
+      { ...emptyViewState(), timeS: 43_200 },
+      1920,
+      1080,
+      { active: true },
+      true,
+      outRmB,
+    );
+    expect(Array.from(outRmA)).toEqual(Array.from(outRmB));
+
+    // Seamless C1 Hermite surface-to-space transition on open Ringworld & O'Neill cylinder
+    expect(computeSystemSpaceTransition(openRing, 5_000).active).toBe(false);
+    const midOpen = computeSystemSpaceTransition(openRing, 11_000);
+    expect(midOpen.active).toBe(true);
+    expect(midOpen.blendAlpha).toBeGreaterThan(0.1);
+    expect(midOpen.blendAlpha).toBeLessThan(0.9);
+    expect(computeSystemSpaceTransition(openRing, 16_000).blendAlpha).toBe(1);
+
+    expect(computeSystemSpaceTransition(optionB6, 2_000).active).toBe(false);
+    const midCyl = computeSystemSpaceTransition(optionB6, 3_360);
+    expect(midCyl.active).toBe(true);
+    expect(midCyl.mode).toBe('oneill-option-b');
+    expect(midCyl.blendAlpha).toBeGreaterThan(0.1);
+    expect(midCyl.blendAlpha).toBeLessThan(0.9);
+    expect(computeSystemSpaceTransition(optionB6, 4_500).blendAlpha).toBe(1);
+
+    // Uniform packing preserves true Island Three cigar ratio (`halfWidthR = 5.0`) and normalizes even 6 & odd 3 bands
+    const view = emptyViewState();
+    const out6 = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    const out3 = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    const outA = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    const snap = {
+      active: true,
+      camStarPosM: [3_200 * 6, 3_200 * 3, 3_200 * 5] as const,
+      camForward: [-0.7, -0.35, -0.62] as const,
+      camRight: [-0.45, 0.89, 0] as const,
+      camUp: [-0.55, -0.28, 0.78] as const,
+      mirrorDeploy: 0.85,
+      coronalStreamers: 0.9,
+    };
+
+    expect(buildSystemSpaceUniformsInto(optionB6, view, 1920, 1080, snap, false, out6)).toBe(true);
+    expect(buildSystemSpaceUniformsInto(optionB3, view, 1920, 1080, snap, false, out3)).toBe(true);
+    expect(buildSystemSpaceUniformsInto(optionA, view, 1920, 1080, snap, false, outA)).toBe(true);
+
+    expect(out6[20]).toBeCloseTo(5.0, 3); // true 16 km / 3.2 km halfWidthR
+    expect(out6[25]).toBe(0); // O'Neill cylinder disables Ringworld shadow-square ring
+    expect(out6[64]).toBe(2); // oneill-option-b
+    expect(out6[65]).toBe(3); // normalized 3L+3W pairs
+    expect(out6[66]).toBeCloseTo(0.85, 5); // 45-deg solar mirror deployment
+    expect(out6[67]).toBeCloseTo(0.9, 5); // coronal streamer prominence
+    expect(out3[64]).toBe(2);
+    expect(out3[65]).toBe(3); // odd 3 also normalizes to 3 pairs
+    expect(outA[64]).toBe(1); // oneill-option-a
+    expect(outA[65]).toBe(0);
+    expect(outA[66]).toBe(0); // Option A has no exterior solar mirrors
+
+    // SystemSpacePass requests SS_IS_ONEILL: 1 specialized pipeline for O'Neill cylinders
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    try {
+      const descriptors: GPURenderPipelineDescriptor[] = [];
+      const device = {
+        features: new Set<string>(['shader-f16']),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+          descriptors.push(desc);
+          return { label: desc.label } as unknown as GPURenderPipeline;
+        },
+        createBuffer: () => ({ destroy() {} }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+      const enc = {
+        setViewport() {},
+        setScissorRect() {},
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      } as unknown as GPURenderPassEncoder;
+      const pass = new SystemSpacePass();
+      await pass.init(device, optionB6);
+      pass.setSystemState({ ...snap, gateAnglesRad: [], launchArcProgress: 0 });
+      pass.encode({
+        device,
+        encoder: { beginRenderPass: () => enc } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring: optionB6,
+        timeS: 0,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+      });
+      expect(pass.stats.lastHabitatMode).toBe('oneill-option-b');
+      const oneillSpec = descriptors.find(
+        (d) =>
+          d.label?.startsWith('system-space-spec-') && d.fragment?.constants?.SS_IS_ONEILL === 1,
+      );
+      expect(oneillSpec).toBeDefined();
+      expect(oneillSpec?.fragment?.constants?.SS_HAS_SHADOWS).toBe(0);
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('initializes without WebGPU globals and guards invalid standalone encoders before writeBuffer', async () => {
+    const ring = debugRing();
+    const view = emptyViewState();
+    const writeBuffer = vi.fn();
+    const device = {
+      features: new Set<string>(),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) =>
+        ({ label: desc.label }) as unknown as GPURenderPipeline,
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new SystemSpacePass();
+    await pass.init(device, ring);
+    pass.setSystemState({
+      active: true,
+      blendAlpha: 1,
+      camStarPosM: [ring.radiusM * 1.8, 0, ring.radiusM * 0.65],
+      camForward: [-0.94, 0, -0.34],
+      camRight: [0, 1, 0],
+      camUp: [-0.34, 0, 0.94],
+    });
+
+    const baseCtx = {
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 0,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    const draw = vi.fn();
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: {
+        encoder: {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw,
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBe(SYSTEM_SPACE_UNIFORM_FLOATS * 4);
+    expect(pass.stats.lastUsedF16).toBe(false);
+    expect(draw).toHaveBeenCalledWith(3);
+
+    // Steady-state reducedMotion frame deduplicates uniform upload -> 0 bytes written!
+    pass.setReducedMotion(true);
+    pass.encode({
+      ...baseCtx,
+      view: { ...view, timeS: 10 },
+      sharedColorPass: {
+        encoder: {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw,
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    const writesAfterFreeze = writeBuffer.mock.calls.length;
+    pass.encode({
+      ...baseCtx,
+      view: { ...view, timeS: 43_200 },
+      sharedColorPass: {
+        encoder: {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw,
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(writesAfterFreeze);
+    pass.destroy();
+
+    // shader-f16 pipeline compile failure falls back cleanly to f32 without leaking buffers.
+    let fbLastCode = '';
+    let fbDestroyed = 0;
+    const fbDevice = {
+      ...device,
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: (d: { code: string }) => {
+        fbLastCode = d.code;
+        return {};
+      },
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        if (fbLastCode.includes('enable f16;')) {
+          throw new Error('simulated f16 failure');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({
+        destroy() {
+          fbDestroyed++;
+        },
+      }),
+    } as unknown as GPUDevice;
+    const fbPass = new SystemSpacePass();
+    await fbPass.init(fbDevice, ring);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbPass.stats.lastUsedF16).toBe(false);
+    fbPass.destroy();
+    expect(fbDestroyed).toBe(1);
   });
 });

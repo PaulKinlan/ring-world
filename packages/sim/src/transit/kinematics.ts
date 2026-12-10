@@ -12,6 +12,11 @@ import {
   type TransitFlickerSample,
   type TransitRideDirection,
 } from './types.ts';
+import {
+  evalRideStepWasmInto,
+  evalRideTrajectoryBatchWasmInto,
+  type TransitTrajectoryBuffers,
+} from './wasm/index.ts';
 
 const TUBE_CLEARANCE_M = 2.5;
 const RIM_CAR_EYE_M = 3.2;
@@ -26,6 +31,17 @@ const lightCenter = createLightSample();
 const lightMinus = createLightSample();
 const lightPlus = createLightSample();
 const scratchFromPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchPoseTelemetry = {
+  dsDerivScale: 0,
+  duDerivScale: 0,
+  physSpeedS: 0,
+  effectiveG: 0,
+  visualSpeed: 0,
+  dsHop: 0,
+  duHop: 0,
+};
+const batchTempPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const batchTempLook = { yaw: 0, pitch: 0 };
 
 function clampUnit(x: number): number {
   if (!Number.isFinite(x) || x <= 0) return 0;
@@ -184,6 +200,68 @@ export function isWeightlessRegime(effectiveG: number): boolean {
  * Handles `s = 0` seam wrap via `deltaPosS` + `wrapPos` and guarantees finite outputs.
  */
 export function sampleCompressedRidePose(
+  ring: Pick<RingSpec, 'circumferenceM' | 'widthM'> &
+    Partial<Pick<RingSpec, 'radiusM' | 'gravityG' | 'spinMps'>>,
+  fromPos: RingPos,
+  toPos: RingPos,
+  hopFrac: number,
+  fromSurfaceH: number,
+  toSurfaceH: number,
+  fromVaultH: number,
+  toVaultH: number,
+  isRimHop: boolean,
+  outPos: RingPos,
+  outLook: { yaw: number; pitch: number },
+  eyeHeightM = TRANSIT_DEFAULT_EYE_HEIGHT_M,
+  outDeriv?: { dsDerivScale: number; duDerivScale: number },
+): { dsDerivScale: number; duDerivScale: number } {
+  if (
+    evalRideStepWasmInto(
+      ring as Pick<RingSpec, 'circumferenceM' | 'widthM' | 'radiusM' | 'gravityG' | 'spinMps'>,
+      fromPos,
+      toPos,
+      hopFrac,
+      fromSurfaceH,
+      toSurfaceH,
+      fromVaultH,
+      toVaultH,
+      isRimHop,
+      eyeHeightM,
+      1,
+      outPos,
+      outLook,
+      scratchPoseTelemetry,
+    )
+  ) {
+    if (outDeriv) {
+      outDeriv.dsDerivScale = scratchPoseTelemetry.dsDerivScale;
+      outDeriv.duDerivScale = scratchPoseTelemetry.duDerivScale;
+      return outDeriv;
+    }
+    return {
+      dsDerivScale: scratchPoseTelemetry.dsDerivScale,
+      duDerivScale: scratchPoseTelemetry.duDerivScale,
+    };
+  }
+  return sampleCompressedRidePoseTs(
+    ring,
+    fromPos,
+    toPos,
+    hopFrac,
+    fromSurfaceH,
+    toSurfaceH,
+    fromVaultH,
+    toVaultH,
+    isRimHop,
+    outPos,
+    outLook,
+    eyeHeightM,
+    outDeriv,
+  );
+}
+
+/** Pure TypeScript fallback for `sampleCompressedRidePose`. */
+export function sampleCompressedRidePoseTs(
   ring: Pick<RingSpec, 'circumferenceM' | 'widthM'>,
   fromPos: RingPos,
   toPos: RingPos,
@@ -398,4 +476,113 @@ export function sampleShadowFlickerInto(
   target.safePulseGain = clamped ? maxSafeHz / flickerHz : 1;
   target.epilepsySafeClamped = clamped;
   return target;
+}
+
+/** Pure TypeScript batch trajectory evaluator matching `evalRideTrajectoryBatchWasmInto`. */
+export function sampleCompressedRideTrajectoryTs(
+  ring: Pick<RingSpec, 'circumferenceM' | 'widthM' | 'radiusM' | 'gravityG' | 'spinMps'>,
+  fromPos: RingPos,
+  toPos: RingPos,
+  hopFracs: Float64Array,
+  count: number,
+  fromSurfaceH: number,
+  toSurfaceH: number,
+  fromVaultH: number,
+  toVaultH: number,
+  isRimHop: boolean,
+  eyeHeightM: number,
+  _hopDurS: number,
+  out: TransitTrajectoryBuffers,
+): void {
+  const n = Math.min(count, hopFracs.length, out.ts0.length);
+  const dir = computeTransitDirection(ring, fromPos, toPos);
+  for (let i = 0; i < n; i++) {
+    const f = hopFracs[i] ?? 0;
+    sampleCompressedRidePoseTs(
+      ring,
+      fromPos,
+      toPos,
+      f,
+      fromSurfaceH,
+      toSurfaceH,
+      fromVaultH,
+      toVaultH,
+      isRimHop,
+      batchTempPos,
+      batchTempLook,
+      eyeHeightM,
+    );
+    const clampedF = clampUnit(f);
+    const physSpeed = computePhysicalCarriageSpeedMps(
+      ring,
+      dir,
+      isRimHop,
+      batchTempPos.h,
+      clampedF,
+    );
+    const effG = effectiveGravityG(ring, physSpeed, batchTempPos.h);
+    out.ts0[i] = batchTempPos.ts0;
+    out.s[i] = batchTempPos.s;
+    out.u[i] = batchTempPos.u;
+    out.h[i] = batchTempPos.h;
+    out.yaw[i] = batchTempLook.yaw;
+    out.pitch[i] = batchTempLook.pitch;
+    out.physSpeedMps[i] = Number.isFinite(physSpeed) ? physSpeed : 0;
+    out.effectiveG[i] = Number.isFinite(effG) ? effG : 0;
+  }
+}
+
+/**
+ * Evaluates a batch of compressed-ride trajectory samples (`<= 1024`) via WAT/WASM when active,
+ * falling back seamlessly to `sampleCompressedRideTrajectoryTs`. Zero allocations.
+ */
+export function sampleCompressedRideTrajectory(
+  ring: Pick<RingSpec, 'circumferenceM' | 'widthM' | 'radiusM' | 'gravityG' | 'spinMps'>,
+  fromPos: RingPos,
+  toPos: RingPos,
+  hopFracs: Float64Array,
+  count: number,
+  fromSurfaceH: number,
+  toSurfaceH: number,
+  fromVaultH: number,
+  toVaultH: number,
+  isRimHop: boolean,
+  eyeHeightM: number,
+  hopDurS: number,
+  out: TransitTrajectoryBuffers,
+): void {
+  if (
+    evalRideTrajectoryBatchWasmInto(
+      ring,
+      fromPos,
+      toPos,
+      hopFracs,
+      count,
+      fromSurfaceH,
+      toSurfaceH,
+      fromVaultH,
+      toVaultH,
+      isRimHop,
+      eyeHeightM,
+      hopDurS,
+      out,
+    )
+  ) {
+    return;
+  }
+  sampleCompressedRideTrajectoryTs(
+    ring,
+    fromPos,
+    toPos,
+    hopFracs,
+    count,
+    fromSurfaceH,
+    toSurfaceH,
+    fromVaultH,
+    toVaultH,
+    isRimHop,
+    eyeHeightM,
+    hopDurS,
+    out,
+  );
 }

@@ -11,3 +11,13 @@ export {
   type RingClimate,
   ringClimate,
 } from './climate.ts';
+export {
+  type GeneratorClimateProfile,
+  hasCuratedClimateProfile,
+  isClimatePosInOneillWindow,
+  isOneillOptionBClimateWindow,
+  ONEILL_CLIMATE_WINDOW_MARGIN_FRAC,
+  ONEILL_CLIMATE_WINDOW_RAIN_DAMP,
+  oneillClimateBandPairCount,
+  resolveGeneratorClimateProfile,
+} from './profiles.ts';

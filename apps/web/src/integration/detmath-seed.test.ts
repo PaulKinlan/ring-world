@@ -201,7 +201,16 @@ describe('detmath worker module seeding (#342)', () => {
     const seedSpy = vi.spyOn(detmath, 'seedDetmathWasmModules').mockImplementation(() => {
       throw new Error('simulated seed failure');
     });
+    let portMessages = 0;
+    const onPortMessage = (): void => {
+      queueMicrotask(() => {
+        portMessages += 1;
+      });
+    };
     try {
+      // Register before bootstrapSeededWorker so onEarlyMessage's stopImmediatePropagation()
+      // does not mask delivery counting; microtask ensures onEarlyMessage also completed.
+      ch.port2.addEventListener('message', onPortMessage);
       const done = new Promise<void>((resolveDone) => {
         bootstrapSeededWorker(async () => {
           loadStarted = true;
@@ -221,12 +230,13 @@ describe('detmath worker module seeding (#342)', () => {
       // Duplicate seed arriving while loadAndStart is pending must not be forwarded.
       seedWorkerDetmath(ch.port1);
       ch.port1.postMessage({ v: 1, type: 'init' });
-      // Wait for MessageChannel delivery into onEarlyMessage before releasing importGate.
-      await new Promise((r) => setTimeout(r, 10));
+      await vi.waitFor(() => expect(portMessages).toBeGreaterThanOrEqual(3));
+      ch.port2.removeEventListener('message', onPortMessage);
       releaseImport();
       await done;
       expect(received).toEqual([{ v: 1, type: 'init' }]);
     } finally {
+      ch.port2.removeEventListener('message', onPortMessage);
       seedSpy.mockRestore();
       ch.port1.close();
       ch.port2.close();
@@ -281,5 +291,11 @@ describe('detmath worker module seeding (#342)', () => {
       mc2.port1.close();
       mc2.port2.close();
     }
+  });
+
+  it('rejects prototype-inherited or array seed messages cleanly', () => {
+    const protoMsg = Object.create({ __arcwardDetmathSeed: true, modules: {} });
+    expect(isDetmathSeedMessage(protoMsg)).toBe(false);
+    expect(isDetmathSeedMessage([] as never)).toBe(false);
   });
 });

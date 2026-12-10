@@ -4,6 +4,7 @@ import {
   inThumbZone,
   isPortrait,
   overlaps,
+  PHONE_CSS,
   PHONE_SHORT_SIDE_MAX_PX,
   PHONE_STAY_PANEL_IDS,
   phoneLayoutApplies,
@@ -90,6 +91,7 @@ describe('mobile-layout geometry & viewport guards', () => {
   it('classifies M2-M6 and unknown panels into the phone sheet while keeping HUD/touch controls in place', () => {
     expect(classifyPhonePanel('survey-readout')).toBe('top-centre');
     expect(classifyPhonePanel('controls-hint')).toBe('bottom-centre');
+    expect(classifyPhonePanel('audio-captions')).toBe('bottom-centre');
     for (const id of PHONE_STAY_PANEL_IDS) {
       expect(classifyPhonePanel(id), id).toBe('stay');
     }
@@ -110,5 +112,38 @@ describe('mobile-layout geometry & viewport guards', () => {
     }
     expect(classifyPhonePanel('')).toBe('stay');
     expect(classifyPhonePanel(null)).toBe('stay');
+    expect(classifyPhonePanel(42 as unknown as string)).toBe('stay');
+  });
+
+  it('guards arrays/throwing viewport getters and ships Clean View + forced-colors PHONE_CSS rules', () => {
+    expect(
+      inThumbZone(
+        [] as unknown as { left: number; top: number; right: number; bottom: number },
+        900,
+        400,
+      ),
+    ).toBe(false);
+    const throwingWin = {
+      get innerWidth() {
+        throw new Error('width boom');
+      },
+      get innerHeight() {
+        throw new Error('height boom');
+      },
+      matchMedia: () => ({ matches: true }),
+    } as unknown as Window;
+    expect(isPortrait(throwingWin)).toBe(false);
+    expect(phoneLayoutApplies(throwingWin)).toBe(false);
+
+    expect(PHONE_CSS).not.toContain('!important');
+    expect(PHONE_CSS).toContain('html.aw-clean .aw-ui.aw-phone .aw-phone-top');
+    expect(PHONE_CSS).toContain('body.aw-clean .aw-ui.aw-phone .aw-phone-top');
+    expect(PHONE_CSS).toContain('.aw-clean .aw-ui.aw-phone .aw-phone-top');
+    const fcBlock = PHONE_CSS.slice(PHONE_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('background: Canvas;');
+    expect(fcBlock).toContain('background: ButtonFace;');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

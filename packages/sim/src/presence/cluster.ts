@@ -1,7 +1,8 @@
 // Exact float64 ring-angle, chord-distance, and deterministic beacon clustering for ring-wide
 // player presence (docs/tasks/sky-arch-beacons.md, 01-physics-and-scale.md, 21-player-movement-and-camera.md).
 // Pure standard JS: zero Date.now(), zero Math.random(), zero DOM globals (Durable Object safe).
-import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { isValidPresenceSector, wrapPresenceDeltaS } from './option-b.ts';
 import {
   ARCH_CLUSTER_MERGE_PHI_RAD,
   ARCH_MIN_PHI_RAD,
@@ -19,7 +20,11 @@ const TWO_PI = Math.PI * 2;
 const FLAG_OVERHEAD_ARCH = 1;
 const FLAG_HAS_RALLY = 2;
 const FLAG_EXACT_POS = 4;
-const WASM_CLUSTER_THRESHOLD = 512;
+// Below 2048 unique sector groups, the JS string-key aggregation and sorting stages dominate
+// clusterPresenceBeacons (~97.5% of runtime), so copying 8-10 scratch TypedArrays across the
+// WASM boundary for a ~7 us projection slice is net slower (~0.82x). Above 2048 groups,
+// amortised WASM projection wins cleanly.
+const WASM_CLUSTER_THRESHOLD = 2048;
 const MAX_HEARTBEAT_COUNT = Number.MAX_SAFE_INTEGER;
 
 function computeViewerSNorm(viewerPos: RingPos, tiles: number): number {
@@ -31,12 +36,16 @@ function computeViewerSNorm(viewerPos: RingPos, tiles: number): number {
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
   return (
-    Boolean(pos && typeof pos === 'object') &&
-    Number.isFinite(pos?.ts0) &&
-    Number.isFinite(pos?.s) &&
-    Number.isFinite(pos?.u) &&
-    Number.isFinite(pos?.h)
+    Object.hasOwn(pos, 'ts0') &&
+    Object.hasOwn(pos, 's') &&
+    Object.hasOwn(pos, 'u') &&
+    Object.hasOwn(pos, 'h') &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
   );
 }
 
@@ -119,7 +128,10 @@ export function angularOffsetAndChordM(
     return { phiRad: 0, chordDistanceM: Number.NaN };
   }
   const R = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : C / TWO_PI;
-  const ds = deltaPosS(viewerPos, targetPos, C);
+  const ds = wrapPresenceDeltaS(viewerPos, targetPos, C);
+  if (!Number.isFinite(ds)) {
+    return { phiRad: 0, chordDistanceM: Number.NaN };
+  }
   const phiRad = wrapPhiRad((ds / C) * TWO_PI);
   const arcChordM = 2 * R * Math.sin(Math.abs(phiRad) * 0.5);
   const du = targetPos.u - viewerPos.u;
@@ -462,9 +474,9 @@ function aggregateHeartbeats(
 
   for (let i = 0; i < hbLen; i++) {
     const hb = heartbeats[i];
-    if (!hb) continue;
+    if (!hb || typeof hb !== 'object') continue;
     const sector = hb.sector;
-    if (typeof sector !== 'string' || sector.length === 0) continue;
+    if (!isValidPresenceSector(sector)) continue;
 
     const activity = hb.activity;
     let actKind: number;
@@ -637,7 +649,7 @@ function runClusteringCore(
       for (let idx = 0; idx < groupCount; idx++) {
         const exactPos = exacts[idx];
         if (exactPos !== null && exactPos !== undefined) {
-          const ds = deltaPosS(viewerPos, exactPos, C);
+          const ds = wrapPresenceDeltaS(viewerPos, exactPos, C);
           const du = exactPos.u - viewerU;
           if (Number.isFinite(ds) && Number.isFinite(du)) {
             phis[idx] = wrapPhiRad(ds * invC);
@@ -683,7 +695,7 @@ function runClusteringCore(
       let du: number;
       const exactPos = exacts[idx];
       if (exactPos !== null && exactPos !== undefined) {
-        const ds = deltaPosS(viewerPos, exactPos, C);
+        const ds = wrapPresenceDeltaS(viewerPos, exactPos, C);
         if (!Number.isFinite(ds)) continue;
         phiRad = wrapPhiRad(ds * invC);
         du = exactPos.u - viewerU;

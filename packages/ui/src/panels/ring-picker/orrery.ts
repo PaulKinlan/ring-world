@@ -39,9 +39,23 @@ export function formatArchAngularWidth(deg: number): string {
   if (!Number.isFinite(deg) || deg <= 0) return '0°';
   if (deg >= 1) return `${deg.toFixed(1)}°`;
   const arcmin = deg * 60;
+  if (arcmin >= 59.95) return '1.0°';
   if (arcmin >= 1) return `${arcmin.toFixed(1)}'`;
   const arcsec = arcmin * 60;
+  if (arcsec >= 59.95) return "1.0'";
   return `${arcsec.toFixed(1)}"`;
+}
+
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function wrapUnit(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  if (value >= 0 && value < 1) return value === 0 ? 0 : value;
+  const wrapped = ((value % 1) + 1) % 1;
+  return wrapped >= 1 || wrapped === 0 ? 0 : wrapped;
 }
 
 /** Computes exact 2D ring cross-section coordinates for the observer, star phase, and sightline. */
@@ -56,19 +70,23 @@ export function computeOrreryGeometry(
   const observerX = cx;
   const observerY = cy + ORRERY_RING_R;
 
-  const rawYaw = look?.[0];
-  const rawPitch = look?.[1];
-  const yawRad = (rawYaw !== undefined && Number.isFinite(rawYaw) ? rawYaw : 0) * DEG_TO_RAD;
+  const safeLook = Array.isArray(look) ? look : undefined;
+  const rawYaw = safeLook && Object.hasOwn(safeLook, 0) ? safeLook[0] : undefined;
+  const rawPitch = safeLook && Object.hasOwn(safeLook, 1) ? safeLook[1] : undefined;
+  const yawRad = (typeof rawYaw === 'number' && Number.isFinite(rawYaw) ? rawYaw : 0) * DEG_TO_RAD;
   const pitchRad =
-    (rawPitch !== undefined && Number.isFinite(rawPitch) ? rawPitch : 0) * DEG_TO_RAD;
+    (typeof rawPitch === 'number' && Number.isFinite(rawPitch) ? rawPitch : 0) * DEG_TO_RAD;
   const cp = Math.cos(pitchRad);
   const dx = cp * Math.cos(yawRad);
   const dy = cp * Math.sin(yawRad);
   const dz = Math.sin(pitchRad);
 
-  const safeRing = ring && typeof ring === 'object' ? ring : { radiusM: 1, widthM: 0 };
-  const R = Number.isFinite(safeRing.radiusM) && safeRing.radiusM > 0 ? safeRing.radiusM : 1;
-  const widthM = Number.isFinite(safeRing.widthM) && safeRing.widthM > 0 ? safeRing.widthM : 0;
+  const rawRadius = own(ring, 'radiusM');
+  const rawWidth = own(ring, 'widthM');
+  const R =
+    typeof rawRadius === 'number' && Number.isFinite(rawRadius) && rawRadius > 0 ? rawRadius : 1;
+  const widthM =
+    typeof rawWidth === 'number' && Number.isFinite(rawWidth) && rawWidth > 0 ? rawWidth : 0;
   const halfWOverR = (widthM * 0.5) / R;
   const a2 = dx * dx + dz * dz;
 
@@ -85,11 +103,12 @@ export function computeOrreryGeometry(
     const hitZ = -1 + tArch * dz;
     const lateralOverR = Math.abs(tArch * dy);
     const candidateDist = tArch * R;
-    if (lateralOverR <= halfWOverR && Number.isFinite(candidateDist)) {
+    if (widthM > 0 && lateralOverR <= halfWOverR && Number.isFinite(candidateDist)) {
       hitsArch = true;
       chordDistanceM = candidateDist;
       const phi = Math.atan2(hitX, -hitZ);
-      archPhiDeg = phi * RAD_TO_DEG;
+      const phiDeg = phi * RAD_TO_DEG;
+      archPhiDeg = phiDeg === 0 ? 0 : phiDeg;
       rayEndX = cx + hitX * ORRERY_RING_R;
       rayEndY = cy - hitZ * ORRERY_RING_R;
     } else {
@@ -104,19 +123,24 @@ export function computeOrreryGeometry(
     rayEndY = observerY - dz * 14;
   }
 
-  const refDistM = chordDistanceM ?? 2 * R;
+  const halfWidthOverRef =
+    widthM > 0
+      ? chordDistanceM !== null && Number.isFinite(chordDistanceM) && chordDistanceM > 0
+        ? (widthM * 0.5) / chordDistanceM
+        : (widthM / R) * 0.25
+      : 0;
   const archApparentWidthDeg =
-    widthM > 0 && Number.isFinite(refDistM) && refDistM > 0
-      ? 2 * Math.atan((widthM * 0.5) / refDistM) * RAD_TO_DEG
+    Number.isFinite(halfWidthOverRef) && halfWidthOverRef > 0
+      ? 2 * Math.atan(halfWidthOverRef) * RAD_TO_DEG
       : 0;
 
-  const rawF = Number.isFinite(dayFraction) ? dayFraction : 0;
-  const f = ((rawF % 1) + 1) % 1;
+  const f = wrapUnit(dayFraction);
   // Angle around circle starting from bottom (`noon = 0.5` points straight toward observer).
   const phaseRad = (f - 0.5) * TWO_PI;
   const phaseX = cx + Math.sin(phaseRad) * ORRERY_PHASE_R;
   const phaseY = cy + Math.cos(phaseRad) * ORRERY_PHASE_R;
-  const daylight = 0.5 - 0.5 * Math.cos(f * TWO_PI);
+  const rawDaylight = 0.5 - 0.5 * Math.cos(f * TWO_PI);
+  const daylight = rawDaylight === 0 ? 0 : rawDaylight;
 
   const widthLabel = formatArchAngularWidth(archApparentWidthDeg);
   let summary: string;
@@ -126,7 +150,8 @@ export function computeOrreryGeometry(
     let distText = `${Math.round(chordDistanceM)} m`;
     if (typeof formatDist === 'function') {
       try {
-        distText = formatDist(chordDistanceM);
+        const formatted = formatDist(chordDistanceM);
+        if (typeof formatted === 'string' && formatted.trim().length > 0) distText = formatted;
       } catch {
         // Fall back to default metre rounding if custom formatter throws.
       }

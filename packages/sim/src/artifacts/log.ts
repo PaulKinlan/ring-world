@@ -1,18 +1,16 @@
 // Deterministic op-log, placement validation, spatial visibility/chime-audio queries,
 // weathering patina, and atomic snapshot import/export for physical world artifacts (#194).
-import {
-  deltaPosS,
-  normalisePos,
-  type RingKey,
-  type RingPos,
-  type RingSpec,
-  type Water,
-} from '@arcward/core';
+import { deltaPosS, type RingKey, type RingPos, type RingSpec, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { FeatureSource } from '../atlas/state.ts';
 import { type CairnPhrase, isValidCairnPhrase } from '../cairns/phrases.ts';
 import { isSurfaceWater } from '../water/state.ts';
 import { stepRiverBottle } from './advect.ts';
+import {
+  isArtifactPosOnOptionBWindow,
+  isArtifactRingVacuum,
+  normaliseArtifactPosSafe,
+} from './option-b.ts';
 import {
   ARTIFACT_AUTHOR_LOCAL,
   ARTIFACT_COOLDOWN_TICKS,
@@ -43,6 +41,12 @@ import {
   type PlaceChimeRequest,
   type VisibleArtifact,
 } from './types.ts';
+import {
+  type ArtifactSpatialBuffer,
+  createArtifactSpatialBuffer,
+  scanCachedAudibleChimes,
+  scanCachedVisibleArtifacts,
+} from './wasm/runtime.ts';
 
 const MAX_SAFE_RING_COORD = 1e15;
 
@@ -165,13 +169,14 @@ function sanitizeAuthor(author: unknown): string {
 
 function normArtifactPos(pos: RingPos, circumferenceM: number): RingPos {
   if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
-    return normalisePos(clonePos(pos), circumferenceM);
+    return normaliseArtifactPosSafe(pos, circumferenceM);
   }
   return clonePos(pos);
 }
 
 /** Deterministic non-zero uint32 chime tuning seed derived from record identity and placement. */
 export function computeChimeSeed(rec: Pick<ChimeRecord, 'id' | 'seq' | 'pos'>): number {
+  if (!rec || typeof rec.id !== 'string' || !rec.pos) return 1;
   let h = 2166136261 >>> 0;
   for (let i = 0; i < rec.id.length; i++) {
     h ^= rec.id.charCodeAt(i);
@@ -189,11 +194,12 @@ export function computeChimeSeed(rec: Pick<ChimeRecord, 'id' | 'seq' | 'pos'>): 
 
 /** Deterministic weathering patina in `[0, 1]` computed strictly from `simTimeS - createdSimS`. */
 export function computeArtifactPatina(
-  artifact: Pick<ArtifactRecord, 'createdSimS'>,
+  artifact: Pick<ArtifactRecord, 'createdSimS'> | null | undefined,
   simTimeS: number,
   windowS = ARTIFACT_WEATHERING_WINDOW_S,
 ): number {
   if (
+    !artifact ||
     !Number.isFinite(simTimeS) ||
     !Number.isFinite(artifact.createdSimS) ||
     !Number.isFinite(windowS) ||
@@ -221,6 +227,9 @@ function validateCommonPlacement(
   ignoreCooldown: boolean | undefined,
   ctx: ArtifactValidationContext,
 ): { readonly reason: ArtifactRejectReason | null; readonly normPos: RingPos | null } {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec) {
+    return { reason: 'out-of-bounds', normPos: null };
+  }
   if (!isFinitePos(pos) || !isFinitePos(ctx.playerPos)) {
     return { reason: 'invalid-pos', normPos: null };
   }
@@ -237,39 +246,58 @@ function validateCommonPlacement(
   if (!isFinitePos(normPos)) {
     return { reason: 'invalid-pos', normPos: null };
   }
-  const ds = deltaPosS(ctx.playerPos, normPos, C);
-  const du = normPos.u - ctx.playerPos.u;
-  const dh = normPos.h - ctx.playerPos.h;
+  if (isArtifactPosOnOptionBWindow(ctx.spec, normPos)) {
+    return { reason: 'out-of-bounds', normPos: null };
+  }
+
+  const normPlayer = normArtifactPos(ctx.playerPos, C);
+  const ds = deltaPosS(normPlayer, normPos, C);
+  const du = normPos.u - normPlayer.u;
+  const dh = normPos.h - normPlayer.h;
   const distM = Math.hypot(ds, du, dh);
   if (!Number.isFinite(distM) || distM > MAX_ARTIFACT_PLACE_REACH_M + 1e-6) {
     return { reason: 'out-of-reach', normPos: null };
   }
 
-  if (
-    !ignoreCooldown &&
-    (!Number.isFinite(ctx.tick) || ctx.tick - ctx.lastPlaceTick < ARTIFACT_COOLDOWN_TICKS)
-  ) {
-    return { reason: 'cooldown', normPos: null };
+  if (!ignoreCooldown) {
+    const corruptLastTick =
+      ctx.lastPlaceTick !== Number.NEGATIVE_INFINITY && !Number.isFinite(ctx.lastPlaceTick);
+    if (
+      !Number.isFinite(ctx.tick) ||
+      corruptLastTick ||
+      ctx.tick - ctx.lastPlaceTick < ARTIFACT_COOLDOWN_TICKS
+    ) {
+      return { reason: 'cooldown', normPos: null };
+    }
   }
 
   const protectedSq = ARTIFACT_PROTECTED_RADIUS_M * ARTIFACT_PROTECTED_RADIUS_M;
   if (ctx.spawnAnchor && isFinitePos(ctx.spawnAnchor)) {
-    const sDs = deltaPosS(ctx.spawnAnchor, normPos, C);
-    const sDu = normPos.u - ctx.spawnAnchor.u;
-    if (sDs * sDs + sDu * sDu < protectedSq) {
+    const normAnchor = normArtifactPos(ctx.spawnAnchor, C);
+    const sDs = deltaPosS(normAnchor, normPos, C);
+    const sDu = normPos.u - normAnchor.u;
+    if (Number.isFinite(sDs) && sDs * sDs + sDu * sDu < protectedSq) {
       return { reason: 'protected-zone', normPos: null };
     }
   }
 
   if (ctx.featureSource) {
-    const nearby = ctx.featureSource.featuresNear(ctx.spec, normPos, ARTIFACT_PROTECTED_RADIUS_M);
-    for (let i = 0; i < nearby.length; i++) {
-      const f = nearby[i];
-      if (!f || !isFinitePos(f.pos)) continue;
-      const fDs = deltaPosS(f.pos, normPos, C);
-      const fDu = normPos.u - f.pos.u;
-      if (fDs * fDs + fDu * fDu < protectedSq) {
-        return { reason: 'protected-zone', normPos: null };
+    let nearby: ReturnType<FeatureSource['featuresNear']> | null = null;
+    try {
+      nearby = ctx.featureSource.featuresNear(ctx.spec, normPos, ARTIFACT_PROTECTED_RADIUS_M);
+    } catch {
+      nearby = null;
+    }
+    if (Array.isArray(nearby)) {
+      for (let i = 0; i < nearby.length; i++) {
+        const f = nearby[i];
+        if (!f || !isFinitePos(f.pos)) continue;
+        const normFeature = normArtifactPos(f.pos, C);
+        const fDs = deltaPosS(normFeature, normPos, C);
+        const fDu = normPos.u - normFeature.u;
+        if (Number.isFinite(fDs) && fDs * fDs + fDu * fDu < protectedSq) {
+          return { reason: 'protected-zone', normPos: null };
+        }
       }
     }
   }
@@ -283,13 +311,18 @@ export function validateBottlePlacement(
   req: PlaceBottleRequest,
   ctx: ArtifactValidationContext,
 ): ArtifactRejectReason | null {
-  if (!isValidCairnPhrase(req.phrase)) return 'invalid-phrase';
+  if (!req || typeof req !== 'object' || !isValidCairnPhrase(req.phrase)) return 'invalid-phrase';
   const common = validateCommonPlacement(req.pos, req.ignoreCooldown, ctx);
   if (common.reason || !common.normPos) return common.reason ?? 'invalid-pos';
   if (log.bottleCount >= MAX_BOTTLES_PER_RING) return 'capacity';
 
   if (!ctx.water) return 'not-in-water';
-  const sample = ctx.water.waterAt(common.normPos.ts0, common.normPos.s, common.normPos.u);
+  let sample: ReturnType<Water['waterAt']> | null = null;
+  try {
+    sample = ctx.water.waterAt(common.normPos.ts0, common.normPos.s, common.normPos.u);
+  } catch {
+    return 'not-in-water';
+  }
   if (!sample || (sample.kind !== 'river' && sample.kind !== 'stream')) {
     return 'not-in-water';
   }
@@ -305,14 +338,19 @@ export function validateChimePlacement(
   req: PlaceChimeRequest,
   ctx: ArtifactValidationContext,
 ): ArtifactRejectReason | null {
-  if (!isValidChimeScale(req.scale)) return 'invalid-scale';
+  if (!req || typeof req !== 'object' || !isValidChimeScale(req.scale)) return 'invalid-scale';
   if (!isValidChimeMaterial(req.material)) return 'invalid-material';
   const common = validateCommonPlacement(req.pos, req.ignoreCooldown, ctx);
   if (common.reason || !common.normPos) return common.reason ?? 'invalid-pos';
   if (log.chimeCount >= MAX_CHIMES_PER_RING) return 'capacity';
 
   if (ctx.water) {
-    const sample = ctx.water.waterAt(common.normPos.ts0, common.normPos.s, common.normPos.u);
+    let sample: ReturnType<Water['waterAt']> | null = null;
+    try {
+      sample = ctx.water.waterAt(common.normPos.ts0, common.normPos.s, common.normPos.u);
+    } catch {
+      return 'in-water';
+    }
     if (
       sample &&
       isSurfaceWater(sample.kind) &&
@@ -333,6 +371,12 @@ export class RingArtifactLog {
   readonly #ops: ArtifactOp[] = [];
   #nextSeq = 1;
   #dirty = false;
+  #visBuf: ArtifactSpatialBuffer | null = null;
+  readonly #visRecords: ArtifactRecord[] = [];
+  #visDirty = true;
+  #chimeBuf: ArtifactSpatialBuffer | null = null;
+  readonly #chimeRecords: ChimeRecord[] = [];
+  #chimeDirty = true;
 
   constructor(ringKey: RingKey) {
     this.ringKey = ringKey;
@@ -446,6 +490,8 @@ export class RingArtifactLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#visDirty = true;
+    this.#chimeDirty = true;
     obs.count('artifacts.place', 1);
     obs.event('artifacts.place', { id, kind: 'bottle', seq });
     return { bottle: cloneBottle(record), op: cloneOp(op) };
@@ -494,6 +540,8 @@ export class RingArtifactLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#visDirty = true;
+    this.#chimeDirty = true;
     obs.count('artifacts.place', 1);
     obs.event('artifacts.place', { id, kind: 'chime', seq, scale, material });
     return { chime: cloneChime(record), op: cloneOp(op) };
@@ -528,6 +576,8 @@ export class RingArtifactLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#visDirty = true;
+    this.#chimeDirty = true;
     obs.count('artifacts.remove', 1);
     obs.event('artifacts.remove', { id, kind, seq });
     return cloneOp(op);
@@ -538,7 +588,8 @@ export class RingArtifactLog {
    * @returns number of bottles that transitioned to `'beached'` during this step.
    */
   stepDrifting(
-    spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>,
+    spec: Pick<RingSpec, 'circumferenceM' | 'widthM'> &
+      Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>,
     water: Water,
     dtS: number,
   ): number {
@@ -559,8 +610,83 @@ export class RingArtifactLog {
         });
       }
     }
-    if (changed) this.#dirty = true;
+    if (changed) {
+      this.#dirty = true;
+      this.#visDirty = true;
+    }
     return settled;
+  }
+
+  #syncVisible(): ArtifactSpatialBuffer {
+    const needed = Math.max(
+      this.#bottles.size + this.#chimes.size,
+      MAX_BOTTLES_PER_RING + MAX_CHIMES_PER_RING,
+    );
+    let buf = this.#visBuf;
+    if (!buf || buf.ts0.length < needed) {
+      buf = createArtifactSpatialBuffer(needed);
+      this.#visBuf = buf;
+      this.#visDirty = true;
+    }
+    if (this.#visDirty) {
+      let i = 0;
+      for (const b of this.#bottles.values()) {
+        if (i >= buf.ts0.length) break;
+        this.#visRecords[i] = b;
+        buf.ts0[i] = b.pos.ts0;
+        buf.s[i] = b.pos.s;
+        buf.u[i] = b.pos.u;
+        buf.h[i] = b.pos.h;
+        buf.createdSimS[i] = b.createdSimS;
+        buf.kind[i] = 0;
+        i++;
+      }
+      for (const c of this.#chimes.values()) {
+        if (i >= buf.ts0.length) break;
+        this.#visRecords[i] = c;
+        buf.ts0[i] = c.pos.ts0;
+        buf.s[i] = c.pos.s;
+        buf.u[i] = c.pos.u;
+        buf.h[i] = c.pos.h;
+        buf.createdSimS[i] = c.createdSimS;
+        buf.kind[i] = 1;
+        i++;
+      }
+      this.#visRecords.length = i;
+      buf.count = i;
+      buf.version++;
+      this.#visDirty = false;
+    }
+    return buf;
+  }
+
+  #syncChimes(): ArtifactSpatialBuffer {
+    const needed = Math.max(this.#chimes.size, MAX_CHIMES_PER_RING);
+    let buf = this.#chimeBuf;
+    if (!buf || buf.ts0.length < needed) {
+      buf = createArtifactSpatialBuffer(needed);
+      this.#chimeBuf = buf;
+      this.#chimeDirty = true;
+    }
+    if (this.#chimeDirty) {
+      let i = 0;
+      for (const c of this.#chimes.values()) {
+        if (i >= buf.ts0.length) break;
+        this.#chimeRecords[i] = c;
+        buf.ts0[i] = c.pos.ts0;
+        buf.s[i] = c.pos.s;
+        buf.u[i] = c.pos.u;
+        buf.h[i] = c.pos.h;
+        buf.createdSimS[i] = c.createdSimS;
+        buf.kind[i] = 1;
+        i++;
+      }
+      this.#chimeRecords.length = i;
+      buf.count = i;
+      buf.version++;
+      this.#chimeDirty = false;
+    }
+    return buf;
   }
 
   /**
@@ -568,13 +694,16 @@ export class RingArtifactLog {
    * ordered by nearest distance then `id`.
    */
   queryVisible(
-    spec: Pick<RingSpec, 'circumferenceM'>,
+    spec: Pick<RingSpec, 'circumferenceM'> &
+      Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>,
     origin: RingPos,
     simTimeS: number,
     maxCount = 12,
   ): VisibleArtifact[] {
+    if (!spec) return [];
     const C = spec.circumferenceM;
     if (
+      this.count === 0 ||
       !Number.isFinite(C) ||
       C <= 0 ||
       !isFinitePos(origin) ||
@@ -583,24 +712,32 @@ export class RingArtifactLog {
     ) {
       return [];
     }
+    const normOrigin = normArtifactPos(origin, C);
     const limit = Math.floor(maxCount);
+    const buf = this.#syncVisible();
+    const scan = scanCachedVisibleArtifacts(
+      buf,
+      normOrigin.ts0,
+      normOrigin.s,
+      normOrigin.u,
+      normOrigin.h,
+      C,
+      simTimeS,
+      BOTTLE_VISIBLE_RANGE_M,
+      CHIME_VISIBLE_RANGE_M,
+      ARTIFACT_WEATHERING_WINDOW_S,
+    );
     const out: VisibleArtifact[] = [];
-
-    const consider = (rec: ArtifactRecord, rangeM: number) => {
-      const ds = deltaPosS(origin, rec.pos, C);
-      const du = rec.pos.u - origin.u;
-      const dh = rec.pos.h - origin.h;
-      const distM = Math.hypot(ds, du, dh);
-      if (!Number.isFinite(distM) || distM > rangeM) return;
+    for (let k = 0; k < scan.count; k++) {
+      const rec = this.#visRecords[scan.indices[k] as number];
+      if (!rec) continue;
+      if (isArtifactPosOnOptionBWindow(spec, rec.pos)) continue;
       out.push({
         artifact: cloneRecord(rec),
-        distanceM: distM,
-        patina: computeArtifactPatina(rec, simTimeS),
+        distanceM: scan.distancesM[k] as number,
+        patina: scan.patinas[k] as number,
       });
-    };
-
-    for (const b of this.#bottles.values()) consider(b, BOTTLE_VISIBLE_RANGE_M);
-    for (const c of this.#chimes.values()) consider(c, CHIME_VISIBLE_RANGE_M);
+    }
 
     out.sort((a, b) => {
       if (a.distanceM !== b.distanceM) return a.distanceM - b.distanceM;
@@ -613,43 +750,45 @@ export class RingArtifactLog {
   /**
    * Queries audible wind chimes inside `CHIME_AUDIBLE_RANGE_M` (`180 m`) with smooth distance
    * attenuation and camera-frame stereo panning (`right = (-sin(yaw), cos(yaw))`), nearest first.
+   * Honestly silent (`[]`) on airless vacuum rings and excludes Option B glass-bay chimes.
    */
   queryAudibleChimes(
-    spec: Pick<RingSpec, 'circumferenceM'>,
+    spec: Pick<RingSpec, 'circumferenceM'> &
+      Partial<Pick<RingSpec, 'atmosphere' | 'ends' | 'bands' | 'generator'>>,
     listenerPos: RingPos,
     listenerYaw: number,
   ): AudibleChime[] {
-    if (this.#chimes.size === 0) return [];
+    if (!spec || this.#chimes.size === 0) return [];
+    if (isArtifactRingVacuum(spec)) return [];
     const C = spec.circumferenceM;
     if (!Number.isFinite(C) || C <= 0 || !isFinitePos(listenerPos)) return [];
 
+    const normListener = normArtifactPos(listenerPos, C);
     const safeYaw = Number.isFinite(listenerYaw) ? listenerYaw : 0;
     const rx = -Math.sin(safeYaw);
     const ry = Math.cos(safeYaw);
+    const buf = this.#syncChimes();
+    const scan = scanCachedAudibleChimes(
+      buf,
+      normListener.ts0,
+      normListener.s,
+      normListener.u,
+      normListener.h,
+      C,
+      rx,
+      ry,
+      CHIME_AUDIBLE_RANGE_M,
+    );
     const out: AudibleChime[] = [];
-
-    for (const c of this.#chimes.values()) {
-      const ds = deltaPosS(listenerPos, c.pos, C);
-      const du = c.pos.u - listenerPos.u;
-      const dh = c.pos.h - listenerPos.h;
-      const distM = Math.hypot(ds, du, dh);
-      if (!Number.isFinite(distM) || distM >= CHIME_AUDIBLE_RANGE_M) continue;
-
-      const t = Math.max(0, 1 - distM / CHIME_AUDIBLE_RANGE_M);
-      const gain = t * t;
-      const horiz = Math.hypot(ds, du);
-      let pan = 0;
-      if (horiz > 1e-6) {
-        const raw = (ds * rx + du * ry) / horiz;
-        pan = Math.max(-1, Math.min(1, Number.isFinite(raw) ? raw : 0));
-        if (Object.is(pan, -0)) pan = 0;
-      }
-
+    for (let k = 0; k < scan.count; k++) {
+      const c = this.#chimeRecords[scan.indices[k] as number];
+      if (!c) continue;
+      if (isArtifactPosOnOptionBWindow(spec, c.pos)) continue;
       out.push({
         chime: cloneChime(c),
-        distanceM: distM,
-        gain,
-        pan,
+        distanceM: scan.distancesM[k] as number,
+        gain: scan.gains[k] as number,
+        pan: scan.pans[k] as number,
         seed: computeChimeSeed(c),
       });
     }
@@ -690,7 +829,12 @@ export class RingArtifactLog {
    * Atomically validates and replaces state from `raw`. Invalid snapshots return `false` and emit
    * `obs.event('artifacts.store.rejected', ...)` without mutating live state.
    */
-  importSnapshot(raw: unknown, circumferenceM: number): boolean {
+  importSnapshot(
+    raw: unknown,
+    circumferenceM: number,
+    spec?: Pick<RingSpec, 'circumferenceM'> &
+      Partial<Pick<RingSpec, 'widthM' | 'ends' | 'bands' | 'generator'>>,
+  ): boolean {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
       obs.event('artifacts.store.rejected', { reason: 'not-object' });
       return false;
@@ -766,6 +910,21 @@ export class RingArtifactLog {
         obs.event('artifacts.store.rejected', { reason: 'invalid-bottle', index: i });
         return false;
       }
+      if (spec) {
+        if (
+          typeof spec.widthM === 'number' &&
+          Number.isFinite(spec.widthM) &&
+          spec.widthM > 0 &&
+          Math.abs(normPos.u) > spec.widthM * 0.5
+        ) {
+          obs.event('artifacts.store.rejected', { reason: 'out-of-bounds', index: i });
+          return false;
+        }
+        if (isArtifactPosOnOptionBWindow(spec, normPos)) {
+          obs.event('artifacts.store.rejected', { reason: 'option-b-window', index: i });
+          return false;
+        }
+      }
       seenIds.add(b.id);
       if ((b.seq as number) > maxSeq) maxSeq = b.seq as number;
       const rec: BottleRecord = {
@@ -806,6 +965,21 @@ export class RingArtifactLog {
       if (!isFinitePos(normPos)) {
         obs.event('artifacts.store.rejected', { reason: 'invalid-chime', index: i });
         return false;
+      }
+      if (spec) {
+        if (
+          typeof spec.widthM === 'number' &&
+          Number.isFinite(spec.widthM) &&
+          spec.widthM > 0 &&
+          Math.abs(normPos.u) > spec.widthM * 0.5
+        ) {
+          obs.event('artifacts.store.rejected', { reason: 'out-of-bounds', index: i });
+          return false;
+        }
+        if (isArtifactPosOnOptionBWindow(spec, normPos)) {
+          obs.event('artifacts.store.rejected', { reason: 'option-b-window', index: i });
+          return false;
+        }
       }
       seenIds.add(c.id);
       if ((c.seq as number) > maxSeq) maxSeq = c.seq as number;
@@ -910,6 +1084,8 @@ export class RingArtifactLog {
     for (let i = 0; i < nextOps.length; i++) this.#ops.push(nextOps[i] as ArtifactOp);
     this.#nextSeq = maxSeq + 1;
     this.#dirty = false;
+    this.#visDirty = true;
+    this.#chimeDirty = true;
     return true;
   }
 
@@ -920,6 +1096,7 @@ export class RingArtifactLog {
     circumferenceM: number,
   ): RingArtifactLog {
     const log = new RingArtifactLog(ringKey);
+    if (!Array.isArray(ops)) return log;
     const ordered: ArtifactOp[] = [];
     for (let i = 0; i < ops.length; i++) {
       const op = ops[i];

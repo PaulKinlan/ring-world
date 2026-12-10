@@ -230,4 +230,80 @@ describe('places from addresses and back', () => {
     expect(Number.isFinite(aHuge.look?.[1])).toBe(true);
     expect(Number.isFinite(aHuge.t)).toBe(true);
   });
+
+  it('flows ?ends=caps&bands=6 from parseAddress through buildRing and keeps ?ends=rim&bands=1 identical to default (#2219)', () => {
+    const bandedAddr = addr(
+      '/r/cyl-habitat?class=bishop&radius=3.259&width=32&light=artificial&day=24h&g=1&ocean=0.25&ends=caps&bands=6',
+    );
+    const { spec: bandedSpec, corrected } = buildRing(bandedAddr.ring, bandedAddr.overrides);
+    expect(bandedSpec.ends).toBe('caps');
+    expect(bandedSpec.bands).toBe(6);
+    expect(bandedSpec.circumferenceM).toBe(20_480);
+    expect(bandedSpec.widthM).toBe(32_000);
+    expect(corrected.ends).toBe('caps');
+    expect(corrected.bands).toBe(6);
+    expect(formatAddress({ ...bandedAddr, overrides: corrected })).toBe(
+      '/r/cyl-habitat?class=bishop&radius=3.259&width=32&light=artificial&day=1d&g=1&ocean=0.25&ends=caps&bands=6',
+    );
+
+    const openDefault = buildRing(
+      'amber-hollow',
+      addr('/r/amber-hollow?ends=rim&bands=1').overrides,
+    );
+    expect(openDefault.spec).toEqual(spec);
+    expect(openDefault.corrected).toEqual({});
+  });
+
+  it('preserves shared-world (/w/) mode in addressFromView and guards malformed inputs / negative zero', () => {
+    const sharedBase = addr('/w/amber-hollow?class=small&flags=debug-grid');
+    expect(sharedBase.shared).toBe(true);
+    const synced = addressFromView(spec, sharedBase, {
+      pos: { ts0: 10, s: 5, u: 120, h: 0 },
+      look: [-0, -0],
+      timeS: 1800,
+    });
+    expect(synced.shared).toBe(true);
+    expect(formatAddress(synced).startsWith('/w/amber-hollow/')).toBe(true);
+    expect(Object.is(synced.look?.[0], 0)).toBe(true);
+    expect(Object.is(synced.look?.[1], 0)).toBe(true);
+
+    // Non-shared /r/ address must NOT gain shared=true
+    const regular = addressFromView(spec, addr('/r/amber-hollow'), {
+      pos: { ts0: 0, s: 0, u: 0, h: 0 },
+      look: [0, 0],
+      timeS: 0,
+    });
+    expect(regular.shared).toBeUndefined();
+    expect(formatAddress(regular).startsWith('/r/amber-hollow/')).toBe(true);
+
+    // Nullish/array base, view, spec, and non-string sector must not throw
+    const safeAddr = addressFromView(
+      spec,
+      null as unknown as WorldAddress,
+      null as unknown as {
+        pos: { ts0: number; s: number; u: number; h: number };
+        look: [number, number];
+        timeS: number;
+      },
+    );
+    expect(safeAddr.ring).toBe('');
+    expect(safeAddr.overrides).toEqual({});
+    expect(safeAddr.flags).toEqual([]);
+    expect(safeAddr.look).toEqual([0, 0]);
+    expect(placeFromAddress(spec, [] as unknown as WorldAddress)).toBeNull();
+    expect(placeFromAddress([] as unknown as typeof spec, addr('/r/amber-hollow'))).toBeNull();
+    expect(
+      placeFromAddress(spec, {
+        ...addr('/r/amber-hollow'),
+        sector: 123 as unknown as string,
+      }),
+    ).toBeNull();
+    expect(timeForT(null as unknown as typeof spec, { ts0: 0, s: 0, u: 0, h: 0 }, 0.5)).toBe(0);
+    expect(tAt(null as unknown as typeof spec, { ts0: 0, s: 0, u: 0, h: 0 }, 100)).toBe(0);
+    const builtFromBadInputs = buildRing(
+      null as unknown as string,
+      [] as unknown as WorldAddress['overrides'],
+    );
+    expect(builtFromBadInputs.spec.circumferenceM).toBeGreaterThan(0);
+  });
 });

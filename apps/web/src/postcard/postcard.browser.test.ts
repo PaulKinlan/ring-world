@@ -49,6 +49,8 @@ describe('postcard overlay (#251)', () => {
   const elements: HTMLElement[] = [];
 
   afterEach(() => {
+    document.documentElement.classList.remove('aw-clean');
+    document.body.classList.remove('aw-clean');
     while (handles.length > 0) handles.pop()?.dispose();
     while (elements.length > 0) elements.pop()?.remove();
   });
@@ -573,5 +575,193 @@ describe('postcard overlay (#251)', () => {
     secondHandle.dispose();
     handles.pop();
     expect(document.getElementById('aw-postcard-style')).toBeNull();
+  });
+
+  it('clears all 4 live .aw-top-right panels (Share, Help, Options, Tool Dock), Compass, captions & toasts at 1440×900 and 390×844 mobile, and respects body.aw-clean + aria-modal Escape guards', async () => {
+    const rectsOverlap = (a: DOMRect, b: DOMRect): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+    await page.viewport(1440, 900);
+    const uiWrap = document.createElement('div');
+    uiWrap.id = 'arcward-ui';
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+
+    const sharePanel = document.createElement('section');
+    sharePanel.className = 'aw-panel aw-p-share';
+    sharePanel.setAttribute('data-panel', 'share');
+    sharePanel.style.cssText = 'position:fixed;top:12px;right:12px;width:360px;height:38px;';
+    sharePanel.textContent = 'Share | Photo | Live | Saved';
+
+    const helpPanel = document.createElement('section');
+    helpPanel.className = 'aw-panel aw-p-help';
+    helpPanel.setAttribute('data-panel', 'help');
+    helpPanel.style.cssText = 'position:fixed;top:58px;right:12px;width:96px;height:38px;';
+    helpPanel.textContent = '? Help';
+
+    const optionsPanel = document.createElement('section');
+    optionsPanel.className = 'aw-panel aw-p-options';
+    optionsPanel.setAttribute('data-panel', 'options');
+    optionsPanel.style.cssText = 'position:fixed;top:104px;right:12px;width:118px;height:38px;';
+    optionsPanel.textContent = '⚙ Options';
+
+    const toolDockPanel = document.createElement('section');
+    toolDockPanel.className = 'aw-panel aw-p-tool-dock';
+    toolDockPanel.setAttribute('data-panel', 'tool-dock');
+    toolDockPanel.style.cssText = 'position:fixed;top:150px;right:12px;width:220px;height:40px;';
+    toolDockPanel.textContent = 'Tools · Dig | Draw | Build';
+
+    const compassPanel = document.createElement('section');
+    compassPanel.className = 'aw-panel aw-p-compass';
+    compassPanel.setAttribute('data-panel', 'compass');
+    compassPanel.style.cssText =
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:320px;height:36px;';
+    compassPanel.textContent = 'N 0° · Spinward';
+
+    const captionsPanel = document.createElement('section');
+    captionsPanel.className = 'aw-p-audio-captions';
+    captionsPanel.style.cssText =
+      'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);width:320px;height:64px;';
+    const capPill = document.createElement('div');
+    capPill.className = 'aw-cap-pill';
+    capPill.textContent = '[Surf] Coastal surf';
+    captionsPanel.append(capPill);
+
+    const toastEl = document.createElement('div');
+    toastEl.className = 'aw-toast aw-show';
+    toastEl.style.cssText =
+      'position:fixed;bottom:152px;left:50%;transform:translateX(-50%);width:220px;height:34px;';
+    toastEl.textContent = 'Saved viewpoint';
+
+    uiRoot.append(
+      sharePanel,
+      helpPanel,
+      optionsPanel,
+      toolDockPanel,
+      compassPanel,
+      captionsPanel,
+      toastEl,
+    );
+    uiWrap.append(uiRoot);
+    const source = makePaintedCanvas(320, 180, '#223344');
+    document.body.append(uiWrap, source);
+    elements.push(uiWrap, source);
+
+    const handle = mountPostcardOverlay({
+      canvas: source,
+      readCaptionInput: () => ({
+        address: ADDRESS,
+        ringClass: 'orbital',
+        generator: 'bioluminescent-fjords-v1',
+        optionBStrip: 'Land Strip 1/3',
+        dayFraction: 0.5,
+        origin: 'https://arcward.app',
+      }),
+    });
+    handles.push(handle);
+
+    const pill = handle.element.querySelector<HTMLButtonElement>(
+      '.aw-postcard-pill',
+    ) as HTMLButtonElement;
+    const popover = handle.element.querySelector<HTMLElement>(
+      '.aw-postcard-popover',
+    ) as HTMLElement;
+    pill.click();
+    expect(popover.hidden).toBe(false);
+    expect(handle.element.querySelector('.aw-postcard-preview-line')?.textContent).toContain(
+      'Bioluminescent Fjords',
+    );
+
+    // Wide Share + all 4 live `.aw-top-right` panels: drops cleanly to top: 204px with 0 px overlap.
+    expect(window.getComputedStyle(handle.element).top).toBe('204px');
+    const pillRect1440 = pill.getBoundingClientRect();
+    const popRect1440 = popover.getBoundingClientRect();
+    for (const panel of [sharePanel, helpPanel, optionsPanel, toolDockPanel, compassPanel]) {
+      expect(rectsOverlap(pillRect1440, panel.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(popRect1440, panel.getBoundingClientRect())).toBe(false);
+    }
+    expect(rectsOverlap(popRect1440, captionsPanel.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(popRect1440, toastEl.getBoundingClientRect())).toBe(false);
+
+    // Co-mounted `.aw-ac-host` yields further to 248px; hiding `.aw-top-right` panels steps down 204 -> 156 -> 108 -> 60px.
+    const acHost = document.createElement('div');
+    acHost.className = 'aw-ac-host';
+    document.body.append(acHost);
+    elements.push(acHost);
+    expect(window.getComputedStyle(handle.element).top).toBe('248px');
+    acHost.remove();
+    toolDockPanel.hidden = true;
+    expect(window.getComputedStyle(handle.element).top).toBe('156px');
+    optionsPanel.hidden = true;
+    expect(window.getComputedStyle(handle.element).top).toBe('108px');
+    helpPanel.hidden = true;
+    expect(window.getComputedStyle(handle.element).top).toBe('60px');
+    helpPanel.hidden = false;
+    optionsPanel.hidden = false;
+    toolDockPanel.hidden = false;
+
+    // Compact Share (180px) + wider Tool Dock (260px): syncPosition places pill & open popover clear of the widest panel and Compass.
+    sharePanel.style.width = '180px';
+    toolDockPanel.style.width = '260px';
+    window.dispatchEvent(new Event('resize'));
+    const besidePillRect = pill.getBoundingClientRect();
+    const besidePopRect = popover.getBoundingClientRect();
+    for (const panel of [sharePanel, helpPanel, optionsPanel, toolDockPanel, compassPanel]) {
+      expect(rectsOverlap(besidePillRect, panel.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(besidePopRect, panel.getBoundingClientRect())).toBe(false);
+    }
+    sharePanel.style.width = '360px';
+    toolDockPanel.style.width = '220px';
+
+    // Mobile 390×844: pill & open full-width popover (`width > 340px`) stay strictly on-screen at
+    // top: 204px with 0 px overlap vs all 4 live `.aw-top-right` panels + captions + toast!
+    await page.viewport(390, 844);
+    window.dispatchEvent(new Event('resize'));
+    expect(window.getComputedStyle(handle.element).top).toBe('204px');
+    const pillRect390 = pill.getBoundingClientRect();
+    const popRect390 = popover.getBoundingClientRect();
+    expect(pillRect390.left).toBeGreaterThanOrEqual(0);
+    expect(pillRect390.right).toBeLessThanOrEqual(390.5);
+    expect(popRect390.left).toBeGreaterThanOrEqual(0);
+    expect(popRect390.right).toBeLessThanOrEqual(390.5);
+    expect(popRect390.width).toBeGreaterThan(340);
+    expect(popRect390.bottom).toBeLessThanOrEqual(844.5);
+    for (const panel of [sharePanel, helpPanel, optionsPanel, toolDockPanel]) {
+      expect(rectsOverlap(pillRect390, panel.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(popRect390, panel.getBoundingClientRect())).toBe(false);
+    }
+    expect(rectsOverlap(popRect390, captionsPanel.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(popRect390, toastEl.getBoundingClientRect())).toBe(false);
+
+    toolDockPanel.hidden = true;
+    optionsPanel.hidden = true;
+    helpPanel.hidden = true;
+    expect(window.getComputedStyle(handle.element).top).toBe('60px');
+    helpPanel.hidden = false;
+    optionsPanel.hidden = false;
+    toolDockPanel.hidden = false;
+    await page.viewport(1440, 900);
+
+    // body.aw-clean hides host cleanly via 4-selector Clean View CSS
+    document.body.classList.add('aw-clean');
+    expect(window.getComputedStyle(handle.element).display).toBe('none');
+    document.body.classList.remove('aw-clean');
+
+    // Foreign [aria-modal="true"] blocks Escape from closing popover
+    const ariaModal = document.createElement('div');
+    ariaModal.setAttribute('aria-modal', 'true');
+    document.body.append(ariaModal);
+    elements.push(ariaModal);
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    expect(popover.hidden).toBe(false);
+    ariaModal.remove();
+
+    // Modified Escape (Ctrl+Escape) does not close popover; clean Escape does
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', ctrlKey: true, bubbles: true }),
+    );
+    expect(popover.hidden).toBe(false);
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    expect(popover.hidden).toBe(true);
   });
 });

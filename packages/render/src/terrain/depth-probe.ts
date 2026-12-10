@@ -128,13 +128,26 @@ export class DepthProbePass implements RenderPass {
     this.#reading = false;
     this.#readGen++;
     const token = ++this.#initToken;
+    const stageCompute = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x4;
+    const bufUniformCopyDst =
+      typeof GPUBufferUsage !== 'undefined'
+        ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        : 0x0040 | 0x0008;
+    const bufStorageCopySrc =
+      typeof GPUBufferUsage !== 'undefined'
+        ? GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+        : 0x0080 | 0x0004;
+    const bufCopyDstMapRead =
+      typeof GPUBufferUsage !== 'undefined'
+        ? GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+        : 0x0008 | 0x0001;
     const layout = device.createBindGroupLayout({
       label: 'depth-probe',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: stageCompute, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: stageCompute, texture: { sampleType: 'depth' } },
+        { binding: 3, visibility: stageCompute, buffer: { type: 'storage' } },
       ],
     });
     const module = device.createShaderModule({ label: 'depth-probe', code: PROBE_WGSL });
@@ -151,17 +164,17 @@ export class DepthProbePass implements RenderPass {
       reqBuf = device.createBuffer({
         label: 'depth-probe req',
         size: this.#reqData.byteLength,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniformCopyDst,
       });
       outBuf = device.createBuffer({
         label: 'depth-probe out',
         size: 16 * 16,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+        usage: bufStorageCopySrc,
       });
       readBuf = device.createBuffer({
         label: 'depth-probe readback',
         size: 16 * 16,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        usage: bufCopyDstMapRead,
       });
     } catch (err) {
       readBuf?.destroy();

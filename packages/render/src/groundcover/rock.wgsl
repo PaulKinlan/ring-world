@@ -188,6 +188,19 @@ fn rockFacetNormal(camRelPos: vec3<f32>, smoothN: vec3<f32>) -> vec3<f32> {
 }
 
 // @rock-lit-begin
+// NaN- and +Inf-safe hue-preserving HDR headroom clamp (GROUNDCOVER_HDR_CAP = 3.2).
+// Uses ordered comparisons (>= 0.0 and <= 1e20) rather than self-equality so Apple Metal 3 -ffast-math cannot fold NaN checks away.
+fn rockHdrClamp(rgb: vec3<f32>) -> vec3<f32> {
+  let clean = select(
+    select(vec3<f32>(0.0), vec3<f32>(1e20), rgb > vec3<f32>(1e20)),
+    rgb,
+    (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20)),
+  );
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(1.0, 3.2 / max(peak, 3.2), peak > 3.2);
+  return clean * scale;
+}
+
 @vertex
 fn vsRock(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
   let inst = rocks[instIdx];
@@ -217,24 +230,52 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   let N = rockFacetNormal(in.camRelPos, in.nrm);
   let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)), sunLen2 > 1e-8);
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = frame.sunColor.rgb;
+  let rawSunVis = frame.sunDir.w;
+  let sunVis = select(
+    select(0.0, 1.0, rawSunVis > 1.0),
+    rawSunVis,
+    rawSunVis >= 0.0 && rawSunVis <= 1.0,
+  );
+  let rawSun = frame.sunColor.rgb;
+  let sunCol = select(
+    select(vec3<f32>(0.0), vec3<f32>(1e12), rawSun > vec3<f32>(1e12)),
+    rawSun,
+    (rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12)),
+  );
 
   let localZ = in.shading.x;
   let dustStrength = in.shading.y;
   let grainSeed = in.shading.z;
 
-  // Subtle upward-facing moss/soil/snow dusting + smooth geological mineral strata (TAA & rebase-stable).
-  let topMask = smoothstep(0.56, 0.86, N.z) * dustStrength;
+  // Subtle upward-facing moss/soil/snow dusting + smooth geological mineral strata (TAA & rebase-stable),
+  // enriched inside < 25 m with velvety mossy-stone mottling and wet shoreline pebble sheen.
+  let nearDetail = 1.0 - smoothstep(14.0, 25.0, distM);
+  var topMask = smoothstep(0.56, 0.86, N.z) * dustStrength;
+  var dustColStyled = in.dustCol;
+  if (nearDetail > 0.0 && dustStrength > 0.62) {
+    let mossMottle = 0.5 + 0.5 * sin(localZ * 17.0 + in.nrm.x * 9.5 + grainSeed * ROCK_TAU) *
+      cos(in.nrm.y * 11.3 - localZ * 13.0 + grainSeed * 5.7);
+    let mossBoost = smoothstep(0.62, 0.85, dustStrength) * nearDetail;
+    let mossyTopMask = smoothstep(0.32, 0.78, N.z + 0.16 * (mossMottle - 0.5)) * dustStrength;
+    topMask = mix(topMask, mossyTopMask, mossBoost * 0.75);
+    dustColStyled = mix(in.dustCol, in.dustCol * mix(0.84, 1.18, mossMottle), mossBoost);
+  }
   let strata = 0.90 + 0.14 * sin(localZ * 8.5 + grainSeed * ROCK_TAU) * cos(dot(in.nrm.xy, vec2<f32>(3.1, 2.6)) + grainSeed * 4.3);
-  let alb = mix(in.rockCol * strata, in.dustCol, topMask);
+  let alb = mix(in.rockCol * strata, dustColStyled, topMask);
+  let wetPebbleMask = (1.0 - smoothstep(0.08, 0.14, dustStrength)) * nearDetail;
 
   // Grounded contact darkening near base of stone.
   let baseAo = mix(0.46, 1.0, smoothstep(-0.45, 0.55, localZ));
 
-  let skyFill = vec3<f32>(0.15, 0.21, 0.32) * (0.12 + 0.88 * sunVis);
-  let groundFill = vec3<f32>(0.05, 0.052, 0.044) * (0.15 + 0.85 * sunVis);
-  let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
+  let sunVisH = gcf16(sunVis);
+  let sunColH = gcvec3(min(sunCol, vec3<f32>(16.0)));
+  let sunWarmth = clamp(sunColH, gcvec3(gcf16(0.5)), gcvec3(gcf16(1.5)));
+  let skyFill = gcvec3(gcf16(0.15), gcf16(0.21), gcf16(0.32)) * (gcf16(0.12) + gcf16(0.88) * sunVisH);
+  let groundFill =
+    gcvec3(gcf16(0.05), gcf16(0.052), gcf16(0.044)) *
+    mix(gcvec3(gcf16(1.0)), sunWarmth, gcf16(0.35)) *
+    (gcf16(0.15) + gcf16(0.85) * sunVisH);
+  let hemi = vec3<f32>(mix(groundFill, skyFill, gcf16(0.5 + 0.5 * N.z)));
 
   let invScreen = select(
     frame.viewport.zw,
@@ -259,7 +300,8 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
               let h2 = ndoth * ndoth;
               let h4 = h2 * h2;
               let h8 = h4 * h4;
-              spec = sunCol * (h8 * h8 * h8 * 0.14 * sunVis * (1.0 - 0.65 * topMask));
+              let pebbleSheen = mix(1.0, 1.65, wetPebbleMask);
+              spec = sunCol * (h8 * h8 * h8 * 0.14 * pebbleSheen * sunVis * (1.0 - 0.65 * topMask));
             }
           }
         }
@@ -269,7 +311,7 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let color = (alb * hemi * occ + direct) * baseAo;
+  let color = rockHdrClamp((alb * hemi * occ + direct) * baseAo);
   return vec4<f32>(color, 1.0);
 }
 // @rock-lit-end

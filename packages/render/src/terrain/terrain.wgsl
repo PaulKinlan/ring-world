@@ -8,6 +8,18 @@
 //   the 67x67 border-padded height field).
 // - Hardware bilinear material-colour shading from the 65x65 rgba8unorm-srgb texture array.
 
+alias tf = f32;
+alias tv2 = vec2<f32>;
+alias tv3 = vec3<f32>;
+alias tv4 = vec4<f32>;
+
+override TER_HAS_DETAIL: bool = true;
+override TER_HAS_SUPPRESS: bool = true;
+override TER_HAS_WINDOW_CUTOUT: bool = true;
+override TER_HAS_WATER: bool = true;
+
+const TERRAIN_HDR_CAP: f32 = 32.0;
+
 struct TerrainParams {
   // x: camera-relative south rim limit (-W/2 - camU, m);
   // y: camera-relative north rim limit (+W/2 - camU, m);
@@ -17,6 +29,8 @@ struct TerrainParams {
   waterMaterial: vec4<f32>,
   // x: procedural micro-detail level (1.0 = high, 0.5 = low 1-band, 0.0 = off)
   // y: suppress flat M1 water clamping/shading within this horizontal distance (m); 0 = M1 flat water
+  // z: Option B O'Neill cylinder window bandPairs (0 on open rings & Option A; e.g. 3 for bands=6)
+  // w: Option B bandPairs / circumferenceM (0 on open rings & Option A)
   detail: vec4<f32>,
   // rgb: linear seabed fallback albedo displayed on water-tagged texels when flat water is suppressed,
   // a: seabed fallback roughness (keeps materialTex tagged as waterMaterial for pIsWater morph checks)
@@ -59,8 +73,9 @@ struct VOut {
   // x: cosTheta, y: sinTheta, z: morph in [0, 1], w: flat-water suppression factor in [0, 1]
   @location(4) cylAndMorph: vec4<f32>,
   // x: height above water level (m, clamped when flat water active), y: water-vertex coverage (0..1),
-  // z: true unclamped signed height above water level (m) for smooth sub-quad coastline contours
-  @location(5) waterState: vec3<f32>,
+  // z: true unclamped signed height above water level (m) for smooth sub-quad coastline contours,
+  // w: unwrapped Option B cylinder strip-pair coordinate `sNorm * bandPairs` (0 on open rings & Option A)
+  @location(5) waterState: vec4<f32>,
   // x: resident layer, y: packedParent bitfield
   @location(6) @interpolate(flat) layerInfo: vec2<u32>,
 };
@@ -75,15 +90,17 @@ fn sincSafe(x: f32) -> f32 {
   return sin(x) / x;
 }
 
-// Flat-water suppression state `(suppressWater, farFloorBlend)` in [0, 1]^2 at a clamped
+// Flat-water suppression state `(suppressWater, farFloorBlend, bayClearanceM)` at a clamped
 // camera-relative tangent position `(ds, du)` and vertical offset `dz = waterLevel - camH`.
 // Beyond 1600 m (ramping to 3600 m 3D distance), suppressed seabed height clamps at -10 m below
 // sea level so WaterPass never depth-clips while HorizonSkirtPass (-46..-146 m) can never poke
 // through during the 14..16.1 km WaterPass fade-out or under high-altitude Level 7 ocean tiles
-// (#1319). Inside 1600 m, `farFloorBlend == 0` preserves near refraction, diving, and #413 verbatim.
-fn suppressWaterStateAt(ds: f32, du: f32, dz: f32, suppressBefore: f32) -> vec2<f32> {
+// (#1319). Beyond 180 m, `bayClearanceM` gives shallow submerged bay vertices a smooth grazing
+// depth margin (0.65..2.5 m) so coarse flying-altitude terrain quads never Z-fight or stripe
+// through WaterPass's h = 0 plane, while inside 180 m near refraction and diving stay untouched.
+fn suppressWaterStateAt(ds: f32, du: f32, dz: f32, suppressBefore: f32) -> vec3<f32> {
   if (suppressBefore <= 0.0) {
-    return vec2<f32>(0.0, 0.0);
+    return vec3<f32>(0.0, 0.0, 0.0);
   }
   let d2 = ds * ds + du * du;
   var suppressWater: f32 = 0.0;
@@ -96,12 +113,18 @@ fn suppressWaterStateAt(ds: f32, du: f32, dz: f32, suppressBefore: f32) -> vec2<
     }
   }
   let dist3d2 = d2 + dz * dz;
+  let dist3d = select(0.0, sqrt(dist3d2), dist3d2 > 180.0 * 180.0);
   let farFloorBlend = select(
     0.0,
-    smoothstep(1600.0, 3600.0, sqrt(dist3d2)),
-    dist3d2 > 1600.0 * 1600.0,
+    smoothstep(1600.0, 3600.0, dist3d),
+    dist3d > 1600.0,
   );
-  return vec2<f32>(suppressWater, farFloorBlend);
+  let bayClearanceM = select(
+    0.0,
+    smoothstep(180.0, 1200.0, dist3d) * 0.65 + smoothstep(1200.0, 5000.0, dist3d) * 1.85,
+    dist3d > 180.0,
+  );
+  return vec3<f32>(suppressWater, farFloorBlend, bayClearanceM);
 }
 
 fn suppressWaterAtCorner(
@@ -112,9 +135,9 @@ fn suppressWaterAtCorner(
   gy: i32,
   waterLevel: f32,
   suppressBefore: f32,
-) -> vec2<f32> {
+) -> vec3<f32> {
   if (suppressBefore <= 0.0) {
-    return vec2<f32>(0.0, 0.0);
+    return vec3<f32>(0.0, 0.0, 0.0);
   }
   let cds = (originS + f32(gx) * stepM) - frame.originToCamera.x;
   let cdu = clamp((originU + f32(gy) * stepM) - frame.originToCamera.y, terrain.world.x, terrain.world.y);
@@ -123,11 +146,13 @@ fn suppressWaterAtCorner(
 
 // Maps a raw height sample to (surfaceHeightM, waterMask, rawHeightM). When `suppressWater == 0.0` (default),
 // matches M1 flat-ocean clamping bit-for-bit on geometry while preserving rawHeightM for smooth
-// sub-quad coastline contouring; when `suppressWater == 1.0` inside 1600 m (`farFloorBlend == 0.0`),
+// sub-quad coastline contouring; when `suppressWater == 1.0` inside 180 m (`bayClearanceM == 0.0`),
 // preserves submerged carved seabeds and drops M1 water mask so WaterPass (#323) wave troughs never
-// clip terrain; beyond 1600..3600 m (`farFloorBlend -> 1.0`), keeps a -10 m seabed floor and water
-// mask so WaterPass crossfades cleanly onto TerrainPass ocean without exposing HorizonSkirtPass (#1319).
-fn resolveWaterSample(r: f32, waterLevel: f32, sw: vec2<f32>) -> vec3<f32> {
+// clip terrain; across 180..5000 m, `bayClearanceM` guarantees shallow submerged vertices stay
+// cleanly beneath WaterPass's surface without grazing Z-fighting stripes; beyond 1600..3600 m
+// (`farFloorBlend -> 1.0`), keeps a -10 m seabed floor and water mask so WaterPass crossfades
+// cleanly onto TerrainPass ocean without exposing HorizonSkirtPass (#1319).
+fn resolveWaterSample(r: f32, waterLevel: f32, sw: vec3<f32>) -> vec3<f32> {
   let isWater = select(0.0, 1.0, r < waterLevel);
   let clamped = max(r, waterLevel);
   let suppressWater = sw.x;
@@ -135,13 +160,14 @@ fn resolveWaterSample(r: f32, waterLevel: f32, sw: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(clamped, isWater, r);
   }
   let farFloorBlend = sw.y;
-  let floorH = mix(r, max(r, waterLevel - 10.0), farFloorBlend);
+  let safeSubmerged = min(r, waterLevel - sw.z);
+  let floorH = mix(safeSubmerged, max(safeSubmerged, waterLevel - 10.0), farFloorBlend);
   let effMask = isWater * mix(1.0 - suppressWater, 1.0, farFloorBlend);
   return vec3<f32>(mix(clamped, floorH, suppressWater), effMask, r);
 }
 
-// Dry corners (`r >= waterLevel`) ignore suppression completely, so short-circuit before
-// computing tangent distance or `suppressWaterAtCorner` (#794).
+// Dry corners (`r >= waterLevel`) and dry buckets (`!TER_HAS_WATER`) ignore suppression completely,
+// short-circuiting before computing tangent distance or `suppressWaterAtCorner` (#794).
 fn resolveWaterCorner(
   r: f32,
   waterLevel: f32,
@@ -152,7 +178,7 @@ fn resolveWaterCorner(
   gy: i32,
   suppressBefore: f32,
 ) -> vec3<f32> {
-  if (r >= waterLevel) {
+  if (!TER_HAS_WATER || r >= waterLevel) {
     return vec3<f32>(r, 0.0, r);
   }
   let sw = suppressWaterAtCorner(originS, originU, stepM, gx, gy, waterLevel, suppressBefore);
@@ -539,8 +565,11 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
     }
     surface = mix(surface, parentSurface, morph);
   }
-  let sw = suppressWaterStateAt(ds, du, waterLevel - camH, suppressBefore);
-  let effectiveSuppress = sw.x * (1.0 - sw.y);
+  var effectiveSuppress: f32 = 0.0;
+  if (TER_HAS_WATER && TER_HAS_SUPPRESS) {
+    let sw = suppressWaterStateAt(ds, du, waterLevel - camH, suppressBefore);
+    effectiveSuppress = sw.x * (1.0 - sw.y);
+  }
 
   let h = surface.x;
 
@@ -575,7 +604,8 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   out.detailCoord =
     vec2<f32>(tile.atlasUvAndStep.w, tile.morphParams.w) + vec2<f32>(morphedNorm.x, sampleNormU) * edgeM;
   out.cylAndMorph = vec4<f32>(cosTheta, sinTheta, morph, effectiveSuppress);
-  out.waterState = vec3<f32>(h - waterLevel, surface.y, surface.z - waterLevel);
+  let sBandCoord = select(0.0, frame.cameraRing.w * terrain.detail.z + ds * terrain.detail.w, TER_HAS_WINDOW_CUTOUT);
+  out.waterState = vec4<f32>(h - waterLevel, surface.y, surface.z - waterLevel, sBandCoord);
   out.layerInfo = vec2<u32>(layer, packedParent);
   return out;
 }
@@ -652,92 +682,96 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   // Display coastal seabed fallback on suppressed water-tagged texels only after morph pIsWater
   // filtering so dry children morphing toward water parents retain their true land material.
-  if (suppressFrac > 0.0 && waterClearanceM < 12.0) {
-    let wDiffRgb = mat.rgb - terrain.waterMaterial.rgb;
-    if (dot(wDiffRgb, wDiffRgb) < 0.0064 || mat.a < 0.78) {
-      let isWaterTexel =
-        (1.0 - smoothstep(0.01, 0.08, length(wDiffRgb))) *
-        (1.0 - smoothstep(0.02, 0.12, abs(mat.a - terrain.waterMaterial.a)));
-      if (isWaterTexel > 0.99) {
-        let seabedMix = suppressFrac * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
-        mat = mix(mat, terrain.seabedMaterial, seabedMix);
-      } else if (mat.a < 0.78) {
-        var cleanMat = sampleMatSuppressed(matUv, layer, suppressFrac);
-        if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
-          let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
-          let cleanParent = sampleMatSuppressed(pMatUv, parentLayer, suppressFrac);
-          cleanMat = mix(cleanMat, cleanParent, morph);
+  if (TER_HAS_SUPPRESS) {
+    if (suppressFrac > 0.0 && waterClearanceM < 12.0) {
+      let wDiffRgb = mat.rgb - terrain.waterMaterial.rgb;
+      if (dot(wDiffRgb, wDiffRgb) < 0.0064 || mat.a < 0.78) {
+        let isWaterTexel =
+          (1.0 - smoothstep(0.01, 0.08, length(wDiffRgb))) *
+          (1.0 - smoothstep(0.02, 0.12, abs(mat.a - terrain.waterMaterial.a)));
+        if (isWaterTexel > 0.99) {
+          let seabedMix = suppressFrac * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+          mat = mix(mat, terrain.seabedMaterial, seabedMix);
+        } else if (mat.a < 0.78) {
+          var cleanMat = sampleMatSuppressed(matUv, layer, suppressFrac);
+          if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
+            let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+            let cleanParent = sampleMatSuppressed(pMatUv, parentLayer, suppressFrac);
+            cleanMat = mix(cleanMat, cleanParent, morph);
+          }
+          mat = cleanMat;
+        } else if (isWaterTexel > 0.0) {
+          let seabedMix = suppressFrac * isWaterTexel * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+          mat = mix(mat, terrain.seabedMaterial, seabedMix);
         }
-        mat = cleanMat;
-      } else if (isWaterTexel > 0.0) {
-        let seabedMix = suppressFrac * isWaterTexel * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
-        mat = mix(mat, terrain.seabedMaterial, seabedMix);
       }
     }
   }
 
-  var albedo = mat.rgb;
-  var roughness = mat.a;
+  var albedo: tv3 = tv3(mat.rgb);
+  var roughness: tf = tf(mat.a);
 
   // Floating-origin-exact close-up procedural micro-detail scaled by quality tier (design 34):
   // high runs 3 bands + sand wind ripples; low runs 1 lightweight macro band; detail = 0 turns it off.
   let detailQuality = terrain.detail.x;
-  if (detailQuality > 0.0 && distM < 240.0 && shoreWater < 0.98) {
-    let dryWeight = 1.0 - shoreWater;
-    let macroFade = (1.0 - smoothstep(32.0, 240.0, distM)) * dryWeight;
-    let nMacro = periodicNoiseGrad(in.detailCoord * 0.125, 511); // ~8 m surface rolls
-    let isSand = smoothstep(0.84, 0.90, roughness) * smoothstep(0.02, 0.08, albedo.r - albedo.g);
-    let nonSand = 1.0 - isSand;
+  if (TER_HAS_DETAIL) {
+    if (detailQuality > 0.0 && distM < 240.0 && shoreWater < 0.98) {
+      let dryWeight = tf(1.0 - shoreWater);
+      let macroFade = tf(1.0 - smoothstep(32.0, 240.0, distM)) * dryWeight;
+      let nMacro = periodicNoiseGrad(in.detailCoord * 0.125, 511); // ~8 m surface rolls
+      let isSand = smoothstep(tf(0.84), tf(0.90), roughness) * smoothstep(tf(0.02), tf(0.08), albedo.r - albedo.g);
+      let nonSand = tf(1.0) - isSand;
 
-    if (detailQuality > 0.75) {
-      let rippleFade = (1.0 - smoothstep(14.0, 110.0, distM)) * dryWeight;
-      let microFade = (1.0 - smoothstep(6.0, 48.0, distM)) * dryWeight;
+      if (detailQuality > 0.75) {
+        let rippleFade = tf(1.0 - smoothstep(14.0, 110.0, distM)) * dryWeight;
+        let microFade = tf(1.0 - smoothstep(6.0, 48.0, distM)) * dryWeight;
 
-      let nMid = periodicNoiseGrad(in.detailCoord * 0.03125, 127); // ~32 m macro dunes/clumps
-      var nMicro = vec3<f32>(0.5, 0.0, 0.0);
-      if (microFade > 0.001) {
-        nMicro = periodicNoiseGrad(in.detailCoord, 4095); // ~1 m fine grit
+        let nMid = periodicNoiseGrad(in.detailCoord * 0.03125, 127); // ~32 m macro dunes/clumps
+        var nMicro = vec3<f32>(0.5, 0.0, 0.0);
+        if (microFade > tf(0.001)) {
+          nMicro = periodicNoiseGrad(in.detailCoord, 4095); // ~1 m fine grit
+        }
+
+        var rippleSlope: f32 = 0.0;
+        var rippleTone: tf = tf(0.0);
+        if (isSand > tf(0.001) && rippleFade > tf(0.001)) {
+          let rippleArg =
+            fract(in.detailCoord.x * 0.5 + in.detailCoord.y * 0.25) * 6.2831853 + (nMacro.x - 0.5) * 3.0;
+          rippleSlope = cos(rippleArg) * (0.18 * f32(rippleFade) * f32(isSand));
+          rippleTone = tf(sin(rippleArg)) * (tf(0.065) * rippleFade);
+        }
+        let sandSlope =
+          vec2<f32>(rippleSlope, rippleSlope * 0.45) +
+          nMacro.yz * (0.095 * f32(macroFade) * f32(isSand)) +
+          nMid.yz * (0.055 * f32(macroFade) * f32(isSand));
+        let sandTone =
+          tf((nMid.x - 0.5) * 0.22) * macroFade +
+          tf((nMacro.x - 0.5) * 0.16) * macroFade +
+          tf((nMicro.x - 0.5) * 0.12) * microFade +
+          rippleTone;
+
+        let organicSlope =
+          nMicro.yz * (0.11 * f32(microFade) * f32(nonSand)) +
+          nMacro.yz * (0.06 * f32(macroFade) * f32(nonSand)) +
+          nMid.yz * (0.03 * f32(macroFade) * f32(nonSand));
+        let organicTint =
+          (tf((nMid.x - 0.5) * 0.16) * macroFade +
+            tf((nMacro.x - 0.5) * 0.18) * macroFade +
+            tf((nMicro.x - 0.5) * 0.12) * microFade) *
+          nonSand;
+
+        slope += sandSlope + organicSlope;
+        // Warm sunlit golden crests vs slightly cooler amber dune troughs keep sand tactile in open flats.
+        albedo = albedo * (tf(1.0) + sandTone * isSand + organicTint) +
+          tv3(0.022, 0.01, -0.018) * (sandTone * isSand);
+        if (microFade > tf(0.001)) {
+          roughness = clamp(roughness + tf((nMicro.x - 0.5) * 0.10) * microFade, tf(0.05), tf(0.98));
+        }
+      } else {
+        let lowTone = tf((nMacro.x - 0.5) * 0.16) * macroFade;
+        slope += nMacro.yz * (0.065 * f32(macroFade));
+        albedo = albedo * (tf(1.0) + lowTone) + tv3(0.018, 0.008, -0.014) * (lowTone * isSand);
       }
-
-      var rippleSlope: f32 = 0.0;
-      var rippleTone: f32 = 0.0;
-      if (isSand > 0.001 && rippleFade > 0.001) {
-        let rippleArg =
-          fract(in.detailCoord.x * 0.5 + in.detailCoord.y * 0.25) * 6.2831853 + (nMacro.x - 0.5) * 3.0;
-        rippleSlope = cos(rippleArg) * (0.18 * rippleFade * isSand);
-        rippleTone = sin(rippleArg) * (0.065 * rippleFade);
-      }
-      let sandSlope =
-        vec2<f32>(rippleSlope, rippleSlope * 0.45) +
-        nMacro.yz * (0.095 * macroFade * isSand) +
-        nMid.yz * (0.055 * macroFade * isSand);
-      let sandTone =
-        (nMid.x - 0.5) * 0.22 * macroFade +
-        (nMacro.x - 0.5) * 0.16 * macroFade +
-        (nMicro.x - 0.5) * 0.12 * microFade +
-        rippleTone;
-
-      let organicSlope =
-        nMicro.yz * (0.11 * microFade * nonSand) +
-        nMacro.yz * (0.06 * macroFade * nonSand) +
-        nMid.yz * (0.03 * macroFade * nonSand);
-      let organicTint =
-        ((nMid.x - 0.5) * 0.16 * macroFade +
-          (nMacro.x - 0.5) * 0.18 * macroFade +
-          (nMicro.x - 0.5) * 0.12 * microFade) *
-        nonSand;
-
-      slope += sandSlope + organicSlope;
-      // Warm sunlit golden crests vs slightly cooler amber dune troughs keep sand tactile in open flats.
-      albedo = albedo * (1.0 + sandTone * isSand + organicTint) +
-        vec3<f32>(0.022, 0.01, -0.018) * (sandTone * isSand);
-      if (microFade > 0.001) {
-        roughness = clamp(roughness + (nMicro.x - 0.5) * 0.10 * microFade, 0.05, 0.98);
-      }
-    } else {
-      let lowTone = (nMacro.x - 0.5) * 0.16 * macroFade;
-      slope += nMacro.yz * (0.065 * macroFade);
-      albedo = albedo * (1.0 + lowTone) + vec3<f32>(0.018, 0.008, -0.014) * (lowTone * isSand);
     }
   }
 
@@ -745,12 +779,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let landClearanceM = mix(waterClearanceM, rawSignedH, farContourBlend * (1.0 - suppressFrac));
   if (shoreWater < 0.999 && landClearanceM > -0.08 && landClearanceM < 1.5) {
     let wetShoreBand =
-      (1.0 - shoreWater) *
-      (1.0 - smoothstep(0.0, 1.5, max(landClearanceM, 0.0))) *
-      smoothstep(-0.08, 0.0, landClearanceM) *
-      (1.0 - smoothstep(0.22, 0.48, dot(slope, slope)));
-    albedo *= mix(1.0, 0.72, wetShoreBand);
-    roughness = mix(roughness, 0.22, wetShoreBand * 0.85);
+      tf(1.0 - shoreWater) *
+      (tf(1.0) - smoothstep(tf(0.0), tf(1.5), tf(max(landClearanceM, 0.0)))) *
+      smoothstep(tf(-0.08), tf(0.0), tf(landClearanceM)) *
+      (tf(1.0) - smoothstep(tf(0.22), tf(0.48), tf(dot(slope, slope))));
+    albedo *= mix(tf(1.0), tf(0.72), wetShoreBand);
+    roughness = mix(roughness, tf(0.22), wetShoreBand * tf(0.85));
   }
 
   let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
@@ -762,21 +796,31 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     localN.x * sinTheta + localN.z * cosTheta,
   ));
 
+  // Option B O'Neill cylinder window-strip cutout: runs after all fragment derivatives (uniform-safe)
+  // and keeps a 2.5% strip-width (0.0125 phase) structural retaining-wall lip along 0.0 / 0.5
+  // matching `oneill.ts` (`0.015` border rib) so external solar mirrors & deep space shine through.
+  if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0) {
+    let wPhase = fract(in.waterState.w);
+    if (wPhase > 0.5125 && wPhase < 0.9875) {
+      discard;
+    }
+  }
+
   let L = normalize(frame.sunDir.xyz);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = frame.sunColor.rgb;
+  let sunCol = tv3(frame.sunColor.rgb);
 
   let ndotl = max(dot(N, L), 0.0);
-  var spec = vec3<f32>(0.0);
+  var spec = tv3(0.0);
   if (ndotl > 1e-4 && sunVis > 1e-4) {
     let V = -in.camRelPos * invDist;
     let H = normalize(L + V);
     let ndoth = max(dot(N, H), 0.0);
-    var landSpec = vec3<f32>(0.0);
+    var landSpec = tv3(0.0);
     if (shoreWater < 0.999 && ndoth > 1e-4) {
-      let shininess = mix(96.0, 4.0, roughness * roughness);
-      let specWeight = mix(0.32, 0.02, roughness);
-      landSpec = sunCol * (pow(ndoth, shininess) * specWeight * sunVis);
+      let shininess = mix(96.0, 4.0, f32(roughness) * f32(roughness));
+      let specWeight = mix(0.32, 0.02, f32(roughness));
+      landSpec = sunCol * tf(exp2(log2(ndoth) * shininess) * specWeight * sunVis);
     }
     spec = landSpec;
 
@@ -802,60 +846,72 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let omv2 = omv * omv;
       let fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
       let ndothW = max(dot(Nw, H), 0.0);
-      let a = max(0.025, roughness * roughness);
+      let a = max(0.025, f32(roughness) * f32(roughness));
       let a2 = a * a;
       let denom = ndothW * ndothW * (a2 - 1.0) + 1.0;
       let ggxD = a2 / (3.14159265 * denom * denom);
-      let waterSpec = sunCol * (min(ggxD * fresnel * max(dot(Nw, L), 0.0) * 0.45, 8.0) * sunVis);
-      spec = mix(landSpec, waterSpec, shoreWater);
+      let waterSpec = sunCol * tf(min(ggxD * fresnel * max(dot(Nw, L), 0.0) * 0.45, 8.0) * sunVis);
+      spec = mix(landSpec, waterSpec, tf(shoreWater));
     }
   }
 
   // Calm extreme chroma at > 500 m (design 33: far distance is calmer than the near) and softly
   // trim high-luma albedos (sand/snow) so gentle dune slopes retain clear contrast under ACES.
-  let rawLuma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
-  let distCalm = clamp((distM - 500.0) / 3500.0, 0.0, 0.22) * (1.0 - shoreWater);
-  let calmedAlbedo = mix(albedo, vec3<f32>(rawLuma), distCalm);
-  let brightTrim = mix(1.0, 0.70, smoothstep(0.28, 0.52, rawLuma));
+  let rawLuma = dot(albedo, tv3(0.2126, 0.7152, 0.0722));
+  let distCalm = tf(clamp((distM - 500.0) / 3500.0, 0.0, 0.22) * (1.0 - shoreWater));
+  let calmedAlbedo = mix(albedo, tv3(rawLuma), distCalm);
+  let brightTrim = mix(tf(1.0), tf(0.70), smoothstep(tf(0.28), tf(0.52), rawLuma));
   let shadedAlbedo = calmedAlbedo * brightTrim;
 
   // Hemisphere ambient scaled by star visibility and subtle self-occlusion on away-facing slopes.
-  let skyOcc = 0.50 + 0.50 * ndotl;
-  let skyFill = vec3<f32>(0.15, 0.22, 0.34) * (0.12 + 0.88 * sunVis) * skyOcc;
-  let groundFill = vec3<f32>(0.04, 0.035, 0.03) * (0.15 + 0.85 * sunVis);
-  let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
+  let skyOcc = tf(0.50 + 0.50 * ndotl);
+  let skyFill = tv3(0.15, 0.22, 0.34) * tf(0.12 + 0.88 * sunVis) * skyOcc;
+  let groundFill = tv3(0.04, 0.035, 0.03) * tf(0.15 + 0.85 * sunVis);
+  let hemi = mix(groundFill, skyFill, tf(0.5 + 0.5 * N.z));
 
-  let diffuse = shadedAlbedo * sunCol * (ndotl * sunVis * 2.2);
+  let diffuse = shadedAlbedo * sunCol * tf(ndotl * sunVis * 2.2);
   let color = shadedAlbedo * hemi + diffuse + spec;
-  var outColor = color;
+  var outColor: tv3 = color;
   // Match WaterPass grazing Schlick Fresnel sky reflection on distant TerrainPass ocean
   // when M1.5 water suppression is active (`terrain.detail.y > 0`) so the 14..16.1 km WaterPass
   // fade-out and 16..40 km mid-field ocean transition seamlessly into the horizon (#1319).
   // Gated by `terrain.detail.y > 0` so M1 flat-water baselines stay bit-for-bit unchanged.
-  if (shoreWater > 0.01 && terrain.detail.y > 0.0 && distM > 2000.0) {
-    let Vw = -in.camRelPos * invDist;
-    let nw = vec3<f32>(-sinTheta, 0.0, cosTheta);
-    let ndotvW = clamp(dot(nw, Vw), 0.001, 1.0);
-    let omv = 1.0 - ndotvW;
-    let omv2 = omv * omv;
-    let fresnelW = 0.02 + 0.98 * (omv2 * omv2 * omv);
-    let Rw = reflect(-Vw, nw);
-    let rUp = clamp(dot(Rw, nw), 0.0, 1.0);
-    let horizonLift = pow(1.0 - rUp, 2.2);
-    let skyLight = clamp(L.z * 2.5 + 0.18, 0.0, 1.0) * sunVis;
-    let sunFwdBase = max(dot(Rw, L), 0.0);
-    let sunFwd2 = sunFwdBase * sunFwdBase;
-    let sunFwd = (sunFwd2 * sunFwd2 * sunFwd2) * sunVis;
-    let skyZenith = vec3<f32>(0.10, 0.17, 0.30);
-    let skyHorizon = vec3<f32>(0.36, 0.48, 0.66);
-    let skyBase = mix(skyZenith, skyHorizon, horizonLift);
-    let skyReflDay = sunCol * (skyBase * (0.14 + 0.86 * skyLight) + vec3<f32>(sunFwd * 0.24));
-    let skyReflNight = vec3<f32>(0.008, 0.012, 0.022);
-    let skyRefl = mix(skyReflNight, skyReflDay, smoothstep(0.0, 0.15, sunVis));
-    let reflFade = smoothstep(2000.0, 10000.0, distM);
-    let reflWeight = shoreWater * reflFade * clamp(fresnelW * 0.86, 0.0, 0.88);
-    let specContribution = min(spec, color);
-    outColor = mix(color - specContribution, skyRefl, reflWeight) + specContribution;
+  if (TER_HAS_SUPPRESS) {
+    if (shoreWater > 0.01 && terrain.detail.y > 0.0 && distM > 2000.0) {
+      let Vw = -in.camRelPos * invDist;
+      let nw = vec3<f32>(-sinTheta, 0.0, cosTheta);
+      let ndotvW = clamp(dot(nw, Vw), 0.001, 1.0);
+      let omv = 1.0 - ndotvW;
+      let omv2 = omv * omv;
+      let fresnelW = tf(0.02 + 0.98 * (omv2 * omv2 * omv));
+      let Rw = reflect(-Vw, nw);
+      let rUp = clamp(dot(Rw, nw), 0.0, 1.0);
+      let omr = max(1.0 - rUp, 0.0);
+      let horizonLift = tf(select(0.0, exp2(log2(max(omr, 1e-7)) * 2.2), omr > 0.0));
+      let skyLight = tf(clamp(L.z * 2.5 + 0.18, 0.0, 1.0) * sunVis);
+      let sunFwdBase = tf(max(dot(Rw, L), 0.0));
+      let sunFwd2 = sunFwdBase * sunFwdBase;
+      let sunFwd = (sunFwd2 * sunFwd2 * sunFwd2) * tf(sunVis);
+      let skyZenith = tv3(0.10, 0.17, 0.30);
+      let skyHorizon = tv3(0.36, 0.48, 0.66);
+      let skyBase = mix(skyZenith, skyHorizon, horizonLift);
+      let skyReflDay = sunCol * (skyBase * (tf(0.14) + tf(0.86) * skyLight) + tv3(sunFwd * tf(0.24)));
+      let skyReflNight = tv3(0.008, 0.012, 0.022);
+      let skyRefl = mix(skyReflNight, skyReflDay, tf(smoothstep(0.0, 0.15, sunVis)));
+      let reflFade = smoothstep(2000.0, 10000.0, distM);
+      let reflWeight = tf(shoreWater * reflFade) * clamp(fresnelW * tf(0.86), tf(0.0), tf(0.88));
+      let specContribution = min(spec, color);
+      outColor = mix(color - specContribution, skyRefl, reflWeight) + specContribution;
+    }
   }
-  return vec4<f32>(outColor, 1.0);
+  let rawRgb = vec3<f32>(outColor);
+  let okRgb = (rawRgb >= vec3<f32>(0.0)) & (rawRgb <= vec3<f32>(1e20));
+  let outRgb = select(
+    select(vec3<f32>(0.0), vec3<f32>(TERRAIN_HDR_CAP), rawRgb > vec3<f32>(1e20)),
+    rawRgb,
+    okRgb,
+  );
+  let outPeak = max(outRgb.r, max(outRgb.g, outRgb.b));
+  let safeOut = outRgb * (min(outPeak, TERRAIN_HDR_CAP) / max(outPeak, 1e-6));
+  return vec4<f32>(safeOut, 1.0);
 }

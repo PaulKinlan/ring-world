@@ -47,7 +47,7 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const CSS = `
+export const CAIRNS_CSS = `
 .aw-panel.aw-p-cairns {
   width: auto;
   max-width: min(24em, calc(100dvw - 24px));
@@ -93,8 +93,17 @@ const CSS = `
   z-index: 2;
 }
 .aw-cairn-markers-layer[hidden],
+.aw-panel.aw-p-cairns[hidden],
 .aw-ui.aw-clean .aw-cairn-markers-layer,
-html.aw-clean .aw-cairn-markers-layer { display: none !important; }
+html.aw-clean .aw-cairn-markers-layer,
+body.aw-clean .aw-cairn-markers-layer,
+body:has(.aw-ui.aw-clean) .aw-cairn-markers-layer,
+.aw-clean .aw-cairn-markers-layer,
+html.aw-clean .aw-panel.aw-p-cairns,
+body.aw-clean .aw-panel.aw-p-cairns,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-cairns,
+.aw-ui.aw-clean .aw-panel.aw-p-cairns,
+.aw-clean .aw-panel.aw-p-cairns { display: none; }
 .aw-ui button.aw-cairn-marker,
 .aw-cairn-marker {
   position: absolute;
@@ -214,6 +223,25 @@ html.aw-clean .aw-cairn-markers-layer { display: none !important; }
   background: var(--aw-bg-strong, rgb(10 13 20 / 0.94));
   color: var(--aw-text);
   box-shadow: 0 18px 48px rgb(0 0 0 / 0.68);
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-cairn-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-cairn-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-cairn-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-cairn-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-cairn-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-cairn-dialog {
+  max-height: calc(100dvh - 328px);
 }
 .aw-cairn-dialog::backdrop {
   background: rgb(5 8 14 / 0.62);
@@ -357,29 +385,53 @@ html.aw-clean .aw-cairn-markers-layer { display: none !important; }
   }
 }
 @media (forced-colors: active) {
-  .aw-ui button.aw-cairn-marker,
-  .aw-cairn-marker,
   .aw-cairn-inspector,
-  .aw-cairn-dialog {
+  .aw-cairn-dialog,
+  .aw-cairn-arrival,
+  .aw-cairn-preview {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border-color: Highlight;
+    border-color: CanvasText;
   }
+  .aw-ui button.aw-cairn-marker,
+  .aw-cairn-marker,
+  .aw-ui button.aw-cairn-marker:hover:not(:disabled),
+  .aw-cairn-marker:hover:not(:disabled),
+  .aw-ui button.aw-cairn-marker[data-kind="beacon"],
+  .aw-cairn-marker[data-kind="beacon"],
+  .aw-ui button.aw-cairn-open-btn,
+  .aw-cairn-open-btn,
   .aw-ui button.aw-cairn-kind-btn,
   .aw-ui button.aw-cairn-submit,
   .aw-ui button.aw-cairn-cancel,
+  .aw-cairn-inspector button,
   .aw-cairn-kind-btn,
   .aw-cairn-submit,
   .aw-cairn-cancel {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+    box-shadow: none;
+  }
+  .aw-cairn-marker-label,
+  .aw-cairn-marker-dist,
+  .aw-cairn-kind-sub {
+    color: inherit;
   }
   .aw-ui button.aw-cairn-kind-btn[aria-pressed="true"],
   .aw-cairn-kind-btn[aria-pressed="true"] {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-cairn-field select {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border-color: FieldText;
   }
   .aw-cairn-icon,
   .aw-cairn-arrow,
@@ -398,6 +450,7 @@ html.aw-clean .aw-cairn-markers-layer { display: none !important; }
   .aw-ui button.aw-cairn-cancel:focus-visible,
   .aw-cairn-inspector button:focus-visible,
   .aw-cairn-field select:focus-visible,
+  .aw-cairn-open-btn:focus-visible,
   .aw-cairn-marker:focus-visible,
   .aw-cairn-kind-btn:focus-visible,
   .aw-cairn-submit:focus-visible,
@@ -407,6 +460,7 @@ html.aw-clean .aw-cairn-markers-layer { display: none !important; }
   }
 }
 `;
+const CSS = CAIRNS_CSS;
 
 function makeMarkerIconSvg(doc: Document): SVGSVGElement {
   const svg = doc.createElementNS(SVG_NS, 'svg');
@@ -524,16 +578,30 @@ const panel: Panel = {
 
     const dispatchAction = (detail: SignalCairnsActionDetail): void => {
       if (destroyed) return;
-      doc.dispatchEvent(
-        new CustomEvent<SignalCairnsActionDetail>(SIGNAL_CAIRNS_ACTION_EVENT, { detail }),
-      );
+      try {
+        if (typeof CustomEvent === 'function') {
+          doc.dispatchEvent(
+            new CustomEvent<SignalCairnsActionDetail>(SIGNAL_CAIRNS_ACTION_EVENT, { detail }),
+          );
+        }
+      } catch {
+        // Isolate throwing host listeners so cairn controls remain responsive.
+      }
     };
 
     const hasViewReader = (): boolean => Boolean(api.readViewSnapshot || eventReadView);
 
     const readActiveView = (out: ViewState): boolean => {
-      if (api.readViewSnapshot?.(out)) return true;
-      if (eventReadView?.(out)) return true;
+      try {
+        if (api.readViewSnapshot?.(out)) return true;
+      } catch {
+        // Fall through to bridge view reader if api snapshot throws.
+      }
+      try {
+        if (eventReadView?.(out)) return true;
+      } catch {
+        // Isolate throwing bridge view reader.
+      }
       return false;
     };
 
@@ -787,7 +855,11 @@ const panel: Panel = {
       if (destroyed || !active || cairns.length === 0) return;
       projectMarkers();
       if (!destroyed && active && win && cairns.length > 0 && hasViewReader()) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -797,7 +869,11 @@ const panel: Panel = {
         return;
       }
       if (rafId === 0 && win) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -1234,8 +1310,18 @@ const panel: Panel = {
       applyEventDetail(detail);
     };
 
-    doc.addEventListener(SIGNAL_CAIRNS_EVENT, onCairnsEvent);
-    doc.dispatchEvent(new CustomEvent(SIGNAL_CAIRNS_READY_EVENT));
+    try {
+      doc.addEventListener(SIGNAL_CAIRNS_EVENT, onCairnsEvent);
+    } catch {
+      // Isolate minimal host documents without event listener support.
+    }
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(SIGNAL_CAIRNS_READY_EVENT));
+      }
+    } catch {
+      // Isolate throwing replay listeners on mount.
+    }
 
     return {
       render(changed) {
@@ -1249,10 +1335,16 @@ const panel: Panel = {
         active = false;
         eventReadView = null;
         stopLoop();
-        doc.removeEventListener(SIGNAL_CAIRNS_EVENT, onCairnsEvent);
+        try {
+          doc.removeEventListener(SIGNAL_CAIRNS_EVENT, onCairnsEvent);
+        } catch {
+          // Ignore teardown errors on minimal host documents.
+        }
         closeComposer();
         markersLayer?.remove();
         markersLayer = null;
+        el.replaceChildren();
+        el.hidden = true;
         cairns = [];
         selectedCairnId = null;
         returnFocusTo = null;

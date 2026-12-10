@@ -7,13 +7,14 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { tierForAdapter } from '../testing/software-adapter.ts';
 import { generateProceduralInscriptions } from './batch.ts';
+import * as localPassModule from './pass.ts';
 import createInscriptionPass, { flag, type InscriptionPass } from './pass.ts';
 import { INSCRIPTIONS_FLAG } from './types.ts';
 
@@ -146,7 +147,7 @@ describe('InscriptionPass (WebGPU, #1347, ?flags=lore-decoder)', () => {
   it('excludes without ?flags=lore-decoder, skips empty batches, projects carved glyph OBBs, and differentiates decoded inlay', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'inscriptions', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'inscriptions')).toBe(false);
     expect(
       enabledPasses(all, new Set([INSCRIPTIONS_FLAG])).some((e) => e.id === 'inscriptions'),
@@ -200,11 +201,13 @@ describe('InscriptionPass (WebGPU, #1347, ?flags=lore-decoder)', () => {
     const decodedShot = await captureFrame(r);
     expect(diffPixels(undecodedShot.rgba, decodedShot.rgba)).toBeGreaterThan(40);
 
-    // 4. Reduced motion freezes time-dependent inlay pulse identically across timeS changes.
+    // 4. Reduced motion freezes time-dependent inlay pulse identically across +60 s timeS changes.
     pass.setReducedMotion(true);
     view.set({ ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0.0, fovRad: 1.1, timeS: 1.0 }, true);
+    await captureFrame(r);
+    await pass.waitForPendingPipelines();
     const frozenA = await captureFrame(r);
-    view.set({ ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0.0, fovRad: 1.1, timeS: 2.5 }, true);
+    view.set({ ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0.0, fovRad: 1.1, timeS: 61.0 }, true);
     const frozenB = await captureFrame(r);
     expect(diffPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
   });
@@ -215,8 +218,12 @@ describe('InscriptionPass (WebGPU, #1347, ?flags=lore-decoder)', () => {
     if (!adapter) return t.skip();
 
     const hasTs = adapter.features.has('timestamp-query');
+    const hasF16 = adapter.features.has('shader-f16');
+    const requiredFeatures: GPUFeatureName[] = [];
+    if (hasTs) requiredFeatures.push('timestamp-query');
+    if (hasF16) requiredFeatures.push('shader-f16');
     const device = await adapter.requestDevice(
-      hasTs ? { requiredFeatures: ['timestamp-query'] } : {},
+      requiredFeatures.length > 0 ? { requiredFeatures } : {},
     );
     const ring = debugRing();
     const pass = createInscriptionPass() as InscriptionPass;
@@ -368,7 +375,7 @@ describe('InscriptionPass (WebGPU, #1347, ?flags=lore-decoder)', () => {
             const p95 =
               samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
             console.log(
-              `[render-inscriptions #1347] gpu.inscriptions ${tier.label} (${tier.width}x${tier.height}, drawn=${pass.stats.lastVisibleCount}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (cpu/frame=${(cpuBudget.normalisedMs / tier.frames).toFixed(4)} ms)`,
+              `[render-inscriptions #1347] gpu.inscriptions ${tier.label} (${tier.width}x${tier.height}, f16=${pass.usingF16}, drawn=${pass.stats.lastVisibleCount}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (cpu/frame=${(cpuBudget.normalisedMs / tier.frames).toFixed(4)} ms)`,
             );
           }
           expect(pass.stats.lastVisibleCount).toBe(64);

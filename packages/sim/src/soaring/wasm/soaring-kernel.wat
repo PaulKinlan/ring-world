@@ -1,0 +1,378 @@
+;; Zero-import WebAssembly Soaring Computer & Final-Glide Batch Solver
+;; for packages/sim/src/soaring (`computeGlideReachBatch`, `stepVariometerSeq` & `$hypot2`).
+;;
+;; Single static 64 KiB page (0 memory.grow, 0 imports, <= 4,096 B compiled binary).
+;; Static dense SoA memory layout (SOARING_KERNEL_MAX_BATCH = 512):
+;;   0..4095      f64[512] in0 (targetTs0 / velHMps)
+;;   4096..8191   f64[512] in1 (targetS / airspeedMps)
+;;   8192..12287  f64[512] in2 (targetU / yawRad)
+;;   12288..16383 f64[512] in3 (targetH / altitudeM)
+;;   16384..20479 f64[512] out0 (distanceM / teClimbMps)
+;;   20480..24575 f64[512] out1 (requiredAltitudeM / pitchHz)
+;;   24576..28671 f64[512] out2 (altitudeMarginM / cadenceHz)
+;;   28672..32767 f64[512] out3 (maxReachM / dutyCycle)
+;;   32768..36863 f64[512] out4 (etaSeconds / yawRateRadS)
+;;   36864..40959 f64[512] in4 (reducedMotion/dtS or per-target safetyMarginM)
+;;   40960..43007 i32[512] outFlags (reachable 0/1 or vario packed mode|hint|beepOn)
+
+(module
+  (memory (export "memory") 1 1)
+
+  (func $clamp (param $v f64) (param $lo f64) (param $hi f64) (result f64)
+    (if (f64.ne (f64.sub (local.get $v) (local.get $v)) (f64.const 0.0))
+      (then (return (local.get $lo)))
+    )
+    (f64.min (local.get $hi) (f64.max (local.get $lo) (local.get $v)))
+  )
+
+  (func $hypot2 (param $a f64) (param $b f64) (result f64)
+    (local $ax f64) (local $ay f64) (local $m f64) (local $sx f64) (local $sy f64)
+    (local.set $ax (f64.abs (local.get $a)))
+    (local.set $ay (f64.abs (local.get $b)))
+    (local.set $m (f64.max (local.get $ax) (local.get $ay)))
+    (if (f64.eq (local.get $m) (f64.const 0.0)) (then (return (f64.const 0.0))))
+    (if (f64.ne (f64.sub (local.get $m) (local.get $m)) (f64.const 0.0))
+      (then (return (local.get $m)))
+    )
+    (local.set $sx (f64.div (local.get $ax) (local.get $m)))
+    (local.set $sy (f64.div (local.get $ay) (local.get $m)))
+    (f64.mul (local.get $m) (f64.sqrt (f64.add (f64.mul (local.get $sx) (local.get $sx)) (f64.mul (local.get $sy) (local.get $sy)))))
+  )
+
+  ;; Exact IEEE-754 truncated remainder x % y for finite y > 0 using Veltkamp 27-bit split
+  (func $fmod_pos (param $x f64) (param $y f64) (result f64)
+    (local $ax f64) (local $r f64) (local $q f64) (local $t f64)
+    (local $qh f64) (local $ql f64) (local $yh f64) (local $yl f64)
+    (local $phi f64) (local $plo f64) (local $iter i32)
+
+    (if (f64.ne (f64.sub (local.get $x) (local.get $x)) (f64.const 0.0))
+      (then (return (f64.const nan)))
+    )
+    (local.set $ax (f64.abs (local.get $x)))
+    (if (f64.lt (local.get $ax) (local.get $y)) (then (return (local.get $x))))
+    (if (f64.lt (local.get $ax) (f64.add (local.get $y) (local.get $y)))
+      (then
+        (if (result f64) (f64.ge (local.get $x) (f64.const 0.0))
+          (then (f64.sub (local.get $x) (local.get $y)))
+          (else (f64.add (local.get $x) (local.get $y)))
+        )
+        (return)
+      )
+    )
+
+    (local.set $r (local.get $x))
+    (local.set $t (f64.mul (local.get $y) (f64.const 134217729.0)))
+    (local.set $yh (f64.sub (local.get $t) (f64.sub (local.get $t) (local.get $y))))
+    (local.set $yl (f64.sub (local.get $y) (local.get $yh)))
+
+    (block $done
+      (loop $reduce
+        (br_if $done (f64.lt (f64.abs (local.get $r)) (local.get $y)))
+        (br_if $done (i32.ge_u (local.get $iter) (i32.const 8)))
+        (local.set $iter (i32.add (local.get $iter) (i32.const 1)))
+        (local.set $q (f64.trunc (f64.div (local.get $r) (local.get $y))))
+        (br_if $done (f64.eq (local.get $q) (f64.const 0.0)))
+        (local.set $t (f64.mul (local.get $q) (f64.const 134217729.0)))
+        (local.set $qh (f64.sub (local.get $t) (f64.sub (local.get $t) (local.get $q))))
+        (local.set $ql (f64.sub (local.get $q) (local.get $qh)))
+        (local.set $phi (f64.mul (local.get $q) (local.get $y)))
+        (local.set $plo
+          (f64.add
+            (f64.add
+              (f64.add (f64.sub (f64.mul (local.get $qh) (local.get $yh)) (local.get $phi)) (f64.mul (local.get $qh) (local.get $yl)))
+              (f64.mul (local.get $ql) (local.get $yh))
+            )
+            (f64.mul (local.get $ql) (local.get $yl))
+          )
+        )
+        (local.set $r (f64.sub (f64.sub (local.get $r) (local.get $phi)) (local.get $plo)))
+        (br $reduce)
+      )
+    )
+    (if (f64.ge (local.get $x) (f64.const 0.0))
+      (then (if (f64.lt (local.get $r) (f64.const 0.0)) (then (local.set $r (f64.add (local.get $r) (local.get $y))))))
+      (else (if (f64.gt (local.get $r) (f64.const 0.0)) (then (local.set $r (f64.sub (local.get $r) (local.get $y))))))
+    )
+    (local.get $r)
+  )
+
+  ;; Bit-exact @arcward/core deltaPosS
+  (func $delta_pos_s
+    (param $aTs0 f64) (param $aS f64) (param $bTs0 f64) (param $bS f64)
+    (param $C f64) (param $tiles f64) (param $halfTiles f64) (param $halfC f64)
+    (result f64)
+    (local $dt f64) (local $d f64)
+    (local.set $dt (call $fmod_pos (f64.sub (local.get $bTs0) (local.get $aTs0)) (local.get $tiles)))
+    (if (f64.gt (local.get $dt) (local.get $halfTiles))
+      (then (local.set $dt (f64.sub (local.get $dt) (local.get $tiles))))
+      (else
+        (if (f64.lt (local.get $dt) (f64.neg (local.get $halfTiles)))
+          (then (local.set $dt (f64.add (local.get $dt) (local.get $tiles))))
+        )
+      )
+    )
+    (local.set $d (call $fmod_pos (f64.add (f64.mul (local.get $dt) (f64.const 64.0)) (f64.sub (local.get $bS) (local.get $aS))) (local.get $C)))
+    (if (f64.gt (local.get $d) (local.get $halfC))
+      (then (local.set $d (f64.sub (local.get $d) (local.get $C))))
+      (else
+        (if (f64.le (local.get $d) (f64.neg (local.get $halfC)))
+          (then (local.set $d (f64.add (local.get $d) (local.get $C))))
+        )
+      )
+    )
+    (if (result f64) (f64.eq (local.get $d) (f64.const 0.0))
+      (then (f64.const 0.0))
+      (else (local.get $d))
+    )
+  )
+
+  ;; High-accuracy exp(-x) for x >= 0 via Cody-Waite range reduction + deg-11 Horner
+  (func $exp_neg (param $x f64) (result f64)
+    (local $k f64) (local $ki i64) (local $r f64) (local $p f64) (local $scale f64)
+    (if (f64.le (local.get $x) (f64.const 0.0)) (then (return (f64.const 1.0))))
+    (if (f64.gt (local.get $x) (f64.const 708.0)) (then (return (f64.const 0.0))))
+    (local.set $k (f64.floor (f64.add (f64.mul (local.get $x) (f64.const 1.4426950408889634)) (f64.const 0.5))))
+    (local.set $r
+      (f64.sub
+        (f64.mul (local.get $k) (f64.const 1.9082149292705877e-10))
+        (f64.sub (local.get $x) (f64.mul (local.get $k) (f64.const 0.6931471803691238)))
+      )
+    )
+    ;; r = -x + k * ln(2) in [-0.347, 0.347]; exp(r) via exact deg-12 Horner
+    (local.set $p (f64.add (f64.const 2.505210838544172e-8) (f64.mul (local.get $r) (f64.const 2.08767569878681e-9))))
+    (local.set $p (f64.add (f64.const 2.755731922398589e-7) (f64.mul (local.get $r) (local.get $p))))
+    (local.set $p (f64.add (f64.const 2.7557319223985893e-6) (f64.mul (local.get $r) (local.get $p))))
+    (local.set $p (f64.add (f64.const 2.48015873015873e-5) (f64.mul (local.get $r) (local.get $p))))
+    (local.set $p (f64.add (f64.const 0.0001984126984126984) (f64.mul (local.get $r) (local.get $p))))
+    (local.set $p (f64.add (f64.const 0.001388888888888889) (f64.mul (local.get $r) (local.get $p))))
+    (local.set $p (f64.add (f64.const 0.008333333333333333) (f64.mul (local.get $r) (local.get $p))))
+    (local.set $p (f64.add (f64.const 0.041666666666666664) (f64.mul (local.get $r) (local.get $p))))
+    (local.set $p (f64.add (f64.const 0.16666666666666666) (f64.mul (local.get $r) (local.get $p))))
+    (local.set $p (f64.add (f64.const 0.5) (f64.mul (local.get $r) (local.get $p))))
+    (local.set $p (f64.add (f64.const 1.0) (f64.mul (local.get $r) (f64.add (f64.const 1.0) (f64.mul (local.get $r) (local.get $p))))))
+    (local.set $ki (i64.trunc_f64_s (local.get $k)))
+    (local.set $scale (f64.reinterpret_i64 (i64.shl (i64.sub (i64.const 1023) (local.get $ki)) (i64.const 52))))
+    (f64.mul (local.get $p) (local.get $scale))
+  )
+
+  ;; Batch Final-Glide solver from one origin against N <= 512 candidate targets.
+  ;; Inputs in 0/4096/8192/12288 (target ts0/s/u/h) and 36864 (target safetyMarginM).
+  ;; Outputs in 16384/20480/24576/28672/32768 and outFlags@40960 (1 if altitudeMarginM >= 0).
+  (func (export "glide_reach_batch")
+    (param $count i32)
+    (param $fromTs0 f64) (param $fromS f64) (param $fromU f64) (param $fromH f64)
+    (param $C f64) (param $trackLD f64) (param $groundSpeedMps f64)
+    (result i32)
+    (local $n i32) (local $i i32) (local $off4 i32) (local $off8 i32)
+    (local $tiles f64) (local $halfTiles f64) (local $halfC f64) (local $safeLD f64)
+    (local $ds f64) (local $du f64) (local $distM f64) (local $tu f64) (local $th f64) (local $margin f64)
+    (local $reqAlt f64) (local $altMargin f64) (local $availDrop f64) (local $reachableCount i32)
+
+    (if (i32.le_s (local.get $count) (i32.const 0)) (then (return (i32.const 0))))
+    (local.set $n (select (i32.const 512) (local.get $count) (i32.gt_s (local.get $count) (i32.const 512))))
+    (local.set $tiles (f64.div (local.get $C) (f64.const 64.0)))
+    (local.set $halfTiles (f64.mul (local.get $tiles) (f64.const 0.5)))
+    (local.set $halfC (f64.mul (local.get $C) (f64.const 0.5)))
+    (local.set $safeLD (f64.max (f64.const 0.1) (local.get $trackLD)))
+
+    (loop $loop
+      (if (i32.lt_s (local.get $i) (local.get $n))
+        (then
+          (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+          (local.set $off8 (i32.shl (local.get $i) (i32.const 3)))
+          (local.set $tu (f64.load offset=8192 (local.get $off8)))
+          (if (f64.ne (f64.sub (local.get $tu) (local.get $tu)) (f64.const 0.0)) (then (local.set $tu (f64.const 0.0))))
+          (local.set $th (f64.load offset=12288 (local.get $off8)))
+          (if (f64.ne (f64.sub (local.get $th) (local.get $th)) (f64.const 0.0)) (then (local.set $th (f64.const 0.0))))
+          (local.set $margin (f64.load offset=36864 (local.get $off8)))
+          (if (f64.ne (f64.sub (local.get $margin) (local.get $margin)) (f64.const 0.0))
+            (then (local.set $margin (f64.const 30.0)))
+            (else (local.set $margin (f64.max (f64.const 0.0) (local.get $margin))))
+          )
+
+          (local.set $ds (call $delta_pos_s (local.get $fromTs0) (local.get $fromS) (f64.load offset=0 (local.get $off8)) (f64.load offset=4096 (local.get $off8)) (local.get $C) (local.get $tiles) (local.get $halfTiles) (local.get $halfC)))
+          (local.set $du (f64.sub (local.get $tu) (local.get $fromU)))
+          (local.set $distM (call $hypot2 (local.get $ds) (local.get $du)))
+
+          (local.set $reqAlt (f64.add (f64.add (local.get $th) (local.get $margin)) (f64.div (local.get $distM) (local.get $safeLD))))
+          (local.set $altMargin (f64.sub (local.get $fromH) (local.get $reqAlt)))
+          (local.set $availDrop (f64.max (f64.const 0.0) (f64.sub (local.get $fromH) (f64.add (local.get $th) (local.get $margin)))))
+
+          (f64.store offset=16384 (local.get $off8) (local.get $distM))
+          (f64.store offset=20480 (local.get $off8) (local.get $reqAlt))
+          (f64.store offset=24576 (local.get $off8) (local.get $altMargin))
+          (f64.store offset=28672 (local.get $off8) (f64.mul (local.get $availDrop) (local.get $trackLD)))
+          (f64.store offset=32768 (local.get $off8) (f64.div (local.get $distM) (local.get $groundSpeedMps)))
+          (if (f64.ge (local.get $altMargin) (f64.const 0.0))
+            (then
+              (i32.store offset=40960 (local.get $off4) (i32.const 1))
+              (local.set $reachableCount (i32.add (local.get $reachableCount) (i32.const 1)))
+            )
+            (else (i32.store offset=40960 (local.get $off4) (i32.const 0)))
+          )
+
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $loop)
+        )
+      )
+    )
+    (local.get $reachableCount)
+  )
+
+  ;; Batch Total-Energy Variometer sequence simulation across N <= 512 ticks.
+  ;; Inputs in 0/4096/8192/12288 (velHMps/airspeedMps/yawRad/altitudeM).
+  ;; Stores per-tick outTeClimb@16384, outPitchHz@20480, outCadenceHz@24576, outDuty@28672,
+  ;; outYawRate@32768, outFlags@40960 (bit 0=beepOn, bits 1..2=mode 0/1/2, bits 3..4=hint 0..3).
+  (func (export "vario_step_seq")
+    (param $count i32) (param $dtS f64)
+    (param $isCyl i32) (param $radiusM f64) (param $gSurface f64)
+    (param $reducedMotion i32)
+    (param $initFlag i32) (param $prevAir f64) (param $prevYaw f64) (param $teClimb f64)
+    (param $yawRateS f64) (param $lastGoodDir i32) (param $beepPhase f64)
+    (result i32)
+    (local $n i32) (local $i i32) (local $off4 i32) (local $off8 i32)
+    (local $alpha f64) (local $velH f64) (local $air f64) (local $yaw f64) (local $alt f64)
+    (local $locG f64) (local $radFrac f64) (local $dvDt f64) (local $dyDt f64) (local $dYaw f64)
+    (local $avgAir f64) (local $teInst f64) (local $prevTe f64) (local $nextTe f64) (local $dTeDt f64)
+    (local $hint i32) (local $mode i32) (local $pitch f64) (local $cad f64) (local $duty f64) (local $beep i32) (local $t f64)
+
+    (if (i32.or (i32.le_s (local.get $count) (i32.const 0)) (f64.le (local.get $dtS) (f64.const 0.0)))
+      (then (return (i32.const 0)))
+    )
+    (local.set $n (select (i32.const 512) (local.get $count) (i32.gt_s (local.get $count) (i32.const 512))))
+    (local.set $alpha (f64.sub (f64.const 1.0) (call $exp_neg (f64.div (local.get $dtS) (f64.const 0.6)))))
+
+    (loop $loop
+      (if (i32.lt_s (local.get $i) (local.get $n))
+        (then
+          (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+          (local.set $off8 (i32.shl (local.get $i) (i32.const 3)))
+          (local.set $velH (f64.load offset=0 (local.get $off8)))
+          (if (f64.ne (f64.sub (local.get $velH) (local.get $velH)) (f64.const 0.0)) (then (local.set $velH (f64.const 0.0))))
+          (local.set $air (f64.load offset=4096 (local.get $off8)))
+          (if (f64.ne (f64.sub (local.get $air) (local.get $air)) (f64.const 0.0)) (then (local.set $air (f64.const 0.0))) (else (local.set $air (f64.max (f64.const 0.0) (local.get $air)))))
+          (local.set $yaw (f64.load offset=8192 (local.get $off8)))
+          (if (f64.ne (f64.sub (local.get $yaw) (local.get $yaw)) (f64.const 0.0)) (then (local.set $yaw (f64.const 0.0))))
+          (local.set $alt (f64.load offset=12288 (local.get $off8)))
+          (if (f64.ne (f64.sub (local.get $alt) (local.get $alt)) (f64.const 0.0)) (then (local.set $alt (f64.const 0.0))))
+
+          ;; Effective local gravity
+          (local.set $locG (local.get $gSurface))
+          (if (local.get $isCyl)
+            (then
+              (local.set $radFrac (call $clamp (f64.sub (f64.const 1.0) (f64.div (f64.max (f64.const 0.0) (local.get $alt)) (local.get $radiusM))) (f64.const 0.0) (f64.const 1.0)))
+              (local.set $locG (f64.mul (local.get $gSurface) (local.get $radFrac)))
+            )
+          )
+          (local.set $locG (f64.max (f64.const 0.5) (local.get $locG)))
+
+          (if (local.get $initFlag)
+            (then
+              (local.set $dvDt (call $clamp (f64.div (f64.sub (local.get $air) (local.get $prevAir)) (local.get $dtS)) (f64.const -30.0) (f64.const 30.0)))
+              (local.set $dYaw (f64.sub (local.get $yaw) (local.get $prevYaw)))
+              (if (f64.gt (f64.abs (local.get $dYaw)) (f64.const 3.141592653589793))
+                (then
+                  (local.set $dYaw (call $fmod_pos (f64.add (local.get $dYaw) (f64.const 3.141592653589793)) (f64.const 6.283185307179586)))
+                  (if (f64.lt (local.get $dYaw) (f64.const 0.0)) (then (local.set $dYaw (f64.add (local.get $dYaw) (f64.const 6.283185307179586)))))
+                  (local.set $dYaw (f64.sub (local.get $dYaw) (f64.const 3.141592653589793)))
+                )
+              )
+              (local.set $dyDt (call $clamp (f64.div (local.get $dYaw) (local.get $dtS)) (f64.const -6.0) (f64.const 6.0)))
+            )
+            (else
+              (local.set $initFlag (i32.const 1))
+              (local.set $teClimb (local.get $velH))
+              (local.set $dvDt (f64.const 0.0))
+              (local.set $dyDt (f64.const 0.0))
+            )
+          )
+
+          (local.set $avgAir (f64.mul (f64.const 0.5) (f64.add (local.get $air) (local.get $prevAir))))
+          (local.set $teInst (f64.add (local.get $velH) (f64.div (f64.mul (local.get $avgAir) (local.get $dvDt)) (local.get $locG))))
+          (local.set $prevTe (local.get $teClimb))
+          (local.set $nextTe (f64.add (local.get $prevTe) (f64.mul (f64.sub (local.get $teInst) (local.get $prevTe)) (local.get $alpha))))
+          (local.set $dTeDt (f64.div (f64.sub (local.get $nextTe) (local.get $prevTe)) (local.get $dtS)))
+          (local.set $prevAir (local.get $air))
+          (local.set $prevYaw (local.get $yaw))
+          (local.set $teClimb (local.get $nextTe))
+          (local.set $yawRateS (f64.add (local.get $yawRateS) (f64.mul (f64.sub (local.get $dyDt) (local.get $yawRateS)) (local.get $alpha))))
+
+          ;; Hint: 0=search, 1=centered, 2=turn-left, 3=turn-right
+          (if (f64.lt (local.get $nextTe) (f64.const 0.18))
+            (then (local.set $hint (i32.const 0)))
+            (else
+              (if (i32.and (f64.lt (f64.abs (local.get $dTeDt)) (f64.const 0.08)) (f64.ge (local.get $nextTe) (f64.const 0.4)))
+                (then (local.set $hint (i32.const 1)))
+                (else
+                  (if (f64.gt (f64.abs (local.get $yawRateS)) (f64.const 0.05))
+                    (then
+                      (local.set $lastGoodDir (select (i32.const 1) (i32.const -1) (i32.eq (f64.gt (local.get $yawRateS) (f64.const 0.0)) (f64.ge (local.get $dTeDt) (f64.const 0.0)))))
+                      (local.set $hint (select (i32.const 2) (i32.const 3) (i32.gt_s (local.get $lastGoodDir) (i32.const 0))))
+                    )
+                    (else
+                      (if (f64.ge (local.get $dTeDt) (f64.const -0.02))
+                        (then (local.set $hint (i32.const 1)))
+                        (else (local.set $hint (select (i32.const 2) (i32.const 3) (i32.gt_s (local.get $lastGoodDir) (i32.const 0)))))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+
+          ;; Mode: 0=zero, 1=lift, 2=sink
+          (if (f64.ge (local.get $nextTe) (f64.const 0.18))
+            (then
+              (local.set $t (call $clamp (f64.div (local.get $nextTe) (f64.const 6.0)) (f64.const 0.0) (f64.const 1.0)))
+              (local.set $mode (i32.const 1))
+              (local.set $pitch (f64.add (f64.const 520.0) (f64.mul (local.get $t) (f64.const 760.0))))
+              (local.set $duty (f64.const 0.5))
+              (if (local.get $reducedMotion)
+                (then (local.set $cad (f64.const 0.0)) (local.set $beep (i32.const 1)))
+                (else
+                  (local.set $cad (f64.add (f64.const 1.4) (f64.mul (local.get $t) (f64.const 3.8))))
+                  (local.set $beepPhase (call $fmod_pos (f64.add (local.get $beepPhase) (f64.mul (local.get $cad) (local.get $dtS))) (f64.const 1.0)))
+                  (local.set $beep (f64.lt (local.get $beepPhase) (f64.const 0.5)))
+                )
+              )
+            )
+            (else
+              (if (f64.le (local.get $nextTe) (f64.const -0.35))
+                (then
+                  (local.set $t (call $clamp (f64.div (f64.sub (f64.neg (local.get $nextTe)) (f64.const 0.35)) (f64.const 5.0)) (f64.const 0.0) (f64.const 1.0)))
+                  (local.set $mode (i32.const 2))
+                  (local.set $pitch (f64.sub (f64.const 360.0) (f64.mul (local.get $t) (f64.const 160.0))))
+                  (local.set $cad (f64.const 0.0))
+                  (local.set $duty (f64.const 1.0))
+                  (local.set $beep (i32.const 1))
+                  (local.set $beepPhase (f64.const 0.0))
+                )
+                (else
+                  (local.set $mode (i32.const 0))
+                  (local.set $pitch (f64.const 0.0))
+                  (local.set $cad (f64.const 0.0))
+                  (local.set $duty (f64.const 0.5))
+                  (local.set $beep (i32.const 0))
+                  (local.set $beepPhase (f64.const 0.0))
+                )
+              )
+            )
+          )
+
+          (f64.store offset=16384 (local.get $off8) (local.get $nextTe))
+          (f64.store offset=20480 (local.get $off8) (local.get $pitch))
+          (f64.store offset=24576 (local.get $off8) (local.get $cad))
+          (f64.store offset=28672 (local.get $off8) (local.get $duty))
+          (f64.store offset=32768 (local.get $off8) (local.get $yawRateS))
+          (i32.store offset=40960 (local.get $off4)
+            (i32.or (local.get $beep) (i32.or (i32.shl (local.get $mode) (i32.const 1)) (i32.shl (local.get $hint) (i32.const 3))))
+          )
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $loop)
+        )
+      )
+    )
+    (local.get $n)
+  )
+)

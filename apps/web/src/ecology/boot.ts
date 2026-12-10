@@ -16,14 +16,29 @@ import {
   type EcologyGrid,
   evalSeasonForcing,
   generateTreeOfLife,
+  type MigrationCorridor,
   ringContext,
   type SeasonCycle,
+  type SeasonQuarter,
   sampleEcologyInto,
   setCellDamage,
   stepEcologyCols,
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  classifyEcologyOptionBStripAtNorm,
+  computeWebMigrationCorridors,
+  createEcologyMigrationFlow,
+  createWebEcologyMigrationSummary,
+  type EcologyGeneratorFlavor,
+  type EcologyMigrationBearing,
+  type EcologyOptionBStripInfo,
+  formatMigrationHudText,
+  resetWebEcologyMigrationSummary,
+  resolveEcologyMigrationFlavor,
+  sampleWebEcologyMigrationInto,
+} from './migration-bridge.ts';
 import { createEcologyRenderSender, type EcologyRenderSender } from './render-bridge.ts';
 
 /** CustomEvent name dispatched whenever the local ecology readout updates. */
@@ -58,6 +73,19 @@ export interface EcologyHudSnapshot {
   readonly cellCol: number;
   readonly cellRow: number;
   readonly visible: boolean;
+  readonly onOptionBGlass?: boolean;
+  readonly seasonQuarter?: SeasonQuarter;
+  readonly migrationHeadingRad?: number;
+  readonly migrationHeadingLabel?: EcologyMigrationBearing;
+  readonly migrationDirS?: number;
+  readonly migrationDirU?: number;
+  readonly migrationIntensity?: number;
+  readonly migrationForageIndex?: number;
+  readonly migrationSpeciesId?: string | null;
+  readonly activeCorridorCount?: number;
+  readonly stripLabel?: string;
+  readonly stripKind?: 'land' | 'window' | 'open';
+  readonly biomeFlavor?: string;
 }
 
 export interface EcologyHudController {
@@ -66,6 +94,9 @@ export interface EcologyHudController {
   toggleVisible(): void;
   sampleNow(): EcologyHudSnapshot | null;
   applyLocalDamage(damageQ16: number): boolean;
+  listMigrationCorridors(maxCorridors?: number): readonly MigrationCorridor[];
+  getStripInfo(): EcologyOptionBStripInfo;
+  getBiomeFlavor(): EcologyGeneratorFlavor;
   stop(): void;
 }
 
@@ -83,31 +114,28 @@ export interface AttachEcologyHudOptions {
   readonly reducedMotion?: boolean;
 }
 
-/**
- * Guards `Shift+E` against open modal dialogs, editable typing controls, conflicting
- * modifiers, key repeats, and Clean View (`.aw-clean`).
- */
-export function shouldIgnoreEcologyHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (!e || !doc) return true;
-  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
-  if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
-  if (e.code !== 'KeyE') return true;
-  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
-  if (
-    isEditableKeyTarget(e.target) ||
-    isEditableKeyTarget(composedFirst) ||
-    isEditableKeyTarget(doc.activeElement)
-  ) {
-    return true;
-  }
-  if (hasOpenModalDialog(doc)) return true;
+const NO_ACTIVE_DOC = { activeElement: null } as unknown as Document;
+
+/** True when Clean View is active via `html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`. */
+export function isEcologyCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
   if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (doc.body?.classList?.contains('aw-clean')) return true;
   if (typeof doc.querySelector === 'function') {
     try {
-      if (
-        doc.querySelector('.aw-ui.aw-clean') !== null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null
-      ) {
+      if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+    } catch {
+      // Ignore querySelector failures on minimal stub documents.
+    }
+  }
+  return false;
+}
+
+function hasForeignVisibleModal(doc: Document): boolean {
+  if (hasOpenModalDialog(doc)) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) {
         return true;
       }
     } catch {
@@ -115,6 +143,58 @@ export function shouldIgnoreEcologyHotkey(e: KeyboardEvent, doc: Document): bool
     }
   }
   return false;
+}
+
+function isImeCompositionEvent(e: KeyboardEvent): boolean {
+  return Boolean(e.isComposing || (e as { keyCode?: number }).keyCode === 229);
+}
+
+/**
+ * Guards `Shift+E` against open modal dialogs, editable typing controls, conflicting
+ * modifiers, IME composition, key repeats, and Clean View (`html.aw-clean`/`body.aw-clean`/`.aw-ui.aw-clean`).
+ */
+export function shouldIgnoreEcologyHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (!e || !doc) return true;
+  if (isImeCompositionEvent(e) || e.defaultPrevented || e.repeat) return true;
+  if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
+  if (e.code !== 'KeyE') return true;
+  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
+  if (
+    isEditableKeyTarget(e.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(composedFirst, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)
+  ) {
+    return true;
+  }
+  if (hasForeignVisibleModal(doc)) return true;
+  if (isEcologyCleanViewActive(doc)) return true;
+  return false;
+}
+
+/**
+ * Guards capture-phase `Escape` dismissal of the Ecology HUD readout against modifiers, IME,
+ * editable typing targets (`NO_ACTIVE_DOC`), open foreign modal dialogs, and Clean View.
+ */
+export function shouldCloseEcologyOnEscape(
+  e: KeyboardEvent,
+  doc: Document,
+  visible = true,
+): boolean {
+  if (!visible || !e || !doc) return false;
+  if (isImeCompositionEvent(e) || e.defaultPrevented || e.repeat) return false;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+  if (e.code !== 'Escape' && e.key !== 'Escape') return false;
+  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
+  if (
+    isEditableKeyTarget(e.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(composedFirst, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)
+  ) {
+    return false;
+  }
+  if (hasForeignVisibleModal(doc)) return false;
+  if (isEcologyCleanViewActive(doc)) return false;
+  return true;
 }
 
 function posToNorm(
@@ -148,42 +228,87 @@ function posToNorm(
   };
 }
 
-function ensureStyle(doc: Document): HTMLStyleElement | null {
+export const ECOLOGY_HUD_CSS = [
+  '.aw-eco-pill {',
+  '  position: fixed; left: 16px; bottom: 64px; z-index: 25;',
+  '  box-sizing: border-box;',
+  '  min-width: 224px; max-width: min(280px, calc(100vw - 24px)); padding: 10px 12px;',
+  '  border-radius: 10px; border: 1px solid rgba(148,163,184,0.28);',
+  '  background: rgba(11,15,22,0.82); color: #e2e8f0;',
+  '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
+  '  pointer-events: auto; user-select: none;',
+  '}',
+  ':where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) > .aw-eco-pill { bottom: 116px; }',
+  ':where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) > .aw-eco-pill { bottom: 148px; }',
+  ':where(body:has(.aw-toast.aw-show)) > .aw-eco-pill { bottom: 168px; }',
+  ':where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty)):has(.aw-toast.aw-show)) > .aw-eco-pill { bottom: 196px; }',
+  '.aw-area .aw-eco-pill {',
+  '  position: static; left: auto; bottom: auto; z-index: auto;',
+  '  width: 100%; max-width: none; box-sizing: border-box; flex: 0 0 auto;',
+  '}',
+  '.aw-eco-pill[hidden], html.aw-clean .aw-eco-pill, body.aw-clean .aw-eco-pill, .aw-clean .aw-eco-pill, .aw-ui.aw-clean .aw-eco-pill, body:has(.aw-ui.aw-clean) .aw-eco-pill { display: none; }',
+  '.aw-eco-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }',
+  '.aw-eco-title { font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #34d399; }',
+  '.aw-eco-meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #94a3b8; }',
+  '.aw-eco-line { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; margin: 2px 0; }',
+  '.aw-eco-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #f8fafc; text-align: right; }',
+  '.aw-eco-actions { display: flex; gap: 6px; margin-top: 8px; }',
+  '.aw-eco-btn, .aw-ui button.aw-eco-btn {',
+  '  box-sizing: border-box;',
+  '  flex: 1; background: rgba(30,41,59,0.85); color: #e2e8f0;',
+  '  border: 1px solid rgba(148,163,184,0.3); border-radius: 5px;',
+  '  padding: 3px 6px; font: 11px system-ui, sans-serif; cursor: pointer;',
+  '}',
+  '.aw-eco-btn:hover:not(:disabled), .aw-ui button.aw-eco-btn:hover:not(:disabled) { border-color: #34d399; }',
+  '.aw-eco-btn:focus-visible, .aw-ui button.aw-eco-btn:focus-visible { outline: 2px solid #34d399; outline-offset: 2px; }',
+  '.aw-eco-btn:disabled, .aw-ui button.aw-eco-btn:disabled { opacity: 0.55; cursor: not-allowed; }',
+  '@media (max-width: 600px) {',
+  '  .aw-eco-pill { left: 12px; min-width: 0; max-width: calc(100vw - 24px); }',
+  '  .aw-area .aw-eco-pill { position: static; left: auto; width: 100%; max-width: none; }',
+  '  .aw-eco-btn, .aw-ui button.aw-eco-btn { min-height: 32px; padding: 6px 8px; }',
+  '}',
+  '@media (prefers-reduced-motion: reduce) {',
+  '  .aw-eco-pill, .aw-eco-btn, .aw-ui button.aw-eco-btn { transition: none; }',
+  '}',
+  '@media (forced-colors: active) {',
+  '  aside[data-eco-panel="true"], .aw-eco-btn, .aw-ui button.aw-eco-btn { forced-color-adjust: auto; }',
+  '  aside[data-eco-panel="true"] { background: Canvas; color: CanvasText; border-color: CanvasText; backdrop-filter: none; }',
+  '  .aw-eco-title, .aw-eco-meta, .aw-eco-val { color: inherit; }',
+  '  .aw-eco-btn, .aw-ui button.aw-eco-btn { background: ButtonFace; color: ButtonText; border-color: ButtonText; }',
+  '  .aw-eco-btn:hover:not(:disabled), .aw-ui button.aw-eco-btn:hover:not(:disabled) { background: ButtonFace; color: ButtonText; border-color: Highlight; }',
+  '  .aw-eco-btn:focus-visible, .aw-ui button.aw-eco-btn:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; border-color: Highlight; }',
+  '  .aw-eco-btn:disabled, .aw-ui button.aw-eco-btn:disabled { background: ButtonFace; color: GrayText; border-color: GrayText; opacity: 1; }',
+  '}',
+].join('\n');
+
+const styleRefCounts = new WeakMap<Document, number>();
+
+function retainStyle(doc: Document): HTMLStyleElement | null {
   if (!doc || typeof doc.getElementById !== 'function' || !doc.head) return null;
+  const count = (styleRefCounts.get(doc) ?? 0) + 1;
+  styleRefCounts.set(doc, count);
   const existing = doc.getElementById('aw-ecology-hud-style');
   if (existing) return existing as HTMLStyleElement;
   const style = doc.createElement('style');
   style.id = 'aw-ecology-hud-style';
-  style.textContent = [
-    '.aw-eco-pill {',
-    '  position: fixed; left: 16px; bottom: 64px; z-index: 25;',
-    '  min-width: 224px; max-width: 280px; padding: 10px 12px;',
-    '  border-radius: 10px; border: 1px solid rgba(148,163,184,0.28);',
-    '  background: rgba(11,15,22,0.82); color: #e2e8f0;',
-    '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
-    '  pointer-events: auto; user-select: none;',
-    '}',
-    '.aw-area .aw-eco-pill {',
-    '  position: static; left: auto; bottom: auto; z-index: auto;',
-    '  width: 100%; max-width: none; box-sizing: border-box; flex: 0 0 auto;',
-    '}',
-    '.aw-eco-pill[hidden], .aw-clean .aw-eco-pill, body:has(.aw-ui.aw-clean) .aw-eco-pill { display: none !important; }',
-    '.aw-eco-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }',
-    '.aw-eco-title { font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #34d399; }',
-    '.aw-eco-meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #94a3b8; }',
-    '.aw-eco-line { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; margin: 2px 0; }',
-    '.aw-eco-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #f8fafc; }',
-    '.aw-eco-actions { display: flex; gap: 6px; margin-top: 8px; }',
-    '.aw-eco-btn, .aw-ui button.aw-eco-btn {',
-    '  flex: 1; background: rgba(30,41,59,0.85); color: #e2e8f0;',
-    '  border: 1px solid rgba(148,163,184,0.3); border-radius: 5px;',
-    '  padding: 3px 6px; font: 11px system-ui, sans-serif; cursor: pointer;',
-    '}',
-    '.aw-eco-btn:hover, .aw-ui button.aw-eco-btn:hover:not(:disabled) { border-color: #34d399; }',
-    '.aw-eco-btn:focus-visible, .aw-ui button.aw-eco-btn:focus-visible { outline: 2px solid #34d399; outline-offset: 2px; }',
-  ].join('\n');
+  style.textContent = ECOLOGY_HUD_CSS;
   doc.head.append(style);
   return style;
+}
+
+function releaseStyle(doc: Document | undefined): void {
+  if (!doc) return;
+  const next = Math.max(0, (styleRefCounts.get(doc) ?? 0) - 1);
+  if (next > 0) {
+    styleRefCounts.set(doc, next);
+    return;
+  }
+  styleRefCounts.delete(doc);
+  try {
+    doc.getElementById('aw-ecology-hud-style')?.remove();
+  } catch {
+    // Ignore teardown errors on minimal stub documents.
+  }
 }
 
 /**
@@ -244,14 +369,50 @@ export function attachEcologyHud(
   let lastCellRow = 0;
   let densityScratch = new Float32Array(32);
   const seasonScratch = createSeasonForcing();
+  const flowScratch = createEcologyMigrationFlow();
+  const migrationScratch = createWebEcologyMigrationSummary();
+  let cachedCorridors: readonly MigrationCorridor[] = [];
+  let cachedCorridorStep = -1;
+  let cachedCorridorRingKey: string | null = null;
+  let cachedCorridorLimit = 8;
+  let currentStripInfo: EcologyOptionBStripInfo = classifyEcologyOptionBStripAtNorm(activeSpec, 0);
+  let currentBiomeFlavor: EcologyGeneratorFlavor = resolveEcologyMigrationFlavor(activeSpec);
+  let styleRetained = false;
 
   let rootEl: HTMLElement | null = null;
   let shellObserver: MutationObserver | null = null;
   let metaEl: HTMLElement | null = null;
+  let habitatValEl: HTMLElement | null = null;
   let seasonValEl: HTMLElement | null = null;
   let domValEl: HTMLElement | null = null;
   let bioValEl: HTMLElement | null = null;
+  let migValEl: HTMLElement | null = null;
   let dmgValEl: HTMLElement | null = null;
+
+  function refreshCorridorsIfStale(maxCorridors = 8): readonly MigrationCorridor[] {
+    if (!grid || !activeSpec) {
+      cachedCorridors = [];
+      cachedCorridorStep = -1;
+      cachedCorridorRingKey = null;
+      return cachedCorridors;
+    }
+    const safeMax = Math.max(
+      1,
+      Math.min(32, Number.isFinite(maxCorridors) ? Math.floor(maxCorridors) : 8),
+    );
+    if (
+      cachedCorridorRingKey === grid.ringKey &&
+      cachedCorridorStep === grid.stepIndex &&
+      cachedCorridorLimit === safeMax
+    ) {
+      return cachedCorridors;
+    }
+    cachedCorridors = computeWebMigrationCorridors(grid, activeSpec, seasonScratch, safeMax);
+    cachedCorridorStep = grid.stepIndex;
+    cachedCorridorRingKey = grid.ringKey;
+    cachedCorridorLimit = safeMax;
+    return cachedCorridors;
+  }
 
   function initGridFor(spec: RingSpec | undefined): void {
     activeSpec = spec;
@@ -260,6 +421,12 @@ export function attachEcologyHud(
     pendingSteps = 0;
     hasClock = false;
     pendingDamage = null;
+    cachedCorridors = [];
+    cachedCorridorStep = -1;
+    cachedCorridorRingKey = null;
+    currentBiomeFlavor = resolveEcologyMigrationFlavor(spec);
+    currentStripInfo = classifyEcologyOptionBStripAtNorm(spec, 0);
+    resetWebEcologyMigrationSummary(migrationScratch);
     if (!spec) return;
     try {
       const ctx = ringContext(spec);
@@ -284,6 +451,11 @@ export function attachEcologyHud(
     if (!rootEl) return;
     rootEl.hidden = !visible;
     if (metaEl) metaEl.textContent = `step ${snap.stepIndex} · Shift+E`;
+    if (habitatValEl) {
+      habitatValEl.textContent = currentStripInfo.isOptionB
+        ? `${currentStripInfo.label} · ${currentBiomeFlavor.corridorFlavor}`
+        : `${currentBiomeFlavor.biomeLabel} · ${currentBiomeFlavor.corridorFlavor}`;
+    }
     if (seasonValEl) {
       const tempVal = Number.isFinite(snap.tempDeltaC) ? snap.tempDeltaC : 0;
       const safeTemp = Math.abs(tempVal) < 0.05 ? 0 : tempVal;
@@ -296,14 +468,19 @@ export function attachEcologyHud(
     }
     if (domValEl) {
       const domDens = Number.isFinite(snap.dominantDensity) ? snap.dominantDensity : 0;
-      domValEl.textContent = snap.dominantSpeciesId
-        ? `${snap.dominantSpeciesId} (${snap.dominantRole}, ${(domDens * 100).toFixed(0)}%)`
-        : 'barren / open sea';
+      domValEl.textContent = snap.onOptionBGlass
+        ? 'Option B glass bay'
+        : snap.dominantSpeciesId
+          ? `${snap.dominantSpeciesId} (${snap.dominantRole}, ${(domDens * 100).toFixed(0)}%)`
+          : 'barren / open sea';
     }
     if (bioValEl) {
       const prod = Number.isFinite(snap.totalProducer) ? snap.totalProducer : 0;
       const cons = Number.isFinite(snap.totalConsumer) ? snap.totalConsumer : 0;
       bioValEl.textContent = `P ${prod.toFixed(2)} · C ${cons.toFixed(2)}`;
+    }
+    if (migValEl) {
+      migValEl.textContent = formatMigrationHudText(migrationScratch);
     }
     if (dmgValEl) {
       const dmg = Number.isFinite(snap.damage) ? snap.damage : 0;
@@ -393,6 +570,24 @@ export function attachEcologyHud(
       }
     }
 
+    const corridors = refreshCorridorsIfStale(cachedCorridorLimit);
+    currentStripInfo = classifyEcologyOptionBStripAtNorm(activeSpec, sNorm);
+    sampleWebEcologyMigrationInto(
+      grid,
+      activeSpec,
+      sNorm,
+      uNorm,
+      seasonScratch,
+      corridors.length,
+      flowScratch,
+      migrationScratch,
+    );
+
+    const onOptionBGlass = migrationScratch.onOptionBGlass;
+    const effectiveProducer = onOptionBGlass ? 0 : totalProducer;
+    const effectiveConsumer = onOptionBGlass ? 0 : totalConsumer;
+    const effectiveGrowth = onOptionBGlass ? 0 : seasonScratch.growthScaleQ16 * Q16_INV;
+
     const snap: EcologyHudSnapshot = {
       ringKey: grid.ringKey,
       stepIndex: grid.stepIndex,
@@ -400,16 +595,29 @@ export function attachEcologyHud(
       seasonPhaseDeg: seasonScratch.phaseQ16 * Q16_INV * 360,
       tempDeltaC: seasonScratch.tempDeltaC * 0.1,
       wetnessScale: seasonScratch.wetnessScaleQ16 * Q16_INV,
-      growthScale: seasonScratch.growthScaleQ16 * Q16_INV,
-      totalProducer,
-      totalConsumer,
+      growthScale: effectiveGrowth,
+      totalProducer: effectiveProducer,
+      totalConsumer: effectiveConsumer,
       damage: (grid.damageQ16[cell] ?? 0) * DAMAGE_INV,
-      dominantSpeciesId: domId,
-      dominantRole: domRole,
-      dominantDensity: domDensity,
+      dominantSpeciesId: onOptionBGlass ? null : domId,
+      dominantRole: onOptionBGlass ? null : domRole,
+      dominantDensity: onOptionBGlass ? 0 : domDensity,
       cellCol,
       cellRow,
       visible,
+      onOptionBGlass,
+      seasonQuarter: migrationScratch.seasonQuarter,
+      migrationHeadingRad: migrationScratch.headingRad,
+      migrationHeadingLabel: migrationScratch.headingLabel,
+      migrationDirS: migrationScratch.dirS,
+      migrationDirU: migrationScratch.dirU,
+      migrationIntensity: migrationScratch.intensity,
+      migrationForageIndex: migrationScratch.forageIndex,
+      migrationSpeciesId: migrationScratch.dominantSpeciesId,
+      activeCorridorCount: migrationScratch.activeCorridorCount,
+      stripLabel: currentStripInfo.label,
+      stripKind: currentStripInfo.kind,
+      biomeFlavor: currentBiomeFlavor.corridorFlavor,
     };
 
     updateDom(snap);
@@ -460,9 +668,10 @@ export function attachEcologyHud(
 
   // Mount compact DOM-safe HUD pill when a browser document is available.
   if (doc?.body) {
-    ensureStyle(doc);
+    styleRetained = retainStyle(doc) !== null;
     const pill = doc.createElement('aside');
     pill.className = 'aw-eco-pill';
+    pill.setAttribute('data-eco-panel', 'true');
     pill.setAttribute('aria-label', 'Ecology field readout');
     pill.hidden = !visible;
 
@@ -476,13 +685,14 @@ export function attachEcologyHud(
     metaEl.textContent = 'step 0 · Shift+E';
     head.append(title, metaEl);
 
-    const addRow = (label: string): HTMLElement => {
+    const addRow = (label: string, dataAttr?: string): HTMLElement => {
       const row = doc.createElement('div');
       row.className = 'aw-eco-line';
       const k = doc.createElement('span');
       k.textContent = label;
       const v = doc.createElement('span');
       v.className = 'aw-eco-val';
+      if (dataAttr) v.setAttribute(dataAttr, 'true');
       v.textContent = '—';
       row.append(k, v);
       pill.append(row);
@@ -490,9 +700,11 @@ export function attachEcologyHud(
     };
 
     pill.append(head);
+    habitatValEl = addRow('Habitat', 'data-eco-habitat');
     seasonValEl = addRow('Season');
     domValEl = addRow('Dominant');
     bioValEl = addRow('Biomass');
+    migValEl = addRow('Migration');
     dmgValEl = addRow('Disturbance');
 
     const actions = doc.createElement('div');
@@ -565,7 +777,14 @@ export function attachEcologyHud(
     e.preventDefault();
     toggleVisible();
   };
+  const onEscapeCapture = (e: KeyboardEvent): void => {
+    if (stopped || !doc || !shouldCloseEcologyOnEscape(e, doc, visible)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setVisible(false);
+  };
   win?.addEventListener('keydown', onKeyDown);
+  win?.addEventListener('keydown', onEscapeCapture, { capture: true });
 
   const onMotionChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
@@ -607,6 +826,16 @@ export function attachEcologyHud(
     toggleVisible,
     sampleNow,
     applyLocalDamage,
+    listMigrationCorridors(maxCorridors = 8): readonly MigrationCorridor[] {
+      if (stopped || !grid || !activeSpec) return [];
+      return refreshCorridorsIfStale(maxCorridors);
+    },
+    getStripInfo(): EcologyOptionBStripInfo {
+      return currentStripInfo;
+    },
+    getBiomeFlavor(): EcologyGeneratorFlavor {
+      return currentBiomeFlavor;
+    },
     stop() {
       if (stopped) return;
       stopped = true;
@@ -619,6 +848,7 @@ export function attachEcologyHud(
       }
       try {
         win?.removeEventListener('keydown', onKeyDown);
+        win?.removeEventListener('keydown', onEscapeCapture, { capture: true });
       } catch {
         // Ignore teardown errors.
       }
@@ -645,14 +875,24 @@ export function attachEcologyHud(
       } catch {
         // Ignore teardown errors.
       }
+      if (styleRetained) {
+        styleRetained = false;
+        releaseStyle(doc);
+      }
       rootEl = null;
       metaEl = null;
+      habitatValEl = null;
       seasonValEl = null;
       domValEl = null;
       bioValEl = null;
+      migValEl = null;
       dmgValEl = null;
       grid = null;
       pendingDamage = null;
+      cachedCorridors = [];
+      cachedCorridorStep = -1;
+      cachedCorridorRingKey = null;
+      resetWebEcologyMigrationSummary(migrationScratch);
       if (renderSender) {
         try {
           renderSender.clear(undefined, true);

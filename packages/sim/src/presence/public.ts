@@ -6,6 +6,15 @@ export {
 } from './cluster.ts';
 export { createDemoPresenceFeed, type DemoPresenceFeedOptions } from './demo-feed.ts';
 export {
+  isPresencePosOnOptionBWindow,
+  isPresenceSNormOnOptionBWindow,
+  isValidPresenceSector,
+  resolvePresenceOptionBBandPairs,
+  snapPresenceSNormToLandStrip,
+  wrapPresenceAbsS,
+  wrapPresenceDeltaS,
+} from './option-b.ts';
+export {
   ARCH_CLUSTER_MERGE_PHI_RAD,
   ARCH_MIN_PHI_RAD,
   type ClusterPresenceOptions,

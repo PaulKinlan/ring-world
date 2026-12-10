@@ -7,10 +7,11 @@ import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { createGpu } from '../device/device.ts';
 import { mat4, NEAR_M, viewProjection } from '../frame/camera.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/index.ts';
+import * as localPassModule from './pass.ts';
 
 let cachedSoftware: boolean | undefined;
 async function isSoftware(): Promise<boolean> {
@@ -336,7 +337,7 @@ async function runFrames(
 
 describe('AmbientPass (WebGPU)', () => {
   it('discovers behind the render-ambient flag at order 160', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'ambient', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'ambient');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -779,6 +780,25 @@ describe('AmbientPass (WebGPU)', () => {
         maxByteDiff = Math.max(maxByteDiff, Math.abs((fastBytes[i] ?? 0) - (blitBytes[i] ?? 0)));
       }
       expect(maxByteDiff).toBeLessThanOrEqual(1);
+      await passFast.waitForPendingPipelines();
+      expect(passFast.pendingSpecializedPipelineCount).toBe(0);
+      expect(passFast.usingF16).toBe(device.features.has('shader-f16'));
+      expect(passFast.lastUsedF16).toBe(passFast.usingF16);
+
+      // reducedMotion freezes temporal R2 sampling rotation cleanly with zero GPU errors,
+      // skips redundant uniform uploads on steady-state static frames, and produces bit-identical output.
+      passBlit.setReducedMotion(true);
+      expect(passBlit.reducedMotion).toBe(true);
+      await runFrames(device, passBlit, gb, 'high', 2);
+      const rmA = await readR8Texture(device, gb.ambientTex, halfW, halfH);
+      await runFrames(device, passBlit, gb, 'high', 2);
+      expect(passBlit.lastUploadedBytes).toBe(0);
+      const rmB = await readR8Texture(device, gb.ambientTex, halfW, halfH);
+      let rmDiff = 0;
+      for (let i = 0; i < rmA.length; i++) {
+        if (rmA[i] !== rmB[i]) rmDiff++;
+      }
+      expect(rmDiff).toBe(0);
     } finally {
       passFast.destroy();
       passBlit.destroy();

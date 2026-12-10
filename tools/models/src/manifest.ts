@@ -3,11 +3,11 @@
 import { createHash } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, join, relative, resolve, sep } from 'node:path';
@@ -29,6 +29,7 @@ import {
 import { decodeModelGlb, encodeModelGlb } from './glb/glb.ts';
 import { bakeMasks } from './glb/masks.ts';
 import { buildLods } from './lod/index.ts';
+import { materialNameErrors } from './material-names.ts';
 
 /** Default per-kind LOD switch distances (metres), finest first. */
 export const DEFAULT_LOD_DISTANCES_M: Readonly<
@@ -103,27 +104,46 @@ export interface ParsedSourceMd {
   licence: string;
   command: string;
   materials: string[];
+  file?: string;
 }
 
 export function sha256Prefix8(bytes: Uint8Array): string {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError('sha256Prefix8: bytes must be a Uint8Array');
+  }
   return createHash('sha256').update(bytes).digest('hex').slice(0, 8);
 }
 
 export function isModelKind(v: string): v is ModelKind {
-  return VALID_KINDS.has(v);
+  return typeof v === 'string' && VALID_KINDS.has(v);
+}
+
+function sanitizeSourceMdField(raw: string): string {
+  return String(raw)
+    .replace(/[\r\n\0]+/g, ' ')
+    .trim();
 }
 
 export function formatSourceMd(meta: ParsedSourceMd & { file: string }): string {
+  const id = sanitizeSourceMdField(meta.id);
+  const kind = sanitizeSourceMdField(meta.kind);
+  const source = sanitizeSourceMdField(meta.source);
+  const licence = sanitizeSourceMdField(meta.licence);
+  const materials = Array.isArray(meta.materials)
+    ? meta.materials.map((m) => sanitizeSourceMdField(m)).filter(Boolean)
+    : [];
+  const file = sanitizeSourceMdField(meta.file);
+  const command = sanitizeSourceMdField(meta.command);
   return [
-    `# ${meta.id}`,
+    `# ${id}`,
     '',
-    `- Id: ${meta.id}`,
-    `- Kind: ${meta.kind}`,
-    `- Source: ${meta.source}`,
-    `- Licence: ${meta.licence}`,
-    `- Materials: ${meta.materials.join(', ')}`,
-    `- File: ${meta.file}`,
-    `- Command: ${meta.command}`,
+    `- Id: ${id}`,
+    `- Kind: ${kind}`,
+    `- Source: ${source}`,
+    `- Licence: ${licence}`,
+    `- Materials: ${materials.join(', ')}`,
+    `- File: ${file}`,
+    `- Command: ${command}`,
     '',
   ].join('\n');
 }
@@ -146,6 +166,7 @@ export function parseSourceMd(
   const source = fields.get('source') ?? '';
   const licence = fields.get('licence') ?? fields.get('license') ?? '';
   const command = fields.get('command') ?? '';
+  const file = fields.get('file') ?? '';
   const rawMaterials = fields.get('materials') ?? '';
 
   if (!id || !MODEL_ID_RE.test(id)) {
@@ -168,13 +189,21 @@ export function parseSourceMd(
         .filter(Boolean)
     : ['default'];
   return {
-    meta: { id, kind: kind as ModelKind, source, licence, command, materials },
+    meta: {
+      id,
+      kind: kind as ModelKind,
+      source,
+      licence,
+      command,
+      materials,
+      ...(file ? { file } : {}),
+    },
     errors: [],
   };
 }
 
 function isSourceMesh(v: unknown): v is SourceMesh {
-  if (typeof v !== 'object' || v === null) return false;
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
   const r = v as Record<string, unknown>;
   return (
     r.positions instanceof Float32Array &&
@@ -190,13 +219,23 @@ export async function loadGeneratorMesh(
   generatorPath: string,
   opts: { exportName?: string; args?: readonly (string | number)[] } = {},
 ): Promise<{ mesh: SourceMesh; materials?: readonly string[] }> {
+  if (typeof generatorPath !== 'string' || !generatorPath.trim()) {
+    throw new Error('loadGeneratorMesh: generatorPath must be a non-empty string');
+  }
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const exportName =
+    Object.hasOwn(safeOpts, 'exportName') && typeof safeOpts.exportName === 'string'
+      ? safeOpts.exportName
+      : undefined;
+  const fnArgs =
+    Object.hasOwn(safeOpts, 'args') && Array.isArray(safeOpts.args) ? safeOpts.args : [];
   const mod = (await import(pathToFileURL(resolve(generatorPath)).href)) as Record<string, unknown>;
   let raw: unknown;
-  if (opts.exportName) {
-    if (!(opts.exportName in mod)) {
-      throw new Error(`${generatorPath}: export '${opts.exportName}' not found`);
+  if (exportName) {
+    if (!Object.hasOwn(mod, exportName)) {
+      throw new Error(`${generatorPath}: export '${exportName}' not found`);
     }
-    raw = mod[opts.exportName];
+    raw = mod[exportName];
   } else {
     raw = mod.default ?? mod.generate ?? mod.build ?? mod.mesh;
     if (raw === undefined) {
@@ -207,7 +246,7 @@ export async function loadGeneratorMesh(
     }
   }
   if (typeof raw === 'function') {
-    raw = await (raw as (...fnArgs: readonly (string | number)[]) => unknown)(...(opts.args ?? []));
+    raw = await (raw as (...args: readonly (string | number)[]) => unknown)(...fnArgs);
   }
   if (isSourceMesh(raw)) {
     return { mesh: raw };
@@ -215,6 +254,7 @@ export async function loadGeneratorMesh(
   if (
     typeof raw === 'object' &&
     raw !== null &&
+    !Array.isArray(raw) &&
     isSourceMesh((raw as Record<string, unknown>).mesh)
   ) {
     const rec = raw as { mesh: SourceMesh; materials?: unknown };
@@ -233,9 +273,31 @@ export function packSharedLods(lods: readonly [SourceMesh, SourceMesh, SourceMes
   combined: SourceMesh;
   ranges: [ModelLodRange, ModelLodRange, ModelLodRange];
 } {
+  if (!Array.isArray(lods) || lods.length !== MODEL_LOD_COUNT) {
+    throw new RangeError(
+      `packSharedLods: expected ${MODEL_LOD_COUNT} LOD meshes, got ${Array.isArray(lods) ? lods.length : typeof lods}`,
+    );
+  }
   const base = lods[0];
+  if (!isSourceMesh(base)) {
+    throw new RangeError('packSharedLods: LOD 0 is not a valid SourceMesh');
+  }
   let totalIndices = 0;
-  for (const l of lods) totalIndices += l.indices.length;
+  for (let i = 0; i < lods.length; i++) {
+    const l = lods[i];
+    if (!isSourceMesh(l)) {
+      throw new RangeError(`packSharedLods: LOD ${i} is not a valid SourceMesh`);
+    }
+    if (
+      l.positions !== base.positions ||
+      l.normals !== base.normals ||
+      l.uvs !== base.uvs ||
+      l.materialIds !== base.materialIds
+    ) {
+      throw new RangeError(`packSharedLods: LOD ${i} does not share vertex buffers with LOD 0`);
+    }
+    totalIndices += l.indices.length;
+  }
   const indices = new Uint32Array(totalIndices);
   const ranges: ModelLodRange[] = [];
   let offset = 0;
@@ -278,6 +340,8 @@ function validateMaterialCount(
       `${id}: material id ${maxMatId} exceeds limit ${limit - 1} (maxMaterials=${limit}) for kind '${kind}'`,
     );
   }
+  const nameErrors = materialNameErrors(id, materials, maxMatId);
+  if (nameErrors.length > 0) throw new Error(nameErrors.join('\n'));
 }
 
 function validateDecodedAgainstLimits(
@@ -323,24 +387,57 @@ function validateDecodedAgainstLimits(
       `${label}: vertex material id ${maxMatId} exceeds limit ${limits.maxMaterials - 1} (maxMaterials=${limits.maxMaterials})`,
     );
   }
+  errors.push(...materialNameErrors(label, materials, maxMatId));
   return errors;
 }
 
 /** Imports a generator or runtime .glb into `modelsDir`, enforcing MODEL_LIMITS and updating manifest.json. */
 export async function importModel(opts: ImportModelOptions): Promise<ImportModelResult> {
-  if (!MODEL_ID_RE.test(opts.id)) {
-    throw new Error(`invalid model id '${opts.id}': expected lowercase slug or '<kind>/<slug>'`);
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new Error('importModel: options must be an object');
+  }
+  if (typeof opts.sourcePath !== 'string' || !opts.sourcePath.trim()) {
+    throw new Error('importModel: sourcePath must be a non-empty string');
+  }
+  if (typeof opts.id !== 'string' || !MODEL_ID_RE.test(opts.id)) {
+    throw new Error(
+      `invalid model id '${String(opts.id)}': expected lowercase slug or '<kind>/<slug>'`,
+    );
   }
   if (!isModelKind(opts.kind)) {
     throw new Error(
       `invalid model kind '${String(opts.kind)}': expected prop, ruin, station, or craft`,
     );
   }
-  if (!opts.licence.trim()) {
+  if (typeof opts.licence !== 'string' || !opts.licence.trim()) {
     throw new Error(`missing --licence for '${opts.id}' (AGENTS.md Rule 5)`);
+  }
+  if (/[\r\n\0]/.test(opts.licence)) {
+    throw new Error(`invalid --licence for '${opts.id}': must be a single line`);
+  }
+  if (typeof opts.modelsDir !== 'string' || !opts.modelsDir.trim()) {
+    throw new Error('importModel: modelsDir must be a non-empty string');
+  }
+  if (typeof opts.command !== 'string' || !opts.command.trim()) {
+    throw new Error(`missing command for '${opts.id}' (AGENTS.md Rule 5)`);
+  }
+  if (opts.materials !== undefined && !Array.isArray(opts.materials)) {
+    throw new Error(`invalid materials for '${opts.id}': expected an array of names`);
   }
 
   const ops = opts.ops ?? DEFAULT_MODEL_PIPELINE_OPS;
+  if (
+    !ops ||
+    typeof ops !== 'object' ||
+    typeof ops.encodeModelGlb !== 'function' ||
+    typeof ops.decodeModelGlb !== 'function' ||
+    typeof ops.bakeMasks !== 'function' ||
+    typeof ops.buildLods !== 'function'
+  ) {
+    throw new Error(
+      'importModel: ops must provide encodeModelGlb, decodeModelGlb, bakeMasks, and buildLods',
+    );
+  }
   let bytes: Uint8Array;
   let materials = opts.materials ? [...opts.materials] : undefined;
 
@@ -386,7 +483,12 @@ export async function importModel(opts: ImportModelOptions): Promise<ImportModel
 
   const hash8 = sha256Prefix8(bytes);
   const slug = opts.id.split('/').pop() ?? opts.id;
-  const targetDir = join(opts.modelsDir, ...opts.id.split('/'));
+  const resolvedModelsDir = resolve(opts.modelsDir);
+  const targetDir = resolve(resolvedModelsDir, ...opts.id.split('/'));
+  const relTarget = relative(resolvedModelsDir, targetDir);
+  if (!relTarget || relTarget.startsWith('..') || relTarget === '.') {
+    throw new Error(`importModel: target directory for '${opts.id}' escapes modelsDir`);
+  }
   mkdirSync(targetDir, { recursive: true });
 
   // Remove stale hashed .glb versions for this model id so only the fresh build remains.
@@ -436,7 +538,8 @@ function walkGlbDirs(rootDir: string, curDir: string, out: string[]): void {
   let hasGlb = false;
   for (const name of readdirSync(curDir).sort()) {
     const full = join(curDir, name);
-    const st = statSync(full);
+    const st = lstatSync(full);
+    if (st.isSymbolicLink()) continue;
     if (st.isDirectory()) {
       walkGlbDirs(rootDir, full, out);
     } else if (name.endsWith('.glb')) {
@@ -453,6 +556,12 @@ export function buildManifestFromDir(
   modelsDir: string,
   decodeFn: (bytes: Uint8Array) => DecodedModel = decodeModelGlb,
 ): CheckModelsResult {
+  if (typeof modelsDir !== 'string' || !modelsDir.trim()) {
+    return {
+      manifest: { version: MODEL_MANIFEST_VERSION, models: [] },
+      errors: ['modelsDir must be a non-empty string'],
+    };
+  }
   const dirs: string[] = [];
   walkGlbDirs(modelsDir, modelsDir, dirs);
   const errors: string[] = [];
@@ -488,6 +597,11 @@ export function buildManifestFromDir(
     const glbName = glbs[0] as string;
     const glbPath = join(dir, glbName);
     const relFile = relative(modelsDir, glbPath).split(sep).join('/');
+    if (meta.file && meta.file !== glbName) {
+      errors.push(
+        `${relDir}/SOURCE.md: 'File:' '${meta.file}' does not match runtime GLB '${glbName}'`,
+      );
+    }
     const bytes = new Uint8Array(readFileSync(glbPath));
     const hash8 = sha256Prefix8(bytes);
     if (!glbName.endsWith(`.${hash8}.glb`)) {
@@ -551,12 +665,13 @@ export function checkModelsDir(
   decodeFn: (bytes: Uint8Array) => DecodedModel = decodeModelGlb,
   opts: { write?: boolean } = {},
 ): CheckModelsResult {
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const rebuilt = buildManifestFromDir(modelsDir, decodeFn);
   const errors = [...rebuilt.errors];
   const manifestPath = join(modelsDir, 'manifest.json');
   const expectedJson = `${JSON.stringify(rebuilt.manifest, null, 2)}\n`;
 
-  if (opts.write && errors.length === 0) {
+  if (safeOpts.write && errors.length === 0) {
     mkdirSync(modelsDir, { recursive: true });
     writeFileSync(manifestPath, expectedJson);
     return { manifest: rebuilt.manifest, errors: [] };

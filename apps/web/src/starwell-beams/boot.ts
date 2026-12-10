@@ -26,6 +26,7 @@ export interface AttachStarwellBeamsOptions {
 }
 
 const STYLE_ID = 'aw-starwell-beams-styles';
+const styleRefCounts = new WeakMap<Document, number>();
 const INTERACTIVE_ISOLATION_CODES = new Set([
   'Space',
   'Enter',
@@ -39,20 +40,18 @@ const INTERACTIVE_ISOLATION_CODES = new Set([
   'ArrowRight',
 ]);
 
-function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const STARWELL_BEAMS_CSS = `
 .aw-sw-hud {
+  box-sizing: border-box;
   position: fixed;
-  top: 280px;
+  top: 60px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 9;
+  z-index: 12;
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  max-width: calc(100dvw - 24px);
   padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid rgba(92, 212, 255, 0.48);
@@ -62,10 +61,42 @@ function ensureStyles(doc: Document): void {
   pointer-events: auto;
   transition: opacity 160ms ease;
 }
+:where(
+  body:has(.aw-oneill-pill:not([hidden])),
+  body:has(.aw-first-light:not([hidden])),
+  body:has(.aw-sd-host:not([hidden])),
+  body:has(.aw-se-root:not([hidden]))
+) .aw-sw-hud {
+  top: 108px;
+}
+:where(
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])),
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-sd-host:not([hidden])),
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-se-root:not([hidden])),
+  body:has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])),
+  body:has(.aw-first-light:not([hidden])):has(.aw-se-root:not([hidden])),
+  body:has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden]))
+) .aw-sw-hud {
+  top: 152px;
+}
+:where(
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])),
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-se-root:not([hidden])),
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden])),
+  body:has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden]))
+) .aw-sw-hud {
+  top: 196px;
+}
+:where(
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden]))
+) .aw-sw-hud {
+  top: 240px;
+}
 .aw-sw-hud[data-mode="BIOVENT"] {
   border-color: rgba(68, 240, 212, 0.72);
 }
 .aw-sw-btn {
+  box-sizing: border-box;
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 999px;
@@ -75,14 +106,36 @@ function ensureStyles(doc: Document): void {
   padding: 2px 8px;
   cursor: pointer;
 }
+.aw-sw-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(126, 228, 255, 0.65);
+}
 .aw-sw-btn:focus-visible {
   outline: 2px solid #7ee4ff;
   outline-offset: 2px;
 }
 .aw-sw-hud[hidden],
 html.aw-clean .aw-sw-hud,
+body.aw-clean .aw-sw-hud,
+.aw-clean .aw-sw-hud,
+[data-aw-clean] .aw-sw-hud,
+.aw-photo-mode .aw-sw-hud,
+[data-aw-photo-mode] .aw-sw-hud,
+.aw-hud-hidden .aw-sw-hud,
 body:has(.aw-ui.aw-clean) .aw-sw-hud {
   display: none;
+}
+@media (max-width: 600px) {
+  .aw-sw-hud {
+    gap: 8px;
+    padding: 4px 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .aw-sw-btn {
+    min-height: 36px;
+    padding: 4px 10px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-sw-hud {
@@ -91,11 +144,15 @@ body:has(.aw-ui.aw-clean) .aw-sw-hud {
 }
 @media (forced-colors: active) {
   .aw-sw-hud {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
-  .aw-sw-btn {
+  .aw-sw-btn,
+  .aw-sw-btn:hover,
+  .aw-sw-btn:focus-visible {
+    forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
@@ -105,14 +162,59 @@ body:has(.aw-ui.aw-clean) .aw-sw-hud {
   }
 }
 `;
+
+function acquireStyles(doc: Document): void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, prev + 1);
+  if (doc.getElementById?.(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = STARWELL_BEAMS_CSS;
   (doc.head ?? doc.documentElement)?.appendChild(style);
 }
 
+function releaseStyles(doc: Document): void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next > 0) {
+    styleRefCounts.set(doc, next);
+    return;
+  }
+  styleRefCounts.delete(doc);
+  try {
+    doc.getElementById?.(STYLE_ID)?.remove();
+  } catch {
+    // Ignore detached style errors.
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function isCleanViewActive(doc: Document): boolean {
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (
+    doc.documentElement?.classList?.contains?.('aw-clean') ||
+    doc.documentElement?.classList?.contains?.('aw-photo-mode') ||
+    doc.documentElement?.classList?.contains?.('aw-hud-hidden') ||
+    doc.documentElement?.hasAttribute?.('data-aw-clean') ||
+    doc.documentElement?.hasAttribute?.('data-aw-photo-mode') ||
+    doc.body?.classList?.contains?.('aw-clean') ||
+    doc.body?.classList?.contains?.('aw-photo-mode') ||
+    doc.body?.classList?.contains?.('aw-hud-hidden') ||
+    doc.body?.hasAttribute?.('data-aw-clean') ||
+    doc.body?.hasAttribute?.('data-aw-photo-mode')
+  ) {
+    return true;
+  }
   if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    return (
+      doc.querySelector(
+        '.aw-clean, [data-aw-clean], .aw-photo-mode, [data-aw-photo-mode], .aw-hud-hidden',
+      ) != null
+    );
   } catch {
     return false;
   }
@@ -137,18 +239,19 @@ export function shouldIgnoreStarwellKeyEvent(e: KeyboardEvent, doc: Document): b
       // Fall through cleanly if querySelector fails.
     }
   }
-  let path: EventTarget[] | undefined;
   if (typeof e.composedPath === 'function') {
     try {
-      path = e.composedPath();
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i] as EventTarget | null)) return true;
+        }
+      }
     } catch {
-      path = undefined;
+      // Fall through cleanly if composedPath fails.
     }
   }
-  const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
-  if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
-    return true;
-  }
+  if (isEditableKeyTarget(e.target)) return true;
   if (isEditableKeyTarget(doc.activeElement)) return true;
   return false;
 }
@@ -157,10 +260,14 @@ export function attachStarwellBeams(
   app: App,
   opts: AttachStarwellBeamsOptions = {},
 ): StarwellBeamsController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachStarwellBeamsOptions = isPlainRecord(opts)
+    ? (opts as AttachStarwellBeamsOptions)
+    : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const sender: StarwellBeamsSender | null =
-    opts.renderSender ?? (opts.renderPort ? createStarwellBeamsSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createStarwellBeamsSender(safeOpts.renderPort) : null);
 
   if (!doc || typeof doc.createElement !== 'function') {
     sender?.close();
@@ -185,7 +292,7 @@ export function attachStarwellBeams(
   let unsubRing: (() => void) | undefined;
   let mql: MediaQueryList | null = null;
 
-  ensureStyles(doc);
+  acquireStyles(doc);
   const host = doc.createElement('div');
   host.className = 'aw-sw-hud';
   host.dataset.panel = 'starwell-beams';
@@ -225,15 +332,24 @@ export function attachStarwellBeams(
 
   const refresh = (): void => {
     if (stopped || !activeSpec || !activeKey) return;
-    const view = app.readCurrentView?.();
+    let view: ReturnType<NonNullable<App['readCurrentView']>> | null = null;
+    try {
+      view = app?.readCurrentView?.() ?? null;
+    } catch {
+      view = null;
+    }
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 45 };
     const timeS = typeof view?.timeS === 'number' && Number.isFinite(view.timeS) ? view.timeS : 0;
     const sample = computeStarwellBeamField(activeSpec, pos, timeS, reducedMotion);
 
-    sender?.send(activeKey, visible ? sample.beams : [], sample.skyLight, {
-      active: visible,
-      reducedMotion,
-    });
+    try {
+      sender?.send(activeKey, visible ? sample.beams : [], sample.skyLight, {
+        active: visible,
+        reducedMotion,
+      });
+    } catch {
+      // Ignore sender errors on closed ports.
+    }
 
     const labelText =
       sample.modeLabel === 'VACUUM'
@@ -245,16 +361,25 @@ export function attachStarwellBeams(
   };
 
   const syncReducedMotion = (): void => {
+    if (stopped) return;
     reducedMotion = Boolean(mql?.matches);
-    sender?.setReducedMotion(reducedMotion);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Ignore sender errors.
+    }
     refresh();
   };
 
   if (win && typeof win.matchMedia === 'function') {
-    mql = win.matchMedia('(prefers-reduced-motion: reduce)');
-    reducedMotion = mql.matches;
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', syncReducedMotion);
+    try {
+      mql = win.matchMedia('(prefers-reduced-motion: reduce)');
+      reducedMotion = Boolean(mql.matches);
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', syncReducedMotion);
+      }
+    } catch {
+      mql = null;
     }
   }
 
@@ -282,7 +407,11 @@ export function attachStarwellBeams(
 
   const stopRaf = (): void => {
     if (rafId !== null && win && typeof win.cancelAnimationFrame === 'function') {
-      win.cancelAnimationFrame(rafId);
+      try {
+        win.cancelAnimationFrame(rafId);
+      } catch {
+        // Ignore teardown errors.
+      }
     }
     rafId = null;
   };
@@ -290,8 +419,9 @@ export function attachStarwellBeams(
   const tick = (nowMs: number): void => {
     rafId = null;
     if (stopped || doc.visibilityState === 'hidden') return;
-    if (nowMs - lastRefreshMs >= 320) {
-      lastRefreshMs = nowMs;
+    const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
+    if (safeNow - lastRefreshMs >= 320) {
+      lastRefreshMs = safeNow;
       refresh();
     }
     scheduleRaf();
@@ -307,10 +437,15 @@ export function attachStarwellBeams(
     ) {
       return;
     }
-    rafId = win.requestAnimationFrame(tick);
+    try {
+      rafId = win.requestAnimationFrame(tick);
+    } catch {
+      rafId = null;
+    }
   };
 
   const onVisibilityChange = (): void => {
+    if (stopped) return;
     if (doc.visibilityState === 'hidden') {
       stopRaf();
     } else {
@@ -319,7 +454,11 @@ export function attachStarwellBeams(
       scheduleRaf();
     }
   };
-  doc.addEventListener('visibilitychange', onVisibilityChange);
+  try {
+    doc.addEventListener?.('visibilitychange', onVisibilityChange);
+  } catch {
+    // Ignore stub document listener errors.
+  }
 
   const bindSpec = (spec: RingSpec): void => {
     if (stopped) return;
@@ -327,7 +466,11 @@ export function attachStarwellBeams(
     try {
       activeKey = ringKey(spec);
     } catch (err) {
-      obs.error(err, { kind: 'starwell-beams.ring-key' });
+      try {
+        obs.error(err, { kind: 'starwell-beams.ring-key' });
+      } catch {
+        // Ignore telemetry errors.
+      }
       activeKey = '';
       return;
     }
@@ -336,11 +479,15 @@ export function attachStarwellBeams(
     scheduleRaf();
   };
 
-  if (app.spec) bindSpec(app.spec);
-  if (typeof app.onRingChange === 'function') {
-    unsubRing = app.onRingChange((next) => {
-      if (next?.spec) bindSpec(next.spec);
-    });
+  if (app?.spec) bindSpec(app.spec);
+  if (typeof app?.onRingChange === 'function') {
+    try {
+      unsubRing = app.onRingChange((next) => {
+        if (!stopped && next?.spec) bindSpec(next.spec);
+      });
+    } catch {
+      unsubRing = undefined;
+    }
   }
 
   return {
@@ -348,33 +495,71 @@ export function attachStarwellBeams(
       return visible;
     },
     setVisible(next) {
+      if (stopped) return;
       visible = Boolean(next);
       refresh();
     },
     toggleVisible() {
+      if (stopped) return;
       visible = !visible;
       refresh();
     },
     refreshNow() {
-      refresh();
+      if (!stopped) refresh();
     },
     stop() {
       if (stopped) return;
       stopped = true;
       stopRaf();
-      unsubRing?.();
-      unsubRing = undefined;
-      win?.removeEventListener('keydown', onKeyDown);
-      host.removeEventListener('keydown', onHostKeyDown);
-      toggleBtn.removeEventListener('click', onToggleClick);
-      doc.removeEventListener('visibilitychange', onVisibilityChange);
-      if (mql && typeof mql.removeEventListener === 'function') {
-        mql.removeEventListener('change', syncReducedMotion);
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore ring listener teardown errors.
       }
-      sender?.clear(activeKey || undefined);
-      sender?.close();
-      host.remove();
-      doc.getElementById(STYLE_ID)?.remove();
+      unsubRing = undefined;
+      try {
+        win?.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Ignore listener teardown errors.
+      }
+      try {
+        host.removeEventListener('keydown', onHostKeyDown);
+      } catch {
+        // Ignore listener teardown errors.
+      }
+      try {
+        toggleBtn.removeEventListener('click', onToggleClick);
+      } catch {
+        // Ignore listener teardown errors.
+      }
+      try {
+        doc.removeEventListener?.('visibilitychange', onVisibilityChange);
+      } catch {
+        // Ignore listener teardown errors.
+      }
+      if (mql && typeof mql.removeEventListener === 'function') {
+        try {
+          mql.removeEventListener('change', syncReducedMotion);
+        } catch {
+          // Ignore media-query teardown errors.
+        }
+      }
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Ignore sender teardown errors.
+      }
+      try {
+        sender?.close();
+      } catch {
+        // Ignore port close errors.
+      }
+      try {
+        host.remove();
+      } catch {
+        // Ignore detached DOM errors.
+      }
+      releaseStyles(doc);
     },
   };
 }

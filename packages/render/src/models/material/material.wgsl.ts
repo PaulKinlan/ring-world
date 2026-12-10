@@ -13,7 +13,7 @@ fn mmPcg3(v0: vec3<u32>) -> vec3<u32> {
   var v = v0 * 1664525u + 1013904223u;
   v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
   v = v ^ (v >> vec3<u32>(16u));
-  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v.x += v.y * v.z;
   return v;
 }
 
@@ -80,6 +80,12 @@ fn modelMaterialRole(localId: u32, roles: u32) -> u32 {
   return min(((roles >> (id * 4u)) & 0xfu) ^ id, 7u);
 }
 
+// Micro-cavity AO contrast: deepens recessed crevices while keeping raised bevel edges crisp.
+fn mmCavityAo(ao: f32, edge: f32) -> f32 {
+  let cavity = ao * mix(0.68, 1.0, ao);
+  return clamp(cavity + edge * 0.06 * ao, 0.0, 1.0);
+}
+
 struct ModelSurfaceInput {
   // Model-space position in metres (+y up): stains and blotches stay put on the model.
   objPos: vec3<f32>,
@@ -111,6 +117,8 @@ struct ModelWearState {
   dustW: f32,
   cover: f32,
   coverN: f32,
+  microN: f32,
+  stonePatina: f32,
 }
 `;
 
@@ -141,12 +149,35 @@ fn modelWearState(
   upFacing: f32,
   ao: f32,
   edge: f32,
-  isGlass: bool,
+  roleId: u32,
   baseRough: f32,
   amount: f32,
 ) -> ModelWearState {
+  let isGlass = roleId == 7u;
+  let isMetal = roleId == 3u;
+  let isTrim = roleId == 4u;
+  let isStone = roleId == 5u;
   let st = modelWeatherStages(amount);
   var rough = baseRough;
+
+  // 0. Per-role close-up tactile micro-finish (zero extra passes; evaluated strictly by role).
+  var microN = 0.5;
+  var stonePatina = 0.0;
+  if (isMetal || isTrim) {
+    // Directional brushed-metal & anodized-trim micro-roughness variation.
+    microN = mmNoise(vec3<f32>(p.x * 22.0, p.y * 4.5, p.z * 22.0));
+    if (isMetal) {
+      rough = clamp(rough + (microN - 0.5) * 0.14, 0.12, 0.85);
+    } else {
+      rough = clamp(mix(rough, 0.36, edge * 0.65) + (microN - 0.5) * 0.10, 0.20, 0.92);
+    }
+  } else if (isStone) {
+    // High-frequency carved mineral grain and upward-facing patina/moss-dust accumulation.
+    microN = mmNoise(p * 18.0 + vec3<f32>(3.7, 1.9, 7.1));
+    stonePatina = smoothstep(0.35, 0.88, upFacing + (microN - 0.5) * 0.22)
+      * (0.14 + 0.28 * amount) * (0.65 + 0.35 * (1.0 - ao));
+    rough = clamp(mix(rough + (0.5 - microN) * 0.14, 0.94, stonePatina), 0.52, 1.0);
+  }
 
   // Each noise below is evaluated only when the factor that scales its mask can be non-zero.
   // When it is zero the mask is 0 for any noise value and mix(a, b, 0.0) == a, so the
@@ -242,6 +273,8 @@ fn modelWearState(
   w.dustW = dustW;
   w.cover = c;
   w.coverN = coverN;
+  w.microN = microN;
+  w.stonePatina = stonePatina;
   return w;
 }
 
@@ -250,86 +283,174 @@ fn modelRoughness(i: ModelSurfaceInput) -> f32 {
   let ao = clamp(i.masks.y, 0.0, 1.0);
   let edge = clamp(i.masks.z, 0.0, 1.0);
   let seed = fract(i.tintSeed);
-  let isGlass = id == 7u;
   let p = i.objPos + vec3<f32>(seed * 37.0, seed * 11.0, seed * 23.0);
   let amount = clamp(modelMaterial.weather.x + (seed - 0.5) * 0.16 * step(0.001, modelMaterial.weather.x), 0.0, 1.0);
   let upFacing = dot(i.normal, i.up);
-  return modelWearState(p, upFacing, ao, edge, isGlass, modelMaterial.palette[id].w, amount).roughness;
+  return modelWearState(p, upFacing, ao, edge, id, modelMaterial.palette[id].w, amount).roughness;
 }
 
-fn modelSurface(i: ModelSurfaceInput) -> ModelSurface {
+// Single-pass in-place surface evaluation consuming pre-hoisted per-instance tint drift
+// jitMul (avoids the 11-float ModelWearState live-register struct on the lit fragment path).
+fn modelSurfaceCore(i: ModelSurfaceInput, jitMul: vec3<f32>) -> ModelSurface {
   let id = modelMaterialRole(u32(round(i.masks.x * 255.0)), i.roles);
   let ao = clamp(i.masks.y, 0.0, 1.0);
   let edge = clamp(i.masks.z, 0.0, 1.0);
   let seed = fract(i.tintSeed);
   let isGlass = id == 7u;
 
-  var albedo = modelMaterial.palette[id].rgb;
+  var albedo = modelMaterial.palette[id].rgb * jitMul;
+  var rough = modelMaterial.palette[id].w;
   var metal = modelMaterial.metallic[id / 4u][id % 4u];
   let undercoat = modelMaterial.palette[3].rgb;
-
-  // Per-instance variation: a little value and hue drift, and its own noise offset.
-  let jit = vec3<f32>(
-    mmHash3(vec3<i32>(i32(seed * 65536.0), 1, 7)),
-    mmHash3(vec3<i32>(i32(seed * 65536.0), 2, 7)),
-    mmHash3(vec3<i32>(i32(seed * 65536.0), 3, 7))) * 2.0 - 1.0;
-  albedo = albedo * (1.0 + 0.08 * jit.x) * (vec3<f32>(1.0) + 0.04 * jit.yzx);
   let p = i.objPos + vec3<f32>(seed * 37.0, seed * 11.0, seed * 23.0);
 
   // Ring condition, jittered a little per instance so a street of ruins is not uniform.
   let amount = clamp(modelMaterial.weather.x + (seed - 0.5) * 0.16 * step(0.001, modelMaterial.weather.x), 0.0, 1.0);
+  let st = modelWeatherStages(amount);
   let upFacing = dot(i.normal, i.up);
-  let w = modelWearState(p, upFacing, ao, edge, isGlass, modelMaterial.palette[id].w, amount);
+
+  // 0. Per-role close-up tactile micro-finish, brushed luster, bevels, and stone grain/patina.
+  if (id == 3u) {
+    let microN = mmNoise(vec3<f32>(p.x * 22.0, p.y * 4.5, p.z * 22.0));
+    rough = clamp(rough + (microN - 0.5) * 0.14, 0.12, 0.85);
+    albedo = albedo * (0.94 + 0.12 * microN);
+  } else if (id == 4u) {
+    let microN = mmNoise(vec3<f32>(p.x * 22.0, p.y * 4.5, p.z * 22.0));
+    rough = clamp(mix(rough, 0.36, edge * 0.65) + (microN - 0.5) * 0.10, 0.20, 0.92);
+    albedo = albedo * (0.96 + 0.08 * microN + 0.08 * edge);
+  } else if (id == 5u) {
+    let microN = mmNoise(p * 18.0 + vec3<f32>(3.7, 1.9, 7.1));
+    let stonePatina = smoothstep(0.35, 0.88, upFacing + (microN - 0.5) * 0.22)
+      * (0.14 + 0.28 * amount) * (0.65 + 0.35 * (1.0 - ao));
+    rough = clamp(mix(rough + (0.5 - microN) * 0.14, 0.94, stonePatina), 0.52, 1.0);
+    let strata = sin(p.y * 14.0 + microN * 2.8) * 0.5 + 0.5;
+    albedo = albedo * (0.88 + 0.18 * microN) * (0.94 + 0.10 * strata);
+    if (stonePatina > 0.0) {
+      let patinaCol = select(
+        mix(modelMaterial.dust.rgb * 0.85, vec3<f32>(0.14, 0.21, 0.09), 0.45),
+        modelMaterial.cover.rgb,
+        modelMaterial.coverRamp.z > 0.0,
+      );
+      albedo = mix(albedo, patinaCol, stonePatina);
+    }
+  }
 
   // 1. Edge wear
-  if (w.wear > 0.0) {
-    albedo = mix(albedo, undercoat * 1.15, w.wear);
-    metal = mix(metal, 1.0, w.wear * 0.9);
+  let edgeStrength = modelMaterial.weather.y + (1.0 - modelMaterial.weather.y) * amount;
+  if (!isGlass && edgeStrength != 0.0 && edge > 0.24) {
+    let edgeN = mmNoise(p * 6.0);
+    let wear = smoothstep(0.35, 0.85, edge * (0.6 + 0.8 * edgeN)) * edgeStrength;
+    if (wear > 0.0) {
+      rough = mix(rough, 0.32, wear);
+      albedo = mix(albedo, undercoat * 1.15, wear);
+      metal = mix(metal, 1.0, wear * 0.9);
+    }
   }
 
   // 2. Stains
-  let stainW = w.streak * 0.7 + w.crevice * 0.5;
-  if (stainW > 0.0) {
-    let grime = modelMaterial.dust.rgb * 0.35;
-    albedo = mix(albedo, albedo * grime * 2.2, clamp(stainW, 0.0, 1.0));
+  if (MM_HAS_STAIN && st.x > 0.0) {
+    let streakN = mmFbmBand(vec3<f32>(p.x * 3.1, p.y * 0.35, p.z * 3.1), 0.4799, 0.7801);
+    let streak = smoothstep(0.48, 0.78, streakN) * st.x;
+    let crevice = (1.0 - ao) * st.x;
+    rough = min(rough + 0.18 * streak + 0.1 * crevice, 1.0);
+    let stainW = streak * 0.7 + crevice * 0.5;
+    if (stainW > 0.0) {
+      let grime = modelMaterial.dust.rgb * 0.35;
+      albedo = mix(albedo, albedo * grime * 2.2, clamp(stainW, 0.0, 1.0));
+    }
   }
 
   // 3. Rust and patina + 4. Heavy
-  if (w.rustMask > 0.0 || w.heavyMask > 0.0) {
+  var heavyMask = 0.0;
+  if ((MM_HAS_RUST && st.y > 0.0) || (MM_HAS_HEAVY && st.z > 0.0)) {
     let warmMetal = undercoat.r > undercoat.b * 1.35;
     let rustCol = select(vec3<f32>(0.26, 0.085, 0.03), vec3<f32>(0.1, 0.32, 0.24), warmMetal);
-    if (w.rustMask > 0.0) {
-      let metalW = clamp(metal, 0.0, 1.0);
-      let chalk = vec3<f32>(mmLuma(albedo)) * 0.95 + 0.02;
-      let paintFade = mix(albedo, mix(chalk, albedo, 0.4), w.rustMask * 0.6);
-      albedo = select(mix(paintFade, rustCol, w.rustMask * metalW), albedo, isGlass);
-      metal = mix(metal, 0.0, w.rustMask * metalW);
+    if (MM_HAS_RUST && st.y > 0.0) {
+      let rustBias = 0.3 * (1.0 - ao) + 0.15 * edge;
+      let rustLo = 0.82 - 0.42 * st.y;
+      let rustHi = 0.95 - 0.3 * st.y;
+      let rustFbm = mmFbmBand(p * 2.3 + 5.0, rustLo - rustBias - 1e-4, rustHi - rustBias + 1e-4);
+      let rustMask = smoothstep(rustLo, rustHi, rustFbm + rustBias) * st.y;
+      if (rustMask > 0.0) {
+        rough = mix(rough, 0.88, rustMask);
+        let metalW = clamp(metal, 0.0, 1.0);
+        let chalk = vec3<f32>(mmLuma(albedo)) * 0.95 + 0.02;
+        let paintFade = mix(albedo, mix(chalk, albedo, 0.4), rustMask * 0.6);
+        albedo = select(mix(paintFade, rustCol, rustMask * metalW), albedo, isGlass);
+        metal = mix(metal, 0.0, rustMask * metalW);
+      }
     }
-    if (w.heavyMask > 0.0) {
-      let caked = mix(rustCol * 0.7, modelMaterial.dust.rgb * 0.3, 0.55);
-      albedo = mix(albedo, caked, w.heavyMask * 0.8);
-      metal = mix(metal, 0.0, w.heavyMask);
+    if (MM_HAS_HEAVY && st.z > 0.0) {
+      let heavyN = mmFbmBand(p * 0.7 + 3.3, 0.3799, 0.6201);
+      heavyMask = smoothstep(0.38, 0.62, heavyN) * st.z;
+      if (heavyMask > 0.0) {
+        rough = mix(rough, 0.95, heavyMask);
+        let caked = mix(rustCol * 0.7, modelMaterial.dust.rgb * 0.3, 0.55);
+        albedo = mix(albedo, caked, heavyMask * 0.8);
+        metal = mix(metal, 0.0, heavyMask);
+      }
     }
   }
 
   // 5. Province dust
-  if (w.dustW > 0.0) {
-    albedo = mix(albedo, modelMaterial.dust.rgb, w.dustW);
-    metal = mix(metal, 0.0, w.dustW);
+  if (MM_HAS_DUST && modelMaterial.dust.w != 0.0) {
+    let dustFacing = 0.45 * (1.0 - ao) + 0.55 * max(upFacing, 0.0);
+    if (dustFacing > 0.0) {
+      let dustN = mmNoise(p * 4.0 + 9.0);
+      let dustW = modelMaterial.dust.w * (0.2 + 0.8 * amount)
+        * clamp(dustFacing, 0.0, 1.0) * (0.55 + 0.45 * dustN);
+      if (dustW > 0.0) {
+        rough = mix(rough, 0.92, dustW);
+        albedo = mix(albedo, modelMaterial.dust.rgb, dustW);
+        metal = mix(metal, 0.0, dustW);
+      }
+    }
   }
 
   // 6. Cover on upward faces
-  if (w.cover > 0.0) {
-    albedo = mix(albedo, modelMaterial.cover.rgb * (0.85 + 0.3 * w.coverN), w.cover);
-    metal = mix(metal, 0.0, w.cover);
+  if (MM_HAS_COVER && modelMaterial.coverRamp.z > 0.0
+    && (modelMaterial.coverRamp.x > modelMaterial.coverRamp.y || upFacing + 0.176 > modelMaterial.coverRamp.x)) {
+    let accLo = select(
+      -1.0,
+      0.5 + (modelMaterial.coverRamp.x - upFacing) * (1.0 / 0.35) - 1e-4,
+      modelMaterial.coverRamp.x <= modelMaterial.coverRamp.y,
+    );
+    let coverN = mmFbmBand(p * 1.7 + 21.0, accLo, 1.1);
+    var c = modelAccumulation(modelMaterial.coverRamp, upFacing + (coverN - 0.5) * 0.35);
+    let kind = u32(round(modelMaterial.coverRamp.w));
+    if (kind == 2u) {
+      c *= (0.15 + 0.85 * amount) * (0.55 + 0.45 * (1.0 - ao));
+    }
+    c = clamp(c * smoothstep(0.2, 0.55, coverN + 0.25), 0.0, 1.0);
+    if (c > 0.0) {
+      rough = mix(rough, modelMaterial.cover.w, c);
+      albedo = mix(albedo, modelMaterial.cover.rgb * (0.85 + 0.3 * coverN), c);
+      metal = mix(metal, 0.0, c);
+    }
   }
+
+  // Micro-cavity AO contrast: subtle self-shadowing inside tight crevices & crisp bevels.
+  let cavity = 1.0 - ao;
+  albedo = albedo * mix(1.0, 0.80, cavity * cavity);
 
   var s: ModelSurface;
   s.albedo = clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0));
-  s.roughness = w.roughness;
+  s.roughness = clamp(rough, 0.04, 1.0);
   s.metallic = clamp(metal, 0.0, 1.0);
-  s.occlusion = ao * (1.0 - 0.3 * w.heavyMask);
+  s.occlusion = mmCavityAo(ao, edge) * (1.0 - 0.3 * heavyMask);
   return s;
+}
+
+fn modelSurface(i: ModelSurfaceInput) -> ModelSurface {
+  let seed = fract(i.tintSeed);
+  let seedI = i32(seed * 65536.0);
+  let jit = vec3<f32>(
+    mmHash3(vec3<i32>(seedI, 1, 7)),
+    mmHash3(vec3<i32>(seedI, 2, 7)),
+    mmHash3(vec3<i32>(seedI, 3, 7)),
+  ) * 2.0 - 1.0;
+  let jitMul = (1.0 + 0.08 * jit.x) * (vec3<f32>(1.0) + 0.04 * jit.yzx);
+  return modelSurfaceCore(i, jitMul);
 }
 `;
 }

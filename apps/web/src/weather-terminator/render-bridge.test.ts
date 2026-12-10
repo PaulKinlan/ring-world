@@ -35,8 +35,25 @@ function makeFakePass(opts?: { readonly throwOnSet?: boolean }): RenderPass & {
   };
 }
 
-async function flushPort(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 15));
+async function sendAndWaitPortMessages(
+  port: MessagePort,
+  expectedCount: number,
+  emit: () => void,
+): Promise<void> {
+  let delivered = 0;
+  const onMessage = (): void => {
+    delivered++;
+  };
+  port.addEventListener('message', onMessage);
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBeGreaterThanOrEqual(expectedCount), {
+      interval: 1,
+      timeout: 5_000,
+    });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
 }
 
 describe('apps/web/weather-terminator/render-bridge', () => {
@@ -118,25 +135,28 @@ describe('apps/web/weather-terminator/render-bridge', () => {
     );
 
     // Pre-init mask arrives before onPasses discovers TerminatorWeatherPass -> replayed once passes attach.
-    sender.send(keyA, 0b0010_1101);
-    await flushPort();
+    await sendAndWaitPortMessages(ch1.port2, 1, () => {
+      sender.send(keyA, 0b0010_1101);
+    });
 
     const pass1 = makeFakePass();
     hooks.onPasses?.([pass1], specA);
     expect(pass1.masks).toEqual([0b0010_1101]);
 
     // Malformed / non-finite / wrong-ring messages must never corrupt active pass mask.
-    ch1.port1.postMessage(null);
-    ch1.port1.postMessage({ type: 'setRepairedMask', ringKey: keyA, repairedMask: Number.NaN });
-    ch1.port1.postMessage({ type: 'setRepairedMask', ringKey: '', repairedMask: 15 });
-    ch1.port1.postMessage({ type: 'setRepairedMask', ringKey: keyB, repairedMask: 7 });
-    ch1.port1.postMessage({ type: 'clear', ringKey: 123 });
-    await flushPort();
+    await sendAndWaitPortMessages(ch1.port2, 5, () => {
+      ch1.port1.postMessage(null);
+      ch1.port1.postMessage({ type: 'setRepairedMask', ringKey: keyA, repairedMask: Number.NaN });
+      ch1.port1.postMessage({ type: 'setRepairedMask', ringKey: '', repairedMask: 15 });
+      ch1.port1.postMessage({ type: 'setRepairedMask', ringKey: keyB, repairedMask: 7 });
+      ch1.port1.postMessage({ type: 'clear', ringKey: 123 });
+    });
     expect(pass1.masks).toEqual([0b0010_1101]);
 
     // Live update on active ring updates immediately.
-    sender.send(keyA, 0b1111_0000);
-    await flushPort();
+    await sendAndWaitPortMessages(ch1.port2, 1, () => {
+      sender.send(keyA, 0b1111_0000);
+    });
     expect(pass1.masks).toEqual([0b0010_1101, 0b1111_0000]);
 
     // Device recovery calls onPasses with a fresh pass -> replays latest mask for active ring.
@@ -149,12 +169,14 @@ describe('apps/web/weather-terminator/render-bridge', () => {
     expect(pass2.masks).toEqual([0b1111_0000, 0]);
 
     // Sending mask for specB applies, and clear(specB) resets back to 0.
-    sender.send(keyB, 0b0101);
-    await flushPort();
+    await sendAndWaitPortMessages(ch1.port2, 1, () => {
+      sender.send(keyB, 0b0101);
+    });
     expect(pass2.masks).toEqual([0b1111_0000, 0, 0b0101]);
 
-    sender.clear(keyB);
-    await flushPort();
+    await sendAndWaitPortMessages(ch1.port2, 1, () => {
+      sender.clear(keyB);
+    });
     expect(pass2.masks).toEqual([0b1111_0000, 0, 0b0101, 0]);
 
     // Replacing the port closes the previous port without dropping active passes, and throwing pass is isolated.
@@ -167,13 +189,63 @@ describe('apps/web/weather-terminator/render-bridge', () => {
     );
     const throwingPass = makeFakePass({ throwOnSet: true });
     hooks.onPasses?.([throwingPass, pass2], specB);
-    sender2.send(keyB, 0b1010);
-    await flushPort();
+    await sendAndWaitPortMessages(ch2.port2, 1, () => {
+      sender2.send(keyB, 0b1010);
+    });
     expect(pass2.masks).toContain(0b1010);
 
     sender.close();
     sender.send(keyA, 1);
     sender2.close();
     ch2.port2.close();
+  });
+
+  it('rejects prototype-polluted port/payload messages and isolates null passes & throwing baseHooks', async () => {
+    const { MAX_TERMINATOR_RING_KEY_CHARS } = await import('./render-bridge.ts');
+    const ch = new MessageChannel();
+    try {
+      expect(
+        isTerminatorWeatherPortMessage(
+          Object.create({ [TERMINATOR_WEATHER_PORT_FLAG]: true, port: ch.port2 }),
+        ),
+      ).toBe(false);
+      expect(
+        isTerminatorWeatherPortMessage({ [TERMINATOR_WEATHER_PORT_FLAG]: true, port: [] }),
+      ).toBe(false);
+
+      const scope = new EventTarget();
+      const hooks = attachTerminatorWeatherRenderBridge(scope as unknown as WorkerScope, {
+        onInit: () => {
+          throw new Error('init boom');
+        },
+        onRing: () => {
+          throw new Error('ring boom');
+        },
+        onPasses: () => {
+          throw new Error('passes boom');
+        },
+      });
+      const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+      const pass = makeFakePass();
+      expect(() =>
+        hooks.onInit?.({} as Parameters<NonNullable<typeof hooks.onInit>>[0]),
+      ).not.toThrow();
+      expect(() => hooks.onPasses?.([null as unknown as RenderPass, pass], spec)).not.toThrow();
+      expect(() =>
+        hooks.onRing?.(null as unknown as Parameters<NonNullable<typeof hooks.onRing>>[0]),
+      ).not.toThrow();
+
+      // Oversized ringKey is ignored by sender.
+      const posted: unknown[] = [];
+      const sender = createTerminatorWeatherSender({
+        postMessage: (m: unknown) => posted.push(m),
+        close: () => {},
+      } as unknown as MessagePort);
+      sender.send('k'.repeat(MAX_TERMINATOR_RING_KEY_CHARS + 1), 1);
+      expect(posted).toHaveLength(0);
+    } finally {
+      ch.port1.close();
+      ch.port2.close();
+    }
   });
 });

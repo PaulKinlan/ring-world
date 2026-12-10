@@ -35,6 +35,7 @@ struct DrawBucket {
 @group(0) @binding(2) var<uniform> palette: SpeciesPalette;
 @group(0) @binding(3) var<storage, read> counters: array<u32>;
 @group(0) @binding(4) var<storage, read> visibleInstances: array<VisibleTree>;
+@group(0) @binding(5) var<storage, read> visibleAux: array<vec4<f32>>;
 
 @group(1) @binding(0) var<uniform> bucket: DrawBucket;
 
@@ -49,12 +50,15 @@ struct VOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) worldNormal: vec3<f32>,
   @location(1) shadedAlbedo: vec3<f32>,
-  // x: signed fadeCode (flat per instance), y: isLeaf, z: precomputed backScatter
-  @location(2) shadeData: vec3<f32>,
+  // x: isLeaf, y: precomputed backScatter
+  @location(2) shadeData: vec2<f32>,
+  @location(4) @interpolate(flat) fadeCode: f32,
 };
 
 struct TreeMeshGeom {
   inst: VisibleTree,
+  aux0: vec4<f32>,
+  aux1: vec4<f32>,
   camRelPos: vec3<f32>,
   worldNormal: vec3<f32>,
   baseLs: f32,
@@ -65,17 +69,19 @@ struct TreeMeshGeom {
 
 fn computeTreeMeshGeom(in: VIn, instIdx: u32) -> TreeMeshGeom {
   let base = counters[BASE_OFFSET + bucket.ids.x];
-  let inst = visibleInstances[base + instIdx];
+  let absIdx = base + instIdx;
+  let inst = visibleInstances[absIdx];
+  let aux0 = visibleAux[absIdx * 2u];
+  let aux1 = visibleAux[absIdx * 2u + 1u];
   let scale = inst.posScale.w;
-  let yaw = inst.yawTintFadePhase.x;
   let phase = inst.yawTintFadePhase.w;
 
   // Orientation-preserving map (det = +1) from TreeMesh Y-up to ring tangent Z-up, then yaw.
   let hx = in.position.x * scale;
   let hy = -in.position.z * scale;
   let lh = in.position.y * scale;
-  let cy = cos(yaw);
-  let sy = sin(yaw);
+  let cy = aux0.x;
+  let sy = aux0.y;
   let baseLs = hx * cy - hy * sy;
   let baseLu = hx * sy + hy * cy;
   var ls = baseLs;
@@ -88,7 +94,7 @@ fn computeTreeMeshGeom(in: VIn, instIdx: u32) -> TreeMeshGeom {
     let t = treeParams.wind.x;
     let amp = treeParams.wind.y * max(0.4, scale * (bucket.dims.x * 0.06));
     let bend = sway * sqrt(sway);
-    let primary = sin(t * 1.15 + phase) * (0.28 * amp * bend);
+    let primary = aux0.z * bend;
     let secondary = cos(t * 1.87 + phase * 1.7 + lh * 0.22) * (0.13 * amp * sway * sway);
     var flutter = 0.0;
     if ((bucket.ids.x & 64u) == 0u && in.attrs.x > 0.0) {
@@ -107,8 +113,8 @@ fn computeTreeMeshGeom(in: VIn, instIdx: u32) -> TreeMeshGeom {
   let R = max(1000.0, frame.ring.x);
   let theta = ds / R;
   let halfTheta = 0.5 * theta;
-  let s1 = sincSafe(theta);
-  let s2 = sincSafe(halfTheta);
+  let s1 = treeSincSafe(theta);
+  let s2 = treeSincSafe(halfTheta);
   let sinTheta = theta * s1;
   let sinHalf = halfTheta * s2;
   let twoSinHalfSq = 2.0 * sinHalf * sinHalf;
@@ -131,6 +137,8 @@ fn computeTreeMeshGeom(in: VIn, instIdx: u32) -> TreeMeshGeom {
 
   var geom: TreeMeshGeom;
   geom.inst = inst;
+  geom.aux0 = aux0;
+  geom.aux1 = aux1;
   geom.camRelPos = camRelPos;
   geom.worldNormal = worldNormal;
   geom.baseLs = baseLs;
@@ -170,31 +178,35 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let brightTrim = mix(1.0, 0.72, smoothstep(0.28, 0.52, rawLuma));
   let shadedAlbedo = calmedAlbedo * brightTrim;
 
-  let viewDir = -camRelPos / max(distM, 1e-4);
-  let sunLen = length(frame.sunDir.xyz);
-  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / max(sunLen, 1e-6), sunLen > 1e-6);
-  let bs = clamp(dot(viewDir, -L), 0.0, 1.0);
-  let backScatter = (bs * bs * bs) * isLeaf * 0.28;
+  var backScatter = 0.0;
+  if (isLeaf > 0.0) {
+    let viewDir = -camRelPos / max(distM, 1e-4);
+    let sunLen = length(frame.sunDir.xyz);
+    let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / max(sunLen, 1e-6), sunLen > 1e-6);
+    let bs = clamp(dot(viewDir, -L), 0.0, 1.0);
+    backScatter = (bs * bs * bs) * isLeaf * 0.28;
+  }
 
   var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.worldNormal = worldNormal;
   out.shadedAlbedo = shadedAlbedo;
-  out.shadeData = vec3<f32>(inst.yawTintFadePhase.z, isLeaf, backScatter);
+  out.shadeData = vec2<f32>(isLeaf, backScatter);
+  out.fadeCode = inst.yawTintFadePhase.z;
   return out;
 }
 
 // Discard-free entry point for non-fading trees so hardware HSR and early-Z stay enabled.
 @fragment
 fn fsOpaque(in: VOut) -> @location(0) vec4<f32> {
-  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z), 1.0);
+  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);
 }
 
 // Dithered cross-fade entry point used strictly inside the 20% band transition zones.
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  if (!treeDitherKeep(in.clipPos.xy, in.shadeData.x)) {
+  if (!treeDitherKeep(in.clipPos.xy, in.fadeCode)) {
     discard;
   }
-  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z), 1.0);
+  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);
 }

@@ -58,6 +58,13 @@ fn twValueNoise2(p: vec2<f32>, salt: u32) -> f32 {
   return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
+const TW_HDR_CAP: f32 = 2.6;
+
+fn twClampHdr(rawCol: twvec3, cap: twf16) -> twvec3 {
+  let peak = max(rawCol.r, max(rawCol.g, rawCol.b));
+  return select(rawCol, rawCol * (cap / max(peak, twf16(1e-4))), peak > cap);
+}
+
 @fragment
 fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let mistDensity = tw.metrics.x;
@@ -178,7 +185,10 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     }
   }
 
-  // Premultiplied alpha-over output into rgba16float scene color.
-  let outRgb = mistRgb * mistAlpha + dewRgb;
-  return vec4<f32>(outRgb, mistAlpha);
+  // Premultiplied alpha-over output into rgba16float scene color with hue-preserving HDR cap.
+  let rawRgb =
+    twvec3(clamp(mistRgb, vec3<f32>(0.0), vec3<f32>(64.0))) * twf16(mistAlpha) +
+    twvec3(clamp(dewRgb, vec3<f32>(0.0), vec3<f32>(64.0)));
+  let outRgb = twClampHdr(rawRgb, twf16(TW_HDR_CAP));
+  return vec4<f32>(vec3<f32>(outRgb), mistAlpha);
 }

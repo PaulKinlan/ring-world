@@ -10,6 +10,38 @@ import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const TERMINATOR_WEATHER_PORT_FLAG = '__arcwardTerminatorWeatherPort';
+export const MAX_TERMINATOR_RING_KEY_CHARS = 256;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(rec: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
+function sanitizeRingKey(value: unknown): RingKey | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_TERMINATOR_RING_KEY_CHARS) return null;
+  return value;
+}
+
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
+  try {
+    return ringKey(spec);
+  } catch {
+    return null;
+  }
+}
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Never let telemetry failures disrupt worker hooks.
+  }
+}
 
 export interface TerminatorWeatherPortMessage {
   readonly [TERMINATOR_WEATHER_PORT_FLAG]: true;
@@ -40,6 +72,8 @@ export interface TerminatorWeatherSender {
 const takesTerminatorWeather = (
   pass: RenderPass,
 ): pass is RenderPass & TerminatorWeatherPassTaker =>
+  typeof pass === 'object' &&
+  pass !== null &&
   typeof (pass as Partial<TerminatorWeatherPassTaker>).setRepairedMask === 'function';
 
 /** Sanitizes an arbitrary repaired-segment bitmask into an unsigned 32-bit integer. */
@@ -51,13 +85,13 @@ export function sanitizeRepairedMask(mask: unknown): number {
 export function isTerminatorWeatherPortMessage(
   value: unknown,
 ): value is TerminatorWeatherPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
-  const rec = value as Record<string, unknown>;
-  if (rec[TERMINATOR_WEATHER_PORT_FLAG] !== true) return false;
-  const port = rec.port;
+  if (!isPlainRecord(value)) return false;
+  if (ownProp(value, TERMINATOR_WEATHER_PORT_FLAG) !== true) return false;
+  const port = ownProp(value, 'port');
   return (
     typeof port === 'object' &&
     port !== null &&
+    !Array.isArray(port) &&
     typeof (port as Partial<MessagePort>).addEventListener === 'function'
   );
 }
@@ -75,14 +109,18 @@ export function createTerminatorWeatherSender(port: MessagePort): TerminatorWeat
   };
   return {
     send(rk: RingKey, repairedMask: number): void {
+      const cleanKey = sanitizeRingKey(rk);
+      if (!cleanKey) return;
       post({
         type: 'setRepairedMask',
-        ringKey: rk,
+        ringKey: cleanKey,
         repairedMask: sanitizeRepairedMask(repairedMask),
       });
     },
     clear(rk?: RingKey): void {
-      post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
+      const cleanKey = rk !== undefined ? sanitizeRingKey(rk) : null;
+      if (rk !== undefined && !cleanKey) return;
+      post(cleanKey ? { type: 'clear', ringKey: cleanKey } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
@@ -105,6 +143,9 @@ export function attachTerminatorWeatherRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBaseHooks: RenderWorkerHooks = isPlainRecord(baseHooks)
+    ? (baseHooks as RenderWorkerHooks)
+    : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestMask: {
@@ -120,7 +161,7 @@ export function attachTerminatorWeatherRenderBridge(
       try {
         taker.setRepairedMask(mask);
       } catch (err) {
-        obs.error(err, { kind: 'render.weather-terminator.set' });
+        safeObsError(err, { kind: 'render.weather-terminator.set' });
       }
     }
   };
@@ -135,31 +176,30 @@ export function attachTerminatorWeatherRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<TerminatorWeatherPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
-    if (data.type === 'clear') {
-      if (data.ringKey !== undefined && typeof data.ringKey !== 'string') return;
-      if (data.ringKey === undefined || latestMask?.ringKey === data.ringKey) {
+    const data = ev?.data;
+    if (!isPlainRecord(data)) return;
+    const type = ownProp(data, 'type');
+    if (type === 'clear') {
+      const rawKey = ownProp(data, 'ringKey');
+      if (rawKey !== undefined && typeof rawKey !== 'string') return;
+      if (rawKey === undefined || latestMask?.ringKey === rawKey) {
         latestMask = null;
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
+      if (rawKey === undefined || activeRingKey === null || rawKey === activeRingKey) {
         pushToTakers(0);
       }
       return;
     }
-    if (
-      data.type === 'setRepairedMask' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0 &&
-      typeof data.repairedMask === 'number' &&
-      Number.isFinite(data.repairedMask)
-    ) {
-      const cleanMask = data.repairedMask >>> 0;
+    if (type === 'setRepairedMask') {
+      const cleanKey = sanitizeRingKey(ownProp(data, 'ringKey'));
+      const rawMask = ownProp(data, 'repairedMask');
+      if (!cleanKey || typeof rawMask !== 'number' || !Number.isFinite(rawMask)) return;
+      const cleanMask = rawMask >>> 0;
       latestMask = {
-        ringKey: data.ringKey,
+        ringKey: cleanKey,
         repairedMask: cleanMask,
       };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
+      if (activeRingKey === null || cleanKey === activeRingKey) {
         pushToTakers(cleanMask);
       }
     }
@@ -167,7 +207,11 @@ export function attachTerminatorWeatherRenderBridge(
 
   const bindPort = (port: MessagePort): void => {
     if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore teardown errors on closed ports.
+      }
       try {
         activePort.close();
       } catch {
@@ -175,33 +219,52 @@ export function attachTerminatorWeatherRenderBridge(
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.addEventListener('message', onPortMessage);
+      port.start?.();
+    } catch {
+      activePort = null;
+    }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isTerminatorWeatherPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  if (scope && typeof scope.addEventListener === 'function') {
+    scope.addEventListener('message', (ev: MessageEvent) => {
+      const data = ev?.data;
+      if (!isTerminatorWeatherPortMessage(data)) return;
+      bindPort(data.port);
+    });
+  }
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeBaseHooks.onInit?.(init);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.weather-terminator.base-init' });
+      }
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
         replayActive();
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeBaseHooks.onRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.weather-terminator.base-ring' });
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesTerminatorWeather);
+      activeRingKey = safeRingKey(ring);
+      takers = Array.isArray(passes) ? passes.filter(takesTerminatorWeather) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeBaseHooks.onPasses?.(passes, ring);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.weather-terminator.base-passes' });
+      }
     },
   };
 }

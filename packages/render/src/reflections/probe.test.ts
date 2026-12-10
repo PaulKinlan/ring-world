@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { skyPresetById } from '../sky/presets.ts';
 import { octDecode, octEncode } from '../wgsl/octahedral.ts';
 import { REFLECTION_AT_WGSL } from './pass.ts';
@@ -12,6 +12,7 @@ import {
   PROBE_WGSL,
   type ProbeLightState,
   probeLightChanged,
+  ReflectionProbe,
   roughnessToProbeMip,
 } from './probe.ts';
 
@@ -108,13 +109,112 @@ describe('octahedral sky-and-arch reflection probe helpers', () => {
     expect(REFLECTION_AT_WGSL).toContain('inverseSqrt(max(len2, 1e-12))');
     expect(REFLECTION_AT_WGSL).not.toContain('reflectDir * inverseSqrt(len2)');
     expect(PROBE_WGSL).toContain(
-      'let sunCorona = select(0.0, pow(max(mu, 1e-6), 180.0), mu > 1e-6);',
+      'let sunCorona = select(0.0, mu128 * mu32 * mu16 * mu4, mu > 1e-6);',
     );
-    expect(PROBE_WGSL).not.toContain('pow(mu, 180.0)');
+    expect(PROBE_WGSL).not.toContain('pow(');
+    expect(PROBE_WGSL).toContain('if (upMix > 0.0) {');
+    expect(PROBE_WGSL).toContain('if (upMix < 1.0) {');
     expect(PROBE_WGSL).toContain('atan2(hitX, select(1.0, -hitZRelAxis, hitValid))');
     expect(PROBE_WGSL).toContain('inwardRaw * inverseSqrt(max(hitLen2, 1e-12))');
     expect(PROBE_WGSL).toContain('let texDims = textureDimensions(dstMip);');
     expect(PROBE_WGSL).toContain('if (size == 0u || gid.x >= size || gid.y >= size)');
     expect(PROBE_WGSL).toContain('if (dstSize == 0u || gid.x >= dstSize || gid.y >= dstSize)');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('guards malformed prepare inputs, tracks dirty SkyView revisions, and releases GPU resources idempotently on destroy', () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4 });
+    vi.stubGlobal('GPUTextureUsage', { STORAGE_BINDING: 8, TEXTURE_BINDING: 4, COPY_DST: 2 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+
+    const destroyedTextures: boolean[] = [];
+    const destroyedBuffers: boolean[] = [];
+    let writeBufferCalls = 0;
+    let dispatches = 0;
+
+    const device = {
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipeline: () => ({}),
+      createBindGroup: () => ({}),
+      createTexture: () => {
+        const idx = destroyedTextures.length;
+        destroyedTextures.push(false);
+        return {
+          createView: () => ({}),
+          destroy: () => {
+            destroyedTextures[idx] = true;
+          },
+        };
+      },
+      createBuffer: () => {
+        const idx = destroyedBuffers.length;
+        destroyedBuffers.push(false);
+        return {
+          destroy: () => {
+            destroyedBuffers[idx] = true;
+          },
+        };
+      },
+      queue: {
+        writeTexture() {},
+        writeBuffer() {
+          writeBufferCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const probe = new ReflectionProbe(device);
+    expect(probe.prepare(null as unknown as ProbeLightState, 0, 2)).toBe(false);
+    expect(writeBufferCalls).toBe(0);
+    expect(probe.pendingDispatch).toBe(false);
+
+    const light = sampleLight();
+    expect(probe.prepare(light, 0, 2)).toBe(true);
+    expect(probe.pendingDispatch).toBe(true);
+    expect(writeBufferCalls).toBe(PROBE_MIPS);
+
+    const pass = {
+      setPipeline() {},
+      setBindGroup() {},
+      dispatchWorkgroups() {
+        dispatches++;
+      },
+    } as unknown as GPUComputePassEncoder;
+    probe.encodeIntoPass(pass);
+    expect(probe.rebuildCount).toBe(1);
+    expect(probe.pendingDispatch).toBe(false);
+    expect(dispatches).toBe(PROBE_MIPS);
+
+    // Steady lighting + same analytic fallback does not re-queue a bake.
+    expect(probe.prepare(light, 0, 2)).toBe(false);
+    expect(writeBufferCalls).toBe(PROBE_MIPS);
+
+    // Enabling SkyView LUT and bumping revision triggers rebuilds.
+    const skyView = {} as GPUTextureView;
+    const skySampler = {} as GPUSampler;
+    expect(probe.prepare(light, 0, 2, skyView, skySampler, 1)).toBe(true);
+    probe.encodeIntoPass(pass);
+    expect(probe.rebuildCount).toBe(2);
+    expect(probe.prepare(light, 0, 2, skyView, skySampler, 1)).toBe(false);
+    expect(probe.prepare(light, 0, 2, skyView, skySampler, 2)).toBe(true);
+    probe.encodeIntoPass(pass);
+    expect(probe.rebuildCount).toBe(3);
+
+    // Destroy cleans up textures & buffers once and guards all post-destroy calls.
+    probe.destroy();
+    probe.destroy();
+    expect(destroyedTextures.every(Boolean)).toBe(true);
+    expect(destroyedBuffers.every(Boolean)).toBe(true);
+    expect(probe.prepare(light, 0, 2, skyView, skySampler, 3)).toBe(false);
+    expect(probe.pendingDispatch).toBe(false);
+    const rebuildsBefore = probe.rebuildCount;
+    probe.encodeIntoPass(pass);
+    expect(probe.rebuildCount).toBe(rebuildsBefore);
   });
 });

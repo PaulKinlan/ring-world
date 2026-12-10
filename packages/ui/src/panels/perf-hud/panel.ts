@@ -37,6 +37,14 @@ const STATUS_META: Record<BudgetStatus, { sym: string; text: string; phrase: str
 export const PERF_HUD_STYLE_ID = 'aw-perf-hud-style';
 
 export const PERF_HUD_CSS = `
+.aw-panel.aw-p-perf-hud[hidden],
+html.aw-clean .aw-panel.aw-p-perf-hud,
+body.aw-clean .aw-panel.aw-p-perf-hud,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-perf-hud,
+.aw-ui.aw-clean .aw-panel.aw-p-perf-hud,
+.aw-clean .aw-panel.aw-p-perf-hud {
+  display: none;
+}
 .aw-p-perf-hud button:focus-visible,
 .aw-p-perf-hud input:focus-visible {
   outline: 2px solid #9be6ff;
@@ -45,12 +53,13 @@ export const PERF_HUD_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .aw-p-perf-hud,
   .aw-p-perf-hud * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
+  .aw-panel.aw-p-perf-hud,
   .aw-p-perf-hud .aw-hud,
   .aw-p-perf-hud .aw-hud-inspect,
   .aw-p-perf-hud .aw-bar,
@@ -72,22 +81,34 @@ export const PERF_HUD_CSS = `
     background: Highlight;
     color: HighlightText;
   }
-  .aw-p-perf-hud button {
+  .aw-p-perf-hud button,
+  .aw-p-perf-hud button:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
-  .aw-p-perf-hud button[aria-pressed="true"] {
+  .aw-p-perf-hud button[aria-pressed="true"],
+  .aw-p-perf-hud button[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
   }
+  .aw-p-perf-hud button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-p-perf-hud input.aw-link {
     forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border: 1px solid ButtonText;
+    background: Field;
+    color: FieldText;
+    border: 1px solid FieldText;
+  }
+  .aw-p-perf-hud input.aw-link::placeholder {
+    color: GrayText;
+    opacity: 1;
   }
   .aw-p-perf-hud button:focus-visible,
   .aw-p-perf-hud input:focus-visible {
@@ -483,7 +504,28 @@ const panel: Panel = {
     );
     const head = h('div', { class: 'aw-hud-head' }, h('h2', {}, 'Performance'), copyBtn);
 
-    let qualityInfo: UiQualityInfo | null = api.getQualityInfo?.() ?? null;
+    const safeToast = (msg: string): void => {
+      try {
+        toast(msg);
+      } catch {
+        // ignore toast callback failures
+      }
+    };
+    const safeInvalidate = (): void => {
+      try {
+        invalidate();
+      } catch {
+        // ignore invalidation callback failures
+      }
+    };
+    const safeGetQualityInfo = (): UiQualityInfo | null => {
+      try {
+        return api.getQualityInfo?.() ?? null;
+      } catch {
+        return null;
+      }
+    };
+    let qualityInfo: UiQualityInfo | null = safeGetQualityInfo();
     let lastResText = '';
     let lastTier: Quality | null = null;
     let resBadge: HTMLSpanElement | null = null;
@@ -535,14 +577,18 @@ const panel: Panel = {
               if (e.detail > 0) btn.blur();
               const prevTier = qualityInfo?.quality;
               if (prevTier === tier.id) return;
-              setQuality(tier.id);
+              try {
+                setQuality(tier.id);
+              } catch {
+                // ignore host quality callback failures
+              }
               if (qualityInfo?.quality === prevTier) {
                 qualityInfo = qualityInfo
                   ? { ...qualityInfo, quality: tier.id }
                   : { quality: tier.id, width: 0, height: 0, dpr: 1 };
                 syncQualityDom();
               }
-              toast(`Render quality · ${tier.label}`);
+              safeToast(`Render quality · ${tier.label}`);
             });
             tierButtons.push({ id: tier.id, btn });
             return btn;
@@ -600,11 +646,16 @@ const panel: Panel = {
       styleAcquired = true;
       acquireStyle(doc);
     };
-    const unsubQuality = api.subscribeQuality?.((info) => {
-      if (destroyed) return;
-      qualityInfo = info;
-      syncQualityDom();
-    });
+    let unsubQuality: (() => void) | undefined;
+    try {
+      unsubQuality = api.subscribeQuality?.((info) => {
+        if (destroyed) return;
+        qualityInfo = info;
+        syncQualityDom();
+      });
+    } catch {
+      unsubQuality = undefined;
+    }
     let redraw: ReturnType<typeof setInterval> | undefined;
     let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
     let cssWidth = 0;
@@ -674,7 +725,7 @@ const panel: Panel = {
         selectedP50Ms = 0;
         selectedBudgetMs = 0;
         syncSelectionDom();
-        invalidate();
+        safeInvalidate();
         return;
       }
       selectedKey = key;
@@ -699,18 +750,22 @@ const panel: Panel = {
         }
       }
       syncSelectionDom();
-      invalidate();
+      safeInvalidate();
     };
 
     copyBox.addEventListener('blur', () => {
       if (!destroyed) copyBox.hidden = true;
     });
     copyBox.addEventListener('keydown', (e) => {
-      if (destroyed || e.key !== 'Escape') return;
+      if (destroyed || e.isComposing || e.keyCode === 229 || e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
       copyBox.hidden = true;
-      copyBtn.focus();
+      try {
+        copyBtn.focus();
+      } catch {
+        // ignore focus restoration failures
+      }
     });
     copyBtn.addEventListener('click', async () => {
       if (destroyed) return;
@@ -730,15 +785,19 @@ const panel: Panel = {
           if (!destroyed) copyBtn.textContent = 'Copy JSON';
           copyResetTimer = undefined;
         }, 1500);
-        toast('Perf JSON copied');
+        safeToast('Perf JSON copied');
       } catch {
         if (destroyed) return;
         releaseControlsForOverlay(api, doc);
         copyBox.value = json;
         copyBox.hidden = false;
-        copyBox.focus();
-        copyBox.select();
-        toast('Copy perf JSON from the box');
+        try {
+          copyBox.focus();
+          copyBox.select();
+        } catch {
+          // ignore focus/selection failures on detached inputs
+        }
+        safeToast('Copy perf JSON from the box');
       }
     });
 
@@ -762,11 +821,15 @@ const panel: Panel = {
             cssHeight = hgt;
             if (w > 0 && hgt > 0 && visible) {
               warmCtx();
-              invalidate();
+              safeInvalidate();
             }
           })
         : null;
-    ro?.observe(canvas);
+    try {
+      ro?.observe(canvas);
+    } catch {
+      // ignore ResizeObserver attach failures
+    }
 
     const tick = (t: number) => {
       if (destroyed) return;
@@ -775,30 +838,34 @@ const panel: Panel = {
         if (Number.isFinite(dt) && dt > 0) frames.push(dt);
       }
       last = t;
-      raf = requestAnimationFrame(tick);
+      if (typeof requestAnimationFrame === 'function') {
+        raf = requestAnimationFrame(tick);
+      }
     };
     const start = () => {
       if (destroyed) return;
       visible = true;
       ensureStyle();
       if (api.getQualityInfo) {
-        qualityInfo = api.getQualityInfo();
+        qualityInfo = safeGetQualityInfo();
         syncQualityDom();
       }
       warmCtx();
-      if (raf === 0) {
+      if (raf === 0 && typeof requestAnimationFrame === 'function') {
         last = 0;
         raf = requestAnimationFrame(tick);
       }
       if (redraw === undefined) {
         redraw = setInterval(() => {
-          if (visible && !destroyed) invalidate();
+          if (visible && !destroyed) safeInvalidate();
         }, 250);
       }
     };
     const stop = () => {
       visible = false;
-      cancelAnimationFrame(raf);
+      if (raf !== 0 && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(raf);
+      }
       raf = 0;
       clearInterval(redraw);
       redraw = undefined;
@@ -811,27 +878,38 @@ const panel: Panel = {
         else stop();
       },
       records(records: readonly ObsRecord[]) {
-        if (destroyed) return;
+        if (destroyed || !Array.isArray(records)) return;
         if (selectedKey !== null && selectedRing) {
           for (let i = 0; i < records.length; i++) {
             const r = records[i];
+            if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+            const rec = r as unknown as Record<string, unknown>;
             if (
-              r?.k === 'hist' &&
-              histKey(r.th, r.n) === selectedKey &&
-              Number.isFinite(r.p95) &&
-              Number.isFinite(r.p50)
+              Object.hasOwn(rec, 'k') &&
+              rec.k === 'hist' &&
+              Object.hasOwn(rec, 'th') &&
+              typeof rec.th === 'string' &&
+              Object.hasOwn(rec, 'n') &&
+              typeof rec.n === 'string' &&
+              histKey(rec.th as ObsRecord['th'], rec.n) === selectedKey &&
+              Object.hasOwn(rec, 'p95') &&
+              typeof rec.p95 === 'number' &&
+              Number.isFinite(rec.p95) &&
+              Object.hasOwn(rec, 'p50') &&
+              typeof rec.p50 === 'number' &&
+              Number.isFinite(rec.p50)
             ) {
-              selectedRing.push(r.p95);
-              selectedP50Ms = r.p50;
+              selectedRing.push(rec.p95);
+              selectedP50Ms = rec.p50;
             }
           }
         }
         if (!store.add(records)) return;
         storeDirty = true;
-        if (visible) invalidate();
+        if (visible) safeInvalidate();
       },
       render(changed) {
-        if (destroyed || changed.size > 0) return;
+        if (destroyed || (changed && changed.size > 0)) return;
         ensureStyle();
         const w = ro ? cssWidth : canvas.clientWidth;
         const hgt = ro ? cssHeight : canvas.clientHeight;
@@ -896,13 +974,21 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        unsubQuality?.();
+        try {
+          unsubQuality?.();
+        } catch {
+          // ignore unsubscribe failures
+        }
         stop();
         if (copyResetTimer !== undefined) {
           clearTimeout(copyResetTimer);
           copyResetTimer = undefined;
         }
-        ro?.disconnect();
+        try {
+          ro?.disconnect();
+        } catch {
+          // ignore ResizeObserver teardown failures
+        }
         if (styleAcquired) {
           styleAcquired = false;
           releaseStyle(doc);

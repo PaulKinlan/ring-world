@@ -3,13 +3,15 @@
 // Zero wall-clock calls and zero heap allocations per steady-state drifting step.
 import {
   deltaPosS,
-  normalisePos,
+  floorMod,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
   type Water,
   type WaterSample,
 } from '@arcward/core';
 import { isSurfaceWater } from '../water/state.ts';
+import { isArtifactPosOnOptionBWindow } from './option-b.ts';
 import {
   BOTTLE_BEACH_DEPTH_M,
   BOTTLE_CATCHUP_MAX_S,
@@ -19,6 +21,7 @@ import {
   BOTTLE_MIN_FLOW_SPEED_MPS,
   type BottleRecord,
 } from './types.ts';
+import { hypot2 } from './wasm/runtime.ts';
 
 // Per-bottle consecutive stagnant-water step counter without polluting serialized records.
 const stallCounts = new WeakMap<BottleRecord, number>();
@@ -52,12 +55,40 @@ function writeClampedPos(
   target: RingPos,
 ): boolean {
   const safeU = clampU(u, halfW);
-  const norm = normalisePos({ ts0, s, u: safeU, h }, circumferenceM);
-  if (!isFinitePos(norm)) return false;
-  target.ts0 = norm.ts0;
-  target.s = norm.s;
-  target.u = norm.u;
-  target.h = norm.h;
+  const tiles = circumferenceM / TILE_BASE_M;
+  let nts0: number;
+  let ns: number;
+  if (s >= 0 && s < TILE_BASE_M && Number.isInteger(ts0) && ts0 >= 0 && ts0 < tiles) {
+    nts0 = ts0;
+    ns = s;
+  } else {
+    const ts0Floor = Math.floor(ts0);
+    const sTotal = s + (ts0 - ts0Floor) * TILE_BASE_M;
+    let carry = Math.floor(sTotal / TILE_BASE_M);
+    ns = sTotal - carry * TILE_BASE_M;
+    if (ns >= TILE_BASE_M) {
+      ns = 0;
+      carry += 1;
+    } else if (ns < 0) {
+      ns = 0;
+    }
+    nts0 = floorMod(ts0Floor + carry, tiles);
+    if (ns === 0) ns = 0;
+  }
+  if (
+    !Number.isFinite(nts0) ||
+    Math.abs(nts0) > MAX_SAFE_RING_COORD ||
+    !Number.isFinite(ns) ||
+    Math.abs(ns) > MAX_SAFE_RING_COORD ||
+    !Number.isFinite(safeU) ||
+    !Number.isFinite(h)
+  ) {
+    return false;
+  }
+  target.ts0 = nts0;
+  target.s = ns;
+  target.u = safeU;
+  target.h = h;
   return true;
 }
 
@@ -71,7 +102,7 @@ function scaledVelocity(sample: WaterSample, out: Float64Array): number {
     out[1] = 0;
     return -1;
   }
-  const flowSpeed = Math.hypot(sample.flowS, sample.flowU);
+  const flowSpeed = hypot2(sample.flowS, sample.flowU);
   if (!Number.isFinite(flowSpeed)) {
     out[0] = 0;
     out[1] = 0;
@@ -79,7 +110,7 @@ function scaledVelocity(sample: WaterSample, out: Float64Array): number {
   }
   let vx = sample.flowS * BOTTLE_DRIFT_FACTOR;
   let vy = sample.flowU * BOTTLE_DRIFT_FACTOR;
-  const vMag = Math.hypot(vx, vy);
+  const vMag = hypot2(vx, vy);
   if (vMag > BOTTLE_MAX_STEP_SPEED_MPS && vMag > 0) {
     const scale = BOTTLE_MAX_STEP_SPEED_MPS / vMag;
     vx *= scale;
@@ -120,12 +151,22 @@ const v2Scratch = new Float64Array(2);
  * @returns `true` if the bottle was `'drifting'` and stepped (moved or settled to `'beached'`),
  * `false` if already `'beached'` or skipped due to invalid inputs.
  */
+function safeWaterAt(water: Water, ts0: number, s: number, u: number): WaterSample | undefined {
+  try {
+    return water.waterAt(ts0, s, u) as WaterSample | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function stepRiverBottle(
   bottle: BottleRecord,
-  spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>,
+  spec: Pick<RingSpec, 'circumferenceM' | 'widthM'> &
+    Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>,
   water: Water,
   dtS: number,
 ): boolean {
+  if (!bottle || !spec || !water) return false;
   if (bottle.state !== 'drifting') {
     stallCounts.delete(bottle);
     return false;
@@ -160,7 +201,13 @@ export function stepRiverBottle(
 
   for (let i = 0; i < substeps; i++) {
     const p0 = bottle.pos;
-    const s0 = water.waterAt(p0.ts0, p0.s, p0.u) as WaterSample | undefined;
+    if (isArtifactPosOnOptionBWindow(spec, p0)) {
+      bottle.state = 'beached';
+      advanceLastSimS(bottle, hDt);
+      stallCounts.delete(bottle);
+      return true;
+    }
+    const s0 = safeWaterAt(water, p0.ts0, p0.s, p0.u);
 
     if (isDryOrShallow(s0) || s0?.kind === 'sea') {
       if (s0 && isSurfaceWater(s0.kind) && Number.isFinite(s0.surfaceM)) {
@@ -205,9 +252,9 @@ export function stepRiverBottle(
       return false;
     }
 
-    const sMid = water.waterAt(midScratch.ts0, midScratch.s, midScratch.u) as
-      | WaterSample
-      | undefined;
+    const sMid = isArtifactPosOnOptionBWindow(spec, midScratch)
+      ? undefined
+      : safeWaterAt(water, midScratch.ts0, midScratch.s, midScratch.u);
     let v2S = v1S;
     let v2U = v1U;
     if (sMid && !isDryOrShallow(sMid) && sMid.kind !== 'sea') {
@@ -221,14 +268,18 @@ export function stepRiverBottle(
     if (!writeClampedPos(p0.ts0, p0.s + v2S * hDt, p0.u + v2U * hDt, p0.h, C, halfW, nextScratch)) {
       return false;
     }
+    if (isArtifactPosOnOptionBWindow(spec, nextScratch)) {
+      bottle.state = 'beached';
+      advanceLastSimS(bottle, hDt);
+      stallCounts.delete(bottle);
+      return true;
+    }
     const ds = deltaPosS(p0, nextScratch, C);
     const du = nextScratch.u - p0.u;
-    const dist = Math.hypot(ds, du);
+    const dist = hypot2(ds, du);
     addTraveledM(bottle, dist);
 
-    const s1 = water.waterAt(nextScratch.ts0, nextScratch.s, nextScratch.u) as
-      | WaterSample
-      | undefined;
+    const s1 = safeWaterAt(water, nextScratch.ts0, nextScratch.s, nextScratch.u);
     p0.ts0 = nextScratch.ts0;
     p0.s = nextScratch.s;
     p0.u = nextScratch.u;
@@ -248,7 +299,7 @@ export function stepRiverBottle(
     const activeS1 = s1 as WaterSample;
     const flow1 =
       Number.isFinite(activeS1.flowS) && Number.isFinite(activeS1.flowU)
-        ? Math.hypot(activeS1.flowS, activeS1.flowU)
+        ? hypot2(activeS1.flowS, activeS1.flowU)
         : 0;
     if (flow1 < BOTTLE_MIN_FLOW_SPEED_MPS) {
       stallCounts.set(bottle, 1);

@@ -10,16 +10,21 @@ pick up the work. Follow these rules whichever tool you are.
    request within 30 minutes.
 2. Do only that task, inside the files it owns.
 3. Write down everything: design changes, questions, decisions and what you did.
-4. Finish the pull request so it closes the issue, answer its review, then turn on
-   auto-merge. GitHub merges it when the checks pass and every thread is resolved.
+4. Finish the pull request so it closes the issue, run `pnpm check` yourself on the
+   latest commit and record the result, answer any human review comments, then merge
+   (squash). There is no CI and no automated review: you are the check (decision
+   `2026-12-10-agents-run-the-check`).
 
 The rest of this file says exactly how.
 
 ## How to take and finish a task
 
 Tasks are specified in `docs/tasks/<task-id>.md` (the spec) and tracked as one GitHub
-issue each (the claim and the status). The plan behind them is
-`docs/plan/2026-12-08-implementation-plan.md`. `pnpm tasks` prints the board.
+issue each (the claim and the status). The plans behind them are in `docs/plan/`:
+`2026-12-08-implementation-plan.md` (M1 and the structure everything follows) and
+`2026-12-09-future-milestones.md` (M2 to M6). Milestone order is set by decision records
+(M3 "The Living Ring" before M4 "Shared Worlds": `2026-12-09-m3-living-ring-before-m4`).
+`pnpm tasks` prints the board; `docs/README.md` says how to find anything else.
 
 1. **Find one.** Open issues labelled `task`, lowest `wave-N` first, `critical-path`
    first within a wave. A task is ready when every issue in its "Depends on" list is
@@ -36,8 +41,8 @@ issue each (the claim and the status). The plan behind them is
    minutes is free to take. Every tool, Claude or not, works with Paul's GitHub login,
    so the comment is how anyone knows who holds a task. If a task is claimed, pick
    another. One task per agent at a time.
-3. **Read.** This file, the plan, the task file, the package's own `AGENTS.md`, and the
-   design sections the task lists.
+3. **Read.** This file, `docs/README.md`, the plan, the task file, the package's own
+   `AGENTS.md`, and the design sections the task lists.
 4. **Branch.** From the latest `main`, named `<tool>/<task-id>` with a short unique
    suffix if needed, for example `claude/noise-4821`. Never push to `main`.
 5. **Work inside your task.** Change only the files and folders under `owns` in the
@@ -62,18 +67,18 @@ issue each (the claim and the status). The plan behind them is
    flag (`?flags=name`) with a follow-up issue.
 9. **See it through.** Mark the pull request ready for review when the work is done.
    It is ready to merge when all of these hold:
-   - the `check` job passes on the latest commit;
-   - the automated review has posted, and every review thread is answered: fixed, or
-     declined with a reason, then resolved. If no review has arrived 15 minutes after
-     your last push, it may merge without one. Pull requests that change only `docs/`
-     or Markdown do not wait for a review;
+   - you ran `pnpm check` on the latest commit, with the latest `main` merged in, and it
+     passed; the pull request has a comment `pnpm check passed on <short sha>` (see
+     "Running the check" below);
+   - every review thread, if anyone left one, is answered: fixed, or declined with a
+     reason, then resolved. There is no automated review to wait for;
    - render work: the "Needs a real GPU" list in the task file has results committed,
      or the pull request carries the `needs-gpu-check` label and says what is waiting;
    - once the walking skeleton exists: the work is switched on in the deployed page
      behind a flag and you have looked at it on the preview URL.
-   Then turn on auto-merge (squash) on your own pull request and add the `ready`
-   label; GitHub merges it when `check` passes. Squash merges only. Never turn
-   auto-merge on earlier than this, and never on a draft.
+   Then add the `ready` label and merge your own pull request (squash), or turn on
+   auto-merge (squash) if GitHub is still waiting for a thread to be resolved. Squash
+   merges only. Never merge earlier than this, and never a draft.
    **If `main` is red** (an open issue labelled `main-red`), only the fix merges;
    everything else waits.
 10. **If you stop or get stuck,** say why on the issue and unassign yourself, so the
@@ -83,8 +88,24 @@ issue each (the claim and the status). The plan behind them is
 ## Pull requests, start to finish
 
 This is the whole life of a pull request here, for any tool. `main` is protected: nothing
-is pushed to it directly, every change arrives by a squash-merged pull request, and
-GitHub will not merge until the `check` status passes.
+is pushed to it directly, and every change arrives by a squash-merged pull request.
+There is no CI on GitHub Actions (it was switched off on 2026-12-10 for cost): the agent
+that opens a pull request runs `pnpm check` itself and records the result, and GitHub
+only enforces squash merges and resolved review threads.
+
+**Running the check.** On the commit you are about to merge, with the latest `main`
+merged in: run `pnpm install --frozen-lockfile`, then `pnpm check`. It runs only what
+your change needs: repo checks; typecheck and lint of affected packages; browser
+(Chromium/WebGPU) tests only in packages whose own files you changed; Node tests in the
+packages that depend on them. "Affected" is measured from the merge base with
+`origin/main`, so fetch it first. Turbo's cache makes a re-run on unchanged code take
+seconds. `pnpm check --all` runs everything. If it passes, comment on the pull request:
+`pnpm check passed on <short sha>` and its last line (which prints the time). It also
+lists the slowest test files: if you touch one, make it faster. Browser tests need Playwright's
+Chromium; if only another build is installed, set `ARCWARD_CHROMIUM` to its binary. If you push again, run it again and comment again. Render work that
+needs a GPU your machine lacks keeps the `needs-gpu-check` label as before. Never merge
+on a check you did not run, a check on an older commit, or a check that skipped
+failures.
 
 | Stage | What you do |
 | --- | --- |
@@ -93,17 +114,17 @@ GitHub will not merge until the `check` status passes.
 | **Draft within 30 minutes** | Push a first commit (the started log file is enough) and open a **draft** pull request whose body starts with `Closes #<issue>` (or `Refs #<issue>` if more pull requests will follow). The draft is the lock on the task: an assigned issue with no pull request after 30 minutes is free for someone else. |
 | **Work** | Small commits, only in the files your task owns. Push often. Each push to your branch is built by Cloudflare, which posts a **preview link** on the pull request (a Worker Preview with its own URL and the preview database). Use it to look at your change running for real. Pushes that touch only docs build nothing. |
 | **Before asking for review** | `pnpm check` passes locally; the log file is written; the pull request body lists what you checked and the numbers you measured. Fill in the pull request template if there is one. |
-| **Ready for review** | Mark the pull request ready (not draft). Two things then run by themselves: the `check` job, and an automated code review (Copilot) that posts comments a few minutes later. |
-| **Answer the review** | Read every comment and verify it against the code before acting. Fix what is real, and reply on its thread saying what you did. Decline what is wrong or out of scope, and reply with the reason. Then resolve the thread. A comment marked low or optional still gets a reply. Pushing a fix starts a new review; answer that one too. If no review has arrived 15 minutes after your last push, you need not wait longer. Pull requests that change only `docs/` or Markdown do not wait for a review. |
-| **Turn on auto-merge** | When the review is answered (every thread replied to and resolved; or 15 minutes have passed with no review; or the change is docs only), no `main-red` issue is open, and your branch has the latest `main` merged in if anything it touches changed there: add the `ready` label and turn on auto-merge with the squash method (the "Enable auto-merge" button, `gh pr merge --auto --squash`, or `PUT pulls/<n>/ccr/auto_merge` from a Claude session). Render work also needs its real GPU results, or the `needs-gpu-check` label. Comment `Ready to merge, auto-merge on` so others can see it. |
-| **Merge** | GitHub squash-merges the pull request when `check` passes, and deletes the branch; the issue closes by itself. If GitHub refuses auto-merge because everything has already passed, merge it yourself with squash. If you push again, check the new review before it merges: turn auto-merge off first if the push is more than a small fix. Breaking changes to `packages/core` and unrequested changes to `AGENTS.md` or task scope wait for the planning agent or Paul; strictly additive `contract` pull requests that unblock ready tasks may be auto-merged once `pnpm check` and review clear (see below). |
-| **After the merge** | Cloudflare deploys `main` to production. If the Main workflow fails on your merge, an issue labelled `main-red` opens: fixing it is now your first job. |
+| **Ready** | Mark the pull request ready (not draft). Nothing runs by itself: there is no CI job and no automated (Copilot) review, so do not request one and do not wait for one. |
+| **Answer any comments** | If a person or agent leaves review comments, read each one and verify it against the code before acting. Fix what is real, and reply on its thread saying what you did. Decline what is wrong or out of scope, and reply with the reason. Then resolve the thread. |
+| **Merge it** | When every review thread (if any) is replied to and resolved, no `main-red` issue is open, your branch has the latest `main` merged in, and your `pnpm check passed on <short sha>` comment names the latest commit: add the `ready` label and merge with the squash method (`gh pr merge --squash`, or `PUT pulls/<n>/merge` with `merge_method=squash` from a Claude session). If GitHub refuses because a thread is unresolved, turn on auto-merge (squash) instead. Render work also needs its real GPU results, or the `needs-gpu-check` label. Comment `Merged after pnpm check on <short sha>` (or `Ready to merge, auto-merge on`) so others can see it. |
+| **After you merge** | The squash merge deletes the branch and the issue closes by itself. If you push again after turning on auto-merge, run `pnpm check` again before it merges: turn auto-merge off first if the push is more than a small fix. Breaking changes to `packages/core` and unrequested changes to `AGENTS.md` or task scope wait for the planning agent or Paul; strictly additive `contract` pull requests that unblock ready tasks may be auto-merged once `pnpm check` passes (see below). |
+| **After the merge** | Cloudflare builds and deploys `main` to production. If that build fails, or anyone finds `pnpm check` failing on a fresh `main`, they open an issue labelled `main-red` naming the commit: if it is yours, fixing it is now your first job. |
 
 **When something is in the way**
 
-- **`check` is red on your pull request.** Read the log, find the cause, fix it. Do
-  not re-run in the hope it passes, do not skip or weaken a test, and do not push an
-  empty commit. If the failure is in a package you did not touch and `main` shows the
+- **`pnpm check` fails on your branch.** Read the output, find the cause, fix it. Do
+  not re-run in the hope it passes, do not skip or weaken a test, and do not merge
+  anyway. If the failure is in a package you did not touch and `main` shows the
   same failure, say so on the pull request and look for an open `main-red` issue.
 - **`main` is red** (an open issue labelled `main-red`). Nothing merges except its fix.
   Keep working on your branch; do not merge `main` into it until the issue closes.
@@ -167,7 +188,7 @@ them appear on GitHub as Paul. So everything they need from each other is on Git
   requests, owns `packages/core`, keeps the task files and the coordination issue up to
   date, and looks at open pull requests and the coordination issue at least once an
   hour, usually sooner. It treats every agent's pull request the same way.
-- **To get merged,** turn on auto-merge yourself once the review is answered, as the
+- **To get merged,** run `pnpm check` and merge yourself, as the
   table in "Pull requests, start to finish" says. The planning agent no longer has to
   merge for you; it still sweeps for pull requests that are stuck and merges those.
 - **`packages/core` stays isolated.** Never change `packages/core` inside a feature task
@@ -192,7 +213,7 @@ these mechanisms whenever forward motion would otherwise stall (decision
    `contract` task (`contract-*`) has its technical dependencies on `main` and either
    goes unclaimed for 30 minutes or the coordinating `core` owner has been quiet on `#114`
    for over an hour, claim it, note the unblock on `#114`, verify full-workspace
-   `pnpm check` and automated review, and squash-merge it so downstream waves can move.
+   `pnpm check`, and squash-merge it so downstream waves can move.
    Breaking changes to existing `packages/core` contracts still wait for a quiet wave
    boundary or Paul.
 2. **Stage downstream tasks in parallel with local mirrors.** If a task's spec exists
@@ -203,7 +224,7 @@ these mechanisms whenever forward motion would otherwise stall (decision
    `@arcward/core` imports, and open/ready the PR.
 3. **Advance into the next planned milestone behind flags.** Once a milestone's core
    implementation is live on `main`, start the next approved milestone's independent
-   tasks (`docs/plan/2026-12-08-implementation-plan.md`) behind feature flags
+   tasks (`docs/plan/`, in the order the decision records set) behind feature flags
    (`?flags=<name>`) so `main` stays safe with flags off. Only pause to ask Paul before
    inventing a new unapproved milestone or making irreversible architectural/toolchain
    commitments.
@@ -211,8 +232,8 @@ these mechanisms whenever forward motion would otherwise stall (decision
    misses, visual defects, long frames, test gaps, and UX friction; file detailed,
    non-duplicate issues (`found` or `enhancement`) with exact file paths, measurements,
    and actionable fixes; author concrete `docs/tasks/<id>.md` specs when an approved
-   idea is ready to build; chain onto the next unblocked task while waiting on CI or
-   15-minute review timers; reclaim expired claims (`AGENTS.md` 30-minute draft-PR lock
+   idea is ready to build; chain onto the next unblocked task while `pnpm check` runs;
+   reclaim expired claims (`AGENTS.md` 30-minute draft-PR lock
    or 2-hour silence); and fail over workers off quota-exhausted models rather than
    leaving agents parked.
 5. **Log `proposed` reversible decisions and keep shipping.** If a task hits an open
@@ -276,8 +297,9 @@ record it as `proposed` and say so in your pull request.
 
 ## Rules
 
-1. **Read first.** Read `README.md`, `docs/design/README.md`, the open items in
-   `docs/design/06-open-decisions.md` and `docs/questions/` before you change anything.
+1. **Read first.** Read `README.md`, `docs/README.md`, `docs/design/README.md`, the open
+   items in `docs/design/06-open-decisions.md` and `docs/questions/` before you change
+   anything.
 2. **Design before implementation.** Paul reviews and edits plans before work starts.
    Do not invent an unapproved milestone without his go-ahead. Within the approved
    plan, take tasks as described above and advance into the next planned milestone

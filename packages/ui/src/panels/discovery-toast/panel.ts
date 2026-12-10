@@ -11,7 +11,9 @@ import { formatFeatureKind, isExploreEnabled, safeFeatureRefKey } from '../atlas
 /** How long a discovery toast stays visible, in milliseconds (task `ui-atlas-and-waypoints`). */
 export const DISCOVERY_TOAST_MS = 4000;
 
-const CSS = `
+export const DISCOVERY_TOAST_STYLE_ID = 'aw-discovery-toast-style';
+
+export const DISCOVERY_TOAST_CSS = `
 .aw-panel.aw-p-discovery-toast {
   position: fixed;
   top: 18px;
@@ -27,7 +29,13 @@ const CSS = `
   z-index: 16;
   max-width: min(26em, calc(100dvw - 32px));
 }
-.aw-panel.aw-p-discovery-toast:empty { display: none; }
+.aw-panel.aw-p-discovery-toast:empty,
+.aw-panel.aw-p-discovery-toast[hidden],
+html.aw-clean .aw-panel.aw-p-discovery-toast,
+body.aw-clean .aw-panel.aw-p-discovery-toast,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-discovery-toast,
+.aw-ui.aw-clean .aw-panel.aw-p-discovery-toast,
+.aw-clean .aw-panel.aw-p-discovery-toast { display: none; }
 .aw-disc-card {
   display: flex;
   flex-direction: column;
@@ -70,6 +78,7 @@ const CSS = `
 }
 @media (forced-colors: active) {
   .aw-disc-card {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: Highlight;
@@ -79,8 +88,34 @@ const CSS = `
 }
 `;
 
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(DISCOVERY_TOAST_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = DISCOVERY_TOAST_STYLE_ID;
+  style.textContent = DISCOVERY_TOAST_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(DISCOVERY_TOAST_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
 function discoveryKey(entry: AtlasEntry): string {
-  return `${safeFeatureRefKey(entry.ref)}:${entry.how}:${entry.atMs}`;
+  const how = typeof entry.how === 'string' ? entry.how : '';
+  const atMs = typeof entry.atMs === 'number' && Number.isFinite(entry.atMs) ? entry.atMs : 0;
+  return `${safeFeatureRefKey(entry.ref)}:${how}:${atMs}`;
 }
 
 const panel: Panel = {
@@ -88,7 +123,7 @@ const panel: Panel = {
   area: 'top-left',
   order: 54,
   mount({ api, state, el }) {
-    const styleEl = h('style', {}, CSS);
+    const doc = el.ownerDocument;
     const kicker = h('span', { class: 'aw-disc-kicker' });
     const nameEl = h('span', { class: 'aw-disc-name' });
     const card = h(
@@ -105,6 +140,7 @@ const panel: Panel = {
     });
 
     let mountedDom = false;
+    let styleAcquired = false;
     let destroyed = false;
     let lastEntry: AtlasEntry | null | undefined;
     let lastAnnouncedKey: string | null = null;
@@ -113,7 +149,11 @@ const panel: Panel = {
     const ensureDom = () => {
       if (mountedDom) return;
       mountedDom = true;
-      el.append(styleEl, card, live);
+      if (!styleAcquired) {
+        styleAcquired = true;
+        acquireStyle(doc);
+      }
+      el.append(card, live);
     };
 
     const clearHide = () => {
@@ -133,7 +173,7 @@ const panel: Panel = {
       render(changed) {
         if (destroyed) return;
         if (changed.size > 0 && !changed.has('latestDiscovery') && !changed.has('address')) return;
-        if (!isExploreEnabled(api.explore, state.address.flags)) {
+        if (!isExploreEnabled(api.explore, state.address?.flags)) {
           if (mountedDom) {
             hideCard();
             setText(live, '');
@@ -141,7 +181,9 @@ const panel: Panel = {
           return;
         }
         ensureDom();
-        const entry = state.latestDiscovery ?? null;
+        const rawEntry = state.latestDiscovery;
+        const entry =
+          rawEntry && typeof rawEntry === 'object' && !Array.isArray(rawEntry) ? rawEntry : null;
         if (entry === lastEntry) return;
         lastEntry = entry;
         if (!entry) {
@@ -152,7 +194,11 @@ const panel: Panel = {
         if (key === lastAnnouncedKey) return;
         lastAnnouncedKey = key;
 
-        const name = featureName(entry.kind, entry.nameSeed);
+        const safeSeed =
+          typeof entry.nameSeed === 'number' && Number.isFinite(entry.nameSeed)
+            ? entry.nameSeed
+            : 0;
+        const name = featureName(entry.kind, safeSeed);
         const kindLabel = formatFeatureKind(entry.kind);
         setText(kicker, `Discovered · ${kindLabel}`);
         setText(nameEl, name);
@@ -169,8 +215,13 @@ const panel: Panel = {
         }, DISCOVERY_TOAST_MS);
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         clearHide();
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },

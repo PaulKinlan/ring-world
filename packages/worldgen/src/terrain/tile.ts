@@ -13,6 +13,7 @@ import {
 } from '@arcward/core';
 import { dhypot } from '@arcward/detmath';
 import { evalBuilderRowTerms, type RingContext } from '../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import {
   assertTileLevel,
@@ -38,8 +39,28 @@ const tileSet = createCarveSet();
 const info = emptyWaterInfo();
 const INV_TILE_BASE = 1 / TILE_BASE_M;
 
+/** Non-dispatching canonical `ring-v1` tile generator (used by `ringV1Generator`). */
+export function generateRingV1Tile(ctx: RingContext, key: TileKey): TileData {
+  return generateTileImpl(ctx, key, true);
+}
+
 /** Generate one terrain tile at `key` with exact shared edges and borders. */
 export function generateTile(ctx: RingContext, key: TileKey): TileData {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
+    throw new RangeError('generateTile: invalid RingContext');
+  }
+  if (!key || typeof key !== 'object' || Array.isArray(key)) {
+    throw new RangeError('generateTile: invalid TileKey');
+  }
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom) return custom.generateTile(ctx, key);
   return generateTileImpl(ctx, key, true);
 }
 
@@ -52,10 +73,17 @@ export function generateTileTs(ctx: RingContext, key: TileKey): TileData {
 }
 
 function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): TileData {
-  if (!ctx || typeof ctx !== 'object') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     throw new RangeError('generateTile: invalid RingContext');
   }
-  if (!key || typeof key !== 'object') {
+  if (!key || typeof key !== 'object' || Array.isArray(key)) {
     throw new RangeError('generateTile: invalid TileKey');
   }
   const { level, ts, tu } = key;

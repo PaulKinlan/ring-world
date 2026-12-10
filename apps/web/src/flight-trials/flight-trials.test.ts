@@ -1,18 +1,35 @@
 import { PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import flagModule, { FLIGHT_TRIALS_FLAG } from '../flags/flight-trials.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachFlightTrials, shouldIgnoreFlightTrialHotkey } from './boot.ts';
+import {
+  attachFlightTrials,
+  shouldCloseFlightTrialsOnEscape,
+  shouldIgnoreFlightTrialHotkey,
+} from './boot.ts';
 import {
   CURATED_FLIGHT_COURSES,
   FLIGHT_TRIALS_TOGGLE_KEY,
   gateProgressAndBearing,
+  isFlightTrialsSFracOnOptionBWindow,
+  MAX_FLIGHT_TRIALS_OPTION_B_PAIRS,
   resolveCourseGates,
+  resolveFlightTrialsOptionBPairs,
+  wrapFlightTrialsAbsS,
+  wrapFlightTrialsDeltaS,
 } from './courses.ts';
-import { awardMedalForTime, loadTrialRecords, saveTrialRecords } from './timer.ts';
+import {
+  awardMedalForTime,
+  createTrialRunState,
+  FLIGHT_TRIALS_STORAGE_KEY,
+  loadTrialRecords,
+  MAX_FLIGHT_TRIALS_STORAGE_BYTES,
+  saveTrialRecords,
+} from './timer.ts';
+import { FLIGHT_TRIALS_CSS, FLIGHT_TRIALS_STYLE_ID } from './ui.ts';
 
 class FakeElement {
   readonly tagName: string;
@@ -117,11 +134,32 @@ class FakeDocument {
   readonly documentElement = new FakeElement('html');
   readonly head = new FakeElement('head');
   readonly body = new FakeElement('body');
+  readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
+  hidden = false;
   activeElement: FakeElement | null = null;
   dialogOpen = false;
   modalOpen = false;
   cleanPanelOpen = false;
   throwOnQuery = false;
+
+  addEventListener(type: string, fn: (ev: unknown) => void): void {
+    const arr = this.listeners.get(type) ?? [];
+    arr.push(fn);
+    this.listeners.set(type, arr);
+  }
+
+  removeEventListener(type: string, fn: (ev: unknown) => void): void {
+    const arr = this.listeners.get(type);
+    if (!arr) return;
+    this.listeners.set(
+      type,
+      arr.filter((item) => item !== fn),
+    );
+  }
+
+  dispatch(type: string, ev: unknown = {}): void {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(ev);
+  }
 
   createElement(tag: string): FakeElement {
     return new FakeElement(tag.toUpperCase());
@@ -434,6 +472,10 @@ describe('flight-trials controller, SVG profile, split timing & flag lifecycle',
     expect(css).toContain('left: 50%');
     expect(css).toContain('top: 60px');
     expect(css).toContain('transform: translateX(-50%)');
+    expect(css).toContain('body:has(.aw-oneill-pill:not([hidden])) .aw-trials-root');
+    expect(css).toContain('body:has(.aw-first-light:not([hidden])) .aw-trials-root');
+    expect(css).toContain('top: 108px');
+    expect(css).not.toMatch(/\.aw-ui\s*\[hidden\]/);
     const root = doc.querySelector('.aw-trials-root');
     const drawer = doc.querySelector('.aw-trials-drawer');
     const status = doc.querySelector('.aw-trials-status');
@@ -547,5 +589,224 @@ describe('flight-trials controller, SVG profile, split timing & flag lifecycle',
     stop?.();
     await Promise.resolve();
     await Promise.resolve();
+  });
+
+  it('v2: snaps Option B gates onto land, wraps extreme ts0/s, caps storage bytes, fixes NaN start, resumes on visibilitychange, memoizes SVG, ref-counts style & orders mobile CSS', () => {
+    // 1) Option B pair normalization & land-strip snapping across all 4 curated courses
+    const banded = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
+    const defaultedBanded: RingSpec = {
+      ...banded,
+      bands: undefined,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+    const optionA: RingSpec = { ...banded, bands: 1, generator: 'oneill-habitat-v1' };
+    expect(resolveFlightTrialsOptionBPairs(banded)).toBe(3);
+    expect(resolveFlightTrialsOptionBPairs(defaultedBanded)).toBe(3);
+    expect(resolveFlightTrialsOptionBPairs({ ...banded, bands: 3 })).toBe(3);
+    expect(resolveFlightTrialsOptionBPairs({ ...banded, bands: 1e9 })).toBe(
+      MAX_FLIGHT_TRIALS_OPTION_B_PAIRS,
+    );
+    expect(resolveFlightTrialsOptionBPairs(optionA)).toBe(0);
+
+    for (const spec of [banded, defaultedBanded]) {
+      for (const course of CURATED_FLIGHT_COURSES) {
+        const resolved = resolveCourseGates(course, spec);
+        expect(resolved).toHaveLength(course.gates.length);
+        for (const g of resolved) {
+          const sFrac = wrapFlightTrialsAbsS(g.pos, spec.circumferenceM) / spec.circumferenceM;
+          expect(isFlightTrialsSFracOnOptionBWindow(sFrac, spec)).toBe(false);
+          expect(g.pos.h).toBeLessThanOrEqual(spec.radiusM * 0.88 + 1e-6);
+        }
+      }
+    }
+
+    // 2) Overflow-safe wrapFlightTrialsAbsS, wrapFlightTrialsDeltaS & gateProgressAndBearing
+    const firstCourse = CURATED_FLIGHT_COURSES[0];
+    if (!firstCourse) throw new Error('expected first course');
+    const sampleGate = resolveCourseGates(firstCourse, banded)[0];
+    if (!sampleGate) throw new Error('expected first gate');
+    const extremePos: RingPos = { ts0: 1e305, s: 1e308, u: 0, h: 100 };
+    const absS = wrapFlightTrialsAbsS(extremePos, banded.circumferenceM);
+    expect(Number.isFinite(absS)).toBe(true);
+    expect(absS).toBeGreaterThanOrEqual(0);
+    expect(absS).toBeLessThan(banded.circumferenceM);
+    expect(Object.is(wrapFlightTrialsAbsS({ ts0: -0, s: -0, u: 0, h: 0 }, 12_000), 0)).toBe(true);
+    const deltaS = wrapFlightTrialsDeltaS(extremePos, sampleGate.pos, banded.circumferenceM);
+    expect(Number.isFinite(deltaS)).toBe(true);
+    const extremeTel = gateProgressAndBearing(extremePos, sampleGate, banded);
+    expect(Number.isFinite(extremeTel.distanceM)).toBe(true);
+    expect(Number.isFinite(extremeTel.bearingDeg)).toBe(true);
+    expect(extremeTel.bearingDeg).toBeGreaterThanOrEqual(0);
+    expect(extremeTel.bearingDeg).toBeLessThan(360);
+
+    // 3) createTrialRunState rejects non-finite startedAtS (no stuck active+null loop)
+    const nanRun = createTrialRunState('spill-mountain-rim-run', Number.NaN);
+    expect(nanRun.active).toBe(false);
+    expect(nanRun.startedAtS).toBeNull();
+
+    // 4) Pre-JSON.parse byte cap on localStorage PB persistence
+    const hugeRaw = JSON.stringify({
+      'supersonic-chord-sprint': {
+        courseId: 'supersonic-chord-sprint',
+        bestTimeS: 20,
+        medal: 'gold',
+        splitsS: [4, 8, 12, 16, 20],
+      },
+      pad: 'x'.repeat(MAX_FLIGHT_TRIALS_STORAGE_BYTES + 256),
+    });
+    expect(hugeRaw.length).toBeGreaterThan(MAX_FLIGHT_TRIALS_STORAGE_BYTES);
+    const hugeStore = {
+      getItem: (k: string) => (k === FLIGHT_TRIALS_STORAGE_KEY ? hugeRaw : null),
+      setItem: () => {},
+    };
+    expect(Object.keys(loadTrialRecords(hugeStore))).toHaveLength(0);
+
+    // 5) Escape & Hotkey guards: body.aw-clean, ARIA searchbox, IME 229, Shift+Escape, foreign modal
+    const gDoc = new FakeDocument();
+    const asGDoc = gDoc as unknown as Document;
+    expect(
+      shouldCloseFlightTrialsOnEscape(
+        makeTrialKeyEvent({ code: 'Escape', altKey: false, shiftKey: false }),
+        asGDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldCloseFlightTrialsOnEscape(
+        makeTrialKeyEvent({ code: 'Escape', altKey: false, shiftKey: true }),
+        asGDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCloseFlightTrialsOnEscape(
+        makeTrialKeyEvent({ code: 'Escape', altKey: false, shiftKey: false, keyCode: 229 }),
+        asGDoc,
+      ),
+    ).toBe(false);
+    const ariaSearch = new FakeElement('DIV');
+    ariaSearch.setAttribute('role', 'searchbox');
+    expect(shouldIgnoreFlightTrialHotkey(makeTrialKeyEvent({ target: ariaSearch }), asGDoc)).toBe(
+      true,
+    );
+    expect(
+      shouldCloseFlightTrialsOnEscape(
+        makeTrialKeyEvent({ code: 'Escape', altKey: false, shiftKey: false, target: ariaSearch }),
+        asGDoc,
+      ),
+    ).toBe(false);
+    gDoc.body.classList.add('aw-clean');
+    expect(shouldIgnoreFlightTrialHotkey(makeTrialKeyEvent(), asGDoc)).toBe(true);
+    expect(
+      shouldCloseFlightTrialsOnEscape(
+        makeTrialKeyEvent({ code: 'Escape', altKey: false, shiftKey: false }),
+        asGDoc,
+      ),
+    ).toBe(false);
+    gDoc.body.classList.remove('aw-clean');
+    gDoc.dialogOpen = true;
+    expect(
+      shouldCloseFlightTrialsOnEscape(
+        makeTrialKeyEvent({ code: 'Escape', altKey: false, shiftKey: false }),
+        asGDoc,
+      ),
+    ).toBe(false);
+    gDoc.dialogOpen = false;
+
+    // 6) visibilitychange rAF resume, SVG memoization, ref-counted style, ring-swap run reset & fault isolation
+    const doc = new FakeDocument();
+    const win = new FakeWindow();
+    const { app } = makeTestApp();
+    let nowSec = 10;
+    const ctrl1 = attachFlightTrials(app, {
+      document: doc as unknown as Document,
+      window: win as unknown as Window,
+      storage: null,
+      nowS: () => nowSec,
+      initialOpen: true,
+    });
+    const ctrl2 = attachFlightTrials(app, {
+      document: doc as unknown as Document,
+      window: win as unknown as Window,
+      storage: null,
+      nowS: () => nowSec,
+    });
+    // Ref-counted head <style> shared across concurrent instances
+    expect(doc.head.children).toHaveLength(1);
+    expect(doc.head.children[0]?.getAttribute('id')).toBe(FLIGHT_TRIALS_STYLE_ID);
+
+    // SVG elevation profile memoized across steady-state stepAt() frames
+    const firstSvg = doc.body.walk((el) => el.tagName === 'svg');
+    expect(firstSvg).not.toBeNull();
+    nowSec += 1;
+    ctrl1.stepAt(nowSec);
+    nowSec += 1;
+    ctrl1.stepAt(nowSec);
+    expect(doc.body.walk((el) => el.tagName === 'svg')).toBe(firstSvg);
+
+    // visibilitychange pauses rAF when hidden and resumes cleanly when visible
+    ctrl1.startCourse(false);
+    expect(win.rafQueue.size).toBeGreaterThan(0);
+    doc.hidden = true;
+    doc.dispatch('visibilitychange');
+    expect(win.rafQueue.size).toBe(0);
+    doc.hidden = false;
+    doc.dispatch('visibilitychange');
+    expect(win.rafQueue.size).toBeGreaterThan(0);
+
+    // Ring swap while active resets active run cleanly
+    app.triggerRingSwap(banded);
+    expect(ctrl1.snapshot().run.active).toBe(false);
+
+    // First stop keeps shared style; second stop removes style & detaches visibilitychange
+    ctrl2.stop();
+    expect(doc.head.children).toHaveLength(1);
+    ctrl1.stop();
+    expect(doc.head.children).toHaveLength(0);
+    expect(doc.listeners.get('visibilitychange') ?? []).toHaveLength(0);
+
+    // Fault isolation: throwing readCurrentView, sim.send & unsubscribeRing
+    const brokenApp = {
+      spec: banded,
+      sim: {
+        send() {
+          throw new Error('sim disconnected');
+        },
+      },
+      readCurrentView() {
+        throw new Error('camera fault');
+      },
+      onRingChange() {
+        return () => {
+          throw new Error('unsub fault');
+        };
+      },
+    } as unknown as App;
+    const faultDoc = new FakeDocument();
+    const faultCtrl = attachFlightTrials(brokenApp, {
+      document: faultDoc as unknown as Document,
+      window: new FakeWindow() as unknown as Window,
+      storage: null,
+    });
+    expect(() => faultCtrl.startCourse(true)).not.toThrow();
+    expect(() => faultCtrl.stop()).not.toThrow();
+    expect(faultDoc.querySelector('.aw-trials-root')).toBeNull();
+    expect(faultDoc.head.children).toHaveLength(0);
+
+    // 7) CSS cascade order & modern dvh/mobile/caption-yield/forced-colors checks
+    const btnIdx = FLIGHT_TRIALS_CSS.indexOf('.aw-trials-btn {');
+    const mobileIdx = FLIGHT_TRIALS_CSS.indexOf('@media (max-width: 640px)');
+    const captionIdx = FLIGHT_TRIALS_CSS.indexOf(
+      ':where(body:has(.aw-p-audio-captions:not([hidden])), body:has(.aw-toast.aw-show)) .aw-trials-drawer',
+    );
+    const forcedIdx = FLIGHT_TRIALS_CSS.indexOf('@media (forced-colors: active)');
+    expect(btnIdx).toBeGreaterThan(-1);
+    expect(mobileIdx).toBeGreaterThan(btnIdx);
+    expect(captionIdx).toBeGreaterThan(mobileIdx);
+    expect(forcedIdx).toBeGreaterThan(captionIdx);
+    expect(FLIGHT_TRIALS_CSS).toContain('box-sizing: border-box;');
+    expect(FLIGHT_TRIALS_CSS).toContain('max-height: min(72dvh, 32rem);');
+    expect(FLIGHT_TRIALS_CSS).toContain('min-height: 36px;');
+    expect(FLIGHT_TRIALS_CSS).toContain('body.aw-clean .aw-trials-root');
+    expect(FLIGHT_TRIALS_CSS).toContain('GrayText');
+    expect(FLIGHT_TRIALS_CSS).not.toContain('!important');
   });
 });

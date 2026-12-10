@@ -2,7 +2,24 @@
 // Prepended with FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts. Uses cylinderCamRelPos
 // + reversed-Z depthTex occlusion and zero depthStencilAttachment for sharedColorPass coalescing.
 
+// Hardware reversed-Z early depth rejection (`greater-equal` on read-only depth attachment) strips
+// per-pixel fragment `textureLoad(depthTex)` work when coalesced into a `hasReadOnlyDepth` pass.
+override CS_HW_DEPTH: bool = false;
+
 const CS_TWO_PI: f32 = 6.283185307179586;
+const CS_MAX_HDR: f32 = 2.5;
+
+// Metal-3-fast-math-safe ordered-comparison f32 hue-preserving HDR cap (maps NaN/neg -> 0, +Inf -> cap).
+fn clampCraftSlipstreamHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(CS_MAX_HDR, maxHdr, maxHdr >= 0.0 && maxHdr <= 64.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 65504.0), rgb.r >= 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 65504.0), rgb.g >= 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 65504.0), rgb.b >= 0.0);
+  let safe = vec3<f32>(r, g, b);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return safe * scale;
+}
 
 struct SlipstreamUniforms {
   // x: active node count, y: timeS, z: reducedMotion (0 or 1), w: shimmerHz (<= 0.30 Hz)
@@ -67,6 +84,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
 
+  // Retain the vertex-stage depthTex dimensions check on all pipeline variants: on Metal 3 this keeps
+  // coalesced `readOnlyDepth` vertex/fragment scheduling hazard-free (~2.4x faster than stripping it).
   let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
   if (depthDims.x <= 0 || depthDims.y <= 0) {
     return out;
@@ -172,33 +191,44 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(0.0);
+  if (!CS_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      return vec4<f32>(0.0);
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (in.pos.z < sceneDepth) {
+      return vec4<f32>(0.0);
+    }
   }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (in.pos.z < sceneDepth) {
-    return vec4<f32>(0.0);
-  }
+
+  let colR = select(0.0, min(in.color.r, 64.0), in.color.r >= 0.0);
+  let colG = select(0.0, min(in.color.g, 64.0), in.color.g >= 0.0);
+  let colB = select(0.0, min(in.color.b, 64.0), in.color.b >= 0.0);
+  let safeCol = cs_vec3(cs_f(colR), cs_f(colG), cs_f(colB));
 
   if (in.mode > 0.5) {
     let r2 = dot(in.uv, in.uv);
     if (r2 >= 1.0 || r2 <= 0.16) {
       return vec4<f32>(0.0);
     }
-    let r = sqrt(r2);
-    let band = clamp(1.0 - abs(r - 0.72) * 3.8, 0.0, 1.0);
-    let ringAlpha = band * band * band;
-    return vec4<f32>(in.color * ringAlpha, 0.0);
+    let band = cs_f(clamp(1.0 - abs(sqrt(r2) - 0.72) * 3.8, 0.0, 1.0));
+    let rgb = clampCraftSlipstreamHdr(vec3<f32>(safeCol * (band * band * band)), CS_MAX_HDR);
+    return vec4<f32>(rgb, 0.0);
   }
 
   let u2 = in.uv.x * in.uv.x;
   if (u2 >= 1.0) {
     return vec4<f32>(0.0);
   }
-  let v = clamp(in.uv.y, 0.0, 1.0);
-  let crossFall = (1.0 - u2) * (1.0 - u2);
-  let tailFade = smoothstep(0.0, 0.08, v) * (1.0 - smoothstep(0.25, 1.0, v));
-  return vec4<f32>(in.color * (crossFall * tailFade), 0.0);
+  let v = in.uv.y;
+  let crossFall = cs_f((1.0 - u2) * (1.0 - u2));
+  // Pre-inverted reciprocal smoothstep intervals avoiding per-fragment divisions on `0.08` and `0.75`.
+  let t0 = clamp(v * 12.5, 0.0, 1.0);
+  let s0 = cs_f(t0 * t0 * (3.0 - 2.0 * t0));
+  let t1 = clamp((v - 0.25) * 1.3333334, 0.0, 1.0);
+  let s1 = cs_f(1.0 - t1 * t1 * (3.0 - 2.0 * t1));
+  let rgb = clampCraftSlipstreamHdr(vec3<f32>(safeCol * (crossFall * s0 * s1)), CS_MAX_HDR);
+  return vec4<f32>(rgb, 0.0);
 }

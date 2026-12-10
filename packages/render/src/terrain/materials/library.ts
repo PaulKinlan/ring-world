@@ -77,6 +77,7 @@ export interface SurfaceLibrary {
   readonly state: SurfaceLibraryState;
   readonly readyCount: number;
   readonly totalCount: number;
+  readonly province: ProvinceSurfaceSet;
   setEnabled(enabled: boolean): void;
   setQuality(quality: Quality): void;
   setProvince(styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet): void;
@@ -212,11 +213,15 @@ function createPlaceholderTextures(device: GPUDevice): {
   normalTex: GPUTexture;
   hrTex: GPUTexture;
 } {
+  const texBindingCopyDst =
+    typeof GPUTextureUsage !== 'undefined'
+      ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+      : 0x04 | 0x02;
   const normalTex = device.createTexture({
     label: 'terrain-surfaces-normal-fallback-1x1',
     size: { width: 1, height: 1, depthOrArrayLayers: SURFACE_COUNT },
     format: 'rgba8unorm',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    usage: texBindingCopyDst,
   });
   let hrTex: GPUTexture | undefined;
   try {
@@ -224,7 +229,7 @@ function createPlaceholderTextures(device: GPUDevice): {
       label: 'terrain-surfaces-hr-fallback-1x1',
       size: { width: 1, height: 1, depthOrArrayLayers: SURFACE_COUNT },
       format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      usage: texBindingCopyDst,
     });
     const normalBuf = new Uint8Array(SURFACE_COUNT * 4);
     const hrBuf = new Uint8Array(SURFACE_COUNT * 4);
@@ -340,27 +345,40 @@ export function createSurfaceLibrary(
   let controller: AbortController | null = null;
   let destroyed = false;
 
+  const stageFragCompute =
+    typeof GPUShaderStage !== 'undefined'
+      ? GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE
+      : 0x2 | 0x4;
+  const bufUniformCopyDst =
+    typeof GPUBufferUsage !== 'undefined'
+      ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+      : 0x0040 | 0x0008;
+  const texBindingCopyDst =
+    typeof GPUTextureUsage !== 'undefined'
+      ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+      : 0x04 | 0x02;
+
   const bindGroupLayout = device.createBindGroupLayout({
     label: 'terrain-surfaces-bgl',
     entries: [
       {
         binding: 0,
-        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+        visibility: stageFragCompute,
         buffer: { type: 'uniform', minBindingSize: SURFACE_UNIFORMS_BYTES },
       },
       {
         binding: 1,
-        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+        visibility: stageFragCompute,
         texture: { sampleType: 'float', viewDimension: '2d-array' },
       },
       {
         binding: 2,
-        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+        visibility: stageFragCompute,
         texture: { sampleType: 'float', viewDimension: '2d-array' },
       },
       {
         binding: 3,
-        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+        visibility: stageFragCompute,
         sampler: { type: 'filtering' },
       },
     ],
@@ -409,7 +427,7 @@ export function createSurfaceLibrary(
   const uniformBuffer = device.createBuffer({
     label: 'terrain-surfaces-uniforms',
     size: SURFACE_UNIFORMS_BYTES,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    usage: bufUniformCopyDst,
   });
   const uniformStaging = new ArrayBuffer(SURFACE_UNIFORMS_BYTES);
   const uniformF32 = new Float32Array(uniformStaging);
@@ -549,7 +567,7 @@ export function createSurfaceLibrary(
       },
       mipLevelCount: nMips,
       format: gpuFormat,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      usage: texBindingCopyDst,
     });
     let nextHr: GPUTexture | undefined;
     let nextBindGroup: GPUBindGroup;
@@ -563,7 +581,7 @@ export function createSurfaceLibrary(
         },
         mipLevelCount: hrMips,
         format: gpuFormat,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: texBindingCopyDst,
       });
       nextBindGroup = buildBindGroup(nextNormal, nextHr, sampler, targetTier);
     } catch (err) {
@@ -619,6 +637,9 @@ export function createSurfaceLibrary(
     },
     get totalCount() {
       return SURFACE_COUNT;
+    },
+    get province() {
+      return province;
     },
     setEnabled(next: boolean): void {
       if (enabled === next) return;

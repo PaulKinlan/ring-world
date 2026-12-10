@@ -1,10 +1,18 @@
 import { PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import echoStonesBodyWgsl from './echo-stones.wgsl?raw';
-import { createEchoStonesPass, ECHO_STONES_SHADER_WGSL, flag } from './pass.ts';
+import * as localPassModule from './pass.ts';
+import {
+  buildEchoStonesShaderWgsl,
+  createEchoStonesPass,
+  ECHO_STONES_HDR_CAP,
+  ECHO_STONES_SHADER_F16_WGSL,
+  ECHO_STONES_SHADER_WGSL,
+  flag,
+} from './pass.ts';
 import {
   buildEchoStoneMesh,
   createEchoStonePackScratch,
@@ -15,14 +23,17 @@ import {
   ECHO_STONES_PASS_ORDER,
   ECHO_TIMBRES,
   type EchoStoneRenderItem,
+  echoStoneOneillBandPairCount,
+  isEchoStoneInOneillWindow,
   MAX_VISIBLE_ECHO_STONES,
   packVisibleEchoStonesInto,
+  safeEchoStoneDeltaS,
+  wrapEchoStoneAbsS,
 } from './types.ts';
 
 beforeAll(() => {
-  const g = globalThis as Record<string, unknown>;
-  g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
-  g.GPUBufferUsage ??= {
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+  vi.stubGlobal('GPUBufferUsage', {
     MAP_READ: 1,
     COPY_SRC: 4,
     COPY_DST: 8,
@@ -30,8 +41,17 @@ beforeAll(() => {
     STORAGE: 128,
     VERTEX: 32,
     INDEX: 16,
-  };
-  g.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 };
+  });
+  vi.stubGlobal('GPUTextureUsage', {
+    COPY_SRC: 1,
+    COPY_DST: 2,
+    TEXTURE_BINDING: 4,
+    RENDER_ATTACHMENT: 16,
+  });
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
 });
 
 function fakeRing(circumferenceM = 1_000_000): RingSpec {
@@ -185,7 +205,7 @@ function makeFakeDevice(opts: FakeDeviceOpts = {}) {
 
 describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
   it('auto-discovers strictly behind ?flags=echo-stones between groundcover and sceneCopy', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'echo-stones', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'echo-stones');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(ECHO_STONES_FLAG);
@@ -434,8 +454,8 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
 
   it('avoids pow(0) and unguarded normalize(0) UB in composed echo-stones WGSL', () => {
     expect(echoStonesBodyWgsl).not.toMatch(/\bnormalize\s*\(/);
-    expect(echoStonesBodyWgsl).toContain('pow(ndoth, specPow)');
-    expect(echoStonesBodyWgsl).toContain('max(dot(N, H), 1e-4)');
+    expect(echoStonesBodyWgsl).not.toMatch(/\bpow\s*\(/);
+    expect(echoStonesBodyWgsl).toContain('mix(ndh8, ndh32, specTight)');
     expect(ECHO_STONES_SHADER_WGSL).toContain('cylinderCamRelPos');
     expect(ECHO_STONES_SHADER_WGSL).toContain('shadowAt');
     expect(ECHO_STONES_SHADER_WGSL).toContain('ambientAt');
@@ -590,5 +610,260 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
     pass.encode(fake.makeCtx({ quality: 'low' }));
     expect(pipeCalls).toHaveLength(callsAfterFirstSpecialize);
     pass.destroy();
+  });
+
+  it('uses power-free shader-f16, excludes O’Neill Option B glass strips (even 6 & odd 3), sets standalone viewport & settles waitForPendingPipelines()', async () => {
+    expect(ECHO_STONES_HDR_CAP).toBe(2.4);
+    expect(buildEchoStonesShaderWgsl(true)).toBe(ECHO_STONES_SHADER_F16_WGSL);
+    expect(ECHO_STONES_SHADER_F16_WGSL).toContain('enable f16;');
+    // Power-free WGSL hygiene on echo-stones body (zero pow(), zero derivatives, smoothstep lo < hi).
+    expect(echoStonesBodyWgsl).not.toMatch(/\bpow\s*\(/);
+    expect(echoStonesBodyWgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+    for (const m of echoStonesBodyWgsl.matchAll(
+      /smoothstep\s*\(\s*([-+]?\d*\.?\d+)\s*,\s*([-+]?\d*\.?\d+)\s*,/g,
+    )) {
+      expect(Number(m[1])).toBeLessThan(Number(m[2]));
+    }
+    expect(echoStonesBodyWgsl).toContain('ECHO_HDR_CAP');
+    expect(echoStonesBodyWgsl).toContain('rimAmt');
+
+    // O'Neill Option B even 6 & odd 3 glass-strip exclusion (open rings & Option A unaffected).
+    const base = fakeRing();
+    const circM = Math.round(2 * Math.PI * 3_200);
+    const optB6: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: circM,
+      widthM: 32_000,
+    };
+    const optB3: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 3,
+      circumferenceM: circM,
+      widthM: 32_000,
+    };
+    const optA: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 1,
+      circumferenceM: circM,
+      widthM: 32_000,
+    };
+    const landPos = { ts0: 0, s: circM * 0.08, u: 0, h: 0 };
+    const glassPos = { ts0: 0, s: circM * 0.25, u: 0, h: 0 };
+
+    expect(isEchoStoneInOneillWindow(base, glassPos)).toBe(false);
+    expect(isEchoStoneInOneillWindow(optA, glassPos)).toBe(false);
+    expect(isEchoStoneInOneillWindow(optB6, landPos)).toBe(false);
+    expect(isEchoStoneInOneillWindow(optB6, glassPos)).toBe(true);
+    expect(isEchoStoneInOneillWindow(optB3, landPos)).toBe(false);
+    expect(isEchoStoneInOneillWindow(optB3, glassPos)).toBe(true);
+
+    const scratch = createEchoStonePackScratch(8);
+    const packedCount = packVisibleEchoStonesInto(
+      [
+        { pos: { ts0: 0, s: circM * 0.08 + 15, u: 0, h: 0 }, timbre: 'crystal', cadence: 'beacon' },
+        { pos: glassPos, timbre: 'brass', cadence: 'welcome' },
+      ],
+      landPos,
+      circM,
+      scratch.instanceData,
+      scratch.selIdx,
+      scratch.selDistSq,
+      160,
+      8,
+      optB6,
+    );
+    expect(packedCount).toBe(1);
+
+    // Hardware shader-f16, standalone applySharedColorViewport, and waitForPendingPipelines().
+    const fake = makeFakeDevice();
+    (fake.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const releaseSpecs: Array<() => void> = [];
+    const origAsync = fake.device.createRenderPipelineAsync;
+    (fake.device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync =
+      vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        if (desc.label?.includes('-0-1') || desc.label?.includes('ring-1')) {
+          await new Promise<void>((resolve) => {
+            releaseSpecs.push(resolve);
+          });
+        }
+        return await origAsync(desc);
+      });
+
+    const pass = createEchoStonesPass();
+    await pass.init(fake.device, base);
+    expect(pass.usingF16).toBe(true);
+    pass.setEchoStones([
+      { pos: { ts0: 0, s: 12, u: 0, h: 0 }, timbre: 'crystal', cadence: 'beacon' },
+    ]);
+    pass.setReducedMotion(true);
+
+    const standalonePassMock = {
+      ...fake.makePassMock(),
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+    };
+    const ctx = fake.makeCtx({
+      quality: 'low',
+      width: 960,
+      height: 540,
+      encoder: {
+        beginRenderPass: vi.fn(() => standalonePassMock),
+      } as unknown as GPUCommandEncoder,
+    });
+    pass.encode(ctx);
+    expect(standalonePassMock.setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(standalonePassMock.setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(pass.pendingSpecializedPipelineCount).toBe(2);
+
+    let settled = false;
+    const waiter = pass.waitForPendingPipelines().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    while (releaseSpecs.length > 0) releaseSpecs.shift()?.();
+    await waiter;
+    expect(settled).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+  });
+
+  it('runs without WebGPU globals, falls back shader-f16 -> f32, guards targets pre-write, deduplicates uploads, and stays finite at extreme ts0', async () => {
+    // 1. Metal-3 ordered finite WGSL guards across f32 & f16 shaders (zero self-equality).
+    for (const [label, code] of [
+      ['f32', ECHO_STONES_SHADER_WGSL],
+      ['f16', ECHO_STONES_SHADER_F16_WGSL],
+    ] as const) {
+      expect(code, `${label} must not use self-equality NaN check`).not.toMatch(
+        /\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/,
+      );
+      expect(code, `${label} must include clampEchoHdr`).toContain('fn clampEchoHdr(');
+      expect(code, `${label} must include echoSafeF16Vec3`).toContain('fn echoSafeF16Vec3(');
+    }
+
+    // 2. Overflow-safe wrapEchoStoneAbsS / safeEchoStoneDeltaS + trimmed lowercase defaulted Option B at extreme ts0.
+    const circ = 320 * TILE_BASE_M;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const optBDefaultTrimmed: RingSpec = {
+      ...fakeRing(circ),
+      ends: 'caps',
+      bands: undefined,
+      generator: '  ONEILL-BANDED-V1  ',
+    };
+    const optBExplicitZero: RingSpec = {
+      ...fakeRing(circ),
+      ends: 'caps',
+      bands: 0,
+      generator: '  ONEILL-BANDED-V1  ',
+    };
+    expect(echoStoneOneillBandPairCount(optBDefaultTrimmed)).toBe(3);
+    expect(echoStoneOneillBandPairCount(optBExplicitZero)).toBe(0);
+
+    const hugeLand = { ts0: hugeTs0, s: 1200, u: 0, h: 0 };
+    const hugeWindow = { ts0: hugeTs0, s: 5000, u: 0, h: 0 };
+    expect(wrapEchoStoneAbsS(hugeLand, circ)).toBeCloseTo(1200, 6);
+    expect(wrapEchoStoneAbsS(hugeWindow, circ)).toBeCloseTo(5000, 6);
+    expect(safeEchoStoneDeltaS(hugeLand, { ts0: hugeTs0, s: 1218 }, circ)).toBeCloseTo(18, 6);
+    expect(isEchoStoneInOneillWindow(optBDefaultTrimmed, hugeLand)).toBe(false);
+    expect(isEchoStoneInOneillWindow(optBDefaultTrimmed, hugeWindow)).toBe(true);
+    expect(isEchoStoneInOneillWindow(optBExplicitZero, hugeWindow)).toBe(false);
+
+    const scratch = createEchoStonePackScratch(8);
+    const items: EchoStoneRenderItem[] = [
+      { pos: { ts0: hugeTs0, s: 1210, u: 0, h: 0 }, timbre: 'crystal', cadence: 'beacon' },
+      { pos: { ts0: hugeTs0, s: 5010, u: 0, h: 0 }, timbre: 'brass', cadence: 'welcome' },
+    ];
+    expect(
+      packVisibleEchoStonesInto(
+        items,
+        hugeLand,
+        circ,
+        scratch.instanceData,
+        scratch.selIdx,
+        scratch.selDistSq,
+        160,
+        8,
+        optBDefaultTrimmed,
+      ),
+    ).toBe(1);
+    expect(
+      packVisibleEchoStonesInto(
+        items,
+        hugeWindow,
+        circ,
+        scratch.instanceData,
+        scratch.selIdx,
+        scratch.selDistSq,
+        160,
+        8,
+        optBDefaultTrimmed,
+      ),
+    ).toBe(0);
+
+    // 3. Headless init without GPUShaderStage/GPUBufferUsage globals + shader-f16 -> f32 fallback.
+    const fake = makeFakeDevice();
+    (fake.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const shaderLabels: string[] = [];
+    const origShader = fake.device.createShaderModule.bind(fake.device);
+    (fake.device as unknown as { createShaderModule: unknown }).createShaderModule = vi.fn(
+      (desc: GPUShaderModuleDescriptor) => {
+        shaderLabels.push(desc.label ?? '');
+        const mod = origShader(desc);
+        return Object.assign(mod, { label: desc.label });
+      },
+    );
+    (fake.device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync =
+      vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        const modLabel = (desc.vertex.module as unknown as { label?: string }).label;
+        if (modLabel === 'echo-stones-f16') {
+          throw new Error('simulated f16 compile failure');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      });
+    const writeSpy = vi.spyOn(fake.device.queue, 'writeBuffer');
+    const pass = createEchoStonesPass();
+    await pass.init(fake.device, optBDefaultTrimmed);
+    expect(pass.usingF16).toBe(false);
+    expect(shaderLabels).toEqual(['echo-stones-f16', 'echo-stones']);
+
+    pass.setEchoStones(items);
+    pass.setReducedMotion(true);
+
+    // 4. Guards missing colorView / depthView / invalid encoder BEFORE writeBuffer.
+    const writesAfterInit = writeSpy.mock.calls.length;
+    const baseCtx = fake.makeCtx({
+      ring: optBDefaultTrimmed,
+      view: { ts0: hugeTs0, s: 1200, u: 0, h: 0, yaw: 0, pitch: 0, fovRad: 1.1 } as ViewState,
+      timeS: 10,
+    });
+    pass.encode({ ...baseCtx, colorView: undefined as unknown as GPUTextureView });
+    pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+    pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+    expect(writeSpy.mock.calls.length).toBe(writesAfterInit);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+
+    // 5. Steady-state bit-exact Uint32Array dedup for both instance and params buffers under reducedMotion.
+    pass.encode(baseCtx);
+    const expectedInstanceBytes = ECHO_STONE_INSTANCE_FLOATS * 4;
+    expect(pass.stats.lastUploadedBytes).toBe(expectedInstanceBytes + 32);
+    const writesAfterFirst = writeSpy.mock.calls.length;
+
+    pass.encode({ ...baseCtx, timeS: 500 });
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeSpy.mock.calls.length).toBe(writesAfterFirst);
+
+    // Disabling reducedMotion uploads only the 32-byte params buffer (instances stay cached).
+    pass.setReducedMotion(false);
+    pass.encode({ ...baseCtx, timeS: 500 });
+    expect(pass.stats.lastUploadedBytes).toBe(32);
+    expect(writeSpy.mock.calls.length).toBe(writesAfterFirst + 1);
+
+    pass.destroy();
+    expect(pass.stats.lastUploadedBytes).toBe(0);
   });
 });

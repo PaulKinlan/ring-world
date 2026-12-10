@@ -10,11 +10,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import ghostBodyWgsl from './ghost.wgsl?raw';
 import {
   CRAFT_GHOST_FLAG,
@@ -33,8 +32,24 @@ export const flag = CRAFT_GHOST_FLAG;
 
 export { CRAFT_GHOST_PASS_ORDER };
 
-/** Composed WGSL source exported for inspection & shader checks. */
-export const CRAFT_GHOST_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${ghostBodyWgsl}`;
+// Standard WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+
+const GG_F32_HEADER = 'alias gg_f = f32;\nalias gg_vec3 = vec3<f32>;';
+const GG_F16_HEADER = 'enable f16;\nalias gg_f = f16;\nalias gg_vec3 = vec3<f16>;';
+
+/** Composes `f32` or `shader-f16` WGSL source for `CraftGhostPass`. */
+export function buildCraftGhostShaderWgsl(useF16 = false): string {
+  return `${useF16 ? GG_F16_HEADER : GG_F32_HEADER}\n${FRAME_UNIFORMS_WGSL}\n${ghostBodyWgsl}`;
+}
+
+/** Composed `f32` fallback WGSL source exported for inspection & shader checks. */
+export const CRAFT_GHOST_SHADER_WGSL = buildCraftGhostShaderWgsl(false);
+/** Composed `shader-f16` WGSL source exported for inspection & shader checks. */
+export const CRAFT_GHOST_SHADER_F16_WGSL = buildCraftGhostShaderWgsl(true);
 
 export type CraftGhostSkipReason =
   | 'ok'
@@ -43,6 +58,15 @@ export type CraftGhostSkipReason =
   | 'empty'
   | 'out-of-range'
   | 'zero-viewport';
+
+function compileGhostPipeline(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  return typeof device.createRenderPipelineAsync === 'function'
+    ? device.createRenderPipelineAsync(desc)
+    : Promise.resolve(device.createRenderPipeline(desc));
+}
 
 export class CraftGhostPass implements RenderPass {
   readonly name = 'craft-ghost';
@@ -58,12 +82,16 @@ export class CraftGhostPass implements RenderPass {
   #boundFrameUniforms: GPUBuffer | null = null;
   #boundDepthView: GPUTextureView | null = null;
   #ring: RingSpec | null = null;
+  #usingF16 = false;
 
   #active = true;
   #reducedMotion = false;
   #ghost: GhostRenderInput | null = null;
 
   readonly #uniforms = new Float32Array(GHOST_UNIFORM_FLOATS);
+  readonly #uniformBits = new Uint32Array(this.#uniforms.buffer);
+  readonly #uploadedUniformBits = new Uint32Array(GHOST_UNIFORM_FLOATS);
+  #uploadedUniformFloats = -1;
   readonly #scratch: GhostPackScratch = createGhostPackScratch();
   readonly #packResult: PackedGhostResult = { instanceCount: 0 };
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -78,12 +106,18 @@ export class CraftGhostPass implements RenderPass {
   lastCoalesced = false;
   lastActive = false;
   lastSkipReason: CraftGhostSkipReason = 'uninitialized';
+  lastUploadedBytes = 0;
+  lastUsedF16 = false;
 
   constructor() {
     this.#passDesc = {
       label: 'craft-ghost',
       colorAttachments: [this.#colorAttachment],
     };
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   get active(): boolean {
@@ -117,64 +151,111 @@ export class CraftGhostPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const module = device.createShaderModule({
-        label: 'craft-ghost',
-        code: CRAFT_GHOST_SHADER_WGSL,
-      });
+      let useF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const layout = device.createBindGroupLayout({
         label: 'craft-ghost',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+          { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'craft-ghost',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-                alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              },
-            },
-          ],
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          },
         },
-        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      ];
+
+      const buildPipelines = async (
+        f16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'craft-ghost-f16' : 'craft-ghost',
+          code: f16 ? CRAFT_GHOST_SHADER_F16_WGSL : CRAFT_GHOST_SHADER_WGSL,
+        });
+        const depthlessDesc: GPURenderPipelineDescriptor = {
+          label: f16 ? 'craft-ghost-f16' : 'craft-ghost',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { GG_HW_DEPTH: 0 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { GG_HW_DEPTH: 0 },
+            targets,
+          },
+          primitive: { topology: 'triangle-strip', cullMode: 'none' },
+        };
+
+        const depthless = await compileGhostPipeline(device, depthlessDesc);
+        if (this.#initToken !== token) return null;
+
+        const roDesc: GPURenderPipelineDescriptor = {
+          ...depthlessDesc,
+          label: f16 ? 'craft-ghost-f16 (ro-depth, hw-z)' : 'craft-ghost (ro-depth, hw-z)',
+          vertex: { module, entryPoint: 'vs', constants: { GG_HW_DEPTH: 1 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { GG_HW_DEPTH: 1 },
+            targets,
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        const readOnlyDepth = await compileGhostPipeline(device, roDesc);
+        if (this.#initToken !== token) return null;
+        return { depthless, readOnlyDepth };
       };
 
-      const pipes = await createSharedColorPipelines(
-        device,
-        pipelineDesc,
-        () => this.#initToken !== token,
-      );
-      if (!pipes || this.#initToken !== token) return;
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      try {
+        built = await buildPipelines(useF16);
+      } catch (err) {
+        if (!useF16 || this.#initToken !== token) {
+          throw err;
+        }
+        useF16 = false;
+        built = await buildPipelines(false);
+      }
+      if (!built || this.#initToken !== token) return;
 
       paramsBuffer = device.createBuffer({
         label: 'craft-ghost-uniforms',
         size: GHOST_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token) {
+        try {
+          paramsBuffer.destroy();
+        } catch {}
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
       this.#paramsBuffer = paramsBuffer;
-      this.#pipeline = pipes.depthless;
-      this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
+      this.#usingF16 = useF16;
+      this.lastUsedF16 = useF16;
+      this.#uploadedUniformFloats = -1;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       try {
         paramsBuffer?.destroy();
@@ -194,6 +275,7 @@ export class CraftGhostPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUploadedBytes = 0;
 
     if (!ctx || typeof ctx !== 'object') {
       this.lastSkipReason = 'uninitialized';
@@ -202,9 +284,31 @@ export class CraftGhostPass implements RenderPass {
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring || !ctx.encoder || !ctx.view) {
+    if (
+      !device ||
+      !pipeline ||
+      !layout ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx.view ||
+      !ctx.frameUniforms ||
+      !ctx.depthView
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const coalesced = Boolean(shared && sharedPipe);
+    if (
+      !coalesced &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -219,11 +323,13 @@ export class CraftGhostPass implements RenderPass {
       return;
     }
 
-    const targets = (ctx as HifiFrameContext).targets;
+    const targets = hifiCtx.targets;
+    const targetW = targets?.internalWidth;
+    const targetH = targets?.internalHeight;
     const rawW =
-      targets && Number.isFinite(targets.internalWidth) ? targets.internalWidth : ctx.width;
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
     const rawH =
-      targets && Number.isFinite(targets.internalHeight) ? targets.internalHeight : ctx.height;
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
     const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
     const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
     if (w <= 0 || h <= 0) {
@@ -256,15 +362,34 @@ export class CraftGhostPass implements RenderPass {
     }
 
     const uploadFloats = (4 + packed.instanceCount * 2) * 4;
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadFloats);
+    let changed = uploadFloats !== this.#uploadedUniformFloats;
+    if (!changed) {
+      for (let i = 0; i < uploadFloats; i++) {
+        if (this.#uniformBits[i] !== this.#uploadedUniformBits[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      this.#uploadedUniformBits.set(this.#uniformBits.subarray(0, uploadFloats));
+      this.#uploadedUniformFloats = uploadFloats;
+      const uploadBytes = uploadFloats * 4;
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        uploadBytes,
+      );
+      this.lastUploadedBytes = uploadBytes;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'craft-ghost',
         layout,
@@ -278,10 +403,8 @@ export class CraftGhostPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+    if (coalesced && shared && sharedPipe) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, packed.instanceCount);
@@ -292,21 +415,20 @@ export class CraftGhostPass implements RenderPass {
       return;
     }
 
-    if (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
-      return;
-    }
-
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, packed.instanceCount);
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastInstanceCount = packed.instanceCount;
     this.lastActive = true;
@@ -329,9 +451,13 @@ export class CraftGhostPass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#usingF16 = false;
+    this.lastUsedF16 = false;
+    this.#uploadedUniformFloats = -1;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
   }
 }

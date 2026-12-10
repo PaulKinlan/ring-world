@@ -4,6 +4,7 @@
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { deriveSeed, seed32 } from '@arcward/rng';
 import type { ProvinceStyleEntry, RingContext } from '../context/ring-context.ts';
+import { type GeneratorCaveProfile, resolveCaveProfileForSpec } from './profiles.ts';
 
 /** URL/query opt-in flag (`?flags=natural-caves`) enabling natural caves inside terrain volumes. */
 export const NATURAL_CAVES_FLAG = 'natural-caves';
@@ -201,6 +202,7 @@ export interface CaveContext {
   readonly entrancePeriodS: number;
   readonly starwellPeriodS: number;
   readonly provinceProfiles: readonly ProvinceCaveProfile[];
+  readonly generatorProfile: GeneratorCaveProfile;
   readonly maxSinkholeU32: number;
   readonly entranceCache: Map<string, CaveEntrance | null>;
   readonly starwellCache: Map<string, CaveEntrance | null>;
@@ -216,9 +218,10 @@ export function getCaveContext(ctx: RingContext): CaveContext {
   const provinceProfiles = ctx.provinceStyles.map((entry: ProvinceStyleEntry) =>
     caveProfileForProvinceId(entry.data.id),
   );
-  // Base 512 m cell probability; max weighted by max(sinkholeBias) across province profiles.
+  const generatorProfile = resolveCaveProfileForSpec(ctx.spec);
+  // Base 512 m cell probability; max weighted by max(sinkholeBias) * generator sinkholeScale.
   const baseProb = 0.24;
-  const maxBias = 1.6;
+  const maxBias = 1.6 * Math.max(1, generatorProfile.sinkholeScale);
   const maxSinkholeU32 = Math.floor(Math.min(1, baseProb * maxBias) * 0xffff_ffff);
 
   const built: CaveContext = {
@@ -235,6 +238,7 @@ export function getCaveContext(ctx: RingContext): CaveContext {
     entrancePeriodS: Math.max(1, Math.floor(ctx.tilesAround0 / 8)),
     starwellPeriodS: Math.max(1, Math.floor(ctx.tilesAround0 / 256)),
     provinceProfiles,
+    generatorProfile,
     maxSinkholeU32,
     entranceCache: new Map(),
     starwellCache: new Map(),

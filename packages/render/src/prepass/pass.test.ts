@@ -1,4 +1,4 @@
-import { PASS_ORDER, type PrepassKind } from '@arcward/core';
+import { PASS_ORDER, type PrepassKind, type RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { PrepassPass } from './pass.ts';
@@ -380,5 +380,116 @@ describe('PrepassPass scheduling and dry-water guard (#794)', () => {
     prepass.encode(noDepth.ctx);
     expect(noDepth.begunPasses).toEqual([]);
     expect(prepass.stats).toEqual({ opaqueDrawers: 0, waterDrawers: 0 });
+  });
+
+  it('omits depthStencilAttachment on dry waterSurface transition clear and reads hasPrepassWork once per pass', async () => {
+    const prepass = new PrepassPass();
+    await prepass.init({} as GPUDevice, {} as RingSpec);
+    let wet = true;
+    let getterReads = 0;
+    const terrain = makePass({ name: 'terrain', order: PASS_ORDER.terrain, events: [] });
+    const water: FrameHookPass = {
+      name: 'water',
+      order: PASS_ORDER.water,
+      prepassKind: 'waterSurface',
+      get hasPrepassWork(): boolean {
+        getterReads++;
+        return wet;
+      },
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      prepass: () => {},
+      destroy: () => {},
+    };
+    const capturedDescs = new Map<string, GPURenderPassDescriptor>();
+    const makeCtx = () => {
+      capturedDescs.clear();
+      const view = { label: 'mock-view' } as unknown as GPUTextureView;
+      return {
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            if (desc.label) capturedDescs.set(desc.label, desc);
+            return { end() {} } as unknown as GPURenderPassEncoder;
+          },
+        } as unknown as GPUCommandEncoder,
+        depthView: view,
+        passes: [prepass, terrain, water],
+        targets: {
+          views: {
+            normalRoughness: view,
+            motion: view,
+            waterDepth: view,
+            waterSurface: view,
+          },
+        },
+      } as unknown as HifiFrameContext;
+    };
+
+    // Wet frame binds depthReadOnly stencil and queries hasPrepassWork exactly once.
+    prepass.encode(makeCtx());
+    expect(getterReads).toBe(1);
+    expect(capturedDescs.get('prepass.waterSurface')?.depthStencilAttachment).toBeDefined();
+    expect(capturedDescs.get('prepass.waterSurface')?.depthStencilAttachment?.view).toBeUndefined();
+
+    // Wet -> dry transition clear omits depthStencilAttachment completely.
+    wet = false;
+    prepass.encode(makeCtx());
+    expect(getterReads).toBe(2);
+    expect(capturedDescs.has('prepass.waterSurface')).toBe(true);
+    expect(capturedDescs.get('prepass.waterSurface')?.depthStencilAttachment).toBeUndefined();
+    for (const att of Array.from(
+      capturedDescs.get('prepass.waterSurface')?.colorAttachments ?? [],
+    )) {
+      expect(att?.view).toBeUndefined();
+    }
+  });
+
+  it('skips preparePrepass when encoder is invalid and preserves opaqueDrawer count if water throws (#794)', () => {
+    const prepass = new PrepassPass();
+    const prepareSpy = vi.fn();
+    const terrain: FrameHookPass = {
+      name: 'terrain',
+      order: PASS_ORDER.terrain,
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      preparePrepass: prepareSpy,
+      prepass: () => {},
+      destroy: () => {},
+    };
+    const view = {} as GPUTextureView;
+
+    prepass.encode({
+      encoder: {} as GPUCommandEncoder,
+      depthView: view,
+      passes: [prepass, terrain],
+      targets: {
+        views: {
+          normalRoughness: view,
+          motion: view,
+        },
+      },
+    } as unknown as HifiFrameContext);
+    expect(prepareSpy).not.toHaveBeenCalled();
+
+    const throwingWater: FrameHookPass = {
+      name: 'water',
+      order: PASS_ORDER.water,
+      prepassKind: 'waterSurface',
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      prepass: () => {
+        throw new Error('water boom');
+      },
+      destroy: () => {},
+    };
+    const { ctx } = makeContext([prepass, terrain, throwingWater]);
+    expect(() => prepass.encode(ctx)).toThrow('water boom');
+    expect(prepareSpy).toHaveBeenCalledTimes(1);
+    expect(prepass.stats.opaqueDrawers).toBe(1);
+    expect(prepass.stats.waterDrawers).toBe(0);
+    prepass.destroy();
   });
 });

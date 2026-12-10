@@ -53,6 +53,8 @@ export interface CascadePartOptions {
    * (the worker's). A renderer with another `lightFill` passes a matching source.
    */
   star?: StarSource;
+  /** Keeps stationary far cascades locked across frames (`prefers-reduced-motion`). */
+  reducedMotion?: boolean;
 }
 
 export interface CascadePartStats {
@@ -99,9 +101,21 @@ export class CascadeShadowPart implements ShadowPart {
   readonly #renderedMatrix = new Float32Array(MAX_CASCADES * 16);
   readonly #renderedTexelM = new Float64Array(MAX_CASCADES);
   #lastCastersLen = -1;
+  #reducedMotion = false;
 
   constructor(options: CascadePartOptions = {}) {
     this.#starSource = options.star ?? starAt;
+    this.#reducedMotion = Boolean(options.reducedMotion);
+  }
+
+  /** True when stationary far cascades stay locked without cadence re-draws (`prefers-reduced-motion`). */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Toggles stationary far-cascade temporal lock (`prefers-reduced-motion`). */
+  setReducedMotion(enabled: boolean): void {
+    this.#reducedMotion = Boolean(enabled);
   }
 
   /** The depth array, for a debug view. Null before the first frame. */
@@ -120,7 +134,10 @@ export class CascadeShadowPart implements ShadowPart {
       this.#casterBuffer = device.createBuffer({
         label: 'shadow cascades (casters)',
         size: this.#stride * MAX_CASCADES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage:
+          typeof GPUBufferUsage !== 'undefined'
+            ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+            : 0x0040 | 0x0008,
       });
       const layout = shadowCasterLayout(device);
       this.#casterGroups = [];
@@ -155,7 +172,23 @@ export class CascadeShadowPart implements ShadowPart {
   encode(ctx: FrameContext, resources: ShadowResources): void {
     const device = this.#device;
     const casterBuffer = this.#casterBuffer;
-    if (!device || !casterBuffer) return;
+    if (
+      !device ||
+      !casterBuffer ||
+      !resources ||
+      resources.destroyed ||
+      !ctx?.encoder ||
+      !ctx.view ||
+      !ctx.ring ||
+      !Number.isFinite(ctx.ring.circumferenceM) ||
+      !(ctx.ring.circumferenceM > 0) ||
+      !Number.isFinite(ctx.view.ts0) ||
+      !Number.isFinite(ctx.view.s) ||
+      !Number.isFinite(ctx.view.u) ||
+      !Number.isFinite(ctx.view.h)
+    ) {
+      return;
+    }
     this.#flushRetired();
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const tier = QUALITY_TIERS[level];
@@ -348,7 +381,10 @@ export class CascadeShadowPart implements ShadowPart {
       label: 'shadow cascades',
       size: { width: side, height: side, depthOrArrayLayers: nextLayers },
       format: SHADOW_MAP_FORMAT,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      usage:
+        typeof GPUTextureUsage !== 'undefined'
+          ? GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
+          : 0x10 | 0x04,
     });
     let nextArrayView: GPUTextureView;
     const nextPasses: GPURenderPassDescriptor[] = [];
@@ -442,18 +478,21 @@ export class CascadeShadowPart implements ShadowPart {
       sz * (this.#renderedSun[cOff + 2] ?? 1);
     if (sunDot < 0.999998) return false;
 
-    const age = this.#renderedAge[i] ?? 0;
-    const maxAge = i === 2 ? 2 : 3;
-    // Stagger Cascade 3 away from frames that just rendered Cascade 2 so both never spike together.
-    if (i === 3 && (drewMask & (1 << 2)) !== 0 && age <= 4) {
-      // Allow reuse unless stale beyond cap + 1.
-    } else if (age >= maxAge) {
-      return false;
-    }
-
     const dS = deltaS(this.#renderedCam[cOff] ?? 0, input.camS, circ);
     const dU = input.camU - (this.#renderedCam[cOff + 1] ?? 0);
     const dH = input.camH - (this.#renderedCam[cOff + 2] ?? 0);
+    const stationaryReduced = this.#reducedMotion && dS === 0 && dU === 0 && dH === 0;
+
+    const age = this.#renderedAge[i] ?? 0;
+    const maxAge = i === 2 ? 2 : 3;
+    if (!stationaryReduced) {
+      // Stagger Cascade 3 away from frames that just rendered Cascade 2 so both never spike together.
+      if (i === 3 && (drewMask & (1 << 2)) !== 0 && age <= 4) {
+        // Allow reuse unless stale beyond cap + 1.
+      } else if (age >= maxAge) {
+        return false;
+      }
+    }
     const mOff = i * 16;
     const rM = this.#renderedMatrix;
     for (let k = 0; k < 11; k++) {
@@ -505,7 +544,7 @@ export class CascadeShadowPart implements ShadowPart {
     resources.uniformData[uOff + 13] = ty;
     resources.uniformData[uOff + 14] = tz;
     resources.uniformData[uOff + 15] = 1;
-    this.#renderedAge[i] = age + 1;
+    this.#renderedAge[i] = stationaryReduced ? age : age + 1;
     return true;
   }
 

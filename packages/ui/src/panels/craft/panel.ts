@@ -16,7 +16,15 @@ import {
   formatCraftSpeed,
 } from './format.ts';
 
-const CSS = `
+export const CRAFT_CSS = `
+.aw-panel.aw-p-craft[hidden],
+html.aw-clean .aw-panel.aw-p-craft,
+body.aw-clean .aw-panel.aw-p-craft,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-craft,
+.aw-ui.aw-clean .aw-panel.aw-p-craft,
+.aw-clean .aw-panel.aw-p-craft {
+  display: none;
+}
 .aw-p-craft .aw-craft-tiers {
   display: flex;
   flex-wrap: wrap;
@@ -80,6 +88,10 @@ const CSS = `
 .aw-p-craft .aw-craft-warn[hidden],
 .aw-p-craft .aw-craft-instruments[hidden],
 .aw-p-craft .aw-craft-body[hidden] { display: none; }
+.aw-p-craft button:focus-visible {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-p-craft .aw-craft-fill { transition: none; }
 }
@@ -89,12 +101,40 @@ const CSS = `
     background: Canvas;
     forced-color-adjust: none;
   }
-  .aw-p-craft .aw-craft-fill {
+  .aw-p-craft .aw-craft-fill,
+  .aw-p-craft .aw-craft-fill[data-boost="true"],
+  .aw-p-craft .aw-craft-fill[data-low="true"] {
     background: Highlight;
     forced-color-adjust: none;
   }
+  .aw-p-craft button,
+  .aw-p-craft button:hover:not(:disabled) {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-p-craft button[aria-pressed="true"],
+  .aw-p-craft button[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-p-craft button:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-p-craft button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
+const CSS = CRAFT_CSS;
 
 const WATCHED_KEYS: readonly (keyof UiState)[] = ['craft', 'mode'];
 
@@ -137,10 +177,17 @@ const panel: Panel = {
         btn.addEventListener('click', () => {
           if (destroyed) return;
           btn.blur();
-          const cur = state.craft ?? defaultCraftTelemetry('none', false);
+          const cur =
+            state.craft && typeof state.craft === 'object' && !Array.isArray(state.craft)
+              ? state.craft
+              : defaultCraftTelemetry('none', false);
           if (cur.tier === opt.id) return;
-          api.setCraftTier?.(opt.id);
-          const next = defaultCraftTelemetry(opt.id, cur.reducedMotion);
+          try {
+            api.setCraftTier?.(opt.id);
+          } catch {
+            return;
+          }
+          const next = defaultCraftTelemetry(opt.id, Boolean(cur.reducedMotion));
           set({ craft: next });
           toast(`Craft: ${opt.label}`);
         });
@@ -209,9 +256,16 @@ const panel: Panel = {
     calmBtn.addEventListener('click', () => {
       if (destroyed) return;
       calmBtn.blur();
-      const cur = state.craft ?? defaultCraftTelemetry('none', false);
+      const cur =
+        state.craft && typeof state.craft === 'object' && !Array.isArray(state.craft)
+          ? state.craft
+          : defaultCraftTelemetry('none', false);
       const nextReduced = !cur.reducedMotion;
-      api.setCraftReducedMotion?.(nextReduced);
+      try {
+        api.setCraftReducedMotion?.(nextReduced);
+      } catch {
+        return;
+      }
       set({ craft: { ...cur, reducedMotion: nextReduced } });
     });
 
@@ -239,12 +293,22 @@ const panel: Panel = {
     return {
       render(changed) {
         if (destroyed || !isRelevant(changed)) return;
-        const rawCraft = state.craft && typeof state.craft === 'object' ? state.craft : null;
-        const base = defaultCraftTelemetry(
-          rawCraft?.tier ?? 'none',
-          Boolean(rawCraft?.reducedMotion),
+        const rawCraft =
+          state.craft && typeof state.craft === 'object' && !Array.isArray(state.craft)
+            ? state.craft
+            : null;
+        const rawRec = rawCraft as Record<string, unknown> | null;
+        const ownTier =
+          rawRec && Object.hasOwn(rawRec, 'tier') && typeof rawRec.tier === 'string'
+            ? (rawRec.tier as CraftTier)
+            : 'none';
+        const ownReduced = Boolean(
+          rawRec && Object.hasOwn(rawRec, 'reducedMotion') && rawRec.reducedMotion === true,
         );
-        const craft = rawCraft ? { ...base, ...rawCraft, tier: base.tier } : base;
+        const base = defaultCraftTelemetry(ownTier, ownReduced);
+        const craft = rawCraft
+          ? { ...base, ...rawCraft, tier: base.tier, reducedMotion: ownReduced }
+          : base;
         for (const [id, btn] of tierButtons) {
           setAttr(btn, 'aria-pressed', String(craft.tier === id));
         }

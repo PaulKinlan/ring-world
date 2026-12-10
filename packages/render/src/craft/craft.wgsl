@@ -117,9 +117,16 @@ fn vsFrame(@builtin(vertex_index) vid: u32) -> FrameVOut {
   let airDensity = clamp(craft.aero.y, 0.0, 1.0);
   let pulseGlow = select(0.0, craft.tierAndMotion.z * (1.0 - airDensity), tierId == 3);
   let altNorm = 1.0 - airDensity;
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunVisRaw = select(0.0, frame.sunDir.w, frame.sunDir.w == frame.sunDir.w);
+  let sunVis = clamp(sunVisRaw, 0.0, 1.0);
   let sunL = viewSpaceSunDir();
-  let sunKey = frame.sunColor.rgb * (0.22 + 0.88 * sunVis);
+  let sunColRaw = vec3<f32>(
+    select(0.0, frame.sunColor.r, frame.sunColor.r == frame.sunColor.r),
+    select(0.0, frame.sunColor.g, frame.sunColor.g == frame.sunColor.g),
+    select(0.0, frame.sunColor.b, frame.sunColor.b == frame.sunColor.b),
+  );
+  let sunCol = clamp(sunColRaw, vec3<f32>(0.0), vec3<f32>(1e20));
+  let sunKey = sunCol * (0.22 + 0.88 * sunVis);
   let skyAtmo = mix(vec3<f32>(0.16, 0.24, 0.36), vec3<f32>(0.05, 0.08, 0.15), altNorm);
   let skyFill = skyAtmo * (0.30 + 0.70 * sunVis);
   let groundBounce = mix(
@@ -150,7 +157,25 @@ fn vsFrame(@builtin(vertex_index) vid: u32) -> FrameVOut {
   return out;
 }
 
+// Hue-preserving NaN/+Inf-safe HDR headroom clamp (`CRAFT_HDR_CAP = 2.6`) so intense boost/Mach/star glints stay crisp.
+const CRAFT_HDR_CAP: f32 = 2.6;
+
+fn hdrClampCraft(rgb: vec3<f32>) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, rgb.r, rgb.r == rgb.r),
+    select(0.0, rgb.g, rgb.g == rgb.g),
+    select(0.0, rgb.b, rgb.b == rgb.b),
+  );
+  let clean = clamp(safe, vec3<f32>(0.0), vec3<f32>(1e20));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > CRAFT_HDR_CAP) {
+    return clean * (CRAFT_HDR_CAP / peak);
+  }
+  return clean;
+}
+
 // Physically-inspired brushed anodized metal / aerospace composite shading in cockpit view space.
+// Power-free native f16/f32 multi-lobe Blinn-Phong catchlights (derivative-free).
 fn shadeCraftMetal(
   baseAlbedo: vec3<f32>,
   normal: vec3<f32>,
@@ -167,31 +192,44 @@ fn shadeCraftMetal(
   let n = safeNormalizeCraft(normal, vec3<f32>(0.0, 0.0, 1.0));
   let ndotv = max(n.z, 0.001);
   let ndotl = max(dot(n, sunL), 0.0);
-  // Subtle forward-sun wrap rim so cowls keep crisp sculptural edges even when flying toward the star.
-  let omv = clamp(1.0 - ndotv, 0.0, 1.0);
-  let omv2 = omv * omv;
-  let backRim = select(0.0, pow(max(omv, 1e-6), 2.6), omv > 1e-6) * backRimWrap;
+  let baseH = cvec3(clamp(baseAlbedo, vec3<f32>(0.0), vec3<f32>(4.0)));
+  let roughH = cf16(clamp(roughness, 0.05, 1.0));
+  let metalH = cf16(clamp(metallic, 0.0, 1.0));
+  let sunKeyH = cvec3(clamp(sunKey, vec3<f32>(0.0), vec3<f32>(64.0)));
+  let skyFillH = cvec3(clamp(skyFill, vec3<f32>(0.0), vec3<f32>(64.0)));
+  let groundH = cvec3(clamp(groundBounce, vec3<f32>(0.0), vec3<f32>(64.0)));
 
-  let shininess = mix(96.0, 14.0, clamp(roughness, 0.05, 1.0));
-  let specNorm = (shininess + 2.0) * 0.045;
-  let f0 = mix(vec3<f32>(0.04), baseAlbedo * 2.4 + vec3<f32>(0.16), metallic);
-  let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omv2 * omv2);
-  var spec = vec3<f32>(0.0);
+  // Power-free forward-sun wrap rim so cowls keep crisp sculptural edges even when flying toward the star.
+  let omv = cf16(clamp(1.0 - ndotv, 0.0, 1.0));
+  let omv2 = omv * omv;
+  let backRim = omv2 * mix(omv, cf16(1.0), cf16(0.2)) * cf16(backRimWrap);
+
+  let f0 = mix(cvec3(cf16(0.04)), baseH * cf16(2.4) + cvec3(cf16(0.16)), metalH);
+  let fresnel = f0 + (cvec3(cf16(1.0)) - f0) * (omv2 * omv2);
+  var spec = cvec3(cf16(0.0));
   if (ndotl > 0.0) {
     let ndoth = max(dot(n, sunH), 0.0);
     if (ndoth > 1e-6) {
-      spec = fresnel * pow(ndoth, shininess) * specNorm * sunKey;
+      let h1 = cf16(ndoth);
+      let s2 = h1 * h1;
+      let s4 = s2 * s2;
+      let s8 = s4 * s4;
+      let s16 = s8 * s8;
+      let s32 = s16 * s16;
+      let s64 = s32 * s32;
+      let lobe = mix(s64 * cf16(4.2), s16 * cf16(1.15), roughH);
+      spec = fresnel * sunKeyH * lobe;
     }
   }
 
-  let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-  let envDiffuse = mix(groundBounce, skyFill, hemi);
-  let envSpec = fresnel * mix(groundBounce * 0.7, skyFill * 1.6, hemi) * (1.0 - roughness * 0.55);
+  let hemi = cf16(clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+  let envDiffuse = mix(groundH, skyFillH, hemi);
+  let envSpec = fresnel * mix(groundH * cf16(0.7), skyFillH * cf16(1.6), hemi) * (cf16(1.0) - roughH * cf16(0.55));
 
-  let diffAlbedo = baseAlbedo * (1.0 - metallic * 0.65);
-  let direct = diffAlbedo * sunKey * (ndotl * 0.92 + 0.08);
-  let bevelRim = (sunKey * 0.42 + skyFill * 0.65) * (rimBoost * (0.35 + 0.65 * backRim));
-  return direct + diffAlbedo * envDiffuse + spec + envSpec + bevelRim;
+  let diffAlbedo = baseH * (cf16(1.0) - metalH * cf16(0.65));
+  let direct = diffAlbedo * sunKeyH * cf16(ndotl * 0.92 + 0.08);
+  let bevelRim = (sunKeyH * cf16(0.45) + skyFillH * cf16(0.65)) * cf16(rimBoost) * (cf16(0.35) + cf16(0.65) * backRim);
+  return vec3<f32>(direct + diffAlbedo * envDiffuse + spec + envSpec + bevelRim);
 }
 
 // Evaluates a recessed segmented diegetic capacitor bar (10 micro-cells) with cyan->amber low-energy shift.
@@ -248,7 +286,7 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
     if (a <= 0.002) {
       discard;
     }
-    return vec4<f32>(craft.accent.rgb * (1.2 + 0.35 * sunVis), a);
+    return vec4<f32>(hdrClampCraft(craft.accent.rgb * (1.2 + 0.35 * sunVis)), a);
   }
 
   let mounted = craft.tierAndMotion.y;
@@ -342,7 +380,12 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
     }
     if (visorBand > 0.002) {
       let visorLip = 1.0 - smoothstep(0.0, aa * 2.2, abs(ry - visorH));
-      let glassCol = mix(skyFill * 1.85 + vec3<f32>(0.06, 0.14, 0.18), sunKey * 0.95 + vec3<f32>(0.25, 0.45, 0.55), visorLip);
+      let starLipGlint = sunKey * (0.28 + 0.52 * backRimWrap);
+      let glassCol = mix(
+        skyFill * 1.85 + vec3<f32>(0.06, 0.14, 0.18),
+        sunKey * 0.95 + starLipGlint + vec3<f32>(0.22, 0.42, 0.52),
+        visorLip,
+      );
       let glassAlpha = visorBand * (0.075 + visorLip * 0.22);
       col = glassCol;
       alpha = glassAlpha;
@@ -560,7 +603,12 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
         (1.0 - smoothstep(aa * 1.4, aa * 3.8, openDist)) *
         mounted;
       if (glassRim > 0.002) {
-        let rimTint = mix(skyFill * 1.4 + vec3<f32>(0.10, 0.16, 0.22), vec3<f32>(1.3, 0.62, 0.22), machGlow * 0.65);
+        let starCanopyGlint = sunKey * (0.30 + 0.55 * backRimWrap);
+        let rimTint = mix(
+          skyFill * 1.4 + starCanopyGlint + vec3<f32>(0.08, 0.14, 0.20),
+          vec3<f32>(1.3, 0.62, 0.22),
+          machGlow * 0.65,
+        );
         let rimA = glassRim * (0.14 + 0.14 * sunVis + 0.18 * machGlow);
         col = mix(col, rimTint, rimA / max(0.001, alpha + rimA));
         alpha = clamp(alpha + rimA * (1.0 - alpha), 0.0, 0.985);
@@ -643,7 +691,7 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
   if (alpha <= 0.002) {
     discard;
   }
-  return vec4<f32>(col, alpha);
+  return vec4<f32>(hdrClampCraft(col), alpha);
 }
 
 struct TrailVOut {
@@ -727,7 +775,7 @@ fn fsTrail(in: TrailVOut) -> @location(0) vec4<f32> {
     }
     let coreMix = core * 0.55;
     let ribbonCol = in.colorAlpha.rgb * (1.0 + 0.4 * coreMix) + vec3<f32>(0.12 * coreMix);
-    return vec4<f32>(ribbonCol, a);
+    return vec4<f32>(hdrClampCraft(ribbonCol), a);
   }
 
   // Smooth volumetric dust/spray puff falloff with gentle non-strobing curl (frozen in reducedMotion).
@@ -744,5 +792,5 @@ fn fsTrail(in: TrailVOut) -> @location(0) vec4<f32> {
   if (a <= 0.002) {
     discard;
   }
-  return vec4<f32>(in.colorAlpha.rgb, a);
+  return vec4<f32>(hdrClampCraft(in.colorAlpha.rgb), a);
 }

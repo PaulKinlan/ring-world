@@ -2,6 +2,41 @@
 // Composed after FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL, and SKY_LIGHT_WGSL.
 // Uses TAA-dynres safe `textureDimensions(depthTex, 0)` and a 6x4 SDF chisel atlas (`768x512`).
 
+alias insf16 = f32;
+alias insvec3 = vec3<f32>;
+
+const INSC_HDR_CAP: f32 = 1.65;
+
+// Metal-3 fast-math-safe ordered finite bounds (never use self-inequality).
+fn insSafeF16(v: f32) -> insf16 {
+  let ok = v >= -60000.0 && v <= 60000.0;
+  return insf16(select(0.0, v, ok));
+}
+
+fn insSafeF16Vec3(v: vec3<f32>) -> insvec3 {
+  return insvec3(vec3<f32>(
+    select(0.0, v.x, v.x >= -60000.0 && v.x <= 60000.0),
+    select(0.0, v.y, v.y >= -60000.0 && v.y <= 60000.0),
+    select(0.0, v.z, v.z >= -60000.0 && v.z <= 60000.0),
+  ));
+}
+
+fn clampInscriptionsHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x >= 0.0 && rgb.x <= 1e20),
+    select(0.0, rgb.y, rgb.y >= 0.0 && rgb.y <= 1e20),
+    select(0.0, rgb.z, rgb.z >= 0.0 && rgb.z <= 1e20),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (INSC_HDR_CAP / max(peak, 1e-6)), peak > INSC_HDR_CAP);
+}
+
+override INSC_USE_SPEC: bool = false;
+override INSC_HAS_NR: bool = true;
+override INSC_HAS_DECODED: bool = true;
+override INSC_REDUCED_MOTION: bool = false;
+override INSC_SUN_LIT: bool = true;
+
 struct InscriptionDecal {
   // xyz: camera-relative center (m), w: halfWidthM (across 1..4 glyph cells)
   centerHalfWidth: vec4<f32>,
@@ -20,6 +55,8 @@ struct InscriptionDecal {
 struct InscriptionPassParams {
   // x: 1.0 if normalRoughTex is bound, y: active count, z: fadeStartM, w: drawDistanceM
   info: vec4<f32>,
+  // Precomputed sin(frame.time.x * 1.256637 + cellIdx * 0.7) for glyph cells 0..3.
+  pulseTrig: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -78,7 +115,14 @@ fn vs(@builtin(vertex_index) vIdx: u32, @builtin(instance_index) iIdx: u32) -> V
   let blockSky = select(max(frame.sunDir.w * 0.75, 0.04), max(localLight.skyLight, 0.02), hasLightBlock);
 
   var out: VsOut;
-  out.clipPos = frame.viewProj * vec4<f32>(posCam, 1.0);
+  let clipPos = frame.viewProj * vec4<f32>(posCam, 1.0);
+  let clipValid =
+    clipPos.w >= -1e20 &&
+    clipPos.w <= 1e20 &&
+    abs(clipPos.x) <= 1e20 &&
+    abs(clipPos.y) <= 1e20 &&
+    abs(clipPos.z) <= 1e20;
+  out.clipPos = select(vec4<f32>(2.0, 2.0, 0.0, 1.0), clipPos, clipValid);
   out.instanceIdx = iIdx;
   out.ringLight = vec2<f32>(blockSunVis, blockSky);
   return out;
@@ -92,14 +136,16 @@ fn hash21(p: vec2<f32>) -> f32 {
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
+  // Returning vec4(0.0) under src-alpha / one-minus-src-alpha blend is an exact no-op
+  // while keeping hardware Early-Z / Forward Pixel Kill enabled on Metal 3 TBDR GPUs.
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
   if (dims.x <= 0 || dims.y <= 0) {
-    discard;
+    return vec4<f32>(0.0);
   }
   let pix = clamp(vec2<i32>(in.clipPos.xy), vec2<i32>(0, 0), dims - vec2<i32>(1, 1));
   let depth = textureLoad(depthTex, pix, 0);
-  if (depth <= 0.0) {
-    discard;
+  if (!(depth > 0.0 && depth <= 1.0)) {
+    return vec4<f32>(0.0);
   }
 
   // Always scale @builtin(position).xy by 1 / textureDimensions(depthTex, 0) for TAA dynres safety.
@@ -113,21 +159,21 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let ly = dot(rel, d.bitangentHalfHeight.xyz) / max(d.bitangentHalfHeight.w, 1e-4);
   let lz = dot(rel, d.normalPackedGlyphs.xyz) / max(d.tangentDepth.w, 1e-4);
   if (abs(lx) > 1.0 || abs(ly) > 1.0 || abs(lz) > 1.0) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let fadeStart = max(passParams.info.z, 0.0);
   let drawDist = max(passParams.info.w, fadeStart + 1.0);
   let camDistSq = dot(posCam, posCam);
-  if (camDistSq >= drawDist * drawDist) {
-    discard;
+  if (!(camDistSq >= 0.0 && camDistSq < drawDist * drawDist)) {
+    return vec4<f32>(0.0);
   }
   var distFade: f32 = 1.0;
   if (camDistSq > fadeStart * fadeStart) {
     let camDist = sqrt(camDistSq);
     distFade = 1.0 - smoothstep(fadeStart, drawDist, camDist);
     if (distFade <= 0.002) {
-      discard;
+      return vec4<f32>(0.0);
     }
   }
 
@@ -140,7 +186,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let packed = u32(max(d.normalPackedGlyphs.w + 0.5, 0.0));
   let slot = (packed >> (cellIdx * 5u)) & 31u;
   if (slot >= 24u) {
-    discard;
+    return vec4<f32>(0.0);
   }
   // Exact row = slot / 6, col = slot % 6 for 0 <= slot < 24 without integer division.
   let row = (slot * 43u) >> 8u;
@@ -150,37 +196,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
   let sdf = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv, 0.0).r;
   // Early-out outside carved groove & chisel bevel (~78% of OBB fragments rejected here).
-  if (sdf <= 0.30) {
-    discard;
+  if (sdf <= 0.32) {
+    return vec4<f32>(0.0);
   }
-
-  // Approximate chisel bevel gradient cleanly from 2 SDF offsets inside the cell.
-  let epsUv = vec2<f32>(0.0018, 0.0027);
-  let sdfR = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv + vec2<f32>(epsUv.x, 0.0), 0.0).r;
-  let sdfB = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv + vec2<f32>(0.0, epsUv.y), 0.0).r;
-
-  var surfN = d.normalPackedGlyphs.xyz;
-  if (passParams.info.x > 0.5) {
-    let nrDims = vec2<i32>(textureDimensions(normalRoughTex, 0));
-    if (nrDims.x > 0 && nrDims.y > 0) {
-      let nrPix = clamp(pix, vec2<i32>(0, 0), nrDims - vec2<i32>(1, 1));
-      let nr = textureLoad(normalRoughTex, nrPix, 0);
-      if (nr.w > 0.001 || nr.z > 0.001) {
-        surfN = octDecode(nr.xy);
-      }
-    }
-  }
-
-  let bevelStrength = (1.0 - d.glyphMeta.z * 0.55) * 4.5;
-  let gradT = (sdf - sdfR) * bevelStrength;
-  let gradB = (sdfB - sdf) * bevelStrength;
-  let chiselRaw = surfN + d.tangentDepth.xyz * gradT + d.bitangentHalfHeight.xyz * gradB;
-  let chiselLen2 = dot(chiselRaw, chiselRaw);
-  let chiselN = select(
-    d.normalPackedGlyphs.xyz,
-    chiselRaw * inverseSqrt(max(chiselLen2, 1e-8)),
-    chiselLen2 > 1e-8,
-  );
 
   let grooveMask = smoothstep(0.46, 0.56, sdf);
   let bevelRing = smoothstep(0.32, 0.50, sdf) * (1.0 - grooveMask * 0.65);
@@ -193,33 +211,96 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
   let alpha = clamp((bevelRing * 0.68 + grooveMask * 0.94) * weatherCut * distFade, 0.0, 1.0);
   if (alpha <= 0.01) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
-  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
-  let L = select(
-    vec3<f32>(0.0, 0.0, 1.0),
-    frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
-    sunLen2 > 1e-8,
-  );
-  let sunVis = clamp(frame.sunDir.w * in.ringLight.x, 0.0, 1.0);
-  let ndl = max(dot(chiselN, L), 0.0);
-  let irr = frame.sunColor.rgb * (ndl * 1.65 * sunVis) + frame.sunColor.rgb * (0.24 * in.ringLight.y);
+  var sunVis: insf16 = insf16(0.0);
+  var specCatch: insf16 = insf16(0.0);
+  let safeSunCol = insSafeF16Vec3(clamp(frame.sunColor.rgb, vec3<f32>(0.0), vec3<f32>(32.0)));
+  let safeSkyLight = insSafeF16(clamp(in.ringLight.y, 0.0, 4.0));
+  var irr = safeSunCol * (insf16(0.24) * safeSkyLight);
+  if (!INSC_USE_SPEC || INSC_SUN_LIT) {
+    // Approximate chisel bevel gradient cleanly from 2 SDF offsets inside the cell (keep f32 for exact diff).
+    let epsUv = vec2<f32>(0.0018, 0.0027);
+    let sdfR = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv + vec2<f32>(epsUv.x, 0.0), 0.0).r;
+    let sdfB = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv + vec2<f32>(0.0, epsUv.y), 0.0).r;
 
-  // Darkened carved stone recess + subtle warm builder-alloy inlay when concept bit is decoded.
-  let maskInt = u32(max(d.glyphMeta.y + 0.5, 0.0));
-  let isDecoded = ((maskInt >> cellIdx) & 1u) != 0u;
-  let carvedStone = vec3<f32>(0.055, 0.06, 0.068) * mix(1.0, 0.42, grooveMask);
-  var hdr = carvedStone * irr + vec3<f32>(0.012, 0.014, 0.016) * bevelRing;
-  if (isDecoded) {
-    // Gentle non-flashing <= 0.20 Hz breathing glow (0 under reducedMotion).
-    var pulse: f32 = 1.0;
-    if (d.glyphMeta.w != 0.0) {
-      pulse = 1.0 + 0.18 * d.glyphMeta.w * sin(frame.time.x * 1.256637 + f32(cellIdx) * 0.7);
+    let safeDecalN = insSafeF16Vec3(d.normalPackedGlyphs.xyz);
+    var surfN = safeDecalN;
+    if ((!INSC_USE_SPEC || INSC_HAS_NR) && passParams.info.x > 0.5) {
+      let nrDims = vec2<i32>(textureDimensions(normalRoughTex, 0));
+      if (nrDims.x > 0 && nrDims.y > 0) {
+        let nrPix = clamp(pix, vec2<i32>(0, 0), nrDims - vec2<i32>(1, 1));
+        let nr = textureLoad(normalRoughTex, nrPix, 0);
+        if (nr.w > 0.001 || nr.z > 0.001) {
+          surfN = insSafeF16Vec3(octDecode(nr.xy));
+        }
+      }
     }
-    let inlay = d.inlayTone.rgb * (0.48 * grooveMask * pulse);
-    hdr += inlay * (0.55 + 0.45 * sunVis);
+
+    let bevelStrength = (1.0 - d.glyphMeta.z * 0.55) * 4.5;
+    let gradT = insSafeF16((sdf - sdfR) * bevelStrength);
+    let gradB = insSafeF16((sdfB - sdf) * bevelStrength);
+    let chiselRaw = surfN + insSafeF16Vec3(d.tangentDepth.xyz) * gradT + insSafeF16Vec3(d.bitangentHalfHeight.xyz) * gradB;
+    let chiselLen2 = dot(chiselRaw, chiselRaw);
+    let chiselN = select(
+      safeDecalN,
+      chiselRaw * inverseSqrt(max(chiselLen2, insf16(1e-4))),
+      chiselLen2 > insf16(1e-4) && chiselLen2 <= insf16(60000.0),
+    );
+
+    let sunRaw = insSafeF16Vec3(frame.sunDir.xyz);
+    let sunLen2 = dot(sunRaw, sunRaw);
+    let L = select(
+      insvec3(0.0, 0.0, 1.0),
+      sunRaw * inverseSqrt(max(sunLen2, insf16(1e-4))),
+      sunLen2 > insf16(1e-4) && sunLen2 <= insf16(60000.0),
+    );
+    sunVis = clamp(insSafeF16(frame.sunDir.w) * insSafeF16(in.ringLight.x), insf16(0.0), insf16(1.0));
+    let ndl = max(dot(chiselN, L), insf16(0.0));
+    irr = safeSunCol * (ndl * insf16(1.65) * sunVis) + irr;
+
+    // Power-free Blinn-Phong star-lit rim glint along freshly chiselled builder-alloy bevels.
+    let viewVec = -posCam * inverseSqrt(max(camDistSq, 1e-4));
+    let halfRaw = L + insSafeF16Vec3(viewVec);
+    let halfLen2 = dot(halfRaw, halfRaw);
+    let H = select(
+      L,
+      halfRaw * inverseSqrt(max(halfLen2, insf16(1e-4))),
+      halfLen2 > insf16(1e-4) && halfLen2 <= insf16(60000.0),
+    );
+    let ndh = max(dot(chiselN, H), insf16(0.0));
+    let ndh2 = ndh * ndh;
+    let ndh4 = ndh2 * ndh2;
+    let ndh8 = ndh4 * ndh4;
+    let alloyFactor = insSafeF16(1.0 - d.glyphMeta.z * 0.6);
+    specCatch = ndh8 * sunVis * alloyFactor * insf16(0.42);
   }
 
-  return vec4<f32>(max(hdr, vec3<f32>(0.0)), alpha);
+  // Darkened carved stone recess + star-lit chisel bevel rim + warm builder-alloy inlay when decoded.
+  let g16 = insf16(grooveMask);
+  let b16 = insf16(bevelRing);
+  let carvedStone = insvec3(0.055, 0.06, 0.068) * mix(insf16(1.0), insf16(0.42), g16);
+  let bevelGlint = safeSunCol * (specCatch * b16);
+  var hdr = carvedStone * irr + insvec3(0.012, 0.014, 0.016) * b16 + bevelGlint;
+  if (!INSC_USE_SPEC || INSC_HAS_DECODED) {
+    let maskInt = u32(max(d.glyphMeta.y + 0.5, 0.0));
+    let isDecoded = ((maskInt >> cellIdx) & 1u) != 0u;
+    if (isDecoded) {
+      // Gentle non-flashing <= 0.20 Hz breathing glow (0 under reducedMotion).
+      var pulse: insf16 = insf16(1.0);
+      if ((!INSC_USE_SPEC || !INSC_REDUCED_MOTION) && d.glyphMeta.w != 0.0) {
+        pulse = insf16(1.0) + insf16(0.18) * insSafeF16(d.glyphMeta.w) * insSafeF16(passParams.pulseTrig[cellIdx]);
+      }
+      let core16 = insf16(smoothstep(0.54, 0.66, sdf));
+      let safeInlay = insSafeF16Vec3(clamp(d.inlayTone.rgb, vec3<f32>(0.0), vec3<f32>(2.0)));
+      let inlayBase = safeInlay * (insf16(0.48) * g16 + insf16(0.16) * b16);
+      let inlayCore = mix(safeInlay, insvec3(1.0, 0.94, 0.80), insf16(0.35)) * (insf16(0.28) * core16);
+      hdr += (inlayBase + inlayCore) * (pulse * (insf16(0.55) + insf16(0.45) * sunVis));
+    }
+  }
+
+  let clampedRgb = clampInscriptionsHdr(vec3<f32>(hdr));
+  let safeAlpha = select(0.0, clamp(alpha, 0.0, 1.0), alpha >= 0.0 && alpha <= 1.0);
+  return vec4<f32>(clampedRgb, safeAlpha);
 }

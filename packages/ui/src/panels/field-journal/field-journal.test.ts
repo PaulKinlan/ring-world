@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import panel from './panel.ts';
+import panel, { FIELD_JOURNAL_CSS } from './panel.ts';
 import {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
   FIELD_JOURNAL_READY_EVENT,
   formatJournalDistance,
+  MAX_JOURNAL_ENTRIES,
+  MAX_JOURNAL_TEXT_LEN,
   normalizeFieldJournalDetail,
   UI_JOURNAL_GLYPH_LABELS,
   UI_JOURNAL_GLYPHS,
@@ -189,5 +191,78 @@ describe('ui/panels/field-journal types (#1109)', () => {
     } finally {
       globalThis.document = origDocument;
     }
+  });
+
+  it('ships zero-!important, WCAG AA hover contrast, Clean View, #3053/#3088 HUD-yield & forced-colors CSS', () => {
+    expect(FIELD_JOURNAL_CSS).not.toContain('!important');
+    expect(FIELD_JOURNAL_CSS).not.toContain('#0284c7');
+    expect(FIELD_JOURNAL_CSS).toContain('background: #075985;');
+    expect(FIELD_JOURNAL_CSS).toContain('background: #0369a1;');
+    expect(FIELD_JOURNAL_CSS).toContain('body.aw-clean .aw-p-field-journal');
+    expect(FIELD_JOURNAL_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-journal-dialog',
+    );
+    const fcBlock = FIELD_JOURNAL_CSS.slice(
+      FIELD_JOURNAL_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-journal-open-btn:hover');
+    expect(fcBlock).toContain('.aw-ui button.aw-journal-chip[aria-pressed="true"]:hover');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('guards formatJournalDistance rounding/overflow, blocks prototype-inherited fields, caps entries/text, strips control chars & ships 5th Clean View + ref-counted style', () => {
+    expect(formatJournalDistance(999.4)).toBe('999 m');
+    expect(formatJournalDistance(999.6)).toBe('1.0 km');
+    expect(formatJournalDistance(9_949)).toBe('9.9 km');
+    expect(formatJournalDistance(9_999.9)).toBe('10 km');
+    expect(formatJournalDistance(1e308)).toBe('1000000 km');
+
+    const protoDetail = Object.create({
+      active: true,
+      openDialog: true,
+      entries: [{ id: 'inherited', kind: 'survey' }],
+      summary: { ringLabel: 'Inherited Ring', totalEntries: 9 },
+      status: { kind: 'error', text: 'Inherited Error' },
+    });
+    const cleanProto = normalizeFieldJournalDetail(protoDetail);
+    expect(cleanProto).toEqual({
+      active: false,
+      openDialog: undefined,
+      entries: undefined,
+      summary: undefined,
+      status: undefined,
+    });
+
+    const protoEntry = Object.create({
+      id: 'proto-id',
+      kind: 'survey',
+      addressLabel: 'Proto Site',
+      pinned: true,
+    });
+    const overEntries = [
+      protoEntry,
+      ...Array.from({ length: MAX_JOURNAL_ENTRIES + 12 }, (_, i) => ({
+        id: `e-${i}\u0007\u001b`,
+        kind: 'survey',
+        addressLabel: `Site\u0000 ${'A'.repeat(MAX_JOURNAL_TEXT_LEN + 20)}`,
+        sectorCode: 'sec\u007f01',
+      })),
+    ];
+    const capped = normalizeFieldJournalDetail({
+      active: true,
+      entries: overEntries,
+      summary: { ringLabel: `Ring\u0000\u009b ${'X'.repeat(MAX_JOURNAL_TEXT_LEN + 10)}` },
+      status: { kind: 'ok', text: `Saved\u0008 ${'Y'.repeat(MAX_JOURNAL_TEXT_LEN + 10)}` },
+    });
+    expect(capped?.entries).toHaveLength(MAX_JOURNAL_ENTRIES);
+    expect(capped?.entries?.[0]?.id).toBe('e-0');
+    expect(capped?.entries?.[0]?.addressLabel.length).toBe(MAX_JOURNAL_TEXT_LEN);
+    expect(capped?.entries?.[0]?.addressLabel).not.toContain('\u0000');
+    expect(capped?.entries?.[0]?.sectorCode).toBe('sec01');
+    expect(capped?.summary?.ringLabel.length).toBe(MAX_JOURNAL_TEXT_LEN);
+    expect(capped?.status?.text.length).toBe(MAX_JOURNAL_TEXT_LEN);
+
+    expect(FIELD_JOURNAL_CSS).toContain('.aw-clean .aw-p-field-journal');
+    expect(FIELD_JOURNAL_CSS).toContain('width: min(680px, calc(100dvw - 24px));');
   });
 });

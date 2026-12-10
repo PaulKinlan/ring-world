@@ -127,11 +127,15 @@ class FakeNode {
 class FakeEvent {
   readonly type: string;
   readonly key: string;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
   defaultPrevented = false;
   propagationStopped = false;
-  constructor(type: string, init?: { key?: string }) {
+  constructor(type: string, init?: { key?: string; isComposing?: boolean; keyCode?: number }) {
     this.type = type;
     this.key = init?.key ?? '';
+    this.isComposing = Boolean(init?.isComposing);
+    this.keyCode = init?.keyCode ?? 0;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -184,16 +188,26 @@ describe('perf-hud/panel (#1955)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+    expect(PERF_HUD_CSS).not.toContain('!important');
     expect(PERF_HUD_CSS).toContain(':focus-visible');
     expect(PERF_HUD_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(PERF_HUD_CSS).toContain('html.aw-clean .aw-panel.aw-p-perf-hud');
+    expect(PERF_HUD_CSS).toContain('body.aw-clean .aw-panel.aw-p-perf-hud');
+    expect(PERF_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-perf-hud');
+    expect(PERF_HUD_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-perf-hud');
+    expect(PERF_HUD_CSS).toContain('.aw-clean .aw-panel.aw-p-perf-hud');
     expect(PERF_HUD_CSS).toContain('@media (forced-colors: active)');
-    expect(PERF_HUD_CSS).toContain('forced-color-adjust: auto');
-    expect(PERF_HUD_CSS).toContain('Canvas');
-    expect(PERF_HUD_CSS).toContain('CanvasText');
-    expect(PERF_HUD_CSS).toContain('ButtonFace');
-    expect(PERF_HUD_CSS).toContain('ButtonText');
-    expect(PERF_HUD_CSS).toContain('HighlightText');
+    const fcBlock = PERF_HUD_CSS.slice(PERF_HUD_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('Canvas');
+    expect(fcBlock).toContain('CanvasText');
+    expect(fcBlock).toContain('Field');
+    expect(fcBlock).toContain('FieldText');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('HighlightText');
+    expect(fcBlock).toContain('color: GrayText;');
   });
 
   it('stays zero-style when hidden, releases pointer lock on fallback copyBox open, restores Escape focus, and ref-counts styles', async () => {
@@ -253,12 +267,27 @@ describe('perf-hud/panel (#1955)', () => {
     expect(exitPointerLock).toHaveBeenCalledTimes(1);
     expect(releaseGameInput).toHaveBeenCalledTimes(1);
 
+    // IME composition (isComposing / keyCode 229) must not dismiss copyBox on Escape.
+    copyBox?.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', isComposing: true }));
+    expect(copyBox?.hidden).toBe(false);
+    copyBox?.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', keyCode: 229 }));
+    expect(copyBox?.hidden).toBe(false);
+
     const esc = new FakeEvent('keydown', { key: 'Escape' });
     copyBox?.dispatchEvent(esc);
     expect(esc.defaultPrevented).toBe(true);
     expect(esc.propagationStopped).toBe(true);
     expect(copyBox?.hidden).toBe(true);
     expect(doc.activeElement).toBe(copyBtn);
+
+    // Non-array records never crash even when a metric row is selected.
+    instA.records?.([
+      { t: 1000, th: 'render', k: 'hist', n: 'gpu.sky', count: 1, p50: 1, p95: 2, p99: 2, max: 2 },
+    ]);
+    instA.render?.(new Set());
+    const rowBtn = elA.findAll((n) => n.classes.has('aw-bar-row'))[0];
+    rowBtn?.click();
+    expect(() => instA.records?.(null as unknown as never[])).not.toThrow();
 
     instA.destroy?.();
     instA.destroy?.();

@@ -1,15 +1,19 @@
 // Upper-atmosphere meteoroid entry streaks & ionized plasma trails (`?flags=meteor-shower`, order 350).
-// Prepended with FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts. Uses deltaPosS-backed
-// coordinates + cylinderCamRelPos + reversed-Z depthTex occlusion and zero depthStencilAttachment.
+// Prepended with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
+// Uses deltaPosS-backed coordinates + cylinderCamRelPos + reversed-Z depthTex occlusion,
+// zero depthStencilAttachment, power-free wake ablation sparkle, hue-preserving HDR cap,
+// and exact 0-byte reducedMotion freeze.
 
 const MS_TWO_PI: f32 = 6.283185307179586;
 
+override MS_HW_DEPTH: bool = false;
+
 struct MeteorUniforms {
-  // x: active node count, y: timeS, z: reducedMotion (0 or 1), w: glideRateHz (<= 0.25 Hz)
+  // x: active node count, y: timeS (0 when reducedMotion), z: reducedMotion (0 or 1), w: glideRateHz (<= 0.25 Hz)
   info: vec4<f32>,
   // rgb: tint, w: segment count
   tint: vec4<f32>,
-  // x: twilightFade, y: dropScale
+  // x: twilightFade, y: dropScale, z: hdrCap
   atmosphere: vec4<f32>,
 };
 
@@ -30,47 +34,67 @@ struct MeteorNodeData {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
-  @location(1) color: vec3<f32>,
-  @location(2) @interpolate(flat) paletteId: f32,
+  @location(1) color: msvec3,
+  @location(2) @interpolate(flat) phaseSeed: f32,
 };
 
-fn msPalette(paletteId: f32, vCoord: f32) -> vec3<f32> {
+fn msPalette(paletteId: f32, vCoord: f32) -> msvec3 {
   if (paletteId < 0.5) {
     // Incandescent white-cyan bolide cooling into cobalt ion plasma.
-    return mix(vec3<f32>(1.00, 0.99, 0.94), vec3<f32>(0.34, 0.78, 1.00), vCoord);
+    return mix(msvec3(msf16(1.00), msf16(0.99), msf16(0.94)), msvec3(msf16(0.34), msf16(0.78), msf16(1.00)), msf16(vCoord));
   }
   if (paletteId < 1.5) {
     // Atomic oxygen green-emerald ablation wake.
-    return mix(vec3<f32>(0.96, 1.00, 0.90), vec3<f32>(0.26, 0.96, 0.64), vCoord);
+    return mix(msvec3(msf16(0.96), msf16(1.00), msf16(0.90)), msvec3(msf16(0.26), msf16(0.96), msf16(0.64)), msf16(vCoord));
   }
   // Sodium/silicate golden amber streak fading into magenta-violet.
-  return mix(vec3<f32>(1.00, 0.90, 0.52), vec3<f32>(0.86, 0.44, 0.98), vCoord);
+  return mix(msvec3(msf16(1.00), msf16(0.90), msf16(0.52)), msvec3(msf16(0.86), msf16(0.44), msf16(0.98)), msf16(vCoord));
+}
+
+// Fast algebraic hash in f32 coordinates for ionized ablation wake micro-sparks.
+fn msWakeSparkHash(p: vec2<f32>) -> f32 {
+  let q = fract(p * vec2<f32>(127.1, 311.7));
+  let r = q + dot(q, q + vec2<f32>(39.17));
+  return fract(r.x * r.y);
 }
 
 fn msSafeNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len2 = dot(v, v);
-  if (len2 <= 1e-8) {
+  if (!(len2 > 1e-8 && len2 < 1e20)) {
     return fallback;
   }
   return v * inverseSqrt(len2);
 }
 
+fn clampMeteorShowerHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(1.65, clamp(maxHdr, 0.2, 4.0), maxHdr > 0.0 && maxHdr < 1e6);
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x > 0.0 && rgb.x < 1e6),
+    select(0.0, rgb.y, rgb.y > 0.0 && rgb.y < 1e6),
+    select(0.0, rgb.z, rgb.z > 0.0 && rgb.z < 1e6),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (safeCap / max(peak, 1e-6)), peak > safeCap);
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
   var out: VOut;
-  out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
   out.uv = vec2<f32>(0.0);
-  out.color = vec3<f32>(0.0);
-  out.paletteId = 0.0;
+  out.color = msvec3(msf16(0.0));
+  out.phaseSeed = 0.0;
 
   let activeCount = u32(max(ms.info.x, 0.0) + 0.5);
   if (iid >= activeCount) {
     return out;
   }
 
-  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (depthDims.x <= 0 || depthDims.y <= 0) {
-    return out;
+  if (!MS_HW_DEPTH) {
+    let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (depthDims.x <= 0 || depthDims.y <= 0) {
+      return out;
+    }
   }
 
   let n = nodes[iid];
@@ -80,14 +104,15 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   }
 
   let trailLen2 = dot(n.trail.xyz, n.trail.xyz);
-  if (trailLen2 <= 1e-8) {
+  if (!(trailLen2 > 1e-8 && trailLen2 < 1e20)) {
     return out;
   }
   let trailLen = sqrt(trailLen2);
-  let fwdDir = n.trail.xyz / trailLen;
+  let fwdDir = n.trail.xyz * inverseSqrt(trailLen2);
 
   let headRel = cylinderCamRelPos(n.base.x, n.base.y, n.base.z, frame.cameraRing.z, frame.ring.x);
-  if (dot(headRel, headRel) <= 1e-8) {
+  let headLen2 = dot(headRel, headRel);
+  if (!(headLen2 > 1e-8 && headLen2 < 1e20)) {
     return out;
   }
 
@@ -107,7 +132,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   let axialRel = cylinderCamRelPos(pDs, pDu, pH, frame.cameraRing.z, frame.ring.x);
   let axialLen2 = dot(axialRel, axialRel);
-  if (axialLen2 <= 1e-8) {
+  if (!(axialLen2 > 1e-8 && axialLen2 < 1e20)) {
     return out;
   }
   let toCam = -axialRel * inverseSqrt(axialLen2);
@@ -127,7 +152,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let halfW = max(n.base.w, 1.0) * 0.5 * headBulge * (1.0 - 0.68 * vCoord);
   let worldPos = axialRel + side * (uCoord * halfW);
   let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
-  if (clip.w <= 1e-4) {
+  if (!(clip.w > 1e-4 && clip.w < 1e12)) {
     return out;
   }
 
@@ -141,21 +166,26 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   out.pos = clip;
   out.uv = vec2<f32>(uCoord, vCoord);
-  out.color = msPalette(n.attrs.x, vCoord) * ms.tint.rgb * (intensity * glide * n.attrs.w);
-  out.paletteId = n.attrs.x;
+  let tintClamped = clamp(ms.tint.rgb, vec3<f32>(0.0), vec3<f32>(4.0));
+  let tintF = msvec3(msf16(tintClamped.r), msf16(tintClamped.g), msf16(tintClamped.b));
+  let colScale = clamp(intensity * glide * n.attrs.w, 0.0, 16.0);
+  out.color = msPalette(n.attrs.x, vCoord) * tintF * msf16(colScale);
+  out.phaseSeed = n.attrs.z;
   return out;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(0.0);
-  }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (in.pos.z < sceneDepth) {
-    return vec4<f32>(0.0);
+  if (!MS_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      return vec4<f32>(0.0);
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (in.pos.z < sceneDepth) {
+      return vec4<f32>(0.0);
+    }
   }
 
   let absU = abs(in.uv.x);
@@ -168,7 +198,23 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let coreProfile = (1.0 - u2) * (1.0 - u2);
   let headGlow = (1.0 - smoothstep(0.0, 0.16, v)) * 0.65;
   let tailFade = smoothstep(0.0, 0.04, v) * (1.0 - smoothstep(0.18, 1.0, v));
-  let strength = (coreProfile * tailFade + coreProfile * headGlow) * 0.95;
 
-  return vec4<f32>(in.color * strength, 0.0);
+  // Subtle ionized ablation wake sparkle (strictly frozen when reducedMotion or timeS == 0).
+  var wakeSpark: f32 = 0.0;
+  if (v > 0.12 && v < 0.88 && absU < 0.72) {
+    let reducedMotion = ms.info.z > 0.5;
+    let driftT = select(ms.info.y * 0.65, 0.0, reducedMotion);
+    let cell = floor(vec2<f32>(in.uv.x * 5.0 + in.phaseSeed * 3.7, v * 28.0 - driftT + in.phaseSeed * 9.1));
+    let rnd = msWakeSparkHash(cell);
+    if (rnd > 0.78) {
+      let wakeEnv = smoothstep(0.12, 0.24, v) * (1.0 - smoothstep(0.62, 0.88, v)) * (1.0 - smoothstep(0.35, 0.72, absU));
+      wakeSpark = wakeEnv * (rnd - 0.78) * 1.65;
+    }
+  }
+
+  let strength = (coreProfile * tailFade + coreProfile * headGlow + wakeSpark) * 0.95;
+  let rgb = vec3<f32>(in.color) * strength;
+
+  // Hue-preserving HDR ceiling so bright bolide/plasma cores keep rich chromatic hue.
+  return vec4<f32>(clampMeteorShowerHdr(rgb, ms.atmosphere.z), 0.0);
 }

@@ -36,6 +36,13 @@ describe("parametric O'Neill cylinder ringspec & presets (#2219)", () => {
     expect(island.spec.widthM).toBe(32_000);
     expect(island.spec.rimWallHeightM).toBeCloseTo(island.spec.radiusM, 6);
 
+    const banded = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded);
+    expect(specProblems(banded.spec)).toEqual([]);
+    expect(banded.spec.ends).toBe('caps');
+    expect(banded.spec.bands).toBe(6);
+    expect(banded.spec.generator).toBe('oneill-banded-v1');
+    expect(banded.spec.circumferenceM).toBe(5 * CYLINDER_CIRC_QUANTUM_M);
+
     const rama = ringSpecFromName('rama-prime', cylinderPresets.rama);
     expect(specProblems(rama.spec)).toEqual([]);
     expect(rama.spec.ends).toBe('caps');
@@ -49,7 +56,7 @@ describe("parametric O'Neill cylinder ringspec & presets (#2219)", () => {
     const first = ringSpecFromName('cyl-test', {
       ringClass: 'great', // starInside: automatically swaps to non-starInside class for caps
       ends: 'caps',
-      bands: 5, // odd > 1 rounds cleanly to even 6
+      bands: 5, // odd -> rounds up to 6 (3 land + 3 window 60-degree strips per ring-spec.ts)
       radiusM: 4_000,
       widthM: 32_000,
       generator: 'oneill-banded-v1',
@@ -63,5 +70,21 @@ describe("parametric O'Neill cylinder ringspec & presets (#2219)", () => {
     const second = ringSpecFromName('cyl-test', first.corrected);
     expect(second.corrected).toEqual(first.corrected);
     expect(specFingerprint(second.spec)).toBe(specFingerprint(first.spec));
+
+    // Mixed-case / whitespace generator overrides normalize cleanly to lowercase matching @arcward/address.
+    const upper = ringSpecFromName('cyl-case', {
+      ends: 'caps',
+      bands: 6,
+      generator: '  ONEILL-BANDED-V1  ',
+    });
+    expect(upper.spec.generator).toBe('oneill-banded-v1');
+    expect(upper.corrected.generator).toBe('oneill-banded-v1');
+
+    const upperDefault = ringSpecFromName('amber-hollow', {
+      ...presets.small,
+      generator: '  RING-V1 ',
+    });
+    expect(upperDefault.spec.generator).toBeUndefined();
+    expect(upperDefault.corrected.generator).toBe('ring-v1');
   });
 });

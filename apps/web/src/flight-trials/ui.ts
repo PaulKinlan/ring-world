@@ -9,14 +9,53 @@ import {
 import type { CoursePbRecord, TrialRunState } from './timer.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+export const FLIGHT_TRIALS_STYLE_ID = 'aw-flight-trials-style';
 
-const STYLE_CSS = `
+interface StyleRefEntry {
+  count: number;
+  styleEl: HTMLStyleElement;
+}
+const styleRefMap = new WeakMap<Document, StyleRefEntry>();
+
+function acquireFlightTrialsStyle(doc: Document): () => void {
+  const existing = styleRefMap.get(doc);
+  if (existing) {
+    existing.count += 1;
+  } else {
+    const styleEl = doc.createElement('style');
+    styleEl.setAttribute('id', FLIGHT_TRIALS_STYLE_ID);
+    styleEl.textContent = FLIGHT_TRIALS_CSS;
+    doc.head?.appendChild(styleEl);
+    styleRefMap.set(doc, { count: 1, styleEl });
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const cur = styleRefMap.get(doc);
+    if (!cur) return;
+    if (cur.count <= 1) {
+      styleRefMap.delete(doc);
+      try {
+        cur.styleEl.remove();
+      } catch {
+        // Ignore style removal errors.
+      }
+    } else {
+      cur.count -= 1;
+    }
+  };
+}
+
+export const FLIGHT_TRIALS_CSS = `
 .aw-trials-root {
+  box-sizing: border-box;
   position: fixed;
   left: 50%;
   top: 60px;
   transform: translateX(-50%);
-  z-index: 12;
+  z-index: 22;
+  max-width: calc(100vw - 16px);
   font: 13px/1.35 system-ui, -apple-system, sans-serif;
   color: #f4f6f8;
   pointer-events: none;
@@ -24,13 +63,13 @@ const STYLE_CSS = `
   justify-items: center;
   gap: 0.45rem;
 }
-html.aw-clean .aw-trials-root,
-.aw-clean .aw-trials-root,
-body:has(.aw-ui.aw-clean) .aw-trials-root {
-  display: none;
+body:has(.aw-oneill-pill:not([hidden])) .aw-trials-root,
+body:has(.aw-first-light:not([hidden])) .aw-trials-root {
+  top: 108px;
 }
 .aw-trials-chip,
 .aw-trials-drawer {
+  box-sizing: border-box;
   pointer-events: auto;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(14, 18, 24, 0.92);
@@ -43,9 +82,10 @@ body:has(.aw-ui.aw-clean) .aw-trials-root {
   gap: 0.45rem;
 }
 .aw-trials-drawer {
-  width: min(27rem, calc(100vw - 2rem));
-  max-height: min(72vh, 32rem);
+  width: min(27rem, calc(100vw - 24px));
+  max-height: min(72dvh, 32rem);
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 0.8rem 0.95rem;
   display: grid;
   gap: 0.55rem;
@@ -64,11 +104,13 @@ body:has(.aw-ui.aw-clean) .aw-trials-root {
   margin: 0;
   font-size: 0.95rem;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .aw-trials-status {
   font-size: 0.8rem;
   color: #c9d4e0;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .aw-trials-row {
   display: flex;
@@ -108,6 +150,25 @@ body:has(.aw-ui.aw-clean) .aw-trials-root {
   gap: 0.25rem 0.65rem;
   font-size: 0.8rem;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .aw-trials-chip {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .aw-trials-drawer {
+    width: calc(100dvw - 16px);
+    max-width: calc(100dvw - 16px);
+    max-height: calc(100dvh - 156px);
+    padding: 0.7rem 0.75rem;
+  }
+  .aw-trials-btn {
+    min-height: 36px;
+  }
+}
+:where(body:has(.aw-p-audio-captions:not([hidden])), body:has(.aw-toast.aw-show)) .aw-trials-drawer {
+  max-height: min(62dvh, calc(100dvh - 220px));
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-trials-root,
@@ -119,16 +180,25 @@ body:has(.aw-ui.aw-clean) .aw-trials-root {
 @media (forced-colors: active) {
   .aw-trials-chip,
   .aw-trials-drawer {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;
   }
   .aw-trials-btn {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
   }
+  .aw-trials-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-trials-btn[aria-pressed='true'] {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -137,6 +207,12 @@ body:has(.aw-ui.aw-clean) .aw-trials-root {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
+}
+html.aw-clean .aw-trials-root,
+body.aw-clean .aw-trials-root,
+.aw-clean .aw-trials-root,
+body:has(.aw-ui.aw-clean) .aw-trials-root {
+  display: none;
 }
 `;
 
@@ -234,9 +310,7 @@ function makeEl<K extends keyof HTMLElementTagNameMap>(
 
 /** Mounts the safe-DOM Time-Trial HUD chip & drawer (createElement/createElementNS/textContent only). */
 export function createFlightTrialsUi(doc: Document, cb: FlightTrialsUiCallbacks): FlightTrialsUi {
-  const styleEl = doc.createElement('style');
-  styleEl.textContent = STYLE_CSS;
-  doc.head?.appendChild(styleEl);
+  const releaseStyle = acquireFlightTrialsStyle(doc);
 
   const root = makeEl(doc, 'div', {
     class: 'aw-trials-root',
@@ -335,6 +409,9 @@ export function createFlightTrialsUi(doc: Document, cb: FlightTrialsUiCallbacks)
   doc.body?.appendChild(root);
 
   let disposed = false;
+  let lastChartCourseId = '';
+  let lastChartGates: readonly ResolvedFlightGate[] | null = null;
+  let lastChartNextGate = -1;
 
   return {
     sync(vm: FlightTrialsUiViewModel): void {
@@ -371,12 +448,22 @@ export function createFlightTrialsUi(doc: Document, cb: FlightTrialsUiCallbacks)
         ? `PB: ${vm.pb.bestTimeS.toFixed(1)} s (${vm.pb.medal})`
         : `Gold <= ${vm.course.goldS} s`;
 
-      chartHost.replaceChildren(renderElevationProfileSvg(doc, vm.gates, vm.run.nextGateIndex));
+      if (
+        lastChartCourseId !== vm.course.id ||
+        lastChartGates !== vm.gates ||
+        lastChartNextGate !== vm.run.nextGateIndex
+      ) {
+        lastChartCourseId = vm.course.id;
+        lastChartGates = vm.gates;
+        lastChartNextGate = vm.run.nextGateIndex;
+        chartHost.replaceChildren(renderElevationProfileSvg(doc, vm.gates, vm.run.nextGateIndex));
+      }
     },
 
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      lastChartGates = null;
       try {
         root.removeEventListener('keydown', onRootKeyDown);
       } catch {
@@ -387,11 +474,7 @@ export function createFlightTrialsUi(doc: Document, cb: FlightTrialsUiCallbacks)
       } catch {
         // Ignore DOM removal errors.
       }
-      try {
-        styleEl.remove();
-      } catch {
-        // Ignore style removal errors.
-      }
+      releaseStyle();
     },
   };
 }

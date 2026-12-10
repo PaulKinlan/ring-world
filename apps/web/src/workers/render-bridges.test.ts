@@ -2,9 +2,19 @@ import type { RenderPass, WorkerScope } from '@arcward/core';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
+import { createFaunaRenderSender, type FaunaRenderBatch } from '../fauna/render-bridge.ts';
+import { createRimAuroraSender } from '../rim-aurora/render-bridge.ts';
+import { createSkyTrailsSender } from '../sky-trails/render-bridge.ts';
+import { createThermalPlumesSender } from '../thermal-plumes/render-bridge.ts';
+import { createWarpStreaksSender } from '../warp-streaks/render-bridge.ts';
+import { createWeatherRenderSender } from '../weather/render-bridge.ts';
 import {
   collectRenderWorkerBridgeAttachers,
+  collectRenderWorkerBridgeLoaders,
+  composeLazyRenderWorkerBridges,
   composeRenderWorkerBridges,
+  PORT_FLAG_TO_BRIDGE_PATH,
+  resolveBridgePathForPortMessage,
 } from './render-bridges.ts';
 
 describe('workers/render-bridges import.meta.glob auto-discovery (#1494)', () => {
@@ -118,5 +128,274 @@ describe('workers/render-bridges import.meta.glob auto-discovery (#1494)', () =>
       {},
     );
     expect(fromNullBase).toEqual({});
+
+    // Array modules, array module entries, array baseHooks, and bridges returning arrays are rejected cleanly.
+    expect(
+      collectRenderWorkerBridgeAttachers([
+        { attachRenderBridge: () => ({}) },
+      ] as unknown as Readonly<Record<string, Readonly<Record<string, unknown>>>>),
+    ).toEqual([]);
+    expect(
+      collectRenderWorkerBridgeAttachers({
+        '../array-mod/render-bridge.ts': [] as unknown as Readonly<Record<string, unknown>>,
+      }),
+    ).toEqual([]);
+    const arrayComposed = composeRenderWorkerBridges(scope, [] as unknown as RenderWorkerHooks, {
+      '../01-arr/render-bridge.ts': {
+        attachRenderBridge: () => [] as unknown as RenderWorkerHooks,
+      },
+      '../02-ok/render-bridge.ts': {
+        attachRenderBridge: (_s: unknown, prev: RenderWorkerHooks = {}) => ({
+          ...prev,
+          onInit: () => events.push('after-array:init'),
+        }),
+      },
+    });
+    expect(Array.isArray(arrayComposed)).toBe(false);
+    arrayComposed.onInit?.({} as Parameters<NonNullable<RenderWorkerHooks['onInit']>>[0]);
+    expect(events).toContain('after-array:init');
+  });
+
+  it('lazy bridge loader imports zero modules on bare /, loads only activated flag on port handoff, and replays lifecycle', async () => {
+    const loaders = collectRenderWorkerBridgeLoaders();
+    expect(loaders.length).toBeGreaterThanOrEqual(40);
+    // Every mapped PORT_FLAG_TO_BRIDGE_PATH entry resolves to a real discovered bridge chunk.
+    const loaderPaths = new Set(loaders.map(([p]) => p));
+    for (const mappedPath of Object.values(PORT_FLAG_TO_BRIDGE_PATH)) {
+      expect(loaderPaths.has(mappedPath)).toBe(true);
+    }
+
+    const fakePort = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      start: vi.fn(),
+      close: vi.fn(),
+    } as unknown as MessagePort;
+    expect(resolveBridgePathForPortMessage({ __arcwardFaunaPort: true, port: fakePort })).toBe(
+      '../fauna/render-bridge.ts',
+    );
+    expect(
+      resolveBridgePathForPortMessage(
+        { __arcwardFutureSignalPort: true, port: fakePort },
+        { '../future-signal/render-bridge.ts': async () => ({}) },
+      ),
+    ).toBe('../future-signal/render-bridge.ts');
+    expect(resolveBridgePathForPortMessage({ __arcwardFaunaPort: true, port: null })).toBeNull();
+    expect(
+      resolveBridgePathForPortMessage(
+        Object.assign(Object.create({ __arcwardFaunaPort: true }), { port: fakePort }),
+      ),
+    ).toBeNull();
+
+    const scopeListeners: EventListener[] = [];
+    const scope = {
+      addEventListener(type: string, fn: EventListener) {
+        if (type === 'message') scopeListeners.push(fn);
+      },
+    } as unknown as Pick<WorkerScope, 'addEventListener'>;
+
+    const events: string[] = [];
+    const faunaLoader = vi.fn(async () => ({
+      attachFaunaRenderBridge(subScope: Pick<WorkerScope, 'addEventListener'>): RenderWorkerHooks {
+        subScope.addEventListener('message', (ev) => {
+          const data = (ev as MessageEvent<{ __arcwardFaunaPort?: boolean }>).data;
+          if (data?.__arcwardFaunaPort) events.push('fauna:port-bound');
+        });
+        return {
+          onInit: () => events.push('fauna:init'),
+          onRing: () => events.push('fauna:ring'),
+          onPasses: () => events.push('fauna:passes'),
+        };
+      },
+    }));
+    const weatherLoader = vi.fn(async () => ({
+      attachWeatherRenderBridge(): RenderWorkerHooks {
+        events.push('weather:should-not-load');
+        return {};
+      },
+    }));
+
+    const lazyHooks = composeLazyRenderWorkerBridges(
+      scope,
+      {
+        onInit: () => events.push('base:init'),
+        onRing: () => events.push('base:ring'),
+        onPasses: () => events.push('base:passes'),
+      },
+      {
+        '../fauna/render-bridge.ts': faunaLoader,
+        '../weather/render-bridge.ts': weatherLoader,
+      },
+    );
+
+    // Only ONE single scope listener installed (instead of 44) and ZERO loaders invoked on bare /.
+    expect(scopeListeners).toHaveLength(1);
+    const { spec } = ringSpecFromName('lazy-bridge-test', { ringClass: 'small' });
+    lazyHooks.onInit?.({} as Parameters<NonNullable<RenderWorkerHooks['onInit']>>[0]);
+    lazyHooks.onRing?.(spec);
+    lazyHooks.onPasses?.([] as readonly RenderPass[], spec);
+    scopeListeners[0]?.({ data: { v: 1, type: 'frame' } } as MessageEvent);
+
+    expect(faunaLoader).not.toHaveBeenCalled();
+    expect(weatherLoader).not.toHaveBeenCalled();
+    expect(events).toEqual(['base:init', 'base:ring', 'base:passes']);
+
+    // Port handoff for fauna lazily loads ONLY fauna, replays init/ring/passes, and binds port.
+    scopeListeners[0]?.({
+      data: { __arcwardFaunaPort: true, port: fakePort },
+    } as MessageEvent);
+    await vi.waitFor(() => {
+      expect(events).toContain('fauna:port-bound');
+    });
+    expect(faunaLoader).toHaveBeenCalledTimes(1);
+    expect(weatherLoader).not.toHaveBeenCalled();
+    expect(events).toEqual([
+      'base:init',
+      'base:ring',
+      'base:passes',
+      'fauna:init',
+      'fauna:ring',
+      'fauna:passes',
+      'fauna:port-bound',
+    ]);
+
+    // Subsequent ring swaps forward to the activated fauna bridge without re-importing.
+    lazyHooks.onRing?.(spec);
+    expect(events.at(-1)).toBe('fauna:ring');
+    expect(faunaLoader).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends zero-copy ArrayBuffer Transferables across all 6 high-frequency render bridges and caches fauna species', () => {
+    type CapturedPost = { payload: Record<string, unknown>; transfer: Transferable[] | undefined };
+    const makeCapturePort = () => {
+      const calls: CapturedPost[] = [];
+      const port = {
+        postMessage(payload: Record<string, unknown>, transfer?: Transferable[]) {
+          calls.push({ payload, transfer });
+        },
+        close() {},
+      } as unknown as MessagePort;
+      return { port, calls };
+    };
+
+    // 1. Fauna: single contiguous ArrayBuffer transfer + species cached after first send.
+    const faunaCap = makeCapturePort();
+    const faunaSender = createFaunaRenderSender(faunaCap.port);
+    const species = [
+      {
+        id: 0,
+        bodyPlan: 'grazer' as const,
+        bodyLengthM: 1.8,
+        shoulderHeightM: 1.1,
+        cruiseSpeedMps: 4.5,
+        baseRgb: [0.4, 0.3, 0.2] as const,
+        accentRgb: [0.8, 0.7, 0.6] as const,
+      },
+    ];
+    const batch: FaunaRenderBatch = {
+      ringKey: 'ring:fauna',
+      count: 2,
+      ts0: new Float64Array([10, 11]),
+      s: new Float32Array([12, 24]),
+      u: new Float64Array([100, -100]),
+      h: new Float32Array([5, 6]),
+      yawRad: new Float32Array([0.5, 1.5]),
+      velS: new Float32Array([1, 2]),
+      velU: new Float32Array([0, 0]),
+      gaitPhase: new Float32Array([0.2, 0.8]),
+      speciesId: new Uint16Array([0, 0]),
+      species,
+    };
+    faunaSender.send(batch);
+    faunaSender.send(batch);
+    expect(faunaCap.calls).toHaveLength(2);
+    expect(faunaCap.calls[0]?.payload.type).toBe('setBatchPacked');
+    expect(faunaCap.calls[0]?.transfer).toHaveLength(1);
+    expect(faunaCap.calls[0]?.transfer?.[0]).toBeInstanceOf(ArrayBuffer);
+    expect(faunaCap.calls[0]?.payload.species).toBe(species);
+    // Second steady-state frame omits unchanged species array!
+    expect(faunaCap.calls[1]?.payload.species).toBeUndefined();
+    expect(faunaCap.calls[1]?.transfer).toHaveLength(1);
+
+    // 2. Weather: packed transferable buffer.
+    const weatherCap = makeCapturePort();
+    createWeatherRenderSender(weatherCap.port).send('ring:wx', {
+      precipKind: 'rain',
+      precipRate: 0.72,
+      windS_mps: 12,
+      windU_mps: -3,
+      cloudCover: 0.8,
+      visibilityM: 2500,
+      stormCellDistM: Number.POSITIVE_INFINITY,
+      seasonPhase: 0.25,
+      tempC: 16.5,
+      airDensity: 1.0,
+    });
+    expect(weatherCap.calls[0]?.payload.type).toBe('setWeatherPacked');
+    expect(weatherCap.calls[0]?.transfer).toHaveLength(1);
+    expect(weatherCap.calls[0]?.transfer?.[0]).toBeInstanceOf(ArrayBuffer);
+
+    // 3. Thermal Plumes: packed transferable buffer.
+    const tpCap = makeCapturePort();
+    createThermalPlumesSender(tpCap.port).send('ring:tp', [
+      {
+        pos: { ts0: 5, s: 12, u: 30, h: 40 },
+        radiusM: 32,
+        heightM: 240,
+        peakLiftMps: 6,
+        kind: 'spire',
+      },
+    ]);
+    expect(tpCap.calls[0]?.payload.type).toBe('setPlumesPacked');
+    expect(tpCap.calls[0]?.transfer).toHaveLength(1);
+
+    // 4. Sky Trails: packed transferable buffer.
+    const stCap = makeCapturePort();
+    createSkyTrailsSender(stCap.port).send('ring:st', [
+      {
+        pos: { ts0: 1, s: 2, u: 3, h: 400 },
+        tanS: 1,
+        tanU: 0,
+        tanH: 0,
+        lengthM: 2000,
+        widthM: 18,
+        curveU: 10,
+        intensity: 1,
+        kind: 'glider',
+      },
+    ]);
+    expect(stCap.calls[0]?.payload.type).toBe('setSkyTrailsPacked');
+    expect(stCap.calls[0]?.transfer).toHaveLength(1);
+
+    // 5. Warp Streaks: packed Float32Array transferable buffer (28 bytes).
+    const wsCap = makeCapturePort();
+    createWarpStreaksSender(wsCap.port).send('ring:ws', {
+      speedMps: 450,
+      boost: 1,
+      mode: 'ship',
+    });
+    expect(wsCap.calls[0]?.payload.type).toBe('setWarpMotionPacked');
+    expect(wsCap.calls[0]?.payload.data).toBeInstanceOf(Float32Array);
+    expect(wsCap.calls[0]?.transfer).toHaveLength(1);
+    expect((wsCap.calls[0]?.transfer?.[0] as ArrayBuffer | undefined)?.byteLength).toBe(28);
+
+    // 6. Rim Aurora: packed transferable buffer.
+    const raCap = makeCapturePort();
+    createRimAuroraSender(raCap.port).send(
+      'ring:ra',
+      [
+        {
+          pos: { ts0: 2, s: 10, u: 500, h: 1200 },
+          spanS: 3200,
+          ribbonHeightM: 1600,
+          baseAltitudeM: 1400,
+          intensity: 0.9,
+          palette: 'emerald-teal',
+        },
+      ],
+      { skyLight: 0.1, eclipseBoost: 0.4, activityLevel: 0.8 },
+    );
+    expect(raCap.calls[0]?.payload.type).toBe('setAuroraPacked');
+    expect(raCap.calls[0]?.transfer).toHaveLength(1);
   });
 });

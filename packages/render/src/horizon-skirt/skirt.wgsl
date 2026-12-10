@@ -13,6 +13,11 @@ struct SkirtUniforms {
   tex: vec4<f32>,
   // xyz: atmosphere tintRGB, w: invOuterM
   tint: vec4<f32>,
+  // x: Option B O'Neill window bandPairs (0 on open rings & Option A; e.g. 3 for bands=6)
+  // y: nearFloorH (m) upper elevation clamp inside resident CDLOD terrain coverage
+  // z: nearReleaseM (m) radius where the near floor clamp begins releasing to true overview relief
+  // w: 1 when terrain-aware near-field floor clamp is active, 0 otherwise
+  band: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -28,6 +33,23 @@ override SKIRT_HAS_AIR: bool = true;
 override SKIRT_HAS_WATER: bool = true;
 
 const SKIRT_TWO_PI: f32 = 6.283185307179586;
+const SKIRT_HDR_CAP: f32 = 8.0;
+
+alias skf16 = f32;
+alias skvec3 = vec3<f32>;
+
+// NaN- and +Inf-safe hue-preserving HDR cap (SKIRT_HDR_CAP = 8.0) matching TerrainPass headroom.
+// Uses ordered comparisons (>= 0.0 and <= 1e20) rather than self-equality so Apple Metal 3 -ffast-math cannot fold NaN checks away.
+fn skirtClampHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let clean = select(
+    select(vec3<f32>(0.0), vec3<f32>(1e20), rgb > vec3<f32>(1e20)),
+    rgb,
+    (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20)),
+  );
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(1.0, SKIRT_HDR_CAP / max(peak, SKIRT_HDR_CAP), peak > SKIRT_HDR_CAP);
+  return clean * scale;
+}
 const SKIRT_PI: f32 = 3.141592653589793;
 // Stop growing downward bias beyond CDLOD terrain/water coverage (~24 km) so distant
 // 50-280 km mountain chains and ocean horizons stay at their true curved elevation.
@@ -40,6 +62,7 @@ struct VOut {
   @location(2) camRelPos: vec3<f32>,
   @location(3) cylCosSin: vec2<f32>,
   @location(4) slopeSU: vec2<f32>,
+  @location(5) sBandCoord: f32,
 };
 
 struct PrepassVOut {
@@ -48,6 +71,7 @@ struct PrepassVOut {
   @location(1) distNorm: f32,
   @location(2) cylCosSin: vec2<f32>,
   @location(3) prevUvW: vec3<f32>,
+  @location(4) sBandCoord: f32,
 };
 
 struct SkirtPrepassOut {
@@ -119,18 +143,34 @@ fn computeSkirtVert(vid: u32) -> VOut {
   let uHi = max(skirt.cam.z, skirt.cam.w);
   let du = clamp(sin(angle) * r, uLo, uHi);
 
-  let sNorm = fract(skirt.cam.x + ds * skirt.ring.x);
+  let sUnwrapped = skirt.cam.x + ds * skirt.ring.x;
+  let sNorm = fract(sUnwrapped);
   let uNorm = clamp(skirt.ring.z + du * skirt.ring.y, -1.0, 1.0);
   let uv = vec2<f32>(sNorm, uNorm * 0.5 + 0.5);
 
   let rawH = textureSampleLevel(overviewHeights, overviewSampler, uv, 0.0).r;
   var surfH = rawH;
+  var waterMask: f32 = 0.0;
   if (!SKIRT_USE_SPEC || SKIRT_HAS_WATER) {
-    let waterMask = textureSampleLevel(overviewAlbedo, overviewSampler, uv, 0.0).a;
+    waterMask = textureSampleLevel(overviewAlbedo, overviewSampler, uv, 0.0).a;
     surfH = select(rawH, max(rawH, skirt.ring.w), waterMask > 0.5);
   }
   let biasM = skirt.radial.z + min(r, SKIRT_BIAS_MAX_R_M) * skirt.radial.w;
-  let finalH = surfH - biasM;
+  // Inside TerrainPass's nearshore carved-seabed / bay zone (< 4.2 km), keep water-tagged skirt
+  // vertices well below deep carved bay floors so the coarse polar skirt can never poke through
+  // shallow coastal waters or refract as horizontal rings inside WaterPass.
+  let nearWaterSinkM =
+    smoothstep(0.12, 0.55, waterMask) * (1.0 - smoothstep(1400.0, 4200.0, r)) * 120.0;
+  var finalH = surfH - biasM - nearWaterSinkM;
+  if (skirt.band.w > 0.5) {
+    // Inside resident CDLOD terrain coverage (r <= nearReleaseM), clamp the coarse multi-km
+    // overview skirt strictly below the lowest resident terrain elevation so it never floats
+    // above valleys, lakes, or foreground trees and hijacks reversed-Z depth; smoothly release
+    // back to true overview relief across [nearReleaseM, 1.25 * nearReleaseM] for the far horizon.
+    let rRelease = max(skirt.band.z, 1.0);
+    let release = smoothstep(rRelease, max(rRelease * 1.25, rRelease + 1.0), r);
+    finalH = mix(min(finalH, skirt.band.y), finalH, release);
+  }
 
   let invRingR = 1.0 / max(1000.0, frame.ring.x);
   let theta = ds * invRingR;
@@ -155,6 +195,7 @@ fn computeSkirtVert(vid: u32) -> VOut {
   out.camRelPos = camRelPos;
   out.cylCosSin = vec2<f32>(cosTheta, sinTheta);
   out.slopeSU = vec2<f32>(0.0, 0.0);
+  out.sBandCoord = sUnwrapped * skirt.band.x;
   return out;
 }
 
@@ -175,11 +216,18 @@ fn vsPrepass(@builtin(vertex_index) vid: u32) -> PrepassVOut {
   out.cylCosSin = base.cylCosSin;
   let pc = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
   out.prevUvW = vec3<f32>(0.5 * (pc.w + pc.x), 0.5 * (pc.w - pc.y), pc.w);
+  out.sBandCoord = base.sBandCoord;
   return out;
 }
 
 @fragment
 fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
+  if (skirt.band.x > 0.0) {
+    let wPhase = fract(in.sBandCoord);
+    if (wPhase > 0.5125 && wPhase < 0.9875) {
+      discard;
+    }
+  }
   var waterWeight: f32 = 0.0;
   if (!SKIRT_USE_SPEC || SKIRT_HAS_WATER) {
     let maxMip = max(skirt.tex.z, 0.0);
@@ -209,6 +257,12 @@ fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
+  if (skirt.band.x > 0.0) {
+    let wPhase = fract(in.sBandCoord);
+    if (wPhase > 0.5125 && wPhase < 0.9875) {
+      discard;
+    }
+  }
   let maxMip = max(skirt.tex.z, 0.0);
   let lod = clamp(in.distNorm * maxMip * 0.75, 0.0, maxMip);
   let ov = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, lod);
@@ -216,7 +270,26 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let waterWeight = select(0.0, skirtWaterWeight(ov.a), !SKIRT_USE_SPEC || SKIRT_HAS_WATER);
 
   let sunDir = frame.sunDir.xyz;
-  let sunVis = max(frame.sunDir.w, 0.0);
+  let rawSunVis = frame.sunDir.w;
+  let sunVis = select(
+    select(0.0, 1.0, rawSunVis > 1.0),
+    rawSunVis,
+    rawSunVis >= 0.0 && rawSunVis <= 1.0,
+  );
+  let rawSun = frame.sunColor.rgb;
+  let sunCol = select(
+    select(vec3<f32>(0.0), vec3<f32>(1e12), rawSun > vec3<f32>(1e12)),
+    rawSun,
+    (rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12)),
+  );
+  let sunColH = skvec3(min(sunCol, vec3<f32>(16.0)));
+  let rawTint = skirt.tint.xyz;
+  let safeTint = select(
+    select(vec3<f32>(0.0), vec3<f32>(16.0), rawTint > vec3<f32>(16.0)),
+    rawTint,
+    (rawTint >= vec3<f32>(0.0)) & (rawTint <= vec3<f32>(16.0)),
+  );
+  let tintH = skvec3(safeTint);
   let hasAir = select(skirt.tex.w, select(0.0, 1.0, SKIRT_HAS_AIR), SKIRT_USE_SPEC);
   let nightFill = vec3<f32>(0.008, 0.011, 0.018);
   var skyLight: f32 = 0.0;
@@ -225,13 +298,19 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let n = skirtWorldNormalFromSlopes(in.slopeSU, waterWeight, in.cylCosSin);
     let ndl = max(dot(n, sunDir), 0.0);
     skyLight = clamp(sunDir.z * 2.5 + 0.18, 0.0, 1.0) * sunVis;
-    let sunTerm = frame.sunColor.rgb * (sunVis * (0.16 + 0.84 * ndl) * 1.1);
-    let skyBounce = skirt.tint.xyz * (skyLight * 0.14 * hasAir);
+    let sunTerm = sunCol * (sunVis * (0.16 + 0.84 * ndl) * 1.1);
+    let skyBounce = vec3<f32>(tintH * skf16(skyLight * 0.14 * hasAir));
     totalLight = sunTerm + skyBounce + nightFill;
   }
 
+  // Subtle slope-driven relief boost on far land harmonizes the 24..280 km skirt with
+  // TerrainPass's extended macro relief when flying at altitude.
+  let slopeMag = clamp(length(in.slopeSU), 0.0, 0.85);
+  let reliefLift = 1.0 + (slopeMag - 0.12) * 0.24 * (1.0 - waterWeight);
+  let landAlbedo = albedo * clamp(reliefLift, 0.88, 1.18);
+
   // Output un-hazed linear scene radiance matching TerrainPass so AtmospherePass applies haze once.
-  let landColor = albedo * totalLight;
+  let landColor = landAlbedo * totalLight;
   var colour = landColor;
 
   // Seamless reflective ocean horizon beyond WaterPass (14-16 km) out to 280 km:
@@ -258,18 +337,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let R = (2.0 * rawNdotV) * nw - V;
         let rUp = clamp(dot(R, nw), 0.0, 1.0);
         let omr = max(1.0 - rUp, 0.0);
-        let horizonLift = select(0.0, pow(max(omr, 1e-6), 2.2), omr > 1e-6);
+        let horizonLift = select(0.0, exp2(log2(max(omr, 1e-6)) * 2.2), omr > 1e-6);
         // Calibrated to match WaterPass sky probe & TerrainPass distant ocean reflection (#1319)
         // without over-bright pale-cyan horizon boost or glowing night water.
-        let skyZen = skirt.tint.xyz * 0.52;
-        let skyHor = mix(vec3<f32>(0.54, 0.64, 0.80), skirt.tint.xyz * 1.05, 0.50);
-        let skyBase = mix(skyZen, skyHor, horizonLift);
+        let skyZenH = tintH * skf16(0.52);
+        let skyHorH = mix(skvec3(skf16(0.54), skf16(0.64), skf16(0.80)), tintH * skf16(1.05), skf16(0.50));
+        let skyBaseH = mix(skyZenH, skyHorH, skf16(horizonLift));
         let sunDot = max(dot(R, sunDir), 0.0);
         let sunDot2 = sunDot * sunDot;
         let sunFwd = (sunDot2 * sunDot2 * sunDot2) * sunVis;
-        let sunTint = mix(vec3<f32>(1.0), frame.sunColor.rgb, 0.45);
+        let sunTintH = mix(skvec3(skf16(1.0)), sunColH, skf16(0.45));
         let skyReflDay =
-          (skyBase * sunTint * (0.14 + 0.86 * skyLight) + frame.sunColor.rgb * (sunFwd * 0.28)) *
+          (vec3<f32>(skyBaseH * sunTintH * skf16(0.14 + 0.86 * skyLight)) + sunCol * (sunFwd * 0.28)) *
           hasAir;
         skyRefl = mix(skyReflNight, skyReflDay, smoothstep(0.0, 0.15, sunVis));
       }
@@ -286,7 +365,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           let a2 = a * a;
           let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
           let ggxD = a2 / (SKIRT_PI * denom * denom);
-          waterGlint = frame.sunColor.rgb * (min(ggxD * fresnel * ndotlW * 0.40, 4.0) * sunVis);
+          waterGlint = sunCol * (min(ggxD * fresnel * ndotlW * 0.40, 4.0) * sunVis);
         }
       }
     }
@@ -296,5 +375,5 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     colour = mix(landColor, waterColor, waterWeight);
   }
 
-  return vec4<f32>(colour, 1.0);
+  return vec4<f32>(skirtClampHdr(colour), 1.0);
 }

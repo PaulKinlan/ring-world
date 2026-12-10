@@ -604,4 +604,29 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     readBuf.destroy();
     expect(visShadowed, 'ridge shadow survives same-frame layer-0 eviction').toBeLessThan(0.15);
   });
+
+  it('reports usingF16 matching adapter shader-f16 support and resets cleanly on destroy', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { gpu } = await getSharedGpu();
+    const { device } = gpu;
+    const gpuErrors: string[] = [];
+    activeGpuErrors = gpuErrors;
+    const ring = debugRing();
+    const resources = ShadowResources.for(device);
+    const part = new HeightfieldPart();
+    cleanups.push(() => {
+      part.destroy();
+      resources.destroy();
+    });
+    expect(part.usingF16).toBe(false);
+    expect(part.lastUsedF16).toBe(false);
+    part.init(device, ring, resources);
+    expect(part.usingF16).toBe(device.features.has('shader-f16'));
+    expect(part.lastUsedF16).toBe(part.usingF16);
+    await device.queue.onSubmittedWorkDone();
+    expect(gpuErrors).toEqual([]);
+    part.destroy();
+    expect(part.usingF16).toBe(false);
+    expect(part.lastUsedF16).toBe(false);
+  });
 });

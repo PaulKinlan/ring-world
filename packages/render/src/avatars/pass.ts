@@ -12,32 +12,35 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import {
+  AVATAR_HDR_CAP,
   AVATAR_INSTANCE_FLOATS,
+  AVATAR_ONEILL_SEAM_MARGIN,
   AVATAR_STORAGE_BYTES,
   AVATAR_STORAGE_FLOATS,
   AVATAR_UNIFORM_BYTES,
   AVATAR_UNIFORM_FLOATS,
   type AvatarRenderInput,
   type AvatarSkipReason,
+  avatarOneillBandPairCount,
   EXPLORER_AVATARS_FLAG,
   EXPLORER_AVATARS_PASS_ORDER,
+  isAvatarPosInOneillWindow,
   packExplorerAvatarsInto,
 } from './avatars.ts';
 import avatarsBodyWgsl from './avatars.wgsl?raw';
 
 // Standard WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.
-const GPU_STAGE_VERTEX = 0x1;
-const GPU_STAGE_FRAGMENT = 0x2;
-const GPU_USAGE_COPY_DST = 0x08;
-const GPU_USAGE_UNIFORM = 0x40;
-const GPU_USAGE_STORAGE = 0x80;
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+const GPU_USAGE_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x08;
+const GPU_USAGE_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x40;
+const GPU_USAGE_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x80;
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -48,15 +51,47 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export const flag = EXPLORER_AVATARS_FLAG;
-export { EXPLORER_AVATARS_PASS_ORDER };
+export {
+  AVATAR_HDR_CAP,
+  AVATAR_ONEILL_SEAM_MARGIN,
+  avatarOneillBandPairCount,
+  EXPLORER_AVATARS_PASS_ORDER,
+  isAvatarPosInOneillWindow,
+};
 
-export const EXPLORER_AVATARS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${avatarsBodyWgsl}`;
+const AVATAR_F32_ALIASES = ['alias avf16 = f32;', 'alias avvec3 = vec3<f32>;'].join('\n');
+const AVATAR_F16_ALIASES = ['enable f16;', 'alias avf16 = f16;', 'alias avvec3 = vec3<f16>;'].join(
+  '\n',
+);
+
+/** Builds composed `ExplorerAvatarsPass` WGSL with optional hardware `shader-f16` ALU. */
+export function buildExplorerAvatarsShaderWgsl(useF16 = false): string {
+  return `${useF16 ? AVATAR_F16_ALIASES : AVATAR_F32_ALIASES}\n${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${avatarsBodyWgsl}`;
+}
+
+export const EXPLORER_AVATARS_SHADER_WGSL = buildExplorerAvatarsShaderWgsl(false);
+export const EXPLORER_AVATARS_SHADER_F16_WGSL = buildExplorerAvatarsShaderWgsl(true);
+
+export interface ExplorerAvatarsPassOptions {
+  readonly active?: boolean;
+  readonly hideAgents?: boolean;
+  readonly reducedMotion?: boolean;
+}
 
 export type ExplorerAvatarsPassSkipReason =
   | AvatarSkipReason
   | 'uninitialized'
   | 'inactive'
   | 'zero-viewport';
+
+function compileAvatarPipeline(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  return typeof device.createRenderPipelineAsync === 'function'
+    ? device.createRenderPipelineAsync(desc)
+    : Promise.resolve(device.createRenderPipeline(desc));
+}
 
 export class ExplorerAvatarsPass implements RenderPass {
   readonly name = 'explorer-avatars';
@@ -77,10 +112,16 @@ export class ExplorerAvatarsPass implements RenderPass {
   #active = true;
   #hideAgents = false;
   #reducedMotion = false;
+  #usingF16 = false;
+  #lastUsedF16 = false;
   #avatars: readonly AvatarRenderInput[] = [];
 
   readonly #uniforms = new Float32Array(AVATAR_UNIFORM_FLOATS);
   readonly #storage = new Float32Array(AVATAR_STORAGE_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(AVATAR_UNIFORM_FLOATS);
+  readonly #lastUploadedStorage = new Float32Array(AVATAR_STORAGE_FLOATS);
+  #uniformsUploaded = false;
+  #lastUploadedStorageFloats = -1;
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -92,15 +133,29 @@ export class ExplorerAvatarsPass implements RenderPass {
   lastHumanCount = 0;
   lastAgentCount = 0;
   lastAgentEmblemCount = 0;
+  lastUploadedBytes = 0;
   lastCoalesced = false;
   lastActive = false;
   lastSkipReason: ExplorerAvatarsPassSkipReason = 'uninitialized';
 
-  constructor() {
+  constructor(opts: ExplorerAvatarsPassOptions = {}) {
+    if (opts.active !== undefined) this.#active = Boolean(opts.active);
+    if (opts.hideAgents !== undefined) this.#hideAgents = Boolean(opts.hideAgents);
+    if (opts.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
     this.#passDesc = {
       label: 'explorer-avatars',
       colorAttachments: [this.#colorAttachment],
     };
+  }
+
+  /** Whether the active GPU pipelines were compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Mirror of `usingF16` for uniform render-pass diagnostics (reset in `destroy()`). */
+  get lastUsedF16(): boolean {
+    return this.#lastUsedF16;
   }
 
   get active(): boolean {
@@ -140,9 +195,10 @@ export class ExplorerAvatarsPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const module = device.createShaderModule({
-      label: 'explorer-avatars',
-      code: EXPLORER_AVATARS_SHADER_WGSL,
+      label: hasF16 ? 'explorer-avatars.f16' : 'explorer-avatars',
+      code: hasF16 ? EXPLORER_AVATARS_SHADER_F16_WGSL : EXPLORER_AVATARS_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'explorer-avatars',
@@ -162,32 +218,50 @@ export class ExplorerAvatarsPass implements RenderPass {
       ],
     });
 
-    const pipelineDesc: GPURenderPipelineDescriptor = {
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const targets: GPUColorTargetState[] = [
+      {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      },
+    ];
+    const depthlessDesc: GPURenderPipelineDescriptor = {
       label: 'explorer-avatars',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs', constants: { AV_HW_DEPTH: 0 } },
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
+        constants: { AV_HW_DEPTH: 0 },
+        targets,
       },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     };
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    const roDesc: GPURenderPipelineDescriptor = {
+      ...depthlessDesc,
+      label: 'explorer-avatars (ro-depth, hw-z)',
+      vertex: { module, entryPoint: 'vs', constants: { AV_HW_DEPTH: 1 } },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: { AV_HW_DEPTH: 1 },
+        targets,
+      },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      },
+    };
+    const [depthless, readOnlyDepth] = await Promise.all([
+      compileAvatarPipeline(device, depthlessDesc),
+      compileAvatarPipeline(device, roDesc),
+    ]);
+    if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
@@ -210,11 +284,13 @@ export class ExplorerAvatarsPass implements RenderPass {
     }
 
     this.#device = device;
+    this.#usingF16 = hasF16;
+    this.#lastUsedF16 = hasF16;
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
     this.#storageBuffer = storageBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#pipeline = depthless;
+    this.#readOnlyDepthPipeline = readOnlyDepth;
   }
 
   setRing(ring: RingSpec): void {
@@ -226,6 +302,7 @@ export class ExplorerAvatarsPass implements RenderPass {
     this.lastHumanCount = 0;
     this.lastAgentCount = 0;
     this.lastAgentEmblemCount = 0;
+    this.lastUploadedBytes = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
 
@@ -233,7 +310,7 @@ export class ExplorerAvatarsPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
-    const ring = this.#ring;
+    const ring = ctx?.ring ?? this.#ring;
     if (
       !device ||
       !pipeline ||
@@ -243,7 +320,6 @@ export class ExplorerAvatarsPass implements RenderPass {
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.depthView ||
-      !ctx.colorView ||
       !ctx.encoder
     ) {
       this.lastSkipReason = 'uninitialized';
@@ -283,23 +359,66 @@ export class ExplorerAvatarsPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
-    device.queue.writeBuffer(
-      storageBuffer,
-      0,
-      this.#storage.subarray(0, packed.instances * AVATAR_INSTANCE_FLOATS),
-    );
+    if (!this.#layout) return;
+
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const colorView = ctx.colorView;
+    if (!sharedPipe && (!colorView || typeof ctx.encoder.beginRenderPass !== 'function')) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    let uploadedBytes = 0;
+    let uniformsDirty = !this.#uniformsUploaded;
+    if (!uniformsDirty) {
+      for (let i = 0; i < AVATAR_UNIFORM_FLOATS; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+      this.#lastUploadedUniforms.set(this.#uniforms);
+      this.#uniformsUploaded = true;
+      uploadedBytes += AVATAR_UNIFORM_BYTES;
+    }
+
+    const storageFloats = packed.instances * AVATAR_INSTANCE_FLOATS;
+    let storageDirty = storageFloats !== this.#lastUploadedStorageFloats;
+    if (!storageDirty) {
+      for (let i = 0; i < storageFloats; i++) {
+        if (this.#storage[i] !== this.#lastUploadedStorage[i]) {
+          storageDirty = true;
+          break;
+        }
+      }
+    }
+    if (storageDirty) {
+      const storageBytes = storageFloats * 4;
+      device.queue.writeBuffer(
+        storageBuffer,
+        0,
+        this.#storage.buffer,
+        this.#storage.byteOffset,
+        storageBytes,
+      );
+      this.#lastUploadedStorage.set(this.#storage.subarray(0, storageFloats), 0);
+      this.#lastUploadedStorageFloats = storageFloats;
+      uploadedBytes += storageBytes;
+    }
+    this.lastUploadedBytes = uploadedBytes;
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'explorer-avatars',
-        layout,
+        layout: this.#layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: uniformBuffer } },
@@ -311,10 +430,8 @@ export class ExplorerAvatarsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, packed.instances);
@@ -328,10 +445,15 @@ export class ExplorerAvatarsPass implements RenderPass {
       return;
     }
 
+    if (!colorView) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
     let rp: GPURenderPassEncoder | null = null;
     try {
-      this.#colorAttachment.view = ctx.colorView;
+      this.#colorAttachment.view = colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, packed.instances);
@@ -346,6 +468,7 @@ export class ExplorerAvatarsPass implements RenderPass {
     this.lastHumanCount = packed.humanCount;
     this.lastAgentCount = packed.agentCount;
     this.lastAgentEmblemCount = packed.agentEmblems;
+    this.lastCoalesced = false;
     this.lastActive = true;
     this.lastSkipReason = 'ok';
   }
@@ -354,6 +477,10 @@ export class ExplorerAvatarsPass implements RenderPass {
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     this.#initToken++;
+    this.#usingF16 = false;
+    this.#lastUsedF16 = false;
+    this.#uniformsUploaded = false;
+    this.#lastUploadedStorageFloats = -1;
     this.#uniformBuffer = null;
     this.#storageBuffer = null;
     this.#pipeline = null;
@@ -368,6 +495,7 @@ export class ExplorerAvatarsPass implements RenderPass {
     this.lastHumanCount = 0;
     this.lastAgentCount = 0;
     this.lastAgentEmblemCount = 0;
+    this.lastUploadedBytes = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
     this.lastSkipReason = 'uninitialized';
@@ -376,5 +504,8 @@ export class ExplorerAvatarsPass implements RenderPass {
   }
 }
 
-const createExplorerAvatarsPass: RenderPassFactory = () => new ExplorerAvatarsPass();
-export default createExplorerAvatarsPass;
+export function createExplorerAvatarsPass(opts?: ExplorerAvatarsPassOptions): ExplorerAvatarsPass {
+  return new ExplorerAvatarsPass(opts);
+}
+const defaultFactory: RenderPassFactory = () => new ExplorerAvatarsPass();
+export default defaultFactory;

@@ -6,15 +6,19 @@ import type { Panel, PanelInstance } from '../../types.ts';
 import {
   A11Y_CAPTION_SCALE_MAX,
   A11Y_CAPTION_SCALE_MIN,
+  A11Y_ONE_HANDED_PRESETS,
   A11Y_SCALE_PRESETS,
   A11Y_SETTINGS_CHANGE_EVENT,
   A11Y_SETTINGS_EVENT,
   A11Y_SETTINGS_READY_EVENT,
+  A11Y_SURVEY_AIM_ASSIST_OPTIONS,
   A11Y_UI_SCALE_MAX,
   A11Y_UI_SCALE_MIN,
   A11Y_UI_SCALE_STEP,
+  type A11yOneHandedPreset,
   type A11yPreferences,
   type A11ySettingsPanelDetail,
+  type A11ySurveyAimAssist,
   applyA11yPreferencesToHost,
   clampA11yScale,
   clampCaptionScale,
@@ -24,13 +28,19 @@ import {
   normalizeA11yPreferences,
   normalizeA11ySettingsDetail,
   saveA11yPreferences,
+  surveyAimAssistDeg,
 } from './types.ts';
 
-type BooleanPrefKey = 'highContrast' | 'reducedMotion' | 'softenFlashes' | 'monoAudio';
+type BooleanPrefKey =
+  | 'highContrast'
+  | 'reducedMotion'
+  | 'softenFlashes'
+  | 'monoAudio'
+  | 'holdToToggleInput';
 
 const STYLE_ID = 'aw-a11y-settings-style';
 
-const CSS = `
+export const A11Y_SETTINGS_CSS = `
 .aw-panel.aw-p-a11y-settings {
   padding: 0;
   background: transparent;
@@ -39,7 +49,10 @@ const CSS = `
   backdrop-filter: none;
 }
 .aw-panel.aw-p-a11y-settings[hidden],
+.aw-clean .aw-panel.aw-p-a11y-settings,
 html.aw-clean .aw-panel.aw-p-a11y-settings,
+body.aw-clean .aw-panel.aw-p-a11y-settings,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-a11y-settings,
 .aw-ui.aw-clean .aw-panel.aw-p-a11y-settings {
   display: none;
 }
@@ -66,7 +79,7 @@ button.aw-a11y-open:hover:not(:disabled) {
   border-color: #baefff;
 }
 dialog.aw-a11y-dialog {
-  width: min(35rem, calc(100vw - 2rem));
+  width: min(35rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.15rem;
@@ -77,6 +90,25 @@ dialog.aw-a11y-dialog {
   box-shadow: 0 22px 48px rgb(0 0 0 / 0.72);
   overflow-y: auto;
   font-size: calc(0.84rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-a11y-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
@@ -148,6 +180,19 @@ button.aw-a11y-toggle[aria-pressed="true"] {
   padding: 0.65rem 0;
   border-top: 1px solid #2b3850;
 }
+.aw-a11y-section-title {
+  margin: 0;
+  font-size: 0.8em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #cbd7ea;
+}
+.aw-a11y-hint {
+  margin: 0;
+  font-size: 0.78em;
+  color: #cbd7ea;
+}
 .aw-a11y-row {
   display: flex;
   align-items: center;
@@ -185,6 +230,20 @@ button.aw-a11y-toggle[aria-pressed="true"] {
   width: 100%;
   accent-color: #ffc872;
 }
+.aw-ui button.aw-a11y-open:focus-visible,
+.aw-ui button.aw-a11y-close:focus-visible,
+.aw-ui button.aw-a11y-reset:focus-visible,
+.aw-ui button.aw-a11y-preset:focus-visible,
+.aw-ui button.aw-a11y-toggle:focus-visible,
+button.aw-a11y-open:focus-visible,
+button.aw-a11y-close:focus-visible,
+button.aw-a11y-reset:focus-visible,
+button.aw-a11y-preset:focus-visible,
+button.aw-a11y-toggle:focus-visible,
+.aw-a11y-range:focus-visible {
+  outline: 2px solid #93e5ff;
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   dialog.aw-a11y-dialog,
   .aw-ui button.aw-a11y-open,
@@ -203,31 +262,120 @@ button.aw-a11y-toggle[aria-pressed="true"] {
     color: CanvasText;
     border: 2px solid ButtonText;
   }
+  .aw-a11y-title,
+  .aw-a11y-sub,
+  .aw-a11y-section-title,
+  .aw-a11y-hint,
+  .aw-a11y-label,
+  .aw-a11y-val {
+    color: CanvasText;
+  }
   .aw-ui button.aw-a11y-open,
+  button.aw-a11y-open,
+  .aw-ui button.aw-a11y-open:hover:not(:disabled),
+  button.aw-a11y-open:hover:not(:disabled),
   .aw-ui button.aw-a11y-close,
+  button.aw-a11y-close,
+  .aw-ui button.aw-a11y-close:hover:not(:disabled),
+  button.aw-a11y-close:hover:not(:disabled),
   .aw-ui button.aw-a11y-reset,
+  button.aw-a11y-reset,
+  .aw-ui button.aw-a11y-reset:hover:not(:disabled),
+  button.aw-a11y-reset:hover:not(:disabled),
   .aw-ui button.aw-a11y-preset,
-  .aw-ui button.aw-a11y-toggle {
+  button.aw-a11y-preset,
+  .aw-ui button.aw-a11y-preset:hover:not(:disabled),
+  button.aw-a11y-preset:hover:not(:disabled),
+  .aw-ui button.aw-a11y-toggle,
+  button.aw-a11y-toggle,
+  .aw-ui button.aw-a11y-toggle:hover:not(:disabled),
+  button.aw-a11y-toggle:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
+    box-shadow: none;
   }
   .aw-ui button.aw-a11y-preset[aria-pressed="true"],
-  .aw-ui button.aw-a11y-toggle[aria-pressed="true"] {
+  button.aw-a11y-preset[aria-pressed="true"],
+  .aw-ui button.aw-a11y-preset[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-a11y-preset[aria-pressed="true"]:hover:not(:disabled),
+  .aw-ui button.aw-a11y-toggle[aria-pressed="true"],
+  button.aw-a11y-toggle[aria-pressed="true"],
+  .aw-ui button.aw-a11y-toggle[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-a11y-toggle[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-a11y-open:focus-visible,
+  .aw-ui button.aw-a11y-close:focus-visible,
+  .aw-ui button.aw-a11y-reset:focus-visible,
+  .aw-ui button.aw-a11y-preset:focus-visible,
+  .aw-ui button.aw-a11y-toggle:focus-visible,
+  button.aw-a11y-open:focus-visible,
+  button.aw-a11y-close:focus-visible,
+  button.aw-a11y-reset:focus-visible,
+  button.aw-a11y-preset:focus-visible,
+  button.aw-a11y-toggle:focus-visible,
+  .aw-a11y-range:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
+const CSS = A11Y_SETTINGS_CSS;
 
-function injectStyle(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
+interface StyleEntry {
+  style: HTMLStyleElement;
+  refs: number;
+}
+
+const STYLE_REFS = new WeakMap<Document, StyleEntry>();
+
+function acquireStyle(doc: Document): boolean {
+  if (!doc || typeof doc.getElementById !== 'function') return false;
+  const existing = STYLE_REFS.get(doc);
+  if (existing) {
+    existing.refs++;
+    if (!existing.style.isConnected) {
+      const parent = doc.head ?? doc.documentElement;
+      parent?.appendChild(existing.style);
+    }
+    return true;
+  }
+  const existingEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (existingEl) {
+    STYLE_REFS.set(doc, { style: existingEl, refs: 1 });
+    return true;
+  }
+  const parent = doc.head ?? doc.documentElement;
+  if (!parent) return false;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  (doc.head ?? doc.documentElement).appendChild(style);
+  parent.appendChild(style);
+  STYLE_REFS.set(doc, { style, refs: 1 });
+  return true;
+}
+
+function releaseStyle(doc: Document): void {
+  const entry = STYLE_REFS.get(doc);
+  if (!entry) return;
+  entry.refs--;
+  if (entry.refs <= 0) {
+    STYLE_REFS.delete(doc);
+    entry.style.remove?.();
+  }
+}
+
+function readSafeStorage(win: Window | null | undefined): Storage | null {
+  try {
+    return win?.localStorage ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function resolveUiRoot(host: HTMLElement): HTMLElement | null {
@@ -258,9 +406,10 @@ export function mountA11ySettingsPanel(
   host.replaceChildren();
 
   let built = false;
+  let ownsStyle = false;
   let destroyed = false;
   let active = false;
-  let prefs: A11yPreferences = loadA11yPreferences(win?.localStorage);
+  let prefs: A11yPreferences = loadA11yPreferences(readSafeStorage(win));
   let returnFocusEl: HTMLElement | null = null;
 
   let openBtn: HTMLButtonElement | null = null;
@@ -276,9 +425,13 @@ export function mountA11ySettingsPanel(
   let effectsVal: HTMLElement | null = null;
   let uiGainInput: HTMLInputElement | null = null;
   let uiGainVal: HTMLElement | null = null;
+  let surveyAssistVal: HTMLElement | null = null;
+  let oneHandedHintEl: HTMLElement | null = null;
   let liveEl: HTMLElement | null = null;
   const presetBtns = new Map<number, HTMLButtonElement>();
   const toggleBtns = new Map<BooleanPrefKey, HTMLButtonElement>();
+  const surveyAssistBtns = new Map<A11ySurveyAimAssist, HTMLButtonElement>();
+  const oneHandedBtns = new Map<A11yOneHandedPreset, HTMLButtonElement>();
 
   function syncDomAndHost(announceText?: string): void {
     applyA11yPreferencesToHost(resolveUiRoot(host), prefs);
@@ -303,40 +456,76 @@ export function mountA11ySettingsPanel(
     for (const [key, btn] of toggleBtns) {
       setAttr(btn, 'aria-pressed', prefs[key] ? 'true' : 'false');
     }
+    const activeAssist: A11ySurveyAimAssist = prefs.surveyAimAssist ?? 'off';
+    if (surveyAssistVal) {
+      const deg = surveyAimAssistDeg(activeAssist);
+      setText(surveyAssistVal, deg > 0 ? `${deg}° snap` : 'Off');
+    }
+    for (const [id, btn] of surveyAssistBtns) {
+      setAttr(btn, 'aria-pressed', id === activeAssist ? 'true' : 'false');
+    }
+    const activeOneHanded: A11yOneHandedPreset = prefs.oneHandedPreset ?? 'standard';
+    for (const [id, btn] of oneHandedBtns) {
+      setAttr(btn, 'aria-pressed', id === activeOneHanded ? 'true' : 'false');
+    }
+    if (oneHandedHintEl) {
+      const preset = A11Y_ONE_HANDED_PRESETS.find((p) => p.id === activeOneHanded);
+      setText(oneHandedHintEl, preset?.hint ?? '');
+    }
     if (announceText && liveEl) {
       setText(liveEl, announceText);
     }
   }
 
   function updatePreferences(patch: Partial<A11yPreferences>, announceText?: string): void {
+    if (destroyed) return;
     prefs = normalizeA11yPreferences({ ...prefs, ...patch });
-    saveA11yPreferences(win?.localStorage, prefs);
+    saveA11yPreferences(readSafeStorage(win), prefs);
     syncDomAndHost(announceText);
-    doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, { detail: prefs }));
+    try {
+      doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, { detail: prefs }));
+    } catch {
+      // Isolate preference change listener failures from a11y controls.
+    }
   }
 
   function closeDialog(): void {
     if (!dialog) return;
-    if (dialog.open) {
-      if (typeof dialog.close === 'function') dialog.close();
-      else dialog.removeAttribute('open');
+    if (dialog.open || dialog.hasAttribute('open')) {
+      if (typeof dialog.close === 'function' && dialog.open) {
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute('open');
+        }
+      } else {
+        dialog.removeAttribute('open');
+      }
     }
     const target = returnFocusEl;
     returnFocusEl = null;
-    if (target?.isConnected && typeof target.focus === 'function') {
+    if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
       target.focus();
     }
   }
 
   function openDialog(): void {
-    if (!dialog) return;
+    if (destroyed || !dialog) return;
     if (!dialog.open) {
       returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
-      if (opts?.exitPointerLock) opts.exitPointerLock();
-      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
-        doc.exitPointerLock();
+      try {
+        if (opts?.exitPointerLock) opts.exitPointerLock();
+        else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+          doc.exitPointerLock();
+        }
+      } catch {
+        // Ignore pointer lock exit errors when opening modal.
       }
-      opts?.releaseGameInput?.();
+      try {
+        opts?.releaseGameInput?.();
+      } catch {
+        // Ignore input release errors when opening modal.
+      }
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -375,7 +564,7 @@ export function mountA11ySettingsPanel(
   function buildDom(): void {
     if (built) return;
     built = true;
-    injectStyle(doc);
+    ownsStyle = acquireStyle(doc);
 
     openSpan = h('span', undefined, 'A11y · 100%') as HTMLSpanElement;
     openBtn = h(
@@ -500,6 +689,90 @@ export function mountA11ySettingsPanel(
     uiGainInput = uiCtrl.input;
     uiGainVal = uiCtrl.valEl;
 
+    const motorToggleBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-a11y-toggle',
+        'data-pref': 'holdToToggleInput',
+        'aria-pressed': 'false',
+      },
+      'Toggle Sprint & Survey (instead of Hold)',
+    ) as HTMLButtonElement;
+    motorToggleBtn.addEventListener('click', () => {
+      const nextVal = !prefs.holdToToggleInput;
+      updatePreferences(
+        { holdToToggleInput: nextVal },
+        `Toggle sprint and survey ${nextVal ? 'enabled' : 'disabled'}`,
+      );
+    });
+    toggleBtns.set('holdToToggleInput', motorToggleBtn);
+
+    surveyAssistVal = h('span', { class: 'aw-a11y-val' }, 'Off');
+    const surveyAssistGroup = h('div', {
+      class: 'aw-a11y-presets',
+      role: 'group',
+      'aria-label': 'Survey Aim-Assist Snap Radius',
+    });
+    for (const opt of A11Y_SURVEY_AIM_ASSIST_OPTIONS) {
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-a11y-preset',
+          'data-survey-assist': opt.id,
+          'aria-pressed': 'false',
+        },
+        opt.label,
+      ) as HTMLButtonElement;
+      btn.addEventListener('click', () => {
+        updatePreferences({ surveyAimAssist: opt.id }, `Survey aim-assist set to ${opt.label}`);
+      });
+      surveyAssistBtns.set(opt.id, btn);
+      surveyAssistGroup.appendChild(btn);
+    }
+
+    const oneHandedGroup = h('div', {
+      class: 'aw-a11y-presets',
+      role: 'group',
+      'aria-label': 'One-Handed Keyboard Preset',
+    });
+    for (const preset of A11Y_ONE_HANDED_PRESETS) {
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-a11y-preset',
+          'data-one-handed': preset.id,
+          'aria-pressed': 'false',
+        },
+        preset.label,
+      ) as HTMLButtonElement;
+      btn.addEventListener('click', () => {
+        updatePreferences({ oneHandedPreset: preset.id }, `Keyboard preset set to ${preset.label}`);
+      });
+      oneHandedBtns.set(preset.id, btn);
+      oneHandedGroup.appendChild(btn);
+    }
+    oneHandedHintEl = h('p', { class: 'aw-a11y-hint' }, A11Y_ONE_HANDED_PRESETS[0]?.hint ?? '');
+
+    const motorSection = h(
+      'div',
+      { class: 'aw-a11y-section' },
+      h('h3', { class: 'aw-a11y-section-title' }, 'Motor & Input'),
+      motorToggleBtn,
+      h(
+        'div',
+        { class: 'aw-a11y-row' },
+        h('span', { class: 'aw-a11y-label' }, 'Survey Aim-Assist Snap Radius'),
+        surveyAssistVal,
+      ),
+      surveyAssistGroup,
+      h('span', { class: 'aw-a11y-label' }, 'One-Handed Keyboard Preset'),
+      oneHandedGroup,
+      oneHandedHintEl,
+    );
+
     liveEl = h('div', { class: 'aw-sr-only', 'aria-live': 'polite' }, '');
 
     dialog = doc.createElement('dialog');
@@ -517,11 +790,12 @@ export function mountA11ySettingsPanel(
       h(
         'p',
         { class: 'aw-a11y-sub' },
-        'UI scaling, high-contrast scrim boost, motion & flash safety, and audio clarity.',
+        'UI scaling, high-contrast scrim boost, motion & flash safety, audio clarity, and motor controls.',
       ),
     );
     dialog.appendChild(h('div', { class: 'aw-a11y-section' }, uiScaleControl.row, presetsEl));
     dialog.appendChild(h('div', { class: 'aw-a11y-section' }, togglesWrap));
+    dialog.appendChild(motorSection);
     dialog.appendChild(
       h(
         'div',
@@ -561,13 +835,22 @@ export function mountA11ySettingsPanel(
   }
 
   function onSettingsEvent(ev: Event): void {
+    if (destroyed || !ev || typeof ev !== 'object') return;
     const clean = normalizeA11ySettingsDetail((ev as CustomEvent).detail);
     if (!clean) return;
     applySnapshot(clean);
   }
 
-  doc.addEventListener(A11Y_SETTINGS_EVENT, onSettingsEvent);
-  doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_READY_EVENT));
+  try {
+    doc.addEventListener(A11Y_SETTINGS_EVENT, onSettingsEvent);
+  } catch {
+    // Ignore host document listener attachment failures.
+  }
+  try {
+    doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_READY_EVENT));
+  } catch {
+    // Isolate ready handshake listener failures.
+  }
 
   return {
     applySnapshot,
@@ -578,10 +861,19 @@ export function mountA11ySettingsPanel(
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      doc.removeEventListener(A11Y_SETTINGS_EVENT, onSettingsEvent);
+      built = false;
+      try {
+        doc.removeEventListener(A11Y_SETTINGS_EVENT, onSettingsEvent);
+      } catch {
+        // Ignore host document listener removal failures.
+      }
       closeDialog();
       host.replaceChildren();
       host.hidden = true;
+      if (ownsStyle) {
+        ownsStyle = false;
+        releaseStyle(doc);
+      }
       openBtn = null;
       openSpan = null;
       dialog = null;
@@ -595,9 +887,13 @@ export function mountA11ySettingsPanel(
       effectsVal = null;
       uiGainInput = null;
       uiGainVal = null;
+      surveyAssistVal = null;
+      oneHandedHintEl = null;
       liveEl = null;
       presetBtns.clear();
       toggleBtns.clear();
+      surveyAssistBtns.clear();
+      oneHandedBtns.clear();
       returnFocusEl = null;
     },
   };

@@ -9,11 +9,15 @@ import {
 } from './geometry.ts';
 import {
   buildOneillCylinderRingSpec,
+  encodeOneillWallSentinel,
   intersectEndCaps,
+  intersectExternalSolarMirror,
   isCappedCylinder,
+  isOneillWindowStrip,
   ONEILL_CYLINDER_PRESETS,
   ringEndsOf,
   SKY_ENDCAP_SENTINEL,
+  windowBandPairCount,
 } from './oneill.ts';
 import { skyPresetById } from './presets.ts';
 
@@ -141,5 +145,78 @@ describe('render/sky O’Neill cylinder end-cap geometry & presets (#2219)', () 
     expect(intersectEndCaps(outsideSetup, Number.NaN, -1, 0)).toBeNull();
     expect(intersectEndCaps(outsideSetup, 0, Number.POSITIVE_INFINITY, 0)).toBeNull();
     expect(intersectEndCaps(outsideSetup, 0, 0, 0)).toBeNull();
+  });
+
+  it('encodes Option B window bands (bands = 6 -> 3 land + 3 window strips) and intersects external 45° solar mirrors', () => {
+    // Open ring & Option A continuous land have 0 window pairs.
+    expect(windowBandPairCount(baseRing)).toBe(0);
+    expect(windowBandPairCount({ ends: 'caps', bands: 1 })).toBe(0);
+    expect(windowBandPairCount({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' })).toBe(0);
+    expect(encodeOneillWallSentinel({ ends: 'caps', bands: 1 })).toBe(SKY_ENDCAP_SENTINEL);
+
+    // Defaulted Option B (`ends: 'caps'` + `oneill-banded-v1` with omitted or NaN `bands`) normalizes to 3 pairs (3L+3W).
+    expect(windowBandPairCount({ ends: 'caps', generator: 'oneill-banded-v1' })).toBe(3);
+    expect(
+      windowBandPairCount({ ends: 'caps', bands: Number.NaN, generator: ' ONeill-Banded-V1 ' }),
+    ).toBe(3);
+    expect(encodeOneillWallSentinel({ ends: 'caps', generator: 'oneill-banded-v1' })).toBe(-4);
+    expect(isOneillWindowStrip({ ends: 'caps', generator: 'oneill-banded-v1' }, 0.25)).toBe(true);
+    expect(isOneillWindowStrip({ ends: 'caps', generator: 'oneill-banded-v1' }, 0.05)).toBe(false);
+    // Open rings never activate Option B window strips even if generator is set.
+    expect(windowBandPairCount({ ends: 'rim', generator: 'oneill-banded-v1' })).toBe(0);
+
+    const banded = buildOneillCylinderRingSpec(baseRing, 'island-three-banded');
+    expect(banded.ends).toBe('caps');
+    expect(banded.bands).toBe(6);
+    expect(banded.generator).toBe('oneill-banded-v1');
+    expect(windowBandPairCount(banded)).toBe(3);
+    expect(encodeOneillWallSentinel(banded)).toBe(-4);
+
+    // Exact 60° alternating land (even 1/6) vs window (odd 1/6) strip predicate matching oneill-banded-v1.
+    expect(isOneillWindowStrip(banded, 0.05)).toBe(false); // Strip 0: Land
+    expect(isOneillWindowStrip(banded, 0.25)).toBe(true); // Strip 1: Window
+    expect(isOneillWindowStrip(banded, 0.4)).toBe(false); // Strip 2: Land
+    expect(isOneillWindowStrip(banded, 0.58)).toBe(true); // Strip 3: Window
+    expect(isOneillWindowStrip(banded, 0.75)).toBe(false); // Strip 4: Land
+    expect(isOneillWindowStrip(banded, 0.92)).toBe(true); // Strip 5: Window
+    // Wrap-safe negative & >1 sNorm.
+    expect(isOneillWindowStrip(banded, -0.08)).toBe(true);
+    expect(isOneillWindowStrip(banded, 1.25)).toBe(true);
+    expect(isOneillWindowStrip(baseRing, 0.25)).toBe(false);
+
+    // Uniform packing carries -4 in sky.shell.x (zero layout change).
+    const buf = new Float32Array(16);
+    writeSkyCameraUniforms(banded, 0, 0, 0, 100, 0, 0.25, buf, 0);
+    expect(buf[8]).toBe(-4);
+
+    // Ray passing through the overhead window strip (sNorm = 0.58, stripIdx = 1, sCenter = 0.5833)
+    // aimed outward toward the +W/2 hinged 45° external solar mirror hits cleanly at tMirror > tRing.
+    const setup = makeSkyCameraSetup(banded, 0, 0, 0, 1_600);
+    // Overhead window center is at phi = (0.583333 - 0)*2pi ≈ 3.665 rad; outward radial (sin(phi), 0, -cos(phi)).
+    const phiWin = (1.75 / 3) * 2 * Math.PI;
+    const outX = Math.sin(phiWin);
+    const outZ = -Math.cos(phiWin);
+    const dy = 0.35;
+    const len = Math.hypot(outX, dy, outZ);
+    const hit = intersectExternalSolarMirror(
+      setup,
+      outX / len,
+      dy / len,
+      outZ / len,
+      0.5,
+      1.75 / 3,
+      3,
+    );
+    expect(hit).not.toBeNull();
+    expect(hit?.tRadius).toBeGreaterThan(0.5);
+    expect(hit?.uPanel).toBeGreaterThan(0);
+    expect(hit?.uPanel).toBeLessThan(1);
+    expect(Math.abs(hit?.vPanel ?? 99)).toBeLessThan(1);
+
+    // Ray pointing away from the mirror misses cleanly; open rings & NaN inputs return null.
+    expect(
+      intersectExternalSolarMirror(setup, -outX / len, -0.8, -outZ / len, 0.5, 1.75 / 3, 3),
+    ).toBeNull();
+    expect(intersectExternalSolarMirror(setup, Number.NaN, 0, 1, 0.5, 0.58, 3)).toBeNull();
   });
 });

@@ -22,6 +22,11 @@ struct GroundCoverParams {
   matMeta: vec4<u32>,       // waterId, f32 bits of max clump amplitude, f32 bits of min, packed rock/sand/snow/grass ids
   species: array<SpeciesGpu, 8>,
   wind: vec4<f32>,          // gust, wave, flutter phase (see groundcover.wgsl), unused
+  prevWind: vec4<f32>,      // prev origin wind phases, prev windStrength
+  windOrigin: vec4<f32>,    // wrapped world wind origin (s, u), motionScale (0|1), microTimeS
+  // O'Neill Option B transparent window strips (0 on open rings & Option A continuous land):
+  // x: bandPairs, y: bandPairs / circumferenceM, z: camera strip phase [0, 1), w: reserved
+  oneillWindow: vec4<f32>,
 };
 
 struct ClumpInstance {
@@ -29,7 +34,7 @@ struct ClumpInstance {
   rootAndHeight: vec4<f32>,
   // x: slope.x, y: slope.y, z: fade (0..1), w: bladeWidthM
   slopeFadeWidth: vec4<f32>,
-  // x: packed foliageCol RGBA8, y: packed baseSoilCol RGBA8, z: cellHash32, w: angleU16 | bloomU8
+  // x: packed foliageCol RGBA8, y: packed baseSoilCol RGBA8, z: cellHash32, w: angleU16 | bloomU8<<16 | microKindU8<<24
   packed: vec4<u32>,
 };
 
@@ -69,6 +74,15 @@ const MAT_UV_MAX: f32 = 64.5 / 65.0;
 // Lateral slack outside the view cone (m); CONE_MARGIN_M in cell.ts.
 const CONE_MARGIN_M: f32 = 0.75;
 const ROCK_MAX_CELL_PROB: f32 = 0.032;
+const MICRO_MAX_RANGE_M: f32 = 25.0;
+const MICRO_MAX_RANGE_SQ: f32 = MICRO_MAX_RANGE_M * MICRO_MAX_RANGE_M;
+const MICRO_POLLEN_MAX_RANGE_M: f32 = 22.0;
+const MICRO_ROCK_MAX_CELL_PROB: f32 = 0.088;
+const MICRO_CLUMP_MAX_CELL_PROB: f32 = 0.14;
+const MICRO_KIND_GRASS: u32 = 0u;
+const MICRO_KIND_REED: u32 = 1u;
+const MICRO_KIND_LITTER: u32 = 2u;
+const MICRO_KIND_POLLEN: u32 = 3u;
 const MAX_ROCK_INSTANCES: u32 = 8192u;
 const FAR_THIN_START_M: f32 = 26.0;
 const FAR_THIN_START_SQ: f32 = FAR_THIN_START_M * FAR_THIN_START_M;
@@ -250,6 +264,9 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
     (params.gridInfo.x - frame.originToCamera.x) + cellRelS * CELL_SIZE_M,
     (params.gridInfo.y - frame.originToCamera.y) + cellRelU * CELL_SIZE_M,
   );
+  if (params.oneillWindow.x > 0.5 && fract(params.oneillWindow.z + toRoot.x * params.oneillWindow.y) >= 0.5) {
+    return false;
+  }
   let dist2 = dot(toRoot, toRoot);
   let maxRangeM = params.gridInfo.z;
   let maxRange2 = maxRangeM * maxRangeM;
@@ -275,13 +292,24 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
     }
   }
 
-  // Reject cells neither grass nor rocks can occupy before reading tile descriptors or textures.
+  // Reject cells neither grass, rocks, nor near-field (< 25 m) micro-dressing can occupy
+  // before reading tile descriptors or textures.
   let spawnDraw = hashToUnit(hashCell2D(cs, cu, 37u));
   let rockDraw = hashToUnit(hashCell2D(cs, cu, 211u));
+  let isNearField = dist2 < MICRO_MAX_RANGE_SQ;
+  var microDraw: f32 = 1.0;
+  var pollenDraw: f32 = 1.0;
+  var canMicroPre = false;
+  if (isNearField) {
+    microDraw = hashToUnit(hashCell2D(cs, cu, 701u));
+    pollenDraw = hashToUnit(hashCell2D(cs, cu, 743u));
+    canMicroPre = microDraw < MICRO_CLUMP_MAX_CELL_PROB || pollenDraw < 0.006;
+  }
   let maxP = params.worldParams.z;
   let maxAmpBound = bitcast<f32>(params.matMeta.y);
   var canGrassPre = spawnDraw < min(1.0, maxP * (1.0 + maxAmpBound));
-  let canRockPre = rockDraw < ROCK_MAX_CELL_PROB;
+  let rockCap = select(ROCK_MAX_CELL_PROB, MICRO_ROCK_MAX_CELL_PROB, isNearField);
+  let canRockPre = rockDraw < rockCap;
   var farT = 0.0;
   let farDistActive = maxRangeM > 32.0 && dist2 > FAR_THIN_START_SQ;
   if (farDistActive) {
@@ -293,7 +321,7 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
       }
     }
   }
-  if (!canGrassPre && !canRockPre) {
+  if (!canGrassPre && !canRockPre && !canMicroPre) {
     return false;
   }
 
@@ -319,7 +347,7 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
     let upperDens = clamp(maxP * (1.0 + boundAmp * clumpSigned), 0.0, 1.0);
     canGrass = spawnDraw < upperDens;
   }
-  if (!canGrass && !canRockPre) {
+  if (!canGrass && !canRockPre && !canMicroPre) {
     return false;
   }
 
@@ -351,17 +379,22 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
     return false;
   }
 
-  // Emit procedural instanced rocks directly (~1-2% of cells = zero atomic contention and keeps
-  // live register footprint compact across the grass workgroupBarrier).
-  if (canRockPre) {
-    let packedIds = params.matMeta.w;
-    let rockId = packedIds & 0xffu;
-    let sandId = (packedIds >> 8u) & 0xffu;
-    let snowId = (packedIds >> 16u) & 0xffu;
-    let isRockMat = matId == rockId;
-    let isSandMat = matId == sandId;
-    let isSnowMat = matId == snowId;
+  let packedIds = params.matMeta.w;
+  let rockId = packedIds & 0xffu;
+  let sandId = (packedIds >> 8u) & 0xffu;
+  let snowId = (packedIds >> 16u) & 0xffu;
+  let grassId = (packedIds >> 24u) & 0xffu;
+  let isRockMat = matId == rockId;
+  let isSandMat = matId == sandId;
+  let isSnowMat = matId == snowId;
+  let isGrassMat = matId == grassId;
+  let hAboveWater = groundH - waterLevel;
+  let nearFieldFade = select(0.0, 1.0 - smoothstep(17.5, MICRO_MAX_RANGE_M, dist3d), isNearField && dist3d < MICRO_MAX_RANGE_M);
 
+  // Emit procedural instanced rocks directly (~1-2% of cells = zero atomic contention and keeps
+  // live register footprint compact across the grass workgroupBarrier), plus biome-aware
+  // near-field (< 25 m) shoreline pebbles and mossy forest-floor stones.
+  if (canRockPre) {
     let macroCluster = regionalPatchNoise(cs, cu, 613u);
     let localCluster = cellClumpNoise(cs + 317, cu - 191);
     let rockCluster = clamp(0.45 * macroCluster + 0.55 * localCluster, 0.0, 1.0);
@@ -371,23 +404,48 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
     } else if (isSnowMat) {
       rockProb = (0.004 + 0.014 * rockCluster) * smoothstep(0.14, 0.40, slopeTan);
     } else if (isSandMat) {
-      rockProb = (0.004 + 0.012 * rockCluster) * smoothstep(0.18, 0.8, groundH - waterLevel);
+      rockProb = (0.004 + 0.012 * rockCluster) * smoothstep(0.18, 0.8, hAboveWater);
     } else {
       let hillSlopeBoost = 1.0 + 1.45 * smoothstep(0.10, 0.45, slopeTan);
       rockProb = min(0.030, (0.006 + 0.016 * rockCluster * rockCluster) * hillSlopeBoost) *
         (1.0 - smoothstep(0.85, 1.35, slopeTan));
     }
 
-    if (rockDraw < rockProb) {
+    var shorePebbleProb: f32 = 0.0;
+    var mossyStoneProb: f32 = 0.0;
+    let forestFloorMask = smoothstep(0.48, 0.78, localCluster) * (1.0 - smoothstep(0.45, 0.65, slopeTan));
+    if (nearFieldFade > 0.02) {
+      if (isSandMat && hAboveWater <= 3.2 && slopeTan < 0.45) {
+        let shoreBand = smoothstep(0.03, 0.22, hAboveWater) * (1.0 - smoothstep(1.8, 3.2, hAboveWater));
+        shorePebbleProb = 0.056 * shoreBand * (0.45 + 0.55 * rockCluster) * nearFieldFade;
+      } else if (isGrassMat && hAboveWater > 1.8 && slopeTan < 0.65) {
+        mossyStoneProb = 0.011 * forestFloorMask * nearFieldFade;
+      }
+    }
+
+    let isBaseRock = rockDraw < rockProb;
+    let isShorePebble = !isBaseRock && shorePebbleProb > 0.0 && rockDraw < rockProb + shorePebbleProb;
+    let isMossyStone = !isBaseRock && !isShorePebble && mossyStoneProb > 0.0 && rockDraw < rockProb + mossyStoneProb;
+
+    if (isBaseRock || isShorePebble || isMossyStone) {
       let sizeU = hashToUnit(hashCell2D(cs, cu, 227u));
       let sizePow = sizeU * sizeU;
-      let outcropBoost = select(1.0, 0.95 + 0.55 * rockCluster, isRockMat || slopeTan > 0.25);
-      let sandShrink = select(1.0, 0.60, isSandMat);
-      let baseRad = mix(0.24, 1.32, sizePow) * outcropBoost * sandShrink;
-      // Thin tiny pebbles smoothly at range while keeping boulders readable to the horizon.
-      let sizeFade = smoothstep(0.08, 0.34, baseRad - (1.0 - fade) * 0.22);
-      let radiusM = baseRad * fade * sizeFade;
-      let minRockRad = select(0.06, mix(0.06, 0.16, farT), farDistActive);
+      var radiusM: f32 = 0.0;
+      var minRockRad = select(0.06, mix(0.06, 0.16, farT), farDistActive);
+      if (isShorePebble) {
+        radiusM = mix(0.065, 0.21, sizePow) * nearFieldFade * fade;
+        minRockRad = 0.04;
+      } else if (isMossyStone) {
+        radiusM = mix(0.09, 0.29, sizePow) * nearFieldFade * fade;
+        minRockRad = 0.05;
+      } else {
+        let outcropBoost = select(1.0, 0.95 + 0.55 * rockCluster, isRockMat || slopeTan > 0.25);
+        let sandShrink = select(1.0, 0.60, isSandMat);
+        let baseRad = mix(0.24, 1.32, sizePow) * outcropBoost * sandShrink;
+        // Thin tiny pebbles smoothly at range while keeping boulders readable to the horizon.
+        let sizeFade = smoothstep(0.08, 0.34, baseRad - (1.0 - fade) * 0.22);
+        radiusM = baseRad * fade * sizeFade;
+      }
       // Bound of the sculpted, stretched (<= 1.32) and flattened shell round its root.
       if (radiusM >= minRockRad && !sphereOutsideView(toRoot, groundH, dh, radiusM * 1.6 + 0.25)) {
         let rIdx = atomicAdd(&rockIndirect.instanceCount, 1u);
@@ -405,11 +463,34 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
             mix(slateCol, graniteCol, toneU * 2.0),
             toneU < 0.5,
           );
-          let rockCol = mix(mineralCol, matSample.rgb * 0.65, 0.15);
-          let topDustCol = mix(matSample.rgb * 0.88, mineralCol * 1.12, select(0.25, 0.55, isRockMat || isSandMat));
-          let dustStrength = select(select(0.42, 0.72, isSnowMat), 0.16, isRockMat || isSandMat);
+          var rockCol = mix(mineralCol, matSample.rgb * 0.65, 0.15);
+          var topDustCol = mix(matSample.rgb * 0.88, mineralCol * 1.12, select(0.25, 0.55, isRockMat || isSandMat));
+          var dustStrength = select(select(0.42, 0.72, isSnowMat), 0.16, isRockMat || isSandMat);
+          var flattenZ = select(mix(0.55, 0.94, flatU), mix(0.32, 0.56, flatU), isSandMat);
 
-          let flattenZ = select(mix(0.55, 0.94, flatU), mix(0.32, 0.56, flatU), isSandMat);
+          if (isShorePebble) {
+            // Smooth water-worn wet beach/river pebbles: darkened damp stone with low dust for wet glint.
+            let wetBank = 1.0 - smoothstep(0.25, 1.35, hAboveWater);
+            let dampTint = mix(1.0, 0.68, wetBank);
+            rockCol = mix(mineralCol * 0.95, vec3<f32>(0.22, 0.21, 0.19), 0.25) * dampTint;
+            topDustCol = mix(matSample.rgb * 0.78, mineralCol * 1.05, 0.62) * dampTint;
+            dustStrength = mix(0.11, 0.05, wetBank);
+            flattenZ = mix(0.24, 0.42, flatU);
+          } else if (isMossyStone) {
+            // Grounded forest-floor mossy stone with velvety emerald-olive moss cap.
+            let mossCol = mix(vec3<f32>(0.095, 0.21, 0.055), matSample.rgb * 0.92, 0.35);
+            rockCol = mix(mineralCol * 0.82, vec3<f32>(0.13, 0.145, 0.135), 0.30);
+            topDustCol = mossCol;
+            dustStrength = mix(0.76, 0.94, toneU);
+            flattenZ = mix(0.38, 0.64, flatU);
+          } else if (isGrassMat && nearFieldFade > 0.02 && forestFloorMask > 0.35) {
+            // Subtle near-field mossy top cap enrichment on existing wooded fieldstones (< 25 m).
+            let mossBlend = 0.45 * nearFieldFade * forestFloorMask;
+            let mossCol = mix(vec3<f32>(0.095, 0.21, 0.055), matSample.rgb * 0.92, 0.35);
+            topDustCol = mix(topDustCol, mossCol, mossBlend);
+            dustStrength = mix(dustStrength, 0.82, mossBlend);
+          }
+
           let stretchXY = mix(0.80, 1.32, stretchU);
 
           let rAngleBits = u32(round(rockAngleU * 65535.0)) & 0xffffu;
@@ -431,98 +512,204 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
     }
   }
 
-  if (!canGrass) {
-    return false;
-  }
+  var emittedGrass = false;
+  if (canGrass) {
+    let spCount = min(params.gridDims.z, 8u);
+    let matBit = 1u << matId;
+    let shoreBias = 1.0 - smoothstep(0.5, 22.0, hAboveWater);
+    let dryBias = smoothstep(35.0, 220.0, hAboveWater);
+    let drift = regionalPatchNoise(cs, cu, 509u);
+    let speciesPickU = hashToUnit(hashCell2D(cs, cu, 97u));
+    let speciesPickSalt = u32(speciesPickU * 65535.0);
 
-  let spCount = min(params.gridDims.z, 8u);
-  let matBit = 1u << matId;
-  let shoreBias = 1.0 - smoothstep(0.5, 22.0, groundH - waterLevel);
-  let dryBias = smoothstep(35.0, 220.0, groundH - waterLevel);
-  let drift = regionalPatchNoise(cs, cu, 509u);
-  let speciesPickU = hashToUnit(hashCell2D(cs, cu, 97u));
-  let speciesPickSalt = u32(speciesPickU * 65535.0);
+    // Single-pass species selection avoids an 8-float register array while matching colony scoring.
+    var chosenIdx = 0u;
+    var bestScore = -1.0;
+    var anyEligible = false;
+    for (var i = 0u; i < spCount; i++) {
+      let sp = params.species[i];
+      let mask = bitcast<u32>(sp.meta1.w);
+      if ((mask & matBit) != 0u && slopeTan <= sp.meta1.x && groundH >= sp.meta1.y && groundH <= sp.meta1.z) {
+        let aff = sp.stem.w;
+        let moisturePref = mix(1.0, 0.25 + 1.65 * shoreBias, max(0.0, aff)) *
+          mix(1.0, 0.35 + 1.45 * dryBias, max(0.0, -aff));
+        let altNorm = clamp((groundH - sp.meta1.y) / max(1.0, sp.meta1.z - sp.meta1.y), 0.0, 1.0);
+        let altAffinity = 0.55 + 0.65 * (1.0 - abs(altNorm * 2.0 - 0.6));
+        let colony = 0.5 + 0.5 * cos((drift + f32(i) * 0.29) * 6.2831853);
+        let w = sp.meta0.x * moisturePref * altAffinity * (0.28 + 1.15 * colony);
+        if (w > 1e-6) {
+          anyEligible = true;
+          let score = w * (0.72 + 0.28 * hashToUnit(hashU32(speciesPickSalt ^ (i * 0x9e3779b1u))));
+          if (score > bestScore) {
+            bestScore = score;
+            chosenIdx = i;
+          }
+        }
+      }
+    }
 
-  // Single-pass species selection avoids an 8-float register array while matching colony scoring.
-  var chosenIdx = 0u;
-  var bestScore = -1.0;
-  var anyEligible = false;
-  for (var i = 0u; i < spCount; i++) {
-    let sp = params.species[i];
-    let mask = bitcast<u32>(sp.meta1.w);
-    if ((mask & matBit) != 0u && slopeTan <= sp.meta1.x && groundH >= sp.meta1.y && groundH <= sp.meta1.z) {
-      let aff = sp.stem.w;
-      let moisturePref = mix(1.0, 0.25 + 1.65 * shoreBias, max(0.0, aff)) *
-        mix(1.0, 0.35 + 1.45 * dryBias, max(0.0, -aff));
-      let altNorm = clamp((groundH - sp.meta1.y) / max(1.0, sp.meta1.z - sp.meta1.y), 0.0, 1.0);
-      let altAffinity = 0.55 + 0.65 * (1.0 - abs(altNorm * 2.0 - 0.6));
-      let colony = 0.5 + 0.5 * cos((drift + f32(i) * 0.29) * 6.2831853);
-      let w = sp.meta0.x * moisturePref * altAffinity * (0.28 + 1.15 * colony);
-      if (w > 1e-6) {
-        anyEligible = true;
-        let score = w * (0.72 + 0.28 * hashToUnit(hashU32(speciesPickSalt ^ (i * 0x9e3779b1u))));
-        if (score > bestScore) {
-          bestScore = score;
-          chosenIdx = i;
+    if (anyEligible) {
+      let sp = params.species[chosenIdx];
+      let baseP = sp.meta0.x;
+      let maxAmp = min(0.85, (1.0 - baseP) / max(baseP, 1e-5));
+      let amp = sp.meta0.y * maxAmp;
+      let effDensity = clamp(baseP * (1.0 + amp * (clump * 2.0 - 1.0)), 0.0, 1.0);
+      if (spawnDraw < effDensity) {
+        let heightU = hashToUnit(hashCell2D(cs, cu, 53u));
+        let shoreThin = smoothstep(0.25, 1.2, hAboveWater);
+        let clumpScale = 0.72 + 0.40 * clump;
+        let isShrubTuft = sp.meta0.w >= 0.25 && clump > 0.68 && hashToUnit(hashCell2D(cs, cu, 163u)) < 0.12;
+        let shrubHeightMul = select(1.0, 1.35, isShrubTuft);
+        let shrubWidthMul = select(1.0, 1.55, isShrubTuft);
+        let shrubToneMul = select(1.0, 0.82, isShrubTuft);
+        let cellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * shrubHeightMul * fade * shoreThin;
+        if (cellHeightM >= 0.015 && !sphereOutsideView(toRoot, groundH, dh, 1.6 + 2.0 * cellHeightM)) {
+          let tintU = hashToUnit(hashCell2D(cs, cu, 83u));
+          let rawTint = clamp(mix(tintU, drift, 0.62), 0.0, 1.0);
+          let cosPair = dot(normalize(sp.leafA.rgb + vec3<f32>(1e-4)), normalize(sp.leafB.rgb + vec3<f32>(1e-4)));
+          let tint = select(smoothstep(0.74, 0.96, rawTint), rawTint, cosPair > 0.72);
+          let rawLeaf = mix(sp.leafA.rgb, sp.leafB.rgb, tint) * (0.44 * shrubToneMul);
+
+          let foliageCol = mix(matSample.rgb * 1.04, rawLeaf, 0.35 + 0.65 * fade);
+          let rootCol = mix(matSample.rgb * 0.90, rawLeaf * 0.85, 0.35);
+
+          let farWidthMul = select(1.0, 1.0 + 0.45 * farT, farDistActive);
+          let widthM = (0.020 + 0.012 * hashToUnit(hashCell2D(cs, cu, 149u))) * sp.leafA.w * shrubWidthMul * (0.45 + 0.55 * fade) * farWidthMul;
+
+          let angleU = hashToUnit(hashCell2D(cs, cu, 67u));
+          let angleBits = u32(round(angleU * 65535.0)) & 0xffffu;
+          let bloomBits = (u32(round(clamp(tint * sp.leafB.w, 0.0, 1.0) * 255.0)) & 0xffu) << 16u;
+
+          (*outClump).rootAndHeight = vec4<f32>(toRoot.x, toRoot.y, groundH, cellHeightM);
+          (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, fade, widthM);
+          (*outClump).packed = vec4<u32>(
+            pack4x8unorm(vec4<f32>(foliageCol, 1.0)),
+            pack4x8unorm(vec4<f32>(rootCol, 1.0)),
+            hashCell2D(cs, cu, 131u),
+            angleBits | bloomBits | (MICRO_KIND_GRASS << 24u),
+          );
+          emittedGrass = true;
         }
       }
     }
   }
-  if (!anyEligible) {
-    return false;
-  }
-  let sp = params.species[chosenIdx];
-
-  let baseP = sp.meta0.x;
-  let maxAmp = min(0.85, (1.0 - baseP) / max(baseP, 1e-5));
-  let amp = sp.meta0.y * maxAmp;
-  let effDensity = clamp(baseP * (1.0 + amp * (clump * 2.0 - 1.0)), 0.0, 1.0);
-  if (spawnDraw >= effDensity) {
-    return false;
+  if (emittedGrass) {
+    return true;
   }
 
-  let heightU = hashToUnit(hashCell2D(cs, cu, 53u));
-  let shoreThin = smoothstep(0.25, 1.2, groundH - waterLevel);
-  let clumpScale = 0.72 + 0.40 * clump;
-  let isShrubTuft = sp.meta0.w >= 0.25 && clump > 0.68 && hashToUnit(hashCell2D(cs, cu, 163u)) < 0.12;
-  let shrubHeightMul = select(1.0, 1.35, isShrubTuft);
-  let shrubWidthMul = select(1.0, 1.55, isShrubTuft);
-  let shrubToneMul = select(1.0, 0.82, isShrubTuft);
-  let cellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * shrubHeightMul * fade * shoreThin;
-  if (cellHeightM < 0.015) {
-    return false;
-  }
-  // Blades reach 1.16 x cellHeightM, lean with local and shared wind and fan 0.13 m round the
-  // root: 1.6 m + 2 x cellHeightM bounds the whole tuft.
-  if (sphereOutsideView(toRoot, groundH, dh, 1.6 + 2.0 * cellHeightM)) {
+  // Near-field (< 25 m) biome-aware micro-dressing on otherwise unoccupied cells:
+  //   1. Shoreline reeds/sedge along wet/sand banks (MICRO_KIND_REED)
+  //   2. Fallen forest-floor botanical litter & moss tufts under wooded ground (MICRO_KIND_LITTER)
+  //   3. Subtle floating sunlit pollen/spore flecks in warm daylight (MICRO_KIND_POLLEN)
+  if (!canMicroPre || nearFieldFade <= 0.02) {
     return false;
   }
 
-  let tintU = hashToUnit(hashCell2D(cs, cu, 83u));
-  let rawTint = clamp(mix(tintU, drift, 0.62), 0.0, 1.0);
-  let cosPair = dot(normalize(sp.leafA.rgb + vec3<f32>(1e-4)), normalize(sp.leafB.rgb + vec3<f32>(1e-4)));
-  let tint = select(smoothstep(0.74, 0.96, rawTint), rawTint, cosPair > 0.72);
-  let rawLeaf = mix(sp.leafA.rgb, sp.leafB.rgb, tint) * (0.44 * shrubToneMul);
+  let mHeightU = hashToUnit(hashCell2D(cs, cu, 719u));
+  let mWidthU = hashToUnit(hashCell2D(cs, cu, 733u));
+  let mTintU = hashToUnit(hashCell2D(cs, cu, 751u));
+  let mAngleU = hashToUnit(hashCell2D(cs, cu, 761u));
+  let mAngleBits = u32(round(mAngleU * 65535.0)) & 0xffffu;
 
-  let foliageCol = mix(matSample.rgb * 1.04, rawLeaf, 0.35 + 0.65 * fade);
-  let rootCol = mix(matSample.rgb * 0.90, rawLeaf * 0.85, 0.35);
+  // 1. Shoreline reeds & sedge clusters along wet/sand banks (0.04..3.2 m above water).
+  if ((isSandMat || isGrassMat) && slopeTan < 0.45 && hAboveWater >= 0.04 && hAboveWater <= 3.2) {
+    let reedBand = smoothstep(0.04, 0.26, hAboveWater) * (1.0 - smoothstep(1.9, 3.2, hAboveWater));
+    let reedPatch = smoothstep(0.32, 0.72, cellClumpNoise(cs + 173, cu - 89));
+    let reedProb = select(0.045, 0.115, isSandMat) * reedBand * (0.35 + 0.65 * reedPatch);
+    if (microDraw < reedProb) {
+      let reedH = mix(0.42, 1.06, mHeightU * mHeightU) * (0.75 + 0.35 * reedPatch) * nearFieldFade * fade;
+      if (reedH >= 0.04 && !sphereOutsideView(toRoot, groundH, dh, 1.4 + 1.8 * reedH)) {
+        let reedW = (0.015 + 0.008 * mWidthU) * (0.55 + 0.45 * nearFieldFade);
+        let rootCol = mix(matSample.rgb * 0.55, vec3<f32>(0.08, 0.11, 0.05), 0.65);
+        let stalkCol = mix(vec3<f32>(0.15, 0.23, 0.08), vec3<f32>(0.34, 0.29, 0.13), mTintU);
+        let foliageCol = mix(matSample.rgb * 0.90, stalkCol, 0.45 + 0.55 * nearFieldFade);
+        let bloomBits = (u32(round(mix(0.55, 1.0, mTintU) * 255.0)) & 0xffu) << 16u;
 
-  let farWidthMul = select(1.0, 1.0 + 0.45 * farT, farDistActive);
-  let widthM = (0.020 + 0.012 * hashToUnit(hashCell2D(cs, cu, 149u))) * sp.leafA.w * shrubWidthMul * (0.45 + 0.55 * fade) * farWidthMul;
+        (*outClump).rootAndHeight = vec4<f32>(toRoot.x, toRoot.y, groundH, reedH);
+        (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, nearFieldFade * fade, reedW);
+        (*outClump).packed = vec4<u32>(
+          pack4x8unorm(vec4<f32>(foliageCol, 1.0)),
+          pack4x8unorm(vec4<f32>(rootCol, 1.0)),
+          hashCell2D(cs, cu, 773u),
+          mAngleBits | bloomBits | (MICRO_KIND_REED << 24u),
+        );
+        return true;
+      }
+    }
+  }
 
-  let angleU = hashToUnit(hashCell2D(cs, cu, 67u));
-  let angleBits = u32(round(angleU * 65535.0)) & 0xffffu;
-  let bloomBits = (u32(round(clamp(tint * sp.leafB.w, 0.0, 1.0) * 255.0)) & 0xffu) << 16u;
+  // 2. Fallen forest-floor botanical litter, fallen leaves & damp moss tufts (< 25 m).
+  if (isGrassMat && slopeTan < 0.65 && hAboveWater > 2.0) {
+    let litterPatch = cellClumpNoise(cs - 251, cu + 409);
+    let litterProb = (0.012 + 0.046 * smoothstep(0.40, 0.78, litterPatch)) * (1.0 - smoothstep(0.45, 0.65, slopeTan));
+    if (microDraw < litterProb) {
+      let litterH = mix(0.032, 0.085, mHeightU) * nearFieldFade * fade;
+      if (litterH >= 0.012 && !sphereOutsideView(toRoot, groundH, dh, 0.8 + 2.0 * litterH)) {
+        let litterW = (0.036 + 0.024 * mWidthU) * (0.60 + 0.40 * nearFieldFade);
+        let amberLeaf = vec3<f32>(0.29, 0.17, 0.07);
+        let russetLeaf = vec3<f32>(0.20, 0.10, 0.055);
+        let mossFrond = vec3<f32>(0.105, 0.19, 0.065);
+        let rawLitter = select(
+          mix(russetLeaf, mossFrond, (mTintU - 0.55) * (1.0 / 0.45)),
+          mix(amberLeaf, russetLeaf, mTintU * (1.0 / 0.55)),
+          mTintU < 0.55,
+        );
+        let foliageCol = mix(matSample.rgb * 0.76, rawLitter, 0.65 + 0.35 * nearFieldFade);
+        let rootCol = mix(matSample.rgb * 0.62, rawLitter * 0.65, 0.50);
+        let bloomBits = (u32(round(clamp((1.0 - mTintU) * 0.45, 0.0, 1.0) * 255.0)) & 0xffu) << 16u;
 
-  (*outClump).rootAndHeight = vec4<f32>(toRoot.x, toRoot.y, groundH, cellHeightM);
-  (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, fade, widthM);
-  (*outClump).packed = vec4<u32>(
-    pack4x8unorm(vec4<f32>(foliageCol, 1.0)),
-    pack4x8unorm(vec4<f32>(rootCol, 1.0)),
-    hashCell2D(cs, cu, 131u),
-    angleBits | bloomBits,
+        (*outClump).rootAndHeight = vec4<f32>(toRoot.x, toRoot.y, groundH, litterH);
+        (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, nearFieldFade * fade, litterW);
+        (*outClump).packed = vec4<u32>(
+          pack4x8unorm(vec4<f32>(foliageCol, 1.0)),
+          pack4x8unorm(vec4<f32>(rootCol, 1.0)),
+          hashCell2D(cs, cu, 787u),
+          mAngleBits | bloomBits | (MICRO_KIND_LITTER << 24u),
+        );
+        return true;
+      }
+    }
+  }
+
+  // 3. Subtle floating sunlit pollen & spore flecks in warm daylight (< 22 m).
+  let rawSunVis = frame.sunDir.w;
+  let sunVis = select(
+    select(0.0, 1.0, rawSunVis > 1.0),
+    rawSunVis,
+    rawSunVis >= 0.0 && rawSunVis <= 1.0,
   );
-  return true;
+  if (
+    pollenDraw < 0.0055 &&
+    sunVis > 0.15 &&
+    frame.sunDir.z > 0.08 &&
+    dist3d > 1.2 &&
+    dist3d < MICRO_POLLEN_MAX_RANGE_M &&
+    (isGrassMat || isSandMat) &&
+    hAboveWater > 0.15
+  ) {
+    let pollenFade = smoothstep(1.2, 3.0, dist3d) * (1.0 - smoothstep(14.0, MICRO_POLLEN_MAX_RANGE_M, dist3d));
+    if (pollenFade > 0.05) {
+      let hoverH = mix(0.45, 2.05, mHeightU);
+      let fleckR = mix(0.011, 0.019, mWidthU) * pollenFade;
+      if (!sphereOutsideView(toRoot, groundH + hoverH * 0.5, dh + hoverH * 0.5, hoverH * 0.6 + 0.9)) {
+        let pollenCol = mix(vec3<f32>(0.98, 0.88, 0.56), vec3<f32>(0.94, 0.96, 0.76), mTintU);
+        let sporeCol = mix(vec3<f32>(0.92, 0.80, 0.45), vec3<f32>(0.85, 0.92, 0.68), mTintU);
+        let shimmerBits = (u32(round(pollenFade * 255.0)) & 0xffu) << 16u;
+
+        (*outClump).rootAndHeight = vec4<f32>(toRoot.x, toRoot.y, groundH, hoverH);
+        (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, pollenFade, fleckR);
+        (*outClump).packed = vec4<u32>(
+          pack4x8unorm(vec4<f32>(pollenCol, 1.0)),
+          pack4x8unorm(vec4<f32>(sporeCol, 1.0)),
+          hashCell2D(cs, cu, 797u),
+          mAngleBits | shimmerBits | (MICRO_KIND_POLLEN << 24u),
+        );
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 @compute @workgroup_size(8, 8, 1)

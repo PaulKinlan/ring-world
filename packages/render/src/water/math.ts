@@ -7,7 +7,7 @@
 // - Log-encoded coarse depth for `waterSurface` (`rgba16float`) so float16 never overflows (#349).
 // - Schlick Fresnel reflectance (`F0 = 0.02` for air-water interface).
 import type { WaterLook } from '@arcward/content';
-import { type QualityLevel, WATER_KIND_IDS } from '@arcward/core';
+import { floorMod, type QualityLevel, WATER_KIND_IDS } from '@arcward/core';
 
 export const WATER_F0 = 0.02;
 export const WATER_DETAIL_PERIOD_M = 4096;
@@ -329,4 +329,78 @@ export function packWaterLook(look: WaterLook, out: Float32Array, offset = 0): v
   out[offset + 13] = Math.max(0, finiteOr(look.emissiveRGB[1], 0));
   out[offset + 14] = Math.max(0, finiteOr(look.emissiveRGB[2], 0));
   out[offset + 15] = 0;
+}
+
+/** Altitude (m above water surface) where flying water bathymetry & macro swells begin blending in. */
+export const WATER_FLY_ALT_START_M = 40;
+/** Altitude (m above water surface) where flying water bathymetry & macro swells reach full strength. */
+export const WATER_FLY_ALT_FULL_M = 320;
+
+/**
+ * Mirrors `flyFactor` in `water.wgsl`: strictly `0` at eye level (`<= 40 m` above the water
+ * surface) and smoothly ramps to `1` across `40..320 m` AGL.
+ */
+export function waterFlyingAltitudeFactor(camAboveWaterM: number): number {
+  const alt = Math.max(0, finiteOr(camAboveWaterM, 0));
+  return smoothstep(WATER_FLY_ALT_START_M, WATER_FLY_ALT_FULL_M, alt);
+}
+
+/**
+ * Mirrors the high-altitude bathymetric absorption multiplier `(r, g, b)` applied to `bodyCol`
+ * in `water.wgsl`: strictly `[1, 1, 1]` when `flyFactor <= 0.001`, shifting shallow shelves
+ * (`0.25..16 m`) toward luminous turquoise and deep basins (`> 5.5 m`) toward rich deep cobalt.
+ */
+export function waterBathymetryScale(
+  depthM: number,
+  flyFactor: number,
+): readonly [number, number, number] {
+  const f = finiteClamp(flyFactor, 0, 1, 0);
+  if (f <= 0.001) return [1, 1, 1];
+  const d = Math.max(0, finiteOr(depthM, 0));
+  const shallowShelf = smoothstep(0.25, 2.2, d) * (1 - smoothstep(4.5, 16.0, d));
+  const deepBasin = smoothstep(5.5, 34.0, d);
+  const sw = shallowShelf * 0.72 * f;
+  const dw = deepBasin * 0.8 * f;
+  const deepLuma = 1 - 0.44 * deepBasin * f;
+  const r = (1 + (0.58 - 1) * sw) * (1 + (0.26 - 1) * dw) * deepLuma;
+  const g = (1 + (1.36 - 1) * sw) * (1 + (0.54 - 1) * dw) * deepLuma;
+  const b = (1 + (1.3 - 1) * sw) * (1 + (0.92 - 1) * dw) * deepLuma;
+  return [r, g, b];
+}
+
+/**
+ * Returns true when an entire circumferential water span `[camAbsS + camDs0, camAbsS + camDs1]`
+ * (padded by up to `2 m` for Gerstner horizontal excursion) lies strictly inside a single O'Neill
+ * Option B transparent window strip (`p = fract(sNorm * bandPairs) >= 0.5`).
+ * Always returns `false` for open rings (`bandPairs <= 0`), boundary-straddling tiles, or tiles
+ * wider than one window strip so GPU fragment discard handles every boundary pixel-accurately.
+ */
+export function isWaterSpanStrictlyInOneillWindow(
+  camAbsS: number,
+  camDs0: number,
+  camDs1: number,
+  circumferenceM: number,
+  bandPairs: number,
+): boolean {
+  if (
+    !Number.isFinite(bandPairs) ||
+    bandPairs <= 0 ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0) ||
+    !Number.isFinite(camAbsS) ||
+    !Number.isFinite(camDs0) ||
+    !Number.isFinite(camDs1)
+  ) {
+    return false;
+  }
+  const spanS = camDs1 - camDs0;
+  if (!(spanS >= 0)) return false;
+  const windowWidthM = circumferenceM / (2 * bandPairs);
+  const padM = Math.min(2, windowWidthM * 0.01);
+  const totalSpan = spanS + 2 * padM;
+  if (totalSpan >= windowWidthM) return false;
+  const s0 = camAbsS + camDs0 - padM;
+  const p0 = floorMod((floorMod(s0, circumferenceM) / circumferenceM) * bandPairs, 1);
+  const pSpan = (totalSpan / circumferenceM) * bandPairs;
+  return p0 >= 0.5 && p0 + pSpan <= 1.0;
 }

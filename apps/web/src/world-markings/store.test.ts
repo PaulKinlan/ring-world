@@ -10,6 +10,7 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { attachWorldMarkings, shouldIgnoreMarkingsHotkey } from './boot.ts';
 import {
   createWorldMarkingStore,
+  MAX_MARKING_SNAPSHOT_BYTES,
   markingFileNameForRingKey,
   type OpfsDirectoryHandleLike,
   type OpfsFileHandleLike,
@@ -140,8 +141,9 @@ describe('apps/web/world-markings/store', () => {
     expect(opfs.files.has(fileName)).toBe(false);
 
     target.dispatchEvent(new Event('pagehide'));
-    await new Promise((r) => setTimeout(r, 10));
-    expect(opfs.files.has(fileName)).toBe(true);
+    await vi.waitFor(() => {
+      expect(opfs.files.has(fileName)).toBe(true);
+    });
     store.dispose();
 
     const store2 = createWorldMarkingStore({
@@ -531,5 +533,232 @@ describe('apps/web/world-markings/store', () => {
         makeModalDoc(false),
       ),
     ).toBe(false);
+  });
+
+  it('rejects oversized OPFS snapshots pre-parse, prevents stale-load race clobber, and guards IDB wrapper & prototype actions', async () => {
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const rk = ringKey(spec);
+    const opfs = makeMockOpfs();
+    const fileName = markingFileNameForRingKey(rk);
+
+    // 1. Oversized OPFS snapshot (> MAX_MARKING_SNAPSHOT_BYTES) is rejected BEFORE JSON.parse.
+    opfs.files.set(fileName, `{"pad":"${'x'.repeat(MAX_MARKING_SNAPSHOT_BYTES + 16)}"}`);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const rejected: string[] = [];
+    const capStore = createWorldMarkingStore({
+      getOpfsRoot: opfs.getRoot,
+      indexedDB: null,
+      eventTarget: null,
+      onRejected: (_k, info) => rejected.push(info.reason),
+    });
+    try {
+      expect(await capStore.load(rk, spec.circumferenceM, spec.widthM * 0.5)).toBeNull();
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(rejected).toEqual(['invalid-snapshot']);
+    } finally {
+      parseSpy.mockRestore();
+      capStore.dispose();
+    }
+
+    // 2. Concurrent save(newer) racing a slower OPFS load() must win and never be clobbered.
+    const oldLog = new RingMarkingLog(rk);
+    oldLog.applyStamp(
+      { ts0: 2, s: 10, u: 0, h: 10 },
+      [0, 0, 1],
+      [1, 0, 0],
+      0.5,
+      'arrow',
+      'ochre',
+      false,
+      10,
+      spec.circumferenceM,
+      'local',
+    );
+    const newLog = new RingMarkingLog(rk);
+    newLog.applyStamp(
+      { ts0: 2, s: 10, u: 0, h: 10 },
+      [0, 0, 1],
+      [1, 0, 0],
+      0.5,
+      'arrow',
+      'ochre',
+      false,
+      10,
+      spec.circumferenceM,
+      'local',
+    );
+    newLog.applyStamp(
+      { ts0: 2, s: 18, u: 0, h: 10 },
+      [0, 0, 1],
+      [1, 0, 0],
+      0.7,
+      'glyph-star',
+      'chalk',
+      false,
+      20,
+      spec.circumferenceM,
+      'local',
+    );
+    opfs.files.set(fileName, JSON.stringify(oldLog.exportSnapshot()));
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((res) => {
+      releaseRead = res;
+    });
+    const delayedRoot = async (): Promise<OpfsDirectoryHandleLike> => {
+      const inner = await opfs.getRoot();
+      return {
+        async getDirectoryHandle(name, options) {
+          await readGate;
+          return inner.getDirectoryHandle(name, options);
+        },
+        getFileHandle: (name, options) => inner.getFileHandle(name, options),
+      };
+    };
+    const raceStore = createWorldMarkingStore({
+      debounceMs: 5_000,
+      getOpfsRoot: delayedRoot,
+      indexedDB: null,
+      eventTarget: null,
+    });
+    try {
+      const p = raceStore.load(rk, spec.circumferenceM, spec.widthM * 0.5);
+      raceStore.save(newLog.exportSnapshot());
+      releaseRead();
+      const loaded = await p;
+      expect(loaded?.markings).toHaveLength(2);
+    } finally {
+      raceStore.dispose();
+    }
+
+    // 3. Inherited-prototype IDB wrapper `snapshot` must NOT be unwrapped.
+    const protoRecord = Object.create({ snapshot: oldLog.exportSnapshot() });
+    const fakeIdb = {
+      open() {
+        const req = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            transaction() {
+              return {
+                objectStore() {
+                  return {
+                    get() {
+                      const getReq = {
+                        result: protoRecord,
+                        onsuccess: null as (() => void) | null,
+                        onerror: null as (() => void) | null,
+                      };
+                      queueMicrotask(() => getReq.onsuccess?.());
+                      return getReq;
+                    },
+                  };
+                },
+                oncomplete: null as (() => void) | null,
+                onerror: null as (() => void) | null,
+                onabort: null as (() => void) | null,
+              };
+            },
+            close() {},
+          },
+          onsuccess: null as (() => void) | null,
+          onerror: null as (() => void) | null,
+          onupgradeneeded: null as (() => void) | null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    } as unknown as IDBFactory;
+
+    const idbRejected: string[] = [];
+    const idbStore = createWorldMarkingStore({
+      getOpfsRoot: null,
+      indexedDB: fakeIdb,
+      eventTarget: null,
+      onRejected: (_k, info) => idbRejected.push(info.reason),
+    });
+    try {
+      expect(await idbStore.load(rk, spec.circumferenceM, spec.widthM * 0.5)).toBeNull();
+      expect(idbRejected).toEqual(['invalid-snapshot']);
+    } finally {
+      idbStore.dispose();
+    }
+
+    // 4. Prototype-inherited action details are ignored and Option B glass-bay markings are excluded from render decals.
+    const optionBSpec = {
+      ...spec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const optionBKey = ringKey(optionBSpec);
+    const C = optionBSpec.circumferenceM;
+    const glassLog = new RingMarkingLog(optionBKey);
+    // Strip 0 (land): s = C/12; Strip 1 (glass): s = 3*C/12.
+    glassLog.applyStamp(
+      { ts0: 0, s: C / 12, u: 0, h: 10 },
+      [0, 0, 1],
+      [1, 0, 0],
+      0.5,
+      'arrow',
+      'ochre',
+      false,
+      10,
+      C,
+      'local',
+    );
+    glassLog.applyStamp(
+      { ts0: 0, s: (3 * C) / 12, u: 0, h: 10 },
+      [0, 0, 1],
+      [1, 0, 0],
+      0.5,
+      'handprint',
+      'chalk',
+      false,
+      11,
+      C,
+      'local',
+    );
+    const renderedBatches: Array<readonly { id: string }[]> = [];
+    const doc = new EventTarget();
+    const win = new EventTarget();
+    const glassApp = {
+      spec: optionBSpec,
+      address: { ring: optionBSpec.name, overrides: {}, flags: ['world-markings'] },
+      readLiveView: () => ({
+        tick: 600,
+        pos: { ts0: 0, s: (3 * C) / 12, u: 0, h: 10 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+      exitPointerLock: () => {},
+      sim: { on: () => () => {} },
+    } as unknown as App;
+    const ctrl = attachWorldMarkings(glassApp, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store: {
+        load: async () => glassLog.exportSnapshot(),
+        save: () => {},
+        flush: async () => {},
+        backend: () => 'memory',
+        dispose: () => {},
+      },
+      featureSource: null,
+      renderSender: {
+        send: (_k, items) => renderedBatches.push(items),
+        clear: () => {},
+        close: () => {},
+      },
+    });
+    await ctrl.ready;
+    // Standing right on the glass bay marking -> it MUST NOT be sent to WorldMarkingsPass!
+    expect(renderedBatches.at(-1)).toEqual([]);
+
+    // Inherited-prototype action detail is ignored cleanly.
+    const protoAction = Object.create({ type: 'eraseNearest' });
+    doc.dispatchEvent(new CustomEvent(WORLD_MARKINGS_ACTION_EVENT, { detail: protoAction }));
+    expect(renderedBatches.at(-1)).toEqual([]);
+    ctrl.stop();
   });
 });

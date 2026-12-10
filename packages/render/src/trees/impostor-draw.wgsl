@@ -13,11 +13,11 @@
 //   4 times per impostor instead of 6 (`TreePass` binds a 6-entry uint16 index buffer).
 
 const BASE_OFFSET: u32 = 640u;
+const MAX_VISIBLE_MESH_SLOTS: u32 = 32768u;
+const IMP_AUX_OFFSET: u32 = 65536u;
 const IMPOSTOR_AZIMUTHS: f32 = 8.0;
 const IMPOSTOR_INV_AZIMUTHS: f32 = 1.0 / 8.0;
 const IMPOSTOR_INV_ELEVATIONS: f32 = 0.5;
-const TILE_UV_MIN: f32 = 0.5 / 128.0;
-const TILE_UV_MAX: f32 = 127.5 / 128.0;
 const ELEV_LOW_RAD: f32 = 0.17453292519943295;  // 10 deg
 const ELEV_HIGH_RAD: f32 = 0.9075712110370514;  // 52 deg
 const COS_ELEV_LOW: f32 = 0.984807753012208;
@@ -25,7 +25,8 @@ const SIN_ELEV_LOW: f32 = 0.17364817766693033;
 const COS_ELEV_HIGH: f32 = 0.6156614753256583;
 const SIN_ELEV_HIGH: f32 = 0.788010753606722;
 const QUAD_UV_MARGIN: f32 = 2.0 / 128.0;
-const TAU: f32 = 6.283185307179586;
+const TILE_UV_MIN: f32 = 0.5 / 128.0;
+const TILE_UV_MAX: f32 = 127.5 / 128.0;
 
 struct TreeParams {
   wind: vec4<f32>,
@@ -48,6 +49,7 @@ struct DrawBucket {
 @group(0) @binding(4) var albedoAtlas: texture_2d_array<f32>;
 @group(0) @binding(5) var normalDepthAtlas: texture_2d_array<f32>;
 @group(0) @binding(6) var linearSampler: sampler;
+@group(0) @binding(7) var<storage, read> visibleAux: array<vec4<f32>>;
 
 @group(1) @binding(0) var<uniform> bucket: DrawBucket;
 
@@ -56,7 +58,7 @@ struct VOut {
   @location(0) quadUv: vec2<f32>,
   // x: cos(yaw), y: sin(yaw), z: sin(theta), w: cos(theta)
   @location(1) @interpolate(flat) rotTrig: vec4<f32>,
-  // x: azimuthIndex (0..7), y: elevT (0..1), z: signed fadeCode, w: tintMod
+  // x: azimuthIndex * invAzimuths, y: elevT (0..1), z: signed fadeCode, w: tintMod
   @location(2) @interpolate(flat) atlasParams: vec4<f32>,
   // x: distCalm (0..0.22), y: backScatter
   @location(3) @interpolate(flat) lightParams: vec2<f32>,
@@ -66,7 +68,7 @@ struct TreeImpGeom {
   camRelPos: vec3<f32>,
   quadUv: vec2<f32>,
   rotTrig: vec4<f32>,
-  // x: azimuthIndex (0..7), y: elevT (0..1), z: signed fadeCode, w: tint (0..1)
+  // x: azimuthIndex * invAzimuths, y: elevT (0..1), z: signed fadeCode, w: tint
   atlasMeta: vec4<f32>,
   worldViewDir: vec3<f32>,
   distM: f32,
@@ -89,12 +91,13 @@ fn computeTreeImpGeom(vertIdx: u32, instIdx: u32) -> TreeImpGeom {
   let q = corners[min(vertIdx, 3u)];
 
   let base = counters[BASE_OFFSET + bucket.ids.x];
-  let inst = visibleInstances[base + instIdx];
+  let absIdx = base + instIdx;
+  let inst = visibleInstances[absIdx];
+  let aux = visibleAux[IMP_AUX_OFFSET + (absIdx - MAX_VISIBLE_MESH_SLOTS)];
   let ds = inst.posScale.x;
   let du = inst.posScale.y;
   let baseH = inst.posScale.z;
   let effScale = inst.posScale.w;
-  let yaw = inst.yawTintFadePhase.x;
   let phase = inst.yawTintFadePhase.w;
 
   let heightM = bucket.dims.x * effScale;
@@ -104,8 +107,8 @@ fn computeTreeImpGeom(vertIdx: u32, instIdx: u32) -> TreeImpGeom {
   // Evaluate inner-cylinder trig once and share across position and tangent-basis rotation.
   let theta = ds / R;
   let halfTheta = 0.5 * theta;
-  let s1 = sincSafe(theta);
-  let s2 = sincSafe(halfTheta);
+  let s1 = treeSincSafe(theta);
+  let s2 = treeSincSafe(halfTheta);
   let sinTheta = theta * s1;
   let sinHalf = halfTheta * s2;
   let twoSinHalfSq = 2.0 * sinHalf * sinHalf;
@@ -128,23 +131,11 @@ fn computeTreeImpGeom(vertIdx: u32, instIdx: u32) -> TreeImpGeom {
   let tanViewLen = length(rawTanView);
   let tanViewDir = select(vec3<f32>(1.0, 0.0, 0.0), rawTanView / max(tanViewLen, 1e-6), tanViewLen > 1e-6);
 
-  // Un-rotate tree yaw to select the matching baked (azimuth, elevation) tile.
-  let cy = cos(yaw);
-  let sy = sin(yaw);
-  let localViewDir = vec3<f32>(
-    tanViewDir.x * cy + tanViewDir.y * sy,
-    -tanViewDir.x * sy + tanViewDir.y * cy,
-    tanViewDir.z,
-  );
-  let hasAz = localViewDir.x * localViewDir.x + localViewDir.y * localViewDir.y > 1e-12;
-  var az = select(0.0, atan2(localViewDir.y, select(1.0, localViewDir.x, hasAz)), hasAz);
-  if (az < 0.0) {
-    az += TAU;
-  }
-  let azIdx = floor(az * (IMPOSTOR_AZIMUTHS / TAU) + 0.5) % IMPOSTOR_AZIMUTHS;
-  let elev = asin(clamp(localViewDir.z, -1.0, 1.0));
-  let elevBlend = clamp((elev - ELEV_LOW_RAD) / (ELEV_HIGH_RAD - ELEV_LOW_RAD), 0.0, 1.0);
-  let elevT = smoothstep(0.35, 0.65, elevBlend);
+  // Precomputed per-instance yaw trig and atlas selection from csScatter (zero vertex cos/sin/atan2/asin).
+  let cy = aux.x;
+  let sy = aux.y;
+  let azScaled = aux.z;
+  let elevT = aux.w;
 
   // Conservative aspect-fitted quad extent matching the baked orthographic cylinder projection.
   // Row 0 is baked at 10 deg, row 1 at 52 deg; add a 2-texel margin so crowns never clip.
@@ -195,7 +186,7 @@ fn computeTreeImpGeom(vertIdx: u32, instIdx: u32) -> TreeImpGeom {
   // NDC +y maps to texture v = 0 when baked.
   geom.quadUv = vec2<f32>(qFit.x * 0.5 + 0.5, 0.5 - qFit.y * 0.5);
   geom.rotTrig = vec4<f32>(cy, sy, sinTheta, cosTheta);
-  geom.atlasMeta = vec4<f32>(azIdx, elevT, inst.yawTintFadePhase.z, inst.yawTintFadePhase.y);
+  geom.atlasMeta = vec4<f32>(azScaled, elevT, inst.yawTintFadePhase.z, inst.yawTintFadePhase.y);
   geom.worldViewDir = worldViewDir;
   geom.distM = distM;
   geom.worldRight = worldRight;
@@ -212,7 +203,7 @@ fn vs(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instIdx: u32
   let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / max(sunLen, 1e-6), sunLen > 1e-6);
   let bs = clamp(dot(g.worldViewDir, -L), 0.0, 1.0);
   let backScatter = (bs * bs * bs) * (0.72 * 0.28);
-  let distCalm = clamp((g.distM - 500.0) * (1.0 / 3500.0), 0.0, 0.22);
+  let distCalm = clamp((g.distM - 500.0) * (1.0 / 4500.0), 0.0, 0.28);
   let tintMod = mix(0.86, 1.14, clamp(g.atlasMeta.w, 0.0, 1.0));
 
   var out: VOut;
@@ -263,16 +254,16 @@ fn computeImpostorAtlasUv(in: VOut) -> vec2<f32> {
   let elevT = in.atlasParams.y;
   var elevRow = 0.0;
   if (elevT >= 1.0) {
-    elevRow = 1.0;
+    elevRow = IMPOSTOR_INV_ELEVATIONS;
   } else if (elevT > 0.0) {
     let elevNoise = treeDitherNoise(in.clipPos.xy + vec2<f32>(17.0, 31.0));
-    elevRow = select(0.0, 1.0, elevNoise < elevT);
+    elevRow = select(0.0, IMPOSTOR_INV_ELEVATIONS, elevNoise < elevT);
   }
 
   let inset = clamp(in.quadUv, vec2<f32>(TILE_UV_MIN), vec2<f32>(TILE_UV_MAX));
   return vec2<f32>(
-    (in.atlasParams.x + inset.x) * IMPOSTOR_INV_AZIMUTHS,
-    (elevRow + inset.y) * IMPOSTOR_INV_ELEVATIONS,
+    fma(inset.x, IMPOSTOR_INV_AZIMUTHS, in.atlasParams.x),
+    fma(inset.y, IMPOSTOR_INV_ELEVATIONS, elevRow),
   );
 }
 

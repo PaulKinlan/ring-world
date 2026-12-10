@@ -8,6 +8,15 @@ import { checkImports, stripNonImportCode } from './imports.ts';
 import { checkLayers } from './layers.ts';
 import { checkLockfile } from './lockfile.ts';
 import { checkTestPerfNow } from './perf-now.ts';
+import {
+  checkForcedColorsButtons,
+  checkPassOrderUniqueness,
+  checkPrQualityGuards,
+  checkRenderPassHygiene,
+  checkRingGenProperty,
+  checkWorldgenNonPotWrap,
+} from './pr-quality-guards.ts';
+import { changedPackageDirs, parseFileTimes } from './run-check.ts';
 import { formatBoard, readTasks } from './tasks.ts';
 import { readWorkspace } from './workspace.ts';
 
@@ -385,5 +394,472 @@ describe('decision records Rule 4 guard (#1118)', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe('PR quality guards (#3110)', () => {
+  it('passes cleanly on the repository baseline with default legacy allowlists', () => {
+    expect(checkPrQualityGuards(repo)).toEqual([]);
+  });
+
+  it('Rule 1: flags cross-feature PASS_ORDER.clouds + N collisions while ignoring comments and same-feature repeats', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-pr-order-'));
+    try {
+      const aDir = join(tmp, 'packages/render/src/alpha-pass');
+      const bDir = join(tmp, 'packages/render/src/beta-pass');
+      const cDir = join(tmp, 'packages/render/src/gamma-pass');
+      mkdirSync(aDir, { recursive: true });
+      mkdirSync(bDir, { recursive: true });
+      mkdirSync(cDir, { recursive: true });
+
+      writeFileSync(
+        join(aDir, 'types.ts'),
+        'export const ALPHA_ORDER = PASS_ORDER.clouds + 99;\n// PASS_ORDER.clouds + 77\n',
+      );
+      writeFileSync(
+        join(aDir, 'pass.ts'),
+        'export class AlphaPass { readonly order = PASS_ORDER.clouds + 99; }\n',
+      );
+      writeFileSync(join(bDir, 'pass.ts'), 'export const BETA_ORDER = PASS_ORDER.clouds + 99;\n');
+      writeFileSync(join(cDir, 'pass.ts'), 'export const GAMMA_ORDER = PASS_ORDER.clouds + 77;\n');
+
+      const errors = checkPassOrderUniqueness(tmp, { cloudOffsets: {} });
+      expect(errors).toHaveLength(2);
+      expect(
+        errors.some((e) => e.includes('alpha-pass') && e.includes('PASS_ORDER.clouds + 99')),
+      ).toBe(true);
+      expect(
+        errors.some((e) => e.includes('beta-pass') && e.includes('PASS_ORDER.clouds + 99')),
+      ).toBe(true);
+      expect(errors.some((e) => e.includes('gamma-pass'))).toBe(false);
+
+      // Even on a legacy allowlisted offset, any unlisted colliding feature is rejected.
+      const allowErrors = checkPassOrderUniqueness(tmp, {
+        cloudOffsets: { 99: ['alpha-pass', 'other'] },
+      });
+      expect(allowErrors).toHaveLength(1);
+      expect(allowErrors[0]).toContain('beta-pass');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Rule 2: flags beginRenderPass without applySharedColorViewport and raw performance.now() inside encode()', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-pr-pass-'));
+    try {
+      const goodDir = join(tmp, 'packages/render/src/good-pass');
+      const badDir = join(tmp, 'packages/render/src/bad-pass');
+      mkdirSync(goodDir, { recursive: true });
+      mkdirSync(badDir, { recursive: true });
+
+      writeFileSync(
+        join(goodDir, 'pass.ts'),
+        [
+          'export class GoodPass {',
+          '  init() { const t = performance.now(); return t; }',
+          '  encode(ctx: any) {',
+          '    const rp = ctx.encoder.beginRenderPass({});',
+          '    applySharedColorViewport(rp, 1920, 1080, 1920, 1080);',
+          '    rp.end();',
+          '  }',
+          '}',
+        ].join('\n'),
+      );
+      writeFileSync(
+        join(badDir, 'pass.ts'),
+        [
+          'export class BadPass {',
+          '  encode(ctx: any) {',
+          '    const t0 = performance.now();',
+          '    const rp = ctx.encoder.beginRenderPass({});',
+          '    rp.end();',
+          '    return t0;',
+          '  }',
+          '}',
+        ].join('\n'),
+      );
+
+      const errors = checkRenderPassHygiene(tmp, {
+        missingViewport: new Set(),
+        perfNowInEncode: {},
+      });
+      expect(errors).toHaveLength(2);
+      expect(
+        errors.some(
+          (e) => e.includes('bad-pass/pass.ts') && e.includes('applySharedColorViewport'),
+        ),
+      ).toBe(true);
+      expect(
+        errors.some((e) => e.includes('bad-pass/pass.ts') && e.includes('performance.now')),
+      ).toBe(true);
+      expect(errors.some((e) => e.includes('good-pass/pass.ts'))).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Rule 3: flags legacy ring.gen / ring?.gen while permitting ring.generator and comments', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-pr-ringgen-'));
+    try {
+      const dir = join(tmp, 'packages/render/src/sample');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'placement.ts'),
+        [
+          '// Do not use ring.gen here.',
+          'export function ok(ring: any) { return ring?.generator ?? ring.generator; }',
+          'export function bad1(ring: any) { return ring.gen; }',
+          'export function bad2(ring: any) { return ring?.gen ?? "x"; }',
+        ].join('\n'),
+      );
+      const errors = checkRingGenProperty(tmp, { ringGen: {} });
+      expect(errors).toHaveLength(2);
+      expect(
+        errors.every((e) => e.includes('sample/placement.ts') && e.includes('ring.generator')),
+      ).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Rule 4: flags unguarded Math.floor(ctx.tilesAround0 / step) coarse-LOD wrapping in generators', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-pr-wrap-'));
+    try {
+      const dir = join(tmp, 'packages/worldgen/src/generators');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'good-v1.ts'),
+        'export const wrap = (ctx: any, ts: number, step: number) => ctx.tilesAround0 % step === 0 ? ts : ts;\n',
+      );
+      writeFileSync(
+        join(dir, 'bad-v1.ts'),
+        'export const bad = (ctx: any, step: number) => Math.max(1, Math.floor(ctx.tilesAround0 / step));\n',
+      );
+      writeFileSync(
+        join(dir, 'bad-local-v1.ts'),
+        'export const bad2 = (tilesAround0: number, step: number) => Math.floor(tilesAround0 / step);\n',
+      );
+      const errors = checkWorldgenNonPotWrap(tmp, { worldgenNonPotWrap: {} });
+      expect(errors).toHaveLength(2);
+      expect(errors.some((e) => e.includes('bad-v1.ts'))).toBe(true);
+      expect(errors.some((e) => e.includes('bad-local-v1.ts'))).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Rule 5: flags @media (forced-colors: active) button rules using Canvas/CanvasText while allowing panel containers and ButtonFace buttons', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-pr-fc-'));
+    try {
+      const webDir = join(tmp, 'apps/web/src/panel');
+      const uiDir = join(tmp, 'packages/ui/src/panels/sample');
+      mkdirSync(webDir, { recursive: true });
+      mkdirSync(uiDir, { recursive: true });
+
+      writeFileSync(
+        join(webDir, 'boot.ts'),
+        [
+          'const CLS = "foo";',
+          'const CSS = `',
+          '  @media (forced-colors: active) {',
+          `    .\${' + 'CLS}-panel, .aw-sample-card { background: Canvas; color: CanvasText; }`,
+          '    .aw-sample-btn, .aw-sample-pill:hover { background: ButtonFace; color: ButtonText; }',
+          '  }',
+          '`;',
+          'export { CSS };',
+        ].join('\n'),
+      );
+      writeFileSync(
+        join(uiDir, 'panel.ts'),
+        [
+          'const BAD_CSS = `',
+          '  @media (forced-colors: active) {',
+          '    .aw-bad-drawer { background: Canvas; color: CanvasText; }',
+          '    .aw-bad-btn, .aw-bad-pill:hover { background: Canvas; color: CanvasText; }',
+          '    button.aw-bad-marker { color: CanvasText; }',
+          '  }',
+          '`;',
+          'export { BAD_CSS };',
+        ].join('\n'),
+      );
+
+      const errors = checkForcedColorsButtons(tmp, { forcedColorsButtons: {} });
+      expect(errors).toHaveLength(2);
+      expect(errors.every((e) => e.includes('packages/ui/src/panels/sample/panel.ts'))).toBe(true);
+      expect(errors.some((e) => e.includes('apps/web/src/panel/boot.ts'))).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('catches standalone beginRenderPass blocks omitting applySharedColorViewport even when sharedColorPass calls it (#8712)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-standalone-viewport-'));
+    try {
+      const badDir = join(tmp, 'packages/render/src/bad-pass');
+      const goodDir = join(tmp, 'packages/render/src/good-pass');
+      mkdirSync(badDir, { recursive: true });
+      mkdirSync(goodDir, { recursive: true });
+
+      writeFileSync(
+        join(badDir, 'pass.ts'),
+        [
+          'export class BadPass {',
+          '  encode(ctx: any) {',
+          '    if (ctx.shared) {',
+          '      applySharedColorViewport(ctx.shared.encoder, ctx.w, ctx.h, ctx.width, ctx.height);',
+          '      return;',
+          '    }',
+          '    let rp: any = null;',
+          '    try {',
+          '      rp = ctx.encoder.beginRenderPass({});',
+          '      rp.draw(6, 1);',
+          '    } finally {',
+          '      rp?.end();',
+          '    }',
+          '  }',
+          '}',
+        ].join('\n'),
+      );
+
+      writeFileSync(
+        join(goodDir, 'pass.ts'),
+        [
+          'export class GoodPass {',
+          '  encode(ctx: any) {',
+          '    if (ctx.shared) {',
+          '      applySharedColorViewport(ctx.shared.encoder, ctx.w, ctx.h, ctx.width, ctx.height);',
+          '      return;',
+          '    }',
+          '    let rp: any = null;',
+          '    try {',
+          '      rp = ctx.encoder.beginRenderPass({});',
+          '      applySharedColorViewport(rp, ctx.w, ctx.h, ctx.width, ctx.height);',
+          '      rp.draw(6, 1);',
+          '    } finally {',
+          '      rp?.end();',
+          '    }',
+          '  }',
+          '}',
+        ].join('\n'),
+      );
+
+      const errors = checkRenderPassHygiene(tmp, { missingViewport: {} });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain('packages/render/src/bad-pass/pass.ts:9:');
+      expect(errors.some((e) => e.includes('good-pass'))).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('catches @media (forced-colors: active) specificity overrides and missing :focus-visible Highlight (#8712)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-fc-states-'));
+    try {
+      const badDir = join(tmp, 'apps/web/src/bad-panel');
+      const goodDir = join(tmp, 'apps/web/src/good-panel');
+      const hudDir = join(tmp, 'packages/ui/src/panels/reticle-hud');
+      mkdirSync(badDir, { recursive: true });
+      mkdirSync(goodDir, { recursive: true });
+      mkdirSync(hudDir, { recursive: true });
+
+      writeFileSync(
+        join(badDir, 'boot.ts'),
+        [
+          'const CSS = `',
+          '  .aw-bad-btn:hover { background: #1e293b; border-color: #93c5fd; }',
+          '  .aw-bad-pill[aria-pressed="true"] { background: #1d4ed8; }',
+          '  @media (forced-colors: active) {',
+          '    .aw-bad-btn, .aw-bad-pill { background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; }',
+          '  }',
+          '`;',
+          'export { CSS };',
+        ].join('\n'),
+      );
+
+      writeFileSync(
+        join(goodDir, 'boot.ts'),
+        [
+          'const CSS = `',
+          '  .aw-good-btn:hover { background: #1e293b; border-color: #93c5fd; }',
+          '  .aw-good-pill[aria-pressed="true"] { background: #1d4ed8; }',
+          '  @media (forced-colors: active) {',
+          '    .aw-good-btn, .aw-good-btn:is(:hover, :focus-visible), .aw-good-pill { background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; }',
+          '    .aw-good-pill[aria-pressed="true"], .aw-good-pill[aria-pressed="true"]:hover { background: Highlight; color: HighlightText; }',
+          '    .aw-good-btn:focus-visible, .aw-good-pill:focus-visible { outline: 2px solid Highlight; }',
+          '  }',
+          '`;',
+          'export { CSS };',
+        ].join('\n'),
+      );
+
+      // Display-only HUD panel with zero buttons/focus/hover controls should not require :focus-visible.
+      writeFileSync(
+        join(hudDir, 'panel.ts'),
+        [
+          'const HUD_CSS = `',
+          '  .aw-hud-meter { color: #fff; }',
+          '  @media (forced-colors: active) {',
+          '    .aw-hud-meter { color: CanvasText; background: Canvas; border-color: Highlight; }',
+          '  }',
+          '`;',
+          'export { HUD_CSS };',
+        ].join('\n'),
+      );
+
+      const errors = checkPrQualityGuards(tmp, {
+        forcedColorsButtons: {},
+        forcedColorsSpecificity: {},
+        forcedColorsFocus: {},
+      });
+      expect(errors).toHaveLength(3);
+      expect(errors.every((e) => e.includes('apps/web/src/bad-panel/boot.ts'))).toBe(true);
+      expect(errors.some((e) => e.includes('.aw-bad-btn') && e.includes(':hover'))).toBe(true);
+      expect(errors.some((e) => e.includes('.aw-bad-pill') && e.includes('[aria-pressed'))).toBe(
+        true,
+      );
+      expect(errors.some((e) => e.includes(':focus-visible') && e.includes('Highlight'))).toBe(
+        true,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('hardens workspace JSON errors, non-integer layers, CRLF tasks/decisions, and prototype-safe lockfile/allowlist lookups', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-hardening-'));
+    try {
+      // 1. Contextual error on malformed package.json in readWorkspace.
+      const badPkgDir = join(tmp, 'packages', 'broken');
+      mkdirSync(badPkgDir, { recursive: true });
+      writeFileSync(join(badPkgDir, 'package.json'), '{ bad json');
+      expect(() => readWorkspace(tmp)).toThrow(/packages\/broken\/package\.json: invalid JSON/);
+      rmSync(badPkgDir, { recursive: true, force: true });
+
+      // 2. Non-integer / negative layer values are rejected by checkLayers.
+      expect(
+        checkLayers([
+          {
+            name: '@arcward/nan-layer',
+            dir: 'packages/nan-layer',
+            layer: Number.NaN,
+            deps: [],
+            exportsEntry: './src/index.ts',
+            exportKeys: ['.'],
+          },
+          {
+            name: '@arcward/neg-layer',
+            dir: 'packages/neg-layer',
+            layer: -1,
+            deps: [],
+            exportsEntry: './src/index.ts',
+            exportKeys: ['.'],
+          },
+          {
+            name: '@arcward/float-layer',
+            dir: 'packages/float-layer',
+            layer: 1.5,
+            deps: [],
+            exportsEntry: './src/index.ts',
+            exportKeys: ['.'],
+          },
+        ]),
+      ).toHaveLength(3);
+
+      // 3. CRLF task front matter parses cleanly while whitespace-only owns/title fail.
+      const tasksDir = join(tmp, 'docs', 'tasks');
+      mkdirSync(tasksDir, { recursive: true });
+      writeFileSync(
+        join(tasksDir, 'crlf-ok.md'),
+        [
+          '---',
+          'id: crlf-ok',
+          'title: CRLF Task',
+          'milestone: M2',
+          'wave: 1',
+          'package: "@arcward/sim"',
+          'owns:',
+          '  - packages/sim/src/foo.ts',
+          'depends_on: []',
+          'critical_path: false',
+          'size: S',
+          'design: []',
+          '---',
+          '## Goal',
+          'Handle CRLF cleanly.',
+        ].join('\r\n'),
+      );
+      writeFileSync(
+        join(tasksDir, 'blank-owns.md'),
+        [
+          '---',
+          'id: blank-owns',
+          'title: "   "',
+          'milestone: M2',
+          'wave: 1',
+          'package: "@arcward/sim"',
+          'owns:',
+          '  - "   "',
+          'depends_on: []',
+          'critical_path: false',
+          'size: S',
+          'design: []',
+          '---',
+          '## Goal',
+          'Reject blank title and owns.',
+        ].join('\n'),
+      );
+      const taskRes = readTasks(tmp);
+      expect(taskRes.errors.some((e) => e.includes('crlf-ok.md'))).toBe(false);
+      expect(
+        taskRes.errors.some((e) => e.includes('blank-owns.md') && e.includes('title is required')),
+      ).toBe(true);
+      expect(
+        taskRes.errors.some((e) => e.includes('blank-owns.md') && e.includes('owns must list')),
+      ).toBe(true);
+
+      // 4. CRLF decision front matter with '---' inside body text does not truncate.
+      const decDir = join(tmp, 'docs', 'decisions');
+      mkdirSync(decDir, { recursive: true });
+      writeFileSync(
+        join(decDir, '2026-12-10-crlf-dec.md'),
+        [
+          '---',
+          'status: accepted',
+          'decided_by: Paul',
+          '---',
+          'Body text with ---inline dashes.',
+        ].join('\r\n'),
+      );
+      expect(checkDecisions(tmp)).toEqual([]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('run-check', () => {
+  it('maps changed files to workspace package folders', () => {
+    expect(
+      changedPackageDirs([
+        'packages/render/src/a.ts',
+        'apps/web/x.ts',
+        'docs/a.md',
+        'README.md',
+        'packages/render/b.ts',
+      ]),
+    ).toEqual(['apps/web', 'packages/render']);
+  });
+  it('reads per-file times from turbo-prefixed vitest output', () => {
+    const out = [
+      '@arcward/worldgen:test:  \u001b[32m✓\u001b[39m  node  src/features/features.test.ts (12 tests) 30893ms',
+      '@arcward/tool-models:test:  ✓ generate/ruins/ruins.test.ts (31 tests) 33768ms',
+      '@arcward/tool-bench:test:  ❯ visual/visual.test.ts (14 tests | 1 failed) 1.5s',
+      '@arcward/web:test:  Test Files  229 passed (229)',
+    ].join('\n');
+    expect(parseFileTimes(out)).toEqual([
+      { pkg: '@arcward/worldgen', file: 'src/features/features.test.ts', seconds: 30.893 },
+      { pkg: '@arcward/tool-models', file: 'generate/ruins/ruins.test.ts', seconds: 33.768 },
+      { pkg: '@arcward/tool-bench', file: 'visual/visual.test.ts', seconds: 1.5 },
+    ]);
   });
 });

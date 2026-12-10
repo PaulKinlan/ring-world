@@ -5,6 +5,8 @@ import {
   attachWorldMarkingsRenderBridge,
   createWorldMarkingsSender,
   isWorldMarkingsPortMessage,
+  MAX_WORLD_MARKING_RENDER_ITEMS,
+  sanitizeWorldMarkingRenderItems,
   type WorldMarkingRenderItem,
 } from './render-bridge.ts';
 
@@ -41,8 +43,18 @@ function makeFakePass(): RenderPass & {
   };
 }
 
-async function flushPort(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 15));
+async function sendAndWaitPortMessage(port: MessagePort, emit: () => void): Promise<void> {
+  let delivered = false;
+  const onMessage = (): void => {
+    delivered = true;
+  };
+  port.addEventListener('message', onMessage, { once: true });
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
 }
 
 describe('apps/web/world-markings/render-bridge', () => {
@@ -87,8 +99,9 @@ describe('apps/web/world-markings/render-bridge', () => {
 
     // Send before `onPasses` arrives -> must buffer and replay once passes mount.
     const batchA = [makeItem('m-1')];
-    sender.send(keyA, batchA);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyA, batchA);
+    });
 
     const pass1 = makeFakePass();
     hooks.onRing?.(specA);
@@ -99,8 +112,9 @@ describe('apps/web/world-markings/render-bridge', () => {
 
     // Live update arrives on port -> delivered immediately.
     const batchA2 = [makeItem('m-1'), makeItem('m-2')];
-    sender.send(keyA, batchA2);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyA, batchA2);
+    });
     expect(pass1.batches.at(-1)).toEqual(batchA2);
 
     // Simulated WebGPU device recovery creates a fresh pass -> latest batch replayed immediately!
@@ -112,18 +126,21 @@ describe('apps/web/world-markings/render-bridge', () => {
     hooks.onRing?.(specB);
     expect(passRecovered.batches.at(-1)).toEqual([]);
 
-    sender.send(keyA, [makeItem('stale-a')]);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyA, [makeItem('stale-a')]);
+    });
     expect(passRecovered.batches.at(-1)).toEqual([]);
 
     const batchB = [makeItem('b-1')];
-    sender.send(keyB, batchB);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyB, batchB);
+    });
     expect(passRecovered.batches.at(-1)).toEqual(batchB);
 
     // Clear empties pass and cached batch.
-    sender.clear(keyB);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.clear(keyB);
+    });
     expect(passRecovered.batches.at(-1)).toEqual([]);
 
     sender.close();
@@ -161,8 +178,9 @@ describe('apps/web/world-markings/render-bridge', () => {
     hooks.onPasses?.([pass], spec);
     pass.batches.length = 0;
 
-    sender.send(key, [makeItem('only-once')]);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(key, [makeItem('only-once')]);
+    });
     expect(pass.batches).toHaveLength(1);
 
     // Malformed spec in onRing/onPasses must not throw and must still invoke base hooks.
@@ -190,10 +208,59 @@ describe('apps/web/world-markings/render-bridge', () => {
       }),
     );
     pass.batches.length = 0;
-    ch.port1.postMessage([]);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      ch.port1.postMessage([]);
+    });
     expect(pass.batches).toEqual([]);
     ch.port1.close();
     ch.port2.close();
+  });
+
+  it('sanitizes boundary items, normalizes vectors, caps count, and blocks prototype-inherited port payloads', () => {
+    const ch = new MessageChannel();
+    try {
+      expect(
+        isWorldMarkingsPortMessage(
+          Object.create({ __arcwardWorldMarkingsPort: true, port: ch.port2 }),
+        ),
+      ).toBe(false);
+    } finally {
+      ch.port1.close();
+      ch.port2.close();
+    }
+
+    const oversized: unknown[] = Array.from(
+      { length: MAX_WORLD_MARKING_RENDER_ITEMS + 10 },
+      (_, i) => ({
+        ...makeItem(`m-${i}`),
+        normal: [0, 3, 4] as const,
+        tangent: [5, 0, 0] as const,
+        radiusM: 99,
+        weathering: -5,
+      }),
+    );
+    oversized[1] = {
+      ...makeItem('bad-pos'),
+      pos: Object.create({ ts0: 0, s: 1, u: 0, h: 0 }),
+    };
+    oversized[2] = {
+      ...makeItem('bad-stamp'),
+      stampId: '__proto__',
+    };
+    oversized[3] = {
+      ...makeItem('zero-normal'),
+      normal: [0, 0, 0],
+    };
+
+    const clean = sanitizeWorldMarkingRenderItems(oversized);
+    expect(clean).toHaveLength(MAX_WORLD_MARKING_RENDER_ITEMS);
+    expect(clean[0]?.normal[1]).toBeCloseTo(0.6, 5);
+    expect(clean[0]?.normal[2]).toBeCloseTo(0.8, 5);
+    expect(clean[0]?.tangent[0]).toBeCloseTo(1, 5);
+    expect(clean[0]?.radiusM).toBe(2.5);
+    expect(clean[0]?.weathering).toBe(0);
+    expect(
+      clean.some((m) => m.id === 'bad-pos' || m.id === 'bad-stamp' || m.id === 'zero-normal'),
+    ).toBe(false);
   });
 });

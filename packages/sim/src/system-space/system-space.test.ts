@@ -7,6 +7,8 @@ import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
 import {
+  computeOrbitalCameraBasisInto,
+  createOrbitalCameraBasis,
   createRingStarFrame,
   ringPosToStarPosVelInto,
   smootherstep01,
@@ -14,7 +16,14 @@ import {
   updateRingStarFrame,
   updateShadowPlatesInto,
 } from './orbit.ts';
-import { nearestRimPortInto, rimPortsForRing } from './ports.ts';
+import {
+  isSystemSpacePosOnOptionBWindow,
+  nearestRimPortInto,
+  resolveSystemSpaceBandPairs,
+  rimPortsForRing,
+  snapPortSNormToLandStrip,
+  wrapSystemSpaceAbsS,
+} from './ports.ts';
 import {
   abortSystemSpaceToSurface,
   beginReturnEntry,
@@ -536,5 +545,184 @@ describe('sim-system-space (Wave M6-A)', () => {
     } finally {
       setSystemSpaceWasmDisabledForTest(false);
     }
+  });
+
+  it("clamps O'Neill cylinder End-Cap Axial Hubs <= 0.85 R, keeps Option B ports off glass strips, and computes orthonormal Float64 orbital camera basis", () => {
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const oneillEven = {
+      ...base,
+      name: 'island-three-banded',
+      ends: 'caps' as const,
+      bands: 6,
+      radiusM: 1_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      rimWallHeightM: 0,
+      spinMps: 110,
+      rotationS: 186,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const oneillOdd = { ...oneillEven, bands: 3 };
+    const oneillOptionA = { ...oneillEven, bands: 1, generator: 'oneill-habitat-v1' as const };
+
+    expect(resolveSystemSpaceBandPairs(base)).toBe(0);
+    expect(resolveSystemSpaceBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveSystemSpaceBandPairs(oneillEven)).toBe(3);
+    expect(resolveSystemSpaceBandPairs(oneillOdd)).toBe(3);
+
+    // Every port on compact O'Neill cylinders stays strictly <= 0.85 * R (never past spin axis)
+    // and on Option B cylinders (both even bands=6 and odd bands=3) stays off glass strips.
+    for (const cyl of [oneillEven, oneillOdd, oneillOptionA]) {
+      const ports = rimPortsForRing(cyl);
+      expect(ports.length).toBeGreaterThanOrEqual(4);
+      const pairs = resolveSystemSpaceBandPairs(cyl);
+      for (const p of ports) {
+        expect(p.pos.h).toBeLessThanOrEqual(Math.floor(cyl.radiusM * 0.8));
+        expect(p.dockPos.h).toBeLessThanOrEqual(Math.floor(cyl.radiusM * 0.85));
+        expect(p.pos.h).toBeLessThan(cyl.radiusM);
+        if (pairs > 0) {
+          const phase = (p.sNorm * pairs) % 1;
+          expect(phase).toBeGreaterThanOrEqual(0.059);
+          expect(phase).toBeLessThanOrEqual(0.441);
+        }
+      }
+    }
+
+    // Window-strip sNorm snaps cleanly onto nearest interior Land Strip center.
+    const snapped = snapPortSNormToLandStrip(0.72 / 3, 3);
+    expect((snapped * 3) % 1).toBeCloseTo(0.25, 6);
+
+    // Proportional O'Neill launch -> orbital -> spin-match -> return dock round-trip.
+    const world = createWorld([SYSTEM_SPACE_FLAG]);
+    const cylPorts = rimPortsForRing(oneillEven);
+    const launchPort = cylPorts[0];
+    expect(launchPort).toBeDefined();
+    if (launchPort) {
+      setRing(world, oneillEven, { ...launchPort.pos }, [0, 0]);
+      stepTicks(world, 2, 1 / 60);
+      expect(beginRimLaunch(world, { portId: launchPort.id, fastEngage: true }).ok).toBe(true);
+      stepTicks(world, Math.ceil(SYSTEM_SPACE_LAUNCH_DURATION_S * 60) + 5, 1 / 60);
+      const orb = getSystemSpaceState(world);
+      expect(orb?.phase).toBe('orbital');
+      // Proportional exterior reveal stays well-framed near the cylinder (not 25 km away)
+      expect(orb?.distanceFromRingAxisM ?? 0).toBeGreaterThan(oneillEven.radiusM);
+      expect(orb?.distanceFromRingAxisM ?? 0).toBeLessThan(oneillEven.radiusM * 8);
+
+      setOrbitalControls(world, { matchRingSpin: true });
+      stepTicks(world, 90, 1 / 60);
+      expect(beginReturnEntry(world, launchPort.id).ok).toBe(true);
+      stepTicks(world, Math.ceil(SYSTEM_SPACE_RETURN_DURATION_S * 60) + 5, 1 / 60);
+      expect(getSystemSpaceState(world)?.phase).toBe('on-ring');
+    }
+
+    // Zero-allocation Float64 orbital camera basis: unit length, mutually orthogonal, pole-safe.
+    const basis = createOrbitalCameraBasis();
+    const cases: ReadonlyArray<
+      readonly [
+        { x: number; y: number; z: number },
+        { x: number; y: number; z: number },
+        { x: number; y: number; z: number },
+        number,
+        number,
+      ]
+    > = [
+      [{ x: 1e6, y: 2e5, z: 4e5 }, { x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, 0, 0],
+      [
+        { x: 1.5e11, y: 5e7, z: -2e10 },
+        { x: 1.49e11, y: 0, z: 0 },
+        { x: 0, y: 0.96, z: 0.28 },
+        0.7,
+        -0.3,
+      ],
+      // Pole-aligned directly on spin axis: must not produce NaN
+      [{ x: 0, y: 50_000, z: 0 }, { x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, 0.4, 0.2],
+    ];
+    for (const [ship, center, axis, yaw, pitch] of cases) {
+      computeOrbitalCameraBasisInto(ship, center, axis, yaw, pitch, basis);
+      const fl = Math.hypot(basis.forward.x, basis.forward.y, basis.forward.z);
+      const rl = Math.hypot(basis.right.x, basis.right.y, basis.right.z);
+      const ul = Math.hypot(basis.up.x, basis.up.y, basis.up.z);
+      expect(fl).toBeCloseTo(1, 10);
+      expect(rl).toBeCloseTo(1, 10);
+      expect(ul).toBeCloseTo(1, 10);
+      const dotFR =
+        basis.forward.x * basis.right.x +
+        basis.forward.y * basis.right.y +
+        basis.forward.z * basis.right.z;
+      const dotFU =
+        basis.forward.x * basis.up.x + basis.forward.y * basis.up.y + basis.forward.z * basis.up.z;
+      const dotRU =
+        basis.right.x * basis.up.x + basis.right.y * basis.up.y + basis.right.z * basis.up.z;
+      expect(Math.abs(dotFR)).toBeLessThan(1e-10);
+      expect(Math.abs(dotFU)).toBeLessThan(1e-10);
+      expect(Math.abs(dotRU)).toBeLessThan(1e-10);
+    }
+  });
+
+  it('normalizes defaulted Option B oneill-banded-v1 ports, guards prototype condition/NaN sNorm/control-char jump targets, and wraps huge ts0', () => {
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const optionBDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_200,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1' as const,
+      condition: 'toString' as unknown as typeof base.condition,
+    };
+    const optionBNaN = { ...optionBDefaulted, bands: Number.NaN };
+    expect(resolveSystemSpaceBandPairs(optionBDefaulted)).toBe(3);
+    expect(resolveSystemSpaceBandPairs(optionBNaN)).toBe(3);
+    expect(resolveSystemSpaceBandPairs(null)).toBe(0);
+
+    // Defaulted Option B snaps all generated ports onto solid Land Strips and guards prototype condition.
+    const ports = rimPortsForRing(optionBDefaulted);
+    expect(ports.length).toBeGreaterThanOrEqual(4);
+    for (const p of ports) {
+      expect(typeof p.conditionFactor).toBe('number');
+      expect(p.conditionFactor).toBe(0.9);
+      expect(isSystemSpacePosOnOptionBWindow(optionBDefaulted, p.pos, 0.04)).toBe(false);
+    }
+
+    // NaN / Infinity sNorm in snapPortSNormToLandStrip stays finite inside [0, 1).
+    const nanSnap = snapPortSNormToLandStrip(Number.NaN, 3);
+    expect(Number.isFinite(nanSnap)).toBe(true);
+    expect((nanSnap * 3) % 1).toBeCloseTo(0.25, 6);
+
+    // Overflow-safe huge safe-integer ts0 finds exact nearest port cleanly.
+    const targetPort = ports[0];
+    if (!targetPort) throw new Error('expected at least one port');
+    const tilesPerRing = Math.round(optionBDefaulted.circumferenceM / 64);
+    const hugeAtPort = {
+      ...targetPort.pos,
+      ts0: targetPort.pos.ts0 + tilesPerRing * 1_000_000,
+    };
+    const origAbsS = wrapSystemSpaceAbsS(targetPort.pos, optionBDefaulted.circumferenceM);
+    expect(
+      Math.abs(wrapSystemSpaceAbsS(hugeAtPort, optionBDefaulted.circumferenceM) - origAbsS),
+    ).toBeLessThan(1e-6);
+    const hit = { port: null as typeof targetPort | null, distM: Number.POSITIVE_INFINITY };
+    nearestRimPortInto(optionBDefaulted, hugeAtPort, hit);
+    expect(hit.port?.id).toBe(targetPort.id);
+    expect(hit.distM).toBeLessThan(1e-4);
+
+    // Control-char jump targets are rejected; nullish world calls never throw.
+    const w = createWorld([SYSTEM_SPACE_FLAG]);
+    setRing(w, optionBDefaulted, { ...targetPort.pos }, [0, 0]);
+    expect(requestInterRingJump(w, 'NextRing\u0007Bad')).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+    expect(requestInterRingJump(w, 'NextRing\nBad')).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+    expect(systemSpaceEnabled(null)).toBe(false);
+    expect(getSystemSpaceState(null)).toBeNull();
+    expect(beginRimLaunch(null as unknown as typeof w).ok).toBe(false);
+    expect(beginReturnEntry(null as unknown as typeof w).ok).toBe(false);
+    expect(requestInterRingJump(null as unknown as typeof w, 'ok').ok).toBe(false);
+    expect(() => abortSystemSpaceToSurface(null)).not.toThrow();
   });
 });

@@ -16,6 +16,8 @@ export interface FeatureFlag {
   readonly turnsOn: string;
   /** True when this flag mounts its own overlay replacing the walking-skeleton hint and status bar. */
   readonly replacesSkeletonHud?: boolean;
+  /** True when graduated to core default-on (opt out via `no-<name>` or `-<name>`). */
+  readonly defaultEnabled?: boolean;
   /**
    * Before boot: change the options the page starts with. Runs synchronously.
    * May return a teardown callback that runs on `skeleton.stop()` even if boot fails
@@ -44,17 +46,20 @@ const found = import.meta.glob<FeatureFlag>(['../flags/*.ts', '!../flags/*.test.
  * tests rather than silently doing nothing on the preview.
  */
 export function allFlags(modules: Record<string, FeatureFlag | undefined> = found): FeatureFlag[] {
-  if (!modules || typeof modules !== 'object') return [];
+  if (!modules || typeof modules !== 'object' || Array.isArray(modules)) return [];
   const byName = new Map<string, string>();
   const out: FeatureFlag[] = [];
   for (const [path, flag] of Object.entries(modules)) {
-    if (!flag || typeof flag !== 'object') {
+    if (!flag || typeof flag !== 'object' || Array.isArray(flag)) {
       throw new TypeError(`${path}: a flag file must default-export a FeatureFlag`);
     }
-    if (!NAME.test(flag.name)) throw new TypeError(`${path}: bad flag name "${flag.name}"`);
-    const other = byName.get(flag.name);
-    if (other) throw new TypeError(`${path}: flag "${flag.name}" is already defined by ${other}`);
-    byName.set(flag.name, path);
+    const rawName = Object.hasOwn(flag, 'name') ? flag.name : undefined;
+    if (typeof rawName !== 'string' || !NAME.test(rawName)) {
+      throw new TypeError(`${path}: bad flag name "${String(rawName)}"`);
+    }
+    const other = byName.get(rawName);
+    if (other) throw new TypeError(`${path}: flag "${rawName}" is already defined by ${other}`);
+    byName.set(rawName, path);
     out.push(flag);
   }
   return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -67,7 +72,12 @@ export function allFlags(modules: Record<string, FeatureFlag | undefined> = foun
 export function flagsOn(names: Iterable<string>, all: readonly FeatureFlag[]): FeatureFlag[] {
   if (!names || !Array.isArray(all)) return [];
   const want = new Set(names);
-  return all.filter((f) => want.has(f.name));
+  return all.filter(
+    (f) =>
+      (want.has(f.name) || f.defaultEnabled === true) &&
+      !want.has(`no-${f.name}`) &&
+      !want.has(`-${f.name}`),
+  );
 }
 
 export interface ApplyFlagsOptions {
@@ -87,28 +97,48 @@ export interface ApplyFlagsOptions {
   readonly yieldFrame?: () => Promise<void>;
 }
 
+function reportFlagError(
+  onError: ApplyFlagsOptions['onError'],
+  err: unknown,
+  flag: FeatureFlag,
+): void {
+  if (!onError) throw err;
+  try {
+    onError(err, flag);
+  } catch {
+    // Isolate throwing error reporters so remaining flags still apply.
+  }
+}
+
+function safeIsStopped(opts: ApplyFlagsOptions): boolean {
+  if (typeof opts.isStopped !== 'function') return false;
+  try {
+    return Boolean(opts.isStopped());
+  } catch {
+    return false;
+  }
+}
+
 function runFlagApply(flag: FeatureFlag, app: App, opts: ApplyFlagsOptions): void {
   try {
     const off = flag.apply?.(app);
     if (typeof off === 'function') {
-      if (opts.isStopped?.()) {
+      if (safeIsStopped(opts)) {
         try {
           off();
         } catch (e) {
-          opts.onError?.(e, flag);
+          if (opts.onError) reportFlagError(opts.onError, e, flag);
         }
       } else {
         try {
           opts.onStop?.(off);
         } catch (e) {
-          if (opts.onError) opts.onError(e, flag);
-          else throw e;
+          reportFlagError(opts.onError, e, flag);
         }
       }
     }
   } catch (e) {
-    if (opts.onError) opts.onError(e, flag);
-    else throw e;
+    reportFlagError(opts.onError, e, flag);
   }
 }
 
@@ -152,12 +182,12 @@ export function applyFlagsStaggered(
   }
 
   for (const f of immediate) {
-    if (safeOpts.isStopped?.()) return false;
+    if (safeIsStopped(safeOpts)) return false;
     runFlagApply(f, app, safeOpts);
   }
 
   if (deferred.length === 0) {
-    return !safeOpts.isStopped?.();
+    return !safeIsStopped(safeOpts);
   }
 
   const yieldFn =
@@ -169,13 +199,13 @@ export function applyFlagsStaggered(
       } catch {
         // Degrade cleanly if a custom yield hook rejects rather than dropping remaining flags.
       }
-      if (safeOpts.isStopped?.()) return false;
+      if (safeIsStopped(safeOpts)) return false;
       const end = Math.min(deferred.length, i + sliceSize);
       for (let j = i; j < end; j++) {
-        if (safeOpts.isStopped?.()) return false;
+        if (safeIsStopped(safeOpts)) return false;
         runFlagApply(deferred[j] as FeatureFlag, app, safeOpts);
       }
     }
-    return !safeOpts.isStopped?.();
+    return !safeIsStopped(safeOpts);
   })();
 }

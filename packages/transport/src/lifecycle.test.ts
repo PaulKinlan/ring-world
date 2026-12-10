@@ -478,4 +478,50 @@ describe('JobPool, serveJobs, and Channel lifecycle (#512)', () => {
     await new Promise((r) => setTimeout(r, 15));
     expect(ran).toEqual([]);
   });
+
+  it('isolates throwing unlisten/onError in Channel, rejects array/inherited messages, and sanitizes non-string RemoteError', async () => {
+    const listeners: Array<(ev: MessageEvent) => void> = [];
+    const sent: unknown[] = [];
+    const hostilePort: PortLike = {
+      postMessage(m: unknown) {
+        sent.push(m);
+      },
+      addEventListener(_t: 'message', fn: (ev: MessageEvent) => void) {
+        listeners.push(fn);
+      },
+      removeEventListener() {
+        throw new Error('removeEventListener boom');
+      },
+    };
+
+    const ch = new Channel<{ v: 1; type: 'ping' }, { v: 1; type: 'ping' }>(hostilePort, {
+      onError() {
+        throw new Error('onError boom');
+      },
+    });
+    const received: unknown[] = [];
+    ch.on('ping', (m) => received.push(m));
+
+    // Array and prototype-inherited messages are ignored without throwing even if onError throws.
+    for (const fn of listeners) {
+      expect(() => fn({ data: [] } as MessageEvent)).not.toThrow();
+      const inherited = Object.create({ v: 1, type: 'ping' });
+      expect(() => fn({ data: inherited } as MessageEvent)).not.toThrow();
+    }
+    expect(received).toEqual([]);
+
+    // Non-string reply error falls back cleanly to 'remote error'.
+    const req1 = ch.request({ v: 1, type: 'ping' }, undefined, null as never);
+    const req1Id = (sent[0] as { rid: number }).rid;
+    for (const fn of listeners) {
+      fn({ data: { v: 1, type: '$reply', re: req1Id, ok: false, error: 12345 } } as MessageEvent);
+    }
+    await expect(req1).rejects.toThrow('remote error');
+
+    // Throwing removeEventListener during close() still rejects pending requests cleanly.
+    const req2 = ch.request({ v: 1, type: 'ping' });
+    expect(() => ch.close()).not.toThrow();
+    await expect(req2).rejects.toThrow('channel closed');
+    expect(ch.pending).toBe(0);
+  });
 });

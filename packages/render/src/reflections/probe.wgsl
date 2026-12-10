@@ -83,9 +83,12 @@ fn evalBeyondSky(dir: vec3<f32>, sunDir: vec3<f32>, starCol: vec3<f32>, tint: ve
   let mu4 = mu2 * mu2;
   let mu8 = mu4 * mu4;
   let mu16 = mu8 * mu8;
+  let mu32 = mu16 * mu16;
+  let mu64 = mu32 * mu32;
+  let mu128 = mu64 * mu64;
   let sunVis = clamp(pp.reserved.y, 0.0, 1.0);
   let skyScale = max(skyLight, 0.05) * sunVis;
-  let sunCorona = select(0.0, pow(max(mu, 1e-6), 180.0), mu > 1e-6);
+  let sunCorona = select(0.0, mu128 * mu32 * mu16 * mu4, mu > 1e-6);
   beyond += starCol * (sunCorona * 4.5 + mu16 * 0.25) * skyScale;
   if (sunCos > pp.sunDir.w) {
     beyond += starCol * max(skyLight, 0.1) * 14.0 * sunVis;
@@ -143,6 +146,15 @@ fn evalBeyondSky(dir: vec3<f32>, sunDir: vec3<f32>, starCol: vec3<f32>, tint: ve
   return beyond;
 }
 
+fn sanitizeProbeRgb(rgb: vec3<f32>) -> vec3<f32> {
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(65504.0));
+  return select(
+    select(vec3<f32>(0.0), vec3<f32>(65504.0), rgb > vec3<f32>(65504.0)),
+    rgb,
+    ok,
+  );
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn csBakeProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
   let texDims = textureDimensions(dstMip);
@@ -161,32 +173,41 @@ fn csBakeProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
   let warmth = pp.atmos.w;
   let sunCos = dot(dir, sunDir);
 
-  var skyInScatter: vec3<f32>;
-  var skyTrans: vec3<f32>;
-  var horizonInScatter: vec3<f32>;
-  if (pp.reserved.x > 0.5) {
-    let sv = hifiSampleSkyView(srcMip, probeSampler, vec3<f32>(dir.x, dir.y, max(dir.z, 0.002)));
-    skyInScatter = sv.rgb;
-    skyTrans = vec3<f32>(clamp(sv.a, 0.0, 1.0));
-    let hLen = max(length(dir.xy), 1e-5);
-    let hDir = vec3<f32>(dir.x / hLen, dir.y / hLen, 0.004);
-    horizonInScatter = hifiSampleSkyView(srcMip, probeSampler, normalize(hDir)).rgb;
-  } else {
-    let elev = max(dir.z, 0.012);
-    let airmass = min(1.0 / elev, 48.0);
-    let nearAtm = skyNearAtmosphere(verticalTau * airmass, tint, starCol, skyLight, warmth, sunCos);
-    skyInScatter = nearAtm.inScatter;
-    skyTrans = vec3<f32>(nearAtm.transmittance);
-    horizonInScatter = skyNearAtmosphere(verticalTau * 24.0, tint, starCol, skyLight, warmth, sunCos).inScatter;
+  let upMix = smoothstep(-0.08, 0.03, dir.z);
+  var skyCol = vec3<f32>(0.0);
+  if (upMix > 0.0) {
+    var skyInScatter: vec3<f32>;
+    var skyTrans: vec3<f32>;
+    if (pp.reserved.x > 0.5) {
+      let sv = hifiSampleSkyView(srcMip, probeSampler, vec3<f32>(dir.x, dir.y, max(dir.z, 0.002)));
+      skyInScatter = sv.rgb;
+      skyTrans = vec3<f32>(clamp(sv.a, 0.0, 1.0));
+    } else {
+      let elev = max(dir.z, 0.012);
+      let airmass = min(1.0 / elev, 48.0);
+      let nearAtm = skyNearAtmosphere(verticalTau * airmass, tint, starCol, skyLight, warmth, sunCos);
+      skyInScatter = nearAtm.inScatter;
+      skyTrans = vec3<f32>(nearAtm.transmittance);
+    }
+    let beyond = evalBeyondSky(dir, sunDir, starCol, tint);
+    skyCol = skyInScatter + skyTrans * beyond;
   }
-  let beyond = evalBeyondSky(dir, sunDir, starCol, tint);
-  let skyCol = skyInScatter + skyTrans * beyond;
 
   // Lower hemisphere blends smoothly into ground-bounced skylight so rough water waves stay grounded.
-  let groundCol = pp.groundSeed.rgb * starCol * (max(skyLight, 0.04) * 0.55)
-    + horizonInScatter * 0.25;
-  let upMix = smoothstep(-0.08, 0.03, dir.z);
-  let outCol = clamp(mix(groundCol, skyCol, upMix), vec3<f32>(0.0), vec3<f32>(65504.0));
+  var groundCol = vec3<f32>(0.0);
+  if (upMix < 1.0) {
+    var horizonInScatter: vec3<f32>;
+    if (pp.reserved.x > 0.5) {
+      let hLen = max(length(dir.xy), 1e-5);
+      let hDir = vec3<f32>(dir.x / hLen, dir.y / hLen, 0.004);
+      horizonInScatter = hifiSampleSkyView(srcMip, probeSampler, normalize(hDir)).rgb;
+    } else {
+      horizonInScatter = skyNearAtmosphere(verticalTau * 24.0, tint, starCol, skyLight, warmth, sunCos).inScatter;
+    }
+    groundCol = pp.groundSeed.rgb * starCol * (max(skyLight, 0.04) * 0.55)
+      + horizonInScatter * 0.25;
+  }
+  let outCol = sanitizeProbeRgb(mix(groundCol, skyCol, upMix));
   textureStore(dstMip, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));
 }
 
@@ -208,6 +229,6 @@ fn csPrefilterProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
   let c6 = textureSampleLevel(srcMip, probeSampler, octWrapUv(uv + vec2<f32>(r, -r)), 0.0).rgb;
   let c7 = textureSampleLevel(srcMip, probeSampler, octWrapUv(uv + vec2<f32>(-r, r)), 0.0).rgb;
   let c8 = textureSampleLevel(srcMip, probeSampler, octWrapUv(uv + vec2<f32>(r, r)), 0.0).rgb;
-  let blurred = (c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8) * (1.0 / 16.0);
+  let blurred = sanitizeProbeRgb((c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8) * (1.0 / 16.0));
   textureStore(dstMip, vec2<i32>(gid.xy), vec4<f32>(blurred, 1.0));
 }

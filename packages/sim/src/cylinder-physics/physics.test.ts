@@ -1,0 +1,266 @@
+import { measureBudget } from '@arcward/perfkit';
+import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import {
+  axialMicrogravityState,
+  CYLINDER_G0_MPS2,
+  coriolisAcceleration,
+  coriolisAccelerationInto,
+  cylinderAngularVelocityRadS,
+  cylinderRimSpeedMps,
+  DEFAULT_CORIOLIS_COMFORT_SCALE,
+  effectiveGravityAt,
+  isClosedCylinderPhysics,
+} from './physics.ts';
+
+describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
+  it('stays strictly dormant on open rings (constant gravity, zero Coriolis, inactive zero-G)', () => {
+    for (const preset of [presets.small, presets.bishop, presets.orbital, presets.great]) {
+      const { spec } = ringSpecFromName('amber-hollow', preset);
+      expect(isClosedCylinderPhysics(spec)).toBe(false);
+      expect(cylinderAngularVelocityRadS(spec)).toBe(0);
+
+      const g0 = spec.gravityG * CYLINDER_G0_MPS2;
+      expect(effectiveGravityAt(spec, 0, 0)).toBeCloseTo(g0, 10);
+      expect(effectiveGravityAt(spec, spec.radiusM * 0.5, 50)).toBeCloseTo(g0, 10);
+      expect(effectiveGravityAt(spec, spec.radiusM, -100)).toBeCloseTo(g0, 10);
+
+      expect(coriolisAcceleration(spec, { vs: 40, vu: 20, vh: 15 }, { comfortScale: 1 })).toEqual({
+        as: 0,
+        au: 0,
+        ah: 0,
+      });
+
+      const micro = axialMicrogravityState(spec, spec.radiusM * 0.9);
+      expect(micro.active).toBe(false);
+      expect(micro.radialFraction).toBe(1);
+      expect(micro.zeroGFactor).toBe(0);
+      expect(micro.zone).toBe('surface');
+      expect(micro.effectiveGravityMps2).toBeCloseTo(g0, 10);
+      expect(micro.angularVelocityRadS).toBe(0);
+      expect(micro.coriolisDeflectionHint).toEqual({
+        couplingRadS: 0,
+        intensity: 'none',
+        riseDriftSign: 0,
+        weightShiftAt10Mps: 0,
+      });
+    }
+  });
+
+  it('matches exact analytical centrifugal gravity & spinward weight shift on Island Three and Rama', () => {
+    // 1. Classic Island Three (R ~= 3,259.49 m, 1 g)
+    const island = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
+    expect(isClosedCylinderPhysics(island)).toBe(true);
+    const gIsland = island.gravityG * CYLINDER_G0_MPS2;
+    const vRimIsland = Math.sqrt(gIsland * island.radiusM);
+    expect(cylinderRimSpeedMps(island)).toBeCloseTo(vRimIsland, 6);
+    expect(cylinderAngularVelocityRadS(island)).toBeCloseTo(vRimIsland / island.radiusM, 8);
+
+    // Exact linear altitude taper: h = 0 -> g_0, h = R/2 -> 0.5 g_0, h = R -> 0, h > R -> 0
+    expect(effectiveGravityAt(island, 0)).toBeCloseTo(gIsland, 10);
+    expect(effectiveGravityAt(island, -25)).toBeCloseTo(gIsland, 10); // below datum clamps to 1
+    expect(effectiveGravityAt(island, island.radiusM * 0.5)).toBeCloseTo(gIsland * 0.5, 10);
+    expect(effectiveGravityAt(island, island.radiusM * 0.9)).toBeCloseTo(gIsland * 0.1, 10);
+    expect(effectiveGravityAt(island, island.radiusM)).toBe(0);
+    expect(effectiveGravityAt(island, island.radiusM * 1.25)).toBe(0);
+
+    // Exact spinward / anti-spinward weight shift: (1 + v_s / v_rim)^2
+    const spinward20 = effectiveGravityAt(island, 0, 20);
+    const antiSpinward20 = effectiveGravityAt(island, 0, -20);
+    expect(spinward20).toBeCloseTo(gIsland * (1 + 20 / vRimIsland) ** 2, 10);
+    expect(antiSpinward20).toBeCloseTo(gIsland * (1 - 20 / vRimIsland) ** 2, 10);
+    expect(spinward20).toBeGreaterThan(gIsland);
+    expect(antiSpinward20).toBeLessThan(gIsland);
+    // Exact cancellation at v_s = -v_rim -> weightless!
+    expect(effectiveGravityAt(island, 0, -vRimIsland)).toBeCloseTo(0, 12);
+
+    // 2. Rama preset (R ~= 7,822.78 m, 0.7 g)
+    const rama = ringSpecFromName('rama', cylinderPresets.rama).spec;
+    const gRama = rama.gravityG * CYLINDER_G0_MPS2;
+    expect(gRama).toBeCloseTo(0.7 * CYLINDER_G0_MPS2, 8);
+    expect(effectiveGravityAt(rama, 0)).toBeCloseTo(gRama, 10);
+    expect(effectiveGravityAt(rama, rama.radiusM * 0.5)).toBeCloseTo(gRama * 0.5, 10);
+    expect(effectiveGravityAt(rama, rama.radiusM)).toBe(0);
+
+    // Analytical sanity check with exact synthetic R = 3,260 m & R = 8,000 m specs
+    const exact3260 = { ends: 'caps' as const, radiusM: 3_260, gravityG: 1 };
+    const exact8000 = { ends: 'caps' as const, radiusM: 8_000, gravityG: 0.7 };
+    expect(cylinderRimSpeedMps(exact3260)).toBeCloseTo(Math.sqrt(CYLINDER_G0_MPS2 * 3_260), 10);
+    expect(cylinderAngularVelocityRadS(exact3260)).toBeCloseTo(
+      Math.sqrt(CYLINDER_G0_MPS2 / 3_260),
+      10,
+    );
+    expect(effectiveGravityAt(exact8000, 4_000, 0)).toBeCloseTo(0.35 * CYLINDER_G0_MPS2, 10);
+  });
+
+  it('computes exact right-handed Coriolis acceleration -2(omega x v) and comfort scaling', () => {
+    const island = ringSpecFromName('island-coriolis', cylinderPresets.islandThree).spec;
+    const omega = cylinderAngularVelocityRadS(island);
+    expect(omega).toBeGreaterThan(0.05); // ~0.05485 rad/s
+
+    // Full physical Coriolis (comfortScale = 1):
+    // 1. Jumping/rising straight up (vh = +10 m/s) drifts spinward (+s): as = +2 * omega * 10
+    const rise = coriolisAcceleration(island, { vs: 0, vu: 0, vh: 10 }, { comfortScale: 1 });
+    expect(rise.as).toBeCloseTo(2 * omega * 10, 10);
+    expect(rise.au).toBe(0);
+    expect(rise.ah).toBe(0);
+
+    // 2. Falling (vh = -10 m/s) drifts anti-spinward (-s)
+    const fall = coriolisAcceleration(island, { vs: 0, vu: 0, vh: -10 }, { comfortScale: 1 });
+    expect(fall.as).toBeCloseTo(-2 * omega * 10, 10);
+    expect(fall.au).toBe(0);
+    expect(fall.ah).toBe(0);
+
+    // 3. Gliding spinward (vs = +25 m/s) feels heavier (ah = -2 * omega * 25)
+    const spinward = coriolisAcceleration(island, { vs: 25, vu: 0, vh: 0 }, { comfortScale: 1 });
+    expect(spinward.as).toBe(0);
+    expect(spinward.au).toBe(0);
+    expect(spinward.ah).toBeCloseTo(-2 * omega * 25, 10);
+
+    // 4. Gliding anti-spinward (vs = -25 m/s) feels lighter (ah = +2 * omega * 25)
+    const anti = coriolisAcceleration(island, { vs: -25, vu: 0, vh: 0 }, { comfortScale: 1 });
+    expect(anti.ah).toBeCloseTo(2 * omega * 25, 10);
+
+    // 5. Pure axial motion (vu = 50 m/s) has zero Coriolis force
+    expect(coriolisAcceleration(island, { vs: 0, vu: 50, vh: 0 }, { comfortScale: 1 })).toEqual({
+      as: 0,
+      au: 0,
+      ah: 0,
+    });
+
+    // 6. Default comfort scale (0.35) & clamping ([0, 1])
+    const def = coriolisAcceleration(island, { vs: 20, vu: 5, vh: 10 });
+    expect(def.as).toBeCloseTo(2 * omega * 10 * DEFAULT_CORIOLIS_COMFORT_SCALE, 10);
+    expect(def.ah).toBeCloseTo(-2 * omega * 20 * DEFAULT_CORIOLIS_COMFORT_SCALE, 10);
+    expect(coriolisAcceleration(island, { vs: 20, vu: 0, vh: 10 }, { comfortScale: 0 })).toEqual({
+      as: 0,
+      au: 0,
+      ah: 0,
+    });
+    expect(coriolisAcceleration(island, { vs: 20, vu: 0, vh: 10 }, { comfortScale: 5 })).toEqual(
+      coriolisAcceleration(island, { vs: 20, vu: 0, vh: 10 }, { comfortScale: 1 }),
+    );
+  });
+
+  it('tracks axial microgravity zones, local spin speed, and HUD hints smoothly from floor to axis', () => {
+    const island = ringSpecFromName('island-microg', cylinderPresets.islandThree).spec;
+    const R = island.radiusM;
+    const vRim = cylinderRimSpeedMps(island);
+
+    const floor = axialMicrogravityState(island, 0);
+    expect(floor.active).toBe(true);
+    expect(floor.radialFraction).toBe(1);
+    expect(floor.zeroGFactor).toBe(0);
+    expect(floor.zone).toBe('surface');
+    expect(floor.effectiveGravityG).toBeCloseTo(1, 8);
+    expect(floor.localSpinSpeedMps).toBeCloseTo(vRim, 6);
+    expect(floor.coriolisDeflectionHint.riseDriftSign).toBe(1);
+    expect(floor.coriolisDeflectionHint.intensity).toBe('moderate');
+    expect(floor.coriolisDeflectionHint.weightShiftAt10Mps).toBeCloseTo(
+      (1 + 10 / vRim) ** 2 - 1,
+      8,
+    );
+
+    const mid = axialMicrogravityState(island, R * 0.5);
+    expect(mid.zeroGFactor).toBeCloseTo(0.5, 8);
+    expect(mid.zone).toBe('low-g');
+    expect(mid.effectiveGravityG).toBeCloseTo(0.5, 8);
+    expect(mid.localSpinSpeedMps).toBeCloseTo(vRim * 0.5, 6);
+
+    const high = axialMicrogravityState(island, R * 0.85);
+    expect(high.zeroGFactor).toBeCloseTo(0.85, 8);
+    expect(high.zone).toBe('micro-g');
+
+    const axis = axialMicrogravityState(island, R);
+    expect(axis.zeroGFactor).toBe(1);
+    expect(axis.radialFraction).toBe(0);
+    expect(axis.zone).toBe('zero-g');
+    expect(axis.effectiveGravityMps2).toBe(0);
+    expect(axis.localSpinSpeedMps).toBe(0);
+
+    // Guard non-finite inputs cleanly (never produces NaN).
+    const safe = axialMicrogravityState(island, Number.NaN);
+    expect(Number.isFinite(safe.zeroGFactor)).toBe(true);
+    expect(safe.zeroGFactor).toBe(0);
+    const safeCor = coriolisAcceleration(island, {
+      vs: Number.NaN,
+      vu: Number.POSITIVE_INFINITY,
+      vh: Number.NaN,
+    });
+    expect(safeCor).toEqual({ as: 0, au: 0, ah: 0 });
+  });
+
+  it('runs well inside hot-tick CPU budget via measureBudget (< 1 us/eval real, < 10 us CI 10x)', async () => {
+    const island = ringSpecFromName('island-bench', cylinderPresets.islandThree).spec;
+    const ITERS = 10_000;
+    const vel = { vs: 18, vu: 4, vh: 6 };
+    let sink = 0;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < ITERS; i++) {
+          const h = (i & 1023) * 3;
+          sink += effectiveGravityAt(island, h, vel.vs);
+          const c = coriolisAcceleration(island, vel);
+          sink += c.as + c.ah;
+          sink += axialMicrogravityState(island, h).zeroGFactor;
+        }
+      },
+      { rounds: 5, warmups: 1 },
+    );
+    const usPerEval = (m.normalisedMs * 1000) / ITERS;
+    console.log(
+      `cylinder-physics combined eval: ${usPerEval.toFixed(4)} us/eval (norm ${m.normalisedMs.toFixed(3)} ms / 10k, runner ${m.runnerFactor.toFixed(2)}, sink=${sink.toFixed(0)})`,
+    );
+    expect(Number.isFinite(sink)).toBe(true);
+    expect(usPerEval).toBeLessThan(10); // real budget < 1 us/eval
+  });
+
+  it('guards nullish/array specs, nullish vel/out/options, and float64 overflow on extreme radius/gravity/velocity/tiny spinMps', () => {
+    expect(isClosedCylinderPhysics(null)).toBe(false);
+    expect(
+      isClosedCylinderPhysics([] as unknown as Parameters<typeof isClosedCylinderPhysics>[0]),
+    ).toBe(false);
+
+    const island = ringSpecFromName('island-overflow', cylinderPresets.islandThree).spec;
+
+    // Nullish vel / options / out never throw.
+    expect(
+      coriolisAcceleration(island, null as unknown as { vs: number; vu: number; vh: number }),
+    ).toEqual({
+      as: 0,
+      au: 0,
+      ah: 0,
+    });
+    const scratch = { as: 99, au: 99, ah: 99 };
+    coriolisAccelerationInto(island, { vs: 20, vu: 5, vh: 10 }, scratch, { comfortScale: 0.5 });
+    expect(scratch).toEqual(
+      coriolisAcceleration(island, { vs: 20, vu: 5, vh: 10 }, { comfortScale: 0.5 }),
+    );
+    expect(() =>
+      coriolisAccelerationInto(island, { vs: 10, vu: 0, vh: 5 }, null as unknown as typeof scratch),
+    ).not.toThrow();
+
+    // Extreme radiusM = 1e308 and gravityG = 1e308 must stay finite (never Infinity/NaN).
+    const hugeCyl = { ends: 'caps' as const, radiusM: 1e308, gravityG: 1e308 };
+    expect(Number.isFinite(cylinderRimSpeedMps(hugeCyl))).toBe(true);
+    expect(cylinderRimSpeedMps(hugeCyl)).toBeGreaterThan(0);
+    expect(Number.isFinite(cylinderAngularVelocityRadS(hugeCyl))).toBe(true);
+    expect(Number.isFinite(effectiveGravityAt(hugeCyl, 0, 1e200))).toBe(true);
+
+    // Huge spinward/vertical speed must not overflow effectiveGravityAt or coriolisAcceleration to Infinity.
+    expect(Number.isFinite(effectiveGravityAt(island, 0, 1e200))).toBe(true);
+    const extremeCor = coriolisAcceleration(
+      island,
+      { vs: 1e308, vu: 0, vh: 1e308 },
+      { comfortScale: 1 },
+    );
+    expect(Number.isFinite(extremeCor.as)).toBe(true);
+    expect(Number.isFinite(extremeCor.ah)).toBe(true);
+
+    // Tiny spinMps = 1e-200 must not overflow weightShiftAt10Mps to Infinity.
+    const tinySpin = { ends: 'caps' as const, radiusM: 3260, gravityG: 1, spinMps: 1e-200 };
+    const micro = axialMicrogravityState(tinySpin, 0, null as unknown as { comfortScale?: number });
+    expect(Number.isFinite(micro.coriolisDeflectionHint.weightShiftAt10Mps)).toBe(true);
+    expect(Number.isFinite(micro.angularVelocityRadS)).toBe(true);
+  });
+});

@@ -33,6 +33,9 @@ export const MODEL_CASTER_GROUP = 1;
 /** Material flag byte written to `normalRoughness.a`: 1 is an opaque hard surface, as land. */
 export const MODEL_MATERIAL_FLAG = 1;
 
+/** Hue-preserving HDR ceiling for hero 3D models (prevents bloom blowout while preserving tint). */
+export const MODEL_HDR_CAP = 3.2;
+
 /**
  * The instance record on the GPU: the contract's 8 floats (MODEL_INSTANCE_FIELD), except
  * that slot 5 (`modelIndex`, not needed: every draw is one model) holds the low end of the
@@ -188,7 +191,19 @@ fn modelSurface(i: ModelSurfaceInput) -> ModelSurface {
 }
 `;
 
-const VARYINGS_WGSL = /* wgsl */ `
+function buildVaryingsWgsl(hasModelMaterial: boolean): string {
+  const jitInit = hasModelMaterial
+    ? /* wgsl */ `
+  let seedFrac = fract(out.inst.z);
+  let seedI = i32(seedFrac * 65536.0);
+  let jit = vec3<f32>(
+    mmHash3(vec3<i32>(seedI, 1, 7)),
+    mmHash3(vec3<i32>(seedI, 2, 7)),
+    mmHash3(vec3<i32>(seedI, 3, 7)),
+  ) * 2.0 - 1.0;
+  out.jitMul = (1.0 + 0.08 * jit.x) * (vec3<f32>(1.0) + 0.04 * jit.yzx);`
+    : '  out.jitMul = vec3<f32>(1.0);';
+  return /* wgsl */ `
 struct ModelVOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
@@ -198,6 +213,7 @@ struct ModelVOut {
   @location(5) @interpolate(flat) inst: vec3<f32>, // keepLo, keepHi, tintSeed
   @location(6) @interpolate(flat) up: vec3<f32>, // the ring's local up at the instance
   @location(7) @interpolate(flat) roles: u32, // the model's material role word
+  @location(8) @interpolate(flat) jitMul: vec3<f32>, // hoisted per-instance tint multiplier
 };
 
 @vertex
@@ -214,6 +230,7 @@ fn vs(v: ModelVertexIn) -> ModelVOut {
   out.inst = vec3<f32>(inst.keepLo, inst.keepHi, inst.tintSeed - f32(roleSlot));
   out.roles = modelRoles[min(roleSlot, arrayLength(&modelRoles) - 1u)];
   out.up = placed.up;
+${jitInit}
   return out;
 }
 
@@ -239,33 +256,44 @@ fn modelNormalizedN(in: ModelVOut, frontFacing: bool) -> vec3<f32> {
   return n;
 }
 `;
+}
 
 const MODEL_MACRO_SURFACE_HELPERS_WGSL = /* wgsl */ `
 // Distant macro mirror of modelSurface() replacing high-frequency 3D mmFbm/mmNoise (88 hashes)
 // with analytical mean 0.5 while preserving palette, instance tint drift, edge wear, grime, dust and cover.
-fn modelSurfaceMacro(i: ModelSurfaceInput) -> ModelSurface {
+override MODEL_MACRO_ONLY: bool = false;
+
+fn modelSurfaceMacro(i: ModelSurfaceInput, jitMul: vec3<f32>) -> ModelSurface {
   let id = modelMaterialRole(u32(round(i.masks.x * 255.0)), i.roles);
   let ao = clamp(i.masks.y, 0.0, 1.0);
   let edge = clamp(i.masks.z, 0.0, 1.0);
   let seed = fract(i.tintSeed);
   let isGlass = id == 7u;
 
-  var albedo = modelMaterial.palette[id].rgb;
+  var albedo = modelMaterial.palette[id].rgb * jitMul;
   var rough = modelMaterial.palette[id].w;
   var metal = modelMaterial.metallic[id / 4u][id % 4u];
   let undercoat = modelMaterial.palette[3].rgb;
 
-  let seedI = i32(seed * 65536.0);
-  let jit = vec3<f32>(
-    mmHash3(vec3<i32>(seedI, 1, 7)),
-    mmHash3(vec3<i32>(seedI, 2, 7)),
-    mmHash3(vec3<i32>(seedI, 3, 7)),
-  ) * 2.0 - 1.0;
-  albedo = albedo * (1.0 + 0.08 * jit.x) * (vec3<f32>(1.0) + 0.04 * jit.yzx);
-
   let amount = clamp(modelMaterial.weather.x + (seed - 0.5) * 0.16 * step(0.001, modelMaterial.weather.x), 0.0, 1.0);
   let st = modelWeatherStages(amount);
   let upFacing = dot(i.normal, i.up);
+
+  if (id == 4u) {
+    rough = clamp(mix(rough, 0.36, edge * 0.65), 0.20, 0.92);
+    albedo = albedo * (1.0 + 0.08 * edge);
+  } else if (id == 5u) {
+    let stonePatina = smoothstep(0.35, 0.88, upFacing) * (0.14 + 0.28 * amount) * (0.65 + 0.35 * (1.0 - ao));
+    if (stonePatina > 0.0) {
+      let patinaCol = select(
+        mix(modelMaterial.dust.rgb * 0.85, vec3<f32>(0.14, 0.21, 0.09), 0.45),
+        modelMaterial.cover.rgb,
+        modelMaterial.coverRamp.z > 0.0,
+      );
+      albedo = mix(albedo, patinaCol, stonePatina);
+      rough = mix(rough, 0.94, stonePatina);
+    }
+  }
 
   let edgeStrength = modelMaterial.weather.y + (1.0 - modelMaterial.weather.y) * amount;
   let wear = select(smoothstep(0.35, 0.85, edge) * edgeStrength, 0.0, isGlass);
@@ -329,11 +357,14 @@ fn modelSurfaceMacro(i: ModelSurfaceInput) -> ModelSurface {
     }
   }
 
+  let cavity = 1.0 - ao;
+  albedo = albedo * mix(1.0, 0.80, cavity * cavity);
+
   var s: ModelSurface;
   s.albedo = clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0));
   s.roughness = clamp(rough, 0.04, 1.0);
   s.metallic = clamp(metal, 0.0, 1.0);
-  s.occlusion = ao * (1.0 - 0.3 * heavyMask);
+  s.occlusion = mmCavityAo(ao, edge) * (1.0 - 0.3 * heavyMask);
   return s;
 }
 
@@ -348,6 +379,13 @@ fn modelRoughnessMacro(i: ModelSurfaceInput) -> f32 {
   let amount = clamp(modelMaterial.weather.x + (seed - 0.5) * 0.16 * step(0.001, modelMaterial.weather.x), 0.0, 1.0);
   let st = modelWeatherStages(amount);
   let upFacing = dot(i.normal, i.up);
+
+  if (id == 4u) {
+    rough = clamp(mix(rough, 0.36, edge * 0.65), 0.20, 0.92);
+  } else if (id == 5u) {
+    let stonePatina = smoothstep(0.35, 0.88, upFacing) * (0.14 + 0.28 * amount) * (0.65 + 0.35 * (1.0 - ao));
+    rough = mix(rough, 0.94, stonePatina);
+  }
 
   let edgeStrength = modelMaterial.weather.y + (1.0 - modelMaterial.weather.y) * amount;
   let wear = select(smoothstep(0.35, 0.85, edge) * edgeStrength, 0.0, isGlass);
@@ -389,10 +427,10 @@ function buildShadingLookupWgsl(hasModelMaterial: boolean): string {
   const evalSurf = hasModelMaterial
     ? /* wgsl */ `
   var surf: ModelSurface;
-  if (dist2 >= MODEL_DISTANT_MAT_DIST2) {
-    surf = modelSurfaceMacro(s);
+  if (MODEL_MACRO_ONLY || dist2 >= MODEL_DISTANT_MAT_DIST2) {
+    surf = modelSurfaceMacro(s, in.jitMul);
   } else {
-    surf = modelSurface(s);
+    surf = modelSurfaceCore(s, in.jitMul);
   }`
     : '  let surf = modelSurface(s);';
   const evalPrepassRough = hasModelMaterial
@@ -402,8 +440,12 @@ function buildShadingLookupWgsl(hasModelMaterial: boolean): string {
   }
   return modelRoughness(s);`
     : '  return modelSurface(s).roughness;';
+  const roleLookup = hasModelMaterial
+    ? 'fn modelRoleId(masks: vec4<f32>, roles: u32) -> u32 { return modelMaterialRole(u32(round(masks.x * 255.0)), roles); }'
+    : 'fn modelRoleId(masks: vec4<f32>, _roles: u32) -> u32 { return min(u32(round(masks.x * 255.0)), 7u); }';
   return /* wgsl */ `
 ${macroHelpers}
+${roleLookup}
 fn modelShadingOfDist(in: ModelVOut, frontFacing: bool, dist2: f32) -> ModelShading {
   let n = modelNormalizedN(in, frontFacing);
   var s: ModelSurfaceInput;
@@ -485,6 +527,22 @@ fn fsPrepassFade(in: ModelVOut, @builtin(front_facing) ff: bool) -> ModelPrepass
 `;
 
 const LIT_WGSL = /* wgsl */ `
+const MODEL_HDR_CAP: f32 = 3.2;
+
+fn clampModelHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x == rgb.x),
+    select(0.0, rgb.y, rgb.y == rgb.y),
+    select(0.0, rgb.z, rgb.z == rgb.z),
+  );
+  let clamped = clamp(safe, vec3<f32>(0.0), vec3<f32>(1e20));
+  let peak = max(clamped.x, max(clamped.y, clamped.z));
+  if (peak > MODEL_HDR_CAP) {
+    return clamped * (MODEL_HDR_CAP / peak);
+  }
+  return clamped;
+}
+
 // The same light as terrain.wgsl: the star (with cascaded, height-field, cloud and contact
 // shadows through shadowAt), a sky and ground hemisphere fill scaled by star visibility,
 // and screen-space ambient occlusion through ambientAt. Aerial perspective is added later
@@ -503,8 +561,14 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
     frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
     sunLen2 > 1e-8,
   );
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = frame.sunColor.rgb;
+  let sunVisRaw = select(0.0, frame.sunDir.w, frame.sunDir.w == frame.sunDir.w);
+  let sunVis = clamp(sunVisRaw, 0.0, 1.0);
+  let sunColRaw = vec3<f32>(
+    select(0.0, frame.sunColor.r, frame.sunColor.r == frame.sunColor.r),
+    select(0.0, frame.sunColor.g, frame.sunColor.g == frame.sunColor.g),
+    select(0.0, frame.sunColor.b, frame.sunColor.b == frame.sunColor.b),
+  );
+  let sunCol = clamp(sunColRaw, vec3<f32>(0.0), vec3<f32>(1e20));
   let ndotl = max(dot(N, L), 0.0);
 
   var shadow = 1.0;
@@ -519,33 +583,98 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
   let screenUv = in.pos.xy * invSize;
   let ao = ambientAt(screenUv, surf.occlusion, distM);
 
-  let skyOcc = 0.50 + 0.50 * ndotl;
-  let skyFill = vec3<f32>(0.15, 0.22, 0.34) * (0.12 + 0.88 * sunVis) * skyOcc;
-  let groundFill = vec3<f32>(0.04, 0.035, 0.03) * (0.15 + 0.85 * sunVis);
-  let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
-  let diffuseAlbedo = surf.albedo * (1.0 - surf.metallic);
-  var color = diffuseAlbedo * hemi * ao;
+  let sunVisH = mf16(sunVis);
+  let sunColH = mvec3(clamp(sunCol, vec3<f32>(0.0), vec3<f32>(64.0)));
+  let ndotlH = mf16(ndotl);
+  let aoH = mf16(clamp(select(1.0, ao, ao == ao), 0.0, 1.0));
+  let albH = mvec3(clamp(surf.albedo, vec3<f32>(0.0), vec3<f32>(4.0)));
+  let roughH = mf16(clamp(surf.roughness, 0.0, 1.0));
+  let metalH = mf16(clamp(surf.metallic, 0.0, 1.0));
+  let skyOcc = mf16(0.50) + mf16(0.50) * ndotlH;
+  let skyFill = mvec3(mf16(0.15), mf16(0.22), mf16(0.34)) * (mf16(0.12) + mf16(0.88) * sunVisH) * skyOcc;
+  let groundFill = mvec3(mf16(0.04), mf16(0.035), mf16(0.03)) * (mf16(0.15) + mf16(0.85) * sunVisH);
+  let hemi = mix(groundFill, skyFill, mf16(0.5) + mf16(0.5) * mf16(N.z));
+  let diffuseAlbedoH = albH * (mf16(1.0) - metalH);
+  var color = vec3<f32>(diffuseAlbedoH * hemi * aoH);
+
+  let roleId = modelRoleId(in.masks, in.roles);
+  let isGlass = roleId == 7u;
+  let isTrim = roleId == 4u;
+  let V = -in.camRelPos * invDist;
+  let ndotv = mf16(clamp(dot(N, V), 0.0, 1.0));
+  let omv = mf16(1.0) - ndotv;
+  let omv2 = omv * omv;
+  let fresnel5 = omv2 * omv2 * omv;
+
+  // Analytic horizon sky-bounce IBL for metals, anodized trim, and luminous Fresnel glass.
+  if (surf.metallic > 0.04 || isGlass || isTrim || surf.roughness < 0.65) {
+    let R = reflect(-V, N);
+    let RzH = mf16(R.z);
+    let horizonGlow = mf16(exp2(abs(R.z) * -7.934823)) * (mf16(0.28) + mf16(0.72) * sunVisH);
+    let zenithSky = mvec3(mf16(0.14), mf16(0.24), mf16(0.42)) * (mf16(0.12) + mf16(0.88) * sunVisH);
+    let horizonBand = mix(
+      mvec3(mf16(0.34), mf16(0.42), mf16(0.52)),
+      sunColH * mf16(0.42) + mvec3(mf16(0.20), mf16(0.22), mf16(0.26)),
+      mf16(0.45),
+    ) * (mf16(0.14) + mf16(0.86) * sunVisH);
+    let envGround = mvec3(mf16(0.06), mf16(0.055), mf16(0.048)) * (mf16(0.15) + mf16(0.85) * sunVisH);
+    let envSky = mix(horizonBand, zenithSky, smoothstep(mf16(0.0), mf16(0.55), RzH));
+    let envCol = mix(envGround, envSky, smoothstep(mf16(-0.12), mf16(0.08), RzH)) + horizonBand * (horizonGlow * mf16(0.35));
+
+    if (isGlass) {
+      color *= mix(0.62, 1.0, f32(omv2));
+      let glassRefl = vec3<f32>(envCol) * ((0.10 + 1.35 * f32(fresnel5)) * (1.0 - surf.roughness * 0.70) * ao);
+      let twilight = clamp(1.0 - sunVis * smoothstep(-0.02, 0.24, L.z), 0.0, 1.0);
+      let glassTint = max(surf.albedo * 2.4 + vec3<f32>(0.05, 0.15, 0.21), vec3<f32>(0.06, 0.16, 0.22));
+      let dayScatter = glassTint * ((0.14 + 0.34 * f32(omv2)) * sunVis * (0.35 + 0.65 * shadow));
+      let nightBeacon = glassTint * ((0.06 + 0.14 * f32(omv2)) * (0.25 + 0.75 * twilight));
+      color += glassRefl + (dayScatter + nightBeacon) * mix(0.55, 1.0, ao);
+    } else {
+      let baseF0 = mix(mvec3(mf16(0.04)), albH, metalH);
+      let envF = baseF0 + (mvec3(mf16(1.0)) - baseF0) * (fresnel5 * (mf16(1.0) - mf16(0.65) * roughH));
+      let envWeight = (mf16(1.0) - roughH * mf16(0.78)) * aoH * mix(select(mf16(0.32), mf16(0.58), isTrim), mf16(1.25), metalH);
+      color += vec3<f32>(envCol * envF * envWeight);
+    }
+  }
+
   if (shadow > 0.0 && ndotl > 0.0 && sunVis > 0.0) {
+    let diffuseAlbedo = surf.albedo * (1.0 - surf.metallic);
     var direct = diffuseAlbedo * sunCol * (ndotl * sunVis * 2.2);
     if (ndotl > 1e-4 && sunVis > 1e-4 && dist2 < MODEL_SPEC_MAX_DIST2) {
-      let V = -in.camRelPos * invDist;
       let hv = L + V;
       let hvLen2 = dot(hv, hv);
       if (hvLen2 > 1e-8) {
         let H = hv * inverseSqrt(hvLen2);
         let ndoth = max(dot(N, H), 0.0);
-        let shininess = mix(96.0, 4.0, surf.roughness * surf.roughness);
+        let shininess = select(mix(96.0, 4.0, surf.roughness * surf.roughness), 192.0, isGlass);
         if (ndoth > 1e-3 && (ndoth > 0.30 || shininess < 20.0)) {
-          // Metals reflect in their own colour and have no diffuse.
+          // Dual-lobe specular: crisp primary highlight + broad metallic/anodized sheen tail,
+          // attenuated in recessed micro-cavities so bolt holes stay deep and bevels stay sharp.
           let specWeight = mix(mix(0.32, 0.02, surf.roughness), 1.0, surf.metallic * (1.0 - surf.roughness));
           let specTint = mix(vec3<f32>(1.0), surf.albedo, surf.metallic);
-          direct += sunCol * specTint * (pow(ndoth, shininess) * specWeight * sunVis);
+          let logNdoth = log2(ndoth);
+          let primaryLobe = exp2(logNdoth * shininess);
+          let broadWeight = (0.16 + 0.28 * surf.metallic + select(0.0, 0.14, isTrim)) * (1.0 - surf.roughness * 0.6);
+          let broadLobe = exp2(logNdoth * max(4.0, shininess * 0.22)) * broadWeight;
+          let glassBoost = select(1.0, 1.55, isGlass);
+          let specCavity = mix(0.28, 1.0, surf.occlusion);
+          direct += sunCol * specTint * ((primaryLobe + broadLobe) * specWeight * glassBoost * specCavity * sunVis);
         }
       }
     }
-    color += direct * shadow;
+    // Star-tinted grazing Fresnel silhouette rim across sunlit metallic, trim, stone & glass edges
+    // (strictly 0 at night and in shadow; power-free mf16 math, zero pow()).
+    let rimMask = mix(
+      select(mf16(0.14), mf16(0.30), isTrim || isGlass),
+      mf16(0.36),
+      metalH,
+    ) * (mf16(1.0) - roughH * mf16(0.55));
+    let modelSilhouetteRim =
+      mix(sunColH, sunColH * albH + sunColH * mf16(0.35), metalH) *
+      (fresnel5 * aoH * rimMask * mf16(sunVis * shadow));
+    color += direct * shadow + vec3<f32>(modelSilhouetteRim);
   }
-  return vec4<f32>(color, 1.0);
+  return vec4<f32>(clampModelHdr(color), 1.0);
 }
 
 @fragment
@@ -591,9 +720,14 @@ fn fsShadowFade(in: ModelCasterOut) {
 /** The lit and prepass module: entry points vs, fs, fsFade, fsPrepass, fsPrepassFade. */
 export function buildModelShaderWgsl(
   surface: string = modelMaterialWgsl(MODEL_MATERIAL_GROUP),
+  useF16 = false,
 ): string {
   const hasModelMaterial = surface.includes('var<uniform> modelMaterial: ModelMaterial');
+  const f16Header = useF16
+    ? 'enable f16;\nalias mf16 = f16;\nalias mvec3 = vec3<f16>;'
+    : 'alias mf16 = f32;\nalias mvec3 = vec3<f32>;';
   return composeWgsl(
+    f16Header,
     FRAME_UNIFORMS_WGSL,
     bindingsWgsl(MODEL_GROUP),
     CYLINDER_MATH_WGSL,
@@ -602,7 +736,7 @@ export function buildModelShaderWgsl(
     ambientSampleWgsl(MODEL_AMBIENT_GROUP),
     PLACE_WGSL,
     surface,
-    VARYINGS_WGSL,
+    buildVaryingsWgsl(hasModelMaterial),
     buildShadingLookupWgsl(hasModelMaterial),
     PREPASS_WGSL,
     LIT_WGSL,
@@ -623,4 +757,5 @@ export function buildModelCasterWgsl(): string {
 }
 
 export const MODEL_SHADER_WGSL = buildModelShaderWgsl();
+export const MODEL_SHADER_F16_WGSL = buildModelShaderWgsl(undefined, true);
 export const MODEL_CASTER_WGSL = buildModelCasterWgsl();

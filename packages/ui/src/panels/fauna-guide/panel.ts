@@ -17,7 +17,7 @@ import {
 
 const STYLE_ID = 'aw-fauna-guide-style';
 
-const CSS = `
+export const FAUNA_GUIDE_CSS = `
 .aw-panel.aw-p-fauna-guide {
   padding: 0;
   background: transparent;
@@ -26,7 +26,10 @@ const CSS = `
   backdrop-filter: none;
 }
 .aw-panel.aw-p-fauna-guide[hidden],
+.aw-clean .aw-panel.aw-p-fauna-guide,
 html.aw-clean .aw-panel.aw-p-fauna-guide,
+body.aw-clean .aw-panel.aw-p-fauna-guide,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-fauna-guide,
 .aw-ui.aw-clean .aw-panel.aw-p-fauna-guide {
   display: none;
 }
@@ -61,7 +64,7 @@ button.aw-fguide-open:hover:not(:disabled) {
 }
 dialog.aw-fguide-dialog {
   box-sizing: border-box;
-  width: min(46rem, calc(100vw - 2rem));
+  width: min(46rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.15rem;
@@ -72,6 +75,25 @@ dialog.aw-fguide-dialog {
   box-shadow: 0 22px 48px rgb(0 0 0 / 0.72);
   overflow-y: auto;
   font-size: calc(0.84rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-fguide-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
@@ -282,29 +304,80 @@ button.aw-fguide-card:focus-visible {
   }
 }
 @media (forced-colors: active) {
-  .aw-ui button.aw-fguide-open,
-  .aw-ui button.aw-fguide-close,
-  .aw-ui button.aw-fguide-action,
-  .aw-ui button.aw-fguide-card,
-  dialog.aw-fguide-dialog {
-    border: 2px solid ButtonText;
+  dialog.aw-fguide-dialog,
+  .aw-fguide-stat,
+  .aw-fguide-stat[data-fguide-scatter="true"],
+  .aw-fguide-dossier,
+  .aw-fguide-badge,
+  .aw-fguide-badge[data-alert="true"] {
+    forced-color-adjust: auto;
+    border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
+  .aw-fguide-title,
+  .aw-fguide-sub,
+  .aw-fguide-stat-label,
+  .aw-fguide-stat-val,
+  .aw-fguide-stat[data-fguide-scatter="true"] .aw-fguide-stat-val,
+  .aw-fguide-dossier-title,
+  .aw-fguide-kv-key,
+  .aw-fguide-kv-val,
+  .aw-fguide-status {
+    color: CanvasText;
+  }
+  .aw-ui button.aw-fguide-open,
+  button.aw-fguide-open,
+  .aw-ui button.aw-fguide-open[data-fguide-alert="true"],
+  button.aw-fguide-open[data-fguide-alert="true"],
+  .aw-ui button.aw-fguide-open:hover:not(:disabled),
+  button.aw-fguide-open:hover:not(:disabled),
+  .aw-ui button.aw-fguide-close,
+  button.aw-fguide-close,
+  .aw-ui button.aw-fguide-action,
+  button.aw-fguide-action,
+  .aw-ui button.aw-fguide-card,
+  button.aw-fguide-card {
+    forced-color-adjust: auto;
+    border: 2px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+    box-shadow: none;
+  }
+  .aw-fguide-card-meta {
+    color: inherit;
+  }
   .aw-ui button.aw-fguide-card[aria-pressed="true"],
-  .aw-ui button.aw-fguide-action[aria-pressed="true"] {
+  button.aw-fguide-card[aria-pressed="true"],
+  .aw-ui button.aw-fguide-action[aria-pressed="true"],
+  button.aw-fguide-action[aria-pressed="true"] {
+    forced-color-adjust: auto;
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
   }
+  .aw-ui button.aw-fguide-action:disabled,
+  button.aw-fguide-action:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-ui button.aw-fguide-open:focus-visible,
   .aw-ui button.aw-fguide-close:focus-visible,
   .aw-ui button.aw-fguide-action:focus-visible,
-  .aw-ui button.aw-fguide-card:focus-visible {
+  .aw-ui button.aw-fguide-card:focus-visible,
+  button.aw-fguide-open:focus-visible,
+  button.aw-fguide-close:focus-visible,
+  button.aw-fguide-action:focus-visible,
+  button.aw-fguide-card:focus-visible {
     outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
+const CSS = FAUNA_GUIDE_CSS;
 
 export interface FaunaGuidePanelOptions extends Partial<FaunaGuideDetail> {
   readonly onAction?: (detail: FaunaGuideActionDetail) => void;
@@ -317,19 +390,47 @@ export interface FaunaGuidePanelHandle {
   destroy(): void;
 }
 
-function injectStyleOnce(doc: Document): void {
-  if (!doc || typeof doc.getElementById !== 'function') return;
+interface StyleEntry {
+  style: HTMLStyleElement;
+  refs: number;
+}
+
+const STYLE_REFS = new WeakMap<Document, StyleEntry>();
+
+function acquireStyle(doc: Document): boolean {
+  if (!doc || typeof doc.getElementById !== 'function') return false;
+  const existing = STYLE_REFS.get(doc);
+  if (existing) {
+    existing.refs++;
+    if (!existing.style.isConnected) {
+      const host = doc.head ?? doc.documentElement;
+      host?.appendChild(existing.style);
+    }
+    return true;
+  }
+  const existingEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (existingEl) {
+    STYLE_REFS.set(doc, { style: existingEl, refs: 1 });
+    return true;
+  }
   const host = doc.head ?? doc.documentElement;
-  if (!host || doc.getElementById(STYLE_ID)) return;
+  if (!host) return false;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
   host.appendChild(style);
+  STYLE_REFS.set(doc, { style, refs: 1 });
+  return true;
 }
 
-function removeStyle(doc: Document): void {
-  if (!doc || typeof doc.getElementById !== 'function') return;
-  doc.getElementById(STYLE_ID)?.remove();
+function releaseStyle(doc: Document): void {
+  const entry = STYLE_REFS.get(doc);
+  if (!entry) return;
+  entry.refs--;
+  if (entry.refs <= 0) {
+    STYLE_REFS.delete(doc);
+    entry.style.remove?.();
+  }
 }
 
 export function mountFaunaGuidePanel(
@@ -339,6 +440,7 @@ export function mountFaunaGuidePanel(
   let state = normalizeFaunaGuideDetail(initial);
   let isOpen = state.openDialog ?? false;
   let built = false;
+  let ownsStyle = false;
   let destroyed = false;
 
   let openBtn: HTMLButtonElement | null = null;
@@ -360,10 +462,18 @@ export function mountFaunaGuidePanel(
 
   function emitAction(detail: FaunaGuideActionDetail): void {
     if (destroyed) return;
-    initial.onAction?.(detail);
-    doc.dispatchEvent(
-      new CustomEvent<FaunaGuideActionDetail>(FAUNA_GUIDE_ACTION_EVENT, { detail }),
-    );
+    try {
+      initial.onAction?.(detail);
+    } catch {
+      // Isolate callback failures from DOM event dispatch.
+    }
+    try {
+      doc.dispatchEvent(
+        new CustomEvent<FaunaGuideActionDetail>(FAUNA_GUIDE_ACTION_EVENT, { detail }),
+      );
+    } catch {
+      // Isolate event listener failures from fauna guide controls.
+    }
   }
 
   function openDialog(): void {
@@ -417,7 +527,7 @@ export function mountFaunaGuidePanel(
   function ensureBuilt(): void {
     if (built) return;
     built = true;
-    injectStyleOnce(doc);
+    ownsStyle = acquireStyle(doc);
 
     const titleId = 'aw-fguide-title';
     openBtn = h('button', {
@@ -669,7 +779,11 @@ export function mountFaunaGuidePanel(
     apply(custom.detail);
   }
 
-  doc.addEventListener(FAUNA_GUIDE_EVENT, onGuideEvent);
+  try {
+    doc.addEventListener(FAUNA_GUIDE_EVENT, onGuideEvent);
+  } catch {
+    // Ignore host document listener attachment failures.
+  }
 
   if (state.active) {
     renderDom();
@@ -677,7 +791,11 @@ export function mountFaunaGuidePanel(
     root.hidden = true;
   }
 
-  doc.dispatchEvent(new CustomEvent(FAUNA_GUIDE_READY_EVENT));
+  try {
+    doc.dispatchEvent(new CustomEvent(FAUNA_GUIDE_READY_EVENT));
+  } catch {
+    // Isolate ready handshake listener failures.
+  }
 
   return {
     apply,
@@ -693,11 +811,18 @@ export function mountFaunaGuidePanel(
       if (destroyed) return;
       destroyed = true;
       built = false;
-      doc.removeEventListener(FAUNA_GUIDE_EVENT, onGuideEvent);
+      try {
+        doc.removeEventListener(FAUNA_GUIDE_EVENT, onGuideEvent);
+      } catch {
+        // Ignore host document listener removal failures.
+      }
       closeDialog();
       root.hidden = true;
       root.textContent = '';
-      removeStyle(doc);
+      if (ownsStyle) {
+        ownsStyle = false;
+        releaseStyle(doc);
+      }
       openBtn = null;
       dialog = null;
       subtitleEl = null;

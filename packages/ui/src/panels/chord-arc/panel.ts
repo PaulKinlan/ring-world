@@ -23,10 +23,14 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const CSS = `
+export const CHORD_ARC_CSS = `
 .aw-panel.aw-p-chord-arc {
   min-width: 15.5em;
-  max-width: 20em;
+  max-width: min(20em, calc(100vw - 24px));
+  max-width: min(20em, calc(100dvw - 24px));
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0.56em 0.78em;
   border-radius: var(--aw-radius, 0.8em);
   background: var(--aw-bg, rgb(10 15 26 / var(--aw-bg-alpha, 0.86)));
@@ -36,8 +40,32 @@ const CSS = `
 }
 .aw-panel.aw-p-chord-arc[hidden],
 html.aw-clean .aw-panel.aw-p-chord-arc,
-.aw-ui.aw-clean .aw-panel.aw-p-chord-arc {
+body.aw-clean .aw-panel.aw-p-chord-arc,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-chord-arc,
+.aw-ui.aw-clean .aw-panel.aw-p-chord-arc,
+.aw-clean .aw-panel.aw-p-chord-arc {
   display: none;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-chord-arc,
+:where(body:has(.aw-toast.aw-show)) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-chord-arc,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-chord-arc,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 328px);
 }
 .aw-p-chord-arc .aw-ca-head {
   display: flex;
@@ -184,6 +212,7 @@ html.aw-clean .aw-panel.aw-p-chord-arc,
 }
 @media (forced-colors: active) {
   .aw-panel.aw-p-chord-arc {
+    forced-color-adjust: auto;
     background: Canvas;
     background-color: Canvas;
     color: CanvasText;
@@ -196,10 +225,14 @@ html.aw-clean .aw-panel.aw-p-chord-arc,
   .aw-p-chord-arc .aw-ca-gbadge {
     color: CanvasText;
   }
-  .aw-p-chord-arc .aw-ca-gbadge[data-weightless="true"],
-  .aw-p-chord-arc .aw-ca-fill {
+  .aw-p-chord-arc .aw-ca-gbadge[data-weightless="true"] {
     background: Highlight;
     color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-p-chord-arc .aw-ca-fill {
+    forced-color-adjust: none;
+    background: Highlight;
     border-color: Highlight;
   }
   .aw-p-chord-arc .aw-ca-bar,
@@ -208,6 +241,7 @@ html.aw-clean .aw-panel.aw-p-chord-arc,
   }
   .aw-ui .aw-p-chord-arc button.aw-ca-btn,
   .aw-p-chord-arc button.aw-ca-btn {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
@@ -220,9 +254,49 @@ html.aw-clean .aw-panel.aw-p-chord-arc,
     color: ButtonText;
     border-color: Highlight;
     outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .aw-ui .aw-p-chord-arc button.aw-ca-btn:disabled,
+  .aw-p-chord-arc button.aw-ca-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
 }
 `;
+
+const CSS = CHORD_ARC_CSS;
+
+const styleRefs = new WeakMap<Document, { style: HTMLStyleElement; refs: number }>();
+
+function acquireHeadStyle(doc: Document): HTMLStyleElement | null {
+  if (!doc.head || typeof doc.createElement !== 'function') return null;
+  const existing = styleRefs.get(doc);
+  if (existing) {
+    existing.refs += 1;
+    if (!existing.style.isConnected) {
+      doc.head.append(existing.style);
+    }
+    return existing.style;
+  }
+  const style = doc.createElement('style');
+  style.setAttribute('data-aw-style', 'chord-arc');
+  style.textContent = CSS;
+  doc.head.append(style);
+  styleRefs.set(doc, { style, refs: 1 });
+  return style;
+}
+
+function releaseHeadStyle(doc: Document): void {
+  const existing = styleRefs.get(doc);
+  if (!existing) return;
+  existing.refs -= 1;
+  if (existing.refs <= 0) {
+    existing.style.remove();
+    styleRefs.delete(doc);
+  }
+}
 
 export interface ChordArcPanelHandle extends PanelInstance {
   /** Applies a snapshot directly (helpful for unit/workbench tests without DOM event dispatch). */
@@ -241,6 +315,7 @@ export function mountChordArcPanel(host: HTMLElement): ChordArcPanelHandle {
 
   let destroyed = false;
   let built = false;
+  let headStyleOwned = false;
   let styleEl: HTMLStyleElement | null = null;
   let phaseEl: HTMLElement | null = null;
   let gBadgeEl: HTMLElement | null = null;
@@ -279,7 +354,11 @@ export function mountChordArcPanel(host: HTMLElement): ChordArcPanelHandle {
     if (built || destroyed) return;
     built = true;
 
-    styleEl = h('style', {}, CSS);
+    if (acquireHeadStyle(doc)) {
+      headStyleOwned = true;
+    } else {
+      styleEl = h('style', {}, CSS);
+    }
     phaseEl = h('span', { class: 'aw-ca-phase', 'data-phase': 'locked' }, 'In Atmosphere');
     gBadgeEl = h('span', { class: 'aw-ca-gbadge', 'data-weightless': 'false' }, '1.00 g');
     const head = h('div', { class: 'aw-ca-head' }, phaseEl, gBadgeEl);
@@ -338,7 +417,11 @@ export function mountChordArcPanel(host: HTMLElement): ChordArcPanelHandle {
     liveEl = h('div', { class: 'aw-ca-live', 'aria-live': 'polite', 'aria-atomic': 'true' });
 
     host.setAttribute('aria-label', 'Sub-orbital chord drive');
-    host.append(styleEl, head, readinessEl, arcSvgEl, gridEl, barEl, actionsEl, liveEl);
+    if (styleEl) {
+      host.append(styleEl, head, readinessEl, arcSvgEl, gridEl, barEl, actionsEl, liveEl);
+    } else {
+      host.append(head, readinessEl, arcSvgEl, gridEl, barEl, actionsEl, liveEl);
+    }
   };
 
   const applySnapshot = (raw: ChordDriveHudDetail): void => {
@@ -464,9 +547,15 @@ export function mountChordArcPanel(host: HTMLElement): ChordArcPanelHandle {
     applySnapshot((ev as CustomEvent<ChordDriveHudDetail>).detail);
   };
 
-  doc.addEventListener(CHORD_DRIVE_EVENT, onChordEvent);
   try {
-    doc.dispatchEvent(new CustomEvent(CHORD_DRIVE_READY_EVENT));
+    doc.addEventListener(CHORD_DRIVE_EVENT, onChordEvent);
+  } catch {
+    // Isolate minimal host documents without event listener support.
+  }
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(CHORD_DRIVE_READY_EVENT));
+    }
   } catch {
     // The replay request is best-effort; a throwing host listener must not abort mount.
   }
@@ -484,8 +573,18 @@ export function mountChordArcPanel(host: HTMLElement): ChordArcPanelHandle {
       lastProgressTransform = '';
       lastAnnouncedKey = '';
       primaryAction = 'target';
-      doc.removeEventListener(CHORD_DRIVE_EVENT, onChordEvent);
+      try {
+        doc.removeEventListener(CHORD_DRIVE_EVENT, onChordEvent);
+      } catch {
+        // Ignore teardown errors on minimal host documents.
+      }
+      if (headStyleOwned) {
+        headStyleOwned = false;
+        releaseHeadStyle(doc);
+      }
+      styleEl?.remove();
       host.replaceChildren();
+      host.removeAttribute('aria-label');
       host.hidden = true;
       styleEl = null;
       phaseEl = null;

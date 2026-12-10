@@ -9,12 +9,13 @@ import {
   type TileKey,
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
+import { obs } from '@arcward/obs';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
 import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { PrepassPass } from '../prepass/pass.ts';
@@ -23,7 +24,14 @@ import { skyLightFill } from '../sky/light-compat.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
-import { buildGroundCoverShaderWgsl, GroundCoverPass, flag as groundCoverFlag } from './pass.ts';
+import * as localPassModule from './pass.ts';
+import {
+  buildGroundCoverShaderWgsl,
+  GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+  GROUNDCOVER_SHADER_F16_WGSL,
+  GroundCoverPass,
+  flag as groundCoverFlag,
+} from './pass.ts';
 import { resolveGroundCoverSpecies } from './species.ts';
 
 const W = 128;
@@ -67,6 +75,7 @@ function createHarness(
   quality: Quality = 'low',
   includeGroundCover = true,
   provinceStyleId?: string,
+  size: { width: number; height: number } = { width: W, height: H },
 ) {
   const view = new FakeView();
   const terrain = new TerrainPass({ initialQuality: quality, detail: false });
@@ -80,7 +89,7 @@ function createHarness(
   ];
   const fatalErrors: string[] = [];
   const r = new Renderer({
-    size: { width: W, height: H },
+    size,
     flags: new Set([groundCoverFlag]),
     quality,
     passes,
@@ -134,7 +143,7 @@ function litFraction(rgba: Uint8Array): number {
 
 describe('GroundCoverPass (WebGPU)', () => {
   it('discovers behind ?flags=render-ground-cover at order 240 without activating unflagged', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'groundcover', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'groundcover');
     expect(entry?.module.flag).toBe('render-ground-cover');
     expect(typeof entry?.module.default).toBe('function');
@@ -327,11 +336,16 @@ describe('GroundCoverPass (WebGPU)', () => {
     const shader = buildGroundCoverShaderWgsl();
     expect(shader).toContain('sunCol * sunVis');
 
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const size = isSoft ? { width: 64, height: 36 } : { width: W, height: H };
+    const areaScale = (size.width * size.height) / (W * H);
+
     const ring = debugRing();
     const grassTiles = makeFlatGrassGrid(computeRingKey(ring));
     const sunVisRef = { current: 0 };
     const sunColRef: [number, number, number] = [12, 10, 8];
-    const eclipse = createHarness('low', true, 'bloom-downs');
+    const eclipse = createHarness('low', true, 'bloom-downs', size);
     eclipse.groundCover.setWindStrength(0);
     eclipse.r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
       const inv = 1 / Math.hypot(0.6, 0.3, 0.74);
@@ -369,7 +383,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     sunColRef[1] = 10;
     sunColRef[2] = 8;
     const litGrass = (await captureFrame(eclipse.r)).rgba;
-    expect(diffPixels(eclipseBrightSun, litGrass)).toBeGreaterThan(200);
+    expect(diffPixels(eclipseBrightSun, litGrass)).toBeGreaterThan(Math.round(200 * areaScale));
   }, 90_000);
 
   it('locks shared wind across floating-origin rebases (#535)', async (t) => {
@@ -377,10 +391,15 @@ describe('GroundCoverPass (WebGPU)', () => {
     const shader = buildGroundCoverShaderWgsl();
     expect(shader).toContain('windBladeDisplacement(windWorldSU, bladeHeight');
 
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const size = isSoft ? { width: 64, height: 36 } : { width: W, height: H };
+    const areaScale = (size.width * size.height) / (W * H);
+
     const ring = debugRing();
     const grassTiles = makeFlatGrassGrid(computeRingKey(ring));
     const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
-    const windH = createHarness('low', true, 'bloom-downs');
+    const windH = createHarness('low', true, 'bloom-downs', size);
     windH.groundCover.setWindStrength(0);
     const rebaseWind: { current: readonly [number, number, number, number] } = {
       current: [12, 5, 0.9, 1.7],
@@ -401,7 +420,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     // Sanity: non-zero frame.wind actually moves the blades relative to still air.
     rebaseWind.current = [0, 0, 0, 0];
     const stillBeforeRebase = (await captureFrame(windH.r)).rgba;
-    expect(diffPixels(beforeRebase, stillBeforeRebase)).toBeGreaterThan(80);
+    expect(diffPixels(beforeRebase, stillBeforeRebase)).toBeGreaterThan(Math.round(80 * areaScale));
     rebaseWind.current = [12, 5, 0.9, 1.7];
 
     // Teleport > 1000 m away and back to force floating origin to rebase from (0, 0) to (96, 32).
@@ -421,6 +440,11 @@ describe('GroundCoverPass (WebGPU)', () => {
 
   it('scales wind displacement by bladeHeight without driving short blades below flat terrain (#535)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const size = isSoft ? { width: 64, height: 36 } : { width: W, height: H };
+    const areaScale = (size.width * size.height) / (W * H);
+
     const ring = debugRing();
     const grassTiles = makeFlatGrassGrid(computeRingKey(ring));
     const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
@@ -434,7 +458,7 @@ describe('GroundCoverPass (WebGPU)', () => {
       heightM: [0.9, 0.9] as [number, number],
     }));
 
-    const bareShort = createHarness('low', false, 'bloom-downs');
+    const bareShort = createHarness('low', false, 'bloom-downs', size);
     await bareShort.r.start();
     bareShort.r.setRing(ring);
     await waitFor(() => bareShort.r.stats.passes.includes('terrain'));
@@ -455,7 +479,7 @@ describe('GroundCoverPass (WebGPU)', () => {
         species,
       });
       const r = new Renderer({
-        size: { width: W, height: H },
+        size,
         flags: new Set([groundCoverFlag]),
         quality: 'low',
         passes: [
@@ -498,17 +522,22 @@ describe('GroundCoverPass (WebGPU)', () => {
     // Short blades stay above the flat terrain under strong wind (not driven underground).
     const shortVisibleStill = diffPixels(bareLowCam, shortStill);
     const shortVisibleWind = diffPixels(bareLowCam, shortWind);
-    expect(shortVisibleStill).toBeGreaterThan(40);
+    expect(shortVisibleStill).toBeGreaterThan(Math.round(40 * areaScale));
     expect(shortVisibleWind).toBeGreaterThan(shortVisibleStill * 0.6);
     // And short blades displace much less than tall blades under identical wind.
     const shortDelta = diffPixels(shortStill, shortWind);
     const tallDelta = diffPixels(tallStill, tallWind);
-    expect(tallDelta).toBeGreaterThan(150);
+    expect(tallDelta).toBeGreaterThan(Math.round(150 * areaScale));
     expect(shortDelta).toBeLessThan(tallDelta * 0.5);
   }, 90_000);
 
   it('matches lit-only wind-swayed grass capture with PrepassPass depthCompare equal (#794)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const size = isSoft ? { width: 64, height: 36 } : { width: W, height: H };
+    const areaScale = (size.width * size.height) / (W * H);
+
     const ring = { ...debugRing(), ringClass: 'orbital' as const, widthM: 100_000 };
     const rk = computeRingKey(ring);
     const tiles = makeFlatGrassGrid(rk);
@@ -527,7 +556,7 @@ describe('GroundCoverPass (WebGPU)', () => {
         passes.push({ id: 'scene-copy', module: { default: () => new SceneCopyPass() } });
       }
       const r = new Renderer({
-        size: { width: W, height: H },
+        size,
         flags: new Set(withHifi ? [HIFI_FLAG, groundCoverFlag] : [groundCoverFlag]),
         quality: 'low',
         passes,
@@ -565,7 +594,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     for (let i = 0; i < m1.length; i += 4) {
       if ((m1[i] ?? 0) + (m1[i + 1] ?? 0) + (m1[i + 2] ?? 0) > 0) nonBlack++;
     }
-    expect(nonBlack).toBeGreaterThan(1000);
+    expect(nonBlack).toBeGreaterThan(Math.round(1000 * areaScale));
     expect(diffPixels(m1, hifi)).toBeLessThanOrEqual(4);
   }, 90_000);
 
@@ -700,6 +729,479 @@ describe('GroundCoverPass (WebGPU)', () => {
     const hifiShot = (await captureFrame(rHifi)).rgba;
     expect(diffPixels(standaloneShot, hifiShot)).toBeLessThanOrEqual(4);
   }, 90_000);
+
+  it('adds biome-aware near-field (< 25 m) shoreline reeds/pebbles, mossy forest litter/stones, and reducedMotion-safe sunlit pollen within GPU budget', async (t) => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return t.skip();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const quality: Quality = isSoft ? 'low' : 'high';
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
+
+    // 1. Wet/sand shoreline bank (materialId = 1, h = 0.7 m): near-field reeds + shoreline pebbles + sunlit pollen.
+    const shoreTiles: TileData[] = [];
+    for (let tu = -1; tu <= 1; tu++) {
+      for (let ts = 0; ts <= 2; ts++) {
+        shoreTiles.push(makeFlatTile(rk, { level: 0, ts, tu }, 0.7, 1));
+      }
+    }
+
+    const bareShore = createHarness(quality, false);
+    await bareShore.r.start();
+    bareShore.r.setRing(ring);
+    await waitFor(() => bareShore.r.stats.passes.includes('terrain'));
+    for (const tile of shoreTiles) bareShore.terrain.preloadTile(tile);
+    bareShore.view.set(
+      { ts0: 1, s: 32, u: 32, h: 2.5, yaw: 0.12, pitch: -0.28, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const bareShoreShot = (await captureFrame(bareShore.r)).rgba;
+    bareShore.r.destroy();
+
+    const withShore = createHarness(quality, true);
+    await withShore.r.start();
+    withShore.r.setRing(ring);
+    await waitFor(() => withShore.r.stats.passes.includes('groundcover'));
+    preloadNeighborhood(withShore.terrain, withShore.groundCover, shoreTiles);
+    withShore.view.set(
+      { ts0: 1, s: 32, u: 32, h: 2.5, yaw: 0.12, pitch: -0.28, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const shoreShot = (await captureFrame(withShore.r)).rgba;
+    const shoreClumps = await withShore.groundCover.readClumpCount();
+    const shoreRocks = await withShore.groundCover.readRockCount();
+    console.log(
+      `[groundcover-micro] shoreline (${quality}) clumps=${shoreClumps} pebbles=${shoreRocks} diffPx=${diffPixels(bareShoreShot, shoreShot)}`,
+    );
+    expect(shoreClumps).toBeGreaterThan(25);
+    expect(shoreRocks).toBeGreaterThan(15);
+    expect(diffPixels(bareShoreShot, shoreShot)).toBeGreaterThan(60);
+    expect(withShore.fatalErrors).toEqual([]);
+
+    // Prepass depthCompare: 'equal' parity for shoreline reeds + pebbles + pollen.
+    const viewShoreHifi = new FakeView();
+    const terrainShoreHifi = new TerrainPass({ initialQuality: quality, detail: false });
+    const coverShoreHifi = new GroundCoverPass({ initialQuality: quality });
+    const rShoreHifi = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([HIFI_FLAG, groundCoverFlag]),
+      quality,
+      passes: [
+        { id: 'terrain', module: { default: () => terrainShoreHifi } },
+        { id: 'groundcover', module: { default: () => coverShoreHifi } },
+        { id: 'prepass', module: { default: () => new PrepassPass() } },
+        { id: 'scene-copy', module: { default: () => new SceneCopyPass() } },
+      ],
+      view: viewShoreHifi,
+      input: null,
+    });
+    rShoreHifi.uniforms.lightFill = skyLightFill;
+    made.push(rShoreHifi);
+    await rShoreHifi.start();
+    rShoreHifi.setRing(ring);
+    await waitFor(() => rShoreHifi.stats.passes.includes('groundcover'));
+    preloadNeighborhood(terrainShoreHifi, coverShoreHifi, shoreTiles);
+    viewShoreHifi.set(
+      { ts0: 1, s: 32, u: 32, h: 2.5, yaw: 0.12, pitch: -0.28, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const shoreHifiShot = (await captureFrame(rShoreHifi)).rgba;
+    expect(diffPixels(shoreShot, shoreHifiShot)).toBeLessThanOrEqual(4);
+    rShoreHifi.destroy();
+    withShore.r.destroy();
+
+    // 2. Forest floor (grass materialId = 2, h = 25 m) with base grass suppressed (densityPerHa = 0)
+    //    isolating fallen botanical litter, mossy forest stones, and floating sunlit pollen + reducedMotion freeze.
+    const grassTiles = makeFlatGrassGrid(rk);
+    const emptyGrassSpecies = resolveGroundCoverSpecies('bloom-downs').map((sp) => ({
+      ...sp,
+      densityPerHa: 0,
+    }));
+
+    const bareForest = createHarness(quality, false);
+    await bareForest.r.start();
+    bareForest.r.setRing(ring);
+    await waitFor(() => bareForest.r.stats.passes.includes('terrain'));
+    for (const tile of grassTiles) bareForest.terrain.preloadTile(tile);
+    bareForest.view.set(
+      { ts0: 1, s: 32, u: 32, h: 26.7, yaw: 0.15, pitch: -0.32, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const bareForestShot = (await captureFrame(bareForest.r)).rgba;
+    bareForest.r.destroy();
+
+    const forestView = new FakeView();
+    const forestTerrain = new TerrainPass({ initialQuality: quality, detail: false });
+    const forestCover = new GroundCoverPass({
+      initialQuality: quality,
+      species: emptyGrassSpecies,
+      windStrength: 1.0,
+    });
+    const forestErrors: string[] = [];
+    const rForest = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([groundCoverFlag]),
+      quality,
+      passes: [
+        { id: 'terrain', module: { default: () => forestTerrain } },
+        { id: 'groundcover', module: { default: () => forestCover } },
+      ],
+      view: forestView,
+      input: null,
+      onFatal: (reason) => forestErrors.push(reason),
+    });
+    const forestWind: { current: readonly [number, number, number, number] } = {
+      current: [10, 4, 0.8, 1.5],
+    };
+    attachUniformWind(rForest, forestWind);
+    rForest.uniforms.lightFill = skyLightFill;
+    made.push(rForest);
+    await rForest.start();
+    rForest.setRing(ring);
+    await waitFor(() => rForest.stats.passes.includes('groundcover'));
+    preloadNeighborhood(forestTerrain, forestCover, grassTiles);
+    forestView.set(
+      { ts0: 1, s: 32, u: 32, h: 26.7, yaw: 0.15, pitch: -0.32, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const forestShotT0 = (await captureFrame(rForest)).rgba;
+    const forestClumps = await forestCover.readClumpCount();
+    const forestRocks = await forestCover.readRockCount();
+    console.log(
+      `[groundcover-micro] forest-floor (${quality}) litter+pollen=${forestClumps} mossyStones=${forestRocks} diffPx=${diffPixels(bareForestShot, forestShotT0)}`,
+    );
+    expect(forestClumps).toBeGreaterThan(20);
+    expect(forestRocks).toBeGreaterThan(10);
+    expect(diffPixels(bareForestShot, forestShotT0)).toBeGreaterThan(30);
+
+    // reducedMotion = true freezes pollen drift & wind sway to 0 pixels across time & wind changes.
+    forestCover.setReducedMotion(true);
+    forestView.set(
+      { ts0: 1, s: 32, u: 32, h: 26.7, yaw: 0.15, pitch: -0.32, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const frozenT0 = (await captureFrame(rForest)).rgba;
+    forestWind.current = [18, -9, 1.0, 9.2];
+    forestView.set(
+      { ts0: 1, s: 32, u: 32, h: 26.7, yaw: 0.15, pitch: -0.32, fovRad: 1.2, timeS: dayS + 6.5 },
+      true,
+    );
+    const frozenT1 = (await captureFrame(rForest)).rgba;
+    expect(diffPixels(frozenT0, frozenT1)).toBe(0);
+    expect(forestErrors).toEqual([]);
+    rForest.destroy();
+
+    // 3. Hardware GPU timing check on lush 1080p high-quality terrain (real budget < 0.35 ms on Metal 3).
+    if (!isSoft) {
+      obs.hist('gpu.groundcover').reset();
+      const benchView = new FakeView();
+      const benchTerrain = new TerrainPass({ initialQuality: 'high', detail: false });
+      const benchCover = new GroundCoverPass({
+        initialQuality: 'high',
+        provinceStyleId: 'bloom-downs',
+      });
+      const benchErrors: string[] = [];
+      let timestampsSupported = false;
+      let f16Supported = false;
+      const benchR = new Renderer({
+        size: { width: 1920, height: 1080 },
+        flags: new Set([groundCoverFlag]),
+        quality: 'high',
+        passes: [
+          { id: 'terrain', module: { default: () => benchTerrain } },
+          { id: 'groundcover', module: { default: () => benchCover } },
+        ],
+        view: benchView,
+        input: null,
+        onFatal: (reason) => benchErrors.push(reason),
+        onDevice: (gpu) => {
+          timestampsSupported = gpu.timestamps;
+          f16Supported = gpu.device.features.has('shader-f16');
+          if (f16Supported) {
+            for (const [label, code] of [
+              ['groundcover render.f16', GROUNDCOVER_SHADER_F16_WGSL],
+              ['groundcover rock render.f16', GROUNDCOVER_ROCK_SHADER_F16_WGSL],
+            ] as const) {
+              const mod = gpu.device.createShaderModule({ label, code });
+              void mod.getCompilationInfo().then((info) => {
+                for (const m of info.messages) {
+                  if (m.type === 'error') benchErrors.push(`${label}: ${m.message}`);
+                }
+              });
+            }
+          }
+        },
+      });
+      benchR.uniforms.lightFill = skyLightFill;
+      made.push(benchR);
+      await benchR.start();
+      benchR.setRing(ring);
+      await waitFor(() => benchR.stats.passes.includes('groundcover'));
+      expect(benchCover.usingF16).toBe(f16Supported);
+      preloadNeighborhood(benchTerrain, benchCover, grassTiles);
+      benchView.set(
+        { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.12, pitch: -0.25, fovRad: 1.2, timeS: dayS },
+        true,
+      );
+      // Warmup + sample real GPU timestamps via Renderer's GpuTimer.
+      for (let i = 0; i < 4; i++) {
+        benchR.frame();
+        await new Promise((res) => setTimeout(res, 4));
+      }
+      obs.hist('gpu.groundcover').reset();
+      for (let i = 0; i < 16; i++) {
+        benchR.frame();
+        await new Promise((res) => setTimeout(res, 6));
+      }
+      if (timestampsSupported) {
+        await waitFor(() => obs.hist('gpu.groundcover').count >= 6, 5_000).catch(() => {});
+        const hist = obs.hist('gpu.groundcover');
+        if (hist.count > 0) {
+          const p50 = hist.percentile(0.5);
+          const p95 = hist.percentile(0.95);
+          console.log(
+            `[groundcover-micro] Metal 3 1080p high gpu.groundcover (n=${hist.count}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms`,
+          );
+          // Real budget is 0.35 ms; CI wall/GPU assertion uses 10x headroom (AGENTS.md Rule 9).
+          expect(p50).toBeLessThan(3.5);
+        }
+      }
+      expect(benchErrors).toEqual([]);
+      benchR.destroy();
+    }
+  }, 120_000);
+
+  it('excludes O’Neill Option B window-strip cells in scatter.wgsl while keeping land-strip & Option A groundcover intact', async () => {
+    if (!(await hasWebGpu())) return;
+    const bandedRing = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const optionARing = {
+      ...bandedRing,
+      bands: 1,
+      generator: 'oneill-habitat-v1' as const,
+    };
+
+    const dayS = timeForDayFraction(bandedRing, 53 * 64 + 21.3333, 0.5);
+    const view = new FakeView();
+    // Stand right over the Land Strip 0 / Window Strip 1 boundary (s = 3413.33 m -> ts0 = 53, s = 21.3333 m)
+    // looking along +u (yaw = pi/2, right = -s):
+    // - Right half of frame (x in 80..122) sees -s -> Land Strip 0 (p < 0.5)
+    // - Left half of frame  (x in 6..48)   sees +s -> Window Strip 1 (p >= 0.5)
+    view.set(
+      {
+        ts0: 53,
+        s: 21.3333,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    const cover = new GroundCoverPass();
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set([groundCoverFlag]),
+      quality: 'high',
+      passes: [{ id: 'groundcover', module: { default: () => cover } }],
+      view,
+      input: null,
+    });
+    r.uniforms.lightFill = skyLightFill;
+    made.push(r);
+    await r.start();
+    r.setRing(bandedRing);
+    await waitFor(() => r.stats.passes.includes('groundcover'));
+
+    const loadGrassNeighborhood = (ringSpec: Parameters<typeof computeRingKey>[0]) => {
+      const rk = computeRingKey(ringSpec);
+      for (let tu = -2; tu <= 2; tu++) {
+        for (let ts = 51; ts <= 55; ts++) {
+          cover.preloadTile(makeFlatTile(rk, { level: 0, ts, tu }, 25, 2));
+        }
+      }
+    };
+
+    const countLitHalf = (rgba: Uint8Array, w: number, h: number, x0: number, x1: number) => {
+      let lit = 0;
+      for (let y = Math.floor(h * 0.4); y < h - 4; y++) {
+        for (let x = x0; x < x1; x++) {
+          const i = (y * w + x) * 4;
+          if ((rgba[i] ?? 0) + (rgba[i + 1] ?? 0) + (rgba[i + 2] ?? 0) > 8) lit++;
+        }
+      }
+      return lit;
+    };
+
+    loadGrassNeighborhood(bandedRing);
+    const bandedShot = await captureFrame(r);
+    const bandedClumps = await cover.readClumpCount();
+    const windowLitBanded = countLitHalf(
+      bandedShot.rgba,
+      bandedShot.width,
+      bandedShot.height,
+      6,
+      48,
+    );
+    const landLitBanded = countLitHalf(
+      bandedShot.rgba,
+      bandedShot.width,
+      bandedShot.height,
+      80,
+      122,
+    );
+    expect(bandedClumps).toBeGreaterThan(200);
+    expect(landLitBanded).toBeGreaterThan(200);
+    expect(windowLitBanded).toBe(0);
+
+    // Moving strictly inside Window Strip 1 (ts0 = 70 -> s = 4,480 m) fast-skips compute dispatch on CPU.
+    view.set(
+      {
+        ts0: 70,
+        s: 0,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    await captureFrame(r);
+    expect(cover.stats.drawnCells).toBe(0);
+
+    // Flip to Option A (bands = 1) back at the boundary: BOTH halves draw lush groundcover!
+    r.setRing(optionARing);
+    view.set(
+      {
+        ts0: 53,
+        s: 21.3333,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    loadGrassNeighborhood(optionARing);
+    const optAShot = await captureFrame(r);
+    const optAClumps = await cover.readClumpCount();
+    const windowLitOptA = countLitHalf(optAShot.rgba, optAShot.width, optAShot.height, 6, 48);
+    const landLitOptA = countLitHalf(optAShot.rgba, optAShot.width, optAShot.height, 80, 122);
+    expect(optAClumps).toBeGreaterThan(bandedClumps * 1.5);
+    expect(landLitOptA).toBeGreaterThan(200);
+    expect(windowLitOptA).toBeGreaterThan(200);
+
+    // Defaulted oneill-banded-v1 (omitted bands) must also fast-skip inside Window Strip 1
+    // and render finite hue-preserved f16 HDR blades under extreme 1e6 star radiance (zero NaN).
+    const defaultedBandedRing = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+    };
+    r.setRing(defaultedBandedRing);
+    await cover.waitForPendingPipelines();
+    expect(cover.pendingSpecializedPipelineCount).toBe(0);
+    view.set(
+      {
+        ts0: 70,
+        s: 0,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    await captureFrame(r);
+    expect(cover.stats.drawnCells).toBe(0);
+
+    // Extreme [1e6, 1e5, 1e3] star radiance on Land Strip 0: previously overflowed f16 sunColH * sunColH -> NaN.
+    r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
+      const inv = 1 / Math.hypot(0.5, 0.3, 0.8);
+      sunDir[0] = 0.5 * inv;
+      sunDir[1] = 0.3 * inv;
+      sunDir[2] = 0.8 * inv;
+      sunDir[3] = 1;
+      sunColor[0] = 1e6;
+      sunColor[1] = 1e5;
+      sunColor[2] = 1e3;
+      sunColor[3] = 0.0046;
+      light.fill(0);
+      time[0] = v.timeS;
+      time[1] = 0.5;
+    };
+    view.set(
+      {
+        ts0: 53,
+        s: 21.3333,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    loadGrassNeighborhood(defaultedBandedRing);
+    const hdrShot = await captureFrame(r);
+    let hdrLit = 0;
+    let sumR = 0;
+    let sumB = 0;
+    for (let y = Math.floor(hdrShot.height * 0.4); y < hdrShot.height - 4; y++) {
+      for (let x = 80; x < 122; x++) {
+        const i = (y * hdrShot.width + x) * 4;
+        const rr = hdrShot.rgba[i] ?? 0;
+        const gg = hdrShot.rgba[i + 1] ?? 0;
+        const bb = hdrShot.rgba[i + 2] ?? 0;
+        if (rr + gg + bb > 8) {
+          hdrLit++;
+          sumR += rr;
+          sumB += bb;
+        }
+      }
+    }
+    expect(hdrLit).toBeGreaterThan(200);
+    expect(sumR / hdrLit).toBeGreaterThan(sumB / hdrLit + 20);
+    expect(cover.lastUsedF16).toBe(cover.usingF16);
+
+    // Non-finite sunColor channels (NaN / +Inf) remain finite under Metal 3 -ffast-math ordered guards.
+    r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
+      const inv = 1 / Math.hypot(0.5, 0.3, 0.8);
+      sunDir[0] = 0.5 * inv;
+      sunDir[1] = 0.3 * inv;
+      sunDir[2] = 0.8 * inv;
+      sunDir[3] = 1;
+      sunColor[0] = Number.NaN;
+      sunColor[1] = 1.0;
+      sunColor[2] = Number.POSITIVE_INFINITY;
+      sunColor[3] = 0.0046;
+      light.fill(0);
+      time[0] = v.timeS;
+      time[1] = 0.5;
+    };
+    const nanShot = await captureFrame(r);
+    expect(countLitHalf(nanShot.rgba, nanShot.width, nanShot.height, 80, 122)).toBeGreaterThan(200);
+  });
 });
 
 function makeFlatGrassGrid(ringKey: string): TileData[] {

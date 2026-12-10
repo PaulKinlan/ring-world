@@ -13,8 +13,10 @@ token. Nothing there writes or deletes data.
 
 Open `https://arcward.app/admin` and sign in when Access asks (a one-time PIN to Paul's
 email, or the Cloudflare login). Tabs: Summary, Errors, Reports and crashes, Events,
-Perf, Sessions, API. The URL keeps the tab and filters, so a link to a view can be
+Perf, Sessions, Shared worlds, Activity, API. The URL keeps the tab and filters, so a link to a view can be
 shared with an agent. A session id opens everything that one browser visit sent.
+Use `/admin#activity` to inspect live Human vs AI Agent shared-world activity with an
+`All | AI Agents | Humans` filter bar and 1-click **Visit World** deep links (`/?r=<ringKey>&flags=shared-edits`).
 
 Local development: `pnpm dev` (or the collector's `dev:fixture`) serves the same page at
 `/admin` with no sign-in, over the local database.
@@ -37,6 +39,8 @@ Local development: `pnpm dev` (or the collector's `dev:fixture`) serves the same
    pnpm -s logs errors --remote --since 1h --json
    pnpm logs reports --remote --type crash
    pnpm logs slow --remote --preview
+   pnpm logs worlds --remote
+   pnpm -s logs worlds --remote --json
    ```
 
    or straight from the API:
@@ -68,6 +72,10 @@ the next page. Rows have the same fields as `pnpm logs --json`.
 | `/admin/api/slow` | frames and long animation frames over budget, with spans (`pnpm logs slow`) | `budget` (ms) |
 | `/admin/api/sessions` | one row per session with record counts (default last 24 h) | |
 | `/admin/api/sessions/<id>` | everything one session sent, oldest first, up to 2000 rows per table; `truncated` and `next.offset` say when there is more | `limit`, `offset` |
+| `/admin/api/world/summary` | shared-worlds & AI-agent health totals, top active rings, and top active AI agents (`pnpm logs worlds --remote`) | `db` |
+| `/admin/api/activity` | live Human vs AI Agent shared-world activity feed & active worlds across `shared_edit_ops` + `world_ops` (`hidden = 0`) with `/?r=<ringKey>&flags=shared-edits` deep links (`/admin#activity`) | `db`, `ring`, `author` (`all` \| `agent` \| `human`), `limit` (`1..100`) |
+| `POST /admin/api/world/rollback` | soft-hide (`hidden = 1`) shared `world_ops` by `authorId` (and optional `ringKey`) | JSON body |
+| `POST /admin/api/world/rollback-edits` | soft-hide (`hidden = 1`) Phase-3 `shared_edit_ops` by `ringKey` + `authorId` / `opIds` / `sinceMs` and invalidate affected snapshots | JSON body |
 
 Common parameters: `db` (`prod`, the default, or `preview`), `since` (`30s`, `15m`,
 `24h`, `7d`, epoch ms, ISO time or `all`), `before` (the `next.before` cursor of the previous page), `limit` (default 100, max 1000),

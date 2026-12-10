@@ -21,6 +21,54 @@ export const A11Y_CAPTION_SCALE_MIN = 0.85;
 export const A11Y_CAPTION_SCALE_MAX = 1.75;
 export const A11Y_SCALE_PRESETS = [0.75, 1, 1.25, 1.5, 2] as const;
 
+export type A11ySurveyAimAssist = 'off' | 'gentle' | 'wide';
+export type A11yOneHandedPreset = 'standard' | 'left-hand' | 'right-hand';
+
+export const A11Y_SURVEY_AIM_ASSIST_OPTIONS: readonly {
+  readonly id: A11ySurveyAimAssist;
+  readonly label: string;
+  readonly snapRadiusDeg: number;
+}[] = [
+  { id: 'off', label: 'Off', snapRadiusDeg: 0 },
+  { id: 'gentle', label: 'Gentle', snapRadiusDeg: 4 },
+  { id: 'wide', label: 'Wide', snapRadiusDeg: 9 },
+];
+
+export const A11Y_ONE_HANDED_PRESETS: readonly {
+  readonly id: A11yOneHandedPreset;
+  readonly label: string;
+  readonly hint: string;
+}[] = [
+  {
+    id: 'standard',
+    label: 'Standard',
+    hint: 'WASD move · Mouse look · Shift sprint · Click survey',
+  },
+  {
+    id: 'left-hand',
+    label: 'Left-Hand',
+    hint: 'WASD move · Q/E turn · R/F pitch · Shift sprint · G survey',
+  },
+  {
+    id: 'right-hand',
+    label: 'Right-Hand',
+    hint: 'IJKL / Arrows move · U/O turn · H/N pitch · RShift sprint · P survey',
+  },
+];
+
+const VALID_SURVEY_AIM_ASSIST: ReadonlySet<string> = new Set(
+  A11Y_SURVEY_AIM_ASSIST_OPTIONS.map((o) => o.id),
+);
+const VALID_ONE_HANDED_PRESETS: ReadonlySet<string> = new Set(
+  A11Y_ONE_HANDED_PRESETS.map((p) => p.id),
+);
+
+export function surveyAimAssistDeg(mode: A11ySurveyAimAssist | undefined): number {
+  if (mode === 'wide') return 9;
+  if (mode === 'gentle') return 4;
+  return 0;
+}
+
 export interface A11yPreferences {
   readonly uiScale: number;
   readonly highContrast: boolean;
@@ -31,6 +79,12 @@ export interface A11yPreferences {
   readonly ambienceGain: number;
   readonly effectsGain: number;
   readonly uiGain: number;
+  /** Motor accessibility (30-accessibility.md): toggle sprint & survey instead of holding. */
+  readonly holdToToggleInput?: boolean;
+  /** Motor accessibility (30-accessibility.md): survey pointer snap-assist radius. */
+  readonly surveyAimAssist?: A11ySurveyAimAssist;
+  /** Motor accessibility (30-accessibility.md): one-handed keyboard control preset. */
+  readonly oneHandedPreset?: A11yOneHandedPreset;
 }
 
 export interface A11ySettingsPanelDetail {
@@ -49,70 +103,106 @@ export const DEFAULT_A11Y_PREFERENCES: A11yPreferences = {
   ambienceGain: 1,
   effectsGain: 1,
   uiGain: 1,
+  holdToToggleInput: false,
+  surveyAimAssist: 'off',
+  oneHandedPreset: 'standard',
 };
 
+/** Hard upper bound on serialized a11y preferences loaded from localStorage. */
+export const MAX_A11Y_STORAGE_BYTES = 4096;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
+  const n = Math.max(lo, Math.min(hi, v));
+  return n === 0 ? 0 : n;
 }
 
 export function clampA11yScale(value: number): number {
-  if (!Number.isFinite(value)) return 1;
-  return Math.round(clamp(value, A11Y_UI_SCALE_MIN, A11Y_UI_SCALE_MAX) * 100) / 100;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
+  const n = Math.round(clamp(value, A11Y_UI_SCALE_MIN, A11Y_UI_SCALE_MAX) * 100) / 100;
+  return n === 0 ? 0 : n;
 }
 
 export function clampCaptionScale(value: number): number {
-  if (!Number.isFinite(value)) return 1;
-  return Math.round(clamp(value, A11Y_CAPTION_SCALE_MIN, A11Y_CAPTION_SCALE_MAX) * 100) / 100;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
+  const n = Math.round(clamp(value, A11Y_CAPTION_SCALE_MIN, A11Y_CAPTION_SCALE_MAX) * 100) / 100;
+  return n === 0 ? 0 : n;
 }
 
 export function clampGain(value: number): number {
-  if (!Number.isFinite(value)) return 1;
-  return Math.round(clamp(value, 0, 1) * 100) / 100;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
+  const n = Math.round(clamp(value, 0, 1) * 100) / 100;
+  return n === 0 ? 0 : n;
 }
 
 export function normalizeA11yPreferences(raw: unknown): A11yPreferences {
-  if (!raw || typeof raw !== 'object') return DEFAULT_A11Y_PREFERENCES;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return DEFAULT_A11Y_PREFERENCES;
   const r = raw as Record<string, unknown>;
+  const uiScale = own(r, 'uiScale');
+  const highContrast = own(r, 'highContrast');
+  const reducedMotion = own(r, 'reducedMotion');
+  const softenFlashes = own(r, 'softenFlashes');
+  const captionScale = own(r, 'captionScale');
+  const monoAudio = own(r, 'monoAudio');
+  const ambienceGain = own(r, 'ambienceGain');
+  const effectsGain = own(r, 'effectsGain');
+  const uiGain = own(r, 'uiGain');
+  const holdToToggleInput = own(r, 'holdToToggleInput');
+  const surveyAimAssist = own(r, 'surveyAimAssist');
+  const oneHandedPreset = own(r, 'oneHandedPreset');
   return {
     uiScale:
-      typeof r.uiScale === 'number' ? clampA11yScale(r.uiScale) : DEFAULT_A11Y_PREFERENCES.uiScale,
+      typeof uiScale === 'number' ? clampA11yScale(uiScale) : DEFAULT_A11Y_PREFERENCES.uiScale,
     highContrast:
-      typeof r.highContrast === 'boolean' ? r.highContrast : DEFAULT_A11Y_PREFERENCES.highContrast,
+      typeof highContrast === 'boolean' ? highContrast : DEFAULT_A11Y_PREFERENCES.highContrast,
     reducedMotion:
-      typeof r.reducedMotion === 'boolean'
-        ? r.reducedMotion
-        : DEFAULT_A11Y_PREFERENCES.reducedMotion,
+      typeof reducedMotion === 'boolean' ? reducedMotion : DEFAULT_A11Y_PREFERENCES.reducedMotion,
     softenFlashes:
-      typeof r.softenFlashes === 'boolean'
-        ? r.softenFlashes
-        : DEFAULT_A11Y_PREFERENCES.softenFlashes,
+      typeof softenFlashes === 'boolean' ? softenFlashes : DEFAULT_A11Y_PREFERENCES.softenFlashes,
     captionScale:
-      typeof r.captionScale === 'number'
-        ? clampCaptionScale(r.captionScale)
+      typeof captionScale === 'number'
+        ? clampCaptionScale(captionScale)
         : DEFAULT_A11Y_PREFERENCES.captionScale,
-    monoAudio: typeof r.monoAudio === 'boolean' ? r.monoAudio : DEFAULT_A11Y_PREFERENCES.monoAudio,
+    monoAudio: typeof monoAudio === 'boolean' ? monoAudio : DEFAULT_A11Y_PREFERENCES.monoAudio,
     ambienceGain:
-      typeof r.ambienceGain === 'number'
-        ? clampGain(r.ambienceGain)
+      typeof ambienceGain === 'number'
+        ? clampGain(ambienceGain)
         : DEFAULT_A11Y_PREFERENCES.ambienceGain,
     effectsGain:
-      typeof r.effectsGain === 'number'
-        ? clampGain(r.effectsGain)
+      typeof effectsGain === 'number'
+        ? clampGain(effectsGain)
         : DEFAULT_A11Y_PREFERENCES.effectsGain,
-    uiGain: typeof r.uiGain === 'number' ? clampGain(r.uiGain) : DEFAULT_A11Y_PREFERENCES.uiGain,
+    uiGain: typeof uiGain === 'number' ? clampGain(uiGain) : DEFAULT_A11Y_PREFERENCES.uiGain,
+    holdToToggleInput:
+      typeof holdToToggleInput === 'boolean'
+        ? holdToToggleInput
+        : DEFAULT_A11Y_PREFERENCES.holdToToggleInput,
+    surveyAimAssist:
+      typeof surveyAimAssist === 'string' && VALID_SURVEY_AIM_ASSIST.has(surveyAimAssist)
+        ? (surveyAimAssist as A11ySurveyAimAssist)
+        : DEFAULT_A11Y_PREFERENCES.surveyAimAssist,
+    oneHandedPreset:
+      typeof oneHandedPreset === 'string' && VALID_ONE_HANDED_PRESETS.has(oneHandedPreset)
+        ? (oneHandedPreset as A11yOneHandedPreset)
+        : DEFAULT_A11Y_PREFERENCES.oneHandedPreset,
   };
 }
 
 export function normalizeA11ySettingsDetail(raw: unknown): A11ySettingsPanelDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
+  const rawPrefs = own(d, 'preferences');
   const prefsRaw =
-    d.preferences && typeof d.preferences === 'object'
-      ? (d.preferences as Partial<A11yPreferences>)
+    rawPrefs && typeof rawPrefs === 'object' && !Array.isArray(rawPrefs)
+      ? (rawPrefs as Partial<A11yPreferences>)
       : undefined;
+  const rawOpen = own(d, 'openDialog');
   return {
-    active: Boolean(d.active),
-    openDialog: typeof d.openDialog === 'boolean' ? d.openDialog : undefined,
+    active: Boolean(own(d, 'active')),
+    openDialog: typeof rawOpen === 'boolean' ? rawOpen : undefined,
     preferences: prefsRaw,
   };
 }
@@ -123,7 +213,7 @@ export function loadA11yPreferences(
   if (!storage) return DEFAULT_A11Y_PREFERENCES;
   try {
     const raw = storage.getItem(A11Y_SETTINGS_STORAGE_KEY);
-    if (!raw) return DEFAULT_A11Y_PREFERENCES;
+    if (!raw || raw.length > MAX_A11Y_STORAGE_BYTES) return DEFAULT_A11Y_PREFERENCES;
     return normalizeA11yPreferences(JSON.parse(raw));
   } catch {
     return DEFAULT_A11Y_PREFERENCES;
@@ -172,5 +262,23 @@ export function applyA11yPreferencesToHost(
     uiRoot.setAttribute('data-aw-reduced-motion', 'true');
   } else {
     uiRoot.removeAttribute('data-aw-reduced-motion');
+  }
+
+  if (prefs.holdToToggleInput) {
+    uiRoot.setAttribute('data-aw-hold-toggle', 'true');
+  } else {
+    uiRoot.removeAttribute('data-aw-hold-toggle');
+  }
+
+  if (prefs.surveyAimAssist && prefs.surveyAimAssist !== 'off') {
+    uiRoot.setAttribute('data-aw-survey-assist', prefs.surveyAimAssist);
+  } else {
+    uiRoot.removeAttribute('data-aw-survey-assist');
+  }
+
+  if (prefs.oneHandedPreset && prefs.oneHandedPreset !== 'standard') {
+    uiRoot.setAttribute('data-aw-one-handed', prefs.oneHandedPreset);
+  } else {
+    uiRoot.removeAttribute('data-aw-one-handed');
   }
 }

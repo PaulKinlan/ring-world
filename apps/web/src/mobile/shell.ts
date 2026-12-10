@@ -98,7 +98,7 @@ export function isCoarsePointer(win: Pick<MobileWindow, 'matchMedia'> | null | u
 }
 
 const STYLE_ID = 'aw-mobile-shell';
-const CSS = `
+export const MOBILE_SHELL_CSS = `
 html, body {
   overscroll-behavior: none;
   overflow: hidden;
@@ -120,6 +120,11 @@ html, body {
   padding: 0.9rem 1.6rem; border-radius: 999px; border: 1px solid rgb(255 255 255 / 0.28);
   background: rgb(10 13 20 / 0.78);
 }
+.aw-mobile-start:focus-visible span,
+.aw-mobile-full:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
 .aw-mobile-hint {
   position: fixed; left: 50%; top: max(0.75rem, env(safe-area-inset-top)); z-index: 999;
   transform: translateX(-50%); padding: 0.4rem 0.8rem; border-radius: 999px;
@@ -131,6 +136,18 @@ html, body {
   right: max(0.6rem, env(safe-area-inset-right)); top: 50%; transform: translateY(-50%);
   border: 1px solid rgb(255 255 255 / 0.28); background: rgb(10 13 20 / 0.6); color: #f3f6fb;
   font: 20px/1 system-ui, sans-serif; touch-action: manipulation;
+}
+html.aw-clean .aw-mobile-hint,
+body.aw-clean .aw-mobile-hint,
+.aw-clean .aw-mobile-hint,
+.aw-ui.aw-clean .aw-mobile-hint,
+body:has(.aw-ui.aw-clean) .aw-mobile-hint,
+html.aw-clean .aw-mobile-full,
+body.aw-clean .aw-mobile-full,
+.aw-clean .aw-mobile-full,
+.aw-ui.aw-clean .aw-mobile-full,
+body:has(.aw-ui.aw-clean) .aw-mobile-full {
+  display: none;
 }
 /* With the phone layout (@arcward/ui adds .aw-phone) the right edge is a thumb zone and
    the top left is free; without it (tablets, ?flags=no-ui-mobile-layout) the Ring panel
@@ -156,6 +173,27 @@ body:has(.aw-ui.aw-phone) .aw-mobile-hint {
   max-height: 52px;
   overflow: hidden;
 }
+@media (forced-colors: active) {
+  .aw-mobile-hint {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-mobile-start span,
+  .aw-mobile-full,
+  .aw-mobile-full:hover,
+  .aw-mobile-full:focus-visible {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-mobile-start:focus-visible span,
+  .aw-mobile-full:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
 `;
 
 /**
@@ -163,8 +201,13 @@ body:has(.aw-ui.aw-phone) .aw-mobile-hint {
  * the `mobile-shell` flag); a desktop page that never calls this is untouched.
  */
 export function installMobileShell(doc: Document, opts: MobileShellOptions): MobileShell {
-  const win = (opts.win ?? doc.defaultView) as MobileWindow;
-  const rawReport = opts.report ?? ((name, data) => obs.event(name, data));
+  const safeOpts: Partial<MobileShellOptions> =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const win = (safeOpts.win ?? doc.defaultView) as MobileWindow;
+  const rawReport =
+    typeof safeOpts.report === 'function'
+      ? safeOpts.report
+      : (name: string, data: Record<string, string | number | boolean>) => obs.event(name, data);
   const report = (name: string, data: Record<string, string | number | boolean>): void => {
     try {
       rawReport(name, data);
@@ -172,8 +215,8 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
       // Isolate telemetry errors so mobile shell activation never fails.
     }
   };
-  const parent = opts.parent ?? doc.body;
-  const canvas = opts.canvas;
+  const parent = safeOpts.parent ?? doc.body;
+  const canvas = safeOpts.canvas as HTMLElement;
   const undo: Array<() => void> = [];
   const on = (
     target: EventTarget | null | undefined,
@@ -208,7 +251,7 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
   if (!style) {
     style = doc.createElement('style');
     style.id = STYLE_ID;
-    style.textContent = CSS;
+    style.textContent = MOBILE_SHELL_CSS;
     style.dataset.refCount = '0';
     doc.head.append(style);
   }
@@ -384,9 +427,9 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
       }
     }
     let audioCall: Promise<StartResult> = Promise.resolve('skipped');
-    if (opts.startAudio) {
+    if (typeof safeOpts.startAudio === 'function') {
       try {
-        const r = opts.startAudio();
+        const r = safeOpts.startAudio();
         if (isThenable(r)) {
           audioCall = Promise.resolve(r).then(
             () => 'ok' as const,

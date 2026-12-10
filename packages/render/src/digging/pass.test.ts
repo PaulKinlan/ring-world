@@ -1,9 +1,21 @@
-import type { RingSpec } from '@arcward/core';
+import { type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { buildDiggingShaderWgsl, DiggingPass } from './pass.ts';
+import {
+  buildDiggingShaderWgsl,
+  createDiggingPass,
+  DIGGING_HDR_CAP,
+  DIGGING_SHADER_F16_WGSL,
+  DIGGING_SHADER_WGSL,
+  DiggingPass,
+  diggingOneillBandPairCount,
+  isDiggingPosInOneillWindow,
+  safeDiggingDeltaS,
+  wrapDiggingAbsS,
+} from './pass.ts';
 import type { DigChunkMesh } from './types.ts';
+import { DIG_FOUNDATION_FLAG } from './types.ts';
 
 function fakeMesh(minS = 0, maxS = 16, minU = 0, maxU = 16, minH = 0, maxH = 8): DigChunkMesh {
   return {
@@ -682,5 +694,656 @@ describe('DiggingPass lifecycle and option guards', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('DiggingPass Phase 2 WGSL f16 and lazy specialization', () => {
+  it('buildDiggingShaderWgsl emits conservative overrides and gates enable f16 on useF16', () => {
+    const f32Wgsl = buildDiggingShaderWgsl();
+    expect(buildDiggingShaderWgsl(false)).toBe(f32Wgsl);
+    expect(f32Wgsl).toContain('alias hf = f32;');
+    expect(f32Wgsl).toContain('override DIG_HAS_FOUNDATION: bool = true;');
+    expect(f32Wgsl).toContain('override DIG_HAS_ROCK: bool = true;');
+    expect(f32Wgsl).toContain('override DIG_DETAIL_TIER: u32 = 2u;');
+    expect(f32Wgsl).toContain('override DIG_LARGE_RING: bool = false;');
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f32Wgsl).not.toContain('alias hf = f16;');
+
+    const f16Wgsl = buildDiggingShaderWgsl(true);
+    expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Wgsl).toContain('alias hf = f16;');
+    expect(f16Wgsl).not.toContain('alias hf = f32;');
+    expect(f16Wgsl).toContain('fn digHash24(');
+    expect(f16Wgsl).toContain(') -> vec4<f32>');
+    expect(f16Wgsl).toContain('var brush = 0.5;');
+    expect(f16Wgsl).toContain('sunLen2 > 1e-8');
+    expect(f16Wgsl).toContain('pertRawLen2 > 1e-8');
+  });
+
+  it('detects shader-f16, compiles lazy async specializations once, falls back cleanly, and cancels stale async compiles on destroy', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      COPY_DST: 0x08,
+    });
+    try {
+      const shaderCodes: string[] = [];
+      const syncLabels: string[] = [];
+      const asyncCalls: Array<{
+        label: string;
+        vertexConstants?: Record<string, number>;
+        fragmentConstants?: Record<string, number>;
+        resolve: (pipeline: GPURenderPipeline) => void;
+      }> = [];
+      const setPipelineLog: string[] = [];
+      let deferAsync = false;
+
+      const makeMockDevice = (withF16: boolean) =>
+        ({
+          features: new Set(withF16 ? ['shader-f16'] : []),
+          createBuffer: () => ({ destroy: vi.fn() }),
+          createBindGroupLayout: () => ({}),
+          createPipelineLayout: () => ({}),
+          createBindGroup: () => ({}),
+          createShaderModule: (desc: { code: string }) => {
+            shaderCodes.push(desc.code);
+            return {};
+          },
+          createRenderPipeline: (desc: { label?: string }) => {
+            const label = desc.label ?? 'sync';
+            syncLabels.push(label);
+            return { label } as unknown as GPURenderPipeline;
+          },
+          createRenderPipelineAsync: (desc: {
+            label?: string;
+            vertex?: { constants?: Record<string, number> };
+            fragment?: { constants?: Record<string, number> };
+          }) => {
+            const label = desc.label ?? 'async';
+            if (!deferAsync) {
+              // Initial 5 default pipelines resolve immediately.
+              return Promise.resolve({ label } as unknown as GPURenderPipeline);
+            }
+            return new Promise<GPURenderPipeline>((resolve) => {
+              asyncCalls.push({
+                label,
+                vertexConstants: desc.vertex?.constants,
+                fragmentConstants: desc.fragment?.constants,
+                resolve,
+              });
+            });
+          },
+          queue: { writeBuffer: vi.fn() },
+        }) as unknown as GPUDevice;
+
+      const pass = new DiggingPass();
+      const ring: RingSpec = {
+        ...debugRing(),
+        radiusM: 1_000_000,
+        circumferenceM: 2 * Math.PI * 1_000_000,
+      };
+      // First verify non-f16 fallback omits enable f16;.
+      await pass.init(makeMockDevice(false), ring);
+      expect(shaderCodes[0]).not.toContain('enable f16;');
+
+      // Re-init with shader-f16 enabled; init compiles default pipelines, then defer lazy specs.
+      await pass.init(makeMockDevice(true), ring);
+      expect(shaderCodes[1]?.startsWith('enable f16;\n')).toBe(true);
+      deferAsync = true;
+
+      const rockMesh = fakeMesh(0, 16, 0, 16, 0, 8);
+      rockMesh.materials.fill(2);
+      pass.enqueueChunk('rock-0', { ts0: 0, s: 20, u: 0, h: 0 }, rockMesh);
+
+      const makeEncoder = () => {
+        const passEnc = {
+          setPipeline: (p: { label?: string }) => {
+            setPipelineLog.push(p.label ?? 'unknown');
+          },
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(),
+          end: vi.fn(),
+        };
+        return {
+          encoder: {
+            beginRenderPass: vi.fn(() => passEnc),
+          } as unknown as GPUCommandEncoder,
+          passEnc: passEnc as unknown as GPURenderPassEncoder,
+        };
+      };
+
+      const makeCtx = (camS: number, seq: number, prepassRan = false): HifiFrameContext => {
+        const { encoder } = makeEncoder();
+        return {
+          encoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1920,
+          height: 1080,
+          quality: 'high',
+          timeS: 0,
+          dtS: 1 / 60,
+          frameIndex: seq,
+          frameSeq: seq,
+          prepassRan,
+          origin: { absS: camS, ts0: 0, s: camS, u: 0, h: 0 },
+          view: { ts0: 0, s: camS, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.15, timeS: 0 },
+          ring,
+        } as unknown as HifiFrameContext;
+      };
+
+      // Frame 1 close rock-only large ring: uses fallback digging-lit-greater while queuing async spec.
+      pass.encode(makeCtx(0, 1, false));
+      expect(setPipelineLog.at(-1)).toBe('digging-lit-greater');
+      expect(asyncCalls).toHaveLength(1);
+      expect(asyncCalls[0]?.label).toBe('digging-lit-greater-s26');
+      expect(asyncCalls[0]?.vertexConstants).toEqual({ DIG_LARGE_RING: 1 });
+      expect(asyncCalls[0]?.fragmentConstants).toEqual({
+        DIG_HAS_FOUNDATION: 0,
+        DIG_HAS_ROCK: 1,
+        DIG_DETAIL_TIER: 2,
+      });
+
+      // Frame 2 while still pending must not duplicate async compile.
+      pass.encode(makeCtx(0, 2, false));
+      expect(asyncCalls).toHaveLength(1);
+      expect(setPipelineLog.at(-1)).toBe('digging-lit-greater');
+
+      // Resolve async pipeline and verify Frame 3 switches to specialized pipeline.
+      asyncCalls[0]?.resolve({ label: asyncCalls[0].label } as unknown as GPURenderPipeline);
+      await Promise.resolve();
+      pass.encode(makeCtx(0, 3, false));
+      expect(setPipelineLog.at(-1)).toBe('digging-lit-greater-s26');
+
+      // Far camera >= 68 m selects DIG_DETAIL_TIER: 0 -> key = 0 | 2 | (0 << 2) | 16 = 18.
+      pass.encode(makeCtx(-120, 4, false));
+      expect(asyncCalls).toHaveLength(2);
+      expect(asyncCalls[1]?.label).toBe('digging-lit-greater-s18');
+      expect(asyncCalls[1]?.fragmentConstants).toEqual({
+        DIG_HAS_FOUNDATION: 0,
+        DIG_HAS_ROCK: 1,
+        DIG_DETAIL_TIER: 0,
+      });
+
+      // Shared prepass (frameSeq 5) compiles digging-prepass-s6 (no DIG_DETAIL_TIER) and lit-equal-s26.
+      const preCtx = makeCtx(0, 5, true);
+      const { passEnc } = makeEncoder();
+      pass.prepass(preCtx, passEnc);
+      pass.encode(preCtx);
+      expect(asyncCalls).toHaveLength(4);
+      expect(asyncCalls[2]?.label).toBe('digging-prepass-s6');
+      expect(asyncCalls[2]?.fragmentConstants).toEqual({
+        DIG_HAS_FOUNDATION: 0,
+        DIG_HAS_ROCK: 1,
+      });
+      expect(asyncCalls[3]?.label).toBe('digging-lit-equal-s26');
+
+      // Upload a foundation-only chunk (after clearing rock chunk) -> DIG_HAS_FOUNDATION=1, DIG_HAS_ROCK=0.
+      pass.clearChunks();
+      const foundMesh = fakeMesh(0, 16, 0, 16, 0, 8);
+      foundMesh.materials.fill(DIG_FOUNDATION_FLAG | 5);
+      pass.enqueueChunk('found-0', { ts0: 0, s: 20, u: 0, h: 0 }, foundMesh);
+      pass.encode(makeCtx(0, 6, false));
+      expect(asyncCalls).toHaveLength(5);
+      expect(asyncCalls[4]?.fragmentConstants).toEqual({
+        DIG_HAS_FOUNDATION: 1,
+        DIG_HAS_ROCK: 0,
+        DIG_DETAIL_TIER: 2,
+      });
+
+      // Resolving pending async pipeline after destroy() must be ignored cleanly.
+      const pendingAfterDestroy = asyncCalls[4];
+      expect(pendingAfterDestroy).toBeDefined();
+      pass.destroy();
+      await pass.waitForPendingPipelines();
+      expect(() => {
+        pendingAfterDestroy?.resolve({
+          label: pendingAfterDestroy.label,
+        } as unknown as GPURenderPipeline);
+      }).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('applies standalone HiFi-TAA viewport, settles waitForPendingPipelines, and tints excavation fill with star color', async () => {
+    const wgsl = buildDiggingShaderWgsl(true);
+    expect(wgsl).toContain('starTintH');
+    expect(wgsl).toContain('warmCreviceH');
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    try {
+      const ring = debugRing();
+      const resolvers: Array<() => void> = [];
+      let deferSpec = false;
+      const device = {
+        features: new Set<string>(['shader-f16']),
+        createShaderModule: vi.fn(() => ({})),
+        createBindGroupLayout: vi.fn(() => ({})),
+        createPipelineLayout: vi.fn(() => ({})),
+        createBindGroup: vi.fn(() => ({})),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+        queue: { writeBuffer: vi.fn() },
+        createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+          const pipe = { label: desc.label } as unknown as GPURenderPipeline;
+          if (deferSpec && (desc.vertex.constants || desc.fragment?.constants)) {
+            return new Promise<GPURenderPipeline>((resolve) => {
+              resolvers.push(() => resolve(pipe));
+            });
+          }
+          return Promise.resolve(pipe);
+        }),
+      } as unknown as GPUDevice;
+
+      const pass = new DiggingPass();
+      await pass.init(device, ring);
+      pass.enqueueChunk('c-0', { ts0: 0, s: 12, u: 0, h: 0 }, fakeMesh(0, 16, 0, 16, 0, 8));
+
+      const setViewport = vi.fn();
+      const setScissorRect = vi.fn();
+      const rp = {
+        setViewport,
+        setScissorRect,
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+        end: vi.fn(),
+      };
+      const ctx = {
+        encoder: { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1920,
+        height: 1080,
+        targets: { internalWidth: 960, internalHeight: 540 },
+        quality: 'high',
+        timeS: 0,
+        dtS: 1 / 60,
+        frameIndex: 1,
+        frameSeq: 1,
+        prepassRan: false,
+        origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+        view: { ts0: 0, s: 0, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.15, timeS: 0 },
+        ring,
+      } as unknown as HifiFrameContext;
+
+      deferSpec = true;
+      pass.encode(ctx);
+      expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+      expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+
+      let settled = false;
+      const waitP = pass.waitForPendingPipelines().then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      for (const r of resolvers.splice(0)) r();
+      await waitP;
+      expect(settled).toBe(true);
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('pins DIGGING_HDR_CAP, zero pow(), usingF16 lifecycle, reducedMotion, and multi-tile O’Neill Option B glass-bay exclusion', async () => {
+    expect(DIGGING_HDR_CAP).toBe(8.0);
+    expect(DIGGING_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(DIGGING_SHADER_F16_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(DIGGING_SHADER_WGSL).toContain('clampDigHdr');
+    expect(DIGGING_SHADER_F16_WGSL).toContain('enable f16;');
+
+    // Verify strictly ordered numeric smoothstep(lo < hi) bounds in both WGSL variants.
+    for (const src of [DIGGING_SHADER_WGSL, DIGGING_SHADER_F16_WGSL]) {
+      for (const m of src.matchAll(
+        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+
+    // O'Neill Option B normalization (even 6, odd 3, defaulted oneill-banded-v1 -> 3 pairs; 0 on Open Ring / Option A).
+    const openRing = debugRing();
+    const optA = { ...openRing, ends: 'caps' as const, bands: 1, circumferenceM: 12_288 };
+    const optB6 = { ...openRing, ends: 'caps' as const, bands: 6, circumferenceM: 12_288 };
+    const optB3 = { ...openRing, ends: 'caps' as const, bands: 3, circumferenceM: 12_288 };
+    const optBDefault = {
+      ...openRing,
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 12_288,
+    };
+    expect(diggingOneillBandPairCount(openRing)).toBe(0);
+    expect(diggingOneillBandPairCount(optA)).toBe(0);
+    expect(diggingOneillBandPairCount(optB6)).toBe(3);
+    expect(diggingOneillBandPairCount(optB3)).toBe(3);
+    expect(diggingOneillBandPairCount(optBDefault)).toBe(3);
+
+    // Strip width = 12288 / 6 = 2048 m: [0..2048) is Land Strip 0, [2048..4096) is Glass Bay 0.
+    expect(isDiggingPosInOneillWindow(optB6, { ts0: 0, s: 1024, u: 0, h: 0 })).toBe(false);
+    expect(isDiggingPosInOneillWindow(optB6, { ts0: 0, s: 3072, u: 0, h: 0 })).toBe(true);
+    // Multi-tile ts0 wrapping (ts0 = 48 * 64 = 3072 m -> Glass Bay 0).
+    expect(isDiggingPosInOneillWindow(optBDefault, { ts0: 48, s: 0, u: 0, h: 0 })).toBe(true);
+    expect(isDiggingPosInOneillWindow(optB3, { ts0: 16, s: 0, u: 0, h: 0 })).toBe(false);
+    expect(isDiggingPosInOneillWindow(optA, { ts0: 48, s: 0, u: 0, h: 0 })).toBe(false);
+
+    // Verify pass-level usingF16, reducedMotion, pendingSpecializedPipelineCount & Option B exclusion.
+    const pass = createDiggingPass({ reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+
+    const drawIndexed = vi.fn();
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: { writeBuffer: vi.fn() },
+      createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => ({ label: desc.label })),
+    } as unknown as GPUDevice;
+
+    await pass.init(device, optB6);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.stats.usingF16).toBe(true);
+
+    // Place 1 chunk on Land Strip 0 (s=1024) and 1 chunk on Glass Bay 0 (s=3072).
+    pass.enqueueChunk('land', { ts0: 0, s: 1024, u: 0, h: 0 }, fakeMesh(0, 16, 0, 16, 0, 8));
+    pass.enqueueChunk('glass', { ts0: 0, s: 3072, u: 0, h: 0 }, fakeMesh(0, 16, 0, 16, 0, 8));
+
+    const rp = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed,
+      end: vi.fn(),
+    };
+    const ctx = {
+      encoder: { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      timeS: 0,
+      dtS: 1 / 60,
+      frameIndex: 1,
+      frameSeq: 1,
+      prepassRan: false,
+      origin: { absS: 1000, ts0: 0, s: 1000, u: 0, h: 0 },
+      view: { ts0: 0, s: 1000, u: 8, h: 12, yaw: 0, pitch: -0.2, fovRad: 1.2, timeS: 0 },
+      ring: optB6,
+    } as unknown as HifiFrameContext;
+
+    pass.encode(ctx);
+    expect(pass.stats.residentChunks).toBe(2);
+    expect(pass.stats.excludedOptionB).toBe(1);
+    expect(pass.stats.drawnChunks).toBe(1);
+    expect(drawIndexed).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.stats.usingF16).toBe(false);
+    expect(pass.stats.excludedOptionB).toBe(0);
+  });
+
+  it('guards missing frameUniforms, targets, encoders, and invalid viewports before draining uploads or writing GPU buffers', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+      VERTEX: 0x20,
+      INDEX: 0x10,
+    });
+    try {
+      const writeBuffer = vi.fn();
+      const createBindGroup = vi.fn(() => ({}));
+      const mockDevice = {
+        createBuffer: () => ({ destroy() {} }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup,
+        queue: { writeBuffer },
+      } as unknown as GPUDevice;
+
+      const ring = debugRing();
+      const pass = new DiggingPass();
+      await pass.init(mockDevice, ring);
+      const initWrites = writeBuffer.mock.calls.length;
+      expect(initWrites).toBe(1);
+
+      pass.enqueueChunk('guarded-chunk', { ts0: 0, s: 12, u: 0, h: 0 }, fakeMesh());
+      expect(pass.stats.pendingUploads).toBe(1);
+
+      const rp = {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+        end: vi.fn(),
+      };
+      const baseCtx = {
+        encoder: { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 0,
+        dtS: 1 / 60,
+        frameIndex: 1,
+        frameSeq: 1,
+        prepassRan: false,
+        origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+        view: { ts0: 0, s: 0, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.15, timeS: 0 },
+        ring,
+      } as unknown as HifiFrameContext;
+
+      // prepass() skips missing pass or missing frameUniforms without draining uploads.
+      pass.prepass(baseCtx, undefined as unknown as GPURenderPassEncoder);
+      pass.prepass(
+        { ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer },
+        rp as unknown as GPURenderPassEncoder,
+      );
+
+      // encode() skips missing colorView/depthView, non-coalesced sharedColorPass, zero viewport, or invalid encoder.
+      pass.encode({ ...baseCtx, colorView: undefined as unknown as GPUTextureView });
+      pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+      pass.encode({
+        ...baseCtx,
+        prepassRan: true,
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: { encoder: undefined as unknown as GPURenderPassEncoder, hasDepth: true },
+      } as HifiFrameContext);
+      pass.encode({
+        ...baseCtx,
+        encoder: {} as unknown as GPUCommandEncoder,
+      });
+      pass.encode({ ...baseCtx, width: 0, height: 720 });
+      pass.encode({
+        ...baseCtx,
+        frameUniforms: undefined as unknown as GPUBuffer,
+      });
+
+      expect(pass.stats.pendingUploads).toBe(1);
+      expect(pass.stats.totalUploads).toBe(0);
+      expect(writeBuffer).toHaveBeenCalledTimes(initWrites);
+      expect(createBindGroup).not.toHaveBeenCalled();
+
+      // Valid standalone frame drains the pending chunk, writes instances, and applies dynres viewport.
+      pass.encode({
+        ...baseCtx,
+        targets: { internalWidth: 640, internalHeight: 360 } as HifiFrameContext['targets'],
+      });
+      expect(pass.stats.totalUploads).toBe(1);
+      expect(pass.stats.pendingUploads).toBe(0);
+      expect(rp.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+      expect(rp.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+      expect(rp.drawIndexed).toHaveBeenCalledTimes(1);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('falls back from shader-f16 to f32 on compile failure, deduplicates steady-state instance uploads, and stays finite at extreme ts0', async () => {
+    // 1. Metal-3 ordered finite WGSL guards (no x == x / != NaN idioms) + ordered 1e20 ceiling in clampDigHdr.
+    for (const [label, code] of [
+      ['f32', DIGGING_SHADER_WGSL],
+      ['f16', DIGGING_SHADER_F16_WGSL],
+    ] as const) {
+      expect(code, `${label} must not use self-equality NaN check`).not.toMatch(
+        /\b(\w+(?:\.\w+)?)\s*([=!]=)\s*\1\b/,
+      );
+      expect(code, `${label} clampDigHdr must use ordered 1e20 ceiling`).toContain('<= 1e20');
+    }
+
+    // 2. Overflow-safe wrapDiggingAbsS / safeDiggingDeltaS & trimmed lowercase oneill-banded-v1 at extreme ts0.
+    const circ = 320 * TILE_BASE_M; // 20,480 m, exact multiple of TILE_BASE_M = 64
+    const hugeTs0 = 5 * 2 ** 1018; // hugeTs0 * 64 overflows to Infinity
+    const optBTrimmed: RingSpec = {
+      ...debugRing(),
+      ends: 'caps',
+      bands: undefined,
+      generator: '  ONEILL-BANDED-V1  ',
+      circumferenceM: circ,
+    };
+    const optBExplicitZero: RingSpec = {
+      ...debugRing(),
+      ends: 'caps',
+      bands: 0,
+      generator: '  ONEILL-BANDED-V1  ',
+      circumferenceM: circ,
+    };
+    expect(diggingOneillBandPairCount(optBTrimmed)).toBe(3);
+    expect(diggingOneillBandPairCount(optBExplicitZero)).toBe(0);
+
+    const hugeLand = { ts0: hugeTs0, s: 1200, u: 0, h: 0 };
+    const hugeWindow = { ts0: hugeTs0, s: 5000, u: 0, h: 0 };
+    expect(wrapDiggingAbsS(hugeLand, circ)).toBeCloseTo(1200, 6);
+    expect(wrapDiggingAbsS(hugeWindow, circ)).toBeCloseTo(5000, 6);
+    expect(safeDiggingDeltaS(hugeLand, { ts0: hugeTs0, s: 1220, u: 0, h: 0 }, circ)).toBeCloseTo(
+      20,
+      6,
+    );
+    expect(isDiggingPosInOneillWindow(optBTrimmed, hugeLand)).toBe(false);
+    expect(isDiggingPosInOneillWindow(optBTrimmed, hugeWindow)).toBe(true);
+    expect(isDiggingPosInOneillWindow(optBExplicitZero, hugeWindow)).toBe(false);
+
+    // 3. shader-f16 -> f32 compile fallback when createRenderPipelineAsync rejects on f16 module.
+    const shaderLabels: string[] = [];
+    const writeBuffer = vi.fn();
+    const mockDevice = {
+      features: new Set(['shader-f16']),
+      createBuffer: (desc: { label?: string }) => ({ label: desc.label, destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        shaderLabels.push(desc.label ?? '');
+        return { label: desc.label };
+      },
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        const modLabel = (desc.vertex.module as unknown as { label?: string }).label;
+        if (modLabel === 'digging-shader-f16') {
+          throw new Error('simulated f16 compile failure');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new DiggingPass();
+    await pass.init(mockDevice, optBTrimmed);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.stats.usingF16).toBe(false);
+    expect(shaderLabels).toEqual(['digging-shader-f16', 'digging-shader']);
+
+    // 4. Extreme ts0 Option B filtering + bit-exact Uint32Array instance upload dedup.
+    pass.enqueueChunk('land-extreme', { ts0: hugeTs0, s: 1210, u: 0, h: 0 }, fakeMesh());
+    pass.enqueueChunk('win-extreme', { ts0: hugeTs0, s: 5010, u: 0, h: 0 }, fakeMesh());
+    const rp = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+      end: vi.fn(),
+    };
+    const makeCtx = (frameSeq: number, camS: number) =>
+      ({
+        encoder: { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 0,
+        dtS: 1 / 60,
+        frameIndex: frameSeq,
+        frameSeq,
+        prepassRan: false,
+        origin: { absS: 0, ts0: hugeTs0, s: camS, u: 0, h: 0 },
+        view: { ts0: hugeTs0, s: camS, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.15, timeS: 0 },
+        ring: optBTrimmed,
+      }) as unknown as HifiFrameContext;
+
+    pass.encode(makeCtx(1, 1200));
+    expect(pass.stats.residentChunks).toBe(2);
+    expect(pass.stats.excludedOptionB).toBe(1);
+    expect(pass.stats.drawnChunks).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(32);
+    const writesAfterFrame1 = writeBuffer.mock.calls.length;
+
+    // Steady-state frame with identical view/instances skips instance buffer writeBuffer completely.
+    pass.encode(makeCtx(2, 1200));
+    expect(pass.stats.drawnChunks).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer.mock.calls.length).toBe(writesAfterFrame1);
+
+    // Moving camera re-uploads the 32-byte instance record.
+    pass.encode(makeCtx(3, 1201));
+    expect(pass.stats.lastUploadedBytes).toBe(32);
+    expect(writeBuffer.mock.calls.length).toBe(writesAfterFrame1 + 1);
+
+    pass.destroy();
+    expect(pass.stats.lastUploadedBytes).toBe(0);
   });
 });

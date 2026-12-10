@@ -1,9 +1,13 @@
-// High-altitude orbital cargo contrails & Kzinti glider vapor arcs (`?flags=sky-trails`, order 348).
-// Prepended with FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts. Uses deltaPosS-backed
-// coordinates + cylinderCamRelPos + reversed-Z depthTex occlusion and zero depthStencilAttachment.
+// High-altitude orbital cargo contrails & stratospheric glider vapor arcs (`?flags=sky-trails`, order 348).
+// Prepended with `stf16`/`stvec3` aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
+// Uses deltaPosS-backed coordinates + cylinderCamRelPos + reversed-Z depthTex occlusion (or HW ro-depth),
+// shared sunDir/sunColor Mie forward-scatter, hue-preserving HDR cap, polynomial math, and zero derivatives.
 
 const ST_PI: f32 = 3.141592653589793;
 const ST_TWO_PI: f32 = 6.283185307179586;
+const ST_HDR_CAP: f32 = 2.4;
+
+override ST_HW_DEPTH: bool = false;
 
 struct SkyTrailUniforms {
   // x: active node count, y: timeS, z: reducedMotion (0 or 1), w: shimmerHz (<= 0.30 Hz)
@@ -35,12 +39,20 @@ struct VOut {
   @location(2) @interpolate(flat) kind: f32,
 };
 
+fn stClampHdr(rgb: vec3<f32>) -> stvec3 {
+  // Pre-cast clamp to [0, 64] guarantees finite f16 arithmetic even under extreme radiance.
+  let finite = clamp(max(rgb, vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(64.0));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  let scaled = select(finite, finite * (ST_HDR_CAP / max(peak, 1e-5)), peak > ST_HDR_CAP);
+  return stvec3(stf16(scaled.x), stf16(scaled.y), stf16(scaled.z));
+}
+
 fn stPalette(kindId: f32, axialFrac: f32) -> vec3<f32> {
   if (kindId < 0.5) {
     // High-altitude orbital cargo twin-contrail: crisp silver-ice head fading into slate-cyan.
     return mix(vec3<f32>(0.84, 0.94, 1.00), vec3<f32>(0.42, 0.68, 0.98), axialFrac);
   }
-  // Kzinti glider vapor arc: warm sunlit gold-amber core cooling into cyan wake.
+  // Orbital glider vapor arc: warm sunlit gold-amber core cooling into cyan wake.
   return mix(vec3<f32>(1.00, 0.86, 0.44), vec3<f32>(0.34, 0.92, 0.98), axialFrac);
 }
 
@@ -65,9 +77,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
 
-  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (depthDims.x <= 0 || depthDims.y <= 0) {
-    return out;
+  if (!ST_HW_DEPTH) {
+    let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (depthDims.x <= 0 || depthDims.y <= 0) {
+      return out;
+    }
   }
 
   let n = nodes[iid];
@@ -102,7 +116,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     horizPerp = vec2<f32>(-fwdDir.y * invH, fwdDir.x * invH);
   }
 
-  // Smooth lateral glider/cargo curve along the Ringworld Arch.
+  // Smooth lateral glider/cargo curve along the orbital Arch.
   let curveU = n.attrs.y * st.motion.y;
   let curveDisp = sin(vCoord * ST_PI) * curveU;
   let curveSlope = cos(vCoord * ST_PI) * (ST_PI * curveU / max(trailLen, 1.0));
@@ -149,23 +163,41 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   );
   let pulse = select(0.86 + 0.14 * sin(phase), 0.90, reducedMotion);
 
+  // Shared sunlight & polynomial Mie forward-scatter (bounded at solar opposition).
+  let rayDir = -toCam;
+  let sunDir = safeNorm3(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
+  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let fwd = max(dot(rayDir, sunDir), 0.0);
+  let fwd2 = fwd * fwd;
+  let fwd4 = fwd2 * fwd2;
+  let sunBoost = 1.0 + sunVis * (0.28 + 0.45 * fwd4);
+  let sunRad = clamp(max(frame.sunColor.rgb, vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(4.0));
+  let sunPeak = max(max(sunRad.x, max(sunRad.y, sunRad.z)), 1e-4);
+  let sunTint = mix(vec3<f32>(1.0), sunRad / sunPeak, 0.35 * sunVis);
+
+  let rawColor =
+    stPalette(n.attrs.x, vCoord) * st.tint.rgb * sunTint * (intensity * pulse * n.attrs.w * sunBoost);
+  let cappedColor = stClampHdr(rawColor);
+
   out.pos = clip;
   out.uv = vec2<f32>(uCoord, vCoord);
-  out.color = stPalette(n.attrs.x, vCoord) * st.tint.rgb * (intensity * pulse * n.attrs.w);
+  out.color = vec3<f32>(f32(cappedColor.x), f32(cappedColor.y), f32(cappedColor.z));
   out.kind = n.attrs.x;
   return out;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(0.0);
-  }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (in.pos.z < sceneDepth) {
-    return vec4<f32>(0.0);
+  if (!ST_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      return vec4<f32>(0.0);
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (in.pos.z < sceneDepth) {
+      return vec4<f32>(0.0);
+    }
   }
 
   let absU = abs(in.uv.x);
@@ -184,10 +216,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let innerWake = (1.0 - absU * absU) * 0.22;
     crossProfile = twinCore * twinCore + innerWake;
   } else {
-    // Sleek Kzinti glider vapor arc with tight glowing centerline.
+    // Sleek orbital glider vapor arc with tight glowing centerline.
     let u2 = absU * absU;
     crossProfile = (1.0 - u2) * (1.0 - u2);
   }
 
-  return vec4<f32>(in.color * (crossProfile * axialFade * 0.88), 0.0);
+  let weight = stf16(clamp(crossProfile * axialFade * 0.88, 0.0, 4.0));
+  let baseRgb = stClampHdr(in.color);
+  let emissive = baseRgb * weight;
+  let clamped = stClampHdr(vec3<f32>(f32(emissive.x), f32(emissive.y), f32(emissive.z)));
+  return vec4<f32>(f32(clamped.x), f32(clamped.y), f32(clamped.z), 0.0);
 }

@@ -1,6 +1,22 @@
 // `pnpm logs` arguments.
+import {
+  ACTIVITY_HABITAT_TYPES,
+  type ActivityAuthorFilter,
+  type ActivityHabitatType,
+  isValidActivityRingKey,
+  MAX_ACTIVITY_LIMIT,
+} from './activity.ts';
 
-export const COMMANDS = ['errors', 'reports', 'events', 'slow', 'frames', 'phone-report'] as const;
+export const COMMANDS = [
+  'errors',
+  'reports',
+  'events',
+  'slow',
+  'frames',
+  'phone-report',
+  'worlds',
+  'activity',
+] as const;
 export type Command = (typeof COMMANDS)[number];
 
 /** One 60 Hz frame (`FRAME_BUDGET_MS.total` in `@arcward/core` budgets.ts). */
@@ -25,6 +41,18 @@ export interface LogsArgs {
   run?: string;
   /** `reports` only: a report type such as `crash`. */
   type?: string;
+  /** `activity` only: optional ring key filter. */
+  ring?: string;
+  /** `activity` only: author filter (`all` | `agent` | `human`). */
+  author?: ActivityAuthorFilter;
+  /** `activity` only: optional world generator ID filter (e.g. `oneill-banded-v1`). */
+  generator?: string;
+  /** `activity` only: optional habitat type filter (`open` | `oneill-option-a` | `oneill-option-b`). */
+  habitat?: ActivityHabitatType;
+  /** `activity` only: render a GitHub-Flavored Markdown observatory digest with tables. */
+  markdown: boolean;
+  /** `activity` only: append canonical `/w/<ringKey>` URLs & `mcp-explorer` CLI join commands. */
+  joinCmd: boolean;
   /** `slow` only: a frame slower than this is over budget (ms). */
   budget: number;
   /** `--follow` only: how often to read the database (ms). */
@@ -59,6 +87,8 @@ commands
   phone-report [run-id]
                    the newest (or the named) report from /bench/phone/, as a table
                    to paste into a pull request
+  worlds           shared-world multiplayer & AI-agent health summary (/admin/api/world/summary)
+  activity         live Human vs AI Agent shared-world activity feed (/admin/api/activity)
 
 options
   --since t        only rows since t: 30s, 10m, 2h, 1d, or an ISO time
@@ -68,6 +98,12 @@ options
   --session id     only this session (one browser visit)
   --name n         events: this name, or a prefix ending in * (frame.*)
   --type t         reports: this type (crash, deprecation, ...)
+  --ring key       activity: only this shared-world ring key (e.g. island-three-banded)
+  --author who     activity: filter by actor type: all | agent | human (default all)
+  --generator id   activity: filter by world generator ID (e.g. oneill-banded-v1)
+  --habitat type   activity: filter by habitat: open | oneill-option-a | oneill-option-b
+  --markdown       activity: print a Markdown observatory digest with M3–M6 tables
+  --join-cmd       activity: include /w/ URLs & tools/mcp-explorer CLI join commands
   --budget ms      slow: frame budget (default ${DEFAULT_BUDGET_MS})
   --raw-stack      errors: print the raw stack instead of resolved_stack
   --db file        read this D1 .sqlite file (default: $ARCWARD_LOGS_DB, else the
@@ -84,15 +120,21 @@ options
   -h, --help       this text`;
 
 const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+const VALID_GENERATOR_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 /** Node.js `setTimeout` caps signed 32-bit delays at 2^31 - 1 ms (~24.8 days); larger values wrap to 1 ms. */
 export const MAX_INTERVAL_MS = 2_147_483_647;
 
 /** `10m` -> ten minutes before `now`; an ISO time -> that time. Epoch ms. */
 export function parseSince(text: string, now: number): number {
+  if (typeof text !== 'string') {
+    throw new ArgError(`--since: expected 30s, 10m, 2h, 1d or an ISO time, got "${String(text)}"`);
+  }
   const trimmed = text.trim();
   const m = /^(\d+(?:\.\d+)?)(s|m|h|d)$/.exec(trimmed);
   if (m) {
-    const out = now - Number(m[1]) * (UNITS[m[2] as string] ?? 0);
+    const unitKey = m[2] as string;
+    const unitMs = Object.hasOwn(UNITS, unitKey) ? (UNITS[unitKey] ?? 0) : 0;
+    const out = Number.isFinite(now) ? now - Number(m[1]) * unitMs : Number.NaN;
     if (Number.isFinite(out)) return out;
     throw new ArgError(`--since: duration out of range, got "${text}"`);
   }
@@ -158,12 +200,16 @@ export function parseArgs(
   env: Record<string, string | undefined> = {},
   now = Date.now(),
 ): LogsArgs {
-  const safeEnv = env && typeof env === 'object' ? env : {};
-  const rawAdminUrl =
-    typeof safeEnv.ARCWARD_ADMIN_URL === 'string' ? safeEnv.ARCWARD_ADMIN_URL.trim() : '';
+  const safeEnv = env && typeof env === 'object' && !Array.isArray(env) ? env : {};
+  const envAdminUrl = Object.hasOwn(safeEnv, 'ARCWARD_ADMIN_URL')
+    ? safeEnv.ARCWARD_ADMIN_URL
+    : undefined;
+  const rawAdminUrl = typeof envAdminUrl === 'string' ? envAdminUrl.trim() : '';
   const args: LogsArgs = {
     follow: false,
     json: false,
+    markdown: false,
+    joinCmd: false,
     limit: DEFAULT_LIMIT,
     budget: DEFAULT_BUDGET_MS,
     interval: DEFAULT_INTERVAL_MS,
@@ -173,11 +219,12 @@ export function parseArgs(
     preview: false,
     url: (rawAdminUrl || DEFAULT_REMOTE_URL).replace(/\/+$/, ''),
   };
-  if (typeof safeEnv.ARCWARD_LOGS_DB === 'string' && safeEnv.ARCWARD_LOGS_DB.trim() !== '') {
-    if (hasControlChars(safeEnv.ARCWARD_LOGS_DB)) {
+  const envLogsDb = Object.hasOwn(safeEnv, 'ARCWARD_LOGS_DB') ? safeEnv.ARCWARD_LOGS_DB : undefined;
+  if (typeof envLogsDb === 'string' && envLogsDb.trim() !== '') {
+    if (hasControlChars(envLogsDb)) {
       throw new ArgError('ARCWARD_LOGS_DB: must not contain control characters');
     }
-    args.db = safeEnv.ARCWARD_LOGS_DB;
+    args.db = envLogsDb;
   }
   const rest = Array.isArray(argv) ? [...argv] : [];
   // pnpm passes a literal `--` through when people type `pnpm logs -- errors`.
@@ -236,6 +283,46 @@ export function parseArgs(
       case '--type':
         args.type = value(a);
         break;
+      case '--ring': {
+        const ringVal = value(a).trim();
+        if (!isValidActivityRingKey(ringVal)) {
+          throw new ArgError(`--ring: invalid ring key "${ringVal}"`);
+        }
+        args.ring = ringVal;
+        break;
+      }
+      case '--author': {
+        const authorVal = value(a).trim().toLowerCase();
+        if (authorVal !== 'all' && authorVal !== 'agent' && authorVal !== 'human') {
+          throw new ArgError(`--author: expected all, agent, or human, got "${authorVal}"`);
+        }
+        args.author = authorVal;
+        break;
+      }
+      case '--generator': {
+        const genVal = value(a).trim();
+        if (!VALID_GENERATOR_ID_RE.test(genVal)) {
+          throw new ArgError(`--generator: invalid generator id "${genVal}"`);
+        }
+        args.generator = genVal;
+        break;
+      }
+      case '--habitat': {
+        const habVal = value(a).trim().toLowerCase();
+        if (!(ACTIVITY_HABITAT_TYPES as readonly string[]).includes(habVal)) {
+          throw new ArgError(
+            `--habitat: expected ${ACTIVITY_HABITAT_TYPES.join(', ')}, got "${habVal}"`,
+          );
+        }
+        args.habitat = habVal as ActivityHabitatType;
+        break;
+      }
+      case '--markdown':
+        args.markdown = true;
+        break;
+      case '--join-cmd':
+        args.joinCmd = true;
+        break;
       case '--raw-stack':
         args.rawStack = true;
         break;
@@ -266,8 +353,29 @@ export function parseArgs(
   }
   if (!args.help && !args.command && !args.follow) throw new ArgError(USAGE);
   if (args.remote && args.follow) throw new ArgError('--follow works only on the local database');
+  if (args.follow && args.command === 'worlds') {
+    throw new ArgError('worlds does not support --follow');
+  }
+  if (args.follow && args.command === 'activity') {
+    throw new ArgError('activity does not support --follow');
+  }
+  if (args.command === 'activity' && args.limit > MAX_ACTIVITY_LIMIT) {
+    throw new ArgError(
+      `--limit: activity supports at most ${MAX_ACTIVITY_LIMIT}, got ${args.limit}`,
+    );
+  }
+  if (args.markdown && args.json) {
+    throw new ArgError('--markdown and --json do not go together');
+  }
+  if (args.markdown && args.command && args.command !== 'activity') {
+    throw new ArgError('--markdown is only supported by the activity command');
+  }
+  if (args.joinCmd && args.command && args.command !== 'activity') {
+    throw new ArgError('--join-cmd is only supported by the activity command');
+  }
   if (args.remote && args.db) {
-    if (argv.includes('--db')) throw new ArgError('--db and --remote do not go together');
+    if (Array.isArray(argv) && argv.includes('--db'))
+      throw new ArgError('--db and --remote do not go together');
     args.db = undefined;
   }
   if (args.preview && !args.remote) throw new ArgError('--preview needs --remote');

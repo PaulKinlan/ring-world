@@ -13,6 +13,9 @@ import {
   type InventorySnapshot,
 } from './types.ts';
 
+/** Maximum slot entries scanned by `importInventorySnapshot` (DoS guard). */
+export const MAX_INVENTORY_IMPORT_SLOTS = 256;
+
 export interface InventoryPack {
   readonly maxSlots: number;
   readonly maxWeightKg: number;
@@ -109,6 +112,16 @@ export function grantPackItem(
     return { granted: 0, remainder: requested, reason: 'unknown-item' };
   }
 
+  const safeMaxSlots =
+    Number.isFinite(pack.maxSlots) && pack.maxSlots > 0
+      ? Math.trunc(pack.maxSlots)
+      : DEFAULT_MAX_INVENTORY_SLOTS;
+  const safeMaxWeightKg =
+    Number.isFinite(pack.maxWeightKg) && pack.maxWeightKg > 0
+      ? pack.maxWeightKg
+      : DEFAULT_MAX_INVENTORY_WEIGHT_KG;
+  recomputePackWeight(pack);
+
   let remaining = requested;
   let granted = 0;
   let stopReason: InventoryGrantResult['reason'] = 'ok';
@@ -120,7 +133,7 @@ export function grantPackItem(
     const roomStack = slot.maxStack - slot.count;
     const roomWeight =
       def.unitWeightKg > 0
-        ? Math.floor((pack.maxWeightKg - pack.weightKg + 1e-6) / def.unitWeightKg)
+        ? Math.floor((safeMaxWeightKg - pack.weightKg + 1e-6) / def.unitWeightKg)
         : roomStack;
     const add = Math.min(remaining, roomStack, Math.max(0, roomWeight));
     if (add <= 0) {
@@ -140,13 +153,13 @@ export function grantPackItem(
 
   // Open new stacks if space & weight permit.
   while (remaining > 0 && stopReason === 'ok') {
-    if (pack.slots.length >= pack.maxSlots) {
+    if (pack.slots.length >= safeMaxSlots) {
       stopReason = 'pack-full';
       break;
     }
     const roomWeight =
       def.unitWeightKg > 0
-        ? Math.floor((pack.maxWeightKg - pack.weightKg + 1e-6) / def.unitWeightKg)
+        ? Math.floor((safeMaxWeightKg - pack.weightKg + 1e-6) / def.unitWeightKg)
         : remaining;
     const add = Math.min(remaining, def.maxStack, Math.max(0, roomWeight));
     if (add <= 0) {
@@ -299,7 +312,7 @@ export function craftPackRecipe(
     if (req) removePackItem(pack, req.itemId, req.count);
   }
   grantPackItem(pack, recipe.outputItemId, recipe.outputCount, true);
-  pack.craftedCount++;
+  pack.craftedCount = clampSafeCount(pack.craftedCount + 1);
   return {
     crafted: true,
     reason: 'ok',
@@ -421,26 +434,43 @@ export function exportInventorySnapshot(pack: Readonly<InventoryPack>): Inventor
 
 export function importInventorySnapshot(pack: InventoryPack, raw: unknown): boolean {
   if (!isValidPack(pack) || !raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  if (!Object.hasOwn(raw, 'v') || !Object.hasOwn(raw, 'slots')) return false;
   const s = raw as Partial<InventorySnapshot>;
   if (s.v !== INVENTORY_SNAPSHOT_VERSION || !Array.isArray(s.slots)) return false;
   pack.slots.length = 0;
   pack.weightKg = 0;
-  for (let i = 0; i < s.slots.length; i++) {
+  const scanLimit = Math.min(s.slots.length, MAX_INVENTORY_IMPORT_SLOTS);
+  for (let i = 0; i < scanLimit; i++) {
     const entry = s.slots[i] as Partial<InventoryDropBundleEntry> | undefined;
-    if (!entry || typeof entry.itemId !== 'string') continue;
+    if (
+      !entry ||
+      typeof entry !== 'object' ||
+      Array.isArray(entry) ||
+      !Object.hasOwn(entry, 'itemId') ||
+      !Object.hasOwn(entry, 'count')
+    ) {
+      continue;
+    }
+    if (typeof entry.itemId !== 'string') continue;
     if (typeof entry.count !== 'number' || !Number.isFinite(entry.count)) continue;
     grantPackItem(pack, entry.itemId, Math.trunc(entry.count), true);
   }
   pack.harvestedCount =
-    typeof s.harvestedCount === 'number' && Number.isFinite(s.harvestedCount)
+    Object.hasOwn(s, 'harvestedCount') &&
+    typeof s.harvestedCount === 'number' &&
+    Number.isFinite(s.harvestedCount)
       ? clampSafeCount(s.harvestedCount)
       : 0;
   pack.craftedCount =
-    typeof s.craftedCount === 'number' && Number.isFinite(s.craftedCount)
+    Object.hasOwn(s, 'craftedCount') &&
+    typeof s.craftedCount === 'number' &&
+    Number.isFinite(s.craftedCount)
       ? clampSafeCount(s.craftedCount)
       : 0;
   pack.salvagedCount =
-    typeof s.salvagedCount === 'number' && Number.isFinite(s.salvagedCount)
+    Object.hasOwn(s, 'salvagedCount') &&
+    typeof s.salvagedCount === 'number' &&
+    Number.isFinite(s.salvagedCount)
       ? clampSafeCount(s.salvagedCount)
       : 0;
   recomputePackWeight(pack);

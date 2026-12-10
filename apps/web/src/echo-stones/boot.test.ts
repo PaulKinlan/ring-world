@@ -21,7 +21,16 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import echoStonesFlag from '../flags/echo-stones.ts';
-import { attachEchoStones, shouldIgnoreEchoStoneHotkey } from './boot.ts';
+import {
+  attachEchoStones,
+  isEchoStoneRingSilent,
+  isWebEchoStonePosOnOptionBWindow,
+  resolveWebEchoStoneOptionBPairs,
+  shouldIgnoreEchoStoneHotkey,
+  WEB_ECHO_STONE_OPTION_B_SEAM_MARGIN,
+  WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD,
+  wrapWebEchoStoneAbsS,
+} from './boot.ts';
 import type { EchoStoneStore } from './store.ts';
 
 class FakeDoc extends EventTarget {
@@ -29,8 +38,12 @@ class FakeDoc extends EventTarget {
     dataset: {} as Record<string, string>,
     classList: { contains: (cls: string) => cls === 'aw-clean' && this.cleanRoot },
   };
+  body = {
+    classList: { contains: (cls: string) => cls === 'aw-clean' && this.cleanBody },
+  };
   activeElement: Element | null = null;
   cleanRoot = false;
+  cleanBody = false;
   cleanUi = false;
   openDialog = false;
 
@@ -534,6 +547,204 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
       `[echo-stones-boot] viewTick: raw=${measured.ms.toFixed(4)} ms norm=${measured.normalisedMs.toFixed(4)} ms factor=${measured.runnerFactor.toFixed(2)}`,
     );
     expect(measured.normalisedMs).toBeLessThan(0.25 * 10);
+    ctrl.stop();
+  });
+
+  it('enforces O’Neill Option B glass-bay exclusion, overflow-safe wrap, and body.aw-clean hotkey guard', async () => {
+    // Pair resolution: even/odd/defaulted oneill-banded-v1 -> 3; explicit Option A & open rings -> 0.
+    expect(
+      resolveWebEchoStoneOptionBPairs({ ends: 'caps', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(
+      resolveWebEchoStoneOptionBPairs({ ends: 'caps', bands: 3, generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(
+      resolveWebEchoStoneOptionBPairs({
+        ends: 'caps',
+        bands: undefined,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(
+      resolveWebEchoStoneOptionBPairs({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(3);
+    expect(
+      resolveWebEchoStoneOptionBPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolveWebEchoStoneOptionBPairs({ ends: 'caps', bands: 0, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolveWebEchoStoneOptionBPairs({ ends: 'rim', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+
+    // Overflow-safe multi-tile wrap keeps extreme ts0 finite and inside [0, C).
+    const wrapped = wrapWebEchoStoneAbsS({ ts0: 1e305, s: 12.5 }, 131_072);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(131_072);
+
+    const baseSpec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const optionBSpec: RingSpec = {
+      ...baseSpec,
+      ends: 'caps',
+      bands: undefined,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+    const C = optionBSpec.circumferenceM;
+    // Pair 0 spans [0, C/3): land is [margin, 0.5 - margin), window is [0.5 - margin, 1) U [0, margin).
+    const landS = (C / 3) * 0.25;
+    const glassS = (C / 3) * 0.75;
+    const seamS = (C / 3) * (WEB_ECHO_STONE_OPTION_B_SEAM_MARGIN * 0.5);
+    expect(isWebEchoStonePosOnOptionBWindow(optionBSpec, { ts0: 0, s: landS })).toBe(false);
+    expect(isWebEchoStonePosOnOptionBWindow(optionBSpec, { ts0: 0, s: glassS })).toBe(true);
+    expect(isWebEchoStonePosOnOptionBWindow(optionBSpec, { ts0: 0, s: seamS })).toBe(true);
+
+    // body.aw-clean must suppress KeyN cleanly.
+    const cleanDoc = new FakeDoc();
+    cleanDoc.cleanBody = true;
+    const keyN = {
+      code: 'KeyN',
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      target: null,
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreEchoStoneHotkey(keyN, cleanDoc as unknown as Document)).toBe(true);
+
+    // Placing an Echo-Stone on an Option B glass window strip is rejected with a clear status.
+    const doc = new FakeDoc();
+    const win = new FakeWin();
+    const { player } = makeFakePlayer();
+    const { store, saved } = makeMockStore();
+    const panels: EchoStonesPanelDetail[] = [];
+    doc.addEventListener(ECHO_STONES_EVENT, (ev) => {
+      panels.push((ev as CustomEvent<EchoStonesPanelDetail>).detail);
+    });
+
+    const harness = makeMockApp(optionBSpec, { ts0: 0, s: glassS, u: 0, h: 1 });
+    const ctrl = attachEchoStones(harness.app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store,
+      player,
+      policyStorage: null,
+      initialSpawnAnchor: { ts0: 0, s: landS, u: 0, h: 0 },
+    });
+    await ctrl.ready;
+
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+        detail: {
+          type: 'place',
+          timbre: 'crystal',
+          cadence: 'beacon',
+          phrase: { direction: 'spinward', subject: 'overlook', distance: '40m', glyph: 'arch' },
+        },
+      }),
+    );
+    expect(saved.length).toBe(0);
+    expect(panels.at(-1)?.statusMessage?.kind).toBe('error');
+    expect(panels.at(-1)?.statusMessage?.text).toMatch(/glass window strip/i);
+
+    // Inherited-prototype and array action details must be ignored safely.
+    const protoDetail = Object.create({ type: 'stop' }) as EchoStonesActionDetail;
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, { detail: protoDetail }),
+    );
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+        detail: [] as unknown as EchoStonesActionDetail,
+      }),
+    );
+    expect(panels.at(-1)?.totalCount).toBe(0);
+
+    // Moving onto the adjacent land strip allows placement cleanly.
+    harness.emitView({ ts0: 0, s: landS + 50, u: 0, h: 1 }, 25);
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+        detail: {
+          type: 'place',
+          timbre: 'brass',
+          cadence: 'welcome',
+          phrase: { direction: 'spinward', subject: 'overlook', distance: '40m', glyph: 'arch' },
+        },
+      }),
+    );
+    expect(saved.length).toBe(1);
+    expect(panels.at(-1)?.totalCount).toBe(1);
+    ctrl.stop();
+  });
+
+  it('silences acoustic playback, auto-play, and proximity hum on airless vacuum and wrecked rings', async () => {
+    const baseSpec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const vacuumSpec: RingSpec = {
+      ...baseSpec,
+      atmosphere: { ...baseSpec.atmosphere, density: WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD },
+    };
+    const wreckedSpec: RingSpec = {
+      ...baseSpec,
+      condition: 'wrecked',
+    };
+    expect(isEchoStoneRingSilent(baseSpec)).toBe(false);
+    expect(isEchoStoneRingSilent(vacuumSpec)).toBe(true);
+    expect(isEchoStoneRingSilent(wreckedSpec)).toBe(true);
+
+    const rk = `v1:${vacuumSpec.ringClass}:${vacuumSpec.name}`;
+    const preLog = new RingEchoStoneLog(rk);
+    const placed = preLog.applyPlace(
+      { ts0: 2, s: 10, u: 0, h: 1 },
+      'basalt',
+      'warning',
+      { direction: 'here', subject: 'ruin', distance: 'near', glyph: 'arch' },
+      12,
+      vacuumSpec.circumferenceM,
+    );
+    const snap = preLog.exportSnapshot();
+
+    const doc = new FakeDoc();
+    const win = new FakeWin();
+    const { player, calls, spatialUpdates } = makeFakePlayer();
+    const { store } = makeMockStore({ load: async () => snap });
+    const cues: AudioCaptionCue[] = [];
+    doc.addEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, (ev) => {
+      cues.push((ev as CustomEvent<AudioCaptionCue>).detail);
+    });
+
+    const harness = makeMockApp(vacuumSpec, { ts0: 2, s: 10, u: 0, h: 1 });
+    const ctrl = attachEchoStones(harness.app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store,
+      player,
+      policyStorage: { getItem: () => 'auto', setItem: () => {} },
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 0 },
+    });
+    await ctrl.ready;
+
+    // Auto-play and manual playStone must remain completely silent on vacuum rings.
+    harness.emitView({ ts0: 2, s: 10, u: 0, h: 1 }, 26);
+    expect(ctrl.playStone(placed.stone.id)).toBe(false);
+    expect(calls.some((c) => c.startsWith('play:'))).toBe(false);
+    expect(cues.length).toBe(0);
+    expect(spatialUpdates.length).toBeGreaterThan(0);
+    expect(spatialUpdates.every((u) => u.active === false && u.airDensity === 0)).toBe(true);
+
+    // Switching to a wrecked hulk with default breathable density also stays acoustically silent.
+    harness.emitRingChange(wreckedSpec, { ts0: 2, s: 10, u: 0, h: 1 });
+    await Promise.resolve();
+    await Promise.resolve();
+    harness.emitView({ ts0: 2, s: 10, u: 0, h: 1 }, 30);
+    expect(ctrl.playStone(placed.stone.id)).toBe(false);
+    expect(calls.some((c) => c.startsWith('play:'))).toBe(false);
+    expect(spatialUpdates.every((u) => u.active === false && u.airDensity === 0)).toBe(true);
     ctrl.stop();
   });
 });

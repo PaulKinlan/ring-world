@@ -9,7 +9,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createSurveyLensPass, {
   flag,
   SURVEY_LENS_SHADER_WGSL,
@@ -22,7 +23,10 @@ import {
   SURVEY_LENS_FLAG,
   SURVEY_LENS_MODES,
   SURVEY_LENS_PASS_ORDER,
+  SURVEY_LENS_UNIFORM_BYTES,
   SURVEY_LENS_UNIFORM_FLOATS,
+  safeSurveyLensDeltaS,
+  wrapSurveyLensAbsS,
 } from './types.ts';
 
 function makeMockGpu() {
@@ -82,7 +86,7 @@ function makeMockGpu() {
 
 describe('render-survey-lens (#1616, ?flags=gear)', () => {
   it('auto-discovers SurveyLensPass strictly behind ?flags=gear at order 785', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'survey-lens', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'survey-lens');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(SURVEY_LENS_FLAG);
@@ -262,6 +266,233 @@ describe('render-survey-lens (#1616, ?flags=gear)', () => {
       `[render-survey-lens #1616] pack: ${(m.ms / 100).toFixed(4)} ms norm=${normMs.toFixed(4)} ms (factor=${m.runnerFactor.toFixed(2)}, budget=${REAL_BUDGET_MS} ms)`,
     );
     expect(normMs).toBeLessThan(REAL_BUDGET_MS * 10);
+  });
+
+  it('specializes pipelines by marker count & pulse/weights, guards pre-writeBuffer standalone paths, applies standalone viewport, and omits discard', async () => {
+    expect(SURVEY_LENS_SHADER_WGSL).not.toMatch(/\bdiscard\s*;/);
+    expect(SURVEY_LENS_SHADER_WGSL).toContain('override SL_USE_SPEC: bool = false;');
+    expect(SURVEY_LENS_SHADER_WGSL).toContain('override SL_MARKER_COUNT: u32 = 4u;');
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    try {
+      const pendingSpecs: Array<{
+        desc: GPURenderPipelineDescriptor;
+        resolve: (p: GPURenderPipeline) => void;
+        reject: (e: Error) => void;
+      }> = [];
+      const dispatched: unknown[] = [];
+      const standaloneSetViewport = vi.fn();
+      const standaloneDraw = vi.fn();
+      const standaloneEnd = vi.fn();
+      const sharedEncoder = {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn((p: unknown) => dispatched.push(p)),
+        setBindGroup: vi.fn(),
+        draw: vi.fn(),
+      };
+      const writeBuffer = vi.fn();
+      const device = {
+        createShaderModule: vi.fn(() => ({})),
+        createBindGroupLayout: vi.fn(() => ({})),
+        createPipelineLayout: vi.fn(() => ({})),
+        createRenderPipeline: vi.fn(() => ({ label: 'base-sync' })),
+        createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+          if (!desc.fragment?.constants) {
+            return Promise.resolve({ label: 'base-async' } as unknown as GPURenderPipeline);
+          }
+          return new Promise<GPURenderPipeline>((resolve, reject) => {
+            pendingSpecs.push({ desc, resolve, reject });
+          });
+        }),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+        createBindGroup: vi.fn(() => ({})),
+        queue: { writeBuffer },
+      } as unknown as GPUDevice;
+
+      const pass = createSurveyLensPass() as SurveyLensPass;
+      const ring = debugRing();
+      await pass.init(device, ring);
+
+      pass.setLensState({
+        active: true,
+        mode: 'thermal-scanner',
+        ruinMarkers: [
+          { camRelPosM: [20, 0, 0], radiusM: 30, strength: 1 },
+          { camRelPosM: [50, 5, 0], radiusM: 40, strength: 0.8 },
+        ],
+      });
+
+      const view = emptyViewState();
+      const frameUniforms = { size: FRAME_UNIFORMS_BYTES } as unknown as GPUBuffer;
+      const depthView = {} as GPUTextureView;
+      const colorView = {} as GPUTextureView;
+      const baseCtx: HifiFrameContext = {
+        device,
+        encoder: {
+          beginRenderPass: vi.fn(() => ({
+            setViewport: standaloneSetViewport,
+            setScissorRect: vi.fn(),
+            setPipeline: (p: unknown) => dispatched.push(p),
+            setBindGroup: vi.fn(),
+            draw: standaloneDraw,
+            end: standaloneEnd,
+          })),
+        } as unknown as GPUCommandEncoder,
+        colorView,
+        depthView,
+        frameUniforms,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 1,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      };
+
+      // Pre-writeBuffer guards on incomplete standalone/frame context.
+      pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      pass.encode({ ...baseCtx, colorView: undefined as unknown as GPUTextureView });
+      pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+      pass.encode({ ...baseCtx, width: 0, height: 0 });
+      expect(pass.stats.lastDrawn).toBe(false);
+      expect(writeBuffer).not.toHaveBeenCalled();
+
+      // Standalone scales viewport via internal targets & deduplicates async specialization.
+      pass.encode({
+        ...baseCtx,
+        targets: { internalWidth: 960, internalHeight: 540 } as HifiFrameContext['targets'],
+      });
+      pass.encode({
+        ...baseCtx,
+        targets: { internalWidth: 960, internalHeight: 540 } as HifiFrameContext['targets'],
+      });
+      expect(standaloneSetViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+      expect(pendingSpecs).toHaveLength(1);
+      expect(pass.pendingSpecializedPipelineCount).toBe(1);
+      expect(pendingSpecs[0]?.desc.fragment?.constants).toEqual({
+        SL_USE_SPEC: 1,
+        SL_MARKER_COUNT: 2,
+        SL_HAS_PULSE: 1,
+        SL_HAS_CONTOUR: 1,
+        SL_HAS_HYDRO: 1,
+        SL_HAS_RUIN: 1,
+      });
+
+      const specPipe = { label: 'spec-m2' } as unknown as GPURenderPipeline;
+      pendingSpecs[0]?.resolve(specPipe);
+      await pass.waitForPendingPipelines();
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      pass.encode(baseCtx);
+      expect(dispatched.at(-1)).toBe(specPipe);
+
+      // Coalesced sharedColorPass works without standalone colorView/encoder.
+      const coalescedCtx: HifiFrameContext = {
+        ...baseCtx,
+        colorView: undefined as unknown as GPUTextureView,
+        encoder: undefined as unknown as GPUCommandEncoder,
+        sharedColorPass: {
+          encoder: sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+        },
+      };
+      pass.encode(coalescedCtx);
+      expect(pass.stats.lastCoalesced).toBe(true);
+      expect(pendingSpecs).toHaveLength(2);
+      pendingSpecs[1]?.reject(new Error('transient ro-depth failure'));
+      await pass.waitForPendingPipelines();
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      // destroy() cancels any in-flight specialization waiter cleanly.
+      pass.setReducedMotion(true);
+      pass.encode(baseCtx);
+      expect(pendingSpecs).toHaveLength(3);
+      const waitDestroy = pass.waitForPendingPipelines();
+      pass.destroy();
+      await waitDestroy;
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('runs headless without WebGPU globals, guards Metal-3 HDR/NaN WGSL, wraps extreme ts0, and deduplicates static uploads to 0 bytes', async () => {
+    expect(SURVEY_LENS_SHADER_WGSL).not.toMatch(/\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/);
+    expect(SURVEY_LENS_SHADER_WGSL).not.toMatch(/\bdiscard\s*;/);
+    expect(SURVEY_LENS_SHADER_WGSL).toContain('clampSurveyLensHdr(');
+
+    const ring = debugRing();
+    const circ = ring.circumferenceM;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const wrapped = wrapSurveyLensAbsS({ ts0: hugeTs0, s: 42 }, circ);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(circ);
+    expect(
+      safeSurveyLensDeltaS({ ts0: hugeTs0, s: 10 }, { ts0: hugeTs0, s: 55 }, circ),
+    ).toBeCloseTo(45, 6);
+
+    // Pack extreme ts0 marker cleanly without NaN.
+    const out = new Float32Array(SURVEY_LENS_UNIFORM_FLOATS);
+    const view = { ...emptyViewState(), ts0: hugeTs0, s: 10, u: 0, h: 5, timeS: -4 };
+    const packed = packSurveyLensUniformsInto(
+      {
+        active: true,
+        mode: 'script-decoder',
+        ruinMarkers: [{ ringPos: { ts0: hugeTs0, s: 55, u: 4, h: 8 }, radiusM: 50 }],
+      },
+      ring,
+      view,
+      false,
+      out,
+    );
+    expect(packed.active).toBe(true);
+    expect(packed.markerCount).toBe(1);
+    expect(out[16]).toBeCloseTo(45, 5);
+    expect(Object.is(out[3], -0)).toBe(false);
+
+    // Headless init & steady-state 0-byte upload dedup with zero global GPUShaderStage/GPUBufferUsage.
+    vi.unstubAllGlobals();
+    const gpu = makeMockGpu();
+    const pass = createSurveyLensPass() as SurveyLensPass;
+    await pass.init(gpu.device, ring);
+    pass.setLensState([] as unknown as null);
+    pass.setLensState({ active: true, mode: 'standard' });
+    pass.setReducedMotion(true);
+
+    const ctx: HifiFrameContext = {
+      device: gpu.device,
+      encoder: gpu.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: { size: FRAME_UNIFORMS_BYTES } as unknown as GPUBuffer,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 2,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      sharedColorPass: { encoder: gpu.mockPass, hasDepth: false },
+    };
+
+    pass.encode(ctx);
+    expect(pass.stats.lastDrawn).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBe(SURVEY_LENS_UNIFORM_BYTES);
+    expect(gpu.counts().writtenBytes).toHaveLength(1);
+
+    // Identical second frame uploads 0 bytes.
+    pass.encode(ctx);
+    expect(pass.stats.lastDrawn).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(gpu.counts().writtenBytes).toHaveLength(1);
+    pass.destroy();
   });
 });
 

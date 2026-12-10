@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { UNIVERSE_CHART_CSS } from './panel.ts';
 import {
   formatDistanceLy,
   formatStarRangeAu,
   MAX_UNIVERSE_SYSTEMS,
+  MAX_UNIVERSE_TEXT_LEN,
   normalizeUniverseChartDetail,
   SYSTEM_SPACE_FLAG,
   UNIVERSE_CHART_ACTION_EVENT,
@@ -162,5 +164,62 @@ describe('ui/panels/universe-chart pure helpers (#1393)', () => {
     expect(formatDistanceLy(undefined as unknown as number)).toBe('Local System');
     expect(formatDistanceLy(Number.NaN)).toBe('Local System');
     expect(formatDistanceLy(4.24)).toBe('4.2 ly');
+  });
+
+  it('ships complete forced-colors hover/pressed/disabled specificity, Clean View & #3053/#3088 HUD-yield CSS', () => {
+    expect(UNIVERSE_CHART_CSS).not.toContain('!important');
+    expect(UNIVERSE_CHART_CSS).toContain('body.aw-clean .aw-panel.aw-p-universe-chart');
+    expect(UNIVERSE_CHART_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-universe-chart');
+    expect(UNIVERSE_CHART_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-uchart-dialog',
+    );
+    expect(UNIVERSE_CHART_CSS).toContain(
+      ':where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-uchart-dialog',
+    );
+    const fcBlock = UNIVERSE_CHART_CSS.slice(
+      UNIVERSE_CHART_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-uchart-open:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-uchart-sys-btn:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-uchart-jump:hover:not(:disabled)');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-uchart-sys-btn[aria-pressed="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('button.aw-uchart-jump:disabled');
+    expect(fcBlock).toContain('button.aw-uchart-open:focus-visible');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('strips control chars & caps system/status text and ships 5th Clean View + 100dvw dialog clamp', () => {
+    const cleaned = normalizeUniverseChartDetail({
+      active: true,
+      currentSystemId: 'sys\u0007-0',
+      currentSystemName: `Amber\u001b ${'N'.repeat(MAX_UNIVERSE_TEXT_LEN + 20)}`,
+      statusMessage: 'Gate\u0000\u009b Ready',
+      systems: [
+        { id: '\u0000\u001b', name: 'Control-only id dropped' },
+        {
+          id: 'sys\u0008-1',
+          name: `Vespera\u0000 ${'S'.repeat(MAX_UNIVERSE_TEXT_LEN + 20)}`,
+          starClass: 'G2V\u007f',
+          ringClass: 'great\u001b',
+          address: '/r/vespera\u0000',
+          discovered: true,
+        },
+      ],
+    });
+    expect(cleaned?.currentSystemId).toBe('sys-0');
+    expect(cleaned?.currentSystemName.length).toBe(MAX_UNIVERSE_TEXT_LEN);
+    expect(cleaned?.currentSystemName).not.toContain('\u001b');
+    expect(cleaned?.statusMessage).toBe('Gate Ready');
+    expect(cleaned?.systems).toHaveLength(1);
+    expect(cleaned?.systems[0]?.id).toBe('sys-1');
+    expect(cleaned?.systems[0]?.name.length).toBe(MAX_UNIVERSE_TEXT_LEN);
+    expect(cleaned?.systems[0]?.starClass).toBe('G2V');
+    expect(cleaned?.systems[0]?.ringClass).toBe('great');
+    expect(cleaned?.systems[0]?.address).toBe('/r/vespera');
+
+    expect(UNIVERSE_CHART_CSS).toContain('.aw-clean .aw-panel.aw-p-universe-chart');
+    expect(UNIVERSE_CHART_CSS).toContain('width: min(44rem, calc(100dvw - 2rem));');
   });
 });

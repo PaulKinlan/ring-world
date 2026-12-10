@@ -1,9 +1,16 @@
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { ECOLOGY_Q_MAX } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachEcologyHud, ECOLOGY_HUD_EVENT, shouldIgnoreEcologyHotkey } from './boot.ts';
+import {
+  attachEcologyHud,
+  ECOLOGY_HUD_CSS,
+  ECOLOGY_HUD_EVENT,
+  isEcologyCleanViewActive,
+  shouldCloseEcologyOnEscape,
+  shouldIgnoreEcologyHotkey,
+} from './boot.ts';
 import type { EcologyPortPayload } from './render-bridge.ts';
 
 function makeFakeApp(initialName = 'amber-arc') {
@@ -227,8 +234,10 @@ describe('ecology/boot (#1261)', () => {
       renderPort: channel.port1,
     });
 
-    await new Promise((r) => setTimeout(r, 25));
-    expect(received.length).toBeGreaterThanOrEqual(1);
+    await vi.waitFor(() => expect(received.length).toBeGreaterThanOrEqual(1), {
+      interval: 1,
+      timeout: 5_000,
+    });
     const first = received[0];
     expect(first?.type).toBe('setState');
     if (first?.type === 'setState') {
@@ -237,9 +246,13 @@ describe('ecology/boot (#1261)', () => {
     }
 
     // Reduced-motion media query flip propagates immediately.
+    const beforeMotion = received.length;
     const fireMotion = motionListener as ((ev: MediaQueryListEvent) => void) | null;
     fireMotion?.({ matches: false } as MediaQueryListEvent);
-    await new Promise((r) => setTimeout(r, 25));
+    await vi.waitFor(() => expect(received.length).toBeGreaterThan(beforeMotion), {
+      interval: 1,
+      timeout: 5_000,
+    });
     const toggled = received.at(-1);
     expect(toggled?.type).toBe('setState');
     if (toggled?.type === 'setState') {
@@ -249,9 +262,14 @@ describe('ecology/boot (#1261)', () => {
     // Ring hot-swap clears prior ring state before streaming the new ring.
     const oldKey = ringKey(app.spec as NonNullable<App['spec']>);
     swapRing('lapis-reef');
-    await new Promise((r) => setTimeout(r, 25));
-    expect(received.some((m) => m.type === 'clear' && m.ringKey === oldKey && !m.deactivate)).toBe(
-      true,
+    await vi.waitFor(
+      () => {
+        expect(
+          received.some((m) => m.type === 'clear' && m.ringKey === oldKey && !m.deactivate),
+        ).toBe(true);
+        expect(received.at(-1)?.type).toBe('setState');
+      },
+      { interval: 1, timeout: 5_000 },
     );
     const afterSwap = received.at(-1);
     expect(afterSwap?.type).toBe('setState');
@@ -261,8 +279,10 @@ describe('ecology/boot (#1261)', () => {
 
     // Teardown clears and deactivates the render pass cleanly.
     ctrl.stop();
-    await new Promise((r) => setTimeout(r, 25));
-    expect(received.at(-1)).toEqual({ type: 'clear', deactivate: true });
+    await vi.waitFor(() => expect(received.at(-1)).toEqual({ type: 'clear', deactivate: true }), {
+      interval: 1,
+      timeout: 5_000,
+    });
     expect(motionListener).toBeNull();
     channel.port2.close();
   });
@@ -413,5 +433,59 @@ describe('ecology/boot (#1261)', () => {
         makeDoc(false),
       ),
     ).toBe(false);
+
+    // v3: body.aw-clean, IME keyCode 229, capture-phase Escape & zero-!important forced-colors CSS parity.
+    const bodyCleanDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+    } as unknown as Document;
+    expect(isEcologyCleanViewActive(bodyCleanDoc)).toBe(true);
+    expect(shouldIgnoreEcologyHotkey(ecoKeyEv, bodyCleanDoc)).toBe(true);
+    expect(
+      shouldIgnoreEcologyHotkey(
+        { ...ecoKeyEv, keyCode: 229 } as unknown as KeyboardEvent,
+        makeDoc(false),
+      ),
+    ).toBe(true);
+
+    const escEv = {
+      code: 'Escape',
+      key: 'Escape',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      target: null,
+    } as KeyboardEvent;
+    expect(shouldCloseEcologyOnEscape(escEv, makeDoc(false), true)).toBe(true);
+    expect(shouldCloseEcologyOnEscape(escEv, makeDoc(false), false)).toBe(false);
+    expect(shouldCloseEcologyOnEscape(escEv, makeDoc(true), true)).toBe(false);
+    expect(shouldCloseEcologyOnEscape(escEv, bodyCleanDoc, true)).toBe(false);
+    expect(
+      shouldCloseEcologyOnEscape(
+        { ...escEv, keyCode: 229 } as unknown as KeyboardEvent,
+        makeDoc(false),
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCloseEcologyOnEscape(
+        { ...escEv, target: { tagName: 'INPUT' } as unknown as EventTarget },
+        makeDoc(false),
+        true,
+      ),
+    ).toBe(false);
+
+    expect(ECOLOGY_HUD_CSS).not.toContain('!important');
+    expect(ECOLOGY_HUD_CSS).toContain('html.aw-clean .aw-eco-pill');
+    expect(ECOLOGY_HUD_CSS).toContain('body.aw-clean .aw-eco-pill');
+    expect(ECOLOGY_HUD_CSS).toContain('forced-color-adjust: auto');
+    expect(ECOLOGY_HUD_CSS).toContain('background: Canvas;');
+    expect(ECOLOGY_HUD_CSS).toContain('color: GrayText;');
+    expect(ECOLOGY_HUD_CSS).toContain('opacity: 1;');
   });
 });

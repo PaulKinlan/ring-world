@@ -27,8 +27,16 @@ import {
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { buildSynopticWeatherDetail } from './hud.ts';
+import {
+  isWeatherCleanViewActive,
+  NO_ACTIVE_DOC,
+  resolveWeatherHabitatContext,
+  shouldDismissWeatherHudOnEscape,
+  WEATHER_HUD_CSS,
+} from './profiles.ts';
 import {
   createWeatherRenderSender,
   LIGHTNING_FLASH_MIN_GAP_MS,
@@ -87,6 +95,11 @@ export interface WeatherHudSnapshot {
   readonly severity: StormSeverity;
   readonly visible: boolean;
   readonly lastCaption: ThunderArrivalEvent | null;
+  readonly onOneillWindow?: boolean;
+  readonly oneillPairCount?: number;
+  readonly habitatLabel?: string;
+  readonly biomeGeneratorId?: string;
+  readonly biomeWeatherFlavor?: string;
 }
 
 export interface WeatherHudController {
@@ -144,10 +157,7 @@ export function shouldIgnoreWeatherHotkey(e: KeyboardEvent, doc: Document): bool
     // Isolate querySelector failures on restricted/stubbed documents.
   }
   try {
-    if (
-      doc.documentElement?.classList?.contains('aw-clean') ||
-      doc.querySelector?.('.aw-ui.aw-clean') != null
-    ) {
+    if (isWeatherCleanViewActive(doc)) {
       return true;
     }
   } catch {
@@ -209,46 +219,7 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
   if (existing) return existing as HTMLStyleElement;
   const style = doc.createElement('style');
   style.id = 'aw-weather-hud-style';
-  style.textContent = [
-    '.aw-weather-pill {',
-    '  position: fixed; right: 16px; top: 88px; left: auto; bottom: auto; z-index: 24;',
-    '  min-width: 236px; max-width: 296px; padding: 10px 12px;',
-    '  border-radius: 10px; border: 1px solid rgba(148,163,184,0.28);',
-    '  background: rgba(11,15,22,0.84); color: #e2e8f0;',
-    '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
-    '  pointer-events: auto; user-select: none; transition: border-color 180ms ease-out;',
-    '}',
-    '.aw-weather-pill.aw-weather-hosted { position: static; flex: 0 0 auto; z-index: auto; }',
-    '.aw-weather-pill.aw-weather-strike-pulse { border-color: rgba(186,230,253,0.92); }',
-    '.aw-weather-pill[hidden], html.aw-clean .aw-weather-pill, .aw-clean .aw-weather-pill, body:has(.aw-ui.aw-clean) .aw-weather-pill, .aw-clean .aw-weather-pill.aw-weather-hosted { display: none; }',
-    '.aw-weather-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }',
-    '.aw-weather-head-left { display: flex; align-items: center; gap: 6px; min-width: 0; }',
-    '.aw-weather-title { font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #38bdf8; }',
-    '.aw-weather-badge { font-weight: 600; font-size: 11px; color: #7ef2a6; white-space: nowrap; }',
-    '.aw-weather-badge[data-severity="watch"] { color: #ffd07b; }',
-    '.aw-weather-badge[data-severity="warning"] { color: #ff9f9f; }',
-    '.aw-weather-meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #94a3b8; }',
-    '.aw-weather-line { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; margin: 2px 0; }',
-    '.aw-weather-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #f8fafc; }',
-    '.aw-weather-caption { margin-top: 6px; font-size: 11px; color: #fbbf24; min-height: 15px; }',
-    '.aw-weather-actions { display: flex; gap: 6px; margin-top: 8px; }',
-    '.aw-ui button.aw-weather-btn, .aw-weather-btn {',
-    '  flex: 1; background: rgba(30,41,59,0.85); color: #e2e8f0;',
-    '  border: 1px solid rgba(148,163,184,0.3); border-radius: 5px;',
-    '  padding: 4px 8px; font: 11px system-ui, sans-serif; cursor: pointer; white-space: nowrap;',
-    '}',
-    '.aw-ui button.aw-weather-btn[data-action="scan-front"], .aw-weather-btn[data-action="scan-front"] { flex: 0 0 auto; }',
-    '.aw-ui button.aw-weather-btn:hover, .aw-weather-btn:hover { border-color: #38bdf8; }',
-    '.aw-ui button.aw-weather-btn:focus-visible, .aw-weather-btn:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }',
-    '.aw-weather-flash {',
-    '  position: fixed; inset: 0; z-index: 18; pointer-events: none; opacity: 0;',
-    '  background: radial-gradient(ellipse 68% 48% at var(--aw-flash-x, 58%) 16%, rgba(224,242,254,0.44) 0%, rgba(186,230,253,0.18) 46%, rgba(186,230,253,0) 78%);',
-    '  transition: opacity 380ms cubic-bezier(0.16, 1, 0.3, 1);',
-    '}',
-    '.aw-weather-flash.aw-weather-flash-on { opacity: var(--aw-flash-peak, 0.85); transition: opacity 24ms linear; }',
-    'html.aw-clean .aw-weather-flash, .aw-clean .aw-weather-flash, body:has(.aw-ui.aw-clean) .aw-weather-flash { display: none; }',
-    '@media (prefers-reduced-motion: reduce) { .aw-weather-flash, .aw-weather-flash.aw-weather-flash-on { display: none; opacity: 0; transition: none; } .aw-weather-pill { transition: none; } }',
-  ].join('\n');
+  style.textContent = WEATHER_HUD_CSS;
   doc.head.append(style);
   return style;
 }
@@ -299,6 +270,7 @@ export function attachWeatherHud(
   }
 
   let stopped = false;
+  let ownerDoc: unknown = doc ?? NO_ACTIVE_DOC;
   let visible = opts.initialVisible ?? true;
   let activeSpec: RingSpec | undefined = app.spec;
   let ctx: RingContext | null = null;
@@ -334,6 +306,7 @@ export function attachWeatherHud(
   let windValEl: HTMLElement | null = null;
   let tempValEl: HTMLElement | null = null;
   let stormValEl: HTMLElement | null = null;
+  let climateValEl: HTMLElement | null = null;
   let captionEl: HTMLElement | null = null;
   let flashFadeTimer: ReturnType<typeof setTimeout> | null = null;
   let pulseClearTimer: ReturnType<typeof setTimeout> | null = null;
@@ -528,6 +501,11 @@ export function attachWeatherHud(
         ? `${(snap.stormCellDistM / 1000).toFixed(1)} km`
         : 'calm';
     }
+    if (climateValEl) {
+      climateValEl.textContent = snap.onOneillWindow
+        ? `${snap.habitatLabel ?? 'Glass Skylight'}`
+        : (snap.biomeWeatherFlavor ?? snap.habitatLabel ?? 'Ringworld');
+    }
   }
 
   function sampleNow(): WeatherHudSnapshot | null {
@@ -590,6 +568,7 @@ export function attachWeatherHud(
       }
     }
 
+    const habitat = resolveWeatherHabitatContext(activeSpec, pos);
     const snap: WeatherHudSnapshot = {
       ringKey: ctx.ringKey,
       precipKind: sampleScratch.precipKind,
@@ -609,6 +588,11 @@ export function attachWeatherHud(
       severity,
       visible,
       lastCaption,
+      onOneillWindow: habitat.onOneillWindow,
+      oneillPairCount: habitat.oneillPairCount,
+      habitatLabel: habitat.habitatLabel,
+      biomeGeneratorId: habitat.generatorId,
+      biomeWeatherFlavor: habitat.flavor,
     };
 
     updateDom(snap);
@@ -741,6 +725,7 @@ export function attachWeatherHud(
     windValEl = addRow('Wind / Vis');
     tempValEl = addRow('Air');
     stormValEl = addRow('Storm Cell');
+    climateValEl = addRow('Climate');
 
     // Discrete aria-live slot updated on front scan, lightning strike, and delayed thunderclap.
     captionEl = doc.createElement('div');
@@ -849,7 +834,14 @@ export function attachWeatherHud(
     e.preventDefault();
     toggleVisible();
   };
+  const onCaptureEscape = (e: KeyboardEvent): void => {
+    if (stopped) return;
+    if (!shouldDismissWeatherHudOnEscape(e, doc, rootEl, ownerDoc)) return;
+    e.preventDefault();
+    setVisible(false);
+  };
   win?.addEventListener('keydown', onKeyDown);
+  win?.addEventListener('keydown', onCaptureEscape, true);
 
   const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
@@ -857,12 +849,25 @@ export function attachWeatherHud(
     sampleNow();
   });
 
+  const useSharedRaf =
+    intervalMs > 0 && Boolean(win && typeof win.requestAnimationFrame === 'function');
+  const rafHandle: SharedRafHandle | null = useSharedRaf
+    ? subscribeSharedRaf(
+        () => {
+          if (!stopped) sampleNow();
+        },
+        { win, doc, intervalMs },
+      )
+    : null;
   const timer =
-    intervalMs > 0
+    intervalMs > 0 && !useSharedRaf
       ? setInterval(() => {
-          sampleNow();
+          if (!stopped) sampleNow();
         }, intervalMs)
       : null;
+  if (timer !== null) {
+    (timer as unknown as { unref?: () => void }).unref?.();
+  }
 
   sampleNow();
 
@@ -877,10 +882,13 @@ export function attachWeatherHud(
     stop() {
       if (stopped) return;
       stopped = true;
+      ownerDoc = NO_ACTIVE_DOC;
+      rafHandle?.dispose();
       if (timer !== null) clearInterval(timer);
       a11ySub.stop();
       win?.removeEventListener('pointerdown', onUserGesture);
       win?.removeEventListener('keydown', onKeyDown);
+      win?.removeEventListener('keydown', onCaptureEscape, true);
       unsubRing?.();
       stopAudio();
       try {

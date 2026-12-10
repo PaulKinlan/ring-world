@@ -46,6 +46,40 @@ function ringHistoryKey(ring: UiRing): string {
 export const SURVEY_READOUT_STYLE_ID = 'aw-survey-readout-style';
 
 export const SURVEY_READOUT_CSS = `
+.aw-panel.aw-p-survey-readout {
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.aw-panel.aw-p-survey-readout[hidden],
+html.aw-clean .aw-panel.aw-p-survey-readout,
+body.aw-clean .aw-panel.aw-p-survey-readout,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-survey-readout,
+.aw-ui.aw-clean .aw-panel.aw-p-survey-readout,
+.aw-clean .aw-panel.aw-p-survey-readout {
+  display: none;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-survey-readout,
+:where(body:has(.aw-toast.aw-show)) .aw-panel.aw-p-survey-readout {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-survey-readout,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-survey-readout {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-survey-readout {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-panel.aw-p-survey-readout {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-survey-readout,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-survey-readout {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-survey-readout {
+  max-height: calc(100dvh - 328px);
+}
 .aw-p-survey-readout .aw-survey-feature {
   display: flex;
   flex-direction: column;
@@ -196,13 +230,23 @@ export const SURVEY_READOUT_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .aw-p-survey-readout,
   .aw-p-survey-readout * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
-  .aw-p-survey-readout button {
+  .aw-panel.aw-p-survey-readout,
+  .aw-p-survey-readout .aw-survey-pin-row {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-p-survey-readout button,
+  .aw-p-survey-readout button:hover:not(:disabled),
+  .aw-p-survey-readout .aw-survey-pin-btn,
+  .aw-p-survey-readout .aw-survey-pin-btn:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
@@ -210,24 +254,35 @@ export const SURVEY_READOUT_CSS = `
   }
   .aw-p-survey-readout input.aw-survey-link {
     forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border: 1px solid ButtonText;
+    background: Field;
+    color: FieldText;
+    border: 1px solid FieldText;
+  }
+  .aw-p-survey-readout input.aw-survey-link::placeholder {
+    color: GrayText;
+    opacity: 1;
   }
   .aw-p-survey-readout .aw-survey-new {
     background: Highlight;
     color: HighlightText;
     border: 1px solid HighlightText;
   }
-  .aw-p-survey-readout .aw-survey-pin-row {
-    background: Canvas;
-    color: CanvasText;
-    border: 1px solid CanvasText;
-  }
-  .aw-p-survey-readout .aw-survey-pin-btn[aria-pressed='true'] {
+  .aw-p-survey-readout .aw-survey-pin-btn[aria-pressed='true'],
+  .aw-p-survey-readout .aw-survey-pin-btn[aria-pressed='true']:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
+  }
+  .aw-p-survey-readout button:disabled,
+  .aw-p-survey-readout .aw-survey-pin-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-p-survey-readout .aw-survey-pin-btn .aw-survey-pin-label,
+  .aw-p-survey-readout .aw-survey-pin-btn .aw-survey-pin-dist {
+    color: inherit;
   }
   .aw-p-survey-readout button:focus-visible,
   .aw-p-survey-readout input:focus-visible {
@@ -276,6 +331,47 @@ function releaseControlsForOverlay(api: UiApi, doc: Document): void {
   } catch {
     // ignore game input release failures
   }
+}
+
+function isImeComposing(e: KeyboardEvent): boolean {
+  return Boolean(e.isComposing || e.keyCode === 229);
+}
+
+function hasOpenModalDialog(doc: Document): boolean {
+  try {
+    return Boolean(
+      doc.querySelector('dialog[open]') ||
+        doc.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])'),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isCleanViewActive(doc: Document, el: HTMLElement): boolean {
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
+    if (el.closest('.aw-clean') || el.closest('.aw-ui.aw-clean')) return true;
+    return Boolean(doc.querySelector('.aw-ui.aw-clean'));
+  } catch {
+    return false;
+  }
+}
+
+function readSafeOrigin(api: UiApi, win: Window | null): string {
+  if (typeof api.origin === 'string') return api.origin;
+  try {
+    if (typeof win?.location?.origin === 'string') return win.location.origin;
+  } catch {
+    // ignore cross-origin or sandboxed location access errors
+  }
+  try {
+    if (typeof globalThis.location?.origin === 'string') return globalThis.location.origin;
+  } catch {
+    // ignore global location access errors
+  }
+  return 'https://arcward.invalid';
 }
 
 const panel: Panel = {
@@ -373,7 +469,7 @@ const panel: Panel = {
       if (!destroyed) copyField.hidden = true;
     });
     copyField.addEventListener('keydown', (e) => {
-      if (destroyed || e.key !== 'Escape') return;
+      if (destroyed || isImeComposing(e) || e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
       copyField.hidden = true;
@@ -524,7 +620,16 @@ const panel: Panel = {
       const fromFeature = survey.feature
         ? lookupAtlasEntry(featureRefKey(survey.feature.ref))?.pos
         : undefined;
-      return fromFeature ?? api.getSurveyHitPos?.(survey) ?? capturedHitPos;
+      if (fromFeature) return fromFeature;
+      if (api.getSurveyHitPos) {
+        try {
+          const hit = api.getSurveyHitPos(survey);
+          if (hit) return hit;
+        } catch {
+          // ignore host hit-position lookup failures
+        }
+      }
+      return capturedHitPos;
     };
 
     const resolveMarkInput = (): SetWaypointInput | null => {
@@ -542,8 +647,16 @@ const panel: Panel = {
       const survey = state.survey;
       const art = survey?.artificial;
       if (!survey || !art || !api.repairArtificialSegment || art.repaired) return;
-      api.repairArtificialSegment(art.segmentIndex);
-      toast(`Restored Relay Segment #${art.segmentNumber}`);
+      try {
+        api.repairArtificialSegment(art.segmentIndex);
+      } catch {
+        return;
+      }
+      const segLabel =
+        typeof art.segmentNumber === 'number' && Number.isFinite(art.segmentNumber)
+          ? ` #${Math.round(art.segmentNumber)}`
+          : '';
+      toast(`Restored Relay Segment${segLabel}`);
       set({
         survey: {
           ...survey,
@@ -580,7 +693,11 @@ const panel: Panel = {
       if (destroyed) return false;
       const req = resolveMarkInput();
       if (!req || !api.setWaypoint) return false;
-      api.setWaypoint(req);
+      try {
+        api.setWaypoint(req);
+      } catch {
+        return false;
+      }
       toast(`Marked ${req.label}`);
       return true;
     };
@@ -590,10 +707,10 @@ const panel: Panel = {
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (destroyed) return;
+      if (destroyed || isImeComposing(e)) return;
       if (e.code !== 'KeyM' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (isEditableTarget(e.target)) return;
-      if (doc.querySelector('dialog[open]') || el.closest('.aw-ui.aw-clean')) return;
+      if (hasOpenModalDialog(doc) || isCleanViewActive(doc, el)) return;
       if (!triggerMark()) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -662,7 +779,15 @@ const panel: Panel = {
         if (surveyChanged) {
           copyField.hidden = true;
           capturedAddress = state.address;
-          if (api.readViewSnapshot?.(viewScratch)) {
+          let hasView = false;
+          if (api.readViewSnapshot) {
+            try {
+              hasView = Boolean(api.readViewSnapshot(viewScratch));
+            } catch {
+              hasView = false;
+            }
+          }
+          if (hasView) {
             capturedViewPos = {
               ts0: viewScratch.ts0,
               s: viewScratch.s,
@@ -704,11 +829,7 @@ const panel: Panel = {
         }
 
         const resolvedPos = resolveHitPos(survey);
-        const origin =
-          api.origin ??
-          win?.location.origin ??
-          globalThis.location?.origin ??
-          'https://arcward.invalid';
+        const origin = readSafeOrigin(api, win);
         const nextPointUrl = buildSurveyPointUrl(
           origin,
           capturedAddress ?? state.address,

@@ -4,22 +4,18 @@
 // replaces massive open-ring rim walls with terraced end-cap foothills (|uNorm| > 0.84),
 // and preserves exact circumferential tile/noise wrapping across s = 0 / C.
 import {
-  type CapsuleHit,
   type CoarseSample,
-  deltaPosS,
   floorMod,
   type Ground,
   type MaterialId,
-  normalisePos,
   type OverviewData,
-  type RingPos,
   TILE_BASE_M,
   TILE_HEIGHT_SAMPLES,
   TILE_MATERIAL_SAMPLES,
   type TileData,
   type TileKey,
 } from '@arcward/core';
-import { clamp, dcos, dhypot, dsin, smoothstep } from '@arcward/detmath';
+import { clamp, dcos, dsin, smoothstep } from '@arcward/detmath';
 import { fbm2, ridged2 } from '@arcward/noise';
 import {
   LOCAL_CELL0_M,
@@ -30,13 +26,19 @@ import {
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
 import type { WorldGenerator } from './types.ts';
+import {
+  buildCylinderGround,
+  extractOneillTileOutput,
+  getOneillTileRuntime,
+  resolveOverviewBand,
+  sumOctaveNorm,
+  wrapBaseTileS0,
+  wrapCylindricalMeters,
+} from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
-const INV_TILE_BASE = 1 / TILE_BASE_M;
 const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
 const END_CAP_FOOTHILL_START = 0.84;
-const CAPSULE_NORMAL_EPS_M = 0.25;
-const CAPSULE_MAX_SWEEP_STEPS = 512;
 
 function reliefAmplitudeM(ctx: RingContext): number {
   const r = Number.isFinite(ctx.spec.radiusM) && ctx.spec.radiusM > 0 ? ctx.spec.radiusM : 3_259.5;
@@ -124,8 +126,8 @@ function habitatHeightAt(
   const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
   const safeS = Number.isFinite(s) ? s : 0;
   const safeU = Number.isFinite(u) ? u : 0;
-  const sAbsM = safeTs0 * TILE_BASE_M + safeS;
-  return evalHabitatHeight(ctx, sAbsM, safeU, octaves);
+  const sWrapM = wrapCylindricalMeters(safeTs0, safeS, ctx.tilesAround0, ctx.spec.circumferenceM);
+  return evalHabitatHeight(ctx, sWrapM, safeU, octaves);
 }
 
 function habitatMaterialAt(
@@ -175,10 +177,7 @@ function habitatGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const step = 1 << level;
   const octaves = octavesForLevel(level);
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
-  const tilesAround0 = ctx.tilesAround0;
-  const tilesAtLevel = Math.max(1, Math.floor(tilesAround0 / step));
-  const wrappedTs = floorMod(ts, tilesAtLevel);
-  const baseSM = wrappedTs * step * TILE_BASE_M;
+  const baseSM = wrapBaseTileS0(ts, step, ctx.tilesAround0) * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
   const c = ctx.spec.circumferenceM;
@@ -186,6 +185,72 @@ function habitatGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const amp = reliefAmplitudeM(ctx);
   const waterBias = (0.35 - clamp(ctx.spec.oceanFraction, 0, 1)) * 0.85;
   const channelStrength = clamp(ctx.spec.oceanFraction * 1.4, 0.15, 0.85) * 0.65;
+
+  const rt = Math.abs(baseUM) < 1e14 ? getOneillTileRuntime(ctx, safeOct) : null;
+  if (rt !== null) {
+    rt.colWin.fill(0);
+    rt.colEdgeClass.fill(0);
+    rt.colShoulderT.fill(-1);
+    for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
+      const sWrapM = floorMod(baseSM + (col - 1) * step, c);
+      const sNorm = sWrapM * invC;
+      rt.colMacroX[col] = sNorm * ctx.builderPeriodS;
+      rt.colStreamB[col] = 0.22 * dsin(sNorm * TWO_PI * 2 + ctx.builderBandPhase);
+      rt.colLx[col] = sWrapM * INV_LOCAL_CELL0;
+    }
+    for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
+      const uM = baseUM + (row - 1) * step;
+      const uNorm = clamp(uM * ctx.invHalfWidthM, -1, 1);
+      rt.rowUNorm[row] = uNorm;
+      rt.rowMacroY[row] = uNorm * 3.0;
+      rt.rowLy[row] = uM * INV_LOCAL_CELL0;
+      const capLift = endCapFoothillM(ctx, uNorm);
+      const terraceWave =
+        0.04 * amp * dcos(uNorm * TWO_PI * 4) * smoothstep(0.25, 0.75, Math.abs(uNorm));
+      rt.rowBaseH[row] = capLift + terraceWave;
+      rt.rowStreamA[row] = uNorm;
+      rt.rowWinSill[row] = 0;
+    }
+    const ids = ctx.materialIds;
+    rt.exports.evalOneillTile(
+      ctx.builderOctaves.firstPeriodX,
+      ctx.builderOctaves.octaves,
+      ctx.builderOctaves.gain,
+      sumOctaveNorm(ctx.builderOctaves, ctx.builderOctaves.octaves),
+      ctx.localOctaves.firstPeriodX,
+      safeOct,
+      ctx.localOctaves.gain,
+      safeOct > 0 ? sumOctaveNorm(ctx.localOctaves, safeOct) : 1,
+      amp,
+      0.65,
+      waterBias,
+      0.06,
+      0.26,
+      channelStrength,
+      1.0,
+      0.55,
+      1.15,
+      0.95,
+      0,
+      1,
+      ids.water,
+      ids.sand,
+      ids.grass,
+      ids.rock,
+      ids.snow,
+      ids.foundation,
+    );
+    const { heights, material, minH, maxH } = extractOneillTileOutput(rt);
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights,
+      material,
+      minH,
+      maxH,
+    };
+  }
+
   const localOct =
     safeOct === TERRAIN_OCTAVES
       ? ctx.localOctaves
@@ -268,10 +333,7 @@ function habitatGenerateOverview(
   height: number,
   rows?: readonly [number, number],
 ): OverviewData {
-  const w = Math.max(1, Math.floor(width));
-  const h = Math.max(1, Math.floor(height));
-  const rowStart = rows ? Math.max(0, Math.min(h, Math.floor(rows[0]))) : 0;
-  const rowEnd = rows ? Math.max(rowStart, Math.min(h, Math.floor(rows[1]))) : h;
+  const { w, h, rowStart, rowEnd } = resolveOverviewBand(width, height, rows);
   const rowCount = rowEnd - rowStart;
 
   const albedo = new Uint8Array(w * rowCount * 4);
@@ -302,58 +364,11 @@ function habitatGenerateOverview(
 }
 
 function habitatGroundFor(ctx: RingContext): Ground {
-  const C = ctx.spec.circumferenceM;
-  const halfW = ctx.halfWidthM;
-  const sampleAt = (ts0: number, s: number, u: number): number =>
-    habitatHeightAt(ctx, ts0, s, clamp(u, -halfW, halfW), TERRAIN_OCTAVES);
-
-  const normalAt = (sAbsM: number, uM: number): readonly [number, number, number] => {
-    const e = CAPSULE_NORMAL_EPS_M;
-    const dhds =
-      (evalHabitatHeight(ctx, sAbsM + e, uM, TERRAIN_OCTAVES) -
-        evalHabitatHeight(ctx, sAbsM - e, uM, TERRAIN_OCTAVES)) /
-      (2 * e);
-    const dhdu =
-      (evalHabitatHeight(ctx, sAbsM, uM + e, TERRAIN_OCTAVES) -
-        evalHabitatHeight(ctx, sAbsM, uM - e, TERRAIN_OCTAVES)) /
-      (2 * e);
-    const inv = 1 / dhypot(dhypot(dhds, dhdu), 1);
-    return [-dhds * inv, -dhdu * inv, inv];
-  };
-
-  return {
-    heightAt: sampleAt,
-    sweepCapsule(from: RingPos, to: RingPos): CapsuleHit {
-      const ds = deltaPosS(from, to, C);
-      const du = to.u - from.u;
-      const dh = to.h - from.h;
-      const dist = dhypot(dhypot(ds, du), dh);
-      const steps = Math.max(1, Math.min(CAPSULE_MAX_SWEEP_STEPS, Math.ceil(dist * 4)));
-      const fromAbsS = from.ts0 * TILE_BASE_M + from.s;
-      for (let i = 1; i <= steps; i++) {
-        const t = i / steps;
-        const curAbsS = fromAbsS + ds * t;
-        const curU = clamp(from.u + du * t, -halfW, halfW);
-        const curH = from.h + dh * t;
-        const gH = evalHabitatHeight(ctx, curAbsS, curU, TERRAIN_OCTAVES);
-        if (curH <= gH) {
-          const hitPos = normalisePos(
-            {
-              ts0: Math.floor(curAbsS * INV_TILE_BASE),
-              s: curAbsS - Math.floor(curAbsS * INV_TILE_BASE) * TILE_BASE_M,
-              u: curU,
-              h: gH,
-            },
-            C,
-          );
-          return { pos: hitPos, hitNormal: normalAt(curAbsS, curU) };
-        }
-      }
-      return {
-        pos: normalisePos({ ts0: to.ts0, s: to.s, u: clamp(to.u, -halfW, halfW), h: to.h }, C),
-      };
-    },
-  };
+  return buildCylinderGround(
+    ctx,
+    (c, ts0, s, u) => habitatHeightAt(c, ts0, s, u, TERRAIN_OCTAVES),
+    (c, sAbsM, uM) => evalHabitatHeight(c, sAbsM, uM, TERRAIN_OCTAVES),
+  );
 }
 
 export const oneillHabitatV1Generator: WorldGenerator = Object.freeze({

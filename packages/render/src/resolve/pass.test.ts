@@ -12,9 +12,14 @@ import { PrepassPass } from '../prepass/pass.ts';
 import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { JITTER_PHASES, jitterNdc } from './jitter.ts';
 import factory, {
+  buildResolveComputeWgsl,
+  buildResolveWgsl,
   flag,
   MOTION_CLEAR_VALUE,
+  RESOLVE_COMPUTE_F16_WGSL,
   RESOLVE_COMPUTE_WGSL,
+  RESOLVE_F16_WGSL,
+  RESOLVE_MAX_RADIANCE,
   RESOLVE_WGSL,
   ResolvePass,
 } from './pass.ts';
@@ -351,11 +356,11 @@ describe('frame hooks', () => {
     expect(p.frameHooks.internalScale('laptop', 16.7)).toBe(laptop.internalScaleMin);
   });
 
-  it('dispatches barrier-free 8x4 compute when STORAGE_BINDING is present and falls back cleanly otherwise', async () => {
+  it('dispatches barrier-free 16x4 compute when STORAGE_BINDING is present and falls back cleanly otherwise', async () => {
     const computeCode = RESOLVE_COMPUTE_WGSL.replace(/\/\/.*$/gm, '');
     expect(computeCode).toContain('fn csResolve');
     expect(computeCode).toContain('fn csUpscale');
-    expect(computeCode).toContain('@workgroup_size(8, 4, 1)');
+    expect(computeCode).toContain('@workgroup_size(16, 4, 1)');
     expect(computeCode).not.toContain('var<workgroup>');
     expect(computeCode).not.toContain('workgroupBarrier');
     expect(computeCode).toContain('@binding(7) var historyOut');
@@ -458,7 +463,7 @@ describe('frame hooks', () => {
       run(1440, 810, 1920, 1080, viewB, viewA, histA, 'hero');
       run(1440, 810, 1920, 1080, viewA, viewB, histB, 'hero');
       expect(computeCalls).toHaveLength(4);
-      expect(computeCalls[0]).toEqual({ x: 240, y: 270, pipeline: 'resolve csResolve' });
+      expect(computeCalls[0]).toEqual({ x: 120, y: 270, pipeline: 'resolve csResolve' });
       // Pre-allocated descriptor reused across frames (0 per-frame allocations).
       expect(computeDescs[0]).toBe(computeDescs[1]);
       expect(computeDescs[1]).toBe(computeDescs[3]);
@@ -468,7 +473,7 @@ describe('frame hooks', () => {
       // taa: false dispatches csUpscale compute path cleanly, then restores TAA.
       pass.setTaa(false);
       run(1440, 810, 1920, 1080, viewB, viewA, histA, 'hero');
-      expect(computeCalls.at(-1)).toEqual({ x: 240, y: 270, pipeline: 'resolve csUpscale' });
+      expect(computeCalls.at(-1)).toEqual({ x: 120, y: 270, pipeline: 'resolve csUpscale' });
       pass.setTaa(true);
 
       // Missing STORAGE_BINDING, supersampling, <= 0 ctx dimensions, or internalWidth > outW
@@ -952,5 +957,304 @@ describe('frame hooks', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('gates shader-f16, tracks pendingSpecializedPipelineCount/retry, cleans view on end() throw, and honors reducedMotion', async () => {
+    expect(RESOLVE_MAX_RADIANCE).toBe(60_000);
+    expect(RESOLVE_WGSL).toBe(buildResolveWgsl(false));
+    expect(RESOLVE_F16_WGSL).toBe(buildResolveWgsl(true));
+    expect(RESOLVE_COMPUTE_WGSL).toBe(buildResolveComputeWgsl(false));
+    expect(RESOLVE_COMPUTE_F16_WGSL).toBe(buildResolveComputeWgsl(true));
+
+    expect(RESOLVE_WGSL.startsWith('enable f16;')).toBe(false);
+    expect(RESOLVE_WGSL).toContain('alias hf = f32;');
+    expect(RESOLVE_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(RESOLVE_F16_WGSL).toContain('alias hf = f16;');
+    expect(RESOLVE_F16_WGSL).toContain('alias hvec3 = vec3<f16>;');
+    expect(RESOLVE_F16_WGSL).not.toContain('alias hf = f32;');
+    expect(RESOLVE_COMPUTE_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(RESOLVE_WGSL).toContain('(c >= vec3<f32>(0.0)) & (c <= vec3<f32>(MAX_RADIANCE))');
+    expect(RESOLVE_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+    expect(RESOLVE_WGSL).toContain('select(0.0, clamp(h.a, 0.0, 1.0), h.a >= 0.0 && h.a <= 1.0)');
+
+    for (const src of [
+      RESOLVE_WGSL,
+      RESOLVE_F16_WGSL,
+      RESOLVE_COMPUTE_WGSL,
+      RESOLVE_COMPUTE_F16_WGSL,
+    ]) {
+      const stripped = src.replace(/\/\/[^\n]*/g, '');
+      expect(stripped).not.toMatch(/\bpow\s*\(/);
+      expect(stripped).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(stripped).not.toContain('meta:');
+    }
+
+    // Safe numeric WebGPU bitflags work without stubbing GPUShaderStage/GPUBufferUsage/GPUTextureUsage.
+    const shaderCodes: Array<{ label: string; code: string }> = [];
+    const uploadedParams: Float32Array[] = [];
+    const asyncSpecs: Array<{
+      resolve: (p: GPUComputePipeline) => void;
+      reject: (e: Error) => void;
+    }> = [];
+    const makeDevice = (hasF16: boolean) =>
+      ({
+        features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+        createBindGroupLayout: () => ({}),
+        createShaderModule: (d: GPUShaderModuleDescriptor) => {
+          shaderCodes.push({ label: d.label ?? '', code: d.code });
+          return { label: d.label ?? '' };
+        },
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({ kind: 'render' }),
+        createComputePipelineAsync: (d: GPUComputePipelineDescriptor) => {
+          if (!d.compute.constants) return Promise.resolve({ kind: 'base' });
+          return new Promise<GPUComputePipeline>((resolve, reject) => {
+            asyncSpecs.push({ resolve, reject });
+          });
+        },
+        createSampler: () => ({}),
+        createBuffer: () => ({ destroy: vi.fn() }),
+        createTexture: () => ({ createView: () => ({}), destroy: vi.fn() }),
+        createBindGroup: () => ({}),
+        queue: {
+          writeTexture: vi.fn(),
+          writeBuffer: (_buf: unknown, _off: number, data: ArrayBufferLike) => {
+            uploadedParams.push(new Float32Array(data.slice(0)));
+          },
+        },
+      }) as unknown as GPUDevice;
+
+    const pass = new ResolvePass({ sharpness: 0.7, reducedMotion: true });
+    expect(pass.usingF16).toBe(false);
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    // reducedMotion zeroes sub-pixel camera jitter even on hero TAA.
+    const j = [9, 9];
+    pass.frameHooks.jitter(3, 1280, 720, 'hero', j);
+    expect(j).toEqual([0, 0]);
+
+    // 1. f32 device -> usingF16 stays false.
+    await pass.init(makeDevice(false), {} as RingSpec);
+    expect(pass.usingF16).toBe(false);
+    expect(shaderCodes.some((s) => s.code.startsWith('enable f16;\n'))).toBe(false);
+
+    // 2. Cancelled f16 init -> usingF16 stays false.
+    const pendingRender: Array<() => void> = [];
+    const cancelF16 = {
+      ...makeDevice(true),
+      createRenderPipelineAsync: () =>
+        new Promise((res) => {
+          pendingRender.push(() => res({}));
+        }),
+    } as unknown as GPUDevice;
+    const initP = pass.init(cancelF16, {} as RingSpec);
+    pass.destroy();
+    for (const r of pendingRender) r();
+    await initP;
+    expect(pass.usingF16).toBe(false);
+
+    // 3. Active f16 device -> usingF16 === true, uses f16 modules.
+    shaderCodes.length = 0;
+    const devF16 = makeDevice(true);
+    await pass.init(devF16, {} as RingSpec);
+    expect(pass.usingF16).toBe(true);
+    expect(shaderCodes.every((s) => s.code.startsWith('enable f16;\n'))).toBe(true);
+
+    // 4. Render-pass fallback applies 5-arg viewport/scissor and clears #color.view even if pass.end() throws!
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const viewports: Array<readonly number[]> = [];
+    const scissors: Array<readonly number[]> = [];
+    expect(() =>
+      pass.encode({
+        device: devF16,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            capturedDesc = desc;
+            return {
+              setViewport: (...args: number[]) => viewports.push(args),
+              setScissorRect: (...args: number[]) => scissors.push(args),
+              setPipeline: vi.fn(),
+              setBindGroup: vi.fn(),
+              draw: vi.fn(),
+              end: () => {
+                throw new Error('simulated end() throw');
+              },
+            };
+          },
+        },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        quality: 'hero',
+        width: 1920,
+        height: 1080,
+        targets: {
+          historyWrite: { tag: 'out-view' },
+          views: { history: {} },
+          internalWidth: 1280,
+          internalHeight: 720,
+          outputWidth: 1920,
+          outputHeight: 1080,
+        },
+      } as unknown as FrameContext),
+    ).toThrow(/simulated end\(\) throw/);
+    expect(viewports).toEqual([[0, 0, 1920, 1080, 0, 1]]);
+    expect(scissors).toEqual([[0, 0, 1920, 1080]]);
+    expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    // Under reducedMotion, uploaded sharpness (p[0]) is clamped to 0.
+    expect(uploadedParams.at(-1)?.[0]).toBe(0);
+
+    // 5. Async specialized compute pipeline: pending count, transient rejection retry, and waitForPendingPipelines().
+    const histTex = { usage: 8 | 4, createView: () => ({}) } as unknown as GPUTexture;
+    const runCompute = () =>
+      pass.encode({
+        device: devF16,
+        encoder: {
+          beginComputePass: () => ({
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            dispatchWorkgroups: vi.fn(),
+            end: vi.fn(),
+          }),
+        },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        quality: 'hero',
+        width: 640,
+        height: 360,
+        targets: {
+          historyWrite: {},
+          historyWriteTexture: histTex,
+          views: { history: {}, motion: {} },
+          internalWidth: 640,
+          internalHeight: 360,
+          outputWidth: 640,
+          outputHeight: 360,
+        },
+      } as unknown as FrameContext);
+
+    // Frame 0 resets (no async specialization); Frame 1 queues specialization.
+    runCompute();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    runCompute();
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    expect(asyncSpecs).toHaveLength(1);
+    // Transient failure clears pending count so the next frame retries cleanly!
+    asyncSpecs[0]?.reject(new Error('transient compile error'));
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    runCompute();
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    expect(asyncSpecs).toHaveLength(2);
+    let waitSettled = false;
+    const waitP = pass.waitForPendingPipelines().then(() => {
+      waitSettled = true;
+    });
+    await Promise.resolve();
+    expect(waitSettled).toBe(false);
+    asyncSpecs[1]?.resolve({ kind: 'spec-ok' } as unknown as GPUComputePipeline);
+    await waitP;
+    expect(waitSettled).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    // 6. Disabling reducedMotion restores sharpness, re-enables jitter, and triggers history reset.
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    pass.frameHooks.jitter(3, 1280, 720, 'hero', j);
+    expect(Math.abs(j[0] ?? 0) + Math.abs(j[1] ?? 0)).toBeGreaterThan(0);
+    runCompute();
+    expect(uploadedParams.at(-1)?.[0]).toBeCloseTo(0.7, 5);
+    expect(uploadedParams.at(-1)?.[4]).toBe(1); // reset triggered
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    await pass.waitForPendingPipelines();
+  });
+
+  it('falls back from shader-f16 to f32 if f16 pipeline compilation rejects and reports lastUploadedBytes', async () => {
+    const shaderCodes: string[] = [];
+    const device = {
+      features: { has: (f: string) => f === 'shader-f16' },
+      createBindGroupLayout: () => ({}),
+      createShaderModule: (d: GPUShaderModuleDescriptor) => {
+        shaderCodes.push(d.code);
+        return { isF16: d.code.startsWith('enable f16;\n') };
+      },
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: (d: GPURenderPipelineDescriptor) => {
+        const mod = d.vertex.module as unknown as { isF16?: boolean };
+        if (mod.isF16) return Promise.reject(new Error('simulated f16 compile rejection'));
+        return Promise.resolve({ kind: 'render-f32' } as unknown as GPURenderPipeline);
+      },
+      createComputePipelineAsync: (d: GPUComputePipelineDescriptor) => {
+        const mod = d.compute.module as unknown as { isF16?: boolean };
+        if (mod.isF16) return Promise.reject(new Error('simulated f16 compute rejection'));
+        return Promise.resolve({ kind: 'compute-f32' } as unknown as GPUComputePipeline);
+      },
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy: vi.fn() }),
+      createTexture: () => ({ createView: () => ({}), destroy: vi.fn() }),
+      createBindGroup: () => ({}),
+      queue: { writeTexture: vi.fn(), writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const pass = new ResolvePass({ taa: true });
+    await pass.init(device, {} as RingSpec);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(shaderCodes.some((c) => c.startsWith('enable f16;\n'))).toBe(true);
+    expect(shaderCodes.some((c) => !c.startsWith('enable f16;\n'))).toBe(true);
+
+    const histTex = { usage: 0x08, createView: () => ({}) } as unknown as GPUTexture;
+    const runFrame = () =>
+      pass.encode({
+        device,
+        encoder: {
+          beginComputePass: () => ({
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            dispatchWorkgroups: () => {},
+            end: () => {},
+          }),
+          beginRenderPass: () => ({
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {},
+          }),
+        },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        quality: 'high',
+        width: 640,
+        height: 360,
+        targets: {
+          historyWrite: {},
+          historyWriteTexture: histTex,
+          views: { history: {}, motion: {} },
+          internalWidth: 640,
+          internalHeight: 360,
+          outputWidth: 640,
+          outputHeight: 360,
+        },
+      } as unknown as FrameContext);
+
+    runFrame();
+    expect(pass.lastUploadedBytes).toBe(48);
+    runFrame();
+    expect(pass.lastUploadedBytes).toBe(48); // reset flag flipped 1 -> 0
+    runFrame();
+    expect(pass.lastUploadedBytes).toBe(0); // steady state deduplicated
+
+    pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });

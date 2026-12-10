@@ -36,7 +36,18 @@ struct CaveLightingUniforms {
   // Two batches of 4 shafts (covering up to MAX_CAVE_SHAFTS = 8).
   b0: SoaShaftBatch,
   b1: SoaShaftBatch,
+  // Suit headlamp forward direction (xyz) + active flag (w); per-point spotlight focus in [0, 1].
+  lampFwd: vec4<f32>,
+  ptFocus: vec4<f32>,
+  // Subterranean sky/backface occlusion veil (#3346): x=enclosure [0,1], y=skyVeilAlpha [0,0.975], z=depthBelowM, w=0.
+  veil: vec4<f32>,
 };
+
+override CL_USE_SPEC: bool = false;
+override CL_HAS_POINTS: bool = true;
+override CL_SHAFT_MODE: u32 = 2u;
+override CL_HAS_BOUNCE: bool = true;
+override CL_HAS_STARWELL: bool = true;
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> cl: CaveLightingUniforms;
@@ -60,7 +71,32 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
 
 fn safeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len2 = dot(v, v);
-  return select(fallback, v * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8 && len2 <= 1e20);
+}
+
+// Metal-3 fast-math-safe ordered finite sanitizers (avoid self-equality idioms).
+fn caveSafeF16Vec3(v: vec3<f32>) -> clv3 {
+  let ok = (v >= vec3<f32>(0.0)) & (v <= vec3<f32>(1024.0));
+  let clamped = select(
+    select(vec3<f32>(0.0), vec3<f32>(1024.0), v > vec3<f32>(1024.0)),
+    v,
+    ok,
+  );
+  return clv3(clamped);
+}
+
+fn clampCaveHdr(rawCol: vec3<f32>, cap: f32) -> vec3<f32> {
+  let inRange = (rawCol >= vec3<f32>(0.0)) & (rawCol <= vec3<f32>(1e20));
+  let safe = select(
+    select(vec3<f32>(0.0), vec3<f32>(cap), rawCol > vec3<f32>(1e20)),
+    rawCol,
+    inRange,
+  );
+  let peak = max(safe.r, max(safe.g, safe.b));
+  if (peak <= cap) {
+    return safe;
+  }
+  return safe * (cap / peak);
 }
 
 fn unprojectSkyRay(clip0: vec4<f32>) -> vec3<f32> {
@@ -137,14 +173,20 @@ fn evalShaftBatch(
   hasSurface: bool,
   surfDist: f32,
   pC: vec3<f32>,
-  nC: vec3<f32>,
+  px: vec2<i32>,
+  dimsM1: vec2<i32>,
+  invDims: vec2<f32>,
+  sceneDepth: f32,
+  clipW: f32,
+  hasN: ptr<function, bool>,
+  nC: ptr<function, vec3<f32>>,
   rayDir: vec3<f32>,
   invRayXY2: f32,
   beamSurfScale: f32,
-  shaftSky: vec3<f32>,
-  starwellSky: vec3<f32>,
-  surfRgb: ptr<function, vec3<f32>>,
-  beamRgb: ptr<function, vec3<f32>>,
+  shaftSky: clv3,
+  starwellSky: clv3,
+  surfRgb: ptr<function, clv3>,
+  beamRgb: ptr<function, clv3>,
 ) {
   if (!any(vec4<f32>(surfDist) >= b.minSurfDist)) {
     return;
@@ -172,14 +214,23 @@ fn evalShaftBatch(
     let beamPerp2 = ox * ox + oy * oy;
     let bMask = hitBeamMask & zOk & (beamPerp2 < b.maxBeamR2);
     if (any(bMask)) {
-      let radialBeam = vec4<f32>(1.0) - smoothstep(b.radiusM * 0.2, b.radiusM * 1.4, sqrt(beamPerp2));
+      let beamDist = sqrt(beamPerp2);
+      let radialBeam = vec4<f32>(1.0) - smoothstep(b.radiusM * 0.2, b.radiusM * 1.4, beamDist);
       let shaftAtten = exp2(max(vec4<f32>(0.0), b.topH - cz) * b.invDecayLog2);
       let mF = select(vec4<f32>(0.0), b.beamGain, bMask);
       let bw = dot(radialBeam * shaftAtten * mF, vec4<f32>(1.0)) * (0.16 * beamSurfScale);
-      *beamRgb += shaftSky * bw;
-      let nadir = vec4<f32>(1.0) - smoothstep(b.bottomH, b.bottomH + 45.0, cz);
-      let sw = dot(radialBeam * nadir * b.starwell * mF, vec4<f32>(1.0)) * 0.22;
-      *beamRgb += starwellSky * sw;
+      *beamRgb += shaftSky * clf(bw);
+      if (!CL_USE_SPEC || CL_HAS_STARWELL) {
+        // Crisp axial cobalt-silver starlight column core + atmospheric nadir halo.
+        let radialCore = vec4<f32>(1.0) - smoothstep(b.radiusM * 0.08, b.radiusM * 0.52, beamDist);
+        let nadir = vec4<f32>(1.0) - smoothstep(b.bottomH, b.bottomH + 45.0, cz);
+        let axialColumn = vec4<f32>(0.42) + 0.58 * nadir;
+        let sw = dot(
+          (radialBeam * nadir * 0.22 + radialCore * axialColumn * 0.28) * b.starwell * mF,
+          vec4<f32>(1.0),
+        );
+        *beamRgb += starwellSky * clf(sw);
+      }
     }
   }
 
@@ -195,19 +246,29 @@ fn evalShaftBatch(
       let spotOuter = expandR * 1.8;
       let sMask = sPreMask & (horiz2 < spotOuter * spotOuter);
       if (any(sMask)) {
-        let spot = vec4<f32>(1.0) - smoothstep(expandR * 0.45, spotOuter, sqrt(horiz2));
+        if (!(CL_USE_SPEC && CL_HAS_BOUNCE) && !*hasN) {
+          *nC = reconstructSurfaceNormal(px, dimsM1, invDims, sceneDepth, clipW, pC);
+          *hasN = true;
+        }
+        let nCur = *nC;
+        let spotDist = sqrt(horiz2);
+        let spot = vec4<f32>(1.0) - smoothstep(expandR * 0.45, spotOuter, spotDist);
         let shaftAtten = exp2(depthBelowTop * b.invDecayLog2);
         let dz = b.topH - pC.z;
         let blen2 = hx * hx + hy * hy + dz * dz;
         let invB = inverseSqrt(max(blen2, vec4<f32>(1e-8)));
-        let safeNdB = select(vec4<f32>(nC.z), (-hx * nC.x - hy * nC.y + dz * nC.z) * invB, blen2 > vec4<f32>(1e-8));
+        let safeNdB = select(vec4<f32>(nCur.z), (-hx * nCur.x - hy * nCur.y + dz * nCur.z) * invB, blen2 > vec4<f32>(1e-8));
         let ndotl = max(vec4<f32>(0.18), safeNdB);
         let mF = select(vec4<f32>(0.0), b.beamGain, sMask);
         let sW = dot(spot * shaftAtten * ndotl * mF, vec4<f32>(1.0)) * 0.85;
-        *surfRgb += shaftSky * sW;
-        let nadirGlow = vec4<f32>(1.0) - smoothstep(b.bottomH, b.bottomH + 30.0, vec4<f32>(pC.z));
-        let swW = dot(spot * nadirGlow * b.starwell * mF, vec4<f32>(1.0)) * 0.55;
-        *surfRgb += starwellSky * swW;
+        *surfRgb += shaftSky * clf(sW);
+        if (!CL_USE_SPEC || CL_HAS_STARWELL) {
+          // Crisp starwell nadir floor pool & central aperture sheen.
+          let spotCore = vec4<f32>(1.0) - smoothstep(expandR * 0.16, expandR * 0.82, spotDist);
+          let nadirGlow = vec4<f32>(1.0) - smoothstep(b.bottomH, b.bottomH + 30.0, vec4<f32>(pC.z));
+          let swW = dot((spot * 0.55 + spotCore * 0.42) * nadirGlow * b.starwell * mF, vec4<f32>(1.0));
+          *surfRgb += starwellSky * clf(swW);
+        }
       }
     }
   }
@@ -222,65 +283,97 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let dimsM1 = dims - vec2<i32>(1);
   let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dimsM1);
   let sceneDepth = textureLoad(depthTex, px, 0);
-  let hasSurface = sceneDepth > 1e-6;
-  let shaftCount = min(u32(max(cl.counts.x + 0.5, 0.0)), 8u);
-  if (!hasSurface && shaftCount == 0u) {
-    // Reject all non-surface sky pixels immediately with zero matrix math when no shafts exist.
-    return vec4<f32>(0.0);
+  let hasSurface = sceneDepth > 1e-6 && sceneDepth <= 1e20;
+  let runtimeShafts = min(u32(max(cl.counts.x + 0.5, 0.0)), 8u);
+  let runtimePoints = min(u32(max(cl.counts.y + 0.5, 0.0)), 4u);
+  let hasShafts = select(runtimeShafts > 0u, CL_SHAFT_MODE > 0u, CL_USE_SPEC);
+  let hasShaftB1 = select(runtimeShafts > 4u, CL_SHAFT_MODE > 1u, CL_USE_SPEC);
+  let hasPoints = select(runtimePoints > 0u, CL_HAS_POINTS, CL_USE_SPEC);
+  let hasBounce = select(cl.counts.z > 0.002, CL_HAS_BOUNCE, CL_USE_SPEC);
+  let enclosure = clamp(cl.veil.x, 0.0, 1.0);
+  let skyVeil = clamp(cl.veil.y, 0.0, 0.99);
+  let hasVeil = skyVeil > 0.001;
+  if (!hasSurface && !hasShafts) {
+    if (!hasVeil) {
+      // Reject all above-ground non-surface sky pixels immediately with zero matrix math.
+      return vec4<f32>(0.0);
+    }
+    // Deep cavern sky/backface gap (#3346): veil bright daylight sky cleanly into deep cavern shadow.
+    return vec4<f32>(0.0, 0.0, 0.0, skyVeil);
   }
 
   let invDims = 1.0 / vec2<f32>(dims);
-  let pointCount = min(u32(max(cl.counts.y + 0.5, 0.0)), 4u);
 
   var pC = vec3<f32>(0.0);
   var nC = vec3<f32>(0.0, 0.0, 1.0);
+  var hasN = false;
+  var clipCw = 1.0;
   var rayDir = vec3<f32>(1.0, 0.0, 0.0);
   var surfDist = 360.0;
   var distFade = 1.0;
 
   if (hasSurface) {
     let clipC = in.clip0 + frame.invViewProj[2] * sceneDepth;
-    if (abs(clipC.w) <= 1e-6) {
+    if (!(abs(clipC.w) > 1e-6 && abs(clipC.w) <= 1e20)) {
       return vec4<f32>(0.0);
     }
-    pC = clipC.xyz / clipC.w;
+    clipCw = clipC.w;
+    pC = clipC.xyz / clipCw;
     let d2 = dot(pC, pC);
-    if (d2 > 129600.0) {
-      return vec4<f32>(0.0);
+    if (!(d2 >= 0.0 && d2 <= 129600.0)) {
+      return select(vec4<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, skyVeil), hasVeil);
     }
     let invSurfDist = inverseSqrt(max(d2, 1e-8));
     surfDist = d2 * invSurfDist;
     distFade = 1.0 - smoothstep(260.0, 360.0, surfDist);
     rayDir = pC * invSurfDist;
-    nC = reconstructSurfaceNormal(px, dimsM1, invDims, sceneDepth, clipC.w, pC);
+    if (CL_USE_SPEC && CL_HAS_BOUNCE) {
+      nC = reconstructSurfaceNormal(px, dimsM1, invDims, sceneDepth, clipCw, pC);
+      hasN = true;
+    }
   } else {
     rayDir = unprojectSkyRay(in.clip0);
   }
 
-  var surfRgb = vec3<f32>(0.0);
-  var beamRgb = vec3<f32>(0.0);
+  var surfRgb = clv3(clf(0.0));
+  var beamRgb = clv3(clf(0.0));
 
-  // 1. Dynamic suit-lamp / torch point lights evaluated 4-wide in SOA registers.
-  if (hasSurface && pointCount > 0u && any(vec4<f32>(surfDist) >= cl.ptMinDist)) {
+  // 1. Dynamic suit-lamp (focused dual-lobe spotlight cone) & torch (360 deg omnidirectional) point lights.
+  if (hasSurface && hasPoints && any(vec4<f32>(surfDist) >= cl.ptMinDist)) {
     let dx = cl.ptX - pC.x;
     let dy = cl.ptY - pC.y;
     let dz = cl.ptZ - pC.z;
     let d2 = dx * dx + dy * dy + dz * dz;
     let cut = max(vec4<f32>(0.0), vec4<f32>(1.0) - d2 * cl.ptInvR2);
     if (any(cut > vec4<f32>(0.0))) {
+      if (!(CL_USE_SPEC && CL_HAS_BOUNCE) && !hasN) {
+        nC = reconstructSurfaceNormal(px, dimsM1, invDims, sceneDepth, clipCw, pC);
+        hasN = true;
+      }
       let invD = inverseSqrt(max(d2, vec4<f32>(1e-4)));
       let atten = (cut * cut) / (vec4<f32>(1.0) + d2 * 0.08);
       let ndl = (dx * nC.x + dy * nC.y + dz * nC.z) * invD;
       let ndotl = max(vec4<f32>(0.2), vec4<f32>(0.35) + 0.65 * ndl);
-      let w = atten * ndotl;
-      surfRgb += vec3<f32>(dot(cl.ptR, w), dot(cl.ptG, w), dot(cl.ptB, w));
+      // Forward spotlight shaping for lanes with ptFocus > 0 (placed torches keep ptFocus = 0 -> exact 1.0).
+      // Use the camera eye ray (`rayDir`) so near walls (< 0.35 m) never invert behind the helmet offset.
+      let viewAlign = clamp(dot(rayDir, cl.lampFwd.xyz), -1.0, 1.0);
+      let wideSpill = mix(
+        vec4<f32>(1.0),
+        vec4<f32>(0.22 + 0.78 * smoothstep(-0.15, 0.92, viewAlign)),
+        cl.ptFocus,
+      );
+      let tightBeam = smoothstep(0.84, 0.995, viewAlign);
+      let cone = wideSpill + cl.ptFocus * (0.55 * tightBeam);
+      let w = atten * ndotl * cone;
+      let ptRgb = vec3<f32>(dot(cl.ptR, w), dot(cl.ptG, w), dot(cl.ptB, w));
+      surfRgb += caveSafeF16Vec3(ptRgb);
     }
   }
 
   // 2. Skylight sinkhole/mouth shafts + cosmic starwell nadir glow + analytic beam scatter.
-  if (shaftCount > 0u) {
-    let shaftSky = cl.skyRgb.xyz;
-    let starwellSky = vec3<f32>(0.22, 0.56, 1.05);
+  if (hasShafts) {
+    let shaftSky = caveSafeF16Vec3(cl.skyRgb.xyz);
+    let starwellSky = clv3(clf(0.24), clf(0.58), clf(1.08));
     let invRayXY2 = 1.0 / max(dot(rayDir.xy, rayDir.xy), 1e-5);
     let beamSurfScale = clamp(surfDist * (1.0 / 12.0), 0.15, 1.0);
     evalShaftBatch(
@@ -288,7 +381,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       hasSurface,
       surfDist,
       pC,
-      nC,
+      px,
+      dimsM1,
+      invDims,
+      sceneDepth,
+      clipCw,
+      &hasN,
+      &nC,
       rayDir,
       invRayXY2,
       beamSurfScale,
@@ -297,13 +396,19 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       &surfRgb,
       &beamRgb,
     );
-    if (shaftCount > 4u) {
+    if (hasShaftB1) {
       evalShaftBatch(
         cl.b1,
         hasSurface,
         surfDist,
         pC,
-        nC,
+        px,
+        dimsM1,
+        invDims,
+        sceneDepth,
+        clipCw,
+        &hasN,
+        &nC,
         rayDir,
         invRayXY2,
         beamSurfScale,
@@ -315,16 +420,45 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // 3. Gentle warm soil/rock mouth indirect bounce just inside shallow cave mouths.
-  if (hasSurface && cl.counts.z > 0.002) {
+  // 3. Gentle warm soil/rock mouth indirect bounce just inside shallow cave mouths (attenuated in sealed deep rock).
+  if (hasSurface && hasBounce && cl.counts.z > 0.002) {
+    if (!(CL_USE_SPEC && CL_HAS_BOUNCE) && !hasN) {
+      nC = reconstructSurfaceNormal(px, dimsM1, invDims, sceneDepth, clipCw, pC);
+      hasN = true;
+    }
     let upBounce = max(0.0, 0.5 - 0.5 * nC.z);
     let nearFade = exp2(surfDist * (-0.025 * 1.44269504));
-    surfRgb += cl.skyRgb.xyz * vec3<f32>(1.05, 0.88, 0.72) * (cl.counts.z * upBounce * nearFade);
+    let sealBounceAtten = 1.0 - smoothstep(0.55, 0.96, enclosure) * 0.92;
+    let bounceScale = select(
+      0.0,
+      min(cl.counts.z * upBounce * nearFade * sealBounceAtten, 1024.0),
+      cl.counts.z >= 0.0 && cl.counts.z <= 1e20,
+    );
+    surfRgb +=
+      caveSafeF16Vec3(cl.skyRgb.xyz) *
+      clv3(clf(1.05), clf(0.88), clf(0.72)) *
+      clf(bounceScale);
   }
 
-  let totalRgb = surfRgb * distFade + beamRgb;
-  if (dot(totalRgb, totalRgb) <= 1e-8) {
+  var veilAlpha = 0.0;
+  if (hasVeil) {
+    if (!hasSurface) {
+      // Occlude bright daylight sky behind starwell/sinkhole shafts while keeping beamRgb crisp on top.
+      veilAlpha = skyVeil;
+    } else {
+      // Attenuate exposed sunlit underside terrain skirts & distant floating surface geometry inside
+      // sealed caverns while letting suit headlamp, torches, and starwell shafts illuminate rock cleanly.
+      let encDeep = smoothstep(0.25, 0.95, enclosure);
+      let farVeil = encDeep * smoothstep(10.0, 38.0, surfDist) * 0.97;
+      let baseDarken = encDeep * 0.94;
+      veilAlpha = min(skyVeil, max(baseDarken, farVeil));
+    }
+  }
+
+  let totalRgb = clampCaveHdr(vec3<f32>(surfRgb) * distFade + vec3<f32>(beamRgb), 2.4);
+  let safeVeil = select(0.0, clamp(veilAlpha, 0.0, 0.99), veilAlpha >= 0.0 && veilAlpha <= 1.0);
+  if (safeVeil <= 1e-4 && dot(totalRgb, totalRgb) <= 1e-8) {
     return vec4<f32>(0.0);
   }
-  return vec4<f32>(totalRgb, 0.0);
+  return vec4<f32>(totalRgb, safeVeil);
 }

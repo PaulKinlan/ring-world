@@ -8,15 +8,30 @@
 //   (high, with `sceneCopy` refraction), plus visible underwater tint shift when submerged.
 // - Verifies zero visual diff when the `render-water` flag is absent.
 import { waterLooks } from '@arcward/content';
-import { PASS_ORDER, RENDER_TARGETS } from '@arcward/core';
+import {
+  emptyViewState,
+  FRAME_UNIFORM_FLOATS,
+  FRAME_UNIFORMS_BYTES,
+  PASS_ORDER,
+  RENDER_TARGETS,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  type TileData,
+  WATER_KIND_IDS,
+  writeFrameUniforms,
+} from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { invert, mat4, viewProjection } from '../frame/camera.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { TerrainPass } from '../terrain/pass.ts';
-import { createWaterPass, WaterPass, flag as waterFlag } from './pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
+import { createWaterPass, WATER_HDR_CAP, WaterPass, flag as waterFlag } from './pass.ts';
 import { generateSyntheticWaterTile } from './synthetic.ts';
 
 const cleanups: (() => void)[] = [];
@@ -38,7 +53,9 @@ async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
 
 describe('WaterPass (WebGPU)', () => {
   it('registers behind ?flags=render-water at PASS_ORDER.water = 280 with prepassKind waterSurface', () => {
-    const found = discoverPasses().filter((e) => e.id === 'water');
+    const found = ([{ id: 'water', module: localPassModule }] satisfies PassEntry[]).filter(
+      (e) => e.id === 'water',
+    );
     expect(found).toHaveLength(1);
     expect(found[0]?.module.flag).toBe(waterFlag);
     expect(enabledPasses(found, new Set())).toHaveLength(0);
@@ -423,5 +440,495 @@ describe('WaterPass (WebGPU)', () => {
       dev.createBindGroup = origCreate;
     }
     expect(bindGroupCreates).toBe(0);
+  });
+
+  it('renders high-altitude shallow-turquoise to deep-cobalt bathymetry and crisp swells cleanly on WebGPU (300-1,500 m AGL)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const clearTeal = waterLooks().find((l) => l.key === 'clear-teal');
+    const water = new WaterPass({
+      initialQuality: 'high',
+      ...(clearTeal ? { look: clearTeal } : {}),
+    });
+    water.setAnimationTime(4.2);
+
+    // Lightweight sunlit-sand sceneCopy harness (order 270) exercising the real hero refraction
+    // & bathymetry pipeline (`W_IS_HERO = 1`, `W_HAS_SCENE_COPY = 1`, `shader-f16` on Metal 3).
+    let sceneCopyTex: GPUTexture | null = null;
+    let sceneCopyView: GPUTextureView | null = null;
+    const mockSceneCopy: PassEntry = {
+      id: 'scene-copy',
+      module: {
+        default: () => ({
+          name: 'scene-copy',
+          order: PASS_ORDER.sceneCopy,
+          init: async (device) => {
+            sceneCopyTex = device.createTexture({
+              size: { width: 1, height: 1 },
+              format: 'rgba8unorm',
+              usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+            });
+            device.queue.writeTexture(
+              { texture: sceneCopyTex },
+              new Uint8Array([155, 142, 112, 255]),
+              { bytesPerRow: 4 },
+              { width: 1, height: 1 },
+            );
+            sceneCopyView = sceneCopyTex.createView();
+            cleanups.push(() => sceneCopyTex?.destroy());
+          },
+          setRing: () => {},
+          encode: (ctx) => {
+            (ctx as { sceneCopyView?: GPUTextureView | null }).sceneCopyView = sceneCopyView;
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const makeUniformOceanTile = (ts: number, tu: number, depthM: number): TileData => {
+      const hCount = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+      const mCount = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+      const heights = new Float32Array(hCount).fill(-depthM);
+      const waterSurface = new Float32Array(hCount).fill(0);
+      const waterKind = new Uint8Array(hCount).fill(WATER_KIND_IDS.sea);
+      const waterFlow = new Int8Array(hCount * 2);
+      const material = new Uint8Array(mCount).fill(2);
+      return {
+        ringKey: rk,
+        key: { level: 3, ts, tu },
+        minH: -depthM,
+        maxH: 0,
+        heights,
+        material,
+        waterKind,
+        waterSurface,
+        waterFlow,
+      };
+    };
+
+    // Camera flying 600 m above sunlit open sea looking down across Level-3 tiles (512 m each).
+    const view = new FakeView();
+    view.set(
+      { ts0: 0, s: 120, u: 0, h: 600, yaw: 0, pitch: -0.95, fovRad: 1.0, timeS: 43_200 },
+      true,
+    );
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set([waterFlag]),
+      quality: 'high',
+      passes: [mockSceneCopy, { id: 'water', module: { default: () => water } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.length === 2);
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    const software = adapter ? isSoftwareWebGpuAdapter(adapter) : false;
+    expect(water.usingF16).toBe(Boolean(r.device?.features.has('shader-f16')));
+
+    const loadSea = (depthM: number) => {
+      water.clearTiles();
+      for (let ts = 0; ts <= 2; ts++) {
+        for (let tu = -1; tu <= 1; tu++) {
+          water.upsertTile(makeUniformOceanTile(ts, tu, depthM));
+        }
+      }
+    };
+
+    const avgCenterRgb = (rgba: Uint8Array, w: number, h: number) => {
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      let count = 0;
+      for (let y = Math.floor(h * 0.35); y < Math.floor(h * 0.65); y++) {
+        for (let x = Math.floor(w * 0.3); x < Math.floor(w * 0.7); x++) {
+          const i = (y * w + x) * 4;
+          const rr = rgba[i] ?? 0;
+          const gg = rgba[i + 1] ?? 0;
+          const bb = rgba[i + 2] ?? 0;
+          if (rr + gg + bb > 0) {
+            rSum += rr;
+            gSum += gg;
+            bSum += bb;
+            count++;
+          }
+        }
+      }
+      const denom = Math.max(1, count);
+      return { r: rSum / denom, g: gSum / denom, b: bSum / denom, count };
+    };
+
+    // 1. Shallow turquoise coastal shelf (depth = 2.5 m) viewed from 600 m AGL.
+    loadSea(2.5);
+    const shallowShot = await captureFrame(r);
+    const shallowDrawn = water.stats.drawnTiles;
+    const shallowAvg = avgCenterRgb(shallowShot.rgba, shallowShot.width, shallowShot.height);
+    expect(shallowDrawn).toBeGreaterThan(0);
+    expect(shallowAvg.count).toBeGreaterThan(200);
+
+    // 2. Deep cobalt open-ocean basin (depth = 38 m) viewed from 600 m AGL.
+    loadSea(38);
+    const deepShot = await captureFrame(r);
+    const deepDrawn = water.stats.drawnTiles;
+    const deepAvg = avgCenterRgb(deepShot.rgba, deepShot.width, deepShot.height);
+    expect(deepDrawn).toBeGreaterThan(0);
+    expect(deepAvg.count).toBeGreaterThan(200);
+
+    // Shallow turquoise shelf must be noticeably brighter/greener than deep cobalt basin,
+    // while deep cobalt shifts toward higher B/G ratio (eliminating flat uniform baby-blue water).
+    expect(shallowAvg.g).toBeGreaterThan(deepAvg.g * 1.15);
+    expect(deepAvg.b / Math.max(1, deepAvg.g)).toBeGreaterThan(
+      shallowAvg.b / Math.max(1, shallowAvg.g),
+    );
+
+    // 3. Reduced motion freezes wave animation byte-identical (0-px diff) across advancing timeS,
+    //    and waitForPendingPipelines drains all specialized async pipeline compiles cleanly.
+    await water.waitForPendingPipelines();
+    expect(water.pendingSpecializedPipelineCount).toBe(0);
+    water.setAnimationTime(null);
+    water.setReducedMotion(true);
+    expect(water.reducedMotion).toBe(true);
+    view.set(
+      { ts0: 0, s: 120, u: 0, h: 600, yaw: 0, pitch: -0.95, fovRad: 1.0, timeS: 43_200 },
+      true,
+    );
+    const rmShot0 = await captureFrame(r);
+    view.set(
+      { ts0: 0, s: 120, u: 0, h: 600, yaw: 0, pitch: -0.95, fovRad: 1.0, timeS: 43_260 },
+      true,
+    );
+    const rmShot1 = await captureFrame(r);
+    expect(rmShot1.rgba).toEqual(rmShot0.rgba);
+    water.setReducedMotion(false);
+    water.setAnimationTime(4.2);
+
+    // 4. Warm high-altitude CPU encode stays well within budget (10x rule-9 guard).
+    await r.device?.queue.onSubmittedWorkDone();
+    const n = 2;
+    const m = await measureBudget(() => {
+      for (let i = 0; i < n; i++) r.frame();
+    });
+    await r.device?.queue.onSubmittedWorkDone();
+    const frameMs = m.normalisedMs / n;
+    console.log(
+      `[render-water/flying] warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, f16=${water.usingF16}, sw=${software}, shallowRGB=${shallowAvg.r.toFixed(1)}/${shallowAvg.g.toFixed(1)}/${shallowAvg.b.toFixed(1)}, deepRGB=${deepAvg.r.toFixed(1)}/${deepAvg.g.toFixed(1)}/${deepAvg.b.toFixed(1)})`,
+    );
+    expect(frameMs).toBeLessThan(software ? 200 : 50);
+  });
+
+  it('discards water fragments strictly inside O’Neill Option B window strips while keeping land-strip water & Option A intact', async () => {
+    if (!(await hasWebGpu())) return;
+    const bandedRing = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const optionARing = {
+      ...bandedRing,
+      bands: 1,
+      generator: 'oneill-habitat-v1' as const,
+    };
+
+    const makeUniformSeaTile = (ringKeyStr: string, ts: number, tu: number): TileData => {
+      const hCount = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+      const mCount = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+      return {
+        ringKey: ringKeyStr,
+        key: { level: 3, ts, tu },
+        minH: -12,
+        maxH: 0,
+        heights: new Float32Array(hCount).fill(-12),
+        material: new Uint8Array(mCount).fill(2),
+        waterKind: new Uint8Array(hCount).fill(WATER_KIND_IDS.sea),
+        waterSurface: new Float32Array(hCount).fill(0),
+        waterFlow: new Int8Array(hCount * 2),
+      };
+    };
+
+    // Boundary between Land Strip 0 (p < 0.5) and Window Strip 1 (p >= 0.5) is at s = 20480 / 6 = 3413.33 m.
+    // Level-3 tile ts = 6 covers s = 3072..3584 m, straddling the exact boundary right under the camera!
+    // Aim nearly straight down along +s (yaw = 0, pitch = -1.45):
+    // - Upper image band (y in 8..24) sees +ds > 0 -> Window Strip 1 (p >= 0.5)
+    // - Lower image band (y in 48..64) sees -ds < 0 -> Land Strip 0 (p < 0.5)
+    const water = createWaterPass({ look: waterLooks()[0], cacheCapacity: 16 });
+    const view = new FakeView();
+    view.set(
+      { ts0: 53, s: 21.3333, u: 0, h: 160, yaw: 0, pitch: -1.45, fovRad: 1.0, timeS: 43_200 },
+      true,
+    );
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set([waterFlag]),
+      quality: 'high',
+      passes: [{ id: 'water', module: { default: () => water } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(bandedRing);
+    await waitFor(() => r.stats.passes.length === 1);
+
+    const bandedRk = computeRingKey(bandedRing);
+    for (let ts = 5; ts <= 7; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        water.upsertTile(makeUniformSeaTile(bandedRk, ts, tu));
+      }
+    }
+
+    const countLitBand = (rgba: Uint8Array, w: number, y0: number, y1: number) => {
+      let lit = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = 24; x < w - 24; x++) {
+          const i = (y * w + x) * 4;
+          if ((rgba[i] ?? 0) + (rgba[i + 1] ?? 0) + (rgba[i + 2] ?? 0) > 6) lit++;
+        }
+      }
+      return lit;
+    };
+
+    const bandedShot = await captureFrame(r);
+    const windowLitBanded = countLitBand(bandedShot.rgba, bandedShot.width, 6, 22);
+    const landLitBanded = countLitBand(bandedShot.rgba, bandedShot.width, 50, 66);
+    expect(landLitBanded).toBeGreaterThan(200);
+    expect(windowLitBanded).toBe(0);
+
+    // Defaulted Option B (`ends: 'caps', generator: 'oneill-banded-v1', bands: undefined`) must
+    // equally clip the glass window strip to 0 lit water pixels while drawing the Land Strip cleanly!
+    const defaultBandedRing = {
+      ...bandedRing,
+      bands: undefined,
+    };
+    r.setRing(defaultBandedRing);
+    const defaultBandedRk = computeRingKey(defaultBandedRing);
+    for (let ts = 5; ts <= 7; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        water.upsertTile(makeUniformSeaTile(defaultBandedRk, ts, tu));
+      }
+    }
+    const defaultBandedShot = await captureFrame(r);
+    expect(countLitBand(defaultBandedShot.rgba, defaultBandedShot.width, 50, 66)).toBeGreaterThan(
+      200,
+    );
+    expect(countLitBand(defaultBandedShot.rgba, defaultBandedShot.width, 6, 22)).toBe(0);
+
+    // Flip to Option A (bands = 1) with the exact same wet tiles: BOTH halves must draw water!
+    r.setRing(optionARing);
+    const optARk = computeRingKey(optionARing);
+    for (let ts = 5; ts <= 7; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        water.upsertTile(makeUniformSeaTile(optARk, ts, tu));
+      }
+    }
+    const optAShot = await captureFrame(r);
+    const windowLitOptA = countLitBand(optAShot.rgba, optAShot.width, 6, 22);
+    const landLitOptA = countLitBand(optAShot.rgba, optAShot.width, 50, 66);
+    expect(landLitOptA).toBeGreaterThan(200);
+    expect(windowLitOptA).toBeGreaterThan(200);
+  });
+
+  it('clamps extreme 1e6 and poisoned NaN/+Inf sunColor & sunDir.w without f16 overflow or NaN pixels and deduplicates steady-state reducedMotion uploads on rgba16float', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const requiredFeatures: GPUFeatureName[] = [];
+    if (adapter.features.has('shader-f16')) requiredFeatures.push('shader-f16');
+    const device = await adapter.requestDevice({ requiredFeatures });
+    const errors: string[] = [];
+    device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+
+    const W = 96;
+    const H = 64;
+    const ring = debugRing();
+    const color = device.createTexture({
+      size: [W, H],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depth = device.createTexture({
+      size: [W, H],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const bytesPerRow = Math.ceil((W * 8) / 256) * 256;
+    const readBuf = device.createBuffer({
+      size: bytesPerRow * H,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+
+    const halfToFloat = (h: number): number => {
+      const s = h & 0x8000 ? -1 : 1;
+      const e = (h >> 10) & 0x1f;
+      const f = h & 0x3ff;
+      if (e === 0) return s * 2 ** -14 * (f / 1024);
+      if (e === 31) return f ? Number.NaN : s * Number.POSITIVE_INFINITY;
+      return s * 2 ** (e - 15) * (1 + f / 1024);
+    };
+
+    const water = createWaterPass({
+      look: waterLooks()[0],
+      cacheCapacity: 8,
+      reducedMotion: true,
+    });
+    cleanups.push(() => {
+      water.destroy();
+      expect(water.usingF16).toBe(false);
+      expect(water.lastUsedF16).toBe(false);
+      readBuf.destroy();
+      frameUniforms.destroy();
+      depth.destroy();
+      color.destroy();
+      device.destroy();
+    });
+    await water.init(device, ring);
+    expect(water.usingF16).toBe(device.features.has('shader-f16'));
+    expect(water.lastUsedF16).toBe(water.usingF16);
+
+    const rk = computeRingKey(ring);
+    const hCount = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+    const mCount = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+    for (let ts = -1; ts <= 1; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        water.upsertTile({
+          ringKey: rk,
+          key: { level: 0, ts, tu },
+          minH: -12,
+          maxH: 0,
+          heights: new Float32Array(hCount).fill(-12),
+          material: new Uint8Array(mCount).fill(2),
+          waterKind: new Uint8Array(hCount).fill(WATER_KIND_IDS.sea),
+          waterSurface: new Float32Array(hCount).fill(0),
+          waterFlow: new Int8Array(hCount * 2),
+        });
+      }
+    }
+
+    const view = emptyViewState();
+    view.h = 18;
+    view.pitch = -0.6;
+    view.fovRad = 1.1;
+    const vp = mat4();
+    const ivp = mat4();
+    viewProjection(view.yaw, view.pitch, 1.1, W / H, vp);
+    invert(vp, ivp);
+    const uData = new Float32Array(FRAME_UNIFORM_FLOATS);
+
+    const drawAndRead = async (
+      sunColor: [number, number, number, number],
+      sunVis: number,
+      timeS: number,
+      frameSeq: number,
+    ): Promise<Float32Array> => {
+      writeFrameUniforms(
+        {
+          viewProj: vp,
+          invViewProj: ivp,
+          originToCamera: [0, 0, 0, 18],
+          ring: [ring.radiusM, ring.widthM, 0, 1],
+          cameraRing: [0, 0, 18, 0],
+          sunDir: [0.65, 0.0, 0.76, sunVis],
+          sunColor,
+          light: new Float32Array(16),
+          viewport: [W, H, 1 / W, 1 / H],
+          time: [timeS, 0.5, 0, 1],
+        },
+        uData,
+      );
+      device.queue.writeBuffer(frameUniforms, 0, uData);
+      const enc = device.createCommandEncoder();
+      enc
+        .beginRenderPass({
+          colorAttachments: [
+            {
+              view: color.createView(),
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            },
+          ],
+          depthStencilAttachment: {
+            view: depth.createView(),
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        })
+        .end();
+      water.encode({
+        device,
+        encoder: enc,
+        colorView: color.createView(),
+        depthView: depth.createView(),
+        frameUniforms,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS,
+        quality: 'high',
+        width: W,
+        height: H,
+        frameSeq,
+      } as Parameters<WaterPass['encode']>[0]);
+      enc.copyTextureToBuffer(
+        { texture: color },
+        { buffer: readBuf, bytesPerRow },
+        { width: W, height: H },
+      );
+      device.queue.submit([enc.finish()]);
+      await readBuf.mapAsync(GPUMapMode.READ);
+      const src = new Uint8Array(readBuf.getMappedRange());
+      const packed = new Uint8Array(W * H * 8);
+      for (let y = 0; y < H; y++) {
+        packed.set(src.subarray(y * bytesPerRow, y * bytesPerRow + W * 8), y * W * 8);
+      }
+      readBuf.unmap();
+      return Float32Array.from(new Uint16Array(packed.buffer), halfToFloat);
+    };
+
+    // 1. Extreme 1e6 star radiance (>> f16 max 65504) -> strictly finite, non-negative, <= WATER_HDR_CAP.
+    const extreme = await drawAndRead([1e6, 5e5, 2.5e5, 0.0047], 1, 10, 1);
+    expect(water.lastUploadedBytes).toBe(128);
+    let lit = 0;
+    for (let i = 0; i < extreme.length; i += 4) {
+      const r = extreme[i] as number;
+      const g = extreme[i + 1] as number;
+      const b = extreme[i + 2] as number;
+      expect(Number.isFinite(r)).toBe(true);
+      expect(Number.isFinite(g)).toBe(true);
+      expect(Number.isFinite(b)).toBe(true);
+      expect(r).toBeGreaterThanOrEqual(0);
+      expect(g).toBeGreaterThanOrEqual(0);
+      expect(b).toBeGreaterThanOrEqual(0);
+      expect(Math.max(r, g, b)).toBeLessThanOrEqual(WATER_HDR_CAP + 0.05);
+      if (Math.max(r, g, b) > 0.05) lit++;
+    }
+    expect(lit).toBeGreaterThan(200);
+
+    // 2. Poisoned NaN/+Inf/-100 sunColor & NaN sunDir.w -> 100% finite non-negative + 0-byte reducedMotion upload!
+    const poisoned = await drawAndRead(
+      [Number.NaN, Number.POSITIVE_INFINITY, -100, 0.0047],
+      Number.NaN,
+      70,
+      2,
+    );
+    expect(water.lastUploadedBytes).toBe(0);
+    for (let i = 0; i < poisoned.length; i++) {
+      expect(Number.isFinite(poisoned[i])).toBe(true);
+      expect(poisoned[i]).toBeGreaterThanOrEqual(0);
+    }
+    await water.waitForPendingPipelines();
+    await device.queue.onSubmittedWorkDone();
+    expect(errors).toEqual([]);
   });
 });

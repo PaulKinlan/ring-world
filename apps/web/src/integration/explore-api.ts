@@ -11,12 +11,13 @@ import {
   type RingSpec,
   type ViewState,
 } from '@arcward/core';
-import { DEFAULT_FOV_RAD } from '@arcward/sim';
 import type { UiApi, UiHandle, UiRing, UiState } from '@arcward/ui';
 import type { App } from '../app.ts';
 import { sectorCounts } from '../world.ts';
 
 export const EXPLORE_FLAG = 'ui-atlas-and-waypoints';
+/** Matches `DEFAULT_FOV_RAD` in `@arcward/sim` (`packages/sim/src/core/world.ts`), inlined to keep `@arcward/sim` off the cold-boot main thread. */
+export const EXPLORE_DEFAULT_FOV_RAD = 2 * Math.atan(Math.tan((80 * Math.PI) / 360) * (9 / 16));
 
 type ExploreApp = Pick<App, 'flags' | 'sim' | 'readLiveView'>;
 type ExploreApi = Pick<UiApi, 'explore' | 'setWaypoint' | 'clearWaypoint' | 'readViewSnapshot'>;
@@ -47,6 +48,8 @@ const NOOP_BINDING: ExploreUiBinding = {
 export function totalRingSectors(spec: RingSpec): number {
   if (
     !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
     !Number.isFinite(spec.circumferenceM) ||
     spec.circumferenceM <= 0 ||
     !Number.isFinite(spec.widthM) ||
@@ -65,6 +68,8 @@ export function totalRingSectors(spec: RingSpec): number {
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     pos != null &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -80,6 +85,9 @@ function writePose(
   pitch: number,
 ): boolean {
   if (
+    !out ||
+    typeof out !== 'object' ||
+    Array.isArray(out) ||
     !Number.isFinite(tick) ||
     !isFinitePos(pos) ||
     !Number.isFinite(yaw) ||
@@ -94,7 +102,7 @@ function writePose(
   out.h = pos.h;
   out.yaw = yaw;
   out.pitch = pitch;
-  out.fovRad = DEFAULT_FOV_RAD;
+  out.fovRad = EXPLORE_DEFAULT_FOV_RAD;
   return true;
 }
 
@@ -115,7 +123,11 @@ export function createExploreBinding(app: ExploreApp, spec: RingSpec): ExploreUi
   const offAtlas = app.sim?.on('atlas', (m) => {
     if (disposed || !m?.snapshot) return;
     if (mounted) {
-      mounted.update({ atlas: m.snapshot });
+      try {
+        mounted.update({ atlas: m.snapshot });
+      } catch {
+        // Isolate overlay update throws.
+      }
     } else {
       pendingAtlas = m.snapshot;
     }
@@ -123,7 +135,11 @@ export function createExploreBinding(app: ExploreApp, spec: RingSpec): ExploreUi
   const offDiscovery = app.sim?.on('discovery', (m) => {
     if (disposed || !m?.entry) return;
     if (mounted) {
-      mounted.update({ latestDiscovery: m.entry });
+      try {
+        mounted.update({ latestDiscovery: m.entry });
+      } catch {
+        // Isolate overlay update throws.
+      }
     } else {
       pendingDiscovery = m.entry;
     }
@@ -152,33 +168,48 @@ export function createExploreBinding(app: ExploreApp, spec: RingSpec): ExploreUi
   const api: ExploreApi = {
     explore: true,
     setWaypoint(waypoint) {
-      if (disposed || !waypoint || !isFinitePos(waypoint.pos)) return;
-      app.sim?.send(
-        waypoint.feature !== undefined
-          ? {
-              v: PROTOCOL_VERSION,
-              type: 'setWaypoint',
-              pos: waypoint.pos,
-              label: waypoint.label,
-              feature: waypoint.feature,
-            }
-          : {
-              v: PROTOCOL_VERSION,
-              type: 'setWaypoint',
-              pos: waypoint.pos,
-              label: waypoint.label,
-            },
-      );
+      if (disposed || !waypoint || typeof waypoint !== 'object' || !isFinitePos(waypoint.pos)) {
+        return;
+      }
+      try {
+        app.sim?.send(
+          waypoint.feature !== undefined
+            ? {
+                v: PROTOCOL_VERSION,
+                type: 'setWaypoint',
+                pos: waypoint.pos,
+                label: waypoint.label,
+                feature: waypoint.feature,
+              }
+            : {
+                v: PROTOCOL_VERSION,
+                type: 'setWaypoint',
+                pos: waypoint.pos,
+                label: waypoint.label,
+              },
+        );
+      } catch {
+        // Isolate closed sim channel.
+      }
     },
     clearWaypoint(id) {
       if (disposed || !Number.isFinite(id)) return;
-      app.sim?.send({ v: PROTOCOL_VERSION, type: 'clearWaypoint', id });
+      try {
+        app.sim?.send({ v: PROTOCOL_VERSION, type: 'clearWaypoint', id });
+      } catch {
+        // Isolate closed sim channel.
+      }
     },
     readViewSnapshot(out) {
       if (disposed) return false;
-      const live = app.readLiveView();
+      let live: ReturnType<ExploreApp['readLiveView']> | null | undefined;
+      try {
+        live = app.readLiveView?.();
+      } catch {
+        live = null;
+      }
       if (
-        live !== null &&
+        live != null &&
         Array.isArray(live.look) &&
         writePose(out, live.tick, live.pos, live.look[0], live.look[1])
       ) {

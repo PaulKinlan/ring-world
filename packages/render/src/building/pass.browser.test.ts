@@ -8,14 +8,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { ColorPassCoalescer } from '../frame/coalesce.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { tierForAdapter } from '../testing/software-adapter.ts';
+import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { buildBuildingBatchFromItems, generateProceduralSettlementBatch } from './batch.ts';
-import createBuildingPass, { type BuildingPass, flag } from './pass.ts';
+import * as localPassModule from './pass.ts';
+import createBuildingPass, { BUILDING_SHADER_F16_WGSL, type BuildingPass, flag } from './pass.ts';
 import { BUILDING_FLAG } from './types.ts';
 
 async function waitForPassInit(cond: () => boolean, ms = 5000): Promise<void> {
@@ -118,7 +119,7 @@ describe('BuildingPass (WebGPU, #1366, ?flags=building)', () => {
   it('excludes without ?flags=building, skips empty batches, and renders coalesced modular parts with sheltered beacon glow', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'building', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'building')).toBe(false);
     expect(enabledPasses(all, new Set([BUILDING_FLAG])).some((e) => e.id === 'building')).toBe(
       true,
@@ -163,6 +164,46 @@ describe('BuildingPass (WebGPU, #1366, ?flags=building)', () => {
     expect(pass.stats.lastDrawCalls).toBe(5);
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(diffPixels(emptyShot.rgba, litShot.rgba)).toBeGreaterThan(150);
+
+    // World-locked object-space weathering patina visibly darkens weathered stone walls vs clean walls.
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('debug-ring', [
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 109,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 1.4,
+          weathering: 0.0,
+          tintRgb: [0.55, 0.52, 0.48],
+        },
+      ]),
+    );
+    await captureFrame(r);
+    await pass.waitForPendingPipelines();
+    const cleanWall = await captureFrame(r);
+
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('debug-ring', [
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 109,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 1.4,
+          weathering: 0.95,
+          tintRgb: [0.55, 0.52, 0.48],
+        },
+      ]),
+    );
+    await captureFrame(r);
+    await pass.waitForPendingPipelines();
+    const weatheredWall = await captureFrame(r);
+    expect(diffPixels(cleanWall.rgba, weatheredWall.rgba)).toBeGreaterThan(20);
 
     // 512 modular parts CPU frame encode check via @arcward/perfkit measureBudget.
     pass.setBuildingBatch(
@@ -515,6 +556,220 @@ describe('BuildingPass (WebGPU, #1366, ?flags=building)', () => {
       pass.destroy();
       colorTex.destroy();
       depthTex.destroy();
+      frameUniforms.destroy();
+      device.destroy();
+    }
+  });
+
+  it('compiles shader-f16 power-free building WGSL, freezes beacon glow bit-exact under reducedMotion, excludes Option B window bays, and settles waitForPendingPipelines() with 0 GPU validation errors', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) return t.skip();
+    const software = isSoftwareWebGpuAdapter(adapter);
+    const supportsF16 = adapter.features.has('shader-f16');
+    const device = await adapter.requestDevice({
+      requiredFeatures: supportsF16 ? ['shader-f16'] : [],
+    });
+
+    const ring = debugRing();
+    const width = software ? 64 : 128;
+    const height = software ? 48 : 96;
+    const pass = createBuildingPass() as BuildingPass;
+    pass.setReducedMotion(true);
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const colorTex = device.createTexture({
+      size: [width, height],
+      format: SCENE_COLOR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depthTex = device.createTexture({
+      size: [width, height],
+      format: SCENE_DEPTH_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const bpr = Math.ceil((width * 8) / 256) * 256;
+    const readBuf = device.createBuffer({
+      size: bpr * height,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const colorView = colorTex.createView();
+    const depthView = depthTex.createView();
+    const uniformWriter = new FrameUniformWriter();
+    const toCamera = new Float64Array([0, 0, 2.6]);
+
+    const renderAndRead = async (timeS: number, frameIndex: number): Promise<Uint8Array> => {
+      const viewState = emptyViewState();
+      viewState.s = 100;
+      viewState.h = 2.6;
+      viewState.pitch = -0.05;
+      viewState.fovRad = 1.1;
+      viewState.timeS = timeS;
+      const data = uniformWriter.write({
+        view: viewState,
+        ring,
+        toCamera,
+        width,
+        height,
+        frameIndex,
+        exposure: 1,
+      });
+      device.queue.writeBuffer(
+        frameUniforms,
+        0,
+        data.buffer,
+        data.byteOffset,
+        FRAME_UNIFORMS_BYTES,
+      );
+
+      const encoder = device.createCommandEncoder();
+      encoder
+        .beginRenderPass({
+          colorAttachments: [
+            {
+              view: colorView,
+              clearValue: { r: 0.04, g: 0.06, b: 0.1, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+          ],
+          depthStencilAttachment: {
+            view: depthView,
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        })
+        .end();
+
+      pass.encode({
+        device,
+        encoder,
+        colorView,
+        depthView,
+        frameUniforms,
+        view: viewState,
+        origin: { absS: 100, u: 0, h: 0 },
+        ring,
+        timeS,
+        dtS: 1 / 60,
+        quality: software ? 'low' : 'high',
+        width,
+        height,
+      } as HifiFrameContext);
+      encoder.copyTextureToBuffer({ texture: colorTex }, { buffer: readBuf, bytesPerRow: bpr }, [
+        width,
+        height,
+      ]);
+      device.queue.submit([encoder.finish()]);
+      await readBuf.mapAsync(GPUMapMode.READ);
+      const copy = new Uint8Array(readBuf.getMappedRange().slice(0));
+      readBuf.unmap();
+      return copy;
+    };
+
+    try {
+      if (supportsF16) {
+        const mod = device.createShaderModule({
+          label: 'building.f16.check',
+          code: BUILDING_SHADER_F16_WGSL,
+        });
+        const info = await mod.getCompilationInfo();
+        const errs = info.messages.filter((m) => m.type === 'error');
+        expect(errs, errs.map((e) => e.message).join('; ')).toEqual([]);
+      }
+
+      device.pushErrorScope('validation');
+      await pass.init(device, ring);
+      expect(pass.usingF16).toBe(supportsF16);
+      expect(pass.reducedMotion).toBe(true);
+      pass.setBuildingBatch(
+        buildBuildingBatchFromItems('debug-ring', [
+          {
+            kind: 'alloy-strut',
+            ts0: 0,
+            s: 110,
+            u: -1.5,
+            h: 1.5,
+            yawRad: 0.3,
+            weathering: 0.35,
+            sheltered: true,
+          },
+          {
+            kind: 'shelter-beacon',
+            ts0: 0,
+            s: 109,
+            u: 0.5,
+            h: 1.5,
+            yawRad: 0.0,
+            weathering: 0.25,
+            sheltered: true,
+          },
+        ]),
+      );
+
+      // Prime async specialized pipeline before capturing reducedMotion frames.
+      await renderAndRead(43_200, 1);
+      await pass.waitForPendingPipelines();
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      const snapA = await renderAndRead(43_200, 2);
+      const snapB = await renderAndRead(43_260, 3);
+      let diffBytes = 0;
+      for (let i = 0; i < snapA.length; i++) {
+        if (snapA[i] !== snapB[i]) diffBytes++;
+      }
+      expect(diffBytes).toBe(0);
+      expect(pass.stats.lastVisibleCount).toBe(2);
+      expect(pass.stats.lastDrawCalls).toBe(2);
+
+      // Option B glass window strip skips structures located inside the window bay cleanly.
+      const optionBRing = { ...ring, ends: 'caps' as const, bands: 6, circumferenceM: 60_000 };
+      pass.setRing(optionBRing);
+      pass.setBuildingBatch(
+        buildBuildingBatchFromItems('option-b', [
+          { kind: 'stone-wall', ts0: 200, s: 10, u: 0, h: 1.5, yawRad: 0 },
+        ]),
+      );
+      const viewWin = emptyViewState();
+      viewWin.ts0 = 200;
+      viewWin.s = 0;
+      viewWin.h = 2.5;
+      const encWin = device.createCommandEncoder();
+      pass.encode({
+        device,
+        encoder: encWin,
+        colorView,
+        depthView,
+        frameUniforms,
+        view: viewWin,
+        origin: { absS: 12_800, u: 0, h: 0 },
+        ring: optionBRing,
+        timeS: 43_200,
+        dtS: 1 / 60,
+        quality: software ? 'low' : 'high',
+        width,
+        height,
+      } as HifiFrameContext);
+      device.queue.submit([encWin.finish()]);
+      await device.queue.onSubmittedWorkDone();
+      expect(pass.stats.lastVisibleCount).toBe(0);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+
+      console.log(
+        `[render-building polish] f16=${pass.usingF16}, sw=${software}, frozenDiffBytes=${diffBytes}, optionBFiltered=true`,
+      );
+      const err = await device.popErrorScope();
+      expect(err).toBeNull();
+    } finally {
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+      colorTex.destroy();
+      depthTex.destroy();
+      readBuf.destroy();
       frameUniforms.destroy();
       device.destroy();
     }

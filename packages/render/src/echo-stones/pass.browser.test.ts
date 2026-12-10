@@ -5,9 +5,10 @@ import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import * as localPassModule from './pass.ts';
 import createEchoStones, { type EchoStonesPass, flag } from './pass.ts';
 import {
   ECHO_CADENCES,
@@ -55,7 +56,7 @@ describe('EchoStonesPass (WebGPU, Refs #193)', () => {
   });
 
   it('discovers strictly behind ?flags=echo-stones', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'echo-stones', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'echo-stones');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -137,17 +138,24 @@ describe('EchoStonesPass (WebGPU, Refs #193)', () => {
     expect(pass.stats.lastDrawCalls).toBe(2);
     expect(activeEnergy).toBeGreaterThan(emptyEnergy + 20_000);
 
-    // 3. Reduced-motion freezes temporal harmonic wave propagation across timeS advances.
+    // 3. Reduced-motion freezes temporal harmonic wave propagation exact 0-byte across timeS advances (static solar angle).
+    const staticSunRing = {
+      ...ring,
+      light: { kind: 'orbital' as const, orbit: { tiltRad: 0.4, dayLengthS: 1e12, phase: 0.25 } },
+    };
+    r.setRing(staticSunRing);
     pass.setReducedMotion(true);
+    await captureFrame(r);
+    await pass.waitForPendingPipelines();
     const rm1 = await captureFrame(r);
-    view.set({ timeS: 14.9 }, false);
+    view.set({ timeS: 68.9 }, false);
     const rm2 = await captureFrame(r);
     let maxDiff = 0;
     for (let i = 0; i < rm1.rgba.length; i++) {
       const d = Math.abs((rm1.rgba[i] ?? 0) - (rm2.rgba[i] ?? 0));
       if (d > maxDiff) maxDiff = d;
     }
-    expect(maxDiff).toBeLessThanOrEqual(1);
+    expect(maxDiff).toBe(0);
 
     // 4. Reversed-Z near occluder completely rejects monoliths behind rock face.
     pass.setReducedMotion(false);

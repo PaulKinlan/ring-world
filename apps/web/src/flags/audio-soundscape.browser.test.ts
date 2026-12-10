@@ -1,6 +1,11 @@
 import { AUDIO_SOUNDSCAPE_FLAG } from '@arcward/audio';
 import { PROTOCOL_VERSION } from '@arcward/core';
-import { AUDIO_SOUNDSCAPE_CUE_EVENT } from '@arcward/ui';
+import {
+  AUDIO_CAPTIONS_STORAGE_KEY,
+  AUDIO_MUTE_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
+  AUDIO_SOUNDSCAPE_CUE_EVENT,
+} from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorkerFactory, WorkerKind } from '../app.ts';
 import { type Skeleton, startSkeleton } from '../skeleton/wire.ts';
@@ -43,6 +48,13 @@ let sk: Skeleton | undefined;
 afterEach(() => {
   sk?.stop();
   sk = undefined;
+  try {
+    localStorage.removeItem(AUDIO_MUTE_STORAGE_KEY);
+    localStorage.removeItem(AUDIO_CAPTIONS_STORAGE_KEY);
+  } catch {
+    // Ignore storage restriction.
+  }
+  document.documentElement.removeAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
   document.body.replaceChildren();
 });
 
@@ -170,7 +182,112 @@ describe('audio-soundscape browser flag (#178)', () => {
       () => {
         expect(captionsPanel.textContent).toContain('Discovery');
       },
+      // The sting loads lazily; in the full web run on a software GPU that takes over 1 s.
+      { interval: 5, timeout: 15_000 },
+    );
+  });
+
+  it('runs audio-soundscape by default on bare /, exposes HUD mute + captions toggles with persistence, and supports ?flags=no-audio-soundscape (#10443)', async () => {
+    const canvas = document.createElement('canvas');
+    const message = document.createElement('div');
+    document.body.append(canvas, message);
+
+    const workers: WorkerFactory = (kind) => new FakeWorker(kind) as unknown as Worker;
+
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: {
+          pathname: '/',
+          search: '?telemetry=off',
+          hash: '',
+        },
+        history: { replaceState: () => {}, state: null },
+        workers,
+        hasWebGPU: true,
+        workerFlags: [],
+        dev: false,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag, soundscapeFlag],
+    );
+
+    await expect(sk.app.started).resolves.toBe(true);
+    await expect(sk.applied).resolves.toBe(true);
+    expect(sk.flags.map((f) => f.name)).toContain(AUDIO_SOUNDSCAPE_FLAG);
+
+    const captionsPanel = await vi.waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+        const mute = el?.querySelector<HTMLButtonElement>('.aw-cap-mute');
+        const toggle = el?.querySelector<HTMLButtonElement>('.aw-cap-toggle');
+        if (!el || !mute || !toggle) throw new Error('waiting for mute and caption controls');
+        return { el, mute, toggle };
+      },
       { interval: 5 },
     );
+
+    expect(captionsPanel.mute.getAttribute('aria-pressed')).toBe('false');
+    expect(captionsPanel.mute.textContent).toBe('Sound: On');
+    expect(captionsPanel.toggle.getAttribute('aria-pressed')).toBe('true');
+
+    captionsPanel.mute.click();
+    expect(captionsPanel.mute.getAttribute('aria-pressed')).toBe('true');
+    expect(captionsPanel.mute.textContent).toBe('Sound: Muted');
+    expect(localStorage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe('muted');
+
+    // Directional captions continue working even while sound is muted.
+    document.dispatchEvent(
+      new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
+        detail: { kind: 'rim-shear', label: 'Rim-wall shear', direction: 'left' },
+      }),
+    );
+    expect(captionsPanel.el.textContent).toContain('Rim-wall shear');
+
+    sk.stop();
+    sk = undefined;
+    document.body.replaceChildren();
+
+    const canvas2 = document.createElement('canvas');
+    const message2 = document.createElement('div');
+    document.body.append(canvas2, message2);
+
+    sk = startSkeleton(
+      {
+        canvas: canvas2,
+        message: message2,
+        location: {
+          pathname: '/',
+          search: '?flags=no-audio-soundscape&telemetry=off',
+          hash: '',
+        },
+        history: { replaceState: () => {}, state: null },
+        workers,
+        hasWebGPU: true,
+        workerFlags: [],
+        dev: false,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag, soundscapeFlag],
+    );
+
+    await expect(sk.app.started).resolves.toBe(true);
+    await expect(sk.applied).resolves.toBe(true);
+    expect(sk.flags.map((f) => f.name)).not.toContain(AUDIO_SOUNDSCAPE_FLAG);
+    expect(document.documentElement.hasAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR)).toBe(false);
+    const optedOutCaptions = await vi.waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+        if (!el) throw new Error('waiting for dormant audio-captions panel');
+        return el;
+      },
+      { interval: 5 },
+    );
+    expect(optedOutCaptions.childElementCount).toBe(0);
   });
 });

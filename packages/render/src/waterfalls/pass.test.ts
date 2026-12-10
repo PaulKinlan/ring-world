@@ -17,7 +17,11 @@ import {
   buildBillboardOctagonMesh,
   buildWaterfallsShaderWgsl,
   createWaterfallsPass,
+  isWaterfallOnOneillWindow,
+  WATERFALLS_HDR_CAP,
+  WATERFALLS_SHADER_F16_WGSL,
   WATERFALLS_SHADER_WGSL,
+  waterfallsOneillBandPairCount,
 } from './pass.ts';
 import { buildRibbonMesh, ribbonLipOverlapM, ribbonPlungeSinkM } from './ribbon.ts';
 import waterfallsBodyWgsl from './waterfalls.wgsl?raw';
@@ -478,9 +482,9 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     ][0];
     expect(thrownAtt?.view).toBeUndefined();
 
-    // 6. WGSL guards pow(0, non-int) UB, depthTex dims > 0, and wallDist / max(absDy, 1e-9) (#1571).
-    expect(waterfallsBodyWgsl).toContain('pow(max(v, 1e-6), 1.85)');
-    expect(waterfallsBodyWgsl).toContain('pow(max(backDot, 1e-6), 2.5)');
+    // 6. WGSL eliminates pow(0, non-int) UB cleanly via exp2/log2 + algebraic x^2.5, guards depthTex dims > 0, and wallDist / max(absDy, 1e-9) (#1571).
+    expect(waterfallsBodyWgsl).toContain('exp2(log2(max(v, 1e-6)) * 1.85)');
+    expect(waterfallsBodyWgsl).toContain('backDot * backDot * sqrt(backDot)');
     expect(waterfallsBodyWgsl).toContain('if (dims.x <= 0 || dims.y <= 0)');
     expect(waterfallsBodyWgsl).toContain('wallDist / max(absDy, 1e-9)');
 
@@ -683,5 +687,433 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     expect(waterfallsBodyWgsl).toContain('let accumLight = mistBaseCol * accumWeight;');
     expect(waterfallsBodyWgsl).toContain('localAndDrift: vec4<f32>');
     expect(waterfallsBodyWgsl).toContain('let cXY = dot(roLocal.xy, roLocal.xy) - 0.8836;');
+    expect(waterfallsBodyWgsl).toContain('fn evalMistRainbow(');
+    expect(waterfallsBodyWgsl).toContain('fn evalWarmMistRim(');
+    expect(waterfallsBodyWgsl).toContain('let accelStretch = 1.0 / (1.0 + 0.52 * vDown);');
+    expect(waterfallsBodyWgsl).toContain('let ledgeBurst =');
+    expect(waterfallsBodyWgsl).toContain('let plumeCurl =');
+    // Preserve #2439 shader-f16 snippet replacement and Phase 3 Metal 3 noise/loop guards cleanly.
+    expect(buildWaterfallsShaderWgsl(false)).toContain('alias wf16 = f32;');
+    expect(buildWaterfallsShaderWgsl(false).startsWith('enable f16;\n')).toBe(false);
+    expect(buildWaterfallsShaderWgsl(true)).toContain('enable f16;');
+    expect(buildWaterfallsShaderWgsl(true)).toContain('alias wf16 = f16;');
+    expect(buildWaterfallsShaderWgsl(true)).toContain('let ndotl16 = max(dot(vec3<f16>(pertN)');
+    expect(waterfallsBodyWgsl).toContain('radialFalloff * densityScale <= 0.002');
+    expect(waterfallsBodyWgsl).toContain('if (basePlumeMask > 0.0)');
+  });
+
+  it('freezes animation time and packs reducedMotion flag into camForward.w without altering lighting', async () => {
+    const fake = makeFakeDevice();
+    const feat = buildWaterfallPreset('cataract-300m', ring).features[0];
+    if (!feat) throw new Error('missing cataract feature');
+    const pass = createWaterfallsPass({ initialFeatures: [feat], reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    await pass.init(fake.device, ring);
+
+    const writeMock = fake.device.queue.writeBuffer as unknown as ReturnType<typeof vi.fn>;
+    const sharedEncoder = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      setVertexBuffer: () => {},
+      setIndexBuffer: () => {},
+      drawIndexed: () => {},
+    };
+    const ctx = {
+      device: fake.device,
+      encoder: {} as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      ring,
+      timeS: 123.4,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      view: {
+        ts0: feat.ts0,
+        s: feat.s - 250,
+        u: feat.u,
+        h: feat.lipH + 20,
+        yaw: 0,
+        pitch: -0.05,
+        fovRad: 1.0,
+        timeS: 123.4,
+      },
+      origin: { absS: feat.ts0 * 64 + feat.s - 250, u: feat.u, h: 0 },
+      sharedColorPass: {
+        encoder: sharedEncoder as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as FrameContext & HifiFrameContext;
+
+    pass.encode(ctx);
+    const paramsCallFrozen = writeMock.mock.calls.find(
+      (c) => (c[0] as FakeBuffer).label === 'waterfalls.params',
+    );
+    expect(paramsCallFrozen).toBeDefined();
+    const frozenFloats = new Float32Array(
+      paramsCallFrozen?.[2] as ArrayBuffer,
+      paramsCallFrozen?.[3] as number,
+      (paramsCallFrozen?.[4] as number) / 4,
+    );
+    expect(frozenFloats[15]).toBe(0); // slab1.w animTimeS frozen
+    expect(frozenFloats[51]).toBe(1); // camForward.w reducedMotion active
+
+    writeMock.mockClear();
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    pass.encode(ctx);
+    const paramsCallLive = writeMock.mock.calls.find(
+      (c) => (c[0] as FakeBuffer).label === 'waterfalls.params',
+    );
+    const liveFloats = new Float32Array(
+      paramsCallLive?.[2] as ArrayBuffer,
+      paramsCallLive?.[3] as number,
+      (paramsCallLive?.[4] as number) / 4,
+    );
+    expect(liveFloats[15]).toBeCloseTo(123.4, 3);
+    expect(liveFloats[51]).toBe(0);
+    pass.destroy();
+  });
+
+  it('coalesces into read-only-depth sharedColorPass with WF_HW_DEPTH=1, uses standalone ro-depth, and keeps zero discard (#736)', async () => {
+    // 1. WGSL invariants: WF_HW_DEPTH override, zero discard in fsVolume & only !WF_HW_DEPTH fallback discards, exp2, deferred mistBaseCol.
+    expect(waterfallsBodyWgsl).toContain('override WF_HW_DEPTH: bool = false;');
+    const fsVolumeSrc = waterfallsBodyWgsl.slice(
+      waterfallsBodyWgsl.indexOf('fn fsVolume('),
+      waterfallsBodyWgsl.indexOf('struct BillboardVIn'),
+    );
+    expect(fsVolumeSrc).not.toMatch(/\bdiscard\s*;/);
+    // Every remaining discard is strictly inside a `!WF_HW_DEPTH` branch (eliminated by Tint when WF_HW_DEPTH=1).
+    for (const m of waterfallsBodyWgsl.matchAll(/\bdiscard\s*;/g)) {
+      const idx = m.index ?? 0;
+      expect(waterfallsBodyWgsl.slice(Math.max(0, idx - 120), idx)).toContain('!WF_HW_DEPTH');
+    }
+    expect(waterfallsBodyWgsl).toContain('exp2(-stepTau * 1.44269504)');
+    expect(waterfallsBodyWgsl).toContain('exp2(-max(0.0, q.z + 0.45) * 2.01977306)');
+    expect(waterfallsBodyWgsl.indexOf('let mistBaseCol =')).toBeGreaterThan(
+      waterfallsBodyWgsl.indexOf('transmittance = transmittance * stepT;'),
+    );
+
+    const feat = buildWaterfallPreset('cataract-300m', ring).features[0];
+    if (!feat) throw new Error('missing cataract feature');
+
+    const pipeDescs: Array<Record<string, unknown>> = [];
+    const deferreds: Array<{ resolve: (p: GPURenderPipeline) => void }> = [];
+    const fake = makeFakeDevice();
+    let nextId = 1;
+    const createPipeMock = vi.fn((desc: Record<string, unknown>) => {
+      pipeDescs.push(desc);
+      const id = nextId++;
+      if (id <= 3) return Promise.resolve({ id } as unknown as GPURenderPipeline);
+      return new Promise<GPURenderPipeline>((resolve) => {
+        deferreds.push({ resolve });
+      });
+    });
+    (fake.device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync =
+      createPipeMock;
+
+    const pass = createWaterfallsPass({ initialFeatures: [feat] });
+    await pass.init(fake.device, ring);
+    expect(createPipeMock).toHaveBeenCalledTimes(3);
+
+    const usedSharedPipes: unknown[] = [];
+    const sharedCalls: string[] = [];
+    const sharedEncoder = {
+      setViewport(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`vp:${x},${y},${w},${h}`);
+      },
+      setScissorRect(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`sc:${x},${y},${w},${h}`);
+      },
+      setBindGroup: vi.fn(),
+      setPipeline: vi.fn((p: unknown) => {
+        usedSharedPipes.push(p);
+      }),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    const openedDescs: GPURenderPassDescriptor[] = [];
+    let shouldThrow = false;
+    const beginRenderPass = vi.fn((desc: GPURenderPassDescriptor) => {
+      openedDescs.push(desc);
+      return {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setBindGroup: vi.fn(),
+        setPipeline: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(() => {
+          if (shouldThrow) throw new Error('ro-depth draw throw');
+        }),
+        end: vi.fn(),
+      };
+    });
+
+    const depthView = { tag: 'depth' } as unknown as GPUTextureView;
+    const colorView = { tag: 'color' } as unknown as GPUTextureView;
+    const baseCtx: HifiFrameContext = {
+      device: fake.device,
+      encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
+      colorView,
+      depthView,
+      frameUniforms: {} as GPUBuffer,
+      ring,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      timeS: 1,
+      view: {
+        ts0: feat.ts0,
+        s: feat.s - 300,
+        u: feat.u,
+        h: feat.lipH - feat.dropM * 0.5,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.0,
+        timeS: 1,
+        mode: 0,
+      },
+      origin: { absS: feat.ts0 * 64 + feat.s - 300, u: feat.u, h: 0 },
+    } as unknown as HifiFrameContext;
+
+    // Guards: missing frameUniforms/depthView/beginRenderPass skip cleanly with zero draw calls.
+    pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+    pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+    pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+    expect(beginRenderPass).toHaveBeenCalledTimes(0);
+
+    // Frame 1 on ro-depth sharedColorPass warms ro-depth triplet (depthCompare:'greater', WF_HW_DEPTH:1)
+    // and falls back safely to standalone depthless pass until async compilation finishes.
+    const roSharedCtx: HifiFrameContext = {
+      ...baseCtx,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
+    };
+    pass.encode(roSharedCtx);
+    expect(beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(openedDescs[0]?.depthStencilAttachment).toBeUndefined();
+    expect(createPipeMock).toHaveBeenCalledTimes(6);
+    for (let i = 3; i < 6; i++) {
+      const ds = pipeDescs[i]?.depthStencil as GPUDepthStencilState | undefined;
+      const fc = (pipeDescs[i]?.fragment as { constants?: Record<string, number> } | undefined)
+        ?.constants;
+      expect(ds).toEqual({
+        format: 'depth32float',
+        depthWriteEnabled: false,
+        depthCompare: 'greater',
+      });
+      expect(fc?.WF_HW_DEPTH).toBe(1);
+    }
+
+    // Resolve ro-depth triplet -> Frame 2 coalesces into ro-depth sharedColorPass with 0 beginRenderPass calls!
+    deferreds[0]?.resolve({ id: 201 } as unknown as GPURenderPipeline);
+    deferreds[1]?.resolve({ id: 202 } as unknown as GPURenderPipeline);
+    deferreds[2]?.resolve({ id: 203 } as unknown as GPURenderPipeline);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    pass.encode(roSharedCtx);
+    expect(beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(sharedCalls[0]).toBe('vp:0,0,1280,720');
+    expect(sharedCalls[1]).toBe('sc:0,0,1280,720');
+    expect(usedSharedPipes).toContainEqual({ id: 201 });
+
+    // Standalone pass now uses read-only depthStencilAttachment and clears both attachment views on throw.
+    shouldThrow = true;
+    expect(() => pass.encode(baseCtx)).toThrow(/ro-depth draw throw/);
+    expect(beginRenderPass).toHaveBeenCalledTimes(2);
+    const roDesc = openedDescs[1];
+    expect(roDesc?.depthStencilAttachment?.depthReadOnly).toBe(true);
+    expect(roDesc?.depthStencilAttachment?.view).toBeUndefined();
+    expect([...(roDesc?.colorAttachments ?? [])][0]?.view).toBeUndefined();
+
+    pass.destroy();
+  });
+
+  it('exposes pow-free WGSL, wfClampHdr, prebuilt F16, race-free usingF16, waitForPendingPipelines, and Option B glass-bay exclusion', async () => {
+    expect(WATERFALLS_HDR_CAP).toBe(16);
+    expect(WATERFALLS_SHADER_F16_WGSL).toBe(buildWaterfallsShaderWgsl(true));
+    expect(WATERFALLS_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(WATERFALLS_SHADER_WGSL).toContain('const WATERFALLS_HDR_CAP: f32 = 16.0;');
+    expect(WATERFALLS_SHADER_WGSL).toContain('fn wfClampHdr(');
+    expect(WATERFALLS_SHADER_F16_WGSL).toContain('fn wfClampHdr(');
+
+    for (const src of [WATERFALLS_SHADER_WGSL, WATERFALLS_SHADER_F16_WGSL]) {
+      const stripped = src.replace(/\/\/[^\n]*/g, '');
+      expect(stripped).not.toMatch(/\bpow\s*\(/);
+      expect(stripped).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(stripped).not.toContain('meta:');
+    }
+
+    // 1. O'Neill Option B 3L+3W multi-tile absS(pos) glass-bay normalization (even 6, odd 3, omitted bands).
+    const openRing = ringSpecFromName('wf-open', presets.small).spec;
+    const optionARing = { ...openRing, ends: 'caps' as const, bands: 1 };
+    const optionB6 = { ...openRing, ends: 'caps' as const, bands: 6 };
+    const optionB3 = { ...openRing, ends: 'caps' as const, bands: 3 };
+    const optionBDefaulted = {
+      ...openRing,
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    expect(waterfallsOneillBandPairCount(openRing)).toBe(0);
+    expect(waterfallsOneillBandPairCount(optionARing)).toBe(0);
+    expect(waterfallsOneillBandPairCount(optionB6)).toBe(3);
+    expect(waterfallsOneillBandPairCount(optionB3)).toBe(3);
+    expect(waterfallsOneillBandPairCount(optionBDefaulted)).toBe(3);
+
+    const C = openRing.circumferenceM;
+    // With 3 pairs (6 strips): strip 0 is land [0, 1/6), strip 1 is window [1/6, 2/6).
+    const landAbsS = C * (0.5 / 6);
+    const windowAbsS = C * (1.5 / 6);
+    const landPos = {
+      ts0: Math.floor(landAbsS / 64),
+      s: landAbsS - Math.floor(landAbsS / 64) * 64,
+    };
+    const winPos = {
+      ts0: Math.floor(windowAbsS / 64),
+      s: windowAbsS - Math.floor(windowAbsS / 64) * 64,
+    };
+    expect(isWaterfallOnOneillWindow(openRing, winPos)).toBe(false);
+    expect(isWaterfallOnOneillWindow(optionARing, winPos)).toBe(false);
+    expect(isWaterfallOnOneillWindow(optionB6, landPos)).toBe(false);
+    expect(isWaterfallOnOneillWindow(optionB6, winPos)).toBe(true);
+    expect(isWaterfallOnOneillWindow(optionB3, winPos)).toBe(true);
+    expect(isWaterfallOnOneillWindow(optionBDefaulted, winPos)).toBe(true);
+    // Multi-tile negative/wrapped absS parity.
+    const wrappedWinAbsS = windowAbsS + C;
+    expect(
+      isWaterfallOnOneillWindow(optionB6, {
+        ts0: Math.floor(wrappedWinAbsS / 64),
+        s: wrappedWinAbsS - Math.floor(wrappedWinAbsS / 64) * 64,
+      }),
+    ).toBe(true);
+
+    // 2. Race-free usingF16, pendingSpecializedPipelineCount / waitForPendingPipelines, and Option B encode filtering.
+    const deferreds: Array<{ resolve: (p: GPURenderPipeline) => void }> = [];
+    let nextPipeId = 0;
+    const makeDev = (hasF16: boolean, deferSpec = false) =>
+      ({
+        features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
+          const id = ++nextPipeId;
+          if (deferSpec && desc.depthStencil) {
+            return new Promise<GPURenderPipeline>((resolve) => {
+              deferreds.push({ resolve });
+            });
+          }
+          return Promise.resolve({ id } as unknown as GPURenderPipeline);
+        },
+        createBuffer: () => ({ destroy: vi.fn() }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: vi.fn() },
+      }) as unknown as GPUDevice;
+
+    const pass = createWaterfallsPass();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    await pass.init(makeDev(false), openRing);
+    expect(pass.usingF16).toBe(false);
+
+    const devF16 = makeDev(true, true);
+    await pass.init(devF16, optionB6);
+    expect(pass.usingF16).toBe(true);
+
+    const baseFeat = buildWaterfallPreset('cataract-300m', optionB6).features[0];
+    if (!baseFeat) throw new Error('missing cataract-300m preset feature');
+    const winFeat = {
+      ...baseFeat,
+      id: 'wf-on-window',
+      ts0: winPos.ts0,
+      s: winPos.s,
+      u: 0,
+      lipH: 180,
+      dropM: 90,
+      widthM: 32,
+    };
+    const landFeat = {
+      ...winFeat,
+      id: 'wf-on-land',
+      ts0: landPos.ts0,
+      s: landPos.s,
+    };
+
+    const drawCalls: number[] = [];
+    const makeCtx = (camPos: { ts0: number; s: number }) =>
+      ({
+        device: devF16,
+        encoder: {
+          beginRenderPass: () => ({
+            setViewport: vi.fn(),
+            setScissorRect: vi.fn(),
+            setBindGroup: vi.fn(),
+            setPipeline: vi.fn(),
+            setVertexBuffer: vi.fn(),
+            setIndexBuffer: vi.fn(),
+            drawIndexed: (_idx: number, inst: number) => drawCalls.push(inst),
+            end: vi.fn(),
+          }),
+        },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        ring: optionB6,
+        timeS: 1,
+        view: {
+          ts0: camPos.ts0,
+          s: camPos.s - 300,
+          u: 0,
+          h: 140,
+          yaw: 0,
+          pitch: 0,
+          fovRad: 1.0,
+          timeS: 1,
+          mode: 0,
+        },
+        origin: { absS: camPos.ts0 * 64 + camPos.s - 300, u: 0, h: 0 },
+      }) as unknown as FrameContext;
+
+    // Waterfall on Option B glass window strip is excluded with 0 GPU draws!
+    pass.setFeatures([winFeat]);
+    pass.encode(makeCtx(winPos));
+    expect(pass.stats.drawnRibbons).toBe(0);
+    expect(pass.stats.excludedOptionB).toBe(1);
+    expect(drawCalls).toHaveLength(0);
+
+    // Waterfall on Option B land strip draws normally and tracks ro-depth async pipeline settlement!
+    pass.setFeatures([landFeat]);
+    pass.encode(makeCtx(landPos));
+    expect(pass.stats.drawnRibbons).toBe(1);
+    expect(pass.stats.excludedOptionB).toBe(0);
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    expect(deferreds).toHaveLength(3);
+
+    let settled = false;
+    const waitP = pass.waitForPendingPipelines().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    for (const d of deferreds) d.resolve({ id: 999 } as unknown as GPURenderPipeline);
+    await waitP;
+    expect(settled).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    await pass.waitForPendingPipelines();
   });
 });

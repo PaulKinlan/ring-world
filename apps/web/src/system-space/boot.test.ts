@@ -1,3 +1,4 @@
+import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
@@ -12,12 +13,31 @@ import {
   type UniverseChartPanelDetail,
 } from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
-import { attachSystemSpace, shouldIgnoreSystemSpaceHotkey } from './boot.ts';
+import {
+  attachSystemSpace,
+  computeSafeInterRingSpawn,
+  SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT,
+  SYSTEM_SPACE_V3_CSS,
+  shouldIgnoreSystemSpaceHotkey,
+} from './boot.ts';
+import {
+  evaluateSystemSpaceJumpSequence,
+  formatSystemSpaceCraftRegime,
+  normalizeSystemSpaceOptionBBandPairs,
+  resolveSystemSpaceOneillExterior,
+  SYSTEM_SPACE_ONEILL_MIRROR_BANK_DEG,
+  sanitizeSystemSpaceCraftEnvelope,
+} from './jump-sequence.ts';
 import {
   attachSystemSpaceRenderBridge,
   createSystemSpaceSender,
   type SystemSpaceRenderSnapshot,
 } from './render-bridge.ts';
+import {
+  DiscoveredUniverseStore,
+  MAX_UNIVERSE_STORAGE_BYTES,
+  UNIVERSE_STORE_KEY,
+} from './store.ts';
 
 function fakeDoc(): {
   doc: Document;
@@ -247,15 +267,34 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
     hooks.onPasses?.([fakePass], spec);
 
     const sender = createSystemSpaceSender(channel.port1);
-    sender.send(rk, { active: true, blendAlpha: 0.75, camStarPosM: [1, 2, 3] }, true);
-    await new Promise((r) => setTimeout(r, 10));
-    expect(applied.some((s) => s?.active === true && s.blendAlpha === 0.75)).toBe(true);
-    expect(reducedFlags).toContain(true);
+    const sendAndWait = async (emit: () => void): Promise<void> => {
+      let delivered = false;
+      const onMessage = (): void => {
+        delivered = true;
+      };
+      channel.port2.addEventListener('message', onMessage, { once: true });
+      try {
+        emit();
+        await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+      } finally {
+        channel.port2.removeEventListener('message', onMessage);
+      }
+    };
+    try {
+      await sendAndWait(() => {
+        sender.send(rk, { active: true, blendAlpha: 0.75, camStarPosM: [1, 2, 3] }, true);
+      });
+      expect(applied.some((s) => s?.active === true && s.blendAlpha === 0.75)).toBe(true);
+      expect(reducedFlags).toContain(true);
 
-    sender.clear(rk);
-    await new Promise((r) => setTimeout(r, 10));
-    expect(applied[applied.length - 1]).toBeNull();
-    sender.close();
+      await sendAndWait(() => {
+        sender.clear(rk);
+      });
+      expect(applied[applied.length - 1]).toBeNull();
+    } finally {
+      sender.close();
+      channel.port2.close();
+    }
   });
 
   it('wires rim-launch, dock-seal, gate-jump, and stop through attachSystemSpace audio bridge lazily', () => {
@@ -676,5 +715,527 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
     expect(Number.isFinite(snap?.shadowPhaseRad)).toBe(true);
     expect(() => ringListener?.(null)).not.toThrow();
     expect(() => ctrl.stop()).not.toThrow();
+  });
+
+  it('supports M6 v2 nearest-port launch, live Float64 orbital flight, camera basis & O’Neill mirrorDeploy streaming, spin-match, and Option B safe inter-ring spawn', () => {
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const oneillOdd = {
+      ...base,
+      name: 'island-three-banded',
+      ends: 'caps' as const,
+      bands: 3,
+      radiusM: 3_259,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      rimWallHeightM: 0,
+      spinMps: 180,
+      rotationS: 114,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const oneillEven = { ...oneillOdd, bands: 6 };
+
+    // 1. Option B safe inter-ring spawn lands squarely on Land Strip 1 center (phase 0.25) for both even=6 & odd=3
+    for (const cyl of [oneillEven, oneillOdd]) {
+      const spawn = computeSafeInterRingSpawn(cyl);
+      const absS = spawn.ts0 * 64 + spawn.s;
+      const phase = ((absS / cyl.circumferenceM) * 3) % 1;
+      expect(phase).toBeCloseTo(0.25, 2);
+    }
+
+    const { doc } = fakeDoc();
+    const winListeners = new Map<string, Set<EventListener>>();
+    const win = {
+      addEventListener(type: string, fn: EventListener) {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const renderSnaps: SystemSpaceRenderSnapshot[] = [];
+    const ctrl = attachSystemSpace(
+      {
+        spec: oneillOdd,
+        address: {
+          ring: oneillOdd.name,
+          overrides: { ends: 'caps', bands: 3 },
+          flags: [SYSTEM_SPACE_FLAG],
+        },
+        flags: [SYSTEM_SPACE_FLAG],
+        readLiveView: () => ({ tick: 1, pos: { ts0: 26, s: 44, u: 0, h: 10 }, look: [0, 0] }),
+        readCurrentView: () => ({
+          pos: { ts0: 26, s: 44, u: 0, h: 10 },
+          look: [0, 0],
+          timeS: 5,
+          mode: 'walk',
+        }),
+        onRingChange: () => () => {},
+        sim: {
+          send: () => {},
+          on: () => () => {},
+        } as unknown as NonNullable<Parameters<typeof attachSystemSpace>[0]['sim']>,
+      },
+      {
+        doc,
+        win,
+        pollMs: 0,
+        storage: null,
+        onRenderSnapshot: (s) => renderSnaps.push(s),
+      },
+    );
+
+    // 2. Launch into whole-ring-reveal streams unit orthonormal camForward/camRight/camUp + mirrorDeploy = 1
+    expect(ctrl.launchFromRimPort()).toBe(true);
+    for (let i = 0; i < Math.ceil(SYSTEM_SPACE_LAUNCH_DURATION_S / 0.25) + 1; i++) {
+      ctrl.stepFlight(0.25);
+    }
+    expect(ctrl.mode).toBe('whole-ring-reveal');
+
+    const startTelem = ctrl.getOrbitalTelemetry();
+    expect(startTelem.active).toBe(true);
+    expect(startTelem.mirrorDeploy).toBe(1);
+    const snap = renderSnaps[renderSnaps.length - 1];
+    expect(snap?.mirrorDeploy).toBe(1);
+    expect(snap?.camForward?.length).toBe(3);
+    expect(snap?.camRight?.length).toBe(3);
+    expect(snap?.camUp?.length).toBe(3);
+    const fLen = Math.hypot(
+      snap?.camForward?.[0] ?? 0,
+      snap?.camForward?.[1] ?? 0,
+      snap?.camForward?.[2] ?? 0,
+    );
+    expect(fLen).toBeCloseTo(1, 6);
+
+    // 3. Live Float64 orbital flight integrates thrust + boost + camera yaw and moves shipStarPosM
+    ctrl.setOrbitalControls({ forward: 1, strafe: 0.5, boost: true, yawRate: 0.5 });
+    for (let i = 0; i < 8; i++) ctrl.stepFlight(0.25);
+    const movedTelem = ctrl.getOrbitalTelemetry();
+    const movedDist = Math.hypot(
+      movedTelem.shipStarPosM[0] - startTelem.shipStarPosM[0],
+      movedTelem.shipStarPosM[1] - startTelem.shipStarPosM[1],
+      movedTelem.shipStarPosM[2] - startTelem.shipStarPosM[2],
+    );
+    expect(movedDist).toBeGreaterThan(100);
+
+    // 4. Assisted spin-match converges velocity back to target port spin velocity
+    ctrl.setOrbitalControls({
+      forward: 0,
+      strafe: 0,
+      boost: false,
+      matchRingSpin: true,
+    });
+    for (let i = 0; i < 20; i++) ctrl.stepFlight(0.25);
+    expect(ctrl.getOrbitalTelemetry().spinMatched).toBe(true);
+
+    // 5. Return entry glides smoothly back to on-ring dock and cleans up key listeners on stop()
+    expect(ctrl.returnToRimPort()).toBe(true);
+    for (let i = 0; i < Math.ceil(SYSTEM_SPACE_RETURN_DURATION_S / 0.25) + 1; i++) {
+      ctrl.stepFlight(0.25);
+    }
+    expect(ctrl.mode).toBe('on-ring');
+    ctrl.stop();
+    expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+    expect(winListeners.get('keyup')?.size ?? 0).toBe(0);
+    expect(winListeners.get('blur')?.size ?? 0).toBe(0);
+  });
+
+  it('supports M6 v3 craft-flight-envelope coupling across all 5 regimes, O’Neill even/odd/omitted 3L+3W 45° mirrors, additive render-event fields, body.aw-clean & forced-colors hygiene', () => {
+    const base = ringSpecFromName('salt-reef', { ringClass: 'bishop' }).spec;
+    const oneillEven = {
+      ...base,
+      name: 'island-three-even',
+      ends: 'caps' as const,
+      bands: 6,
+      radiusM: 3_259,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      rimWallHeightM: 0,
+      spinMps: 180,
+      rotationS: 114,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const oneillOdd = { ...oneillEven, name: 'island-three-odd', bands: 3 };
+    const oneillOmitted = { ...oneillEven, name: 'island-three-omitted', bands: undefined };
+
+    // 1. Even 6, odd 3, AND omitted bands on oneill-banded-v1 all normalize to 3L+3W (45° mirror bank)
+    expect(normalizeSystemSpaceOptionBBandPairs(base)).toBe(0);
+    for (const cyl of [oneillEven, oneillOdd, oneillOmitted]) {
+      expect(normalizeSystemSpaceOptionBBandPairs(cyl)).toBe(3);
+      const ext = resolveSystemSpaceOneillExterior(cyl, 'whole-ring-reveal', null);
+      expect(ext.bandPairs).toBe(3);
+      expect(ext.mirrorDeploy).toBe(1);
+      expect(ext.mirrorBankDeg).toBe(SYSTEM_SPACE_ONEILL_MIRROR_BANK_DEG);
+      expect(ext.axialZeroGActive).toBe(true);
+      expect(ext.axialCeilingM).toBe(Math.floor(cyl.radiusM * 0.85));
+      const spawn = computeSafeInterRingSpawn(cyl);
+      const phase = (((spawn.ts0 * 64 + spawn.s) / cyl.circumferenceM) * 3) % 1;
+      expect(phase).toBeCloseTo(0.25, 2);
+    }
+
+    // 2. All 5 #3410 regimes sanitize cleanly; invalid payloads return null
+    expect(sanitizeSystemSpaceCraftEnvelope(null)).toBeNull();
+    expect(sanitizeSystemSpaceCraftEnvelope({ regime: 'invalid' })).toBeNull();
+    for (const regime of [
+      'surface-aero',
+      'stratosphere-blend',
+      'exosphere-rcs',
+      'orbital-handoff',
+      'oneill-axial-lowg',
+    ] as const) {
+      const snap = sanitizeSystemSpaceCraftEnvelope({
+        regime,
+        altitudeM: 24_000,
+        aeroAuthority: 0.4,
+        rcsAuthority: 0.6,
+        localGravityG: 0.9,
+        orbitalHandoffReady: regime === 'orbital-handoff',
+      });
+      expect(snap?.regime).toBe(regime);
+      expect(formatSystemSpaceCraftRegime(regime).length).toBeGreaterThan(4);
+    }
+
+    // 3. Passive WeakSet doc->win deduplicated craft-flight-envelope listener + additive render fields
+    const { doc, listeners: docListeners } = fakeDoc();
+    const winListeners = new Map<string, Set<EventListener>>();
+    const win = {
+      addEventListener(type: string, fn: EventListener) {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const ringCallbacks: Array<(next: unknown) => void> = [];
+    const renderSnaps: SystemSpaceRenderSnapshot[] = [];
+    const ctrl = attachSystemSpace(
+      {
+        spec: base,
+        address: { ring: base.name, overrides: {}, flags: [SYSTEM_SPACE_FLAG] },
+        flags: [SYSTEM_SPACE_FLAG],
+        readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 10, u: 0, h: 10 }, look: [0, 0] }),
+        readCurrentView: () => ({
+          pos: { ts0: 0, s: 10, u: 0, h: 10 },
+          look: [0, 0],
+          timeS: 0,
+          mode: 'walk',
+        }),
+        onRingChange: (cb) => {
+          ringCallbacks.push(cb as (next: unknown) => void);
+          return () => {
+            ringCallbacks.length = 0;
+          };
+        },
+        sim: {
+          send: () => {},
+          on: () => () => {},
+        } as unknown as NonNullable<Parameters<typeof attachSystemSpace>[0]['sim']>,
+      },
+      {
+        doc,
+        win,
+        pollMs: 0,
+        storage: null,
+        onRenderSnapshot: (s) => renderSnaps.push(s),
+      },
+    );
+
+    // Idle on open ring -> jump sequence strip hidden
+    expect(ctrl.getJumpSequenceStatus().visible).toBe(false);
+
+    // Same Event object bubbling doc -> win updates state exactly once
+    const beforeCount = renderSnaps.length;
+    const handoffEv = {
+      detail: {
+        regime: 'orbital-handoff',
+        altitudeM: 50_200,
+        aeroAuthority: 0,
+        rcsAuthority: 1,
+        localGravityG: 0.96,
+        orbitalHandoffReady: true,
+        isOneillCylinder: false,
+        ceilingExceeded: false,
+        overOptionBWindow: false,
+        landingSafe: true,
+        landingWarning: null,
+      },
+    } as unknown as Event;
+    for (const fn of [...(docListeners.get(SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT) ?? [])])
+      fn(handoffEv);
+    for (const fn of [...(winListeners.get(SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT) ?? [])])
+      fn(handoffEv);
+    expect(renderSnaps.length).toBe(beforeCount + 1);
+    expect(ctrl.craftEnvelope?.regime).toBe('orbital-handoff');
+    const latestSnap = renderSnaps[renderSnaps.length - 1];
+    expect(latestSnap?.orbitalHandoffReady).toBe(true);
+    expect(latestSnap?.craftRegime).toBe('orbital-handoff');
+    expect(latestSnap?.plumeClimbPhase).toBe('pre-handoff');
+    expect(latestSnap?.gateApproach01).toBeGreaterThan(0);
+
+    // Ring change to O'Neill Option B with omitted bands clears stale envelope & exposes 3L+3W 45° mirrors
+    for (const cb of ringCallbacks) cb({ spec: oneillOmitted });
+    expect(ctrl.craftEnvelope).toBeNull();
+    const oneillSnap = renderSnaps[renderSnaps.length - 1];
+    expect(oneillSnap?.oneillBandPairs).toBe(3);
+    expect(oneillSnap?.mirrorDeploy).toBe(1);
+    expect(oneillSnap?.mirrorBankDeg).toBe(45);
+    expect(oneillSnap?.axialZeroGRadiusM).toBe(oneillOmitted.radiusM);
+
+    const seq = evaluateSystemSpaceJumpSequence({
+      spec: oneillOmitted,
+      mode: 'rim-launch',
+      launchArcProgress: 0.5,
+      gateNearby: true,
+      nearestPortDistM: 12_000,
+      spinMatched: false,
+      envelope: null,
+    });
+    expect(seq.plumePhase).toBe('plume-burn');
+    expect(seq.badgeState).toBe('climb');
+
+    // Hotkey Clean View (body.aw-clean) & IME (isComposing / keyCode 229) guards
+    const cleanBodyDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+    } as unknown as Document;
+    expect(
+      shouldIgnoreSystemSpaceHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: true,
+          target: null,
+        },
+        cleanBodyDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSystemSpaceHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: true,
+          isComposing: true,
+          target: null,
+        },
+        doc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSystemSpaceHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: true,
+          keyCode: 229,
+          target: null,
+        },
+        doc,
+      ),
+    ).toBe(true);
+
+    // CSS hygiene: zero !important, body.aw-clean, full forced-colors separation
+    expect(SYSTEM_SPACE_V3_CSS).not.toContain('!important');
+    expect(SYSTEM_SPACE_V3_CSS).toContain('body.aw-clean .aw-ss-v3-strip');
+    expect(SYSTEM_SPACE_V3_CSS).toContain('ButtonFace');
+    expect(SYSTEM_SPACE_V3_CSS).toContain('GrayText');
+
+    // stop() detaches all listeners cleanly
+    ctrl.stop();
+    expect(docListeners.get(SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
+    expect(winListeners.get(SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
+    expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+  });
+
+  it('hardens Option A/open-ring gates, prototype/array payload sanitization, store payload cap, and v4 mobile/Clean View/forced-colors CSS invariants', () => {
+    const base = ringSpecFromName('salt-reef', { ringClass: 'bishop' }).spec;
+
+    // 1. Explicit Option A (bands: 1) AND open rings (ends !== 'caps') NEVER return 3L+3W even on oneill-banded-v1
+    const explicitOptionA = {
+      ...base,
+      ends: 'caps' as const,
+      bands: 1,
+      generator: 'oneill-banded-v1' as const,
+    };
+    expect(normalizeSystemSpaceOptionBBandPairs(explicitOptionA)).toBe(0);
+    const optionAExt = resolveSystemSpaceOneillExterior(explicitOptionA, 'on-ring', null);
+    expect(optionAExt.isOneillCylinder).toBe(true);
+    expect(optionAExt.bandPairs).toBe(0);
+    expect(optionAExt.mirrorDeploy).toBe(0);
+    expect(optionAExt.mirrorBankDeg).toBe(0);
+
+    const openRingWithBandedGen = {
+      ...base,
+      ends: 'rim' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1' as const,
+    };
+    expect(normalizeSystemSpaceOptionBBandPairs(openRingWithBandedGen)).toBe(0);
+    const openExt = resolveSystemSpaceOneillExterior(openRingWithBandedGen, 'on-ring', null);
+    expect(openExt.isOneillCylinder).toBe(false);
+    expect(openExt.bandPairs).toBe(0);
+    expect(openExt.mirrorDeploy).toBe(0);
+
+    // NaN bands on closed ends:'caps' + mixed-case ' ONEILL-BANDED-V1 ' defaults cleanly to 3 pairs
+    const nanBandedCaps = {
+      ...base,
+      ends: 'caps' as const,
+      bands: Number.NaN,
+      generator: ' ONEILL-BANDED-V1 ' as RingSpec['generator'],
+    };
+    expect(normalizeSystemSpaceOptionBBandPairs(nanBandedCaps)).toBe(3);
+
+    // 2. Prototype-chain & array payloads rejected/isolated in sanitizeSystemSpaceCraftEnvelope
+    const arrWithRegime = Object.assign([], { regime: 'orbital-handoff', altitudeM: 60_000 });
+    expect(sanitizeSystemSpaceCraftEnvelope(arrWithRegime)).toBeNull();
+    const protoDetail = Object.create({
+      regime: 'orbital-handoff',
+      altitudeM: 55_000,
+      orbitalHandoffReady: true,
+    });
+    expect(sanitizeSystemSpaceCraftEnvelope(protoDetail)).toBeNull();
+    const ownRegimeProtoFields = Object.assign(
+      Object.create({
+        altitudeM: 99_999,
+        orbitalHandoffReady: true,
+        landingSafe: false,
+        landingWarning: 'inherited-spoof',
+      }),
+      { regime: 'surface-aero' },
+    );
+    const cleanSnap = sanitizeSystemSpaceCraftEnvelope(ownRegimeProtoFields);
+    expect(cleanSnap).not.toBeNull();
+    expect(cleanSnap?.altitudeM).toBe(0);
+    expect(cleanSnap?.orbitalHandoffReady).toBe(false);
+    expect(cleanSnap?.landingSafe).toBe(true);
+    expect(cleanSnap?.landingWarning).toBeNull();
+
+    // 3. DiscoveredUniverseStore caps oversized raw storage blobs & supports /w/ addresses safely
+    const bigRaw = JSON.stringify([
+      {
+        id: 'oversized-ring',
+        name: 'Oversized Ring',
+        starClass: 'yellow',
+        ringClass: 'great',
+        address: `/r/${'a'.repeat(MAX_UNIVERSE_STORAGE_BYTES + 128)}`,
+      },
+    ]);
+    expect(bigRaw.length).toBeGreaterThan(MAX_UNIVERSE_STORAGE_BYTES);
+    const oversizedStore = new DiscoveredUniverseStore({
+      getItem: (k) => (k === UNIVERSE_STORE_KEY ? bigRaw : null),
+      setItem: () => {},
+    });
+    expect(oversizedStore.find('oversized-ring')).toBeNull();
+
+    const validRaw = JSON.stringify([
+      {
+        id: 'shared-oasis',
+        name: 'Shared Oasis',
+        starClass: 'white',
+        ringClass: 'orbital',
+        address: '/w/shared-oasis?class=orbital',
+        gateLinked: true,
+        discovered: true,
+      },
+      {
+        id: 'unsafe-addr',
+        name: 'Unsafe Addr',
+        address: 'javascript:alert(1)',
+      },
+    ]);
+    const safeStore = new DiscoveredUniverseStore({
+      getItem: (k) => (k === UNIVERSE_STORE_KEY ? validRaw : null),
+      setItem: () => {},
+    });
+    expect(safeStore.find('shared-oasis')?.address).toBe('/w/shared-oasis?class=orbital');
+    expect(safeStore.find('unsafe-addr')?.address).toBe('/r/unsafe-addr');
+
+    // 4. Prototype-spoofed / array UNIVERSE_CHART_ACTION_EVENT payloads are ignored safely
+    const { doc } = fakeDoc();
+    const ringUpdates: unknown[] = [];
+    const ctrl = attachSystemSpace(
+      {
+        spec: base,
+        address: { ring: base.name, overrides: {}, flags: [SYSTEM_SPACE_FLAG] },
+        flags: [SYSTEM_SPACE_FLAG],
+        readLiveView: () => ({ tick: 1, pos: { ts0: 1e305, s: 12, u: 0, h: 10 }, look: [0, 0] }),
+        readCurrentView: () => ({
+          pos: { ts0: 1e305, s: 12, u: 0, h: 10 },
+          look: [0, 0],
+          timeS: 4,
+          mode: 'walk',
+        }),
+        onRingChange: () => () => {},
+        sim: { send: () => {}, on: () => () => {} } as unknown as NonNullable<
+          Parameters<typeof attachSystemSpace>[0]['sim']
+        >,
+        updateRing: (next) => ringUpdates.push(next),
+      },
+      { doc, pollMs: 0, storage: null },
+    );
+    const protoAction = Object.create({ action: 'jump-system', systemId: 'pale-span' });
+    doc.dispatchEvent(new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, { detail: protoAction }));
+    doc.dispatchEvent(
+      new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, {
+        detail: Object.assign([], { action: 'jump-system', systemId: 'pale-span' }),
+      }),
+    );
+    expect(ringUpdates).toHaveLength(0);
+    // Extreme ts0 = 1e305 produces finite orbital telemetry without NaN
+    expect(ctrl.launchFromRimPort()).toBe(true);
+    ctrl.stepFlight(0.25);
+    const extremeTelem = ctrl.getOrbitalTelemetry();
+    expect(extremeTelem.shipStarPosM.every(Number.isFinite)).toBe(true);
+    expect(extremeTelem.shipStarVelMps.every(Number.isFinite)).toBe(true);
+    ctrl.stop();
+
+    // 5. CSS v4 hygiene: all 5 Clean View selectors (strip & dialog), mobile clamp, HUD yields, forced-color-adjust: auto last
+    expect(SYSTEM_SPACE_V3_CSS).not.toContain('!important');
+    for (const sel of [
+      'html.aw-clean .aw-ss-v3-strip',
+      'body.aw-clean .aw-ss-v3-strip',
+      '.aw-clean .aw-ss-v3-strip',
+      '.aw-ui.aw-clean .aw-ss-v3-strip',
+      'body:has(.aw-ui.aw-clean) .aw-ss-v3-strip',
+      'html.aw-clean dialog.aw-uchart-dialog',
+      'body.aw-clean dialog.aw-uchart-dialog',
+      '.aw-clean dialog.aw-uchart-dialog',
+      '.aw-ui.aw-clean dialog.aw-uchart-dialog',
+      'body:has(.aw-ui.aw-clean) dialog.aw-uchart-dialog',
+      ':where(body:has(.aw-live-presence:not([hidden]))) dialog.aw-uchart-dialog',
+      ':where(body:has(.aw-p-tool-dock:not([hidden]))) dialog.aw-uchart-dialog',
+      '@media (max-width: 600px)',
+      'forced-color-adjust: auto;',
+    ]) {
+      expect(SYSTEM_SPACE_V3_CSS).toContain(sel);
+    }
+    const mobileIdx = SYSTEM_SPACE_V3_CSS.indexOf('@media (max-width: 600px)');
+    const forcedIdx = SYSTEM_SPACE_V3_CSS.indexOf('@media (forced-colors: active)');
+    expect(mobileIdx).toBeGreaterThan(-1);
+    expect(forcedIdx).toBeGreaterThan(mobileIdx);
+    const forcedBlock = SYSTEM_SPACE_V3_CSS.slice(forcedIdx);
+    expect(forcedBlock).not.toMatch(/#[0-9a-fA-F]{3,8}|rgba?\(/);
   });
 });

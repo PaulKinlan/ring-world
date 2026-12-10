@@ -16,6 +16,22 @@ export {
   type ServeJobsOptions,
   serveJobs,
 } from './job-pool.ts';
+export {
+  computeReconnectDelayMs,
+  DEFAULT_BACKOFF_BASE_MS,
+  DEFAULT_BACKOFF_JITTER,
+  DEFAULT_BACKOFF_MAX_MS,
+  DEFAULT_LINK_EWMA_ALPHA,
+  DEFAULT_LINK_WINDOW_SIZE,
+  DEFAULT_OFFLINE_TIMEOUT_THRESHOLD,
+  type LinkHealthState,
+  type LinkQualityOptions,
+  type LinkQualitySnapshot,
+  LinkQualityTracker,
+  ReconnectBackoff,
+  type ReconnectBackoffConfig,
+  type ReconnectBackoffOptions,
+} from './link-quality.ts';
 export { CancelledError, listen, type PortLike, RemoteError, TimeoutError } from './port.ts';
 export {
   type DecodedPosePacket,

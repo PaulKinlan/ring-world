@@ -8,10 +8,16 @@ export {
 } from './controller.ts';
 export {
   getWaterState,
+  isSimWaterPosInOneillWindow,
+  isSimWaterVacuumRing,
+  MAX_SIM_WATER_OPTION_B_PAIRS,
   NO_SIM_WATER_FLAG,
+  resolveSimWaterOptionBBandPairs,
   SIM_WATER_FLAG,
+  SIM_WATER_OPTION_B_MARGIN_FRAC,
   setWorldWater,
   type WaterMode,
   type WaterState,
   waterEnabled,
+  wrapSimWaterAbsS,
 } from './state.ts';

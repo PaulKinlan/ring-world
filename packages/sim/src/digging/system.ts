@@ -3,7 +3,6 @@
 // persistence hooks, and emits `obs` telemetry (task sim-digging).
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
-import { deltaPosS } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { VolumeBrushOp, VolumeChunkKey, VolumeEditResult } from '@arcward/worldgen';
 import type { System, World } from '../core/types.ts';
@@ -19,6 +18,7 @@ import {
   exportDigSnapshot,
   stageDigSnapshot,
 } from './edit-log.ts';
+import { isDigPosOnOptionBWindow, wrapDigDeltaS } from './excavation.ts';
 import { DIG_ANCHOR_OFFSET_M, type DigRayHit, digRaycastView, MAX_DIG_REACH_M } from './raycast.ts';
 import {
   diggingEnabled,
@@ -60,6 +60,7 @@ export interface ApplyDigOutcome {
     | 'cadence'
     | 'invalid-op'
     | 'out-of-reach'
+    | 'option-b-window'
     | 'no-hit'
     | 'no-change';
   readonly hit?: DigRayHit;
@@ -142,14 +143,17 @@ function applyDigOpInternal(
     dirtyChunks: [],
   };
 
-  if (!diggingEnabled(world)) return { ...empty, reason: 'disabled' };
+  if (!world || typeof world !== 'object' || !diggingEnabled(world)) {
+    return { ...empty, reason: 'disabled' };
+  }
+  const safeOpts: ApplyDigOptions = opts && typeof opts === 'object' ? opts : {};
   const ringState = syncRingWithoutAlloc(world);
   if (!ringState) return { ...empty, reason: 'no-ring' };
 
   const { ctx, rt } = ringState;
 
   if (
-    !opts.ignoreCadence &&
+    !safeOpts.ignoreCadence &&
     (!Number.isFinite(world.tick) || world.tick - rt.lastEditTick < MIN_DIG_CADENCE_TICKS)
   ) {
     return { ...empty, reason: 'cadence' };
@@ -160,7 +164,8 @@ function applyDigOpInternal(
     typeof op !== 'object' ||
     !isValidBrushKind(op.kind) ||
     !op.centre ||
-    typeof op.centre !== 'object'
+    typeof op.centre !== 'object' ||
+    Array.isArray(op.centre)
   ) {
     return { ...empty, reason: 'invalid-op' };
   }
@@ -179,17 +184,32 @@ function applyDigOpInternal(
     return { ...empty, reason: 'invalid-op' };
   }
 
-  const baseMaxReachM = resolveMaxReachM(opts.maxReachM);
+  const viewPos = world.view?.pos;
+  if (
+    !viewPos ||
+    typeof viewPos !== 'object' ||
+    !Number.isFinite(viewPos.ts0) ||
+    !Number.isFinite(viewPos.s) ||
+    !Number.isFinite(viewPos.u) ||
+    !Number.isFinite(viewPos.h)
+  ) {
+    return { ...empty, reason: 'out-of-reach' };
+  }
+
+  const baseMaxReachM = resolveMaxReachM(safeOpts.maxReachM);
   const maxReachM = baseMaxReachM + anchorReachMarginM;
-  const ds = deltaPosS(world.view.pos, centre, ctx.spec.circumferenceM);
-  const du = centre.u - world.view.pos.u;
-  const dh = centre.h - world.view.pos.h;
+  const ds = wrapDigDeltaS(viewPos, centre, ctx.spec.circumferenceM);
+  const du = centre.u - viewPos.u;
+  const dh = centre.h - viewPos.h;
   const distM = Math.hypot(ds, du, dh);
   if (!Number.isFinite(distM) || distM > maxReachM + 1e-6) {
     return { ...empty, reason: 'out-of-reach' };
   }
 
   const clampedRadius = Math.max(MIN_DIG_RADIUS_M, Math.min(MAX_DIG_RADIUS_M, radiusM));
+  if (isDigPosOnOptionBWindow(ctx.spec, centre, clampedRadius)) {
+    return { ...empty, reason: 'option-b-window' };
+  }
   const clampedStrength = Math.max(
     MIN_DIG_STRENGTH,
     Math.min(MAX_DIG_STRENGTH, op.strength ?? rt.tool.strength),
@@ -231,8 +251,8 @@ function applyDigOpInternal(
   const t0 = performance.now();
   const safeTick = Number.isFinite(world.tick) ? world.tick : 0;
   const { entry, result } = rt.log.applyEdit(ctx, store, safeOp, safeTick, {
-    author: opts.author,
-    authorKind: opts.authorKind,
+    author: safeOpts.author,
+    authorKind: safeOpts.authorKind,
   });
   applyHist.add(performance.now() - t0);
 
@@ -258,7 +278,7 @@ function applyDigOpInternal(
     rt,
     ctx,
     result.touched,
-    opts.includeGhostNeighbours ?? true,
+    safeOpts.includeGhostNeighbours ?? true,
   );
   if (dirtyChunks.length > 0) {
     obs.count('dig.dirtyChunks', dirtyChunks.length);
@@ -284,12 +304,15 @@ export function applyDigAtView(world: World, opts: ApplyDigOptions = {}): ApplyD
     result: null,
     dirtyChunks: [],
   };
-  if (!diggingEnabled(world)) return { ...empty, reason: 'disabled' };
+  if (!world || typeof world !== 'object' || !diggingEnabled(world)) {
+    return { ...empty, reason: 'disabled' };
+  }
+  const safeOpts: ApplyDigOptions = opts && typeof opts === 'object' ? opts : {};
   const ringState = syncRingWithoutAlloc(world);
   if (!ringState) return { ...empty, reason: 'no-ring' };
 
   const { ctx, rt } = ringState;
-  const maxReachM = resolveMaxReachM(opts.maxReachM);
+  const maxReachM = resolveMaxReachM(safeOpts.maxReachM);
   const hit = digRaycastView(ctx, rt.store, world.view, maxReachM);
   if (!hit.hit) {
     return { ...empty, reason: 'no-hit', hit };
@@ -322,7 +345,7 @@ export function applyDigAtView(world: World, opts: ApplyDigOptions = {}): ApplyD
   // `digAnchor` is nudged `+DIG_ANCHOR_OFFSET_M` inward along the ray past the hit surface;
   // allow that anchor offset here because `digRaycastView` already verified `hit.distM <= maxReachM`.
   const anchorMarginM = tool.kind === 'dig' ? DIG_ANCHOR_OFFSET_M + 1e-4 : 0;
-  const outcome = applyDigOpInternal(world, op, { ...opts, maxReachM }, anchorMarginM);
+  const outcome = applyDigOpInternal(world, op, { ...safeOpts, maxReachM }, anchorMarginM);
   return { ...outcome, hit };
 }
 

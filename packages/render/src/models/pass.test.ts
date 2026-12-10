@@ -8,14 +8,23 @@ import {
   MODEL_INSTANCE_FIELD as F,
   MODEL_INSTANCE_STRIDE,
   type ModelManifest,
+  type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { MODEL_MATERIAL_UNIFORM_BYTES } from './material/index.ts';
 import { MODEL_MATERIAL_GROUP, MODEL_SHADER_WGSL } from './model.wgsl.ts';
-import { ModelPass } from './pass.ts';
+import {
+  createModelPass,
+  isModelPlacementInOneillWindow,
+  MODEL_ONEILL_SEAM_MARGIN,
+  ModelPass,
+  modelOneillBandPairCount,
+} from './pass.ts';
 
 const RING: RingSpec = skyPresetById('tuned').spec;
 
@@ -468,13 +477,21 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(specCalls.length).toBe(5);
+    expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
       MM_HAS_STAIN: 0,
       MM_HAS_RUST: 0,
       MM_HAS_HEAVY: 0,
       MM_HAS_DUST: 1,
       MM_HAS_COVER: 1,
+    });
+    expect(specCalls[5]?.constants).toEqual({
+      MM_HAS_STAIN: 0,
+      MM_HAS_RUST: 0,
+      MM_HAS_HEAVY: 0,
+      MM_HAS_DUST: 1,
+      MM_HAS_COVER: 1,
+      MODEL_MACRO_ONLY: 1,
     });
 
     // Switch to pristine + bare custom province (all 5 specialization flags = 0 -> mask 0).
@@ -491,7 +508,7 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
       },
     });
     await Promise.resolve();
-    expect(specCalls.length).toBe(5);
+    expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
       MM_HAS_STAIN: 0,
       MM_HAS_RUST: 0,
@@ -504,7 +521,8 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     specCalls.length = 0;
     pass.setMaterial({ condition: 'weathered', province: 'redwold' });
     await Promise.resolve();
-    expect(specCalls.length).toBe(5);
+    await Promise.resolve();
+    expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
       MM_HAS_STAIN: 1,
       MM_HAS_RUST: 1,
@@ -520,15 +538,241 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     const ctx = gpu.makeCtx({ frameSeq: 1, prepassRan: true, sharedHasDepth: true });
     if (!ctx.sharedColorPass) throw new Error('missing sharedColorPass');
     const sharedPass = ctx.sharedColorPass.encoder;
+    const pipeSpy = vi.spyOn(sharedPass, 'setPipeline');
     const vbSpy = vi.spyOn(sharedPass, 'setVertexBuffer');
     const ibSpy = vi.spyOn(sharedPass, 'setIndexBuffer');
     const drawSpy = vi.spyOn(sharedPass, 'drawIndexed');
     pass.encode(ctx);
     expect(pass.stats.drawsLit).toBe(2);
+    expect(pipeSpy).toHaveBeenCalledTimes(2); // near bucket -> pLitEqual, distant 200m bucket -> pLitMacroEqual
     expect(vbSpy).toHaveBeenCalledTimes(1);
     expect(ibSpy).toHaveBeenCalledTimes(1);
     expect(drawSpy).toHaveBeenCalledTimes(2);
 
+    // Missing frameUniforms skips cleanly without opening a pass.
+    const beginCallsBefore = (gpu.device as unknown as { _beginCount?: number })._beginCount ?? 0;
+    pass.encode({
+      ...ctx,
+      sharedColorPass: undefined,
+      frameUniforms: undefined as unknown as GPUBuffer,
+    } as HifiFrameContext);
+    expect((gpu.device as unknown as { _beginCount?: number })._beginCount ?? 0).toBe(
+      beginCallsBefore,
+    );
+
+    // Standalone pass applies 5-arg viewport/scissor and clears attachment views even if pass.end() throws.
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const throwingPass = {
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+      end: vi.fn(() => {
+        throw new Error('end boom');
+      }),
+    };
+    const standaloneEnc = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        return throwingPass;
+      }),
+    } as unknown as GPUCommandEncoder;
+    expect(() =>
+      pass.encode({
+        ...ctx,
+        frameSeq: 2,
+        sharedColorPass: undefined,
+        encoder: standaloneEnc,
+        targets: { internalWidth: 960, internalHeight: 540 } as HifiFrameContext['targets'],
+      } as HifiFrameContext),
+    ).toThrow('end boom');
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+    const att0 = capturedDesc?.colorAttachments
+      ? Array.from(capturedDesc.colorAttachments)[0]
+      : undefined;
+    expect(att0?.view).toBeUndefined();
+
+    pass.destroy();
+  });
+
+  it('guards multi-tile O’Neill Option B even 6 & odd 3 glass strips with seam margin via isModelPlacementInOneillWindow', () => {
+    expect(MODEL_ONEILL_SEAM_MARGIN).toBe(0.015);
+    // Open rings never have O'Neill window strips.
+    expect(isModelPlacementInOneillWindow(RING, { ts0: 2, s: 500, u: 0, h: 0 })).toBe(false);
+    expect(isModelPlacementInOneillWindow(null, { ts0: 0, s: 0, u: 0, h: 0 })).toBe(false);
+
+    const cylEven = buildOneillCylinderRingSpec(RING, 'island-three-banded', { bands: 6 });
+    const cylOdd = buildOneillCylinderRingSpec(RING, 'island-three-banded', { bands: 3 });
+    const cylDefaultBanded: RingSpec = {
+      ...cylEven,
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    };
+    const cylOptionA: RingSpec = {
+      ...cylEven,
+      generator: 'oneill-solid-v1',
+      bands: undefined,
+    };
+    expect(modelOneillBandPairCount(RING)).toBe(0);
+    expect(modelOneillBandPairCount(null)).toBe(0);
+    expect(modelOneillBandPairCount(cylOptionA)).toBe(0);
+    expect(modelOneillBandPairCount(cylEven)).toBe(3);
+    expect(modelOneillBandPairCount(cylOdd)).toBe(3);
+    expect(modelOneillBandPairCount(cylDefaultBanded)).toBe(3);
+    expect(
+      isModelPlacementInOneillWindow(cylOptionA, {
+        ts0: 0,
+        s: cylOptionA.circumferenceM * 0.25,
+        u: 0,
+        h: 0,
+      }),
+    ).toBe(false);
+
+    for (const cyl of [cylEven, cylOdd, cylDefaultBanded]) {
+      const c = cyl.circumferenceM;
+      const landPos: RingPos = { ts0: 0, s: c * 0.08, u: 0, h: 0 };
+      const glassPos: RingPos = { ts0: 0, s: c * 0.25, u: 0, h: 0 };
+      const seamPos: RingPos = { ts0: 0, s: c * (1 / 6 - 0.005), u: 0, h: 0 };
+      // Multi-tile ts0 > 0 glass strip where bare `pos.s` alone would look like Land Strip.
+      const glassAbsS = c * 0.25;
+      const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+      const multiTileGlass: RingPos = {
+        ts0: glassTs0,
+        s: glassAbsS - glassTs0 * TILE_BASE_M,
+        u: 0,
+        h: 10,
+      };
+      expect(glassTs0).toBeGreaterThan(0);
+      expect(isModelPlacementInOneillWindow(cyl, landPos)).toBe(false);
+      expect(isModelPlacementInOneillWindow(cyl, glassPos)).toBe(true);
+      expect(isModelPlacementInOneillWindow(cyl, seamPos)).toBe(true);
+      expect(isModelPlacementInOneillWindow(cyl, multiTileGlass)).toBe(true);
+    }
+  });
+
+  it('exposes usingF16, pendingSpecializedPipelineCount, and waitForPendingPipelines() including mid-flight destroy()', async () => {
+    const deferred: Array<(p: GPURenderPipeline) => void> = [];
+    const gpu = makeMockGpu();
+    (gpu.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const origCreate = gpu.device.createRenderPipelineAsync.bind(gpu.device);
+    let initDone = false;
+    (gpu.device as { createRenderPipelineAsync: typeof origCreate }).createRenderPipelineAsync = (
+      desc: GPURenderPipelineDescriptor,
+    ) => {
+      if (!initDone) return origCreate(desc);
+      return new Promise<GPURenderPipeline>((res) => {
+        deferred.push(res);
+      });
+    };
+
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+    await pass.init(gpu.device, RING);
+    // Let initial background mask prewarm resolve cleanly before intercepting new compiles.
+    await pass.waitForPendingPipelines();
+    initDone = true;
+    expect(pass.usingF16).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    // Trigger a distinct specialized mask compile (`pristine`) that waits on `deferred`.
+    pass.setMaterial({ condition: 'pristine', province: 'amber-hollow' });
+    expect(pass.pendingSpecializedPipelineCount).toBeGreaterThan(0);
+
+    let settled = false;
+    const waitP = pass.waitForPendingPipelines().then(() => {
+      settled = true;
+    });
+    expect(settled).toBe(false);
+    while (deferred.length > 0) deferred.pop()?.({} as GPURenderPipeline);
+    await waitP;
+    expect(settled).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    // Trigger another distinct specialized compile (`wrecked`) and destroy mid-flight -> wakes cleanly.
+    pass.setMaterial({ condition: 'wrecked', province: 'amber-hollow' });
+    expect(pass.pendingSpecializedPipelineCount).toBeGreaterThan(0);
+    const midDestroyWait = pass.waitForPendingPipelines();
+    pass.destroy();
+    await midDestroyWait;
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.usingF16).toBe(false);
+    while (deferred.length > 0) deferred.pop()?.({} as GPURenderPipeline);
+  });
+
+  it('supports reducedMotion option/setter, createModelPass, and runs init/encode without global GPU* stubs', async () => {
+    vi.unstubAllGlobals();
+    const pass = createModelPass({
+      getModel: () => makeUnitTriangleModel(),
+      reducedMotion: true,
+    });
+    expect(pass.reducedMotion).toBe(true);
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    pass.setReducedMotion(true);
+    expect(pass.reducedMotion).toBe(true);
+
+    // ShadowResources & AmbientResources still read globals on acquire; stub only those two
+    // after verifying ModelPass itself uses numeric bitflag fallbacks everywhere in pass.ts.
+    const passSrc = readFileSync(resolve(import.meta.dirname, 'pass.ts'), 'utf8').replace(
+      /\/\/[^\n]*/g,
+      '',
+    );
+    expect(passSrc).not.toMatch(/visibility:\s*GPUShaderStage\./);
+    expect(passSrc).not.toMatch(/usage:\s*GPUBufferUsage\./);
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      TEXTURE_BINDING: 4,
+      RENDER_ATTACHMENT: 16,
+      COPY_DST: 2,
+    });
+    const gpu = makeMockGpu();
+    await pass.init(gpu.device, RING);
+    await pass.waitForPendingPipelines();
+    // Unstub globals BEFORE instance buffer + mesh vertex/index buffer allocation in encode().
+    vi.unstubAllGlobals();
+    pass.setInstances(packInstances(2), 2);
+    const enc = {
+      beginRenderPass: vi.fn(() => ({
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+        end: vi.fn(),
+      })),
+    } as unknown as GPUCommandEncoder;
+    pass.encode({
+      device: gpu.device,
+      encoder: enc,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring: RING,
+      timeS: 0,
+      quality: 'high',
+      width: 640,
+      height: 360,
+      frameSeq: 1,
+    } as HifiFrameContext);
+    expect(pass.stats.drawsLit).toBeGreaterThan(0);
     pass.destroy();
   });
 });

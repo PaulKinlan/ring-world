@@ -27,7 +27,7 @@ type FilterKind = 'all' | 'decoded' | 'locked';
 
 const STYLE_ID = 'aw-script-decoder-style';
 
-const CSS = `
+export const SCRIPT_DECODER_CSS = `
 .aw-panel.aw-p-script-decoder {
   padding: 0;
   background: transparent;
@@ -36,7 +36,10 @@ const CSS = `
   backdrop-filter: none;
 }
 .aw-panel.aw-p-script-decoder[hidden],
+.aw-clean .aw-panel.aw-p-script-decoder,
 html.aw-clean .aw-panel.aw-p-script-decoder,
+body.aw-clean .aw-panel.aw-p-script-decoder,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-script-decoder,
 .aw-ui.aw-clean .aw-panel.aw-p-script-decoder {
   display: none;
 }
@@ -72,8 +75,8 @@ button.aw-decoder-open:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 dialog.aw-decoder-dialog {
-  width: min(720px, calc(100vw - 24px));
-  max-height: min(86vh, 760px);
+  width: min(720px, calc(100dvw - 24px));
+  max-height: min(86dvh, 760px);
   padding: 1.05em 1.2em;
   border-radius: 12px;
   border: 1px solid rgba(203, 213, 225, 0.34);
@@ -83,6 +86,25 @@ dialog.aw-decoder-dialog {
   font: 400 0.92em/1.45 var(--aw-font, system-ui, sans-serif);
   pointer-events: auto;
   overflow: auto;
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-decoder-dialog::backdrop {
   background: rgba(2, 6, 23, 0.66);
@@ -275,45 +297,118 @@ button.aw-decoder-card[aria-pressed="true"] {
   .aw-decoder-item,
   .aw-decoder-inspector,
   .aw-decoder-token {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border-color: Highlight;
+    border-color: CanvasText;
+  }
+  .aw-decoder-title,
+  .aw-decoder-sub,
+  .aw-decoder-section-title,
+  .aw-decoder-empty {
+    color: CanvasText;
   }
   .aw-ui button.aw-decoder-open,
+  button.aw-decoder-open,
+  .aw-ui button.aw-decoder-open:hover:not(:disabled),
+  button.aw-decoder-open:hover:not(:disabled),
   .aw-ui button.aw-decoder-tab,
+  button.aw-decoder-tab,
+  .aw-ui button.aw-decoder-tab:hover:not(:disabled),
+  button.aw-decoder-tab:hover:not(:disabled),
   .aw-ui button.aw-decoder-close,
-  .aw-ui button.aw-decoder-study,
-  .aw-ui button.aw-decoder-card {
+  button.aw-decoder-close,
+  .aw-ui button.aw-decoder-close:hover:not(:disabled),
+  button.aw-decoder-close:hover:not(:disabled),
+  .aw-ui button.aw-decoder-card,
+  button.aw-decoder-card,
+  .aw-ui button.aw-decoder-card[data-decoded="true"],
+  button.aw-decoder-card[data-decoded="true"] {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+    box-shadow: none;
+  }
+  .aw-decoder-card-sub,
+  .aw-decoder-count {
+    color: inherit;
+    background: transparent;
   }
   .aw-ui button.aw-decoder-tab[aria-pressed="true"],
+  button.aw-decoder-tab[aria-pressed="true"],
+  .aw-ui button.aw-decoder-tab[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-decoder-tab[aria-pressed="true"]:hover:not(:disabled),
   .aw-ui button.aw-decoder-study,
-  .aw-ui button.aw-decoder-card[aria-pressed="true"] {
+  button.aw-decoder-study,
+  .aw-ui button.aw-decoder-study:hover:not(:disabled),
+  button.aw-decoder-study:hover:not(:disabled),
+  .aw-ui button.aw-decoder-card[aria-pressed="true"],
+  button.aw-decoder-card[aria-pressed="true"] {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+    box-shadow: none;
   }
   .aw-ui button.aw-decoder-open:focus-visible,
   .aw-ui button.aw-decoder-tab:focus-visible,
   .aw-ui button.aw-decoder-close:focus-visible,
   .aw-ui button.aw-decoder-study:focus-visible,
-  .aw-ui button.aw-decoder-card:focus-visible {
+  .aw-ui button.aw-decoder-card:focus-visible,
+  button.aw-decoder-open:focus-visible,
+  button.aw-decoder-tab:focus-visible,
+  button.aw-decoder-close:focus-visible,
+  button.aw-decoder-study:focus-visible,
+  button.aw-decoder-card:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
 }
 `;
+const CSS = SCRIPT_DECODER_CSS;
 
-function ensureStyles(doc: Document): void {
-  if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
+interface StyleEntry {
+  style: HTMLStyleElement;
+  refs: number;
+}
+
+const STYLE_REFS = new WeakMap<Document, StyleEntry>();
+
+function acquireStyles(doc: Document): boolean {
+  if (!doc || typeof doc.getElementById !== 'function') return false;
+  const existing = STYLE_REFS.get(doc);
+  if (existing) {
+    existing.refs++;
+    if (!existing.style.isConnected) {
+      const parent = doc.head ?? doc.documentElement;
+      parent?.append(existing.style);
+    }
+    return true;
+  }
+  const existingEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (existingEl) {
+    STYLE_REFS.set(doc, { style: existingEl, refs: 1 });
+    return true;
+  }
   const parent = doc.head ?? doc.documentElement;
-  if (!parent) return;
+  if (!parent) return false;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
   parent.append(style);
+  STYLE_REFS.set(doc, { style, refs: 1 });
+  return true;
+}
+
+function releaseStyles(doc: Document): void {
+  const entry = STYLE_REFS.get(doc);
+  if (!entry) return;
+  entry.refs--;
+  if (entry.refs <= 0) {
+    STYLE_REFS.delete(doc);
+    entry.style.remove?.();
+  }
 }
 
 function isFocusableElement(value: unknown): value is HTMLElement {
@@ -349,6 +444,7 @@ export function mountScriptDecoderPanel(
 
   let destroyed = false;
   let built = false;
+  let ownsStyle = false;
   let filter: FilterKind = 'all';
   let ringLabel = '';
   let styleFamily: UiBuilderStyleFamily = 'monolith';
@@ -375,18 +471,30 @@ export function mountScriptDecoderPanel(
 
   const dispatchAction = (detail: ScriptDecoderActionDetail): void => {
     if (destroyed) return;
-    doc.dispatchEvent(new CustomEvent(SCRIPT_DECODER_ACTION_EVENT, { detail }));
+    try {
+      doc.dispatchEvent(new CustomEvent(SCRIPT_DECODER_ACTION_EVENT, { detail }));
+    } catch {
+      // Isolate action listener failures from script decoder controls.
+    }
   };
 
   const openDialog = (): void => {
     if (destroyed || !dialog || dialog.open) return;
     const ae = doc.activeElement;
     returnFocusEl = isFocusableElement(ae) ? ae : openBtn;
-    if (opts?.exitPointerLock) opts.exitPointerLock();
-    else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
-      doc.exitPointerLock();
+    try {
+      if (opts?.exitPointerLock) opts.exitPointerLock();
+      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+        doc.exitPointerLock();
+      }
+    } catch {
+      // Ignore pointer lock exit errors when opening modal.
     }
-    opts?.releaseGameInput?.();
+    try {
+      opts?.releaseGameInput?.();
+    } catch {
+      // Ignore input release errors when opening modal.
+    }
     if (typeof dialog.showModal === 'function') {
       try {
         dialog.showModal();
@@ -578,7 +686,7 @@ export function mountScriptDecoderPanel(
   const ensureDom = (): void => {
     if (built) return;
     built = true;
-    ensureStyles(doc);
+    ownsStyle = acquireStyles(doc);
 
     countSpan = h('span', { class: 'aw-decoder-count' }, '0/24');
     openBtn = h(
@@ -738,8 +846,16 @@ export function mountScriptDecoderPanel(
     applySnapshot(norm);
   };
 
-  doc.addEventListener(SCRIPT_DECODER_EVENT, onDecoderEvent);
-  doc.dispatchEvent(new CustomEvent(SCRIPT_DECODER_READY_EVENT));
+  try {
+    doc.addEventListener(SCRIPT_DECODER_EVENT, onDecoderEvent);
+  } catch {
+    // Ignore host document listener attachment failures.
+  }
+  try {
+    doc.dispatchEvent(new CustomEvent(SCRIPT_DECODER_READY_EVENT));
+  } catch {
+    // Isolate ready handshake listener failures.
+  }
 
   return {
     applySnapshot,
@@ -754,10 +870,18 @@ export function mountScriptDecoderPanel(
       glyphs = [];
       inscriptions = [];
       events = [];
-      doc.removeEventListener(SCRIPT_DECODER_EVENT, onDecoderEvent);
+      try {
+        doc.removeEventListener(SCRIPT_DECODER_EVENT, onDecoderEvent);
+      } catch {
+        // Ignore host document listener removal failures.
+      }
       closeDialog();
       host.replaceChildren();
       host.hidden = true;
+      if (ownsStyle) {
+        ownsStyle = false;
+        releaseStyles(doc);
+      }
       openBtn = null;
       countSpan = null;
       dialog = null;

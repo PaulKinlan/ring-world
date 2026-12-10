@@ -24,6 +24,15 @@ import {
 } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  FAUNA_GUIDE_HYGIENE_CSS,
+  type FaunaHabitatContext,
+  isFaunaCleanViewActive,
+  NO_ACTIVE_DOC,
+  resolveFaunaBiomeFlavor,
+  resolveFaunaHabitatContext,
+  shouldCloseFaunaGuideOnEscape,
+} from './habitat-flavor.ts';
 
 /** Shift+K toggles the Creature Field Guide dialog without colliding with game controls. */
 export const FAUNA_GUIDE_TOGGLE_KEY = 'KeyK';
@@ -78,6 +87,9 @@ export interface FaunaGuideBridge {
   readonly quietObserve: boolean;
   sync(forceEmit?: boolean): void;
   setOpenDialog(open: boolean): void;
+  setExternalStatus(message: string): void;
+  setSeasonalContext(label: string | null): void;
+  getHabitatContext(): FaunaHabitatContext;
   resetForRing(): void;
   getDiscoveredIds(rk: RingKey): readonly number[];
   stop(): void;
@@ -93,18 +105,15 @@ export function shouldIgnoreFaunaGuideHotkey(
   doc: Document | null | undefined,
 ): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== FAUNA_GUIDE_TOGGLE_KEY) return true;
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (
-    doc.documentElement?.classList?.contains?.('aw-clean') ||
-    (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') != null)
-  ) {
+  if (isFaunaCleanViewActive(doc)) {
     return true;
   }
   if (typeof doc.querySelectorAll === 'function') {
-    const openDialogs = doc.querySelectorAll('dialog[open]');
+    const openDialogs = doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])');
     for (let i = 0; i < openDialogs.length; i++) {
       const dlg = openDialogs[i] as { classList?: { contains?(c: string): boolean } };
       if (!dlg?.classList?.contains?.('aw-fguide-dialog')) {
@@ -112,7 +121,7 @@ export function shouldIgnoreFaunaGuideHotkey(
       }
     }
   } else if (typeof doc.querySelector === 'function') {
-    const anyDialog = doc.querySelector('dialog[open]') as {
+    const anyDialog = doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') as {
       classList?: { contains?(c: string): boolean };
     } | null;
     if (anyDialog && !anyDialog.classList?.contains?.('aw-fguide-dialog')) {
@@ -120,6 +129,38 @@ export function shouldIgnoreFaunaGuideHotkey(
     }
   }
   return false;
+}
+
+const HYGIENE_STYLE_ATTR = 'data-aw-fauna-guide-hygiene';
+const hygieneStyleRefs = new WeakMap<Document, { node: HTMLStyleElement; refs: number }>();
+
+function acquireFaunaHygieneStyle(doc: Document | null | undefined): () => void {
+  if (!doc || typeof doc.createElement !== 'function') return () => {};
+  const existing = hygieneStyleRefs.get(doc);
+  if (existing) {
+    existing.refs += 1;
+    return () => releaseFaunaHygieneStyle(doc);
+  }
+  const style = doc.createElement('style');
+  style.setAttribute(HYGIENE_STYLE_ATTR, '1');
+  style.textContent = FAUNA_GUIDE_HYGIENE_CSS;
+  (doc.head ?? doc.documentElement)?.appendChild(style);
+  hygieneStyleRefs.set(doc, { node: style, refs: 1 });
+  return () => releaseFaunaHygieneStyle(doc);
+}
+
+function releaseFaunaHygieneStyle(doc: Document): void {
+  const rec = hygieneStyleRefs.get(doc);
+  if (!rec) return;
+  rec.refs -= 1;
+  if (rec.refs <= 0) {
+    hygieneStyleRefs.delete(doc);
+    try {
+      rec.node.remove();
+    } catch {
+      // Ignore already detached style elements.
+    }
+  }
 }
 
 function mapRoleToDiet(role: EcologicalRole | undefined, plan: FaunaBodyPlan): FaunaGuideDiet {
@@ -242,6 +283,7 @@ function buildCatalogMeta(
     }
   }
 
+  const biomeFlavor = resolveFaunaBiomeFlavor(spec);
   return catalog.species.map((sp) => {
     const role = sp.ecologySpeciesId ? roleByEcoId?.get(sp.ecologySpeciesId) : undefined;
     let displayName: string;
@@ -258,7 +300,7 @@ function buildCatalogMeta(
       diet: mapRoleToDiet(role, sp.bodyPlan),
       activityCycle: sp.activityCycle,
       cruiseSpeedMps: Number.isFinite(sp.cruiseSpeedMps) ? sp.cruiseSpeedMps : 0,
-      habitatHint: habitatForPlan(sp.bodyPlan),
+      habitatHint: `${habitatForPlan(sp.bodyPlan)} · ${biomeFlavor.habitatNoun}`,
     };
   });
 }
@@ -290,11 +332,14 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
       : FAUNA_DISCOVER_RADIUS_M;
 
   let stopped = false;
+  let ownerDoc: unknown = doc ?? NO_ACTIVE_DOC;
+  let releaseHygieneStyle: (() => void) | null = acquireFaunaHygieneStyle(doc);
   let openDialog = false;
   let pendingDialogState: boolean | undefined;
   let quietObserve = false;
   let selectedSpeciesId: number | null = null;
   let statusMessage = '';
+  let seasonalContext: string | null = null;
 
   let cachedCatalog: FaunaCatalog | null = null;
   let cachedMeta: readonly CachedSpeciesMeta[] = [];
@@ -406,7 +451,8 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
       saveSightings(storage, sightings);
     }
 
-    const sunPhaseLabel = sunPhaseFromDotUp(state.sunDotUp);
+    const baseSunPhase = sunPhaseFromDotUp(state.sunDotUp);
+    const sunPhaseLabel = seasonalContext ? `${baseSunPhase} · ${seasonalContext}` : baseSunPhase;
     const changed =
       forceEmit ||
       sightingsChanged ||
@@ -567,9 +613,29 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
     sync(true);
   };
 
+  const onCaptureEscape = (e: KeyboardEvent): void => {
+    if (stopped) return;
+    const dlg = shouldCloseFaunaGuideOnEscape(e, doc, ownerDoc);
+    if (!dlg) return;
+    e.preventDefault();
+    e.stopPropagation?.();
+    openDialog = false;
+    pendingDialogState = false;
+    try {
+      if (typeof dlg.close === 'function' && dlg.open) {
+        dlg.close();
+      } else {
+        dlg.removeAttribute('open');
+      }
+    } catch {
+      // Isolate dialog close errors.
+    }
+  };
+
   doc?.addEventListener(FAUNA_GUIDE_ACTION_EVENT, onAction);
   doc?.addEventListener(FAUNA_GUIDE_READY_EVENT, onReady);
   win?.addEventListener('keydown', onKeyDown);
+  win?.addEventListener('keydown', onCaptureEscape, true);
 
   return {
     get openDialog() {
@@ -584,11 +650,27 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
       pendingDialogState = openDialog;
       sync(true);
     },
+    setExternalStatus(message: string) {
+      const trimmed = typeof message === 'string' ? message.trim() : '';
+      if (statusMessage === trimmed) return;
+      statusMessage = trimmed;
+      sync(true);
+    },
+    setSeasonalContext(label: string | null) {
+      const next = typeof label === 'string' && label.trim().length > 0 ? label.trim() : null;
+      if (seasonalContext === next) return;
+      seasonalContext = next;
+      sync(true);
+    },
+    getHabitatContext(): FaunaHabitatContext {
+      return resolveFaunaHabitatContext(opts.getSpec(), opts.getPos());
+    },
     resetForRing() {
       openDialog = false;
       pendingDialogState = false;
       selectedSpeciesId = null;
       statusMessage = '';
+      seasonalContext = null;
       cachedCatalog = null;
       lastEmittedRingKey = null;
       ticksSinceEmit = 0;
@@ -601,7 +683,14 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
     stop() {
       if (stopped) return;
       stopped = true;
+      ownerDoc = NO_ACTIVE_DOC;
       openDialog = false;
+      try {
+        releaseHygieneStyle?.();
+      } catch {
+        // Isolate style cleanup errors.
+      }
+      releaseHygieneStyle = null;
       try {
         doc?.removeEventListener(FAUNA_GUIDE_ACTION_EVENT, onAction);
       } catch {
@@ -614,6 +703,11 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
       }
       try {
         win?.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Isolate teardown errors.
+      }
+      try {
+        win?.removeEventListener('keydown', onCaptureEscape, true);
       } catch {
         // Isolate teardown errors.
       }

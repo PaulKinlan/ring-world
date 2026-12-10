@@ -4,6 +4,7 @@
 // (zero depthStencilAttachment) so draws coalesce cleanly into depthless shared color passes.
 
 const ECO_TWO_PI: f32 = 6.283185307179586;
+const ECO_HDR_CAP: f32 = 2.2;
 
 struct EcologyUniforms {
   // xyz: camera torus wrap fractions in [0, 1), w: timeS
@@ -76,7 +77,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   } else {
     gain = eco.gains.z;
   }
-  if (gain <= 0.002) {
+  if (!(gain > 0.002) || !(gain <= 1e20)) {
     return out;
   }
 
@@ -220,10 +221,20 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   return out;
 }
 
+fn ecoClampHdr(rawCol: ecovec3, cap: ecof16) -> ecovec3 {
+  let c32 = vec3<f32>(rawCol);
+  let safeCap = max(f32(cap), 1e-4);
+  let finite = select(vec3<f32>(0.0), c32, (c32 >= vec3<f32>(0.0)) & (c32 <= vec3<f32>(1e20)));
+  let bounded = select(finite, vec3<f32>(safeCap), c32 > vec3<f32>(1e20));
+  let peak = max(bounded.r, max(bounded.g, bounded.b));
+  let scale = select(1.0, safeCap / max(peak, 1e-6), peak > safeCap);
+  return ecovec3(bounded * scale);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let r2 = dot(in.uv, in.uv);
-  if (r2 >= 1.0) {
+  if (!(r2 < 1.0)) {
     return vec4<f32>(0.0);
   }
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
@@ -235,7 +246,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (in.pos.z < sceneDepth) {
     return vec4<f32>(0.0);
   }
-  // Pure polynomial Gaussian/core approximation avoiding pow(0, y) UB and exp() ALU.
+  // Pure polynomial Gaussian/core approximation avoiding power calls and exp() ALU.
   let w = 1.0 - r2;
   let w2 = w * w;
   let w4 = w2 * w2;
@@ -243,5 +254,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let isSeed = in.shape > 0.5;
   let falloff = select(w4 * w, w4, isSeed);
   let core = (w8 * w4 * w2) * select(0.70, 0.36, isSeed);
-  return vec4<f32>(in.color * (falloff + core), 0.0);
+  let safeColor = select(
+    vec3<f32>(0.0),
+    min(in.color, vec3<f32>(64.0)),
+    (in.color >= vec3<f32>(0.0)) & (in.color <= vec3<f32>(1e20)),
+  );
+  let rawRgb = ecovec3(safeColor) * ecof16(clamp(falloff + core, 0.0, 2.0));
+  let rgb = ecoClampHdr(rawRgb, ecof16(ECO_HDR_CAP));
+  return vec4<f32>(vec3<f32>(rgb), 0.0);
 }

@@ -32,7 +32,7 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const CSS = `
+export const WORLD_MARKINGS_CSS = `
 .aw-panel.aw-p-world-markings {
   width: auto;
   max-width: min(24em, calc(100dvw - 24px));
@@ -41,6 +41,14 @@ const CSS = `
   flex-direction: column;
   gap: 0.4em;
   background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
+}
+.aw-panel.aw-p-world-markings[hidden],
+.aw-clean .aw-panel.aw-p-world-markings,
+html.aw-clean .aw-panel.aw-p-world-markings,
+body.aw-clean .aw-panel.aw-p-world-markings,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-markings,
+.aw-ui.aw-clean .aw-panel.aw-p-world-markings {
+  display: none;
 }
 .aw-markings-bar {
   display: inline-flex;
@@ -82,6 +90,25 @@ const CSS = `
   background: var(--aw-bg-strong, rgb(10 13 20 / 0.94));
   color: var(--aw-text);
   box-shadow: 0 18px 48px rgb(0 0 0 / 0.68);
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 328px);
 }
 .aw-markings-dialog::backdrop {
   background: rgb(5 8 14 / 0.62);
@@ -372,34 +399,68 @@ const CSS = `
   }
 }
 @media (forced-colors: active) {
-  .aw-markings-dialog {
+  .aw-markings-dialog,
+  .aw-markings-summary {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border-color: Highlight;
+    border-color: CanvasText;
   }
+  .aw-ui button.aw-markings-open-btn,
+  .aw-markings-open-btn,
   .aw-ui button.aw-markings-stamp-btn,
-  .aw-ui button.aw-markings-pigment-btn,
-  .aw-ui button.aw-markings-roll-btn,
-  .aw-ui button.aw-markings-btn-primary,
-  .aw-ui button.aw-markings-btn-secondary,
   .aw-markings-stamp-btn,
+  .aw-ui button.aw-markings-stamp-btn:hover:not(:disabled),
+  .aw-markings-stamp-btn:hover:not(:disabled),
+  .aw-ui button.aw-markings-pigment-btn,
   .aw-markings-pigment-btn,
+  .aw-ui button.aw-markings-pigment-btn:hover:not(:disabled),
+  .aw-markings-pigment-btn:hover:not(:disabled),
+  .aw-ui button.aw-markings-roll-btn,
   .aw-markings-roll-btn,
+  .aw-ui button.aw-markings-roll-btn:hover:not(:disabled),
+  .aw-markings-roll-btn:hover:not(:disabled),
+  .aw-ui button.aw-markings-btn-primary,
   .aw-markings-btn-primary,
-  .aw-markings-btn-secondary {
+  .aw-ui button.aw-markings-btn-primary:hover:not(:disabled),
+  .aw-markings-btn-primary:hover:not(:disabled),
+  .aw-ui button.aw-markings-btn-secondary,
+  .aw-markings-btn-secondary,
+  .aw-ui button.aw-markings-btn-secondary:hover:not(:disabled),
+  .aw-markings-btn-secondary:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+    box-shadow: none;
+  }
+  .aw-markings-pigment-finish {
+    color: inherit;
   }
   .aw-ui button.aw-markings-stamp-btn[aria-pressed="true"],
-  .aw-ui button.aw-markings-pigment-btn[aria-pressed="true"],
-  .aw-ui button.aw-markings-roll-btn[aria-pressed="true"],
   .aw-markings-stamp-btn[aria-pressed="true"],
+  .aw-ui button.aw-markings-stamp-btn[aria-pressed="true"]:hover:not(:disabled),
+  .aw-markings-stamp-btn[aria-pressed="true"]:hover:not(:disabled),
+  .aw-ui button.aw-markings-pigment-btn[aria-pressed="true"],
   .aw-markings-pigment-btn[aria-pressed="true"],
-  .aw-markings-roll-btn[aria-pressed="true"] {
+  .aw-ui button.aw-markings-pigment-btn[aria-pressed="true"]:hover:not(:disabled),
+  .aw-markings-pigment-btn[aria-pressed="true"]:hover:not(:disabled),
+  .aw-ui button.aw-markings-roll-btn[aria-pressed="true"],
+  .aw-markings-roll-btn[aria-pressed="true"],
+  .aw-ui button.aw-markings-roll-btn[aria-pressed="true"]:hover:not(:disabled),
+  .aw-markings-roll-btn[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-ui button.aw-markings-btn-secondary:disabled,
+  .aw-markings-btn-secondary:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-ui button.aw-markings-open-btn:focus-visible,
   .aw-markings-open-btn:focus-visible,
@@ -421,6 +482,7 @@ const CSS = `
   }
 }
 `;
+const CSS = WORLD_MARKINGS_CSS;
 
 const STAMP_SVG_PATHS: Readonly<Record<UiMarkingStampId, string>> = {
   handprint:
@@ -515,9 +577,13 @@ const panel: Panel = {
 
     const dispatchAction = (detail: WorldMarkingsActionDetail): void => {
       if (destroyed) return;
-      doc.dispatchEvent(
-        new CustomEvent<WorldMarkingsActionDetail>(WORLD_MARKINGS_ACTION_EVENT, { detail }),
-      );
+      try {
+        doc.dispatchEvent(
+          new CustomEvent<WorldMarkingsActionDetail>(WORLD_MARKINGS_ACTION_EVENT, { detail }),
+        );
+      } catch {
+        // Isolate action listener errors from stamp kit controls.
+      }
     };
 
     const syncSelectionUi = (): void => {
@@ -572,8 +638,16 @@ const panel: Panel = {
       if (destroyed || !dialogEl || dialogEl.open) return;
       const activeEl = doc.activeElement;
       returnFocusTo = isFocusableElement(activeEl) ? activeEl : openBtn;
-      api.exitPointerLock?.();
-      api.releaseGameInput?.();
+      try {
+        api.exitPointerLock?.();
+      } catch {
+        // Ignore pointer lock exit failures when opening modal.
+      }
+      try {
+        api.releaseGameInput?.();
+      } catch {
+        // Ignore input release failures when opening modal.
+      }
       syncSelectionUi();
       syncCountsUi();
       if (typeof dialogEl.showModal === 'function') {
@@ -875,7 +949,7 @@ const panel: Panel = {
       });
       // Handle Escape directly on `<dialog>` before `.aw-ui`'s `onOverlayKey` can swallow it.
       dialogEl.addEventListener('keydown', (ev) => {
-        if (destroyed || ev.isComposing) return;
+        if (destroyed || ev.isComposing || ev.keyCode === 229) return;
         if (ev.code === 'Escape' && dialogEl?.open) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -932,7 +1006,11 @@ const panel: Panel = {
           if (nonce !== lastStatusNonce) {
             lastStatusNonce = nonce;
             if (detail.statusMessage.kind === 'info') {
-              toast(detail.statusMessage.text);
+              try {
+                toast(detail.statusMessage.text);
+              } catch {
+                // Isolate toast errors from status message sync.
+              }
             }
           }
         }
@@ -948,7 +1026,11 @@ const panel: Panel = {
       }
     };
 
-    doc.addEventListener(WORLD_MARKINGS_EVENT, onEvent);
+    try {
+      doc.addEventListener(WORLD_MARKINGS_EVENT, onEvent);
+    } catch {
+      // Ignore host document listener attachment failures.
+    }
     // Notify any already-booted `?flags=world-markings` controller to replay its current snapshot,
     // eliminating async startup races when `mountUi` completes after flag boot (#959).
     dispatchAction({ type: 'ready' });
@@ -962,7 +1044,11 @@ const panel: Panel = {
         lastToggleNonce = 0;
         lastOpenNonce = 0;
         lastStatusNonce = -1;
-        doc.removeEventListener(WORLD_MARKINGS_EVENT, onEvent);
+        try {
+          doc.removeEventListener(WORLD_MARKINGS_EVENT, onEvent);
+        } catch {
+          // Ignore host document listener removal failures.
+        }
         closeDialog();
         dialogEl?.remove();
         dialogEl = null;

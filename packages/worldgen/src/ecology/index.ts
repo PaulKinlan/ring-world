@@ -43,6 +43,29 @@ export {
   type EcologyLayoutOptions,
 } from './layout.ts';
 export {
+  classifySeasonQuarter,
+  createEcologyMigrationFlow,
+  type EcologyMigrationFlow,
+  evalDynamicCellSuitability,
+  isOneillOptionBWindowS,
+  type ListMigrationCorridorsOptions,
+  listActiveMigrationCorridors,
+  type MigrationCorridor,
+  type SampleMigrationFlowOptions,
+  type SeasonQuarter,
+  sampleMigrationFlowAtPosInto,
+  sampleMigrationFlowInto,
+} from './migration.ts';
+export {
+  type GeneratorEcologyProfile,
+  isEcologyPosInOneillWindow,
+  isOneillOptionBWindowAtS,
+  ONEILL_ECOLOGY_WINDOW_MARGIN_FRAC,
+  oneillEcologyBandPairCount,
+  resolveEcologyProfileForSpec,
+  resolveGeneratorEcologyProfile,
+} from './profiles.ts';
+export {
   createSeasonForcing,
   deriveSeasonCycle,
   evalSeasonForcing,

@@ -5,6 +5,7 @@ import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { createSkyTrailsSender, type SkyTrailsSender } from './render-bridge.ts';
 import { buildSkyTrailsSample } from './traffic.ts';
 
@@ -26,23 +27,22 @@ export interface AttachSkyTrailsOptions {
 }
 
 const STYLE_ID = 'aw-sky-trails-styles';
+const styleRefCounts = new WeakMap<Document, number>();
 
-function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const SKY_TRAILS_CSS = `
 .aw-st-hud {
   position: fixed;
-  top: 312px;
+  top: auto;
   left: 50%;
   right: auto;
-  bottom: auto;
+  bottom: 14px;
   transform: translateX(-50%);
   z-index: 9;
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  max-width: calc(100dvw - 20px);
+  box-sizing: border-box;
   padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid rgba(130, 198, 255, 0.42);
@@ -70,9 +70,21 @@ function ensureStyles(doc: Document): void {
   outline-offset: 2px;
 }
 html.aw-clean .aw-st-hud,
+body.aw-clean .aw-st-hud,
 .aw-clean .aw-st-hud,
+.aw-ui.aw-clean .aw-st-hud,
 body:has(.aw-ui.aw-clean) .aw-st-hud {
   display: none;
+}
+@media (max-width: 680px) {
+  .aw-st-hud {
+    max-width: calc(100dvw - 16px);
+    padding: 4px 10px;
+  }
+  .aw-st-btn {
+    min-height: 36px;
+    padding: 4px 10px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-st-hud {
@@ -81,6 +93,7 @@ body:has(.aw-ui.aw-clean) .aw-st-hud {
 }
 @media (forced-colors: active) {
   .aw-st-hud {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
@@ -95,14 +108,48 @@ body:has(.aw-ui.aw-clean) .aw-st-hud {
   }
 }
 `;
-  (doc.head ?? doc.documentElement)?.appendChild(style);
+
+function acquireStyles(doc: Document): () => void {
+  let style = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (!style) {
+    style = doc.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = SKY_TRAILS_CSS;
+    (doc.head ?? doc.documentElement)?.appendChild(style);
+  }
+  styleRefCounts.set(doc, (styleRefCounts.get(doc) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = Math.max(0, (styleRefCounts.get(doc) ?? 1) - 1);
+    if (remaining === 0) {
+      styleRefCounts.delete(doc);
+      try {
+        doc.getElementById(STYLE_ID)?.remove();
+      } catch {
+        // Ignore detached style errors.
+      }
+    } else {
+      styleRefCounts.set(doc, remaining);
+    }
+  };
 }
 
 function isCleanViewActive(doc: Document): boolean {
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard document mocks.
+  }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard body mocks.
+  }
   if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    return doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-clean') != null;
   } catch {
     return false;
   }
@@ -126,19 +173,19 @@ export function shouldIgnoreSkyTrailsKeyEvent(e: KeyboardEvent, doc: Document): 
   } catch {
     // Fall through to editable target checks if querySelector fails.
   }
-  let path: EventTarget[] | undefined;
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
   if (typeof e.composedPath === 'function') {
     try {
-      path = e.composedPath();
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i])) return true;
+        }
+      }
     } catch {
-      path = undefined;
+      // Ignore throwing composedPath on synthetic mocks.
     }
   }
-  const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
-  if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
-    return true;
-  }
-  if (isEditableKeyTarget(doc.activeElement)) return true;
   return false;
 }
 
@@ -156,10 +203,31 @@ const HOST_ISOLATED_KEYS = new Set([
 ]);
 
 export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): SkyTrailsController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachSkyTrailsOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const sender: SkyTrailsSender | null =
-    opts.renderSender ?? (opts.renderPort ? createSkyTrailsSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createSkyTrailsSender(safeOpts.renderPort) : null);
+
+  if (!doc || typeof doc.createElement !== 'function') {
+    return {
+      get visible() {
+        return false;
+      },
+      setVisible() {},
+      toggleVisible() {},
+      refreshNow() {},
+      stop() {
+        try {
+          sender?.close();
+        } catch {
+          // Isolate teardown failures.
+        }
+      },
+    };
+  }
 
   let stopped = false;
   let visible = true;
@@ -168,11 +236,19 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
   let activeKey = '';
   let lastRefreshMs = -1000;
   let simTimeS = 0;
-  let rafId: number | null = null;
+  let rafHandle: SharedRafHandle | null = null;
   let mql: MediaQueryList | null = null;
   let unsubRing: (() => void) | undefined;
 
-  ensureStyles(doc);
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc?.hidden);
+    } catch {
+      return false;
+    }
+  };
+
+  const releaseStyles = acquireStyles(doc);
 
   const host = doc.createElement('div');
   host.className = 'aw-st-hud';
@@ -203,14 +279,23 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
 
   const refresh = (nowMs = 0): void => {
     if (stopped || !activeSpec || !activeKey) return;
-    const view = app.readCurrentView?.();
+    let view: ReturnType<NonNullable<App['readCurrentView']>> | null | undefined;
+    try {
+      view = app?.readCurrentView?.();
+    } catch {
+      view = undefined;
+    }
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 45 };
     const sample = buildSkyTrailsSample(activeSpec, pos, simTimeS, reducedMotion);
 
-    sender?.send(activeKey, visible ? sample.trails : [], {
-      active: visible,
-      reducedMotion,
-    });
+    try {
+      sender?.send(activeKey, visible ? sample.trails : [], {
+        active: visible,
+        reducedMotion,
+      });
+    } catch {
+      // Isolate sender failures.
+    }
     lastRefreshMs = Number.isFinite(nowMs) ? nowMs : lastRefreshMs;
 
     if (!visible) {
@@ -220,10 +305,52 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
     }
   };
 
+  const cancelLoop = (): void => {
+    rafHandle?.pause();
+  };
+
+  const tick = (frameMs: number): void => {
+    if (stopped || !visible || isDocHidden()) return;
+    const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
+    if (!reducedMotion) {
+      simTimeS = nowMs * 0.001;
+    }
+    if (activeSpec && nowMs - lastRefreshMs >= 180) {
+      refresh(nowMs);
+    }
+  };
+
+  const scheduleLoop = (): void => {
+    if (stopped || !visible) return;
+    if (rafHandle === null) {
+      rafHandle = subscribeSharedRaf(tick, { win, doc, startPaused: !visible });
+    } else {
+      rafHandle.resume();
+    }
+  };
+
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    if (isDocHidden() || !visible) {
+      cancelLoop();
+    } else {
+      scheduleLoop();
+    }
+  };
+  try {
+    doc.addEventListener?.('visibilitychange', onVisibilityChange);
+  } catch {
+    // Isolate non-standard document mocks.
+  }
+
   const onRing = (spec: RingSpec): void => {
     if (stopped) return;
     activeSpec = spec;
-    activeKey = ringKey(spec);
+    try {
+      activeKey = ringKey(spec);
+    } catch {
+      activeKey = '';
+    }
     lastRefreshMs = -1000;
     refresh(0);
   };
@@ -233,8 +360,17 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
     const clean = Boolean(next);
     if (visible === clean) return;
     visible = clean;
-    obs.event('render.sky_trails.toggle', { visible });
+    try {
+      obs.event('render.sky_trails.toggle', { visible });
+    } catch {
+      // Isolate telemetry failures.
+    }
     refresh(lastRefreshMs);
+    if (visible) {
+      scheduleLoop();
+    } else {
+      cancelLoop();
+    }
   };
 
   const toggleVisible = (): void => {
@@ -265,7 +401,11 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
     e.preventDefault();
     toggleVisible();
   };
-  win?.addEventListener('keydown', onKeyDown);
+  try {
+    win?.addEventListener?.('keydown', onKeyDown);
+  } catch {
+    // Isolate window listener errors.
+  }
 
   if (typeof win?.matchMedia === 'function') {
     try {
@@ -277,39 +417,35 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
   }
   const onReducedMotionChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate sender failures.
+    }
     refresh(lastRefreshMs);
   };
-  mql?.addEventListener?.('change', onReducedMotionChange);
+  try {
+    mql?.addEventListener?.('change', onReducedMotionChange);
+  } catch {
+    // Isolate listener failures.
+  }
 
-  const tick = (frameMs: number): void => {
-    if (stopped) return;
-    const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
-    if (!reducedMotion) {
-      simTimeS = nowMs * 0.001;
-    }
-    if (activeSpec && nowMs - lastRefreshMs >= 180) {
-      refresh(nowMs);
-    }
-    if (!stopped && typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
-    }
-  };
-
-  if (app.spec) {
+  if (app?.spec) {
     onRing(app.spec);
   } else {
     renderHud('Sky Trails ready...');
   }
 
-  unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) onRing(next.spec);
-  });
-
-  if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (!stopped && next?.spec) onRing(next.spec);
+    });
+  } catch {
+    unsubRing = undefined;
   }
+
+  scheduleLoop();
 
   return {
     get visible() {
@@ -323,33 +459,27 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
     stop() {
       if (stopped) return;
       stopped = true;
-      if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+      rafHandle?.dispose();
+      rafHandle = null;
+      for (const cleanup of [
+        () => unsubRing?.(),
+        () => doc.removeEventListener?.('visibilitychange', onVisibilityChange),
+        () => win?.removeEventListener?.('keydown', onKeyDown),
+        () => host.removeEventListener('keydown', onHostKeyDown),
+        () => mql?.removeEventListener?.('change', onReducedMotionChange),
+        () => toggleBtn.removeEventListener('click', toggleVisible),
+        () => sender?.clear(activeKey || undefined),
+        () => sender?.close(),
+        () => host.remove(),
+        () => releaseStyles(),
+      ]) {
         try {
-          win.cancelAnimationFrame(rafId);
+          cleanup();
         } catch {
-          // Ignore teardown errors.
+          // Isolate teardown failures.
         }
-        rafId = null;
       }
-      unsubRing?.();
-      win?.removeEventListener('keydown', onKeyDown);
-      host.removeEventListener('keydown', onHostKeyDown);
-      mql?.removeEventListener?.('change', onReducedMotionChange);
-      toggleBtn.removeEventListener('click', toggleVisible);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
-      try {
-        host.remove();
-      } catch {
-        // Ignore detached DOM errors.
-      }
-      try {
-        if (typeof doc.querySelector !== 'function' || !doc.querySelector('.aw-st-hud')) {
-          doc.getElementById(STYLE_ID)?.remove();
-        }
-      } catch {
-        // Ignore detached style errors.
-      }
+      unsubRing = undefined;
     },
   };
 }

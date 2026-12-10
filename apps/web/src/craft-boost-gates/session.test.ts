@@ -5,6 +5,8 @@ import {
   attachCraftBoostGatesRenderBridge,
   CRAFT_BOOST_GATES_MAX_BRIDGE_ITEMS,
   createCraftBoostGatesSender,
+  isCraftBoostGatesPortMessage,
+  MAX_CRAFT_BOOST_GATES_RING_KEY_CHARS,
   sanitizeBoostGateItem,
   sanitizeBoostGateItems,
 } from './render-bridge.ts';
@@ -14,9 +16,12 @@ import {
   buildBoostCourse,
   createBoostCourseSession,
   loadBestCourseTimeS,
+  MAX_BOOST_GATES_STORAGE_BYTES,
+  safeBoostGateDeltaS,
   saveBestCourseTimeS,
   stepBoostCourse,
   toRenderGates,
+  wrapBoostGateAbsS,
 } from './session.ts';
 
 describe('craft-boost-gates session & render-bridge', () => {
@@ -109,7 +114,19 @@ describe('craft-boost-gates session & render-bridge', () => {
 
     // End-to-end async MessageChannel delivery + ring-switch isolation + clear test.
     const ch = new MessageChannel();
-    const waitPortTick = () => new Promise((r) => setTimeout(r, 25));
+    const waitPortMessage = async (emit: () => void): Promise<void> => {
+      let delivered = false;
+      const onMessage = (): void => {
+        delivered = true;
+      };
+      ch.port2.addEventListener('message', onMessage, { once: true });
+      try {
+        emit();
+        await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+      } finally {
+        ch.port2.removeEventListener('message', onMessage);
+      }
+    };
     try {
       const listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
       const scope = {
@@ -158,17 +175,19 @@ describe('craft-boost-gates session & render-bridge', () => {
       setReducedMotion.mockClear();
 
       const sender = createCraftBoostGatesSender(ch.port1);
-      sender.setReducedMotion(true);
-      await waitPortTick();
+      await waitPortMessage(() => {
+        sender.setReducedMotion(true);
+      });
       expect(setReducedMotion).toHaveBeenCalledWith(true);
 
       const { ringKey } = await import('@arcward/ringspec');
       const keyA = ringKey(spec);
-      sender.send(keyA, [{ id: 1, pos: { ts0: 0, s: 10, u: 0, h: 30 }, state: 'next' }], {
-        active: true,
-        reducedMotion: true,
+      await waitPortMessage(() => {
+        sender.send(keyA, [{ id: 1, pos: { ts0: 0, s: 10, u: 0, h: 30 }, state: 'next' }], {
+          active: true,
+          reducedMotion: true,
+        });
       });
-      await waitPortTick();
       expect(setActive).toHaveBeenLastCalledWith(true);
       expect(setBoostGates).toHaveBeenLastCalledWith([
         {
@@ -191,8 +210,9 @@ describe('craft-boost-gates session & render-bridge', () => {
       expect(setActive).toHaveBeenLastCalledWith(true);
       expect(setBoostGates).toHaveBeenCalled();
 
-      sender.clear(keyA);
-      await waitPortTick();
+      await waitPortMessage(() => {
+        sender.clear(keyA);
+      });
       expect(setActive).toHaveBeenLastCalledWith(false);
       expect(setBoostGates).toHaveBeenLastCalledWith([]);
 
@@ -201,6 +221,47 @@ describe('craft-boost-gates session & render-bridge', () => {
       ch.port1.close();
       ch.port2.close();
     }
+  });
+
+  it('guards extreme ts0 overflow, oversized/proto storage payloads, null pass entries, and own-prop bridge payloads', () => {
+    const { spec } = ringSpecFromName('amber-hollow', {});
+    const C = spec.circumferenceM;
+
+    const extremeOrigin = { ts0: 1e305, s: 1e308, u: 0, h: 30 };
+    const wrapped = wrapBoostGateAbsS(extremeOrigin, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(safeBoostGateDeltaS(extremeOrigin, extremeOrigin, C)).toBe(0);
+    expect(buildBoostCourse(spec, extremeOrigin, () => 10, 0).length).toBeGreaterThanOrEqual(
+      BOOST_COURSE_MIN_GATES,
+    );
+    expect(buildBoostCourse([] as never, extremeOrigin, () => 10, 0)).toEqual([]);
+    expect(buildBoostCourse(spec, [] as never, () => 10, 0).length).toBeGreaterThanOrEqual(
+      BOOST_COURSE_MIN_GATES,
+    );
+
+    // Oversized storage payload rejected before JSON.parse.
+    const oversizedStorage = {
+      getItem: () => 'x'.repeat(MAX_BOOST_GATES_STORAGE_BYTES + 1),
+      setItem: () => {},
+    };
+    expect(loadBestCourseTimeS('amber', oversizedStorage)).toBeNull();
+    // Prototype-inherited bestTimeS rejected.
+    expect(sanitizeBoostGateItem(Object.create({ pos: { ts0: 0, s: 0, u: 0, h: 10 } }))).toBeNull();
+    expect(
+      isCraftBoostGatesPortMessage(
+        Object.create({ __arcwardCraftBoostGatesPort: true, port: { addEventListener: () => {} } }),
+      ),
+    ).toBe(false);
+    expect(MAX_CRAFT_BOOST_GATES_RING_KEY_CHARS).toBe(256);
+
+    // Null pass entries inside onPasses must NOT throw TypeError in takesCraftBoostGates.
+    const hooks = attachCraftBoostGatesRenderBridge(
+      { addEventListener: () => {} } as unknown as Pick<WorkerScope, 'addEventListener'>,
+      [] as never,
+    );
+    expect(() => hooks.onPasses?.([null as never, undefined as never], spec)).not.toThrow();
   });
 });
 

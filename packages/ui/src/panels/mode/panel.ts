@@ -15,6 +15,40 @@ const LABELS = { walk: 'Walk', fly: 'Fly' } as const;
 export const MODE_STYLE_ID = 'aw-mode-style';
 
 export const MODE_CSS = `
+.aw-panel.aw-p-mode {
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.aw-panel.aw-p-mode[hidden],
+html.aw-clean .aw-panel.aw-p-mode,
+body.aw-clean .aw-panel.aw-p-mode,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode,
+.aw-ui.aw-clean .aw-panel.aw-p-mode,
+.aw-clean .aw-panel.aw-p-mode {
+  display: none;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-mode,
+:where(body:has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-mode,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-panel.aw-p-mode {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-mode,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
+  max-height: calc(100dvh - 328px);
+}
 .aw-p-mode button:focus-visible {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
@@ -22,26 +56,40 @@ export const MODE_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .aw-p-mode,
   .aw-p-mode * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
+  .aw-panel.aw-p-mode {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
   .aw-p-mode .aw-mode-readout,
   .aw-p-mode .aw-fly-label {
     color: CanvasText;
   }
-  .aw-p-mode button {
+  .aw-p-mode button,
+  .aw-p-mode button:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
-  .aw-p-mode button[aria-pressed="true"] {
+  .aw-p-mode button[aria-pressed="true"],
+  .aw-p-mode button[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
+  }
+  .aw-p-mode button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-p-mode button:focus-visible {
     outline: 2px solid Highlight;
@@ -132,8 +180,13 @@ const WATCHED_KEYS: readonly (keyof UiState)[] = [
   'flySpeedLog10',
 ];
 
-function isRelevant(changed: ReadonlySet<keyof UiState>): boolean {
-  if (changed.size === 0) return true;
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function isRelevant(changed: ReadonlySet<keyof UiState> | undefined): boolean {
+  if (!changed || changed.size === 0) return true;
   for (const key of WATCHED_KEYS) {
     if (changed.has(key)) return true;
   }
@@ -149,6 +202,20 @@ const panel: Panel = {
     let destroyed = false;
     let styleAcquired = true;
     acquireStyle(doc);
+    const safeToast = (msg: string): void => {
+      try {
+        toast(msg);
+      } catch {
+        // ignore toast callback failures
+      }
+    };
+    const safeSet = (patch: Partial<UiState>): void => {
+      try {
+        set(patch);
+      } catch {
+        // ignore state update callback failures
+      }
+    };
     let prevMode = state.mode;
     const buttons = MODES.map((m) => {
       const b = h('button', { type: 'button', 'aria-pressed': 'false' }, LABELS[m]);
@@ -158,10 +225,14 @@ const panel: Panel = {
         // (#327), while preserving focus for keyboard activation (e.detail === 0, #979).
         if (e.detail > 0) b.blur();
         if (state.mode === m) return;
-        api.setMode(m);
+        try {
+          api.setMode(m);
+        } catch {
+          // ignore host mode callback failures
+        }
         prevMode = m;
-        set({ mode: m });
-        if (m === 'fly') toast(FLY_MODE_TOAST);
+        safeSet({ mode: m });
+        if (m === 'fly') safeToast(FLY_MODE_TOAST);
       });
       return b;
     });
@@ -184,9 +255,11 @@ const panel: Panel = {
     const speedButtons: { preset: SpeedPreset; btn: HTMLButtonElement }[] = [];
 
     const syncReadout = (): void => {
+      const rawSector = own(state?.address, 'sector');
+      const sector = typeof rawSector === 'string' && rawSector.length > 0 ? rawSector : undefined;
       const text = formatModeReadout({
         mode: state.mode,
-        ...(state.address.sector ? { sector: state.address.sector } : {}),
+        ...(sector ? { sector } : {}),
         ...(state.altitudeM !== undefined ? { altitudeM: state.altitudeM } : {}),
         ...(state.speedMps !== undefined ? { speedMps: state.speedMps } : {}),
         ...(selectedSpeedLog10 !== null ? { flySpeedLog10: selectedSpeedLog10 } : {}),
@@ -232,12 +305,20 @@ const panel: Panel = {
               selectedSpeedLog10 = next;
               syncSpeedButtons();
               syncReadout();
-              setFlySpeed(next);
-              set({ flySpeedLog10: next });
-              toast(`Fly speed · ${formatModeSpeed(10 ** next)}`);
+              try {
+                setFlySpeed(next);
+              } catch {
+                // ignore host speed callback failures
+              }
+              safeSet({ flySpeedLog10: next });
+              safeToast(`Fly speed · ${formatModeSpeed(10 ** next)}`);
             } else if (adjustDecade) {
-              adjustDecade(delta);
-              toast(delta > 0 ? 'Fly speed ×10' : 'Fly speed ÷10');
+              try {
+                adjustDecade(delta);
+              } catch {
+                // ignore host decade-step callback failures
+              }
+              safeToast(delta > 0 ? 'Fly speed ×10' : 'Fly speed ÷10');
             }
           });
           return btn;
@@ -260,9 +341,13 @@ const panel: Panel = {
                 selectedSpeedLog10 = preset.log10;
                 syncSpeedButtons();
                 syncReadout();
-                setFlySpeed(preset.log10);
-                set({ flySpeedLog10: preset.log10 });
-                toast(`Fly speed · ${preset.label}`);
+                try {
+                  setFlySpeed(preset.log10);
+                } catch {
+                  // ignore host speed preset callback failures
+                }
+                safeSet({ flySpeedLog10: preset.log10 });
+                safeToast(`Fly speed · ${preset.label}`);
               });
               speedButtons.push({ preset, btn });
               return btn;
@@ -297,8 +382,12 @@ const panel: Panel = {
           btn.addEventListener('click', (e) => {
             if (destroyed) return;
             if (e.detail > 0) btn.blur();
-            debugHop(hop.id);
-            toast(hop.toast);
+            try {
+              debugHop(hop.id);
+            } catch {
+              // ignore host debug-hop callback failures
+            }
+            safeToast(hop.toast);
           });
           return btn;
         });
@@ -324,37 +413,92 @@ const panel: Panel = {
     const win = el.ownerDocument.defaultView;
     const hasSpeedControls = Boolean(setFlySpeed || adjustDecade);
     const isTyping = (target: EventTarget | null): boolean => {
-      const t = target as HTMLElement | null;
-      if (!t?.tagName) return false;
-      if (t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT') return true;
-      if (t.tagName !== 'INPUT') return false;
-      const type = (t as HTMLInputElement).type;
-      return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+      const t = target as {
+        tagName?: string;
+        type?: string;
+        isContentEditable?: boolean;
+        getAttribute?: (name: string) => string | null;
+      } | null;
+      if (!t || typeof t !== 'object') return false;
+      if (t.isContentEditable) return true;
+      const tag = typeof t.tagName === 'string' ? t.tagName.toUpperCase() : '';
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const type = typeof t.type === 'string' ? t.type.toLowerCase() : 'text';
+        return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+      }
+      if (typeof t.getAttribute === 'function') {
+        const role = t.getAttribute('role');
+        if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
+      }
+      return false;
+    };
+    const isCleanViewActive = (): boolean => {
+      try {
+        if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+        if (doc.body?.classList?.contains?.('aw-clean')) return true;
+        if (typeof el.closest === 'function' && el.closest('.aw-clean') !== null) return true;
+        if (typeof doc.querySelector === 'function') {
+          if (doc.querySelector('.aw-ui.aw-clean, .aw-clean') !== null) return true;
+        }
+      } catch {
+        // Ignore stub document selector failures.
+      }
+      return false;
+    };
+    const hasOpenModal = (): boolean => {
+      if (typeof doc.querySelector !== 'function') return false;
+      try {
+        return doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null;
+      } catch {
+        return false;
+      }
     };
     const clearSelectedSpeed = (): void => {
       if (destroyed || state.mode !== 'fly') return;
       if (selectedSpeedLog10 === null && state.flySpeedLog10 === undefined) return;
       selectedSpeedLog10 = null;
-      if (state.flySpeedLog10 !== undefined) set({ flySpeedLog10: undefined });
+      if (state.flySpeedLog10 !== undefined) safeSet({ flySpeedLog10: undefined });
       syncSpeedButtons();
       syncReadout();
     };
+    const onWheel = (): void => {
+      if (destroyed || isCleanViewActive() || hasOpenModal()) return;
+      clearSelectedSpeed();
+    };
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (destroyed || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
-      if (el.ownerDocument.querySelector('dialog[open]') !== null) return;
+      if (
+        destroyed ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        isTyping(e.target) ||
+        isCleanViewActive() ||
+        hasOpenModal()
+      ) {
+        return;
+      }
       if (SPEED_KEY_CODES.has(e.code)) clearSelectedSpeed();
     };
     if (hasSpeedControls && win) {
-      win.addEventListener('wheel', clearSelectedSpeed, { passive: true });
-      win.addEventListener('keydown', onKeyDown, { passive: true });
+      try {
+        win.addEventListener('wheel', onWheel, { passive: true });
+        win.addEventListener('keydown', onKeyDown, { passive: true });
+      } catch {
+        // Ignore detached or restricted window listener failures.
+      }
     }
 
     return {
       render(changed) {
         if (destroyed || !isRelevant(changed)) return;
+        const all = !changed || changed.size === 0;
         const mode = state.mode;
-        if (changed.size === 0 || changed.has('mode')) {
-          if (mode === 'fly' && prevMode === 'walk') toast(FLY_MODE_TOAST);
+        if (all || changed.has('mode')) {
+          if (mode === 'fly' && prevMode === 'walk') safeToast(FLY_MODE_TOAST);
           prevMode = mode;
           MODES.forEach((m, i) => {
             const btn = buttons[i];
@@ -362,12 +506,12 @@ const panel: Panel = {
           });
           if (flyTools) flyTools.hidden = mode !== 'fly';
         }
-        if (changed.size === 0 || changed.has('flySpeedLog10')) {
+        if (all || changed.has('flySpeedLog10')) {
           selectedSpeedLog10 =
             state.flySpeedLog10 !== undefined && Number.isFinite(state.flySpeedLog10)
               ? clampFlySpeedLog10(state.flySpeedLog10)
               : selectedSpeedLog10;
-          if (changed.has('flySpeedLog10') && state.flySpeedLog10 === undefined) {
+          if (!all && changed.has('flySpeedLog10') && state.flySpeedLog10 === undefined) {
             selectedSpeedLog10 = null;
           }
           syncSpeedButtons();
@@ -378,8 +522,12 @@ const panel: Panel = {
         if (destroyed) return;
         destroyed = true;
         if (hasSpeedControls && win) {
-          win.removeEventListener('wheel', clearSelectedSpeed);
-          win.removeEventListener('keydown', onKeyDown);
+          try {
+            win.removeEventListener('wheel', onWheel);
+            win.removeEventListener('keydown', onKeyDown);
+          } catch {
+            // Ignore teardown errors on detached windows.
+          }
         }
         if (styleAcquired) {
           styleAcquired = false;

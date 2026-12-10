@@ -2,15 +2,58 @@
   "$schema": "https://turborepo.com/schema.json",
   "extends": ["//"],
   "tasks": {
+    "typecheck": {
+      "inputs": [
+        "src/**",
+        "scripts/**",
+        "wrangler.jsonc",
+        "wrangler.preview-migrations.jsonc",
+        "tsconfig.json",
+        "package.json",
+        "$TURBO_ROOT$/tsconfig.base.json"
+      ]
+    },
+    "lint": {
+      "inputs": ["src/**", "scripts/**", "*.json", "*.jsonc", "*.ts", "$TURBO_ROOT$/biome.json"]
+    },
     "test": {
       "inputs": [
         "src/**",
+        "scripts/**",
         "fixtures/**",
         "migrations/**",
         "wrangler.jsonc",
+        "wrangler.preview-migrations.jsonc",
         "*.config.ts",
         "package.json"
       ]
+    },
+    "test:node": {
+      "inputs": [
+        "src/**",
+        "scripts/**",
+        "fixtures/**",
+        "migrations/**",
+        "wrangler.jsonc",
+        "wrangler.preview-migrations.jsonc",
+        "*.config.ts",
+        "package.json"
+      ]
+    },
+    "build": {
+      "inputs": [
+        "src/**",
+        "scripts/**",
+        "fixtures/**",
+        "migrations/**",
+        "wrangler.jsonc",
+        "wrangler.preview-migrations.jsonc",
+        "tsconfig.json",
+        "package.json",
+        "$TURBO_ROOT$/tools/check/src/collector-build.ts"
+      ],
+      "outputs": [],
+      "dependsOn": ["transit", "@arcward/web#build"]
     }
   }
 }

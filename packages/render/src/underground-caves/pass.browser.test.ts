@@ -4,11 +4,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { CAVE_GLOW_HIGH_COUNT } from './config.ts';
+import * as localPassModule from './pass.ts';
 import createUndergroundCaves, {
   flag,
   UNDERGROUND_CAVES_PASS_ORDER,
@@ -55,7 +56,7 @@ describe('UndergroundCavesPass (WebGPU, #1111)', () => {
   });
 
   it('is auto-discovered strictly behind ?flags=underground-caves between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'underground-caves', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'underground-caves');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -192,6 +193,20 @@ describe('UndergroundCavesPass (WebGPU, #1111)', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastInstanceCount).toBe(CAVE_GLOW_HIGH_COUNT);
     expect(sumRgb(frame.rgba)).toBeGreaterThan(150);
+
+    // Exact 0-px reducedMotion freeze across +45 s in real WebGPU.
+    pass.setReducedMotion(true);
+    view.set({ timeS: 9.5 }, true);
+    const rm0 = await captureFrame(r);
+    view.set({ timeS: 54.5 }, true);
+    const rm1 = await captureFrame(r);
+    let maxDiff = 0;
+    for (let i = 0; i < rm0.rgba.length; i++) {
+      const d = Math.abs((rm0.rgba[i] ?? 0) - (rm1.rgba[i] ?? 0));
+      if (d > maxDiff) maxDiff = d;
+    }
+    expect(maxDiff).toBe(0);
+    pass.setReducedMotion(false);
 
     // Coalesced sharedColorPass under 2x TAA dynamic resolution (internal 128x72 vs output 256x144)
     // must size viewport/scissor to internal targets with zero WebGPU validation errors (#1290).

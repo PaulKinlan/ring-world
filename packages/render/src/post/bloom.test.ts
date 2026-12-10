@@ -4,6 +4,7 @@ import {
   BLOOM_WGSL,
   BloomPyramid,
   bloomUpsampleWeight,
+  buildBloomWgsl,
   computeBloomMips,
   computePyramidSizes,
   DEFAULT_FIREFLY_STRENGTH,
@@ -182,11 +183,21 @@ describe('dual-filter bloom mip pyramid', () => {
       const pyramid = new BloomPyramid(device);
       const srcView = { label: 'src' } as unknown as GPUTextureView;
 
-      // Full-size quarter mode with maxQuarterLevels = 2 skips up[0], allocating 2 down textures and 2 dispatches.
+      // Full-size quarter mode with maxQuarterLevels = 2 and even quarter dims fuses down0+down1 into
+      // 1 texture (`down1`) and 1 `csDownFused` 16x8 dispatch, eliminating `down0` VRAM and barrier.
       const outQuarter = pyramid.prepare(srcView, 2560, 1440, 1.0, 1.0, null, 2);
       pyramid.encodeIntoPass(pass);
-      expect(textures).toEqual(['post.bloom.down0', 'post.bloom.down1']);
+      expect(textures).toEqual(['post.bloom.down1']);
       expect((outQuarter as unknown as { label: string }).label).toBe('post.bloom.down1');
+      expect(dispatches).toEqual([[40, 45, 1]]);
+
+      // Odd quarter dimensions (1004x604 -> 251x151 -> 125x75) fall back cleanly to 2 textures & 2 dispatches.
+      textures.length = 0;
+      dispatches.length = 0;
+      const outOdd = pyramid.prepare(srcView, 1004, 604, 1.0, 1.0, null, 2);
+      pyramid.encodeIntoPass(pass);
+      expect(textures).toEqual(['post.bloom.down0', 'post.bloom.down1']);
+      expect((outOdd as unknown as { label: string }).label).toBe('post.bloom.down1');
       expect(dispatches).toHaveLength(2);
 
       // Below 512 px keeps the full 11-texture half-res pyramid and 11 dispatches (6 down + 5 up).
@@ -206,7 +217,7 @@ describe('dual-filter bloom mip pyramid', () => {
   });
 
   it('clamps compute dstTex and baseTex bounds in bloom.wgsl (#1671)', () => {
-    expect(BLOOM_WGSL.match(/textureDimensions\(dstTex\)/g)).toHaveLength(3);
+    expect(BLOOM_WGSL.match(/textureDimensions\(dstTex\)/g)).toHaveLength(4);
     expect(BLOOM_WGSL).toContain('min(u32(max(params.dimsAndWeights.x, 0.0)), outDims.x)');
     expect(BLOOM_WGSL).toContain('let baseDims = vec2<i32>(textureDimensions(baseTex, 0));');
     expect(BLOOM_WGSL).toContain('if (baseDims.x > 0 && baseDims.y > 0)');
@@ -225,5 +236,135 @@ describe('dual-filter bloom mip pyramid', () => {
     );
     expect(kHoles.every(Number.isFinite)).toBe(true);
     expect(kHoles[0]).toBeGreaterThan(0);
+  });
+
+  it('activates shader-f16 conditionally in BloomPyramid and lazily specializes csDownFirst', async () => {
+    expect(BLOOM_WGSL).not.toContain('enable f16;');
+    expect(buildBloomWgsl(false)).toBe(BLOOM_WGSL);
+    const f16Wgsl = buildBloomWgsl(true);
+    expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Wgsl).toContain('alias bf16 = f16;');
+    expect(f16Wgsl).toContain('alias bvec3 = vec3<f16>;');
+    expect(f16Wgsl).toContain('override BL_USE_SPEC: bool = false;');
+    expect(f16Wgsl).toContain('override BL_QUARTER_BOX: bool = true;');
+    expect(f16Wgsl).toContain('override BL_HAS_FIREFLY: bool = true;');
+
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 64,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, STORAGE_BINDING: 8 });
+    try {
+      const makeMock = (hasF16: boolean) => {
+        const shaderCodes: string[] = [];
+        const baseDownFirst = { id: 'base-down-first' } as unknown as GPUComputePipeline;
+        const baseDownFused = { id: 'base-down-fused' } as unknown as GPUComputePipeline;
+        const usedPipelines: GPUComputePipeline[] = [];
+        const pending: Array<{
+          desc: GPUComputePipelineDescriptor;
+          resolve: (p: GPUComputePipeline) => void;
+        }> = [];
+        const device = {
+          features: new Set(hasF16 ? ['shader-f16'] : []),
+          createSampler: () => ({}),
+          createBindGroupLayout: () => ({}),
+          createPipelineLayout: () => ({}),
+          createShaderModule: (desc: { code: string }) => {
+            shaderCodes.push(desc.code);
+            return {} as GPUShaderModule;
+          },
+          createComputePipeline: (desc: { compute: { entryPoint: string } }) =>
+            desc.compute.entryPoint === 'csDownFirst'
+              ? baseDownFirst
+              : desc.compute.entryPoint === 'csDownFused'
+                ? baseDownFused
+                : ({ id: desc.compute.entryPoint } as unknown as GPUComputePipeline),
+          createComputePipelineAsync: vi.fn((desc: GPUComputePipelineDescriptor) => {
+            return new Promise<GPUComputePipeline>((resolve) => {
+              pending.push({ desc, resolve });
+            });
+          }),
+          createBindGroup: () => ({}),
+          createTexture: () => ({ createView: () => ({}), destroy() {} }),
+          createBuffer: () => ({ destroy() {} }),
+          queue: { writeBuffer() {} },
+        } as unknown as GPUDevice;
+        const pass = {
+          setPipeline: (p: GPUComputePipeline) => usedPipelines.push(p),
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          dispatchWorkgroupsIndirect() {},
+        } as unknown as GPUComputePassEncoder;
+        return { device, pass, shaderCodes, baseDownFirst, baseDownFused, usedPipelines, pending };
+      };
+
+      const noF16 = makeMock(false);
+      const pNoF16 = new BloomPyramid(noF16.device);
+      expect(noF16.shaderCodes[0]?.startsWith('enable f16;\n')).toBe(false);
+      pNoF16.destroy();
+
+      const withF16 = makeMock(true);
+      const pyramid = new BloomPyramid(withF16.device);
+      expect(withF16.shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+      const srcView = {} as GPUTextureView;
+
+      // Frame 1 (1920x1080 even quarter): runs baseline csDownFused while queuing 1 async specialized compile.
+      pyramid.prepare(srcView, 1920, 1080, 0.25, 1.0, null, 2);
+      pyramid.encodeIntoPass(withF16.pass);
+      expect(withF16.usedPipelines[0]).toBe(withF16.baseDownFused);
+      expect(withF16.pending).toHaveLength(1);
+      expect(withF16.pending[0]?.desc.compute.entryPoint).toBe('csDownFused');
+      expect(withF16.pending[0]?.desc.compute.constants).toEqual({
+        BL_USE_SPEC: 1,
+        BL_HAS_FIREFLY: 1,
+      });
+
+      // Deduplicate while pending.
+      pyramid.encodeIntoPass(withF16.pass);
+      expect(withF16.pending).toHaveLength(1);
+
+      const specFusedPipe = { id: 'spec-fused-firefly' } as unknown as GPUComputePipeline;
+      withF16.pending[0]?.resolve(specFusedPipe);
+      await Promise.resolve();
+
+      // Frame 2: selects cached specialized csDownFused pipeline.
+      withF16.usedPipelines.length = 0;
+      pyramid.encodeIntoPass(withF16.pass);
+      expect(withF16.usedPipelines[0]).toBe(specFusedPipe);
+      expect(withF16.pending).toHaveLength(1);
+
+      // Odd quarter dimensions fall back to csDownFirst and lazily specialize it too.
+      withF16.usedPipelines.length = 0;
+      pyramid.prepare(srcView, 1004, 604, 0.25, 1.0, null, 2);
+      pyramid.encodeIntoPass(withF16.pass);
+      expect(withF16.usedPipelines[0]).toBe(withF16.baseDownFirst);
+      expect(withF16.pending).toHaveLength(2);
+      expect(withF16.pending[1]?.desc.compute.entryPoint).toBe('csDownFirst');
+      expect(withF16.pending[1]?.desc.compute.constants).toEqual({
+        BL_USE_SPEC: 1,
+        BL_QUARTER_BOX: 1,
+        BL_HAS_FIREFLY: 1,
+      });
+
+      // Small-res variant without firefly warms distinct csDownFirst slot; destroy() drops stale promise cleanly.
+      pyramid.prepare(srcView, 256, 256, 0, 1.0, null, 2);
+      pyramid.encodeIntoPass(withF16.pass);
+      expect(withF16.pending).toHaveLength(3);
+      expect(withF16.pending[2]?.desc.compute.constants).toEqual({
+        BL_USE_SPEC: 1,
+        BL_QUARTER_BOX: 0,
+        BL_HAS_FIREFLY: 0,
+      });
+      pyramid.destroy();
+      withF16.pending[2]?.resolve({ id: 'stale' } as unknown as GPUComputePipeline);
+      await Promise.resolve();
+      expect(withF16.pending).toHaveLength(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

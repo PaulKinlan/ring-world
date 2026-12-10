@@ -1,0 +1,609 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { TILE_BASE_M } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import type { Env } from '../env.ts';
+import { RateLimiter } from '../lib/rate-limit.ts';
+import { route } from '../router.ts';
+import { HourlyEditRateLimiter } from '../shared-edits/store.ts';
+import { chunkAndRegionForPos } from '../shared-edits/validate.ts';
+import { handleAdmin } from './admin.ts';
+import {
+  DEFAULT_SPAWN_PROTECTED_ZONE,
+  handleAdminSharedEditsRollback,
+  handleSharedEdits,
+  isSharedEditsPath,
+} from './shared-edits.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const sharedEditsMigrationSql = readFileSync(
+  join(here, '..', '..', 'migrations', '2026-12-09-shared-edits.sql'),
+  'utf8',
+);
+const sharedWorldMigrationSql = readFileSync(
+  join(here, '..', '..', 'migrations', '2026-12-09-shared-world.sql'),
+  'utf8',
+);
+
+const CIRC_M = 262_144;
+
+function makeSqliteD1(): { db: D1Database; raw: DatabaseSync } {
+  const raw = new DatabaseSync(':memory:');
+  raw.exec(sharedWorldMigrationSql);
+  raw.exec(sharedEditsMigrationSql);
+
+  const makeStatement = (sql: string, params: SQLInputValue[] = []): D1PreparedStatement =>
+    ({
+      bind(...values: unknown[]) {
+        return makeStatement(sql, values as SQLInputValue[]);
+      },
+      async first<T>() {
+        const stmt = raw.prepare(sql);
+        const row = stmt.get(...params) as T | undefined;
+        return row ?? null;
+      },
+      async all<T>() {
+        const stmt = raw.prepare(sql);
+        const results = stmt.all(...params) as T[];
+        return { results, success: true, meta: { changes: 0 } };
+      },
+      async run() {
+        const stmt = raw.prepare(sql);
+        const info = stmt.run(...params);
+        return {
+          results: [],
+          success: true,
+          meta: { changes: Number(info.changes ?? 0) },
+        };
+      },
+    }) as unknown as D1PreparedStatement;
+
+  const db = {
+    prepare(sql: string) {
+      return makeStatement(sql);
+    },
+  } as unknown as D1Database;
+
+  return { db, raw };
+}
+
+function makeEnv(db: D1Database, envMode: Env['ENV'] = 'dev'): Env {
+  return {
+    ASSETS: {} as Fetcher,
+    OBS_DB: db,
+    ISOLATION_MODE: 'enforce',
+    ENV: envMode,
+  };
+}
+
+function postJson(url: string, body: unknown, contentType = 'application/json'): Request {
+  return new Request(url, {
+    method: 'POST',
+    headers: { 'Content-Type': contentType },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+const SAFE_POS = { ts0: 4, s: 48, u: 120, h: 12 };
+
+function makeDigOp(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    kind: 'dig',
+    action: 'carve',
+    entityId: 'dig-01',
+    clientOpId: 'op-dig-01',
+    authorId: 'explorer-ada',
+    authorKind: 'human',
+    simTimeS: 42.5,
+    payload: { pos: SAFE_POS, radiusM: 1.5, strength: 0.75 },
+    ...overrides,
+  };
+}
+
+function makeBuildOp(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    kind: 'build',
+    action: 'place',
+    entityId: 'wall-01',
+    clientOpId: 'op-wall-01',
+    authorId: 'explorer-ada',
+    authorKind: 'human',
+    simTimeS: 50,
+    payload: { pos: SAFE_POS, partKind: 'wall', material: 'stone', yawDeg: 90 },
+    ...overrides,
+  };
+}
+
+describe('isSharedEditsPath routing predicate', () => {
+  it('matches only /_/w/:ringKey/edits and subpaths without intercepting Phase-1 world routes', () => {
+    expect(isSharedEditsPath('/_/w/amber-hollow/edits')).toBe(true);
+    expect(isSharedEditsPath('/_/w/amber-hollow/edits/rollback')).toBe(true);
+    expect(isSharedEditsPath('/_/w/amber-hollow/edits/12/0/-4')).toBe(true);
+    expect(isSharedEditsPath('/_/w/amber-hollow/ops')).toBe(false);
+    expect(isSharedEditsPath('/_/w/amber-hollow/region/0/0')).toBe(false);
+    expect(isSharedEditsPath('/_/w//edits')).toBe(false);
+    expect(isSharedEditsPath('/_/health')).toBe(false);
+  });
+});
+
+describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
+  it('submits ops (201), deduplicates retries (200), rejects conflicts (409), and streams chunk edits', async () => {
+    const { db } = makeSqliteD1();
+    const env = makeEnv(db);
+    const limiter = new HourlyEditRateLimiter(10, 5);
+    const opts = { circumferenceM: CIRC_M, limiter, now: () => 1_700_000_000_000 };
+
+    // 1. Submit new dig op -> 201
+    const res1 = await handleSharedEdits(
+      postJson('https://arcward.app/_/w/amber-hollow/edits', makeDigOp()),
+      env,
+      opts,
+    );
+    expect(res1.status).toBe(201);
+    expect(res1.headers.get('Cache-Control')).toBe('no-store');
+    const body1 = (await res1.json()) as {
+      ok: boolean;
+      duplicate: boolean;
+      seq: number;
+      chunkOpCount: number;
+      op: { seq: number; chunk: { chunkX: number; chunkY: number; chunkZ: number } };
+    };
+    expect(body1.ok).toBe(true);
+    expect(body1.duplicate).toBe(false);
+    expect(body1.seq).toBeGreaterThan(0);
+    expect(body1.chunkOpCount).toBe(1);
+    const { chunk } = chunkAndRegionForPos(SAFE_POS, CIRC_M);
+    expect(body1.op.chunk).toEqual(chunk);
+
+    // 2. Idempotent retry -> 200 duplicate: true, same seq
+    const res2 = await handleSharedEdits(
+      postJson('https://arcward.app/_/w/amber-hollow/edits', makeDigOp()),
+      env,
+      opts,
+    );
+    expect(res2.status).toBe(200);
+    const body2 = (await res2.json()) as { ok: boolean; duplicate: boolean; seq: number };
+    expect(body2.ok).toBe(true);
+    expect(body2.duplicate).toBe(true);
+    expect(body2.seq).toBe(body1.seq);
+
+    // 3. Conflicting clientOpId reuse -> 409 conflict
+    const res3 = await handleSharedEdits(
+      postJson(
+        'https://arcward.app/_/w/amber-hollow/edits',
+        makeDigOp({ entityId: 'dig-other-entity' }),
+      ),
+      env,
+      opts,
+    );
+    expect(res3.status).toBe(409);
+    const body3 = (await res3.json()) as { ok: boolean; code: string };
+    expect(body3.ok).toBe(false);
+    expect(body3.code).toBe('conflict');
+
+    // 4. Add an agent build op in the same chunk -> 201
+    const res4 = await handleSharedEdits(
+      postJson(
+        'https://arcward.app/_/w/amber-hollow/edits',
+        makeBuildOp({
+          clientOpId: 'op-agent-build-1',
+          entityId: 'beacon-1',
+          authorId: 'agent:gemini:scout-1',
+          authorKind: 'agent',
+        }),
+      ),
+      env,
+      opts,
+    );
+    expect(res4.status).toBe(201);
+
+    // 5. GET chunk edits with since=0 returns both human + agent ops
+    const getAll = await handleSharedEdits(
+      new Request(
+        `https://arcward.app/_/w/amber-hollow/edits/${chunk.chunkX}/${chunk.chunkY}/${chunk.chunkZ}?since=0`,
+      ),
+      env,
+      opts,
+    );
+    expect(getAll.status).toBe(200);
+    expect(getAll.headers.get('Cache-Control')).toBe('no-store');
+    const allJson = (await getAll.json()) as {
+      ringKey: string;
+      nextSeq: number;
+      ops: { authorKind: string; seq: number }[];
+    };
+    expect(allJson.ringKey).toBe('amber-hollow');
+    expect(allJson.ops).toHaveLength(2);
+    expect(allJson.nextSeq).toBe(allJson.ops[1]?.seq);
+
+    // 6. GET chunk edits with hideAgents=1 filters out agent ops
+    const getHumanOnly = await handleSharedEdits(
+      new Request(
+        `https://arcward.app/_/w/amber-hollow/edits/${chunk.chunkX}/${chunk.chunkY}/${chunk.chunkZ}?since=0&hideAgents=1`,
+      ),
+      env,
+      opts,
+    );
+    expect(getHumanOnly.status).toBe(200);
+    const humanJson = (await getHumanOnly.json()) as { ops: { authorKind: string }[] };
+    expect(humanJson.ops).toHaveLength(1);
+    expect(humanJson.ops[0]?.authorKind).toBe('human');
+  });
+
+  it('enforces 35 m spawn protected zone (wrap-safe), build ownership (403), and hourly quota (429)', async () => {
+    const { db } = makeSqliteD1();
+    const env = makeEnv(db);
+    const limiter = new HourlyEditRateLimiter(2, 1);
+    const opts = { circumferenceM: CIRC_M, limiter, now: () => 1_700_000_000_000 };
+
+    // Inside default 35 m spawn-origin zone via wrap across s = circumferenceM - 10 m
+    const wrappedNearSpawn = { ts0: CIRC_M / TILE_BASE_M - 1, s: TILE_BASE_M - 10, u: 0, h: 5 };
+    expect(DEFAULT_SPAWN_PROTECTED_ZONE.radiusM).toBe(35);
+    const resSpawn = await handleSharedEdits(
+      postJson(
+        'https://arcward.app/_/w/amber-hollow/edits',
+        makeDigOp({
+          clientOpId: 'op-spawn-violation',
+          payload: { pos: wrappedNearSpawn, radiusM: 1.0, strength: 0.5 },
+        }),
+      ),
+      env,
+      opts,
+    );
+    expect(resSpawn.status).toBe(403);
+    const spawnJson = (await resSpawn.json()) as { ok: boolean; code: string };
+    expect(spawnJson.ok).toBe(false);
+    expect(spawnJson.code).toBe('protected_zone');
+
+    // Place build part as ada (uses 1/2 quota)
+    const placed = await handleSharedEdits(
+      postJson('https://arcward.app/_/w/amber-hollow/edits', makeBuildOp()),
+      env,
+      opts,
+    );
+    expect(placed.status).toBe(201);
+    const { chunk, rs, ru } = chunkAndRegionForPos(SAFE_POS, CIRC_M);
+
+    // Another author attempting build remove -> 403 forbidden_owner
+    const stolen = await handleSharedEdits(
+      postJson('https://arcward.app/_/w/amber-hollow/edits', {
+        kind: 'build',
+        action: 'remove',
+        entityId: 'wall-01',
+        clientOpId: 'op-steal-wall',
+        authorId: 'explorer-bob',
+        authorKind: 'human',
+        simTimeS: 60,
+        chunkX: chunk.chunkX,
+        chunkY: chunk.chunkY,
+        chunkZ: chunk.chunkZ,
+        rs,
+        ru,
+        payload: {},
+      }),
+      env,
+      opts,
+    );
+    expect(stolen.status).toBe(403);
+    expect(((await stolen.json()) as { code: string }).code).toBe('forbidden_owner');
+
+    // Owner removes own part -> 201 (uses 2/2 quota)
+    const ownRemove = await handleSharedEdits(
+      postJson('https://arcward.app/_/w/amber-hollow/edits', {
+        kind: 'build',
+        action: 'remove',
+        entityId: 'wall-01',
+        clientOpId: 'op-remove-wall-own',
+        authorId: 'explorer-ada',
+        authorKind: 'human',
+        simTimeS: 61,
+        chunkX: chunk.chunkX,
+        chunkY: chunk.chunkY,
+        chunkZ: chunk.chunkZ,
+        rs,
+        ru,
+        payload: {},
+      }),
+      env,
+      opts,
+    );
+    expect(ownRemove.status).toBe(201);
+
+    // 3rd op from ada -> 429 rate_limited
+    const limited = await handleSharedEdits(
+      postJson(
+        'https://arcward.app/_/w/amber-hollow/edits',
+        makeDigOp({ clientOpId: 'op-ada-over-quota' }),
+      ),
+      env,
+      opts,
+    );
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as { code: string }).code).toBe('rate_limited');
+
+    // Idempotent retry of earlier op STILL succeeds (200) even while quota is full
+    const retryAfterQuota = await handleSharedEdits(
+      postJson('https://arcward.app/_/w/amber-hollow/edits', makeBuildOp()),
+      env,
+      opts,
+    );
+    expect(retryAfterQuota.status).toBe(200);
+  });
+
+  it('auto-compacts chunk snapshots above threshold and invalidates snapshots on ring/admin rollback', async () => {
+    const { db } = makeSqliteD1();
+    const env = makeEnv(db);
+    const limiter = new HourlyEditRateLimiter(100, 100);
+    const rollbackLimiter = new RateLimiter(2, 0.01);
+    const opts = {
+      circumferenceM: CIRC_M,
+      limiter,
+      rollbackLimiter,
+      compactionThreshold: 2,
+      now: () => 1_700_000_000_000,
+    };
+    const { chunk } = chunkAndRegionForPos(SAFE_POS, CIRC_M);
+
+    // Submit 3 ops to cross threshold=2 and trigger automatic snapshot compaction
+    for (let i = 1; i <= 3; i++) {
+      const r = await handleSharedEdits(
+        postJson(
+          'https://arcward.app/_/w/amber-hollow/edits',
+          makeBuildOp({
+            entityId: `pillar-${i}`,
+            clientOpId: `op-pillar-${i}`,
+            authorId: 'explorer-ada',
+          }),
+        ),
+        env,
+        opts,
+      );
+      expect(r.status).toBe(201);
+      const j = (await r.json()) as {
+        needsCompaction: boolean;
+        compacted?: boolean;
+        snapshotHash?: string;
+      };
+      if (i === 3) {
+        expect(j.needsCompaction).toBe(true);
+        expect(j.compacted).toBe(true);
+        expect(j.snapshotHash).toMatch(/^[0-9a-f]{8}$/);
+      }
+    }
+
+    // Also place 1 edit on a second ring by the same author
+    const secondRing = await handleSharedEdits(
+      postJson(
+        'https://arcward.app/_/w/cobalt-arch/edits',
+        makeDigOp({ clientOpId: 'op-cobalt-1', authorId: 'explorer-ada' }),
+      ),
+      env,
+      opts,
+    );
+    expect(secondRing.status).toBe(201);
+
+    // GET chunk on amber-hollow returns the compacted snapshot + 0 trailing ops
+    const snapRes = await handleSharedEdits(
+      new Request(
+        `https://arcward.app/_/w/amber-hollow/edits/${chunk.chunkX}/${chunk.chunkY}/${chunk.chunkZ}?since=0`,
+      ),
+      env,
+      opts,
+    );
+    const snapJson = (await snapRes.json()) as {
+      snapshot: { opCount: number; snapshotHash: string } | null;
+      ops: unknown[];
+    };
+    expect(snapJson.snapshot).not.toBeNull();
+    expect(snapJson.snapshot?.opCount).toBe(3);
+    expect(snapJson.ops).toHaveLength(0);
+
+    // Public unauthenticated rollback is rejected (403 forbidden) and leaves edits & snapshot intact (#2584)
+    const anonRbRes = await handleSharedEdits(
+      postJson('https://arcward.app/_/w/amber-hollow/edits/rollback', {
+        authorId: 'explorer-ada',
+      }),
+      env,
+      opts,
+    );
+    expect(anonRbRes.status).toBe(403);
+    expect(await anonRbRes.json()).toMatchObject({ ok: false, code: 'forbidden' });
+
+    const routedAnonRb = await route(
+      postJson('https://arcward.app/_/w/amber-hollow/edits/rollback', {
+        authorId: 'explorer-ada',
+      }),
+      makeEnv(db, 'prod'),
+    );
+    expect(routedAnonRb.status).toBe(403);
+    expect(await routedAnonRb.json()).toMatchObject({ ok: false, code: 'forbidden' });
+
+    // amber-hollow snapshot and ops remain untouched after anonymous rollback attempt
+    const intactAfterAnon = await handleSharedEdits(
+      new Request(
+        `https://arcward.app/_/w/amber-hollow/edits/${chunk.chunkX}/${chunk.chunkY}/${chunk.chunkZ}?since=0`,
+      ),
+      env,
+      opts,
+    );
+    const intactJson = (await intactAfterAnon.json()) as {
+      snapshot: { opCount: number } | null;
+      ops: unknown[];
+    };
+    expect(intactJson.snapshot?.opCount).toBe(3);
+
+    // Authoritative ring-scoped rollback behind /admin hides amber-hollow edits & invalidates snapshot
+    const rbRes = await handleAdminSharedEditsRollback(
+      postJson('https://arcward.app/admin/api/world/rollback-edits', {
+        authorId: 'explorer-ada',
+        ringKey: 'amber-hollow',
+      }),
+      env,
+    );
+    expect(rbRes.status).toBe(200);
+    const rbJson = (await rbRes.json()) as {
+      ok: boolean;
+      ringKey: string;
+      hiddenCount: number;
+      invalidatedChunks: number;
+    };
+    expect(rbJson).toMatchObject({
+      ok: true,
+      ringKey: 'amber-hollow',
+      hiddenCount: 3,
+      invalidatedChunks: 1,
+    });
+
+    // amber-hollow chunk is now empty with null snapshot
+    const afterRb = await handleSharedEdits(
+      new Request(
+        `https://arcward.app/_/w/amber-hollow/edits/${chunk.chunkX}/${chunk.chunkY}/${chunk.chunkZ}?since=0`,
+      ),
+      env,
+      opts,
+    );
+    const afterRbJson = (await afterRb.json()) as { snapshot: unknown; ops: unknown[] };
+    expect(afterRbJson.snapshot).toBeNull();
+    expect(afterRbJson.ops).toHaveLength(0);
+
+    // cobalt-arch edit still exists until global admin rollback
+    const cobaltBefore = await handleSharedEdits(
+      new Request(
+        `https://arcward.app/_/w/cobalt-arch/edits/${chunk.chunkX}/${chunk.chunkY}/${chunk.chunkZ}?since=0`,
+      ),
+      env,
+      opts,
+    );
+    expect(((await cobaltBefore.json()) as { ops: unknown[] }).ops).toHaveLength(1);
+
+    // Admin global rollback hides remaining cobalt-arch edit
+    const adminRb = await handleAdminSharedEditsRollback(
+      postJson('https://arcward.app/admin/api/world/rollback-edits', {
+        authorId: 'explorer-ada',
+      }),
+      env,
+    );
+    expect(adminRb.status).toBe(200);
+    expect(adminRb.headers.get('Cache-Control')).toBe('no-store');
+    expect(await adminRb.json()).toMatchObject({
+      ok: true,
+      authorId: 'explorer-ada',
+      hiddenCount: 1,
+      invalidatedChunks: 0,
+    });
+  });
+
+  it('rejects malformed methods, media types, oversized bodies, invalid params, and unauthed admin calls', async () => {
+    const { db } = makeSqliteD1();
+    const devEnv = makeEnv(db, 'dev');
+    const prodEnv = makeEnv(db, 'prod');
+
+    // Wrong methods -> 405
+    expect(
+      (await handleSharedEdits(new Request('https://arcward.app/_/w/amber-hollow/edits'), devEnv))
+        .status,
+    ).toBe(405);
+    expect(
+      (
+        await handleSharedEdits(
+          new Request('https://arcward.app/_/w/amber-hollow/edits/0/0/0', { method: 'POST' }),
+          devEnv,
+        )
+      ).status,
+    ).toBe(405);
+    expect(
+      (
+        await handleSharedEdits(
+          new Request('https://arcward.app/_/w/amber-hollow/edits/rollback'),
+          devEnv,
+        )
+      ).status,
+    ).toBe(405);
+
+    // Non-JSON Content-Type -> 415
+    expect(
+      (
+        await handleSharedEdits(
+          postJson('https://arcward.app/_/w/amber-hollow/edits', '{}', 'text/plain'),
+          devEnv,
+        )
+      ).status,
+    ).toBe(415);
+
+    // Oversized body (>16 KiB) -> 413
+    expect(
+      (
+        await handleSharedEdits(
+          postJson('https://arcward.app/_/w/amber-hollow/edits', 'x'.repeat(20_000)),
+          devEnv,
+        )
+      ).status,
+    ).toBe(413);
+
+    // Invalid JSON / invalid ringKey / invalid chunk coords / invalid query params -> 400
+    expect(
+      (
+        await handleSharedEdits(
+          postJson('https://arcward.app/_/w/amber-hollow/edits', '{not-json'),
+          devEnv,
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await handleSharedEdits(
+          postJson('https://arcward.app/_/w/bad%20ring/edits', makeDigOp()),
+          devEnv,
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await handleSharedEdits(
+          new Request('https://arcward.app/_/w/amber-hollow/edits/1.5/0/0'),
+          devEnv,
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await handleSharedEdits(
+          new Request('https://arcward.app/_/w/amber-hollow/edits/0/0/0?since=-1'),
+          devEnv,
+        )
+      ).status,
+    ).toBe(400);
+
+    // Admin endpoint hidden (404) in prod without Cloudflare Access JWT
+    const unauthedAdmin = await handleAdmin(
+      postJson('https://arcward.app/admin/api/world/rollback-edits', { authorId: 'explorer-ada' }),
+      prodEnv,
+    );
+    expect(unauthedAdmin.status).toBe(404);
+
+    // Full router dispatches both shared-edits and admin rollback-edits cleanly in dev
+    const routedPost = await route(
+      postJson('https://arcward.app/_/w/amber-hollow/edits', makeDigOp({ clientOpId: 'routed-1' })),
+      devEnv,
+    );
+    expect(routedPost.status).toBe(201);
+    const routedAdmin = await route(
+      postJson('https://arcward.app/admin/api/world/rollback-edits', {
+        authorId: 'explorer-ada',
+        ringKey: 'amber-hollow',
+      }),
+      devEnv,
+    );
+    expect(routedAdmin.status).toBe(200);
+    expect(routedAdmin.headers.get('X-Robots-Tag')).toBe('noindex');
+    expect(routedAdmin.headers.get('Cache-Control')).toBe('no-store');
+    expect(await routedAdmin.json()).toMatchObject({
+      ok: true,
+      authorId: 'explorer-ada',
+      ringKey: 'amber-hollow',
+      hiddenCount: 1,
+    });
+  });
+});

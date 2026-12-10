@@ -4,6 +4,7 @@ import {
   type AppRingUpdate,
   DEFAULT_START_DAY_FRACTION,
   genWorkerCount,
+  readAddress,
   startApp,
   type WorkerFactory,
 } from './app.ts';
@@ -639,5 +640,232 @@ describe('startApp lifecycle and guards (#693)', () => {
       expect(tAt(app.spec, setRing.spawn, setTime.timeS)).toBeCloseTo(0.72, 4);
     }
     app.stop();
+  });
+
+  it('forwards pluggable ?gen= world generator IDs into RingSpec.generator and preserves them in URL while keeping numeric schema versions unchanged', async () => {
+    cleanupDom = installNodeDomStubs();
+    const workers: FakeWorker[] = [];
+    const replacedUrls: string[] = [];
+    const factory: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      workers.push(w);
+      return w as unknown as Worker;
+    };
+
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: {
+        pathname: '/r/amber-hollow/basne-gen',
+        search: '?gen=archipelago-v1&t=0.36',
+        hash: '',
+      },
+      history: {
+        state: null,
+        replaceState: (_s, _t, url) => replacedUrls.push(String(url)),
+      },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await app.started).toBe(true);
+    expect(app.spec?.generator).toBe('archipelago-v1');
+    expect(app.address.gen).toBe('archipelago-v1');
+    expect(replacedUrls[0]).toContain('gen=archipelago-v1');
+
+    const renderW = workers.find((w) => w.kind === 'render') as FakeWorker;
+    const renderRing = renderW.sent.find((m) => (m as { type?: string }).type === 'setRing') as {
+      spec: { generator?: string };
+    };
+    expect(renderRing.spec.generator).toBe('archipelago-v1');
+    app.stop();
+
+    // Default `ring-v1` strips redundant ?gen= and leaves spec.generator omitted.
+    const ringV1Urls: string[] = [];
+    const appDefault = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/amber-hollow/basne-gen', search: '?gen=ring-v1', hash: '' },
+      history: {
+        state: null,
+        replaceState: (_s, _t, url) => ringV1Urls.push(String(url)),
+      },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await appDefault.started).toBe(true);
+    expect(appDefault.spec?.generator).toBeUndefined();
+    expect(appDefault.address.gen).toBeUndefined();
+    expect(ringV1Urls[0]).not.toContain('gen=');
+    appDefault.stop();
+
+    // Numeric schema versions (`?gen=2`) stay strictly non-generator and preserved.
+    const schemaUrls: string[] = [];
+    const appSchema = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/amber-hollow/basne-gen', search: '?gen=2', hash: '' },
+      history: {
+        state: null,
+        replaceState: (_s, _t, url) => schemaUrls.push(String(url)),
+      },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await appSchema.started).toBe(true);
+    expect(appSchema.spec?.generator).toBeUndefined();
+    expect(appSchema.address.gen).toBe('2');
+    expect(schemaUrls[0]).toContain('gen=2');
+    appSchema.stop();
+  });
+
+  it('isolates throwing quality/ring listeners and history.replaceState errors, caps genWorkers, and guards invalid setQuality/updateRing/readAddress inputs', async () => {
+    cleanupDom = installNodeDomStubs();
+    const workers: FakeWorker[] = [];
+    const factory: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      workers.push(w);
+      return w as unknown as Worker;
+    };
+
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/amber-hollow/basne-gen', search: '', hash: '' },
+      history: {
+        state: null,
+        replaceState: () => {
+          throw new Error('SecurityError: sandboxed history');
+        },
+      },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 500,
+      urlSyncMs: Number.NaN,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await app.started).toBe(true);
+    const genCount = workers.filter((w) => w.kind === 'worldgen').length;
+    expect(genCount).toBe(16);
+
+    // Invalid quality value is ignored; throwing listener does not block subsequent quality subscribers.
+    let qualitySeen = 0;
+    app.onQualityChange(() => {
+      throw new Error('quality listener boom');
+    });
+    app.onQualityChange(() => {
+      qualitySeen += 1;
+    });
+    app.setQuality('invalid-tier' as unknown as 'low');
+    expect(app.quality).toBe('high');
+    expect(() => app.setQuality('low')).not.toThrow();
+    expect(app.quality).toBe('low');
+    expect(qualitySeen).toBe(1);
+
+    // Nullish updateRing is ignored; throwing ring listener does not block subsequent subscribers.
+    expect(() => app.updateRing?.(null as unknown as never)).not.toThrow();
+    let ringSeen = 0;
+    app.onRingChange?.(() => {
+      throw new Error('ring listener boom');
+    });
+    app.onRingChange?.(() => {
+      ringSeen += 1;
+    });
+    if (app.spec) {
+      expect(() =>
+        app.updateRing?.({
+          spec: app.spec as NonNullable<typeof app.spec>,
+          address: app.address,
+          spawn: { ts0: 0, s: 10, u: 0, h: 2 },
+          look: [0, 0],
+          timeS: 0,
+          mode: 'walk',
+          fromClass: 'small',
+          toClass: 'small',
+          keepView: true,
+        }),
+      ).not.toThrow();
+    }
+    expect(ringSeen).toBe(1);
+
+    // readAddress tolerates nullish pathname/search/random cleanly.
+    const fallbackAddr = readAddress(
+      null as unknown as string,
+      null as unknown as string,
+      null as unknown as () => number,
+    );
+    expect(typeof fallbackAddr.address.ring).toBe('string');
+    expect(fallbackAddr.address.ring.length).toBeGreaterThan(0);
+
+    app.stop();
+  });
+
+  it('stopAsync() asks real Worker render workers to stop gracefully and falls back to terminate on timeout', async () => {
+    cleanupDom = installNodeDomStubs();
+    const origWorker = (globalThis as { Worker?: unknown }).Worker;
+    class RealWorkerStub extends FakeWorker {
+      override postMessage(msg: unknown): void {
+        super.postMessage(msg);
+        const stopMsg = msg as { __arcwardRenderStop?: unknown; port?: MessagePort } | null;
+        if (stopMsg?.__arcwardRenderStop === true && stopMsg.port) {
+          queueMicrotask(() => {
+            stopMsg.port?.postMessage(true);
+            stopMsg.port?.close();
+          });
+        }
+      }
+    }
+    Object.defineProperty(globalThis, 'Worker', { value: RealWorkerStub, configurable: true });
+    try {
+      const workers: FakeWorker[] = [];
+      const app = startApp({
+        canvas: makeFakeCanvas(),
+        message: makeFakeMessage(),
+        location: { pathname: '/r/amber-hollow/basne-gen', search: '', hash: '' },
+        history: { state: null, replaceState: () => {} },
+        workers: (kind, index) => {
+          const w = new RealWorkerStub(kind, index);
+          workers.push(w);
+          return w as unknown as Worker;
+        },
+        hasWebGPU: true,
+        sharedMemory: false,
+        genWorkers: 1,
+        telemetry: false,
+        reload: null,
+      });
+      await app.started;
+      const renderWorker = workers.find((w) => w.kind === 'render');
+      const simWorker = workers.find((w) => w.kind === 'sim');
+      expect(renderWorker?.terminated).toBe(false);
+
+      await app.stopAsync?.();
+      expect(simWorker?.terminated).toBe(true);
+      expect(
+        renderWorker?.sent.some(
+          (m) => (m as { __arcwardRenderStop?: unknown }).__arcwardRenderStop === true,
+        ),
+      ).toBe(true);
+      expect(renderWorker?.terminated).toBe(true);
+    } finally {
+      if (origWorker === undefined) {
+        delete (globalThis as { Worker?: unknown }).Worker;
+      } else {
+        Object.defineProperty(globalThis, 'Worker', { value: origWorker, configurable: true });
+      }
+    }
   });
 });

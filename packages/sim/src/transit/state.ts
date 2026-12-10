@@ -4,16 +4,19 @@ import { absS, deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { clampPitch, wrapAngle } from '../core/look.ts';
 import type { World } from '../core/types.ts';
-import { copyPos, teleport } from '../core/world.ts';
+import { copyPos, DEFAULT_FOV_RAD, teleport } from '../core/world.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
+import { getPlayerState } from '../player/system.ts';
+import { isTraversalFeelEnabled } from '../player/traversal-feel.ts';
 import {
   computePhysicalCarriageSpeedMps,
   computeTransitDirection,
   effectiveGravityG,
   isWeightlessRegime,
-  sampleCompressedRidePose,
+  sampleCompressedRidePoseTs,
   sampleShadowFlickerInto,
 } from './kinematics.ts';
+import { snapTransitStopToLandStripInto } from './option-b.ts';
 import { transitSegmentKey, WORLDGEN_TRANSIT_SOURCE } from './source.ts';
 import {
   DISCOVERY_QUERY_RADIUS_M,
@@ -34,6 +37,12 @@ import {
   type TransitStation,
   UNDERCROFT_DISCOVER_RADIUS_M,
 } from './types.ts';
+import {
+  evalRideStepWasmInto,
+  scanStationsWasmInto,
+  type TransitScanResult,
+  type TransitStepTelemetry,
+} from './wasm/index.ts';
 
 interface TransitRuntime {
   source: TransitNetworkSource;
@@ -66,6 +75,20 @@ interface TransitRuntime {
 const POS_TELEPORT_TOLERANCE_M = 0.25;
 const runtimes = new WeakMap<World, TransitRuntime>();
 const scratchPose: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchScanResult: TransitScanResult = {
+  bestIdx: -1,
+  bestDist: Number.POSITIVE_INFINITY,
+  unlockFlags: null,
+};
+const scratchStepTelemetry: TransitStepTelemetry = {
+  dsDerivScale: 0,
+  duDerivScale: 0,
+  physSpeedS: 0,
+  effectiveG: 1,
+  visualSpeed: 0,
+  dsHop: 0,
+  duHop: 0,
+};
 
 function createIdleFlicker(): TransitFlickerSample {
   return {
@@ -192,11 +215,31 @@ export function transitEnabled(world: { flags: ReadonlySet<string> } | null | un
   );
 }
 
+function resetTransitFovIfNeeded(world: World): void {
+  if (world.view && isTraversalFeelEnabled(world)) {
+    world.view.fovRad = DEFAULT_FOV_RAD;
+  }
+}
+
+function clearPlayerVelocityOnTransitExit(world: World): void {
+  const playerState = getPlayerState(world) as {
+    velS: number;
+    velU: number;
+    velH: number;
+  } | null;
+  if (!playerState) return;
+  playerState.velS = 0;
+  playerState.velU = 0;
+  playerState.velH = 0;
+}
+
 function restoreViewModeIfSaved(rt: TransitRuntime, world: World): void {
   if (rt.hasSavedViewMode) {
     world.view.mode = rt.savedViewMode;
     rt.hasSavedViewMode = false;
   }
+  resetTransitFovIfNeeded(world);
+  clearPlayerVelocityOnTransitExit(world);
 }
 
 function isValidStationId(id: unknown): id is string {
@@ -348,36 +391,68 @@ export function discoverNearbyStations(world: World): number {
   let bestStation: TransitStation | null = null;
   let bestDist = Number.POSITIVE_INFINITY;
 
-  for (let i = 0; i < nearby.length; i++) {
-    const st = nearby[i];
-    if (!st || typeof st !== 'object' || !isValidStationId(st.id)) continue;
-    rt.stationCache.set(st.id, st);
-    const dSurf = horizontalAnd3dDistM(viewPos, st.surfacePos, C);
-    const dVault = horizontalAnd3dDistM(viewPos, st.vaultPos, C);
-    const dBest = Math.min(dSurf, dVault);
-    if (dBest < bestDist) {
-      bestDist = dBest;
-      bestStation = st;
+  if (
+    scanStationsWasmInto(
+      nearby,
+      rt.discovered,
+      viewPos,
+      C,
+      SURFACE_DISCOVER_RADIUS_M,
+      RIM_DISCOVER_RADIUS_M,
+      UNDERCROFT_DISCOVER_RADIUS_M,
+      scratchScanResult,
+    )
+  ) {
+    const unlockFlags = scratchScanResult.unlockFlags;
+    for (let i = 0; i < nearby.length; i++) {
+      const st = nearby[i];
+      if (!st || typeof st !== 'object' || !isValidStationId(st.id)) continue;
+      if (rt.stationCache.get(st.id) !== st) rt.stationCache.set(st.id, st);
+      const uf = unlockFlags?.[i] ?? 0;
+      if (uf !== 0 && !rt.discovered.has(st.id)) {
+        rt.discovered.add(st.id);
+        newlyUnlocked++;
+        obs.event('transit.station.discovered', {
+          kind: st.kind,
+          method: uf === 2 ? 'undercroft-breach' : 'surface-proximity',
+        });
+      }
     }
+    bestStation =
+      scratchScanResult.bestIdx >= 0 ? (nearby[scratchScanResult.bestIdx] ?? null) : null;
+    bestDist = scratchScanResult.bestDist;
+  } else {
+    for (let i = 0; i < nearby.length; i++) {
+      const st = nearby[i];
+      if (!st || typeof st !== 'object' || !isValidStationId(st.id)) continue;
+      rt.stationCache.set(st.id, st);
+      const dSurf = horizontalAnd3dDistM(viewPos, st.surfacePos, C);
+      const dVault = horizontalAnd3dDistM(viewPos, st.vaultPos, C);
+      const dBest = Math.min(dSurf, dVault);
+      if (dBest < bestDist) {
+        bestDist = dBest;
+        bestStation = st;
+      }
 
-    if (rt.discovered.has(st.id)) continue;
+      if (rt.discovered.has(st.id)) continue;
 
-    if (
-      st.kind === 'surface-hub' &&
-      st.accessibleFromSurface &&
-      dBest <= SURFACE_DISCOVER_RADIUS_M
-    ) {
-      rt.discovered.add(st.id);
-      newlyUnlocked++;
-      obs.event('transit.station.discovered', { kind: st.kind, method: 'surface-proximity' });
-    } else if (st.kind === 'rim-terminal' && dBest <= RIM_DISCOVER_RADIUS_M) {
-      rt.discovered.add(st.id);
-      newlyUnlocked++;
-      obs.event('transit.station.discovered', { kind: st.kind, method: 'surface-proximity' });
-    } else if (st.kind === 'buried-undercroft' && dVault <= UNDERCROFT_DISCOVER_RADIUS_M) {
-      rt.discovered.add(st.id);
-      newlyUnlocked++;
-      obs.event('transit.station.discovered', { kind: st.kind, method: 'undercroft-breach' });
+      if (
+        st.kind === 'surface-hub' &&
+        st.accessibleFromSurface &&
+        dBest <= SURFACE_DISCOVER_RADIUS_M
+      ) {
+        rt.discovered.add(st.id);
+        newlyUnlocked++;
+        obs.event('transit.station.discovered', { kind: st.kind, method: 'surface-proximity' });
+      } else if (st.kind === 'rim-terminal' && dBest <= RIM_DISCOVER_RADIUS_M) {
+        rt.discovered.add(st.id);
+        newlyUnlocked++;
+        obs.event('transit.station.discovered', { kind: st.kind, method: 'surface-proximity' });
+      } else if (st.kind === 'buried-undercroft' && dVault <= UNDERCROFT_DISCOVER_RADIUS_M) {
+        rt.discovered.add(st.id);
+        newlyUnlocked++;
+        obs.event('transit.station.discovered', { kind: st.kind, method: 'undercroft-breach' });
+      }
     }
   }
 
@@ -583,15 +658,19 @@ export function startTransitRide(
     ts0: fromSt.surfacePos.ts0,
     s: fromSt.surfacePos.s,
     u: fromSt.surfacePos.u,
-    h: fromSt.surfacePos.h + rt.eyeHeightM,
+    h: fromSt.surfacePos.h,
   };
-  const initDs = deltaPosS(fromSt.surfacePos, firstTarget.surfacePos, ring.circumferenceM);
-  const initDu = firstTarget.surfacePos.u - fromSt.surfacePos.u;
+  snapTransitStopToLandStripInto(ring, startEye, startEye);
+  startEye.h += rt.eyeHeightM;
+  const initDs = deltaPosS(startEye, firstTarget.surfacePos, ring.circumferenceM);
+  const initDu = firstTarget.surfacePos.u - startEye.u;
   const initYaw = initDs === 0 && initDu === 0 ? 0 : wrapAngle(Math.atan2(initDu, initDs));
   const initLook: [number, number] = [initYaw, clampPitch(0)];
   rt.savedViewMode = world.view.mode;
   rt.hasSavedViewMode = true;
   world.view.mode = 'fly';
+  resetTransitFovIfNeeded(world);
+  clearPlayerVelocityOnTransitExit(world);
   teleport(world, startEye, initLook);
   copyPos(world.view.pos, rt.lastEyePos);
   rt.lastLook.yaw = world.view.yaw;
@@ -652,8 +731,14 @@ export function stepTransit(world: World, dtS: number): void {
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) {
     const existing = runtimes.get(world);
-    if (existing && existing.lastRing !== ring) {
-      syncRingState(existing, world);
+    if (existing) {
+      if (existing.lastRing !== ring) {
+        syncRingState(existing, world);
+      } else if (existing.ride.phase === 'riding' || existing.hasSavedViewMode) {
+        restoreViewModeIfSaved(existing, world);
+        resetRideTelemetry(existing, safeRingGravityG(ring));
+        obs.event('transit.ride.aborted', { reason: 'invalid-ring' });
+      }
     }
     return;
   }
@@ -737,21 +822,58 @@ export function stepTransit(world: World, dtS: number): void {
   const rimHop = hopIsRimExpress(fromSt, toSt, hop.lineId);
   const dir = computeTransitDirection(ring, fromSt.surfacePos, toSt.surfacePos);
 
-  const deriv = sampleCompressedRidePose(
-    ring,
-    fromSt.surfacePos,
-    toSt.surfacePos,
-    hopFrac,
-    fromSt.surfacePos.h,
-    toSt.surfacePos.h,
-    fromSt.vaultPos.h,
-    toSt.vaultPos.h,
-    rimHop,
-    scratchPose,
-    rt.lastLook,
-    rt.eyeHeightM,
-    rt.lastDeriv,
-  );
+  let speedS = 0;
+  let speedU = 0;
+  let visualSpeed = 0;
+  let physSpeedS = 0;
+  let effG = gNom;
+  if (
+    evalRideStepWasmInto(
+      ring,
+      fromSt.surfacePos,
+      toSt.surfacePos,
+      hopFrac,
+      fromSt.surfacePos.h,
+      toSt.surfacePos.h,
+      fromSt.vaultPos.h,
+      toSt.vaultPos.h,
+      rimHop,
+      rt.eyeHeightM,
+      hopDur,
+      scratchPose,
+      rt.lastLook,
+      scratchStepTelemetry,
+    )
+  ) {
+    speedS = (scratchStepTelemetry.dsHop * scratchStepTelemetry.dsDerivScale) / hopDur;
+    speedU = (scratchStepTelemetry.duHop * scratchStepTelemetry.duDerivScale) / hopDur;
+    visualSpeed = scratchStepTelemetry.visualSpeed;
+    physSpeedS = scratchStepTelemetry.physSpeedS;
+    effG = scratchStepTelemetry.effectiveG;
+  } else {
+    const deriv = sampleCompressedRidePoseTs(
+      ring,
+      fromSt.surfacePos,
+      toSt.surfacePos,
+      hopFrac,
+      fromSt.surfacePos.h,
+      toSt.surfacePos.h,
+      fromSt.vaultPos.h,
+      toSt.vaultPos.h,
+      rimHop,
+      scratchPose,
+      rt.lastLook,
+      rt.eyeHeightM,
+      rt.lastDeriv,
+    );
+    const dsHop = deltaPosS(fromSt.surfacePos, toSt.surfacePos, C);
+    const duHop = toSt.surfacePos.u - fromSt.surfacePos.u;
+    speedS = (dsHop * deriv.dsDerivScale) / hopDur;
+    speedU = (duHop * deriv.duDerivScale) / hopDur;
+    visualSpeed = Math.hypot(speedS, speedU);
+    physSpeedS = computePhysicalCarriageSpeedMps(ring, dir, rimHop, scratchPose.h, hopFrac);
+    effG = effectiveGravityG(ring, physSpeedS, scratchPose.h);
+  }
 
   copyPos(scratchPose, world.view.pos);
   copyPos(scratchPose, rt.lastEyePos);
@@ -762,13 +884,6 @@ export function stepTransit(world: World, dtS: number): void {
     world.view.pitch = rt.lastLook.pitch;
   }
 
-  const dsHop = deltaPosS(fromSt.surfacePos, toSt.surfacePos, C);
-  const duHop = toSt.surfacePos.u - fromSt.surfacePos.u;
-  const speedS = (dsHop * deriv.dsDerivScale) / hopDur;
-  const speedU = (duHop * deriv.duDerivScale) / hopDur;
-  const visualSpeed = Math.hypot(speedS, speedU);
-  const physSpeedS = computePhysicalCarriageSpeedMps(ring, dir, rimHop, scratchPose.h, hopFrac);
-  const effG = effectiveGravityG(ring, physSpeedS, scratchPose.h);
   const safeEffG = Number.isFinite(effG) ? effG : gNom;
 
   r.lineId = hop.lineId;
@@ -797,10 +912,8 @@ export function stepTransit(world: World, dtS: number): void {
   // Arrival completion when ride duration finishes.
   if (r.elapsedS >= r.totalDurationS - 1e-9) {
     const dest = rt.hopStations[rt.hopStations.length - 1] ?? toSt;
-    scratchPose.ts0 = dest.surfacePos.ts0;
-    scratchPose.s = dest.surfacePos.s;
-    scratchPose.u = dest.surfacePos.u;
-    scratchPose.h = dest.surfacePos.h + rt.eyeHeightM;
+    snapTransitStopToLandStripInto(ring, dest.surfacePos, scratchPose);
+    scratchPose.h += rt.eyeHeightM;
     restoreViewModeIfSaved(rt, world);
     rt.finishLook[0] = world.view.yaw;
     rt.finishLook[1] = 0;

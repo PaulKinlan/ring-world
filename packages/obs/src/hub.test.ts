@@ -38,7 +38,7 @@ describe('hub context', () => {
       },
     });
     const before = nowEpoch();
-    await new Promise((r) => setTimeout(r, 5));
+    await vi.waitFor(() => expect(nowEpoch()).toBeGreaterThan(before), { interval: 1 });
     hub.setContext({ address: 'seed:b' });
     const msg: ObsPortMessage = {
       v: 1,
@@ -49,11 +49,12 @@ describe('hub context', () => {
       ],
     };
     port2.postMessage(msg);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(seen).toEqual([
-      ['made-under-a', 'seed:a'],
-      ['made-under-b', 'seed:b'],
-    ]);
+    await vi.waitFor(() => {
+      expect(seen).toEqual([
+        ['made-under-a', 'seed:a'],
+        ['made-under-b', 'seed:b'],
+      ]);
+    });
     port2.close();
   });
 
@@ -129,15 +130,17 @@ describe('hub context', () => {
       records: [{ k: 'error', th: 'sim', t: nowEpoch(), msg: 'boom', d: { kind: 'sim.tick' } }],
     };
     devCh.port2.postMessage(errMsg);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(seenDev).toEqual([{ kind: 'sim.tick', replay: 'QUJDREVGR0hJSktMTU5PUA' }]);
+    await vi.waitFor(() => {
+      expect(seenDev).toEqual([{ kind: 'sim.tick', replay: 'QUJDREVGR0hJSktMTU5PUA' }]);
+    });
 
     // Rejects non-base64url / oversized strings.
     seenDev.length = 0;
     hub.setCrashReplayProvider(() => 'not valid base64url with spaces!@');
     devCh.port2.postMessage(errMsg);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(seenDev).toEqual([{ kind: 'sim.tick' }]);
+    await vi.waitFor(() => {
+      expect(seenDev).toEqual([{ kind: 'sim.tick' }]);
+    });
     devCh.port2.close();
     hub.stop();
     hub = undefined;
@@ -189,8 +192,9 @@ describe('hub context', () => {
       ],
     };
     prodCh.port2.postMessage(prodMsg);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(seenProd).toEqual([{ kind: 'sim.tick' }, { session: 's' }]);
+    await vi.waitFor(() => {
+      expect(seenProd).toEqual([{ kind: 'sim.tick' }, { session: 's' }]);
+    });
     prodCh.port2.close();
   });
 
@@ -435,9 +439,46 @@ describe('hub context', () => {
       type: 'obs',
       records: [null, { k: 'event', n: 'ok', th: 'sim', t: nowEpoch() }],
     });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(writes).toBe(1);
+    await vi.waitFor(() => {
+      expect(writes).toBe(1);
+    });
 
+    expect(() => hub?.stop()).not.toThrow();
+    ch.port1.close();
+    ch.port2.close();
+  });
+
+  it('guards non-object record.d on replay strip/attach, duplicate ports, invalid sinks/providers, and non-DOM observePage', async () => {
+    initObs({ thread: 'main', dev: false });
+    const ch = new MessageChannel();
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [ch.port1, ch.port1],
+      flushMs: 60000,
+      telemetry: false,
+      allowCrashReplayUpload: false,
+      observePage: true,
+    });
+    const got: ObsRecord[] = [];
+    hub.addSink({ name: 'cap', write: (rs) => got.push(...rs) });
+    hub.addSink({ name: 'bad' } as unknown as { name: string; write: () => void });
+    hub.setCrashReplayProvider('not-a-fn' as unknown as () => string);
+    hub.setContext(['not-plain'] as unknown as Partial<ObsContext>);
+
+    // Worker record with primitive/array `d` must not throw TypeError on `'replay' in r.d`.
+    ch.port2.postMessage({
+      v: 1,
+      type: 'obs',
+      records: [
+        { k: 'event', n: 'prim-d', th: 'sim', t: nowEpoch(), d: 'primitive' },
+        { k: 'error', th: 'sim', t: nowEpoch(), msg: 'arr-d', d: ['a'] },
+      ],
+    });
+    await vi.waitFor(() => {
+      expect(got.some((r) => r.k === 'event' && r.n === 'prim-d')).toBe(true);
+    });
+    expect(got.some((r) => r.k === 'error' && r.msg === 'arr-d')).toBe(true);
     expect(() => hub?.stop()).not.toThrow();
     ch.port1.close();
     ch.port2.close();

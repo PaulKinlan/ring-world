@@ -20,7 +20,7 @@ type PackFilter = 'all' | 'terrain-gear' | 'flora-salvage';
 
 const STYLE_ID = 'aw-inventory-style';
 
-const CSS = `
+export const INVENTORY_HUD_CSS = `
 .aw-panel.aw-p-inventory {
   padding: 0;
   background: transparent;
@@ -30,7 +30,10 @@ const CSS = `
 }
 .aw-panel.aw-p-inventory[hidden],
 html.aw-clean .aw-panel.aw-p-inventory,
-.aw-ui.aw-clean .aw-panel.aw-p-inventory {
+body.aw-clean .aw-panel.aw-p-inventory,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-inventory,
+.aw-ui.aw-clean .aw-panel.aw-p-inventory,
+.aw-clean .aw-panel.aw-p-inventory {
   display: none;
 }
 .aw-ui button.aw-inv-open,
@@ -57,6 +60,7 @@ button.aw-inv-open:hover:not(:disabled) {
 }
 dialog.aw-inv-dialog {
   width: min(44rem, calc(100vw - 2rem));
+  width: min(44rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.15rem;
@@ -341,31 +345,72 @@ button.aw-inv-drop:disabled {
 }
 @media (forced-colors: active) {
   dialog.aw-inv-dialog,
-  .aw-inv-weight-bar {
+  .aw-inv-weight-bar,
+  .aw-inv-recipe-card {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border: 2px solid ButtonText;
+    border: 2px solid CanvasText;
   }
   .aw-inv-weight-fill {
     background: Highlight;
     forced-color-adjust: none;
   }
   .aw-ui button.aw-inv-open,
+  .aw-ui button.aw-inv-open:hover:not(:disabled),
+  button.aw-inv-open,
+  button.aw-inv-open:hover:not(:disabled),
   .aw-ui button.aw-inv-close,
+  .aw-ui button.aw-inv-close:hover:not(:disabled),
+  button.aw-inv-close,
+  button.aw-inv-close:hover:not(:disabled),
   .aw-ui button.aw-inv-tab,
+  .aw-ui button.aw-inv-tab:hover:not(:disabled),
+  button.aw-inv-tab,
+  button.aw-inv-tab:hover:not(:disabled),
   .aw-ui button.aw-inv-slot,
+  .aw-ui button.aw-inv-slot:hover:not(:disabled),
+  button.aw-inv-slot,
+  button.aw-inv-slot:hover:not(:disabled),
   .aw-ui button.aw-inv-use,
+  .aw-ui button.aw-inv-use:hover:not(:disabled),
+  button.aw-inv-use,
+  button.aw-inv-use:hover:not(:disabled),
   .aw-ui button.aw-inv-craft,
+  .aw-ui button.aw-inv-craft:hover:not(:disabled),
+  button.aw-inv-craft,
+  button.aw-inv-craft:hover:not(:disabled),
   .aw-ui button.aw-inv-drop,
-  .aw-ui button.aw-inv-overflow {
+  .aw-ui button.aw-inv-drop:hover:not(:disabled),
+  button.aw-inv-drop,
+  button.aw-inv-drop:hover:not(:disabled),
+  .aw-ui button.aw-inv-overflow,
+  .aw-ui button.aw-inv-overflow:hover:not(:disabled),
+  button.aw-inv-overflow,
+  button.aw-inv-overflow:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
   }
+  .aw-ui button.aw-inv-use:disabled,
+  button.aw-inv-use:disabled,
+  .aw-ui button.aw-inv-craft:disabled,
+  button.aw-inv-craft:disabled,
+  .aw-ui button.aw-inv-drop:disabled,
+  button.aw-inv-drop:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border: 2px solid GrayText;
+  }
   .aw-ui button.aw-inv-tab[aria-pressed="true"],
-  .aw-ui button.aw-inv-slot[aria-pressed="true"] {
+  .aw-ui button.aw-inv-tab[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-inv-tab[aria-pressed="true"],
+  .aw-ui button.aw-inv-slot[aria-pressed="true"],
+  .aw-ui button.aw-inv-slot[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-inv-slot[aria-pressed="true"] {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -382,16 +427,54 @@ button.aw-inv-drop:disabled {
     outline-offset: 2px;
   }
 }
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-inv-dialog {
+  max-height: calc(100dvh - 8.5rem);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty)), body:has(.aw-toast.aw-show)) dialog.aw-inv-dialog {
+  max-height: calc(100dvh - 11.5rem);
+}
 `;
 
-function injectStyle(doc: Document): void {
-  if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
+const CSS = INVENTORY_HUD_CSS;
+
+const styleRefs = new WeakMap<Document, { style: HTMLStyleElement; refs: number }>();
+
+function acquireHeadStyle(doc: Document): boolean {
+  if (!doc || typeof doc.createElement !== 'function') return false;
   const parent = doc.head ?? doc.documentElement;
-  if (!parent) return;
+  if (!parent) return false;
+  const existing = styleRefs.get(doc);
+  if (existing) {
+    existing.refs += 1;
+    if (!existing.style.isConnected) {
+      parent.appendChild(existing.style);
+    }
+    return true;
+  }
+  const byId =
+    typeof doc.getElementById === 'function'
+      ? (doc.getElementById(STYLE_ID) as HTMLStyleElement | null)
+      : null;
+  if (byId) {
+    styleRefs.set(doc, { style: byId, refs: 1 });
+    return true;
+  }
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
   parent.appendChild(style);
+  styleRefs.set(doc, { style, refs: 1 });
+  return true;
+}
+
+function releaseHeadStyle(doc: Document): void {
+  const existing = styleRefs.get(doc);
+  if (!existing) return;
+  existing.refs -= 1;
+  if (existing.refs <= 0) {
+    existing.style.remove();
+    styleRefs.delete(doc);
+  }
 }
 
 function isConsumableKind(slot: InventorySlot): boolean {
@@ -420,6 +503,7 @@ export function mountInventoryPanel(
   host.replaceChildren();
 
   let built = false;
+  let headStyleOwned = false;
   let destroyed = false;
   let filter: PackFilter = 'all';
   let selectedSlotIndex = 0;
@@ -446,22 +530,32 @@ export function mountInventoryPanel(
 
   function emitAction(detail: InventoryActionDetail): void {
     if (destroyed) return;
-    doc.dispatchEvent(new CustomEvent(INVENTORY_ACTION_EVENT, { detail }));
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(INVENTORY_ACTION_EVENT, { detail }));
+      }
+    } catch {
+      // Isolate throwing host listeners so inventory actions remain responsive.
+    }
   }
 
   function closeDialog(): void {
     if (!dialog) return;
-    if (dialog.open) {
-      if (typeof dialog.close === 'function') {
-        try {
-          dialog.close();
-        } catch {
-          dialog.removeAttribute('open');
-        }
-      } else {
+    if (!dialog.open && !dialog.hasAttribute('open')) {
+      dialog.removeAttribute('aria-modal');
+      returnFocusEl = null;
+      return;
+    }
+    if (dialog.open && typeof dialog.close === 'function') {
+      try {
+        dialog.close();
+      } catch {
         dialog.removeAttribute('open');
       }
+    } else {
+      dialog.removeAttribute('open');
     }
+    dialog.removeAttribute('aria-modal');
     const target = returnFocusEl;
     returnFocusEl = null;
     if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
@@ -475,18 +569,29 @@ export function mountInventoryPanel(
       const ae = doc.activeElement;
       returnFocusEl =
         ae && typeof (ae as HTMLElement).focus === 'function' ? (ae as HTMLElement) : openBtn;
-      if (opts?.exitPointerLock) opts.exitPointerLock();
-      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
-        doc.exitPointerLock();
+      try {
+        if (opts?.exitPointerLock) opts.exitPointerLock();
+        else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+          doc.exitPointerLock();
+        }
+      } catch {
+        // Ignore pointer-lock exit failures so dialog still opens cleanly.
       }
-      opts?.releaseGameInput?.();
+      try {
+        opts?.releaseGameInput?.();
+      } catch {
+        // Ignore input-release failures so dialog still opens cleanly.
+      }
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
+          dialog.setAttribute('aria-modal', 'true');
         } catch {
+          dialog.removeAttribute('aria-modal');
           dialog.setAttribute('open', '');
         }
       } else {
+        dialog.removeAttribute('aria-modal');
         dialog.setAttribute('open', '');
       }
     }
@@ -495,7 +600,7 @@ export function mountInventoryPanel(
   function buildDom(): void {
     if (built) return;
     built = true;
-    injectStyle(doc);
+    headStyleOwned = acquireHeadStyle(doc);
 
     openSpan = h('span', undefined, 'Pack · 0/16') as HTMLSpanElement;
     openBtn = h(
@@ -804,8 +909,18 @@ export function mountInventoryPanel(
     applySnapshot(clean);
   }
 
-  doc.addEventListener(INVENTORY_HUD_EVENT, onInventoryEvent);
-  doc.dispatchEvent(new CustomEvent(INVENTORY_READY_EVENT));
+  try {
+    doc.addEventListener(INVENTORY_HUD_EVENT, onInventoryEvent);
+  } catch {
+    // Isolate minimal host documents without event listener support.
+  }
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(INVENTORY_READY_EVENT));
+    }
+  } catch {
+    // Isolate throwing replay listeners on mount.
+  }
 
   return {
     applySnapshot,
@@ -818,8 +933,16 @@ export function mountInventoryPanel(
       built = false;
       lastDetail = null;
       lastMsg = '';
-      doc.removeEventListener(INVENTORY_HUD_EVENT, onInventoryEvent);
+      try {
+        doc.removeEventListener(INVENTORY_HUD_EVENT, onInventoryEvent);
+      } catch {
+        // Ignore teardown errors on minimal host documents.
+      }
       closeDialog();
+      if (headStyleOwned) {
+        headStyleOwned = false;
+        releaseHeadStyle(doc);
+      }
       host.replaceChildren();
       host.hidden = true;
       openBtn = null;

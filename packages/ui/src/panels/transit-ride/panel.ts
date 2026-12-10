@@ -25,7 +25,7 @@ type StationFilter = 'all' | 'unlocked' | 'hubs';
 
 const STYLE_ID = 'aw-transit-ride-style';
 
-const CSS = `
+export const TRANSIT_RIDE_CSS = `
 .aw-panel.aw-p-transit-ride {
   padding: 0;
   background: transparent;
@@ -35,7 +35,10 @@ const CSS = `
 }
 .aw-panel.aw-p-transit-ride[hidden],
 html.aw-clean .aw-panel.aw-p-transit-ride,
-.aw-ui.aw-clean .aw-panel.aw-p-transit-ride {
+body.aw-clean .aw-panel.aw-p-transit-ride,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-transit-ride,
+.aw-ui.aw-clean .aw-panel.aw-p-transit-ride,
+.aw-clean .aw-panel.aw-p-transit-ride {
   display: none;
 }
 .aw-ui button.aw-transit-open,
@@ -66,7 +69,8 @@ button.aw-transit-open:hover:not(:disabled) {
 }
 .aw-transit-ride-card {
   min-width: 17.5em;
-  max-width: 22.5em;
+  max-width: min(22.5em, calc(100vw - 24px));
+  max-width: min(22.5em, calc(100dvw - 24px));
   padding: 0.65em 0.82em;
   border-radius: var(--aw-radius, 0.8em);
   background: #101624;
@@ -181,6 +185,7 @@ button.aw-transit-tab[aria-pressed="true"] {
 }
 dialog.aw-transit-dialog {
   width: min(42rem, calc(100vw - 2rem));
+  width: min(42rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.1rem;
@@ -191,6 +196,25 @@ dialog.aw-transit-dialog {
   box-shadow: 0 22px 48px rgb(0 0 0 / 0.7);
   overflow-y: auto;
   font-size: calc(0.84rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-transit-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
@@ -380,26 +404,68 @@ button.aw-transit-repair:focus-visible {
 }
 @media (forced-colors: active) {
   .aw-transit-ride-card,
+  .aw-transit-preview,
+  .aw-transit-svg,
   dialog.aw-transit-dialog {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border: 2px solid ButtonText;
   }
+  .aw-transit-dialog-title,
+  .aw-transit-subtitle,
+  .aw-transit-ride-phase,
+  .aw-transit-ride-route,
+  .aw-transit-ride-meta,
+  .aw-transit-preview-stats {
+    color: CanvasText;
+  }
   .aw-ui button.aw-transit-open,
+  button.aw-transit-open,
+  .aw-ui button.aw-transit-open:hover:not(:disabled),
+  button.aw-transit-open:hover:not(:disabled),
   .aw-ui button.aw-transit-abort,
+  button.aw-transit-abort,
+  .aw-ui button.aw-transit-abort:hover:not(:disabled),
+  button.aw-transit-abort:hover:not(:disabled),
   .aw-ui button.aw-transit-close,
+  button.aw-transit-close,
+  .aw-ui button.aw-transit-close:hover:not(:disabled),
+  button.aw-transit-close:hover:not(:disabled),
   .aw-ui button.aw-transit-tab,
+  button.aw-transit-tab,
+  .aw-ui button.aw-transit-tab:hover:not(:disabled),
+  button.aw-transit-tab:hover:not(:disabled),
   .aw-ui button.aw-transit-station-btn,
+  button.aw-transit-station-btn,
+  .aw-ui button.aw-transit-station-btn:hover:not(:disabled),
+  button.aw-transit-station-btn:hover:not(:disabled),
   .aw-ui button.aw-transit-board,
-  .aw-ui button.aw-transit-repair {
+  button.aw-transit-board,
+  .aw-ui button.aw-transit-board:hover:not(:disabled),
+  button.aw-transit-board:hover:not(:disabled),
+  .aw-ui button.aw-transit-repair,
+  button.aw-transit-repair,
+  .aw-ui button.aw-transit-repair:hover:not(:disabled),
+  button.aw-transit-repair:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
+    box-shadow: none;
+  }
+  .aw-transit-station-meta {
+    color: inherit;
   }
   .aw-ui button.aw-transit-tab[aria-pressed="true"],
-  .aw-ui button.aw-transit-station-btn[aria-pressed="true"] {
+  button.aw-transit-tab[aria-pressed="true"],
+  .aw-ui button.aw-transit-tab[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-transit-tab[aria-pressed="true"]:hover:not(:disabled),
+  .aw-ui button.aw-transit-station-btn[aria-pressed="true"],
+  button.aw-transit-station-btn[aria-pressed="true"],
+  .aw-ui button.aw-transit-station-btn[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-transit-station-btn[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -414,6 +480,7 @@ button.aw-transit-repair:focus-visible {
     forced-color-adjust: none;
   }
   .aw-transit-gbadge,
+  .aw-transit-gbadge[data-weightless="true"],
   .aw-transit-flicker-pill {
     forced-color-adjust: auto;
     background: Canvas;
@@ -421,9 +488,14 @@ button.aw-transit-repair:focus-visible {
     border: 1px solid CanvasText;
   }
   .aw-ui button.aw-transit-board:disabled,
-  .aw-ui button.aw-transit-repair:disabled {
+  button.aw-transit-board:disabled,
+  .aw-ui button.aw-transit-repair:disabled,
+  button.aw-transit-repair:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
     color: GrayText;
     border-color: GrayText;
+    opacity: 1;
   }
   .aw-ui button.aw-transit-open:focus-visible,
   .aw-ui button.aw-transit-abort:focus-visible,
@@ -431,21 +503,59 @@ button.aw-transit-repair:focus-visible {
   .aw-ui button.aw-transit-tab:focus-visible,
   .aw-ui button.aw-transit-station-btn:focus-visible,
   .aw-ui button.aw-transit-board:focus-visible,
-  .aw-ui button.aw-transit-repair:focus-visible {
+  .aw-ui button.aw-transit-repair:focus-visible,
+  button.aw-transit-open:focus-visible,
+  button.aw-transit-abort:focus-visible,
+  button.aw-transit-close:focus-visible,
+  button.aw-transit-tab:focus-visible,
+  button.aw-transit-station-btn:focus-visible,
+  button.aw-transit-board:focus-visible,
+  button.aw-transit-repair:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
 }
 `;
+const CSS = TRANSIT_RIDE_CSS;
 
-function injectStyle(doc: Document): void {
-  if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
+const styleRefs = new WeakMap<Document, { style: HTMLStyleElement; refs: number }>();
+
+function acquireHeadStyle(doc: Document): boolean {
+  if (!doc || typeof doc.createElement !== 'function') return false;
   const parent = doc.head ?? doc.documentElement;
-  if (!parent) return;
+  if (!parent) return false;
+  const existing = styleRefs.get(doc);
+  if (existing) {
+    existing.refs += 1;
+    if (!existing.style.isConnected) {
+      parent.appendChild(existing.style);
+    }
+    return true;
+  }
+  const byId =
+    typeof doc.getElementById === 'function'
+      ? (doc.getElementById(STYLE_ID) as HTMLStyleElement | null)
+      : null;
+  if (byId) {
+    styleRefs.set(doc, { style: byId, refs: 1 });
+    return true;
+  }
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
   parent.appendChild(style);
+  styleRefs.set(doc, { style, refs: 1 });
+  return true;
+}
+
+function releaseHeadStyle(doc: Document): void {
+  const existing = styleRefs.get(doc);
+  if (!existing) return;
+  existing.refs -= 1;
+  if (existing.refs <= 0) {
+    existing.style.remove();
+    styleRefs.delete(doc);
+  }
 }
 
 export interface TransitRidePanelHandle extends PanelInstance {
@@ -470,6 +580,7 @@ export function mountTransitRidePanel(
   host.replaceChildren();
 
   let built = false;
+  let headStyleOwned = false;
   let destroyed = false;
   let filter: StationFilter = 'all';
   let selectedStationId: string | null = null;
@@ -499,7 +610,13 @@ export function mountTransitRidePanel(
 
   function emitAction(detail: TransitRideActionDetail): void {
     if (destroyed) return;
-    doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_ACTION_EVENT, { detail }));
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_ACTION_EVENT, { detail }));
+      }
+    } catch {
+      // Isolate throwing host action listeners so dialog/ride UI stays responsive.
+    }
   }
 
   function closeDialog(): void {
@@ -533,11 +650,19 @@ export function mountTransitRidePanel(
       const ae = doc.activeElement;
       returnFocusEl =
         ae && typeof (ae as HTMLElement).focus === 'function' ? (ae as HTMLElement) : openBtn;
-      if (opts?.exitPointerLock) opts.exitPointerLock();
-      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
-        doc.exitPointerLock();
+      try {
+        if (opts?.exitPointerLock) opts.exitPointerLock();
+        else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+          doc.exitPointerLock();
+        }
+      } catch {
+        // Ignore pointer-lock exit failures so dialog still opens cleanly.
       }
-      opts?.releaseGameInput?.();
+      try {
+        opts?.releaseGameInput?.();
+      } catch {
+        // Ignore input-release failures so dialog still opens cleanly.
+      }
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -583,7 +708,7 @@ export function mountTransitRidePanel(
   function buildDom(): void {
     if (built) return;
     built = true;
-    injectStyle(doc);
+    headStyleOwned = acquireHeadStyle(doc);
 
     openSpan = h('span', undefined, 'Transit · 0/0') as HTMLSpanElement;
     openBtn = h(
@@ -964,8 +1089,18 @@ export function mountTransitRidePanel(
     applySnapshot(clean);
   }
 
-  doc.addEventListener(TRANSIT_RIDE_EVENT, onTransitEvent);
-  doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_READY_EVENT));
+  try {
+    doc.addEventListener(TRANSIT_RIDE_EVENT, onTransitEvent);
+  } catch {
+    // Isolate minimal host documents without event listener support.
+  }
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_READY_EVENT));
+    }
+  } catch {
+    // Isolate throwing replay listeners on mount.
+  }
 
   return {
     applySnapshot,
@@ -980,15 +1115,29 @@ export function mountTransitRidePanel(
       lastDetail = null;
       lastAnnouncedKey = '';
       selectedStationId = null;
-      doc.removeEventListener(TRANSIT_RIDE_EVENT, onTransitEvent);
+      try {
+        doc.removeEventListener(TRANSIT_RIDE_EVENT, onTransitEvent);
+      } catch {
+        // Ignore teardown errors on minimal host documents.
+      }
       closeDialog();
       // Still tell the runtime the selector closed (emitAction is muted once destroyed).
       if (wasOpen) {
-        doc.dispatchEvent(
-          new CustomEvent<TransitRideActionDetail>(TRANSIT_RIDE_ACTION_EVENT, {
-            detail: { action: 'close-selector' },
-          }),
-        );
+        try {
+          if (typeof CustomEvent === 'function') {
+            doc.dispatchEvent(
+              new CustomEvent<TransitRideActionDetail>(TRANSIT_RIDE_ACTION_EVENT, {
+                detail: { action: 'close-selector' },
+              }),
+            );
+          }
+        } catch {
+          // Ignore throwing listeners during teardown.
+        }
+      }
+      if (headStyleOwned) {
+        headStyleOwned = false;
+        releaseHeadStyle(doc);
       }
       host.replaceChildren();
       host.hidden = true;

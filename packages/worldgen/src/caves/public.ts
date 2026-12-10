@@ -1,4 +1,4 @@
-// Public exports for packages/worldgen/src/caves (#1495, #2049).
+// Public exports for packages/worldgen/src/caves (#1495, #2049, M3-D v2).
 export {
   applyCavesToDensity,
   type CaveEntrance,
@@ -9,5 +9,15 @@ export {
   caveEntrancesNear,
   caveSampleInto,
   createCaveSample,
+  type GeneratorCaveProfile,
+  hasCuratedCaveProfile,
+  isCavePosInOneillWindow,
+  isOneillOptionBCaveWindow,
   NATURAL_CAVES_FLAG,
+  type NearbyCaveEntrance,
+  ONEILL_CAVE_WINDOW_MARGIN_FRAC,
+  optionBCaveWindowPairCount,
+  queryNearbyCaveEntrances,
+  resolveCaveProfileForSpec,
+  resolveGeneratorCaveProfile,
 } from './index.ts';

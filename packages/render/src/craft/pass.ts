@@ -3,18 +3,22 @@
 // Coalesces directly into `ctx.sharedColorPass` when open without a depth attachment and emits
 // 0 draws / 0 GPU work when unmounted (`tier === 'none'`) or unboosted in `'suit'`.
 import {
+  absS,
   CRAFT_FLAG,
   type CraftTelemetry,
   type CraftTier,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   isCraftTier,
   type RenderPass,
   type RenderPassFactory,
+  type RingPos,
   type RingSpec,
 } from '@arcward/core';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import craftBodyWgsl from './craft.wgsl?raw';
 import {
@@ -35,7 +39,83 @@ export const flag = CRAFT_FLAG;
 
 export { CRAFT_PASS_ORDER };
 
-export const CRAFT_SHADER_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, craftBodyWgsl);
+/** Hue-preserving HDR radiance cap enforced on craft metal, canopy rim, and boost trails. */
+export const CRAFT_HDR_CAP = 2.6;
+
+/** O'Neill Option B glass-bay seam clearance (fraction of cylinder circumference). */
+export const CRAFT_ONEILL_SEAM_MARGIN = 0.015;
+
+const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
+
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+
+/**
+ * Returns the O'Neill Option B glass/land band pair count for `ring`, normalizing defaulted
+ * `oneill-banded-v1` closed cylinders (omitted/non-finite `bands`) to `3` pairs (`3L + 3W`),
+ * while keeping open rings and Option A (`bands <= 1`) at `0`.
+ */
+export function craftOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || typeof ring !== 'object') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  if (
+    ring.ends === 'caps' &&
+    ring.generator === 'oneill-banded-v1' &&
+    (ring.bands === undefined || !Number.isFinite(ring.bands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+/**
+ * Returns `true` when `pos` lies over an O'Neill Option B transparent glass bay (handling
+ * explicit even `6`, odd `3`, and defaulted `oneill-banded-v1` omitted/non-finite `bands`,
+ * multi-tile `absS(pos)` + `floorMod`, and `CRAFT_ONEILL_SEAM_MARGIN` clearance) so low-flight
+ * ground-wash dust and water skim spray are suppressed cleanly over structural glass.
+ */
+export function isCraftPosInOneillWindow(ring: RingSpec | null | undefined, pos: RingPos): boolean {
+  if (!ring || typeof ring !== 'object') return false;
+  const explicitPairs = windowBandPairCount(ring);
+  const pairs = craftOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!Number.isFinite(circ) || circ <= 0) return false;
+  const rawS = absS(pos);
+  if (!Number.isFinite(rawS)) return false;
+  const effectiveRing = explicitPairs > 0 ? ring : DEFAULT_BANDED_STRIP;
+  const uNorm = floorMod(rawS, circ) / circ;
+  return (
+    isOneillWindowStrip(effectiveRing, uNorm) ||
+    isOneillWindowStrip(effectiveRing, floorMod(uNorm - CRAFT_ONEILL_SEAM_MARGIN, 1)) ||
+    isOneillWindowStrip(effectiveRing, floorMod(uNorm + CRAFT_ONEILL_SEAM_MARGIN, 1))
+  );
+}
+
+const CRAFT_F32_ALIASES = ['alias cf16 = f32;', 'alias cvec3 = vec3<f32>;'].join('\n');
+const CRAFT_F16_ALIASES = ['enable f16;', 'alias cf16 = f16;', 'alias cvec3 = vec3<f16>;'].join(
+  '\n',
+);
+
+/** Builds composed `CraftPass` WGSL with optional hardware `shader-f16` metallic shading ALU. */
+export function buildCraftShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? CRAFT_F16_ALIASES : CRAFT_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    craftBodyWgsl,
+  );
+}
+
+export const CRAFT_SHADER_WGSL = buildCraftShaderWgsl(false);
+export const CRAFT_SHADER_F16_WGSL = buildCraftShaderWgsl(true);
+
+export interface CraftPassOptions {
+  readonly reducedMotion?: boolean;
+}
 
 const CRAFT_BLEND: GPUBlendState = {
   color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
@@ -166,6 +246,14 @@ export class CraftPass implements RenderPass {
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #initGen = 0;
+  #usingF16 = false;
+  #lastUsedF16 = false;
+  #reducedMotionOverride = false;
+  readonly #lastUploadedUniforms = new Float32Array(CRAFT_UNIFORM_FLOATS);
+  readonly #lastUploadedTrails = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
+  #uniformsUploaded = false;
+  #lastUploadedTrailCount = -1;
+  #lastUploadedBytes = 0;
   readonly #frameSpecPipes: Array<GPURenderPipeline | null> = new Array(FRAME_SPEC_SLOTS).fill(
     null,
   );
@@ -174,8 +262,11 @@ export class CraftPass implements RenderPass {
     null,
   );
   readonly #trailSpecPending: boolean[] = new Array(TRAIL_SPEC_SLOTS).fill(false);
+  readonly #pendingSpecPromises = new Set<Promise<void>>();
+  readonly #pendingSpecWaiters: Array<() => void> = [];
 
   readonly #telemetry: MutableCraftTelemetry = defaultCraftTelemetry();
+  readonly #effectiveTelemetry: MutableCraftTelemetry = defaultCraftTelemetry();
   readonly #state = createCraftVisualState();
   readonly #uniforms = new Float32Array(CRAFT_UNIFORM_FLOATS);
   readonly #instances = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
@@ -200,6 +291,61 @@ export class CraftPass implements RenderPass {
   #lastCoalesced = false;
   #lastExternalModelReplaced = false;
   #externalModelMask = 0;
+
+  constructor(opts: CraftPassOptions = {}) {
+    this.#reducedMotionOverride = Boolean(opts.reducedMotion);
+  }
+
+  /** True when the active GPU pipeline was compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Mirror of `usingF16` for uniform render-pass diagnostics (reset in `destroy()`). */
+  get lastUsedF16(): boolean {
+    return this.#lastUsedF16;
+  }
+
+  /** Total uniform + trail bytes uploaded to the GPU on the most recent `encode()` call. */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
+  }
+
+  /** True when `prefers-reduced-motion` is active via pass option or craft telemetry. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotionOverride || this.#telemetry.reducedMotion;
+  }
+
+  /** Enables or disables pass-level `prefers-reduced-motion` override (freezes shader phaseS to 0). */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotionOverride = Boolean(reduced);
+  }
+
+  /** Number of in-flight asynchronous specialized frame/trail pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecPromises.size;
+  }
+
+  /** Resolves once all currently queued specialized pipeline compilations have settled (or on destroy/re-init). */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingSpecPromises.size > 0) {
+      const gen = this.#initGen;
+      let wake: (() => void) | null = null;
+      const wakePromise = new Promise<void>((resolve) => {
+        wake = resolve;
+        this.#pendingSpecWaiters.push(resolve);
+      });
+      try {
+        await Promise.race([Promise.allSettled(this.#pendingSpecPromises), wakePromise]);
+      } finally {
+        if (wake) {
+          const idx = this.#pendingSpecWaiters.indexOf(wake);
+          if (idx !== -1) this.#pendingSpecWaiters.splice(idx, 1);
+        }
+      }
+      if (this.#initGen !== gen) return;
+    }
+  }
 
   get stats(): CraftPassStats {
     return {
@@ -286,23 +432,27 @@ export class CraftPass implements RenderPass {
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
         {
           binding: 1,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
         {
           binding: 2,
-          visibility: GPUShaderStage.VERTEX,
+          visibility: GPU_STAGE_VERTEX,
           buffer: { type: 'read-only-storage' },
         },
       ],
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-    const shader = device.createShaderModule({ label: 'craft', code: CRAFT_SHADER_WGSL });
+    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
+    const shader = device.createShaderModule({
+      label: hasF16 ? 'craft.f16' : 'craft',
+      code: hasF16 ? CRAFT_SHADER_F16_WGSL : CRAFT_SHADER_WGSL,
+    });
 
     const frameDesc: GPURenderPipelineDescriptor = {
       label: 'craft.frame',
@@ -338,6 +488,8 @@ export class CraftPass implements RenderPass {
     if (gen !== this.#initGen) return;
 
     this.#device = device;
+    this.#usingF16 = hasF16;
+    this.#lastUsedF16 = hasF16;
     this.#layout = layout;
     this.#pipelineLayout = pipelineLayout;
     this.#shaderModule = shader;
@@ -348,12 +500,12 @@ export class CraftPass implements RenderPass {
       this.#paramsBuffer = device.createBuffer({
         label: 'craft.params',
         size: CRAFT_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#trailBuffer = device.createBuffer({
         label: 'craft.trails',
         size: MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
       });
     } catch (err) {
       this.destroy();
@@ -363,6 +515,7 @@ export class CraftPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     const device = this.#device;
+    const layout = this.#layout;
     const framePipeline = this.#framePipeline;
     const trailPipeline = this.#trailPipeline;
     const paramsBuffer = this.#paramsBuffer;
@@ -370,15 +523,34 @@ export class CraftPass implements RenderPass {
     if (
       !ctx ||
       !device ||
+      !layout ||
       !framePipeline ||
       !trailPipeline ||
       !paramsBuffer ||
       !trailBuffer ||
+      !ctx.frameUniforms ||
+      !ctx.encoder ||
       !Number.isFinite(ctx.width) ||
       ctx.width <= 0 ||
       !Number.isFinite(ctx.height) ||
       ctx.height <= 0
     ) {
+      this.#lastDrawnFrameVerts = 0;
+      this.#lastDrawnTrails = 0;
+      this.#lastCoalesced = false;
+      this.#lastExternalModelReplaced = false;
+      this.#lastUploadedBytes = 0;
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const targets = hifiCtx.targets;
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(shared && !shared.hasDepth && shared.encoder);
+    const canStandalone = Boolean(
+      ctx.colorView && typeof ctx.encoder.beginRenderPass === 'function',
+    );
+    if (!canCoalesce && !canStandalone) {
       this.#lastDrawnFrameVerts = 0;
       this.#lastDrawnTrails = 0;
       this.#lastCoalesced = false;
@@ -396,9 +568,23 @@ export class CraftPass implements RenderPass {
         ? ctx.width / ctx.height
         : 16 / 9;
 
+    const activeRing = ctx.ring ?? this.#ring;
+    const onOneillGlass = Boolean(ctx.view && isCraftPosInOneillWindow(activeRing, ctx.view));
+    const effectiveReducedMotion = this.#reducedMotionOverride || this.#telemetry.reducedMotion;
+    let telemetryInput: CraftTelemetry = this.#telemetry;
+    if (
+      (this.#reducedMotionOverride && !this.#telemetry.reducedMotion) ||
+      (onOneillGlass && this.#telemetry.overWater)
+    ) {
+      copyCraftTelemetry(this.#effectiveTelemetry, this.#telemetry);
+      if (this.#reducedMotionOverride) this.#effectiveTelemetry.reducedMotion = true;
+      if (onOneillGlass) this.#effectiveTelemetry.overWater = false;
+      telemetryInput = this.#effectiveTelemetry;
+    }
+
     const res = computeCraftVisualUniformsInto(
       this.#state,
-      this.#telemetry,
+      telemetryInput,
       dtS,
       aspect,
       ctx.quality,
@@ -406,34 +592,96 @@ export class CraftPass implements RenderPass {
       this.#instances,
       this.#stepResult,
     );
+    if (effectiveReducedMotion) {
+      // Freeze animated shader phase cleanly to exact 0 under reducedMotion (zero Mach/wake/curl drift).
+      this.#uniforms[10] = 1;
+      this.#uniforms[11] = 0;
+    }
+
+    let trailCount = res.trailCount;
+    if (onOneillGlass) {
+      // Suppress phantom low-flight ground-wash dust and water skim spray over O'Neill glass bays,
+      // while preserving canopy framing, Mach glow, slipstream ribbons (alpha < 0), and orbital wake.
+      this.#uniforms[7] = 0;
+      this.#uniforms[19] = 0;
+      this.#uniforms[24] = 0;
+      if (trailCount > 0) {
+        let kept = 0;
+        for (let i = 0; i < trailCount; i++) {
+          const srcBase = i * TRAIL_INSTANCE_FLOATS;
+          if ((this.#instances[srcBase + 7] ?? 0) < 0) {
+            if (kept !== i) {
+              const dstBase = kept * TRAIL_INSTANCE_FLOATS;
+              for (let k = 0; k < TRAIL_INSTANCE_FLOATS; k++) {
+                this.#instances[dstBase + k] = this.#instances[srcBase + k] ?? 0;
+              }
+            }
+            kept++;
+          }
+        }
+        trailCount = kept;
+        this.#uniforms[14] = trailCount;
+      }
+    }
 
     const externalModelReplaced =
       res.frameVertCount > 0 && this.hasExternalModelTier(this.#state.tier);
     const frameVertCount = externalModelReplaced ? 0 : res.frameVertCount;
-    const trailCount = res.trailCount;
 
     if (!res.shouldDraw || (frameVertCount === 0 && trailCount === 0)) {
       this.#lastDrawnFrameVerts = 0;
       this.#lastDrawnTrails = 0;
       this.#lastCoalesced = false;
       this.#lastExternalModelReplaced = externalModelReplaced;
+      this.#lastUploadedBytes = 0;
       return;
     }
 
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
-    if (trailCount > 0) {
-      device.queue.writeBuffer(
-        trailBuffer,
-        0,
-        this.#instances.buffer,
-        this.#instances.byteOffset,
-        trailCount * TRAIL_INSTANCE_BYTES,
-      );
+    let uploadedBytes = 0;
+    let uniformsDirty = !this.#uniformsUploaded;
+    if (!uniformsDirty) {
+      for (let i = 0; i < CRAFT_UNIFORM_FLOATS; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+      this.#lastUploadedUniforms.set(this.#uniforms);
+      this.#uniformsUploaded = true;
+      uploadedBytes += CRAFT_UNIFORM_BYTES;
     }
 
+    if (trailCount > 0) {
+      const trailFloats = trailCount * TRAIL_INSTANCE_FLOATS;
+      let trailsDirty = trailCount !== this.#lastUploadedTrailCount;
+      if (!trailsDirty) {
+        for (let i = 0; i < trailFloats; i++) {
+          if (this.#instances[i] !== this.#lastUploadedTrails[i]) {
+            trailsDirty = true;
+            break;
+          }
+        }
+      }
+      if (trailsDirty) {
+        const trailBytes = trailCount * TRAIL_INSTANCE_BYTES;
+        device.queue.writeBuffer(
+          trailBuffer,
+          0,
+          this.#instances.buffer,
+          this.#instances.byteOffset,
+          trailBytes,
+        );
+        this.#lastUploadedTrails.set(this.#instances.subarray(0, trailFloats), 0);
+        this.#lastUploadedTrailCount = trailCount;
+        uploadedBytes += trailBytes;
+      }
+    }
+    this.#lastUploadedBytes = uploadedBytes;
+
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'craft',
         layout,
@@ -451,27 +699,14 @@ export class CraftPass implements RenderPass {
     const activeTrailPipeline =
       trailCount > 0 ? this.#trailPipelineFor(device, trailCount, trailPipeline) : trailPipeline;
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && !shared.hasDepth) {
-      const targets = (ctx as HifiFrameContext).targets;
-      const rawW =
-        targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-          ? targets.internalWidth
-          : ctx.width;
-      const rawH =
-        targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-          ? targets.internalHeight
-          : ctx.height;
-      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-      if (w > 0 && h > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, w, h, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, w, h);
-        }
-      }
+    if (canCoalesce && shared) {
+      applySharedColorViewport(
+        shared.encoder,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       this.#recordDraws(
         shared.encoder,
         activeFramePipeline,
@@ -489,14 +724,21 @@ export class CraftPass implements RenderPass {
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
-      rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      this.#recordDraws(rp, activeFramePipeline, activeTrailPipeline, frameVertCount, trailCount);
-    } finally {
       try {
-        rp?.end();
+        rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          rp,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        this.#recordDraws(rp, activeFramePipeline, activeTrailPipeline, frameVertCount, trailCount);
       } finally {
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        rp?.end();
       }
+    } finally {
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     }
     this.#lastDrawnFrameVerts = frameVertCount;
     this.#lastDrawnTrails = trailCount;
@@ -554,7 +796,7 @@ export class CraftPass implements RenderPass {
       const k = hasWake ? 1 : 0;
       const w = hasWash ? 1 : 0;
       const red = rm ? 1 : 0;
-      device
+      const compilePromise: Promise<void> = device
         .createRenderPipelineAsync({
           label: 'craft.frame',
           layout: pipelineLayout,
@@ -587,12 +829,16 @@ export class CraftPass implements RenderPass {
         })
         .then(
           (pipe) => {
+            this.#pendingSpecPromises.delete(compilePromise);
             if (token === this.#initGen && this.#device === device) {
               this.#frameSpecPipes[key] = pipe;
             }
           },
-          () => {},
+          () => {
+            this.#pendingSpecPromises.delete(compilePromise);
+          },
         );
+      this.#pendingSpecPromises.add(compilePromise);
     }
     return fallback;
   }
@@ -626,7 +872,7 @@ export class CraftPass implements RenderPass {
     if (!this.#trailSpecPending[key]) {
       this.#trailSpecPending[key] = true;
       const token = this.#initGen;
-      device
+      const compilePromise: Promise<void> = device
         .createRenderPipelineAsync({
           label: 'craft.trails',
           layout: pipelineLayout,
@@ -653,12 +899,16 @@ export class CraftPass implements RenderPass {
         })
         .then(
           (pipe) => {
+            this.#pendingSpecPromises.delete(compilePromise);
             if (token === this.#initGen && this.#device === device) {
               this.#trailSpecPipes[key] = pipe;
             }
           },
-          () => {},
+          () => {
+            this.#pendingSpecPromises.delete(compilePromise);
+          },
         );
+      this.#pendingSpecPromises.add(compilePromise);
     }
     return fallback;
   }
@@ -685,6 +935,15 @@ export class CraftPass implements RenderPass {
 
   destroy(): void {
     this.#initGen++;
+    this.#usingF16 = false;
+    this.#lastUsedF16 = false;
+    this.#uniformsUploaded = false;
+    this.#lastUploadedTrailCount = -1;
+    this.#lastUploadedBytes = 0;
+    this.#pendingSpecPromises.clear();
+    while (this.#pendingSpecWaiters.length > 0) {
+      this.#pendingSpecWaiters.pop()?.();
+    }
     const paramsBuffer = this.#paramsBuffer;
     const trailBuffer = this.#trailBuffer;
     this.#paramsBuffer = null;
@@ -719,5 +978,8 @@ export class CraftPass implements RenderPass {
   }
 }
 
-export const createCraftPass: RenderPassFactory = () => new CraftPass();
-export default createCraftPass;
+export function createCraftPass(opts?: CraftPassOptions): CraftPass {
+  return new CraftPass(opts);
+}
+const defaultFactory: RenderPassFactory = () => new CraftPass();
+export default defaultFactory;

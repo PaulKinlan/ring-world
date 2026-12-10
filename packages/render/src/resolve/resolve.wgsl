@@ -76,6 +76,8 @@ const INV_TONE_KNEE: f32 = 1.0 / TONE_KNEE;
 override R_USE_SPEC: bool = false;
 override R_NEED_RESET: bool = false;
 override R_SCALE_ONE: bool = false;
+alias hf = f32;
+alias hvec3 = vec3<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -106,10 +108,14 @@ fn yCoCgToRgb(c: vec3<f32>) -> vec3<f32> {
   return vec3<f32>(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
 }
 
-// Keeps out negative values, and infinities and NaNs as far as min and max do: one bad
-// texel in the history would otherwise spread a little further every frame.
+// Keeps out negative values, NaNs, and infinities using ordered comparisons safe under
+// Apple Metal 3 -ffast-math: one bad texel in the history would otherwise spread every frame.
 fn sane(c: vec3<f32>) -> vec3<f32> {
-  return min(max(c, vec3<f32>(0.0)), vec3<f32>(MAX_RADIANCE));
+  return select(
+    select(vec3<f32>(0.0), vec3<f32>(MAX_RADIANCE), c > vec3<f32>(MAX_RADIANCE)),
+    c,
+    (c >= vec3<f32>(0.0)) & (c <= vec3<f32>(MAX_RADIANCE)),
+  );
 }
 
 // The tone map the blend happens in: linear up to about the exposed white, bending over
@@ -206,33 +212,22 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
   let wr = w3.x * w12.y;
   let wu = w12.x * w0.y;
   let wd = w12.x * w3.y;
-  var sum = centre.rgb * wc;
-  var wsum = wc;
-  // Symmetric 4.5% outer-lobe cutoff skips weak cubic taps while preserving subpixel 0.6x sharpness.
-  if (abs(wl) >= 0.045) {
-    sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc0.x, tc12.y), 0.0).rgb * wl;
-    wsum += wl;
-  }
-  if (abs(wr) >= 0.045) {
-    sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc3.x, tc12.y), 0.0).rgb * wr;
-    wsum += wr;
-  }
-  if (abs(wu) >= 0.045) {
-    sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc0.y), 0.0).rgb * wu;
-    wsum += wu;
-  }
-  if (abs(wd) >= 0.045) {
-    sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc3.y), 0.0).rgb * wd;
-    wsum += wd;
-  }
+  // Issue all four outer-lobe bilinear fetches unconditionally so Metal 3 pipelines the
+  // entire burst without branch-mask serialization stalls, matching reproject.ts cubicWeights.
+  let cL = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc0.x, tc12.y), 0.0).rgb;
+  let cR = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc3.x, tc12.y), 0.0).rgb;
+  let cU = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc0.y), 0.0).rgb;
+  let cD = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc3.y), 0.0).rgb;
+  let sum = centre.rgb * wc + cL * wl + cR * wr + cU * wu + cD * wd;
+  let wsum = wc + wl + wr + wu + wd;
   return vec4<f32>(sum / max(wsum, 1e-5), centre.a);
 }
 
 struct ResolveStep {
   hist: vec3<f32>,
   result: vec3<f32>,
-  alpha: f32,
-  fromSample: f32,
+  alpha: hf,
+  fromSample: hf,
   weight: f32,
   sampleW: f32,
   wMax: f32,
@@ -291,7 +286,8 @@ fn resolvePrepare(
         h = sampleHistory(prevUv, outSize, invOutSize, 0.5 + 0.2 * params.tune.x);
       }
     }
-    weight = min(clamp(h.a, 0.0, 1.0) * wStore, wMax);
+    let safeHa = select(0.0, clamp(h.a, 0.0, 1.0), h.a >= 0.0 && h.a <= 1.0);
+    weight = min(safeHa * wStore, wMax);
     let width = mix(params.tune.z, params.tune.w, moving);
     let boxLo = max(lo, mean - sigma * width);
     let boxHi = min(hi, mean + sigma * width);
@@ -307,14 +303,14 @@ fn resolvePrepare(
     R_USE_SPEC && R_SCALE_ONE,
   );
   let sampleW = sampleWeight(dist, params.mode.z);
-  let alphaSample = sampleW / max(weight + sampleW, 1e-6);
+  let alphaSample = hf(sampleW / max(weight + sampleW, 1e-6));
   // A moving pixel takes at least 1/n of every new frame (n = its history length), so
   // its history cannot outstay its welcome just because this frame's sample fell far
   // from the pixel centre. What the sample itself does not cover comes from the
   // bilinear image: softer, but of this frame and in the right place.
-  let alpha = max(alphaSample, moving / max(params.mode.w, 1.0));
-  let result = mix(hist, centre, alpha);
-  let trust = clamp(weight, 0.0, 1.0);
+  let alpha = max(alphaSample, hf(moving / max(params.mode.w, 1.0)));
+  let result = vec3<f32>(mix(hvec3(hist), hvec3(centre), alpha));
+  let trust = hf(clamp(weight, 0.0, 1.0));
   let fromSample = alphaSample * trust;
   return ResolveStep(
     hist,
@@ -325,7 +321,7 @@ fn resolvePrepare(
     sampleW,
     wMax,
     wStore,
-    alpha - fromSample > 0.03,
+    alpha - fromSample > hf(0.03),
   );
 }
 
@@ -337,10 +333,11 @@ fn resolveFinalize(
 ) -> vec4<f32> {
   var result = step.result;
   if (step.needSoft) {
-    result =
-      step.hist * (1.0 - step.alpha) +
-      centre * step.fromSample +
-      soft * (step.alpha - step.fromSample);
+    result = vec3<f32>(
+      hvec3(step.hist) * (hf(1.0) - step.alpha) +
+      hvec3(centre) * step.fromSample +
+      hvec3(soft) * (step.alpha - step.fromSample),
+    );
   }
   let newWeight = min(step.weight + step.sampleW, step.wMax);
   return vec4<f32>(fromWork(result, invExp), newWeight / step.wStore);

@@ -28,13 +28,21 @@ const STYLE_ID = 'aw-field-journal-style';
 const GLYPH_DECODE_TARGET = 3;
 const MAX_SELECTED_TAGS = 4;
 
-const CSS = `
+export const FIELD_JOURNAL_CSS = `
 .aw-p-field-journal {
   padding: 0;
   background: transparent;
   border: 0;
   box-shadow: none;
   backdrop-filter: none;
+}
+.aw-p-field-journal[hidden],
+.aw-clean .aw-p-field-journal,
+html.aw-clean .aw-p-field-journal,
+body.aw-clean .aw-p-field-journal,
+body:has(.aw-ui.aw-clean) .aw-p-field-journal,
+.aw-ui.aw-clean .aw-p-field-journal {
+  display: none;
 }
 .aw-ui button.aw-journal-open-btn {
   display: inline-flex;
@@ -72,8 +80,8 @@ const CSS = `
   font: 600 10px/1.2 var(--aw-mono, ui-monospace, monospace);
 }
 dialog.aw-journal-dialog {
-  width: min(680px, calc(100vw - 24px));
-  max-height: min(84vh, 720px);
+  width: min(680px, calc(100dvw - 24px));
+  max-height: min(84dvh, 720px);
   padding: 16px 18px;
   border-radius: 12px;
   border: 1px solid rgba(203, 213, 225, 0.32);
@@ -83,6 +91,25 @@ dialog.aw-journal-dialog {
   font: 400 13px/1.4 var(--aw-font, system-ui, sans-serif);
   pointer-events: auto;
   overflow: auto;
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-journal-dialog::backdrop {
   background: rgba(2, 6, 23, 0.62);
@@ -178,14 +205,14 @@ dialog.aw-journal-dialog::backdrop {
   padding: 6px 12px;
   border-radius: 6px;
   border: 1px solid #7dd3fc;
-  background: #0369a1;
+  background: #075985;
   color: #ffffff;
   font: 700 12px/1.2 var(--aw-font, system-ui, sans-serif);
   cursor: pointer;
 }
 .aw-ui button.aw-journal-primary:hover,
 .aw-ui button.aw-journal-primary:focus-visible {
-  background: #0284c7;
+  background: #0369a1;
   outline: 2px solid #bae6fd;
   outline-offset: 2px;
 }
@@ -299,31 +326,49 @@ dialog.aw-journal-dialog::backdrop {
   .aw-ui button.aw-journal-open-btn,
   .aw-ui button.aw-journal-btn,
   .aw-ui button.aw-journal-chip {
-    transition: none !important;
-    animation: none !important;
+    transition: none;
+    animation: none;
   }
 }
 @media (forced-colors: active) {
   dialog.aw-journal-dialog,
+  .aw-journal-stat,
+  .aw-journal-section,
+  .aw-journal-glyph-cell,
   .aw-journal-card,
-  .aw-journal-glyph-bar {
+  .aw-journal-glyph-bar,
+  .aw-journal-status,
+  .aw-journal-status[data-kind="error"] {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border: 1px solid ButtonText;
+    border: 1px solid CanvasText;
   }
   .aw-journal-glyph-fill {
     background: Highlight;
     forced-color-adjust: none;
   }
   .aw-ui button.aw-journal-open-btn,
+  .aw-ui button.aw-journal-open-btn:hover,
+  .aw-ui button.aw-journal-open-btn:focus-visible,
   .aw-ui button.aw-journal-btn,
+  .aw-ui button.aw-journal-btn:hover,
+  .aw-ui button.aw-journal-btn:focus-visible,
   .aw-ui button.aw-journal-chip,
-  .aw-ui button.aw-journal-primary {
+  .aw-ui button.aw-journal-chip:hover,
+  .aw-ui button.aw-journal-chip:focus-visible,
+  .aw-ui button.aw-journal-primary,
+  .aw-ui button.aw-journal-primary:hover,
+  .aw-ui button.aw-journal-primary:focus-visible {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
   }
-  .aw-ui button.aw-journal-chip[aria-pressed="true"] {
+  .aw-ui button.aw-journal-chip[aria-pressed="true"],
+  .aw-ui button.aw-journal-chip[aria-pressed="true"]:hover,
+  .aw-ui button.aw-journal-chip[aria-pressed="true"]:focus-visible {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -337,15 +382,49 @@ dialog.aw-journal-dialog::backdrop {
   }
 }
 `;
+const CSS = FIELD_JOURNAL_CSS;
 
-function ensureStyles(doc: Document): void {
-  if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
+interface StyleEntry {
+  style: HTMLStyleElement;
+  refs: number;
+}
+
+const STYLE_REFS = new WeakMap<Document, StyleEntry>();
+
+function acquireStyles(doc: Document): boolean {
+  if (!doc || typeof doc.getElementById !== 'function') return false;
+  const existing = STYLE_REFS.get(doc);
+  if (existing) {
+    existing.refs++;
+    if (!existing.style.isConnected) {
+      const parent = doc.head ?? doc.documentElement;
+      parent?.append(existing.style);
+    }
+    return true;
+  }
+  const existingEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (existingEl) {
+    STYLE_REFS.set(doc, { style: existingEl, refs: 1 });
+    return true;
+  }
   const parent = doc.head ?? doc.documentElement;
-  if (!parent) return;
+  if (!parent) return false;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
   parent.append(style);
+  STYLE_REFS.set(doc, { style, refs: 1 });
+  return true;
+}
+
+function releaseStyles(doc: Document): void {
+  const entry = STYLE_REFS.get(doc);
+  if (!entry) return;
+  entry.refs--;
+  if (entry.refs <= 0) {
+    STYLE_REFS.delete(doc);
+    entry.style.remove?.();
+  }
 }
 
 function isFocusableElement(value: unknown): value is HTMLElement {
@@ -371,6 +450,7 @@ export const panel: Panel = {
 
     let active = false;
     let built = false;
+    let ownsStyle = false;
     let destroyed = false;
     let entries: readonly UiJournalEntry[] = [];
     let summary: UiJournalSummary | null = null;
@@ -403,20 +483,32 @@ export const panel: Panel = {
 
     function dispatchAction(detail: FieldJournalActionDetail): void {
       if (destroyed) return;
-      doc.dispatchEvent(
-        new CustomEvent<FieldJournalActionDetail>(FIELD_JOURNAL_ACTION_EVENT, { detail }),
-      );
+      try {
+        doc.dispatchEvent(
+          new CustomEvent<FieldJournalActionDetail>(FIELD_JOURNAL_ACTION_EVENT, { detail }),
+        );
+      } catch {
+        // Isolate action listener failures from journal dialog controls.
+      }
     }
 
     function openDialog(): void {
       if (destroyed || !dialog || dialog.open) return;
       const ae = doc.activeElement;
       returnFocusEl = isFocusableElement(ae) ? ae : openBtn;
-      if (ctx.api.exitPointerLock) ctx.api.exitPointerLock();
-      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
-        doc.exitPointerLock();
+      try {
+        if (ctx.api.exitPointerLock) ctx.api.exitPointerLock();
+        else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+          doc.exitPointerLock();
+        }
+      } catch {
+        // Ignore pointer lock exit errors when opening modal.
       }
-      ctx.api.releaseGameInput?.();
+      try {
+        ctx.api.releaseGameInput?.();
+      } catch {
+        // Ignore input release errors when opening modal.
+      }
       if (typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -620,7 +712,7 @@ export const panel: Panel = {
     function buildDom(): void {
       if (built) return;
       built = true;
-      ensureStyles(doc);
+      ownsStyle = acquireStyles(doc);
 
       openBtn = doc.createElement('button');
       openBtn.type = 'button';
@@ -904,8 +996,16 @@ export const panel: Panel = {
       applyDetail(clean);
     };
 
-    doc.addEventListener(FIELD_JOURNAL_EVENT, onEvent);
-    doc.dispatchEvent(new CustomEvent(FIELD_JOURNAL_READY_EVENT));
+    try {
+      doc.addEventListener(FIELD_JOURNAL_EVENT, onEvent);
+    } catch {
+      // Ignore host document listener attachment failures.
+    }
+    try {
+      doc.dispatchEvent(new CustomEvent(FIELD_JOURNAL_READY_EVENT));
+    } catch {
+      // Isolate ready handshake listener errors.
+    }
 
     return {
       render() {
@@ -918,10 +1018,18 @@ export const panel: Panel = {
         entries = [];
         summary = null;
         status = null;
-        doc.removeEventListener(FIELD_JOURNAL_EVENT, onEvent);
+        try {
+          doc.removeEventListener(FIELD_JOURNAL_EVENT, onEvent);
+        } catch {
+          // Ignore host document listener removal failures.
+        }
         closeDialog();
         el.replaceChildren();
         el.hidden = true;
+        if (ownsStyle) {
+          ownsStyle = false;
+          releaseStyles(doc);
+        }
         openBtn = null;
         countSpan = null;
         dialog = null;

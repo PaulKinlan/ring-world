@@ -1,6 +1,15 @@
 // Types, closed timbre/cadence render presets, zero-alloc camera-relative packer, and procedural
 // CW-wound monolith geometry for Resonance Echo-Stones (`?flags=echo-stones`, Refs #193).
-import { deltaPosS, PASS_ORDER, type RingPos } from '@arcward/core';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating Resonance Echo-Stones rendering (`?flags=echo-stones`). */
 export const ECHO_STONES_FLAG = 'echo-stones';
@@ -32,6 +41,97 @@ export const MAX_VISIBLE_ECHO_STONES = 48;
 export const ECHO_STONE_DRAW_DISTANCE_M = 160;
 /** Fade start distance near maximum draw range, metres. */
 export const ECHO_STONE_FADE_START_M = 136;
+
+/** Hue-preserving HDR luminance ceiling for Echo-Stone monoliths & harmonic pulse rings. */
+export const ECHO_STONES_HDR_CAP = 2.4;
+
+const ONEILL_WINDOW_STRIP_MARGIN = 0.015;
+
+/**
+ * Overflow-safe along-ring arc coordinate wrapped into `[0, circ)` using `TILE_BASE_M` modular
+ * arithmetic so extreme tile indices (`ts0 = 5 * 2 ** 1018`) stay exact without `absS` overflow.
+ */
+export function wrapEchoStoneAbsS(pos: Readonly<Pick<RingPos, 'ts0' | 's'>>, circ: number): number {
+  if (
+    !(circ > 0) ||
+    !Number.isFinite(circ) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return Number.NaN;
+  }
+  const tilesPerCirc = circ / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0 && Number.isInteger(tilesPerCirc)) {
+    const wrappedTiles = floorMod(pos.ts0, tilesPerCirc);
+    const wrapped = floorMod(wrappedTiles * TILE_BASE_M + pos.s, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const direct = absS(pos as RingPos);
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const reducedTiles = floorMod(pos.ts0, circ);
+  const wrapped = floorMod(reducedTiles * TILE_BASE_M + pos.s, circ);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+}
+
+/**
+ * Overflow-safe shortest signed along-ring delta `to - from` in `[-circ / 2, circ / 2]`.
+ * Falls back to modular wrapped difference when `deltaPosS` overflows at extreme tile indices.
+ */
+export function safeEchoStoneDeltaS(
+  from: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  to: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circ: number,
+): number {
+  if (!(circ > 0) || !Number.isFinite(circ)) return Number.NaN;
+  const direct = deltaPosS(from as RingPos, to as RingPos, circ);
+  if (Number.isFinite(direct)) return direct;
+  const a = wrapEchoStoneAbsS(from, circ);
+  const b = wrapEchoStoneAbsS(to, circ);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+  let d = b - a;
+  const half = circ * 0.5;
+  if (d > half) d -= circ;
+  else if (d < -half) d += circ;
+  return d;
+}
+
+/**
+ * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, `bands: 3`, or defaulted
+ * trimmed lowercase `'oneill-banded-v1'` with omitted `bands`; `0` for Open Rings and Option A).
+ */
+export function echoStoneOneillBandPairCount(ring: Readonly<RingSpec> | null | undefined): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const direct = windowBandPairCount(ring);
+  if (direct > 0) return direct;
+  const normalizedGen =
+    typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (ring.bands === undefined && normalizedGen === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/**
+ * Returns `true` when `pos` falls inside (or within a 1.5% seam margin of) a translucent glass
+ * Window Strip on an O'Neill Option B cylinder (normalizing even `6`, odd `3`, and defaulted
+ * `'oneill-banded-v1'` bands). Always `false` on open Ringworlds and Option A solid cylinders.
+ */
+export function isEchoStoneInOneillWindow(
+  ring: Readonly<RingSpec> | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  const pairs = echoStoneOneillBandPairCount(ring);
+  if (pairs <= 0 || !ring || !pos) return false;
+  const circM = ring.circumferenceM;
+  if (!Number.isFinite(circM) || circM <= 0) return false;
+  const wrappedS = wrapEchoStoneAbsS(pos, circM);
+  if (!Number.isFinite(wrappedS)) return false;
+  const sNorm = wrappedS / circM;
+  const phase = floorMod(sNorm * pairs, 1);
+  const marginPhase = ONEILL_WINDOW_STRIP_MARGIN * pairs;
+  return phase >= 0.5 - marginPhase || phase < marginPhase || phase > 1 - marginPhase;
+}
 
 /** Per-vertex float stride: `posAccent (vec4)` + `normRough (vec4)`. */
 export const ECHO_STONE_VERTEX_FLOATS = 8;
@@ -142,6 +242,7 @@ export function packVisibleEchoStonesInto(
   selDistSq: Float64Array,
   maxDistM = ECHO_STONE_DRAW_DISTANCE_M,
   maxVisible = MAX_VISIBLE_ECHO_STONES,
+  ring?: Readonly<RingSpec> | null,
 ): number {
   if (
     items.length === 0 ||
@@ -169,8 +270,9 @@ export function packVisibleEchoStonesInto(
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (!item?.pos || !isValidRingPos(item.pos)) continue;
+    if (ring && isEchoStoneInOneillWindow(ring, item.pos)) continue;
 
-    const ds = deltaPosS(camPos, item.pos, circumferenceM);
+    const ds = safeEchoStoneDeltaS(camPos, item.pos, circumferenceM);
     const du = item.pos.u - camPos.u;
     const dh = item.pos.h - camPos.h;
     const distSq = ds * ds + du * du + dh * dh;
@@ -218,7 +320,7 @@ export function packVisibleEchoStonesInto(
       }
     }
 
-    const ds = deltaPosS(camPos, item.pos, circumferenceM);
+    const ds = safeEchoStoneDeltaS(camPos, item.pos, circumferenceM);
     const du = item.pos.u - camPos.u;
     const distM = Math.sqrt(Math.max(0, selDistSq[k] ?? 0));
     const scale =

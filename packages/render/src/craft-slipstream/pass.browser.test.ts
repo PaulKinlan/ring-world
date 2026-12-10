@@ -2,9 +2,10 @@ import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import * as localPassModule from './pass.ts';
 import createCraftSlipstreamPass, {
   CRAFT_SLIPSTREAM_PASS_ORDER,
   type CraftSlipstreamPass,
@@ -50,7 +51,7 @@ describe('CraftSlipstreamPass (WebGPU, ?flags=craft-slipstream)', () => {
   });
 
   it('renders wingtip slipstream ribbons & Mach shock rings on Metal 3, honors dormant/stationary/reducedMotion/occlusion, and coalesces cleanly', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-slipstream', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'craft-slipstream')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'craft-slipstream')).toBe(true);
     expect(CRAFT_SLIPSTREAM_PASS_ORDER).toBe(PASS_ORDER.clouds + 36);
@@ -132,11 +133,17 @@ describe('CraftSlipstreamPass (WebGPU, ?flags=craft-slipstream)', () => {
     expect(pass.lastSkipReason).toBe('ok');
     expect(sumRgb(activeFrame.rgba)).toBeGreaterThan(80);
 
-    // 4. Reduced motion freezes shimmer cleanly while keeping steady trails.
+    // 4. Reduced motion freezes shimmer cleanly while keeping steady trails & 0-byte upload dedup.
     pass.setReducedMotion(true);
     const reducedFrame = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(2 * SLIPSTREAM_ELEMENTS_PER_NODE);
     expect(sumRgb(reducedFrame.rgba)).toBeGreaterThan(80);
+    view.set({ timeS: 120.5 }, true);
+    const reducedFrame2 = await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
+    expect(sumRgb(reducedFrame2.rgba)).toBe(sumRgb(reducedFrame.rgba));
+    view.set({ timeS: 6.2 }, true);
 
     // 5. Reversed-Z near occluder (depth = 0.99) occludes every slipstream ribbon cleanly.
     const occPass = createCraftSlipstreamPass() as CraftSlipstreamPass;
@@ -195,5 +202,84 @@ describe('CraftSlipstreamPass (WebGPU, ?flags=craft-slipstream)', () => {
 
     const m = await measureBudget(() => rCoal.frame(), { rounds: 5, warmups: 1, pauseMs: 10 });
     expect(m.normalisedMs).toBeLessThan(50);
+
+    // 7. Hardware Early-Z (hasReadOnlyDepth: true, CS_HW_DEPTH=1) matches depthless pixel parity
+    //    both unoccluded and occluded by near foreground depth = 0.99.
+    const roOpenHost = (): RenderPass => ({
+      name: 'test-ro-open-host',
+      order: PASS_ORDER.clouds,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'ro-open-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        rp.end();
+      },
+      destroy() {},
+    });
+    const roPass = createCraftSlipstreamPass() as CraftSlipstreamPass;
+    roPass.setNodes(sampleNodes);
+    roPass.setCraftState({ tier: 'ship', speedMps: 380, boostActive: true });
+    roPass.setReducedMotion(false);
+    const rRoOpen = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-ro-open-host', module: { default: roOpenHost } },
+        { id: 'craft-slipstream', module: { default: () => roPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rRoOpen);
+    rRoOpen.setRing(ring);
+    await rRoOpen.start();
+    const roOpenFrame = await captureFrame(rRoOpen);
+    expect(roPass.lastCoalesced).toBe(true);
+    let maxChannelDiff = 0;
+    for (let i = 0; i < activeFrame.rgba.length; i++) {
+      const d = Math.abs((activeFrame.rgba[i] ?? 0) - (roOpenFrame.rgba[i] ?? 0));
+      if (d > maxChannelDiff) maxChannelDiff = d;
+    }
+    expect(maxChannelDiff).toBeLessThanOrEqual(2);
+
+    const roOccHost = (): RenderPass => ({
+      name: 'test-ro-occ-host',
+      order: PASS_ORDER.clouds,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'ro-occ-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        rp.end();
+      },
+      destroy() {},
+    });
+    const roOccPass = createCraftSlipstreamPass() as CraftSlipstreamPass;
+    roOccPass.setNodes(sampleNodes);
+    roOccPass.setCraftState({ tier: 'ship', speedMps: 380, boostActive: true });
+    const rRoOcc = new Renderer({
+      size: { width: 96, height: 54 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-near-occluder', module: { default: () => nearDepthOccluderPass() } },
+        { id: 'test-ro-occ-host', module: { default: roOccHost } },
+        { id: 'craft-slipstream', module: { default: () => roOccPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rRoOcc);
+    rRoOcc.setRing(ring);
+    await rRoOcc.start();
+    const roOccFrame = await captureFrame(rRoOcc);
+    expect(roOccPass.lastCoalesced).toBe(true);
+    expect(sumRgb(roOccFrame.rgba)).toBe(0);
   });
 });

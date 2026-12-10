@@ -23,7 +23,7 @@ import {
 
 const STYLE_ID = 'aw-gear-style';
 
-const CSS = `
+export const GEAR_HUD_CSS = `
 .aw-panel.aw-p-gear {
   padding: 0;
   background: transparent;
@@ -33,7 +33,10 @@ const CSS = `
 }
 .aw-panel.aw-p-gear[hidden],
 html.aw-clean .aw-panel.aw-p-gear,
-.aw-ui.aw-clean .aw-panel.aw-p-gear {
+body.aw-clean .aw-panel.aw-p-gear,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-gear,
+.aw-ui.aw-clean .aw-panel.aw-p-gear,
+.aw-clean .aw-panel.aw-p-gear {
   display: none;
 }
 .aw-ui button.aw-gear-open,
@@ -60,6 +63,7 @@ button.aw-gear-open:hover:not(:disabled) {
 }
 dialog.aw-gear-dialog {
   width: min(44rem, calc(100vw - 2rem));
+  width: min(44rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.15rem;
@@ -223,27 +227,50 @@ button.aw-gear-relay:focus-visible {
 }
 @media (forced-colors: active) {
   dialog.aw-gear-dialog {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
   .aw-ui button.aw-gear-open,
+  .aw-ui button.aw-gear-open:hover:not(:disabled),
   .aw-ui button.aw-gear-close,
+  .aw-ui button.aw-gear-close:hover:not(:disabled),
   .aw-ui button.aw-gear-btn,
+  .aw-ui button.aw-gear-btn:hover:not(:disabled),
   .aw-ui button.aw-gear-relay,
+  .aw-ui button.aw-gear-relay:hover:not(:disabled),
   button.aw-gear-open,
+  button.aw-gear-open:hover:not(:disabled),
   button.aw-gear-close,
+  button.aw-gear-close:hover:not(:disabled),
   button.aw-gear-btn,
-  button.aw-gear-relay {
+  button.aw-gear-btn:hover:not(:disabled),
+  button.aw-gear-relay,
+  button.aw-gear-relay:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 2px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
+  .aw-ui button.aw-gear-btn:disabled,
+  .aw-ui button.aw-gear-relay:disabled,
+  button.aw-gear-btn:disabled,
+  button.aw-gear-relay:disabled {
+    forced-color-adjust: auto;
+    border: 2px solid GrayText;
+    background: ButtonFace;
+    color: GrayText;
+  }
   .aw-ui button.aw-gear-btn[aria-pressed="true"],
+  .aw-ui button.aw-gear-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-ui button.aw-gear-relay[aria-pressed="true"],
+  .aw-ui button.aw-gear-relay[aria-pressed="true"]:hover:not(:disabled),
   button.aw-gear-btn[aria-pressed="true"],
-  button.aw-gear-relay[aria-pressed="true"] {
+  button.aw-gear-btn[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-gear-relay[aria-pressed="true"],
+  button.aw-gear-relay[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
@@ -260,14 +287,20 @@ button.aw-gear-relay:focus-visible {
     outline-offset: 2px;
   }
 }
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-gear-dialog {
+  max-height: calc(100dvh - 8.5rem);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty)), body:has(.aw-toast.aw-show)) dialog.aw-gear-dialog {
+  max-height: calc(100dvh - 11.5rem);
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-panel.aw-p-gear,
   .aw-panel.aw-p-gear *,
   dialog.aw-gear-dialog,
   dialog.aw-gear-dialog * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 `;
@@ -294,7 +327,7 @@ function acquireStyle(doc: Document): void {
   if (!host || doc.getElementById(STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
-  style.textContent = CSS;
+  style.textContent = GEAR_HUD_CSS;
   host.appendChild(style);
 }
 
@@ -335,8 +368,18 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
 
   function emitAction(detail: GearActionDetail): void {
     if (destroyed) return;
-    options.onAction?.(detail);
-    doc.dispatchEvent(new CustomEvent<GearActionDetail>(GEAR_ACTION_EVENT, { detail }));
+    try {
+      options.onAction?.(detail);
+    } catch {
+      // Isolate throwing host callbacks so gear buttons stay responsive.
+    }
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent<GearActionDetail>(GEAR_ACTION_EVENT, { detail }));
+      }
+    } catch {
+      // Isolate throwing host listeners so gear buttons stay responsive.
+    }
   }
 
   function canFocus(el: HTMLElement | null): el is HTMLElement {
@@ -764,7 +807,11 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
     apply(custom.detail);
   }
 
-  doc.addEventListener(GEAR_HUD_EVENT, onGearEvent);
+  try {
+    doc.addEventListener(GEAR_HUD_EVENT, onGearEvent);
+  } catch {
+    // Isolate minimal host documents without event listener support.
+  }
 
   if (state.active) {
     renderDom();
@@ -772,7 +819,13 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
     root.hidden = true;
   }
 
-  doc.dispatchEvent(new CustomEvent(GEAR_READY_EVENT));
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(GEAR_READY_EVENT));
+    }
+  } catch {
+    // Isolate throwing replay listeners on mount.
+  }
 
   return {
     apply,
@@ -790,7 +843,11 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
       built = false;
       isOpen = false;
       lastBeaconKey = '';
-      doc.removeEventListener(GEAR_HUD_EVENT, onGearEvent);
+      try {
+        doc.removeEventListener(GEAR_HUD_EVENT, onGearEvent);
+      } catch {
+        // Ignore teardown errors on minimal host documents.
+      }
       closeDialog(false);
       root.hidden = true;
       root.textContent = '';

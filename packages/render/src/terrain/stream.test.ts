@@ -640,4 +640,37 @@ describe('terrain TileStreamer', () => {
       expect(rp).toBeLessThan(pFwd);
     }
   });
+
+  it('caps fallback root streaming and ancestor lookup at maxTerrainLevelForCircumference on native O-Neill cylinders (#2219)', () => {
+    const islandThree = {
+      ...debugRing(),
+      radiusM: 3_200,
+      circumferenceM: 20_480,
+      widthM: 32_000,
+      ends: 'caps' as const,
+      bands: 6,
+    };
+    const pool = new MockJobPool();
+    const streamer = new TileStreamer(pool);
+    const cache = new TileLayerPool(64);
+    const selected = [sel({ level: 0, ts: 26, tu: 0 }, 100, 300)];
+    streamer.update(
+      selected,
+      cache,
+      islandThree,
+      'island-three-key',
+      1,
+      1000,
+      TILE_UPLOAD_BYTES * 8,
+    );
+    const levels = pool.submitted
+      .filter(
+        (e): e is MockEntry & { job: Extract<GenJob, { kind: 'genTile' }> } =>
+          e.job.kind === 'genTile',
+      )
+      .map((e) => e.job.key.level);
+    expect(levels).toContain(0);
+    expect(levels).toContain(6);
+    expect(levels.every((lvl) => lvl <= 6)).toBe(true);
+  });
 });

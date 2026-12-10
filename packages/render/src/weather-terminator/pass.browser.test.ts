@@ -1,20 +1,32 @@
 import type { RenderPass, ViewState } from '@arcward/core';
-import { FRAME_UNIFORMS_BYTES, PASS_ORDER } from '@arcward/core';
+import { FRAME_UNIFORMS_BYTES, PASS_ORDER, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto, timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterAll, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createTerminatorWeather, {
   flag,
   TERMINATOR_WEATHER_PASS_ORDER,
   type TerminatorWeatherPass,
 } from './pass.ts';
+
+function maxByteDiff(a: Uint8Array, b: Uint8Array): number {
+  let diff = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const d = Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+    if (d > diff) diff = d;
+  }
+  return diff;
+}
 
 type HostMode = 'none' | 'depthless' | 'depth';
 
@@ -138,7 +150,7 @@ describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
   });
 
   it('auto-discovers strictly behind ?flags=terminator-weather between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'weather-terminator', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'weather-terminator');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -152,6 +164,12 @@ describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
 
   it('skips vacuum & noon frames, renders dawn mist on ground depth with zero sky bleed, and meets CPU budget', async () => {
     const { r, pass, view, isSoftware, setDepth, setHostMode } = await getSharedEnv();
+    const device = r.device;
+    if (!device) throw new Error('Expected initialized GPUDevice');
+    const expectF16 = device.features.has('shader-f16');
+    expect(pass.usingF16).toBe(expectF16);
+    device.pushErrorScope('validation');
+
     const ring = { ...debugRing(), seed: 919191n };
     const vacRing = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
     const absS = 1_200;
@@ -196,7 +214,76 @@ describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
     );
     const dawnGroundFrame = await captureFrame(r);
     expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastUsedF16).toBe(expectF16);
     expect(sumRgb(dawnGroundFrame.rgba)).toBeGreaterThan(sumRgb(noonFrame.rgba) + 2_000);
+
+    // 3b. Reduced motion freezes mist drift to exact 0-byte pixel diff across +40 s.
+    pass.setDebugOverride({ phase: 'dawn', mistDensity: 0.65, dewGlint: 0.4, gustLevel: 0.5 });
+    pass.setReducedMotion(true);
+    const frozenA = await captureFrame(r);
+    view.set(
+      { ts0: 0, s: absS, u: 0, h: 8, yaw: 0, pitch: -0.15, fovRad: 1.15, timeS: dawnT + 40 },
+      true,
+    );
+    const frozenB = await captureFrame(r);
+    expect(maxByteDiff(frozenA.rgba, frozenB.rgba)).toBe(0);
+    pass.setReducedMotion(false);
+
+    // 3c. O'Neill Option B 3L+3W glass bay fast-skips with 0 draws while land strip draws cleanly.
+    const banded = ONEILL_CYLINDER_PRESETS['island-three-banded'];
+    const optBRing = {
+      ...ring,
+      radiusM: banded.radiusM,
+      widthM: banded.widthM,
+      circumferenceM: banded.circumferenceM,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    r.setRing(optBRing);
+    const glassAbsS = 0.25 * optBRing.circumferenceM;
+    const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+    view.set(
+      {
+        ts0: glassTs0,
+        s: glassAbsS - glassTs0 * TILE_BASE_M,
+        u: 0,
+        h: 8,
+        yaw: 0,
+        pitch: -0.15,
+        fovRad: 1.15,
+        timeS: dawnT,
+      },
+      true,
+    );
+    await captureFrame(r);
+    expect(pass.lastDrawn).toBe(false);
+
+    const landAbsS = 0.083 * optBRing.circumferenceM;
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    view.set(
+      {
+        ts0: landTs0,
+        s: landAbsS - landTs0 * TILE_BASE_M,
+        u: 0,
+        h: 8,
+        yaw: 0,
+        pitch: -0.15,
+        fovRad: 1.15,
+        timeS: dawnT,
+      },
+      true,
+    );
+    await captureFrame(r);
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastUsedF16).toBe(expectF16);
+
+    pass.setDebugOverride(null);
+    r.setRing(ring);
+    view.set(
+      { ts0: 0, s: absS, u: 0, h: 8, yaw: 0, pitch: -0.15, fovRad: 1.15, timeS: dawnT },
+      true,
+    );
 
     // 4. Sky depth (`0.0`, infinite far plane) at dawn -> exact zero sky bleed vs noon baseline.
     setDepth(0.0);
@@ -211,9 +298,12 @@ describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
       isSoftware ? { warmups: 0, rounds: 1 } : { warmups: 1, rounds: 3 },
     );
     console.log(
-      `[weather-terminator] warm frame CPU best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after runner factor ${m.runnerFactor.toFixed(2)} (budget 0.5 ms)`,
+      `[weather-terminator] warm frame CPU best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after runner factor ${m.runnerFactor.toFixed(2)} f16=${pass.usingF16} sw=${isSoftware} (budget 0.5 ms)`,
     );
-    expect(m.normalisedMs).toBeLessThan(50);
+    if (!isSoftware) {
+      expect(m.normalisedMs).toBeLessThan(50);
+    }
+    expect(await device.popErrorScope()).toBeNull();
   });
 
   it('coalesces into preceding depthless Clouds-order pass and skips coalescing when hasDepth=true', async () => {

@@ -77,10 +77,25 @@ class FakeDoc extends EventTarget {
   }
 }
 
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 15));
+async function sendAndWaitPortMessages(
+  port: MessagePort,
+  expectedCount: number,
+  emit: () => void,
+): Promise<void> {
+  let delivered = 0;
+  const onMessage = (): void => {
+    delivered++;
+  };
+  port.addEventListener('message', onMessage);
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBeGreaterThanOrEqual(expectedCount), {
+      interval: 1,
+      timeout: 5_000,
+    });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
 }
 
 describe('web/echo-stones/render-bridge', () => {
@@ -124,10 +139,20 @@ describe('web/echo-stones/render-bridge', () => {
     const ch = new MessageChannel();
     try {
       expect(isEchoStonesPortMessage({ __arcwardEchoStonesPort: true, port: ch.port2 })).toBe(true);
+      // Inherited prototype fields and array payloads must fail the boundary guard.
+      expect(
+        isEchoStonesPortMessage(Object.create({ __arcwardEchoStonesPort: true, port: ch.port2 })),
+      ).toBe(false);
+      expect(isEchoStonesPortMessage([])).toBe(false);
     } finally {
       ch.port1.close();
       ch.port2.close();
     }
+
+    const inheritedPos = Object.create({ ts0: 1, s: 2, u: 3, h: 4 });
+    expect(
+      sanitizeEchoStoneRenderItems([{ pos: inheritedPos, timbre: 'brass', cadence: 'beacon' }]),
+    ).toEqual([]);
 
     const oversized = new Array(MAX_VISIBLE_ECHO_STONES + 10).fill({
       pos: { ts0: 1, s: 2, u: 3, h: 4 },
@@ -176,19 +201,20 @@ describe('web/echo-stones/render-bridge', () => {
       hooks.onPasses?.([passA], ringA);
       expect(passA.batches.at(-1)).toEqual([]);
 
-      sender.setReducedMotion(true);
-      sender.sendStones(ringAKey, [
-        {
-          pos: { ts0: 2, s: 12, u: -4, h: 5 },
-          timbre: 'reed',
-          cadence: 'welcome',
-          patina: 0.3,
-          activation: 1,
-          scale: 1.08,
-          seed: 7,
-        },
-      ]);
-      await flushMicrotasks();
+      await sendAndWaitPortMessages(channel.port2, 2, () => {
+        sender.setReducedMotion(true);
+        sender.sendStones(ringAKey, [
+          {
+            pos: { ts0: 2, s: 12, u: -4, h: 5 },
+            timbre: 'reed',
+            cadence: 'welcome',
+            patina: 0.3,
+            activation: 1,
+            scale: 1.08,
+            seed: 7,
+          },
+        ]);
+      });
 
       expect(passA.reducedValues.at(-1)).toBe(true);
       expect(passA.batches.at(-1)?.length).toBe(1);
@@ -206,8 +232,9 @@ describe('web/echo-stones/render-bridge', () => {
       hooks.onRing?.(ringA);
       expect(passRecovered.batches.at(-1)?.length).toBe(1);
 
-      sender.clear(ringAKey);
-      await flushMicrotasks();
+      await sendAndWaitPortMessages(channel.port2, 1, () => {
+        sender.clear(ringAKey);
+      });
       expect(passRecovered.batches.at(-1)).toEqual([]);
     } finally {
       sender.close();
@@ -252,15 +279,17 @@ describe('web/echo-stones/render-bridge', () => {
     hooks.onPasses?.([pass], ringA);
 
     const postSpy = vi.spyOn(channel.port1, 'postMessage');
-    const relay = attachEchoStonesRenderRelay(fakeApp, {
-      renderPort: channel.port1,
-      doc,
-      win,
-      storage: null,
-    });
+    let relay: ReturnType<typeof attachEchoStonesRenderRelay> | null = null;
 
     try {
-      await flushMicrotasks();
+      await sendAndWaitPortMessages(channel.port2, 1, () => {
+        relay = attachEchoStonesRenderRelay(fakeApp, {
+          renderPort: channel.port1,
+          doc,
+          win,
+          storage: null,
+        });
+      });
       expect(pass.reducedValues.at(-1)).toBe(false);
 
       const detail: EchoStonesPanelDetail = {
@@ -316,35 +345,38 @@ describe('web/echo-stones/render-bridge', () => {
       expect(mapped[1]?.activation).toBeCloseTo(0.18 + 0.5 * 0.27, 5);
 
       const beforePosts = postSpy.mock.calls.length;
-      doc.dispatchEvent(new CustomEvent(ECHO_STONES_EVENT, { detail }));
-      doc.dispatchEvent(new CustomEvent(ECHO_STONES_EVENT, { detail }));
-      // Identical second detail must be deduplicated cleanly (only 1 postMessage).
-      expect(postSpy.mock.calls.length - beforePosts).toBe(1);
-
-      await flushMicrotasks();
+      await sendAndWaitPortMessages(channel.port2, 1, () => {
+        doc.dispatchEvent(new CustomEvent(ECHO_STONES_EVENT, { detail }));
+        doc.dispatchEvent(new CustomEvent(ECHO_STONES_EVENT, { detail }));
+        // Identical second detail must be deduplicated cleanly (only 1 postMessage).
+        expect(postSpy.mock.calls.length - beforePosts).toBe(1);
+      });
       expect(pass.batches.at(-1)?.length).toBe(2);
       expect(pass.batches.at(-1)?.[0]?.activation).toBe(1);
 
       // Sync OS reduced-motion and A11Y_SETTINGS_CHANGE_EVENT.
-      osReduced = true;
-      for (const cb of mediaListeners) cb();
-      await flushMicrotasks();
+      await sendAndWaitPortMessages(channel.port2, 1, () => {
+        osReduced = true;
+        for (const cb of mediaListeners) cb();
+      });
       expect(pass.reducedValues.at(-1)).toBe(true);
 
-      osReduced = false;
-      for (const cb of mediaListeners) cb();
-      doc.dispatchEvent(
-        new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, {
-          detail: { reducedMotion: true },
-        }),
-      );
-      await flushMicrotasks();
+      await sendAndWaitPortMessages(channel.port2, 2, () => {
+        osReduced = false;
+        for (const cb of mediaListeners) cb();
+        doc.dispatchEvent(
+          new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, {
+            detail: { reducedMotion: true },
+          }),
+        );
+      });
       expect(pass.reducedValues.at(-1)).toBe(true);
 
       // Ring switch clears stones cleanly.
-      for (const cb of ringListeners) cb({ spec: ringB });
-      hooks.onRing?.(ringB);
-      await flushMicrotasks();
+      await sendAndWaitPortMessages(channel.port2, 1, () => {
+        for (const cb of ringListeners) cb({ spec: ringB });
+        hooks.onRing?.(ringB);
+      });
       expect(pass.batches.at(-1)).toEqual([]);
       expect(ringBKey).not.toBe(ringAKey);
 
@@ -357,7 +389,7 @@ describe('web/echo-stones/render-bridge', () => {
       expect(m.normalisedMs).toBeLessThan(2);
     } finally {
       postSpy.mockRestore();
-      relay.stop();
+      (relay as { stop(): void } | null)?.stop();
       channel.port2.close();
     }
   });
@@ -393,5 +425,48 @@ describe('web/echo-stones/render-bridge', () => {
       posted[0].data.port.close();
     }
     disposeAbort?.();
+  });
+
+  it('isolates null passes, malformed specs, prototype-inherited items, -0 coords, and throwing hooks', () => {
+    const inheritedEntry = Object.create({
+      pos: { ts0: 1, s: 2, u: 3, h: 4 },
+      timbre: 'brass',
+      cadence: 'warning',
+    });
+    expect(sanitizeEchoStoneRenderItems([inheritedEntry, []])).toEqual([]);
+
+    const negZero = sanitizeEchoStoneRenderItems([
+      {
+        pos: { ts0: -0, s: -0, u: -0, h: -0 },
+        timbre: 'crystal',
+        cadence: 'beacon',
+        patina: -0,
+        activation: -0,
+        seed: -0,
+      },
+    ]);
+    expect(negZero).toHaveLength(1);
+    expect(Object.is(negZero[0]?.pos.ts0, 0)).toBe(true);
+    expect(Object.is(negZero[0]?.pos.s, 0)).toBe(true);
+    expect(Object.is(negZero[0]?.patina, 0)).toBe(true);
+    expect(Object.is(negZero[0]?.activation, 0)).toBe(true);
+    expect(Object.is(negZero[0]?.seed, 0)).toBe(true);
+
+    const { scope } = makeFakeWorkerScope();
+    const hooks = attachEchoStonesRenderBridge(scope, {
+      onInit: () => {
+        throw new Error('init boom');
+      },
+      onRing: () => {
+        throw new Error('ring boom');
+      },
+      onPasses: () => {
+        throw new Error('passes boom');
+      },
+    });
+    expect(() => hooks.onInit?.({} as never)).not.toThrow();
+    expect(() => hooks.onRing?.(null as never)).not.toThrow();
+    expect(() => hooks.onPasses?.([null as never, makeFakePass()], ringA)).not.toThrow();
+    expect(() => hooks.onPasses?.(null as never, null as never)).not.toThrow();
   });
 });

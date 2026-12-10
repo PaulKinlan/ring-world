@@ -1,13 +1,17 @@
 import type { MainToSim } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { ringSpecFromName } from '../world.ts';
-import { attachNextOverlook } from './boot.ts';
+import { attachNextOverlook, OVERLOOK_HUD_STYLE_ID } from './boot.ts';
 
 const cleanups: (() => void)[] = [];
 
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
+  document.documentElement.classList.remove('aw-clean');
+  document.body.classList.remove('aw-clean');
+  document.getElementById(OVERLOOK_HUD_STYLE_ID)?.remove();
 });
 
 function mockApp(): App {
@@ -107,5 +111,87 @@ describe('next-overlook HUD placement (#1337)', () => {
     expect(btn?.parentElement).toBe(area);
     expect(btn?.nextElementSibling).toBe(privacy);
     expect(btn?.style.position).not.toBe('fixed');
+  });
+
+  it('v2: yields standalone button upward over bare-/ audio-captions & toast, clamps on 390x844 mobile, hides in body.aw-clean & removes ref-counted style on detach', async () => {
+    await page.viewport(1440, 900);
+    const app = mockApp();
+    const detach = attachNextOverlook(app, {
+      collect: async () => [
+        { pos: { ts0: 10, s: 200, u: 0, h: 40 }, look: [0.2, 0], horizonRad: 0.3 },
+      ],
+    });
+    cleanups.push(detach);
+    await app.started;
+    await Promise.resolve();
+
+    const btn = document.querySelector<HTMLButtonElement>('button[data-flag="next-overlook"]');
+    expect(btn).not.toBeNull();
+    if (!btn) throw new Error('expected next-overlook button');
+    expect(document.getElementById(OVERLOOK_HUD_STYLE_ID)).not.toBeNull();
+
+    const fixtures: HTMLElement[] = [];
+    const mountFixed = (cls: string, css: Partial<CSSStyleDeclaration>): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.style.position = 'fixed';
+      Object.assign(el.style, css);
+      document.body.appendChild(el);
+      fixtures.push(el);
+      return el;
+    };
+
+    try {
+      expect(getComputedStyle(btn).bottom).toBe('16px');
+
+      const captions = mountFixed('aw-panel aw-p-audio-captions', {
+        right: '12px',
+        bottom: '12px',
+        width: '320px',
+        height: '44px',
+      });
+      const cap1 = document.createElement('div');
+      cap1.className = 'aw-cap-pill';
+      cap1.textContent = 'Wind across highland rim';
+      captions.append(cap1);
+      expect(getComputedStyle(btn).bottom).toBe('116px');
+      expect(btn.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        captions.getBoundingClientRect().top + 0.5,
+      );
+
+      const toast = mountFixed('aw-toast aw-show', {
+        right: '12px',
+        bottom: '110px',
+        width: '260px',
+        height: '36px',
+      });
+      expect(getComputedStyle(btn).bottom).toBe('196px');
+      expect(btn.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        toast.getBoundingClientRect().top + 0.5,
+      );
+
+      captions.remove();
+      toast.remove();
+
+      // 390x844 mobile viewport: 0 px horizontal overflow & >= 36px touch target height
+      await page.viewport(390, 844);
+      const mobRect = btn.getBoundingClientRect();
+      expect(mobRect.left).toBeGreaterThanOrEqual(0);
+      expect(mobRect.right).toBeLessThanOrEqual(390);
+      expect(mobRect.height).toBeGreaterThanOrEqual(36);
+
+      // body.aw-clean hides standalone button cleanly via CSS
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(btn).display).toBe('none');
+      document.body.classList.remove('aw-clean');
+
+      // Ref-counted style removes cleanly on detach
+      detach();
+      expect(document.getElementById(OVERLOOK_HUD_STYLE_ID)).toBeNull();
+    } finally {
+      document.body.classList.remove('aw-clean');
+      for (const f of fixtures) f.remove();
+      await page.viewport(1440, 900);
+    }
   });
 });

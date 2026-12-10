@@ -10,12 +10,16 @@ import {
   evaluateWeatherVisualInto,
   LIGHTNING_MAX_INTENSITY,
   packWeatherUniforms,
+  WEATHER_VACUUM_DENSITY_CUTOFF,
 } from './model.ts';
 import createWeatherPass, {
+  buildWeatherShaderWgsl,
   flag,
+  WEATHER_HDR_CAP,
   WEATHER_PASS_ORDER,
+  WEATHER_SHADER_F16_WGSL,
   WEATHER_SHADER_WGSL,
-  type WeatherPass,
+  WeatherPass,
 } from './pass.ts';
 import { WEATHER_PRECIP_FLAG, WEATHER_UNIFORM_FLOATS, type WeatherRenderSample } from './types.ts';
 
@@ -538,8 +542,12 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.16, 0.02');
       expect(WEATHER_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
       expect(WEATHER_SHADER_WGSL).toContain('u32(max(wu.metrics.x + 0.5, 0.0))');
-      expect(WEATHER_SHADER_WGSL).toContain('select(0.0, pow(max(omz, 1e-6), 2.2), omz > 1e-6)');
-      expect(WEATHER_SHADER_WGSL).not.toContain('pow(clamp(');
+      expect(WEATHER_SHADER_WGSL).toContain('omz * omz * (0.82 + 0.18 * omz)');
+      expect(WEATHER_SHADER_WGSL).toContain('fn clampWeatherHdr(');
+      expect(WEATHER_SHADER_WGSL.replace(/\/\/[^\n]*/g, '')).not.toMatch(/\bpow\s*\(/);
+      expect(WEATHER_SHADER_F16_WGSL).toBe(buildWeatherShaderWgsl(true));
+      expect(WEATHER_SHADER_F16_WGSL).toContain('enable f16;');
+      expect(WEATHER_HDR_CAP).toBe(1.6);
 
       pass.destroy();
     } finally {
@@ -548,6 +556,74 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       if (prevBuf === undefined) delete g.GPUBufferUsage;
       else g.GPUBufferUsage = prevBuf;
     }
+  });
+
+  it('packs world-coupled 3D wind/pitch/azimuth uniforms, draws approaching storm fronts, and keeps coupled=0 clean', () => {
+    const spec = makeSpec();
+    const state = createWeatherVisualState();
+    const az = Math.PI / 3;
+    evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      15,
+      1_000,
+      Math.PI / 6,
+      makeSample({
+        precipKind: 'none',
+        precipRate: 0,
+        stormCellDistM: 3_000,
+        stormAzRad: az,
+        coupledStrength: 1,
+      }),
+      null,
+      state,
+      0.35,
+      0,
+    );
+    expect(state.coupledStrength).toBe(1);
+    expect(state.stormIntensity).toBeGreaterThan(0.8);
+    expect(state.stormAzRad).toBeCloseTo(az, 6);
+    expect(state.camFwdS).toBeCloseTo(Math.cos(Math.PI / 6), 6);
+    expect(state.camFwdU).toBeCloseTo(Math.sin(Math.PI / 6), 6);
+    expect(state.camPitchRad).toBeCloseTo(0.35, 6);
+
+    const buf = new Float32Array(WEATHER_UNIFORM_FLOATS);
+    packWeatherUniforms(buf, state, 15, 1_000, 0.4, spec.star.colorRGB);
+    expect(buf[17]).toBeCloseTo(Math.cos(az), 5);
+    expect(buf[18]).toBeCloseTo(Math.sin(az), 5);
+    expect(buf[20]).toBe(1);
+    expect(buf[21]).toBeCloseTo(Math.cos(Math.PI / 6), 5);
+    expect(buf[22]).toBeCloseTo(Math.sin(Math.PI / 6), 5);
+    expect(buf[23]).toBeCloseTo(0.35, 5);
+
+    // Non-finite coupled/azimuth/pitch inputs sanitize cleanly.
+    evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      15,
+      1_000,
+      0,
+      makeSample({
+        stormAzRad: Number.NaN,
+        coupledStrength: Number.POSITIVE_INFINITY,
+      }),
+      null,
+      state,
+      Number.NaN,
+      0,
+    );
+    expect(state.coupledStrength).toBe(0);
+    expect(state.stormAzRad).toBeNull();
+    expect(state.camPitchRad).toBe(0);
+
+    const pass = createWeatherPass() as WeatherPass;
+    expect(pass.coupledStorms).toBe(false);
+    pass.setCoupledStorms(true);
+    expect(pass.coupledStorms).toBe(true);
+    pass.setCoupledStorms(false);
+    expect(pass.coupledStorms).toBe(false);
   });
 
   it('specializes render pipelines asynchronously by precip kind/wet/flash while preserving fallback and destroy safety', async () => {
@@ -713,9 +789,110 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       });
       encodeStandalone();
       expect(pendingSpecs).toHaveLength(3);
+      expect(pass.pendingSpecializedPipelineCount).toBe(1);
+      const waitDestroy = pass.waitForPendingPipelines();
       pass.destroy();
+      await waitDestroy;
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
       pendingSpecs[2]?.resolve({ kind: 'stale-dust' } as unknown as GPURenderPipeline);
       await Promise.resolve();
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
+
+  it('enforces strict density <= 0.05 vacuum honesty, shader-f16 selection, reducedMotion uniform freeze & standalone viewport', async () => {
+    expect(WEATHER_VACUUM_DENSITY_CUTOFF).toBe(0.05);
+    const spec = makeSpec();
+    const thinVac = { ...spec, atmosphere: { ...spec.atmosphere, density: 0.05 } };
+    const state = evaluateWeatherVisualInto(
+      thinVac,
+      12_000,
+      0,
+      10,
+      1_000,
+      0,
+      makeSample({ precipKind: 'rain', precipRate: 0.95, airDensity: 0.9 }),
+      null,
+      createWeatherVisualState(),
+    );
+    expect(state.precipKindCode).toBe(0);
+    expect(state.precipRate).toBe(0);
+    expect(state.wetSurface).toBe(0);
+    expect(state.lightningFlash).toBe(0);
+
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08 };
+    try {
+      const uniformWrites: Float32Array[] = [];
+      let lastViewport: number[] | null = null;
+      const fakeDevice = {
+        features: new Set(['shader-f16']),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: () => Promise.resolve({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: {
+          writeBuffer: (_b: unknown, _o: number, data: Float32Array) => {
+            uniformWrites.push(new Float32Array(data));
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = new WeatherPass({ reducedMotion: true });
+      await pass.init(fakeDevice, spec);
+      expect(pass.usingF16).toBe(true);
+      expect(pass.reducedMotion).toBe(true);
+      pass.setDebugOverride({ precipKind: 'rain', precipRate: 0.8, wetSurface: 0.5 });
+
+      const rp = {
+        setViewport: (x: number, y: number, w: number, h: number) => {
+          lastViewport = [x, y, w, h];
+        },
+        setScissorRect: () => {},
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      };
+      const baseCtx = {
+        device: fakeDevice,
+        encoder: { beginRenderPass: () => rp },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring: spec,
+        timeS: 10,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        targets: { internalWidth: 960, internalHeight: 540 },
+      } as unknown as FrameContext;
+
+      pass.encode(baseCtx);
+      expect(pass.lastUploadedBytes).toBe(96);
+      pass.encode({ ...baseCtx, timeS: 610 } as unknown as FrameContext);
+      expect(lastViewport).toEqual([0, 0, 960, 540]);
+      // Wrapped time slot [7] is frozen at exactly 0 under reducedMotion across +600 s,
+      // and bit-exact uniform dedup skips the redundant 2nd writeBuffer (0 uploaded bytes).
+      expect(uniformWrites.length).toBe(1);
+      expect(uniformWrites[0]?.[7]).toBe(0);
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      await pass.waitForPendingPipelines();
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
     } finally {
       if (prevStage === undefined) delete g.GPUShaderStage;
       else g.GPUShaderStage = prevStage;

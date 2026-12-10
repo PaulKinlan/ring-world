@@ -249,8 +249,17 @@ describe('ecology/render-bridge (#1807)', () => {
       setReducedMotion() {},
     };
     expect(() => hooks.onPasses?.([brokenPass], specA)).not.toThrow();
-    sender.send(keyA, { totalProducer: 0.5 });
-    await new Promise((r) => setTimeout(r, 5));
+    let delivered = false;
+    const onMessage = (): void => {
+      delivered = true;
+    };
+    channel.port2.addEventListener('message', onMessage, { once: true });
+    try {
+      sender.send(keyA, { totalProducer: 0.5 });
+      await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+    } finally {
+      channel.port2.removeEventListener('message', onMessage);
+    }
 
     sender.close();
   });
@@ -296,6 +305,32 @@ describe('ecology/render-bridge (#1807)', () => {
     expect(() =>
       hooks.onPasses?.(null as unknown as readonly RenderPass[], null as unknown as typeof spec),
     ).not.toThrow();
+    expect(() => hooks.onPasses?.([null as unknown as RenderPass, pass], spec)).not.toThrow();
+
+    // Prototype-inherited field states and port handoffs are rejected; nullish ports & throwing hooks isolate cleanly.
+    expect(sanitizeEcologyFieldState(Object.create({ totalProducer: 0.9 }))).toBeNull();
+    expect(isEcologyPortMessage(Object.create({ [ECOLOGY_PORT_FLAG]: true, port: ch.port2 }))).toBe(
+      false,
+    );
+    const noopSender = createEcologyRenderSender(null as unknown as MessagePort);
+    expect(() => noopSender.send(key, { totalProducer: 0.5 })).not.toThrow();
+    expect(() => noopSender.clear()).not.toThrow();
+    expect(() => noopSender.close()).not.toThrow();
+
+    const isolatedHooks = attachEcologyRenderBridge(scope, {
+      onInit() {
+        throw new Error('init boom');
+      },
+      onRing() {
+        throw new Error('ring boom');
+      },
+      onPasses() {
+        throw new Error('passes boom');
+      },
+    });
+    expect(() => isolatedHooks.onInit?.({} as never)).not.toThrow();
+    expect(() => isolatedHooks.onRing?.(spec)).not.toThrow();
+    expect(() => isolatedHooks.onPasses?.([pass], spec)).not.toThrow();
 
     sender.close();
     ch.port2.close();

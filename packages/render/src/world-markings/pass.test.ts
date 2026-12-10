@@ -6,14 +6,20 @@ import {
   type ViewState,
 } from '@arcward/core';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { AmbientResources } from '../ambient/resources.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import decalBodyWgsl from './decal.wgsl?raw';
 import {
+  buildWorldMarkingsShaderWgsl,
   createWorldMarkingsPass,
   flag,
+  isWorldMarkingInOneillWindow,
   packVisibleMarkingsInto,
+  safeWorldMarkingDeltaS,
+  WORLD_MARKINGS_SHADER_F16_WGSL,
   WORLD_MARKINGS_SHADER_WGSL,
+  wrapWorldMarkingAbsS,
 } from './pass.ts';
 
 beforeAll(() => {
@@ -57,29 +63,73 @@ function fakeView(overrides: Partial<ViewState> = {}): ViewState {
 }
 
 function makeFakeDevice(
-  opts: { failOnBuffer?: number; failOnTexture?: number; failOnTextureLabel?: string } = {},
+  opts: {
+    failOnBuffer?: number;
+    failOnTexture?: number;
+    failOnTextureLabel?: string;
+    deferAsyncPipeline?: boolean;
+    failSpecPipeline?: boolean;
+    syncOnly?: boolean;
+    hasF16?: boolean;
+  } = {},
 ) {
   let buffersCreated = 0;
   let texturesCreated = 0;
   const destroyed: string[] = [];
   const boundGroups: number[] = [];
+  const layoutEntries: GPUBindGroupLayoutDescriptor['entries'][] = [];
+  const pipelineCalls: { label?: string; async: boolean }[] = [];
+  const shaderSources: string[] = [];
+  const viewports: Array<[number, number, number, number]> = [];
+  const scissors: Array<[number, number, number, number]> = [];
+  const setPipelines: unknown[] = [];
+  const pendingResolvers: Array<{ resolve: (p: unknown) => void; reject: (e: unknown) => void }> =
+    [];
   let writeBufferCalls = 0;
   let beginPassCalls = 0;
   let drawCalls = 0;
   let bindGroupCalls = 0;
 
   const device = {
+    features: new Set<string>(opts.hasF16 ? ['shader-f16'] : []),
     queue: {
       writeBuffer: () => {
         writeBufferCalls++;
       },
       writeTexture: () => {},
     },
-    createShaderModule: () => ({}),
-    createBindGroupLayout: () => ({}),
+    createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+      shaderSources.push(desc.code);
+      return {};
+    },
+    createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+      if (desc.label === 'world-markings') {
+        layoutEntries.push(desc.entries);
+      }
+      return {};
+    },
     createPipelineLayout: () => ({}),
-    createRenderPipeline: () => ({}),
-    createRenderPipelineAsync: async () => ({}),
+    createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+      pipelineCalls.push({ label: desc.label, async: false });
+      return { label: desc.label ?? 'sync' };
+    },
+    ...(opts.syncOnly
+      ? {}
+      : {
+          createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
+            pipelineCalls.push({ label: desc.label, async: true });
+            const pipe = { label: desc.label ?? 'async' };
+            if (opts.deferAsyncPipeline && desc.label !== 'world-markings') {
+              return new Promise((resolve, reject) => {
+                pendingResolvers.push({ resolve: () => resolve(pipe), reject });
+              });
+            }
+            if (opts.failSpecPipeline && desc.label !== 'world-markings') {
+              return Promise.reject(new Error(`spec fail ${desc.label}`));
+            }
+            return Promise.resolve(pipe);
+          },
+        }),
     createSampler: () => ({}),
     createBindGroup: () => {
       bindGroupCalls++;
@@ -117,7 +167,15 @@ function makeFakeDevice(
     beginRenderPass: () => {
       beginPassCalls++;
       return {
-        setPipeline: () => {},
+        setViewport: (x: number, y: number, w: number, h: number) => {
+          viewports.push([x, y, w, h]);
+        },
+        setScissorRect: (x: number, y: number, w: number, h: number) => {
+          scissors.push([x, y, w, h]);
+        },
+        setPipeline: (p: unknown) => {
+          setPipelines.push(p);
+        },
         setBindGroup: (index: number) => {
           boundGroups.push(index);
         },
@@ -134,6 +192,13 @@ function makeFakeDevice(
     encoder,
     destroyed,
     boundGroups,
+    layoutEntries,
+    pipelineCalls,
+    shaderSources,
+    viewports,
+    scissors,
+    setPipelines,
+    pendingResolvers,
     stats: () => ({ writeBufferCalls, beginPassCalls, drawCalls, bindGroupCalls }),
   };
 }
@@ -161,6 +226,15 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     // Must never pass array<...> by value in decal.wgsl (Metal 3 compiler guard).
     expect(decalBodyWgsl).not.toMatch(/fn\s+\w+\([^)]*array</);
     expect(decalBodyWgsl).not.toContain('lightSampleAtVec4(');
+    // Hardware Early-Z guard (#736): alpha-0 early returns replace `discard;` under src-alpha blend.
+    expect(decalBodyWgsl).not.toMatch(/\bdiscard\s*;/);
+    // Conditional shader-f16 + pure-f32 fallback builder (#736).
+    expect(WORLD_MARKINGS_SHADER_WGSL).not.toContain('enable f16;');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('alias wmf16 = f32;');
+    expect(WORLD_MARKINGS_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(WORLD_MARKINGS_SHADER_F16_WGSL).toContain('alias wmf16 = f16;');
+    expect(buildWorldMarkingsShaderWgsl(false)).toBe(WORLD_MARKINGS_SHADER_WGSL);
+    expect(buildWorldMarkingsShaderWgsl(true)).toBe(WORLD_MARKINGS_SHADER_F16_WGSL);
   });
 
   it('culls to MAX_VISIBLE_DECALS nearest camera across the s = 0 seam and rejects non-finite items', () => {
@@ -578,5 +652,415 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     expect(dsAtt?.depthReadOnly).toBe(true);
     expect(dsAtt?.view).toBeUndefined();
     pass.destroy();
+  });
+
+  it('exposes WM_HAS_* overrides, shader-f16 selection, viewport/scissor clamping, #5060 VERTEX|FRAGMENT visibility, and caches lazy specialized pipelines safely (#736, #5060)', async () => {
+    expect(decalBodyWgsl).toContain('override WM_HAS_NR: bool = true;');
+    expect(decalBodyWgsl).toContain('override WM_HAS_EMISSIVE: bool = true;');
+    expect(decalBodyWgsl).toContain('override WM_HAS_DIST_FADE: bool = true;');
+    expect(decalBodyWgsl).toContain('override WM_HAS_AMBIENT: bool = true;');
+    expect(decalBodyWgsl).toContain('out.clipPos.z += zFence;');
+
+    // 1. Deferred async specialization: draws with default fallback until compiled, deduplicates in-flight warms, and swaps cleanly.
+    const fake = makeFakeDevice({ deferAsyncPipeline: true, hasF16: true });
+    const pass = createWorldMarkingsPass();
+    const ring = fakeRing();
+    await pass.init(fake.device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(fake.shaderSources[0]).toContain('enable f16;');
+
+    // Bindings 2 (depthTex) and 3 (normalRoughTex) include VERTEX visibility for #5060 TBDR fence.
+    const entries = [...(fake.layoutEntries[0] ?? [])];
+    expect(entries.find((e) => e.binding === 2)?.visibility).toBe(
+      GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+    );
+    expect(entries.find((e) => e.binding === 3)?.visibility).toBe(
+      GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+    );
+
+    const ochreItem: WorldMarkingRenderItem = {
+      id: 'ochre-near',
+      pos: { ts0: 0, s: 10, u: 0, h: 2 },
+      normal: [-1, 0, 0],
+      tangent: [0, 1, 0],
+      radiusM: 0.5,
+      stampId: 'arrow',
+      pigment: 'ochre',
+      weathering: 0,
+    };
+    const sporeFarItem: WorldMarkingRenderItem = {
+      id: 'spore-far',
+      pos: { ts0: 0, s: 135, u: 0, h: 2 },
+      normal: [-1, 0, 0],
+      tangent: [0, 1, 0],
+      radiusM: 0.5,
+      stampId: 'handprint',
+      pigment: 'spore-ink',
+      weathering: 0,
+    };
+    pass.setMarkings([ochreItem]);
+
+    const ctx: FrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      view: fakeView(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      quality: 'high',
+      timeS: 10,
+    };
+
+    // Frame 1 & 2 before resolve: M1 + non-emissive + close -> specKey=0, deduped to 1 async compile, draws with base fallback.
+    pass.encode(ctx);
+    pass.encode(ctx);
+    expect(pass.lastSpecKey).toBe(0);
+    expect(fake.pipelineCalls).toHaveLength(2);
+    expect(fake.setPipelines[0]).toEqual({ label: 'world-markings' });
+    expect(fake.setPipelines[1]).toEqual({ label: 'world-markings' });
+
+    // Resolve spec.0 -> subsequent frames switch to world-markings.spec.0.
+    fake.pendingResolvers[0]?.resolve(undefined);
+    await Promise.resolve();
+    pass.encode(ctx);
+    expect(fake.setPipelines[2]).toEqual({ label: 'world-markings.spec.0' });
+
+    // HiFi + spore-ink + horizon distance + active GTAO -> specKey = 1 | 2 | 4 | 8 = 15 (already compiled at init!).
+    const ambient = AmbientResources.for(fake.device);
+    ambient.setPacked({ id: 'ao' } as unknown as GPUTextureView, 1.0);
+    pass.setMarkings([sporeFarItem]);
+    pass.encode({
+      ...ctx,
+      targets: {
+        views: { normalRoughness: {} as GPUTextureView },
+        textures: {},
+        internalWidth: 960,
+        internalHeight: 540,
+        outputWidth: 1280,
+        outputHeight: 720,
+        requestDepthCopy: () => {},
+      },
+    } as HifiFrameContext);
+    expect(pass.lastSpecKey).toBe(15);
+    expect(fake.pipelineCalls).toHaveLength(2);
+    expect(fake.setPipelines[3]).toEqual({ label: 'world-markings' });
+    // Verify 5-arg applySharedColorViewport uses internalWidth/Height when valid and falls back to ctx dims otherwise.
+    expect(fake.viewports[0]).toEqual([0, 0, 1280, 720]);
+    expect(fake.scissors[0]).toEqual([0, 0, 1280, 720]);
+    expect(fake.viewports[3]).toEqual([0, 0, 960, 540]);
+    expect(fake.scissors[3]).toEqual([0, 0, 960, 540]);
+    ambient.setPacked(null, 0);
+
+    // 2. Stale async specialization resolving after destroy() is ignored cleanly.
+    pass.setMarkings([ochreItem]);
+    pass.encode({
+      ...ctx,
+      targets: {
+        views: { normalRoughness: {} as GPUTextureView },
+        textures: {},
+        internalWidth: 1280,
+        internalHeight: 720,
+        outputWidth: 1280,
+        outputHeight: 720,
+        requestDepthCopy: () => {},
+      },
+    } as HifiFrameContext); // triggers specKey = 1
+    expect(fake.pendingResolvers).toHaveLength(2);
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    fake.pendingResolvers[1]?.resolve(undefined);
+    await Promise.resolve();
+    pass.encode(ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+
+    // 3. Rejection latches failure without throwing or retrying every frame, and syncOnly compiles pure-f32 synchronously.
+    const failFake = makeFakeDevice({ failSpecPipeline: true });
+    const failPass = createWorldMarkingsPass();
+    await failPass.init(failFake.device, ring);
+    expect(failPass.usingF16).toBe(false);
+    expect(failFake.shaderSources[0]).not.toContain('enable f16;');
+    failPass.setMarkings([ochreItem]);
+    failPass.encode({ ...ctx, device: failFake.device, encoder: failFake.encoder });
+    await Promise.resolve();
+    await Promise.resolve();
+    failPass.encode({ ...ctx, device: failFake.device, encoder: failFake.encoder });
+    expect(failFake.pipelineCalls).toHaveLength(2); // 1 base + 1 latched spec attempt
+    failPass.destroy();
+
+    const syncFake = makeFakeDevice({ syncOnly: true });
+    const syncPass = createWorldMarkingsPass();
+    await syncPass.init(syncFake.device, ring);
+    syncPass.setMarkings([ochreItem]);
+    syncPass.encode({ ...ctx, device: syncFake.device, encoder: syncFake.encoder });
+    expect(syncFake.setPipelines[0]).toEqual({ label: 'world-markings.spec.0' });
+    syncPass.destroy();
+  });
+
+  it('includes star-tinted mineral relief/sheen & hue-safe HDR cap with zero pow()/derivatives, excludes O’Neill Option B glass strips, and awaits pending async pipelines cleanly', async () => {
+    // 1. WGSL polish & power-free hygiene
+    expect(decalBodyWgsl).toContain('var mineralSheen =');
+    expect(decalBodyWgsl).toContain('let pigmentRelief =');
+    expect(decalBodyWgsl).toContain('let hdrScale =');
+    expect(WORLD_MARKINGS_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(WORLD_MARKINGS_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+    expect(WORLD_MARKINGS_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(WORLD_MARKINGS_SHADER_F16_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(WORLD_MARKINGS_SHADER_F16_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+
+    // 2. O'Neill Option B even-6 and odd-3 glass-strip exclusion vs open-ring / Option A preservation.
+    const openRing = fakeRing();
+    const circ = 30_720; // 480 tiles
+    const optionA: RingSpec = {
+      ...openRing,
+      circumferenceM: circ,
+      ends: 'caps',
+      generator: 'oneill-classic-v1',
+      bands: 0,
+    };
+    const optionB6: RingSpec = {
+      ...openRing,
+      circumferenceM: circ,
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+      bands: 6,
+    };
+    const optionB3: RingSpec = {
+      ...openRing,
+      circumferenceM: circ,
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+      bands: 3,
+    };
+    // With 3 land/window pairs (period = 1/3):
+    // [0, 1/6) is Land Strip 0 (center 1/12 = 2560 m -> ts0=40, s=0),
+    // [1/6, 2/6) is Window Strip 0 (center 3/12 = 7680 m -> ts0=120, s=0).
+    const landPos = { ts0: 40, s: 0, u: 0, h: 2 };
+    const winPos = { ts0: 120, s: 0, u: 0, h: 2 };
+    expect(isWorldMarkingInOneillWindow(openRing, winPos, 1)).toBe(false);
+    expect(isWorldMarkingInOneillWindow(optionA, winPos, 1)).toBe(false);
+    expect(isWorldMarkingInOneillWindow(optionB6, landPos, 1)).toBe(false);
+    expect(isWorldMarkingInOneillWindow(optionB6, winPos, 1)).toBe(true);
+    expect(isWorldMarkingInOneillWindow(optionB3, landPos, 1)).toBe(false);
+    expect(isWorldMarkingInOneillWindow(optionB3, winPos, 1)).toBe(true);
+
+    const makeMarking = (
+      id: string,
+      pos: { ts0: number; s: number; u: number; h: number },
+    ): WorldMarkingRenderItem => ({
+      id,
+      pos,
+      normal: [0, 0, 1],
+      tangent: [1, 0, 0],
+      radiusM: 0.75,
+      stampId: 'arrow',
+      pigment: 'ochre',
+      weathering: 0.1,
+    });
+    const outFloats = new Float32Array(MAX_VISIBLE_DECALS * DECAL_INSTANCE_FLOATS);
+    const selIdx = new Int32Array(MAX_VISIBLE_DECALS);
+    const selDistSq = new Float64Array(MAX_VISIBLE_DECALS);
+    const winNearBoundary = { ts0: 81, s: 0, u: 0, h: 2 }; // 5184 m = 0.16875 -> inside window strip 0
+    const landNearBoundary = { ts0: 78, s: 0, u: 0, h: 2 }; // 4992 m = 0.1625 -> land strip 0
+    const camNearBoundary = { ts0: 80, s: 0, u: 0, h: 2 }; // 5120 m = 1/6 boundary
+    const packedB6 = packVisibleMarkingsInto(
+      [makeMarking('land', landNearBoundary), makeMarking('window', winNearBoundary)],
+      camNearBoundary,
+      circ,
+      outFloats,
+      selIdx,
+      selDistSq,
+      MARKING_DRAW_DISTANCE_M,
+      MAX_VISIBLE_DECALS,
+      optionB6,
+    );
+    expect(packedB6).toBe(1);
+    const packedOpen = packVisibleMarkingsInto(
+      [makeMarking('land', landNearBoundary), makeMarking('window', winNearBoundary)],
+      camNearBoundary,
+      circ,
+      outFloats,
+      selIdx,
+      selDistSq,
+      MARKING_DRAW_DISTANCE_M,
+      MAX_VISIBLE_DECALS,
+      openRing,
+    );
+    expect(packedOpen).toBe(2);
+
+    // 3. pendingSpecializedPipelineCount, waitForPendingPipelines(), and missing-resource guards.
+    const fake = makeFakeDevice({ deferAsyncPipeline: true, hasF16: true });
+    const pass = createWorldMarkingsPass();
+    await pass.init(fake.device, openRing);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    await pass.waitForPendingPipelines();
+
+    pass.setMarkings([makeMarking('near', { ts0: 0, s: 10, u: 0, h: 2 })]);
+    const ctx: FrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      view: fakeView(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring: openRing,
+      quality: 'high',
+      timeS: 10,
+    };
+
+    // Defensive skip when frameUniforms or depthView is missing.
+    pass.encode({ ...ctx, frameUniforms: undefined as unknown as GPUBuffer });
+    expect(pass.lastDrawCalls).toBe(0);
+    pass.encode({ ...ctx, depthView: undefined as unknown as GPUTextureView });
+    expect(pass.lastDrawCalls).toBe(0);
+
+    // Trigger async specialized compile -> waitForPendingPipelines resolves once settled.
+    pass.encode(ctx);
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    let settled = false;
+    const waiter = pass.waitForPendingPipelines().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    fake.pendingResolvers[0]?.resolve(undefined);
+    await waiter;
+    expect(settled).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    // Trigger another async compile and destroy() mid-flight -> waitForPendingPipelines wakes cleanly without hanging.
+    pass.encode({
+      ...ctx,
+      targets: {
+        views: { normalRoughness: {} as GPUTextureView },
+        textures: {},
+        internalWidth: 1280,
+        internalHeight: 720,
+        outputWidth: 1280,
+        outputHeight: 720,
+        requestDepthCopy: () => {},
+      },
+    } as HifiFrameContext);
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    const destroyWaiter = pass.waitForPendingPipelines();
+    pass.destroy();
+    await destroyWaiter;
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+  });
+
+  it('initializes with zero browser WebGPU globals, falls back f16->f32, deduplicates steady-state uploads, handles extreme ts0, and uses Metal-3 ordered WGSL guards', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevBuf = globalThis.GPUBufferUsage;
+    const prevTex = globalThis.GPUTextureUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = undefined;
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = undefined;
+    (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = undefined;
+    try {
+      const ring = fakeRing();
+      // 1. Overflow-safe wrapWorldMarkingAbsS / safeWorldMarkingDeltaS / Option B exclusion at extreme ts0.
+      const hugeExactMultiple = 5 * 2 ** 1018;
+      expect(
+        wrapWorldMarkingAbsS({ ts0: hugeExactMultiple, s: 12.5, u: 0, h: 0 }, 320),
+      ).toBeCloseTo(12.5, 6);
+      expect(
+        safeWorldMarkingDeltaS(
+          { ts0: hugeExactMultiple, s: 10, u: 0, h: 0 },
+          { ts0: hugeExactMultiple, s: 25, u: 0, h: 0 },
+          320,
+        ),
+      ).toBeCloseTo(15, 6);
+
+      const oneillRing = {
+        ...ring,
+        circumferenceM: 320 * TILE_BASE_M,
+        ends: 'caps',
+        generator: 'oneill-banded-v1',
+        bands: 6,
+      } as unknown as RingSpec;
+      // Window strip in 3L+3W covers [1/6, 2/6) -> 0.25 * circ is dead-center of window strip 1.
+      expect(
+        isWorldMarkingInOneillWindow(
+          oneillRing,
+          { ts0: hugeExactMultiple, s: oneillRing.circumferenceM * 0.25, u: 0, h: 0 },
+          1,
+        ),
+      ).toBe(true);
+
+      // 2. Headless init + shader-f16 -> f32 compile fallback with all browser WebGPU globals undefined.
+      const fake = makeFakeDevice({ hasF16: true });
+      let pipelineAttempts = 0;
+      const origCreateAsync = fake.device.createRenderPipelineAsync;
+      fake.device.createRenderPipelineAsync = async (desc: GPURenderPipelineDescriptor) => {
+        pipelineAttempts++;
+        if (pipelineAttempts === 1) {
+          throw new Error('simulated f16 compile rejection');
+        }
+        return origCreateAsync(desc);
+      };
+
+      const pass = createWorldMarkingsPass();
+      await pass.init(fake.device, ring);
+      expect(pass.usingF16).toBe(false);
+      expect(fake.shaderSources[0]).toContain('enable f16;');
+      expect(fake.shaderSources[1]).not.toContain('enable f16;');
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      // 3. Steady-state upload deduplication: frame 1 uploads decal + params; frame 2 uploads 0 bytes.
+      const item: WorldMarkingRenderItem = {
+        id: 'dedup-mark',
+        pos: { ts0: 0, s: 12, u: 0, h: 2 },
+        normal: [-1, 0, 0],
+        tangent: [0, 1, 0],
+        radiusM: 0.6,
+        stampId: 'arrow',
+        pigment: 'ochre',
+        weathering: 0.1,
+      };
+      pass.setMarkings([item]);
+      const ctx: FrameContext = {
+        device: fake.device,
+        encoder: fake.encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        width: 1280,
+        height: 720,
+        view: fakeView(),
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        quality: 'high',
+        timeS: 10,
+      };
+
+      pass.encode(ctx);
+      expect(pass.lastUploadedBytes).toBe(96 + 16);
+      const writesAfterFirst = fake.stats().writeBufferCalls;
+
+      pass.encode(ctx);
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(fake.stats().writeBufferCalls).toBe(writesAfterFirst);
+
+      pass.destroy();
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      // 4. Metal-3 fast-math ordered finite guards in decal.wgsl (zero self-equality NaN checks).
+      expect(decalBodyWgsl).toContain('if (!(depth > 0.0) || !(depth <= 1.0))');
+      expect(decalBodyWgsl).toContain('if (!(lenSq > 1e-12) || !(lenSq <= 1e30))');
+      expect(decalBodyWgsl).toContain(
+        'if (!(abs(lx) <= 1.0) || !(abs(ly) <= 1.0) || !(abs(lz) <= 1.0))',
+      );
+      expect(decalBodyWgsl).toContain('(rawIn >= vec3<f32>(0.0)) & (rawIn <= vec3<f32>(1e20))');
+      expect(decalBodyWgsl).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBuf;
+      (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = prevTex;
+    }
   });
 });

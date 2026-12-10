@@ -1,8 +1,8 @@
-import { A11Y_SETTINGS_FLAG } from '@arcward/ui';
 import type { App } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
-export { A11Y_SETTINGS_FLAG };
+/** Canonical flag name matching `A11Y_SETTINGS_FLAG` in `@arcward/ui` (inlined to keep `@arcward/ui` lazy). */
+export const A11Y_SETTINGS_FLAG = 'a11y-settings';
 
 export interface A11ySettingsWebHandle {
   stop(): void;

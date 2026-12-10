@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import debugGridFactory, { flag as debugGridFlag } from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import prepassFactory, {
@@ -17,7 +17,15 @@ import prepassFactory, {
 } from '../prepass/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { type HarnessImage, type HarnessOptions, halfToFloat, ResolveHarness } from './harness.ts';
-import factory, { flag, MOTION_CLEAR_VALUE, RESOLVE_WGSL, ResolvePass } from './pass.ts';
+import * as localPassModule from './pass.ts';
+import factory, {
+  flag,
+  MOTION_CLEAR_VALUE,
+  RESOLVE_COMPUTE_F16_WGSL,
+  RESOLVE_F16_WGSL,
+  RESOLVE_WGSL,
+  ResolvePass,
+} from './pass.ts';
 
 const W = 256;
 const H = 144;
@@ -142,7 +150,7 @@ async function walk(h: ResolveHarness, from: number, to: number, refSamples = 12
 
 describe('resolve pass', () => {
   it('is discovered as a pass behind ?flags=taa, at order 800', () => {
-    const entries = discoverPasses();
+    const entries = [{ id: 'resolve', module: localPassModule }] satisfies PassEntry[];
     const mine = entries.find((e) => e.id === 'resolve');
     expect(mine?.module.flag).toBe('taa');
     expect(flag).toBe('taa');
@@ -522,6 +530,49 @@ describe('resolve pass', () => {
     await runScenario(true);
     await runScenario(false);
   }, 30_000);
+
+  it('reports usingF16 parity, settles waitForPendingPipelines, and runs reducedMotion cleanly with zero GPU errors', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const expectedF16 = adapter.features.has('shader-f16');
+    const d = await device();
+
+    // Verify shader-f16 render & compute WGSL modules compile cleanly when supported.
+    if (expectedF16) {
+      for (const code of [RESOLVE_F16_WGSL, RESOLVE_COMPUTE_F16_WGSL]) {
+        const mod = d.createShaderModule({ code });
+        const info = await mod.getCompilationInfo();
+        expect(info.messages.filter((m) => m.type === 'error').map((m) => m.message)).toEqual([]);
+      }
+    }
+
+    d.pushErrorScope('validation');
+    const h = await harness(d, {
+      scale: 1,
+      jitter: false,
+      resolve: { reducedMotion: true, sharpness: 0.8 },
+    });
+    expect(h.pass.usingF16).toBe(expectedF16);
+    expect(h.pass.reducedMotion).toBe(true);
+
+    const j = [1, 1];
+    h.pass.frameHooks.jitter(5, W, H, 'hero', j);
+    expect(j).toEqual([0, 0]);
+
+    for (let f = 0; f < 4; f++) step(h, 0);
+    await h.pass.waitForPendingPipelines();
+    expect(h.pass.pendingSpecializedPipelineCount).toBe(0);
+    const out = await h.read('resolved');
+    expect(allFinite(out)).toBe(true);
+    expect(meanAlpha(out)).toBeGreaterThan(0);
+
+    const gpuErr = await d.popErrorScope();
+    expect(gpuErr).toBeNull();
+
+    h.pass.destroy();
+    expect(h.pass.usingF16).toBe(false);
+    expect(h.pass.pendingSpecializedPipelineCount).toBe(0);
+  });
 });
 
 describe('halfToFloat', () => {

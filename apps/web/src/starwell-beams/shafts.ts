@@ -1,4 +1,4 @@
-import { absS, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { clamp, dcos, dsin, floorMod } from '@arcward/detmath';
 import { createLightSample, lightAtInto } from '@arcward/light';
 
@@ -25,8 +25,44 @@ const MAX_FIELD_BEAMS = 8;
 const SECTOR_STRIDE_M = 860;
 const TAU = 2 * Math.PI;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownFiniteNumber(rec: Record<string, unknown>, key: string): number | null {
+  if (!Object.hasOwn(rec, key)) return null;
+  const v = rec[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * Overflow-safe circumferential wrap for `pos` onto `[0, circM)`.
+ * Prevents `absS(viewPos)` -> `Infinity` from crashing `BigInt(centerCell * 4 + 1)` at `ts0 = 1e305`.
+ */
+export function wrapStarwellBeamsAbsS(pos: Readonly<RingPos>, circM: number): number {
+  if (!isPlainRecord(pos) || !Number.isFinite(circM) || circM <= 0) return 0;
+  const ts0 = ownFiniteNumber(pos, 'ts0');
+  const s = ownFiniteNumber(pos, 's');
+  if (ts0 === null || s === null) return 0;
+  const raw = absS(pos as RingPos);
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circM);
+    return w === 0 ? 0 : w;
+  }
+  const tileRem = floorMod(TILE_BASE_M, circM);
+  const ts0Mod = floorMod(ts0, circM);
+  const prod = ts0Mod * tileRem;
+  const wrappedS = floorMod(s, circM);
+  const total = Number.isFinite(prod)
+    ? floorMod(floorMod(prod, circM) + wrappedS, circM)
+    : wrappedS;
+  if (!Number.isFinite(total)) return 0;
+  return total === 0 ? 0 : total;
+}
+
 function seedHash01(seed: bigint, slot: number): number {
-  let x = (seed ^ BigInt(slot * 0x9e3779b1 + 31)) & 0xffffffffn;
+  const safeSlot = Number.isFinite(slot) ? Math.trunc(slot) : 0;
+  let x = (seed ^ BigInt(safeSlot * 0x9e3779b1 + 31)) & 0xffffffffn;
   x = ((x >> 16n) ^ x) * 0x45d9f3bn;
   x = ((x >> 16n) ^ x) * 0x45d9f3bn;
   x = (x ^ (x >> 16n)) & 0xffffffffn;
@@ -43,6 +79,9 @@ export function computeStarwellBeamField(
   timeS: number,
   reducedMotion = false,
 ): StarwellBeamFieldSample {
+  if (!isPlainRecord(spec) || !isPlainRecord(viewPos)) {
+    return { beams: [], skyLight: 0, airDensity: 0, modeLabel: 'VACUUM' };
+  }
   const airDensity = Number.isFinite(spec?.atmosphere?.density)
     ? clamp(spec.atmosphere.density, 0, 2)
     : 0;
@@ -52,8 +91,11 @@ export function computeStarwellBeamField(
 
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
   const light = createLightSample();
-  const baseS = absS(viewPos);
-  lightAtInto(spec, baseS, viewPos.u, safeTime, light);
+  const baseS = wrapStarwellBeamsAbsS(viewPos, spec.circumferenceM);
+  const rawU = ownFiniteNumber(viewPos, 'u') ?? 0;
+  const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 500_000;
+  const clampedU = clamp(rawU, -halfW, halfW);
+  lightAtInto(spec, baseS, clampedU, safeTime, light);
   const skyLight = clamp(light.skyLight, 0, 1.5);
   const modeLabel = light.sunVisible <= 0.15 ? 'BIOVENT' : 'SKYLIGHT';
   const seed = typeof spec.seed === 'bigint' ? spec.seed : 736n;

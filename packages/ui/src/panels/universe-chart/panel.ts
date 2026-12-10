@@ -19,7 +19,7 @@ import {
 
 const STYLE_ID = 'aw-universe-chart-style';
 
-const CSS = `
+export const UNIVERSE_CHART_CSS = `
 .aw-panel.aw-p-universe-chart {
   padding: 0;
   background: transparent;
@@ -28,7 +28,10 @@ const CSS = `
   backdrop-filter: none;
 }
 .aw-panel.aw-p-universe-chart[hidden],
+.aw-clean .aw-panel.aw-p-universe-chart,
 html.aw-clean .aw-panel.aw-p-universe-chart,
+body.aw-clean .aw-panel.aw-p-universe-chart,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-universe-chart,
 .aw-ui.aw-clean .aw-panel.aw-p-universe-chart {
   display: none;
 }
@@ -55,7 +58,7 @@ button.aw-uchart-open:hover:not(:disabled) {
   border-color: #baefff;
 }
 dialog.aw-uchart-dialog {
-  width: min(44rem, calc(100vw - 2rem));
+  width: min(44rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.15rem;
@@ -66,6 +69,25 @@ dialog.aw-uchart-dialog {
   box-shadow: 0 22px 48px rgb(0 0 0 / 0.72);
   overflow-y: auto;
   font-size: calc(0.84rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-uchart-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
@@ -239,47 +261,123 @@ button.aw-uchart-jump:disabled {
   outline-offset: 2px;
 }
 @media (forced-colors: active) {
-  .aw-ui button.aw-uchart-open:focus-visible,
-  .aw-ui button.aw-uchart-close:focus-visible,
-  .aw-ui button.aw-uchart-launch:focus-visible,
-  .aw-ui button.aw-uchart-sys-btn:focus-visible,
-  .aw-ui button.aw-uchart-jump:focus-visible {
-    outline: 2px solid Highlight;
-  }
-  .aw-ui button.aw-uchart-jump:disabled {
-    color: GrayText;
-    border-color: GrayText;
-  }
-  dialog.aw-uchart-dialog {
+  dialog.aw-uchart-dialog,
+  .aw-uchart-map-pane,
+  .aw-uchart-list-pane,
+  .aw-uchart-svg {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border: 2px solid ButtonText;
   }
+  .aw-uchart-title,
+  .aw-uchart-sub {
+    color: CanvasText;
+  }
   .aw-ui button.aw-uchart-open,
+  button.aw-uchart-open,
+  .aw-ui button.aw-uchart-open:hover:not(:disabled),
+  button.aw-uchart-open:hover:not(:disabled),
   .aw-ui button.aw-uchart-close,
+  button.aw-uchart-close,
+  .aw-ui button.aw-uchart-close:hover:not(:disabled),
+  button.aw-uchart-close:hover:not(:disabled),
   .aw-ui button.aw-uchart-launch,
+  button.aw-uchart-launch,
+  .aw-ui button.aw-uchart-launch:hover:not(:disabled),
+  button.aw-uchart-launch:hover:not(:disabled),
   .aw-ui button.aw-uchart-sys-btn,
-  .aw-ui button.aw-uchart-jump {
+  button.aw-uchart-sys-btn,
+  .aw-ui button.aw-uchart-sys-btn:hover:not(:disabled),
+  button.aw-uchart-sys-btn:hover:not(:disabled),
+  .aw-ui button.aw-uchart-jump,
+  button.aw-uchart-jump,
+  .aw-ui button.aw-uchart-jump:hover:not(:disabled),
+  button.aw-uchart-jump:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
+    box-shadow: none;
   }
-  .aw-ui button.aw-uchart-sys-btn[aria-pressed="true"] {
+  .aw-uchart-sys-meta {
+    color: inherit;
+  }
+  .aw-ui button.aw-uchart-sys-btn[aria-pressed="true"],
+  button.aw-uchart-sys-btn[aria-pressed="true"],
+  .aw-ui button.aw-uchart-sys-btn[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-uchart-sys-btn[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-uchart-jump:disabled,
+  button.aw-uchart-jump:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-ui button.aw-uchart-open:focus-visible,
+  .aw-ui button.aw-uchart-close:focus-visible,
+  .aw-ui button.aw-uchart-launch:focus-visible,
+  .aw-ui button.aw-uchart-sys-btn:focus-visible,
+  .aw-ui button.aw-uchart-jump:focus-visible,
+  button.aw-uchart-open:focus-visible,
+  button.aw-uchart-close:focus-visible,
+  button.aw-uchart-launch:focus-visible,
+  button.aw-uchart-sys-btn:focus-visible,
+  button.aw-uchart-jump:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
+const CSS = UNIVERSE_CHART_CSS;
 
-function injectStyle(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
+interface StyleEntry {
+  style: HTMLStyleElement;
+  refs: number;
+}
+
+const STYLE_REFS = new WeakMap<Document, StyleEntry>();
+
+function acquireStyle(doc: Document): boolean {
+  if (!doc || typeof doc.getElementById !== 'function') return false;
+  const existing = STYLE_REFS.get(doc);
+  if (existing) {
+    existing.refs++;
+    if (!existing.style.isConnected) {
+      const parent = doc.head ?? doc.documentElement;
+      parent?.appendChild(existing.style);
+    }
+    return true;
+  }
+  const existingEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (existingEl) {
+    STYLE_REFS.set(doc, { style: existingEl, refs: 1 });
+    return true;
+  }
+  const parent = doc.head ?? doc.documentElement;
+  if (!parent) return false;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  (doc.head ?? doc.documentElement).appendChild(style);
+  parent.appendChild(style);
+  STYLE_REFS.set(doc, { style, refs: 1 });
+  return true;
+}
+
+function releaseStyle(doc: Document): void {
+  const entry = STYLE_REFS.get(doc);
+  if (!entry) return;
+  entry.refs--;
+  if (entry.refs <= 0) {
+    STYLE_REFS.delete(doc);
+    entry.style.remove?.();
+  }
 }
 
 export interface UniverseChartPanelHandle extends PanelInstance {
@@ -304,6 +402,7 @@ export function mountUniverseChartPanel(
   host.replaceChildren();
 
   let built = false;
+  let ownsStyle = false;
   let destroyed = false;
   let selectedSystemId: string | null = null;
   let lastDetail: UniverseChartPanelDetail | null = null;
@@ -358,11 +457,19 @@ export function mountUniverseChartPanel(
     if (destroyed || !dialog) return;
     if (!dialog.open) {
       returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
-      if (opts?.exitPointerLock) opts.exitPointerLock();
-      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
-        doc.exitPointerLock();
+      try {
+        if (opts?.exitPointerLock) opts.exitPointerLock();
+        else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+          doc.exitPointerLock();
+        }
+      } catch {
+        // Ignore pointer lock exit errors when opening modal.
       }
-      opts?.releaseGameInput?.();
+      try {
+        opts?.releaseGameInput?.();
+      } catch {
+        // Ignore input release errors when opening modal.
+      }
       let modal = false;
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
@@ -397,7 +504,7 @@ export function mountUniverseChartPanel(
   function buildDom(): void {
     if (built || destroyed) return;
     built = true;
-    injectStyle(doc);
+    ownsStyle = acquireStyle(doc);
 
     openSpan = h('span', undefined, 'Universe · 0/0') as HTMLSpanElement;
     openBtn = h(
@@ -617,7 +724,11 @@ export function mountUniverseChartPanel(
     applySnapshot((ev as CustomEvent<UniverseChartPanelDetail>).detail);
   }
 
-  doc.addEventListener(UNIVERSE_CHART_EVENT, onChartEvent);
+  try {
+    doc.addEventListener(UNIVERSE_CHART_EVENT, onChartEvent);
+  } catch {
+    // Ignore host document listener attachment failures.
+  }
   try {
     doc.dispatchEvent(new CustomEvent(UNIVERSE_CHART_READY_EVENT));
   } catch {
@@ -632,11 +743,19 @@ export function mountUniverseChartPanel(
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      doc.removeEventListener(UNIVERSE_CHART_EVENT, onChartEvent);
+      try {
+        doc.removeEventListener(UNIVERSE_CHART_EVENT, onChartEvent);
+      } catch {
+        // Ignore host document listener removal failures.
+      }
       closeDialog();
       host.replaceChildren();
       host.hidden = true;
       built = false;
+      if (ownsStyle) {
+        ownsStyle = false;
+        releaseStyle(doc);
+      }
       selectedSystemId = null;
       lastDetail = null;
       lastMsg = '';

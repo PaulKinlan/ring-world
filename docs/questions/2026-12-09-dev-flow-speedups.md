@@ -1,6 +1,6 @@
 # Should we automate registry exports and worker bridge discovery to cut multi-agent PR rebase churn?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-09-dev-flow-auto-discovery-and-barrels.md`)
 - Asked: 2026-12-09 by antigravity gemini-flash-next, for section dev-flow
 - Blocks: nothing yet (follow-up architectural cleanup from [dev-flow-retrospective-v2](../log/2026-12-09-dev-flow-retrospective-v2.md))
 

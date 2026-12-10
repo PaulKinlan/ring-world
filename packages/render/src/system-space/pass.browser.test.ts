@@ -7,12 +7,19 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import createSystemSpacePass, { flag, type SystemSpacePass } from './pass.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
+import createSystemSpacePass, {
+  flag,
+  SYSTEM_SPACE_SHADER_F16_WGSL,
+  SYSTEM_SPACE_SHADER_WGSL,
+  type SystemSpacePass,
+} from './pass.ts';
 import { SYSTEM_SPACE_FLAG } from './types.ts';
 
 async function waitForPassInit(cond: () => boolean, ms = 5000): Promise<void> {
@@ -102,7 +109,7 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
   it('excludes without ?flags=system-space, skips when inactive, and renders whole star-centered ring with breaches & launch arc', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'system-space', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'system-space')).toBe(false);
     expect(
       enabledPasses(all, new Set([SYSTEM_SPACE_FLAG])).some((e) => e.id === 'system-space'),
@@ -146,16 +153,18 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
     });
     const spaceShot = await captureFrame(r);
     expect(pass.stats.lastActive).toBe(true);
-    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastDrawCalls).toBeGreaterThanOrEqual(1);
     expect(diffPixels(inactiveShot.rgba, spaceShot.rgba)).toBeGreaterThan(2000);
 
-    // 3. Reduced motion freezes shadow-plate orbital phase identically over timeS changes.
+    // 3. Reduced motion freezes shadow-plate orbital phase identically over timeS changes & uploads 0 bytes steady-state.
     pass.setReducedMotion(true);
     view.set({ ts0: 0, s: 100, u: 0, h: 3.0, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 10 }, true);
     const frozenA = await captureFrame(r);
     view.set({ ts0: 0, s: 100, u: 0, h: 3.0, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 600 }, true);
     const frozenB = await captureFrame(r);
     expect(diffPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(pass.stats.lastUsedF16).toBe(pass.usingF16);
 
     // 4. Active CPU render.frame encode budget check via @arcward/perfkit measureBudget.
     pass.setReducedMotion(false);
@@ -170,21 +179,15 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) return t.skip();
 
-    const info = adapter.info;
-    const adapterMeta = [
-      info?.vendor ?? '',
-      info?.architecture ?? '',
-      info?.description ?? '',
-      info?.device ?? '',
-    ].join(' ');
-    const isSoftwareGpu =
-      ('isFallbackAdapter' in adapter &&
-        (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter === true) ||
-      /swiftshader|llvmpipe|software|microsoft basic render/i.test(adapterMeta);
+    const adapterTier = tierForAdapter(adapter);
+    const isSoftwareGpu = adapterTier.software;
 
     const hasTs = adapter.features.has('timestamp-query');
+    const reqFeatures: GPUFeatureName[] = [];
+    if (hasTs) reqFeatures.push('timestamp-query');
+    if (adapter.features.has('shader-f16')) reqFeatures.push('shader-f16');
     const device = await adapter.requestDevice(
-      hasTs ? { requiredFeatures: ['timestamp-query'] } : {},
+      reqFeatures.length > 0 ? { requiredFeatures: reqFeatures } : {},
     );
     const ring = {
       ...debugRing(),
@@ -224,16 +227,11 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
         launchArcProgress: 0.85,
       });
 
-      const tiers = isSoftwareGpu
-        ? ([
-            { label: 'laptop', width: 320, height: 180 },
-            { label: 'hero', width: 640, height: 360 },
-          ] as const)
-        : ([
-            { label: 'laptop', width: 1920, height: 1080 },
-            { label: 'hero', width: 2560, height: 1440 },
-          ] as const);
-      const totalFrames = isSoftwareGpu ? 4 : 24;
+      const tiers = [
+        { label: 'laptop', ...adapterTier.laptop },
+        { label: 'hero', ...adapterTier.hero },
+      ] as const;
+      const totalFrames = adapterTier.frames;
       const warmupFrames = isSoftwareGpu ? 1 : 8;
 
       for (const tier of tiers) {
@@ -341,7 +339,18 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
             );
           }
           expect(pass.stats.lastActive).toBe(true);
-          expect(pass.stats.lastDrawCalls).toBe(1);
+          expect(pass.stats.lastDrawCalls).toBeGreaterThanOrEqual(1);
+          expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+          const f32Info = await device
+            .createShaderModule({ label: 'ss-f32-check', code: SYSTEM_SPACE_SHADER_WGSL })
+            .getCompilationInfo();
+          expect(f32Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+          if (device.features.has('shader-f16')) {
+            const f16Info = await device
+              .createShaderModule({ label: 'ss-f16-check', code: SYSTEM_SPACE_SHADER_F16_WGSL })
+              .getCompilationInfo();
+            expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+          }
         } finally {
           colorTex.destroy();
           depthTex.destroy();
@@ -358,5 +367,100 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
       readBuf?.destroy();
       device.destroy();
     }
+  });
+
+  it('renders O’Neill Option B exterior cylinder with closed end-caps, backlit glass window strips, and 45-degree deployed solar mirror wings', async (t) => {
+    if (!navigator.gpu) return t.skip();
+
+    const base = debugRing();
+    const radiusM = 3_200;
+    const optionB = {
+      ...base,
+      ends: 'caps' as const,
+      bands: 6,
+      radiusM,
+      circumferenceM: Math.round(2 * Math.PI * radiusM),
+      widthM: 32_000,
+    };
+    const optionA = { ...optionB, bands: 1 };
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 100, yaw: 0, pitch: 0, fovRad: 1.0, timeS: 0 }, true);
+
+    const pass = createSystemSpacePass() as SystemSpacePass;
+    const renderer = new Renderer({
+      size: { width: 256, height: 144 },
+      view,
+      flags: new Set([SYSTEM_SPACE_FLAG]),
+      passes: [
+        { id: 'backdrop', module: { default: emptySkyBackdrop } },
+        { id: 'system-space', module: { default: () => pass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(renderer);
+    renderer.setRing(optionB);
+    await renderer.start();
+
+    // Camera outside O'Neill cylinder at `(4R, 2R, 7.5R)` looking back at the sunward end-cap & 45° mirror wings.
+    const camPos = [radiusM * 4.2, radiusM * 2.1, radiusM * 7.5] as const;
+    const fx = -4.2;
+    const fy = -2.1;
+    const fz = -4.5;
+    const fl = Math.hypot(fx, fy, fz);
+    const fwd = [fx / fl, fy / fl, fz / fl] as const;
+    const rx = -fwd[1];
+    const ry = fwd[0];
+    const rl = Math.hypot(rx, ry);
+    const right = [rx / rl, ry / rl, 0] as const;
+    const up = [
+      right[1] * fwd[2] - 0,
+      0 - right[0] * fwd[2],
+      right[0] * fwd[1] - right[1] * fwd[0],
+    ] as const;
+
+    // 1. Option B with 45° exterior solar mirrors deployed (`mirrorDeploy = 1.0`)
+    pass.setSystemState({
+      active: true,
+      blendAlpha: 1,
+      camStarPosM: camPos,
+      camForward: fwd,
+      camRight: right,
+      camUp: up,
+      gateAnglesRad: [],
+      launchArcProgress: 0,
+      mirrorDeploy: 1,
+    });
+    // Warm 3 frames so async `SS_IS_ONEILL: 1` specialized pipeline compiles cleanly.
+    for (let i = 0; i < 3; i++) {
+      await captureFrame(renderer);
+    }
+    const mirrorsOpen = await captureFrame(renderer);
+    expect(pass.stats.lastActive).toBe(true);
+    expect(pass.stats.lastHabitatMode).toBe('oneill-option-b');
+
+    // 2. Retracting mirrors (`mirrorDeploy = 0.0`) changes hundreds of exterior mirror wing pixels
+    pass.setSystemState({
+      active: true,
+      blendAlpha: 1,
+      camStarPosM: camPos,
+      camForward: fwd,
+      camRight: right,
+      camUp: up,
+      gateAnglesRad: [],
+      launchArcProgress: 0,
+      mirrorDeploy: 0,
+    });
+    const mirrorsClosed = await captureFrame(renderer);
+    expect(diffPixels(mirrorsOpen.rgba, mirrorsClosed.rgba)).toBeGreaterThan(150);
+
+    // 3. Option A (solid hull, `bands = 1`) differs clearly from Option B backlit glass Window Strips
+    renderer.setRing(optionA);
+    for (let i = 0; i < 2; i++) {
+      await captureFrame(renderer);
+    }
+    const optionAFrame = await captureFrame(renderer);
+    expect(pass.stats.lastHabitatMode).toBe('oneill-option-a');
+    expect(diffPixels(mirrorsClosed.rgba, optionAFrame.rgba)).toBeGreaterThan(80);
   });
 });

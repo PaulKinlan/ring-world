@@ -3,8 +3,13 @@ import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attachAtlasStore, bindAtlasChannel } from './boot.ts';
-import { createAtlasStore } from './store.ts';
-import { validateAtlasRecord } from './validate.ts';
+import { createAtlasStore, MAX_PENDING_RINGS } from './store.ts';
+import {
+  MAX_ATLAS_ENTRIES,
+  MAX_ATLAS_WAYPOINT_LABEL_LEN,
+  readRingSummary,
+  validateAtlasRecord,
+} from './validate.ts';
 
 function makeSnapshot(ringKeyStr: string, entriesCount = 1, label = 'Camp'): AtlasSnapshot {
   const entries: AtlasEntry[] = [];
@@ -413,8 +418,9 @@ describe('atlas-store Node guards', () => {
     );
 
     // Wait for initial load(keyA).
-    await new Promise((r) => setTimeout(r, 10));
-    expect(sent).toEqual([null]);
+    await vi.waitFor(() => {
+      expect(sent).toEqual([null]);
+    });
 
     // Malformed ring-change payload (missing spec) must be ignored cleanly.
     for (const fn of ringListeners) fn({} as { spec: RingSpec });
@@ -422,14 +428,16 @@ describe('atlas-store Node guards', () => {
 
     // Switch A -> B: consumes initialSnapshots.get(keyB) and saves it once load(B) returns null.
     for (const fn of ringListeners) fn({ spec: specB });
-    await new Promise((r) => setTimeout(r, 15));
-    expect(sent).toEqual([null, null]);
+    await vi.waitFor(() => {
+      expect(sent).toEqual([null, null]);
+    });
 
     // Teardown isolates throwing offRing and still closes DB after flush.
     throwOffRing = true;
     expect(() => stop()).not.toThrow();
-    await new Promise((r) => setTimeout(r, 15));
-    expect(fake.closedCount()).toBe(1);
+    await vi.waitFor(() => {
+      expect(fake.closedCount()).toBe(1);
+    });
 
     // Verify bindAtlasChannel never turns throwing sendLoadAtlas / nullish snapshot into unhandled rejection.
     const badBinding = bindAtlasChannel(
@@ -462,5 +470,187 @@ describe('atlas-store Node guards', () => {
     );
     await expect(badBinding.ready).resolves.toBeNull();
     expect(() => badBinding.stop()).not.toThrow();
+  });
+
+  it('enforces Object.hasOwn, array/label bounds, pending-map cap, and throwing eventTarget/onRingChange isolation', async () => {
+    const key = '1:5555555555555555:hardening';
+    const snap = makeSnapshot(key, 1, 'Clean');
+
+    // Prototype-inherited top-level or nested fields must be rejected.
+    const inheritedRec = Object.create({
+      version: ATLAS_VERSION,
+      ringKey: key,
+      savedAtMs: 100,
+      snapshot: snap,
+    });
+    expect(await validateAtlasRecord(inheritedRec, key)).toEqual({
+      ok: false,
+      info: { reason: 'unknown-version' },
+    });
+    expect(readRingSummary(inheritedRec)).toBeNull();
+
+    const inheritedPos = Object.create({ ts0: 0, s: 1, u: 2, h: 3 });
+    const badPosSnap = {
+      ...snap,
+      entries: [{ ...snap.entries[0], pos: inheritedPos }],
+    };
+    expect(
+      await validateAtlasRecord(
+        { version: ATLAS_VERSION, ringKey: key, savedAtMs: 100, snapshot: badPosSnap },
+        key,
+      ),
+    ).toEqual({ ok: false, info: { reason: 'invalid-entry' } });
+
+    // Oversized or control-char waypoint labels must be rejected.
+    const longLabelSnap = makeSnapshot(key, 1, 'x'.repeat(MAX_ATLAS_WAYPOINT_LABEL_LEN + 1));
+    expect(
+      await validateAtlasRecord(
+        { version: ATLAS_VERSION, ringKey: key, savedAtMs: 100, snapshot: longLabelSnap },
+        key,
+      ),
+    ).toEqual({ ok: false, info: { reason: 'invalid-waypoint' } });
+
+    const ctrlLabelSnap = makeSnapshot(key, 1, 'Camp\r\n\u0007');
+    expect(
+      await validateAtlasRecord(
+        { version: ATLAS_VERSION, ringKey: key, savedAtMs: 100, snapshot: ctrlLabelSnap },
+        key,
+      ),
+    ).toEqual({ ok: false, info: { reason: 'invalid-waypoint' } });
+
+    // Oversized entries array exceeds MAX_ATLAS_ENTRIES and fails fast in validateAtlasRecord & readRingSummary.
+    const fakeHugeEntries = new Array(MAX_ATLAS_ENTRIES + 1);
+    const hugeRec = {
+      version: ATLAS_VERSION,
+      ringKey: key,
+      savedAtMs: 100,
+      snapshot: { ...snap, entries: fakeHugeEntries },
+    };
+    expect(await validateAtlasRecord(hugeRec, key)).toEqual({
+      ok: false,
+      info: { reason: 'invalid-snapshot' },
+    });
+    expect(readRingSummary(hugeRec)).toBeNull();
+
+    // Throwing addEventListener, empty dbName fallback, array/inherited save(), and pending cap.
+    const fake = createControlledIdb();
+    const store = createAtlasStore({
+      dbName: '   ',
+      indexedDB: fake.idb,
+      debounceMs: 60_000,
+      eventTarget: {
+        addEventListener() {
+          throw new Error('addEventListener boom');
+        },
+        removeEventListener() {},
+      },
+    });
+    store.save([] as unknown as AtlasSnapshot);
+    store.save(Object.create({ ringKey: key }) as AtlasSnapshot);
+    expect(await store.load(key)).toBeNull();
+
+    // Evicts oldest pending entry beyond MAX_PENDING_RINGS.
+    for (let i = 0; i < MAX_PENDING_RINGS + 5; i++) {
+      store.save(makeSnapshot(`1:ring:${i}`, 1));
+    }
+    expect(await store.load('1:ring:0')).toBeNull();
+    expect(await store.load(`1:ring:${MAX_PENDING_RINGS + 4}`)).not.toBeNull();
+    store.dispose();
+
+    // attachAtlasStore isolates throwing onRingChange registration and rejects array/inherited snapshots.
+    const sent: Array<AtlasSnapshot | null> = [];
+    const atlasListeners = new Set<(msg: { snapshot: AtlasSnapshot }) => void>();
+    const specA = makeMinimalSpec(99n);
+    const keyA = ringKey(specA);
+    const stop = attachAtlasStore(
+      {
+        spec: specA,
+        sim: {
+          on(type: string, fn: (msg: { snapshot: AtlasSnapshot }) => void) {
+            if (type === 'atlas') atlasListeners.add(fn);
+            return () => atlasListeners.delete(fn);
+          },
+          send(msg: { type: string; snapshot: AtlasSnapshot | null }) {
+            if (msg.type === 'loadAtlas') sent.push(msg.snapshot);
+          },
+        } as never,
+        onRingChange() {
+          throw new Error('onRingChange boom');
+        },
+      } as never,
+      {
+        indexedDB: fake.idb,
+        debounceMs: 60_000,
+        eventTarget: null,
+        initialSnapshot: Object.create({ ringKey: keyA }) as AtlasSnapshot,
+      },
+    );
+    await vi.waitFor(() => {
+      expect(sent).toEqual([null]);
+    });
+    for (const fn of atlasListeners) {
+      fn({ snapshot: Object.create({ ringKey: keyA }) as AtlasSnapshot });
+      fn({ snapshot: [] as unknown as AtlasSnapshot });
+    }
+    expect(() => stop()).not.toThrow();
+
+    // C1 control chars in waypoint labels & sparse array holes in entries/waypoints/visitedSectors rejected.
+    const c1Snap = makeSnapshot(key, 1, 'Camp\u0085West');
+    expect(
+      await validateAtlasRecord(
+        { version: ATLAS_VERSION, ringKey: key, savedAtMs: 100, snapshot: c1Snap },
+        key,
+      ),
+    ).toEqual({ ok: false, info: { reason: 'invalid-waypoint' } });
+
+    const sparseEntries = new Array(1);
+    expect(
+      await validateAtlasRecord(
+        {
+          version: ATLAS_VERSION,
+          ringKey: key,
+          savedAtMs: 100,
+          snapshot: { ...snap, entries: sparseEntries },
+        },
+        key,
+        null as unknown as Parameters<typeof validateAtlasRecord>[2],
+      ),
+    ).toEqual({ ok: false, info: { reason: 'invalid-entry' } });
+
+    // Null/array opts & non-IDBFactory objects do not crash createAtlasStore, bindAtlasChannel, or attachAtlasStore.
+    const nullOptsStore = createAtlasStore(
+      null as unknown as Parameters<typeof createAtlasStore>[0],
+    );
+    expect(await nullOptsStore.load(key)).toBeNull();
+    nullOptsStore.dispose();
+
+    const badIdbStore = createAtlasStore({
+      dbName: 'bad\u0007name',
+      debounceMs: 1e15,
+      indexedDB: {} as unknown as IDBFactory,
+      eventTarget: null,
+    });
+    expect(await badIdbStore.rings()).toEqual([]);
+    badIdbStore.dispose();
+
+    const throwOnAtlasBinding = bindAtlasChannel(
+      {
+        onAtlas() {
+          throw new Error('onAtlas boom');
+        },
+        sendLoadAtlas() {},
+      },
+      keyA,
+      {
+        load: async () => null,
+        save() {},
+        rings: async () => [],
+        flush: async () => {},
+        dispose() {},
+      },
+      null as unknown as Parameters<typeof bindAtlasChannel>[3],
+    );
+    await expect(throwOnAtlasBinding.ready).resolves.toBeNull();
+    expect(() => throwOnAtlasBinding.stop()).not.toThrow();
   });
 });

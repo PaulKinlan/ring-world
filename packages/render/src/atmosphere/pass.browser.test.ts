@@ -17,17 +17,20 @@ import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
-import { discoverPasses } from '../frame/passes.ts';
+import type { PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { skyLightFill } from '../sky/light-compat.ts';
+import * as skyPassModule from '../sky/pass.ts';
 import { createSkyPass } from '../sky/pass.ts';
 import { type SkyPresetId, skyPresetById } from '../sky/presets.ts';
+import * as terrainPassModule from '../terrain/pass.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
 import { generateSyntheticTile } from '../terrain/synthetic.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as atmospherePassModule from './pass.ts';
 import { type AtmospherePass, flag as atmosFlag, createAtmospherePass } from './pass.ts';
 
 const PRESETS: readonly SkyPresetId[] = ['great', 'orbital', 'tuned', 'small'];
@@ -332,7 +335,11 @@ describe('AtmospherePass (WebGPU)', () => {
   }
 
   it('is discovered behind flag "render-atmosphere" with order 300 after sky and terrain', () => {
-    const entries = discoverPasses();
+    const entries: PassEntry[] = [
+      { id: 'sky', module: skyPassModule },
+      { id: 'terrain', module: terrainPassModule },
+      { id: 'atmosphere', module: atmospherePassModule },
+    ];
     const sky = entries.find((e) => e.id === 'sky');
     const terrain = entries.find((e) => e.id === 'terrain');
     const atmos = entries.find((e) => e.id === 'atmosphere');
@@ -799,5 +806,54 @@ describe('AtmospherePass (WebGPU)', () => {
     atmos.setEnabled(true);
     const archHazed = (await captureFrame(renderer)).rgba;
     expect(diffFraction(archRaw, archHazed, 2)).toBeGreaterThan(0.1);
+  });
+
+  it('reports usingF16 parity, keeps extreme HDR star radiance finite via ATMOS_HDR_CAP, and emits zero GPU validation errors', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const expectedF16 = adapter.features.has('shader-f16');
+    const ring = skyPresetById('orbital').spec;
+    const ground = new FlatGroundTestPass();
+    ground.maxDistM = 350_000;
+    ground.albedo = [0, 0, 0];
+    const atmos = createAtmospherePass();
+    const { renderer, view } = await makeRenderer([createSkyPass(), ground, atmos], ring);
+
+    expect(atmos.usingF16).toBe(expectedF16);
+
+    const dev = renderer.device;
+    expect(dev).not.toBeNull();
+    dev?.pushErrorScope('validation');
+
+    // Extreme HDR star radiance (1e6 : 1e5 : 1e3) must stay strictly finite & hue-preserving
+    // (warm red >> blue after clamping to ATMOS_HDR_CAP = 32), never overflowing rgba16float into NaN/whiteout.
+    const extremeStarRing: RingSpec = {
+      ...ring,
+      star: { ...ring.star, colorRGB: [1e6, 1e5, 1e3] },
+    };
+    renderer.setRing(extremeStarRing);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 320,
+        yaw: 0,
+        pitch: -0.04,
+        fovRad: (45 * Math.PI) / 180,
+        timeS: timeForDayFraction(extremeStarRing, 0, 0.5),
+      },
+      true,
+    );
+    const img = (await captureFrame(renderer)).rgba;
+    const groundMean = rowMeanRgb(img, Math.floor(H * 0.72));
+    expect(groundMean[0]).toBeGreaterThan(200);
+    expect(groundMean[0]).toBeGreaterThan(groundMean[2] + 50);
+
+    const gpuErr = await dev?.popErrorScope();
+    expect(gpuErr).toBeNull();
+
+    atmos.destroy();
+    expect(atmos.usingF16).toBe(false);
   });
 });

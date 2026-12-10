@@ -2,11 +2,13 @@
 import { PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { formatPostcardClock } from '../postcard/compose.ts';
 import {
   createWorkerFrameCapture,
   type WorkerFrameCaptureHandle,
 } from '../postcard/worker-capture.ts';
 import { tAt, timeForT } from '../world.ts';
+import { resolvePhotoModeSceneGuide } from './flavor.ts';
 import { exportPhotoPostcard } from './postcard.ts';
 import {
   clampTimelapseSpeed,
@@ -29,6 +31,7 @@ export interface PhotoModeController {
   setSpeed(speed: number): void;
   setGuide(guide: PhotoModeGuide): void;
   setHideHud(hideHud: boolean): void;
+  applyBestLight(): void;
   exportPostcard(): Promise<boolean>;
   stop(): void;
 }
@@ -88,14 +91,20 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
   const mountUi = safeOpts.mountUi ?? true;
 
   let currentSpec = app?.spec;
-  const initialT = currentSpec
-    ? (() => {
-        const v = readViewPose(app, currentSpec);
-        return wrapDayFraction(tAt(currentSpec, v.pos, v.timeS));
-      })()
-    : wrapDayFraction(app?.address?.t ?? 0.38);
+  const initialPose = currentSpec ? readViewPose(app, currentSpec) : null;
+  const initialT =
+    currentSpec && initialPose
+      ? wrapDayFraction(tAt(currentSpec, initialPose.pos, initialPose.timeS))
+      : wrapDayFraction(app?.address?.t ?? 0.38);
+  const initialGuide = resolvePhotoModeSceneGuide(currentSpec, initialPose?.pos);
 
-  let state: PhotoModeState = createInitialPhotoModeState(initialT);
+  let state: PhotoModeState = {
+    ...createInitialPhotoModeState(initialT),
+    sceneLabel: initialGuide.label,
+    sceneTip: initialGuide.tip,
+    recommendedT: initialGuide.recommendedT,
+    recommendedGuide: initialGuide.recommendedGuide,
+  };
   let stopped = false;
   let addedCleanClass = false;
   const addedUiCleanEls = new Set<Element>();
@@ -209,6 +218,35 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
     safeObsEvent('photo-mode.timelapse', { speed: clamped });
   };
 
+  const scenePatchFor = (
+    spec: RingSpec | undefined,
+    pos?: { ts0: number; s: number } | null,
+  ): Pick<PhotoModeState, 'sceneLabel' | 'sceneTip' | 'recommendedT' | 'recommendedGuide'> => {
+    const g = resolvePhotoModeSceneGuide(spec, pos);
+    return {
+      sceneLabel: g.label,
+      sceneTip: g.tip,
+      recommendedT: g.recommendedT,
+      recommendedGuide: g.recommendedGuide,
+    };
+  };
+
+  const applyBestLight = (): void => {
+    if (stopped) return;
+    const pose = currentSpec ? readViewPose(app, currentSpec) : null;
+    const g = resolvePhotoModeSceneGuide(currentSpec, pose?.pos);
+    updateState({
+      guide: g.recommendedGuide,
+      sceneLabel: g.label,
+      sceneTip: g.tip,
+      recommendedT: g.recommendedT,
+      recommendedGuide: g.recommendedGuide,
+    });
+    applyDayFraction(g.recommendedT);
+    const clock = formatPostcardClock(g.recommendedT) || '00:00';
+    ui?.setStatus(`Framed ${g.label} best light (${clock}).`);
+  };
+
   const setActive = (nextActive: boolean): void => {
     if (stopped) return;
     const next = Boolean(nextActive);
@@ -216,7 +254,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
     if (next && currentSpec) {
       const v = readViewPose(app, currentSpec);
       const tNow = wrapDayFraction(tAt(currentSpec, v.pos, v.timeS));
-      updateState({ active: true, dayFraction: tNow });
+      updateState({ active: true, dayFraction: tNow, ...scenePatchFor(currentSpec, v.pos) });
     } else {
       updateState({ active: next });
     }
@@ -278,6 +316,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
       onSetSpeed: applySpeed,
       onSetGuide: (guide) => updateState({ guide }),
       onSetHideHud: (hideHud) => updateState({ hideHud }),
+      onApplyBestLight: applyBestLight,
       onExport: () => void exportPostcardNow(),
       onClose: () => setActive(false),
     });
@@ -307,8 +346,11 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
         return;
       }
       const nextT = wrapDayFraction(tAt(currentSpec, m.pos, m.timeS));
-      if (Math.abs(nextT - state.dayFraction) >= 0.0005) {
-        updateState({ dayFraction: nextT });
+      const scene = scenePatchFor(currentSpec, m.pos);
+      const sceneChanged =
+        scene.sceneLabel !== state.sceneLabel || scene.sceneTip !== state.sceneTip;
+      if (Math.abs(nextT - state.dayFraction) >= 0.0005 || sceneChanged) {
+        updateState({ dayFraction: nextT, ...scene });
       }
     });
   } catch {
@@ -321,7 +363,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
       if (stopped || !next || !next.spec) return;
       currentSpec = next.spec;
       const tNow = wrapDayFraction(tAt(next.spec, next.spawn, next.timeS));
-      updateState({ dayFraction: tNow });
+      updateState({ dayFraction: tNow, ...scenePatchFor(next.spec, next.spawn) });
     });
   } catch {
     offRing = undefined;
@@ -344,6 +386,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
     setHideHud(hideHud: boolean) {
       updateState({ hideHud });
     },
+    applyBestLight,
     exportPostcard: exportPostcardNow,
     stop() {
       if (stopped) return;

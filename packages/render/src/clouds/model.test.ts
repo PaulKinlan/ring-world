@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   aboveLevel,
+  CLOUD_CYLINDER_MAX_TOP_FRAC,
   CLOUD_EMPTY_CLOUD_MAX_JUMP_M,
   CLOUD_EMPTY_FAST_MAX_JUMP_M,
   CLOUD_FLY_MAX_DISTANCE_M,
@@ -17,6 +18,7 @@ import {
   cloudShadowMatrix,
   coverageRemap,
   type DensityField,
+  fitCloudLayerToRadius,
   heightAboveFloor,
   heightProfile,
   henyeyGreenstein,
@@ -545,7 +547,8 @@ describe('clouds lifecycle and non-finite guards (#705)', () => {
     expect(pass.stats.active).toBe(true);
     expect(pass.stats.quarterWidth).toBeGreaterThan(0);
     expect(clearCalls).toBe(2);
-    expect(scissorCalls).toBe(1);
+    // applySharedColorViewport full scissor + horizon clip scissor when pitch = 0 (< fullH).
+    expect(scissorCalls).toBe(2);
     expect(drawIndirectCalls).toBe(1);
     expect(drawDirectCalls).toBe(0);
 
@@ -723,7 +726,8 @@ describe('clouds lifecycle and non-finite guards (#705)', () => {
       expect(computePasses).toBe(computeAfterPre);
       expect(renderPasses).toBe(0);
       expect(sharedViewportCalls).toBe(1);
-      expect(sharedScissorCalls).toBe(2);
+      // applySharedColorViewport full scissor + horizon clip scissor + finally restore.
+      expect(sharedScissorCalls).toBe(3);
       expect(sharedDrawIndirectCalls).toBe(1);
 
       // Un-prepared frameSeq without sharedColorPass falls back to running compute + standalone pass.
@@ -1006,5 +1010,32 @@ describe('cloudMarchStepConfig & grazing empty-space stride caps (#1207)', () =>
     const bad = cloudHorizonRange(Number.NaN, Number.NaN, Number.NaN);
     expect(bad.maxDistM).toBe(CLOUD_MAX_DISTANCE_M);
     expect(bad.weatherExtentM).toBe(160_000);
+  });
+
+  it('scales cloud baseM/topM proportionally inside compact O’Neill cylinders while leaving Rama & open rings bit-exact', () => {
+    const out = { baseM: 0, topM: 0 };
+
+    // Open rings & Rama (R = 8,000 m => 0.5 * R = 4,000 m == STAND_IN_LAYER.topM): bit-exact unchanged.
+    for (const r of [8_000, 200_000, SMALL_RING_R, GREAT_RING_R]) {
+      fitCloudLayerToRadius(STAND_IN_LAYER.baseM, STAND_IN_LAYER.topM, r, out);
+      expect(out.baseM).toBe(STAND_IN_LAYER.baseM);
+      expect(out.topM).toBe(STAND_IN_LAYER.topM);
+    }
+
+    // Island Three (R = 3,200 m): scales 1,500..4,000 m proportionally to 600..1,600 m (<= 0.5 * R),
+    // clearing the central axial corridor (h = 2,200 m) instead of filling the spin axis with fog.
+    fitCloudLayerToRadius(STAND_IN_LAYER.baseM, STAND_IN_LAYER.topM, 3_200, out);
+    expect(out.topM).toBeCloseTo(3_200 * CLOUD_CYLINDER_MAX_TOP_FRAC, 6);
+    expect(out.baseM).toBeCloseTo(600, 6);
+    expect(out.topM).toBeLessThan(2_200);
+    expect(out.baseM / out.topM).toBeCloseTo(STAND_IN_LAYER.baseM / STAND_IN_LAYER.topM, 6);
+
+    // Invalid / degenerate inputs pass through unchanged without producing NaN.
+    fitCloudLayerToRadius(1_500, 4_000, 0, out);
+    expect(out.baseM).toBe(1_500);
+    expect(out.topM).toBe(4_000);
+    fitCloudLayerToRadius(1_500, 4_000, Number.NaN, out);
+    expect(out.baseM).toBe(1_500);
+    expect(out.topM).toBe(4_000);
   });
 });

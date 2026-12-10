@@ -1,18 +1,30 @@
 import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { RingCairnLog, RingEchoStoneLog, RingMarkingLog } from '@arcward/sim';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachSharedWorldSync, SHARED_WORLD_SYNC_EVENT } from './boot.ts';
 import { createSharedWorldSyncClient, type SharedWorldRejectedOp } from './client.ts';
-import { createSharedWorldStoreBridge } from './store-bridge.ts';
 import {
+  applyRemoteOpToCairnLog,
+  applyRemoteOpToMarkingLog,
+  createSharedWorldStoreBridge,
+  type SharedWorldOptimisticRollback,
+} from './store-bridge.ts';
+import {
+  classifySharedWorldStrip,
   isSharedWorldPathname,
   neighborRegionCoords,
+  normalizeSharedWorldGenerator,
   regionCoordForPos,
+  resolveSharedWorldOptionBPairCount,
+  SHARED_WORLD_MAX_REGION_COORD,
   SHARED_WORLD_REGION_EDGE_M,
   type SharedWorldOpRecord,
   type SharedWorldOpSubmission,
+  type SharedWorldRegionHandoffEvent,
   type SharedWorldSyncStatus,
+  wrapSharedWorldAbsS,
 } from './types.ts';
 
 const SMALL_CIRC_M = 262_144; // exact CIRC_QUANTUM_M = 128 * 2048 m
@@ -821,5 +833,799 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
 
     bridge.stop();
     client.stop();
+  });
+
+  it('triggers eager multi-region handoff pulls, prunes distant cursors, and handles in-flight resyncs across s = 0 / C', async () => {
+    const pulledRegions: string[] = [];
+    const handoffs: SharedWorldRegionHandoffEvent[] = [];
+    const gateHold: { release: (() => void) | null } = { release: null };
+    let firstPullGate: Promise<void> | null = new Promise<void>((resolve) => {
+      gateHold.release = resolve;
+    });
+
+    const fetchMock: typeof fetch = async (input) => {
+      const u = new URL(String(input));
+      const m = u.pathname.match(/\/region\/(-?\d+)\/(-?\d+)$/);
+      const rs = Number(m?.[1] ?? 0);
+      const ru = Number(m?.[2] ?? 0);
+      pulledRegions.push(`${rs}:${ru}`);
+      if (firstPullGate && rs === 0 && ru === 0) {
+        const gate = firstPullGate;
+        firstPullGate = null;
+        await gate;
+      }
+      return new Response(
+        JSON.stringify({
+          ringKey: 'amber-hollow',
+          region: { rs, ru, edgeM: SHARED_WORLD_REGION_EDGE_M },
+          since: 0,
+          nextSeq: 1,
+          hasMore: false,
+          ops: [],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const client = createSharedWorldSyncClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      sharedMode: true,
+      maxTrackedCursors: 4,
+      pollIntervalMs: 60_000,
+      fetchFn: fetchMock,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+      onRegionHandoff: (ev) => handoffs.push(ev),
+    });
+
+    // Initial position in region (0, 0) center — no handoff yet.
+    client.setPosition(makePos(1000, 1000));
+    expect(handoffs).toHaveLength(0);
+
+    // Start client -> kicks off initial pull for (0, 0), paused at gate.
+    client.start();
+    // While initial pull is in-flight, step near the s = 0 / C wrap border (rs=0 + neighbor rs=127)!
+    client.setPosition(makePos(50, 1000));
+    expect(handoffs).toHaveLength(1);
+    expect(handoffs[0]?.enteredRegions).toEqual([{ rs: 127, ru: 0 }]);
+
+    // Release gate -> in-flight syncNow drains pending handoff resync and pulls (127:0) automatically!
+    gateHold.release?.();
+    await vi.waitFor(() => expect(pulledRegions).toContain('127:0'), {
+      interval: 1,
+      timeout: 5_000,
+    });
+    expect(client.telemetry().handoffCount).toBe(1);
+
+    // Traverse 6 distinct regions -> trackedCursors stays strictly bounded <= maxTrackedCursors (4).
+    for (let idx = 1; idx <= 6; idx++) {
+      client.setPosition(makePos(idx * 2048 + 1000, 1000));
+      await client.syncNow();
+    }
+    expect(client.telemetry().trackedCursors).toBeLessThanOrEqual(4);
+    expect(client.status().activeRegions).toEqual([{ rs: 6, ru: 0 }]);
+
+    client.stop();
+  });
+
+  it('honors Retry-After, records retry/exhausted/evicted telemetry, and rolls back rejected optimistic store ops', async () => {
+    let clock = 50_000;
+    let retryHits = 0;
+    const rejected: SharedWorldRejectedOp[] = [];
+    const rollbacks: SharedWorldOptimisticRollback[] = [];
+
+    const fetchMock: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as SharedWorldOpSubmission;
+      if (body.entityId === 'cairn-403') {
+        return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403 });
+      }
+      if (body.entityId === 'echo-exhaust') {
+        retryHits += 1;
+        return new Response(JSON.stringify({ error: 'busy' }), {
+          status: 429,
+          headers: { 'Retry-After': '3' },
+        });
+      }
+      if (body.entityId === 'mark-ok') {
+        return new Response(JSON.stringify({ ok: true, duplicate: false }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ error: 'retry' }), { status: 503 });
+    };
+
+    const cairnLog = new RingCairnLog('amber-hollow');
+    const echoLog = new RingEchoStoneLog('amber-hollow');
+    const markingLog = new RingMarkingLog('amber-hollow');
+    const cairnSave = vi.fn();
+    const echoSave = vi.fn();
+
+    const client = createSharedWorldSyncClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      sharedMode: true,
+      maxPendingOps: 3,
+      maxAttempts: 2,
+      baseBackoffMs: 500,
+      fetchFn: fetchMock,
+      now: () => clock,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+      onOpRejected: (info) => rejected.push(info),
+    });
+
+    const bridge = createSharedWorldStoreBridge(client, {
+      circumferenceM: () => SMALL_CIRC_M,
+      authorId: 'guest:local-1',
+      cairns: { log: cairnLog, store: { save: cairnSave } },
+      echoStones: { log: echoLog, store: { save: echoSave } },
+      markings: { log: markingLog },
+      onRollback: (info) => rollbacks.push(info),
+    });
+
+    const pos = makePos(4200, 100);
+    const cEvict = cairnLog.applyPlace(
+      pos,
+      'trail',
+      VALID_PHRASE,
+      10,
+      SMALL_CIRC_M,
+      'guest:local-1',
+      'cairn-evict',
+      undefined,
+      false,
+    );
+    const cForbidden = cairnLog.applyPlace(
+      pos,
+      'trail',
+      VALID_PHRASE,
+      11,
+      SMALL_CIRC_M,
+      'guest:local-1',
+      'cairn-403',
+      undefined,
+      false,
+    );
+    const eExhaust = echoLog.applyPlace(
+      pos,
+      'crystal',
+      'welcome',
+      VALID_PHRASE,
+      12,
+      SMALL_CIRC_M,
+      'guest:local-1',
+      'echo-exhaust',
+      undefined,
+      false,
+    );
+    const mOk = markingLog.applyStamp(
+      pos,
+      [0, 1, 0],
+      [1, 0, 0],
+      0.5,
+      'glyph-star',
+      'ochre',
+      false,
+      13,
+      SMALL_CIRC_M,
+      'guest:local-1',
+      'mark-ok',
+    );
+
+    // Enqueue 4 ops into maxPendingOps=3 -> cairn-evict is evicted & immediately rolled back!
+    expect(bridge.pushCairnOp(cEvict.op)).toBe(true);
+    expect(bridge.pushCairnOp(cForbidden.op)).toBe(true);
+    expect(bridge.pushEchoStoneOp(eExhaust.op)).toBe(true);
+    expect(bridge.pushMarkingOp(mOk.op)).toBe(true);
+
+    expect(cairnLog.get('cairn-evict')).toBeNull();
+    expect(client.telemetry().evictedCount).toBe(1);
+    expect(rollbacks[0]?.kind).toBe('evicted');
+    expect(rollbacks[0]?.rolledBack).toBe(true);
+
+    // Flush 1: cairn-403 permanently rejected -> rolled back; echo-exhaust gets 429 Retry-After: 3s; mark-ok acked!
+    const f1 = await client.flushQueue();
+    expect(f1).toEqual({ sent: 1, failed: 2, remaining: 1 });
+    expect(cairnLog.get('cairn-403')).toBeNull();
+    expect(markingLog.get('mark-ok')?.stampId).toBe('glyph-star');
+    expect(client.telemetry().retryCount).toBe(1);
+    expect(client.telemetry().lastRetryDelayMs).toBe(3_000);
+    expect(bridge.pendingOptimisticCount()).toBe(1);
+
+    // After 1s (< Retry-After 3s), echo-exhaust is NOT retried yet.
+    clock += 1_000;
+    expect((await client.flushQueue()).failed).toBe(0);
+    expect(retryHits).toBe(1);
+
+    // After 3s total, 2nd attempt hits maxAttempts=2 -> exhausted & rolled back cleanly!
+    clock += 2_000;
+    const f2 = await client.flushQueue();
+    expect(f2).toEqual({ sent: 0, failed: 1, remaining: 0 });
+    expect(retryHits).toBe(2);
+    expect(echoLog.get('echo-exhaust')).toBeNull();
+    expect(echoSave).toHaveBeenCalledTimes(1);
+    expect(client.telemetry().exhaustedCount).toBe(1);
+    expect(client.telemetry().rejectedCount).toBe(3);
+    expect(client.telemetry().sentCount).toBe(1);
+    expect(bridge.rollbackCount()).toBe(3);
+    expect(bridge.pendingOptimisticCount()).toBe(0);
+    expect(rejected.map((r) => r.kind)).toEqual(['evicted', 'permanent', 'exhausted']);
+
+    bridge.stop();
+    client.stop();
+  });
+
+  it('normalizes >= 24 built-in generators, O’Neill Option B 3L+3W strips (even 6, odd 3, defaulted oneill-banded-v1), and propagates habitat across ring changes', () => {
+    const generators = listWorldGenerators();
+    expect(generators.length).toBeGreaterThanOrEqual(24);
+    for (const gen of generators) {
+      expect(normalizeSharedWorldGenerator(gen.id)).toBe(gen.id);
+    }
+    expect(normalizeSharedWorldGenerator('  Future-Biome-V9  ')).toBe('future-biome-v9');
+    expect(normalizeSharedWorldGenerator(undefined)).toBe('ring-v1');
+
+    // Option B pair counts: even 6, odd 3, defaulted oneill-banded-v1 -> 3 pairs (3L+3W); Option A / open ring -> 0.
+    expect(resolveSharedWorldOptionBPairCount({ ends: 'caps', bands: 6 })).toBe(3);
+    expect(resolveSharedWorldOptionBPairCount({ ends: 'caps', bands: 3 })).toBe(3);
+    expect(
+      resolveSharedWorldOptionBPairCount({ ends: 'caps', generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(
+      resolveSharedWorldOptionBPairCount({
+        ends: 'caps',
+        bands: 1,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    expect(resolveSharedWorldOptionBPairCount({ ends: 'rim', generator: 'oneill-banded-v1' })).toBe(
+      0,
+    );
+
+    // Strip classification across wrap-safe multi-tile coordinates (20,480 m O'Neill cylinder -> 3,413.3 m per strip).
+    const oneillSpec = {
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+    };
+    expect(classifySharedWorldStrip(makePos(1_000, 0), oneillSpec)).toEqual({
+      surface: 'land-strip',
+      onWindow: false,
+      stripIndex: 1,
+      pairCount: 3,
+    });
+    expect(classifySharedWorldStrip(makePos(4_500, 0), oneillSpec)).toEqual({
+      surface: 'window-strip',
+      onWindow: true,
+      stripIndex: 1,
+      pairCount: 3,
+    });
+    // Multi-tile wrap: 10 full wraps + 4,500 m lands on the same Window Strip 1/3.
+    const hugeTs0 = Math.floor((10 * 20_480 + 4_500) / TILE_BASE_M);
+    const hugeRem = 10 * 20_480 + 4_500 - hugeTs0 * TILE_BASE_M;
+    expect(classifySharedWorldStrip({ ts0: hugeTs0, s: hugeRem, u: 0, h: 5 }, oneillSpec)).toEqual({
+      surface: 'window-strip',
+      onWindow: true,
+      stripIndex: 1,
+      pairCount: 3,
+    });
+    expect(
+      classifySharedWorldStrip(makePos(4_500, 0), {
+        ends: 'caps',
+        bands: 1,
+        circumferenceM: 20_480,
+      }).surface,
+    ).toBe('option-a-cylinder');
+    expect(
+      classifySharedWorldStrip(makePos(4_500, 0), {
+        ends: 'rim',
+        generator: 'sea-stacks-v1',
+        circumferenceM: SMALL_CIRC_M,
+      }).surface,
+    ).toBe('open-ring');
+
+    // attachSharedWorldSync propagates habitat metadata on boot & onRingChange, and emits zero events after stop().
+    const ringChangeCbs: ((next: AppRingUpdate) => void)[] = [];
+    const dispatched: SharedWorldSyncStatus[] = [];
+    const fakeEventDoc = {
+      dispatchEvent(ev: Event) {
+        dispatched.push((ev as CustomEvent<SharedWorldSyncStatus>).detail);
+        return true;
+      },
+    };
+    const app = {
+      spec: {
+        ...makeFakeSpec('island-three', 20_480),
+        ends: 'caps' as const,
+        bands: 3,
+        generator: 'oneill-banded-v1',
+      },
+      readLiveView: () => ({ tick: 1, pos: makePos(4_500, 0), look: [0, 0] as const }),
+      readCurrentView: () => null,
+      onRingChange: (cb: (next: AppRingUpdate) => void) => {
+        ringChangeCbs.push(cb);
+        return () => {
+          const idx = ringChangeCbs.indexOf(cb);
+          if (idx >= 0) ringChangeCbs.splice(idx, 1);
+        };
+      },
+    } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>;
+
+    const ctrl = attachSharedWorldSync(app, {
+      pathname: '/r/island-three',
+      eventDoc: fakeEventDoc,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+    });
+    expect(ctrl.habitat()).toEqual({
+      generator: 'oneill-banded-v1',
+      ends: 'caps',
+      optionBPairCount: 3,
+    });
+    expect(ctrl.status().stripSurface).toBe('window-strip');
+    expect(ctrl.status().generator).toBe('oneill-banded-v1');
+    expect(ctrl.status().optionBPairCount).toBe(3);
+
+    for (const cb of [...ringChangeCbs]) {
+      cb({
+        spec: {
+          ...makeFakeSpec('basalt-steppe', SMALL_CIRC_M),
+          ends: 'rim',
+          generator: 'obsidian-steppes-v1',
+        },
+        spawn: makePos(1_000, 0),
+      } as unknown as AppRingUpdate);
+    }
+    expect(ctrl.habitat()).toEqual({
+      generator: 'obsidian-steppes-v1',
+      ends: 'rim',
+      optionBPairCount: 0,
+    });
+    expect(ctrl.status().stripSurface).toBe('open-ring');
+
+    const countBeforeStop = dispatched.length;
+    ctrl.stop();
+    expect(ringChangeCbs).toHaveLength(0);
+    expect(dispatched.length).toBe(countBeforeStop);
+  });
+
+  it('backs off region pulls with Retry-After, deduplicates passive lifecycle events via WeakSet, and resets cleanly on online/setRing/stop', async () => {
+    let clock = 10_000;
+    let pullCalls = 0;
+    let failMode: '429' | 'ok' = '429';
+    const docListeners = new Map<string, Map<EventListenerOrEventListenerObject, unknown>>();
+    const winListeners = new Map<string, Map<EventListenerOrEventListenerObject, unknown>>();
+
+    const makeTarget = (store: Map<string, Map<EventListenerOrEventListenerObject, unknown>>) => ({
+      addEventListener(type: string, fn: EventListenerOrEventListenerObject, opts?: unknown) {
+        let bucket = store.get(type);
+        if (!bucket) {
+          bucket = new Map();
+          store.set(type, bucket);
+        }
+        bucket.set(fn, opts);
+      },
+      removeEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+        store.get(type)?.delete(fn);
+      },
+    });
+
+    const docStub = {
+      visibilityState: 'visible' as DocumentVisibilityState,
+      ...makeTarget(docListeners),
+    };
+    const winStub = makeTarget(winListeners);
+
+    const fetchMock: typeof fetch = async (input) => {
+      pullCalls += 1;
+      const u = new URL(String(input));
+      if (failMode === '429') {
+        return new Response(JSON.stringify({ error: 'slow down' }), {
+          status: 429,
+          headers: { 'Retry-After': '4' },
+        });
+      }
+      const m = u.pathname.match(/\/region\/(-?\d+)\/(-?\d+)$/);
+      return new Response(
+        JSON.stringify({
+          ringKey: 'amber-hollow',
+          region: {
+            rs: Number(m?.[1] ?? 0),
+            ru: Number(m?.[2] ?? 0),
+            edgeM: SHARED_WORLD_REGION_EDGE_M,
+          },
+          since: 0,
+          nextSeq: 1,
+          hasMore: false,
+          ops: [],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const handoffs: SharedWorldRegionHandoffEvent[] = [];
+    const client = createSharedWorldSyncClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      generator: 'mangrove-deltas-v1',
+      ends: 'rim',
+      sharedMode: true,
+      baseBackoffMs: 500,
+      pollIntervalMs: 60_000,
+      fetchFn: fetchMock,
+      now: () => clock,
+      doc: docStub,
+      win: winStub,
+      nav: { onLine: true },
+      onRegionHandoff: (ev) => handoffs.push(ev),
+    });
+
+    client.setPosition(makePos(1_000, 1_000));
+    client.start();
+    await vi.waitFor(() => expect(pullCalls).toBe(1), { interval: 1, timeout: 5_000 });
+    expect(client.telemetry().pullRetryCount).toBe(1);
+    expect(client.telemetry().lastPullBackoffMs).toBe(4_000);
+    expect(client.telemetry().nextPullAllowedMs).toBe(14_000);
+
+    // Passive listener registration verified on both doc and win.
+    for (const opts of docListeners.get('visibilitychange')?.values() ?? []) {
+      expect(opts).toEqual({ passive: true });
+    }
+    for (const opts of winListeners.get('online')?.values() ?? []) {
+      expect(opts).toEqual({ passive: true });
+    }
+
+    // Region handoff during active pull backoff emits handoff metadata cleanly WITHOUT hammering fetch.
+    clock += 1_000; // 11_000 < 14_000
+    client.setPosition(makePos(3_000, 1_000));
+    await Promise.resolve();
+    await new Promise<void>((r) => queueMicrotask(r));
+    expect(handoffs).toHaveLength(1);
+    expect(handoffs[0]?.generator).toBe('mangrove-deltas-v1');
+    expect(handoffs[0]?.stripSurface).toBe('open-ring');
+    expect(pullCalls).toBe(1);
+
+    // Online event resets pull backoff immediately, and duplicate dispatch of the same Event object is WeakSet-deduplicated.
+    failMode = 'ok';
+    const onlineEv = new Event('online');
+    const onlineFns = [...(winListeners.get('online')?.keys() ?? [])];
+    expect(onlineFns).toHaveLength(1);
+    const fn = onlineFns[0] as (ev: Event) => void;
+    fn(onlineEv);
+    fn(onlineEv); // duplicate same Event instance -> ignored!
+    await vi.waitFor(() => expect(pullCalls).toBe(2), { interval: 1, timeout: 5_000 });
+    expect(client.telemetry().lastPullBackoffMs).toBe(0);
+    expect(client.telemetry().nextPullAllowedMs).toBe(0);
+
+    // Ring change clears pull backoff cleanly too.
+    failMode = '429';
+    await client.pullRegion(1, 0);
+    expect(client.telemetry().lastPullBackoffMs).toBe(4_000);
+    client.setRing('next-world', 20_480, true, {
+      generator: 'oneill-banded-v1',
+      ends: 'caps',
+    });
+    expect(client.telemetry().lastPullBackoffMs).toBe(0);
+    expect(client.telemetry().nextPullAllowedMs).toBe(0);
+    expect(client.habitat().optionBPairCount).toBe(3);
+
+    // Clean stop() detaches every listener with zero leaks.
+    client.stop();
+    expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+    expect(winListeners.get('online')?.size ?? 0).toBe(0);
+    expect(winListeners.get('offline')?.size ?? 0).toBe(0);
+  });
+
+  it('hardens Option B NaN bands, region bounds, mid-flight flushQueue eviction races, Object.hasOwn remote ops, and store-bridge pos/vec3/radius bounds', async () => {
+    // 1. Non-finite bands on oneill-banded-v1 default cleanly to 3 pairs (3L+3W), preserving explicit bands: 1 Option A
+    expect(
+      resolveSharedWorldOptionBPairCount({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(
+      resolveSharedWorldOptionBPairCount({
+        ends: 'caps',
+        bands: 1,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+
+    // 2. Out-of-bounds region coordinates rejected before network send/pull + Object.hasOwn remote op check
+    const resolvers: Array<() => void> = [];
+    const fetchWaiters: Array<() => void> = [];
+    const waitForPost = (): Promise<void> =>
+      resolvers.length > 0
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            fetchWaiters.push(resolve);
+          });
+
+    let getCalls = 0;
+    const fetchFn = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'GET') {
+        getCalls += 1;
+        const inheritedOp = Object.create({
+          seq: 1,
+          ringKey: 'amber-hollow',
+          rs: 0,
+          ru: 0,
+          kind: 'cairn',
+          action: 'place',
+          entityId: 'proto-c1',
+          clientOpId: 'proto-op-1',
+          authorId: 'guest:a',
+          authorKind: 'human',
+          simTimeS: 1,
+          createdAt: 1000,
+          payload: {},
+        });
+        return Promise.resolve(
+          new Response(JSON.stringify({ nextSeq: 1, hasMore: false, ops: [inheritedOp] }), {
+            status: 200,
+          }),
+        );
+      }
+      return new Promise<Response>((resolve) => {
+        resolvers.push(() =>
+          resolve(new Response(JSON.stringify({ ok: true, duplicate: false }), { status: 201 })),
+        );
+        fetchWaiters.shift()?.();
+      });
+    }) as unknown as typeof fetch;
+
+    const acked: string[] = [];
+    const client = createSharedWorldSyncClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      sharedMode: true,
+      maxPendingOps: 2,
+      fetchFn,
+      now: () => 10_000,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+      onOpAck: (a) => acked.push(a.op.clientOpId),
+    });
+
+    // Reject out-of-bounds rs/ru on enqueueOp & pullRegion without touching fetch
+    expect(
+      client.enqueueOp({
+        rs: SHARED_WORLD_MAX_REGION_COORD + 1,
+        ru: 0,
+        kind: 'cairn',
+        action: 'place',
+        entityId: 'oob-1',
+        clientOpId: 'op-oob',
+        authorId: 'guest:a',
+        authorKind: 'human',
+        simTimeS: 1,
+        payload: {},
+      }),
+    ).toBe(false);
+    expect(await client.pullRegion(SHARED_WORLD_MAX_REGION_COORD + 1, 0)).toEqual({
+      applied: 0,
+      nextSeq: 0,
+    });
+    expect(getCalls).toBe(0);
+
+    // Mid-flight queue eviction must NOT splice the surviving op when the evicted op's POST resolves!
+    const mkOp = (id: string): SharedWorldOpSubmission => ({
+      rs: 0,
+      ru: 0,
+      kind: 'cairn',
+      action: 'place',
+      entityId: id,
+      clientOpId: id,
+      authorId: 'guest:a',
+      authorKind: 'human',
+      simTimeS: 1,
+      payload: {},
+    });
+    expect(client.enqueueOp(mkOp('op-1'))).toBe(true);
+    expect(client.enqueueOp(mkOp('op-2'))).toBe(true);
+    const flushPromise = client.flushQueue();
+    await waitForPost();
+    // Evict op-1 while op-1's POST is still in flight by enqueuing op-3 (maxPendingOps=2)!
+    expect(client.enqueueOp(mkOp('op-3'))).toBe(true);
+    // Resolve op-1's stale POST -> must NOT delete op-2; op-2 & op-3 must both flush cleanly!
+    resolvers.shift()?.();
+    await waitForPost();
+    resolvers.shift()?.();
+    await waitForPost();
+    resolvers.shift()?.();
+    await flushPromise;
+    expect(acked).toEqual(['op-2', 'op-3']);
+    expect(client.status().pendingCount).toBe(0);
+
+    // 3. store-bridge rejects int32-overflow pos, zero-length normal/tangent, and out-of-range marking radiusM
+    const cairnLog = new RingCairnLog('amber-hollow');
+    expect(
+      applyRemoteOpToCairnLog(
+        {
+          seq: 1,
+          ringKey: 'amber-hollow',
+          rs: 0,
+          ru: 0,
+          kind: 'cairn',
+          action: 'place',
+          entityId: 'c-oob',
+          clientOpId: 'op-c-oob',
+          authorId: 'guest:a',
+          authorKind: 'human',
+          simTimeS: 1,
+          createdAt: 1000,
+          payload: {
+            cairnKind: 'trail',
+            pos: { ts0: 0x80000000, s: 10, u: 10, h: 5 },
+            phrase: VALID_PHRASE,
+          },
+        },
+        cairnLog,
+        SMALL_CIRC_M,
+      ),
+    ).toBe(false);
+
+    const markLog = new RingMarkingLog('amber-hollow');
+    expect(
+      applyRemoteOpToMarkingLog(
+        {
+          seq: 2,
+          ringKey: 'amber-hollow',
+          rs: 0,
+          ru: 0,
+          kind: 'marking',
+          action: 'stamp',
+          entityId: 'm-zero-vec',
+          clientOpId: 'op-m-zero',
+          authorId: 'guest:a',
+          authorKind: 'human',
+          simTimeS: 1,
+          createdAt: 1000,
+          payload: {
+            pos: makePos(100),
+            normal: [0, 0, 0],
+            tangent: [1, 0, 0],
+            radiusM: 0.6,
+            stampId: 'handprint',
+            pigment: 'ochre',
+            sheltered: false,
+          },
+        },
+        markLog,
+        SMALL_CIRC_M,
+      ),
+    ).toBe(false);
+
+    expect(
+      applyRemoteOpToMarkingLog(
+        {
+          seq: 3,
+          ringKey: 'amber-hollow',
+          rs: 0,
+          ru: 0,
+          kind: 'marking',
+          action: 'stamp',
+          entityId: 'm-big-radius',
+          clientOpId: 'op-m-big',
+          authorId: 'guest:a',
+          authorKind: 'human',
+          simTimeS: 1,
+          createdAt: 1000,
+          payload: {
+            pos: makePos(100),
+            normal: [0, 0, 1],
+            tangent: [1, 0, 0],
+            radiusM: 5.0,
+            stampId: 'handprint',
+            pigment: 'ochre',
+            sheltered: false,
+          },
+        },
+        markLog,
+        SMALL_CIRC_M,
+      ),
+    ).toBe(false);
+
+    client.stop();
+
+    // 4. Overflow-safe wrapSharedWorldAbsS at extreme ts0/s, non-http origin rejection, missing res.headers on 429,
+    //    and prototype-inherited payload / sparse vec3 rejection in store-bridge.
+    const wrappedExtreme = wrapSharedWorldAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 0 }, SMALL_CIRC_M);
+    expect(Number.isFinite(wrappedExtreme)).toBe(true);
+    expect(wrappedExtreme).toBeGreaterThanOrEqual(0);
+    expect(wrappedExtreme).toBeLessThan(SMALL_CIRC_M);
+    expect(Object.is(wrapSharedWorldAbsS({ ts0: 0, s: -0, u: 0, h: 0 }, SMALL_CIRC_M), 0)).toBe(
+      true,
+    );
+
+    let capturedUrl = '';
+    const hdrlessClient = createSharedWorldSyncClient({
+      origin: 'javascript:alert(1)',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      sharedMode: true,
+      fetchFn: (async (input: RequestInfo | URL) => {
+        capturedUrl = String(input);
+        return {
+          ok: false,
+          status: 429,
+          json: async () => ({ error: 'slow' }),
+        } as unknown as Response;
+      }) as unknown as typeof fetch,
+      now: () => 20_000,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+    });
+    expect(hdrlessClient.enqueueOp(mkOp('op-hdrless'))).toBe(true);
+    const flushRes = await hdrlessClient.flushQueue();
+    expect(capturedUrl.startsWith('/_/w/amber-hollow/ops')).toBe(true);
+    expect(flushRes.remaining).toBe(1);
+    hdrlessClient.stop();
+
+    const inheritedPayload = Object.create({
+      cairnKind: 'trail',
+      pos: makePos(50),
+      phrase: VALID_PHRASE,
+    });
+    expect(
+      applyRemoteOpToCairnLog(
+        {
+          seq: 10,
+          ringKey: 'amber-hollow',
+          rs: 0,
+          ru: 0,
+          kind: 'cairn',
+          action: 'place',
+          entityId: 'c-proto',
+          clientOpId: 'op-c-proto',
+          authorId: 'guest:a',
+          authorKind: 'human',
+          simTimeS: 1,
+          createdAt: 1000,
+          payload: inheritedPayload,
+        },
+        cairnLog,
+        SMALL_CIRC_M,
+      ),
+    ).toBe(false);
+    const sparseVec = new Array(3) as unknown as [number, number, number];
+    expect(
+      applyRemoteOpToMarkingLog(
+        {
+          seq: 11,
+          ringKey: 'amber-hollow',
+          rs: 0,
+          ru: 0,
+          kind: 'marking',
+          action: 'stamp',
+          entityId: 'm-sparse',
+          clientOpId: 'op-m-sparse',
+          authorId: 'guest:a',
+          authorKind: 'human',
+          simTimeS: 1,
+          createdAt: 1000,
+          payload: {
+            pos: makePos(50),
+            normal: sparseVec,
+            tangent: [1, 0, 0],
+            radiusM: 0.6,
+            stampId: 'handprint',
+            pigment: 'ochre',
+            sheltered: false,
+          },
+        },
+        markLog,
+        SMALL_CIRC_M,
+      ),
+    ).toBe(false);
   });
 });

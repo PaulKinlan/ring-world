@@ -1,7 +1,11 @@
 import type { RingKey } from '@arcward/core';
 import { FieldJournalLog } from '@arcward/sim';
 import { describe, expect, it } from 'vitest';
-import { createFieldJournalStore } from './store.ts';
+import {
+  createFieldJournalStore,
+  MAX_JOURNAL_DEBOUNCE_MS,
+  MAX_JOURNAL_RING_KEY_CHARS,
+} from './store.ts';
 
 const RING_A = 'ring-journal-store-a' as RingKey;
 const RING_B = 'ring-journal-store-b' as RingKey;
@@ -189,7 +193,7 @@ describe('apps/web/src/journal/store (#1109)', () => {
       secondFlushResolved = true;
     });
 
-    await new Promise((r) => setTimeout(r, 10));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
     expect(secondFlushResolved).toBe(false);
 
     releaseFirstWrite();
@@ -216,5 +220,29 @@ describe('apps/web/src/journal/store (#1109)', () => {
     ).not.toThrow();
 
     store.dispose();
+  });
+
+  it('rejects prototype/oversized ringKeys and clamps extreme debounceMs with array opts', async () => {
+    expect(MAX_JOURNAL_DEBOUNCE_MS).toBe(3_600_000);
+    const arrStore = await createFieldJournalStore([] as never);
+    expect(arrStore.backend).toBe('memory');
+
+    const tooLongKey = 'r'.repeat(MAX_JOURNAL_RING_KEY_CHARS + 10) as RingKey;
+    expect(await arrStore.load(tooLongKey)).toBeNull();
+    expect(
+      await arrStore.save(tooLongKey, new FieldJournalLog(RING_A, 262_144).exportSnapshot()),
+    ).toBe(false);
+    arrStore.dispose();
+
+    const hugeDebounce = await createFieldJournalStore({
+      forceBackend: 'memory',
+      debounceMs: 1e12,
+    });
+    expect(() =>
+      hugeDebounce.scheduleSave(RING_A, () =>
+        new FieldJournalLog(RING_A, 262_144).exportSnapshot(),
+      ),
+    ).not.toThrow();
+    hugeDebounce.dispose();
   });
 });

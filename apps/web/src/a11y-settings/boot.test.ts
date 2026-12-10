@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachA11ySettings } from './boot.ts';
+import { attachA11ySettings, MAX_A11Y_PREFERENCES_BYTES } from './boot.ts';
 
 function createFakeDomEnv(opts?: { reducedMotion?: boolean; throwMatchMedia?: boolean }) {
   const props = new Map<string, string>();
@@ -234,10 +234,16 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
     activateDetail.preferences.highContrast = false;
     expect(ctrl.getPreferences().highContrast).toBe(true);
 
-    // Partial update preserves existing uiScale/highContrast/reducedMotion/captionScale.
+    // Partial update preserves existing uiScale/highContrast/reducedMotion/captionScale and applies motor settings.
     env.doc.dispatchEvent(
       new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, {
-        detail: { monoAudio: true, effectsGain: 0.4 },
+        detail: {
+          monoAudio: true,
+          effectsGain: 0.4,
+          holdToToggleInput: true,
+          surveyAimAssist: 'gentle',
+          oneHandedPreset: 'right-hand',
+        },
       }),
     );
     expect(ctrl.getPreferences()).toEqual({
@@ -248,7 +254,13 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
       captionScale: 1.4,
       monoAudio: true,
       effectsGain: 0.4,
+      holdToToggleInput: true,
+      surveyAimAssist: 'gentle',
+      oneHandedPreset: 'right-hand',
     });
+    expect(env.attrs.get('data-aw-hold-toggle')).toBe('true');
+    expect(env.attrs.get('data-aw-survey-assist')).toBe('gentle');
+    expect(env.attrs.get('data-aw-one-handed')).toBe('right-hand');
 
     // Malformed payloads (array / null / primitive) are ignored safely.
     env.doc.dispatchEvent(
@@ -289,11 +301,24 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
 
     env.win.dispatchStorage({
       key: A11Y_SETTINGS_STORAGE_KEY,
-      newValue: JSON.stringify({ uiScale: 1.75, captionScale: 1.6, monoAudio: true }),
+      newValue: JSON.stringify({
+        uiScale: 1.75,
+        captionScale: 1.6,
+        monoAudio: true,
+        holdToToggleInput: true,
+        surveyAimAssist: 'wide',
+        oneHandedPreset: 'left-hand',
+      }),
     });
     expect(ctrl.getPreferences().uiScale).toBe(1.75);
     expect(ctrl.getPreferences().monoAudio).toBe(true);
     expect(ctrl.getPreferences().reducedMotion).toBe(true);
+    expect(ctrl.getPreferences().holdToToggleInput).toBe(true);
+    expect(ctrl.getPreferences().surveyAimAssist).toBe('wide');
+    expect(ctrl.getPreferences().oneHandedPreset).toBe('left-hand');
+    expect(env.attrs.get('data-aw-hold-toggle')).toBe('true');
+    expect(env.attrs.get('data-aw-survey-assist')).toBe('wide');
+    expect(env.attrs.get('data-aw-one-handed')).toBe('left-hand');
     expect(env.props.get('--aw-caption-scale')).toBe('1.6');
     expect(env.dispatched.filter((d) => d.type === A11Y_SETTINGS_EVENT)).toHaveLength(3);
 
@@ -303,6 +328,9 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
       ...DEFAULT_A11Y_PREFERENCES,
       reducedMotion: true,
     });
+    expect(env.attrs.has('data-aw-hold-toggle')).toBe(false);
+    expect(env.attrs.has('data-aw-survey-assist')).toBe(false);
+    expect(env.attrs.has('data-aw-one-handed')).toBe(false);
     expect(env.dispatched.filter((d) => d.type === A11Y_SETTINGS_EVENT)).toHaveLength(4);
 
     // Late-mount READY replays latest active preferences.
@@ -320,6 +348,9 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
     expect(stub.ringListeners.size).toBe(0);
     expect(env.attrs.has('data-aw-reduced-motion')).toBe(false);
     expect(env.attrs.has('data-aw-soften-flashes')).toBe(false);
+    expect(env.attrs.has('data-aw-hold-toggle')).toBe(false);
+    expect(env.attrs.has('data-aw-survey-assist')).toBe(false);
+    expect(env.attrs.has('data-aw-one-handed')).toBe(false);
     expect(env.props.has('--aw-caption-scale')).toBe(false);
 
     stub.emitRing('verdant-halo');
@@ -465,5 +496,89 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
     expect(env.docListeners.get(A11Y_SETTINGS_CHANGE_EVENT)?.size ?? 0).toBe(0);
     expect(env.winListeners.get('storage')?.size ?? 0).toBe(0);
     expect(env.props.has('--aw-caption-scale')).toBe(false);
+  });
+
+  it('caps oversized storage payloads before JSON.parse, enforces own-property reducedMotion, filters storageArea, and isolates throwing addEventListener/onRingChange', () => {
+    const env = createFakeDomEnv({ reducedMotion: true });
+    let mediaHandler: ((ev: MediaQueryListEvent) => void) | null = null;
+    let throwMediaAdd = true;
+    env.win.matchMedia = ((query: string) =>
+      ({
+        matches: true,
+        media: query,
+        addEventListener: (_type: string, fn: (ev: MediaQueryListEvent) => void) => {
+          if (throwMediaAdd) throw new Error('media add boom');
+          mediaHandler = fn;
+        },
+        removeEventListener: () => {},
+      }) as unknown as MediaQueryList) as typeof env.win.matchMedia;
+
+    const throwingRingApp = {
+      spec: { name: 'amber-reach' },
+      onRingChange() {
+        throw new Error('onRingChange boom');
+      },
+    } as unknown as App;
+
+    const myStorage = {
+      getItem: () => 'x'.repeat(MAX_A11Y_PREFERENCES_BYTES + 1),
+    };
+    const otherStorage = { getItem: () => null } as unknown as Storage;
+
+    // Oversized storage payload falls back cleanly to defaults + OS reducedMotion; throwing media/ring setup isolated.
+    const ctrl = attachA11ySettings(throwingRingApp, {
+      doc: env.doc,
+      win: env.win as unknown as Window,
+      storage: myStorage,
+    });
+    expect(ctrl.getPreferences().reducedMotion).toBe(true);
+
+    // Storage event from a different storageArea (e.g. sessionStorage) is ignored.
+    env.win.dispatchStorage({
+      key: A11Y_SETTINGS_STORAGE_KEY,
+      newValue: JSON.stringify({ uiScale: 1.75 }),
+      storageArea: otherStorage,
+    });
+    expect(ctrl.getPreferences().uiScale).toBe(DEFAULT_A11Y_PREFERENCES.uiScale);
+
+    // Inherited reducedMotion on change event detail does NOT set explicitReducedMotion override.
+    ctrl.stop();
+    throwMediaAdd = false;
+    const ctrl2 = attachA11ySettings(makeStubApp().app, {
+      doc: env.doc,
+      win: env.win as unknown as Window,
+      storage: null,
+    });
+    const inheritedDetail = Object.create({ reducedMotion: false }) as Record<string, unknown>;
+    inheritedDetail.highContrast = true;
+    env.doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, { detail: inheritedDetail }));
+    expect(ctrl2.getPreferences().highContrast).toBe(true);
+    // OS media change still takes effect (and nullish media event never throws).
+    const handler = mediaHandler as ((ev: MediaQueryListEvent) => void) | null;
+    expect(() => handler?.(null as unknown as MediaQueryListEvent)).not.toThrow();
+    expect(ctrl2.getPreferences().reducedMotion).toBe(false);
+    ctrl2.stop();
+
+    // Multi-byte UTF-8 payload exceeding MAX_A11Y_PREFERENCES_BYTES (even when UTF-16 length <= 16384) is rejected safely,
+    // and throwing StorageEvent getters never crash onStorage.
+    const utf8Oversized = JSON.stringify({
+      highContrast: true,
+      pad: '€'.repeat(6_000), // 6,000 chars = 18,000 UTF-8 bytes > 16,384
+    });
+    expect(utf8Oversized.length).toBeLessThanOrEqual(16_384);
+    const ctrl3 = attachA11ySettings(makeStubApp().app, {
+      doc: env.doc,
+      win: env.win as unknown as Window,
+      storage: { getItem: () => utf8Oversized },
+    });
+    expect(ctrl3.getPreferences().highContrast).toBe(false);
+    const throwingStorageEv = {} as Partial<StorageEvent>;
+    Object.defineProperty(throwingStorageEv, 'storageArea', {
+      get() {
+        throw new Error('cross-realm storageArea boom');
+      },
+    });
+    expect(() => env.win.dispatchStorage(throwingStorageEv)).not.toThrow();
+    ctrl3.stop();
   });
 });

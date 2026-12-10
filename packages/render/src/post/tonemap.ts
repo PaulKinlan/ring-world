@@ -2,9 +2,15 @@
 // and grain (docs/tasks/render-post.md). Defaults match demos/proof-of-look/src/wgsl-passes.js
 // (`POST`, lines 991–1018).
 import { FRAME_UNIFORMS_WGSL, type Rgb } from '@arcward/core';
+import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { luminanceRec709 } from './exposure.ts';
 import tonemapBodyWgsl from './tonemap.wgsl?raw';
+
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
 
 /** Baseline bloom mix factor from `demos/proof-of-look/src/main.js` (line 45). */
 export const DEMO_BLOOM_MIX = 0.05;
@@ -156,6 +162,18 @@ export const DEFAULT_POST_DIALS: Readonly<PostArtDials> = {
 
 /** Full composed WGSL source for the final tone map and grade shader. */
 export const POST_TONEMAP_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, tonemapBodyWgsl);
+
+/** Builds tone-map WGSL with optional `shader-f16` post-ACES FP16 registers (#736). */
+export function buildTonemapWgsl(useF16: boolean): string {
+  if (!useF16) return POST_TONEMAP_WGSL;
+  return `enable f16;\n${POST_TONEMAP_WGSL.replace(
+    'alias tf16 = f32;\nalias tvec3 = vec3<f32>;',
+    'alias tf16 = f16;\nalias tvec3 = vec3<f16>;',
+  )}`;
+}
+
+/** Pre-composed `shader-f16` tone-map WGSL. */
+export const POST_TONEMAP_F16_WGSL = buildTonemapWgsl(true);
 
 function clamp(x: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, x));
@@ -515,6 +533,18 @@ export interface TonemapEncodeOptions {
   readonly outputView: GPUTextureView;
   readonly outputFormat: GPUTextureFormat;
   readonly params: Float32Array;
+  /** Optional output target pixel width for explicit viewport/scissor enforcement. */
+  readonly outputWidth?: number;
+  /** Optional output target pixel height for explicit viewport/scissor enforcement. */
+  readonly outputHeight?: number;
+}
+
+const SPEC_SLOT_COUNT = 128;
+
+interface TonemapFormatCache {
+  readonly base: GPURenderPipeline;
+  readonly spec: Array<GPURenderPipeline | null>;
+  readonly pending: Uint8Array;
 }
 
 /** GPU render stage applying bloom mix, exposure, ACES tone map, grade, vignette and grain. */
@@ -525,14 +555,20 @@ export class PostToneMapStage {
   readonly #pipelineLayout: GPUPipelineLayout;
   readonly #sampler: GPUSampler;
   readonly #paramsBuffer: GPUBuffer;
-  readonly #pipelines = new Map<GPUTextureFormat, GPURenderPipeline>();
+  readonly #pipelines = new Map<GPUTextureFormat, TonemapFormatCache>();
   readonly #attachment: GPURenderPassColorAttachment;
   readonly #passDesc: GPURenderPassDescriptor;
   #bindGroups = new WeakMap<
     GPUTextureView,
     { frame: GPUBuffer; bloom: GPUTextureView; exposure: GPUBuffer; group: GPUBindGroup }
   >();
+  #generation = 0;
   #destroyed = false;
+  #usingF16 = false;
+  readonly #lastUploadedParams = new Float32Array(TONEMAP_PARAMS_FLOATS);
+  #paramsUploaded = false;
+  #lastUploadedBytes = 0;
+  readonly #pendingSpecialized = new Set<Promise<void>>();
 
   constructor(device: GPUDevice) {
     this.#device = device;
@@ -548,7 +584,7 @@ export class PostToneMapStage {
       paramsBuffer = device.createBuffer({
         label: 'post.tonemap.params',
         size: TONEMAP_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#paramsBuffer = paramsBuffer;
       this.#layout = device.createBindGroupLayout({
@@ -556,28 +592,28 @@ export class PostToneMapStage {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float' },
           },
           {
             binding: 3,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float' },
           },
-          { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 4, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
           {
             binding: 5,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -586,7 +622,13 @@ export class PostToneMapStage {
         label: 'post.tonemap',
         bindGroupLayouts: [this.#layout],
       });
-      this.#module = device.createShaderModule({ label: 'post.tonemap', code: POST_TONEMAP_WGSL });
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      this.#module = device.createShaderModule({
+        label: 'post.tonemap',
+        code: hasF16 ? POST_TONEMAP_F16_WGSL : POST_TONEMAP_WGSL,
+      });
+      this.#usingF16 = hasF16;
       this.#attachment = {
         view: undefined as unknown as GPUTextureView,
         loadOp: 'clear',
@@ -600,10 +642,33 @@ export class PostToneMapStage {
     }
   }
 
-  #pipelineFor(format: GPUTextureFormat): GPURenderPipeline {
-    let pipe = this.#pipelines.get(format);
-    if (!pipe) {
-      pipe = this.#device.createRenderPipeline({
+  /** True when the tone-map stage compiled with hardware `shader-f16` (false after `destroy()`). */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Uniform bytes uploaded to the GPU on the most recent `encode()` call (`0` when deduplicated). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
+  }
+
+  /** Number of in-flight async specialized tone-map render pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecialized.size;
+  }
+
+  /** Resolves once all currently in-flight specialized tone-map pipeline compilations settle. */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingSpecialized.size > 0) {
+      await Promise.allSettled(Array.from(this.#pendingSpecialized));
+    }
+  }
+
+  #pipelineFor(format: GPUTextureFormat, params: Float32Array): GPURenderPipeline {
+    const gammaEncode = !format.endsWith('-srgb');
+    let cache = this.#pipelines.get(format);
+    if (!cache) {
+      const base = this.#device.createRenderPipeline({
         label: `post.tonemap.${format}`,
         layout: this.#pipelineLayout,
         vertex: { module: this.#module, entryPoint: 'vsFull' },
@@ -611,24 +676,119 @@ export class PostToneMapStage {
           module: this.#module,
           entryPoint: 'fsTonemap',
           targets: [{ format }],
-          constants: { GAMMA_ENCODE: format.endsWith('-srgb') ? 0 : 1 },
+          constants: { GAMMA_ENCODE: gammaEncode ? 1 : 0 },
         },
         primitive: { topology: 'triangle-list' },
       });
-      this.#pipelines.set(format, pipe);
+      cache = {
+        base,
+        spec: new Array<GPURenderPipeline | null>(SPEC_SLOT_COUNT).fill(null),
+        pending: new Uint8Array(SPEC_SLOT_COUNT),
+      };
+      this.#pipelines.set(format, cache);
     }
-    return pipe;
+
+    const hasBloom = (params[0] ?? 0) > 0;
+    const hasGrain = (params[19] ?? 0) > 0;
+    const g0 = Math.max(params[20] ?? 1, 0.05);
+    const g1 = Math.max(params[21] ?? 1, 0.05);
+    const g2 = Math.max(params[22] ?? 1, 0.05);
+    const hasGamma = Math.abs(g0 - 1) > 1e-4 || Math.abs(g1 - 1) > 1e-4 || Math.abs(g2 - 1) > 1e-4;
+    const gain0 = Math.max(params[24] ?? 1, 0);
+    const gain1 = Math.max(params[25] ?? 1, 0);
+    const gain2 = Math.max(params[26] ?? 1, 0);
+    const hasLiftGain =
+      Math.abs(gain0 - 1) > 1e-5 ||
+      Math.abs(gain1 - 1) > 1e-5 ||
+      Math.abs(gain2 - 1) > 1e-5 ||
+      Math.abs(params[16] ?? 0) > 1e-5 ||
+      Math.abs(params[17] ?? 0) > 1e-5 ||
+      Math.abs(params[18] ?? 0) > 1e-5;
+    const hasVignette = (params[7] ?? 0) > 0;
+    const checkArtDial = (params[27] ?? 0) > 0.5;
+    const slot =
+      (gammaEncode ? 1 : 0) |
+      (hasBloom ? 2 : 0) |
+      (hasGrain ? 4 : 0) |
+      (hasGamma ? 8 : 0) |
+      (hasLiftGain ? 16 : 0) |
+      (hasVignette ? 32 : 0) |
+      (checkArtDial ? 64 : 0);
+
+    const specialized = cache.spec[slot];
+    if (specialized) return specialized;
+
+    const createAsync = this.#device.createRenderPipelineAsync;
+    if (typeof createAsync === 'function' && cache.pending[slot] === 0) {
+      cache.pending[slot] = 1;
+      const gen = this.#generation;
+      const formatCache = cache;
+      const p = createAsync
+        .call(this.#device, {
+          label: `post.tonemap.${format}.spec-${slot}`,
+          layout: this.#pipelineLayout,
+          vertex: { module: this.#module, entryPoint: 'vsFull' },
+          fragment: {
+            module: this.#module,
+            entryPoint: 'fsTonemap',
+            targets: [{ format }],
+            constants: {
+              GAMMA_ENCODE: gammaEncode ? 1 : 0,
+              TM_USE_SPEC: 1,
+              TM_HAS_BLOOM: hasBloom ? 1 : 0,
+              TM_HAS_GRAIN: hasGrain ? 1 : 0,
+              TM_HAS_GAMMA: hasGamma ? 1 : 0,
+              TM_HAS_LIFT_GAIN: hasLiftGain ? 1 : 0,
+              TM_HAS_VIGNETTE: hasVignette ? 1 : 0,
+              TM_CHECK_ART_DIAL: checkArtDial ? 1 : 0,
+            },
+          },
+          primitive: { topology: 'triangle-list' },
+        })
+        .then(
+          (pipe) => {
+            formatCache.pending[slot] = 0;
+            if (!this.#destroyed && gen === this.#generation) {
+              formatCache.spec[slot] = pipe;
+            }
+          },
+          () => {
+            formatCache.pending[slot] = 0;
+          },
+        )
+        .finally(() => {
+          this.#pendingSpecialized.delete(p);
+        });
+      this.#pendingSpecialized.add(p);
+    }
+    return cache.base;
   }
 
   encode(encoder: GPUCommandEncoder, opts: TonemapEncodeOptions): void {
     if (this.#destroyed) return;
-    this.#device.queue.writeBuffer(
-      this.#paramsBuffer,
-      0,
-      opts.params.buffer,
-      opts.params.byteOffset,
-      TONEMAP_PARAMS_BYTES,
-    );
+    let paramsDirty = !this.#paramsUploaded;
+    if (!paramsDirty) {
+      for (let i = 0; i < TONEMAP_PARAMS_FLOATS; i++) {
+        if (opts.params[i] !== this.#lastUploadedParams[i]) {
+          paramsDirty = true;
+          break;
+        }
+      }
+    }
+    if (paramsDirty) {
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        opts.params.buffer,
+        opts.params.byteOffset,
+        TONEMAP_PARAMS_BYTES,
+      );
+      this.#lastUploadedParams.set(opts.params.subarray(0, TONEMAP_PARAMS_FLOATS));
+      this.#paramsUploaded = true;
+      this.#lastUploadedBytes = TONEMAP_PARAMS_BYTES;
+    } else {
+      this.#lastUploadedBytes = 0;
+    }
     let cached = this.#bindGroups.get(opts.sceneView);
     if (
       !cached ||
@@ -656,11 +816,20 @@ export class PostToneMapStage {
       this.#bindGroups.set(opts.sceneView, cached);
     }
 
-    const pipe = this.#pipelineFor(opts.outputFormat);
+    const pipe = this.#pipelineFor(opts.outputFormat, opts.params);
     let pass: GPURenderPassEncoder | null = null;
     try {
       this.#attachment.view = opts.outputView;
       pass = encoder.beginRenderPass(this.#passDesc);
+      if (opts.outputWidth !== undefined && opts.outputHeight !== undefined) {
+        applySharedColorViewport(
+          pass,
+          opts.outputWidth,
+          opts.outputHeight,
+          opts.outputWidth,
+          opts.outputHeight,
+        );
+      }
       pass.setPipeline(pipe);
       pass.setBindGroup(0, cached.group);
       pass.draw(3);
@@ -676,8 +845,13 @@ export class PostToneMapStage {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#generation++;
     safeDestroy(this.#paramsBuffer);
     this.#pipelines.clear();
+    this.#pendingSpecialized.clear();
+    this.#usingF16 = false;
+    this.#paramsUploaded = false;
+    this.#lastUploadedBytes = 0;
     this.#bindGroups = new WeakMap();
     this.#attachment.view = undefined as unknown as GPUTextureView;
   }

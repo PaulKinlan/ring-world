@@ -1,5 +1,5 @@
 import { emptyViewState, type FrameContext, type OverviewData, type RingSpec } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   atmosTransmittance,
   evalFarAtmosphere,
@@ -18,37 +18,32 @@ import {
   localToInertial,
   makeSkyCameraSetup,
   ringAirThicknessM,
+  SKY_FRUSTUM_PLATES_BIT,
+  SKY_FRUSTUM_WALL_BIT,
+  skyFrustumVisibilityMask,
   writeSkyCameraUniforms,
 } from './geometry.ts';
 import { skyLightFill } from './light-compat.ts';
+import { buildOneillCylinderRingSpec } from './oneill.ts';
 import {
   buildAlbedoMipLevels,
   generateStandInOverview,
   overviewMipCount,
   prepareOverviewBand,
 } from './overview.ts';
-import { createSkyPass } from './pass.ts';
+import { buildSkyShaderWgsl, createSkyPass, SKY_SHADER_WGSL } from './pass.ts';
 import { skyPresetById } from './presets.ts';
 import skyWgsl from './sky.wgsl?raw';
 
-if (typeof globalThis.GPUBufferUsage === 'undefined') {
-  (globalThis as unknown as Record<string, unknown>).GPUBufferUsage = {
-    UNIFORM: 0x40,
-    COPY_DST: 0x08,
-  };
-}
-if (typeof globalThis.GPUTextureUsage === 'undefined') {
-  (globalThis as unknown as Record<string, unknown>).GPUTextureUsage = {
-    TEXTURE_BINDING: 0x04,
-    COPY_DST: 0x02,
-  };
-}
-if (typeof globalThis.GPUShaderStage === 'undefined') {
-  (globalThis as unknown as Record<string, unknown>).GPUShaderStage = {
-    VERTEX: 0x1,
-    FRAGMENT: 0x2,
-  };
-}
+beforeAll(() => {
+  vi.stubGlobal('GPUBufferUsage', { UNIFORM: 0x40, COPY_DST: 0x08 });
+  vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 0x04, COPY_DST: 0x02 });
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 0x1, FRAGMENT: 0x2 });
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('render/sky non-finite, overflow, and lifecycle guards (#1011)', () => {
   const great = skyPresetById('great').spec;
@@ -680,6 +675,329 @@ describe('render/sky Phase 2 specialization & early-out guards (#736)', () => {
       SKY_HAS_PLATES: 0,
     });
     expect(usedPipelines.length).toBe(4);
+    pass.destroy();
+  });
+
+  it('toggles shader-f16 conditionally in buildSkyShaderWgsl and specializes SKY_IS_CAPPED per ring', async () => {
+    expect(buildSkyShaderWgsl(false)).toBe(SKY_SHADER_WGSL);
+    expect(SKY_SHADER_WGSL).toContain('alias hf = f32;');
+    expect(SKY_SHADER_WGSL).toContain('override SKY_IS_CAPPED: bool = false;');
+    expect(SKY_SHADER_WGSL).toContain('let isCapped = SKY_IS_CAPPED && wallOverR < -0.5;');
+    expect(SKY_SHADER_WGSL).not.toContain('enable f16;');
+
+    const f16Wgsl = buildSkyShaderWgsl(true);
+    expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Wgsl).toContain('alias hf = f16;');
+    expect(f16Wgsl).not.toContain('alias hf = f32;');
+    // Keep starLayer cell jitter lattice and galactic band normal dot exact in f32.
+    expect(f16Wgsl).toContain('let delta = f - vec3<f32>(jx, jy, jz);');
+    expect(f16Wgsl).toContain('let galLat = abs(dot(dIn, SKY_GAL_NORMAL));');
+
+    const great = skyPresetById('great').spec;
+    const capped = buildOneillCylinderRingSpec(great, 'island-three');
+    const shaderCodes: string[] = [];
+    const pipeConstants: Array<Record<string, number> | undefined> = [];
+
+    const makeDev = (withF16: boolean) =>
+      ({
+        features: new Set(withF16 ? ['shader-f16'] : []),
+        limits: { maxTextureDimension2D: 4096 },
+        createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+        createShaderModule: (desc: { code: string }) => {
+          shaderCodes.push(desc.code);
+          return {} as GPUShaderModule;
+        },
+        createPipelineLayout: () => ({}) as GPUPipelineLayout,
+        createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+        createSampler: () => ({}) as GPUSampler,
+        createTexture: () =>
+          ({
+            createView: () => ({}) as GPUTextureView,
+            destroy() {},
+          }) as unknown as GPUTexture,
+        createBindGroup: () => ({}) as GPUBindGroup,
+        createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+          pipeConstants.push(desc.fragment?.constants as Record<string, number> | undefined);
+          return { label: desc.label } as unknown as GPURenderPipeline;
+        },
+        createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+          pipeConstants.push(desc.fragment?.constants as Record<string, number> | undefined);
+          return { label: desc.label } as unknown as GPURenderPipeline;
+        },
+        queue: { writeTexture() {}, writeBuffer() {} },
+      }) as unknown as GPUDevice;
+
+    const pass = createSkyPass();
+    await pass.init(makeDev(false), great);
+    expect(shaderCodes[0]).not.toContain('enable f16;');
+    expect(pipeConstants[0]?.SKY_IS_CAPPED).toBeUndefined();
+
+    await pass.init(makeDev(true), great);
+    expect(shaderCodes[1]?.startsWith('enable f16;\n')).toBe(true);
+
+    // Switching to closed O'Neill cylinder ring triggers SKY_IS_CAPPED: 1 specialization.
+    const encoder = {
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    pass.setRing(capped);
+    pass.encode({
+      ring: capped,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 100 },
+      timeS: 54_000,
+    } as unknown as FrameContext);
+    expect(pipeConstants.at(-1)?.SKY_IS_CAPPED).toBe(1);
+
+    // Option B banded O'Neill cylinder (bands = 6, ends = 'caps') also specializes SKY_IS_CAPPED: 1.
+    const cappedBanded = buildOneillCylinderRingSpec(great, 'island-three-banded');
+    const prevCount = pipeConstants.length;
+    pass.setRing(cappedBanded);
+    pass.encode({
+      ring: cappedBanded,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 100 },
+      timeS: 54_000,
+    } as unknown as FrameContext);
+    expect(pipeConstants.at(-1)?.SKY_IS_CAPPED).toBe(1);
+    expect(pipeConstants.length).toBeGreaterThanOrEqual(prevCount);
+    expect(f16Wgsl).toContain(
+      'let bandPairs = select(0.0, floor(max(-wallOverR - 1.0 + 0.5, 0.0)), isCapped);',
+    );
+    expect(f16Wgsl).toContain('vec3<f32>(surfaceCol)');
+    expect(f16Wgsl).toContain('surfaceCol = vec3<hf>(winEval.col);');
+    pass.destroy();
+  });
+
+  it('conservatively specializes SKY_HAS_WALL and SKY_HAS_PLATES via skyFrustumVisibilityMask with zero false negatives (#736)', async () => {
+    // 1. Randomized frustum fuzzing across all presets: whenever a bit is cleared, NO ray inside the
+    //    camera frustum (including jittered edges) may hit a rim wall or shadow plate candidate.
+    let seed = 0x7361;
+    const rnd = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    let culledWall = 0;
+    let culledPlates = 0;
+    let culledBoth = 0;
+    const width = 1280;
+    const height = 720;
+    const aspect = width / height;
+
+    for (const id of ['great', 'orbital', 'tuned', 'small', 'bishop'] as const) {
+      const ring = skyPresetById(id).spec;
+      const halfWOverR = (0.5 * ring.widthM) / ring.radiusM;
+      const wallOverR = ring.rimWallHeightM / ring.radiusM;
+      const pOverR =
+        ring.light.kind === 'squares' ? ring.light.plates.plateRadiusM / ring.radiusM : 0.3;
+      const starAlpha = Math.max(ring.star.angularRadiusRad, 1e-5);
+      const zp = halfWOverR * pOverR + 1.6 * starAlpha * Math.max(0, 1 - pOverR);
+
+      for (let c = 0; c < 400; c++) {
+        const yaw = (rnd() * 2 - 1) * Math.PI;
+        const pitch = (rnd() * 2 - 1) * 1.45;
+        const fovRad = 0.5 + rnd() * 0.9;
+        const eh = rnd() < 0.7 ? rnd() * 1e-4 : rnd() * 0.1;
+        const rc = 1 - eh;
+        const cCyl = eh * (2 - eh);
+        const u0Norm = (rnd() * 2 - 1) * 0.95;
+        const u0OverR = u0Norm * halfWOverR;
+
+        const mask = skyFrustumVisibilityMask(
+          yaw,
+          pitch,
+          fovRad,
+          width,
+          height,
+          true,
+          false,
+          rc,
+          cCyl,
+          u0Norm,
+          u0OverR,
+          halfWOverR,
+          wallOverR,
+          pOverR,
+          starAlpha,
+        );
+        const hasWall = (mask & SKY_FRUSTUM_WALL_BIT) !== 0;
+        const hasPlates = (mask & SKY_FRUSTUM_PLATES_BIT) !== 0;
+        if (!hasWall) culledWall++;
+        if (!hasPlates) culledPlates++;
+        if (!hasWall && !hasPlates) culledBoth++;
+        if (hasWall && hasPlates) continue;
+
+        const cy = Math.cos(yaw);
+        const sy = Math.sin(yaw);
+        const cp = Math.cos(pitch);
+        const sp = Math.sin(pitch);
+        const fx = cp * cy;
+        const fy = cp * sy;
+        const fz = sp;
+        const rx = -sy;
+        const ry = cy;
+        const ux = -sp * cy;
+        const uy = -sp * sy;
+        const uz = cp;
+        const tanY = Math.tan(fovRad * 0.5);
+        const tanX = tanY * aspect;
+        const pixAng = (2 * tanY) / height;
+
+        // Sample 5x5 grid across full frustum (including corners) and assert zero hits on culled features.
+        for (let gy = -2; gy <= 2; gy++) {
+          for (let gx = -2; gx <= 2; gx++) {
+            const nx = gx * 0.5;
+            const ny = gy * 0.5;
+            const vx = fx + nx * tanX * rx + ny * tanY * ux;
+            const vy = fy + nx * tanX * ry + ny * tanY * uy;
+            const vz = fz + ny * tanY * uz;
+            const invL = 1 / Math.hypot(vx, vy, vz);
+            const dx = vx * invL;
+            const dy = vy * invL;
+            const dz = vz * invL;
+            const a = dx * dx + dz * dz;
+            const b = rc * dz;
+
+            if (!hasWall && Math.abs(dy) > 1e-9 && wallOverR > 0) {
+              const outSign = dy > 0 ? 1 : -1;
+              const tp = ((outSign - u0Norm) * halfWOverR) / dy;
+              if (tp > 0) {
+                const wallAA = Math.max(tp * pixAng * 0.75, wallOverR * 1e-4);
+                const oneMinusRq2 = cCyl + tp * (2 * b - a * tp);
+                expect(oneMinusRq2 >= 0 && oneMinusRq2 <= 2 * (wallOverR + wallAA)).toBe(false);
+              }
+            }
+            if (!hasPlates && pOverR > 0 && a > 1e-12 && (b > 0 || rc <= pOverR)) {
+              const dp = b * b - a * (rc * rc - pOverR * pOverR);
+              if (dp > 0) {
+                const sd = Math.sqrt(dp);
+                for (const t of [(b - sd) / a, (b + sd) / a]) {
+                  if (t > 0) {
+                    const ppY = u0OverR + t * dy;
+                    const uAA = Math.max(pixAng * t * 1.1, 1e-5);
+                    expect(Math.abs(ppY) < zp + uAA).toBe(false);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(culledWall).toBeGreaterThan(20);
+    expect(culledPlates).toBeGreaterThan(100);
+    expect(culledBoth).toBeGreaterThan(20);
+
+    // Non-finite, ultra-wide, and capped inputs stay strictly conservative.
+    const full = SKY_FRUSTUM_WALL_BIT | SKY_FRUSTUM_PLATES_BIT;
+    expect(
+      skyFrustumVisibilityMask(
+        Number.NaN,
+        0.7,
+        1.1,
+        1280,
+        720,
+        true,
+        false,
+        1,
+        0,
+        0,
+        0,
+        0.005,
+        1e-5,
+        0.3,
+        0.005,
+      ),
+    ).toBe(full);
+    expect(
+      skyFrustumVisibilityMask(
+        1.57,
+        0.72,
+        1.1,
+        1280,
+        720,
+        true,
+        true,
+        1,
+        0,
+        0,
+        0,
+        0.005,
+        1e-5,
+        0.3,
+        0.005,
+      ) & SKY_FRUSTUM_WALL_BIT,
+    ).toBe(SKY_FRUSTUM_WALL_BIT);
+
+    // 2. SkyPass.encode() specializes SKY_HAS_WALL=0 & SKY_HAS_PLATES=0 on high off-plate sky views
+    //    and applies 5-arg viewport/scissor on standalone render passes.
+    const great = skyPresetById('great').spec;
+    const pipeConstants: Array<Record<string, number> | undefined> = [];
+    const viewports: Array<readonly number[]> = [];
+    const scissors: Array<readonly number[]> = [];
+    const device = {
+      limits: { maxTextureDimension2D: 4096 },
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createSampler: () => ({}) as GPUSampler,
+      createTexture: () =>
+        ({ createView: () => ({}) as GPUTextureView, destroy() {} }) as unknown as GPUTexture,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        pipeConstants.push(desc.fragment?.constants as Record<string, number> | undefined);
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        pipeConstants.push(desc.fragment?.constants as Record<string, number> | undefined);
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      queue: { writeTexture() {}, writeBuffer() {} },
+    } as unknown as GPUDevice;
+    const encoder = {
+      beginRenderPass: () => ({
+        setViewport: (...args: number[]) => viewports.push(args),
+        setScissorRect: (...args: number[]) => scissors.push(args),
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    const pass = createSkyPass();
+    await pass.init(device, great);
+    pass.encode({
+      ring: great,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 100, yaw: 1.57, pitch: 0.72, fovRad: 1.1 },
+      width: 2560,
+      height: 1440,
+      timeS: 28_080,
+    } as unknown as FrameContext);
+    expect(pipeConstants.at(-1)).toEqual({
+      SKY_LIGHT_KIND: 0,
+      SKY_CAM_INSIDE: 1,
+      SKY_HAS_WALL: 0,
+      SKY_HAS_ATMOS: 1,
+      SKY_HAS_PLATES: 0,
+    });
+    expect(viewports.at(-1)).toEqual([0, 0, 2560, 1440, 0, 1]);
+    expect(scissors.at(-1)).toEqual([0, 0, 2560, 1440]);
     pass.destroy();
   });
 });

@@ -1,7 +1,11 @@
 # Design doc
 
-Status: **draft 1, for Paul to edit.** Nothing here is locked unless a record in
-`../decisions/` says `accepted`.
+Status: **living document.** Sections change as the build teaches us things; nothing
+here is locked unless a record in `../decisions/` says `accepted`. Where things are in the
+build, and which milestone comes next, is in the top-level `README.md`. How to find open
+questions and decisions is in `../README.md`.
+
+Numbers 17 to 19 are unused. Check open pull requests before you pick a new number.
 
 | File | Topic |
 | --- | --- |
@@ -38,6 +42,7 @@ Status: **draft 1, for Paul to edit.** Nothing here is locked unless a record in
 | [33-visual-target.md](33-visual-target.md) | The visual bar (No Man's Sky class), ten pillars with checks, art direction, reference views |
 | [34-rendering-pipeline.md](34-rendering-pipeline.md) | The M1.5 frame: passes, targets, techniques per pillar, quality tiers and GPU budgets |
 | [35-water.md](35-water.md) | Rivers, lakes, seas and waterfalls; where water goes on a ring; water that moves when players dig; how water is drawn |
+| [36-oneill-cylinders.md](36-oneill-cylinders.md) | Parametric closed O'Neill cylinders (`ends`, `bands`), presets, and URL overrides |
 | [37-mcp-webmcp-and-shared-worlds.md](37-mcp-webmcp-and-shared-worlds.md) | MCP & WebMCP agent explorers, dual-channel perception, autopilot, Level-5 2,048 m sharding, and 3-phase shared worlds |
 
 ## The design in one page
@@ -49,8 +54,8 @@ Status: **draft 1, for Paul to edit.** Nothing here is locked unless a record in
   makes a universe of varied rings possible.
 - **Scale is the central trade-off.** At true Niven scale the ring is so large that the
   ground looks flat and the far side is a thread in the sky. Small rings curve up
-  visibly and dramatically but are less vast. The step 3 prototype should let Paul
-  stand on several presets and choose by eye.
+  visibly and dramatically but are less vast. The M1 prototype let Paul stand
+  on several presets and choose by eye (he chose the small ring first).
 - **One world function, many resolutions.** The world is `f(seed, position, detail)`.
   The same low-frequency layers draw the arch in the sky and the ground under your
   feet, so what you see overhead is really there and can be walked to.

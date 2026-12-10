@@ -26,7 +26,7 @@ import {
 
 const STYLE_ID = 'aw-flag-hub-style';
 
-const CSS = `
+export const FLAG_HUB_CSS = `
 .aw-panel.aw-p-flag-hub {
   padding: 0;
   background: transparent;
@@ -35,8 +35,16 @@ const CSS = `
   backdrop-filter: none;
 }
 .aw-panel.aw-p-flag-hub[hidden],
+.aw-clean .aw-panel.aw-p-flag-hub,
 html.aw-clean .aw-panel.aw-p-flag-hub,
-.aw-ui.aw-clean .aw-panel.aw-p-flag-hub {
+body.aw-clean .aw-panel.aw-p-flag-hub,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-flag-hub,
+.aw-ui.aw-clean .aw-panel.aw-p-flag-hub,
+.aw-clean dialog.aw-flaghub-dialog,
+html.aw-clean dialog.aw-flaghub-dialog,
+body.aw-clean dialog.aw-flaghub-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-flaghub-dialog,
+.aw-ui.aw-clean dialog.aw-flaghub-dialog {
   display: none;
 }
 .aw-ui button.aw-flaghub-open,
@@ -63,8 +71,8 @@ button.aw-flaghub-open:hover:not(:disabled) {
 }
 dialog.aw-flaghub-dialog {
   box-sizing: border-box;
-  width: min(46rem, calc(100vw - 2rem));
-  max-height: calc(100dvh - 2.5rem);
+  width: min(46rem, calc(100dvw - 2rem));
+  max-height: calc(100dvh - 140px);
   margin: auto;
   padding: 1rem 1.15rem;
   border-radius: 0.85em;
@@ -74,6 +82,27 @@ dialog.aw-flaghub-dialog {
   box-shadow: 0 22px 48px rgb(0 0 0 / 0.72);
   overflow-y: auto;
   font-size: calc(0.84rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-flaghub-dialog,
+:where(body:has(.aw-toast.aw-show)) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-flaghub-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-flaghub-dialog,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-flaghub-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
@@ -453,40 +482,72 @@ button.aw-flaghub-chip:focus-visible {
   outline-offset: 2px;
 }
 @media (forced-colors: active) {
-  dialog.aw-flaghub-dialog {
+  dialog.aw-flaghub-dialog,
+  .aw-flaghub-group,
+  .aw-flaghub-query {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
   .aw-ui button.aw-flaghub-open,
+  .aw-ui button.aw-flaghub-open:hover:not(:disabled),
   .aw-ui button.aw-flaghub-close,
+  .aw-ui button.aw-flaghub-close:hover:not(:disabled),
   .aw-ui button.aw-flaghub-clear,
+  .aw-ui button.aw-flaghub-clear:hover:not(:disabled),
   .aw-ui button.aw-flaghub-keep,
+  .aw-ui button.aw-flaghub-keep:hover:not(:disabled),
   .aw-ui button.aw-flaghub-ctrl-filter,
+  .aw-ui button.aw-flaghub-ctrl-filter:hover:not(:disabled),
   .aw-ui button.aw-flaghub-preset,
+  .aw-ui button.aw-flaghub-preset:hover:not(:disabled),
   .aw-ui button.aw-flaghub-chip,
+  .aw-ui button.aw-flaghub-chip:hover:not(:disabled),
   button.aw-flaghub-open,
+  button.aw-flaghub-open:hover:not(:disabled),
   button.aw-flaghub-close,
+  button.aw-flaghub-close:hover:not(:disabled),
   button.aw-flaghub-clear,
+  button.aw-flaghub-clear:hover:not(:disabled),
   button.aw-flaghub-keep,
+  button.aw-flaghub-keep:hover:not(:disabled),
   button.aw-flaghub-ctrl-filter,
+  button.aw-flaghub-ctrl-filter:hover:not(:disabled),
   button.aw-flaghub-preset,
-  button.aw-flaghub-chip {
+  button.aw-flaghub-preset:hover:not(:disabled),
+  button.aw-flaghub-chip,
+  button.aw-flaghub-chip:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 2px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
   .aw-ui a.aw-flaghub-wb,
-  a.aw-flaghub-wb {
+  .aw-ui a.aw-flaghub-wb:hover,
+  a.aw-flaghub-wb,
+  a.aw-flaghub-wb:hover {
     forced-color-adjust: auto;
     border: 2px solid LinkText;
     background: Canvas;
     color: LinkText;
   }
+  .aw-flaghub-wb-name,
+  .aw-flaghub-wb-pkg,
+  .aw-flaghub-wb-desc,
+  .aw-flaghub-preset-desc,
+  .aw-flaghub-chip-desc {
+    color: inherit;
+  }
+  .aw-flaghub-wb-pkg {
+    background: Canvas;
+    border-color: LinkText;
+  }
   .aw-flaghub-ctrl,
   .aw-flaghub-kbd,
-  .aw-flaghub-ctrl-badge {
+  .aw-flaghub-ctrl-badge,
+  .aw-flaghub-ctrl[data-control-kind="core"] .aw-flaghub-ctrl-badge,
+  .aw-flaghub-ctrl[data-active="true"][data-control-kind="flag"] .aw-flaghub-ctrl-badge {
     forced-color-adjust: auto;
     border: 1px solid CanvasText;
     background: Canvas;
@@ -494,18 +555,58 @@ button.aw-flaghub-chip:focus-visible {
   }
   .aw-flaghub-ctrl[data-active="true"] {
     border: 2px solid Highlight;
+    background: Canvas;
+    color: CanvasText;
   }
   .aw-ui button.aw-flaghub-preset[aria-pressed="true"],
+  .aw-ui button.aw-flaghub-preset[aria-pressed="true"]:hover:not(:disabled),
   .aw-ui button.aw-flaghub-chip[aria-pressed="true"],
+  .aw-ui button.aw-flaghub-chip[aria-pressed="true"]:hover:not(:disabled),
   .aw-ui button.aw-flaghub-keep[aria-pressed="true"],
+  .aw-ui button.aw-flaghub-keep[aria-pressed="true"]:hover:not(:disabled),
   .aw-ui button.aw-flaghub-ctrl-filter[aria-pressed="true"],
+  .aw-ui button.aw-flaghub-ctrl-filter[aria-pressed="true"]:hover:not(:disabled),
   button.aw-flaghub-preset[aria-pressed="true"],
+  button.aw-flaghub-preset[aria-pressed="true"]:hover:not(:disabled),
   button.aw-flaghub-chip[aria-pressed="true"],
+  button.aw-flaghub-chip[aria-pressed="true"]:hover:not(:disabled),
   button.aw-flaghub-keep[aria-pressed="true"],
-  button.aw-flaghub-ctrl-filter[aria-pressed="true"] {
+  button.aw-flaghub-keep[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-flaghub-ctrl-filter[aria-pressed="true"],
+  button.aw-flaghub-ctrl-filter[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
+  }
+  .aw-flaghub-chip-state {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui button.aw-flaghub-chip[aria-pressed="true"] .aw-flaghub-chip-state,
+  button.aw-flaghub-chip[aria-pressed="true"] .aw-flaghub-chip-state {
+    background: Highlight;
+    color: HighlightText;
+    border-color: HighlightText;
+  }
+  .aw-ui button.aw-flaghub-open:disabled,
+  .aw-ui button.aw-flaghub-close:disabled,
+  .aw-ui button.aw-flaghub-clear:disabled,
+  .aw-ui button.aw-flaghub-keep:disabled,
+  .aw-ui button.aw-flaghub-ctrl-filter:disabled,
+  .aw-ui button.aw-flaghub-preset:disabled,
+  .aw-ui button.aw-flaghub-chip:disabled,
+  button.aw-flaghub-open:disabled,
+  button.aw-flaghub-close:disabled,
+  button.aw-flaghub-clear:disabled,
+  button.aw-flaghub-keep:disabled,
+  button.aw-flaghub-ctrl-filter:disabled,
+  button.aw-flaghub-preset:disabled,
+  button.aw-flaghub-chip:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-ui button.aw-flaghub-open:focus-visible,
   .aw-ui button.aw-flaghub-close:focus-visible,
@@ -532,12 +633,14 @@ button.aw-flaghub-chip:focus-visible {
   .aw-panel.aw-p-flag-hub *,
   dialog.aw-flaghub-dialog,
   dialog.aw-flaghub-dialog * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 `;
+
+const CSS = FLAG_HUB_CSS;
 
 export interface FlagHubPanelOptions
   extends FlagHubPanelDetail,
@@ -636,8 +739,16 @@ export function mountFlagHubPanel(
       source,
       urlQuery: formatFlagsQuery(activeFlags),
     };
-    initial.onApply?.(detail);
-    doc.dispatchEvent(new CustomEvent<FlagHubApplyDetail>(FLAG_HUB_APPLY_EVENT, { detail }));
+    try {
+      initial.onApply?.(detail);
+    } catch {
+      // Isolate onApply callback errors from flag-hub UI dispatch.
+    }
+    try {
+      doc.dispatchEvent(new CustomEvent<FlagHubApplyDetail>(FLAG_HUB_APPLY_EVENT, { detail }));
+    } catch {
+      // Isolate action listener errors from flag-hub controls.
+    }
   }
 
   function canFocus(el: HTMLElement | null): el is HTMLElement {
@@ -716,7 +827,11 @@ export function mountFlagHubPanel(
     const wasOpen = Boolean(dialog && (dialog.open || dialog.hasAttribute('open')));
     if (dialog && wasOpen) {
       if (typeof dialog.close === 'function' && dialog.open) {
-        dialog.close();
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute('open');
+        }
       } else {
         dialog.removeAttribute('open');
       }
@@ -1109,6 +1224,8 @@ export function mountFlagHubPanel(
 
   function apply(detail: FlagHubPanelDetail): void {
     if (destroyed) return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const raw = detail as Record<string, unknown>;
     const prevEntries = entries;
     const prevPresets = presets;
     const prevWorkbenches = workbenches;
@@ -1116,18 +1233,30 @@ export function mountFlagHubPanel(
     const norm = normalizeFlagHubDetail(detail);
     visible = norm.visible;
     if (norm.open !== undefined) isOpen = norm.open;
-    if (detail.activeFlags !== undefined || detail.availableFlags !== undefined) {
+    if (
+      (Object.hasOwn(raw, 'activeFlags') && raw.activeFlags !== undefined) ||
+      (Object.hasOwn(raw, 'availableFlags') && raw.availableFlags !== undefined)
+    ) {
       activeFlags = norm.activeFlags;
     }
-    if (detail.entries !== undefined || detail.availableFlags !== undefined) {
+    if (
+      (Object.hasOwn(raw, 'entries') && raw.entries !== undefined) ||
+      (Object.hasOwn(raw, 'availableFlags') && raw.availableFlags !== undefined)
+    ) {
       entries = norm.entries;
     }
-    if (detail.presets !== undefined) presets = norm.presets;
-    if (detail.workbenches !== undefined) workbenches = norm.workbenches;
-    if (detail.controls !== undefined) controls = norm.controls;
-    if (detail.note !== undefined) note = norm.note;
-    if (detail.urlPreview !== undefined) urlPreview = norm.urlPreview;
-    if (detail.keepHubFlag !== undefined) keepHubFlag = norm.keepHubFlag;
+    if (Object.hasOwn(raw, 'presets') && raw.presets !== undefined) presets = norm.presets;
+    if (Object.hasOwn(raw, 'workbenches') && raw.workbenches !== undefined) {
+      workbenches = norm.workbenches;
+    }
+    if (Object.hasOwn(raw, 'controls') && raw.controls !== undefined) controls = norm.controls;
+    if (Object.hasOwn(raw, 'note') && raw.note !== undefined) note = norm.note;
+    if (Object.hasOwn(raw, 'urlPreview') && raw.urlPreview !== undefined) {
+      urlPreview = norm.urlPreview;
+    }
+    if (Object.hasOwn(raw, 'keepHubFlag') && raw.keepHubFlag !== undefined) {
+      keepHubFlag = norm.keepHubFlag;
+    }
     if (
       built &&
       (entries !== prevEntries ||
@@ -1141,12 +1270,17 @@ export function mountFlagHubPanel(
   }
 
   function onFlagHubEvent(event: Event): void {
+    if (destroyed || !event || typeof event !== 'object') return;
     const custom = event as CustomEvent<FlagHubPanelDetail>;
-    if (!custom.detail || typeof custom.detail !== 'object') return;
+    if (!custom.detail || typeof custom.detail !== 'object' || Array.isArray(custom.detail)) return;
     apply(custom.detail);
   }
 
-  doc.addEventListener(FLAG_HUB_EVENT, onFlagHubEvent);
+  try {
+    doc.addEventListener(FLAG_HUB_EVENT, onFlagHubEvent);
+  } catch {
+    // Ignore host document listener attachment failures.
+  }
 
   if (visible) {
     renderDom();
@@ -1154,11 +1288,16 @@ export function mountFlagHubPanel(
     root.hidden = true;
   }
 
-  doc.dispatchEvent(new CustomEvent(FLAG_HUB_READY_EVENT));
+  try {
+    doc.dispatchEvent(new CustomEvent(FLAG_HUB_READY_EVENT));
+  } catch {
+    // Isolate ready handshake listener failures.
+  }
 
   return {
     apply,
     setOpen(open: boolean) {
+      if (destroyed) return;
       isOpen = open;
       if (visible) renderDom();
     },
@@ -1168,7 +1307,11 @@ export function mountFlagHubPanel(
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      doc.removeEventListener(FLAG_HUB_EVENT, onFlagHubEvent);
+      try {
+        doc.removeEventListener(FLAG_HUB_EVENT, onFlagHubEvent);
+      } catch {
+        // Ignore host document listener removal failures.
+      }
       closeDialog(false);
       root.hidden = true;
       root.textContent = '';

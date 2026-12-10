@@ -6,6 +6,7 @@ import {
   type MaterialId,
   TILE_BASE_M,
   TILE_LEVELS,
+  WATER_KIND_IDS,
 } from '@arcward/core';
 import { clamp, dhypot, dsin, smoothstep } from '@arcward/detmath';
 import { fbm2, ridged2 } from '@arcward/noise';
@@ -22,6 +23,7 @@ import {
   TERRACE_STRENGTH,
   TERRAIN_OCTAVES,
 } from '../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { GULLY_DEPTH_M } from '../water/carve/streams.ts';
 import { carvePoint, type WaterInfo } from '../water/carve/valley.ts';
 import { evalBaseHeightScalarWasm } from './wasm/scalar-runtime.ts';
@@ -353,14 +355,22 @@ export function baseHeightAt(ctx: RingContext, ts0: number, s: number, u: number
   return evalBaseHeightNormalised(ctx, normCoord.ts0, normCoord.s, uSafe, TERRAIN_OCTAVES);
 }
 
-/**
- * Full-detail ground height in metres above sea level (datum = 0 m).
- * `Math.fround(heightAt(ctx, ts0, s, u))` equals the level-0 tile sample bit for bit.
- */
-export function heightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
+/** Non-dispatching canonical `ring-v1` height query (used by `ringV1Generator` to prevent recursion). */
+export function ringV1HeightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
   normaliseTsS(ctx, ts0, s);
   const uSafe = Number.isFinite(u) ? u : 0;
   return evalHeightNormalised(ctx, normCoord.ts0, normCoord.s, uSafe, TERRAIN_OCTAVES);
+}
+
+/**
+ * Full-detail ground height in metres above sea level (datum = 0 m).
+ * Dispatches to the active pluggable `WorldGenerator` when `ctx.spec` is non-default.
+ * `Math.fround(heightAt(ctx, ts0, s, u))` equals the level-0 tile sample bit for bit.
+ */
+export function heightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
+  const custom = ctx && typeof ctx === 'object' ? resolveNonDefaultGenerator(ctx.spec) : null;
+  if (custom) return custom.heightAt(ctx, ts0, s, u);
+  return ringV1HeightAt(ctx, ts0, s, u);
 }
 
 const scratchInfo: WaterInfo = { kind: 0, surfaceM: Number.NaN, flowS: 0, flowU: 0 };
@@ -376,17 +386,36 @@ export function groundAndWaterAt(
   u: number,
   info: WaterInfo,
 ): number {
+  const custom = ctx && typeof ctx === 'object' ? resolveNonDefaultGenerator(ctx.spec) : null;
+  if (custom) {
+    const h = custom.heightAt(ctx, ts0, s, u);
+    if (info) {
+      // Recessed structural glass strips (e.g. O'Neill Option B at -8 m) sit below waterLevelM
+      // with materialIds.foundation and must remain dry (no phantom sea / swim physics).
+      if (
+        Number.isFinite(h) &&
+        h < ctx.waterLevelM &&
+        custom.materialAt(ctx, ts0, s, u, h) !== ctx.materialIds.foundation
+      ) {
+        info.kind = WATER_KIND_IDS.sea;
+        info.surfaceM = ctx.waterLevelM;
+      } else {
+        info.kind = WATER_KIND_IDS.none;
+        info.surfaceM = Number.NaN;
+      }
+      info.flowS = 0;
+      info.flowU = 0;
+    }
+    return h;
+  }
   normaliseTsS(ctx, ts0, s);
   const uSafe = Number.isFinite(u) ? u : 0;
   const base = evalBaseHeightNormalised(ctx, normCoord.ts0, normCoord.s, uSafe, TERRAIN_OCTAVES);
   return carvePoint(ctx, normCoord.ts0, normCoord.s, uSafe, base, true, info ?? null);
 }
 
-/**
- * Evaluate full-detail surface material at `(ts0, s, u)` using a 1 m central-difference
- * slope matching level-0 tiles.
- */
-export function materialAt(ctx: RingContext, ts0: number, s: number, u: number): MaterialId {
+/** Non-dispatching canonical `ring-v1` material query (used by `ringV1Generator`). */
+export function ringV1MaterialAt(ctx: RingContext, ts0: number, s: number, u: number): MaterialId {
   normaliseTsS(ctx, ts0, s);
   const nTs0 = normCoord.ts0;
   const nS = normCoord.s;
@@ -395,21 +424,27 @@ export function materialAt(ctx: RingContext, ts0: number, s: number, u: number):
   const surface = scratchInfo.surfaceM;
   const uAbs = Math.abs(uSafe * ctx.invHalfWidthM);
   if (h <= ctx.waterLevelM || h < surface) return ctx.materialIds.water;
-  const dhds = (heightAt(ctx, nTs0, nS + 1, uSafe) - heightAt(ctx, nTs0, nS - 1, uSafe)) * 0.5;
-  const dhdu = (heightAt(ctx, nTs0, nS, uSafe + 1) - heightAt(ctx, nTs0, nS, uSafe - 1)) * 0.5;
+  const dhds =
+    (ringV1HeightAt(ctx, nTs0, nS + 1, uSafe) - ringV1HeightAt(ctx, nTs0, nS - 1, uSafe)) * 0.5;
+  const dhdu =
+    (ringV1HeightAt(ctx, nTs0, nS, uSafe + 1) - ringV1HeightAt(ctx, nTs0, nS, uSafe - 1)) * 0.5;
   const sq = dhds * dhds + dhdu * dhdu;
   const slope = Number.isFinite(sq) ? Math.sqrt(sq) : dhypot(dhds, dhdu);
   return classifyMaterial(ctx, h, slope, uAbs, surface);
 }
 
 /**
- * Low-detail world function for the arch in the sky and whole-ring overview maps.
- *
- * - `sNorm`: normalised position round the ring in `[0, 1)` (wraps modulo 1).
- * - `uNorm`: normalised position across the ring in `[-1, 1]` (`0` on the centre line,
- *   `-1` at `-W/2` rim, `+1` at `+W/2` rim).
+ * Evaluate full-detail surface material at `(ts0, s, u)` using a 1 m central-difference
+ * slope matching level-0 tiles. Dispatches to the active pluggable `WorldGenerator`.
  */
-export function sampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): CoarseSample {
+export function materialAt(ctx: RingContext, ts0: number, s: number, u: number): MaterialId {
+  const custom = ctx && typeof ctx === 'object' ? resolveNonDefaultGenerator(ctx.spec) : null;
+  if (custom) return custom.materialAt(ctx, ts0, s, u);
+  return ringV1MaterialAt(ctx, ts0, s, u);
+}
+
+/** Non-dispatching canonical `ring-v1` coarse sample (used by `ringV1Generator` & overview TS fallback). */
+export function ringV1SampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): CoarseSample {
   assertValidContext(ctx);
   const sIn = Number.isFinite(sNorm) ? sNorm : 0;
   const uIn = Number.isFinite(uNorm) ? uNorm : 0;
@@ -462,6 +497,20 @@ export function sampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): Co
     water: heightM <= ctx.waterLevelM,
     material: matId,
   };
+}
+
+/**
+ * Low-detail world function for the arch in the sky and whole-ring overview maps.
+ * Dispatches to the active pluggable `WorldGenerator` when `ctx.spec` is non-default.
+ *
+ * - `sNorm`: normalised position round the ring in `[0, 1)` (wraps modulo 1).
+ * - `uNorm`: normalised position across the ring in `[-1, 1]` (`0` on the centre line,
+ *   `-1` at `-W/2` rim, `+1` at `+W/2` rim).
+ */
+export function sampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): CoarseSample {
+  const custom = ctx && typeof ctx === 'object' ? resolveNonDefaultGenerator(ctx.spec) : null;
+  if (custom) return custom.sampleCoarse(ctx, sNorm, uNorm);
+  return ringV1SampleCoarse(ctx, sNorm, uNorm);
 }
 
 /** Validate a TileKey's level is in [0, TILE_LEVELS). */

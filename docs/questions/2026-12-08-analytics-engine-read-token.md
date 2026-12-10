@@ -1,6 +1,6 @@
 # Should the admin dashboard get a read-only Cloudflare token to query Analytics Engine?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-09-analytics-engine-no-token-for-now.md`)
 - Asked: 2026-12-08 by [claude planning], for task collector-analytics-engine (#183)
 - Blocks: nothing. The Analytics Engine route ships dormant and the existing fallback stays.
 

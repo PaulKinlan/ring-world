@@ -3,7 +3,8 @@
 import type { OverviewData, RingSpec } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 import type { RingContext } from '../context/ring-context.ts';
-import { sampleCoarse } from '../terrain/layers.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
+import { ringV1SampleCoarse } from '../terrain/layers.ts';
 import { fillOverviewBandWasm } from './wasm/runtime.ts';
 
 /**
@@ -18,7 +19,7 @@ export function overviewSize(
   spec: RingSpec,
   maxWidth = 16384,
 ): readonly [width: number, height: number] {
-  if (!spec || typeof spec !== 'object') {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new RangeError('overviewSize: spec must be an object');
   }
   if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0) {
@@ -52,10 +53,17 @@ export function overviewTexelCoords(
       `overviewTexelCoords: dimensions (${width}x${height}) must be finite and > 0`,
     );
   }
+  const sNorm = (x + 0.5) / width;
+  const uNorm = ((y + 0.5) / height) * 2 - 1;
+  if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm)) {
+    throw new RangeError(
+      `overviewTexelCoords: result overflows finite range for (${x}, ${y}) / (${width}x${height})`,
+    );
+  }
   return {
-    sNorm: (x + 0.5) / width,
+    sNorm: sNorm === 0 ? 0 : sNorm,
     // Row 0 = uNorm -1 (u = -W/2), row height - 1 = uNorm +1 (u = +W/2), matching sky.wgsl.
-    uNorm: ((y + 0.5) / height) * 2 - 1,
+    uNorm: uNorm === 0 ? 0 : uNorm,
   };
 }
 
@@ -80,9 +88,19 @@ export function splitOverviewRows(height: number, bands: number): [number, numbe
   return out;
 }
 
+/** Non-dispatching canonical `ring-v1` overview generator (used by `ringV1Generator`). */
+export function generateRingV1Overview(
+  ctx: RingContext,
+  width: number,
+  height: number,
+  rows?: readonly [number, number],
+): OverviewData {
+  return generateOverviewImpl(ctx, width, height, rows, true);
+}
+
 /**
  * Generate the whole-ring overview map (or a contiguous band of rows `[start, end)` for
- * splitting across a worker pool).
+ * splitting across a worker pool). Dispatches to the active pluggable `WorldGenerator`.
  *
  * - `albedo`: RGBA8 linear RGB bytes (`Math.round(clamp(c, 0, 1) * 255)`), `A = 255` water / `0` land.
  * - `heights`: Float32 metres above sea level datum.
@@ -94,6 +112,19 @@ export function generateOverview(
   height: number,
   rows?: readonly [number, number],
 ): OverviewData {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    typeof ctx.ringKey !== 'string' ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
+    throw new RangeError('generateOverview: ctx must be a valid RingContext');
+  }
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom) return custom.generateOverview(ctx, width, height, rows);
   return generateOverviewImpl(ctx, width, height, rows, true);
 }
 
@@ -117,7 +148,15 @@ function generateOverviewImpl(
   rows: readonly [number, number] | undefined,
   useWasm: boolean,
 ): OverviewData {
-  if (!ctx || typeof ctx !== 'object' || typeof ctx.ringKey !== 'string') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    typeof ctx.ringKey !== 'string' ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     throw new RangeError('generateOverview: ctx must be a valid RingContext');
   }
   if (!Number.isSafeInteger(width) || width < 1) {
@@ -154,7 +193,7 @@ function generateOverviewImpl(
       const uNorm = ((y + 0.5) / height) * 2 - 1;
       for (let x = 0; x < width; x++) {
         const sNorm = (x + 0.5) / width;
-        const sample = sampleCoarse(ctx, sNorm, uNorm);
+        const sample = ringV1SampleCoarse(ctx, sNorm, uNorm);
         heights[idx] = Math.fround(sample.heightM);
         const aOff = idx * 4;
         albedo[aOff] = Math.round(clamp(sample.albedo[0], 0, 1) * 255);

@@ -1,5 +1,61 @@
 // @arcward/render: WebGPU in the render worker: device, frame loop, passes (sky, terrain, atmosphere, debug).
 // Public entry point. Other packages may import only from here.
+export {
+  ARTIFACTS_SHADER_F16_WGSL,
+  ARTIFACTS_SHADER_WGSL,
+  ArtifactsPass,
+  type ArtifactsPassOptions,
+  type ArtifactsPassStats,
+  buildArtifactsShaderWgsl,
+  createArtifactsPass,
+} from './artifacts/pass.ts';
+export {
+  ARTIFACT_DRAW_DISTANCE_M,
+  ARTIFACT_FADE_START_M,
+  ARTIFACT_MATERIALS,
+  ARTIFACT_SCALES,
+  ARTIFACT_VISUAL_KINDS,
+  ARTIFACTS_HDR_CAP,
+  ARTIFACTS_PASS_ORDER,
+  type ArtifactMaterial,
+  type ArtifactRenderItem,
+  type ArtifactScale,
+  type ArtifactVisualKind,
+  MAX_VISIBLE_ARTIFACTS,
+  PHYSICAL_ARTIFACTS_FLAG,
+} from './artifacts/types.ts';
+export {
+  BUILDERS_GATE_SHADER_F16_WGSL,
+  BUILDERS_GATE_SHADER_WGSL,
+  BuildersGatePass,
+  createBuildersGatePass,
+} from './builders-gate/pass.ts';
+export {
+  BUILDERS_GATE_FLAG,
+  BUILDERS_GATE_MAX_HDR,
+  BUILDERS_GATE_PASS_ORDER,
+  type BuildersGateHabitatMode,
+  type BuildersGateOptions,
+  type BuildersGateSkipReason,
+  type BuildersGateState,
+} from './builders-gate/types.ts';
+export {
+  buildCloudGloriesShaderWgsl,
+  CLOUD_GLORIES_SHADER_F16_WGSL,
+  CLOUD_GLORIES_SHADER_WGSL,
+  CloudGloriesPass,
+  type CloudGloriesPassOptions,
+  createCloudGloriesPass,
+} from './cloud-glories/pass.ts';
+export {
+  CLOUD_GLORIES_FLAG,
+  CLOUD_GLORIES_HDR_CAP,
+  CLOUD_GLORIES_PASS_ORDER,
+  type CloudGloriesDebugOverride,
+  type CloudGloriesHabitatMode,
+  type CloudGloriesPassStats,
+  type CloudGloriesSkipReason,
+} from './cloud-glories/types.ts';
 export { createGpu, type Gpu, NoWebGpuError } from './device/device.ts';
 export {
   attachVramTracker,
@@ -23,7 +79,14 @@ export {
   vramTrackerFor,
 } from './device/vram.ts';
 export { NEAR_M } from './frame/camera.ts';
-export { discoverPasses, type PassEntry, type PassModule } from './frame/passes.ts';
+export {
+  CLOSED_CYLINDER_AUTO_FLAGS,
+  discoverPasses,
+  enabledPasses,
+  isClosedCylinderRing,
+  type PassEntry,
+  type PassModule,
+} from './frame/passes.ts';
 export {
   MAX_RECOVERIES,
   Renderer,
@@ -36,18 +99,127 @@ export type { PostToneMapHook } from './frame/tonemap.ts';
 export { defaultLight, type LightFill } from './frame/uniforms.ts';
 export { REBASE_M } from './frame/view.ts';
 export {
+  buildMigrationFlocksShaderWgsl,
+  createMigrationFlocksPass,
+  MIGRATION_FLOCKS_SHADER_F16_WGSL,
+  MIGRATION_FLOCKS_SHADER_WGSL,
+  type MigrationFlocksDebugOverride,
+  MigrationFlocksPass,
+  type MigrationFlocksPassOptions,
+} from './migration-flocks/pass.ts';
+export {
+  MIGRATION_FLOCKS_FLAG,
+  MIGRATION_FLOCKS_HDR_CAP,
+  MIGRATION_FLOCKS_PASS_ORDER,
+  type MigrationFlocksPackOptions,
+  type MigrationFlocksPassStats,
+  type MigrationFlocksSkipReason,
+  type MigrationFlocksState,
+  type MigrationSeasonQuarter,
+} from './migration-flocks/types.ts';
+export {
+  createOrbitalRelaysPass,
+  ORBITAL_RELAYS_SHADER_F16_WGSL,
+  ORBITAL_RELAYS_SHADER_WGSL,
+  OrbitalRelaysPass,
+} from './orbital-relays/pass.ts';
+export {
+  ORBITAL_RELAYS_FLAG,
+  ORBITAL_RELAYS_MAX_HDR,
+  ORBITAL_RELAYS_PASS_ORDER,
+  type OrbitalRelaysHabitatMode,
+  type OrbitalRelaysOptions,
+  type OrbitalRelaysOverride,
+  type OrbitalRelaysSkipReason,
+} from './orbital-relays/types.ts';
+export {
+  createRimLaunchPlumesPass,
+  RIM_LAUNCH_PLUMES_SHADER_F16_WGSL,
+  RIM_LAUNCH_PLUMES_SHADER_WGSL,
+  RimLaunchPlumesPass,
+} from './rim-launch-plumes/pass.ts';
+export {
+  RIM_LAUNCH_PLUMES_FLAG,
+  RIM_LAUNCH_PLUMES_MAX_HDR,
+  RIM_LAUNCH_PLUMES_PASS_ORDER,
+  type RimLaunchHabitatMode,
+  type RimLaunchOptions,
+  type RimLaunchOverride,
+  type RimLaunchSkipReason,
+} from './rim-launch-plumes/types.ts';
+export {
+  buildRimWallPlumesShaderWgsl,
+  createRimWallPlumesPass,
+  RIM_WALL_PLUMES_SHADER_F16_WGSL,
+  RIM_WALL_PLUMES_SHADER_WGSL,
+  type RimWallPlumesDebugOverride,
+  RimWallPlumesPass,
+  type RimWallPlumesPassOptions,
+} from './rim-wall-plumes/pass.ts';
+export {
+  RIM_WALL_PLUMES_FLAG,
+  RIM_WALL_PLUMES_HDR_CAP,
+  RIM_WALL_PLUMES_PASS_ORDER,
+  type RimWallPlumesHabitatMode,
+  type RimWallPlumesPackOptions,
+  type RimWallPlumesPassStats,
+  type RimWallPlumesSkipReason,
+} from './rim-wall-plumes/types.ts';
+export * from './shadow-squares/public.ts';
+export {
+  buildShelterHearthShaderWgsl,
+  createShelterHearthPass,
+  SHELTER_HEARTH_SHADER_F16_WGSL,
+  SHELTER_HEARTH_SHADER_WGSL,
+  type ShelterHearthDebugOverride,
+  ShelterHearthPass,
+  type ShelterHearthPassOptions,
+} from './shelter-hearth/pass.ts';
+export {
+  SHELTER_HEARTH_FLAG,
+  SHELTER_HEARTH_HDR_CAP,
+  SHELTER_HEARTH_PASS_ORDER,
+  type ShelterHearthHeightSampler,
+  type ShelterHearthPackOptions,
+  type ShelterHearthPassStats,
+  type ShelterHearthSkipReason,
+  type ShelterHearthSource,
+} from './shelter-hearth/types.ts';
+export {
   type BuildOneillCylinderOptions,
   buildOneillCylinderRingSpec,
   type EndCapHit,
+  type ExternalSolarMirrorHit,
+  encodeOneillWallSentinel,
   intersectEndCaps,
+  intersectExternalSolarMirror,
   isCappedCylinder,
+  isOneillWindowStrip,
   ONEILL_CYLINDER_FLAG,
   ONEILL_CYLINDER_PRESETS,
   type OneillCylinderPreset,
   type OneillCylinderPresetId,
   ringEndsOf,
   SKY_ENDCAP_SENTINEL,
+  windowBandPairCount,
 } from './sky/oneill.ts';
+export {
+  buildSubsunGlitterShaderWgsl,
+  createSubsunGlitterPass,
+  SUBSUN_GLITTER_SHADER_F16_WGSL,
+  SUBSUN_GLITTER_SHADER_WGSL,
+  SubsunGlitterPass,
+  type SubsunGlitterPassOptions,
+} from './subsun-glitter/pass.ts';
+export {
+  SUBSUN_GLITTER_FLAG,
+  SUBSUN_GLITTER_HDR_CAP,
+  SUBSUN_GLITTER_PASS_ORDER,
+  type SubsunGlitterDebugOverride,
+  type SubsunGlitterHabitatMode,
+  type SubsunGlitterPassStats,
+  type SubsunGlitterSkipReason,
+} from './subsun-glitter/types.ts';
 export type { TileSlot } from './terrain/cache.ts';
 export type { TerrainTileSource } from './terrain/pass.ts';
 export { type RenderWorker, type RenderWorkerHooks, startRenderWorker } from './worker.ts';

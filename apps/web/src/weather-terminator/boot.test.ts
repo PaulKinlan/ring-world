@@ -344,47 +344,118 @@ describe('weather-terminator/boot (#1106, #1873)', () => {
     expect(masks).toEqual([0]);
 
     const channel = new MessageChannel();
+    let portDeliveries = 0;
+    const onPortMsg = (): void => {
+      portDeliveries++;
+    };
     scope.dispatchEvent(
       Object.assign(new Event('message'), {
         data: { [TERMINATOR_WEATHER_PORT_FLAG]: true, port: channel.port2 },
       }),
     );
+    channel.port2.addEventListener('message', onPortMsg);
 
-    const ctrl = attachTerminatorWeather(stub.app, {
-      doc: null,
-      pollMs: 0,
-      renderPort: channel.port1,
+    const waitNextPort = async (expected = 1): Promise<void> => {
+      const target = portDeliveries + expected;
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThanOrEqual(target), {
+        interval: 1,
+        timeout: 5_000,
+      });
+    };
+
+    try {
+      const ctrl = attachTerminatorWeather(stub.app, {
+        doc: null,
+        pollMs: 0,
+        renderPort: channel.port1,
+      });
+      await waitNextPort(1);
+      expect(masks).toEqual([0, 0]);
+
+      // Redundant identical mask (0) and malformed NaN masks are ignored cleanly.
+      stub.emitRepairs(0);
+      stub.emitRepairs(Number.NaN);
+      await Promise.resolve();
+      await new Promise<void>((r) => queueMicrotask(r));
+      expect(masks).toEqual([0, 0]);
+
+      // Real repair updates TerminatorWeatherPass.setRepairedMask over the MessagePort.
+      const beforeRepair = portDeliveries;
+      stub.emitRepairs(0b1011);
+      stub.emitRepairs(0b1011);
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeRepair), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(masks).toEqual([0, 0, 0b1011]);
+
+      // Ring swap clears specA and resets mask to 0 on specB cleanly.
+      const beforeSwap = portDeliveries;
+      stub.swapRing(specB, timeForDayFraction(specB, 0, 0.5));
+      hooks.onRing?.(specB);
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThanOrEqual(beforeSwap + 2), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(masks.at(-1)).toBe(0);
+
+      // Repairs on specB stream cleanly, then stop() clears mask to 0 and closes the port.
+      const beforeRepairsB = portDeliveries;
+      stub.emitRepairs(0b0101);
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeRepairsB), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(masks.at(-1)).toBe(0b0101);
+
+      const beforeStop = portDeliveries;
+      ctrl.stop();
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeStop), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(masks.at(-1)).toBe(0);
+    } finally {
+      channel.port2.removeEventListener('message', onPortMsg);
+      channel.port2.close();
+    }
+  });
+
+  it('wraps extreme ts0 = 1e305 without NaN and isolates prototype-inherited sim payloads & throwing hooks', async () => {
+    const { wrapTerminatorAbsS } = await import('./boot.ts');
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const wrapped = wrapTerminatorAbsS({ ts0: 1e305, s: 12.5, u: 0, h: 6 }, spec.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(spec.circumferenceM);
+
+    const stub = makeStubApp(spec, timeForDayFraction(spec, 0, 0.25));
+    stub.setPose({
+      tick: 200,
+      pos: { ts0: 1e305, s: 12.5, u: 0, h: 6 },
+      look: undefined as unknown as [number, number],
     });
-    const flush = () => new Promise((r) => setTimeout(r, 15));
-    await flush();
-    expect(masks).toEqual([0, 0]);
-
-    // Redundant identical mask (0) and malformed NaN masks are ignored cleanly.
-    stub.emitRepairs(0);
-    stub.emitRepairs(Number.NaN);
-    await flush();
-    expect(masks).toEqual([0, 0]);
-
-    // Real repair updates TerminatorWeatherPass.setRepairedMask over the MessagePort.
-    stub.emitRepairs(0b1011);
-    stub.emitRepairs(0b1011);
-    await flush();
-    expect(masks).toEqual([0, 0, 0b1011]);
-
-    // Ring swap clears specA and resets mask to 0 on specB cleanly.
-    stub.swapRing(specB, timeForDayFraction(specB, 0, 0.5));
-    hooks.onRing?.(specB);
-    await flush();
-    expect(masks.at(-1)).toBe(0);
-
-    // Repairs on specB stream cleanly, then stop() clears mask to 0 and closes the port.
-    stub.emitRepairs(0b0101);
-    await flush();
-    expect(masks.at(-1)).toBe(0b0101);
-
-    ctrl.stop();
-    await flush();
-    expect(masks.at(-1)).toBe(0);
-    channel.port2.close();
+    const ctrl = attachTerminatorWeather(stub.app, {
+      doc: {
+        dispatchEvent: () => {
+          throw new Error('caption listener boom');
+        },
+      },
+      pollMs: 0,
+      climateProvider: () => {
+        throw new Error('climate provider boom');
+      },
+    });
+    // Prototype-inherited view / artificialRepairs messages must be ignored.
+    for (const fn of stub.viewListeners) {
+      fn(Object.create({ type: 'view', timeS: 99_999 }));
+    }
+    for (const fn of stub.repairListeners) {
+      fn(Object.create({ type: 'artificialRepairs', repairedMask: 0xffff }));
+    }
+    const sample = ctrl.evaluateNow();
+    expect(sample).not.toBeNull();
+    expect(Number.isFinite(sample?.mistDensity ?? Number.NaN)).toBe(true);
+    expect(() => ctrl.stop()).not.toThrow();
   });
 });

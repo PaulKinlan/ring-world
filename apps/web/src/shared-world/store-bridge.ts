@@ -1,6 +1,7 @@
 // Bidirectional bridges translating `@arcward/sim` op-logs (`RingCairnLog`, `RingEchoStoneLog`,
 // `RingMarkingLog`) + `apps/web` stores to and from Phase-1 `/_/w/` collector ops.
 import type { RingPos } from '@arcward/core';
+import { obs } from '@arcward/obs';
 import {
   type CairnKind,
   type CairnOp,
@@ -19,32 +20,98 @@ import {
 import type { CairnStore } from '../cairns/store.ts';
 import type { EchoStoneStore } from '../echo-stones/store.ts';
 import type { WorldMarkingStore } from '../world-markings/store.ts';
-import type { SharedWorldSyncClient } from './client.ts';
+import type { SharedWorldRejectedOp, SharedWorldSyncClient } from './client.ts';
 import {
   regionCoordForPos,
   type SharedWorldAuthorKind,
   type SharedWorldOpRecord,
   type SharedWorldOpSubmission,
+  type SharedWorldRejectionKind,
 } from './types.ts';
+
+const MAX_TRACKED_OPTIMISTIC_OPS = 256;
+
+export interface SharedWorldOptimisticRollback {
+  readonly op: SharedWorldOpSubmission;
+  readonly status: number;
+  readonly reason: string;
+  readonly kind: SharedWorldRejectionKind;
+  readonly rolledBack: boolean;
+}
+
+function safeObsCount(name: string, value: number): void {
+  try {
+    obs.count(name, value);
+  } catch {
+    // Never let telemetry errors disrupt rollback handling.
+  }
+}
+
+const INT32_MIN = -0x80000000;
+const INT32_MAX = 0x7fffffff;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
 
 function isValidPos(raw: unknown): raw is RingPos {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
   const p = raw as Record<string, unknown>;
+  const ts0 = own(p, 'ts0');
+  const s = own(p, 's');
+  const u = own(p, 'u');
+  const h = own(p, 'h');
   return (
-    typeof p.ts0 === 'number' &&
-    Number.isSafeInteger(p.ts0) &&
-    typeof p.s === 'number' &&
-    Number.isFinite(p.s) &&
-    typeof p.u === 'number' &&
-    Number.isFinite(p.u) &&
-    typeof p.h === 'number' &&
-    Number.isFinite(p.h)
+    typeof ts0 === 'number' &&
+    Number.isSafeInteger(ts0) &&
+    ts0 >= INT32_MIN &&
+    ts0 <= INT32_MAX &&
+    typeof s === 'number' &&
+    Number.isFinite(s) &&
+    Math.abs(s) <= 1e6 &&
+    typeof u === 'number' &&
+    Number.isFinite(u) &&
+    Math.abs(u) <= 1e10 &&
+    typeof h === 'number' &&
+    Number.isFinite(h) &&
+    Math.abs(h) <= 1e7
   );
 }
 
 function isValidVec3(raw: unknown): raw is Vec3 {
   if (!Array.isArray(raw) || raw.length !== 3) return false;
-  return raw.every((v) => typeof v === 'number' && Number.isFinite(v));
+  if (!Object.hasOwn(raw, 0) || !Object.hasOwn(raw, 1) || !Object.hasOwn(raw, 2)) return false;
+  const [x, y, z] = raw;
+  if (
+    typeof x !== 'number' ||
+    !Number.isFinite(x) ||
+    typeof y !== 'number' ||
+    !Number.isFinite(y) ||
+    typeof z !== 'number' ||
+    !Number.isFinite(z)
+  ) {
+    return false;
+  }
+  const magSq = x * x + y * y + z * z;
+  return Number.isFinite(magSq) && magSq >= 1e-6 && magSq <= 4;
+}
+
+function safeSaveSnapshot<T>(store: { save(snap: T): void } | null | undefined, snap: T): void {
+  if (!store || typeof store.save !== 'function') return;
+  try {
+    store.save(snap);
+  } catch {
+    // Isolate storage errors during remote op application or rollback.
+  }
+}
+
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown throws.
+  }
 }
 
 function nextClientOpId(prefix: string, entityId: string, seq: number): string {
@@ -196,16 +263,22 @@ export function applyRemoteOpToCairnLog(
   circumferenceM: number,
   store?: Pick<CairnStore, 'save'> | null,
 ): boolean {
-  if (remote.kind !== 'cairn') return false;
+  if (!remote || typeof remote !== 'object' || Array.isArray(remote) || remote.kind !== 'cairn') {
+    return false;
+  }
   if (remote.action === 'place') {
-    const p = remote.payload;
-    const cairnKind = p.cairnKind;
-    if ((cairnKind !== 'trail' && cairnKind !== 'beacon') || !isValidPos(p.pos)) return false;
-    if (!isValidCairnPhrase(p.phrase)) return false;
+    const rawPayload = remote.payload;
+    if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) return false;
+    const p = rawPayload as Record<string, unknown>;
+    const cairnKind = own(p, 'cairnKind');
+    const pos = own(p, 'pos');
+    const phrase = own(p, 'phrase');
+    if ((cairnKind !== 'trail' && cairnKind !== 'beacon') || !isValidPos(pos)) return false;
+    if (!isValidCairnPhrase(phrase)) return false;
     log.applyPlace(
-      p.pos,
+      pos,
       cairnKind as CairnKind,
-      p.phrase,
+      phrase,
       remote.simTimeS,
       circumferenceM,
       remote.authorId,
@@ -213,7 +286,7 @@ export function applyRemoteOpToCairnLog(
       undefined,
       false,
     );
-    store?.save(log.exportSnapshot());
+    safeSaveSnapshot(store, log.exportSnapshot());
     return true;
   }
   if (remote.action === 'remove') {
@@ -224,7 +297,7 @@ export function applyRemoteOpToCairnLog(
       undefined,
       false,
     );
-    if (applied) store?.save(log.exportSnapshot());
+    if (applied) safeSaveSnapshot(store, log.exportSnapshot());
     return applied !== null;
   }
   if (remote.action === 'recharge') {
@@ -235,7 +308,7 @@ export function applyRemoteOpToCairnLog(
       undefined,
       false,
     );
-    if (applied) store?.save(log.exportSnapshot());
+    if (applied) safeSaveSnapshot(store, log.exportSnapshot());
     return applied !== null;
   }
   return false;
@@ -248,17 +321,30 @@ export function applyRemoteOpToEchoStoneLog(
   circumferenceM: number,
   store?: Pick<EchoStoneStore, 'save'> | null,
 ): boolean {
-  if (remote.kind !== 'echo-stone') return false;
+  if (
+    !remote ||
+    typeof remote !== 'object' ||
+    Array.isArray(remote) ||
+    remote.kind !== 'echo-stone'
+  ) {
+    return false;
+  }
   if (remote.action === 'place') {
-    const p = remote.payload;
-    if (!isValidPos(p.pos)) return false;
-    if (!isValidEchoTimbre(p.timbre) || !isValidEchoCadence(p.cadence)) return false;
-    if (!isValidCairnPhrase(p.phrase)) return false;
+    const rawPayload = remote.payload;
+    if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) return false;
+    const p = rawPayload as Record<string, unknown>;
+    const pos = own(p, 'pos');
+    const timbre = own(p, 'timbre');
+    const cadence = own(p, 'cadence');
+    const phrase = own(p, 'phrase');
+    if (!isValidPos(pos)) return false;
+    if (!isValidEchoTimbre(timbre) || !isValidEchoCadence(cadence)) return false;
+    if (!isValidCairnPhrase(phrase)) return false;
     log.applyPlace(
-      p.pos,
-      p.timbre,
-      p.cadence,
-      p.phrase,
+      pos,
+      timbre,
+      cadence,
+      phrase,
       remote.simTimeS,
       circumferenceM,
       remote.authorId,
@@ -266,7 +352,7 @@ export function applyRemoteOpToEchoStoneLog(
       undefined,
       false,
     );
-    store?.save(log.exportSnapshot());
+    safeSaveSnapshot(store, log.exportSnapshot());
     return true;
   }
   if (remote.action === 'remove') {
@@ -277,7 +363,7 @@ export function applyRemoteOpToEchoStoneLog(
       undefined,
       false,
     );
-    if (applied) store?.save(log.exportSnapshot());
+    if (applied) safeSaveSnapshot(store, log.exportSnapshot());
     return applied !== null;
   }
   return false;
@@ -290,21 +376,39 @@ export function applyRemoteOpToMarkingLog(
   circumferenceM: number,
   store?: Pick<WorldMarkingStore, 'save'> | null,
 ): boolean {
-  if (remote.kind !== 'marking') return false;
+  if (!remote || typeof remote !== 'object' || Array.isArray(remote) || remote.kind !== 'marking') {
+    return false;
+  }
   if (remote.action === 'stamp') {
-    const p = remote.payload;
-    if (!isValidPos(p.pos) || !isValidVec3(p.normal) || !isValidVec3(p.tangent)) return false;
-    if (!isValidStampId(p.stampId) || !isValidPigmentId(p.pigment)) return false;
-    if (typeof p.radiusM !== 'number' || !Number.isFinite(p.radiusM)) return false;
+    const rawPayload = remote.payload;
+    if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) return false;
+    const p = rawPayload as Record<string, unknown>;
+    const pos = own(p, 'pos');
+    const normal = own(p, 'normal');
+    const tangent = own(p, 'tangent');
+    const stampId = own(p, 'stampId');
+    const pigment = own(p, 'pigment');
+    const radiusM = own(p, 'radiusM');
+    const sheltered = own(p, 'sheltered');
+    if (!isValidPos(pos) || !isValidVec3(normal) || !isValidVec3(tangent)) return false;
+    if (!isValidStampId(stampId) || !isValidPigmentId(pigment)) return false;
+    if (
+      typeof radiusM !== 'number' ||
+      !Number.isFinite(radiusM) ||
+      radiusM < 0.2 ||
+      radiusM > 1.5
+    ) {
+      return false;
+    }
     try {
       log.applyStamp(
-        p.pos,
-        p.normal,
-        p.tangent,
-        p.radiusM,
-        p.stampId,
-        p.pigment,
-        Boolean(p.sheltered),
+        pos,
+        normal,
+        tangent,
+        radiusM,
+        stampId,
+        pigment,
+        Boolean(sheltered),
         remote.simTimeS,
         circumferenceM,
         remote.authorId,
@@ -313,12 +417,12 @@ export function applyRemoteOpToMarkingLog(
     } catch {
       return false;
     }
-    store?.save(log.exportSnapshot());
+    safeSaveSnapshot(store, log.exportSnapshot());
     return true;
   }
   if (remote.action === 'erase') {
     const applied = log.applyErase(remote.entityId, remote.simTimeS, remote.authorId);
-    if (applied) store?.save(log.exportSnapshot());
+    if (applied) safeSaveSnapshot(store, log.exportSnapshot());
     return applied !== null;
   }
   return false;
@@ -341,12 +445,16 @@ export interface SharedWorldStoreBridgeTargets {
     readonly store?: Pick<WorldMarkingStore, 'save'> | null;
   };
   readonly onApplied?: (op: SharedWorldOpRecord) => void;
+  /** Called whenever a rejected/exhausted/evicted optimistic local op is rolled back. */
+  readonly onRollback?: (info: SharedWorldOptimisticRollback) => void;
 }
 
 export interface SharedWorldStoreBridge {
   pushCairnOp(op: CairnOp, fallbackPos?: RingPos): boolean;
   pushEchoStoneOp(op: EchoStoneOp, fallbackPos?: RingPos): boolean;
   pushMarkingOp(op: WorldMarkingOp, fallbackPos?: RingPos): boolean;
+  rollbackCount(): number;
+  pendingOptimisticCount(): number;
   stop(): void;
 }
 
@@ -356,6 +464,22 @@ export function createSharedWorldStoreBridge(
   targets: SharedWorldStoreBridgeTargets,
 ): SharedWorldStoreBridge {
   const authorKind: SharedWorldAuthorKind = targets.authorKind ?? 'human';
+  const optimistic = new Map<string, SharedWorldOpSubmission>();
+  let rollbacks = 0;
+
+  const trackOptimistic = (submission: SharedWorldOpSubmission): void => {
+    if (
+      (submission.kind === 'cairn' && submission.action === 'place') ||
+      (submission.kind === 'echo-stone' && submission.action === 'place') ||
+      (submission.kind === 'marking' && submission.action === 'stamp')
+    ) {
+      if (optimistic.size >= MAX_TRACKED_OPTIMISTIC_OPS) {
+        const oldest = optimistic.keys().next().value;
+        if (oldest !== undefined) optimistic.delete(oldest);
+      }
+      optimistic.set(submission.clientOpId, submission);
+    }
+  };
 
   const unsub = client.onRemoteOp((remote) => {
     const circM = targets.circumferenceM();
@@ -386,24 +510,115 @@ export function createSharedWorldStoreBridge(
     }
   });
 
+  const unsubAck = client.onOpAck((ack) => {
+    optimistic.delete(ack.op.clientOpId);
+  });
+
+  const unsubRejected = client.onOpRejected((info: SharedWorldRejectedOp) => {
+    const tracked = optimistic.get(info.op.clientOpId);
+    if (!tracked) return;
+    optimistic.delete(info.op.clientOpId);
+
+    let rolledBack = false;
+    if (tracked.kind === 'cairn' && tracked.action === 'place' && targets.cairns) {
+      const removed = targets.cairns.log.applyRemove(
+        tracked.entityId,
+        tracked.simTimeS + 0.001,
+        tracked.authorId,
+        undefined,
+        false,
+      );
+      if (removed !== null) {
+        targets.cairns.store?.save(targets.cairns.log.exportSnapshot());
+        rolledBack = true;
+      }
+    } else if (tracked.kind === 'echo-stone' && tracked.action === 'place' && targets.echoStones) {
+      const removed = targets.echoStones.log.applyRemove(
+        tracked.entityId,
+        tracked.simTimeS + 0.001,
+        tracked.authorId,
+        undefined,
+        false,
+      );
+      if (removed !== null) {
+        targets.echoStones.store?.save(targets.echoStones.log.exportSnapshot());
+        rolledBack = true;
+      }
+    } else if (tracked.kind === 'marking' && tracked.action === 'stamp' && targets.markings) {
+      const erased = targets.markings.log.applyErase(
+        tracked.entityId,
+        tracked.simTimeS + 0.001,
+        tracked.authorId,
+      );
+      if (erased !== null) {
+        targets.markings.store?.save(targets.markings.log.exportSnapshot());
+        rolledBack = true;
+      }
+    }
+
+    if (rolledBack) {
+      rollbacks += 1;
+      safeObsCount('shared_world.op_rollback', 1);
+    }
+    if (typeof targets.onRollback === 'function') {
+      try {
+        targets.onRollback({
+          op: tracked,
+          status: info.status,
+          reason: info.reason,
+          kind: info.kind ?? 'permanent',
+          rolledBack,
+        });
+      } catch {
+        // Isolate rollback callback errors.
+      }
+    }
+  });
+
   return {
     pushCairnOp(op, fallbackPos) {
-      return client.enqueueOp(
-        encodeCairnOp(op, targets.circumferenceM(), targets.authorId, authorKind, fallbackPos),
+      const submission = encodeCairnOp(
+        op,
+        targets.circumferenceM(),
+        targets.authorId,
+        authorKind,
+        fallbackPos,
       );
+      const queued = client.enqueueOp(submission);
+      if (queued) trackOptimistic(submission);
+      return queued;
     },
     pushEchoStoneOp(op, fallbackPos) {
-      return client.enqueueOp(
-        encodeEchoStoneOp(op, targets.circumferenceM(), targets.authorId, authorKind, fallbackPos),
+      const submission = encodeEchoStoneOp(
+        op,
+        targets.circumferenceM(),
+        targets.authorId,
+        authorKind,
+        fallbackPos,
       );
+      const queued = client.enqueueOp(submission);
+      if (queued) trackOptimistic(submission);
+      return queued;
     },
     pushMarkingOp(op, fallbackPos) {
-      return client.enqueueOp(
-        encodeMarkingOp(op, targets.circumferenceM(), targets.authorId, authorKind, fallbackPos),
+      const submission = encodeMarkingOp(
+        op,
+        targets.circumferenceM(),
+        targets.authorId,
+        authorKind,
+        fallbackPos,
       );
+      const queued = client.enqueueOp(submission);
+      if (queued) trackOptimistic(submission);
+      return queued;
     },
+    rollbackCount: () => rollbacks,
+    pendingOptimisticCount: () => optimistic.size,
     stop() {
-      unsub();
+      safeCall(unsub);
+      safeCall(unsubAck);
+      safeCall(unsubRejected);
+      optimistic.clear();
     },
   };
 }

@@ -10,7 +10,8 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
-import { evalHeightNormalised, heightAt } from './layers.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
+import { evalHeightNormalised, ringV1HeightAt } from './layers.ts';
 
 const MIN_GRAD_EPS_M = 0.05;
 const CONTACT_EPS_M = 1e-5;
@@ -346,6 +347,8 @@ function scaledNorm3(a: number, b: number, c: number): number {
 function isFinitePos(p: RingPos | null | undefined): p is RingPos {
   return (
     !!p &&
+    typeof p === 'object' &&
+    !Array.isArray(p) &&
     Number.isFinite(p.ts0) &&
     Number.isFinite(p.s) &&
     Number.isFinite(p.u) &&
@@ -668,8 +671,29 @@ export function groundFromHeight(
   };
 }
 
+/** Non-dispatching canonical `ring-v1` Ground service (used by `ringV1Generator`). */
+export function ringV1GroundFor(ctx: RingContext): Ground {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
+    return groundFromHeight(0, 0, () => 0);
+  }
+  return groundFromHeight(
+    ctx.spec.circumferenceM,
+    ctx.halfWidthM,
+    (ts0, s, u) => ringV1HeightAt(ctx, ts0, s, u),
+    (ts0, s, u) => evalHeightNormalised(ctx, ts0, s, u, TERRAIN_OCTAVES),
+  );
+}
+
 /**
  * Build a `Ground` service backed by `ctx`'s height field.
+ * Dispatches to the active pluggable `WorldGenerator` when `ctx.spec` is non-default.
  *
  * Conventions (aligned with `player-controller`):
  * - `from.h` and `to.h` are the capsule's **foot (bottom)** height above the datum (m).
@@ -677,13 +701,17 @@ export function groundFromHeight(
  *   `[0, ±1, 0]` at the rim walls `u = ±widthM / 2`).
  */
 export function groundFor(ctx: RingContext): Ground {
-  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     return groundFromHeight(0, 0, () => 0);
   }
-  return groundFromHeight(
-    ctx.spec.circumferenceM,
-    ctx.halfWidthM,
-    (ts0, s, u) => heightAt(ctx, ts0, s, u),
-    (ts0, s, u) => evalHeightNormalised(ctx, ts0, s, u, TERRAIN_OCTAVES),
-  );
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom) return custom.groundFor(ctx);
+  return ringV1GroundFor(ctx);
 }

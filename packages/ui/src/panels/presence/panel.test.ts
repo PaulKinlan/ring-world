@@ -155,14 +155,27 @@ class FakeEvent {
   readonly type: string;
   readonly detail: unknown;
   readonly code: string;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
   defaultPrevented = false;
   propagationStopped = false;
   bubbles = false;
-  constructor(type: string, init?: { detail?: unknown; code?: string; bubbles?: boolean }) {
+  constructor(
+    type: string,
+    init?: {
+      detail?: unknown;
+      code?: string;
+      bubbles?: boolean;
+      isComposing?: boolean;
+      keyCode?: number;
+    },
+  ) {
     this.type = type;
     this.detail = init?.detail;
     this.code = init?.code ?? '';
     this.bubbles = Boolean(init?.bubbles);
+    this.isComposing = Boolean(init?.isComposing);
+    this.keyCode = init?.keyCode ?? 0;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -250,14 +263,28 @@ describe('presence/panel (#1923)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, HUD-yield, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+    expect(PRESENCE_CSS).not.toContain('!important');
     expect(PRESENCE_CSS).toContain(':focus-visible');
     expect(PRESENCE_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(PRESENCE_CSS).toContain('html.aw-clean .aw-panel.aw-p-presence');
+    expect(PRESENCE_CSS).toContain('body.aw-clean .aw-panel.aw-p-presence');
+    expect(PRESENCE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-presence');
+    expect(PRESENCE_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-presence');
+    expect(PRESENCE_CSS).toContain('.aw-clean .aw-panel.aw-p-presence');
+    expect(PRESENCE_CSS).toContain('.aw-clean .aw-presence-layer');
+    expect(PRESENCE_CSS).toContain('calc(100dvh - 328px)');
     expect(PRESENCE_CSS).toContain('@media (forced-colors: active)');
-    expect(PRESENCE_CSS).toContain('forced-color-adjust: auto');
-    expect(PRESENCE_CSS).toContain('ButtonFace');
-    expect(PRESENCE_CSS).toContain('ButtonText');
-    expect(PRESENCE_CSS).toContain('HighlightText');
+    const fcBlock = PRESENCE_CSS.slice(PRESENCE_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('HighlightText');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-presence-chip[aria-pressed="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('.aw-presence-beacon[data-arch="false"] .aw-presence-glint');
   });
 
   it('injects zero styles while dormant, releases pointer lock on popover/beacon open, restores Close focus, and ref-counts styles', () => {
@@ -384,5 +411,108 @@ describe('presence/panel (#1923)', () => {
     instB.destroy?.();
     expect(doc.getElementById(PRESENCE_STYLE_ID)).toBeNull();
     expect(doc.docListeners.get(SKY_ARCH_BEACONS_EVENT)?.size ?? 0).toBe(0);
+  });
+
+  it('rejects prototype/array event payloads, sanitizes control-char sectors, ignores IME Escape, and isolates throwing readView', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+    vi.stubGlobal('CustomEvent', FakeEvent as unknown as typeof CustomEvent);
+
+    const state = makeTestState();
+    const api: UiApi = {
+      presets: [],
+      initial: state,
+      dev: false,
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+      readViewSnapshot() {
+        throw new Error('snapshot boom');
+      },
+    };
+    const host = doc.createElement('div');
+    host.className = 'aw-ui';
+    const el = doc.createElement('section');
+    host.append(el);
+    doc.body.append(host);
+
+    const inst = panel.mount({
+      api,
+      state,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+    } as unknown as PanelContext);
+
+    // Prototype-only active flag and array detail stay dormant cleanly.
+    const protoDetail = Object.create({ active: true });
+    doc.dispatchEvent(new FakeEvent(SKY_ARCH_BEACONS_EVENT, { detail: protoDetail }));
+    expect(el.hidden).toBe(true);
+    doc.dispatchEvent(new FakeEvent(SKY_ARCH_BEACONS_EVENT, { detail: [] }));
+    expect(el.hidden).toBe(true);
+
+    // Valid activation with throwing readViewSnapshot + control-char sector + non-array beacons fallback.
+    doc.dispatchEvent(
+      new FakeEvent(SKY_ARCH_BEACONS_EVENT, {
+        detail: {
+          active: true,
+          overlayVisible: true,
+          totalExplorers: Number.NaN,
+          visibility: 'invalid',
+          filter: 'invalid',
+          readView: (out: {
+            ts0: number;
+            s: number;
+            u: number;
+            h: number;
+            yaw: number;
+            pitch: number;
+            fovRad: number;
+          }) => {
+            out.ts0 = 0;
+            out.s = 0;
+            out.u = 0;
+            out.h = 5;
+            out.yaw = 0;
+            out.pitch = 0;
+            out.fovRad = 1;
+            return true;
+          },
+          beacons: [
+            {
+              id: 'b\u00001',
+              sector: '  kalo\u0007\n-rim  ',
+              count: 2,
+              repPos: { ts0: 0, s: 120, u: 0, h: 5 },
+              phiRad: 0.01,
+              chordDistanceM: 120,
+              primaryActivity: 'walking',
+              isOverheadArch: false,
+              hasRally: false,
+              canJump: false,
+            },
+          ],
+        },
+      }),
+    );
+    expect(el.hidden).toBe(false);
+    const beaconBtn = host.querySelector('[data-beacon-id="b1"]');
+    expect(beaconBtn).not.toBeNull();
+    expect(beaconBtn?.getAttribute('aria-label')).toContain('kalo -rim');
+
+    // IME Escape does not close open popover.
+    el.querySelector('.aw-presence-toggle')?.click();
+    const popover = el.querySelector('.aw-presence-popover');
+    expect(popover?.hidden).toBe(false);
+    doc.dispatchEvent(new FakeEvent('keydown', { code: 'Escape', isComposing: true }));
+    expect(popover?.hidden).toBe(false);
+    doc.dispatchEvent(new FakeEvent('keydown', { code: 'Escape', keyCode: 229 }));
+    expect(popover?.hidden).toBe(false);
+
+    // Non-IME Escape closes popover cleanly.
+    doc.dispatchEvent(new FakeEvent('keydown', { code: 'Escape' }));
+    expect(popover?.hidden).toBe(true);
+
+    inst.destroy?.();
   });
 });

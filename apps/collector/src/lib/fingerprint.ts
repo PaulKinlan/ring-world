@@ -37,15 +37,49 @@ export function topFrames(stack: string, n: number): string[] {
   return out;
 }
 
+const DIGITS_ONLY = /^\d+$/;
+
+function stripLineCol(loc: string): string | null {
+  const colColon = loc.lastIndexOf(':');
+  if (colColon < 0) return null;
+  const lineColon = loc.lastIndexOf(':', colColon - 1);
+  if (lineColon < 0) return null;
+  const lineStr = loc.slice(lineColon + 1, colColon);
+  const colStr = loc.slice(colColon + 1);
+  if (!DIGITS_ONLY.test(lineStr) || !DIGITS_ONLY.test(colStr)) return null;
+  return loc.slice(0, lineColon);
+}
+
 function parseFrame(line: string): string | null {
   if (!line || line.length > MAX_FRAME_LINE_LEN) return null;
-  // V8: "at fn (file:line:col)" or "at file:line:col"
-  let m = /^at (?:(.*?) \()?(.*?):\d+:\d+\)?$/.exec(line);
+  // V8: "at fn (file:line:col)" or "at file:line:col" (linear O(n) scan, no regex backtracking).
+  if (line.startsWith('at ')) {
+    const rest = line.slice(3);
+    let fn = '';
+    let loc = rest;
+    const parenIdx = rest.indexOf(' (');
+    if (parenIdx >= 0) {
+      fn = rest.slice(0, parenIdx);
+      loc = rest.slice(parenIdx + 2);
+      if (loc.endsWith(')')) loc = loc.slice(0, -1);
+    } else if (loc.endsWith(')')) {
+      loc = loc.slice(0, -1);
+    }
+    const file = stripLineCol(loc);
+    if (file !== null) {
+      return `${fn || '<anon>'}@${normaliseFile(file)}`;
+    }
+  }
   // SpiderMonkey / JSC: "fn@file:line:col"
-  if (!m) m = /^(.*?)@(.*?):\d+:\d+$/.exec(line);
-  if (!m) return null;
-  const fn = m[1] || '<anon>';
-  return `${fn}@${normaliseFile(m[2] ?? '')}`;
+  const atIdx = line.indexOf('@');
+  if (atIdx >= 0) {
+    const fn = line.slice(0, atIdx);
+    const file = stripLineCol(line.slice(atIdx + 1));
+    if (file !== null) {
+      return `${fn || '<anon>'}@${normaliseFile(file)}`;
+    }
+  }
+  return null;
 }
 
 function normaliseFile(file: string): string {

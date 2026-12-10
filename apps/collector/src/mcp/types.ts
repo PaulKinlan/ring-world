@@ -28,6 +28,7 @@ export const JSONRPC_METHOD_NOT_FOUND = -32601;
 export const JSONRPC_INVALID_PARAMS = -32602;
 export const JSONRPC_INTERNAL_ERROR = -32603;
 export const JSONRPC_UNAUTHORIZED = -32001;
+export const JSONRPC_FORBIDDEN = -32003;
 export const JSONRPC_RATE_LIMITED = -32029;
 
 export type JsonRpcId = string | number | null;
@@ -73,6 +74,19 @@ export const MCP_TOOL_NAMES = [
   'place_cairn',
   'place_echo_stone',
   'render_topo_card',
+  'list_nearby_landmarks',
+  'plan_route',
+  'get_shared_world_activity',
+  'list_world_generators',
+  'submit_shared_edit',
+  'preview_world_generator',
+  'get_habitat_profile',
+  'list_world_activity',
+  'compare_world_generators',
+  'plan_scenic_circuit',
+  'find_landmark_vista',
+  'plan_orbital_launch',
+  'list_active_shared_worlds',
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];

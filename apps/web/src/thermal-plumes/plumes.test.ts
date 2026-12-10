@@ -7,16 +7,19 @@ import {
   attachThermalPlumes,
   shouldIgnoreThermalPlumesKeyEvent,
   THERMAL_PLUMES_HOTKEY_CODE,
+  THERMAL_PLUMES_HUD_CSS,
 } from './boot.ts';
 import {
   attachThermalPlumesRenderBridge,
   createThermalPlumesSender,
+  isThermalPlumesPortMessage,
+  MAX_THERMAL_PLUMES_RING_KEY_CHARS,
   sanitizeThermalPlumeItem,
   sanitizeThermalPlumeItems,
   THERMAL_PLUMES_MAX_BRIDGE_ITEMS,
   type ThermalPlumesSender,
 } from './render-bridge.ts';
-import { sampleNearbyThermalPlumes } from './sampler.ts';
+import { safeThermalPlumeDeltaS, sampleNearbyThermalPlumes } from './sampler.ts';
 
 describe('thermal-plumes sampler, render-bridge, and HUD (#5106)', () => {
   it('samples deterministic sorted spire/waterfall plumes across the s = 0 seam and detects updraft core', () => {
@@ -485,5 +488,180 @@ describe('thermal-plumes sampler, render-bridge, and HUD (#5106)', () => {
     for (const p of transferredPorts) {
       p.close();
     }
+  });
+
+  it('hardens extreme ts0 = 1e305 deltaS, prototype pollution, CSS/ref-counted styles, and visibilitychange rAF', () => {
+    const { spec } = ringSpecFromName('amber-hollow', {});
+    const C = spec.circumferenceM;
+
+    // Extreme ts0 = 1e305 stays finite and bounded within (-C/2, C/2], with -0 normalized.
+    const dsExtreme = safeThermalPlumeDeltaS(
+      { ts0: 1e305, s: 12, u: 0, h: 10 },
+      { ts0: 0, s: 20, u: 0, h: 10 },
+      C,
+    );
+    expect(Number.isFinite(dsExtreme)).toBe(true);
+    expect(Math.abs(dsExtreme)).toBeLessThanOrEqual(C * 0.5);
+    const dsSame = safeThermalPlumeDeltaS(
+      { ts0: 1e305, s: -0, u: 0, h: 10 },
+      { ts0: 1e305, s: 0, u: 0, h: 10 },
+      C,
+    );
+    expect(Object.is(dsSame, 0)).toBe(true);
+    expect(
+      sampleNearbyThermalPlumes([] as never, null, { ts0: 0, s: 0, u: 0, h: 0 }).plumes,
+    ).toEqual([]);
+
+    // Reject prototype-inherited payload, pos, and port fields, and enforce ringKey cap.
+    const inheritedPos = Object.create({ ts0: 0, s: 10, u: 0, h: 10 });
+    expect(sanitizeThermalPlumeItem({ pos: inheritedPos })).toBeNull();
+    const inheritedItem = Object.create({
+      pos: { ts0: 0, s: 10, u: 0, h: 10 },
+      kind: 'waterfall',
+    });
+    expect(sanitizeThermalPlumeItem(inheritedItem)).toBeNull();
+    const inheritedPortMsg = Object.create({
+      __arcwardThermalPlumesPort: true,
+      port: { addEventListener: () => {} },
+    });
+    expect(isThermalPlumesPortMessage(inheritedPortMsg)).toBe(false);
+
+    const posted: unknown[] = [];
+    const sender = createThermalPlumesSender({
+      postMessage: (m: unknown) => posted.push(m),
+      close: () => {},
+    } as unknown as MessagePort);
+    sender.send('z'.repeat(MAX_THERMAL_PLUMES_RING_KEY_CHARS + 1), []);
+    expect(posted.length).toBe(0);
+    sender.close();
+
+    // CSS contracts: complete 5-selector Clean View, box-sizing, mobile clamp, forced-colors.
+    expect(THERMAL_PLUMES_HUD_CSS).toContain('box-sizing: border-box');
+    expect(THERMAL_PLUMES_HUD_CSS).toContain('html[data-aw-clean] .aw-tp-hud');
+    expect(THERMAL_PLUMES_HUD_CSS).toContain('.aw-clean .aw-tp-hud');
+    expect(THERMAL_PLUMES_HUD_CSS).toContain('@media (max-width: 600px)');
+    expect(THERMAL_PLUMES_HUD_CSS).toContain('min-height: 36px');
+    expect(THERMAL_PLUMES_HUD_CSS).toContain('forced-color-adjust: auto');
+    expect(THERMAL_PLUMES_HUD_CSS).not.toContain('!important');
+
+    // Deep composedPath editable target check.
+    expect(
+      shouldIgnoreThermalPlumesKeyEvent(
+        {
+          code: THERMAL_PLUMES_HOTKEY_CODE,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          isComposing: false,
+          keyCode: 83,
+          target: { tagName: 'DIV' },
+          composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', isContentEditable: false }],
+        } as unknown as KeyboardEvent,
+        {
+          documentElement: { classList: { contains: () => false } },
+          querySelector: () => null,
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+
+    // Multi-instance WeakMap ref-counted style + visibilitychange rAF pause/resume.
+    let styleRemoveCount = 0;
+    let styleMounted = false;
+    const styleEl = {
+      id: '',
+      textContent: '',
+      remove() {
+        styleRemoveCount += 1;
+        styleMounted = false;
+      },
+    };
+    const visListeners = new Set<() => void>();
+    let visState: DocumentVisibilityState = 'visible';
+    let nextRafId = 1;
+    const activeRafs = new Set<number>();
+    const makeNode = (tag: string) => ({
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      type: '',
+      dataset: {} as Record<string, string>,
+      setAttribute: () => {},
+      appendChild: (c: unknown) => c,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      remove: () => {},
+    });
+    const fakeDoc = {
+      get visibilityState() {
+        return visState;
+      },
+      head: {
+        appendChild: () => {
+          styleMounted = true;
+        },
+      },
+      body: { appendChild: () => {} },
+      documentElement: { classList: { contains: () => false } },
+      getElementById: (id: string) =>
+        id === 'aw-thermal-plumes-styles' && styleMounted ? styleEl : null,
+      createElement: (tag: string) => (tag === 'style' ? styleEl : makeNode(tag)),
+      addEventListener: (type: string, fn: () => void) => {
+        if (type === 'visibilitychange') visListeners.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        if (type === 'visibilitychange') visListeners.delete(fn);
+      },
+      querySelector: () => null,
+    } as unknown as Document;
+    const fakeWin = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      requestAnimationFrame: () => {
+        const id = nextRafId++;
+        activeRafs.add(id);
+        return id;
+      },
+      cancelAnimationFrame: (id: number) => {
+        activeRafs.delete(id);
+      },
+    } as unknown as Window;
+    const fakeApp = {
+      spec,
+      readCurrentView: () => ({ pos: { ts0: 0, s: 0, u: 0, h: 45 }, look: [0, 0] }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const c1 = attachThermalPlumes(fakeApp, {
+      doc: fakeDoc,
+      win: fakeWin,
+      featuresOverride: [],
+    });
+    const c2 = attachThermalPlumes(fakeApp, {
+      doc: fakeDoc,
+      win: fakeWin,
+      featuresOverride: [],
+    });
+    // Both controllers coalesce onto the single per-window shared rAF loop.
+    expect(activeRafs.size).toBe(1);
+
+    // Tab hidden pauses shared rAF; visible resumes shared rAF.
+    visState = 'hidden';
+    for (const fn of [...visListeners]) fn();
+    expect(activeRafs.size).toBe(0);
+    visState = 'visible';
+    for (const fn of [...visListeners]) fn();
+    expect(activeRafs.size).toBe(1);
+
+    // First stop keeps shared <style>; second stop removes it.
+    c1.stop();
+    expect(styleRemoveCount).toBe(0);
+    expect(styleMounted).toBe(true);
+    c2.stop();
+    expect(styleRemoveCount).toBe(1);
+    expect(styleMounted).toBe(false);
+    expect(visListeners.size).toBe(0);
   });
 });

@@ -13,6 +13,7 @@ import { clamp } from '@arcward/detmath';
 import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, seed32 } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { evalBaseHeightNormalised } from '../terrain/layers.ts';
 import { type ProvinceCarve, provinceCarve } from '../water/carve/prepare.ts';
 import { fineCarveBlockAt } from '../water/fine/carve.ts';
@@ -35,6 +36,11 @@ import {
   snapToStandableNear,
   type WaterfallCandidate,
 } from './probe.ts';
+import {
+  isFeatureInOneillOptionBWindow,
+  resolveFeatureOptionBBandPairs,
+  resolveFeatureProfileForSpec,
+} from './profiles.ts';
 import { fillSectorBaseHeightsWasm } from './wasm/runtime.ts';
 
 export interface SectorBounds {
@@ -213,7 +219,21 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
     ys[iy] = clamp(uStart + (iy + 0.5) * stepU, -ctx.halfWidthM + rimPad, ctx.halfWidthM - rimPad);
   }
 
-  if (!fillSectorBaseHeightsWasm(ctx, xs, ys, nx, ny, coarseOctaves, heights)) {
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  const optionBBands = resolveFeatureOptionBBandPairs(ctx.spec);
+  const featureProfile = resolveFeatureProfileForSpec(ctx.spec);
+  const shoreMaxHeightM = featureProfile ? featureProfile.shoreMaxHeightM : 240;
+
+  if (customGen !== null) {
+    for (let iy = 0; iy < ny; iy++) {
+      const u = ys[iy] as number;
+      const rowOff = iy * nx;
+      for (let ix = 0; ix < nx; ix++) {
+        const nPos = makeNormPos(ctx, xs[ix] as number, u, 0);
+        heights[rowOff + ix] = customGen.heightAt(ctx, nPos.ts0, nPos.s, nPos.u);
+      }
+    }
+  } else if (!fillSectorBaseHeightsWasm(ctx, xs, ys, nx, ny, coarseOctaves, heights)) {
     for (let iy = 0; iy < ny; iy++) {
       const u = ys[iy] as number;
       const rowOff = iy * nx;
@@ -248,6 +268,7 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
     const rowOff = iy * nx;
     const u = ys[iy] as number;
     for (let ix = 1; ix < nx - 1; ix++) {
+      if (optionBBands > 0 && isFeatureInOneillOptionBWindow(ctx.spec, xs[ix] as number)) continue;
       const h0 = heights[rowOff + ix] as number;
       if (h0 <= ctx.waterLevelM - 45) continue;
 
@@ -570,7 +591,10 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
         wetCount > 0
           ? ctx.waterLevelM
           : probeAdjacentWaterM(ctx, ps, pu, clamp(refineSpan * 0.4, 32, 160));
-      if ((wetCount > 0 && probe.pos.h <= ctx.waterLevelM + 240) || Number.isFinite(nearWaterM)) {
+      if (
+        (wetCount > 0 && probe.pos.h <= ctx.waterLevelM + shoreMaxHeightM) ||
+        Number.isFinite(nearWaterM)
+      ) {
         finalKind = 'shore';
         const waterSurf = Number.isFinite(nearWaterM) ? nearWaterM : ctx.waterLevelM;
         baseScore = scoreShoreFeature(
@@ -614,8 +638,9 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
   }
 
   // Deterministic waterfall discovery: steep wet river drops from water carving + flowing rim cascades.
+  // Non-default pluggable generators bypass ring-v1 river-carve networks.
   const wfCandidates: WaterfallCandidate[] = [];
-  if (!needsFineLattice(ctx)) {
+  if (customGen === null && !needsFineLattice(ctx)) {
     const provIds: number[] = [];
     const sampleFracs = [
       [0.5, 0.5],
@@ -635,7 +660,7 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
       const pc = provinceCarve(ctx, provIds[pIdx] as number);
       collectBlockWaterfalls(pc, C, sStart, sEnd, uStart, uEnd, wfCandidates);
     }
-  } else if (steepCells.length > 0) {
+  } else if (customGen === null && steepCells.length > 0) {
     const seenBlocks: ProvinceCarve[] = [];
     for (let sIdx = 0; sIdx < steepCells.length; sIdx++) {
       const pt = steepCells[sIdx] as CoarseCandidate;
@@ -650,8 +675,10 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
   // Flowing rim cascades (`node.cascade === 1`) when the sector borders either rim wall.
   const rimTouchM = 4096;
   const rimSides: (-1 | 1)[] = [];
-  if (uStart <= -ctx.halfWidthM + rimTouchM) rimSides.push(-1);
-  if (uEnd >= ctx.halfWidthM - rimTouchM) rimSides.push(1);
+  if (customGen === null) {
+    if (uStart <= -ctx.halfWidthM + rimTouchM) rimSides.push(-1);
+    if (uEnd >= ctx.halfWidthM - rimTouchM) rimSides.push(1);
+  }
   if (rimSides.length > 0) {
     const uS = unitS(ctx);
     const rimProvIds: number[] = [];
@@ -770,9 +797,11 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
       const rowOff = iy * nx;
       const u = ys[iy] as number;
       for (let ix = 0; ix < nx; ix++) {
+        const ax = xs[ix] as number;
+        if (optionBBands > 0 && isFeatureInOneillOptionBWindow(ctx.spec, ax)) continue;
         const h = heights[rowOff + ix] as number;
         if (h > -10) {
-          dryGrid.push({ absS: xs[ix] as number, u, h });
+          dryGrid.push({ absS: ax, u, h });
         }
       }
     }
