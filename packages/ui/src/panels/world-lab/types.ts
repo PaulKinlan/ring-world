@@ -60,7 +60,7 @@ export interface WorldLabSelection {
   readonly ends: WorldLabEnds;
   readonly bands: WorldLabBands;
   readonly generator: string;
-  /** Optional Ringworld / Habitat seed slug (`/r/<seed>` or `/w/<seed>`). */
+  /** Optional Open Ring / Habitat seed slug (`/r/<seed>` or `/w/<seed>`). */
   readonly seed?: string;
   /** When `true`, appends `living-explore` automatically to the launched & shared URL. */
   readonly livingExplore?: boolean;
@@ -85,7 +85,7 @@ export const WORLD_LAB_PRESETS: readonly WorldLabPreset[] = [
     id: 'open-ring',
     label: 'Open Ring',
     dimensions: 'Open rim walls',
-    description: 'Classic Ringworld ribbon with rim walls and open atmospheric sky.',
+    description: 'Classic Open Ring ribbon with rim walls and open atmospheric sky.',
     ends: 'rim',
     defaultBands: 1,
     defaultGenerator: 'ring-v1',
@@ -120,7 +120,7 @@ export const WORLD_LAB_PRESETS: readonly WorldLabPreset[] = [
   },
   {
     id: 'rama',
-    label: 'Rama',
+    label: 'Deep Cylinder',
     dimensions: '50 km × 16 km',
     description: 'Vast deep-space habitat cylinder with dramatic axial vistas and end caps.',
     ends: 'caps',
@@ -154,7 +154,7 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
   {
     id: 'ring-v1',
     label: 'Standard Ring (ring-v1)',
-    description: 'Default deterministic Ringworld continents, rivers, biomes, and mountain chains.',
+    description: 'Default deterministic Open Ring continents, rivers, biomes, and mountain chains.',
     category: 'Classic',
     recommendedEnds: 'rim',
     recommendedBands: 1,
@@ -265,9 +265,9 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
   },
   {
     id: 'fist-of-god-v1',
-    label: 'Fist-of-God Impact Spire (fist-of-god-v1)',
+    label: 'Impact Spire (fist-of-god-v1)',
     description:
-      'Colossal Ringworld underside-meteor impact spire encircled by terraced caldera walls and six glacial canyons.',
+      'Colossal Open Ring underside-meteor impact spire encircled by terraced caldera walls and six glacial canyons.',
     category: 'Biomes',
     recommendedEnds: 'rim',
     recommendedBands: 1,
@@ -418,7 +418,7 @@ export interface WorldLabShowcaseCard {
 export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
   {
     id: 'classic-ringworld',
-    label: 'Classic Ringworld',
+    label: 'Classic Open Ring',
     tag: 'Classic',
     category: 'habitats',
     preset: 'open-ring',
@@ -440,7 +440,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
   },
   {
     id: 'rama-interior',
-    label: 'Rama Interior',
+    label: 'Deep Cylinder Interior',
     tag: "O'Neill",
     category: 'habitats',
     preset: 'rama',
@@ -561,7 +561,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
   },
   {
     id: 'fist-of-god',
-    label: 'Fist-of-God Spire',
+    label: 'Impact Spire',
     tag: 'Spire',
     category: 'peaks-canyons',
     preset: 'open-ring',
@@ -815,7 +815,7 @@ export function extractWorldSeedFromHref(href: string): string {
 }
 
 /**
- * Pure deterministic Ringworld / Habitat seed roller (zero `Math.random` / wall-clock calls).
+ * Pure deterministic Open Ring / Habitat seed roller (zero `Math.random` / wall-clock calls).
  * Always returns a clean pronounceable slug distinct from `currentSeed`.
  */
 export function rollWorldLabSeed(currentSeed: string, step: number): string {
