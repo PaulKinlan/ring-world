@@ -242,8 +242,44 @@ export class WeatherPass implements RenderPass {
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
-    const ring = ctx.ring ?? this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring) return;
+    const layout = this.#layout;
+    const ring = ctx?.ring ?? this.#ring;
+    if (
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !layout ||
+      !ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.depthView
+    ) {
+      return;
+    }
+
+    const hifi = ctx as HifiFrameContext;
+    const rawW =
+      hifi.targets?.internalWidth !== undefined &&
+      Number.isFinite(hifi.targets.internalWidth) &&
+      hifi.targets.internalWidth >= 1
+        ? hifi.targets.internalWidth
+        : ctx.width;
+    const rawH =
+      hifi.targets?.internalHeight !== undefined &&
+      Number.isFinite(hifi.targets.internalHeight) &&
+      hifi.targets.internalHeight >= 1
+        ? hifi.targets.internalHeight
+        : ctx.height;
+    if (!(Number.isFinite(rawW) && rawW > 0) || !(Number.isFinite(rawH) && rawH > 0)) {
+      return;
+    }
+
+    const shared = hifi.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const useShared = Boolean(shared?.encoder && sharedPipe);
+    if (!useShared && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function')) {
+      return;
+    }
 
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
@@ -295,8 +331,6 @@ export class WeatherPass implements RenderPass {
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'weather',
         layout,
@@ -316,9 +350,7 @@ export class WeatherPass implements RenderPass {
     const hasWet = (this.#uniforms[2] ?? 0) > 1e-4;
     const hasFlash = (this.#uniforms[3] ?? 0) > 1e-4;
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    if (useShared && shared && sharedPipe) {
       const isRoDepth = shared.hasDepth && shared.hasReadOnlyDepth === true;
       const activePipe = this.#pipelineFor(
         device,
@@ -330,8 +362,8 @@ export class WeatherPass implements RenderPass {
       );
       applySharedColorViewport(
         shared.encoder,
-        ctx.targets?.internalWidth,
-        ctx.targets?.internalHeight,
+        hifi.targets?.internalWidth,
+        hifi.targets?.internalHeight,
         ctx.width,
         ctx.height,
       );
@@ -343,8 +375,6 @@ export class WeatherPass implements RenderPass {
       return;
     }
 
-    if (!ctx.colorView || !ctx.encoder) return;
-    const hifi = ctx as HifiFrameContext;
     const activePipe = this.#pipelineFor(device, specKind, hasWet, hasFlash, false, pipeline);
     let rp: GPURenderPassEncoder | null = null;
     try {

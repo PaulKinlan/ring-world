@@ -267,16 +267,23 @@ export class SignalCairnsPass implements RenderPass {
     const device = this.#device;
     const basePair = this.#basePair;
     const paramsBuffer = this.#paramsBuffer;
+    const layout = this.#layout;
     const ring = ctx?.ring ?? this.#ring;
+    const hifi = ctx as HifiFrameContext | undefined;
+    const shared = hifi?.sharedColorPass;
+    const canCoalesce = Boolean(
+      shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth === true),
+    );
     if (
       !device ||
       !basePair ||
       !paramsBuffer ||
+      !layout ||
       !ring ||
-      !ctx?.frameUniforms ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
       !ctx.depthView ||
-      !ctx.colorView ||
-      !ctx.encoder
+      (!canCoalesce && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -375,8 +382,6 @@ export class SignalCairnsPass implements RenderPass {
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'signal-cairns',
         layout,
@@ -390,7 +395,6 @@ export class SignalCairnsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(
       shared,
       activePair.depthless,
