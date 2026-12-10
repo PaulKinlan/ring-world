@@ -1,8 +1,7 @@
 // Zero-allocation physics & uniform packer for M3 High-Altitude Pilot's Glory &
 // Anti-Solar Cloud-Top Fogbow (`?flags=cloud-glories`).
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { windowBandPairCount } from '../sky/oneill.ts';
 import {
   CLOUD_GLORIES_FOGBOW_RAD,
   CLOUD_GLORIES_HDR_CAP,
@@ -11,10 +10,35 @@ import {
   type CloudGloriesDebugOverride,
   type CloudGloriesPackResult,
   type CloudGloriesScratch,
+  cloudGloriesOneillBandPairCount,
   isCloudGloriesVacuum,
   resolveCloudGloriesAirDensity,
   resolveCloudGloriesHabitatMode,
 } from './types.ts';
+
+function isWreckedRing(ring: RingSpec): boolean {
+  const cond = (ring as RingSpec & { condition?: unknown }).condition;
+  return typeof cond === 'string' && cond.trim().toLowerCase() === 'wrecked';
+}
+
+/**
+ * Overflow-safe wrapped circumferential camera coordinate `s` on `[0, circumferenceM)`.
+ * Avoids `ts0 * TILE_BASE_M` float overflow even at extreme `ts0 = 1e305`.
+ */
+export function wrapCloudGloriesAbsS(
+  pos: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsMod = floorMod(ts0, circumferenceM);
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const base = floorMod(tsMod * tileMod, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(base + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
@@ -71,7 +95,7 @@ export function packCloudGloriesInto(
   outUniforms: Float32Array,
 ): CloudGloriesPackResult {
   const habitatMode = resolveCloudGloriesHabitatMode(ring);
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = cloudGloriesOneillBandPairCount(ring);
   outResult.active = false;
   outResult.habitatMode = habitatMode;
   outResult.bandPairs = bandPairs;
@@ -86,7 +110,7 @@ export function packCloudGloriesInto(
     outResult.skipReason = 'zero-viewport';
     return outResult;
   }
-  if (ring.condition === 'wrecked') {
+  if (isWreckedRing(ring)) {
     outResult.skipReason = 'wrecked';
     return outResult;
   }
@@ -105,9 +129,10 @@ export function packCloudGloriesInto(
     return outResult;
   }
 
-  const camS = absS(view);
+  const circM = ring.circumferenceM;
+  const camS = wrapCloudGloriesAbsS(view, circM);
   const camU = Number.isFinite(view.u) ? view.u : 0;
-  const safeViewTime = Number.isFinite(view.timeS) ? view.timeS : 0;
+  const safeViewTime = reducedMotion ? 0 : Number.isFinite(view.timeS) ? view.timeS : 0;
   lightAtInto(ring, camS, camU, safeViewTime, SHARED_LIGHT_SAMPLE);
 
   const rawSun = override?.sunDir ?? SHARED_LIGHT_SAMPLE.sunDirLocal;
@@ -201,9 +226,9 @@ export function packCloudGloriesInto(
   const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.72, 1.25) : 1;
   const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.72, 1.25) : 1;
 
-  const animTimeS = reducedMotion || !Number.isFinite(timeS) ? 0 : timeS % 3600;
+  const rawAnim = reducedMotion || !Number.isFinite(timeS) ? 0 : floorMod(timeS, 3600);
+  const animTimeS = rawAnim === 0 ? 0 : rawAnim;
   const radiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 200 ? ring.radiusM : 3200;
-  const circM = ring.circumferenceM;
   const camSNorm = Number.isFinite(circM) && circM > 0 ? floorMod(camS / circM, 1) : 0;
   const halfWidthM = Number.isFinite(ring.widthM) && ring.widthM > 200 ? ring.widthM * 0.5 : 20_000;
   const rc = clamp(1 - camH / radiusM, 0.05, 1.0);

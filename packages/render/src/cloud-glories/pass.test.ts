@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { packCloudGloriesInto } from './model.ts';
+import { packCloudGloriesInto, wrapCloudGloriesAbsS } from './model.ts';
 import {
   buildCloudGloriesShaderWgsl,
   CLOUD_GLORIES_HDR_CAP,
@@ -16,6 +16,7 @@ import {
 } from './pass.ts';
 import {
   CLOUD_GLORIES_UNIFORM_FLOATS,
+  cloudGloriesOneillBandPairCount,
   createCloudGloriesPackResult,
   createCloudGloriesScratch,
   isCloudGloriesVacuum,
@@ -84,6 +85,12 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
     expect(f32Code).toContain('alias cgf16 = f32;');
 
     for (const src of [f32Code, f16Code]) {
+      expect(src).toContain('fn clampCloudGloriesHdr(');
+      expect(src).toContain('safeCap / max(peak, 1e-6)');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).not.toMatch(/\bdiscard\b/i);
+      expect(src).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       expect(src).not.toMatch(/\bmeta\s*:/);
@@ -121,6 +128,19 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       expect(isCloudGloryInOneillWindow(r, circ * (3 / 12))).toBe(true);
       expect(isCloudGloryInOneillWindow(r, circ * (7 / 12))).toBe(true);
     }
+
+    // Defaulted `oneill-banded-v1` (bands omitted) resolves to 3 pairs & option-b; caps at 12; Option A -> 0
+    const defaultedBanded = {
+      ...optionA,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    } as unknown as RingSpec;
+    expect(cloudGloriesOneillBandPairCount(defaultedBanded)).toBe(3);
+    expect(resolveCloudGloriesHabitatMode(defaultedBanded)).toBe('oneill-option-b');
+    expect(isCloudGloryInOneillWindow(defaultedBanded, circ * (1 / 12))).toBe(false);
+    expect(isCloudGloryInOneillWindow(defaultedBanded, circ * (3 / 12))).toBe(true);
+    expect(cloudGloriesOneillBandPairCount({ ...optionA, bands: 30 })).toBe(12);
+    expect(cloudGloriesOneillBandPairCount(optionA)).toBe(0);
   });
 
   it('enforces night, vacuum, underground, space, looking-away & wrecked fast-skips and packs within CPU budget', async () => {
@@ -129,9 +149,16 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       ...ring,
       atmosphere: { ...ring.atmosphere, density: 0.03 },
     };
-    const wreckedRing: RingSpec = { ...ring, condition: 'wrecked' };
+    const wreckedRing = { ...ring, condition: '  WReCkEd  ' } as unknown as RingSpec;
     expect(isCloudGloriesVacuum(ring)).toBe(false);
     expect(isCloudGloriesVacuum(vacuumRing)).toBe(true);
+
+    // Overflow-safe wrapCloudGloriesAbsS stays finite at extreme ts0 and normalizes -0 -> 0
+    const extremeS = wrapCloudGloriesAbsS({ ts0: 1e305, s: 77.5 }, ring.circumferenceM);
+    expect(Number.isFinite(extremeS)).toBe(true);
+    expect(extremeS).toBeGreaterThanOrEqual(0);
+    expect(extremeS).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapCloudGloriesAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
 
     const scratch = createCloudGloriesScratch();
     const res = createCloudGloriesPackResult();
@@ -325,7 +352,19 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       expect(sharedSetViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
       expect(sharedDraw).toHaveBeenCalledWith(6, 1);
       expect(pass.getStats().lastCoalesced).toBe(true);
+      expect(pass.lastUploadedBytes).toBeGreaterThan(0);
       expect(pass.getLastUniforms()[20]).toBeCloseTo(44.0, 4);
+
+      // Coalesced draw works without standalone colorView/encoder and skips redundant writeBuffer on identical frame
+      const writesBeforeDedup = (device.queue.writeBuffer as ReturnType<typeof vi.fn>).mock.calls
+        .length;
+      pass.encode({
+        ...baseCtx,
+        colorView: undefined as unknown as GPUTextureView,
+        encoder: {} as unknown as GPUCommandEncoder,
+      });
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(device.queue.writeBuffer).toHaveBeenCalledTimes(writesBeforeDedup);
 
       pass.setReducedMotion(true);
       const standaloneSetViewport = vi.fn();
@@ -414,5 +453,29 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
     resolvePipe({});
     await initPromise;
     expect(abortedPass.getStats().lastSkipReason).toBe('uninitialized');
+
+    // shader-f16 compile failure falls back cleanly to f32, and async pipeline rejection falls back to sync
+    const fbLabels: string[] = [];
+    const fbDevice = {
+      features: new Set<string>(['shader-f16']),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: (d: { label?: string }) => {
+        fbLabels.push(d.label ?? '');
+        if (d.label?.includes('f16')) throw new Error('simulated f16 compile fail');
+        return {};
+      },
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => ({ label: desc.label }),
+      createRenderPipelineAsync: () => Promise.reject(new Error('simulated async fail')),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+    const fbPass = createCloudGloriesPass();
+    await fbPass.init(fbDevice, ring);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbLabels).toContain('cloud-glories-f16');
+    expect(fbLabels).toContain('cloud-glories-f32');
+    fbPass.destroy();
   });
 });

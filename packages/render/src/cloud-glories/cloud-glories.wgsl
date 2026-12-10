@@ -3,7 +3,7 @@
 // Prepended with f16/f32 aliases + FRAME_UNIFORMS_WGSL in pass.ts.
 // - Fast downward-hemisphere, anti-solar cone (`cosAnti < 0.66`), and analytic O(1) O'Neill
 //   Option B Land-Strip moisture early-outs strictly BEFORE `textureLoad(depthTex)`.
-// - Reversed-Z scene depth gate (`sceneDepth <= 1e-6` discarded): appears over sunlit terrain
+// - Reversed-Z scene depth gate (`sceneDepth <= 1e-6` skipped): appears over sunlit terrain
 //   and cloud-top decks, NEVER over empty open sky!
 // - Iridescent Mie-diffraction primary + secondary Pilot's Glory rings (`~4.4 deg` & `~8.4 deg`)
 //   plus pale outer white cloud-top fogbow (`~38.5 deg`).
@@ -68,11 +68,22 @@ fn cgIncludeBoundPt(
 
 @vertex
 fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
+  var out: VsOut;
+  let strength = cg.camUp.w;
+  let antiRaw = cg.antiDir.xyz;
+  let antiLen2 = dot(antiRaw, antiRaw);
+  if (!(strength > 0.0 && strength < 1e6) || !(antiLen2 > 1e-10 && antiLen2 < 1e20)) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    return out;
+  }
+
   let rVec = cg.camRight.xyz * cg.camRight.w;
   let uVec = cg.camUp.xyz * cg.camFwd.w;
   let fVec = cg.camFwd.xyz;
-  let anti = normalize(cg.antiDir.xyz);
-  let tu = normalize(cross(vec3<f32>(0.0, 0.0, 1.0), anti) + vec3<f32>(1e-4, 0.0, 0.0));
+  let anti = antiRaw * inverseSqrt(antiLen2);
+  let tuRaw = cross(vec3<f32>(0.0, 0.0, 1.0), anti) + vec3<f32>(1e-4, 0.0, 0.0);
+  let tuLen2 = dot(tuRaw, tuRaw);
+  let tu = select(vec3<f32>(1.0, 0.0, 0.0), tuRaw * inverseSqrt(max(tuLen2, 1e-10)), tuLen2 > 1e-10 && tuLen2 < 1e20);
   let tv = cross(anti, tu);
   let lMax = sqrt(1.0 + cg.camRight.w * cg.camRight.w + cg.camFwd.w * cg.camFwd.w);
 
@@ -113,16 +124,13 @@ fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
     cgIncludeBoundPt((b1 * c2 - b2 * c1) / det, (c1 * a2 - c2 * a1) / det, a1, b1, c1, a2, b2, c2, &minX, &maxX, &minY, &maxY);
   }
   if (minX > maxX) {
-    minX = 0.0;
-    maxX = 0.0;
-    minY = 0.0;
-    maxY = 0.0;
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    return out;
   }
 
   let x = select(minX, maxX, vid == 1u || vid == 4u || vid == 5u);
   let y = select(minY, maxY, vid == 2u || vid == 3u || vid == 5u);
   let z = select(0.0, 1e-6, CG_EARLY_Z);
-  var out: VsOut;
   out.pos = vec4<f32>(x, y, z, 1.0);
   out.rawRay = fVec + rVec * x + uVec * y;
   out.antiDir = anti;
@@ -181,10 +189,30 @@ fn cgOneillLandMask(ray: vec3<f32>) -> f32 {
   return clamp(landIn * landOut, 0.0, 1.0);
 }
 
+fn clampCloudGloriesHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.6, clamp(maxHdr, 0.1, 4.0), maxHdr > 0.0 && maxHdr < 1e6);
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x > 0.0 && rgb.x < 1e6),
+    select(0.0, rgb.y, rgb.y > 0.0 && rgb.y < 1e6),
+    select(0.0, rgb.z, rgb.z > 0.0 && rgb.z < 1e6),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (safeCap / max(peak, 1e-6)), peak > safeCap);
+}
+
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
+  let strength = cg.camUp.w;
+  if (!(strength > 0.0 && strength < 1e6)) {
+    return vec4<f32>(0.0);
+  }
+
   // Reconstruct unit view ray in Arcward local frame (x = +s, y = +u, z = +h).
-  let ray = normalize(in.rawRay);
+  let rawLen2 = dot(in.rawRay, in.rawRay);
+  if (!(rawLen2 > 1e-12 && rawLen2 < 1e20)) {
+    return vec4<f32>(0.0);
+  }
+  let ray = in.rawRay * inverseSqrt(rawLen2);
 
   // Early-out 1: Pilot's Glory & Fogbow project downward onto sunlit clouds/haze, never above horizon.
   if (ray.z > 0.04) {
@@ -219,9 +247,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 
   let theta = acos(clamp(cosAnti, -1.0, 1.0));
   let t = cg.motion.x;
-  let strength = cg.camUp.w;
   let hdrCap = cg.antiDir.w;
-  let starCol = vec3<f32>(cg.starEnv.x, cg.starEnv.y, cg.starEnv.z);
+  let starCol = clamp(vec3<f32>(cg.starEnv.x, cg.starEnv.y, cg.starEnv.z), vec3<f32>(0.0), vec3<f32>(4.0));
   let skyLight = clamp(cg.starEnv.w, 0.1, 1.5);
 
   // Subtle organic cloud-top vapor shimmer around the ring (strictly frozen when t == 0 for reducedMotion).
@@ -258,19 +285,13 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 
   // Smooth horizon taper so rays right at the horizontal edge never pop.
   let horizonFade = 1.0 - smoothstep(-0.08, 0.04, ray.z);
-  let scale = cgf16(strength * landMask * horizonFade * vaporWave * (0.55 + 0.45 * skyLight));
-  var rgb = sumCol * scale;
-
-  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
-  if (peak <= 0.001) {
+  let scaleVal = clamp(strength * landMask * horizonFade * vaporWave * (0.55 + 0.45 * skyLight), 0.0, 64.0);
+  let rgb = vec3<f32>(sumCol) * scaleVal;
+  let peak = max(rgb.r, max(rgb.g, rgb.b));
+  if (!(peak > 0.001)) {
     return vec4<f32>(0.0);
   }
 
   // Hue-preserving WCAG-calm HDR ceiling (<= 0.60).
-  let safeCap = max(0.1, hdrCap);
-  if (peak > safeCap) {
-    rgb = rgb * cgf16(safeCap / peak);
-  }
-
-  return vec4<f32>(f32(rgb.r), f32(rgb.g), f32(rgb.b), 0.0);
+  return vec4<f32>(clampCloudGloriesHdr(rgb, hdrCap), 0.0);
 }

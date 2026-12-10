@@ -6,7 +6,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { cirrusWispsWindowMask, createCirrusWispsScratch, packCirrusWispsInto } from './model.ts';
+import {
+  cirrusWispsOneillBandPairCount,
+  cirrusWispsWindowMask,
+  createCirrusWispsScratch,
+  packCirrusWispsInto,
+  wrapCirrusWispsAbsS,
+} from './model.ts';
 import {
   CIRRUS_WISPS_PASS_ORDER,
   CIRRUS_WISPS_SHADER_F16_WGSL,
@@ -174,6 +180,25 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
     expect(optB3.active).toBe(true);
     expect(optB3.bandPairs).toBe(3);
 
+    // Defaulted `oneill-banded-v1` (bands omitted) defaults to 3 pairs, caps at 12, Option A -> 0
+    expect(
+      cirrusWispsOneillBandPairCount({
+        ...islandThreeRing(6),
+        bands: undefined,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(3);
+    expect(cirrusWispsOneillBandPairCount({ ...islandThreeRing(6), bands: 30 })).toBe(12);
+    expect(cirrusWispsOneillBandPairCount(islandThreeRing(1))).toBe(0);
+
+    // Overflow-safe wrapCirrusWispsAbsS stays finite at extreme ts0 and normalizes -0 -> 0
+    const circ = openRingSpec(1.0).circumferenceM;
+    const extremeS = wrapCirrusWispsAbsS({ ts0: 1e305, s: 64.5 }, circ);
+    expect(Number.isFinite(extremeS)).toBe(true);
+    expect(extremeS).toBeGreaterThanOrEqual(0);
+    expect(extremeS).toBeLessThan(circ);
+    expect(Object.is(wrapCirrusWispsAbsS({ ts0: 0, s: -0 }, circ), 0)).toBe(true);
+
     // Strict 0-draw skips: Option A, vacuum, deep-night, wrecked, zero-viewport, disabled
     expect(
       packCirrusWispsInto(
@@ -214,7 +239,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
         out,
       ).reason,
     ).toBe('deep-night');
-    const wrecked = { ...openRingSpec(1.0), condition: 'wrecked' } as RingSpec;
+    const wrecked = { ...openRingSpec(1.0), condition: '  WReCkEd  ' } as unknown as RingSpec;
     expect(
       packCirrusWispsInto(
         wrecked,
@@ -295,7 +320,13 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
 
   it('satisfies WGSL static safety invariants (f16 + f32, zero pow/derivatives, lo < hi smoothstep, elevation & Option B early-outs before depth load)', () => {
     for (const src of [CIRRUS_WISPS_SHADER_WGSL, CIRRUS_WISPS_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\bdiscard\b/i);
       const codeOnly = src.replace(/\/\/[^\n]*/g, '');
+      expect(codeOnly).toContain('fn clampCirrusWispsHdr(');
+      expect(codeOnly).toContain('safeCap / max(peak, 1e-6)');
+      expect(codeOnly).toContain('select(p.x, 2.0, inactive)');
+      expect(codeOnly).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
+      expect(codeOnly).not.toMatch(/\bnormalize\s*\(/);
       expect(codeOnly).not.toMatch(/\bpow\s*\(/);
       expect(codeOnly).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
       const elevIdx = codeOnly.indexOf('if (ray.z <= 0.02)');
@@ -357,18 +388,30 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
     pass.encode(baseCtx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
     expect(pass.lastMode).toBe('oneill-option-b');
     expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
     expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
     expect(draw).toHaveBeenCalledWith(3, 1);
     expect(writeBuffer).toHaveBeenCalledTimes(1);
 
-    // Standalone fallback path also applies scaled dynres viewport/scissor cleanly
+    // Identical coalesced frame skips redundant writeBuffer (0 uploaded bytes) even without standalone colorView/encoder
+    pass.encode({
+      ...baseCtx,
+      colorView: undefined as unknown as GPUTextureView,
+      encoder: {} as unknown as GPUCommandEncoder,
+    });
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Standalone fallback path also applies scaled dynres viewport/scissor cleanly (new timeS triggers 2nd writeBuffer)
     const standaloneViewport = vi.fn();
     const standaloneScissor = vi.fn();
     const standaloneDraw = vi.fn();
     pass.encode({
       ...baseCtx,
+      timeS: 43_210,
       sharedColorPass: undefined,
       encoder: {
         beginRenderPass: vi.fn(() => ({
@@ -383,6 +426,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
     } as unknown as FrameContext);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
     expect(standaloneViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
     expect(standaloneScissor).toHaveBeenCalledWith(0, 0, 960, 540);
     expect(standaloneDraw).toHaveBeenCalledWith(3, 1);
@@ -411,6 +455,30 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
     pass2.encode(baseCtx as unknown as FrameContext);
     expect(pass2.lastDrawCalls).toBe(0);
     expect(pass2.lastSkipReason).toBe('uninitialized');
+
+    // shader-f16 compile failure falls back cleanly to f32, and async pipeline rejection falls back to sync
+    const fbLabels: string[] = [];
+    const fbDevice = {
+      features: new Set(['shader-f16']),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createShaderModule: vi.fn((d: { label?: string }) => {
+        fbLabels.push(d.label ?? '');
+        if (d.label?.includes('f16')) throw new Error('simulated f16 compile fail');
+        return {};
+      }),
+      createRenderPipeline: vi.fn((d: GPURenderPipelineDescriptor) => ({ label: d.label })),
+      createRenderPipelineAsync: vi.fn(() => Promise.reject(new Error('simulated async fail'))),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      createBindGroup: vi.fn(() => ({})),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+    const fbPass = createCirrusWispsPass();
+    await fbPass.init(fbDevice);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbLabels).toContain('cirrus-wisps-f16');
+    expect(fbLabels).toContain('cirrus-wisps-f32');
+    fbPass.destroy();
   });
 
   it('meets Rule-9 CPU packing budget (budget: < 0.05 ms/frame, CI cap 10x = 0.5 ms)', async () => {

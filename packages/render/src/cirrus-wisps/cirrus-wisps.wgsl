@@ -41,8 +41,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   }
   let depthDims = textureDimensions(depthTex, 0);
   let depthTexMissing = (depthDims.x | depthDims.y) == 0u;
+  let strengthValid = cw.params.x > 0.0 && cw.params.x < 1e6;
+  let inactive = depthTexMissing || !strengthValid;
   var out: VsOut;
-  out.pos = vec4<f32>(p, select(0.0, 2.0, depthTexMissing), 1.0);
+  out.pos = vec4<f32>(select(p.x, 2.0, inactive), select(p.y, 2.0, inactive), 0.0, 1.0);
   out.ndc = p;
   return out;
 }
@@ -98,14 +100,34 @@ fn cwOptionBWindowFactor(dir: vec3<f32>) -> f32 {
   return cwWindowMask(sNorm, cw.params.z);
 }
 
+fn clampCirrusWispsHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.42, clamp(maxHdr, 0.05, 4.0), maxHdr > 0.0 && maxHdr < 1e6);
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x > 0.0 && rgb.x < 1e6),
+    select(0.0, rgb.y, rgb.y > 0.0 && rgb.y < 1e6),
+    select(0.0, rgb.z, rgb.z > 0.0 && rgb.z < 1e6),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (safeCap / max(peak, 1e-6)), peak > safeCap);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  let strength = cw.params.x;
+  if (!(strength > 0.0 && strength < 1e6)) {
+    return vec4<f32>(0.0);
+  }
+
   // Reconstruct unit view ray in Arcward left-handed camera-local frame.
-  let ray = normalize(
+  let rawRay =
     cw.camFwd.xyz
       + cw.camRight.xyz * (in.ndc.x * cw.camRight.w)
-      + cw.camUp.xyz * (in.ndc.y * cw.camFwd.w)
-  );
+      + cw.camUp.xyz * (in.ndc.y * cw.camFwd.w);
+  let rawLen2 = dot(rawRay, rawRay);
+  if (!(rawLen2 > 1e-12 && rawLen2 < 1e20)) {
+    return vec4<f32>(0.0);
+  }
+  let ray = rawRay * inverseSqrt(rawLen2);
 
   // 1. Fast elevation & habitat early-out BEFORE reading `depthTex`.
   let isOptionB = cw.camUp.w > 0.5;
@@ -133,12 +155,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let twilight = cw.sunDir.w;
+  let twilight = clamp(cw.sunDir.w, 0.0, 1.0);
   let jetCos = cw.jet.x;
   let jetSin = cw.jet.y;
   let animPhase = cw.jet.z;
   let seedPhase = cw.jet.w;
-  let strength = cw.params.x;
   let maxHdr = cw.params.y;
 
   // Project onto high-altitude 10 km cirrus dome (`ray.xy / (max(ray.z, 0.05) + 0.16)`).
@@ -184,8 +205,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let twilightTint = mix(goldApricot, roseGlow, cw_f(clamp(0.5 - 0.5 * sunDot, 0.0, 1.0)));
   let wispTint = mix(middayCol, twilightTint, cw_f(twilight));
 
-  let lum = wispDensity * (0.165 + forwardSheen) * (1.0 - 0.18 * twilight);
+  let lum = clamp(wispDensity * (0.165 + forwardSheen) * (1.0 - 0.18 * twilight), 0.0, 16.0);
   let combined = vec3<f32>(wispTint * cw_f(lum)) * (strength * skyMask);
-  let capped = min(max(combined, vec3<f32>(0.0)), vec3<f32>(maxHdr));
-  return vec4<f32>(capped, 0.0);
+  return vec4<f32>(clampCirrusWispsHdr(combined, maxHdr), 0.0);
 }
