@@ -16,6 +16,8 @@ import { clamp, dcos, dhypot, dsin } from '@arcward/detmath';
 import { placeFromAddress, sectorOf } from '../world.ts';
 
 export const FAST_TRAVEL_STORAGE_KEY = 'arcward.fasttravel.v1';
+export const MAX_FAST_TRAVEL_STORAGE_BYTES = 131_072;
+export const MAX_FAST_TRAVEL_STORED_RINGS = 64;
 export const FAST_TRAVEL_SWOOP_DURATION_MS = 1_200;
 export const FAST_TRAVEL_MAX_BOOKMARKS_PER_RING = 24;
 export const FAST_TRAVEL_MAX_NAME_LEN = 48;
@@ -262,6 +264,27 @@ export function resolveOneillBandPairs(
   return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
+export function wrapFastTravelAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circumferenceM);
+    return w === 0 ? 0 : w;
+  }
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return 0;
+  const wrappedTs0 = floorMod(ts0, tilesAround);
+  const wrappedS = floorMod(s, circumferenceM);
+  const w = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  return w === 0 ? 0 : w;
+}
+
 /**
  * True when `sAbsM` lies inside an Option B transparent window strip (`p >= 0.46` conservative margin
  * to avoid landing right on the retaining-wall glass seam). Strictly `false` on open rings & Option A.
@@ -272,10 +295,18 @@ export function isWindowStripAt(
   margin = 0.04,
 ): boolean {
   const pairs = resolveOneillBandPairs(spec);
-  if (pairs <= 0 || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
+  if (
+    pairs <= 0 ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0 ||
+    !Number.isFinite(sAbsM)
+  ) {
+    return false;
+  }
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, Math.min(0.2, margin)) : 0.04;
   const f = floorMod(sAbsM, spec.circumferenceM) / spec.circumferenceM;
   const p = floorMod(f * pairs, 1);
-  return p >= 0.5 - margin || p < margin;
+  return p >= 0.5 - safeMargin || p < safeMargin;
 }
 
 /** Projects any `sAbsM` onto the nearest safe interior land strip when on an Option B banded cylinder. */
@@ -283,8 +314,9 @@ export function snapToSafeLandStripS(
   spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'>,
   sAbsM: number,
 ): number {
-  const c = spec.circumferenceM;
-  const wrapped = floorMod(sAbsM, c);
+  const c =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 262_144;
+  const wrapped = floorMod(Number.isFinite(sAbsM) ? sAbsM : 0, c);
   const pairs = resolveOneillBandPairs(spec);
   if (pairs <= 0) return wrapped;
   const f = wrapped / c;
@@ -317,8 +349,12 @@ function clampUInsideRing(spec: Pick<RingSpec, 'widthM'>, uM: number): number {
 }
 
 function safeSampleH(sampleHeightM: HeightSampler, pos: RingPos): number {
-  const h = sampleHeightM(pos.ts0, pos.s, pos.u);
-  return Number.isFinite(h) ? h : 0;
+  try {
+    const h = sampleHeightM(pos.ts0, pos.s, pos.u);
+    return Number.isFinite(h) ? h : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function headingBetween(ds: number, du: number): number {
@@ -632,10 +668,36 @@ export function sanitizeBookmarkName(raw: string): string {
   return out.replace(/\s+/g, ' ').trim().slice(0, FAST_TRAVEL_MAX_NAME_LEN);
 }
 
+const SHARED_FT_TEXT_ENCODER = new TextEncoder();
+
+function exceedsFastTravelStorageBytes(raw: string): boolean {
+  if (raw.length > MAX_FAST_TRAVEL_STORAGE_BYTES) return true;
+  if (raw.length * 3 <= MAX_FAST_TRAVEL_STORAGE_BYTES) return false;
+  return SHARED_FT_TEXT_ENCODER.encode(raw).byteLength > MAX_FAST_TRAVEL_STORAGE_BYTES;
+}
+
+function isSafeStorageRingKey(ringKey: string): boolean {
+  return (
+    typeof ringKey === 'string' &&
+    ringKey.length > 0 &&
+    ringKey.length <= 128 &&
+    ringKey !== '__proto__' &&
+    ringKey !== 'constructor' &&
+    ringKey !== 'prototype'
+  );
+}
+
 function isValidBookmark(v: unknown): v is FastTravelBookmark {
-  if (!v || typeof v !== 'object') return false;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
   const b = v as Record<string, unknown>;
   if (
+    !Object.hasOwn(b, 'id') ||
+    !Object.hasOwn(b, 'name') ||
+    !Object.hasOwn(b, 'ringKey') ||
+    !Object.hasOwn(b, 'mode') ||
+    !Object.hasOwn(b, 'savedAtMs') ||
+    !Object.hasOwn(b, 'pos') ||
+    !Object.hasOwn(b, 'look') ||
     typeof b.id !== 'string' ||
     b.id.length === 0 ||
     typeof b.name !== 'string' ||
@@ -652,6 +714,11 @@ function isValidBookmark(v: unknown): v is FastTravelBookmark {
   if (
     !pos ||
     typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Object.hasOwn(pos, 'ts0') ||
+    !Object.hasOwn(pos, 's') ||
+    !Object.hasOwn(pos, 'u') ||
+    !Object.hasOwn(pos, 'h') ||
     typeof pos.ts0 !== 'number' ||
     !Number.isFinite(pos.ts0) ||
     typeof pos.s !== 'number' ||
@@ -677,18 +744,22 @@ function isValidBookmark(v: unknown): v is FastTravelBookmark {
   return true;
 }
 
-/** Loads persisted bookmarks for `ringKey` from `storage` safely (resilient to malformed JSON). */
+/** Loads persisted bookmarks for `ringKey` from `storage` safely (resilient to malformed/oversized JSON). */
 export function loadFastTravelBookmarks(
   storage: Pick<Storage, 'getItem'> | null | undefined,
   ringKey: string,
 ): readonly FastTravelBookmark[] {
-  if (!storage || !ringKey) return [];
+  if (!storage || !isSafeStorageRingKey(ringKey)) return [];
   try {
     const raw = storage.getItem(FAST_TRAVEL_STORAGE_KEY);
-    if (!raw) return [];
+    if (typeof raw !== 'string' || raw.length === 0 || exceedsFastTravelStorageBytes(raw)) {
+      return [];
+    }
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
-    const list = (parsed as Record<string, unknown>)[ringKey];
+    const rec = parsed as Record<string, unknown>;
+    if (!Object.hasOwn(rec, ringKey)) return [];
+    const list = rec[ringKey];
     if (!Array.isArray(list)) return [];
     return list.filter(isValidBookmark).slice(0, FAST_TRAVEL_MAX_BOOKMARKS_PER_RING);
   } catch {
@@ -702,14 +773,28 @@ export function saveFastTravelBookmarks(
   ringKey: string,
   bookmarks: readonly FastTravelBookmark[],
 ): boolean {
-  if (!storage || !ringKey) return false;
+  if (!storage || !isSafeStorageRingKey(ringKey)) return false;
   try {
-    let map: Record<string, FastTravelBookmark[]> = {};
+    const map = Object.create(null) as Record<string, FastTravelBookmark[]>;
     const existing = storage.getItem(FAST_TRAVEL_STORAGE_KEY);
-    if (existing) {
+    if (
+      typeof existing === 'string' &&
+      existing.length > 0 &&
+      !exceedsFastTravelStorageBytes(existing)
+    ) {
       const parsed: unknown = JSON.parse(existing);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        map = { ...(parsed as Record<string, FastTravelBookmark[]>) };
+        const rec = parsed as Record<string, unknown>;
+        let keptRings = 0;
+        for (const k of Object.keys(rec)) {
+          if (k === ringKey || !isSafeStorageRingKey(k)) continue;
+          if (keptRings >= MAX_FAST_TRAVEL_STORED_RINGS - 1) break;
+          const v = rec[k];
+          if (Array.isArray(v)) {
+            map[k] = v.filter(isValidBookmark).slice(0, FAST_TRAVEL_MAX_BOOKMARKS_PER_RING);
+            keptRings++;
+          }
+        }
       }
     }
     map[ringKey] = bookmarks.slice(0, FAST_TRAVEL_MAX_BOOKMARKS_PER_RING);
@@ -2122,7 +2207,7 @@ export function parseFastTravelImport(
       if (!Number.isFinite(sVal) || !Number.isFinite(ts0Val)) {
         return { ok: false, error: 'Invalid s or ts0 coordinate in pasted link.' };
       }
-      sAbsM = ts0Raw !== null ? ts0Val * TILE_BASE_M + sVal : sVal;
+      sAbsM = ts0Raw !== null ? wrapFastTravelAbsS({ ts0: ts0Val, s: sVal }, C) : sVal;
       if (uRaw !== null) {
         const parsedU = parseDistanceToken(uRaw);
         if (!Number.isFinite(parsedU)) {
@@ -2169,7 +2254,7 @@ export function parseFastTravelImport(
         const sVal = sToken !== undefined ? parseDistanceToken(sToken) : 0;
         const ts0Val = ts0Token !== undefined ? Number(ts0Token) : 0;
         if (Number.isFinite(sVal) && Number.isFinite(ts0Val)) {
-          sAbsM = ts0Token !== undefined ? ts0Val * TILE_BASE_M + sVal : sVal;
+          sAbsM = ts0Token !== undefined ? wrapFastTravelAbsS({ ts0: ts0Val, s: sVal }, C) : sVal;
           const uToken = kv.get('u');
           if (uToken !== undefined) {
             const parsedU = parseDistanceToken(uToken);
@@ -2285,9 +2370,13 @@ export function parseFastTravelImport(
 }
 
 function extractFiniteRingPos(raw: unknown): RingPos | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const p = raw as Record<string, unknown>;
   if (
+    !Object.hasOwn(p, 'ts0') ||
+    !Object.hasOwn(p, 's') ||
+    !Object.hasOwn(p, 'u') ||
+    !Object.hasOwn(p, 'h') ||
     typeof p.ts0 !== 'number' ||
     typeof p.s !== 'number' ||
     typeof p.u !== 'number' ||
@@ -2369,14 +2458,17 @@ export function buildShelterBeaconDestination(
   origin: RingPos,
   sampleHeightM: HeightSampler,
 ): ScenicDestination | null {
-  if (!detail || typeof detail !== 'object') return null;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
   const d = detail as Record<string, unknown>;
-  const rawPos = extractFiniteRingPos(d.pos) ?? extractFiniteRingPos(d.worldPos);
+  const rawPos =
+    (Object.hasOwn(d, 'pos') ? extractFiniteRingPos(d.pos) : null) ??
+    (Object.hasOwn(d, 'worldPos') ? extractFiniteRingPos(d.worldPos) : null);
   if (!rawPos) return null;
-  const rawLabel =
-    typeof d.label === 'string' && d.label.trim().length > 0
-      ? d.label.trim().slice(0, 40)
-      : 'Shelter Beacon';
+  const cleanedLabel =
+    Object.hasOwn(d, 'label') && typeof d.label === 'string'
+      ? sanitizeBookmarkName(d.label).slice(0, 40)
+      : '';
+  const rawLabel = cleanedLabel.length > 0 ? cleanedLabel : 'Shelter Beacon';
   const label = /^jump to /i.test(rawLabel) ? rawLabel : `Jump to ${rawLabel}`;
   const safe = clampLiveDestinationTarget(rawPos, spec, origin, sampleHeightM);
   const stripNote =
@@ -2408,16 +2500,19 @@ export function buildOnlineRelayDestination(
   origin: RingPos,
   sampleHeightM: HeightSampler,
 ): ScenicDestination | null {
-  if (!detail || typeof detail !== 'object') return null;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
   const d = detail as Record<string, unknown>;
-  if (d.stage === 'damaged') return null;
-  const rawPos = extractFiniteRingPos(d.worldPos) ?? extractFiniteRingPos(d.pos);
+  const stage = Object.hasOwn(d, 'stage') ? d.stage : undefined;
+  if (stage === 'damaged') return null;
+  const rawPos =
+    (Object.hasOwn(d, 'worldPos') ? extractFiniteRingPos(d.worldPos) : null) ??
+    (Object.hasOwn(d, 'pos') ? extractFiniteRingPos(d.pos) : null);
   if (!rawPos) return null;
   const stationId =
-    typeof d.stationId === 'string' && d.stationId.trim().length > 0
-      ? d.stationId.trim().slice(0, 32)
+    Object.hasOwn(d, 'stationId') && typeof d.stationId === 'string'
+      ? sanitizeBookmarkName(d.stationId).slice(0, 32)
       : '';
-  const stageLabel = d.stage === 'salvaged' ? 'Salvaged Relay' : 'Online Relay';
+  const stageLabel = stage === 'salvaged' ? 'Salvaged Relay' : 'Online Relay';
   const label = stationId ? `Jump to ${stageLabel} · ${stationId}` : `Jump to ${stageLabel}`;
   const safe = clampLiveDestinationTarget(rawPos, spec, origin, sampleHeightM);
   const stripNote =
@@ -2430,7 +2525,7 @@ export function buildOnlineRelayDestination(
     id: stationId ? `live-relay-${stationId}` : 'live-online-relay',
     kind: 'transit-relay',
     label,
-    subtitle: `M4/M5 Transit Hub (${d.stage === 'salvaged' ? 'Salvaged' : 'Online'})${stripNote} · ${formatDistanceM(safe.distanceM)} away`,
+    subtitle: `M4/M5 Transit Hub (${stage === 'salvaged' ? 'Salvaged' : 'Online'})${stripNote} · ${formatDistanceM(safe.distanceM)} away`,
     pos: safe.pos,
     look: [0, -0.05],
     mode: safe.mode,
