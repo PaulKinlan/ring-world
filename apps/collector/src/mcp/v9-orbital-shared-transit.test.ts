@@ -71,10 +71,10 @@ describe('Remote MCP v9 — plan_orbital_launch (19th), list_active_shared_world
     expect(validateStrictRingKey('ring:colon')).toBeNull();
   });
 
-  it('executes 19th tool plan_orbital_launch for Open Ringworld and O’Neill Option B (odd 3 & even 6 bands)', async () => {
+  it('executes 19th tool plan_orbital_launch for Open Ring and O’Neill Option B (odd 3 & even 6 bands)', async () => {
     const env = makeEmptyEnv();
 
-    // 1. Open Ringworld launch with targetRingKey
+    // 1. Open Ring launch with targetRingKey
     const openRes = await handleMcpRequest(
       rpcReq('tools/call', {
         name: 'plan_orbital_launch',
@@ -91,7 +91,7 @@ describe('Remote MCP v9 — plan_orbital_launch (19th), list_active_shared_world
     };
     const open = openRpc.result.structuredContent;
     expect(open.ringKey).toBe('amber-hollow');
-    expect(open.habitatClass).toBe('Ringworld');
+    expect(open.habitatClass).toBe('Open Ring');
     expect(open.isCylinder).toBe(false);
     expect(open.optionBSafe).toBe(true);
     expect(open.registeredGeneratorsCount).toBeGreaterThanOrEqual(22);
