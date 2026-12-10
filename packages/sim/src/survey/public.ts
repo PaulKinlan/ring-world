@@ -6,4 +6,14 @@ export {
   relaySubstationPosForSegment,
   repairArtificialSegment,
 } from './artificial-state.ts';
+export {
+  isSurveyPosOnOptionBWindow,
+  isSurveySNormOnOptionBWindow,
+  normaliseSurveyPosSafe,
+  resolveSurveyOptionBBandPairs,
+  SURVEY_OPTION_B_WINDOW_MARGIN,
+  snapSurveyPosToLandStripInto,
+  wrapSurveyAbsS,
+  wrapSurveyPosInto,
+} from './option-b.ts';
 export type { SurveyArtificialOptions, SurveyWater } from './survey.ts';

@@ -14,6 +14,13 @@ import {
   relaySubstationPosForSegment,
   repairArtificialSegment,
 } from './artificial-state.ts';
+import {
+  isSurveyPosOnOptionBWindow,
+  isSurveySNormOnOptionBWindow,
+  resolveSurveyOptionBBandPairs,
+  SURVEY_OPTION_B_WINDOW_MARGIN,
+  snapSurveyPosToLandStripInto,
+} from './option-b.ts';
 import { groundSurveyRangeM, surveyView, surveyViewWithHit } from './survey.ts';
 import { system as surveySystem } from './system.ts';
 
@@ -517,5 +524,152 @@ describe('survey pointer — arch geometry & worldgen raycast', () => {
       nullWater,
     );
     expect(['ground', 'arch', 'sky']).toContain(res.kind);
+  });
+
+  it("reports sky through O'Neill Option B overhead glass skylight bays, snaps all 24 relays onto safe land, suppresses glass water & isolates throwing water providers", () => {
+    const { spec: base } = ringSpecFromName('survey-optionb', presets.small);
+    const oneillDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+      bands: undefined,
+    };
+    const oneillOptionA = {
+      ...base,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+      bands: 1,
+    };
+
+    // 1. Canonical Option B band-pair normalization.
+    expect(resolveSurveyOptionBBandPairs(base)).toBe(0);
+    expect(resolveSurveyOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveSurveyOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveSurveyOptionBBandPairs({ ...oneillDefaulted, bands: Number.NaN })).toBe(3);
+    expect(resolveSurveyOptionBBandPairs({ ...oneillDefaulted, bands: 6 })).toBe(3);
+    expect(resolveSurveyOptionBBandPairs({ ...oneillDefaulted, bands: 3 })).toBe(3);
+
+    // 2. From center of Land Strip 0 (sNorm = 0.25 / 3):
+    //    - Looking straight up (pitch = pi/2, phi = pi -> sNorm + 0.5 -> p = 0.75) hits transparent Glass Bay -> 'sky'!
+    //    - Looking at phi = 120 deg (pitch = pi/3 -> sNorm + 1/3 -> p = 0.25) hits solid Land Strip 1 -> 'arch'!
+    const ctx = ringContext(oneillDefaulted);
+    const periodM = oneillDefaulted.circumferenceM / 3;
+    const landAbsS = periodM * 0.25;
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    const landS = landAbsS - landTs0 * TILE_BASE_M;
+    const hHigh = Math.max(0, heightAt(ctx, landTs0, landS, 0)) + 500;
+    const landPos: RingPos = { ts0: landTs0, s: landS, u: 0, h: hHigh };
+
+    const throughGlass = surveyView(ctx, { pos: landPos, yaw: 0, pitch: Math.PI / 2 });
+    expect(throughGlass).toEqual({ kind: 'sky' });
+    expect(isSurveySNormOnOptionBWindow(oneillDefaulted, 0.25 / 3 + 0.5)).toBe(true);
+
+    const ontoLandArch = surveyView(ctx, { pos: landPos, yaw: 0, pitch: Math.PI / 3 });
+    expect(ontoLandArch.kind).toBe('arch');
+    expect(isSurveySNormOnOptionBWindow(oneillDefaulted, 0.25 / 3 + 1 / 3)).toBe(false);
+
+    // Option A cylinder (bands: 1) has solid arch all the way round, so zenith hits 'arch'.
+    const optACtx = ringContext(oneillOptionA);
+    expect(surveyView(optACtx, { pos: landPos, yaw: 0, pitch: Math.PI / 2 }).kind).toBe('arch');
+
+    // 3. Water marching suppresses Option B glass-bay surface water (0 waterAt calls on glass) & isolates throwing waterAt.
+    const glassAbsS = periodM * 0.75;
+    const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+    const glassS = glassAbsS - glassTs0 * TILE_BASE_M;
+    const glassGroundH = heightAt(ctx, glassTs0, glassS, 0);
+    let glassWaterCalls = 0;
+    const glassWater = {
+      waterAt() {
+        glassWaterCalls++;
+        return {
+          kind: 'lake' as const,
+          surfaceM: glassGroundH + 100,
+          depthM: 20,
+          flowS: 0,
+          flowU: 0,
+        };
+      },
+    };
+    const glassDown = surveyView(
+      ctx,
+      {
+        pos: { ts0: glassTs0, s: glassS, u: 0, h: glassGroundH + 10 },
+        yaw: 0,
+        pitch: -Math.PI / 2,
+      },
+      glassWater,
+    );
+    expect(glassDown.kind).toBe('ground');
+    expect(glassDown.water).toBeUndefined();
+    expect(glassWaterCalls).toBe(0);
+
+    const throwingWater = {
+      waterAt() {
+        throw new Error('water provider boom');
+      },
+    };
+    const landDown = surveyView(
+      ctx,
+      {
+        pos: { ts0: landTs0, s: landS, u: 0, h: heightAt(ctx, landTs0, landS, 0) + 10 },
+        yaw: 0,
+        pitch: -Math.PI / 2,
+      },
+      throwingWater,
+    );
+    expect(landDown.kind).toBe('ground');
+    expect(landDown.water).toBeUndefined();
+
+    // 4. All 24 artificial-light rimward relay substations snap onto safe solid land strips on Option B cylinders.
+    const oneillArt = {
+      ...oneillDefaulted,
+      light: {
+        kind: 'artificial' as const,
+        artificial: { kind: 'axis-line' as const, dayLengthS: 600, phase: 0, condition: 0.4 },
+      },
+    };
+    for (let seg = 0; seg < 24; seg++) {
+      const subPos = relaySubstationPosForSegment(oneillArt, seg);
+      expect(
+        isSurveyPosOnOptionBWindow(oneillArt, subPos, SURVEY_OPTION_B_WINDOW_MARGIN),
+        `segment ${seg}`,
+      ).toBe(false);
+    }
+    const sub5 = relaySubstationPosForSegment(oneillArt, 5);
+    const tilesPerRing = oneillArt.circumferenceM / TILE_BASE_M;
+    const hugeTs0Sub5: RingPos = {
+      ts0: sub5.ts0 + tilesPerRing * 1_000_000,
+      s: sub5.s,
+      u: sub5.u,
+      h: 0,
+    };
+    expect(findRepairableRelayNear(oneillArt, hugeTs0Sub5, 0, 120)).toBe(5);
+    expect(relaySubstationPosForSegment(null as unknown as typeof oneillArt, 0)).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    expect(findRepairableRelayNear(null as unknown as typeof oneillArt, sub5, 0, 120)).toBeNull();
+
+    // Zero-alloc land strip snap helper moves glass pos to safe land and leaves land pos unchanged.
+    const snapped: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    expect(
+      snapSurveyPosToLandStripInto(
+        oneillDefaulted,
+        { ts0: glassTs0, s: glassS, u: 0, h: 0 },
+        snapped,
+      ),
+    ).toBe(true);
+    expect(
+      isSurveyPosOnOptionBWindow(oneillDefaulted, snapped, SURVEY_OPTION_B_WINDOW_MARGIN),
+    ).toBe(false);
+    expect(
+      snapSurveyPosToLandStripInto(
+        oneillDefaulted,
+        { ts0: landTs0, s: landS, u: 0, h: 0 },
+        snapped,
+      ),
+    ).toBe(false);
   });
 });

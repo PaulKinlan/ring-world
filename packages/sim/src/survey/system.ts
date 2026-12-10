@@ -32,7 +32,7 @@ export const system: System = {
       timeS: world.clock.timeS,
       repairedMask,
     });
-    if (result.kind === 'ground' && hitPos && world.ring.light.kind === 'artificial') {
+    if (result.kind === 'ground' && hitPos && world.ring.light?.kind === 'artificial') {
       const relaySeg = findRepairableRelayNear(world.ring, hitPos, repairedMask);
       if (relaySeg !== null) {
         const { mask, changed } = repairArtificialSegment(world, relaySeg);

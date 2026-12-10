@@ -1,13 +1,10 @@
 // Survey query: cast against full-detail terrain up to the local tile range, falling back
 // to float64 ring-cylinder intersection + coarse world function for the arch overhead (20).
 import {
-  absS,
   floorMod,
-  normalisePos,
   type RingPos,
   type RingSpec,
   type SurveyResult,
-  TILE_BASE_M,
   type Water,
 } from '@arcward/core';
 import { inspectArtificialAxisRay } from '@arcward/light';
@@ -18,10 +15,16 @@ import {
   sampleCoarse,
   type VolumeStore,
 } from '@arcward/worldgen';
-import { wrapPos } from '../core/pos.ts';
 import type { View } from '../core/types.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
+import {
+  isSurveyPosOnOptionBWindow,
+  isSurveySNormOnOptionBWindow,
+  normaliseSurveyPosSafe,
+  wrapSurveyAbsS,
+  wrapSurveyPosInto,
+} from './option-b.ts';
 
 /** The water a survey ray lands on (`SurveyResult.water`, 35). */
 export type SurveyWater = NonNullable<SurveyResult['water']>;
@@ -37,15 +40,7 @@ export const GROUND_SURVEY_MIN_M = 2_000;
  * off to the curved cylinder intersection once ring curvature becomes significant.
  */
 function safeAbsSOnRing(pos: RingPos, circumferenceM: number): number {
-  const raw = absS(pos);
-  if (Number.isFinite(raw)) return raw;
-  const tiles = circumferenceM / TILE_BASE_M;
-  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
-  const wrapped = floorMod(
-    floorMod(pos.ts0, tiles) * TILE_BASE_M + floorMod(pos.s, circumferenceM),
-    circumferenceM,
-  );
-  return Number.isFinite(wrapped) ? wrapped : 0;
+  return wrapSurveyAbsS(pos, circumferenceM);
 }
 
 export function groundSurveyRangeM(spec: RingSpec): number {
@@ -132,7 +127,7 @@ export function surveyViewWithHit(
     const [tStart, tEnd] = span;
     const startPos: RingPos =
       tStart > 0
-        ? normalisePos(
+        ? normaliseSurveyPosSafe(
             {
               ts0: view.pos.ts0,
               s: view.pos.s + dir[0] * tStart,
@@ -143,16 +138,22 @@ export function surveyViewWithHit(
           )
         : view.pos;
     if (isFiniteRingPos(startPos)) {
-      const groundHit =
-        volumeStore && volumeStore.editedChunkCount > 0
-          ? raycastVolume(ctx, volumeStore, startPos, dir, tEnd - tStart)
-          : raycastGround(ctx, startPos, dir, tEnd - tStart);
+      let groundHit: ReturnType<typeof raycastGround> | null = null;
+      try {
+        groundHit =
+          volumeStore && volumeStore.editedChunkCount > 0
+            ? raycastVolume(ctx, volumeStore, startPos, dir, tEnd - tStart)
+            : raycastGround(ctx, startPos, dir, tEnd - tStart);
+      } catch {
+        groundHit = null;
+      }
       const hitGround =
-        groundHit.hit &&
+        Boolean(groundHit?.hit) &&
+        groundHit !== null &&
         Number.isFinite(groundHit.distM) &&
         isFiniteRingPos(groundHit.pos) &&
         Math.abs(groundHit.pos.u) <= halfW + 1e-6;
-      const groundDistM = hitGround ? tStart + groundHit.distM : tEnd;
+      const groundDistM = hitGround && groundHit ? tStart + groundHit.distM : tEnd;
       // Water is found on its own along the ray, so water in front of a dry far bank, or
       // over a bed beyond the survey range, is still seen.
       const wet = water
@@ -171,7 +172,7 @@ export function surveyViewWithHit(
           hitDistM: wet.t,
         };
       }
-      if (hitGround) {
+      if (hitGround && groundHit) {
         const result: SurveyResult = {
           kind: 'ground',
           sector: sectorNameAt(
@@ -182,8 +183,8 @@ export function surveyViewWithHit(
           material: groundHit.material,
           distanceM: groundDistM,
         };
-        // Water too thin for the march to catch: report it where the ray lands.
-        const atHit = water ? surfaceWater(water, groundHit.pos) : null;
+        // Water too thin for the march to catch: report it where the ray lands (suppressed on Option B glass).
+        const atHit = water ? surfaceWater(ctx.spec, water, groundHit.pos) : null;
         if (atHit) result.water = { kind: atHit.kind, depthM: atHit.depthM };
         return { result, hitPos: groundHit.pos, hitDistM: groundDistM };
       }
@@ -191,7 +192,11 @@ export function surveyViewWithHit(
   }
 
   const archHit = intersectRingArch(ctx.spec, view.pos, dir);
-  if (ctx.spec.light.kind === 'artificial' && ctx.spec.circumferenceM > 0) {
+  if (
+    ctx.spec.light?.kind === 'artificial' &&
+    ctx.spec.light.artificial &&
+    ctx.spec.circumferenceM > 0
+  ) {
     const sNorm = floorMod(
       safeAbsSOnRing(view.pos, ctx.spec.circumferenceM) / ctx.spec.circumferenceM,
       1,
@@ -208,16 +213,21 @@ export function surveyViewWithHit(
       artificial.toleranceOverR > 0
         ? artificial.toleranceOverR
         : undefined;
-    const axisHit = inspectArtificialAxisRay(
-      ctx.spec,
-      ctx.spec.light.artificial,
-      safeTimeS,
-      { sNorm, uM: view.pos.u, hM: view.pos.h },
-      dir,
-      archHit ? archHit.distanceM : ctx.spec.radiusM * 2,
-      safeTol,
-      safeRepairedMask,
-    );
+    let axisHit: ReturnType<typeof inspectArtificialAxisRay> = null;
+    try {
+      axisHit = inspectArtificialAxisRay(
+        ctx.spec,
+        ctx.spec.light.artificial,
+        safeTimeS,
+        { sNorm, uM: view.pos.u, hM: view.pos.h },
+        dir,
+        archHit ? archHit.distanceM : ctx.spec.radiusM * 2,
+        safeTol,
+        safeRepairedMask,
+      );
+    } catch {
+      axisHit = null;
+    }
     if (axisHit) {
       return {
         result: {
@@ -237,12 +247,21 @@ export function surveyViewWithHit(
     }
   }
   if (archHit) {
-    const coarse = sampleCoarse(ctx, archHit.sNorm, archHit.uNorm);
+    // On O'Neill Option B cylinders, transparent glass skylight bays open straight onto space/sky.
+    if (isSurveySNormOnOptionBWindow(ctx.spec, archHit.sNorm)) {
+      return { result: { kind: 'sky' } };
+    }
+    let material = 0;
+    try {
+      material = sampleCoarse(ctx, archHit.sNorm, archHit.uNorm).material;
+    } catch {
+      return { result: { kind: 'sky' } };
+    }
     return {
       result: {
         kind: 'arch',
         sector: sectorNameAt(ctx.spec, archHit.absSM, archHit.uM),
-        material: coarse.material,
+        material,
         distanceM: archHit.distanceM,
       },
     };
@@ -273,10 +292,17 @@ export function surveyView(
 }
 
 function surfaceWater(
+  spec: RingSpec,
   water: Water,
   p: RingPos,
 ): { kind: SurveyWater['kind']; surfaceM: number; depthM: number } | null {
-  const w = water.waterAt(p.ts0, p.s, p.u);
+  if (isSurveyPosOnOptionBWindow(spec, p)) return null;
+  let w: ReturnType<Water['waterAt']> | null = null;
+  try {
+    w = water.waterAt(p.ts0, p.s, p.u);
+  } catch {
+    return null;
+  }
   if (
     !w ||
     typeof w !== 'object' ||
@@ -319,13 +345,14 @@ function firstWaterOnRay(
 ): RayWater | null {
   const C = spec.circumferenceM;
   const p: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const rawScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   const below = (t: number) => {
-    p.ts0 = from.ts0;
-    p.s = from.s + dir[0] * t;
-    p.u = from.u + dir[1] * t;
-    p.h = from.h + dir[2] * t;
-    wrapPos(p, C);
-    const w = surfaceWater(water, p);
+    rawScratch.ts0 = from.ts0;
+    rawScratch.s = from.s + dir[0] * t;
+    rawScratch.u = from.u + dir[1] * t;
+    rawScratch.h = from.h + dir[2] * t;
+    wrapSurveyPosInto(rawScratch, C, p);
+    const w = surfaceWater(spec, water, p);
     return w && p.h <= w.surfaceM ? w : null;
   };
   if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(t0) || !Number.isFinite(t1) || !(t1 > t0)) {
