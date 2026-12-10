@@ -331,6 +331,7 @@ export class WaterCausticsPass implements RenderPass {
     if (
       !device ||
       !pipeline ||
+      !this.#layout ||
       !uniformBuffer ||
       !storageBuffer ||
       !ring ||
@@ -428,11 +429,9 @@ export class WaterCausticsPass implements RenderPass {
     }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'water-caustics',
-        layout,
+        layout: this.#layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: uniformBuffer } },

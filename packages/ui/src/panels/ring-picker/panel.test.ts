@@ -533,4 +533,138 @@ describe('ring-picker/panel (#1908)', () => {
 
     inst.destroy?.();
   });
+
+  it('exposes IP-clean Closed Habitat and 3-Land / 3-Window preset controls with live cancelable event and URL fallback (#2219)', () => {
+    const doc = new FakeDocument();
+    const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const dispatched: Array<{ type: string; detail: unknown; preventDefault: () => void }> = [];
+    const docWithEvents = Object.assign(doc, {
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let s = docListeners.get(type);
+        if (!s) {
+          s = new Set();
+          docListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev: { type: string; detail?: unknown; preventDefault: () => void }) {
+        dispatched.push({
+          type: ev.type,
+          detail: ev.detail,
+          preventDefault: () => ev.preventDefault(),
+        });
+        for (const fn of docListeners.get(ev.type) ?? []) fn(ev);
+        return true;
+      },
+    });
+    vi.stubGlobal('document', docWithEvents as unknown as Document);
+
+    const el = doc.createElement('section');
+    doc.body.append(el);
+    const navigated: string[] = [];
+    const state = makeTestState();
+    const api: UiApi = {
+      presets: [
+        { id: 'great', name: 'Great' },
+        { id: 'small', name: 'Small' },
+      ],
+      initial: state,
+      dev: false,
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+      navigate: (path: string) => navigated.push(path),
+    };
+    const inst = panel.mount({
+      api,
+      state,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+    } as unknown as PanelContext);
+
+    const habitatToggle = el.querySelector('[data-role="habitat-toggle"]');
+    const habitatRow = el.querySelector('[data-role="habitat-row"]');
+    expect(habitatToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(habitatRow?.hidden).toBe(true);
+    habitatToggle?.click();
+    expect(habitatToggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(habitatRow?.hidden).toBe(false);
+
+    const openBtn = el.querySelector('[data-habitat="open"]');
+    const closedBtn = el.querySelector('[data-habitat="closed-habitat"]');
+    const bandedBtn = el.querySelector('[data-habitat="banded-habitat"]');
+    expect(openBtn?.textContent).toBe('Open Ring');
+    expect(closedBtn?.textContent).toBe('Closed Habitat');
+    expect(bandedBtn?.textContent).toBe('3-Land / 3-Window');
+    expect(openBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    // Un-intercepted fallback navigates with ends=caps & bands=6 / bands=1.
+    bandedBtn?.click();
+    expect(bandedBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(navigated.length).toBe(1);
+    expect(navigated[0]).toContain('ends=caps');
+    expect(navigated[0]).toContain('bands=6');
+
+    // Intercepted by core live switcher (`preventDefault`) skips page navigation.
+    docWithEvents.addEventListener('arcward:select-habitat', (ev) => {
+      (ev as { preventDefault: () => void }).preventDefault();
+    });
+    closedBtn?.click();
+    expect(closedBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(navigated.length).toBe(1);
+    expect(dispatched.some((d) => d.type === 'arcward:select-habitat')).toBe(true);
+
+    // `arcward:habitat-changed` syncs pressed buttons, and destroy() cleans listener.
+    for (const fn of docListeners.get('arcward:habitat-changed') ?? []) {
+      fn({ type: 'arcward:habitat-changed', detail: { presetId: 'open', ends: 'rim', bands: 1 } });
+    }
+    expect(openBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(closedBtn?.getAttribute('aria-pressed')).toBe('false');
+
+    inst.destroy?.();
+    expect(docListeners.get('arcward:habitat-changed')?.size ?? 0).toBe(0);
+
+    // Un-intercepted /w/ shared-world habitat URL fallback preserves shared mode and gen.
+    const sharedDoc = new FakeDocument();
+    vi.stubGlobal('document', sharedDoc as unknown as Document);
+    const sharedEl = sharedDoc.createElement('section');
+    sharedDoc.body.append(sharedEl);
+    const sharedNav: string[] = [];
+    const sharedState: UiState = {
+      ...makeTestState(),
+      ring: { ...makeTestState().ring, name: 'solstice-bay' },
+      address: {
+        ring: 'solstice-bay',
+        shared: true,
+        gen: 'oneill-banded-v1',
+        overrides: {},
+        flags: ['live-presence'],
+      },
+    };
+    const sharedInst = panel.mount({
+      api: {
+        presets: [{ id: 'great', name: 'Great' }],
+        initial: sharedState,
+        dev: false,
+        setTimeScale() {},
+        setTimeOfDay() {},
+        setMode() {},
+        navigate: (path: string) => sharedNav.push(path),
+      },
+      state: sharedState,
+      el: sharedEl as unknown as HTMLElement,
+      set() {},
+      toast() {},
+    } as unknown as PanelContext);
+    sharedEl.querySelector('[data-habitat="closed-habitat"]')?.click();
+    expect(sharedNav.at(-1)).toContain('/w/solstice-bay?');
+    expect(sharedNav.at(-1)).toContain('gen=oneill-banded-v1');
+    expect(sharedNav.at(-1)).toContain('ends=caps');
+    expect(sharedNav.at(-1)).toContain('bands=1');
+    sharedInst.destroy?.();
+  });
 });

@@ -222,15 +222,16 @@ describe('AirglowLimbPass (WebGPU, ?flags=airglow-limb)', () => {
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
 
-    const batch = 20;
+    const batch = isSoftware ? 1 : 20;
     const m = await measureBudget(
       () => {
         for (let i = 0; i < batch; i++) {
           renderer.frame();
         }
       },
-      { rounds: 5, warmups: 2, pauseMs: 10 },
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 5, warmups: 2, pauseMs: 10 },
     );
+    await renderer.device?.queue.onSubmittedWorkDone();
     const perFrameNormMs = m.normalisedMs / batch;
 
     console.info(

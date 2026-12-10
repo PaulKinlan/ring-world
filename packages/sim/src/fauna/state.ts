@@ -12,8 +12,12 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import {
+  type ClimateSample,
+  climateInto,
+  createClimateSample,
   createSeasonForcing,
   deriveSeasonCycle,
+  ECOLOGY_Q_MAX,
   type EcologyGrid,
   evalSeasonForcing,
   FAUNA_CELL_SIZE_M,
@@ -33,6 +37,8 @@ import { isFiniteRingPos } from '../player/capsule.ts';
 import { defaultGroundForRing, isFullRingSpec } from '../player/system.ts';
 import { getArtificialRepairedMask } from '../survey/artificial-state.ts';
 import { sharedRingContext } from '../water/state.ts';
+import { getTerminatorWeatherState } from '../weather-terminator/state.ts';
+import type { TerminatorWeatherPhase } from '../weather-terminator/types.ts';
 import {
   isFaunaPosInOptionBWindow,
   isFaunaRingSterile,
@@ -61,6 +67,8 @@ import {
   type FaunaCreatureBuffer,
   type FaunaSeasonQuarter,
   type FaunaStateSnapshot,
+  type FaunaWeatherProvider,
+  type FaunaWeatherSample,
   type NearbyFaunaHerd,
   SIM_FAUNA_FLAG,
 } from './types.ts';
@@ -119,8 +127,27 @@ interface FaunaRuntime {
   beckonCount: number;
   sootheCount: number;
   lastSunDotUp: number;
+  lastLightClockS: number;
   hasLightSample: boolean;
   lightSample: ReturnType<typeof createLightSample>;
+  weatherProvider: FaunaWeatherProvider | null;
+  climateSample: ClimateSample;
+  weatherSample: FaunaWeatherSample;
+  hasClimateSample: boolean;
+  weatherLinked: boolean;
+  lastTerminatorPhase: TerminatorWeatherPhase;
+  lastPenumbra: number;
+  lastMistDensity: number;
+  lastRainIntensity: number;
+  lastStormIntensity: number;
+  lastWindS: number;
+  lastWindU: number;
+  lastBiomeTempC: number;
+  lastBiomeWetness: number;
+  lastMigrationBiasRad: number;
+  speciesEcoSlot: Int16Array;
+  ecoSlotCatalog: FaunaCatalog | null;
+  ecoSlotGrid: EcologyGrid | null;
   groundCache: FaunaGroundCache;
   herds: ActiveHerdBuffer;
   creatures: FaunaCreatureBuffer;
@@ -129,6 +156,7 @@ interface FaunaRuntime {
 const runtimes = new WeakMap<World, FaunaRuntime>();
 const tmpAnchorPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const wrappedQueryPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const tmpEcoGrad = new Float64Array(2);
 
 function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
   if (!light) return false;
@@ -216,8 +244,27 @@ function getOrCreateRuntime(world: World): FaunaRuntime {
       beckonCount: 0,
       sootheCount: 0,
       lastSunDotUp: 1,
+      lastLightClockS: Number.NaN,
       hasLightSample: false,
       lightSample: createLightSample(),
+      weatherProvider: null,
+      climateSample: createClimateSample(),
+      weatherSample: {},
+      hasClimateSample: false,
+      weatherLinked: false,
+      lastTerminatorPhase: 'none',
+      lastPenumbra: 0,
+      lastMistDensity: 0,
+      lastRainIntensity: 0,
+      lastStormIntensity: 0,
+      lastWindS: 0,
+      lastWindU: 0,
+      lastBiomeTempC: 14,
+      lastBiomeWetness: 0.45,
+      lastMigrationBiasRad: 0,
+      speciesEcoSlot: new Int16Array(64).fill(-1),
+      ecoSlotCatalog: null,
+      ecoSlotGrid: null,
       groundCache: createFaunaGroundCache(),
       herds: createHerdBuffer(),
       creatures: createCreatureBuffer(),
@@ -225,6 +272,22 @@ function getOrCreateRuntime(world: World): FaunaRuntime {
     runtimes.set(world, rt);
   }
   return rt;
+}
+
+function hashSeedU32(seed: unknown): number {
+  if (typeof seed === 'bigint') {
+    const lo = Number(seed & 0xffff_ffffn);
+    const hi = Number((seed >> 32n) & 0xffff_ffffn);
+    let h = (Math.imul(lo ^ hi ^ 0x9e37_79b9, 1_597_334_677) + 1) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0 || 1;
+  }
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    let h = (Math.imul((seed >>> 0) ^ 0x9e37_79b9, 1_597_334_677) + 1) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0 || 1;
+  }
+  return 1;
 }
 
 function mixSeed(seed: number, salt: number): number {
@@ -251,6 +314,21 @@ function resetFaunaRuntime(rt: FaunaRuntime): void {
   rt.hasLoadedCells = false;
   rt.hasLastPlayerPos = false;
   rt.hasLightSample = false;
+  rt.lastLightClockS = Number.NaN;
+  rt.hasClimateSample = false;
+  rt.weatherLinked = false;
+  rt.lastTerminatorPhase = 'none';
+  rt.lastPenumbra = 0;
+  rt.lastMistDensity = 0;
+  rt.lastRainIntensity = 0;
+  rt.lastStormIntensity = 0;
+  rt.lastWindS = 0;
+  rt.lastWindU = 0;
+  rt.lastBiomeTempC = 14;
+  rt.lastBiomeWetness = 0.45;
+  rt.lastMigrationBiasRad = 0;
+  rt.ecoSlotCatalog = null;
+  rt.ecoSlotGrid = null;
   resetSteeringGroundCache(rt.groundCache);
 }
 
@@ -501,6 +579,9 @@ export function getFaunaState(world: World): FaunaStateSnapshot | null {
     seasonPhase: rt.lastSeasonPhase,
     seasonQuarter: classifyFaunaSeasonQuarter(rt.lastSeasonPhase),
     ecologyLinked: rt.ecology !== null,
+    weatherLinked: rt.weatherLinked,
+    terminatorPhase: rt.lastTerminatorPhase,
+    migrationBiasRad: rt.lastMigrationBiasRad,
     sunDotUp: rt.lastSunDotUp,
     catalog: rt.catalog,
     creatures: rt.creatures,
@@ -520,7 +601,15 @@ export function setFaunaEcologyProvider(world: World, ecology: EcologyGrid | nul
   const rt = getOrCreateRuntime(world);
   rt.ecology = ecology;
   rt.explicitEcology = ecology !== null;
+  rt.ecoSlotGrid = null;
   rt.hasLoadedCells = false;
+}
+
+/** Attaches a custom local microclimate/weather provider (or `null` to use `@arcward/worldgen` + `weather-terminator`). */
+export function setFaunaWeatherProvider(world: World, provider: FaunaWeatherProvider | null): void {
+  const rt = getOrCreateRuntime(world);
+  rt.weatherProvider = provider;
+  rt.hasClimateSample = false;
 }
 
 /**
@@ -733,10 +822,219 @@ export function queryNearbyFauna(world: World, maxResults = 8): readonly NearbyF
   return items.length > limit ? items.slice(0, limit) : items;
 }
 
+function clampUnit(v: number): number {
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+}
+
+function clampSigned(v: number): number {
+  return Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0;
+}
+
+function ringSeedMigrationBias(ring: RingSpec, seasonPhase: number): number {
+  const seedU32 = hashSeedU32(ring.seed);
+  const baseUnit = (seedU32 & 0xffff) / 65_535;
+  const phaseUnit = ((seedU32 >>> 16) & 0xffff) / 65_535;
+  return (baseUnit * 2 - 1) * 0.42 + Math.sin(seasonPhase * TWO_PI + phaseUnit * TWO_PI) * 0.13;
+}
+
+function syncSpeciesEcoSlots(rt: FaunaRuntime): void {
+  const eco = rt.ecology;
+  const catalog = rt.catalog;
+  if (!eco || !catalog) return;
+  if (rt.ecoSlotGrid === eco && rt.ecoSlotCatalog === catalog) return;
+  const spCount = catalog.species.length;
+  if (rt.speciesEcoSlot.length < spCount) {
+    rt.speciesEcoSlot = new Int16Array(Math.max(64, spCount));
+  }
+  const foodSpecies = eco.foodWeb.species;
+  for (let i = 0; i < spCount; i++) {
+    const sp = catalog.species[i];
+    let matched = -1;
+    if (sp?.ecologySpeciesId) {
+      for (let j = 0; j < foodSpecies.length; j++) {
+        if (foodSpecies[j]?.id === sp.ecologySpeciesId) {
+          matched = j;
+          break;
+        }
+      }
+    }
+    rt.speciesEcoSlot[i] = matched;
+  }
+  rt.ecoSlotGrid = eco;
+  rt.ecoSlotCatalog = catalog;
+}
+
+function scoreEcologyCell(grid: EcologyGrid, col: number, row: number, ecoSlot: number): number {
+  const { cols, rows, speciesCount } = grid.layout;
+  if (cols <= 0 || rows <= 0 || speciesCount <= 0) return 0;
+  const c = floorMod(col, cols);
+  const r = Math.max(0, Math.min(rows - 1, row));
+  const cell = c * rows + r;
+  const base = cell * speciesCount;
+  let totalBio = 0;
+  for (let s = 0; s < speciesCount; s++) {
+    totalBio += (grid.current[base + s] ?? 0) / ECOLOGY_Q_MAX;
+  }
+  const guildBio =
+    ecoSlot >= 0 && ecoSlot < speciesCount
+      ? (grid.current[base + ecoSlot] ?? 0) / ECOLOGY_Q_MAX
+      : totalBio;
+  const score = ecoSlot >= 0 ? guildBio * 0.7 + totalBio * 0.3 : totalBio;
+  const dmg = (grid.damageQ16[cell] ?? 0) / 65_535;
+  return score * (1 - 0.75 * dmg);
+}
+
+function sampleEcologyGradientInto(
+  grid: EcologyGrid,
+  ecoSlot: number,
+  absSM: number,
+  uM: number,
+  circumferenceM: number,
+  halfWidthM: number,
+  outGrad: Float64Array,
+): void {
+  const { cols, rows, speciesCount } = grid.layout;
+  if (cols <= 0 || rows <= 0 || speciesCount <= 0) {
+    outGrad[0] = 0;
+    outGrad[1] = 0;
+    return;
+  }
+  const sNorm = floorMod(absSM / circumferenceM, 1);
+  const uNorm = Math.max(-1, Math.min(1, uM / Math.max(1, halfWidthM)));
+  const col = Math.max(0, Math.min(cols - 1, Math.floor(sNorm * cols)));
+  const row = Math.max(0, Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows)));
+  const rawS =
+    cols > 1
+      ? scoreEcologyCell(grid, col + 1, row, ecoSlot) -
+        scoreEcologyCell(grid, col - 1, row, ecoSlot)
+      : 0;
+  const rPlus = Math.min(rows - 1, row + 1);
+  const rMinus = Math.max(0, row - 1);
+  const spanU = rPlus - rMinus;
+  const rawU =
+    rows > 1 && spanU > 0
+      ? (scoreEcologyCell(grid, col, rPlus, ecoSlot) -
+          scoreEcologyCell(grid, col, rMinus, ecoSlot)) *
+        (2 / spanU)
+      : 0;
+  outGrad[0] = clampSigned(rawS);
+  outGrad[1] = clampSigned(rawU);
+}
+
+function resetWeatherScratch(sample: FaunaWeatherSample): void {
+  sample.tempC = undefined;
+  sample.wetness = undefined;
+  sample.rainIntensity = undefined;
+  sample.stormIntensity = undefined;
+  sample.windS = undefined;
+  sample.windU = undefined;
+  sample.terminatorPhase = undefined;
+  sample.penumbra = undefined;
+  sample.mistDensity = undefined;
+  sample.gustS = undefined;
+  sample.gustU = undefined;
+  sample.gustMps = undefined;
+}
+
+function syncClimateAndWeather(
+  world: World,
+  rt: FaunaRuntime,
+  ring: RingSpec,
+  pos: Readonly<RingPos>,
+  movedCells: boolean,
+): void {
+  const C = ring.circumferenceM;
+  if (!rt.hasClimateSample || movedCells || (world.tick & 15) === 0) {
+    if (isFullRingSpec(ring) && rt.ctx) {
+      try {
+        const sNorm = floorMod((pos.ts0 * TILE_BASE_M + pos.s) / C, 1);
+        const uNorm = Math.max(-1, Math.min(1, pos.u / Math.max(1, rt.ctx.halfWidthM)));
+        climateInto(rt.ctx, sNorm, uNorm, rt.climateSample);
+      } catch {
+        rt.climateSample.tempC = 14;
+        rt.climateSample.wetness = 0.45;
+        rt.climateSample.rainMm = 900;
+      }
+    } else {
+      rt.climateSample.tempC = 14;
+      rt.climateSample.wetness = 0.45;
+      rt.climateSample.rainMm = 900;
+    }
+    rt.hasClimateSample = true;
+  }
+
+  const seasonTempDelta = rt.seasonCycle ? rt.seasonForcing.tempDeltaC * 0.1 : 0;
+  const seasonWetScale = rt.seasonCycle ? rt.seasonForcing.wetnessScaleQ16 / 65_536 : 1;
+  const baseTemp = Number.isFinite(rt.climateSample.tempC) ? rt.climateSample.tempC : 14;
+  const baseWet = Number.isFinite(rt.climateSample.wetness) ? rt.climateSample.wetness : 0.45;
+  let biomeTempC = baseTemp + seasonTempDelta;
+  let biomeWetness = clampUnit(baseWet * seasonWetScale);
+
+  if (rt.weatherProvider) {
+    resetWeatherScratch(rt.weatherSample);
+    try {
+      rt.weatherProvider(world, pos, rt.weatherSample);
+    } catch {
+      resetWeatherScratch(rt.weatherSample);
+    }
+    const ws = rt.weatherSample;
+    rt.weatherLinked = true;
+    if (Number.isFinite(ws.tempC)) biomeTempC = ws.tempC as number;
+    if (Number.isFinite(ws.wetness)) biomeWetness = clampUnit(ws.wetness as number);
+    const windS = Number.isFinite(ws.windS)
+      ? (ws.windS as number)
+      : Number.isFinite(ws.gustS)
+        ? (ws.gustS as number)
+        : 0;
+    const windU = Number.isFinite(ws.windU)
+      ? (ws.windU as number)
+      : Number.isFinite(ws.gustU)
+        ? (ws.gustU as number)
+        : 0;
+    const gustMps = Number.isFinite(ws.gustMps)
+      ? Math.max(0, ws.gustMps as number)
+      : Math.hypot(windS, windU);
+    rt.lastWindS = windS;
+    rt.lastWindU = windU;
+    rt.lastTerminatorPhase = ws.terminatorPhase ?? 'none';
+    rt.lastPenumbra = clampUnit(ws.penumbra ?? (rt.lastTerminatorPhase !== 'none' ? 0.6 : 0));
+    rt.lastMistDensity = clampUnit(ws.mistDensity ?? 0);
+    rt.lastRainIntensity = clampUnit(ws.rainIntensity ?? rt.lastMistDensity * 0.5);
+    rt.lastStormIntensity = Number.isFinite(ws.stormIntensity)
+      ? clampUnit(ws.stormIntensity as number)
+      : clampUnit(gustMps / 18);
+  } else {
+    const term = getTerminatorWeatherState(world);
+    if (term) {
+      rt.weatherLinked = true;
+      rt.lastTerminatorPhase = term.phase;
+      rt.lastPenumbra = clampUnit(term.penumbra);
+      rt.lastMistDensity = clampUnit(term.mistDensity);
+      rt.lastWindS = Number.isFinite(term.gustS) ? term.gustS : 0;
+      rt.lastWindU = Number.isFinite(term.gustU) ? term.gustU : 0;
+      const gustMps = Number.isFinite(term.gustMps) ? Math.max(0, term.gustMps) : 0;
+      rt.lastStormIntensity = clampUnit(gustMps / 18);
+      rt.lastRainIntensity = clampUnit(rt.lastMistDensity * 0.6);
+    } else {
+      rt.weatherLinked = false;
+      rt.lastTerminatorPhase = 'none';
+      rt.lastPenumbra = 0;
+      rt.lastMistDensity = 0;
+      rt.lastRainIntensity = 0;
+      rt.lastStormIntensity = 0;
+      rt.lastWindS = 0;
+      rt.lastWindU = 0;
+    }
+  }
+
+  rt.lastBiomeTempC = Number.isFinite(biomeTempC) ? biomeTempC : 14;
+  rt.lastBiomeWetness = clampUnit(biomeWetness);
+}
+
 /**
- * Aligns calm resident herds softly with the live seasonal migration wave and gently steers
- * beckoned herds toward the safe 12 m observation ring, respecting rim walls and O'Neill Option B
- * recessed glass window strips.
+ * Aligns calm resident herds with deterministic seasonal, ecological, and microclimate routes and
+ * gently steers beckoned herds toward the safe 12 m observation ring, respecting rim walls and
+ * O'Neill Option B recessed glass window strips.
  */
 function steerResidentHerdsSeasonalAndBeckon(
   rt: FaunaRuntime,
@@ -747,18 +1045,27 @@ function steerResidentHerdsSeasonalAndBeckon(
   const catalog = rt.catalog;
   const ctx = rt.ctx;
   if (!catalog || !ctx) return;
+  syncSpeciesEcoSlots(rt);
+
   const herds = rt.herds;
   const C = ring.circumferenceM;
   const halfW = ctx.halfWidthM;
   const totalTs0 = ctx.tilesAround0;
   const safeHalfW = Number.isFinite(halfW) && halfW > 0 ? halfW : 1e6;
   const boundU = Math.max(8, safeHalfW - 16);
-  const seasonAngle = seasonPhase * TWO_PI;
-  const baseMigS = Math.cos(seasonAngle);
-  const baseMigU = Math.sin(seasonAngle);
+  const ringSeedU32 = hashSeedU32(ring.seed);
+  const windMag = Math.hypot(rt.lastWindS, rt.lastWindU);
+  const hasWind = windMag > 0.25;
+  const windDirS = hasWind ? rt.lastWindS / windMag : 0;
+  const windDirU = hasWind ? rt.lastWindU / windMag : 0;
+  const inTerminator =
+    rt.lastPenumbra > 0.15 || Math.abs(rt.lastSunDotUp) < 0.32 || rt.lastTerminatorPhase !== 'none';
+  const isNight = rt.lastSunDotUp < -0.05;
+  const hasOptBWins = resolveFaunaOptionBBandPairs(ring) > 0;
 
   for (let hIdx = 0; hIdx < herds.count; hIdx++) {
-    const sp = catalog.species[herds.speciesId[hIdx] as number];
+    const spId = herds.speciesId[hIdx] as number;
+    const sp = catalog.species[spId];
     if (!sp) continue;
 
     const beckonT = herds.beckonTimerS?.[hIdx] ?? 0;
@@ -796,24 +1103,107 @@ function steerResidentHerdsSeasonalAndBeckon(
 
     if ((herds.fleeTimerS[hIdx] as number) > 0) continue;
 
-    // Gentle seasonal migration drift heading alignment (keeps surface-bound herds off Option B glass).
-    const uNorm = Math.max(-1, Math.min(1, (herds.anchorU[hIdx] as number) / safeHalfW));
-    let targetS = baseMigS;
-    const targetU = -uNorm * baseMigU * 0.65;
-    if (sp.bodyPlan !== 'glider' && resolveFaunaOptionBBandPairs(ring) > 0) {
-      const curAbsS =
-        (herds.anchorTs0[hIdx] as number) * TILE_BASE_M + (herds.anchorS[hIdx] as number);
+    const curU = herds.anchorU[hIdx] as number;
+    const curAbsS =
+      (herds.anchorTs0[hIdx] as number) * TILE_BASE_M + (herds.anchorS[hIdx] as number);
+    const uNorm = Math.max(-1, Math.min(1, curU / safeHalfW));
+
+    // 1. Species seasonal peak + deterministic ring-seed & species azimuth corridor.
+    const spSeedHash = mixSeed(ringSeedU32, sp.nameSeed ^ (sp.id + 1));
+    const spSeedAngle = (((spSeedHash & 0xffff) / 65_535) * 2 - 1) * 0.52;
+    const herdMeander = ((((herds.seed[hIdx] as number) & 0xff) / 255) * 2 - 1) * 0.22;
+    const spPhaseAngle =
+      (seasonPhase - sp.seasonPeak) * TWO_PI + rt.lastMigrationBiasRad + spSeedAngle + herdMeander;
+    let targetS = Math.cos(spPhaseAngle);
+    let targetU = Math.sin(spPhaseAngle) * 0.65 - uNorm * 0.45;
+
+    // 2. Live EcologyGrid biomass/damage gradient seeking.
+    if (rt.ecology) {
+      const ecoSlot = rt.speciesEcoSlot[spId] ?? -1;
+      sampleEcologyGradientInto(rt.ecology, ecoSlot, curAbsS, curU, C, safeHalfW, tmpEcoGrad);
+      targetS += (tmpEcoGrad[0] as number) * 0.9;
+      targetU += (tmpEcoGrad[1] as number) * 0.9;
+    }
+
+    // 3. Local biome thermal/moisture comfort + weather/terminator gusts.
+    const tempDiff = rt.lastBiomeTempC - sp.preferredTemp;
+    if (tempDiff < -4) {
+      targetU += -uNorm * Math.min(0.8, (-tempDiff - 4) * 0.08);
+    }
+    const moistDiff = rt.lastBiomeWetness - sp.preferredMoisture;
+    if (sp.bodyPlan === 'burrower' || sp.bodyPlan === 'shoaler') {
+      if (moistDiff < -0.25) targetU += -uNorm * 0.2;
+    }
+
+    let weatherSpeedMul = 1.0;
+    if (hasWind) {
+      const windWeight = Math.min(1, windMag / 10);
+      if (sp.bodyPlan === 'glider') {
+        targetS += windDirS * 0.85 * windWeight;
+        targetU += windDirU * 0.85 * windWeight;
+        weatherSpeedMul = 1.0 + 0.25 * windWeight;
+      } else if (rt.lastStormIntensity > 0.35 || windMag > 8) {
+        const stormWeight = Math.max(rt.lastStormIntensity, windWeight);
+        targetS -= windDirS * 0.55 * stormWeight;
+        targetU -= windDirU * 0.55 * stormWeight;
+        weatherSpeedMul = Math.max(0.45, 1.0 - 0.4 * stormWeight);
+      }
+    }
+    if (rt.lastRainIntensity > 0.4 || rt.lastMistDensity > 0.4) {
+      const wetFactor = Math.max(rt.lastRainIntensity, rt.lastMistDensity);
+      if (sp.bodyPlan === 'burrower') {
+        weatherSpeedMul *= Math.max(0.55, 1 - 0.35 * wetFactor);
+      } else if (sp.bodyPlan === 'glider') {
+        weatherSpeedMul *= Math.max(0.65, 1 - 0.3 * rt.lastMistDensity);
+      }
+    }
+
+    // 4. Shadow-square day-night terminator activity modulation.
+    let activityMul = 1.0;
+    if (sp.activityCycle === 'crepuscular') {
+      activityMul = inTerminator ? 1.45 : isNight ? 0.55 : 0.45;
+    } else if (sp.activityCycle === 'diurnal') {
+      activityMul = isNight ? 0.3 : inTerminator ? 1.05 : 1.1;
+    } else if (sp.activityCycle === 'nocturnal') {
+      activityMul = isNight ? 1.38 : inTerminator ? 0.95 : 0.28;
+    }
+
+    if (sp.bodyPlan !== 'glider' && hasOptBWins) {
       const aheadAbsS = curAbsS + (targetS >= 0 ? 96 : -96);
       if (isFaunaWindowStripS(ring, aheadAbsS)) {
         targetS = -targetS;
       }
     }
-    const desiredHeading = Math.atan2(targetU, targetS);
+
     const curHeading = Number.isFinite(herds.headingRad[hIdx] as number)
       ? (herds.headingRad[hIdx] as number)
       : 0;
+    const vecMag = Math.hypot(targetS, targetU);
+    const desiredHeading = vecMag > 1e-4 ? Math.atan2(targetU, targetS) : curHeading;
+    const turnRate = 0.25 + (rt.ecology ? 0.45 : 0) + (rt.weatherLinked ? 0.5 : 0);
     const delta = wrapAngleDelta(desiredHeading - curHeading);
-    herds.headingRad[hIdx] = wrapAngleDelta(curHeading + delta * Math.min(1, 0.25 * dtS));
+    const nextHeading = wrapAngleDelta(curHeading + delta * Math.min(1, turnRate * dtS));
+    herds.headingRad[hIdx] = nextHeading;
+
+    // 5. Apply differential anchor speed modulation (keeps WASM `stepCreaturesInPlace` parity intact).
+    const totalSpeedMul = Math.max(0.15, Math.min(1.65, activityMul * weatherSpeedMul));
+    const extraStepM = (totalSpeedMul - 1) * sp.cruiseSpeedMps * 0.12 * dtS;
+    if (Math.abs(extraStepM) > 1e-5) {
+      const nextS = (herds.anchorS[hIdx] as number) + Math.cos(nextHeading) * extraStepM;
+      const nextU = Math.max(-boundU, Math.min(boundU, curU + Math.sin(nextHeading) * extraStepM));
+      const candAbsS = (herds.anchorTs0[hIdx] as number) * TILE_BASE_M + nextS;
+      if (sp.bodyPlan === 'glider' || !isFaunaWindowStripS(ring, candAbsS)) {
+        writeNormalizedTileS(
+          herds.anchorTs0,
+          herds.anchorS,
+          hIdx,
+          herds.anchorTs0[hIdx] as number,
+          nextS,
+          totalTs0,
+        );
+        herds.anchorU[hIdx] = nextU;
+      }
+    }
   }
 }
 
@@ -880,6 +1270,10 @@ export function stepFauna(world: World, dtS: number): void {
     rt.hasLoadedCells = false;
     rt.hasLastPlayerPos = false;
     rt.hasLightSample = false;
+    rt.lastLightClockS = Number.NaN;
+    rt.hasClimateSample = false;
+    rt.ecoSlotCatalog = null;
+    rt.ecoSlotGrid = null;
     resetSteeringGroundCache(rt.groundCache);
     obs.event('sim.fauna.init', exportCatalogSummary(rt.catalog));
   }
@@ -890,6 +1284,7 @@ export function stepFauna(world: World, dtS: number): void {
     const liveEcology = getEcologyGrid(world);
     if (liveEcology !== rt.ecology) {
       rt.ecology = liveEcology;
+      rt.ecoSlotGrid = null;
       rt.hasLoadedCells = false;
     }
   }
@@ -903,6 +1298,7 @@ export function stepFauna(world: World, dtS: number): void {
   const cellU = Math.floor(pos.u / FAUNA_CELL_SIZE_M);
   const seasonPhase = seasonPhaseAt(rt, ring, world.clock.timeS);
   rt.lastSeasonPhase = seasonPhase;
+  rt.lastMigrationBiasRad = ringSeedMigrationBias(ring, seasonPhase);
   const seasonBucket = Math.floor(seasonPhase * 16);
   const cellsAround = Math.max(1, Math.round(rt.ctx.tilesAround0 / TILES_PER_FAUNA_CELL));
 
@@ -926,13 +1322,14 @@ export function stepFauna(world: World, dtS: number): void {
   copyPos(pos, rt.lastPlayerPos);
   rt.hasLastPlayerPos = true;
 
-  if (!rt.hasLightSample || (world.tick & 7) === 0) {
+  const tS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+  const timeJumped = !Number.isFinite(rt.lastLightClockS) || Math.abs(tS - rt.lastLightClockS) > 30;
+  if (!rt.hasLightSample || movedCells || timeJumped || (world.tick & 7) === 0) {
     if (hasValidLightConfig(ring.light)) {
       const rawAbsS = pos.ts0 * TILE_BASE_M + pos.s;
       const absS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, C) : 0;
       const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
       const safeU = halfW > 0 ? Math.max(-halfW, Math.min(halfW, pos.u)) : 0;
-      const tS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
       try {
         lightAtInto(ring, absS, safeU, tS, rt.lightSample, getArtificialRepairedMask(world));
         const rawDot = rt.lightSample.sunDirLocal[2];
@@ -949,8 +1346,11 @@ export function stepFauna(world: World, dtS: number): void {
     } else {
       rt.lastSunDotUp = 1;
     }
+    rt.lastLightClockS = tS;
     rt.hasLightSample = true;
   }
+
+  syncClimateAndWeather(world, rt, ring, pos, movedCells);
 
   materializeAndCull(rt, ring, pos);
 

@@ -1,4 +1,4 @@
-// Auto-discovered Niven Ringworld Cat-Folk Sky-Riders flycycle patrols pass
+// Auto-discovered Ring-Crested Sky-Riders flycycle patrols pass
 // (`?flags=sky-riders`, order 236). Coalesces directly into `ctx.sharedColorPass` when writable
 // depth is attached (`shared?.hasDepth && shared.hasReadOnlyDepth !== true && hifiCtx.prepassRan !== true`),
 // fast-skips with 0 draws on airless/wrecked worlds or when disabled, runs in 1 single instanced
@@ -33,7 +33,7 @@ import {
 } from './placement.ts';
 import skyRidersBodyWgsl from './sky-riders.wgsl?raw';
 
-/** Feature flag gating procedural cat-folk sky-rider flycycle patrols (`?flags=sky-riders`). */
+/** Feature flag gating procedural ring-crested sky-rider flycycle patrols (`?flags=sky-riders`). */
 export const flag = SKY_RIDERS_FLAG;
 
 // Standard WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.

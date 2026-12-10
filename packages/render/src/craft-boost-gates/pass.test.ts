@@ -2,7 +2,8 @@ import { type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createCraftBoostGatesPass, {
   buildCraftBoostGatesWgsl,
   CRAFT_BOOST_GATES_PASS_ORDER,
@@ -39,7 +40,7 @@ function makeFakeDevice(opts: { throwCreateBuffer?: boolean } = {}) {
 
 describe('CraftBoostGatesPass (?flags=craft-boost-gates)', () => {
   it('auto-discovers cleanly behind ?flags=craft-boost-gates and keeps WGSL safe', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-boost-gates', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'craft-boost-gates');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

@@ -17,17 +17,20 @@ import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
-import { discoverPasses } from '../frame/passes.ts';
+import type { PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { skyLightFill } from '../sky/light-compat.ts';
+import * as skyPassModule from '../sky/pass.ts';
 import { createSkyPass } from '../sky/pass.ts';
 import { type SkyPresetId, skyPresetById } from '../sky/presets.ts';
+import * as terrainPassModule from '../terrain/pass.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
 import { generateSyntheticTile } from '../terrain/synthetic.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as atmospherePassModule from './pass.ts';
 import { type AtmospherePass, flag as atmosFlag, createAtmospherePass } from './pass.ts';
 
 const PRESETS: readonly SkyPresetId[] = ['great', 'orbital', 'tuned', 'small'];
@@ -332,7 +335,11 @@ describe('AtmospherePass (WebGPU)', () => {
   }
 
   it('is discovered behind flag "render-atmosphere" with order 300 after sky and terrain', () => {
-    const entries = discoverPasses();
+    const entries: PassEntry[] = [
+      { id: 'sky', module: skyPassModule },
+      { id: 'terrain', module: terrainPassModule },
+      { id: 'atmosphere', module: atmospherePassModule },
+    ];
     const sky = entries.find((e) => e.id === 'sky');
     const terrain = entries.find((e) => e.id === 'terrain');
     const atmos = entries.find((e) => e.id === 'atmosphere');

@@ -33,6 +33,7 @@ export interface OptionsSettings {
   readonly uiScale: number;
   readonly reducedMotion: boolean;
   readonly highContrast: boolean;
+  readonly showPerfHud: boolean;
   readonly audioMuted: boolean;
   readonly masterVolume: number;
   readonly effectsVolume: number;
@@ -48,6 +49,7 @@ export const DEFAULT_OPTIONS_SETTINGS: OptionsSettings = Object.freeze({
   uiScale: 1,
   reducedMotion: false,
   highContrast: false,
+  showPerfHud: false,
   audioMuted: false,
   masterVolume: 0.85,
   effectsVolume: 0.85,
@@ -134,6 +136,7 @@ export function normalizeOptionsSettings(
   const uiScale = ownProp(r, 'uiScale');
   const reducedMotion = ownProp(r, 'reducedMotion');
   const highContrast = ownProp(r, 'highContrast');
+  const showPerfHud = ownProp(r, 'showPerfHud');
   const audioMuted = ownProp(r, 'audioMuted');
   const masterVolume = ownProp(r, 'masterVolume');
   const effectsVolume = ownProp(r, 'effectsVolume');
@@ -147,6 +150,7 @@ export function normalizeOptionsSettings(
     uiScale: typeof uiScale === 'number' ? clampA11yScale(uiScale) : base.uiScale,
     reducedMotion: typeof reducedMotion === 'boolean' ? reducedMotion : base.reducedMotion,
     highContrast: typeof highContrast === 'boolean' ? highContrast : base.highContrast,
+    showPerfHud: typeof showPerfHud === 'boolean' ? showPerfHud : base.showPerfHud,
     audioMuted: typeof audioMuted === 'boolean' ? audioMuted : base.audioMuted,
     masterVolume: typeof masterVolume === 'number' ? clampGain(masterVolume) : base.masterVolume,
     effectsVolume:
@@ -295,6 +299,7 @@ export function applyOptionsToRuntime(opts: {
     api.setQuality?.(settings.quality);
   }
   api.setCraftReducedMotion?.(settings.reducedMotion);
+  api.setPerfHud?.(settings.showPerfHud);
 
   const win = doc.defaultView as
     | (Window & { [OPTIONS_AUDIO_GLOBAL_KEY]?: OptionsAudioDirectorLike })

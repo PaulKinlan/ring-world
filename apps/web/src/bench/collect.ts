@@ -1,11 +1,18 @@
 import {
   FRAME_INTERVAL_METRIC,
+  GPU_FRAME_METRIC,
+  GPU_SPAN_METRIC,
   type ObsContext,
   type ObsRecord,
   type Quality,
 } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
-import type { BenchAdapterInfo, BenchHistSummary, BenchResult } from './types.ts';
+import type {
+  BenchAdapterInfo,
+  BenchHistSummary,
+  BenchRenderSizeSummary,
+  BenchResult,
+} from './types.ts';
 
 const SOFTWARE_ADAPTER_RE =
   /swiftshader|llvmpipe|lavapipe|microsoft basic render|software|subzero|cpu/i;
@@ -125,10 +132,14 @@ function isThreadMetric(name: string): boolean {
 
 function isPassMetric(name: string): boolean {
   return (
-    (name.startsWith('gpu.') && name.length > 4) ||
+    (name.startsWith('gpu.') &&
+      name !== GPU_FRAME_METRIC &&
+      name !== 'gpu.tick' &&
+      name.length > 4) ||
     (name.startsWith('render.') &&
       name !== 'render.frame' &&
       name !== FRAME_INTERVAL_METRIC &&
+      name !== GPU_SPAN_METRIC &&
       name.length > 7)
   );
 }
@@ -148,6 +159,7 @@ export class BenchCollector implements Sink {
   #adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
   #timestamps = false;
   #firstFrameMs: number | null = null;
+  #renderSize: BenchRenderSizeSummary | undefined;
 
   /** Worker threads (non-main) that have delivered at least one record so far. */
   get workerThreads(): ReadonlySet<string> {
@@ -259,6 +271,34 @@ export class BenchCollector implements Sink {
           if (timestamps === true) this.#timestamps = true;
         } else if (r.n === 'render.fatal') {
           this.recordError(`[render] fatal: ${String(dField(r.d, 'reason'))}`);
+        } else if (r.n === 'render.size' && r.d && typeof r.d === 'object' && !Array.isArray(r.d)) {
+          const ow = dField(r.d, 'ow');
+          const oh = dField(r.d, 'oh');
+          const iw = dField(r.d, 'iw');
+          const ih = dField(r.d, 'ih');
+          const cap = dField(r.d, 'cap');
+          if (
+            typeof ow === 'number' &&
+            Number.isFinite(ow) &&
+            typeof oh === 'number' &&
+            Number.isFinite(oh) &&
+            typeof iw === 'number' &&
+            Number.isFinite(iw) &&
+            typeof ih === 'number' &&
+            Number.isFinite(ih)
+          ) {
+            const prev = this.#renderSize;
+            this.#renderSize = {
+              outputWidth: Math.round(ow),
+              outputHeight: Math.round(oh),
+              initialInternalWidth: prev ? prev.initialInternalWidth : Math.round(iw),
+              initialInternalHeight: prev ? prev.initialInternalHeight : Math.round(ih),
+              settledInternalWidth: Math.round(iw),
+              settledInternalHeight: Math.round(ih),
+              capPixels: cap !== false,
+              changes: (prev?.changes ?? 0) + 1,
+            };
+          }
         }
       }
     }
@@ -309,6 +349,19 @@ export class BenchCollector implements Sink {
       counts[k] = round3(v);
     }
 
+    const isSoftware = isSoftwareAdapterInfo(adapter);
+    let gpuSumP50 = 0;
+    let gpuSumP95 = 0;
+    let hasGpu = false;
+    if (!isSoftware) {
+      for (const [metric, summary] of Object.entries(passes)) {
+        if (!metric.startsWith('gpu.')) continue;
+        hasGpu = true;
+        gpuSumP50 += summary.p50;
+        gpuSumP95 += summary.p95;
+      }
+    }
+
     return {
       scene: meta.scene,
       address: meta.address,
@@ -317,13 +370,15 @@ export class BenchCollector implements Sink {
       elapsedMs: round3(meta.elapsedMs),
       firstFrameMs: this.#firstFrameMs,
       adapter,
-      isSoftwareAdapter: isSoftwareAdapterInfo(adapter),
+      isSoftwareAdapter: isSoftware,
       timestamps: this.#timestamps,
       threads: sortRecord(threads),
       passes: sortRecord(passes),
       hists: sortRecord(hists),
       counts,
       errors: [...this.#errors],
+      ...(hasGpu ? { gpuSumP50Ms: round3(gpuSumP50), gpuSumP95Ms: round3(gpuSumP95) } : {}),
+      ...(this.#renderSize ? { renderSize: { ...this.#renderSize } } : {}),
     };
   }
 }

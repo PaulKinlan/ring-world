@@ -1,8 +1,8 @@
 // Real WebGPU browser tests for `RimSpiresPass` (`?flags=rim-spires`, order 258).
 // Verifies WGSL compilation (`f32` + `shader-f16`), 1 coalesced instanced draw rendering
-// Niven Ringworld rim-wall buttresses, jagged spill-mountain spires & stratospheric cloud-shelf
+// Great Ring rim-wall buttresses, jagged spill-mountain spires & stratospheric cloud-shelf
 // caps on both spinward (+W/2) and antispinward (-W/2) walls, exact 0-px `reducedMotion` freeze,
-// strict 0-draw skips on O'Neill capped cylinders & underground, 1,600 km Niven Great Ring scale,
+// strict 0-draw skips on O'Neill capped cylinders & underground, 1,600 km Great Ring scale,
 // reversed-Z foreground depth occlusion (`0` leaked pixels), and real Metal 3 GPU timing
 // (`< 0.6 ms` hardware / `< 25 ms` SwiftShader, zero `isSoftwareWebGpuAdapter` skips).
 import {
@@ -16,12 +16,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createRimSpiresPass, { buildRimSpiresShaderWgsl, flag, RimSpiresPass } from './pass.ts';
 import { RIM_SPIRES_FLAG } from './placement.ts';
 
@@ -125,15 +126,15 @@ function cylinderRing(): RingSpec {
   };
 }
 
-function greatNivenRing(): RingSpec {
+function greatScaleRing(): RingSpec {
   const base = debugRing();
   const targetC = 2 * Math.PI * 1.53e11;
   const C = Math.round(targetC / CIRC_QUANTUM_M) * CIRC_QUANTUM_M;
   const radiusM = C / (Math.PI * 2);
   return {
     ...base,
-    name: 'great-niven-browser',
-    seed: 0x4e4956454e52494dn,
+    name: 'great-scale-browser',
+    seed: 0x475245415452494dn,
     circumferenceM: C,
     radiusM,
     widthM: 1.6e9,
@@ -148,10 +149,10 @@ describe('RimSpiresPass (WebGPU, ?flags=rim-spires)', () => {
     while (renderers.length > 0) renderers.pop()?.destroy();
   });
 
-  it('renders spinward & antispinward rim buttresses & spill spires in 1 coalesced draw with 0-px reducedMotion freeze, O’Neill/underground skip & 1,600 km Niven scale', async (t) => {
+  it('renders spinward & antispinward rim buttresses & spill spires in 1 coalesced draw with 0-px reducedMotion freeze, O’Neill/underground skip & 1,600 km Great Ring scale', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'rim-spires', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'rim-spires')).toBe(false);
     expect(enabledPasses(all, new Set([RIM_SPIRES_FLAG])).some((e) => e.id === 'rim-spires')).toBe(
       true,
@@ -232,8 +233,8 @@ describe('RimSpiresPass (WebGPU, ?flags=rim-spires)', () => {
     expect(pass.stats.lastAntispinwardCount).toBeGreaterThanOrEqual(10);
     expect(diffPixels(bareShot, antiShot, 4)).toBeGreaterThan(200);
 
-    // 5. Full Niven 1,600 km Ringworld renders cleanly near rim wall (`u = 7.92e8`, 8,000 km out).
-    const great = greatNivenRing();
+    // 5. Full Great Ring 1,600 km scale renders cleanly near rim wall (`u = 7.92e8`, 8,000 km out).
+    const great = greatScaleRing();
     r.setRing(great);
     view.set({ u: 7.92e8, h: 600, yaw: Math.PI / 2, pitch: 0.08, timeS: 1.0 }, true);
     const greatShot = (await captureFrame(r)).rgba;

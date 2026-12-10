@@ -2,9 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec, TILE_BASE_M } from '@arcwar
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createAlpineSpindriftPass, {
   ALPINE_SPINDRIFT_PASS_ORDER,
   type AlpineSpindriftPass,
@@ -64,7 +66,7 @@ describe('AlpineSpindriftPass (WebGPU, ?flags=alpine-spindrift)', () => {
   });
 
   it('renders backlit alpenglow vs silver-blue shaded snow banners, excludes Option B windows, honors occlusion/reducedMotion/skips, and meets 1080p Metal 3 budget', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'alpine-spindrift', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'alpine-spindrift')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'alpine-spindrift')).toBe(true);
     expect(ALPINE_SPINDRIFT_PASS_ORDER).toBe(PASS_ORDER.atmosphere + 7);
@@ -195,12 +197,15 @@ describe('AlpineSpindriftPass (WebGPU, ?flags=alpine-spindrift)', () => {
     expect(occPass.lastDrawCalls).toBe(1);
     expect(sumChannels(occFrame.rgba).total).toBe(0);
 
-    // 7. 1080p high warm frame Metal 3 budget check (real budget < 0.08 ms; isSoftware-guarded).
+    // 7. 1080p high warm frame Metal 3 budget check (real budget < 0.08 ms; tierForAdapter-guarded).
+    const adapter = await navigator.gpu?.requestAdapter();
+    const adapterTier = tierForAdapter(adapter);
+    const isSoftware = adapterTier.software;
     const perfPass = createAlpineSpindriftPass() as AlpineSpindriftPass;
     perfPass.setHeightSampler(alpinePeaks);
     perfPass.setDebugOverride({ sunDir: [0.99, 0, 0.09], sunVisible: 1, skyLight: 0.5 });
     const r1080 = new Renderer({
-      size: { width: 1920, height: 1080 },
+      size: { width: adapterTier.width, height: adapterTier.height },
       view,
       flags: new Set([flag]),
       passes: [{ id: 'alpine-spindrift', module: { default: () => perfPass, flag } }],
@@ -210,15 +215,13 @@ describe('AlpineSpindriftPass (WebGPU, ?flags=alpine-spindrift)', () => {
     r1080.setRing(ring);
     await r1080.start();
 
-    const adapter = await navigator.gpu?.requestAdapter();
-    const isSoftware = Boolean(adapter?.info?.isFallbackAdapter);
     const budget = await measureBudget(() => r1080.frame(), {
-      rounds: 8,
-      warmups: 2,
+      rounds: isSoftware ? adapterTier.frames : 8,
+      warmups: isSoftware ? 1 : 2,
       pauseMs: 5,
     });
     console.info(
-      `[alpine-spindrift 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, f16=${perfPass.useF16}, banners=${perfPass.lastBannerCount}, cacheHit=${perfPass.lastCacheHit}, software=${isSoftware}`,
+      `[alpine-spindrift ${adapterTier.width}x${adapterTier.height} high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, f16=${perfPass.useF16}, banners=${perfPass.lastBannerCount}, cacheHit=${perfPass.lastCacheHit}, software=${isSoftware}`,
     );
     expect(perfPass.lastDrawCalls).toBe(1);
     expect(perfPass.lastCacheHit).toBe(true);

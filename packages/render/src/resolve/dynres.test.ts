@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { DynamicResolution, type DynResOptions } from './dynres.ts';
+import {
+  DynamicResolution,
+  type DynResFloorInfo,
+  type DynResOptions,
+  type DynResStepInfo,
+} from './dynres.ts';
 
 /** Deterministic noise (mulberry32). */
 function rng(seed: number): () => number {
@@ -342,5 +347,145 @@ describe('DynamicResolution', () => {
       run(guarded, 40, load(0, 20, 0.1, 1));
       expect(guarded.scale).toBeCloseTo(0.8, 12);
     }
+    expect(() => new DynamicResolution({ ...HERO, floorStreakToNotify: 0 })).toThrow(RangeError);
+    expect(() => new DynamicResolution({ ...HERO, floorStreakToNotify: Number.NaN })).toThrow(
+      RangeError,
+    );
+  });
+
+  it('emits onStep on each scale change and onFloorOverBudget after two consecutive floor over-budget decisions (#4573)', () => {
+    const steps: DynResStepInfo[] = [];
+    const heavy: DynResFloorInfo[] = [];
+    // HERO: 1.0 -> 0.95 -> 0.90 -> 0.85 -> 0.80 -> 0.75 (5 steps down at 30-frame intervals).
+    const d = new DynamicResolution({
+      ...HERO,
+      tier: 'hero',
+      minSamples: 6,
+      settleFrames: 6,
+      onStep: (s) => steps.push(s),
+      onFloorOverBudget: (info) => heavy.push(info),
+    });
+
+    // 5 steps down from 1.0 to 0.75 at 18 ms GPU (~150 frames): must NOT fire floor event while still stepping!
+    run(d, 155, () => 18, 0);
+    expect(d.scale).toBeCloseTo(0.75, 12);
+    expect(d.atFloor).toBe(true);
+    expect(steps).toHaveLength(5);
+    expect(steps[0]).toMatchObject({
+      tier: 'hero',
+      from: 1,
+      to: 0.95,
+      gpuMs: 18,
+      budgetMs: 12,
+      usesGpuTime: true,
+    });
+    expect(heavy).toHaveLength(0);
+    expect(d.floorOverBudgetStreak).toBe(0);
+
+    // Next 30-frame window at the floor (1st floor over-budget decision): streak = 1, still waits for confirmation!
+    run(d, 30, () => 18, 155);
+    expect(d.floorOverBudgetStreak).toBe(1);
+    expect(heavy).toHaveLength(0);
+
+    // Immediate next frame (not waiting 30 frames) must NOT fire streak = 2 prematurely.
+    run(d, 10, () => 18, 185);
+    expect(d.floorOverBudgetStreak).toBe(1);
+    expect(heavy).toHaveLength(0);
+
+    // Completing the 2nd spaced 30-frame window at floor fires onFloorOverBudget strictly once!
+    run(d, 25, () => 18, 195);
+    expect(d.floorOverBudgetStreak).toBe(2);
+    expect(heavy).toHaveLength(1);
+    expect(heavy[0]).toMatchObject({
+      tier: 'hero',
+      scale: 0.75,
+      gpuMs: 18,
+      statMs: 18,
+      budgetMs: 12,
+      usesGpuTime: true,
+      streak: 2,
+    });
+
+    // Continued overload in the same episode does not spam duplicate floor events.
+    run(d, 90, () => 18, 220);
+    expect(heavy).toHaveLength(1);
+
+    // Dropping below budget across enough timed samples resets the streak and re-arms overload reporting.
+    run(d, 150, () => 7, 310);
+    expect(d.floorOverBudgetStreak).toBe(0);
+    run(d, 150, () => 18, 460);
+    expect(heavy.length).toBeGreaterThanOrEqual(2);
+
+    // reset() clears floor streak too.
+    d.reset();
+    expect(d.floorOverBudgetStreak).toBe(0);
+    expect(d.atFloor).toBe(false);
+  });
+
+  it('fires onFloorOverBudget in frame-interval fallback mode when timestamp-query is absent and isolates throwing callbacks (#4573)', () => {
+    const heavy: DynResFloorInfo[] = [];
+    const d = new DynamicResolution({
+      ...HERO,
+      tier: 'hero',
+      onStep: () => {
+        throw new Error('step listener error');
+      },
+      onFloorOverBudget: (info) => {
+        heavy.push(info);
+        throw new Error('floor listener error');
+      },
+    });
+    // Step 1.0 -> 0.75 (~150 frames), then two spaced 30-frame floor windows (~60 frames more).
+    for (let f = 0; f < 240; f++) {
+      d.frame(33.3);
+    }
+    expect(d.usesGpuTime).toBe(false);
+    expect(d.atFloor).toBe(true);
+    expect(heavy).toHaveLength(1);
+    expect(heavy[0]).toMatchObject({
+      tier: 'hero',
+      scale: 0.75,
+      gpuMs: 0,
+      statMs: 33.3,
+      usesGpuTime: false,
+      streak: 2,
+    });
+  });
+
+  it('dynamically updates GPU budget via setBudgetMs and resets floor overload streak (#4574)', () => {
+    const heavy: DynResFloorInfo[] = [];
+    const d = new DynamicResolution({
+      ...HERO,
+      tier: 'hero',
+      onFloorOverBudget: (info) => heavy.push(info),
+    });
+
+    // 8 ms fits comfortably inside the 12 ms 60 Hz budget -> stays at 1.0.
+    run(d, 60, () => 8, 0);
+    expect(d.scale).toBe(1);
+
+    // Invalid / no-op budgets leave the controller untouched.
+    d.setBudgetMs(Number.NaN);
+    d.setBudgetMs(0);
+    d.setBudgetMs(-3);
+    d.setBudgetMs(12);
+    expect(d.budgetMs).toBe(12);
+
+    // Tighten budget to 6.5 ms (full-rate 120 Hz): 8 ms now steps all the way to the 0.75 floor
+    // and triggers one floor overload episode after 2 floor decisions.
+    d.setBudgetMs(6.5);
+    expect(d.budgetMs).toBe(6.5);
+    run(d, 220, () => 8, 60);
+    expect(d.scale).toBeCloseTo(0.75, 12);
+    expect(heavy).toHaveLength(1);
+    expect(heavy[0]?.budgetMs).toBe(6.5);
+    expect(d.floorOverBudgetStreak).toBeGreaterThanOrEqual(2);
+
+    // Restoring 12 ms (60 Hz / half-rate) clears floor streak immediately and scales back toward 1.0.
+    d.setBudgetMs(12);
+    expect(d.budgetMs).toBe(12);
+    expect(d.floorOverBudgetStreak).toBe(0);
+    run(d, 220, () => 5, 280);
+    expect(d.scale).toBe(1);
   });
 });

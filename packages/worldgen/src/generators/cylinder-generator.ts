@@ -2,29 +2,22 @@
 // defined by its height function and material classifier; the point lookup, coarse sample,
 // overview and capsule ground follow from those two, so each generator file holds only terrain.
 import {
-  type CapsuleHit,
   type CoarseSample,
-  deltaPosS,
   floorMod,
   type Ground,
   type MaterialId,
-  normalisePos,
   type OverviewData,
   type RingEnds,
-  type RingPos,
-  TILE_BASE_M,
   type TileData,
   type TileKey,
   type WorldGeneratorId,
 } from '@arcward/core';
-import { clamp, dhypot } from '@arcward/detmath';
+import { clamp } from '@arcward/detmath';
 import { type RingContext, SEA_LEVEL_M, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import type { WorldGenerator } from './types.ts';
+import { buildCylinderGround, resolveOverviewBand, wrapCylindricalMeters } from './wasm/runtime.ts';
 
-const INV_TILE_BASE = 1 / TILE_BASE_M;
-const CAPSULE_NORMAL_EPS_M = 0.25;
-const CAPSULE_MAX_SWEEP_STEPS = 512;
 const COARSE_OCTAVES = 3;
 const FALLBACK_ALBEDO: readonly [number, number, number] = [0.26, 0.44, 0.22];
 const WATER_ALBEDO: readonly [number, number, number] = [0.06, 0.2, 0.36];
@@ -57,7 +50,8 @@ export function createCylinderGenerator(terrain: CylinderTerrain): WorldGenerato
     const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
     const safeS = Number.isFinite(s) ? s : 0;
     const safeU = Number.isFinite(u) ? u : 0;
-    return evalHeight(ctx, safeTs0 * TILE_BASE_M + safeS, safeU, octaves);
+    const sWrapM = wrapCylindricalMeters(safeTs0, safeS, ctx.tilesAround0, ctx.spec.circumferenceM);
+    return evalHeight(ctx, sWrapM, safeU, octaves);
   };
 
   const materialAt = (
@@ -95,10 +89,7 @@ export function createCylinderGenerator(terrain: CylinderTerrain): WorldGenerato
     height: number,
     rows?: readonly [number, number],
   ): OverviewData => {
-    const w = Math.max(1, Math.floor(width));
-    const h = Math.max(1, Math.floor(height));
-    const rowStart = rows ? Math.max(0, Math.min(h, Math.floor(rows[0]))) : 0;
-    const rowEnd = rows ? Math.max(rowStart, Math.min(h, Math.floor(rows[1]))) : h;
+    const { w, h, rowStart, rowEnd } = resolveOverviewBand(width, height, rows);
     const rowCount = rowEnd - rowStart;
 
     const albedo = new Uint8Array(w * rowCount * 4);
@@ -128,60 +119,12 @@ export function createCylinderGenerator(terrain: CylinderTerrain): WorldGenerato
     };
   };
 
-  const groundFor = (ctx: RingContext): Ground => {
-    const C = ctx.spec.circumferenceM;
-    const halfW = ctx.halfWidthM;
-    const sampleAt = (ts0: number, s: number, u: number): number =>
-      heightAt(ctx, ts0, s, clamp(u, -halfW, halfW), TERRAIN_OCTAVES);
-
-    const normalAt = (sAbsM: number, uM: number): readonly [number, number, number] => {
-      const e = CAPSULE_NORMAL_EPS_M;
-      const dhds =
-        (evalHeight(ctx, sAbsM + e, uM, TERRAIN_OCTAVES) -
-          evalHeight(ctx, sAbsM - e, uM, TERRAIN_OCTAVES)) /
-        (2 * e);
-      const dhdu =
-        (evalHeight(ctx, sAbsM, uM + e, TERRAIN_OCTAVES) -
-          evalHeight(ctx, sAbsM, uM - e, TERRAIN_OCTAVES)) /
-        (2 * e);
-      const inv = 1 / dhypot(dhypot(dhds, dhdu), 1);
-      return [-dhds * inv, -dhdu * inv, inv];
-    };
-
-    return {
-      heightAt: sampleAt,
-      sweepCapsule(from: RingPos, to: RingPos): CapsuleHit {
-        const ds = deltaPosS(from, to, C);
-        const du = to.u - from.u;
-        const dh = to.h - from.h;
-        const dist = dhypot(dhypot(ds, du), dh);
-        const steps = Math.max(1, Math.min(CAPSULE_MAX_SWEEP_STEPS, Math.ceil(dist * 4)));
-        const fromAbsS = from.ts0 * TILE_BASE_M + from.s;
-        for (let i = 1; i <= steps; i++) {
-          const t = i / steps;
-          const curAbsS = fromAbsS + ds * t;
-          const curU = clamp(from.u + du * t, -halfW, halfW);
-          const curH = from.h + dh * t;
-          const gH = evalHeight(ctx, curAbsS, curU, TERRAIN_OCTAVES);
-          if (curH <= gH) {
-            const hitPos = normalisePos(
-              {
-                ts0: Math.floor(curAbsS * INV_TILE_BASE),
-                s: curAbsS - Math.floor(curAbsS * INV_TILE_BASE) * TILE_BASE_M,
-                u: curU,
-                h: gH,
-              },
-              C,
-            );
-            return { pos: hitPos, hitNormal: normalAt(curAbsS, curU) };
-          }
-        }
-        return {
-          pos: normalisePos({ ts0: to.ts0, s: to.s, u: clamp(to.u, -halfW, halfW), h: to.h }, C),
-        };
-      },
-    };
-  };
+  const groundFor = (ctx: RingContext): Ground =>
+    buildCylinderGround(
+      ctx,
+      (c, ts0, s, u) => heightAt(c, ts0, s, u, TERRAIN_OCTAVES),
+      (c, sAbsM, uM) => evalHeight(c, sAbsM, uM, TERRAIN_OCTAVES),
+    );
 
   return Object.freeze({
     id: terrain.id,

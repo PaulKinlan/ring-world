@@ -1,9 +1,9 @@
-// Pure deterministic 3D geometry builder for Niven's Ringworld Rim-Wall Containment Buttresses,
+// Pure deterministic 3D geometry builder for Great Ring Rim-Wall Containment Buttresses,
 // Jagged Dredged Spill-Mountain Spires, and Sunlit Stratospheric Cloud-Shelf Caps.
 //
 // Coordinate & winding convention (decision 2026-12-08-render-pass-conventions):
 // - Local x: along-wall (`s`) coordinate in `[-0.56, +0.56]` (scaled by `actualCellS`; overlaps
-//   ±0.06 past ±0.50 so neighboring sectors form an unbroken Ringworld rim wall).
+//   ±0.06 past ±0.50 so neighboring sectors form an unbroken ring habitat rim wall).
 // - Local y: inward distance from the outer rim wall plane `y = 0` onto the ring floor `y > 0`
 //   (scaled by `inwardDepthM`).
 // - Local z: normalized altitude (`-0.08..1.03`), scaled by `buttressHeightM` for wall/buttress
@@ -240,14 +240,14 @@ class RimMeshBuilder {
 }
 
 /**
- * Builds the deterministic composite Niven Ringworld Rim-Wall Buttress + Jagged Spill-Mountain
+ * Builds the deterministic composite Great Ring Rim-Wall Buttress + Jagged Spill-Mountain
  * Spire + Stratospheric Cloud-Shelf Cap unit mesh (`0` `Math.random()`, strictly outward-CW).
  */
 export function buildRimSpireMesh(): RimSpireMeshData {
   const b = new RimMeshBuilder();
 
-  // 1. Monumental continuous scrith rim-wall containment curtain (x in [-0.56, +0.56], z in [-0.08, 1.00]).
-  // Overlaps ±0.06 past ±0.50 so neighboring sectors fuse seamlessly into a continuous Ringworld wall.
+  // 1. Monumental continuous super-tensile rim-wall containment curtain (x in [-0.56, +0.56], z in [-0.08, 1.00]).
+  // Overlaps ±0.06 past ±0.50 so neighboring sectors fuse seamlessly into a continuous ring habitat wall.
   b.addQuad(
     [-0.56, 0.04, -0.08],
     [0.56, 0.04, -0.08],
@@ -277,7 +277,7 @@ export function buildRimSpireMesh(): RimSpireMeshData {
     0.22,
   );
 
-  // 2. Three towering tapered scrith containment buttress ribs (central hero rib + twin flank piers).
+  // 2. Three towering tapered containment buttress ribs (central hero rib + twin flank piers).
   b.addButtressRib(0.0, 0.15, 0.065, 0.01, 0.34, 0.095, -0.08, 0.99, 0.15, 0.08);
   b.addButtressRib(-0.36, 0.095, 0.042, 0.01, 0.22, 0.065, -0.08, 0.92, 0.15, 0.08);
   b.addButtressRib(0.36, 0.095, 0.042, 0.01, 0.22, 0.065, -0.08, 0.92, 0.15, 0.08);

@@ -2,7 +2,7 @@
 // notice, contextual onboarding hints, and survey reticle) over the walking skeleton.
 import { absS, type DebugHop, deltaPosS, fromAbsS, PROTOCOL_VERSION } from '@arcward/core';
 import { dayFractionAt, dayLengthS, ringSpectacles, timeForDayFraction } from '@arcward/light';
-import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
+import { obs, type Sink, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
 import type { DebugHopKind } from '@arcward/ui';
 import { DEFAULT_START_DAY_FRACTION } from '../app.ts';
@@ -13,6 +13,9 @@ import { mobileLayoutUiApi } from '../integration/mobile-layout-api.ts';
 import { qualityUiApi } from '../integration/quality-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
 import { habitatUiApi } from '../oneill-cylinder/ui-bridge.ts';
+import { buildPerfDeviceInfo } from '../perf-profiler/device.ts';
+import { FrameProfilerRing, formatPerfSnapshotJson } from '../perf-profiler/model.ts';
+import { attachPerfProfilerColdHotkey, setPerfProfilerSource } from '../perf-profiler/toggle.ts';
 import { parseQualityParam } from '../quality.ts';
 import { createShareActionsUiApi } from '../share/api.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -150,6 +153,43 @@ const flag: FeatureFlag = {
           const craftBridge = craftUiApi(app);
           const shareActions = createShareActionsUiApi(app);
           cleanups.push(() => shareActions.dispose());
+          const perfRing = new FrameProfilerRing();
+          const perfSink: Sink = {
+            name: 'ui-perf-report',
+            write(records) {
+              if (stopped || !Array.isArray(records)) return;
+              for (const rec of records) perfRing.recordObsRecord(rec);
+            },
+          };
+          app.hub.addSink(perfSink);
+          cleanups.push(() => app.hub.removeSink(perfSink));
+          let lastPerfFrameMs = typeof performance !== 'undefined' ? performance.now() : 0;
+          let perfRafId = 0;
+          const schedulePerfRaf = () => {
+            if (stopped || typeof requestAnimationFrame !== 'function') return;
+            perfRafId = requestAnimationFrame((now) => {
+              if (stopped) return;
+              const dt = now - lastPerfFrameMs;
+              lastPerfFrameMs = now;
+              if (!document.hidden && Number.isFinite(dt) && dt > 0 && dt < 2_000) {
+                perfRing.pushFrame(dt);
+              }
+              schedulePerfRaf();
+            });
+          };
+          const onPerfVisibility = () => {
+            lastPerfFrameMs = typeof performance !== 'undefined' ? performance.now() : 0;
+          };
+          document.addEventListener?.('visibilitychange', onPerfVisibility);
+          cleanups.push(() => document.removeEventListener?.('visibilitychange', onPerfVisibility));
+          schedulePerfRaf();
+          cleanups.push(() => {
+            if (perfRafId && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(perfRafId);
+            }
+          });
+          cleanups.push(attachPerfProfilerColdHotkey(app));
+          cleanups.push(() => setPerfProfilerSource(app, 'option', false));
           const ui = uiPkg.mountUi(root, {
             // Live 1-9 / Keep view ring preset hot-swap, when ?flags=instant-class-switch (#179).
             ...instantClassSwitchUiApi(app),
@@ -284,6 +324,17 @@ const flag: FeatureFlag = {
               } else {
                 location.reload();
               }
+            },
+            getPerformanceReport() {
+              return formatPerfSnapshotJson(
+                perfRing.snapshot({
+                  ring: app.address.ring,
+                  device: buildPerfDeviceInfo(app, perfRing.deviceOverrides()),
+                }),
+              );
+            },
+            setPerfHud(enabled) {
+              if (!stopped) setPerfProfilerSource(app, 'option', enabled);
             },
           });
           cleanups.push(() => ui.destroy());

@@ -1,8 +1,25 @@
-import { PROTOCOL_VERSION, type RenderPass, type RingSpec, type WorkerScope } from '@arcward/core';
+import {
+  FRAME_BUDGET_MS,
+  type ObsPortMessage,
+  type ObsRecord,
+  PROTOCOL_VERSION,
+  type RenderPass,
+  type RingSpec,
+  type WorkerScope,
+} from '@arcward/core';
+import { flushObs, initObs, stopObs } from '@arcward/obs';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from './debug/ring.ts';
+import { FramePacingController, PACING_METRIC_EVENT } from './frame/pacing.ts';
 import { Renderer } from './frame/renderer.ts';
-import { startRenderWorker, wireTerrainGroundSamplers } from './worker.ts';
+import { RENDER_DYNRES_EVENT, RENDER_TIER_HEAVY_EVENT, ResolvePass } from './resolve/pass.ts';
+import {
+  baseGpuBudgetForQuality,
+  startRenderWorker,
+  wireResolvePacing,
+  wireResolveTierTelemetry,
+  wireTerrainGroundSamplers,
+} from './worker.ts';
 
 function makeFakeScope() {
   const listeners = new Map<string, Set<(ev: unknown) => void>>();
@@ -655,6 +672,290 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
       }
     } finally {
       startSpy.mockRestore();
+      destroySpy.mockRestore();
+      obsCh.port1.close();
+      obsCh.port2.close();
+      snapCh.port1.close();
+      snapCh.port2.close();
+    }
+  });
+
+  it('wires ResolvePass tier-heavy hook to flush render.dynres and render.tier-heavy events over obs port (#4573)', async () => {
+    const ch = new MessageChannel();
+    const received: ObsRecord[] = [];
+    let resolveBarrier: (() => void) | undefined;
+    ch.port2.onmessage = (ev: MessageEvent<ObsPortMessage | { __barrier?: boolean }>) => {
+      if (ev.data && typeof ev.data === 'object' && '__barrier' in ev.data) {
+        resolveBarrier?.();
+        return;
+      }
+      if (ev.data && typeof ev.data === 'object' && 'records' in ev.data) {
+        received.push(...ev.data.records);
+      }
+    };
+    initObs({ thread: 'render', port: ch.port1, dev: false });
+    try {
+      const resolvePass = new ResolvePass();
+      wireResolveTierTelemetry([resolvePass as unknown as RenderPass], () => flushObs());
+      // Drive hero dynres over budget (20 ms > 12 ms) through 5 steps to floor (0.75) + 2 floor checks.
+      for (let f = 0; f < 220; f++) {
+        resolvePass.frameHooks.gpuSample(20);
+        resolvePass.frameHooks.internalScale('hero', 16.7);
+      }
+      // Flush any trailing barrier over the same MessagePort to observe delivery without sleeps.
+      await new Promise<void>((resolve) => {
+        resolveBarrier = resolve;
+        ch.port1.postMessage({ __barrier: true });
+      });
+
+      const dynresEvents = received.filter((r) => r.k === 'event' && r.n === RENDER_DYNRES_EVENT);
+      const heavyEvents = received.filter(
+        (r) => r.k === 'event' && r.n === RENDER_TIER_HEAVY_EVENT,
+      );
+      expect(dynresEvents).toHaveLength(5);
+      expect(heavyEvents).toHaveLength(1);
+      expect(heavyEvents[0]).toMatchObject({
+        k: 'event',
+        n: 'render.tier-heavy',
+        th: 'render',
+        d: {
+          tier: 'hero',
+          scale: 0.75,
+          gpuMs: 20,
+          budgetMs: 12,
+          usesGpuTime: true,
+          streak: 2,
+        },
+      });
+    } finally {
+      stopObs();
+      ch.port1.close();
+      ch.port2.close();
+    }
+  });
+
+  it('wires 120 Hz FramePacingController into startRenderWorker rAF loop, obs render.pacing events, and ResolvePass GPU budget (#4574)', async () => {
+    expect(baseGpuBudgetForQuality('high')).toBe(FRAME_BUDGET_MS.gpuHero);
+    expect(baseGpuBudgetForQuality('low')).toBe(FRAME_BUDGET_MS.gpu);
+
+    const resolvePass = new ResolvePass();
+    const pacingChanges: number[] = [];
+    const pacingCheck = new FramePacingController({
+      tierGpuBudgetMs: FRAME_BUDGET_MS.gpuHero,
+      onRateChange: (c) => {
+        resolvePass.setGpuBudgetMs(c.gpuBudgetMs);
+        pacingChanges.push(c.gpuBudgetMs);
+      },
+    });
+    expect(wireResolvePacing([resolvePass as unknown as RenderPass], pacingCheck)).toBe(
+      resolvePass,
+    );
+    expect(wireResolvePacing([], pacingCheck)).toBeNull();
+    resolvePass.frameHooks.internalScale('hero', 8.333);
+    expect(resolvePass.dynamicResolution?.budgetMs).toBe(12);
+
+    // Feed 120 Hz rAFs with 6 ms GPU + 2 ms CPU = 8 ms (> 85% * 8.33 ms = 7.08 ms):
+    // learned-refresh tightens ResolvePass to 6.5 ms, then over-budget restores 12 ms at half-rate.
+    let pT = 0;
+    for (let i = 0; i < 31; i++) {
+      pacingCheck.beginRaf(pT);
+      pT += 8.333;
+    }
+    expect(resolvePass.dynamicResolution?.budgetMs).toBe(6.5);
+    resolvePass.frameHooks.gpuSample(6);
+    for (let i = 0; i < 16; i++) {
+      pacingCheck.beginRaf(pT);
+      pacingCheck.recordCpuSample(2, pT);
+      pT += 8.333;
+    }
+    expect(pacingCheck.divider).toBe(2);
+    expect(resolvePass.dynamicResolution?.budgetMs).toBe(FRAME_BUDGET_MS.gpuHero);
+    expect(pacingChanges).toEqual([6.5, 12]);
+
+    const scope = makeFakeScope() as ReturnType<typeof makeFakeScope> & {
+      requestAnimationFrame: (cb: (t: number) => void) => number;
+      cancelAnimationFrame: (id: number) => void;
+    };
+    let nextRafId = 1;
+    let queuedRaf: ((t: number) => void) | null = null;
+    let notifyRafScheduled: (() => void) | null = null;
+    scope.requestAnimationFrame = (cb: (t: number) => void) => {
+      queuedRaf = cb;
+      const notify = notifyRafScheduled;
+      notifyRafScheduled = null;
+      notify?.();
+      return nextRafId++;
+    };
+    scope.cancelAnimationFrame = () => {
+      queuedRaf = null;
+    };
+
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    const received: ObsRecord[] = [];
+    let resolveBarrier: (() => void) | undefined;
+    obsCh.port1.onmessage = (ev: MessageEvent<ObsPortMessage | { __barrier?: boolean }>) => {
+      if (ev.data && typeof ev.data === 'object' && '__barrier' in ev.data) {
+        resolveBarrier?.();
+        return;
+      }
+      if (ev.data && typeof ev.data === 'object' && 'records' in ev.data) {
+        received.push(...ev.data.records);
+      }
+    };
+
+    let frameCpuMs = 4.0;
+    let drawCalls = 0;
+
+    const firstRafReady = new Promise<void>((resolve) => {
+      notifyRafScheduled = resolve;
+    });
+
+    const startSpy = vi.spyOn(Renderer.prototype, 'start').mockResolvedValueOnce({
+      info: { vendor: 'test', architecture: 'test', device: '', description: '' },
+      features: [],
+    } as never);
+    const frameSpy = vi.spyOn(Renderer.prototype, 'frame').mockImplementation(function (
+      this: Renderer,
+    ) {
+      drawCalls++;
+      this.stats.lastCpuMs = frameCpuMs;
+    });
+    const resizeSpy = vi.spyOn(Renderer.prototype, 'resize').mockImplementation(() => {});
+    const setQualitySpy = vi.spyOn(Renderer.prototype, 'setQuality').mockImplementation(() => {});
+    const destroySpy = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
+
+    const handle = startRenderWorker(scope as unknown as WorkerScope);
+    try {
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: {} as OffscreenCanvas,
+          quality: 'high',
+          flags: [],
+          dpr: 1,
+          snapshots: { input: null, view: null },
+          worldgen: [],
+          snapshotPort: snapCh.port2,
+          obs: obsCh.port2,
+        },
+      });
+      await firstRafReady;
+
+      const stepRaf = (t: number): boolean => {
+        const cb = queuedRaf;
+        queuedRaf = null;
+        if (!cb) return false;
+        const before = drawCalls;
+        cb(t);
+        return drawCalls > before;
+      };
+
+      // Initial resize sets baseline dims without resetting refresh probe.
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'resize', width: 800, height: 600, dpr: 1 },
+      });
+
+      // Phase 1: 31 rAF callbacks at 8.333 ms (120 Hz) with 4 ms load -> learned-refresh full 120 fps.
+      let t = 0;
+      for (let i = 0; i < 31; i++) {
+        expect(stepRaf(t)).toBe(true);
+        t += 8.333;
+      }
+
+      // Phase 2: jump load to 9.0 ms (> 85% of 8.333 ms = 7.08 ms) -> switches to steady half-rate (60 fps).
+      frameCpuMs = 9.0;
+      for (let i = 0; i < 16; i++) {
+        stepRaf(t);
+        t += 8.333;
+      }
+      const beforeHalf = drawCalls;
+      for (let i = 0; i < 20; i++) {
+        stepRaf(t);
+        t += 8.333;
+      }
+      // Exactly 10 draws across 20 120 Hz rAF callbacks -> steady 60 fps half-rate.
+      expect(drawCalls - beforeHalf).toBe(10);
+
+      // Phase 3: drop load to 3.0 ms (<= 70% of 8.333 ms = 5.83 ms) across > 3 s -> recovers full 120 Hz.
+      frameCpuMs = 3.0;
+      for (let i = 0; i < 420; i++) {
+        stepRaf(t);
+        t += 8.333;
+      }
+      const beforeFull = drawCalls;
+      for (let i = 0; i < 10; i++) {
+        expect(stepRaf(t)).toBe(true);
+        t += 8.333;
+      }
+      expect(drawCalls - beforeFull).toBe(10);
+
+      // Phase 4: resize to a 60 Hz display resets pacing and learns 16.67 ms (low-refresh).
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'resize', width: 1280, height: 720, dpr: 2 },
+      });
+      for (let i = 0; i < 31; i++) {
+        expect(stepRaf(t)).toBe(true);
+        t += 16.67;
+      }
+
+      // Quality change updates tier budget without throwing.
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'setQuality', quality: 'low' },
+      });
+      expect(setQualitySpy).toHaveBeenCalledWith('low');
+
+      flushObs();
+      await new Promise<void>((resolve) => {
+        resolveBarrier = resolve;
+        obsCh.port2.postMessage({ __barrier: true });
+      });
+
+      const pacingEvents = received.filter(
+        (r): r is Extract<ObsRecord, { k: 'event' }> =>
+          r.k === 'event' && r.n === PACING_METRIC_EVENT,
+      );
+      expect(pacingEvents.map((e) => e.d?.reason)).toEqual([
+        'learned-refresh',
+        'over-budget',
+        'headroom-recovered',
+        'low-refresh',
+      ]);
+      expect(pacingEvents[0]).toMatchObject({
+        k: 'event',
+        n: 'render.pacing',
+        th: 'render',
+        d: {
+          mode: 'full',
+          divider: 1,
+          targetFps: 120,
+          gpuBudgetMs: 6.5,
+          reason: 'learned-refresh',
+        },
+      });
+      expect(pacingEvents[1]).toMatchObject({
+        d: { mode: 'half', divider: 2, targetFps: 60, gpuBudgetMs: 12, reason: 'over-budget' },
+      });
+      expect(pacingEvents[2]).toMatchObject({
+        d: {
+          mode: 'full',
+          divider: 1,
+          targetFps: 120,
+          gpuBudgetMs: 6.5,
+          reason: 'headroom-recovered',
+        },
+      });
+      expect(pacingEvents[3]).toMatchObject({
+        d: { mode: 'full', divider: 1, targetFps: 60, gpuBudgetMs: 12, reason: 'low-refresh' },
+      });
+    } finally {
+      handle.stop();
+      stopObs();
+      startSpy.mockRestore();
+      frameSpy.mockRestore();
+      resizeSpy.mockRestore();
+      setQualitySpy.mockRestore();
       destroySpy.mockRestore();
       obsCh.port1.close();
       obsCh.port2.close();

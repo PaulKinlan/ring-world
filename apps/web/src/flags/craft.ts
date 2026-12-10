@@ -13,6 +13,7 @@ export { CRAFT_FLAG };
 const flag: FeatureFlag = {
   name: CRAFT_FLAG,
   task: 'ui-craft',
+  defaultEnabled: true,
   turnsOn: 'Personal craft tiers (Suit boost, Flycycle, Personal ship) and rotating-frame HUD',
   apply(app) {
     let stopped = false;

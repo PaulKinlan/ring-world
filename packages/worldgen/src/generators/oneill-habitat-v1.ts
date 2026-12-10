@@ -23,7 +23,12 @@ import {
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
 import { createCylinderGenerator } from './cylinder-generator.ts';
 import type { WorldGenerator } from './types.ts';
-import { extractOneillTileOutput, getOneillTileRuntime, sumOctaveNorm } from './wasm/runtime.ts';
+import {
+  extractOneillTileOutput,
+  getOneillTileRuntime,
+  sumOctaveNorm,
+  wrapBaseTileS0,
+} from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
@@ -120,10 +125,7 @@ function habitatGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const step = 1 << level;
   const octaves = octavesForLevel(level);
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
-  // Exact coarse-LOD wrap: only wrap `ts` when `tilesAround0` is evenly divisible by `step`
-  // so non-PoT cylinders (e.g. islandThree tilesAround0 = 320 at level 7, step = 128) do not alias ts = 2 onto ts = 0.
-  const wrappedTs = ctx.tilesAround0 % step === 0 ? floorMod(ts, ctx.tilesAround0 / step) : ts;
-  const baseSM = wrappedTs * step * TILE_BASE_M;
+  const baseSM = wrapBaseTileS0(ts, step, ctx.tilesAround0) * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
   const c = ctx.spec.circumferenceM;

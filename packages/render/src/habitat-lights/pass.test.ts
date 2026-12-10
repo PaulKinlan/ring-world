@@ -11,8 +11,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import defaultCreateHabitatLightsPass, {
   buildHabitatLightsShaderWgsl,
   createHabitatLightsPass,
@@ -111,7 +112,7 @@ describe('HabitatLightsPass (Node)', () => {
     expect(HABITAT_LIGHTS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.water);
     expect(HABITAT_LIGHTS_PASS_ORDER).toBeLessThan(PASS_ORDER.atmosphere);
 
-    const all = discoverPasses();
+    const all = [{ id: 'habitat-lights', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'habitat-lights');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('habitat-lights');

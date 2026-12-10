@@ -99,7 +99,7 @@ describe('measureBudget', () => {
         pause: r.pause,
       },
     );
-    expect(calls).toBe(6); // 1 default warmup + 5 default rounds
+    expect(calls).toBe(4); // 1 default warmup + 3 default rounds
     expect(nanOpts.ms).toBe(7);
     expect(nanOpts.normalisedMs).toBe(7);
 
@@ -152,12 +152,14 @@ describe('measureBudget', () => {
     expect(mBack.runnerFactor).toBe(1);
 
     // Infinite warmups / pauseMs fall back to safe finite defaults without hanging.
+    // Force pause to confirm the fallback pauseMs is 10 ms even on an idle runner.
     const pauses: number[] = [];
     const rInf = fakeRunner([12], [CPU_REF_BASELINE_MS]);
     const mInf = await measureBudget(rInf.fn, {
       rounds: 2,
       warmups: Number.POSITIVE_INFINITY,
       pauseMs: Number.POSITIVE_INFINITY,
+      forcePause: true,
       now: rInf.now,
       cpuRef: rInf.cpuRef,
       pause: async (ms) => {
@@ -165,7 +167,7 @@ describe('measureBudget', () => {
       },
     });
     expect(mInf.ms).toBe(12);
-    expect(pauses).toEqual([50]);
+    expect(pauses).toEqual([10]);
 
     // Non-finite clock reading must not return Infinity or NaN.
     const mNanClock = await measureBudget(() => {}, {
@@ -185,6 +187,7 @@ describe('measureBudget', () => {
         rounds: 999,
         warmups: 999,
         pauseMs: 999_999,
+        forcePause: true,
       }),
       { now: r1.now, cpuRef: r1.cpuRef, pause: r1.pause },
     ) as Parameters<typeof measureBudget>[1];
@@ -192,7 +195,76 @@ describe('measureBudget', () => {
     const mProto = await measureBudget(() => {
       protoCalls++;
     }, protoOpts);
-    expect(protoCalls).toBe(6); // 1 default warmup + 5 default rounds
+    expect(protoCalls).toBe(4); // 1 default warmup + 3 default rounds
     expect(Number.isFinite(mProto.normalisedMs)).toBe(true);
+  });
+
+  it('skips inter-round sleep on an idle runner and pauses only on contention, CI, or forcePause', async () => {
+    const procEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } })
+      .process?.env;
+    const prevCi = procEnv?.CI;
+    if (procEnv) delete procEnv.CI;
+    try {
+      // Uncontended runner (runnerFactor = 1.0): skips sleep and avoids discarded warmup cpuRef().
+      let refCalls = 0;
+      const idlePauses: number[] = [];
+      const idle = fakeRunner([5, 4, 4, 4], [CPU_REF_BASELINE_MS]);
+      await measureBudget(idle.fn, {
+        rounds: 3,
+        warmups: 1,
+        pauseMs: 50,
+        now: idle.now,
+        cpuRef: () => {
+          refCalls++;
+          idle.cpuRef();
+        },
+        pause: async (ms) => {
+          idlePauses.push(ms);
+        },
+      });
+      expect(idlePauses).toEqual([]);
+      expect(refCalls).toBe(3); // 0 during warmup + 1 per timed round
+
+      // Contended round 0 (runnerFactor = 2.0 > 1.25) pauses before round 1, then skips before round 2 once idle.
+      const busyPauses: number[] = [];
+      const busy = fakeRunner(
+        [20, 10, 10],
+        [CPU_REF_BASELINE_MS * 2, CPU_REF_BASELINE_MS, CPU_REF_BASELINE_MS],
+      );
+      await measureBudget(busy.fn, {
+        rounds: 3,
+        warmups: 0,
+        pauseMs: 25,
+        now: busy.now,
+        cpuRef: busy.cpuRef,
+        pause: async (ms) => {
+          busyPauses.push(ms);
+        },
+      });
+      expect(busyPauses).toEqual([25]);
+
+      // CI=true pauses between every round regardless of runnerFactor.
+      if (procEnv) {
+        procEnv.CI = 'true';
+        const ciPauses: number[] = [];
+        const ciRunner = fakeRunner([5, 5, 5], [CPU_REF_BASELINE_MS]);
+        await measureBudget(ciRunner.fn, {
+          rounds: 3,
+          warmups: 0,
+          pauseMs: 15,
+          now: ciRunner.now,
+          cpuRef: ciRunner.cpuRef,
+          pause: async (ms) => {
+            ciPauses.push(ms);
+          },
+        });
+        expect(ciPauses).toEqual([15, 15]);
+      }
+    } finally {
+      if (procEnv) {
+        if (prevCi === undefined) delete procEnv.CI;
+        else procEnv.CI = prevCi;
+      }
+    }
   });
 });

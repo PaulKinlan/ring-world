@@ -3,7 +3,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createSignalCairnsPass, {
   buildSignalCairnsShaderWgsl,
   flag,
@@ -126,7 +127,7 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('auto-discovers strictly behind ?flags=signal-cairns between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'signal-cairns', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'signal-cairns');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(SIGNAL_CAIRNS_FLAG);

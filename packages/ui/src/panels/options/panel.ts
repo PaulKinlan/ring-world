@@ -493,10 +493,20 @@ const optionsPanel: Panel = {
       { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'highContrast' },
       'Off',
     );
+    const perfHudBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'showPerfHud' },
+      'Off',
+    );
     const telemetryBtn = h(
       'button',
       { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'telemetry' },
       telemetryOn ? 'On' : 'Off',
+    );
+    const perfReportBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-btn', 'data-opt-perf-report': 'true' },
+      'Copy JSON',
     );
 
     // --- Audio controls ---
@@ -616,6 +626,12 @@ const optionsPanel: Panel = {
         h('span', { class: 'aw-opt-label' }, 'High Contrast'),
         highContrastBtn,
       ),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'Show FPS / Perf HUD'),
+        perfHudBtn,
+      ),
       ...(api.setTelemetryConsent
         ? [
             h(
@@ -623,6 +639,16 @@ const optionsPanel: Panel = {
               { class: 'aw-opt-row' },
               h('span', { class: 'aw-opt-label' }, 'Diagnostics Telemetry'),
               telemetryBtn,
+            ),
+          ]
+        : []),
+      ...(api.getPerformanceReport
+        ? [
+            h(
+              'div',
+              { class: 'aw-opt-row' },
+              h('span', { class: 'aw-opt-label' }, 'Performance Report'),
+              perfReportBtn,
             ),
           ]
         : []),
@@ -763,6 +789,8 @@ const optionsPanel: Panel = {
       setText(reducedMotionBtn, settings.reducedMotion ? 'On' : 'Off');
       setAttr(highContrastBtn, 'aria-pressed', settings.highContrast ? 'true' : 'false');
       setText(highContrastBtn, settings.highContrast ? 'On' : 'Off');
+      setAttr(perfHudBtn, 'aria-pressed', settings.showPerfHud ? 'true' : 'false');
+      setText(perfHudBtn, settings.showPerfHud ? 'On' : 'Off');
       setAttr(telemetryBtn, 'aria-pressed', telemetryOn ? 'true' : 'false');
       setText(telemetryBtn, telemetryOn ? 'On' : 'Off');
 
@@ -951,11 +979,43 @@ const optionsPanel: Panel = {
         settings.highContrast ? 'High contrast off' : 'High contrast on',
         false,
       );
+    const onPerfHud = (): void =>
+      commitSettings(
+        { showPerfHud: !settings.showPerfHud },
+        settings.showPerfHud ? 'FPS / Perf HUD off' : 'FPS / Perf HUD on',
+        false,
+      );
     const onTelemetry = (): void => {
       telemetryOn = !telemetryOn;
       syncControls();
       api.setTelemetryConsent?.(telemetryOn);
       setText(statusLine, telemetryOn ? 'Telemetry enabled' : 'Telemetry paused');
+    };
+    const copyPerfReport = async (): Promise<void> => {
+      const raw = api.getPerformanceReport?.();
+      if (raw === undefined) return;
+      const text = typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2);
+      try {
+        if (api.copyText) {
+          await api.copyText(text);
+        } else if (win?.navigator?.clipboard?.writeText) {
+          await win.navigator.clipboard.writeText(text);
+        } else {
+          throw new Error('Clipboard unavailable');
+        }
+        if (!destroyed) {
+          setText(statusLine, `Performance report copied (${text.length} B)`);
+          toast?.('Performance report copied');
+        }
+      } catch {
+        if (!destroyed) {
+          setText(statusLine, 'Clipboard unavailable for performance report');
+          toast?.('Clipboard unavailable');
+        }
+      }
+    };
+    const onPerfReport = (): void => {
+      void copyPerfReport();
     };
     const onMute = (): void =>
       commitSettings(
@@ -1086,7 +1146,9 @@ const optionsPanel: Panel = {
     qualityLowBtn.addEventListener('click', onQualityLow);
     reducedMotionBtn.addEventListener('click', onReducedMotion);
     highContrastBtn.addEventListener('click', onHighContrast);
+    perfHudBtn.addEventListener('click', onPerfHud);
     telemetryBtn.addEventListener('click', onTelemetry);
+    perfReportBtn.addEventListener('click', onPerfReport);
     muteBtn.addEventListener('click', onMute);
     monoBtn.addEventListener('click', onMono);
     masterRange.addEventListener('input', onMasterInput);
@@ -1146,7 +1208,9 @@ const optionsPanel: Panel = {
         qualityLowBtn.removeEventListener('click', onQualityLow);
         reducedMotionBtn.removeEventListener('click', onReducedMotion);
         highContrastBtn.removeEventListener('click', onHighContrast);
+        perfHudBtn.removeEventListener('click', onPerfHud);
         telemetryBtn.removeEventListener('click', onTelemetry);
+        perfReportBtn.removeEventListener('click', onPerfReport);
         muteBtn.removeEventListener('click', onMute);
         monoBtn.removeEventListener('click', onMono);
         masterRange.removeEventListener('input', onMasterInput);

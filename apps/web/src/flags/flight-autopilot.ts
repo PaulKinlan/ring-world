@@ -10,6 +10,7 @@ export const FLIGHT_AUTOPILOT_FLAG = 'flight-autopilot';
 const flag: FeatureFlag = {
   name: FLIGHT_AUTOPILOT_FLAG,
   task: 'feat-web-flight-autopilot',
+  defaultEnabled: true,
   turnsOn:
     'Live Terrain-Following Cruise, Orbit Loiter & O’Neill Corridor Autopilot controls with instant manual override (Alt+Shift+=)',
   apply(app) {

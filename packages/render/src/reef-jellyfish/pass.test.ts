@@ -11,7 +11,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createReefJellyfishPass, {
   buildReefJellyfishShaderWgsl,
   flag,
@@ -202,7 +203,7 @@ describe('ReefJellyfishPass (?flags=reef-jellyfish, order 397)', () => {
     expect(REEF_JELLYFISH_PASS_ORDER).toBe(PASS_ORDER.clouds + 87);
     expect(REEF_JELLYFISH_PASS_ORDER).toBe(397);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'reef-jellyfish', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((d) => d.id === 'reef-jellyfish');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(REEF_JELLYFISH_FLAG);

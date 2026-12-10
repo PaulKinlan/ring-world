@@ -23,6 +23,7 @@ import {
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
 import { createCylinderGenerator } from './cylinder-generator.ts';
 import type { WorldGenerator } from './types.ts';
+import { wrapBaseTileS0 } from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
@@ -134,9 +135,7 @@ function topopolisGenerateTile(ctx: RingContext, key: TileKey): TileData {
   }
   const step = 1 << level;
   const octaves = octavesForLevel(level);
-  // Wrap `ts` only when the circumference holds a whole number of coarse tiles at this level.
-  const wrappedTs = ctx.tilesAround0 % step === 0 ? floorMod(ts, ctx.tilesAround0 / step) : ts;
-  const baseSM = wrappedTs * step * TILE_BASE_M;
+  const baseSM = wrapBaseTileS0(ts, step, ctx.tilesAround0) * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
   const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
