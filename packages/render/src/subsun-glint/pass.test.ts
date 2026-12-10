@@ -20,6 +20,7 @@ import createSubsunGlintPass, {
   buildSubsunGlintShaderWgsl,
   flag,
   SUBSUN_GLINT_SHADER_WGSL,
+  SUBSUN_GLINT_VERTEX_COUNT,
   SubsunGlintPass,
 } from './pass.ts';
 
@@ -249,6 +250,8 @@ describe('SubsunGlintPass', () => {
       expect(checked).toBeGreaterThanOrEqual(1);
       expect(fsBody).toContain('smoothstep(SG_OUTER_COS_MIN, 0.974,');
       expect(fsBody).toContain('smoothstep(minDist, minDist + 300.0,');
+      expect(src).toContain('override SG_HW_DEPTH: bool = false;');
+      expect(src).toContain('textureDimensions(depthTex, 0)');
     }
   });
 
@@ -435,7 +438,7 @@ describe('SubsunGlintPass', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastDrawCalls).toBe(1);
     expect(depthless.sharedViewports).toEqual([[0, 0, 640, 360]]);
-    expect(depthless.sharedDraws).toEqual([6]);
+    expect(depthless.sharedDraws).toEqual([SUBSUN_GLINT_VERTEX_COUNT]);
     expect(writes.length).toBe(1);
 
     const roDepth = makeFakeContext({
@@ -458,7 +461,7 @@ describe('SubsunGlintPass', () => {
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastDrawCalls).toBe(1);
     expect(writable.standaloneViewports).toEqual([[0, 0, 640, 360]]);
-    expect(writable.standaloneDraws).toEqual([6]);
+    expect(writable.standaloneDraws).toEqual([SUBSUN_GLINT_VERTEX_COUNT]);
 
     const slow = makeFakeDevice({ delayMs: 25 });
     const pending = pass.init(slow.device, makeOpenRing());

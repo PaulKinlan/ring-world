@@ -2,10 +2,13 @@
 // (`?flags=noctilucent-clouds`, order 366 = PASS_ORDER.clouds + 56).
 // Composed with f16/f32 aliases in pass.ts. Tight projected twilight-horizon ribbon mesh
 // (`36 x 2` quads = `draw(432, 1)` — 1 draw call, >85% of screen pixels outside the low solar
-// horizon band are never rasterized), additive HDR blending (`one + one`), strictly open-sky
-// reversed-Z depth gate (`sceneDepth > 1e-6 -> discard`), zero power calls, zero atan2/asin,
+// horizon band are never rasterized), additive HDR blending (`one + one`), zero-discard hardware
+// read-only reversed-Z depth test (`NC_HW_DEPTH`, `greater-equal` at `z = 1e-6 * vFwd`) with
+// software `sceneDepth > 1e-6` depthless fallback, zero power calls, zero atan2/asin,
 // zero fragment derivatives, strict smoothstep(lo < hi), WCAG-calm HDR cap (<= 0.30),
 // and exact 0-byte reducedMotion freeze.
+
+override NC_HW_DEPTH: bool = false;
 
 struct NoctilucentUniforms {
   // xyz: unit camFwd, w: invTanHalfFov
@@ -26,7 +29,8 @@ struct NoctilucentUniforms {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) rayDir: vec3<f32>,
+  // Solar-aligned ray (horizDot, sideCoord, z): linear in skyDir, exact after normalization.
+  @location(0) localRay: vec3<f32>,
 };
 
 @group(0) @binding(0) var<uniform> nc: NoctilucentUniforms;
@@ -74,51 +78,55 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let vRight = dot(skyDir, nc.camRight.xyz);
   let vUp = dot(skyDir, nc.camUp.xyz);
 
+  // Non-DCE depthTex retention in VS unlocks Metal 3 HW Early-Z (depthCompare: greater-equal at 1e-6).
+  let dDims = textureDimensions(depthTex, 0);
+  let hasDepthTex = dDims.x > 0u && dDims.y > 0u;
+  let hwZ = select(2.0 * max(vFwd, 1.0), 1e-6 * vFwd, hasDepthTex);
+  let zClip = select(0.0, hwZ, NC_HW_DEPTH);
+
   var out: VOut;
-  out.pos = vec4<f32>(vRight * nc.camRight.w, vUp * nc.camFwd.w, 0.0, vFwd);
-  out.rayDir = skyDir;
+  out.pos = vec4<f32>(vRight * nc.camRight.w, vUp * nc.camFwd.w, zClip, vFwd);
+  out.localRay = vec3<f32>(cosAz * cosE, sinAz * cosE, sinE);
   return out;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let rayDir = normalize(in.rayDir);
+  let lr = normalize(in.localRay);
+  let horizDot = lr.x;
+  let sideCoord = lr.y;
+  let rayZ = lr.z;
 
-  // Fast horizon & solar-hemisphere early-out BEFORE touching depthTex or ROP blend.
-  if (rayDir.z <= 0.012 || rayDir.z >= 0.405) {
-    discard;
-  }
-  let sunHoriz = vec2<f32>(nc.solarAxes.x, nc.solarAxes.y);
-  let sunRight = vec2<f32>(nc.solarAxes.z, nc.solarAxes.w);
-  let horizDot = dot(rayDir.xy, sunHoriz);
-  if (horizDot <= 0.34) {
-    discard;
+  // Zero-discard additive exits preserve Metal 3 HW Early-Z while emitting exact 0 under one+one blend.
+  if (rayZ <= 0.012 || rayZ >= 0.405 || horizDot <= 0.34) {
+    return vec4<f32>(0.0);
   }
 
-  // Strictly open-sky reversed-Z depth gate: terrain ridges, rim walls & trees silhouette with 0 bleed.
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    discard;
-  }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (sceneDepth > 1e-6) {
-    discard;
+  // Software depthless fallback; bypassed cleanly when NC_HW_DEPTH hardware Early-Z is active.
+  if (!NC_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      return vec4<f32>(0.0);
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (sceneDepth > 1e-6) {
+      return vec4<f32>(0.0);
+    }
   }
 
   // Azimuthal & vertical envelope centered on the solar twilight arch (1 deg..22 deg above horizon).
-  let sideCoord = dot(rayDir.xy, sunRight);
   let azRatio = sideCoord / max(0.35, horizDot);
   let absAzRatio = abs(azRatio);
   let azEnv = 1.0 - smoothstep(0.65, 2.15, absAzRatio);
-  let elevEnv = smoothstep(0.014, 0.068, rayDir.z) * (1.0 - smoothstep(0.22, 0.395, rayDir.z));
+  let elevEnv = smoothstep(0.014, 0.068, rayZ) * (1.0 - smoothstep(0.22, 0.395, rayZ));
   let envelope = azEnv * elevEnv;
   if (envelope <= 1e-3) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Perspective projection onto a virtual 82 km mesospheric ice-crystal shell.
-  let shellDepth = 1.0 / (rayDir.z + 0.052);
+  let shellDepth = 1.0 / (rayZ + 0.052);
   let sx = azRatio * shellDepth * 0.46;
   let sy = shellDepth;
 
@@ -150,12 +158,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     (veil * 0.24 + bandSharp * 0.52 + filamentSharp * bandMask * 0.58) * envelope
   );
   if (f32(density) <= 1e-3) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Chromatic noctilucent palette: unmistakable electric cyan-blue with silver-ice wave crests,
   // subtly warmer pale pearl-cyan right along the lowest horizon lip.
-  let lowLip = ncf16((1.0 - smoothstep(0.025, 0.11, rayDir.z)) * (0.4 + 0.6 * nc.starAndWarmth.w));
+  let lowLip = ncf16((1.0 - smoothstep(0.025, 0.11, rayZ)) * (0.4 + 0.6 * nc.starAndWarmth.w));
   let crestMix = ncf16(filamentSharp * bandMask);
   let electricBlue = ncvec3(ncf16(0.20), ncf16(0.62), ncf16(1.16));
   let iceSilver = ncvec3(ncf16(0.64), ncf16(0.90), ncf16(1.18));
@@ -166,11 +174,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let starTint = ncvec3(nc.starAndWarmth.xyz);
 
   // Gentle vertical brightness lift near the middle of the arch (4 deg..14 deg).
-  let archLift = ncf16(0.75 + 0.35 * smoothstep(0.04, 0.16, rayDir.z));
+  let archLift = ncf16(0.75 + 0.35 * smoothstep(0.04, 0.16, rayZ));
   let combined = tinted * starTint * density * archLift * ncf16(nc.params.x * 0.44);
   let hdr = min(vec3<f32>(combined), vec3<f32>(nc.params.z));
-  if (hdr.x + hdr.y + hdr.z < 1e-4) {
-    discard;
-  }
   return vec4<f32>(hdr, 0.0);
 }

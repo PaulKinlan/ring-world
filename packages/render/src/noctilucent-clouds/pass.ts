@@ -15,11 +15,10 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
   NOCTILUCENT_CLOUDS_FLAG,
@@ -188,7 +187,7 @@ export class NoctilucentCloudsPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: GPU_STAGE_FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
@@ -201,36 +200,63 @@ export class NoctilucentCloudsPass implements RenderPass {
         label: 'noctilucent-clouds.shader',
         code: buildNoctilucentCloudsShaderWgsl(useF16),
       });
-      const desc: GPURenderPipelineDescriptor = {
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: {
+              operation: 'add',
+              srcFactor: 'one',
+              dstFactor: 'one',
+            },
+            alpha: {
+              operation: 'add',
+              srcFactor: 'zero',
+              dstFactor: 'one',
+            },
+          },
+        },
+      ];
+      const depthlessDesc: GPURenderPipelineDescriptor = {
         label: 'noctilucent-clouds.pipeline',
         layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
+        vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 0 } },
         fragment: {
           module,
           entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
-                },
-              },
-            },
-          ],
+          constants: { NC_HW_DEPTH: 0 },
+          targets,
         },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
+      const roDepthDesc: GPURenderPipelineDescriptor = {
+        label: 'noctilucent-clouds.pipeline (ro-depth)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 1 } },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { NC_HW_DEPTH: 1 },
+          targets,
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
 
-      const pipes = await createSharedColorPipelines(device, desc, () => token !== this.#initToken);
-      if (!pipes) return;
+      const depthlessPipe =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(depthlessDesc)
+          : device.createRenderPipeline(depthlessDesc);
+      if (token !== this.#initToken) return;
+      const readOnlyDepthPipe =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(roDepthDesc)
+          : device.createRenderPipeline(roDepthDesc);
+      if (token !== this.#initToken) return;
 
       uniformBuffer = device.createBuffer({
         label: 'noctilucent-clouds.uniforms',
@@ -244,8 +270,8 @@ export class NoctilucentCloudsPass implements RenderPass {
       }
 
       this.#layout = layout;
-      this.#depthlessPipeline = pipes.depthless;
-      this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+      this.#depthlessPipeline = depthlessPipe;
+      this.#readOnlyDepthPipeline = readOnlyDepthPipe;
       this.#uniformBuffer = uniformBuffer;
       this.#usedF16 = useF16;
       this.#stats.usedF16 = useF16;
@@ -363,6 +389,11 @@ export class NoctilucentCloudsPass implements RenderPass {
       this.#stats.lastSkipReason = 'ok';
       this.#stats.lastStrength = packed.strength;
       this.#stats.usedF16 = this.#usedF16;
+      return;
+    }
+
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.#recordSkip('uninitialized');
       return;
     }
 
