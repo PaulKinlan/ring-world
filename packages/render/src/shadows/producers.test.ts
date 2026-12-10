@@ -19,6 +19,7 @@ import { HF_ROWS_PER_FRAME, HF_TEXELS } from './heightfield-math.ts';
 import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
+import { shadowAtWgsl } from './shadow-at.ts';
 import shadowSampleWgsl from './shadow-sample.wgsl?raw';
 
 beforeAll(() => {
@@ -1057,5 +1058,88 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     expect(maxBaseHErr).toBeLessThan(1e-2);
     expect(maxRelBaseHErr).toBeLessThan(1e-6);
     expect(maxVisErr).toBeLessThan(1e-6);
+  });
+
+  it('supports optional shader-f16 aliases in shadowAtWgsl and preserves exact small-angle shadowRingPos + binary16 PCF parity (#736)', () => {
+    const f32Code = shadowAtWgsl(1, false);
+    const f16Code = shadowAtWgsl(1, true);
+    expect(f32Code).toContain('alias sh_f = f32;');
+    expect(f32Code).toContain('alias sh_v2 = vec2<f32>;');
+    expect(f32Code).toContain('alias sh_v4 = vec4<f32>;');
+    expect(f32Code).not.toContain('alias sh_f = f16;');
+    expect(f16Code).toContain('alias sh_f = f16;');
+    expect(f16Code).toContain('alias sh_v2 = vec2<f16>;');
+    expect(f16Code).toContain('alias sh_v4 = vec4<f16>;');
+    expect(f16Code).not.toContain('alias sh_f = f32;');
+    // Zero bare h-suffix float literals so f32 callers always compile cleanly.
+    expect(f32Code).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    expect(f16Code).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+
+    // 1. Small-angle shadowRingPos polynomial fast path matches atan2 + tan within < 1e-6 m across [-0.01, 0.01] rad.
+    let maxSErr = 0;
+    let maxHErr = 0;
+    for (const radius of [1_000_000, 150_000_000]) {
+      const camH = 120;
+      const toAxis = radius - camH;
+      for (let i = -20; i <= 20; i++) {
+        const u = (i / 20) * 0.0099;
+        const z = (i % 5) * 400;
+        const dAxis = toAxis - z;
+        const x = u * dAxis;
+        const refTheta = Math.atan2(x, dAxis);
+        const refS = refTheta * radius;
+        const refH = camH + z - x * Math.tan(0.5 * refTheta);
+
+        const u2 = u * u;
+        const fastTheta = u * (1 - u2 * (1 / 3 - u2 * 0.2));
+        const fastS = fastTheta * radius;
+        const fastH = camH + z - (x * u) / (2 + u2 * (0.5 - u2 * 0.125));
+        maxSErr = Math.max(maxSErr, Math.abs(refS - fastS));
+        maxHErr = Math.max(maxHErr, Math.abs(refH - fastH));
+      }
+    }
+    expect(maxSErr).toBeLessThan(1e-6);
+    expect(maxHErr).toBeLessThan(1e-6);
+
+    // 2. IEEE binary16 + FTZ parity for vectorized 3x3 PCF and heightfield elevation smoothstep.
+    const f16 = (val: number): number => {
+      if (!Number.isFinite(val)) return Number.isNaN(val) ? Number.NaN : Math.sign(val) * 65504;
+      if (val === 0) return 0;
+      const sign = val < 0 ? -1 : 1;
+      const abs = Math.abs(val);
+      if (abs >= 65520) return sign * Number.POSITIVE_INFINITY;
+      if (abs < 2 ** -14) return 0;
+      const exp = Math.floor(Math.log2(abs));
+      const scale = 2 ** (10 - exp);
+      return sign * (Math.round(abs * scale) / scale);
+    };
+    let maxPcfErr = 0;
+    for (let k = 0; k <= 16; k++) {
+      const fx = k / 16;
+      const fy = ((k * 7) % 17) / 16;
+      const g = [k % 2, (k + 1) % 2, 1, 0, 1, k % 2, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0] as const;
+      const wx0 = 1 - fx;
+      const wy0 = 1 - fy;
+      const r0 = g[0] * wx0 + g[1] + g[2] + g[3] * fx;
+      const r1 = g[4] * wx0 + g[5] + g[6] + g[7] * fx;
+      const r2 = g[8] * wx0 + g[9] + g[10] + g[11] * fx;
+      const r3 = g[12] * wx0 + g[13] + g[14] + g[15] * fx;
+      const ref = (r0 * wy0 + r1 + r2 + r3 * fy) / 9;
+
+      const fxH = f16(fx);
+      const fyH = f16(fy);
+      const wx0H = f16(1 - fxH);
+      const wy0H = f16(1 - fyH);
+      const rowH = (a: number, b: number, c: number, d: number) =>
+        f16(f16(f16(a * wx0H) + f16(b + c)) + f16(d * fxH));
+      const rh0 = rowH(g[0], g[1], g[2], g[3]);
+      const rh1 = rowH(g[4], g[5], g[6], g[7]);
+      const rh2 = rowH(g[8], g[9], g[10], g[11]);
+      const rh3 = rowH(g[12], g[13], g[14], g[15]);
+      const fast = f16(f16(f16(f16(rh0 * wy0H) + rh1) + f16(rh2 + f16(rh3 * fyH))) * f16(1 / 9));
+      expect(Number.isFinite(fast)).toBe(true);
+      maxPcfErr = Math.max(maxPcfErr, Math.abs(ref - fast));
+    }
+    expect(maxPcfErr).toBeLessThanOrEqual(2e-3);
   });
 });

@@ -169,12 +169,12 @@ fn clampCloudHdr(rgb: vec3<f32>) -> vec3<f32> {
 // Peaks toward the star (mu -> 1) where light transmittance is high and drops smoothly to 0 away
 // from the star, deep inside shadowed cloud cores, or at night.
 fn cloudSilverLining(mu: f32, hf: f32, edgeDensity: f32, lightTr: f32) -> cf16 {
-  let fwd = smoothstep(0.62, 0.985, mu);
+  let fwd = cf16(smoothstep(0.62, 0.985, mu));
   let fwd2 = fwd * fwd;
   let fwdLobe = fwd2 * fwd2;
-  let crest = 0.35 + 0.65 * smoothstep(0.22, 0.92, hf);
-  let rim = smoothstep(0.02, 0.28, edgeDensity) * (1.0 - smoothstep(0.32, 0.92, edgeDensity));
-  return cf16(fwdLobe * crest * rim * lightTr * 0.42);
+  let crest = cf16(0.35) + cf16(0.65) * cf16(smoothstep(0.22, 0.92, hf));
+  let rim = cf16(smoothstep(0.02, 0.28, edgeDensity)) * (cf16(1.0) - cf16(smoothstep(0.32, 0.92, edgeDensity)));
+  return fwdLobe * crest * rim * cf16(lightTr) * cf16(0.42);
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -486,14 +486,28 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
   }
   let nightFill = tintRGB * vec3<f32>(0.012, 0.016, 0.024);
-  let msExt1 = CLOUD_MS_EXTINCTION;
-  let msExt2 = CLOUD_MS_EXTINCTION * CLOUD_MS_EXTINCTION;
-  let dSunRad = sunRadTop - sunRadBase;
-  let dAmb = skyTop - groundBounce;
+  // Pre-clamp loop-invariant radiances <= 2048 so inner-loop cf16/cvec3 scattering never overflows 65504 even on 1e6 star tests.
+  let sunRadBaseH = cvec3(min(max(sunRadBase, vec3<f32>(0.0)), vec3<f32>(2048.0)));
+  let sunRadTopH = cvec3(min(max(sunRadTop, vec3<f32>(0.0)), vec3<f32>(2048.0)));
+  let dSunRadH = sunRadTopH - sunRadBaseH;
+  let skyTopH = cvec3(min(max(skyTop, vec3<f32>(0.0)), vec3<f32>(2048.0)));
+  let groundBounceH = cvec3(min(max(groundBounce, vec3<f32>(0.0)), vec3<f32>(2048.0)));
+  let dAmbH = skyTopH - groundBounceH;
+  let nightFillH = cvec3(min(max(nightFill, vec3<f32>(0.0)), vec3<f32>(64.0)));
+  let ph0H = cf16(ph0);
+  let ph1H = cf16(ph1);
+  let ph2H = cf16(ph2);
+  let msExt1H = cf16(CLOUD_MS_EXTINCTION);
+  let msExt2H = cf16(CLOUD_MS_EXTINCTION * CLOUD_MS_EXTINCTION);
+  let powderTermBaseH = cf16(powderTermBase);
+  // Hoist loop-invariant forward-scatter silver-lining angular lobe; skips 3 smoothsteps/step for ~80% of sky rays.
+  let silverFwd0 = smoothstep(0.62, 0.985, mu);
+  let silverFwd2 = silverFwd0 * silverFwd0;
+  let silverFwdH = cf16(silverFwd2 * silverFwd2 * 0.42);
   let sunSUv = sunDir.xy * CLOUD_SHAPE_INV_PERIOD;
 
-  var T: f32 = 1.0;
-  var L = vec3<f32>(0.0);
+  var TH: cf16 = cf16(1.0);
+  var LH = cvec3(cf16(0.0));
   var dAcc: f32 = 0.0;
   var wAcc: f32 = 0.0;
   var i: i32 = 0;
@@ -594,7 +608,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let distFade = 1.0 - smoothstep(fadeStartM, fadeEndM, t);
       var d = coarseD;
       // Skip 32^3 detail erosion once voxels shrink below quarter-res pixel footprint or deep in opaque cloud.
-      if (detailAllowed && t < 18000.0 && T > 0.08) {
+      if (detailAllowed && t < 18000.0 && TH > cf16(0.08)) {
         let dUv = vec3<f32>(
           p.x * CLOUD_DETAIL_INV_PERIOD + cu.noiseOffset.z,
           p.y * CLOUD_DETAIL_INV_PERIOD + cu.noiseOffset.w,
@@ -607,8 +621,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (dens > 0.002) {
         var od: f32 = 0.0;
         if (activeSunDay > 1e-4) {
-          let farOrDeep = t > 9000.0 || T < 0.35;
-          let midRange = t > 3500.0 || T < 0.65;
+          let farOrDeep = t > 9000.0 || TH < cf16(0.35);
+          let midRange = t > 3500.0 || TH < cf16(0.65);
           var lightSteps = CLOUD_LIGHT_STEPS;
           var growth = CLOUD_LIGHT_STEP_GROWTH;
           if (farOrDeep && CLOUD_LIGHT_STEPS > 3) {
@@ -622,7 +636,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
           var ls: f32 = CLOUD_LIGHT_STEP_M;
           var lt: f32 = ls;
           let effTopM = baseM + cachedEffThick;
-          let detailInLight = detailAllowed && t < 10000.0 && T > 0.2;
+          let detailInLight = detailAllowed && t < 10000.0 && TH > cf16(0.2);
           let lThreshold = cachedThreshold;
           let lInvCovRange = cachedInvCovRange;
           let lCovScale = cachedCovScale;
@@ -675,33 +689,47 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
           }
         }
-        let heightAo = 0.48 + 0.52 * hf;
-        let amb = (groundBounce + dAmb * (0.25 + 0.75 * hf)) * heightAo + nightFill;
-        var Ls = amb;
+        let hfH = cf16(hf);
+        let heightAoH = cf16(0.48) + cf16(0.52) * hfH;
+        let ambH = (groundBounceH + dAmbH * (cf16(0.25) + cf16(0.75) * hfH)) * heightAoH + nightFillH;
+        var LsH = ambH;
         if (activeSunDay > 1e-4) {
-          let sOdL2 = -(CLOUD_SIGMA_PER_M * 1.44269504) * od;
-          let powder = 1.0 - exp2(-dens * (CLOUD_SIGMA_PER_M * CLOUD_POWDER_M * 1.44269504));
-          let powderTerm = mix(mix(1.0, powder, 0.55), 1.0, powderTermBase);
+          let sOdL2H = max(cf16(-(CLOUD_SIGMA_PER_M * 1.44269504) * od), cf16(-20.0));
+          let powderH =
+            cf16(1.0) -
+            exp2(max(cf16(-dens * (CLOUD_SIGMA_PER_M * CLOUD_POWDER_M * 1.44269504)), cf16(-20.0)));
+          let powderTermH = mix(mix(cf16(1.0), powderH, cf16(0.55)), cf16(1.0), powderTermBaseH);
           // Apply powder edge contrast only to 1st-order direct scattering and preserve isotropic
           // deep water-droplet multiple scattering so sunlit cloud tops gleam bright white from
           // above and away from the star instead of crushing into dark purple-grey.
-          let lightTr = exp2(sOdL2);
-          let directMs = ph0 * lightTr * powderTerm;
-          let silver = cloudSilverLining(mu, hf, d, lightTr);
-          let isoMs = (0.145 * (0.35 + 0.65 * hf)) * exp2(sOdL2 * 0.065);
-          let ms = directMs + ph1 * exp2(sOdL2 * msExt1) + ph2 * exp2(sOdL2 * msExt2) + isoMs + f32(silver);
-          let sunRad = sunRadBase + dSunRad * hf;
-          Ls = Ls + sunRad * ms;
+          let lightTrH = exp2(sOdL2H);
+          let directMsH = ph0H * lightTrH * powderTermH;
+          var silverH: cf16 = cf16(0.0);
+          if (silverFwdH > cf16(0.0)) {
+            let crestH = cf16(0.35) + cf16(0.65) * cf16(smoothstep(0.22, 0.92, hf));
+            let rimH = cf16(smoothstep(0.02, 0.28, d)) * (cf16(1.0) - cf16(smoothstep(0.32, 0.92, d)));
+            silverH = silverFwdH * crestH * rimH * lightTrH;
+          }
+          let isoMsH = (cf16(0.145) * (cf16(0.35) + cf16(0.65) * hfH)) * exp2(sOdL2H * cf16(0.065));
+          let msH =
+            directMsH +
+            ph1H * exp2(sOdL2H * msExt1H) +
+            ph2H * exp2(sOdL2H * msExt2H) +
+            isoMsH +
+            silverH;
+          let sunRadH = sunRadBaseH + dSunRadH * hfH;
+          LsH = LsH + sunRadH * msH;
         }
 
-        let segT = exp2(-dens * (CLOUD_SIGMA_PER_M * 1.44269504) * dt);
-        let w = T * (1.0 - segT);
-        L = L + Ls * w;
-        dAcc = dAcc + t * w;
-        wAcc = wAcc + w;
-        T = T * segT;
-        if (T < 0.02) {
-          T = 0.0;
+        let segTH = exp2(max(cf16(-dens * (CLOUD_SIGMA_PER_M * 1.44269504) * dt), cf16(-20.0)));
+        let wH = TH * (cf16(1.0) - segTH);
+        LH = LH + LsH * wH;
+        let wF = f32(wH);
+        dAcc = dAcc + t * wF;
+        wAcc = wAcc + wF;
+        TH = TH * segTH;
+        if (TH < cf16(0.02)) {
+          TH = cf16(0.0);
           break;
         }
       }
@@ -727,6 +755,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let reprojDistM = select(0.5 * (t0 + t1), dAcc / max(wAcc, 1e-4), wAcc > 1e-4);
+  var T = f32(TH);
+  let L = vec3<f32>(LH);
   var outL = L;
   if (T < 0.9999) {
     // Exact insertion of (L, T) at reprojDistM into an already-hazed background colour buffer:
