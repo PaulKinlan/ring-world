@@ -14,7 +14,10 @@ import {
   createCrossFeatureCaptionTracker,
   directionIndicator,
   evaluateCrossFeatureCaption,
+  MAX_CAPTION_KIND_LEN,
+  MAX_CAPTION_LABEL_LEN,
   MAX_CAPTIONS,
+  MAX_TRACKED_RELAY_STATIONS,
   pruneCaptions,
   readStoredAudioMuted,
   resetCrossFeatureCaptionTracker,
@@ -260,5 +263,68 @@ describe('audio-captions state and direction formatting', () => {
     };
     expect(readStoredAudioMuted(broken)).toBe(false);
     expect(writeStoredAudioMuted(true, broken)).toBe(false);
+  });
+
+  it('guards prototype-inherited fields, control characters, length caps, relay-station cardinality, clock rebase, and 5-selector Clean View CSS', () => {
+    expect(AUDIO_CAPTIONS_CSS).not.toContain('!important');
+    expect(AUDIO_CAPTIONS_CSS).toContain('html.aw-clean .aw-panel.aw-p-audio-captions');
+    expect(AUDIO_CAPTIONS_CSS).toContain('.aw-clean .aw-panel.aw-p-audio-captions');
+    expect(AUDIO_CAPTIONS_CSS).toContain('forced-color-adjust: auto');
+    expect(AUDIO_CAPTIONS_CSS).toContain('color: GrayText;');
+
+    // Rejects arrays and prototype-inherited cue fields; strips C0/C1/DEL & caps lengths.
+    expect(upsertCaption([], [] as unknown as never, 1_000)).toEqual([]);
+    const protoCue = Object.create({ kind: 'rim-shear', label: 'Leaked', direction: 'left' });
+    expect(upsertCaption([], protoCue, 1_000)).toEqual([]);
+
+    const slots = upsertCaption(
+      [],
+      {
+        kind: `\u0007rim\t${'k'.repeat(MAX_CAPTION_KIND_LEN + 10)}`,
+        label: `\u001b[31mWind\n${'x'.repeat(MAX_CAPTION_LABEL_LEN + 20)}\u007f`,
+        direction: 'left',
+      },
+      1_000,
+    );
+    expect(slots).toHaveLength(1);
+    expect(slots[0]?.kind.length).toBeLessThanOrEqual(MAX_CAPTION_KIND_LEN);
+    expect(slots[0]?.label.length).toBeLessThanOrEqual(MAX_CAPTION_LABEL_LEN);
+    expect(slots[0]?.kind).not.toContain('\u0007');
+    expect(slots[0]?.label).not.toContain('\u001b');
+    expect(slots[0]?.label).not.toContain('\u007f');
+    expect(pruneCaptions(null as unknown as never[], 1_000)).toEqual([]);
+
+    // Prototype-inherited cross-feature fields are ignored.
+    const tracker = createCrossFeatureCaptionTracker();
+    const protoEnc = Object.create({ enclosure: 0.9, hearthWarmth: 0.9, pressurized: true });
+    expect(
+      evaluateCrossFeatureCaption(tracker, CAPTION_BUILDING_ENCLOSURE_EVENT, protoEnc, 5_000),
+    ).toBeNull();
+    const protoCraft = Object.create({ orbitalHandoffReady: true, aeroAuthority: 0 });
+    expect(
+      evaluateCrossFeatureCaption(tracker, CAPTION_CRAFT_ENVELOPE_EVENT, protoCraft, 5_000),
+    ).toBeNull();
+
+    // Clock rebase (nowMs moving backward) does not wedge transition cooldown permanently.
+    expect(
+      evaluateCrossFeatureCaption(tracker, CAPTION_GEAR_BEACON_EVENT, { active: true }, 50_000)
+        ?.kind,
+    ).toBe('shelter-beacon');
+    evaluateCrossFeatureCaption(tracker, CAPTION_GEAR_BEACON_EVENT, { active: false }, 51_000);
+    expect(
+      evaluateCrossFeatureCaption(tracker, CAPTION_GEAR_BEACON_EVENT, { active: true }, 1_000)
+        ?.kind,
+    ).toBe('shelter-beacon');
+
+    // Relay station set stays bounded at MAX_TRACKED_RELAY_STATIONS.
+    for (let i = 0; i < MAX_TRACKED_RELAY_STATIONS + 20; i++) {
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_TRANSIT_RELAY_EVENT,
+        { stage: 'online', stationId: `station-${i}` },
+        100_000 + i * 10_000,
+      );
+    }
+    expect(tracker.lastRelayStations.size).toBe(MAX_TRACKED_RELAY_STATIONS);
   });
 });
