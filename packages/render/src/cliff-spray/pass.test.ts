@@ -8,6 +8,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   buildCliffSprayShaderWgsl,
   CLIFF_SPRAY_HDR_CAP,
+  CLIFF_SPRAY_SHADER_F16_WGSL,
   CLIFF_SPRAY_SHADER_WGSL,
   CliffSprayPass,
   flag,
@@ -18,10 +19,12 @@ import {
   CLIFF_SPRAY_INSTANCE_FLOATS,
   CLIFF_SPRAY_MAX_INSTANCES,
   CLIFF_SPRAY_PASS_ORDER,
+  cliffSprayOneillBandPairCount,
   cliffSpraySkipReason,
   createCliffSprayScratch,
   isCliffSprayInOneillWindow,
   packCliffSprayInto,
+  wrapCliffSprayAbsS,
 } from './placement.ts';
 
 /** Steep sea-cliff rising out of ocean along u = 0 (`slope = 0.85 >= 0.38`, water for u < 0). */
@@ -274,6 +277,7 @@ describe('CliffSprayPass (Node)', () => {
     expect(mock.beginRenderPass).not.toHaveBeenCalled();
 
     // Reduced motion freezes simT to exact Math.fround(CLIFF_SPRAY_FROZEN_TIME_S) across +40 s
+    // and steady-state bit-exact dedup skips the second uniform & instance upload (0 bytes).
     pass.setReducedMotion(true);
     const paramSnapshots: number[] = [];
     mock.writeBuffer.mockImplementation(
@@ -284,11 +288,10 @@ describe('CliffSprayPass (Node)', () => {
       },
     );
     pass.encode({ ...ctx, timeS: 4.0 });
+    expect(pass.stats.lastUploadedBytes).toBe(48);
     pass.encode({ ...ctx, timeS: 44.0 });
-    expect(paramSnapshots).toEqual([
-      Math.fround(CLIFF_SPRAY_FROZEN_TIME_S),
-      Math.fround(CLIFF_SPRAY_FROZEN_TIME_S),
-    ]);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(paramSnapshots).toEqual([Math.fround(CLIFF_SPRAY_FROZEN_TIME_S)]);
 
     // Warm-frame CPU pack budget (real budget < 0.15 ms; 10x CI cap = 1.5 ms)
     const scratch = createCliffSprayScratch();
@@ -358,5 +361,62 @@ describe('CliffSprayPass (Node)', () => {
     expect(mock.writeBuffer).not.toHaveBeenCalled();
 
     pass.destroy();
+  });
+
+  it('hardens Option B band counts, ts0=1e305 overflow wrap, f16->f32 fallback, and Metal-3 WGSL safety', async () => {
+    const ring = debugRing();
+    const cylDefault: RingSpec = {
+      ...bandedCylinder(6),
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    expect(cliffSprayOneillBandPairCount(cylDefault)).toBe(3);
+    expect(cliffSprayOneillBandPairCount({ ...cylDefault, ends: 'rim' })).toBe(0);
+    expect(cliffSprayOneillBandPairCount({ ...cylDefault, bands: 0 })).toBe(0);
+    expect(cliffSprayOneillBandPairCount({ ...cylDefault, bands: 30 })).toBe(12);
+    expect(
+      cliffSpraySkipReason(
+        { ...ring, condition: '  WRECKED ' as unknown as RingSpec['condition'] },
+        30,
+        true,
+      ),
+    ).toBe('wrecked');
+
+    const extremeS = wrapCliffSprayAbsS({ ts0: 1e305, s: 17.25 }, ring.circumferenceM);
+    expect(Number.isFinite(extremeS)).toBe(true);
+    expect(extremeS).toBeGreaterThanOrEqual(0);
+    expect(extremeS).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapCliffSprayAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
+
+    // shader-f16 compile failure cleanly falls back to f32.
+    let attempts = 0;
+    const f16FallbackDevice = {
+      features: { has: (f: string) => f === 'shader-f16' },
+      createShaderModule: ({ code }: { code: string }) => ({ code }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: { vertex: { module: { code: string } } }) => {
+        attempts++;
+        if (desc.vertex.module.code.includes('enable f16;')) {
+          throw new Error('injected f16 compile failure');
+        }
+        return { label: 'f32-fallback' };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+    const pass = new CliffSprayPass();
+    await pass.init(f16FallbackDevice, ring);
+    expect(attempts).toBe(2);
+    expect(pass.usingF16).toBe(false);
+    pass.destroy();
+
+    for (const src of [CLIFF_SPRAY_SHADER_WGSL, CLIFF_SPRAY_SHADER_F16_WGSL]) {
+      expect(src).toContain('clampCliffSprayHdr(');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).not.toContain('discard;');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+    }
   });
 });

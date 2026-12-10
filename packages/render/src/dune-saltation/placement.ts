@@ -13,16 +13,9 @@
 // - Strict `0`-draw / `0`-writeBuffer skips: `inactive`, `vacuum` (`<= 0.02`), `wrecked`,
 //   `non-arid`, `night`, `high-altitude` (`> 320 m AGL`), `no-dunes`, `zero-viewport`.
 // - WCAG-calm premultiplied alpha HDR cap (`<= 0.34`) & exact `0`-byte `reducedMotion` freeze.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating desert dune-crest sand saltation streamers (`?flags=dune-saltation`). */
@@ -198,10 +191,40 @@ function ringSeedBigInt(ring: RingSpec): bigint {
   return 0n;
 }
 
+function mulModFinite(a: number, b: number, mod: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(mod) || mod <= 0) return 0;
+  const aMod = floorMod(a, mod);
+  const bMod = floorMod(b, mod);
+  const direct = aMod * bMod;
+  if (Number.isFinite(direct)) {
+    const out = floorMod(direct, mod);
+    return out === 0 ? 0 : out;
+  }
+  const hi = Math.floor(aMod / 65536);
+  const lo = aMod - hi * 65536;
+  const partHi = floorMod(floorMod(hi * bMod, mod) * 65536, mod);
+  const partLo = floorMod(lo * bMod, mod);
+  const out = floorMod(partHi + partLo, mod);
+  return out === 0 ? 0 : out;
+}
+
+/** Overflow-safe circumferential coordinate in `[0, circumferenceM)` even at `ts0 = 1e305`. */
+export function wrapDuneSaltationAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  const tileS = mulModFinite(ts0, TILE_BASE_M, circumferenceM);
+  const wrapped = floorMod(tileS + floorMod(s, circumferenceM), circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
 function wrapDeltaS(targetS: number, originS: number, circM: number): number {
   let d = floorMod(targetS - originS, circM);
   if (d > circM * 0.5) d -= circM;
-  return d;
+  return d === 0 ? 0 : d;
 }
 
 function probeAt(
@@ -316,31 +339,63 @@ export function computeCoriolisWindDir(
   return out;
 }
 
+/** Returns Option B window/land band-pair count (capped `<= 12`, defaulting `'oneill-banded-v1'` to `3`). */
+export function duneSaltationOneillBandPairCount(
+  ring: Readonly<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>,
+): number {
+  if (!isCappedCylinder(ring as RingSpec)) return 0;
+  const base = windowBandPairCount(ring as RingSpec);
+  if (Number.isFinite(base) && base > 0) {
+    return Math.min(12, Math.floor(base));
+  }
+  const bands = ring.bands;
+  if (typeof bands === 'number' && Number.isFinite(bands) && bands >= 2) {
+    const pairs = bands >= 4 && bands % 2 === 0 ? bands / 2 : bands;
+    return Math.min(12, Math.max(1, Math.floor(pairs)));
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (bands === undefined && gen === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
+function isDuneOneillWindowAtNorm(
+  ring: Readonly<Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'>>,
+  sNorm: number,
+  pairs: number,
+  useCanonical: boolean,
+): boolean {
+  if (useCanonical) return isOneillWindowStrip(ring, sNorm);
+  return floorMod(sNorm * pairs, 1) >= 0.5;
+}
+
 /**
  * Returns `true` when EITHER the dune crest anchor `worldS` OR the downwind streamer tip
  * `worldS + windS * lengthM` (including `1.5%` angular safety margin) lies inside a glass
  * window strip on a banded O'Neill Option B cylinder (`ends === 'caps'`, `bands >= 2`,
- * supporting both even `6` and odd `3` strip counts).
+ * supporting even `6`, odd `3`, and defaulted `'oneill-banded-v1'`).
  */
 export function isDuneSaltationInOneillWindow(
-  ring: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'>,
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> & { readonly generator?: string },
   worldS: number,
   tipWorldS: number,
 ): boolean {
-  const pairs = windowBandPairCount(ring);
+  const pairs = duneSaltationOneillBandPairCount(ring);
   if (pairs <= 0) return false;
   const circM = ring.circumferenceM;
   if (!Number.isFinite(circM) || circM <= 0) return false;
   const marginNorm = 0.015 / (2 * pairs);
+  const useCanonical = windowBandPairCount(ring) > 0;
   const sCenterNorm = floorMod(worldS / circM, 1);
   const sTipNorm = floorMod(tipWorldS / circM, 1);
   return (
-    isOneillWindowStrip(ring, sCenterNorm) ||
-    isOneillWindowStrip(ring, sCenterNorm - marginNorm) ||
-    isOneillWindowStrip(ring, sCenterNorm + marginNorm) ||
-    isOneillWindowStrip(ring, sTipNorm) ||
-    isOneillWindowStrip(ring, sTipNorm - marginNorm) ||
-    isOneillWindowStrip(ring, sTipNorm + marginNorm)
+    isDuneOneillWindowAtNorm(ring, sCenterNorm, pairs, useCanonical) ||
+    isDuneOneillWindowAtNorm(ring, sCenterNorm - marginNorm, pairs, useCanonical) ||
+    isDuneOneillWindowAtNorm(ring, sCenterNorm + marginNorm, pairs, useCanonical) ||
+    isDuneOneillWindowAtNorm(ring, sTipNorm, pairs, useCanonical) ||
+    isDuneOneillWindowAtNorm(ring, sTipNorm - marginNorm, pairs, useCanonical) ||
+    isDuneOneillWindowAtNorm(ring, sTipNorm + marginNorm, pairs, useCanonical)
   );
 }
 
@@ -381,7 +436,8 @@ export function packDuneSaltationInto(
     out.reason = 'zero-viewport';
     return out;
   }
-  if (ring.condition === 'wrecked') {
+  const cond = typeof ring.condition === 'string' ? ring.condition.trim().toLowerCase() : '';
+  if (cond === 'wrecked') {
     out.reason = 'wrecked';
     return out;
   }
@@ -398,10 +454,11 @@ export function packDuneSaltationInto(
     return out;
   }
 
-  const camS = absS(view);
+  const circM = ring.circumferenceM;
+  if (!Number.isFinite(circM) || circM <= 0) return out;
+  const camS = wrapDuneSaltationAbsS(view, circM);
   const camU = Number.isFinite(view.u) ? view.u : 0;
   const camH = Number.isFinite(view.h) ? view.h : 0;
-  const circM = ring.circumferenceM;
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
 
   // Lighting & sunlit check (skip cleanly at night with 0 terrain probes & 0 draws).
@@ -444,9 +501,9 @@ export function packDuneSaltationInto(
       override?.skyLight !== undefined && override.skyLight !== null
         ? clamp01(override.skyLight)
         : clamp01(scratch.light.skyLight);
-    sunR = override?.sunColor?.[0] ?? ring.star.colorRGB[0];
-    sunG = override?.sunColor?.[1] ?? ring.star.colorRGB[1];
-    sunB = override?.sunColor?.[2] ?? ring.star.colorRGB[2];
+    sunR = override?.sunColor?.[0] ?? ring.star?.colorRGB?.[0] ?? 1.0;
+    sunG = override?.sunColor?.[1] ?? ring.star?.colorRGB?.[1] ?? 0.92;
+    sunB = override?.sunColor?.[2] ?? ring.star?.colorRGB?.[2] ?? 0.78;
   }
 
   if (skyLight < 0.08 && sunVis < 0.05) {
@@ -463,7 +520,7 @@ export function packDuneSaltationInto(
   const camCellS = Math.floor(floorMod(camS, circM) / DUNE_SALTATION_CELL_M);
   const camCellU = Math.floor(camU / DUNE_SALTATION_CELL_M);
   const ringSeed = ringSeedBigInt(ring);
-  const ringBands = windowBandPairCount(ring);
+  const ringBands = duneSaltationOneillBandPairCount(ring);
   const ringGen = typeof ring.generator === 'string' ? ring.generator : '';
 
   const cacheHit =
@@ -660,7 +717,12 @@ export function packDuneSaltationInto(
   }
 
   // Pack uniforms (4 x vec4f = 64 bytes).
-  const animTimeS = reducedMotion ? DUNE_SALTATION_REDUCED_MOTION_TIME_S : safeTime;
+  const wrappedAnimTime = floorMod(safeTime, 3600);
+  const animTimeS = reducedMotion
+    ? DUNE_SALTATION_REDUCED_MOTION_TIME_S
+    : wrappedAnimTime === 0
+      ? 0
+      : wrappedAnimTime;
   const windBoost =
     override?.windBoost !== undefined &&
     override.windBoost !== null &&

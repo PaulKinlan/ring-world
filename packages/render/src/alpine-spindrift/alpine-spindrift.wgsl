@@ -5,6 +5,34 @@
 
 const AS_TWO_PI: f32 = 6.283185307179586;
 const AS_INV_TAU: f32 = 0.15915494309189535;
+const AS_F16_LIMIT: f32 = 60000.0;
+
+fn asSafeF16Scalar(v: f32) -> asf16 {
+  let ok = v >= -AS_F16_LIMIT && v <= AS_F16_LIMIT;
+  return asf16(select(0.0, clamp(v, -AS_F16_LIMIT, AS_F16_LIMIT), ok));
+}
+
+fn asSafeF16Vec3(v: vec3<f32>) -> asvec3 {
+  return asvec3(asSafeF16Scalar(v.x), asSafeF16Scalar(v.y), asSafeF16Scalar(v.z));
+}
+
+fn asSafeNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  if (!(len2 > 1e-8 && len2 < 1e14)) {
+    return fallback;
+  }
+  return v * inverseSqrt(len2);
+}
+
+fn clampAlpineSpindriftHdr(raw: vec3<f32>, cap: f32) -> vec3<f32> {
+  let safeCap = select(1.15, clamp(cap, 0.05, 8.0), cap > 0.0 && cap <= 8.0);
+  let zero = vec3<f32>(0.0);
+  let upper = vec3<f32>(1e6);
+  let valid = (raw >= zero) & (raw <= upper);
+  let safe = select(zero, raw, valid);
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (safeCap / max(peak, 1e-6)), peak > safeCap);
+}
 
 // Quintic minimax sine helper over turns (1.0 turn = 2*pi rad), max err 1.08e-4.
 fn asSin2TurnsH(x: asvec2) -> asvec2 {
@@ -48,13 +76,17 @@ struct VOut {
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
   var out: VOut;
-  out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
   out.uv = asvec2(asf16(0.0), asf16(0.0));
   out.litColor = asvec3(asf16(0.0), asf16(0.0), asf16(0.0));
   out.params = asvec4(asf16(0.0), asf16(0.0), asf16(0.0), asf16(0.0));
   out.wavePhi = vec2<f32>(0.0, 0.0);
 
-  let activeCount = u32(max(sd.info.x, 0.0) + 0.5);
+  let rawActive = sd.info.x;
+  if (!(rawActive > 0.0 && rawActive <= 1e6)) {
+    return out;
+  }
+  let activeCount = u32(rawActive + 0.5);
   if (iid >= activeCount) {
     return out;
   }
@@ -63,20 +95,59 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let ds0 = b.posAndLen.x;
   let du0 = b.posAndLen.y;
   let peakH = b.posAndLen.z;
-  let bannerLen = max(b.posAndLen.w, 30.0);
-  let windDir = b.windAndThick.xy;
-  let thickM = max(b.windAndThick.z, 6.0);
-  let phaseSeed = b.windAndThick.w;
-  let curlDrop = b.curlAndFade.x;
-  let intensity = clamp(b.curlAndFade.y, 0.2, 1.4);
-  let distFade = clamp(b.curlAndFade.z, 0.0, 1.0);
-  let prominence = clamp(b.curlAndFade.w, 0.0, 1.0);
-  if (distFade <= 0.005) {
+  let rawBannerLen = b.posAndLen.w;
+  let rawWind = b.windAndThick.xy;
+  let rawThick = b.windAndThick.z;
+  let rawPhase = b.windAndThick.w;
+  let rawCurl = b.curlAndFade.x;
+  let rawIntensity = b.curlAndFade.y;
+  let rawDistFade = b.curlAndFade.z;
+  let rawProm = b.curlAndFade.w;
+
+  // Strictly per-instance ordered finite & visibility gate so triangles never shear across the clip frustum.
+  if (
+    !(ds0 >= -1e7 && ds0 <= 1e7) ||
+    !(du0 >= -1e7 && du0 <= 1e7) ||
+    !(peakH >= -1e6 && peakH <= 1e7) ||
+    !(rawBannerLen >= 1.0 && rawBannerLen <= 1e6) ||
+    !(rawThick >= 0.5 && rawThick <= 1e5) ||
+    !(rawDistFade > 0.005 && rawDistFade <= 1.0)
+  ) {
+    return out;
+  }
+
+  let bannerLen = max(rawBannerLen, 30.0);
+  let windLen2 = dot(rawWind, rawWind);
+  let windDir = select(
+    vec2<f32>(1.0, 0.0),
+    rawWind * inverseSqrt(max(windLen2, 1e-8)),
+    windLen2 > 1e-8 && windLen2 < 1e12,
+  );
+  let thickM = max(rawThick, 6.0);
+  let phaseSeed = select(0.0, fract(rawPhase), rawPhase >= -1e6 && rawPhase <= 1e6);
+  let curlDrop = select(0.0, clamp(rawCurl, -500.0, 500.0), rawCurl >= -1e6 && rawCurl <= 1e6);
+  let intensity = select(
+    0.5,
+    clamp(rawIntensity, 0.2, 1.4),
+    rawIntensity >= 0.0 && rawIntensity <= 10.0,
+  );
+  let distFade = clamp(rawDistFade, 0.0, 1.0);
+  let prominence = select(
+    0.5,
+    clamp(rawProm, 0.0, 1.0),
+    rawProm >= 0.0 && rawProm <= 10.0,
+  );
+
+  let originCurved = cylinderCamRelPos(ds0, du0, peakH, frame.cameraRing.z, frame.ring.x);
+  let originDist2 = dot(originCurved, originCurved);
+  if (!(originDist2 > 1e-4 && originDist2 < 1e14)) {
     return out;
   }
 
   let reducedMotion = sd.info.z > 0.5;
-  let timeS = select(sd.info.y, 0.0, reducedMotion);
+  let rawTime = sd.info.y;
+  let safeTime = select(0.0, rawTime, rawTime >= -1e6 && rawTime <= 1e6);
+  let timeS = select(safeTime, 0.0, reducedMotion);
 
   // 4-segment leeward banner spline: vid 0..9 -> t in {0, 0.25, 0.5, 0.75, 1.0}, side in {-1, +1}.
   let segIdx = min(vid >> 1u, 4u);
@@ -103,36 +174,23 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let nextH = peakH + sin(min(tNext, 1.0) * 3.14159265) * (thickM * 0.26) + curlDrop * (tNext * tNext);
   let nextCurved = cylinderCamRelPos(nextXY.x, nextXY.y, nextH, frame.cameraRing.z, frame.ring.x);
 
-  let segVec = nextCurved - centerCurved;
-  let segLen = length(segVec);
-  let tangent = select(vec3<f32>(windDir.x, windDir.y, 0.0), segVec / max(segLen, 1e-4), segLen > 1e-4);
-
-  let dist2 = dot(centerCurved, centerCurved);
-  if (dist2 <= 1e-4) {
-    return out;
-  }
-  let toCam = -centerCurved * inverseSqrt(dist2);
-  var ribbonUp = cross(tangent, toCam);
-  let upLen = length(ribbonUp);
-  if (upLen > 1e-4) {
-    ribbonUp = ribbonUp / upLen;
-  } else {
-    ribbonUp = vec3<f32>(0.0, 0.0, 1.0);
-  }
+  let tangent = asSafeNorm3(nextCurved - centerCurved, vec3<f32>(windDir.x, windDir.y, 0.0));
+  let toCam = asSafeNorm3(-centerCurved, vec3<f32>(0.0, 0.0, 1.0));
+  let ribbonUp = asSafeNorm3(cross(tangent, toCam), vec3<f32>(0.0, 0.0, 1.0));
 
   // Banner widens smoothly downwind as snow crystals fan out.
   let halfW = thickM * (0.28 + 0.78 * t);
   let finalPos = centerCurved + ribbonUp * (sideCoord * halfW);
   let clip = frame.viewProj * vec4<f32>(finalPos, 1.0);
-  if (clip.w <= 1e-4) {
-    return out;
-  }
 
   // Physical backlit snow-crystal scatter: algebraic Henyey-Greenstein forward Mie (g = 0.62).
-  let sunDir = sd.sunDirAndVis.xyz;
-  let sunVis = clamp(sd.sunDirAndVis.w, 0.0, 1.0);
-  let skyLight = clamp(sd.sunTintAndSky.w, 0.08, 1.0);
-  let alpenglow = clamp(sd.optics.x, 0.0, 1.0);
+  let sunDir = asSafeNorm3(sd.sunDirAndVis.xyz, vec3<f32>(0.0, 0.0, 1.0));
+  let rawSunVis = sd.sunDirAndVis.w;
+  let sunVis = select(0.0, clamp(rawSunVis, 0.0, 1.0), rawSunVis >= 0.0 && rawSunVis <= 4.0);
+  let rawSkyLight = sd.sunTintAndSky.w;
+  let skyLight = select(0.5, clamp(rawSkyLight, 0.08, 1.0), rawSkyLight >= 0.0 && rawSkyLight <= 4.0);
+  let rawAlpen = sd.optics.x;
+  let alpenglow = select(0.0, clamp(rawAlpen, 0.0, 1.0), rawAlpen >= 0.0 && rawAlpen <= 4.0);
 
   let cosTheta = clamp(dot(-toCam, sunDir), -1.0, 1.0);
   let mieDen = max(1.3844 - 1.24 * cosTheta, 0.08);
@@ -141,19 +199,27 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   // Silver-blue shade vs diamond-white daylight vs warm rose-gold dawn/dusk alpenglow.
   let shadeRgb = vec3<f32>(0.42, 0.56, 0.78) * (0.30 + 0.55 * skyLight);
   let alpenglowTint = mix(vec3<f32>(1.0, 0.99, 0.98), vec3<f32>(1.18, 0.72, 0.56), alpenglow);
-  let directRgb = sd.sunTintAndSky.rgb * alpenglowTint * (sunVis * (0.58 + 0.36 * miePhase));
-  let lit = min(shadeRgb + directRgb, vec3<f32>(sd.optics.y));
+  let rawSunTint = sd.sunTintAndSky.rgb;
+  let sunTintOk = (rawSunTint >= vec3<f32>(0.0)) & (rawSunTint <= vec3<f32>(8.0));
+  let sunTint = select(vec3<f32>(1.0), rawSunTint, sunTintOk);
+  let directRgb = sunTint * alpenglowTint * (sunVis * (0.58 + 0.36 * miePhase));
+  let lit = clampAlpineSpindriftHdr(shadeRgb + directRgb, sd.optics.y);
 
-  let alphaScale = distFade * intensity * 0.58;
+  let alphaScale = clamp(distFade * intensity * 0.58, 0.0, 1.5);
 
   out.pos = clip;
   let driftTurnA = fract(select(timeS * 0.85, 0.0, reducedMotion) * AS_INV_TAU - phaseSeed);
   let driftTurnB = fract(
     select(timeS * 1.2325, 0.0, reducedMotion) * AS_INV_TAU - phaseSeed * (5.7 * AS_INV_TAU) - 0.25,
   );
-  out.uv = asvec2(asf16(t), asf16(sideCoord));
-  out.litColor = asvec3(asf16(lit.x), asf16(lit.y), asf16(lit.z));
-  out.params = asvec4(asf16(phaseSeed), asf16(alphaScale), asf16(prominence), asf16(0.0));
+  out.uv = asvec2(asSafeF16Scalar(t), asSafeF16Scalar(sideCoord));
+  out.litColor = asSafeF16Vec3(lit);
+  out.params = asvec4(
+    asSafeF16Scalar(phaseSeed),
+    asSafeF16Scalar(alphaScale),
+    asSafeF16Scalar(prominence),
+    asf16(0.0),
+  );
   out.wavePhi = vec2<f32>(driftTurnA * AS_TWO_PI, driftTurnB * AS_TWO_PI);
   return out;
 }
@@ -163,14 +229,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let t = f32(in.uv.x);
   let s = f32(in.uv.y);
   let s2 = s * s;
-  if (t <= 0.0 || t >= 1.0 || s2 >= 1.0) {
+  if (!(t > 0.0 && t < 1.0 && s2 >= 0.0 && s2 < 1.0)) {
     return vec4<f32>(0.0);
   }
 
   // Streaming powder-snow filaments racing downwind along t (phase pre-wrapped in VS; 0 when reducedMotion).
   let turns = asvec2(
-    asf16((t * 14.0 + s * 3.4 - in.wavePhi.x) * AS_INV_TAU),
-    asf16((t * 23.0 - s * 5.8 - in.wavePhi.y) * AS_INV_TAU),
+    asSafeF16Scalar((t * 14.0 + s * 3.4 - in.wavePhi.x) * AS_INV_TAU),
+    asSafeF16Scalar((t * 23.0 - s * 5.8 - in.wavePhi.y) * AS_INV_TAU),
   );
   let wisps = asvec2(asf16(0.5)) + asf16(0.5) * asSin2TurnsH(turns);
   let streak = asf16(0.38) + asf16(0.42) * wisps.x + asf16(0.20) * wisps.y;
@@ -179,8 +245,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let crossEnv = (1.0 - s2) * (1.0 - s2 * 0.5);
   let longEnv = smoothstep(0.0, 0.14, t) * (1.0 - smoothstep(0.28, 1.0, t));
   let alpha = crossEnv * longEnv * f32(streak) * f32(in.params.y);
-  if (alpha <= 0.004) {
+  if (!(alpha > 0.004 && alpha <= 1e4)) {
     return vec4<f32>(0.0);
   }
-  return vec4<f32>(vec3<f32>(in.litColor), clamp(alpha, 0.0, 0.82));
+  let rgb = clampAlpineSpindriftHdr(vec3<f32>(in.litColor), sd.optics.y);
+  return vec4<f32>(rgb, clamp(alpha, 0.0, 0.82));
 }

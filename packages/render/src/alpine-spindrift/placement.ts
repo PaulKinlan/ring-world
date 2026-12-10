@@ -2,16 +2,9 @@
 // instance packing (`?flags=alpine-spindrift`, order 307). Works across any pluggable world
 // generator via injectable `AlpineHeightSampler`, strictly excludes O'Neill Option B window
 // strips (`bands >= 2`), and fast-skips airless, wrecked, warm lowlands/oceans, or inactive states.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
 export const ALPINE_SPINDRIFT_FLAG = 'alpine-spindrift';
@@ -137,6 +130,48 @@ export function createAlpineSpindriftScratch(): AlpineSpindriftScratch {
   };
 }
 
+function mulModFinite(a: number, b: number, mod: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(mod) || mod <= 0) return 0;
+  const aMod = floorMod(a, mod);
+  const bMod = floorMod(b, mod);
+  const direct = aMod * bMod;
+  if (Number.isFinite(direct)) {
+    const out = floorMod(direct, mod);
+    return out === 0 ? 0 : out;
+  }
+  const hi = Math.floor(aMod / 65536);
+  const lo = aMod - hi * 65536;
+  const partHi = floorMod(floorMod(hi * bMod, mod) * 65536, mod);
+  const partLo = floorMod(lo * bMod, mod);
+  const out = floorMod(partHi + partLo, mod);
+  return out === 0 ? 0 : out;
+}
+
+/** Overflow-safe circumferential coordinate in `[0, circumferenceM)` even at `ts0 = 1e305`. */
+export function wrapAlpineSpindriftAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  const tileS = mulModFinite(ts0, TILE_BASE_M, circumferenceM);
+  const wrapped = floorMod(tileS + floorMod(s, circumferenceM), circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+/** Overflow-safe shortest signed delta `(to - from)` around `circumferenceM`. */
+export function safeAlpineSpindriftDeltaS(
+  from: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  to: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const fromS = wrapAlpineSpindriftAbsS(from, circumferenceM);
+  const toS = wrapAlpineSpindriftAbsS(to, circumferenceM);
+  return wrapDeltaS(fromS, toS, circumferenceM);
+}
+
 function wrapDeltaS(fromS: number, toS: number, circumferenceM: number): number {
   let d = toS - fromS;
   const half = circumferenceM * 0.5;
@@ -205,16 +240,35 @@ export function computeAlpineSnowlineM(ring: Readonly<RingSpec>): number {
   return baseSnowline;
 }
 
+/** Returns Option B window/land band-pair count (capped `<= 12`, defaulting `'oneill-banded-v1'` to `3`). */
+export function alpineSpindriftOneillBandPairCount(ring: Readonly<RingSpec>): number {
+  if (!isCappedCylinder(ring)) return 0;
+  const base = windowBandPairCount(ring);
+  if (Number.isFinite(base) && base > 0) {
+    return Math.min(12, Math.floor(base));
+  }
+  const bands = ring.bands;
+  if (typeof bands === 'number' && Number.isFinite(bands) && bands >= 2) {
+    const pairs = bands >= 4 && bands % 2 === 0 ? bands / 2 : bands;
+    return Math.min(12, Math.max(1, Math.floor(pairs)));
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (bands === undefined && gen === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
 /** True when `worldS` lies inside (or on the glazing margin of) an O'Neill Option B window strip. */
 export function isSpindriftInOneillWindow(
   ring: Readonly<RingSpec>,
   worldS: number,
   circumferenceM: number,
 ): boolean {
-  const pairs = windowBandPairCount(ring);
+  const pairs = alpineSpindriftOneillBandPairCount(ring);
   if (pairs <= 0 || !(circumferenceM > 0)) return false;
   const sNorm = floorMod(worldS, circumferenceM) / circumferenceM;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
+  if (windowBandPairCount(ring) > 0 && isOneillWindowStrip(ring, sNorm)) return true;
   const phase = floorMod(sNorm * pairs, 1);
   return phase >= 0.485 || phase <= 0.015;
 }
@@ -236,7 +290,7 @@ function rebuildPeakCache(
   const halfWidth = Number.isFinite(ring.widthM) ? Math.max(0, ring.widthM * 0.5 - 80) : 25_000;
   const maxRange2 = ALPINE_SPINDRIFT_MAX_RANGE_M * ALPINE_SPINDRIFT_MAX_RANGE_M;
   const seed32 = mixSeed32(ring.seed);
-  const hasOneillWindows = windowBandPairCount(ring) > 0;
+  const hasOneillWindows = alpineSpindriftOneillBandPairCount(ring) > 0;
   const probeStep = 64;
 
   // Prevailing Coriolis spinward mountain wind (+s) with gentle ring-seeded cross-ridge angle.
@@ -359,7 +413,7 @@ function rebuildPeakCache(
   scratch.cachedRing = ring;
   scratch.cachedRingSeed = typeof ring.seed === 'bigint' ? ring.seed : 0n;
   scratch.cachedRingCirc = C;
-  scratch.cachedRingBands = windowBandPairCount(ring);
+  scratch.cachedRingBands = alpineSpindriftOneillBandPairCount(ring);
   scratch.cachedSnowlineM = snowlineM;
   scratch.cachedSampler = sampler;
   scratch.cachedCenterCellS = centerCellS;
@@ -404,12 +458,13 @@ export function packAlpineSpindriftInto(
     return resultOut;
   }
 
-  if (ring.condition === 'wrecked') {
+  const cond = typeof ring.condition === 'string' ? ring.condition.trim().toLowerCase() : '';
+  if (cond === 'wrecked') {
     resultOut.reason = 'wrecked';
     return resultOut;
   }
 
-  const camS = floorMod(absS(view), C);
+  const camS = wrapAlpineSpindriftAbsS(view, C);
   const camU = view.u;
   if (!Number.isFinite(camS) || !Number.isFinite(camU)) return resultOut;
 
@@ -424,7 +479,7 @@ export function packAlpineSpindriftInto(
   const centerCellS = floorMod(Math.floor(camS / cellSizeS), cellCountS);
   const centerCellU = Math.floor(camU / ALPINE_SPINDRIFT_CELL_M);
   const safeSampler = sampler ?? syntheticHeightAt;
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = alpineSpindriftOneillBandPairCount(ring);
   const ringSeed = typeof ring.seed === 'bigint' ? ring.seed : 0n;
 
   const isHit =
@@ -539,9 +594,10 @@ export function packAlpineSpindriftInto(
   }
 
   const u = scratch.uniforms;
+  const wrappedAnimTime = floorMod(safeTime, 3600);
   // vec4[0]: info (bannerCount, frozen timeS under reducedMotion, reducedMotionFlag, airDensity)
   u[0] = bannerCount;
-  u[1] = reducedMotion ? 0 : safeTime % 3600;
+  u[1] = reducedMotion ? 0 : wrappedAnimTime === 0 ? 0 : wrappedAnimTime;
   u[2] = reducedMotion ? 1 : 0;
   u[3] = clamp(airDensity, 0.05, 1.5);
 

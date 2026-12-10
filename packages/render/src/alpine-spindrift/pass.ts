@@ -98,6 +98,12 @@ export class AlpineSpindriftPass implements RenderPass {
   #override: AlpineSpindriftDebugOverride | null = null;
 
   readonly #scratch = createAlpineSpindriftScratch();
+  readonly #uniformU32: Uint32Array;
+  readonly #lastUniformU32: Uint32Array;
+  #hasUploadedUniforms = false;
+  readonly #instancesU32: Uint32Array;
+  readonly #lastInstancesU32: Uint32Array;
+  #lastUploadedInstanceCount = -1;
   readonly #packResult = {
     skip: true,
     reason: 'uninitialized' as AlpineSpindriftSkipReason,
@@ -118,6 +124,7 @@ export class AlpineSpindriftPass implements RenderPass {
 
   lastDrawCalls = 0;
   lastBannerCount = 0;
+  lastUploadedBytes = 0;
   lastCoalesced = false;
   lastCacheHit = false;
   lastSkipReason: AlpineSpindriftSkipReason = 'uninitialized';
@@ -125,6 +132,18 @@ export class AlpineSpindriftPass implements RenderPass {
   constructor(opts: AlpineSpindriftPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
     this.#heightSampler = opts.heightSampler ?? syntheticHeightAt;
+    this.#uniformU32 = new Uint32Array(
+      this.#scratch.uniforms.buffer,
+      this.#scratch.uniforms.byteOffset,
+      this.#scratch.uniforms.length,
+    );
+    this.#lastUniformU32 = new Uint32Array(this.#scratch.uniforms.length);
+    this.#instancesU32 = new Uint32Array(
+      this.#scratch.instances.buffer,
+      this.#scratch.instances.byteOffset,
+      this.#scratch.instances.length,
+    );
+    this.#lastInstancesU32 = new Uint32Array(this.#scratch.instances.length);
     this.#passDesc = {
       label: 'alpine-spindrift',
       colorAttachments: [this.#color],
@@ -165,12 +184,6 @@ export class AlpineSpindriftPass implements RenderPass {
     this.destroy();
     const token = ++this.#initToken;
     this.#ring = ring;
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
-
-    const module = device.createShaderModule({
-      label: 'alpine-spindrift',
-      code: composeAlpineSpindriftWgsl(useF16),
-    });
     const layout = device.createBindGroupLayout({
       label: 'alpine-spindrift',
       entries: [
@@ -183,38 +196,71 @@ export class AlpineSpindriftPass implements RenderPass {
         { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'alpine-spindrift',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: {
-                srcFactor: 'src-alpha',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+    const compilePipeline = async (wantF16: boolean): Promise<GPURenderPipeline> => {
+      const module = device.createShaderModule({
+        label: wantF16 ? 'alpine-spindrift-f16' : 'alpine-spindrift-f32',
+        code: composeAlpineSpindriftWgsl(wantF16),
+      });
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'alpine-spindrift',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'src-alpha',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
               },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
             },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
+          ],
+        },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+      if (typeof device.createRenderPipelineAsync === 'function') {
+        try {
+          return await device.createRenderPipelineAsync(pipelineDesc);
+        } catch (asyncErr) {
+          if (typeof device.createRenderPipeline === 'function') {
+            return device.createRenderPipeline(pipelineDesc);
+          }
+          throw asyncErr;
+        }
+      }
+      return device.createRenderPipeline(pipelineDesc);
     };
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(pipelineDesc)
-        : device.createRenderPipeline(pipelineDesc);
+
+    let activeF16 = Boolean(device.features?.has?.('shader-f16'));
+    let pipeline: GPURenderPipeline;
+    try {
+      pipeline = await compilePipeline(activeF16);
+    } catch (err) {
+      if (!activeF16 || this.#initToken !== token) {
+        if (this.#initToken === token) this.destroy();
+        throw err;
+      }
+      activeF16 = false;
+      try {
+        pipeline = await compilePipeline(false);
+      } catch (fallbackErr) {
+        if (this.#initToken === token) this.destroy();
+        throw fallbackErr;
+      }
+    }
     if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
@@ -233,7 +279,7 @@ export class AlpineSpindriftPass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
-      this.destroy();
+      if (this.#initToken === token) this.destroy();
       throw err;
     }
 
@@ -248,7 +294,9 @@ export class AlpineSpindriftPass implements RenderPass {
     this.#pipeline = pipeline;
     this.#uniformBuffer = uniformBuffer;
     this.#storageBuffer = storageBuffer;
-    this.#useF16 = useF16;
+    this.#useF16 = activeF16;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
   }
 
   setRing(ring: RingSpec): void {
@@ -259,6 +307,7 @@ export class AlpineSpindriftPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastBannerCount = 0;
+    this.lastUploadedBytes = 0;
     this.lastCoalesced = false;
     this.lastCacheHit = false;
 
@@ -330,14 +379,51 @@ export class AlpineSpindriftPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
-    device.queue.writeBuffer(
-      storageBuffer,
-      0,
-      this.#scratch.instances.buffer,
-      this.#scratch.instances.byteOffset,
-      packed.bannerCount * ALPINE_SPINDRIFT_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformDirty = !this.#hasUploadedUniforms;
+    if (!uniformDirty) {
+      for (let i = 0; i < this.#uniformU32.length; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformDirty) {
+      device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
+      for (let i = 0; i < this.#uniformU32.length; i++) {
+        this.#lastUniformU32[i] = this.#uniformU32[i] ?? 0;
+      }
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += ALPINE_SPINDRIFT_UNIFORM_BYTES;
+    }
+
+    const instWords = (packed.bannerCount * ALPINE_SPINDRIFT_INSTANCE_BYTES) >> 2;
+    let instancesDirty = this.#lastUploadedInstanceCount !== packed.bannerCount;
+    if (!instancesDirty) {
+      for (let i = 0; i < instWords; i++) {
+        if (this.#instancesU32[i] !== this.#lastInstancesU32[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      const instBytes = packed.bannerCount * ALPINE_SPINDRIFT_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        storageBuffer,
+        0,
+        this.#scratch.instances.buffer,
+        this.#scratch.instances.byteOffset,
+        instBytes,
+      );
+      for (let i = 0; i < instWords; i++) {
+        this.#lastInstancesU32[i] = this.#instancesU32[i] ?? 0;
+      }
+      this.#lastUploadedInstanceCount = packed.bannerCount;
+      uploadedBytes += instBytes;
+    }
+    this.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       const layout = this.#layout;
@@ -415,9 +501,12 @@ export class AlpineSpindriftPass implements RenderPass {
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#useF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
     this.#scratch.cacheValid = false;
     this.lastDrawCalls = 0;
     this.lastBannerCount = 0;
+    this.lastUploadedBytes = 0;
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastSkipReason = 'uninitialized';

@@ -68,6 +68,7 @@ export function buildDuneSaltationShaderWgsl(useF16 = false): string {
 export const flag = DUNE_SALTATION_FLAG;
 export { DUNE_SALTATION_PASS_ORDER };
 export const DUNE_SALTATION_SHADER_WGSL = buildDuneSaltationShaderWgsl(false);
+export const DUNE_SALTATION_SHADER_F16_WGSL = buildDuneSaltationShaderWgsl(true);
 
 export interface DuneSaltationPassOptions {
   readonly active?: boolean;
@@ -96,6 +97,12 @@ export class DuneSaltationPass implements RenderPass {
   #override: DuneSaltationDebugOverride | null = null;
 
   readonly #scratch = createDuneSaltationScratch();
+  readonly #uniformU32: Uint32Array;
+  readonly #lastUniformU32: Uint32Array;
+  #hasUploadedUniforms = false;
+  readonly #instancesU32: Uint32Array;
+  readonly #lastInstancesU32: Uint32Array;
+  #lastUploadedInstanceCount = -1;
   readonly #packResult: DuneSaltationPackResult = {
     skip: true,
     reason: 'uninitialized',
@@ -118,6 +125,7 @@ export class DuneSaltationPass implements RenderPass {
 
   lastDrawCalls = 0;
   lastStreamerCount = 0;
+  lastUploadedBytes = 0;
   lastCoalesced = false;
   lastCacheHit = false;
   lastProbes = 0;
@@ -129,6 +137,18 @@ export class DuneSaltationPass implements RenderPass {
     this.#active = opts.active ?? true;
     this.#reducedMotion = Boolean(opts.reducedMotion);
     this.#heightSampler = opts.heightSampler ?? syntheticHeightRaw;
+    this.#uniformU32 = new Uint32Array(
+      this.#scratch.uniforms.buffer,
+      this.#scratch.uniforms.byteOffset,
+      this.#scratch.uniforms.length,
+    );
+    this.#lastUniformU32 = new Uint32Array(this.#scratch.uniforms.length);
+    this.#instancesU32 = new Uint32Array(
+      this.#scratch.instances.buffer,
+      this.#scratch.instances.byteOffset,
+      this.#scratch.instances.length,
+    );
+    this.#lastInstancesU32 = new Uint32Array(this.#scratch.instances.length);
     this.#passDesc = {
       label: 'dune-saltation',
       colorAttachments: [this.#color],
@@ -176,12 +196,6 @@ export class DuneSaltationPass implements RenderPass {
     this.#ring = ring;
     this.#scratch.hasCache = false;
 
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
-    const module = device.createShaderModule({
-      label: useF16 ? 'dune-saltation-f16' : 'dune-saltation-f32',
-      code: buildDuneSaltationShaderWgsl(useF16),
-    });
-
     const layout = device.createBindGroupLayout({
       label: 'dune-saltation',
       entries: [
@@ -202,43 +216,75 @@ export class DuneSaltationPass implements RenderPass {
         },
       ],
     });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
 
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'dune-saltation',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
+    const compilePipeline = async (wantF16: boolean): Promise<GPURenderPipeline> => {
+      const module = device.createShaderModule({
+        label: wantF16 ? 'dune-saltation-f16' : 'dune-saltation-f32',
+        code: buildDuneSaltationShaderWgsl(wantF16),
+      });
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'dune-saltation',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
               },
             },
-          },
-        ],
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
+          ],
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
+      if (typeof device.createRenderPipelineAsync === 'function') {
+        try {
+          return await device.createRenderPipelineAsync(pipelineDesc);
+        } catch (asyncErr) {
+          if (typeof device.createRenderPipeline === 'function') {
+            return device.createRenderPipeline(pipelineDesc);
+          }
+          throw asyncErr;
+        }
+      }
+      return device.createRenderPipeline(pipelineDesc);
     };
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(pipelineDesc)
-        : device.createRenderPipeline(pipelineDesc);
+
+    let activeF16 = Boolean(device.features?.has?.('shader-f16'));
+    let pipeline: GPURenderPipeline;
+    try {
+      pipeline = await compilePipeline(activeF16);
+    } catch (err) {
+      if (!activeF16 || this.#initToken !== token) {
+        if (this.#initToken === token) this.destroy();
+        throw err;
+      }
+      activeF16 = false;
+      try {
+        pipeline = await compilePipeline(false);
+      } catch (fallbackErr) {
+        if (this.#initToken === token) this.destroy();
+        throw fallbackErr;
+      }
+    }
 
     if (this.#initToken !== token) return;
 
@@ -258,6 +304,7 @@ export class DuneSaltationPass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
+      if (this.#initToken === token) this.destroy();
       throw err;
     }
 
@@ -274,7 +321,9 @@ export class DuneSaltationPass implements RenderPass {
     this.#storageBuffer = storageBuffer;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
-    this.#usedF16 = useF16;
+    this.#usedF16 = activeF16;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
     this.lastSkipReason = 'ok';
   }
 
@@ -301,6 +350,7 @@ export class DuneSaltationPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastStreamerCount = 0;
+    this.lastUploadedBytes = 0;
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastProbes = 0;
@@ -371,20 +421,57 @@ export class DuneSaltationPass implements RenderPass {
       return;
     }
 
-    this.#device.queue.writeBuffer(
-      this.#uniformBuffer,
-      0,
-      this.#scratch.uniforms.buffer,
-      this.#scratch.uniforms.byteOffset,
-      DUNE_SALTATION_UNIFORM_BYTES,
-    );
-    this.#device.queue.writeBuffer(
-      this.#storageBuffer,
-      0,
-      this.#scratch.instances.buffer,
-      this.#scratch.instances.byteOffset,
-      pack.streamerCount * DUNE_SALTATION_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformDirty = !this.#hasUploadedUniforms;
+    if (!uniformDirty) {
+      for (let i = 0; i < this.#uniformU32.length; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformDirty) {
+      this.#device.queue.writeBuffer(
+        this.#uniformBuffer,
+        0,
+        this.#scratch.uniforms.buffer,
+        this.#scratch.uniforms.byteOffset,
+        DUNE_SALTATION_UNIFORM_BYTES,
+      );
+      for (let i = 0; i < this.#uniformU32.length; i++) {
+        this.#lastUniformU32[i] = this.#uniformU32[i] ?? 0;
+      }
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += DUNE_SALTATION_UNIFORM_BYTES;
+    }
+
+    const instWords = (pack.streamerCount * DUNE_SALTATION_INSTANCE_BYTES) >> 2;
+    let instancesDirty = this.#lastUploadedInstanceCount !== pack.streamerCount;
+    if (!instancesDirty) {
+      for (let i = 0; i < instWords; i++) {
+        if (this.#instancesU32[i] !== this.#lastInstancesU32[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      const instBytes = pack.streamerCount * DUNE_SALTATION_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#storageBuffer,
+        0,
+        this.#scratch.instances.buffer,
+        this.#scratch.instances.byteOffset,
+        instBytes,
+      );
+      for (let i = 0; i < instWords; i++) {
+        this.#lastInstancesU32[i] = this.#instancesU32[i] ?? 0;
+      }
+      this.#lastUploadedInstanceCount = pack.streamerCount;
+      uploadedBytes += instBytes;
+    }
+    this.lastUploadedBytes = uploadedBytes;
 
     if (canCoalesce && shared) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
@@ -432,9 +519,12 @@ export class DuneSaltationPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
     this.#scratch.hasCache = false;
     this.lastDrawCalls = 0;
     this.lastStreamerCount = 0;
+    this.lastUploadedBytes = 0;
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastProbes = 0;

@@ -222,6 +222,11 @@ describe('AlpineSpindriftPass (WebGPU, ?flags=alpine-spindrift)', () => {
     );
     expect(perfPass.lastDrawCalls).toBe(1);
     expect(perfPass.lastCacheHit).toBe(true);
+    // Steady-state frame with identical view + reducedMotion uploads exact 0 bytes.
+    perfPass.setReducedMotion(true);
+    r1080.frame();
+    r1080.frame();
+    expect(perfPass.lastUploadedBytes).toBe(0);
     if (!isSoftware) {
       expect(budget.normalisedMs).toBeLessThan(50);
     }
