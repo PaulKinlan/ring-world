@@ -1,10 +1,71 @@
 // Pure subterranean acoustic & enclosure probing helpers shared by `underground-caves/boot.ts`
 // and unit tests. Kept separate from `boot.ts` so Vite/Rolldown cleanly splits the lazy runtime.
-import type { RingPos, RingSpec } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import type { CaveKind, CaveSample, CaveTheme, RingContext } from '@arcward/worldgen';
 
 const MIN_ATMOS_DENSITY = 0.03;
 const DEFAULT_PROBE_DIST_M = 6;
+/** Conservative seam margin (fraction of one Option B pair) around glass skylight bays. */
+export const CAVE_OPTION_B_SEAM_MARGIN = 0.04;
+
+/**
+ * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
+ * omitted/non-finite `bands` on `ends === 'caps'` + trimmed lowercase `oneill-banded-v1`,
+ * capped at `12` pairs). Returns `0` on open rings and explicit Option A (`bands < 2`).
+ */
+export function resolveCaveOptionBPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
+    const raw = Math.floor(spec.bands);
+    if (raw < 2) return 0;
+    return raw % 2 === 0 ? Math.min(12, Math.floor(raw / 2)) : Math.min(12, raw);
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
+export function wrapCaveAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circumferenceM);
+    return w === 0 ? 0 : w;
+  }
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
+  const w = floorMod(
+    floorMod(ts0, tiles) * TILE_BASE_M + floorMod(s, circumferenceM),
+    circumferenceM,
+  );
+  return w === 0 ? 0 : w;
+}
+
+/** True when `pos` lies over an O'Neill Option B transparent glass skylight bay (no subterranean cave). */
+export function isCavePosOnOptionBWindow(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  margin = CAVE_OPTION_B_SEAM_MARGIN,
+): boolean {
+  const pairs = resolveCaveOptionBPairs(spec);
+  if (
+    pairs <= 0 ||
+    !spec ||
+    !pos ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
+    return false;
+  }
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, Math.min(0.2, margin)) : 0;
+  const sAbs = wrapCaveAbsS(pos, spec.circumferenceM);
+  const phase = floorMod((sAbs / spec.circumferenceM) * pairs, 1);
+  return phase >= 0.5 - safeMargin || phase < safeMargin;
+}
 
 const VALID_CAVE_KINDS: ReadonlySet<string> = new Set<CaveKind>([
   'none',
@@ -75,6 +136,8 @@ export function probeCaveEnclosure(
   probeDistM = DEFAULT_PROBE_DIST_M,
 ): CaveEnclosureProbeResult {
   if (
+    !pos ||
+    typeof sampleDensity !== 'function' ||
     !Number.isFinite(pos.ts0) ||
     !Number.isFinite(pos.s) ||
     !Number.isFinite(pos.u) ||
@@ -250,7 +313,35 @@ export function probeNaturalCaveAt(
  * acoustic coupling parameters.
  */
 export function computeCaveAcousticCoupling(input: CaveAcousticInput): CaveAcousticState {
+  if (!input?.spec || !input.pos) {
+    return {
+      depthBelowM: 0,
+      enclosure: 0,
+      caveDepth: 0,
+      dripActivity: 0,
+      caveGain: 0,
+      rt60EstS: 0,
+      caveKind: 'none',
+      caveTheme: 'root-hall',
+      skylightFactor: 0,
+      flooded: false,
+    };
+  }
   const { spec, pos, groundH, probe, editCount, cave } = input;
+  if (isCavePosOnOptionBWindow(spec, pos)) {
+    return {
+      depthBelowM: 0,
+      enclosure: 0,
+      caveDepth: 0,
+      dripActivity: 0,
+      caveGain: 0,
+      rt60EstS: 0,
+      caveKind: 'none',
+      caveTheme: 'root-hall',
+      skylightFactor: 1,
+      flooded: false,
+    };
+  }
   const h = Number.isFinite(pos.h) ? pos.h : 0;
   const depthBelowM =
     groundH !== undefined && Number.isFinite(groundH) ? Math.max(0, groundH - h) : Math.max(0, -h);
@@ -272,9 +363,10 @@ export function computeCaveAcousticCoupling(input: CaveAcousticInput): CaveAcous
 
   const rawAtmos = spec.atmosphere?.density;
   const atmos = Number.isFinite(rawAtmos) ? Math.max(0, rawAtmos) : 0;
+  const silentHulk = spec.condition === 'wrecked';
   const activeUnderground =
     depthBelowM > 1.2 || enclosure > 0.25 || (inNaturalCave && enclosure > 0.08);
-  if (!activeUnderground || atmos < MIN_ATMOS_DENSITY) {
+  if (!activeUnderground || silentHulk || atmos < MIN_ATMOS_DENSITY) {
     return {
       depthBelowM,
       enclosure: activeUnderground ? enclosure : 0,
