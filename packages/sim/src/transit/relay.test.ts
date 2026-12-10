@@ -1,10 +1,16 @@
 // Unit & performance tests for M4/M5 Repairable Transit Relay progression, Option B Land-Strip
 // stop safety, and zero-allocation live multi-hop corridor timetables (#4603).
-import { absS, type RingPos } from '@arcward/core';
+import { absS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import { createWorld, setRing } from '../core/world.ts';
+import { stepWorld } from '../core/sim.ts';
+import { discoverSystems } from '../core/systems.ts';
+import { input } from '../core/test-fixtures.ts';
+import { createWorld, DEFAULT_FOV_RAD, setRing } from '../core/world.ts';
+import { createFlatGround, EYE_HEIGHT_M } from '../player/capsule.ts';
+import { getPlayerState, setPlayerGround } from '../player/system.ts';
+import { TRAVERSAL_FEEL_FLAG } from '../player/traversal-feel.ts';
 import {
   advanceTransitRelay,
   computeCorridorRelayBoost,
@@ -21,7 +27,13 @@ import {
   TRANSIT_RELAY_FREQUENCY_BOOST,
   TRANSIT_RELAY_SPEED_BOOST,
 } from './relay.ts';
-import { isTransitStationDiscovered, setTransitNetworkSource } from './state.ts';
+import {
+  abortTransitRide,
+  isTransitStationDiscovered,
+  setTransitNetworkSource,
+  startTransitRide,
+  stepTransit,
+} from './state.ts';
 import {
   TRANSIT_FLAG,
   type TransitNetworkSource,
@@ -262,5 +274,119 @@ describe('sim-transit M4/M5 Repairable Relay Progression, Option B Safety & Corr
       `[sim-transit-relay] sampleCorridorTimetableInto=${(msPerCall * 1000).toFixed(3)}us/call (factor=${budget.runnerFactor.toFixed(2)}, budget=50us)`,
     );
     expect(msPerCall).toBeLessThan(0.5);
+  });
+
+  it('normalizes defaulted oneill-banded-v1, snaps Option B glass embark/disembark to Land Strips, and clears FOV/velocity/mode leaks (#5627)', () => {
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const { bands: _omit, ...withoutBands } = base;
+    const oneillDefaulted: RingSpec = {
+      ...withoutBands,
+      ends: 'caps',
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1',
+    };
+    const oneillOptionA: RingSpec = {
+      ...oneillDefaulted,
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+    };
+
+    expect(resolveTransitOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveTransitOptionBBandPairs({ ...oneillDefaulted, bands: Number.NaN })).toBe(3);
+    expect(resolveTransitOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveTransitOptionBBandPairs(base)).toBe(0);
+
+    // Non-finite & extreme ts0 wrap guards.
+    expect(
+      isTransitPosOnOptionBWindow(oneillDefaulted, { ts0: Number.NaN, s: 0, u: 0, h: 0 }),
+    ).toBe(false);
+
+    // Stations mistakenly placed on Option B glass strips (pair 0 and pair 1) get snapped to safe Land Strips on embark & arrival!
+    const glassA = oneillDefaulted.circumferenceM * (0.72 / 3);
+    const glassB = oneillDefaulted.circumferenceM * (1.72 / 3);
+    const stFrom = makeStation('st-glass-a', {
+      ts0: Math.floor(glassA / TILE_BASE_M),
+      s: glassA % TILE_BASE_M,
+      u: 0,
+      h: 10,
+    });
+    const stTo = makeStation('st-glass-b', {
+      ts0: Math.floor(glassB / TILE_BASE_M),
+      s: glassB % TILE_BASE_M,
+      u: 0,
+      h: 10,
+    });
+    expect(isTransitPosOnOptionBWindow(oneillDefaulted, stFrom.surfacePos)).toBe(true);
+    expect(isTransitPosOnOptionBWindow(oneillDefaulted, stTo.surfacePos)).toBe(true);
+
+    const route: TransitRoute = {
+      fromId: stFrom.id,
+      toId: stTo.id,
+      stationIds: [stFrom.id, stTo.id],
+      distanceM: 6_800,
+      compressedRideS: 2,
+      brokenHops: 0,
+      hops: [
+        {
+          fromId: stFrom.id,
+          toId: stTo.id,
+          lineId: 0,
+          distanceM: 6_800,
+          durationS: 2,
+          state: 'intact',
+        },
+      ],
+    };
+    const source: TransitNetworkSource = {
+      stationsNear: () => [stFrom, stTo],
+      stationById: (_r, id) => (id === stFrom.id ? stFrom : id === stTo.id ? stTo : null),
+      findTransitRoute: () => route,
+    };
+
+    const world = createWorld([TRANSIT_FLAG, TRAVERSAL_FEEL_FLAG, 'no-sim-water']);
+    const flat = createFlatGround(oneillDefaulted.circumferenceM, 10);
+    setRing(world, oneillDefaulted, { ts0: 0, s: 10, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(world, flat);
+    setTransitNetworkSource(world, source);
+
+    // Seed sprint FOV & player velocity before embarking.
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+    stepWorld(world, systems, input({ moveY: 1 }), consumed, 1 / 60);
+    const ps = getPlayerState(world) as { velS: number; velU: number; velH: number } | null;
+    if (ps) {
+      ps.velS = 9.5;
+      ps.velH = -4;
+    }
+    world.view.fovRad = DEFAULT_FOV_RAD + 0.14;
+
+    const started = startTransitRide(world, stFrom.id, stTo.id, { requireDiscovered: false });
+    expect(started.ok).toBe(true);
+    expect(world.view.mode).toBe('fly');
+    expect(world.view.fovRad).toBe(DEFAULT_FOV_RAD);
+    expect(ps?.velS).toBe(0);
+    expect(ps?.velH).toBe(0);
+    expect(isTransitPosOnOptionBWindow(oneillDefaulted, world.view.pos)).toBe(false);
+
+    // Ride to completion -> disembarks onto safe Land Strip, restores 'walk' mode & DEFAULT_FOV_RAD.
+    for (let t = 0; t < 150; t++) {
+      stepTransit(world, 1 / 60);
+    }
+    expect(world.view.mode).toBe('walk');
+    expect(world.view.fovRad).toBe(DEFAULT_FOV_RAD);
+    expect(isTransitPosOnOptionBWindow(oneillDefaulted, world.view.pos)).toBe(false);
+
+    // Invalid ring during active ride cleanly restores 'walk' mode & DEFAULT_FOV_RAD.
+    const started2 = startTransitRide(world, stFrom.id, stTo.id, { requireDiscovered: false });
+    expect(started2.ok).toBe(true);
+    expect(world.view.mode).toBe('fly');
+    world.view.fovRad = DEFAULT_FOV_RAD + 0.1;
+    (world.ring as { circumferenceM: number }).circumferenceM = Number.NaN;
+    stepTransit(world, 1 / 60);
+    expect(world.view.mode).toBe('walk');
+    expect(world.view.fovRad).toBe(DEFAULT_FOV_RAD);
+    expect(abortTransitRide(world)).toBe(false);
   });
 });
