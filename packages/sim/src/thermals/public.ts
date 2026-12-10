@@ -6,9 +6,12 @@ export {
   evaluateTerminatorThermal,
   evaluateThermalField,
   isThermalPosInOneillWindow,
+  MAX_THERMAL_OPTION_B_PAIRS,
   resolveThermalOptionBBandPairs,
   resolveThermalOptionBLandNudgeDir,
   THERMAL_OPTION_B_WINDOW_MARGIN_FRAC,
+  wrapThermalAbsS,
+  wrapThermalDeltaS,
 } from './field.ts';
 export {
   createGliderState,
