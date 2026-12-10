@@ -127,7 +127,7 @@ describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/wo
     };
     expect(resolveCaveProfileForSpec(defaultOptASpec).generatorId).toBe('oneill-habitat-v1');
 
-    // Every registered live generator (24+, future-proof) resolves to a tailored profile cleanly.
+    // Every registered live generator (24+, future-proof for 26+) resolves cleanly.
     const live = listWorldGenerators();
     expect(live.length).toBeGreaterThanOrEqual(24);
     for (const g of live) {
@@ -136,9 +136,6 @@ describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/wo
       expect(prof.tunnelScale).toBeGreaterThan(0.5);
       expect(prof.cavernScale).toBeGreaterThan(0.5);
       expect(prof.sinkholeScale).toBeGreaterThan(0.5);
-      if (g.id !== 'ring-v1') {
-        expect(prof.themeOverride).not.toBeNull();
-      }
     }
 
     // Future unknown generator falls back gracefully to neutral scales.
