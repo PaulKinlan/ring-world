@@ -96,6 +96,8 @@ export class TidalEstuaryEngine {
     this.#updateFilters();
     this.#scheduleNextBubble();
     this.#scheduleNextCall();
+    // Warm the static WASM kernel outside the AudioWorklet `process()` hot path.
+    getTidalEstuaryWasmKernel();
   }
 
   get sample(): Readonly<TidalEstuarySample> {
