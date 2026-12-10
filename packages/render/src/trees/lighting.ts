@@ -2,6 +2,17 @@
 // and far impostor billboards. Lighting matches terrain.wgsl (same sunDir/sunVis plate shadow
 // dimming, sunColor radiance, hemisphere sky/ground fill, and > 500 m chroma calming).
 
+/** Hue-preserving HDR radiance cap enforced on tree foliage, crowns, and bark. */
+export const TREE_HDR_CAP = 3.2;
+
+export const TREE_F32_ALIASES_WGSL = ['alias tf16 = f32;', 'alias tvec3 = vec3<f32>;'].join('\n');
+
+export const TREE_F16_ALIASES_WGSL = [
+  'enable f16;',
+  'alias tf16 = f16;',
+  'alias tvec3 = vec3<f16>;',
+].join('\n');
+
 export const TREE_SURFACE_VARIATION_WGSL = /* wgsl */ `
 // Deterministic per-vertex organic canopy self-AO, sunlit crown-tip gradient, lobe foliage
 // variation, root-collar darkening, and vertical bark furrow modulation in model Y-up space.
@@ -126,6 +137,14 @@ fn safeNormalizeTree(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   return select(fallback, v * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
 }
 
+// Hue-preserving HDR headroom clamp (TREE_HDR_CAP = 3.2) keeping sunlit crowns crisp without clipping hue.
+fn treeHdrClamp(rgb: vec3<f32>) -> vec3<f32> {
+  let clean = max(rgb, vec3<f32>(0.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(1.0, 3.2 / peak, peak > 3.2);
+  return clean * scale;
+}
+
 // Matches terrain.wgsl direct + hemisphere fill and plate shadow dimming (frame.sunDir.w).
 fn shadeTreeLit(
   shadedAlbedo: vec3<f32>,
@@ -137,6 +156,9 @@ fn shadeTreeLit(
   let L = safeNormalizeTree(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
+  let sunVisH = tf16(sunVis);
+  let sunColH = tvec3(sunCol);
+  let albH = tvec3(shadedAlbedo);
 
   let rawNdotL = dot(N, L);
   // Subtle wrap diffuse and warm backlit transmission for foliage clusters.
@@ -144,12 +166,21 @@ fn shadeTreeLit(
   let wrapLeaf = clamp((rawNdotL + 0.35) * (1.0 / 1.35), 0.0, 1.0);
   let litTerm = mix(ndotl, wrapLeaf, isLeaf * 0.55);
 
-  let skyOcc = 0.52 + 0.48 * litTerm;
-  let skyFill = vec3<f32>(0.15, 0.22, 0.34) * (0.12 + 0.88 * sunVis) * skyOcc;
-  let groundFill = vec3<f32>(0.04, 0.035, 0.03) * (0.15 + 0.85 * sunVis);
-  let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
+  let skyOcc = tf16(0.52 + 0.48 * litTerm);
+  let skyFill = tvec3(tf16(0.15), tf16(0.22), tf16(0.34)) * (tf16(0.12) + tf16(0.88) * sunVisH) * skyOcc;
+  let sunWarmth = clamp(sunColH, tvec3(tf16(0.45)), tvec3(tf16(1.6)));
+  let groundFill =
+    tvec3(tf16(0.04), tf16(0.036), tf16(0.030)) *
+    mix(tvec3(tf16(1.0)), sunWarmth, tf16(0.45)) *
+    (tf16(0.15) + tf16(0.85) * sunVisH);
+  let hemi = vec3<f32>(mix(groundFill, skyFill, tf16(0.5 + 0.5 * N.z)));
 
-  return shadedAlbedo * (hemi + sunCol * ((litTerm + backScatter) * (sunVis * 2.2)));
+  // Star-tinted sunlit upper-crown rim highlight on foliage crowns (strictly 0 at night and on bark).
+  let crownUp = clamp(tf16(N.z), tf16(0.0), tf16(1.0));
+  let crownRim = crownUp * smoothstep(tf16(0.02), tf16(0.75), tf16(litTerm)) * tf16(isLeaf) * sunVisH;
+  let rimAdd = vec3<f32>(mix(albH, sunColH, tf16(0.42)) * sunColH * (crownRim * tf16(0.28)));
+
+  return treeHdrClamp(shadedAlbedo * (hemi + sunCol * ((litTerm + backScatter) * (sunVis * 2.2))) + rimAdd);
 }
 
 fn shadeTreeSurface(

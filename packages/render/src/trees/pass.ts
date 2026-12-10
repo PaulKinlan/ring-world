@@ -34,7 +34,7 @@ import { obs } from '@arcward/obs';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import { NEAR_M } from '../frame/camera.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { registerShadowCaster } from '../shadows/casters.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -63,7 +63,15 @@ import {
   ImpostorAtlas,
   impostorBoundingSphere,
 } from './impostors.ts';
-import { TREE_LIGHTING_WGSL } from './lighting.ts';
+import {
+  TREE_F16_ALIASES_WGSL,
+  TREE_F32_ALIASES_WGSL,
+  TREE_HDR_CAP,
+  TREE_LIGHTING_WGSL,
+} from './lighting.ts';
+
+export { TREE_HDR_CAP };
+
 import {
   MAX_TREE_VARIANTS,
   TREE_VERTEX_STRIDE_BYTES,
@@ -183,7 +191,7 @@ const TREE_LIGHT_SURFACE_RET_ANCHOR =
 const TREE_LIGHT_SURFACE_RET_HOOKED =
   '  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter, viewDir, distM, camRelPos, screenUv, 1.0 / max(distM, 1e-4));';
 const TREE_LIGHT_RET_ANCHOR =
-  '  return shadedAlbedo * (hemi + sunCol * ((litTerm + backScatter) * (sunVis * 2.2)));';
+  '  return treeHdrClamp(shadedAlbedo * (hemi + sunCol * ((litTerm + backScatter) * (sunVis * 2.2))) + rimAdd);';
 const TREE_LIGHT_RET_HOOKED = [
   '  var ao = 1.0;',
   '  // AmbientPass fades GTAO smoothly to 1.0 by 220 m linear depth; skip the 4-tap bilateral fetch past 240 m.',
@@ -192,19 +200,19 @@ const TREE_LIGHT_RET_HOOKED = [
   '  }',
   '  let ambLit = shadedAlbedo * hemi * ao;',
   '  if (sunVis <= 1e-5) {',
-  '    return ambLit;',
+  '    return treeHdrClamp(ambLit);',
   '  }',
   '  let sh = shadowAt(camRelPos, N);',
   '  if (sh <= 0.0) {',
-  '    return ambLit;',
+  '    return treeHdrClamp(ambLit);',
   '  }',
   '  let direct = shadedAlbedo * sunCol * ((litTerm + backScatter) * sunVis * 2.2) * sh;',
-  '  let baseLit = ambLit + direct;',
+  '  let baseLit = ambLit + direct + rimAdd * sh;',
   '  if (isLeaf <= 0.0) {',
-  '    return baseLit;',
+  '    return treeHdrClamp(baseLit);',
   '  }',
   '  let thickness = mix(1.0, 0.35, isLeaf);',
-  '  return shadeFoliage(baseLit, shadedAlbedo, N, viewDir, L, sunCol * sunVis, thickness, sh);',
+  '  return treeHdrClamp(shadeFoliage(baseLit, shadedAlbedo, N, viewDir, L, sunCol * sunVis, thickness, sh));',
 ].join('\n');
 const TREE_PARAMS_WIND_ANCHOR = '  wind: vec4<f32>,';
 const TREE_PARAMS_WIND_HOOKED = '  wind: vec4<f32>,\n  windOrigin: vec4<f32>,';
@@ -508,8 +516,8 @@ function buildTreeLightingWgsl(): string {
 /** Trees bind @group(0)=pass, @group(1)=bucket, @group(2)=shadows, leaving @group(3) for ambient within maxBindGroups=4. */
 const TREE_AMBIENT_BIND_GROUP = 3;
 
-/** Composes trees.wgsl with invariant clip position, M1.5 neutral hooks, and opaque/fade prepass. */
-export function buildTreeMeshShaderWgsl(): string {
+/** Composes trees.wgsl with invariant clip position, M1.5 neutral hooks, optional shader-f16, and opaque/fade prepass. */
+export function buildTreeMeshShaderWgsl(useF16 = false): string {
   let hooked = replaceAnchor(
     treesWgsl,
     TREE_PARAMS_WIND_ANCHOR,
@@ -527,6 +535,7 @@ export function buildTreeMeshShaderWgsl(): string {
     'trees.wgsl shade call',
   );
   return composeWgsl(
+    useF16 ? TREE_F16_ALIASES_WGSL : TREE_F32_ALIASES_WGSL,
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
@@ -540,8 +549,8 @@ export function buildTreeMeshShaderWgsl(): string {
   );
 }
 
-/** Composes impostor-draw.wgsl with invariant clip position, M1.5 neutral hooks, and fsPrepass. */
-export function buildTreeImpostorShaderWgsl(): string {
+/** Composes impostor-draw.wgsl with invariant clip position, M1.5 neutral hooks, optional shader-f16, and fsPrepass. */
+export function buildTreeImpostorShaderWgsl(useF16 = false): string {
   let hooked = replaceAnchor(
     impostorDrawWgsl,
     TREE_PARAMS_WIND_ANCHOR,
@@ -579,6 +588,7 @@ export function buildTreeImpostorShaderWgsl(): string {
     'impostor-draw.wgsl shade call',
   );
   return composeWgsl(
+    useF16 ? TREE_F16_ALIASES_WGSL : TREE_F32_ALIASES_WGSL,
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
@@ -599,8 +609,10 @@ export const TREE_CULL_SHADER_WGSL = composeWgsl(
   windWgsl,
   cullWgsl,
 );
-export const TREE_MESH_SHADER_WGSL = buildTreeMeshShaderWgsl();
-export const TREE_IMPOSTOR_SHADER_WGSL = buildTreeImpostorShaderWgsl();
+export const TREE_MESH_SHADER_WGSL = buildTreeMeshShaderWgsl(false);
+export const TREE_MESH_SHADER_F16_WGSL = buildTreeMeshShaderWgsl(true);
+export const TREE_IMPOSTOR_SHADER_WGSL = buildTreeImpostorShaderWgsl(false);
+export const TREE_IMPOSTOR_SHADER_F16_WGSL = buildTreeImpostorShaderWgsl(true);
 
 export interface TreePassOptions {
   /** Worldgen `JobPool<GenJob, GenResult>` (or compatible `TileJobClient`). */
@@ -619,6 +631,8 @@ export interface TreePassOptions {
   frustumCull?: boolean;
   /** Wind sway amplitude multiplier (default `1`, `0` disables sway). */
   windStrength?: number;
+  /** Initial `prefers-reduced-motion` state freezing foliage wind sway & leaf flutter cleanly. */
+  reducedMotion?: boolean;
 }
 
 export interface TreePassStats {
@@ -726,6 +740,8 @@ export class TreePass implements RenderPass {
   #quality: Quality;
   readonly #frustumCull: boolean;
   #windStrength: number;
+  #reducedMotion: boolean;
+  #usingF16 = false;
   #bakeViewsPerFrame: number;
   #flushImpostors = false;
   #poolCapacity = 0;
@@ -883,6 +899,7 @@ export class TreePass implements RenderPass {
       opts.windStrength !== undefined && Number.isFinite(opts.windStrength)
         ? Math.max(0, opts.windStrength)
         : 1;
+    this.#reducedMotion = Boolean(opts.reducedMotion);
     const bakeViews = opts.bakeViewsPerFrame ?? DEFAULT_BAKE_VIEWS_PER_FRAME;
     this.#bakeViewsPerFrame = Number.isFinite(bakeViews)
       ? Math.max(1, Math.floor(bakeViews))
@@ -915,6 +932,25 @@ export class TreePass implements RenderPass {
     this.#species = species;
     packSpeciesPalette(species, this.#speciesPaletteData);
     this.#paletteDirty = true;
+  }
+
+  /** True when active mesh and impostor pipelines compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when `prefers-reduced-motion` freezes canopy wind sway and leaf flutter cleanly. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables `prefers-reduced-motion` foliage wind freeze without overwriting `windStrength`. */
+  setReducedMotion(reduced: boolean): void {
+    const next = Boolean(reduced);
+    if (this.#reducedMotion !== next) {
+      this.#reducedMotion = next;
+      this.#treeParamsFrameSeq = -1;
+    }
   }
 
   /** Adjusts the vertex-shader wind sway multiplier (`0` locks trees completely still). */
@@ -1152,18 +1188,20 @@ export class TreePass implements RenderPass {
         ],
       });
 
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const cullModule = device.createShaderModule({
         label: 'trees cull',
         code: TREE_CULL_SHADER_WGSL,
       });
       const cullLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#cullBgl] });
       const meshModule = device.createShaderModule({
-        label: 'trees mesh',
-        code: TREE_MESH_SHADER_WGSL,
+        label: hasF16 ? 'trees mesh.f16' : 'trees mesh',
+        code: hasF16 ? TREE_MESH_SHADER_F16_WGSL : TREE_MESH_SHADER_WGSL,
       });
       const impostorModule = device.createShaderModule({
-        label: 'trees impostor',
-        code: TREE_IMPOSTOR_SHADER_WGSL,
+        label: hasF16 ? 'trees impostor.f16' : 'trees impostor',
+        code: hasF16 ? TREE_IMPOSTOR_SHADER_F16_WGSL : TREE_IMPOSTOR_SHADER_WGSL,
       });
 
       this.#shadows?.release();
@@ -1415,6 +1453,7 @@ export class TreePass implements RenderPass {
       this.#meshFadePrepassPipeline = meshFadePreP;
       this.#impostorPrepassPipeline = impostorPreP;
       this.#impostorPrepassFarPipeline = impostorPreFarP;
+      this.#usingF16 = hasF16;
       this.#variantsDirty = true;
       if (this.#shadowCaster) {
         this.#unregisterShadowCaster = registerShadowCaster(device, this.#shadowCaster);
@@ -1558,38 +1597,44 @@ export class TreePass implements RenderPass {
     // `ctx.encoder` during `encode`), coalesce directly into `ctx.sharedColorPass` (#1170).
     const shared = ctx.sharedColorPass;
     if (reused && useEqual && shared?.hasDepth) {
-      const rawW = ctx.targets?.internalWidth ?? ctx.width;
-      const rawH = ctx.targets?.internalHeight ?? ctx.height;
-      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
-      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
-      if (fbW > 0 && fbH > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, fbW, fbH);
-        }
-      }
+      applySharedColorViewport(
+        shared.encoder,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       this.#recordDraws(shared.encoder, opaqueP, fadeP, impostorP);
     } else {
-      this.#color.view = ctx.colorView;
-      let desc: GPURenderPassDescriptor;
-      if (useEqual) {
-        this.#depthReadOnly.view = ctx.depthView;
-        desc = this.#passDescReadOnly;
-      } else {
-        this.#depth.view = ctx.depthView;
-        desc = this.#passDesc;
-      }
-      const rpass = ctx.encoder.beginRenderPass(desc);
+      let rpass: GPURenderPassEncoder | null = null;
       try {
+        this.#color.view = ctx.colorView;
+        let desc: GPURenderPassDescriptor;
+        if (useEqual) {
+          this.#depthReadOnly.view = ctx.depthView;
+          desc = this.#passDescReadOnly;
+        } else {
+          this.#depth.view = ctx.depthView;
+          desc = this.#passDesc;
+        }
+        rpass = ctx.encoder.beginRenderPass(desc);
+        applySharedColorViewport(
+          rpass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         this.#recordDraws(rpass, opaqueP, fadeP, impostorP);
       } finally {
-        rpass.end();
-        const none = undefined as unknown as GPUTextureView;
-        this.#color.view = none;
-        this.#depth.view = none;
-        this.#depthReadOnly.view = none;
+        try {
+          rpass?.end();
+        } finally {
+          const none = undefined as unknown as GPUTextureView;
+          this.#color.view = none;
+          this.#depth.view = none;
+          this.#depthReadOnly.view = none;
+        }
       }
     }
     this.#lastEncodeCpuMs = reused
@@ -2028,6 +2073,7 @@ export class TreePass implements RenderPass {
 
   destroy(): void {
     this.#initGen++;
+    this.#usingF16 = false;
     this.#unregisterShadowCaster?.();
     this.#unregisterShadowCaster = null;
     this.#shadowCaster?.destroy();
@@ -2237,8 +2283,8 @@ export class TreePass implements RenderPass {
     if (!this.#treeParamsBuffer) return;
     const seq = ctx.frameSeq;
     if (seq !== undefined && seq === this.#treeParamsFrameSeq) return;
-    const curWindTime = floorMod(ctx.timeS, WIND_PERIOD_S);
-    const curWindStrength = this.#windStrength;
+    const curWindTime = this.#reducedMotion ? 0 : floorMod(ctx.timeS, WIND_PERIOD_S);
+    const curWindStrength = this.#reducedMotion ? 0 : this.#windStrength;
     const camWindS = floorMod(ctx.view.ts0, TILES_PER_WIND_PERIOD) * TILE_BASE_M + ctx.view.s;
     const windOrigin = wrapWindOriginSU(camWindS, ctx.view.u, this.#windOrigin);
     this.#treeParamsData[0] = curWindTime;
@@ -2295,8 +2341,8 @@ export class TreePass implements RenderPass {
     s.packedPoolBuffer = packedPoolBuffer;
     s.poolGen = this.#poolGen;
     s.variantTableBuffer = variantTableBuffer;
-    s.windTimeS = floorMod(baseCtx.timeS, WIND_PERIOD_S);
-    s.windStrength = this.#windStrength;
+    s.windTimeS = this.#reducedMotion ? 0 : floorMod(baseCtx.timeS, WIND_PERIOD_S);
+    s.windStrength = this.#reducedMotion ? 0 : this.#windStrength;
     s.variantCount = variantCount;
     s.bucketHeightsM = this.#variantHeightsM;
     return s;

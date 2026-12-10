@@ -39,7 +39,9 @@ import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import impostorBakeWgsl from './impostor-bake.wgsl?raw';
 import {
   TREE_CULL_SHADER_WGSL,
+  TREE_IMPOSTOR_SHADER_F16_WGSL,
   TREE_IMPOSTOR_SHADER_WGSL,
+  TREE_MESH_SHADER_F16_WGSL,
   TREE_MESH_SHADER_WGSL,
   TreePass,
   type TreePassOptions,
@@ -56,10 +58,14 @@ afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
 });
 
-async function getWebGpuTier(): Promise<{ available: boolean; software: boolean }> {
+async function getWebGpuTier(): Promise<{ available: boolean; software: boolean; f16: boolean }> {
   const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
-  if (!adapter) return { available: false, software: false };
-  return { available: true, software: isSoftwareWebGpuAdapter(adapter) };
+  if (!adapter) return { available: false, software: false, f16: false };
+  return {
+    available: true,
+    software: isSoftwareWebGpuAdapter(adapter),
+    f16: adapter.features.has('shader-f16'),
+  };
 }
 
 function rendererSizeForTier(software: boolean): {
@@ -234,6 +240,10 @@ describe('TreePass (WebGPU)', () => {
     await assertCompiles(gpu.device, 'trees-cull', TREE_CULL_SHADER_WGSL);
     await assertCompiles(gpu.device, 'trees-mesh', TREE_MESH_SHADER_WGSL);
     await assertCompiles(gpu.device, 'trees-impostor', TREE_IMPOSTOR_SHADER_WGSL);
+    if (gpu.device.features.has('shader-f16')) {
+      await assertCompiles(gpu.device, 'trees-mesh.f16', TREE_MESH_SHADER_F16_WGSL);
+      await assertCompiles(gpu.device, 'trees-impostor.f16', TREE_IMPOSTOR_SHADER_F16_WGSL);
+    }
   }, 60_000);
 
   it('streams tiles and meshes, draws near/mid meshes and far impostors, and resets on ring change', async (t) => {
@@ -367,6 +377,21 @@ describe('TreePass (WebGPU)', () => {
       }
     }
     expect(movedPixels).toBeGreaterThan(Math.floor(20 * tierSize.areaScale));
+
+    // Reduced motion freezes wind sway byte-identical (0-px diff) without overwriting windStrength.
+    pass.setReducedMotion(true);
+    expect(pass.reducedMotion).toBe(true);
+    view.set({ ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0.06, fovRad: 1.2, timeS: 0 }, true);
+    r.frame();
+    const rm0 = await captureFrame(r);
+    view.set({ ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0.06, fovRad: 1.2, timeS: 2.1 }, true);
+    r.frame();
+    const rmLater = await captureFrame(r);
+    expect(rm0.rgba).toEqual(lit0.rgba);
+    expect(rmLater.rgba).toEqual(rm0.rgba);
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    expect(pass.usingF16).toBe(tier.f16);
 
     // Plate shadow dimming strictly lowers total frame brightness.
     pass.setWindStrength(0);
