@@ -16,6 +16,7 @@ alias tv4 = vec4<f32>;
 override TER_HAS_DETAIL: bool = true;
 override TER_HAS_SUPPRESS: bool = true;
 override TER_HAS_WINDOW_CUTOUT: bool = true;
+override TER_HAS_WATER: bool = true;
 
 const TERRAIN_HDR_CAP: f32 = 32.0;
 
@@ -165,8 +166,8 @@ fn resolveWaterSample(r: f32, waterLevel: f32, sw: vec3<f32>) -> vec3<f32> {
   return vec3<f32>(mix(clamped, floorH, suppressWater), effMask, r);
 }
 
-// Dry corners (`r >= waterLevel`) ignore suppression completely, so short-circuit before
-// computing tangent distance or `suppressWaterAtCorner` (#794).
+// Dry corners (`r >= waterLevel`) and dry buckets (`!TER_HAS_WATER`) ignore suppression completely,
+// short-circuiting before computing tangent distance or `suppressWaterAtCorner` (#794).
 fn resolveWaterCorner(
   r: f32,
   waterLevel: f32,
@@ -177,7 +178,7 @@ fn resolveWaterCorner(
   gy: i32,
   suppressBefore: f32,
 ) -> vec3<f32> {
-  if (r >= waterLevel) {
+  if (!TER_HAS_WATER || r >= waterLevel) {
     return vec3<f32>(r, 0.0, r);
   }
   let sw = suppressWaterAtCorner(originS, originU, stepM, gx, gy, waterLevel, suppressBefore);
@@ -564,8 +565,11 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
     }
     surface = mix(surface, parentSurface, morph);
   }
-  let sw = suppressWaterStateAt(ds, du, waterLevel - camH, suppressBefore);
-  let effectiveSuppress = sw.x * (1.0 - sw.y);
+  var effectiveSuppress: f32 = 0.0;
+  if (TER_HAS_WATER && TER_HAS_SUPPRESS) {
+    let sw = suppressWaterStateAt(ds, du, waterLevel - camH, suppressBefore);
+    effectiveSuppress = sw.x * (1.0 - sw.y);
+  }
 
   let h = surface.x;
 
@@ -600,7 +604,7 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   out.detailCoord =
     vec2<f32>(tile.atlasUvAndStep.w, tile.morphParams.w) + vec2<f32>(morphedNorm.x, sampleNormU) * edgeM;
   out.cylAndMorph = vec4<f32>(cosTheta, sinTheta, morph, effectiveSuppress);
-  let sBandCoord = frame.cameraRing.w * terrain.detail.z + ds * terrain.detail.w;
+  let sBandCoord = select(0.0, frame.cameraRing.w * terrain.detail.z + ds * terrain.detail.w, TER_HAS_WINDOW_CUTOUT);
   out.waterState = vec4<f32>(h - waterLevel, surface.y, surface.z - waterLevel, sBandCoord);
   out.layerInfo = vec2<u32>(layer, packedParent);
   return out;

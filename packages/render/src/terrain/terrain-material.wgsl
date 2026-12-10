@@ -1360,17 +1360,7 @@ fn evaluateTerrainSurfaceGrad(
   if (TER_HAS_SNOW && snowMask > 0.005) {
     let snowId = u32(clamp(surfaceMat.snowColor.a, 0.0, 15.0));
     let snowSt = surfaceMat.layerStats[snowId];
-    var sSnow = surfaceSamplePlanarTap(
-      snowId,
-      detailPosM,
-      posDx,
-      posDy,
-      macroN,
-      fineFade,
-      macroFade,
-      macroBlend,
-      snowSampleW,
-    );
+    var sSnow: SurfaceTap;
     if (TER_HAS_FINE && TER_HAS_TRIPLANAR && triFactor * 0.5 > 0.004 && snowSampleW >= 0.18) {
       sSnow = surfaceSampleLayer(
         snowId,
@@ -1380,6 +1370,18 @@ fn evaluateTerrainSurfaceGrad(
         macroN,
         triWeights,
         triFactor * 0.5,
+        fineFade,
+        macroFade,
+        macroBlend,
+        snowSampleW,
+      );
+    } else {
+      sSnow = surfaceSamplePlanarTap(
+        snowId,
+        detailPosM,
+        posDx,
+        posDy,
+        macroN,
         fineFade,
         macroFade,
         macroBlend,
