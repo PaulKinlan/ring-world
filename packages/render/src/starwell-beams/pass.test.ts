@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
+  isStarwellBeamInOneillWindow,
   MAX_STARWELL_BEAMS,
   packStarwellBeamsInto,
   STARWELL_BEAMS_STORAGE_FLOATS,
@@ -12,8 +13,11 @@ import {
   starwellKindToId,
 } from './beams.ts';
 import createStarwellBeamsPass, {
+  buildStarwellBeamsShaderWgsl,
   flag,
+  STARWELL_BEAMS_HDR_CAP,
   STARWELL_BEAMS_PASS_ORDER,
+  STARWELL_BEAMS_SHADER_F16_WGSL,
   STARWELL_BEAMS_SHADER_WGSL,
   type StarwellBeamsPass,
 } from './pass.ts';
@@ -352,18 +356,81 @@ describe('StarwellBeamsPass (CPU contracts, packing, guards & WGSL)', () => {
     expect(createdBuffers[1]?.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it('creates depthless and read-only depth pipelines sequentially via createSharedColorPipelines', async () => {
-    const ring = debugRing();
-    const { device, shaderCodes, pipelineDescs } = makeFakeDevice({ hasF16: true });
-    const pass = createStarwellBeamsPass() as StarwellBeamsPass;
-    await pass.init(device, ring);
+  it('creates depthless and read-only depth pipelines with shader-f16/f32 fallback, WGSL hygiene, and Option B glass exclusion', async () => {
+    expect(STARWELL_BEAMS_HDR_CAP).toBeLessThanOrEqual(1.45);
+    expect(STARWELL_BEAMS_SHADER_WGSL).not.toContain('enable f16;');
+    expect(STARWELL_BEAMS_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(buildStarwellBeamsShaderWgsl(true)).toBe(STARWELL_BEAMS_SHADER_F16_WGSL);
+    for (const wgsl of [STARWELL_BEAMS_SHADER_WGSL, STARWELL_BEAMS_SHADER_F16_WGSL]) {
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+      expect(wgsl).not.toMatch(/\b(fwidth|dpdx|dpdy)\s*\(/);
+      for (const m of wgsl.matchAll(
+        /\bsmoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
 
-    expect(shaderCodes[0]).not.toContain('enable f16;');
+    const ring = debugRing();
+    const {
+      device: f16Device,
+      shaderCodes: f16Codes,
+      pipelineDescs,
+    } = makeFakeDevice({ hasF16: true });
+    const passF16 = createStarwellBeamsPass() as StarwellBeamsPass;
+    await passF16.init(f16Device, ring);
+    expect(passF16.usingF16).toBe(true);
+    expect(f16Codes[0]).toContain('enable f16;');
     expect(pipelineDescs.length).toBe(2);
     expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
     expect(pipelineDescs[1]?.depthStencil?.depthCompare).toBe('always');
     expect(pipelineDescs[1]?.depthStencil?.depthWriteEnabled).toBe(false);
+    passF16.destroy();
+    expect(passF16.usingF16).toBe(false);
 
-    pass.destroy();
+    const { device: f32Device, shaderCodes: f32Codes } = makeFakeDevice({ hasF16: false });
+    const passF32 = createStarwellBeamsPass() as StarwellBeamsPass;
+    await passF32.init(f32Device, ring);
+    expect(passF32.usingF16).toBe(false);
+    expect(f32Codes[0]).not.toContain('enable f16;');
+    passF32.destroy();
+
+    // O'Neill Option B glass window exclusion for BOTH even (6) and odd (3) bands + reducedMotion time freeze.
+    for (const bands of [6, 3]) {
+      const cyl: RingSpec = {
+        ...ring,
+        radiusM: 3200,
+        circumferenceM: 20_480,
+        widthM: 24_000,
+        ends: 'caps',
+        bands,
+      };
+      const landPos = { ts0: 0, s: cyl.circumferenceM * (1 / 12), u: 0, h: -20 };
+      const winPos = { ts0: 0, s: cyl.circumferenceM * (3 / 12), u: 0, h: -20 };
+      expect(isStarwellBeamInOneillWindow(cyl, landPos, 24)).toBe(false);
+      expect(isStarwellBeamInOneillWindow(cyl, winPos, 24)).toBe(true);
+
+      const uOut = new Float32Array(STARWELL_BEAMS_UNIFORM_FLOATS);
+      const sOut = new Float32Array(STARWELL_BEAMS_STORAGE_FLOATS);
+      const packedCount = packStarwellBeamsInto(
+        uOut,
+        sOut,
+        [
+          { pos: landPos, radiusM: 24, heightM: 400, intensity: 1.0, kind: 'skylight' },
+          { pos: winPos, radiusM: 24, heightM: 400, intensity: 1.0, kind: 'biovent' },
+        ],
+        landPos,
+        cyl.circumferenceM,
+        45,
+        true,
+        [1, 0, 0],
+        [0, 0, 1],
+        0.9,
+        1.0,
+        cyl,
+      );
+      expect(packedCount).toBe(1);
+      expect(uOut[1]).toBe(0); // reducedMotion freezes timeS to exact 0
+    }
   });
 });

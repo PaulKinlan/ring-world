@@ -13,9 +13,19 @@ import type { StarwellBeamRenderInput } from './beams.ts';
 import createStarwellBeamsPass, {
   flag,
   STARWELL_BEAMS_PASS_ORDER,
+  STARWELL_BEAMS_SHADER_F16_WGSL,
   STARWELL_BEAMS_SHADER_WGSL,
   type StarwellBeamsPass,
 } from './pass.ts';
+
+function maxByteDiff(a: Uint8Array, b: Uint8Array): number {
+  let maxD = 0;
+  for (let i = 0; i < a.length; i++) {
+    const d = Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+    if (d > maxD) maxD = d;
+  }
+  return maxD;
+}
 
 function sumRgb(rgba: Uint8Array): number {
   let total = 0;
@@ -233,6 +243,15 @@ describe('StarwellBeamsPass GPU (WebGPU Metal 3)', () => {
     expect(occCoalPass.lastSkipReason).toBe('ok');
     expect(sumRgb(occCoalFrame.rgba)).toBe(0);
 
+    // 9b. reducedMotion freezes drifting cavern dust motes & beam sway to exact 0-byte diff across +60 s.
+    pass.setReducedMotion(true);
+    view.set({ ts0: 0, s: 0, u: 0, h: 45, yaw: 0, pitch: 0.08, fovRad: 1.1, timeS: 10 }, true);
+    const rmA = await captureFrame(r);
+    view.set({ ts0: 0, s: 0, u: 0, h: 45, yaw: 0, pitch: 0.08, fovRad: 1.1, timeS: 70 }, true);
+    const rmB = await captureFrame(r);
+    expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    pass.setReducedMotion(false);
+
     const frameBudget = await measureBudget(
       async () => {
         await captureFrame(r);
@@ -253,8 +272,12 @@ describe('StarwellBeamsPass GPU (WebGPU Metal 3)', () => {
 
     const isSoftware = isSoftwareWebGpuAdapter(adapter);
     const hasTs = adapter.features.has('timestamp-query');
+    const hasF16 = adapter.features.has('shader-f16');
+    const requiredFeatures: GPUFeatureName[] = [];
+    if (hasTs) requiredFeatures.push('timestamp-query');
+    if (hasF16) requiredFeatures.push('shader-f16');
     const device = await adapter.requestDevice(
-      hasTs ? { requiredFeatures: ['timestamp-query'] } : {},
+      requiredFeatures.length > 0 ? { requiredFeatures } : {},
     );
     const ring = debugRing();
     const pass = createStarwellBeamsPass() as StarwellBeamsPass;
@@ -301,6 +324,11 @@ describe('StarwellBeamsPass GPU (WebGPU Metal 3)', () => {
       const f32Mod = device.createShaderModule({ code: STARWELL_BEAMS_SHADER_WGSL });
       const f32Info = await f32Mod.getCompilationInfo();
       expect(f32Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+      if (hasF16) {
+        const f16Mod = device.createShaderModule({ code: STARWELL_BEAMS_SHADER_F16_WGSL });
+        const f16Info = await f16Mod.getCompilationInfo();
+        expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+      }
 
       await pass.init(device, ring);
 
@@ -433,7 +461,7 @@ describe('StarwellBeamsPass GPU (WebGPU Metal 3)', () => {
           const p95 =
             samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
           console.info(
-            `[starwell-beams metal3 ${width}x${height}] sw=${isSoftware} p50=${p50.toFixed(4)}ms p95=${p95.toFixed(4)}ms (n=${samplesMs.length})`,
+            `[starwell-beams metal3 ${width}x${height}] f16=${pass.usingF16} sw=${isSoftware} p50=${p50.toFixed(4)}ms p95=${p95.toFixed(4)}ms (n=${samplesMs.length})`,
           );
           // Hardware Metal 3 real 1080p budget <= 0.15 ms; Rule-9 10x CI cap = 1.5 ms (software 25.0 ms at 320x180).
           expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.5);

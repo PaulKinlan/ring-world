@@ -1,6 +1,7 @@
 // Deterministic Starwell optical beam coordinate packing & constants
 // (`?flags=starwell-beams`, order 356, Refs #736). Zero GPU API dependencies.
-import { deltaPosS, PASS_ORDER, type RingPos } from '@arcward/core';
+import { absS, deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 export const STARWELL_BEAMS_FLAG = 'starwell-beams';
 export const STARWELL_BEAMS_PASS_ORDER = PASS_ORDER.clouds + 46; // 356, < PASS_ORDER.resolve (800)
@@ -67,6 +68,30 @@ export function starwellKindToId(kind: unknown): number {
   return 0;
 }
 
+const WINDOW_STRIP_MARGIN = 0.015;
+
+/**
+ * True when `pos` (or its `+-radiusM` circumferential footprint) falls inside an O'Neill Option B
+ * recessed glass window strip (normalizes even `6` and odd `3` band counts -> `3L+3W`).
+ */
+export function isStarwellBeamInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Readonly<RingPos>,
+  radiusM = 0,
+): boolean {
+  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!Number.isFinite(circ) || !(circ > 0)) return false;
+  const absSM = absS(pos);
+  if (!Number.isFinite(absSM)) return false;
+  const margin = WINDOW_STRIP_MARGIN + Math.max(0, radiusM) / circ;
+  const sNorm = floorMod(absSM, circ) / circ;
+  if (isOneillWindowStrip(ring, sNorm)) return true;
+  if (isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))) return true;
+  if (isOneillWindowStrip(ring, floorMod(sNorm - margin, 1))) return true;
+  return false;
+}
+
 /**
  * Packs up to `MAX_STARWELL_BEAMS` optical shafts in float64-wrapped ring coordinates without
  * heap allocation, returning active beam instance count (`0` when empty or vacuum).
@@ -83,6 +108,7 @@ export function packStarwellBeamsInto(
   camUp: readonly [number, number, number],
   skyLight: number,
   airDensity: number,
+  ring?: RingSpec | null,
 ): number {
   if (
     uniformOut.length < STARWELL_BEAMS_UNIFORM_FLOATS ||
@@ -103,9 +129,10 @@ export function packStarwellBeamsInto(
     return 0;
   }
 
-  const safeTime = cleanFinite(timeS, 0);
+  const safeTime = reducedMotion ? 0 : cleanFinite(timeS, 0);
   const safeSky = clamp(skyLight, 0, 1.5);
   const pulseHz = reducedMotion ? 0 : Math.min(0.22, STARWELL_BEAMS_WCAG_MAX_PULSE_HZ);
+  const checkOneillWindow = Boolean(ring && windowBandPairCount(ring) > 0);
 
   let count = 0;
   const limit = Math.min(beams.length, MAX_STARWELL_BEAMS);
@@ -113,10 +140,12 @@ export function packStarwellBeamsInto(
     const b = beams[i];
     if (!b?.pos) continue;
 
+    const radiusM = clamp(cleanFinite(b.radiusM, 18), 4, 240);
+    if (checkOneillWindow && isStarwellBeamInOneillWindow(ring, b.pos, radiusM)) continue;
+
     const ds = deltaPosS(viewPos, b.pos, circumferenceM);
     const du = cleanFinite(b.pos.u - cleanFinite(viewPos.u, 0), 0);
     const baseH = clamp(cleanFinite(b.pos.h, 0), -5000, 12000);
-    const radiusM = clamp(cleanFinite(b.radiusM, 18), 4, 240);
     const heightM = clamp(cleanFinite(b.heightM, 420), 20, 4500);
     const intensity = clamp(cleanFinite(b.intensity, 0.8), 0, 1.5);
     if (!Number.isFinite(ds) || intensity <= 0.02) continue;

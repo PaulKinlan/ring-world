@@ -2,7 +2,11 @@
 // (`?flags=starwell-beams`, order 356, Refs #736).
 // Prepended with FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 
+alias swf16 = f32;
+alias swvec3 = vec3<f32>;
+
 const SW_TWO_PI: f32 = 6.283185307179586;
+const SW_HDR_CAP: f32 = 1.45;
 
 struct StarwellUniforms {
   // x: active count, y: timeS, z: reducedMotion (0 or 1), w: pulseHz (<= 0.25 Hz)
@@ -151,6 +155,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   return out;
 }
 
+fn swMoteHash(cell: vec2<f32>) -> f32 {
+  let h = fract(sin(dot(cell, vec2<f32>(127.1, 311.7))) * 43758.5453123);
+  return h;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let u2 = in.uv.x * in.uv.x;
@@ -169,12 +178,42 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let v = clamp(in.uv.y, 0.0, 1.0);
-  let outerHalo = (1.0 - u2) * (1.0 - u2);
-  let innerCore = max(0.0, 1.0 - u2 * 3.5);
-  let radial = outerHalo * 0.65 + innerCore * innerCore * 0.75;
-  let bottomFade = smoothstep(0.0, 0.08, v);
-  let topFade = 1.0 - smoothstep(0.35, 1.0, v);
-  let striation = 0.82 + 0.18 * sin(in.uv.x * 4.0 * 3.14159265 + in.phase * 0.5);
-  let energy = radial * bottomFade * (topFade * topFade) * striation;
-  return vec4<f32>(in.color * energy, 0.0);
+  let u2H = swf16(u2);
+  let oneMinusU2 = swf16(1.0) - u2H;
+  let outerHalo = oneMinusU2 * oneMinusU2;
+  let innerCore = max(swf16(0.0), swf16(1.0) - u2H * swf16(3.5));
+  let radial = outerHalo * swf16(0.65) + innerCore * innerCore * swf16(0.75);
+  let bottomFade = swf16(smoothstep(0.0, 0.08, v));
+  let topFade = swf16(1.0 - smoothstep(0.35, 1.0, v));
+  let striation = swf16(0.82 + 0.18 * sin(in.uv.x * 4.0 * 3.14159265 + in.phase * 0.5));
+  var energy = radial * bottomFade * (topFade * topFade) * striation;
+
+  // Floating cavern dust-mote sparkle drifting calmly upward inside the illuminated shaft core
+  // (frozen to exact 0-byte motion when reducedMotion sets sw.info.y = 0 and sw.info.z > 0.5).
+  if (u2 < 0.55 && v > 0.04 && v < 0.90) {
+    let driftTime = select(sw.info.y * 0.18, 0.0, sw.info.z > 0.5);
+    let moteCoord = vec2<f32>(in.uv.x * 7.5 + in.phase * 0.35, v * 26.0 - driftTime);
+    let cellId = floor(moteCoord);
+    let cellF = fract(moteCoord) - vec2<f32>(0.5);
+    let seed = swMoteHash(cellId);
+    if (seed > 0.72) {
+      let jitter = vec2<f32>(swMoteHash(cellId + vec2<f32>(19.3, 7.1)) - 0.5, seed - 0.86) * 0.45;
+      let d2 = dot(cellF - jitter, cellF - jitter);
+      if (d2 < 0.045) {
+        let twinkle = select(
+          0.72 + 0.28 * sin(sw.info.y * 1.1 + seed * SW_TWO_PI),
+          0.85,
+          sw.info.z > 0.5,
+        );
+        let moteSpot = swf16(1.0 - smoothstep(0.002, 0.045, d2));
+        let coreGate = swf16(1.0 - smoothstep(0.20, 0.55, u2));
+        energy += moteSpot * coreGate * bottomFade * topFade * swf16(0.42 * twinkle);
+      }
+    }
+  }
+
+  let rawRgb = vec3<f32>(swvec3(in.color) * energy);
+  let peak = max(rawRgb.r, max(rawRgb.g, rawRgb.b));
+  let clampedRgb = select(rawRgb, rawRgb * (SW_HDR_CAP / peak), peak > SW_HDR_CAP);
+  return vec4<f32>(clampedRgb, 0.0);
 }
