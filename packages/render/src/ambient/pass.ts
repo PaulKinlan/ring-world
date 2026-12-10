@@ -628,11 +628,12 @@ export class AmbientPass implements RenderPass {
 
     const groupsX = (halfW + 7) >> 3;
     const groupsY = (halfH + 7) >> 3;
+    const gtaoGroupsY = (halfH + 31) >> 5;
     const cpass = ctx.encoder.beginComputePass(this.#computePassDesc);
     try {
       cpass.setPipeline(this.#gtaoPipeline);
       cpass.setBindGroup(0, gtaoBgs[curr]);
-      cpass.dispatchWorkgroups(groupsX, groupsY);
+      cpass.dispatchWorkgroups(groupsX, gtaoGroupsY);
       cpass.setPipeline(this.#denoisePipeline);
       cpass.setBindGroup(0, denoiseBgs[curr]);
       cpass.dispatchWorkgroups((halfW + 15) >> 4, groupsY);

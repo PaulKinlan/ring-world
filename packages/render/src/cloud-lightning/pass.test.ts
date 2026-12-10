@@ -684,4 +684,44 @@ describe('CloudLightningPass', () => {
     expect(maxSkew).toBeGreaterThan(0.2);
     expect(minSkew).toBeLessThan(-0.2);
   });
+
+  it('supports sync createRenderPipeline fallback and skips malformed standalone frames with zero writeBuffer calls', async () => {
+    const base = makeFakeDevice({ f16: false });
+    const syncDevice = {
+      ...base.device,
+      createRenderPipelineAsync: undefined,
+      createRenderPipeline: () =>
+        ({ label: 'cloud-lightning-sync' }) as unknown as GPURenderPipeline,
+    } as unknown as GPUDevice;
+
+    const pass = new CloudLightningPass();
+    await pass.init(syncDevice, makeRing());
+    pass.setDebugOverride({ skyLight: 0.08, sunVisible: 0.0, stormActivity: 0.9 });
+
+    const missingViews = makeFakeContext({
+      width: 1280,
+      height: 720,
+      sharedDepth: false,
+      sharedReadOnlyDepth: false,
+    });
+    (missingViews.ctx as unknown as { colorView?: GPUTextureView }).colorView = undefined;
+    pass.encode(missingViews.ctx);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(base.writes.length).toBe(0);
+    expect(missingViews.standaloneDraws.length).toBe(0);
+
+    const viewlessCoalesced = makeFakeContext({
+      width: 1280,
+      height: 720,
+      sharedDepth: false,
+      sharedReadOnlyDepth: true,
+    });
+    (viewlessCoalesced.ctx as unknown as { colorView?: GPUTextureView }).colorView = undefined;
+    (viewlessCoalesced.ctx as unknown as { depthView?: GPUTextureView }).depthView = undefined;
+    pass.encode(viewlessCoalesced.ctx);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastCoalesced).toBe(true);
+    expect(viewlessCoalesced.sharedDraws.length).toBe(1);
+    pass.destroy();
+  });
 });
