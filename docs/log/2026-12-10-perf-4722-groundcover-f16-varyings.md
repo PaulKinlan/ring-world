@@ -30,7 +30,21 @@ Scope: `groundcover.wgsl`, `pass.ts`, `pass.test.ts`, and this log only. There a
 - `pnpm --filter @arcward/render exec tsc --noEmit -p tsconfig.json`: clean
 - `pnpm --filter @arcward/render exec vitest run --project node src/groundcover/`: `4/4` files, `34/34` tests
 
-### Pending `[gpu-lock]` checks (Apple Metal 3)
-- `src/groundcover/pass.browser.test.ts` on real Metal 3 (`shader-f16` pipeline compile + golden)
-- Paired ABA `pnpm bench` on `macbook-coastal-high` + `great-forest-walk` (`gpu.prepass`, `gpu.terrain`, `gpu.groundcover`, `gpu.frame`)
-- Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on the final commit merged with `origin/main`
+### Apple Metal 3 `[gpu-lock]` results: NEGATIVE, do not merge as a perf change
+
+- **Correctness passes.** `src/groundcover/pass.browser.test.ts` gives `11/11` on real Metal 3 (golden frame, Prepass `depthCompare: 'equal'` parity, reducedMotion freeze, Option B exclusion), with `0` WebGPU errors. The first attempt lost the browser connection mid-file (`9/11`). Re-runs on both `origin/main` and the branch passed `11/11`, so that was environmental. The near-field test's ~5.4 s wall time is the same on both refs.
+- **Performance gets worse.** Paired bench, 5 runs per side, alternating branch/main in both orders (`--headless`, runs 1–2 at 4 s, runs 3–5 at 6 s), `0` errors:
+
+| Scene | Metric | `origin/main` median | branch median | Δ | branch faster |
+| --- | --- | --- | --- | --- | --- |
+| `macbook-coastal-high` | `gpu.prepass` | 1.528 ms | 1.530 ms | +0.1% | 2/5 pairs |
+| `macbook-coastal-high` | `gpu.terrain` | 3.082 ms | 3.186 ms | +3.4% | 1/5 |
+| `macbook-coastal-high` | `gpu.frame` | 7.234 ms | 8.428 ms | +16.5% | 1/5 |
+| `great-forest-walk` | `gpu.prepass` | 0.393 ms | 0.476 ms | +21.1% | 1/5 |
+| `great-forest-walk` | `gpu.terrain` | 1.141 ms | 1.272 ms | +11.5% | 2/5 |
+| `great-forest-walk` | `gpu.frame` | 2.281 ms | 2.488 ms | +9.1% | 1/5 |
+
+  The untouched `gpu.resolve` also drifts (+2–6%), so part of this is thermal/DVFS noise. Still, the branch wins at most 2 of 5 pairs on every metric, and `gpu.terrain/gpu.resolve` rises +8.9% on `great-forest-walk`. Nothing supports a speedup.
+- **Likely cause (not profiled).** Grass is vertex- and triangle-heavy with a short fragment shader. Packing only saves interpolant storage. Meanwhile it adds `f32 -> f16` conversions per vertex and `f16 -> f32` widening per fragment (`nrmIn`/`colIn`/`shadingIn`) in front of `f32` lighting. On Apple's TBDR GPUs the 40 B -> 20 B interpolant cut does not pay for those conversions here.
+- **Measurement caveat (`#4730`, found by `@render-trees` in `#11684`).** `gpu.prepass` currently also counts groundcover scatter compute and tree cull/bake work, so prepass-only deltas cannot be read cleanly until `#4730` lands.
+- **Recommendation.** Do not merge `#4726` as a perf PR. Re-measure after `#4730` if wanted, or try a variant that keeps the fragment lighting in `gcf16` end to end (no widening). Treat any other "pack varyings to f16" slice (for example `#4727` trees) with the same suspicion until a paired bench proves it.
