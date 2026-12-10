@@ -4,6 +4,8 @@ import {
   classifyMetric,
   FRAME_INTERVAL_METRIC,
   frameMetric,
+  GPU_FRAME_METRIC,
+  GPU_SPAN_METRIC,
   gpuPassMetric,
   memMetric,
   renderPhaseMetric,
@@ -74,14 +76,18 @@ describe('shared metric names', () => {
   it('never takes a whole-thread name from the wrong thread for a phase or a pass', () => {
     expect(classifyMetric('hist', tickMetric('render'), 'main')).toBeNull();
     expect(classifyMetric('hist', 'render.tick', 'render')?.group).toBe('thread');
-    expect(classifyMetric('hist', 'gpu.frame', 'render')).toBeNull();
+    expect(classifyMetric('hist', 'gpu.tick', 'render')).toBeNull();
   });
 
-  it('refuses reserved or empty render phase names', () => {
+  it('refuses reserved or empty render phase and GPU pass names', () => {
     expect(() => renderPhaseMetric('frame')).toThrow(RangeError);
     expect(() => renderPhaseMetric('tick')).toThrow(RangeError);
+    expect(() => renderPhaseMetric('interval')).toThrow(RangeError);
+    expect(() => renderPhaseMetric('gpu_span')).toThrow(RangeError);
     expect(() => renderPhaseMetric('')).toThrow(RangeError);
     expect(() => gpuPassMetric('frame')).toThrow(RangeError);
+    expect(() => gpuPassMetric('tick')).toThrow(RangeError);
+    expect(() => gpuPassMetric('')).toThrow(RangeError);
     expect(renderPhaseMetric('frame-setup')).toBe('render.frame-setup');
   });
 
@@ -105,5 +111,29 @@ describe('shared metric names', () => {
     expect(classifyMetric('count', FRAME_INTERVAL_METRIC, 'render')).toBeNull();
     // The name is taken, so no render phase may use it.
     expect(() => renderPhaseMetric('interval')).toThrow(RangeError);
+  });
+
+  it('classifies whole-frame GPU metrics under the GPU budget on the render thread only', () => {
+    expect(GPU_FRAME_METRIC).toBe('gpu.frame');
+    expect(GPU_SPAN_METRIC).toBe('render.gpu_span');
+
+    expect(classifyMetric('hist', GPU_FRAME_METRIC, 'render')).toEqual({
+      group: 'thread',
+      budget: 'gpu',
+    });
+    expect(classifyMetric('hist', GPU_SPAN_METRIC, 'render')).toEqual({
+      group: 'thread',
+      budget: 'gpu',
+    });
+
+    // Only the render thread submits GPU work, and both are histograms, not counters.
+    expect(classifyMetric('hist', GPU_FRAME_METRIC, 'main')).toBeNull();
+    expect(classifyMetric('hist', GPU_SPAN_METRIC, 'main')).toBeNull();
+    expect(classifyMetric('count', GPU_FRAME_METRIC, 'render')).toBeNull();
+    expect(classifyMetric('count', GPU_SPAN_METRIC, 'render')).toBeNull();
+
+    // Neither name is ever classified as an individual pass or render CPU phase.
+    expect(classifyMetric('hist', GPU_FRAME_METRIC, 'render')?.group).not.toBe('gpuPass');
+    expect(classifyMetric('hist', GPU_SPAN_METRIC, 'render')?.group).not.toBe('renderPhase');
   });
 });
