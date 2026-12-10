@@ -32,9 +32,9 @@ import {
   PROBE_WATERFALL_WASM_MIN_SEGS,
 } from './probe-wasm/index.ts';
 import {
-  getGeneratorFeatureProfile,
   isFeatureInOneillOptionBWindow,
   resolveFeatureOptionBBandPairs,
+  resolveFeatureProfileForSpec,
 } from './profiles.ts';
 import {
   evalBaseHeightAbsWasm,
@@ -532,7 +532,7 @@ export function analyseStencil(
     0.24 * (Number.isFinite(contrastNorm) ? contrastNorm : 0) +
     0.2 * safeShapeSignal +
     0.18 * rarity;
-  const featureProfile = getGeneratorFeatureProfile(ctx.spec.generator);
+  const featureProfile = resolveFeatureProfileForSpec(ctx.spec);
   const kindBias = featureProfile ? (featureProfile.kindBias[kind] ?? 0) : 0;
   const baseScore = featureProfile
     ? clamp(0.12 + 0.86 * combined + kindBias, 0.12, 0.98)
@@ -1076,7 +1076,7 @@ export function scoreShoreFeature(
     0.22 * headlandScore +
     0.1 * reliefScore +
     0.08 * matScore;
-  const featureProfile = getGeneratorFeatureProfile(ctx.spec.generator);
+  const featureProfile = resolveFeatureProfileForSpec(ctx.spec);
   const shoreBias = featureProfile ? (featureProfile.kindBias.shore ?? 0) : 0;
   return featureProfile
     ? clamp(0.24 + 0.71 * combined + shoreBias, 0.24, 0.95)
