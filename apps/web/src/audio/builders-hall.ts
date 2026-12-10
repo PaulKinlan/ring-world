@@ -14,6 +14,7 @@ import {
   tilesAround,
 } from '@arcward/core';
 import type { CaveEntrance, CaveSample, RingContext, TransitStation } from '@arcward/worldgen';
+import { isOneillOptionBWindowStrip, safeSNorm } from './world-probe.ts';
 
 const MODEL_SITE_TILE_LEVEL = 2;
 const STATION_SCAN_RADIUS_M = 180;
@@ -317,11 +318,35 @@ export function computeBuildersHallResonance(input: BuildersHallProbeInput): num
     return 0;
   }
 
-  if (!queries || typeof queries !== 'object' || Array.isArray(queries)) return 0;
-  if (cache) resetCacheIfRingChanged(cache, spec);
-
   const circ = spec.circumferenceM;
   let maxResonance = 0;
+
+  // 0. Closed O'Neill cylinder architectural hull reflections: hemispherical axial end-cap
+  // bulkheads (`|u| -> widthM / 2`) and Option B structural glass-strip mullions near ground.
+  if (spec.ends === 'caps') {
+    const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 0;
+    if (halfW > 0) {
+      const distToCapM = Math.max(0, halfW - Math.abs(pos.u));
+      const capContrib = 0.72 * smoothFalloff(distToCapM, 35, 260);
+      if (capContrib > maxResonance) maxResonance = capContrib;
+    }
+    if (Number.isFinite(circ) && circ > 0) {
+      const sNorm = safeSNorm(pos.ts0, pos.s, circ);
+      if (isOneillOptionBWindowStrip(spec, sNorm)) {
+        const agl =
+          input.groundH !== undefined && Number.isFinite(input.groundH)
+            ? Math.max(0, h - input.groundH)
+            : Math.max(0, h);
+        const windowContrib = 0.52 * smoothFalloff(agl, 6, 48);
+        if (windowContrib > maxResonance) maxResonance = windowContrib;
+      }
+    }
+  }
+
+  if (!queries || typeof queries !== 'object' || Array.isArray(queries)) {
+    return clamp01(maxResonance);
+  }
+  if (cache) resetCacheIfRingChanged(cache, spec);
 
   // 1. Model-site ruins & monumental builder stations in the cached local 256 m tile neighborhood.
   const sites = refreshSiteNeighborhood(spec, pos, queries, cache);

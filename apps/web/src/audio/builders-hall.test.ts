@@ -243,4 +243,66 @@ describe('builders-hall acoustic proximity probe (#1750)', () => {
       } as unknown as Parameters<typeof computeBuildersHallResonance>[0]),
     ).toBe(0);
   });
+
+  it("computes O'Neill cylinder axial end-cap dome & Option B glass-strip hull resonance while staying strict 0 in vacuum", () => {
+    const openSpec = ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec;
+    const cylSpec = {
+      ...openSpec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+      circumferenceM: 24_576,
+      widthM: 20_000,
+    };
+
+    // Mid-cylinder on Land Strip (sNorm = 0.08 -> phase 0.24 < 0.5, u = 0) with no structures -> 0.
+    expect(
+      computeBuildersHallResonance({
+        spec: cylSpec,
+        pos: { ts0: 0, s: 0.08 * cylSpec.circumferenceM, u: 0, h: 1.7 },
+        groundH: 0,
+      }),
+    ).toBe(0);
+
+    // Mid-cylinder on Option B Glass Strip (sNorm = 0.25 -> phase 0.75 >= 0.5) near floor -> glass hull resonance (~0.52), fading at altitude.
+    const onGlassLow = computeBuildersHallResonance({
+      spec: cylSpec,
+      pos: { ts0: 0, s: 0.25 * cylSpec.circumferenceM, u: 0, h: 2 },
+      groundH: 0,
+    });
+    const onGlassHigh = computeBuildersHallResonance({
+      spec: cylSpec,
+      pos: { ts0: 0, s: 0.25 * cylSpec.circumferenceM, u: 0, h: 65 },
+      groundH: 0,
+    });
+    expect(onGlassLow).toBeCloseTo(0.52, 2);
+    expect(onGlassHigh).toBe(0);
+
+    // Approaching hemispherical axial end-cap bulkhead (|u| = 9,980 m of 10,000 m half-width) -> strong metallic dome resonance (~0.72).
+    const nearEndCap = computeBuildersHallResonance({
+      spec: cylSpec,
+      pos: { ts0: 0, s: 0.08 * cylSpec.circumferenceM, u: 9_980, h: 12 },
+      groundH: 0,
+    });
+    expect(nearEndCap).toBeCloseTo(0.72, 2);
+
+    // Same coordinates on an open ring (`ends !== 'caps'`) do NOT trigger cylinder end-cap/glass resonance.
+    expect(
+      computeBuildersHallResonance({
+        spec: { ...openSpec, circumferenceM: 24_576, widthM: 20_000 },
+        pos: { ts0: 0, s: 0.25 * 24_576, u: 9_980, h: 2 },
+        groundH: 0,
+      }),
+    ).toBe(0);
+
+    // Strict 0 in vacuum (`airDensity: 0`) even at end-cap bulkhead and on glass strips.
+    expect(
+      computeBuildersHallResonance({
+        spec: cylSpec,
+        pos: { ts0: 0, s: 0.25 * cylSpec.circumferenceM, u: 9_980, h: 2 },
+        airDensity: 0,
+        groundH: 0,
+      }),
+    ).toBe(0);
+  });
 });
