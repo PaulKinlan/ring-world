@@ -281,6 +281,7 @@ export class TransitRidePass implements RenderPass {
       })
       .catch(() => {})
       .finally(() => {
+        if (gen !== this.#initGen) return;
         this.#pendingSpecCount = Math.max(0, this.#pendingSpecCount - 1);
         this.#notifySpecWaiters();
       });

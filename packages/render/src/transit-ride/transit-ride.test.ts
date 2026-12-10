@@ -728,4 +728,95 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     expect(pass.lastUsedF16).toBe(false);
     expect(pass.lastUploadedBytes).toBe(0);
   });
+
+  it('ignores stale-generation specialized pipeline .finally() across destroy() -> init()', async () => {
+    const { device, raw } = makeMockDevice();
+    let specWave = 0;
+    let releaseGen1!: () => void;
+    let releaseGen2!: () => void;
+    const gen1Gate = new Promise<void>((resolve) => {
+      releaseGen1 = resolve;
+    });
+    const gen2Gate = new Promise<void>((resolve) => {
+      releaseGen2 = resolve;
+    });
+    let gen1Calls = 0;
+    let gen2Calls = 0;
+
+    (raw as unknown as Record<string, unknown>).createRenderPipelineAsync = vi.fn(
+      async (desc: GPURenderPipelineDescriptor) => {
+        if (desc.fragment?.constants) {
+          if (specWave === 1) {
+            gen1Calls++;
+            await gen1Gate;
+            return { label: 'stale-gen1' } as unknown as GPURenderPipeline;
+          }
+          gen2Calls++;
+          await gen2Gate;
+          return { label: 'fresh-gen2' } as unknown as GPURenderPipeline;
+        }
+        return { label: 'base' } as unknown as GPURenderPipeline;
+      },
+    );
+
+    const pass = new TransitRidePass();
+    await pass.init(device, debugRing());
+    pass.setRideTelemetry(sampleRide({ isRimExpress: false }));
+
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const ctx = {
+      frame: 1,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring: debugRing(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+    } as unknown as HifiFrameContext;
+
+    // Gen 1 triggers specialized warmup (pending === 1).
+    specWave = 1;
+    pass.encode(ctx);
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    expect(gen1Calls).toBeGreaterThan(0);
+
+    // Device lost / destroy() -> init() starts Gen 2 while Gen 1 promise is still in flight.
+    pass.destroy();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    await pass.init(device, debugRing());
+    specWave = 2;
+    pass.encode(ctx);
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    expect(gen2Calls).toBeGreaterThan(0);
+
+    let gen2Done = false;
+    const waitGen2 = pass.waitForPendingPipelines().then(() => {
+      gen2Done = true;
+    });
+
+    // Settling the stale Gen 1 warmup MUST NOT decrement Gen 2's pending count or wake waitGen2!
+    releaseGen1();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    expect(gen2Done).toBe(false);
+
+    // Settling Gen 2 completes the waiter cleanly.
+    releaseGen2();
+    await waitGen2;
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(gen2Done).toBe(true);
+    pass.destroy();
+  });
 });
