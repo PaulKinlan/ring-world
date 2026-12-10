@@ -20,6 +20,7 @@ export {
   defaultSlotDir,
   isCiEnv,
   isPidAlive,
+  MAX_BROWSER_SLOTS,
   type SlotLease,
 } from './browser-slots.ts';
 export {

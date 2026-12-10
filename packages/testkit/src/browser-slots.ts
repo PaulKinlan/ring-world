@@ -22,6 +22,15 @@ import { join } from 'node:path';
 /** Default max concurrent Chromium browser test instances per host across all processes. */
 export const DEFAULT_BROWSER_SLOTS = 3;
 
+/** Hard upper bound on slot pool size so malformed env/options cannot spin indefinitely. */
+export const MAX_BROWSER_SLOTS = 64;
+
+/** Maximum length of a lock file prefix. */
+const MAX_SLOT_PREFIX_CHARS = 64;
+
+/** Maximum byte/character length parsed from a single slot lock file. */
+const MAX_LOCK_PAYLOAD_CHARS = 4096;
+
 /**
  * Default max concurrent Chromium browser test instances on CI runners (`CI=true`).
  * Paired with `CI_BROWSER_MAX_WORKERS = 1`, this bounds total concurrent SwiftShader tabs
@@ -100,13 +109,41 @@ interface LockPayload {
  * runs and unit tests; `turbo.json` strips non-pass-through env vars unless listed in
  * `globalPassThroughEnv` (tracked separately from this `packages/testkit`-scoped change).
  */
+function ownEnvString(
+  env: Record<string, string | undefined> | null | undefined,
+  key: string,
+): string {
+  if (!env || typeof env !== 'object' || Array.isArray(env) || !Object.hasOwn(env, key)) {
+    return '';
+  }
+  const value = env[key];
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function sanitizeSlotPrefix(raw: unknown, fallback = 'slot'): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_SLOT_PREFIX_CHARS ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('..')
+  ) {
+    return fallback;
+  }
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return fallback;
+  }
+  return trimmed;
+}
+
 export function defaultSlotDir(
   env: Record<string, string | undefined> = process.env,
   platform: string = process.platform,
 ): string {
-  const e = env && typeof env === 'object' ? env : {};
-  const override =
-    typeof e.ARCWARD_BROWSER_SLOT_DIR === 'string' ? e.ARCWARD_BROWSER_SLOT_DIR.trim() : '';
+  const override = ownEnvString(env, 'ARCWARD_BROWSER_SLOT_DIR');
   if (override) return override;
   if (platform === 'win32') {
     return join(tmpdir(), 'arcward-testkit-browser-slots');
@@ -117,8 +154,7 @@ export function defaultSlotDir(
 
 /** True when running under a CI environment (`CI` set and not `'0'` or `'false'`). */
 export function isCiEnv(env: Record<string, string | undefined> = process.env): boolean {
-  const e = env && typeof env === 'object' ? env : {};
-  const raw = typeof e.CI === 'string' ? e.CI.trim().toLowerCase() : '';
+  const raw = ownEnvString(env, 'CI').toLowerCase();
   return Boolean(raw && raw !== '0' && raw !== 'false');
 }
 
@@ -127,13 +163,12 @@ export function isCiEnv(env: Record<string, string | undefined> = process.env): 
  * `CI_BROWSER_SLOTS` on CI (`CI=true`) or `DEFAULT_BROWSER_SLOTS` locally.
  */
 export function defaultBrowserSlots(env: Record<string, string | undefined> = process.env): number {
-  const e = env && typeof env === 'object' ? env : {};
-  const fallback = isCiEnv(e) ? CI_BROWSER_SLOTS : DEFAULT_BROWSER_SLOTS;
-  const raw = typeof e.ARCWARD_BROWSER_SLOTS === 'string' ? e.ARCWARD_BROWSER_SLOTS.trim() : '';
-  if (!raw) return fallback;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
-  return parsed;
+  const fallback = isCiEnv(env) ? CI_BROWSER_SLOTS : DEFAULT_BROWSER_SLOTS;
+  const raw = ownEnvString(env, 'ARCWARD_BROWSER_SLOTS');
+  if (!raw || !/^[1-9]\d*$/.test(raw)) return fallback;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return fallback;
+  return Math.min(MAX_BROWSER_SLOTS, parsed);
 }
 
 /**
@@ -152,12 +187,16 @@ export function isPidAlive(pid: number): boolean {
 }
 
 function parseLockPayload(raw: string): LockPayload | null {
-  if (!raw) return null;
+  if (!raw || raw.length > MAX_LOCK_PAYLOAD_CHARS) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<LockPayload> | null;
     if (
       parsed &&
       typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      Object.hasOwn(parsed, 'pid') &&
+      Object.hasOwn(parsed, 'acquiredAt') &&
+      Object.hasOwn(parsed, 'token') &&
       typeof parsed.pid === 'number' &&
       Number.isInteger(parsed.pid) &&
       parsed.pid > 0 &&
@@ -196,7 +235,13 @@ function isLockStale(
   if (!payload) {
     return currentTime - mtimeMs >= EMPTY_LOCK_GRACE_MS;
   }
-  if (!pidAlive(payload.pid)) {
+  let alive = true;
+  try {
+    alive = Boolean(pidAlive(payload.pid));
+  } catch {
+    alive = true;
+  }
+  if (!alive) {
     return true;
   }
   return currentTime - payload.acquiredAt >= maxLeaseMs;
@@ -204,12 +249,25 @@ function isLockStale(
 
 function tryWriteExclusive(filePath: string, content: string): boolean {
   let fd: number | undefined;
+  let created = false;
   try {
     fd = openSync(filePath, 'wx', 0o600);
+    created = true;
     writeSync(fd, content, 0, 'utf8');
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    if (!created && (error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors before unlinking partially written lock.
+      }
+      fd = undefined;
+    }
+    if (created) {
+      unlinkIfExists(filePath);
+    }
     throw error;
   } finally {
     if (fd !== undefined) {
@@ -374,15 +432,14 @@ function sleep(ms: number): Promise<void> {
  * becomes free (or a dead holder's lock is reclaimed).
  */
 export async function acquireBrowserSlot(options: AcquireSlotOptions = {}): Promise<SlotLease> {
-  const opts = options && typeof options === 'object' ? options : {};
+  const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const slots =
     typeof opts.slots === 'number' && Number.isFinite(opts.slots)
-      ? Math.max(1, Math.floor(opts.slots))
+      ? Math.min(MAX_BROWSER_SLOTS, Math.max(1, Math.floor(opts.slots)))
       : defaultBrowserSlots();
-  const prefix =
-    typeof opts.prefix === 'string' && opts.prefix.trim().length > 0 ? opts.prefix.trim() : 'slot';
+  const prefix = sanitizeSlotPrefix(opts.prefix, 'slot');
   const dir =
-    typeof opts.dir === 'string' && opts.dir.trim().length > 0 ? opts.dir : defaultSlotDir();
+    typeof opts.dir === 'string' && opts.dir.trim().length > 0 ? opts.dir.trim() : defaultSlotDir();
   const maxLeaseMs =
     typeof opts.maxLeaseMs === 'number' && Number.isFinite(opts.maxLeaseMs) && opts.maxLeaseMs >= 0
       ? opts.maxLeaseMs

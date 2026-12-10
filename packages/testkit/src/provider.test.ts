@@ -405,4 +405,75 @@ describe('resilientPlaywright provider', () => {
       superCloseSpy.mockRestore();
     }
   });
+
+  it('closes late probe BrowserContext after timeout, isolates throwing abort checks, and sanitizes launch timeout overrides', async () => {
+    // 1. Late-resolving browser.newContext() after probeBrowserReady times out must still be closed.
+    const lateClose = vi.fn(async () => {});
+    let resolveContext!: (ctx: {
+      newPage: () => Promise<never>;
+      close: () => Promise<void>;
+    }) => void;
+    const slowBrowser = {
+      newContext: () =>
+        new Promise((resolve) => {
+          resolveContext = resolve;
+        }),
+    } as unknown as Browser;
+    await expect(probeBrowserReady(slowBrowser, 15)).rejects.toThrow(/timed out after 15ms/);
+    resolveContext({
+      newPage: () => new Promise(() => {}),
+      close: lateClose,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(lateClose).toHaveBeenCalledTimes(1);
+
+    // 2. Invalid/undefined launchOptions.timeout must not wipe out the bounded default timeout.
+    const sanitized = resilientPlaywright({
+      launchOptions: { timeout: undefined },
+    });
+    expect(sanitized.options?.launchOptions?.timeout).toBe(BROWSER_LAUNCH_TIMEOUT_MS);
+    const nanTimeout = resilientPlaywright({
+      launchOptions: { timeout: Number.NaN },
+    });
+    expect(nanTimeout.options?.launchOptions?.timeout).toBe(BROWSER_LAUNCH_TIMEOUT_MS);
+
+    // 3. Throwing shouldAbort on one waiter must not crash a sibling acquireProcessBrowserSlot waiter.
+    const dir = makeTempDir();
+    const blocker = await acquireBrowserSlot({
+      dir,
+      slots: 1,
+      prefix: 'iso-abort',
+      pollIntervalMs: 10,
+    });
+    setTimeout(() => blocker.release(), 35);
+    const [a, b] = await Promise.all([
+      acquireProcessBrowserSlot({
+        dir,
+        slots: 1,
+        prefix: 'iso-abort',
+        pollIntervalMs: 10,
+        waitTimeoutMs: 2_000,
+        shouldAbort: () => {
+          throw new Error('abort check boom');
+        },
+      }),
+      acquireProcessBrowserSlot({
+        dir,
+        slots: 1,
+        prefix: 'iso-abort',
+        pollIntervalMs: 10,
+        waitTimeoutMs: 2_000,
+        shouldAbort: () => false,
+      }),
+    ]);
+    expect(a.slot).toBe(0);
+    expect(b.slot).toBe(0);
+    a.release();
+    b.release();
+
+    // 4. Null/invalid launch options throw TypeError cleanly instead of unhandled property access.
+    await expect(
+      launchChromiumWithRetry(null as unknown as import('./provider.ts').LaunchWithRetryOptions),
+    ).rejects.toThrow(TypeError);
+  });
 });

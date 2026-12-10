@@ -11,6 +11,7 @@ import {
   defaultSlotDir,
   isCiEnv,
   isPidAlive,
+  MAX_BROWSER_SLOTS,
 } from './browser-slots.ts';
 
 const tempDirs: string[] = [];
@@ -294,5 +295,58 @@ describe('browser-slots', () => {
     });
     expect(reclaimed.slot).toBe(0);
     reclaimed.release();
+  });
+
+  it('enforces strict env parsing, MAX_BROWSER_SLOTS cap, path-traversal prefix guard, prototype safety, and throwing isPidAlive isolation', async () => {
+    // Reject partial/malformed numbers, arrays, and prototype-inherited env keys; cap extreme integers.
+    expect(defaultBrowserSlots({ ARCWARD_BROWSER_SLOTS: '2abc' })).toBe(DEFAULT_BROWSER_SLOTS);
+    expect(defaultBrowserSlots({ ARCWARD_BROWSER_SLOTS: '1.9' })).toBe(DEFAULT_BROWSER_SLOTS);
+    expect(defaultBrowserSlots({ ARCWARD_BROWSER_SLOTS: '9999999999999999999999' })).toBe(
+      DEFAULT_BROWSER_SLOTS,
+    );
+    expect(defaultBrowserSlots({ ARCWARD_BROWSER_SLOTS: '500' })).toBe(MAX_BROWSER_SLOTS);
+    expect(defaultBrowserSlots([] as unknown as Record<string, string | undefined>)).toBe(
+      DEFAULT_BROWSER_SLOTS,
+    );
+    expect(isCiEnv(Object.create({ CI: 'true' }) as Record<string, string | undefined>)).toBe(
+      false,
+    );
+    expect(
+      defaultBrowserSlots(
+        Object.create({ ARCWARD_BROWSER_SLOTS: '8' }) as Record<string, string | undefined>,
+      ),
+    ).toBe(DEFAULT_BROWSER_SLOTS);
+
+    // Path-traversal / separator prefixes must fall back to 'slot' inside dir, never escaping dir.
+    const dir = makeTempDir();
+    const safeLease = await acquireBrowserSlot({
+      dir,
+      slots: 1000,
+      prefix: '../escaped/prefix',
+      pollIntervalMs: 10,
+      waitTimeoutMs: 500,
+    });
+    expect(safeLease.slot).toBeGreaterThanOrEqual(0);
+    expect(safeLease.slot).toBeLessThan(MAX_BROWSER_SLOTS);
+    expect(safeLease.lockPath).toBe(join(dir, `slot-${safeLease.slot}.lock`));
+    safeLease.release();
+
+    // Throwing custom isPidAlive probe must not crash acquisition (conservatively waits/times out).
+    const holder = await acquireBrowserSlot({ dir, slots: 1, pollIntervalMs: 10 });
+    try {
+      await expect(
+        acquireBrowserSlot({
+          dir,
+          slots: 1,
+          pollIntervalMs: 10,
+          waitTimeoutMs: 30,
+          isPidAlive: () => {
+            throw new Error('probe exploded');
+          },
+        }),
+      ).rejects.toThrow(/Timed out/);
+    } finally {
+      holder.release();
+    }
   });
 });
