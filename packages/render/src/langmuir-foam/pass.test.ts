@@ -49,6 +49,7 @@ function makeMockGpu(supportsF16 = false) {
   let beginRenderPassCount = 0;
   let lastRenderPassDesc: GPURenderPassDescriptor | null = null;
   let destroyedBuffers = 0;
+  const bglEntries: GPUBindGroupLayoutEntry[][] = [];
 
   const makePassEncoder = () =>
     ({
@@ -71,7 +72,10 @@ function makeMockGpu(supportsF16 = false) {
       has: (feat: string) => supportsF16 && feat === 'shader-f16',
     },
     createShaderModule: () => ({}),
-    createBindGroupLayout: () => ({}),
+    createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+      bglEntries.push(Array.from(desc.entries));
+      return {};
+    },
     createPipelineLayout: () => ({}),
     createRenderPipeline: () => ({}),
     createRenderPipelineAsync: async () => ({}),
@@ -110,6 +114,7 @@ function makeMockGpu(supportsF16 = false) {
         beginRenderPassCount,
         lastRenderPassDesc,
         destroyedBuffers,
+        bglEntries,
       };
     },
     resetCounts() {
@@ -182,6 +187,9 @@ describe('LangmuirFoamPass (?flags=langmuir-foam)', () => {
 
     for (const src of [f32Wgsl, f16Wgsl]) {
       expect(src).toContain('cylinderCamRelPos');
+      expect(src).toContain('@interpolate(flat) phases03: vec4<f32>');
+      expect(src).toContain('foamLit: lfvec4');
+      expect(src).toContain('specLit: lfvec4');
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
       for (const m of src.matchAll(
@@ -356,6 +364,13 @@ describe('LangmuirFoamPass (?flags=langmuir-foam)', () => {
 
     await pass.init(gpu.device, ring);
     expect(pass.getStats().usedF16).toBe(true);
+    expect(gpu.counts.bglEntries[0]?.[1]?.visibility).toBe(0x1);
+
+    // Standalone encoder lacking beginRenderPass guards cleanly without throwing.
+    gpu.resetCounts();
+    pass.encode(makeFrameCtx({} as GPUCommandEncoder, ring));
+    expect(gpu.counts.drawCount).toBe(0);
+    expect(pass.getStats().lastSkipReason).toBe('uninitialized');
 
     // 1. Coalesced draw into depth-attached sharedColorPass + HiFi-TAA internal viewport.
     const sharedEnc = gpu.makePassEncoder();

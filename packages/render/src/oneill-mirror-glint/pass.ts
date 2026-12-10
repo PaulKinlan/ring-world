@@ -14,11 +14,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import { createOneillMirrorGlintScratch, packOneillMirrorGlintInto } from './model.ts';
 import oneillMirrorGlintBodyWgsl from './oneill-mirror-glint.wgsl?raw';
@@ -94,6 +93,10 @@ export class OneillMirrorGlintPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor;
 
   /** Last frame's encoded draw call count (`0` when fast-skipped). */
@@ -108,6 +111,7 @@ export class OneillMirrorGlintPass implements RenderPass {
     this.#passDesc = {
       label: 'oneill-mirror-glint',
       colorAttachments: [this.#colorAttachment],
+      depthStencilAttachment: this.#depthAttachment,
     };
   }
 
@@ -153,42 +157,68 @@ export class OneillMirrorGlintPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
-      const baseDesc: GPURenderPipelineDescriptor = {
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const blendTargets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const depthlessDesc: GPURenderPipelineDescriptor = {
         label: 'oneill-mirror-glint',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { MG_HW_DEPTH: 0 } },
         fragment: {
           module,
           entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
+          constants: { MG_HW_DEPTH: 0 },
+          targets: blendTargets,
         },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
+      const depthlessPipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(depthlessDesc)
+          : device.createRenderPipeline(depthlessDesc);
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
 
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+      const roDepthDesc: GPURenderPipelineDescriptor = {
+        label: 'oneill-mirror-glint (ro-depth)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { MG_HW_DEPTH: 1 } },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { MG_HW_DEPTH: 1 },
+          targets: blendTargets,
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+      const roDepthPipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(roDepthDesc)
+          : device.createRenderPipeline(roDepthDesc);
+      if (this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -200,8 +230,8 @@ export class OneillMirrorGlintPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthlessPipeline;
+      this.#readOnlyDepthPipeline = roDepthPipeline;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
     } catch (err) {
@@ -311,12 +341,18 @@ export class OneillMirrorGlintPass implements RenderPass {
       return;
     }
 
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      return;
+    }
+
+    const standalonePipeline = this.#readOnlyDepthPipeline ?? pipeline;
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
       applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
-      rp.setPipeline(pipeline);
+      rp.setPipeline(standalonePipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
       this.lastDrawCalls = 1;
@@ -325,6 +361,7 @@ export class OneillMirrorGlintPass implements RenderPass {
         rp?.end();
       } finally {
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
   }
@@ -341,6 +378,7 @@ export class OneillMirrorGlintPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
   }
