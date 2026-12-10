@@ -10,6 +10,7 @@ export const FIELD_GUIDE_FLAG = 'field-guide';
 const flag: FeatureFlag = {
   name: FIELD_GUIDE_FLAG,
   task: 'feat-web-field-guide',
+  defaultEnabled: true,
   turnsOn:
     'Live naturalist & astrophysics field guide with contextual world phenomena and auto-discovery checklist (Alt+Shift+3)',
   apply(app) {
