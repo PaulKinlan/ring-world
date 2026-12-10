@@ -2,7 +2,13 @@
 // cooperating with `fly/system.ts` (order 100) for walk <-> fly mode switching.
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
-import { type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  effectiveSpinGravityG,
+  type Ground,
+  INPUT_BUTTONS,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
 import { groundFor } from '@arcward/worldgen';
 import { discretePressCount } from '../core/input.ts';
 import type { System, ViewMode, World } from '../core/types.ts';
@@ -27,6 +33,7 @@ import {
   JUMP_VELOCITY_MPS,
   RUN_SPEED_MPS,
   resetCapsule,
+  type SpinFrame,
   stepCapsule,
   WALK_SPEED_MPS,
   wrapPlayerDeltaS,
@@ -314,6 +321,7 @@ const scratchFeelStep: TraversalFeelStepOut = {
   gravityMultiplier: 1,
   stepHeightM: 0,
 };
+const scratchSpin: { radiusM: number; omegaRadS: number } = { radiusM: 1, omegaRadS: 0 };
 
 function resetRuntimeOnRingDetach(world: World): void {
   if (!isWorldObject(world)) return;
@@ -456,7 +464,17 @@ export const system: System = {
 
     const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
     const jumpHeld = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
-    const gravityG = Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
+    const gravityG =
+      Number.isFinite(world.spin.gravityG) && world.spin.gravityG >= 0 ? world.spin.gravityG : 1;
+    let spinFrame: SpinFrame | undefined;
+    if (Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
+      scratchSpin.radiusM = ring.radiusM;
+      scratchSpin.omegaRadS =
+        Number.isFinite(world.spin.omegaRadS) && world.spin.omegaRadS >= 0
+          ? world.spin.omegaRadS
+          : 0;
+      spinFrame = scratchSpin;
+    }
     const reducedMotion = feelEnabled ? isTraversalFeelReducedMotion(world) : false;
     let effectiveJumpPressed = jumpPressed;
     let jumpVelocityMps = JUMP_VELOCITY_MPS;
@@ -547,6 +565,7 @@ export const system: System = {
         dtS,
         jumpVelocityMps,
         feelStepHeightM,
+        spinFrame,
       );
       if (rt.capsule.grounded) rt.coriolisDriftS = 0;
       if (feelEnabled && wasGroundedBeforeStep && rt.capsule.grounded && !effectiveJumpPressed) {
@@ -606,5 +625,9 @@ export const system: System = {
     copyPos(view.pos, rt.lastEyePos);
     rt.hasLastEye = true;
     rt.lastMode = 'walk';
+    world.spin.effectiveG =
+      Number.isFinite(ring.radiusM) && ring.radiusM > 0
+        ? effectiveSpinGravityG(ring.radiusM, world.spin.omegaRadS, scratchFoot.h, rt.capsule.velS)
+        : gravityG;
   },
 };

@@ -4,7 +4,7 @@ import type { Ground, RingPos, RingSpec, Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { wrapPos } from '../core/pos.ts';
 import type { World } from '../core/types.ts';
-import { copyPos, DEFAULT_FOV_RAD } from '../core/world.ts';
+import { activeSpinRing, copyPos, DEFAULT_FOV_RAD } from '../core/world.ts';
 import { createFlatGround, EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { getPlayerGround } from '../player/system.ts';
 import { isTraversalFeelEnabled } from '../player/traversal-feel.ts';
@@ -138,16 +138,17 @@ export function setCraftGround(world: World, ground: Ground | null): void {
 function refreshMountTelemetry(rt: CraftRuntime, world: World, tier: CraftTier): void {
   const ring = world.ring;
   if (!ring) return;
+  const physRing = activeSpinRing(world) ?? ring;
   const ground = resolveCraftGround(rt, world, ring);
   const water = resolveCraftWater(world, ring);
   const sup = sampleCraftSupport(rt.state.pos, ground, water);
   rt.state.overWater = sup.overWater;
   const rawAgl = rt.state.pos.h - sup.supportH;
   rt.state.altAglM = Number.isFinite(rawAgl) ? Math.max(0, rawAgl) : 0;
-  rt.state.airDensity = airDensityAt(ring, rt.state.pos.h);
-  const omega = ringOmegaRadS(ring);
+  rt.state.airDensity = airDensityAt(physRing, rt.state.pos.h);
+  const omega = ringOmegaRadS(physRing);
   const rot = rotatingFrameAccel(
-    ring.radiusM,
+    physRing.radiusM,
     omega,
     rt.state.pos.h,
     rt.state.velS,
@@ -155,6 +156,7 @@ function refreshMountTelemetry(rt: CraftRuntime, world: World, tier: CraftTier):
     scratchRot,
   );
   rt.state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
+  world.spin.effectiveG = rt.state.effectiveG;
   if (tier === 'flycycle') {
     rt.state.grounded = rt.state.altAglM <= DEFAULT_CRAFT_TUNING.flycycle.hoverTargetM + 0.6;
   } else if (tier === 'ship') {

@@ -1,5 +1,6 @@
 import {
   deltaPosS,
+  effectiveSpinGravityG,
   floorMod,
   INPUT_BUTTONS,
   type RingPos,
@@ -131,6 +132,12 @@ export const system: System = {
       applyWheel(fly, wheelDelta);
       if (!ring || world.path || view.mode !== 'fly') return;
       flyStep(view, fly, input, ring.circumferenceM, dtS);
+      if (Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
+        const h = Number.isFinite(view.pos.h) ? Math.max(0, view.pos.h) : 0;
+        world.spin.effectiveG = effectiveSpinGravityG(ring.radiusM, world.spin.omegaRadS, h, 0);
+      } else {
+        world.spin.effectiveG = world.spin.gravityG;
+      }
       return;
     }
 
@@ -179,6 +186,13 @@ export const system: System = {
       TRAVERSAL_FEEL.flyDampingRatePerS,
     );
     stepDynamicFov(view, speedMps, dtS, isTraversalFeelReducedMotion(world));
+
+    if (Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
+      const h = Number.isFinite(view.pos.h) ? Math.max(0, view.pos.h) : 0;
+      world.spin.effectiveG = effectiveSpinGravityG(ring.radiusM, world.spin.omegaRadS, h, 0);
+    } else {
+      world.spin.effectiveG = world.spin.gravityG;
+    }
 
     copyPos(view.pos, rt.lastPos);
     rt.hasLastPos = true;

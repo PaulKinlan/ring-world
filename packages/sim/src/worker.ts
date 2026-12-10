@@ -36,7 +36,7 @@ import { startPath } from './core/path.ts';
 import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
 import { discoverSystems } from './core/systems.ts';
 import type { System, World } from './core/types.ts';
-import { createWorld, setMode, setRing, teleport } from './core/world.ts';
+import { createWorld, setMode, setRing, setSpin, teleport } from './core/world.ts';
 import {
   type CraftRuntime,
   dismountCraft,
@@ -73,6 +73,7 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'setRing',
   'setTimeScale',
   'setTime',
+  'setSpin',
   'teleport',
   'setMode',
   'setFlySpeed',
@@ -154,6 +155,9 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
       look: [world.view.yaw, world.view.pitch],
       timeS: world.clock.timeS,
       mode: world.view.mode,
+      spinMps: world.spin.spinMps,
+      gravityG: world.spin.gravityG,
+      effectiveG: world.spin.effectiveG,
     });
   }
 
@@ -390,6 +394,13 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   channel.on('setTime', (m) => {
     if (!run) return;
     setTime(run.world.clock, m.timeS);
+    resetReplayAnchor(run);
+  });
+  channel.on('setSpin', (m) => {
+    if (!run || !Number.isFinite(m.spinMps)) return;
+    setSpin(run.world, m.spinMps);
+    writeViewSnapshot(run);
+    sendView(run.world);
     resetReplayAnchor(run);
   });
   channel.on('teleport', (m) => {
