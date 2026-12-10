@@ -1,4 +1,4 @@
-// Lazy-loaded Categorized Explore Modes & Spectacle Mixer drawer for `?flags=living-explore` (Living Explore v5, #3976).
+// Lazy-loaded Categorized Explore Modes & Spectacle Mixer drawer for `?flags=living-explore` (Living Explore v6).
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
 import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -8,6 +8,7 @@ import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import {
   BARE_MINIMAL_PRESET,
+  buildSpectacleThemeFlags,
   buildToggledLivingExploreFlags,
   buildToggledSpectacleGroupFlags,
   discoverSiblingFlags,
@@ -22,7 +23,9 @@ import {
   resolvePresetFlags,
   resolveVisibleExploreCategories,
   SPECTACLE_GROUP_FILTERS,
+  SPECTACLE_THEMES,
   type SpectacleGroupId,
+  type SpectacleThemeId,
 } from './compose.ts';
 
 export const LIVING_EXPLORE_EVENT = 'arcward:living-explore';
@@ -46,6 +49,10 @@ const EXPLORE_MODES_CSS = `
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
   pointer-events: auto;
+}
+/* Yield cleanly below .aw-mcpc-trigger (top: 12px; right: 176px) when both flags are active. */
+body:has(.aw-mcpc-trigger:not([hidden])) .${WRAP_CLASS} {
+  top: 52px;
 }
 .${WRAP_CLASS}__trigger {
   appearance: none;
@@ -83,8 +90,79 @@ const EXPLORE_MODES_CSS = `
   flex-direction: column;
   gap: 8px;
 }
+body:has(.aw-toast.aw-show) .${WRAP_CLASS}__drawer {
+  max-height: min(68vh, calc(100vh - 160px));
+}
+body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])) .${WRAP_CLASS}__drawer {
+  max-height: min(66vh, calc(100vh - 180px));
+}
+body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show) .${WRAP_CLASS}__drawer {
+  max-height: min(60vh, calc(100vh - 220px));
+}
 .${WRAP_CLASS}__drawer[hidden] {
   display: none;
+}
+.${WRAP_CLASS}__header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.${WRAP_CLASS}__copy-btn {
+  appearance: none;
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #7dd3fc;
+  background: #075985;
+  color: #f8fafc;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.${WRAP_CLASS}__copy-btn:hover,
+.${WRAP_CLASS}__copy-btn:focus-visible {
+  background: #0369a1;
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
+}
+.${WRAP_CLASS}__copy-status {
+  font-size: 10px;
+  color: #bae6fd;
+  padding: 0 2px;
+  min-height: 14px;
+}
+.${WRAP_CLASS}__copy-status:empty {
+  display: none;
+}
+.${WRAP_CLASS}__theme-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 0;
+}
+.${WRAP_CLASS}__theme-bar[hidden] {
+  display: none;
+}
+.${WRAP_CLASS}__theme-pill {
+  appearance: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(123, 224, 195, 0.42);
+  background: #132a36;
+  color: #e6f7f2;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.${WRAP_CLASS}__theme-pill:hover,
+.${WRAP_CLASS}__theme-pill:focus-visible {
+  background: #1d4052;
+  border-color: #7be0c3;
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
 }
 .${WRAP_CLASS}__meta {
   font-size: 11px;
@@ -244,7 +322,9 @@ body:has(.aw-ui.aw-clean) .${WRAP_CLASS},
   .${WRAP_CLASS}__item,
   .${WRAP_CLASS}__badge,
   .${WRAP_CLASS}__filter-pill,
-  .${WRAP_CLASS}__group-toggle {
+  .${WRAP_CLASS}__group-toggle,
+  .${WRAP_CLASS}__copy-btn,
+  .${WRAP_CLASS}__theme-pill {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
   }
@@ -259,7 +339,9 @@ body:has(.aw-ui.aw-clean) .${WRAP_CLASS},
   .${WRAP_CLASS}__trigger,
   .${WRAP_CLASS}__item,
   .${WRAP_CLASS}__filter-pill,
-  .${WRAP_CLASS}__group-toggle {
+  .${WRAP_CLASS}__group-toggle,
+  .${WRAP_CLASS}__copy-btn,
+  .${WRAP_CLASS}__theme-pill {
     transition: none;
   }
 }
@@ -282,8 +364,10 @@ export interface LivingExploreController {
   setOpen(open: boolean): void;
   setActiveGroup(group: SpectacleGroupId): void;
   selectPreset(presetId: string): string | null;
+  selectTheme(themeId: SpectacleThemeId): string | null;
   toggleFlag(flagName: string): string | null;
   toggleActiveGroup(): string | null;
+  copyShareUrl(): Promise<boolean>;
   stop(): void;
 }
 
@@ -293,6 +377,7 @@ export interface AttachLivingExploreOptions {
   readonly presets?: readonly ExploreModePreset[];
   readonly registeredFlags?: readonly FeatureFlag[];
   readonly navigate?: (url: string) => void;
+  readonly copyText?: (text: string) => Promise<void> | void;
 }
 
 function safeCall(fn: (() => void) | undefined): void {
@@ -456,6 +541,7 @@ interface DrawerDom {
   readonly trigger: HTMLButtonElement;
   readonly drawer: HTMLElement;
   readonly applyGroupFilter: (group: SpectacleGroupId) => void;
+  readonly setCopyStatus: (msg: string) => void;
   readonly remove: () => void;
 }
 
@@ -469,9 +555,11 @@ function mountDrawer(
   totalCount: number,
   onToggle: () => void,
   onSelectPreset: (presetId: string) => void,
+  onSelectTheme: (themeId: SpectacleThemeId) => void,
   onToggleFlag: (flagName: string) => void,
   onSelectGroup: (group: SpectacleGroupId) => void,
   onToggleGroup: () => void,
+  onCopyUrl: () => void,
 ): DrawerDom | null {
   if (!doc?.body || typeof doc.createElement !== 'function') return null;
   try {
@@ -496,12 +584,61 @@ function mountDrawer(
     drawer.setAttribute('aria-label', 'Explore Modes');
     drawer.hidden = true;
 
+    const headerRow = doc.createElement('div');
+    headerRow.className = `${WRAP_CLASS}__header-row`;
     const meta = doc.createElement('div');
     meta.className = `${WRAP_CLASS}__meta`;
     meta.textContent = `Living Explore (${activeCount}/${totalCount} active · ${LIVING_EXPLORE_DEFAULT_SPECTACLES.length} spectacles · Shift+F for all flags)`;
-    drawer.appendChild(meta);
 
     const removers: Array<() => void> = [];
+
+    const copyBtn = doc.createElement('button') as HTMLButtonElement;
+    copyBtn.type = 'button';
+    copyBtn.className = `${WRAP_CLASS}__copy-btn`;
+    copyBtn.dataset.action = 'copy-living-explore-url';
+    copyBtn.setAttribute('aria-label', 'Copy Living Explore URL');
+    copyBtn.textContent = 'Copy Link';
+    const onCopyClick = () => onCopyUrl();
+    copyBtn.addEventListener('click', onCopyClick);
+    removers.push(() => copyBtn.removeEventListener('click', onCopyClick));
+
+    headerRow.appendChild(meta);
+    headerRow.appendChild(copyBtn);
+    drawer.appendChild(headerRow);
+
+    const copyStatus = doc.createElement('div');
+    copyStatus.className = `${WRAP_CLASS}__copy-status`;
+    copyStatus.dataset.livingCopyStatus = 'true';
+    copyStatus.setAttribute('role', 'status');
+    copyStatus.setAttribute('aria-live', 'polite');
+    drawer.appendChild(copyStatus);
+
+    const themeSection = doc.createElement('section');
+    themeSection.className = `${WRAP_CLASS}__section`;
+    themeSection.dataset.section = 'spectacle-themes';
+    const themeHeading = doc.createElement('h3');
+    themeHeading.className = `${WRAP_CLASS}__section-title`;
+    themeHeading.textContent = 'Spectacle Themes';
+    themeSection.appendChild(themeHeading);
+
+    const themeBar = doc.createElement('div');
+    themeBar.className = `${WRAP_CLASS}__theme-bar`;
+    themeBar.setAttribute('role', 'group');
+    themeBar.setAttribute('aria-label', 'Curated Living Explore spectacle themes');
+    for (const theme of SPECTACLE_THEMES) {
+      const btn = doc.createElement('button') as HTMLButtonElement;
+      btn.type = 'button';
+      btn.className = `${WRAP_CLASS}__theme-pill`;
+      btn.dataset.spectacleTheme = theme.id;
+      btn.title = theme.summary;
+      btn.textContent = theme.label;
+      const onClick = () => onSelectTheme(theme.id);
+      btn.addEventListener('click', onClick);
+      removers.push(() => btn.removeEventListener('click', onClick));
+      themeBar.appendChild(btn);
+    }
+    themeSection.appendChild(themeBar);
+    drawer.appendChild(themeSection);
 
     const filterBar = doc.createElement('div');
     filterBar.className = `${WRAP_CLASS}__filter-bar`;
@@ -684,6 +821,7 @@ function mountDrawer(
         pill.setAttribute('aria-pressed', id === group ? 'true' : 'false');
       }
       if (packSection) packSection.hidden = group !== 'all';
+      themeSection.hidden = group !== 'all';
       if (footerBtn) footerBtn.hidden = group !== 'all';
 
       let matched = 0;
@@ -737,6 +875,9 @@ function mountDrawer(
       trigger,
       drawer,
       applyGroupFilter,
+      setCopyStatus(msg: string) {
+        copyStatus.textContent = msg;
+      },
       remove() {
         safeCall(() => trigger.removeEventListener('click', onTriggerClick));
         safeCall(() => root.removeEventListener('keydown', onKeyStop));
@@ -839,6 +980,70 @@ export function attachLivingExploreDrawer(
     return navigateToFlags(targetFlags);
   }
 
+  function selectTheme(themeId: SpectacleThemeId): string | null {
+    if (stopped) return null;
+    if (!SPECTACLE_THEMES.some((t) => t.id === themeId)) return null;
+    const nextFlags = buildSpectacleThemeFlags(requested, themeId);
+    safeCall(() => obs.event('living-explore.theme', { theme: themeId }));
+    return navigateToFlags(nextFlags);
+  }
+
+  async function copyShareUrl(): Promise<boolean> {
+    if (stopped) return false;
+    const rel = buildFlagHubUrl(
+      app,
+      Array.from(requested),
+      win?.location
+        ? {
+            pathname: win.location.pathname ?? '/',
+            search: win.location.search ?? '',
+            hash: win.location.hash ?? '',
+          }
+        : undefined,
+    );
+    const origin =
+      typeof win?.location?.origin === 'string' &&
+      win.location.origin.length > 0 &&
+      win.location.origin !== 'null'
+        ? win.location.origin
+        : 'https://arcward.app';
+    const fullUrl =
+      rel.startsWith('http://') || rel.startsWith('https://') ? rel : `${origin}${rel}`;
+
+    let ok = false;
+    try {
+      if (typeof safeOpts.copyText === 'function') {
+        await safeOpts.copyText(fullUrl);
+        ok = true;
+      } else if (typeof win?.navigator?.clipboard?.writeText === 'function') {
+        await win.navigator.clipboard.writeText(fullUrl);
+        ok = true;
+      } else if (doc?.body && typeof doc.createElement === 'function') {
+        const ta = doc.createElement('textarea');
+        ta.value = fullUrl;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        doc.body.appendChild(ta);
+        try {
+          ta.select?.();
+          ok = typeof doc.execCommand === 'function' ? Boolean(doc.execCommand('copy')) : false;
+        } finally {
+          ta.remove?.();
+        }
+      }
+    } catch {
+      ok = false;
+    }
+
+    if (stopped) return false;
+    dom?.setCopyStatus(
+      ok ? 'Copied Living Explore link.' : 'Copy blocked — copy URL from address bar.',
+    );
+    safeCall(() => obs.event('living-explore.copy_url', { ok }));
+    return ok;
+  }
+
   function toggleFlag(flagName: string): string | null {
     if (stopped || !flagName) return null;
     const currentlyActive = isExploreModuleActive(flagName, plan, requested);
@@ -880,6 +1085,9 @@ export function attachLivingExploreDrawer(
       (id) => {
         selectPreset(id);
       },
+      (themeId) => {
+        selectTheme(themeId);
+      },
       (flagName) => {
         toggleFlag(flagName);
       },
@@ -888,6 +1096,9 @@ export function attachLivingExploreDrawer(
       },
       () => {
         toggleActiveGroup();
+      },
+      () => {
+        void copyShareUrl();
       },
     );
     dom?.applyGroupFilter(activeGroup);
@@ -928,8 +1139,10 @@ export function attachLivingExploreDrawer(
     setOpen,
     setActiveGroup,
     selectPreset,
+    selectTheme,
     toggleFlag,
     toggleActiveGroup,
+    copyShareUrl,
     stop() {
       if (stopped) return;
       stopped = true;

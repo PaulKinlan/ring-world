@@ -54,6 +54,7 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
   let destroyBufferCount = 0;
   let writeBufferCount = 0;
   const shaderLabels: string[] = [];
+  const bindGroupLayouts: unknown[] = [];
 
   const mockPipeline = { label: 'cylinder-cityglow-pipe' } as unknown as GPURenderPipeline;
   const mockDevice = {
@@ -62,7 +63,8 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
       shaderLabels.push(desc.label ?? '');
       return { code: desc.code } as unknown as GPUShaderModule;
     },
-    createBindGroupLayout() {
+    createBindGroupLayout(desc: unknown) {
+      bindGroupLayouts.push(desc);
       return {} as unknown as GPUBindGroupLayout;
     },
     createPipelineLayout() {
@@ -97,6 +99,7 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
   return {
     device: mockDevice,
     shaderLabels,
+    bindGroupLayouts,
     resolveDeferred: () => resolvePipeline?.(mockPipeline),
     stats: () => ({ createBufferCount, destroyBufferCount, writeBufferCount }),
   };
@@ -114,8 +117,17 @@ function makeMockCtx(
   let standaloneDraws = 0;
   let sharedDraws = 0;
   let viewportArgs: number[] | null = null;
+  let standaloneViewportArgs: number[] | null = null;
+  let standaloneScissorArgs: number[] | null = null;
+  let lastPassDesc: GPURenderPassDescriptor | null = null;
 
   const standaloneEncoder = {
+    setViewport(x: number, y: number, w: number, h: number, minD?: number, maxD?: number) {
+      standaloneViewportArgs = [x, y, w, h, minD ?? 0, maxD ?? 1];
+    },
+    setScissorRect(x: number, y: number, w: number, h: number) {
+      standaloneScissorArgs = [x, y, w, h];
+    },
     setPipeline() {},
     setBindGroup() {},
     draw() {
@@ -154,7 +166,8 @@ function makeMockCtx(
     colorView: { id: 'color-v' } as unknown as GPUTextureView,
     depthView: { id: 'depth-v' } as unknown as GPUTextureView,
     encoder: {
-      beginRenderPass() {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        lastPassDesc = desc;
         return standaloneEncoder;
       },
     } as unknown as GPUCommandEncoder,
@@ -167,7 +180,15 @@ function makeMockCtx(
 
   return {
     ctx,
-    stats: () => ({ standaloneDraws, sharedDraws, viewportArgs }),
+    stats: () => ({
+      standaloneDraws,
+      sharedDraws,
+      viewportArgs,
+      standaloneViewportArgs,
+      standaloneScissorArgs,
+      lastColorAttachment: () =>
+        (lastPassDesc?.colorAttachments as GPURenderPassColorAttachment[] | undefined)?.[0]?.view,
+    }),
   };
 }
 
@@ -188,13 +209,13 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
     expect(inst?.order).toBe(355);
   });
 
-  it('fast-skips open Ringworlds, vacuum, wrecked, bright daytime, and disabled overrides with 0 draws', () => {
+  it('fast-skips open rings, vacuum, wrecked, bright daytime, and disabled overrides with 0 draws', () => {
     const scratch = createCylinderCityglowScratch();
     const out = new Float32Array(CYLINDER_CITYGLOW_UNIFORM_FLOATS);
     const view = baseView();
     const nightOvr = { daylight: 0.05 };
 
-    // Open Ringworld -> strict 0-draw skip
+    // Open ring -> strict 0-draw skip
     expect(
       packCylinderCityglowInto(debugRing(), view, 0, 1920, 1080, false, nightOvr, scratch, out),
     ).toMatchObject({ active: false, reason: 'open-ring' });
@@ -336,6 +357,8 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
       expect(wgsl).toContain('fn cgLandMask(');
       expect(wgsl).toContain('fn cgCylinderHit(');
       expect(wgsl).toContain('sceneDepth > 1e-6');
+      expect(wgsl).toContain('exp2(');
+      expect(wgsl).not.toContain('exp(');
       expect(wgsl).not.toContain('pow(');
       expect(wgsl).not.toContain('dpdx(');
       expect(wgsl).not.toContain('dpdy(');
@@ -359,6 +382,10 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
     await pass.init(f16Mock.device, ring);
     expect(pass.usingF16).toBe(true);
     expect(f16Mock.shaderLabels).toContain('cylinder-cityglow.f16');
+    const bglEntries = (
+      f16Mock.bindGroupLayouts[0] as { entries?: { binding: number; visibility: number }[] }
+    )?.entries;
+    expect(bglEntries?.[1]?.visibility).toBe(0x3);
 
     pass.setDebugOverride({ daylight: 0.05 });
 
@@ -381,14 +408,26 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(roDepth.stats().sharedDraws).toBe(1);
 
-    const rwDepth = makeMockCtx(ring, view, { sharedMode: 'writable-depth' });
+    const rwDepth = makeMockCtx(ring, view, {
+      sharedMode: 'writable-depth',
+      internalWidth: 640,
+      internalHeight: 360,
+    });
     pass.encode(rwDepth.ctx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
     expect(rwDepth.stats().sharedDraws).toBe(0);
     expect(rwDepth.stats().standaloneDraws).toBe(1);
+    expect(rwDepth.stats().standaloneViewportArgs).toEqual([0, 0, 640, 360, 0, 1]);
+    expect(rwDepth.stats().standaloneScissorArgs).toEqual([0, 0, 640, 360]);
+    expect(rwDepth.stats().lastColorAttachment()).toBeUndefined();
 
-    // Open Ringworld via ctx.ring -> 0 draws
+    // Missing frameUniforms -> clean uninitialized 0-draw guard
+    pass.encode({ ...rwDepth.ctx, frameUniforms: undefined as unknown as GPUBuffer });
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    // Open ring via ctx.ring -> 0 draws
     const openCtx = makeMockCtx(debugRing(), view, { sharedMode: 'depthless' });
     pass.encode(openCtx.ctx);
     expect(pass.lastDrawCalls).toBe(0);
