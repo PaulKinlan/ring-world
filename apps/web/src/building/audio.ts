@@ -14,6 +14,11 @@ import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import type { AudioCaptionCue } from '@arcward/ui';
 import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import {
+  getAudioContextCtor,
+  isAudioContextSettled,
+  unlockAudioContextOnGesture,
+} from '../audio/gesture-unlock.ts';
+import {
   BUILDING_AUDIO_CUE_EVENT,
   type BuildingPartRecord,
   type EnclosedShelterStatus,
@@ -320,7 +325,7 @@ export function createBuildingAudioBridge(
   function ensureStarted(): BuildingAudioHandle | null {
     if (stopped || !enableAudio || !gestureUnlocked || !activeSpec) return null;
     if (audioStarted) {
-      if (ownedCtx?.state === 'suspended') {
+      if (ownedCtx && !isAudioContextSettled(ownedCtx)) {
         void ownedCtx.resume().catch(() => {});
       }
       return handle;
@@ -344,10 +349,7 @@ export function createBuildingAudioBridge(
       return handle;
     }
 
-    const AudioCtxCtor =
-      typeof AudioContext !== 'undefined'
-        ? AudioContext
-        : (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtxCtor = getAudioContextCtor();
     if (!AudioCtxCtor) {
       audioStarted = false;
       return null;
@@ -377,20 +379,17 @@ export function createBuildingAudioBridge(
   };
 
   const gestureTarget = win ?? doc;
-  try {
-    gestureTarget?.addEventListener?.('pointerdown', onUserGesture, {
-      capture: true,
-      passive: true,
-    });
-    gestureTarget?.addEventListener?.('keydown', onUserGesture, { capture: true, passive: true });
-  } catch {
-    // Isolate listener failures on stub host targets.
-  }
+  // Keep retry listeners active across ring swaps and deferred activeSpec until stop().
+  const gestureUnlock = unlockAudioContextOnGesture(onUserGesture, {
+    target: gestureTarget,
+    capture: true,
+    isSettled: () => false,
+  });
 
   return {
     isStarted: () => audioStarted && handle !== null,
     unlock() {
-      onUserGesture();
+      gestureUnlock.trigger();
     },
     onRingSwap(spec) {
       if (stopped) return;
@@ -456,12 +455,7 @@ export function createBuildingAudioBridge(
       stopped = true;
       resumeAfterSwap = false;
       hasParts = false;
-      try {
-        gestureTarget?.removeEventListener?.('pointerdown', onUserGesture, true);
-        gestureTarget?.removeEventListener?.('keydown', onUserGesture, true);
-      } catch {
-        // Isolate teardown errors on stub host targets.
-      }
+      gestureUnlock.dispose();
       a11ySub.stop();
       teardownAudio();
     },
