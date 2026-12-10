@@ -18,8 +18,10 @@ Scrubbed external book/game IP terms out of visible user-facing UI labels, title
 - `tools/check/src/ip-hygiene.ts`: removed 4 zero-hit entries and shrunk the remaining 4 caps in `LEGACY_IP_HYGIENE_ALLOWLIST`.
 - Updated unit test assertions in `apps/web/src/field-guide/field-guide.test.ts` and `apps/web/src/expedition-journal/expedition-journal.test.ts` (including verifying legacy `"habitatClass":"Ringworld"` JSON migration).
 
-## Verification (off-GPU)
+## Verification (merged with `origin/main` `49e36dc87`)
 
-- `node --experimental-strip-types tools/check/src/cli.ts`: `19/19` repo checks passed (incl. `ip-hygiene`).
-- `@arcward/tool-check`: `14/14` test files (`104/104` tests) passed.
-- `@arcward/web` `field-guide`, `expedition-journal`, `fast-travel`, `flag-hub`, `controls-guide` Node tests (`6/6` files, `57/57` tests) passed; full `pnpm check --browser=none` & `[chromium-slot]` full `pnpm check` next.
+- `pnpm install --frozen-lockfile --prefer-offline && pnpm --filter @arcward/tool-check test`: `14/14` test files (`104/104` tests) passed (`4.35 s`).
+- Full uncached `pnpm check` on `51cc70225` (`pnpm check passed on 51cc70225 in 61 s`):
+  - Repo checks (`19/19` passed in `2.9 s`, incl. `ip-hygiene` and `ui-hygiene`).
+  - Affected packages (`0` cached, `7/7` tasks in `16.4 s`): `@arcward/tool-check` (`lint` `52` files, `typecheck`, `test:node` `14/14` / `104/104`), `@arcward/web` (`lint` `989` files, `typecheck`, `build`, `test:node` `278/278` files / `1,565/1,565` tests).
+  - `@arcward/web:test:browser` (`0` cached in `41.7 s`): `vitest run --project chromium-isolated` **`96 passed (96)` / `257 passed (257)`**; `vitest run --config vitest.copy.config.ts --project chromium` **`22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`** (pre-existing `skeleton-shared.browser.test.ts` skip).
