@@ -61,6 +61,30 @@ interface PlaybackStats {
   underrunEvents: number;
 }
 
+function safeObsEvent(name: string, payload?: Record<string, unknown>): void {
+  try {
+    obs.event(name, payload);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsCount(name: string, delta: number): void {
+  try {
+    obs.count(name, delta);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsError(err: unknown, context?: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
 function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
   const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
   return s && typeof s.underrunEvents === 'number' ? s : null;
@@ -68,20 +92,23 @@ function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
 
 export function startSurvivalAudio(
   ctx: BaseAudioContext,
-  opts: StartSurvivalAudioOptions = {},
+  opts: StartSurvivalAudioOptions | null = {},
 ): SurvivalAudioHandle {
+  const safeOpts: StartSurvivalAudioOptions = opts && typeof opts === 'object' ? opts : {};
+  const onCue = typeof safeOpts.onCue === 'function' ? safeOpts.onCue : undefined;
   const currentParams = sanitizeSurvivalAudioParams(
-    opts.initialParams ?? {},
+    safeOpts.initialParams ?? {},
     emptySurvivalAudioParams(),
   );
-  const seed = ringSeedToAudioSeed(opts.seed ?? 0x517c_c1b7);
-  let targetVolume = opts.volume === undefined ? 0.55 : clampFinite(opts.volume, 0, 2, 0.55);
+  const seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x517c_c1b7);
+  let targetVolume =
+    safeOpts.volume === undefined ? 0.55 : clampFinite(safeOpts.volume, 0, 2, 0.55);
 
   let output: GainNode | null = null;
   let node: AudioWorkletNode | null = null;
   let bootPromise: Promise<void> | null = null;
   let outputConnected = false;
-  let isActive = opts.active ?? true;
+  let isActive = safeOpts.active ?? true;
   let stopped = false;
   let failed = false;
   let startGen = 0;
@@ -135,10 +162,36 @@ export function startSurvivalAudio(
       underruns ?? 0,
     );
     if (delta > 0) {
-      obs.count('audio.underruns', delta);
-      obs.event('audio.underrun', { events: delta, total, source: 'survival' });
+      safeObsCount('audio.underruns', delta);
+      safeObsEvent('audio.underrun', { events: delta, total, source: 'survival' });
     }
     underruns = total;
+  };
+
+  const isClosed = (): boolean => ctx.state === 'closed';
+
+  const applyOutputGain = (gain: number, tauS = 0.05) => {
+    if (!output || isClosed()) return;
+    const rawTime = ctx.currentTime;
+    const t = Number.isFinite(rawTime) && rawTime >= 0 ? rawTime : 0;
+    const param = output.gain as AudioParam & {
+      cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+      cancelScheduledValues?: (cancelTime: number) => AudioParam;
+    };
+    try {
+      if (typeof param.cancelAndHoldAtTime === 'function') {
+        param.cancelAndHoldAtTime(t);
+      } else if (typeof param.cancelScheduledValues === 'function') {
+        param.cancelScheduledValues(t);
+      }
+      param.setTargetAtTime(gain, t, tauS);
+    } catch {
+      try {
+        param.value = gain;
+      } catch {
+        // Ignore readonly/detached AudioParam errors.
+      }
+    }
   };
 
   const teardown = (sendStop: boolean) => {
@@ -162,17 +215,30 @@ export function startSurvivalAudio(
   const ensureBooted = (): Promise<void> => {
     if (bootPromise) return bootPromise;
     if (stopped || failed || !isActive) return Promise.resolve();
+    if (isClosed()) {
+      failed = true;
+      isActive = false;
+      rejectWaiting('survival audio context closed');
+      return Promise.resolve();
+    }
 
     const gen = ++startGen;
     output = ctx.createGain();
     output.gain.value = targetVolume;
-    output.connect(opts.destination ?? ctx.destination);
+    output.connect(safeOpts.destination ?? ctx.destination);
     outputConnected = true;
 
     const outNode = output;
     bootPromise = (async () => {
       await ctx.audioWorklet.addModule(survivalWorkletUrl);
       if (stopped || failed || gen !== startGen) return;
+      if (isClosed()) {
+        failed = true;
+        isActive = false;
+        teardown(false);
+        rejectWaiting('survival audio context closed');
+        return;
+      }
       const processorOptions: SurvivalWorkletOptions = {
         initialParams: { ...currentParams },
         seed,
@@ -189,7 +255,8 @@ export function startSurvivalAudio(
       }
       node = workletNode;
       workletNode.port.onmessage = (ev: MessageEvent<SurvivalAudioOut>) => {
-        const m = ev.data;
+        const m = ev?.data;
+        if (!m || typeof m !== 'object' || typeof m.id !== 'number') return;
         const w = waiting.get(m.id);
         if (!w) return;
         waiting.delete(m.id);
@@ -199,7 +266,7 @@ export function startSurvivalAudio(
         if (failed || stopped) return;
         failed = true;
         teardown(true);
-        obs.error(new Error('survival audio processor error'));
+        safeObsError(new Error('survival audio processor error'));
         rejectWaiting('survival audio processor error');
       };
       const queued = pending.splice(0, pending.length);
@@ -221,15 +288,16 @@ export function startSurvivalAudio(
       if (pStats) {
         baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
         timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
+        (timer as { unref?: () => void }).unref?.();
       }
-      obs.event('audio.survival.start', { sampleRate: ctx.sampleRate });
+      safeObsEvent('audio.survival.start', { sampleRate: ctx.sampleRate });
     })();
 
     bootPromise.catch((err: unknown) => {
       if (!failed && !stopped) {
         failed = true;
         teardown(node !== null);
-        obs.error(err, { where: 'audio.survival.start' });
+        safeObsError(err, { where: 'audio.survival.start' });
         rejectWaiting('survival audio failed to start');
       }
     });
@@ -255,23 +323,18 @@ export function startSurvivalAudio(
       if (stopped || failed) return;
       isActive = Boolean(active);
       if (isActive) {
-        if (output) output.gain.value = targetVolume;
         void ensureBooted();
+        applyOutputGain(targetVolume, 0.02);
         send({ type: 'params', params: { ...currentParams } });
-      } else if (output) {
-        output.gain.value = 0;
+      } else {
+        applyOutputGain(0, 0.02);
       }
     },
     setVolume(v: number) {
       if (stopped || failed) return;
       targetVolume = clampFinite(v, 0, 2, targetVolume);
       if (!output || !isActive) return;
-      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
-      try {
-        output.gain.setTargetAtTime(targetVolume, t, 0.05);
-      } catch {
-        output.gain.value = targetVolume;
-      }
+      applyOutputGain(targetVolume, 0.05);
     },
     setParams(patch: Readonly<Partial<SurvivalAudioParams>>) {
       if (stopped || failed) return;
@@ -282,15 +345,15 @@ export function startSurvivalAudio(
       if (stopped || failed || !isSurvivalCueKind(kind)) return;
       if (!isActive) {
         isActive = true;
-        if (output) output.gain.value = targetVolume;
         void ensureBooted();
+        applyOutputGain(targetVolume, 0.02);
         send({ type: 'params', params: { ...currentParams } });
       }
       const clampedPan = clampFinite(pan, -1, 1, 0);
       const clampedGain = clampFinite(gain, 0.05, 1.25, 0.85);
       send({ type: 'trigger', kind, pan: clampedPan, gain: clampedGain });
       try {
-        opts.onCue?.(formatSurvivalCue(kind, clampedPan));
+        onCue?.(formatSurvivalCue(kind, clampedPan));
       } catch {
         // Ignore caption callback errors so audio playback stays intact.
       }
@@ -323,7 +386,7 @@ export function startSurvivalAudio(
       pollUnderruns();
       rejectWaiting('survival audio stopped');
       teardown(true);
-      obs.event('audio.survival.stop', { underruns });
+      safeObsEvent('audio.survival.stop', { underruns });
     },
   };
 }

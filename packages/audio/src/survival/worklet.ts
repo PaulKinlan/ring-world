@@ -29,12 +29,19 @@ class SurvivalProcessor extends AudioWorkletProcessor {
   #stopped = false;
   #blocks = 0;
 
-  constructor(options: AudioWorkletNodeOptions) {
+  constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<SurvivalWorkletOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts: Partial<SurvivalWorkletOptions> =
+      rawOpts && typeof rawOpts === 'object' && !Array.isArray(rawOpts)
+        ? (rawOpts as Partial<SurvivalWorkletOptions>)
+        : {};
     if (opts.initialParams) sanitizeSurvivalAudioParams(opts.initialParams, this.#params);
-    this.#voice = new SurvivalVoice(sampleRate, opts.seed ?? 0x517c_c1b7, this.#params);
-    this.port.onmessage = (ev: MessageEvent<SurvivalAudioIn>) => this.#onMessage(ev?.data);
+    const sr = typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 48_000;
+    this.#voice = new SurvivalVoice(sr, opts.seed ?? 0x517c_c1b7, this.#params);
+    if (this.port) {
+      this.port.onmessage = (ev: MessageEvent<SurvivalAudioIn>) => this.#onMessage(ev?.data);
+    }
   }
 
   #onMessage(m: SurvivalAudioIn | null | undefined): void {
@@ -55,7 +62,7 @@ class SurvivalProcessor extends AudioWorkletProcessor {
           totalTriggers: this.#voice.totalTriggers,
         };
         try {
-          this.port.postMessage(out);
+          this.port?.postMessage(out);
         } catch {
           // Ignore closed-port errors if main thread tore down mid-reply.
         }
@@ -69,8 +76,8 @@ class SurvivalProcessor extends AudioWorkletProcessor {
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.#stopped) return false;
-    const out = outputs[0];
-    if (!out || out.length === 0) return true;
+    const out = Array.isArray(outputs) ? outputs[0] : undefined;
+    if (!Array.isArray(out) || out.length === 0) return true;
     const left = out[0];
     if (!left) return true;
     const right = out[1];
@@ -99,4 +106,6 @@ class SurvivalProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor(SURVIVAL_PROCESSOR, SurvivalProcessor);
+if (typeof registerProcessor === 'function') {
+  registerProcessor(SURVIVAL_PROCESSOR, SurvivalProcessor);
+}
