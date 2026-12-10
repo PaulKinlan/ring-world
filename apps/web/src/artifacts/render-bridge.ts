@@ -83,18 +83,26 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function isFiniteRingPos(pos: unknown): pos is RingPos {
   if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
-  const p = pos as Partial<RingPos>;
+  const p = pos as Record<string, unknown>;
+  const ts0 = ownField(p, 'ts0');
+  const s = ownField(p, 's');
+  const u = ownField(p, 'u');
+  const h = ownField(p, 'h');
   return (
-    typeof p.ts0 === 'number' &&
-    Number.isFinite(p.ts0) &&
-    typeof p.s === 'number' &&
-    Number.isFinite(p.s) &&
-    typeof p.u === 'number' &&
-    Number.isFinite(p.u) &&
-    typeof p.h === 'number' &&
-    Number.isFinite(p.h)
+    typeof ts0 === 'number' &&
+    Number.isFinite(ts0) &&
+    typeof s === 'number' &&
+    Number.isFinite(s) &&
+    typeof u === 'number' &&
+    Number.isFinite(u) &&
+    typeof h === 'number' &&
+    Number.isFinite(h)
   );
 }
 
@@ -104,48 +112,66 @@ export function sanitizeArtifactRenderItems(raw: unknown): BridgedArtifactRender
   for (let i = 0; i < raw.length && out.length < MAX_BRIDGED_ARTIFACTS; i++) {
     const entry = raw[i];
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const item = entry as Partial<BridgedArtifactRenderItem>;
-    if (!item.kind || !VALID_KINDS.has(item.kind)) continue;
-    if (!isFiniteRingPos(item.pos)) continue;
+    const rec = entry as Record<string, unknown>;
+    const kind = ownField(rec, 'kind');
+    if (typeof kind !== 'string' || !VALID_KINDS.has(kind as BridgedArtifactVisualKind)) continue;
+    const rawPos = ownField(rec, 'pos');
+    if (!isFiniteRingPos(rawPos)) continue;
 
     const cleanPos: RingPos = {
-      ts0: item.pos.ts0,
-      s: item.pos.s,
-      u: item.pos.u,
-      h: item.pos.h,
+      ts0: rawPos.ts0,
+      s: rawPos.s,
+      u: rawPos.u,
+      h: rawPos.h,
     };
+    const rawMaterial = ownField(rec, 'material');
     const material =
-      item.material && VALID_MATERIALS.has(item.material) ? item.material : undefined;
-    const scaleMode =
-      item.scaleMode && VALID_SCALES.has(item.scaleMode) ? item.scaleMode : undefined;
-    const state = item.state === 'drifting' || item.state === 'beached' ? item.state : undefined;
-    const normal =
-      Array.isArray(item.normal) &&
-      item.normal.length === 3 &&
-      Number.isFinite(item.normal[0]) &&
-      Number.isFinite(item.normal[1]) &&
-      Number.isFinite(item.normal[2])
-        ? ([item.normal[0], item.normal[1], item.normal[2]] as const)
+      typeof rawMaterial === 'string' && VALID_MATERIALS.has(rawMaterial as BridgedArtifactMaterial)
+        ? (rawMaterial as BridgedArtifactMaterial)
         : undefined;
+    const rawScaleMode = ownField(rec, 'scaleMode');
+    const scaleMode =
+      typeof rawScaleMode === 'string' && VALID_SCALES.has(rawScaleMode as BridgedArtifactScale)
+        ? (rawScaleMode as BridgedArtifactScale)
+        : undefined;
+    const rawState = ownField(rec, 'state');
+    const state = rawState === 'drifting' || rawState === 'beached' ? rawState : undefined;
+    const rawNormal = ownField(rec, 'normal');
+    const normal =
+      Array.isArray(rawNormal) &&
+      rawNormal.length === 3 &&
+      typeof rawNormal[0] === 'number' &&
+      typeof rawNormal[1] === 'number' &&
+      typeof rawNormal[2] === 'number' &&
+      Number.isFinite(rawNormal[0]) &&
+      Number.isFinite(rawNormal[1]) &&
+      Number.isFinite(rawNormal[2])
+        ? ([rawNormal[0], rawNormal[1], rawNormal[2]] as const)
+        : undefined;
+    const rawId = ownField(rec, 'id');
+    const rawPatina = ownField(rec, 'patina');
+    const rawResonance = ownField(rec, 'resonance');
+    const rawScale = ownField(rec, 'scale');
+    const rawSeed = ownField(rec, 'seed');
 
     out.push({
-      ...(typeof item.id === 'string' && item.id.length > 0 ? { id: item.id } : {}),
-      kind: item.kind,
+      ...(typeof rawId === 'string' && rawId.length > 0 ? { id: rawId.slice(0, 64) } : {}),
+      kind: kind as BridgedArtifactVisualKind,
       pos: cleanPos,
       ...(normal ? { normal } : {}),
       ...(material ? { material } : {}),
       ...(scaleMode ? { scaleMode } : {}),
       ...(state ? { state } : {}),
-      ...(typeof item.patina === 'number' && Number.isFinite(item.patina)
-        ? { patina: clamp(item.patina, 0, 1) }
+      ...(typeof rawPatina === 'number' && Number.isFinite(rawPatina)
+        ? { patina: clamp(rawPatina, 0, 1) }
         : {}),
-      ...(typeof item.resonance === 'number' && Number.isFinite(item.resonance)
-        ? { resonance: clamp(item.resonance, 0, 1) }
+      ...(typeof rawResonance === 'number' && Number.isFinite(rawResonance)
+        ? { resonance: clamp(rawResonance, 0, 1) }
         : {}),
-      ...(typeof item.scale === 'number' && Number.isFinite(item.scale)
-        ? { scale: clamp(item.scale, 0.5, 2.5) }
+      ...(typeof rawScale === 'number' && Number.isFinite(rawScale)
+        ? { scale: clamp(rawScale, 0.5, 2.5) }
         : {}),
-      ...(typeof item.seed === 'number' && Number.isFinite(item.seed) ? { seed: item.seed } : {}),
+      ...(typeof rawSeed === 'number' && Number.isFinite(rawSeed) ? { seed: rawSeed } : {}),
     });
   }
   return out;

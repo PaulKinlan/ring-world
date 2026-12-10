@@ -8,6 +8,8 @@ export const ARTIFACTS_IDB_VERSION = 1;
 export const ARTIFACTS_IDB_STORE = 'rings';
 /** Coalescing delay between debounced private persistence writes, ms. */
 export const DEFAULT_ARTIFACT_SAVE_DEBOUNCE_MS = 5_000;
+/** Maximum accepted persisted OPFS artifact snapshot size before rejecting prior to JSON.parse. */
+export const MAX_ARTIFACT_SNAPSHOT_BYTES = 512 * 1024;
 
 export type ArtifactStorageBackend = 'opfs' | 'idb' | 'memory';
 
@@ -340,6 +342,7 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
     async load(ringKey: RingKey, circumferenceM: number): Promise<ArtifactSnapshot | null> {
       if (
         disposed ||
+        typeof ringKey !== 'string' ||
         ringKey.length === 0 ||
         !Number.isFinite(circumferenceM) ||
         circumferenceM <= 0
@@ -373,6 +376,10 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
             activeBackend = !idbFailed ? 'idb' : 'memory';
           }
           if (text !== null) {
+            if (text.length > MAX_ARTIFACT_SNAPSHOT_BYTES) {
+              reportRejected(ringKey, { reason: 'parse-error' }, opts.onRejected);
+              return null;
+            }
             let parsed: unknown;
             try {
               parsed = JSON.parse(text);
@@ -409,7 +416,10 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
           if (disposed) return null;
           if (raw !== undefined) {
             const candidate =
-              typeof raw === 'object' && raw !== null && 'snapshot' in raw
+              typeof raw === 'object' &&
+              raw !== null &&
+              !Array.isArray(raw) &&
+              Object.hasOwn(raw, 'snapshot')
                 ? (raw as { snapshot: unknown }).snapshot
                 : raw;
             const valid = validateSnapshotForRing(candidate, ringKey, circumferenceM);
@@ -427,7 +437,13 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
     },
 
     save(snapshot: ArtifactSnapshot): void {
-      if (disposed || typeof snapshot.ringKey !== 'string' || snapshot.ringKey.length === 0) {
+      if (
+        disposed ||
+        !snapshot ||
+        typeof snapshot !== 'object' ||
+        typeof snapshot.ringKey !== 'string' ||
+        snapshot.ringKey.length === 0
+      ) {
         return;
       }
       pending.set(snapshot.ringKey, snapshot);
