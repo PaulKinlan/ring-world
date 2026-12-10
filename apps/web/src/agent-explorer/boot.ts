@@ -459,8 +459,8 @@ body:has(.aw-ui.aw-clean) .aw-ae-root {
   cursor: pointer;
 }
 .aw-ae-copy-btn:hover {
-  background: #0369a1;
-  border-color: #bae6fd;
+  background: #035388;
+  border-color: #7dd3fc;
 }
 .aw-ae-copy-btn:focus-visible {
   outline: 2px solid #7ee7ff;
@@ -498,16 +498,49 @@ body:has(.aw-ui.aw-clean) .aw-ae-root {
   }
 }
 @media (forced-colors: active) {
-  .aw-ae-pill,
   .aw-ae-drawer,
-  .aw-ae-btn,
-  .aw-ae-chip,
   .aw-ae-perception,
-  .aw-ae-circuit-bar,
-  .aw-ae-copy-btn {
+  .aw-ae-lens-wrap,
+  .aw-ae-badge,
+  .aw-ae-log li,
+  .aw-ae-circuit-bar {
+    forced-color-adjust: auto;
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
+  }
+  .aw-ae-pill,
+  .aw-ae-pill:hover,
+  .aw-ae-btn,
+  .aw-ae-btn:hover,
+  .aw-ae-chip,
+  .aw-ae-chip:hover,
+  .aw-ae-copy-btn,
+  .aw-ae-copy-btn:hover {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-ae-btn:disabled,
+  .aw-ae-btn:disabled:hover {
+    color: GrayText;
+    border-color: GrayText;
+  }
+  .aw-ae-chip[aria-pressed="true"],
+  .aw-ae-chip[aria-pressed="true"]:hover,
+  .aw-ae-btn[aria-pressed="true"],
+  .aw-ae-btn[aria-pressed="true"]:hover {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-ae-pill:focus-visible,
+  .aw-ae-btn:focus-visible,
+  .aw-ae-chip:focus-visible,
+  .aw-ae-copy-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;

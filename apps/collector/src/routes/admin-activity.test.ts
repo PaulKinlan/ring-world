@@ -224,7 +224,7 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
       agentOps: 2,
       sharedEdits: 1,
       worldOps: 1,
-      visitUrl: '/?r=island-three-banded&flags=shared-edits',
+      visitUrl: '/w/island-three-banded?flags=shared-edits',
     });
 
     expect(body.entries).toHaveLength(4);
@@ -234,7 +234,7 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
       authorId: 'agent:gemini:builder-1',
       authorType: 'agent',
       summary: 'build place (beacon-mount)',
-      visitUrl: '/?r=island-three-banded&flags=shared-edits',
+      visitUrl: '/w/island-three-banded?flags=shared-edits',
     });
     expect(body.entries[1]).toMatchObject({
       source: 'world_op',
@@ -416,9 +416,9 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
   });
 
   it('validates Visit World deep links strictly', () => {
-    expect(buildActivityVisitUrl('amber-hollow')).toBe('/?r=amber-hollow&flags=shared-edits');
+    expect(buildActivityVisitUrl('amber-hollow')).toBe('/w/amber-hollow?flags=shared-edits');
     expect(buildActivityVisitUrl('island-three-banded')).toBe(
-      '/?r=island-three-banded&flags=shared-edits',
+      '/w/island-three-banded?flags=shared-edits',
     );
     expect(buildActivityVisitUrl('javascript:alert(1)')).toBeNull();
     expect(buildActivityVisitUrl('../etc/passwd')).toBeNull();
@@ -497,18 +497,18 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
     });
     expect(byRing.get('amber-hollow')).toMatchObject({
       habitatType: 'open',
-      habitatLabel: 'Open Ringworld',
+      habitatLabel: 'Open Ring',
     });
     expect(byRing.get('caldera-ridge')).toMatchObject({
       generator: 'volcanic-caldera-v1',
       habitatType: 'open',
-      habitatLabel: 'Open Ringworld',
+      habitatLabel: 'Open Ring',
     });
 
     // Habitat breakdown groups open vs O'Neill Option A vs O'Neill Option B
     const habByType = new Map(body.habitatBreakdown.map((h) => [h.habitatType, h]));
     expect(habByType.get('open')).toMatchObject({
-      habitatLabel: 'Open Ringworld',
+      habitatLabel: 'Open Ring',
       worldsCount: 2,
       totalOps: 3,
       humanOps: 2,
@@ -551,6 +551,32 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
       totalOps: 2,
       worldsCount: 2,
     });
+    // `?author=human&limit=1` must NOT leak into global `generatorBreakdown` hints
+    // (agent op on `caldera-ridge` carries the `volcanic-caldera-v1` payload hint), and `?limit=1`
+    // must still enrich `activeWorlds` beyond the truncated `entries` window.
+    const filteredRes = await handleAdminActivity(
+      new Request('https://arcward.app/admin/api/activity?author=human&limit=1'),
+      makeEnv(db),
+    );
+    expect(filteredRes.status).toBe(200);
+    const filteredBody = (await filteredRes.json()) as AdminActivityResponse;
+    expect(filteredBody.entries).toHaveLength(1);
+    expect(
+      filteredBody.generatorBreakdown.find((g) => g.generator === 'volcanic-caldera-v1'),
+    ).toMatchObject({ worldsCount: 1, totalOps: 1 });
+
+    const limitedRes = await handleAdminActivity(
+      new Request('https://arcward.app/admin/api/activity?limit=1'),
+      makeEnv(db),
+    );
+    expect(limitedRes.status).toBe(200);
+    const limitedBody = (await limitedRes.json()) as AdminActivityResponse;
+    expect(limitedBody.entries).toHaveLength(1);
+    expect(limitedBody.activeWorlds.find((w) => w.ringKey === 'caldera-ridge')).toMatchObject({
+      generator: 'volcanic-caldera-v1',
+      habitatType: 'open',
+      habitatLabel: 'Open Ring',
+    });
   });
 
   it('resolves generator/habitat metadata and agent providers safely with defaults', () => {
@@ -559,7 +585,7 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
       habitatType: 'oneill-option-b',
       habitatLabel: "O'Neill Option B",
     });
-    expect(resolveActivityWorldMetadata('rama')).toMatchObject({
+    expect(resolveActivityWorldMetadata('deep-cylinder')).toMatchObject({
       generator: 'oneill-habitat-v1',
       habitatType: 'oneill-option-a',
       habitatLabel: "O'Neill Option A",
@@ -567,11 +593,11 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
     expect(resolveActivityWorldMetadata('salt-flats-expedition')).toMatchObject({
       generator: 'salt-flats-v1',
       habitatType: 'open',
-      habitatLabel: 'Open Ringworld',
+      habitatLabel: 'Open Ring',
     });
     expect(resolveActivityWorldMetadata('unrecognized-world-xyz')).toMatchObject({
       habitatType: 'open',
-      habitatLabel: 'Open Ringworld',
+      habitatLabel: 'Open Ring',
     });
     expect(classifyActivityHabitat('caps', 6, 'volcanic-caldera-v1')).toEqual({
       habitatType: 'oneill-option-b',

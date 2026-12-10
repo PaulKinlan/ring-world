@@ -196,6 +196,24 @@ export interface ThermalEagleRecord {
 
 const MAX_CACHED_EAGLES = THERMAL_EAGLES_MAX_INSTANCES * 2;
 
+export interface PackThermalEaglesResult {
+  visibleCount: number;
+  cacheHit: boolean;
+  skipReason: ThermalEaglesSkipReason;
+}
+
+function writeThermalEaglesResult(
+  out: PackThermalEaglesResult,
+  visibleCount: number,
+  cacheHit: boolean,
+  skipReason: ThermalEaglesSkipReason,
+): PackThermalEaglesResult {
+  out.visibleCount = visibleCount;
+  out.cacheHit = cacheHit;
+  out.skipReason = skipReason;
+  return out;
+}
+
 export interface ThermalEaglesScratch {
   /** Preallocated packed instance buffer (`MAX_INSTANCES * 12` floats). */
   readonly packed: Float32Array;
@@ -203,8 +221,14 @@ export interface ThermalEaglesScratch {
   readonly records: ThermalEagleRecord[];
   /** Number of valid cached raptor records. */
   recordCount: number;
-  /** Last ring/world fingerprint for cache invalidation. */
-  cacheKey: string;
+  /** Scalar ring fingerprint for zero-alloc cache invalidation. */
+  cacheSeed: bigint;
+  cacheCircM: number;
+  cacheWidthM: number;
+  cacheEnds: string;
+  cacheBands: number;
+  cacheGen: string;
+  cacheCond: string;
   /** Last cached camera cell indices. */
   cacheCellS: number;
   cacheCellU: number;
@@ -213,6 +237,8 @@ export interface ThermalEaglesScratch {
   /** Preallocated index arrays for zero-alloc distance selection. */
   readonly sortIdx: Int32Array;
   readonly sortDistSq: Float32Array;
+  /** Preallocated pack result object reused on every frame. */
+  readonly result: PackThermalEaglesResult;
 }
 
 export function createThermalEaglesScratch(): ThermalEaglesScratch {
@@ -234,31 +260,20 @@ export function createThermalEaglesScratch(): ThermalEaglesScratch {
     packed: new Float32Array(THERMAL_EAGLES_MAX_INSTANCES * THERMAL_EAGLES_INSTANCE_FLOATS),
     records,
     recordCount: 0,
-    cacheKey: '',
+    cacheSeed: 0n,
+    cacheCircM: 0,
+    cacheWidthM: 0,
+    cacheEnds: '',
+    cacheBands: 0,
+    cacheGen: '',
+    cacheCond: '',
     cacheCellS: Number.NaN,
     cacheCellU: Number.NaN,
     cacheValid: false,
     sortIdx: new Int32Array(MAX_CACHED_EAGLES),
     sortDistSq: new Float32Array(MAX_CACHED_EAGLES),
+    result: { visibleCount: 0, cacheHit: false, skipReason: 'none' },
   };
-}
-
-export interface PackThermalEaglesResult {
-  visibleCount: number;
-  cacheHit: boolean;
-  skipReason: ThermalEaglesSkipReason;
-}
-
-function ringCacheKey(ring: RingSpec): string {
-  return [
-    ring.seed.toString(),
-    ring.circumferenceM,
-    ring.widthM,
-    ring.ends ?? '',
-    ring.bands ?? 0,
-    ring.generator ?? '',
-    ring.condition ?? '',
-  ].join('|');
 }
 
 /**
@@ -277,12 +292,12 @@ export function packThermalEaglesInto(
 ): PackThermalEaglesResult {
   const staticSkip = thermalEaglesStaticSkipReason(ring, enabled);
   if (staticSkip !== 'none') {
-    return { visibleCount: 0, cacheHit: false, skipReason: staticSkip };
+    return writeThermalEaglesResult(scratch.result, 0, false, staticSkip);
   }
 
   const circumferenceM = ring.circumferenceM;
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
-    return { visibleCount: 0, cacheHit: false, skipReason: 'no-thermals' };
+    return writeThermalEaglesResult(scratch.result, 0, false, 'no-thermals');
   }
 
   const cellsAround = Math.max(1, Math.round(circumferenceM / THERMAL_EAGLES_CELL_M));
@@ -290,16 +305,31 @@ export function packThermalEaglesInto(
   const wrappedCamS = floorMod(camAbsS, circumferenceM);
   const camCellS = Math.floor(wrappedCamS / actualCellS);
   const camCellU = Math.floor(camU / THERMAL_EAGLES_CELL_M);
-  const key = ringCacheKey(ring);
+  const ringEnds = ring.ends ?? '';
+  const ringBands = ring.bands ?? 0;
+  const ringGen = ring.generator ?? '';
+  const ringCond = ring.condition ?? '';
 
   const cacheHit =
     scratch.cacheValid &&
-    scratch.cacheKey === key &&
+    scratch.cacheSeed === ring.seed &&
+    scratch.cacheCircM === circumferenceM &&
+    scratch.cacheWidthM === ring.widthM &&
+    scratch.cacheEnds === ringEnds &&
+    scratch.cacheBands === ringBands &&
+    scratch.cacheGen === ringGen &&
+    scratch.cacheCond === ringCond &&
     scratch.cacheCellS === camCellS &&
     scratch.cacheCellU === camCellU;
 
   if (!cacheHit) {
-    scratch.cacheKey = key;
+    scratch.cacheSeed = ring.seed;
+    scratch.cacheCircM = circumferenceM;
+    scratch.cacheWidthM = ring.widthM;
+    scratch.cacheEnds = ringEnds;
+    scratch.cacheBands = ringBands;
+    scratch.cacheGen = ringGen;
+    scratch.cacheCond = ringCond;
     scratch.cacheCellS = camCellS;
     scratch.cacheCellU = camCellU;
     scratch.cacheValid = true;
@@ -431,7 +461,7 @@ export function packThermalEaglesInto(
   }
 
   if (scratch.recordCount === 0) {
-    return { visibleCount: 0, cacheHit, skipReason: 'no-thermals' };
+    return writeThermalEaglesResult(scratch.result, 0, cacheHit, 'no-thermals');
   }
 
   const maxR = THERMAL_EAGLES_MAX_RADIUS_M;
@@ -451,7 +481,7 @@ export function packThermalEaglesInto(
   }
 
   if (candidateCount === 0) {
-    return { visibleCount: 0, cacheHit, skipReason: 'no-thermals' };
+    return writeThermalEaglesResult(scratch.result, 0, cacheHit, 'no-thermals');
   }
 
   const cap = THERMAL_EAGLES_CAPS[quality];
@@ -509,5 +539,5 @@ export function packThermalEaglesInto(
     packed[base + 11] = 0;
   }
 
-  return { visibleCount, cacheHit, skipReason: 'none' };
+  return writeThermalEaglesResult(scratch.result, visibleCount, cacheHit, 'none');
 }

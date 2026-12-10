@@ -82,8 +82,6 @@ export class ShoreGlowPass implements RenderPass {
   lastDrawn = false;
   /** True when the last frame coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
-  /** Last CPU encode duration in milliseconds. */
-  lastEncodeCpuMs = 0;
 
   constructor(opts: ShoreGlowOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -124,8 +122,16 @@ export class ShoreGlowPass implements RenderPass {
     const layout = device.createBindGroupLayout({
       label: 'shore-glow',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
@@ -174,15 +180,25 @@ export class ShoreGlowPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
-    const t0 = performance.now();
     this.lastDrawn = false;
     this.lastCoalesced = false;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
+    if (
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
+    ) {
+      return;
+    }
     const ring = this.#ring ?? ctx.ring;
-    if (!device || !pipeline || !paramsBuffer || !ring) {
-      this.lastEncodeCpuMs = performance.now() - t0;
+    if (!ring) {
       return;
     }
 
@@ -202,7 +218,6 @@ export class ShoreGlowPass implements RenderPass {
 
     const override = this.#debugOverride;
     if (shouldSkipShoreGlow(ring, sunVis, camH, override)) {
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -211,7 +226,6 @@ export class ShoreGlowPass implements RenderPass {
         ? override.nightStrength
         : computeShoreGlowNightStrength(sunVis, skyLight);
     if (nightStrength <= 1e-4) {
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -252,7 +266,6 @@ export class ShoreGlowPass implements RenderPass {
     ) {
       const layout = this.#layout;
       if (!layout) {
-        this.lastEncodeCpuMs = performance.now() - t0;
         return;
       }
       this.#bindGroup = device.createBindGroup({
@@ -280,10 +293,9 @@ export class ShoreGlowPass implements RenderPass {
       );
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3, 1);
+      shared.encoder.draw(6, 1);
       this.lastDrawn = true;
       this.lastCoalesced = true;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -291,15 +303,24 @@ export class ShoreGlowPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3, 1);
+      rp.draw(6, 1);
       this.lastDrawn = true;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
-    this.lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {

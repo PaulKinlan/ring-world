@@ -6,6 +6,7 @@
 
 import type { FrameContext, RenderPass, RingSpec } from '@arcward/core';
 import { PASS_ORDER } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
@@ -247,21 +248,19 @@ describe('lunar-moonbow WebGPU browser tests', () => {
       strength: 0.95,
     });
 
-    const samples: number[] = [];
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 4; i++) {
       renderer.frame();
-      if (i >= 4) samples.push(pass.lastEncodeCpuMs);
     }
-    samples.sort((a, b) => a - b);
-    const p50 = samples[Math.floor(samples.length / 2)] ?? 0;
-    const p95 = samples[Math.floor(samples.length * 0.95)] ?? 0;
+    const budget = await measureBudget(() => {
+      renderer.frame();
+    });
 
     // Real budget: <= 0.15 ms warm CPU encode on hardware GPU; Rule-9 cap: 10x = 1.5 ms (25 ms on software WebGPU CI).
     console.info(
-      `gpu.lunar-moonbow 1080p high (f16=${pass.usingF16}, coalesced=${pass.lastCoalesced}, software=${software}): p50=${p50.toFixed(4)} ms, p95=${p95.toFixed(4)} ms`,
+      `gpu.lunar-moonbow 1080p high (f16=${pass.usingF16}, coalesced=${pass.lastCoalesced}, software=${software}): raw=${budget.ms.toFixed(4)} ms, norm=${budget.normalisedMs.toFixed(4)} ms, factor=${budget.runnerFactor.toFixed(2)}`,
     );
     expect(pass.lastSkipReason).toBe('active');
     expect(pass.lastCoalesced).toBe(true);
-    expect(p50).toBeLessThan(software ? 25.0 : 1.5);
+    expect(budget.normalisedMs).toBeLessThan(software ? 25.0 : 1.5);
   });
 });

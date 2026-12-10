@@ -166,5 +166,74 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
     const occFrame = await captureFrame(rOcc);
     expect(occPass.lastInstanceCount).toBe(3);
     expect(sumRgb(occFrame.rgba)).toBe(0);
+
+    // 6. Hardware Early-Z (hasReadOnlyDepth: true, AV_HW_DEPTH=1) matches depthless parity and occludes cleanly.
+    const roHost = (): RenderPass => ({
+      name: 'test-ro-avatars-host',
+      order: PASS_ORDER.clouds,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'ro-avatars-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        rp.end();
+      },
+      destroy() {},
+    });
+
+    const roPass = createExplorerAvatarsPass() as ExplorerAvatarsPass;
+    roPass.setAvatars(actors);
+    let roDevice: GPUDevice | null = null;
+    const rRoOpen = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-ro-avatars-host', module: { default: roHost } },
+        { id: 'avatars', module: { default: () => roPass, flag } },
+      ],
+      quality: 'high',
+      onDevice: (gpu) => {
+        roDevice = gpu.device;
+      },
+    });
+    renderers.push(rRoOpen);
+    rRoOpen.setRing(ring);
+    await rRoOpen.start();
+    const roGpu = roDevice as unknown as GPUDevice;
+    roGpu.pushErrorScope('validation');
+    const roOpenFrame = await captureFrame(rRoOpen);
+    await roGpu.queue.onSubmittedWorkDone();
+    expect(await roGpu.popErrorScope()).toBeNull();
+    expect(roPass.lastCoalesced).toBe(true);
+    let maxChannelDiff = 0;
+    for (let i = 0; i < bothFrame.rgba.length; i++) {
+      const d = Math.abs((bothFrame.rgba[i] ?? 0) - (roOpenFrame.rgba[i] ?? 0));
+      if (d > maxChannelDiff) maxChannelDiff = d;
+    }
+    expect(maxChannelDiff).toBeLessThanOrEqual(2);
+
+    const roOccPass = createExplorerAvatarsPass() as ExplorerAvatarsPass;
+    roOccPass.setAvatars(actors);
+    const rRoOcc = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'occluder', module: { default: () => nearDepthOccluderPass() } },
+        { id: 'test-ro-avatars-host', module: { default: roHost } },
+        { id: 'avatars', module: { default: () => roOccPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rRoOcc);
+    rRoOcc.setRing(ring);
+    await rRoOcc.start();
+    const roOccFrame = await captureFrame(rRoOcc);
+    expect(roOccPass.lastCoalesced).toBe(true);
+    expect(sumRgb(roOccFrame.rgba)).toBe(0);
   });
 });

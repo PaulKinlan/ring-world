@@ -273,13 +273,14 @@ export function packLunarMoonbowInto(
     return res;
   }
 
-  const habitat = resolveMoonbowHabitat(ring);
-  if (!habitat) {
+  const capped = isCappedCylinder(ring);
+  const bandPairs = capped ? windowBandPairCount(ring) : 0;
+  if (capped && bandPairs <= 0) {
     res.reason = 'option-a';
     return res;
   }
-  res.habitatMode = habitat.mode;
-  res.bandPairs = habitat.bandPairs;
+  res.habitatMode = capped ? 'oneill-option-b' : 'open-ring';
+  res.bandPairs = bandPairs;
 
   // Evaluate local sun elevation & nocturnal archlight orientation.
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
@@ -406,7 +407,7 @@ export function packLunarMoonbowInto(
   const airRamp = smoothstep(LUNAR_MOONBOW_MIN_AIR_DENSITY, 0.5, airDensity);
   const humidRamp = smoothstep(LUNAR_MOONBOW_MIN_HUMIDITY, 0.72, humidity);
   // Option B cylinder interior archlight passes through 3x 60-deg glass window strips (~0.88 factor).
-  const habitatGain = habitat.mode === 'oneill-option-b' ? 0.88 : 1.0;
+  const habitatGain = res.habitatMode === 'oneill-option-b' ? 0.88 : 1.0;
 
   const rawStrength =
     override?.strength !== undefined && Number.isFinite(override.strength)
@@ -491,7 +492,7 @@ export function packLunarMoonbowInto(
   // vec4 7: cyl1 (rOverHalfW, camSNorm, bandPairs, motionScale)
   outUniforms[28] = rOverHalfW;
   outUniforms[29] = camSNorm;
-  outUniforms[30] = habitat.bandPairs;
+  outUniforms[30] = res.bandPairs;
   outUniforms[31] = motionScale;
   // vec4 8: archDeg (primaryDeg, secondaryDeg, outerCosMin, innerCosMax)
   outUniforms[32] = PRIMARY_CENTER_DEG;

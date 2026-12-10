@@ -35,6 +35,7 @@ import {
   type GlacierCalvingPassStats,
   type GlacierCalvingSkipReason,
   type PackGlacierCalvingOptions,
+  type PackGlacierCalvingResult,
   packGlacierCalvingInto,
 } from './placement.ts';
 
@@ -120,6 +121,12 @@ export class GlacierCalvingPass implements RenderPass {
   readonly #instances = new Float32Array(
     GLACIER_CALVING_MAX_INSTANCES * GLACIER_CALVING_INSTANCE_FLOATS,
   );
+  readonly #packResult: PackGlacierCalvingResult = {
+    skipReason: 'uninitialized',
+    visibleCount: 0,
+    cacheHit: false,
+    probesThisFrame: 0,
+  };
   readonly #stats: GlacierCalvingPassStats = {
     drawCalls: 0,
     visibleCount: 0,
@@ -381,6 +388,7 @@ export class GlacierCalvingPass implements RenderPass {
       this.#cache,
       this.#instances,
       isLow ? this.#packOptsLow : this.#packOptsHigh,
+      this.#packResult,
     );
     if (packed.skipReason !== 'ok' || packed.visibleCount <= 0 || !ring) {
       this.#recordSkip(packed.skipReason, packed.cacheHit, packed.probesThisFrame);
@@ -475,6 +483,13 @@ export class GlacierCalvingPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(GLACIER_CALVING_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);

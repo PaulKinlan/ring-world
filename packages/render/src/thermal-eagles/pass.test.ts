@@ -128,6 +128,7 @@ function makeFrameCtx(
     setViewport(x: number, y: number, w: number, h: number) {
       capture.viewports.push([x, y, w, h]);
     },
+    setScissorRect() {},
     setPipeline() {},
     setBindGroup() {},
     draw(v: number, i = 1) {
@@ -139,6 +140,10 @@ function makeFrameCtx(
     beginRenderPass() {
       capture.standalonePasses++;
       return {
+        setViewport(x: number, y: number, w: number, h: number) {
+          capture.viewports.push([x, y, w, h]);
+        },
+        setScissorRect() {},
         setPipeline() {},
         setBindGroup() {},
         draw(v: number, i = 1) {
@@ -242,19 +247,21 @@ describe('ThermalEaglesPass (?flags=thermal-eagles, order 389)', () => {
     expect(first.visibleCount).toBeGreaterThan(20);
     expect(first.visibleCount).toBeLessThanOrEqual(THERMAL_EAGLES_CAPS.high);
     expect(probes).toBeGreaterThan(0);
+    const firstVisible = first.visibleCount;
 
     // Every eagle's helical orbit radius stays strictly inside 35..95 m.
-    for (let i = 0; i < first.visibleCount; i++) {
+    for (let i = 0; i < firstVisible; i++) {
       const orbitR = scratchA.packed[i * THERMAL_EAGLES_INSTANCE_FLOATS + 3] ?? 0;
       expect(orbitR).toBeGreaterThanOrEqual(THERMAL_EAGLES_MIN_ORBIT_R_M);
       expect(orbitR).toBeLessThanOrEqual(THERMAL_EAGLES_MAX_ORBIT_R_M);
     }
 
-    // Warm frame performs 0 height probes and preserves bit-identical output.
+    // Warm frame performs 0 height probes and preserves bit-identical output without allocating.
     const probesBeforeWarm = probes;
     const warm = packThermalEaglesInto(mesaRing, 1200, 0, 'high', true, scratchA, countingRidge);
+    expect(warm).toBe(scratchA.result);
     expect(warm.cacheHit).toBe(true);
-    expect(warm.visibleCount).toBe(first.visibleCount);
+    expect(warm.visibleCount).toBe(firstVisible);
     expect(probes).toBe(probesBeforeWarm);
 
     // Determinism across fresh scratch buffers.
@@ -267,9 +274,9 @@ describe('ThermalEaglesPass (?flags=thermal-eagles, order 389)', () => {
       scratchB,
       RIDGE_THERMAL_SAMPLER,
     );
-    expect(second.visibleCount).toBe(first.visibleCount);
+    expect(second.visibleCount).toBe(firstVisible);
     expect(
-      Array.from(scratchA.packed.subarray(0, first.visibleCount * THERMAL_EAGLES_INSTANCE_FLOATS)),
+      Array.from(scratchA.packed.subarray(0, firstVisible * THERMAL_EAGLES_INSTANCE_FLOATS)),
     ).toEqual(
       Array.from(scratchB.packed.subarray(0, second.visibleCount * THERMAL_EAGLES_INSTANCE_FLOATS)),
     );
@@ -433,15 +440,20 @@ describe('ThermalEaglesPass (?flags=thermal-eagles, order 389)', () => {
     expect(capture.drawCalls[0]).toEqual({ v: 6, i: pass.stats.lastVisibleCount, coalesced: true });
     expect(capture.standalonePasses).toBe(0);
 
-    // Standalone fallback when sharedColorPass is absent
+    // Standalone fallback when sharedColorPass is absent (must configure scaled dynres viewport)
     pass.encode(
       makeFrameCtx(capture, ring, {
+        width: 1280,
+        height: 720,
+        internalWidth: 640,
+        internalHeight: 360,
         sharedColorPass: false,
         timeS: 44.2,
       }),
     );
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(capture.standalonePasses).toBe(1);
+    expect(capture.viewports[1]).toEqual([0, 0, 640, 360]);
 
     // Exact reducedMotion freeze writes THERMAL_EAGLES_FROZEN_TIME_S regardless of ctx.timeS
     pass.setReducedMotion(true);
