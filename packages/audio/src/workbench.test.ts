@@ -29,6 +29,7 @@ const NON_ENGINE_DIRS = new Set([
   'maglev-transit',
   'obsidian-steppe',
   'redwood-canopy',
+  'rim-ascender',
   'salar-saltflats',
   'shelter-hearth',
   'soaring-wind',
