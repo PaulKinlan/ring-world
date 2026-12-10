@@ -160,7 +160,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       if (p.y < -0.18) {
         let railCoord = abs(p.x) / max(-p.y, 0.18);
         let railDist = abs(railCoord - 1.15);
-        let railMask = (1.0 - smoothstep(0.03, 0.18, railDist)) * smoothstep(-0.18, -0.45, p.y);
+        let railMask = (1.0 - smoothstep(0.03, 0.18, railDist)) * smoothstep(0.18, 0.45, -p.y);
         let railPulse = 0.65 + 0.35 * sin((zDepth * 2.0 - ribScroll * 2.0) * TR_TWO_PI);
         let railRgb = tr_v3(tr_f(0.30), tr_f(0.86), tr_f(0.96));
         totalRgb += railRgb * tr_f(railMask * railPulse * periphMask * ribGain * 0.72);

@@ -483,6 +483,11 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     for (const wgsl of [TRANSIT_RIDE_SHADER_WGSL, TRANSIT_RIDE_SHADER_F16_WGSL]) {
       expect(wgsl).not.toMatch(/\bpow\s*\(/);
       expect(wgsl).not.toMatch(/\b(fwidth|dpdx|dpdy)\s*\(/);
+      for (const m of wgsl.matchAll(
+        /\bsmoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
     }
 
     const { device, raw } = makeMockDevice({ hasF16: true });
