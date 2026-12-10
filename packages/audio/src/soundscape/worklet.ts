@@ -54,16 +54,33 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
 
   constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<SoundscapeWorkletOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts = (
+      rawOpts !== null && rawOpts !== undefined && typeof rawOpts === 'object' ? rawOpts : {}
+    ) as Partial<SoundscapeWorkletOptions>;
     const rawFixed = opts.fixedStrength ?? FIXED_STRENGTH;
     this.#fixedStrength = Number.isFinite(rawFixed)
       ? Math.min(1, Math.max(0, rawFixed))
       : FIXED_STRENGTH;
     if (opts.initialParams) sanitizeSoundscapeParams(opts.initialParams, this.#params);
-    this.#viewReader = opts.view
-      ? new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES })
-      : null;
-    this.#paramViews = opts.paramsBuffer ? soundscapeViews(opts.paramsBuffer) : null;
+    let viewReader: SnapshotReader | null = null;
+    if (opts.view) {
+      try {
+        viewReader = new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES });
+      } catch {
+        viewReader = null;
+      }
+    }
+    this.#viewReader = viewReader;
+    let paramViews: SoundscapeViews | null = null;
+    if (opts.paramsBuffer) {
+      try {
+        paramViews = soundscapeViews(opts.paramsBuffer);
+      } catch {
+        paramViews = null;
+      }
+    }
+    this.#paramViews = paramViews;
     const initH =
       opts.initialHeightM !== undefined && Number.isFinite(opts.initialHeightM)
         ? opts.initialHeightM
@@ -155,7 +172,7 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
         if (readMotion(this.#viewReader.views, m)) {
           if (m.seq !== 0 && Number.isFinite(m.heightM) && Number.isFinite(m.speedMps)) {
             this.#heightM = m.heightM;
-            this.#speedMps = m.speedMps;
+            this.#speedMps = Math.max(0, m.speedMps);
             this.#hasLiveMotion = true;
           }
         } else {
