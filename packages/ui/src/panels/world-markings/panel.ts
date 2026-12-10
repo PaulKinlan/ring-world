@@ -43,6 +43,7 @@ export const WORLD_MARKINGS_CSS = `
   background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
 }
 .aw-panel.aw-p-world-markings[hidden],
+.aw-clean .aw-panel.aw-p-world-markings,
 html.aw-clean .aw-panel.aw-p-world-markings,
 body.aw-clean .aw-panel.aw-p-world-markings,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-markings,
@@ -576,9 +577,13 @@ const panel: Panel = {
 
     const dispatchAction = (detail: WorldMarkingsActionDetail): void => {
       if (destroyed) return;
-      doc.dispatchEvent(
-        new CustomEvent<WorldMarkingsActionDetail>(WORLD_MARKINGS_ACTION_EVENT, { detail }),
-      );
+      try {
+        doc.dispatchEvent(
+          new CustomEvent<WorldMarkingsActionDetail>(WORLD_MARKINGS_ACTION_EVENT, { detail }),
+        );
+      } catch {
+        // Isolate action listener errors from stamp kit controls.
+      }
     };
 
     const syncSelectionUi = (): void => {
@@ -633,8 +638,16 @@ const panel: Panel = {
       if (destroyed || !dialogEl || dialogEl.open) return;
       const activeEl = doc.activeElement;
       returnFocusTo = isFocusableElement(activeEl) ? activeEl : openBtn;
-      api.exitPointerLock?.();
-      api.releaseGameInput?.();
+      try {
+        api.exitPointerLock?.();
+      } catch {
+        // Ignore pointer lock exit failures when opening modal.
+      }
+      try {
+        api.releaseGameInput?.();
+      } catch {
+        // Ignore input release failures when opening modal.
+      }
       syncSelectionUi();
       syncCountsUi();
       if (typeof dialogEl.showModal === 'function') {
@@ -936,7 +949,7 @@ const panel: Panel = {
       });
       // Handle Escape directly on `<dialog>` before `.aw-ui`'s `onOverlayKey` can swallow it.
       dialogEl.addEventListener('keydown', (ev) => {
-        if (destroyed || ev.isComposing) return;
+        if (destroyed || ev.isComposing || ev.keyCode === 229) return;
         if (ev.code === 'Escape' && dialogEl?.open) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -993,7 +1006,11 @@ const panel: Panel = {
           if (nonce !== lastStatusNonce) {
             lastStatusNonce = nonce;
             if (detail.statusMessage.kind === 'info') {
-              toast(detail.statusMessage.text);
+              try {
+                toast(detail.statusMessage.text);
+              } catch {
+                // Isolate toast errors from status message sync.
+              }
             }
           }
         }
@@ -1009,7 +1026,11 @@ const panel: Panel = {
       }
     };
 
-    doc.addEventListener(WORLD_MARKINGS_EVENT, onEvent);
+    try {
+      doc.addEventListener(WORLD_MARKINGS_EVENT, onEvent);
+    } catch {
+      // Ignore host document listener attachment failures.
+    }
     // Notify any already-booted `?flags=world-markings` controller to replay its current snapshot,
     // eliminating async startup races when `mountUi` completes after flag boot (#959).
     dispatchAction({ type: 'ready' });
@@ -1023,7 +1044,11 @@ const panel: Panel = {
         lastToggleNonce = 0;
         lastOpenNonce = 0;
         lastStatusNonce = -1;
-        doc.removeEventListener(WORLD_MARKINGS_EVENT, onEvent);
+        try {
+          doc.removeEventListener(WORLD_MARKINGS_EVENT, onEvent);
+        } catch {
+          // Ignore host document listener removal failures.
+        }
         closeDialog();
         dialogEl?.remove();
         dialogEl = null;

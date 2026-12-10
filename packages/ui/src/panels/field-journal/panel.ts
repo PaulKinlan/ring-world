@@ -37,6 +37,7 @@ export const FIELD_JOURNAL_CSS = `
   backdrop-filter: none;
 }
 .aw-p-field-journal[hidden],
+.aw-clean .aw-p-field-journal,
 html.aw-clean .aw-p-field-journal,
 body.aw-clean .aw-p-field-journal,
 body:has(.aw-ui.aw-clean) .aw-p-field-journal,
@@ -79,8 +80,8 @@ body:has(.aw-ui.aw-clean) .aw-p-field-journal,
   font: 600 10px/1.2 var(--aw-mono, ui-monospace, monospace);
 }
 dialog.aw-journal-dialog {
-  width: min(680px, calc(100vw - 24px));
-  max-height: min(84vh, 720px);
+  width: min(680px, calc(100dvw - 24px));
+  max-height: min(84dvh, 720px);
   padding: 16px 18px;
   border-radius: 12px;
   border: 1px solid rgba(203, 213, 225, 0.32);
@@ -383,14 +384,47 @@ dialog.aw-journal-dialog::backdrop {
 `;
 const CSS = FIELD_JOURNAL_CSS;
 
-function ensureStyles(doc: Document): void {
-  if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
+interface StyleEntry {
+  style: HTMLStyleElement;
+  refs: number;
+}
+
+const STYLE_REFS = new WeakMap<Document, StyleEntry>();
+
+function acquireStyles(doc: Document): boolean {
+  if (!doc || typeof doc.getElementById !== 'function') return false;
+  const existing = STYLE_REFS.get(doc);
+  if (existing) {
+    existing.refs++;
+    if (!existing.style.isConnected) {
+      const parent = doc.head ?? doc.documentElement;
+      parent?.append(existing.style);
+    }
+    return true;
+  }
+  const existingEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (existingEl) {
+    STYLE_REFS.set(doc, { style: existingEl, refs: 1 });
+    return true;
+  }
   const parent = doc.head ?? doc.documentElement;
-  if (!parent) return;
+  if (!parent) return false;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
   parent.append(style);
+  STYLE_REFS.set(doc, { style, refs: 1 });
+  return true;
+}
+
+function releaseStyles(doc: Document): void {
+  const entry = STYLE_REFS.get(doc);
+  if (!entry) return;
+  entry.refs--;
+  if (entry.refs <= 0) {
+    STYLE_REFS.delete(doc);
+    entry.style.remove?.();
+  }
 }
 
 function isFocusableElement(value: unknown): value is HTMLElement {
@@ -416,6 +450,7 @@ export const panel: Panel = {
 
     let active = false;
     let built = false;
+    let ownsStyle = false;
     let destroyed = false;
     let entries: readonly UiJournalEntry[] = [];
     let summary: UiJournalSummary | null = null;
@@ -448,20 +483,32 @@ export const panel: Panel = {
 
     function dispatchAction(detail: FieldJournalActionDetail): void {
       if (destroyed) return;
-      doc.dispatchEvent(
-        new CustomEvent<FieldJournalActionDetail>(FIELD_JOURNAL_ACTION_EVENT, { detail }),
-      );
+      try {
+        doc.dispatchEvent(
+          new CustomEvent<FieldJournalActionDetail>(FIELD_JOURNAL_ACTION_EVENT, { detail }),
+        );
+      } catch {
+        // Isolate action listener failures from journal dialog controls.
+      }
     }
 
     function openDialog(): void {
       if (destroyed || !dialog || dialog.open) return;
       const ae = doc.activeElement;
       returnFocusEl = isFocusableElement(ae) ? ae : openBtn;
-      if (ctx.api.exitPointerLock) ctx.api.exitPointerLock();
-      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
-        doc.exitPointerLock();
+      try {
+        if (ctx.api.exitPointerLock) ctx.api.exitPointerLock();
+        else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+          doc.exitPointerLock();
+        }
+      } catch {
+        // Ignore pointer lock exit errors when opening modal.
       }
-      ctx.api.releaseGameInput?.();
+      try {
+        ctx.api.releaseGameInput?.();
+      } catch {
+        // Ignore input release errors when opening modal.
+      }
       if (typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -665,7 +712,7 @@ export const panel: Panel = {
     function buildDom(): void {
       if (built) return;
       built = true;
-      ensureStyles(doc);
+      ownsStyle = acquireStyles(doc);
 
       openBtn = doc.createElement('button');
       openBtn.type = 'button';
@@ -949,8 +996,16 @@ export const panel: Panel = {
       applyDetail(clean);
     };
 
-    doc.addEventListener(FIELD_JOURNAL_EVENT, onEvent);
-    doc.dispatchEvent(new CustomEvent(FIELD_JOURNAL_READY_EVENT));
+    try {
+      doc.addEventListener(FIELD_JOURNAL_EVENT, onEvent);
+    } catch {
+      // Ignore host document listener attachment failures.
+    }
+    try {
+      doc.dispatchEvent(new CustomEvent(FIELD_JOURNAL_READY_EVENT));
+    } catch {
+      // Isolate ready handshake listener errors.
+    }
 
     return {
       render() {
@@ -963,10 +1018,18 @@ export const panel: Panel = {
         entries = [];
         summary = null;
         status = null;
-        doc.removeEventListener(FIELD_JOURNAL_EVENT, onEvent);
+        try {
+          doc.removeEventListener(FIELD_JOURNAL_EVENT, onEvent);
+        } catch {
+          // Ignore host document listener removal failures.
+        }
         closeDialog();
         el.replaceChildren();
         el.hidden = true;
+        if (ownsStyle) {
+          ownsStyle = false;
+          releaseStyles(doc);
+        }
         openBtn = null;
         countSpan = null;
         dialog = null;

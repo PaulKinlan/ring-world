@@ -105,10 +105,37 @@ export type FaunaGuideActionDetail =
   | { readonly action: 'track-herd'; readonly speciesId: number }
   | { readonly action: 'quiet-observe'; readonly enabled: boolean };
 
+/** Hard upper bound on species entries accepted per fauna guide snapshot. */
+export const MAX_FAUNA_SPECIES = 128;
+
+/** Hard upper bound on sanitized single-line text fields in fauna guide payloads. */
+export const MAX_FAUNA_TEXT_LEN = 128;
+
 const BODY_PLAN_SET = new Set<string>(FAUNA_BODY_PLANS);
 const DIET_SET = new Set<string>(FAUNA_DIETS);
 const ACTIVITY_SET = new Set<string>(FAUNA_ACTIVITY_CYCLES);
 const BEHAVIOR_SET = new Set<string>(FAUNA_BEHAVIORS);
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
+function cleanText(raw: unknown, fallback: string, maxLen = MAX_FAUNA_TEXT_LEN): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = stripControlChars(raw).trim();
+  if (cleaned.length === 0) return fallback;
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
 
 function nonNegInt(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
@@ -125,44 +152,45 @@ function clamp01(value: unknown): number {
 function normalizeSpeciesEntry(raw: unknown): NormalizedFaunaGuideSpecies | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const src = raw as Record<string, unknown>;
-  const rawId = typeof src.id === 'number' && Number.isFinite(src.id) ? Math.floor(src.id) : -1;
+  const rawIdVal = own(src, 'id');
+  const rawId =
+    typeof rawIdVal === 'number' && Number.isFinite(rawIdVal) ? Math.floor(rawIdVal) : -1;
   const id = rawId === 0 ? 0 : rawId;
   if (id < 0) return null;
-  const name = typeof src.name === 'string' && src.name.trim() ? src.name.trim() : `Species #${id}`;
-  const lineageLabel =
-    typeof src.lineageLabel === 'string' && src.lineageLabel.trim()
-      ? src.lineageLabel.trim()
-      : 'Unclassified Clade';
+  const name = cleanText(own(src, 'name'), `Species #${id}`);
+  const lineageLabel = cleanText(own(src, 'lineageLabel'), 'Unclassified Clade');
+  const rawBodyPlan = own(src, 'bodyPlan');
   const bodyPlan: FaunaGuideBodyPlan =
-    typeof src.bodyPlan === 'string' && BODY_PLAN_SET.has(src.bodyPlan)
-      ? (src.bodyPlan as FaunaGuideBodyPlan)
+    typeof rawBodyPlan === 'string' && BODY_PLAN_SET.has(rawBodyPlan)
+      ? (rawBodyPlan as FaunaGuideBodyPlan)
       : 'grazer';
+  const rawDiet = own(src, 'diet');
   const diet: FaunaGuideDiet =
-    typeof src.diet === 'string' && DIET_SET.has(src.diet)
-      ? (src.diet as FaunaGuideDiet)
+    typeof rawDiet === 'string' && DIET_SET.has(rawDiet)
+      ? (rawDiet as FaunaGuideDiet)
       : 'herbivore';
+  const rawActivity = own(src, 'activityCycle');
   const activityCycle: FaunaGuideActivityCycle =
-    typeof src.activityCycle === 'string' && ACTIVITY_SET.has(src.activityCycle)
-      ? (src.activityCycle as FaunaGuideActivityCycle)
+    typeof rawActivity === 'string' && ACTIVITY_SET.has(rawActivity)
+      ? (rawActivity as FaunaGuideActivityCycle)
       : 'diurnal';
+  const rawBehavior = own(src, 'behavior');
   const behavior: FaunaGuideBehavior =
-    typeof src.behavior === 'string' && BEHAVIOR_SET.has(src.behavior)
-      ? (src.behavior as FaunaGuideBehavior)
+    typeof rawBehavior === 'string' && BEHAVIOR_SET.has(rawBehavior)
+      ? (rawBehavior as FaunaGuideBehavior)
       : 'roam';
-  const herdCount = nonNegInt(src.herdCount);
-  const creatureCount = nonNegInt(src.creatureCount);
-  const scattered = src.scattered === true || behavior === 'flee';
-  const discovered = src.discovered !== false;
+  const herdCount = nonNegInt(own(src, 'herdCount'));
+  const creatureCount = nonNegInt(own(src, 'creatureCount'));
+  const scattered = own(src, 'scattered') === true || behavior === 'flee';
+  const discovered = own(src, 'discovered') !== false;
+  const rawSpeed = own(src, 'cruiseSpeedMps');
   const cruiseSpeedMps =
-    typeof src.cruiseSpeedMps === 'number' &&
-    Number.isFinite(src.cruiseSpeedMps) &&
-    src.cruiseSpeedMps >= 0
-      ? src.cruiseSpeedMps
+    typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= 0
+      ? rawSpeed === 0
+        ? 0
+        : rawSpeed
       : 0;
-  const habitatHint =
-    typeof src.habitatHint === 'string' && src.habitatHint.trim()
-      ? src.habitatHint.trim()
-      : 'Inner Ring Floor';
+  const habitatHint = cleanText(own(src, 'habitatHint'), 'Inner Ring Floor');
 
   return {
     id,
@@ -184,23 +212,28 @@ function normalizeSpeciesEntry(raw: unknown): NormalizedFaunaGuideSpecies | null
 export function normalizeFaunaGuideDetail(raw: unknown): NormalizedFaunaGuideDetail {
   const src =
     raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const rawActive = own(src, 'active');
+  const rawVisible = own(src, 'visible');
+  const rawOpenDialog = own(src, 'openDialog');
   const active =
-    typeof src.active === 'boolean'
-      ? src.active
-      : typeof src.visible === 'boolean'
-        ? src.visible
+    typeof rawActive === 'boolean'
+      ? rawActive
+      : typeof rawVisible === 'boolean'
+        ? rawVisible
         : false;
   const openDialog =
-    typeof src.openDialog === 'boolean'
-      ? src.openDialog
-      : typeof src.active === 'boolean' && typeof src.visible === 'boolean'
-        ? src.visible
+    typeof rawOpenDialog === 'boolean'
+      ? rawOpenDialog
+      : typeof rawActive === 'boolean' && typeof rawVisible === 'boolean'
+        ? rawVisible
         : undefined;
 
   const species: NormalizedFaunaGuideSpecies[] = [];
   const seen = new Set<number>();
-  if (Array.isArray(src.species)) {
-    for (const item of src.species) {
+  const rawSpecies = own(src, 'species');
+  if (Array.isArray(rawSpecies)) {
+    for (const item of rawSpecies) {
+      if (species.length >= MAX_FAUNA_SPECIES) break;
       const clean = normalizeSpeciesEntry(item);
       if (!clean || seen.has(clean.id)) continue;
       seen.add(clean.id);
@@ -212,39 +245,35 @@ export function normalizeFaunaGuideDetail(raw: unknown): NormalizedFaunaGuideDet
   const derivedCreatures = species.reduce((acc, s) => acc + s.creatureCount, 0);
   const derivedScatter = species.reduce((acc, s) => acc + (s.scattered ? 1 : 0), 0);
 
-  const activeHerdCount =
-    src.activeHerdCount !== undefined ? nonNegInt(src.activeHerdCount) : derivedHerds;
-  const creatureCount =
-    src.creatureCount !== undefined ? nonNegInt(src.creatureCount) : derivedCreatures;
-  const scatterCount =
-    src.scatterCount !== undefined ? nonNegInt(src.scatterCount) : derivedScatter;
+  const rawHerds = own(src, 'activeHerdCount');
+  const rawCreatures = own(src, 'creatureCount');
+  const rawScatter = own(src, 'scatterCount');
+  const activeHerdCount = rawHerds !== undefined ? nonNegInt(rawHerds) : derivedHerds;
+  const creatureCount = rawCreatures !== undefined ? nonNegInt(rawCreatures) : derivedCreatures;
+  const scatterCount = rawScatter !== undefined ? nonNegInt(rawScatter) : derivedScatter;
 
   const discoveredCount = species.reduce((acc, s) => acc + (s.discovered ? 1 : 0), 0);
-  const selectedIdRaw =
-    typeof src.selectedSpeciesId === 'number' && Number.isFinite(src.selectedSpeciesId)
-      ? Math.floor(src.selectedSpeciesId)
+  const rawSelectedId = own(src, 'selectedSpeciesId');
+  const selectedIdFloor =
+    typeof rawSelectedId === 'number' && Number.isFinite(rawSelectedId)
+      ? Math.floor(rawSelectedId)
       : null;
+  const selectedIdRaw = selectedIdFloor === 0 ? 0 : selectedIdFloor;
   const selectedSpeciesId =
     selectedIdRaw !== null && seen.has(selectedIdRaw) ? selectedIdRaw : (species[0]?.id ?? null);
 
   return {
     active,
     openDialog,
-    ringLabel:
-      typeof src.ringLabel === 'string' && src.ringLabel.trim()
-        ? src.ringLabel.trim()
-        : 'Current Ring',
-    strangeness: clamp01(src.strangeness),
+    ringLabel: cleanText(own(src, 'ringLabel'), 'Current Ring'),
+    strangeness: clamp01(own(src, 'strangeness')),
     activeHerdCount,
     creatureCount,
     scatterCount,
-    sunPhaseLabel:
-      typeof src.sunPhaseLabel === 'string' && src.sunPhaseLabel.trim()
-        ? src.sunPhaseLabel.trim()
-        : 'Daylight',
-    quietObserve: src.quietObserve === true,
+    sunPhaseLabel: cleanText(own(src, 'sunPhaseLabel'), 'Daylight'),
+    quietObserve: own(src, 'quietObserve') === true,
     selectedSpeciesId,
-    statusMessage: typeof src.statusMessage === 'string' ? src.statusMessage.trim() : '',
+    statusMessage: cleanText(own(src, 'statusMessage'), ''),
     discoveredCount,
     totalSpeciesCount: species.length,
     species,
@@ -252,15 +281,23 @@ export function normalizeFaunaGuideDetail(raw: unknown): NormalizedFaunaGuideDet
 }
 
 export function formatFaunaGuidePillLabel(norm: NormalizedFaunaGuideDetail): string {
-  const total = nonNegInt(norm?.totalSpeciesCount);
-  const discovered = Math.min(total, nonNegInt(norm?.discoveredCount));
-  const scatter = nonNegInt(norm?.scatterCount);
+  const src =
+    norm && typeof norm === 'object' && !Array.isArray(norm)
+      ? (norm as unknown as Record<string, unknown>)
+      : {};
+  const total = nonNegInt(own(src, 'totalSpeciesCount'));
+  const discovered = Math.min(total, nonNegInt(own(src, 'discoveredCount')));
+  const scatter = nonNegInt(own(src, 'scatterCount'));
   const base = total > 0 ? `Fauna ${discovered}/${total}` : 'Fauna Guide';
   return scatter > 0 ? `${base} · ! ${scatter} scatter` : base;
 }
 
 export function summarizeScatterStatus(norm: NormalizedFaunaGuideDetail): string {
-  const scatter = nonNegInt(norm?.scatterCount);
+  const src =
+    norm && typeof norm === 'object' && !Array.isArray(norm)
+      ? (norm as unknown as Record<string, unknown>)
+      : {};
+  const scatter = nonNegInt(own(src, 'scatterCount'));
   if (scatter <= 0) return 'Herds calm';
   return scatter === 1 ? '1 herd scatter alert' : `${scatter} herd scatter alerts`;
 }

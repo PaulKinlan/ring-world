@@ -26,6 +26,7 @@ export const FAUNA_GUIDE_CSS = `
   backdrop-filter: none;
 }
 .aw-panel.aw-p-fauna-guide[hidden],
+.aw-clean .aw-panel.aw-p-fauna-guide,
 html.aw-clean .aw-panel.aw-p-fauna-guide,
 body.aw-clean .aw-panel.aw-p-fauna-guide,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-fauna-guide,
@@ -63,7 +64,7 @@ button.aw-fguide-open:hover:not(:disabled) {
 }
 dialog.aw-fguide-dialog {
   box-sizing: border-box;
-  width: min(46rem, calc(100vw - 2rem));
+  width: min(46rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.15rem;
@@ -389,19 +390,47 @@ export interface FaunaGuidePanelHandle {
   destroy(): void;
 }
 
-function injectStyleOnce(doc: Document): void {
-  if (!doc || typeof doc.getElementById !== 'function') return;
+interface StyleEntry {
+  style: HTMLStyleElement;
+  refs: number;
+}
+
+const STYLE_REFS = new WeakMap<Document, StyleEntry>();
+
+function acquireStyle(doc: Document): boolean {
+  if (!doc || typeof doc.getElementById !== 'function') return false;
+  const existing = STYLE_REFS.get(doc);
+  if (existing) {
+    existing.refs++;
+    if (!existing.style.isConnected) {
+      const host = doc.head ?? doc.documentElement;
+      host?.appendChild(existing.style);
+    }
+    return true;
+  }
+  const existingEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (existingEl) {
+    STYLE_REFS.set(doc, { style: existingEl, refs: 1 });
+    return true;
+  }
   const host = doc.head ?? doc.documentElement;
-  if (!host || doc.getElementById(STYLE_ID)) return;
+  if (!host) return false;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
   host.appendChild(style);
+  STYLE_REFS.set(doc, { style, refs: 1 });
+  return true;
 }
 
-function removeStyle(doc: Document): void {
-  if (!doc || typeof doc.getElementById !== 'function') return;
-  doc.getElementById(STYLE_ID)?.remove();
+function releaseStyle(doc: Document): void {
+  const entry = STYLE_REFS.get(doc);
+  if (!entry) return;
+  entry.refs--;
+  if (entry.refs <= 0) {
+    STYLE_REFS.delete(doc);
+    entry.style.remove?.();
+  }
 }
 
 export function mountFaunaGuidePanel(
@@ -411,6 +440,7 @@ export function mountFaunaGuidePanel(
   let state = normalizeFaunaGuideDetail(initial);
   let isOpen = state.openDialog ?? false;
   let built = false;
+  let ownsStyle = false;
   let destroyed = false;
 
   let openBtn: HTMLButtonElement | null = null;
@@ -432,10 +462,18 @@ export function mountFaunaGuidePanel(
 
   function emitAction(detail: FaunaGuideActionDetail): void {
     if (destroyed) return;
-    initial.onAction?.(detail);
-    doc.dispatchEvent(
-      new CustomEvent<FaunaGuideActionDetail>(FAUNA_GUIDE_ACTION_EVENT, { detail }),
-    );
+    try {
+      initial.onAction?.(detail);
+    } catch {
+      // Isolate callback failures from DOM event dispatch.
+    }
+    try {
+      doc.dispatchEvent(
+        new CustomEvent<FaunaGuideActionDetail>(FAUNA_GUIDE_ACTION_EVENT, { detail }),
+      );
+    } catch {
+      // Isolate event listener failures from fauna guide controls.
+    }
   }
 
   function openDialog(): void {
@@ -489,7 +527,7 @@ export function mountFaunaGuidePanel(
   function ensureBuilt(): void {
     if (built) return;
     built = true;
-    injectStyleOnce(doc);
+    ownsStyle = acquireStyle(doc);
 
     const titleId = 'aw-fguide-title';
     openBtn = h('button', {
@@ -741,7 +779,11 @@ export function mountFaunaGuidePanel(
     apply(custom.detail);
   }
 
-  doc.addEventListener(FAUNA_GUIDE_EVENT, onGuideEvent);
+  try {
+    doc.addEventListener(FAUNA_GUIDE_EVENT, onGuideEvent);
+  } catch {
+    // Ignore host document listener attachment failures.
+  }
 
   if (state.active) {
     renderDom();
@@ -749,7 +791,11 @@ export function mountFaunaGuidePanel(
     root.hidden = true;
   }
 
-  doc.dispatchEvent(new CustomEvent(FAUNA_GUIDE_READY_EVENT));
+  try {
+    doc.dispatchEvent(new CustomEvent(FAUNA_GUIDE_READY_EVENT));
+  } catch {
+    // Isolate ready handshake listener failures.
+  }
 
   return {
     apply,
@@ -765,11 +811,18 @@ export function mountFaunaGuidePanel(
       if (destroyed) return;
       destroyed = true;
       built = false;
-      doc.removeEventListener(FAUNA_GUIDE_EVENT, onGuideEvent);
+      try {
+        doc.removeEventListener(FAUNA_GUIDE_EVENT, onGuideEvent);
+      } catch {
+        // Ignore host document listener removal failures.
+      }
       closeDialog();
       root.hidden = true;
       root.textContent = '';
-      removeStyle(doc);
+      if (ownsStyle) {
+        ownsStyle = false;
+        releaseStyle(doc);
+      }
       openBtn = null;
       dialog = null;
       subtitleEl = null;
