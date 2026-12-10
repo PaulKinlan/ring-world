@@ -418,4 +418,50 @@ describe('ValleyInversionPass (?flags=valley-inversion, order 378)', () => {
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
   });
+
+  it('guards missing standalone encoder/colorView before queue.writeBuffer and rejects post-destroy encode()', async () => {
+    const ring: RingSpec = { ...debugRing(), generator: 'karst-towers-v1' };
+    const { device, writeBuffer } = makeMockDevice(true);
+    const pass = createValleyInversionPass({
+      heightSampler: inlandValleySampler,
+      packOptions: { spawnChance: 1 },
+    });
+    pass.setDebugOverride({
+      sunDir: [Math.cos(0.1), 0, Math.sin(0.1)],
+      sunVisible: 1,
+      skyLight: 0.9,
+    });
+    await pass.init(device, ring);
+
+    const baseCtx = {
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: { label: 'color' } as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: { label: 'frameUniforms' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      ring,
+      view: baseView(),
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    pass.encode({
+      ...baseCtx,
+      colorView: undefined as unknown as GPUTextureView,
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+    });
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+
+    pass.destroy();
+    pass.encode({
+      ...baseCtx,
+      encoder: {
+        beginRenderPass: vi.fn(() => makeMockPassEncoder()),
+      } as unknown as GPUCommandEncoder,
+    });
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+  });
 });

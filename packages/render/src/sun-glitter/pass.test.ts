@@ -439,4 +439,60 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
     pass.destroy();
     expect(pass.usedF16).toBe(false);
   });
+
+  it('supports sync createRenderPipeline fallback, guards standalone targets before writeBuffer, applies 5-arg standalone viewport, and skips after destroy()', async () => {
+    const ring = debugRing();
+    const { device, writeBuffer } = makeMockDevice(false);
+    (device as unknown as { createRenderPipelineAsync?: unknown }).createRenderPipelineAsync =
+      undefined;
+    (device as unknown as { createRenderPipeline: ReturnType<typeof vi.fn> }).createRenderPipeline =
+      vi.fn(() => ({ label: 'sync-pipe' }));
+
+    const pass = new SunGlitterPass({ heightSampler: () => -20 });
+    await pass.init(device, ring);
+    expect(pass.usedF16).toBe(false);
+    pass.setDebugOverride({ sunDir: [Math.cos(0.2), 0, Math.sin(0.2)], sunVisible: 1 });
+
+    // Missing standalone beginRenderPass or colorView returns before writeBuffer.
+    const badEnc = makeFrameCtx(makeView(), { sharedMode: 'none' });
+    badEnc.ctx.encoder = {} as unknown as GPUCommandEncoder;
+    pass.encode(badEnc.ctx);
+    const badColor = makeFrameCtx(makeView(), { sharedMode: 'none' });
+    (badColor.ctx as { colorView?: GPUTextureView }).colorView = undefined;
+    pass.encode(badColor.ctx);
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    // Standalone pass applies 5-arg dynres viewport/scissor.
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const dl = makeFrameCtx(makeView(), {
+      width: 1920,
+      height: 1080,
+      internalWidth: 960,
+      internalHeight: 540,
+      sharedMode: 'none',
+    });
+    dl.ctx.encoder = {
+      beginRenderPass: vi.fn(() => ({
+        setViewport,
+        setScissorRect,
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        draw: dl.draw,
+        end: vi.fn(),
+      })),
+    } as unknown as GPUCommandEncoder;
+    pass.encode(dl.ctx);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(dl.draw).toHaveBeenCalledWith(6, pass.lastPatchCount);
+
+    // Post-destroy encode skips without writing buffers.
+    writeBuffer.mockClear();
+    pass.destroy();
+    pass.encode(dl.ctx);
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(pass.lastSkipReason).toBe('uninitialized');
+  });
 });

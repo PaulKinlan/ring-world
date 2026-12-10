@@ -95,6 +95,7 @@ export class ValleyInversionPass implements RenderPass {
   readonly order = VALLEY_INVERSION_PASS_ORDER;
 
   #initToken = 0;
+  #destroyed = false;
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
@@ -212,6 +213,7 @@ export class ValleyInversionPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     const token = ++this.#initToken;
+    this.#destroyed = false;
     this.#ring = ring;
     this.#cache.clear();
     this.#destroyResources();
@@ -286,7 +288,7 @@ export class ValleyInversionPass implements RenderPass {
         typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(desc)
           : device.createRenderPipeline(desc);
-      if (token !== this.#initToken) return;
+      if (token !== this.#initToken || this.#destroyed) return;
 
       uniformBuffer = device.createBuffer({
         label: 'valley-inversion.uniforms',
@@ -299,7 +301,7 @@ export class ValleyInversionPass implements RenderPass {
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
-      if (token !== this.#initToken) {
+      if (token !== this.#initToken || this.#destroyed) {
         safeDestroy(uniformBuffer);
         safeDestroy(instanceBuffer);
         return;
@@ -328,21 +330,24 @@ export class ValleyInversionPass implements RenderPass {
 
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
+    const shared = ctx?.sharedColorPass;
+    const useShared = Boolean(shared?.encoder && shared.hasDepth);
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const uniformBuf = this.#uniformBuffer;
     const instanceBuf = this.#instanceBuffer;
     if (
+      this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !uniformBuf ||
       !instanceBuf ||
-      !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!useShared && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized', false, 0);
       return;
@@ -451,7 +456,7 @@ export class ValleyInversionPass implements RenderPass {
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
         label: 'valley-inversion.bg',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: uniformBuf } },
@@ -461,8 +466,7 @@ export class ValleyInversionPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && shared.hasDepth) {
+    if (useShared && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -520,6 +524,7 @@ export class ValleyInversionPass implements RenderPass {
 
   destroy(): void {
     this.#initToken++;
+    this.#destroyed = true;
     this.#cache.clear();
     this.#destroyResources();
     this.#device = null;

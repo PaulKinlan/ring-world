@@ -259,6 +259,10 @@ export class SubsunGlitterPass implements RenderPass {
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
+    const shared = ctx?.sharedColorPass;
+    const sharedPipe = pipeline
+      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
+      : null;
     const ring = ctx?.ring ?? this.#ring;
     if (
       this.#destroyed ||
@@ -268,10 +272,9 @@ export class SubsunGlitterPass implements RenderPass {
       !this.#layout ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!sharedPipe && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized', resolveSubsunGlitterHabitatMode(ring), 0, -1);
       return;
@@ -338,8 +341,6 @@ export class SubsunGlitterPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = ctx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
