@@ -25,9 +25,9 @@
   - `biome check`: `0` issues across all 10 new `.ts` files.
   - `tsc --noEmit`: `0` errors (`@arcward/render`, `@arcward/web`, `@arcward/web` `tsconfig.node.json`).
   - `@arcward/render` Node unit tests (`placement.test.ts` `--repeats 25` + `pass.test.ts`): `2/2` files, `6/6` tests PASS (`packLightningCellsInto(8)=0.00155 ms/call` vs `0.050 ms` budget).
-  - `@arcward/web` Node unit tests (`rim-lightning.test.ts` `--repeats 25`, `render-bridges.test.ts`, `bundle-diet.test.ts`): ALL PASS.
+  - `@arcward/web` Node unit tests (`rim-lightning.test.ts` `--repeats 25`, `render-bridges.test.ts`, `bundle-diet.test.ts`, `flags-doc.test.ts` with `README.md` flags table update): ALL PASS.
   - Repo checks (`node tools/check/src/cli.ts`): `17/17` PASS.
   - `@arcward/web` Vite build (`pnpm --filter @arcward/web run build`): `2202` modules transformed, built in `1.27 s`.
-- **WebGPU / Full Check (pending `[gpu-lock]`):**
-  - `src/rim-lightning/pass.browser.test.ts`: pending `[gpu-lock]`
-  - `pnpm check`: pending `[gpu-lock]`
+- **WebGPU & Full Workspace Verification (Apple Metal 3):**
+  - `CI=1 pnpm --filter @arcward/render exec vitest run --project chromium-isolated --no-file-parallelism src/rim-lightning/pass.browser.test.ts`: **`1/1` file, `2/2` tests PASS (`1.77 s`)** (`gpu.rim-lightning 1080p high (f16=true, sw=false, instances=80): p50 = 0.2013 ms, p95 = 0.2040 ms (n=6)`).
+  - Full `pnpm check` (`#4566`): run on final merged commit (see recorded `pnpm check passed on <sha>` result).
