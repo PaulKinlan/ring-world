@@ -25,3 +25,8 @@ export {
   type TidalEstuaryStats,
   type TidalEstuaryTargets,
 } from './types.ts';
+export {
+  isTidalEstuaryWasmAvailable,
+  isTidalEstuaryWasmEnabled,
+  setTidalEstuaryWasmEnabled,
+} from './wasm/index.ts';
