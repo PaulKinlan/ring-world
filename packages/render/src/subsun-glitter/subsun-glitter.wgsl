@@ -35,16 +35,54 @@ struct VsOut {
   @location(2) @interpolate(flat) vertDir: vec3<f32>,
 };
 
+// Metal-3-fast-math-safe ordered-comparison HDR cap preserving golden core & icy pillar hue.
+fn clampSubsunGlitterHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.65, maxHdr, maxHdr >= 0.1 && maxHdr <= 2.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 1e20), rgb.r > 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 1e20), rgb.g > 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 1e20), rgb.b > 0.0);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > cap) {
+    return clean * (cap / max(peak, 1e-6));
+  }
+  return clean;
+}
+
 @vertex
 fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
-  let subDir = normalize(sg.subsun.xyz);
-  let horizLen = length(subDir.xy);
+  var out: VsOut;
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.subDir = vec3<f32>(0.0, 0.0, -1.0);
+  out.sideDir = vec3<f32>(0.0, 1.0, 0.0);
+  out.vertDir = vec3<f32>(1.0, 0.0, 0.0);
+
+  let strength = sg.camUp.w;
+  let subLen2 = dot(sg.subsun.xyz, sg.subsun.xyz);
+  if (
+    !(strength > 0.0005) ||
+    !(strength <= 4.0) ||
+    !(subLen2 > 1e-8) ||
+    !(subLen2 <= 1e20)
+  ) {
+    return out;
+  }
+  let subDir = sg.subsun.xyz * inverseSqrt(subLen2);
+  let horizLen2 = dot(subDir.xy, subDir.xy);
+  let hasHoriz = horizLen2 > 1e-6 && horizLen2 <= 1e20;
+  let invHoriz = select(1.0, inverseSqrt(max(horizLen2, 1e-8)), hasHoriz);
   let sideDir = select(
     vec3<f32>(0.0, 1.0, 0.0),
-    vec3<f32>(-subDir.y / horizLen, subDir.x / horizLen, 0.0),
-    horizLen > 1e-3,
+    vec3<f32>(-subDir.y * invHoriz, subDir.x * invHoriz, 0.0),
+    hasHoriz,
   );
-  let vertDir = normalize(cross(subDir, sideDir));
+  let rawVert = cross(subDir, sideDir);
+  let vertLen2 = dot(rawVert, rawVert);
+  let vertDir = select(
+    vec3<f32>(1.0, 0.0, 0.0),
+    rawVert * inverseSqrt(max(vertLen2, 1e-8)),
+    vertLen2 > 1e-8 && vertLen2 <= 1e20,
+  );
 
   // Conservative 16-gon screen-space bounding triangle enclosing the cosSub >= 0.84 cone.
   var minX: f32 = -1.0;
@@ -85,7 +123,6 @@ fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
     }
   }
 
-  var out: VsOut;
   if (minX >= maxX || minY >= maxY) {
     out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
   } else {
@@ -158,6 +195,9 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     sg.camRight.xyz * (ndcX * sg.camRight.w) +
     sg.camUp.xyz * (ndcY * sg.camFwd.w);
   let d2 = dot(rawRay, rawRay);
+  if (!(d2 > 1e-8) || !(d2 <= 1e20)) {
+    return vec4<f32>(0.0);
+  }
 
   // Early-out 1: Subsun & ice-crystal mirror pillar project strictly below the horizon (ray.z <= 0.04).
   if (rawRay.z > 0.0 && rawRay.z * rawRay.z > 0.0016 * d2) {
@@ -239,30 +279,28 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   // Warm solar-gold specular core fading to crisp icy diamond-white pillar & glitter.
-  let starF = sgvec3(sgf16(starCol.r), sgf16(starCol.g), sgf16(starCol.b));
+  let starF = sgvec3(
+    sgf16(clamp(starCol.r, 0.0, 4.0)),
+    sgf16(clamp(starCol.g, 0.0, 4.0)),
+    sgf16(clamp(starCol.b, 0.0, 4.0)),
+  );
   let coreTint = sgvec3(sgf16(1.00), sgf16(0.95), sgf16(0.84));
   let pillarTint = sgvec3(sgf16(0.94), sgf16(0.96), sgf16(1.00));
   let glitterTint = sgvec3(sgf16(1.00), sgf16(0.98), sgf16(0.92));
 
   let horizonFade = 1.0 - smoothstep(-0.06, 0.04, ray.z);
-  let scale = sgf16(strength * landMask * horizonFade * (0.58 + 0.42 * skyLight));
-  var rgb =
+  let scale = sgf16(clamp(strength, 0.0, 2.0) * landMask * horizonFade * (0.58 + 0.42 * skyLight));
+  let rgb =
     starF *
     (coreTint * sgf16(subsunCore * 0.62) +
       pillarTint * sgf16(mirrorPillar * 0.42) +
       glitterTint * sgf16(glitter)) *
     scale;
 
-  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
-  if (peak <= 0.001) {
+  let clean = clampSubsunGlitterHdr(vec3<f32>(rgb), hdrCap);
+  if (max(clean.r, max(clean.g, clean.b)) <= 0.001) {
     return vec4<f32>(0.0);
   }
 
-  // Hue-preserving WCAG-calm HDR ceiling (<= 0.65).
-  let safeCap = max(0.1, hdrCap);
-  if (peak > safeCap) {
-    rgb = rgb * sgf16(safeCap / peak);
-  }
-
-  return vec4<f32>(f32(rgb.r), f32(rgb.g), f32(rgb.b), 0.0);
+  return vec4<f32>(clean, 0.0);
 }

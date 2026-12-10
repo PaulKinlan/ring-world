@@ -1,6 +1,6 @@
 // Zero-allocation optical physics & uniform packer for M3 High-Altitude Ice-Cloud Subsun &
 // Plate-Crystal Mirror Pillar (`?flags=subsun-glitter`).
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { windowBandPairCount } from '../sky/oneill.ts';
 import {
@@ -24,6 +24,37 @@ function clamp(v: number, lo: number, hi: number): number {
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+/**
+ * Overflow-safe wrapped circumferential position `floorMod(ts0 * TILE_BASE_M + s, circM)`.
+ * Keeps extreme tile indices (e.g. `ts0 = 1e305`) finite and wrapped in `[0, circM)` with `-0 -> 0`.
+ */
+export function wrapSubsunGlitterAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (!Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tileRem = floorMod(TILE_BASE_M, circM);
+  const ts0Rem = floorMod(ts0, circM);
+  const sRem = floorMod(s, circM);
+  const wrapped = floorMod(ts0Rem * tileRem + sRem, circM);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
+}
+
+function isWreckedRing(ring: Readonly<RingSpec>): boolean {
+  const rec = ring as Readonly<RingSpec> & {
+    readonly condition?: unknown;
+    readonly wrecked?: unknown;
+  };
+  return (
+    (typeof rec.condition === 'string' && rec.condition.trim().toLowerCase() === 'wrecked') ||
+    rec.wrecked === true
+  );
 }
 
 /**
@@ -87,7 +118,7 @@ export function packSubsunGlitterInto(
     outResult.skipReason = 'zero-viewport';
     return outResult;
   }
-  if (ring.condition === 'wrecked') {
+  if (isWreckedRing(ring)) {
     outResult.skipReason = 'wrecked';
     return outResult;
   }
@@ -106,7 +137,8 @@ export function packSubsunGlitterInto(
     return outResult;
   }
 
-  const camS = absS(view);
+  const circM = ring.circumferenceM;
+  const camS = wrapSubsunGlitterAbsS(view, circM);
   const camU = Number.isFinite(view.u) ? view.u : 0;
   const safeViewTime = Number.isFinite(view.timeS) ? view.timeS : 0;
   lightAtInto(ring, camS, camU, safeViewTime, SHARED_LIGHT_SAMPLE);
@@ -201,9 +233,9 @@ export function packSubsunGlitterInto(
   const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.72, 1.25) : 1;
   const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.72, 1.25) : 1;
 
-  const animTimeS = reducedMotion || !Number.isFinite(timeS) ? 0 : timeS % 3600;
+  const wrappedTime = Number.isFinite(timeS) ? floorMod(timeS, 3600) : 0;
+  const animTimeS = reducedMotion ? 0 : wrappedTime === 0 ? 0 : wrappedTime;
   const radiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 200 ? ring.radiusM : 3200;
-  const circM = ring.circumferenceM;
   const camSNorm = Number.isFinite(circM) && circM > 0 ? floorMod(camS / circM, 1) : 0;
   const halfWidthM = Number.isFinite(ring.widthM) && ring.widthM > 200 ? ring.widthM * 0.5 : 20_000;
   const rc = clamp(1 - camH / radiusM, 0.05, 1.0);
