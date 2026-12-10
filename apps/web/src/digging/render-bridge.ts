@@ -63,6 +63,16 @@ export interface DiggingPassTaker {
   clearChunks?(): void;
 }
 
+export interface TerrainDigCutoutRect {
+  readonly key: string;
+  readonly origin: RingPos;
+  readonly spanM: number;
+}
+
+export interface TerrainCutoutPassTaker {
+  setDigCutouts(rects: readonly TerrainDigCutoutRect[]): void;
+}
+
 export interface DiggingRenderSender {
   syncChunks(
     ringKey: RingKey,
@@ -97,6 +107,12 @@ const takesDiggingPass = (pass: RenderPass): pass is RenderPass & DiggingPassTak
     typeof p.removeChunk === 'function' &&
     typeof p.setDebugSeamOverlay === 'function'
   );
+};
+
+const takesTerrainCutoutPass = (pass: RenderPass): pass is RenderPass & TerrainCutoutPassTaker => {
+  if (!pass || typeof pass !== 'object') return false;
+  const p = pass as Partial<TerrainCutoutPassTaker>;
+  return typeof p.setDigCutouts === 'function';
 };
 
 function ownField(obj: Record<string, unknown>, key: string): unknown {
@@ -313,6 +329,7 @@ export function attachDiggingRenderBridge(
   const cachedChunks = new Map<string, DiggingDensityChunkPayload>();
   let debugSeamOverlay = false;
   let takers: DiggingPassTaker[] = [];
+  let terrainTakers: TerrainCutoutPassTaker[] = [];
 
   const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
     if (!spec || typeof spec !== 'object') return null;
@@ -320,6 +337,52 @@ export function attachDiggingRenderBridge(
       return ringKey(spec);
     } catch {
       return null;
+    }
+  };
+
+  const collectActiveCutoutRects = (): TerrainDigCutoutRect[] => {
+    if (
+      cachedRingKey === null ||
+      (activeRingKey !== null && cachedRingKey !== activeRingKey) ||
+      cachedChunks.size === 0
+    ) {
+      return [];
+    }
+    const rects: TerrainDigCutoutRect[] = [];
+    const seenFootprints = new Set<string>();
+    for (const item of cachedChunks.values()) {
+      const pad = item.pad ?? 1;
+      const voxelSizeM = item.voxelSizeM ?? 1;
+      const spanM = (item.size - 2 * pad) * voxelSizeM;
+      if (!Number.isFinite(spanM) || spanM <= 0) continue;
+      const footprintId = `${item.origin.ts0}:${item.origin.s}:${item.origin.u}:${spanM}`;
+      if (seenFootprints.has(footprintId)) continue;
+      seenFootprints.add(footprintId);
+      rects.push({
+        key: item.key,
+        origin: {
+          ts0: item.origin.ts0,
+          s: item.origin.s,
+          u: item.origin.u,
+          h: item.origin.h,
+        },
+        spanM,
+      });
+    }
+    return rects;
+  };
+
+  const pushCutoutsToTerrainTakers = (overrideRects?: readonly TerrainDigCutoutRect[]): void => {
+    if (terrainTakers.length === 0) return;
+    const rects = overrideRects ?? collectActiveCutoutRects();
+    for (let i = 0; i < terrainTakers.length; i++) {
+      const taker = terrainTakers[i];
+      if (!taker) continue;
+      try {
+        taker.setDigCutouts(rects);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.digging.cutouts' });
+      }
     }
   };
 
@@ -353,6 +416,7 @@ export function attachDiggingRenderBridge(
         safeObsError(err, { kind: 'render.digging.clear' });
       }
     }
+    pushCutoutsToTerrainTakers([]);
   };
 
   const pushSeamOverlayToTakers = (): void => {
@@ -368,22 +432,27 @@ export function attachDiggingRenderBridge(
   };
 
   const replayActive = (): void => {
-    if (takers.length === 0) return;
-    pushSeamOverlayToTakers();
-    for (let i = 0; i < takers.length; i++) {
-      const taker = takers[i];
-      if (!taker) continue;
-      try {
-        taker.clearChunks?.();
-        if (cachedRingKey !== null && (activeRingKey === null || cachedRingKey === activeRingKey)) {
-          for (const item of cachedChunks.values()) {
-            enqueueToTaker(taker, item);
+    if (takers.length > 0) {
+      pushSeamOverlayToTakers();
+      for (let i = 0; i < takers.length; i++) {
+        const taker = takers[i];
+        if (!taker) continue;
+        try {
+          taker.clearChunks?.();
+          if (
+            cachedRingKey !== null &&
+            (activeRingKey === null || cachedRingKey === activeRingKey)
+          ) {
+            for (const item of cachedChunks.values()) {
+              enqueueToTaker(taker, item);
+            }
           }
+        } catch (err) {
+          safeObsError(err, { kind: 'render.digging.replay' });
         }
-      } catch (err) {
-        safeObsError(err, { kind: 'render.digging.replay' });
       }
     }
+    pushCutoutsToTerrainTakers();
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
@@ -460,6 +529,8 @@ export function attachDiggingRenderBridge(
           }
         }
       }
+
+      pushCutoutsToTerrainTakers();
     }
   };
 
@@ -505,9 +576,13 @@ export function attachDiggingRenderBridge(
     },
     onRing(spec: RingSpec) {
       const nextKey = safeRingKey(spec);
-      const changed = activeRingKey !== nextKey;
+      const prevActive = activeRingKey;
       activeRingKey = nextKey;
-      if (changed) {
+      if (prevActive !== null && prevActive !== nextKey) {
+        pushClearToTakers();
+        cachedChunks.clear();
+        cachedRingKey = nextKey;
+      } else if (cachedRingKey !== null && nextKey !== null && cachedRingKey !== nextKey) {
         pushClearToTakers();
         cachedChunks.clear();
         cachedRingKey = nextKey;
@@ -524,6 +599,7 @@ export function attachDiggingRenderBridge(
         cachedChunks.clear();
       }
       takers = Array.isArray(passes) ? passes.filter(takesDiggingPass) : [];
+      terrainTakers = Array.isArray(passes) ? passes.filter(takesTerrainCutoutPass) : [];
       replayActive();
       try {
         safeHooks.onPasses?.(passes, ring);

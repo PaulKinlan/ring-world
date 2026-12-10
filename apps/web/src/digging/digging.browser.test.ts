@@ -54,6 +54,7 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
     const surfH = heightAt(obsCtx, 2, 10, 0);
     let currentSpec: RingSpec = obsidianSpec;
     let currentPos: RingPos = { ts0: 2, s: 10, u: 0, h: surfH - 3.5 };
+    let currentLook: [number, number] = [0, -0.4];
     const ringListeners = new Set<(next: AppRingUpdate) => void>();
 
     const app = {
@@ -64,10 +65,10 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
         on: () => () => {},
         send: () => {},
       } as unknown as App['sim'],
-      readLiveView: () => ({ pos: currentPos, look: [0, -0.4] as [number, number], tick: 0 }),
+      readLiveView: () => ({ pos: currentPos, look: currentLook, tick: 0 }),
       readCurrentView: () => ({
         pos: currentPos,
-        look: [0, -0.4] as [number, number],
+        look: currentLook,
         mode: 'walk' as const,
         timeS: 0,
         fov: 1,
@@ -90,16 +91,37 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
       activeCtrl = attachDiggingBridge(app, { mountHud: true });
 
       const hud = document.querySelector<HTMLElement>('.aw-digging-hud');
+      const reticle = document.querySelector<HTMLElement>('.aw-digging-reticle');
       expect(hud).not.toBeNull();
+      expect(reticle).not.toBeNull();
       expect(hud?.hidden).toBe(true);
+      expect(reticle?.hidden).toBe(true);
       expect(document.getElementById(DIGGING_HUD_STYLE_ID)).not.toBeNull();
 
-      // Shift+Q opens panel cleanly
+      // Aiming down at ground from standing height shows live hit reticle when Shift+Q opens panel
+      const prevPos = currentPos;
+      currentPos = { ts0: 2, s: 10, u: 0, h: surfH + 1.7 };
+      currentLook = [0, -0.55];
+
+      // Shift+Q opens panel & center-screen dig aim reticle cleanly
       window.dispatchEvent(
         new KeyboardEvent('keydown', { code: 'KeyQ', shiftKey: true, bubbles: true }),
       );
       expect(activeCtrl.panelOpen).toBe(true);
       expect(hud?.hidden).toBe(false);
+      expect(reticle?.hidden).toBe(false);
+      expect(reticle?.getAttribute('data-state')).toBe('hit');
+      expect(getComputedStyle(reticle as HTMLElement).pointerEvents).toBe('none');
+      const reticleLabel = reticle?.querySelector<HTMLElement>('[data-dig-reticle-label="true"]');
+      expect(reticleLabel?.textContent).toMatch(/^Ground \d+\.\d m · Q to Dig \(2\.5 m\)$/);
+
+      // Looking up at the sky updates reticle cleanly to out-of-reach guidance
+      currentLook = [0, 0.8];
+      const skyAim = activeCtrl.getAimStatus();
+      expect(skyAim.hit).toBe(false);
+      expect(skyAim.label).toBe('Aim down at ground (< 16 m)');
+      currentPos = prevPos;
+      currentLook = [0, -0.4];
 
       const hintEl = hud?.querySelector<HTMLElement>('[data-dig-hint="true"]');
       expect(hintEl?.textContent).toBe(DIG_HOW_TO_HINT);
@@ -153,9 +175,12 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
         });
 
         const hudRect = (hud as HTMLElement).getBoundingClientRect();
+        const reticleRect = (reticle as HTMLElement).getBoundingClientRect();
         for (const other of [topLeft, compass, bottomRight, captions, toast]) {
           expect(rectsOverlap(hudRect, other.getBoundingClientRect())).toBe(false);
+          expect(rectsOverlap(reticleRect, other.getBoundingClientRect())).toBe(false);
         }
+        expect(rectsOverlap(hudRect, reticleRect)).toBe(false);
       } finally {
         for (const el of fixtures) el.remove();
       }
@@ -170,14 +195,17 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
       expect(salvageEvents[0]?.stratum).toBe('basalt');
       expect(salvageEvents[0]?.basalt).toBeGreaterThan(0);
 
-      // Clean View (html.aw-clean & body.aw-clean) hides panel cleanly
+      // Clean View (html.aw-clean & body.aw-clean) hides panel & reticle cleanly
       document.documentElement.classList.add('aw-clean');
       expect(getComputedStyle(hud as HTMLElement).display).toBe('none');
+      expect(getComputedStyle(reticle as HTMLElement).display).toBe('none');
       document.documentElement.classList.remove('aw-clean');
       document.body.classList.add('aw-clean');
       expect(getComputedStyle(hud as HTMLElement).display).toBe('none');
+      expect(getComputedStyle(reticle as HTMLElement).display).toBe('none');
       document.body.classList.remove('aw-clean');
       expect(getComputedStyle(hud as HTMLElement).display).not.toBe('none');
+      expect(getComputedStyle(reticle as HTMLElement).display).not.toBe('none');
 
       // Ring swap to defaulted O'Neill Option B cylinder updates strata & refuses window bay dig
       const glassS = oneillSpec.circumferenceM * (0.72 / 3);
@@ -229,9 +257,10 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
       expect(activeCtrl.panelOpen).toBe(false);
 
-      // Clean stop removes HUD, aria-live node, stylesheet & ring listeners
+      // Clean stop removes HUD, reticle, aria-live node, stylesheet & ring listeners
       activeCtrl.stop();
       expect(document.querySelector('.aw-digging-hud')).toBeNull();
+      expect(document.querySelector('.aw-digging-reticle')).toBeNull();
       expect(document.querySelector('.aw-digging-live')).toBeNull();
       expect(document.getElementById(DIGGING_HUD_STYLE_ID)).toBeNull();
       expect(ringListeners.size).toBe(0);

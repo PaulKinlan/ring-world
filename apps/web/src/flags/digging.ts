@@ -8,14 +8,17 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 /** Canonical query flag gating live M2 interactive terrain digging. */
 export const DIGGING_FLAG = 'digging';
 
-interface PendingRenderPort {
-  readonly port1: MessagePort;
-  readonly port2: MessagePort;
-  port2Transferred: boolean;
+interface PendingDiggingPorts {
+  readonly renderPort1: MessagePort;
+  readonly renderPort2: MessagePort;
+  renderPort2Transferred: boolean;
+  readonly simPort1: MessagePort;
+  readonly simPort2: MessagePort;
+  simPort2Transferred: boolean;
   claimed: boolean;
 }
 
-const pendingPorts: PendingRenderPort[] = [];
+const pendingPorts: PendingDiggingPorts[] = [];
 
 function closePortQuietly(port: MessagePort): void {
   try {
@@ -33,25 +36,38 @@ const flag: FeatureFlag = {
   configure(boot) {
     if (typeof MessageChannel !== 'function') return undefined;
     const baseWorkers = boot.workers ?? defaultWorkers;
-    const channel = new MessageChannel();
-    const entry: PendingRenderPort = {
-      port1: channel.port1,
-      port2: channel.port2,
-      port2Transferred: false,
+    const renderChannel = new MessageChannel();
+    const simChannel = new MessageChannel();
+    const entry: PendingDiggingPorts = {
+      renderPort1: renderChannel.port1,
+      renderPort2: renderChannel.port2,
+      renderPort2Transferred: false,
+      simPort1: simChannel.port1,
+      simPort2: simChannel.port2,
+      simPort2Transferred: false,
       claimed: false,
     };
     pendingPorts.push(entry);
 
     boot.workers = (kind, index) => {
       const worker = baseWorkers(kind, index);
-      if (kind === 'render' && !entry.port2Transferred) {
-        entry.port2Transferred = true;
+      if (kind === 'render' && !entry.renderPort2Transferred) {
+        entry.renderPort2Transferred = true;
         try {
-          worker.postMessage({ __arcwardDiggingRenderPort: true, port: entry.port2 }, [
-            entry.port2,
+          worker.postMessage({ __arcwardDiggingRenderPort: true, port: entry.renderPort2 }, [
+            entry.renderPort2,
           ]);
         } catch {
-          closePortQuietly(entry.port2);
+          closePortQuietly(entry.renderPort2);
+        }
+      } else if (kind === 'sim' && !entry.simPort2Transferred) {
+        entry.simPort2Transferred = true;
+        try {
+          worker.postMessage({ __arcwardDiggingSimPort: true, port: entry.simPort2 }, [
+            entry.simPort2,
+          ]);
+        } catch {
+          closePortQuietly(entry.simPort2);
         }
       }
       return worker;
@@ -60,17 +76,23 @@ const flag: FeatureFlag = {
     return () => {
       const idx = pendingPorts.indexOf(entry);
       if (idx >= 0) pendingPorts.splice(idx, 1);
-      if (!entry.claimed) closePortQuietly(entry.port1);
-      if (!entry.port2Transferred) closePortQuietly(entry.port2);
+      if (!entry.claimed) {
+        closePortQuietly(entry.renderPort1);
+        closePortQuietly(entry.simPort1);
+      }
+      if (!entry.renderPort2Transferred) closePortQuietly(entry.renderPort2);
+      if (!entry.simPort2Transferred) closePortQuietly(entry.simPort2);
     };
   },
   apply(app: App) {
     if (!app.spec) return undefined;
     const pending = pendingPorts.shift();
     let renderPort: MessagePort | null = null;
+    let simPort: MessagePort | null = null;
     if (pending) {
       pending.claimed = true;
-      renderPort = pending.port1;
+      renderPort = pending.renderPort1;
+      simPort = pending.simPort1;
     }
 
     let stopped = false;
@@ -80,12 +102,14 @@ const flag: FeatureFlag = {
       ({ attachDiggingBridge }) => {
         if (stopped) {
           if (renderPort) closePortQuietly(renderPort);
+          if (simPort) closePortQuietly(simPort);
           return;
         }
-        controller = attachDiggingBridge(app, { renderPort });
+        controller = attachDiggingBridge(app, { renderPort, simPort });
       },
       () => {
         if (renderPort) closePortQuietly(renderPort);
+        if (simPort) closePortQuietly(simPort);
       },
     );
 
@@ -94,8 +118,9 @@ const flag: FeatureFlag = {
       if (controller) {
         controller.stop();
         controller = undefined;
-      } else if (renderPort) {
-        closePortQuietly(renderPort);
+      } else {
+        if (renderPort) closePortQuietly(renderPort);
+        if (simPort) closePortQuietly(simPort);
       }
     };
   },

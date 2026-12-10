@@ -15,9 +15,11 @@ import {
   type DigBrushKind,
   type DigBrushPatch,
   type DigBrushTool,
+  digRaycastView,
   getActiveDigVolume,
   getDiggingState,
   MAX_DIG_RADIUS_M,
+  MAX_DIG_REACH_M,
   MIN_DIG_RADIUS_M,
   setDigBrush,
   setRing,
@@ -43,6 +45,7 @@ import {
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   DIG_HOW_TO_HINT,
@@ -88,6 +91,12 @@ import {
 
 /** Primary conflict-free hotkey: unshifted applies brush at gaze; Shift+Q toggles HUD pill. */
 export const DIG_HOTKEY_CODE = 'KeyQ';
+/** Default interactive web brush radius (m) so the first press of Q / Apply carves an unmistakable crater. */
+export const DEFAULT_WEB_DIG_RADIUS_M = 2.5;
+/** Default interactive web brush strength (`1.0` = full crater depth on the first press). */
+export const DEFAULT_WEB_DIG_STRENGTH = 1.0;
+/** Duration (ms) of the brief hit-feedback flash on the center aim reticle when a dig lands. */
+export const DIG_RETICLE_FLASH_MS = 220;
 /** CustomEvent dispatched on `doc` whenever digging state or ARIA status updates. */
 export const DIGGING_STATE_EVENT = 'arcward:digging-state';
 /** Stylesheet element ID for the ref-counted Terrain Digging HUD rules. */
@@ -98,7 +107,12 @@ html.aw-clean .aw-digging-hud,
 body.aw-clean .aw-digging-hud,
 .aw-clean .aw-digging-hud,
 body:has(.aw-ui.aw-clean) .aw-digging-hud,
-.aw-ui.aw-clean .aw-digging-hud {
+.aw-ui.aw-clean .aw-digging-hud,
+html.aw-clean .aw-digging-reticle,
+body.aw-clean .aw-digging-reticle,
+.aw-clean .aw-digging-reticle,
+body:has(.aw-ui.aw-clean) .aw-digging-reticle,
+.aw-ui.aw-clean .aw-digging-reticle {
   display: none;
 }
 .aw-digging-live {
@@ -224,6 +238,77 @@ body:has(.aw-ui.aw-clean) .aw-digging-hud,
   font-size: 11.5px;
   color: #f8fafc;
 }
+.aw-digging-reticle {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 11;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  user-select: none;
+}
+.aw-digging-reticle[hidden] {
+  display: none;
+}
+.aw-digging-reticle-ring {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid rgba(226, 232, 240, 0.72);
+  box-shadow: 0 0 0 1px rgba(10, 15, 24, 0.75);
+  transition: border-color 110ms ease, transform 110ms ease, box-shadow 110ms ease;
+}
+.aw-digging-reticle-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: rgba(248, 250, 252, 0.92);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.8);
+}
+.aw-digging-reticle[data-state="hit"] .aw-digging-reticle-ring {
+  border-color: #7ee7ff;
+  box-shadow: 0 0 0 1px rgba(10, 15, 24, 0.8), 0 0 10px rgba(126, 231, 255, 0.45);
+}
+.aw-digging-reticle[data-state="foundation"] .aw-digging-reticle-ring {
+  border-color: #fbbf24;
+}
+.aw-digging-reticle[data-state="miss"] .aw-digging-reticle-ring {
+  border-color: rgba(203, 213, 225, 0.52);
+  border-style: dashed;
+}
+.aw-digging-reticle[data-flash="true"] .aw-digging-reticle-ring {
+  transform: scale(1.38);
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(126, 231, 255, 0.9), 0 0 16px rgba(126, 231, 255, 0.85);
+}
+.aw-digging-reticle-label {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(12, 18, 28, 0.84);
+  border: 1px solid rgba(147, 197, 253, 0.32);
+  color: #f0f6fc;
+  font: 600 11px/1.3 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+.aw-digging-reticle[data-state="miss"] .aw-digging-reticle-label {
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.28);
+}
+.aw-digging-reticle[data-state="foundation"] .aw-digging-reticle-label {
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.45);
+}
 @media (max-width: 600px) {
   .aw-digging-hud {
     left: 10px;
@@ -236,17 +321,32 @@ body:has(.aw-ui.aw-clean) .aw-digging-hud,
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .aw-digging-btn {
+  .aw-digging-btn,
+  .aw-digging-reticle-ring {
     transition: none;
+  }
+  .aw-digging-reticle[data-flash="true"] .aw-digging-reticle-ring {
+    transform: none;
   }
 }
 @media (forced-colors: active) {
   .aw-digging-hud,
-  .aw-digging-strata {
+  .aw-digging-strata,
+  .aw-digging-reticle-label {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
+  }
+  .aw-digging-reticle-ring {
+    forced-color-adjust: auto;
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+  .aw-digging-reticle-dot {
+    forced-color-adjust: auto;
+    background: CanvasText;
+    box-shadow: none;
   }
   .aw-digging-shortcut,
   .aw-digging-hint,
@@ -318,6 +418,92 @@ function releaseDiggingStyles(doc: Document | undefined): void {
 const BRUSH_KINDS: readonly DigBrushKind[] = ['dig', 'fill', 'flatten', 'smooth'];
 const RADIUS_STEP_M = 0.5;
 
+export interface DiggingSimPortMessage {
+  readonly __arcwardDiggingSimPort: true;
+  readonly port: MessagePort;
+}
+
+export type DiggingSimPortPayload =
+  | { readonly type: 'applyOp'; readonly ringKey?: string; readonly op: VolumeBrushOp }
+  | { readonly type: 'undo'; readonly ringKey?: string }
+  | { readonly type: 'clear'; readonly ringKey?: string }
+  | {
+      readonly type: 'restore';
+      readonly ringKey?: string;
+      readonly ops: readonly VolumeBrushOp[];
+    };
+
+export interface DiggingSimSender {
+  applyOp(op: VolumeBrushOp, ringKey?: string): void;
+  undo(ringKey?: string): void;
+  clear(ringKey?: string): void;
+  restore(ops: readonly VolumeBrushOp[], ringKey?: string): void;
+  close(): void;
+}
+
+/** Type guard identifying private `__arcwardDiggingSimPort` handoff messages. */
+export function isDiggingSimPortMessage(value: unknown): value is DiggingSimPortMessage {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (!Object.hasOwn(rec, '__arcwardDiggingSimPort') || rec.__arcwardDiggingSimPort !== true) {
+    return false;
+  }
+  const port = Object.hasOwn(rec, 'port') ? rec.port : undefined;
+  return (
+    typeof port === 'object' &&
+    port !== null &&
+    typeof (port as Partial<MessagePort>).addEventListener === 'function'
+  );
+}
+
+/** Creates a main-thread sender forwarding live digging ops to `SimWorker`'s live `World`. */
+export function createDiggingSimSender(port: MessagePort): DiggingSimSender {
+  const safePort =
+    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
+  let closed = !safePort;
+  const post = (payload: DiggingSimPortPayload): void => {
+    if (closed || !safePort) return;
+    try {
+      safePort.postMessage(payload);
+    } catch {
+      // Ignore postMessage failures after worker teardown or port closure.
+    }
+  };
+  return {
+    applyOp(op: VolumeBrushOp, rk?: string): void {
+      if (!op || typeof op !== 'object') return;
+      post(rk ? { type: 'applyOp', ringKey: rk, op } : { type: 'applyOp', op });
+    },
+    undo(rk?: string): void {
+      post(rk ? { type: 'undo', ringKey: rk } : { type: 'undo' });
+    },
+    clear(rk?: string): void {
+      post(rk ? { type: 'clear', ringKey: rk } : { type: 'clear' });
+    },
+    restore(ops: readonly VolumeBrushOp[], rk?: string): void {
+      const safeOps = Array.isArray(ops) ? ops.slice() : [];
+      post(rk ? { type: 'restore', ringKey: rk, ops: safeOps } : { type: 'restore', ops: safeOps });
+    },
+    close(): void {
+      if (closed) return;
+      closed = true;
+      try {
+        safePort?.close?.();
+      } catch {
+        // Ignore already-closed ports.
+      }
+    },
+  };
+}
+
+export interface DigAimStatus {
+  readonly hit: boolean;
+  readonly distM: number | null;
+  readonly hitFoundation: boolean;
+  readonly state: 'hit' | 'foundation' | 'miss';
+  readonly label: string;
+}
+
 export interface DiggingRenderSyncBatch {
   readonly ringKey: string;
   readonly upserts: readonly DiggingDensityChunkPayload[];
@@ -348,6 +534,7 @@ export interface DiggingController {
   getStats(): DiggingControllerStats;
   setPanelOpen(open: boolean): void;
   setDebugSeamOverlay(enabled: boolean): void;
+  getAimStatus(): DigAimStatus;
   digAtView(opts?: ApplyDigOptions): ApplyDigOutcome;
   applyOp(op: VolumeBrushOp, opts?: ApplyDigOptions): ApplyDigOutcome;
   undo(): boolean;
@@ -363,6 +550,10 @@ export interface AttachDiggingOptions extends DiggingStoreOptions {
   readonly renderPort?: MessagePort | null;
   /** Optional injected sender for tests. */
   readonly renderSender?: DiggingRenderSender | null;
+  /** Dedicated MessagePort transferred to `apps/web/src/workers/sim.ts` for live collision sync. */
+  readonly simPort?: MessagePort | null;
+  /** Optional injected sim-worker sender for tests. */
+  readonly simSender?: DiggingSimSender | null;
   /** Optional pre-built persistence store (not disposed automatically on `stop()`). */
   readonly store?: DiggingStore;
   /** Override document (`globalThis.document`). */
@@ -491,9 +682,16 @@ export function attachDiggingBridge(
   const ownsSender = opts.renderSender === undefined && opts.renderPort != null;
   const renderSender: DiggingRenderSender | null =
     opts.renderSender ?? (opts.renderPort ? createDiggingRenderSender(opts.renderPort) : null);
+  const ownsSimSender = opts.simSender === undefined && opts.simPort != null;
+  const simSender: DiggingSimSender | null =
+    opts.simSender ?? (opts.simPort ? createDiggingSimSender(opts.simPort) : null);
 
   const world: World = createWorld([DIGGING_FLAG]);
   setWorldDigging(world, true);
+  setDigBrush(world, {
+    radiusM: DEFAULT_WEB_DIG_RADIUS_M,
+    strength: DEFAULT_WEB_DIG_STRENGTH,
+  });
 
   const startMs = nowMs();
   let stopped = false;
@@ -525,6 +723,10 @@ export function attachDiggingBridge(
   let hudRadiusEl: HTMLElement | null = null;
   let hudCountsEl: HTMLElement | null = null;
   let hudSeamBtn: HTMLButtonElement | null = null;
+  let reticleEl: HTMLElement | null = null;
+  let reticleLabelEl: HTMLElement | null = null;
+  let reticleFlashTimer: ReturnType<typeof setTimeout> | null = null;
+  let reticleRaf: SharedRafHandle | null = null;
   let hasHudStyles = false;
   let mountObserver: MutationObserver | null = null;
 
@@ -571,6 +773,99 @@ export function attachDiggingBridge(
     };
   };
 
+  const formatToolVerb = (kind: DigBrushKind): string => {
+    switch (kind) {
+      case 'dig':
+        return 'Dig';
+      case 'fill':
+        return 'Fill';
+      case 'flatten':
+        return 'Flatten';
+      case 'smooth':
+        return 'Smooth';
+    }
+  };
+
+  const computeAimStatus = (): DigAimStatus => {
+    const rt = getDiggingState(world);
+    if (stopped || !activeSpec) {
+      return {
+        hit: false,
+        distM: null,
+        hitFoundation: false,
+        state: 'miss',
+        label: `Aim down at ground (< ${MAX_DIG_REACH_M} m)`,
+      };
+    }
+    syncWorldView();
+    const ctx = getContext(activeSpec);
+    if (!ctx) {
+      return {
+        hit: false,
+        distM: null,
+        hitFoundation: false,
+        state: 'miss',
+        label: `Aim down at ground (< ${MAX_DIG_REACH_M} m)`,
+      };
+    }
+    const activeVol = getActiveDigVolume(world);
+    const hit = digRaycastView(ctx, activeVol?.store ?? null, world.view, MAX_DIG_REACH_M);
+    if (!hit.hit || !Number.isFinite(hit.distM)) {
+      return {
+        hit: false,
+        distM: null,
+        hitFoundation: false,
+        state: 'miss',
+        label: `Aim down at ground (< ${MAX_DIG_REACH_M} m)`,
+      };
+    }
+    if (hit.hitFoundation) {
+      return {
+        hit: true,
+        distM: hit.distM,
+        hitFoundation: true,
+        state: 'foundation',
+        label: `Bedrock ${hit.distM.toFixed(1)} m · Unbreakable foundation`,
+      };
+    }
+    const verb = formatToolVerb(rt.tool.kind);
+    return {
+      hit: true,
+      distM: hit.distM,
+      hitFoundation: false,
+      state: 'hit',
+      label: `Ground ${hit.distM.toFixed(1)} m · Q to ${verb} (${rt.tool.radiusM.toFixed(1)} m)`,
+    };
+  };
+
+  const updateReticle = (): void => {
+    if (!reticleEl) return;
+    reticleEl.hidden = !panelOpen;
+    if (!panelOpen) return;
+    const aim = computeAimStatus();
+    reticleEl.setAttribute('data-state', aim.state);
+    if (reticleLabelEl && reticleLabelEl.textContent !== aim.label) {
+      reticleLabelEl.textContent = aim.label;
+    }
+  };
+
+  const triggerReticleFlash = (): void => {
+    if (!reticleEl || !panelOpen) return;
+    reticleEl.setAttribute('data-flash', 'true');
+    if (reticleFlashTimer !== null) {
+      clearTimeout(reticleFlashTimer);
+      reticleFlashTimer = null;
+    }
+    const timer = setTimeout(() => {
+      reticleFlashTimer = null;
+      if (!stopped && reticleEl) {
+        reticleEl.setAttribute('data-flash', 'false');
+      }
+    }, DIG_RETICLE_FLASH_MS);
+    (timer as { unref?: () => void }).unref?.();
+    reticleFlashTimer = timer;
+  };
+
   const refreshUi = (): void => {
     const stats = buildStats();
     if (liveRegionEl) {
@@ -601,6 +896,7 @@ export function attachDiggingBridge(
     if (hudStatusEl) {
       hudStatusEl.textContent = lastMessage || 'Ready (press Q to dig)';
     }
+    updateReticle();
     if (doc) {
       emitEvent(doc, DIGGING_STATE_EVENT, stats);
     }
@@ -780,6 +1076,12 @@ export function attachDiggingBridge(
     if (allDirty.length > 0) {
       syncDirtyChunks(allDirty);
     }
+    if (persistedEntries.length > 0) {
+      simSender?.restore(
+        persistedEntries.map((e) => e.op),
+        activeRingKey,
+      );
+    }
 
     const vol = getActiveDigVolume(world);
     const editedChunks = vol ? vol.store.editedChunkCount : 0;
@@ -808,6 +1110,8 @@ export function attachDiggingBridge(
       });
       persistCurrentRing();
       syncDirtyChunks(outcome.dirtyChunks);
+      simSender?.applyOp(outcome.entry.op, activeRingKey);
+      triggerReticleFlash();
       const vol = getActiveDigVolume(world);
       obs.count('dig.web.apply', 1);
       obs.event('dig.web.apply', {
@@ -920,6 +1224,7 @@ export function attachDiggingBridge(
     }
     persistCurrentRing();
     syncDirtyChunks(undone.dirtyChunks);
+    simSender?.undo(activeRingKey);
     obs.event('dig.web.undo', {
       dirtyChunks: undone.dirtyChunks.length,
       remainingEdits: persistedEntries.length,
@@ -937,6 +1242,7 @@ export function attachDiggingBridge(
     resetWorldVolumeForRing(activeSpec);
     persistCurrentRing();
     renderSender?.clear(activeRingKey);
+    simSender?.clear(activeRingKey);
     opts.onRenderSync?.({ ringKey: activeRingKey, upserts: [], removals: [] });
     obs.event('dig.web.clear', { ringKey: activeRingKey });
     announce(hadAny ? 'Cleared all ring excavations.' : 'No excavations to clear.');
@@ -955,6 +1261,10 @@ export function attachDiggingBridge(
   const setPanelOpen = (open: boolean): void => {
     if (stopped) return;
     panelOpen = Boolean(open);
+    if (reticleRaf) {
+      if (panelOpen) reticleRaf.resume();
+      else reticleRaf.pause();
+    }
     refreshUi();
   };
 
@@ -1128,6 +1438,48 @@ export function attachDiggingBridge(
       }
     }
     hudRootEl = pill;
+
+    const reticle = doc.createElement('div');
+    reticle.className = 'aw-digging-reticle';
+    reticle.setAttribute('data-dig-reticle', 'true');
+    reticle.setAttribute('data-state', 'miss');
+    reticle.setAttribute('data-flash', 'false');
+    reticle.setAttribute('aria-hidden', 'true');
+    reticle.hidden = !panelOpen;
+
+    const ringEl = doc.createElement('div');
+    ringEl.className = 'aw-digging-reticle-ring';
+    const dotEl = doc.createElement('div');
+    dotEl.className = 'aw-digging-reticle-dot';
+    ringEl.append(dotEl);
+
+    const labelEl = doc.createElement('div');
+    labelEl.className = 'aw-digging-reticle-label';
+    labelEl.setAttribute('data-dig-reticle-label', 'true');
+    labelEl.textContent = `Aim down at ground (< ${MAX_DIG_REACH_M} m)`;
+
+    reticle.append(ringEl, labelEl);
+    doc.body.append(reticle);
+    reticleEl = reticle;
+    reticleLabelEl = labelEl;
+
+    if (
+      win &&
+      typeof win.requestAnimationFrame === 'function' &&
+      typeof win.cancelAnimationFrame === 'function'
+    ) {
+      reticleRaf = subscribeSharedRaf(
+        () => {
+          if (!stopped && panelOpen) updateReticle();
+        },
+        {
+          win,
+          doc,
+          intervalMs: 120,
+          startPaused: !panelOpen,
+        },
+      );
+    }
   }
 
   const offView = app.sim?.on('view', (m) => {
@@ -1182,6 +1534,7 @@ export function attachDiggingBridge(
     lastSalvageYield = null;
     if (prevKey) {
       renderSender?.clear(prevKey);
+      simSender?.clear(prevKey);
     }
     const myGen = ++loadGen;
     if (!next.spec) {
@@ -1210,6 +1563,7 @@ export function attachDiggingBridge(
     getStats: buildStats,
     setPanelOpen,
     setDebugSeamOverlay,
+    getAimStatus: computeAimStatus,
     digAtView,
     applyOp,
     undo,
@@ -1230,6 +1584,15 @@ export function attachDiggingBridge(
       win?.removeEventListener('keydown', onEscapeKeyDown as EventListener, true);
       mountObserver?.disconnect();
       mountObserver = null;
+      reticleRaf?.dispose();
+      reticleRaf = null;
+      if (reticleFlashTimer !== null) {
+        clearTimeout(reticleFlashTimer);
+        reticleFlashTimer = null;
+      }
+      reticleEl?.remove();
+      reticleEl = null;
+      reticleLabelEl = null;
       hudRootEl?.remove();
       hudRootEl = null;
       hudStrataEl = null;
@@ -1247,6 +1610,10 @@ export function attachDiggingBridge(
       renderSender?.clear(activeRingKey || undefined);
       if (ownsSender) {
         renderSender?.close();
+      }
+      simSender?.clear(activeRingKey || undefined);
+      if (ownsSimSender) {
+        simSender?.close();
       }
       void store
         .flush()

@@ -10,9 +10,12 @@ import type { App, AppOptions, AppRingUpdate } from '../app.ts';
 import diggingFlag, { DIGGING_FLAG } from '../flags/digging.ts';
 import {
   attachDiggingBridge,
+  DEFAULT_WEB_DIG_RADIUS_M,
+  DEFAULT_WEB_DIG_STRENGTH,
   DIG_HOTKEY_CODE,
   DIGGING_STATE_EVENT,
   type DiggingRenderSyncBatch,
+  isDiggingSimPortMessage,
   shouldIgnoreDiggingHotkey,
 } from './boot.ts';
 import { isDiggingRenderPortMessage } from './render-bridge.ts';
@@ -262,26 +265,30 @@ function makeFakeApp(initialSpec: RingSpec) {
 }
 
 describe('digging flag & boot bridge (#516)', () => {
-  it('registers ?flags=digging cleanly and transfers/closes MessagePort in configure()', () => {
+  it('registers ?flags=digging cleanly and transfers/closes both sim & render MessagePorts in configure()', () => {
     expect(diggingFlag.name).toBe(DIGGING_FLAG);
-    const posted: unknown[] = [];
+    const posted: Array<{ kind: string; msg: unknown }> = [];
     const boot: AppOptions = {
       canvas: {} as HTMLCanvasElement,
       message: {} as HTMLElement,
-      workers: () =>
+      workers: (kind) =>
         ({
           postMessage(msg: unknown) {
-            posted.push(msg);
+            posted.push({ kind, msg });
           },
         }) as unknown as Worker,
     };
 
     const cleanup = diggingFlag.configure?.(boot);
     boot.workers?.('sim', 0);
-    expect(posted.length).toBe(0);
+    boot.workers?.('sim', 1);
+    expect(posted.filter((p) => p.kind === 'sim').length).toBe(1);
+    expect(isDiggingSimPortMessage(posted.find((p) => p.kind === 'sim')?.msg)).toBe(true);
+
     boot.workers?.('render', 0);
-    expect(posted.length).toBe(1);
-    expect(isDiggingRenderPortMessage(posted[0])).toBe(true);
+    boot.workers?.('render', 1);
+    expect(posted.filter((p) => p.kind === 'render').length).toBe(1);
+    expect(isDiggingRenderPortMessage(posted.find((p) => p.kind === 'render')?.msg)).toBe(true);
     cleanup?.();
   });
 
@@ -396,6 +403,11 @@ describe('digging flag & boot bridge (#516)', () => {
     channel.port2.addEventListener('message', (e) => portReceived.push(e.data));
     channel.port2.start?.();
 
+    const simChannel = new MessageChannel();
+    const simReceived: unknown[] = [];
+    simChannel.port2.addEventListener('message', (e) => simReceived.push(e.data));
+    simChannel.port2.start?.();
+
     let clockMs = 1_000;
     const store = createDiggingStore({
       debounceMs: 0,
@@ -409,24 +421,34 @@ describe('digging flag & boot bridge (#516)', () => {
       doc: env.doc as unknown as Document,
       win: env.win as unknown as Window,
       renderPort: channel.port1,
+      simPort: simChannel.port1,
       nowMs: () => clockMs,
       onRenderSync: (b) => batches.push(b),
       onStatusMessage: (s) => statuses.push(s),
     });
 
     await controller.ready;
+    expect(controller.getTool().radiusM).toBe(DEFAULT_WEB_DIG_RADIUS_M);
+    expect(controller.getTool().strength).toBe(DEFAULT_WEB_DIG_STRENGTH);
     expect(env.appendedBody.some((el) => el.attrs.get('aria-live') === 'polite')).toBe(true);
+    const reticle = env.appendedBody.find((el) => el.attrs.get('data-dig-reticle') === 'true');
+    expect(reticle).toBeDefined();
+    expect(reticle?.hidden).toBe(true);
 
-    // Shift+Q opens HUD without modifying terrain.
+    // Shift+Q opens HUD & center aim reticle without modifying terrain.
     const shiftQ = env.win.dispatchKey({ code: 'KeyQ', shiftKey: true });
     expect(shiftQ.defaultPrevented).toBe(true);
     expect(controller.panelOpen).toBe(true);
+    expect(reticle?.hidden).toBe(false);
+    expect(reticle?.attrs.get('data-state')).toBe('hit');
+    expect(controller.getAimStatus().label).toContain('Q to Dig (2.5 m)');
     expect(controller.getStats().editCount).toBe(0);
 
-    // Unshifted KeyQ excavates at live gaze, emits padded density chunk over MessagePort, and updates ARIA live.
+    // Unshifted KeyQ excavates at live gaze, emits padded density chunk + simPort applyOp, flashes reticle, and updates ARIA live.
     clockMs += 200;
     const keyQ = env.win.dispatchKey({ code: 'KeyQ', shiftKey: false });
     expect(keyQ.defaultPrevented).toBe(true);
+    expect(reticle?.attrs.get('data-flash')).toBe('true');
     const statsAfterDig = controller.getStats();
     expect(statsAfterDig.editCount).toBe(1);
     expect(statsAfterDig.editedChunkCount).toBeGreaterThanOrEqual(1);
@@ -437,13 +459,20 @@ describe('digging flag & boot bridge (#516)', () => {
     expect(env.events.some((e) => e.type === DIGGING_STATE_EVENT)).toBe(true);
 
     await vi.waitFor(
-      () =>
+      () => {
         expect(
           portReceived.some(
             (m) =>
               typeof m === 'object' && m !== null && (m as { type?: string }).type === 'syncChunks',
           ),
-        ).toBe(true),
+        ).toBe(true);
+        expect(
+          simReceived.some(
+            (m) =>
+              typeof m === 'object' && m !== null && (m as { type?: string }).type === 'applyOp',
+          ),
+        ).toBe(true);
+      },
       { interval: 1 },
     );
 
@@ -469,23 +498,44 @@ describe('digging flag & boot bridge (#516)', () => {
     expect(nextTool.radiusM).toBe(MAX_DIG_RADIUS_M);
     expect(controller.setTool({ radiusM: 0.01 }).radiusM).toBe(MIN_DIG_RADIUS_M);
 
-    // Undo reverts chunk completely and clears/removes pass state.
+    // Undo reverts chunk completely and clears/removes pass + sim state.
     expect(controller.undo()).toBe(true);
     expect(controller.getStats().editCount).toBe(0);
     expect(controller.getStats().editedChunkCount).toBe(0);
     expect(controller.getStats().volumeByteLength).toBe(0);
     expect(statuses.at(-1)).toContain('Undid edit');
 
-    // Re-apply and clearAll resets cleanly.
+    await vi.waitFor(
+      () =>
+        expect(
+          simReceived.some(
+            (m) => typeof m === 'object' && m !== null && (m as { type?: string }).type === 'undo',
+          ),
+        ).toBe(true),
+      { interval: 1 },
+    );
+
+    // Re-apply and clearAll resets cleanly (forwarding clear over simPort too).
     clockMs += 200;
     const hit2 = controller.digAtView();
     expect(hit2.applied).toBe(true);
     expect(controller.clearAll()).toBe(true);
     expect(controller.getStats().editedChunkCount).toBe(0);
 
+    await vi.waitFor(
+      () =>
+        expect(
+          simReceived.some(
+            (m) => typeof m === 'object' && m !== null && (m as { type?: string }).type === 'clear',
+          ),
+        ).toBe(true),
+      { interval: 1 },
+    );
+
     controller.stop();
     expect(env.appendedBody.every((el) => el.removed)).toBe(true);
     channel.port2.close();
+    simChannel.port2.close();
   });
 
   it('persists per-ring edit logs to OPFS across reload, swaps rings cleanly, and rejects tampered saves', async () => {
@@ -527,10 +577,14 @@ describe('digging flag & boot bridge (#516)', () => {
     c1.stop();
     store1.dispose();
 
-    // Fresh boot on specA must reload and replay the persisted edit + queue DiggingPass batches.
+    // Fresh boot on specA must reload and replay the persisted edit + queue DiggingPass batches + restore SimWorker.
     const fake2 = makeFakeApp(specA);
     const env2 = makeStubEnv({ withDom: false });
     const replayedBatches: DiggingRenderSyncBatch[] = [];
+    const simRestoreCh = new MessageChannel();
+    const simRestored: unknown[] = [];
+    simRestoreCh.port2.addEventListener('message', (e) => simRestored.push(e.data));
+    simRestoreCh.port2.start?.();
     const store2 = createDiggingStore({
       debounceMs: 0,
       getOpfsRoot: opfs.getOpfsRoot,
@@ -542,13 +596,29 @@ describe('digging flag & boot bridge (#516)', () => {
       store: store2,
       doc: env2.doc as unknown as Document,
       win: env2.win as unknown as Window,
+      simPort: simRestoreCh.port1,
       onRenderSync: (b) => replayedBatches.push(b),
     });
     await c2.ready;
     expect(c2.getStats().editCount).toBe(1);
     expect(c2.getStats().editedChunkCount).toBeGreaterThanOrEqual(1);
     expect(replayedBatches.length).toBeGreaterThanOrEqual(1);
+    await vi.waitFor(
+      () =>
+        expect(
+          simRestored.some(
+            (m) =>
+              typeof m === 'object' &&
+              m !== null &&
+              (m as { type?: string; ops?: unknown[] }).type === 'restore' &&
+              Array.isArray((m as { ops?: unknown[] }).ops) &&
+              (m as { ops: unknown[] }).ops.length === 1,
+          ),
+        ).toBe(true),
+      { interval: 1 },
+    );
     c2.stop();
+    simRestoreCh.port2.close();
     store2.dispose();
 
     // Tampered OPFS payloads must be rejected cleanly.
