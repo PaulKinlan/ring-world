@@ -4,7 +4,7 @@ import { clamp, floorMod } from '@arcward/detmath';
 import { artificialLightIntoTs, seedHash32 } from '../artificial/artificial.ts';
 import { TWO_PI } from '../constants.ts';
 import { orbitalLightIntoTs } from '../orbital.ts';
-import { safeAlphaRad, safeDayFrac, safeFinite, safeRadiusM } from '../sanitize.ts';
+import { isPlainRecord, safeAlphaRad, safeDayFrac, safeFinite, safeRadiusM } from '../sanitize.ts';
 import { squaresLightIntoTs } from '../squares.ts';
 import { getLightWasmRuntime, LIGHT_WASM_MAX_BATCH, squaresParams } from './runtime.ts';
 
@@ -90,7 +90,7 @@ export function lightAtBatchInto(
     );
   }
 
-  const light = spec?.light;
+  const light = isPlainRecord(spec) && isPlainRecord(spec.light) ? spec.light : null;
   if (!light) {
     outDirX.fill(0, 0, n);
     outDirY.fill(0, 0, n);
@@ -127,7 +127,7 @@ export function lightAtBatchInto(
 
   if (canWasm && rt) {
     try {
-      if (light.kind === 'squares') {
+      if (light.kind === 'squares' && isPlainRecord(light.plates)) {
         const params = squaresParams(spec, safeTimeS);
         if (params) {
           for (let start = 0; start < n; start += LIGHT_WASM_MAX_BATCH) {
@@ -155,7 +155,7 @@ export function lightAtBatchInto(
           }
           return;
         }
-      } else if (light.kind === 'orbital' && light.orbit) {
+      } else if (light.kind === 'orbital' && isPlainRecord(light.orbit)) {
         const orbit = light.orbit;
         const tiltRad = safeFinite(orbit.tiltRad, 0);
         if (Math.abs(tiltRad) < 1e6) {
@@ -175,7 +175,7 @@ export function lightAtBatchInto(
           }
           return;
         }
-      } else if (light.kind === 'artificial' && light.artificial) {
+      } else if (light.kind === 'artificial' && isPlainRecord(light.artificial)) {
         const art = light.artificial;
         const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
         const dayPhase = safeDayFrac(safeTimeS, art.dayLengthS, art.phase);
@@ -215,11 +215,11 @@ export function lightAtBatchInto(
   for (let i = 0; i < n; i++) {
     const sn = normS(safeAbsS[i] as number, circ);
     const ui = safeUArr[i] as number;
-    if (light.kind === 'squares' && light.plates) {
+    if (light.kind === 'squares' && isPlainRecord(light.plates)) {
       squaresLightIntoTs(spec, light.plates, sn, ui, timeS, _fallbackSample);
-    } else if (light.kind === 'orbital' && light.orbit) {
+    } else if (light.kind === 'orbital' && isPlainRecord(light.orbit)) {
       orbitalLightIntoTs(spec, light.orbit, sn, timeS, _fallbackSample);
-    } else if (light.kind === 'artificial' && light.artificial) {
+    } else if (light.kind === 'artificial' && isPlainRecord(light.artificial)) {
       artificialLightIntoTs(spec, light.artificial, sn, ui, timeS, _fallbackSample, repairedMask);
     } else {
       _fallbackSample.sunDirLocal[0] = 0;

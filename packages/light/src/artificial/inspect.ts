@@ -4,6 +4,7 @@
 import type { ArtificialLight, RingSpec } from '@arcward/core';
 import { clamp, datan2, dhypot, dsqrt, fract } from '@arcward/detmath';
 import { TWO_PI } from '../constants.ts';
+import { isPlainRecord } from '../sanitize.ts';
 import {
   ARTIFICIAL_SEGMENTS,
   type ArtificialFlicker,
@@ -62,6 +63,9 @@ export function applyRepairedSegmentsMask(
   masks: ArtificialSegmentMasks,
   repairedMask: number,
 ): ArtificialSegmentMasks {
+  if (!isPlainRecord(masks)) {
+    throw new RangeError('applyRepairedSegmentsMask: masks must be an object');
+  }
   const clear = ~(repairedMask >>> 0) & ALL_SEGMENTS_MASK;
   masks.deadMask = (masks.deadMask & clear) >>> 0;
   masks.dimMask = (masks.dimMask & clear) >>> 0;
@@ -76,8 +80,9 @@ export function artificialSegmentDiagnostic(
   sNorm: number,
   repairedMask = 0,
 ): ArtificialSegmentDiagnostic {
-  const seed = typeof spec?.seed === 'bigint' ? spec.seed : 0n;
-  const cond = art && Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
+  const seed = isPlainRecord(spec) && typeof spec.seed === 'bigint' ? spec.seed : 0n;
+  const cond =
+    isPlainRecord(art) && Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
   const segIndex = Math.floor(unitFract(sNorm) * ARTIFICIAL_SEGMENTS) % ARTIFICIAL_SEGMENTS;
   const segBit = 1 << segIndex;
@@ -128,7 +133,15 @@ export function inspectArtificialAxisRay(
   hitToleranceOverR = DEFAULT_AXIS_HIT_TOLERANCE_OVER_R,
   repairedMask = 0,
 ): ArtificialAxisHit | null {
-  if (!spec || !art || !origin || !Array.isArray(dir) || dir.length < 3) return null;
+  if (
+    !isPlainRecord(spec) ||
+    !isPlainRecord(art) ||
+    !isPlainRecord(origin) ||
+    !Array.isArray(dir) ||
+    dir.length < 3
+  ) {
+    return null;
+  }
   const R = spec.radiusM;
   if (!Number.isFinite(R) || !(R > 0)) return null;
   if (
