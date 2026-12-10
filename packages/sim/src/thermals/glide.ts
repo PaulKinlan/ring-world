@@ -2,7 +2,13 @@
 // unloading (docs/tasks/sim-ring-thermals.md, Refs #173). Zero per-tick heap allocations.
 import type { Ground, RingPos, RingSpec, Water } from '@arcward/core';
 import { wrapPos } from '../core/pos.ts';
-import { airDensityAt, ringOmegaRadS, rotatingFrameAccel, safeGravityG } from '../craft/physics.ts';
+import {
+  airDensityAt,
+  craftAxisClearanceM,
+  ringOmegaRadS,
+  rotatingFrameAccel,
+  safeGravityG,
+} from '../craft/physics.ts';
 import { MIN_AXIS_CLEARANCE_M, RIM_MARGIN_M } from '../craft/tuning.ts';
 import { isClosedCylinderPhysics } from '../cylinder-physics/physics.ts';
 import {
@@ -169,9 +175,10 @@ export function stepThermalGlide(
   const gNom = Math.max(0.1, safeGravityG(ring));
 
   const closedCylinder = isClosedCylinderPhysics(ring);
+  const axisFloorM = craftAxisClearanceM(ring);
 
   if (!state.active) {
-    rotatingFrameAccel(ring.radiusM, omega, state.pos.h, 0, 0, rotScratch);
+    rotatingFrameAccel(ring.radiusM, omega, state.pos.h, 0, 0, rotScratch, axisFloorM);
     const tdAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
     state.effectiveG = -tdAH / STANDARD_GRAVITY_MPS2;
     const gH = safeGroundHeight(ground, state.pos);
@@ -214,7 +221,15 @@ export function stepThermalGlide(
   let safeRotAS: number;
   let currentEffectiveG: number;
   // The exact rotating frame on every ring and cylinder: Coriolis deflection emerges from it.
-  rotatingFrameAccel(ring.radiusM, omega, state.pos.h, state.velS, state.velH, rotScratch);
+  rotatingFrameAccel(
+    ring.radiusM,
+    omega,
+    state.pos.h,
+    state.velS,
+    state.velH,
+    rotScratch,
+    axisFloorM,
+  );
   safeRotAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
   safeRotAS = Number.isFinite(rotScratch.aS) ? rotScratch.aS : 0;
   currentEffectiveG = -safeRotAH / STANDARD_GRAVITY_MPS2;
@@ -373,7 +388,7 @@ export function stepThermalGlide(
     state.active = false;
     state.discontinuity = true;
     state.altAglM = safeAgl(state.pos.h, surfaceH);
-    rotatingFrameAccel(ring.radiusM, omega, state.pos.h, 0, 0, rotScratch);
+    rotatingFrameAccel(ring.radiusM, omega, state.pos.h, 0, 0, rotScratch, axisFloorM);
     const landAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
     state.effectiveG = -landAH / STANDARD_GRAVITY_MPS2;
     state.liftMps = safeFinite(liftSample);
@@ -387,7 +402,15 @@ export function stepThermalGlide(
   state.pos.h = nextPos.h;
   wrapPos(state.pos, C);
 
-  rotatingFrameAccel(ring.radiusM, omega, state.pos.h, state.velS, state.velH, rotScratch);
+  rotatingFrameAccel(
+    ring.radiusM,
+    omega,
+    state.pos.h,
+    state.velS,
+    state.velH,
+    rotScratch,
+    axisFloorM,
+  );
   const finalAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
   state.effectiveG = -finalAH / STANDARD_GRAVITY_MPS2;
   const finalAirspeed = Math.hypot(state.velS - windS, state.velU - windU);

@@ -90,12 +90,31 @@ export function airDensityAt(
 }
 
 /**
+ * Axis clearance (m) below which the craft's rotating frame floors the radius `r = R - h`: the
+ * 1 km craft default on rings, but at most 3% of the radius (and at least 50 m) on a closed
+ * cylinder, whose whole radius can be a few kilometres, so near-axis flight is not forced to a
+ * rotation radius far larger than the habitat's.
+ */
+export function craftAxisClearanceM(
+  ring: Pick<RingSpec, 'radiusM' | 'ends'> | null | undefined,
+): number {
+  const R = ring?.radiusM;
+  if (ring?.ends === 'caps' && typeof R === 'number' && Number.isFinite(R) && R > 0) {
+    return Math.min(MIN_AXIS_CLEARANCE_M, Math.max(50, R * 0.03));
+  }
+  return MIN_AXIS_CLEARANCE_M;
+}
+
+/**
  * Exact rotating-frame cylindrical acceleration `(aS, aU, aH)` in the ring's `(s, u, h)` basis:
  * - `+s` spinward, `+u` axial across ring, `+h` radially inward ("up").
- * - `r_eff = max(MIN_AXIS_CLEARANCE_M, radiusM - heightM)`, `v_theta = omega * r_eff + velS`.
+ * - `r_eff = max(axisFloorM, radiusM - heightM)`, `v_theta = omega * r_eff + velS`.
  * - `aS = 2 * omega * velH + (velS * velH) / r_eff` (exact angular-momentum conservation).
  * - `aU = 0` (zero Coriolis along spin axis).
  * - `aH = -(v_theta * v_theta) / r_eff` (anti-spinward flight at `-omega * r_eff` yields exact 0).
+ *
+ * `axisFloorM` defaults to `MIN_AXIS_CLEARANCE_M` (the WASM kernel's value); pass
+ * `craftAxisClearanceM(ring)` to integrate a closed cylinder down to its own clearance.
  */
 export function rotatingFrameAccel(
   radiusM: number,
@@ -104,6 +123,7 @@ export function rotatingFrameAccel(
   velS: number,
   velH: number,
   out: CraftAccel = { aS: 0, aU: 0, aH: 0 },
+  axisFloorM: number = MIN_AXIS_CLEARANCE_M,
 ): CraftAccel {
   const target = out && typeof out === 'object' ? out : { aS: 0, aU: 0, aH: 0 };
   const safeR = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : MIN_AXIS_CLEARANCE_M;
@@ -111,7 +131,8 @@ export function rotatingFrameAccel(
   const safeH = Number.isFinite(heightM) ? heightM : 0;
   const safeVS = Number.isFinite(velS) ? velS : 0;
   const safeVH = Number.isFinite(velH) ? velH : 0;
-  const rEff = Math.max(MIN_AXIS_CLEARANCE_M, safeR - safeH);
+  const floorM = Number.isFinite(axisFloorM) && axisFloorM > 0 ? axisFloorM : MIN_AXIS_CLEARANCE_M;
+  const rEff = Math.max(floorM, safeR - safeH);
   const vTheta = safeOmega * rEff + safeVS;
   target.aS = 2 * safeOmega * safeVH + (safeVS * safeVH) / rEff;
   target.aU = 0;

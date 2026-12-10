@@ -3,7 +3,6 @@
 import type { Ground, RingPos, RingSpec, Water } from '@arcward/core';
 import { clampPitch, wrapAngle } from '../core/look.ts';
 import { wrapPos } from '../core/pos.ts';
-import { isClosedCylinderPhysics } from '../cylinder-physics/physics.ts';
 import {
   CAPSULE_HEIGHT_M,
   CAPSULE_RADIUS_M,
@@ -13,6 +12,7 @@ import {
 import { isSurfaceWater } from '../water/state.ts';
 import {
   airDensityAt,
+  craftAxisClearanceM,
   ringGravityMps2,
   ringOmegaRadS,
   rotatingFrameAccel,
@@ -376,6 +376,7 @@ function updateTelemetry(
     state.velS,
     state.velH,
     scratchRot,
+    craftAxisClearanceM(ring),
   );
   state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
 }
@@ -412,9 +413,7 @@ export function stepCraftTs(
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 64;
   const W = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
   const maxU = W > 2 * RIM_MARGIN_M ? W * 0.5 - RIM_MARGIN_M : 0;
-  const axisClearanceM = isClosedCylinderPhysics(ring)
-    ? Math.min(MIN_AXIS_CLEARANCE_M, Math.max(50, R * 0.03))
-    : MIN_AXIS_CLEARANCE_M;
+  const axisClearanceM = craftAxisClearanceM(ring);
   const maxH = Math.max(0, R - axisClearanceM);
   const omega = ringOmegaRadS(ring);
   const gMps2 = ringGravityMps2(ring);
@@ -482,14 +481,22 @@ export function stepCraftTs(
     }
 
     if (!state.grounded) {
-      const rot = rotatingFrameAccel(R, omega, state.pos.h, state.velS, state.velH, scratchRot);
+      const rot = rotatingFrameAccel(
+        R,
+        omega,
+        state.pos.h,
+        state.velS,
+        state.velH,
+        scratchRot,
+        axisClearanceM,
+      );
       const aS = rot.aS;
       const aH = rot.aH;
       const nextVelS = clampVel(state.velS + aS * dtS);
       const nextVelH = clampVel(state.velH + aH * dtS);
       const avgVelS = 0.5 * (state.velS + nextVelS);
       const avgVelH = 0.5 * (state.velH + nextVelH);
-      const rEff = Math.max(MIN_AXIS_CLEARANCE_M, R - state.pos.h);
+      const rEff = Math.max(axisClearanceM, R - state.pos.h);
       const dsDatum = (R / rEff) * avgVelS * dtS;
       const du = state.velU * dtS;
       const dh = avgVelH * dtS;
@@ -706,7 +713,7 @@ export function stepCraftTs(
         if (Number.isFinite(hSpd) && hSpd > 5) {
           const leadM = Math.min(FLYCYCLE_LOOKAHEAD_MAX_M, hSpd * FLYCYCLE_LOOKAHEAD_S);
           const invSpd = leadM / hSpd;
-          const rEffLocal = Math.max(MIN_AXIS_CLEARANCE_M, R - p.h);
+          const rEffLocal = Math.max(axisClearanceM, R - p.h);
           scratchAheadPos.ts0 = p.ts0;
           scratchAheadPos.s = p.s + (R / rEffLocal) * (vS * invSpd);
           scratchAheadPos.u = p.u + vU * invSpd;
@@ -791,7 +798,7 @@ export function stepCraftTs(
   };
 
   // Adaptive RK2 substep count (1..16) driven by hover frequency & angular arc rate.
-  const rEff0 = Math.max(MIN_AXIS_CLEARANCE_M, R - state.pos.h);
+  const rEff0 = Math.max(axisClearanceM, R - state.pos.h);
   let steps = 1;
   if (isFlycycle && params.hoverOmegaRadS > 0) {
     steps = Math.max(steps, Math.ceil((dtS * params.hoverOmegaRadS) / 0.25));
@@ -808,7 +815,7 @@ export function stepCraftTs(
     const vS0 = state.velS;
     const vU0 = state.velU;
     const vH0 = state.velH;
-    const rEff1 = Math.max(MIN_AXIS_CLEARANCE_M, R - h0);
+    const rEff1 = Math.max(axisClearanceM, R - h0);
 
     evalAccel(state.pos, vS0, vU0, vH0, supH, scratchA1);
 
@@ -829,7 +836,7 @@ export function stepCraftTs(
       : supH;
     evalAccel(scratchMidPos, midVS, midVU, midVH, midSupH, scratchA2);
 
-    const rEffMid = Math.max(MIN_AXIS_CLEARANCE_M, R - scratchMidPos.h);
+    const rEffMid = Math.max(axisClearanceM, R - scratchMidPos.h);
     state.pos.s += (R / rEffMid) * midVS * hDt;
     state.pos.u += midVU * hDt;
     state.pos.h += midVH * hDt;

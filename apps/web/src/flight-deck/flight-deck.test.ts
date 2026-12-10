@@ -791,8 +791,11 @@ describe('flight-deck hotkey guards, boot lifecycle & lazy flag (#736, #1844)', 
     });
     expect(midT.isCylinder).toBe(true);
     expect(midT.cylinderAxisRadiusM).toBeCloseTo(1_600, 1);
+    // Exact rotating frame: a body moving +20 m/s spinward at r = 1,600 m weighs (omega r + v)^2 / r.
+    const omegaMid = islandThree.spinMps / islandThree.radiusM;
+    const exactMidG = (omegaMid * 1_600 + 20) ** 2 / 1_600 / 9.80665;
     expect(midT.effectiveG).toBeGreaterThan(0.5); // spinward +20 m/s increases weight above 0.5 g
-    expect(midT.effectiveG).toBeLessThan(0.75);
+    expect(midT.effectiveG).toBeCloseTo(exactMidG, 3);
     expect(midT.coriolisSpinwardMps2).toBeGreaterThan(2); // 2 * omega * 20 m/s (~2.21 m/s^2)
     expect(midT.coriolisTotalMps2).toBeGreaterThan(midT.coriolisSpinwardMps2);
 
