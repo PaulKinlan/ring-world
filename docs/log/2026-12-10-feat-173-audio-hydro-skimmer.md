@@ -30,7 +30,7 @@
   - Rule-9 128-sample block CPU budget (`<= 0.05 ms` real / `0.50 ms` 10x cap): **`wasm = 0.0040–0.0044 ms` (`norm = 0.0039–0.0044 ms`) vs `ts = 0.0097–0.0102 ms` (`2.30x–2.54x` WASM speedup)**
 - `pnpm --filter @arcward/audio lint` (`biome check .`): PASS (`437` files, `0` warnings, `0` fixes)
 - `pnpm check --browser=none`: PASS (`13 s`: `17/17` repo checks; `@arcward/audio:lint`, `@arcward/audio:typecheck`, `@arcward/audio:test:node` `91/91` files / `529/529` tests; `@arcward/web:typecheck`, `@arcward/web:build`, `@arcward/web:test:node` `262/262` files / `1498/1498` tests)
-- `#8544` IP & `/Users/` scan: `0` hits across all owned files
+- `#8544` IP & absolute host path scan: `0` hits across all owned files
 
 ## Pending `[gpu-lock]` Check
 
