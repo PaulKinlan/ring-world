@@ -1,5 +1,5 @@
-// Curated `?flags=living-explore` umbrella preset composition (Living Explore v6).
-// Pure, deterministic flag planner: composes the verified exploration core stack + 59 lightweight
+// Curated `?flags=living-explore` umbrella preset composition (Living Explore v7).
+// Pure, deterministic flag planner: composes the verified exploration core stack + 67 lightweight
 // zero-HUD world-life & atmospheric spectacles, curated quick-themes, strictly honors `no-<flag>`
 // / `-<flag>` opt-outs, deduplicates against explicit & default flags, and safely skips any
 // unregistered flag via `flagByName()`.
@@ -68,7 +68,7 @@ export function flagByName(
 
 /**
  * Lightweight, always-safe zero-HUD world-life & atmospheric spectacles included directly in
- * default `?flags=living-explore` (Living Explore v6 — 59 passes). Every flag maps to a live
+ * default `?flags=living-explore` (Living Explore v7 — 67 passes). Every flag maps to a live
  * auto-discovered `packages/render/src/<name>/pass.ts` pass activated directly via
  * `opts.workerFlags -> app.ts -> render.send({ type: 'init', flags }) -> enabledPasses()`
  * (zero extra HUD widgets, zero layout overlap, coalesced Metal 3 render passes with strict
@@ -136,14 +136,23 @@ export const LIVING_EXPLORE_DEFAULT_SPECTACLES: readonly string[] = [
   'salt-mirage',
   'sun-pillars',
   'twilight-arch',
+  // v7 Wave 700+ verified zero-HUD spectacles (+8 -> 67 total)
+  'lagoon-shafts',
+  'canopy-spores',
+  'canyon-shimmer',
+  'gegenschein',
+  'eclipse-corona',
+  'brash-ice',
+  'reef-jellyfish',
+  'lagoon-turtles',
 ];
 
 /**
- * Curated 77-flag "Living Explore v6" core game bundle:
+ * Curated 85-flag "Living Explore v7" core game bundle:
  * ergonomic interaction, brisk traversal, adaptive controls guide, contextual auto-HUD,
  * accessibility settings, adaptive contrast scrim, Tool Dock, Flag Hub, coupled living weather,
  * adaptive Audio Director + soundscape/ambience/stings, First Light, Photo Mode, Atlas & Survey,
- * plus all 59 lightweight always-safe zero-HUD world-life & atmospheric spectacles live on `main`.
+ * plus all 67 lightweight always-safe zero-HUD world-life & atmospheric spectacles live on `main`.
  *
  * `worldgen-notable-features` remains excluded by default (opt-in Debug toggle) so the debug cyan
  * banner never collides with `Captions: On`, and HUD tools (`ring-atlas`, `scenic-tour`,
@@ -192,13 +201,13 @@ export interface ExploreModePreset {
   readonly flags: readonly string[];
 }
 
-/** Four curated one-click Preset Packs displayed at the top of the Living Explore v6 drawer. */
+/** Four curated one-click Preset Packs displayed at the top of the Living Explore v7 drawer. */
 export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
   {
     id: 'cinematic-explore',
     label: 'Cinematic Explore',
     summary:
-      'Living Explore + HiFi optics, all 59 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
+      'Living Explore + HiFi optics, all 67 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
     flags: [
       LIVING_EXPLORE_FLAG,
       'render-hifi',
@@ -282,6 +291,10 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
       'lenticular-caps',
       'alpine-spindrift',
       'canopy-mist',
+      'lagoon-shafts',
+      'eclipse-corona',
+      'canopy-spores',
+      'canyon-shimmer',
     ],
   },
 ];
@@ -328,7 +341,8 @@ export type SpectacleThemeId =
   | 'oneill-solar-optics'
   | 'aurora-night-sky'
   | 'ocean-coastal-life'
-  | 'alpine-glacial-volcanic';
+  | 'alpine-glacial-volcanic'
+  | 'coral-lagoon-woodland';
 
 export interface SpectacleThemeDef {
   readonly id: SpectacleThemeId;
@@ -337,18 +351,19 @@ export interface SpectacleThemeDef {
   readonly spectacles: readonly string[];
 }
 
-/** Five curated Spectacle Mixer quick-themes introduced in Living Explore v6. */
+/** Six curated Spectacle Mixer quick-themes (v6 core 5 + v7 Coral Lagoons & Woodlands). */
 export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
   {
     id: 'all-living',
     label: 'All Living',
-    summary: 'Enable all 59 zero-HUD living sky, sea, terrain & habitat spectacles.',
+    summary: 'Enable all 67 zero-HUD living sky, sea, terrain & habitat spectacles.',
     spectacles: LIVING_EXPLORE_DEFAULT_SPECTACLES,
   },
   {
     id: 'oneill-solar-optics',
     label: "O'Neill & Solar Optics",
-    summary: 'Solar halos, sundogs, corona, subsun, green flash & O’Neill mirror/axial optics.',
+    summary:
+      'Solar halos, sundogs, eclipse corona, subsun, green flash & O’Neill mirror/axial optics.',
     spectacles: [
       'arch-optics',
       'sun-shafts',
@@ -356,6 +371,7 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'halo-sundogs',
       'circumzenithal-arc',
       'solar-corona',
+      'eclipse-corona',
       'subsun-glint',
       'green-flash',
       'sun-pillars',
@@ -376,9 +392,10 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
     id: 'aurora-night-sky',
     label: 'Aurora & Night Sky',
     summary:
-      'Galactic band, zodiacal glow, airglow, arch earthshine, noctilucent & bioluminescence.',
+      'Galactic band, gegenschein, zodiacal glow, airglow, arch earthshine & dusk bioluminescence.',
     spectacles: [
       'galactic-band',
+      'gegenschein',
       'zodiacal-band',
       'airglow-limb',
       'arch-earthshine',
@@ -390,6 +407,7 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'shore-glow',
       'sea-phosphor',
       'meadow-fireflies',
+      'canopy-spores',
       'habitat-lights',
       'cylinder-cityglow',
       'volcanic-embers',
@@ -399,7 +417,7 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
     id: 'ocean-coastal-life',
     label: 'Ocean & Coastal Life',
     summary:
-      'Dolphins, whale spouts, lagoon mantas, coral reefs, kelp, cliff spray & phosphor surf.',
+      'Dolphins, sea turtles, jellyfish, lagoon light shafts, whale spouts, mantas, reefs, kelp & brash ice.',
     spectacles: [
       'shore-glow',
       'sea-phosphor',
@@ -408,10 +426,14 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'cliff-spray',
       'reef-shoals',
       'water-caustics',
+      'lagoon-shafts',
+      'reef-jellyfish',
+      'lagoon-turtles',
       'ocean-spouts',
       'ocean-dolphins',
       'lagoon-manta',
       'kelp-forest',
+      'brash-ice',
       'sun-glitter',
       'sky-flocks',
       'green-flash',
@@ -420,17 +442,20 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
   {
     id: 'alpine-glacial-volcanic',
     label: 'Alpine, Glacial & Volcanic',
-    summary: 'Diamond dust, spindrift, glacier calving, volcanic embers, rapids, canyons & dunes.',
+    summary:
+      'Diamond dust, spindrift, glacier calving, brash ice, volcanic embers, canyon shimmer & dunes.',
     spectacles: [
       'diamond-dust',
       'alpine-spindrift',
       'glacier-calving',
       'iceberg-drift',
+      'brash-ice',
       'lenticular-caps',
       'cloud-virga',
       'valley-mist',
       'river-rapids',
       'canyon-swifts',
+      'canyon-shimmer',
       'geothermal-plumes',
       'volcanic-embers',
       'sand-devils',
@@ -438,6 +463,30 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'salt-mirage',
       'blossom-drift',
       'canopy-mist',
+      'canopy-spores',
+    ],
+  },
+  {
+    id: 'coral-lagoon-woodland',
+    label: 'Coral Lagoons & Woodlands',
+    summary:
+      'Sunlit lagoon shafts, sea turtles, moon-jellyfish, gliding mantas, canopy spores, blossoms & shimmer.',
+    spectacles: [
+      'lagoon-shafts',
+      'reef-jellyfish',
+      'lagoon-turtles',
+      'lagoon-manta',
+      'reef-shoals',
+      'water-caustics',
+      'kelp-forest',
+      'sun-glitter',
+      'shore-glow',
+      'canopy-spores',
+      'canopy-mist',
+      'blossom-drift',
+      'meadow-fireflies',
+      'canyon-shimmer',
+      'sky-flocks',
     ],
   },
 ];
@@ -701,6 +750,20 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         spectacleGroup: 'sky-optics',
       },
       {
+        flag: 'gegenschein',
+        label: 'Nocturnal Gegenschein Counterglow',
+        summary: 'Faint oval deep-sky antisolar interplanetary dust counterglow at midnight.',
+        defaultInBundle: true,
+        spectacleGroup: 'sky-optics',
+      },
+      {
+        flag: 'eclipse-corona',
+        label: 'Shadow-Square Eclipse Corona',
+        summary: 'Ringworld shadow-square eclipse diamond-ring glint & chromospheric rim.',
+        defaultInBundle: true,
+        spectacleGroup: 'sky-optics',
+      },
+      {
         flag: 'shore-glow',
         label: 'Bioluminescent Shore Glow',
         summary: 'Nocturnal cyan-teal shoreline surf & lagoon glow.',
@@ -799,6 +862,35 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         spectacleGroup: 'ocean-coast',
       },
       {
+        flag: 'lagoon-shafts',
+        label: 'Sunlit Lagoon Light Shafts',
+        summary: 'Volumetric underwater sun-shafts streaming through clear coral-atoll lagoons.',
+        defaultInBundle: true,
+        spectacleGroup: 'ocean-coast',
+      },
+      {
+        flag: 'brash-ice',
+        label: 'Glacial Fjord Brash Ice',
+        summary: 'Floating proglacial lagoon & fjord brash-ice floes drifting off calving fronts.',
+        defaultInBundle: true,
+        spectacleGroup: 'ocean-coast',
+      },
+      {
+        flag: 'reef-jellyfish',
+        label: 'Shallow Reef Moon-Jellyfish',
+        summary: 'Translucent pulsing moon-jellyfish blooms gliding across turquoise coral reefs.',
+        defaultInBundle: true,
+        spectacleGroup: 'ocean-coast',
+      },
+      {
+        flag: 'lagoon-turtles',
+        label: 'Atoll Gliding Sea Turtles',
+        summary:
+          'Sunlit sea turtles cruising effortlessly across turquoise reefs & coastal atolls.',
+        defaultInBundle: true,
+        spectacleGroup: 'ocean-coast',
+      },
+      {
         flag: 'sky-flocks',
         label: 'Soaring Sky Flocks',
         summary: 'Ambient coastal & valley bird flocks gliding on ridge thermals.',
@@ -886,6 +978,20 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         flag: 'salt-mirage',
         label: 'Salt-Flat Heat Mirage',
         summary: 'Shimmering inverted horizon pools across sunlit arid salt basins.',
+        defaultInBundle: true,
+        spectacleGroup: 'terrain-flora',
+      },
+      {
+        flag: 'canopy-spores',
+        label: 'Woodland Canopy Spores',
+        summary: 'Sunlit woodland pollen motes & soft dusk bioluminescent forest spores.',
+        defaultInBundle: true,
+        spectacleGroup: 'terrain-flora',
+      },
+      {
+        flag: 'canyon-shimmer',
+        label: 'Canyon Thermal Heat Shimmer',
+        summary: 'Sunlit badlands & desert rising convection heat-haze shimmer.',
         defaultInBundle: true,
         spectacleGroup: 'terrain-flora',
       },
@@ -1043,7 +1149,7 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
       {
         flag: 'world-lab',
         label: 'World Lab',
-        summary: 'Switch Ringworld, O’Neill Banded, Rama & 18+ world generators.',
+        summary: 'Switch Ringworld, O’Neill Banded, Rama & 22+ world generators.',
         defaultInBundle: false,
         spectacleGroup: 'habitat',
       },
@@ -1205,9 +1311,9 @@ export function buildToggledSpectacleGroupFlags(
 }
 
 /**
- * Computes the next `?flags=` list after applying a curated Living Explore v6 Spectacle Theme:
+ * Computes the next `?flags=` list after applying a curated Living Explore v7 Spectacle Theme:
  * - Ensures `living-explore` remains enabled while preserving all non-spectacle flags.
- * - `'all-living'` clears `no-<flag>` / `-<flag>` opt-outs for all 59 default spectacles.
+ * - `'all-living'` clears `no-<flag>` / `-<flag>` opt-outs for all 67 default spectacles.
  * - Focused themes enable their curated spectacles and opt out (`no-<flag>`) the rest cleanly.
  */
 export function buildSpectacleThemeFlags(

@@ -1,4 +1,4 @@
-// Lazy-loaded Categorized Explore Modes & Spectacle Mixer drawer for `?flags=living-explore` (Living Explore v6).
+// Lazy-loaded Categorized Explore Modes & Spectacle Mixer drawer for `?flags=living-explore` (Living Explore v7).
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
 import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -317,18 +317,50 @@ body:has(.aw-ui.aw-clean) .${WRAP_CLASS},
   display: none;
 }
 @media (forced-colors: active) {
+  .${WRAP_CLASS}__drawer {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
   .${WRAP_CLASS}__trigger,
-  .${WRAP_CLASS}__drawer,
   .${WRAP_CLASS}__item,
+  .${WRAP_CLASS}__item--preset,
+  .${WRAP_CLASS}__item--footer,
   .${WRAP_CLASS}__badge,
   .${WRAP_CLASS}__filter-pill,
   .${WRAP_CLASS}__group-toggle,
   .${WRAP_CLASS}__copy-btn,
   .${WRAP_CLASS}__theme-pill {
     forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
     border: 1px solid ButtonText;
   }
+  .${WRAP_CLASS}__trigger:hover,
+  .${WRAP_CLASS}__trigger:focus-visible,
+  .${WRAP_CLASS}__item:hover,
+  .${WRAP_CLASS}__item:focus-visible,
+  .${WRAP_CLASS}__filter-pill:hover,
+  .${WRAP_CLASS}__filter-pill:focus-visible,
+  .${WRAP_CLASS}__group-toggle:hover,
+  .${WRAP_CLASS}__group-toggle:focus-visible,
+  .${WRAP_CLASS}__copy-btn:hover,
+  .${WRAP_CLASS}__copy-btn:focus-visible,
+  .${WRAP_CLASS}__theme-pill:hover,
+  .${WRAP_CLASS}__theme-pill:focus-visible {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
+  .${WRAP_CLASS}__item-title,
+  .${WRAP_CLASS}__item-desc {
+    color: inherit;
+  }
   .${WRAP_CLASS}__filter-pill[aria-pressed="true"],
+  .${WRAP_CLASS}__filter-pill[aria-pressed="true"]:hover,
+  .${WRAP_CLASS}__filter-pill[aria-pressed="true"]:focus-visible,
   .${WRAP_CLASS}__badge--on {
     background: Highlight;
     color: HighlightText;

@@ -1,4 +1,4 @@
-// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v6 (?flags=living-explore).
+// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v7 (?flags=living-explore).
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -67,7 +67,7 @@ function makeFakeApp(): App {
   } as unknown as App;
 }
 
-describe('living-explore v6 browser UI', () => {
+describe('living-explore v7 browser UI', () => {
   let activeCtrl: LivingExploreController | null = null;
 
   afterEach(() => {
@@ -77,7 +77,7 @@ describe('living-explore v6 browser UI', () => {
     for (const el of document.querySelectorAll('.aw-ui, .aw-mcpc-trigger, dialog')) el.remove();
   });
 
-  it('renders 4 Preset Packs, 5 Spectacle Themes, 59 zero-HUD spectacles, Copy Link, HUD yield, WCAG 2.2 AA contrast & Escape guard', async () => {
+  it('renders 4 Preset Packs, 6 Spectacle Themes, 67 zero-HUD spectacles, Copy Link, HUD yield, WCAG 2.2 AA contrast & Escape guard', async () => {
     const app = makeFakeApp();
     const navigated: string[] = [];
     const copied: string[] = [];
@@ -218,12 +218,20 @@ describe('living-explore v6 browser UI', () => {
       'salt-mirage',
       'sun-pillars',
       'twilight-arch',
+      'lagoon-shafts',
+      'canopy-spores',
+      'canyon-shimmer',
+      'gegenschein',
+      'eclipse-corona',
+      'brash-ice',
+      'reef-jellyfish',
+      'lagoon-turtles',
     ]) {
       const sw = document.querySelector<HTMLButtonElement>(`button[data-flag="${spectacleFlag}"]`);
       expect(sw?.getAttribute('aria-checked')).toBe('true');
     }
 
-    // Verify v6 Spectacle Quick-Themes + 1-click Copy Link button.
+    // Verify v7 Spectacle Quick-Themes + 1-click Copy Link button.
     const themeBtns = Array.from(
       document.querySelectorAll<HTMLButtonElement>(
         '[data-section="spectacle-themes"] button[data-spectacle-theme]',
@@ -235,13 +243,25 @@ describe('living-explore v6 browser UI', () => {
       'aurora-night-sky',
       'ocean-coastal-life',
       'alpine-glacial-volcanic',
+      'coral-lagoon-woodland',
     ]);
     document
       .querySelector<HTMLButtonElement>('button[data-spectacle-theme="aurora-night-sky"]')
       ?.click();
     expect(navigated.at(-1)).toContain('living-explore');
     expect(navigated.at(-1)).not.toContain('no-arch-earthshine');
+    expect(navigated.at(-1)).not.toContain('no-gegenschein');
     expect(navigated.at(-1)).toContain('no-sand-devils');
+
+    document
+      .querySelector<HTMLButtonElement>('button[data-spectacle-theme="coral-lagoon-woodland"]')
+      ?.click();
+    expect(navigated.at(-1)).toContain('living-explore');
+    expect(navigated.at(-1)).not.toContain('no-lagoon-shafts');
+    expect(navigated.at(-1)).not.toContain('no-reef-jellyfish');
+    expect(navigated.at(-1)).not.toContain('no-lagoon-turtles');
+    expect(navigated.at(-1)).not.toContain('no-canopy-spores');
+    expect(navigated.at(-1)).toContain('no-gegenschein');
 
     const copyBtn = document.querySelector<HTMLButtonElement>(
       'button[data-action="copy-living-explore-url"]',
@@ -276,7 +296,7 @@ describe('living-explore v6 browser UI', () => {
     oceanPill?.click();
     expect(activeCtrl.activeGroup).toBe('ocean-coast');
     expect(oceanPill?.getAttribute('aria-pressed')).toBe('true');
-    expect(statusEl?.textContent).toContain('Ocean & Coast: 14/14 ON');
+    expect(statusEl?.textContent).toContain('Ocean & Coast: 18/18 ON');
     expect(groupToggleBtn?.hidden).toBe(false);
     expect(groupToggleBtn?.textContent).toBe('Mute Group');
     expect(
