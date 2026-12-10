@@ -5,6 +5,7 @@ export * from './alpine-glacier/public.ts';
 export * from './ambience/public.ts';
 export * from './beacon-chimes/public.ts';
 export * from './biome-ambience/public.ts';
+export * from './builders-gate/public.ts';
 export * from './building/public.ts';
 export * from './bus/public.ts';
 export * from './chimes/public.ts';
