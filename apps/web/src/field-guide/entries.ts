@@ -8,6 +8,7 @@ import {
   type KeyboardEventLike,
   type KeyboardGuardDocumentLike,
 } from '../keyboard-guards.ts';
+import type { FieldGuideLiveHighlight } from './live-discoveries.ts';
 
 /** LocalStorage key persisting discovered milestones across sessions & tabs. */
 export const FIELD_GUIDE_STORAGE_KEY = 'arcward.fieldguide.v1';
@@ -314,6 +315,65 @@ export const FIELD_GUIDE_BIOME_PROFILES: readonly FieldGuideBiomeProfile[] = Obj
     elevationZones:
       'Mossy valleys (10–140 m) · Cloud shelves (160–420 m) · Tepui plateaus (480–950 m)',
   },
+  {
+    id: 'badlands-hoodoos-v1',
+    name: 'Painted Badlands & Hoodoos',
+    geology:
+      'Eroded ochre siltstone fins, iron-banded sandstone hoodoo spires & sinuous dry wash labyrinths.',
+    floraAndPhenomena:
+      'Canyon thermal columns, glowing sunset strata bands, aeolian dust plumes & desert swifts.',
+    elevationZones: 'Dry washes (0–35 m) · Painted benches (40–240 m) · Hoodoo spires (260–540 m)',
+  },
+  {
+    id: 'glacial-lagoons-v1',
+    name: 'Iceberg Glacial Lagoons',
+    geology:
+      'Calving tidewater glacier fronts emptying into milky-turquoise moraine lagoons & dark basalt bars.',
+    floraAndPhenomena:
+      'Drifting blue icebergs, katabatic glacial winds, spindrift veils & high-latitude sun pillars.',
+    elevationZones:
+      'Glacial lagoons (-18..0 m) · Moraine bars (2–30 m) · Crevassed icefields (60–720 m)',
+  },
+  {
+    id: 'sea-stacks-v1',
+    name: 'Sea-Stack Headland Coast',
+    geology:
+      'Wave-carved coastal promontories, natural sea arches, crescent cove beaches & towering offshore monoliths.',
+    floraAndPhenomena:
+      'Breaking cliff spray, soaring coastal seabirds, kelp shoals & onshore ridge-lift currents.',
+    elevationZones:
+      'Coastal coves (-16..0 m) · Sea-arch terraces (4–55 m) · Offshore stacks (70–320 m)',
+  },
+  {
+    id: 'limestone-cenotes-v1',
+    name: 'Limestone Cenotes & Sinkholes',
+    geology:
+      'Collapsed karst limestone shelf punctured by deep sapphire cenote wells & flooded cave passages.',
+    floraAndPhenomena:
+      'Subterranean sunbeam shafts, emerald lagoon caustics, humid canopy mist & cave-mouth swifts.',
+    elevationZones:
+      'Submerged cenotes (-22..0 m) · Limestone rims (4–40 m) · Karst canopy shelf (45–210 m)',
+  },
+  {
+    id: 'mangrove-deltas-v1',
+    name: 'Tidal Mangrove Deltas',
+    geology:
+      'Labyrinthine intertidal silt channels, root-bound delta islets & broad brackish estuary flats.',
+    floraAndPhenomena:
+      'Tidal dragonflies, humid estuary mist, evening firefly swarms & warm coastal sea breezes.',
+    elevationZones:
+      'Tidal creeks (-5..0 m) · Mangrove islets (0.5–8 m) · Inner river levees (10–85 m)',
+  },
+  {
+    id: 'obsidian-steppes-v1',
+    name: 'Obsidian Basalt Steppes',
+    geology:
+      'Stepped volcanic glass terraces, fractured dark basalt escarpments & clear mineral rift lakes.',
+    floraAndPhenomena:
+      'Crisp volcanic thermals, caldera glow horizons, wind ribbons & glassy specular reflections.',
+    elevationZones:
+      'Rift lakes (-12..0 m) · Basalt benches (30–240 m) · Obsidian escarpments (260–680 m)',
+  },
 ]);
 
 const BIOME_PROFILE_MAP = new Map<string, FieldGuideBiomeProfile>(
@@ -369,17 +429,21 @@ export function resolveHabitatGeometryClass(
 
 /**
  * Classifies live circumferential position into Option B Land vs Window Strip `k/N`
- * (normalizing both even `bands: 6` and odd `bands: 3` -> `6` alternating `3L+3W` strips).
+ * (normalizing even `bands: 6`, odd `bands: 3`, and defaulted `oneill-banded-v1` -> `6` alternating `3L+3W` strips).
  */
 export function resolveFieldGuideStrip(
-  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'> | null | undefined,
   pos: Readonly<RingPos>,
 ): FieldGuideStripInfo {
   if (spec?.ends !== 'caps') {
     return { kind: 'continuous', index: 0, total: 0, label: 'Continuous Land', isOptionB: false };
   }
-  const rawBands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 1;
+  const hasExplicitBands = typeof spec.bands === 'number' && Number.isFinite(spec.bands);
+  const rawBands = hasExplicitBands
+    ? Math.floor(spec.bands as number)
+    : spec.generator === 'oneill-banded-v1'
+      ? 6
+      : 1;
   if (rawBands < 2 || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
     return { kind: 'continuous', index: 0, total: 0, label: 'Continuous Land', isOptionB: false };
   }
@@ -450,11 +514,6 @@ export function evaluateFieldGuideContext(input: FieldGuideSampleInput): FieldGu
   const radiusM = spec && Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : 1;
   const radialFrac = isCylinder ? clamp01(1 - Math.max(0, safeH) / radiusM) : 1;
   const effectiveGravityG = Math.round(g0G * radialFrac * 1_000) / 1_000;
-  const bands =
-    spec && typeof spec.bands === 'number' && Number.isFinite(spec.bands)
-      ? Math.floor(spec.bands)
-      : 1;
-  const isBanded = isCylinder && bands >= 2;
   const oceanFrac = spec && Number.isFinite(spec.oceanFraction) ? spec.oceanFraction : 0.25;
   const daylight =
     typeof input.daylight === 'number' && Number.isFinite(input.daylight)
@@ -464,6 +523,7 @@ export function evaluateFieldGuideContext(input: FieldGuideSampleInput): FieldGu
   const stormActive = sev === 'watch' || sev === 'warning' || sev === 'gale' || sev === 'storm';
 
   const stripInfo = resolveFieldGuideStrip(spec, pos);
+  const isBanded = isCylinder && stripInfo.isOptionB;
   const stripLabel = stripInfo.label;
   const generatorId =
     spec && typeof spec.generator === 'string' && spec.generator.trim().length > 0
@@ -508,7 +568,8 @@ export function evaluateFieldGuideContext(input: FieldGuideSampleInput): FieldGu
     }
     if (isBanded) {
       activeEntryIds.push('oneill-mirrors');
-      liveNotes['oneill-mirrors'] = `Currently over ${stripLabel} (${bands} strips)`;
+      liveNotes['oneill-mirrors'] =
+        `Currently over ${stripLabel} (${stripInfo.total}L+${stripInfo.total}W · 45° solar mirrors)`;
     }
   } else {
     activeEntryIds.push('ringworld-horizon');
@@ -553,10 +614,11 @@ export function evaluateFieldGuideContext(input: FieldGuideSampleInput): FieldGu
   };
 }
 
-/** Builds a clean shareable Markdown/plain field note summarizing active ecology, habitat & strip state. */
+/** Builds a clean shareable Markdown/plain field note summarizing active ecology, habitat, strip & live discoveries. */
 export function buildFieldGuideNoteText(
   ctx: FieldGuideContext,
   discovered: readonly FieldGuideMilestoneId[] = [],
+  liveHighlights: readonly FieldGuideLiveHighlight[] = [],
 ): string {
   const lines: string[] = [
     `# Arcward Field Note — ${ctx.ringName}`,
@@ -576,6 +638,12 @@ export function buildFieldGuideNoteText(
     .filter((v): v is string => v !== null);
   if (liveLines.length > 0) {
     lines.push('Live Phenomena:', ...liveLines);
+  }
+  if (liveHighlights.length > 0) {
+    lines.push(
+      'Live Field Observations:',
+      ...liveHighlights.map((h) => `- [${h.tier}] ${h.title}: ${h.summary}`),
+    );
   }
   lines.push(`Discoveries: ${discovered.length}/${FIELD_GUIDE_MILESTONES.length} milestones`);
   return lines.join('\n');
@@ -639,8 +707,22 @@ interface GuardKeyLike {
 interface GuardDocLike {
   readonly activeElement?: unknown;
   readonly documentElement?: { readonly classList?: { contains(c: string): boolean } };
+  readonly body?: { readonly classList?: { contains(c: string): boolean } };
   readonly querySelector?: (selector: string) => unknown;
 }
+
+/** True when Clean View is active on `html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`. */
+export function isFieldGuideCleanViewActive(doc?: GuardDocLike | null): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore body classList errors on minimal stubs.
+  }
+  return isCleanViewActive(doc as unknown as KeyboardGuardDocumentLike | null | undefined);
+}
+
+const NO_ACTIVE_DOC: KeyboardGuardDocumentLike = { activeElement: null };
 
 /**
  * Guards collision-free `Alt+Shift+3` (`Digit3`) against bare `Digit3` (ring class switch),
@@ -657,8 +739,14 @@ export function shouldToggleFieldGuide(
   if (ev.code !== 'Digit3') return false;
   const kEv = ev as unknown as KeyboardEventLike;
   const kDoc = doc as unknown as KeyboardGuardDocumentLike | null | undefined;
-  if (isEditableKeyTarget(kEv, kDoc)) return false;
-  if (isCleanViewActive(kDoc)) return false;
+  if (
+    isEditableKeyTarget(kEv, NO_ACTIVE_DOC) ||
+    (doc?.activeElement != null &&
+      isEditableKeyTarget(doc.activeElement as EventTarget, NO_ACTIVE_DOC))
+  ) {
+    return false;
+  }
+  if (isFieldGuideCleanViewActive(doc)) return false;
   if (ownDialog != null && typeof doc?.querySelectorAll === 'function') {
     try {
       const openDialogs = Array.from(doc.querySelectorAll('dialog[open]'));
@@ -677,7 +765,7 @@ export function shouldToggleFieldGuide(
 /**
  * Guards capture-phase `Escape` when the Field Guide `<dialog>` is open: returns `true` only for
  * unmodified, non-repeat, non-defaultPrevented, non-IME (`keyCode !== 229`) `Escape` outside
- * editable controls (e.g. Biomes search `<input>`), Clean View, and higher-stacked foreign modals.
+ * editable controls (isolated via `NO_ACTIVE_DOC`), Clean View, and higher-stacked foreign modals.
  */
 export function shouldCloseFieldGuideOnEscape(
   ev: GuardKeyLike,
@@ -687,10 +775,15 @@ export function shouldCloseFieldGuideOnEscape(
   if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
   if (ev.code !== 'Escape') return false;
   if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return false;
+  if (isFieldGuideCleanViewActive(doc)) return false;
   const kEv = ev as unknown as KeyboardEventLike;
-  const kDoc = doc as unknown as KeyboardGuardDocumentLike | null | undefined;
-  if (isCleanViewActive(kDoc)) return false;
-  if (isEditableKeyTarget(kEv, kDoc)) return false;
+  if (
+    isEditableKeyTarget(kEv, NO_ACTIVE_DOC) ||
+    (doc?.activeElement != null &&
+      isEditableKeyTarget(doc.activeElement as EventTarget, NO_ACTIVE_DOC))
+  ) {
+    return false;
+  }
   if (typeof doc?.querySelectorAll === 'function') {
     try {
       const openDialogs = Array.from(doc.querySelectorAll('dialog[open]'));
