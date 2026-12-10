@@ -71,18 +71,52 @@ describe('apps/web/src/weather v3 HUD (Chromium 1440×900)', () => {
     expect(pill?.hidden).toBe(false);
     expect(pill?.textContent).toContain('Glass Skylight');
 
-    // 0 px overlap against top-right Share pill at 1440×900
-    const shareStub = document.createElement('div');
-    shareStub.style.cssText = 'position:fixed;top:12px;right:14px;width:146px;height:34px;';
-    document.body.appendChild(shareStub);
-    if (pill) {
-      expect(rectsOverlap(pill.getBoundingClientRect(), shareStub.getBoundingClientRect())).toBe(
-        false,
-      );
-      const st = getComputedStyle(pill);
-      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    // 0 px overlap against full wide bare-/ top-right stack (340px Share + ? Help + Options + Tools) & Compass at 1440×900
+    const chromeStubs: HTMLElement[] = [];
+    const addStub = (cls: string, css: string): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.style.cssText = css;
+      document.body.appendChild(el);
+      chromeStubs.push(el);
+      return el;
+    };
+    addStub('aw-panel aw-p-share', 'position:fixed;top:12px;right:12px;width:340px;height:38px;');
+    addStub('aw-panel aw-p-help', 'position:fixed;top:58px;right:12px;width:84px;height:36px;');
+    addStub('aw-panel aw-p-options', 'position:fixed;top:102px;right:12px;width:96px;height:36px;');
+    addStub(
+      'aw-panel aw-p-tool-dock',
+      'position:fixed;top:146px;right:12px;width:210px;height:36px;',
+    );
+    addStub(
+      'aw-panel aw-p-compass',
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:260px;height:40px;',
+    );
+    try {
+      if (pill) {
+        const pr = pill.getBoundingClientRect();
+        for (const stub of chromeStubs) {
+          expect(rectsOverlap(pr, stub.getBoundingClientRect())).toBe(false);
+        }
+        const st = getComputedStyle(pill);
+        expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+
+      // Mobile 390×844 portrait clamp: strictly on-screen with >= 32 px tap targets and 0 horizontal overflow
+      await page.viewport(390, 844);
+      if (pill) {
+        const mr = pill.getBoundingClientRect();
+        expect(mr.left).toBeGreaterThanOrEqual(8);
+        expect(mr.right).toBeLessThanOrEqual(382);
+        expect(mr.top).toBeGreaterThanOrEqual(56);
+        expect(mr.bottom).toBeLessThanOrEqual(840);
+        const btn = pill.querySelector<HTMLButtonElement>('.aw-weather-btn');
+        if (btn) expect(btn.getBoundingClientRect().height).toBeGreaterThanOrEqual(31.5);
+      }
+      await page.viewport(1440, 900);
+    } finally {
+      for (const stub of chromeStubs) stub.remove();
     }
-    shareStub.remove();
 
     // Move onto solid Land Strip -> Climate line switches from Glass Skylight to generator flavor
     pos = { ts0: 0, s: 2_000, u: 0, h: 12 };
