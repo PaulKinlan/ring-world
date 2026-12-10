@@ -136,6 +136,33 @@ export function isValidAgentId(raw: string): boolean {
   return typeof raw === 'string' && raw.length <= 64 && AGENT_ID_RE.test(raw.trim());
 }
 
+function isPlainObject(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+}
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function hasControlChar(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function sanitizeControlText(raw: string, maxLen = 512): string {
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      out += raw[i];
+    }
+  }
+  return out.trim();
+}
+
 function validateUrl(raw: string): string {
   let parsed: URL;
   try {
@@ -165,6 +192,9 @@ export class ArcwardMcpClient {
     }
     this.agentId = agentId;
     const token = opts.bearerToken?.trim() ?? '';
+    if (token.length > 0 && hasControlChar(token)) {
+      throw new RangeError('bearerToken must not contain control characters');
+    }
     this.#bearerToken = token.length > 0 ? token : null;
     this.#timeoutMs =
       typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
@@ -227,25 +257,27 @@ export class ArcwardMcpClient {
       );
     }
 
-    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    if (!isPlainObject(body)) {
       throw new McpClientError('invalid JSON-RPC response envelope', -32600, res.status);
     }
-    const env = body as {
-      result?: T;
-      error?: { code?: unknown; message?: unknown; data?: unknown };
-    };
-    if (env.error) {
-      const code = typeof env.error.code === 'number' ? env.error.code : -32603;
-      const msg =
-        typeof env.error.message === 'string'
-          ? env.error.message
-          : `MCP RPC error (HTTP ${res.status})`;
-      throw new McpClientError(msg, code, res.status, env.error.data);
+    const rawError = own(body, 'error');
+    if (rawError !== undefined && rawError !== null) {
+      const errObj = isPlainObject(rawError) ? rawError : null;
+      const rawCode = errObj ? own(errObj, 'code') : undefined;
+      const code = typeof rawCode === 'number' && Number.isFinite(rawCode) ? rawCode : -32603;
+      const rawMsg = errObj ? own(errObj, 'message') : undefined;
+      const cleanMsg = typeof rawMsg === 'string' ? sanitizeControlText(rawMsg, 512) : '';
+      const msg = cleanMsg || `MCP RPC error (HTTP ${res.status})`;
+      const data = errObj ? own(errObj, 'data') : undefined;
+      throw new McpClientError(msg, code, res.status, data);
     }
     if (!res.ok) {
       throw new McpClientError(`MCP HTTP error ${res.status}`, -32603, res.status, body);
     }
-    return env.result as T;
+    if (!Object.hasOwn(body, 'result')) {
+      throw new McpClientError('invalid JSON-RPC response: missing result', -32600, res.status);
+    }
+    return own(body, 'result') as T;
   }
 
   /** Queries `GET /mcp` server capability discovery metadata. */
@@ -257,7 +289,20 @@ export class ArcwardMcpClient {
     if (!res.ok) {
       throw new McpClientError(`GET /mcp failed (HTTP ${res.status})`, -32603, res.status);
     }
-    return (await res.json()) as McpDiscoveryInfo;
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      throw new McpClientError(
+        `GET /mcp returned non-JSON response (HTTP ${res.status})`,
+        -32700,
+        res.status,
+      );
+    }
+    if (!isPlainObject(body)) {
+      throw new McpClientError('GET /mcp returned invalid metadata envelope', -32600, res.status);
+    }
+    return body as unknown as McpDiscoveryInfo;
   }
 
   /** Queries same-origin `GET /health` hosted build/commit metadata (`#3699`). */
@@ -270,7 +315,24 @@ export class ArcwardMcpClient {
     if (!res.ok) {
       throw new McpClientError(`GET /health failed (HTTP ${res.status})`, -32603, res.status);
     }
-    return (await res.json()) as Record<string, unknown>;
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      throw new McpClientError(
+        `GET /health returned non-JSON response (HTTP ${res.status})`,
+        -32700,
+        res.status,
+      );
+    }
+    if (!isPlainObject(body)) {
+      throw new McpClientError(
+        'GET /health returned invalid metadata envelope',
+        -32600,
+        res.status,
+      );
+    }
+    return body;
   }
 
   /** Performs JSON-RPC `initialize` followed by `notifications/initialized`. */
@@ -408,7 +470,10 @@ export async function exploreLoop(
 ): Promise<ExploreLoopResult> {
   const ringKey = opts.ringKey.trim();
   if (!ringKey) throw new RangeError('exploreLoop requires a non-empty ringKey');
-  const steps = Math.max(0, Math.min(20, Math.floor(opts.steps ?? 3)));
+  const steps =
+    typeof opts.steps === 'number' && Number.isFinite(opts.steps)
+      ? Math.max(0, Math.min(20, Math.floor(opts.steps)))
+      : 3;
   const bearingDeg =
     typeof opts.bearingDeg === 'number' && Number.isFinite(opts.bearingDeg) ? opts.bearingDeg : 0;
   const stepDistM =
@@ -421,7 +486,7 @@ export async function exploreLoop(
 
   const habitatArgs: Record<string, unknown> = {
     ...(opts.ends ? { ends: opts.ends } : {}),
-    ...(opts.bands !== undefined ? { bands: opts.bands } : {}),
+    ...(typeof opts.bands === 'number' && Number.isFinite(opts.bands) ? { bands: opts.bands } : {}),
     ...(opts.generator ? { generator: opts.generator } : {}),
   };
 

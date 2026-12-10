@@ -25,6 +25,7 @@ describe('ArcwardMcpClient validation & JSON-RPC 2.0 transport', () => {
 
     assert.throws(() => new ArcwardMcpClient({ agentId: 'guest-1' }), RangeError);
     assert.throws(() => new ArcwardMcpClient({ url: 'ftp://example.com/mcp' }), RangeError);
+    assert.throws(() => new ArcwardMcpClient({ bearerToken: 'tok\r\nX-Injected: 1' }), RangeError);
   });
 
   it('sends X-Arcward-Agent-Id + optional Bearer token and maps JSON-RPC errors cleanly', async () => {
@@ -86,6 +87,94 @@ describe('ArcwardMcpClient validation & JSON-RPC 2.0 transport', () => {
       () => client.ping(),
       (err: unknown) => err instanceof McpClientError && err.httpStatus === 408,
     );
+  });
+
+  it('hardens JSON-RPC missing result, sanitized error messages, non-JSON discover/health, and finite exploreLoop steps/bands', async () => {
+    const missingResultClient = new ArcwardMcpClient({
+      url: 'https://arcward.test/mcp',
+      fetchFn: async () => makeJsonResponse({ jsonrpc: '2.0', id: 1 }, 200),
+    });
+    await assert.rejects(
+      () => missingResultClient.ping(),
+      (err: unknown) =>
+        err instanceof McpClientError &&
+        err.code === -32600 &&
+        err.message.includes('missing result'),
+    );
+
+    const dirtyErrClient = new ArcwardMcpClient({
+      url: 'https://arcward.test/mcp',
+      fetchFn: async () =>
+        makeJsonResponse(
+          { jsonrpc: '2.0', id: 1, error: { code: -32001, message: 'bad\r\n\u0007token' } },
+          401,
+        ),
+    });
+    await assert.rejects(
+      () => dirtyErrClient.ping(),
+      (err: unknown) => err instanceof McpClientError && err.message === 'badtoken',
+    );
+
+    const htmlClient = new ArcwardMcpClient({
+      url: 'https://arcward.test/mcp',
+      fetchFn: async () => new Response('<html>502</html>', { status: 200 }),
+    });
+    await assert.rejects(
+      () => htmlClient.discover(),
+      (err: unknown) => err instanceof McpClientError && err.code === -32700,
+    );
+    await assert.rejects(
+      () => htmlClient.health(),
+      (err: unknown) => err instanceof McpClientError && err.code === -32700,
+    );
+
+    // exploreLoop falls back cleanly on NaN steps and omits NaN bands from tool payloads.
+    const seenArgs: Record<string, unknown>[] = [];
+    const loopClient = new ArcwardMcpClient({
+      url: 'https://arcward.test/mcp',
+      fetchFn: async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          id?: number;
+          method: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+        if (body.method === 'initialize') {
+          return makeJsonResponse({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              serverInfo: { name: 'arcward-mcp', version: '0.12.0' },
+            },
+          });
+        }
+        if (body.method === 'tools/list') {
+          return makeJsonResponse({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: { tools: [{ name: 'observe_surroundings' }, { name: 'move_to' }] },
+          });
+        }
+        if (body.method === 'tools/call') {
+          seenArgs.push(body.params?.arguments ?? {});
+          return makeJsonResponse({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: { content: [{ type: 'text', text: '{}' }], structuredContent: {} },
+          });
+        }
+        return makeJsonResponse({ jsonrpc: '2.0', id: body.id, result: {} });
+      },
+    });
+    const res = await exploreLoop(loopClient, {
+      ringKey: 'amber-hollow',
+      steps: Number.NaN,
+      bands: Number.NaN,
+    });
+    assert.equal(res.stepsTaken.length, 3);
+    assert.equal(Object.hasOwn(seenArgs[0] ?? {}, 'bands'), false);
   });
 });
 
