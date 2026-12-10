@@ -9,10 +9,14 @@ import {
   formatJumpDistance,
   formatQuickJumpBadge,
   intersectArchCylinder,
+  isQuickJumpPosOnOptionBWindow,
   maxGroundJumpRangeM,
   planQuickJumpLanding,
   pointerRayDir,
+  resolveQuickJumpOptionBPairs,
   resolveQuickJumpTarget,
+  snapQuickJumpPosToLandStrip,
+  wrapQuickJumpAbsS,
 } from './target.ts';
 
 const DEG = Math.PI / 180;
@@ -244,5 +248,80 @@ describe('quick-jump target math (#169)', () => {
         materialId: Number.NaN as unknown as number,
       }),
     ).toBe('Jump to unknown-sector · Terrain · 120 m');
+  });
+
+  it('snaps O’Neill Option B glass-bay ground landings onto solid land strips with overflow-safe wrap', () => {
+    expect(
+      resolveQuickJumpOptionBPairs({ ends: 'caps', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(
+      resolveQuickJumpOptionBPairs({ ends: 'caps', bands: 3, generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(
+      resolveQuickJumpOptionBPairs({
+        ends: 'caps',
+        bands: undefined,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(
+      resolveQuickJumpOptionBPairs({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(3);
+    expect(
+      resolveQuickJumpOptionBPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolveQuickJumpOptionBPairs({ ends: 'rim', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+
+    const wrapped = wrapQuickJumpAbsS({ ts0: 1e305, s: 12.5 }, 12_000);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(12_000);
+
+    const base = ringSpecFromName('amber-hollow', { ringClass: 'small', oceanFraction: 0.1 }).spec;
+    const optionBSpec = {
+      ...base,
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+    const ctx = ringContext(optionBSpec);
+    const C = optionBSpec.circumferenceM;
+    const glassPos = fromAbsS((C / 3) * 0.75, C, 0, 10);
+    expect(isQuickJumpPosOnOptionBWindow(optionBSpec, glassPos)).toBe(true);
+
+    const snapped = snapQuickJumpPosToLandStrip(optionBSpec, glassPos);
+    expect(isQuickJumpPosOnOptionBWindow(optionBSpec, snapped)).toBe(false);
+
+    const landing = planQuickJumpLanding(
+      optionBSpec,
+      ctx,
+      {
+        kind: 'ground',
+        distanceM: 200,
+        pos: glassPos,
+        sector: 'kalo-ri',
+        materialId: 3,
+      },
+      0.25,
+    );
+    expect(isQuickJumpPosOnOptionBWindow(optionBSpec, landing.pos)).toBe(false);
+    expect(Number.isFinite(landing.pos.h)).toBe(true);
+
+    // Prototype keys on materialId never leak Object.prototype values.
+    expect(
+      formatQuickJumpBadge({
+        kind: 'ground',
+        distanceM: 50,
+        pos: { ts0: 0, s: 0, u: 0, h: 0 },
+        sector: 'kalo-ri',
+        materialId: 'toString' as unknown as number,
+      }),
+    ).toBe('Jump to kalo-ri · Terrain · 50 m');
   });
 });
