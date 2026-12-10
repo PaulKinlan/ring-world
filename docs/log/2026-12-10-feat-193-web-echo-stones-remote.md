@@ -35,5 +35,10 @@ Implemented the M4 shared-world HTTP sync client for `?flags=echo-stones` strict
 - `pnpm --filter @arcward/web exec vitest run --project node src/echo-stones/remote.test.ts src/echo-stones/boot.test.ts --repeats 10`: **`2 passed (2)` files / `16 passed (16)` tests x10 PASS** (`remote.test.ts` `7/7` in `66 ms`; `boot.test.ts` `9/9`, Rule-9 `viewTick` `0.0061–0.0106 ms` vs `0.25 ms` budget)
 - `pnpm check --browser=none`: **PASS in `13 s`** (`17/17` repo checks; `@arcward/web:lint`, `@arcward/web:typecheck`, `@arcward/web:build` `2302` modules, `@arcward/web:test:node` **`265 passed (265)` files / `1514 passed (1514)` tests**)
 
-### Full GPU / Browser Check
-- Pending `[gpu-lock]` slot (to be completed after Part-1 audit and GPU lock handoff).
+### Full GPU / Browser Check (`[gpu-lock]`)
+- Merged latest `origin/main` (`de4571576`, incl. collector Echo-Stones `PR #4705` and `#173` bridges) cleanly with `0` conflicts (`MT_RC=0`, `0` `.ts` edits beyond Part-1 PASS `c76e7b724`).
+- Ran `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on uncached merge commit **`9682a8e20`** (identical `.ts` to final pushed commit):
+  - **`pnpm check passed on 9682a8e20 in 47 s`**
+  - `repo checks`: **`17/17` passed in `2.9 s`**
+  - `typecheck, lint, Node tests, and build (affected)`: **passed in `10.0 s`** (`@arcward/web:lint` `961` files `0` warnings `0` fixes, `tsc --noEmit` PASS, `@arcward/web:build` `2315` modules transformed, `@arcward/web:test:node` **`267 passed (267)` files / `1524 passed (1524)` tests**)
+  - `browser tests (@arcward/web)`: **passed in `32.1 s`** (`chromium-isolated` **`94 passed (94)` files / `243 passed (243)` tests**; `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests**, pre-existing `skeleton-shared.browser.test.ts` copy-fallback skip)
