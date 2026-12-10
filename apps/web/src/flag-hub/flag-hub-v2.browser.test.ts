@@ -406,6 +406,17 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     expect(searchRect390.right).toBeLessThanOrEqual(dlgRect390.right + 0.5);
     expect(inputRect390.right).toBeLessThanOrEqual(searchRect390.right + 0.5);
     expect(copyBtnRect390.height).toBeGreaterThanOrEqual(36);
+    // Long unbreakable non-matching query wraps cleanly inside the 390px empty-state banner with 0px horizontal overflow.
+    if (searchInput) {
+      searchInput.value = 'z'.repeat(100);
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const emptyRect390 = (emptyState as HTMLElement).getBoundingClientRect();
+    expect(emptyRect390.right).toBeLessThanOrEqual(dlgRect390.right + 0.5);
+    if (searchInput) {
+      searchInput.value = '';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     toolDockFixture.remove();
     toastFixture.remove();
     await page.viewport(1440, 900);
