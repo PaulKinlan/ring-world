@@ -25,7 +25,7 @@ export type AudioCompassCueCategory = (typeof AUDIO_COMPASS_CUE_CATEGORIES)[numb
 
 export type AudioCompassConcreteCategory = Exclude<AudioCompassCueCategory, 'all'>;
 
-/** Human-readable soundscape profile mapped across built-in world generators (24 curated + future-proof fallback). */
+/** Human-readable soundscape profile mapped across built-in world generators (26 curated + future-proof fallback). */
 const GENERATOR_SOUNDSCAPE_CLASSES: Readonly<Record<string, string>> = {
   'ring-v1': 'Ring Habitat Temperate',
   'oneill-habitat-v1': "O'Neill Interior FDN",
@@ -51,6 +51,8 @@ const GENERATOR_SOUNDSCAPE_CLASSES: Readonly<Record<string, string>> = {
   'limestone-cenotes-v1': 'Turquoise Cenote · Cavern Drip & Echoes',
   'mangrove-deltas-v1': 'Tidal Mangrove Delta · Estuarine Current & Chorus',
   'obsidian-steppes-v1': 'Obsidian Basalt Steppes · Scarp Wind & Rift Echo',
+  'bioluminescent-fjords-v1': 'Bioluminescent Fjord · Tidal Wash & Cliff Echo',
+  'redwood-calderas-v1': 'Redwood Mist Caldera · Canopy Wind & Thermal Springs',
 };
 
 /** Returns all curated generator IDs mapped in Audio Compass soundscape profiles. */
@@ -702,6 +704,28 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
       relativePhrase: 'around',
       panDirection: 'center',
       intensity: 0.58,
+    });
+  } else if (genId === 'bioluminescent-fjords-v1') {
+    cues.push({
+      id: 'nature-bioluminescent-fjord',
+      category: 'nature',
+      label: 'Bioluminescent Fjord Tidal Wash & Cliff Echo',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'around',
+      panDirection: 'center',
+      intensity: 0.62,
+    });
+  } else if (genId === 'redwood-calderas-v1') {
+    cues.push({
+      id: 'nature-redwood-caldera',
+      category: 'nature',
+      label: 'Redwood Caldera Canopy Wind & Thermal Springs',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'around',
+      panDirection: 'center',
+      intensity: 0.6,
     });
   } else if (
     genId === 'braided-delta-v1' ||

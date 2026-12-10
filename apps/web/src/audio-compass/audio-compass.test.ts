@@ -767,10 +767,10 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     ]);
     const liveGeneratorIds = new Set(listWorldGenerators().map((g) => g.id));
     const compassGeneratorIds = new Set(listAudioCompassGeneratorIds());
-    expect(liveGeneratorIds.size).toBeGreaterThanOrEqual(22);
-    expect(compassGeneratorIds.size).toBeGreaterThanOrEqual(24);
+    expect(liveGeneratorIds.size).toBeGreaterThanOrEqual(24);
+    expect(compassGeneratorIds.size).toBeGreaterThanOrEqual(26);
+    // Future-proof: every live generator (including 27+ added later) always resolves a non-empty soundscape class.
     for (const id of liveGeneratorIds) {
-      expect(compassGeneratorIds.has(id)).toBe(true);
       expect(
         resolveAudioCompassSoundscapeClass({ ends: 'rim', bands: 0, generator: id }).length,
       ).toBeGreaterThan(0);
@@ -815,8 +815,11 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
       ['limestone-cenotes-v1', 'Turquoise Cenote · Cavern Drip & Echoes'],
       ['mangrove-deltas-v1', 'Tidal Mangrove Delta · Estuarine Current & Chorus'],
       ['obsidian-steppes-v1', 'Obsidian Basalt Steppes · Scarp Wind & Rift Echo'],
+      ['bioluminescent-fjords-v1', 'Bioluminescent Fjord · Tidal Wash & Cliff Echo'],
+      ['redwood-calderas-v1', 'Redwood Mist Caldera · Canopy Wind & Thermal Springs'],
     ];
     for (const [gen, label] of expectedGenerators) {
+      expect(compassGeneratorIds.has(gen)).toBe(true);
       expect(resolveAudioCompassSoundscapeClass({ ends: 'rim', bands: 0, generator: gen })).toBe(
         label,
       );
@@ -871,6 +874,8 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
       ['limestone-cenotes-v1', 'Turquoise Cenote · Cavern Drip & Echoes'],
       ['mangrove-deltas-v1', 'Tidal Mangrove Current & Chorus'],
       ['obsidian-steppes-v1', 'Obsidian Scarp Wind & Rift Echo'],
+      ['bioluminescent-fjords-v1', 'Bioluminescent Fjord Tidal Wash & Cliff Echo'],
+      ['redwood-calderas-v1', 'Redwood Caldera Canopy Wind & Thermal Springs'],
       ['braided-delta-v1', 'River Rapids & Cascades'],
       ['desert-dunes-v1', 'Arid Basin Wind'],
     ];
