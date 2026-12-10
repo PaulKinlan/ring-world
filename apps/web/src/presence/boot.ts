@@ -62,18 +62,115 @@ export interface AttachSkyArchBeaconsOptions extends PresencePrefStoreOptions {
   readonly onJump?: (path: string, pos: RingPos) => void;
   /** Whether Explore-mode jump-to-sector is permitted (default `true`). */
   readonly allowJump?: boolean;
+  /** Optional pathname override for `/w/` vs `/r/` jump address formatting (default `location.pathname`). */
+  readonly pathname?: string;
 }
 
 const RECLUSTER_MOVE_M = 250;
 const RECLUSTER_LIVE_INTERVAL_S = 5;
+const INT32_MIN = -0x80000000;
+const INT32_MAX = 0x7fffffff;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function safeObsCount(name: string, n: number): void {
+  try {
+    obs.count(name, n);
+  } catch {
+    // Isolate telemetry errors so presence controls and jumps never abort.
+  }
+}
+
+function safeObsEvent(name: string, data: Record<string, unknown>): void {
+  try {
+    obs.event(name, data);
+  } catch {
+    // Isolate telemetry errors so presence controls and jumps never abort.
+  }
+}
+
+/**
+ * Resolves O'Neill Option B Land/Window pair count (`3` for `3L+3W`), handling explicit
+ * even (`6`), odd (`3`), and defaulted/non-finite `bands` on `ends === 'caps'` + `oneill-banded-v1`.
+ * Returns `0` for open rings (`ends !== 'caps'`) and explicit Option A (`bands < 2`).
+ */
+export function resolvePresenceOptionBBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/**
+ * Snaps an Explore-mode presence jump coordinate onto the nearest solid Land Strip center
+ * whenever `pos` falls over an O'Neill Option B structural glass Window Strip (`stripIdx % 2 === 1`).
+ */
+export function snapPresenceJumpToLandStrip(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: Readonly<RingPos>,
+): RingPos {
+  const pairs = resolvePresenceOptionBBandPairs(spec);
+  const circ = spec?.circumferenceM ?? 0;
+  if (pairs <= 0 || !Number.isFinite(circ) || circ <= 0) {
+    return { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+  }
+  const stripCount = pairs * 2;
+  const sNorm = safeSNorm(pos, circ);
+  const stripIdx = floorMod(Math.floor(sNorm * stripCount), stripCount);
+  if (stripIdx % 2 === 0) {
+    return { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+  }
+  // Snap onto the adjacent solid Land Strip center (`stripIdx - 1`, which is even).
+  const targetLandIdx = floorMod(stripIdx - 1, stripCount);
+  const targetS = ((targetLandIdx + 0.5) / stripCount) * circ;
+  const targetTs0 = Math.floor(targetS / TILE_BASE_M);
+  const targetLocalS = targetS - targetTs0 * TILE_BASE_M;
+  return {
+    ts0: targetTs0 === 0 ? 0 : targetTs0,
+    s: targetLocalS === 0 ? 0 : targetLocalS,
+    u: pos.u === 0 ? 0 : pos.u,
+    h: pos.h === 0 ? 0 : pos.h,
+  };
+}
 
 function isFinitePos(pos: RingPos | undefined | null): pos is RingPos {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
+  const p = pos as unknown as Record<string, unknown>;
+  const ts0 = own(p, 'ts0');
+  const s = own(p, 's');
+  const u = own(p, 'u');
+  const h = own(p, 'h');
   return (
-    !!pos &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
+    typeof ts0 === 'number' &&
+    Number.isFinite(ts0) &&
+    typeof s === 'number' &&
+    Number.isFinite(s) &&
+    typeof u === 'number' &&
+    Number.isFinite(u) &&
+    typeof h === 'number' &&
+    Number.isFinite(h)
+  );
+}
+
+function isBoundedJumpPos(pos: unknown): pos is RingPos {
+  if (!isFinitePos(pos as RingPos)) return false;
+  const p = pos as RingPos;
+  return (
+    Number.isSafeInteger(p.ts0) &&
+    p.ts0 >= INT32_MIN &&
+    p.ts0 <= INT32_MAX &&
+    Math.abs(p.s) <= 1e6 &&
+    Math.abs(p.u) <= 1e10 &&
+    Math.abs(p.h) <= 1e7
   );
 }
 
@@ -142,6 +239,7 @@ export function shouldIgnorePresenceHotkey(
   }
   if (hasOpenModalDialog(doc)) return true;
   if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (doc?.body?.classList?.contains('aw-clean')) return true;
   if (typeof doc?.querySelector === 'function') {
     try {
       if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
@@ -382,8 +480,8 @@ export function attachSkyArchBeacons(
     if (stopped || nextVisible === overlayVisible) return;
     overlayVisible = nextVisible;
     prefStore.save({ visibility, filter, overlayVisible });
-    obs.count('presence.toggle', 1);
-    obs.event('presence.toggle', { visible: overlayVisible });
+    safeObsCount('presence.toggle', 1);
+    safeObsEvent('presence.toggle', { visible: overlayVisible });
     publishPanel();
   };
 
@@ -403,8 +501,8 @@ export function attachSkyArchBeacons(
     if (stopped || !isValidPresenceDistanceFilter(next) || next === filter) return;
     filter = next;
     prefStore.save({ visibility, filter, overlayVisible });
-    obs.count('presence.filter', 1);
-    obs.event('presence.filter', { filter });
+    safeObsCount('presence.filter', 1);
+    safeObsEvent('presence.filter', { filter });
     publishPanel();
   };
 
@@ -467,39 +565,73 @@ export function attachSkyArchBeacons(
     if (stopped) return;
     const detail = (evt as CustomEvent<SkyArchBeaconsActionDetail | undefined>).detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    switch (detail.type) {
+    const rawDetail = detail as unknown as Record<string, unknown>;
+    switch (own(rawDetail, 'type')) {
       case 'ready':
         publishPanel();
         return;
-      case 'toggleOverlay':
-        if (typeof detail.visible === 'boolean') setOverlayVisible(detail.visible);
+      case 'toggleOverlay': {
+        const nextVis = own(rawDetail, 'visible');
+        if (typeof nextVis === 'boolean') setOverlayVisible(nextVis);
         return;
-      case 'setVisibility':
-        if (isValidPresenceVisibility(detail.visibility)) setVisibility(detail.visibility);
+      }
+      case 'setVisibility': {
+        const nextVisibility = own(rawDetail, 'visibility');
+        if (isValidPresenceVisibility(nextVisibility)) setVisibility(nextVisibility);
         return;
-      case 'setFilter':
-        if (isValidPresenceDistanceFilter(detail.filter)) setFilter(detail.filter);
+      }
+      case 'setFilter': {
+        const nextFilter = own(rawDetail, 'filter');
+        if (isValidPresenceDistanceFilter(nextFilter)) setFilter(nextFilter);
         return;
+      }
       case 'jump': {
-        if (!allowJump || !activeSpec || !isFinitePos(detail.repPos)) return;
-        const path = formatAddress({
+        const repPos = own(rawDetail, 'repPos');
+        if (!allowJump || !activeSpec || !isBoundedJumpPos(repPos)) return;
+        const safePos = snapPresenceJumpToLandStrip(activeSpec, repPos);
+        const snapped = safePos.ts0 !== repPos.ts0 || safePos.s !== repPos.s;
+        let sector =
+          typeof own(rawDetail, 'sector') === 'string'
+            ? (own(rawDetail, 'sector') as string)
+            : undefined;
+        if (snapped && hasValidRingDims(activeSpec)) {
+          try {
+            sector = sectorOf(activeSpec, safePos).sector;
+          } catch {
+            // Keep caller sector fallback if sectorOf throws.
+          }
+        }
+        let path = formatAddress({
           ring: activeSpec.name,
           overrides: app.address?.overrides ?? {},
-          sector: typeof detail.sector === 'string' ? detail.sector : undefined,
+          sector,
           flags: app.address?.flags ?? [],
         });
+        let currentPathname = '';
+        if (typeof opts.pathname === 'string') {
+          currentPathname = opts.pathname;
+        } else {
+          try {
+            currentPathname = globalThis.location?.pathname ?? '';
+          } catch {
+            currentPathname = '';
+          }
+        }
+        if (currentPathname.startsWith('/w/') && path.startsWith('/r/')) {
+          path = `/w/${path.slice(3)}`;
+        }
         // Privacy-safe aggregate telemetry only: never log coordinates or tags.
-        obs.count('presence.jump', 1);
-        obs.event('presence.jump', { isArch: Boolean(detail.isOverheadArch) });
+        safeObsCount('presence.jump', 1);
+        safeObsEvent('presence.jump', { isArch: Boolean(own(rawDetail, 'isOverheadArch')) });
         lastClusterPos = null;
         if (opts.onJump) {
-          safeCall(() => opts.onJump?.(path, detail.repPos));
+          safeCall(() => opts.onJump?.(path, safePos));
         } else {
           safeCall(() =>
             app.sim?.send({
               v: PROTOCOL_VERSION,
               type: 'teleport',
-              pos: detail.repPos,
+              pos: safePos,
               look: [0, 0],
             }),
           );

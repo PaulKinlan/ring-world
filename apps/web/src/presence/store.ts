@@ -31,6 +31,12 @@ export interface PresencePrefStoreOptions {
   readonly key?: string;
 }
 
+const MAX_PREFS_BYTES = 4_096;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function defaultStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
   try {
     return globalThis.localStorage ?? null;
@@ -62,18 +68,20 @@ export function createPresencePrefStore(opts: PresencePrefStoreOptions = {}): Pr
       } catch {
         return { ...memory };
       }
-      if (!raw) return { ...memory };
+      if (!raw || raw.length > MAX_PREFS_BYTES) return { ...DEFAULT_PRESENCE_PREFS };
       try {
         const parsed = JSON.parse(raw) as Record<string, unknown> | null;
         if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
           return { ...DEFAULT_PRESENCE_PREFS };
         }
-        const visibility = isValidPresenceVisibility(parsed.visibility)
-          ? parsed.visibility
+        const rawVisibility = own(parsed, 'visibility');
+        const rawFilter = own(parsed, 'filter');
+        const rawOverlay = own(parsed, 'overlayVisible');
+        const visibility = isValidPresenceVisibility(rawVisibility)
+          ? rawVisibility
           : DEFAULT_PRESENCE_VISIBILITY;
-        const filter = isValidPresenceDistanceFilter(parsed.filter) ? parsed.filter : 'all';
-        const overlayVisible =
-          typeof parsed.overlayVisible === 'boolean' ? parsed.overlayVisible : true;
+        const filter = isValidPresenceDistanceFilter(rawFilter) ? rawFilter : 'all';
+        const overlayVisible = typeof rawOverlay === 'boolean' ? rawOverlay : true;
         memory = { visibility, filter, overlayVisible };
         return { ...memory };
       } catch {
@@ -84,15 +92,17 @@ export function createPresencePrefStore(opts: PresencePrefStoreOptions = {}): Pr
     save(prefs: PresencePrefs): void {
       const safePrefs =
         prefs && typeof prefs === 'object' && !Array.isArray(prefs)
-          ? prefs
-          : DEFAULT_PRESENCE_PREFS;
+          ? (prefs as unknown as Record<string, unknown>)
+          : null;
+      const rawVisibility = safePrefs ? own(safePrefs, 'visibility') : undefined;
+      const rawFilter = safePrefs ? own(safePrefs, 'filter') : undefined;
+      const rawOverlay = safePrefs ? own(safePrefs, 'overlayVisible') : undefined;
       const sanitized: PresencePrefs = {
-        visibility: isValidPresenceVisibility(safePrefs.visibility)
-          ? safePrefs.visibility
+        visibility: isValidPresenceVisibility(rawVisibility)
+          ? rawVisibility
           : DEFAULT_PRESENCE_VISIBILITY,
-        filter: isValidPresenceDistanceFilter(safePrefs.filter) ? safePrefs.filter : 'all',
-        overlayVisible:
-          typeof safePrefs.overlayVisible === 'boolean' ? safePrefs.overlayVisible : true,
+        filter: isValidPresenceDistanceFilter(rawFilter) ? rawFilter : 'all',
+        overlayVisible: typeof rawOverlay === 'boolean' ? rawOverlay : true,
       };
       memory = sanitized;
       if (!storage) return;
