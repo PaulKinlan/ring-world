@@ -394,8 +394,8 @@ describe('world-lab panel', () => {
     expect(showcaseEmpty.hidden).toBe(true);
     expect(showcaseCount.textContent).toBe(`${totalShowcases} showcases`);
 
-    // #3053 / #3088 HUD-yield bounding-box check on 1440x900: open button clears top-center pills,
-    // and open dialog respects max-height shrinkage when active captions + toast are present.
+    // Open button clears top-center pills, and top-layer dialog stays full calc(100dvh - 36px) height
+    // without shrinking by 328px when captions + toast are present.
     const oneillPill = document.createElement('div');
     oneillPill.className = 'aw-oneill-pill';
     oneillPill.style.cssText =
@@ -418,7 +418,9 @@ describe('world-lab panel', () => {
       openRect.top < pillRect.bottom &&
       openRect.bottom > pillRect.top;
     expect(overlapsPill).toBe(false);
-    expect(dialog.getBoundingClientRect().height).toBeLessThanOrEqual(900 - 320);
+    const dialogHeight = dialog.getBoundingClientRect().height;
+    expect(dialogHeight).toBeLessThanOrEqual(900 - 35);
+    expect(dialogHeight).toBeGreaterThanOrEqual(840);
     oneillPill.remove();
     captions.remove();
     toast.remove();
