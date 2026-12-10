@@ -56,11 +56,16 @@ const GPU_TEX_STORAGE =
 const GPU_TEX_RENDER =
   typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
 
-/** Builds the composed half-res GTAO + temporal bilateral WGSL with optional `shader-f16` bilateral math. */
+/** Builds the composed half-res GTAO + temporal bilateral WGSL with optional `shader-f16` math. */
 export function buildGtaoShaderWgsl(enableF16: boolean): string {
   const body = composeWgsl(FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL, gtaoWgsl);
   if (!enableF16) return body;
-  return `enable f16;\n${body.replace('alias bilat_v2 = vec2<f32>;', 'alias bilat_v2 = vec2<f16>;')}`;
+  return `enable f16;\n${body
+    .replace('alias gt_f = f32;', 'alias gt_f = f16;')
+    .replace('alias gt_v2 = vec2<f32>;', 'alias gt_v2 = vec2<f16>;')
+    .replace('alias gt_v3 = vec3<f32>;', 'alias gt_v3 = vec3<f16>;')
+    .replace('alias gt_v4 = vec4<f32>;', 'alias gt_v4 = vec4<f16>;')
+    .replace('alias bilat_v2 = vec2<f32>;', 'alias bilat_v2 = vec2<f16>;')}`;
 }
 
 /** Composed half-res GTAO + temporal bilateral compute WGSL module source (`f32` baseline). */

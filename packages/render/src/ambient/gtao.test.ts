@@ -700,14 +700,28 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     expect(AMBIENT_PACK_R8_WGSL).toContain('@workgroup_size(16, 4)');
     expect(AMBIENT_PACK_R8_WGSL).toContain('x0 + 3u < p.halfW && dims.x >= i32(p.halfW)');
 
-    // Conditional shader-f16 keeps csGtao in f32 while halving bilateral shared tile memory.
+    // Conditional shader-f16 swaps unit-normal/horizon/bilateral math + tile memory to f16 while keeping depth/world/variance in f32.
     const f32Wgsl = buildGtaoShaderWgsl(false);
     const f16Wgsl = buildGtaoShaderWgsl(true);
     expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f32Wgsl).toContain('alias gt_f = f32;');
+    expect(f32Wgsl).toContain('alias gt_v2 = vec2<f32>;');
+    expect(f32Wgsl).toContain('alias gt_v3 = vec3<f32>;');
+    expect(f32Wgsl).toContain('alias gt_v4 = vec4<f32>;');
     expect(f32Wgsl).toContain('alias bilat_v2 = vec2<f32>;');
     expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Wgsl).toContain('alias gt_f = f16;');
+    expect(f16Wgsl).toContain('alias gt_v2 = vec2<f16>;');
+    expect(f16Wgsl).toContain('alias gt_v3 = vec3<f16>;');
+    expect(f16Wgsl).toContain('alias gt_v4 = vec4<f16>;');
     expect(f16Wgsl).toContain('alias bilat_v2 = vec2<f16>;');
+    expect(f16Wgsl).not.toContain('alias gt_f = f32;');
+    expect(f16Wgsl).not.toContain('alias gt_v2 = vec2<f32>;');
+    expect(f16Wgsl).not.toContain('alias gt_v3 = vec3<f32>;');
+    expect(f16Wgsl).not.toContain('alias gt_v4 = vec4<f32>;');
     expect(f16Wgsl).not.toContain('alias bilat_v2 = vec2<f32>;');
+    expect(f16Wgsl).toContain('fn safeNormalize3H(');
+    expect(f16Wgsl).toContain('gt_f(1e-4)');
 
     // Immediate destroy drains both active and pending retired resources cleanly.
     pass.encode(makeCtx(128, 72));
@@ -883,5 +897,115 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     expect(compiledCodes.some((c) => c.includes('alias bilat_v2 = vec2<f32>;'))).toBe(true);
     pass.destroy();
     expect(pass.lastUsedF16).toBe(false);
+  });
+
+  it('maintains bounded error and NaN-free behavior for binary16 + FTZ GTAO horizon & bilateral math', () => {
+    // IEEE binary16 (5-bit exponent, 10-bit mantissa) quantizer with subnormals optionally flushed to 0 (FTZ).
+    const f16 = (val: number, ftz = true): number => {
+      if (!Number.isFinite(val)) return Number.isNaN(val) ? Number.NaN : Math.sign(val) * 65504;
+      if (val === 0) return 0;
+      const sign = val < 0 ? -1 : 1;
+      const abs = Math.abs(val);
+      if (abs >= 65520) return sign * Number.POSITIVE_INFINITY;
+      if (abs < 2 ** -14) {
+        if (ftz) return 0;
+        const step = 2 ** -24;
+        return sign * Math.round(abs / step) * step;
+      }
+      const exp = Math.floor(Math.log2(abs));
+      const scale = 2 ** (10 - exp);
+      return sign * (Math.round(abs * scale) / scale);
+    };
+
+    const fastAcos32 = (x: number): number => {
+      const a = Math.min(1, Math.max(0, Math.abs(x)));
+      const p = ((-0.0187293 * a + 0.074261) * a - 0.2121144) * a + Math.PI * 0.5;
+      const r = p * Math.sqrt(Math.max(0, 1 - a));
+      return x < 0 ? Math.PI - r : r;
+    };
+    const fastAcos16 = (xIn: number): number => {
+      const x = f16(xIn);
+      const a = f16(Math.min(1, Math.max(0, Math.abs(x))));
+      const t1 = f16(f16(f16(-0.0187293) * a) + f16(0.074261));
+      const t2 = f16(f16(t1 * a) - f16(0.2121144));
+      const p = f16(f16(t2 * a) + f16(Math.PI * 0.5));
+      const r = f16(p * f16(Math.sqrt(Math.max(0, f16(1 - a)))));
+      return x < 0 ? f16(f16(Math.PI) - r) : r;
+    };
+    const halfArc32 = (h: number, n: number, cosN: number, sinN: number): number =>
+      0.25 * (-Math.cos(2 * h - n) + cosN + 2 * h * sinN);
+    const halfArc16 = (hIn: number, nIn: number, cosNIn: number, sinNIn: number): number => {
+      const h = f16(hIn);
+      const n = f16(nIn);
+      const cosN = f16(cosNIn);
+      const sinN = f16(sinNIn);
+      const arg = f16(f16(f16(2) * h) - n);
+      return f16(f16(0.25) * f16(f16(f16(-Math.cos(arg)) + cosN) + f16(f16(2) * h * sinN)));
+    };
+
+    // 1. Safe normal guard > binary16 subnormal floor (6.1e-5) keeps near-zero / FTZ vectors NaN-free.
+    for (const v of [
+      [0, 0, 0],
+      [1e-4, 0, 0],
+      [5e-5, 5e-5, 0],
+      [0.3, -0.7, 0.64],
+    ] as const) {
+      const hv = [f16(v[0]), f16(v[1]), f16(v[2])] as const;
+      const len2 = f16(f16(hv[0] * hv[0]) + f16(hv[1] * hv[1]) + f16(hv[2] * hv[2]));
+      const out =
+        len2 > f16(1e-4) ? hv.map((c) => f16(c / f16(Math.sqrt(len2)))) : ([0, 1, 0] as const);
+      for (const c of out) expect(Number.isFinite(c)).toBe(true);
+    }
+
+    // 2. Half-arc GTAO visibility matches f32 within <= 4e-3 across sweep of angles and nLimit.
+    const nLimit16 = f16(Math.PI * 0.5 - 2e-3);
+    expect(nLimit16).toBeLessThan(Math.PI * 0.5);
+    let maxArcDiff = 0;
+    for (let i = -20; i <= 20; i++) {
+      const cosG = i / 20;
+      const n32 = Math.max(
+        -(Math.PI * 0.5 - 2e-3),
+        Math.min(Math.PI * 0.5 - 2e-3, fastAcos32(cosG) - Math.PI * 0.5),
+      );
+      const n16 = Math.max(
+        -nLimit16,
+        Math.min(nLimit16, f16(fastAcos16(cosG) - f16(Math.PI * 0.5))),
+      );
+      const cosN32 = Math.cos(n32);
+      const sinN32 = Math.sin(n32);
+      const cosN16 = f16(Math.cos(n16));
+      const sinN16 = f16(Math.sin(n16));
+      for (let k = 0; k <= 8; k++) {
+        const h = (k / 8) * (n32 + Math.PI * 0.5);
+        const vis32 = Math.max(
+          0,
+          Math.min(
+            1,
+            (halfArc32(n32 - Math.PI * 0.5, n32, cosN32, sinN32) +
+              halfArc32(h, n32, cosN32, sinN32)) /
+              Math.max(1e-3, cosN32 + n32 * sinN32),
+          ),
+        );
+        const vis16 = Math.max(
+          0,
+          Math.min(
+            1,
+            f16(
+              f16(
+                halfArc16(f16(n16 - f16(Math.PI * 0.5)), n16, cosN16, sinN16) +
+                  halfArc16(h, n16, cosN16, sinN16),
+              ) / Math.max(f16(1e-3), f16(cosN16 + f16(n16 * sinN16))),
+            ),
+          ),
+        );
+        maxArcDiff = Math.max(maxArcDiff, Math.abs(vis32 - vis16));
+      }
+    }
+    expect(maxArcDiff).toBeLessThanOrEqual(4e-3);
+
+    // 3. Keeping m1 in f32 preserves the exact m1 < 8.999 clear-sky early-out vs R8 unocclusion.
+    const almostClear = 8 + f16(0.996);
+    expect(almostClear).toBeLessThan(8.999);
+    expect(f16(almostClear)).toBe(9);
   });
 });
