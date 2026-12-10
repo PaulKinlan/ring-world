@@ -1,7 +1,7 @@
 // Deterministic unit tests for Flag Graduation Wave 6:
 // Controls Guide, World Atlas, Shared-World Edits (/w/), Sound Mixer, and World Lab
 // (decision 2026-12-09-graduate-flags-to-core-with-options).
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
@@ -21,6 +21,12 @@ const WAVE_6_FLAGS = [
 ] as const;
 
 describe('flag graduation wave 6: controls guide, atlas, shared edits, sound mixer & world lab defaults', () => {
+  afterEach(async () => {
+    // Drain lazy boot imports before environment teardown under nodeIsolate: false (#4723, #4662).
+    await vi.dynamicImportSettled();
+    vi.unstubAllGlobals();
+  });
+
   it('marks all 5 Wave 6 flags defaultEnabled: true with configure() undefined, lazy dynamic import(), slim SKELETON_DEFAULT_FLAGS, and keeps ui-tool-dock wired via wire.ts', () => {
     const byName = new Map(allFlags().map((flag) => [flag.name, flag]));
 
@@ -87,12 +93,13 @@ describe('flag graduation wave 6: controls guide, atlas, shared edits, sound mix
         if (typeof cleanup === 'function') cleanups.push(cleanup);
       }
 
-      // Immediately stop all 5 flags (exercises pre-await cancellation) and flush microtasks.
+      // Immediately stop all 5 flags (exercises pre-await cancellation), then drain every lazy
+      // `import()` so post-await `stopped` guards run and no module load outlives the worker (#4723).
       for (const stop of cleanups) stop();
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.dynamicImportSettled();
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
+      await vi.dynamicImportSettled();
       vi.unstubAllGlobals();
     }
   });
