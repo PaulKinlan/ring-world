@@ -25,3 +25,8 @@ export {
   type SalarSaltflatsStats,
   type SalarSaltflatsTargets,
 } from './types.ts';
+export {
+  isSalarSaltflatsWasmAvailable,
+  isSalarSaltflatsWasmEnabled,
+  setSalarSaltflatsWasmEnabled,
+} from './wasm/index.ts';
