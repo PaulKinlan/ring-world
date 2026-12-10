@@ -40,5 +40,9 @@
 - `pnpm check --browser=none --no-shared-browser`: PASS in `32 s` (`17/17` repo checks; `11/11` affected tasks across `@arcward/sim`, `@arcward/web`, `@arcward/collector` lint/typecheck/build/node)
 - Hygiene scan: `0` banned math/clock/timer calls, `0` `/Users/` paths, `0` `#8544` IP hits.
 
-### Pending `[gpu-lock]`
-- Full `pnpm check` (including `@arcward/sim:test:browser` Chromium worker check) on latest `origin/main` merge.
+### Full GPU `pnpm check` (under `[gpu-lock CLAIM]` on latest `origin/main` `0c66456e4`)
+- Merged `origin/main` (`0c66456e4`) cleanly into `antigravity/feat-173-sim-hydro-skimmer` (`e4baa0fae`), `pnpm install --frozen-lockfile --prefer-offline` up to date.
+- `pnpm check` passed on `e4baa0fae` in `16 s`:
+  - Repo checks: `17/17` passed
+  - Typecheck, lint, Node tests, and build (affected): `11/11` tasks passed in `7.7 s` (`@arcward/sim` `80/81` files `620/621` tests, `@arcward/web` `264/264` files `1505/1505` tests + `vite build` `2291` modules, `@arcward/collector` `34/34` files `278/278` tests)
+  - Browser tests (`@arcward/sim`): `1 passed (1)` file / `3 passed (3)` tests (`src/core/worker.browser.test.ts`) in `3.29 s` (`4.2 s` total)
