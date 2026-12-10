@@ -25,13 +25,15 @@ Implemented the lazy-loaded **`?flags=thermal-radar`** 2D polar/chord sweep rada
 6. [`README.md`](../../README.md):
    - Updated generated flags documentation table via `pnpm --filter @arcward/web run flags:doc`.
 
-## Checks & Budgets (Off-GPU Pre-Queue)
+## Checks & Budgets
 
-- `pnpm exec biome check --write --vcs-enabled=false apps/web/src/flags/thermal-radar.ts apps/web/src/thermal-radar/`: `Checked 5 files in 11ms. No fixes applied.`
+- `pnpm exec biome check --write --vcs-enabled=false apps/web/src/flags/thermal-radar.ts apps/web/src/thermal-radar/`: `0` fixes across all `5` files (`918` total files in `@arcward/web:lint`, `0` fixes).
 - `pnpm --filter @arcward/web run typecheck`: `tsc --noEmit` (`tsconfig.json` & `tsconfig.node.json`) PASS.
-- `pnpm --filter @arcward/web exec vitest run --project node --repeats 10 src/thermal-radar/thermal-radar.test.ts`: `5 passed (5)` (`683ms`, 10 repeats).
-- `pnpm --filter @arcward/web exec vitest run --project node src/skeleton/bundle-diet.test.ts src/skeleton/flags-doc.test.ts`: `2 passed (2)` files / `7 passed (7)` tests (`1.06s`).
-- `node --experimental-strip-types tools/check/src/cli.ts`: `17/17` repo checks passed.
-- `pnpm --filter @arcward/web run test:node`: `250 passed (250)` files / `1449 passed (1449)` tests (`3.98s`).
-- `pnpm --filter @arcward/web run build`: Vite build succeeded (`1.32s`).
-- Browser / full `pnpm check`: queued for `[gpu-lock]` FIFO after merging latest `origin/main` and refreshing `flags:doc`.
+- `pnpm --filter @arcward/web exec vitest run --project node --repeats 10 src/thermal-radar/thermal-radar.test.ts`: `5 passed (5)` (`83ms`, 10 repeats, incl. `c50b3eeb6` `Escape` IME `229`/Clean View/modal/modifier guard).
+- `pnpm --filter @arcward/web exec vitest run --project node src/skeleton/bundle-diet.test.ts src/skeleton/flags-doc.test.ts`: `2 passed (2)` files / `7 passed (7)` tests (`243 flags, 31 on by default`).
+- Merged latest `origin/main` (`d3fb9b0ec`), refreshed `README.md` (`flags:doc`), and ran uncached full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on **`d2978fb4a`** (exact final code + `README.md`):
+  - **`pnpm check passed on d2978fb4a in 49 s`**
+  - `repo checks`: `17/17` passed in `2.8 s`
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `8.6 s` (`biome` `918` files, `@arcward/web` `tsc --noEmit`, `vite build` `2254` modules, `@arcward/web:test:node` **`254 passed (254)` files / `1468 passed (1468)` tests** in `7.22 s`)
+  - `browser tests (@arcward/web)`: passed in `36.2 s` (`chromium-isolated` **`91 passed (91)` files / `240 passed (240)` tests** in `21.27 s`; `chromium` `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests** in `13.17 s`, pre-existing `skeleton-shared.browser.test.ts` copy-fallback skip)
+- `0` `#8544` IP hits (`IP_CLEAN=0`), `0` banned `Math.*`/`Date`/`**` calls.
