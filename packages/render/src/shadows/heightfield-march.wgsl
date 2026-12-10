@@ -8,6 +8,7 @@
 const HF_TEXELS: f32 = 256.0;
 const HF_HALF_TEXELS: f32 = 128.0;
 const HF_STEPS: i32 = 96;
+const HF_NEAR_STEPS: i32 = 48;
 const HF_REACH_TEXELS: f32 = 96.0;
 const HF_NO_DATA: f32 = -1e30;
 const HF_MIN_SOFT_RAD: f32 = 0.01;
@@ -92,6 +93,35 @@ struct MarchOut {
   hasFar: bool,
 };
 
+// Accumulates a single occluded step (`ground > rayH - w`) into `r` and `full` (and `far` when `isFar`).
+fn applyOccludedStep(
+  ground: f32,
+  t: f32,
+  w: f32,
+  rayH: f32,
+  tanE: f32,
+  penBias: f32,
+  isFar: bool,
+  full: ptr<function, f32>,
+  far: ptr<function, f32>,
+  r: ptr<function, MarchOut>,
+) {
+  let v = clamp((rayH - ground) / w * 0.5 + 0.5, 0.0, 1.0);
+  *full = min(*full, v);
+  let baseH = ground - t * tanE - penBias;
+  let stepDark = baseH - w;
+  let stepClear = baseH + w;
+  (*r).darkFull = select(stepDark, max((*r).darkFull, stepDark), (*r).hasFull);
+  (*r).clearFull = select(stepClear, max((*r).clearFull, stepClear), (*r).hasFull);
+  (*r).hasFull = true;
+  if (isFar) {
+    *far = min(*far, v);
+    (*r).darkFar = select(stepDark, max((*r).darkFar, stepDark), (*r).hasFar);
+    (*r).clearFar = select(stepClear, max((*r).clearFar, stepClear), (*r).hasFar);
+    (*r).hasFar = true;
+  }
+}
+
 // Local visibility + height ceilings counting occluders within this level's reach.
 fn marchVisibility(cellF: vec2<f32>, pos: vec2<f32>, h: f32, level: i32, count: i32) -> MarchOut {
   var r: MarchOut;
@@ -150,28 +180,156 @@ fn marchVisibility(cellF: vec2<f32>, pos: vec2<f32>, h: f32, level: i32, count: 
   let maxOccLimit = maxOccH + 1e-3;
   let canEarlyOut = tanE > soft;
 
-  var posAt = pos + dir * t;
-  let posStep = dir * texel;
-  var inOwn = staysInNew || inside(ownAt);
   var full = 1.0;
   var far = 1.0;
-  for (var k = 0; k < HF_STEPS; k++) {
-    let w = max(t * soft + minSoft, 1e-5);
-    let rayH = h0 + t * tanE;
-    if (canEarlyOut && rayH - w >= maxOccLimit) {
-      break;
+  if (staysInNew) {
+    // Fast hole-free path: convex `[0, 255]^2` endpoints guarantee every step stays in bounds,
+    // splitting near (`k < 48`, `t < farFrom`) and far (`k >= 48`, `t >= farFrom`) halves and
+    // issuing 4 bilinear steps back-to-back to hide `textureLoad` latency on Metal 3 while
+    // skipping `/ w` on unoccluded steps (`ground <= rayH - w`).
+    var k = 0;
+    for (; k < HF_NEAR_STEPS; k += 4) {
+      let wCheck = max(t * soft + minSoft, 1e-5);
+      if (canEarlyOut && (h0 + t * tanE - wCheck) >= maxOccLimit) {
+        break;
+      }
+      let at0 = ownAt;
+      let at1 = at0 + dir;
+      let at2 = at1 + dir;
+      let at3 = at2 + dir;
+      let b0 = floor(at0); let i0 = vec2<i32>(b0); let f0 = at0 - b0;
+      let x01 = min(i0.x + 1, 255); let y01 = min(i0.y + 1, 255);
+      let b1 = floor(at1); let i1 = vec2<i32>(b1); let f1 = at1 - b1;
+      let x11 = min(i1.x + 1, 255); let y11 = min(i1.y + 1, 255);
+      let b2 = floor(at2); let i2 = vec2<i32>(b2); let f2 = at2 - b2;
+      let x21 = min(i2.x + 1, 255); let y21 = min(i2.y + 1, 255);
+      let b3 = floor(at3); let i3 = vec2<i32>(b3); let f3 = at3 - b3;
+      let x31 = min(i3.x + 1, 255); let y31 = min(i3.y + 1, 255);
+
+      let h0_00 = textureLoad(newHeights, i0, 0).r;
+      let h0_10 = textureLoad(newHeights, vec2<i32>(x01, i0.y), 0).r;
+      let h0_01 = textureLoad(newHeights, vec2<i32>(i0.x, y01), 0).r;
+      let h0_11 = textureLoad(newHeights, vec2<i32>(x01, y01), 0).r;
+      let h1_00 = textureLoad(newHeights, i1, 0).r;
+      let h1_10 = textureLoad(newHeights, vec2<i32>(x11, i1.y), 0).r;
+      let h1_01 = textureLoad(newHeights, vec2<i32>(i1.x, y11), 0).r;
+      let h1_11 = textureLoad(newHeights, vec2<i32>(x11, y11), 0).r;
+      let h2_00 = textureLoad(newHeights, i2, 0).r;
+      let h2_10 = textureLoad(newHeights, vec2<i32>(x21, i2.y), 0).r;
+      let h2_01 = textureLoad(newHeights, vec2<i32>(i2.x, y21), 0).r;
+      let h2_11 = textureLoad(newHeights, vec2<i32>(x21, y21), 0).r;
+      let h3_00 = textureLoad(newHeights, i3, 0).r;
+      let h3_10 = textureLoad(newHeights, vec2<i32>(x31, i3.y), 0).r;
+      let h3_01 = textureLoad(newHeights, vec2<i32>(i3.x, y31), 0).r;
+      let h3_11 = textureLoad(newHeights, vec2<i32>(x31, y31), 0).r;
+
+      let g0 = mix(mix(h0_00, h0_10, f0.x), mix(h0_01, h0_11, f0.x), f0.y);
+      let rayH0 = h0 + t * tanE;
+      if (g0 > rayH0 - wCheck) {
+        applyOccludedStep(g0, t, wCheck, rayH0, tanE, penBias, false, &full, &far, &r);
+      }
+      let t1 = t + texel;
+      let g1 = mix(mix(h1_00, h1_10, f1.x), mix(h1_01, h1_11, f1.x), f1.y);
+      let w1 = max(t1 * soft + minSoft, 1e-5);
+      let rayH1 = h0 + t1 * tanE;
+      if (g1 > rayH1 - w1) {
+        applyOccludedStep(g1, t1, w1, rayH1, tanE, penBias, false, &full, &far, &r);
+      }
+      let t2 = t1 + texel;
+      let g2 = mix(mix(h2_00, h2_10, f2.x), mix(h2_01, h2_11, f2.x), f2.y);
+      let w2 = max(t2 * soft + minSoft, 1e-5);
+      let rayH2 = h0 + t2 * tanE;
+      if (g2 > rayH2 - w2) {
+        applyOccludedStep(g2, t2, w2, rayH2, tanE, penBias, false, &full, &far, &r);
+      }
+      let t3 = t2 + texel;
+      let g3 = mix(mix(h3_00, h3_10, f3.x), mix(h3_01, h3_11, f3.x), f3.y);
+      let w3 = max(t3 * soft + minSoft, 1e-5);
+      let rayH3 = h0 + t3 * tanE;
+      if (g3 > rayH3 - w3) {
+        applyOccludedStep(g3, t3, w3, rayH3, tanE, penBias, false, &full, &far, &r);
+      }
+      t = t3 + texel;
+      ownAt = at3 + dir;
     }
-    var ground = HF_NO_DATA;
-    if (staysInNew) {
-      let b = floor(ownAt);
-      let i = vec2<i32>(b);
-      let f = ownAt - b;
-      ground = mix(
-        mix(loadNew(i), loadNew(i + vec2<i32>(1, 0)), f.x),
-        mix(loadNew(i + vec2<i32>(0, 1)), loadNew(i + vec2<i32>(1, 1)), f.x),
-        f.y,
-      );
-    } else {
+    if (k == HF_NEAR_STEPS) {
+      for (; k < HF_STEPS; k += 4) {
+        let wCheck = max(t * soft + minSoft, 1e-5);
+        if (canEarlyOut && (h0 + t * tanE - wCheck) >= maxOccLimit) {
+          break;
+        }
+        let at0 = ownAt;
+        let at1 = at0 + dir;
+        let at2 = at1 + dir;
+        let at3 = at2 + dir;
+        let b0 = floor(at0); let i0 = vec2<i32>(b0); let f0 = at0 - b0;
+        let x01 = min(i0.x + 1, 255); let y01 = min(i0.y + 1, 255);
+        let b1 = floor(at1); let i1 = vec2<i32>(b1); let f1 = at1 - b1;
+        let x11 = min(i1.x + 1, 255); let y11 = min(i1.y + 1, 255);
+        let b2 = floor(at2); let i2 = vec2<i32>(b2); let f2 = at2 - b2;
+        let x21 = min(i2.x + 1, 255); let y21 = min(i2.y + 1, 255);
+        let b3 = floor(at3); let i3 = vec2<i32>(b3); let f3 = at3 - b3;
+        let x31 = min(i3.x + 1, 255); let y31 = min(i3.y + 1, 255);
+
+        let h0_00 = textureLoad(newHeights, i0, 0).r;
+        let h0_10 = textureLoad(newHeights, vec2<i32>(x01, i0.y), 0).r;
+        let h0_01 = textureLoad(newHeights, vec2<i32>(i0.x, y01), 0).r;
+        let h0_11 = textureLoad(newHeights, vec2<i32>(x01, y01), 0).r;
+        let h1_00 = textureLoad(newHeights, i1, 0).r;
+        let h1_10 = textureLoad(newHeights, vec2<i32>(x11, i1.y), 0).r;
+        let h1_01 = textureLoad(newHeights, vec2<i32>(i1.x, y11), 0).r;
+        let h1_11 = textureLoad(newHeights, vec2<i32>(x11, y11), 0).r;
+        let h2_00 = textureLoad(newHeights, i2, 0).r;
+        let h2_10 = textureLoad(newHeights, vec2<i32>(x21, i2.y), 0).r;
+        let h2_01 = textureLoad(newHeights, vec2<i32>(i2.x, y21), 0).r;
+        let h2_11 = textureLoad(newHeights, vec2<i32>(x21, y21), 0).r;
+        let h3_00 = textureLoad(newHeights, i3, 0).r;
+        let h3_10 = textureLoad(newHeights, vec2<i32>(x31, i3.y), 0).r;
+        let h3_01 = textureLoad(newHeights, vec2<i32>(i3.x, y31), 0).r;
+        let h3_11 = textureLoad(newHeights, vec2<i32>(x31, y31), 0).r;
+
+        let g0 = mix(mix(h0_00, h0_10, f0.x), mix(h0_01, h0_11, f0.x), f0.y);
+        let rayH0 = h0 + t * tanE;
+        if (g0 > rayH0 - wCheck) {
+          applyOccludedStep(g0, t, wCheck, rayH0, tanE, penBias, true, &full, &far, &r);
+        }
+        let t1 = t + texel;
+        let g1 = mix(mix(h1_00, h1_10, f1.x), mix(h1_01, h1_11, f1.x), f1.y);
+        let w1 = max(t1 * soft + minSoft, 1e-5);
+        let rayH1 = h0 + t1 * tanE;
+        if (g1 > rayH1 - w1) {
+          applyOccludedStep(g1, t1, w1, rayH1, tanE, penBias, true, &full, &far, &r);
+        }
+        let t2 = t1 + texel;
+        let g2 = mix(mix(h2_00, h2_10, f2.x), mix(h2_01, h2_11, f2.x), f2.y);
+        let w2 = max(t2 * soft + minSoft, 1e-5);
+        let rayH2 = h0 + t2 * tanE;
+        if (g2 > rayH2 - w2) {
+          applyOccludedStep(g2, t2, w2, rayH2, tanE, penBias, true, &full, &far, &r);
+        }
+        let t3 = t2 + texel;
+        let g3 = mix(mix(h3_00, h3_10, f3.x), mix(h3_01, h3_11, f3.x), f3.y);
+        let w3 = max(t3 * soft + minSoft, 1e-5);
+        let rayH3 = h0 + t3 * tanE;
+        if (g3 > rayH3 - w3) {
+          applyOccludedStep(g3, t3, w3, rayH3, tanE, penBias, true, &full, &far, &r);
+        }
+        t = t3 + texel;
+        ownAt = at3 + dir;
+      }
+    }
+  } else {
+    var posAt = pos + dir * t;
+    let posStep = dir * texel;
+    var inOwn = inside(ownAt);
+    for (var k = 0; k < HF_STEPS; k++) {
+      let w = max(t * soft + minSoft, 1e-5);
+      let rayH = h0 + t * tanE;
+      let rayLo = rayH - w;
+      if (canEarlyOut && rayLo >= maxOccLimit) {
+        break;
+      }
+      var ground = HF_NO_DATA;
       if (inOwn) {
         if (inside(ownAt)) {
           let b = floor(ownAt);
@@ -191,41 +349,13 @@ fn marchVisibility(cellF: vec2<f32>, pos: vec2<f32>, h: f32, level: i32, count: 
       if (ground <= HF_NO_DATA * 0.5) {
         ground = heightAtCoarse(posAt, level, count);
       }
-    }
-    if (ground > HF_NO_DATA * 0.5) {
-      let pen = (rayH - ground) / w;
-      let v = clamp(pen * 0.5 + 0.5, 0.0, 1.0);
-      full = min(full, v);
-      if (t >= farFrom) {
-        far = min(far, v);
+      if (ground > rayLo && ground > HF_NO_DATA * 0.5) {
+        applyOccludedStep(ground, t, w, rayH, tanE, penBias, t >= farFrom, &full, &far, &r);
       }
-      if (v < 1.0) {
-        let baseH = ground - t * tanE - penBias;
-        let stepDark = baseH - w;
-        let stepClear = baseH + w;
-        if (!r.hasFull) {
-          r.hasFull = true;
-          r.darkFull = stepDark;
-          r.clearFull = stepClear;
-        } else {
-          r.darkFull = max(r.darkFull, stepDark);
-          r.clearFull = max(r.clearFull, stepClear);
-        }
-        if (t >= farFrom) {
-          if (!r.hasFar) {
-            r.hasFar = true;
-            r.darkFar = stepDark;
-            r.clearFar = stepClear;
-          } else {
-            r.darkFar = max(r.darkFar, stepDark);
-            r.clearFar = max(r.clearFar, stepClear);
-          }
-        }
-      }
+      t += texel;
+      ownAt += dir;
+      posAt += posStep;
     }
-    t += texel;
-    ownAt += dir;
-    posAt += posStep;
   }
   r.fullVis = full * full * (3.0 - 2.0 * full);
   r.farVis = far * far * (3.0 - 2.0 * far);
