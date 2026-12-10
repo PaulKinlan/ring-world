@@ -27,7 +27,10 @@ class FootstepProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<FootstepWorkletOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts = (
+      rawOpts !== null && rawOpts !== undefined && typeof rawOpts === 'object' ? rawOpts : {}
+    ) as Partial<FootstepWorkletOptions>;
     if (opts.initialParams) sanitizeFootstepParams(opts.initialParams, this.#params);
     this.#voice = new FootstepVoice(sampleRate, opts.seed ?? 0x9e37_79b9, this.#params);
     this.port.onmessage = (ev: MessageEvent<FootstepIn>) => this.#onMessage(ev?.data);
@@ -65,7 +68,7 @@ class FootstepProcessor extends AudioWorkletProcessor {
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.#stopped) return false;
-    const out = outputs[0];
+    const out = Array.isArray(outputs) ? outputs[0] : undefined;
     const left = out?.[0];
     if (!left) return true;
     const right = out[1] ?? null;

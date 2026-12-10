@@ -64,12 +64,14 @@ export function startFootstepAudio(
   ctx: BaseAudioContext,
   opts: StartFootstepOptions = {},
 ): FootstepAudioHandle {
+  const safeOpts: StartFootstepOptions =
+    opts !== null && opts !== undefined && typeof opts === 'object' ? opts : {};
   const output = ctx.createGain();
-  output.gain.value = opts.volume === undefined ? 0.55 : clampFinite(opts.volume, 0, 2, 0);
+  output.gain.value = safeOpts.volume === undefined ? 0.55 : clampFinite(safeOpts.volume, 0, 2, 0);
   output.connect(ctx.destination);
 
-  const currentParams = sanitizeFootstepParams(opts.initialParams ?? {}, emptyFootstepParams());
-  const seed = ringSeedToAudioSeed(opts.seed ?? 0x9e37_79b9);
+  const currentParams = sanitizeFootstepParams(safeOpts.initialParams ?? {}, emptyFootstepParams());
+  const seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x9e37_79b9);
 
   let node: AudioWorkletNode | null = null;
   let outputConnected = true;
@@ -167,7 +169,8 @@ export function startFootstepAudio(
     }
     node = workletNode;
     workletNode.port.onmessage = (ev: MessageEvent<FootstepOut>) => {
-      const m = ev.data;
+      const m = ev?.data;
+      if (!m || typeof m !== 'object') return;
       const w = waiting.get(m.id);
       if (!w) return;
       waiting.delete(m.id);
@@ -222,8 +225,22 @@ export function startFootstepAudio(
     setVolume(v: number) {
       if (stopped || failed) return;
       const safe = clampFinite(v, 0, 2, 0);
-      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      const t = Math.max(0, Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0);
       try {
+        const gainParam = output.gain as AudioParam & {
+          cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+        };
+        if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+          try {
+            gainParam.cancelAndHoldAtTime(t);
+          } catch {
+            if (typeof gainParam.cancelScheduledValues === 'function') {
+              gainParam.cancelScheduledValues(t);
+            }
+          }
+        } else if (typeof gainParam.cancelScheduledValues === 'function') {
+          gainParam.cancelScheduledValues(t);
+        }
         output.gain.setTargetAtTime(safe, t, 0.03);
       } catch {
         try {
@@ -273,7 +290,11 @@ export function startFootstepAudio(
       pollUnderruns();
       rejectWaiting('audio stopped');
       teardown(true);
-      obs.event('audio.footsteps.stop', { underruns });
+      try {
+        obs.event('audio.footsteps.stop', { underruns });
+      } catch {
+        // Isolate telemetry failures during audio teardown.
+      }
     },
   };
 }
