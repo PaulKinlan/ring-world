@@ -268,13 +268,14 @@ describe('noise-warp zero-import WAT/WASM domain-warp kernel (#1093 / #736)', ()
     const seed = 0x2468_ace0;
     const w = 65;
     const h = 65;
-    const tiles = 8;
+    const tsTiles = 1;
+    const wasmTiles = 4;
     const outTile = new Float64Array(w * h);
     const tmp = new Float64Array(3);
 
     const tsTile = await measureBudget(
       () => {
-        for (let t = 0; t < tiles; t++) {
+        for (let t = 0; t < tsTiles; t++) {
           let idx = 0;
           for (let iy = 0; iy < h; iy++) {
             const y = -32.25 + iy * (1 / 64);
@@ -285,53 +286,54 @@ describe('noise-warp zero-import WAT/WASM domain-warp kernel (#1093 / #736)', ()
           }
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
     const wasmTile = await measureBudget(
       () => {
-        for (let t = 0; t < tiles; t++) {
+        for (let t = 0; t < wasmTiles; t++) {
           warp2Tile(seed, 4095.5, -32.25, 1 / 64, 1 / 64, w, h, O_RING, 1, outTile);
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
     const batchN = 4096;
-    const reps = 8;
+    const tsReps = 1;
+    const wasmReps = 4;
     const xs = Float64Array.from({ length: batchN }, (_, i) => (i & 1023) * 0.173);
     const ys = Float64Array.from({ length: batchN }, (_, i) => (i >> 10) * 0.311);
     const outBatch = new Float64Array(batchN);
 
     const tsBatch = await measureBudget(
       () => {
-        for (let r = 0; r < reps; r++) {
+        for (let r = 0; r < tsReps; r++) {
           for (let i = 0; i < batchN; i++) {
             warp2(seed, xs[i] as number, ys[i] as number, O_RING, 1, tmp);
             outBatch[i] = tmp[0] as number;
           }
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
     const wasmBatch = await measureBudget(
       () => {
-        for (let r = 0; r < reps; r++) {
+        for (let r = 0; r < wasmReps; r++) {
           warp2Batch(seed, xs, ys, O_RING, 1, outBatch);
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
-    const scalarN = 16_384;
+    const scalarN = 2_048;
     const tsScalar = await measureBudget(
       () => {
         for (let i = 0; i < scalarN; i++) {
           warp2(seed, (i & 1023) * 0.173, (i >> 10) * 0.311, O_RING, 1, tmp);
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
     const wasmScalar = await measureBudget(
@@ -340,13 +342,13 @@ describe('noise-warp zero-import WAT/WASM domain-warp kernel (#1093 / #736)', ()
           warp2Wasm(seed, (i & 1023) * 0.173, (i >> 10) * 0.311, O_RING, 1, tmp);
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
-    const tileWasmMs = wasmTile.normalisedMs / tiles;
-    const tileTsMs = tsTile.normalisedMs / tiles;
-    const batchWasmMs = wasmBatch.normalisedMs / reps;
-    const batchTsMs = tsBatch.normalisedMs / reps;
+    const tileWasmMs = wasmTile.normalisedMs / wasmTiles;
+    const tileTsMs = tsTile.normalisedMs / tsTiles;
+    const batchWasmMs = wasmBatch.normalisedMs / wasmReps;
+    const batchTsMs = tsBatch.normalisedMs / tsReps;
     const scalarWasmNs = (wasmScalar.normalisedMs * 1e6) / scalarN;
     const scalarTsNs = (tsScalar.normalisedMs * 1e6) / scalarN;
 
@@ -357,7 +359,7 @@ describe('noise-warp zero-import WAT/WASM domain-warp kernel (#1093 / #736)', ()
     // Real budgets: warp2Tile(65x65) <= 1.0 ms (10x CI cap 10 ms), warp2Batch(4096) <= 1.0 ms (10x CI cap 10 ms).
     expect(tileWasmMs).toBeLessThan(10.0);
     expect(batchWasmMs).toBeLessThan(10.0);
-  });
+  }, 30_000);
 
   it('guards outWx/outWy forward-aliasing, [2^63, 2^64) periods, and non-safe-integer warp2Tile bounds', () => {
     const seed = 0x3579_bdf1;

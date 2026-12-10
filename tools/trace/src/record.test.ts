@@ -16,8 +16,10 @@ import { readStream, recordTrace, watchTracingComplete } from './record.ts';
 const FIXTURE = resolve(import.meta.dirname, '../fixtures/page');
 let server: Server;
 let base = '';
+let traceOutDir = '';
 
 beforeAll(async () => {
+  traceOutDir = await mkdtemp(join(tmpdir(), 'arcward-trace-test-'));
   server = createServer(async (req, res) => {
     const path = (req.url ?? '/').split('?')[0] ?? '/';
     // Never answers, so the load event never fires.
@@ -40,7 +42,10 @@ beforeAll(async () => {
   base = `http://localhost:${typeof addr === 'object' && addr ? addr.port : 0}`;
 });
 
-afterAll(() => new Promise<void>((ok) => server.close(() => ok())));
+afterAll(async () => {
+  await new Promise<void>((ok) => server.close(() => ok()));
+  if (traceOutDir) await rm(traceOutDir, { recursive: true, force: true });
+});
 
 interface TraceEvent {
   name: string;
@@ -52,18 +57,9 @@ interface TraceEvent {
 }
 
 describe('recordTrace (headless Chromium)', () => {
-  it('writes a gzipped JSON trace with renderer, worker, GPU process and User Timing events', async () => {
+  it.concurrent('writes a gzipped JSON trace with renderer, worker, GPU process and User Timing events', async () => {
     const args = parseArgs(
-      [
-        `${base}/`,
-        '--headless',
-        '--seconds',
-        '2',
-        '--preset',
-        'all',
-        '--out',
-        join(tmpdir(), 'arcward-trace-test'),
-      ],
+      [`${base}/`, '--headless', '--seconds', '0.5', '--preset', 'all', '--out', traceOutDir],
       process.env,
     );
     const r = await recordTrace(args);
@@ -95,21 +91,12 @@ describe('recordTrace (headless Chromium)', () => {
     expect(gpuEvents.length).toBeGreaterThan(0);
   }, 90_000);
 
-  it('saves the trace when the page never finishes loading', async () => {
+  it.concurrent('saves the trace when the page never finishes loading', async () => {
     const args = parseArgs(
-      [
-        `${base}/hang`,
-        '--headless',
-        '--seconds',
-        '1',
-        '--preset',
-        'light',
-        '--out',
-        join(tmpdir(), 'arcward-trace-test'),
-      ],
+      [`${base}/hang`, '--headless', '--seconds', '0.5', '--preset', 'light', '--out', traceOutDir],
       process.env,
     );
-    const r = await recordTrace(args, { navTimeoutMs: 1500 });
+    const r = await recordTrace(args, { navTimeoutMs: 500 });
     expect(r.navError).toMatch(/Timeout/i);
     const json = JSON.parse(gunzipSync(await readFile(r.file)).toString('utf8')) as {
       traceEvents: unknown[];
