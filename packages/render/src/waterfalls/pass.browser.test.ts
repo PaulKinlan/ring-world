@@ -403,12 +403,20 @@ describe('WaterfallsPass WebGPU integration', () => {
       },
       true,
     );
+    // Warm TerrainPass's async specialized pipeline (#3066) so background and occluded frames
+    // compare against the exact same terrain pipeline without a 1-LSB specialization shift.
+    await captureFrame(occR);
+    await new Promise((res) => setTimeout(res, 20));
     const occBg = (await captureFrame(occR)).rgba;
     // Place waterfall directly underneath/behind the elevated ceiling slab.
     occWf.setFeatures(synth10.features);
     const occWithFall = (await captureFrame(occR)).rgba;
     expect(occWf.stats.drawnRibbons).toBeGreaterThanOrEqual(1);
     expect(maxPixelDiff(occBg, occWithFall)).toBe(0);
+    // Also verify steady-state read-only-depth (`WF_HW_DEPTH=1`) occlusion after async pipeline warm.
+    await new Promise((res) => setTimeout(res, 20));
+    const occWithFallRo = (await captureFrame(occR)).rgba;
+    expect(maxPixelDiff(occBg, occWithFallRo)).toBe(0);
   }, 90_000);
 
   it('wires live WaterPass setRapidsTuning and rapidsBoostAt along a 10 m waterfall and rapids reach', async (t) => {

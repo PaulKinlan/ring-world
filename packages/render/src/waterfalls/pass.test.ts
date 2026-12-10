@@ -773,4 +773,161 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     expect(liveFloats[51]).toBe(0);
     pass.destroy();
   });
+
+  it('coalesces into read-only-depth sharedColorPass with WF_HW_DEPTH=1, uses standalone ro-depth, and keeps zero discard (#736)', async () => {
+    // 1. WGSL invariants: WF_HW_DEPTH override, zero discard in fsVolume & only !WF_HW_DEPTH fallback discards, exp2, deferred mistBaseCol.
+    expect(waterfallsBodyWgsl).toContain('override WF_HW_DEPTH: bool = false;');
+    const fsVolumeSrc = waterfallsBodyWgsl.slice(
+      waterfallsBodyWgsl.indexOf('fn fsVolume('),
+      waterfallsBodyWgsl.indexOf('struct BillboardVIn'),
+    );
+    expect(fsVolumeSrc).not.toMatch(/\bdiscard\s*;/);
+    // Every remaining discard is strictly inside a `!WF_HW_DEPTH` branch (eliminated by Tint when WF_HW_DEPTH=1).
+    for (const m of waterfallsBodyWgsl.matchAll(/\bdiscard\s*;/g)) {
+      const idx = m.index ?? 0;
+      expect(waterfallsBodyWgsl.slice(Math.max(0, idx - 120), idx)).toContain('!WF_HW_DEPTH');
+    }
+    expect(waterfallsBodyWgsl).toContain('exp2(-stepTau * 1.44269504)');
+    expect(waterfallsBodyWgsl).toContain('exp2(-max(0.0, q.z + 0.45) * 2.01977306)');
+    expect(waterfallsBodyWgsl.indexOf('let mistBaseCol =')).toBeGreaterThan(
+      waterfallsBodyWgsl.indexOf('transmittance = transmittance * stepT;'),
+    );
+
+    const feat = buildWaterfallPreset('cataract-300m', ring).features[0];
+    if (!feat) throw new Error('missing cataract feature');
+
+    const pipeDescs: Array<Record<string, unknown>> = [];
+    const deferreds: Array<{ resolve: (p: GPURenderPipeline) => void }> = [];
+    const fake = makeFakeDevice();
+    let nextId = 1;
+    const createPipeMock = vi.fn((desc: Record<string, unknown>) => {
+      pipeDescs.push(desc);
+      const id = nextId++;
+      if (id <= 3) return Promise.resolve({ id } as unknown as GPURenderPipeline);
+      return new Promise<GPURenderPipeline>((resolve) => {
+        deferreds.push({ resolve });
+      });
+    });
+    (fake.device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync =
+      createPipeMock;
+
+    const pass = createWaterfallsPass({ initialFeatures: [feat] });
+    await pass.init(fake.device, ring);
+    expect(createPipeMock).toHaveBeenCalledTimes(3);
+
+    const usedSharedPipes: unknown[] = [];
+    const sharedCalls: string[] = [];
+    const sharedEncoder = {
+      setViewport(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`vp:${x},${y},${w},${h}`);
+      },
+      setScissorRect(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`sc:${x},${y},${w},${h}`);
+      },
+      setBindGroup: vi.fn(),
+      setPipeline: vi.fn((p: unknown) => {
+        usedSharedPipes.push(p);
+      }),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    const openedDescs: GPURenderPassDescriptor[] = [];
+    let shouldThrow = false;
+    const beginRenderPass = vi.fn((desc: GPURenderPassDescriptor) => {
+      openedDescs.push(desc);
+      return {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setBindGroup: vi.fn(),
+        setPipeline: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(() => {
+          if (shouldThrow) throw new Error('ro-depth draw throw');
+        }),
+        end: vi.fn(),
+      };
+    });
+
+    const depthView = { tag: 'depth' } as unknown as GPUTextureView;
+    const colorView = { tag: 'color' } as unknown as GPUTextureView;
+    const baseCtx: HifiFrameContext = {
+      device: fake.device,
+      encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
+      colorView,
+      depthView,
+      frameUniforms: {} as GPUBuffer,
+      ring,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      timeS: 1,
+      view: {
+        ts0: feat.ts0,
+        s: feat.s - 300,
+        u: feat.u,
+        h: feat.lipH - feat.dropM * 0.5,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.0,
+        timeS: 1,
+        mode: 0,
+      },
+      origin: { absS: feat.ts0 * 64 + feat.s - 300, u: feat.u, h: 0 },
+    } as unknown as HifiFrameContext;
+
+    // Guards: missing frameUniforms/depthView/beginRenderPass skip cleanly with zero draw calls.
+    pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+    pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+    pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+    expect(beginRenderPass).toHaveBeenCalledTimes(0);
+
+    // Frame 1 on ro-depth sharedColorPass warms ro-depth triplet (depthCompare:'greater', WF_HW_DEPTH:1)
+    // and falls back safely to standalone depthless pass until async compilation finishes.
+    const roSharedCtx: HifiFrameContext = {
+      ...baseCtx,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
+    };
+    pass.encode(roSharedCtx);
+    expect(beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(openedDescs[0]?.depthStencilAttachment).toBeUndefined();
+    expect(createPipeMock).toHaveBeenCalledTimes(6);
+    for (let i = 3; i < 6; i++) {
+      const ds = pipeDescs[i]?.depthStencil as GPUDepthStencilState | undefined;
+      const fc = (pipeDescs[i]?.fragment as { constants?: Record<string, number> } | undefined)
+        ?.constants;
+      expect(ds).toEqual({
+        format: 'depth32float',
+        depthWriteEnabled: false,
+        depthCompare: 'greater',
+      });
+      expect(fc?.WF_HW_DEPTH).toBe(1);
+    }
+
+    // Resolve ro-depth triplet -> Frame 2 coalesces into ro-depth sharedColorPass with 0 beginRenderPass calls!
+    deferreds[0]?.resolve({ id: 201 } as unknown as GPURenderPipeline);
+    deferreds[1]?.resolve({ id: 202 } as unknown as GPURenderPipeline);
+    deferreds[2]?.resolve({ id: 203 } as unknown as GPURenderPipeline);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    pass.encode(roSharedCtx);
+    expect(beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(sharedCalls[0]).toBe('vp:0,0,1280,720');
+    expect(sharedCalls[1]).toBe('sc:0,0,1280,720');
+    expect(usedSharedPipes).toContainEqual({ id: 201 });
+
+    // Standalone pass now uses read-only depthStencilAttachment and clears both attachment views on throw.
+    shouldThrow = true;
+    expect(() => pass.encode(baseCtx)).toThrow(/ro-depth draw throw/);
+    expect(beginRenderPass).toHaveBeenCalledTimes(2);
+    const roDesc = openedDescs[1];
+    expect(roDesc?.depthStencilAttachment?.depthReadOnly).toBe(true);
+    expect(roDesc?.depthStencilAttachment?.view).toBeUndefined();
+    expect([...(roDesc?.colorAttachments ?? [])][0]?.view).toBeUndefined();
+
+    pass.destroy();
+  });
 });

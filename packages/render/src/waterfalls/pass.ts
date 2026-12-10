@@ -22,8 +22,8 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { computeAtmosWarmth } from '../atmosphere/lut.ts';
 import { NEAR_M } from '../frame/camera.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
 import { AIR_THICKNESS_1G_M } from '../sky/geometry.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
@@ -144,6 +144,12 @@ const WATERFALL_TARGET_STATE: GPUColorTargetState = {
   blend: PREMULTIPLIED_HDR_BLEND,
 };
 
+const WATERFALL_RO_DEPTH_STATE: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: false,
+  depthCompare: 'greater',
+};
+
 function finiteOr(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
@@ -207,6 +213,8 @@ export class WaterfallsPass implements RenderPass {
   #baseTriplet: WaterfallsPipelineTriplet | null = null;
   readonly #specPipes: (WaterfallsPipelineTriplet | null)[] = [null, null, null, null];
   readonly #specPending: boolean[] = [false, false, false, false];
+  readonly #roDepthPipes: (WaterfallsPipelineTriplet | null)[] = [null, null, null, null];
+  readonly #roDepthPending: boolean[] = [false, false, false, false];
   #lastHasAtmos = true;
 
   #ribbonVbo: GPUBuffer | null = null;
@@ -255,9 +263,18 @@ export class WaterfallsPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'waterfalls',
     colorAttachments: [this.#colorAttachment],
+  };
+  readonly #roDepthPassDesc: GPURenderPassDescriptor = {
+    label: 'waterfalls',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
   };
 
   #drawnRibbons = 0;
@@ -513,13 +530,11 @@ export class WaterfallsPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
-    const t0 = performance.now();
     const device = this.#device;
     const ribbonPipe = this.#ribbonPipeline;
     const volumePipe = this.#volumePipeline;
     const billboardPipe = this.#billboardPipeline;
     if (!device || !ribbonPipe || !volumePipe || !billboardPipe) {
-      this.#lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -528,7 +543,6 @@ export class WaterfallsPass implements RenderPass {
       this.#drawnRibbons = 0;
       this.#drawnBillboards = 0;
       this.#drawnVolumes = 0;
-      this.#lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -551,7 +565,6 @@ export class WaterfallsPass implements RenderPass {
       this.#drawnRibbons = 0;
       this.#drawnBillboards = 0;
       this.#drawnVolumes = 0;
-      this.#lastEncodeCpuMs = performance.now() - t0;
       return;
     }
     const R = Math.max(1000, ring.radiusM);
@@ -598,7 +611,6 @@ export class WaterfallsPass implements RenderPass {
       this.#drawnRibbons = 0;
       this.#drawnBillboards = 0;
       this.#drawnVolumes = 0;
-      this.#lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -610,7 +622,13 @@ export class WaterfallsPass implements RenderPass {
       this.#drawnRibbons = 0;
       this.#drawnBillboards = 0;
       this.#drawnVolumes = 0;
-      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    if (!ctx.frameUniforms || !ctx.depthView) {
+      this.#drawnRibbons = 0;
+      this.#drawnBillboards = 0;
+      this.#drawnVolumes = 0;
       return;
     }
 
@@ -619,7 +637,6 @@ export class WaterfallsPass implements RenderPass {
       this.#drawnRibbons = 0;
       this.#drawnBillboards = 0;
       this.#drawnVolumes = 0;
-      this.#lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -707,67 +724,113 @@ export class WaterfallsPass implements RenderPass {
 
     const sunLit = this.#anyDrawnFeatureSunLit(ctx, ribbonCount, timeS);
     const specKey = (this.#lastHasAtmos ? 2 : 0) | (sunLit ? 1 : 0);
-    let activeTriplet = this.#specPipes[specKey];
-    if (!activeTriplet) {
-      if (!this.#specPending[specKey]) {
-        this.#warmSpecTriplet(specKey, this.#lastHasAtmos, sunLit);
-      }
-      activeTriplet = this.#baseTriplet;
-    }
-    const activeRibbonPipe = activeTriplet ? activeTriplet.ribbon : ribbonPipe;
-    const activeVolumePipe = activeTriplet ? activeTriplet.volume : volumePipe;
-    const activeBillboardPipe = activeTriplet ? activeTriplet.billboard : billboardPipe;
-
-    // Coalesce into the open depthless post-opaque TBDR pass (Water -> Atmo -> Waterfalls -> Clouds, #1147).
     const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && !shared.hasDepth) {
-      const tW = ctx.targets?.internalWidth;
-      const tH = ctx.targets?.internalHeight;
-      const rawW = tW !== undefined && Number.isFinite(tW) && tW >= 1 ? tW : widthPx;
-      const rawH = tH !== undefined && Number.isFinite(tH) && tH >= 1 ? tH : heightPx;
-      const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-      if (fbW > 0 && fbH > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, fbW, fbH);
-        }
+    const isDepthlessShared = Boolean(shared && !shared.hasDepth);
+    const isRoDepthShared = Boolean(shared?.hasDepth && shared.hasReadOnlyDepth === true);
+
+    let roTriplet: WaterfallsPipelineTriplet | null = null;
+    if (!isDepthlessShared) {
+      roTriplet = this.#roDepthPipes[specKey] ?? null;
+      if (!roTriplet && !this.#roDepthPending[specKey]) {
+        this.#warmRoDepthTriplet(specKey, this.#lastHasAtmos, sunLit);
       }
+    }
+
+    let activeTriplet: WaterfallsPipelineTriplet | null = null;
+    if (isDepthlessShared) {
+      activeTriplet = this.#specPipes[specKey] ?? null;
+      if (!activeTriplet) {
+        if (!this.#specPending[specKey]) {
+          this.#warmSpecTriplet(specKey, this.#lastHasAtmos, sunLit);
+        }
+        activeTriplet = this.#baseTriplet;
+      }
+    } else if (!roTriplet) {
+      activeTriplet = this.#specPipes[specKey] ?? this.#baseTriplet;
+    }
+
+    // Coalesce into an open depthless or read-only-depth TBDR pass (Water -> Atmo -> Waterfalls -> Clouds, #1147).
+    if (isDepthlessShared && shared) {
+      applySharedColorViewport(
+        shared.encoder,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        widthPx,
+        heightPx,
+      );
       this.#drawIntoPass(
         shared.encoder,
-        activeRibbonPipe,
-        activeVolumePipe,
-        activeBillboardPipe,
+        activeTriplet ? activeTriplet.ribbon : ribbonPipe,
+        activeTriplet ? activeTriplet.volume : volumePipe,
+        activeTriplet ? activeTriplet.billboard : billboardPipe,
+        ribbonCount,
+        volumeCount,
+        billboardCount,
+      );
+    } else if (isRoDepthShared && shared && roTriplet) {
+      applySharedColorViewport(
+        shared.encoder,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        widthPx,
+        heightPx,
+      );
+      this.#drawIntoPass(
+        shared.encoder,
+        roTriplet.ribbon,
+        roTriplet.volume,
+        roTriplet.billboard,
         ribbonCount,
         volumeCount,
         billboardCount,
       );
     } else {
+      if (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function') {
+        this.#drawnRibbons = 0;
+        this.#drawnBillboards = 0;
+        this.#drawnVolumes = 0;
+        return;
+      }
+      const useRoDepthStandalone = roTriplet !== null;
       let pass: GPURenderPassEncoder | null = null;
       try {
         this.#colorAttachment.view = ctx.colorView;
-        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        if (useRoDepthStandalone) {
+          this.#depthAttachment.view = ctx.depthView;
+        }
+        pass = ctx.encoder.beginRenderPass(
+          useRoDepthStandalone ? this.#roDepthPassDesc : this.#passDesc,
+        );
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          widthPx,
+          heightPx,
+        );
+        const drawTriplet = useRoDepthStandalone ? roTriplet : activeTriplet;
         this.#drawIntoPass(
           pass,
-          activeRibbonPipe,
-          activeVolumePipe,
-          activeBillboardPipe,
+          drawTriplet ? drawTriplet.ribbon : ribbonPipe,
+          drawTriplet ? drawTriplet.volume : volumePipe,
+          drawTriplet ? drawTriplet.billboard : billboardPipe,
           ribbonCount,
           volumeCount,
           billboardCount,
         );
       } finally {
-        pass?.end();
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
     }
 
     this.#drawnRibbons = ribbonCount;
     this.#drawnVolumes = volumeCount;
     this.#drawnBillboards = billboardCount;
-    this.#lastEncodeCpuMs = performance.now() - t0;
   }
 
   #anyDrawnFeatureSunLit(ctx: FrameContext, ribbonCount: number, timeS: number): boolean {
@@ -852,6 +915,80 @@ export class WaterfallsPass implements RenderPass {
       })
       .catch(() => {
         if (this.#initToken === token) this.#specPending[specKey] = false;
+      });
+  }
+
+  #warmRoDepthTriplet(specKey: number, hasAtmos: boolean, sunLit: boolean): void {
+    const device = this.#device;
+    const pipeLayout = this.#pipeLayout;
+    const module = this.#shaderModule;
+    if (!device || !pipeLayout || !module) return;
+    this.#roDepthPending[specKey] = true;
+    const token = this.#initToken;
+    const vertConsts = { WF_HAS_ATMOS: hasAtmos ? 1 : 0 };
+    const fragConsts = { WF_HAS_DEPTH: 1, WF_SUN_LIT: sunLit ? 1 : 0, WF_HW_DEPTH: 1 };
+    Promise.all([
+      device.createRenderPipelineAsync({
+        label: 'waterfalls.ribbon.ro-depth',
+        layout: pipeLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsRibbon',
+          buffers: [WATERFALL_VERTEX_LAYOUT],
+          constants: vertConsts,
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsRibbon',
+          targets: [WATERFALL_TARGET_STATE],
+          constants: fragConsts,
+        },
+        primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
+        depthStencil: WATERFALL_RO_DEPTH_STATE,
+      }),
+      device.createRenderPipelineAsync({
+        label: 'waterfalls.volume.ro-depth',
+        layout: pipeLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsVolume',
+          buffers: [WATERFALL_VERTEX_LAYOUT],
+          constants: vertConsts,
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsVolume',
+          targets: [WATERFALL_TARGET_STATE],
+          constants: fragConsts,
+        },
+        primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'front' },
+        depthStencil: WATERFALL_RO_DEPTH_STATE,
+      }),
+      device.createRenderPipelineAsync({
+        label: 'waterfalls.billboard.ro-depth',
+        layout: pipeLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsBillboard',
+          buffers: [WATERFALL_VERTEX_LAYOUT],
+          constants: vertConsts,
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsBillboard',
+          targets: [WATERFALL_TARGET_STATE],
+          constants: fragConsts,
+        },
+        primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
+        depthStencil: WATERFALL_RO_DEPTH_STATE,
+      }),
+    ])
+      .then(([ribbon, volume, billboard]) => {
+        if (this.#initToken !== token) return;
+        this.#roDepthPipes[specKey] = { ribbon, volume, billboard };
+      })
+      .catch(() => {
+        if (this.#initToken === token) this.#roDepthPending[specKey] = false;
       });
   }
 
@@ -1076,12 +1213,15 @@ export class WaterfallsPass implements RenderPass {
     for (let i = 0; i < 4; i++) {
       this.#specPipes[i] = null;
       this.#specPending[i] = false;
+      this.#roDepthPipes[i] = null;
+      this.#roDepthPending[i] = false;
     }
     this.#lastHasAtmos = true;
     this.#bindGroup = null;
     this.#boundUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#drawnRibbons = 0;
     this.#drawnBillboards = 0;
     this.#drawnVolumes = 0;

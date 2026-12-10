@@ -85,6 +85,7 @@ alias wf16 = f32;
 alias wf16v2 = vec2<f32>;
 
 override WF_HAS_DEPTH: bool = true;
+override WF_HW_DEPTH: bool = false;
 override WF_HAS_ATMOS: bool = true;
 override WF_SUN_LIT: bool = true;
 
@@ -453,9 +454,12 @@ fn vsRibbon(in: RibbonVIn, @builtin(instance_index) instIdx: u32) -> RibbonVOut 
 fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
   let opacityScale = in.meta0.x;
   if (opacityScale <= 0.003) {
-    discard;
+    if (!WF_HW_DEPTH) {
+      discard;
+    }
+    return vec4<f32>(0.0);
   }
-  if (occludedBySceneDepth(in.pos.xy, in.pos.z)) {
+  if (!WF_HW_DEPTH && occludedBySceneDepth(in.pos.xy, in.pos.z)) {
     discard;
   }
   let uNorm = in.uvInfo.x;
@@ -480,7 +484,10 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
   if (isDry) {
     let a = smoothstep(0.0, 0.25, edgeTaper) * opacityScale * 0.85;
     if (a <= 0.003) {
-      discard;
+      if (!WF_HW_DEPTH) {
+        discard;
+      }
+      return vec4<f32>(0.0);
     }
     let stain = fbm2W(vec2<f32>(uNorm * 8.0, vNorm * 22.0));
     let rockCol = mix(vec3<f32>(0.13, 0.14, 0.15), vec3<f32>(0.24, 0.22, 0.2), stain);
@@ -566,7 +573,10 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
   let bottomBlend = select(1.0, 1.0 - smoothstep(0.86, 1.0, vNorm) * 0.55, !isRim);
   let alpha = clamp(coreAlpha * edgeAlpha * bottomBlend * opacityScale, 0.0, 0.96);
   if (alpha <= 0.003) {
-    discard;
+    if (!WF_HW_DEPTH) {
+      discard;
+    }
+    return vec4<f32>(0.0);
   }
 
   let outRgb = (surfaceLit * in.atmos.w + in.atmos.xyz) * alpha;
@@ -673,7 +683,7 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
   let tNear = max(0.0, max(tMin3.x, max(tMin3.y, tMin3.z)));
   let tExit = min(tMax3.x, min(tMax3.y, tMax3.z));
   if (tExit <= tNear + 0.05) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let rawD = sampleDepthRaw(in.pos.xy);
@@ -681,36 +691,11 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
   let sceneDistM = select(1e20, readSceneDistFromRaw(rawD, rd), hasSceneDepth);
   let tFar = min(tExit, sceneDistM);
   if (tFar <= tNear + 0.05) {
-    discard;
+    return vec4<f32>(0.0);
   }
-
-  let stepCount = i32(in.axisZAndSteps.w);
-  let dt = (tFar - tNear) / in.axisZAndSteps.w;
-  let jitterPhase = select(frame.time.z, 0.0, wf.camForward.w > 0.5);
-  let jitter = ignNoise(in.pos.xy, jitterPhase);
-
-  let sunVis = in.sunDirAndVis.w;
-  let sunDir = in.sunDirAndVis.xyz;
-  var phase: f32 = 0.0;
-  var rainbowRgb = vec3<f32>(0.0);
-  var warmRim = vec3<f32>(0.0);
-  if (WF_SUN_LIT && sunVis > 1e-4) {
-    let sunCos = dot(rd, sunDir);
-    phase = 0.58 * hgPhaseW(sunCos, 0.56) + 0.42 * hgPhaseW(sunCos, -0.18);
-    rainbowRgb = evalMistRainbow(rd, sunDir, sunVis) * wf.starAndGain.xyz * (0.48 * wf.starAndGain.w);
-    warmRim = evalWarmMistRim(rd, sunDir, sunVis, wf.sunInfo.y) * wf.starAndGain.xyz * (0.28 * wf.starAndGain.w);
-  }
-  let mistBaseCol = in.mistStarAndIsRim.xyz * (0.72 + phase * 2.4) + in.mistSkyAndTime.xyz + warmRim + rainbowRgb;
-
-  let densityScale = in.roLocalAndDensity.w;
-  let stepTauScale = in.axisXAndStepTau.w * dt;
-  let invSoftDepth = in.axisYAndSoftInv.w;
-  let isRim = in.mistStarAndIsRim.w > 0.5;
-  let timeScroll = in.mistSkyAndTime.w;
-  let windShift16 = in.windShift16;
 
   // Tightly bound active step indices to the inscribed mist cylinder (`r^2 < 0.8836, |z| < 0.96`)
-  // while keeping exact `dt` and `jitter` sample phases.
+  // before jitter/lighting so missed corners return early and lighting registers stay free in the loop.
   let aXY = dot(rdLocal.xy, rdLocal.xy);
   let bXY = dot(roLocal.xy, rdLocal.xy);
   let cXY = dot(roLocal.xy, roLocal.xy) - 0.8836;
@@ -719,30 +704,41 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
   if (aXY > 1e-12) {
     let discXY = bXY * bXY - aXY * cXY;
     if (discXY <= 0.0) {
-      discard;
+      return vec4<f32>(0.0);
     }
     let sDisc = sqrt(discXY);
     let invAXY = 1.0 / aXY;
     tActStart = max(tActStart, (-bXY - sDisc) * invAXY);
     tActEnd = min(tActEnd, (-bXY + sDisc) * invAXY);
   } else if (cXY >= 0.0) {
-    discard;
+    return vec4<f32>(0.0);
   }
   let tz0 = (-0.96 - roLocal.z) * invRd.z;
   let tz1 = (0.96 - roLocal.z) * invRd.z;
   tActStart = max(tActStart, min(tz0, tz1));
   tActEnd = min(tActEnd, max(tz0, tz1));
   if (tActEnd <= tActStart) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
+  let stepCount = i32(in.axisZAndSteps.w);
+  let dt = (tFar - tNear) / in.axisZAndSteps.w;
+  let jitterPhase = select(frame.time.z, 0.0, wf.camForward.w > 0.5);
+  let jitter = ignNoise(in.pos.xy, jitterPhase);
   let tBase = tNear + jitter * dt;
   let invDt = 1.0 / max(dt, 1e-9);
   let iStart = max(0, i32(ceil((tActStart - tBase) * invDt - 1e-5)));
   let iEnd = min(stepCount - 1, i32(floor((tActEnd - tBase) * invDt + 1e-5)));
   if (iEnd < iStart) {
-    discard;
+    return vec4<f32>(0.0);
   }
+
+  let densityScale = in.roLocalAndDensity.w;
+  let stepTauScale = in.axisXAndStepTau.w * dt;
+  let invSoftDepth = in.axisYAndSoftInv.w;
+  let isRim = in.mistStarAndIsRim.w > 0.5;
+  let timeScroll = in.mistSkyAndTime.w;
+  let windShift16 = in.windShift16;
 
   var stepTAcc = tBase + f32(iStart) * dt;
   var stepPos = roLocal + rdLocal * stepTAcc;
@@ -780,7 +776,7 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
     if (isRim) {
       verticalShape = 1.0 - smoothstep(0.25, 0.96, abs(q.z));
     } else {
-      verticalShape = exp(-max(0.0, q.z + 0.45) * 1.4) *
+      verticalShape = exp2(-max(0.0, q.z + 0.45) * 2.01977306) *
         smoothstep(-0.96, -0.42, q.z) *
         (1.0 - smoothstep(0.35, 0.96, q.z));
     }
@@ -803,7 +799,7 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
     }
 
     let stepTau = density * stepTauScale;
-    let stepT = exp(-stepTau);
+    let stepT = exp2(-stepTau * 1.44269504);
     let depthWeight = select(clamp(curDepthRamp, 0.0, 1.0), 1.0, noDepthClamp);
     let scatterWt = transmittance * (1.0 - stepT) * depthWeight;
     accumWeight = accumWeight + scatterWt * (1.02 + 0.20 * q.z);
@@ -812,8 +808,20 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
 
   let alpha = clamp(1.0 - transmittance, 0.0, 0.92);
   if (alpha <= 0.003) {
-    discard;
+    return vec4<f32>(0.0);
   }
+  let sunVis = in.sunDirAndVis.w;
+  let sunDir = in.sunDirAndVis.xyz;
+  var phase: f32 = 0.0;
+  var rainbowRgb = vec3<f32>(0.0);
+  var warmRim = vec3<f32>(0.0);
+  if (WF_SUN_LIT && sunVis > 1e-4) {
+    let sunCos = dot(rd, sunDir);
+    phase = 0.58 * hgPhaseW(sunCos, 0.56) + 0.42 * hgPhaseW(sunCos, -0.18);
+    rainbowRgb = evalMistRainbow(rd, sunDir, sunVis) * wf.starAndGain.xyz * (0.48 * wf.starAndGain.w);
+    warmRim = evalWarmMistRim(rd, sunDir, sunVis, wf.sunInfo.y) * wf.starAndGain.xyz * (0.28 * wf.starAndGain.w);
+  }
+  let mistBaseCol = in.mistStarAndIsRim.xyz * (0.72 + phase * 2.4) + in.mistSkyAndTime.xyz + warmRim + rainbowRgb;
   let accumLight = mistBaseCol * accumWeight;
   return vec4<f32>(accumLight * in.atmos.w + in.atmos.xyz * alpha, alpha);
 }
@@ -899,19 +907,28 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
   let p = in.localAndDrift.xy;
   let r2 = dot(p, p);
   if (r2 >= 1.0) {
-    discard;
+    if (!WF_HW_DEPTH) {
+      discard;
+    }
+    return vec4<f32>(0.0);
   }
 
   let radialMask = 1.0 - r2;
   let softRadial = radialMask * radialMask;
   let maxAlphaScale = in.metaMaxDepthSun.x;
   if (softRadial * maxAlphaScale <= 0.003) {
-    discard;
+    if (!WF_HW_DEPTH) {
+      discard;
+    }
+    return vec4<f32>(0.0);
   }
 
-  let rawD = sampleDepthRaw(in.pos.xy);
-  if (rawD >= 0.0 && in.pos.z <= rawD) {
-    discard;
+  var rawD: f32 = -1.0;
+  if (!WF_HW_DEPTH) {
+    rawD = sampleDepthRaw(in.pos.xy);
+    if (rawD >= 0.0 && in.pos.z <= rawD) {
+      discard;
+    }
   }
 
   let cloudBase = fbm2W(in.localAndDrift.zw);
@@ -920,7 +937,13 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
   let density = softRadial * smoothstep(0.12, 0.86, cloudTex);
   let preAlpha = density * maxAlphaScale;
   if (preAlpha <= 0.003) {
-    discard;
+    if (!WF_HW_DEPTH) {
+      discard;
+    }
+    return vec4<f32>(0.0);
+  }
+  if (WF_HW_DEPTH) {
+    rawD = sampleDepthRaw(in.pos.xy);
   }
 
   let sunVis = in.metaMaxDepthSun.z;
@@ -938,7 +961,10 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
   }
   let alpha = clamp(preAlpha * softFade, 0.0, 0.88);
   if (alpha <= 0.003) {
-    discard;
+    if (!WF_HW_DEPTH) {
+      discard;
+    }
+    return vec4<f32>(0.0);
   }
 
   var phase: f32 = 0.0;
