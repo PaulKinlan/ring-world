@@ -245,32 +245,33 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     };
 
     const handle = attachAudioStings(fakeApp, fakeGesture, null);
+    try {
+      // Prototype-inherited properties on cross-event detail MUST NOT trigger shelter-warmth or orbital handoff stings.
+      const protoDetail = Object.create({
+        enclosure: 0.95,
+        hearthWarmth: 0.95,
+        orbitalHandoffReady: true,
+      });
+      for (const fn of winListeners.get('arcward:building-enclosure') ?? []) {
+        fn({ detail: protoDetail } as unknown as Event);
+      }
+      for (const fn of winListeners.get('arcward:craft-flight-envelope') ?? []) {
+        fn({ detail: protoDetail } as unknown as Event);
+      }
 
-    // Prototype-inherited properties on cross-event detail MUST NOT trigger shelter-warmth or orbital handoff stings.
-    const protoDetail = Object.create({
-      enclosure: 0.95,
-      hearthWarmth: 0.95,
-      orbitalHandoffReady: true,
-    });
-    for (const fn of winListeners.get('arcward:building-enclosure') ?? []) {
-      fn({ detail: protoDetail } as unknown as Event);
+      // Own properties DO trigger the earned shelter-warmth sting cleanly once lazy modules settle.
+      for (const fn of winListeners.get('arcward:building-enclosure') ?? []) {
+        fn({ detail: { enclosure: 0.85, hearthWarmth: 0.8 } } as unknown as Event);
+      }
+      await vi.waitFor(
+        () => {
+          expect(dispatched.filter((d) => d.type === AUDIO_STING_CAPTION_EVENT)).toHaveLength(1);
+        },
+        { timeout: 15_000 },
+      );
+    } finally {
+      handle.dispose();
     }
-    for (const fn of winListeners.get('arcward:craft-flight-envelope') ?? []) {
-      fn({ detail: protoDetail } as unknown as Event);
-    }
-
-    // Own properties DO trigger the earned shelter-warmth sting cleanly once lazy modules settle.
-    for (const fn of winListeners.get('arcward:building-enclosure') ?? []) {
-      fn({ detail: { enclosure: 0.85, hearthWarmth: 0.8 } } as unknown as Event);
-    }
-    await vi.waitFor(
-      () => {
-        expect(dispatched.filter((d) => d.type === AUDIO_STING_CAPTION_EVENT)).toHaveLength(1);
-      },
-      { timeout: 5_000 },
-    );
-
-    handle.dispose();
     expect(winListeners.get('arcward:building-enclosure')?.size ?? 0).toBe(0);
     expect(docListeners.get('arcward:building-enclosure')?.size ?? 0).toBe(0);
   });

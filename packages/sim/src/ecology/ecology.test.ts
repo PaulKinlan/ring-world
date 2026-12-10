@@ -595,4 +595,48 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
       expect(sb?.dominantSlot[1]).toBe(-1);
     }
   });
+
+  it('computes deterministic seed migration bias, biomass/damage gradients, and biome microclimate fields', () => {
+    const baseSpec = ringSpecFromName('amber-arc').spec;
+    const ringA = { ...baseSpec, seed: 0x71001n };
+    const ringB = { ...baseSpec, seed: 0x9e377n };
+    const wA = createWorld([ECOLOGY_SIM_FLAG]);
+    const wB = createWorld([ECOLOGY_SIM_FLAG]);
+    setRing(wA, ringA, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    setRing(wB, ringB, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    stepEcologySim(wA);
+    stepEcologySim(wB);
+
+    const gridA = getEcologyGrid(wA);
+    const gridB = getEcologyGrid(wB);
+    expect(gridA).not.toBeNull();
+    expect(gridB).not.toBeNull();
+    if (!gridA || !gridB) return;
+
+    const sA = getLocalEcologySample(wA);
+    const sB = getLocalEcologySample(wB);
+    expect(sA).not.toBeNull();
+    expect(sB).not.toBeNull();
+    if (!sA || !sB) return;
+
+    expect(Number.isFinite(sA.biomeTempC)).toBe(true);
+    expect(sA.biomeWetness >= 0 && sA.biomeWetness <= 1).toBe(true);
+    expect(Math.abs(sA.seedMigrationBiasRad)).toBeLessThanOrEqual(0.55);
+    expect(Math.abs(sB.seedMigrationBiasRad)).toBeLessThanOrEqual(0.55);
+    expect(sA.seedMigrationBiasRad).not.toBeCloseTo(sB.seedMigrationBiasRad, 4);
+
+    // Damage the spinward neighbor (+1 col) and verify migrationGradS steers west (-s) away from damage.
+    const { cols, rows } = gridA.layout;
+    const midRow = Math.floor(rows / 2);
+    const westCol = floorMod(0 - 1, cols);
+    const eastCol = floorMod(0 + 1, cols);
+    queueEcologyDelta(wA, westCol, midRow, 0, 12_000);
+    queueEcologyDamage(wA, eastCol, midRow, 55_000);
+    stepEcologySim(wA);
+
+    const afterGrad = sampleLocalEcologyAt(wA, { ts0: 0, s: 0, u: 0, h: 0 });
+    expect(afterGrad).not.toBeNull();
+    expect(afterGrad?.migrationGradS ?? 0).toBeLessThan(0);
+    expect(Math.abs(afterGrad?.migrationGradU ?? 0)).toBeLessThanOrEqual(1);
+  });
 });
