@@ -54,6 +54,7 @@ export function buildParhelicCircleShaderWgsl(useF16 = false): string {
 export const flag = PARHELIC_CIRCLE_FLAG;
 export { PARHELIC_CIRCLE_PASS_ORDER };
 export const PARHELIC_CIRCLE_SHADER_WGSL = buildParhelicCircleShaderWgsl(false);
+export const PARHELIC_CIRCLE_SHADER_F16_WGSL = buildParhelicCircleShaderWgsl(true);
 
 export interface ParhelicCirclePassOptions {
   readonly active?: boolean;
@@ -88,6 +89,13 @@ export class ParhelicCirclePass implements RenderPass {
     sinSunElev: 0,
   };
   readonly #uniforms = new Float32Array(PARHELIC_CIRCLE_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    PARHELIC_CIRCLE_UNIFORM_FLOATS,
+  );
+  readonly #uploadedUniforms = new Uint32Array(PARHELIC_CIRCLE_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -100,6 +108,7 @@ export class ParhelicCirclePass implements RenderPass {
   lastStrength = 0;
   lastSunElevRad = 0;
   lastSkipReason: ParhelicCircleSkipReason = 'uninitialized';
+  lastUploadedBytes = 0;
 
   constructor(opts: ParhelicCirclePassOptions = {}) {
     this.#active = opts.active ?? true;
@@ -139,11 +148,7 @@ export class ParhelicCirclePass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
-    const module = device.createShaderModule({
-      label: useF16 ? 'parhelic-circle-f16' : 'parhelic-circle-f32',
-      code: buildParhelicCircleShaderWgsl(useF16),
-    });
+    const wantsF16 = Boolean(device.features?.has?.('shader-f16'));
 
     const layout = device.createBindGroupLayout({
       label: 'parhelic-circle',
@@ -160,53 +165,80 @@ export class ParhelicCirclePass implements RenderPass {
         },
       ],
     });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
 
-    const fragmentState: GPUFragmentState = {
-      module,
-      entryPoint: 'fs',
-      targets: [
-        {
-          format: SCENE_COLOR_FORMAT,
-          blend: {
-            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    const createPipe = (desc: GPURenderPipelineDescriptor) => {
+      if (typeof device.createRenderPipelineAsync === 'function') {
+        return device.createRenderPipelineAsync(desc).catch((err) => {
+          if (typeof device.createRenderPipeline === 'function') {
+            return device.createRenderPipeline(desc);
+          }
+          throw err;
+        });
+      }
+      return Promise.resolve(device.createRenderPipeline(desc));
+    };
+
+    const buildPair = async (useF16: boolean) => {
+      const module = device.createShaderModule({
+        label: useF16 ? 'parhelic-circle-f16' : 'parhelic-circle-f32',
+        code: useF16 ? PARHELIC_CIRCLE_SHADER_F16_WGSL : PARHELIC_CIRCLE_SHADER_WGSL,
+      });
+      const fragmentState: GPUFragmentState = {
+        module,
+        entryPoint: 'fs',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
           },
+        ],
+      };
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'parhelic-circle',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: fragmentState,
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
+      const depthless = await createPipe(pipelineDesc);
+      if (this.#initToken !== token) return null;
+
+      const roDesc: GPURenderPipelineDescriptor = {
+        ...pipelineDesc,
+        label: 'parhelic-circle (ro-depth)',
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
         },
-      ],
+        fragment: {
+          ...fragmentState,
+          constants: { PC_HW_DEPTH: 1 },
+        },
+      };
+      const readOnlyDepth = await createPipe(roDesc);
+      if (this.#initToken !== token) return null;
+      return { depthless, readOnlyDepth };
     };
 
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'parhelic-circle',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: fragmentState,
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    };
-
-    const depthless =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(pipelineDesc)
-        : device.createRenderPipeline(pipelineDesc);
-    if (this.#initToken !== token) return;
-
-    const roDesc: GPURenderPipelineDescriptor = {
-      ...pipelineDesc,
-      label: 'parhelic-circle (ro-depth)',
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-      fragment: {
-        ...fragmentState,
-        constants: { PC_HW_DEPTH: 1 },
-      },
-    };
-    const readOnlyDepth =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(roDesc)
-        : device.createRenderPipeline(roDesc);
-    if (this.#initToken !== token) return;
+    let usedF16 = wantsF16;
+    let pair: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+    if (wantsF16) {
+      try {
+        pair = await buildPair(true);
+      } catch {
+        if (this.#initToken !== token) return;
+        usedF16 = false;
+        pair = await buildPair(false);
+      }
+    } else {
+      pair = await buildPair(false);
+    }
+    if (!pair || this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
@@ -229,9 +261,11 @@ export class ParhelicCirclePass implements RenderPass {
     this.#device = device;
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
-    this.#pipeline = depthless;
-    this.#readOnlyDepthPipeline = readOnlyDepth;
-    this.#usedF16 = useF16;
+    this.#hasUploadedUniforms = false;
+    this.#pipeline = pair.depthless;
+    this.#readOnlyDepthPipeline = pair.readOnlyDepth;
+    this.#usedF16 = usedF16;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'ok';
   }
 
@@ -244,26 +278,33 @@ export class ParhelicCirclePass implements RenderPass {
     this.lastCoalesced = false;
     this.lastStrength = 0;
     this.lastSunElevRad = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuffer = this.#uniformBuffer;
     const ring = (ctx as { ring?: RingSpec }).ring ?? this.#ring;
+    const hifi = ctx as HifiFrameContext;
+    const shared = hifi?.sharedColorPass;
+    const sharedPipe = pipeline
+      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
+      : null;
+    const canCoalesce = Boolean(shared && sharedPipe);
     if (
       !device ||
       !pipeline ||
       !uniformBuffer ||
+      !this.#layout ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!canCoalesce &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifi = ctx as HifiFrameContext;
     const targets = hifi.targets;
     const targetW = targets?.internalWidth;
     const targetH = targets?.internalHeight;
@@ -293,14 +334,26 @@ export class ParhelicCirclePass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < PARHELIC_CIRCLE_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#uploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+      this.#uploadedUniforms.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = PARHELIC_CIRCLE_UNIFORM_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundDepthView !== ctx.depthView) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'parhelic-circle',
-        layout,
+        layout: this.#layout,
         entries: [
           { binding: 0, resource: { buffer: uniformBuffer } },
           { binding: 1, resource: ctx.depthView },
@@ -309,9 +362,7 @@ export class ParhelicCirclePass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifi.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    if (canCoalesce && shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
@@ -320,11 +371,6 @@ export class ParhelicCirclePass implements RenderPass {
       this.lastCoalesced = true;
       this.lastStrength = packed.strength;
       this.lastSkipReason = 'ok';
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -353,6 +399,7 @@ export class ParhelicCirclePass implements RenderPass {
     const uniformBuffer = this.#uniformBuffer;
     this.#initToken++;
     this.#uniformBuffer = null;
+    this.#hasUploadedUniforms = false;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
     this.#layout = null;
@@ -366,6 +413,7 @@ export class ParhelicCirclePass implements RenderPass {
     this.lastCoalesced = false;
     this.lastStrength = 0;
     this.lastSunElevRad = 0;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
   }

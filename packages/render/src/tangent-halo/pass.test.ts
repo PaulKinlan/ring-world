@@ -10,7 +10,9 @@ import {
   createTangentHaloScratch,
   isTangentHaloInFrustum,
   packTangentHaloInto,
+  tangentHaloOneillBandPairCount,
   tangentHaloWindowMask,
+  wrapTangentHaloAbsS,
 } from './model.ts';
 import {
   createTangentHaloPass,
@@ -19,7 +21,12 @@ import {
   TANGENT_HALO_SHADER_F16_WGSL,
   TANGENT_HALO_SHADER_WGSL,
 } from './pass.ts';
-import { TANGENT_HALO_FLAG, TANGENT_HALO_MAX_HDR, TANGENT_HALO_UNIFORM_FLOATS } from './types.ts';
+import {
+  TANGENT_HALO_FLAG,
+  TANGENT_HALO_MAX_HDR,
+  TANGENT_HALO_UNIFORM_BYTES,
+  TANGENT_HALO_UNIFORM_FLOATS,
+} from './types.ts';
 
 function openRingSpec(atmosDensity = 1.0, overrides: Partial<RingSpec> = {}): RingSpec {
   const base = debugRing();
@@ -549,6 +556,91 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
     expect(pass.lastCoalesced).toBe(false);
     expect(dlUsed[0]).toBe(pipelines[0]);
 
+    pass.destroy();
+  });
+
+  it('enforces hue-preserving Metal-3 WGSL, Option B defaulted-bands parity, overflow-safe wrap, f16->f32 fallback & 0-byte uniform dedup', async () => {
+    for (const src of [TANGENT_HALO_SHADER_WGSL, TANGENT_HALO_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\bdiscard\b/i);
+      expect(src).toContain('clampTangentHaloHdr');
+      expect(src).toContain('inverseSqrt(rayLenSq)');
+      expect(src).not.toContain('select(0.0, 2.0, depthTexMissing)');
+    }
+
+    const open = openRingSpec(1.0);
+    expect(tangentHaloOneillBandPairCount(open)).toBe(0);
+    expect(tangentHaloOneillBandPairCount(islandThreeRing(1))).toBe(0);
+    expect(tangentHaloOneillBandPairCount(islandThreeRing(6))).toBe(3);
+    expect(
+      tangentHaloOneillBandPairCount({
+        ...islandThreeRing(6),
+        bands: undefined,
+        generator: ' ONeill-Banded-V1 ',
+      }),
+    ).toBe(3);
+
+    const wrapped = wrapTangentHaloAbsS({ ts0: 1e305, s: 23 }, open.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(open.circumferenceM);
+
+    // f16 -> f32 compile fallback + coalesced draw without standalone colorView/encoder + 0-byte uniform dedup.
+    let writeCalls = 0;
+    let firstPipeFail = true;
+    const fbDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        if (firstPipeFail) {
+          firstPipeFail = false;
+          throw new Error('f16 fail');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer: () => {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createTangentHaloPass({ reducedMotion: true });
+    await pass.init(fbDevice);
+    expect(pass.usingF16).toBe(false);
+    pass.setRing(islandThreeRing(6));
+    pass.setDebugOverride({ sunElevRad: 0.25, sunAzimuthRad: 0, sunVisible: 0.9 });
+
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const coalescedOnlyCtx = {
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      view: baseView({ timeS: 10 }),
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: false },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(TANGENT_HALO_UNIFORM_BYTES);
+    expect(writeCalls).toBe(1);
+
+    pass.encode({ ...coalescedOnlyCtx, timeS: 90, view: baseView({ timeS: 90 }) } as never);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(1);
     pass.destroy();
   });
 });

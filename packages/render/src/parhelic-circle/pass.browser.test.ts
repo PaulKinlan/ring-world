@@ -164,6 +164,7 @@ describe('ParhelicCirclePass (WebGPU browser, ?flags=parhelic-circle)', () => {
       const rmB = await captureFrame(renderer);
       expect(sumRgb(rmA.rgba).sum).toBeGreaterThan(8000);
       expect(diffPixels(rmA.rgba, rmB.rgba)).toBe(0);
+      expect(pass.lastUploadedBytes).toBe(0);
       pass.setReducedMotion(false);
 
       // 4. Low-sun & high-sun skips -> 0 draws, 0 px.

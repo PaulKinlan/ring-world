@@ -38,6 +38,18 @@ struct VOut {
 const FB_RING_SEGS: u32 = 48u;
 const FB_TAU: f32 = 6.283185307179586;
 
+// Metal-3 fast-math safe ordered-comparison f32 hue-preserving HDR clamp (zero self-equality).
+fn clampFogBowHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.24, maxHdr, maxHdr > 0.0 && maxHdr <= 1e20);
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb > vec3<f32>(0.0));
+  let bounded = select(vec3<f32>(safeCap), nonNeg, nonNeg <= vec3<f32>(1e20));
+  let clean = select(bounded, rgb, ok);
+  let peak = max(clean.x, max(clean.y, clean.z));
+  let scale = min(1.0, safeCap / max(peak, 1e-5));
+  return clean * scale;
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let quad = vid / 6u;
@@ -61,7 +73,9 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
 
   let a = fb.antiSun.xyz;
   let refV = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(a.z) > 0.9);
-  let t1 = normalize(cross(refV, a));
+  let rawT1 = cross(refV, a);
+  let t1Len2 = dot(rawT1, rawT1);
+  let t1 = select(vec3<f32>(1.0, 0.0, 0.0), rawT1 * inverseSqrt(max(t1Len2, 1e-10)), t1Len2 > 1e-10);
   let t2 = cross(a, t1);
   let skyDir = a * cosT + (t1 * cos(phi) + t2 * sin(phi)) * sinT;
 
@@ -95,12 +109,12 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let strength = fb.antiSun.w;
-  if (strength <= 1e-4) {
+  if (!(strength > 1e-4) || !(strength <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
   let dirLen2 = dot(in.rawDir, in.rawDir);
-  if (dirLen2 <= 1e-12) {
+  if (!(dirLen2 > 1e-12) || !(dirLen2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
   let dir = in.rawDir * inverseSqrt(dirLen2);
@@ -170,7 +184,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     cyanCol * (innerCyan * fb_f(0.40));
 
   let maxHdr = fb.params0.w;
-  let finalRgb =
-    min(vec3<f32>(rgb * (fb_f(strength * 0.28) * distMask * mistMod)), vec3<f32>(maxHdr));
+  let scaled = vec3<f32>(rgb) * f32(fb_f(strength * 0.28) * distMask * mistMod);
+  let finalRgb = clampFogBowHdr(scaled, maxHdr);
   return vec4<f32>(finalRgb, 0.0);
 }
