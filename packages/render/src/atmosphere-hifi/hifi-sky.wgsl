@@ -901,11 +901,18 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
 
   let starRes = hskyEvalStar(dir, tEnd, surfaceCov, hitWall, wallCov, hitRing, bandCov, pixAng, col);
   if (hasNear) {
-    col = starRes.col * starFade * sv.a + sv.rgb + starRes.glare * (0.25 + 0.75 * sv.a);
+    let svRgb = min(select(vec3<f32>(0.0), sv.rgb, sv.rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
+    let svTr = select(1.0, clamp(sv.a, 0.0, 1.0), sv.a >= 0.0);
+    col = starRes.col * starFade * svTr + svRgb + starRes.glare * (0.25 + 0.75 * svTr);
   } else {
     col = starRes.col + starRes.glare;
   }
-  return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
+  // Metal-3-fast-math-safe ordered-comparison NaN strip + hue-preserving 42.0 HDR cap (matching SKY_HDR_CAP).
+  let nonNeg = select(vec3<f32>(0.0), col, col >= vec3<f32>(0.0));
+  let clean = min(nonNeg, vec3<f32>(1e20));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(1.0, 42.0 / max(peak, 1e-4), peak > 42.0);
+  return vec4<f32>(clean * scale, 1.0);
 }
 
 @fragment

@@ -146,16 +146,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   ) {
     let wNorm = sqrt(min(distM * in.nearParams.y, 1.0));
     let zUv = in.nearParams.w + wNorm * in.nearParams.z;
-    let froxel = fvec4(textureSampleLevel(
+    let rawFroxel = textureSampleLevel(
       froxelTex,
       lutSampler,
       vec3<f32>(clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)), zUv),
       0.0,
-    ));
-    return vec4<f32>(
-      vec3<f32>(max(froxel.rgb, fvec3(0.0))),
-      f32(clamp(froxel.a, ff16(0.0), ff16(1.0))),
     );
+    let safeRgb = min(select(vec3<f32>(0.0), rawFroxel.rgb, rawFroxel.rgb >= vec3<f32>(0.0)), vec3<f32>(64.0));
+    let safeTr = select(1.0, clamp(rawFroxel.a, 0.0, 1.0), rawFroxel.a >= 0.0);
+    return vec4<f32>(vec3<f32>(fvec3(safeRgb)), f32(ff16(safeTr)));
   }
 
   let airThicknessM = u.slab0.x;
@@ -232,8 +231,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let hitLight = lightSampleAtVec4x4(u.light0, u.light1, u.light2, u.light3, hitSNorm, hitUNorm);
     let surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(hitLight.sunDirLocal.z, 0.0));
     let farAtmos = skyFarAtmosphere(m2 * u.flags.x, u.cam0.xyz, u.star.xyz * HIFI_INV_SOLAR, surfaceLit);
-    T2 = ff16(farAtmos.transmittance);
-    farScatter = fvec3(farAtmos.inScatter);
+    let safeFarTr = select(1.0, clamp(farAtmos.transmittance, 0.0, 1.0), farAtmos.transmittance >= 0.0);
+    let safeFarRgb = min(select(vec3<f32>(0.0), farAtmos.inScatter, farAtmos.inScatter >= vec3<f32>(0.0)), vec3<f32>(64.0));
+    T2 = ff16(safeFarTr);
+    farScatter = fvec3(safeFarRgb);
   }
 
   var nearTr: ff16 = ff16(1.0);
@@ -242,21 +243,26 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (dNearM <= u.slab1.w) {
       let wNorm = sqrt(min(dNearM * in.nearParams.y, 1.0));
       let zUv = in.nearParams.w + wNorm * in.nearParams.z;
-      let froxel = fvec4(textureSampleLevel(
+      let rawFroxel = textureSampleLevel(
         froxelTex,
         lutSampler,
         vec3<f32>(clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)), zUv),
         0.0,
-      ));
-      nearTr = clamp(froxel.a, ff16(0.0), ff16(1.0));
-      nearScat = max(froxel.rgb, fvec3(0.0));
+      );
+      let safeFroxTr = select(1.0, clamp(rawFroxel.a, 0.0, 1.0), rawFroxel.a >= 0.0);
+      let safeFroxRgb = min(select(vec3<f32>(0.0), rawFroxel.rgb, rawFroxel.rgb >= vec3<f32>(0.0)), vec3<f32>(64.0));
+      nearTr = ff16(safeFroxTr);
+      nearScat = fvec3(safeFroxRgb);
     } else {
       let near = hifiEvalNearAerial(in.uv, dir, dNearM);
-      nearTr = ff16(near.transmittance);
-      nearScat = fvec3(near.inScatter);
+      let safeNearTr = select(1.0, clamp(near.transmittance, 0.0, 1.0), near.transmittance >= 0.0);
+      let safeNearRgb = min(select(vec3<f32>(0.0), near.inScatter, near.inScatter >= vec3<f32>(0.0)), vec3<f32>(64.0));
+      nearTr = ff16(safeNearTr);
+      nearScat = fvec3(safeNearRgb);
     }
   }
-  let totalT = clamp(nearTr * T2, ff16(0.0), ff16(1.0));
-  let totalInScatter = max(farScatter * nearTr + nearScat, fvec3(0.0));
-  return vec4<f32>(vec3<f32>(totalInScatter), f32(totalT));
+  let totalT = select(1.0, clamp(f32(nearTr) * f32(T2), 0.0, 1.0), f32(nearTr) * f32(T2) >= 0.0);
+  let rawTotalRgb = vec3<f32>(farScatter) * f32(nearTr) + vec3<f32>(nearScat);
+  let totalInScatter = min(select(vec3<f32>(0.0), rawTotalRgb, rawTotalRgb >= vec3<f32>(0.0)), vec3<f32>(64.0));
+  return vec4<f32>(totalInScatter, totalT);
 }
