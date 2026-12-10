@@ -27,7 +27,16 @@
 - `pnpm --filter @arcward/tool-bench exec vitest run --repeats 5 src/server.test.ts`: passed (`5/5` tests × 5 repeats in `9.78 s`, `9,404 ms` for prebundled suite)
 - Standalone 5-iteration probe of `startPrebundledBenchServer()`: `build+listen = 1138–1343 ms`, `fetch = 1–10 ms`, `close = 17–23 ms`
 
-## Pending `[gpu-lock]` Verification
+## Live Metal 3 `pnpm bench` Comparison (`ABBA`, `apple · metal-3`, `0` errors/warnings)
 
-- Live paired Metal 3 `pnpm bench great-forest-walk macbook-coastal-high --headless --duration 4` (`origin/main` vs branch `firstFrameMs` + wall-clock timing)
-- `@arcward/tool-bench:test:browser` (`tools/bench/visual/visual.test.ts`) + full `pnpm check` on final commit
+Command: `pnpm bench great-forest-walk macbook-coastal-high --headless --duration 4` (`A` = `origin/main` `452f6e3ad`, `B` = `antigravity/perf-bench-prebundled-server` `e7a07944e`, order `A1 B1 B2 A2`):
+
+| Metric | `origin/main` (`A1`, `A2` -> mean) | Pre-bundled (`B1`, `B2` -> mean) | Delta |
+| --- | --- | --- | --- |
+| `great-forest-walk` `firstFrameMs` | `1,834.1 ms`, `1,664.4 ms` -> **`1,749.2 ms`** | `325.1 ms`, `422.6 ms` -> **`373.9 ms`** | **`-1,375.4 ms` (`-78.6%` / `4.68x` faster)** |
+| `macbook-coastal-high` `firstFrameMs` | `789.1 ms`, `894.3 ms` -> **`841.7 ms`** | `229.4 ms`, `314.2 ms` -> **`271.8 ms`** | **`-569.9 ms` (`-67.7%` / `3.10x` faster)** |
+| Total 2-scene wall-clock | `14.791 s`, `14.346 s` -> **`14.569 s`** | `14.290 s`, `14.311 s` -> **`14.300 s`** | **`-0.269 s`** (one-time `~1.2 s` build overlaps `chromium.launch` and pays back by scene 2) |
+
+## Full Check (`[gpu-lock]`)
+
+Running `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (including `@arcward/tool-bench:test:browser` / `visual/visual.test.ts`).
