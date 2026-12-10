@@ -6,6 +6,7 @@ import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const CRAFT_SLIPSTREAM_MAX_BRIDGE_ITEMS = 16;
+export const MAX_CRAFT_SLIPSTREAM_RING_KEY_CHARS = 256;
 
 export type SlipstreamCraftTier = 'none' | 'suit' | 'flycycle' | 'ship';
 
@@ -97,40 +98,59 @@ function safeRingKey(spec: RingSpec): RingKey | null {
   }
 }
 
+function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
+  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
+}
+
+export function isCraftSlipstreamPortMessage(raw: unknown): raw is CraftSlipstreamPortMessage {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rec = raw as Record<string, unknown>;
+  const port = ownProp<unknown>(rec, 'port');
+  return (
+    Object.hasOwn(rec, '__arcwardCraftSlipstreamPort') &&
+    rec.__arcwardCraftSlipstreamPort === true &&
+    !!port &&
+    typeof (port as Partial<MessagePort>).addEventListener === 'function'
+  );
+}
+
 export function sanitizeSlipstreamNodeItem(raw: unknown): SlipstreamNodeRenderInput | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const item = raw as Partial<SlipstreamNodeRenderInput>;
-  const p = item.pos;
+  const rec = raw as Record<string, unknown>;
+  const rawPos = ownProp<unknown>(rec, 'pos');
+  if (!rawPos || typeof rawPos !== 'object' || Array.isArray(rawPos)) return null;
+  const p = rawPos as Record<string, unknown>;
+  const ts0 = ownProp<unknown>(p, 'ts0');
+  const s = ownProp<unknown>(p, 's');
+  const u = ownProp<unknown>(p, 'u');
+  const h = ownProp<unknown>(p, 'h');
   if (
-    !p ||
-    typeof p !== 'object' ||
-    Array.isArray(p) ||
-    typeof p.ts0 !== 'number' ||
-    typeof p.s !== 'number' ||
-    typeof p.u !== 'number' ||
-    typeof p.h !== 'number' ||
-    !Number.isFinite(p.ts0) ||
-    !Number.isFinite(p.s) ||
-    !Number.isFinite(p.u) ||
-    !Number.isFinite(p.h)
+    typeof ts0 !== 'number' ||
+    typeof s !== 'number' ||
+    typeof u !== 'number' ||
+    typeof h !== 'number' ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
   ) {
     return null;
   }
   return {
     pos: {
-      ts0: p.ts0 === 0 ? 0 : p.ts0,
-      s: p.s === 0 ? 0 : p.s,
-      u: p.u === 0 ? 0 : p.u,
-      h: p.h === 0 ? 0 : p.h,
+      ts0: ts0 === 0 ? 0 : ts0,
+      s: s === 0 ? 0 : s,
+      u: u === 0 ? 0 : u,
+      h: h === 0 ? 0 : h,
     },
-    velS: clampFinite(item.velS, -12_000, 12_000, 10),
-    velU: clampFinite(item.velU, -12_000, 12_000, 0),
-    velH: clampFinite(item.velH, -12_000, 12_000, 0),
-    rollRad: clampFinite(item.rollRad, -1.4, 1.4, 0),
-    widthM: clampFinite(item.widthM, 0.5, 48, 4.2),
-    lengthM: clampFinite(item.lengthM, 4, 400, 40),
-    intensity: clampFinite(item.intensity, 0, 1.5, 0.8),
-    boostFactor: clampFinite(item.boostFactor, 0, 1.5, 0),
+    velS: clampFinite(ownProp<unknown>(rec, 'velS'), -12_000, 12_000, 10),
+    velU: clampFinite(ownProp<unknown>(rec, 'velU'), -12_000, 12_000, 0),
+    velH: clampFinite(ownProp<unknown>(rec, 'velH'), -12_000, 12_000, 0),
+    rollRad: clampFinite(ownProp<unknown>(rec, 'rollRad'), -1.4, 1.4, 0),
+    widthM: clampFinite(ownProp<unknown>(rec, 'widthM'), 0.5, 48, 4.2),
+    lengthM: clampFinite(ownProp<unknown>(rec, 'lengthM'), 4, 400, 40),
+    intensity: clampFinite(ownProp<unknown>(rec, 'intensity'), 0, 1.5, 0.8),
+    boostFactor: clampFinite(ownProp<unknown>(rec, 'boostFactor'), 0, 1.5, 0),
   };
 }
 
@@ -148,15 +168,16 @@ export function sanitizeSlipstreamCraft(raw: unknown): SlipstreamCraftInput {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { tier: 'none', speedMps: 0, boostActive: false };
   }
-  const r = raw as Partial<SlipstreamCraftInput>;
+  const r = raw as Record<string, unknown>;
+  const rawTier = ownProp<unknown>(r, 'tier');
   const tier: SlipstreamCraftTier =
-    typeof r.tier === 'string' && Object.hasOwn(VALID_TIERS, r.tier)
-      ? (r.tier as SlipstreamCraftTier)
+    typeof rawTier === 'string' && Object.hasOwn(VALID_TIERS, rawTier)
+      ? (rawTier as SlipstreamCraftTier)
       : 'none';
   return {
     tier,
-    speedMps: clampFinite(r.speedMps, 0, 12_000, 0),
-    boostActive: Boolean(r.boostActive),
+    speedMps: clampFinite(ownProp<unknown>(r, 'speedMps'), 0, 12_000, 0),
+    boostActive: Boolean(ownProp<unknown>(r, 'boostActive')),
   };
 }
 
@@ -208,24 +229,25 @@ export function attachCraftSlipstreamRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev?.data as Partial<CraftSlipstreamPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      if (typeof data.ringKey !== 'string' || latestBatch?.ringKey === data.ringKey) {
+    const raw = ev?.data;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const rec = raw as Record<string, unknown>;
+    const msgType = ownProp<unknown>(rec, 'type');
+    if (msgType === 'clear') {
+      const targetKey = ownProp<unknown>(rec, 'ringKey');
+      if (targetKey !== undefined && typeof targetKey !== 'string') return;
+      if (targetKey === undefined || latestBatch?.ringKey === targetKey) {
         latestBatch = null;
       }
-      if (
-        typeof data.ringKey !== 'string' ||
-        activeRingKey === null ||
-        data.ringKey === activeRingKey
-      ) {
+      if (targetKey === undefined || activeRingKey === null || targetKey === activeRingKey) {
         pushToTakers([], emptyCraft, false, latestReducedMotion);
       }
       return;
     }
-    if (data.type === 'setReducedMotion') {
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+      if (typeof nextRm === 'boolean') {
+        latestReducedMotion = nextRm;
         for (const taker of takers) {
           try {
             taker.setReducedMotion?.(latestReducedMotion);
@@ -236,21 +258,25 @@ export function attachCraftSlipstreamRenderBridge(
       }
       return;
     }
+    const nextKey = ownProp<unknown>(rec, 'ringKey');
+    const rawNodes = ownProp<unknown>(rec, 'nodes');
     if (
-      data.type === 'setSlipstream' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0 &&
-      Array.isArray(data.nodes)
+      msgType === 'setSlipstream' &&
+      typeof nextKey === 'string' &&
+      nextKey.length > 0 &&
+      nextKey.length <= MAX_CRAFT_SLIPSTREAM_RING_KEY_CHARS &&
+      Array.isArray(rawNodes)
     ) {
-      if (activeRingKey !== null && data.ringKey !== activeRingKey) return;
-      const cleanNodes = sanitizeSlipstreamNodeItems(data.nodes);
-      const cleanCraft = sanitizeSlipstreamCraft(data.craft);
-      const cleanActive = data.active !== false;
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+      if (activeRingKey !== null && nextKey !== activeRingKey) return;
+      const cleanNodes = sanitizeSlipstreamNodeItems(rawNodes);
+      const cleanCraft = sanitizeSlipstreamCraft(ownProp<unknown>(rec, 'craft'));
+      const cleanActive = ownProp<unknown>(rec, 'active') !== false;
+      const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+      if (typeof nextRm === 'boolean') {
+        latestReducedMotion = nextRm;
       }
       latestBatch = {
-        ringKey: data.ringKey,
+        ringKey: nextKey,
         nodes: cleanNodes,
         craft: cleanCraft,
         active: cleanActive,
@@ -278,27 +304,24 @@ export function attachCraftSlipstreamRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    const msg = ev?.data as Partial<CraftSlipstreamPortMessage> | null | undefined;
-    if (
-      msg &&
-      typeof msg === 'object' &&
-      !Array.isArray(msg) &&
-      Object.hasOwn(msg, '__arcwardCraftSlipstreamPort') &&
-      msg.__arcwardCraftSlipstreamPort === true &&
-      msg.port &&
-      typeof (msg.port as MessagePort).addEventListener === 'function'
-    ) {
-      bindPort(msg.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isCraftSlipstreamPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Isolate non-standard worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
+  const baseOnInit = typeof safeHooks.onInit === 'function' ? safeHooks.onInit : undefined;
+  const baseOnRing = typeof safeHooks.onRing === 'function' ? safeHooks.onRing : undefined;
+  const baseOnPasses = typeof safeHooks.onPasses === 'function' ? safeHooks.onPasses : undefined;
 
   return {
-    ...baseHooks,
+    ...safeHooks,
     ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);

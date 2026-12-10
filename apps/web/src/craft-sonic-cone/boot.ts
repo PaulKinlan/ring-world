@@ -58,13 +58,21 @@ function cleanZero(n: number): number {
   return n === 0 ? 0 : n;
 }
 
-function safeAbsS(pos: RingPos, circM: number): number {
-  const tilesPerRing = circM / TILE_BASE_M;
-  if (!Number.isFinite(tilesPerRing) || tilesPerRing <= 0) return 0;
-  const rawTs0 = Number.isFinite(pos.ts0) ? floorMod(pos.ts0, tilesPerRing) : 0;
+/** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`, `-0 -> 0`). */
+export function wrapSonicConeAbsS(pos: RingPos | null | undefined, circM: number): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
   const rawS = Number.isFinite(pos.s) ? pos.s : 0;
-  const total = rawTs0 * TILE_BASE_M + rawS;
-  return Number.isFinite(total) ? floorMod(total, circM) : 0;
+  const tilesPerRing = circM / TILE_BASE_M;
+  const tilePart = Number.isInteger(tilesPerRing)
+    ? floorMod(rawTs0, tilesPerRing) * TILE_BASE_M
+    : floorMod(rawTs0, circM) * TILE_BASE_M;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(rawS) ? floorMod(rawS, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return cleanZero(wrapped);
 }
 
 /**
@@ -78,8 +86,15 @@ export function buildSonicConeStateSample(
 ): CraftSonicConeSample {
   if (
     !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
     !viewPos ||
-    !craft?.mounted ||
+    typeof viewPos !== 'object' ||
+    Array.isArray(viewPos) ||
+    !craft ||
+    typeof craft !== 'object' ||
+    Array.isArray(craft) ||
+    !craft.mounted ||
     !Number.isFinite(spec.circumferenceM) ||
     spec.circumferenceM <= 0 ||
     !Number.isFinite(spec.widthM) ||
@@ -126,7 +141,7 @@ export function buildSonicConeStateSample(
   const leadM = isShip ? 28 : 14;
   const C = spec.circumferenceM;
   const halfW = spec.widthM * 0.5;
-  const absS = safeAbsS(viewPos, C);
+  const absS = wrapSonicConeAbsS(viewPos, C);
   const clampedU = clamp(viewPos.u, -halfW, halfW);
   const apexS = floorMod(absS + dirS * leadM, C);
   const apexU = cleanZero(clamp(clampedU + dirU * leadM, -halfW, halfW));
@@ -156,9 +171,12 @@ export function attachCraftSonicCone(
   app: App,
   opts: AttachCraftSonicConeOptions = {},
 ): CraftSonicConeController {
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachCraftSonicConeOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const win = safeOpts.win ?? globalThis.window;
   const sender: CraftSonicConeSender | null =
-    opts.renderSender ?? (opts.renderPort ? createCraftSonicConeSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createCraftSonicConeSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let enabled = true;
@@ -186,36 +204,61 @@ export function attachCraftSonicCone(
       if (lastActive) {
         lastActive = false;
       }
-      sender?.send(activeKey, DORMANT_SAMPLE.craft, { active: false, reducedMotion });
+      try {
+        sender?.send(activeKey, DORMANT_SAMPLE.craft, { active: false, reducedMotion });
+      } catch {
+        // Isolate sender failures.
+      }
       return;
     }
 
-    const view = app.readCurrentView?.();
+    let view: ReturnType<NonNullable<App['readCurrentView']>> | null | undefined;
+    try {
+      view = app?.readCurrentView?.();
+    } catch {
+      view = undefined;
+    }
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 45 };
     const sample = buildSonicConeStateSample(activeSpec, pos, craft);
     const effectiveReduced = reducedMotion || Boolean(craft?.reducedMotion);
 
-    sender?.send(activeKey, sample.craft, {
-      active: sample.active,
-      reducedMotion: effectiveReduced,
-    });
+    try {
+      sender?.send(activeKey, sample.craft, {
+        active: sample.active,
+        reducedMotion: effectiveReduced,
+      });
+    } catch {
+      // Isolate sender failures.
+    }
 
     if (sample.active !== lastActive) {
       lastActive = sample.active;
-      obs.event('render.craft_sonic_cone.active', {
-        active: sample.active,
-        tier: sample.craft.tier,
-        speedMps: Math.round(sample.speedMps),
-      });
+      try {
+        obs.event('render.craft_sonic_cone.active', {
+          active: sample.active,
+          tier: sample.craft.tier,
+          speedMps: Math.round(sample.speedMps),
+        });
+      } catch {
+        // Isolate telemetry failures.
+      }
     }
   };
 
   const onReducedMotionChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion || Boolean(lastCraft?.reducedMotion));
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion || Boolean(lastCraft?.reducedMotion));
+    } catch {
+      // Isolate sender failures.
+    }
   };
-  mql?.addEventListener?.('change', onReducedMotionChange);
+  try {
+    mql?.addEventListener?.('change', onReducedMotionChange);
+  } catch {
+    // Isolate listener failures.
+  }
 
   const onRing = (spec: RingSpec): void => {
     if (stopped) return;
@@ -226,25 +269,41 @@ export function attachCraftSonicCone(
       activeKey = '';
     }
     lastActive = false;
-    lastCraft = readLatestCraftTelemetry(app);
+    try {
+      lastCraft = readLatestCraftTelemetry(app);
+    } catch {
+      lastCraft = undefined;
+    }
     pushSample(lastCraft);
   };
 
-  if (app.spec) {
+  if (app?.spec) {
     onRing(app.spec);
   } else {
-    sender?.setReducedMotion(reducedMotion);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate sender failures.
+    }
   }
 
-  unsubCraft = subscribeCraftTelemetry(app, (telemetry) => {
-    if (stopped) return;
-    lastCraft = telemetry;
-    pushSample(telemetry);
-  });
+  try {
+    unsubCraft = subscribeCraftTelemetry(app, (telemetry) => {
+      if (stopped) return;
+      lastCraft = telemetry;
+      pushSample(telemetry);
+    });
+  } catch {
+    unsubCraft = undefined;
+  }
 
-  unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) onRing(next.spec);
-  });
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (!stopped && next?.spec) onRing(next.spec);
+    });
+  } catch {
+    unsubRing = undefined;
+  }
 
   return {
     get enabled() {
@@ -265,22 +324,40 @@ export function attachCraftSonicCone(
       const clean = Boolean(next);
       if (reducedMotion === clean) return;
       reducedMotion = clean;
-      sender?.setReducedMotion(reducedMotion || Boolean(lastCraft?.reducedMotion));
+      try {
+        sender?.setReducedMotion(reducedMotion || Boolean(lastCraft?.reducedMotion));
+      } catch {
+        // Isolate sender failures.
+      }
     },
     refreshNow() {
       if (!stopped) {
-        lastCraft = readLatestCraftTelemetry(app) ?? lastCraft;
+        try {
+          lastCraft = readLatestCraftTelemetry(app) ?? lastCraft;
+        } catch {
+          // Keep lastCraft on read failure.
+        }
         pushSample(lastCraft);
       }
     },
     stop() {
       if (stopped) return;
       stopped = true;
-      unsubCraft?.();
-      unsubRing?.();
-      mql?.removeEventListener?.('change', onReducedMotionChange);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
+      for (const cleanup of [
+        () => unsubCraft?.(),
+        () => unsubRing?.(),
+        () => mql?.removeEventListener?.('change', onReducedMotionChange),
+        () => sender?.clear(activeKey || undefined),
+        () => sender?.close(),
+      ]) {
+        try {
+          cleanup();
+        } catch {
+          // Isolate teardown failures.
+        }
+      }
+      unsubCraft = undefined;
+      unsubRing = undefined;
     },
   };
 }

@@ -6,6 +6,7 @@ import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const CRAFT_SONIC_CONE_PORT_KEY = '__arcwardCraftSonicConePort';
+export const MAX_CRAFT_SONIC_CONE_RING_KEY_CHARS = 256;
 
 export type SonicConeBridgeTier = 'none' | 'suit' | 'flycycle' | 'ship';
 
@@ -101,60 +102,73 @@ function safeRingKey(spec: RingSpec): RingKey | null {
   }
 }
 
+function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
+  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
+}
+
 /** Validates and normalizes incoming craft state before handing it to `CraftSonicConePass`. */
 export function sanitizeSonicConeCraft(raw: unknown): SonicConeCraftBridgeInput {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return DORMANT_CRAFT;
-  const item = raw as Partial<SonicConeCraftBridgeInput>;
+  const rec = raw as Record<string, unknown>;
+  const rawTier = ownProp<unknown>(rec, 'tier');
   const tier: SonicConeBridgeTier =
-    typeof item.tier === 'string' && Object.hasOwn(VALID_TIERS, item.tier)
-      ? (item.tier as SonicConeBridgeTier)
+    typeof rawTier === 'string' && Object.hasOwn(VALID_TIERS, rawTier)
+      ? (rawTier as SonicConeBridgeTier)
       : 'none';
-  const p = item.pos;
+  const rawPos = ownProp<unknown>(rec, 'pos');
+  if (tier === 'none' || !rawPos || typeof rawPos !== 'object' || Array.isArray(rawPos)) {
+    return DORMANT_CRAFT;
+  }
+  const p = rawPos as Record<string, unknown>;
+  const ts0 = ownProp<unknown>(p, 'ts0');
+  const s = ownProp<unknown>(p, 's');
+  const u = ownProp<unknown>(p, 'u');
+  const h = ownProp<unknown>(p, 'h');
   if (
-    tier === 'none' ||
-    !p ||
-    typeof p !== 'object' ||
-    Array.isArray(p) ||
-    typeof p.ts0 !== 'number' ||
-    typeof p.s !== 'number' ||
-    typeof p.u !== 'number' ||
-    typeof p.h !== 'number' ||
-    !Number.isFinite(p.ts0) ||
-    !Number.isFinite(p.s) ||
-    !Number.isFinite(p.u) ||
-    !Number.isFinite(p.h)
+    typeof ts0 !== 'number' ||
+    typeof s !== 'number' ||
+    typeof u !== 'number' ||
+    typeof h !== 'number' ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
   ) {
     return DORMANT_CRAFT;
   }
 
+  const rawSpeed = ownProp<unknown>(rec, 'speedMps');
+  const rawRoll = ownProp<unknown>(rec, 'rollRad');
+  const rawScale = ownProp<unknown>(rec, 'craftScaleM');
   return {
     tier,
     pos: {
-      ts0: p.ts0 === 0 ? 0 : p.ts0,
-      s: p.s === 0 ? 0 : p.s,
-      u: p.u === 0 ? 0 : p.u,
-      h: p.h === 0 ? 0 : p.h,
+      ts0: ts0 === 0 ? 0 : ts0,
+      s: s === 0 ? 0 : s,
+      u: u === 0 ? 0 : u,
+      h: h === 0 ? 0 : h,
     },
-    velS: clampFinite(item.velS, -12_000, 12_000, 0),
-    velU: clampFinite(item.velU, -12_000, 12_000, 0),
-    velH: clampFinite(item.velH, -12_000, 12_000, 0),
-    ...(item.speedMps !== undefined ? { speedMps: clampFinite(item.speedMps, 0, 12_000, 0) } : {}),
-    ...(item.rollRad !== undefined ? { rollRad: clampFinite(item.rollRad, -1.5, 1.5, 0) } : {}),
-    boostIntensity: clampFinite(item.boostIntensity, 0, 1.5, 0),
-    ...(item.craftScaleM !== undefined
-      ? { craftScaleM: clampFinite(item.craftScaleM, 0.4, 8.0, tier === 'ship' ? 2.2 : 1.0) }
+    velS: clampFinite(ownProp<unknown>(rec, 'velS'), -12_000, 12_000, 0),
+    velU: clampFinite(ownProp<unknown>(rec, 'velU'), -12_000, 12_000, 0),
+    velH: clampFinite(ownProp<unknown>(rec, 'velH'), -12_000, 12_000, 0),
+    ...(rawSpeed !== undefined ? { speedMps: clampFinite(rawSpeed, 0, 12_000, 0) } : {}),
+    ...(rawRoll !== undefined ? { rollRad: clampFinite(rawRoll, -1.5, 1.5, 0) } : {}),
+    boostIntensity: clampFinite(ownProp<unknown>(rec, 'boostIntensity'), 0, 1.5, 0),
+    ...(rawScale !== undefined
+      ? { craftScaleM: clampFinite(rawScale, 0.4, 8.0, tier === 'ship' ? 2.2 : 1.0) }
       : {}),
   };
 }
 
-function isCraftSonicConePortMsg(raw: unknown): raw is CraftSonicConePortMessage {
+export function isCraftSonicConePortMessage(raw: unknown): raw is CraftSonicConePortMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const candidate = raw as Partial<CraftSonicConePortMessage>;
+  const rec = raw as Record<string, unknown>;
+  const port = ownProp<unknown>(rec, 'port');
   return (
-    Object.hasOwn(candidate, CRAFT_SONIC_CONE_PORT_KEY) &&
-    candidate.__arcwardCraftSonicConePort === true &&
-    !!candidate.port &&
-    typeof (candidate.port as MessagePort).addEventListener === 'function'
+    Object.hasOwn(rec, CRAFT_SONIC_CONE_PORT_KEY) &&
+    rec[CRAFT_SONIC_CONE_PORT_KEY] === true &&
+    !!port &&
+    typeof (port as Partial<MessagePort>).addEventListener === 'function'
   );
 }
 
@@ -201,24 +215,25 @@ export function attachCraftSonicConeRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent<unknown>): void => {
-    const data = ev?.data as Partial<CraftSonicConePortPayload> | null | undefined;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      if (typeof data.ringKey !== 'string' || latestBatch?.ringKey === data.ringKey) {
+    const raw = ev?.data;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const rec = raw as Record<string, unknown>;
+    const msgType = ownProp<unknown>(rec, 'type');
+    if (msgType === 'clear') {
+      const targetKey = ownProp<unknown>(rec, 'ringKey');
+      if (targetKey !== undefined && typeof targetKey !== 'string') return;
+      if (targetKey === undefined || latestBatch?.ringKey === targetKey) {
         latestBatch = null;
       }
-      if (
-        typeof data.ringKey !== 'string' ||
-        activeRingKey === null ||
-        data.ringKey === activeRingKey
-      ) {
+      if (targetKey === undefined || activeRingKey === null || targetKey === activeRingKey) {
         pushToTakers(DORMANT_CRAFT, false, latestReducedMotion);
       }
       return;
     }
-    if (data.type === 'setReducedMotion') {
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+      if (typeof nextRm === 'boolean') {
+        latestReducedMotion = nextRm;
         for (let i = 0; i < takers.length; i++) {
           try {
             takers[i]?.setReducedMotion?.(latestReducedMotion);
@@ -229,19 +244,23 @@ export function attachCraftSonicConeRenderBridge(
       }
       return;
     }
+    const nextKey = ownProp<unknown>(rec, 'ringKey');
     if (
-      data.type === 'setSonicCone' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0
+      msgType === 'setSonicCone' &&
+      typeof nextKey === 'string' &&
+      nextKey.length > 0 &&
+      nextKey.length <= MAX_CRAFT_SONIC_CONE_RING_KEY_CHARS
     ) {
-      if (activeRingKey !== null && data.ringKey !== activeRingKey) return;
-      const cleanCraft = sanitizeSonicConeCraft(data.craft);
-      const cleanActive = data.active !== false && cleanCraft.tier !== 'none';
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+      if (activeRingKey !== null && nextKey !== activeRingKey) return;
+      const cleanCraft = sanitizeSonicConeCraft(ownProp<unknown>(rec, 'craft'));
+      const rawActive = ownProp<unknown>(rec, 'active');
+      const cleanActive = rawActive !== false && cleanCraft.tier !== 'none';
+      const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+      if (typeof nextRm === 'boolean') {
+        latestReducedMotion = nextRm;
       }
       latestBatch = {
-        ringKey: data.ringKey,
+        ringKey: nextKey,
         craft: cleanCraft,
         active: cleanActive,
       };
@@ -268,18 +287,24 @@ export function attachCraftSonicConeRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent<unknown>) => {
-    if (isCraftSonicConePortMsg(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent<unknown>) => {
+      if (isCraftSonicConePortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Isolate non-standard worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
+  const baseOnInit = typeof safeHooks.onInit === 'function' ? safeHooks.onInit : undefined;
+  const baseOnRing = typeof safeHooks.onRing === 'function' ? safeHooks.onRing : undefined;
+  const baseOnPasses = typeof safeHooks.onPasses === 'function' ? safeHooks.onPasses : undefined;
 
   return {
-    ...baseHooks,
+    ...safeHooks,
     ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);

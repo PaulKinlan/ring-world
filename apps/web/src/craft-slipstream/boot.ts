@@ -27,12 +27,9 @@ export interface AttachCraftSlipstreamOptions {
 }
 
 const STYLE_ID = 'aw-craft-slipstream-styles';
+const styleRefCounts = new WeakMap<Document, number>();
 
-function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const CRAFT_SLIPSTREAM_CSS = `
 .aw-cs-hud {
   position: fixed;
   top: 60px;
@@ -42,6 +39,8 @@ function ensureStyles(doc: Document): void {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  max-width: calc(100dvw - 20px);
+  box-sizing: border-box;
   padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid rgba(90, 224, 255, 0.40);
@@ -69,8 +68,21 @@ function ensureStyles(doc: Document): void {
   outline-offset: 2px;
 }
 html.aw-clean .aw-cs-hud,
+body.aw-clean .aw-cs-hud,
+.aw-clean .aw-cs-hud,
+.aw-ui.aw-clean .aw-cs-hud,
 body:has(.aw-ui.aw-clean) .aw-cs-hud {
   display: none;
+}
+@media (max-width: 680px) {
+  .aw-cs-hud {
+    max-width: calc(100dvw - 16px);
+    padding: 4px 10px;
+  }
+  .aw-cs-btn {
+    min-height: 36px;
+    padding: 4px 10px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-cs-hud {
@@ -79,6 +91,7 @@ body:has(.aw-ui.aw-clean) .aw-cs-hud {
 }
 @media (forced-colors: active) {
   .aw-cs-hud {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
@@ -93,14 +106,48 @@ body:has(.aw-ui.aw-clean) .aw-cs-hud {
   }
 }
 `;
-  (doc.head ?? doc.documentElement)?.appendChild(style);
+
+function acquireStyles(doc: Document): () => void {
+  let style = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (!style) {
+    style = doc.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = CRAFT_SLIPSTREAM_CSS;
+    (doc.head ?? doc.documentElement)?.appendChild(style);
+  }
+  styleRefCounts.set(doc, (styleRefCounts.get(doc) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = Math.max(0, (styleRefCounts.get(doc) ?? 1) - 1);
+    if (remaining === 0) {
+      styleRefCounts.delete(doc);
+      try {
+        doc.getElementById(STYLE_ID)?.remove();
+      } catch {
+        // Ignore detached style errors.
+      }
+    } else {
+      styleRefCounts.set(doc, remaining);
+    }
+  };
 }
 
 function isCleanViewActive(doc: Document): boolean {
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard document mocks.
+  }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard body mocks.
+  }
   if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    return doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-clean') != null;
   } catch {
     return false;
   }
@@ -125,11 +172,19 @@ export function shouldIgnoreCraftSlipstreamKeyEvent(e: KeyboardEvent, doc: Docum
       // Fall through to editable target checks if querySelector fails.
     }
   }
-  const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
-  const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
-  if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
-    return true;
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (const node of path) {
+          if (isEditableKeyTarget(node)) return true;
+        }
+      }
+    } catch {
+      // Ignore synthetic composedPath errors.
+    }
   }
+  if (isEditableKeyTarget(e.target)) return true;
   if (isEditableKeyTarget(doc.activeElement)) return true;
   return false;
 }
@@ -138,10 +193,31 @@ export function attachCraftSlipstream(
   app: App,
   opts: AttachCraftSlipstreamOptions = {},
 ): CraftSlipstreamController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachCraftSlipstreamOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const sender: CraftSlipstreamSender | null =
-    opts.renderSender ?? (opts.renderPort ? createCraftSlipstreamSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createCraftSlipstreamSender(safeOpts.renderPort) : null);
+
+  if (!doc || typeof doc.createElement !== 'function') {
+    return {
+      get visible() {
+        return false;
+      },
+      setVisible() {},
+      toggleVisible() {},
+      refreshNow() {},
+      stop() {
+        try {
+          sender?.close();
+        } catch {
+          // Isolate teardown failures.
+        }
+      },
+    };
+  }
 
   let stopped = false;
   let visible = true;
@@ -154,7 +230,15 @@ export function attachCraftSlipstream(
   let unsubRing: (() => void) | undefined;
   let mql: MediaQueryList | null = null;
 
-  ensureStyles(doc);
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc?.hidden);
+    } catch {
+      return false;
+    }
+  };
+
+  const releaseStyles = acquireStyles(doc);
   const host = doc.createElement('div');
   host.className = 'aw-cs-hud';
   host.setAttribute('data-panel', 'craft-slipstream');
@@ -238,13 +322,34 @@ export function attachCraftSlipstream(
     refresh();
   };
 
+  const cancelLoop = (): void => {
+    const active = rafId;
+    rafId = null;
+    if (active !== null && typeof win?.cancelAnimationFrame === 'function') {
+      try {
+        win.cancelAnimationFrame(active);
+      } catch {
+        // Isolate cancelAnimationFrame failures.
+      }
+    }
+  };
+
   const setVisible = (next: boolean): void => {
     if (stopped) return;
     const clean = Boolean(next);
     if (visible === clean) return;
     visible = clean;
-    obs.event('render.craft_slipstream.toggle', { visible });
+    try {
+      obs.event('render.craft_slipstream.toggle', { visible });
+    } catch {
+      // Isolate telemetry failures.
+    }
     refresh();
+    if (visible && !isDocHidden()) {
+      scheduleLoop();
+    } else {
+      cancelLoop();
+    }
   };
 
   const toggleVisible = (): void => {
@@ -305,30 +410,57 @@ export function attachCraftSlipstream(
   mql?.addEventListener?.('change', onReducedMotionChange);
 
   const tick = (frameMs: number): void => {
-    if (stopped) return;
+    rafId = null;
+    if (stopped || !visible || isDocHidden()) return;
     const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
     if (activeSpec && nowMs - lastRefreshMs >= 100) {
       lastRefreshMs = nowMs;
       refresh();
     }
-    if (!stopped && typeof win?.requestAnimationFrame === 'function') {
+    scheduleLoop();
+  };
+
+  const scheduleLoop = (): void => {
+    if (stopped || !visible || isDocHidden() || rafId !== null) return;
+    if (typeof win?.requestAnimationFrame !== 'function') return;
+    try {
       rafId = win.requestAnimationFrame(tick);
+    } catch {
+      rafId = null;
     }
   };
 
-  if (app.spec) {
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    if (isDocHidden()) {
+      cancelLoop();
+    } else if (visible) {
+      lastRefreshMs = -1000;
+      refresh();
+      scheduleLoop();
+    }
+  };
+  try {
+    doc.addEventListener?.('visibilitychange', onVisibilityChange);
+  } catch {
+    // Isolate non-standard document mocks.
+  }
+
+  if (app?.spec) {
     onRing(app.spec);
   } else {
     renderHud('Slipstream ready...', false);
   }
 
-  unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) onRing(next.spec);
-  });
-
-  if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (!stopped && next?.spec) onRing(next.spec);
+    });
+  } catch {
+    unsubRing = undefined;
   }
+
+  scheduleLoop();
 
   return {
     get visible() {
@@ -342,32 +474,24 @@ export function attachCraftSlipstream(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+      cancelLoop();
+      for (const cleanup of [
+        () => unsubRing?.(),
+        () => win?.removeEventListener('keydown', onKeyDown),
+        () => doc.removeEventListener?.('visibilitychange', onVisibilityChange),
+        () => host.removeEventListener('keydown', onHostKeyDown),
+        () => mql?.removeEventListener?.('change', onReducedMotionChange),
+        () => toggleBtn.removeEventListener('click', toggleVisible),
+        () => sender?.clear(activeKey || undefined),
+        () => sender?.close(),
+        () => host.remove(),
+        () => releaseStyles(),
+      ]) {
         try {
-          win.cancelAnimationFrame(rafId);
+          cleanup();
         } catch {
-          // Ignore teardown errors.
+          // Isolate teardown errors.
         }
-        rafId = null;
-      }
-      unsubRing?.();
-      win?.removeEventListener('keydown', onKeyDown);
-      host.removeEventListener('keydown', onHostKeyDown);
-      mql?.removeEventListener?.('change', onReducedMotionChange);
-      toggleBtn.removeEventListener('click', toggleVisible);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
-      try {
-        host.remove();
-      } catch {
-        // Ignore detached DOM errors.
-      }
-      try {
-        if (typeof doc.querySelector !== 'function' || !doc.querySelector('.aw-cs-hud')) {
-          doc.getElementById(STYLE_ID)?.remove();
-        }
-      } catch {
-        // Ignore detached style errors.
       }
     },
   };

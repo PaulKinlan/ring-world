@@ -27,12 +27,9 @@ export interface CraftBoostGatesController {
 }
 
 const STYLE_ID = 'aw-craft-boost-gates-styles';
+const styleRefCounts = new WeakMap<Document, number>();
 
-function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const CRAFT_BOOST_GATES_CSS = `
 .aw-cbg-toast {
   position: fixed;
   top: 64px;
@@ -42,6 +39,8 @@ function ensureStyles(doc: Document): void {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  max-width: calc(100dvw - 20px);
+  box-sizing: border-box;
   padding: 6px 12px;
   border-radius: 999px;
   border: 1px solid rgba(110, 224, 255, 0.35);
@@ -66,9 +65,21 @@ function ensureStyles(doc: Document): void {
   outline-offset: 2px;
 }
 html.aw-clean .aw-cbg-toast,
+body.aw-clean .aw-cbg-toast,
 .aw-clean .aw-cbg-toast,
+.aw-ui.aw-clean .aw-cbg-toast,
 body:has(.aw-ui.aw-clean) .aw-cbg-toast {
   display: none;
+}
+@media (max-width: 680px) {
+  .aw-cbg-toast {
+    max-width: calc(100dvw - 16px);
+    padding: 4px 10px;
+  }
+  .aw-cbg-btn {
+    min-height: 36px;
+    padding: 4px 10px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-cbg-toast {
@@ -77,6 +88,7 @@ body:has(.aw-ui.aw-clean) .aw-cbg-toast {
 }
 @media (forced-colors: active) {
   .aw-cbg-toast {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
@@ -91,7 +103,51 @@ body:has(.aw-ui.aw-clean) .aw-cbg-toast {
   }
 }
 `;
-  (doc.head ?? doc.documentElement)?.appendChild(style);
+
+function acquireStyles(doc: Document): () => void {
+  let style = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (!style) {
+    style = doc.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = CRAFT_BOOST_GATES_CSS;
+    (doc.head ?? doc.documentElement)?.appendChild(style);
+  }
+  styleRefCounts.set(doc, (styleRefCounts.get(doc) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = Math.max(0, (styleRefCounts.get(doc) ?? 1) - 1);
+    if (remaining === 0) {
+      styleRefCounts.delete(doc);
+      try {
+        doc.getElementById(STYLE_ID)?.remove();
+      } catch {
+        // Ignore detached style errors.
+      }
+    } else {
+      styleRefCounts.set(doc, remaining);
+    }
+  };
+}
+
+function isBoostGateCleanViewActive(doc: Document): boolean {
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard document mocks.
+  }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard body mocks.
+  }
+  if (typeof doc.querySelector !== 'function') return false;
+  try {
+    return doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-clean') != null;
+  } catch {
+    return false;
+  }
 }
 
 function formatSplit(seconds: number): string {
@@ -103,13 +159,24 @@ export function shouldIgnoreBoostGateKeyEvent(
   doc: Document,
   host: HTMLElement,
 ): boolean {
+  if (!e || !doc) return true;
   if (e.isComposing || e.keyCode === 229) return true;
-  if (host.contains(e.target as Node | null)) return false;
-  const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
-  const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
-  if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
-    return true;
+  if (host && typeof host.contains === 'function' && host.contains(e.target as Node | null)) {
+    return false;
   }
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (const node of path) {
+          if (isEditableKeyTarget(node)) return true;
+        }
+      }
+    } catch {
+      // Ignore synthetic composedPath errors.
+    }
+  }
+  if (isEditableKeyTarget(e.target)) return true;
   if (isEditableKeyTarget(doc.activeElement)) return true;
   if (hasOpenModalDialog(doc)) return true;
   try {
@@ -130,10 +197,29 @@ export function attachCraftBoostGates(
   app: App,
   opts: AttachCraftBoostGatesOptions = {},
 ): CraftBoostGatesController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachCraftBoostGatesOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const sender: CraftBoostGatesSender | null =
-    opts.renderSender ?? (opts.renderPort ? createCraftBoostGatesSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createCraftBoostGatesSender(safeOpts.renderPort) : null);
+
+  if (!doc || typeof doc.createElement !== 'function') {
+    return {
+      get session() {
+        return null;
+      },
+      respawnCourse() {},
+      stop() {
+        try {
+          sender?.close();
+        } catch {
+          // Isolate teardown failures.
+        }
+      },
+    };
+  }
 
   let stopped = false;
   let activeSpec: RingSpec | null = null;
@@ -147,7 +233,15 @@ export function attachCraftBoostGates(
   let mql: MediaQueryList | null = null;
   let reducedMotion = false;
 
-  ensureStyles(doc);
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc?.hidden);
+    } catch {
+      return false;
+    }
+  };
+
+  const releaseStyles = acquireStyles(doc);
   const host = doc.createElement('div');
   host.className = 'aw-cbg-toast';
   host.setAttribute('role', 'status');
@@ -215,12 +309,7 @@ export function attachCraftBoostGates(
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped || e.defaultPrevented || e.repeat) return;
     if (e.code !== 'KeyH' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (
-      doc.documentElement?.classList?.contains('aw-clean') ||
-      doc.querySelector?.('.aw-ui.aw-clean') != null
-    ) {
-      return;
-    }
+    if (isBoostGateCleanViewActive(doc)) return;
     if (shouldIgnoreBoostGateKeyEvent(e, doc, host)) return;
     e.preventDefault();
     respawnCourse();
@@ -241,10 +330,38 @@ export function attachCraftBoostGates(
   };
   mql?.addEventListener?.('change', onReducedMotionChange);
 
+  const cancelLoop = (): void => {
+    const active = rafId;
+    rafId = null;
+    if (active !== null && typeof win?.cancelAnimationFrame === 'function') {
+      try {
+        win.cancelAnimationFrame(active);
+      } catch {
+        // Ignore teardown timer cancellation errors.
+      }
+    }
+  };
+
+  const scheduleLoop = (): void => {
+    if (stopped || isDocHidden() || rafId !== null) return;
+    if (typeof win?.requestAnimationFrame !== 'function') return;
+    try {
+      rafId = win.requestAnimationFrame(tick);
+    } catch {
+      rafId = null;
+    }
+  };
+
   const tick = (): void => {
-    if (stopped) return;
+    rafId = null;
+    if (stopped || isDocHidden()) return;
     if (activeSpec && session) {
-      const view = app.readCurrentView?.();
+      let view: ReturnType<NonNullable<App['readCurrentView']>> | null | undefined;
+      try {
+        view = app?.readCurrentView?.();
+      } catch {
+        view = undefined;
+      }
       if (view?.pos) {
         if (!prevPos) prevPos = view.pos;
         const outcome = stepBoostCourse(
@@ -256,24 +373,37 @@ export function attachCraftBoostGates(
         );
         prevPos = view.pos;
         if (outcome.clearedGateIndex !== null) {
-          const craft = readLatestCraftTelemetry(app);
-          obs.event('craft.boost_gate.clear', {
-            gateIndex: outcome.clearedGateIndex,
-            totalGates: session.gates.length,
-            splitS: Math.round((session.lastSplitS ?? 0) * 100) / 100,
-            tier: craft?.tier ?? 'none',
-          });
+          let craft: ReturnType<typeof readLatestCraftTelemetry>;
+          try {
+            craft = readLatestCraftTelemetry(app);
+          } catch {
+            craft = undefined;
+          }
+          try {
+            obs.event('craft.boost_gate.clear', {
+              gateIndex: outcome.clearedGateIndex,
+              totalGates: session.gates.length,
+              splitS: Math.round((session.lastSplitS ?? 0) * 100) / 100,
+              tier: craft?.tier ?? 'none',
+            });
+          } catch {
+            // Isolate telemetry failures.
+          }
           if (outcome.completedCourse && session.lastCompletionS !== null) {
             if (outcome.isNewBest && session.bestTimeS !== null) {
               saveBestCourseTimeS(activeKey, session.bestTimeS);
             }
-            obs.event('craft.boost_course.complete', {
-              totalGates: session.gates.length,
-              timeS: Math.round(session.lastCompletionS * 100) / 100,
-              bestTimeS:
-                session.bestTimeS !== null ? Math.round(session.bestTimeS * 100) / 100 : null,
-              isNewBest: outcome.isNewBest,
-            });
+            try {
+              obs.event('craft.boost_course.complete', {
+                totalGates: session.gates.length,
+                timeS: Math.round(session.lastCompletionS * 100) / 100,
+                bestTimeS:
+                  session.bestTimeS !== null ? Math.round(session.bestTimeS * 100) / 100 : null,
+                isNewBest: outcome.isNewBest,
+              });
+            } catch {
+              // Isolate telemetry failures.
+            }
             renderStatus(
               outcome.isNewBest
                 ? `Course Complete ${formatSplit(session.lastCompletionS)} (NEW BEST!)`
@@ -286,21 +416,35 @@ export function attachCraftBoostGates(
         }
       }
     }
-    if (!stopped && typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
-    }
+    scheduleLoop();
   };
 
-  if (app.spec) {
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    if (isDocHidden()) {
+      cancelLoop();
+    } else {
+      scheduleLoop();
+    }
+  };
+  try {
+    doc.addEventListener?.('visibilitychange', onVisibilityChange);
+  } catch {
+    // Isolate non-standard document mocks.
+  }
+
+  if (app?.spec) {
     setupCourseFor(app.spec, true);
   }
-  unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) setupCourseFor(next.spec, true);
-  });
-
-  if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (!stopped && next?.spec) setupCourseFor(next.spec, true);
+    });
+  } catch {
+    unsubRing = undefined;
   }
+
+  scheduleLoop();
 
   return {
     get session() {
@@ -310,24 +454,23 @@ export function attachCraftBoostGates(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+      cancelLoop();
+      for (const cleanup of [
+        () => unsubRing?.(),
+        () => win?.removeEventListener('keydown', onKeyDown),
+        () => doc.removeEventListener?.('visibilitychange', onVisibilityChange),
+        () => mql?.removeEventListener?.('change', onReducedMotionChange),
+        () => resetBtn.removeEventListener('click', respawnCourse),
+        () => sender?.clear(activeKey || undefined),
+        () => sender?.close(),
+        () => host.remove(),
+        () => releaseStyles(),
+      ]) {
         try {
-          win.cancelAnimationFrame(rafId);
+          cleanup();
         } catch {
-          // Ignore teardown timer cancellation errors.
+          // Isolate teardown errors.
         }
-        rafId = null;
-      }
-      unsubRing?.();
-      win?.removeEventListener('keydown', onKeyDown);
-      mql?.removeEventListener?.('change', onReducedMotionChange);
-      resetBtn.removeEventListener('click', respawnCourse);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
-      try {
-        host.remove();
-      } catch {
-        // Ignore detached DOM errors.
       }
       session = null;
       cachedCtx = null;

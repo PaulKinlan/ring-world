@@ -1,12 +1,20 @@
 // Deterministic valley boost-gate course session, segment crossing math,
 // boost timers, and private per-ring best-time persistence (`?flags=craft-boost-gates`).
-import { absS, deltaPosS, floorMod, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  deltaPosS,
+  floorMod,
+  fromAbsS,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import type { BoostGateRenderInput, BoostGateState } from './render-bridge.ts';
 
 export const BOOST_COURSE_MIN_GATES = 8;
 export const BOOST_COURSE_MAX_GATES = 12;
 export const BOOST_GATE_CHARGE_DURATION_S = 2.5;
 export const BOOST_STORAGE_PREFIX = 'arcward:craft-boost-gates:v1:';
+export const MAX_BOOST_GATES_STORAGE_BYTES = 256;
 
 export interface BoostCourseGate {
   readonly id: number;
@@ -68,6 +76,68 @@ function mixCourseSeed(seed: bigint | undefined, originS: number, courseIndex: n
   return (lo ^ Math.imul(hi | 1, 0x27d4_eb2d) ^ bucket ^ (courseIndex | 0)) >>> 0;
 }
 
+function normZero(v: number): number {
+  return !Number.isFinite(v) || v === 0 ? 0 : v;
+}
+
+/** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`, `-0 -> 0`). */
+export function wrapBoostGateAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circM: number,
+): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
+  const rawS = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesPerRing = circM / TILE_BASE_M;
+  const tilePart = Number.isInteger(tilesPerRing)
+    ? floorMod(rawTs0, tilesPerRing) * TILE_BASE_M
+    : floorMod(rawTs0, circM) * TILE_BASE_M;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(rawS) ? floorMod(rawS, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return normZero(wrapped);
+}
+
+/** Overflow-safe shortest signed delta along `s` (finite at `ts0 = 1e305`, `s = 1e308`). */
+export function safeBoostGateDeltaS(
+  from: Readonly<RingPos> | null | undefined,
+  to: Readonly<RingPos> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !from ||
+    typeof from !== 'object' ||
+    Array.isArray(from) ||
+    !to ||
+    typeof to !== 'object' ||
+    Array.isArray(to) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return 0;
+  }
+  if (
+    Number.isFinite(from.ts0) &&
+    Number.isFinite(to.ts0) &&
+    Number.isFinite(from.s) &&
+    Number.isFinite(to.s) &&
+    Math.abs(from.ts0) <= 1e11 &&
+    Math.abs(to.ts0) <= 1e11 &&
+    Math.abs(from.s) <= circM * 4 &&
+    Math.abs(to.s) <= circM * 4
+  ) {
+    const fast = deltaPosS(from, to, circM);
+    if (Number.isFinite(fast)) return normZero(fast);
+  }
+  const a = wrapBoostGateAbsS(from, circM);
+  const b = wrapBoostGateAbsS(to, circM);
+  let d = floorMod(b - a, circM);
+  if (d > circM * 0.5) d -= circM;
+  return normZero(d);
+}
+
 export function buildBoostCourse(
   spec: Readonly<RingSpec> | null | undefined,
   origin: Readonly<RingPos> | null | undefined,
@@ -80,9 +150,10 @@ export function buildBoostCourse(
   const widthM = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM : 4000;
   const waterM = 0;
   const halfRimSafe = Math.max(0, widthM * 0.42);
-  const rawOriginS = origin ? absS(origin) : 0;
-  const originS = Number.isFinite(rawOriginS) ? floorMod(rawOriginS, circM) : 0;
-  const originU = clampFinite(origin?.u, -halfRimSafe, halfRimSafe, 0);
+  const safeOrigin =
+    origin && typeof origin === 'object' && !Array.isArray(origin) ? origin : undefined;
+  const originS = safeOrigin ? wrapBoostGateAbsS(safeOrigin, circM) : 0;
+  const originU = clampFinite(safeOrigin?.u, -halfRimSafe, halfRimSafe, 0);
 
   const prng = {
     value: mixCourseSeed(spec.seed, originS, Number.isFinite(courseIndex) ? courseIndex : 0),
@@ -166,15 +237,30 @@ export function segmentPassesThroughGate(
   gate: Readonly<BoostCourseGate>,
   circumferenceM: number,
 ): boolean {
-  if (!prev || !cur || !gate?.pos) return false;
+  if (
+    !prev ||
+    typeof prev !== 'object' ||
+    Array.isArray(prev) ||
+    !cur ||
+    typeof cur !== 'object' ||
+    Array.isArray(cur) ||
+    !gate ||
+    typeof gate !== 'object' ||
+    Array.isArray(gate) ||
+    !gate.pos ||
+    typeof gate.pos !== 'object' ||
+    Array.isArray(gate.pos)
+  ) {
+    return false;
+  }
   const circM = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 1e6;
-  const ax = deltaPosS(gate.pos, prev, circM);
+  const ax = safeBoostGateDeltaS(gate.pos, prev, circM);
   const ay =
     (Number.isFinite(prev.u) ? prev.u : 0) - (Number.isFinite(gate.pos.u) ? gate.pos.u : 0);
   const az =
     (Number.isFinite(prev.h) ? prev.h : 0) - (Number.isFinite(gate.pos.h) ? gate.pos.h : 0);
 
-  const dsMove = deltaPosS(prev, cur, circM);
+  const dsMove = safeBoostGateDeltaS(prev, cur, circM);
   const duMove = (Number.isFinite(cur.u) ? cur.u : 0) - (Number.isFinite(prev.u) ? prev.u : 0);
   const dhMove = (Number.isFinite(cur.h) ? cur.h : 0) - (Number.isFinite(prev.h) ? prev.h : 0);
 
@@ -271,12 +357,23 @@ export function loadBestCourseTimeS(
   ringKeyStr: string,
   storage: Pick<Storage, 'getItem'> | null | undefined = globalThis.localStorage,
 ): number | null {
-  if (!storage || typeof storage.getItem !== 'function' || !ringKeyStr) return null;
+  if (
+    !storage ||
+    typeof storage.getItem !== 'function' ||
+    typeof ringKeyStr !== 'string' ||
+    !ringKeyStr
+  ) {
+    return null;
+  }
   try {
     const raw = storage.getItem(`${BOOST_STORAGE_PREFIX}${ringKeyStr}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { bestTimeS?: unknown } | null;
-    const val = parsed?.bestTimeS;
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_BOOST_GATES_STORAGE_BYTES) {
+      return null;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    const val = Object.hasOwn(rec, 'bestTimeS') ? rec.bestTimeS : undefined;
     return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : null;
   } catch {
     return null;
