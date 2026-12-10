@@ -898,25 +898,45 @@ export function parseSystemSpaceRenderDetail(raw: unknown): SoaringSystemSpaceSi
   const r = raw as Record<string, unknown>;
   if (typeof r.active !== 'boolean') return null;
   const jumpPhase =
-    typeof r.jumpPhase === 'string' && r.jumpPhase.trim().length > 0
-      ? r.jumpPhase.trim()
-      : typeof r.jumpStage === 'string' && r.jumpStage.trim().length > 0
-        ? r.jumpStage.trim()
-        : 'idle';
+    typeof r.plumeClimbPhase === 'string' && r.plumeClimbPhase.trim().length > 0
+      ? r.plumeClimbPhase.trim()
+      : typeof r.jumpPhase === 'string' && r.jumpPhase.trim().length > 0
+        ? r.jumpPhase.trim()
+        : typeof r.jumpStage === 'string' && r.jumpStage.trim().length > 0
+          ? r.jumpStage.trim()
+          : 'idle';
   const targetRingName =
     typeof r.targetRingName === 'string' && r.targetRingName.trim().length > 0
       ? r.targetRingName.trim()
       : null;
+  const ringPos =
+    r.ringPos && typeof r.ringPos === 'object' && !Array.isArray(r.ringPos)
+      ? (r.ringPos as Record<string, unknown>)
+      : null;
+  const ringPosH =
+    ringPos && typeof ringPos.h === 'number' && Number.isFinite(ringPos.h) && ringPos.h > 0
+      ? ringPos.h
+      : 0;
   const orbitalAltitudeKm =
     typeof r.orbitalAltitudeKm === 'number' && Number.isFinite(r.orbitalAltitudeKm)
       ? Math.max(0, round1(r.orbitalAltitudeKm))
       : typeof r.cameraDistanceKm === 'number' && Number.isFinite(r.cameraDistanceKm)
         ? Math.max(0, round1(r.cameraDistanceKm))
-        : 0;
+        : ringPosH > 0
+          ? Math.max(0, round1(ringPosH / 1000))
+          : 0;
+  const hasOneillBands =
+    typeof r.oneillBandPairs === 'number' &&
+    Number.isFinite(r.oneillBandPairs) &&
+    r.oneillBandPairs > 0;
+  const hasMirrorDeploy =
+    typeof r.mirrorDeploy === 'number' && Number.isFinite(r.mirrorDeploy) && r.mirrorDeploy > 0;
   return {
     active: r.active,
     jumpPhase,
-    isOneillOptionB: Boolean(r.isOneillOptionB || r.optionBMirrorsActive),
+    isOneillOptionB: Boolean(
+      hasOneillBands || hasMirrorDeploy || r.isOneillOptionB || r.optionBMirrorsActive,
+    ),
     targetRingName,
     orbitalAltitudeKm,
   };
@@ -927,7 +947,7 @@ export function formatSystemSpaceBadge(
   signal: SoaringSystemSpaceSignal,
 ): SoaringCraftEnvelopeBadge {
   const phase = signal.jumpPhase.toLowerCase();
-  if (phase !== 'idle' && phase !== 'none') {
+  if (phase !== 'idle' && phase !== 'none' && phase !== 'ground') {
     const dest = signal.targetRingName ? ` -> ${signal.targetRingName}` : '';
     return {
       mode: 'orbital',

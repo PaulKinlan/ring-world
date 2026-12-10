@@ -568,7 +568,38 @@ describe('soaring-hud (?flags=soaring-hud)', () => {
     expect(future.biomeName).toBe('Obsidian Glacier');
     expect(future.ridgeTip).toContain('Obsidian Glacier');
 
-    // Passive arcward:system-space-render parsing, WeakSet dedup, ring-swap reset & stop detach
+    // Passive arcward:system-space-render parsing (exact live SystemSpaceRenderSnapshot + fallback),
+    // WeakSet dedup, ring-swap reset & stop detach
+    const parsedLive = parseSystemSpaceRenderDetail({
+      active: true,
+      blendAlpha: 0.9,
+      plumeClimbPhase: 'orbital-handoff',
+      oneillBandPairs: 3,
+      mirrorDeploy: 1,
+      ringPos: { ts0: 0, s: 0, u: 0, h: 42_500 },
+    });
+    expect(parsedLive?.active).toBe(true);
+    expect(parsedLive?.jumpPhase).toBe('orbital-handoff');
+    expect(parsedLive?.isOneillOptionB).toBe(true);
+    expect(parsedLive?.orbitalAltitudeKm).toBe(42.5);
+    expect(parsedLive && formatSystemSpaceBadge(parsedLive).label).toBe(
+      'M6 Jump · orbital-handoff',
+    );
+    expect(parsedLive && formatSystemSpaceBadge(parsedLive).detail).toContain('3L+3W 45° Mirrors');
+
+    const parsedGroundExterior = parseSystemSpaceRenderDetail({
+      active: true,
+      plumeClimbPhase: 'ground',
+      oneillBandPairs: 0,
+      mirrorDeploy: 0,
+      ringPos: { ts0: 0, s: 0, u: 0, h: 120_000 },
+    });
+    expect(parsedGroundExterior && formatSystemSpaceBadge(parsedGroundExterior)).toEqual({
+      mode: 'orbital',
+      label: 'M6 System Space',
+      detail: 'Orbital 120.0 km',
+    });
+
     const parsedJump = parseSystemSpaceRenderDetail({
       active: true,
       jumpPhase: 'Transit',

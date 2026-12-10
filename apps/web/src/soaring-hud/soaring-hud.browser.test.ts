@@ -445,19 +445,21 @@ describe('soaring-hud (Chromium)', () => {
       expect(stripBanner?.textContent).toContain('Glass Window Strip 1/3');
       expect(stripBanner?.textContent).toContain('3L+3W');
 
-      // Live M6 arcward:system-space-render surfaces cleanly inside existing banner
+      // Live M6 arcward:system-space-render (real SystemSpaceRenderSnapshot shape) surfaces inside banner
       window.dispatchEvent(
         new CustomEvent(SOARING_SYSTEM_SPACE_EVENT, {
           detail: {
             active: true,
-            jumpPhase: 'Transit',
-            isOneillOptionB: true,
-            targetRingName: 'amber-reach',
+            blendAlpha: 1,
+            plumeClimbPhase: 'orbital-handoff',
+            oneillBandPairs: 3,
+            mirrorDeploy: 1,
+            ringPos: { ts0: 0, s: 0, u: 0, h: 42_500 },
           },
         }),
       );
       expect(craftEnvEl?.hidden).toBe(false);
-      expect(craftEnvEl?.textContent).toContain('M6 Jump · Transit');
+      expect(craftEnvEl?.textContent).toContain('M6 Jump · orbital-handoff');
       expect(craftEnvEl?.textContent).toContain('3L+3W 45° Mirrors');
 
       // Verify 0 px overlap between craftEnvEl, biomeBox, and vario box at 1440x900
