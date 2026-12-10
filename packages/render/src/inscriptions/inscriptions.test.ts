@@ -1030,4 +1030,48 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
     expect(writeBuffer.mock.calls.length).toBe(writesAfterFirst);
     pass.destroy();
   });
+
+  it('keeps glyph SDF mask/bevel/weathering in insf16 with vectorized ordered HDR guards and IEEE binary16/FTZ parity (#736)', () => {
+    for (const src of [INSCRIPTIONS_SHADER_WGSL, INSCRIPTIONS_SHADER_F16_WGSL]) {
+      expect(src).toContain('let sdf16 = insf16(clamp(sdf, 0.0, 1.0));');
+      expect(src).toContain('let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));');
+      expect(src).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+
+    const quantF16 = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      const ax = Math.abs(x);
+      if (ax < 6.103515625e-5) return 0;
+      if (ax > 65504) return Math.sign(x) * Number.POSITIVE_INFINITY;
+      const exp = Math.floor(Math.log2(ax));
+      const scale = 2 ** (10 - exp);
+      return Math.round(x * scale) / scale;
+    };
+    const ss = (e0: number, e1: number, x: number): number => {
+      const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+
+    let maxAlphaDiff = 0;
+    for (let i = 0; i <= 60; i++) {
+      const sdf = 0.32 + (i / 60) * 0.68;
+      const g32 = ss(0.46, 0.56, sdf);
+      const b32 = ss(0.32, 0.5, sdf) * (1 - g32 * 0.65);
+      const a32 = Math.min(1, Math.max(0, b32 * 0.68 + g32 * 0.94));
+
+      const s16 = quantF16(sdf);
+      const g16 = quantF16(ss(quantF16(0.46), quantF16(0.56), s16));
+      const b16 = quantF16(
+        quantF16(ss(quantF16(0.32), quantF16(0.5), s16)) *
+          quantF16(1 - quantF16(g16 * quantF16(0.65))),
+      );
+      const a16 = Math.min(
+        1,
+        quantF16(quantF16(b16 * quantF16(0.68)) + quantF16(g16 * quantF16(0.94))),
+      );
+      expect(Number.isFinite(a16)).toBe(true);
+      maxAlphaDiff = Math.max(maxAlphaDiff, Math.abs(a16 - a32));
+    }
+    expect(maxAlphaDiff).toBeLessThan(0.005);
+  });
 });

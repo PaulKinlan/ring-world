@@ -44,13 +44,17 @@ export const flag = WORLD_MARKINGS_FLAG;
 
 const WM_F32_TYPES_WGSL = /* wgsl */ `
 alias wmf16 = f32;
+alias wmvec2 = vec2<f32>;
 alias wmvec3 = vec3<f32>;
+alias wmvec4 = vec4<f32>;
 `;
 
 const WM_F16_TYPES_WGSL = /* wgsl */ `
 enable f16;
 alias wmf16 = f16;
+alias wmvec2 = vec2<f16>;
 alias wmvec3 = vec3<f16>;
+alias wmvec4 = vec4<f16>;
 `;
 
 /** Builds the composed world-markings WGSL source (`useF16 = true` enables half-precision lighting). */

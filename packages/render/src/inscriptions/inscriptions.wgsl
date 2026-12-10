@@ -14,19 +14,13 @@ fn insSafeF16(v: f32) -> insf16 {
 }
 
 fn insSafeF16Vec3(v: vec3<f32>) -> insvec3 {
-  return insvec3(vec3<f32>(
-    select(0.0, v.x, v.x >= -60000.0 && v.x <= 60000.0),
-    select(0.0, v.y, v.y >= -60000.0 && v.y <= 60000.0),
-    select(0.0, v.z, v.z >= -60000.0 && v.z <= 60000.0),
-  ));
+  let ok = (v >= vec3<f32>(-60000.0)) & (v <= vec3<f32>(60000.0));
+  return insvec3(select(vec3<f32>(0.0), v, ok));
 }
 
 fn clampInscriptionsHdr(rgb: vec3<f32>) -> vec3<f32> {
-  let safe = vec3<f32>(
-    select(0.0, rgb.x, rgb.x >= 0.0 && rgb.x <= 1e20),
-    select(0.0, rgb.y, rgb.y >= 0.0 && rgb.y <= 1e20),
-    select(0.0, rgb.z, rgb.z >= 0.0 && rgb.z <= 1e20),
-  );
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let safe = select(vec3<f32>(0.0), rgb, ok);
   let peak = max(safe.x, max(safe.y, safe.z));
   return select(safe, safe * (INSC_HDR_CAP / max(peak, 1e-6)), peak > INSC_HDR_CAP);
 }
@@ -168,11 +162,11 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   if (!(camDistSq >= 0.0 && camDistSq < drawDist * drawDist)) {
     return vec4<f32>(0.0);
   }
-  var distFade: f32 = 1.0;
+  var distFade: insf16 = insf16(1.0);
   if (camDistSq > fadeStart * fadeStart) {
     let camDist = sqrt(camDistSq);
-    distFade = 1.0 - smoothstep(fadeStart, drawDist, camDist);
-    if (distFade <= 0.002) {
+    distFade = insf16(1.0 - smoothstep(fadeStart, drawDist, camDist));
+    if (distFade <= insf16(0.002)) {
       return vec4<f32>(0.0);
     }
   }
@@ -200,17 +194,19 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  let grooveMask = smoothstep(0.46, 0.56, sdf);
-  let bevelRing = smoothstep(0.32, 0.50, sdf) * (1.0 - grooveMask * 0.65);
+  let sdf16 = insf16(clamp(sdf, 0.0, 1.0));
+  let g16 = smoothstep(insf16(0.46), insf16(0.56), sdf16);
+  let b16 = smoothstep(insf16(0.32), insf16(0.50), sdf16) * (insf16(1.0) - g16 * insf16(0.65));
 
   // Weathering pits attenuate shallow edges naturally while keeping deep carved centers legible.
-  var weatherCut: f32 = 1.0;
-  if (d.glyphMeta.z > 0.0) {
+  let weatherH = insf16(clamp(d.glyphMeta.z, 0.0, 1.0));
+  var weatherCut: insf16 = insf16(1.0);
+  if (weatherH > insf16(0.0)) {
     let grain = hash21(vec2<f32>(lx * 42.0 + f32(in.instanceIdx) * 3.1, ly * 42.0));
-    weatherCut = 1.0 - d.glyphMeta.z * 0.55 * step(0.62, grain);
+    weatherCut = insf16(1.0) - weatherH * insf16(0.55) * insf16(step(0.62, grain));
   }
-  let alpha = clamp((bevelRing * 0.68 + grooveMask * 0.94) * weatherCut * distFade, 0.0, 1.0);
-  if (alpha <= 0.01) {
+  let alpha = clamp((b16 * insf16(0.68) + g16 * insf16(0.94)) * weatherCut * distFade, insf16(0.0), insf16(1.0));
+  if (alpha <= insf16(0.01)) {
     return vec4<f32>(0.0);
   }
 
@@ -278,8 +274,6 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   // Darkened carved stone recess + star-lit chisel bevel rim + warm builder-alloy inlay when decoded.
-  let g16 = insf16(grooveMask);
-  let b16 = insf16(bevelRing);
   let carvedStone = insvec3(0.055, 0.06, 0.068) * mix(insf16(1.0), insf16(0.42), g16);
   let bevelGlint = safeSunCol * (specCatch * b16);
   var hdr = carvedStone * irr + insvec3(0.012, 0.014, 0.016) * b16 + bevelGlint;
@@ -292,7 +286,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
       if ((!INSC_USE_SPEC || !INSC_REDUCED_MOTION) && d.glyphMeta.w != 0.0) {
         pulse = insf16(1.0) + insf16(0.18) * insSafeF16(d.glyphMeta.w) * insSafeF16(passParams.pulseTrig[cellIdx]);
       }
-      let core16 = insf16(smoothstep(0.54, 0.66, sdf));
+      let core16 = smoothstep(insf16(0.54), insf16(0.66), sdf16);
       let safeInlay = insSafeF16Vec3(clamp(d.inlayTone.rgb, vec3<f32>(0.0), vec3<f32>(2.0)));
       let inlayBase = safeInlay * (insf16(0.48) * g16 + insf16(0.16) * b16);
       let inlayCore = mix(safeInlay, insvec3(1.0, 0.94, 0.80), insf16(0.35)) * (insf16(0.28) * core16);
@@ -301,6 +295,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   let clampedRgb = clampInscriptionsHdr(vec3<f32>(hdr));
-  let safeAlpha = select(0.0, clamp(alpha, 0.0, 1.0), alpha >= 0.0 && alpha <= 1.0);
+  let alphaF32 = f32(alpha);
+  let safeAlpha = select(0.0, clamp(alphaF32, 0.0, 1.0), alphaF32 >= 0.0 && alphaF32 <= 1.0);
   return vec4<f32>(clampedRgb, safeAlpha);
 }
