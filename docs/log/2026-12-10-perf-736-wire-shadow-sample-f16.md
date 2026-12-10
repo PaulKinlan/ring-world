@@ -30,5 +30,6 @@
   - `pnpm --filter @arcward/render run typecheck`: clean (`0` errors).
   - `--repeats 5` across `shadows/producers.test.ts`, `terrain/pass-lifecycle.test.ts`, `trees/lifecycle.test.ts`, `groundcover/pass.test.ts`, `building/building.test.ts`: passed (`5/5` files, `79/79` tests x5 in `1.75 s`).
   - `pnpm check --browser=none --no-shared-browser`: passed in `14 s` (`17/17` repo checks, `7/7` turbo tasks incl. `@arcward/render:lint`, `@arcward/render:test:node`, `@arcward/web:test:node` `264/264` `1505/1505`, `@arcward/web:build`).
-- **On-GPU checks (`pending [gpu-lock]`):**
-  - Full Metal 3 WebGPU browser tests across `terrain`, `trees`, `groundcover`, `building`, and `shadows` via `pnpm check`: pending `[gpu-lock]`.
+- **On-GPU checks (`apple · metal-3`, `0` WebGPU/console errors):**
+  - Targeted `--project chromium-isolated` across all 6 wired suites (`terrain/pass.browser.test.ts`, `trees/pass.browser.test.ts`, `groundcover/pass.browser.test.ts`, `building/pass.browser.test.ts`, `shadows/lit-wiring.browser.test.ts`, `shadows/pass.browser.test.ts`): **`6/6` files, `51/51` tests passed in `9.88 s`** (`terrain` `18/18` golden PASS, `trees` `12/12`, `groundcover` `11/11` `gpu.groundcover p50=1.4291 ms`, `building` `4/4` `f16=true frozenDiffBytes=0` `1440p hero p50=0.1050 ms`, `shadows/lit-wiring` `3/3`, `shadows/pass` `3/3`).
+  - Full `pnpm check`: verified on the exact final commit after recording these results (see PR `#4704` check comment).
