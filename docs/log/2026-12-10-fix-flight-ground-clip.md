@@ -39,4 +39,12 @@
 
 ## Verification
 
-- Pending full `pnpm check` run on committed HEAD (recorded below once complete).
+- `pnpm check` (full local check with latest `origin/main` merged in):
+  - **Repo checks:** `17/17 PASS`
+  - **Typecheck & lint (`@arcward/sim`, `@arcward/web`, `@arcward/collector`):** `6/6 PASS`
+  - **`@arcward/sim` (Node + Chromium browser):** `76` passed (`1` skipped), `597` tests passed (`1` skipped)
+    - `sim tick (clock + fly)`: `2.32 µs` (budget `500 µs`)
+    - `stepCraft`: `flycycle = 0.71 µs`, `ship = 0.54 µs` (budget `100 µs`)
+  - **`@arcward/web` (Node):** `238/238` files, `1,394/1,394` tests PASS
+  - **`@arcward/collector` (Node + `workerd`/D1):** `34/34` files, `278/278` tests PASS
+  - Total: `348` test files, `2,269` tests PASS.
