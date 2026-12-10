@@ -130,6 +130,10 @@ describe('packWaterTileData', () => {
     expect(waterCacheCapacity('high', Number.NaN)).toBe(256);
     expect(waterCacheCapacity('high', 192)).toBe(192);
     expect(waterCacheCapacity('low', 12.9)).toBe(12);
+    // Low must not be smaller than high: a 96-slot low cache thrashed on wide seas and left
+    // tile-shaped holes in the water on phones.
+    expect(waterCacheCapacity('low', 256)).toBe(256);
+    expect(waterCacheCapacity('low', 2048)).toBe(waterCacheCapacity('high', 2048));
 
     vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
     try {
