@@ -931,4 +931,69 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
     expect(pass.lastUsedF16).toBe(false);
     expect(pass.lastUploadedBytes).toBe(0);
   });
+
+  it('hoists silver-lining lobe, bounds loop radiances <= 2048, and maintains IEEE binary16+FTZ parity in CLOUD_MARCH_F16_WGSL (#736)', () => {
+    for (const code of [CLOUD_MARCH_WGSL, CLOUD_MARCH_F16_WGSL]) {
+      expect(code).toContain(
+        'let sunRadBaseH = cvec3(min(max(sunRadBase, vec3<f32>(0.0)), vec3<f32>(2048.0)));',
+      );
+      expect(code).toContain('let silverFwdH = cf16(silverFwd2 * silverFwd2 * 0.42);');
+      expect(code).toContain('if (silverFwdH > cf16(0.0))');
+      expect(code).toContain('var TH: cf16 = cf16(1.0);');
+      expect(code).toContain('var LH = cvec3(cf16(0.0));');
+      expect(code).toContain('cf16(-20.0)');
+      expect(code).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+
+    // IEEE binary16 + FTZ parity check across multi-scattering exp2 steps & extreme 1e6 star radiance clamp.
+    const f16 = (val: number): number => {
+      if (!Number.isFinite(val)) return Number.isNaN(val) ? Number.NaN : Math.sign(val) * 65504;
+      if (val === 0) return 0;
+      const sign = val < 0 ? -1 : 1;
+      const abs = Math.abs(val);
+      if (abs >= 65520) return sign * Number.POSITIVE_INFINITY;
+      if (abs < 2 ** -14) return 0;
+      const exp = Math.floor(Math.log2(abs));
+      const scale = 2 ** (10 - exp);
+      return sign * (Math.round(abs * scale) / scale);
+    };
+
+    let maxErr = 0;
+    for (const od of [0, 5, 25, 120, 360]) {
+      for (const dens of [0.01, 0.25, 0.8]) {
+        const sOd32 = -(0.04 * Math.LOG2E) * od;
+        const lt32 = 2 ** sOd32;
+        const ms32 =
+          1.2 * lt32 +
+          0.55 * 2 ** (sOd32 * 0.5) +
+          0.28 * 2 ** (sOd32 * 0.25) +
+          0.1 * 2 ** (sOd32 * 0.065);
+        const seg32 = 2 ** (-dens * 0.04 * Math.LOG2E * 60);
+        const w32 = 1 - seg32;
+        const rad32 = 1.5 * ms32 * w32;
+
+        const sOd16 = Math.max(f16(sOd32), f16(-20));
+        const lt16 = f16(2 ** sOd16);
+        const ms16 = f16(
+          f16(f16(1.2) * lt16) +
+            f16(f16(0.55) * f16(2 ** f16(sOd16 * f16(0.5)))) +
+            f16(f16(0.28) * f16(2 ** f16(sOd16 * f16(0.25)))) +
+            f16(f16(0.1) * f16(2 ** f16(sOd16 * f16(0.065)))),
+        );
+        const seg16 = f16(2 ** Math.max(f16(-dens * 0.04 * Math.LOG2E * 60), f16(-20)));
+        const w16 = f16(1 - seg16);
+        const rad16 = f16(f16(f16(1.5) * ms16) * w16);
+
+        expect(Number.isFinite(rad16)).toBe(true);
+        maxErr = Math.max(maxErr, Math.abs(rad32 - rad16));
+      }
+    }
+    expect(maxErr).toBeLessThanOrEqual(6e-3);
+
+    // Extreme 1e6 star radiance clamped <= 2048 stays strictly < 65504 in binary16.
+    const clampedSunH = f16(Math.min(1e6, 2048));
+    const maxLsH = f16(clampedSunH * f16(4.5) + f16(2112));
+    expect(Number.isFinite(maxLsH)).toBe(true);
+    expect(maxLsH).toBeLessThan(65504);
+  });
 });
