@@ -37,6 +37,9 @@ import {
   type ShelterHearthSample,
   type ShelterHearthTargets,
   type ShelterMaterialKind,
+  type SoaringWindHandle,
+  type SoaringWindSample,
+  type SoaringWindTargets,
   type StartAlpineGlacierOptions,
   type StartBeaconChimesOptions,
   type StartBiomeAmbienceOptions,
@@ -45,6 +48,7 @@ import {
   type StartDesertCanyonOptions,
   type StartHabitatAcousticsOptions,
   type StartShelterHearthOptions,
+  type StartSoaringWindOptions,
   type StartStormFrontAudioOptions,
   type StartTransitMaglevOptions,
   type StartTraversalAudioOptions,
@@ -59,6 +63,7 @@ import {
   startDesertCanyon,
   startHabitatAcoustics,
   startShelterHearth,
+  startSoaringWind,
   startStormFrontAudio,
   startTransitMaglev,
   startTraversalAudio,
@@ -110,6 +115,7 @@ import {
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
   AUDIO_DIRECTOR_POLL_MS,
   AUDIO_DIRECTOR_SHELTER_BASE_GAIN,
+  AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
   AUDIO_DIRECTOR_STATUS_EVENT,
   AUDIO_DIRECTOR_STORM_BASE_GAIN,
   AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS,
@@ -127,6 +133,7 @@ import {
   buildCylinderResonanceSample,
   buildDesertCanyonSample,
   buildShelterHearthSample,
+  buildSoaringWindSample,
   buildTransitMaglevSample,
   buildVolcanicGeothermalSample,
   buildWaterAcousticsSample,
@@ -145,6 +152,7 @@ import {
   resolveAudioDirectorGlacierStatus,
   resolveAudioDirectorMaglevStatus,
   resolveAudioDirectorShelterStatus,
+  resolveAudioDirectorSoaringWindStatus,
   resolveAudioDirectorVolcanicStatus,
   resolveAudioDirectorWaterStatus,
   resolveTraversalSurfaceForPose,
@@ -335,6 +343,14 @@ export interface AttachAudioDirectorOptions {
         options: StartTransitMaglevOptions,
       ) => TransitMaglevHandle)
     | null;
+  /** Optional injected `startSoaringWind` factory (defaults to `@arcward/audio` `startSoaringWind`). */
+  readonly startSoaringWind?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartSoaringWindOptions,
+      ) => SoaringWindHandle)
+    | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -437,6 +453,11 @@ export function attachAudioDirector(
   let maglevWasMoving = false;
   let lastHandledTransitRideEv: Event | null = null;
   let lastHandledTransitRelayEv: Event | null = null;
+  let soaringThermalOverride: number | null = null;
+  let soaringCloudOverride: number | null = null;
+  let soaringBankOverride: number | null = null;
+  let soaringWasInThermal = false;
+  let soaringWasInCloud = false;
   let daylight = 0.85;
   let eclipse = 0;
   let lastAglM = 2;
@@ -518,6 +539,9 @@ export function attachAudioDirector(
   let maglevHandle: TransitMaglevHandle | null = null;
   let maglevActive = false;
   let lastMaglevTargets: TransitMaglevTargets | null = null;
+  let soaringWindHandle: SoaringWindHandle | null = null;
+  let soaringWindActive = false;
+  let lastSoaringWindTargets: SoaringWindTargets | null = null;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -1717,6 +1741,94 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentSoaringWindSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): SoaringWindSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN * prefs.effectsGain * mix.duckFactors.craft;
+    const airborne = craftMounted || (!traversalGrounded && traversalMode !== 'walk');
+    const airspeedMps = craftMounted ? craftSpeedMps : airborne ? traversalSpeedMps : 0;
+    const bankRad = soaringBankOverride !== null ? soaringBankOverride : traversalBankRad;
+    return buildSoaringWindSample({
+      spec: app.spec,
+      airborne,
+      airspeedMps,
+      altitudeM: lastHeightM,
+      craftAirDensity,
+      verticalSpeedMps: traversalVerticalMps,
+      daylight,
+      stormIntensity,
+      explicitThermalLift: soaringThermalOverride,
+      explicitCloudMoisture: soaringCloudOverride,
+      bankRad,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncSoaringWindParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !soaringWindHandle) return;
+    const sample = computeCurrentSoaringWindSample(prefs);
+    try {
+      lastSoaringWindTargets = soaringWindHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureSoaringWindStarted = (): void => {
+    if (disposed || soaringWindHandle || opts.startSoaringWind === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startSoaringWind === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startSoaringWind ?? startSoaringWind;
+    const dest = director.categoryInput('craft') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentSoaringWindSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      soaringWindHandle = created;
+      soaringWindActive = true;
+      lastSoaringWindTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (soaringWindHandle === created) {
+            soaringWindActive = true;
+            syncSoaringWindParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (soaringWindHandle === created) {
+            soaringWindHandle = null;
+            soaringWindActive = false;
+            lastSoaringWindTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      soaringWindHandle = null;
+      soaringWindActive = false;
+      lastSoaringWindTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -1745,6 +1857,7 @@ export function attachAudioDirector(
     syncShelterParams(prefs);
     syncBuildersGateParams(prefs);
     syncMaglevParams(prefs);
+    syncSoaringWindParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -1834,6 +1947,11 @@ export function attachAudioDirector(
         computeCurrentMaglevSample(),
         lastMaglevTargets,
       ),
+      soaringWind: resolveAudioDirectorSoaringWindStatus(
+        soaringWindActive && !disposed,
+        computeCurrentSoaringWindSample(),
+        lastSoaringWindTargets,
+      ),
     };
   };
 
@@ -1882,6 +2000,7 @@ export function attachAudioDirector(
     ensureShelterStarted();
     ensureBuildersGateStarted();
     ensureMaglevStarted();
+    ensureSoaringWindStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -2018,6 +2137,7 @@ export function attachAudioDirector(
       syncShelterParams();
       syncBuildersGateParams();
       syncMaglevParams();
+      syncSoaringWindParams();
     }
   };
 
@@ -2071,6 +2191,7 @@ export function attachAudioDirector(
       syncShelterParams();
       syncBuildersGateParams();
       syncMaglevParams();
+      syncSoaringWindParams();
       emitStatus();
     }
   };
@@ -2100,6 +2221,7 @@ export function attachAudioDirector(
       syncShelterParams();
       syncBuildersGateParams();
       syncMaglevParams();
+      syncSoaringWindParams();
       emitStatus();
     }
   };
@@ -2206,7 +2328,44 @@ export function attachAudioDirector(
     if (typeof detail.altitudeM === 'number' && Number.isFinite(detail.altitudeM)) {
       lastHeightM = detail.altitudeM;
     }
+    if (detail.mounted === false) {
+      soaringThermalOverride = null;
+      soaringCloudOverride = null;
+      soaringBankOverride = null;
+    } else {
+      if (typeof detail.thermalLift === 'number' && Number.isFinite(detail.thermalLift)) {
+        soaringThermalOverride = clamp01(detail.thermalLift);
+      }
+      if (typeof detail.cloudMoisture === 'number' && Number.isFinite(detail.cloudMoisture)) {
+        soaringCloudOverride = clamp01(detail.cloudMoisture);
+      }
+      if (typeof detail.bankRad === 'number' && Number.isFinite(detail.bankRad)) {
+        soaringBankOverride = Math.max(-1.4, Math.min(1.4, detail.bankRad));
+      }
+    }
     syncBuildersGateParams();
+    syncSoaringWindParams();
+    const soaringSample = computeCurrentSoaringWindSample();
+    const soaringTargets = lastSoaringWindTargets;
+    const soaringHasAir = !soaringTargets?.vacuumSilent && soaringSample.airDensity > 0.005;
+    const inThermal = soaringHasAir && soaringSample.thermalLift >= 0.45;
+    const inCloud = soaringHasAir && soaringSample.cloudMoisture >= 0.5;
+    if (
+      ((inThermal && !soaringWasInThermal) || (inCloud && !soaringWasInCloud)) &&
+      soaringWindHandle &&
+      !director.getMixState().muted
+    ) {
+      try {
+        const strength = reducedMotion
+          ? 0.5
+          : Math.max(0.65, soaringSample.thermalLift, soaringSample.cloudMoisture);
+        soaringWindHandle.triggerThermalGust(strength, soaringTargets?.bankPan ?? 0);
+      } catch {
+        // Isolate gust port errors.
+      }
+    }
+    soaringWasInThermal = inThermal;
+    soaringWasInCloud = inCloud;
     if (
       !wasHandoff &&
       craftOrbitalHandoffReady &&
@@ -2797,6 +2956,20 @@ export function attachAudioDirector(
       }
       syncMaglevParams();
     }
+    soaringThermalOverride = null;
+    soaringCloudOverride = null;
+    soaringBankOverride = null;
+    soaringWasInThermal = false;
+    soaringWasInCloud = false;
+    if (soaringWindHandle) {
+      lastSoaringWindTargets = null;
+      try {
+        soaringWindHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncSoaringWindParams();
+    }
     emitStatus();
   });
 
@@ -2864,6 +3037,7 @@ export function attachAudioDirector(
     syncShelterParams();
     syncBuildersGateParams();
     syncMaglevParams();
+    syncSoaringWindParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -2956,6 +3130,9 @@ export function attachAudioDirector(
     },
     get maglev(): TransitMaglevHandle | null {
       return disposed ? null : maglevHandle;
+    },
+    get soaringWind(): SoaringWindHandle | null {
+      return disposed ? null : soaringWindHandle;
     },
     get muted(): boolean {
       return director.getMixState().muted;
@@ -3081,6 +3258,13 @@ export function attachAudioDirector(
         maglevHandle = null;
         maglevActive = false;
         lastMaglevTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (soaringWindHandle) {
+        const toStop = soaringWindHandle;
+        soaringWindHandle = null;
+        soaringWindActive = false;
+        lastSoaringWindTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;
