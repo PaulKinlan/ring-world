@@ -13,7 +13,9 @@ import {
   normaliseHeadingDeg,
 } from './format.ts';
 
-const CSS = `
+export const COMPASS_STYLE_ID = 'aw-compass-style';
+
+export const COMPASS_CSS = `
 .aw-panel.aw-p-compass {
   position: fixed;
   top: max(12px, env(safe-area-inset-top, 0px));
@@ -27,7 +29,11 @@ const CSS = `
   user-select: none;
   overflow: hidden;
 }
+.aw-panel.aw-p-compass[hidden],
 .aw-ui.aw-phone .aw-panel.aw-p-compass,
+html.aw-clean .aw-panel.aw-p-compass,
+body.aw-clean .aw-panel.aw-p-compass,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-compass,
 .aw-ui.aw-clean .aw-panel.aw-p-compass { display: none; }
 @media (max-width: 720px) {
   .aw-panel.aw-p-compass { display: none; }
@@ -94,7 +100,24 @@ const CSS = `
   color: var(--aw-text);
   margin-top: 0.1em;
 }
+@media (prefers-reduced-motion: reduce) {
+  .aw-panel.aw-p-compass,
+  .aw-panel.aw-p-compass * {
+    transition: none;
+    animation: none;
+  }
+}
 @media (forced-colors: active) {
+  .aw-panel.aw-p-compass {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-p-compass .aw-compass-readout,
+  .aw-p-compass .aw-compass-lbl {
+    color: CanvasText;
+  }
   .aw-p-compass .aw-compass-caret,
   .aw-p-compass .aw-compass-tick.aw-major .aw-compass-mark {
     background: Highlight;
@@ -102,13 +125,41 @@ const CSS = `
 }
 `;
 
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(COMPASS_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = COMPASS_STYLE_ID;
+  style.textContent = COMPASS_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(COMPASS_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
 const panel: Panel = {
   id: 'compass',
   area: 'top-left',
   order: 45,
   mount({ state, el }) {
+    const doc = el.ownerDocument;
+    let styleAcquired = true;
+    let destroyed = false;
+    acquireStyle(doc);
+
     el.setAttribute('aria-hidden', 'true');
-    const styleEl = h('style', {}, CSS);
 
     const track = h('div', { class: 'aw-compass-track' });
     const ticks = buildCompassTicks(15);
@@ -127,12 +178,15 @@ const panel: Panel = {
     const caret = h('span', { class: 'aw-compass-caret' });
     const windowEl = h('div', { class: 'aw-compass-window' }, track, caret);
     const readout = h('div', { class: 'aw-compass-readout' });
-    el.append(styleEl, windowEl, readout);
+    el.append(windowEl, readout);
 
     let lastHeadingHalfDeg = Number.NaN;
 
     const syncHeading = () => {
-      const heading = normaliseHeadingDeg(state.address.look?.[0] ?? 0);
+      if (destroyed) return;
+      const rawLook = state.address?.look;
+      const rawYaw = Array.isArray(rawLook) ? rawLook[0] : 0;
+      const heading = normaliseHeadingDeg(typeof rawYaw === 'number' ? rawYaw : 0);
       const halfDeg = Math.round(heading * 2);
       if (halfDeg === lastHeadingHalfDeg) return;
       lastHeadingHalfDeg = halfDeg;
@@ -145,8 +199,17 @@ const panel: Panel = {
 
     return {
       render(changed) {
+        if (destroyed) return;
         if (changed.size > 0 && !changed.has('address')) return;
         syncHeading();
+      },
+      destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },

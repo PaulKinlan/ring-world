@@ -6,6 +6,10 @@
 export const COMPASS_PX_PER_DEG = 2.5;
 /** Visible width of the clipped compass viewport, CSS px. */
 export const COMPASS_VIEW_WIDTH_PX = 240;
+/** Minimum accepted tick spacing (degrees) to prevent float stagnation / OOM allocations. */
+export const COMPASS_MIN_STEP_DEG = 1;
+/** Maximum ticks generated over the two-cycle `[-180°, 540°]` tape span (`720 / 1 + 1`). */
+export const COMPASS_MAX_TICKS = 721;
 
 export interface CompassTick {
   readonly deg: number;
@@ -55,15 +59,20 @@ export function formatCompassReadout(deg: number): string {
  * centered on `[0°, 360°)`) so the tape wraps seamlessly across `0° / 360°` without jumps.
  */
 export function buildCompassTicks(stepDeg = 15): CompassTick[] {
-  if (!Number.isFinite(stepDeg) || stepDeg <= 0) return [];
+  if (!Number.isFinite(stepDeg) || stepDeg < COMPASS_MIN_STEP_DEG) return [];
+  const spanDeg = 720;
+  const steps = Math.min(Math.floor(spanDeg / stepDeg + 1e-9), COMPASS_MAX_TICKS - 1);
   const ticks: CompassTick[] = [];
-  for (let raw = -180; raw <= 540; raw += stepDeg) {
-    const wrapped = normaliseHeadingDeg(raw);
-    const majorLabel = MAJOR_LABELS[wrapped];
+  for (let i = 0; i <= steps; i++) {
+    const raw = -180 + i * stepDeg;
+    if (raw > 540 + 1e-9) break;
+    const deg = raw === 0 ? 0 : raw;
+    const wrapped = normaliseHeadingDeg(deg);
+    const majorLabel = Object.hasOwn(MAJOR_LABELS, wrapped) ? MAJOR_LABELS[wrapped] : undefined;
     const isMajor = majorLabel !== undefined;
     const isMid = wrapped % 45 === 0;
     ticks.push({
-      deg: raw,
+      deg,
       label: majorLabel ?? (isMid ? `${wrapped}°` : ''),
       major: isMajor,
     });
@@ -83,5 +92,9 @@ export function compassTapeOffsetPx(
   const h = normaliseHeadingDeg(headingDeg);
   const px = Number.isFinite(pxPerDeg) && pxPerDeg > 0 ? pxPerDeg : COMPASS_PX_PER_DEG;
   const vw = Number.isFinite(viewWidthPx) && viewWidthPx > 0 ? viewWidthPx : COMPASS_VIEW_WIDTH_PX;
-  return vw * 0.5 - (h + 180) * px;
+  const offset = vw * 0.5 - (h + 180) * px;
+  if (!Number.isFinite(offset)) {
+    return COMPASS_VIEW_WIDTH_PX * 0.5 - (h + 180) * COMPASS_PX_PER_DEG;
+  }
+  return offset;
 }
