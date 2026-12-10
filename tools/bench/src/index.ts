@@ -72,7 +72,12 @@ export {
   type ShotReadyResult,
   validateShotReady,
 } from './runner.ts';
-export { type BenchServer, startBenchServer } from './server.ts';
+export {
+  type BenchServer,
+  type PrebundledBenchServerOptions,
+  startBenchServer,
+  startPrebundledBenchServer,
+} from './server.ts';
 export {
   buildBenchSummary,
   DEFAULT_BENCH_RESOLUTION,
