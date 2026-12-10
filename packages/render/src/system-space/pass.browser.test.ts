@@ -378,4 +378,99 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
       device.destroy();
     }
   });
+
+  it('renders O’Neill Option B exterior cylinder with closed end-caps, backlit glass window strips, and 45-degree deployed solar mirror wings', async (t) => {
+    if (!navigator.gpu) return t.skip();
+
+    const base = debugRing();
+    const radiusM = 3_200;
+    const optionB = {
+      ...base,
+      ends: 'caps' as const,
+      bands: 6,
+      radiusM,
+      circumferenceM: Math.round(2 * Math.PI * radiusM),
+      widthM: 32_000,
+    };
+    const optionA = { ...optionB, bands: 1 };
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 100, yaw: 0, pitch: 0, fovRad: 1.0, timeS: 0 }, true);
+
+    const pass = createSystemSpacePass() as SystemSpacePass;
+    const renderer = new Renderer({
+      size: { width: 256, height: 144 },
+      view,
+      flags: new Set([SYSTEM_SPACE_FLAG]),
+      passes: [
+        { id: 'backdrop', module: { default: emptySkyBackdrop } },
+        { id: 'system-space', module: { default: () => pass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(renderer);
+    renderer.setRing(optionB);
+    await renderer.start();
+
+    // Camera outside O'Neill cylinder at `(4R, 2R, 7.5R)` looking back at the sunward end-cap & 45° mirror wings.
+    const camPos = [radiusM * 4.2, radiusM * 2.1, radiusM * 7.5] as const;
+    const fx = -4.2;
+    const fy = -2.1;
+    const fz = -4.5;
+    const fl = Math.hypot(fx, fy, fz);
+    const fwd = [fx / fl, fy / fl, fz / fl] as const;
+    const rx = -fwd[1];
+    const ry = fwd[0];
+    const rl = Math.hypot(rx, ry);
+    const right = [rx / rl, ry / rl, 0] as const;
+    const up = [
+      right[1] * fwd[2] - 0,
+      0 - right[0] * fwd[2],
+      right[0] * fwd[1] - right[1] * fwd[0],
+    ] as const;
+
+    // 1. Option B with 45° exterior solar mirrors deployed (`mirrorDeploy = 1.0`)
+    pass.setSystemState({
+      active: true,
+      blendAlpha: 1,
+      camStarPosM: camPos,
+      camForward: fwd,
+      camRight: right,
+      camUp: up,
+      gateAnglesRad: [],
+      launchArcProgress: 0,
+      mirrorDeploy: 1,
+    });
+    // Warm 3 frames so async `SS_IS_ONEILL: 1` specialized pipeline compiles cleanly.
+    for (let i = 0; i < 3; i++) {
+      await captureFrame(renderer);
+    }
+    const mirrorsOpen = await captureFrame(renderer);
+    expect(pass.stats.lastActive).toBe(true);
+    expect(pass.stats.lastHabitatMode).toBe('oneill-option-b');
+
+    // 2. Retracting mirrors (`mirrorDeploy = 0.0`) changes hundreds of exterior mirror wing pixels
+    pass.setSystemState({
+      active: true,
+      blendAlpha: 1,
+      camStarPosM: camPos,
+      camForward: fwd,
+      camRight: right,
+      camUp: up,
+      gateAnglesRad: [],
+      launchArcProgress: 0,
+      mirrorDeploy: 0,
+    });
+    const mirrorsClosed = await captureFrame(renderer);
+    expect(diffPixels(mirrorsOpen.rgba, mirrorsClosed.rgba)).toBeGreaterThan(150);
+
+    // 3. Option A (solid hull, `bands = 1`) differs clearly from Option B backlit glass Window Strips
+    renderer.setRing(optionA);
+    for (let i = 0; i < 2; i++) {
+      await captureFrame(renderer);
+    }
+    const optionAFrame = await captureFrame(renderer);
+    expect(pass.stats.lastHabitatMode).toBe('oneill-option-a');
+    expect(diffPixels(mirrorsClosed.rgba, optionAFrame.rgba)).toBeGreaterThan(80);
+  });
 });
