@@ -1,14 +1,26 @@
-import type { RingSpec } from '@arcward/core';
+import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
-import { attachBuildingBridge, shouldCloseBuildingOnEscape } from './boot.ts';
+import {
+  attachBuildingBridge,
+  BUILDING_BIOME_HINTS,
+  BUILDING_HINT_GENERATORS,
+  BUILDING_V3_CSS,
+  BUILDING_V3_STYLE_ID,
+  classifyBuildingOptionBStrip,
+  resolveBuildingBiomeMaterialHint,
+  shouldCloseBuildingOnEscape,
+  shouldIgnoreBuildingHotkey,
+} from './boot.ts';
 import {
   BUILDING_ENCLOSURE_EVENT,
   type BuildingEnclosureDetail,
   evaluateBuildingEnclosure,
   isBuildingPosOnOptionBWindow,
+  resolveBuildingOptionBPairCount,
   resolveBuildingOptionBStripCount,
   validateBuildingPlacement,
 } from './enclosure.ts';
@@ -236,5 +248,152 @@ describe('apps/web/src/building/enclosure (M5 Modular Shelter v2)', () => {
     );
     // Real budget < 0.05 ms/call; Rule-9 CI assertion cap at 10x (0.50 ms).
     expect(perCallMs).toBeLessThan(0.5);
+  });
+
+  it('normalizes defaulted oneill-banded-v1 (omitted bands), multi-tile absS(pos), and classifies Land Strips vs Glass Bays (#5185)', () => {
+    const base = ringSpecFromName('island-three').spec;
+    const { bands: _omit, ...withoutBands } = base;
+    const oneillDefaulted: RingSpec = {
+      ...withoutBands,
+      ends: 'caps',
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1',
+    };
+    const oneillOptionA: RingSpec = {
+      ...withoutBands,
+      ends: 'caps',
+      bands: 1,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-habitat-v1',
+    };
+
+    expect(resolveBuildingOptionBStripCount(oneillDefaulted)).toBe(6);
+    expect(resolveBuildingOptionBPairCount(oneillDefaulted)).toBe(3);
+    expect(resolveBuildingOptionBStripCount(oneillOptionA)).toBe(0);
+    expect(resolveBuildingOptionBPairCount(oneillOptionA)).toBe(0);
+
+    // Multi-tile ts0 > 100 glass bay position on pair #2
+    const glassAbsS = oneillDefaulted.circumferenceM * (1.72 / 3);
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / 64),
+      s: glassAbsS % 64,
+      u: 120,
+      h: -8,
+    };
+    expect(glassPos.ts0).toBeGreaterThan(100);
+    expect(isBuildingPosOnOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+    const blocked = validateBuildingPlacement(oneillDefaulted, glassPos, 0, 256);
+    expect(blocked.valid).toBe(false);
+    expect(blocked.onOptionBWindow).toBe(true);
+
+    const glassInfo = classifyBuildingOptionBStrip(oneillDefaulted, glassPos);
+    expect(glassInfo.optionBPairs).toBe(3);
+    expect(glassInfo.onOptionBWindow).toBe(true);
+    expect(glassInfo.anchorLabel).toContain('Glass Bay Protected (3L+3W)');
+
+    // Multi-tile safe Land Strip #2 center
+    const landAbsS = oneillDefaulted.circumferenceM * (1.25 / 3);
+    const landPos: RingPos = {
+      ts0: Math.floor(landAbsS / 64),
+      s: landAbsS % 64,
+      u: 120,
+      h: 12,
+    };
+    expect(isBuildingPosOnOptionBWindow(oneillDefaulted, landPos)).toBe(false);
+    const landInfo = classifyBuildingOptionBStrip(oneillDefaulted, landPos);
+    expect(landInfo.onOptionBWindow).toBe(false);
+    expect(landInfo.landStripIndex).toBe(2);
+    expect(landInfo.anchorLabel).toContain('Land Strip 2/3 Anchored');
+
+    // Option A cylinder is never blocked
+    expect(isBuildingPosOnOptionBWindow(oneillOptionA, glassPos)).toBe(false);
+    expect(classifyBuildingOptionBStrip(oneillOptionA, glassPos).anchorLabel).toContain('Option A');
+  });
+
+  it('provides curated biome material hints across >= 24 live + upcoming generators plus future fallback (#5185)', () => {
+    const live = listWorldGenerators();
+    expect(live.length).toBeGreaterThanOrEqual(24);
+    expect(BUILDING_HINT_GENERATORS.length).toBeGreaterThanOrEqual(26);
+
+    for (const gen of live) {
+      const hint = resolveBuildingBiomeMaterialHint({ generator: gen.id });
+      expect(hint.generator).toBe(gen.id);
+      expect(hint.biomeName.length).toBeGreaterThan(2);
+      expect(hint.materialHint.length).toBeGreaterThan(12);
+    }
+
+    for (const slug of [
+      'sea-stacks-v1',
+      'limestone-cenotes-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
+      'bioluminescent-fjords-v1',
+      'redwood-calderas-v1',
+      'oneill-banded-v1',
+    ]) {
+      expect(BUILDING_BIOME_HINTS[slug]).toBeDefined();
+    }
+
+    const future = resolveBuildingBiomeMaterialHint({ generator: 'amber-glacier-v9' });
+    expect(future.generator).toBe('amber-glacier-v9');
+    expect(future.biomeName).toBe('Amber Glacier');
+    expect(future.materialHint).toContain('Amber Glacier');
+  });
+
+  it('guards Shift+B with body.aw-clean, NO_ACTIVE_DOC Escape, and forced-colors CSS hygiene (#5185)', () => {
+    const cleanBodyDoc = new MockDoc();
+    cleanBodyDoc.body = { classList: { contains: (cls: string) => cls === 'aw-clean' } };
+
+    const shiftB = {
+      code: 'KeyB',
+      key: 'B',
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 66,
+      target: null,
+    } as unknown as KeyboardEvent;
+
+    expect(shouldIgnoreBuildingHotkey(shiftB, new MockDoc() as unknown as Document)).toBe(false);
+    expect(shouldIgnoreBuildingHotkey(shiftB, cleanBodyDoc as unknown as Document)).toBe(true);
+    expect(
+      shouldIgnoreBuildingHotkey(
+        { ...shiftB, keyCode: 229 } as unknown as KeyboardEvent,
+        new MockDoc() as unknown as Document,
+      ),
+    ).toBe(true);
+
+    // NO_ACTIVE_DOC editable guard on Escape
+    const escInput = {
+      code: 'Escape',
+      key: 'Escape',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 27,
+      target: { tagName: 'INPUT', type: 'text' },
+    } as unknown as KeyboardEvent;
+    expect(shouldCloseBuildingOnEscape(escInput, new MockDoc() as unknown as Document)).toBe(false);
+
+    // CSS hygiene: zero !important, 4-selector Clean View, forced-colors Canvas/CanvasText/Highlight
+    expect(BUILDING_V3_STYLE_ID).toBe('aw-building-v3-styles');
+    expect(BUILDING_V3_CSS).not.toContain('!important');
+    expect(BUILDING_V3_CSS).toContain('html.aw-clean');
+    expect(BUILDING_V3_CSS).toContain('body.aw-clean');
+    expect(BUILDING_V3_CSS).toContain('@media (forced-colors: active)');
+    expect(BUILDING_V3_CSS).toContain('CanvasText');
+    expect(BUILDING_V3_CSS).toContain('Highlight');
   });
 });
