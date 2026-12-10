@@ -2,7 +2,8 @@
 
 - Status: accepted
 - Date: 2026-12-10
-- Decided by: Paul (in conversation)
+- Decided by: Paul (in conversation; confirmed on a decision card in the planning thread, 2026-12-10 22:59 UTC, option "Four levels, drop down automatically")
+- Supersedes in part: `2026-12-10-lighter-graphics-offer` (its "offer, do not switch" rule)
 
 ## Context
 Real-world playtesting on an Apple M1 Pro (16 GB RAM) showed `< 30 fps` under desktop multitasking when `apps/web/src/quality.ts` defaulted every desktop browser to `'high'` (`hero` tier: 4 shadow cascades at 2048px, 96 cloud steps, GTAO, contact shadows, opaque SSR, 2x Retina DPR). Only two tiers (`low` and `high`) existed, with no intermediate balanced step and no opt-in showcase maximum (`ultra`).
