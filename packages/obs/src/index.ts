@@ -2,6 +2,13 @@
 // Public entry point. Other packages may import only from here.
 export { splitBatches, utf8Length } from './batch.ts';
 export {
+  type CrashReportOptions,
+  deleteCrashReportTag,
+  initCrashReport,
+  resetCrashReport,
+  setCrashReportTag,
+} from './browser-sources.ts';
+export {
   applyTelemetryQuery,
   seedAddress,
   setTelemetry,

@@ -1,12 +1,21 @@
 import type { ObsRecord } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { observeMemory, observePerformance, reportData } from './browser-sources.ts';
-import { attachLocal, flushObs, initObs, stopObs } from './recorder.ts';
+import {
+  deleteCrashReportTag,
+  initCrashReport,
+  observeMemory,
+  observePerformance,
+  reportData,
+  resetCrashReport,
+  setCrashReportTag,
+} from './browser-sources.ts';
+import { attachLocal, flushAll, flushObs, initObs, stopObs } from './recorder.ts';
 
 type PerfCallback = (list: { getEntries(): PerformanceEntry[] }) => void;
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  resetCrashReport();
   stopObs();
 });
 
@@ -249,5 +258,254 @@ describe('observePerformance loaf events', () => {
     const stopErrs = observePageErrors(stubTarget);
     expect(() => stopErrs()).not.toThrow();
     expect(removed).toEqual(['error', 'unhandledrejection']);
+  });
+
+  it('captures LoAF styleDuration, forcedStyleDuration, styleAndLayoutStart, histograms, and same-origin script sanitization (#4796)', () => {
+    const callbacks = new Map<string, PerfCallback>();
+    class FakePO {
+      static readonly supportedEntryTypes = ['long-animation-frame'];
+      readonly #cb: PerfCallback;
+      constructor(cb: PerfCallback) {
+        this.#cb = cb;
+      }
+      observe(options: PerformanceObserverInit): void {
+        if (options.type) callbacks.set(options.type, this.#cb);
+      }
+      disconnect(): void {}
+    }
+
+    vi.stubGlobal('PerformanceObserver', FakePO);
+    vi.stubGlobal('location', { origin: 'https://arcward.app', search: '' });
+    initObs({ thread: 'main', dev: false });
+    const got: ObsRecord[] = [];
+    attachLocal((rs) => got.push(...rs));
+
+    const stop = observePerformance();
+    const cb = callbacks.get('long-animation-frame');
+
+    // Frame 1: explicit Chrome styleDuration + script forcedStyleAndLayoutDuration + cross-origin/extension URLs
+    cb?.({
+      getEntries: () => [
+        {
+          name: 'long-animation-frame',
+          entryType: 'long-animation-frame',
+          startTime: 100,
+          duration: 95,
+          blockingDuration: 45,
+          styleAndLayoutStart: 170,
+          styleDuration: 24.6,
+          scripts: [
+            {
+              sourceURL: 'https://arcward.app/assets/hud.js?token=secret#frag',
+              invoker: 'IMG#icon.onload',
+              invokerType: 'event-listener',
+              duration: 52.3,
+              forcedStyleAndLayoutDuration: 14.4,
+            },
+            {
+              sourceURL: 'https://third-party.example/tracker.js?user=alice@example.com',
+              invoker: 'https://third-party.example/inject.js?secret=1',
+              invokerType: 'classic-script',
+              duration: 21.1,
+              forcedStyleDuration: 5.8,
+            },
+            {
+              sourceURL: 'chrome-extension://abcdef/content.js',
+              invoker: 'chrome-extension://abcdef/bg.js',
+              duration: 8.4,
+            },
+          ],
+          toJSON: () => ({}),
+        } as unknown as PerformanceEntry,
+        // Frame 2: derives styleDuration from styleAndLayoutStart when styleDuration is absent
+        {
+          name: 'long-animation-frame',
+          entryType: 'long-animation-frame',
+          startTime: 300,
+          duration: 70,
+          blockingDuration: 20,
+          styleAndLayoutStart: 352,
+          forcedStyleDuration: 9.2,
+          scripts: [],
+          toJSON: () => ({}),
+        } as unknown as PerformanceEntry,
+      ],
+    });
+
+    flushAll();
+    stop();
+
+    const loafEvents = got.filter((r) => r.k === 'event' && r.n === 'loaf');
+    expect(loafEvents).toHaveLength(2);
+    const first = loafEvents[0];
+    if (first?.k === 'event') {
+      expect(first.d).toEqual({
+        start: Math.round(performance.timeOrigin + 100),
+        ms: 95,
+        blockingMs: 45,
+        styleAndLayoutStart: 170,
+        styleDuration: 25,
+        forcedStyleDuration: 20,
+        scripts: [
+          {
+            src: '/assets/hud.js',
+            invoker: 'IMG#icon.onload',
+            invokerType: 'event-listener',
+            ms: 52,
+            forcedStyleDuration: 14,
+          },
+          {
+            src: '',
+            invoker: '',
+            invokerType: 'classic-script',
+            ms: 21,
+            forcedStyleDuration: 6,
+          },
+          {
+            src: '',
+            invoker: '',
+            ms: 8,
+          },
+        ],
+      });
+    }
+
+    const second = loafEvents[1];
+    if (second?.k === 'event') {
+      expect(second.d).toEqual({
+        start: Math.round(performance.timeOrigin + 300),
+        ms: 70,
+        blockingMs: 20,
+        styleAndLayoutStart: 352,
+        styleDuration: 18,
+        forcedStyleDuration: 9,
+        scripts: [],
+      });
+    }
+
+    const styleHist = got.find((r) => r.k === 'hist' && r.n === 'main.loaf.style');
+    const forcedHist = got.find((r) => r.k === 'hist' && r.n === 'main.loaf.forcedStyle');
+    expect(styleHist?.k).toBe('hist');
+    expect(forcedHist?.k).toBe('hist');
+    if (styleHist?.k === 'hist') expect(styleHist.count).toBe(2);
+    if (forcedHist?.k === 'hist') expect(forcedHist.count).toBe(2);
+  });
+});
+
+describe('window.crashReport diagnostic tags (#4796)', () => {
+  it('initializes window.crashReport asynchronously, queues tags until ready, deduplicates, and enforces bounds', async () => {
+    let resolveInit!: () => void;
+    const initCalls: number[] = [];
+    const setCalls: Array<[string, string]> = [];
+    const deleteCalls: string[] = [];
+
+    vi.stubGlobal('crashReport', {
+      initialize(bytes: number) {
+        initCalls.push(bytes);
+        return new Promise<void>((res) => {
+          resolveInit = res;
+        });
+      },
+      set(k: string, v: string) {
+        setCalls.push([k, v]);
+      },
+      delete(k: string) {
+        deleteCalls.push(k);
+      },
+    });
+
+    const pending = initCrashReport({
+      ringClass: 'great',
+      habitat: 'open-ring',
+      qualityTier: 'high',
+      __proto__: 'evil',
+      'bad key!': 'ignored',
+    });
+
+    // Tags set while initialize() is still pending queue cleanly and do not call .set() early.
+    expect(setCrashReportTag('mode', 'fly')).toBe(true);
+    expect(setCrashReportTag('gpuVendor', 'apple?secret=1')).toBe(true);
+    expect(initCalls).toEqual([1024]);
+    expect(setCalls).toEqual([]);
+
+    resolveInit();
+    expect(await pending).toBe(true);
+    expect(setCalls).toEqual([
+      ['ringClass', 'great'],
+      ['habitat', 'open-ring'],
+      ['qualityTier', 'high'],
+      ['mode', 'fly'],
+      ['gpuVendor', 'apple?<q>'],
+    ]);
+
+    // Unchanged values are deduplicated; changed values update immediately.
+    expect(setCrashReportTag('mode', 'fly')).toBe(true);
+    expect(setCalls).toHaveLength(5);
+    expect(setCrashReportTag('mode', 'walk')).toBe(true);
+    expect(setCalls).toHaveLength(6);
+    expect(setCalls[5]).toEqual(['mode', 'walk']);
+
+    // Distinct key cap (16) blocks unbounded high-cardinality tag flooding.
+    for (let i = 0; i < 25; i++) {
+      setCrashReportTag(`tag_${i}`, String(i));
+    }
+    const distinctKeys = new Set(setCalls.map(([k]) => k));
+    expect(distinctKeys.size).toBe(16);
+
+    deleteCrashReportTag('mode');
+    expect(deleteCalls).toEqual(['mode']);
+  });
+
+  it('suppresses window.crashReport completely on Sec-GPC: 1, ?telemetry=off, opt-out cookie, and explicit opt-out', async () => {
+    const initSpy = vi.fn();
+    const setSpy = vi.fn();
+    vi.stubGlobal('crashReport', { initialize: initSpy, set: setSpy });
+
+    // 1. Sec-GPC: 1 (navigator.globalPrivacyControl === true)
+    vi.stubGlobal('navigator', { globalPrivacyControl: true });
+    expect(await initCrashReport({ ringClass: 'small' })).toBe(false);
+    expect(setCrashReportTag('mode', 'fly')).toBe(false);
+    expect(initSpy).not.toHaveBeenCalled();
+    expect(setSpy).not.toHaveBeenCalled();
+
+    // 2. ?telemetry=off
+    resetCrashReport();
+    vi.stubGlobal('navigator', { globalPrivacyControl: false });
+    vi.stubGlobal('location', { search: '?telemetry=off' });
+    expect(await initCrashReport({ ringClass: 'small' })).toBe(false);
+    expect(setCrashReportTag('mode', 'fly')).toBe(false);
+    expect(initSpy).not.toHaveBeenCalled();
+    expect(setSpy).not.toHaveBeenCalled();
+
+    // 3. Opt-out cookie
+    resetCrashReport();
+    vi.stubGlobal('location', { search: '' });
+    vi.stubGlobal('document', { cookie: 'arcward_telemetry=off' });
+    expect(await initCrashReport({ ringClass: 'small' })).toBe(false);
+    expect(initSpy).not.toHaveBeenCalled();
+    expect(setSpy).not.toHaveBeenCalled();
+
+    // 4. Explicit telemetry: false override
+    resetCrashReport();
+    vi.stubGlobal('document', { cookie: '' });
+    expect(await initCrashReport({ ringClass: 'small' }, { telemetry: false })).toBe(false);
+    expect(setCrashReportTag('mode', 'fly', { telemetry: false })).toBe(false);
+    expect(initSpy).not.toHaveBeenCalled();
+    expect(setSpy).not.toHaveBeenCalled();
+  });
+
+  it('no-ops cleanly when window.crashReport is unsupported or throws', async () => {
+    vi.stubGlobal('crashReport', undefined);
+    expect(await initCrashReport({ ringClass: 'small' })).toBe(false);
+    expect(setCrashReportTag('mode', 'walk')).toBe(false);
+
+    vi.stubGlobal('crashReport', {
+      initialize: () => Promise.reject(new Error('disallowed')),
+      set: () => {
+        throw new Error('quota exceeded');
+      },
+    });
+    expect(await initCrashReport({ ringClass: 'small' })).toBe(false);
+    expect(setCrashReportTag('mode', 'walk')).toBe(false);
   });
 });
