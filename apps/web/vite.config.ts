@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { cloudflare } from '@cloudflare/vite-plugin';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin, build as viteBuild } from 'vite';
 import { models } from './dev/models.ts';
 import { surfaces } from './dev/surfaces.ts';
 import { workbenches } from './dev/workbenches.ts';
@@ -51,44 +51,112 @@ function buildCommitSha(): string {
   }
 }
 
-export default defineConfig(({ command }) => ({
-  define: {
-    'import.meta.env.ARCWARD_BUILD': JSON.stringify(buildId(command)),
-    'import.meta.env.ARCWARD_BUILD_COMMIT': JSON.stringify(buildCommitSha()),
-    'import.meta.env.ARCWARD_BUILD_TIME': JSON.stringify(new Date().toISOString()),
-  },
-  // Workers are ES modules in development and in the build.
-  worker: { format: 'es' },
-  build: {
-    target: 'es2023',
-    sourcemap: true,
-    // The game, and the phone report page at /bench/phone/ (task bench-phone-report).
-    rolldownOptions: {
-      input: {
-        main: resolve(import.meta.dirname, 'index.html'),
-        phone: resolve(import.meta.dirname, 'bench/phone/index.html'),
+/**
+ * Emits the standalone, zero-import COOP/COEP-safe Service Worker at `/sw.js` (`dist/sw.js`)
+ * with `import.meta.env.ARCWARD_BUILD` baked into the script so every deploy triggers a
+ * clean byte-diff update, and serves `/sw.js` in `vite dev` when `?sw=1` is tested locally.
+ */
+function serviceWorker(buildIdValue: string): Plugin {
+  const swEntry = resolve(import.meta.dirname, 'src/sw.ts');
+  let outDir = resolve(import.meta.dirname, 'dist');
+  let emitted = false;
+
+  return {
+    name: 'arcward-service-worker',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    configureServer(server) {
+      server.middlewares.use('/sw.js', async (req, res, next) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          next();
+          return;
+        }
+        try {
+          const transformed = await server.transformRequest('/src/sw.ts');
+          if (!transformed) {
+            next();
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+          res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+          res.end(req.method === 'HEAD' ? '' : transformed.code);
+        } catch (err) {
+          next(err);
+        }
+      });
+    },
+    async closeBundle() {
+      if (emitted) return;
+      emitted = true;
+      await viteBuild({
+        configFile: false,
+        logLevel: 'silent',
+        define: {
+          'import.meta.env.ARCWARD_BUILD': JSON.stringify(buildIdValue),
+        },
+        build: {
+          outDir,
+          emptyOutDir: false,
+          sourcemap: true,
+          target: 'es2023',
+          lib: {
+            entry: swEntry,
+            name: 'ArcwardServiceWorker',
+            formats: ['iife'],
+            fileName: () => 'sw.js',
+          },
+        },
+      });
+    },
+  };
+}
+
+export default defineConfig(({ command }) => {
+  const currentBuildId = buildId(command);
+  return {
+    define: {
+      'import.meta.env.ARCWARD_BUILD': JSON.stringify(currentBuildId),
+      'import.meta.env.ARCWARD_BUILD_COMMIT': JSON.stringify(buildCommitSha()),
+      'import.meta.env.ARCWARD_BUILD_TIME': JSON.stringify(new Date().toISOString()),
+    },
+    // Workers are ES modules in development and in the build.
+    worker: { format: 'es' },
+    build: {
+      target: 'es2023',
+      sourcemap: true,
+      // The game, and the phone report page at /bench/phone/ (task bench-phone-report).
+      rolldownOptions: {
+        input: {
+          main: resolve(import.meta.dirname, 'index.html'),
+          phone: resolve(import.meta.dirname, 'bench/phone/index.html'),
+        },
       },
     },
-  },
-  server: {
-    // Workbenches live in packages/*/workbench.
-    fs: { allow: [repo] },
-  },
-  // The build is plain static files in dist/; the collector Worker serves them in
-  // production (apps/collector/wrangler.jsonc, task deploy-pipeline).
-  plugins:
-    command === 'serve'
-      ? [
-          surfaces(repo),
-          models(repo),
-          workbenches(repo, resolve(import.meta.dirname, 'node_modules/.cache/arcward-wb')),
-          cloudflare({
-            configPath: COLLECTOR_CONFIG,
-            // wrangler.jsonc's top level is production; local runs set ENV=dev themselves
-            // (docs/ops/cloudflare.md), which turns on /_/dev/recent.
-            config: (c) => ({ vars: { ...c.vars, ENV: 'dev' } }),
-            persistState: { path: COLLECTOR_STATE },
-          }),
-        ]
-      : [surfaces(repo), models(repo)],
-}));
+    server: {
+      // Workbenches live in packages/*/workbench.
+      fs: { allow: [repo] },
+    },
+    // The build is plain static files in dist/; the collector Worker serves them in
+    // production (apps/collector/wrangler.jsonc, task deploy-pipeline).
+    plugins:
+      command === 'serve'
+        ? [
+            surfaces(repo),
+            models(repo),
+            serviceWorker(currentBuildId),
+            workbenches(repo, resolve(import.meta.dirname, 'node_modules/.cache/arcward-wb')),
+            cloudflare({
+              configPath: COLLECTOR_CONFIG,
+              // wrangler.jsonc's top level is production; local runs set ENV=dev themselves
+              // (docs/ops/cloudflare.md), which turns on /_/dev/recent.
+              config: (c) => ({ vars: { ...c.vars, ENV: 'dev' } }),
+              persistState: { path: COLLECTOR_STATE },
+            }),
+          ]
+        : [surfaces(repo), models(repo), serviceWorker(currentBuildId)],
+  };
+});
