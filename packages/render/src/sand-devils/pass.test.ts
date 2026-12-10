@@ -6,7 +6,7 @@
 // `0`-probe per-cell cache, and Rule-9 CPU pack budget.
 import { emptyViewState, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import createSandDevilsPass, {
@@ -291,6 +291,69 @@ describe('SandDevilsPass (Node)', () => {
     );
     expect(bench.normalisedMs).toBeLessThan(2.5);
 
+    pass.destroy();
+  });
+
+  it('skips GPU writes without standalone targets, falls back on async pipeline failure, and preserves Early-Z shader invariants', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice();
+    let syncCreated = 0;
+    const asyncFailDevice = {
+      ...mock.device,
+      createRenderPipeline: () => {
+        syncCreated++;
+        return {} as GPURenderPipeline;
+      },
+      createRenderPipelineAsync: async () => {
+        throw new Error('async pipeline unavailable');
+      },
+    } as unknown as GPUDevice;
+
+    const writeSpy = vi.spyOn(asyncFailDevice.queue, 'writeBuffer');
+    const pass = new SandDevilsPass();
+    pass.setHeightSampler(() => 75);
+    pass.setDebugOverride({ sunVisible: 1, sunDirLocal: [0.6, 0.2, 0.75] });
+    await pass.init(asyncFailDevice, ring);
+    expect(syncCreated).toBe(1);
+
+    const view = emptyViewState();
+    view.s = 2000;
+    view.u = 0;
+    view.h = 92;
+
+    const baseCtx: HifiFrameContext = {
+      device: asyncFailDevice,
+      encoder: { beginRenderPass: undefined } as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 2000, u: 0, h: 0 },
+      ring,
+      timeS: 12,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+    };
+
+    pass.encode(baseCtx);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-basins');
+    expect(writeSpy).not.toHaveBeenCalled();
+
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: { encoder: mock.passEnc, hasDepth: true, hasReadOnlyDepth: false },
+    } as HifiFrameContext);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(writeSpy).toHaveBeenCalled();
+
+    const f16Wgsl = buildSandDevilsShaderWgsl(true);
+    expect(f16Wgsl).not.toContain('discard;');
+    expect(SAND_DEVILS_SHADER_WGSL).not.toContain('discard;');
+    expect(f16Wgsl).toContain('sdWrap2Pi');
+    expect(f16Wgsl).toContain('@interpolate(flat) phases');
     pass.destroy();
   });
 });

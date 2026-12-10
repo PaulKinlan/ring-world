@@ -373,4 +373,86 @@ describe('SkyFlocksPass (Node)', () => {
     );
     expect(bench.normalisedMs).toBeLessThan(2.5);
   });
+
+  it('guards missing standalone render targets before GPU writes and falls back cleanly on async pipeline rejection', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    try {
+      const ring = debugRing();
+      const fake = makeFakeDevice();
+      let syncPipelines = 0;
+      const syncFallbackDevice = {
+        ...fake.device,
+        createRenderPipeline: () => {
+          syncPipelines++;
+          return {} as GPURenderPipeline;
+        },
+        createRenderPipelineAsync: async () => {
+          throw new Error('async pipeline unavailable');
+        },
+      } as unknown as GPUDevice;
+
+      const writeSpy = vi.spyOn(syncFallbackDevice.queue, 'writeBuffer');
+      const pass = new SkyFlocksPass();
+      pass.setGroundSampler(() => 25.0);
+      pass.setDebugOverride({ sunVisible: 0.9 });
+      await pass.init(syncFallbackDevice, ring);
+      expect(syncPipelines).toBe(2);
+      writeSpy.mockClear();
+
+      const view = emptyViewState();
+      view.h = 160;
+      view.fovRad = 1.2;
+
+      const incompleteCtx: HifiFrameContext = {
+        device: syncFallbackDevice,
+        encoder: { beginRenderPass: undefined } as unknown as GPUCommandEncoder,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: undefined as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 10.0,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+      };
+
+      pass.encode(incompleteCtx);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(pass.stats.lastSkippedReason).toBe('empty');
+      expect(writeSpy).not.toHaveBeenCalled();
+
+      // sharedColorPass with hasDepth=true but missing encoder must also guard safely.
+      pass.encode({
+        ...incompleteCtx,
+        sharedColorPass: { encoder: undefined as unknown as GPURenderPassEncoder, hasDepth: true },
+        prepassRan: false,
+      } as HifiFrameContext);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(writeSpy).not.toHaveBeenCalled();
+
+      const sharedPassEncoder = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
+      pass.encode({
+        ...incompleteCtx,
+        sharedColorPass: { encoder: sharedPassEncoder, hasDepth: true },
+        prepassRan: false,
+      } as HifiFrameContext);
+      expect(pass.stats.lastCoalesced).toBe(true);
+      expect(pass.stats.lastDrawCalls).toBe(1);
+      expect(writeSpy).toHaveBeenCalled();
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

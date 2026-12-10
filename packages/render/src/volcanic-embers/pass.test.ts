@@ -410,4 +410,43 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
     pass.destroy();
     expect(pass.usedF16).toBe(false);
   });
+
+  it('guards missing standalone targets before GPU writes, allows coalesced encoding without standalone views, and supports sync pipeline fallback', async () => {
+    const calderaRing: RingSpec = { ...debugRing(), generator: 'volcanic-caldera-v1' };
+    const { device, writeBuffer } = makeMockDevice(false);
+    const syncCreate = vi.fn(() => ({ label: 'sync-pipe' }) as unknown as GPURenderPipeline);
+    const fallbackDevice = {
+      ...device,
+      createRenderPipeline: syncCreate,
+      createRenderPipelineAsync: vi.fn(async () => {
+        throw new Error('async pipeline unavailable');
+      }),
+    } as unknown as GPUDevice;
+
+    const pass = new VolcanicEmbersPass({ heightSampler: calderaRidgeSampler });
+    await pass.init(fallbackDevice, calderaRing);
+    expect(syncCreate).toHaveBeenCalledTimes(1);
+    expect(pass.usedF16).toBe(false);
+    pass.setDebugOverride({ sunDir: [0.99, 0, -0.1], sunVisible: 0 });
+
+    const standaloneBad = makeFrameCtx(makeView(), { sharedMode: 'none' });
+    (standaloneBad.ctx as { colorView?: unknown }).colorView = undefined;
+    (standaloneBad.ctx as { encoder?: unknown }).encoder = { beginRenderPass: undefined };
+    writeBuffer.mockClear();
+    pass.encode(standaloneBad.ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    const coalescedOnly = makeFrameCtx(makeView(), { sharedMode: 'readonly-depth' });
+    (coalescedOnly.ctx as { colorView?: unknown }).colorView = undefined;
+    (coalescedOnly.ctx as { depthView?: unknown }).depthView = undefined;
+    pass.encode(coalescedOnly.ctx);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(coalescedOnly.sharedDraw).toHaveBeenCalledWith(6, pass.lastEmberCount);
+
+    pass.destroy();
+  });
 });
