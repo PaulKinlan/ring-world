@@ -19,6 +19,7 @@ import {
   FIELD_GUIDE_STORAGE_KEY,
   FIELD_GUIDE_WEATHER_EVENT,
   filterFieldGuideBiomeProfiles,
+  hasCuratedFieldGuideBiomeProfile,
   isFieldGuideCleanViewActive,
   loadDiscoveredMilestones,
   resolveFieldGuideStrip,
@@ -777,5 +778,43 @@ describe('field-guide (?flags=field-guide)', () => {
       expect(docListeners.get(evType)?.size ?? 0).toBe(0);
       expect(winListeners.get(evType)?.size ?? 0).toBe(0);
     }
+  });
+
+  it('v4: pins 26/26 (100%) curated live generator coverage, prototype safety, case-insensitive Option B default & mobile clamp CSS', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    expect(FIELD_GUIDE_BIOME_PROFILES.length).toBeGreaterThanOrEqual(liveIds.length);
+    for (const id of liveIds) {
+      expect(
+        hasCuratedFieldGuideBiomeProfile(id),
+        `missing curated field-guide profile for ${id}`,
+      ).toBe(true);
+      const prof = resolveGeneratorEcologyProfile(id);
+      expect(prof.id).toBe(id);
+      expect(prof.geology).not.toContain('Pluggable procedural terrain profile');
+    }
+
+    // Prototype-safe & 27+ graceful fallback
+    expect(hasCuratedFieldGuideBiomeProfile('toString')).toBe(false);
+    expect(hasCuratedFieldGuideBiomeProfile('constructor')).toBe(false);
+    expect(resolveGeneratorEcologyProfile('crystal-spires-v1').name).toBe('Crystal Spires');
+
+    // Case-insensitive defaulted oneill-banded-v1 -> 3L+3W Option B
+    const strip = resolveFieldGuideStrip(
+      {
+        ends: 'caps',
+        bands: undefined,
+        circumferenceM: 12_000,
+        generator: ' ONEILL-BANDED-V1 ',
+      },
+      { ts0: 0, s: 3_000, u: 0, h: 10 },
+    );
+    expect(strip.isOptionB).toBe(true);
+    expect(strip.kind).toBe('window');
+    expect(strip.total).toBe(3);
+
+    expect(FIELD_GUIDE_CSS).toContain('@media (max-width: 600px)');
+    expect(FIELD_GUIDE_CSS).toContain('body.aw-clean .aw-fg-dialog');
+    expect(FIELD_GUIDE_CSS).not.toContain('!important');
   });
 });

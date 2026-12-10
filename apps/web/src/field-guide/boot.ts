@@ -81,6 +81,7 @@ export const FIELD_GUIDE_CSS = `
   outline-offset: 2px;
 }
 .aw-fg-dialog {
+  box-sizing: border-box;
   width: min(560px, calc(100vw - 28px));
   max-height: min(82vh, 680px);
   border: 1px solid rgba(176, 222, 255, 0.36);
@@ -91,6 +92,15 @@ export const FIELD_GUIDE_CSS = `
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.56);
   font: 500 13px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 600px), (max-height: 560px) {
+  .aw-fg-dialog {
+    width: calc(100dvw - 16px);
+    max-width: calc(100dvw - 16px);
+    max-height: calc(100dvh - 140px);
+    padding: 12px;
+  }
 }
 .aw-fg-dialog::backdrop {
   background: rgba(4, 8, 16, 0.62);
@@ -474,7 +484,11 @@ export const FIELD_GUIDE_CSS = `
 html.aw-clean .aw-fg-host,
 body.aw-clean .aw-fg-host,
 body:has(.aw-ui.aw-clean) .aw-fg-host,
-.aw-clean .aw-fg-host {
+.aw-clean .aw-fg-host,
+html.aw-clean .aw-fg-dialog,
+body.aw-clean .aw-fg-dialog,
+body:has(.aw-ui.aw-clean) .aw-fg-dialog,
+.aw-clean .aw-fg-dialog {
   display: none;
 }
 `;
