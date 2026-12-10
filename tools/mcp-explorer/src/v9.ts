@@ -7,6 +7,7 @@
 //     (reads Remote MCP v9's 7th resource `arcward://world/{ringKey}/transit-and-caves`)
 // Zero third-party dependencies; runs natively on Node 22+.
 import type { ArcwardMcpClient, McpServerInfo, RingPos } from './client.ts';
+import { resolveCliOptionBBands, resolveCliOptionBPairCount } from './option-b.ts';
 
 export type OrbitalLaunchEnds = 'open' | 'rim' | 'caps';
 export const MAX_ACTIVE_WORLDS_LIMIT = 30;
@@ -206,16 +207,32 @@ export async function fetchOrbitalLaunch(
   const mirrors = asObj(sc.solarMirrors);
   const gate = asObj(sc.buildersJumpGate);
 
+  const launchGenId = asStr(sc.generatorId, 'ring-v1');
+  const launchEnds = asStr(sc.ends, 'rim');
+  const launchBands = resolveCliOptionBBands({
+    ends: launchEnds,
+    bands: typeof sc.bands === 'number' ? sc.bands : undefined,
+    generator: launchGenId,
+  });
+  const launchPairs =
+    typeof sc.normalizedBandPairs === 'number' && Number.isFinite(sc.normalizedBandPairs)
+      ? Math.trunc(sc.normalizedBandPairs)
+      : resolveCliOptionBPairCount({
+          ends: launchEnds,
+          bands: launchBands,
+          generator: launchGenId,
+        });
+
   return {
     endpoint: client.url,
     serverInfo: init.serverInfo,
     ringKey: asStr(sc.ringKey, ringKey),
     canonicalRingKey: asStr(sc.canonicalRingKey, ringKey),
     habitatClass: asStr(sc.habitatClass, 'Ringworld'),
-    generatorId: asStr(sc.generatorId, 'ring-v1'),
-    ends: asStr(sc.ends, 'rim'),
-    bands: Math.trunc(asNum(sc.bands, 1)),
-    normalizedBandPairs: Math.trunc(asNum(sc.normalizedBandPairs, 0)),
+    generatorId: launchGenId,
+    ends: launchEnds,
+    bands: launchBands,
+    normalizedBandPairs: launchPairs,
     isCylinder: Boolean(sc.isCylinder),
     optionBSafe: sc.optionBSafe !== false,
     registeredGeneratorsCount: Math.trunc(asNum(sc.registeredGeneratorsCount, 0)),

@@ -2,6 +2,7 @@
 // Runs natively on Node 22+ with zero external dependencies against Arcward's
 // Streamable HTTP Remote Headless MCP server (`POST /mcp`).
 import type { ArcwardMcpClient, McpServerInfo, RingPos } from './client.ts';
+import { resolveCliOptionBBands } from './option-b.ts';
 
 export type OutputFormat = 'text' | 'md' | 'json';
 
@@ -87,7 +88,9 @@ export interface GeneratorSummaryRow {
   readonly supportsEnds: readonly string[];
   readonly supportsRing: boolean;
   readonly supportsOneill: boolean;
+  readonly supportsCaps: boolean;
   readonly supportsBanded: boolean;
+  readonly defaultBands: number;
 }
 
 export interface PresetSummaryRow {
@@ -652,9 +655,18 @@ export async function compareWorldGenerators(
       const id = g.id;
       const summary = typeof g.summary === 'string' ? g.summary : '';
       const supportsRing = supportsEnds.includes('rim');
-      const supportsOneill = supportsEnds.includes('caps');
+      const supportsCaps =
+        typeof g.supportsCaps === 'boolean' ? g.supportsCaps : supportsEnds.includes('caps');
+      const supportsOneill = supportsCaps;
       const supportsBanded =
-        supportsOneill && (id.includes('banded') || /band|window/i.test(summary));
+        supportsCaps &&
+        (id === 'oneill-banded-v1' || id.includes('banded') || /band|window/i.test(summary));
+      const defaultBands =
+        typeof g.defaultBands === 'number' && Number.isFinite(g.defaultBands) && g.defaultBands >= 1
+          ? Math.floor(g.defaultBands)
+          : supportsBanded
+            ? 6
+            : 1;
       generators.push({
         id,
         label: typeof g.label === 'string' && g.label ? g.label : id,
@@ -662,7 +674,9 @@ export async function compareWorldGenerators(
         supportsEnds,
         supportsRing,
         supportsOneill,
+        supportsCaps,
         supportsBanded,
+        defaultBands,
       });
     }
   }
@@ -672,13 +686,19 @@ export async function compareWorldGenerators(
     for (const raw of res.structuredContent.presets) {
       const p = asRecord(raw);
       if (!p || typeof p.id !== 'string') continue;
+      const presetGen = typeof p.generator === 'string' ? p.generator : 'ring-v1';
+      const presetEnds = typeof p.ends === 'string' ? p.ends : 'rim';
       presets.push({
         id: p.id,
         label: typeof p.label === 'string' && p.label ? p.label : p.id,
         description: typeof p.description === 'string' ? p.description : '',
-        generator: typeof p.generator === 'string' ? p.generator : 'ring-v1',
-        ends: typeof p.ends === 'string' ? p.ends : 'rim',
-        bands: Math.max(1, Math.floor(asNum(p.bands, 1))),
+        generator: presetGen,
+        ends: presetEnds,
+        bands: resolveCliOptionBBands({
+          ends: presetEnds,
+          bands: typeof p.bands === 'number' ? p.bands : undefined,
+          generator: presetGen,
+        }),
         radiusM: asNum(p.radiusM, 0),
         interiorDiameterM: asNum(p.interiorDiameterM, 0),
         widthM: asNum(p.widthM, 0),
@@ -824,18 +844,18 @@ export function formatGeneratorComparison(
     return JSON.stringify(report, null, 2);
   }
   const lines: string[] = [
-    `Arcward World Generators — ${report.endpoint} (${report.serverInfo.name} v${report.serverInfo.version})`,
+    `Arcward World Generators (${report.generators.length}) — ${report.endpoint} (${report.serverInfo.name} v${report.serverInfo.version})`,
   ];
   if (report.generators.length === 0) {
     lines.push('No pluggable generators reported by server.');
   } else {
     lines.push(
       '',
-      `${'generator'.padEnd(20)} ${'ring'.padStart(5)} ${'caps'.padStart(5)} ${'bands'.padStart(6)}  summary`,
+      `${'generator'.padEnd(24)} ${'ring'.padStart(5)} ${'caps'.padStart(5)} ${'bands'.padStart(6)} ${'defB'.padStart(5)}  summary`,
     );
     for (const g of report.generators) {
       lines.push(
-        `${g.id.padEnd(20)} ${(g.supportsRing ? 'yes' : 'no').padStart(5)} ${(g.supportsOneill ? 'yes' : 'no').padStart(5)} ${(g.supportsBanded ? 'yes' : 'no').padStart(6)}  ${g.summary || g.label}`,
+        `${g.id.padEnd(24)} ${(g.supportsRing ? 'yes' : 'no').padStart(5)} ${(g.supportsCaps ? 'yes' : 'no').padStart(5)} ${(g.supportsBanded ? 'yes' : 'no').padStart(6)} ${String(g.defaultBands).padStart(5)}  ${g.summary || g.label}`,
       );
     }
   }
