@@ -3,14 +3,7 @@
 // order 401). Works across any pluggable world generator via injectable `DiamondDustHeightSampler`,
 // strictly excludes warm lowlands, oceans, high altitudes (> 180 m AGL), and O'Neill Option B
 // glass window strips (`bands >= 2`), and fast-skips airless, wrecked, or night frames with 0 GPU work.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
@@ -158,6 +151,37 @@ function wrapDeltaS(fromS: number, toS: number, circM: number): number {
   return d;
 }
 
+/**
+ * Overflow-safe wrapped circumferential position `floorMod(ts0 * TILE_BASE_M + s, circM)`.
+ * Keeps extreme tile indices (e.g. `ts0 = 1e305`) finite and wrapped in `[0, circM)` with `-0 -> 0`.
+ */
+export function wrapDiamondDustAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (!Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tileRem = floorMod(TILE_BASE_M, circM);
+  const ts0Rem = floorMod(ts0, circM);
+  const sRem = floorMod(s, circM);
+  const wrapped = floorMod(ts0Rem * tileRem + sRem, circM);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
+}
+
+function isWreckedRing(ring: Readonly<RingSpec>): boolean {
+  const rec = ring as Readonly<RingSpec> & {
+    readonly condition?: unknown;
+    readonly wrecked?: unknown;
+  };
+  return (
+    (typeof rec.condition === 'string' && rec.condition.trim().toLowerCase() === 'wrecked') ||
+    rec.wrecked === true
+  );
+}
+
 function cellHash(ix: number, iz: number, salt: number): number {
   let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(salt, 2246822519)) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -191,9 +215,10 @@ export function isDiamondDustInOneillWindow(
   const pairs = windowBandPairCount(ring);
   if (pairs <= 0) return false;
   const circ = ring.circumferenceM;
-  if (!Number.isFinite(circ) || circ <= 0) return false;
+  if (!Number.isFinite(circ) || circ <= 0 || !Number.isFinite(worldS)) return false;
+  const safeRadius = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 0;
   const sNorm = floorMod(worldS / circ, 1);
-  const marginNorm = radiusM / circ + 0.015 / (2 * pairs);
+  const marginNorm = safeRadius / circ + 0.015 / (2 * pairs);
   return (
     isOneillWindowStrip(ring, sNorm) ||
     isOneillWindowStrip(ring, sNorm - marginNorm) ||
@@ -330,9 +355,19 @@ export function packDiamondDustInto(
   resultOut.cacheHit = false;
   resultOut.probes = 0;
 
-  if (!ring || !view) return resultOut;
+  if (
+    !ring ||
+    !view ||
+    !(ring.radiusM > 0) ||
+    !(ring.circumferenceM > 0) ||
+    !(ring.widthM > 0) ||
+    !Number.isFinite(view.ts0) ||
+    !Number.isFinite(view.s)
+  ) {
+    return resultOut;
+  }
 
-  if (ring.condition === 'wrecked') {
+  if (isWreckedRing(ring)) {
     resultOut.reason = 'wrecked';
     return resultOut;
   }
@@ -344,7 +379,8 @@ export function packDiamondDustInto(
   }
 
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
-  const camS = absS(view);
+  const circ = ring.circumferenceM;
+  const wrappedCamS = wrapDiamondDustAbsS(view, circ);
   const camU = Number.isFinite(view.u) ? view.u : 0;
 
   let sx: number;
@@ -368,7 +404,7 @@ export function packDiamondDustInto(
     }
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
   } else {
-    lightAtInto(ring, camS, camU, safeTime, scratch.light);
+    lightAtInto(ring, wrappedCamS, camU, safeTime, scratch.light);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];
@@ -394,8 +430,6 @@ export function packDiamondDustInto(
   const snowlineM = computeDiamondDustSnowlineM(ring);
   resultOut.snowlineM = snowlineM;
 
-  const circ = ring.circumferenceM;
-  const wrappedCamS = circ > 0 ? floorMod(camS, circ) : camS;
   const cellS = Math.floor(wrappedCamS / DIAMOND_DUST_CELL_M);
   const cellU = Math.floor(camU / DIAMOND_DUST_CELL_M);
   const bands = windowBandPairCount(ring);
@@ -509,7 +543,7 @@ export function packDiamondDustInto(
 
   const u = scratch.uniforms;
   // vec4[0]: animTimeS (strictly 0 under reducedMotion), strength, maxHdrCap (0.38), motionScale
-  u[0] = reducedMotion ? 0 : safeTime % 3600;
+  u[0] = reducedMotion ? 0 : floorMod(safeTime, 3600);
   u[1] = strength;
   u[2] = DIAMOND_DUST_MAX_HDR_CAP;
   u[3] = reducedMotion ? 0 : 1;
