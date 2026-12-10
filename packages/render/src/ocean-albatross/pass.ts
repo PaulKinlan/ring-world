@@ -12,6 +12,7 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -29,7 +30,9 @@ import {
   OCEAN_ALBATROSS_CAPS,
   OCEAN_ALBATROSS_FLAG,
   OCEAN_ALBATROSS_FROZEN_TIME_S,
+  OCEAN_ALBATROSS_HDR_CAP,
   OCEAN_ALBATROSS_INSTANCE_BYTES,
+  OCEAN_ALBATROSS_INSTANCE_FLOATS,
   OCEAN_ALBATROSS_MAX_INSTANCES,
   OCEAN_ALBATROSS_PASS_ORDER,
   type OceanAlbatrossHeightSampler,
@@ -40,6 +43,8 @@ import {
 
 /** Feature flag gating dynamic-soaring pelagic albatross. */
 export const flag = OCEAN_ALBATROSS_FLAG;
+
+export { OCEAN_ALBATROSS_HDR_CAP, OCEAN_ALBATROSS_PASS_ORDER };
 
 const OA_F32_ALIASES = [
   'alias oaf16 = f32;',
@@ -72,10 +77,22 @@ export function buildOceanAlbatrossShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const OCEAN_ALBATROSS_SHADER_WGSL = buildOceanAlbatrossShaderWgsl(false);
 
+/** Prebuilt `shader-f16` composed WGSL shader source (zero string allocation on init). */
+export const OCEAN_ALBATROSS_SHADER_F16_WGSL = buildOceanAlbatrossShaderWgsl(true);
+
+/** Returns true when a WebGPU device exposes `shader-f16`. */
+export function deviceHasShaderF16(
+  device: Pick<GPUDevice, 'features'> | null | undefined,
+): boolean {
+  try {
+    return typeof device?.features?.has === 'function' && device.features.has('shader-f16');
+  } catch {
+    return false;
+  }
+}
+
 const OA_PARAMS_FLOATS = 12;
 const OA_PARAMS_BYTES = OA_PARAMS_FLOATS * 4;
-/** WCAG-calm HDR per-channel ceiling (`<= 0.48`). */
-export const OCEAN_ALBATROSS_HDR_CAP = 0.48;
 /** Minimum sun visibility / elevation (`0.08 rad`) for daytime pelagic dynamic-soaring. */
 export const OCEAN_ALBATROSS_MIN_SUN_VISIBLE = 0.06;
 export const OCEAN_ALBATROSS_MIN_SUN_ELEV_RAD = 0.08;
@@ -86,6 +103,12 @@ const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x0008;
 const BUFFER_USAGE_UNIFORM = 0x0040;
 const BUFFER_USAGE_STORAGE = 0x0080;
+
+export interface OceanAlbatrossPassOptions {
+  readonly enabled?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly heightSampler?: OceanAlbatrossHeightSampler | null;
+}
 
 export interface OceanAlbatrossDebugOverride {
   readonly sunVisible?: number;
@@ -112,10 +135,13 @@ export class OceanAlbatrossPass implements RenderPass {
     lastCacheHit: false,
     lastSkippedReason: 'no-ocean',
     lastBindGroupRebuilds: 0,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -132,6 +158,11 @@ export class OceanAlbatrossPass implements RenderPass {
 
   readonly #scratch = createOceanAlbatrossScratch();
   readonly #paramsData = new Float32Array(OA_PARAMS_FLOATS);
+  readonly #uploadedParams = new Float32Array(OA_PARAMS_FLOATS);
+  readonly #uploadedInstances = new Float32Array(
+    OCEAN_ALBATROSS_MAX_INSTANCES * OCEAN_ALBATROSS_INSTANCE_FLOATS,
+  );
+  #uploadedCount = -1;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -147,6 +178,27 @@ export class OceanAlbatrossPass implements RenderPass {
     colorAttachments: [this.#colorAttachment],
     depthStencilAttachment: this.#depthAttachment,
   };
+
+  constructor(opts?: OceanAlbatrossPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.heightSampler !== undefined) {
+      this.#heightSampler = opts.heightSampler ?? defaultOceanAlbatrossHeightSampler;
+    }
+    this.#uploadedParams.fill(Number.NaN);
+  }
+
+  get enabled(): boolean {
+    return this.#enabled;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -167,108 +219,136 @@ export class OceanAlbatrossPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
     this.#destroyed = false;
     const token = ++this.#initToken;
-    this.#device = device;
     this.#ring = ring;
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
 
-    const useF16 = device.features?.has('shader-f16') ?? false;
-    const module = device.createShaderModule({
-      label: 'ocean-albatross-wgsl',
-      code: buildOceanAlbatrossShaderWgsl(useF16),
-    });
+    let instanceBuffer: GPUBuffer | null = null;
+    let paramsBuffer: GPUBuffer | null = null;
 
-    const layout = device.createBindGroupLayout({
-      label: 'ocean-albatross-bgl',
-      entries: [
-        {
-          binding: 0,
-          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 2,
-          visibility: SHADER_STAGE_VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-      ],
-    });
+    try {
+      const useF16 = deviceHasShaderF16(device);
+      const module = device.createShaderModule({
+        label: 'ocean-albatross-wgsl',
+        code: useF16 ? OCEAN_ALBATROSS_SHADER_F16_WGSL : OCEAN_ALBATROSS_SHADER_WGSL,
+      });
 
-    const pipelineLayout = device.createPipelineLayout({
-      label: 'ocean-albatross-pl',
-      bindGroupLayouts: [layout],
-    });
-
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'ocean-albatross-pipeline',
-      layout: pipelineLayout,
-      vertex: {
-        module,
-        entryPoint: 'vsMain',
-      },
-      fragment: {
-        module,
-        entryPoint: 'fsMain',
-        targets: [
+      const layout = device.createBindGroupLayout({
+        label: 'ocean-albatross-bgl',
+        entries: [
           {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              // Premultiplied alpha composite onto scene color
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-            },
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
           },
         ],
-      },
-      primitive: {
-        topology: 'triangle-list',
-        cullMode: 'none',
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-    });
+      });
 
-    if (this.#destroyed || token !== this.#initToken) {
-      return;
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'ocean-albatross-pl',
+        bindGroupLayouts: [layout],
+      });
+
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'ocean-albatross-pipeline',
+        layout: pipelineLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsMain',
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsMain',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                // Premultiplied alpha composite onto scene color
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+              },
+            },
+          ],
+        },
+        primitive: {
+          topology: 'triangle-list',
+          cullMode: 'none',
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device
+              .createRenderPipelineAsync(pipelineDesc)
+              .catch(() => device.createRenderPipeline(pipelineDesc))
+          : device.createRenderPipeline(pipelineDesc);
+
+      if (this.#destroyed || token !== this.#initToken) {
+        return;
+      }
+
+      instanceBuffer = device.createBuffer({
+        label: 'ocean-albatross-instances',
+        size: OCEAN_ALBATROSS_MAX_INSTANCES * OCEAN_ALBATROSS_INSTANCE_BYTES,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+      });
+      paramsBuffer = device.createBuffer({
+        label: 'ocean-albatross-params',
+        size: OA_PARAMS_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+
+      if (this.#destroyed || token !== this.#initToken) {
+        instanceBuffer.destroy();
+        paramsBuffer.destroy();
+        return;
+      }
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#instanceBuffer = instanceBuffer;
+      this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = useF16;
+      this.#bindGroup = null;
+      this.#boundFrameUniforms = null;
+      this.#uploadedCount = -1;
+      this.#uploadedParams.fill(Number.NaN);
+    } catch (err) {
+      try {
+        instanceBuffer?.destroy();
+      } catch {}
+      try {
+        paramsBuffer?.destroy();
+      } catch {}
+      throw err;
     }
-
-    const instanceBuffer = device.createBuffer({
-      label: 'ocean-albatross-instances',
-      size: OCEAN_ALBATROSS_MAX_INSTANCES * OCEAN_ALBATROSS_INSTANCE_BYTES,
-      usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
-    });
-    const paramsBuffer = device.createBuffer({
-      label: 'ocean-albatross-params',
-      size: OA_PARAMS_BYTES,
-      usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
-    });
-
-    this.#instanceBuffer?.destroy();
-    this.#paramsBuffer?.destroy();
-    this.#layout = layout;
-    this.#pipeline = pipeline;
-    this.#instanceBuffer = instanceBuffer;
-    this.#paramsBuffer = paramsBuffer;
-    this.#bindGroup = null;
-    this.#boundFrameUniforms = null;
   }
 
   setRing(ring: RingSpec): void {
@@ -282,6 +362,12 @@ export class OceanAlbatrossPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
 
     if (
       this.#destroyed ||
@@ -291,30 +377,45 @@ export class OceanAlbatrossPass implements RenderPass {
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!canCoalesce &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
 
-    if (ctx.width <= 0 || ctx.height <= 0) {
+    if (
+      !Number.isFinite(ctx.width) ||
+      !Number.isFinite(ctx.height) ||
+      ctx.width <= 0 ||
+      ctx.height <= 0
+    ) {
       this.stats.lastSkippedReason = 'zero-viewport';
       return;
     }
 
     const ring = this.#ring ?? ctx.ring;
+    if (!ring) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
     const staticSkip = oceanAlbatrossStaticSkipReason(ring, this.#enabled);
     if (staticSkip !== 'none') {
       this.stats.lastSkippedReason = staticSkip;
       return;
     }
 
-    const camAbsS = absS(ctx.view);
-    const camU = ctx.view.u;
-    const camH = ctx.view.h;
+    const rawAbsS = absS(ctx.view);
+    const camAbsS = Number.isFinite(rawAbsS)
+      ? rawAbsS
+      : (Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0) * TILE_BASE_M +
+        (Number.isFinite(ctx.view.s) ? ctx.view.s : 0);
+    const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
 
     // Resolve local sunlight before ocean probes so night frames skip with 0 probes/draws.
@@ -371,7 +472,9 @@ export class OceanAlbatrossPass implements RenderPass {
       return;
     }
 
-    const simTimeS = this.#reducedMotion ? OCEAN_ALBATROSS_FROZEN_TIME_S : safeTimeS;
+    const simTimeS = this.#reducedMotion
+      ? OCEAN_ALBATROSS_FROZEN_TIME_S
+      : floorMod(safeTimeS, 8192);
     const daylight = smoothstep(0.08, 0.32, sunElevRad) * smoothstep(0.06, 0.28, sunVisible);
     const goldenFactor =
       (1 - smoothstep(0.1, 0.4, sunElevRad)) * smoothstep(0.08, 0.16, sunElevRad);
@@ -382,29 +485,68 @@ export class OceanAlbatrossPass implements RenderPass {
     const sb = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.9) : 0.9;
 
     const p = this.#paramsData;
-    p[0] = simTimeS;
-    p[1] = sunVisible;
-    p[2] = OCEAN_ALBATROSS_HDR_CAP;
-    p[3] = daylight;
-    p[4] = sunDx;
-    p[5] = sunDy;
-    p[6] = sunDz;
-    p[7] = goldenFactor;
-    p[8] = sr;
-    p[9] = sg;
-    p[10] = sb;
+    p[0] = Math.fround(simTimeS);
+    p[1] = Math.fround(sunVisible);
+    p[2] = Math.fround(OCEAN_ALBATROSS_HDR_CAP);
+    p[3] = Math.fround(daylight);
+    p[4] = Math.fround(sunDx);
+    p[5] = Math.fround(sunDy);
+    p[6] = Math.fround(sunDz);
+    p[7] = Math.fround(goldenFactor);
+    p[8] = Math.fround(sr);
+    p[9] = Math.fround(sg);
+    p[10] = Math.fround(sb);
     p[11] = 0;
 
-    // Upload only packed visible instances + 48 B params uniform.
-    this.#device.queue.writeBuffer(this.#paramsBuffer, 0, p.buffer, p.byteOffset, OA_PARAMS_BYTES);
-    const uploadBytes = packed.visibleCount * OCEAN_ALBATROSS_INSTANCE_BYTES;
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.packed.buffer,
-      this.#scratch.packed.byteOffset,
-      uploadBytes,
-    );
+    let uploadedBytes = 0;
+    let paramsChanged = false;
+    for (let i = 0; i < OA_PARAMS_FLOATS; i++) {
+      if (p[i] !== this.#uploadedParams[i]) {
+        paramsChanged = true;
+        break;
+      }
+    }
+    if (paramsChanged) {
+      for (let i = 0; i < OA_PARAMS_FLOATS; i++) {
+        this.#uploadedParams[i] = p[i] ?? 0;
+      }
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        p.buffer,
+        p.byteOffset,
+        OA_PARAMS_BYTES,
+      );
+      uploadedBytes += OA_PARAMS_BYTES;
+    }
+
+    const floatCount = packed.visibleCount * OCEAN_ALBATROSS_INSTANCE_FLOATS;
+    const src = this.#scratch.packed;
+    const dst = this.#uploadedInstances;
+    let instancesChanged = packed.visibleCount !== this.#uploadedCount;
+    if (!instancesChanged) {
+      for (let i = 0; i < floatCount; i++) {
+        if (src[i] !== dst[i]) {
+          instancesChanged = true;
+          break;
+        }
+      }
+    }
+    if (instancesChanged) {
+      for (let i = 0; i < floatCount; i++) {
+        dst[i] = src[i] ?? 0;
+      }
+      this.#uploadedCount = packed.visibleCount;
+      const uploadBytes = packed.visibleCount * OCEAN_ALBATROSS_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        src.buffer,
+        src.byteOffset,
+        uploadBytes,
+      );
+      uploadedBytes += uploadBytes;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -420,10 +562,7 @@ export class OceanAlbatrossPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-
-    if (shared?.encoder && shared.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         hifiCtx.targets?.internalWidth,
@@ -465,13 +604,22 @@ export class OceanAlbatrossPass implements RenderPass {
     this.stats.lastVisibleCount = packed.visibleCount;
     this.stats.lastDrawCalls = 1;
     this.stats.lastSkippedReason = 'none';
+    this.stats.lastUsedF16 = this.#usingF16;
+    this.stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
     this.#destroyed = true;
     this.#initToken++;
-    this.#instanceBuffer?.destroy();
-    this.#paramsBuffer?.destroy();
+    this.#usingF16 = false;
+    this.#uploadedCount = -1;
+    this.#uploadedParams.fill(Number.NaN);
+    try {
+      this.#instanceBuffer?.destroy();
+    } catch {}
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {}
     this.#instanceBuffer = null;
     this.#paramsBuffer = null;
     this.#bindGroup = null;
@@ -482,10 +630,20 @@ export class OceanAlbatrossPass implements RenderPass {
     this.#layout = null;
     this.#ring = null;
     this.#device = null;
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+    this.stats.lastCacheHit = false;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
   }
 }
 
-const createOceanAlbatrossPass: RenderPassFactory = () => new OceanAlbatrossPass();
+export function createOceanAlbatrossPass(opts?: OceanAlbatrossPassOptions): OceanAlbatrossPass {
+  return new OceanAlbatrossPass(opts);
+}
 
-export default createOceanAlbatrossPass;
+const factory: RenderPassFactory = () => createOceanAlbatrossPass();
+
+export default factory;
 export { OCEAN_ALBATROSS_CAPS, TILE_BASE_M };
