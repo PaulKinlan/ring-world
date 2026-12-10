@@ -1,5 +1,5 @@
 // M3 Climate: O'Neill Option B (`3L+3W`) window-bay dryness helpers and physically honest
-// climate profiles across all 24 built-in pluggable world generators.
+// climate profiles across all 26 built-in pluggable world generators.
 // Pure deterministic arithmetic via @arcward/core (zero Math.sin/cos/exp/pow).
 import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
@@ -52,6 +52,20 @@ const GENERATOR_CLIMATE_PROFILES: Readonly<Record<string, GeneratorClimateProfil
     rainScale: 1.38,
     rainFloorFactor: 0.18,
     flavor: 'Maritime Sub-Alpine Fjord & Cirque',
+  },
+  'bioluminescent-fjords-v1': {
+    generatorId: 'bioluminescent-fjords-v1',
+    tempOffsetC: -4,
+    rainScale: 1.46,
+    rainFloorFactor: 0.22,
+    flavor: 'Cool Maritime Phosphorescent Fjord & Hanging Mist Bench',
+  },
+  'redwood-calderas-v1': {
+    generatorId: 'redwood-calderas-v1',
+    tempOffsetC: 1,
+    rainScale: 1.62,
+    rainFloorFactor: 0.26,
+    flavor: 'Temperate Coastal Redwood Caldera & Sheltered Thermal Mist Basin',
   },
   'desert-dunes-v1': {
     generatorId: 'desert-dunes-v1',
@@ -209,6 +223,12 @@ export function resolveGeneratorClimateProfile(generatorId?: string): GeneratorC
     ...NEUTRAL_CLIMATE_PROFILE,
     generatorId,
   };
+}
+
+/** Returns `true` when `generatorId` has an explicit curated climate profile entry. */
+export function hasCuratedClimateProfile(generatorId?: string): boolean {
+  if (!generatorId) return false;
+  return Object.hasOwn(GENERATOR_CLIMATE_PROFILES, generatorId);
 }
 
 /**

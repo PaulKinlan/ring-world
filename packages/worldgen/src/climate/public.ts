@@ -13,6 +13,7 @@ export {
 } from './climate.ts';
 export {
   type GeneratorClimateProfile,
+  hasCuratedClimateProfile,
   isClimatePosInOneillWindow,
   isOneillOptionBClimateWindow,
   ONEILL_CLIMATE_WINDOW_MARGIN_FRAC,

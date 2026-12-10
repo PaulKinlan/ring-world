@@ -15,6 +15,7 @@ import {
   ringClimate,
 } from './climate.ts';
 import {
+  hasCuratedClimateProfile,
   isClimatePosInOneillWindow,
   isOneillOptionBClimateWindow,
   ONEILL_CLIMATE_WINDOW_MARGIN_FRAC,
@@ -125,9 +126,9 @@ describe('M3 Climate Option B 3L+3W window dryness & 24-generator profiles', () 
     }
   });
 
-  it('provides physically honest climate profiles across all 24+ live built-in generators with 0-ULP WASM sample parity', () => {
+  it('provides physically honest climate profiles across all 26+ live built-in generators with 0-ULP WASM sample parity', () => {
     const live = listWorldGenerators();
-    expect(live.length).toBeGreaterThanOrEqual(24);
+    expect(live.length).toBeGreaterThanOrEqual(26);
 
     // Canonical ring-v1 stays strictly neutral.
     const ringProf = resolveGeneratorClimateProfile('ring-v1');
@@ -135,8 +136,12 @@ describe('M3 Climate Option B 3L+3W window dryness & 24-generator profiles', () 
     expect(ringProf.rainScale).toBe(1);
     expect(ringProf.rainFloorFactor).toBe(0);
 
-    // Every registered generator has a valid tailored profile.
+    // Every registered generator has an explicit curated (non-fallback) profile.
     for (const gen of live) {
+      expect(
+        hasCuratedClimateProfile(gen.id),
+        `missing curated climate profile for live generator ${gen.id}`,
+      ).toBe(true);
       const prof = resolveGeneratorClimateProfile(gen.id);
       expect(prof.generatorId).toBe(gen.id);
       expect(prof.rainScale).toBeGreaterThan(0);
@@ -144,6 +149,7 @@ describe('M3 Climate Option B 3L+3W window dryness & 24-generator profiles', () 
     }
 
     // Future unknown generator falls back cleanly to neutral.
+    expect(hasCuratedClimateProfile('future-crystal-ring-v99')).toBe(false);
     const unknown = resolveGeneratorClimateProfile('future-crystal-ring-v99');
     expect(unknown.tempOffsetC).toBe(0);
     expect(unknown.rainScale).toBe(1);
@@ -179,20 +185,33 @@ describe('M3 Climate Option B 3L+3W window dryness & 24-generator profiles', () 
     const salt = sampleMean('salt-flats-v1');
     const mangrove = sampleMean('mangrove-deltas-v1');
     const cloudForest = sampleMean('cloud-forest-v1');
+    const fjords = sampleMean('bioluminescent-fjords-v1');
+    const redwoods = sampleMean('redwood-calderas-v1');
 
     expect(ice.tempC).toBeLessThan(0);
     expect(lagoons.tempC).toBeLessThan(obsidian.tempC);
+    expect(fjords.tempC).toBeLessThan(redwoods.tempC);
     expect(obsidian.tempC).toBeLessThan(mangrove.tempC);
     expect(desert.tempC).toBeGreaterThan(obsidian.tempC + 10);
 
     expect(desert.rainMm).toBeLessThan(350);
     expect(salt.rainMm).toBeLessThan(300);
+    expect(fjords.rainMm).toBeGreaterThan(desert.rainMm * 2.5);
+    expect(redwoods.rainMm).toBeGreaterThan(desert.rainMm * 3);
     expect(mangrove.rainMm).toBeGreaterThan(desert.rainMm * 3);
     expect(cloudForest.rainMm).toBeGreaterThan(desert.rainMm * 3);
     expect(mangrove.wetness).toBeGreaterThan(desert.wetness + 0.25);
 
-    // Exact TS vs WASM climateInto parity on non-default generators (mangrove, obsidian, Option B).
+    // Exact TS vs WASM climateInto parity on non-default generators (fjords, redwoods, mangrove, obsidian, Option B).
     for (const cfg of [
+      ringSpecFromName('parity-fjords', {
+        ...presets.small,
+        generator: 'bioluminescent-fjords-v1',
+      }).spec,
+      ringSpecFromName('parity-redwoods', {
+        ...presets.small,
+        generator: 'redwood-calderas-v1',
+      }).spec,
       ringSpecFromName('parity-mangrove', { ...presets.small, generator: 'mangrove-deltas-v1' })
         .spec,
       ringSpecFromName('parity-obsidian', { ...presets.small, generator: 'obsidian-steppes-v1' })
