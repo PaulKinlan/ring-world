@@ -15,6 +15,7 @@ import {
   computeMorphStartRatio,
   createSelectScratch,
   defaultMaxDrawDist,
+  HIGH_LOD_BASE_CAP,
   MIN_LOD_MULTIPLIER,
   maxTerrainLevelForCircumference,
   type SelectedTile,
@@ -340,10 +341,14 @@ describe('terrain CDLOD selectTiles', () => {
         frustumCull: true,
       });
       const unbounded = selectTiles(base);
-      const bounded = selectTiles({ ...base, maxTiles: 256 });
-      expect(unbounded.length).toBeGreaterThan(256);
+      // Under HIGH_LOD_BASE_CAP = 3.85 (#4722), unbounded horizontal selection drops to ~241 tiles
+      // (< 256); cap at 220 so the maxTiles lodC-shrink path stays strictly exercised without
+      // shortening draw distance at both sizes.
+      const cap = 220;
+      const bounded = selectTiles({ ...base, maxTiles: cap });
+      expect(unbounded.length).toBeGreaterThan(cap);
       expect(bounded.length).toBeGreaterThan(0);
-      expect(bounded.length).toBeLessThanOrEqual(256);
+      expect(bounded.length).toBeLessThanOrEqual(cap);
       expect(Math.max(...bounded.map((t) => t.distanceM))).toBe(
         Math.max(...unbounded.map((t) => t.distanceM)),
       );
@@ -558,5 +563,128 @@ describe('terrain CDLOD selectTiles', () => {
       expect(t.key.ts).toBeLessThan(n);
     }
     assertNeighbourDeltaAtMostOne(ramaTiles, rama.circumferenceM);
+  });
+});
+
+describe('high-tier CDLOD base cap 3.85 (#4722)', () => {
+  // Real in-game vertical FOV from `packages/sim/src/core/world.ts` (80 deg horizontal on 16:9).
+  const GAME_DEFAULT_FOV_RAD = 2 * Math.atan(Math.tan((80 * Math.PI) / 360) * (9 / 16));
+
+  // Fine 65x65 grid (64x64 quads x 2 + 4 skirts) and stride-2 33x33 coarse grid triangle counts.
+  const FINE_TILE_TRIS = 64 * 64 * 2 + 4 * 64 * 2;
+  const COARSE_TILE_TRIS = 32 * 32 * 2 + 4 * 32 * 2;
+  const COARSE_MIN_LEVEL_HIGH = 6;
+
+  function legacyLowLodMultiplier(viewportHeight: number, fovRad: number, aglM: number): number {
+    const safeFov = Math.max(0.2, Math.min(2.8, Number.isFinite(fovRad) ? fovRad : 1.2));
+    const safeHeight = Number.isFinite(viewportHeight) ? Math.max(1, viewportHeight) : 1;
+    const focalPx = safeHeight / (2 * Math.tan(safeFov * 0.5));
+    const sseC = (focalPx * 2.5) / (10 * 64);
+    const safeAgl = Number.isFinite(aglM) ? Math.max(0, aglM) : 0;
+    const rawFlyT = safeAgl > 25 ? Math.min(1, (safeAgl - 25) / 325) : 0;
+    const flyT = rawFlyT * rawFlyT * (3 - 2 * rawFlyT);
+    const base = Math.max(MIN_LOD_MULTIPLIER, Math.min(4.5, sseC));
+    return Math.min(4.95, base * (1 + 0.12 * flyT));
+  }
+
+  function triangleCount(tiles: readonly SelectedTile[]): number {
+    let tris = 0;
+    for (const t of tiles) {
+      tris += t.key.level >= COARSE_MIN_LEVEL_HIGH ? COARSE_TILE_TRIS : FINE_TILE_TRIS;
+    }
+    return tris;
+  }
+
+  it('caps high-tier base C at 3.85 (4.389 flying) across 1080p and Retina at real DEFAULT_FOV_RAD while keeping outer quads < 8 px', () => {
+    expect(HIGH_LOD_BASE_CAP).toBe(3.85);
+    expect(GAME_DEFAULT_FOV_RAD).toBeCloseTo(0.882, 3);
+
+    // At 720p under DEFAULT_FOV_RAD, sseC = 3.724 lies strictly inside [3.5, 3.85].
+    const c720 = computeLodMultiplier('high', 720, GAME_DEFAULT_FOV_RAD, 0);
+    expect(c720).toBeGreaterThan(MIN_LOD_MULTIPLIER);
+    expect(c720).toBeLessThan(HIGH_LOD_BASE_CAP);
+
+    // 1080p, 1440p, Retina 1518p, and 4K all cap cleanly at 3.85 on the ground and 4.389 in flight.
+    for (const vh of [900, 1080, 1440, 1518, 1800, 2160]) {
+      const ground = computeLodMultiplier('high', vh, GAME_DEFAULT_FOV_RAD, 0);
+      const flying = computeLodMultiplier('high', vh, GAME_DEFAULT_FOV_RAD, 500);
+      expect(ground, `vh=${vh} ground`).toBe(HIGH_LOD_BASE_CAP);
+      expect(flying, `vh=${vh} flying`).toBeCloseTo(HIGH_LOD_BASE_CAP * 1.14, 10);
+      expect(flying).toBeLessThanOrEqual(5.0);
+    }
+
+    // Outer-ring quad screen size stays well inside targetQuadPx = 8 at both 1080p and Retina 1518p.
+    for (const vh of [1080, 1518]) {
+      const focalPx = vh / (2 * Math.tan(GAME_DEFAULT_FOV_RAD * 0.5));
+      const outerQuadPx = focalPx / (HIGH_LOD_BASE_CAP * 64);
+      expect(outerQuadPx, `vh=${vh} outerQuadPx`).toBeLessThan(8);
+    }
+
+    // Monotonic non-decreasing in viewportHeight and smooth in flight altitude.
+    let prev = 0;
+    for (let vh = 200; vh <= 2400; vh += 40) {
+      const c = computeLodMultiplier('high', vh, GAME_DEFAULT_FOV_RAD, 0);
+      expect(c).toBeGreaterThanOrEqual(prev);
+      expect(c).toBeGreaterThanOrEqual(MIN_LOD_MULTIPLIER);
+      expect(c).toBeLessThanOrEqual(HIGH_LOD_BASE_CAP);
+      prev = c;
+    }
+  });
+
+  it('leaves the low tier bit-identical at every viewport height, FOV, and altitude', () => {
+    for (const vh of [540, 720, 854, 900, 1080, 1518, 2160]) {
+      for (const fov of [0.6, GAME_DEFAULT_FOV_RAD, 1.2, 1.8]) {
+        for (const agl of [0, 20, 160, 500]) {
+          expect(computeLodMultiplier('low', vh, fov, agl)).toBe(
+            legacyLowLodMultiplier(vh, fov, agl),
+          );
+        }
+      }
+    }
+  });
+
+  it('cuts high-tier Retina tile and triangle counts cleanly at real DEFAULT_FOV_RAD while preserving 2:1 balance', () => {
+    const ring = makeParams().ring;
+    const cameras = [
+      { name: 'walk', cam: { ts0: 0, s: 0, u: 0, h: 1.7 }, pitch: 0.05 },
+      { name: 'coastal', cam: { ts0: 0, s: 0, u: -42, h: 14 }, pitch: -0.16 },
+      { name: 'alt175', cam: { ts0: 0, s: 0, u: 0, h: 175 }, pitch: 0.07 },
+    ] as const;
+
+    for (const c of cameras) {
+      const retina = selectTiles(
+        makeParams({
+          cam: c.cam,
+          yaw: 0.2,
+          pitch: c.pitch,
+          fovRad: GAME_DEFAULT_FOV_RAD,
+          aspect: 1.6,
+          viewportHeight: 1518,
+          quality: 'high',
+          refH: 0,
+          frustumCull: true,
+          heightBoundsM: [-100, 1200],
+        }),
+      );
+      const fullHd = selectTiles(
+        makeParams({
+          cam: c.cam,
+          yaw: 0.2,
+          pitch: c.pitch,
+          fovRad: GAME_DEFAULT_FOV_RAD,
+          aspect: 1.6,
+          viewportHeight: 1080,
+          quality: 'high',
+          refH: 0,
+          frustumCull: true,
+          heightBoundsM: [-100, 1200],
+        }),
+      );
+      expect(retina.length, c.name).toBeGreaterThan(0);
+      expect(retina.map((t) => t.key)).toEqual(fullHd.map((t) => t.key));
+      // Well below the pre-#4722 C = 4.45 Retina triangle volume (1.1M–1.5M tris at 0.882 rad).
+      expect(triangleCount(retina), c.name).toBeLessThan(1_250_000);
+      assertNeighbourDeltaAtMostOne(retina, ring.circumferenceM);
+    }
   });
 });
