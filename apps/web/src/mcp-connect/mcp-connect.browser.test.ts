@@ -155,30 +155,49 @@ describe('mcp-connect Chromium', () => {
     expect(copied[1]).toContain('amber-reach');
     expect(copied[1]).toContain('s = 106 m, u = -15 m');
 
-    // Remote MCP v7 (17 tools), WebMCP v6 (16 tools) & native MCP 2025-03-26 resources (5) / prompts (5) directories are rendered in full.
+    // Remote MCP v9 (20 tools), WebMCP v8 (20 tools) & native MCP 2025-03-26 resources (7) / prompts (5) directories are rendered in full.
     const remoteChips = dialog?.querySelectorAll('[data-tool-dir="remote-mcp"] .aw-mcpc-tool');
     const webMcpChips = dialog?.querySelectorAll('[data-tool-dir="webmcp"] .aw-mcpc-tool');
     const resCards = dialog?.querySelectorAll('[data-mcp-dir="resources"] .aw-mcpc-rp-card');
     const promptCards = dialog?.querySelectorAll('[data-mcp-dir="prompts"] .aw-mcpc-rp-card');
-    expect(remoteChips?.length).toBe(17);
+    expect(remoteChips?.length).toBe(20);
     expect(remoteChips?.length).toBe(REMOTE_MCP_TOOL_NAMES.length);
-    expect(webMcpChips?.length).toBe(16);
+    expect(webMcpChips?.length).toBe(20);
     expect(webMcpChips?.length).toBe(WEBMCP_TOOL_NAMES.length);
-    expect(resCards?.length).toBe(5);
+    expect(resCards?.length).toBe(7);
     expect(resCards?.length).toBe(MCP_RESOURCE_DIRECTORY.length);
     expect(promptCards?.length).toBe(5);
     expect(promptCards?.length).toBe(MCP_PROMPT_DIRECTORY.length);
     expect(dialog?.textContent).toContain('list_world_activity');
     expect(dialog?.textContent).toContain('compare_world_generators');
     expect(dialog?.textContent).toContain('plan_scenic_circuit');
+    expect(dialog?.textContent).toContain('find_landmark_vista');
+    expect(dialog?.textContent).toContain('plan_orbital_launch');
+    expect(dialog?.textContent).toContain('list_active_shared_worlds');
     expect(dialog?.textContent).toContain('arcward_navigate_habitat');
     expect(dialog?.textContent).toContain('arcward_compare_generators');
     expect(dialog?.textContent).toContain('arcward_get_expedition_brief');
     expect(dialog?.textContent).toContain('arcward_plan_scenic_circuit');
+    expect(dialog?.textContent).toContain('arcward_find_landmark_vista');
+    expect(dialog?.textContent).toContain('arcward_get_terrain_profile');
+    expect(dialog?.textContent).toContain('arcward_plan_orbital_launch');
+    expect(dialog?.textContent).toContain('arcward_get_transit_and_caves');
     expect(dialog?.textContent).toContain('arcward://world/{ringKey}/activity');
     expect(dialog?.textContent).toContain('arcward://world/{ringKey}/expedition-brief');
+    expect(dialog?.textContent).toContain('arcward://world/{ringKey}/terrain-profile');
+    expect(dialog?.textContent).toContain('arcward://world/{ringKey}/transit-and-caves');
     expect(dialog?.textContent).toContain('join-live-expedition');
     expect(dialog?.textContent).toContain('plan_multi_agent_expedition');
+
+    // Option B 3L+3W live preview hint banner is visible & passes WCAG 2.2 AA contrast.
+    const optionBHint = dialog?.querySelector<HTMLElement>('[data-option-b-hint]');
+    expect(optionBHint).toBeTruthy();
+    expect(optionBHint?.hidden).toBe(false);
+    expect(optionBHint?.textContent).toContain('3L+3W');
+    if (optionBHint) {
+      const st = getComputedStyle(optionBHint);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
 
     // WCAG 2.2 AA contrast on Resources & Prompts directory card URI & text.
     const firstUri = dialog?.querySelector<HTMLElement>(
@@ -272,12 +291,37 @@ describe('mcp-connect Chromium', () => {
     await Promise.resolve();
     expect(copied[11]).toContain('cli.ts party --url');
     expect(copied[11]).toContain('--ring amber-reach --party-size 3');
-    expect(dialog?.querySelectorAll('[data-cli-snippet]').length).toBe(9);
+    expect(dialog?.querySelectorAll('[data-cli-snippet]').length).toBe(14);
 
-    // Switch to shared world button emits safe /w/ URL with WebMCP suite.
+    // v8/v9 1-click Copy Transit & Caves URI + Copy Launch Command + CLI v9 snippets work cleanly.
+    dialog
+      ?.querySelector<HTMLButtonElement>('button[data-action="copy-transit-caves-uri"]')
+      ?.click();
+    await Promise.resolve();
+    expect(copied[12]).toBe('arcward://world/amber-reach/transit-and-caves');
+
+    dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-launch-cmd"]')?.click();
+    await Promise.resolve();
+    expect(copied[13]).toContain('cli.ts launch --url');
+    expect(copied[13]).toContain('--ring amber-reach --ends caps --bands 6');
+
+    dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-worlds"]')?.click();
+    await Promise.resolve();
+    expect(copied[14]).toContain('cli.ts worlds --url');
+    expect(copied[14]).toContain('--limit 10');
+
+    dialog
+      ?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-transit-caves"]')
+      ?.click();
+    await Promise.resolve();
+    expect(copied[15]).toContain('cli.ts transit-caves --url');
+    expect(copied[15]).toContain('--ring amber-reach');
+
+    // Switch to shared world button emits safe /w/ URL with shared-edits, live-presence & WebMCP suite.
     dialog?.querySelector<HTMLButtonElement>('button[data-action="switch-shared"]')?.click();
     expect(navigated[0]).toMatch(/^\/w\/amber-reach\?/);
     expect(navigated[0]).toContain('webmcp');
+    expect(navigated[0]).toContain('shared-edits');
     expect(navigated[0]).toContain('live-presence');
     expect(navigated[0]).toContain('explorer-avatars');
 

@@ -2,6 +2,7 @@
 // Zero `innerHTML`, `#5106`-compliant CSS (zero `.aw-ui[hidden]`, `body:has(.aw-ui.aw-clean)`),
 // capture-phase `Escape` close, backdrop close, and zero HUD overlap.
 import { obs } from '@arcward/obs';
+import { listWorldGenerators } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import {
   hasOpenModalDialog,
@@ -15,7 +16,10 @@ import {
   buildExplorerPrompt,
   buildMcpExplorerCliSnippets,
   buildMcpServerConfigJson,
+  buildOptionBPreviewHint,
   buildSharedWorldRelativeUrl,
+  buildTerrainProfileUri,
+  buildTransitCavesUri,
   describeWorldPreset,
   detectWebMcpStatus,
   isSafeRelativeNavigationUrl,
@@ -64,10 +68,15 @@ button.aw-mcpc-trigger {
     transform: translateX(-50%);
   }
 }
-button.aw-mcpc-trigger:hover {
+button.aw-mcpc-trigger:hover:not(:disabled) {
   background: #1b2840;
   background-color: #1b2840;
   border-color: #baefff;
+}
+button.aw-mcpc-trigger:disabled,
+.aw-mcpc-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 button.aw-mcpc-trigger:focus-visible,
 dialog.aw-mcpc-dialog button:focus-visible {
@@ -75,6 +84,7 @@ dialog.aw-mcpc-dialog button:focus-visible {
   outline-offset: 2px;
 }
 html.aw-clean button.aw-mcpc-trigger,
+body.aw-clean button.aw-mcpc-trigger,
 body:has(.aw-ui.aw-clean) button.aw-mcpc-trigger {
   display: none;
 }
@@ -201,7 +211,7 @@ dialog.aw-mcpc-dialog::backdrop {
   font: 600 12px/1.2 inherit;
   cursor: pointer;
 }
-.aw-mcpc-btn:hover {
+.aw-mcpc-btn:hover:not(:disabled) {
   background: #1f2c44;
   background-color: #1f2c44;
   border-color: #93e5ff;
@@ -212,9 +222,20 @@ dialog.aw-mcpc-dialog::backdrop {
   color: #ffe3ab;
   border-color: #ffc872;
 }
-.aw-mcpc-btn-primary:hover {
+.aw-mcpc-btn-primary:hover:not(:disabled) {
   background: #3b2f1c;
   background-color: #3b2f1c;
+}
+.aw-mcpc-hint {
+  margin: 0 0 0.65rem;
+  padding: 0.48rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid #5c7094;
+  background: #141c2c;
+  background-color: #141c2c;
+  color: #ffe3ab;
+  font-size: 12px;
+  line-height: 1.38;
 }
 .aw-mcpc-tools {
   display: flex;
@@ -322,6 +343,7 @@ dialog.aw-mcpc-dialog::backdrop {
   .aw-mcpc-code,
   .aw-mcpc-tool,
   .aw-mcpc-badge,
+  .aw-mcpc-hint,
   .aw-mcpc-cli-card,
   .aw-mcpc-rp-card,
   .aw-mcpc-guard {
@@ -331,19 +353,29 @@ dialog.aw-mcpc-dialog::backdrop {
     border-color: ButtonText;
   }
   button.aw-mcpc-trigger,
-  button.aw-mcpc-trigger:hover,
+  button.aw-mcpc-trigger:hover:not(:disabled),
   .aw-mcpc-btn,
-  .aw-mcpc-btn:hover {
+  .aw-mcpc-btn:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
   }
   .aw-mcpc-btn-primary,
-  .aw-mcpc-btn-primary:hover {
+  .aw-mcpc-btn-primary:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  button.aw-mcpc-trigger:disabled,
+  .aw-mcpc-btn:disabled,
+  .aw-mcpc-btn-primary:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   button.aw-mcpc-trigger:focus-visible,
   dialog.aw-mcpc-dialog button:focus-visible {
@@ -427,7 +459,16 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
   let cliCodeEls = new Map<string, HTMLPreElement>();
   let webMcpBadgeEl: HTMLSpanElement | null = null;
   let webMcpDescEl: HTMLParagraphElement | null = null;
+  let optionBHintEl: HTMLParagraphElement | null = null;
   let statusEl: HTMLParagraphElement | null = null;
+
+  function liveWorldGeneratorCount(): number {
+    try {
+      return listWorldGenerators().length;
+    } catch {
+      return 22;
+    }
+  }
 
   function currentOrigin(): string {
     return win?.location?.origin ?? 'https://arcward.app';
@@ -458,6 +499,8 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       worldSummary: describeWorldPreset(app.spec),
       sharedRelativeUrl: getSharedWorldUrl(),
       pos: livePos,
+      spec: app.spec,
+      worldGeneratorCount: liveWorldGeneratorCount(),
     });
   }
 
@@ -486,23 +529,34 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     );
     if (webMcpBadgeEl) {
       if (status.apiAvailable && status.flagEnabled) {
-        webMcpBadgeEl.textContent = `WebMCP v6 Active (${status.tools.length} tools)`;
+        webMcpBadgeEl.textContent = `WebMCP v8 Active (${status.tools.length} tools)`;
       } else if (status.apiAvailable) {
         webMcpBadgeEl.textContent = 'navigator.modelContext Ready';
       } else {
         webMcpBadgeEl.textContent = 'Browser WebMCP Unavailable';
       }
     }
+    if (optionBHintEl) {
+      const hint = buildOptionBPreviewHint(app.spec);
+      optionBHintEl.textContent = hint ?? '';
+      optionBHintEl.hidden = !hint;
+    }
     if (webMcpDescEl) {
       const worldLabel = status.inSharedWorld
         ? `Connected in shared world /w/${currentRingName()}.`
-        : `Currently on private /r/${currentRingName()} — switch to /w/ to explore alongside AI agents.`;
+        : `Currently on private /r/${currentRingName()} — switch to /w/ (?flags=shared-edits,live-presence) to explore alongside AI agents.`;
       webMcpDescEl.textContent = worldLabel;
     }
   }
 
   async function handleCopy(
-    kind: 'config' | 'prompt' | 'brief-uri' | McpCliSnippet['id'],
+    kind:
+      | 'config'
+      | 'prompt'
+      | 'brief-uri'
+      | 'terrain-profile-uri'
+      | 'transit-caves-uri'
+      | McpCliSnippet['id'],
   ): Promise<void> {
     if (stopped) return;
     let text: string;
@@ -516,6 +570,12 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     } else if (kind === 'brief-uri') {
       text = buildExpeditionBriefUri(currentRingName());
       label = 'Expedition Brief URI';
+    } else if (kind === 'terrain-profile-uri') {
+      text = buildTerrainProfileUri(currentRingName());
+      label = 'Terrain Profile URI';
+    } else if (kind === 'transit-caves-uri') {
+      text = buildTransitCavesUri(currentRingName());
+      label = 'Transit & Caves URI';
     } else {
       const match = getCliSnippets().find((s) => s.id === kind);
       if (!match) return;
@@ -606,18 +666,24 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     head.appendChild(title);
     head.appendChild(closeBtn);
 
+    const generatorCount = liveWorldGeneratorCount();
     const sub = doc.createElement('p');
     sub.className = 'aw-mcpc-sub';
-    sub.textContent = `Connect an external MCP agent (Claude, Cursor, Antigravity) or in-browser WebMCP explorer (${MCP_CONNECT_HOTKEY_LABEL}).`;
+    sub.textContent = `Connect an external Remote MCP v9 agent (${REMOTE_MCP_TOOL_NAMES.length} tools · ${MCP_RESOURCE_DIRECTORY.length} resources · ${generatorCount} world generators) or in-browser WebMCP v8 explorer (${MCP_CONNECT_HOTKEY_LABEL}).`;
 
-    // Section 1: External MCP Client Setup
+    const hintEl = doc.createElement('p');
+    hintEl.className = 'aw-mcpc-hint';
+    hintEl.setAttribute('data-option-b-hint', '');
+    hintEl.hidden = true;
+
+    // Section 1: External MCP v9 Client Setup
     const s1 = doc.createElement('section');
     s1.className = 'aw-mcpc-section';
     const s1Head = doc.createElement('div');
     s1Head.className = 'aw-mcpc-section-head';
     const s1Title = doc.createElement('h3');
     s1Title.className = 'aw-mcpc-section-title';
-    s1Title.textContent = `External MCP v7 Client Setup (POST /mcp · ${REMOTE_MCP_TOOL_NAMES.length} tools)`;
+    s1Title.textContent = `External MCP v9 Client Setup (POST /mcp · ${REMOTE_MCP_TOOL_NAMES.length} tools · ${generatorCount} generators)`;
     s1Head.appendChild(s1Title);
 
     const pre = doc.createElement('pre');
@@ -671,10 +737,30 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       void handleCopy('circuit');
     });
 
+    const copyTransitCavesUriBtn = doc.createElement('button');
+    copyTransitCavesUriBtn.type = 'button';
+    copyTransitCavesUriBtn.className = 'aw-mcpc-btn';
+    copyTransitCavesUriBtn.setAttribute('data-action', 'copy-transit-caves-uri');
+    copyTransitCavesUriBtn.textContent = 'Copy Transit & Caves URI';
+    copyTransitCavesUriBtn.addEventListener('click', () => {
+      void handleCopy('transit-caves-uri');
+    });
+
+    const copyLaunchCmdBtn = doc.createElement('button');
+    copyLaunchCmdBtn.type = 'button';
+    copyLaunchCmdBtn.className = 'aw-mcpc-btn';
+    copyLaunchCmdBtn.setAttribute('data-action', 'copy-launch-cmd');
+    copyLaunchCmdBtn.textContent = 'Copy Launch Command';
+    copyLaunchCmdBtn.addEventListener('click', () => {
+      void handleCopy('launch');
+    });
+
     s1Actions.appendChild(copyConfigBtn);
     s1Actions.appendChild(copyPromptBtn);
     s1Actions.appendChild(copyBriefUriBtn);
     s1Actions.appendChild(copyCircuitCmdBtn);
+    s1Actions.appendChild(copyTransitCavesUriBtn);
+    s1Actions.appendChild(copyLaunchCmdBtn);
 
     const status = doc.createElement('p');
     status.className = 'aw-mcpc-status';
@@ -694,13 +780,14 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     sCliHead.className = 'aw-mcpc-section-head';
     const sCliTitle = doc.createElement('h3');
     sCliTitle.className = 'aw-mcpc-section-title';
-    sCliTitle.textContent = 'Standalone CLI Snippets (tools/mcp-explorer)';
+    const initialSnippets = getCliSnippets();
+    sCliTitle.textContent = `Standalone CLI Snippets (tools/mcp-explorer v9 · ${initialSnippets.length} commands)`;
     sCliHead.appendChild(sCliTitle);
 
     cliCodeEls = new Map();
     const cliList = doc.createElement('div');
     cliList.className = 'aw-mcpc-cli-list';
-    for (const snip of getCliSnippets()) {
+    for (const snip of initialSnippets) {
       const card = doc.createElement('div');
       card.className = 'aw-mcpc-cli-card';
       card.setAttribute('data-cli-snippet', snip.id);
@@ -790,7 +877,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     sRp.appendChild(resGrid);
     sRp.appendChild(promptGrid);
 
-    // Section 2: Live WebMCP v6 Status Card
+    // Section 2: Live WebMCP v8 Status Card
     const s2 = doc.createElement('section');
     s2.className = 'aw-mcpc-section';
     const s2Head = doc.createElement('div');
@@ -802,7 +889,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       app.flags ?? [],
       win?.location?.pathname,
     );
-    s2Title.textContent = `Live WebMCP v6 Browser Tools (${initialStatus.tools.length} tools)`;
+    s2Title.textContent = `Live WebMCP v8 Browser Tools (${initialStatus.tools.length} tools)`;
     const badge = doc.createElement('span');
     badge.className = 'aw-mcpc-badge';
     s2Head.appendChild(s2Title);
@@ -825,7 +912,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     switchBtn.type = 'button';
     switchBtn.className = 'aw-mcpc-btn aw-mcpc-btn-primary';
     switchBtn.setAttribute('data-action', 'switch-shared');
-    switchBtn.textContent = 'Open Shared World (/w/ + WebMCP + Avatars)';
+    switchBtn.textContent = 'Open Shared World (/w/ + shared-edits + live-presence + WebMCP)';
     switchBtn.addEventListener('click', handleSwitchSharedWorld);
 
     s2.appendChild(s2Head);
@@ -861,6 +948,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
 
     dlg.appendChild(head);
     dlg.appendChild(sub);
+    dlg.appendChild(hintEl);
     dlg.appendChild(s1);
     dlg.appendChild(sCli);
     dlg.appendChild(sRp);
@@ -902,6 +990,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     codeEl = pre;
     webMcpBadgeEl = badge;
     webMcpDescEl = s2Desc;
+    optionBHintEl = hintEl;
     statusEl = status;
     syncDialogContent();
   }
@@ -1066,6 +1155,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       cliCodeEls.clear();
       webMcpBadgeEl = null;
       webMcpDescEl = null;
+      optionBHintEl = null;
       statusEl = null;
       returnFocusEl = null;
     },

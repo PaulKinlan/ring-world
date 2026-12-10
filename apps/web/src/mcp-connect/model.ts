@@ -13,7 +13,14 @@ export const MCP_CONNECT_FLAG = 'mcp-connect';
 export const MCP_CONNECT_HOTKEY_CODE = 'KeyN';
 export const MCP_CONNECT_HOTKEY_LABEL = 'Alt+Shift+N';
 
-export const WEBMCP_SHARED_FLAGS = ['webmcp', 'live-presence', 'explorer-avatars'] as const;
+export const WEBMCP_SHARED_FLAGS = [
+  'webmcp',
+  'shared-edits',
+  'live-presence',
+  'explorer-avatars',
+] as const;
+
+export const SHARED_WORLD_CORE_FLAGS = ['shared-edits', 'live-presence'] as const;
 
 export const WEBMCP_TOOL_NAMES = [
   'arcward_observe_surroundings',
@@ -32,6 +39,10 @@ export const WEBMCP_TOOL_NAMES = [
   'arcward_compare_generators',
   'arcward_get_expedition_brief',
   'arcward_plan_scenic_circuit',
+  'arcward_find_landmark_vista',
+  'arcward_get_terrain_profile',
+  'arcward_plan_orbital_launch',
+  'arcward_get_transit_and_caves',
 ] as const;
 
 export const REMOTE_MCP_TOOL_NAMES = [
@@ -52,6 +63,9 @@ export const REMOTE_MCP_TOOL_NAMES = [
   'list_world_activity',
   'compare_world_generators',
   'plan_scenic_circuit',
+  'find_landmark_vista',
+  'plan_orbital_launch',
+  'list_active_shared_worlds',
 ] as const;
 
 export interface McpResourceDirectoryEntry {
@@ -72,13 +86,13 @@ export const MCP_RESOURCE_DIRECTORY: readonly McpResourceDirectoryEntry[] = [
     uri: 'arcward://generators',
     kind: 'static',
     mimeType: 'application/json',
-    summary: 'Live catalog of all registered pluggable world generators & habitat presets.',
+    summary: 'Live catalog of all 22+ registered pluggable world generators & habitat presets.',
   },
   {
     uri: 'arcward://guide/navigation',
     kind: 'static',
     mimeType: 'text/markdown',
-    summary: 'Wrap-safe coordinates, Option B glass window-strip safety & /w/ beacon rules.',
+    summary: 'Wrap-safe coordinates, Option B 3L+3W glass-strip safety & /w/ beacon rules.',
   },
   {
     uri: 'arcward://world/{ringKey}/profile',
@@ -98,6 +112,19 @@ export const MCP_RESOURCE_DIRECTORY: readonly McpResourceDirectoryEntry[] = [
     mimeType: 'text/markdown',
     summary:
       '1-page LLM-ready field briefing with habitat class, Option B strips, activity & route params.',
+  },
+  {
+    uri: 'arcward://world/{ringKey}/terrain-profile',
+    kind: 'template',
+    mimeType: 'application/json',
+    summary:
+      'Elevation cross-section, relief stats, highest peak & Option B 3L+3W strip breakdown.',
+  },
+  {
+    uri: 'arcward://world/{ringKey}/transit-and-caves',
+    kind: 'template',
+    mimeType: 'application/json',
+    summary: 'Transit hub & station ring network, cave entrances & Option B glass-strip exclusion.',
   },
 ];
 
@@ -139,11 +166,89 @@ export type McpCliSnippetId =
   | 'brief'
   | 'compare-live'
   | 'circuit'
-  | 'party';
+  | 'party'
+  | 'vista'
+  | 'profile'
+  | 'launch'
+  | 'worlds'
+  | 'transit-caves';
 
 /** Builds the canonical MCP v6 expedition-brief resource URI for the active world. */
 export function buildExpeditionBriefUri(ringName: string | undefined | null): string {
   return `arcward://world/${sanitizeRingSlug(ringName)}/expedition-brief`;
+}
+
+/** Builds the canonical MCP v8 terrain-profile resource URI for the active world. */
+export function buildTerrainProfileUri(ringName: string | undefined | null): string {
+  return `arcward://world/${sanitizeRingSlug(ringName)}/terrain-profile`;
+}
+
+/** Builds the canonical MCP v9 transit-and-caves resource URI for the active world. */
+export function buildTransitCavesUri(ringName: string | undefined | null): string {
+  return `arcward://world/${sanitizeRingSlug(ringName)}/transit-and-caves`;
+}
+
+export interface OptionBBandInfo {
+  readonly isCylinder: boolean;
+  readonly isOptionB: boolean;
+  readonly rawBands: number;
+  readonly bandPairs: number;
+  readonly totalStrips: number;
+  readonly landStrips: number;
+  readonly windowStrips: number;
+  readonly stripLabel: string | null;
+}
+
+/**
+ * Normalizes O'Neill cylinder Option B band geometry (handling both even `6` -> `3L+3W`
+ * and odd pair-count `3` -> `3L+3W` = 6 total alternating Land/Window strips).
+ */
+export function describeOptionBBands(
+  spec?: Pick<RingSpec, 'ends' | 'bands'> | null,
+): OptionBBandInfo {
+  const isCylinder = spec?.ends === 'caps';
+  const rawBands =
+    typeof spec?.bands === 'number' && Number.isFinite(spec.bands)
+      ? Math.max(1, Math.min(12, Math.floor(spec.bands)))
+      : 1;
+  if (!isCylinder || rawBands < 2) {
+    return {
+      isCylinder,
+      isOptionB: false,
+      rawBands,
+      bandPairs: 0,
+      totalStrips: 1,
+      landStrips: 1,
+      windowStrips: 0,
+      stripLabel: null,
+    };
+  }
+  const bandPairs = rawBands % 2 === 1 ? rawBands : Math.floor(rawBands / 2);
+  const totalStrips = bandPairs * 2;
+  return {
+    isCylinder: true,
+    isOptionB: true,
+    rawBands,
+    bandPairs,
+    totalStrips,
+    landStrips: bandPairs,
+    windowStrips: bandPairs,
+    stripLabel: `${bandPairs}L+${bandPairs}W Option B`,
+  };
+}
+
+/** Returns a concise Option B / O'Neill cylinder navigation preview hint, or null on open rings. */
+export function buildOptionBPreviewHint(
+  spec?: Pick<RingSpec, 'ends' | 'bands'> | null,
+): string | null {
+  const info = describeOptionBBands(spec);
+  if (info.isOptionB) {
+    return `Option B ${info.landStrips}L+${info.windowStrips}W (${info.totalStrips} alternating Land/Window strips): keep walking agents on Land Strips (--avoid-windows) and interior flight altitude <= 0.85 * R.`;
+  }
+  if (info.isCylinder) {
+    return "O'Neill Cylinder (caps): interior flight ceiling stays <= 0.85 * R; use plan_orbital_launch for rim-port handoff.";
+  }
+  return null;
 }
 
 export interface McpCliSnippet {
@@ -248,6 +353,31 @@ export function buildMcpExplorerCliSnippets(input: McpCliSnippetsInput): readonl
       label: 'Multi-Agent Party Briefing (MCP v7)',
       command: `node tools/mcp-explorer/src/cli.ts party --url ${endpoint} --ring ${slug} --party-size 3`,
     },
+    {
+      id: 'vista',
+      label: 'Landmark Vista & Camera Jump (MCP v8)',
+      command: `node tools/mcp-explorer/src/cli.ts vista --url ${endpoint} --ring ${slug}${circuitSuffix} --count 3`,
+    },
+    {
+      id: 'profile',
+      label: 'Terrain Elevation Cross-Section (MCP v8)',
+      command: `node tools/mcp-explorer/src/cli.ts profile --url ${endpoint} --ring ${slug}`,
+    },
+    {
+      id: 'launch',
+      label: 'Orbital Launch & Transfer Plan (MCP v9)',
+      command: `node tools/mcp-explorer/src/cli.ts launch --url ${endpoint} --ring ${slug}${profileSuffix}`,
+    },
+    {
+      id: 'worlds',
+      label: 'Active Shared /w/ Worlds (MCP v9)',
+      command: `node tools/mcp-explorer/src/cli.ts worlds --url ${endpoint} --limit 10`,
+    },
+    {
+      id: 'transit-caves',
+      label: 'Transit Hubs & Cave Network (MCP v9)',
+      command: `node tools/mcp-explorer/src/cli.ts transit-caves --url ${endpoint} --ring ${slug}`,
+    },
   ];
 }
 
@@ -342,8 +472,8 @@ export interface SharedWorldUrlInput {
 
 /**
  * Builds a safe same-origin relative `/w/<ring>?...` URL preserving world parameters
- * (`ends`, `bands`, `gen`, `radius`, `width`, `q`, `t`) and optionally merging the
- * WebMCP + Live Presence + Explorer Avatars flag suite.
+ * (`ends`, `bands`, `gen`, `radius`, `width`, `q`, `t`) and merging the live shared-world
+ * (`shared-edits`, `live-presence`) + WebMCP + Explorer Avatars flag suite.
  */
 export function buildSharedWorldRelativeUrl(input: SharedWorldUrlInput): string {
   const slug = sanitizeRingSlug(input.ringName);
@@ -355,6 +485,8 @@ export function buildSharedWorldRelativeUrl(input: SharedWorldUrlInput): string 
   const flagSet = new Set(existingFlags);
   if (input.enableWebMcpSuite !== false) {
     for (const f of WEBMCP_SHARED_FLAGS) flagSet.add(f);
+  } else {
+    for (const f of SHARED_WORLD_CORE_FLAGS) flagSet.add(f);
   }
   if (flagSet.size > 0) {
     params.set('flags', [...flagSet].join(','));
@@ -374,7 +506,12 @@ export function describeWorldPreset(
 ): string {
   if (!spec) return 'Open Ringworld';
   if (spec.ends === 'caps') {
-    const bands = typeof spec.bands === 'number' && spec.bands >= 2 ? ` · ${spec.bands}-band` : '';
+    const info = describeOptionBBands(spec);
+    const bands = info.isOptionB
+      ? info.rawBands % 2 === 1
+        ? ` · ${info.rawBands}-pair (${info.stripLabel})`
+        : ` · ${info.rawBands}-band (${info.stripLabel})`
+      : '';
     const gen = spec.generator ? ` (${spec.generator})` : '';
     return `O'Neill Cylinder${bands}${gen}`;
   }
@@ -388,28 +525,47 @@ export interface ExplorerPromptInput {
   readonly worldSummary: string;
   readonly sharedRelativeUrl: string;
   readonly pos?: RingPos | null;
+  readonly spec?: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null;
+  readonly worldGeneratorCount?: number;
 }
 
-/** Generates a 1-click prompt pre-filled with active world, `/w/` URL, MCP endpoint, and `(s, u)`. */
+/** Generates a 1-click prompt pre-filled with active world, `/w/` URL, MCP v9 endpoint, Option B hint, and `(s, u)`. */
 export function buildExplorerPrompt(input: ExplorerPromptInput): string {
   const origin = sanitizeOrigin(input.origin);
   const slug = sanitizeRingSlug(input.ringName);
   const rel = isSafeRelativeNavigationUrl(input.sharedRelativeUrl)
     ? input.sharedRelativeUrl
-    : `/w/${slug}`;
+    : `/w/${slug}?flags=${SHARED_WORLD_CORE_FLAGS.join(',')}`;
   const fullSharedUrl = `${origin}${rel}`;
   const sM = input.pos ? Math.round(absS(input.pos)) : 0;
   const uM = input.pos && Number.isFinite(input.pos.u) ? Math.round(input.pos.u) : 0;
   const hM = input.pos && Number.isFinite(input.pos.h) ? Math.round(input.pos.h) : 12;
+  const genCount =
+    typeof input.worldGeneratorCount === 'number' &&
+    Number.isFinite(input.worldGeneratorCount) &&
+    input.worldGeneratorCount >= 1
+      ? Math.floor(input.worldGeneratorCount)
+      : null;
+  const endpointSuffix = genCount
+    ? ` (Remote MCP v9: ${REMOTE_MCP_TOOL_NAMES.length} tools · ${MCP_RESOURCE_DIRECTORY.length} resources · ${genCount} world generators)`
+    : ` (Remote MCP v9: ${REMOTE_MCP_TOOL_NAMES.length} tools · ${MCP_RESOURCE_DIRECTORY.length} resources)`;
+  const optionBHint = buildOptionBPreviewHint(input.spec);
 
-  return [
+  const lines = [
     `Join me as an AI Explorer in Arcward!`,
     `- World: ${slug} — ${input.worldSummary}`,
     `- Shared World URL: ${fullSharedUrl}`,
-    `- MCP Endpoint: ${origin}/mcp`,
+    `- MCP Endpoint: ${origin}/mcp${endpointSuffix}`,
+    `- Transit & Caves Resource: ${buildTransitCavesUri(slug)}`,
+  ];
+  if (optionBHint) {
+    lines.push(`- Habitat Guidance: ${optionBHint}`);
+  }
+  lines.push(
     `- Rendezvous Coordinates: s = ${sM} m, u = ${uM} m, h = ${hM} m`,
-    `Start by calling observe_surroundings (or arcward_observe_surroundings) and scout nearby landmarks around (s=${sM}, u=${uM}).`,
-  ].join('\n');
+    `Start by calling observe_surroundings (or arcward_observe_surroundings), plan_orbital_launch, and scout nearby landmarks around (s=${sM}, u=${uM}).`,
+  );
+  return lines.join('\n');
 }
 
 /** Inspects `navigator.modelContext`, active flags, and pathname for the WebMCP Status Card. */
