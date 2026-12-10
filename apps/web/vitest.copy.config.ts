@@ -13,6 +13,7 @@ const repo = resolve(import.meta.dirname, '../..');
  */
 const COPY_FALLBACK_BROWSER_TESTS = [
   'src/app.browser.test.ts',
+  'src/audio/world-probe-worker.browser.test.ts',
   'src/sw.browser.test.ts',
   'src/skeleton/skeleton*.browser.test.ts',
   'src/bench/bench.browser.test.ts',
