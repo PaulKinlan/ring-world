@@ -1,7 +1,14 @@
 import { OBS_MAX_BATCH_BYTES, type ObsBatch } from '@arcward/core';
 import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
-import { json, methodNotAllowed, noContent, readLimited, TooLarge } from '../lib/body.ts';
+import {
+  json,
+  methodNotAllowed,
+  noContent,
+  parseRequestUrl,
+  readLimited,
+  TooLarge,
+} from '../lib/body.ts';
 import { fingerprint } from '../lib/fingerprint.ts';
 import { scrubAddress, scrubFreeText, scrubJsonValue, shortHash } from '../lib/privacy.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
@@ -280,7 +287,7 @@ export async function handleObs(request: Request, env: Env): Promise<Response> {
     text = await readLimited(request, OBS_MAX_BATCH_BYTES);
   } catch (e) {
     if (e instanceof TooLarge) return json({ error: 'batch over 64 KB' }, 413);
-    throw e;
+    return json({ error: 'invalid body' }, 400);
   }
   let data: unknown;
   try {
@@ -295,8 +302,9 @@ export async function handleObs(request: Request, env: Env): Promise<Response> {
   if (!limiter.take(batch.ctx.session.trim(), now)) return json({ error: 'rate limited' }, 429);
 
   const hasStackError = batch.records.some((r) => r.k === 'error' && r.stack !== undefined);
+  const reqOrigin = parseRequestUrl(request)?.origin;
   const mapStore =
-    hasStackError && env.ASSETS ? getMapStore(env.ASSETS, new URL(request.url).origin) : undefined;
+    hasStackError && env.ASSETS && reqOrigin ? getMapStore(env.ASSETS, reqOrigin) : undefined;
   const plan = await planBatch(batch, env.ENV, now, mapStore);
   if (plan.rows.length > 0) {
     await env.OBS_DB.batch(plan.rows.map((row) => insertStatement(env.OBS_DB, row)));

@@ -387,6 +387,60 @@ describe('HTTP routes: /_/w/:ringKey/echo-stones/* (#193)', () => {
         env,
       );
       expect(((await hiddenForRep.json()) as { stones: unknown[] }).stones).toHaveLength(0);
+
+      // Rotating X-Arcward-Author-Id cannot bypass CF-Connecting-IP quota on PUT /audio (#4763)
+      const ipAudioLimiter = new HourlyEchoRateLimiter(2, 1);
+      for (let i = 1; i <= 3; i++) {
+        const audioIpRes = await handleEchoStones(
+          new Request('https://arcward.app/_/w/amber-hollow/echo-stones/audio', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'audio/ogg',
+              'CF-Connecting-IP': '198.51.100.88',
+              'X-Arcward-Author-Id': `spoofed-author-${i}`,
+            },
+            body: makeOgg(32, 30 + i),
+          }),
+          env,
+          { audioLimiter: ipAudioLimiter },
+        );
+        expect(audioIpRes.status).toBe(i <= 2 ? 201 : 429);
+      }
+
+      // Secondary IP quota blocks rotated authorId placements on POST /echo-stones (#4763)
+      const stoneIpLimiter = new HourlyEchoRateLimiter(1, 1);
+      for (let i = 1; i <= 2; i++) {
+        const stoneIpRes = await handleEchoStones(
+          new Request('https://arcward.app/_/w/amber-hollow/echo-stones', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'CF-Connecting-IP': '198.51.100.99',
+            },
+            body: JSON.stringify({
+              ...body,
+              objectId: `ip-stone-${i}`,
+              authorId: `rot-walker-${i}`,
+            }),
+          }),
+          env,
+          { ipLimiter: stoneIpLimiter },
+        );
+        expect(stoneIpRes.status).toBe(i === 1 ? 201 : 429);
+      }
+
+      // Stream read failure maps to 400 on audio & stone POST (#4763)
+      const brokenAudioReq = new Request('https://arcward.app/_/w/amber-hollow/echo-stones/audio', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'audio/ogg' },
+        body: new ReadableStream<Uint8Array>({
+          pull() {
+            throw new Error('stream aborted');
+          },
+        }),
+        duplex: 'half',
+      } as RequestInit);
+      expect((await handleEchoStones(brokenAudioReq, env)).status).toBe(400);
     } finally {
       close();
     }

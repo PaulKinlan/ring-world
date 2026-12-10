@@ -207,6 +207,7 @@ describe('prod without Access', () => {
     async (path) => {
       const { res, body } = await get(prod, path);
       expect(res.status).toBe(404);
+      expect(res.headers.get('x-robots-tag')).toBe('noindex');
       expect(JSON.stringify(body)).not.toContain('boom');
     },
   );

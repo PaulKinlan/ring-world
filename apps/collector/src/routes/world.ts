@@ -8,8 +8,8 @@
 // `clientOpId` deduplication, per-author rate limits, per-region density caps, and
 // 1-action moderator rollback-by-author.
 import type { Env } from '../env.ts';
-import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
-import { RateLimiter } from '../lib/rate-limit.ts';
+import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
+import { clientIpRateKey, RateLimiter } from '../lib/rate-limit.ts';
 import {
   checkWorldOpInput,
   isWorldOpKind,
@@ -29,9 +29,10 @@ export { WORLD_REGION_EDGE_M };
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 200;
 
-/** Isolate-scoped rate limiters: humans get 12 burst + 0.5/s; agents get 4 burst + 0.1/s. */
+/** Isolate-scoped rate limiters: humans get 12 burst + 0.5/s; agents get 4 burst + 0.1/s; IP bucket caps rotated authorIds. */
 const humanLimiter = new RateLimiter(12, 0.5);
 const agentLimiter = new RateLimiter(4, 0.1);
+const opsIpLimiter = new RateLimiter(60, 2);
 
 /** Per-region active create-op density caps by kind and actor kind (MP2/anti-griefing). */
 const REGION_CAPS: Readonly<Record<WorldOpKind, Readonly<Record<WorldAuthorKind, number>>>> = {
@@ -90,6 +91,7 @@ interface WorldOpDbRow {
 export interface WorldHandlerOptions {
   readonly humanLimiter?: RateLimiter;
   readonly agentLimiter?: RateLimiter;
+  readonly ipLimiter?: RateLimiter;
   readonly now?: () => number;
 }
 
@@ -250,7 +252,7 @@ async function handleOpsPost(
     text = await readLimited(request, WORLD_MAX_OP_BYTES);
   } catch (e) {
     if (e instanceof TooLarge) return noStoreJson({ error: 'op body over 64 KB' }, 413);
-    throw e;
+    return noStoreJson({ error: 'invalid body' }, 400);
   }
   let raw: unknown;
   try {
@@ -286,11 +288,16 @@ async function handleOpsPost(
   }
 
   const now = (opts.now ?? Date.now)();
+  const ipKey = clientIpRateKey(request);
+  const ipLim = opts.ipLimiter ?? opsIpLimiter;
+  if (!ipLim.hasToken(ipKey, now)) {
+    return noStoreJson({ error: 'rate limited' }, 429);
+  }
   const limiter =
     op.authorKind === 'agent'
       ? (opts.agentLimiter ?? agentLimiter)
       : (opts.humanLimiter ?? humanLimiter);
-  if (!limiter.take(`${op.authorKind}:${op.authorId}`, now)) {
+  if (!limiter.take(`${op.authorKind}:${op.authorId}`, now) || !ipLim.take(ipKey, now)) {
     return noStoreJson({ error: 'rate limited' }, 429);
   }
 
@@ -394,7 +401,8 @@ export async function handleWorld(
   opts: WorldHandlerOptions = {},
 ): Promise<Response> {
   if (!request || !env) return noStoreJson({ error: 'invalid request' }, 400);
-  const url = new URL(request.url);
+  const url = parseRequestUrl(request);
+  if (!url) return noStoreJson({ error: 'invalid url' }, 400);
   if (!url.pathname.startsWith(WORLD_ENDPOINT_PREFIX)) {
     return noStoreJson({ error: 'not found' }, 404);
   }
@@ -466,7 +474,7 @@ export async function handleAdminWorldRollback(request: Request, env: Env): Prom
     text = await readLimited(request, 4096);
   } catch (e) {
     if (e instanceof TooLarge) return noStoreJson({ error: 'body too large' }, 413);
-    throw e;
+    return noStoreJson({ error: 'invalid body' }, 400);
   }
   let body: unknown;
   try {

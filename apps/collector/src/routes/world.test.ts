@@ -598,6 +598,49 @@ describe('Phase-1 shared-world async persistence routes (/_/w/)', () => {
         },
       });
       expect(bareAgent.ok).toBe(false);
+
+      // Secondary IP bucket blocks rotated authorIds from the same CF-Connecting-IP (#4763).
+      const sharedIpLimiter = new RateLimiter(2, 0);
+      for (let i = 1; i <= 3; i++) {
+        const res = await handleWorld(
+          new Request('https://arcward.app/_/w/bishop-vista/ops', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'CF-Connecting-IP': '198.51.100.42',
+            },
+            body: JSON.stringify({
+              rs: 0,
+              ru: 0,
+              kind: 'cairn',
+              action: 'place',
+              entityId: `ip-cairn-${i}`,
+              clientOpId: `ip-op-${i}`,
+              authorId: `guest:rot-${i}`,
+              authorKind: 'human',
+              simTimeS: i,
+              payload: { cairnKind: 'trail', pos: VALID_POS, phrase: VALID_PHRASE },
+            }),
+          }),
+          env,
+          { ipLimiter: sharedIpLimiter },
+        );
+        expect(res.status).toBe(i <= 2 ? 201 : 429);
+      }
+
+      // Non-TooLarge stream failure & malformed request URL map cleanly to 400 (#4763).
+      const brokenReq = new Request('https://arcward.app/_/w/bishop-vista/ops', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: new ReadableStream<Uint8Array>({
+          pull() {
+            throw new Error('stream aborted');
+          },
+        }),
+        duplex: 'half',
+      } as RequestInit);
+      expect((await handleWorld(brokenReq, env)).status).toBe(400);
+      expect((await handleWorld({ url: '::bad::' } as Request, env)).status).toBe(400);
     } finally {
       raw.close();
     }

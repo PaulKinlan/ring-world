@@ -236,5 +236,22 @@ describe('planBatch privacy and limits', () => {
     expect(() =>
       insertStatement(fakeDb, { table: 'events', values: { constructor: 'x' } }),
     ).toThrow(RangeError);
+
+    // Non-TooLarge stream read failures map cleanly to 400 instead of 500.
+    const brokenStream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error('stream aborted');
+      },
+    });
+    const brokenRes = await handleObs(
+      new Request('https://arcward.app/_/obs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: brokenStream,
+        duplex: 'half',
+      } as RequestInit),
+      env,
+    );
+    expect(brokenRes.status).toBe(400);
   });
 });

@@ -25,7 +25,15 @@ import {
   parseRingKey,
 } from '../echo-stones/validate.ts';
 import type { Env } from '../env.ts';
-import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
+import {
+  json,
+  methodNotAllowed,
+  parseRequestUrl,
+  readLimited,
+  readLimitedBytes,
+  TooLarge,
+} from '../lib/body.ts';
+import { clientIpRateKey, extractClientIp } from '../lib/rate-limit.ts';
 import { WORLD_ENDPOINT_PREFIX } from './world.ts';
 import type { WorldAuthorKind } from './world-validate.ts';
 
@@ -34,8 +42,9 @@ const MAX_LIMIT = 500;
 const MAX_RING_CIRCUMFERENCE_CACHE = 32;
 const IMMUTABLE_AUDIO_CACHE = 'public, max-age=31536000, immutable';
 
-/** Isolate-scoped hourly Echo-Stone placement quota (`12/hr` human, `4/hr` agent). */
+/** Isolate-scoped hourly Echo-Stone placement quota (`12/hr` human, `4/hr` agent) + IP cap (`48/hr`). */
 const defaultPlaceLimiter = new HourlyEchoRateLimiter();
+const defaultPlaceIpLimiter = new HourlyEchoRateLimiter(48, 48);
 
 /** Isolate-scoped hourly Echo-Stone audio upload quota (`12/hr` human, `4/hr` agent). */
 const defaultAudioLimiter = new HourlyEchoRateLimiter();
@@ -58,6 +67,7 @@ export interface EchoStonesHandlerOptions {
   readonly circumferenceM?: number;
   readonly protectedZones?: readonly ProtectedZoneAnchor[];
   readonly limiter?: HourlyEchoRateLimiter;
+  readonly ipLimiter?: HourlyEchoRateLimiter;
   readonly audioLimiter?: HourlyEchoRateLimiter;
   readonly now?: () => number;
 }
@@ -99,50 +109,6 @@ function resolveRingCircumferenceM(ringKey: string): number {
   return c;
 }
 
-/** Fail-fast binary body reader mirroring `readLimited`, aborting as soon as `limit` bytes are exceeded. */
-async function readLimitedBytes(request: Request, limit: number): Promise<Uint8Array> {
-  if (!request) return new Uint8Array(0);
-  if (!Number.isFinite(limit) || limit < 0) throw new TooLarge();
-  const declared = Number(request.headers?.get('Content-Length') ?? 'NaN');
-  if (Number.isFinite(declared) && declared > limit) {
-    await request.body?.cancel().catch(() => {});
-    throw new TooLarge();
-  }
-  if (!request.body) return new Uint8Array(0);
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  let completed = false;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        completed = true;
-        break;
-      }
-      if (!value) continue;
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel().catch(() => {});
-        throw new TooLarge();
-      }
-      chunks.push(value);
-    }
-  } finally {
-    if (!completed) {
-      await reader.cancel().catch(() => {});
-    }
-    reader.releaseLock();
-  }
-  const all = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    all.set(c, at);
-    at += c.byteLength;
-  }
-  return all;
-}
-
 function isUniqueConstraintError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /UNIQUE constraint failed/i.test(msg);
@@ -163,12 +129,11 @@ function resolveAudioUploaderKey(request: Request): { id: string; kind: WorldAut
   const rawKind = (request.headers.get('X-Arcward-Author-Kind') ?? '').trim().toLowerCase();
   const kind: WorldAuthorKind =
     rawKind === 'agent' || headerAuthor?.startsWith('agent:') ? 'agent' : 'human';
+  // Prefer verified edge IP (`CF-Connecting-IP`) over caller-supplied author headers so rotating headers cannot bypass quotas.
+  const clientIp = extractClientIp(request);
+  if (clientIp) return { id: `ip:${clientIp}`, kind };
   if (headerAuthor) return { id: headerAuthor, kind };
-  const ip =
-    request.headers.get('CF-Connecting-IP')?.trim() ||
-    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
-    'anonymous';
-  return { id: `ip:${ip}`, kind };
+  return { id: 'ip:anonymous', kind };
 }
 
 async function handleAudioPut(
@@ -203,7 +168,7 @@ async function handleAudioPut(
         413,
       );
     }
-    throw err;
+    return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
   }
 
   const limiter = opts.audioLimiter ?? defaultAudioLimiter;
@@ -291,7 +256,7 @@ async function handleStonePost(
         413,
       );
     }
-    throw err;
+    return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
   }
 
   let raw: unknown;
@@ -304,6 +269,7 @@ async function handleStonePost(
   const circumferenceM = opts.circumferenceM ?? resolveRingCircumferenceM(ringKey);
   const protectedZones = opts.protectedZones ?? DEFAULT_PROTECTED_ZONES;
   const limiter = opts.limiter ?? defaultPlaceLimiter;
+  const ipLimiter = opts.ipLimiter ?? defaultPlaceIpLimiter;
 
   let result: Awaited<ReturnType<typeof placeEchoStone>>;
   try {
@@ -311,6 +277,8 @@ async function handleStonePost(
       circumferenceM,
       protectedZones,
       limiter,
+      ipLimiter,
+      ipKey: clientIpRateKey(request),
       ...(opts.now ? { now: opts.now } : {}),
     });
   } catch (err) {
@@ -416,7 +384,7 @@ async function handleReportPost(
         413,
       );
     }
-    throw err;
+    return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
   }
 
   let raw: unknown;
@@ -464,10 +432,8 @@ export async function handleEchoStones(
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid request' }, 400);
   }
 
-  let url: URL;
-  try {
-    url = new URL(request.url);
-  } catch {
+  const url = parseRequestUrl(request);
+  if (!url) {
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid url' }, 400);
   }
 

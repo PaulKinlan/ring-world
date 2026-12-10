@@ -653,7 +653,7 @@ export class RegionShardDO {
       if (e instanceof TooLarge) {
         return noStoreJson({ ok: false, code: 'invalid_input', error: 'body too large' }, 413);
       }
-      throw e;
+      return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
     }
     let raw: unknown;
     try {
@@ -681,7 +681,7 @@ export class RegionShardDO {
       if (e instanceof TooLarge) {
         return noStoreJson({ ok: false, code: 'invalid_input', error: 'body too large' }, 413);
       }
-      throw e;
+      return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
     }
     let raw: unknown;
     try {

@@ -576,12 +576,58 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
       ).status,
     ).toBe(400);
 
-    // Admin endpoint hidden (404) in prod without Cloudflare Access JWT
+    // Admin endpoint hidden (404) in prod without Cloudflare Access JWT, with X-Robots-Tag: noindex (#4763)
     const unauthedAdmin = await handleAdmin(
       postJson('https://arcward.app/admin/api/world/rollback-edits', { authorId: 'explorer-ada' }),
       prodEnv,
     );
     expect(unauthedAdmin.status).toBe(404);
+    expect(unauthedAdmin.headers.get('X-Robots-Tag')).toBe('noindex');
+
+    // Admin rollback-edits requires Content-Type: application/json (415) (#4763)
+    const nonJsonRb = await handleAdminSharedEditsRollback(
+      new Request('https://arcward.app/admin/api/world/rollback-edits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ authorId: 'explorer-ada' }),
+      }),
+      devEnv,
+    );
+    expect(nonJsonRb.status).toBe(415);
+
+    // Secondary IP bucket blocks rotated authorIds from the same CF-Connecting-IP (#4763)
+    const editIpLimiter = new HourlyEditRateLimiter(2, 2);
+    for (let i = 1; i <= 3; i++) {
+      const ipRes = await handleSharedEdits(
+        new Request('https://arcward.app/_/w/amber-hollow/edits', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '198.51.100.77',
+          },
+          body: JSON.stringify(
+            makeDigOp({ clientOpId: `ip-rot-${i}`, authorId: `rot-author-${i}` }),
+          ),
+        }),
+        devEnv,
+        { ipLimiter: editIpLimiter },
+      );
+      expect(ipRes.status).toBe(i <= 2 ? 201 : 429);
+    }
+
+    // Stream read failure and bad URL map to 400 (#4763)
+    const brokenEditsReq = new Request('https://arcward.app/_/w/amber-hollow/edits', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: new ReadableStream<Uint8Array>({
+        pull() {
+          throw new Error('stream aborted');
+        },
+      }),
+      duplex: 'half',
+    } as RequestInit);
+    expect((await handleSharedEdits(brokenEditsReq, devEnv)).status).toBe(400);
+    expect((await handleSharedEdits({ url: '::bad::' } as Request, devEnv)).status).toBe(400);
 
     // Full router dispatches both shared-edits and admin rollback-edits cleanly in dev
     const routedPost = await route(
