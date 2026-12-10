@@ -248,6 +248,7 @@ fn resolvePrepare(
   expInvKnee: f32,
   motionIn: vec2<f32>,
   inFront: bool,
+  isSky: bool,
   centre: vec3<f32>,
   m1: vec3<f32>,
   m2: vec3<f32>,
@@ -280,7 +281,7 @@ fn resolvePrepare(
     } else {
       let spread = hi - lo;
       let flatCutoff = max(0.025, 0.02 * centre.x);
-      if (max(spread.x, max(spread.y, spread.z)) < flatCutoff) {
+      if (isSky || max(spread.x, max(spread.y, spread.z)) < flatCutoff) {
         h = textureSampleLevel(historyTex, linearClamp, prevUv, 0.0);
       } else {
         h = sampleHistory(prevUv, outSize, invOutSize, 0.5 + 0.2 * params.tune.x);
@@ -357,6 +358,7 @@ fn resolveFinish(
   expInvKnee: f32,
   motion: vec2<f32>,
   inFront: bool,
+  isSky: bool,
   centre: vec3<f32>,
   m1: vec3<f32>,
   m2: vec3<f32>,
@@ -376,6 +378,7 @@ fn resolveFinish(
     expInvKnee,
     motion,
     inFront,
+    isSky,
     centre,
     m1,
     m2,
@@ -482,6 +485,7 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
     expInvKnee,
     surf.xy,
     surf.z > 0.5,
+    nearDepth <= 0.0,
     centre,
     m1,
     m2,
