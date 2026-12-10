@@ -140,14 +140,22 @@ export class ShelterHearthPass implements RenderPass {
   #windOverride: readonly [number, number] | null = null;
   #airDensityOverride: number | null = null;
   #usingF16 = false;
+  lastUsedF16 = false;
+  lastUploadedBytes = 0;
 
   readonly #scratch = createShelterHearthScratch();
   readonly #packResult = createShelterHearthPackResult();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(SHELTER_HEARTH_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(SHELTER_HEARTH_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #instances = new Float32Array(
     SHELTER_HEARTH_MAX_INSTANCES * SHELTER_HEARTH_INSTANCE_FLOATS,
   );
+  readonly #lastUploadedInstances = new Float32Array(
+    SHELTER_HEARTH_MAX_INSTANCES * SHELTER_HEARTH_INSTANCE_FLOATS,
+  );
+  #lastUploadedInstanceCount = -1;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -170,6 +178,7 @@ export class ShelterHearthPass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usingF16: false,
+    lastUploadedBytes: 0,
   };
 
   constructor(options: ShelterHearthPassOptions = {}) {
@@ -365,7 +374,12 @@ export class ShelterHearthPass implements RenderPass {
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
       this.#usingF16 = useF16;
+      this.lastUsedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedInstanceCount = -1;
+      this.lastUploadedBytes = 0;
       this.#stats.usingF16 = useF16;
+      this.#stats.lastUploadedBytes = 0;
       this.#stats.lastSkipReason = 'ok';
     } catch (err) {
       safeDestroy(uniformBuffer);
@@ -384,6 +398,8 @@ export class ShelterHearthPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const instanceBuf = this.#instanceBuffer;
+    const shared = ctx.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       !device ||
       !pipeline ||
@@ -391,10 +407,12 @@ export class ShelterHearthPass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!canCoalesce &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized', false, 0, 0, false);
       return;
@@ -513,14 +531,51 @@ export class ShelterHearthPass implements RenderPass {
     u[18] = ring.radiusM;
     u[19] = airDensity;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * SHELTER_HEARTH_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformChanged = !this.#hasUploadedUniforms;
+    if (!uniformChanged) {
+      for (let i = 0; i < SHELTER_HEARTH_UNIFORM_FLOATS; i++) {
+        if (u[i] !== this.#lastUploadedUniforms[i]) {
+          uniformChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformChanged) {
+      device.queue.writeBuffer(uniformBuf, 0, u);
+      for (let i = 0; i < SHELTER_HEARTH_UNIFORM_FLOATS; i++) {
+        this.#lastUploadedUniforms[i] = u[i] as number;
+      }
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += SHELTER_HEARTH_UNIFORM_BYTES;
+    }
+
+    const instFloats = packed.visibleCount * SHELTER_HEARTH_INSTANCE_FLOATS;
+    let instChanged = packed.visibleCount !== this.#lastUploadedInstanceCount;
+    if (!instChanged) {
+      for (let i = 0; i < instFloats; i++) {
+        if (this.#instances[i] !== this.#lastUploadedInstances[i]) {
+          instChanged = true;
+          break;
+        }
+      }
+    }
+    if (instChanged) {
+      const instBytes = packed.visibleCount * SHELTER_HEARTH_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        instBytes,
+      );
+      for (let i = 0; i < instFloats; i++) {
+        this.#lastUploadedInstances[i] = this.#instances[i] as number;
+      }
+      this.#lastUploadedInstanceCount = packed.visibleCount;
+      uploadedBytes += instBytes;
+    }
+    this.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -535,8 +590,7 @@ export class ShelterHearthPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (canCoalesce && shared?.encoder) {
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,
@@ -547,7 +601,7 @@ export class ShelterHearthPass implements RenderPass {
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(SHELTER_HEARTH_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
-      this.#recordDraw(packed, true);
+      this.#recordDraw(packed, true, uploadedBytes);
       return;
     }
 
@@ -575,7 +629,7 @@ export class ShelterHearthPass implements RenderPass {
       }
     }
 
-    this.#recordDraw(packed, false);
+    this.#recordDraw(packed, false, uploadedBytes);
   }
 
   destroy(): void {
@@ -586,6 +640,10 @@ export class ShelterHearthPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usingF16 = false;
+    this.lastUsedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
+    this.lastUploadedBytes = 0;
     this.#stats.drawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.vacuumMode = false;
@@ -595,6 +653,7 @@ export class ShelterHearthPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usingF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordDraw(
@@ -606,6 +665,7 @@ export class ShelterHearthPass implements RenderPass {
       usedFallback: boolean;
     },
     coalesced: boolean,
+    uploadedBytes: number,
   ): void {
     this.#stats.drawCalls = 1;
     this.#stats.visibleCount = packed.visibleCount;
@@ -616,6 +676,7 @@ export class ShelterHearthPass implements RenderPass {
     this.#stats.lastCoalesced = coalesced;
     this.#stats.lastSkipReason = 'ok';
     this.#stats.usingF16 = this.#usingF16;
+    this.#stats.lastUploadedBytes = uploadedBytes;
   }
 
   #recordSkip(
@@ -625,6 +686,7 @@ export class ShelterHearthPass implements RenderPass {
     frustumCulled: number,
     usedFallback: boolean,
   ): void {
+    this.lastUploadedBytes = 0;
     this.#stats.drawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.vacuumMode = vacuumMode;
@@ -633,6 +695,7 @@ export class ShelterHearthPass implements RenderPass {
     this.#stats.usedFallback = usedFallback;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {

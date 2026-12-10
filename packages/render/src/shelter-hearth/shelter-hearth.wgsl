@@ -8,6 +8,24 @@
 
 const SH_TAU: f32 = 6.283185307179586;
 
+fn safeShNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let l2 = dot(v, v);
+  if (l2 <= 1e-10) {
+    return fallback;
+  }
+  return v * inverseSqrt(l2);
+}
+
+fn clampShelterHearthHdr(rgb: vec3<f32>, hdrCap: f32) -> vec3<f32> {
+  let clean = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let safeCap = clamp(select(0.85, hdrCap, hdrCap >= 0.1), 0.1, 64.0);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > safeCap) {
+    return clean * (safeCap / peak);
+  }
+  return clean;
+}
+
 struct ShelterHearthUniforms {
   // (animTimeS, altFade, hdrCap, skyLight)
   motion: vec4<f32>,
@@ -78,11 +96,11 @@ fn vsMain(
   let halfWidthM = radiusM * mix(1.35, 1.05, step(0.5, vacuumMode));
 
   let baseRel = cylinderCamRelPos(deltaS, deltaU, baseH - radiusM * 0.25, camH, ringR);
-  let localUp = normalize(cylinderRotateNormal(vec3<f32>(0.0, 0.0, 1.0), deltaS, ringR));
-  let camRight = normalize(u.camRight.xyz);
-  let camUp = normalize(u.camUp.xyz);
+  let localUp = safeShNorm3(cylinderRotateNormal(vec3<f32>(0.0, 0.0, 1.0), deltaS, ringR), vec3<f32>(0.0, 0.0, 1.0));
+  let camRight = safeShNorm3(u.camRight.xyz, vec3<f32>(0.0, 1.0, 0.0));
+  let camUp = safeShNorm3(u.camUp.xyz, vec3<f32>(0.0, 0.0, 1.0));
   let tiltBlend = 0.22 * abs(u.camRight.w);
-  let billUp = normalize(mix(localUp, camUp, tiltBlend));
+  let billUp = safeShNorm3(mix(localUp, camUp, tiltBlend), localUp);
 
   // Gentle wind bend for atmospheric smoke plumes (strictly 0 in vacuum or when wind is calm).
   let windVec = vec2<f32>(u.windStar.x, u.windStar.y);
@@ -90,26 +108,27 @@ fn vsMain(
   let bendX = windProj * halfWidthM * vy * vy;
 
   let worldRel = baseRel + camRight * (lx * halfWidthM + bendX) + billUp * (vy * activeHeightM);
-  let distFade = inst.state.w * u.motion.y;
+  let distFade = clamp(inst.state.w * u.motion.y, 0.0, 64.0);
+  let safeAspect = clamp(activeHeightM / max(1.0, halfWidthM * 2.0), 0.0, 64.0);
 
   var out: VsOut;
   out.pos = frame.viewProj * vec4<f32>(worldRel, 1.0);
   out.uvState = shvec4(
-    shf16(lx),
-    shf16(vy),
+    shf16(clamp(lx, -64.0, 64.0)),
+    shf16(clamp(vy, 0.0, 64.0)),
     shf16(distFade),
-    shf16(vacuumMode),
+    shf16(clamp(vacuumMode, 0.0, 64.0)),
   );
   out.thermal = shvec4(
-    shf16(inst.thermal.y),
-    shf16(inst.thermal.z),
-    shf16(inst.thermal.w),
-    shf16(inst.state.x),
+    shf16(clamp(inst.thermal.y, 0.0, 64.0)),
+    shf16(clamp(inst.thermal.z, 0.0, 64.0)),
+    shf16(clamp(inst.thermal.w, 0.0, 64.0)),
+    shf16(clamp(inst.state.x, 0.0, 64.0)),
   );
   out.aux = shvec4(
-    shf16(inst.state.z),
-    shf16(windProj),
-    shf16(activeHeightM / max(1.0, halfWidthM * 2.0)),
+    shf16(clamp(inst.state.z, 0.0, 64.0)),
+    shf16(clamp(windProj, -64.0, 64.0)),
+    shf16(safeAspect),
     shf16(0.0),
   );
   return out;
@@ -198,8 +217,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let emberCoreCol = shvec3(shf16(1.00), shf16(0.64), shf16(0.20));
   let emberHaloCol = shvec3(shf16(0.92), shf16(0.36), shf16(0.09));
   let fireRgb =
-    emberCoreCol * shf16(fireCore * (0.48 + 0.28 * nightBoost)) +
-    emberHaloCol * shf16(fireHaloSoft * (0.28 + 0.24 * nightBoost));
+    emberCoreCol * shf16(clamp(fireCore * (0.48 + 0.28 * nightBoost), 0.0, 64.0)) +
+    emberHaloCol * shf16(clamp(fireHaloSoft * (0.28 + 0.24 * nightBoost), 0.0, 64.0));
 
   // 2. Night-Shelter Beacon Glow (active in both atmosphere AND vacuum as electric induction glow).
   let beaconCenterY = mix(0.16, 0.36, step(0.5, vacuumMode));
@@ -217,8 +236,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let beaconHaloVac = shvec3(shf16(0.95), shf16(0.66), shf16(0.28));
   let vacMix = shf16(step(0.5, vacuumMode));
   let beaconRgb =
-    mix(beaconCoreAtmo, beaconCoreVac, vacMix) * shf16(beaconCore * beaconCore * beaconGain * 0.72) +
-    mix(beaconHaloAtmo, beaconHaloVac, vacMix) * shf16(beaconHaloSq * beaconGain * 0.44);
+    mix(beaconCoreAtmo, beaconCoreVac, vacMix) * shf16(clamp(beaconCore * beaconCore * beaconGain * 0.72, 0.0, 64.0)) +
+    mix(beaconHaloAtmo, beaconHaloVac, vacMix) * shf16(clamp(beaconHaloSq * beaconGain * 0.44, 0.0, 64.0));
 
   // 3. Slow Rising Embers inside the thermal column (strictly 0 in vacuum!).
   var emberRgb = shvec3(shf16(0.0));
@@ -230,7 +249,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     let e1 = shEmberLayer(lx, vy, t, seed, 5.0, 9.0, 0.24);
     let e2 = shEmberLayer(lx * 1.15, vy, t, seed + 0.37, 7.0, 12.0, 0.32);
     let emberGlow = (e1 + e2 * 0.75) * colMask * combustionWarmth * (0.65 + 0.35 * nightBoost);
-    emberRgb = shvec3(shf16(1.00), shf16(0.58), shf16(0.14)) * shf16(emberGlow * 0.85);
+    emberRgb = shvec3(shf16(1.00), shf16(0.58), shf16(0.14)) * shf16(clamp(emberGlow * 0.85, 0.0, 64.0));
   }
 
   // 4. Rising Woodsmoke Plume (strictly 0 in vacuum!).
@@ -254,22 +273,18 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     let ambientSmoke = vec3<f32>(0.24, 0.25, 0.28) * starCol * (0.28 + 0.55 * skyLight);
     let hearthLitSmoke = vec3<f32>(0.68, 0.36, 0.16) * (0.45 + 0.45 * nightBoost);
     let smokeLit = mix(ambientSmoke, hearthLitSmoke, clamp(underlit * 0.82, 0.0, 0.85));
+    let safeSmoke = clamp(smokeLit * smokeAlpha, vec3<f32>(0.0), vec3<f32>(64.0));
     smokeRgb = shvec3(
-      shf16(smokeLit.r * smokeAlpha),
-      shf16(smokeLit.g * smokeAlpha),
-      shf16(smokeLit.b * smokeAlpha),
+      shf16(safeSmoke.r),
+      shf16(safeSmoke.g),
+      shf16(safeSmoke.b),
     );
   }
 
-  let envScale = shf16(quadEnv * distFade);
-  var rgb = (fireRgb + beaconRgb + emberRgb + smokeRgb) * envScale;
-  let glowLum = f32(max(rgb.r, max(rgb.g, rgb.b)));
-
-  // Hue-preserving HDR ceiling (<= 0.85) so bright embers/beacons stay rich amber-gold, never whiteout.
-  let safeCap = max(0.1, hdrCap);
-  if (glowLum > safeCap) {
-    rgb = rgb * shf16(safeCap / glowLum);
-  }
+  // Promote to f32 for NaN-safe hue-preserving HDR cap (<= 0.85) so bright embers/beacons stay rich amber-gold.
+  let rawRgb = (vec3<f32>(fireRgb) + vec3<f32>(beaconRgb) + vec3<f32>(emberRgb) + vec3<f32>(smokeRgb)) * (quadEnv * distFade);
+  let outRgb = clampShelterHearthHdr(rawRgb, hdrCap);
+  let glowLum = max(outRgb.r, max(outRgb.g, outRgb.b));
 
   // Premultiplied alpha: translucent smoke occludes gently while luminous embers/glow add softly.
   let alpha = clamp((smokeAlpha + (fireCore * 0.35 + beaconCore * 0.32)) * quadEnv * distFade, 0.0, 0.88);
@@ -277,5 +292,5 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  return vec4<f32>(f32(rgb.r), f32(rgb.g), f32(rgb.b), alpha);
+  return vec4<f32>(outRgb, alpha);
 }
