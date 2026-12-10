@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalSaltFlatsTileWasm } from './salt-flats-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -249,6 +250,26 @@ function salarGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const ridgePeriod = cordilleraCellPeriodS(ctx);
   const ridgeScaleU = ridgePeriod * invC;
   const brineCount = brinePeriodS(ctx);
+  const wasmResult = evalSaltFlatsTileWasm(
+    ctx,
+    step,
+    baseSM,
+    baseUM,
+    safeOct,
+    amp,
+    ridgePeriod,
+    brineCount,
+  );
+  if (wasmResult !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmResult.heights,
+      material: wasmResult.material,
+      minH: wasmResult.minH,
+      maxH: wasmResult.maxH,
+    };
+  }
   const ridgeFbmSeed = (ctx.builderSeed + 137) >>> 0;
 
   const localOct =
