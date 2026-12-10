@@ -37,19 +37,29 @@ export const TRAVERSAL_FEEL = Object.freeze({
   walkPaceMinMps: 1.5,
   walkPaceMaxMps: 10.0,
   walkPaceWheelStepMps: 0.75,
-  /** Ground exponential acceleration and deceleration rates (1/s). */
+  /** Ground exponential acceleration, braking, and direction-reversal traction rates (1/s). */
   groundAccelPerS: 14.0,
-  groundDecelPerS: 16.0,
+  groundDecelPerS: 20.0,
+  /** Extra-crisp counter-steering traction when reversing direction on ground (zero ice-skating). */
+  groundReversePerS: 26.0,
   /** Airborne horizontal steering rate and gentle air drag (1/s). */
-  airAccelPerS: 4.0,
+  airAccelPerS: 6.0,
   airDragPerS: 0.35,
   /** Ledge-off jump forgiveness window (seconds). */
   coyoteTimeS: 0.12,
   /** Pre-landing jump input buffer window (seconds). */
   jumpBufferS: 0.12,
-  /** Target jump apex at 1 g while walking vs sprinting (metres). */
+  /** Target full-hop jump apex at 1 g while walking vs sprinting (metres). */
   jumpApexWalkM: 1.35,
   jumpApexSprintM: 1.65,
+  /** Extra upward gravity multiplier when Space is released early while ascending (short-hop). */
+  lowJumpGravityMult: 1.42,
+  /** Snappy descent gravity multiplier while falling (weighty landings, zero floatiness). */
+  fallGravityMult: 1.55,
+  /** Bounded curb/terrace step-up height in metres (strictly requires walkable flat top <= 45 deg). */
+  stepHeightM: 0.32,
+  /** Exponential eye-height smoothing rate after stepping up a curb (1/s, 0 under reducedMotion). */
+  stepEyeSmoothPerS: 18.0,
   /** Brisk starting fly speed when `traversal-feel` is active (m/s). */
   flyStartSpeedMps: 25.0,
   /** Starting fly speed on the log10 m/s scale (`log10(25) ~= 1.39794`). */
@@ -83,6 +93,8 @@ export interface TraversalFeelState {
   readonly coyoteTimerS: number;
   readonly jumpBufferS: number;
   readonly eyeDipOffsetM: number;
+  readonly eyeStepOffsetM: number;
+  readonly gravityMultiplier: number;
   readonly horizontalSpeedMps: number;
   readonly fovBoostRad: number;
   readonly reducedMotion: boolean;
@@ -99,8 +111,11 @@ export interface TraversalFeelRuntime {
   coyoteTimerS: number;
   jumpBufferS: number;
   wasGrounded: boolean;
+  jumpAscentActive: boolean;
+  lastGravityMultiplier: number;
   lastAirborneVelH: number;
   eyeDipOffsetM: number;
+  eyeStepOffsetM: number;
 }
 
 const reducedMotionByWorld = new WeakMap<World, boolean>();
@@ -112,6 +127,8 @@ export interface TraversalFeelStepOut {
   jumpTriggered: boolean;
   useCoyoteGround: boolean;
   jumpVelocityMps: number;
+  gravityMultiplier: number;
+  stepHeightM: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -131,12 +148,15 @@ export function createTraversalFeelRuntime(): TraversalFeelRuntime {
     coyoteTimerS: 0,
     jumpBufferS: 0,
     wasGrounded: false,
+    jumpAscentActive: false,
+    lastGravityMultiplier: 1,
     lastAirborneVelH: 0,
     eyeDipOffsetM: 0,
+    eyeStepOffsetM: 0,
   };
 }
 
-/** Resets transient momentum, jump timers, and eye dip (e.g. on teleport, mode switch, or ring swap). */
+/** Resets transient momentum, jump timers, and eye dip/step offsets (e.g. on teleport, mode switch, or ring swap). */
 export function resetTraversalFeelMotion(rt: TraversalFeelRuntime): void {
   rt.velS = 0;
   rt.velU = 0;
@@ -146,8 +166,29 @@ export function resetTraversalFeelMotion(rt: TraversalFeelRuntime): void {
   rt.coyoteTimerS = 0;
   rt.jumpBufferS = 0;
   rt.wasGrounded = false;
+  rt.jumpAscentActive = false;
+  rt.lastGravityMultiplier = 1;
   rt.lastAirborneVelH = 0;
   rt.eyeDipOffsetM = 0;
+  rt.eyeStepOffsetM = 0;
+}
+
+/**
+ * Absorbs a sharp grounded curb/step-up vertical rise into `rt.eyeStepOffsetM` so the
+ * first-person eye eases smoothly upward instead of popping vertically (0 under `reducedMotion`).
+ */
+export function applyTraversalStepSmoothing(
+  rt: TraversalFeelRuntime,
+  deltaFootH: number,
+  reducedMotion: boolean,
+): void {
+  if (reducedMotion || !Number.isFinite(deltaFootH)) {
+    if (reducedMotion) rt.eyeStepOffsetM = 0;
+    return;
+  }
+  if (deltaFootH > 0.04 && deltaFootH <= TRAVERSAL_FEEL.stepHeightM + 0.08) {
+    rt.eyeStepOffsetM = clamp(rt.eyeStepOffsetM - deltaFootH, -TRAVERSAL_FEEL.stepHeightM, 0);
+  }
 }
 
 /** True when `?flags=traversal-feel` is active on `world`. */
@@ -289,6 +330,7 @@ export function stepTraversalFeelMove(
   reducedMotion: boolean,
   dtS: number,
   out: TraversalFeelStepOut,
+  jumpHeld = true,
 ): void {
   const safeDt = Number.isFinite(dtS) && dtS > 0 ? dtS : 0;
   const safeMag = clamp(inputMag, 0, 1);
@@ -317,18 +359,27 @@ export function stepTraversalFeelMove(
     rt.eyeDipOffsetM = 0;
   }
 
-  // Smoothly recover visual landing dip while grounded (or snap to 0 under reducedMotion).
+  // Smoothly recover visual landing dip & step-up eye offsets while grounded (or snap to 0 under reducedMotion).
   if (reducedMotion || !grounded) {
     rt.eyeDipOffsetM = 0;
-  } else if (rt.eyeDipOffsetM !== 0 && safeDt > 0) {
-    const rec = Math.exp(-TRAVERSAL_FEEL.landingDipRecoverPerS * safeDt);
-    rt.eyeDipOffsetM *= rec;
-    if (Math.abs(rt.eyeDipOffsetM) < 1e-4) rt.eyeDipOffsetM = 0;
+    rt.eyeStepOffsetM = 0;
+  } else if (safeDt > 0) {
+    if (rt.eyeDipOffsetM !== 0) {
+      const rec = Math.exp(-TRAVERSAL_FEEL.landingDipRecoverPerS * safeDt);
+      rt.eyeDipOffsetM *= rec;
+      if (Math.abs(rt.eyeDipOffsetM) < 1e-4) rt.eyeDipOffsetM = 0;
+    }
+    if (rt.eyeStepOffsetM !== 0) {
+      const stepRec = Math.exp(-TRAVERSAL_FEEL.stepEyeSmoothPerS * safeDt);
+      rt.eyeStepOffsetM *= stepRec;
+      if (Math.abs(rt.eyeStepOffsetM) < 1e-4) rt.eyeStepOffsetM = 0;
+    }
   }
 
   // Coyote time & jump input buffer.
   if (grounded) {
     rt.coyoteTimerS = TRAVERSAL_FEEL.coyoteTimeS;
+    rt.jumpAscentActive = false;
   } else if (rt.coyoteTimerS > 0) {
     rt.coyoteTimerS = Math.max(0, rt.coyoteTimerS - safeDt);
   }
@@ -346,7 +397,24 @@ export function stepTraversalFeelMove(
     rt.coyoteTimerS = 0;
     rt.jumpBufferS = 0;
     rt.eyeDipOffsetM = 0;
+    rt.eyeStepOffsetM = 0;
+    rt.jumpAscentActive = true;
+  } else if (!grounded && (!Number.isFinite(capsuleVelH) || capsuleVelH <= 0)) {
+    rt.jumpAscentActive = false;
   }
+
+  // Snappy variable-height jump arc + weighty descent gravity (scales with ring gravityG).
+  let gravityMultiplier = 1;
+  if (jumpTriggered) {
+    gravityMultiplier = 1;
+  } else if (!grounded) {
+    if (Number.isFinite(capsuleVelH) && capsuleVelH > 0) {
+      gravityMultiplier = rt.jumpAscentActive && !jumpHeld ? TRAVERSAL_FEEL.lowJumpGravityMult : 1;
+    } else {
+      gravityMultiplier = TRAVERSAL_FEEL.fallGravityMult;
+    }
+  }
+  rt.lastGravityMultiplier = gravityMultiplier;
 
   // Momentum strider buildup when sprinting continuously on ground.
   const sprintingNow = run && !crouch && hasMove && safeMag >= 0.7;
@@ -397,7 +465,12 @@ export function stepTraversalFeelMove(
   if (!Number.isFinite(rt.velU)) rt.velU = 0;
 
   if (grounded) {
-    const rate = hasMove ? TRAVERSAL_FEEL.groundAccelPerS : TRAVERSAL_FEEL.groundDecelPerS;
+    const reversing = hasMove && rt.velS * unitS + rt.velU * unitU < -0.1;
+    const rate = reversing
+      ? TRAVERSAL_FEEL.groundReversePerS
+      : hasMove
+        ? TRAVERSAL_FEEL.groundAccelPerS
+        : TRAVERSAL_FEEL.groundDecelPerS;
     const blend = 1 - Math.exp(-rate * safeDt);
     rt.velS += (wishS - rt.velS) * blend;
     rt.velU += (wishU - rt.velU) * blend;
@@ -430,4 +503,6 @@ export function stepTraversalFeelMove(
   out.jumpTriggered = jumpTriggered;
   out.useCoyoteGround = useCoyoteGround;
   out.jumpVelocityMps = jumpVelocityForApex(apexM);
+  out.gravityMultiplier = gravityMultiplier;
+  out.stepHeightM = grounded && !jumpTriggered ? TRAVERSAL_FEEL.stepHeightM : 0;
 }

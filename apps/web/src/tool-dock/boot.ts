@@ -67,14 +67,54 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     triggerKey: { code: 'KeyN', key: 'n' },
   },
   {
+    id: 'flight-autopilot',
+    label: 'Flight Autopilot',
+    description:
+      'Hands-free Cruise, Tour, Terrain-Follow & Orbital Climb — press WASD anytime to take over.',
+    category: 'explore',
+    shortcut: 'Alt+Shift+=',
+    flag: 'flight-autopilot',
+    selector: '.aw-fa-pill',
+  },
+  {
     id: 'craft',
     label: 'Personal Craft Tier',
-    description: 'Cycle Suit, Flycycle, and Ship flight tiers.',
+    description: 'Spawn Suit, Flycycle, or Ship — WASD steer, Space/C altitude, Shift boost.',
     category: 'craft',
     shortcut: 'G',
     flag: 'craft',
     selector: '[data-panel="craft"] button',
     triggerKey: { code: 'KeyG', key: 'g' },
+  },
+  {
+    id: 'digging',
+    label: 'Dig Terrain',
+    description: 'Carve, fill, or smooth terrain — press Q to dig at gaze, Shift+Q for brush HUD.',
+    category: 'build',
+    shortcut: 'Q',
+    flag: 'digging',
+    selector: '.aw-digging-hud button',
+    triggerKey: { code: 'KeyQ', key: 'Q' },
+  },
+  {
+    id: 'world-markings',
+    label: 'Draw Markings',
+    description: 'Draw mineral pigment motifs on rock & sand — press X to pick motif and stamp.',
+    category: 'build',
+    shortcut: 'X',
+    flag: 'world-markings',
+    selector: '[data-panel="world-markings"] button',
+    triggerKey: { code: 'KeyX', key: 'x' },
+  },
+  {
+    id: 'building',
+    label: 'Build Shelter',
+    description:
+      'Snap-grid walls, beams & shelters — press Shift+B for parts, click or B to place, R to rotate.',
+    category: 'build',
+    shortcut: 'Shift+B',
+    flag: 'building',
+    selector: '[data-panel="building"] button',
   },
   {
     id: 'echo-stones',
@@ -91,16 +131,6 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     category: 'build',
     flag: 'cairns',
     selector: '[data-panel="cairns"] button',
-  },
-  {
-    id: 'world-markings',
-    label: 'World Markings',
-    description: 'Stamp mineral pigment motifs onto ring rock and sand.',
-    category: 'build',
-    shortcut: 'X',
-    flag: 'world-markings',
-    selector: '[data-panel="world-markings"] button',
-    triggerKey: { code: 'KeyX', key: 'x' },
   },
   {
     id: 'flag-hub',
@@ -163,10 +193,16 @@ export function buildFlagEnableUrl(href: string, flag: string): string {
 export function buildToolDockItems(
   activeFlags: readonly string[],
   catalog: readonly ToolDockCatalogEntry[] = DEFAULT_TOOL_DOCK_CATALOG,
+  lazyIds?: ReadonlySet<string>,
+  loadedIds?: ReadonlySet<string>,
 ): ToolDockItem[] {
   const flagSet = new Set(activeFlags);
   return catalog.map((entry) => {
-    const active = entry.alwaysActive === true || (entry.flag ? flagSet.has(entry.flag) : false);
+    const flagOn = entry.flag ? flagSet.has(entry.flag) : false;
+    const isLazy = Boolean(lazyIds?.has(entry.id));
+    const isLoaded = Boolean(loadedIds?.has(entry.id));
+    const active = entry.alwaysActive === true || flagOn || isLoaded;
+    const badge = entry.alwaysActive ? 'Toggle' : active ? 'Open' : isLazy ? 'Launch' : 'Enable';
     return {
       id: entry.id,
       label: entry.label,
@@ -175,7 +211,7 @@ export function buildToolDockItems(
       ...(entry.shortcut ? { shortcut: entry.shortcut } : {}),
       ...(entry.flag ? { flag: entry.flag } : {}),
       active,
-      badge: entry.alwaysActive ? 'Toggle' : active ? 'Open' : 'Enable',
+      badge,
     };
   });
 }
@@ -183,20 +219,35 @@ export function buildToolDockItems(
 export interface AttachToolDockOptions {
   readonly navigate?: (path: string) => void;
   readonly catalog?: readonly ToolDockCatalogEntry[];
+  /** Optional in-page lazy launchers keyed by catalog item id (zero page reload on bare `/`). */
+  readonly lazyLaunchers?: Readonly<Record<string, () => Promise<boolean> | boolean>>;
+  /** Optional probe reporting whether a lazy-launched tool id is already loaded in-page. */
+  readonly isLazyLoaded?: (id: string) => boolean;
 }
 
 /** Attaches the `?flags=ui-tool-dock` bridge once `app.started` resolves. */
 export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () => void {
   const catalog = opts.catalog ?? DEFAULT_TOOL_DOCK_CATALOG;
   const byId = new Map(catalog.map((c) => [c.id, c]));
+  const lazyLaunchers = opts.lazyLaunchers;
+  const lazyIds = lazyLaunchers ? new Set(Object.keys(lazyLaunchers)) : undefined;
   let disposed = false;
+
+  const collectLoadedIds = (): ReadonlySet<string> | undefined => {
+    if (!lazyIds || !opts.isLazyLoaded) return undefined;
+    const set = new Set<string>();
+    for (const id of lazyIds) {
+      if (opts.isLazyLoaded(id)) set.add(id);
+    }
+    return set;
+  };
 
   const publish = (open?: boolean) => {
     if (disposed || typeof document === 'undefined') return;
     const detail: ToolDockDetail = {
       active: true,
       ...(open !== undefined ? { open } : {}),
-      items: buildToolDockItems(app.flags, catalog),
+      items: buildToolDockItems(app.flags, catalog, lazyIds, collectLoadedIds()),
     };
     document.dispatchEvent(new CustomEvent<ToolDockDetail>(TOOL_DOCK_EVENT, { detail }));
   };
@@ -212,6 +263,18 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     const entry = byId.get(detail.id);
     if (!entry) return;
     obs.event('tool_dock.invoke', { id: entry.id, active: detail.active });
+
+    const lazyFn = lazyLaunchers?.[entry.id];
+    if (lazyFn) {
+      void Promise.resolve(lazyFn())
+        .then(() => {
+          if (!disposed) publish();
+        })
+        .catch((err: unknown) => {
+          obs.error(err, { kind: 'tool_dock.lazy_launch', id: entry.id });
+        });
+      return;
+    }
 
     if (detail.active) {
       if (entry.selector && typeof document.querySelector === 'function') {

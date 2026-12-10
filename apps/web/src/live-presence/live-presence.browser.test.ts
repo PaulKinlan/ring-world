@@ -383,4 +383,135 @@ describe('live-presence M4 Chromium (1440x900)', () => {
     expect(document.querySelector('.aw-live-presence')).toBeNull();
     expect(document.getElementById(LIVE_PRESENCE_STYLE_ID)).toBeNull();
   });
+
+  it('preserves /w/<ring>/<sector>/<x>,<y> coordinates, annotates Option B 3L+3W roster strips, and ref-counts injected styles across sibling instances', async () => {
+    await page.viewport(1440, 900);
+
+    const oneillSpec = {
+      ...ringSpecFromName('island-three', presets.small).spec,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1',
+    };
+    const socketsA: BrowserMockSocket[] = [];
+    const copied: string[] = [];
+    const navigated: string[] = [];
+
+    const app = {
+      spec: oneillSpec,
+      readLiveView: () => ({
+        pos: { ts0: 0, s: 1_000, u: 0, h: 10 },
+        look: [0, 0] as [number, number],
+      }),
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>;
+
+    activeCtrl = attachLivePresence(app, {
+      pathname: '/w/island-three/kalo/1.5,-2',
+      search: '?ends=caps&gen=oneill-banded-v1&flags=live-presence',
+      origin: 'https://arcward.app',
+      manualTickOnly: true,
+      nowMs: () => 60_000,
+      copyText: (t) => {
+        copied.push(t);
+        return true;
+      },
+      navigate: (u) => {
+        navigated.push(u);
+      },
+      createSocket: (url) => {
+        const ws = new BrowserMockSocket(url);
+        socketsA.push(ws);
+        return ws;
+      },
+    });
+
+    const siblingCtrl = attachLivePresence(app, {
+      pathname: '/r/island-three',
+      manualTickOnly: true,
+      nowMs: () => 60_000,
+      createSocket: (url) => new BrowserMockSocket(url),
+    });
+
+    try {
+      expect(document.getElementById(LIVE_PRESENCE_STYLE_ID)).not.toBeNull();
+      // Stopping sibling instance must NOT strip the shared <style> element while activeCtrl is live.
+      siblingCtrl.stop();
+      expect(document.getElementById(LIVE_PRESENCE_STYLE_ID)).not.toBeNull();
+
+      activeCtrl.tickNow();
+      for (const s of socketsA) s.open();
+      activeCtrl.tickNow();
+
+      const shard = socketsA.find((s) => s.url.includes('/shard/')) as BrowserMockSocket;
+      expect(shard).toBeTruthy();
+
+      // Receive 1 explorer on Option B Land strip (s=1_000 m) and 1 AI agent on Window strip (s=4_500 m).
+      shard.receiveBinary(
+        encodePosePacket({
+          actorKind: 'human',
+          mode: 'walk',
+          emote: 'none',
+          entityId: 21,
+          simTick: 1,
+          rs: 0,
+          ru: 0,
+          sRegionM: 1_000,
+          uRegionM: 0,
+          h: 10,
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+        }),
+      );
+      shard.receiveBinary(
+        encodePosePacket({
+          actorKind: 'agent',
+          mode: 'fly',
+          emote: 'none',
+          entityId: 99,
+          simTick: 2,
+          rs: 2,
+          ru: 0,
+          sRegionM: 404,
+          uRegionM: 0,
+          h: 30,
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+        }),
+      );
+
+      const pill = document.querySelector<HTMLElement>('.aw-live-presence');
+      expect(pill).toBeTruthy();
+      pill?.querySelector<HTMLButtonElement>('button[data-role="roster-toggle"]')?.click();
+      const rows = pill?.querySelectorAll<HTMLLIElement>('.aw-live-presence__row');
+      expect(rows?.length).toBe(2);
+      expect(rows?.[0]?.getAttribute('data-option-b-strip')).toBe('land-strip');
+      expect(rows?.[0]?.textContent).toContain('· Land');
+      expect(rows?.[1]?.getAttribute('data-option-b-strip')).toBe('window-strip');
+      expect(rows?.[1]?.textContent).toContain('· Window');
+
+      // Invite link & Solo toggle preserve exact `/<sector>/<x>,<y>` coordinates; CLI join emits `--bands 6 --avoid-windows`.
+      pill?.querySelector<HTMLButtonElement>('button[data-role="copy-invite"]')?.click();
+      pill?.querySelector<HTMLButtonElement>('button[data-role="copy-cli-join"]')?.click();
+      await Promise.resolve();
+      expect(copied[0]).toMatch(/^https:\/\/arcward\.app\/w\/island-three\/kalo\/1\.5,-2\?/);
+      expect(copied[1]).toContain('--ends caps --bands 6 --avoid-windows');
+
+      pill?.querySelector<HTMLButtonElement>('button[data-role="mode-toggle"]')?.click();
+      expect(navigated[0]).toMatch(/^\/r\/island-three\/kalo\/1\.5,-2\?/);
+    } finally {
+      siblingCtrl.stop();
+      activeCtrl.stop();
+      activeCtrl = null;
+    }
+
+    expect(document.getElementById(LIVE_PRESENCE_STYLE_ID)).toBeNull();
+  });
 });

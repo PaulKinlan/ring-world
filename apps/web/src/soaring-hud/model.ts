@@ -241,14 +241,18 @@ export function formatSoaringVario(teClimbMps: number, unit: SoaringSpeedUnit = 
 }
 
 /**
- * Normalizes O'Neill Option B cylinder band pairs so both even (`bands: 6`) and odd (`bands: 3`)
- * configurations map identically to `3` pairs (`3L+3W`), capped at 12.
+ * Normalizes O'Neill Option B cylinder band pairs so even (`bands: 6`), odd (`bands: 3`),
+ * and defaulted/omitted `bands` on `generator === 'oneill-banded-v1'` map identically to
+ * `3` pairs (`3L+3W`), capped at 12 (`0` on Option A `bands < 2` and open rings).
  */
 export function resolveSoaringOneillBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
+  if (raw === undefined || raw === null) {
+    return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+  }
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
   const n = Math.floor(raw);
   return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
@@ -256,10 +260,11 @@ export function resolveSoaringOneillBandPairs(
 
 /**
  * Computes the O'Neill Option B strip banner (`Land Strip k/N` vs `Glass Window Strip k/N`,
- * `3L+3W` normalized for even `6` and odd `3` bands) at the given wrap-safe `RingPos`.
+ * `3L+3W` normalized for even `6`, odd `3`, and defaulted `oneill-banded-v1`) at the given
+ * wrap-safe multi-tile `RingPos`.
  */
 export function resolveSoaringOneillStrip(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
   pos: Readonly<RingPos>,
 ): SoaringOneillStripInfo {
   const bandPairs = resolveSoaringOneillBandPairs(spec);
@@ -300,7 +305,7 @@ export function resolveSoaringOneillStrip(
  */
 export function computeOneillFlightEnvelope(
   spec:
-    | Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'gravityG' | 'ends' | 'bands'>
+    | Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'gravityG' | 'ends' | 'bands' | 'generator'>
     | null
     | undefined,
   pos: Readonly<RingPos>,
@@ -622,6 +627,7 @@ interface GuardKeyLike {
 interface GuardDocLike {
   readonly activeElement?: unknown;
   readonly documentElement?: { readonly classList?: { contains(c: string): boolean } };
+  readonly body?: { readonly classList?: { contains(c: string): boolean } } | null;
   readonly querySelector?: (selector: string) => unknown;
 }
 
@@ -687,6 +693,11 @@ export function isSoaringCleanViewActive(doc?: GuardDocLike | null): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors.
+  }
+  try {
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
   } catch {
     // Ignore classList errors.
   }
@@ -867,5 +878,90 @@ export function formatCraftEnvelopeRegimeBadge(
     mode: 'aero',
     label: 'Aero Lift',
     detail: `Aero ${aeroPct}% · RCS ${rcsPct}%`,
+  };
+}
+
+/** Passive event name emitted by `?flags=system-space` M6 orbital/jump-sequence bridge (`#3515`). */
+export const SOARING_SYSTEM_SPACE_EVENT = 'arcward:system-space-render';
+
+export interface SoaringSystemSpaceSignal {
+  readonly active: boolean;
+  readonly jumpPhase: string;
+  readonly isOneillOptionB: boolean;
+  readonly targetRingName: string | null;
+  readonly orbitalAltitudeKm: number;
+}
+
+/** Pure sanitizer for passive `arcward:system-space-render` CustomEvent details (`#3515`). */
+export function parseSystemSpaceRenderDetail(raw: unknown): SoaringSystemSpaceSignal | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.active !== 'boolean') return null;
+  const jumpPhase =
+    typeof r.plumeClimbPhase === 'string' && r.plumeClimbPhase.trim().length > 0
+      ? r.plumeClimbPhase.trim()
+      : typeof r.jumpPhase === 'string' && r.jumpPhase.trim().length > 0
+        ? r.jumpPhase.trim()
+        : typeof r.jumpStage === 'string' && r.jumpStage.trim().length > 0
+          ? r.jumpStage.trim()
+          : 'idle';
+  const targetRingName =
+    typeof r.targetRingName === 'string' && r.targetRingName.trim().length > 0
+      ? r.targetRingName.trim()
+      : null;
+  const ringPos =
+    r.ringPos && typeof r.ringPos === 'object' && !Array.isArray(r.ringPos)
+      ? (r.ringPos as Record<string, unknown>)
+      : null;
+  const ringPosH =
+    ringPos && typeof ringPos.h === 'number' && Number.isFinite(ringPos.h) && ringPos.h > 0
+      ? ringPos.h
+      : 0;
+  const orbitalAltitudeKm =
+    typeof r.orbitalAltitudeKm === 'number' && Number.isFinite(r.orbitalAltitudeKm)
+      ? Math.max(0, round1(r.orbitalAltitudeKm))
+      : typeof r.cameraDistanceKm === 'number' && Number.isFinite(r.cameraDistanceKm)
+        ? Math.max(0, round1(r.cameraDistanceKm))
+        : ringPosH > 0
+          ? Math.max(0, round1(ringPosH / 1000))
+          : 0;
+  const hasOneillBands =
+    typeof r.oneillBandPairs === 'number' &&
+    Number.isFinite(r.oneillBandPairs) &&
+    r.oneillBandPairs > 0;
+  const hasMirrorDeploy =
+    typeof r.mirrorDeploy === 'number' && Number.isFinite(r.mirrorDeploy) && r.mirrorDeploy > 0;
+  return {
+    active: r.active,
+    jumpPhase,
+    isOneillOptionB: Boolean(
+      hasOneillBands || hasMirrorDeploy || r.isOneillOptionB || r.optionBMirrorsActive,
+    ),
+    targetRingName,
+    orbitalAltitudeKm,
+  };
+}
+
+/** Formats live M6 System Space / Jump Sequence status for the HUD banner. */
+export function formatSystemSpaceBadge(
+  signal: SoaringSystemSpaceSignal,
+): SoaringCraftEnvelopeBadge {
+  const phase = signal.jumpPhase.toLowerCase();
+  if (phase !== 'idle' && phase !== 'none' && phase !== 'ground') {
+    const dest = signal.targetRingName ? ` -> ${signal.targetRingName}` : '';
+    return {
+      mode: 'orbital',
+      label: `M6 Jump · ${signal.jumpPhase}`,
+      detail: signal.isOneillOptionB ? `3L+3W 45° Mirrors${dest}` : `System Space${dest}`,
+    };
+  }
+  return {
+    mode: 'orbital',
+    label: 'M6 System Space',
+    detail: signal.isOneillOptionB
+      ? 'O’Neill 3L+3W · 45° Mirrors'
+      : signal.orbitalAltitudeKm > 0
+        ? `Orbital ${signal.orbitalAltitudeKm.toFixed(1)} km`
+        : 'Orbital Exterior View',
   };
 }

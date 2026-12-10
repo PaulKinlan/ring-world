@@ -42,7 +42,8 @@ describe('flags/flag-hub (#1413)', () => {
 
     const cleanup = flagHubFlag.apply?.(fakeApp());
     expect(typeof cleanup).toBe('function');
-    await new Promise((r) => setTimeout(r, 40));
+    await import('../flag-hub/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     cleanup?.();
     cleanup?.();
   });

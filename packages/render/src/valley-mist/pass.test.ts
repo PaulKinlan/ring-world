@@ -2,7 +2,7 @@
 import { type FrameContext, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
   computeValleyMistStrength,
@@ -287,6 +287,135 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
       if (prevBuf === undefined) delete g.GPUBufferUsage;
       else g.GPUBufferUsage = prevBuf;
     }
+  });
+
+  it('enables shader-f16 + VM_HW_DEPTH, falls back to f32 & sync pipeline, honors 5-arg viewports, and guards null ctx/writeBuffer', async () => {
+    const f32Wgsl = buildValleyMistShaderWgsl(false);
+    const f16Wgsl = buildValleyMistShaderWgsl(true);
+    expect(VALLEY_MIST_SHADER_WGSL).toBe(f32Wgsl);
+    expect(f32Wgsl).toContain('override VM_HW_DEPTH: bool = false;');
+    expect(f32Wgsl).toContain('unprojBase');
+    expect(f32Wgsl).toContain('exp2(');
+    expect(f32Wgsl).toContain('if (dist2 <= 64.0)');
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias vmf16 = f16;');
+
+    const ring = makeSpec();
+    const createShaderModule = vi.fn(
+      ({ code }: { code: string }) => ({ code }) as unknown as GPUShaderModule,
+    );
+    const createBindGroupLayout = vi.fn(
+      (_desc: GPUBindGroupLayoutDescriptor) => ({}) as GPUBindGroupLayout,
+    );
+    const createRenderPipeline = vi.fn((desc: GPURenderPipelineDescriptor) => ({
+      label: desc.label,
+      depthStencil: desc.depthStencil,
+    }));
+    const writeBuffer = vi.fn();
+    const f16SyncDevice = {
+      features: { has: (f: string) => f === 'shader-f16' },
+      createShaderModule,
+      createBindGroupLayout,
+      createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+      createRenderPipeline,
+      createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = createValleyMistPass() as ValleyMistPass;
+    await pass.init(f16SyncDevice, ring);
+    expect(pass.usedF16).toBe(true);
+    expect(createShaderModule.mock.calls[0]?.[0]?.code).toContain('enable f16;');
+    const bglEntries = createBindGroupLayout.mock.calls[0]?.[0]?.entries as Array<{
+      binding: number;
+      visibility: number;
+    }>;
+    expect(bglEntries.map((e) => e.visibility)).toEqual([0x3, 0x3, 0x3]);
+    expect(createRenderPipeline).toHaveBeenCalledTimes(2);
+    expect(createRenderPipeline.mock.calls[1]?.[0]?.vertex?.constants).toEqual({ VM_HW_DEPTH: 1 });
+    expect(createRenderPipeline.mock.calls[1]?.[0]?.depthStencil).toEqual({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'less',
+    });
+
+    // Null/partial context guard runs before touching ctx.view.h (no throw) and avoids writeBuffer.
+    pass.setDebugOverride({ sunDirZ: 0.12 });
+    pass.encode({} as FrameContext);
+    expect(pass.lastDrawn).toBe(false);
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // Missing beginRenderPass without sharedColorPass returns before writeBuffer.
+    const partialCtx = {
+      view: { ts0: 0, s: 0, u: 0, h: 90, yaw: 0, pitch: -0.1, fovRad: 1, timeS: 0 },
+      ring,
+      timeS: 0,
+      width: 1920,
+      height: 1080,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      encoder: {} as GPUCommandEncoder,
+    } as unknown as FrameContext;
+    pass.encode(partialCtx);
+    expect(pass.lastDrawn).toBe(false);
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // Standalone encode applies 5-arg dynres viewport and read-only depthStencilAttachment.
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const setPipeline = vi.fn();
+    const draw = vi.fn();
+    const end = vi.fn();
+    let seenDepthView: unknown;
+    let seenDepthReadOnly: unknown;
+    let lastPassDesc: GPURenderPassDescriptor | undefined;
+    const beginRenderPass = vi.fn((desc: GPURenderPassDescriptor) => {
+      lastPassDesc = desc;
+      seenDepthView = desc.depthStencilAttachment?.view;
+      seenDepthReadOnly = desc.depthStencilAttachment?.depthReadOnly;
+      return {
+        setViewport,
+        setScissorRect,
+        setPipeline,
+        setBindGroup: vi.fn(),
+        draw,
+        end,
+      };
+    });
+    const dv = { id: 'vm-depth' } as unknown as GPUTextureView;
+    pass.encode({
+      ...partialCtx,
+      depthView: dv,
+      encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
+      targets: { internalWidth: 960, internalHeight: 0 },
+    } as unknown as FrameContext);
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(seenDepthView).toBe(dv);
+    expect(seenDepthReadOnly).toBe(true);
+    expect(lastPassDesc?.depthStencilAttachment?.view).toBeUndefined();
+    expect(setPipeline).toHaveBeenCalledWith(
+      expect.objectContaining({ label: 'valley-mist (ro-depth)' }),
+    );
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 1080, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 1080);
+    expect(end).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
+    expect(pass.usedF16).toBe(false);
+
+    // Non-f16 fallback uses VALLEY_MIST_SHADER_WGSL (pure f32).
+    const f32SyncDevice = {
+      ...f16SyncDevice,
+      features: { has: () => false },
+    } as unknown as GPUDevice;
+    await pass.init(f32SyncDevice, ring);
+    expect(pass.usedF16).toBe(false);
+    expect(createShaderModule.mock.calls[1]?.[0]?.code).toBe(VALLEY_MIST_SHADER_WGSL);
+    pass.destroy();
   });
 
   it('composes shader-f16 and f32 WGSL with hue-preserving HDR cap, skips O-Neill Option B glass strips, applies standalone 5-arg viewport, and tracks usingF16', async () => {

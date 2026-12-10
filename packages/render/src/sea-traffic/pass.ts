@@ -11,7 +11,7 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
@@ -319,7 +319,12 @@ export class SeaTrafficPass implements RenderPass {
       this.#indexCount <= 0 ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
     ) {
       this.stats.lastSkippedReason = 'empty';
       return;
@@ -363,6 +368,19 @@ export class SeaTrafficPass implements RenderPass {
       return;
     }
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const coalesced = Boolean(
+      shared?.encoder &&
+        shared?.hasDepth &&
+        shared.hasReadOnlyDepth !== true &&
+        hifiCtx.prepassRan !== true,
+    );
+    if (!coalesced && typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.stats.lastSkippedReason = 'empty';
+      return;
+    }
+
     const animTime = Math.fround(this.#reducedMotion ? 0 : safeTimeS % 1024);
     const motionScale = this.#reducedMotion ? 0 : 1;
     const drawDist = Math.fround(this.#drawDistanceM);
@@ -401,39 +419,23 @@ export class SeaTrafficPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(
-      shared?.hasDepth && shared.hasReadOnlyDepth !== true && hifiCtx.prepassRan !== true,
-    );
     let pass: GPURenderPassEncoder | null = null;
     try {
+      const targets = hifiCtx.targets;
       if (coalesced && shared) {
         pass = shared.encoder;
-        const targets = hifiCtx.targets;
-        const rawW =
-          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-            ? targets.internalWidth
-            : ctx.width;
-        const rawH =
-          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-            ? targets.internalHeight
-            : ctx.height;
-        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-        if (fbW > 0 && fbH > 0) {
-          if (typeof pass.setViewport === 'function') {
-            pass.setViewport(0, 0, fbW, fbH, 0, 1);
-          }
-          if (typeof pass.setScissorRect === 'function') {
-            pass.setScissorRect(0, 0, fbW, fbH);
-          }
-        }
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
+      applySharedColorViewport(
+        pass,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
 
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);

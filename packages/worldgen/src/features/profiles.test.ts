@@ -13,9 +13,11 @@ import {
   getGeneratorFeatureProfile,
   isFeatureInOneillOptionBWindow,
   isFeaturePhaseInOptionBWindow,
+  isFeaturePosInOneillOptionBWindow,
   isFeatureSpanEntirelyInOptionBWindow,
   listGeneratorFeatureProfiles,
   resolveFeatureOptionBBandPairs,
+  resolveFeatureProfileForSpec,
 } from './profiles.ts';
 import { sectorFeatures } from './sector.ts';
 import { featuresNear } from './walking.ts';
@@ -51,7 +53,24 @@ describe("O'Neill Option B landmark & POI glass-strip exclusion", () => {
     const optBDefaultGen = { ...optBEven, bands: undefined, generator: 'oneill-banded-v1' };
     expect(resolveFeatureOptionBBandPairs(optBDefaultGen)).toBe(3);
 
+    // Multi-tile RingPos Option B helper wraps cleanly across circumferenceM.
     const C = optBEven.circumferenceM;
+    const winPosTs0 = Math.floor(((0.75 / 3) * C) / TILE_BASE_M);
+    const winPosS = (0.75 / 3) * C - winPosTs0 * TILE_BASE_M;
+    const landPosTs0 = Math.floor(((0.25 / 3) * C) / TILE_BASE_M);
+    const landPosS = (0.25 / 3) * C - landPosTs0 * TILE_BASE_M;
+    expect(isFeaturePosInOneillOptionBWindow(optBEven, { ts0: landPosTs0, s: landPosS })).toBe(
+      false,
+    );
+    expect(isFeaturePosInOneillOptionBWindow(optBEven, { ts0: winPosTs0, s: winPosS })).toBe(true);
+    expect(
+      isFeaturePosInOneillOptionBWindow(optBOdd, {
+        ts0: winPosTs0 + Math.round(C / TILE_BASE_M),
+        s: winPosS,
+      }),
+    ).toBe(true);
+    expect(isFeaturePosInOneillOptionBWindow(openRing, { ts0: winPosTs0, s: winPosS })).toBe(false);
+    expect(isFeaturePosInOneillOptionBWindow(optBEven, null)).toBe(true);
     for (let k = 0; k < 3; k++) {
       const landCenter = ((k + 0.25) / 3) * C;
       const winCenter = ((k + 0.75) / 3) * C;
@@ -138,25 +157,37 @@ describe("O'Neill Option B landmark & POI glass-strip exclusion", () => {
 });
 
 describe('pluggable world generator feature grounding & tailored landform profiles', () => {
-  it('bypasses ring-v1 cleanly and registers tailored profiles including upcoming mangrove & obsidian worlds', () => {
+  it('bypasses ring-v1 cleanly and registers tailored profiles across ALL 25 non-ring-v1 live generators (26/26)', () => {
     expect(getGeneratorFeatureProfile('ring-v1')).toBeNull();
     expect(getGeneratorFeatureProfile(undefined)).toBeNull();
     expect(getGeneratorFeatureProfile('')).toBeNull();
     expect(getGeneratorFeatureProfile('nonexistent-gen-v99')).toBeNull();
 
-    const list = listGeneratorFeatureProfiles();
-    expect(list.length).toBeGreaterThanOrEqual(12);
+    // resolveFeatureProfileForSpec infers O'Neill cylinder profiles while bypassing open ring-v1.
+    const openRing = ringSpecFromName('feat-spec-open', presets.small).spec;
+    expect(resolveFeatureProfileForSpec(openRing)).toBeNull();
+    expect(resolveFeatureProfileForSpec({ ...openRing, generator: undefined })).toBeNull();
+    const optACyl = {
+      ...ringSpecFromName('feat-spec-opta', cylinderPresets.islandThree).spec,
+      generator: undefined,
+    };
+    expect(resolveFeatureProfileForSpec(optACyl)?.id).toBe('oneill-habitat-v1');
+    const optBCyl = {
+      ...ringSpecFromName('feat-spec-optb', cylinderPresets.islandThreeBanded).spec,
+      generator: undefined,
+    };
+    expect(resolveFeatureProfileForSpec(optBCyl)?.id).toBe('oneill-banded-v1');
 
-    for (const id of [
-      'sea-stacks-v1',
-      'limestone-cenotes-v1',
-      'badlands-hoodoos-v1',
-      'glacial-lagoons-v1',
-      'mangrove-deltas-v1',
-      'obsidian-steppes-v1',
-    ]) {
-      const profile = getGeneratorFeatureProfile(id);
-      expect(profile, `missing feature profile for ${id}`).not.toBeNull();
+    const live = listWorldGenerators();
+    expect(live.length).toBeGreaterThanOrEqual(26);
+    const list = listGeneratorFeatureProfiles();
+    expect(list.length).toBeGreaterThanOrEqual(25);
+
+    // Every single registered non-'ring-v1' live generator has a tailored feature profile!
+    for (const gen of live) {
+      if (gen.id === 'ring-v1') continue;
+      const profile = getGeneratorFeatureProfile(gen.id);
+      expect(profile, `missing feature profile for live generator ${gen.id}`).not.toBeNull();
       if (!profile) continue;
       expect(profile.shoreMaxHeightM).toBeGreaterThanOrEqual(120);
       expect(profile.shoreMaxHeightM).toBeLessThanOrEqual(350);
@@ -166,7 +197,13 @@ describe('pluggable world generator feature grounding & tailored landform profil
       }
     }
 
-    // Signature biome emphasis sanity:
+    // Signature biome emphasis sanity (incl. #3540 25th & 26th generators):
+    expect(
+      getGeneratorFeatureProfile('bioluminescent-fjords-v1')?.kindBias.shore,
+    ).toBeGreaterThanOrEqual(0.1);
+    expect(
+      getGeneratorFeatureProfile('redwood-calderas-v1')?.kindBias.basin,
+    ).toBeGreaterThanOrEqual(0.1);
     expect(getGeneratorFeatureProfile('sea-stacks-v1')?.kindBias.shore).toBeGreaterThanOrEqual(0.1);
     expect(getGeneratorFeatureProfile('mangrove-deltas-v1')?.kindBias.shore).toBeGreaterThanOrEqual(
       0.1,
@@ -177,11 +214,16 @@ describe('pluggable world generator feature grounding & tailored landform profil
     expect(
       getGeneratorFeatureProfile('obsidian-steppes-v1')?.kindBias.ridge,
     ).toBeGreaterThanOrEqual(0.1);
+    expect(getGeneratorFeatureProfile('fist-of-god-v1')?.kindBias.peak).toBeGreaterThanOrEqual(0.1);
   });
 
   it('grounds every sectorFeatures & featuresNear landmark bit-exact on newest live pluggable generators', () => {
-    expect(listWorldGenerators().length).toBeGreaterThanOrEqual(22);
+    expect(listWorldGenerators().length).toBeGreaterThanOrEqual(26);
     for (const generatorId of [
+      'bioluminescent-fjords-v1',
+      'redwood-calderas-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
       'sea-stacks-v1',
       'limestone-cenotes-v1',
       'badlands-hoodoos-v1',

@@ -527,6 +527,25 @@ body:has(.aw-ui.aw-clean) dialog.aw-fa-dialog,
     color: CanvasText;
     border-color: CanvasText;
   }
+  .aw-fa-title,
+  .aw-fa-sub,
+  .aw-fa-section-label,
+  .aw-fa-circuit-readout,
+  .aw-fa-corridor-layout,
+  .aw-fa-guard-text,
+  .aw-fa-guard-text[data-guard-state="steering"],
+  .aw-fa-envelope-meta,
+  .aw-fa-envelope-detail,
+  .aw-fa-envelope-detail[data-warn="true"],
+  .aw-fa-hint,
+  .aw-fa-status {
+    color: CanvasText;
+  }
+  .aw-fa-kbd {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
   .aw-fa-pill,
   .aw-fa-pill:hover:not(:disabled),
   .aw-fa-pill[data-active="true"],
@@ -547,6 +566,9 @@ body:has(.aw-ui.aw-clean) dialog.aw-fa-dialog,
     color: ButtonText;
     border-color: ButtonText;
   }
+  .aw-fa-btn-desc {
+    color: ButtonText;
+  }
   .aw-fa-btn[aria-pressed="true"],
   .aw-fa-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-fa-chip[aria-pressed="true"],
@@ -561,6 +583,9 @@ body:has(.aw-ui.aw-clean) dialog.aw-fa-dialog,
   .aw-fa-kbd {
     color: inherit;
   }
+  .aw-fa-btn[aria-pressed="true"] .aw-fa-btn-desc {
+    color: HighlightText;
+  }
   .aw-fa-chip:disabled,
   .aw-fa-btn:disabled,
   .aw-fa-copy-btn:disabled,
@@ -573,6 +598,7 @@ body:has(.aw-ui.aw-clean) dialog.aw-fa-dialog,
   .aw-fa-pill:focus-visible,
   .aw-fa-btn:focus-visible,
   .aw-fa-chip:focus-visible,
+  .aw-fa-copy-btn:focus-visible,
   .aw-fa-quick-off:focus-visible,
   .aw-fa-switch:focus-visible,
   .aw-fa-close:focus-visible {
@@ -606,20 +632,43 @@ function releaseStyles(doc: Document): void {
 }
 
 function hasOtherOpenDialog(doc: Document | undefined, self: HTMLDialogElement | null): boolean {
-  if (!doc || typeof doc.querySelectorAll !== 'function') return false;
-  try {
-    const dialogs = doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])');
-    for (let i = 0; i < dialogs.length; i++) {
-      const el = dialogs[i];
+  if (!doc) return false;
+  if (typeof doc.querySelectorAll === 'function') {
+    try {
+      const modals = doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])');
+      for (let i = 0; i < modals.length; i++) {
+        const el = modals[i];
+        if (
+          el !== self &&
+          !(self && el && typeof self.contains === 'function' && self.contains(el))
+        ) {
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      // Fall through to querySelector for minimal fake DOM implementations.
+    }
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      const dlg = doc.querySelector('dialog[open]');
+      if (dlg != null && dlg !== self) return true;
+    } catch {
+      // Ignore non-standard fake DOM querySelector errors.
+    }
+    try {
+      const aria = doc.querySelector('[aria-modal="true"]:not([hidden])');
       if (
-        el !== self &&
-        !(self && el && typeof self.contains === 'function' && self.contains(el))
+        aria != null &&
+        aria !== self &&
+        !(self && typeof self.contains === 'function' && self.contains(aria))
       ) {
         return true;
       }
+    } catch {
+      // Ignore non-standard fake DOM querySelector errors.
     }
-  } catch {
-    // Ignore non-standard fake DOM querySelectorAll implementations.
   }
   return false;
 }
@@ -1211,56 +1260,76 @@ export function attachFlightAutopilot(
           dialogEl.setAttribute('open', '');
         }
       } else {
+        open = false;
         if (typeof dialogEl.close === 'function' && dialogEl.open) {
           dialogEl.close();
         } else {
           dialogEl.removeAttribute('open');
         }
-        pillBtn?.focus?.();
+        if (!isCleanViewActive(doc)) pillBtn?.focus?.();
       }
     }
   };
 
   // Event handlers
   const onDialogClick = (e: MouseEvent): void => {
-    if (e.target === dialogEl) setOpen(false);
+    if (e.target !== dialogEl || !dialogEl) return;
+    if (
+      typeof dialogEl.getBoundingClientRect === 'function' &&
+      typeof e.clientX === 'number' &&
+      typeof e.clientY === 'number' &&
+      (e.clientX !== 0 || e.clientY !== 0)
+    ) {
+      const rect = dialogEl.getBoundingClientRect();
+      if (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        e.clientX >= rect.left &&
+        e.clientX <= rect.right &&
+        e.clientY >= rect.top &&
+        e.clientY <= rect.bottom
+      ) {
+        return;
+      }
+    }
+    setOpen(false);
   };
   const onDialogCancel = (e: Event): void => {
     e.preventDefault();
     setOpen(false);
   };
+  const onDialogClose = (): void => {
+    if (stopped || !open) return;
+    open = false;
+    pillBtn?.setAttribute('aria-expanded', 'false');
+    if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+  };
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
-    if (
-      (e.code === 'Escape' || e.key === 'Escape') &&
-      !e.altKey &&
-      !e.shiftKey &&
-      !e.ctrlKey &&
-      !e.metaKey
-    ) {
+    if (e.key === 'Escape' || e.code === 'Escape') {
       if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
-      if (isEditableKeyTarget(e.target, NO_ACTIVE_DOC)) return;
-      if (isFlightAutopilotCleanViewActive(doc)) return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (isEditableKeyTarget(e, NO_ACTIVE_DOC)) return;
+      if (doc?.activeElement && isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)) return;
+      if (isFlightAutopilotCleanViewActive(doc) || hasOtherOpenDialog(doc, dialogEl)) return;
       if (open) {
-        if (hasOtherOpenDialog(doc, dialogEl)) return;
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
         return;
       }
       if (session.preset !== 'off') {
-        if (hasOtherOpenDialog(doc, dialogEl)) return;
         e.preventDefault();
         e.stopPropagation();
         disengage('escape');
         return;
       }
+      return;
     }
 
     if (isEditableKeyTarget(e, NO_ACTIVE_DOC)) return;
     if (doc?.activeElement && isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)) return;
-
     if (shouldToggleFlightAutopilotKey(e)) {
       if (isFlightAutopilotCleanViewActive(doc)) return;
       if (!open && hasOtherOpenDialog(doc, dialogEl)) return;
@@ -1656,6 +1725,7 @@ export function attachFlightAutopilot(
     );
     dialog.addEventListener('click', onDialogClick);
     dialog.addEventListener('cancel', onDialogCancel);
+    dialog.addEventListener('close', onDialogClose);
 
     doc.body.append(host, dialog);
     hostEl = host;
@@ -1793,6 +1863,7 @@ export function attachFlightAutopilot(
       if (dialogEl) {
         dialogEl.removeEventListener('click', onDialogClick);
         dialogEl.removeEventListener('cancel', onDialogCancel);
+        dialogEl.removeEventListener('close', onDialogClose);
         if (typeof dialogEl.close === 'function' && dialogEl.open) {
           dialogEl.close();
         }

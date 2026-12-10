@@ -582,6 +582,7 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
     for (const src of [SIGNAL_CAIRNS_SHADER_WGSL, SIGNAL_CAIRNS_SHADER_F16_WGSL]) {
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+      expect(src).not.toMatch(/\bdiscard\s*;/);
       for (const m of src.matchAll(
         /smoothstep\s*\(\s*([-+]?\d*\.?\d+)\s*,\s*([-+]?\d*\.?\d+)\s*,/g,
       )) {
@@ -700,6 +701,49 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
     await waiter;
     expect(settled).toBe(true);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    // Pre-writeBuffer standalone target/encoder guards & coalescing without standalone colorView/encoder.
+    const writeBuffer = device.queue.writeBuffer as ReturnType<typeof vi.fn>;
+    writeBuffer.mockClear();
+    pass.encode(
+      makeCtx(rpStandalone, {
+        colorView: undefined as unknown as GPUTextureView,
+      }),
+    );
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.encode(
+      makeCtx(rpStandalone, {
+        encoder: {} as unknown as GPUCommandEncoder,
+      }),
+    );
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    const sharedEnc2 = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    };
+    pass.encode(
+      makeCtx(rpStandalone, {
+        colorView: undefined as unknown as GPUTextureView,
+        encoder: undefined as unknown as GPUCommandEncoder,
+        sharedColorPass: {
+          encoder: sharedEnc2 as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+        },
+      }),
+    );
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(sharedEnc2.draw).toHaveBeenCalledTimes(1);
+
     pass.destroy();
     expect(pass.usingF16).toBe(false);
   });

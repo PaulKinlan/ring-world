@@ -112,7 +112,15 @@ export class PrepassPass implements RenderPass {
     const views = ctx.targets?.views;
     const normalView = views?.normalRoughness;
     const motionView = views?.motion;
-    if (!normalView || !motionView || !ctx.depthView) return;
+    if (
+      !normalView ||
+      !motionView ||
+      !ctx.depthView ||
+      !ctx.encoder ||
+      typeof ctx.encoder.beginRenderPass !== 'function'
+    ) {
+      return;
+    }
 
     const passes = ctx.passes;
     const count = passes ? passes.length : 0;
@@ -211,6 +219,7 @@ export class PrepassPass implements RenderPass {
         }
       }
       ctx.prepassRan = true;
+      this.#lastOpaqueDrawers = opaqueDrawers;
 
       // 2. Shared waterSurface prepass: depth-tested read-only against opaque depth, writing
       //    colour 0 = `waterDepth` (r32float) and colour 1 = `waterSurface` (rgba8unorm).

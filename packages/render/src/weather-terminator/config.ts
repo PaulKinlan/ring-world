@@ -2,7 +2,7 @@
 // Terminator Microclimates (`?flags=terminator-weather`, docs/tasks/terminator-microclimate.md, #1106).
 //
 // Zero per-frame heap allocations; zero `ringClass` branching; zero `Date.now`/`Math.random`.
-import { floorMod, type RingSpec } from '@arcward/core';
+import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
 import {
   ARTIFICIAL_SEGMENTS,
   createLightSample,
@@ -11,9 +11,13 @@ import {
   duskDurationS,
   lightAtInto,
 } from '@arcward/light';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating terminator weather rendering and audio/caption wiring. */
 export const TERMINATOR_WEATHER_FLAG = 'terminator-weather';
+
+/** Hue-preserving peak HDR cap applied in `twClampHdr`. */
+export const TERMINATOR_WEATHER_HDR_CAP = 2.6;
 
 /** 4 x vec4<f32> = 16 floats = 64 bytes uniform block (`TerminatorWeatherUniforms`). */
 export const TERMINATOR_WEATHER_UNIFORM_FLOATS = 16;
@@ -319,6 +323,57 @@ function assignMistColor(
 }
 
 /**
+ * Returns the number of alternating `(land + window)` strip pairs for an O'Neill Option B cylinder
+ * (`0` on open rings and Option A continuous-land cylinders). Normalizes even `bands: 6`, odd
+ * `bands: 3`, and omitted `bands` on `oneill-banded-v1` -> `3` pairs (`3L+3W`).
+ */
+export function terminatorWeatherOneillBandPairCount(
+  ring:
+    | Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if ('generator' in ring && ring.generator === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
+/**
+ * Returns `true` when `pos` lies over an O'Neill Option B (`ends === 'caps'`, `3L+3W`) structural
+ * Glass Window Strip where dawn valley mist and ground dewdrop micro-glint cannot pool.
+ * Always `false` on open Ringworlds and Option A continuous-land cylinders.
+ */
+export function isTerminatorWeatherOnOneillWindow(
+  ring:
+    | Partial<Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'>>
+    | {
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly circumferenceM?: number;
+        readonly generator?: unknown;
+      }
+    | null
+    | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  if (!ring || !pos) return false;
+  const pairs = terminatorWeatherOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const sNorm = floorMod(absS(pos) / circ, 1);
+  const stripRing =
+    windowBandPairCount(ring) > 0 ? ring : ({ ends: 'caps', bands: pairs * 2 } as const);
+  return isOneillWindowStrip(stripRing, sNorm);
+}
+
+/**
  * Packs `TerminatorVisualState` into a 16-float (`64 B`) GPU uniform buffer without allocating.
  */
 export function packTerminatorVisualUniforms(
@@ -327,9 +382,10 @@ export function packTerminatorVisualUniforms(
   camHeightM: number,
   timeS: number,
   seedUnit: number,
+  reducedMotion = false,
 ): void {
   const safeH = Number.isFinite(camHeightM) ? camHeightM : 0;
-  const safeT = Number.isFinite(timeS) ? floorMod(timeS, 86_400) : 0;
+  const safeT = reducedMotion ? 0 : Number.isFinite(timeS) ? floorMod(timeS, 86_400) : 0;
 
   // vec4 metrics: mistDensity, mistHeightM, dewGlint, gustLevel
   out[0] = state.mistDensity;
