@@ -1,0 +1,377 @@
+// Node unit & contract tests for `?flags=upper-sprites`
+// (Nocturnal Mesospheric Red Sprites & Blue Jets, unused order 398 = PASS_ORDER.clouds + 88).
+import type { RingSpec, ViewState } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import {
+  createUpperSpritesScratch,
+  packUpperSpritesInto,
+  upperSpritesWindowMask,
+} from './model.ts';
+import {
+  createUpperSpritesPass,
+  flag,
+  UPPER_SPRITES_SHADER_F16_WGSL,
+  UPPER_SPRITES_SHADER_WGSL,
+} from './pass.ts';
+import {
+  UPPER_SPRITES_FLAG,
+  UPPER_SPRITES_MAX_CYCLE_HZ,
+  UPPER_SPRITES_MAX_HDR,
+  UPPER_SPRITES_MAX_SUN_ELEV_RAD,
+  UPPER_SPRITES_PASS_ORDER,
+  UPPER_SPRITES_UNIFORM_BYTES,
+  UPPER_SPRITES_UNIFORM_FLOATS,
+  UPPER_SPRITES_VACUUM_DENSITY,
+} from './types.ts';
+
+function openRingSpec(overrides: Partial<RingSpec> = {}): RingSpec {
+  const base = debugRing();
+  return {
+    ...base,
+    seed: 20261209n,
+    atmosphere: { ...base.atmosphere, density: 1.0 },
+    ...overrides,
+  };
+}
+
+function optionBRingSpec(bands: number): RingSpec {
+  const base = debugRing();
+  const radiusM = 3_200;
+  return {
+    ...base,
+    seed: 20261209n,
+    ends: 'caps',
+    bands,
+    circumferenceM: Math.round(2 * Math.PI * radiusM),
+    widthM: 32_000,
+    atmosphere: { ...base.atmosphere, density: 1.0 },
+  };
+}
+
+function optionARingSpec(): RingSpec {
+  return optionBRingSpec(1);
+}
+
+function nightView(overrides: Partial<ViewState> = {}): ViewState {
+  return {
+    ts0: 0,
+    s: 0,
+    u: 0,
+    h: 60,
+    yaw: 0,
+    pitch: 0.22,
+    fovRad: 0.72,
+    timeS: 100,
+    ...overrides,
+  } as ViewState;
+}
+
+function stripLineComments(wgsl: string): string {
+  return wgsl.replace(/\/\/[^\n]*/g, '');
+}
+
+describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
+  it('auto-discovers behind ?flags=upper-sprites at unused order 398 and stays off by default', () => {
+    const discovered = discoverPasses();
+    const entry = discovered.find((p) => p.id === 'upper-sprites');
+    expect(entry).toBeDefined();
+    expect(flag).toBe(UPPER_SPRITES_FLAG);
+    expect(entry?.module.flag).toBe('upper-sprites');
+
+    const pass = createUpperSpritesPass();
+    expect(pass.name).toBe('upper-sprites');
+    expect(pass.order).toBe(UPPER_SPRITES_PASS_ORDER);
+    expect(pass.order).toBe(398);
+
+    const defaultIds = enabledPasses(discovered, new Set()).map((p) => p.id);
+    expect(defaultIds).not.toContain('upper-sprites');
+
+    const flaggedIds = enabledPasses(discovered, new Set(['upper-sprites'])).map((p) => p.id);
+    expect(flaggedIds).toContain('upper-sprites');
+
+    // Verify order 398 is strictly unique among all enabled passes with upper-sprites enabled.
+    const allWithFlag = enabledPasses(discovered, new Set(['upper-sprites']));
+    const sameOrder = allWithFlag.filter(
+      (p) => p.module.default().order === UPPER_SPRITES_PASS_ORDER,
+    );
+    expect(sameOrder.map((p) => p.id)).toEqual(['upper-sprites']);
+  });
+
+  it('enforces all strict 0-draw skip gates (option-a, wrecked, vacuum, daylight, disabled, zero-viewport, invalid-view, uninitialized)', () => {
+    const scratch = createUpperSpritesScratch();
+    const out = new Float32Array(UPPER_SPRITES_UNIFORM_FLOATS);
+    const view = nightView();
+
+    // Active nocturnal open-ring
+    const active = packUpperSpritesInto(
+      openRingSpec(),
+      view,
+      100,
+      1920,
+      1080,
+      false,
+      { sunElevRad: -0.25, stormAzimuthRad: 0 },
+      scratch,
+      out,
+    );
+    expect(active.active).toBe(true);
+    expect(active.reason).toBe('active');
+    expect(active.mode).toBe('open-ring');
+    expect(active.bandPairs).toBe(0);
+    expect(out[15]).toBeCloseTo(UPPER_SPRITES_MAX_HDR, 5);
+    expect(UPPER_SPRITES_MAX_HDR).toBeLessThanOrEqual(0.26);
+    expect(UPPER_SPRITES_MAX_CYCLE_HZ).toBeLessThanOrEqual(0.22);
+    expect(UPPER_SPRITES_UNIFORM_BYTES).toBe(144);
+
+    // Uninitialized
+    expect(
+      packUpperSpritesInto(null, view, 100, 1920, 1080, false, null, scratch, out).reason,
+    ).toBe('uninitialized');
+
+    // Option A closed cylinder
+    expect(
+      packUpperSpritesInto(
+        optionARingSpec(),
+        view,
+        100,
+        1920,
+        1080,
+        false,
+        { sunElevRad: -0.25 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('option-a');
+
+    // Wrecked ring
+    const wrecked = { ...openRingSpec(), condition: 'wrecked' } as RingSpec;
+    expect(
+      packUpperSpritesInto(
+        wrecked,
+        view,
+        100,
+        1920,
+        1080,
+        false,
+        { sunElevRad: -0.25 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('wrecked');
+
+    // Airless vacuum
+    const vac = openRingSpec({
+      atmosphere: { ...openRingSpec().atmosphere, density: UPPER_SPRITES_VACUUM_DENSITY },
+    });
+    expect(
+      packUpperSpritesInto(vac, view, 100, 1920, 1080, false, { sunElevRad: -0.25 }, scratch, out)
+        .reason,
+    ).toBe('vacuum');
+
+    // Daylight (`sunElevRad > -0.06`)
+    expect(
+      packUpperSpritesInto(
+        openRingSpec(),
+        view,
+        100,
+        1920,
+        1080,
+        false,
+        { sunElevRad: UPPER_SPRITES_MAX_SUN_ELEV_RAD + 0.01 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('daylight');
+
+    // Disabled override (`strength = 0`)
+    expect(
+      packUpperSpritesInto(
+        openRingSpec(),
+        view,
+        100,
+        1920,
+        1080,
+        false,
+        { sunElevRad: -0.25, strength: 0 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('disabled');
+
+    // Zero viewport
+    expect(
+      packUpperSpritesInto(
+        openRingSpec(),
+        view,
+        100,
+        0,
+        1080,
+        false,
+        { sunElevRad: -0.25 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('zero-viewport');
+
+    // Invalid view
+    expect(
+      packUpperSpritesInto(
+        openRingSpec(),
+        nightView({ yaw: Number.NaN }),
+        100,
+        1920,
+        1080,
+        false,
+        { sunElevRad: -0.25 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('invalid-view');
+  });
+
+  it('supports O’Neill Option B dual-habitat normalization (even 6 and odd 3 bands -> 3 pairs) and analytic O(1) window mask returning exact 0 on Land Strips & end-caps', () => {
+    const scratch = createUpperSpritesScratch();
+    const out6 = new Float32Array(UPPER_SPRITES_UNIFORM_FLOATS);
+    const out3 = new Float32Array(UPPER_SPRITES_UNIFORM_FLOATS);
+
+    const res6 = packUpperSpritesInto(
+      optionBRingSpec(6),
+      nightView(),
+      100,
+      1920,
+      1080,
+      false,
+      { sunElevRad: -0.25 },
+      scratch,
+      out6,
+    );
+    const res3 = packUpperSpritesInto(
+      optionBRingSpec(3),
+      nightView(),
+      100,
+      1920,
+      1080,
+      false,
+      { sunElevRad: -0.25 },
+      scratch,
+      out3,
+    );
+    expect(res6.active).toBe(true);
+    expect(res6.mode).toBe('oneill-option-b');
+    expect(res6.bandPairs).toBe(3);
+    expect(res3.active).toBe(true);
+    expect(res3.mode).toBe('oneill-option-b');
+    expect(res3.bandPairs).toBe(3);
+    expect(out6[16]).toBe(1);
+    expect(out6[17]).toBe(3);
+    expect(out3[17]).toBe(3);
+
+    // Camera on Land Strip center (`camSNorm = 1/12` -> phase = `0.25`, directly beneath Land Strip).
+    // Straight up (`+z`) hits directly opposite barrel (`dTheta = pi -> sNorm = 1/12 + 0.5 = 7/12`,
+    // `bandPhase = fract(7/12 * 3) = 0.75` -> dead center of opposite Window Strip -> mask === 1!).
+    const oppositeWindow = upperSpritesWindowMask(0, 0, 1, 0, 0.98, 5.0, 1 / 12, 3);
+    expect(oppositeWindow).toBeGreaterThan(0.99);
+
+    // Straight down (`-z`) hits camera's own Land Strip (`dTheta = 0`, `bandPhase = 0.25`) -> exact 0!
+    const ownLand = upperSpritesWindowMask(0, 0, -1, 0, 0.98, 5.0, 1 / 12, 3);
+    expect(ownLand).toBe(0);
+
+    // Strictly axial ray (`+y`) hits opaque end-cap disc -> exact 0!
+    const endCap = upperSpritesWindowMask(0, 1, 0, 0, 0.98, 5.0, 1 / 12, 3);
+    expect(endCap).toBe(0);
+
+    // Shallow grazing ray aiming at the far end-cap (`u0OverR = 0`, `halfWOverR = 5.0`, `ray = (0, 0.99, 0.14)`):
+    // `tBarrel ~ 14`, `hitY ~ 14 > 5.0` -> hits opaque end-cap -> exact 0!
+    const grazingEndCap = upperSpritesWindowMask(0, 0.99, 0.14, 0, 0.98, 5.0, 1 / 12, 3);
+    expect(grazingEndCap).toBe(0);
+  });
+
+  it('produces exact 0-byte uniform stability under reducedMotion across arbitrary time advances', () => {
+    const scratch = createUpperSpritesScratch();
+    const u1 = new Float32Array(UPPER_SPRITES_UNIFORM_FLOATS);
+    const u2 = new Float32Array(UPPER_SPRITES_UNIFORM_FLOATS);
+    const ring = openRingSpec();
+    const view = nightView();
+
+    packUpperSpritesInto(
+      ring,
+      view,
+      100,
+      1920,
+      1080,
+      true,
+      { sunElevRad: -0.25, timeS: 10, stormAzimuthRad: 0.4 },
+      scratch,
+      u1,
+    );
+    packUpperSpritesInto(
+      ring,
+      view,
+      100,
+      1920,
+      1080,
+      true,
+      { sunElevRad: -0.25, timeS: 987.65, stormAzimuthRad: 0.4 },
+      scratch,
+      u2,
+    );
+
+    expect(u1[13]).toBe(0); // animTimeS locked to 0
+    expect(u1[19]).toBe(1); // reducedFlag === 1
+    expect(Array.from(u1)).toEqual(Array.from(u2));
+  });
+
+  it('keeps WGSL free of pow(), screen-space derivatives, inverted smoothstep(), and enforces fast early-outs before textureLoad + WCAG <= 0.22 Hz cycle ceiling', () => {
+    for (const src of [UPPER_SPRITES_SHADER_WGSL, UPPER_SPRITES_SHADER_F16_WGSL]) {
+      const code = stripLineComments(src);
+      expect(code).not.toMatch(/\bpow\s*\(/);
+      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+
+      // Verify smoothstep(lo, hi, ...) numeric literals are strictly lo < hi.
+      const ssMatches = code.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/g);
+      for (const m of ssMatches) {
+        const lo = Number(m[1]);
+        const hi = Number(m[2]);
+        expect(lo).toBeLessThan(hi);
+      }
+
+      // Fast horizon & Option B barrel early-outs appear strictly BEFORE textureLoad(depthTex).
+      const depthIdx = code.indexOf('textureLoad(depthTex');
+      const winMaskIdx = code.indexOf('us_oneill_window_mask(ray)');
+      const bandCheckIdx = code.indexOf('ray.z < us.band.x || ray.z > us.band.y');
+      expect(depthIdx).toBeGreaterThan(0);
+      expect(winMaskIdx).toBeGreaterThan(0);
+      expect(bandCheckIdx).toBeGreaterThan(0);
+      expect(winMaskIdx).toBeLessThan(depthIdx);
+      expect(bandCheckIdx).toBeLessThan(depthIdx);
+    }
+    expect(UPPER_SPRITES_SHADER_F16_WGSL).toContain('enable f16;');
+  });
+
+  it('meets the CPU uniform packing budget (<= 0.05 ms real, 10x CI cap 0.50 ms)', async () => {
+    const scratch = createUpperSpritesScratch();
+    const out = new Float32Array(UPPER_SPRITES_UNIFORM_FLOATS);
+    const ring = optionBRingSpec(6);
+    const view = nightView();
+
+    const m = await measureBudget(() => {
+      packUpperSpritesInto(
+        ring,
+        view,
+        100,
+        1920,
+        1080,
+        false,
+        { sunElevRad: -0.25, stormAzimuthRad: 0 },
+        scratch,
+        out,
+      );
+    });
+    // Real budget: <= 0.05 ms; CI 10x cap: 0.50 ms.
+    console.info(`packUpperSpritesInto normalised = ${m.normalisedMs.toFixed(5)} ms/frame`);
+    expect(m.normalisedMs).toBeLessThan(0.5);
+  });
+});
