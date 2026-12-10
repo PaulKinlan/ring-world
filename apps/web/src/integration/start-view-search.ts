@@ -310,6 +310,8 @@ function compareOverlookCandidates(a: ProbeCandidate, b: ProbeCandidate): number
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     pos != null &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -320,6 +322,8 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
 function isValidRingDimensions(spec: RingSpec | null | undefined): spec is RingSpec {
   return (
     spec != null &&
+    typeof spec === 'object' &&
+    !Array.isArray(spec) &&
     Number.isFinite(spec.radiusM) &&
     spec.radiusM > 0 &&
     Number.isFinite(spec.widthM) &&
@@ -329,14 +333,30 @@ function isValidRingDimensions(spec: RingSpec | null | undefined): spec is RingS
   );
 }
 
-function safeWrappedAbsS(pos: RingPos, circumferenceM: number): number {
+function addModFinite(a: number, b: number, mod: number): number {
+  const diff = mod - a;
+  const out = b >= diff ? b - diff : a + b;
+  return out === 0 ? 0 : out;
+}
+
+export function safeWrappedAbsS(pos: RingPos, circumferenceM: number): number {
+  if (!isFinitePos(pos) || !Number.isFinite(circumferenceM) || !(circumferenceM > 0)) return 0;
   const raw = absS(pos);
-  if (Number.isFinite(raw) && Math.abs(pos.ts0) <= 1e12) return raw;
+  if (Number.isFinite(raw) && Math.abs(pos.ts0) <= 1e12) return raw === 0 ? 0 : raw;
   const tiles = circumferenceM / TILE_BASE_M;
   if (!Number.isFinite(tiles) || !(tiles > 0)) return 0;
-  const wrappedTiles = floorMod(pos.ts0, tiles);
-  const s = wrappedTiles * TILE_BASE_M + pos.s;
-  return Number.isFinite(s) ? floorMod(s, circumferenceM) : 0;
+  let cur = floorMod(pos.ts0, tiles);
+  // Multiply `cur` by integer TILE_BASE_M modulo circumferenceM without intermediate overflow.
+  let acc = 0;
+  let n = TILE_BASE_M;
+  while (n > 0) {
+    if ((n & 1) !== 0) acc = addModFinite(acc, cur, circumferenceM);
+    cur = addModFinite(cur, cur, circumferenceM);
+    n >>>= 1;
+  }
+  const remS = floorMod(pos.s, circumferenceM);
+  const wrapped = addModFinite(acc, remS, circumferenceM);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
 }
 
 function isSeparated(
@@ -566,28 +586,28 @@ export function* collectOverlooksSteps(
   if (!isValidRingDimensions(spec) || !isFinitePos(from)) {
     return [];
   }
-  if (opts.count !== undefined && (!Number.isFinite(opts.count) || opts.count <= 0)) {
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : undefined;
+  const rawCount = safeOpts?.count;
+  if (rawCount !== undefined && (!Number.isFinite(rawCount) || rawCount <= 0)) {
     return [];
   }
   const targetCount = Math.max(
     1,
-    Math.min(MAX_OVERLOOK_COUNT, Math.floor(opts.count ?? DEFAULT_OVERLOOK_COUNT)),
+    Math.min(MAX_OVERLOOK_COUNT, Math.floor(rawCount ?? DEFAULT_OVERLOOK_COUNT)),
   );
+  const rawMinSep = safeOpts?.minSeparationM;
   const minSepM =
-    opts.minSeparationM !== undefined &&
-    Number.isFinite(opts.minSeparationM) &&
-    opts.minSeparationM >= 0
-      ? opts.minSeparationM
+    rawMinSep !== undefined && Number.isFinite(rawMinSep) && rawMinSep >= 0
+      ? rawMinSep
       : DEFAULT_OVERLOOK_SEPARATION_M;
   const minSepSq = minSepM * minSepM;
+  const rawMaxSquares = safeOpts?.maxSquares;
   const maxSquares = Math.max(
     1,
     Math.min(
       MAX_SQUARES,
       Math.floor(
-        opts.maxSquares !== undefined && Number.isFinite(opts.maxSquares)
-          ? opts.maxSquares
-          : MAX_SQUARES,
+        rawMaxSquares !== undefined && Number.isFinite(rawMaxSquares) ? rawMaxSquares : MAX_SQUARES,
       ),
     ),
   );
@@ -918,13 +938,16 @@ export function openStartForRing(spec: RingSpec, from: RingPos): StartView {
 
 /** Build the resolved `Place` from a `StartView`, keeping the URL's explicit `look=` if supplied. */
 export function applyStartView(place: Place, view: StartView, linkHasLook: boolean): Place {
-  const safePos = isFinitePos(view?.pos) ? { ...view.pos, h: 0 } : { ...place.pos, h: 0 };
+  const fallbackPos: RingPos = isFinitePos(place?.pos)
+    ? { ...place.pos, h: 0 }
+    : { ts0: 0, s: 0, u: 0, h: 0 };
+  const safePos = isFinitePos(view?.pos) ? { ...view.pos, h: 0 } : fallbackPos;
   const out: Place = { ...place, pos: safePos };
   if (!linkHasLook) {
     const yaw = Array.isArray(view?.look) && Number.isFinite(view.look[0]) ? view.look[0] : 0;
     const pitch =
       Array.isArray(view?.look) && Number.isFinite(view.look[1]) ? view.look[1] : START_PITCH_RAD;
-    out.look = [yaw, pitch];
+    out.look = [yaw === 0 ? 0 : yaw, pitch === 0 ? 0 : pitch];
   }
   return out;
 }
@@ -938,11 +961,24 @@ export function createAbortError(): Error {
 
 /** A new task, so input, rendering and timers run between slices (not a timer: pages under fake timers still boot). */
 export function yieldToPage(): Promise<void> {
+  if (typeof MessageChannel === 'undefined') {
+    return new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+  }
   return new Promise((resolve) => {
     const ch = new MessageChannel();
     ch.port1.onmessage = () => {
-      ch.port1.close();
-      ch.port2.close();
+      try {
+        ch.port1.close();
+      } catch {
+        // Ignore already-closed port.
+      }
+      try {
+        ch.port2.close();
+      } catch {
+        // Ignore already-closed port.
+      }
       resolve();
     };
     ch.port2.postMessage(0);
@@ -970,11 +1006,15 @@ export async function findStartPlaceOnMain(
       slices >= PROGRESS_MIN_SLICE &&
       (slices - PROGRESS_MIN_SLICE) % PROGRESS_EVERY_SLICES === 0
     ) {
-      obs.event('boot.start-view.progress', {
-        slices,
-        busyMs,
-        elapsedMs: performance.now() - t0,
-      });
+      try {
+        obs.event('boot.start-view.progress', {
+          slices,
+          busyMs,
+          elapsedMs: performance.now() - t0,
+        });
+      } catch {
+        // Never break sliced start-view search if telemetry throws.
+      }
     }
     await yieldToPage();
     if (signal?.aborted) throw createAbortError();
@@ -988,7 +1028,8 @@ export async function findStartPlaceOnMain(
   if (signal?.aborted) throw createAbortError();
   const ctx = ringContext(spec);
   await maybeYield();
-  const it = openStartSteps(spec, groundFor(ctx), place.pos, ctx.waterLevelM, (ts0, s, u) =>
+  const fromPos = isFinitePos(place?.pos) ? place.pos : { ts0: 0, s: 0, u: 0, h: 0 };
+  const it = openStartSteps(spec, groundFor(ctx), fromPos, ctx.waterLevelM, (ts0, s, u) =>
     baseHeightAt(ctx, ts0, s, u),
   );
   let v: StartView;
@@ -1001,12 +1042,16 @@ export async function findStartPlaceOnMain(
     await maybeYield();
   }
   busyMs += performance.now() - sliceStart;
-  obs.event('boot.start-view', {
-    ms: performance.now() - t0,
-    busyMs,
-    slices: slices + 1,
-    offThread: false,
-    horizonDeg: (v.horizonRad * 180) / Math.PI,
-  });
+  try {
+    obs.event('boot.start-view', {
+      ms: performance.now() - t0,
+      busyMs,
+      slices: slices + 1,
+      offThread: false,
+      horizonDeg: Number.isFinite(v.horizonRad) ? (v.horizonRad * 180) / Math.PI : 0,
+    });
+  } catch {
+    // Never break start-view resolution if telemetry throws.
+  }
   return applyStartView(place, v, linkHasLook);
 }

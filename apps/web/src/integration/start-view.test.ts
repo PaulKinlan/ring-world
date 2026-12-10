@@ -846,4 +846,112 @@ describe('app-sector-link-landing (#472)', () => {
       ),
     ).toBeNull();
   });
+
+  it('hardens extreme ring deltas, nullish inputs, malformed worker payloads, and throwing cleanup', async () => {
+    const { spec, ctx, from } = ring('small');
+    // Overflow-safe signedRingDeltaS and non-finite guards.
+    expect(signedRingDeltaS(Number.NaN, 10, spec.circumferenceM)).toBe(0);
+    expect(signedRingDeltaS(0, 10, 0)).toBe(0);
+    expect(Object.is(signedRingDeltaS(10, 10, spec.circumferenceM), 0)).toBe(true);
+    expect(Number.isFinite(signedRingDeltaS(-1e308, 1e308, spec.circumferenceM))).toBe(true);
+    expect(facingAngleDiffRad(Number.NaN, 0)).toBe(Math.PI);
+    expect(Object.is(facingAngleDiffRad(0, 0), 0)).toBe(true);
+    expect(needsSectorLanding(null as unknown as WorldAddress)).toBe(false);
+    expect(needsSectorLanding([] as unknown as WorldAddress)).toBe(false);
+
+    // Extreme ts0 = 1e305 feature position does not overflow absS in findFeatureLanding.
+    const flatHeight = ctx.waterLevelM + 20;
+    const flatGround: Ground = {
+      heightAt: () => flatHeight,
+      sweepCapsule: (a, b) => ({ pos: b.h < flatHeight ? { ...a, h: flatHeight } : b }),
+    };
+    const extremeFeature: Feature = {
+      id: 99,
+      kind: 'peak',
+      pos: { ts0: 1e305, s: 12, u: 0, h: flatHeight },
+      score: 0.9,
+      sizeM: 60,
+      nameSeed: 99,
+    };
+    const landedExtreme = findFeatureLanding(
+      spec,
+      flatGround,
+      [null as unknown as Feature, extremeFeature],
+      ctx.waterLevelM,
+    );
+    expect(landedExtreme).not.toBeNull();
+    expect(landedExtreme?.feature?.id).toBe(99);
+    expect(Number.isFinite(landedExtreme?.distanceM ?? Number.NaN)).toBe(true);
+
+    // Worker handler survives malformed message payload and throwing postMessage.
+    let workerListener: ((ev: MessageEvent<StartViewRequest>) => void) | undefined;
+    const workerPosted: StartViewResponse[] = [];
+    startStartViewWorker({
+      addEventListener(_type, fn) {
+        workerListener = fn;
+      },
+      postMessage(msg) {
+        workerPosted.push(msg);
+      },
+    });
+    workerListener?.({ data: null } as unknown as MessageEvent<StartViewRequest>);
+    expect(workerPosted).toHaveLength(1);
+    expect(workerPosted[0]).toEqual({ ok: false, message: 'Invalid start-view request' });
+
+    // Worker returning `{ ok: true, view: null }` falls back cleanly and survives throwing removeEventListener.
+    const expected = openStartForRing(spec, from);
+    let terminated = 0;
+    class BrokenViewWorker {
+      private listeners = new Map<string, Array<(ev: unknown) => void>>();
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener() {
+        throw new Error('removeEventListener boom');
+      }
+      postMessage(msg: unknown) {
+        if (isDetmathSeedMessage(msg)) return;
+        queueMicrotask(() => {
+          for (const fn of [...(this.listeners.get('message') ?? [])]) {
+            fn({ data: { ok: true, view: null } });
+          }
+        });
+      }
+      terminate() {
+        terminated++;
+      }
+    }
+    const origWorker = globalThis.Worker;
+    globalThis.Worker = BrokenViewWorker as unknown as typeof Worker;
+    try {
+      const resolved = await findStartPlace(
+        spec,
+        { pos: from, look: [0, 0] },
+        false,
+        null as unknown as Parameters<typeof findStartPlace>[3],
+      );
+      expect(resolved.pos).toEqual({ ...expected.pos, h: 0 });
+      expect(terminated).toBe(1);
+    } finally {
+      globalThis.Worker = origWorker;
+    }
+
+    // findSectorLandingPlace survives nullish opts and nullish fetchFeatures result.
+    const sectorAddr: WorldAddress = {
+      ring: 'amber-hollow',
+      sector: 'bavu-bavu',
+      overrides: { ringClass: 'small' },
+      flags: [SECTOR_LINK_LANDING_FLAG],
+    };
+    const basePlace = { pos: from, look: [0, 0] as [number, number] };
+    const nullList = await findSectorLandingPlace(spec, sectorAddr, basePlace, {
+      fetchFeatures: () => null as unknown as ReturnType<typeof sectorFeatures>,
+      ground: flatGround,
+      waterLevelM: ctx.waterLevelM,
+    });
+    expect(nullList.feature).toBeNull();
+    expect(nullList.place).toEqual(basePlace);
+  });
 });

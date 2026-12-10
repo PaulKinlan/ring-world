@@ -10,7 +10,6 @@
 // Consumes `contract-explore` (#456) types from `@arcward/core` and `sectorFeatures` /
 // `genSectorFeatures` from `worldgen-notable-features` (#458, `@arcward/worldgen`).
 import {
-  absS,
   type Feature,
   floorMod,
   fromAbsS,
@@ -45,6 +44,8 @@ import {
   createAbortError,
   type HeightSample,
   type StartView,
+  safeWrappedAbsS,
+  yieldToPage,
 } from './start-view-search.ts';
 
 export type { Feature, FeatureKind, SectorFeatures } from '@arcward/core';
@@ -79,26 +80,41 @@ export function sectorFeaturesFromPool(
   pool: SectorFeatureJobPool,
   priority = 0,
 ): SectorFeaturesProvider {
+  const safePriority = Number.isFinite(priority) ? priority : 0;
   return async (spec, i, j, signal) => {
     if (signal?.aborted) throw createAbortError();
     const { id, result } = pool.submit(
       { kind: 'genSectorFeatures', ringKey: ringKey(spec), i, j },
-      priority,
+      safePriority,
     );
-    const onAbort = () => pool.cancel(id);
+    const onAbort = () => {
+      try {
+        pool.cancel(id);
+      } catch {
+        // Ignore cancel errors on already-closed pools.
+      }
+    };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       const res = await result;
       if (signal?.aborted) throw createAbortError();
-      if (res.kind !== 'sectorFeatures') {
-        throw new Error(`unexpected genSectorFeatures result kind: ${res.kind}`);
+      if (!res || typeof res !== 'object' || Array.isArray(res) || res.kind !== 'sectorFeatures') {
+        const kind =
+          res && typeof res === 'object' && !Array.isArray(res)
+            ? String((res as { kind?: unknown }).kind)
+            : String(res);
+        throw new Error(`unexpected genSectorFeatures result kind: ${kind}`);
       }
       return res.data;
     } catch (err) {
       if (signal?.aborted) throw createAbortError();
       throw err;
     } finally {
-      signal?.removeEventListener('abort', onAbort);
+      try {
+        signal?.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore listener removal errors on synthetic signals.
+      }
     }
   };
 }
@@ -117,13 +133,18 @@ export function createSectorFeatureWorkerPool(
   spec: RingSpec,
   flags: readonly string[] = [],
 ): SectorFeatureWorkerPool | null {
-  if (typeof Worker === 'undefined') return null;
-  const worker = seedWorkerDetmath(
-    new Worker(new URL('../workers/worldgen.ts', import.meta.url), {
-      type: 'module',
-      name: 'sector-landing-gen',
-    }),
-  );
+  if (typeof Worker === 'undefined' || typeof MessageChannel === 'undefined') return null;
+  let worker: Worker;
+  try {
+    worker = seedWorkerDetmath(
+      new Worker(new URL('../workers/worldgen.ts', import.meta.url), {
+        type: 'module',
+        name: 'sector-landing-gen',
+      }),
+    );
+  } catch {
+    return null;
+  }
   const jobsCh = new MessageChannel();
   const obsCh = new MessageChannel();
   const pool = new JobPool<GenJob, GenResult>([jobsCh.port1], { maxInFlightPerWorker: 1 });
@@ -131,23 +152,37 @@ export function createSectorFeatureWorkerPool(
   const dispose = () => {
     if (disposed) return;
     disposed = true;
-    pool.close();
-    jobsCh.port1.close();
-    obsCh.port1.close();
-    worker.terminate();
+    for (const step of [
+      () => pool.close(),
+      () => jobsCh.port1.close(),
+      () => obsCh.port1.close(),
+      () => worker.terminate(),
+    ]) {
+      try {
+        step();
+      } catch {
+        // Continue closing remaining resources even if an earlier step throws.
+      }
+    }
   };
-  worker.addEventListener('error', dispose, { once: true });
-  const init: MainToGen = {
-    v: PROTOCOL_VERSION,
-    type: 'init',
-    index: 0,
-    flags: [...flags],
-    jobs: jobsCh.port2,
-    obs: obsCh.port2,
-  };
-  worker.postMessage(init, [jobsCh.port2, obsCh.port2]);
-  const setRing: GenBroadcast = { v: PROTOCOL_VERSION, type: 'setRing', spec };
-  pool.broadcast(setRing);
+  try {
+    worker.addEventListener('error', dispose, { once: true });
+    const safeFlags = Array.isArray(flags) ? [...flags] : [];
+    const init: MainToGen = {
+      v: PROTOCOL_VERSION,
+      type: 'init',
+      index: 0,
+      flags: safeFlags,
+      jobs: jobsCh.port2,
+      obs: obsCh.port2,
+    };
+    worker.postMessage(init, [jobsCh.port2, obsCh.port2]);
+    const setRing: GenBroadcast = { v: PROTOCOL_VERSION, type: 'setRing', spec };
+    pool.broadcast(setRing);
+  } catch {
+    dispose();
+    return null;
+  }
   return { pool, dispose };
 }
 
@@ -209,18 +244,36 @@ const SLICE_MS = 4;
  * wrapped into `[-circumferenceM / 2, circumferenceM / 2]`.
  */
 export function signedRingDeltaS(fromS: number, toS: number, circumferenceM: number): number {
-  let ds = (toS - fromS) % circumferenceM;
-  if (ds > circumferenceM / 2) ds -= circumferenceM;
-  if (ds < -circumferenceM / 2) ds += circumferenceM;
-  return ds;
+  if (
+    !Number.isFinite(fromS) ||
+    !Number.isFinite(toS) ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0)
+  ) {
+    return 0;
+  }
+  const rawDiff = toS - fromS;
+  let ds: number;
+  if (Number.isFinite(rawDiff)) {
+    ds = rawDiff % circumferenceM;
+  } else {
+    const a = floorMod(fromS, circumferenceM);
+    const b = floorMod(toS, circumferenceM);
+    ds = (b - a) % circumferenceM;
+  }
+  const half = circumferenceM / 2;
+  if (ds > half) ds -= circumferenceM;
+  if (ds < -half) ds += circumferenceM;
+  return ds === 0 ? 0 : ds;
 }
 
 /**
  * Absolute angular difference in `[0, PI]` between two yaw angles (radians).
  */
 export function facingAngleDiffRad(yawA: number, yawB: number): number {
+  if (!Number.isFinite(yawA) || !Number.isFinite(yawB)) return Math.PI;
   const diff = Math.abs(floorMod(yawA - yawB + Math.PI, TWO_PI) - Math.PI);
-  return diff;
+  return diff === 0 ? 0 : diff;
 }
 
 /**
@@ -229,6 +282,7 @@ export function facingAngleDiffRad(yawA: number, yawB: number): number {
  * A link with coordinates or altitude is always left untouched.
  */
 export function needsSectorLanding(address: WorldAddress): boolean {
+  if (!address || typeof address !== 'object' || Array.isArray(address)) return false;
   if (address.alt !== undefined) return false;
   if (address.sector === undefined) return true;
   return address.x === undefined && address.y === undefined;
@@ -320,8 +374,23 @@ export function* findFeatureLandingSteps(
   probeHeight?: HeightSample,
   water?: Water | null,
 ): Generator<void, FeatureLandingResult | null, void> {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    !(spec.circumferenceM > 0) ||
+    !Number.isFinite(spec.widthM) ||
+    !(spec.widthM > 0) ||
+    !ground ||
+    typeof ground.heightAt !== 'function' ||
+    !Array.isArray(features)
+  ) {
+    return null;
+  }
   const c = spec.circumferenceM;
   const halfW = spec.widthM / 2;
+  const safeWaterM = Number.isFinite(waterLevelM) ? waterLevelM : 0;
   const groundAt = (s: number, u: number) => {
     const p = fromAbsS(s, c, u, 0);
     return ground.heightAt(p.ts0, p.s, p.u);
@@ -336,7 +405,7 @@ export function* findFeatureLandingSteps(
     const placed = resolvePlacement(ground, fromAbsS(s, c, u, 0), {
       circumferenceM: c,
       widthM: spec.widthM,
-      waterLevelM,
+      waterLevelM: safeWaterM,
       water,
     });
     return placed.exact && placed.mode === 'walk';
@@ -344,8 +413,21 @@ export function* findFeatureLandingSteps(
 
   const count = Math.min(features.length, MAX_LANDING_FEATURES);
   for (let fIdx = 0; fIdx < count; fIdx++) {
-    const feature = features[fIdx] as Feature;
-    const featS = absS(feature.pos);
+    const feature = features[fIdx];
+    if (
+      !feature ||
+      typeof feature !== 'object' ||
+      !feature.pos ||
+      typeof feature.pos !== 'object' ||
+      Array.isArray(feature.pos) ||
+      !Number.isFinite(feature.pos.ts0) ||
+      !Number.isFinite(feature.pos.s) ||
+      !Number.isFinite(feature.pos.u) ||
+      !Number.isFinite(feature.pos.h)
+    ) {
+      continue;
+    }
+    const featS = safeWrappedAbsS(feature.pos, c);
     const featU = feature.pos.u;
     const featProbeH = Math.max(feature.pos.h, probeAt(featS, featU));
 
@@ -360,9 +442,9 @@ export function* findFeatureLandingSteps(
         if (Math.abs(u) > halfW - 50) continue;
 
         const h = probeAt(s, u);
-        if (h <= waterLevelM + 1) continue;
+        if (!Number.isFinite(h) || h <= safeWaterM + 1) continue;
         const grad = Math.max(Math.abs(probeAt(s + 5, u) - h), Math.abs(probeAt(s, u + 5) - h)) / 5;
-        if (grad > MAX_GRADIENT) continue;
+        if (!Number.isFinite(grad) || grad > MAX_GRADIENT) continue;
 
         const ds = signedRingDeltaS(s, featS, c);
         const du = featU - u;
@@ -392,13 +474,13 @@ export function* findFeatureLandingSteps(
     for (const cand of candidates) {
       yield;
       const h = groundAt(cand.s, cand.u);
-      if (h <= waterLevelM + 1) continue;
+      if (!Number.isFinite(h) || h <= safeWaterM + 1) continue;
       const grad =
         Math.max(
           Math.abs(groundAt(cand.s + 5, cand.u) - h),
           Math.abs(groundAt(cand.s, cand.u + 5) - h),
         ) / 5;
-      if (grad > MAX_GRADIENT) continue;
+      if (!Number.isFinite(grad) || grad > MAX_GRADIENT) continue;
 
       const eye = h + EYE_M;
       const targetAngle = Math.atan2(featGroundH + EYE_M - eye, cand.distM);
@@ -419,7 +501,7 @@ export function* findFeatureLandingSteps(
       return {
         view: {
           pos: fromAbsS(cand.s, c, cand.u, h),
-          look: [cand.yaw, pitch],
+          look: [cand.yaw === 0 ? 0 : cand.yaw, pitch === 0 ? 0 : pitch],
           horizonRad: sight.maxAngle,
         },
         feature,
@@ -447,17 +529,6 @@ export function findFeatureLanding(
   }
 }
 
-function yieldToPage(): Promise<void> {
-  return new Promise((resolve) => {
-    const ch = new MessageChannel();
-    ch.port1.onmessage = () => {
-      ch.port1.close();
-      resolve();
-    };
-    ch.port2.postMessage(0);
-  });
-}
-
 /**
  * Resolves the landing place for a link under `?flags=app-sector-link-landing`:
  * - Links with explicit coordinates (`x`, `y`) or `alt` are returned untouched.
@@ -477,7 +548,9 @@ export async function findSectorLandingPlace(
   place: Place,
   opts: FindSectorLandingOptions = {},
 ): Promise<{ place: Place; feature: Feature | null; distanceM: number }> {
-  if (opts.signal?.aborted) throw createAbortError();
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : undefined;
+  const signal = safeOpts?.signal;
+  if (signal?.aborted) throw createAbortError();
   if (!needsSectorLanding(address)) {
     return { place, feature: null, distanceM: 0 };
   }
@@ -487,20 +560,20 @@ export async function findSectorLandingPlace(
   let slices = 0;
   let sliceStart = performance.now();
   const maybeYield = async () => {
-    if (opts.signal?.aborted) throw createAbortError();
+    if (signal?.aborted) throw createAbortError();
     if (performance.now() - sliceStart < SLICE_MS) return;
     busyMs += performance.now() - sliceStart;
     slices++;
     await yieldToPage();
-    if (opts.signal?.aborted) throw createAbortError();
+    if (signal?.aborted) throw createAbortError();
     sliceStart = performance.now();
   };
 
   const linkHasLook = address.look !== undefined;
   let basePlace = place;
   if (address.sector === undefined) {
-    basePlace = await findStartPlace(spec, place, linkHasLook, { signal: opts.signal });
-    if (opts.signal?.aborted) throw createAbortError();
+    basePlace = await findStartPlace(spec, place, linkHasLook, { signal });
+    if (signal?.aborted) throw createAbortError();
     sliceStart = performance.now();
   }
 
@@ -511,21 +584,21 @@ export async function findSectorLandingPlace(
   };
 
   const sector = sectorOf(spec, basePlace.pos);
-  let sectorList: SectorFeatures;
-  if (opts.fetchFeatures) {
-    sectorList = await opts.fetchFeatures(spec, sector.i, sector.j, opts.signal);
-  } else if (opts.jobPool) {
-    sectorList = await sectorFeaturesFromPool(opts.jobPool)(spec, sector.i, sector.j, opts.signal);
+  let sectorList: SectorFeatures | null | undefined;
+  if (safeOpts?.fetchFeatures) {
+    sectorList = await safeOpts.fetchFeatures(spec, sector.i, sector.j, signal);
+  } else if (safeOpts?.jobPool) {
+    sectorList = await sectorFeaturesFromPool(safeOpts.jobPool)(spec, sector.i, sector.j, signal);
   } else {
     sectorList = sectorFeatures(getCtx(), sector.i, sector.j);
   }
-  if (opts.signal?.aborted) throw createAbortError();
+  if (signal?.aborted) throw createAbortError();
   sliceStart = performance.now();
 
-  let ground = opts.ground;
-  let water = opts.water;
-  let waterLevelM = opts.waterLevelM;
-  let probeHeight = opts.probeHeight;
+  let ground = safeOpts?.ground;
+  let water = safeOpts?.water;
+  let waterLevelM = safeOpts?.waterLevelM;
+  let probeHeight = safeOpts?.probeHeight;
   if (!ground || waterLevelM === undefined) {
     const ctx = getCtx();
     if (!ground) {
@@ -537,14 +610,8 @@ export async function findSectorLandingPlace(
   }
   await maybeYield();
 
-  const it = findFeatureLandingSteps(
-    spec,
-    ground,
-    sectorList.features,
-    waterLevelM,
-    probeHeight,
-    water,
-  );
+  const featureList = Array.isArray(sectorList?.features) ? sectorList.features : [];
+  const it = findFeatureLandingSteps(spec, ground, featureList, waterLevelM, probeHeight, water);
   let landed: FeatureLandingResult | null;
   for (;;) {
     const r = it.next();
@@ -556,15 +623,19 @@ export async function findSectorLandingPlace(
   }
   busyMs += performance.now() - sliceStart;
 
-  obs.event('boot.sector-landing', {
-    ms: performance.now() - t0,
-    busyMs,
-    slices: slices + 1,
-    sector: sector.sector,
-    found: landed !== null,
-    featureId: landed?.feature?.id ?? 0,
-    distanceM: landed?.distanceM ?? 0,
-  });
+  try {
+    obs.event('boot.sector-landing', {
+      ms: performance.now() - t0,
+      busyMs,
+      slices: slices + 1,
+      sector: sector.sector,
+      found: landed !== null,
+      featureId: landed?.feature?.id ?? 0,
+      distanceM: landed?.distanceM ?? 0,
+    });
+  } catch {
+    // Never fail sector landing if observability throws.
+  }
 
   if (!landed) {
     return { place: basePlace, feature: null, distanceM: 0 };

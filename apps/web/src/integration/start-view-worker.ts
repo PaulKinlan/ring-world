@@ -18,15 +18,42 @@ interface StartViewWorkerScope {
 export function startStartViewWorker(
   scope: StartViewWorkerScope = self as unknown as StartViewWorkerScope,
 ): void {
+  if (
+    !scope ||
+    typeof scope !== 'object' ||
+    typeof scope.addEventListener !== 'function' ||
+    typeof scope.postMessage !== 'function'
+  ) {
+    return;
+  }
+  const safePost = (msg: StartViewResponse) => {
+    try {
+      scope.postMessage(msg);
+    } catch {
+      // Ignore posting into a closed or terminated worker scope.
+    }
+  };
   let handled = false;
   scope.addEventListener('message', (ev) => {
     if (handled) return;
     handled = true;
     try {
-      const view = openStartForRing(ev.data.spec, ev.data.from);
-      scope.postMessage({ ok: true, view });
+      const data = ev?.data as unknown;
+      if (
+        !data ||
+        typeof data !== 'object' ||
+        Array.isArray(data) ||
+        !Object.hasOwn(data, 'spec') ||
+        !Object.hasOwn(data, 'from')
+      ) {
+        safePost({ ok: false, message: 'Invalid start-view request' });
+        return;
+      }
+      const req = data as StartViewRequest;
+      const view = openStartForRing(req.spec, req.from);
+      safePost({ ok: true, view });
     } catch (err) {
-      scope.postMessage({
+      safePost({
         ok: false,
         message: err instanceof Error ? err.message : String(err),
       });

@@ -194,4 +194,111 @@ describe('mountShaderDebugOverlay lifecycle & fault isolation', () => {
     winTarget.dispatchEvent(Object.assign(new Event('keydown'), { key: '2' }));
     expect(sent).toHaveLength(countAfterStop);
   });
+
+  it('hardens nullish/malformed probes, maps, IME 229, deep composedPath, headless mounts, and throwing hosts', () => {
+    // Nullish/non-iterable probe payloads and non-Map samples never throw.
+    expect(formatProbeReadout(null as unknown as Parameters<typeof formatProbeReadout>[0])).toEqual(
+      {
+        pixel: '—, —',
+        depth: '0.000000 (sky)',
+        distance: 'sky (inf)',
+        worldPos: '—',
+        normal: '—',
+      },
+    );
+    expect(
+      formatProbeReadout({
+        normX: -0,
+        normY: -0,
+        depth: 0.5,
+        distanceM: -0,
+        worldPos: 'bad' as unknown as [number, number, number],
+        normal: 'bad' as unknown as [number, number, number],
+      }),
+    ).toEqual({
+      pixel: '0.000, 0.000',
+      depth: '0.000000 (sky)',
+      distance: 'sky (inf)',
+      worldPos: '—',
+      normal: '—',
+    });
+    expect(formatDistanceM(-0)).toBe('0.00 m');
+
+    const badRows = buildGpuBudgetRows(null as unknown as Parameters<typeof buildGpuBudgetRows>[0]);
+    expect(badRows.every((r) => r.status === 'pending')).toBe(true);
+    const negP50Rows = buildGpuBudgetRows(new Map([['sky', { p50: -0.1, p95: 0.5 }]]));
+    expect(negP50Rows.find((r) => r.pass === 'sky')?.status).toBe('pending');
+
+    // Keyboard guard handles nullish event, IME keyCode === 229, deep composedPath, and throwing querySelector.
+    expect(
+      shouldIgnoreShaderDebugKey(
+        null as unknown as Parameters<typeof shouldIgnoreShaderDebugKey>[0],
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreShaderDebugKey(
+        {
+          key: '1',
+          defaultPrevented: false,
+          repeat: false,
+          keyCode: 229,
+          metaKey: false,
+          ctrlKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+        },
+        { activeElement: null, querySelector: () => null },
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreShaderDebugKey(
+        {
+          key: '1',
+          defaultPrevented: false,
+          repeat: false,
+          metaKey: false,
+          ctrlKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+          composedPath: () => [
+            { tagName: 'DIV' } as unknown as EventTarget,
+            { tagName: 'TEXTAREA' } as unknown as EventTarget,
+          ],
+        },
+        { activeElement: null, querySelector: () => null },
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreShaderDebugKey(
+        {
+          key: '1',
+          defaultPrevented: false,
+          repeat: false,
+          metaKey: false,
+          ctrlKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+        },
+        {
+          activeElement: null,
+          querySelector: () => {
+            throw new Error('broken selector');
+          },
+        },
+      ),
+    ).toBe(true);
+
+    // Nullish/array options or headless environments return a clean no-op disposer.
+    const stopNull = mountShaderDebugOverlay(
+      null as unknown as Parameters<typeof mountShaderDebugOverlay>[0],
+    );
+    expect(() => stopNull()).not.toThrow();
+    const stopArr = mountShaderDebugOverlay(
+      [] as unknown as Parameters<typeof mountShaderDebugOverlay>[0],
+    );
+    expect(() => stopArr()).not.toThrow();
+  });
 });
