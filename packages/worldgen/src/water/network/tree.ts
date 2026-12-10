@@ -48,6 +48,57 @@ export const MAX_CELLS_PER_AXIS = 192;
 /** Half-size of the lattice box around the site, province units (every province fits in 1.07). */
 const BOX_HALF_UNITS = 1.1;
 
+/** Lattice bounding box of one province's drainage grid (exact match to `buildTreeImpl`). */
+export interface ProvinceLatticeBounds {
+  originS: number;
+  originU: number;
+  nx: number;
+  ny: number;
+  cellM: number;
+  spanS: number;
+}
+
+/**
+ * Pure O(1) computation of a province's lattice bounding box (`originS`, `originU`, `nx`, `ny`,
+ * `cellM`, `spanS`) without building its drainage tree. Shared by `buildTreeImpl` and
+ * `gatherRegion` so region pre-filtering stays bit-identical to the built `ProvinceCarve`.
+ */
+export function provinceLatticeBoundsInto(
+  ctx: RingContext,
+  provinceId: number,
+  out: ProvinceLatticeBounds,
+): ProvinceLatticeBounds {
+  const { cellS, cellU } = provinceCellOf(ctx, provinceId);
+  const Ls = unitS(ctx);
+  const Lu = unitU(ctx);
+  const cellM = latticeCellM(ctx);
+  const half = ctx.halfWidthM;
+  const x = siteX(ctx, cellS, cellU);
+  const y = siteY(ctx, cellS, cellU);
+  const originS = Math.floor(((x - BOX_HALF_UNITS) * Ls) / cellM) * cellM;
+  const endS = (x + BOX_HALF_UNITS) * Ls;
+  const originU = Math.floor(Math.max((y - BOX_HALF_UNITS) * Lu, -half) / cellM) * cellM;
+  const endU = Math.min((y + BOX_HALF_UNITS) * Lu, half);
+  const nx = Math.max(1, Math.ceil((endS - originS) / cellM));
+  const ny = Math.max(1, Math.ceil((endU - originU) / cellM));
+  out.originS = originS;
+  out.originU = originU;
+  out.nx = nx;
+  out.ny = ny;
+  out.cellM = cellM;
+  out.spanS = nx * cellM;
+  return out;
+}
+
+const buildTreeBoundsScratch: ProvinceLatticeBounds = {
+  originS: 0,
+  originU: 0,
+  nx: 1,
+  ny: 1,
+  cellM: MIN_CELL_M,
+  spanS: MIN_CELL_M,
+};
+
 /** Cell flag bits (`WaterNetwork.flags`). */
 export const CELL_IN = 1;
 export const CELL_SEA = 2;
@@ -378,20 +429,18 @@ function buildTreeImpl(
   cascadeCell: number;
   terminal: boolean;
 } {
-  provinceCellOf(ctx, provinceId); // validates the id
+  const bounds = provinceLatticeBoundsInto(ctx, provinceId, buildTreeBoundsScratch);
   const node = provinceNode(ctx, provinceId);
   const g = ringWaterGraph(ctx);
   const Ls = unitS(ctx);
   const Lu = unitU(ctx);
-  const cellM = latticeCellM(ctx);
+  const cellM = bounds.cellM;
   const half = ctx.halfWidthM;
 
-  const originS = Math.floor(((node.x - BOX_HALF_UNITS) * Ls) / cellM) * cellM;
-  const endS = (node.x + BOX_HALF_UNITS) * Ls;
-  const originU = Math.floor(Math.max((node.y - BOX_HALF_UNITS) * Lu, -half) / cellM) * cellM;
-  const endU = Math.min((node.y + BOX_HALF_UNITS) * Lu, half);
-  const nx = Math.max(1, Math.ceil((endS - originS) / cellM));
-  const ny = Math.max(1, Math.ceil((endU - originU) / cellM));
+  const originS = bounds.originS;
+  const originU = bounds.originU;
+  const nx = bounds.nx;
+  const ny = bounds.ny;
   const n = nx * ny;
 
   const b: Build = {
