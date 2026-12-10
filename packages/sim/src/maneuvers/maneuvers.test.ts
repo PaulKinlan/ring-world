@@ -12,19 +12,24 @@ import {
   createCraftManeuverState,
   createManeuverStepOutput,
   getCraftManeuverProfile,
+  isManeuverPosOnOptionBWindow,
   MANEUVER_COMBO_MAX_MULTIPLIER,
+  MANEUVER_OPTION_B_WINDOW_MARGIN,
   REDUCED_MOTION_MANEUVER_ROLL_RAD,
   recordBoostGatePass,
   resetCraftManeuverState,
+  resolveManeuverOptionBBandPairs,
   SEA_LEVEL_SPEED_OF_SOUND_MPS,
   SONIC_CONE_MAX_SIN_ALPHA,
   SONIC_CONE_MIN_SIN_ALPHA,
   stepCraftManeuvers,
+  stepCraftManeuversBatch,
   stepCraftManeuversInto,
   TROPOPAUSE_SPEED_OF_SOUND_MPS,
   triggerBarrelRoll,
   triggerBoostPulse,
   triggerSplitSTurn,
+  wrapManeuverAbsS,
 } from './public.ts';
 
 function assertNoNegZeroOrNonFinite(obj: Record<string, unknown>): void {
@@ -635,5 +640,126 @@ describe('craft boost overdrive, sonic-cone telemetry, aerobatics & combo chains
       `stepCraftManeuversInto (1000 ticks): ${budget.normalisedMs.toFixed(3)} ms after runner factor ${budget.runnerFactor.toFixed(2)} (real budget 1.0 ms)`,
     );
     expect(budget.normalisedMs).toBeLessThan(10.0);
+  });
+
+  it('excludes Option B glass-bay boost gates, handles huge safe-integer ts0 gate crossings, and guards nullish/backward-time inputs', () => {
+    const circumferenceM = 20_480;
+    const optionB = {
+      circumferenceM,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const optionBDefaulted = { ...optionB, bands: undefined };
+    const optionBNaN = { ...optionB, bands: Number.NaN };
+    const optionA = { ...optionB, bands: 1, generator: 'oneill-banded-v1' as const };
+    const openRing = { circumferenceM, ends: 'rim' as const };
+
+    expect(resolveManeuverOptionBBandPairs(optionB)).toBe(3);
+    expect(resolveManeuverOptionBBandPairs(optionBDefaulted)).toBe(3);
+    expect(resolveManeuverOptionBBandPairs(optionBNaN)).toBe(3);
+    expect(resolveManeuverOptionBBandPairs(optionA)).toBe(0);
+    expect(resolveManeuverOptionBBandPairs(openRing)).toBe(0);
+    expect(resolveManeuverOptionBBandPairs(null)).toBe(0);
+
+    const periodM = circumferenceM / 3;
+    const landAbsS = periodM * 0.25;
+    const glassAbsS = periodM * 0.75;
+    const landPos = fromAbsS(landAbsS, circumferenceM, 0, 200);
+    const glassPos = fromAbsS(glassAbsS, circumferenceM, 0, 200);
+
+    expect(isManeuverPosOnOptionBWindow(optionB, landPos, MANEUVER_OPTION_B_WINDOW_MARGIN)).toBe(
+      false,
+    );
+    expect(isManeuverPosOnOptionBWindow(optionB, glassPos)).toBe(true);
+    expect(isManeuverPosOnOptionBWindow(optionA, glassPos)).toBe(false);
+
+    // 1. Optional ring check excludes Option B glass-bay gates while allowing land-strip gates.
+    const glassGate: BoostGateTarget = { id: 21, pos: glassPos, radiusM: 40, fwdS: 1, fwdU: 0 };
+    const landGate: BoostGateTarget = { id: 22, pos: landPos, radiusM: 40, fwdS: 1, fwdU: 0 };
+    expect(
+      checkBoostGatePass(
+        fromAbsS(glassAbsS - 12, circumferenceM, 0, 200),
+        fromAbsS(glassAbsS + 12, circumferenceM, 0, 200),
+        glassGate,
+        circumferenceM,
+        optionB,
+      ).passed,
+    ).toBe(false);
+    expect(
+      checkBoostGatePass(
+        fromAbsS(landAbsS - 12, circumferenceM, 0, 200),
+        fromAbsS(landAbsS + 12, circumferenceM, 0, 200),
+        landGate,
+        circumferenceM,
+        optionB,
+      ).passed,
+    ).toBe(true);
+
+    // 2. Overflow-safe wrap handles huge safe-integer ts0 gate crossings cleanly.
+    const tilesPerRing = Math.round(circumferenceM / 64);
+    const shiftTiles = tilesPerRing * 1_000_000;
+    const prevBase = fromAbsS(landAbsS - 12, circumferenceM, 0, 200);
+    const currBase = fromAbsS(landAbsS + 12, circumferenceM, 0, 200);
+    const hugePrev: RingPos = { ...prevBase, ts0: prevBase.ts0 + shiftTiles };
+    const hugeCurr: RingPos = { ...currBase, ts0: currBase.ts0 + shiftTiles };
+    expect(Math.abs(wrapManeuverAbsS(hugePrev, circumferenceM) - (landAbsS - 12))).toBeLessThan(
+      1e-6,
+    );
+    const hugePass = checkBoostGatePass(hugePrev, hugeCurr, landGate, circumferenceM, optionB);
+    expect(hugePass.passed).toBe(true);
+    expect(hugePass.centerAccuracy).toBeCloseTo(1, 5);
+
+    // 3. NaN/backward timestamps in recordBoostGatePass never poison lockout, and nullish calls never throw.
+    const st = createCraftManeuverState('ship');
+    st.totalTimeS = Number.NaN;
+    expect(recordBoostGatePass(st, 9, 0.9)).toBe(true);
+    expect(recordBoostGatePass(st, 9, 0.9)).toBe(false);
+    st.totalTimeS = -5; // backward rebase clears stale lockout
+    expect(recordBoostGatePass(st, 9, 0.9)).toBe(true);
+
+    const nullState = null as unknown as ReturnType<typeof createCraftManeuverState>;
+    expect(triggerBoostPulse(nullState)).toBe(false);
+    expect(triggerBarrelRoll(nullState, 1)).toBe(false);
+    expect(triggerSplitSTurn(nullState)).toBe(false);
+    expect(recordBoostGatePass(nullState, 1)).toBe(false);
+    expect(() => resetCraftManeuverState(nullState)).not.toThrow();
+    expect(
+      checkBoostGatePass(
+        null as unknown as RingPos,
+        currBase,
+        null as unknown as BoostGateTarget,
+        circumferenceM,
+      ).passed,
+    ).toBe(false);
+    expect(
+      computeCoolingRatePerS(
+        null as unknown as ReturnType<typeof getCraftManeuverProfile>,
+        100,
+        1,
+        false,
+      ),
+    ).toBeGreaterThan(0);
+
+    // 4. Sparse/nullish batch slots are safely skipped while valid slots step cleanly.
+    const validSt = createCraftManeuverState('ship');
+    const validOut = createManeuverStepOutput();
+    const validIn = {
+      boostHeld: true,
+      speedMps: 420,
+      altitudeM: 500,
+      altAglM: 120,
+      airDensity: 0.95,
+    };
+    expect(() =>
+      stepCraftManeuversBatch(
+        [nullState, validSt],
+        [null as unknown as typeof validIn, validIn],
+        1 / 60,
+        [null as unknown as typeof validOut, validOut],
+      ),
+    ).not.toThrow();
+    expect(validOut.boostEffective).toBe(true);
+    expect(validSt.totalTimeS).toBeGreaterThan(0);
   });
 });
