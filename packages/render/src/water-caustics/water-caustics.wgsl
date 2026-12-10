@@ -49,6 +49,30 @@ const WC_KB1 = vec2<f32>(0.766656, 0.577728);
 const WC_KB2 = vec2<f32>(-0.433296, 0.574992);
 const WC_KC  = vec2<f32>(0.735976, -0.255172);
 
+// Metal-3 fast-math-safe ordered finite bounds (never use self-inequality).
+fn wcSafeF16(v: f32) -> wcf16 {
+  return wcf16(select(0.0, v, v >= -60000.0 && v <= 60000.0));
+}
+
+fn wcSafeF16Vec3(v: vec3<f32>) -> wcvec3 {
+  return wcvec3(vec3<f32>(
+    select(0.0, v.x, v.x >= -60000.0 && v.x <= 60000.0),
+    select(0.0, v.y, v.y >= -60000.0 && v.y <= 60000.0),
+    select(0.0, v.z, v.z >= -60000.0 && v.z <= 60000.0),
+  ));
+}
+
+fn clampWaterCausticsHdr(rgb: vec3<f32>, rawCap: f32) -> vec3<f32> {
+  let cap = select(0.24, clamp(rawCap, 0.0, 2.0), rawCap >= 0.0 && rawCap <= 2.0);
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x >= 0.0 && rgb.x <= 1e20),
+    select(0.0, rgb.y, rgb.y >= 0.0 && rgb.y <= 1e20),
+    select(0.0, rgb.z, rgb.z >= 0.0 && rgb.z <= 1e20),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (cap / max(peak, 1e-6)), peak > cap);
+}
+
 @vertex
 fn vs(
   @builtin(vertex_index) vid: u32,
@@ -84,11 +108,18 @@ fn vs(
   let colorGain = waterAbs * wc.sunTint.rgb * (envBase * 0.22);
 
   var out: VOut;
-  out.clipPos = frame.viewProj * vec4<f32>(camRel, 1.0);
+  let rawClip = frame.viewProj * vec4<f32>(camRel, 1.0);
+  let clipValid =
+    rawClip.w >= -1e20 &&
+    rawClip.w <= 1e20 &&
+    abs(rawClip.x) <= 1e20 &&
+    abs(rawClip.y) <= 1e20 &&
+    abs(rawClip.z) <= 1e20;
+  out.clipPos = select(vec4<f32>(2.0, 2.0, 0.0, 1.0), rawClip, clipValid);
   out.worldPhase = vec2<f32>(inst.phaseDepth.x + offS, inst.phaseDepth.y + offU);
   out.localUv = wcvec2(wcf16(qx), wcf16(qy));
-  out.colorGain = wcvec3(colorGain);
-  out.envBase = wcf16(envBase);
+  out.colorGain = wcSafeF16Vec3(colorGain);
+  out.envBase = wcSafeF16(envBase);
   return out;
 }
 
@@ -107,10 +138,12 @@ fn evalCausticFilaments3(a: wcvec3, b: wcvec3, c: wcvec3) -> wcvec3 {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let luv = in.localUv;
-  let r2 = dot(luv, luv);
-  if (r2 >= wcf16(1.0)) {
+  let rawR2 = dot(vec2<f32>(luv), vec2<f32>(luv));
+  let r2f = select(2.0, rawR2, rawR2 >= 0.0 && rawR2 <= 1e20);
+  if (r2f >= 1.0) {
     return vec4<f32>(0.0);
   }
+  let r2 = wcf16(r2f);
   let radial = wcf16(1.0) - smoothstep(wcf16(0.32), wcf16(1.0), r2);
   if (radial * in.envBase <= wcf16(0.002)) {
     return vec4<f32>(0.0);
@@ -160,8 +193,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let cRgb = wcvec3(s5 * cd5 + c5 * sd5, s5, s5 * cd5 - c5 * sd5);
 
   let webRgb = evalCausticFilaments3(aRgb, bRgb, cRgb);
-  let rawRgb = webRgb * in.colorGain * radial;
-  let capped = min(rawRgb, wcvec3(wcf16(wc.params.z)));
+  let rawRgb = vec3<f32>(webRgb * in.colorGain * radial);
+  let capped = clampWaterCausticsHdr(rawRgb, wc.params.z);
 
-  return vec4<f32>(vec3<f32>(capped), 0.0);
+  return vec4<f32>(capped, 0.0);
 }

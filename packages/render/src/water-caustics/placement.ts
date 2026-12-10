@@ -14,7 +14,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 export const WATER_CAUSTICS_FLAG = 'water-caustics';
@@ -172,25 +172,79 @@ function cellHash(ix: number, iz: number, seedLo: number): number {
 }
 
 /**
+ * Overflow-safe wrapped along-ring arc coordinate `s in [0, circ)` for extreme `ts0`.
+ */
+export function wrapWaterCausticsAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circ: number,
+): number {
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
+    return Number.NaN;
+  }
+  if (!(circ > 0) || !Number.isFinite(circ)) {
+    const direct = absS(pos as RingPos);
+    return Number.isFinite(direct) ? (direct === 0 ? 0 : direct) : Number.NaN;
+  }
+  const tilesPerCirc = circ / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0 && Number.isInteger(tilesPerCirc)) {
+    const wrappedTiles = floorMod(pos.ts0, tilesPerCirc);
+    const wrapped = floorMod(wrappedTiles * TILE_BASE_M + pos.s, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const direct = absS(pos as RingPos);
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const reducedTiles = floorMod(pos.ts0, circ);
+  const wrapped = floorMod(reducedTiles * TILE_BASE_M + pos.s, circ);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+}
+
+/**
+ * Normalized O'Neill Option B land+window band-pair count for caustic exclusion.
+ * Defaults `generator: 'oneill-banded-v1'` (trimmed, case-insensitive) with omitted `bands` to 3
+ * while preserving explicit finite `bands` (including `0`).
+ */
+export function waterCausticsOneillBandPairCount(
+  ring: Readonly<RingSpec> | null | undefined,
+): number {
+  if (!ring || typeof ring !== 'object' || !isCappedCylinder(ring)) return 0;
+  const base = windowBandPairCount(ring);
+  if (base > 0) return base;
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (gen === 'oneill-banded-v1' && ring.bands === undefined) {
+    return 3;
+  }
+  return 0;
+}
+
+function isWreckedRing(ring: Readonly<RingSpec>): boolean {
+  return typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked';
+}
+
+/**
  * Returns `true` when world position `(worldS, worldU)` or its caustic patch footprint falls
- * inside an O'Neill Option B transparent glass window strip (`ends === 'caps'` & `bands >= 2`).
+ * inside an O'Neill Option B transparent glass window strip (`ends === 'caps'` & `bands >= 2`,
+ * or defaulted `generator: 'oneill-banded-v1'` with omitted `bands`).
  */
 export function isCausticInOneillWindow(
   ring: Readonly<RingSpec>,
   worldS: number,
   radiusM = WATER_CAUSTICS_PATCH_RADIUS_M,
 ): boolean {
-  const pairs = windowBandPairCount(ring);
+  const pairs = waterCausticsOneillBandPairCount(ring);
   if (pairs <= 0) return false;
   const circ = ring.circumferenceM;
-  if (!Number.isFinite(circ) || circ <= 0) return false;
+  if (!Number.isFinite(circ) || circ <= 0 || !Number.isFinite(worldS)) return false;
   const sNorm = floorMod(worldS / circ, 1);
   // 1.5% of a strip width + patch radius in normalized circumference coordinates.
-  const marginNorm = radiusM / circ + 0.015 / (2 * pairs);
+  const safeR = Number.isFinite(radiusM) ? Math.max(0, radiusM) : 0;
+  const marginNorm = safeR / circ + 0.015 / (2 * pairs);
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, sNorm - marginNorm) ||
-    isOneillWindowStrip(ring, sNorm + marginNorm)
+    floorMod(sNorm * pairs, 1) >= 0.5 ||
+    floorMod(floorMod(sNorm - marginNorm, 1) * pairs, 1) >= 0.5 ||
+    floorMod(floorMod(sNorm + marginNorm, 1) * pairs, 1) >= 0.5
   );
 }
 
@@ -204,7 +258,7 @@ export function computeWaterCausticsStrength(
   sunVisible: number,
   sunElevRad: number,
 ): number {
-  if (ring.condition === 'wrecked') return 0;
+  if (isWreckedRing(ring)) return 0;
   const density = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
   const ocean = Number.isFinite(ring.oceanFraction) ? ring.oceanFraction : 0;
   if (
@@ -347,7 +401,7 @@ function rebuildShallowCache(
   scratch.cachedRing = ring;
   scratch.cachedRingSeed = ring.seed ?? 0n;
   scratch.cachedRingCirc = circ;
-  scratch.cachedRingBands = windowBandPairCount(ring);
+  scratch.cachedRingBands = waterCausticsOneillBandPairCount(ring);
   scratch.cachedSampler = sampler;
   scratch.cachedCellS = cellS;
   scratch.cachedCellU = cellU;
@@ -379,7 +433,7 @@ export function packWaterCausticsInto(
 
   if (!ring || !view) return resultOut;
 
-  if (ring.condition === 'wrecked') {
+  if (isWreckedRing(ring)) {
     resultOut.reason = 'wrecked';
     return resultOut;
   }
@@ -402,7 +456,13 @@ export function packWaterCausticsInto(
   }
 
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
-  const camS = absS(view);
+  const circ = ring.circumferenceM;
+  const wrappedCamS = wrapWaterCausticsAbsS(view, circ);
+  if (!Number.isFinite(wrappedCamS)) {
+    resultOut.reason = 'uninitialized';
+    return resultOut;
+  }
+  const camS = wrappedCamS;
   const camU = Number.isFinite(view.u) ? view.u : 0;
 
   let sx: number;
@@ -459,11 +519,9 @@ export function packWaterCausticsInto(
   }
 
   const activeSampler = sampler ?? syntheticHeightRaw;
-  const circ = ring.circumferenceM;
-  const wrappedCamS = circ > 0 ? floorMod(camS, circ) : camS;
   const cellS = Math.floor(wrappedCamS / WATER_CAUSTICS_CELL_M);
   const cellU = Math.floor(camU / WATER_CAUSTICS_CELL_M);
-  const bands = windowBandPairCount(ring);
+  const bands = waterCausticsOneillBandPairCount(ring);
 
   const cacheHit =
     scratch.hasCache &&
@@ -536,7 +594,8 @@ export function packWaterCausticsInto(
 
   const u = scratch.uniforms;
   // vec4[0]: animTimeS (strictly 0 under reducedMotion), strength, maxHdrCap (0.24), motionScale
-  u[0] = reducedMotion ? 0 : safeTime % 3600;
+  const wrappedAnimTime = floorMod(safeTime, 3600);
+  u[0] = reducedMotion ? 0 : wrappedAnimTime === 0 ? 0 : wrappedAnimTime;
   u[1] = strength;
   u[2] = WATER_CAUSTICS_MAX_HDR_CAP;
   u[3] = reducedMotion ? 0 : 1;

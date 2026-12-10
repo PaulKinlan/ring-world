@@ -5,6 +5,26 @@
 // avoiding depthStencilAttachment loads on TBDR GPUs. Prepended with FRAME_UNIFORMS_WGSL in pass.ts.
 
 const CAVE_TWO_PI: f32 = 6.283185307179586;
+const UC_HDR_CAP: f32 = 2.4;
+
+// Metal-3 fast-math-safe ordered finite bounds (never use self-inequality).
+fn ucSafeF16Vec3(v: vec3<f32>) -> uc_v3 {
+  return uc_v3(vec3<f32>(
+    select(0.0, v.x, v.x >= -60000.0 && v.x <= 60000.0),
+    select(0.0, v.y, v.y >= -60000.0 && v.y <= 60000.0),
+    select(0.0, v.z, v.z >= -60000.0 && v.z <= 60000.0),
+  ));
+}
+
+fn clampUndergroundCaveHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x >= 0.0 && rgb.x <= 1e20),
+    select(0.0, rgb.y, rgb.y >= 0.0 && rgb.y <= 1e20),
+    select(0.0, rgb.z, rgb.z >= 0.0 && rgb.z <= 1e20),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (UC_HDR_CAP / max(peak, 1e-6)), peak > UC_HDR_CAP);
+}
 
 struct CaveGlowUniforms {
   // xyz: camera torus wrap fractions in [0, 1), w: timeS
@@ -55,7 +75,7 @@ fn caveQuadCorner(vid: u32) -> vec2<f32> {
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
   var out: VOut;
-  out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
   out.uv = vec2<f32>(0.0);
   out.color = vec3<f32>(0.0);
   out.shape = 0.0;
@@ -131,12 +151,12 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   }
 
   let centerClip = frame.viewProj * vec4<f32>(rel, 1.0);
-  if (centerClip.w <= 1e-6) {
+  if (centerClip.w <= 1e-6 || !(centerClip.w <= 1e20)) {
     return out;
   }
   let invCenterW = 1.0 / centerClip.w;
   let centerNdc = centerClip.xyz * invCenterW;
-  if (abs(centerNdc.x) > 1.25 || abs(centerNdc.y) > 1.25) {
+  if (!(abs(centerNdc.x) <= 1.25 && abs(centerNdc.y) <= 1.25)) {
     return out;
   }
 
@@ -197,6 +217,15 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   let worldOffset = cave.camRight.xyz * (rotQ.x * sizeM) + cave.camUp.xyz * (rotQ.y * sizeM);
   let clip = frame.viewProj * vec4<f32>(rel + worldOffset, 1.0);
+  let clipValid =
+    clip.w > 1e-6 &&
+    clip.w <= 1e20 &&
+    abs(clip.x) <= 1e20 &&
+    abs(clip.y) <= 1e20 &&
+    abs(clip.z) <= 1e20;
+  if (!clipValid) {
+    return out;
+  }
 
   out.pos = clip;
   out.uv = corner;
@@ -207,7 +236,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let r2 = dot(in.uv, in.uv);
+  let rawR2 = dot(in.uv, in.uv);
+  let r2 = select(2.0, rawR2, rawR2 >= 0.0 && rawR2 <= 1e20);
   if (r2 >= 1.0) {
     return vec4<f32>(0.0);
   }
@@ -217,7 +247,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
   let sceneDepth = textureLoad(depthTex, px, 0);
-  if (in.pos.z < sceneDepth) {
+  if (sceneDepth >= 0.0 && sceneDepth <= 1.0 && in.pos.z < sceneDepth) {
     return vec4<f32>(0.0);
   }
 
@@ -232,6 +262,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let facet = uc_f(diamond * diamond * diamond) * uc_f(0.45);
   let falloff = select(w4 * w, w4 + facet, isCrystal);
   let core = (w8 * w4 * w2) * select(uc_f(0.55), uc_f(0.85), isCrystal);
-  let hdr = min(uc_v3(in.color) * (falloff + core), uc_v3(uc_f(2.4)));
-  return vec4<f32>(vec3<f32>(hdr), 0.0);
+  let hdr = clampUndergroundCaveHdr(vec3<f32>(ucSafeF16Vec3(in.color) * (falloff + core)));
+  return vec4<f32>(hdr, 0.0);
 }

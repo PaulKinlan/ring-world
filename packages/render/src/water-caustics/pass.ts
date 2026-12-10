@@ -22,9 +22,12 @@ import {
   packWaterCausticsInto,
   WATER_CAUSTICS_FLAG,
   WATER_CAUSTICS_INSTANCE_BYTES,
+  WATER_CAUSTICS_INSTANCE_FLOATS,
   WATER_CAUSTICS_PASS_ORDER,
   WATER_CAUSTICS_STORAGE_BYTES,
+  WATER_CAUSTICS_STORAGE_FLOATS,
   WATER_CAUSTICS_UNIFORM_BYTES,
+  WATER_CAUSTICS_UNIFORM_FLOATS,
   type WaterCausticsDebugOverride,
   type WaterCausticsHeightSampler,
   type WaterCausticsSkipReason,
@@ -74,6 +77,7 @@ export function buildWaterCausticsShaderWgsl(useF16 = false): string {
 export const flag = WATER_CAUSTICS_FLAG;
 export { WATER_CAUSTICS_PASS_ORDER };
 export const WATER_CAUSTICS_SHADER_WGSL = buildWaterCausticsShaderWgsl(false);
+export const WATER_CAUSTICS_SHADER_F16_WGSL = buildWaterCausticsShaderWgsl(true);
 
 export interface WaterCausticsPassOptions {
   readonly reducedMotion?: boolean;
@@ -101,6 +105,20 @@ export class WaterCausticsPass implements RenderPass {
   #override: WaterCausticsDebugOverride | null = null;
 
   readonly #scratch = createWaterCausticsScratch();
+  readonly #uniformWords = new Uint32Array(
+    this.#scratch.uniforms.buffer,
+    this.#scratch.uniforms.byteOffset,
+    WATER_CAUSTICS_UNIFORM_FLOATS,
+  );
+  readonly #uploadedUniformWords = new Uint32Array(WATER_CAUSTICS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
+  readonly #instanceWords = new Uint32Array(
+    this.#scratch.instances.buffer,
+    this.#scratch.instances.byteOffset,
+    WATER_CAUSTICS_STORAGE_FLOATS,
+  );
+  readonly #uploadedInstanceWords = new Uint32Array(WATER_CAUSTICS_STORAGE_FLOATS);
+  #uploadedPatchCount = -1;
   readonly #packResult = {
     skip: true,
     reason: 'uninitialized' as WaterCausticsSkipReason,
@@ -126,6 +144,7 @@ export class WaterCausticsPass implements RenderPass {
   lastCacheHit = false;
   lastProbes = 0;
   lastStrength = 0;
+  lastUploadedBytes = 0;
   lastSkipReason: WaterCausticsSkipReason = 'uninitialized';
 
   constructor(opts: WaterCausticsPassOptions = {}) {
@@ -150,6 +169,10 @@ export class WaterCausticsPass implements RenderPass {
     return this.#usedF16;
   }
 
+  get usingF16(): boolean {
+    return this.#usedF16;
+  }
+
   setActive(active: boolean): void {
     this.#active = Boolean(active);
   }
@@ -164,7 +187,8 @@ export class WaterCausticsPass implements RenderPass {
   }
 
   setDebugOverride(override: WaterCausticsDebugOverride | null): void {
-    this.#override = override;
+    this.#override =
+      override && typeof override === 'object' && !Array.isArray(override) ? override : null;
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -173,11 +197,7 @@ export class WaterCausticsPass implements RenderPass {
     this.#ring = ring;
     this.#scratch.hasCache = false;
 
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
-    const module = device.createShaderModule({
-      label: useF16 ? 'water-caustics-f16' : 'water-caustics-f32',
-      code: buildWaterCausticsShaderWgsl(useF16),
-    });
+    const wantsF16 = Boolean(device.features?.has?.('shader-f16'));
 
     const layout = device.createBindGroupLayout({
       label: 'water-caustics',
@@ -199,31 +219,56 @@ export class WaterCausticsPass implements RenderPass {
         },
       ],
     });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
 
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'water-caustics',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    const compilePipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+      const module = device.createShaderModule({
+        label: useF16 ? 'water-caustics-f16' : 'water-caustics-f32',
+        code: useF16 ? WATER_CAUSTICS_SHADER_F16_WGSL : WATER_CAUSTICS_SHADER_WGSL,
+      });
+      const desc: GPURenderPipelineDescriptor = {
+        label: useF16 ? 'water-caustics-f16' : 'water-caustics',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
             },
-          },
-        ],
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
+          ],
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
+      return typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(desc)
+        : device.createRenderPipeline(desc);
+    };
+
+    let useF16 = wantsF16;
+    let pipeline: GPURenderPipeline;
+    if (wantsF16) {
+      try {
+        pipeline = await compilePipeline(true);
+      } catch (err) {
+        if (this.#initToken !== token) return;
+        useF16 = false;
+        pipeline = await compilePipeline(false);
+        void err;
+      }
+    } else {
+      pipeline = await compilePipeline(false);
+    }
 
     if (this.#initToken !== token) return;
 
@@ -246,6 +291,11 @@ export class WaterCausticsPass implements RenderPass {
       this.destroy();
       throw err;
     }
+    if (this.#initToken !== token) {
+      safeDestroy(uniformBuffer);
+      safeDestroy(storageBuffer);
+      return;
+    }
 
     this.#device = device;
     this.#layout = layout;
@@ -253,9 +303,13 @@ export class WaterCausticsPass implements RenderPass {
     this.#uniformBuffer = uniformBuffer;
     this.#storageBuffer = storageBuffer;
     this.#usedF16 = useF16;
+    this.#hasUploadedUniforms = false;
+    this.#uploadedPatchCount = -1;
+    this.lastUploadedBytes = 0;
   }
 
   setRing(ring: RingSpec): void {
+    if (!ring || typeof ring !== 'object' || Array.isArray(ring)) return;
     this.#ring = ring;
     this.#scratch.hasCache = false;
   }
@@ -267,6 +321,7 @@ export class WaterCausticsPass implements RenderPass {
     this.lastCacheHit = false;
     this.lastProbes = 0;
     this.lastStrength = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -280,10 +335,20 @@ export class WaterCausticsPass implements RenderPass {
       !storageBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
-      !ctx.encoder ||
       !ctx.frameUniforms
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    if (
+      !canCoalesce &&
+      (!ctx.colorView ||
+        !ctx.depthView ||
+        !ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -326,9 +391,41 @@ export class WaterCausticsPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
-    const instBytes = packed.patchCount * WATER_CAUSTICS_INSTANCE_BYTES;
-    device.queue.writeBuffer(storageBuffer, 0, this.#scratch.instances.buffer, 0, instBytes);
+    let uniformChanged = !this.#hasUploadedUniforms;
+    if (!uniformChanged) {
+      for (let i = 0; i < WATER_CAUSTICS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#uploadedUniformWords[i]) {
+          uniformChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformChanged) {
+      this.#uploadedUniformWords.set(this.#uniformWords);
+      this.#hasUploadedUniforms = true;
+      device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
+      this.lastUploadedBytes += WATER_CAUSTICS_UNIFORM_BYTES;
+    }
+
+    const instWordCount = packed.patchCount * WATER_CAUSTICS_INSTANCE_FLOATS;
+    let instChanged = this.#uploadedPatchCount !== packed.patchCount;
+    if (!instChanged) {
+      for (let i = 0; i < instWordCount; i++) {
+        if (this.#instanceWords[i] !== this.#uploadedInstanceWords[i]) {
+          instChanged = true;
+          break;
+        }
+      }
+    }
+    if (instChanged) {
+      for (let i = 0; i < instWordCount; i++) {
+        this.#uploadedInstanceWords[i] = this.#instanceWords[i] as number;
+      }
+      this.#uploadedPatchCount = packed.patchCount;
+      const instBytes = packed.patchCount * WATER_CAUSTICS_INSTANCE_BYTES;
+      device.queue.writeBuffer(storageBuffer, 0, this.#scratch.instances.buffer, 0, instBytes);
+      this.lastUploadedBytes += instBytes;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       const layout = this.#layout;
@@ -345,8 +442,7 @@ export class WaterCausticsPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,
@@ -409,6 +505,8 @@ export class WaterCausticsPass implements RenderPass {
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#uploadedPatchCount = -1;
     this.#scratch.hasCache = false;
     this.lastDrawCalls = 0;
     this.lastPatchCount = 0;
@@ -416,6 +514,7 @@ export class WaterCausticsPass implements RenderPass {
     this.lastCacheHit = false;
     this.lastProbes = 0;
     this.lastStrength = 0;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);

@@ -5,6 +5,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   flag,
   UNDERGROUND_CAVES_PASS_ORDER,
+  UNDERGROUND_CAVES_SHADER_F16_WGSL,
   UNDERGROUND_CAVES_SHADER_WGSL,
   UndergroundCavesPass,
 } from './pass.ts';
@@ -522,18 +523,91 @@ describe('UndergroundCavesPass lifecycle (Node)', () => {
         }) as unknown as HifiFrameContext;
 
       pass.encode(makeCtx(12));
+      expect(pass.lastUploadedBytes).toBeGreaterThan(0);
       pass.encode(makeCtx(612));
-      expect(writes).toHaveLength(2);
-      expect(Array.from(writes[0] ?? [])).toEqual(Array.from(writes[1] ?? []));
+      // Bit-exact uniform dedup skips the redundant GPU write when reducedMotion freezes timeS=0.
+      expect(writes).toHaveLength(1);
+      expect(pass.lastUploadedBytes).toBe(0);
       expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
       expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
 
       pass.setReducedMotion(false);
       pass.encode(makeCtx(12));
       pass.encode(makeCtx(25));
-      expect(Array.from(writes[2] ?? [])).not.toEqual(Array.from(writes[3] ?? []));
+      expect(writes).toHaveLength(3);
+      expect(Array.from(writes[1] ?? [])).not.toEqual(Array.from(writes[2] ?? []));
       pass.destroy();
       expect(pass.usingF16).toBe(false);
+    } finally {
+      g.GPUShaderStage = prevStage;
+      g.GPUBufferUsage = prevUsage;
+    }
+  });
+
+  it('runs headless without WebGPU globals, falls back from f16 compile error, enforces Metal-3 WGSL hygiene, and guards missing beginRenderPass before writeBuffer', async () => {
+    for (const src of [UNDERGROUND_CAVES_SHADER_WGSL, UNDERGROUND_CAVES_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/);
+      expect(src).not.toMatch(/\bdiscard\s*;/);
+      expect(src).toContain('clampUndergroundCaveHdr(');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+    }
+
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevUsage = g.GPUBufferUsage;
+    delete g.GPUShaderStage;
+    delete g.GPUBufferUsage;
+    try {
+      let moduleAttempts = 0;
+      const writeBuffer = vi.fn();
+      const device = {
+        features: new Set<string>(['shader-f16']),
+        createShaderModule: vi.fn((desc: { code: string }) => {
+          moduleAttempts++;
+          return { isF16: desc.code.includes('enable f16;') };
+        }),
+        createBindGroupLayout: vi.fn(() => ({})),
+        createPipelineLayout: vi.fn(() => ({})),
+        createRenderPipelineAsync: vi.fn(
+          async (desc: { vertex?: { module?: { isF16?: boolean } } }) => {
+            if (desc.vertex?.module?.isF16) {
+              throw new Error('simulated f16 compile error');
+            }
+            return { label: 'f32-fallback' };
+          },
+        ),
+        createBindGroup: vi.fn(() => ({})),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+        queue: { writeBuffer },
+      } as unknown as GPUDevice;
+
+      const ring = debugRing(19);
+      const pass = new UndergroundCavesPass({ reducedMotion: true });
+      await pass.init(device, ring);
+      expect(moduleAttempts).toBe(2);
+      expect(pass.usingF16).toBe(false);
+
+      pass.setCaveContext(30, 0.9);
+      pass.setDebugOverride([] as unknown as null);
+      // Missing encoder.beginRenderPass skips strictly before writeBuffer.
+      pass.encode({
+        device,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        ring,
+        origin: { absS: 0, u: 0, h: -20 },
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: -20, yaw: 0, pitch: 0 },
+        encoder: {} as unknown as GPUCommandEncoder,
+      } as unknown as HifiFrameContext);
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      pass.destroy();
     } finally {
       g.GPUShaderStage = prevStage;
       g.GPUBufferUsage = prevUsage;

@@ -1,7 +1,15 @@
 // Deterministic Starwell optical beam coordinate packing & constants
 // (`?flags=starwell-beams`, order 356, Refs #736). Zero GPU API dependencies.
-import { absS, deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 
 export const STARWELL_BEAMS_FLAG = 'starwell-beams';
 export const STARWELL_BEAMS_PASS_ORDER = PASS_ORDER.clouds + 46; // 356, < PASS_ORDER.resolve (800)
@@ -69,26 +77,95 @@ export function starwellKindToId(kind: unknown): number {
 }
 
 const WINDOW_STRIP_MARGIN = 0.015;
+const STARWELL_TIME_WRAP_S = 3600;
+
+/**
+ * Overflow-safe wrapped along-ring arc coordinate `s in [0, circ)` for extreme `ts0`.
+ */
+export function wrapStarwellAbsS(pos: Readonly<Pick<RingPos, 'ts0' | 's'>>, circ: number): number {
+  if (
+    !(circ > 0) ||
+    !Number.isFinite(circ) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return Number.NaN;
+  }
+  const tilesPerCirc = circ / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0 && Number.isInteger(tilesPerCirc)) {
+    const wrappedTiles = floorMod(pos.ts0, tilesPerCirc);
+    const wrapped = floorMod(wrappedTiles * TILE_BASE_M + pos.s, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const direct = absS(pos as RingPos);
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const reducedTiles = floorMod(pos.ts0, circ);
+  const wrapped = floorMod(reducedTiles * TILE_BASE_M + pos.s, circ);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+}
+
+/**
+ * Overflow-safe shortest signed along-ring delta `to - from` in `[-circ / 2, circ / 2]`.
+ */
+export function safeStarwellDeltaS(
+  from: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  to: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circ: number,
+): number {
+  if (!(circ > 0) || !Number.isFinite(circ)) return Number.NaN;
+  const direct = deltaPosS(from as RingPos, to as RingPos, circ);
+  if (Number.isFinite(direct)) return direct;
+  const a = wrapStarwellAbsS(from, circ);
+  const b = wrapStarwellAbsS(to, circ);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+  let d = b - a;
+  const half = circ * 0.5;
+  if (d > half) d -= circ;
+  else if (d < -half) d += circ;
+  return d === 0 ? 0 : d;
+}
+
+/**
+ * Normalized O'Neill Option B land+window band-pair count for starwell beam exclusion.
+ * Defaults `generator: 'oneill-banded-v1'` (trimmed, case-insensitive) with omitted `bands` to 3
+ * while preserving explicit finite `bands` (including `0`).
+ */
+export function starwellOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || typeof ring !== 'object' || !isCappedCylinder(ring)) return 0;
+  const base = windowBandPairCount(ring);
+  if (base > 0) return base;
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (gen === 'oneill-banded-v1' && ring.bands === undefined) {
+    return 3;
+  }
+  return 0;
+}
 
 /**
  * True when `pos` (or its `+-radiusM` circumferential footprint) falls inside an O'Neill Option B
- * recessed glass window strip (normalizes even `6` and odd `3` band counts -> `3L+3W`).
+ * recessed glass window strip (normalizes even `6` and odd `3` band counts -> `3L+3W`,
+ * and defaults omitted `bands` on `'oneill-banded-v1'` to `3`).
  */
 export function isStarwellBeamInOneillWindow(
   ring: RingSpec | null | undefined,
   pos: Readonly<RingPos>,
   radiusM = 0,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  const pairs = starwellOneillBandPairCount(ring);
+  if (!ring || pairs <= 0) return false;
   const circ = ring.circumferenceM;
   if (!Number.isFinite(circ) || !(circ > 0)) return false;
-  const absSM = absS(pos);
-  if (!Number.isFinite(absSM)) return false;
-  const margin = WINDOW_STRIP_MARGIN + Math.max(0, radiusM) / circ;
-  const sNorm = floorMod(absSM, circ) / circ;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm - margin, 1))) return true;
+  const wrappedS = wrapStarwellAbsS(pos, circ);
+  if (!Number.isFinite(wrappedS)) return false;
+  const safeR = Number.isFinite(radiusM) ? Math.max(0, radiusM) : 0;
+  const margin = WINDOW_STRIP_MARGIN + safeR / circ;
+  const sNorm = wrappedS / circ;
+  if (floorMod(sNorm * pairs, 1) >= 0.5) return true;
+  if (floorMod(floorMod(sNorm + margin, 1) * pairs, 1) >= 0.5) return true;
+  if (floorMod(floorMod(sNorm - margin, 1) * pairs, 1) >= 0.5) return true;
   return false;
 }
 
@@ -129,10 +206,11 @@ export function packStarwellBeamsInto(
     return 0;
   }
 
-  const safeTime = reducedMotion ? 0 : cleanFinite(timeS, 0);
+  const wrappedTime = floorMod(cleanFinite(timeS, 0), STARWELL_TIME_WRAP_S);
+  const safeTime = reducedMotion ? 0 : wrappedTime === 0 ? 0 : wrappedTime;
   const safeSky = clamp(skyLight, 0, 1.5);
   const pulseHz = reducedMotion ? 0 : Math.min(0.22, STARWELL_BEAMS_WCAG_MAX_PULSE_HZ);
-  const checkOneillWindow = Boolean(ring && windowBandPairCount(ring) > 0);
+  const checkOneillWindow = Boolean(ring && starwellOneillBandPairCount(ring) > 0);
 
   let count = 0;
   const limit = Math.min(beams.length, MAX_STARWELL_BEAMS);
@@ -143,7 +221,7 @@ export function packStarwellBeamsInto(
     const radiusM = clamp(cleanFinite(b.radiusM, 18), 4, 240);
     if (checkOneillWindow && isStarwellBeamInOneillWindow(ring, b.pos, radiusM)) continue;
 
-    const ds = deltaPosS(viewPos, b.pos, circumferenceM);
+    const ds = safeStarwellDeltaS(viewPos, b.pos, circumferenceM);
     const du = cleanFinite(b.pos.u - cleanFinite(viewPos.u, 0), 0);
     const baseH = clamp(cleanFinite(b.pos.h, 0), -5000, 12000);
     const heightM = clamp(cleanFinite(b.heightM, 420), 20, 4500);
