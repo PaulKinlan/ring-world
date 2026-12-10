@@ -205,6 +205,10 @@ function toQualityLevel(quality: Quality | QualityLevel): QualityLevel {
   return quality === 'laptop' || quality === 'hero' ? quality : QUALITY_LEVEL_OF[quality];
 }
 
+function tierBaseGpuBudgetMs(level: QualityLevel): number {
+  return level === 'hero' ? FRAME_BUDGET_MS.gpuHero : FRAME_BUDGET_MS.gpu;
+}
+
 export class ResolvePass implements RenderPass {
   readonly name = 'resolve';
   readonly order = PASS_ORDER.resolve;
@@ -302,7 +306,9 @@ export class ResolvePass implements RenderPass {
   /** Dynamic resolution for the tier in use; made on the first `internalScale` call. */
   #dynres: DynamicResolution | null = null;
   #dynresLevel: QualityLevel | null = null;
+  #gpuBudgetOverrideMs: number | null = null;
   #onTierHeavy: ((info: DynResFloorInfo) => void) | null = null;
+  #onGpuSample: ((gpuMs: number) => void) | null = null;
 
   readonly frameHooks: ResolveFrameHooks = {
     jitter: (frameIndex, width, height, quality, out) => {
@@ -316,6 +322,14 @@ export class ResolvePass implements RenderPass {
     internalScale: (quality, intervalMs) => this.#dynresFor(quality).frame(intervalMs),
     gpuSample: (ms) => {
       this.#dynres?.addGpuSample(ms);
+      const cb = this.#onGpuSample;
+      if (cb) {
+        try {
+          cb(ms);
+        } catch {
+          // Isolate telemetry/pacing hooks from frame rendering.
+        }
+      }
     },
   };
 
@@ -424,6 +438,25 @@ export class ResolvePass implements RenderPass {
   /** Registers an optional hook invoked when dynamic resolution sits over budget at its floor (#4573). */
   setOnTierHeavy(cb: ((info: DynResFloorInfo) => void) | null): void {
     this.#onTierHeavy = cb;
+  }
+
+  /** Overrides dynamic resolution's GPU budget (ms), or passes `null` to restore tier defaults (#4574). */
+  setGpuBudgetMs(budgetMs: number | null): void {
+    if (budgetMs === null) {
+      this.#gpuBudgetOverrideMs = null;
+      if (this.#dynres && this.#dynresLevel !== null) {
+        this.#dynres.setBudgetMs(tierBaseGpuBudgetMs(this.#dynresLevel));
+      }
+      return;
+    }
+    if (typeof budgetMs !== 'number' || !Number.isFinite(budgetMs) || !(budgetMs > 0)) return;
+    this.#gpuBudgetOverrideMs = budgetMs;
+    this.#dynres?.setBudgetMs(budgetMs);
+  }
+
+  /** Registers an optional hook invoked whenever a resolved whole-frame GPU sample arrives (#4574). */
+  setOnGpuSample(cb: ((gpuMs: number) => void) | null): void {
+    this.#onGpuSample = typeof cb === 'function' ? cb : null;
   }
 
   /**
@@ -784,7 +817,7 @@ export class ResolvePass implements RenderPass {
       d = new DynamicResolution({
         min: tier.internalScaleMin,
         max: tier.internalScaleMax,
-        budgetMs: level === 'hero' ? FRAME_BUDGET_MS.gpuHero : FRAME_BUDGET_MS.gpu,
+        budgetMs: this.#gpuBudgetOverrideMs ?? tierBaseGpuBudgetMs(level),
         tier: level,
         onStep: (step: DynResStepInfo) => {
           safeObsEvent(RENDER_DYNRES_EVENT, {

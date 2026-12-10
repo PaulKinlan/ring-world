@@ -451,4 +451,41 @@ describe('DynamicResolution', () => {
       streak: 2,
     });
   });
+
+  it('dynamically updates GPU budget via setBudgetMs and resets floor overload streak (#4574)', () => {
+    const heavy: DynResFloorInfo[] = [];
+    const d = new DynamicResolution({
+      ...HERO,
+      tier: 'hero',
+      onFloorOverBudget: (info) => heavy.push(info),
+    });
+
+    // 8 ms fits comfortably inside the 12 ms 60 Hz budget -> stays at 1.0.
+    run(d, 60, () => 8, 0);
+    expect(d.scale).toBe(1);
+
+    // Invalid / no-op budgets leave the controller untouched.
+    d.setBudgetMs(Number.NaN);
+    d.setBudgetMs(0);
+    d.setBudgetMs(-3);
+    d.setBudgetMs(12);
+    expect(d.budgetMs).toBe(12);
+
+    // Tighten budget to 6.5 ms (full-rate 120 Hz): 8 ms now steps all the way to the 0.75 floor
+    // and triggers one floor overload episode after 2 floor decisions.
+    d.setBudgetMs(6.5);
+    expect(d.budgetMs).toBe(6.5);
+    run(d, 220, () => 8, 60);
+    expect(d.scale).toBeCloseTo(0.75, 12);
+    expect(heavy).toHaveLength(1);
+    expect(heavy[0]?.budgetMs).toBe(6.5);
+    expect(d.floorOverBudgetStreak).toBeGreaterThanOrEqual(2);
+
+    // Restoring 12 ms (60 Hz / half-rate) clears floor streak immediately and scales back toward 1.0.
+    d.setBudgetMs(12);
+    expect(d.budgetMs).toBe(12);
+    expect(d.floorOverBudgetStreak).toBe(0);
+    run(d, 220, () => 5, 280);
+    expect(d.scale).toBe(1);
+  });
 });

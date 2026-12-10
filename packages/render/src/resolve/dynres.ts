@@ -287,6 +287,17 @@ export class DynamicResolution {
     this.#clear();
   }
 
+  /**
+   * Updates the target GPU frame budget (ms), e.g. tightening to 6.5 ms at full 120 Hz
+   * or restoring the 60 Hz tier budget at half-rate (#4574). Ignores invalid values.
+   */
+  setBudgetMs(budgetMs: number): void {
+    if (!Number.isFinite(budgetMs) || !(budgetMs > 0) || this.budgetMs === budgetMs) return;
+    this.budgetMs = budgetMs;
+    this.#floorOverStreak = 0;
+    this.#floorNotified = false;
+  }
+
   #scaleAt(index: number): number {
     return Math.min(this.max, this.min + index * this.step);
   }
