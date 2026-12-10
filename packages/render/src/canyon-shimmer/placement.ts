@@ -622,7 +622,8 @@ function packCanyonShimmerIntoImpl(
   const k = forceTs ? null : getCanyonShimmerWasmKernel();
   const useWasm =
     k !== null &&
-    totalCellsS <= 0x7fffffff &&
+    totalCellsS <= 1e14 &&
+    Math.abs(cellS) <= 1e14 &&
     Math.abs(cellU) < 0x3fffffff &&
     CONCENTRIC_OFFSETS.length <= CANYON_SHIMMER_MAX_WASM_CELLS;
 
