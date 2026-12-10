@@ -1,4 +1,4 @@
-import { PASS_ORDER } from '@arcward/core';
+import { type FrameContext, PASS_ORDER } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -338,5 +338,167 @@ describe('RimAuroraPass (Node unit)', () => {
 
     pass.destroy();
     expect(pass.lastUsedF16).toBe(false);
+  });
+
+  it('wires VERTEX|FRAGMENT depthTex BGL, zero-discard Early-Z WGSL, standalone 640x360/fallback viewport, guards, and throw cleanup', async () => {
+    expect(RIM_AURORA_SHADER_WGSL).not.toMatch(/\bdiscard\s*;/);
+    expect(RIM_AURORA_SHADER_WGSL).toContain('textureDimensions(depthTex, 0)');
+
+    const bglEntries: GPUBindGroupLayoutEntry[][] = [];
+    let writeCount = 0;
+    let lastPassDesc: GPURenderPassDescriptor | null = null;
+    const readPassDesc = () => lastPassDesc as GPURenderPassDescriptor | null;
+    let rpViewport: number[] | null = null;
+    let rpScissor: number[] | null = null;
+    let rpEndCount = 0;
+    let throwOnDraw = false;
+    let drawnPipe: GPURenderPipeline | null = null;
+    const readDrawnLabel = () => (drawnPipe as GPURenderPipeline | null)?.label;
+
+    const rpEnc = {
+      setViewport(x: number, y: number, w: number, h: number) {
+        rpViewport = [x, y, w, h];
+      },
+      setScissorRect(x: number, y: number, w: number, h: number) {
+        rpScissor = [x, y, w, h];
+      },
+      setPipeline(p: GPURenderPipeline) {
+        drawnPipe = p;
+      },
+      setBindGroup() {},
+      draw() {
+        if (throwOnDraw) throw new Error('boom-draw');
+      },
+      end() {
+        rpEndCount++;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    const device = {
+      features: new Set(['shader-f16']),
+      createShaderModule() {
+        return {} as GPUShaderModule;
+      },
+      createBindGroupLayout(d: GPUBindGroupLayoutDescriptor) {
+        bglEntries.push([...d.entries]);
+        return {} as GPUBindGroupLayout;
+      },
+      createPipelineLayout() {
+        return {} as GPUPipelineLayout;
+      },
+      createRenderPipelineAsync(d: GPURenderPipelineDescriptor) {
+        return Promise.resolve({ label: d.label } as unknown as GPURenderPipeline);
+      },
+      createBuffer() {
+        return { destroy() {} } as unknown as GPUBuffer;
+      },
+      createBindGroup() {
+        return {} as GPUBindGroup;
+      },
+      queue: {
+        writeBuffer() {
+          writeCount++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createRimAuroraPass() as RimAuroraPass;
+    const ring = debugRing();
+    await pass.init(device, ring);
+
+    expect(bglEntries).toHaveLength(1);
+    const depthEntry = bglEntries[0]?.find((e) => e.binding === 3);
+    expect((depthEntry?.visibility ?? 0) & 0x3).toBe(0x3);
+
+    pass.setCurtains([
+      {
+        pos: { ts0: 0, s: 800, u: 0, h: 0 },
+        spanS: 2600,
+        ribbonHeightM: 1200,
+        baseAltitudeM: 1600,
+        intensity: 0.9,
+        palette: 'emerald-teal',
+      },
+    ]);
+    pass.setActivity({ skyLight: 0.2, eclipseBoost: 0.4, activityLevel: 0.9 });
+
+    const baseCtx = {
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0.1, fovRad: 1.1, timeS: 10 },
+      width: 640,
+      height: 360,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass(d: GPURenderPassDescriptor) {
+          lastPassDesc = d;
+          return rpEnc;
+        },
+      } as unknown as GPUCommandEncoder,
+      targets: { internalWidth: 320, internalHeight: 180 },
+    } as unknown as FrameContext;
+
+    pass.encode(baseCtx);
+    expect(readDrawnLabel()).toBe('rim-aurora (early-z)');
+    expect(rpViewport).toEqual([0, 0, 320, 180]);
+    expect(rpScissor).toEqual([0, 0, 320, 180]);
+    const descAfterDraw = readPassDesc();
+    expect(descAfterDraw?.depthStencilAttachment?.depthReadOnly).toBe(true);
+    expect(
+      (descAfterDraw?.colorAttachments as GPURenderPassColorAttachment[] | undefined)?.[0]?.view,
+    ).toBeUndefined();
+    expect(descAfterDraw?.depthStencilAttachment?.view).toBeUndefined();
+
+    // Invalid internal dims fall back cleanly to 640x360 standalone & coalesced without requiring colorView
+    pass.encode({
+      ...baseCtx,
+      targets: { internalWidth: Number.NaN, internalHeight: 0 },
+    } as never);
+    expect(rpViewport).toEqual([0, 0, 640, 360]);
+    expect(rpScissor).toEqual([0, 0, 640, 360]);
+
+    let sharedVp: number[] | null = null;
+    pass.encode({
+      ...baseCtx,
+      colorView: undefined,
+      targets: { internalWidth: 0, internalHeight: Number.NaN },
+      sharedColorPass: {
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport(x: number, y: number, w: number, h: number) {
+            sharedVp = [x, y, w, h];
+          },
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+        },
+      },
+    } as never);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(sharedVp).toEqual([0, 0, 640, 360]);
+
+    const writesBeforeGuard = writeCount;
+    pass.encode({ ...baseCtx, frameUniforms: undefined } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    pass.encode({ ...baseCtx, colorView: undefined } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    pass.encode({ ...baseCtx, encoder: {} } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCount).toBe(writesBeforeGuard);
+
+    throwOnDraw = true;
+    const endsBefore = rpEndCount;
+    expect(() => pass.encode(baseCtx)).toThrow('boom-draw');
+    expect(rpEndCount).toBe(endsBefore + 1);
+    const descAfterThrow = readPassDesc();
+    expect(
+      (descAfterThrow?.colorAttachments as GPURenderPassColorAttachment[] | undefined)?.[0]?.view,
+    ).toBeUndefined();
+    expect(descAfterThrow?.depthStencilAttachment?.view).toBeUndefined();
+    pass.destroy();
   });
 });
