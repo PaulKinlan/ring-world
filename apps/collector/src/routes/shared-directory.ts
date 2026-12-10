@@ -1,6 +1,16 @@
 // Shared-Worlds Activity Directory (`GET /_/w/directory?limit=<n>`) and Admin Multiplayer
 // Health Summary (`GET /admin/api/world/summary`, behind Cloudflare Access `/admin`).
 // Public directory exposes strictly aggregate counts and booleans (ZERO author IDs, IPs, or PII).
+import {
+  DEFAULT_RING_BANDS,
+  DEFAULT_RING_ENDS,
+  DEFAULT_WORLD_GENERATOR,
+  type RingEnds,
+  type RingOverrides,
+  type WorldGeneratorId,
+} from '@arcward/core';
+import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed } from '../lib/body.ts';
 
@@ -11,6 +21,30 @@ const MAX_DIRECTORY_LIMIT = 50;
 const DAY_MS = 86_400_000;
 const TOP_LIST_LIMIT = 10;
 
+export type SharedDirectoryMilestoneBucket =
+  | 'm3World'
+  | 'm4Multiplayer'
+  | 'm5Survival'
+  | 'm6Orbital'
+  | 'other';
+
+export interface SharedDirectoryMilestoneBreakdown {
+  readonly m3World: number;
+  readonly m4Multiplayer: number;
+  readonly m5Survival: number;
+  readonly m6Orbital: number;
+  readonly other: number;
+}
+
+export interface SharedDirectoryHabitatMeta {
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly generator: string;
+  readonly isCylinder: boolean;
+  readonly optionBPairCount: number;
+  readonly stripLabel: string;
+}
+
 export interface SharedDirectoryWorldEntry {
   readonly ringKey: string;
   readonly worldOpCount: number;
@@ -18,12 +52,15 @@ export interface SharedDirectoryWorldEntry {
   readonly regionCount: number;
   readonly lastActivityMs: number;
   readonly hasAgentActivity: boolean;
+  readonly habitat: SharedDirectoryHabitatMeta;
 }
 
 export interface SharedDirectoryResponse {
   readonly worlds: readonly SharedDirectoryWorldEntry[];
   readonly totalActiveRings: number;
   readonly limit: number;
+  readonly registeredGeneratorsCount: number;
+  readonly milestoneBreakdown: SharedDirectoryMilestoneBreakdown;
 }
 
 export interface AdminWorldAgentStat {
@@ -40,6 +77,8 @@ export interface AdminWorldSummaryResponse {
   readonly totalSnapshots: number;
   readonly hiddenOpsCount: number;
   readonly activeRings24h: number;
+  readonly registeredGeneratorsCount: number;
+  readonly milestoneBreakdown: SharedDirectoryMilestoneBreakdown;
   readonly actorCounts: {
     readonly humanOps: number;
     readonly agentOps: number;
@@ -76,6 +115,180 @@ interface AgentAuthorRow {
   author_id: string;
   op_count: number;
   last_activity_ms: number;
+}
+
+interface MilestoneKindRow {
+  kind: string;
+  action: string;
+  op_count: number;
+}
+
+const M6_ORBITAL_RE = /orbital|launch|gate|relay|system[-_ ]?space|dock|plume|star-?port/i;
+const M5_SURVIVAL_RE = /shelter|camp|craft|harvest|forage|dig|excavat|hearth|tool|consum/i;
+const M3_WORLD_RE = /sculpt|terrain|transit|rail|cave|starwell|landmark|vista|geology|hydro/i;
+const M4_MULTIPLAYER_RE =
+  /build|cairn|beacon|annotat|echo[-_ ]?stone|presence|collab|share|chat|emote|place|remove/i;
+
+function emptyMilestoneBreakdown(): SharedDirectoryMilestoneBreakdown {
+  return {
+    m3World: 0,
+    m4Multiplayer: 0,
+    m5Survival: 0,
+    m6Orbital: 0,
+    other: 0,
+  };
+}
+
+/**
+ * Resolves effective O'Neill Option B band count:
+ * - Open rings (`ends !== 'caps'`) -> `1`.
+ * - Enclosed cylinders with explicit finite `bands >= 1` honor that value (incl. explicit `bands: 1` Option A).
+ * - Enclosed cylinders with omitted `bands` and `generator === 'oneill-banded-v1'` default to `6` (`3L+3W`).
+ */
+export function resolveSharedDirectoryBands(
+  ends: RingEnds,
+  bands: number | undefined,
+  generator: string,
+): number {
+  if (ends !== 'caps') return DEFAULT_RING_BANDS;
+  if (typeof bands === 'number' && Number.isFinite(bands) && bands >= 1) {
+    return Math.floor(bands);
+  }
+  if (generator === 'oneill-banded-v1') return 6;
+  return DEFAULT_RING_BANDS;
+}
+
+/**
+ * Normalizes even (`6`), odd (`3`), and defaulted `oneill-banded-v1` (omitted `bands`) Option B
+ * cylinder configurations to exact Land/Window pair count (`0` for Option A or open rings).
+ */
+export function resolveSharedDirectoryOptionBPairCount(
+  ends: RingEnds,
+  bands: number | undefined,
+  generator: string,
+): number {
+  if (ends !== 'caps') return 0;
+  const effectiveBands = resolveSharedDirectoryBands(ends, bands, generator);
+  if (effectiveBands <= 1) return 0;
+  return effectiveBands % 2 === 0 ? effectiveBands / 2 : effectiveBands;
+}
+
+/** Classifies a shared-world operation into M3–M6 milestone buckets (strictly aggregate, zero PII). */
+export function classifySharedDirectoryMilestone(
+  kind: string,
+  action: string,
+  entityId = '',
+): SharedDirectoryMilestoneBucket {
+  const haystack = `${kind} ${action} ${entityId}`;
+  if (M6_ORBITAL_RE.test(haystack)) return 'm6Orbital';
+  if (M5_SURVIVAL_RE.test(haystack)) return 'm5Survival';
+  if (M3_WORLD_RE.test(haystack)) return 'm3World';
+  if (M4_MULTIPLAYER_RE.test(haystack)) return 'm4Multiplayer';
+  return 'other';
+}
+
+/**
+ * Resolves authoritative habitat & live registered generator metadata for a canonical `/w/<ringKey>`,
+ * supporting all 26+ `@arcward/worldgen` generators and defaulted O'Neill Option B `3L+3W` normalization.
+ */
+export function resolveSharedWorldHabitat(ringKey: string): SharedDirectoryHabitatMeta {
+  const key = ringKey.trim().toLowerCase();
+  let overrides: RingOverrides | undefined;
+  if (key === 'island-three-banded' || key.includes('oneill-banded')) {
+    overrides = {
+      ...cylinderPresets.islandThree,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+  } else if (key === 'island-three' || key.includes('oneill-habitat')) {
+    overrides = {
+      ...cylinderPresets.islandThree,
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+    };
+  } else if (key === 'rama' || key.startsWith('rama-')) {
+    overrides = cylinderPresets.rama;
+  } else {
+    const matchedGen = listWorldGenerators().find((g) => {
+      if (g.id === DEFAULT_WORLD_GENERATOR) return false;
+      const slug = g.id.replace(/-v\d+$/, '');
+      return (
+        key === g.id ||
+        key === slug ||
+        key.startsWith(`${slug}-`) ||
+        key.endsWith(`-${slug}`) ||
+        key.includes(`-${slug}-`)
+      );
+    });
+    if (matchedGen) {
+      const capsOnly =
+        matchedGen.supportsEnds.length === 1 && matchedGen.supportsEnds[0] === 'caps';
+      overrides = capsOnly
+        ? {
+            ...cylinderPresets.islandThree,
+            ends: 'caps',
+            bands: matchedGen.id === 'oneill-banded-v1' ? 6 : 1,
+            generator: matchedGen.id as WorldGeneratorId,
+          }
+        : {
+            generator: matchedGen.id as WorldGeneratorId,
+          };
+    }
+  }
+
+  const { spec } = ringSpecFromName(ringKey, overrides);
+  const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
+  const generator = spec.generator ?? DEFAULT_WORLD_GENERATOR;
+  const bands = resolveSharedDirectoryBands(ends, spec.bands, generator);
+  const isCylinder = ends === 'caps';
+  const optionBPairCount = resolveSharedDirectoryOptionBPairCount(ends, bands, generator);
+  const stripLabel = !isCylinder
+    ? 'Open Ring (continuous)'
+    : optionBPairCount > 0
+      ? `Option B (${optionBPairCount}L+${optionBPairCount}W)`
+      : 'Cylinder (continuous)';
+  return {
+    ends,
+    bands,
+    generator,
+    isCylinder,
+    optionBPairCount,
+    stripLabel,
+  };
+}
+
+async function queryMilestoneBreakdown(db: D1Database): Promise<SharedDirectoryMilestoneBreakdown> {
+  const [worldKindRows, editKindRows] = await Promise.all([
+    safeAll<MilestoneKindRow>(
+      db,
+      `SELECT kind, action, COUNT(*) AS op_count
+       FROM world_ops
+       WHERE hidden = 0
+       GROUP BY kind, action`,
+    ),
+    safeAll<MilestoneKindRow>(
+      db,
+      `SELECT kind, action, COUNT(*) AS op_count
+       FROM shared_edit_ops
+       WHERE hidden = 0
+       GROUP BY kind, action`,
+    ),
+  ]);
+  const counts = {
+    m3World: 0,
+    m4Multiplayer: 0,
+    m5Survival: 0,
+    m6Orbital: 0,
+    other: 0,
+  };
+  for (const row of [...worldKindRows, ...editKindRows]) {
+    const n = Number(row.op_count) || 0;
+    if (n <= 0) continue;
+    counts[classifySharedDirectoryMilestone(String(row.kind), String(row.action))] += n;
+  }
+  return counts;
 }
 
 function worldDb(env: Env): D1Database | undefined {
@@ -199,6 +412,7 @@ async function queryDirectoryEntries(db: D1Database): Promise<SharedDirectoryWor
       regionCount: number;
       lastActivityMs: number;
       hasAgentActivity: boolean;
+      habitat: SharedDirectoryHabitatMeta;
     }
   >();
 
@@ -211,6 +425,7 @@ async function queryDirectoryEntries(db: D1Database): Promise<SharedDirectoryWor
       regionCount: regionMap.get(ringKey) ?? 0,
       lastActivityMs: Number(row.last_activity_ms) || 0,
       hasAgentActivity: Number(row.has_agent) > 0,
+      habitat: resolveSharedWorldHabitat(ringKey),
     });
   }
 
@@ -232,6 +447,7 @@ async function queryDirectoryEntries(db: D1Database): Promise<SharedDirectoryWor
         regionCount: regionMap.get(ringKey) ?? 0,
         lastActivityMs: lastMs,
         hasAgentActivity: hasAgent,
+        habitat: resolveSharedWorldHabitat(ringKey),
       });
     }
   }
@@ -262,6 +478,7 @@ export async function handleSharedDirectory(request: Request, env: Env): Promise
     return bad;
   }
 
+  const registeredGeneratorsCount = listWorldGenerators().length;
   const db = worldDb(env);
   if (!db) {
     if (request.method === 'HEAD') {
@@ -273,15 +490,25 @@ export async function handleSharedDirectory(request: Request, env: Env): Promise
         },
       });
     }
-    const empty: SharedDirectoryResponse = { worlds: [], totalActiveRings: 0, limit };
+    const empty: SharedDirectoryResponse = {
+      worlds: [],
+      totalActiveRings: 0,
+      limit,
+      registeredGeneratorsCount,
+      milestoneBreakdown: emptyMilestoneBreakdown(),
+    };
     const res = json(empty, 200);
     res.headers.set('Cache-Control', 'no-store');
     return res;
   }
 
   let allEntries: SharedDirectoryWorldEntry[];
+  let milestoneBreakdown: SharedDirectoryMilestoneBreakdown;
   try {
-    allEntries = await queryDirectoryEntries(db);
+    [allEntries, milestoneBreakdown] = await Promise.all([
+      queryDirectoryEntries(db),
+      queryMilestoneBreakdown(db),
+    ]);
   } catch {
     if (request.method === 'HEAD') {
       return new Response(null, {
@@ -301,6 +528,8 @@ export async function handleSharedDirectory(request: Request, env: Env): Promise
     worlds: allEntries.slice(0, limit),
     totalActiveRings: allEntries.length,
     limit,
+    registeredGeneratorsCount,
+    milestoneBreakdown,
   };
 
   if (request.method === 'HEAD') {
@@ -331,6 +560,7 @@ export async function handleAdminWorldSummary(
     return methodNotAllowed('GET, HEAD');
   }
 
+  const registeredGeneratorsCount = listWorldGenerators().length;
   const db = worldDb(env);
   if (!db) {
     const empty: AdminWorldSummaryResponse = {
@@ -339,6 +569,8 @@ export async function handleAdminWorldSummary(
       totalSnapshots: 0,
       hiddenOpsCount: 0,
       activeRings24h: 0,
+      registeredGeneratorsCount,
+      milestoneBreakdown: emptyMilestoneBreakdown(),
       actorCounts: { humanOps: 0, agentOps: 0, distinctHumans: 0, distinctAgents: 0 },
       topAgents: [],
       topRings: [],
@@ -363,6 +595,7 @@ export async function handleAdminWorldSummary(
     editAgentRows,
     distinctAuthorRows,
     directoryEntries,
+    milestoneBreakdown,
   ] = await Promise.all([
     safeFirstCount(db, 'SELECT COUNT(*) AS cnt FROM world_ops WHERE hidden = 0'),
     safeFirstCount(db, 'SELECT COUNT(*) AS cnt FROM shared_edit_ops WHERE hidden = 0'),
@@ -411,6 +644,7 @@ export async function handleAdminWorldSummary(
        ) GROUP BY author_kind`,
     ),
     queryDirectoryEntries(db),
+    queryMilestoneBreakdown(db),
   ]);
 
   let activeRings24h = activeRings24hUnion;
@@ -485,6 +719,8 @@ export async function handleAdminWorldSummary(
     totalSnapshots,
     hiddenOpsCount: hiddenWorldOps + hiddenSharedEdits,
     activeRings24h,
+    registeredGeneratorsCount,
+    milestoneBreakdown,
     actorCounts: {
       humanOps,
       agentOps,

@@ -10,8 +10,12 @@ import { startTestWorker, type TestWorker } from '../test/worker.ts';
 import { handleAdmin } from './admin.ts';
 import {
   type AdminWorldSummaryResponse,
+  classifySharedDirectoryMilestone,
   handleAdminWorldSummary,
   handleSharedDirectory,
+  resolveSharedDirectoryBands,
+  resolveSharedDirectoryOptionBPairCount,
+  resolveSharedWorldHabitat,
   type SharedDirectoryResponse,
 } from './shared-directory.ts';
 
@@ -210,6 +214,14 @@ describe('Shared-Worlds Directory (/_/w/directory) & Admin World Summary (/admin
     expect(dirText).not.toContain('hidden-ring');
     const dirJson = JSON.parse(dirText) as SharedDirectoryResponse;
     expect(dirJson.totalActiveRings).toBe(2);
+    expect(dirJson.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
+    expect(dirJson.milestoneBreakdown).toEqual({
+      m3World: 0,
+      m4Multiplayer: 3,
+      m5Survival: 1,
+      m6Orbital: 0,
+      other: 0,
+    });
     expect(dirJson.worlds).toEqual([
       {
         ringKey: 'amber-hollow',
@@ -218,6 +230,14 @@ describe('Shared-Worlds Directory (/_/w/directory) & Admin World Summary (/admin
         regionCount: 2, // Union of (0,0) and (1,0) — no double-counting!
         lastActivityMs: now - 2_000,
         hasAgentActivity: true,
+        habitat: {
+          ends: 'rim',
+          bands: 1,
+          generator: 'ring-v1',
+          isCylinder: false,
+          optionBPairCount: 0,
+          stripLabel: 'Open Ring (continuous)',
+        },
       },
       {
         ringKey: 'cobalt-arch',
@@ -226,6 +246,14 @@ describe('Shared-Worlds Directory (/_/w/directory) & Admin World Summary (/admin
         regionCount: 1,
         lastActivityMs: now - 200_000_000,
         hasAgentActivity: false,
+        habitat: {
+          ends: 'rim',
+          bands: 1,
+          generator: 'ring-v1',
+          isCylinder: false,
+          optionBPairCount: 0,
+          stripLabel: 'Open Ring (continuous)',
+        },
       },
     ]);
 
@@ -260,7 +288,18 @@ describe('Shared-Worlds Directory (/_/w/directory) & Admin World Summary (/admin
       makeEnv(undefined, 'dev'),
     );
     expect(unboundRes.status).toBe(200);
-    expect(await unboundRes.json()).toEqual({ worlds: [], totalActiveRings: 0, limit: 20 });
+    const unboundBody = (await unboundRes.json()) as SharedDirectoryResponse;
+    expect(unboundBody.worlds).toEqual([]);
+    expect(unboundBody.totalActiveRings).toBe(0);
+    expect(unboundBody.limit).toBe(20);
+    expect(unboundBody.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
+    expect(unboundBody.milestoneBreakdown).toEqual({
+      m3World: 0,
+      m4Multiplayer: 0,
+      m5Survival: 0,
+      m6Orbital: 0,
+      other: 0,
+    });
 
     // 3. Admin summary blocked (404) in prod without Cloudflare Access JWT
     const unauthed = await handleAdmin(
@@ -402,7 +441,11 @@ describe('Shared-Worlds Directory & Admin Summary D1 fail-closed regressions (#2
     );
     expect(getRes.status).toBe(200);
     expect(getRes.headers.get('Cache-Control')).toBe('no-store');
-    expect(await getRes.json()).toEqual({ worlds: [], totalActiveRings: 0, limit: 20 });
+    const getBody = (await getRes.json()) as SharedDirectoryResponse;
+    expect(getBody.worlds).toEqual([]);
+    expect(getBody.totalActiveRings).toBe(0);
+    expect(getBody.limit).toBe(20);
+    expect(getBody.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
 
     const headRes = await handleSharedDirectory(
       new Request('https://arcward.app/_/w/directory', { method: 'HEAD' }),
@@ -514,5 +557,158 @@ describe('Shared-Worlds Directory & Admin Summary D1 fail-closed regressions (#2
     expect(routedAdminBroken.status).toBe(500);
     expect(routedAdminBroken.headers.get('Cache-Control')).toBe('no-store');
     expect(routedAdminBroken.headers.get('X-Robots-Tag')).toBe('noindex');
+  });
+});
+
+describe('Shared-Worlds Directory v3 — 26+ generators, defaulted Option B 3L+3W & M3-M6 milestone breakdown', () => {
+  it('normalizes even 6, odd 3, and defaulted oneill-banded-v1 to 3L+3W while preserving explicit bands: 1 Option A & open rings', () => {
+    expect(resolveSharedDirectoryBands('caps', undefined, 'oneill-banded-v1')).toBe(6);
+    expect(resolveSharedDirectoryOptionBPairCount('caps', undefined, 'oneill-banded-v1')).toBe(3);
+    expect(resolveSharedDirectoryOptionBPairCount('caps', 6, 'oneill-banded-v1')).toBe(3);
+    expect(resolveSharedDirectoryOptionBPairCount('caps', 3, 'oneill-banded-v1')).toBe(3);
+
+    expect(resolveSharedDirectoryBands('caps', 1, 'oneill-banded-v1')).toBe(1);
+    expect(resolveSharedDirectoryOptionBPairCount('caps', 1, 'oneill-banded-v1')).toBe(0);
+    expect(resolveSharedDirectoryBands('rim', 6, 'oneill-banded-v1')).toBe(1);
+    expect(resolveSharedDirectoryOptionBPairCount('rim', 6, 'oneill-banded-v1')).toBe(0);
+
+    expect(resolveSharedWorldHabitat('island-three-banded')).toEqual({
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      isCylinder: true,
+      optionBPairCount: 3,
+      stripLabel: 'Option B (3L+3W)',
+    });
+    expect(resolveSharedWorldHabitat('island-three')).toEqual({
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+      isCylinder: true,
+      optionBPairCount: 0,
+      stripLabel: 'Cylinder (continuous)',
+    });
+    expect(resolveSharedWorldHabitat('bioluminescent-fjords-01')).toEqual({
+      ends: 'rim',
+      bands: 1,
+      generator: 'bioluminescent-fjords-v1',
+      isCylinder: false,
+      optionBPairCount: 0,
+      stripLabel: 'Open Ring (continuous)',
+    });
+    expect(resolveSharedWorldHabitat('redwood-calderas-v1')).toEqual({
+      ends: 'rim',
+      bands: 1,
+      generator: 'redwood-calderas-v1',
+      isCylinder: false,
+      optionBPairCount: 0,
+      stripLabel: 'Open Ring (continuous)',
+    });
+  });
+
+  it('classifies M3-M6 milestones and reports them identically across /_/w/directory (zero PII) & /admin/api/world/summary', async () => {
+    expect(classifySharedDirectoryMilestone('sculpt', 'raise')).toBe('m3World');
+    expect(classifySharedDirectoryMilestone('cairn', 'place')).toBe('m4Multiplayer');
+    expect(classifySharedDirectoryMilestone('dig', 'carve')).toBe('m5Survival');
+    expect(classifySharedDirectoryMilestone('orbital', 'launch')).toBe('m6Orbital');
+
+    const { db, raw } = makeSqliteD1();
+    const now = 1_760_000_000_000;
+    const insertOp = raw.prepare(
+      `INSERT INTO world_ops
+         (ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '{}')`,
+    );
+    insertOp.run(
+      'island-three-banded',
+      0,
+      0,
+      'cairn',
+      'place',
+      'c1',
+      'op-m4',
+      'secret-user-1',
+      'human',
+      1,
+      now - 4000,
+    );
+    insertOp.run(
+      'bioluminescent-fjords-01',
+      0,
+      0,
+      'orbital',
+      'launch',
+      'gate-1',
+      'op-m6',
+      'agent:claude:orbital-1',
+      'agent',
+      2,
+      now - 3000,
+    );
+
+    insertOp.run(
+      'redwood-calderas-v1',
+      0,
+      0,
+      'cave',
+      'discover',
+      'cave-1',
+      'op-m3',
+      'secret-user-2',
+      'human',
+      3,
+      now - 2000,
+    );
+
+    const insertEdit = raw.prepare(
+      `INSERT INTO shared_edit_ops
+         (ring_key, chunk_x, chunk_y, chunk_z, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+       VALUES (?, 0, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0, '{}')`,
+    );
+    insertEdit.run(
+      'island-three-banded',
+      'dig',
+      'carve',
+      'shelter-1',
+      'ed-m5',
+      'agent:claude:orbital-1',
+      'agent',
+      4,
+      now - 1000,
+    );
+
+    const env = makeEnv(db, 'dev');
+    const dirRes = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory?limit=10'),
+      env,
+    );
+    expect(dirRes.status).toBe(200);
+    const dirText = await dirRes.text();
+    expect(dirText).not.toContain('secret-user-1');
+    expect(dirText).not.toContain('secret-user-2');
+    expect(dirText).not.toContain('agent:claude:orbital-1');
+    const dirJson = JSON.parse(dirText) as SharedDirectoryResponse;
+    expect(dirJson.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
+    expect(dirJson.milestoneBreakdown).toEqual({
+      m3World: 1,
+      m4Multiplayer: 1,
+      m5Survival: 1,
+      m6Orbital: 1,
+      other: 0,
+    });
+    expect(dirJson.worlds[0]?.ringKey).toBe('island-three-banded');
+    expect(dirJson.worlds[0]?.habitat.stripLabel).toBe('Option B (3L+3W)');
+    expect(dirJson.worlds[1]?.habitat.generator).toBe('redwood-calderas-v1');
+    expect(dirJson.worlds[2]?.habitat.generator).toBe('bioluminescent-fjords-v1');
+
+    const sumRes = await handleAdminWorldSummary(
+      new Request('https://arcward.app/admin/api/world/summary'),
+      env,
+      now,
+    );
+    expect(sumRes.status).toBe(200);
+    const sumJson = (await sumRes.json()) as AdminWorldSummaryResponse;
+    expect(sumJson.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
+    expect(sumJson.milestoneBreakdown).toEqual(dirJson.milestoneBreakdown);
   });
 });
