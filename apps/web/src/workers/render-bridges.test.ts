@@ -118,5 +118,31 @@ describe('workers/render-bridges import.meta.glob auto-discovery (#1494)', () =>
       {},
     );
     expect(fromNullBase).toEqual({});
+
+    // Array modules, array module entries, array baseHooks, and bridges returning arrays are rejected cleanly.
+    expect(
+      collectRenderWorkerBridgeAttachers([
+        { attachRenderBridge: () => ({}) },
+      ] as unknown as Readonly<Record<string, Readonly<Record<string, unknown>>>>),
+    ).toEqual([]);
+    expect(
+      collectRenderWorkerBridgeAttachers({
+        '../array-mod/render-bridge.ts': [] as unknown as Readonly<Record<string, unknown>>,
+      }),
+    ).toEqual([]);
+    const arrayComposed = composeRenderWorkerBridges(scope, [] as unknown as RenderWorkerHooks, {
+      '../01-arr/render-bridge.ts': {
+        attachRenderBridge: () => [] as unknown as RenderWorkerHooks,
+      },
+      '../02-ok/render-bridge.ts': {
+        attachRenderBridge: (_s: unknown, prev: RenderWorkerHooks = {}) => ({
+          ...prev,
+          onInit: () => events.push('after-array:init'),
+        }),
+      },
+    });
+    expect(Array.isArray(arrayComposed)).toBe(false);
+    arrayComposed.onInit?.({} as Parameters<NonNullable<RenderWorkerHooks['onInit']>>[0]);
+    expect(events).toContain('after-array:init');
   });
 });
