@@ -67,11 +67,16 @@ import `@arcward/ui` at runtime. A node test asserts that the two strings are eq
 
 ## Checks
 
-- `@arcward/ui` and `@arcward/web` typecheck and Biome lint pass; `tools/check` passes 17/17.
+- `@arcward/ui` and `@arcward/web` typecheck and Biome lint pass; `tools/check` passes 18/18
+  (including `hud-z-ladder`).
 - Node tests (web perf-profiler, options-drawer and flags; ui options) pass, and `--repeats 10`
   is green.
-- Browser tests and the full `pnpm check` run in the `[chromium-slot]` turn; results are recorded
-  below.
+- Full `pnpm check passed on 5e0165286 in 60 s` (uncached after `origin/main` merge):
+  - `18/18` repo checks (3.1 s)
+  - `@arcward/ui:test:node`: 65/65 files, 322/322 tests
+  - `@arcward/web:test:node`: 270/270 files, 1538/1538 tests
+  - `@arcward/ui:test:browser` (`chromium-isolated`): 53/53 files, 287/287 tests
+  - `@arcward/web:test:browser`: `chromium-isolated` 96/96 files, 256/256 tests (`perf-profiler.browser.test.ts` release-mode `dev: false` 2/2); `vitest.copy` 22/23 files (1 pre-existing skip in `skeleton-shared.browser.test.ts`), 72/74 tests (2 pre-existing skips).
 
 ## Left for later
 
