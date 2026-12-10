@@ -18,5 +18,6 @@ export {
   type OverviewPlantPalette,
   type OverviewPlantPaletteOptions,
   type OverviewPlantSample,
+  resolveOverviewPlantOptionBBandPairs,
   sampleOverviewPlantColorInto,
 } from './index.ts';

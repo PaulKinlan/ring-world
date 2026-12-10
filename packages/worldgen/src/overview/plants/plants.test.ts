@@ -33,6 +33,7 @@ import {
   OVERVIEW_PLANTS_FLAG,
   OVERVIEW_TREE_BARK_WEIGHT,
   OVERVIEW_TREE_CANOPY_GAIN,
+  resolveOverviewPlantOptionBBandPairs,
   sampleOverviewPlantColorInto,
 } from './index.ts';
 
@@ -924,5 +925,116 @@ describe('worldgen-overview-plants', () => {
         ctx.waterLevelM,
       ),
     ).toThrow(RangeError);
+  });
+
+  it('keeps O-Neill Option B 3L+3W window strips & raised steel mullions free of canopy tint', () => {
+    expect(resolveOverviewPlantOptionBBandPairs(undefined)).toBe(0);
+    expect(resolveOverviewPlantOptionBBandPairs({ spec: { ends: 'rim', bands: 6 } })).toBe(0);
+    expect(resolveOverviewPlantOptionBBandPairs({ spec: { ends: 'caps', bands: 1 } })).toBe(0);
+    expect(resolveOverviewPlantOptionBBandPairs({ spec: { ends: 'caps', bands: 6 } })).toBe(3);
+    expect(resolveOverviewPlantOptionBBandPairs({ spec: { ends: 'caps', bands: 3 } })).toBe(3);
+    expect(
+      resolveOverviewPlantOptionBBandPairs({
+        spec: { ends: 'caps', generator: 'oneill-banded-v1' },
+      }),
+    ).toBe(3);
+    expect(resolveOverviewPlantOptionBBandPairs({ optionBBandPairs: 4 })).toBe(4);
+
+    const { ctx, tree, grid, palette } = makeFixture(makeSmallSpec('overview-plants-optb'));
+    const base = generateOverview(ctx, 120, 16);
+    const bandedSpec = {
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+
+    // Force every texel to dry elevated terrain (+4 m, simulating raised Option B mullions & sills)
+    // and ensure dense producer biomass everywhere so any leak onto window bays shows up immediately.
+    const boostedGrid = { ...grid, current: new Uint16Array(grid.current) };
+    const speciesCount = boostedGrid.layout.speciesCount;
+    for (let cell = 0; cell < boostedGrid.layout.cols * boostedGrid.layout.rows; cell++) {
+      for (let s = 0; s < speciesCount; s++) {
+        if (palette.mask[s] === 1) {
+          boostedGrid.current[cell * speciesCount + s] = 45000;
+        }
+      }
+    }
+    const syntheticBase = cloneOverview(base);
+    syntheticBase.heights.fill(ctx.waterLevelM + 4);
+    for (let i = 0; i < syntheticBase.width * syntheticBase.height; i++) {
+      syntheticBase.albedo[i * 4] = 92;
+      syntheticBase.albedo[i * 4 + 1] = 102;
+      syntheticBase.albedo[i * 4 + 2] = 112;
+      syntheticBase.albedo[i * 4 + 3] = 0;
+    }
+
+    // Scalar query: zero canopy cover on window bay / raised mullion (phase = 0.75), positive on land (phase = 0.25).
+    const scratch = new Float32Array(speciesCount);
+    const sample = createOverviewPlantSample();
+    sampleOverviewPlantColorInto(
+      boostedGrid,
+      palette,
+      0.75 / 3,
+      0,
+      ctx.waterLevelM + 4,
+      ctx.waterLevelM,
+      scratch,
+      sample,
+      { spec: bandedSpec },
+    );
+    expect(sample.cover).toBe(0);
+
+    sampleOverviewPlantColorInto(
+      boostedGrid,
+      palette,
+      0.25 / 3,
+      0,
+      ctx.waterLevelM + 4,
+      ctx.waterLevelM,
+      scratch,
+      sample,
+      { spec: bandedSpec },
+    );
+    expect(sample.cover).toBeGreaterThan(0);
+
+    // Band apply: every Option B window/mullion texel stays 100% verbatim while land strips tint.
+    const target = cloneOverview(syntheticBase);
+    const changed = applyOverviewPlants(
+      syntheticBase,
+      target,
+      boostedGrid,
+      palette,
+      ctx.waterLevelM,
+      {
+        spec: bandedSpec,
+      },
+    );
+    expect(changed).toBe(true);
+
+    let landTinted = 0;
+    let windowProtected = 0;
+    for (let y = 0; y < syntheticBase.height; y++) {
+      for (let x = 0; x < syntheticBase.width; x++) {
+        const idx = y * syntheticBase.width + x;
+        const o = idx * 4;
+        const phase = (((x + 0.5) / syntheticBase.width) * 3) % 1;
+        if (phase >= 0.5) {
+          windowProtected++;
+          expect(target.albedo[o]).toBe(92);
+          expect(target.albedo[o + 1]).toBe(102);
+          expect(target.albedo[o + 2]).toBe(112);
+          expect(target.albedo[o + 3]).toBe(0);
+        } else if (
+          target.albedo[o] !== 92 ||
+          target.albedo[o + 1] !== 102 ||
+          target.albedo[o + 2] !== 112
+        ) {
+          landTinted++;
+        }
+      }
+    }
+    expect(windowProtected).toBe(syntheticBase.width * syntheticBase.height * 0.5);
+    expect(landTinted).toBe(syntheticBase.width * syntheticBase.height * 0.5);
+    expect(tree.species.length).toBeGreaterThan(0);
   });
 });

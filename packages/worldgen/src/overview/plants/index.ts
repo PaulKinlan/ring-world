@@ -4,6 +4,7 @@ export {
   createOverviewPlantSample,
   type OverviewPlantBlendOptions,
   type OverviewPlantSample,
+  resolveOverviewPlantOptionBBandPairs,
   sampleOverviewPlantColorInto,
 } from './apply.ts';
 export {
