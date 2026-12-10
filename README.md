@@ -8,6 +8,10 @@ the scale and grandeur of a ring feel real when you stand on it. Survival gamepl
 multiplayer (people joining the same worlds) and travel between rings come later, and
 the architecture leaves room for them from the start.
 
+[![Live WebGPU view in Arcward: sunlit hillside of magenta, violet, and gold forest overlooking a cobalt lake, volumetric clouds, and the towering Ringworld arch curving up across the sky](docs/images/arcward-hero.jpg)](https://arcward.app/r/delvor-furraszen/ba-bil/-2.5,1?look=15,-8&t=0.38)
+
+*Live WebGPU screenshot captured in Chrome (`1600×900`, default settings) overlooking a lake valley on ring `delvor-furraszen` with the ringworld arch rising overhead — [open this view in Arcward](https://arcward.app/r/delvor-furraszen/ba-bil/-2.5,1?look=15,-8&t=0.38).*
+
 **Status (2026-12-10):** M1 "Stand on the ring", M1.5 "It looks right", M1.6 "Something
 to find" and the mobile first slice are done and live at <https://arcward.app>. M2 (digging,
 craft, sound, 3D models) is closing. Next is M3 "The Living Ring", then M4 "Shared Worlds"
