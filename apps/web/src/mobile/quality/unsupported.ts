@@ -47,6 +47,14 @@ export function unsupportedText(
   reason: UnsupportedReason,
   browser: BrowserInfo,
 ): { title: string; body: string; advice: string } {
+  const safeBrowser: BrowserInfo =
+    browser && typeof browser === 'object' && !Array.isArray(browser)
+      ? browser
+      : { android: false, ios: false };
+  const chromeVer =
+    typeof safeBrowser.chrome === 'number' && Number.isFinite(safeBrowser.chrome)
+      ? safeBrowser.chrome
+      : undefined;
   const title =
     reason === 'device-lost' ? 'The graphics stopped working' : 'This browser cannot run Arcward';
   const body =
@@ -59,18 +67,18 @@ export function unsupportedText(
   if (reason === 'device-lost') {
     advice =
       'Close some other tabs or apps and reload. If it keeps happening, try lower quality by adding ?q=low to the link.';
-  } else if (browser.ios) {
+  } else if (safeBrowser.ios) {
     advice =
       'Arcward is built for Chrome on Android first. On an iPhone or iPad, WebGPU depends on the iOS version: try it on an Android phone or a computer with Chrome.';
-  } else if (browser.android) {
+  } else if (safeBrowser.android) {
     advice =
-      browser.chrome !== undefined && browser.chrome < CHROME_ANDROID_MIN
-        ? `Update Chrome: this is Chrome ${browser.chrome}, and WebGPU needs Chrome ${CHROME_ANDROID_MIN} or newer (on Android 12 or newer).`
+      chromeVer !== undefined && chromeVer < CHROME_ANDROID_MIN
+        ? `Update Chrome: this is Chrome ${chromeVer}, and WebGPU needs Chrome ${CHROME_ANDROID_MIN} or newer (on Android 12 or newer).`
         : `Open the link below in Chrome ${CHROME_ANDROID_MIN} or newer on Android 12 or newer.`;
   } else {
     advice =
-      browser.chrome !== undefined && browser.chrome < CHROME_DESKTOP_MIN
-        ? `Update Chrome: this is Chrome ${browser.chrome}, and WebGPU needs Chrome ${CHROME_DESKTOP_MIN} or newer.`
+      chromeVer !== undefined && chromeVer < CHROME_DESKTOP_MIN
+        ? `Update Chrome: this is Chrome ${chromeVer}, and WebGPU needs Chrome ${CHROME_DESKTOP_MIN} or newer.`
         : `Open the link below in Chrome ${CHROME_DESKTOP_MIN} or newer (or Edge) on a computer with a supported graphics card, or in Chrome on Android.`;
   }
   return { title, body, advice };
@@ -86,12 +94,19 @@ export function showUnsupported(
   doc: Document,
   opts: { reason: UnsupportedReason; href: string; browser: BrowserInfo },
 ): () => void {
-  const text = unsupportedText(opts.reason, opts.browser);
-  doc.getElementById(UNSUPPORTED_ID)?.remove();
+  if (!doc || typeof doc.createElement !== 'function') return () => {};
+  const safeOpts: Partial<{ reason: UnsupportedReason; href: string; browser: BrowserInfo }> =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const reason: UnsupportedReason =
+    safeOpts.reason === 'no-adapter' || safeOpts.reason === 'device-lost'
+      ? safeOpts.reason
+      : 'no-webgpu';
+  const text = unsupportedText(reason, safeOpts.browser ?? { android: false, ios: false });
+  doc.getElementById?.(UNSUPPORTED_ID)?.remove();
   const root = doc.createElement('div');
   root.id = UNSUPPORTED_ID;
   root.setAttribute('role', 'alert');
-  root.dataset.reason = opts.reason;
+  root.dataset.reason = reason;
   root.style.cssText = [
     'position:fixed',
     'inset:0',
@@ -120,7 +135,7 @@ export function showUnsupported(
 
   const row = doc.createElement('div');
   row.style.cssText = 'display:flex;gap:0.5rem;max-width:40rem';
-  const href = typeof opts.href === 'string' ? opts.href : '';
+  const href = typeof safeOpts.href === 'string' ? safeOpts.href : '';
   const link = doc.createElement('input');
   link.type = 'text';
   link.readOnly = true;

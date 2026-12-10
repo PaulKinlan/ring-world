@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { MOBILE_SHELL_CSS } from '../shell.ts';
 import { createResolutionGovernor, type ScaleChange } from './governor.ts';
+import { showUnsupported, unsupportedText } from './unsupported.ts';
 
 /** The p95 of a list of intervals. */
 function p95(xs: number[]): number {
@@ -287,5 +289,25 @@ describe('createResolutionGovernor', () => {
     t = 5_000;
     expect(g.observe(1e308, 2500)).toBe(1.1);
     expect(Number.isFinite(changes.at(-1)?.p95 ?? Number.NaN)).toBe(true);
+  });
+
+  it('guards array/null governor & unsupported options and exports Clean View + forced-colors mobile shell CSS', () => {
+    const g = createResolutionGovernor([] as never);
+    expect(g.scale).toBe(0.5);
+    expect(g.observe(30, 3000)).toBeUndefined();
+
+    const text = unsupportedText('no-webgpu', [] as never);
+    expect(text.title).toContain('Arcward');
+    expect(() => showUnsupported(null as never, [] as never)()).not.toThrow();
+
+    expect(MOBILE_SHELL_CSS).not.toContain('!important');
+    expect(MOBILE_SHELL_CSS).toContain('html.aw-clean .aw-mobile-hint');
+    expect(MOBILE_SHELL_CSS).toContain('body.aw-clean .aw-mobile-hint');
+    expect(MOBILE_SHELL_CSS).toContain('.aw-clean .aw-mobile-hint');
+    expect(MOBILE_SHELL_CSS).toContain('.aw-ui.aw-clean .aw-mobile-hint');
+    expect(MOBILE_SHELL_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-mobile-hint');
+    expect(MOBILE_SHELL_CSS).toContain('.aw-mobile-full:focus-visible');
+    expect(MOBILE_SHELL_CSS).toContain('@media (forced-colors: active)');
+    expect(MOBILE_SHELL_CSS).toContain('forced-color-adjust: auto;');
   });
 });

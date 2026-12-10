@@ -51,20 +51,42 @@ export interface TierState {
   dispose(): void;
 }
 
+function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
+}
+
+function safeObsEvent(name: string, fields: Record<string, unknown>): void {
+  try {
+    obs.event(name, fields);
+  } catch {
+    // Isolate telemetry failures.
+  }
+}
+
 /** Reads the environment from the browser. */
 export function browserTierEnv(
   search: string,
   flags: ReadonlySet<string>,
   opts: AppOptions,
 ): TierEnv {
-  const scale = new URLSearchParams(search).get('scale');
+  const safeSearch = typeof search === 'string' ? search : '';
+  const safeOpts: Partial<AppOptions> =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const scale = new URLSearchParams(safeSearch).get('scale');
   const nav = globalThis.navigator as Navigator | undefined;
+  let coarsePointer = false;
+  try {
+    coarsePointer = globalThis.matchMedia?.('(pointer: coarse)')?.matches === true;
+  } catch {
+    coarsePointer = false;
+  }
   return {
-    coarsePointer: globalThis.matchMedia?.('(pointer: coarse)').matches === true,
-    forced: flags.has('mobile-quality-tier'),
+    coarsePointer,
+    forced: flags instanceof Set ? flags.has('mobile-quality-tier') : false,
     fixedScale: scale === 'fixed',
-    hasWebGPU: opts.hasWebGPU ?? (nav !== undefined && 'gpu' in nav),
-    search,
+    hasWebGPU: safeOpts.hasWebGPU ?? (nav !== undefined && 'gpu' in nav),
+    search: safeSearch,
     href: globalThis.location?.href ?? '',
     userAgent: nav?.userAgent ?? '',
     doc: document,
@@ -89,13 +111,20 @@ export function configureTier(boot: AppOptions, env: TierEnv): TierState | undef
     const w = inner(kind, index);
     if (kind === 'render' && !disposed) {
       const onMessage = (ev: MessageEvent) => {
-        const m = ev.data as { type?: unknown; reason?: unknown } | null;
-        if (m?.type !== 'fatal' || typeof m.reason !== 'string') return;
-        const reason = classifyFatal(m.reason);
-        if (reason) unsupported(reason, m.reason);
+        const m = ev?.data;
+        if (!m || typeof m !== 'object' || Array.isArray(m)) return;
+        const type = ownProp(m, 'type');
+        const rawReason = ownProp(m, 'reason');
+        if (type !== 'fatal' || typeof rawReason !== 'string') return;
+        const reason = classifyFatal(rawReason);
+        if (reason) unsupported(reason, rawReason);
       };
-      w.addEventListener('message', onMessage);
-      workerOff.push(() => w.removeEventListener('message', onMessage));
+      try {
+        w.addEventListener('message', onMessage);
+        workerOff.push(() => w.removeEventListener('message', onMessage));
+      } catch {
+        // Isolate non-standard worker mocks.
+      }
     }
     return w;
   };
@@ -138,7 +167,7 @@ export function configureTier(boot: AppOptions, env: TierEnv): TierState | undef
       href: env.href,
       browser: browserInfo(env.userAgent),
     });
-    obs.event('quality.unsupported', detail ? { reason, detail } : { reason });
+    safeObsEvent('quality.unsupported', detail ? { reason, detail } : { reason });
   };
 
   boot.workers = wrappedWorkers;
@@ -146,7 +175,7 @@ export function configureTier(boot: AppOptions, env: TierEnv): TierState | undef
   // startApp runs synchronously after this and starts the obs hub first; report after it.
   (env.later ?? queueMicrotask)(() => {
     if (disposed) return;
-    obs.event('quality.start', {
+    safeObsEvent('quality.start', {
       quality: boot.quality ?? start.quality,
       reason: start.reason,
       coarse: env.coarsePointer,
@@ -206,7 +235,7 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
       } catch {
         // Isolate transient canvas/render-worker send errors during scale updates.
       }
-      obs.event('quality.scale', {
+      safeObsEvent('quality.scale', {
         from: c.from,
         to: c.to,
         reason: c.reason,
@@ -220,33 +249,51 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
     write(records: readonly ObsRecord[]) {
       if (stopped || state.unsupported || !Array.isArray(records)) return;
       for (const r of records) {
-        if (r?.k !== 'hist' || r.n !== FRAME_INTERVAL_METRIC || r.th !== 'render') continue;
+        if (
+          !r ||
+          typeof r !== 'object' ||
+          Array.isArray(r) ||
+          ownProp(r, 'k') !== 'hist' ||
+          ownProp(r, 'n') !== FRAME_INTERVAL_METRIC ||
+          ownProp(r, 'th') !== 'render'
+        ) {
+          continue;
+        }
         // The ceiling follows quality and devicePixelRatio (zoom, moving to another screen).
         const max = ceiling();
         if (max !== governor.maxScale) governor.setMaxScale(max);
-        if (!Number.isFinite(r.t)) continue;
+        const t = ownProp<number>(r, 't');
+        const count = ownProp<number>(r, 'count');
+        const p95 = ownProp<number>(r, 'p95');
+        if (typeof t !== 'number' || !Number.isFinite(t)) continue;
         // The first window after start (or after a pause) holds shader compiles and tile
         // loads, not the steady frame rate: it only starts the clock.
         if (lastT === undefined) {
-          lastT = r.t;
+          lastT = t;
           continue;
         }
-        const span = r.t - lastT;
-        lastT = r.t;
+        const span = t - lastT;
+        lastT = t;
         if (
           !Number.isFinite(span) ||
           span <= 0 ||
-          !Number.isFinite(r.count) ||
-          r.count < MIN_WINDOW_FRAMES
+          typeof count !== 'number' ||
+          !Number.isFinite(count) ||
+          count < MIN_WINDOW_FRAMES ||
+          typeof p95 !== 'number'
         ) {
           governor.reset();
           continue;
         }
-        governor.observe(r.p95, Math.min(span, 2 * INTERVAL_WINDOW_MS));
+        governor.observe(p95, Math.min(span, 2 * INTERVAL_WINDOW_MS));
       }
     },
   };
-  app.hub.addSink(sink);
+  try {
+    app.hub.addSink(sink);
+  } catch {
+    // Isolate sink registration errors.
+  }
 
   const onVisibility = (): void => {
     if (env.doc.visibilityState === 'hidden') {
@@ -254,13 +301,17 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
       lastT = undefined;
     }
   };
-  env.doc.addEventListener('visibilitychange', onVisibility);
+  try {
+    env.doc?.addEventListener?.('visibilitychange', onVisibility);
+  } catch {
+    // Isolate non-standard document mocks.
+  }
 
   // The display's refresh interval, from main-thread frames: on a 60 Hz screen 16.7 ms is
   // as fast as frames come, so the governor needs it to tell "on time" from "slow".
   const raf = globalThis.requestAnimationFrame;
   let rafId: number | undefined;
-  if (raf) {
+  if (typeof raf === 'function') {
     const times: number[] = [];
     const tick = (t: number): void => {
       rafId = undefined;
@@ -273,7 +324,7 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
       const intervals = times.slice(1).map((x, i) => x - (times[i] as number));
       const refreshMs = refreshFromIntervals(intervals);
       governor.setRefreshMs(refreshMs);
-      obs.event('quality.refresh', {
+      safeObsEvent('quality.refresh', {
         ms: refreshMs === undefined ? -1 : Math.round(refreshMs * 100) / 100,
       });
     };

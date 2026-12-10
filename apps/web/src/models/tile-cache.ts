@@ -32,6 +32,8 @@ export interface ModelSiteTileCacheOptions {
 }
 
 const DEFAULT_MAX_TILES = 128;
+export const MAX_MODEL_SITE_TILES = 1024;
+export const MAX_MODEL_SITE_RADIUS_M = 8192;
 const MAX_TILE_LEVEL = 8;
 
 function defaultNowMs(): number {
@@ -47,22 +49,32 @@ function sanitizeTileLevel(value: number | undefined): number {
 
 function sanitizeMaxTiles(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return DEFAULT_MAX_TILES;
-  return Math.max(1, Math.floor(value));
+  return Math.max(1, Math.min(MAX_MODEL_SITE_TILES, Math.floor(value)));
 }
 
 function sanitizeRadiusM(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return MODELS_DRAW_DISTANCE_M;
-  return Math.max(64, value);
+  return Math.max(64, Math.min(MAX_MODEL_SITE_RADIUS_M, value));
 }
 
 function isFiniteCamera(camera: RingPos | null | undefined): camera is RingPos {
   return (
     camera != null &&
+    typeof camera === 'object' &&
+    !Array.isArray(camera) &&
     Number.isFinite(camera.ts0) &&
     Number.isFinite(camera.s) &&
     Number.isFinite(camera.u) &&
     Number.isFinite(camera.h)
   );
+}
+
+function safeObsError(err: unknown, fields: Record<string, unknown>): void {
+  try {
+    obs.error(err, fields);
+  } catch {
+    // Isolate telemetry failures.
+  }
 }
 
 /**
@@ -84,11 +96,13 @@ export class ModelSiteTileCache {
   readonly #visited = new Set<string>();
 
   constructor(query: ModelSiteQueryFn, opts: ModelSiteTileCacheOptions = {}) {
+    const safeOpts: ModelSiteTileCacheOptions =
+      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
     this.#query = query;
-    this.#tileLevel = sanitizeTileLevel(opts.tileLevel);
-    this.#maxTiles = sanitizeMaxTiles(opts.maxTiles);
-    this.#radiusM = sanitizeRadiusM(opts.radiusM);
-    this.#nowMs = typeof opts.nowMs === 'function' ? opts.nowMs : defaultNowMs;
+    this.#tileLevel = sanitizeTileLevel(safeOpts.tileLevel);
+    this.#maxTiles = sanitizeMaxTiles(safeOpts.maxTiles);
+    this.#radiusM = sanitizeRadiusM(safeOpts.radiusM);
+    this.#nowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : defaultNowMs;
   }
 
   /** Number of currently cached tiles for the active ring. */
@@ -111,8 +125,10 @@ export class ModelSiteTileCache {
    */
   collectNear(spec: RingSpec, camera: RingPos): readonly ModelSite[] {
     if (
+      typeof this.#query !== 'function' ||
       !spec ||
       typeof spec !== 'object' ||
+      Array.isArray(spec) ||
       !Number.isFinite(spec.circumferenceM) ||
       spec.circumferenceM <= 0 ||
       !Number.isFinite(spec.widthM) ||
@@ -175,7 +191,7 @@ export class ModelSiteTileCache {
     try {
       rk = ringKey(spec);
     } catch (err) {
-      obs.error(err, { kind: 'models.ringKey' });
+      safeObsError(err, { kind: 'models.ringKey' });
       return null;
     }
     if (this.#activeSpec === spec && this.#activeRingKey === rk && this.#activeCtx) {
@@ -188,7 +204,7 @@ export class ModelSiteTileCache {
       this.#activeCtx = ringContext(spec);
     } catch (err) {
       this.#activeCtx = null;
-      obs.error(err, { kind: 'models.ringContext' });
+      safeObsError(err, { kind: 'models.ringContext' });
     }
     return this.#activeCtx;
   }
@@ -207,11 +223,15 @@ export class ModelSiteTileCache {
     try {
       generated = this.#query(ctx, key);
     } catch (err) {
-      obs.error(err, { kind: 'models.tileQuery', tile: id });
+      safeObsError(err, { kind: 'models.tileQuery', tile: id });
       return null;
     }
     const elapsedMs = Math.max(0, this.#safeNowMs() - t0);
-    obs.hist('modelSitesMs').add(elapsedMs);
+    try {
+      obs.hist('modelSitesMs').add(elapsedMs);
+    } catch {
+      // Isolate telemetry failures.
+    }
 
     this.#tiles.set(id, generated);
     while (this.#tiles.size > this.#maxTiles) {

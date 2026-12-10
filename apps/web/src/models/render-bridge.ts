@@ -62,13 +62,35 @@ export interface ModelsSender {
 
 const EMPTY_PACKED = new Float32Array(0);
 const EXTERNAL_CRAFT_TIERS: readonly CraftTier[] = ['flycycle', 'ship'];
+export const MAX_MODELS_RING_KEY_CHARS = 256;
+
+function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
+}
+
+function isValidRingKey(raw: unknown): raw is RingKey {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_MODELS_RING_KEY_CHARS;
+}
+
+function safeObsError(err: unknown, fields: Record<string, unknown>): void {
+  try {
+    obs.error(err, fields);
+  } catch {
+    // Isolate telemetry failures.
+  }
+}
 
 const takesModels = (pass: RenderPass): pass is RenderPass & ModelsPassTaker =>
+  pass != null &&
+  typeof pass === 'object' &&
   typeof (pass as Partial<ModelsPassTaker>).setInstances === 'function';
 
 const takesExternalCraftModel = (
   pass: RenderPass,
 ): pass is RenderPass & CraftExternalModelPassTaker =>
+  pass != null &&
+  typeof pass === 'object' &&
   typeof (pass as Partial<CraftExternalModelPassTaker>).setExternalModelTier === 'function';
 
 function clampSafeCount(count: number, packedLength: number): number {
@@ -79,16 +101,26 @@ function clampSafeCount(count: number, packedLength: number): number {
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
-  if (!spec || typeof spec !== 'object') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
-    return ringKey(spec);
+    const rk = ringKey(spec);
+    return isValidRingKey(rk) ? rk : null;
   } catch {
     return null;
   }
 }
 
 function manifestHasCraftTier(manifest: ModelManifest | null, tier: CraftTier): boolean {
-  if (!manifest || !Array.isArray(manifest.models)) return false;
+  if (
+    !manifest ||
+    typeof manifest !== 'object' ||
+    Array.isArray(manifest) ||
+    !Array.isArray(manifest.models) ||
+    typeof tier !== 'string' ||
+    !Object.hasOwn(CRAFT_MODEL_IDS, tier)
+  ) {
+    return false;
+  }
   const wantedId = CRAFT_MODEL_IDS[tier];
   if (!wantedId) return false;
   for (let i = 0; i < manifest.models.length; i++) {
@@ -100,10 +132,9 @@ function manifestHasCraftTier(manifest: ModelManifest | null, tier: CraftTier): 
 
 /** Type guard for the private pre/post-init models MessagePort handoff message. */
 export function isModelsPortMessage(value: unknown): value is ModelsPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
-  const rec = value as Record<string, unknown>;
-  if (rec.__arcwardModelsPort !== true) return false;
-  const port = rec.port;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (ownProp(value, '__arcwardModelsPort') !== true) return false;
+  const port = ownProp(value, 'port');
   return (
     typeof port === 'object' &&
     port !== null &&
@@ -113,14 +144,16 @@ export function isModelsPortMessage(value: unknown): value is ModelsPortMessage 
 
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
 export function createModelsSender(port: MessagePort): ModelsSender {
+  const safePort =
+    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
   let closed = false;
   const post = (payload: ModelsPortPayload, transfer?: Transferable[]): void => {
-    if (closed) return;
+    if (closed || !safePort) return;
     try {
       if (transfer && transfer.length > 0) {
-        port.postMessage(payload, transfer);
+        safePort.postMessage(payload, transfer);
       } else {
-        port.postMessage(payload);
+        safePort.postMessage(payload);
       }
     } catch {
       // Ignore postMessage failures after worker teardown or port closure.
@@ -129,9 +162,11 @@ export function createModelsSender(port: MessagePort): ModelsSender {
 
   return {
     setManifest(manifest: ModelManifest, baseUrl: string): void {
+      if (!manifest || typeof manifest !== 'object' || typeof baseUrl !== 'string') return;
       post({ type: 'setManifest', manifest, baseUrl });
     },
     sendInstances(rk: RingKey, packed: Float32Array, count: number): void {
+      if (!isValidRingKey(rk)) return;
       if (!(packed instanceof Float32Array)) {
         post({ type: 'setInstances', ringKey: rk, packed: new Float32Array(0), count: 0 });
         return;
@@ -147,13 +182,13 @@ export function createModelsSender(port: MessagePort): ModelsSender {
       post({ type: 'setInstances', ringKey: rk, packed: copy, count: safeCount }, [copy.buffer]);
     },
     clear(rk?: RingKey): void {
-      post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
+      post(isValidRingKey(rk) ? { type: 'clear', ringKey: rk } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        safePort?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -195,7 +230,7 @@ export function attachModelsRenderBridge(
         try {
           taker.setExternalModelTier(tier, active);
         } catch (err) {
-          obs.error(err, { kind: 'render.models.craftExternalTier', tier });
+          safeObsError(err, { kind: 'render.models.craftExternalTier', tier });
         }
       }
     }
@@ -208,7 +243,7 @@ export function attachModelsRenderBridge(
       try {
         taker.setManifest(manifest, { baseUrl });
       } catch (err) {
-        obs.error(err, { kind: 'render.models.manifest' });
+        safeObsError(err, { kind: 'render.models.manifest' });
       }
     }
   };
@@ -220,7 +255,7 @@ export function attachModelsRenderBridge(
       try {
         taker.setInstances(packed, count);
       } catch (err) {
-        obs.error(err, { kind: 'render.models.setInstances' });
+        safeObsError(err, { kind: 'render.models.setInstances' });
       }
     }
   };
@@ -239,10 +274,12 @@ export function attachModelsRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<ModelsPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
-    if (data.type === 'clear') {
-      if (data.ringKey === undefined) {
+    const data = ev?.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+    const type = ownProp(data, 'type');
+    if (type === 'clear') {
+      const rk = ownProp(data, 'ringKey');
+      if (rk === undefined) {
         // Unscoped clear arrives on models teardown: reset both cached instances and manifest so
         // any CraftPass restores its procedural 2D craft silhouette.
         latestBatch = null;
@@ -251,30 +288,41 @@ export function attachModelsRenderBridge(
         syncCraftExternalModelTiers();
         return;
       }
-      if (latestBatch?.ringKey === data.ringKey) {
+      if (!isValidRingKey(rk)) return;
+      if (latestBatch?.ringKey === rk) {
         latestBatch = null;
       }
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
+      if (activeRingKey === null || rk === activeRingKey) {
         pushInstancesToTakers(EMPTY_PACKED, 0);
       }
       return;
     }
-    if (data.type === 'setManifest' && data.manifest && typeof data.baseUrl === 'string') {
-      latestManifest = { manifest: data.manifest, baseUrl: data.baseUrl };
-      pushManifestToTakers(data.manifest, data.baseUrl);
-      syncCraftExternalModelTiers();
+    if (type === 'setManifest') {
+      const manifestVal = ownProp<ModelManifest>(data, 'manifest');
+      const baseUrlVal = ownProp(data, 'baseUrl');
+      if (
+        manifestVal &&
+        typeof manifestVal === 'object' &&
+        !Array.isArray(manifestVal) &&
+        Array.isArray(manifestVal.models) &&
+        typeof baseUrlVal === 'string'
+      ) {
+        latestManifest = { manifest: manifestVal, baseUrl: baseUrlVal };
+        pushManifestToTakers(manifestVal, baseUrlVal);
+        syncCraftExternalModelTiers();
+      }
       return;
     }
-    if (
-      data.type === 'setInstances' &&
-      typeof data.ringKey === 'string' &&
-      data.packed instanceof Float32Array &&
-      typeof data.count === 'number'
-    ) {
-      const safeCount = clampSafeCount(data.count, data.packed.length);
-      latestBatch = { ringKey: data.ringKey, packed: data.packed, count: safeCount };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
-        pushInstancesToTakers(data.packed, safeCount);
+    if (type === 'setInstances') {
+      const rk = ownProp(data, 'ringKey');
+      const packed = ownProp(data, 'packed');
+      const count = ownProp(data, 'count');
+      if (isValidRingKey(rk) && packed instanceof Float32Array && typeof count === 'number') {
+        const safeCount = clampSafeCount(count, packed.length);
+        latestBatch = { ringKey: rk, packed, count: safeCount };
+        if (activeRingKey === null || rk === activeRingKey) {
+          pushInstancesToTakers(packed, safeCount);
+        }
       }
     }
   };
@@ -288,28 +336,39 @@ export function attachModelsRenderBridge(
         // Ignore teardown listener removal errors on closed ports.
       }
       try {
-        activePort.close();
+        activePort.close?.();
       } catch {
         // Ignore close errors on already-closed ports.
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
     try {
+      port.addEventListener('message', onPortMessage);
       port.start?.();
     } catch {
-      // Ignore start errors on non-standard ports.
+      // Ignore start/bind errors on non-standard ports.
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isModelsPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (!isModelsPortMessage(ev?.data)) return;
+      bindPort(ev.data.port);
+    });
+  } catch {
+    // Isolate partial worker scopes.
+  }
+
+  const safeBase =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeBase.onInit?.(init);
+      } catch {
+        // Isolate chained hook errors.
+      }
     },
     onRing(spec: RingSpec) {
       const nextKey = safeRingKey(spec);
@@ -320,7 +379,11 @@ export function attachModelsRenderBridge(
           replayActive();
         }
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeBase.onRing?.(spec);
+      } catch {
+        // Isolate chained hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
       const nextKey = safeRingKey(ring);
@@ -331,7 +394,11 @@ export function attachModelsRenderBridge(
       takers = safePasses.filter(takesModels);
       craftTakers = safePasses.filter(takesExternalCraftModel);
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeBase.onPasses?.(passes, ring);
+      } catch {
+        // Isolate chained hook errors.
+      }
     },
   };
 }
