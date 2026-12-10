@@ -13,7 +13,12 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { type FrameHookPass, HIFI_FLAG, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  type FrameHookPass,
+  HIFI_FLAG,
+  type HifiFrameContext,
+  prepassCanEncode,
+} from '../frame/hifi-hooks.ts';
 
 export const flag = HIFI_FLAG;
 
@@ -109,28 +114,29 @@ export class PrepassPass implements RenderPass {
     this.#lastWaterDrawers = 0;
     if (this.#destroyed) return;
     const ctx = baseCtx as HifiFrameContext;
-    const views = ctx.targets?.views;
-    const normalView = views?.normalRoughness;
-    const motionView = views?.motion;
-    if (
-      !normalView ||
-      !motionView ||
-      !ctx.depthView ||
-      !ctx.encoder ||
-      typeof ctx.encoder.beginRenderPass !== 'function'
-    ) {
-      return;
-    }
+    if (!prepassCanEncode(ctx)) return;
+    // prepassCanEncode() guarantees targets.views with normalRoughness/motion, depthView and encoder.
+    const views = ctx.targets?.views as NonNullable<
+      NonNullable<HifiFrameContext['targets']>['views']
+    >;
+    const normalView = views.normalRoughness as GPUTextureView;
+    const motionView = views.motion as GPUTextureView;
 
     const passes = ctx.passes;
     const count = passes ? passes.length : 0;
 
     // 0. Allow compute-driven passes (e.g. groundcover scatter/cull) to prepare indirect args
-    // before the shared opaque GPURenderPassEncoder locks ctx.encoder.
-    for (let i = 0; i < count; i++) {
-      const p = passes?.[i] as FrameHookPass | undefined;
-      if (p && p !== this && p.preparePrepass) {
-        p.preparePrepass(ctx);
+    // before the shared opaque GPURenderPassEncoder locks ctx.encoder. `Renderer` normally runs
+    // these hooks itself in each owning pass's GpuTimer segment and stamps
+    // `prepassPreparedSeq`; only standalone callers (workbenches, tests) reach this loop (#4730).
+    const preparedByRenderer =
+      ctx.frameSeq !== undefined && ctx.prepassPreparedSeq === ctx.frameSeq;
+    if (!preparedByRenderer) {
+      for (let i = 0; i < count; i++) {
+        const p = passes?.[i] as FrameHookPass | undefined;
+        if (p && p !== this && p.preparePrepass) {
+          p.preparePrepass(ctx);
+        }
       }
     }
 

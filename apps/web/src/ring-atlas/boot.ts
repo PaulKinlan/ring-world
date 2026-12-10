@@ -60,7 +60,7 @@ export const ATLAS_CSS = `
   left: 50%;
   transform: translateX(-50%);
   max-width: calc(100vw - 24px);
-  z-index: 14;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   appearance: none;
   border: 1px solid rgba(148, 163, 184, 0.45);
   border-radius: 999px;

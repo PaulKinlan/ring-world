@@ -415,6 +415,42 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     expect(contSnap.cylinderStrips.length).toBe(0);
   });
 
+  it('starts collapsed to the trigger pill by default so the card never covers the canvas at boot (#4739)', () => {
+    const fake = makeFakeApp(makeRingSpec({ ends: 'rim' }));
+    const dom = makeStubDom();
+    const ctrl = attachRingMinimap(fake.app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      refreshMs: 10000,
+    });
+    const card = dom.createdNodes.find((n) => n.className === 'aw-rm-card');
+    const trigger = dom.createdNodes.find((n) => n.className === 'aw-rm-trigger');
+
+    expect(ctrl.open).toBe(false);
+    expect(card?.hidden).toBe(true);
+    expect(trigger?.attrs['aria-expanded']).toBe('false');
+    // The snapshot is still computed while collapsed, so opening shows live data immediately.
+    expect(ctrl.snapshot?.mode).toBe('orbital');
+
+    // Alt+Shift+5 opens the card; an explicit `startOpen: true` still opens at boot.
+    dom.win.dispatchKey({ code: 'Digit5', altKey: true, shiftKey: true });
+    expect(ctrl.open).toBe(true);
+    expect(card?.hidden).toBe(false);
+    expect(trigger?.attrs['aria-expanded']).toBe('true');
+    ctrl.stop();
+
+    const dom2 = makeStubDom();
+    const opened = attachRingMinimap(makeFakeApp(makeRingSpec({ ends: 'rim' })).app, {
+      doc: dom2.doc as unknown as Document,
+      win: dom2.win as unknown as Window,
+      refreshMs: 10000,
+      startOpen: true,
+    });
+    expect(opened.open).toBe(true);
+    expect(dom2.createdNodes.find((n) => n.className === 'aw-rm-card')?.hidden).toBe(false);
+    opened.stop();
+  });
+
   it('reacts to onRingChange, enforces collision-free Alt+Shift+5 guards, capture-phase Escape & #5106 CSS hygiene', () => {
     const openSpec = makeRingSpec({ ends: 'rim' });
     const cylSpec = makeRingSpec({
@@ -429,6 +465,7 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     const dom = makeStubDom();
 
     const ctrl = attachRingMinimap(fake.app, {
+      startOpen: true,
       doc: dom.doc as unknown as Document,
       win: dom.win as unknown as Window,
       refreshMs: 10000,
@@ -561,6 +598,7 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     const fake = makeFakeApp(defaultGenSpec);
     const dom = makeStubDom();
     const ctrl = attachRingMinimap(fake.app, {
+      startOpen: true,
       doc: dom.doc as unknown as Document,
       win: dom.win as unknown as Window,
       refreshMs: 10000,
@@ -964,6 +1002,7 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
       }),
     } as unknown as App;
     const ctrl = attachRingMinimap(app, {
+      startOpen: true,
       doc: dom.doc as unknown as Document,
       win: {
         location: {
@@ -1107,6 +1146,7 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     const fake = makeFakeApp(openSpec);
     const dom = makeStubDom();
     const ctrl = attachRingMinimap(fake.app, {
+      startOpen: true,
       doc: dom.doc as unknown as Document,
       win: dom.win as unknown as Window,
       refreshMs: 60_000,
