@@ -497,6 +497,18 @@ export function attachModels(
     // Isolate initial camera read failures.
   }
 
+  // Start site-worker initialization + initial tile queries concurrently with manifest.json fetch
+  // so cold worker startup does not serialize behind network I/O.
+  if (!fallbackReady && activeSpec) {
+    const initialCam = currentCamera();
+    if (initialCam) {
+      const probe = cache.collectCachedAndMissing(activeSpec, initialCam.pos);
+      if (probe.missing.length > 0) {
+        dispatchMissingToWorker(activeSpec, activeRingKey, probe.missing);
+      }
+    }
+  }
+
   const loadManifestFn =
     typeof safeOpts.fetchManifest === 'function' ? safeOpts.fetchManifest : defaultFetchManifest;
   const ready = Promise.resolve()
