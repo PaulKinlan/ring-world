@@ -508,9 +508,18 @@ describe('render-atmosphere LUT transmittance & sky-pass match (< 1%)', () => {
     expect(
       selectAtmosPipelineKey(1, 0.001, 29_400, 0.999, Math.fround(0.16), Math.fround(1e-5)),
     ).toBe(atmosPipelineKey(1, 2, true));
-    // Above/outside slab collapses near-slab axes into one key.
+    // Above/outside slab collapses near-slab axes and specializes ATMOS_LIGHT_KIND (0/1/2/3).
     expect(selectAtmosPipelineKey(0, 0.001, -20_000, 0.998, Math.fround(0.01), 1)).toBe(
       atmosPipelineKey(2, 2, true),
+    );
+    expect(selectAtmosPipelineKey(0, 0.001, -20_000, 0.998, Math.fround(0.01), 1, 0)).toBe(
+      atmosPipelineKey(2, 2, true, 0),
+    );
+    expect(selectAtmosPipelineKey(0, 0.001, -20_000, 0.998, Math.fround(0.01), 1, 1)).toBe(
+      atmosPipelineKey(2, 2, true, 1),
+    );
+    expect(selectAtmosPipelineKey(0, 0.001, -20_000, 0.998, Math.fround(0.01), 1, 2)).toBe(
+      atmosPipelineKey(2, 2, true, 2),
     );
     // Degenerate microscopic ring (airOverR >= 0.99) collapses to the precompiled dynamic key.
     expect(selectAtmosPipelineKey(1, 0.995, 100, 0.5, Math.fround(0.16), 1)).toBe(
@@ -524,18 +533,21 @@ describe('render-atmosphere LUT transmittance & sky-pass match (< 1%)', () => {
           for (const rc of [0, 0.999]) {
             for (const tau of [0.01, 0.16]) {
               for (const skyLight of [0, Math.fround(1e-5), 0.5]) {
-                expect(
-                  precompiled.has(
-                    selectAtmosPipelineKey(
-                      inside,
-                      airOverR,
-                      airMinusH,
-                      rc,
-                      Math.fround(tau),
-                      skyLight,
+                for (const lightKind of [0, 1, 2, 3] as const) {
+                  expect(
+                    precompiled.has(
+                      selectAtmosPipelineKey(
+                        inside,
+                        airOverR,
+                        airMinusH,
+                        rc,
+                        Math.fround(tau),
+                        skyLight,
+                        lightKind,
+                      ),
                     ),
-                  ),
-                ).toBe(true);
+                  ).toBe(true);
+                }
               }
             }
           }
