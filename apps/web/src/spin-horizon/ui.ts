@@ -248,7 +248,7 @@ export function createSpinHorizonUi(opts: SpinHorizonUiOptions = {}): SpinHorizo
   const closeBtn = el(doc, 'button', 'aw-sh-btn', '×');
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', 'Close Spin Horizon (Alt+Shift+H)');
-  closeBtn.addEventListener('click', () => opts.onRequestClose?.());
+  closeBtn.addEventListener('click', () => safeOpts.onRequestClose?.());
   head.append(title, regimeBadge, closeBtn);
   root.appendChild(head);
 
@@ -264,7 +264,7 @@ export function createSpinHorizonUi(opts: SpinHorizonUiOptions = {}): SpinHorizo
     const btn = el(doc, 'button', 'aw-sh-btn', label);
     btn.type = 'button';
     btn.setAttribute('aria-pressed', id === 'live' ? 'true' : 'false');
-    btn.addEventListener('click', () => opts.onSelectPreset?.(id));
+    btn.addEventListener('click', () => safeOpts.onSelectPreset?.(id));
     presetsRow.appendChild(btn);
     presetBtns.set(id, btn);
   }
@@ -375,7 +375,7 @@ export function createSpinHorizonUi(opts: SpinHorizonUiOptions = {}): SpinHorizo
   };
   root.addEventListener('keydown', onRootKeyDown);
 
-  const mountTarget = opts.container ?? doc.body ?? doc.documentElement;
+  const mountTarget = safeOpts.container ?? doc.body ?? doc.documentElement;
   mountTarget?.appendChild(root);
 
   let visible = false;

@@ -242,7 +242,7 @@ export function createRimScannerUi(opts: RimScannerUiOptions = {}): RimScannerUi
   const closeBtn = el(doc, 'button', 'aw-rs-btn', '×');
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', 'Close Rim Scanner (Alt+Shift+I)');
-  closeBtn.addEventListener('click', () => opts.onRequestClose?.());
+  closeBtn.addEventListener('click', () => safeOpts.onRequestClose?.());
   head.append(title, crestBadge, closeBtn);
   root.appendChild(head);
 
@@ -258,7 +258,7 @@ export function createRimScannerUi(opts: RimScannerUiOptions = {}): RimScannerUi
     const btn = el(doc, 'button', 'aw-rs-btn', label);
     btn.type = 'button';
     btn.setAttribute('aria-pressed', id === 'live' ? 'true' : 'false');
-    btn.addEventListener('click', () => opts.onSelectPreset?.(id));
+    btn.addEventListener('click', () => safeOpts.onSelectPreset?.(id));
     presetsRow.appendChild(btn);
     presetBtns.set(id, btn);
   }
@@ -270,7 +270,7 @@ export function createRimScannerUi(opts: RimScannerUiOptions = {}): RimScannerUi
     const btn = el(doc, 'button', 'aw-rs-btn', `${Math.round(rM / 1000)} km`);
     btn.type = 'button';
     btn.setAttribute('aria-pressed', rM === 25_000 ? 'true' : 'false');
-    btn.addEventListener('click', () => opts.onSelectRangeM?.(rM));
+    btn.addEventListener('click', () => safeOpts.onSelectRangeM?.(rM));
     rangesRow.appendChild(btn);
     rangeBtns.set(rM, btn);
   }
@@ -349,7 +349,7 @@ export function createRimScannerUi(opts: RimScannerUiOptions = {}): RimScannerUi
   };
   root.addEventListener('keydown', onRootKeyDown);
 
-  const mountTarget = opts.container ?? doc.body ?? doc.documentElement;
+  const mountTarget = safeOpts.container ?? doc.body ?? doc.documentElement;
   mountTarget?.appendChild(root);
 
   let visible = false;
