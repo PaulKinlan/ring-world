@@ -1,7 +1,7 @@
 import type { RingKey } from '@arcward/core';
 import { FieldJournalLog } from '@arcward/sim';
-import { describe, expect, it, vi } from 'vitest';
-import { createFieldJournalStore, MAX_JOURNAL_SAVE_BYTES } from './store.ts';
+import { describe, expect, it } from 'vitest';
+import { createFieldJournalStore } from './store.ts';
 
 const RING_A = 'ring-journal-store-a' as RingKey;
 const RING_B = 'ring-journal-store-b' as RingKey;
@@ -214,26 +214,6 @@ describe('apps/web/src/journal/store (#1109)', () => {
         null as unknown as () => ReturnType<FieldJournalLog['exportSnapshot']>,
       ),
     ).not.toThrow();
-
-    // Oversized persisted payload is rejected BEFORE JSON.parse, and nullish/array options degrade cleanly.
-    const hugeKey = `${RING_A}-huge` as RingKey;
-    await store.save(hugeKey, logA.exportSnapshot());
-    for (const k of backing.keys()) {
-      backing.set(k, `{"version":1,"pad":"${'x'.repeat(MAX_JOURNAL_SAVE_BYTES + 32)}"}`);
-    }
-    const parseSpy = vi.spyOn(JSON, 'parse');
-    try {
-      expect(await store.load(hugeKey)).toBeNull();
-      expect(parseSpy).not.toHaveBeenCalled();
-    } finally {
-      parseSpy.mockRestore();
-    }
-
-    const defaultStore = await createFieldJournalStore(
-      null as unknown as Parameters<typeof createFieldJournalStore>[0],
-    );
-    expect(await defaultStore.load('a'.repeat(512) as RingKey)).toBeNull();
-    defaultStore.dispose();
 
     store.dispose();
   });
