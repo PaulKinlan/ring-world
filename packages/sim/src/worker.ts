@@ -178,39 +178,26 @@ function sanitizeDigSimPayload(raw: unknown): DiggingSimPortPayload | null {
 }
 
 function createChannelPortSkippingDigPort(scope: WorkerScope): PortLike {
-  const rawScope = scope as unknown as PortLike & {
-    addEventListener?: (type: string, listener: EventListenerOrEventListenerObject) => void;
-    removeEventListener?: (type: string, listener: EventListenerOrEventListenerObject) => void;
-    start?: () => void;
-  };
-  const wrappedMap = new Map<EventListenerOrEventListenerObject, (ev: MessageEvent) => void>();
+  const rawScope = scope as unknown as PortLike;
+  const wrappedMap = new Map<(ev: MessageEvent) => void, (ev: MessageEvent) => void>();
   return {
     postMessage(msg: unknown, transfer?: Transferable[]) {
       if (transfer) rawScope.postMessage(msg, transfer);
       else rawScope.postMessage(msg);
     },
-    addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
-      if (type !== 'message') {
-        rawScope.addEventListener?.(type, listener);
-        return;
-      }
+    addEventListener(type: 'message', listener: (ev: MessageEvent) => void) {
       const wrapped = (ev: MessageEvent) => {
         if (isDiggingSimPortMessage(ev?.data)) return;
-        if (typeof listener === 'function') listener(ev);
-        else listener.handleEvent(ev);
+        listener(ev);
       };
       wrappedMap.set(listener, wrapped);
-      rawScope.addEventListener?.(type, wrapped as EventListener);
+      rawScope.addEventListener?.(type, wrapped);
     },
-    removeEventListener(type: string, listener: EventListenerOrEventListenerObject) {
-      if (type !== 'message') {
-        rawScope.removeEventListener?.(type, listener);
-        return;
-      }
+    removeEventListener(type: 'message', listener: (ev: MessageEvent) => void) {
       const wrapped = wrappedMap.get(listener);
       if (wrapped) {
         wrappedMap.delete(listener);
-        rawScope.removeEventListener?.(type, wrapped as EventListener);
+        rawScope.removeEventListener?.(type, wrapped);
       } else {
         rawScope.removeEventListener?.(type, listener);
       }
@@ -647,27 +634,11 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   channel.on('setTimeScale', (m) => {
     if (!run) return;
     setTimeScale(run.world.clock, m.x);
-    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
-    if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
-      const queued = pendingDigMessages.splice(0);
-      for (let i = 0; i < queued.length; i++) {
-        const item = queued[i];
-        if (item) handleDigSimPayload(item);
-      }
-    }
     resetReplayAnchor(run);
   });
   channel.on('setTime', (m) => {
     if (!run) return;
     setTime(run.world.clock, m.timeS);
-    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
-    if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
-      const queued = pendingDigMessages.splice(0);
-      for (let i = 0; i < queued.length; i++) {
-        const item = queued[i];
-        if (item) handleDigSimPayload(item);
-      }
-    }
     resetReplayAnchor(run);
   });
   channel.on('teleport', (m) => {
@@ -681,14 +652,6 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
       return;
     }
     teleport(run.world, m.pos, m.look);
-    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
-    if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
-      const queued = pendingDigMessages.splice(0);
-      for (let i = 0; i < queued.length; i++) {
-        const item = queued[i];
-        if (item) handleDigSimPayload(item);
-      }
-    }
     resetReplayAnchor(run);
   });
   function applyDebugHop(r: Running, hop: DebugHop): boolean {
@@ -763,14 +726,6 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   channel.on('setMode', (m) => {
     if (!run || (m.mode !== 'walk' && m.mode !== 'fly')) return;
     setMode(run.world, m.mode);
-    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
-    if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
-      const queued = pendingDigMessages.splice(0);
-      for (let i = 0; i < queued.length; i++) {
-        const item = queued[i];
-        if (item) handleDigSimPayload(item);
-      }
-    }
     resetReplayAnchor(run);
   });
   channel.on('setFlySpeed', (m) => {
@@ -782,14 +737,6 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
       run.world.input.cur.wheelAccum = inputState.wheelAccum;
     }
     setFlySpeed(run.world.fly, m.speedLog10);
-    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
-    if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
-      const queued = pendingDigMessages.splice(0);
-      for (let i = 0; i < queued.length; i++) {
-        const item = queued[i];
-        if (item) handleDigSimPayload(item);
-      }
-    }
     resetReplayAnchor(run);
   });
   channel.on('debugHop', (m) => {
@@ -801,14 +748,6 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   channel.on('followPath', (m) => {
     if (!run || !Array.isArray(m.keyframes)) return;
     startPath(run.world, m.keyframes);
-    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
-    if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
-      const queued = pendingDigMessages.splice(0);
-      for (let i = 0; i < queued.length; i++) {
-        const item = queued[i];
-        if (item) handleDigSimPayload(item);
-      }
-    }
     resetReplayAnchor(run);
   });
   channel.on('loadAtlas', (m) => {
@@ -844,14 +783,6 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     sendView(run.world);
     const rt = peekCraftRuntime(run.world);
     if (rt) emitCraftTelemetry(run, rt);
-    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
-    if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
-      const queued = pendingDigMessages.splice(0);
-      for (let i = 0; i < queued.length; i++) {
-        const item = queued[i];
-        if (item) handleDigSimPayload(item);
-      }
-    }
     resetReplayAnchor(run);
   });
   channel.on('setCraftOptions', (m) => {
