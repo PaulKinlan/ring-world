@@ -248,6 +248,14 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   return out;
 }
 
+// Hue-preserving HDR headroom clamp (GROUNDCOVER_HDR_CAP = 3.2) keeping sunlit blade tips crisp.
+fn gcHdrClamp(rgb: vec3<f32>) -> vec3<f32> {
+  let clean = max(rgb, vec3<f32>(0.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(1.0, 3.2 / peak, peak > 3.2);
+  return clean * scale;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let vLen2 = dot(in.camRelPos, in.camRelPos);
@@ -285,11 +293,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let rawLuma = dot(in.col, vec3<f32>(0.2126, 0.7152, 0.0722));
   let brightTrim = mix(1.0, 0.85, smoothstep(0.28, 0.58, rawLuma)) * (1.0 + 0.05 * bloomAccent * lv);
   let alb = in.col * brightTrim;
+  let sunVisH = gcf16(sunVis);
+  let sunColH = gcvec3(sunCol);
+  let albH = gcvec3(alb);
 
-  let skyOcc = 0.60 + 0.40 * ndotl;
-  let skyFill = vec3<f32>(0.15, 0.22, 0.34) * (0.12 + 0.88 * sunVis) * skyOcc;
-  let groundFill = vec3<f32>(0.05, 0.055, 0.04) * (0.15 + 0.85 * sunVis);
-  let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
+  let skyOcc = gcf16(0.60 + 0.40 * ndotl);
+  let skyFill = gcvec3(gcf16(0.15), gcf16(0.22), gcf16(0.34)) * (gcf16(0.12) + gcf16(0.88) * sunVisH) * skyOcc;
+  let sunWarmth = clamp(sunColH, gcvec3(gcf16(0.5)), gcvec3(gcf16(1.5)));
+  let groundFill =
+    gcvec3(gcf16(0.05), gcf16(0.055), gcf16(0.04)) *
+    mix(gcvec3(gcf16(1.0)), sunWarmth, gcf16(0.35)) *
+    (gcf16(0.15) + gcf16(0.85) * sunVisH);
+  let hemi = vec3<f32>(mix(groundFill, skyFill, gcf16(0.5 + 0.5 * N.z)));
 
   // @gc-lit-begin
   if (ao < 0.0) {
@@ -297,10 +312,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let backDot = max(-dot(V, L), 0.0);
     let forwardMie = backDot * backDot;
     let pollenLit = in.col * sunCol * (sunVis * (0.95 + 1.45 * forwardMie) * shimmer);
-    return vec4<f32>(pollenLit, 1.0);
+    return vec4<f32>(gcHdrClamp(pollenLit), 1.0);
   }
   var spec = vec3<f32>(0.0);
   var translucent = vec3<f32>(0.0);
+  var tipRim = vec3<f32>(0.0);
   var diffuse = vec3<f32>(0.0);
   if (sunVis > 1e-4) {
     let wrapDiffuse = max(0.0, (rawNdotL + 0.65) * (1.0 / 1.65));
@@ -322,12 +338,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       }
       let backDot = max(-vDotL, 0.0);
       if (backDot > 1e-4) {
-        let backPow = backDot * backDot * backDot;
-        translucent = in.col * vec3<f32>(1.1, 1.25, 0.55) * sunCol * (backPow * sunVis * 0.55 * lv);
+        let backCube = gcf16(backDot * backDot * backDot);
+        translucent = vec3<f32>(
+          gcvec3(in.col) * gcvec3(gcf16(1.1), gcf16(1.25), gcf16(0.55)) * sunColH * (backCube * sunVisH * gcf16(0.55 * lv)),
+        );
       }
+      let tipMask = smoothstep(gcf16(0.45), gcf16(0.98), gcf16(lv));
+      let omv = clamp(gcf16(1.0) - gcf16(curNdotV), gcf16(0.0), gcf16(1.0));
+      let tipFresnel = omv * omv * omv;
+      tipRim = vec3<f32>(
+        mix(albH, sunColH, gcf16(0.45)) * sunColH * (tipMask * tipFresnel * sunVisH * gcf16(0.22)),
+      );
     }
   }
-  let color = (alb * hemi + diffuse + translucent + spec) * ao;
+  let color = gcHdrClamp((alb * hemi + diffuse + translucent + spec + tipRim) * ao);
   // @gc-lit-end
   return vec4<f32>(color, 1.0);
 }
