@@ -736,7 +736,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     try {
       ok = Boolean(
         safeOpts.copyText
-          ? await Promise.resolve().then(() => safeOpts.copyText?.(text))
+          ? await Promise.resolve(safeOpts.copyText(text))
           : await defaultCopyText(win, doc, text),
       );
     } catch {
