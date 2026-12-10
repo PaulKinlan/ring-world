@@ -1030,4 +1030,95 @@ describe('PostPass contract and hook ordering', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('guards #5060 vsFull textureLoad fences in both f32/f16 WGSL and toggles FrameHookPass encode(ctx) autoExposure cleanly', async () => {
+    for (const wgsl of [POST_TONEMAP_WGSL, POST_TONEMAP_F16_WGSL]) {
+      expect(wgsl).toContain('if (params.exposureBloom.w <= 0.5 && vi == 0u)');
+      expect(wgsl).toContain('textureLoad(sceneTex, vec2<i32>(0), 0).a * 0.0');
+      expect(wgsl).toContain('textureLoad(bloomTex, vec2<i32>(0), 0).a * 0.0');
+    }
+
+    vi.unstubAllGlobals();
+    let computePasses = 0;
+    let renderPasses = 0;
+    const device = {
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipeline: () => ({}),
+      createRenderPipeline: () => ({}),
+      createBindGroup: () => ({}),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBuffer: () => ({ destroy() {} }),
+      queue: { writeBuffer() {} },
+    } as unknown as GPUDevice;
+
+    const pass = createPostPass();
+    await pass.init(device, skyPresetById('tuned').spec);
+    const hook = vi.fn();
+
+    const enc = {
+      beginComputePass: () => {
+        computePasses++;
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          dispatchWorkgroupsIndirect() {},
+          end() {},
+        };
+      },
+      beginRenderPass: () => {
+        renderPasses++;
+        return {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    const ctx = {
+      encoder: enc,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1920,
+      height: 1080,
+      quality: 'high',
+      resolvedHistory: true,
+      targets: {
+        historyWrite: {} as GPUTextureView,
+        outputWidth: 1920,
+        outputHeight: 1080,
+      },
+      outputView: {} as GPUTextureView,
+      outputTexture: { width: 1920, height: 1080 } as unknown as GPUTexture,
+      outputFormat: 'bgra8unorm',
+      postToneMapHooks: [hook],
+      postToneMapHooksRan: false,
+    } as unknown as PostFrameContext;
+
+    pass.setDials({ autoExposure: false, bloom: 0 });
+    pass.encode(ctx);
+    expect(computePasses).toBe(0);
+    expect(renderPasses).toBe(1);
+    expect(ctx.postToneMapHooksRan).toBe(true);
+    expect(hook).toHaveBeenCalledTimes(1);
+    expect(pass.exposureStateBuffer).not.toBeNull();
+
+    ctx.postToneMapHooksRan = false;
+    pass.setDials({ autoExposure: true, bloom: 1 });
+    pass.encode(ctx);
+    expect(computePasses).toBe(1);
+    expect(renderPasses).toBe(2);
+    expect(ctx.postToneMapHooksRan).toBe(true);
+    expect(hook).toHaveBeenCalledTimes(2);
+
+    pass.destroy();
+  });
 });
