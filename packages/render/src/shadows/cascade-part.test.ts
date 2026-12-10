@@ -3,6 +3,7 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CascadeShadowPart } from './cascade-part.ts';
 import { registerShadowCaster } from './casters.ts';
+import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
 
@@ -130,10 +131,12 @@ describe('CascadeShadowPart per-layer clear tracking and activeCascadeMask', () 
       height: 1080,
     } as unknown as Parameters<CascadeShadowPart['encode']>[0];
 
-    // Frame 1 with mask=0 clears all 4 dirty layers once (no draws, skips caster uniform upload).
+    // Frame 1 with mask=0 clears all 4 dirty layers once (no draws, skips caster uniform upload)
+    // and trims published GPU cascadeInfo count to 0 so lit shaders skip empty shadow map fetches.
     const writesBefore = mock.writeBufferCalls;
     part.encode(ctx, resources);
     expect(part.stats.cascades).toBe(4);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeInfo]).toBe(0);
     expect(part.stats.passes).toBe(4);
     expect(drawn).toEqual([]);
     expect(mock.writeBufferCalls).toBe(writesBefore);
@@ -141,19 +144,29 @@ describe('CascadeShadowPart per-layer clear tracking and activeCascadeMask', () 
     // Frame 2 with mask=0 opens 0 render passes (all 4 layers already clear).
     part.encode(ctx, resources);
     expect(part.stats.passes).toBe(0);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeInfo]).toBe(0);
     expect(drawn).toEqual([]);
 
-    // Frame 3 with only cascades 1 and 3 active opens exactly 2 passes and draws those cascades.
+    // Frame 2b with only cascades 0..2 active trims published GPU cascadeInfo count to 3.
+    caster.activeCascadeMask = 0b0111;
+    part.encode(ctx, resources);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeInfo]).toBe(3);
+    expect(drawn).toEqual([0, 1, 2]);
+    drawn.length = 0;
+
+    // Frame 3 with only cascades 1 and 3 active opens exactly 2 passes and publishes count 4.
     caster.activeCascadeMask = (1 << 1) | (1 << 3);
     part.encode(ctx, resources);
-    expect(part.stats.passes).toBe(2);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeInfo]).toBe(4);
+    expect(part.stats.passes).toBe(4);
     expect(drawn).toEqual([1, 3]);
-    expect(mock.writeBufferCalls).toBe(writesBefore + 1);
+    expect(mock.writeBufferCalls).toBe(writesBefore + 2);
 
     // Frame 4 back to mask=0 clears only the 2 dirty layers (1 and 3), leaving 0 and 2 untouched.
     drawn.length = 0;
     caster.activeCascadeMask = 0;
     part.encode(ctx, resources);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeInfo]).toBe(0);
     expect(part.stats.passes).toBe(2);
     expect(drawn).toEqual([]);
 
