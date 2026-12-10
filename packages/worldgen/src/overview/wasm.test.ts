@@ -1,16 +1,22 @@
 // Bit-exact parity and @arcward/perfkit measureBudget speedup verification for the
 // hand-written WAT overview map kernel (issue #1203).
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BUDGETS, type OverviewData } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { generateOverview, generateOverviewTs, overviewSize } from './overview.ts';
+import { OVERVIEW_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   fillOverviewBandWasm,
   getOverviewKernelWasmBytes,
   isOverviewWasmAvailable,
 } from './wasm/runtime.ts';
+
+const wasmPath = join(dirname(fileURLToPath(import.meta.url)), 'wasm', 'overview-kernel.wasm');
 
 function assertOverviewBitExact(wasm: OverviewData, ts: OverviewData, label: string): void {
   expect(wasm.ringKey, `${label}: ringKey`).toBe(ts.ringKey);
@@ -40,23 +46,33 @@ function assertOverviewBitExact(wasm: OverviewData, ts: OverviewData, label: str
 }
 
 describe('overview WAT/WASM kernel (Node)', () => {
-  it('ships a valid <= 4,096 B synchronous WebAssembly module', () => {
+  it('ships a valid <= 4,096 B zero-import synchronous WebAssembly module matching bytes.ts', () => {
     const bytes = getOverviewKernelWasmBytes();
+    const diskBytes = new Uint8Array(readFileSync(wasmPath));
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(bytes).toEqual(diskBytes);
+    expect(Buffer.from(diskBytes).toString('base64')).toBe(OVERVIEW_KERNEL_WASM_B64);
     expect(WebAssembly.validate(bytes)).toBe(true);
+    const mod = new WebAssembly.Module(bytes);
+    expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
     expect(isOverviewWasmAvailable()).toBe(true);
   });
 
-  it('matches generateOverviewTs bit-for-bit across all presets, multi-chunk widths, row bands, and wrecked rings', () => {
+  it('matches generateOverviewTs bit-for-bit across all presets, PoT and non-PoT multi-chunk widths, row bands, and wrecked rings', () => {
     const presetNames = ['great', 'orbital', 'small', 'tuned', 'bishop'] as const;
     for (const presetName of presetNames) {
       const { spec } = ringSpecFromName(`ov-wasm-parity-${presetName}`, presets[presetName]);
       const ctx = ringContext(spec);
-      // Exercise non-power-of-two width > 4096 to verify multi-chunk boundary stitching + seam wrap.
+      // Exercise non-power-of-two width > 2048 to verify multi-chunk f64.div path + seam wrap.
       const wasmOv = generateOverview(ctx, 4157, 15, [2, 13]);
       const tsOv = generateOverviewTs(ctx, 4157, 15, [2, 13]);
       assertOverviewBitExact(wasmOv, tsOv, `${presetName}@4157x15[2..13]`);
+
+      // Exercise power-of-two width > 2048 (`invWidthF` multiply + triangle-inequality skip + blend fallback).
+      const wasmPot = generateOverview(ctx, 4096, 16, [0, 8]);
+      const tsPot = generateOverviewTs(ctx, 4096, 16, [0, 8]);
+      assertOverviewBitExact(wasmPot, tsPot, `${presetName}@4096x16[0..8]`);
     }
 
     // Exercise wrecked condition (`foundationBandM = 14`) across full height including rim walls.
@@ -135,6 +151,13 @@ describe('overview WAT/WASM kernel (Node)', () => {
     const ctxB = ringContext(specB);
     const brokenB = { ...ctxB, provinceStyles: [ctxB.provinceStyles[0], undefined] } as never;
     expect(fillOverviewBandWasm(brokenB, 4, 4, 0, 4, h, a)).toBe(false);
+
+    // Water-id aliasing guard: non-distinct water material id must cleanly fall back to TS.
+    const aliasedWater = {
+      ...ctx,
+      materialIds: { ...ctx.materialIds, grass: ctx.materialIds.water },
+    };
+    expect(fillOverviewBandWasm(aliasedWater, 4, 4, 0, 4, h, a)).toBe(false);
 
     expect(fillOverviewBandWasm(ctx, 4, 4, 0, 4, h, a)).toBe(true);
     expect(h).toEqual(refH);
