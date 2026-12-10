@@ -1,5 +1,6 @@
 // Unit, DSP safety, Option B skylight transmission, Rule-9 CPU & lifecycle tests for
 // `packages/audio/src/aurora-choir/` (`arcward-aurora-choir`, 29th procedural AudioWorklet, M3/M6).
+import { obs } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { AuroraChoirEngine } from './engine.ts';
@@ -229,6 +230,191 @@ describe('packages/audio/src/aurora-choir (29th AudioWorklet, M3/M6 Polar Aurora
     } finally {
       if (prevNode === undefined) delete g.AudioWorkletNode;
       else g.AudioWorkletNode = prevNode;
+    }
+  });
+
+  it('hardens startAuroraChoir against closed AudioContext, per-URL cache, stats timeout, onprocessorerror, throwing obs.error, post-stop setSample, and non-finite impulses', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prevNode = g.AudioWorkletNode;
+    const obsSpy = vi.spyOn(obs, 'error').mockImplementation(() => {
+      throw new Error('obs unavailable');
+    });
+    vi.useFakeTimers();
+    try {
+      const posted: Array<Record<string, unknown>> = [];
+      let closePortCalls = 0;
+      let disconnectCalls = 0;
+      const capturedNodes: Array<{ onprocessorerror: ((ev?: Event) => void) | null }> = [];
+
+      g.AudioWorkletNode = class FakeNode {
+        readonly port = {
+          onmessage: null as ((ev: MessageEvent) => void) | null,
+          postMessage: (msg: Record<string, unknown>) => {
+            posted.push(msg);
+          },
+          close: () => {
+            closePortCalls += 1;
+          },
+        };
+        onprocessorerror: ((ev?: Event) => void) | null = null;
+        constructor() {
+          capturedNodes.push(this);
+        }
+        connect(): void {}
+        disconnect(): void {
+          disconnectCalls += 1;
+        }
+      };
+
+      const closedCtx = {
+        state: 'closed',
+        audioWorklet: { addModule: vi.fn(async () => {}) },
+        destination: {},
+      } as unknown as BaseAudioContext;
+      const closedHandle = startAuroraChoir(closedCtx, null, null);
+      await expect(closedHandle.ready).rejects.toThrow('AudioContext is closed');
+      expect(closedCtx.audioWorklet.addModule).not.toHaveBeenCalled();
+
+      const seenUrls: string[] = [];
+      let syncThrowOnce = true;
+      const ctx = {
+        state: 'running',
+        audioWorklet: {
+          addModule: (href: string) => {
+            seenUrls.push(href);
+            if (syncThrowOnce) {
+              syncThrowOnce = false;
+              throw new Error('sync addModule failure');
+            }
+            return Promise.resolve();
+          },
+        },
+        destination: {},
+      } as unknown as BaseAudioContext;
+
+      const failed = startAuroraChoir(ctx, null, { workletUrl: 'mock://aurora-a.js' });
+      await expect(failed.ready).rejects.toThrow('sync addModule failure');
+
+      const hA = startAuroraChoir(ctx, null, { workletUrl: 'mock://aurora-a.js' });
+      await hA.ready;
+      const hB = startAuroraChoir(ctx, null, { workletUrl: 'mock://aurora-b.js' });
+      await hB.ready;
+      expect(seenUrls).toEqual(['mock://aurora-a.js', 'mock://aurora-a.js', 'mock://aurora-b.js']);
+
+      // Non-finite impulse arguments are sanitized before posting.
+      hA.triggerCoronaGlint(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY);
+      hA.triggerEclipseChime(Number.POSITIVE_INFINITY, Number.NaN);
+      const lastGlint = posted.findLast((m) => m.type === 'glint');
+      const lastChime = posted.findLast((m) => m.type === 'chime');
+      expect(lastGlint).toEqual({ type: 'glint', strength: 0.75, pan: 0, pitchScale: 1 });
+      expect(lastChime).toEqual({ type: 'chime', strength: 0.85, pan: 0 });
+
+      // stats() resolves via 500 ms timeout instead of hanging forever.
+      const timedOutPromise = hA.stats();
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await timedOutPromise).blocks).toBe(0);
+
+      // onprocessorerror flushes pending stats, closes port, disconnects, and blocks post-stop setSample mutation.
+      const pendingBeforeCrash = hA.stats();
+      capturedNodes[0]?.onprocessorerror?.();
+      expect((await pendingBeforeCrash).blocks).toBe(0);
+      expect(closePortCalls).toBe(1);
+      expect(disconnectCalls).toBe(1);
+
+      const intensityBefore = hA.sample.auroraIntensity;
+      hA.setSample({ auroraIntensity: 0.99 });
+      expect(hA.sample.auroraIntensity).toBe(intensityBefore);
+
+      hB.stop();
+      expect(closePortCalls).toBe(2);
+      expect(disconnectCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      obsSpy.mockRestore();
+      if (prevNode === undefined) delete g.AudioWorkletNode;
+      else g.AudioWorkletNode = prevNode;
+    }
+  });
+
+  it('hardens AuroraChoirProcessor for true zero-alloc mono downmix (preserving hard-left energy), short extra channels, and duplicate registerProcessor survival', async () => {
+    vi.resetModules();
+    const g = globalThis as Record<string, unknown>;
+    const prevBase = g.AudioWorkletProcessor;
+    const prevReg = g.registerProcessor;
+    const prevSr = g.sampleRate;
+    const OrigFloat32Array = globalThis.Float32Array;
+    try {
+      let regCalls = 0;
+      g.sampleRate = 1_000; // invalid < 8000 -> fallback 48_000
+      g.AudioWorkletProcessor = class FakeWorkletBase {
+        readonly port = {
+          onmessage: null as ((ev: { data?: unknown }) => void) | null,
+          postMessage: vi.fn(),
+        };
+      };
+      g.registerProcessor = () => {
+        regCalls += 1;
+        throw new Error('duplicate processor registration');
+      };
+
+      const mod = await import('./worklet.ts');
+      expect(regCalls).toBe(1);
+
+      // Verify mono output downmix preserves hard-left panned impulse energy (instead of overwriting L with R).
+      const proc = new mod.AuroraChoirProcessor({
+        processorOptions: {
+          initialSample: {
+            mode: 'polar-curtain',
+            auroraIntensity: 0.8,
+            nightFactor: 0.9,
+            airDensity: 1,
+            gain: 0.9,
+          },
+        },
+      });
+      proc.port.onmessage?.({ data: ['bad-array'] });
+      proc.port.onmessage?.({ data: { type: 'glint', strength: 1, pan: -1, pitchScale: 1 } });
+
+      const mono128 = new OrigFloat32Array(128);
+      expect(proc.process([], [[mono128]])).toBe(true);
+      let monoEnergy = 0;
+      for (let i = 0; i < mono128.length; i++) {
+        monoEnergy += Math.abs(mono128[i] ?? 0);
+      }
+      expect(monoEnergy).toBeGreaterThan(0);
+
+      let f32Allocs = 0;
+      const mono256 = new OrigFloat32Array(256);
+      const stereoL = new OrigFloat32Array(128);
+      const stereoR = new OrigFloat32Array(128);
+      const shortExtra = new OrigFloat32Array(24);
+      const F32Proxy = new Proxy(OrigFloat32Array, {
+        construct(target, argArray, newTarget) {
+          f32Allocs += 1;
+          return Reflect.construct(target, argArray, newTarget);
+        },
+      });
+      globalThis.Float32Array = F32Proxy;
+      try {
+        expect(proc.process([], [[mono128]])).toBe(true);
+        expect(proc.process([], [[mono256]])).toBe(true);
+        expect(proc.process([], [[stereoL, stereoR, shortExtra]])).toBe(true);
+        expect(proc.process([], null as unknown as Float32Array[][])).toBe(true);
+      } finally {
+        globalThis.Float32Array = OrigFloat32Array;
+      }
+      expect(f32Allocs).toBe(0);
+
+      proc.port.onmessage?.({ data: { type: 'stop' } });
+      expect(proc.process([], [[mono128]])).toBe(false);
+    } finally {
+      globalThis.Float32Array = OrigFloat32Array;
+      if (prevBase === undefined) delete g.AudioWorkletProcessor;
+      else g.AudioWorkletProcessor = prevBase;
+      if (prevReg === undefined) delete g.registerProcessor;
+      else g.registerProcessor = prevReg;
+      if (prevSr === undefined) delete g.sampleRate;
+      else g.sampleRate = prevSr;
     }
   });
 });
