@@ -28,6 +28,11 @@ import {
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import {
+  isWeatherCleanViewActive,
+  resolveWeatherHabitatContext,
+  type WeatherHabitatProfileContext,
+} from './profiles.ts';
 
 /** Default synoptic HUD sampling interval (1 Hz). */
 export const SYNOPTIC_WEATHER_POLL_MS = 1_000;
@@ -45,6 +50,7 @@ export interface SynopticWeatherHudController {
   setMuted(muted: boolean): void;
   sampleNow(): NormalizedWeatherHudDetail | null;
   getLatest(): NormalizedWeatherHudDetail | null;
+  getProfileContext(): WeatherHabitatProfileContext;
   stop(): void;
 }
 
@@ -111,16 +117,7 @@ function safeRingContext(spec: RingSpec | undefined): RingContext | null {
 }
 
 function isCleanView(doc: Document | undefined): boolean {
-  if (!doc) return false;
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
-  if (typeof doc.querySelector === 'function') {
-    try {
-      return doc.querySelector('.aw-ui.aw-clean') != null;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return isWeatherCleanViewActive(doc);
 }
 
 function airThicknessForSpec(spec: RingSpec): number {
@@ -246,6 +243,7 @@ export function buildSynopticWeatherDetail(
     frontPhase = 'clearing';
   }
 
+  const habitatCtx = resolveWeatherHabitatContext(spec, pos);
   const detailInput: WeatherHudDetail = {
     active,
     visible,
@@ -263,26 +261,28 @@ export function buildSynopticWeatherDetail(
     airDensity,
     alertsMuted,
   };
-  return (
-    normalizeWeatherHudDetail(detailInput) ?? {
-      active,
-      visible,
-      pressureHpa,
-      pressureTrend,
-      frontPhase,
-      precipKind,
-      precipRate,
-      windSpeedMps,
-      windDirDeg,
-      cloudCover,
-      visibilityM,
-      stormCellDistM,
-      tempC,
-      airDensity,
-      alertsMuted,
-      forecastSummary: 'Fair Sky',
-    }
-  );
+  const normalized = normalizeWeatherHudDetail(detailInput) ?? {
+    active,
+    visible,
+    pressureHpa,
+    pressureTrend,
+    frontPhase,
+    precipKind,
+    precipRate,
+    windSpeedMps,
+    windDirDeg,
+    cloudCover,
+    visibilityM,
+    stormCellDistM,
+    tempC,
+    airDensity,
+    alertsMuted,
+    forecastSummary: 'Fair Sky',
+  };
+  if (habitatCtx.onOneillWindow && frontPhase === 'clear' && precipKind === 'none') {
+    return { ...normalized, forecastSummary: 'Glass Skylight · Clear' };
+  }
+  return normalized;
 }
 
 function emitWeatherHudEvent(doc: Pick<Document, 'dispatchEvent'>, detail: WeatherHudDetail): void {
@@ -326,6 +326,7 @@ export function attachSynopticWeatherHud(
   let activeSpec: RingSpec | undefined = app.spec;
   let ctx: RingContext | null = safeRingContext(activeSpec);
   let latestDetail: NormalizedWeatherHudDetail | null = null;
+  let latestPos: RingPos = FALLBACK_POS;
 
   const nowScratch = createWeatherSample();
   const aheadScratch = createWeatherSample();
@@ -357,6 +358,7 @@ export function attachSynopticWeatherHud(
     }
     const rawPos = curView?.pos ?? liveView?.pos ?? null;
     const pos = isFinitePos(rawPos) ? rawPos : FALLBACK_POS;
+    latestPos = pos;
     const timeS = curView && Number.isFinite(curView.timeS) ? curView.timeS : 0;
 
     try {
@@ -422,15 +424,23 @@ export function attachSynopticWeatherHud(
   };
 
   let cleanObserver: MutationObserver | null = null;
-  if (doc?.documentElement && typeof MutationObserver === 'function') {
+  if ((doc?.documentElement || doc?.body) && typeof MutationObserver === 'function') {
     cleanObserver = new MutationObserver(() => {
       if (!stopped) replayOrSample();
     });
     try {
-      cleanObserver.observe(doc.documentElement, {
-        attributes: true,
-        attributeFilter: ['class'],
-      });
+      if (doc.documentElement) {
+        cleanObserver.observe(doc.documentElement, {
+          attributes: true,
+          attributeFilter: ['class'],
+        });
+      }
+      if (doc.body && doc.body !== (doc.documentElement as unknown)) {
+        cleanObserver.observe(doc.body, {
+          attributes: true,
+          attributeFilter: ['class'],
+        });
+      }
     } catch {
       cleanObserver = null;
     }
@@ -485,6 +495,7 @@ export function attachSynopticWeatherHud(
     },
     sampleNow,
     getLatest: () => latestDetail,
+    getProfileContext: () => resolveWeatherHabitatContext(activeSpec, latestPos),
     stop() {
       if (stopped) return;
       stopped = true;
