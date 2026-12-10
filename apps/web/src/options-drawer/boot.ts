@@ -1,8 +1,9 @@
-// Unified In-Game Options & Flag Graduation Drawer (`?flags=options-drawer` / Wave 1 core).
+// Unified In-Game Options & Flag Graduation Drawer (`?flags=options-drawer` / Wave 1–3 core).
 // Groups controls into World & Visuals, Craft & Exploration, Audio & Captions, and HUD & Comfort,
 // persists user choices to `arcward.options.v1` + `arcward.a11y.v1`, runs `apply()`-only flags live
-// without page reload, exposes Closed Habitat (`ends: 'caps', bands: 1`) and 3-Land / 3-Window
-// (`ends: 'caps', bands: 6`) switching (`Refs #2219`), and respects `#5106` & WCAG 2.2 AA hygiene.
+// without page reload, exposes Field Exploration Pack (`#2330`), Closed Habitat (`ends: 'caps',
+// bands: 1`), and 3-Land / 3-Window (`ends: 'caps', bands: 6`) switching (`Refs #2219`), and
+// respects `#5106` & WCAG 2.2 AA hygiene.
 import {
   PROTOCOL_VERSION,
   parseFlags,
@@ -26,9 +27,13 @@ import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../k
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { timeForT } from '../world.ts';
 import {
+  buildFieldPackOverrides,
   buildOptionsReloadFlagList,
+  countOptionsByCategory,
   DEFAULT_OPTIONS_PREFERENCES,
+  FIELD_EXPLORATION_PACK_FLAGS,
   filterOptionCatalog,
+  isFieldPackFullyEnabled,
   loadOptionsPreferences,
   OPTION_CATEGORIES,
   OPTION_TOGGLE_CATALOG,
@@ -36,7 +41,7 @@ import {
   type OptionsPreferences,
   type OptionToggleDefinition,
   resolveEffectiveOptionEnabled,
-  resolveWave1BootFlags,
+  resolveGraduatedBootFlags,
   saveOptionsPreferences,
 } from './preferences.ts';
 
@@ -59,6 +64,7 @@ export interface OptionsDrawerController {
   readonly pendingReloadCount: number;
   setOpen(open: boolean): void;
   toggleOption(flag: string, enabled?: boolean): boolean;
+  toggleFieldPack(enabled?: boolean): boolean;
   selectHabitat(presetId: HabitatPresetId): Promise<boolean>;
   resetDefaults(): void;
   applyReload(): string;
@@ -192,13 +198,19 @@ dialog.aw-opt-dialog::backdrop {
 }
 .aw-opt-head-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
 }
 .aw-opt-btn,
 .aw-opt-tab,
 .aw-opt-close {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   min-height: 30px;
   padding: 4px 10px;
   border-radius: 8px;
@@ -206,7 +218,26 @@ dialog.aw-opt-dialog::backdrop {
   background: #172336;
   color: #f4f7fc;
   font: 600 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  white-space: nowrap;
   cursor: pointer;
+}
+.aw-opt-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5em;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(147, 229, 255, 0.16);
+  color: #d8f2ff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.aw-opt-tab[aria-selected="true"] .aw-opt-badge {
+  background: rgba(248, 250, 252, 0.22);
+  color: #f8fafc;
 }
 .aw-opt-btn:hover:not(:disabled),
 .aw-opt-tab:hover:not(:disabled),
@@ -324,6 +355,15 @@ dialog.aw-opt-dialog::backdrop {
   font-size: 12px;
   color: #bfd6ea;
 }
+.aw-opt-empty {
+  padding: 12px 10px;
+  border-radius: 10px;
+  background: rgba(20, 31, 48, 0.56);
+  border: 1px dashed rgba(147, 229, 255, 0.28);
+  color: #bfd6ea;
+  font-size: 12px;
+  text-align: center;
+}
 .aw-opt-status {
   margin-top: 10px;
   font-size: 12px;
@@ -342,7 +382,8 @@ dialog.aw-opt-dialog::backdrop {
   dialog.aw-opt-dialog,
   .aw-opt-item,
   .aw-opt-slider-item,
-  .aw-opt-banner {
+  .aw-opt-banner,
+  .aw-opt-empty {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
@@ -356,6 +397,17 @@ dialog.aw-opt-dialog::backdrop {
   .aw-opt-status {
     forced-color-adjust: auto;
     color: CanvasText;
+  }
+  .aw-opt-badge {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-opt-tab[aria-selected="true"] .aw-opt-badge {
+    background: HighlightText;
+    color: Highlight;
+    border-color: HighlightText;
   }
   .aw-opt-trigger,
   .aw-opt-trigger:hover:not(:disabled),
@@ -619,9 +671,9 @@ export function attachOptionsDrawer(
     return true;
   };
 
-  // Hydrate Wave 1 graduated core defaults + persisted live user overrides on boot (respecting no-<flag> opt-outs).
-  const wave1Flags = resolveWave1BootFlags(initialSearch, prefs, app?.flags ?? []);
-  for (const flagName of wave1Flags) {
+  // Hydrate Wave 1–3 graduated core defaults + persisted live user overrides on boot (respecting no-<flag> opt-outs).
+  const graduatedFlags = resolveGraduatedBootFlags(initialSearch, prefs, app?.flags ?? []);
+  for (const flagName of graduatedFlags) {
     const def = flagMap.get(flagName);
     if (!def || typeof def.configure === 'function') continue;
     applyLiveFlag(flagName);
@@ -630,6 +682,7 @@ export function attachOptionsDrawer(
   let triggerBtn: HTMLButtonElement | null = null;
   let dialogEl: HTMLDialogElement | null = null;
   let searchInputEl: HTMLInputElement | null = null;
+  let fieldPackBtnRef: HTMLButtonElement | null = null;
   let listEl: HTMLUListElement | null = null;
   let reloadBannerEl: HTMLElement | null = null;
   let reloadBtnEl: HTMLButtonElement | null = null;
@@ -637,6 +690,7 @@ export function attachOptionsDrawer(
   let statusEl: HTMLElement | null = null;
   let releaseStyle: (() => void) | null = null;
   const tabButtons = new Map<OptionCategoryId | 'all', HTMLButtonElement>();
+  const tabBadgeEls = new Map<OptionCategoryId | 'all', HTMLElement>();
   const habitatButtons = new Map<HabitatPresetId, HTMLButtonElement>();
   const a11yToggleButtons = new Map<string, HTMLButtonElement>();
   let muteBtnRef: HTMLButtonElement | null = null;
@@ -780,17 +834,64 @@ export function attachOptionsDrawer(
 
     if (!needsReload) {
       if (nextOn) {
-        applyLiveFlag(flagName);
-      } else {
+        if (flagMap.has(flagName)) {
+          applyLiveFlag(flagName);
+          pendingReloadFlags.delete(flagName);
+          statusText = `${entry?.label ?? flagName} enabled live.`;
+        } else {
+          pendingReloadFlags.delete(flagName);
+          statusText = `${entry?.label ?? flagName} enabled (saved for next boot).`;
+        }
+      } else if (liveStops.has(flagName)) {
         stopLiveFlag(flagName);
+        pendingReloadFlags.delete(flagName);
+        statusText = `${entry?.label ?? flagName} disabled live.`;
+      } else if (activeFlagsSet.has(flagName)) {
+        pendingReloadFlags.add(flagName);
+        statusText = `${entry?.label ?? flagName} saved — click Apply & Reload to disable boot-loaded feature.`;
+      } else {
+        pendingReloadFlags.delete(flagName);
+        statusText = `${entry?.label ?? flagName} disabled.`;
       }
-      pendingReloadFlags.delete(flagName);
-      statusText = `${entry?.label ?? flagName} ${nextOn ? 'enabled' : 'disabled'} live.`;
     } else {
       pendingReloadFlags.add(flagName);
       statusText = `${entry?.label ?? flagName} saved — click Apply & Reload to switch worker passes.`;
     }
     obs.event('options.toggle', { flag: flagName, enabled: nextOn });
+    syncUi();
+    return nextOn;
+  };
+
+  const toggleFieldPack = (explicit?: boolean): boolean => {
+    if (stopped) return false;
+    const currentlyAllOn = isFieldPackFullyEnabled(prefs, urlRequested, activeFlagsSet);
+    const nextOn = explicit ?? !currentlyAllOn;
+    prefs = buildFieldPackOverrides(prefs, nextOn);
+    saveOptionsPreferences(prefs, storage);
+
+    let liveCount = 0;
+    for (const flagName of FIELD_EXPLORATION_PACK_FLAGS) {
+      if (nextOn) {
+        if (flagMap.has(flagName)) {
+          if (applyLiveFlag(flagName) || liveStops.has(flagName) || activeFlagsSet.has(flagName)) {
+            liveCount += 1;
+          }
+        }
+        pendingReloadFlags.delete(flagName);
+      } else if (liveStops.has(flagName)) {
+        stopLiveFlag(flagName);
+        pendingReloadFlags.delete(flagName);
+      } else if (activeFlagsSet.has(flagName)) {
+        pendingReloadFlags.add(flagName);
+      } else {
+        pendingReloadFlags.delete(flagName);
+      }
+    }
+
+    statusText = nextOn
+      ? `Field Exploration Pack enabled (${liveCount}/${FIELD_EXPLORATION_PACK_FLAGS.length} live).`
+      : 'Field Exploration Pack disabled.';
+    obs.event('options.field-pack', { enabled: nextOn, liveCount });
     syncUi();
     return nextOn;
   };
@@ -836,7 +937,7 @@ export function attachOptionsDrawer(
       if (!activeFlagsSet.has(flagName)) continue;
       stopLiveFlag(flagName);
     }
-    for (const flagName of resolveWave1BootFlags(initialSearch, prefs, app?.flags ?? [])) {
+    for (const flagName of resolveGraduatedBootFlags(initialSearch, prefs, app?.flags ?? [])) {
       const def = flagMap.get(flagName);
       if (def && typeof def.configure !== 'function') applyLiveFlag(flagName);
     }
@@ -847,8 +948,15 @@ export function attachOptionsDrawer(
 
   function syncUi(): void {
     if (stopped) return;
+    const categoryCounts = countOptionsByCategory(searchQuery);
     for (const [cat, btn] of tabButtons) {
       btn.setAttribute('aria-selected', cat === activeCategory ? 'true' : 'false');
+      const badge = tabBadgeEls.get(cat);
+      if (badge) badge.textContent = String(categoryCounts[cat] ?? 0);
+    }
+    if (fieldPackBtnRef) {
+      const packOn = isFieldPackFullyEnabled(prefs, urlRequested, activeFlagsSet);
+      fieldPackBtnRef.setAttribute('aria-pressed', packOn ? 'true' : 'false');
     }
     for (const [id, btn] of habitatButtons) {
       btn.setAttribute('aria-pressed', id === currentHabitat ? 'true' : 'false');
@@ -892,14 +1000,18 @@ export function attachOptionsDrawer(
     for (const [key, btn] of a11yToggleButtons) {
       btn.setAttribute('aria-pressed', a11yMap[key] ? 'true' : 'false');
     }
+    const isSearching = searchQuery.trim().length > 0;
     if (quickWorldBoxEl) {
-      quickWorldBoxEl.hidden = activeCategory !== 'all' && activeCategory !== 'world-visuals';
+      quickWorldBoxEl.hidden =
+        isSearching || (activeCategory !== 'all' && activeCategory !== 'world-visuals');
     }
     if (quickAudioBoxEl) {
-      quickAudioBoxEl.hidden = activeCategory !== 'all' && activeCategory !== 'audio-captions';
+      quickAudioBoxEl.hidden =
+        isSearching || (activeCategory !== 'all' && activeCategory !== 'audio-captions');
     }
     if (quickComfortBoxEl) {
-      quickComfortBoxEl.hidden = activeCategory !== 'all' && activeCategory !== 'hud-comfort';
+      quickComfortBoxEl.hidden =
+        isSearching || (activeCategory !== 'all' && activeCategory !== 'hud-comfort');
     }
     if (reloadBannerEl && reloadLabelEl && reloadBtnEl) {
       reloadBannerEl.hidden = pendingReloadFlags.size === 0;
@@ -912,6 +1024,16 @@ export function attachOptionsDrawer(
     if (listEl && doc) {
       const items: OptionToggleDefinition[] = filterOptionCatalog(searchQuery, activeCategory);
       const nodes: HTMLLIElement[] = [];
+      if (items.length === 0) {
+        const empty = doc.createElement('li');
+        empty.className = 'aw-opt-empty';
+        empty.setAttribute('role', 'status');
+        const trimmed = searchQuery.trim();
+        empty.textContent = trimmed
+          ? `No options match "${trimmed}". Press Escape to clear filter.`
+          : 'No options in this category.';
+        nodes.push(empty);
+      }
       for (const item of items) {
         const isOn = resolveEffectiveOptionEnabled(item.flag, prefs, urlRequested, activeFlagsSet);
         const li = doc.createElement('li');
@@ -934,6 +1056,7 @@ export function attachOptionsDrawer(
         toggleBtn.className = 'aw-opt-btn';
         toggleBtn.dataset.optionToggle = item.flag;
         toggleBtn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+        toggleBtn.setAttribute('aria-label', `${item.label}: ${isOn ? 'On' : 'Off'}`);
         toggleBtn.textContent = isOn ? 'On' : 'Off';
         toggleBtn.addEventListener('click', () => {
           toggleOption(item.flag);
@@ -1011,11 +1134,23 @@ export function attachOptionsDrawer(
     heading.textContent = 'Options';
     const headActions = doc.createElement('div');
     headActions.className = 'aw-opt-head-actions';
+    const fieldPackBtn = doc.createElement('button');
+    fieldPackBtn.type = 'button';
+    fieldPackBtn.className = 'aw-opt-btn';
+    fieldPackBtn.dataset.role = 'field-pack-toggle';
+    fieldPackBtn.setAttribute('aria-pressed', 'false');
+    fieldPackBtn.textContent = 'Field Pack (All 10)';
+    const onFieldPackClick = () => {
+      toggleFieldPack();
+    };
+    fieldPackBtn.addEventListener('click', onFieldPackClick);
+    removers.push(() => fieldPackBtn.removeEventListener('click', onFieldPackClick));
+    fieldPackBtnRef = fieldPackBtn;
     const resetBtn = doc.createElement('button');
     resetBtn.type = 'button';
     resetBtn.className = 'aw-opt-btn';
     resetBtn.dataset.role = 'reset-options';
-    resetBtn.textContent = 'Reset Defaults';
+    resetBtn.textContent = 'Reset to Core Defaults';
     const onResetClick = () => resetDefaults();
     resetBtn.addEventListener('click', onResetClick);
     removers.push(() => resetBtn.removeEventListener('click', onResetClick));
@@ -1027,6 +1162,7 @@ export function attachOptionsDrawer(
     const onCloseBtnClick = () => setOpen(false);
     closeBtn.addEventListener('click', onCloseBtnClick);
     removers.push(() => closeBtn.removeEventListener('click', onCloseBtnClick));
+    headActions.appendChild(fieldPackBtn);
     headActions.appendChild(resetBtn);
     headActions.appendChild(closeBtn);
     head.appendChild(heading);
@@ -1038,7 +1174,7 @@ export function attachOptionsDrawer(
     const search = doc.createElement('input');
     search.type = 'search';
     search.className = 'aw-opt-search';
-    search.placeholder = 'Filter options (sound, shadows, habitat, minimap)...';
+    search.placeholder = 'Filter options (sound, thermal, compass, Shift+E)...';
     search.setAttribute('aria-label', 'Filter options');
     const onSearchInput = () => {
       searchQuery = search.value;
@@ -1064,7 +1200,15 @@ export function attachOptionsDrawer(
       btn.setAttribute('role', 'tab');
       btn.setAttribute('aria-selected', tabMeta.id === activeCategory ? 'true' : 'false');
       btn.dataset.category = tabMeta.id;
-      btn.textContent = tabMeta.label;
+      const lbl = doc.createElement('span');
+      lbl.className = 'aw-opt-tab-label';
+      lbl.textContent = tabMeta.label;
+      const badge = doc.createElement('span');
+      badge.className = 'aw-opt-badge';
+      badge.dataset.categoryCount = tabMeta.id;
+      badge.textContent = '0';
+      btn.appendChild(lbl);
+      btn.appendChild(badge);
       const onTabClick = () => {
         activeCategory = tabMeta.id;
         syncUi();
@@ -1072,6 +1216,7 @@ export function attachOptionsDrawer(
       btn.addEventListener('click', onTabClick);
       removers.push(() => btn.removeEventListener('click', onTabClick));
       tabButtons.set(tabMeta.id, btn);
+      tabBadgeEls.set(tabMeta.id, badge);
       tabs.appendChild(btn);
     }
     toolbar.appendChild(tabs);
@@ -1368,6 +1513,13 @@ export function attachOptionsDrawer(
 
     const onCancel = (ev: Event) => {
       ev.preventDefault();
+      if (searchQuery.length > 0) {
+        searchQuery = '';
+        if (searchInputEl) searchInputEl.value = '';
+        syncUi();
+        safeCall(() => searchInputEl?.focus?.());
+        return;
+      }
       setOpen(false);
     };
     const onDialogClose = () => {
@@ -1400,11 +1552,13 @@ export function attachOptionsDrawer(
     const onKeyDown = (ev: KeyboardEvent) => {
       if (stopped) return;
       if (open && shouldHandleOptionsDrawerEscape(ev, doc, dialog)) {
-        if (searchQuery.trim().length > 0) {
+        if (searchQuery.length > 0) {
           ev.preventDefault();
+          ev.stopPropagation?.();
           searchQuery = '';
           if (searchInputEl) searchInputEl.value = '';
           syncUi();
+          safeCall(() => searchInputEl?.focus?.());
           return;
         }
         ev.preventDefault();
@@ -1458,6 +1612,7 @@ export function attachOptionsDrawer(
     },
     setOpen,
     toggleOption,
+    toggleFieldPack,
     selectHabitat,
     resetDefaults,
     applyReload,
@@ -1477,6 +1632,8 @@ export function attachOptionsDrawer(
       releaseStyle = null;
       triggerBtn = null;
       dialogEl = null;
+      fieldPackBtnRef = null;
+      tabBadgeEls.clear();
     },
   };
 }

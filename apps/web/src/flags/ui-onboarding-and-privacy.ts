@@ -1,6 +1,16 @@
 // ?flags=ui-onboarding-and-privacy: mounts @arcward/ui (including first-run telemetry
 // notice, contextual onboarding hints, and survey reticle) over the walking skeleton.
-import { absS, type DebugHop, deltaPosS, fromAbsS, PROTOCOL_VERSION } from '@arcward/core';
+import {
+  absS,
+  type DebugHop,
+  deltaPosS,
+  fromAbsS,
+  isQualityPreset,
+  PROTOCOL_VERSION,
+  QUALITY_PRESET_BASE,
+  type Quality,
+  type QualityPreset,
+} from '@arcward/core';
 import { dayFractionAt, dayLengthS, ringSpectacles, timeForDayFraction } from '@arcward/light';
 import { obs, type Sink, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
@@ -70,6 +80,54 @@ function detectArrival(pathname: string): 'fresh' | 'shared' {
     // Ignore blocked storage.
   }
   return 'shared';
+}
+
+export const FOUR_TIER_QUALITY_FLAG = 'four-tier-quality';
+
+interface FourTierAppLike {
+  readonly flags?: readonly string[];
+  readonly address?: { readonly flags?: readonly string[] };
+  readonly qualityPreset?: unknown;
+  setQualityPreset?(preset: QualityPreset): void;
+  setQuality?(quality: Quality): void;
+}
+
+/**
+ * Exposes `setQualityPreset` & `initialQualityPreset` to `@arcward/ui` ONLY when
+ * `?flags=four-tier-quality` is active on `app`, preserving bare `/` 2-button Low/High
+ * behavior while compiling cleanly regardless of PR #4654 merge order (#4603).
+ */
+export function fourTierQualityUiBridge(app: unknown): {
+  readonly isActive: boolean;
+  readonly initialQualityPreset?: QualityPreset;
+  readonly api: { setQualityPreset?: (preset: QualityPreset) => void };
+} {
+  if (!app || typeof app !== 'object') {
+    return { isActive: false, api: {} };
+  }
+  const a = app as FourTierAppLike;
+  const active =
+    (Array.isArray(a.flags) && a.flags.includes(FOUR_TIER_QUALITY_FLAG)) ||
+    (Array.isArray(a.address?.flags) && a.address.flags.includes(FOUR_TIER_QUALITY_FLAG));
+  if (!active) {
+    return { isActive: false, api: {} };
+  }
+  const initialQualityPreset =
+    'qualityPreset' in a && isQualityPreset(a.qualityPreset) ? a.qualityPreset : undefined;
+  return {
+    isActive: true,
+    ...(initialQualityPreset !== undefined ? { initialQualityPreset } : {}),
+    api: {
+      setQualityPreset(preset: QualityPreset) {
+        if (!isQualityPreset(preset)) return;
+        if ('setQualityPreset' in a && typeof a.setQualityPreset === 'function') {
+          a.setQualityPreset(preset);
+        } else {
+          a.setQuality?.(QUALITY_PRESET_BASE[preset]);
+        }
+      },
+    },
+  };
 }
 
 function toDebugHop(kind: DebugHopKind): DebugHop {
@@ -189,7 +247,9 @@ const flag: FeatureFlag = {
           });
           cleanups.push(attachPerfProfilerColdHotkey(app));
           cleanups.push(() => setPerfProfilerSource(app, 'option', false));
+          const fourTierQuality = fourTierQualityUiBridge(app);
           const ui = uiPkg.mountUi(root, {
+            ...fourTierQuality.api,
             // Live 1-9 / Keep view ring preset hot-swap, when ?flags=instant-class-switch (#179).
             ...instantClassSwitchUiApi(app),
             // Personal craft tier selector & telemetry HUD, when ?flags=craft (#331).
@@ -229,6 +289,9 @@ const flag: FeatureFlag = {
               timeScale: 1,
               mode: 'walk',
               survey: null,
+              ...(fourTierQuality.initialQualityPreset !== undefined
+                ? { qualityPreset: fourTierQuality.initialQualityPreset }
+                : {}),
               ...(craftBridge.initialCraft ? { craft: craftBridge.initialCraft } : {}),
               ...explore.initialState(),
             },
@@ -427,6 +490,26 @@ const flag: FeatureFlag = {
             if (!stopped) ui.update({ craft });
           });
           cleanups.push(offCraft);
+          if (fourTierQuality.isActive && typeof app.onQualityChange === 'function') {
+            const offQuality = app.onQualityChange((info) => {
+              if (stopped) return;
+              const infoPreset =
+                info && typeof info === 'object' && 'preset' in info
+                  ? (info as { readonly preset?: unknown }).preset
+                  : undefined;
+              const appPreset =
+                'qualityPreset' in app
+                  ? (app as { readonly qualityPreset?: unknown }).qualityPreset
+                  : undefined;
+              const nextPreset = isQualityPreset(infoPreset)
+                ? infoPreset
+                : isQualityPreset(appPreset)
+                  ? appPreset
+                  : undefined;
+              if (nextPreset !== undefined) ui.update({ qualityPreset: nextPreset });
+            });
+            cleanups.push(offQuality);
+          }
 
           teardown = runCleanups;
         } catch (err) {
