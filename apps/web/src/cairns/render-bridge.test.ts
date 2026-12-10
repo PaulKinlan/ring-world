@@ -7,6 +7,7 @@ import {
   isSignalCairnsPortMessage,
   SIGNAL_CAIRNS_MAX_BRIDGE_ITEMS,
   type SignalCairnRenderInput,
+  sanitizeSignalCairnItem,
   sanitizeSignalCairnItems,
 } from './render-bridge.ts';
 
@@ -275,6 +276,14 @@ describe('apps/web/cairns/render-bridge', () => {
     // Non-array passes & invalid ring objects do not throw and clear active takers.
     expect(() => hooks.onPasses?.(null as unknown as readonly RenderPass[], spec)).not.toThrow();
     expect(() => hooks.onRing?.(null as unknown as typeof spec)).not.toThrow();
+
+    // Prototype-inherited pos coordinates are rejected by sanitizeSignalCairnItem
+    expect(
+      sanitizeSignalCairnItem({
+        kind: 'cairn',
+        pos: Object.create({ ts0: 1, s: 2, u: 3, h: 4 }),
+      }),
+    ).toBeNull();
 
     ch.port1.close();
     ch.port2.close();

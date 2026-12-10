@@ -1,10 +1,15 @@
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { type CairnSnapshot, RingCairnLog } from '@arcward/sim';
 import { describe, expect, it, vi } from 'vitest';
-import { buildCairnPermalink, parseCairnPermalinkParam } from './permalink.ts';
+import {
+  buildCairnPermalink,
+  MAX_CAIRN_SEARCH_LENGTH,
+  parseCairnPermalinkParam,
+} from './permalink.ts';
 import {
   cairnFileNameForRingKey,
   createCairnStore,
+  MAX_CAIRN_SNAPSHOT_BYTES,
   type OpfsDirectoryHandleLike,
   type OpfsFileHandleLike,
 } from './store.ts';
@@ -248,6 +253,28 @@ describe('apps/web/cairns/store', () => {
     expect(files.has(cairnFileNameForRingKey(key))).toBe(true);
     store.dispose();
   });
+
+  it('rejects oversized OPFS payloads before JSON.parse and guards invalid load/save inputs', async () => {
+    const opfs = makeMockOpfs();
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const key = ringKey(spec);
+    opfs.files.set(cairnFileNameForRingKey(key), 'x'.repeat(MAX_CAIRN_SNAPSHOT_BYTES + 32));
+    const rejected: string[] = [];
+    const store = createCairnStore({
+      debounceMs: 0,
+      getOpfsRoot: opfs.getRoot,
+      indexedDB: null,
+      eventTarget: null,
+      onRejected: (_rk, info) => rejected.push(info.reason),
+    });
+
+    expect(await store.load(key, spec.circumferenceM)).toBeNull();
+    expect(rejected).toEqual(['parse-error']);
+    expect(await store.load(key, Number.NaN)).toBeNull();
+    expect(await store.load(key, 0)).toBeNull();
+    expect(() => store.save(null as unknown as CairnSnapshot)).not.toThrow();
+    store.dispose();
+  });
 });
 
 describe('apps/web/cairns/permalink', () => {
@@ -282,5 +309,38 @@ describe('apps/web/cairns/permalink', () => {
     expect(parseCairnPermalinkParam('?cairn=trail.zzzz')).toBeNull();
     expect(parseCairnPermalinkParam('?cairn=trail.00')).toBeNull();
     expect(parseCairnPermalinkParam('')).toBeNull();
+  });
+
+  it('preserves shared /w/ prefix, rejects unsafe non-http(s) origins, and bounds oversized search strings', () => {
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const phrase = {
+      direction: 'spinward' as const,
+      subject: 'cascade' as const,
+      distance: '1km' as const,
+      glyph: 'arch' as const,
+    };
+
+    const sharedUrl = buildCairnPermalink(
+      spec,
+      { kind: 'trail', pos: { ts0: 10, s: 12, u: 45, h: 3 }, phrase },
+      { origin: 'https://arcward.app/', shared: true },
+    );
+    expect(sharedUrl).toMatch(/^https:\/\/arcward\.app\/w\/amber-reach\//);
+
+    for (const badOrigin of ['javascript:alert(1)', 'null', 'data:text/html,hi', 'not a url']) {
+      const safe = buildCairnPermalink(
+        spec,
+        { kind: 'beacon', pos: { ts0: 10, s: 12, u: 45, h: 3 }, phrase },
+        { origin: badOrigin },
+      );
+      expect(safe).toMatch(/^\/r\/amber-reach\//);
+      expect(safe).not.toContain('javascript:');
+      expect(safe).not.toMatch(/^null\//);
+    }
+
+    expect(
+      parseCairnPermalinkParam(`?cairn=trail.0000&pad=${'a'.repeat(MAX_CAIRN_SEARCH_LENGTH)}`),
+    ).toBeNull();
+    expect(parseCairnPermalinkParam(null as unknown as string)).toBeNull();
   });
 });

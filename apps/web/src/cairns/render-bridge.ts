@@ -103,22 +103,24 @@ export function sanitizeSignalCairnItem(raw: unknown): SignalCairnRenderInput | 
   const kind = Object.hasOwn(rec, 'kind') ? rec.kind : undefined;
   if (kind !== 'cairn' && kind !== 'beacon') return null;
 
-  const posRaw = (Object.hasOwn(rec, 'pos') ? rec.pos : undefined) as
-    | Partial<RingPos>
-    | null
-    | undefined;
+  const posRaw = Object.hasOwn(rec, 'pos') ? rec.pos : undefined;
+  if (!posRaw || typeof posRaw !== 'object' || Array.isArray(posRaw)) {
+    return null;
+  }
+  const pr = posRaw as Record<string, unknown>;
+  const ts0 = Object.hasOwn(pr, 'ts0') ? pr.ts0 : undefined;
+  const s = Object.hasOwn(pr, 's') ? pr.s : undefined;
+  const u = Object.hasOwn(pr, 'u') ? pr.u : undefined;
+  const h = Object.hasOwn(pr, 'h') ? pr.h : undefined;
   if (
-    !posRaw ||
-    typeof posRaw !== 'object' ||
-    Array.isArray(posRaw) ||
-    typeof posRaw.ts0 !== 'number' ||
-    typeof posRaw.s !== 'number' ||
-    typeof posRaw.u !== 'number' ||
-    typeof posRaw.h !== 'number' ||
-    !Number.isFinite(posRaw.ts0) ||
-    !Number.isFinite(posRaw.s) ||
-    !Number.isFinite(posRaw.u) ||
-    !Number.isFinite(posRaw.h)
+    typeof ts0 !== 'number' ||
+    typeof s !== 'number' ||
+    typeof u !== 'number' ||
+    typeof h !== 'number' ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
   ) {
     return null;
   }
@@ -129,10 +131,10 @@ export function sanitizeSignalCairnItem(raw: unknown): SignalCairnRenderInput | 
     ...(id !== undefined ? { id } : {}),
     kind,
     pos: {
-      ts0: zeroNorm(posRaw.ts0),
-      s: zeroNorm(posRaw.s),
-      u: zeroNorm(posRaw.u),
-      h: zeroNorm(posRaw.h),
+      ts0: zeroNorm(ts0),
+      s: zeroNorm(s),
+      u: zeroNorm(u),
+      h: zeroNorm(h),
     },
     charge: clampFinite(Object.hasOwn(rec, 'charge') ? rec.charge : undefined, 0, 1, 1),
     scale: clampFinite(Object.hasOwn(rec, 'scale') ? rec.scale : undefined, 0.5, 2.5, 1),
