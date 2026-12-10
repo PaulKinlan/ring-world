@@ -18,6 +18,7 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
+  createPackSaltMirageResult,
   defaultSaltMirageHeightSampler,
   type PackSaltMirageOptions,
   packSaltMirageInto,
@@ -115,6 +116,7 @@ export class SaltMiragePass implements RenderPass {
   #usedF16 = false;
 
   readonly #cache = new SaltMirageCellCache();
+  readonly #packResult = createPackSaltMirageResult();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(SALT_MIRAGE_UNIFORM_FLOATS);
   readonly #instances = new Float32Array(SALT_MIRAGE_MAX_INSTANCES * SALT_MIRAGE_INSTANCE_FLOATS);
@@ -399,6 +401,7 @@ export class SaltMiragePass implements RenderPass {
       this.#cache,
       this.#instances,
       isLow ? this.#packOptsLow : this.#packOptsHigh,
+      this.#packResult,
     );
     if (packed.skipReason !== 'ok' || packed.visibleCount <= 0) {
       this.#recordSkip(packed.skipReason, packed.cacheHit, packed.probesThisFrame);
@@ -487,6 +490,13 @@ export class SaltMiragePass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(SALT_MIRAGE_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
