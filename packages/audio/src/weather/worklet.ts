@@ -26,12 +26,17 @@ class WeatherProcessor extends AudioWorkletProcessor {
   #stopped = false;
   #blocks = 0;
 
-  constructor(options: AudioWorkletNodeOptions) {
+  constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<WeatherWorkletOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts =
+      rawOpts && typeof rawOpts === 'object' ? (rawOpts as Partial<WeatherWorkletOptions>) : {};
     if (opts.initialParams) sanitizeWeatherParams(opts.initialParams, this.#params);
-    this.#voice = new WeatherVoice(sampleRate, opts.seed ?? 0x9e37_79b9, this.#params);
-    this.port.onmessage = (ev: MessageEvent<WeatherIn>) => this.#onMessage(ev?.data);
+    const sr = typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 48_000;
+    this.#voice = new WeatherVoice(sr, opts.seed ?? 0x9e37_79b9, this.#params);
+    if (this.port) {
+      this.port.onmessage = (ev: MessageEvent<WeatherIn>) => this.#onMessage(ev?.data);
+    }
   }
 
   #onMessage(m: WeatherIn | null | undefined): void {
@@ -68,6 +73,7 @@ class WeatherProcessor extends AudioWorkletProcessor {
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.#stopped) return false;
+    if (!Array.isArray(outputs) || outputs.length === 0) return true;
     const out = outputs[0];
     const left = out?.[0];
     if (!left) return true;
@@ -101,4 +107,6 @@ class WeatherProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor(WEATHER_PROCESSOR, WeatherProcessor);
+if (typeof registerProcessor === 'function') {
+  registerProcessor(WEATHER_PROCESSOR, WeatherProcessor);
+}
