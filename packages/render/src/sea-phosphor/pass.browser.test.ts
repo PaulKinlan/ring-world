@@ -228,6 +228,7 @@ describe('SeaPhosphorPass (WebGPU, ?flags=sea-phosphor)', () => {
     const frozenB = (await captureFrame(r)).rgba;
     expect(diffPixels(bare, frozenA, 4)).toBeGreaterThan(200);
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
 
     // 4. Bright daylight (sunElev >= 0.08 rad) -> strict 0-draw skip & 0 changed pixels!
     pass.setReducedMotion(false);
@@ -300,6 +301,15 @@ describe('SeaPhosphorPass (WebGPU, ?flags=sea-phosphor)', () => {
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('no-shoreline');
     expect(diffPixels(bare, winShot, 0)).toBe(0);
+
+    // Defaulted capped `oneill-banded-v1` (omitted `bands`) also excludes window strips with 0 draws
+    const { bands: _omitted, ...cylNoBands } = cyl;
+    r.setRing({ ...cylNoBands, generator: 'oneill-banded-v1' });
+    const defWinShot = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-shoreline');
+    expect(diffPixels(bare, defWinShot, 0)).toBe(0);
+    r.setRing(cyl);
 
     // High altitude (> 1400 m) -> exact 0 draws / 0 changed pixels
     view.set({ s: landCenterS, h: 1550 }, true);

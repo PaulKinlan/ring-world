@@ -7,8 +7,11 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   buildSeaPhosphorShaderWgsl,
+  createSeaPhosphorPass,
+  deviceHasShaderF16,
   flag,
   SEA_PHOSPHOR_HDR_CAP,
+  SEA_PHOSPHOR_SHADER_F16_WGSL,
   SEA_PHOSPHOR_SHADER_WGSL,
   SeaPhosphorPass,
 } from './pass.ts';
@@ -16,14 +19,20 @@ import {
   computePhosphorNightGain,
   createSeaPhosphorScratch,
   isSeaPhosphorInOneillWindow,
+  isSeaPhosphorPosInOneillWindow,
   packSeaPhosphorInto,
   SEA_PHOSPHOR_FLAG,
   SEA_PHOSPHOR_FROZEN_TIME_S,
   SEA_PHOSPHOR_INSTANCE_FLOATS,
   SEA_PHOSPHOR_MAX_INSTANCES,
   SEA_PHOSPHOR_PASS_ORDER,
+  seaPhosphorOneillBandPairCount,
   seaPhosphorSkipReason,
 } from './placement.ts';
+
+function stripWgslComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
 
 function gentleCoastlineSampler(_ring: RingSpec, _absS: number, u: number): number {
   // Smooth coastal shelf dipping from +2 m at u = -40 m down to -12 m at u = +240 m (slope = 0.05)
@@ -67,6 +76,7 @@ function createMockDevice(hasF16 = false) {
     createBindGroupLayout: vi.fn(() => ({})),
     createPipelineLayout: vi.fn(() => ({})),
     createRenderPipelineAsync: vi.fn(async () => ({})),
+    createRenderPipeline: vi.fn(() => ({})),
     createBuffer: vi.fn(() => ({ destroy })),
     createBindGroup: vi.fn(() => ({})),
     queue: { writeBuffer },
@@ -95,15 +105,25 @@ describe('SeaPhosphorPass (Node)', () => {
     expect(SEA_PHOSPHOR_PASS_ORDER).toBe(309);
     expect(SEA_PHOSPHOR_HDR_CAP).toBeLessThanOrEqual(0.42);
 
-    // WGSL hygiene: zero pow(), zero derivatives, clean f16 & f32 composition.
+    // WGSL hygiene: zero discard;, zero pow(), zero derivatives, hue-preserving HDR clamp, clean f16 & f32.
     const wgsl32 = SEA_PHOSPHOR_SHADER_WGSL;
-    const wgsl16 = buildSeaPhosphorShaderWgsl(true);
+    const wgsl16 = SEA_PHOSPHOR_SHADER_F16_WGSL;
+    const stripped32 = stripWgslComments(wgsl32);
+    const stripped16 = stripWgslComments(wgsl16);
+    expect(wgsl16).toBe(buildSeaPhosphorShaderWgsl(true));
     expect(wgsl32).not.toContain('enable f16;');
     expect(wgsl16).toContain('enable f16;');
     expect(wgsl32).toContain('cylinderCamRelPos');
+    expect(stripped32).not.toContain('discard;');
+    expect(stripped16).not.toContain('discard;');
+    expect(stripped32).toContain('SP_HDR_CAP');
+    expect(stripped32).toContain('clampSeaPhosphorHdr');
+    expect(stripped16).toContain('clampSeaPhosphorHdr');
     expect(wgsl32).not.toMatch(/\bpow\s*\(/);
     expect(wgsl32).not.toMatch(/\b(fwidth|dpdx|dpdy)\s*\(/);
     expect(wgsl16).not.toMatch(/\bpow\s*\(/);
+    expect(deviceHasShaderF16(createMockDevice(true).device)).toBe(true);
+    expect(deviceHasShaderF16(createMockDevice(false).device)).toBe(false);
 
     // Nocturnal gain: strict 0 in bright daylight (sunElev >= 0.08 rad), strong at twilight/night/eclipse.
     expect(computePhosphorNightGain(0.08, 1.0)).toBe(0);
@@ -125,10 +145,22 @@ describe('SeaPhosphorPass (Node)', () => {
         true,
       ),
     ).toBe('airless');
+    expect(
+      seaPhosphorSkipReason(
+        { ...ring, atmosphere: { ...ring.atmosphere, density: Number.NaN } },
+        20,
+        -0.2,
+        0,
+        true,
+      ),
+    ).toBe('airless');
     expect(seaPhosphorSkipReason({ ...ring, condition: 'wrecked' }, 20, -0.2, 0, true)).toBe(
       'wrecked',
     );
     expect(seaPhosphorSkipReason({ ...ring, oceanFraction: 0 }, 20, -0.2, 0, true)).toBe(
+      'no-shoreline',
+    );
+    expect(seaPhosphorSkipReason({ ...ring, oceanFraction: Number.NaN }, 20, -0.2, 0, true)).toBe(
       'no-shoreline',
     );
     expect(seaPhosphorSkipReason(ring, 20, -0.2, 0, true)).toBe('none');
@@ -202,15 +234,18 @@ describe('SeaPhosphorPass (Node)', () => {
     expect(sheerCliff.visibleCount).toBe(0);
   });
 
-  it('strictly excludes O’Neill Option B glass window strips for both even (6) and odd (3) band counts', () => {
+  it('strictly excludes O’Neill Option B glass window strips for even (6), odd (3), and defaulted capped oneill-banded-v1 rings while keeping Option A & open rings active', () => {
     for (const bands of [6, 3]) {
       const cyl = bandedCylinder(bands);
       const C = cyl.circumferenceM;
       const landCenterS = C / 12;
       const windowCenterS = (3 * C) / 12;
 
+      expect(seaPhosphorOneillBandPairCount(cyl)).toBe(3);
       expect(isSeaPhosphorInOneillWindow(cyl, landCenterS)).toBe(false);
       expect(isSeaPhosphorInOneillWindow(cyl, windowCenterS)).toBe(true);
+      expect(isSeaPhosphorPosInOneillWindow(cyl, { ts0: 0, s: windowCenterS })).toBe(true);
+      expect(isSeaPhosphorPosInOneillWindow(cyl, { ts0: 0, s: landCenterS })).toBe(false);
 
       const scratch = createSeaPhosphorScratch();
       const landPack = packSeaPhosphorInto(
@@ -235,6 +270,44 @@ describe('SeaPhosphorPass (Node)', () => {
       );
       expect(winPack.visibleCount).toBe(0);
     }
+
+    const { bands: _omitted, ...baseNoBands } = bandedCylinder(6);
+    const defaultedOptionB: RingSpec = { ...baseNoBands, generator: '  Oneill-Banded-V1 ' };
+    const optionA: RingSpec = { ...baseNoBands, bands: 1, generator: 'oneill-banded-v1' };
+    const openRing: RingSpec = { ...baseNoBands, ends: 'rim', generator: 'oneill-banded-v1' };
+    const C = defaultedOptionB.circumferenceM;
+    const windowCenterS = (3 * C) / 12;
+
+    expect(seaPhosphorOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(seaPhosphorOneillBandPairCount(optionA)).toBe(0);
+    expect(seaPhosphorOneillBandPairCount(openRing)).toBe(0);
+    expect(isSeaPhosphorInOneillWindow(defaultedOptionB, windowCenterS)).toBe(true);
+    expect(isSeaPhosphorInOneillWindow(optionA, windowCenterS)).toBe(false);
+    expect(isSeaPhosphorInOneillWindow(openRing, windowCenterS)).toBe(false);
+
+    // Switching Option A -> defaulted Option B must invalidate the cell cache immediately!
+    const sharedScratch = createSeaPhosphorScratch();
+    const optAPack = packSeaPhosphorInto(
+      optionA,
+      windowCenterS,
+      40,
+      25,
+      SEA_PHOSPHOR_MAX_INSTANCES,
+      gentleCoastlineSampler,
+      sharedScratch,
+    );
+    expect(optAPack.visibleCount).toBeGreaterThan(20);
+    const defOptBPack = packSeaPhosphorInto(
+      defaultedOptionB,
+      windowCenterS,
+      40,
+      25,
+      SEA_PHOSPHOR_MAX_INSTANCES,
+      gentleCoastlineSampler,
+      sharedScratch,
+    );
+    expect(defOptBPack.cacheHit).toBe(false);
+    expect(defOptBPack.visibleCount).toBe(0);
   });
 
   it('coalesces into sharedColorPass with HiFi-TAA internal viewport, freezes reducedMotion, and meets CPU budget', async () => {
@@ -310,10 +383,11 @@ describe('SeaPhosphorPass (Node)', () => {
     expect(mock.draw).not.toHaveBeenCalled();
     expect(mock.writeBuffer).not.toHaveBeenCalled();
 
-    // Reduced motion freezes simT to exact SEA_PHOSPHOR_FROZEN_TIME_S across +40 s
+    // Reduced motion freezes simT to exact SEA_PHOSPHOR_FROZEN_TIME_S and deduplicates steady-state uploads to 0 bytes across +40 s
     pass.setDebugOverride({ sunVisible: 0.0, sunDirZ: -0.35 });
     pass.setReducedMotion(true);
     const paramSnapshots: number[] = [];
+    mock.writeBuffer.mockClear();
     mock.writeBuffer.mockImplementation(
       (_buf, _off, data: ArrayBuffer, byteOffset: number, len: number) => {
         if (len === 32) {
@@ -322,11 +396,59 @@ describe('SeaPhosphorPass (Node)', () => {
       },
     );
     pass.encode({ ...ctx, timeS: 5.0 });
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    expect(pass.stats.lastUsedF16).toBe(true);
     pass.encode({ ...ctx, timeS: 45.0 });
-    expect(paramSnapshots).toEqual([
-      Math.fround(SEA_PHOSPHOR_FROZEN_TIME_S),
-      Math.fround(SEA_PHOSPHOR_FROZEN_TIME_S),
-    ]);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(paramSnapshots).toEqual([Math.fround(SEA_PHOSPHOR_FROZEN_TIME_S)]);
+
+    // Read-only depth sharedColorPass without standalone colorView/depthView/encoder still coalesces!
+    mock.draw.mockClear();
+    pass.encode({
+      ...ctx,
+      colorView: undefined,
+      depthView: undefined,
+      encoder: undefined,
+      sharedColorPass: {
+        encoder: sharedEncoder,
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(mock.draw).toHaveBeenCalledTimes(1);
+
+    // Missing frameUniforms or standalone targets skip cleanly BEFORE any writeBuffer call!
+    mock.writeBuffer.mockClear();
+    pass.encode({ ...ctx, frameUniforms: undefined as unknown as GPUBuffer });
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    pass.encode({
+      ...ctx,
+      sharedColorPass: undefined,
+      colorView: undefined,
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(mock.writeBuffer).not.toHaveBeenCalled();
+
+    // Options-capable factory + createRenderPipelineAsync .catch sync fallback
+    const fallbackMock = createMockDevice(false);
+    (
+      fallbackMock.device.createRenderPipelineAsync as ReturnType<typeof vi.fn>
+    ).mockRejectedValueOnce(new Error('async pipeline unavailable'));
+    const fallbackPass = createSeaPhosphorPass({
+      reducedMotion: true,
+      heightSampler: gentleCoastlineSampler,
+      debugOverride: { sunVisible: 0.0, sunDirZ: -0.35 },
+    });
+    await fallbackPass.init(fallbackMock.device, ring);
+    expect(fallbackPass.stats.lastUsedF16).toBe(false);
+    fallbackPass.destroy();
+    expect(fallbackPass.stats.lastUsedF16).toBe(false);
+    expect(fallbackPass.stats.lastUploadedBytes).toBe(0);
 
     // Standalone fallback (no sharedColorPass) applies HiFi-TAA viewport, reuses passDesc, and closes pass in try/finally
     pass.setReducedMotion(false);
