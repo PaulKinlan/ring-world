@@ -460,5 +460,50 @@ describe('shared-edits HUD (browser)', () => {
     expect(winBlock.ok).toBe(false);
     expect(document.querySelector('.aw-se-notice')?.textContent).toContain('Window Strip 1/3');
     cylCtrl.stop();
+
+    // Live-Presence (.aw-live-presence) & defaulted oneill-banded-v1 (omitted bands) checks
+    const livePresence = document.createElement('div');
+    livePresence.className = 'aw-live-presence';
+    livePresence.style.position = 'fixed';
+    livePresence.style.top = '60px';
+    livePresence.style.left = '50%';
+    livePresence.style.transform = 'translateX(-50%)';
+    livePresence.style.width = '180px';
+    livePresence.style.height = '36px';
+    document.body.appendChild(livePresence);
+
+    const bandedApp = makeFakeApp();
+    (
+      bandedApp.spec as {
+        ends?: 'caps';
+        bands?: number;
+        generator?: string;
+        circumferenceM: number;
+      }
+    ).ends = 'caps';
+    (bandedApp.spec as { bands?: number }).bands = undefined;
+    (bandedApp.spec as { generator?: string }).generator = ' ONEILL-BANDED-V1 ';
+    (bandedApp.spec as { circumferenceM: number }).circumferenceM = 20_480;
+
+    const liveCtrl = attachSharedEdits(bandedApp, {
+      pathname: '/w/island-three-banded',
+      pollIntervalMs: 0,
+    });
+    const liveRoot = document.querySelector<HTMLElement>('[data-panel="shared-edits"]');
+    expect(liveRoot).toBeTruthy();
+    expect(getComputedStyle(liveRoot as HTMLElement).top).toBe('108px');
+    expect((liveRoot as HTMLElement).getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      livePresence.getBoundingClientRect().bottom,
+    );
+    const defaultedWinBlock = liveCtrl.submitEdit({
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'blocked-default-band',
+      payload: { pos: { ts0: 0, s: 4_500, u: 0, h: 5 }, radiusM: 1.0 },
+    });
+    expect(defaultedWinBlock.ok).toBe(false);
+    expect(document.querySelector('.aw-se-notice')?.textContent).toContain('Window Strip 1/3');
+    liveCtrl.stop();
+    livePresence.remove();
   });
 });

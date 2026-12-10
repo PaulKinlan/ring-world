@@ -12,6 +12,7 @@ import {
   chunkAndRegionForPos,
   chunkKey,
   isPosOnOneillWindowStrip,
+  SHARED_EDIT_MAX_REGION_COORD,
   SHARED_EDITS_ENDPOINT_PREFIX,
   type SharedEditChunkCoord,
   type SharedEditDeltaEventDetail,
@@ -124,9 +125,34 @@ function isPermanentRejectStatus(status: number): boolean {
     status === 401 ||
     status === 403 ||
     status === 404 ||
+    status === 405 ||
     status === 409 ||
     status === 413 ||
+    status === 415 ||
     status === 422
+  );
+}
+
+function parseRetryAfterMs(res: Response, baseBackoffMs: number): number | null {
+  try {
+    const raw = res.headers?.get?.('Retry-After')?.trim();
+    if (!raw || !/^\d+$/.test(raw)) return null;
+    const secs = Number(raw);
+    if (!Number.isFinite(secs) || secs <= 0) return null;
+    return Math.min(MAX_BACKOFF_MS, Math.max(baseBackoffMs, secs * 1_000));
+  } catch {
+    return null;
+  }
+}
+
+function isBoundedChunkCoord(c: SharedEditChunkCoord): boolean {
+  return (
+    Number.isSafeInteger(c.chunkX) &&
+    Math.abs(c.chunkX) <= SHARED_EDIT_MAX_REGION_COORD &&
+    Number.isSafeInteger(c.chunkY) &&
+    Math.abs(c.chunkY) <= SHARED_EDIT_MAX_REGION_COORD &&
+    Number.isSafeInteger(c.chunkZ) &&
+    Math.abs(c.chunkZ) <= SHARED_EDIT_MAX_REGION_COORD
   );
 }
 
@@ -594,7 +620,12 @@ export class SharedEditsClient {
               message: notice,
             });
           } else {
-            const delay = Math.min(MAX_BACKOFF_MS, this.#baseBackoffMs * 2 ** (item.attempts - 1));
+            const expDelay = Math.min(
+              MAX_BACKOFF_MS,
+              this.#baseBackoffMs * 2 ** (item.attempts - 1),
+            );
+            const retryAfter = parseRetryAfterMs(res, this.#baseBackoffMs);
+            const delay = retryAfter !== null ? Math.max(expDelay, retryAfter) : expDelay;
             item.nextAttemptMs = this.#now() + delay;
             this.#lastNotice = `Retrying edit (${errMsg})...`;
             i = errIdx + 1;
@@ -637,6 +668,9 @@ export class SharedEditsClient {
 
   /** Pulls authoritative snapshot + delta ops for a 32 m chunk (`GET /_/w/:ringKey/edits/:x/:y/:z`). */
   async pullChunk(chunk: SharedEditChunkCoord): Promise<{ applied: number; nextSeq: number }> {
+    if (!isBoundedChunkCoord(chunk)) {
+      return { applied: 0, nextSeq: 0 };
+    }
     const key = chunkKey(chunk);
     const cursor = this.#chunkCursors.get(key) ?? 0;
     if (!this.isNetworkEnabled() || !this.isOnline()) {
@@ -680,8 +714,9 @@ export class SharedEditsClient {
 
     let applied = 0;
     let nextCursor = cursor;
-    const ops = Array.isArray(data.ops) ? data.ops : [];
+    const ops = Array.isArray(data?.ops) ? data.ops : [];
     for (const raw of ops) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
       const seq = typeof raw.seq === 'number' && Number.isSafeInteger(raw.seq) ? raw.seq : null;
       if (seq !== null && seq > nextCursor) nextCursor = seq;
       if (seq !== null && this.#seenSeqs.has(seq)) continue;
@@ -704,7 +739,10 @@ export class SharedEditsClient {
         ...validated.value,
         state: 'confirmed',
         seq,
-        createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : this.#now(),
+        createdAt:
+          typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+            ? raw.createdAt
+            : this.#now(),
       };
       if (seq !== null) this.#seenSeqs.add(seq);
       this.#optimistic.delete(entry.clientOpId);
