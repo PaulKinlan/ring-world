@@ -26,5 +26,10 @@ Graduates 5 mature, cold-boot-safe, `apply()`-only exploration, comfort HUD, cla
 - `pnpm check --browser=none`: **PASS in `20 s`** (`17/17` repo checks in `3.0 s`; `@arcward/web` `lint`, `typecheck`, `build` `2277` modules, `test:node` **`262/262` files / `1495/1495` tests** in `14.60 s`)
 - Hygiene & `#8544` IP audit: `0` external IP terms, `0` `packages/core` / `packages/render` / `packages/ui` / `pnpm-lock.yaml` edits.
 
-### Full `pnpm check` (GPU-Lock Pending)
-- Queued in `[gpu-lock QUEUE]` for full `pnpm check` (including WebGPU Chromium browser suites: `mobile/integration`, `bare-launchers`, `skeleton-defaults`, `instant-class-switch`, `a11y`).
+### Full `pnpm check` (GPU-Verified on Latest `origin/main` `18ceb6e33`)
+- Merged latest `origin/main` (`18ceb6e33`) into `antigravity/feat-core-exploration-graduation-w4` -> merge commit `635dd6e36` (`0` `.ts` / `README.md` edits beyond Part-1 PASS `2d9c756ce`).
+- Ran `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (uncached):
+  - **`pnpm check passed on 635dd6e36 in 45 s`**
+  - `repo checks`: **`17/17` passed in `3.2 s`**
+  - `typecheck, lint, Node tests, and build (affected)`: **passed in `10.3 s`** (`@arcward/web:lint` `946` files `0` fixes, `tsc --noEmit`, `@arcward/web:build` `2280` modules transformed, `@arcward/web:test:node` **`262 passed (262)` files / `1498 passed (1498)` tests**)
+  - `browser tests (@arcward/web)`: **passed in `29.5 s`** (`chromium-isolated` **`91 passed (91)` files / `240 passed (240)` tests** incl. `mobile/integration`, `bare-launchers`, `skeleton-defaults`, `instant-class-switch`, `a11y`; `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests**, pre-existing `skeleton-shared.browser.test.ts` copy-fallback skip).
