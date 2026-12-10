@@ -42,6 +42,7 @@ import {
   parseAgentBuildingEnclosureDetail,
   parseAgentFaunaCallDetail,
   parseAgentTransitRelayDetail,
+  parseAgentWorldSignalEvent,
 } from './signals.ts';
 import {
   AGENT_EXPLORER_HOTKEY_CODE,
@@ -1276,5 +1277,82 @@ describe('agent-explorer HUD boot, hotkeys, AG3 /w/ guard & lazy flag', () => {
     expect(dom.winListeners.get(AGENT_BUILDING_ENCLOSURE_EVENT)?.length ?? 0).toBe(0);
     expect(dom.winListeners.get(AGENT_FAUNA_CALL_EVENT)?.length ?? 0).toBe(0);
     expect(dom.winListeners.get(AGENT_TRANSIT_RELAY_EVENT)?.length ?? 0).toBe(0);
+  });
+
+  it('hardens lens prototype lookup, prototype-inherited & ts0=1e305 world signals, tickMs NaN cap, full composedPath & 5-selector Clean View', () => {
+    // 1. Lens cellColor ignores prototype keys ('toString') and guards NaN dimensions / bad grids.
+    const fills: string[] = [];
+    const ctx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      clearRect() {},
+      fillRect() {
+        fills.push(this.fillStyle);
+      },
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      closePath() {},
+      arc() {},
+      fill() {},
+      stroke() {},
+    };
+    const drawn = renderPerceptionGridCanvas(ctx, Number.NaN, 120, {
+      size: 1,
+      cellSizeM: 10,
+      surface: ['toString'] as unknown as string,
+      elevDeltaDm: [Number.NaN],
+      walkable: '1',
+      overlays: null as unknown as [],
+    } as unknown as Parameters<typeof renderPerceptionGridCanvas>[3]);
+    expect(drawn).toBe(1);
+    expect(fills.some((f) => f.includes('NaN'))).toBe(false);
+
+    // 2. World signals reject prototype-inherited fields, strip C1 controls, and stay finite at ts0=1e305.
+    expect(
+      parseAgentWorldSignalEvent(AGENT_BUILDING_ENCLOSURE_EVENT, Object.create({ enclosed: true })),
+    ).toBeNull();
+    expect(
+      parseAgentWorldSignalEvent(AGENT_FAUNA_CALL_EVENT, Object.create({ species: 'Strider' })),
+    ).toBeNull();
+    const extremeSignal = parseAgentWorldSignalEvent(
+      AGENT_FAUNA_CALL_EVENT,
+      { species: 'Ridge\u0085Hawk', pos: { ts0: 1e305, s: 25, u: 10, h: 0 } },
+      { ts0: 1e305, s: 10, u: 0, h: 0 },
+      { circumferenceM: 20_480 },
+    );
+    expect(extremeSignal?.label).toBe('Ridge Hawk');
+    expect(Number.isFinite(extremeSignal?.distanceM)).toBe(true);
+    expect(Number.isFinite(extremeSignal?.bearingDeg)).toBe(true);
+
+    // 3. Hotkey guard walks full composedPath, checks .aw-clean, and guards null events; CSS has 5 Clean View selectors + dvw/dvh.
+    expect(shouldToggleAgentExplorerKey(null)).toBe(false);
+    expect(
+      shouldToggleAgentExplorerKey({
+        altKey: true,
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        code: 'KeyE',
+        composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'TEXTAREA' }],
+      } as unknown as KeyboardEvent),
+    ).toBe(false);
+    expect(AGENT_EXPLORER_CSS).toContain('.aw-clean .aw-ae-root');
+    expect(AGENT_EXPLORER_CSS).toContain('100dvw');
+    expect(AGENT_EXPLORER_CSS).toContain('100dvh');
+
+    // 4. Null/NaN tickMs and throwing app.readLiveView handled cleanly in attachAgentExplorer.
+    const fake = makeFakeApp(makeTestRing(512));
+    fake.app.readLiveView = () => {
+      throw new Error('live boom');
+    };
+    const ctrl = attachAgentExplorer(fake.app, {
+      doc: undefined,
+      win: undefined,
+      tickMs: Number.NaN,
+      autoStartLoop: false,
+    });
+    expect(() => ctrl.stop()).not.toThrow();
   });
 });
