@@ -503,4 +503,75 @@ describe('soaring-hud (Chromium)', () => {
       ctrl.stop();
     }
   });
+
+  it('Soaring HUD v6 yields cleanly above .aw-p-tool-dock and clamps inside 390x844 mobile viewport with 0 px horizontal overflow', async () => {
+    await page.viewport(390, 844);
+    const spec = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
+    const app = {
+      spec: { ...spec, bands: 6, generator: 'oneill-banded-v1' as const },
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 26, s: 0, u: 0, h: spec.radiusM * 0.5 },
+        look: [0, 0] as [number, number],
+      }),
+    } as unknown as App;
+
+    const toolDock = document.createElement('div');
+    toolDock.className = 'aw-panel aw-p-tool-dock';
+    toolDock.style.position = 'fixed';
+    toolDock.style.bottom = '12px';
+    toolDock.style.left = '12px';
+    toolDock.style.right = '12px';
+    toolDock.style.height = '44px';
+    const toast = document.createElement('div');
+    toast.className = 'aw-toast';
+    toast.style.position = 'fixed';
+    toast.style.bottom = '64px';
+    toast.style.left = '50%';
+    toast.style.transform = 'translateX(-50%)';
+    toast.style.width = '240px';
+    toast.style.height = '32px';
+    document.body.append(toolDock, toast);
+
+    const ctrl = attachSoaringHud(app, { sampleMs: 0 });
+    try {
+      const root = document.querySelector<HTMLElement>('.aw-sh-root');
+      if (!root) throw new Error('expected .aw-sh-root');
+
+      // Yields above .aw-p-tool-dock alone -> 68px (0 px overlap with dock at 12..56px)
+      expect(getComputedStyle(root).bottom).toBe('68px');
+      expect(root.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        toolDock.getBoundingClientRect().top + 1,
+      );
+
+      // Yields above .aw-p-tool-dock + .aw-toast.aw-show -> 112px (0 px overlap with toast at 64..96px)
+      toast.classList.add('aw-show');
+      expect(getComputedStyle(root).bottom).toBe('112px');
+      expect(root.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        toast.getBoundingClientRect().top + 1,
+      );
+
+      // Expanded panel + pill clamp cleanly inside 390x844 mobile viewport with 0 px horizontal overflow
+      ctrl.setExpanded(true);
+      const panel = document.querySelector<HTMLElement>('.aw-sh-panel');
+      const pill = document.querySelector<HTMLElement>('.aw-sh-pill');
+      const panelRect = (panel as HTMLElement).getBoundingClientRect();
+      const pillRect = (pill as HTMLElement).getBoundingClientRect();
+      expect(panelRect.left).toBeGreaterThanOrEqual(0);
+      expect(panelRect.right).toBeLessThanOrEqual(390.5);
+      expect(pillRect.left).toBeGreaterThanOrEqual(0);
+      expect(pillRect.right).toBeLessThanOrEqual(390.5);
+
+      // Clean View hides root immediately
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(root).display).toBe('none');
+      document.body.classList.remove('aw-clean');
+      expect(getComputedStyle(root).display).not.toBe('none');
+    } finally {
+      document.body.classList.remove('aw-clean');
+      toolDock.remove();
+      toast.remove();
+      ctrl.stop();
+    }
+  });
 });
