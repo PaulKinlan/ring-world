@@ -35,6 +35,11 @@ import {
   type EcologyGridLayout,
 } from './layout.ts';
 import {
+  isOneillOptionBWindowAtS,
+  oneillEcologyBandPairCount,
+  resolveEcologyProfileForSpec,
+} from './profiles.ts';
+import {
   createSeasonForcing,
   deriveSeasonCycle,
   evalSeasonForcing,
@@ -300,7 +305,26 @@ export function createEcologyGrid(
       targetCellSizeM: opts.targetCellSizeM,
     },
   );
-  const season = opts.seasonOverride ?? deriveSeasonCycle(ctx.spec);
+  const profile = resolveEcologyProfileForSpec(ctx.spec);
+  const optBPairs = oneillEcologyBandPairCount(ctx.spec);
+  const rawSeason = opts.seasonOverride ?? deriveSeasonCycle(ctx.spec);
+  const season: SeasonCycle =
+    !opts.seasonOverride && profile.seasonalityScale !== 1
+      ? {
+          kind: rawSeason.kind,
+          periodGameS: rawSeason.periodGameS,
+          phaseOffsetQ16: rawSeason.phaseOffsetQ16,
+          tempAmplitudeC:
+            Math.round(clamp(rawSeason.tempAmplitudeC * profile.seasonalityScale, 0.5, 22) * 10) /
+            10,
+          wetnessAmplitudeQ16: Math.round(
+            clamp(rawSeason.wetnessAmplitudeQ16 * profile.seasonalityScale, 0, 32_768),
+          ),
+          insolationAmplitudeQ16: Math.round(
+            clamp(rawSeason.insolationAmplitudeQ16 * profile.seasonalityScale, 0, 32_768),
+          ),
+        }
+      : rawSeason;
 
   const { cols, rows, cellCount, speciesCount } = layout;
   const totalSlots = cellCount * speciesCount;
@@ -329,8 +353,11 @@ export function createEcologyGrid(
   const resolveAssemblage = opts.assemblageFor ?? provinceAssemblage;
   const assemblageCache = new Map<string, ProvinceAssemblage>();
 
+  const prodScale = profile.productivityScale;
   for (let col = 0; col < cols; col++) {
     const sNorm = (col + 0.5) / cols;
+    const colInOptBGlass =
+      optBPairs > 0 && isOneillOptionBWindowAtS(ctx.spec, sNorm * ctx.spec.circumferenceM, 0);
     for (let row = 0; row < rows; row++) {
       const uNorm = ((row + 0.5) / rows) * 2 - 1;
       const cell = col * rows + row;
@@ -345,8 +372,10 @@ export function createEcologyGrid(
         Math.min(ECOLOGY_Q_MAX, Math.round(clamp(rawWet, 0, 1) * ECOLOGY_Q_MAX)),
       );
       const rawHeight = Number.isFinite(coarse.heightM) ? coarse.heightM : 0;
-      const landFrac = smoothstep(-40, 40, rawHeight - ctx.waterLevelM);
-      const landQ16 = Math.max(0, Math.min(ECOLOGY_Q_MAX, Math.round(landFrac * ECOLOGY_Q_MAX)));
+      const landFrac = colInOptBGlass ? 0 : smoothstep(-40, 40, rawHeight - ctx.waterLevelM);
+      const landQ16 = colInOptBGlass
+        ? 0
+        : Math.max(0, Math.min(ECOLOGY_Q_MAX, Math.round(landFrac * ECOLOGY_Q_MAX)));
 
       baseTempC[cell] = Math.round(tempC * 10);
       baseWetnessQ16[cell] = wetQ16;
@@ -356,12 +385,16 @@ export function createEcologyGrid(
 
       const base = cell * speciesCount;
       for (let sp = 0; sp < speciesCount; sp++) {
-        suitabilityQ16[base + sp] = computeStaticSuitability(
-          tempC,
-          wetQ16,
-          landQ16,
-          foodWeb.species[sp] as EcologySpeciesEntry,
-        );
+        const entry = foodWeb.species[sp] as EcologySpeciesEntry;
+        if (colInOptBGlass && entry.habitat !== 'air') {
+          suitabilityQ16[base + sp] = 0;
+          continue;
+        }
+        const rawSuit = computeStaticSuitability(tempC, wetQ16, landQ16, entry);
+        suitabilityQ16[base + sp] =
+          prodScale === 1
+            ? rawSuit
+            : Math.max(0, Math.min(ECOLOGY_Q_MAX, Math.round(rawSuit * prodScale)));
       }
 
       sampleProvinceInto(ctx, sNorm, uNorm, blendScratch);

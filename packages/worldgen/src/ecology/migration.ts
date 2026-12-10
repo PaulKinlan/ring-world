@@ -3,12 +3,17 @@
 // Pure @arcward/detmath arithmetic (zero host Math.sin/cos/atan2/sqrt), zero per-call heap
 // allocations on `sampleMigrationFlowInto`, exact toroidal `s = 0 / C` wrap continuity,
 // reflective no-flux rim walls, and O'Neill Option B even/odd glass-window exclusion.
-import { floorMod, type RingSpec } from '@arcward/core';
+import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
 import { clamp, datan2, dcos, dhypot, dsin } from '@arcward/detmath';
 import type { Habitat } from '../life/tree-of-life/index.ts';
 import { ECOLOGY_ROLE_ID, HABITAT_ID } from './food-web.ts';
 import { type EcologyGrid, ecologyCellIndex } from './grid.ts';
 import { ECOLOGY_Q_MAX } from './layout.ts';
+import {
+  isOneillOptionBWindowAtS,
+  ONEILL_ECOLOGY_WINDOW_MARGIN_FRAC,
+  resolveEcologyProfileForSpec,
+} from './profiles.ts';
 import { createSeasonForcing, evalSeasonForcing, type SeasonForcing } from './season.ts';
 
 const Q16_ONE = 65_536;
@@ -16,8 +21,7 @@ const INV_Q16 = 1 / Q16_ONE;
 const TWO_PI = 2 * Math.PI;
 const ROLE_PRODUCER = ECOLOGY_ROLE_ID.producer;
 const ROLE_FILTER_FEEDER = ECOLOGY_ROLE_ID['filter-feeder'];
-const HABITAT_LAND = HABITAT_ID.land;
-const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
+const HABITAT_AIR = HABITAT_ID.air;
 
 /** Four canonical seasonal quarters derived from `SeasonForcing.phaseQ16`. */
 export type SeasonQuarter = 'spring-bloom' | 'summer-peak' | 'autumn-drift' | 'winter-refuge';
@@ -111,34 +115,16 @@ export function classifySeasonQuarter(phaseQ16: number): SeasonQuarter {
 }
 
 /**
- * Normalizes O'Neill Option B band pairs (`even 6 -> 3 pairs`, `odd 3 -> 3 pairs`; `0` for
- * open rings or Option A cylinders without window bands).
- */
-function optionBWindowPairCount(ring: RingSpec | undefined): number {
-  if (ring?.ends !== 'caps') return 0;
-  const rawBands = ring.bands ?? 0;
-  if (!Number.isFinite(rawBands) || rawBands < 2) return 0;
-  const b = Math.floor(rawBands);
-  return b % 2 === 0 ? b / 2 : b;
-}
-
-/**
  * Returns `true` when circumferential position `sM` (with optional `marginFrac`) sits inside
- * an O'Neill Option B recessed glass window strip (`[0.5, 1.0)` of each alternating Land+Window pair).
+ * an O'Neill Option B recessed glass window strip (`[0.5, 1.0)` of each alternating Land+Window pair),
+ * normalizing even (`6`), odd (`3`), and defaulted (`oneill-banded-v1`) bands.
  */
 export function isOneillOptionBWindowS(
   ring: RingSpec | undefined,
   sM: number,
-  marginFrac = ONEILL_WINDOW_MARGIN_FRAC,
+  marginFrac = ONEILL_ECOLOGY_WINDOW_MARGIN_FRAC,
 ): boolean {
-  const pairs = optionBWindowPairCount(ring);
-  if (pairs <= 0 || !ring) return false;
-  const c = ring.circumferenceM;
-  if (!Number.isFinite(c) || c <= 0 || !Number.isFinite(sM)) return false;
-  const sNorm = floorMod(sM / c, 1);
-  const m = Number.isFinite(marginFrac) && marginFrac > 0 ? Math.min(0.2, marginFrac) : 0;
-  const check = (u: number): boolean => floorMod(floorMod(u, 1) * pairs, 1) >= 0.5;
-  return check(sNorm) || check(sNorm - m) || check(sNorm + m);
+  return isOneillOptionBWindowAtS(ring, sM, marginFrac);
 }
 
 /**
@@ -277,8 +263,9 @@ function evalFlowAtCell(
   for (let slot = 0; slot < speciesCount; slot++) {
     const hab = habIds[slot] ?? 0;
     if (habitatFilterId >= 0 && hab !== habitatFilterId) continue;
-    // Terrestrial species never migrate across recessed O'Neill Option B glass window strips.
-    if (inGlassStrip && hab === HABITAT_LAND) continue;
+    // Non-aerial species (land, sea, wall) never migrate across recessed O'Neill Option B glass window bays.
+    const blockedByGlass = hab !== HABITAT_AIR;
+    if (inGlassStrip && blockedByGlass) continue;
 
     const role = roleIds[slot] ?? 0;
     const mob = (migRates[slot] ?? 0) * INV_Q16;
@@ -291,13 +278,9 @@ function evalFlowAtCell(
     if (weight <= 1e-4) continue;
 
     const suitW =
-      hab === HABITAT_LAND && westInGlass
-        ? 0
-        : evalDynamicCellSuitability(grid, cellW, slot, season);
+      blockedByGlass && westInGlass ? 0 : evalDynamicCellSuitability(grid, cellW, slot, season);
     const suitE =
-      hab === HABITAT_LAND && eastInGlass
-        ? 0
-        : evalDynamicCellSuitability(grid, cellE, slot, season);
+      blockedByGlass && eastInGlass ? 0 : evalDynamicCellSuitability(grid, cellE, slot, season);
     const suitS = evalDynamicCellSuitability(grid, cellS, slot, season);
     const suitN = evalDynamicCellSuitability(grid, cellN, slot, season);
 
@@ -305,7 +288,7 @@ function evalFlowAtCell(
     const gradS =
       (suitE - suitW) * (1 - forageWeight) +
       (forageE - forageW) * forageWeight +
-      (hab === HABITAT_LAND && (westInGlass || eastInGlass) ? 0 : waveS);
+      (blockedByGlass && (westInGlass || eastInGlass) ? 0 : waveS);
     const gradU =
       row === 0
         ? Math.max(
@@ -358,10 +341,29 @@ function evalFlowAtCell(
     out.headingRad = 0;
   }
 
-  out.intensity = clamp(mag * 2.4, 0, 1);
+  const migScale = ring ? resolveEcologyProfileForSpec(ring).migrationScale : 1;
+  const rawIntensity = mag * 2.4;
+  out.intensity = clamp(migScale === 1 ? rawIntensity : rawIntensity * migScale, 0, 1);
   out.dominantSlot = bestSlot;
   out.dominantSpeciesId = bestSlot >= 0 ? (grid.foodWeb.species[bestSlot]?.id ?? '') : '';
   return out;
+}
+
+/**
+ * Multi-tile precision wrapper around `sampleMigrationFlowInto` accepting a `RingPos`
+ * (`absS(pos)`, `pos.u`) with zero heap allocations.
+ */
+export function sampleMigrationFlowAtPosInto(
+  grid: Readonly<EcologyGrid>,
+  pos: Pick<RingPos, 'ts0' | 's' | 'u'>,
+  out: EcologyMigrationFlow,
+  opts?: SampleMigrationFlowOptions,
+): EcologyMigrationFlow {
+  if (!pos || typeof pos !== 'object') {
+    throw new RangeError('sampleMigrationFlowAtPosInto: invalid RingPos');
+  }
+  const sAbs = Number.isFinite(pos.ts0) && Number.isFinite(pos.s) ? absS(pos as RingPos) : 0;
+  return sampleMigrationFlowInto(grid, sAbs, pos.u, out, opts);
 }
 
 /**
@@ -440,11 +442,7 @@ export function listActiveMigrationCorridors(
   const candidates: Candidate[] = [];
   for (let col = 0; col < cols; col++) {
     const sM = ((col + 0.5) / cols) * circumferenceM;
-    if (
-      opts.ring &&
-      (opts.habitat === undefined || opts.habitat === 'land') &&
-      isOneillOptionBWindowS(opts.ring, sM)
-    ) {
+    if (opts.ring && opts.habitat !== 'air' && isOneillOptionBWindowS(opts.ring, sM)) {
       continue;
     }
     for (let row = 0; row < rows; row++) {
