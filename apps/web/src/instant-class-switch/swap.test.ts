@@ -158,7 +158,8 @@ describe('instant-class-switch controller & flag (#179)', () => {
 
   it('registers bridge callbacks cleanly only while active and skips swaps after stop()', async () => {
     const { app, updates } = fakeAppHarness('great');
-    expect(instantClassSwitchUiApi(app)).toEqual({});
+    const withoutFlag = { ...app, flags: ['ui-onboarding-and-privacy'] };
+    expect(instantClassSwitchUiApi(withoutFlag)).toEqual({});
 
     const seen: string[] = [];
     const dispose = registerInstantClassSwitch(app, (ringClass) => seen.push(ringClass));
@@ -173,6 +174,31 @@ describe('instant-class-switch controller & flag (#179)', () => {
     ctrl.stop();
     await ctrl.swap('bishop', { preserveView: true });
     expect(updates).toHaveLength(0);
+  });
+
+  it('exposes switchPreset and queues early swaps when UI mounts before deferred flag registration', () => {
+    const { app } = fakeAppHarness('great');
+    // Simulate mountUi() calling instantClassSwitchUiApi() while instant-class-switch is still deferred.
+    const uiApi = instantClassSwitchUiApi(app);
+    expect(typeof uiApi.switchPreset).toBe('function');
+
+    uiApi.switchPreset?.('bishop', { preserveView: true });
+    const seen: Array<{ ringClass: string; preserveView: boolean }> = [];
+    const dispose = registerInstantClassSwitch(app, (ringClass, opts) => {
+      seen.push({ ringClass, preserveView: opts.preserveView });
+    });
+    expect(seen).toEqual([{ ringClass: 'bishop', preserveView: true }]);
+
+    uiApi.switchPreset?.('tuned', { preserveView: false });
+    expect(seen).toEqual([
+      { ringClass: 'bishop', preserveView: true },
+      { ringClass: 'tuned', preserveView: false },
+    ]);
+
+    dispose();
+    expect(instantClassSwitchUiApi(app)).toEqual({});
+    uiApi.switchPreset?.('great', { preserveView: true });
+    expect(seen).toHaveLength(2);
   });
 
   it('clamps submerged seabed heights to sea level for Fly clearance (#817)', async () => {
