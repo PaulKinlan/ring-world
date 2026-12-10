@@ -41,5 +41,7 @@
 - `pnpm --filter @arcward/sim exec vitest run --project node --repeats 5 src/hydro-skimmer/hydro-skimmer.test.ts src/hydro-skimmer/wasm.test.ts` — `2/2` files, `10/10` tests × 5 passed
 - `pnpm check --browser=none --no-shared-browser` — passed (`17/17` repo checks including `wasm-budget`, `test-hygiene`, `pr-quality-guards`)
 
-### Pending `[gpu-lock]` check
-- Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (with `@arcward/sim:test:browser`) on latest `origin/main` during `[gpu-lock]` slot.
+### Full `[gpu-lock]` verification (passed)
+- Merged latest `origin/main` (`b792aa2c8`), `0` edits in `packages/sim/src/hydro-skimmer/` beyond Part-1 PASS `e852ed8d7`.
+- `node --experimental-strip-types packages/sim/src/hydro-skimmer/wasm/build.ts --check` — `OK: hydro-skimmer-kernel.wasm (2698 B <= 4096 B) and bytes.ts match hydro-skimmer-kernel.wat`.
+- `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (uncached on merge commit `f02c9525d`, identical code to final pushed commit): **`pnpm check passed on f02c9525d in 35 s`** (`17/17` repo checks `3.6 s`, `11/11` affected tasks `25.4 s` across `@arcward/sim`, `@arcward/web`, and `@arcward/collector` `37/37` `286/286`, plus uncached `@arcward/sim:test:browser` **`1 passed (1)` file / `3 passed (3)` tests in `3.28 s`**).
