@@ -35,7 +35,7 @@ export const CRAFT_BOOST_GATES_CSS = `
   top: 64px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 40;
+  z-index: var(--aw-z-hud-pill, 15);
   display: inline-flex;
   align-items: center;
   gap: 10px;

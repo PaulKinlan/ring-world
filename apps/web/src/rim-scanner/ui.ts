@@ -17,7 +17,7 @@ export const RIM_SCANNER_CSS = `
   left: 50%;
   transform: translateX(-50%);
   bottom: 16px;
-  z-index: 19;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(392px, calc(100dvw - 32px));
   max-height: calc(100dvh - 32px);
   overflow-y: auto;
@@ -33,6 +33,11 @@ export const RIM_SCANNER_CSS = `
   font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
+}
+.aw-rim-scanner[data-open="true"],
+.aw-rim-scanner:has([data-open="true"]),
+.aw-rim-scanner:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-rim-scanner[hidden],
 .aw-rim-scanner[data-open='false'] {
