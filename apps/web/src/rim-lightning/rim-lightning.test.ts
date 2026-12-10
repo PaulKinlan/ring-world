@@ -39,11 +39,13 @@ describe('rim-lightning activity, render-bridge, and HUD (#2331)', () => {
     expect(Number.isFinite(extremeRes.activity.stormIntensity)).toBe(true);
     expect(Object.is(extremeRes.activity.eclipseBoost, -0)).toBe(false);
 
-    // Vacuum & wrecked rings return empty CALM result.
+    // Vacuum, wrecked, and closed end-cap cylinder rings return empty CALM result.
     const vacuumSpec = { ...spec, atmosphere: { ...spec.atmosphere, density: 0 } };
     expect(computeRimLightningActivity(vacuumSpec, rimPos, 0).cells.length).toBe(0);
-    const wreckedSpec = { ...spec, wrecked: true };
+    const wreckedSpec = { ...spec, condition: 'wrecked' as const };
     expect(computeRimLightningActivity(wreckedSpec, rimPos, 0).cells.length).toBe(0);
+    const cylinderSpec = { ...spec, ends: 'caps' as const };
+    expect(computeRimLightningActivity(cylinderSpec, rimPos, 0).cells.length).toBe(0);
     expect(
       computeRimLightningActivity(spec, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, 0).stormPercent,
     ).toBe(0);

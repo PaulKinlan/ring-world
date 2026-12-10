@@ -110,7 +110,7 @@ export function computeRimLightningActivity(
     return emptyCalmResult(0.5);
   }
 
-  if (spec.wrecked) {
+  if (spec.condition === 'wrecked' || spec.ends === 'caps') {
     return emptyCalmResult(0);
   }
 
