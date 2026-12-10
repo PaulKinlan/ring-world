@@ -34,4 +34,4 @@ No assertions were weakened, and no tests were skipped or removed.
 
 - `biome check apps/web/src/flags/core-graduation-w6.test.ts`: clean.
 - `vitest run --project node --repeats 10 src/flags/core-graduation-w6.test.ts src/controls-guide/controls-guide.test.ts src/shared-edits/shared-edits.test.ts src/shared-edits/shared-edits-hud.test.ts`: **`4/4` files, `25/25` tests PASS** (x10).
-- Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check`: see PR comment / below.
+- Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (uncached for `@arcward/web`): **`pnpm check passed on 6f5187901 in 41 s`**: `17/17` repo checks (`2.7 s`), `4/4` affected tasks (`@arcward/web:test:node` **`268/268` files / `1,527/1,527` tests**), `@arcward/web:test:browser` `chromium-isolated` **`94/94` / `243/243`** plus `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`** in `29.4 s`.
