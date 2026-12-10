@@ -236,7 +236,11 @@ describe('SolarCoronaPass', () => {
       expect(src).not.toMatch(/\bdFdx|\bdFdy|\bdpdx|\bdpdy|\bfwidth/);
 
       // Angular early-out MUST appear before textureLoad(depthTex) inside fn fs().
+      expect(src).toContain('override SC_HW_DEPTH: bool = false;');
+      const vsBody = src.slice(src.indexOf('fn vs('), src.indexOf('@fragment'));
+      expect(vsBody).toContain('textureDimensions(depthTex, 0)');
       const fsBody = src.slice(src.indexOf('fn fs('));
+      expect(fsBody).toContain('if (!SC_HW_DEPTH)');
       const earlyOutIdx = fsBody.indexOf('cosAng < SC_OUTER_COS_MIN');
       const depthLoadIdx = fsBody.indexOf('textureLoad(depthTex');
       expect(earlyOutIdx).toBeGreaterThan(-1);
@@ -462,6 +466,23 @@ describe('SolarCoronaPass', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(roDepth.sharedDraws).toEqual([6]);
 
+    // Inspect created bind group layout & hardware reversed-Z ro-depth pipeline.
+    const bglCall = (device.createBindGroupLayout as unknown as { mock: { calls: unknown[][] } })
+      .mock.calls[0]?.[0] as { entries?: { binding: number; visibility: number }[] } | undefined;
+    expect(bglCall?.entries?.find((e) => e.binding === 1)?.visibility).toBe(0x3);
+    const pipeCalls = (
+      device.createRenderPipelineAsync as unknown as { mock: { calls: unknown[][] } }
+    ).mock.calls;
+    const roPipeDesc = pipeCalls[1]?.[0] as
+      | {
+          fragment?: { constants?: Record<string, number> };
+          depthStencil?: { depthCompare?: string; depthWriteEnabled?: boolean };
+        }
+      | undefined;
+    expect(roPipeDesc?.depthStencil?.depthCompare).toBe('greater-equal');
+    expect(roPipeDesc?.depthStencil?.depthWriteEnabled).toBe(false);
+    expect(roPipeDesc?.fragment?.constants?.SC_HW_DEPTH).toBe(1);
+
     // 3. Writable depth falls back to standalone color-only pass (cannot sample writable depthTex)
     // and applies HiFi-TAA dynres viewport/scissor on the standalone render pass encoder.
     const writable = makeFakeContext({
@@ -477,6 +498,24 @@ describe('SolarCoronaPass', () => {
     expect(writable.standaloneDraws).toEqual([6]);
     expect(writable.standaloneViewports).toEqual([[0, 0, 640, 360]]);
     expect(writable.standaloneScissorRects).toEqual([[0, 0, 640, 360]]);
+
+    // Standalone encoder throw cleanup: subsequent standalone encode still succeeds cleanly.
+    const boomCtx = makeFakeContext({
+      width: 1280,
+      height: 720,
+      sharedMode: 'writable-depth',
+    });
+    (
+      (boomCtx.ctx.encoder.beginRenderPass as unknown as () => { draw: () => void })() as {
+        draw: () => void;
+      }
+    ).draw = () => {
+      throw new Error('boom');
+    };
+    expect(() => pass.encode(boomCtx.ctx)).toThrow('boom');
+    expect(pass.lastDrawCalls).toBe(0);
+    pass.encode(writable.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
 
     // 4. Stale async init cancellation.
     const slow = makeFakeDevice({ delayMs: 25 });
