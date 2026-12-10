@@ -62,10 +62,19 @@ fn ignNoise(px: vec2<f32>, frameIdx: f32) -> f32 {
   return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
+fn sanitizeSsrRgb(rgb: vec3<f32>) -> vec3<f32> {
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(65504.0));
+  return select(
+    select(vec3<f32>(0.0), vec3<f32>(65504.0), rgb > vec3<f32>(65504.0)),
+    rgb,
+    ok,
+  );
+}
+
 fn sampleProbe(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
   let uv = octEncode(dir);
   let lod = clamp(roughness, 0.0, 1.0) * sp.hiz.z;
-  return textureSampleLevel(probeTex, probeSampler, uv, lod).rgb;
+  return sanitizeSsrRgb(textureSampleLevel(probeTex, probeSampler, uv, lod).rgb);
 }
 
 fn calcEdgeFade(uv: vec2<f32>, margin: f32) -> f32 {
@@ -557,10 +566,10 @@ fn evalWaterSsrSample(
   );
   var outCol: vec3<f32>;
   if (hit.w > 0.5 && hit.z >= 0.999) {
-    outCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+    outCol = sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb);
   } else if (hit.w > 0.5 && hit.z > 0.0) {
     let probeCol = sampleProbe(reflDir, roughness);
-    let hitCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+    let hitCol = sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb);
     outCol = mix(probeCol, hitCol, hit.z);
   } else {
     outCol = sampleProbe(reflDir, roughness);
@@ -826,11 +835,11 @@ fn csWetOpaqueSsr(
               false,
             );
             if (hit.w > 0.5 && hit.z >= 0.999) {
-              reflCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+              reflCol = sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb);
             } else {
               let probeCol = sampleProbe(reflDir, roughness);
               if (hit.w > 0.5 && hit.z > 0.0) {
-                let hitCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+                let hitCol = sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb);
                 reflCol = mix(probeCol, hitCol, hit.z);
               } else {
                 reflCol = probeCol;

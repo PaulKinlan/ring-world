@@ -63,12 +63,12 @@ export function buildSsrWgsl(useShaderF16: boolean): string {
     `fn sampleProbe(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
   let uv = octEncode(dir);
   let lod = clamp(roughness, 0.0, 1.0) * sp.hiz.z;
-  return textureSampleLevel(probeTex, probeSampler, uv, lod).rgb;
+  return sanitizeSsrRgb(textureSampleLevel(probeTex, probeSampler, uv, lod).rgb);
 }`,
     `fn sampleProbe(dir: vec3<f32>, roughness: f32) -> vec3<f16> {
   let uv = octEncode(dir);
   let lod = clamp(roughness, 0.0, 1.0) * sp.hiz.z;
-  return vec3<f16>(textureSampleLevel(probeTex, probeSampler, uv, lod).rgb);
+  return vec3<f16>(sanitizeSsrRgb(textureSampleLevel(probeTex, probeSampler, uv, lod).rgb));
 }`,
   );
   code = replaceExactOnce(
@@ -88,10 +88,10 @@ export function buildSsrWgsl(useShaderF16: boolean): string {
     code,
     `  var outCol: vec3<f32>;
   if (hit.w > 0.5 && hit.z >= 0.999) {
-    outCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+    outCol = sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb);
   } else if (hit.w > 0.5 && hit.z > 0.0) {
     let probeCol = sampleProbe(reflDir, roughness);
-    let hitCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+    let hitCol = sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb);
     outCol = mix(probeCol, hitCol, hit.z);
   } else {
     outCol = sampleProbe(reflDir, roughness);
@@ -99,10 +99,10 @@ export function buildSsrWgsl(useShaderF16: boolean): string {
   textureStore(rawOut, outPx, vec4<f32>(outCol, hit.z));`,
     `  var outCol: vec3<f16>;
   if (hit.w > 0.5 && hit.z >= 0.999) {
-    outCol = max(vec3<f16>(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb), vec3<f16>(0.0h));
+    outCol = vec3<f16>(sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb));
   } else if (hit.w > 0.5 && hit.z > 0.0) {
     let probeCol = sampleProbe(reflDir, roughness);
-    let hitCol = max(vec3<f16>(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb), vec3<f16>(0.0h));
+    let hitCol = vec3<f16>(sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb));
     outCol = mix(probeCol, hitCol, f16(hit.z));
   } else {
     outCol = sampleProbe(reflDir, roughness);
@@ -113,22 +113,22 @@ export function buildSsrWgsl(useShaderF16: boolean): string {
   code = replaceExactOnce(
     code,
     `            if (hit.w > 0.5 && hit.z >= 0.999) {
-              reflCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+              reflCol = sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb);
             } else {
               let probeCol = sampleProbe(reflDir, roughness);
               if (hit.w > 0.5 && hit.z > 0.0) {
-                let hitCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+                let hitCol = sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb);
                 reflCol = mix(probeCol, hitCol, hit.z);
               } else {
                 reflCol = probeCol;
               }
             }`,
     `            if (hit.w > 0.5 && hit.z >= 0.999) {
-              reflCol = max(vec3<f16>(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb), vec3<f16>(0.0h));
+              reflCol = vec3<f16>(sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb));
             } else {
               let probeCol = sampleProbe(reflDir, roughness);
               if (hit.w > 0.5 && hit.z > 0.0) {
-                let hitCol = max(vec3<f16>(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb), vec3<f16>(0.0h));
+                let hitCol = vec3<f16>(sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb));
                 reflCol = mix(probeCol, hitCol, f16(hit.z));
               } else {
                 reflCol = probeCol;
@@ -1017,9 +1017,16 @@ export class SsrEngine {
   readonly #compositePipeLayout: GPUPipelineLayout;
   readonly #ssrParamsBuf: GPUBuffer;
   readonly #ssrParamsData = new Float32Array(SSR_PARAMS_FLOATS);
+  readonly #ssrParamsU32 = new Uint32Array(this.#ssrParamsData.buffer);
+  readonly #lastUploadedSsrU32 = new Uint32Array(SSR_PARAMS_FLOATS);
   readonly #resolveParamsBuf: GPUBuffer;
   readonly #resolveParamsU32 = new Uint32Array(8);
   readonly #resolveParamsF32 = new Float32Array(this.#resolveParamsU32.buffer);
+  readonly #lastUploadedResolveU32 = new Uint32Array(8);
+  #hasUploadedSsrParams = false;
+  #hasUploadedResolveParams = false;
+  #lastUploadedBytes = 0;
+  #usingF16 = false;
   readonly #wetFlagBuf: GPUBuffer;
   readonly #wetFlagStaging: GPUBuffer;
   readonly #indirectBuf: GPUBuffer;
@@ -1097,6 +1104,24 @@ export class SsrEngine {
 
   constructor(device: GPUDevice) {
     this.#device = device;
+    const stageVertex = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+    const stageFragment = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+    const stageCompute = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x4;
+    const bufMapRead =
+      typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.MAP_READ ?? 0x01) : 0x01;
+    const bufCopySrc =
+      typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.COPY_SRC ?? 0x04) : 0x04;
+    const bufCopyDst =
+      typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.COPY_DST ?? 0x08) : 0x08;
+    const bufUniform =
+      typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.UNIFORM ?? 0x40) : 0x40;
+    const bufStorage =
+      typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.STORAGE ?? 0x80) : 0x80;
+    const bufIndirect =
+      typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.INDIRECT ?? 0x100) : 0x100;
+    const texCopyDst = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+    const texBinding =
+      typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
     let dummyWaterDepth: GPUTexture | null = null;
     let dummyRgba: GPUTexture | null = null;
     let dummyMotion: GPUTexture | null = null;
@@ -1125,7 +1150,7 @@ export class SsrEngine {
         label: 'reflections.dummyWaterDepth',
         size: { width: 1, height: 1 },
         format: RENDER_TARGETS.waterDepth.format,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: texBinding | texCopyDst,
       });
       this.#dummyWaterDepth = dummyWaterDepth;
       device.queue.writeTexture(
@@ -1139,7 +1164,7 @@ export class SsrEngine {
         label: 'reflections.dummyRgba',
         size: { width: 1, height: 1 },
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING,
+        usage: texBinding,
       });
       this.#dummyRgba = dummyRgba;
       this.#dummyRgbaView = dummyRgba.createView();
@@ -1147,7 +1172,7 @@ export class SsrEngine {
         label: 'reflections.dummyMotion',
         size: { width: 1, height: 1 },
         format: 'rgba16float',
-        usage: GPUTextureUsage.TEXTURE_BINDING,
+        usage: texBinding,
       });
       this.#dummyMotion = dummyMotion;
       this.#dummyMotionView = dummyMotion.createView();
@@ -1155,42 +1180,37 @@ export class SsrEngine {
       ssrParamsBuf = device.createBuffer({
         label: 'reflections.ssr.params',
         size: SSR_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniform | bufCopyDst,
       });
       this.#ssrParamsBuf = ssrParamsBuf;
       resolveParamsBuf = device.createBuffer({
         label: 'reflections.resolve.params',
         size: RESOLVE_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniform | bufCopyDst,
       });
       this.#resolveParamsBuf = resolveParamsBuf;
-      const storageUsage = GPUBufferUsage.STORAGE ?? 0x80;
-      const copySrcUsage = GPUBufferUsage.COPY_SRC ?? 0x04;
-      const copyDstUsage = GPUBufferUsage.COPY_DST ?? 0x08;
-      const indirectUsage = GPUBufferUsage.INDIRECT ?? 0x100;
-      const mapReadUsage = GPUBufferUsage.MAP_READ ?? 0x01;
       wetFlagBuf = device.createBuffer({
         label: 'reflections.wetFlag',
         size: 4,
-        usage: storageUsage | copySrcUsage | copyDstUsage,
+        usage: bufStorage | bufCopySrc | bufCopyDst,
       });
       this.#wetFlagBuf = wetFlagBuf;
       wetFlagStaging = device.createBuffer({
         label: 'reflections.wetFlag.staging',
         size: 4,
-        usage: mapReadUsage | copyDstUsage,
+        usage: bufMapRead | bufCopyDst,
       });
       this.#wetFlagStaging = wetFlagStaging;
       indirectBuf = device.createBuffer({
         label: 'reflections.indirect',
         size: INDIRECT_BYTES,
-        usage: storageUsage | indirectUsage | copyDstUsage,
+        usage: bufStorage | bufIndirect | bufCopyDst,
       });
       this.#indirectBuf = indirectBuf;
       indirectInitBuf = device.createBuffer({
         label: 'reflections.indirect.init',
         size: INDIRECT_BYTES,
-        usage: copySrcUsage | copyDstUsage,
+        usage: bufCopySrc | bufCopyDst,
       });
       this.#indirectInitBuf = indirectInitBuf;
 
@@ -1198,16 +1218,16 @@ export class SsrEngine {
       this.#hizInitLayout = device.createBindGroupLayout({
         label: 'reflections.hiz.init',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+          { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: stageCompute, texture: { sampleType: 'depth' } },
           {
             binding: 2,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             storageTexture: { access: 'write-only', format: 'r32float' },
           },
           {
             binding: 3,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             sampler: { type: 'non-filtering' },
           },
         ],
@@ -1225,18 +1245,18 @@ export class SsrEngine {
       this.#classifyLayout = device.createBindGroupLayout({
         label: 'reflections.classify',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 2, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: stageCompute, buffer: { type: 'storage' } },
+          { binding: 4, visibility: stageCompute, buffer: { type: 'storage' } },
+          { binding: 5, visibility: stageCompute, buffer: { type: 'storage' } },
+          { binding: 6, visibility: stageCompute, buffer: { type: 'storage' } },
+          { binding: 7, visibility: stageCompute, buffer: { type: 'storage' } },
+          { binding: 8, visibility: stageCompute, buffer: { type: 'storage' } },
           {
             binding: 9,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             sampler: { type: 'non-filtering' },
           },
         ],
@@ -1247,50 +1267,43 @@ export class SsrEngine {
         compute: { module: classifyMod, entryPoint: 'csClassifyTiles' },
       });
 
-      const hasShaderF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const ssrMod = device.createShaderModule({
-        label: 'reflections.ssr',
-        code: buildSsrWgsl(hasShaderF16),
-      });
-      this.#ssrMod = ssrMod;
       this.#ssrLayout = device.createBindGroupLayout({
         label: 'reflections.ssr',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+          { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: stageCompute, texture: { sampleType: 'depth' } },
           {
             binding: 4,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             texture: { sampleType: 'unfilterable-float' },
           },
-          { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 5, visibility: stageCompute, texture: { sampleType: 'float' } },
           {
             binding: 6,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             texture: { sampleType: 'unfilterable-float' },
           },
-          { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 9, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-          { binding: 10, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 7, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 8, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 9, visibility: stageCompute, sampler: { type: 'filtering' } },
+          { binding: 10, visibility: stageCompute, sampler: { type: 'filtering' } },
           {
             binding: 11,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             storageTexture: { access: 'write-only', format: REFLECTION_FORMAT },
           },
-          { binding: 12, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 12, visibility: stageCompute, buffer: { type: 'storage' } },
         ],
       });
       this.#tileReadLayout = device.createBindGroupLayout({
         label: 'reflections.tileRead',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 0, visibility: stageCompute, buffer: { type: 'read-only-storage' } },
+          { binding: 1, visibility: stageCompute, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: stageCompute, buffer: { type: 'read-only-storage' } },
+          { binding: 3, visibility: stageCompute, buffer: { type: 'read-only-storage' } },
         ],
       });
       const ssrPipeLayout = device.createPipelineLayout({
@@ -1298,55 +1311,94 @@ export class SsrEngine {
         bindGroupLayouts: [this.#ssrLayout, this.#tileReadLayout],
       });
       this.#ssrPipeLayout = ssrPipeLayout;
-      this.#waterPipe = device.createComputePipeline({
-        label: 'reflections.water',
-        layout: ssrPipeLayout,
-        compute: {
-          module: ssrMod,
-          entryPoint: 'csWaterSsr',
-          constants: { SSR_SAME_RES: 1 },
-        },
-      });
-      this.#waterQuarterPipe = device.createComputePipeline({
-        label: 'reflections.waterQuarter',
-        layout: ssrPipeLayout,
-        compute: {
-          module: ssrMod,
-          entryPoint: 'csWaterSsrQuarter',
-          constants: { SSR_SAME_RES: 0 },
-        },
-      });
-      this.#waterCheckerPipe = device.createComputePipeline({
-        label: 'reflections.waterChecker',
-        layout: ssrPipeLayout,
-        compute: {
-          module: ssrMod,
-          entryPoint: 'csWaterSsrChecker',
-          constants: { SSR_SAME_RES: 1 },
-        },
-      });
+
+      const buildSsrPipelines = (useF16: boolean) => {
+        const mod = device.createShaderModule({
+          label: 'reflections.ssr',
+          code: buildSsrWgsl(useF16),
+        });
+        const waterPipe = device.createComputePipeline({
+          label: 'reflections.water',
+          layout: ssrPipeLayout,
+          compute: {
+            module: mod,
+            entryPoint: 'csWaterSsr',
+            constants: { SSR_SAME_RES: 1 },
+          },
+        });
+        const waterQuarterPipe = device.createComputePipeline({
+          label: 'reflections.waterQuarter',
+          layout: ssrPipeLayout,
+          compute: {
+            module: mod,
+            entryPoint: 'csWaterSsrQuarter',
+            constants: { SSR_SAME_RES: 0 },
+          },
+        });
+        const waterCheckerPipe = device.createComputePipeline({
+          label: 'reflections.waterChecker',
+          layout: ssrPipeLayout,
+          compute: {
+            module: mod,
+            entryPoint: 'csWaterSsrChecker',
+            constants: { SSR_SAME_RES: 1 },
+          },
+        });
+        const clearWaterPipe = device.createComputePipeline({
+          label: 'reflections.clearWater',
+          layout: ssrPipeLayout,
+          compute: { module: mod, entryPoint: 'csClearWaterTiles' },
+        });
+        const opaquePipe = device.createComputePipeline({
+          label: 'reflections.wetOpaque',
+          layout: ssrPipeLayout,
+          compute: {
+            module: mod,
+            entryPoint: 'csWetOpaqueSsr',
+          },
+        });
+        const clearWetPipe = device.createComputePipeline({
+          label: 'reflections.clearWet',
+          layout: ssrPipeLayout,
+          compute: { module: mod, entryPoint: 'csClearWetTiles' },
+        });
+        return {
+          mod,
+          waterPipe,
+          waterQuarterPipe,
+          waterCheckerPipe,
+          clearWaterPipe,
+          opaquePipe,
+          clearWetPipe,
+        };
+      };
+
+      const hasShaderF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      let usingF16 = hasShaderF16;
+      let built: ReturnType<typeof buildSsrPipelines>;
+      if (hasShaderF16) {
+        try {
+          built = buildSsrPipelines(true);
+        } catch {
+          usingF16 = false;
+          built = buildSsrPipelines(false);
+        }
+      } else {
+        built = buildSsrPipelines(false);
+      }
+      this.#usingF16 = usingF16;
+      this.#ssrMod = built.mod;
+      this.#waterPipe = built.waterPipe;
+      this.#waterQuarterPipe = built.waterQuarterPipe;
+      this.#waterCheckerPipe = built.waterCheckerPipe;
       this.#ssrSpecPipes.set((0 << 6) | 1, this.#waterPipe);
       this.#ssrSpecPipes.set((1 << 6) | 0, this.#waterQuarterPipe);
       this.#ssrSpecPipes.set((2 << 6) | 1, this.#waterCheckerPipe);
-      this.#clearWaterPipe = device.createComputePipeline({
-        label: 'reflections.clearWater',
-        layout: ssrPipeLayout,
-        compute: { module: ssrMod, entryPoint: 'csClearWaterTiles' },
-      });
-      this.#opaquePipe = device.createComputePipeline({
-        label: 'reflections.wetOpaque',
-        layout: ssrPipeLayout,
-        compute: {
-          module: ssrMod,
-          entryPoint: 'csWetOpaqueSsr',
-        },
-      });
+      this.#clearWaterPipe = built.clearWaterPipe;
+      this.#opaquePipe = built.opaquePipe;
       this.#ssrSpecPipes.set(3 << 6, this.#opaquePipe);
-      this.#clearWetPipe = device.createComputePipeline({
-        label: 'reflections.clearWet',
-        layout: ssrPipeLayout,
-        compute: { module: ssrMod, entryPoint: 'csClearWetTiles' },
-      });
+      this.#clearWetPipe = built.clearWetPipe;
 
       const resolveMod = device.createShaderModule({
         label: 'reflections.resolve',
@@ -1355,20 +1407,20 @@ export class SsrEngine {
       this.#resolveLayout = device.createBindGroupLayout({
         label: 'reflections.resolve',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 2, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: stageCompute, sampler: { type: 'filtering' } },
           {
             binding: 5,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             storageTexture: { access: 'write-only', format: REFLECTION_FORMAT },
           },
-          { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 6, visibility: stageCompute, texture: { sampleType: 'float' } },
           {
             binding: 7,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             sampler: { type: 'non-filtering' },
           },
         ],
@@ -1400,9 +1452,9 @@ export class SsrEngine {
       this.#compositeLayout = device.createBindGroupLayout({
         label: 'reflections.composite',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-          { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+          { binding: 0, visibility: stageFragment, texture: { sampleType: 'float' } },
+          { binding: 1, visibility: stageFragment, sampler: { type: 'filtering' } },
+          { binding: 2, visibility: stageVertex, buffer: { type: 'uniform' } },
         ],
       });
       this.#compositePipeLayout = device.createPipelineLayout({
@@ -1534,11 +1586,24 @@ export class SsrEngine {
     const tilesY = Math.max(1, Math.ceil(reflH / TILE_PX));
     const numTiles = Math.max(1, tilesX * tilesY);
     const tileBufBytes = numTiles * 4;
-    const storageUsage = GPUBufferUsage.STORAGE ?? 0x80;
-    const vertexUsage = GPUBufferUsage.VERTEX ?? 0x20;
-    const copyDstUsage = GPUBufferUsage.COPY_DST ?? 0x08;
+    const storageUsage =
+      typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.STORAGE ?? 0x80) : 0x80;
+    const vertexUsage =
+      typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.VERTEX ?? 0x20) : 0x20;
+    const uniformUsage =
+      typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.UNIFORM ?? 0x40) : 0x40;
+    const copyDstUsage =
+      typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.COPY_DST ?? 0x08) : 0x08;
+    const texBindingStorage =
+      typeof GPUTextureUsage !== 'undefined'
+        ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING
+        : 0x04 | 0x08;
     const reflUsage =
-      GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
+      typeof GPUTextureUsage !== 'undefined'
+        ? GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.STORAGE_BINDING |
+          GPUTextureUsage.COPY_SRC
+        : 0x04 | 0x08 | 0x01;
 
     let nextHizTex: GPUTexture | null = null;
     let nextHizUniform: GPUBuffer | null = null;
@@ -1566,13 +1631,13 @@ export class SsrEngine {
         size: { width: hizW, height: hizH },
         mipLevelCount: 1,
         format: 'r32float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+        usage: texBindingStorage,
       });
       nextHizView = nextHizTex.createView();
       nextHizUniform = this.#device.createBuffer({
         label: 'reflections.hiz.u0',
         size: 16,
-        usage: GPUBufferUsage.UNIFORM | copyDstUsage,
+        usage: uniformUsage | copyDstUsage,
       });
       const dimScratch = new Uint32Array([sceneW, sceneH, hizW, hizH]);
       this.#device.queue.writeBuffer(nextHizUniform, 0, dimScratch);
@@ -1603,7 +1668,7 @@ export class SsrEngine {
         label: 'reflections.wetOpaque',
         size: { width: wetW, height: wetH },
         format: REFLECTION_FORMAT,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+        usage: texBindingStorage,
       });
       nextWetView = nextWetTex.createView();
       nextWetCompositeBg = this.#device.createBindGroup({
@@ -1711,6 +1776,21 @@ export class SsrEngine {
     this.#device.queue.writeBuffer(this.#indirectInitBuf, 0, r);
   }
 
+  /** True when the active SSR compute shader compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Telemetry mirror of `usingF16` (`false` after `destroy()` or on `f16 -> f32` fallback). */
+  get lastUsedF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Total uniform bytes uploaded by the most recent `prepare()` call (`0` when bit-identical). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
+  }
+
   /** Destroys resize-retired targets from prior submitted encoders without running SSR. */
   drainRetired(): void {
     if (this.#destroyed) return;
@@ -1810,7 +1890,30 @@ export class SsrEngine {
     this.#ssrProbeOnly = p[17] > 0.5;
     this.#ssrTemporal = p[18] > 0.01;
     this.#ssrHizEnabled = p[23] > 0.5;
-    this.#device.queue.writeBuffer(this.#ssrParamsBuf, 0, p.buffer, p.byteOffset, SSR_PARAMS_BYTES);
+    let uploadedBytes = 0;
+    const ssrU32 = this.#ssrParamsU32;
+    const prevSsrU32 = this.#lastUploadedSsrU32;
+    let ssrChanged = !this.#hasUploadedSsrParams;
+    if (!ssrChanged) {
+      for (let i = 0; i < ssrU32.length; i++) {
+        if (ssrU32[i] !== prevSsrU32[i]) {
+          ssrChanged = true;
+          break;
+        }
+      }
+    }
+    if (ssrChanged) {
+      prevSsrU32.set(ssrU32);
+      this.#hasUploadedSsrParams = true;
+      uploadedBytes += SSR_PARAMS_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#ssrParamsBuf,
+        0,
+        p.buffer,
+        p.byteOffset,
+        SSR_PARAMS_BYTES,
+      );
+    }
 
     this.#resolveParamsU32[0] = reflW;
     this.#resolveParamsU32[1] = reflH;
@@ -1820,7 +1923,24 @@ export class SsrEngine {
     this.#resolveParamsU32[5] = sceneH;
     this.#resolveParamsF32[6] = 1 / sceneW;
     this.#resolveParamsF32[7] = 1 / sceneH;
-    this.#device.queue.writeBuffer(this.#resolveParamsBuf, 0, this.#resolveParamsU32);
+    const resU32 = this.#resolveParamsU32;
+    const prevResU32 = this.#lastUploadedResolveU32;
+    let resChanged = !this.#hasUploadedResolveParams;
+    if (!resChanged) {
+      for (let i = 0; i < resU32.length; i++) {
+        if (resU32[i] !== prevResU32[i]) {
+          resChanged = true;
+          break;
+        }
+      }
+    }
+    if (resChanged) {
+      prevResU32.set(resU32);
+      this.#hasUploadedResolveParams = true;
+      uploadedBytes += RESOLVE_PARAMS_BYTES;
+      this.#device.queue.writeBuffer(this.#resolveParamsBuf, 0, this.#resolveParamsU32);
+    }
+    this.#lastUploadedBytes = uploadedBytes;
 
     if (this.#hizBoundDepth !== opts.depthView && this.#hizUniform && this.#hizView) {
       this.#hizInitBg = this.#device.createBindGroup({
@@ -2340,6 +2460,10 @@ export class SsrEngine {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#usingF16 = false;
+    this.#hasUploadedSsrParams = false;
+    this.#hasUploadedResolveParams = false;
+    this.#lastUploadedBytes = 0;
     this.#drainRetired();
     this.#releaseTargets(false);
     this.#dummyWaterDepth.destroy();

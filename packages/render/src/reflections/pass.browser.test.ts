@@ -751,5 +751,17 @@ describe('render-reflections (WebGPU)', () => {
         (dryImg.data[sampleWet + 1] ?? 0) +
         (dryImg.data[sampleWet + 2] ?? 0),
     ).toBe(0);
+
+    // Verify shader-f16 telemetry mirror and 0-byte deduplication on bit-identical steady-state frame.
+    expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
+    runOne(2, false);
+    expect(pass.lastUploadedBytes).toBe(0);
+    await device.queue.onSubmittedWorkDone();
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

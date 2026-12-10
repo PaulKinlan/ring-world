@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import { unprojectReversedZ } from '../wgsl/depth.ts';
+import { PROBE_WGSL } from './probe.ts';
 import {
   buildSsrWgsl,
   computeHiZMips,
@@ -227,5 +228,25 @@ describe('quarter-trace temporal resolve kernel (#736)', () => {
     expect(hizLoop).toContain('for (; i < effSteps; i++)');
     // Both f32 fallback and f16 variant preserve the exact-order 8-wide Hi-Z loop.
     expect(buildSsrWgsl(true)).toContain('if (mA || mB || mC || mD || mE || mF || mG || mH)');
+  });
+
+  it('guards Metal-3-fast-math-safe ordered-comparison NaN and f16 overflow sanitization in probe.wgsl and ssr.wgsl', () => {
+    expect(PROBE_WGSL).toContain('fn sanitizeProbeRgb(rgb: vec3<f32>) -> vec3<f32>');
+    expect(PROBE_WGSL).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(65504.0))');
+    expect(PROBE_WGSL).toContain('let outCol = sanitizeProbeRgb(mix(groundCol, skyCol, upMix));');
+    expect(PROBE_WGSL).toContain('let blurred = sanitizeProbeRgb(');
+
+    expect(SSR_WGSL).toContain('fn sanitizeSsrRgb(rgb: vec3<f32>) -> vec3<f32>');
+    expect(SSR_WGSL).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(65504.0))');
+    expect(SSR_WGSL).toContain(
+      'sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb)',
+    );
+    const f16 = buildSsrWgsl(true);
+    expect(f16).toContain(
+      'vec3<f16>(sanitizeSsrRgb(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb))',
+    );
+    expect(f16).toContain(
+      'return vec3<f16>(sanitizeSsrRgb(textureSampleLevel(probeTex, probeSampler, uv, lod).rgb));',
+    );
   });
 });

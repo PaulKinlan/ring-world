@@ -109,6 +109,11 @@ export interface StandaloneReflectionsOptions {
 
 const DEFAULT_SUN: readonly [number, number, number] = [0.7, 0.2, 0.685565];
 
+export interface ReflectionsPassOptions {
+  /** Freezes per-frame temporal IGN jitter (`prefers-reduced-motion`). */
+  readonly reducedMotion?: boolean;
+}
+
 export class ReflectionsPass implements FrameHookPass {
   readonly name = 'reflections';
   readonly order = PASS_ORDER.reflections;
@@ -119,6 +124,11 @@ export class ReflectionsPass implements FrameHookPass {
   #explicitAtmo: HifiAtmosphereResources | null = null;
   #explicitAtmoRevision = 0;
   #frameCounter = 0;
+  #reducedMotion = false;
+
+  constructor(opts: ReflectionsPassOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
+  }
   readonly #classifyPassDesc: GPUComputePassDescriptor = { label: 'reflections.classify' };
   readonly #computePassDesc: GPUComputePassDescriptor = { label: 'reflections.compute' };
   readonly #tuning: ReflectionsTuning = {
@@ -283,6 +293,35 @@ export class ReflectionsPass implements FrameHookPass {
 
   get wetOpaqueView(): GPUTextureView | null {
     return this.#ssr?.wetOpaqueView ?? null;
+  }
+
+  /** True when the active SSR compute shader compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#ssr?.usingF16 ?? false;
+  }
+
+  /** Telemetry mirror of `usingF16` (`false` before `init`, after `destroy`, or on `f16 -> f32` fallback). */
+  get lastUsedF16(): boolean {
+    return this.#ssr?.lastUsedF16 ?? false;
+  }
+
+  /** Total SSR uniform bytes uploaded on the most recent frame (`0` when unchanged or skipped). */
+  get lastUploadedBytes(): number {
+    return this.#ssr?.lastUploadedBytes ?? 0;
+  }
+
+  /** True when temporal IGN jitter is frozen (`prefers-reduced-motion`). */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Toggles `prefers-reduced-motion` temporal IGN jitter freeze (resets history on toggle). */
+  setReducedMotion(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.#reducedMotion !== next) {
+      this.#reducedMotion = next;
+      this.#ssr?.resetHistory();
+    }
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -463,7 +502,7 @@ export class ReflectionsPass implements FrameHookPass {
     o.skyView = atmoRes?.skyView ?? null;
     o.skyViewSampler = atmoRes?.lutSampler ?? null;
     o.skyViewRevision = atmoRev;
-    o.frameIndex = this.#frameCounter;
+    o.frameIndex = this.#reducedMotion ? 0 : this.#frameCounter;
     o.resetHistory = ctx.resetHistory ?? false;
     try {
       this.encodeReflections(o);
@@ -684,8 +723,8 @@ export class ReflectionsPass implements FrameHookPass {
   }
 }
 
-export function createReflectionsPass(): ReflectionsPass {
-  return new ReflectionsPass();
+export function createReflectionsPass(opts?: ReflectionsPassOptions): ReflectionsPass {
+  return new ReflectionsPass(opts);
 }
 
 const factory: RenderPassFactory = createReflectionsPass;
