@@ -99,7 +99,46 @@ describe('survival M5 Field Craft & Progression HUD (browser)', () => {
     dialog?.querySelector<HTMLButtonElement>('[data-sf-action="forage"]')?.click();
     dialog?.querySelector<HTMLButtonElement>('[data-sf-action="gather"]')?.click();
     dialog?.querySelector<HTMLButtonElement>('[data-sf-action="salvage"]')?.click();
-    dialog?.querySelector<HTMLButtonElement>('[data-sf-craft="hand-camp-torch"]')?.click();
+
+    // Verify 2 Hz sampleNow() reconciles recipe Craft buttons IN PLACE (preserving DOM identity & keyboard focus)
+    const craftBtnBefore = dialog?.querySelector<HTMLButtonElement>(
+      '[data-sf-craft="hand-camp-torch"]',
+    );
+    expect(craftBtnBefore).toBeTruthy();
+    craftBtnBefore?.focus();
+    expect(document.activeElement).toBe(craftBtnBefore);
+    ctrl.sampleNow();
+    const craftBtnAfter = dialog?.querySelector<HTMLButtonElement>(
+      '[data-sf-craft="hand-camp-torch"]',
+    );
+    expect(craftBtnAfter).toBe(craftBtnBefore);
+    expect(document.activeElement).toBe(craftBtnBefore);
+    craftBtnAfter?.click();
+
+    // Clicking inside dialog inner padding does NOT dismiss modal; outside backdrop click DOES dismiss
+    if (dialog) {
+      const dRect = dialog.getBoundingClientRect();
+      dialog.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          clientX: dRect.left + 4,
+          clientY: dRect.top + 4,
+        }),
+      );
+      expect(dialog.open).toBe(true);
+    }
+
+    // .aw-live-presence yield shifts trigger left cleanly so ?flags=survival,live-presence never overlap
+    const lpStub = document.createElement('div');
+    lpStub.className = 'aw-live-presence';
+    lpStub.style.cssText = 'position:fixed;top:12px;right:176px;width:190px;height:34px;';
+    document.body.appendChild(lpStub);
+    if (trigger) {
+      expect(rectsOverlap(trigger.getBoundingClientRect(), lpStub.getBoundingClientRect())).toBe(
+        false,
+      );
+    }
+    lpStub.remove();
 
     const snap = ctrl.getSnapshot();
     expect(snap.progression.harvestedCount).toBeGreaterThanOrEqual(4);

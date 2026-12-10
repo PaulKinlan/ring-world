@@ -38,12 +38,20 @@ export const SURVIVAL_FIELD_HUD_CSS = `
 :where(body:has(.aw-mcpc-trigger:not([hidden]))) .aw-sf-trigger {
   right: 316px;
 }
+:where(body:has(.aw-live-presence:not([hidden]))) .aw-sf-trigger {
+  right: 380px;
+}
+:where(body:has(.aw-mcpc-trigger:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-sf-trigger {
+  right: 520px;
+}
 @media (max-width: 980px) {
   .aw-sf-trigger {
     top: 60px;
     right: 14px;
   }
-  :where(body:has(.aw-mcpc-trigger:not([hidden]))) .aw-sf-trigger {
+  :where(body:has(.aw-mcpc-trigger:not([hidden]))) .aw-sf-trigger,
+  :where(body:has(.aw-live-presence:not([hidden]))) .aw-sf-trigger,
+  :where(body:has(.aw-mcpc-trigger:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-sf-trigger {
     right: 14px;
   }
 }
@@ -578,7 +586,26 @@ export function mountSurvivalFieldHud(
   const onTriggerClick = (): void => setOpen(!dialogOpen);
   const onCloseClick = (): void => setOpen(false);
   const onDialogClick = (ev: Event): void => {
-    if (ev.target === dialogEl && dialogOpen) setOpen(false);
+    if (ev.target !== dialogEl || !dialogOpen) return;
+    const me = ev as MouseEvent;
+    if (
+      typeof dialogEl.getBoundingClientRect === 'function' &&
+      typeof me.clientX === 'number' &&
+      typeof me.clientY === 'number'
+    ) {
+      const rect = dialogEl.getBoundingClientRect();
+      if (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        me.clientX >= rect.left &&
+        me.clientX <= rect.right &&
+        me.clientY >= rect.top &&
+        me.clientY <= rect.bottom
+      ) {
+        return;
+      }
+    }
+    setOpen(false);
   };
   const onDialogCancel = (ev: Event): void => {
     ev.preventDefault?.();
@@ -614,6 +641,25 @@ export function mountSurvivalFieldHud(
 
   (doc.body ?? doc.documentElement)?.append(triggerBtn, dialogEl);
 
+  const recipeRows = new Map<
+    string,
+    {
+      row: HTMLDivElement;
+      nameEl: HTMLDivElement;
+      detailEl: HTMLDivElement;
+      craftBtn: HTMLButtonElement;
+    }
+  >();
+  const milestoneRows = new Map<
+    string,
+    {
+      row: HTMLDivElement;
+      nameEl: HTMLDivElement;
+      detailEl: HTMLDivElement;
+      pillEl: HTMLSpanElement;
+    }
+  >();
+
   const update = (snap: SurvivalProgressionSnapshot): void => {
     if (stopped) return;
     triggerBtn.hidden = !snap.active || !snap.visible;
@@ -639,19 +685,30 @@ export function mountSurvivalFieldHud(
     relayBtn.disabled =
       !snap.active || snap.onOptionBWindow || snap.currentSectorRepaired || snap.relayKitCount < 1;
 
-    recipeListEl.replaceChildren();
+    // Reconcile recipe rows in place by r.id so 2 Hz polls preserve Craft button DOM nodes & keyboard focus.
+    const seenRecipes = new Set<string>();
     for (const r of snap.recipes) {
+      seenRecipes.add(r.id);
+      const reqText = r.inputs.map((inp) => `${inp.count}× ${inp.itemId}`).join(', ');
+      const detailText = `${r.station === 'shelter' ? 'Shelter' : 'Hand'} · ${reqText}`;
+      const existing = recipeRows.get(r.id);
+      if (existing) {
+        if (existing.nameEl.textContent !== r.label) existing.nameEl.textContent = r.label;
+        if (existing.detailEl.textContent !== detailText)
+          existing.detailEl.textContent = detailText;
+        existing.craftBtn.disabled = !snap.active || !r.craftable;
+        continue;
+      }
       const row = doc.createElement('div');
       row.className = 'aw-sf-row';
       const left = doc.createElement('div');
-      const name = doc.createElement('div');
-      name.className = 'aw-sf-row-label';
-      name.textContent = r.label;
-      const detail = doc.createElement('div');
-      detail.className = 'aw-sf-row-detail';
-      const reqText = r.inputs.map((inp) => `${inp.count}× ${inp.itemId}`).join(', ');
-      detail.textContent = `${r.station === 'shelter' ? 'Shelter' : 'Hand'} · ${reqText}`;
-      left.append(name, detail);
+      const nameEl = doc.createElement('div');
+      nameEl.className = 'aw-sf-row-label';
+      nameEl.textContent = r.label;
+      const detailEl = doc.createElement('div');
+      detailEl.className = 'aw-sf-row-detail';
+      detailEl.textContent = detailText;
+      left.append(nameEl, detailEl);
 
       const craftBtn = doc.createElement('button');
       craftBtn.type = 'button';
@@ -659,33 +716,60 @@ export function mountSurvivalFieldHud(
       craftBtn.setAttribute('data-sf-craft', r.id);
       craftBtn.textContent = 'Craft';
       craftBtn.disabled = !snap.active || !r.craftable;
+      const recipeId = r.id;
       craftBtn.addEventListener('click', () => {
-        const d: InventoryActionDetail = { action: 'craft', recipeId: r.id };
+        const d: InventoryActionDetail = { action: 'craft', recipeId };
         doc.dispatchEvent(new CustomEvent(INVENTORY_ACTION_EVENT, { detail: d }));
       });
       row.append(left, craftBtn);
       recipeListEl.append(row);
+      recipeRows.set(r.id, { row, nameEl, detailEl, craftBtn });
+    }
+    for (const [id, rec] of recipeRows) {
+      if (!seenRecipes.has(id)) {
+        rec.row.remove();
+        recipeRows.delete(id);
+      }
     }
 
-    milestoneListEl.replaceChildren();
+    // Reconcile milestone rows in place by m.id so DOM stays stable across 2 Hz updates.
+    const seenMilestones = new Set<string>();
     for (const m of snap.milestones) {
+      seenMilestones.add(m.id);
+      const pillClass = m.done ? 'aw-sf-pill-done' : 'aw-sf-pill-open';
+      const pillText = m.done ? 'DONE' : 'OPEN';
+      const existing = milestoneRows.get(m.id);
+      if (existing) {
+        if (existing.nameEl.textContent !== m.label) existing.nameEl.textContent = m.label;
+        if (existing.detailEl.textContent !== m.detail) existing.detailEl.textContent = m.detail;
+        if (existing.pillEl.className !== pillClass) existing.pillEl.className = pillClass;
+        if (existing.pillEl.textContent !== pillText) existing.pillEl.textContent = pillText;
+        continue;
+      }
       const row = doc.createElement('div');
       row.className = 'aw-sf-row';
       row.setAttribute('data-sf-milestone', m.id);
       const left = doc.createElement('div');
-      const name = doc.createElement('div');
-      name.className = 'aw-sf-row-label';
-      name.textContent = m.label;
-      const detail = doc.createElement('div');
-      detail.className = 'aw-sf-row-detail';
-      detail.textContent = m.detail;
-      left.append(name, detail);
+      const nameEl = doc.createElement('div');
+      nameEl.className = 'aw-sf-row-label';
+      nameEl.textContent = m.label;
+      const detailEl = doc.createElement('div');
+      detailEl.className = 'aw-sf-row-detail';
+      detailEl.textContent = m.detail;
+      left.append(nameEl, detailEl);
 
-      const pill = doc.createElement('span');
-      pill.className = m.done ? 'aw-sf-pill-done' : 'aw-sf-pill-open';
-      pill.textContent = m.done ? 'DONE' : 'OPEN';
-      row.append(left, pill);
+      const pillEl = doc.createElement('span');
+      pillEl.className = pillClass;
+      pillEl.textContent = pillText;
+      row.append(left, pillEl);
       milestoneListEl.append(row);
+      milestoneRows.set(m.id, { row, nameEl, detailEl, pillEl });
+    }
+    for (const [id, rec] of milestoneRows) {
+      if (!seenMilestones.has(id)) {
+        rec.row.remove();
+        milestoneRows.delete(id);
+      }
     }
 
     statusEl.textContent = snap.notice;
@@ -725,6 +809,8 @@ export function mountSurvivalFieldHud(
       } catch {
         // Ignore already detached nodes.
       }
+      recipeRows.clear();
+      milestoneRows.clear();
       releaseStyleFn?.();
       releaseStyleFn = null;
     },
