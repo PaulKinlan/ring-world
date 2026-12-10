@@ -1,10 +1,10 @@
-# 2026-12-10 — M4 Maglev & Under-Floor Tube Transit DSP (`packages/audio/src/transit-maglev/`, `arcward-transit-maglev`)
+# 2026-12-10 — 25th Procedural AudioWorklet `maglev-transit` (`packages/audio/src/maglev-transit/`, `arcward-transit-maglev`)
 
 **Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
 **Branch:** `antigravity/feat-audio-transit-maglev`
 
 ## What changed
-Standalone M4 procedural AudioWorklet (`arcward-transit-maglev`) staged strictly inside `packages/audio/src/transit-maglev/{types,engine,worklet,start,public,transit-maglev.test}.ts` (zero edits to `packages/audio/src/{index.ts,worklets.test.ts,workbench.test.ts}` until `#3258` `shelter-hearth` & `builders-gate` land):
+Registers the **25th procedural AudioWorklet** (`arcward-transit-maglev`) in `packages/audio/src/maglev-transit/{types,engine,worklet,start,public,transit-maglev.test}.ts`, regenerates `packages/audio/src/index.ts`, and registers the processor in `packages/audio/src/{worklets.test.ts,workbench.test.ts}` (`24 -> 25` registered AudioWorklets; zero edits to `packages/core`, `pnpm-lock.yaml`, or existing WASM kernels):
 
 1. **4 Procedural M4 Transit Layers (`TransitMaglevEngine`):**
    - **Sub-Bass Magnetic Levitation Coil Hum:** velocity-coupled fundamental + 3rd harmonic glide (`48 -> 210 Hz`).
@@ -15,7 +15,8 @@ Standalone M4 procedural AudioWorklet (`arcward-transit-maglev`) staged strictly
    - Exact `0.0000` silent fast-path at `speedMps <= 0.25` (once detents decay) or unpressurized exterior vacuum (`!cabinPressurized && airDensity <= 0.005`), `45 ms` de-zippering, `flushDenormal`, C1 soft-knee limiter, `monoAudio`, WCAG `reducedMotion`, `bigint`-safe seed, `AudioDirector`-compatible `startTransitMaglev`.
 
 ## Measurements & Checks
-- `./node_modules/.bin/biome check packages/audio/src/transit-maglev/`: **6 files, 0 issues**
+- `node tools/check/src/cli.ts`: **17/17 PASS**
+- `./node_modules/.bin/biome check packages/audio/src/`: **300 files, 0 issues**
 - `./node_modules/.bin/tsc -p packages/audio/tsconfig.json --noEmit`: **0 errors**
-- `./node_modules/.bin/vitest run --root packages/audio --project node src/transit-maglev/transit-maglev.test.ts`: **1/1 file, 3/3 PASS (`178 ms`)**
+- FULL `@arcward/audio` Node Vitest (`--root packages/audio --project node`): **60/60 files PASS (`25/25` AudioWorklets)**
 - **Rule-9 CPU (`measureBudget`):** **`raw = 0.0221 ms, normalised = 0.0221 ms (factor = 1.00)`** (`< 0.04 ms` real budget per 128-frame block).
