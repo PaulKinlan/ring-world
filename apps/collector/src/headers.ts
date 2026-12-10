@@ -9,18 +9,38 @@ export const TELEMETRY_COOKIE = 'arcward_telemetry';
  * `arcward_telemetry=off`, or Global Privacy Control (`Sec-GPC: 1`). docs/design/32.
  */
 export function hasOptedOut(request: Request): boolean {
+  if (!request?.headers) return false;
   if (request.headers.get('Sec-GPC')?.trim() === '1') return true;
-  return cookieValue(request.headers.get('Cookie'), TELEMETRY_COOKIE) === 'off';
+  return hasCookieValue(request.headers.get('Cookie'), TELEMETRY_COOKIE, 'off');
 }
 
-function cookieValue(header: string | null, name: string): string | undefined {
-  if (!header) return undefined;
+function hasCookieValue(header: string | null, name: string, expectedLower: string): boolean {
+  if (!header) return false;
   for (const part of header.split(';')) {
     const eq = part.indexOf('=');
     if (eq < 0) continue;
-    if (part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+    if (
+      part.slice(0, eq).trim() === name &&
+      part
+        .slice(eq + 1)
+        .trim()
+        .toLowerCase() === expectedLower
+    ) {
+      return true;
+    }
   }
-  return undefined;
+  return false;
+}
+
+function sanitizeHeaderOrigin(origin: string): string {
+  if (typeof origin !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < origin.length; i++) {
+    const c = origin.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f || c === 0x22) continue;
+    out += origin[i] as string;
+  }
+  return out;
 }
 
 export interface HeaderOptions {
@@ -42,7 +62,8 @@ export function securityHeaders(opts: HeaderOptions): [string, string][] {
     ['Vary', 'Cookie, Sec-GPC'],
   ];
   if (!opts.optedOut) {
-    out.push(['Reporting-Endpoints', `default="${opts.origin}${REPORTS_ENDPOINT}"`]);
+    const safeOrigin = sanitizeHeaderOrigin(opts.origin);
+    out.push(['Reporting-Endpoints', `default="${safeOrigin}${REPORTS_ENDPOINT}"`]);
     // JS call stacks in crash reports from unresponsive pages (WICG Crash Reporting).
     out.push(['Document-Policy', 'include-js-call-stacks-in-crash-reports']);
   }
