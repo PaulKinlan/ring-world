@@ -345,6 +345,8 @@ export class BrashIcePass implements RenderPass {
 
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
+    const shared = ctx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
@@ -359,7 +361,8 @@ export class BrashIcePass implements RenderPass {
       !ctx.colorView ||
       !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      !ctx.encoder ||
+      (!canCoalesce && typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
       this.#recordSkip('uninitialized', false, 0);
       return;
@@ -479,8 +482,7 @@ export class BrashIcePass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,

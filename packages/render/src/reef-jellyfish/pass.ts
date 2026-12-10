@@ -79,7 +79,6 @@ export const REEF_JELLYFISH_HDR_CAP = 0.44;
 
 // Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
-const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x0008;
 const BUFFER_USAGE_UNIFORM = 0x0040;
 const BUFFER_USAGE_STORAGE = 0x0080;
@@ -130,6 +129,20 @@ export class ReefJellyfishPass implements RenderPass {
   readonly #scratch = createReefJellyfishScratch();
   readonly #paramsData = new Float32Array(RJ_PARAMS_FLOATS);
   readonly #lightSample = createLightSample();
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: null as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: null as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'reef-jellyfish-standalone',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
+  };
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -168,12 +181,12 @@ export class ReefJellyfishPass implements RenderPass {
       entries: [
         {
           binding: 0,
-          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+          visibility: SHADER_STAGE_VERTEX,
           buffer: { type: 'uniform' },
         },
         {
           binding: 1,
-          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+          visibility: SHADER_STAGE_VERTEX,
           buffer: { type: 'uniform' },
         },
         {
@@ -189,7 +202,7 @@ export class ReefJellyfishPass implements RenderPass {
       bindGroupLayouts: [layout],
     });
 
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'reef-jellyfish-pipeline',
       layout: pipelineLayout,
       vertex: {
@@ -227,7 +240,11 @@ export class ReefJellyfishPass implements RenderPass {
         depthWriteEnabled: false,
         depthCompare: 'greater-equal',
       },
-    });
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
 
     if (this.#destroyed || token !== this.#initToken) {
       return;
@@ -266,13 +283,21 @@ export class ReefJellyfishPass implements RenderPass {
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+
     if (
       this.#destroyed ||
       !this.#device ||
       !this.#pipeline ||
       !this.#layout ||
       !this.#instanceBuffer ||
-      !this.#paramsBuffer
+      !this.#paramsBuffer ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      (!canCoalesce &&
+        (!ctx.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
@@ -389,10 +414,7 @@ export class ReefJellyfishPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         hifiCtx.targets?.internalWidth,
@@ -405,33 +427,27 @@ export class ReefJellyfishPass implements RenderPass {
       shared.encoder.draw(6, packed.visibleCount, 0, 0);
       this.stats.lastCoalesced = true;
     } else {
-      const pass = ctx.encoder.beginRenderPass({
-        label: 'reef-jellyfish-standalone',
-        colorAttachments: [
-          {
-            view: ctx.colorView,
-            loadOp: 'load',
-            storeOp: 'store',
-          },
-        ],
-        depthStencilAttachment: {
-          view: ctx.depthView,
-          depthReadOnly: true,
-        },
-      });
+      this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
       try {
-        applySharedColorViewport(
-          pass,
-          hifiCtx.targets?.internalWidth,
-          hifiCtx.targets?.internalHeight,
-          ctx.width,
-          ctx.height,
-        );
-        pass.setPipeline(this.#pipeline);
-        pass.setBindGroup(0, this.#bindGroup);
-        pass.draw(6, packed.visibleCount, 0, 0);
+        const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        try {
+          applySharedColorViewport(
+            pass,
+            hifiCtx.targets?.internalWidth,
+            hifiCtx.targets?.internalHeight,
+            ctx.width,
+            ctx.height,
+          );
+          pass.setPipeline(this.#pipeline);
+          pass.setBindGroup(0, this.#bindGroup);
+          pass.draw(6, packed.visibleCount, 0, 0);
+        } finally {
+          pass.end();
+        }
       } finally {
-        pass.end();
+        this.#colorAttachment.view = null as unknown as GPUTextureView;
+        this.#depthAttachment.view = null as unknown as GPUTextureView;
       }
       this.stats.lastCoalesced = false;
     }
@@ -453,6 +469,8 @@ export class ReefJellyfishPass implements RenderPass {
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;
+    this.#colorAttachment.view = null as unknown as GPUTextureView;
+    this.#depthAttachment.view = null as unknown as GPUTextureView;
   }
 }
 

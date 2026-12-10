@@ -1,26 +1,25 @@
-// Sunlit coral-atoll & lagoon underwater light shafts shader (`?flags=lagoon-shafts`).
-// Single instanced refracted underwater light curtain (`draw(6, visible)`), exact `cylinderCamRelPos`,
-// Snell-refracted diagonal turquoise-gold sun beams + rippling surface refraction bands
-// (zero power calls, zero screen-space derivatives, strict `smoothstep(lo < hi)` ordering),
-// premultiplied alpha WCAG-calm `<= 0.34` HDR cap, and exact `0`-px `reducedMotion` freeze.
+// Sunlit turquoise underwater lagoon crepuscular light shafts (`?flags=lagoon-shafts`).
+// Notice: the `f16` directive and `lsf16` type-alias header are injected by `pass.ts`.
+
+const LS_TWO_PI: f32 = 6.28318530718;
 
 struct LagoonShaftsUniforms {
-  // (camRightS, camRightU, animTimeS, hdrCap)
+  // x: camRightS, y: camRightU, z: simTimeS, w: hdrCap
   camBasis: vec4<f32>,
-  // (sunDirX, sunDirY, sunDirZ, sunVis)
+  // x,y,z: sunDir (into sky), w: sunVisible
   sunDirVis: vec4<f32>,
-  // (skyLight, starR, starG, starB)
+  // x: skyLight, y,z,w: starColor
   skyStar: vec4<f32>,
-  // (camZ, ringRadiusM, farFadeM, altFade)
+  // x: camH, y: radiusM, z: farFadeM, w: altFade
   params: vec4<f32>,
 }
 
 struct LagoonShaftInstance {
-  // (deltaS, deltaU, floorZ, halfWidthM)
+  // x: absS - camS, y: absU - camU, z: floorH, w: halfWidthM
   posSpan: vec4<f32>,
-  // (beamDepthM, spreadFactor, rippleFreq, seed01)
+  // x: heightM, y: spreadRatio, z: rippleFreq, w: slantFactor
   shape: vec4<f32>,
-  // (intensity, phase01, clarityWeight, bandBias)
+  // x: opacity, y: phase01, z: clarity, w: swayBias
   attrib: vec4<f32>,
 }
 
@@ -30,20 +29,49 @@ struct LagoonShaftInstance {
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
-  // (u in [-1, 1], v in [0, 1] seabed->surface, distFade, rippleFreq)
-  @location(0) uvFade: lsvec4,
-  // (intensity, phase01, clarityWeight, bandBias)
-  @location(1) attrib: lsvec4,
+  // x: uCoord, y: vCoord, z: slantBias, w: hdrCap
+  @location(0) uvHdr: lsvec4,
+  // x: effAlphaScale, y: rippleFreq, z/w: wrapped shimmer phases
+  @location(1) @interpolate(flat) attrib: vec4<f32>,
+  // x/y: wrapped sway phases
+  @location(2) @interpolate(flat) phases: lsvec4,
+  @location(3) @interpolate(flat) deepAquaLit: lsvec3,
+  @location(4) @interpolate(flat) surfTurqLit: lsvec3,
+  @location(5) @interpolate(flat) coreHiLit: lsvec3,
+}
+
+fn lsWrapAngle(angleRad: f32) -> f32 {
+  return fract(angleRad / LS_TWO_PI) * LS_TWO_PI;
 }
 
 @vertex
-fn vsMain(
-  @builtin(vertex_index) vid: u32,
-  @builtin(instance_index) iid: u32,
-) -> VsOut {
+fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
   let inst = instances[iid];
 
-  // Two-triangle underwater curtain: u in [-1, 1], v = 0 at seabed, v = 1 just below water surface.
+  let horizDist = length(vec2<f32>(inst.posSpan.x, inst.posSpan.y));
+  let farFadeM = max(120.0, u.params.z);
+  let distFade =
+    smoothstep(2.0, 10.0, horizDist) *
+    (1.0 - smoothstep(farFadeM * 0.62, farFadeM, horizDist)) *
+    u.params.w;
+
+  let sunVis = clamp(u.sunDirVis.w, 0.0, 1.0);
+  let sunElev = clamp(u.sunDirVis.z, 0.0, 1.0);
+  let sunGain = sunVis * smoothstep(0.06, 0.34, sunElev);
+  let effAlphaScale = inst.attrib.x * distFade * (0.42 + 0.58 * sunGain) * 0.54;
+
+  var out: VsOut;
+  if (effAlphaScale <= 0.002) {
+    out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.uvHdr = lsvec4(lsf16(0.0));
+    out.attrib = vec4<f32>(0.0);
+    out.phases = lsvec4(lsf16(0.0));
+    out.deepAquaLit = lsvec3(lsf16(0.0));
+    out.surfTurqLit = lsvec3(lsf16(0.0));
+    out.coreHiLit = lsvec3(lsf16(0.0));
+    return out;
+  }
+
   var qx: f32 = -1.0;
   var qv: f32 = 0.0;
   switch vid {
@@ -55,115 +83,87 @@ fn vsMain(
     default: { qx = -1.0; qv = 1.0; }
   }
 
-  let floorZ = inst.posSpan.z;
   let halfW = inst.posSpan.w;
-  let beamDepth = inst.shape.x;
   let spread = inst.shape.y;
-
-  let camRightS = u.camBasis.x;
-  let camRightU = u.camBasis.y;
-
-  // Snell's-law refracted solar slant (n_air / n_water ~= 0.75): as depth increases (1 - v),
-  // sunbeams slant diagonally away from the sun while gently spreading wider toward the reef floor.
   let depthFrac = 1.0 - qv;
+  let spanW = halfW * (1.0 + depthFrac * spread);
+
   let sunZ = max(0.36, u.sunDirVis.z);
-  let slantScale = min(0.85, 0.75 / sunZ) * beamDepth * depthFrac;
-  let refractS = -u.sunDirVis.x * slantScale;
-  let refractU = -u.sunDirVis.y * slantScale;
+  let slantScale = min(0.85, 0.75 / sunZ) * inst.shape.x * depthFrac;
 
-  let widthScale = 1.0 + depthFrac * spread;
-  let deltaS = inst.posSpan.x + qx * halfW * widthScale * camRightS + refractS;
-  let deltaU = inst.posSpan.y + qx * halfW * widthScale * camRightU + refractU;
-  let zM = floorZ + qv * beamDepth;
+  let deltaS = inst.posSpan.x + qx * spanW * u.camBasis.x - u.sunDirVis.x * slantScale;
+  let deltaU = inst.posSpan.y + qx * spanW * u.camBasis.y - u.sunDirVis.y * slantScale;
+  let hWorld = inst.posSpan.z + qv * inst.shape.x;
+  let camRel = cylinderCamRelPos(deltaS, deltaU, hWorld, u.params.x, u.params.y);
 
-  let camZ = u.params.x;
-  let ringR = u.params.y;
-  let camRel = cylinderCamRelPos(deltaS, deltaU, zM, camZ, ringR);
+  let waveT = u.camBasis.z * 1.1;
+  let phaseTau = inst.attrib.y * LS_TWO_PI;
+  let lightScale = (0.34 + 0.24 * sunGain) * clamp(u.skyStar.x, 0.4, 1.15);
+  let clarGain = (0.65 + 0.35 * inst.attrib.z) * lightScale;
 
-  let horizDist = length(vec2<f32>(inst.posSpan.x, inst.posSpan.y));
-  let farFadeM = max(120.0, u.params.z);
-  let nearFade = smoothstep(2.0, 10.0, horizDist);
-  let farFade = 1.0 - smoothstep(farFadeM * 0.62, farFadeM, horizDist);
-  let distFade = nearFade * farFade * u.params.w;
-
-  var out: VsOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
-  out.uvFade = lsvec4(
-    lsf16(qx),
-    lsf16(qv),
-    lsf16(distFade),
-    lsf16(inst.shape.z),
+  out.uvHdr = lsvec4(lsf16(qx), lsf16(qv), lsf16(inst.attrib.w), lsf16(u.camBasis.w));
+  out.attrib = vec4<f32>(
+    effAlphaScale,
+    inst.shape.z,
+    lsWrapAngle(phaseTau + waveT * 1.4),
+    lsWrapAngle(phaseTau - waveT * 1.8),
   );
-  out.attrib = lsvec4(
-    lsf16(inst.attrib.x),
-    lsf16(inst.attrib.y),
-    lsf16(inst.attrib.z),
-    lsf16(inst.attrib.w),
+  out.phases = lsvec4(
+    lsf16(lsWrapAngle(phaseTau + waveT * 0.85)),
+    lsf16(lsWrapAngle(phaseTau - waveT * 1.35)),
+    lsf16(0.0),
+    lsf16(0.0),
   );
+  out.deepAquaLit = lsvec3(vec3<f32>(0.18, 0.68, 0.78) * clarGain);
+  out.surfTurqLit = lsvec3(vec3<f32>(0.54, 0.88, 0.82) * u.skyStar.yzw * clarGain);
+  out.coreHiLit = lsvec3(vec3<f32>(0.88, 0.94, 0.78) * u.skyStar.yzw * (0.32 * lightScale));
   return out;
 }
 
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
-  let uCoord = f32(in.uvFade.x);
-  let vCoord = f32(in.uvFade.y);
-  let distFade = f32(in.uvFade.z);
-  let rippleFreq = f32(in.uvFade.w);
+  let uCoord = in.uvHdr.x;
+  let vCoord = in.uvHdr.y;
 
-  let intensity = f32(in.attrib.x);
-  let phaseTau = f32(in.attrib.y) * 6.2831853;
-  let clarityWeight = f32(in.attrib.z);
-  let bandBias = f32(in.attrib.w);
-
-  let t = u.camBasis.z;
-  let hdrCap = u.camBasis.w;
-
-  // Surface-wave refraction sway focusing sunlight into shimmering diagonal beam filaments
-  // (strictly 0 motion when t == 0 for exact 0-px reducedMotion freeze).
-  let waveT = t * 1.1;
-  let sway =
-    0.09 * sin(vCoord * 3.6 + phaseTau + waveT * 0.85) +
-    0.05 * cos(uCoord * 4.5 - waveT * 1.35 + phaseTau);
-  let uBeam = uCoord + bandBias * (1.0 - vCoord) + sway;
-
-  // Three crisp refracted god-ray filaments descending from surface ripples.
-  let r1 = 1.0 - smoothstep(0.06, 0.28, abs(uBeam + 0.44));
-  let r2 = 1.0 - smoothstep(0.07, 0.30, abs(uBeam - 0.04));
-  let r3 = 1.0 - smoothstep(0.06, 0.26, abs(uBeam - 0.48));
-  let rays = max(r2, max(r1 * 0.86, r3 * 0.82));
-
-  // Rippling caustic refraction shimmer bands traveling along the shafts.
-  let shimmer1 = 0.5 + 0.5 * sin(uBeam * 9.5 * rippleFreq + waveT * 1.4 + phaseTau);
-  let shimmer2 = 0.5 + 0.5 * cos(uBeam * 14.0 * rippleFreq - vCoord * 4.8 - waveT * 1.8 + phaseTau);
-  let rippleMod = 0.52 + 0.48 * (0.6 * shimmer1 + 0.4 * shimmer2);
-
-  // Soft seabed absorption & gentle water-surface entry feathering.
-  let floorFade = smoothstep(0.0, 0.26, vCoord);
-  let surfaceFeather = 1.0 - smoothstep(0.86, 1.0, vCoord);
-  let edgeFade = 1.0 - smoothstep(0.56, 1.0, abs(uCoord));
-  let depthProfile = (0.38 + 0.62 * vCoord) * floorFade * surfaceFeather * edgeFade;
-
-  let sunVis = clamp(u.sunDirVis.w, 0.0, 1.0);
-  let sunElev = clamp(u.sunDirVis.z, 0.0, 1.0);
-  let sunGain = sunVis * smoothstep(0.06, 0.34, sunElev);
-  let alpha = clamp(rays * rippleMod * depthProfile * intensity * distFade * (0.42 + 0.58 * sunGain) * 0.54, 0.0, 0.50);
-
-  if alpha <= 0.002 {
-    discard;
+  let envScale =
+    (lsf16(0.38) + lsf16(0.62) * vCoord) *
+    smoothstep(lsf16(0.0), lsf16(0.26), vCoord) *
+    (lsf16(1.0) - smoothstep(lsf16(0.86), lsf16(1.0), vCoord)) *
+    (lsf16(1.0) - smoothstep(lsf16(0.56), lsf16(1.0), abs(uCoord))) *
+    lsf16(in.attrib.x);
+  if (envScale <= lsf16(0.002)) {
+    return vec4<f32>(0.0);
   }
 
-  // Turquoise-gold shallow-surface entry transitioning smoothly to cool aquamarine near the reef floor.
-  let skyLight = clamp(u.skyStar.x, 0.15, 1.35);
-  let starRgb = u.skyStar.yzw;
-  let deepAqua = vec3<f32>(0.18, 0.68, 0.78);
-  let surfaceTurquoiseGold = vec3<f32>(0.54, 0.88, 0.82) * starRgb;
-  let beamTint = mix(deepAqua, surfaceTurquoiseGold, smoothstep(0.15, 0.92, vCoord));
+  let sway =
+    lsf16(0.09) * sin(vCoord * lsf16(3.6) + in.phases.x) +
+    lsf16(0.05) * cos(uCoord * lsf16(4.5) + in.phases.y);
+  let uBeam = uCoord + in.uvHdr.z * (lsf16(1.0) - vCoord) + sway;
 
-  // Warm sunlit golden glint right inside the brightest refraction cores.
-  let coreHighlight = vec3<f32>(0.88, 0.94, 0.78) * starRgb * smoothstep(0.55, 0.95, rays * rippleMod) * 0.32;
-  let rawRgb = (beamTint * (0.65 + 0.35 * clarityWeight) + coreHighlight) * (0.34 + 0.24 * sunGain) * clamp(skyLight, 0.4, 1.15);
-  let rgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let r1 = lsf16(1.0) - smoothstep(lsf16(0.06), lsf16(0.28), abs(uBeam + lsf16(0.44)));
+  let r2 = lsf16(1.0) - smoothstep(lsf16(0.07), lsf16(0.30), abs(uBeam - lsf16(0.04)));
+  let r3 = lsf16(1.0) - smoothstep(lsf16(0.06), lsf16(0.26), abs(uBeam - lsf16(0.48)));
+  let rays = max(r2, max(r1 * lsf16(0.86), r3 * lsf16(0.82)));
+  if (rays * envScale <= lsf16(0.002)) {
+    return vec4<f32>(0.0);
+  }
 
-  // Premultiplied alpha output for `one` / `one-minus-src-alpha` compositing.
-  return vec4<f32>(rgb * alpha, alpha);
+  let rippleFreq = lsf16(in.attrib.y);
+  let shimmer1 = lsf16(0.5) + lsf16(0.5) * sin(uBeam * lsf16(9.5) * rippleFreq + lsf16(in.attrib.z));
+  let shimmer2 =
+    lsf16(0.5) +
+    lsf16(0.5) * cos(uBeam * lsf16(14.0) * rippleFreq - vCoord * lsf16(4.8) + lsf16(in.attrib.w));
+  let rippleMod = lsf16(0.52) + lsf16(0.48) * (lsf16(0.6) * shimmer1 + lsf16(0.4) * shimmer2);
+
+  let raysMod = f32(rays * rippleMod);
+  let alpha = min(raysMod * f32(envScale), 0.50);
+  if (alpha <= 0.002) {
+    return vec4<f32>(0.0);
+  }
+
+  let beamTint = mix(in.deepAquaLit, in.surfTurqLit, lsf16(smoothstep(0.15, 0.92, f32(vCoord))));
+  let rawRgb = beamTint + in.coreHiLit * lsf16(smoothstep(0.55, 0.95, raysMod));
+  let rgb = min(rawRgb, lsvec3(in.uvHdr.w));
+  return vec4<f32>(vec3<f32>(rgb * lsf16(alpha)), alpha);
 }

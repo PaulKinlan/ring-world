@@ -551,4 +551,45 @@ describe('LagoonShaftsPass (?flags=lagoon-shafts)', () => {
     );
     expect(timing.normalisedMs).toBeLessThan(2.0);
   });
+
+  it('guards unusable standalone encoder before writeBuffer, narrows binding 1 to vertex stage, and preserves f16/f32 WGSL', async () => {
+    const f16Wgsl = buildLagoonShaftsShaderWgsl(true);
+    const f32Wgsl = LAGOON_SHAFTS_SHADER_WGSL;
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('@interpolate(flat) deepAquaLit: lsvec3');
+    expect(f16Wgsl).not.toContain('discard;');
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f32Wgsl).toContain('alias lsvec3 = vec3<f32>;');
+
+    const gpu = makeMockGpu(true);
+    const bglEntries: Array<{ binding: number; visibility: number }> = [];
+    const spyDevice = {
+      ...gpu.device,
+      createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+        for (const e of desc.entries) {
+          bglEntries.push({ binding: e.binding, visibility: e.visibility });
+        }
+        return gpu.device.createBindGroupLayout(desc);
+      },
+    } as unknown as GPUDevice;
+
+    const ring = makeAtollRing();
+    const pass = createLagoonShaftsPass({ heightSampler: () => -9.0 });
+    await pass.init(spyDevice, ring);
+    expect(bglEntries).toEqual([
+      { binding: 0, visibility: 0x1 },
+      { binding: 1, visibility: 0x1 },
+      { binding: 2, visibility: 0x1 },
+    ]);
+
+    gpu.resetCounts();
+    const badCtx = makeFrameCtx(gpu.encoder, ring);
+    badCtx.encoder = {} as unknown as GPUCommandEncoder;
+    pass.encode(badCtx);
+    expect(pass.getStats().lastSkipReason).toBe('uninitialized');
+    expect(gpu.counts.writeBufferCount).toBe(0);
+    expect(gpu.counts.drawCount).toBe(0);
+
+    pass.destroy();
+  });
 });

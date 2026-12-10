@@ -554,4 +554,28 @@ describe('BrashIcePass (?flags=brash-ice)', () => {
     );
     expect(timing.normalisedMs).toBeLessThan(2.0);
   });
+
+  it('guards unusable standalone encoder before writeBuffer while keeping f16/f32 parity WGSL valid', async () => {
+    const f16Wgsl = buildBrashIceShaderWgsl(true);
+    const f32Wgsl = BRASH_ICE_SHADER_WGSL;
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).not.toContain('discard;');
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f32Wgsl).toContain('alias bif16 = f32;');
+
+    const gpu = makeMockGpu(true);
+    const ring = makeGlacialLagoonRing();
+    const pass = createBrashIcePass({ heightSampler: () => -12 });
+    await pass.init(gpu.device, ring);
+
+    gpu.resetCounts();
+    const badCtx = makeFrameCtx(gpu.encoder, ring);
+    badCtx.encoder = {} as unknown as GPUCommandEncoder;
+    pass.encode(badCtx);
+    expect(pass.getStats().lastSkipReason).toBe('uninitialized');
+    expect(gpu.counts.writeBufferCount).toBe(0);
+    expect(gpu.counts.drawCount).toBe(0);
+
+    pass.destroy();
+  });
 });

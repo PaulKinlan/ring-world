@@ -637,4 +637,88 @@ describe('LagoonTurtlesPass (?flags=lagoon-turtles, order 326)', () => {
     );
     expect(budget.normalisedMs).toBeLessThan(1.5);
   });
+
+  it('specializes ltvec3 for f16, preserves dot(rawRight, rawRight) >= 1e-6, reuses standalone descriptor, supports sync pipeline fallback, and coalesces with hasReadOnlyDepth', async () => {
+    const f16Wgsl = buildLagoonTurtlesShaderWgsl(true);
+    const f32Wgsl = LAGOON_TURTLES_SHADER_WGSL;
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias ltvec3 = vec3<f16>;');
+    expect(f16Wgsl).not.toContain('discard;');
+    expect(f16Wgsl).not.toMatch(/\bmeta\b/);
+    expect(f16Wgsl).toContain('dot(rawRight, rawRight) >= 1e-6');
+    expect(f32Wgsl).toContain('alias ltvec3 = vec3<f32>;');
+
+    const { tracker } = createFakeGpu({ hasF16: true });
+    const bglEntries: Array<{ binding: number; visibility: number }> = [];
+    const syncDevice = {
+      ...tracker.device,
+      createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+        for (const e of desc.entries) {
+          bglEntries.push({ binding: e.binding, visibility: e.visibility });
+        }
+        return { label: desc.label };
+      },
+      createRenderPipelineAsync: undefined,
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => ({ label: desc.label }),
+    } as unknown as GPUDevice;
+
+    const atoll: RingSpec = { ...debugRing(), generator: 'coral-atoll-v1' };
+    const pass = new LagoonTurtlesPass({ heightSampler: SHALLOW_REEF_SAMPLER });
+    await pass.init(syncDevice);
+    expect(bglEntries).toEqual([
+      { binding: 0, visibility: 0x1 },
+      { binding: 1, visibility: 0x3 },
+      { binding: 2, visibility: 0x1 },
+    ]);
+
+    const writesBefore = tracker.writeBufferCalls.length;
+    const badCtx = makeFrameCtx(tracker, { ring: atoll, shared: false });
+    badCtx.encoder = {} as unknown as GPUCommandEncoder;
+    pass.encode(badCtx);
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(tracker.writeBufferCalls.length).toBe(writesBefore);
+
+    const sharedEnc = {
+      setViewport() {},
+      setScissorRect() {},
+      setPipeline() {},
+      setBindGroup() {},
+      draw(vertexCount: number, instanceCount = 1) {
+        tracker.sharedDraws.push({ vertexCount, instanceCount });
+      },
+    } as unknown as GPURenderPassEncoder;
+    const roCtx = makeFrameCtx(tracker, { ring: atoll, shared: false }) as HifiFrameContext;
+    roCtx.colorView = undefined as unknown as GPUTextureView;
+    roCtx.depthView = undefined as unknown as GPUTextureView;
+    roCtx.sharedColorPass = { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: true };
+    pass.encode(roCtx);
+    expect(pass.stats.lastSkippedReason).toBe('none');
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
+    const seenDescs: GPURenderPassDescriptor[] = [];
+    const standaloneCtx = makeFrameCtx(tracker, { ring: atoll, shared: false });
+    standaloneCtx.encoder = {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        seenDescs.push(desc);
+        return {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+    pass.encode(standaloneCtx);
+    pass.encode(standaloneCtx);
+    expect(seenDescs.length).toBe(2);
+    expect(seenDescs[0]).toBe(seenDescs[1]);
+    const firstCol = Array.from(seenDescs[0]?.colorAttachments ?? [])[0];
+    expect(firstCol?.view).toBeNull();
+    expect(seenDescs[0]?.depthStencilAttachment?.view).toBeNull();
+
+    pass.destroy();
+  });
 });
