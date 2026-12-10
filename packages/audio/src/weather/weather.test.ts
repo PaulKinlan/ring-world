@@ -460,6 +460,41 @@ describe('WeatherVoice rainfall & speed-of-sound delayed thunder (#1189)', () =>
           data: { type: 'thunderArrive', distanceM: 1200, pan: 0.3, intensity: 0.8 },
         } as MessageEvent),
       ).not.toThrow();
+      expect(() => nodeRef.current?.port.onmessage?.({ data: null } as MessageEvent)).not.toThrow();
+      handle.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses click-free cancelAndHoldAtTime in setVolume, clamps negative currentTime, and accepts nullish options', async () => {
+    const cancelAndHoldAtTime = vi.fn();
+    const setTargetAtTime = vi.fn();
+    class SimpleWeatherNode {
+      port = { onmessage: null, postMessage: vi.fn(), close: vi.fn() };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('AudioWorkletNode', SimpleWeatherNode);
+    try {
+      const ctx = {
+        sampleRate: RATE,
+        currentTime: -5,
+        destination: {},
+        createGain: () => ({
+          gain: { value: 0.6, cancelAndHoldAtTime, setTargetAtTime },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+        audioWorklet: { addModule: vi.fn(async () => {}) },
+      } as unknown as BaseAudioContext;
+
+      const handle = startWeatherAudio(ctx, null);
+      await handle.ready;
+      handle.setVolume(0.8);
+      expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+      expect(setTargetAtTime).toHaveBeenCalledWith(0.8, 0, 0.05);
       handle.stop();
     } finally {
       vi.unstubAllGlobals();

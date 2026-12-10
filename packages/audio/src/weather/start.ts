@@ -66,14 +66,15 @@ function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
  */
 export function startWeatherAudio(
   ctx: BaseAudioContext,
-  opts: StartWeatherOptions = {},
+  opts?: StartWeatherOptions | null,
 ): WeatherAudioHandle {
+  const safeOpts: StartWeatherOptions = opts && typeof opts === 'object' ? opts : {};
   const output = ctx.createGain();
-  output.gain.value = opts.volume === undefined ? 0.6 : clampFinite(opts.volume, 0, 2, 0);
+  output.gain.value = safeOpts.volume === undefined ? 0.6 : clampFinite(safeOpts.volume, 0, 2, 0);
   output.connect(ctx.destination);
 
-  const currentParams = sanitizeWeatherParams(opts.initialParams ?? {}, emptyWeatherParams());
-  const seed = ringSeedToAudioSeed(opts.seed ?? 0x9e37_79b9);
+  const currentParams = sanitizeWeatherParams(safeOpts.initialParams ?? {}, emptyWeatherParams());
+  const seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x9e37_79b9);
 
   let node: AudioWorkletNode | null = null;
   let outputConnected = true;
@@ -133,8 +134,12 @@ export function startWeatherAudio(
       underruns ?? 0,
     );
     if (delta > 0) {
-      obs.count('audio.underruns', delta);
-      obs.event('audio.underrun', { events: delta, total, source: 'weather' });
+      try {
+        obs.count('audio.underruns', delta);
+        obs.event('audio.underrun', { events: delta, total, source: 'weather' });
+      } catch {
+        // Isolate telemetry failures.
+      }
     }
     underruns = total;
   };
@@ -171,10 +176,11 @@ export function startWeatherAudio(
     }
     node = workletNode;
     workletNode.port.onmessage = (ev: MessageEvent<WeatherOut>) => {
-      const m = ev.data;
+      const m = ev?.data;
+      if (!m || typeof m !== 'object') return;
       if (m.type === 'thunderArrive') {
         try {
-          opts.onThunderArrive?.(formatThunderCaption(m.distanceM, m.pan, m.intensity));
+          safeOpts.onThunderArrive?.(formatThunderCaption(m.distanceM, m.pan, m.intensity));
         } catch {
           // Isolate UI caption listener errors so worklet messages continue cleanly.
         }
@@ -189,7 +195,11 @@ export function startWeatherAudio(
       if (failed || stopped) return;
       failed = true;
       teardown(true);
-      obs.error(new Error('weather audio processor error'));
+      try {
+        obs.error(new Error('weather audio processor error'));
+      } catch {
+        // Isolate telemetry failures.
+      }
       rejectWaiting('audio processor error');
     };
     const queued = pending.splice(0, pending.length);
@@ -211,16 +221,24 @@ export function startWeatherAudio(
       baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
       timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
     }
-    obs.event('audio.weather.start', {
-      sampleRate: ctx.sampleRate,
-      underrunsMeasured: pStats !== null,
-    });
+    try {
+      obs.event('audio.weather.start', {
+        sampleRate: ctx.sampleRate,
+        underrunsMeasured: pStats !== null,
+      });
+    } catch {
+      // Isolate telemetry failures.
+    }
   })();
   ready.catch((err: unknown) => {
     if (!failed && !stopped) {
       failed = true;
       teardown(node !== null);
-      obs.error(err, { where: 'audio.weather.start' });
+      try {
+        obs.error(err, { where: 'audio.weather.start' });
+      } catch {
+        // Isolate telemetry failures.
+      }
       rejectWaiting('weather audio failed to start');
     }
   });
@@ -234,12 +252,24 @@ export function startWeatherAudio(
     setVolume(v: number) {
       if (stopped || failed) return;
       const clamped = clampFinite(v, 0, 2, 0);
-      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      const t = Number.isFinite(ctx.currentTime) ? Math.max(0, ctx.currentTime) : 0;
+      const param = output.gain as AudioParam & {
+        cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+      };
       try {
-        output.gain.setTargetAtTime(clamped, t, 0.05);
+        if (typeof param.cancelAndHoldAtTime === 'function') {
+          param.cancelAndHoldAtTime(t);
+        } else if (typeof param.cancelScheduledValues === 'function') {
+          param.cancelScheduledValues(t);
+        }
+      } catch {
+        // Ignore non-standard AudioParam cancellation errors.
+      }
+      try {
+        param.setTargetAtTime(clamped, t, 0.05);
       } catch {
         try {
-          output.gain.value = clamped;
+          param.value = clamped;
         } catch {
           // Ignore InvalidStateError if the AudioContext closed concurrently.
         }
@@ -285,7 +315,11 @@ export function startWeatherAudio(
       pollUnderruns();
       rejectWaiting('audio stopped');
       teardown(true);
-      obs.event('audio.weather.stop', { underruns });
+      try {
+        obs.event('audio.weather.stop', { underruns });
+      } catch {
+        // Isolate telemetry failures during teardown.
+      }
     },
   };
 }
