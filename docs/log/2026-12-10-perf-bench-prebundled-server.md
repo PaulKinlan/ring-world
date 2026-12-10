@@ -39,4 +39,9 @@ Command: `pnpm bench great-forest-walk macbook-coastal-high --headless --duratio
 
 ## Full Check (`[gpu-lock]`)
 
-Running `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (including `@arcward/tool-bench:test:browser` / `visual/visual.test.ts`).
+Uncached `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on `86b7f8038` (`0` cached across all tasks):
+
+- **`pnpm check passed on 86b7f8038 in 23 s`**
+- Repo checks: `19/19` passed in `2.7 s` (`layers`, `imports`, `determinism`, `task files`, `wgsl`, `lockfile`, `decisions`, `models`, `perf-now`, `exports`, `wasm-budget`, `no-innerhtml`, `no-aw-ui-hidden`, `ui-hygiene`, `hud-z-ladder`, `ip-hygiene`, `content-manifest`, `test-hygiene`, `pr-quality-guards`)
+- `@arcward/tool-bench:typecheck`, `@arcward/tool-bench:lint` (`80` files, Biome), `@arcward/tool-bench:test:node`: **`11/11` files / `64/64` tests** in `1.99 s` (`server.test.ts` `5/5` in `1.77 s`)
+- `@arcward/tool-bench:test:browser` (`visual/visual.test.ts`): **`1/1` file / `15/15` tests** in `14.67 s` (`startVisualServer` `1,527 ms` + `7/7` `apple · metal-3` reference views `0.00%–0.20%` diff in `12,486 ms`)
