@@ -5,9 +5,9 @@
 // `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, `shader-f16` + `f32` fallback,
 // zero per-frame allocations, and strict 0-draw fast-skips on airless/wrecked/inactive rings.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -20,6 +20,7 @@ import { composeWgsl } from '../wgsl/index.ts';
 import cloudVirgaBodyWgsl from './cloud-virga.wgsl?raw';
 import {
   CLOUD_VIRGA_FLAG,
+  CLOUD_VIRGA_HDR_CAP,
   CLOUD_VIRGA_INSTANCE_BYTES,
   CLOUD_VIRGA_INSTANCE_FLOATS,
   CLOUD_VIRGA_MAX_ALPHA,
@@ -32,20 +33,31 @@ import {
   cloudVirgaSkipReason,
   type PackCloudVirgaOptions,
   packCloudVirgaInto,
+  wrapCloudVirgaAbsS,
 } from './placement.ts';
 
 /** Feature flag gating distant rain-curtain virga & sunlit cloudburst shafts (`?flags=cloud-virga`). */
 export const flag = CLOUD_VIRGA_FLAG;
-export { CLOUD_VIRGA_PASS_ORDER };
+export { CLOUD_VIRGA_HDR_CAP, CLOUD_VIRGA_PASS_ORDER };
 
 const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
+const CV_TIME_WRAP_S = 8192;
 
 const CV_F32_ALIASES = 'alias cvf16 = f32;\nalias cvvec4 = vec4<f32>;';
 const CV_F16_ALIASES = 'enable f16;\nalias cvf16 = f16;\nalias cvvec4 = vec4<f16>;';
+
+/** Returns true when `device` advertises `shader-f16` support. */
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  try {
+    return Boolean(device?.features?.has('shader-f16'));
+  } catch {
+    return false;
+  }
+}
 
 /** Composes WGSL for `CloudVirgaPass` (`shader-f16` packed varyings or `f32` fallback). */
 export function buildCloudVirgaShaderWgsl(useF16 = false): string {
@@ -57,8 +69,9 @@ export function buildCloudVirgaShaderWgsl(useF16 = false): string {
   );
 }
 
-/** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
+/** Full composed WGSL sources (`f32` fallback and `shader-f16` variant exported for unit/static checks). */
 export const CLOUD_VIRGA_SHADER_WGSL = buildCloudVirgaShaderWgsl(false);
+export const CLOUD_VIRGA_SHADER_F16_WGSL = buildCloudVirgaShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -108,13 +121,20 @@ export class CloudVirgaPass implements RenderPass {
 
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(CLOUD_VIRGA_UNIFORM_FLOATS);
+  readonly #uploadedUniforms = new Float32Array(CLOUD_VIRGA_UNIFORM_FLOATS);
+  #uploadedUniformsValid = false;
   readonly #storage = new Float32Array(CLOUD_VIRGA_MAX_SHAFTS * CLOUD_VIRGA_INSTANCE_FLOATS);
+  readonly #uploadedStorage = new Float32Array(
+    CLOUD_VIRGA_MAX_SHAFTS * CLOUD_VIRGA_INSTANCE_FLOATS,
+  );
+  #uploadedStorageCount = -1;
   readonly #stats: CloudVirgaPassStats = {
     visibleCount: 0,
     drawCalls: 0,
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -189,12 +209,17 @@ export class CloudVirgaPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
     this.#destroyResources();
-    this.#device = device;
+    this.#device = null;
+    this.#usedF16 = false;
+    this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
+    this.#uploadedUniformsValid = false;
+    this.#uploadedStorageCount = -1;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const wantsF16 = deviceHasShaderF16(device);
       const layout = device.createBindGroupLayout({
         label: 'cloud-virga.bgl',
         entries: [
@@ -219,42 +244,66 @@ export class CloudVirgaPass implements RenderPass {
         label: 'cloud-virga.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'cloud-virga.shader',
-        code: buildCloudVirgaShaderWgsl(useF16),
-      });
-      const pipeline = await device.createRenderPipelineAsync({
-        label: 'cloud-virga.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
+      const buildPipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'cloud-virga.shader-f16' : 'cloud-virga.shader',
+          code: useF16 ? CLOUD_VIRGA_SHADER_F16_WGSL : CLOUD_VIRGA_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: useF16 ? 'cloud-virga.pipeline-f16' : 'cloud-virga.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'zero',
+                    dstFactor: 'one',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          return device.createRenderPipelineAsync(desc).catch((err) => {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw err;
+          });
+        }
+        return device.createRenderPipeline(desc);
+      };
+
+      let useF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await buildPipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || token !== this.#initToken) {
+          if (token !== this.#initToken) return;
+          throw err;
+        }
+        useF16 = false;
+        pipeline = await buildPipeline(false);
+      }
 
       uniformBuffer = device.createBuffer({
         label: 'cloud-virga.uniforms',
@@ -273,6 +322,7 @@ export class CloudVirgaPass implements RenderPass {
         return;
       }
 
+      this.#device = device;
       this.#layout = layout;
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
@@ -283,6 +333,8 @@ export class CloudVirgaPass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
+      this.#device = null;
+      this.#destroyResources();
       throw err;
     }
   }
@@ -297,7 +349,24 @@ export class CloudVirgaPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const storageBuf = this.#storageBuffer;
-    if (!device || !pipeline || !uniformBuf || !storageBuf || !this.#layout) {
+    const shared = ctx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
+    if (
+      !device ||
+      !pipeline ||
+      !uniformBuf ||
+      !storageBuf ||
+      !this.#layout ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      (!canCoalesce && !hasStandalone)
+    ) {
       this.#recordSkip('uninitialized');
       return;
     }
@@ -349,8 +418,20 @@ export class CloudVirgaPass implements RenderPass {
       sunVis = this.#sunVisOverride;
       skyLight = this.#skyLightOverride;
     } else {
-      const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-      lightAtInto(ring, absS(ctx.view), ctx.view.u, safeViewTime, this.#lightSample);
+      const safeViewTime = this.#reducedMotion
+        ? 0
+        : Number.isFinite(ctx.view.timeS)
+          ? ctx.view.timeS
+          : 0;
+      const wrappedAbsS = wrapCloudVirgaAbsS(ctx.view, ring.circumferenceM);
+      const safeU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+      lightAtInto(
+        ring,
+        Number.isFinite(wrappedAbsS) ? wrappedAbsS : 0,
+        safeU,
+        safeViewTime,
+        this.#lightSample,
+      );
       if (this.#sunDirOverride !== null) {
         sunX = this.#sunDirOverride[0];
         sunY = this.#sunDirOverride[1];
@@ -369,11 +450,15 @@ export class CloudVirgaPass implements RenderPass {
       sunVis =
         this.#sunVisOverride !== null
           ? this.#sunVisOverride
-          : clamp(this.#lightSample.sunVisible, 0, 1);
+          : Number.isFinite(this.#lightSample.sunVisible)
+            ? clamp(this.#lightSample.sunVisible, 0, 1)
+            : 0.85;
       skyLight =
         this.#skyLightOverride !== null
           ? this.#skyLightOverride
-          : clamp(this.#lightSample.skyLight, 0, 1);
+          : Number.isFinite(this.#lightSample.skyLight)
+            ? clamp(this.#lightSample.skyLight, 0, 1)
+            : 0.8;
     }
 
     const starRgb = ring.star?.colorRGB;
@@ -382,7 +467,11 @@ export class CloudVirgaPass implements RenderPass {
     const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.5, 1.5) : 1;
 
     const rawTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
-    const animTimeS = this.#reducedMotion ? 0 : rawTimeS;
+    let animTimeS = 0;
+    if (!this.#reducedMotion && rawTimeS !== 0) {
+      const wrapped = floorMod(rawTimeS, CV_TIME_WRAP_S);
+      animTimeS = wrapped === 0 ? CV_TIME_WRAP_S : wrapped;
+    }
 
     const elevT = clamp((sunZ + 0.04) / 0.18, 0, 1);
     const elevFactor = elevT * elevT * (3 - 2 * elevT);
@@ -408,14 +497,47 @@ export class CloudVirgaPass implements RenderPass {
     u[14] = 0.78;
     u[15] = 0;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      storageBuf,
-      0,
-      this.#storage.buffer,
-      this.#storage.byteOffset,
-      visible * CLOUD_VIRGA_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformsDirty = !this.#uploadedUniformsValid;
+    if (!uniformsDirty) {
+      for (let i = 0; i < CLOUD_VIRGA_UNIFORM_FLOATS; i++) {
+        if (u[i] !== this.#uploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(uniformBuf, 0, u);
+      this.#uploadedUniforms.set(u);
+      this.#uploadedUniformsValid = true;
+      uploadedBytes += CLOUD_VIRGA_UNIFORM_BYTES;
+    }
+
+    const floatCount = visible * CLOUD_VIRGA_INSTANCE_FLOATS;
+    let storageDirty = this.#uploadedStorageCount !== visible;
+    if (!storageDirty) {
+      for (let i = 0; i < floatCount; i++) {
+        if (this.#storage[i] !== this.#uploadedStorage[i]) {
+          storageDirty = true;
+          break;
+        }
+      }
+    }
+    if (storageDirty) {
+      const storageBytes = visible * CLOUD_VIRGA_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        storageBuf,
+        0,
+        this.#storage.buffer,
+        this.#storage.byteOffset,
+        storageBytes,
+      );
+      this.#uploadedStorage.set(this.#storage.subarray(0, floatCount));
+      this.#uploadedStorageCount = visible;
+      uploadedBytes += storageBytes;
+    }
+    this.#stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -430,9 +552,8 @@ export class CloudVirgaPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
     let coalesced = false;
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared?.encoder) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -450,6 +571,13 @@ export class CloudVirgaPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(6, visible, 0, 0);
@@ -476,11 +604,14 @@ export class CloudVirgaPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#uploadedUniformsValid = false;
+    this.#uploadedStorageCount = -1;
     this.#stats.visibleCount = 0;
     this.#stats.drawCalls = 0;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: CloudVirgaSkipReason): void {
@@ -488,6 +619,7 @@ export class CloudVirgaPass implements RenderPass {
     this.#stats.drawCalls = 0;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {

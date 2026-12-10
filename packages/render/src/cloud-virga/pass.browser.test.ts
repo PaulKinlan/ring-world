@@ -161,6 +161,7 @@ describe('CloudVirgaPass (WebGPU, ?flags=cloud-virga)', () => {
     const frozenB = await captureFrame(r);
     expect(rgbTotals(frozenA.rgba).lit).toBeGreaterThan(200);
     expect(diffRgbPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 5. O'Neill Option B cylinder (ends === 'caps', bands === 3): active over Land Strip 0,
@@ -214,6 +215,20 @@ describe('CloudVirgaPass (WebGPU, ?flags=cloud-virga)', () => {
     expect(pass.stats.visibleCount).toBeGreaterThan(0);
     expect(pass.stats.drawCalls).toBe(1);
     expect(rgbTotals(landStripFrame.rgba).total).toBeGreaterThan(0);
+
+    // 5b. Defaulted O'Neill Option B (`ends === 'caps', bands === undefined, generator === 'oneill-banded-v1'`)
+    //     normalizes to 3 pairs and excludes Window Strip 1 with exact 0 draws & 0 RGB!
+    const defaultedOneillB: RingSpec = {
+      ...oneillOptionB,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defaultedOneillB);
+    view.set({ ts0: 0, s: oneillOptionB.circumferenceM * (1.5 / 6) }, true);
+    const defWinFrame = await captureFrame(r);
+    expect(pass.stats.visibleCount).toBe(0);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(rgbTotals(defWinFrame.rgba).total).toBe(0);
 
     const validationErr = await device?.popErrorScope();
     expect(validationErr).toBeNull();
