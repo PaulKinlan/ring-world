@@ -27,6 +27,7 @@ import {
   WEBMCP_OBSERVE_MIN_INTERVAL_MS,
   type WebMcpCapturePayload,
   type WebMcpEnvironmentTelemetryResponse,
+  type WebMcpLandmarkVistaResponse,
   type WebMcpLocomotionResponse,
   type WebMcpMoveResponse,
   type WebMcpNavigateHabitatResponse,
@@ -36,6 +37,7 @@ import {
   type WebMcpProbeResponse,
   type WebMcpScoutResponse,
   type WebMcpStatusDetail,
+  type WebMcpTerrainProfileResponse,
   type WebMcpToolDefinition,
   type WebMcpWorldCatalogResponse,
   type WebMcpWorldGeneratorsResponse,
@@ -311,8 +313,8 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     });
 
     expect(ctrl.registeredWithBrowser).toBe(true);
-    expect(ctrl.tools.length).toBe(16);
-    expect(registered.size).toBe(16);
+    expect(ctrl.tools.length).toBe(18);
+    expect(registered.size).toBe(18);
     const webmcpStyle = dom.createdNodes.find((n) => n.tag === 'style');
     expect(webmcpStyle?.textContent).toContain('top: 60px;');
     expect(webmcpStyle?.textContent).toContain('left: 50%;');
@@ -448,10 +450,10 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
 
-    // stop() aborts signals, calls unregisterTool for all 16 tools, removes pill, and rejects calls.
+    // stop() aborts signals, calls unregisterTool for all 18 tools, removes pill, and rejects calls.
     ctrl.stop();
     expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(unregistered.length).toBe(16);
+    expect(unregistered.length).toBe(18);
     expect(dom.isRemoved).toBe(true);
     expect(dom.win.listenerCount(WEBMCP_WEATHER_EVENT)).toBe(0);
     const afterStop = await ctrl.invoke('arcward_observe_surroundings');
@@ -961,7 +963,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       now: () => clockMs,
     });
 
-    expect(ctrl.status().toolCount).toBe(16);
+    expect(ctrl.status().toolCount).toBe(18);
 
     // 1. Dry-run plan (startNow: false): computes 6 Option B land-strip stops without moving camera
     const dryRes = await ctrl.invoke('arcward_plan_scenic_circuit', {
@@ -1027,5 +1029,172 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     ).toBe(true);
 
     ctrl.stop();
+  });
+
+  it('supports WebMCP v7 arcward_find_landmark_vista (17th) & arcward_get_terrain_profile (18th) with Option B parity & Pause sovereignty', async () => {
+    const baseBanded = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    // Odd `bands: 3` -> normalizes cleanly to 6 alternating 3L+3W strips (`normalizedBandPairs: 3`).
+    const { app, simSent } = makeFakeApp('island-three-banded', {
+      specOverride: { ...baseBanded, bands: 3 },
+    });
+    const dom = makeStubDom();
+    let clockMs = 1_000;
+    const ctrl = attachWebMcp(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      now: () => clockMs,
+    });
+
+    expect(ctrl.status().toolCount).toBe(18);
+
+    // 1. 17th tool: arcward_find_landmark_vista (read-only sweep on Option B cylinder)
+    const vistaRes = await ctrl.invoke('arcward_find_landmark_vista', {
+      feature: 'option-b-seam',
+      count: 3,
+    });
+    expect(vistaRes.isError).toBeUndefined();
+    const vista = vistaRes.structuredContent as WebMcpLandmarkVistaResponse;
+    expect(vista.requestedFeature).toBe('option-b-seam');
+    expect(vista.habitatClass).toBe('Island Three');
+    expect(vista.normalizedBandPairs).toBe(3);
+    expect(vista.optionBSafe).toBe(true);
+    expect(vista.registeredGeneratorsCount).toBeGreaterThanOrEqual(20);
+    expect(vista.jumpedToRank).toBeNull();
+    expect(vista.vistas).toHaveLength(3);
+    expect(vista.vistas[0]?.rank).toBe(1);
+    for (const v of vista.vistas) {
+      expect(v.stripKind).toBe('land');
+      expect(v.cameraAltM).toBeLessThanOrEqual(baseBanded.radiusM * 0.85 + 0.5);
+      expect(v.shareUrl).toContain('ends=caps');
+      expect(Number.isFinite(v.lookHeadingDeg)).toBe(true);
+      expect(Number.isFinite(v.localReliefM)).toBe(true);
+    }
+    expect(simSent.length).toBe(0);
+
+    // 2. jumpToRank: 1 switches to fly mode and teleports/orients straight to Vista #1
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const jumpRes = await ctrl.invoke('arcward_find_landmark_vista', {
+      feature: 'peak',
+      count: 2,
+      jumpToRank: 1,
+    });
+    expect(jumpRes.isError).toBeUndefined();
+    const jumped = jumpRes.structuredContent as WebMcpLandmarkVistaResponse;
+    expect(jumped.jumpedToRank).toBe(1);
+    expect(jumped.vistas).toHaveLength(2);
+    expect(simSent.some((m) => m.type === 'setMode' && m.mode === 'fly')).toBe(true);
+    expect(simSent.some((m) => m.type === 'teleport')).toBe(true);
+
+    // 3. Rejects invalid feature, out-of-range count, out-of-range jumpToRank
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    expect((await ctrl.invoke('arcward_find_landmark_vista', { feature: 'crater' })).isError).toBe(
+      true,
+    );
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    expect((await ctrl.invoke('arcward_find_landmark_vista', { count: 0 })).isError).toBe(true);
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    expect((await ctrl.invoke('arcward_find_landmark_vista', { count: 6 })).isError).toBe(true);
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    expect(
+      (await ctrl.invoke('arcward_find_landmark_vista', { count: 2, jumpToRank: 3 })).isError,
+    ).toBe(true);
+
+    // 4. 18th tool: arcward_get_terrain_profile returns compact 12-slice digest & live flags
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const profileRes = await ctrl.invoke('arcward_get_terrain_profile');
+    expect(profileRes.isError).toBeUndefined();
+    const profile = profileRes.structuredContent as WebMcpTerrainProfileResponse;
+    expect(profile.ringKey).toContain('island-three-banded');
+    expect(profile.habitatClass).toBe('Island Three');
+    expect(profile.registeredGeneratorsCount).toBeGreaterThanOrEqual(20);
+    expect(profile.crossSection).toHaveLength(12);
+    expect(profile.elevationStats.minM).toBeLessThanOrEqual(profile.elevationStats.meanM + 0.01);
+    expect(profile.elevationStats.meanM).toBeLessThanOrEqual(profile.elevationStats.maxM + 0.01);
+    expect(profile.elevationStats.reliefM).toBeGreaterThanOrEqual(0);
+    expect(profile.elevationStats.oceanFractionPct).toBeGreaterThanOrEqual(0);
+    expect(profile.elevationStats.oceanFractionPct).toBeLessThanOrEqual(100);
+    expect(profile.highestPeak.stripKind).toBe('land');
+    expect(profile.optionBStrips.isOptionB).toBe(true);
+    expect(profile.optionBStrips.stripCount).toBe(6);
+    expect(profile.optionBStrips.landStrips).toBe(3);
+    expect(profile.optionBStrips.windowStrips).toBe(3);
+    expect(profile.recommendedRenderFlags).toContain('oneill-cylinder');
+    expect(profile.recommendedRenderFlags).toContain('oneill-mirror-glint');
+    expect(profile.shareUrl).toContain('ends=caps');
+
+    // Deterministic repeat check on same loaded ring
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const profileRes2 = await ctrl.invoke('arcward_get_terrain_profile');
+    expect(profileRes2.structuredContent).toEqual(profile);
+
+    // 5. Human Pause / Take Over sovereignty blocks jumpToRank while allowing read-only calls
+    ctrl.setPaused(true);
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    expect(
+      (await ctrl.invoke('arcward_find_landmark_vista', { feature: 'ridge', jumpToRank: 1 }))
+        .isError,
+    ).toBe(true);
+
+    ctrl.stop();
+  });
+
+  it('keeps arcward_find_landmark_vista & arcward_get_terrain_profile clean on classic Ringworld & even 6-band Option B', async () => {
+    const { app } = makeFakeApp('amber-hollow');
+    const dom = makeStubDom();
+    let clockMs = 1_000;
+    const ctrl = attachWebMcp(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      now: () => clockMs,
+    });
+
+    for (const feature of ['peak', 'shoreline', 'valley', 'ridge'] as const) {
+      clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+      const res = await ctrl.invoke('arcward_find_landmark_vista', { feature, count: 2 });
+      expect(res.isError).toBeUndefined();
+      const data = res.structuredContent as WebMcpLandmarkVistaResponse;
+      expect(data.requestedFeature).toBe(feature);
+      expect(data.vistas).toHaveLength(2);
+      expect(data.normalizedBandPairs).toBe(0);
+      expect(data.optionBSafe).toBe(true);
+      expect(data.vistas[0]?.stripKind).toBe('continuous');
+    }
+
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const profRes = await ctrl.invoke('arcward_get_terrain_profile');
+    expect(profRes.isError).toBeUndefined();
+    const prof = profRes.structuredContent as WebMcpTerrainProfileResponse;
+    expect(prof.optionBStrips.isOptionB).toBe(false);
+    expect(prof.optionBStrips.stripCount).toBe(0);
+    expect(prof.crossSection).toHaveLength(12);
+    expect(prof.recommendedRenderFlags.length).toBeGreaterThan(0);
+
+    ctrl.stop();
+
+    // Even `bands: 6` Option B cylinder normalizes identically to 3L+3W
+    const evenBanded = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const { app: app6 } = makeFakeApp('island-three-banded', {
+      specOverride: { ...evenBanded, bands: 6 },
+    });
+    const dom6 = makeStubDom();
+    const ctrl6 = attachWebMcp(app6, {
+      doc: dom6.doc as unknown as Document,
+      win: dom6.win as unknown as Window,
+      now: () => 5_000,
+    });
+    const prof6Res = await ctrl6.invoke('arcward_get_terrain_profile');
+    expect(prof6Res.isError).toBeUndefined();
+    const prof6 = prof6Res.structuredContent as WebMcpTerrainProfileResponse;
+    expect(prof6.optionBStrips.isOptionB).toBe(true);
+    expect(prof6.optionBStrips.stripCount).toBe(6);
+    expect(prof6.optionBStrips.landStrips).toBe(3);
+    expect(prof6.optionBStrips.windowStrips).toBe(3);
+    ctrl6.stop();
   });
 });

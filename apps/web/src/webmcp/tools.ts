@@ -62,6 +62,13 @@ import {
   type WebMcpToolResult,
   type WebMcpWeatherTelemetry,
 } from './types.ts';
+import {
+  buildWebMcpTerrainProfile,
+  findWebMcpLandmarkVista,
+  WEBMCP_MAX_VISTA_COUNT,
+  WEBMCP_MIN_VISTA_COUNT,
+  WEBMCP_VISTA_FEATURES,
+} from './vista-profile.ts';
 
 const DEG_TO_RAD = Math.PI / 180;
 const VALID_SCOUT_GOALS = new Set<AgentScoutGoal>([
@@ -1121,6 +1128,135 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           }
 
           return okResult(outcome.planned.response);
+        }),
+    },
+    {
+      name: 'arcward_find_landmark_vista',
+      title: 'Find Scenic Landmark Vistas & Optionally Jump to Rank',
+      description:
+        "Deterministically sweeps the live loaded ring's @arcward/worldgen heightfield across all 20+ built-in generators to rank top scenic viewpoints (1..5 vistas: peak, shoreline, valley, ridge, or option-b-seam) with Option B Land-Strip safety (normalizing even 6 & odd 3 bands -> 3L+3W) and <= 0.85 R cylinder altitude clamping. Pass jumpToRank (1..count) to teleport and orient the camera directly to that vista.",
+      annotations: { readOnlyHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          feature: { type: 'string', enum: [...WEBMCP_VISTA_FEATURES] },
+          count: {
+            type: 'integer',
+            minimum: WEBMCP_MIN_VISTA_COUNT,
+            maximum: WEBMCP_MAX_VISTA_COUNT,
+          },
+          jumpToRank: {
+            type: 'integer',
+            minimum: WEBMCP_MIN_VISTA_COUNT,
+            maximum: WEBMCP_MAX_VISTA_COUNT,
+          },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_find_landmark_vista', () => {
+          const spec = rt.app?.spec;
+          if (!spec) return errResult('Ringworld is not initialized yet.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+
+          const rawFeature = safeArgs.feature;
+          if (
+            rawFeature !== undefined &&
+            (typeof rawFeature !== 'string' ||
+              !(WEBMCP_VISTA_FEATURES as readonly string[]).includes(rawFeature))
+          ) {
+            return errResult(
+              `Unsupported feature "${String(rawFeature)}". Expected ${WEBMCP_VISTA_FEATURES.join(', ')}.`,
+            );
+          }
+
+          const count = readFiniteNumber(safeArgs, 'count');
+          if (
+            count !== undefined &&
+            (!Number.isSafeInteger(count) ||
+              count < WEBMCP_MIN_VISTA_COUNT ||
+              count > WEBMCP_MAX_VISTA_COUNT)
+          ) {
+            return errResult(
+              `count must be an integer between ${WEBMCP_MIN_VISTA_COUNT} and ${WEBMCP_MAX_VISTA_COUNT}.`,
+            );
+          }
+
+          const jumpToRank = readFiniteNumber(safeArgs, 'jumpToRank');
+          const effectiveCount = count ?? 3;
+          if (
+            jumpToRank !== undefined &&
+            (!Number.isSafeInteger(jumpToRank) || jumpToRank < 1 || jumpToRank > effectiveCount)
+          ) {
+            return errResult(`jumpToRank must be an integer between 1 and ${effectiveCount}.`);
+          }
+
+          if (jumpToRank === undefined) {
+            const limited = guardObserveRate('arcward_find_landmark_vista');
+            if (limited) return limited;
+          }
+
+          const synced = rt.shadow.sync(rt.app);
+          const ringKey = rt.app?.address?.ring ?? spec.name;
+          const outcome = findWebMcpLandmarkVista(
+            spec,
+            ringKey,
+            {
+              ...(rawFeature !== undefined
+                ? { feature: rawFeature as (typeof WEBMCP_VISTA_FEATURES)[number] }
+                : {}),
+              ...(count !== undefined ? { count } : {}),
+              ...(jumpToRank !== undefined ? { jumpToRank } : {}),
+            },
+            synced
+              ? (ts0, localS, targetU) => heightAt(synced.ctx, ts0, localS, targetU)
+              : undefined,
+          );
+          if (!outcome.ok) return errResult(outcome.error);
+
+          if (outcome.found.jumpTarget) {
+            const sim = rt.app?.sim;
+            if (!sim) return errResult('Sim channel is not initialized yet.');
+            abortActiveMove();
+            sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
+            sim.send({
+              v: PROTOCOL_VERSION,
+              type: 'teleport',
+              pos: outcome.found.jumpTarget.pos,
+              look: [outcome.found.jumpTarget.look[0], outcome.found.jumpTarget.look[1]],
+            });
+          }
+
+          return okResult(outcome.found.response);
+        }),
+    },
+    {
+      name: 'arcward_get_terrain_profile',
+      title: 'Get Geographic Terrain Cross-Section Profile',
+      description:
+        "Returns a compact geographic cross-section digest of the live loaded Ringworld or O'Neill cylinder: active generator (20+ built-in), habitat class, elevation min/max/mean/relief, ocean %, highest sampled land peak, 12-slice cross-section, Option B strip geometry, and curated live render flags.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      execute: () =>
+        runTool('arcward_get_terrain_profile', () => {
+          const limited = guardObserveRate('arcward_get_terrain_profile');
+          if (limited) return limited;
+          const spec = rt.app?.spec;
+          if (!spec) return errResult('Ringworld is not initialized yet.');
+          const synced = rt.shadow.sync(rt.app);
+          const ringKey = rt.app?.address?.ring ?? spec.name;
+          const profile = buildWebMcpTerrainProfile(
+            spec,
+            ringKey,
+            synced
+              ? (ts0, localS, targetU) => heightAt(synced.ctx, ts0, localS, targetU)
+              : undefined,
+          );
+          return okResult(profile);
         }),
     },
   ];
