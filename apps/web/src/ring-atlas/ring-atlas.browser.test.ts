@@ -1,5 +1,6 @@
 import type { RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App, LiveViewPose } from '../app.ts';
 import { attachRingAtlas } from './boot.ts';
 import { RING_ATLAS_STORAGE_KEY } from './types.ts';
@@ -51,6 +52,7 @@ function makeFakeApp(
 
 describe('ring-atlas v2 HUD (browser)', () => {
   it('mounts WCAG dialog & pill, renders O’Neill Option B strip map, active generator/habitat badges, safe teleport, Recenter & Copy Coord Link, and cleans up', async () => {
+    await page.viewport(1440, 900);
     window.localStorage.removeItem(RING_ATLAS_STORAGE_KEY);
     const navigated: string[] = [];
     const copied: string[] = [];
@@ -238,13 +240,65 @@ describe('ring-atlas v2 HUD (browser)', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: RING_ATLAS_STORAGE_KEY }));
     expect(ctrl.getBookmarks().map((b) => b.id)).toEqual(['tab2-bm']);
 
-    // Capture-phase Escape closes dialog cleanly
+    // #3103 Escape guards: IME composing, keyCode 229, modifiers, higher stacked dialog & Clean View do NOT close Atlas
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', isComposing: true, bubbles: true }),
+    );
+    expect(ctrl.open).toBe(true);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', ctrlKey: true, bubbles: true }),
+    );
+    expect(ctrl.open).toBe(true);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', shiftKey: true, bubbles: true }),
+    );
+    expect(ctrl.open).toBe(true);
+
+    const higherDialog = document.createElement('dialog');
+    higherDialog.setAttribute('open', '');
+    document.body.appendChild(higherDialog);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    expect(ctrl.open).toBe(true);
+    higherDialog.remove();
+
+    // Clean View suppresses both Escape close and triggerBtn.focus() when closing
+    document.documentElement.classList.add('aw-clean');
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    expect(ctrl.open).toBe(true);
+    let triggerFocusedInCleanView = false;
+    const origFocus = trigger ? trigger.focus.bind(trigger) : null;
+    if (trigger) {
+      trigger.focus = () => {
+        triggerFocusedInCleanView = true;
+      };
+    }
+    ctrl.setOpen(false);
+    expect(ctrl.open).toBe(false);
+    expect(triggerFocusedInCleanView).toBe(false);
+    if (trigger && origFocus) trigger.focus = origFocus;
+    document.documentElement.classList.remove('aw-clean');
+
+    // Re-open & verify plain capture-phase Escape closes dialog cleanly and restores focus outside Clean View
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
     expect(ctrl.open).toBe(false);
     expect(dialog?.open).toBe(false);
 
+    // Primary button WCAG 2.2 AA contrast (>= 4.5:1) & #3103 forced-colors stylesheet guarantees
+    const primaryBtn = dialog?.querySelector<HTMLButtonElement>('.aw-atlas-btn-primary');
+    if (primaryBtn) {
+      const st = getComputedStyle(primaryBtn);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrastRatio('rgb(248, 250, 252)', 'rgb(3, 105, 161)')).toBeGreaterThanOrEqual(4.5);
+
     // Docked centered below COMPASS clear of top-left RING picker; yields below O'Neill / first-light bars
     const styleEl = document.querySelector('style[data-aw-ring-atlas-style]');
+    expect(styleEl?.textContent).not.toContain('#0284c7');
+    expect(styleEl?.textContent).toContain('background: ButtonFace;');
+    expect(styleEl?.textContent).toContain('background: Field;');
+    expect(styleEl?.textContent).toContain('outline: 2px solid Highlight;');
     expect(styleEl?.textContent).toContain('top: 60px;');
     expect(styleEl?.textContent).toContain('left: 50%;');
     expect(styleEl?.textContent).toContain('transform: translateX(-50%);');

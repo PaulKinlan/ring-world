@@ -173,8 +173,55 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
 
     const m = await measureBudget(() => rWall.frame(), { rounds: 5, warmups: 1 });
     console.log(
-      `[caves-lighting] warm frame encode best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after factor ${m.runnerFactor.toFixed(2)} (GPU budget <= 0.35 ms hero / 0.20 ms laptop)`,
+      `[caves-lighting] warm frame encode best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after factor ${m.runnerFactor.toFixed(2)} (f16=${wallPass.usingF16}, GPU budget <= 0.35 ms hero / 0.20 ms laptop)`,
     );
     expect(m.normalisedMs).toBeLessThan(10 * 0.5);
+
+    // 4. Focused suit headlamp beam cone concentrates forward brightness vs omnidirectional lantern,
+    // and reducedMotion freezes pulsing torches 0-px across +45 s.
+    wallPass.setShafts([]);
+    wallPass.setPointLights([]);
+    wallPass.setCaveContext(35, 0.9);
+    wallPass.setSuitHeadlamp({ enabled: true, radiusM: 35, intensity: 1.8, focus: 0.0 });
+    await captureFrame(rWall);
+    await wallPass.waitForPendingPipelines();
+    const omniFrame = await captureFrame(rWall);
+
+    wallPass.setSuitHeadlamp({ enabled: true, radiusM: 35, intensity: 1.8, focus: 0.95 });
+    await wallPass.waitForPendingPipelines();
+    const focusedFrame = await captureFrame(rWall);
+
+    const centerIndex =
+      (Math.floor(omniFrame.height / 2) * omniFrame.width + Math.floor(omniFrame.width / 2)) * 4;
+    const omniCenter =
+      (omniFrame.rgba[centerIndex] ?? 0) +
+      (omniFrame.rgba[centerIndex + 1] ?? 0) +
+      (omniFrame.rgba[centerIndex + 2] ?? 0);
+    const focusedCenter =
+      (focusedFrame.rgba[centerIndex] ?? 0) +
+      (focusedFrame.rgba[centerIndex + 1] ?? 0) +
+      (focusedFrame.rgba[centerIndex + 2] ?? 0);
+    expect(focusedCenter).toBeGreaterThan(omniCenter);
+
+    // Exact 0-px reducedMotion freeze across +45 s with pulsing torch + starwell active.
+    wallPass.setReducedMotion(true);
+    wallPass.setShafts([
+      { kind: 'starwell', absS: 76, u: 0, surfaceH: 35, floorH: -30, radiusM: 14 },
+    ]);
+    wallPass.setPointLights([
+      { absS: 70, u: 0, h: -20, radiusM: 24, colorRgb: [1.0, 0.65, 0.25], intensity: 2.0 },
+    ]);
+    view.set({ timeS: 200 }, true);
+    await captureFrame(rWall);
+    await wallPass.waitForPendingPipelines();
+    const rmA = await captureFrame(rWall);
+    view.set({ timeS: 245 }, true);
+    const rmB = await captureFrame(rWall);
+    let maxDiff = 0;
+    for (let i = 0; i < rmA.rgba.length; i++) {
+      const d = Math.abs((rmA.rgba[i] ?? 0) - (rmB.rgba[i] ?? 0));
+      if (d > maxDiff) maxDiff = d;
+    }
+    expect(maxDiff).toBe(0);
   });
 });

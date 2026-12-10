@@ -193,6 +193,20 @@ describe('UndergroundCavesPass (WebGPU, #1111)', () => {
     expect(pass.lastInstanceCount).toBe(CAVE_GLOW_HIGH_COUNT);
     expect(sumRgb(frame.rgba)).toBeGreaterThan(150);
 
+    // Exact 0-px reducedMotion freeze across +45 s in real WebGPU.
+    pass.setReducedMotion(true);
+    view.set({ timeS: 9.5 }, true);
+    const rm0 = await captureFrame(r);
+    view.set({ timeS: 54.5 }, true);
+    const rm1 = await captureFrame(r);
+    let maxDiff = 0;
+    for (let i = 0; i < rm0.rgba.length; i++) {
+      const d = Math.abs((rm0.rgba[i] ?? 0) - (rm1.rgba[i] ?? 0));
+      if (d > maxDiff) maxDiff = d;
+    }
+    expect(maxDiff).toBe(0);
+    pass.setReducedMotion(false);
+
     // Coalesced sharedColorPass under 2x TAA dynamic resolution (internal 128x72 vs output 256x144)
     // must size viewport/scissor to internal targets with zero WebGPU validation errors (#1290).
     const gpu = await createGpu();
