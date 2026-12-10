@@ -384,6 +384,10 @@ describe('options panel browser integration', () => {
       expect(hint?.textContent).toContain('Performance panel');
       expect(root.textContent).not.toContain('Show FPS / Perf HUD');
 
+      // Boot with an existing shared storage key applies the initial `false` once.
+      expect(perfHudCalls).toEqual([false]);
+      perfHudCalls.length = 0;
+
       // Session hotkey activation is not persisted and does not flip the chip.
       fire({ active: true, source: 'hotkey' });
       expect(btn?.getAttribute('aria-pressed')).toBe('false');
@@ -463,8 +467,9 @@ describe('options panel browser integration', () => {
       const btns = [...root.querySelectorAll<HTMLButtonElement>('button[data-quality-preset]')];
       expect(btns.map((b) => b.dataset.qualityPreset)).toEqual(['low', 'medium', 'high', 'ultra']);
       expect(btns.map((b) => b.textContent)).toEqual(['Low', 'Medium', 'High', 'Ultra']);
-      expect(root.querySelector('.aw-opt-hint')?.textContent).toContain('Medium');
-      expect(root.querySelector('.aw-opt-hint')?.textContent).toContain('Ultra');
+      const qualityHint = btns[0]?.closest('.aw-opt-row')?.querySelector('.aw-opt-hint');
+      expect(qualityHint?.textContent).toContain('Medium');
+      expect(qualityHint?.textContent).toContain('Ultra');
       expect(btns[1]?.getAttribute('aria-pressed')).toBe('true');
 
       // Zero horizontal overflow at 390x844 mobile width.
