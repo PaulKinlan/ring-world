@@ -1,4 +1,4 @@
-// Public barrel for Niven's Ringworld Orbiting Shadow-Square Eclipse Curtain,
+// Public barrel for Great Ring Orbiting Shadow-Square Eclipse Curtain,
 // Tether Filaments & Rim Twilight Glow pass (`?flags=shadow-squares`).
 export {
   computeShadowSquaresStateInto,

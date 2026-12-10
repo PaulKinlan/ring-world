@@ -498,6 +498,11 @@ const optionsPanel: Panel = {
       { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'telemetry' },
       telemetryOn ? 'On' : 'Off',
     );
+    const perfReportBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-btn', 'data-opt-perf-report': 'true' },
+      'Copy JSON',
+    );
 
     // --- Audio controls ---
     const muteBtn = h(
@@ -623,6 +628,16 @@ const optionsPanel: Panel = {
               { class: 'aw-opt-row' },
               h('span', { class: 'aw-opt-label' }, 'Diagnostics Telemetry'),
               telemetryBtn,
+            ),
+          ]
+        : []),
+      ...(api.getPerformanceReport
+        ? [
+            h(
+              'div',
+              { class: 'aw-opt-row' },
+              h('span', { class: 'aw-opt-label' }, 'Performance Report'),
+              perfReportBtn,
             ),
           ]
         : []),
@@ -957,6 +972,32 @@ const optionsPanel: Panel = {
       api.setTelemetryConsent?.(telemetryOn);
       setText(statusLine, telemetryOn ? 'Telemetry enabled' : 'Telemetry paused');
     };
+    const copyPerfReport = async (): Promise<void> => {
+      const raw = api.getPerformanceReport?.();
+      if (raw === undefined) return;
+      const text = typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2);
+      try {
+        if (api.copyText) {
+          await api.copyText(text);
+        } else if (win?.navigator?.clipboard?.writeText) {
+          await win.navigator.clipboard.writeText(text);
+        } else {
+          throw new Error('Clipboard unavailable');
+        }
+        if (!destroyed) {
+          setText(statusLine, `Performance report copied (${text.length} B)`);
+          toast?.('Performance report copied');
+        }
+      } catch {
+        if (!destroyed) {
+          setText(statusLine, 'Clipboard unavailable for performance report');
+          toast?.('Clipboard unavailable');
+        }
+      }
+    };
+    const onPerfReport = (): void => {
+      void copyPerfReport();
+    };
     const onMute = (): void =>
       commitSettings(
         { audioMuted: !settings.audioMuted },
@@ -1087,6 +1128,7 @@ const optionsPanel: Panel = {
     reducedMotionBtn.addEventListener('click', onReducedMotion);
     highContrastBtn.addEventListener('click', onHighContrast);
     telemetryBtn.addEventListener('click', onTelemetry);
+    perfReportBtn.addEventListener('click', onPerfReport);
     muteBtn.addEventListener('click', onMute);
     monoBtn.addEventListener('click', onMono);
     masterRange.addEventListener('input', onMasterInput);
@@ -1147,6 +1189,7 @@ const optionsPanel: Panel = {
         reducedMotionBtn.removeEventListener('click', onReducedMotion);
         highContrastBtn.removeEventListener('click', onHighContrast);
         telemetryBtn.removeEventListener('click', onTelemetry);
+        perfReportBtn.removeEventListener('click', onPerfReport);
         muteBtn.removeEventListener('click', onMute);
         monoBtn.removeEventListener('click', onMono);
         masterRange.removeEventListener('input', onMasterInput);

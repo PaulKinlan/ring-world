@@ -265,7 +265,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
     'Aerodynamic wingtip & fuselage slipstream ribbons trailing high-speed flight craft.',
   'flight-trials': 'Timed aerial checkpoint courses & precision glider/flycycle soaring trials.',
   'ringworld-flight':
-    'Curated Niven Ringworld & high-speed aerial flight showcase combining 3D craft, orbital megastructures & flight spectacles.',
+    'Curated Great Ring & high-speed aerial flight showcase combining 3D craft, orbital megastructures & flight spectacles.',
   'warp-streaks':
     'Relativistic high-speed flight warp streaks radiating across the sky during boost climbs & chord dives.',
   'rim-spires':
