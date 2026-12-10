@@ -9,6 +9,9 @@ import {
 } from './bounds.ts';
 import {
   buildSkyDelightersShaderWgsl,
+  createSkyDelightersPass,
+  SKY_DELIGHTERS_HDR_CAP,
+  SKY_DELIGHTERS_SHADER_F16_WGSL,
   SKY_DELIGHTERS_SHADER_WGSL,
   SkyDelightersPass,
 } from './pass.ts';
@@ -339,8 +342,9 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
       'mock draw failure',
     );
     expect(pass.lastDrawCalls).toBe(0);
-    expect(gpu.scissors.length).toBe(2);
-    expect(gpu.scissors[1]).toEqual([0, 0, 1920, 1080]);
+    expect(gpu.scissors.length).toBe(3);
+    expect(gpu.scissors[0]).toEqual([0, 0, 1920, 1080]);
+    expect(gpu.scissors[2]).toEqual([0, 0, 1920, 1080]);
     expect(gpu.getPassCounts()).toEqual({ passBegins: 0, passEnds: 0, sharedEnds: 0 });
 
     expect(() => pass.encode(gpu.makeCtx({ useShared: false }).ctx)).toThrow('mock draw failure');
@@ -497,8 +501,12 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
     } as unknown as GPUCommandEncoder;
 
     expect(() => pass.encode(ctx)).toThrow('end failed');
-    // Only the initial clipped scissor call runs; no redundant restore before end().
-    expect(scissorCalls.length).toBeLessThanOrEqual(1);
+    // applySharedColorViewport sets full rect then tightens to clipped scissor; NO restore runs in finally.
+    expect(scissorCalls.length).toBeLessThanOrEqual(2);
+    if (scissorCalls.length === 2) {
+      expect(scissorCalls[0]).toEqual([0, 0, ctx.width, ctx.height]);
+      expect(scissorCalls[1]?.[2]).toBeLessThanOrEqual(ctx.width);
+    }
     const desc = capturedDesc as unknown as GPURenderPassDescriptor;
     expect(Array.from(desc.colorAttachments)[0]?.view).toBeUndefined();
     expect(desc.depthStencilAttachment?.view).toBeUndefined();
@@ -917,5 +925,83 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
       expect(Math.abs(approx - ang)).toBeLessThan(2e-5);
       expect(Math.abs(2 * u * p * p - ang * ang)).toBeLessThan(2.5e-5);
     }
+  });
+
+  it('pins SKY_DELIGHTERS_HDR_CAP, usingF16 lifecycle, waitForPendingPipelines, standalone dynres viewport, and reducedMotion freeze', async () => {
+    expect(SKY_DELIGHTERS_HDR_CAP).toBe(6.0);
+    expect(SKY_DELIGHTERS_SHADER_F16_WGSL).toBe(buildSkyDelightersShaderWgsl(true));
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('clampDelighterHdr');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(SKY_DELIGHTERS_SHADER_F16_WGSL).not.toMatch(/\bpow\s*\(/);
+
+    for (const src of [SKY_DELIGHTERS_SHADER_WGSL, SKY_DELIGHTERS_SHADER_F16_WGSL]) {
+      for (const m of src.matchAll(
+        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+
+    const resolvers: Array<() => void> = [];
+    const gpu = makeMockGpu({ hasF16: true });
+    let deferSpec = false;
+    gpu.device.createRenderPipelineAsync = vi.fn((desc: GPURenderPipelineDescriptor) => {
+      const pipe = { label: desc.label } as unknown as GPURenderPipeline;
+      if (deferSpec) {
+        return new Promise<GPURenderPipeline>((resolve) => {
+          resolvers.push(() => resolve(pipe));
+        });
+      }
+      return Promise.resolve(pipe);
+    });
+
+    const pass = createSkyDelightersPass({ reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    await pass.init(gpu.device, squaresRing());
+    expect(pass.usingF16).toBe(true);
+
+    // Standalone pass with dynres targets applies internalWidth x internalHeight viewport.
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.2 });
+    const { ctx } = gpu.makeCtx({ useShared: false });
+    const setViewport = vi.fn();
+    ctx.targets = {
+      internalWidth: 960,
+      internalHeight: 540,
+    } as HifiFrameContext['targets'];
+    ctx.encoder = {
+      beginRenderPass: vi.fn(() => ({
+        setViewport,
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        draw: vi.fn(),
+        end: vi.fn(),
+      })),
+    } as unknown as GPUCommandEncoder;
+
+    deferSpec = true;
+    pass.encode(ctx);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(pass.pendingSpecializedPipelineCount).toBeGreaterThan(0);
+
+    let settled = false;
+    const waitP = pass.waitForPendingPipelines().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    for (const r of resolvers.splice(0)) r();
+    await waitP;
+    expect(settled).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
   });
 });
