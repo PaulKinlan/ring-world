@@ -1,10 +1,10 @@
 // Per-world transit runtime: station discovery/unlock state, repair map, snapshots,
 // ride progression, and WeakMap pre-allocation (`0` heap allocs during tick).
-import { absS, deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, isZeroSpinRing, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { clampPitch, wrapAngle } from '../core/look.ts';
 import type { World } from '../core/types.ts';
-import { copyPos, DEFAULT_FOV_RAD, teleport } from '../core/world.ts';
+import { activeSpinRing, copyPos, DEFAULT_FOV_RAD, teleport } from '../core/world.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
 import { getPlayerState } from '../player/system.ts';
 import { isTraversalFeelEnabled } from '../player/traversal-feel.ts';
@@ -246,7 +246,10 @@ function isValidStationId(id: unknown): id is string {
   return typeof id === 'string' && id.trim().length > 0;
 }
 
-function safeRingGravityG(ring: Pick<RingSpec, 'gravityG'> | null | undefined): number {
+function safeRingGravityG(
+  ring: (Pick<RingSpec, 'gravityG'> & Partial<Pick<RingSpec, 'spinMps'>>) | null | undefined,
+): number {
+  if (ring && isZeroSpinRing(ring)) return 0;
   return ring && Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
 }
 
@@ -276,7 +279,7 @@ function syncRingState(rt: TransitRuntime, world: World): void {
   rt.hasScanAnchor = false;
   rt.nearestStation = null;
   rt.nearestDistanceM = Number.POSITIVE_INFINITY;
-  resetRideTelemetry(rt, safeRingGravityG(world.ring));
+  resetRideTelemetry(rt, safeRingGravityG(activeSpinRing(world) ?? world.ring));
 }
 
 /** Injects a custom transit network source (e.g., unit-test harness or mock lattice). */
@@ -761,7 +764,8 @@ export function stepTransit(world: World, dtS: number): void {
     return;
   }
 
-  const gNom = safeRingGravityG(ring);
+  const physRing = activeSpinRing(world) ?? ring;
+  const gNom = safeRingGravityG(physRing);
 
   // Active compressed ride. Abort cleanly if caller explicitly started a path or teleported.
   if (world.path !== null) {
@@ -871,8 +875,8 @@ export function stepTransit(world: World, dtS: number): void {
     speedS = (dsHop * deriv.dsDerivScale) / hopDur;
     speedU = (duHop * deriv.duDerivScale) / hopDur;
     visualSpeed = Math.hypot(speedS, speedU);
-    physSpeedS = computePhysicalCarriageSpeedMps(ring, dir, rimHop, scratchPose.h, hopFrac);
-    effG = effectiveGravityG(ring, physSpeedS, scratchPose.h);
+    physSpeedS = computePhysicalCarriageSpeedMps(physRing, dir, rimHop, scratchPose.h, hopFrac);
+    effG = effectiveGravityG(physRing, physSpeedS, scratchPose.h);
   }
 
   copyPos(scratchPose, world.view.pos);
@@ -894,12 +898,13 @@ export function stepTransit(world: World, dtS: number): void {
   r.visualSpeedMps = Number.isFinite(visualSpeed) ? visualSpeed : 0;
   r.physicalSpeedMps = Number.isFinite(physSpeedS) ? physSpeedS : 0;
   r.effectiveG = safeEffG;
+  world.spin.effectiveG = safeEffG;
   r.minEffectiveG = Math.min(r.minEffectiveG, safeEffG);
   r.weightless = isWeightlessRegime(safeEffG);
   r.altitudeM = scratchPose.h;
 
   sampleShadowFlickerInto(
-    ring,
+    physRing,
     absS(scratchPose),
     scratchPose.u,
     world.clock.timeS,

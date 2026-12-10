@@ -286,21 +286,23 @@ export function isValidRingSpec(ring: RingSpec | null | undefined): ring is Ring
 
 export function syncRingMetadata(
   rt: SystemSpaceRuntime,
-  ring: RingSpec,
+  baseRing: RingSpec,
   clockTimeS: number,
   world: World | null = null,
+  physRing: RingSpec = baseRing,
 ): void {
-  if (rt.lastRing !== ring) {
+  if (rt.lastRing !== baseRing) {
     resetSystemSpaceToSurface(rt, world, true);
-    rt.lastRing = ring;
-    rt.cachedRingKey = typeof ring.seed === 'bigint' ? ringKey(ring) : `${ring.gen}:${ring.name}`;
+    rt.lastRing = baseRing;
+    rt.cachedRingKey =
+      typeof baseRing.seed === 'bigint' ? ringKey(baseRing) : `${baseRing.gen}:${baseRing.name}`;
   }
 
-  updateRingStarFrame(ring, clockTimeS, rt.frame);
+  updateRingStarFrame(physRing, clockTimeS, rt.frame);
   const snap = rt.snapshot;
   snap.active = true;
   snap.ringKey = rt.cachedRingKey;
-  const star = ring.star;
+  const star = physRing.star;
   snap.starClass = typeof star?.starClass === 'string' ? star.starClass : 'G2V';
   const rgb = star?.colorRGB;
   snap.starColorRGB[0] = rgb && Number.isFinite(rgb[0]) ? rgb[0] : 1;
@@ -310,13 +312,18 @@ export function syncRingMetadata(
     star && Number.isFinite(star.luminositySun) && star.luminositySun > 0 ? star.luminositySun : 1;
   snap.starRadiusM = rt.frame.starRadiusM;
   snap.starOrbitDistanceM = rt.frame.starOrbitDistanceM;
-  snap.ringRadiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
-  snap.ringWidthM = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 1;
+  snap.ringRadiusM =
+    Number.isFinite(physRing.radiusM) && physRing.radiusM > 0 ? physRing.radiusM : 1;
+  snap.ringWidthM = Number.isFinite(physRing.widthM) && physRing.widthM > 0 ? physRing.widthM : 1;
   snap.ringCircumferenceM =
-    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
+    Number.isFinite(physRing.circumferenceM) && physRing.circumferenceM > 0
+      ? physRing.circumferenceM
+      : 1;
   snap.ringRimWallHeightM =
-    Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM >= 0 ? ring.rimWallHeightM : 0;
-  snap.ringSpinMps = Number.isFinite(ring.spinMps) ? ring.spinMps : 0;
+    Number.isFinite(physRing.rimWallHeightM) && physRing.rimWallHeightM >= 0
+      ? physRing.rimWallHeightM
+      : 0;
+  snap.ringSpinMps = Number.isFinite(physRing.spinMps) ? physRing.spinMps : 0;
   snap.ringCenterStarPos.x = rt.frame.center.x;
   snap.ringCenterStarPos.y = rt.frame.center.y;
   snap.ringCenterStarPos.z = rt.frame.center.z;
@@ -324,7 +331,7 @@ export function syncRingMetadata(
   snap.ringAxisDir.y = rt.frame.axisDir.y;
   snap.ringAxisDir.z = rt.frame.axisDir.z;
   snap.ringPhaseRad = rt.frame.ringPhaseRad;
-  snap.shadowPlates = updateShadowPlatesInto(ring, clockTimeS, rt.shadowPlatesBuf)
+  snap.shadowPlates = updateShadowPlatesInto(physRing, clockTimeS, rt.shadowPlatesBuf)
     ? rt.shadowPlatesBuf
     : null;
 }

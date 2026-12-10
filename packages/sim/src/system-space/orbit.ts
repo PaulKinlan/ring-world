@@ -1,6 +1,13 @@
 // Pure 64-bit star-centered ring kinematics and zero-allocation coordinate transforms.
 // Ring classes are open data sets (`RingSpec` fields only; never branch on ringClass strings).
-import { floorMod, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  floorMod,
+  fromAbsS,
+  isZeroSpinRing,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import {
   type StarVec3,
   SYSTEM_SPACE_AU_M,
@@ -42,8 +49,15 @@ export function createRingStarFrame(): RingStarFrame {
 export function updateRingStarFrame(ring: RingSpec, clockTimeS: number, out: RingStarFrame): void {
   const safeT = Number.isFinite(clockTimeS) ? clockTimeS : 0;
   const safeRadiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
-  const rotS = Number.isFinite(ring.rotationS) && ring.rotationS > 0 ? ring.rotationS : 1;
-  out.ringPhaseRad = floorMod((safeT / rotS) * TWO_PI, TWO_PI);
+  if (
+    isZeroSpinRing(ring) ||
+    (ring.spinMps === 0 && !(Number.isFinite(ring.rotationS) && ring.rotationS > 0))
+  ) {
+    out.ringPhaseRad = 0;
+  } else {
+    const rotS = Number.isFinite(ring.rotationS) && ring.rotationS > 0 ? ring.rotationS : 1;
+    out.ringPhaseRad = floorMod((safeT / rotS) * TWO_PI, TWO_PI);
+  }
 
   const rawLum =
     ring.star && Number.isFinite(ring.star.luminositySun) && ring.star.luminositySun > 0

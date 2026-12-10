@@ -1463,6 +1463,9 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
       widthM: 32_000,
       oceanFraction: 0.5,
       generator: 'oneill-banded-v1',
+      // A cylinder spins to give its own gravity: the exact frame honours the ring's spin, so the
+      // fixture must spin at `sqrt(g R)` and not keep the small ring class's.
+      spinMps: Math.sqrt(withoutBands.gravityG * 9.80665 * 3_259),
     };
     const oneillOptionA: RingSpec = {
       ...oneillDefaulted,

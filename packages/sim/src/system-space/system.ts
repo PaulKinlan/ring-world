@@ -1,10 +1,10 @@
 // Auto-discovered Wave M6-A sim system (`order: 240`).
 // Completely inert (0.000 ms, 0 heap allocs) unless `?flags=system-space` is active.
-import { INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import { INPUT_BUTTONS, isZeroSpinRing, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { wrapPos } from '../core/pos.ts';
 import type { System, World } from '../core/types.ts';
-import { setMode, teleport } from '../core/world.ts';
+import { activeSpinRing, setMode, teleport } from '../core/world.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
 import { ringPosToStarPosVelInto, smootherstep01, starPosToRingPosInto } from './orbit.ts';
 import { findRimPort, nearestRimPortInto, rimPortsForRing } from './ports.ts';
@@ -67,6 +67,7 @@ function resolveSafeViewPos(ring: RingSpec, pos: RingPos): RingPos {
 function updateLaunchSequence(rt: SystemSpaceRuntime, world: World, dtS: number): void {
   const ring = world.ring;
   if (!ring) return;
+  const physRing = activeSpinRing(world) ?? ring;
   const port =
     (rt.activePortId ? findRimPort(ring, rt.activePortId) : null) ?? rimPortsForRing(ring)[0];
   if (!port) {
@@ -80,7 +81,7 @@ function updateLaunchSequence(rt: SystemSpaceRuntime, world: World, dtS: number)
   const smooth = smootherstep01(t);
 
   // Compute current rotating rim port pos + tangential spin velocity.
-  ringPosToStarPosVelInto(ring, rt.frame, port.pos, rt.scratchPortPos, rt.scratchPortVel);
+  ringPosToStarPosVelInto(physRing, rt.frame, port.pos, rt.scratchPortPos, rt.scratchPortVel);
 
   const ax = rt.frame.axisDir;
   const sideSign = port.rimSide === 'north' ? 1 : -1;
@@ -138,6 +139,7 @@ function updateLaunchSequence(rt: SystemSpaceRuntime, world: World, dtS: number)
 function updateOrbitalFlight(rt: SystemSpaceRuntime, world: World, dtS: number): void {
   const ring = world.ring;
   if (!ring) return;
+  const physRing = activeSpinRing(world) ?? ring;
 
   rt.phaseElapsedS = clampFinite(rt.phaseElapsedS + dtS, 0, MAX_STEP_DT_S);
   const snap = rt.snapshot;
@@ -182,8 +184,9 @@ function updateOrbitalFlight(rt: SystemSpaceRuntime, world: World, dtS: number):
   tHatZ /= tLen;
 
   // Scale assisted thruster authority from ring scale (`0.08 * spin` + whole-ring reveal cruise).
-  const safeSpinMps = Number.isFinite(ring.spinMps) ? ring.spinMps : 0;
-  const safeRadiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
+  const safeSpinMps = Number.isFinite(physRing.spinMps) ? physRing.spinMps : 0;
+  const safeRadiusM =
+    Number.isFinite(physRing.radiusM) && physRing.radiusM > 0 ? physRing.radiusM : 1;
   const cruiseScale = Math.max(Math.abs(safeSpinMps) * 0.25, safeRadiusM * 0.04) * (boost ? 4 : 1);
   const accelMps2 = cruiseScale;
 
@@ -207,7 +210,13 @@ function updateOrbitalFlight(rt: SystemSpaceRuntime, world: World, dtS: number):
     const targetPort =
       (rt.activePortId ? findRimPort(ring, rt.activePortId) : null) ?? rimPortsForRing(ring)[0];
     if (targetPort) {
-      ringPosToStarPosVelInto(ring, rt.frame, targetPort.pos, rt.scratchPortPos, rt.scratchPortVel);
+      ringPosToStarPosVelInto(
+        physRing,
+        rt.frame,
+        targetPort.pos,
+        rt.scratchPortPos,
+        rt.scratchPortVel,
+      );
       const blend = 1 - Math.exp(-4.0 * dtS);
       snap.shipStarVel.x += (rt.scratchPortVel.x - snap.shipStarVel.x) * blend;
       snap.shipStarVel.y += (rt.scratchPortVel.y - snap.shipStarVel.y) * blend;
@@ -232,6 +241,7 @@ function updateOrbitalFlight(rt: SystemSpaceRuntime, world: World, dtS: number):
 function updateReturnSequence(rt: SystemSpaceRuntime, world: World, dtS: number): void {
   const ring = world.ring;
   if (!ring) return;
+  const physRing = activeSpinRing(world) ?? ring;
   const port =
     (rt.activePortId ? findRimPort(ring, rt.activePortId) : null) ?? rimPortsForRing(ring)[0];
   if (!port) {
@@ -244,7 +254,7 @@ function updateReturnSequence(rt: SystemSpaceRuntime, world: World, dtS: number)
   const t = Math.min(1, rt.phaseElapsedS / duration);
   const smooth = smootherstep01(t);
 
-  ringPosToStarPosVelInto(ring, rt.frame, port.dockPos, rt.scratchPortPos, rt.scratchPortVel);
+  ringPosToStarPosVelInto(physRing, rt.frame, port.dockPos, rt.scratchPortPos, rt.scratchPortVel);
 
   const snap = rt.snapshot;
   // Blend inertial position & spin-velocity smoothly into live moving port position/velocity.
@@ -288,26 +298,27 @@ function updateReturnSequence(rt: SystemSpaceRuntime, world: World, dtS: number)
 function updateGuidanceAndTrajectory(rt: SystemSpaceRuntime, world: World): void {
   const ring = world.ring;
   if (!ring) return;
+  const physRing = activeSpinRing(world) ?? ring;
   const snap = rt.snapshot;
 
   if (rt.phase === 'on-ring') {
     const viewFinite = isFiniteRingPos(world.view.pos);
     const safePos = resolveSafeViewPos(ring, world.view.pos);
-    ringPosToStarPosVelInto(ring, rt.frame, safePos, snap.shipStarPos, snap.shipStarVel);
+    ringPosToStarPosVelInto(physRing, rt.frame, safePos, snap.shipStarPos, snap.shipStarVel);
     snap.shipLookYawRad = Number.isFinite(world.view.yaw) ? world.view.yaw : 0;
     snap.shipLookPitchRad = Number.isFinite(world.view.pitch) ? world.view.pitch : 0;
     if (viewFinite) {
       nearestRimPortInto(ring, safePos, rt.nearestHit);
       snap.altitudeAboveFloorM = safePos.h;
-      snap.distanceFromRingAxisM = Math.max(0, ring.radiusM - safePos.h);
+      snap.distanceFromRingAxisM = Math.max(0, physRing.radiusM - safePos.h);
     } else {
       rt.nearestHit.port = null;
       rt.nearestHit.distM = Number.POSITIVE_INFINITY;
       snap.altitudeAboveFloorM = 0;
-      snap.distanceFromRingAxisM = ring.radiusM;
+      snap.distanceFromRingAxisM = physRing.radiusM;
     }
   } else {
-    starPosToRingPosInto(ring, rt.frame, snap.shipStarPos, rt.scratchRingPos);
+    starPosToRingPosInto(physRing, rt.frame, snap.shipStarPos, rt.scratchRingPos);
     nearestRimPortInto(ring, rt.scratchRingPos, rt.nearestHit);
     snap.altitudeAboveFloorM = rt.scratchRingPos.h;
     const dx = snap.shipStarPos.x - rt.frame.center.x;
@@ -341,7 +352,13 @@ function updateGuidanceAndTrajectory(rt: SystemSpaceRuntime, world: World): void
     null;
   const g = snap.guidance;
   if (guidePort) {
-    ringPosToStarPosVelInto(ring, rt.frame, guidePort.pos, rt.scratchPortPos, rt.scratchPortVel);
+    ringPosToStarPosVelInto(
+      physRing,
+      rt.frame,
+      guidePort.pos,
+      rt.scratchPortPos,
+      rt.scratchPortVel,
+    );
     g.targetPortId = guidePort.id;
     (g.targetPortStarPos as { x: number; y: number; z: number }).x = rt.scratchPortPos.x;
     (g.targetPortStarPos as { x: number; y: number; z: number }).y = rt.scratchPortPos.y;
@@ -361,7 +378,7 @@ function updateGuidanceAndTrajectory(rt: SystemSpaceRuntime, world: World): void
     );
     g.distanceM = dist;
     g.relativeSpeedMps = relV;
-    const tolMps = Math.max(50, ring.spinMps * 0.02);
+    const tolMps = Math.max(50, physRing.spinMps * 0.02);
     g.spinMatched = relV <= tolMps;
     g.alignedForEntry = rt.phase !== 'on-ring' && dist < ring.radiusM * 0.5;
     g.etaS = relV > 1 ? Math.min(86_400, dist / relV) : 0;
@@ -377,7 +394,8 @@ function updateGuidanceAndTrajectory(rt: SystemSpaceRuntime, world: World): void
   // Fill 16 preallocated trajectory preview points cleanly (~1% of ring rotation, clamped).
   if (snap.canLaunchFromPort || rt.phase !== 'on-ring') {
     snap.trajectoryCount = SYSTEM_SPACE_TRAJECTORY_SAMPLES;
-    const horizonS = Math.max(20, Math.min(3_600, ring.rotationS * 0.01));
+    const rotS = physRing.rotationS > 0 ? physRing.rotationS : 60_000;
+    const horizonS = Math.max(20, Math.min(3_600, rotS * 0.01));
     const basePx = rt.phase === 'on-ring' ? rt.scratchPortPos.x : snap.shipStarPos.x;
     const basePy = rt.phase === 'on-ring' ? rt.scratchPortPos.y : snap.shipStarPos.y;
     const basePz = rt.phase === 'on-ring' ? rt.scratchPortPos.z : snap.shipStarPos.z;
@@ -454,13 +472,14 @@ function tickWithWasm(
 ): boolean {
   const ring = world.ring;
   if (!ring) return false;
+  const physRing = activeSpinRing(world) ?? ring;
   const ports = rimPortsForRing(ring);
   const snap = rt.snapshot;
 
-  if (rt.lastRing !== ring) {
-    syncRingMetadata(rt, ring, world.clock.timeS, world);
+  if (rt.lastRing !== ring || snap.ringSpinMps !== physRing.spinMps) {
+    syncRingMetadata(rt, ring, world.clock.timeS, world, physRing);
   }
-  syncSystemSpaceRingAndPorts(kernel, ring, ports, world.clock.timeS);
+  syncSystemSpaceRingAndPorts(kernel, physRing, ports, world.clock.timeS);
 
   const isOrbital = rt.phase === 'orbital' ? 1 : 0;
   const f = kernel.memF64;
@@ -470,7 +489,7 @@ function tickWithWasm(
     } catch {
       return false;
     }
-    copyFrameFromWasm(f, rt, ring);
+    copyFrameFromWasm(f, rt, physRing);
     if (rt.phase === 'launching') {
       updateLaunchSequence(rt, world, safeDt);
     } else {
@@ -517,8 +536,9 @@ function tickWithWasm(
       : ((cur.buttons & INPUT_BUTTONS.jump) !== 0 ? 1 : 0) -
         ((cur.buttons & INPUT_BUTTONS.crouch) !== 0 ? 1 : 0);
     const boost = rt.controlsDirty ? c.boost : (cur.buttons & INPUT_BUTTONS.run) !== 0;
-    const safeSpinMps = Number.isFinite(ring.spinMps) ? ring.spinMps : 0;
-    const safeRadiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
+    const safeSpinMps = Number.isFinite(physRing.spinMps) ? physRing.spinMps : 0;
+    const safeRadiusM =
+      Number.isFinite(physRing.radiusM) && physRing.radiusM > 0 ? physRing.radiusM : 1;
     f[27] = fwd;
     f[28] = strafe;
     f[29] = up;
@@ -532,7 +552,7 @@ function tickWithWasm(
   } catch {
     return false;
   }
-  copyFrameFromWasm(f, rt, ring);
+  copyFrameFromWasm(f, rt, physRing);
 
   snap.shipStarPos.x = f[224] as number;
   snap.shipStarPos.y = f[225] as number;
@@ -644,9 +664,11 @@ export const system: System = {
 
     const rt = getOrCreateSystemSpaceRuntime(world);
     const safeDt = Number.isFinite(dtS) && dtS > 0 ? Math.min(dtS, MAX_STEP_DT_S) : 0;
+    const physRing = activeSpinRing(world) ?? world.ring;
     const kernel = getSystemSpaceWasmKernel();
     if (
       kernel &&
+      !isZeroSpinRing(physRing) &&
       rimPortsForRing(world.ring).length <= 16 &&
       tickWithWasm(kernel, rt, world, safeDt)
     ) {
@@ -654,7 +676,7 @@ export const system: System = {
       return;
     }
 
-    syncRingMetadata(rt, world.ring, world.clock.timeS, world);
+    syncRingMetadata(rt, world.ring, world.clock.timeS, world, physRing);
 
     if (rt.phase === 'launching') {
       updateLaunchSequence(rt, world, safeDt);
