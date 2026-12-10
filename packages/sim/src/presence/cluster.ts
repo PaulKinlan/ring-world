@@ -1,7 +1,8 @@
 // Exact float64 ring-angle, chord-distance, and deterministic beacon clustering for ring-wide
 // player presence (docs/tasks/sky-arch-beacons.md, 01-physics-and-scale.md, 21-player-movement-and-camera.md).
 // Pure standard JS: zero Date.now(), zero Math.random(), zero DOM globals (Durable Object safe).
-import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { isValidPresenceSector, wrapPresenceDeltaS } from './option-b.ts';
 import {
   ARCH_CLUSTER_MERGE_PHI_RAD,
   ARCH_MIN_PHI_RAD,
@@ -31,12 +32,16 @@ function computeViewerSNorm(viewerPos: RingPos, tiles: number): number {
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
   return (
-    Boolean(pos && typeof pos === 'object') &&
-    Number.isFinite(pos?.ts0) &&
-    Number.isFinite(pos?.s) &&
-    Number.isFinite(pos?.u) &&
-    Number.isFinite(pos?.h)
+    Object.hasOwn(pos, 'ts0') &&
+    Object.hasOwn(pos, 's') &&
+    Object.hasOwn(pos, 'u') &&
+    Object.hasOwn(pos, 'h') &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
   );
 }
 
@@ -119,7 +124,10 @@ export function angularOffsetAndChordM(
     return { phiRad: 0, chordDistanceM: Number.NaN };
   }
   const R = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : C / TWO_PI;
-  const ds = deltaPosS(viewerPos, targetPos, C);
+  const ds = wrapPresenceDeltaS(viewerPos, targetPos, C);
+  if (!Number.isFinite(ds)) {
+    return { phiRad: 0, chordDistanceM: Number.NaN };
+  }
   const phiRad = wrapPhiRad((ds / C) * TWO_PI);
   const arcChordM = 2 * R * Math.sin(Math.abs(phiRad) * 0.5);
   const du = targetPos.u - viewerPos.u;
@@ -462,9 +470,9 @@ function aggregateHeartbeats(
 
   for (let i = 0; i < hbLen; i++) {
     const hb = heartbeats[i];
-    if (!hb) continue;
+    if (!hb || typeof hb !== 'object') continue;
     const sector = hb.sector;
-    if (typeof sector !== 'string' || sector.length === 0) continue;
+    if (!isValidPresenceSector(sector)) continue;
 
     const activity = hb.activity;
     let actKind: number;
@@ -637,7 +645,7 @@ function runClusteringCore(
       for (let idx = 0; idx < groupCount; idx++) {
         const exactPos = exacts[idx];
         if (exactPos !== null && exactPos !== undefined) {
-          const ds = deltaPosS(viewerPos, exactPos, C);
+          const ds = wrapPresenceDeltaS(viewerPos, exactPos, C);
           const du = exactPos.u - viewerU;
           if (Number.isFinite(ds) && Number.isFinite(du)) {
             phis[idx] = wrapPhiRad(ds * invC);
@@ -683,7 +691,7 @@ function runClusteringCore(
       let du: number;
       const exactPos = exacts[idx];
       if (exactPos !== null && exactPos !== undefined) {
-        const ds = deltaPosS(viewerPos, exactPos, C);
+        const ds = wrapPresenceDeltaS(viewerPos, exactPos, C);
         if (!Number.isFinite(ds)) continue;
         phiRad = wrapPhiRad(ds * invC);
         du = exactPos.u - viewerU;
