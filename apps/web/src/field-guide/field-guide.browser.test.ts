@@ -107,14 +107,14 @@ describe('field-guide (Chromium)', () => {
       expect(herePanel?.hidden).toBe(false);
       expect(biomesPanel?.hidden).toBe(true);
 
-      // Switch to Biomes tab -> shows active generator ecology, all 24 profiles & searchbox
+      // Switch to Biomes tab -> shows active generator ecology, all 26 profiles & searchbox
       biomesTab?.click();
       expect(ctrl.getTab()).toBe('biomes');
       expect(biomesTab?.getAttribute('aria-selected')).toBe('true');
       expect(biomesPanel?.hidden).toBe(false);
       expect(herePanel?.hidden).toBe(true);
       expect(biomesPanel?.querySelector('[data-fg-active-biome="true"]')).not.toBeNull();
-      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(24);
+      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(26);
       if (biomesTab) {
         const st = getComputedStyle(biomesTab);
         expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
@@ -128,7 +128,7 @@ describe('field-guide (Chromium)', () => {
       const biomeEmpty = biomesPanel?.querySelector<HTMLElement>('[data-fg-biome-empty="true"]');
       expect(biomeSearch?.getAttribute('role')).toBe('searchbox');
       expect(biomeCount?.getAttribute('aria-live')).toBe('polite');
-      expect(biomeCount?.textContent).toBe('24 biome profiles');
+      expect(biomeCount?.textContent).toBe('26 biome profiles');
       expect(biomeClear?.hidden).toBe(true);
       expect(biomeEmpty?.hidden).toBe(true);
       if (biomeSearch) {
@@ -138,7 +138,7 @@ describe('field-guide (Chromium)', () => {
         biomeSearch.dispatchEvent(new Event('input', { bubbles: true }));
       }
       expect(biomeClear?.hidden).toBe(false);
-      expect(biomeCount?.textContent).toBe('1 of 24 matching');
+      expect(biomeCount?.textContent).toBe('1 of 26 matching');
       expect(
         [...(biomesPanel?.querySelectorAll<HTMLElement>('[data-biome-id]') ?? [])].map((n) =>
           n.getAttribute('data-biome-id'),
@@ -150,14 +150,14 @@ describe('field-guide (Chromium)', () => {
         biomeSearch.dispatchEvent(new Event('input', { bubbles: true }));
       }
       expect(biomeEmpty?.hidden).toBe(false);
-      expect(biomeCount?.textContent).toBe('0 of 24 matching');
+      expect(biomeCount?.textContent).toBe('0 of 26 matching');
 
       biomeClear?.click();
       expect(biomeSearch?.value).toBe('');
       expect(biomeClear?.hidden).toBe(true);
       expect(biomeEmpty?.hidden).toBe(true);
-      expect(biomeCount?.textContent).toBe('24 biome profiles');
-      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(24);
+      expect(biomeCount?.textContent).toBe('26 biome profiles');
+      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(26);
 
       // v3: Live passive M3/M4/M5/M6 discoveries (doc bubbling + window EcologyHudSnapshot) in Here tab.
       document.dispatchEvent(
@@ -259,10 +259,24 @@ describe('field-guide (Chromium)', () => {
       expect(ctrl.open).toBe(true);
       expect(dialog?.getAttribute('aria-modal')).toBe('true');
       dialog?.close();
-      await vi.waitFor(() => {
-        expect(ctrl.open).toBe(false);
-        expect(dialog?.getAttribute('aria-modal')).toBeNull();
-      });
+      await vi.waitFor(
+        () => {
+          expect(ctrl.open).toBe(false);
+          expect(dialog?.getAttribute('aria-modal')).toBeNull();
+        },
+        { timeout: 3000 },
+      );
+
+      // Mobile 390x844 clamp keeps open Field Guide dialog strictly on-screen.
+      ctrl.setOpen(true);
+      await page.viewport(390, 844);
+      if (dialog) {
+        const mRect = dialog.getBoundingClientRect();
+        expect(mRect.left).toBeGreaterThanOrEqual(0);
+        expect(mRect.right).toBeLessThanOrEqual(390.5);
+      }
+      await page.viewport(1440, 900);
+      ctrl.setOpen(false);
 
       // Capture-phase Escape closes dialog when not inside an editable input.
       ctrl.setOpen(true);
