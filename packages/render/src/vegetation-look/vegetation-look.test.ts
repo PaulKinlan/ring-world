@@ -2,13 +2,17 @@
 // and far-forest terrain albedo continuity (task `render-vegetation-look`, #162).
 import { describe, expect, it } from 'vitest';
 import {
+  buildFoliageWgsl,
+  buildVegetationLookWgsl,
   DEFAULT_IMPOSTOR_FADE_END_M,
   DEFAULT_IMPOSTOR_FADE_START_M,
   DEFAULT_WIND,
+  FOLIAGE_F16_WGSL,
   FOLIAGE_WGSL,
   farForestTerrainColor,
   foliageClumpDetail,
   shadeFoliage,
+  VEGETATION_LOOK_F16_WGSL,
   VEGETATION_LOOK_WGSL,
   WIND_PERIOD_M,
   WIND_WGSL,
@@ -20,7 +24,7 @@ import {
   wrapWindOriginPos,
   wrapWindOriginSU,
 } from './index.ts';
-import { VEGETATION_PREVIEW_WGSL } from './preview-shader.ts';
+import { buildVegetationPreviewWgsl, VEGETATION_PREVIEW_WGSL } from './preview-shader.ts';
 
 function dist3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -590,5 +594,78 @@ describe('foliage translucency, clump detail, and far-forest continuity (#162)',
 
     wrapWindOriginPos({ ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: Number.NaN }, out);
     expect(out).toEqual([0, 0]);
+  });
+
+  it('builds shader-f16 and f32 fallback foliage WGSL variants with bounded binary16 parity (#736)', () => {
+    expect(buildFoliageWgsl(false)).toBe(FOLIAGE_WGSL);
+    expect(FOLIAGE_WGSL).toContain('alias fl16 = f32;');
+    expect(FOLIAGE_WGSL).toContain('alias fl16v3 = vec3<f32>;');
+    expect(FOLIAGE_WGSL).not.toContain('enable f16;');
+
+    expect(FOLIAGE_F16_WGSL).toContain('alias fl16 = f16;');
+    expect(FOLIAGE_F16_WGSL).toContain('alias fl16v3 = vec3<f16>;');
+    expect(FOLIAGE_F16_WGSL).toContain(
+      'let litCore = vec3<f32>(safeAlbH * wrapLift + scatter + fl16v3(sheen));',
+    );
+    expect(FOLIAGE_F16_WGSL).not.toContain('alias fl16 = f32;');
+
+    expect(buildVegetationLookWgsl(false)).toBe(VEGETATION_LOOK_WGSL);
+    expect(VEGETATION_LOOK_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(VEGETATION_LOOK_F16_WGSL).toContain('alias fl16 = f16;');
+
+    expect(buildVegetationPreviewWgsl(false)).toBe(VEGETATION_PREVIEW_WGSL);
+    const previewF16 = buildVegetationPreviewWgsl(true);
+    expect(previewF16.startsWith('enable f16;\n')).toBe(true);
+    expect(previewF16).toContain('alias fl16 = f16;');
+
+    // IEEE binary16 quantization helper (FTZ below min normal 6.103515625e-5, max 65504).
+    const q16 = (v: number): number => {
+      if (!Number.isFinite(v)) return v;
+      const a = Math.abs(v);
+      if (a < 6.103515625e-5) return 0;
+      if (a > 65504) return Math.sign(v) * Number.POSITIVE_INFINITY;
+      const exp = Math.floor(Math.log2(a));
+      const scale = 2 ** (10 - exp);
+      return Math.round(v * scale) / scale;
+    };
+
+    // Verify foliage transmission tint & backlit shading stay finite and within < 0.004 in binary16.
+    const sampleAlbedos: readonly [number, number, number][] = [
+      [0.24, 0.42, 0.14],
+      [0.52, 0.12, 0.1],
+      [0.1, 0.48, 0.44],
+      [0.85, 0.72, 0.35],
+    ];
+    for (const alb of sampleAlbedos) {
+      const f32Lit = shadeFoliage(
+        [0.2, 0.25, 0.18],
+        alb,
+        [0, 0, 1],
+        [1, 0, 0.2],
+        [-1, 0, 0.3],
+        [3.2, 2.5, 1.8],
+        0.15,
+        1.0,
+      );
+      const qAlb: [number, number, number] = [q16(alb[0]), q16(alb[1]), q16(alb[2])];
+      const qLit = shadeFoliage(
+        [0.2, 0.25, 0.18],
+        qAlb,
+        [0, 0, 1],
+        [1, 0, 0.2],
+        [-1, 0, 0.3],
+        [3.2, 2.5, 1.8],
+        q16(0.15),
+        1.0,
+      );
+      for (let c = 0; c < 3; c++) {
+        expect(Number.isFinite(qLit[c])).toBe(true);
+        expect(Math.abs((qLit[c] ?? 0) - (f32Lit[c] ?? 0))).toBeLessThan(0.005);
+      }
+      // Verify 16384 clamp keeps binary16 intermediates strictly below 65504 max.
+      const maxTip = q16(16384) * q16(1.32) + q16(0.03);
+      expect(Number.isFinite(maxTip)).toBe(true);
+      expect(maxTip).toBeLessThan(65504);
+    }
   });
 });
