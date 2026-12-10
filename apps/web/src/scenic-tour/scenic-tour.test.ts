@@ -40,6 +40,7 @@ import {
   SCENIC_ALTITUDE_PROFILES,
   SCENIC_TOUR_CURATED_GENERATORS,
   SCENIC_TOUR_HOTKEY_CODE,
+  wrapScenicAbsS,
 } from './routes.ts';
 
 const FLAT_GROUND: Ground = {
@@ -718,5 +719,75 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
     expect(SCENIC_TOUR_CSS).toContain('color: GrayText;');
     expect(SCENIC_TOUR_CSS).toContain('opacity: 1;');
     expect(SCENIC_TOUR_CSS).toContain('.aw-st-btn[aria-pressed="true"]:focus-visible');
+  });
+
+  it('guards prototype generator keys, wraps extreme ts0 = 1e305 safely, enforces strict http(s) share URLs, and adds 5th Clean View selector + mobile tap targets (v5)', () => {
+    // 1. Prototype keys ('toString', 'constructor', '__proto__') must NOT crash getScenicGeneratorProfile or buildScenicTourRoute!
+    const open = makeOpenRing(5050);
+    for (const protoKey of ['toString', 'constructor', '__proto__']) {
+      expect(hasCuratedScenicGeneratorProfile(protoKey)).toBe(false);
+      const profile = getScenicGeneratorProfile(protoKey);
+      expect(profile.stops).toHaveLength(5);
+      expect(profile.title).toContain('Scenic Flyover');
+      const route = buildScenicTourRoute({ ...open, generator: protoKey }, ORIGIN, {
+        ground: FLAT_GROUND,
+      });
+      expect(route.stops).toHaveLength(5);
+    }
+
+    // 2. Overflow-safe wrapScenicAbsS handles extreme ts0 = 1e305 across Option B window detection & leg metrics.
+    const circ = 24_576;
+    const wrapped = wrapScenicAbsS({ ts0: 1e305, s: 12 }, circ);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(circ);
+
+    const route = buildScenicTourRoute(open, ORIGIN, { ground: FLAT_GROUND });
+    const s0 = route.stops[0];
+    const s1 = route.stops[1];
+    if (!s0 || !s1) throw new Error('expected tour stops');
+    const extremeMetrics = computeScenicLegMetrics(
+      { ...s0, pos: { ts0: 1e305, s: 10, u: 0, h: 20 } },
+      { ...s1, pos: { ts0: 1e305, s: 90, u: 0, h: 20 } },
+      circ,
+      1.0,
+    );
+    expect(Number.isFinite(extremeMetrics.distanceM)).toBe(true);
+    expect(extremeMetrics.etaS).toBeGreaterThanOrEqual(1);
+
+    // 3. Share URL enforces strict http(s) protocol, rejects protocol-relative '//' pathname, and sanitizes non-finite coords.
+    const jsUrl = buildScenicTourShareUrl(
+      open,
+      { ...s0, pos: { ts0: 1e305, s: 10, u: Number.NaN, h: Number.POSITIVE_INFINITY } },
+      { baseHref: 'javascript:alert(1)', pathname: '//evil.example/hijack' },
+    );
+    expect(jsUrl.startsWith('https://arcward.app/r/')).toBe(true);
+    expect(jsUrl).not.toContain('evil.example');
+    expect(jsUrl).not.toContain('NaN');
+    expect(jsUrl).not.toContain('Infinity');
+
+    // 4. 5th Clean View selector + mobile 36px tap target + throwing readLiveView isolation.
+    expect(SCENIC_TOUR_CSS).toContain('.aw-clean .aw-st-root');
+    expect(SCENIC_TOUR_CSS).toContain('overflow-wrap: anywhere;');
+    expect(SCENIC_TOUR_CSS).toContain('min-height: 36px;');
+
+    const throwingApp = {
+      spec: open,
+      flags: [SCENIC_TOUR_FLAG],
+      sim: { send: () => {} },
+      readLiveView: () => {
+        throw new Error('live view boom');
+      },
+      readCurrentView: () => {
+        throw new Error('current view boom');
+      },
+    } as unknown as App;
+    const ctrl = attachScenicTour(throwingApp, {
+      pathname: '/r/safe-pos',
+      autoStartLoop: false,
+      ground: FLAT_GROUND,
+    });
+    expect(ctrl.route?.stops).toHaveLength(5);
+    ctrl.stop();
   });
 });
