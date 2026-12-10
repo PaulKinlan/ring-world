@@ -13,13 +13,19 @@ import {
 export const AUDIO_COMPASS_VACUUM_DENSITY = 0.02;
 
 /** Filter categories for the accessible Spatial Cue Radar. */
-export const AUDIO_COMPASS_CUE_CATEGORIES = ['all', 'navigation', 'nature', 'weather'] as const;
+export const AUDIO_COMPASS_CUE_CATEGORIES = [
+  'all',
+  'navigation',
+  'nature',
+  'weather',
+  'habitat',
+] as const;
 
 export type AudioCompassCueCategory = (typeof AUDIO_COMPASS_CUE_CATEGORIES)[number];
 
 export type AudioCompassConcreteCategory = Exclude<AudioCompassCueCategory, 'all'>;
 
-/** Human-readable soundscape profile mapped across all 18+ built-in world generators. */
+/** Human-readable soundscape profile mapped across all 20 built-in world generators. */
 const GENERATOR_SOUNDSCAPE_CLASSES: Readonly<Record<string, string>> = {
   'ring-v1': 'Ringworld Temperate',
   'oneill-habitat-v1': "O'Neill Interior FDN",
@@ -39,7 +45,14 @@ const GENERATOR_SOUNDSCAPE_CLASSES: Readonly<Record<string, string>> = {
   'basalt-columns-v1': 'Basalt Sea-Stack Surf',
   'terraced-garden-v1': 'Terraced Garden Breeze',
   'fist-of-god-v1': 'High-Peak Alpine Wind',
+  'badlands-hoodoos-v1': 'Painted Badlands · Aeolian Hoodoo Flutes',
+  'glacial-lagoons-v1': 'Proglacial Lagoon · Calving Ice & Brash Slush',
 };
+
+/** Returns all built-in generator IDs mapped in Audio Compass soundscape profiles (20/20). */
+export function listAudioCompassGeneratorIds(): readonly string[] {
+  return Object.keys(GENERATOR_SOUNDSCAPE_CLASSES);
+}
 
 /** Resolves a concise acoustic soundscape class label for any pluggable generator ID. */
 export function resolveAudioCompassSoundscapeClass(
@@ -358,6 +371,17 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
       panDirection: 'center',
       intensity: 0.68,
     });
+  } else if (genId === 'glacial-lagoons-v1') {
+    cues.push({
+      id: 'nature-glacial-lagoon',
+      category: 'nature',
+      label: 'Proglacial Calving Ice & Brash Slush',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'around',
+      panDirection: 'center',
+      intensity: 0.66,
+    });
   } else if (genId === 'glacial-icecap-v1' || genId === 'alpine-fjord-v1') {
     cues.push({
       id: 'nature-glacial-ice',
@@ -368,6 +392,17 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
       relativePhrase: 'around',
       panDirection: 'center',
       intensity: 0.64,
+    });
+  } else if (genId === 'badlands-hoodoos-v1') {
+    cues.push({
+      id: 'nature-badlands-flutes',
+      category: 'nature',
+      label: 'Aeolian Hoodoo Flutes & Arroyos',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'around',
+      panDirection: 'center',
+      intensity: 0.58,
     });
   } else if (
     genId === 'braided-delta-v1' ||
@@ -471,6 +506,26 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
       intensity: 0.2,
     });
   }
+
+  // 4. Habitat acoustic cue: live O'Neill interior FDN / Coriolis hull resonance vs Open Ring attenuation.
+  const habitatCueLabel =
+    input.habitat.stripKind === 'window'
+      ? `O'Neill ${input.habitat.detailLabel} · Coriolis Hull Bed`
+      : input.habitat.stripKind === 'land'
+        ? `O'Neill ${input.habitat.detailLabel} · Interior FDN Hall`
+        : isCaps
+          ? "O'Neill Enclosed Cylinder · Interior FDN Hall"
+          : `Open Ring · ${input.habitat.soundscapeClass}`;
+  cues.push({
+    id: 'habitat-acoustics',
+    category: 'habitat',
+    label: habitatCueLabel,
+    distanceM: null,
+    bearingDeg: null,
+    relativePhrase: isCaps ? 'enclosed' : 'horizon',
+    panDirection: 'center',
+    intensity: isCaps ? 0.62 : 0.4,
+  });
 
   return cues;
 }
