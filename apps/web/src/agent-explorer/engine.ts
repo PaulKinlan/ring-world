@@ -40,6 +40,12 @@ import {
   resolveGeneratorCommentary,
 } from './personas.ts';
 import {
+  type AgentWorldSignalRecord,
+  type AgentWorldSignalsState,
+  createEmptyWorldSignalsState,
+  formatWorldSignalReasoning,
+} from './signals.ts';
+import {
   AGENT_EXPLORER_PRESETS,
   AGENT_GOAL_LABELS,
   type AgentExplorerGoal,
@@ -133,6 +139,18 @@ export function clampToOptionBLandStrip(
     u: clampU(pos.u, spec),
     h: Number.isFinite(pos.h) ? pos.h : 0,
   };
+}
+
+/** Clamps airborne companion or camera altitude strictly to `<= 0.85 * R` inside closed O'Neill cylinders. */
+export function clampAirborneCylinderAltitude(
+  altitudeM: number,
+  spec: Pick<RingSpec, 'ends' | 'radiusM'>,
+): number {
+  const safeH = Number.isFinite(altitudeM) ? altitudeM : 0;
+  if (spec.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0) {
+    return Math.min(spec.radiusM * 0.85, safeH);
+  }
+  return safeH;
 }
 
 /** Computes exact local gravity `g(h)` for the companion (`g0 * (1 - h/R)` inside closed O'Neill cylinders). */
@@ -251,6 +269,8 @@ export interface AgentExplorerEngine {
   setPersona(id: string, personaId: AgentExplorerPersonaId, playerPos?: RingPos): boolean;
   setPaused(id: string, paused: boolean): boolean;
   step(dtS: number, playerPos?: RingPos): void;
+  observeWorldSignal(signal: AgentWorldSignalRecord): void;
+  worldSignals(): AgentWorldSignalsState;
   snapshots(): AgentExplorerSnapshot[];
   selectedSnapshot(): AgentExplorerSnapshot | null;
   toAvatarsBridgeDetail(
@@ -279,6 +299,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
   let lastPlayerPos: RingPos = wrapRingPos(opts.originPos, spec);
   let selectedId: string | null = null;
   let nextSeq = 1;
+  let signalState: AgentWorldSignalsState = createEmptyWorldSignalsState();
   const companions: CompanionRecord[] = [];
 
   function footPos(rec: CompanionRecord): RingPos {
@@ -653,6 +674,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       reasoning: rec.reasoning.map((r) => ({ ...r })),
       grid: rec.grid,
       surroundings: rec.surroundings,
+      worldSignals: { ...signalState },
     };
   }
 
@@ -673,6 +695,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       lastPlayerPos = wrapRingPos(originPos, spec);
       companions.length = 0;
       selectedId = null;
+      signalState = createEmptyWorldSignalsState();
     },
 
     spawn(
@@ -701,12 +724,11 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       const avoidedAtSpawn = preset.navMode === 'walk' && isOptionBWindowStrip(spec, rawBasePos);
       const basePos = avoidedAtSpawn ? clampToOptionBLandStrip(rawBasePos, spec) : rawBasePos;
       const groundH = safeGroundH(terrain.ground, basePos);
-      const maxAirH = spec.ends === 'caps' ? spec.radiusM * 0.85 : Number.POSITIVE_INFINITY;
       const effectiveAglM =
         preset.cruiseAglM > 0 ? Math.max(8, preset.cruiseAglM + persona.altitudeOffsetM) : 0;
       const spawnH =
         effectiveAglM > 0
-          ? Math.min(maxAirH, Math.max(0, groundH) + effectiveAglM + EYE_HEIGHT_M)
+          ? clampAirborneCylinderAltitude(Math.max(0, groundH) + effectiveAglM + EYE_HEIGHT_M, spec)
           : groundH + EYE_HEIGHT_M;
 
       const world = createWorld(preset.navMode === 'walk' ? [] : ['fly']);
@@ -773,6 +795,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     dismissAll(): void {
       companions.length = 0;
       selectedId = null;
+      signalState = createEmptyWorldSignalsState();
     },
 
     select(id: string | null): void {
@@ -940,14 +963,17 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
             assignAutopilot(rec, lastPlayerPos);
           }
           const groundH = safeGroundH(terrain.ground, moved);
-          const maxAirH = spec.ends === 'caps' ? spec.radiusM * 0.85 : Number.POSITIVE_INFINITY;
           const targetAglM = resolveTargetAglM(rec);
           const desiredH =
             targetAglM > 0
-              ? Math.min(maxAirH, Math.max(0, groundH) + targetAglM + EYE_HEIGHT_M)
+              ? clampAirborneCylinderAltitude(
+                  Math.max(0, groundH) + targetAglM + EYE_HEIGHT_M,
+                  spec,
+                )
               : groundH + EYE_HEIGHT_M;
           const hLerp = Math.min(1, dt * (targetAglM > 0 ? 2.5 : 8));
-          const nextH = prev.h + (desiredH - prev.h) * hLerp;
+          const lerpedH = prev.h + (desiredH - prev.h) * hLerp;
+          const nextH = targetAglM > 0 ? clampAirborneCylinderAltitude(lerpedH, spec) : lerpedH;
           const velH = (nextH - prev.h) / dt;
 
           rec.world.view.prev = { ...prev };
@@ -981,6 +1007,26 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
           refreshPerception(rec);
         }
       }
+    },
+
+    observeWorldSignal(signal: AgentWorldSignalRecord): void {
+      signalState = {
+        shelter: signal.kind === 'shelter' ? signal : signalState.shelter,
+        fauna: signal.kind === 'fauna' ? signal : signalState.fauna,
+        transit: signal.kind === 'transit' ? signal : signalState.transit,
+        lastEventKind: signal.kind,
+        receivedCount: signalState.receivedCount + 1,
+      };
+      const targetRec =
+        (selectedId ? companions.find((c) => c.id === selectedId) : undefined) ?? companions[0];
+      if (targetRec) {
+        const gen = resolveGeneratorCommentary(spec.generator ?? DEFAULT_WORLD_GENERATOR);
+        pushReasoning(targetRec, formatWorldSignalReasoning(signal, gen.label));
+      }
+    },
+
+    worldSignals(): AgentWorldSignalsState {
+      return { ...signalState };
     },
 
     snapshots(): AgentExplorerSnapshot[] {

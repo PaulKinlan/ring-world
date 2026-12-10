@@ -15,6 +15,7 @@ import {
   shouldToggleAgentExplorerKey,
 } from './boot.ts';
 import {
+  clampAirborneCylinderAltitude,
   clampToOptionBLandStrip,
   classifyAgentStripStatus,
   computeCompanionGravityG,
@@ -33,6 +34,15 @@ import {
   resolveGeneratorCommentary,
   resolveHabitatClass,
 } from './personas.ts';
+import {
+  AGENT_BUILDING_ENCLOSURE_EVENT,
+  AGENT_FAUNA_CALL_EVENT,
+  AGENT_TRANSIT_RELAY_EVENT,
+  formatWorldSignalsSummary,
+  parseAgentBuildingEnclosureDetail,
+  parseAgentFaunaCallDetail,
+  parseAgentTransitRelayDetail,
+} from './signals.ts';
 import {
   AGENT_EXPLORER_HOTKEY_CODE,
   type ExplorerAvatarsBridgeDetail,
@@ -98,6 +108,7 @@ function makeFakeDom() {
   const canvasMock = makeMockCanvas2D();
   const byId = new Map<string, FakeEl>();
   const dispatched: CustomEvent[] = [];
+  const docListeners = new Map<string, Array<(e: unknown) => void>>();
   const winListeners = new Map<string, Array<{ fn: (e: unknown) => void; capture: boolean }>>();
   let nextTimer = 1;
   const activeTimers = new Map<number, () => void>();
@@ -202,7 +213,26 @@ function makeFakeDom() {
     },
     dispatchEvent: (ev: CustomEvent) => {
       dispatched.push(ev);
+      for (const fn of [...(docListeners.get(ev.type) ?? [])]) {
+        fn(ev);
+      }
+      if ((ev as { bubbles?: boolean }).bubbles) {
+        for (const item of [...(winListeners.get(ev.type) ?? [])]) {
+          item.fn(ev);
+        }
+      }
       return true;
+    },
+    addEventListener: (ev: string, fn: (e: unknown) => void) => {
+      const list = docListeners.get(ev) ?? [];
+      list.push(fn);
+      docListeners.set(ev, list);
+    },
+    removeEventListener: (ev: string, fn: (e: unknown) => void) => {
+      const list = docListeners.get(ev);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
     },
   } as unknown as Document;
 
@@ -256,6 +286,7 @@ function makeFakeDom() {
     body,
     head,
     dispatched,
+    docListeners,
     winListeners,
     activeTimers,
     canvasMock,
@@ -1069,5 +1100,181 @@ describe('agent-explorer HUD boot, hotkeys, AG3 /w/ guard & lazy flag', () => {
     } finally {
       ctrl.stop();
     }
+  });
+
+  it('supports v5 Option B even/odd & <=0.85*R airborne clamping, 22+ future-proof generators, passive M3/M4/M5 cross-feature signals (doc->win deduped), ring-swap reset & forced-colors parity', () => {
+    // 1. Future-proof >= 22 live generators plus curated profiles for sea-stacks, limestone-cenotes, mangrove-deltas, obsidian-steppes.
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(22);
+    for (const g of liveGens) {
+      const profile = resolveGeneratorCommentary(g.id);
+      expect(profile.id).toBe(g.id);
+      expect(profile.label.length).toBeGreaterThan(0);
+      expect(profile.scenicCue.length).toBeGreaterThan(0);
+      expect(profile.coastalCue.length).toBeGreaterThan(0);
+      expect(profile.patrolCue.length).toBeGreaterThan(0);
+      expect(profile.highVistaCue.length).toBeGreaterThan(0);
+    }
+    for (const id of [
+      'sea-stacks-v1',
+      'limestone-cenotes-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
+    ]) {
+      const profile = resolveGeneratorCommentary(id);
+      expect(profile.scenicCue).not.toContain('landmarks and horizon ridges');
+    }
+
+    // 2. O'Neill Option B even (6) / odd (3) normalization + airborne <= 0.85 * R clamping.
+    const bandedEven = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const bandedOdd: RingSpec = { ...bandedEven, bands: 3 };
+    const bandedDefaulted: RingSpec = {
+      ...bandedEven,
+      generator: 'oneill-banded-v1',
+      bands: undefined as unknown as number,
+    };
+    expect(normalizeOptionBStripCount(bandedDefaulted)).toEqual({
+      isBanded: true,
+      pairCount: 3,
+      stripCount: 6,
+    });
+    expect(clampAirborneCylinderAltitude(bandedEven.radiusM * 1.4, bandedEven)).toBeCloseTo(
+      bandedEven.radiusM * 0.85,
+      6,
+    );
+    expect(clampAirborneCylinderAltitude(500, makeTestRing(99))).toBe(500);
+
+    // Airborne glider spawned at excessive altitude inside Option B cylinder stays <= 0.85 * R across ticks.
+    const highOrigin: RingPos = {
+      ts0: 0,
+      s: 4_500,
+      u: 0,
+      h: bandedOdd.radiusM * 1.2,
+    };
+    const eng = createAgentExplorerEngine({ spec: bandedOdd, originPos: highOrigin });
+    const scout = eng.spawn('scout', highOrigin, 'oneill_strip_patrol');
+    const glider = eng.spawn('glider', highOrigin, 'high_soarer');
+    expect(scout?.stripStatus).toBe('land');
+    expect(glider).not.toBeNull();
+    expect(glider?.pos.h ?? 0).toBeLessThanOrEqual(bandedOdd.radiusM * 0.85 + 1e-6);
+    for (let i = 0; i < 8; i++) {
+      eng.step(0.15);
+    }
+    const steppedGlider = eng.snapshots().find((s) => s.id === glider?.id);
+    const steppedScout = eng.snapshots().find((s) => s.id === scout?.id);
+    expect(steppedGlider?.pos.h ?? 0).toBeLessThanOrEqual(bandedOdd.radiusM * 0.85 + 1e-6);
+    expect(steppedScout?.stripStatus).toBe('land');
+
+    // 3. Pure signal parsers reject malformed inputs and parse M3/M4/M5 payloads cleanly.
+    expect(parseAgentBuildingEnclosureDetail(null)).toBeNull();
+    expect(parseAgentFaunaCallDetail({})).toBeNull();
+    expect(parseAgentTransitRelayDetail({})).toBeNull();
+    const parsedShelter = parseAgentBuildingEnclosureDetail({
+      enclosureFactor: 0.92,
+      hearthWarmth: 0.8,
+      shelterLabel: 'Timber Lodge',
+    });
+    expect(parsedShelter?.kind).toBe('shelter');
+    expect(parsedShelter?.detail).toContain('92% enclosed');
+    expect(parsedShelter?.detail).toContain('warm hearth');
+    const parsedFauna = parseAgentFaunaCallDetail({
+      speciesId: 'reef-gull',
+      callKind: 'alarm',
+      bearingDeg: 42,
+      distanceM: 120,
+    });
+    expect(parsedFauna?.label).toBe('Reef Gull');
+    expect(parsedFauna?.detail).toBe('Reef Gull (alarm)');
+    const parsedTransit = parseAgentTransitRelayDetail({
+      stationId: 'rim-hub-2',
+      stage: 'online',
+    });
+    expect(parsedTransit?.detail).toBe('Rim Hub 2 (online)');
+
+    // 4. Passive doc -> win deduplicated listeners, perception card readout, ring-swap reset & stop() cleanup.
+    const dom = makeFakeDom();
+    const fake = makeFakeApp(bandedOdd);
+    const ctrl = attachAgentExplorer(fake.app, {
+      doc: dom.doc,
+      win: dom.win,
+      pathname: '/r/island-three-banded',
+      autoStartLoop: false,
+      initialOpen: true,
+    });
+    const walk = (node: FakeEl, pred: (el: FakeEl) => boolean): FakeEl | null => {
+      if (pred(node)) return node;
+      for (const ch of node.children) {
+        const hit = walk(ch, pred);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    try {
+      ctrl.spawn('scout');
+
+      // Bubbling event on doc also invokes win listener — WeakSet deduplication must count it ONCE.
+      const shelterEv = new CustomEvent(AGENT_BUILDING_ENCLOSURE_EVENT, {
+        bubbles: true,
+        detail: { enclosureFactor: 0.88, hearthWarmth: 0.7, shelterLabel: 'Basalt Refuge' },
+      });
+      dom.doc.dispatchEvent(shelterEv);
+      expect(ctrl.worldSignals().receivedCount).toBe(1);
+      expect(ctrl.worldSignals().shelter?.label).toBe('Basalt Refuge');
+
+      // Non-bubbling doc event + win-only event both captured cleanly.
+      dom.doc.dispatchEvent(
+        new CustomEvent(AGENT_FAUNA_CALL_EVENT, {
+          bubbles: false,
+          detail: { speciesId: 'lagoon-heron', callKind: 'contact', distanceM: 85 },
+        }),
+      );
+      expect(ctrl.worldSignals().receivedCount).toBe(2);
+
+      const transitEv = new CustomEvent(AGENT_TRANSIT_RELAY_EVENT, {
+        detail: { stationId: 'axial-relay-3', stage: 'online' },
+      });
+      for (const item of [...(dom.winListeners.get(AGENT_TRANSIT_RELAY_EVENT) ?? [])]) {
+        item.fn(transitEv);
+      }
+      expect(ctrl.worldSignals().receivedCount).toBe(3);
+
+      const signalsMetric = walk(dom.body, (el) => el.dataset.aeMetric === 'signals');
+      expect(signalsMetric?.textContent).toContain('Shelter:');
+      expect(signalsMetric?.textContent).toContain('Fauna: Lagoon Heron');
+      expect(signalsMetric?.textContent).toContain('Transit: Axial Relay 3 (online)');
+      expect(formatWorldSignalsSummary(ctrl.worldSignals())).toContain('Axial Relay 3');
+      expect(ctrl.getAgentLogText()).toContain('World Signals:');
+      expect(ctrl.getMcpMissionPrompt()).toContain('Live World Signals:');
+
+      // Modified Escape (Shift+Escape) must not close the drawer.
+      dom.fireKey({ code: 'Escape', key: 'Escape', shiftKey: true });
+      expect(ctrl.open).toBe(true);
+
+      // Ring swap cleanly resets worldSignals & clears stale signals.
+      fake.emitRingChange({ ...makeTestRing(512), generator: 'sea-stacks-v1' }, ORIGIN);
+      expect(ctrl.worldSignals().receivedCount).toBe(0);
+      expect(ctrl.worldSignals().shelter).toBeNull();
+      expect(ctrl.worldSignals().fauna).toBeNull();
+      expect(ctrl.worldSignals().transit).toBeNull();
+
+      // Forced-colors & Clean View CSS hygiene checks.
+      expect(AGENT_EXPLORER_CSS).toContain('body.aw-clean .aw-ae-root');
+      expect(AGENT_EXPLORER_CSS).toContain('opacity: 1;');
+      expect(AGENT_EXPLORER_CSS).toContain('.aw-ae-chip[aria-pressed="true"]:focus-visible');
+    } finally {
+      ctrl.stop();
+    }
+
+    // All signal listeners cleanly removed on stop().
+    expect(dom.docListeners.get(AGENT_BUILDING_ENCLOSURE_EVENT)?.length ?? 0).toBe(0);
+    expect(dom.docListeners.get(AGENT_FAUNA_CALL_EVENT)?.length ?? 0).toBe(0);
+    expect(dom.docListeners.get(AGENT_TRANSIT_RELAY_EVENT)?.length ?? 0).toBe(0);
+    expect(dom.winListeners.get(AGENT_BUILDING_ENCLOSURE_EVENT)?.length ?? 0).toBe(0);
+    expect(dom.winListeners.get(AGENT_FAUNA_CALL_EVENT)?.length ?? 0).toBe(0);
+    expect(dom.winListeners.get(AGENT_TRANSIT_RELAY_EVENT)?.length ?? 0).toBe(0);
   });
 });

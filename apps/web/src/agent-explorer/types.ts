@@ -9,6 +9,8 @@ import type {
   AgentSurroundings,
 } from '@arcward/sim';
 
+import type { AgentWorldSignalsState } from './signals.ts';
+
 export const AGENT_EXPLORER_FLAG = 'agent-explorer';
 export const AGENT_EXPLORER_HOTKEY_CODE = 'KeyG';
 export const MAX_AGENT_COMPANIONS = 3;
@@ -154,6 +156,7 @@ export interface AgentExplorerSnapshot {
   readonly reasoning: readonly AgentReasoningEntry[];
   readonly grid: AgentLocalGrid | null;
   readonly surroundings: AgentSurroundings | null;
+  readonly worldSignals?: AgentWorldSignalsState;
 }
 
 /** Exact avatar entry format consumed by `ExplorerAvatarsPass` (`arcward:explorer-avatars`). */
