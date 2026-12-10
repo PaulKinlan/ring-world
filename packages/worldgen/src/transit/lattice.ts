@@ -5,8 +5,15 @@ import { type Condition, deltaPosS, floorMod, type RingPos, TILE_BASE_M } from '
 import { clamp, dsqrt } from '@arcward/detmath';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { heightAt } from '../terrain/layers.ts';
 import { FOUNDATION_SHELL_MARGIN_M, foundationHeightAt } from '../volume/foundation.ts';
+import {
+  isTransitPosInOneillOptionBWindow,
+  maxTransitOptionBSnapM,
+  resolveTransitOptionBBandPairs,
+  snapTransitAbsSToOneillLandStrip,
+} from './option-b.ts';
 import type { TransitSegmentState, TransitStation, TransitStationKind } from './types.ts';
 
 const SCALE_HEIGHT_1G_M = 8500;
@@ -265,7 +272,10 @@ export function stationAnchorSU(
   const hU = hash2(layout.seed, col, rowCode * 31 + 2);
   const jS = (toUnit(hS) - 0.5) * 0.28 * layout.cellSpanS;
   const baseS = (col + 0.5) * layout.cellSpanS + jS;
-  const absS = floorMod(baseS, ctx.spec.circumferenceM);
+  let absS = floorMod(baseS, ctx.spec.circumferenceM);
+  if (ctx.spec.ends === 'caps') {
+    absS = snapTransitAbsSToOneillLandStrip(ctx.spec, absS);
+  }
   const baseU = layout.rowBaseU[rowIdx] ?? 0;
   const maxJu = layout.rowJitterU[rowIdx] ?? 0;
   const rawU = baseU + (toUnit(hU) - 0.5) * 2 * maxJu;
@@ -358,6 +368,8 @@ export function materializeStation(
   } else {
     const buriedRoll = toUnit(hash2(layout.seed ^ 0x517cc1b7, col, cu + 64));
     const dryCutoff = ctx.waterLevelM + DRY_CLEARANCE_M;
+    const optionBBands = resolveTransitOptionBBandPairs(ctx.spec);
+    const customGen = resolveNonDefaultGenerator(ctx.spec);
     let foundDry = false;
     let dryS = absS;
     let dryU = u;
@@ -367,9 +379,15 @@ export function materializeStation(
       for (let i = 0; i < PROBE_OFFSETS.length; i++) {
         const off = PROBE_OFFSETS[i] as readonly [number, number];
         const pS = absS + off[0];
+        if (optionBBands > 0 && isTransitPosInOneillOptionBWindow(ctx.spec, pS)) continue;
         const pU = clamp(u + off[1], -ctx.halfWidthM * 0.9, ctx.halfWidthM * 0.9);
         const probe = slopeAtAbs(ctx, pS, pU);
         if (probe.h > dryCutoff && probe.slope <= MAX_STANDABLE_SLOPE) {
+          if (customGen !== null) {
+            const pPos = ringPosFromAbs(ctx, pS, pU, probe.h);
+            const mat = customGen.materialAt(ctx, pPos.ts0, pPos.s, pPos.u, probe.h);
+            if (mat === ctx.materialIds.water || mat === ctx.materialIds.foundation) continue;
+          }
           foundDry = true;
           dryS = pS;
           dryU = pU;
@@ -504,7 +522,8 @@ export function stationsNear(
     ? centre
     : ringPosFromAbs(ctx, centreS, centreU, 0);
   const maxProbePadM = Math.min(256, layout.cellSpanS * 0.25);
-  const sSearchM = radiusM + layout.cellSpanS * 0.25 + maxProbePadM;
+  const optionBSnapPadM = maxTransitOptionBSnapM(circ, resolveTransitOptionBBandPairs(ctx.spec));
+  const sSearchM = radiusM + layout.cellSpanS * 0.25 + maxProbePadM + optionBSnapPadM;
 
   const fullSweep = sSearchM * 2 >= circ;
   const colsSpan = fullSweep

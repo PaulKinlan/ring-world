@@ -6,6 +6,12 @@ export {
   stationById,
   stationsNear,
 } from './lattice.ts';
+export {
+  isTransitPosInOneillOptionBWindow,
+  resolveTransitOptionBBandPairs,
+  snapTransitAbsSToOneillLandStrip,
+  TRANSIT_ONEILL_SEAM_MARGIN_PHASE,
+} from './option-b.ts';
 export { findTransitRoute } from './route.ts';
 export {
   TRANSIT_FLAG,

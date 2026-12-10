@@ -12,6 +12,7 @@ import {
   type TransitLatticeLayout,
   transitSegmentState,
 } from './lattice.ts';
+import { resolveTransitOptionBBandPairs } from './option-b.ts';
 import type {
   TransitHop,
   TransitRoute,
@@ -39,7 +40,8 @@ function getAnchorArrays(ctx: RingContext, layout: TransitLatticeLayout): Anchor
   const total = cols * rows;
   const anchorS = new Float64Array(total);
   const anchorU = new Float64Array(total);
-  if (!fillAnchorArraysWasm(ctx, layout, anchorS, anchorU)) {
+  const useWasmAnchors = resolveTransitOptionBBandPairs(ctx.spec) === 0;
+  if (!useWasmAnchors || !fillAnchorArraysWasm(ctx, layout, anchorS, anchorU)) {
     for (let c = 0; c < cols; c++) {
       for (let r = 0; r < rows; r++) {
         const a = stationAnchorSU(ctx, layout, c, r);
@@ -297,17 +299,19 @@ export function findTransitRoute(
   const startIdx = start.col * rows + start.rowIdx;
   const goalIdx = goal.col * rows + goal.rowIdx;
 
-  const wasmRes = solveTransitRouteWasm(ctx, layout, startIdx, goalIdx, allowBroken);
-  if (wasmRes.status === 'unreachable') return null;
-  if (wasmRes.status === 'found') {
-    return buildTransitRoute(
-      ctx,
-      layout,
-      wasmRes.nodes,
-      wasmRes.lines,
-      wasmRes.states,
-      wasmRes.nodeCount,
-    );
+  if (resolveTransitOptionBBandPairs(ctx.spec) === 0) {
+    const wasmRes = solveTransitRouteWasm(ctx, layout, startIdx, goalIdx, allowBroken);
+    if (wasmRes.status === 'unreachable') return null;
+    if (wasmRes.status === 'found') {
+      return buildTransitRoute(
+        ctx,
+        layout,
+        wasmRes.nodes,
+        wasmRes.lines,
+        wasmRes.states,
+        wasmRes.nodeCount,
+      );
+    }
   }
 
   const totalNodes = cols * rows;
