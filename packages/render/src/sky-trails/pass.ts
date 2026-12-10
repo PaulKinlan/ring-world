@@ -1,4 +1,4 @@
-// High-altitude orbital cargo contrails & Kzinti glider vapor arcs curving along the Arch
+// High-altitude orbital cargo contrails & stratospheric glider vapor arcs curving along the Arch
 // (`?flags=sky-trails`, order 348, Refs #736).
 // Auto-discovered by `packages/render/src/frame/passes.ts` (`src/*/pass.ts`). Coalesces
 // into `ctx.sharedColorPass`, reads `depthTex` for reversed-Z occlusion, allocates zero objects
@@ -20,6 +20,7 @@ import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import {
   packSkyTrailsInto,
+  SKY_TRAIL_NODE_FLOATS,
   SKY_TRAIL_STORAGE_BYTES,
   SKY_TRAIL_STORAGE_FLOATS,
   SKY_TRAIL_UNIFORM_BYTES,
@@ -260,7 +261,13 @@ export class SkyTrailsPass implements RenderPass {
     }
 
     device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
-    device.queue.writeBuffer(storageBuffer, 0, this.#storage);
+    device.queue.writeBuffer(
+      storageBuffer,
+      0,
+      this.#storage,
+      0,
+      packed.instances * SKY_TRAIL_NODE_FLOATS,
+    );
 
     if (
       !this.#bindGroup ||
@@ -286,7 +293,7 @@ export class SkyTrailsPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(SKY_TRAIL_VERTICES_PER_INSTANCE, packed.instances);
@@ -301,6 +308,7 @@ export class SkyTrailsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(SKY_TRAIL_VERTICES_PER_INSTANCE, packed.instances);

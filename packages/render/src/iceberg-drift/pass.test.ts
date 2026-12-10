@@ -228,14 +228,16 @@ describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
     );
   });
 
-  it('builds f16 & f32 WGSL without pow(), coalesces with HiFi-TAA internalWidth/internalHeight viewport, and guards mid-init destroy', async () => {
+  it('builds f16 & f32 WGSL without discard/pow(), coalesces and handles standalone 640x360 viewport, and guards mid-init destroy', async () => {
     expect(ICEBERG_DRIFT_SHADER_WGSL).toContain('cylinderCamRelPos(');
+    expect(ICEBERG_DRIFT_SHADER_WGSL).not.toContain('discard;');
     expect(ICEBERG_DRIFT_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
     expect(ICEBERG_DRIFT_SHADER_WGSL).not.toContain('enable f16;');
 
     const f16Wgsl = buildIcebergDriftShaderWgsl(true);
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('vec4<f16>');
+    expect(f16Wgsl).not.toContain('discard;');
     expect(f16Wgsl).not.toMatch(/\bpow\s*\(/);
 
     const pass = createIcebergDriftPass({ heightSampler: () => -24.0 });
@@ -288,6 +290,58 @@ describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
     expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
     expect(scissors).toEqual([[0, 0, 640, 360]]);
     expect(draws).toEqual([[ICEBERG_DRIFT_VERTS_PER_INSTANCE, pass.stats.visibleCount, 0, 0]]);
+
+    // Standalone fallback applies 640x360 viewport and clears attachment views even if end() throws.
+    viewports.length = 0;
+    scissors.length = 0;
+    let standaloneDesc: GPURenderPassDescriptor | undefined;
+    expect(() =>
+      pass.encode({
+        ring,
+        view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 40, timeS: 14 },
+        width: 1280,
+        height: 720,
+        timeS: 14,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            standaloneDesc = desc;
+            return {
+              setViewport: (...args: number[]) => viewports.push(args),
+              setScissorRect: (...args: number[]) => scissors.push(args),
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {},
+              end() {
+                throw new Error('simulated-ib-end');
+              },
+            };
+          },
+        },
+        targets: { internalWidth: 640, internalHeight: 360 },
+      } as never),
+    ).toThrow('simulated-ib-end');
+    expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(scissors).toEqual([[0, 0, 640, 360]]);
+    const descAfter = standaloneDesc as GPURenderPassDescriptor | undefined;
+    const ibColAtt = (
+      descAfter?.colorAttachments as GPURenderPassColorAttachment[] | undefined
+    )?.[0];
+    expect(ibColAtt?.view).toBeUndefined();
+    expect(descAfter?.depthStencilAttachment?.view).toBeUndefined();
+
+    // Missing frameUniforms -> clean uninitialized guard
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 40, timeS: 14 },
+      width: 1280,
+      height: 720,
+      timeS: 14,
+    } as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(pass.stats.drawCalls).toBe(0);
 
     // Mid-init destroy cancels cleanly without leaking GPU buffers.
     let resolvePipe: () => void = () => {};
