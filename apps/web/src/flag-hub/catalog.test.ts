@@ -17,6 +17,7 @@ import { attachFlagHub } from './boot.ts';
 import {
   buildWebEntries,
   EXPERIENCE_BUNDLE_PRESETS,
+  MILESTONE_SHOWCASE_BUNDLES,
   WAVE_600_700_RENDER_SPECTACLE_ENTRIES,
   WEB_FLAG_HUB_CONTROLS,
   WEB_FLAG_HUB_ENTRIES,
@@ -404,5 +405,72 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
     expect(
       filterFlagHubEntries(liveEntries, 'earthshine').some((e) => e.id === 'arch-earthshine'),
     ).toBe(true);
+  });
+
+  it('ships 4 curated 1-click M3–M6 Milestone Showcase Bundles referencing only verified live flags', () => {
+    const registered = allFlags();
+    const registeredNames = new Set(registered.map((f) => f.name));
+    const liveEntries = buildWebEntries(registered);
+    const entryIds = new Set(liveEntries.map((e) => e.id));
+
+    expect(MILESTONE_SHOWCASE_BUNDLES.map((p) => p.id)).toEqual([
+      'm3-living-ring-showcase',
+      'm4-shared-transit-showcase',
+      'm5-survival-shelter-showcase',
+      'm6-beyond-ring-showcase',
+    ]);
+    expect(WEB_FLAG_HUB_PRESETS.slice(6, 10).map((p) => p.id)).toEqual([
+      'm3-living-ring-showcase',
+      'm4-shared-transit-showcase',
+      'm5-survival-shelter-showcase',
+      'm6-beyond-ring-showcase',
+    ]);
+
+    for (const bundle of MILESTONE_SHOWCASE_BUNDLES) {
+      expect(bundle.flags.length).toBeGreaterThanOrEqual(4);
+      expect(bundle.summary.trim().length).toBeGreaterThan(20);
+      for (const flagName of bundle.flags) {
+        expect(
+          registeredNames.has(flagName),
+          `milestone bundle ${bundle.id} flag "${flagName}" must be registered in allFlags()`,
+        ).toBe(true);
+        expect(entryIds.has(flagName)).toBe(true);
+      }
+      const applied = applyPresetToFlags([FLAG_HUB_FLAG], bundle, {
+        keepHubFlag: true,
+        catalog: liveEntries,
+      });
+      expect(matchingPresetId(applied, WEB_FLAG_HUB_PRESETS)).toBe(bundle.id);
+    }
+
+    const byId = new Map(MILESTONE_SHOWCASE_BUNDLES.map((b) => [b.id, b]));
+    expect(byId.get('m3-living-ring-showcase')?.flags).toEqual([
+      'ecology',
+      'fauna',
+      'underground-caves',
+      'caves-lighting',
+      'starwell-beams',
+      'living-explore',
+    ]);
+    expect(byId.get('m4-shared-transit-showcase')?.flags).toEqual([
+      'shared-edits',
+      'live-presence',
+      'transit',
+      'webmcp',
+      'agent-explorer',
+    ]);
+    expect(byId.get('m5-survival-shelter-showcase')?.flags).toEqual([
+      'survival',
+      'building',
+      'digging',
+      'gear',
+      'audio-director',
+    ]);
+    expect(byId.get('m6-beyond-ring-showcase')?.flags).toEqual([
+      'system-space',
+      'ringworld-flight',
+      'soaring-hud',
+      'ring-minimap',
+    ]);
   });
 });

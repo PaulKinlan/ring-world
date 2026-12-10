@@ -116,6 +116,45 @@ export const EXPERIENCE_BUNDLE_PRESETS: readonly FlagHubPreset[] = [
   },
 ];
 
+/** Curated 1-click M3–M6 Milestone Showcase Bundles referencing verified live flags on `main`. */
+export const MILESTONE_SHOWCASE_BUNDLES: readonly FlagHubPreset[] = [
+  {
+    id: 'm3-living-ring-showcase',
+    label: 'M3 Living Ring Showcase',
+    summary:
+      'M3 Living Ring expedition: live ecology, interactive fauna, underground caves, focused headlamp lighting, starwell beams & Living Explore spectacles.',
+    flags: [
+      'ecology',
+      'fauna',
+      'underground-caves',
+      'caves-lighting',
+      'starwell-beams',
+      'living-explore',
+    ],
+  },
+  {
+    id: 'm4-shared-transit-showcase',
+    label: 'M4 Shared Worlds & Transit Showcase',
+    summary:
+      'M4 collaborative /w/ exploration: synced shared edits, live multiplayer presence, tube & rim-wall transit, WebMCP agent tools & AI Explorer.',
+    flags: ['shared-edits', 'live-presence', 'transit', 'webmcp', 'agent-explorer'],
+  },
+  {
+    id: 'm5-survival-shelter-showcase',
+    label: 'M5 Survival & Shelter Showcase',
+    summary:
+      'M5 playable survival & shelter loop: climate & crafting vitals, modular shelter building, Surface Nets digging, expedition gear & Audio Director.',
+    flags: ['survival', 'building', 'digging', 'gear', 'audio-director'],
+  },
+  {
+    id: 'm6-beyond-ring-showcase',
+    label: 'M6 Beyond the Ring Showcase',
+    summary:
+      'M6 orbital departure & high-altitude flight: whole-ring System Space, Ringworld Flight megastructures, Soaring HUD & orbital mini-map.',
+    flags: ['system-space', 'ringworld-flight', 'soaring-hud', 'ring-minimap'],
+  },
+];
+
 const EXTRA_WEB_PRESETS: readonly FlagHubPreset[] = [
   {
     id: 'flycycle-flight',
@@ -141,7 +180,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'living-explore':
     'Flagship Living Explore v5 bundle: 30+ zero-HUD optical & living-world spectacles, living weather, Audio Director, Controls Guide & 4 Preset Packs (Alt+Shift+L).',
   'world-lab':
-    'World Lab v7 switcher for Open Ringworlds, Island Three, Rama O’Neill cylinders, all 18 pluggable world generators, 14 showcase cards, search & Copy Link (Alt+Shift+0).',
+    'World Lab v8 switcher for Open Ringworlds, Island Three, Rama O’Neill cylinders, 20+ pluggable world generators, category chips, search & Copy Link (Alt+Shift+0).',
   'oneill-cylinder':
     'Closed O’Neill habitat cylinder end-caps, Option B 3+3 window bands, axial microgravity & mirrored solar vistas.',
   'habitat-telemetry':
@@ -157,7 +196,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'shared-directory':
     'Shared Worlds Directory v2: browse active /w/ worlds with habitat/generator filters, live counts & MCP join CLI copy (Alt+Shift+7).',
   'photo-studio':
-    'Photo Studio v3: composition guides, solar lighting presets, Option B metadata stamp & PNG postcard export (Alt+Shift+9).',
+    'Photo Studio v4: 20+ generator postcard stamps, 4:3 framing, live compass bearing, WCAG AAA copy & PNG export (Alt+Shift+9).',
   'scenic-tour':
     'Scenic Tour v3: O’Neill cylinder interior flythrough & pluggable world-generator spline tours with instant player take-over (Alt+Shift+U).',
   'ring-atlas':
@@ -167,7 +206,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'agent-explorer':
     'Autonomous AI Explorer v3 with 4 exploration personas, O’Neill Option B safe pathing, live perception readout & MCP prompt copy (Alt+Shift+G).',
   'mcp-connect':
-    'MCP Connect v3: WebMCP v5 (15 tools) & Remote MCP v6 (16 tools) directories, habitat-aware tools/mcp-explorer CLI snippets & 1-click Copy (Alt+Shift+N).',
+    'MCP Connect v5: WebMCP v7 (18 tools) & Remote MCP v8 (18 tools / 6 resources) directories, habitat-aware CLI snippets & 1-click Copy (Alt+Shift+N).',
   'controls-guide':
     'Controls Guide v3: Wave 600+ hotkey reference, input-device filter & 1-click Markdown Cheat Sheet copy (?).',
   'contextual-hud':
@@ -181,11 +220,11 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'shared-edits':
     'Phase-3 collaborative synced digging & building on /w/ shared worlds with optimistic rollback (Alt+Shift+X).',
   'live-presence':
-    'Real-time multiplayer presence beacons on /w/ shared worlds with link health, stealth default & AI filter (Alt+Shift+P).',
+    'Live Presence v2: /r/ <-> /w/ mode toggle, Human+AI co-explorer roster drawer, 1-click /w/ invite & stealth default (Alt+Shift+P).',
   'perf-profiler':
     'Live 300-frame sparkline, p50/p95/p99 frame times, GPU pass bars & JSON snapshot copy (Alt+Shift+O).',
   'expedition-journal':
-    'Personal Expedition Journal logging discovered biomes, habitats, landmarks & session progress (Alt+Shift+1).',
+    'Expedition Journal v3: searchbox, habitat/bookmark filters, 20-generator Markdown log & discovered landmark milestones (Alt+Shift+1).',
   'fast-travel':
     'Scenic Waypoint Warp launcher for 1-click leaps across ring sectors & curated overlooks (Alt+Shift+2).',
   'field-guide':
@@ -472,8 +511,8 @@ function buildWebPresets(): readonly FlagHubPreset[] {
         }
       : preset,
   );
-  // Place the 4 Wave 500+ Experience Bundles first, followed by all upstream preset IDs + flycycle-flight.
-  const out: FlagHubPreset[] = [...EXPERIENCE_BUNDLE_PRESETS];
+  // Place Experience Bundles + M3–M6 Milestone Showcase Bundles first, followed by all upstream preset IDs + flycycle-flight.
+  const out: FlagHubPreset[] = [...EXPERIENCE_BUNDLE_PRESETS, ...MILESTONE_SHOWCASE_BUNDLES];
   const seen = new Set(out.map((p) => p.id));
   for (const preset of base) {
     if (!seen.has(preset.id)) {
