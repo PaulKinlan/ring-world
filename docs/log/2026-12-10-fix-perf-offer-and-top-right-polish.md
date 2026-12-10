@@ -26,4 +26,12 @@ Follow-up polish from the read-only UX audit of `perf-offer` and `.aw-top-right`
 
 ## Checks
 
-- Typecheck (`@arcward/ui`, `@arcward/web`), Biome lint, `tools/check` (18/18), and Node tests (`--repeats 10` on touched specs + `pnpm check --browser=none`) pass; browser tests will run on the `[chromium-slot]` turn.
+- Typecheck (`@arcward/ui`, `@arcward/web`), Biome lint, `tools/check` (18/18), and Node tests
+  (`--repeats 10` on touched specs + `pnpm check --browser=none`) pass.
+- Full `pnpm check passed on 262f3600f in 38 s` (`origin/main` `353d0117a` merged):
+  - `18/18` repo checks (2.7 s)
+  - `@arcward/ui:test:node`: 65/65 files, 322/322 tests
+  - `@arcward/web:test:node`: 272/272 files, 1543/1543 tests
+  - `@arcward/ui:test:browser`: 53/53 files, 289/289 tests
+  - `@arcward/web:test:browser`: `chromium-isolated` 96/96 files, 257/257 tests; `vitest.copy`
+    22/23 files, 72/74 tests (2 pre-existing skips in `skeleton-shared.browser.test.ts`).
