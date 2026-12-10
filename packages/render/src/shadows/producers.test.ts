@@ -15,6 +15,7 @@ import {
   HeightfieldPart,
 } from './heightfield.ts';
 import heightfieldMarchWgsl from './heightfield-march.wgsl?raw';
+import { HF_ROWS_PER_FRAME, HF_TEXELS } from './heightfield-math.ts';
 import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
@@ -852,5 +853,209 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     ]);
 
     pass.destroy();
+  });
+
+  it('aliases hvec2 to vec2<f16>, early-outs before 1/clipW, and keeps binary16 flag/fade parity < 1/255', () => {
+    expect(CONTACT_SHADER_WGSL).toContain('alias hvec2 = vec2<f32>;');
+    expect(CONTACT_SHADER_F16_WGSL).toContain('alias hvec2 = vec2<f16>;');
+    expect(CONTACT_SHADER_F16_WGSL).not.toContain('alias hvec2 = vec2<f32>;');
+
+    // `contactResolveHit` must bail out on `candidate <= occ` before `1.0 / clipW` and `textureLoad`.
+    const resolveIdx = contactBodyWgsl.indexOf('fn contactResolveHit(');
+    const resolveEnd = contactBodyWgsl.indexOf('fn contactEvalPairFirst(');
+    expect(resolveIdx).toBeGreaterThan(-1);
+    expect(resolveEnd).toBeGreaterThan(resolveIdx);
+    const resolveBody = contactBodyWgsl.slice(resolveIdx, resolveEnd);
+    const earlyCheckIdx = resolveBody.indexOf('if (candidate <= occ)');
+    const invWIdx = resolveBody.indexOf('1.0 / clipW');
+    expect(earlyCheckIdx).toBeGreaterThan(-1);
+    expect(invWIdx).toBeGreaterThan(earlyCheckIdx);
+    expect(resolveBody).toContain('hvec2(abs(suv - 0.5))');
+    expect(contactBodyWgsl).toContain('select(1.0 / fDims, invOutDims, CS_SAME_DIMS)');
+
+    const f16 = (x: number): number => {
+      const f = Math.fround(x);
+      const buf = new ArrayBuffer(4);
+      new Float32Array(buf)[0] = f;
+      const bits = new Uint32Array(buf)[0] ?? 0;
+      const sign = (bits >>> 31) & 1;
+      const exp = ((bits >>> 23) & 0xff) - 127;
+      const mant = bits & 0x7fffff;
+      if (exp > 15) return sign ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+      // Flush subnormals to zero (conservative Metal 3 FTZ bound).
+      if (exp < -14) return sign ? -0 : 0;
+      const halfMant = Math.round(mant / 8192);
+      const val = (1 + halfMant / 1024) * 2 ** exp;
+      return sign ? -val : val;
+    };
+    const smoothstep = (e0: number, e1: number, x: number): number => {
+      const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+    const smoothstepH = (e0: number, e1: number, x: number): number => {
+      const t = f16(Math.min(1, Math.max(0, f16(f16(x - e0) / f16(e1 - e0)))));
+      return f16(f16(t * t) * f16(f16(3) - f16(f16(2) * t)));
+    };
+
+    // Exhaustive bit-exact check for rgba8unorm `.a` flag unpacking in binary16.
+    for (let k = 0; k <= 255; k++) {
+      const unpacked = Math.round(f16(f16(k / 255) * f16(255)));
+      expect(unpacked).toBe(k);
+    }
+
+    // Distance fade + hvec2 screen-edge fade parity across 2000 deterministic samples.
+    let maxErr = 0;
+    let seed = 0x51a7f161;
+    const next01 = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 2000; i++) {
+      const dist = next01() * 45.0;
+      const sx = next01();
+      const sy = next01();
+      const df32 = 1 - smoothstep(30, 45, dist);
+      const df16 = f16(df32);
+      const e32 = Math.max(Math.abs(sx - 0.5), Math.abs(sy - 0.5)) * 2;
+      const ef32 = e32 > 0.85 ? 1 - smoothstep(0.85, 1.0, e32) : 1;
+      const dx16 = f16(Math.abs(sx - 0.5));
+      const dy16 = f16(Math.abs(sy - 0.5));
+      const e16 = f16(Math.max(dx16, dy16) * f16(2));
+      const ef16 = e16 > f16(0.85) ? f16(1 - smoothstepH(f16(0.85), f16(1.0), e16)) : f16(1);
+      const c32 = df32 * ef32;
+      const c16 = f16(df16 * ef16);
+      expect(Number.isFinite(c16)).toBe(true);
+      maxErr = Math.max(maxErr, Math.abs(c32 - c16));
+    }
+    expect(maxErr).toBeLessThan(1 / 255);
+  });
+
+  it('dispatches heightfield march matching @workgroup_size(16, 8) and preserves algebraic/umbra parity', () => {
+    const wgMatch = /@compute\s+@workgroup_size\((\d+),\s*(\d+)\)/.exec(heightfieldMarchWgsl);
+    expect(wgMatch).not.toBeNull();
+    const wgX = Number(wgMatch?.[1]);
+    const wgY = Number(wgMatch?.[2]);
+    expect([wgX, wgY]).toEqual([16, 8]);
+    expect(HF_TEXELS % wgX).toBe(0);
+    expect(HF_ROWS_PER_FRAME % wgY).toBe(0);
+    expect(HEIGHTFIELD_MARCH_WGSL).toContain('fn marchPairNew(');
+    expect(HEIGHTFIELD_MARCH_F16_WGSL).toContain('fn marchPairNew(');
+    expect(HEIGHTFIELD_MARCH_WGSL).toContain('let baseH = ground - (rayH - h);');
+    expect(HEIGHTFIELD_MARCH_WGSL).toContain(
+      'let needVis = (*full > hf(0.0)) || (isFar && (*far > hf(0.0)));',
+    );
+    expect(HEIGHTFIELD_MARCH_WGSL).toContain('if (diff > -w)');
+
+    const dispatches: Array<[number, number]> = [];
+    const dev = {
+      features: new Set<string>(['shader-f16']),
+      queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+      createTexture: (desc: { size: { width: number; height: number } }) => ({
+        width: desc.size.width,
+        height: desc.size.height,
+        createView: () => ({}),
+        destroy: () => {},
+      }),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipeline: () => ({}),
+      createComputePipeline: () => ({}),
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          setVertexBuffer: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+        beginComputePass: (desc?: { label?: string }) => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          dispatchWorkgroups: (x: number, y = 1) => {
+            if (desc?.label === 'hf march') dispatches.push([x, y]);
+          },
+          end: () => {},
+        }),
+        copyTextureToTexture: () => {},
+        copyBufferToBuffer: () => {},
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromName('amber-reach', presets.small).spec;
+    const resources = ShadowResources.for(dev);
+    const hf = new HeightfieldPart((_ctx, out) => {
+      out.x = 0.7;
+      out.y = 0.2;
+      out.z = Math.sqrt(1 - 0.7 * 0.7 - 0.2 * 0.2);
+      out.visible = 1;
+      out.angularRadius = 0.0047;
+      return out;
+    });
+    hf.init(dev, ring, resources);
+    hf.setTerrainSource({
+      heightView: {} as GPUTextureView,
+      generation: 1,
+      layerOf: () => 0,
+    });
+    const ctx = {
+      device: dev,
+      encoder: dev.createCommandEncoder(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.2, timeS: 0 },
+      ring,
+      quality: 'high' as const,
+      timeS: 0,
+      width: 1920,
+      height: 1080,
+    } as unknown as Parameters<HeightfieldPart['encode']>[0];
+    hf.encode(ctx, resources);
+    expect(dispatches).toEqual([[HF_TEXELS / wgX, HF_ROWS_PER_FRAME / wgY]]);
+    hf.destroy();
+    resources.release();
+
+    // Algebraic parity: `ground - (rayH - h)` vs `ground - t * tanE - penBias`,
+    // plus deep-umbra zero-division guard `diff <= -w` & umbra-saturation `needVis`.
+    let seed = 0x7364f169;
+    const next01 = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    let maxBaseHErr = 0;
+    let maxRelBaseHErr = 0;
+    let maxVisErr = 0;
+    for (let i = 0; i < 2000; i++) {
+      const level = i % 8;
+      const texel = 2 * 2 ** level;
+      const h = Math.fround(-500 + next01() * 5500);
+      const tanE = Math.fround(0.05 + next01() * 3.0);
+      const soft = Math.fround(0.01 + next01() * 0.02);
+      const penBias = Math.fround(0.02 + 0.02 * texel);
+      const h0 = Math.fround(h + penBias);
+      const minSoft = Math.fround(0.5 * texel * tanE);
+      const step = i % 96;
+      const t = Math.fround((0.75 + step) * texel);
+      const w = Math.fround(Math.max(Math.fround(t * soft + minSoft), 1e-5));
+      const rayH = Math.fround(h0 + Math.fround(t * tanE));
+      const ground = Math.fround(rayH - w + next01() * 3.0 * w);
+
+      const refBaseH = Math.fround(Math.fround(ground - Math.fround(t * tanE)) - penBias);
+      const fastBaseH = Math.fround(ground - Math.fround(rayH - h));
+      const baseHErr = Math.abs(refBaseH - fastBaseH);
+      maxBaseHErr = Math.max(maxBaseHErr, baseHErr);
+      maxRelBaseHErr = Math.max(maxRelBaseHErr, baseHErr / Math.max(1, Math.abs(rayH)));
+
+      const refV = Math.min(1, Math.max(0, ((rayH - ground) / w) * 0.5 + 0.5));
+      const diff = Math.fround(rayH - ground);
+      const fastV = diff > -w ? Math.min(1, Math.max(0, diff * (0.5 / w) + 0.5)) : 0;
+      maxVisErr = Math.max(maxVisErr, Math.abs(refV - fastV));
+      if (diff <= -w) expect(refV).toBe(0);
+    }
+    expect(maxBaseHErr).toBeLessThan(1e-2);
+    expect(maxRelBaseHErr).toBeLessThan(1e-6);
+    expect(maxVisErr).toBeLessThan(1e-6);
   });
 });
