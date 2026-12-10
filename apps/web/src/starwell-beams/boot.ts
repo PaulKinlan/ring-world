@@ -47,7 +47,7 @@ export const STARWELL_BEAMS_CSS = `
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 12;
+  z-index: var(--aw-z-hud-pill, 15);
   display: inline-flex;
   align-items: center;
   gap: 10px;

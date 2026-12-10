@@ -13,7 +13,7 @@ export const PHOTO_MODE_HUD_CSS = `
 .aw-photo-overlay {
   position: fixed;
   inset: 0;
-  z-index: 12;
+  z-index: var(--aw-z-hud-pill, 15);
   pointer-events: none;
   font: 13px/1.35 system-ui, -apple-system, sans-serif;
   color: #f4f6f8;

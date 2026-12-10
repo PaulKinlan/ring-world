@@ -281,16 +281,22 @@ describe('checkHudZLadder directory scan & allowlists (#4734)', () => {
     }
   });
 
-  it('strictly caps LEGACY_HUD_Z_ALLOWLIST counts without allowing new additions', () => {
+  it('strictly caps LEGACY_HUD_Z_ALLOWLIST to the 3 inert effect overlays without allowing new additions', () => {
+    expect(Object.keys(LEGACY_HUD_Z_ALLOWLIST).sort()).toEqual([
+      'apps/web/src/photo-studio/boot.ts',
+      'apps/web/src/quick-jump/boot.ts',
+      'apps/web/src/weather/profiles.ts',
+    ]);
+
     const tmp = mkdtempSync(join(tmpdir(), 'hud-z-ladder-legacy-'));
     try {
-      const targetDir = join(tmp, 'apps', 'web', 'src', 'sky-patrol');
+      const targetDir = join(tmp, 'apps', 'web', 'src', 'weather');
       mkdirSync(targetDir, { recursive: true });
       writeFileSync(
-        join(targetDir, 'overlay.ts'),
+        join(targetDir, 'profiles.ts'),
         [
           'export const CSS = `',
-          '  .existing { z-index: 10; }',
+          '  .aw-weather-flash { z-index: 18; }',
           '  .new-regression { z-index: 26; }',
           '`;',
         ].join('\n'),
@@ -303,7 +309,7 @@ describe('checkHudZLadder directory scan & allowlists (#4734)', () => {
       });
 
       expect(errors).toHaveLength(1);
-      expect(errors[0]).toContain('apps/web/src/sky-patrol/overlay.ts:3:');
+      expect(errors[0]).toContain('apps/web/src/weather/profiles.ts:3:');
       expect(errors[0]).toContain("'26'");
     } finally {
       rmSync(tmp, { recursive: true, force: true });

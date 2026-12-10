@@ -37,7 +37,7 @@ export const PERF_PROFILER_CSS = `
   position: fixed;
   right: 12px;
   bottom: 12px;
-  z-index: 12;
+  z-index: var(--aw-z-hud-pill, 15);
   max-width: calc(100dvw - 16px);
   box-sizing: border-box;
   font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -47,6 +47,10 @@ export const PERF_PROFILER_CSS = `
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
+}
+.aw-pp-root:has(.aw-pp-card:not([hidden])),
+.aw-pp-root:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 html.aw-clean .aw-pp-root,
 body.aw-clean .aw-pp-root,

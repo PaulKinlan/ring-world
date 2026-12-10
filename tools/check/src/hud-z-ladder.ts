@@ -39,20 +39,11 @@ export const HUD_Z_SYSTEM_ALLOWLIST: readonly string[] = [
 ] as const;
 
 /**
- * Strictly-capped pre-#4734 legacy non-ladder `z-index` counts remaining after `#4742` + `#4744`.
- * Zero occurrences are allowed anywhere else; removing legacy occurrences passes automatically so
- * follow-up cleanup PRs can burn this table down to empty without merge conflicts.
+ * Strictly-capped pre-#4734 legacy non-ladder `z-index` counts remaining after `#4742`, `#4744`,
+ * and Wave 3 pill drainage: only 3 inert `pointer-events: none` full-screen effect overlays remain.
+ * Zero occurrences are allowed anywhere else; removing legacy occurrences passes automatically.
  */
 export const LEGACY_HUD_Z_ALLOWLIST: Readonly<Record<string, number>> = {
-  // Pre-#4734 low-tier HUD pills (10..14 — strictly below `#arcward-ui` at 30).
-  'apps/web/src/digging/boot.ts': 2,
-  'apps/web/src/habitat-telemetry/boot.ts': 1,
-  'apps/web/src/perf-profiler/boot.ts': 1,
-  'apps/web/src/photo-mode/ui.ts': 1,
-  'apps/web/src/scale-guide/overlay.ts': 1,
-  'apps/web/src/sky-patrol/overlay.ts': 1,
-  'apps/web/src/starwell-beams/boot.ts': 1,
-  'apps/web/src/survival/field-hud.ts': 1,
   // Pre-#4734 secondary pointer-events:none full-screen effect overlays.
   'apps/web/src/photo-studio/boot.ts': 1,
   'apps/web/src/quick-jump/boot.ts': 1,

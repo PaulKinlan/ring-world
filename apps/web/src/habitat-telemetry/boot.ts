@@ -36,7 +36,7 @@ export const HABITAT_TELEMETRY_CSS = `
   top: 64px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 14;
+  z-index: var(--aw-z-hud-pill, 15);
   box-sizing: border-box;
   max-width: calc(100dvw - 16px);
   display: flex;
@@ -46,6 +46,10 @@ export const HABITAT_TELEMETRY_CSS = `
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
   color: #f1f5f9;
   pointer-events: auto;
+}
+.aw-ht-root:has(.aw-ht-strip:not([hidden])),
+.aw-ht-root:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 body:has(.aw-oneill-pill:not([hidden])) .aw-ht-root,
 body:has(.aw-first-light:not([hidden])) .aw-ht-root,
