@@ -14,4 +14,8 @@
 
 ## Verification & Measurements
 
-- Pending `biome`, `typecheck`, `vitest`, timing measurement, and full `pnpm check` below.
+- **Warm-snapshot scan latency** across all `2,687` runtime `.ts`/`.wgsl` files (`28.6 MB` total, 7 iterations inside `withRepoSnapshot`): **`93.7 ms` min / `99.2 ms` median (`< 100 ms`)** (`0` false positives across `origin/main` `353d0117a`; `611` pre-`#8544` legacy hits across `190` files strictly capped in `LEGACY_IP_HYGIENE_ALLOWLIST`).
+- **Targeted repeatability:** `pnpm --filter @arcward/tool-check exec vitest run src/ip-hygiene.test.ts --repeats 10` — **`6/6` × 10 PASS** in `4.15 s` (`354 ms` single run).
+- **Full uncached `pnpm check passed on 5bcea386f in 7 s`** (`0 cached, 3 total`, zero Chromium/GPU processes spawned):
+  - `19/19` repo checks in **`2.2 s`** (including `ip-hygiene` and `hud-z-ladder`)
+  - `@arcward/tool-check`: `lint` (`51` files in `21 ms`), `typecheck` PASS, `test:node` **`13/13` files / `100/100` tests** in `3.21 s`.
