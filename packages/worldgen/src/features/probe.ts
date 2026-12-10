@@ -27,6 +27,11 @@ import { type ProvinceCarve, SEG_DRY } from '../water/carve/prepare.ts';
 import { emptyWaterInfo, type WaterInfo } from '../water/carve/valley.ts';
 import { WATERFALL_DROP_M, WATERFALL_SLOPE } from '../water/network/features.ts';
 import {
+  getProbeWaterfallWasmRuntime,
+  PROBE_WATERFALL_CHUNK_SEGS,
+  PROBE_WATERFALL_WASM_MIN_SEGS,
+} from './probe-wasm/index.ts';
+import {
   getGeneratorFeatureProfile,
   isFeatureInOneillOptionBWindow,
   resolveFeatureOptionBBandPairs,
@@ -694,12 +699,10 @@ export interface WaterfallCandidate {
   readonly rimCascade: boolean;
 }
 
-/**
- * Collect wet river/stream waterfall reaches (`dropM >= WATERFALL_DROP_M`, `slope >= WATERFALL_SLOPE`)
- * from a prepared `ProvinceCarve` block whose midpoints lie inside `[sMin, sMax) x [uMin, uMax]`.
- */
-export function collectBlockWaterfalls(
+function emitWaterfallSegmentIfValid(
   p: ProvinceCarve,
+  k: number,
+  dropM: number,
   circumferenceM: number,
   sMin: number,
   sMax: number,
@@ -707,6 +710,50 @@ export function collectBlockWaterfalls(
   uMax: number,
   out: WaterfallCandidate[],
 ): void {
+  const ax = p.ax[k] as number;
+  const ay = p.ay[k] as number;
+  const bx = p.bx[k] as number;
+  const by = p.by[k] as number;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = Math.sqrt(dx * dx + dy * dy);
+  if (!Number.isFinite(len) || len <= 1e-6 || dropM / len < WATERFALL_SLOPE) return;
+  const midS = floorMod(p.originS + (ax + bx) * 0.5, circumferenceM);
+  const midU = p.originU + (ay + by) * 0.5;
+  if (
+    !Number.isFinite(midS) ||
+    !Number.isFinite(midU) ||
+    midS < sMin ||
+    midS >= sMax ||
+    midU < uMin ||
+    midU > uMax
+  ) {
+    return;
+  }
+  const halfWidthM = ((p.ha[k] as number) + (p.hb[k] as number)) * 0.5;
+  const avgDepth = ((p.da[k] as number) + (p.db[k] as number)) * 0.5;
+  const avgSpeed = ((p.va[k] as number) + (p.vb[k] as number)) * 0.5;
+  const dischargeM3s = 2 * halfWidthM * avgDepth * avgSpeed;
+  if (!Number.isFinite(halfWidthM) || !Number.isFinite(dischargeM3s)) return;
+  out.push({
+    absS: midS,
+    u: midU,
+    dropM,
+    dischargeM3s,
+    halfWidthM,
+    rimCascade: false,
+  });
+}
+
+function resolveCarveWaterfallCount(
+  p: ProvinceCarve,
+  circumferenceM: number,
+  sMin: number,
+  sMax: number,
+  uMin: number,
+  uMax: number,
+  out: WaterfallCandidate[],
+): number {
   if (
     !p ||
     !out ||
@@ -721,7 +768,7 @@ export function collectBlockWaterfalls(
     !Number.isFinite(p.originS) ||
     !Number.isFinite(p.originU)
   ) {
-    return;
+    return 0;
   }
   const count = Math.min(
     Math.floor(p.count),
@@ -739,45 +786,89 @@ export function collectBlockWaterfalls(
     p.va.length,
     p.vb.length,
   );
-  if (count <= 0) return;
+  return Math.max(0, count);
+}
+
+function collectBlockWaterfallsFromCountTs(
+  p: ProvinceCarve,
+  count: number,
+  circumferenceM: number,
+  sMin: number,
+  sMax: number,
+  uMin: number,
+  uMax: number,
+  out: WaterfallCandidate[],
+): void {
   for (let k = 0; k < count; k++) {
     if (((p.flags[k] as number) & SEG_DRY) !== 0) continue;
     const dropM = (p.sa[k] as number) - (p.sb[k] as number);
     if (!Number.isFinite(dropM) || dropM < WATERFALL_DROP_M) continue;
-    const ax = p.ax[k] as number;
-    const ay = p.ay[k] as number;
-    const bx = p.bx[k] as number;
-    const by = p.by[k] as number;
-    const dx = bx - ax;
-    const dy = by - ay;
-    const len = Math.sqrt(dx * dx + dy * dy);
-    if (!Number.isFinite(len) || len <= 1e-6 || dropM / len < WATERFALL_SLOPE) continue;
-    const midS = floorMod(p.originS + (ax + bx) * 0.5, circumferenceM);
-    const midU = p.originU + (ay + by) * 0.5;
-    if (
-      !Number.isFinite(midS) ||
-      !Number.isFinite(midU) ||
-      midS < sMin ||
-      midS >= sMax ||
-      midU < uMin ||
-      midU > uMax
-    ) {
-      continue;
-    }
-    const halfWidthM = ((p.ha[k] as number) + (p.hb[k] as number)) * 0.5;
-    const avgDepth = ((p.da[k] as number) + (p.db[k] as number)) * 0.5;
-    const avgSpeed = ((p.va[k] as number) + (p.vb[k] as number)) * 0.5;
-    const dischargeM3s = 2 * halfWidthM * avgDepth * avgSpeed;
-    if (!Number.isFinite(halfWidthM) || !Number.isFinite(dischargeM3s)) continue;
-    out.push({
-      absS: midS,
-      u: midU,
-      dropM,
-      dischargeM3s,
-      halfWidthM,
-      rimCascade: false,
-    });
+    emitWaterfallSegmentIfValid(p, k, dropM, circumferenceM, sMin, sMax, uMin, uMax, out);
   }
+}
+
+/** Pure-TS waterfall collector reference matching `collectBlockWaterfalls` bit-for-bit. */
+export function collectBlockWaterfallsTs(
+  p: ProvinceCarve,
+  circumferenceM: number,
+  sMin: number,
+  sMax: number,
+  uMin: number,
+  uMax: number,
+  out: WaterfallCandidate[],
+): void {
+  const count = resolveCarveWaterfallCount(p, circumferenceM, sMin, sMax, uMin, uMax, out);
+  if (count <= 0) return;
+  collectBlockWaterfallsFromCountTs(p, count, circumferenceM, sMin, sMax, uMin, uMax, out);
+}
+
+/**
+ * Collect wet river/stream waterfall reaches (`dropM >= WATERFALL_DROP_M`, `slope >= WATERFALL_SLOPE`)
+ * from a prepared `ProvinceCarve` block whose midpoints lie inside `[sMin, sMax) x [uMin, uMax]`.
+ */
+export function collectBlockWaterfalls(
+  p: ProvinceCarve,
+  circumferenceM: number,
+  sMin: number,
+  sMax: number,
+  uMin: number,
+  uMax: number,
+  out: WaterfallCandidate[],
+): void {
+  const count = resolveCarveWaterfallCount(p, circumferenceM, sMin, sMax, uMin, uMax, out);
+  if (count <= 0) return;
+  if (
+    count >= PROBE_WATERFALL_WASM_MIN_SEGS &&
+    p.flags instanceof Uint8Array &&
+    p.sa instanceof Float64Array &&
+    p.sb instanceof Float64Array
+  ) {
+    const rt = getProbeWaterfallWasmRuntime();
+    if (rt !== null) {
+      const wasmFlags = rt.flags;
+      const wasmSa = rt.sa;
+      const wasmSb = rt.sb;
+      const outIdx = rt.outIdx;
+      for (let base = 0; base < count; base += PROBE_WATERFALL_CHUNK_SEGS) {
+        const end = Math.min(count, base + PROBE_WATERFALL_CHUNK_SEGS);
+        const chunkLen = end - base;
+        wasmFlags.set(
+          base === 0 && p.flags.length === chunkLen ? p.flags : p.flags.subarray(base, end),
+          0,
+        );
+        wasmSa.set(base === 0 && p.sa.length === chunkLen ? p.sa : p.sa.subarray(base, end), 0);
+        wasmSb.set(base === 0 && p.sb.length === chunkLen ? p.sb : p.sb.subarray(base, end), 0);
+        const hits = rt.filterWaterfallCandidates(chunkLen, SEG_DRY, WATERFALL_DROP_M);
+        for (let h = 0; h < hits; h++) {
+          const k = base + (outIdx[h] as number);
+          const dropM = (p.sa[k] as number) - (p.sb[k] as number);
+          emitWaterfallSegmentIfValid(p, k, dropM, circumferenceM, sMin, sMax, uMin, uMax, out);
+        }
+      }
+      return;
+    }
+  }
+  collectBlockWaterfallsFromCountTs(p, count, circumferenceM, sMin, sMax, uMin, uMax, out);
 }
 
 /**
