@@ -40,6 +40,24 @@ struct VOut {
 @group(0) @binding(2) var<storage, read> pools: array<SaltMirageInstance>;
 
 const SM_TAU: f32 = 6.28318530718;
+const SM_HDR_CAP: f32 = 0.30;
+
+fn clampSaltMirageHdr(rgb: vec3<f32>, cap: f32) -> vec3<f32> {
+  // Metal-3-fast-math-safe ordered-comparison guard: maps NaN/negative -> 0, +Inf -> safeCap,
+  // and scales high luminance uniformly to preserve silvery-azure mirage hue.
+  let safeCap = select(SM_HDR_CAP, clamp(cap, 0.0, SM_HDR_CAP), (cap >= 0.0) & (cap <= 1e20));
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let safeRgb = select(
+    select(vec3<f32>(0.0), vec3<f32>(safeCap), rgb > vec3<f32>(1e20)),
+    rgb,
+    ok,
+  );
+  let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
+  if (peak <= safeCap) {
+    return safeRgb;
+  }
+  return safeRgb * (safeCap / max(peak, 1e-5));
+}
 
 @vertex
 fn vs(
@@ -96,20 +114,29 @@ fn vs(
   let grazing = 1.0 - smoothstep(0.18, 0.72, abs(viewDir.z));
   let envGain = intensity * nearRecede * farFade * (0.35 + 0.65 * grazing);
 
-  let sunDot = max(0.0, dot(viewDir, sm.sunDir.xyz));
-  let sunGlint = sm.params.y * (0.25 + 0.75 * sunDot * sunDot);
-
   var out: VOut;
+  // Per-instance cull only (identical across all 6 quad vertices so no triangle is ever sheared).
+  if (!(intensity > 0.01) || !(intensity <= 1e20)) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    out.uvFadePhase = smvec4(smf16(0.0), smf16(0.0), smf16(0.0), smf16(0.0));
+    out.glintInfo = smvec4(smf16(0.0), smf16(0.0), smf16(0.0), smf16(0.0));
+    return out;
+  }
+
+  let sunDot = max(0.0, dot(viewDir, sm.sunDir.xyz));
+  let heatGain = clamp(sm.params.y, 0.0, 1.0);
+  let sunGlint = heatGain * (0.25 + 0.75 * sunDot * sunDot);
+
   out.pos = frame.viewProj * vec4<f32>(rel, 1.0);
   out.uvFadePhase = smvec4(
     smf16(u),
     smf16(v),
-    smf16(envGain),
-    smf16(phase01),
+    smf16(clamp(envGain, 0.0, 64.0)),
+    smf16(clamp(phase01, 0.0, 1.0)),
   );
   out.glintInfo = smvec4(
-    smf16(sunGlint),
-    smf16(distM * 0.002),
+    smf16(clamp(sunGlint, 0.0, 2.0)),
+    smf16(clamp(distM * 0.002, 0.0, 64.0)),
     smf16(0.0),
     smf16(0.0),
   );
@@ -129,7 +156,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let poolMask = 1.0 - smoothstep(0.24, 0.96, r2);
   let env = poolMask * envGain;
   if (env <= 0.01) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let phase = phase01 * SM_TAU;
@@ -141,18 +168,32 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let heatWave = smoothstep(0.18, 0.92, rippleA * 0.55 + rippleB * 0.45);
   let mirrorSheen = clamp((0.46 + 0.54 * heatWave) * env, 0.0, 1.0);
   if (mirrorSheen <= 0.015) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let alpha = clamp(mirrorSheen * 0.76, 0.0, 0.80);
-  let skyGain = smf16(0.32 + 0.68 * sm.params.z);
-  let azureBase = smvec3(sm.azureSkyColor.xyz) * skyGain;
-  let silverTop = smvec3(sm.silverSkyColor.xyz) * skyGain;
+  let skyLight = clamp(sm.params.z, 0.0, 1.0);
+  let skyGain = smf16(0.32 + 0.68 * skyLight);
+  let azureOk = (sm.azureSkyColor.xyz >= vec3<f32>(0.0)) & (sm.azureSkyColor.xyz <= vec3<f32>(1e20));
+  let silverOk =
+    (sm.silverSkyColor.xyz >= vec3<f32>(0.0)) & (sm.silverSkyColor.xyz <= vec3<f32>(1e20));
+  let safeAzure = select(
+    vec3<f32>(0.16, 0.32, 0.46),
+    clamp(sm.azureSkyColor.xyz, vec3<f32>(0.0), vec3<f32>(16.0)),
+    azureOk,
+  );
+  let safeSilver = select(
+    vec3<f32>(0.36, 0.42, 0.48),
+    clamp(sm.silverSkyColor.xyz, vec3<f32>(0.0), vec3<f32>(16.0)),
+    silverOk,
+  );
+  let azureBase = smvec3(safeAzure) * skyGain;
+  let silverTop = smvec3(safeSilver) * skyGain;
 
   let sheenMix = smf16(clamp(heatWave * 0.55 + sunGlint * 0.45, 0.0, 1.0));
   let rgb = mix(azureBase, silverTop, sheenMix);
 
-  // Premultiplied alpha with WCAG-calm HDR clamp (<= 0.30).
-  let premul = min(vec3<f32>(rgb) * alpha, vec3<f32>(sm.params.w));
+  // Premultiplied alpha with WCAG-calm hue-preserving HDR clamp (<= 0.30).
+  let premul = clampSaltMirageHdr(vec3<f32>(rgb) * alpha, sm.params.w);
   return vec4<f32>(premul, alpha);
 }
