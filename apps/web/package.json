@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests && vitest run --config vitest.copy.config.ts",
-    "flags:doc": "ARCWARD_WRITE_FLAGS_DOC=1 vitest run --project node src/skeleton/flags-doc.test.ts",
+    "flags:doc": "vitest run -u --project node src/skeleton/flags-doc.test.ts",
     "dev": "node dev/serve.ts",
     "wb": "node dev/serve.ts --wb",
     "build": "vite build"

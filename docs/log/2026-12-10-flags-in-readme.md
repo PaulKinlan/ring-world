@@ -11,7 +11,7 @@ Paul asked for all `?flags=` flags to be documented in the README.
   `PASS_DESCRIPTIONS` when that header says nothing useful) and `EXTRA_FLAGS` (names read
   directly, today only sim's `fly`). Defaults come from `resolveSkeletonDefaultFlags(new Set())`
   plus `defaultEnabled` flag files.
-- `apps/web/src/skeleton/flags-doc.test.ts` fails when the README block differs; fix with
+- `apps/web/src/skeleton/flags-doc.test.ts` holds the whole README as a vitest file snapshot, so it fails when the block differs; fix with
   `pnpm --filter @arcward/web flags:doc`. Since every flag change touches `apps/web`, the
   affected-only `pnpm check` runs it. Rows are sorted by name, so two pull requests adding
   different flags rarely touch the same lines.

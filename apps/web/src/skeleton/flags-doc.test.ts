@@ -1,7 +1,6 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { discoverPasses } from '@arcward/render';
 import { describe, expect, it } from 'vitest';
+import readme from '../../../../README.md?raw';
 import { allFlags } from './flags.ts';
 import {
   collectFlagRows,
@@ -14,20 +13,22 @@ import {
 } from './flags-doc.ts';
 import { resolveSkeletonDefaultFlags } from './wire.ts';
 
-const repo = resolve(import.meta.dirname, '../../../..');
-const readmePath = resolve(repo, 'README.md');
+/** Render pass sources keyed by folder name, for their header comments. */
+const passSources: Record<string, string> = Object.fromEntries(
+  Object.entries(
+    import.meta.glob<string>('../../../../packages/render/src/*/pass.ts', {
+      eager: true,
+      query: '?raw',
+      import: 'default',
+    }),
+  ).map(([path, src]) => [path.split('/').at(-2) ?? path, src]),
+);
 
 function buildBlock(): string {
   const passes = discoverPasses().flatMap((e) => {
     const flag = e.module.flag;
     if (typeof flag !== 'string') return [];
-    let source = '';
-    try {
-      source = readFileSync(resolve(repo, 'packages/render/src', e.id, 'pass.ts'), 'utf8');
-    } catch {
-      // A pass with no readable source still gets a row, without a description.
-    }
-    return [{ id: e.id, flag, summary: passSummary(source) }];
+    return [{ id: e.id, flag, summary: passSummary(passSources[e.id] ?? '') }];
   });
   const rows = collectFlagRows({
     files: allFlags(),
@@ -39,17 +40,11 @@ function buildBlock(): string {
 }
 
 describe('README flags table', () => {
-  it('matches the flags in the code (fix: pnpm --filter @arcward/web flags:doc)', () => {
-    const readme = readFileSync(readmePath, 'utf8');
-    const next = spliceFlagsDoc(readme, buildBlock());
-    if (process.env.ARCWARD_WRITE_FLAGS_DOC === '1') {
-      if (next !== readme) writeFileSync(readmePath, next);
-      return;
-    }
-    expect(
-      next === readme,
-      'README.md "All feature flags" is out of date: run `pnpm --filter @arcward/web flags:doc` and commit README.md',
-    ).toBe(true);
+  // A file snapshot of the whole README: fails when the generated block is out of date;
+  // `pnpm --filter @arcward/web flags:doc` (vitest -u on this file) rewrites it.
+  it('matches the flags in the code (fix: pnpm --filter @arcward/web flags:doc)', async () => {
+    expect(Object.keys(passSources).length).toBeGreaterThan(20);
+    await expect(spliceFlagsDoc(readme, buildBlock())).toMatchFileSnapshot('../../../../README.md');
   });
 });
 
