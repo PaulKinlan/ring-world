@@ -118,7 +118,21 @@ describe('scenic-tour Chromium HUD, takeover & teardown (?flags=scenic-tour)', (
     expect(ctrl.open).toBe(true);
     expect(bar?.hidden).toBe(false);
 
-    // Clean View hides root cleanly via CSS (`body:has(.aw-ui.aw-clean)`).
+    // Clean View hides root cleanly via CSS (html.aw-clean, body.aw-clean & body:has(.aw-ui.aw-clean))
+    // and blocks capture-phase Escape while Clean View or [aria-modal="true"] is active.
+    document.body.classList.add('aw-clean');
+    expect(getComputedStyle(root).display).toBe('none');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(ctrl.open).toBe(true);
+    document.body.classList.remove('aw-clean');
+
+    const ariaModal = document.createElement('div');
+    ariaModal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(ariaModal);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(ctrl.open).toBe(true);
+    ariaModal.remove();
+
     const cleanMarker = document.createElement('div');
     cleanMarker.className = 'aw-ui aw-clean';
     document.body.appendChild(cleanMarker);

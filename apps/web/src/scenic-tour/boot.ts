@@ -90,7 +90,14 @@ export function isSharedWorldPath(pathname: string | null | undefined): boolean 
 }
 
 function isCleanViewActive(doc: Document | undefined): boolean {
-  if (!doc || typeof doc.querySelector !== 'function') return false;
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Minimal DOM stubs may throw on classList access.
+  }
+  if (typeof doc.querySelector !== 'function') return false;
   try {
     return doc.querySelector('.aw-ui.aw-clean') != null;
   } catch {
@@ -98,18 +105,64 @@ function isCleanViewActive(doc: Document | undefined): boolean {
   }
 }
 
+function hasOpenModalOrAriaDialog(doc: Document | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+  } catch {
+    // Ignore errors from incomplete test Document mocks.
+  }
+  if (typeof doc.querySelector !== 'function') return false;
+  try {
+    return doc.querySelector('[aria-modal="true"]:not([hidden])') !== null;
+  } catch {
+    return false;
+  }
+}
+
+function isEditableRoleElement(target: EventTarget | null | undefined): boolean {
+  if (!target || typeof (target as Element).getAttribute !== 'function') return false;
+  try {
+    const role = (target as Element).getAttribute('role')?.toLowerCase();
+    return role === 'textbox' || role === 'searchbox' || role === 'combobox';
+  } catch {
+    return false;
+  }
+}
+
+function isAnyEditableTarget(e: KeyboardEvent, doc?: Document): boolean {
+  if (isEditableKeyTarget(e.target) || isEditableRoleElement(e.target)) return true;
+  try {
+    const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
+    if (composed && (isEditableKeyTarget(composed) || isEditableRoleElement(composed))) {
+      return true;
+    }
+  } catch {
+    // Ignore errors on synthetic events without full composedPath support.
+  }
+  try {
+    const activeEl = doc?.activeElement;
+    if (activeEl && (isEditableKeyTarget(activeEl) || isEditableRoleElement(activeEl))) {
+      return true;
+    }
+  } catch {
+    // Ignore errors on minimal Document mocks.
+  }
+  return false;
+}
+
 export function shouldToggleScenicTourKey(e: KeyboardEvent, doc?: Document): boolean {
-  if (e.repeat || e.isComposing) return false;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return false;
   if (e.code !== SCENIC_TOUR_HOTKEY_CODE) return false;
-  if (isEditableKeyTarget(e.target)) return false;
-  if (doc && (hasOpenModalDialog(doc) || isCleanViewActive(doc))) return false;
+  if (isAnyEditableTarget(e, doc)) return false;
+  if (doc && (hasOpenModalOrAriaDialog(doc) || isCleanViewActive(doc))) return false;
   return true;
 }
 
 export function isPlayerTakeoverKey(e: KeyboardEvent): boolean {
-  if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return false;
-  if (isEditableKeyTarget(e.target)) return false;
+  if (e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey) return false;
+  if (isEditableKeyTarget(e.target) || isEditableRoleElement(e.target)) return false;
   return TAKEOVER_CODES.has(e.code);
 }
 
@@ -163,6 +216,8 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
 body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-st-root {
   bottom: 204px;
 }
+html.aw-clean .aw-st-root,
+body.aw-clean .aw-st-root,
 body:has(.aw-ui.aw-clean) .aw-st-root {
   display: none;
 }
@@ -349,15 +404,34 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
     background: ButtonFace;
     color: ButtonText;
   }
+  .aw-st-btn:disabled,
+  .aw-st-btn:disabled:hover,
+  .aw-st-copy-btn:disabled,
+  .aw-st-copy-btn:disabled:hover,
+  .aw-st-pace-btn:disabled,
+  .aw-st-pace-btn:disabled:hover,
+  .aw-st-alt-btn:disabled,
+  .aw-st-alt-btn:disabled:hover {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-st-btn[aria-pressed="true"],
   .aw-st-btn[aria-pressed="true"]:hover,
+  .aw-st-btn[aria-pressed="true"]:focus-visible,
   .aw-st-pace-btn[aria-pressed="true"],
   .aw-st-pace-btn[aria-pressed="true"]:hover,
+  .aw-st-pace-btn[aria-pressed="true"]:focus-visible,
   .aw-st-alt-btn[aria-pressed="true"],
-  .aw-st-alt-btn[aria-pressed="true"]:hover {
+  .aw-st-alt-btn[aria-pressed="true"]:hover,
+  .aw-st-alt-btn[aria-pressed="true"]:focus-visible {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-st-label {
+    color: inherit;
   }
   .aw-st-pill:focus-visible,
   .aw-st-btn:focus-visible,
@@ -640,9 +714,18 @@ export function attachScenicTour(
   // Capture-phase keyboard handler: handles Escape close, Alt+Shift+U toggle, and instant WASD take-over.
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
-    if (e.key === 'Escape' && open) {
-      if (e.defaultPrevented || e.repeat || e.isComposing) return;
-      if (isEditableKeyTarget(e.target) || (doc && hasOpenModalDialog(doc))) return;
+    if (
+      (e.key === 'Escape' || e.code === 'Escape') &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      open
+    ) {
+      if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+      if (isAnyEditableTarget(e, doc) || hasOpenModalOrAriaDialog(doc) || isCleanViewActive(doc)) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       controller.setOpen(false);
