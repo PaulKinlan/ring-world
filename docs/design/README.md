@@ -44,6 +44,7 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [35-water.md](35-water.md) | Rivers, lakes, seas and waterfalls; where water goes on a ring; water that moves when players dig; how water is drawn |
 | [36-oneill-cylinders.md](36-oneill-cylinders.md) | Parametric closed O'Neill cylinders (`ends`, `bands`), presets, and URL overrides |
 | [37-mcp-webmcp-and-shared-worlds.md](37-mcp-webmcp-and-shared-worlds.md) | MCP & WebMCP agent explorers, dual-channel perception, autopilot, Level-5 2,048 m sharding, and 3-phase shared worlds |
+| [38-chrome-capabilities.md](38-chrome-capabilities.md) | Progressive Chrome platform capabilities roadmap: Crash Reporting & LoAF, scheduling/WebGPU, modern CSS HUD & a11y, immersion/WebCodecs, and Built-in AI/WebMCP |
 
 ## The design in one page
 
