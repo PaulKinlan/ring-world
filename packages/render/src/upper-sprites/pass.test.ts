@@ -4,6 +4,7 @@ import type { RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
   createUpperSpritesScratch,
@@ -11,6 +12,7 @@ import {
   upperSpritesWindowMask,
 } from './model.ts';
 import {
+  buildUpperSpritesShaderWgsl,
   createUpperSpritesPass,
   flag,
   UPPER_SPRITES_SHADER_F16_WGSL,
@@ -340,15 +342,146 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
 
       // Fast horizon & Option B barrel early-outs appear strictly BEFORE textureLoad(depthTex).
       const depthIdx = code.indexOf('textureLoad(depthTex');
+      const optBRayZIdx = code.indexOf('ray.z < 0.04 || ray.z > 0.78');
       const winMaskIdx = code.indexOf('us_oneill_window_mask(ray)');
       const bandCheckIdx = code.indexOf('ray.z < us.band.x || ray.z > us.band.y');
+      expect(src).toContain('override US_HW_DEPTH: bool = false;');
       expect(depthIdx).toBeGreaterThan(0);
+      expect(optBRayZIdx).toBeGreaterThan(0);
       expect(winMaskIdx).toBeGreaterThan(0);
       expect(bandCheckIdx).toBeGreaterThan(0);
+      expect(optBRayZIdx).toBeLessThan(winMaskIdx);
       expect(winMaskIdx).toBeLessThan(depthIdx);
       expect(bandCheckIdx).toBeLessThan(depthIdx);
     }
+    expect(buildUpperSpritesShaderWgsl(false)).toBe(UPPER_SPRITES_SHADER_WGSL);
+    expect(buildUpperSpritesShaderWgsl(true)).toBe(UPPER_SPRITES_SHADER_F16_WGSL);
     expect(UPPER_SPRITES_SHADER_F16_WGSL).toContain('enable f16;');
+  });
+
+  it('specializes US_HW_DEPTH pipelines, binds depth to vertex+fragment, applies 5-arg dynres viewport, and guards missing/partial contexts', async () => {
+    const capturedBgls: GPUBindGroupLayoutDescriptor[] = [];
+    const capturedPipes: Array<{ tag: string; desc: GPURenderPipelineDescriptor }> = [];
+    const viewports: number[][] = [];
+    const draws: Array<{ tag: string; verts: number; instances: number }> = [];
+    let writes = 0;
+
+    const makeEnc = (tag: string) =>
+      ({
+        setViewport(x: number, y: number, w: number, h: number, d0: number, d1: number) {
+          viewports.push([x, y, w, h, d0, d1]);
+        },
+        setScissorRect() {},
+        setPipeline() {},
+        setBindGroup() {},
+        draw(verts: number, instances = 1) {
+          draws.push({ tag, verts, instances });
+        },
+        end() {},
+      }) as unknown as GPURenderPassEncoder;
+
+    const device = {
+      features: { has: (f: string) => f === 'shader-f16' },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+        capturedBgls.push(desc);
+        return {};
+      },
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        const tag = desc.depthStencil ? 'ro-depth' : 'depthless';
+        capturedPipes.push({ tag, desc });
+        return { tag };
+      },
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => writes++ },
+    } as unknown as GPUDevice;
+
+    const pass = createUpperSpritesPass({ reducedMotion: true });
+    await pass.init(device);
+    expect(pass.usingF16).toBe(true);
+    expect(capturedBgls[0]?.entries).toHaveLength(3);
+    expect(capturedBgls[0]?.entries?.[2]?.visibility).toBe(0x3);
+
+    const dlessPipe = capturedPipes.find((p) => p.tag === 'depthless');
+    const roPipe = capturedPipes.find((p) => p.tag === 'ro-depth');
+    expect(dlessPipe?.desc.vertex.constants).toEqual({ US_HW_DEPTH: 0 });
+    expect(roPipe?.desc.vertex.constants).toEqual({ US_HW_DEPTH: 1 });
+    expect(roPipe?.desc.depthStencil?.depthWriteEnabled).toBe(false);
+    expect(roPipe?.desc.depthStencil?.depthCompare).toBe('greater-equal');
+
+    const ring = openRingSpec();
+    const view = nightView();
+    pass.setRing(ring);
+    pass.setDebugOverride({ sunElevRad: -0.3, stormAzimuthRad: 0, timeS: 100 });
+
+    const baseCtx = (extra: Partial<HifiFrameContext> = {}): HifiFrameContext =>
+      ({
+        ring,
+        view,
+        width: 1920,
+        height: 1080,
+        timeS: 100,
+        dtS: 1 / 60,
+        quality: 'high',
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        encoder: { beginRenderPass: () => makeEnc('standalone') } as unknown as GPUCommandEncoder,
+        ...extra,
+      }) as HifiFrameContext;
+
+    // Coalesced ro-depth with dynres internal target (no standalone colorView or beginRenderPass needed).
+    pass.encode(
+      baseCtx({
+        colorView: undefined as unknown as GPUTextureView,
+        encoder: {} as unknown as GPUCommandEncoder,
+        targets: { internalWidth: 960, internalHeight: 540 } as HifiFrameContext['targets'],
+        sharedColorPass: { encoder: makeEnc('ro-shared'), hasDepth: true, hasReadOnlyDepth: true },
+      }),
+    );
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(draws.at(-1)).toEqual({ tag: 'ro-shared', verts: 6, instances: 1 });
+    expect(viewports.at(-1)).toEqual([0, 0, 960, 540, 0, 1]);
+
+    // Standalone fallback uses 5-arg viewport fallback to ctx.width/ctx.height on invalid internalWidth.
+    pass.encode(
+      baseCtx({
+        targets: { internalWidth: Number.NaN, internalHeight: 0 } as HifiFrameContext['targets'],
+      }),
+    );
+    expect(pass.lastCoalesced).toBe(false);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(draws.at(-1)).toEqual({ tag: 'standalone', verts: 6, instances: 1 });
+    expect(viewports.at(-1)).toEqual([0, 0, 1920, 1080, 0, 1]);
+
+    // Partial context guards (missing frameUniforms or non-coalesced missing beginRenderPass): 0 writes/draws.
+    const wBefore = writes;
+    const dBefore = draws.length;
+    pass.encode(baseCtx({ frameUniforms: undefined as unknown as GPUBuffer }));
+    pass.encode(baseCtx({ encoder: {} as unknown as GPUCommandEncoder }));
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writes).toBe(wBefore);
+    expect(draws.length).toBe(dBefore);
+
+    // Mid-init destroy() cancels cleanly before setting readOnlyDepth pipeline.
+    let resolveAsync!: () => void;
+    const slowDevice = {
+      ...device,
+      createRenderPipelineAsync: () =>
+        new Promise((res) => {
+          resolveAsync = () => res({});
+        }),
+    } as unknown as GPUDevice;
+    const slowInit = pass.init(slowDevice);
+    pass.destroy();
+    resolveAsync();
+    await slowInit;
+    pass.encode(baseCtx());
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(pass.lastDrawCalls).toBe(0);
   });
 
   it('meets the CPU uniform packing budget (<= 0.05 ms real, 10x CI cap 0.50 ms)', async () => {

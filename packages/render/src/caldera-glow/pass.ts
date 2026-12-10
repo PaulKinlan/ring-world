@@ -293,24 +293,25 @@ export class CalderaGlowPass implements RenderPass {
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const isCoalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
       !uniformBuffer ||
       !storageBuffer ||
+      !this.#layout ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!isCoalesced &&
+        (!ctx.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
-
-    const hifiCtx = ctx as HifiFrameContext;
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -378,8 +379,7 @@ export class CalderaGlowPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (isCoalesced && shared) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);

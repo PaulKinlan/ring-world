@@ -1,10 +1,10 @@
 // Auto-discovered Nocturnal Mesospheric Red Sprites & Blue Jets render pass
 // (`?flags=upper-sprites`, unused order 398 = PASS_ORDER.clouds + 88).
-// Coalesces cleanly into depthless & `hasReadOnlyDepth` `ctx.sharedColorPass` via
-// `createSharedColorPipelines`/`resolveSharedColorPipeline`, with dynres-safe `internalWidth`/`internalHeight`,
-// automatic `shader-f16` + `f32` fallback, fast horizon & Option B barrel window early-outs before depth load,
-// reversed-Z open-sky depth gate, WCAG 2.3.1 calm slow bloom (<= 0.22 Hz), strict 0-draw skips,
-// zero per-frame allocations, and exact 0-byte `reducedMotion` freeze.
+// Coalesces cleanly into depthless (`US_HW_DEPTH = 0`) & `hasReadOnlyDepth` (`US_HW_DEPTH = 1`,
+// `depthCompare: 'greater-equal'`) `ctx.sharedColorPass` via `resolveSharedColorPipeline`,
+// with dynres-safe 5-arg `applySharedColorViewport`, automatic `shader-f16` + `f32` fallback,
+// tight vertical elevation quad + Option B early-outs, WCAG 2.3.1 calm slow bloom (<= 0.22 Hz),
+// strict 0-draw skips, zero per-frame allocations, and exact 0-byte `reducedMotion` freeze.
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -14,11 +14,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import { createUpperSpritesScratch, packUpperSpritesInto } from './model.ts';
 import {
@@ -46,19 +45,20 @@ export { UPPER_SPRITES_PASS_ORDER };
 const F32_ALIAS_WGSL = 'alias us_f = f32;\nalias us_vec3 = vec3<f32>;';
 const F16_ALIAS_WGSL = 'enable f16;\nalias us_f = f16;\nalias us_vec3 = vec3<f16>;';
 
+/** Builds `UpperSpritesPass` WGSL source with optional `shader-f16` precision aliases. */
+export function buildUpperSpritesShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? F16_ALIAS_WGSL : F32_ALIAS_WGSL,
+    FRAME_UNIFORMS_WGSL,
+    upperSpritesBodyWgsl,
+  );
+}
+
 /** Full composed `f32` WGSL source for `UpperSpritesPass`. */
-export const UPPER_SPRITES_SHADER_WGSL = composeWgsl(
-  F32_ALIAS_WGSL,
-  FRAME_UNIFORMS_WGSL,
-  upperSpritesBodyWgsl,
-);
+export const UPPER_SPRITES_SHADER_WGSL = buildUpperSpritesShaderWgsl(false);
 
 /** Full composed `shader-f16` WGSL source for `UpperSpritesPass`. */
-export const UPPER_SPRITES_SHADER_F16_WGSL = composeWgsl(
-  F16_ALIAS_WGSL,
-  FRAME_UNIFORMS_WGSL,
-  upperSpritesBodyWgsl,
-);
+export const UPPER_SPRITES_SHADER_F16_WGSL = buildUpperSpritesShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   if (!resource) return;
@@ -160,37 +160,50 @@ export class UpperSpritesPass implements RenderPass {
           },
           {
             binding: 2,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
-      const baseDesc: GPURenderPipelineDescriptor = {
-        label: 'upper-sprites',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs_main' },
-        fragment: {
-          module,
-          entryPoint: 'fs_main',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const fragTargets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
         },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      };
+      ];
+      const createPipe = (desc: GPURenderPipelineDescriptor) =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
 
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+      const depthless = await createPipe({
+        label: 'upper-sprites',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 0 } },
+        fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      });
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
+
+      const readOnlyDepth = await createPipe({
+        label: 'upper-sprites (ro-depth)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 1 } },
+        fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      });
+      if (this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -202,8 +215,8 @@ export class UpperSpritesPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
     } catch (err) {
@@ -227,16 +240,23 @@ export class UpperSpritesPass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const sharedPipe = pipeline
+      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
+      : null;
+    const isCoalesced = Boolean(shared?.encoder && sharedPipe);
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
       !paramsBuffer ||
+      !this.#layout ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      !ctx.frameUniforms ||
+      (!isCoalesced && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       this.lastHabitatMode = null;
@@ -244,7 +264,6 @@ export class UpperSpritesPass implements RenderPass {
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -289,9 +308,6 @@ export class UpperSpritesPass implements RenderPass {
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'upper-sprites',
         layout: this.#layout,
@@ -305,13 +321,11 @@ export class UpperSpritesPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+    if (isCoalesced && shared && sharedPipe) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3, 1);
+      shared.encoder.draw(6, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
       return;
@@ -321,14 +335,17 @@ export class UpperSpritesPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, w, h);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3, 1);
+      rp.draw(6, 1);
       this.lastDrawCalls = 1;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 

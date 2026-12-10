@@ -3,7 +3,7 @@
 // Coalesces directly into any depth-attached `ctx.sharedColorPass` using HiFi-TAA-safe
 // `applySharedColorViewport(shared.encoder, targets?.internalWidth, targets?.internalHeight, ctx.width, ctx.height)`,
 // `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, `shader-f16` + `f32` fallback,
-// warm-frame 0-probe concentric gorge cell cache, zero per-frame allocations, and strict 0-draw skips.
+// zero-alpha early return, warm-frame 0-probe concentric gorge cell cache, zero per-frame allocations, and strict 0-draw skips.
 import {
   absS,
   FRAME_UNIFORMS_WGSL,
@@ -349,6 +349,8 @@ export class GorgeSpraybowsPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const instanceBuf = this.#instanceBuffer;
+    const shared = ctx?.sharedColorPass;
+    const isCoalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       !device ||
       !pipeline ||
@@ -356,10 +358,9 @@ export class GorgeSpraybowsPass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!isCoalesced &&
+        (!ctx.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized', false, 0);
       return;
@@ -468,7 +469,7 @@ export class GorgeSpraybowsPass implements RenderPass {
     u[14] = farFadeM;
     u[15] = altFade;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
+    device.queue.writeBuffer(uniformBuf, 0, u.buffer, u.byteOffset, GORGE_SPRAYBOWS_UNIFORM_BYTES);
     device.queue.writeBuffer(
       instanceBuf,
       0,
@@ -490,8 +491,7 @@ export class GorgeSpraybowsPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (isCoalesced && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,

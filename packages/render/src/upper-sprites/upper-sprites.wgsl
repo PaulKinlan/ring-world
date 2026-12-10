@@ -1,10 +1,16 @@
 // Nocturnal Mesospheric Red Sprites & Blue Jets fragment pass (?flags=upper-sprites).
+// - Tight analytic vertical elevation quad + hardware reversed-Z depth test (`US_HW_DEPTH`)
+//   culls out-of-band & terrain-occluded fragments before `fs_main`.
 // - Fast horizon-band (open-ring) & analytic O(1) O'Neill Option B barrel Window Strip early-outs
-//   strictly BEFORE `textureLoad(depthTex)`.
+//   strictly BEFORE `textureLoad(depthTex)` on the `US_HW_DEPTH = false` fallback path.
 // - Strictly open-sky reversed-Z depth gate (`sceneDepth > 1e-6` discarded) for zero foreground bleed.
 // - WCAG 2.3.1 calm slow bloom-and-fade envelope (<= 0.22 Hz cycle, never strobing, <= 0.26 HDR cap).
 // - Exact 0-byte `reducedMotion` freeze into a calm static crimson-violet tendril & sapphire plume.
 // - Dual `shader-f16` (`us_f`/`us_vec3`) + `f32`, zero `pow()`, zero derivatives, all `smoothstep(lo < hi)`.
+
+// Set to true on read-only-depth `sharedColorPass` pipelines where `depthCompare: 'greater-equal'`
+// rejects foreground terrain (`sceneDepth > 1e-6`) in HW Early-Z without per-pixel `textureLoad`.
+override US_HW_DEPTH: bool = false;
 
 struct UpperSpritesParams {
   camFwd: vec4<f32>,      // xyz, tanHalfY
@@ -27,13 +33,68 @@ struct VsOut {
   @location(0) uv: vec2<f32>,
 };
 
+fn us_ndc_y_for_z(
+  fz: f32,
+  uz: f32,
+  uz2: f32,
+  tanY: f32,
+  xSqPlus1: f32,
+  targetZ: f32,
+) -> f32 {
+  let a = uz2 - targetZ * targetZ;
+  let bHalf = fz * uz;
+  let c = fz * fz - targetZ * targetZ * xSqPlus1;
+  let disc = bHalf * bHalf - a * c;
+  if (disc <= 0.0) {
+    return select(-1.0, 1.0, fz <= 0.0);
+  }
+  return clamp((-bHalf + sqrt(disc)) / (a * max(tanY, 1e-4)), -1.0, 1.0);
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
-  let x = f32(i32(vid & 1u) * 4 - 1);
-  let y = f32(i32((vid >> 1u) & 1u) * 4 - 1);
+  let depthDims = textureDimensions(depthTex, 0);
+  let hwZ = select(1e-6, 2.0, (depthDims.x | depthDims.y) == 0u);
+
+  var ndcYLo: f32 = -1.0;
+  var ndcYHi: f32 = 1.0;
+  let uz = us.camUp.z;
+  if (abs(us.camRight.z) <= 1e-4 && uz > 0.02) {
+    let fz = us.camFwd.z;
+    let tanY = us.camFwd.w;
+    let tanX = us.camRight.w;
+    let uz2 = uz * uz;
+    let zLo = select(us.band.x, 0.04, us.habitat.x > 0.5);
+    let zHi = select(us.band.y, 0.78, us.habitat.x > 0.5);
+    let pad = 2.0 * us.band.w;
+    if (uz2 > zLo * zLo + 1e-4) {
+      let yLo = us_ndc_y_for_z(fz, uz, uz2, tanY, 1.0, zLo);
+      ndcYLo = max(yLo - pad, -1.0);
+    }
+    if (uz2 > zHi * zHi + 1e-4) {
+      let yHi = us_ndc_y_for_z(fz, uz, uz2, tanY, 1.0 + tanX * tanX, zHi);
+      ndcYHi = min(yHi + pad, 1.0);
+    }
+    if (ndcYLo >= ndcYHi) {
+      ndcYLo = -1.0;
+      ndcYHi = -1.0;
+    }
+  }
+
+  var qx: f32 = -1.0;
+  var qy: f32 = ndcYLo;
+  switch vid {
+    case 0u: { qx = -1.0; qy = ndcYLo; }
+    case 1u: { qx =  1.0; qy = ndcYLo; }
+    case 2u: { qx =  1.0; qy = ndcYHi; }
+    case 3u: { qx = -1.0; qy = ndcYLo; }
+    case 4u: { qx =  1.0; qy = ndcYHi; }
+    default: { qx = -1.0; qy = ndcYHi; }
+  }
+
   var out: VsOut;
-  out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+  out.pos = vec4<f32>(qx, qy, select(0.0, hwZ, US_HW_DEPTH), 1.0);
+  out.uv = vec2<f32>(qx * 0.5 + 0.5, 0.5 - qy * 0.5);
   return out;
 }
 
@@ -185,14 +246,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   // Fast early-outs strictly BEFORE `textureLoad(depthTex)`.
   if (isOptionB) {
+    // Skip O'Neill cylinder intersection completely outside the vertical sky elevation window.
+    if (ray.z < 0.04 || ray.z > 0.78) {
+      return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
     habitatMask = us_oneill_window_mask(ray);
     if (habitatMask <= 0.0) {
       return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     // Map upper sky elevation seen through the Option B barrel Window Strip cleanly into the sprite band.
-    if (ray.z < 0.04 || ray.z > 0.78) {
-      return vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    }
     elevZ = 0.04 + (ray.z - 0.04) * (0.38 / 0.74);
   } else {
     if (ray.z < us.band.x || ray.z > us.band.y) {
@@ -206,14 +268,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   // Strictly open-sky reversed-Z depth gate (`sceneDepth > 1e-6` means foreground terrain/geometry -> 0 bleed).
-  let dims = textureDimensions(depthTex);
-  let pix = vec2<i32>(
-    clamp(i32(in.pos.x), 0, max(i32(dims.x) - 1, 0)),
-    clamp(i32(in.pos.y), 0, max(i32(dims.y) - 1, 0)),
-  );
-  let sceneDepth = textureLoad(depthTex, pix, 0);
-  if (sceneDepth > 1e-6) {
-    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  if (!US_HW_DEPTH) {
+    let dims = textureDimensions(depthTex);
+    let pix = vec2<i32>(
+      clamp(i32(in.pos.x), 0, max(i32(dims.x) - 1, 0)),
+      clamp(i32(in.pos.y), 0, max(i32(dims.y) - 1, 0)),
+    );
+    let sceneDepth = textureLoad(depthTex, pix, 0);
+    if (sceneDepth > 1e-6) {
+      return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
   }
 
   let invHLen = inverseSqrt(hLenSq);

@@ -1,8 +1,10 @@
 // Sunlit gorge & cascade mist spray-bows shader (`?flags=gorge-spraybows`).
 // Single instanced vertical billboard draw (`draw(6, visible)`), exact `cylinderCamRelPos`,
 // algebraic 6-band pastel spectral arc with shimmering cascade mist veil (zero power calls,
-// zero screen-space derivatives, strict `smoothstep(lo < hi)` ordering), premultiplied alpha
-// WCAG-calm `<= 0.34` HDR cap, and exact `0`-px `reducedMotion` freeze when `animTimeS == 0`.
+// zero screen-space derivatives, zero alpha-kill, strict `smoothstep(lo < hi)` ordering),
+// premultiplied alpha WCAG-calm `<= 0.34` HDR cap, and exact `0`-px `reducedMotion` freeze.
+
+const GS_TWO_PI: f32 = 6.28318530718;
 
 struct GorgeSpraybowsUniforms {
   // (camRightS, camRightU, animTimeS, hdrCap)
@@ -30,10 +32,18 @@ struct GorgeSpraybowInstance {
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
-  // (u in [-1, 1], v in [0, 1], distFade, arcTilt)
+  // (u in [-1, 1], v in [0, 1], arcTilt, hdrCap)
   @location(0) uvFade: gsvec4,
-  // (intensity, phase01, shimmerFreq, seed01)
-  @location(1) attrib: gsvec4,
+  // (effAlphaScale, shimmerFreq, phase1Tau, phase2Tau)
+  @location(1) @interpolate(flat) attrib: vec4<f32>,
+  // Pre-shaded ambient mist color (including brightness gain)
+  @location(2) @interpolate(flat) mistStar: gsvec3,
+  // Star color multiplied by brightness gain
+  @location(3) @interpolate(flat) starBright: gsvec3,
+}
+
+fn gsWrapTau(rad: f32) -> f32 {
+  return rad - floor(rad / GS_TWO_PI) * GS_TWO_PI;
 }
 
 @vertex
@@ -42,6 +52,27 @@ fn vsMain(
   @builtin(instance_index) iid: u32,
 ) -> VsOut {
   let inst = instances[iid];
+
+  let horizDist = length(vec2<f32>(inst.posSpan.x, inst.posSpan.y));
+  let farFadeM = max(140.0, u.params.z);
+  let nearFade = smoothstep(3.0, 15.0, horizDist);
+  let farFade = 1.0 - smoothstep(farFadeM * 0.62, farFadeM, horizDist);
+  let distFade = nearFade * farFade * u.params.w;
+
+  let sunVis = clamp(u.sunDirVis.w, 0.0, 1.0);
+  let sunElev = clamp(u.sunDirVis.z, 0.0, 1.0);
+  let sunGain = sunVis * smoothstep(0.05, 0.28, sunElev);
+  let effAlphaScale = inst.attrib.x * distFade * (0.45 + 0.55 * sunGain) * 0.54;
+
+  var out: VsOut;
+  if (effAlphaScale <= 0.002) {
+    out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.uvFade = gsvec4(gsf16(0.0));
+    out.attrib = vec4<f32>(0.0);
+    out.mistStar = gsvec3(gsf16(0.0));
+    out.starBright = gsvec3(gsf16(0.0));
+    return out;
+  }
 
   // Two-triangle vertical billboard quad: u in [-1, 1], v in [0, 1].
   var qx: f32 = -1.0;
@@ -60,62 +91,46 @@ fn vsMain(
   let camRightS = u.camBasis.x;
   let camRightU = u.camBasis.y;
   let t = u.camBasis.z;
-  let driftS = inst.shape.y;
-  let driftU = inst.shape.z;
 
   // Gentle spray-cloud breathing drift (strictly 0 when t == 0 for exact reducedMotion freeze).
-  let breathe = 1.6 * sin(t * 0.45 + inst.attrib.y * 6.2831853) * qv;
-  let deltaS = inst.posSpan.x + qx * halfW * camRightS + driftS * breathe;
-  let deltaU = inst.posSpan.y + qx * halfW * camRightU + driftU * breathe;
-  let zM = inst.posSpan.z + qv * heightM;
+  let breathe = 1.6 * sin(t * 0.45 + inst.attrib.y * GS_TWO_PI) * qv;
+  let deltaS = inst.posSpan.x + qx * halfW * camRightS + inst.shape.y * breathe;
+  let deltaU = inst.posSpan.y + qx * halfW * camRightU + inst.shape.z * breathe;
+  let camRel = cylinderCamRelPos(deltaS, deltaU, inst.posSpan.z + qv * heightM, u.params.x, u.params.y);
 
-  let camZ = u.params.x;
-  let ringR = u.params.y;
-  let camRel = cylinderCamRelPos(deltaS, deltaU, zM, camZ, ringR);
+  let drift = t * 0.65;
+  let phase1 = gsWrapTau(inst.attrib.y * GS_TWO_PI - drift);
+  let phase2 = gsWrapTau(inst.attrib.w * GS_TWO_PI - drift * 1.45);
+  let brightScale = 0.36 + 0.28 * sunGain;
+  let skyLight = clamp(u.skyStar.x, 0.12, 1.35);
 
-  let horizDist = length(vec2<f32>(inst.posSpan.x, inst.posSpan.y));
-  let farFadeM = max(140.0, u.params.z);
-  let nearFade = smoothstep(3.0, 15.0, horizDist);
-  let farFade = 1.0 - smoothstep(farFadeM * 0.62, farFadeM, horizDist);
-  let distFade = nearFade * farFade * u.params.w;
-
-  var out: VsOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.uvFade = gsvec4(
     gsf16(qx),
     gsf16(qv),
-    gsf16(distFade),
     gsf16(inst.shape.w),
+    gsf16(u.camBasis.w),
   );
-  out.attrib = gsvec4(
-    gsf16(inst.attrib.x),
-    gsf16(inst.attrib.y),
-    gsf16(inst.attrib.z),
-    gsf16(inst.attrib.w),
-  );
+  out.attrib = vec4<f32>(effAlphaScale, inst.attrib.z, phase1, phase2);
+  out.mistStar = gsvec3(vec3<f32>(0.68, 0.80, 0.88) * clamp(skyLight, 0.25, 1.1) * brightScale);
+  out.starBright = gsvec3(u.skyStar.yzw * brightScale);
   return out;
 }
 
 // Algebraic 6-band pastel spectral curve (`band in [0, 1]`: violet -> cyan -> mint -> gold -> amber -> rose).
-fn pastelSpectrum6(band: f32) -> vec3<f32> {
-  let c0 = vec3<f32>(0.54, 0.44, 0.88); // soft violet-indigo (inner)
-  let c1 = vec3<f32>(0.36, 0.72, 0.92); // sky cyan-blue
-  let c2 = vec3<f32>(0.42, 0.86, 0.66); // luminous emerald-mint
-  let c3 = vec3<f32>(0.94, 0.88, 0.44); // sunlit lemon-gold
-  let c4 = vec3<f32>(0.96, 0.66, 0.38); // warm peach-amber
-  let c5 = vec3<f32>(0.92, 0.44, 0.50); // outer coral-rose
+fn pastelSpectrum6(band: gsf16) -> gsvec3 {
+  let c0 = gsvec3(gsf16(0.54), gsf16(0.44), gsf16(0.88)); // soft violet-indigo (inner)
+  let c1 = gsvec3(gsf16(0.36), gsf16(0.72), gsf16(0.92)); // sky cyan-blue
+  let c2 = gsvec3(gsf16(0.42), gsf16(0.86), gsf16(0.66)); // luminous emerald-mint
+  let c3 = gsvec3(gsf16(0.94), gsf16(0.88), gsf16(0.44)); // sunlit lemon-gold
+  let c4 = gsvec3(gsf16(0.96), gsf16(0.66), gsf16(0.38)); // warm peach-amber
+  let c5 = gsvec3(gsf16(0.92), gsf16(0.44), gsf16(0.50)); // outer coral-rose
 
-  let t1 = smoothstep(0.0, 0.2, band);
-  let t2 = smoothstep(0.2, 0.4, band);
-  let t3 = smoothstep(0.4, 0.6, band);
-  let t4 = smoothstep(0.6, 0.8, band);
-  let t5 = smoothstep(0.8, 1.0, band);
-
-  var col = mix(c0, c1, t1);
-  col = mix(col, c2, t2);
-  col = mix(col, c3, t3);
-  col = mix(col, c4, t4);
-  col = mix(col, c5, t5);
+  var col = mix(c0, c1, smoothstep(gsf16(0.0), gsf16(0.2), band));
+  col = mix(col, c2, smoothstep(gsf16(0.2), gsf16(0.4), band));
+  col = mix(col, c3, smoothstep(gsf16(0.4), gsf16(0.6), band));
+  col = mix(col, c4, smoothstep(gsf16(0.6), gsf16(0.8), band));
+  col = mix(col, c5, smoothstep(gsf16(0.8), gsf16(1.0), band));
   return col;
 }
 
@@ -123,65 +138,56 @@ fn pastelSpectrum6(band: f32) -> vec3<f32> {
 fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let uCoord = f32(in.uvFade.x);
   let vCoord = f32(in.uvFade.y);
-  let distFade = f32(in.uvFade.z);
-  let arcTilt = f32(in.uvFade.w);
+  let arcTilt = f32(in.uvFade.z);
+  let effAlphaScale = in.attrib.x;
 
-  let intensity = f32(in.attrib.x);
-  let phaseTau = f32(in.attrib.y) * 6.2831853;
-  let shimmerFreq = f32(in.attrib.z);
-  let seedTau = f32(in.attrib.w) * 6.2831853;
-
-  let t = u.camBasis.z;
-  let hdrCap = u.camBasis.w;
-
-  // Curved spray-bow arc geometry centered near base of the mist billboard.
-  let uTilted = uCoord + (vCoord - 0.35) * arcTilt;
-  let vArc = vCoord * 1.08 - 0.04;
-  let r = length(vec2<f32>(uTilted * 0.96, vArc));
-
-  // Primary 6-band spectral ring (`r in [0.48, 0.86]`) + soft inner mist-shimmer supernumerary veil.
-  let bowInner = smoothstep(0.46, 0.56, r);
-  let bowOuter = 1.0 - smoothstep(0.76, 0.88, r);
-  let bowProfile = bowInner * bowOuter;
-  let band = clamp((r - 0.48) / 0.36, 0.0, 1.0);
-
-  // Delicate luminous mist veil suspended inside the bow arch (`r < 0.54`).
-  let innerVeil = (1.0 - smoothstep(0.24, 0.58, r)) * smoothstep(0.06, 0.34, vCoord);
-
-  // Convective waterfall mist shimmer waves (strictly frozen when t == 0).
-  let drift = t * 0.65;
-  let mist1 = 0.5 + 0.5 * sin(uTilted * 5.4 * shimmerFreq + vCoord * 6.2 - drift + phaseTau);
-  let mist2 = 0.5 + 0.5 * cos(uTilted * 8.2 * shimmerFreq - vCoord * 7.8 - drift * 1.45 + seedTau);
-  let shimmer = 0.56 + 0.44 * (0.6 * mist1 + 0.4 * mist2);
-
-  // Soft water-contact rise, top fade, and horizontal quad feathering.
+  // Soft water-contact rise, top fade, and horizontal quad feathering BEFORE arc math or trig.
   let baseFade = smoothstep(0.0, 0.16, vCoord);
   let topFade = 1.0 - smoothstep(0.78, 1.0, vCoord);
   let edgeFade = 1.0 - smoothstep(0.68, 1.0, abs(uCoord));
-  let envelope = baseFade * topFade * edgeFade;
-
-  let bowWeight = bowProfile * shimmer * envelope;
-  let veilWeight = innerVeil * shimmer * envelope * 0.36;
-  let totalShape = max(bowWeight, veilWeight);
-
-  let sunVis = clamp(u.sunDirVis.w, 0.0, 1.0);
-  let sunElev = clamp(u.sunDirVis.z, 0.0, 1.0);
-  let sunGain = sunVis * smoothstep(0.05, 0.28, sunElev);
-  let alpha = clamp(totalShape * intensity * distFade * (0.45 + 0.55 * sunGain) * 0.54, 0.0, 0.52);
-
-  if alpha <= 0.002 {
-    discard;
+  let envScale = baseFade * topFade * edgeFade * effAlphaScale;
+  if (envScale <= 0.002) {
+    return vec4<f32>(0.0);
   }
 
-  let skyLight = clamp(u.skyStar.x, 0.12, 1.35);
-  let starRgb = u.skyStar.yzw;
-  let spectralRgb = pastelSpectrum6(band) * starRgb;
-  let mistRgb = vec3<f32>(0.68, 0.80, 0.88) * clamp(skyLight, 0.25, 1.1);
+  // Curved spray-bow arc geometry centered near base of the mist billboard; early-out outside r = 0.88.
+  let uTilted = uCoord + (vCoord - 0.35) * arcTilt;
+  let vArc = vCoord * 1.08 - 0.04;
+  let ux = uTilted * 0.96;
+  let r2 = ux * ux + vArc * vArc;
+  if (r2 >= 0.7744) {
+    return vec4<f32>(0.0);
+  }
 
-  let spectralMix = clamp(bowProfile * 0.88, 0.0, 1.0);
-  let rawRgb = mix(mistRgb, spectralRgb, spectralMix) * (0.36 + 0.28 * sunGain);
-  let rgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let r = sqrt(r2);
+  let bowInner = smoothstep(0.46, 0.56, r);
+  let bowOuter = 1.0 - smoothstep(0.76, 0.88, r);
+  let bowProfile = bowInner * bowOuter;
+  let innerVeil = (1.0 - smoothstep(0.24, 0.58, r)) * smoothstep(0.06, 0.34, vCoord);
+  let shapeMax = max(bowProfile, innerVeil * 0.36);
+  if (shapeMax * envScale <= 0.002) {
+    return vec4<f32>(0.0);
+  }
+
+  // Convective waterfall mist shimmer waves (strictly frozen when t == 0).
+  let shimmerFreq = in.attrib.y;
+  let mist1 = 0.5 + 0.5 * sin(uTilted * 5.4 * shimmerFreq + vCoord * 6.2 + in.attrib.z);
+  let mist2 = 0.5 + 0.5 * cos(uTilted * 8.2 * shimmerFreq - vCoord * 7.8 + in.attrib.w);
+  let shimmer = 0.56 + 0.44 * (0.6 * mist1 + 0.4 * mist2);
+
+  let alpha = min(shapeMax * shimmer * envScale, 0.52);
+  if (alpha <= 0.002) {
+    return vec4<f32>(0.0);
+  }
+
+  var rawRgb = in.mistStar;
+  if (bowProfile > 0.0) {
+    let band = clamp((r - 0.48) / 0.36, 0.0, 1.0);
+    let spectralRgb = pastelSpectrum6(gsf16(band)) * in.starBright;
+    rawRgb = mix(rawRgb, spectralRgb, gsf16(clamp(bowProfile * 0.88, 0.0, 1.0)));
+  }
+  let rgb = min(rawRgb, gsvec3(in.uvFade.w));
 
   // Premultiplied alpha output for `one` / `one-minus-src-alpha` compositing.
-  return vec4<f32>(rgb * alpha, alpha);
+  return vec4<f32>(vec3<f32>(rgb * gsf16(alpha)), alpha);
 }

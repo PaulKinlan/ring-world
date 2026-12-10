@@ -247,7 +247,79 @@ describe('UpperSpritesPass (WebGPU, ?flags=upper-sprites)', () => {
     await occludedRenderer.start();
     const occludedFrame = await captureFrame(occludedRenderer);
     expect(occludedPass.lastDrawCalls).toBe(1);
+    expect(occludedPass.lastCoalesced).toBe(false);
     expect(analyzeFrame(occludedFrame.rgba, 128, 96).total).toBe(0);
+
+    // 8. Coalesced `hasReadOnlyDepth` (`US_HW_DEPTH = 1`) open-sky renders cleanly and depth=0.25 occludes to 0 px!
+    const makeRoHost = (depthClearValue: number): RenderPass => ({
+      name: 'test-ro-depth-host',
+      order: 310,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: ctx.colorView,
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+          ],
+          depthStencilAttachment: {
+            view: ctx.depthView,
+            depthClearValue,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        });
+        rp.end();
+        const host = ctx.encoder.beginRenderPass({
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        host.end();
+      },
+      destroy() {},
+    });
+
+    for (const [depthClear, wantLit] of [
+      [0.0, true],
+      [0.25, false],
+    ] as const) {
+      const roPass = createUpperSpritesPass({ reducedMotion: true });
+      roPass.setDebugOverride({
+        sunElevRad: -0.3,
+        stormAzimuthRad: 0,
+        timeS: 100,
+        reducedMotion: true,
+      });
+      const roView = new FakeView();
+      roView.set({ ts0: 0, s: 0, u: 0, h: 60, yaw: 0, pitch: 0.2, fovRad: 0.55, timeS: 100 }, true);
+      const roRenderer = new Renderer({
+        size: { width: 192, height: 128 },
+        view: roView,
+        flags: new Set([flag]),
+        passes: [
+          { id: 'test-ro-host', module: { default: () => makeRoHost(depthClear) } },
+          { id: 'upper-sprites', module: { default: () => roPass, flag } },
+        ],
+        quality: 'high',
+      });
+      renderers.push(roRenderer);
+      roRenderer.setRing(ring);
+      await roRenderer.start();
+      const roFrame = await captureFrame(roRenderer);
+      expect(roPass.lastDrawCalls).toBe(1);
+      expect(roPass.lastCoalesced).toBe(true);
+      const roStats = analyzeFrame(roFrame.rgba, 192, 128);
+      if (wantLit) {
+        expect(roStats.lit).toBeGreaterThan(200);
+        expect(maxByteDiff(openFrame.rgba, roFrame.rgba)).toBeLessThanOrEqual(1);
+      } else {
+        expect(roStats.total).toBe(0);
+      }
+    }
   });
 
   it('meets the 1080p high warm encode budget on real hardware WebGPU (guarded for software adapters)', async () => {

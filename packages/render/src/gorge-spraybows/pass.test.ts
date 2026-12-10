@@ -187,6 +187,7 @@ describe('GorgeSpraybowsPass (?flags=gorge-spraybows)', () => {
       expect(src).toContain('cylinderCamRelPos');
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+      expect(src).not.toMatch(/\bdiscard\b/);
       for (const m of src.matchAll(
         /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
       )) {
@@ -529,6 +530,21 @@ describe('GorgeSpraybowsPass (?flags=gorge-spraybows)', () => {
       expect(gpu.counts.drawCount, sc.label).toBe(0);
       expect(gpu.counts.writeBufferCount, sc.label).toBe(0);
     }
+
+    // 5b. Non-coalesced encoder without beginRenderPass skips safely; coalesced path needs no colorView.
+    gpu.resetCounts();
+    pass.encode(makeFrameCtx(gpu.encoder, ring, { encoder: {} as GPUCommandEncoder }));
+    expect(pass.getStats().lastSkipReason).toBe('uninitialized');
+    expect(gpu.counts.writeBufferCount).toBe(0);
+    pass.encode(
+      makeFrameCtx(gpu.encoder, ring, {
+        colorView: undefined as unknown as GPUTextureView,
+        encoder: {} as GPUCommandEncoder,
+        shared,
+      }),
+    );
+    expect(pass.getStats().lastCoalesced).toBe(true);
+    expect(pass.getStats().drawCalls).toBe(1);
 
     // 6. Stale init token guard & clean destroy.
     let resolveSlow!: () => void;
