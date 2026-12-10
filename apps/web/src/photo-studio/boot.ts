@@ -352,24 +352,52 @@ body:has(.aw-ui.aw-clean) .aw-ps-stage,
   display: none;
 }
 @media (forced-colors: active) {
-  .aw-ps-trigger,
   .aw-ps-panel,
   .aw-ps-stamp-preview,
-  .aw-ps-btn,
-  .aw-ps-switch,
-  .aw-ps-badge,
-  .aw-ps-primary,
-  .aw-ps-secondary,
-  .aw-ps-close {
+  .aw-ps-badge {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid ButtonBorder;
+  }
+  .aw-ps-trigger,
+  .aw-ps-trigger:hover,
+  .aw-ps-btn,
+  .aw-ps-btn:hover:not(:disabled),
+  .aw-ps-switch,
+  .aw-ps-switch:hover,
+  .aw-ps-secondary,
+  .aw-ps-secondary:hover,
+  .aw-ps-close,
+  .aw-ps-close:hover {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
     border: 1px solid ButtonText;
   }
+  .aw-ps-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-ps-btn[aria-pressed="true"],
+  .aw-ps-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-ps-switch[aria-checked="true"] .aw-ps-badge,
-  .aw-ps-primary {
+  .aw-ps-primary,
+  .aw-ps-primary:hover {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-ps-trigger:focus-visible,
+  .aw-ps-btn:focus-visible,
+  .aw-ps-switch:focus-visible,
+  .aw-ps-primary:focus-visible,
+  .aw-ps-secondary:focus-visible,
+  .aw-ps-close:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
