@@ -10,6 +10,15 @@ import {
 } from './cluster.ts';
 import { createDemoPresenceFeed } from './demo-feed.ts';
 import {
+  isPresencePosOnOptionBWindow,
+  isPresenceSNormOnOptionBWindow,
+  isValidPresenceSector,
+  resolvePresenceOptionBBandPairs,
+  snapPresenceSNormToLandStrip,
+  wrapPresenceAbsS,
+  wrapPresenceDeltaS,
+} from './option-b.ts';
+import {
   ARCH_CLUSTER_MERGE_PHI_RAD,
   ARCH_MIN_PHI_RAD,
   DEFAULT_PRESENCE_VISIBILITY,
@@ -902,5 +911,170 @@ describe('sim/presence/demo-feed', () => {
     unsubBad();
     unsubGood();
     feed.dispose();
+  });
+
+  it('snaps Option B demo explorers off glass skylight strips (including defaulted oneill-banded-v1), preserves overflow-safe exactPos clustering, and rejects C0/DEL control-byte sectors', () => {
+    const great = ringSpecFromName('amber-reach', { ringClass: 'great' }).spec;
+    const optionBExplicit = {
+      ...ringSpecFromName('oneill-presence-explicit', { ringClass: 'oneill' }).spec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const optionBDefaulted = {
+      ...optionBExplicit,
+      bands: undefined,
+      generator: '  ONEILL-BANDED-V1  ' as unknown as typeof optionBExplicit.generator,
+    };
+    const optionA = {
+      ...optionBExplicit,
+      bands: 1,
+    };
+
+    expect(resolvePresenceOptionBBandPairs(great)).toBe(0);
+    expect(resolvePresenceOptionBBandPairs(optionA)).toBe(0);
+    expect(resolvePresenceOptionBBandPairs(optionBExplicit)).toBe(3);
+    expect(resolvePresenceOptionBBandPairs(optionBDefaulted)).toBe(3);
+    expect(resolvePresenceOptionBBandPairs({ ...optionBExplicit, bands: 3 })).toBe(3);
+    expect(resolvePresenceOptionBBandPairs(null)).toBe(0);
+
+    // Every glass strip midpoint snaps cleanly onto a solid land strip; open/Option A rings are untouched.
+    for (const windowSNorm of [1 / 6 + 0.05, 3 / 6 + 0.08, 5 / 6 + 0.09]) {
+      expect(isPresenceSNormOnOptionBWindow(optionBDefaulted, windowSNorm)).toBe(true);
+      const snapped = snapPresenceSNormToLandStrip(optionBDefaulted, windowSNorm);
+      expect(isPresenceSNormOnOptionBWindow(optionBDefaulted, snapped)).toBe(false);
+      expect(snapPresenceSNormToLandStrip(optionA, windowSNorm)).toBeCloseTo(windowSNorm, 12);
+    }
+
+    // Demo presence feed on both explicit and defaulted Option B cylinders places 0 explorers on glass skylights.
+    for (const spec of [optionBExplicit, optionBDefaulted]) {
+      const feed = createDemoPresenceFeed(spec, ringKey(spec), { initialSimTimeS: 200 });
+      let snap: readonly PresenceHeartbeat[] = [];
+      const unsub = feed.subscribe((hbs) => {
+        snap = hbs;
+      });
+      expect(snap.length).toBeGreaterThanOrEqual(2);
+      for (const hb of snap) {
+        expect(isPresenceSNormOnOptionBWindow(spec, hb.sNorm)).toBe(false);
+      }
+      expect(snap.some((h) => h.sNorm >= 0.25 && h.sNorm <= 0.75)).toBe(true);
+      unsub();
+      feed.dispose();
+    }
+
+    // Overflow-safe wrapPresenceAbsS, wrapPresenceDeltaS, angularOffsetAndChordM, and exactPos rally clustering at ts0 = 1e308.
+    const hugePos: RingPos = { ts0: 1e308, s: 128, u: 0, h: 10 };
+    const wrappedS = wrapPresenceAbsS(hugePos, great.circumferenceM);
+    expect(Number.isFinite(wrappedS)).toBe(true);
+    expect(wrappedS).toBeGreaterThanOrEqual(0);
+    expect(wrappedS).toBeLessThan(great.circumferenceM);
+
+    const nearOrigin: RingPos = { ts0: 0, s: 512, u: 0, h: 0 };
+    const safeDelta = wrapPresenceDeltaS(hugePos, nearOrigin, great.circumferenceM);
+    expect(Number.isFinite(safeDelta)).toBe(true);
+
+    const angHuge = angularOffsetAndChordM(great, hugePos, nearOrigin);
+    expect(Number.isFinite(angHuge.phiRad)).toBe(true);
+    expect(Number.isFinite(angHuge.chordDistanceM)).toBe(true);
+
+    // Rally beacon with exactPos must not be dropped when viewerPos has extreme ts0 (1e308).
+    const rallyClusters = clusterPresenceBeacons(
+      great,
+      hugePos,
+      [
+        {
+          sector: 'rally-huge-ts0',
+          sNorm: 0.25,
+          uNorm: 0,
+          activity: 'rally',
+          updatedSimS: 500,
+          exactPos: nearOrigin,
+        },
+        // Whitespace-only & C0/DEL control-byte sectors must be dropped.
+        {
+          sector: '   ',
+          sNorm: 0.1,
+          uNorm: 0,
+          activity: 'walking',
+          updatedSimS: 500,
+        },
+        {
+          sector: 'bad\x1b[31m-ansi',
+          sNorm: 0.12,
+          uNorm: 0,
+          activity: 'walking',
+          updatedSimS: 500,
+        },
+        {
+          sector: 'bad\nnewline',
+          sNorm: 0.14,
+          uNorm: 0,
+          activity: 'walking',
+          updatedSimS: 500,
+        },
+        {
+          sector: 'bad\x7fdel',
+          sNorm: 0.16,
+          uNorm: 0,
+          activity: 'walking',
+          updatedSimS: 500,
+        },
+      ],
+      { simTimeS: 500 },
+    );
+    expect(rallyClusters.map((c) => c.sector)).toEqual(['rally-huge-ts0']);
+    expect(Number.isFinite(rallyClusters[0]?.chordDistanceM ?? Number.NaN)).toBe(true);
+
+    // Option B window check on huge ts0 works cleanly without NaN.
+    expect(typeof isPresencePosOnOptionBWindow(optionBDefaulted, hugePos)).toBe('boolean');
+    expect(
+      isPresencePosOnOptionBWindow(
+        optionBDefaulted,
+        ringPosFromNorm(optionBDefaulted, 1 / 6 + 0.05, 0, 0),
+      ),
+    ).toBe(true);
+    expect(
+      isPresencePosOnOptionBWindow(optionBDefaulted, ringPosFromNorm(optionBDefaulted, 0.05, 0, 0)),
+    ).toBe(false);
+
+    // Prototype-inherited RingPos coordinates must not spoof isFinitePos.
+    const protoPos = Object.create({ ts0: 0, s: 0, u: 0, h: 0 }) as RingPos;
+    expect(Number.isNaN(angularOffsetAndChordM(great, protoPos, nearOrigin).chordDistanceM)).toBe(
+      true,
+    );
+
+    // Demo feed publishHeartbeat rejects C0/DEL control bytes and trims valid sector names.
+    expect(isValidPresenceSector('tavu-mirel')).toBe(true);
+    expect(isValidPresenceSector('__proto__')).toBe(true);
+    expect(isValidPresenceSector('bad\u0000null')).toBe(false);
+    expect(isValidPresenceSector('   ')).toBe(false);
+    const pubFeed = createDemoPresenceFeed(great, ringKey(great), {
+      initialSimTimeS: 100,
+      initialVisibility: 'public',
+    });
+    let latestSnap: readonly PresenceHeartbeat[] = [];
+    pubFeed.subscribe((hbs) => {
+      latestSnap = hbs;
+    });
+    expect(
+      pubFeed.publishHeartbeat({
+        sector: 'bad\x1bsector',
+        sNorm: 0.1,
+        uNorm: 0,
+        activity: 'walking',
+        updatedSimS: 100,
+      }),
+    ).toBe(false);
+    expect(
+      pubFeed.publishHeartbeat({
+        sector: '  clean-sector  ',
+        sNorm: 0.1,
+        uNorm: 0,
+        activity: 'walking',
+        updatedSimS: 100,
+      }),
+    ).toBe(true);
+    expect(latestSnap.some((h) => h.sector === 'clean-sector')).toBe(true);
+    pubFeed.dispose();
   });
 });
