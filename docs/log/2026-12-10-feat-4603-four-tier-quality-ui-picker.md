@@ -24,4 +24,10 @@
 ## Checks & measurements
 
 - `biome check --write` on all 9 code/test files (`0` issues), `tsc --noEmit` (`@arcward/ui`, `@arcward/web`), targeted 10x repeated Node Vitest (`options/panel.test.ts` + `mobile-menu/panel.test.ts`: `11/11` x10; `ui-onboarding-and-privacy.test.ts` + `bundle-diet.test.ts`: `5/5` x10): PASS.
-- Pending off-GPU `pnpm check --browser=none --no-shared-browser` + Draft PR audit and `[gpu-lock]` full `pnpm check`.
+- Uncached CI-gate **`pnpm check passed on 5c1c0f0b5 in 49 s`** (merged latest `origin/main` `d3fb9b0ec` incl. `#4654` Step 2a):
+  - `repo checks`: `17/17` passed
+  - `typecheck, lint, Node tests, and build (affected)`: `@arcward/ui:test:node` **`62/62` files / `302/302` tests**, `@arcward/web:test:node` **`254/254` files / `1465/1465` tests**, `@arcward/web:build` PASS
+  - `browser tests (@arcward/ui, @arcward/web)` (`34.4 s`):
+    - `@arcward/ui:test:browser`: **`50/50` files / `274/274` tests** (incl. `options/panel.browser.test.ts`, `mount.browser.test.ts`, `a11y.browser.test.ts`)
+    - `@arcward/web:test:browser`: `chromium-isolated` **`91/91` files / `240/240` tests**, `chromium` (`vitest.copy.config.ts`) **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests** (`skeleton-shared.browser.test.ts` pre-existing copy-fallback skip).
+- Cached re-run on final log commit: verified via `pnpm check` before pushing (`.git/arcward-check-receipt.json` verified by pre-push hook).
