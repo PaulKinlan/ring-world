@@ -5,6 +5,7 @@ import { alpineFjordV1Generator } from './alpine-fjord-v1.ts';
 import { archipelagoV1Generator } from './archipelago-v1.ts';
 import { badlandsHoodoosV1Generator } from './badlands-hoodoos-v1.ts';
 import { basaltColumnsV1Generator } from './basalt-columns-v1.ts';
+import { bioluminescentFjordsV1Generator } from './bioluminescent-fjords-v1.ts';
 import { braidedDeltaV1Generator } from './braided-delta-v1.ts';
 import { canyonRiftV1Generator } from './canyon-rift-v1.ts';
 import { cloudForestV1Generator } from './cloud-forest-v1.ts';
@@ -21,6 +22,7 @@ import { mesaButtesV1Generator } from './mesa-buttes-v1.ts';
 import { obsidianSteppesV1Generator } from './obsidian-steppes-v1.ts';
 import { oneillBandedV1Generator } from './oneill-banded-v1.ts';
 import { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
+import { redwoodCalderasV1Generator } from './redwood-calderas-v1.ts';
 import { ringV1Generator } from './ring-v1.ts';
 import { saltFlatsV1Generator } from './salt-flats-v1.ts';
 import { seaStacksV1Generator } from './sea-stacks-v1.ts';
@@ -52,6 +54,8 @@ worldGeneratorStore.set(seaStacksV1Generator.id, seaStacksV1Generator);
 worldGeneratorStore.set(limestoneCenotesV1Generator.id, limestoneCenotesV1Generator);
 worldGeneratorStore.set(mangroveDeltasV1Generator.id, mangroveDeltasV1Generator);
 worldGeneratorStore.set(obsidianSteppesV1Generator.id, obsidianSteppesV1Generator);
+worldGeneratorStore.set(bioluminescentFjordsV1Generator.id, bioluminescentFjordsV1Generator);
+worldGeneratorStore.set(redwoodCalderasV1Generator.id, redwoodCalderasV1Generator);
 
 const registry = worldGeneratorStore;
 
