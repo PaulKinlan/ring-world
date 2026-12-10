@@ -1418,4 +1418,107 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     sky.destroy();
     prep.destroy();
   });
+
+  it('coalesces AtmosphereHifiApplyPass into read-only-depth sharedColorPass with not-equal Early-Z and caches lazy ro-depth pipelines (#736)', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice(false);
+    const createdSyncDescs: GPURenderPipelineDescriptor[] = [];
+    mock.device.createRenderPipeline = (desc: GPURenderPipelineDescriptor) => {
+      createdSyncDescs.push(desc);
+      return { label: desc.label } as unknown as GPURenderPipeline;
+    };
+
+    const prep = createAtmosphereHifiPass();
+    await prep.init(mock.device, ring);
+    const apply = new AtmosphereHifiApplyPass(prep);
+    await apply.init(mock.device, ring);
+    expect(createdSyncDescs.length).toBe(0);
+
+    const prepCtx = makeFakeFrameCtx(mock.device, ring);
+    prep.encode(prepCtx);
+
+    const beginDescs: GPURenderPassDescriptor[] = [];
+    const applyEnc = {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        beginDescs.push(desc);
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        } as unknown as GPURenderPassEncoder;
+      },
+    } as unknown as GPUCommandEncoder;
+
+    const sharedPipelines: string[] = [];
+    let sharedDraws = 0;
+    const sharedEncoder = {
+      setViewport() {},
+      setScissorRect() {},
+      setPipeline(p: GPURenderPipeline) {
+        sharedPipelines.push((p as unknown as { label?: string }).label ?? '');
+      },
+      setBindGroup() {},
+      draw(v: number) {
+        sharedDraws += v;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    const roShared = { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true };
+    const insideCtx: HifiFrameContext = {
+      ...(prepCtx as HifiFrameContext),
+      encoder: applyEnc,
+      view: { ...prepCtx.view, u: 0, h: 200 },
+      sharedColorPass: roShared,
+    };
+    const generalCtx: HifiFrameContext = {
+      ...insideCtx,
+      view: { ...prepCtx.view, u: 0, h: 1000 },
+    };
+
+    // 1. Inside-air read-only-depth coalesced frame creates & caches [ro-depth] pipeline once.
+    apply.encode(insideCtx);
+    apply.encode(insideCtx);
+    expect(beginDescs.length).toBe(0);
+    expect(createdSyncDescs.length).toBe(1);
+    expect(createdSyncDescs[0]?.label).toBe('atmo-hifi apply (inside-air) [ro-depth]');
+    expect(createdSyncDescs[0]?.depthStencil).toEqual({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'not-equal',
+    });
+    expect(createdSyncDescs[0]?.fragment?.constants).toEqual({
+      HIFI_APPLY_INSIDE_AIR: 1,
+      HIFI_APPLY_HW_DEPTH: 1,
+    });
+
+    // 2. General (exosphere) read-only-depth coalesced frame creates & caches general [ro-depth] pipeline.
+    apply.encode(generalCtx);
+    apply.encode(generalCtx);
+    expect(beginDescs.length).toBe(0);
+    expect(createdSyncDescs.length).toBe(2);
+    expect(createdSyncDescs[1]?.label).toBe('atmo-hifi apply [ro-depth]');
+    expect(createdSyncDescs[1]?.fragment?.constants).toEqual({
+      HIFI_APPLY_INSIDE_AIR: 0,
+      HIFI_APPLY_HW_DEPTH: 1,
+    });
+    expect(sharedPipelines).toEqual([
+      'atmo-hifi apply (inside-air) [ro-depth]',
+      'atmo-hifi apply (inside-air) [ro-depth]',
+      'atmo-hifi apply [ro-depth]',
+      'atmo-hifi apply [ro-depth]',
+    ]);
+    expect(sharedDraws).toBe(12);
+
+    // 3. Writable depth sharedColorPass still opens a standalone depthless pass.
+    apply.encode({
+      ...insideCtx,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: false },
+    } as HifiFrameContext);
+    expect(beginDescs.length).toBe(1);
+    expect(beginDescs[0]?.depthStencilAttachment).toBeUndefined();
+
+    apply.destroy();
+    prep.destroy();
+  });
 });
