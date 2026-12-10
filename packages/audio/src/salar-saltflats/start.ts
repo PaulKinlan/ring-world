@@ -10,6 +10,7 @@ import {
   type SalarSaltflatsStats,
   type SalarSaltflatsTargets,
 } from './types.ts';
+import WORKLET_URL from './worklet.ts?worker&url';
 
 export interface StartSalarSaltflatsOptions {
   readonly initialSample?: Readonly<SalarSaltflatsSampleInput>;
@@ -47,10 +48,6 @@ function clampFinite(value: unknown, min: number, max: number, fallback: number)
   if (value < min) return min;
   if (value > max) return max;
   return value;
-}
-
-function defaultWorkletUrl(): string {
-  return new URL('./worklet.ts', import.meta.url).href;
 }
 
 function safeObsError(err: unknown, where: string): void {
@@ -170,7 +167,7 @@ export function startSalarSaltflats(
     resolvePendingStats();
   };
 
-  const workletUrl = safeOpts.workletUrl ?? defaultWorkletUrl();
+  const workletUrl = safeOpts.workletUrl ?? WORKLET_URL;
   const ready = loadModule(ctx, workletUrl)
     .then(() => {
       if (stopped || isContextClosed(ctx)) {
