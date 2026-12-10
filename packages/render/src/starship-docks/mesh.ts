@@ -1,4 +1,4 @@
-// Procedural No Man's Sky-inspired octagonal starship landing pad with embedded foundation
+// Procedural coastal & highland octagonal starship landing pad with embedded foundation
 // pedestal, illuminated deck touchdown ring & approach chevron, 4 corner landing pylons with
 // glowing beacon crowns, and 4 stacked concentric holographic approach funnel rings.
 // Local coordinates (+x/+y horizontal deck scaled by `radiusM`, +z up; skirt embeds to -0.45).
@@ -359,7 +359,7 @@ function pushPylonTower(b: Builder, cx: number, cy: number): void {
 }
 
 /**
- * Builds one procedural No Man's Sky-inspired octagonal starship landing pad with embedded
+ * Builds one procedural Arcward octagonal starship landing pad with embedded
  * slope-hugging skirt, illuminated touchdown circle & directional chevron, 4 glowing corner
  * pylons, and 4 concentric animated holographic approach funnel guide rings.
  */

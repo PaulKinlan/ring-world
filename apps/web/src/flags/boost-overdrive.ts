@@ -1,5 +1,5 @@
 // ?flags=boost-overdrive (Refs #2829, #2834):
-// Enables No Man's Sky-style flight boost overdrive, Q/E barrel-roll evade, R Split-S reversal,
+// Enables Pulse-Boost Ship flight overdrive, Q/E barrel-roll evade, R Split-S reversal,
 // and B overdrive pulse driving the FlightOverdrivePanel HUD via @arcward/sim maneuvers behind
 // a lazy dynamic import so bare `/` boots add zero extra cold-boot JS or DOM cost.
 import { obs } from '@arcward/obs';

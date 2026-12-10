@@ -143,7 +143,7 @@ describe('SkyRidersPass (Node)', () => {
     expect(pass.order).toBe(SKY_RIDERS_PASS_ORDER);
   });
 
-  it('builds a valid outward-CW cat-folk flycycle mesh with ears, cloak ribbons & plasma chevrons within VRAM budget', () => {
+  it('builds a valid outward-CW crested flycycle mesh with helm fins, cloak ribbons & plasma chevrons within VRAM budget', () => {
     const mesh = buildSkyRiderMesh();
     expect(mesh.indices.length).toBeGreaterThanOrEqual(240);
     expect(mesh.indices.length % 3).toBe(0);
