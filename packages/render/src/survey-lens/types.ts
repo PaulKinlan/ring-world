@@ -1,7 +1,16 @@
 // Types, mode profiles, and zero-allocation GPU uniform packing for M5-C
 // screen-space Survey Lens visor pass (`?flags=gear`, #1616).
 
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  type ViewState,
+} from '@arcward/core';
 
 /** Feature flag gating the Survey Lens screen-space pass (`?flags=gear`). */
 export const SURVEY_LENS_FLAG = 'gear' as const;
@@ -79,6 +88,7 @@ export interface SurveyLensPassStats {
   lastMode: SurveyLensMode;
   lastRangeM: number;
   lastMarkerCount: number;
+  lastUploadedBytes?: number;
 }
 
 const MODE_PROFILES: Record<SurveyLensMode, SurveyLensProfile> = {
@@ -120,9 +130,62 @@ const MODE_PROFILES: Record<SurveyLensMode, SurveyLensProfile> = {
   },
 };
 
+/**
+ * Overflow-safe wrapped along-ring arc coordinate `s in [0, circ)` for extreme `ts0`.
+ */
+export function wrapSurveyLensAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circ: number,
+): number {
+  if (
+    !(circ > 0) ||
+    !Number.isFinite(circ) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return Number.NaN;
+  }
+  const tilesPerCirc = circ / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0 && Number.isInteger(tilesPerCirc)) {
+    const wrappedTiles = floorMod(pos.ts0, tilesPerCirc);
+    const wrapped = floorMod(wrappedTiles * TILE_BASE_M + pos.s, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const direct = absS(pos as RingPos);
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const reducedTiles = floorMod(pos.ts0, circ);
+  const wrapped = floorMod(reducedTiles * TILE_BASE_M + pos.s, circ);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+}
+
+/**
+ * Overflow-safe shortest signed along-ring delta `to - from` in `[-circ / 2, circ / 2]`.
+ */
+export function safeSurveyLensDeltaS(
+  from: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  to: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circ: number,
+): number {
+  if (!(circ > 0) || !Number.isFinite(circ)) return Number.NaN;
+  const direct = deltaPosS(from as RingPos, to as RingPos, circ);
+  if (Number.isFinite(direct)) return direct;
+  const a = wrapSurveyLensAbsS(from, circ);
+  const b = wrapSurveyLensAbsS(to, circ);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+  let d = b - a;
+  const half = circ * 0.5;
+  if (d > half) d -= circ;
+  else if (d < -half) d += circ;
+  return d === 0 ? 0 : d;
+}
+
 function clampFinite(v: number | undefined, fallback: number, lo: number, hi: number): number {
   if (v === undefined || !Number.isFinite(v)) return fallback;
-  return Math.max(lo, Math.min(hi, v));
+  const c = Math.max(lo, Math.min(hi, v));
+  return c === 0 ? 0 : c;
 }
 
 /** Returns immutable default optical profile for a given `SurveyLensMode`. */
@@ -160,7 +223,8 @@ export function packSurveyLensUniformsInto(
 
   const rawTimeS = Number.isFinite(view.timeS) ? view.timeS : 0;
   // Gentle 0.25 Hz scan sweep period; frozen strictly at 0 under prefers-reduced-motion.
-  const scanPhase = reducedMotion ? 0 : (((rawTimeS * 0.25) % 1) + 1) % 1;
+  const wrappedPhase = floorMod(rawTimeS * 0.25, 1);
+  const scanPhase = reducedMotion ? 0 : wrappedPhase === 0 ? 0 : wrappedPhase;
   const pulseAmp = reducedMotion ? 0 : 1;
 
   out32.fill(0, 0, SURVEY_LENS_UNIFORM_FLOATS);
@@ -192,12 +256,12 @@ export function packSurveyLensUniformsInto(
   const circM =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
   let markerCount = 0;
-  if (markers && markers.length > 0) {
+  if (Array.isArray(markers) && markers.length > 0) {
     const viewU = Number.isFinite(view.u) ? view.u : 0;
     const viewH = camHeightM;
     for (let i = 0; i < markers.length && markerCount < MAX_SURVEY_RUIN_MARKERS; i++) {
       const m = markers[i];
-      if (!m) continue;
+      if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
       let cx = 0;
       let cy = 0;
       let cz = 0;
@@ -210,10 +274,11 @@ export function packSurveyLensUniformsInto(
         ) {
           continue;
         }
-        cx = deltaPosS(view, m.ringPos, circM);
+        cx = safeSurveyLensDeltaS(view, m.ringPos, circM);
         cy = m.ringPos.u - viewU;
         cz = m.ringPos.h - viewH;
-      } else if (m.camRelPosM) {
+        if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) continue;
+      } else if (Array.isArray(m.camRelPosM)) {
         const [rx, ry, rz] = m.camRelPosM;
         if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)) continue;
         cx = rx;

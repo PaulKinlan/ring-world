@@ -10,8 +10,11 @@ import { buildFallbackGlyphScript, GLYPH_SDF_SURFACE, rasterizeGlyphAtlasInto } 
 import {
   createInscriptionPackScratch,
   generateProceduralInscriptions,
+  inscriptionOneillBandPairCount,
   isInscriptionInOneillWindow,
   packVisibleInscriptionsInto,
+  safeInscriptionDeltaS,
+  wrapInscriptionAbsS,
 } from './batch.ts';
 import createInscriptionPass, {
   buildInscriptionsShaderWgsl,
@@ -903,5 +906,126 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('runs headless without WebGPU globals, falls back from f16 compile error, wraps extreme ts0, handles defaulted Option B & deduplicates static uploads to 0 bytes', async () => {
+    for (const src of [INSCRIPTIONS_SHADER_WGSL, INSCRIPTIONS_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/);
+      expect(src).not.toMatch(/\bdiscard\s*;/);
+      expect(src).toContain('clampInscriptionsHdr(');
+    }
+
+    const ring = debugRing();
+    const circ = ring.circumferenceM;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const wrapped = wrapInscriptionAbsS({ ts0: hugeTs0, s: 18 }, circ);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(circ);
+    expect(
+      safeInscriptionDeltaS({ ts0: hugeTs0, s: 10 }, { ts0: hugeTs0, s: 22 }, circ),
+    ).toBeCloseTo(12, 6);
+
+    const cylDefault = {
+      ...ring,
+      ends: 'caps' as const,
+      generator: '  ONEILL-BANDED-V1  ',
+      bands: undefined,
+    };
+    expect(inscriptionOneillBandPairCount(cylDefault)).toBe(3);
+    expect(
+      isInscriptionInOneillWindow(cylDefault, { ts0: 0, s: circ * (3 / 12), u: 0, h: 4 }),
+    ).toBe(true);
+    expect(inscriptionOneillBandPairCount({ ...cylDefault, bands: 0 })).toBe(0);
+
+    // Headless init (no GPUShaderStage/GPUBufferUsage/GPUTextureUsage) + f16 compile failure -> f32 fallback.
+    vi.unstubAllGlobals();
+    let moduleAttempts = 0;
+    const writeBuffer = vi.fn();
+    const device = {
+      features: new Set(['shader-f16']),
+      createShaderModule: vi.fn((desc: { code: string }) => {
+        moduleAttempts++;
+        return { isF16: desc.code.includes('enable f16;') };
+      }),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipelineAsync: vi.fn(
+        async (desc: { vertex?: { module?: { isF16?: boolean } } }) => {
+          if (desc.vertex?.module?.isF16) {
+            throw new Error('simulated f16 compile error');
+          }
+          return { label: 'f32-fallback' };
+        },
+      ),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      createTexture: vi.fn(() => ({ createView: vi.fn(() => ({})), destroy: vi.fn() })),
+      createSampler: vi.fn(() => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      queue: { writeBuffer, writeTexture: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const pass = createInscriptionPass() as InscriptionPass;
+    await pass.init(device, ring);
+    expect(moduleAttempts).toBe(2);
+    expect(pass.usingF16).toBe(false);
+
+    pass.setInscriptions([
+      { siteId: 's1', pos: { ts0: hugeTs0, s: 18, u: 0, h: 0 }, concepts: ['station'] },
+    ]);
+    pass.setReducedMotion(true);
+
+    // Missing encoder.beginRenderPass skips strictly before any writeBuffer.
+    pass.encode({
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: { id: 'c' } as unknown as GPUTextureView,
+      depthView: { id: 'd' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), ts0: hugeTs0, s: 10, u: 0, h: 0 },
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      width: 1280,
+      height: 720,
+      timeS: 1,
+      quality: 'high',
+    } as unknown as HifiFrameContext);
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    const validCtx = {
+      device,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+      } as unknown as GPUCommandEncoder,
+      colorView: { id: 'c' } as unknown as GPUTextureView,
+      depthView: { id: 'd' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), ts0: hugeTs0, s: 10, u: 0, h: 0 },
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      width: 1280,
+      height: 720,
+      timeS: 1,
+      quality: 'high',
+    } as unknown as HifiFrameContext;
+
+    pass.encode(validCtx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    const writesAfterFirst = writeBuffer.mock.calls.length;
+
+    // Steady-state second frame uploads 0 bytes (both decal buffer & params buffer deduped).
+    pass.encode(validCtx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer.mock.calls.length).toBe(writesAfterFirst);
+    pass.destroy();
   });
 });
