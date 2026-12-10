@@ -25,3 +25,8 @@ export {
   type ObsidianSteppeStats,
   type ObsidianSteppeTargets,
 } from './types.ts';
+export {
+  isObsidianSteppeWasmActive,
+  isObsidianSteppeWasmEnabled,
+  setObsidianSteppeWasmEnabled,
+} from './wasm/index.ts';

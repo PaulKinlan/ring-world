@@ -21,6 +21,11 @@ import {
   type ObsidianSteppeStats,
   type ObsidianSteppeTargets,
 } from './types.ts';
+import {
+  getObsidianSteppeWasmKernel,
+  OBSIDIAN_STEPPE_WASM_MAX_FRAMES,
+  type ObsidianSteppeWasmKernel,
+} from './wasm/index.ts';
 
 function softClip(x: number): number {
   const a = x < 0 ? -x : x;
@@ -31,6 +36,11 @@ function softClip(x: number): number {
 export class ObsidianSteppeEngine {
   readonly #sr: number;
   readonly #invSr: number;
+  readonly #smooth: number;
+  readonly #lfoInc: number;
+  readonly #shardSweep: number;
+  readonly #shardDecay: number;
+  readonly #columnDecay: number;
   readonly #sample: ObsidianSteppeSample;
   #targets: ObsidianSteppeTargets;
   #rng: XorShift32;
@@ -72,12 +82,19 @@ export class ObsidianSteppeEngine {
   constructor(sampleRate = 48_000, initialSample?: Readonly<ObsidianSteppeSampleInput>) {
     this.#sr = Number.isFinite(sampleRate) && sampleRate >= 8_000 ? sampleRate : 48_000;
     this.#invSr = 1 / this.#sr;
+    this.#smooth = 1 - Math.exp(-1 / (0.05 * this.#sr));
+    this.#lfoInc = TWO_PI * 0.11 * this.#invSr;
+    this.#shardSweep = Math.exp(Math.log(0.96) / (0.045 * this.#sr));
+    this.#shardDecay = Math.exp(-1 / (0.032 * this.#sr));
+    this.#columnDecay = Math.exp(-1 / (0.28 * this.#sr));
     this.#sample = mergeObsidianSteppeSample(emptyObsidianSteppeSample(), initialSample);
     this.#targets = computeObsidianSteppeTargets(this.#sample);
     this.#rng = new XorShift32(this.#sample.seed || 0x5c2e_91b3);
     this.#updateFilters();
     this.#scheduleNextShard();
     this.#scheduleNextColumn();
+    // Pre-warm singleton WASM kernel off the audio hot path (0 allocations during `process`).
+    getObsidianSteppeWasmKernel();
   }
 
   get sample(): Readonly<ObsidianSteppeSample> {
@@ -114,9 +131,9 @@ export class ObsidianSteppeEngine {
     this.#vPhase[slot] = 0;
     this.#vFreq[slot] = freq;
     // Vitreous obsidian shard ping with crisp inharmonic partial (2.76x glassy bar mode).
-    this.#vSweep[slot] = Math.exp(Math.log(0.96) / (0.045 * this.#sr));
+    this.#vSweep[slot] = this.#shardSweep;
     this.#vEnv[slot] = amp;
-    this.#vDecay[slot] = Math.exp(-1 / (0.032 * this.#sr));
+    this.#vDecay[slot] = this.#shardDecay;
     this.#vOvertoneRatio[slot] = 2.76;
     this.#setVoicePan(slot, pan);
     this.#shardCount += 1;
@@ -139,7 +156,7 @@ export class ObsidianSteppeEngine {
     // Sustained hexagonal basalt column flute swell with pure fifth overtone (1.5x).
     this.#vSweep[slot] = 1;
     this.#vEnv[slot] = amp;
-    this.#vDecay[slot] = Math.exp(-1 / (0.28 * this.#sr));
+    this.#vDecay[slot] = this.#columnDecay;
     this.#vOvertoneRatio[slot] = 1.5;
     this.#setVoicePan(slot, pan);
     this.#columnCount += 1;
@@ -178,13 +195,14 @@ export class ObsidianSteppeEngine {
   }
 
   process(outL: Float32Array, outR: Float32Array): void {
-    const frames = outL.length;
+    const frames = outR === outL ? outL.length : Math.min(outL.length, outR.length);
     this.#blocks += 1;
+    if (frames <= 0) return;
     const t = this.#targets;
 
     if (t.vacuumSilent || t.optionBSilent) {
-      outL.fill(0);
-      if (outR !== outL) outR.fill(0);
+      outL.fill(0, 0, frames);
+      if (outR !== outL) outR.fill(0, 0, frames);
       this.#harpEnv = 0;
       this.#humEnv = 0;
       this.#masterGain = 0;
@@ -208,17 +226,157 @@ export class ObsidianSteppeEngine {
       this.#humEnv < 1e-5 &&
       this.#masterGain < 1e-5
     ) {
-      outL.fill(0);
-      if (outR !== outL) outR.fill(0);
+      outL.fill(0, 0, frames);
+      if (outR !== outL) outR.fill(0, 0, frames);
       this.#harpEnv = 0;
       this.#humEnv = 0;
       this.#masterGain = 0;
       return;
     }
 
+    const kernel = getObsidianSteppeWasmKernel();
+    if (kernel) {
+      this.#processWasm(kernel, outL, outR, frames, anyVoice);
+      return;
+    }
+
+    this.#processTs(outL, outR, frames);
+  }
+
+  #processWasm(
+    kernel: ObsidianSteppeWasmKernel,
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+    anyVoice: boolean,
+  ): void {
+    const t = this.#targets;
+    const profile = OBSIDIAN_STEPPE_MODE_PROFILES[this.#sample.mode];
+    const f64 = kernel.stateF64;
+    const i32 = kernel.stateI32;
+
+    f64[0] = this.#sr;
+    f64[1] = this.#invSr;
+    f64[2] = this.#smooth;
+    f64[3] = this.#lfoInc;
+    f64[4] = t.gustLfoDepth;
+    f64[5] = t.harpLevel;
+    f64[6] = t.humLevel;
+    f64[7] = t.masterGain;
+    f64[8] = t.shardRateHz;
+    f64[9] = t.columnRateHz;
+    f64[10] = profile.shardBaseHz;
+    f64[11] = profile.columnBaseHz;
+    f64[12] = this.#shardSweep;
+    f64[13] = this.#shardDecay;
+    f64[14] = this.#columnDecay;
+    f64[15] = this.#harpEnv;
+    f64[16] = this.#humEnv;
+    f64[17] = this.#masterGain;
+    f64[18] = this.#gustLfoPhase;
+    f64[19] = this.#peakAbs;
+
+    f64[20] = this.#harpSvfL.a1;
+    f64[21] = this.#harpSvfL.a2;
+    f64[22] = this.#harpSvfL.a3;
+    f64[23] = this.#harpSvfL.ic1;
+    f64[24] = this.#harpSvfL.ic2;
+    f64[25] = this.#harpSvfR.a1;
+    f64[26] = this.#harpSvfR.a2;
+    f64[27] = this.#harpSvfR.a3;
+    f64[28] = this.#harpSvfR.ic1;
+    f64[29] = this.#harpSvfR.ic2;
+    f64[30] = this.#humSvfL.a1;
+    f64[31] = this.#humSvfL.a2;
+    f64[32] = this.#humSvfL.a3;
+    f64[33] = this.#humSvfL.ic1;
+    f64[34] = this.#humSvfL.ic2;
+    f64[35] = this.#humSvfR.a1;
+    f64[36] = this.#humSvfR.a2;
+    f64[37] = this.#humSvfR.a3;
+    f64[38] = this.#humSvfR.ic1;
+    f64[39] = this.#humSvfR.ic2;
+    f64[40] = this.#sample.gain;
+
+    i32[0] = this.#rng.rng | 0;
+    i32[1] = t.active ? 1 : 0;
+    i32[2] = this.#sample.monoAudio || outR === outL ? 1 : 0;
+    i32[3] = this.#sample.monoAudio ? 1 : 0;
+    i32[4] = this.#nextVoice | 0;
+    i32[5] = this.#samplesUntilShard | 0;
+    i32[6] = this.#samplesUntilColumn | 0;
+    i32[7] = this.#shardCount | 0;
+    i32[8] = this.#columnCount | 0;
+    i32[9] = !t.vacuumSilent && !t.optionBSilent && this.#sample.gain > 1e-4 ? 1 : 0;
+
+    if (anyVoice) {
+      kernel.vActive.set(this.#vActive);
+      kernel.vKind.set(this.#vKind);
+      kernel.vPhase.set(this.#vPhase);
+      kernel.vFreq.set(this.#vFreq);
+      kernel.vSweep.set(this.#vSweep);
+      kernel.vEnv.set(this.#vEnv);
+      kernel.vDecay.set(this.#vDecay);
+      kernel.vGainL.set(this.#vGainL);
+      kernel.vGainR.set(this.#vGainR);
+      kernel.vOvertoneRatio.set(this.#vOvertoneRatio);
+    } else {
+      kernel.vActive.fill(0);
+    }
+
+    let offset = 0;
+    while (offset < frames) {
+      const remaining = frames - offset;
+      const chunk = Math.min(remaining, OBSIDIAN_STEPPE_WASM_MAX_FRAMES);
+      const flushEnd = offset + chunk >= frames ? 1 : 0;
+      kernel.renderBlock(chunk, flushEnd);
+      kernel.copyOutputs(outL, outR, offset, chunk);
+      offset += chunk;
+    }
+
+    this.#harpEnv = f64[15] ?? 0;
+    this.#humEnv = f64[16] ?? 0;
+    this.#masterGain = f64[17] ?? 0;
+    this.#gustLfoPhase = f64[18] ?? 0;
+    this.#peakAbs = f64[19] ?? 0;
+
+    this.#harpSvfL.ic1 = f64[23] ?? 0;
+    this.#harpSvfL.ic2 = f64[24] ?? 0;
+    this.#harpSvfR.ic1 = f64[28] ?? 0;
+    this.#harpSvfR.ic2 = f64[29] ?? 0;
+    this.#humSvfL.ic1 = f64[33] ?? 0;
+    this.#humSvfL.ic2 = f64[34] ?? 0;
+    this.#humSvfR.ic1 = f64[38] ?? 0;
+    this.#humSvfR.ic2 = f64[39] ?? 0;
+
+    this.#rng.rng = (i32[0] ?? 1) >>> 0;
+    this.#nextVoice = i32[4] ?? 0;
+    this.#samplesUntilShard = i32[5] ?? 0;
+    this.#samplesUntilColumn = i32[6] ?? 0;
+    const prevShards = this.#shardCount;
+    const prevColumns = this.#columnCount;
+    this.#shardCount = i32[7] ?? 0;
+    this.#columnCount = i32[8] ?? 0;
+
+    if (anyVoice || this.#shardCount !== prevShards || this.#columnCount !== prevColumns) {
+      this.#vActive.set(kernel.vActive);
+      this.#vKind.set(kernel.vKind);
+      this.#vPhase.set(kernel.vPhase);
+      this.#vFreq.set(kernel.vFreq);
+      this.#vSweep.set(kernel.vSweep);
+      this.#vEnv.set(kernel.vEnv);
+      this.#vDecay.set(kernel.vDecay);
+      this.#vGainL.set(kernel.vGainL);
+      this.#vGainR.set(kernel.vGainR);
+      this.#vOvertoneRatio.set(kernel.vOvertoneRatio);
+    }
+  }
+
+  #processTs(outL: Float32Array, outR: Float32Array, frames: number): void {
+    const t = this.#targets;
     const mono = this.#sample.monoAudio || outR === outL;
-    const smooth = 1 - Math.exp(-1 / (0.05 * this.#sr));
-    const lfoInc = TWO_PI * 0.11 * this.#invSr;
+    const smooth = this.#smooth;
+    const lfoInc = this.#lfoInc;
     const lfoDepth = t.gustLfoDepth;
     let peak = this.#peakAbs;
 
