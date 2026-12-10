@@ -782,14 +782,16 @@ describe('AmbientPass (WebGPU)', () => {
       await passFast.waitForPendingPipelines();
       expect(passFast.pendingSpecializedPipelineCount).toBe(0);
       expect(passFast.usingF16).toBe(device.features.has('shader-f16'));
+      expect(passFast.lastUsedF16).toBe(passFast.usingF16);
 
-      // reducedMotion freezes temporal R2 sampling rotation cleanly with zero GPU errors and
-      // identical steady-state output across consecutive static frames.
+      // reducedMotion freezes temporal R2 sampling rotation cleanly with zero GPU errors,
+      // skips redundant uniform uploads on steady-state static frames, and produces bit-identical output.
       passBlit.setReducedMotion(true);
       expect(passBlit.reducedMotion).toBe(true);
       await runFrames(device, passBlit, gb, 'high', 2);
       const rmA = await readR8Texture(device, gb.ambientTex, halfW, halfH);
       await runFrames(device, passBlit, gb, 'high', 2);
+      expect(passBlit.lastUploadedBytes).toBe(0);
       const rmB = await readR8Texture(device, gb.ambientTex, halfW, halfH);
       let rmDiff = 0;
       for (let i = 0; i < rmA.length; i++) {

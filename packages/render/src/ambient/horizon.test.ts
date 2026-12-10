@@ -177,5 +177,53 @@ describe('terrain horizon occlusion (MAP_DERIVE 8-direction march)', () => {
   it('branches cleanly on useLut instead of eagerly evaluating fallback offset math (#736)', () => {
     expect(HORIZON_OCCLUSION_WGSL).toContain('if (useLut) {');
     expect(HORIZON_OCCLUSION_WGSL).not.toContain('select(\n      vec2<i32>(round(dir * r))');
+    expect(HORIZON_OCCLUSION_WGSL).toContain(
+      'let ao = select(1.0, clamp(rawAo, 0.0, 1.0), rawAo >= 0.0);',
+    );
+  });
+
+  it('creates and encodes HorizonOcclusionBaker with zero global WebGPU enums and deduplicates identical uniform uploads', async () => {
+    vi.unstubAllGlobals();
+    let writes = 0;
+    const device = {
+      createBindGroupLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createPipelineLayout: () => ({}),
+      createComputePipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer() {
+          writes++;
+        },
+      },
+    } as unknown as GPUDevice;
+    const encoder = {
+      beginComputePass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        dispatchWorkgroups() {},
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    const baker = await HorizonOcclusionBaker.create(device);
+    expect(baker.lastUploadedBytes).toBe(0);
+    baker.encode(encoder, {} as GPUTextureView, {} as GPUTextureView, 64, 64, 2);
+    expect(writes).toBe(1);
+    expect(baker.lastUploadedBytes).toBe(16);
+
+    // Identical parameters skip writeBuffer cleanly.
+    baker.encode(encoder, {} as GPUTextureView, {} as GPUTextureView, 64, 64, 2);
+    expect(writes).toBe(1);
+    expect(baker.lastUploadedBytes).toBe(0);
+
+    // Changed texelSizeM triggers an upload.
+    baker.encode(encoder, {} as GPUTextureView, {} as GPUTextureView, 64, 64, 4);
+    expect(writes).toBe(2);
+    expect(baker.lastUploadedBytes).toBe(16);
+
+    baker.destroy();
+    expect(baker.lastUploadedBytes).toBe(0);
   });
 });

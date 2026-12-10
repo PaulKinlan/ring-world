@@ -104,6 +104,7 @@ fn csHorizon(@builtin(global_invocation_id) gid: vec3<u32>) {
       occ = occ + clampedSlope * inverseSqrt(1.0 + clampedSlope * clampedSlope);
     }
   }
-  let ao = clamp(1.0 - (occ * (1.0 / f32(HORIZON_DIRECTIONS))) * params.gain, 0.0, 1.0);
+  let rawAo = 1.0 - (occ * (1.0 / f32(HORIZON_DIRECTIONS))) * params.gain;
+  let ao = select(1.0, clamp(rawAo, 0.0, 1.0), rawAo >= 0.0);
   textureStore(aoOut, vec2<i32>(gid.xy), vec4<f32>(ao, 0.0, 0.0, 1.0));
 }

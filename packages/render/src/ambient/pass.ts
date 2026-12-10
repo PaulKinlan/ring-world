@@ -90,8 +90,8 @@ fn fsBlitAmbient(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32
   }
   let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), dims - vec2<i32>(1));
   let packed = unpack2x16float(textureLoad(packedAoTex, coord, 0).r);
-  let ao = select(1.0, packed.x, packed.x == packed.x);
-  return vec4<f32>(clamp(ao, 0.0, 1.0), 0.0, 0.0, 1.0);
+  let ao = select(1.0, clamp(packed.x, 0.0, 1.0), packed.x >= 0.0);
+  return vec4<f32>(ao, 0.0, 0.0, 1.0);
 }
 `;
 
@@ -118,7 +118,7 @@ fn loadAoScalar(x: u32, y: i32, dims: vec2<i32>) -> f32 {
   }
   let coord = clamp(vec2<i32>(i32(x), y), vec2<i32>(0), dims - vec2<i32>(1));
   let v = unpack2x16float(textureLoad(packedAoTex, coord, 0).r).x;
-  return clamp(select(1.0, v, v == v), 0.0, 1.0);
+  return select(1.0, clamp(v, 0.0, 1.0), v >= 0.0);
 }
 
 @compute @workgroup_size(16, 4)
@@ -142,7 +142,11 @@ fn csPackR8(@builtin(global_invocation_id) gid: vec3<u32>) {
       unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi + 2, y), 0).r).x,
       unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi + 3, y), 0).r).x,
     );
-    aoVec = clamp(select(vec4<f32>(1.0), raw4, raw4 == raw4), vec4<f32>(0.0), vec4<f32>(1.0));
+    aoVec = select(
+      vec4<f32>(1.0),
+      clamp(raw4, vec4<f32>(0.0), vec4<f32>(1.0)),
+      raw4 >= vec4<f32>(0.0),
+    );
   } else {
     aoVec = vec4<f32>(
       loadAoScalar(x0, y, dims),
@@ -268,7 +272,10 @@ export class AmbientPass implements RenderPass {
   readonly #config: GtaoConfig = { ...DEFAULT_GTAO_CONFIG };
   readonly #uniformF32 = new Float32Array(GTAO_UNIFORM_BYTES / 4);
   readonly #uniformU32 = new Uint32Array(this.#uniformF32.buffer);
+  readonly #lastUploadedUniformU32 = new Uint32Array(GTAO_UNIFORM_BYTES / 4);
   readonly #packParamsU32 = new Uint32Array(4);
+  #hasUploadedUniforms = false;
+  #lastUploadedBytes = 0;
   readonly #computePassDesc: GPUComputePassDescriptor = { label: 'ambient gtao+denoise' };
   readonly #copySrc: GPUTexelCopyBufferInfo = {
     buffer: undefined as unknown as GPUBuffer,
@@ -350,6 +357,16 @@ export class AmbientPass implements RenderPass {
   /** True when active GTAO bilateral compute pipelines compiled with hardware `shader-f16`. */
   get usingF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** Telemetry mirror of `usingF16` (`false` before `init`, after `destroy`, or on `f16 -> f32` fallback). */
+  get lastUsedF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Byte count uploaded by the most recent GTAO uniform upload (`0` when disabled or bit-identical). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
   }
 
   /** True when `prefers-reduced-motion` freezes temporal R2 sampling rotation cleanly. */
@@ -434,12 +451,8 @@ export class AmbientPass implements RenderPass {
         label: 'ambient gtao',
         bindGroupLayouts: [computeBgl],
       });
-      const hasF16 =
+      const requestedF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const computeModule = device.createShaderModule({
-        label: hasF16 ? 'ambient gtao.f16' : 'ambient gtao',
-        code: hasF16 ? GTAO_SHADER_F16_WGSL : GTAO_SHADER_WGSL,
-      });
       const packBgl = device.createBindGroupLayout({
         label: 'ambient pack r8',
         entries: [
@@ -460,33 +473,63 @@ export class AmbientPass implements RenderPass {
         label: 'ambient pack r8',
         code: AMBIENT_PACK_R8_WGSL,
       });
-      const gtaoDesc: GPUComputePipelineDescriptor = {
-        label: 'ambient csGtao',
-        layout: computeLayout,
-        compute: { module: computeModule, entryPoint: 'csGtao' },
-      };
-      const denoiseDesc: GPUComputePipelineDescriptor = {
-        label: 'ambient csTemporalBilateral',
-        layout: computeLayout,
-        compute: { module: computeModule, entryPoint: 'csTemporalBilateral' },
-      };
       const packDesc: GPUComputePipelineDescriptor = {
         label: 'ambient csPackR8',
         layout: packLayout,
         compute: { module: packModule, entryPoint: 'csPackR8' },
       };
-      const [gtaoPipeline, denoisePipeline, packPipeline] =
-        typeof device.createComputePipelineAsync === 'function'
-          ? await Promise.all([
+      const compileComputePair = async (
+        useF16: boolean,
+      ): Promise<[GPUComputePipeline, GPUComputePipeline]> => {
+        const computeModule = device.createShaderModule({
+          label: useF16 ? 'ambient gtao.f16' : 'ambient gtao',
+          code: useF16 ? GTAO_SHADER_F16_WGSL : GTAO_SHADER_WGSL,
+        });
+        const gtaoDesc: GPUComputePipelineDescriptor = {
+          label: 'ambient csGtao',
+          layout: computeLayout,
+          compute: { module: computeModule, entryPoint: 'csGtao' },
+        };
+        const denoiseDesc: GPUComputePipelineDescriptor = {
+          label: 'ambient csTemporalBilateral',
+          layout: computeLayout,
+          compute: { module: computeModule, entryPoint: 'csTemporalBilateral' },
+        };
+        return typeof device.createComputePipelineAsync === 'function'
+          ? Promise.all([
               device.createComputePipelineAsync(gtaoDesc),
               device.createComputePipelineAsync(denoiseDesc),
-              device.createComputePipelineAsync(packDesc),
             ])
-          : [
-              device.createComputePipeline(gtaoDesc),
-              device.createComputePipeline(denoiseDesc),
-              device.createComputePipeline(packDesc),
-            ];
+          : [device.createComputePipeline(gtaoDesc), device.createComputePipeline(denoiseDesc)];
+      };
+      const createPackPipeline = (): Promise<GPUComputePipeline> =>
+        typeof device.createComputePipelineAsync === 'function'
+          ? device.createComputePipelineAsync(packDesc)
+          : Promise.resolve(device.createComputePipeline(packDesc));
+      let usingF16 = requestedF16;
+      let gtaoPipeline: GPUComputePipeline;
+      let denoisePipeline: GPUComputePipeline;
+      let packPipeline: GPUComputePipeline;
+      if (requestedF16) {
+        const packP = createPackPipeline();
+        try {
+          [[gtaoPipeline, denoisePipeline], packPipeline] = await Promise.all([
+            compileComputePair(true),
+            packP,
+          ]);
+        } catch {
+          usingF16 = false;
+          [[gtaoPipeline, denoisePipeline], packPipeline] = await Promise.all([
+            compileComputePair(false),
+            packP,
+          ]);
+        }
+      } else {
+        [[gtaoPipeline, denoisePipeline], packPipeline] = await Promise.all([
+          compileComputePair(false),
+          createPackPipeline(),
+        ]);
+      }
       if (gen !== this.#initGen) return;
 
       const blitBgl = device.createBindGroupLayout({
@@ -557,7 +600,9 @@ export class AmbientPass implements RenderPass {
       this.#blitPipeline = blitPipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#packParamsBuf = packParamsBuf;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usingF16;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedBytes = 0;
       this.resetHistory();
     } finally {
       if (gen === this.#initGen) {
@@ -639,6 +684,7 @@ export class AmbientPass implements RenderPass {
     ) {
       if (this.stats.enabled) this.resetHistory();
       this.stats.enabled = false;
+      this.#lastUploadedBytes = 0;
       this.#resources?.clear();
       // Defer-retire half-res GTAO targets on laptop downgrade so any pre-order pass in this
       // frame's command encoder referencing AmbientResources stays valid through queue.submit (#1240).
@@ -658,6 +704,7 @@ export class AmbientPass implements RenderPass {
     if (!depthView || !normalRoughView || !motionView) {
       if (this.stats.enabled) this.resetHistory();
       this.stats.enabled = false;
+      this.#lastUploadedBytes = 0;
       this.#resources?.clear();
       this.stats.lastEncodeCpuMs = performance.now() - t0;
       return;
@@ -874,7 +921,24 @@ export class AmbientPass implements RenderPass {
     f32[30] = startM;
     f32[31] = 1 / Math.max(1e-4, radiusM - startM);
 
-    this.#device?.queue.writeBuffer(this.#uniformBuffer as GPUBuffer, 0, f32);
+    let changed = !this.#hasUploadedUniforms;
+    if (!changed) {
+      const prev = this.#lastUploadedUniformU32;
+      for (let i = 0; i < u32.length; i++) {
+        if (u32[i] !== prev[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      this.#lastUploadedUniformU32.set(u32);
+      this.#hasUploadedUniforms = true;
+      this.#lastUploadedBytes = GTAO_UNIFORM_BYTES;
+      this.#device?.queue.writeBuffer(this.#uniformBuffer as GPUBuffer, 0, f32);
+    } else {
+      this.#lastUploadedBytes = 0;
+    }
   }
 
   #ensureTargets(
@@ -1213,6 +1277,8 @@ export class AmbientPass implements RenderPass {
     const resources = this.#resources;
     this.#initGen++;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedBytes = 0;
     this.#pendingPipelines = 0;
     this.#initPromise = null;
     this.#releaseTargets(false);
