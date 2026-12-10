@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
+  buildTransitRideShaderWgsl,
   flag,
   TRANSIT_RIDE_PASS_ORDER,
   TRANSIT_RIDE_SHADER_WGSL,
@@ -345,14 +346,14 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     const hashCall = TRANSIT_RIDE_SHADER_WGSL.indexOf('trHash1(sectorId)');
     expect(sectorGate).toBeGreaterThan(-1);
     expect(hashCall).toBeGreaterThan(sectorGate);
-    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (periphMask > 0.01 && r > 0.55)');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (r2 > 0.3025)');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (sceneDepth < 0.015)');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_USE_SPEC: bool = false;');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_IS_RIM: bool = false;');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_HAS_STREAKS: bool = true;');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_HAS_RIM_HALO: bool = true;');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_HAS_FLICKER: bool = true;');
-    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('fn trFastAtan2(');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('fn trFastAtan2Turns(');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('screenScale: vec4<f32>');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('bandCol: vec4<f32>');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('rimTubeRgb: vec4<f32>');
@@ -456,6 +457,68 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     await expect(pInit).resolves.toBeUndefined();
     expect(delayed.raw.createBuffer).not.toHaveBeenCalled();
 
+    pass.destroy();
+  });
+
+  it('opts into f16 only when device supports shader-f16, applies 5-arg standalone viewport, and guards missing frameUniforms', async () => {
+    expect(TRANSIT_RIDE_SHADER_WGSL).not.toContain('enable f16;');
+    expect(buildTransitRideShaderWgsl(false)).not.toContain('enable f16;');
+    const f16Wgsl = buildTransitRideShaderWgsl(true);
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias trf16 = f16;');
+    expect(f16Wgsl).toContain('trFastAtan2Turns');
+
+    const { device, raw } = makeMockDevice();
+    (raw as unknown as Record<string, unknown>).features = new Set(['shader-f16']);
+    const pass = new TransitRidePass();
+    await pass.init(device, debugRing());
+    const shaderCode = (
+      (raw.createShaderModule.mock.calls as unknown[][])[0]?.[0] as { code?: string } | undefined
+    )?.code;
+    expect(shaderCode).toContain('enable f16;');
+    const layoutEntries = (
+      (raw.createBindGroupLayout.mock.calls as unknown[][])[0]?.[0] as
+        | { entries?: Array<{ binding: number; visibility: number }> }
+        | undefined
+    )?.entries;
+    expect(layoutEntries?.[1]?.visibility).toBe(3); // VERTEX | FRAGMENT for hoisted p
+
+    pass.setRideTelemetry(sampleRide());
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const beginRenderPass = vi.fn(() => ({
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    }));
+    const ctx = {
+      frame: 1,
+      timeS: 20,
+      width: 1920,
+      height: 1080,
+      quality: 'high',
+      ring: debugRing(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
+      colorView: { label: 'swap' } as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      targets: { internalWidth: 1280, internalHeight: 720 },
+    } as unknown as HifiFrameContext;
+
+    // Missing frameUniforms skips cleanly.
+    pass.encode({ ...ctx, frameUniforms: undefined as unknown as GPUBuffer } as HifiFrameContext);
+    expect(beginRenderPass).not.toHaveBeenCalled();
+
+    // Standalone pass applies 5-arg viewport + scissor from internal target dimensions.
+    pass.encode(ctx);
+    expect(beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
     pass.destroy();
   });
 });

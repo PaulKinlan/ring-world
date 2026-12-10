@@ -18,6 +18,9 @@ override W_HAS_SCENE_COPY: bool = true;
 override W_HAS_REFL: bool = true;
 override W_CAN_FLY: bool = true;
 override W_HAS_MICRO: bool = true;
+override W_HW_DEPTH: bool = false;
+override W_HAS_ONEILL_LIT: bool = true;
+override W_HAS_FAR_LIT: bool = true;
 
 // Replaced with `enable f16;` + f16 aliases in WaterPass when `shader-f16` is supported.
 alias wf16 = f32;
@@ -646,37 +649,53 @@ fn sampleSmoothWaterReflection(
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
+  // Under src-alpha/one-minus-src-alpha color + one/one-minus-src-alpha alpha blending with
+  // depthWriteEnabled = false, returning vec4(0.0) is a bit-exact no-op with zero `discard`
+  // statements, unlocking Apple Metal 3 TBDR Early-Z when W_HW_DEPTH == true.
   let cov = in.flowDepthCov.w;
   let depthM = in.flowDepthCov.z;
   if (cov <= 0.01 || depthM <= 0.0) {
-    discard;
+    return vec4<f32>(0.0);
   }
-  if (water.oneillWindow.x > 0.5 && fract(in.oneillBandPhase) >= 0.5) {
-    discard;
+  if (W_HAS_ONEILL_LIT && water.oneillWindow.x > 0.5 && fract(in.oneillBandPhase) >= 0.5) {
+    return vec4<f32>(0.0);
   }
   let camRelPos = in.camRelAndAct.xyz;
   let farDistSq = dot(camRelPos.xy, camRelPos.xy);
-  let farStart = max(water.tuning.x, 0.0);
-  let farEnd = max(water.tuning.y, farStart + 1.0);
-  if (farDistSq >= farEnd * farEnd) {
-    discard;
-  }
-  let depthDims = vec2<i32>(textureDimensions(sceneDepthTex, 0));
-  if (depthDims.x <= 0 || depthDims.y <= 0) {
-    discard;
-  }
-  let depthMax = depthDims - vec2<i32>(1);
-  let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthMax);
-  let sceneZ = textureLoad(sceneDepthTex, depthPx, 0);
-  if (in.pos.z <= sceneZ) {
-    discard;
-  }
   var farFade = 1.0;
-  if (water.tuning.x <= 0.0 || farDistSq > farStart * farStart) {
-    farFade = 1.0 - smoothstep(farStart, farEnd, sqrt(farDistSq));
-    if (farFade <= 0.005) {
-      discard;
+  if (W_HAS_FAR_LIT) {
+    let farStart = max(water.tuning.x, 0.0);
+    let farEnd = max(water.tuning.y, farStart + 1.0);
+    if (farDistSq >= farEnd * farEnd) {
+      return vec4<f32>(0.0);
     }
+    if (water.tuning.x <= 0.0 || farDistSq > farStart * farStart) {
+      farFade = 1.0 - smoothstep(farStart, farEnd, sqrt(farDistSq));
+      if (farFade <= 0.005) {
+        return vec4<f32>(0.0);
+      }
+    }
+  }
+  var depthDims: vec2<i32>;
+  var depthMax: vec2<i32>;
+  if (!W_HW_DEPTH) {
+    depthDims = vec2<i32>(textureDimensions(sceneDepthTex, 0));
+    if (depthDims.x <= 0 || depthDims.y <= 0) {
+      return vec4<f32>(0.0);
+    }
+    depthMax = depthDims - vec2<i32>(1);
+    let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthMax);
+    let sceneZ = textureLoad(sceneDepthTex, depthPx, 0);
+    if (in.pos.z <= sceneZ) {
+      return vec4<f32>(0.0);
+    }
+  } else {
+    depthDims = vec2<i32>(select(
+      frame.viewport.xy,
+      frame.internalSize.xy,
+      frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
+    ));
+    depthMax = max(depthDims - vec2<i32>(1), vec2<i32>(0));
   }
   let distSq = farDistSq + camRelPos.z * camRelPos.z;
   let invDistM = inverseSqrt(max(distSq, 1e-8));

@@ -88,7 +88,7 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       const deferred = makeMockDevice({ deferPipelines: true });
       const pass1 = createWaterPass({ cacheCapacity: Number.NaN, windWaveGain: Number.NaN });
       const initPromise = pass1.init(deferred.device, ring);
-      expect(deferred.resolveGates).toHaveLength(3);
+      expect(deferred.resolveGates).toHaveLength(4);
       pass1.destroy();
       for (const resolve of deferred.resolveGates) resolve();
       await initPromise;
@@ -565,10 +565,9 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       const indexCounts = drawCalls.map((c) => c.indexCount).sort((a, b) => a - b);
       expect(indexCounts[0]).toBeLessThan(indexCounts[1] ?? 0);
       const beginMock = encoder.beginRenderPass as ReturnType<typeof vi.fn>;
-      expect(
-        (beginMock.mock.calls[0]?.[0] as GPURenderPassDescriptor | undefined)
-          ?.depthStencilAttachment,
-      ).toBeUndefined();
+      const firstDesc = beginMock.mock.calls[0]?.[0] as GPURenderPassDescriptor | undefined;
+      expect(firstDesc?.depthStencilAttachment?.depthReadOnly).toBe(true);
+      expect(firstDesc?.depthStencilAttachment?.view).toBeUndefined(); // cleared in finally
 
       // Re-encoding with the same depthView reuses the cached water.depth bind group (0 extra creates).
       const bgMock = device.createBindGroup as ReturnType<typeof vi.fn>;
@@ -588,6 +587,8 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       // Depthless sharedColorPass draws directly without opening a new render pass.
       const sharedCalls: number[] = [];
       const sharedEnc = {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
         setPipeline: vi.fn(),
         setBindGroup: vi.fn(),
         setVertexBuffer: vi.fn(),
@@ -602,6 +603,35 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       } as unknown as WaterFrameContext);
       expect(beginMock.mock.calls.length).toBe(passesBeforeShared);
       expect(sharedCalls.reduce((a, b) => a + b, 0)).toBe(5);
+
+      // Read-only depth sharedColorPass coalesces with hardware Early-Z pipeline (`W_HW_DEPTH = 1`).
+      sharedCalls.length = 0;
+      pass.encode({
+        ...baseCtx,
+        sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+        targets: { internalWidth: 960, internalHeight: 540 },
+        view: { ts0: 0, s: -10, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.0 },
+      } as unknown as WaterFrameContext);
+      expect(beginMock.mock.calls.length).toBe(passesBeforeShared);
+      expect(sharedCalls.reduce((a, b) => a + b, 0)).toBe(5);
+      expect(sharedEnc.setViewport).toHaveBeenLastCalledWith(0, 0, 960, 540, 0, 1);
+      expect(sharedEnc.setScissorRect).toHaveBeenLastCalledWith(0, 0, 960, 540);
+
+      // Missing frameUniforms skips cleanly without opening a render pass.
+      pass.encode({
+        ...baseCtx,
+        frameUniforms: undefined as unknown as GPUBuffer,
+        view: { ts0: 0, s: -10, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.0 },
+      } as unknown as WaterFrameContext);
+      expect(beginMock.mock.calls.length).toBe(passesBeforeShared);
+
+      // Zero `discard` in water lit fragment shader (`fn fs`) so Metal 3 TBDR Early-Z stays enabled.
+      const fsIdx = WATER_SHADER_WGSL.indexOf('fn fs(');
+      expect(fsIdx).toBeGreaterThan(0);
+      expect(WATER_SHADER_WGSL.slice(fsIdx)).not.toContain('discard;');
+      expect(WATER_SHADER_WGSL).toContain('override W_HW_DEPTH: bool = false;');
+      expect(WATER_SHADER_WGSL).toContain('override W_HAS_ONEILL_LIT: bool = true;');
+      expect(WATER_SHADER_WGSL).toContain('override W_HAS_FAR_LIT: bool = true;');
 
       // Looking sharply up (pitch = +0.9 rad, camera at h = 250 m above water h = 0 m) culls near-below tiles outside vertical frustum.
       drawCalls.length = 0;
@@ -1269,7 +1299,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       const pass = createWaterPass({ cacheCapacity: 4 });
       await pass.init(syncDevice, ring);
       expect((syncDevice.createRenderPipeline as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
-        3,
+        5,
       );
 
       pass.upsertTile(
@@ -1382,7 +1412,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
 
       const pass = createWaterPass({ initialQuality: 'low', cacheCapacity: 4 });
       await pass.init(syncDevice, ring);
-      expect(syncDescs.length).toBe(3);
+      expect(syncDescs.length).toBe(5);
       expect(syncDescs[0]?.vertex.constants).toEqual({ W_IS_HERO: 0 });
       expect(syncDescs[0]?.fragment?.constants).toEqual({
         W_IS_HERO: 0,
@@ -1391,9 +1421,28 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         W_HAS_REFL: 0,
         W_CAN_FLY: 1,
         W_HAS_MICRO: 1,
+        W_HAS_ONEILL_LIT: 1,
+        W_HAS_FAR_LIT: 1,
+        W_HW_DEPTH: 0,
       });
-      expect(syncDescs[1]?.vertex.constants).toEqual({ W_IS_HERO: 1 });
       expect(syncDescs[1]?.fragment?.constants).toEqual({
+        W_IS_HERO: 0,
+        W_HAS_EMISSIVE: 0,
+        W_HAS_SCENE_COPY: 0,
+        W_HAS_REFL: 0,
+        W_CAN_FLY: 1,
+        W_HAS_MICRO: 1,
+        W_HAS_ONEILL_LIT: 1,
+        W_HAS_FAR_LIT: 1,
+        W_HW_DEPTH: 1,
+      });
+      expect(syncDescs[1]?.depthStencil).toEqual({
+        format: 'depth32float',
+        depthWriteEnabled: false,
+        depthCompare: 'greater',
+      });
+      expect(syncDescs[2]?.vertex.constants).toEqual({ W_IS_HERO: 1 });
+      expect(syncDescs[2]?.fragment?.constants).toEqual({
         W_CAN_FLY: 1,
         W_HAS_MICRO: 1,
         W_HAS_ONEILL_PREPASS: 1,
@@ -1408,6 +1457,8 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       const usedPipelines: unknown[] = [];
       const encoder = {
         beginRenderPass: vi.fn(() => ({
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
           setPipeline: (p: unknown) => usedPipelines.push(p),
           setBindGroup: vi.fn(),
           setVertexBuffer: vi.fn(),
@@ -1431,20 +1482,23 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: 0, fovRad: 1.0 },
       } as unknown as WaterFrameContext;
 
-      // Ground-level low-quality frame compiles the W_CAN_FLY=0 variant once and caches on repeat.
+      // Ground-level low-quality frame compiles the W_CAN_FLY=0, W_HW_DEPTH=1 variant once and caches on repeat.
       pass.encode(baseCtx);
-      expect(syncDescs.length).toBe(4);
-      expect(syncDescs[3]?.fragment?.constants).toEqual({
+      expect(syncDescs.length).toBe(6);
+      expect(syncDescs[5]?.fragment?.constants).toEqual({
         W_IS_HERO: 0,
         W_HAS_EMISSIVE: 0,
         W_HAS_SCENE_COPY: 0,
         W_HAS_REFL: 0,
         W_CAN_FLY: 0,
         W_HAS_MICRO: 1,
+        W_HW_DEPTH: 1,
+        W_HAS_ONEILL_LIT: 0,
+        W_HAS_FAR_LIT: 0,
       });
       pass.encode(baseCtx);
-      expect(syncDescs.length).toBe(4);
-      expect(usedPipelines.at(-1)).toBe(syncPipelines[3]);
+      expect(syncDescs.length).toBe(6);
+      expect(usedPipelines.at(-1)).toBe(syncPipelines[5]);
 
       // Switching to high + sceneCopy + reflection + emissive compiles once and caches on repeat.
       const baseLook = waterLookFor('default');
@@ -1456,18 +1510,21 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         reflectionView: { id: 'rf' } as unknown as GPUTextureView,
       } as unknown as WaterFrameContext;
       pass.encode(heroCtx);
-      expect(syncDescs.length).toBe(5);
-      expect(syncDescs[4]?.fragment?.constants).toEqual({
+      expect(syncDescs.length).toBe(7);
+      expect(syncDescs[6]?.fragment?.constants).toEqual({
         W_IS_HERO: 1,
         W_HAS_EMISSIVE: 1,
         W_HAS_SCENE_COPY: 1,
         W_HAS_REFL: 1,
         W_CAN_FLY: 0,
         W_HAS_MICRO: 1,
+        W_HW_DEPTH: 1,
+        W_HAS_ONEILL_LIT: 0,
+        W_HAS_FAR_LIT: 0,
       });
       pass.encode(heroCtx);
-      expect(syncDescs.length).toBe(5);
-      expect(usedPipelines.at(-1)).toBe(syncPipelines[4]);
+      expect(syncDescs.length).toBe(7);
+      expect(usedPipelines.at(-1)).toBe(syncPipelines[6]);
       expect(usedPipelines.at(-1)).toBe(usedPipelines.at(-2));
 
       // High-altitude flight > 120 m specializes W_CAN_FLY=1, W_HAS_MICRO=0 for both prepass & lit.
@@ -1486,8 +1543,8 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         drawIndexed: vi.fn(),
       } as unknown as GPURenderPassEncoder;
       pass.prepass(flyCtx, prePassEnc);
-      expect(syncDescs.length).toBe(6);
-      expect(syncDescs[5]?.fragment?.constants).toEqual({
+      expect(syncDescs.length).toBe(8);
+      expect(syncDescs[7]?.fragment?.constants).toEqual({
         W_CAN_FLY: 1,
         W_HAS_MICRO: 0,
         W_HAS_ONEILL_PREPASS: 0,
@@ -1495,14 +1552,17 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         W_PREPASS_DISCARD: 1,
       });
       pass.encode(flyCtx);
-      expect(syncDescs.length).toBe(7);
-      expect(syncDescs[6]?.fragment?.constants).toEqual({
+      expect(syncDescs.length).toBe(9);
+      expect(syncDescs[8]?.fragment?.constants).toEqual({
         W_IS_HERO: 1,
         W_HAS_EMISSIVE: 1,
         W_HAS_SCENE_COPY: 1,
         W_HAS_REFL: 1,
         W_CAN_FLY: 1,
         W_HAS_MICRO: 0,
+        W_HW_DEPTH: 1,
+        W_HAS_ONEILL_LIT: 0,
+        W_HAS_FAR_LIT: 0,
       });
 
       pass.destroy();
@@ -1512,8 +1572,10 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       const asyncDescs: GPURenderPipelineDescriptor[] = [];
       const asyncGates: Array<(p: GPURenderPipeline) => void> = [];
       const asyncInitPipe = { tag: 'async-init' } as unknown as GPURenderPipeline;
+      const asyncHwInitPipe = { tag: 'async-hw-init' } as unknown as GPURenderPipeline;
       const asyncPrePipe = { tag: 'async-pre-init' } as unknown as GPURenderPipeline;
       const asyncUwPipe = { tag: 'async-uw' } as unknown as GPURenderPipeline;
+      const asyncUwRoPipe = { tag: 'async-uw-ro' } as unknown as GPURenderPipeline;
       const asyncDev = {
         ...syncDevice,
         createRenderPipeline: vi.fn(() => {
@@ -1522,8 +1584,10 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
           asyncDescs.push(desc);
           if (asyncDescs.length === 1) return Promise.resolve(asyncInitPipe);
-          if (asyncDescs.length === 2) return Promise.resolve(asyncPrePipe);
-          if (asyncDescs.length === 3) return Promise.resolve(asyncUwPipe);
+          if (asyncDescs.length === 2) return Promise.resolve(asyncHwInitPipe);
+          if (asyncDescs.length === 3) return Promise.resolve(asyncPrePipe);
+          if (asyncDescs.length === 4) return Promise.resolve(asyncUwPipe);
+          if (asyncDescs.length === 5) return Promise.resolve(asyncUwRoPipe);
           return new Promise<GPURenderPipeline>((resolve) => {
             asyncGates.push(resolve);
           });
@@ -1539,8 +1603,8 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       usedPipelines.length = 0;
       asyncPass.encode(baseCtx);
       asyncPass.encode(baseCtx);
-      expect(asyncDescs.length).toBe(4);
-      expect(usedPipelines).toEqual([asyncInitPipe, asyncInitPipe]);
+      expect(asyncDescs.length).toBe(6);
+      expect(usedPipelines).toEqual([asyncHwInitPipe, asyncHwInitPipe]);
       const specialized = { tag: 'async-ground-spec' } as unknown as GPURenderPipeline;
       asyncGates[0]?.(specialized);
       await Promise.resolve();
@@ -1549,7 +1613,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
 
       // Late async resolution after destroy() is ignored cleanly without leaving stale state.
       asyncPass.encode(heroCtx);
-      expect(asyncDescs.length).toBe(5);
+      expect(asyncDescs.length).toBe(7);
       asyncPass.destroy();
       asyncGates[1]?.({ tag: 'zombie' } as unknown as GPURenderPipeline);
       await Promise.resolve();

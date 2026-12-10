@@ -468,13 +468,21 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(specCalls.length).toBe(5);
+    expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
       MM_HAS_STAIN: 0,
       MM_HAS_RUST: 0,
       MM_HAS_HEAVY: 0,
       MM_HAS_DUST: 1,
       MM_HAS_COVER: 1,
+    });
+    expect(specCalls[5]?.constants).toEqual({
+      MM_HAS_STAIN: 0,
+      MM_HAS_RUST: 0,
+      MM_HAS_HEAVY: 0,
+      MM_HAS_DUST: 1,
+      MM_HAS_COVER: 1,
+      MODEL_MACRO_ONLY: 1,
     });
 
     // Switch to pristine + bare custom province (all 5 specialization flags = 0 -> mask 0).
@@ -491,7 +499,7 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
       },
     });
     await Promise.resolve();
-    expect(specCalls.length).toBe(5);
+    expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
       MM_HAS_STAIN: 0,
       MM_HAS_RUST: 0,
@@ -504,7 +512,8 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     specCalls.length = 0;
     pass.setMaterial({ condition: 'weathered', province: 'redwold' });
     await Promise.resolve();
-    expect(specCalls.length).toBe(5);
+    await Promise.resolve();
+    expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
       MM_HAS_STAIN: 1,
       MM_HAS_RUST: 1,
@@ -520,14 +529,66 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     const ctx = gpu.makeCtx({ frameSeq: 1, prepassRan: true, sharedHasDepth: true });
     if (!ctx.sharedColorPass) throw new Error('missing sharedColorPass');
     const sharedPass = ctx.sharedColorPass.encoder;
+    const pipeSpy = vi.spyOn(sharedPass, 'setPipeline');
     const vbSpy = vi.spyOn(sharedPass, 'setVertexBuffer');
     const ibSpy = vi.spyOn(sharedPass, 'setIndexBuffer');
     const drawSpy = vi.spyOn(sharedPass, 'drawIndexed');
     pass.encode(ctx);
     expect(pass.stats.drawsLit).toBe(2);
+    expect(pipeSpy).toHaveBeenCalledTimes(2); // near bucket -> pLitEqual, distant 200m bucket -> pLitMacroEqual
     expect(vbSpy).toHaveBeenCalledTimes(1);
     expect(ibSpy).toHaveBeenCalledTimes(1);
     expect(drawSpy).toHaveBeenCalledTimes(2);
+
+    // Missing frameUniforms skips cleanly without opening a pass.
+    const beginCallsBefore = (gpu.device as unknown as { _beginCount?: number })._beginCount ?? 0;
+    pass.encode({
+      ...ctx,
+      sharedColorPass: undefined,
+      frameUniforms: undefined as unknown as GPUBuffer,
+    } as HifiFrameContext);
+    expect((gpu.device as unknown as { _beginCount?: number })._beginCount ?? 0).toBe(
+      beginCallsBefore,
+    );
+
+    // Standalone pass applies 5-arg viewport/scissor and clears attachment views even if pass.end() throws.
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const throwingPass = {
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+      end: vi.fn(() => {
+        throw new Error('end boom');
+      }),
+    };
+    const standaloneEnc = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        return throwingPass;
+      }),
+    } as unknown as GPUCommandEncoder;
+    expect(() =>
+      pass.encode({
+        ...ctx,
+        frameSeq: 2,
+        sharedColorPass: undefined,
+        encoder: standaloneEnc,
+        targets: { internalWidth: 960, internalHeight: 540 } as HifiFrameContext['targets'],
+      } as HifiFrameContext),
+    ).toThrow('end boom');
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+    const att0 = capturedDesc?.colorAttachments
+      ? Array.from(capturedDesc.colorAttachments)[0]
+      : undefined;
+    expect(att0?.view).toBeUndefined();
 
     pass.destroy();
   });
