@@ -1,4 +1,5 @@
 import type { RenderPass } from '@arcward/core';
+import { flushObs, initObs, stopObs } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { NoWebGpuError } from '../device/device.ts';
@@ -665,6 +666,68 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       }
     } finally {
       r.destroy();
+    }
+  });
+
+  it('emits render.size obs events only when output size, internal size, or quality changes (#4575)', async () => {
+    const events: Array<{ n: string; d?: Record<string, unknown> }> = [];
+    initObs({
+      thread: 'render',
+      dev: true,
+      port: {
+        postMessage(batch: {
+          records?: Array<{ k: string; n: string; d?: Record<string, unknown> }>;
+        }) {
+          for (const rec of batch?.records ?? []) {
+            if (rec.k === 'event' && rec.n === 'render.size') {
+              events.push({ n: rec.n, d: rec.d });
+            }
+          }
+        },
+      } as unknown as MessagePort,
+    });
+    const fake = makeFrameCapableFakeGpu();
+    let scale = 1;
+    const r = new Renderer({
+      canvas: fake.canvas,
+      flags: new Set(),
+      quality: 'high',
+      passes: [],
+      gpu: fake.gpu,
+    });
+    try {
+      await r.start();
+      r.setRing(debugRing());
+      r.setFrameHooks({ internalScale: () => scale });
+
+      r.frame(16);
+      r.frame(32);
+      flushObs();
+      expect(events).toHaveLength(1);
+      expect(events[0]?.d).toEqual({
+        ow: 64,
+        oh: 32,
+        iw: 64,
+        ih: 32,
+        quality: 'hero',
+        cap: true,
+      });
+
+      scale = 0.75;
+      r.frame(48);
+      flushObs();
+      expect(events).toHaveLength(2);
+      expect(events[1]?.d).toEqual({
+        ow: 64,
+        oh: 32,
+        iw: 48,
+        ih: 24,
+        quality: 'hero',
+        cap: true,
+      });
+    } finally {
+      r.destroy();
+      stopObs();
     }
   });
 
