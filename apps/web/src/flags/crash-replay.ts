@@ -1,5 +1,6 @@
 // ?flags=crash-replay (task sim-crash-replay, #181):
-// Activates only when `?flags=crash-replay` is set (minimal boot cost and zero storage writes when off).
+// Default-on (Wave 5 core; opt out via `?flags=no-crash-replay`). Lazy-loads deterministic
+// input-ring replay capture with zero DOM and zero storage writes unless triggered.
 import { obs } from '@arcward/obs';
 import type { CrashReplayController } from '../crash-replay/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -7,6 +8,7 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'crash-replay',
   task: 'sim-crash-replay',
+  defaultEnabled: true,
   turnsOn:
     'Deterministic 30-second quantized input-ring crash replay capture (dev/preview attachment + Shift+Alt+R local copy)',
   apply(app) {

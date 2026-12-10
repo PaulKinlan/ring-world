@@ -12,6 +12,7 @@ export const LIVE_PRESENCE_FLAG = 'live-presence';
 const flag: FeatureFlag = {
   name: LIVE_PRESENCE_FLAG,
   task: 'multiplayer-phase2-live-presence',
+  defaultEnabled: true,
   turnsOn:
     'Phase-2 live presence (/w/<ring>) via RingPresenceDO + Level-5 RegionShardDO 44 B binary poses, stealth default & AI Explorer toggle (Alt+Shift+P)',
   apply(app) {
