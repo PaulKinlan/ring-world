@@ -6,13 +6,13 @@ import {
   floorMod,
   fromAbsS,
   type Ground,
-  normalisePos,
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
 import { RIM_MARGIN_M } from '../craft/tuning.ts';
 import { getBuildingPartSpec, isValidBuildingPartKind } from './catalog.ts';
+import { isBuildingSiteOnOptionBWindow, normaliseBuildingPosSafe } from './option-b.ts';
 import {
   BUILDING_AUTHOR_LOCAL,
   BUILDING_DEFAULT_MAX_OPS,
@@ -203,7 +203,7 @@ export function snapBuildingGridPos(
     return { ts0: 0, s: 0, u: 0, h: 0 };
   }
   const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 64;
-  const norm = normalisePos({ ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }, safeC);
+  const norm = normaliseBuildingPosSafe({ ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }, safeC);
   if (!isPosFinite(norm)) {
     if (out) {
       out.ts0 = 0;
@@ -218,7 +218,7 @@ export function snapBuildingGridPos(
   if (safeC >= TILE_BASE_M && TILE_BASE_M % BUILDING_GRID_M === 0 && safeC % TILE_BASE_M === 0) {
     // Tile-local snap preserves exact Float64 ts0 across arbitrary Great Ring circumferences (#1522).
     const snappedTileS = Math.round(norm.s / BUILDING_GRID_M) * BUILDING_GRID_M;
-    res = normalisePos({ ts0: norm.ts0, s: snappedTileS, u: norm.u, h: norm.h }, safeC);
+    res = normaliseBuildingPosSafe({ ts0: norm.ts0, s: snappedTileS, u: norm.u, h: norm.h }, safeC);
   } else {
     const totalS = absS(norm);
     const snappedAbsS = floorMod(Math.round(totalS / BUILDING_GRID_M) * BUILDING_GRID_M, safeC);
@@ -274,19 +274,30 @@ export function createBuildingInstanceBuffer(
   };
 }
 
+function safeGroundHeightAt(ground: Ground, ts0: number, s: number, u: number): number {
+  try {
+    const h = ground.heightAt(ts0, s, u);
+    return Number.isFinite(h) ? h : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function approxTerrainSlopeRad(
   ground: Ground,
   pos: Readonly<RingPos>,
   circumferenceM: number,
 ): number {
   const eps = 1.0;
-  const hCenter = ground.heightAt(pos.ts0, pos.s, pos.u);
-  if (!Number.isFinite(hCenter)) return 0;
-  const pPlusS = normalisePos({ ts0: pos.ts0, s: pos.s + eps, u: pos.u, h: 0 }, circumferenceM);
-  const hPlusS = ground.heightAt(pPlusS.ts0, pPlusS.s, pPlusS.u);
-  const hPlusU = ground.heightAt(pos.ts0, pos.s, pos.u + eps);
-  const dS = Number.isFinite(hPlusS) ? (hPlusS - hCenter) / eps : 0;
-  const dU = Number.isFinite(hPlusU) ? (hPlusU - hCenter) / eps : 0;
+  const hCenter = safeGroundHeightAt(ground, pos.ts0, pos.s, pos.u);
+  const pPlusS = normaliseBuildingPosSafe(
+    { ts0: pos.ts0, s: pos.s + eps, u: pos.u, h: 0 },
+    circumferenceM,
+  );
+  const hPlusS = safeGroundHeightAt(ground, pPlusS.ts0, pPlusS.s, pPlusS.u);
+  const hPlusU = safeGroundHeightAt(ground, pos.ts0, pos.s, pos.u + eps);
+  const dS = (hPlusS - hCenter) / eps;
+  const dU = (hPlusU - hCenter) / eps;
   return Math.atan(Math.hypot(dS, dU));
 }
 
@@ -548,6 +559,9 @@ export class RingBuildingLog {
     if (Math.abs(snapped.u) > maxU) {
       return { placed: false, reason: 'out-of-bounds' };
     }
+    if (isBuildingSiteOnOptionBWindow(ring, snapped)) {
+      return { placed: false, reason: 'out-of-bounds' };
+    }
 
     const reachDs = deltaPosS(playerPos, snapped, C);
     const reachDu = snapped.u - playerPos.u;
@@ -570,8 +584,7 @@ export class RingBuildingLog {
     }
 
     // Structural support & slope validation.
-    const groundH = ground ? ground.heightAt(snapped.ts0, snapped.s, snapped.u) : 0;
-    const finiteGround = Number.isFinite(groundH) ? groundH : 0;
+    const finiteGround = ground ? safeGroundHeightAt(ground, snapped.ts0, snapped.s, snapped.u) : 0;
     const onGround = Math.abs(snapped.h - finiteGround) <= 1.25;
     if (onGround && ground) {
       const slope = approxTerrainSlopeRad(ground, snapped, C);
@@ -838,7 +851,14 @@ export class RingBuildingLog {
     };
   }
 
-  importSnapshot(raw: unknown, circumferenceM: number, maxAbsUM?: number): boolean {
+  importSnapshot(
+    raw: unknown,
+    circumferenceM: number,
+    maxAbsUM?: number,
+    ring?:
+      | (Pick<RingSpec, 'circumferenceM'> & Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>)
+      | null,
+  ): boolean {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
     if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return false;
     if (maxAbsUM !== undefined && (!Number.isFinite(maxAbsUM) || maxAbsUM <= 0)) return false;
@@ -857,12 +877,13 @@ export class RingBuildingLog {
         continue;
       }
       if (!isPosFinite(rawPart.pos)) continue;
-      const pos = normalisePos(
+      const pos = normaliseBuildingPosSafe(
         { ts0: rawPart.pos.ts0, s: rawPart.pos.s, u: rawPart.pos.u, h: rawPart.pos.h },
         circumferenceM,
       );
       if (!isPosFinite(pos)) continue;
       if (maxAbsUM !== undefined && Math.abs(pos.u) > maxAbsUM) continue;
+      if (ring && isBuildingSiteOnOptionBWindow(ring, pos)) continue;
       let id: number;
       if (isValidPartId(rawPart.id) && !seenIds.has(rawPart.id)) {
         id = rawPart.id;
@@ -978,11 +999,15 @@ export class RingBuildingLog {
             opsValid = false;
             break;
           }
-          const pos = normalisePos(
+          const pos = normaliseBuildingPosSafe(
             { ts0: rp.pos.ts0, s: rp.pos.s, u: rp.pos.u, h: rp.pos.h },
             circumferenceM,
           );
-          if (!isPosFinite(pos) || (maxAbsUM !== undefined && Math.abs(pos.u) > maxAbsUM)) {
+          if (
+            !isPosFinite(pos) ||
+            (maxAbsUM !== undefined && Math.abs(pos.u) > maxAbsUM) ||
+            (ring && isBuildingSiteOnOptionBWindow(ring, pos))
+          ) {
             opsValid = false;
             break;
           }
@@ -1146,7 +1171,7 @@ export function replayBuildingOps(
       const author = sanitizeBuildingAuthor(bp.author);
       if (exclude !== null && author === exclude) continue;
       if (!isPosFinite(bp.pos)) continue;
-      const pos = normalisePos(
+      const pos = normaliseBuildingPosSafe(
         { ts0: bp.pos.ts0, s: bp.pos.s, u: bp.pos.u, h: bp.pos.h },
         circumferenceM,
       );
@@ -1179,7 +1204,7 @@ export function replayBuildingOps(
       ) {
         continue;
       }
-      const pos = normalisePos(
+      const pos = normaliseBuildingPosSafe(
         { ts0: rp.pos.ts0, s: rp.pos.s, u: rp.pos.u, h: rp.pos.h },
         circumferenceM,
       );
