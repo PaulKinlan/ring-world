@@ -261,15 +261,34 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
     hooks.onPasses?.([fakePass], spec);
 
     const sender = createSystemSpaceSender(channel.port1);
-    sender.send(rk, { active: true, blendAlpha: 0.75, camStarPosM: [1, 2, 3] }, true);
-    await new Promise((r) => setTimeout(r, 10));
-    expect(applied.some((s) => s?.active === true && s.blendAlpha === 0.75)).toBe(true);
-    expect(reducedFlags).toContain(true);
+    const sendAndWait = async (emit: () => void): Promise<void> => {
+      let delivered = false;
+      const onMessage = (): void => {
+        delivered = true;
+      };
+      channel.port2.addEventListener('message', onMessage, { once: true });
+      try {
+        emit();
+        await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+      } finally {
+        channel.port2.removeEventListener('message', onMessage);
+      }
+    };
+    try {
+      await sendAndWait(() => {
+        sender.send(rk, { active: true, blendAlpha: 0.75, camStarPosM: [1, 2, 3] }, true);
+      });
+      expect(applied.some((s) => s?.active === true && s.blendAlpha === 0.75)).toBe(true);
+      expect(reducedFlags).toContain(true);
 
-    sender.clear(rk);
-    await new Promise((r) => setTimeout(r, 10));
-    expect(applied[applied.length - 1]).toBeNull();
-    sender.close();
+      await sendAndWait(() => {
+        sender.clear(rk);
+      });
+      expect(applied[applied.length - 1]).toBeNull();
+    } finally {
+      sender.close();
+      channel.port2.close();
+    }
   });
 
   it('wires rim-launch, dock-seal, gate-jump, and stop through attachSystemSpace audio bridge lazily', () => {
