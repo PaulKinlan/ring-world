@@ -36,6 +36,14 @@ import {
 } from './compare-brief.ts';
 import { buildWebMcpWorldCatalog, describeWebMcpHabitat } from './habitat.ts';
 import { buildWebMcpDetailedWorldCatalog, planWebMcpHabitatNavigation } from './navigation-v4.ts';
+import {
+  planWebMcpOrbitalLaunch,
+  queryWebMcpTransitAndCaves,
+  WEBMCP_MAX_CAVES,
+  WEBMCP_MAX_HUBS,
+  WEBMCP_MAX_TRANSIT_RADIUS_M,
+  WEBMCP_MIN_TRANSIT_RADIUS_M,
+} from './orbital-transit-caves.ts';
 import { planWebMcpRoute, type WebMcpPlanRouteTarget } from './route-planner.ts';
 import {
   planWebMcpScenicCircuit,
@@ -1257,6 +1265,136 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
               : undefined,
           );
           return okResult(profile);
+        }),
+    },
+    {
+      name: 'arcward_plan_orbital_launch',
+      title: 'Plan M6 Orbital Launch & Jump Gate Bearing',
+      description:
+        "Plans an M6 Beyond-the-Ring orbital launch from the live loaded Ringworld or O'Neill cylinder: returns nearest Rim Launch Port or O'Neill Axial Docking Hub (<= 0.85 * R, Option B even 6 / odd 3 -> 3L+3W Land-Strip safe), launch azimuth, solar-mirror geometry, Builders' Jump Gate bearing, and direct share URL (?flags=system-space,builders-gate,rim-launch-plumes,orbital-relays).",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          targetRingKey: {
+            type: 'string',
+            description: 'Optional destination ring key for inter-ring Jump Gate alignment.',
+          },
+        },
+        additionalProperties: false,
+      },
+      execute: (rawArgs) =>
+        runTool('arcward_plan_orbital_launch', () => {
+          const limited = guardObserveRate('arcward_plan_orbital_launch');
+          if (limited) return limited;
+          const spec = rt.app?.spec;
+          if (!spec) return errResult('Ringworld is not initialized yet.');
+          const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+          if (args.targetRingKey !== undefined && typeof args.targetRingKey !== 'string') {
+            return errResult('targetRingKey must be a string.');
+          }
+          const view = rt.app?.readLiveView?.() ?? rt.app?.readCurrentView?.();
+          const currentPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+          const ringKey = rt.app?.address?.ring ?? spec.name;
+          const outcome = planWebMcpOrbitalLaunch(spec, ringKey, currentPos, {
+            ...(typeof args.targetRingKey === 'string'
+              ? { targetRingKey: args.targetRingKey }
+              : {}),
+          });
+          if (!outcome.ok) return errResult(outcome.error);
+          return okResult(outcome.response);
+        }),
+    },
+    {
+      name: 'arcward_get_transit_and_caves',
+      title: 'Discover Nearby Option B–Safe Transit Hubs & Caves/Starwells',
+      description:
+        "Returns nearby Option B–safe Rim/Tube transit hubs and natural cave/starwell entrances on the active ring. Pass optional jumpToHubIndex (1..hubCount) to teleport the camera directly to that transit hub's safe approach perch (respecting Human Pause / Take Over sovereignty).",
+      annotations: { readOnlyHint: false, idempotentHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          radiusM: {
+            type: 'number',
+            minimum: WEBMCP_MIN_TRANSIT_RADIUS_M,
+            maximum: WEBMCP_MAX_TRANSIT_RADIUS_M,
+            description: 'Horizontal search radius in metres (1,000..60,000, default 40,000).',
+          },
+          maxHubs: {
+            type: 'integer',
+            minimum: 1,
+            maximum: WEBMCP_MAX_HUBS,
+            description: 'Maximum transit hubs to return (1..8, default 8).',
+          },
+          maxCaves: {
+            type: 'integer',
+            minimum: 1,
+            maximum: WEBMCP_MAX_CAVES,
+            description: 'Maximum cave/starwell entrances to return (1..8, default 8).',
+          },
+          jumpToHubIndex: {
+            type: 'integer',
+            minimum: 1,
+            maximum: WEBMCP_MAX_HUBS,
+            description:
+              'Optional 1-based transit hub index to jump the camera straight to (respects Human Pause).',
+          },
+        },
+        additionalProperties: false,
+      },
+      execute: (rawArgs) =>
+        runTool('arcward_get_transit_and_caves', () => {
+          const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+          const wantsJump = args.jumpToHubIndex !== undefined;
+          if (!wantsJump) {
+            const limited = guardObserveRate('arcward_get_transit_and_caves');
+            if (limited) return limited;
+          } else if (rt.isPaused()) {
+            return errResult('AI Explorer is paused by the human explorer.');
+          }
+          const spec = rt.app?.spec;
+          if (!spec) return errResult('Ringworld is not initialized yet.');
+          const synced = rt.shadow.sync(rt.app);
+          if (!synced) return errResult('World context is not initialized yet.');
+          if (args.radiusM !== undefined && typeof args.radiusM !== 'number') {
+            return errResult('radiusM must be a number.');
+          }
+          if (args.maxHubs !== undefined && typeof args.maxHubs !== 'number') {
+            return errResult('maxHubs must be an integer.');
+          }
+          if (args.maxCaves !== undefined && typeof args.maxCaves !== 'number') {
+            return errResult('maxCaves must be an integer.');
+          }
+          if (args.jumpToHubIndex !== undefined && typeof args.jumpToHubIndex !== 'number') {
+            return errResult('jumpToHubIndex must be an integer.');
+          }
+          const view = rt.app?.readLiveView?.() ?? rt.app?.readCurrentView?.();
+          const currentPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+          const ringKey = rt.app?.address?.ring ?? spec.name;
+          const outcome = queryWebMcpTransitAndCaves(spec, synced.ctx, ringKey, currentPos, {
+            ...(typeof args.radiusM === 'number' ? { radiusM: args.radiusM } : {}),
+            ...(typeof args.maxHubs === 'number' ? { maxHubs: args.maxHubs } : {}),
+            ...(typeof args.maxCaves === 'number' ? { maxCaves: args.maxCaves } : {}),
+            ...(typeof args.jumpToHubIndex === 'number'
+              ? { jumpToHubIndex: args.jumpToHubIndex }
+              : {}),
+          });
+          if (!outcome.ok) return errResult(outcome.error);
+
+          if (outcome.found.jumpTarget) {
+            const sim = rt.app?.sim;
+            if (!sim) return errResult('Sim channel is not initialized yet.');
+            abortActiveMove();
+            sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
+            sim.send({
+              v: PROTOCOL_VERSION,
+              type: 'teleport',
+              pos: outcome.found.jumpTarget.pos,
+              look: [outcome.found.jumpTarget.look[0], outcome.found.jumpTarget.look[1]],
+            });
+          }
+
+          return okResult(outcome.found.response);
         }),
     },
   ];
