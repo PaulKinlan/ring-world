@@ -1753,6 +1753,10 @@ export class GpuTileCache {
     let heightTex: GPUTexture | null = null;
     let slopeTex: GPUTexture | null = null;
     let materialTex: GPUTexture | null = null;
+    const texBindingCopyDst =
+      typeof GPUTextureUsage !== 'undefined'
+        ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+        : 0x04 | 0x02;
     try {
       heightTex = this.#device.createTexture({
         label: 'terrain heights',
@@ -1762,7 +1766,7 @@ export class GpuTileCache {
           depthOrArrayLayers: capacity,
         },
         format: 'r32float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: texBindingCopyDst,
       });
       slopeTex = this.#device.createTexture({
         label: 'terrain slopes',
@@ -1772,7 +1776,7 @@ export class GpuTileCache {
           depthOrArrayLayers: capacity,
         },
         format: 'rg16float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: texBindingCopyDst,
       });
       materialTex = this.#device.createTexture({
         label: 'terrain materials',
@@ -1782,7 +1786,7 @@ export class GpuTileCache {
           depthOrArrayLayers: capacity,
         },
         format: 'rgba8unorm-srgb',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: texBindingCopyDst,
       });
       const heightView = heightTex.createView({
         dimension: '2d-array',
