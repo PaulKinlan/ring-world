@@ -139,6 +139,8 @@ export interface CoExplorerRosterEntry {
   readonly cardinal: string;
   readonly regionLabel: string;
   readonly freshnessLabel: string;
+  readonly stripSurface?: PresenceStripSurface;
+  readonly onOptionBWindow?: boolean;
 }
 
 function sanitizeOrigin(rawOrigin: string | undefined | null): string {
@@ -176,18 +178,56 @@ export function resolveWorldRingSlug(
   return null;
 }
 
+const SAFE_COORD_SEGMENT_RE = /^(?:-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?|[a-z0-9][a-z0-9._,-]{0,47})$/i;
+
+function extractSafeCoordinateTail(pathname: string | undefined | null): string {
+  if (typeof pathname !== 'string') return '';
+  const cleanPath = pathname.trim().split(/[?#]/, 1)[0] ?? '';
+  const m = /^\/(?:r|w)\/[^/]+(\/.*)$/i.exec(cleanPath);
+  if (!m?.[1]) return '';
+  const rawSegments = m[1].split('/').filter((s) => s.length > 0);
+  if (rawSegments.length === 0 || rawSegments.length > 2) return '';
+  const normalized: string[] = [];
+  for (const seg of rawSegments) {
+    let decoded = seg;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return '';
+    }
+    const trimmed = decoded.trim();
+    if (
+      !trimmed ||
+      trimmed.length > 48 ||
+      trimmed === '.' ||
+      trimmed === '..' ||
+      trimmed.includes('..') ||
+      trimmed.includes('--')
+    ) {
+      return '';
+    }
+    if (!SAFE_COORD_SEGMENT_RE.test(trimmed)) return '';
+    // Keep commas unencoded in canonical `/w/<ring>/<sector>/<x>,<y>` links.
+    normalized.push(encodeURIComponent(trimmed).replace(/%2C/gi, ','));
+  }
+  return normalized.length > 0 ? `/${normalized.join('/')}` : '';
+}
+
 export function isSafeRelativeWorldUrl(url: string): boolean {
-  return /^\/(?:r|w)\/[a-z0-9%._:-]+(?:[?#].*)?$/i.test(url) && !url.startsWith('//');
+  if (url.startsWith('//') || url.includes('..') || /[\r\n\0\\]/.test(url)) return false;
+  return /^\/(?:r|w)\/[a-z0-9%._:-]+(?:\/[a-z0-9%._,-]+){0,2}(?:[?#].*)?$/i.test(url);
 }
 
 /**
  * Builds a safe same-origin relative URL toggling between Solo `/r/<slug>` and Shared `/w/<slug>`,
- * preserving world geometry/generator query params (`ends`, `bands`, `gen`, `cylinder`, etc.)
- * and camera `#hash`. Switching to `'shared'` merges M4 co-exploration flags cleanly.
+ * preserving optional `/<sector>/<x>,<y>` coordinate segments, world geometry/generator query
+ * params (`ends`, `bands`, `gen`, `cylinder`, `t`, `look`), and camera `#hash`.
+ * Switching to `'shared'` merges M4 co-exploration flags cleanly.
  */
 export function buildWorldModeToggleUrl(input: Readonly<WorldModeToggleInput>): string | null {
   const slug = resolveWorldRingSlug(input.pathname, input.ringKey);
   if (!slug) return null;
+  const coordTail = extractSafeCoordinateTail(input.pathname);
 
   const params = new URLSearchParams(input.search ?? '');
   const existingFlags = (params.get('flags') ?? '')
@@ -210,7 +250,7 @@ export function buildWorldModeToggleUrl(input: Readonly<WorldModeToggleInput>): 
     typeof input.hash === 'string' && input.hash.startsWith('#') && !/[\r\n]/.test(input.hash)
       ? input.hash
       : '';
-  const url = `${prefix}${encodeURIComponent(slug)}${qs ? `?${qs}` : ''}${hash}`;
+  const url = `${prefix}${encodeURIComponent(slug)}${coordTail}${qs ? `?${qs}` : ''}${hash}`;
   return isSafeRelativeWorldUrl(url) ? url : null;
 }
 
@@ -292,12 +332,20 @@ export function buildAgentCliJoinCommand(input: Readonly<AgentCliJoinInput>): st
   const rawEnds = (input.ends ?? params.get('ends') ?? '').trim().toLowerCase();
   const isCaps = rawEnds === 'caps';
   const paramBands = Number(params.get('bands'));
-  const rawBands =
+  const explicitBands =
     typeof input.bands === 'number' && Number.isFinite(input.bands)
       ? Math.max(1, Math.min(12, Math.floor(input.bands)))
       : Number.isFinite(paramBands) && paramBands >= 1
         ? Math.max(1, Math.min(12, Math.floor(paramBands)))
-        : 1;
+        : undefined;
+  const optionBPairs = isCaps
+    ? resolvePresenceOptionBPairCount({
+        ends: 'caps',
+        bands: explicitBands,
+        generator: safeGen ?? undefined,
+      })
+    : 0;
+  const rawBands = isCaps ? (optionBPairs > 0 ? optionBPairs * 2 : (explicitBands ?? 1)) : 1;
 
   const parts = [
     'node tools/mcp-explorer/src/cli.ts explore',
@@ -356,6 +404,7 @@ export function formatCoExplorerRoster(
   localPos: Readonly<RingPos> | null,
   circumferenceM: number,
   nowMs: number,
+  habitatSpec?: PresenceHabitatSpec | null,
 ): readonly CoExplorerRosterEntry[] {
   const entries: CoExplorerRosterEntry[] = actors.map((actor) => {
     let ds = 0;
@@ -382,6 +431,12 @@ export function formatCoExplorerRoster(
     const distanceM = localPos ? Math.hypot(ds, du, dh) : 0;
     const rawDeg = localPos ? (Math.atan2(du, ds) * 180) / Math.PI : 0;
     const bearingDeg = Math.round(((rawDeg % 360) + 360) % 360);
+    const strip = habitatSpec
+      ? classifyPresenceOneillStrip(actor.pos, {
+          ...habitatSpec,
+          circumferenceM: habitatSpec.circumferenceM ?? circumferenceM,
+        })
+      : null;
 
     return {
       id: `${actor.actorKind}:${actor.entityId}`,
@@ -398,6 +453,7 @@ export function formatCoExplorerRoster(
       cardinal: cardinalFromDeg(bearingDeg),
       regionLabel: `(${actor.rs}, ${actor.ru})`,
       freshnessLabel: formatFreshness(nowMs - actor.lastSeenMs),
+      ...(strip ? { stripSurface: strip.surface, onOptionBWindow: strip.onWindow } : {}),
     };
   });
 

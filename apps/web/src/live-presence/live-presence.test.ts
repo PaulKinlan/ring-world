@@ -17,6 +17,7 @@ import {
   FAUNA_CALL_EVENT,
   formatCoExplorerRoster,
   formatLivePresenceHealth,
+  isSafeRelativeWorldUrl,
   isStrictCliRingKey,
   LIVE_PRESENCE_CSS,
   LIVE_PRESENCE_EVENT,
@@ -1395,5 +1396,210 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
       expect(docListeners.get(eventName)?.size ?? 0).toBe(0);
       expect(winListeners.get(eventName)?.size ?? 0).toBe(0);
     }
+  });
+
+  it('hardens /w/ join URLs, standing-still live pose broadcast, socket-constructor fallback, Option B roster strips, and ref-counted teardown (v5)', () => {
+    // 1. Canonical `/w/<ring>/<sector>/<x>,<y>` coordinate preservation + traversal rejection.
+    expect(isSafeRelativeWorldUrl('/w/amber-hollow/kalo/1.5,-2?flags=live-presence')).toBe(true);
+    expect(isSafeRelativeWorldUrl('/r/amber-hollow/kalo')).toBe(true);
+    expect(isSafeRelativeWorldUrl('/w/amber-hollow/../etc/passwd')).toBe(false);
+    expect(isSafeRelativeWorldUrl('/w/amber-hollow/a/b/c')).toBe(false);
+    expect(isSafeRelativeWorldUrl('//evil.example/w/amber-hollow')).toBe(false);
+
+    const toggleToSolo = buildWorldModeToggleUrl({
+      targetMode: 'solo',
+      pathname: '/w/amber-hollow/kalo/1.5,-2',
+      search: '?gen=volcanic-caldera-v1&flags=live-presence,shared-world&t=12.5',
+      hash: '#look=0.2,-0.1',
+    });
+    expect(toggleToSolo).toBe(
+      '/r/amber-hollow/kalo/1.5,-2?gen=volcanic-caldera-v1&flags=live-presence%2Cshared-world&t=12.5#look=0.2,-0.1',
+    );
+
+    const toggleToShared = buildWorldModeToggleUrl({
+      targetMode: 'shared',
+      pathname: '/r/amber-hollow/kalo/1.5,-2',
+      search: '?gen=volcanic-caldera-v1',
+    });
+    expect(toggleToShared).toBe(
+      '/w/amber-hollow/kalo/1.5,-2?gen=volcanic-caldera-v1&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+
+    const inviteUrl = buildSharedWorldInviteUrl({
+      origin: 'https://arcward.app',
+      pathname: '/w/amber-hollow/kalo/1.5,-2',
+      search: '?gen=volcanic-caldera-v1',
+    });
+    expect(inviteUrl).toBe(
+      'https://arcward.app/w/amber-hollow/kalo/1.5,-2?gen=volcanic-caldera-v1&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+
+    // Canonical signed decimal coordinates (negative x and negative x,y) must also preserve cleanly.
+    const negXShared = buildWorldModeToggleUrl({
+      targetMode: 'shared',
+      pathname: '/r/delvor-furraszen/ba-bil/-2.5,1',
+      search: '?t=0.38',
+    });
+    expect(negXShared).toBe(
+      '/w/delvor-furraszen/ba-bil/-2.5,1?t=0.38&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+    const negXYInvite = buildSharedWorldInviteUrl({
+      origin: 'https://arcward.app',
+      pathname: '/w/kulnon-berosrus/ba-bil/-127.501,-11.763',
+      search: '',
+    });
+    expect(negXYInvite).toBe(
+      'https://arcward.app/w/kulnon-berosrus/ba-bil/-127.501,-11.763?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+    expect(
+      buildSharedWorldInviteUrl({
+        origin: 'https://arcward.app',
+        pathname: '/w/amber-hollow/--flag-inject',
+        search: '',
+      }),
+    ).toBe(
+      'https://arcward.app/w/amber-hollow?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+
+    // Path traversal segments in pathname are stripped cleanly instead of leaking into invite links.
+    const traversalInvite = buildSharedWorldInviteUrl({
+      origin: 'https://arcward.app',
+      pathname: '/w/amber-hollow/../admin',
+      search: '',
+    });
+    expect(traversalInvite).toBe(
+      'https://arcward.app/w/amber-hollow?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+
+    // 2. Defaulted `oneill-banded-v1` (omitted `bands`) emits canonical 3L+3W `--ends caps --bands 6 --avoid-windows`.
+    const defaultedOneillCli = buildAgentCliJoinCommand({
+      origin: 'https://arcward.app',
+      ringName: 'island-three',
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+    });
+    expect(defaultedOneillCli).toContain('--ends caps --bands 6 --avoid-windows');
+
+    // 3. Standing-still host going `'public'` immediately broadcasts a 44-byte pose packet,
+    // preserves `'public'` across shard reconnects, immediately re-broadcasts on reconnect,
+    // and catches synchronous socket-constructor throws without uncaught errors.
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const sockets: MockWebSocket[] = [];
+    let now = 40_000;
+    let failSocketCtor = false;
+
+    const client = createLivePresenceClient({
+      ringKey: ringKey(spec),
+      circumferenceM: spec.circumferenceM,
+      sharedMode: true,
+      origin: 'https://arcward.app',
+      localEntityId: 77,
+      reconnectBackoff: { baseMs: 1_000, maxMs: 4_000, jitterFraction: 0 },
+      nowMs: () => now,
+      createSocket: (url) => {
+        if (failSocketCtor) {
+          throw new Error('simulated offline WebSocket constructor error');
+        }
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const stillSample = { pos: { ts0: 16, s: 0, u: 1024, h: 10 }, yaw: 0.4, pitch: -0.1 };
+    client.tick(stillSample);
+    const presenceWs = sockets.find((s) => s.url.includes('/presence/ws')) as MockWebSocket;
+    const shardWs1 = sockets.find((s) => s.url.includes('/shard/')) as MockWebSocket;
+    presenceWs.open();
+    shardWs1.open();
+
+    // Advance 15 s without moving -> idling=true while still stealth (0 packets sent).
+    now += 15_000;
+    client.tick(stillSample);
+    expect(client.status().visibility).toBe('stealth');
+    expect(shardWs1.sentBinary).toHaveLength(0);
+
+    // Clicking "Live" (`setVisibility('public')`) while standing still must transmit immediately.
+    client.setVisibility('public');
+    client.tick(stillSample);
+    expect(client.status().visibility).toBe('public');
+    expect(shardWs1.sentBinary).toHaveLength(1);
+    expect(shardWs1.sentBinary[0]?.byteLength).toBe(POSE_PACKET_BYTES);
+    expect(decodePosePacket(shardWs1.sentBinary[0] as Uint8Array)?.entityId).toBe(77);
+
+    // Drop shard socket while standing still -> preserves `'public'`, catches ctor error cleanly,
+    // then reconnects on next backoff tick and immediately re-broadcasts standing-still pose.
+    shardWs1.simulateDisconnect();
+    expect(client.status().visibility).toBe('public');
+    expect(client.status().reconnecting).toBe(true);
+
+    failSocketCtor = true;
+    now += 1_000;
+    expect(() => client.tick(stillSample)).not.toThrow();
+    expect(client.status().visibility).toBe('public');
+    expect(client.status().reconnecting).toBe(true);
+
+    failSocketCtor = false;
+    now += 2_000;
+    client.tick(stillSample);
+    const shardWs2 = sockets.at(-1) as MockWebSocket;
+    expect(shardWs2).not.toBe(shardWs1);
+    expect(shardWs2.url).toContain('/shard/');
+    shardWs2.open();
+    client.tick(stillSample);
+    expect(client.status().visibility).toBe('public');
+    expect(shardWs2.sentBinary).toHaveLength(1);
+    expect(shardWs2.sentBinary[0]?.byteLength).toBe(POSE_PACKET_BYTES);
+
+    client.stop();
+
+    // 4. Option B `3L+3W` strip classification on `formatCoExplorerRoster`.
+    const oneillSpec = {
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+    };
+    const roster = formatCoExplorerRoster(
+      [
+        {
+          entityId: 10,
+          actorKind: 'human',
+          mode: 'walk',
+          emote: 'none',
+          rs: 0,
+          ru: 0,
+          pos: { ts0: 0, s: 1_000, u: 0, h: 5 },
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          lastSeenMs: 9_800,
+        },
+        {
+          entityId: 20,
+          actorKind: 'agent',
+          mode: 'fly',
+          emote: 'none',
+          rs: 0,
+          ru: 0,
+          pos: { ts0: 0, s: 4_500, u: 0, h: 40 },
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          lastSeenMs: 9_900,
+        },
+      ],
+      { ts0: 0, s: 1_000, u: 0, h: 5 },
+      20_480,
+      10_000,
+      oneillSpec,
+    );
+    expect(roster[0]?.stripSurface).toBe('land-strip');
+    expect(roster[0]?.onOptionBWindow).toBe(false);
+    expect(roster[1]?.stripSurface).toBe('window-strip');
+    expect(roster[1]?.onOptionBWindow).toBe(true);
   });
 });

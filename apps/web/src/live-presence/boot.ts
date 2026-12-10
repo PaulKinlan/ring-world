@@ -68,6 +68,7 @@ export {
   FAUNA_CALL_EVENT,
   formatCoExplorerRoster,
   formatLivePresenceHealth,
+  isSafeRelativeWorldUrl,
   isStrictCliRingKey,
   type LivePresenceHealthDisplay,
   type LivePresenceHealthTone,
@@ -620,6 +621,41 @@ export function shouldToggleLivePresencePill(
   return true;
 }
 
+const livePresenceStyleRefs = new WeakMap<
+  Document,
+  { count: number; el: HTMLStyleElement | null }
+>();
+
+function acquireLivePresenceStyle(doc: Document): void {
+  const existing = livePresenceStyleRefs.get(doc);
+  if (existing) {
+    existing.count += 1;
+    return;
+  }
+  let el: HTMLStyleElement | null = null;
+  if (!doc.getElementById?.(LIVE_PRESENCE_STYLE_ID) && doc.head) {
+    el = doc.createElement('style');
+    el.id = LIVE_PRESENCE_STYLE_ID;
+    el.textContent = LIVE_PRESENCE_CSS;
+    doc.head.appendChild(el);
+  }
+  livePresenceStyleRefs.set(doc, { count: 1, el });
+}
+
+function releaseLivePresenceStyle(doc: Document): void {
+  const existing = livePresenceStyleRefs.get(doc);
+  if (!existing) return;
+  existing.count -= 1;
+  if (existing.count <= 0) {
+    livePresenceStyleRefs.delete(doc);
+    if (existing.el) {
+      existing.el.remove?.();
+    } else {
+      doc.getElementById?.(LIVE_PRESENCE_STYLE_ID)?.remove?.();
+    }
+  }
+}
+
 export function attachLivePresence(
   app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachLivePresenceOptions = {},
@@ -649,7 +685,7 @@ export function attachLivePresence(
   let copyCliJoinBtn: HTMLButtonElement | null = null;
   let drawerModeBtn: HTMLButtonElement | null = null;
   let copyStatusEl: HTMLElement | null = null;
-  let styleEl: HTMLStyleElement | null = null;
+  let styleAcquired = false;
   let pillVisible = sharedMode;
   let rosterOpen = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -716,6 +752,12 @@ export function attachLivePresence(
       sample?.pos ?? null,
       currentCircumferenceM,
       nowFn(),
+      {
+        ends: currentSpec?.ends,
+        bands: currentSpec?.bands,
+        generator: currentSpec?.generator,
+        circumferenceM: currentCircumferenceM,
+      },
     );
   };
 
@@ -775,6 +817,9 @@ export function attachLivePresence(
       const li = doc.createElement('li');
       li.className = 'aw-live-presence__row';
       li.setAttribute('data-actor-kind', entry.actorKind);
+      if (entry.stripSurface) {
+        li.setAttribute('data-option-b-strip', entry.stripSurface);
+      }
 
       const main = doc.createElement('span');
       main.className = 'aw-live-presence__row-main';
@@ -788,7 +833,13 @@ export function attachLivePresence(
 
       const name = doc.createElement('span');
       name.className = 'aw-live-presence__row-name';
-      name.textContent = `${entry.displayName} · ${entry.modeLabel}`;
+      const stripTag =
+        entry.stripSurface === 'window-strip'
+          ? ' · Window'
+          : entry.stripSurface === 'land-strip'
+            ? ' · Land'
+            : '';
+      name.textContent = `${entry.displayName} · ${entry.modeLabel}${stripTag}`;
 
       const dist = doc.createElement('span');
       dist.className = 'aw-live-presence__row-dist';
@@ -965,14 +1016,17 @@ export function attachLivePresence(
     }
   };
 
+  const onCopyInviteButtonClick = (): void => {
+    void onCopyInviteClick();
+  };
+  const onCopyCliJoinButtonClick = (): void => {
+    void onCopyCliJoinClick();
+  };
+
   // Mount accessible zero-innerHTML privacy, mode-toggle & co-explorer roster pill when DOM is available.
   if (doc && typeof doc.createElement === 'function' && doc.body) {
-    if (!doc.getElementById?.(LIVE_PRESENCE_STYLE_ID) && doc.head) {
-      styleEl = doc.createElement('style');
-      styleEl.id = LIVE_PRESENCE_STYLE_ID;
-      styleEl.textContent = LIVE_PRESENCE_CSS;
-      doc.head.appendChild(styleEl);
-    }
+    acquireLivePresenceStyle(doc);
+    styleAcquired = true;
 
     pillEl = doc.createElement('aside');
     pillEl.className = 'aw-live-presence';
@@ -1058,9 +1112,7 @@ export function attachLivePresence(
     copyInviteBtn.className = 'aw-live-presence__btn aw-live-presence__btn--primary';
     copyInviteBtn.setAttribute('data-role', 'copy-invite');
     copyInviteBtn.textContent = 'Copy /w/ Invite Link';
-    copyInviteBtn.addEventListener('click', () => {
-      void onCopyInviteClick();
-    });
+    copyInviteBtn.addEventListener('click', onCopyInviteButtonClick);
 
     copyCliJoinBtn = doc.createElement('button');
     copyCliJoinBtn.type = 'button';
@@ -1068,9 +1120,7 @@ export function attachLivePresence(
     copyCliJoinBtn.setAttribute('data-role', 'copy-cli-join');
     copyCliJoinBtn.textContent = 'Copy AI Agent CLI Join';
     copyCliJoinBtn.disabled = getAgentCliJoinCommand() === null;
-    copyCliJoinBtn.addEventListener('click', () => {
-      void onCopyCliJoinClick();
-    });
+    copyCliJoinBtn.addEventListener('click', onCopyCliJoinButtonClick);
 
     drawerModeBtn = doc.createElement('button');
     drawerModeBtn.type = 'button';
@@ -1266,8 +1316,13 @@ export function attachLivePresence(
       modeToggleBtn?.removeEventListener('click', onModeToggleClick);
       drawerModeBtn?.removeEventListener('click', onModeToggleClick);
       rosterBtn?.removeEventListener('click', onRosterClick);
+      copyInviteBtn?.removeEventListener('click', onCopyInviteButtonClick);
+      copyCliJoinBtn?.removeEventListener('click', onCopyCliJoinButtonClick);
       pillEl?.remove?.();
-      styleEl?.remove?.();
+      if (styleAcquired && doc) {
+        styleAcquired = false;
+        releaseLivePresenceStyle(doc);
+      }
       pillEl = null;
       dotEl = null;
       labelEl = null;
@@ -1285,7 +1340,6 @@ export function attachLivePresence(
       copyCliJoinBtn = null;
       drawerModeBtn = null;
       copyStatusEl = null;
-      styleEl = null;
       client.stop();
     },
   };
