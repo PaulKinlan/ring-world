@@ -33,6 +33,7 @@ import {
   computeScenicLegMetrics,
   formatScenicLegDistance,
   getScenicGeneratorProfile,
+  hasCuratedScenicGeneratorProfile,
   isScenicPosOnOptionBWindow,
   normalizeOptionBBandPairs,
   SCENIC_ALTITUDE_PROFILE_SCALES,
@@ -568,11 +569,13 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
     ctrl.stop();
   });
 
-  it('supports v5 24 curated generator itineraries (>= 22 live future-proof), Option B even/odd/defaulted Land-Strip & <=0.85*R safety, and Clean View / IME / modal / forced-colors parity', () => {
-    // 1. Future-proof >= 22 live generators plus all 6 newest pluggable worlds have bespoke 5-stop itineraries.
+  it('supports v6 26 curated live generator itineraries (+ 27+ future fallback), Option B even/odd/defaulted Land-Strip & <=0.85*R safety, and Clean View / IME / modal / forced-colors parity', () => {
+    // 1. All 26 live built-in worldgen generators (including bioluminescent-fjords-v1 & redwood-calderas-v1) have bespoke 5-stop itineraries.
     const liveGens = listWorldGenerators();
-    expect(liveGens.length).toBeGreaterThanOrEqual(22);
+    expect(liveGens.length).toBeGreaterThanOrEqual(26);
+    expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBe(26);
     for (const g of liveGens) {
+      expect(hasCuratedScenicGeneratorProfile(g.id)).toBe(true);
       const profile = getScenicGeneratorProfile(g.id);
       expect(profile.generatorId).toBe(g.id);
       expect(profile.title.length).toBeGreaterThan(0);
@@ -583,18 +586,28 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
       'glacial-lagoons-v1',
       'sea-stacks-v1',
       'limestone-cenotes-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
+      'bioluminescent-fjords-v1',
+      'redwood-calderas-v1',
     ]) {
       expect(SCENIC_TOUR_CURATED_GENERATORS).toContain(id);
       const profile = getScenicGeneratorProfile(id);
       expect(profile.title).not.toMatch(/Scenic Flyover$/);
       expect(profile.stops).toHaveLength(5);
     }
-    for (const upcomingId of ['mangrove-deltas-v1', 'obsidian-steppes-v1']) {
-      const profile = getScenicGeneratorProfile(upcomingId);
-      expect(profile.title).not.toMatch(/Scenic Flyover$/);
-      expect(profile.stops).toHaveLength(5);
-    }
-    expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBeGreaterThanOrEqual(22);
+    // Future 27+ slugs fall back cleanly to title-cased derived itineraries.
+    expect(hasCuratedScenicGeneratorProfile('aurora-glaciers-v1')).toBe(false);
+    const futureProfile = getScenicGeneratorProfile('aurora-glaciers-v1');
+    expect(futureProfile.title).toBe('Aurora Glaciers Scenic Flyover');
+    expect(futureProfile.stops).toHaveLength(5);
+
+    // CSS hygiene: 4-selector Clean View, zero !important, forced-colors :hover:not(:disabled) & CanvasText container border.
+    expect(SCENIC_TOUR_CSS).not.toMatch(/!important/i);
+    expect(SCENIC_TOUR_CSS).toContain('.aw-ui.aw-clean .aw-st-root');
+    expect(SCENIC_TOUR_CSS).toContain('border: 1px solid CanvasText');
+    expect(SCENIC_TOUR_CSS).toContain('.aw-st-btn:hover:not(:disabled)');
+    expect(SCENIC_TOUR_CSS).toContain('.aw-st-btn[aria-pressed="true"]:hover:not(:disabled)');
 
     // 2. Option B even (6), odd (3), and defaulted oneill-banded-v1 normalize to 3L+3W; every stop stays on Land Strips & <= 0.85*R across all 3 altitude profiles.
     const baseCyl = ringSpecFromSeed(404n, 'small', cylinderPresets.islandThreeBanded).spec;

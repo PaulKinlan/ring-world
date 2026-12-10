@@ -2,6 +2,7 @@
 import type { Ground, RingPos } from '@arcward/core';
 import { ringSpecFromSeed } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachScenicTour, type ScenicTourController } from './boot.ts';
 import { buildScenicTourRoute, SCENIC_TOUR_FLAG, SCENIC_TOUR_HOTKEY_CODE } from './routes.ts';
@@ -17,6 +18,8 @@ const active: ScenicTourController[] = [];
 
 afterEach(() => {
   while (active.length > 0) active.pop()?.stop();
+  document.documentElement.classList.remove('aw-clean');
+  document.body.classList.remove('aw-clean');
   document.querySelectorAll('.aw-ui').forEach((el) => {
     el.remove();
   });
@@ -37,7 +40,8 @@ function makeApp() {
 }
 
 describe('scenic-tour Chromium HUD, takeover & teardown (?flags=scenic-tour)', () => {
-  it('mounts bottom-center bar, handles Play/WASD/pointer takeover, Escape/Alt+Shift+U, .aw-clean, /w/ AG3 lock, and stop()', () => {
+  it('mounts bottom-center bar, handles Play/WASD/pointer takeover, Escape/Alt+Shift+U, .aw-clean, /w/ AG3 lock, and stop()', async () => {
+    await page.viewport(1440, 900);
     const { app, spec, sentSim } = makeApp();
     const ctrl = attachScenicTour(app, {
       doc: document,
@@ -163,6 +167,7 @@ describe('scenic-tour Chromium HUD, takeover & teardown (?flags=scenic-tour)', (
   });
 
   it('handles v4 altitude profile toggles, 1-click Copy Link aria-live status, and zero bounding-box overlap against captions, toast, oneill-pill & first-light', async () => {
+    await page.viewport(1440, 900);
     const { app, spec } = makeApp();
     const copied: string[] = [];
     const ctrl = attachScenicTour(app, {

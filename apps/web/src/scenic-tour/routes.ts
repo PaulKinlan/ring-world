@@ -886,10 +886,6 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
     ],
   },
-};
-
-/** Forward-compatible bespoke itineraries for incoming Wave 700+ generators (`mangrove-deltas-v1`, `obsidian-steppes-v1`). */
-const UPCOMING_GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfile>> = {
   'mangrove-deltas-v1': {
     generatorId: 'mangrove-deltas-v1',
     title: 'Mangrove Deltas & Tidal Canopy Sweep',
@@ -953,12 +949,91 @@ const UPCOMING_GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorT
       },
     ],
   },
+  'bioluminescent-fjords-v1': {
+    generatorId: 'bioluminescent-fjords-v1',
+    title: 'Bioluminescent Fjords & Sea-Glow Tour',
+    stops: [
+      {
+        label: 'Luminous Fjord Narrows',
+        subtitle:
+          'Low glide threading steep glacial sea-cliffs and glowing cyan bioluminescent tides',
+        aglM: 32,
+      },
+      {
+        label: 'Hanging Meltwater Rim',
+        subtitle:
+          'Cresting carved granite fjord benches with plunging cascades into dark sea-inlets',
+        aglM: 66,
+      },
+      {
+        label: 'Phosphor Headland Cove',
+        subtitle:
+          'Sweeping over sheltered twilight bays where drifting sea-phosphor lights the shore',
+        aglM: 44,
+      },
+      {
+        label: 'Fjordland Arch Reflection',
+        subtitle: 'Framing mirror-calm deep glacial inlets beneath the rising Ringworld arch',
+        aglM: 170,
+      },
+      {
+        label: 'Sea-Glow Archipelago Panorama',
+        subtitle:
+          '610 m AGL sweep over braided glacial fjords, snow-dusted peaks, and glowing coves',
+        aglM: 610,
+      },
+    ],
+  },
+  'redwood-calderas-v1': {
+    generatorId: 'redwood-calderas-v1',
+    title: 'Redwood Calderas & Misty Basin Tour',
+    stops: [
+      {
+        label: 'Giant Redwood Canopy Skim',
+        subtitle:
+          'Low glide weaving through mist-draped coastal redwood crowns and sunlit fog banks',
+        aglM: 38,
+      },
+      {
+        label: 'Caldera Rim Overlook',
+        subtitle: 'Cresting forested volcanic crater walls framing ancient emerald lake basins',
+        aglM: 74,
+      },
+      {
+        label: 'Thermal Cedar Ravine',
+        subtitle:
+          'Sweeping down mossy gorges where warm caldera mist rises through towering groves',
+        aglM: 52,
+      },
+      {
+        label: 'Redwood Bowl Arch Vista',
+        subtitle:
+          'Framing volcanic caldera lakes and giant timber stands beneath the overhead arch',
+        aglM: 185,
+      },
+      {
+        label: 'Caldera Forest Horizon Cruise',
+        subtitle:
+          '640 m AGL panorama across concentric crater ridges, misty valleys, and redwood crowns',
+        aglM: 640,
+      },
+    ],
+  },
 };
 
 /** Generator ids with a hand-written Scenic Tour itinerary. Any other generator gets a derived one. */
 export const SCENIC_TOUR_CURATED_GENERATORS: readonly string[] = Object.freeze(
   Object.keys(GENERATOR_TOUR_PROFILES),
 );
+
+/** Returns true when `generatorId` has a bespoke hand-written Scenic Tour itinerary. */
+export function hasCuratedScenicGeneratorProfile(generatorId?: string): boolean {
+  const normalized =
+    typeof generatorId === 'string' && generatorId.trim().length > 0
+      ? generatorId.trim().toLowerCase()
+      : DEFAULT_WORLD_GENERATOR;
+  return Object.hasOwn(GENERATOR_TOUR_PROFILES, normalized);
+}
 
 function normalizeAltitudeProfile(profile?: ScenicAltitudeProfile): ScenicAltitudeProfile {
   if (profile === 'ridge-skim' || profile === 'vista-cruise' || profile === 'high-panorama') {
@@ -978,7 +1053,7 @@ export function getScenicGeneratorProfile(generatorId?: string): ScenicGenerator
     typeof generatorId === 'string' && generatorId.trim().length > 0
       ? generatorId.trim().toLowerCase()
       : DEFAULT_WORLD_GENERATOR;
-  const known = GENERATOR_TOUR_PROFILES[normalized] ?? UPCOMING_GENERATOR_TOUR_PROFILES[normalized];
+  const known = GENERATOR_TOUR_PROFILES[normalized];
   if (known) return known;
 
   const displayName = formatGeneratorDisplayName(normalized);
