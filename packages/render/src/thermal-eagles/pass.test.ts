@@ -221,6 +221,11 @@ describe('ThermalEaglesPass (?flags=thermal-eagles, order 389)', () => {
 
     for (const code of [f32Code, f16Code]) {
       expect(code).toContain('cylinderCamRelPos(');
+      expect(code).toContain('if (distFade <= 0.005)');
+      expect(code).toContain('ax < 0.176 && y > -0.48 && y < 0.72');
+      expect(code).toContain('ax < 0.281 && y > -0.90 && y < -0.24');
+      expect(code).toContain('ax > 0.03 && y > -0.25 && y < 0.33');
+      expect(code).toContain('if (ax > 0.815)');
       expect(code).not.toMatch(/\bpow\s*\(/);
       expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
       expect(code).not.toMatch(/\bmeta\b/);

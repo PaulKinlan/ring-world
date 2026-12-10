@@ -69,6 +69,12 @@ fn vsMain(
   let perp2 = vec2<f32>(-ax2.y, ax2.x);
   let variant = inst.axisStyle.z;
   let distFade = inst.axisStyle.w;
+  if (distFade <= 0.005) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.wingCoord = oavec4(oaf16(0.0));
+    out.lightInfo = oavec4(oaf16(0.0));
+    return out;
+  }
 
   let simT = params.anim.x;
   let pRad = phase * 6.2831853;
@@ -183,33 +189,43 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 
   let ax = abs(x);
 
-  // 1. Sleek snow-white torpedo body, extended hooked bill & compact wedge tail
-  let bodyHalfW = 0.095 * smoothstep(-0.62, 0.08, y) * (1.0 - smoothstep(0.42, 0.84, y)) + 0.024;
-  let bodyMask = (1.0 - smoothstep(bodyHalfW * 0.6, bodyHalfW + 0.028, ax))
-    * smoothstep(-0.72, -0.50, y)
-    * (1.0 - smoothstep(0.68, 0.86, y));
+  // 1. Sleek snow-white torpedo body, extended hooked bill & compact wedge tail (bounded gating)
+  var bodyMask = 0.0;
+  if (ax < 0.148 && y > -0.72 && y < 0.86) {
+    let bodyHalfW = 0.095 * smoothstep(-0.62, 0.08, y) * (1.0 - smoothstep(0.42, 0.84, y)) + 0.024;
+    bodyMask = (1.0 - smoothstep(bodyHalfW * 0.6, bodyHalfW + 0.028, ax))
+      * smoothstep(-0.72, -0.50, y)
+      * (1.0 - smoothstep(0.68, 0.86, y));
+  }
 
-  let tailT = clamp((-y - 0.45) / 0.34, 0.0, 1.0);
-  let tailHalfW = 0.055 + 0.08 * tailT;
-  let tailMask = (1.0 - smoothstep(tailHalfW - 0.02, tailHalfW + 0.025, ax))
-    * smoothstep(-0.82, -0.68, y)
-    * (1.0 - smoothstep(-0.46, -0.34, y));
+  var tailMask = 0.0;
+  if (ax < 0.161 && y > -0.82 && y < -0.34) {
+    let tailT = clamp((-y - 0.45) / 0.34, 0.0, 1.0);
+    let tailHalfW = 0.055 + 0.08 * tailT;
+    tailMask = (1.0 - smoothstep(tailHalfW - 0.02, tailHalfW + 0.025, ax))
+      * smoothstep(-0.82, -0.68, y)
+      * (1.0 - smoothstep(-0.46, -0.34, y));
+  }
 
-  // 2. Iconic ultra-slender high-aspect-ratio gull-swept albatross wings
-  //    Inner arm angles slightly forward to the carpal elbow (spanT ~ 0.38),
-  //    then outer primaries sweep cleanly back to razor-pointed tips!
-  let spanT = clamp((ax - 0.04) / 0.94, 0.0, 1.0);
-  let innerElbow = smoothstep(0.0, 0.38, spanT) * 0.14;
-  let outerSweep = smoothstep(0.32, 1.0, spanT) * 0.44;
-  let leadY = 0.24 + innerElbow - outerSweep;
-  // Slender high-aspect-ratio chord tapering smoothly to crisp wingtips
-  let chord = 0.24 * (1.0 - spanT * 0.72);
-  let trailY = leadY - chord;
-
-  let insideSpan = smoothstep(0.02, 0.08, ax) * (1.0 - smoothstep(0.90, 0.99, ax));
-  let belowLead = 1.0 - smoothstep(leadY - 0.035, leadY + 0.03, y);
-  let aboveTrail = smoothstep(trailY - 0.035, trailY + 0.03, y);
-  let wingMask = insideSpan * belowLead * aboveTrail;
+  // 2. Iconic ultra-slender high-aspect-ratio gull-swept albatross wings (strictly inside y in (-0.17, 0.41))
+  var wingMask = 0.0;
+  var spanT = 0.0;
+  var leadY = 0.0;
+  var chord = 0.24;
+  if (ax > 0.02 && ax < 0.99 && y > -0.17 && y < 0.41) {
+    spanT = clamp((ax - 0.04) / 0.94, 0.0, 1.0);
+    let innerElbow = smoothstep(0.0, 0.38, spanT) * 0.14;
+    let outerSweep = smoothstep(0.32, 1.0, spanT) * 0.44;
+    leadY = 0.24 + innerElbow - outerSweep;
+    chord = 0.24 * (1.0 - spanT * 0.72);
+    let trailY = leadY - chord;
+    let belowLead = 1.0 - smoothstep(leadY - 0.035, leadY + 0.03, y);
+    let aboveTrail = smoothstep(trailY - 0.035, trailY + 0.03, y);
+    if (belowLead > 0.0 && aboveTrail > 0.0) {
+      let insideSpan = smoothstep(0.02, 0.08, ax) * (1.0 - smoothstep(0.90, 0.99, ax));
+      wingMask = insideSpan * belowLead * aboveTrail;
+    }
+  }
 
   let silhouette = clamp(max(max(bodyMask, tailMask), wingMask), 0.0, 1.0);
   let alpha = clamp(silhouette * distFade * (0.84 + 0.12 * daylight), 0.0, 0.95);
@@ -217,34 +233,42 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  // Pelagic white-and-slate plumage:
-  // Bright snowy-ivory body & underwing, dark charcoal-slate trailing wing margins & outer primaries
-  let chordFrac = clamp((leadY - y) / max(0.04, chord), 0.0, 1.0);
-  let darkTips = smoothstep(0.58, 0.86, spanT);
-  let darkTrailingEdge = smoothstep(0.54, 0.82, chordFrac);
-  let mantleSlate = clamp(
-    max(darkTips, darkTrailingEdge * (0.55 + 0.45 * variant)) * wingMask * (1.0 - underWing * 0.55),
-    0.0,
-    1.0,
-  );
+  // Keep wing mantle edges in f32 for exact 0-drift parity; narrow palette/rim shading to oaf16 / oavec3
+  var mantleSlate = oaf16(0.0);
+  var rimGlow = oaf16(0.0);
+  if (wingMask > 0.0) {
+    let chordFrac = clamp((leadY - y) / max(0.04, chord), 0.0, 1.0);
+    let darkTips = smoothstep(0.58, 0.86, spanT);
+    let darkTrailingEdge = smoothstep(0.54, 0.82, chordFrac);
+    mantleSlate = oaf16(
+      clamp(
+        max(darkTips, darkTrailingEdge * (0.55 + 0.45 * variant)) * wingMask * (1.0 - underWing * 0.55),
+        0.0,
+        1.0,
+      ),
+    );
+    let leadEdge = (1.0 - smoothstep(0.01, 0.085, abs(y - leadY))) * wingMask;
+    let bankBias = clamp(0.5 + 0.5 * bankAngle * sign(x), 0.0, 1.0);
+    rimGlow = oaf16(leadEdge * (0.45 + 0.55 * bankBias) * (0.35 + 0.65 * sunRim));
+  }
 
-  let snowWhite = vec3<f32>(0.88, 0.90, 0.93);
-  let slateTip = vec3<f32>(0.14, 0.16, 0.20);
+  let snowWhite = oavec3(oaf16(0.88), oaf16(0.90), oaf16(0.93));
+  let slateTip = oavec3(oaf16(0.14), oaf16(0.16), oaf16(0.20));
   let basePlumage = mix(snowWhite, slateTip, mantleSlate);
 
-  // Warm sunlit leading-edge rim highlight
-  let leadEdge = (1.0 - smoothstep(0.01, 0.085, abs(y - leadY))) * wingMask;
-  let bankBias = clamp(0.5 + 0.5 * bankAngle * sign(x), 0.0, 1.0);
-  let rimGlow = leadEdge * (0.45 + 0.55 * bankBias) * (0.35 + 0.65 * sunRim);
+  let gf16 = oaf16(goldenFactor);
+  let sunTint = mix(
+    oavec3(oaf16(1.0), oaf16(0.97), oaf16(0.92)),
+    oavec3(oaf16(1.0), oaf16(0.80), oaf16(0.54)),
+    gf16,
+  ) * oavec3(params.starRgb.xyz);
+  let litBody = basePlumage * sunTint * oaf16(0.42 + 0.46 * dorsalSun + 0.16 * underWing);
+  let rimHighlight = sunTint * (rimGlow * oaf16(0.28 + 0.20 * goldenFactor));
 
-  let sunTint = mix(vec3<f32>(1.0, 0.97, 0.92), vec3<f32>(1.0, 0.80, 0.54), goldenFactor)
-    * params.starRgb.xyz;
-  let litBody = basePlumage * sunTint * (0.42 + 0.46 * dorsalSun + 0.16 * underWing);
-  let rimHighlight = sunTint * (rimGlow * (0.28 + 0.20 * goldenFactor));
-
-  let rawRgb = (litBody + rimHighlight) * (0.40 + 0.60 * daylight);
-  let clampedRgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let rawRgb = (litBody + rimHighlight) * oaf16(0.40 + 0.60 * daylight);
+  let clampedRgb = min(rawRgb, oavec3(oaf16(hdrCap)));
 
   // Premultiplied alpha output
-  return vec4<f32>(clampedRgb * alpha, alpha);
+  let premul = clampedRgb * oaf16(alpha);
+  return vec4<f32>(vec3<f32>(premul), alpha);
 }

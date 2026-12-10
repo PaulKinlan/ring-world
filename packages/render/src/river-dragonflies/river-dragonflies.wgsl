@@ -67,6 +67,12 @@ fn vsMain(
   let dartFreq = inst.style.x;
   let paletteMix = inst.style.y;
   let distFade = inst.style.z;
+  if (distFade <= 0.005) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.wingCoord = rdvec4(rdf16(0.0));
+    out.lightInfo = rdvec4(rdf16(0.0));
+    return out;
+  }
 
   let simT = params.anim.x;
   let pRad = phase * 6.2831853;
@@ -158,28 +164,45 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 
   let ax = abs(x);
 
-  // 1. Slender iridescent needle abdomen, thorax & compound-eye head bulb along x = 0
-  let tailTaper = 0.055 + 0.035 * smoothstep(-0.20, 0.35, y);
-  let bodyMask = (1.0 - smoothstep(tailTaper * 0.55, tailTaper + 0.03, ax))
-    * smoothstep(-0.92, -0.78, y)
-    * (1.0 - smoothstep(0.48, 0.62, y));
-  let headDist = length(vec2<f32>(ax * 1.1, (y - 0.52) * 1.35));
-  let headMask = 1.0 - smoothstep(0.07, 0.14, headDist);
+  // 1. Slender iridescent needle abdomen, thorax & compound-eye head bulb along x = 0 (bounded gating)
+  var bodyMask = 0.0;
+  if (ax < 0.121 && y > -0.92 && y < 0.62) {
+    let tailTaper = 0.055 + 0.035 * smoothstep(-0.20, 0.35, y);
+    bodyMask = (1.0 - smoothstep(tailTaper * 0.55, tailTaper + 0.03, ax))
+      * smoothstep(-0.92, -0.78, y)
+      * (1.0 - smoothstep(0.48, 0.62, y));
+  }
+  var headMask = 0.0;
+  if (ax < 0.130 && y > 0.41 && y < 0.63) {
+    let headDist = length(vec2<f32>(ax * 1.1, (y - 0.52) * 1.35));
+    headMask = 1.0 - smoothstep(0.07, 0.14, headDist);
+  }
   let solidBody = clamp(max(bodyMask, headMask), 0.0, 1.0);
 
-  // 2. Iconic 4-wing outstretched cross-glint silhouette:
-  //    Upper forewing pair angled slightly forward; lower hindwing pair angled slightly aft.
-  let foreY = 0.24 + ax * 0.14;
-  let foreHalfChord = 0.095 * smoothstep(0.02, 0.22, ax) * (1.0 - smoothstep(0.68, 0.99, ax));
-  let foreMask = (1.0 - smoothstep(foreHalfChord * 0.45, foreHalfChord + 0.04, abs(y - foreY)))
-    * smoothstep(0.05, 0.14, ax)
-    * (1.0 - smoothstep(0.88, 0.99, ax));
+  // 2. Iconic 4-wing outstretched cross-glint silhouette (gated strictly to tilted fore/hind wing bands)
+  var foreMask = 0.0;
+  if (ax > 0.05 && ax < 0.99 && y > 0.10 && y < 0.52) {
+    let foreY = 0.24 + ax * 0.14;
+    let dFore = abs(y - foreY);
+    if (dFore < 0.135) {
+      let foreHalfChord = 0.095 * smoothstep(0.02, 0.22, ax) * (1.0 - smoothstep(0.68, 0.99, ax));
+      foreMask = (1.0 - smoothstep(foreHalfChord * 0.45, foreHalfChord + 0.04, dFore))
+        * smoothstep(0.05, 0.14, ax)
+        * (1.0 - smoothstep(0.88, 0.99, ax));
+    }
+  }
 
-  let hindY = 0.04 - ax * 0.16;
-  let hindHalfChord = 0.105 * smoothstep(0.02, 0.20, ax) * (1.0 - smoothstep(0.62, 0.94, ax));
-  let hindMask = (1.0 - smoothstep(hindHalfChord * 0.45, hindHalfChord + 0.04, abs(y - hindY)))
-    * smoothstep(0.05, 0.14, ax)
-    * (1.0 - smoothstep(0.82, 0.94, ax));
+  var hindMask = 0.0;
+  if (ax > 0.05 && ax < 0.94 && y > -0.26 && y < 0.20) {
+    let hindY = 0.04 - ax * 0.16;
+    let dHind = abs(y - hindY);
+    if (dHind < 0.145) {
+      let hindHalfChord = 0.105 * smoothstep(0.02, 0.20, ax) * (1.0 - smoothstep(0.62, 0.94, ax));
+      hindMask = (1.0 - smoothstep(hindHalfChord * 0.45, hindHalfChord + 0.04, dHind))
+        * smoothstep(0.05, 0.14, ax)
+        * (1.0 - smoothstep(0.82, 0.94, ax));
+    }
+  }
 
   let wingMask = clamp(max(foreMask, hindMask), 0.0, 1.0);
   let wingAlpha = wingMask * (0.44 + 0.36 * wingShimmer + 0.12 * sunCatch);
@@ -188,20 +211,25 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  // Iridescent metallic emerald-teal <-> electric cobalt-blue body coloration
-  let emeraldCol = vec3<f32>(0.08, 0.86, 0.62);
-  let cobaltCol = vec3<f32>(0.12, 0.56, 0.98);
-  let metallicBody = mix(emeraldCol, cobaltCol, paletteMix) * (0.58 + 0.52 * sunCatch);
+  // Narrow iridescent body & gossamer wing coloration to rdf16 / rdvec3
+  let sc16 = rdf16(sunCatch);
+  let ws16 = rdf16(wingShimmer);
+  let emeraldCol = rdvec3(rdf16(0.08), rdf16(0.86), rdf16(0.62));
+  let cobaltCol = rdvec3(rdf16(0.12), rdf16(0.56), rdf16(0.98));
+  let metallicBody = mix(emeraldCol, cobaltCol, rdf16(paletteMix)) * (rdf16(0.58) + rdf16(0.52) * sc16);
 
-  // Translucent gossamer silver-cyan wing glint catching bright sun
-  let sunTint = mix(vec3<f32>(0.92, 0.98, 1.0), vec3<f32>(1.0, 0.88, 0.66), goldenFactor)
-    * params.starRgb.xyz;
-  let wingCol = mix(vec3<f32>(0.55, 0.84, 0.94), sunTint, 0.45 + 0.45 * wingShimmer)
-    * (0.65 + 0.45 * sunCatch + 0.18 * dartEnergy);
+  let sunTint = mix(
+    rdvec3(rdf16(0.92), rdf16(0.98), rdf16(1.0)),
+    rdvec3(rdf16(1.0), rdf16(0.88), rdf16(0.66)),
+    rdf16(goldenFactor),
+  ) * rdvec3(params.starRgb.xyz);
+  let wingCol = mix(rdvec3(rdf16(0.55), rdf16(0.84), rdf16(0.94)), sunTint, rdf16(0.45) + rdf16(0.45) * ws16)
+    * (rdf16(0.65) + rdf16(0.45) * sc16 + rdf16(0.18) * rdf16(dartEnergy));
 
-  let rawRgb = mix(wingCol, metallicBody, solidBody) * (0.45 + 0.55 * daylight);
-  let clampedRgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let rawRgb = mix(wingCol, metallicBody, rdf16(solidBody)) * rdf16(0.45 + 0.55 * daylight);
+  let clampedRgb = min(rawRgb, rdvec3(rdf16(hdrCap)));
 
   // Premultiplied alpha output
-  return vec4<f32>(clampedRgb * alpha, alpha);
+  let premul = clampedRgb * rdf16(alpha);
+  return vec4<f32>(vec3<f32>(premul), alpha);
 }

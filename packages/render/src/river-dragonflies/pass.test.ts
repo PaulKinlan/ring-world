@@ -241,6 +241,10 @@ describe('RiverDragonfliesPass (?flags=river-dragonflies, order 386)', () => {
 
     for (const code of [f32Code, f16Code]) {
       expect(code).toContain('cylinderCamRelPos(');
+      expect(code).toContain('if (distFade <= 0.005)');
+      expect(code).toContain('ax < 0.121 && y > -0.92 && y < 0.62');
+      expect(code).toContain('if (dFore < 0.135)');
+      expect(code).toContain('if (dHind < 0.145)');
       expect(code).not.toMatch(/\bpow\s*\(/);
       expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
       expect(code).not.toMatch(/\bmeta\b/);
@@ -560,6 +564,25 @@ describe('RiverDragonfliesPass (?flags=river-dragonflies, order 386)', () => {
     expect(paramsA?.[0]).toBe(Math.fround(RIVER_DRAGONFLIES_FROZEN_TIME_S));
     expect(paramsB?.[0]).toBe(Math.fround(RIVER_DRAGONFLIES_FROZEN_TIME_S));
     expect(paramsA?.[2]).toBe(Math.fround(RIVER_DRAGONFLIES_HDR_CAP));
+
+    // Guards against missing targets / frameUniforms / standalone encoder before encoding.
+    const wBeforeMissing = capture.writeCalls.length;
+    pass.encode({
+      ...makeFrameCtx(capture, ring, { sharedColorPass: false }),
+      frameUniforms: undefined as unknown as GPUBuffer,
+    });
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    pass.encode({
+      ...makeFrameCtx(capture, ring, { sharedColorPass: false }),
+      colorView: undefined as unknown as GPUTextureView,
+    });
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    pass.encode({
+      ...makeFrameCtx(capture, ring, { sharedColorPass: false }),
+      encoder: {} as unknown as GPUCommandEncoder,
+    });
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(capture.writeCalls.length).toBe(wBeforeMissing);
 
     pass.destroy();
   });

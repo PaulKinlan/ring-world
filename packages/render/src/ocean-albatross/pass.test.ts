@@ -219,6 +219,10 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
 
     for (const code of [f32Code, f16Code]) {
       expect(code).toContain('cylinderCamRelPos(');
+      expect(code).toContain('if (distFade <= 0.005)');
+      expect(code).toContain('ax < 0.148 && y > -0.72 && y < 0.86');
+      expect(code).toContain('ax < 0.161 && y > -0.82 && y < -0.34');
+      expect(code).toContain('ax > 0.02 && ax < 0.99 && y > -0.17 && y < 0.41');
       expect(code).not.toMatch(/\bpow\s*\(/);
       expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
       expect(code).not.toMatch(/\bmeta\b/);

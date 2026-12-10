@@ -183,6 +183,11 @@ describe('SeaSmokePass (?flags=sea-smoke)', () => {
 
     for (const src of [f32Wgsl, f16Wgsl]) {
       expect(src).toContain('cylinderCamRelPos');
+      expect(src).toContain('fn ssWrapTau');
+      expect(src).toContain('@interpolate(flat) mistInfo: ssvec3');
+      expect(src).toContain('@interpolate(flat) glowInfo: ssvec3');
+      expect(src).toContain('if (f32(filament) * envScale <= 0.002)');
+      expect(src).not.toMatch(/\bdiscard\b/);
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
       for (const m of src.matchAll(

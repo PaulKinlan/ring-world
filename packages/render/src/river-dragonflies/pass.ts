@@ -283,13 +283,21 @@ export class RiverDragonfliesPass implements RenderPass {
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const coalesced = Boolean(shared?.encoder && shared.hasDepth);
+
     if (
       this.#destroyed ||
       !this.#device ||
       !this.#pipeline ||
       !this.#layout ||
       !this.#instanceBuffer ||
-      !this.#paramsBuffer
+      !this.#paramsBuffer ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      (!coalesced &&
+        (!ctx.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
@@ -415,10 +423,7 @@ export class RiverDragonfliesPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-
-    if (shared?.hasDepth) {
+    if (coalesced && shared?.encoder) {
       applySharedColorViewport(
         shared.encoder,
         hifiCtx.targets?.internalWidth,
@@ -436,23 +441,23 @@ export class RiverDragonfliesPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
-        try {
-          applySharedColorViewport(
-            pass,
-            hifiCtx.targets?.internalWidth,
-            hifiCtx.targets?.internalHeight,
-            ctx.width,
-            ctx.height,
-          );
-          pass.setPipeline(this.#pipeline);
-          pass.setBindGroup(0, this.#bindGroup);
-          pass.draw(6, packed.visibleCount, 0, 0);
-        } finally {
-          pass.end();
-        }
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        pass.setPipeline(this.#pipeline);
+        pass.setBindGroup(0, this.#bindGroup);
+        pass.draw(6, packed.visibleCount, 0, 0);
       } finally {
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
       this.stats.lastCoalesced = false;
     }
@@ -465,6 +470,8 @@ export class RiverDragonfliesPass implements RenderPass {
   destroy(): void {
     this.#destroyed = true;
     this.#initToken++;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#instanceBuffer?.destroy();
     this.#paramsBuffer?.destroy();
     this.#instanceBuffer = null;

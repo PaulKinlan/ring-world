@@ -67,6 +67,12 @@ fn vsMain(
 
   let variant = inst.style.x;
   let distFade = inst.style.y;
+  if (distFade <= 0.005) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.wingCoord = tevec4(tef16(0.0));
+    out.lightInfo = tevec4(tef16(0.0));
+    return out;
+  }
 
   let simT = params.anim.x;
   let pRad = phase * 6.2831853;
@@ -181,36 +187,53 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 
   let ax = abs(x);
 
-  // 1. Proud raptor fuselage, neck & hooked-head silhouette along x = 0
-  let bodyHalfW = 0.115 * smoothstep(-0.55, 0.05, y) * (1.0 - smoothstep(0.35, 0.72, y)) + 0.03;
-  let bodyMask = (1.0 - smoothstep(bodyHalfW * 0.65, bodyHalfW + 0.03, ax))
-    * smoothstep(-0.48, -0.32, y)
-    * (1.0 - smoothstep(0.56, 0.72, y));
+  // 1. Proud raptor fuselage, neck & hooked-head silhouette along x = 0 (strictly inside ax < 0.176, y in (-0.48, 0.72))
+  var bodyMask = 0.0;
+  if (ax < 0.176 && y > -0.48 && y < 0.72) {
+    let bodyHalfW = 0.115 * smoothstep(-0.55, 0.05, y) * (1.0 - smoothstep(0.35, 0.72, y)) + 0.03;
+    bodyMask = (1.0 - smoothstep(bodyHalfW * 0.65, bodyHalfW + 0.03, ax))
+      * smoothstep(-0.48, -0.32, y)
+      * (1.0 - smoothstep(0.56, 0.72, y));
+  }
 
-  // 2. Broad fanned soaring wedge tail (y in [-0.90, -0.34])
-  let tailT = clamp((-y - 0.34) / 0.52, 0.0, 1.0);
-  let tailHalfW = 0.09 + 0.16 * tailT;
-  let tailArc = -0.86 + (ax * ax) * 0.55;
-  let tailMask = (1.0 - smoothstep(tailHalfW - 0.025, tailHalfW + 0.03, ax))
-    * smoothstep(tailArc - 0.04, tailArc + 0.03, y)
-    * (1.0 - smoothstep(-0.36, -0.24, y));
+  // 2. Broad fanned soaring wedge tail (strictly inside ax < 0.281, y in (-0.90, -0.24))
+  var tailMask = 0.0;
+  if (ax < 0.281 && y > -0.90 && y < -0.24) {
+    let tailT = clamp((-y - 0.34) / 0.52, 0.0, 1.0);
+    let tailHalfW = 0.09 + 0.16 * tailT;
+    let tailArc = -0.86 + (ax * ax) * 0.55;
+    tailMask = (1.0 - smoothstep(tailHalfW - 0.025, tailHalfW + 0.03, ax))
+      * smoothstep(tailArc - 0.04, tailArc + 0.03, y)
+      * (1.0 - smoothstep(-0.36, -0.24, y));
+  }
 
-  // 3. Broad soaring wings with gentle dihedral sweep & 5 slotted primary feather finger-notches
-  let spanT = clamp((ax - 0.06) / 0.92, 0.0, 1.0);
-  let leadY = 0.28 - spanT * 0.08 - spanT * spanT * 0.07 + glideFlex * 0.04 * spanT;
-  let baseChord = 0.44 * (1.0 - spanT * 0.24) * (1.0 - smoothstep(0.84, 1.0, spanT) * 0.32);
-  let trailY = leadY - baseChord;
-
-  // Primary feather slots along outer wingtips (spanT > 0.72): 5 algebraic finger tips
-  let inTip = smoothstep(0.70, 0.80, spanT);
-  let fingerPhase = clamp((y - trailY) / max(0.08, leadY - trailY), 0.0, 1.0);
-  let fingerWave = 0.5 + 0.5 * cos(fingerPhase * 28.0);
-  let tipReach = 0.99 - (1.0 - fingerWave) * 0.13 * inTip;
-
-  let insideSpan = smoothstep(0.03, 0.10, ax) * (1.0 - smoothstep(tipReach - 0.045, tipReach + 0.015, ax));
-  let belowLead = 1.0 - smoothstep(leadY - 0.04, leadY + 0.03, y);
-  let aboveTrail = smoothstep(trailY - 0.04, trailY + 0.03, y);
-  let wingMask = insideSpan * belowLead * aboveTrail;
+  // 3. Broad soaring wings with gentle dihedral sweep & 5 slotted primary feather notches (skip cos() unless ax > 0.815)
+  var wingMask = 0.0;
+  var wingLeadY = 0.0;
+  var wingChord = 0.0;
+  var wingInTip = 0.0;
+  if (ax > 0.03 && y > -0.25 && y < 0.33) {
+    let spanT = clamp((ax - 0.06) / 0.92, 0.0, 1.0);
+    let leadY = 0.28 - spanT * 0.08 - spanT * spanT * 0.07 + glideFlex * 0.04 * spanT;
+    let baseChord = 0.44 * (1.0 - spanT * 0.24) * (1.0 - smoothstep(0.84, 1.0, spanT) * 0.32);
+    let trailY = leadY - baseChord;
+    let belowLead = 1.0 - smoothstep(leadY - 0.04, leadY + 0.03, y);
+    let aboveTrail = smoothstep(trailY - 0.04, trailY + 0.03, y);
+    if (belowLead > 0.0 && aboveTrail > 0.0) {
+      let inTip = smoothstep(0.70, 0.80, spanT);
+      var outerCut = 1.0;
+      if (ax > 0.815) {
+        let fingerPhase = clamp((y - trailY) / max(0.08, leadY - trailY), 0.0, 1.0);
+        let fingerWave = 0.5 + 0.5 * cos(fingerPhase * 28.0);
+        let tipReach = 0.99 - (1.0 - fingerWave) * 0.13 * inTip;
+        outerCut = 1.0 - smoothstep(tipReach - 0.045, tipReach + 0.015, ax);
+      }
+      wingMask = smoothstep(0.03, 0.10, ax) * outerCut * belowLead * aboveTrail;
+      wingLeadY = leadY;
+      wingChord = baseChord;
+      wingInTip = inTip;
+    }
+  }
 
   let silhouette = clamp(max(max(bodyMask, tailMask), wingMask), 0.0, 1.0);
   let alpha = clamp(silhouette * distFade * (0.84 + 0.12 * daylight), 0.0, 0.94);
@@ -218,30 +241,52 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  // Warm sunlit leading-edge wing rim & golden-eagle nape/wing-bar accents
-  let leadEdge = (1.0 - smoothstep(0.01, 0.10, abs(y - leadY))) * wingMask;
-  let bankSunBias = clamp(0.5 + 0.5 * bankSign * sign(x), 0.0, 1.0);
-  let rimGlow = leadEdge * (0.45 + 0.55 * bankSunBias) * (0.35 + 0.65 * sunRim);
-
-  // Subtle lighter golden-ochre wing-covert bar & eagle crown
-  let covertBar = (1.0 - smoothstep(0.02, 0.13, abs(y - (leadY - baseChord * 0.42)))) * wingMask * (1.0 - inTip);
-  let crownPatch = smoothstep(0.32, 0.54, y) * bodyMask;
+  // Narrow warm sunlit leading-edge wing rim & golden-eagle nape/wing-bar plumage to tef16 / tevec3
+  var rimGlow = tef16(0.0);
+  var covertBar = tef16(0.0);
+  if (wingMask > 0.0) {
+    let leadEdge = (1.0 - smoothstep(0.01, 0.10, abs(y - wingLeadY))) * wingMask;
+    let bankSunBias = clamp(0.5 + 0.5 * bankSign * sign(x), 0.0, 1.0);
+    rimGlow = tef16(leadEdge * (0.45 + 0.55 * bankSunBias) * (0.35 + 0.65 * sunRim));
+    covertBar = tef16(
+      (1.0 - smoothstep(0.02, 0.13, abs(y - (wingLeadY - wingChord * 0.42)))) * wingMask * (1.0 - wingInTip),
+    );
+  }
+  var crownPatch = tef16(0.0);
+  if (bodyMask > 0.0 && y > 0.32) {
+    crownPatch = smoothstep(tef16(0.32), tef16(0.54), tef16(y)) * tef16(bodyMask);
+  }
 
   // Plumage: rich warm umber golden eagle <-> dark obsidian-slate ridge condor
-  let eagleUmber = vec3<f32>(0.22, 0.14, 0.09);
-  let condorSlate = vec3<f32>(0.12, 0.11, 0.12);
-  let basePlumage = mix(eagleUmber, condorSlate, variant);
-  let accentOchre = mix(vec3<f32>(0.46, 0.34, 0.18), vec3<f32>(0.42, 0.42, 0.44), variant);
-  let plumage = mix(basePlumage, accentOchre, clamp(covertBar * 0.38 + crownPatch * 0.55, 0.0, 0.65));
+  let eagleUmber = tevec3(tef16(0.22), tef16(0.14), tef16(0.09));
+  let condorSlate = tevec3(tef16(0.12), tef16(0.11), tef16(0.12));
+  let var16 = tef16(variant);
+  let basePlumage = mix(eagleUmber, condorSlate, var16);
+  let accentOchre = mix(
+    tevec3(tef16(0.46), tef16(0.34), tef16(0.18)),
+    tevec3(tef16(0.42), tef16(0.42), tef16(0.44)),
+    var16,
+  );
+  let plumage = mix(
+    basePlumage,
+    accentOchre,
+    clamp(covertBar * tef16(0.38) + crownPatch * tef16(0.55), tef16(0.0), tef16(0.65)),
+  );
 
-  let sunTint = mix(vec3<f32>(1.0, 0.95, 0.86), vec3<f32>(1.0, 0.78, 0.48), goldenFactor)
-    * params.starRgb.xyz;
-  let litBody = plumage * (0.52 + 0.62 * dorsalSun) + sunTint * (dorsalSun * 0.08);
-  let rimHighlight = sunTint * (rimGlow * (0.34 + 0.24 * goldenFactor));
+  let gf16 = tef16(goldenFactor);
+  let ds16 = tef16(dorsalSun);
+  let sunTint = mix(
+    tevec3(tef16(1.0), tef16(0.95), tef16(0.86)),
+    tevec3(tef16(1.0), tef16(0.78), tef16(0.48)),
+    gf16,
+  ) * tevec3(params.starRgb.xyz);
+  let litBody = plumage * (tef16(0.52) + tef16(0.62) * ds16) + sunTint * (ds16 * tef16(0.08));
+  let rimHighlight = sunTint * (rimGlow * (tef16(0.34) + tef16(0.24) * gf16));
 
-  let rawRgb = (litBody + rimHighlight) * (0.38 + 0.62 * daylight);
-  let clampedRgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let rawRgb = (litBody + rimHighlight) * tef16(0.38 + 0.62 * daylight);
+  let clampedRgb = min(rawRgb, tevec3(tef16(hdrCap)));
 
   // Premultiplied alpha output
-  return vec4<f32>(clampedRgb * alpha, alpha);
+  let premul = clampedRgb * tef16(alpha);
+  return vec4<f32>(vec3<f32>(premul), alpha);
 }
