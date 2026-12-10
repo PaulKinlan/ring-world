@@ -59,7 +59,10 @@ const takesBuildingBatch = (pass: RenderPass): pass is RenderPass & BuildingPass
 
 /** Type guard identifying private pre/post-init `building` `MessagePort` handoff messages. */
 export function isBuildingRenderPortMessage(value: unknown): value is BuildingRenderPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (!Object.hasOwn(value, '__arcwardBuildingRenderPort') || !Object.hasOwn(value, 'port')) {
+    return false;
+  }
   const rec = value as Record<string, unknown>;
   if (rec.__arcwardBuildingRenderPort !== true) return false;
   const port = rec.port;
@@ -72,9 +75,19 @@ export function isBuildingRenderPortMessage(value: unknown): value is BuildingRe
 
 const MAX_RENDER_BATCH_PARTS = 4096;
 
+function isSizedTypedArray(raw: unknown, minLen: number): boolean {
+  return (
+    ArrayBuffer.isView(raw) &&
+    'length' in raw &&
+    typeof (raw as { length: unknown }).length === 'number' &&
+    (raw as { length: number }).length >= minLen
+  );
+}
+
 function isValidBatchPayload(raw: unknown): raw is BuildingRenderBatchPayload {
-  if (!raw || typeof raw !== 'object') return false;
-  const b = raw as Partial<BuildingRenderBatchPayload>;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  if (!Object.hasOwn(raw, 'count')) return false;
+  const b = raw as Record<string, unknown>;
   if (
     typeof b.count !== 'number' ||
     !Number.isInteger(b.count) ||
@@ -85,30 +98,30 @@ function isValidBatchPayload(raw: unknown): raw is BuildingRenderBatchPayload {
   }
   const n = b.count;
   return (
-    b.ts0 !== undefined &&
-    b.ts0.length >= n &&
-    b.s !== undefined &&
-    b.s.length >= n &&
-    b.u !== undefined &&
-    b.u.length >= n &&
-    b.h !== undefined &&
-    b.h.length >= n &&
-    b.yawRad !== undefined &&
-    b.yawRad.length >= n &&
-    b.partKindId !== undefined &&
-    b.partKindId.length >= n &&
-    b.scaleX !== undefined &&
-    b.scaleX.length >= n &&
-    b.scaleY !== undefined &&
-    b.scaleY.length >= n &&
-    b.scaleZ !== undefined &&
-    b.scaleZ.length >= n &&
-    b.enclosed !== undefined &&
-    b.enclosed.length >= n &&
-    b.patina !== undefined &&
-    b.patina.length >= n &&
-    b.seed !== undefined &&
-    b.seed.length >= n
+    Object.hasOwn(b, 'ts0') &&
+    isSizedTypedArray(b.ts0, n) &&
+    Object.hasOwn(b, 's') &&
+    isSizedTypedArray(b.s, n) &&
+    Object.hasOwn(b, 'u') &&
+    isSizedTypedArray(b.u, n) &&
+    Object.hasOwn(b, 'h') &&
+    isSizedTypedArray(b.h, n) &&
+    Object.hasOwn(b, 'yawRad') &&
+    isSizedTypedArray(b.yawRad, n) &&
+    Object.hasOwn(b, 'partKindId') &&
+    isSizedTypedArray(b.partKindId, n) &&
+    Object.hasOwn(b, 'scaleX') &&
+    isSizedTypedArray(b.scaleX, n) &&
+    Object.hasOwn(b, 'scaleY') &&
+    isSizedTypedArray(b.scaleY, n) &&
+    Object.hasOwn(b, 'scaleZ') &&
+    isSizedTypedArray(b.scaleZ, n) &&
+    Object.hasOwn(b, 'enclosed') &&
+    isSizedTypedArray(b.enclosed, n) &&
+    Object.hasOwn(b, 'patina') &&
+    isSizedTypedArray(b.patina, n) &&
+    Object.hasOwn(b, 'seed') &&
+    isSizedTypedArray(b.seed, n)
   );
 }
 
@@ -262,29 +275,44 @@ export function attachBuildingRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<BuildingRenderPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
+    const data = ev?.data as Partial<BuildingRenderPortPayload> | null | undefined;
+    if (!data || typeof data !== 'object' || Array.isArray(data) || !Object.hasOwn(data, 'type')) {
+      return;
+    }
     if (data.type === 'clear') {
-      if (data.ringKey === undefined || latestState?.ringKey === data.ringKey) {
+      const rk = Object.hasOwn(data, 'ringKey') ? data.ringKey : undefined;
+      if (rk !== undefined && typeof rk !== 'string') return;
+      if (rk === undefined || latestState?.ringKey === rk) {
         latestState = null;
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
+      if (rk === undefined || activeRingKey === null || rk === activeRingKey) {
         pushToTakers(null, false);
       }
       return;
     }
     if (
       data.type === 'setBatch' &&
+      Object.hasOwn(data, 'ringKey') &&
+      Object.hasOwn(data, 'batch') &&
       typeof data.ringKey === 'string' &&
       data.ringKey.length > 0 &&
       data.ringKey.length <= 256 &&
       isValidBatchPayload(data.batch)
     ) {
-      const reduced = Boolean(data.reducedMotion);
+      const reduced = Object.hasOwn(data, 'reducedMotion') ? Boolean(data.reducedMotion) : false;
       latestState = { ringKey: data.ringKey, reducedMotion: reduced, batch: data.batch };
       if (activeRingKey === null || data.ringKey === activeRingKey) {
         pushToTakers(data.batch, reduced);
       }
+    }
+  };
+
+  const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
+    if (!spec || typeof spec !== 'object') return null;
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
     }
   };
 
@@ -313,7 +341,7 @@ export function attachBuildingRenderBridge(
       baseHooks.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
@@ -323,8 +351,8 @@ export function attachBuildingRenderBridge(
       baseHooks.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesBuildingBatch);
+      activeRingKey = safeRingKey(ring);
+      takers = Array.isArray(passes) ? passes.filter(takesBuildingBatch) : [];
       replayActive();
       baseHooks.onPasses?.(passes, ring);
     },

@@ -229,5 +229,45 @@ describe('building render-bridge (#1717)', () => {
     received.length = 0;
     hooks.onPasses?.([mockPass], specA);
     expect(received.at(-1)?.count).toBe(2);
+
+    // Reject spoofed non-TypedArray batch objects, prototype-inherited port handoffs, and malformed RingSpec hooks.
+    expect(
+      isBuildingRenderPortMessage(
+        Object.create({ __arcwardBuildingRenderPort: true, port: fakePort }),
+      ),
+    ).toBe(false);
+    expect(isBuildingRenderPortMessage([])).toBe(false);
+
+    const spoofVec = { length: 10 };
+    received.length = 0;
+    for (const h of messageHandlers) {
+      h({
+        data: {
+          type: 'setBatch',
+          ringKey: rkA,
+          reducedMotion: false,
+          batch: {
+            count: 2,
+            ts0: spoofVec,
+            s: spoofVec,
+            u: spoofVec,
+            h: spoofVec,
+            yawRad: spoofVec,
+            partKindId: spoofVec,
+            scaleX: spoofVec,
+            scaleY: spoofVec,
+            scaleZ: spoofVec,
+            enclosed: spoofVec,
+            patina: spoofVec,
+            seed: spoofVec,
+          },
+        },
+      } as MessageEvent);
+    }
+    expect(received).toEqual([]);
+    expect(() => hooks.onRing?.(null as unknown as typeof specA)).not.toThrow();
+    expect(() =>
+      hooks.onPasses?.(null as unknown as RenderPass[], null as unknown as typeof specA),
+    ).not.toThrow();
   });
 });

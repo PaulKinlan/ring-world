@@ -1,6 +1,6 @@
 // Pure M5 Modular Shelter Enclosure, Hearth Warmth & O'Neill Option B Glass Placement Guard
 // (`?flags=building`, Wave M5 — pairs with `?flags=survival` and `@arcward/audio` `shelter-hearth`).
-import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import type { BuildingPartRecord, EnclosedShelterStatus } from './types.ts';
 
 /** CustomEvent carrying live modular shelter enclosure (`0..1`), dominant material & hearth warmth. */
@@ -40,23 +40,45 @@ export interface BuildingOptionBStripInfo {
 }
 
 const DEFAULT_OPTION_B_STRIP_COUNT = 6;
+const MAX_OPTION_B_STRIP_COUNT = 24;
+
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)` avoiding `ts0 * TILE_BASE_M` overflow. */
+export function wrapBuildingAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = absS({ ts0, s, u: 0, h: 0 });
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circumferenceM);
+    return w === 0 ? 0 : w;
+  }
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return 0;
+  const w = floorMod(
+    floorMod(ts0, tilesAround) * TILE_BASE_M + floorMod(s, circumferenceM),
+    circumferenceM,
+  );
+  return w === 0 ? 0 : w;
+}
 
 /**
  * Normalizes O'Neill Option B alternating strip count (`6` strips = 3L+3W for even `bands: 6`,
- * odd `bands: 3`, or defaulted/omitted `bands` on `generator === 'oneill-banded-v1'`).
+ * odd `bands: 3`, or defaulted/omitted/non-finite `bands` on trimmed case-insensitive
+ * `generator === 'oneill-banded-v1'`, capped at `24` strips).
  * Returns `0` for open Ringworlds and solid Option A cylinders (`bands < 2`).
  */
 export function resolveBuildingOptionBStripCount(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
-  if (spec.bands === undefined || spec.bands === null) {
-    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_STRIP_COUNT : 0;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
+    const raw = Math.floor(spec.bands);
+    if (raw < 2) return 0;
+    const strips = raw % 2 === 0 ? raw : raw * 2;
+    return Math.min(MAX_OPTION_B_STRIP_COUNT, strips);
   }
-  if (typeof spec.bands !== 'number' || !Number.isFinite(spec.bands)) return 0;
-  const raw = Math.floor(spec.bands);
-  if (raw < 2) return 0;
-  return raw % 2 === 0 ? raw : raw * 2;
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? DEFAULT_OPTION_B_STRIP_COUNT : 0;
 }
 
 /** Normalizes O'Neill Option B land/window pair count (`3` for `3L+3W`, `0` for open rings / Option A). */
@@ -90,8 +112,7 @@ export function classifyBuildingOptionBStrip(
         spec?.ends === 'caps' && pairs === 0 ? "O'Neill Option A · Full Hull" : 'Open Ring Terrain',
     };
   }
-  const sAbs = absS(pos);
-  if (!Number.isFinite(sAbs)) {
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
     return {
       optionBPairs: pairs,
       landStripIndex: 1,
@@ -99,7 +120,7 @@ export function classifyBuildingOptionBStrip(
       anchorLabel: `O'Neill ${pairs}L+${pairs}W · Land Strip 1/${pairs}`,
     };
   }
-  const wrapped = floorMod(sAbs, circ);
+  const wrapped = wrapBuildingAbsS(pos, circ);
   const scaled = (wrapped / circ) * pairs;
   const pairIdx = Math.floor(scaled) % pairs;
   const onWindow = isBuildingPosOnOptionBWindow(spec, pos);
@@ -131,9 +152,8 @@ export function isBuildingPosOnOptionBWindow(
       ? spec.circumferenceM
       : 0;
   if (circ <= 0) return false;
-  const sAbs = absS(pos);
-  if (!Number.isFinite(sAbs)) return false;
-  const phase = (floorMod(sAbs, circ) / circ) * stripCount;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const phase = (wrapBuildingAbsS(pos, circ) / circ) * stripCount;
   const idx = Math.floor(phase) % stripCount;
   if (idx % 2 === 1) return true;
   // Guard strip seams so foundations don't overhang into recessed -8 m glass strips.

@@ -84,6 +84,7 @@ export const BUILDING_V3_CSS = `
 .aw-bld-v3-hint[hidden],
 html.aw-clean .aw-bld-v3-hint,
 body.aw-clean .aw-bld-v3-hint,
+.aw-clean .aw-bld-v3-hint,
 .aw-ui.aw-clean .aw-bld-v3-hint,
 body:has(.aw-ui.aw-clean) .aw-bld-v3-hint {
   display: none;
@@ -191,6 +192,13 @@ button.aw-bld-v4-undo:focus-visible {
   }
   .aw-bld-v3-badge {
     white-space: normal;
+  }
+  .aw-ui button.aw-bld-v4-preset,
+  button.aw-bld-v4-preset,
+  .aw-ui button.aw-bld-v4-undo,
+  button.aw-bld-v4-undo {
+    min-height: 44px;
+    padding: 0.36rem 0.68rem;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -356,6 +364,7 @@ function isBuildingCleanViewActive(doc: Document | null | undefined): boolean {
   if (typeof doc.querySelector === 'function') {
     try {
       if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+      if (doc.querySelector('.aw-clean') !== null) return true;
     } catch {
       // Ignore querySelector failures on minimal stub documents.
     }
@@ -954,7 +963,7 @@ export function attachBuildingBridge(
     } catch {
       savedParts = [];
     }
-    parts = [...savedParts];
+    parts = savedParts.filter((p) => !isBuildingPosOnOptionBWindow(spec, p.pos));
     let maxId = 0;
     for (const p of parts) {
       if (p.id > maxId && p.id < Number.MAX_SAFE_INTEGER) maxId = p.id;
@@ -1133,18 +1142,25 @@ export function attachBuildingBridge(
   const onAction = (ev: Event): void => {
     if (stopped) return;
     const detail = (ev as CustomEvent<BuildingActionDetail>).detail;
-    if (!detail || typeof detail !== 'object') return;
+    if (
+      !detail ||
+      typeof detail !== 'object' ||
+      Array.isArray(detail) ||
+      !Object.hasOwn(detail, 'action')
+    ) {
+      return;
+    }
     if (detail.action === 'select-part') {
-      if (!isValidBuildingPartKind(detail.partKind)) return;
+      if (!Object.hasOwn(detail, 'partKind') || !isValidBuildingPartKind(detail.partKind)) return;
       selectedPart = detail.partKind;
       statusMessage = '';
       recomputeAndPublish(false);
     } else if (detail.action === 'place-part') {
-      if (!isValidBuildingPartKind(detail.partKind)) return;
+      if (!Object.hasOwn(detail, 'partKind') || !isValidBuildingPartKind(detail.partKind)) return;
       audioBridge.unlock();
       selectedPart = detail.partKind;
-      yawDeg = normalizeBuildingYawDeg(detail.yawDeg);
-      if (typeof detail.snapEnabled === 'boolean') {
+      yawDeg = normalizeBuildingYawDeg(Object.hasOwn(detail, 'yawDeg') ? detail.yawDeg : yawDeg);
+      if (Object.hasOwn(detail, 'snapEnabled') && typeof detail.snapEnabled === 'boolean') {
         snapEnabled = detail.snapEnabled;
       }
       let view:
@@ -1159,11 +1175,17 @@ export function attachBuildingBridge(
       }
       if (view) placePartAt(selectedPart, view.pos, yawDeg);
     } else if (detail.action === 'rotate-step') {
-      if (typeof detail.deltaDeg !== 'number' || !Number.isFinite(detail.deltaDeg)) return;
+      if (
+        !Object.hasOwn(detail, 'deltaDeg') ||
+        typeof detail.deltaDeg !== 'number' ||
+        !Number.isFinite(detail.deltaDeg)
+      ) {
+        return;
+      }
       yawDeg = normalizeBuildingYawDeg(yawDeg + detail.deltaDeg);
       recomputeAndPublish(false);
     } else if (detail.action === 'toggle-snap') {
-      if (typeof detail.snapEnabled !== 'boolean') return;
+      if (!Object.hasOwn(detail, 'snapEnabled') || typeof detail.snapEnabled !== 'boolean') return;
       snapEnabled = detail.snapEnabled;
       recomputeAndPublish(false);
     } else if (detail.action === 'remove-nearest') {
