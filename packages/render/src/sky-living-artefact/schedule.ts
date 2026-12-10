@@ -21,6 +21,35 @@ import {
   lightAtInto,
 } from '@arcward/light';
 import { ringFraction } from '../frame/view.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
+
+/** Seam margin keeping arch beacons off O'Neill Option B glass window borders. */
+const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
+
+/** Returns the number of alternating land+window band pairs on O'Neill Option B cylinders (`0` otherwise). */
+export function skyLivingArtefactOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/** Returns true when circumferential fraction `sNorm` falls inside an O'Neill Option B glass window bay (incl. seam margin). */
+export function isSkyLivingArtefactSNormInOneillWindow(
+  ring: RingSpec | null | undefined,
+  sNorm: number,
+): boolean {
+  if (!Number.isFinite(sNorm)) return false;
+  const pairs = skyLivingArtefactOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const p = floorMod(sNorm * pairs, 1);
+  return (
+    p >= 0.5 - ONEILL_WINDOW_SEAM_MARGIN ||
+    p < ONEILL_WINDOW_SEAM_MARGIN ||
+    p > 1 - ONEILL_WINDOW_SEAM_MARGIN
+  );
+}
 
 /** Bounded uniform slot limits matching `signals.wgsl`. */
 export const MAX_THRUSTER_SLOTS = 4;
@@ -554,10 +583,16 @@ function evaluateArchBeaconsInto(
 ): number {
   if (maxCount <= 0) return 0;
   const halfW = 0.5 * ring.widthM;
+  const oneillPairs = skyLivingArtefactOneillBandPairCount(ring);
 
   let activeCount = 0;
   for (let i = 0; i < maxCount && i < MAX_BEACON_SLOTS; i++) {
-    const sNorm = floorMod((i + 0.14 + 0.72 * hashFloat(ring.seed, 301, i)) / MAX_BEACON_SLOTS, 1);
+    let sNorm = floorMod((i + 0.14 + 0.72 * hashFloat(ring.seed, 301, i)) / MAX_BEACON_SLOTS, 1);
+    if (oneillPairs > 0 && isSkyLivingArtefactSNormInOneillWindow(ring, sNorm)) {
+      const bandIdx = Math.floor(floorMod(sNorm, 1) * oneillPairs);
+      const landLocal = 0.08 + 0.34 * hashFloat(ring.seed, 307, i);
+      sNorm = floorMod((bandIdx + landLocal) / oneillPairs, 1);
+    }
     const uNorm = (hashFloat(ring.seed, 311, i) * 2 - 1) * 0.82;
 
     const phi = (floorMod(sNorm - camSNorm + 0.5, 1) - 0.5) * TWO_PI;

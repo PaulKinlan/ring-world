@@ -14,14 +14,18 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createMeadowFirefliesPass, {
   buildMeadowFirefliesShaderWgsl,
   flag,
+  MEADOW_FIREFLIES_SHADER_F16_WGSL,
+  MEADOW_FIREFLIES_SHADER_WGSL,
   MeadowFirefliesPass,
 } from './pass.ts';
 import { MEADOW_FIREFLIES_FLAG, MEADOW_FIREFLIES_FROZEN_TIME_S } from './placement.ts';
@@ -149,7 +153,7 @@ describe('MeadowFirefliesPass (WebGPU, ?flags=meadow-fireflies)', () => {
   it('renders coalesced twilight fireflies and daytime butterflies/pollen with live motion vs 0-px reducedMotion freeze', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'meadow-fireflies', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'meadow-fireflies')).toBe(false);
     expect(
       enabledPasses(all, new Set([MEADOW_FIREFLIES_FLAG])).some((e) => e.id === 'meadow-fireflies'),
@@ -297,6 +301,20 @@ describe('MeadowFirefliesPass (WebGPU, ?flags=meadow-fireflies)', () => {
     expect(pass.stats.lastSkippedReason).toBe('no-meadow');
     expect(diffPixels(bare, winShot, 0)).toBe(0);
 
+    // Defaulted O'Neill Option B (`ends: 'caps'`, `generator: 'oneill-banded-v1'`, omitted `bands`)
+    // also skips the glass window strip with 0 draws / 0 changed pixels.
+    const defaultedCyl: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defaultedCyl);
+    const defaultedWinShot = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-meadow');
+    expect(diffPixels(bare, defaultedWinShot, 0)).toBe(0);
+    r.setRing(cyl);
+
     // High altitude (> 140 m AGL) -> exact 0 draws
     view.set({ s: landCenterS, h: 210 }, true);
     const hiShot = (await captureFrame(r)).rgba;
@@ -375,9 +393,11 @@ describe('MeadowFirefliesPass (WebGPU, ?flags=meadow-fireflies)', () => {
 
       // Validate explicit f32 and (when supported) f16 WGSL compilation.
       for (const useF16 of hasF16 ? [false, true] : [false]) {
+        const code = useF16 ? MEADOW_FIREFLIES_SHADER_F16_WGSL : MEADOW_FIREFLIES_SHADER_WGSL;
+        expect(code).toBe(buildMeadowFirefliesShaderWgsl(useF16));
         const mod = device.createShaderModule({
           label: `meadow-fireflies-check-${useF16 ? 'f16' : 'f32'}`,
-          code: buildMeadowFirefliesShaderWgsl(useF16),
+          code,
         });
         const info = await mod.getCompilationInfo();
         const errs = info.messages.filter((m) => m.type === 'error');
@@ -385,6 +405,7 @@ describe('MeadowFirefliesPass (WebGPU, ?flags=meadow-fireflies)', () => {
       }
 
       await pass.init(device, ring);
+      expect(pass.usingF16).toBe(hasF16);
 
       const width = 1920;
       const height = 1080;
@@ -511,17 +532,13 @@ describe('MeadowFirefliesPass (WebGPU, ?flags=meadow-fireflies)', () => {
 
         await device.queue.onSubmittedWorkDone();
         expect(pass.stats.lastVisibleCount).toBeGreaterThan(20);
+        expect(pass.lastUsedF16).toBe(hasF16);
         if (samplesMs.length > 0) {
           samplesMs.sort((a, b) => a - b);
           const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;
           const p95 =
             samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
-          const info = adapter.info;
-          const isSoftware =
-            (adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter === true ||
-            /swiftshader|llvmpipe|software|lavapipe|mesa/i.test(
-              `${info?.vendor ?? ''} ${info?.architecture ?? ''} ${info?.device ?? ''} ${info?.description ?? ''}`,
-            );
+          const isSoftware = isSoftwareWebGpuAdapter(adapter);
           console.log(
             `[meadow-fireflies] gpu.meadow-fireflies 1080p high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
@@ -537,6 +554,8 @@ describe('MeadowFirefliesPass (WebGPU, ?flags=meadow-fireflies)', () => {
       expect(err).toBeNull();
     } finally {
       pass.destroy();
+      expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
       frameUniforms.destroy();
       querySet?.destroy();
       resolveBuf?.destroy();

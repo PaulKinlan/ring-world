@@ -70,7 +70,31 @@ export function buildStarshipDocksShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const STARSHIP_DOCKS_SHADER_WGSL = buildStarshipDocksShaderWgsl(false);
 
+/** Full composed `shader-f16` WGSL shader source for hardware `shader-f16` devices. */
+export const STARSHIP_DOCKS_SHADER_F16_WGSL = buildStarshipDocksShaderWgsl(true);
+
+/** Hue-preserving HDR ceiling enforced in `starship-docks.wgsl` (`clampStarshipDockHdr`). */
+export const STARSHIP_DOCKS_HDR_CAP = 8.0;
+
+// Safe numeric WebGPU bitflags so Node unit tests run cleanly without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_INDEX = 0x10;
+const GPU_USAGE_VERTEX = 0x20;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
+
 const SD_PARAMS_BYTES = 16;
+
+export interface StarshipDocksPassOptions {
+  /** Initial enabled state (default `true`). */
+  readonly enabled?: boolean;
+  /** Freezes holographic pulse & beacon strobe for WCAG `prefers-reduced-motion` (default `false`). */
+  readonly reducedMotion?: boolean;
+  /** Initial draw distance in metres, clamped to `[300, 5000]`. */
+  readonly drawDistanceM?: number;
+}
 
 export class StarshipDocksPass implements RenderPass {
   readonly name = 'starship-docks';
@@ -122,7 +146,12 @@ export class StarshipDocksPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(options: StarshipDocksPassOptions = {}) {
+    if (options.enabled !== undefined) this.#enabled = Boolean(options.enabled);
+    if (options.reducedMotion !== undefined) this.#reducedMotion = Boolean(options.reducedMotion);
+    if (options.drawDistanceM !== undefined && Number.isFinite(options.drawDistanceM)) {
+      this.#drawDistanceM = Math.max(300, Math.min(5_000, options.drawDistanceM));
+    }
     this.#passDesc = {
       label: 'starship-docks',
       colorAttachments: [this.#colorAttachment],
@@ -133,6 +162,21 @@ export class StarshipDocksPass implements RenderPass {
   /** Whether the initialized render pipeline uses `shader-f16` packed varyings. */
   get usesShaderF16(): boolean {
     return this.#usesShaderF16;
+  }
+
+  /** Standard alias for `usesShaderF16` (true when compiled with hardware `shader-f16`). */
+  get usingF16(): boolean {
+    return this.#usesShaderF16;
+  }
+
+  /** True when starship dock rendering is enabled. */
+  get enabled(): boolean {
+    return this.#enabled;
+  }
+
+  /** True when holographic pulses & beacon strobes are frozen for WCAG `prefers-reduced-motion`. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
   }
 
   /** Enables or disables starship dock rendering (0-draw fast-skip when disabled). */
@@ -178,7 +222,7 @@ export class StarshipDocksPass implements RenderPass {
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const module = device.createShaderModule({
         label: 'starship-docks',
-        code: hasF16 ? buildStarshipDocksShaderWgsl(true) : STARSHIP_DOCKS_SHADER_WGSL,
+        code: hasF16 ? STARSHIP_DOCKS_SHADER_F16_WGSL : STARSHIP_DOCKS_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -186,17 +230,17 @@ export class StarshipDocksPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -252,27 +296,27 @@ export class StarshipDocksPass implements RenderPass {
       vertexBuffer = device.createBuffer({
         label: 'starship-docks-vertices',
         size: mesh.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_VERTEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(vertexBuffer, 0, mesh.vertices as Float32Array<ArrayBuffer>);
 
       indexBuffer = device.createBuffer({
         label: 'starship-docks-indices',
         size: mesh.indices.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_INDEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(indexBuffer, 0, mesh.indices as Uint32Array<ArrayBuffer>);
 
       instanceBuffer = device.createBuffer({
         label: 'starship-docks-instances',
         size: STARSHIP_DOCKS_MAX_DOCKS * STARSHIP_DOCK_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'starship-docks-params',
         size: SD_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -440,18 +484,18 @@ export class StarshipDocksPass implements RenderPass {
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        applySharedColorViewport(
-          pass,
-          hifiCtx.targets?.internalWidth,
-          hifiCtx.targets?.internalHeight,
-          ctx.width,
-          ctx.height,
-        );
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
 
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
@@ -509,5 +553,10 @@ export class StarshipDocksPass implements RenderPass {
   }
 }
 
-const factory: RenderPassFactory = () => new StarshipDocksPass();
+/** Named factory for `StarshipDocksPass` supporting optional WCAG reduced-motion & draw-distance config. */
+export function createStarshipDocksPass(options?: StarshipDocksPassOptions): StarshipDocksPass {
+  return new StarshipDocksPass(options);
+}
+
+const factory: RenderPassFactory = () => createStarshipDocksPass();
 export default factory;

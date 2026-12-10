@@ -130,13 +130,14 @@ describe('NacreousCloudsPass (WebGPU, ?flags=nacreous-clouds)', () => {
     expect(stats.roseMagentaPx).toBeGreaterThan(200);
     expect(stats.mintCyanPx).toBeGreaterThan(200);
 
-    // 2. reducedMotion: exact 0-byte freeze across +60 s
+    // 2. reducedMotion: exact 0-byte freeze across +60 s with 0-byte steady-state upload dedup
     pass.setReducedMotion(true);
     pass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 10 });
     const rmA = await captureFrame(renderer);
     pass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 70 });
     const rmB = await captureFrame(renderer);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 3. Deep-night fast-skip (< -0.10 rad)
@@ -219,15 +220,16 @@ describe('NacreousCloudsPass (WebGPU, ?flags=nacreous-clouds)', () => {
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
 
-    const batch = 20;
+    const batch = isSoftware ? 1 : 20;
     const m = await measureBudget(
       () => {
         for (let i = 0; i < batch; i++) {
           renderer.frame();
         }
       },
-      { rounds: 5, warmups: 2, pauseMs: 10 },
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 5, warmups: 2, pauseMs: 10 },
     );
+    await renderer.device?.queue.onSubmittedWorkDone();
     const perFrameNormMs = m.normalisedMs / batch;
 
     console.info(

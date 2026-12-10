@@ -40,7 +40,8 @@ describe('flags/caves-lighting (#1421)', () => {
 
     const deferred = cavesLightingFlag.apply?.(fakeApp());
     expect(typeof deferred).toBe('function');
-    await new Promise((r) => setTimeout(r, 40));
+    await import('../caves-lighting/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     deferred?.();
     deferred?.();
   });

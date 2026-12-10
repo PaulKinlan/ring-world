@@ -5,10 +5,12 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createLagoonTurtlesPass, {
   buildLagoonTurtlesShaderWgsl,
   flag,
+  LAGOON_TURTLES_SHADER_F16_WGSL,
   LAGOON_TURTLES_SHADER_WGSL,
   LagoonTurtlesPass,
 } from './pass.ts';
@@ -26,7 +28,10 @@ import {
   LAGOON_TURTLES_MIN_STROKE_HZ,
   LAGOON_TURTLES_PASS_ORDER,
   type LagoonTurtlesHeightSampler,
+  lagoonTurtlesOneillBandPairCount,
+  lagoonTurtlesStaticSkipReason,
   packLagoonTurtlesInto,
+  wrapLagoonTurtlesAbsS,
 } from './placement.ts';
 
 interface FakeGpuTracker {
@@ -193,7 +198,7 @@ describe('LagoonTurtlesPass (?flags=lagoon-turtles, order 326)', () => {
     expect(LAGOON_TURTLES_PASS_ORDER).toBe(326);
     expect(LAGOON_TURTLES_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'lagoon-turtles', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((d) => d.id === 'lagoon-turtles');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(LAGOON_TURTLES_FLAG);
@@ -571,16 +576,18 @@ describe('LagoonTurtlesPass (?flags=lagoon-turtles, order 326)', () => {
     expect(tracker.standaloneDraws.length).toBe(0);
     expect(pass.stats.lastBindGroupRebuilds).toBe(1);
 
-    // 7. reducedMotion locks params.anim.x to exact LAGOON_TURTLES_FROZEN_TIME_S across +25 s
+    // 7. reducedMotion locks params.anim.x to exact LAGOON_TURTLES_FROZEN_TIME_S and dedups 2nd steady frame to 0 B
     pass.setReducedMotion(true);
     tracker.writeBufferCalls.length = 0;
     pass.encode(makeFrameCtx(tracker, { ring: atoll, shared: true, timeS: 4.0 }));
     const frozenA = tracker.writeBufferCalls[0]?.data[0];
+    expect(frozenA).toBeCloseTo(LAGOON_TURTLES_FROZEN_TIME_S, 4);
+    expect(pass.stats.lastUploadedBytes).toBe(48);
+
     tracker.writeBufferCalls.length = 0;
     pass.encode(makeFrameCtx(tracker, { ring: atoll, shared: true, timeS: 29.0 }));
-    const frozenB = tracker.writeBufferCalls[0]?.data[0];
-    expect(frozenA).toBeCloseTo(LAGOON_TURTLES_FROZEN_TIME_S, 4);
-    expect(frozenB).toBeCloseTo(LAGOON_TURTLES_FROZEN_TIME_S, 4);
+    expect(tracker.writeBufferCalls.length).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
 
     // 8. Standalone fallback uses depthReadOnly: true and always calls end()
     pass.encode(makeFrameCtx(tracker, { ring: atoll, shared: false, timeS: 15.0 }));
@@ -718,6 +725,82 @@ describe('LagoonTurtlesPass (?flags=lagoon-turtles, order 326)', () => {
     const firstCol = Array.from(seenDescs[0]?.colorAttachments ?? [])[0];
     expect(firstCol?.view).toBeNull();
     expect(seenDescs[0]?.depthStencilAttachment?.view).toBeNull();
+
+    pass.destroy();
+  });
+
+  it('hardens Metal 3 WGSL (zero bare normalize), overflow-safe wrapLagoonTurtlesAbsS, O’Neill band guards, f16 fallback & upload dedup', async () => {
+    expect(LAGOON_TURTLES_SHADER_F16_WGSL).toBe(buildLagoonTurtlesShaderWgsl(true));
+    for (const src of [LAGOON_TURTLES_SHADER_WGSL, LAGOON_TURTLES_SHADER_F16_WGSL]) {
+      expect(src).toContain('clampLagoonTurtlesHdr');
+      expect(src).toContain('ltSafeNorm3');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).not.toContain('vec4<f32>(0.0, 0.0, 2.0, 1.0)');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+      expect(src).not.toMatch(/\bmeta\b/);
+    }
+
+    const C = 20_480;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const wrappedHuge = wrapLagoonTurtlesAbsS(hugeTs0, 99.5, C);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(C);
+    expect(Object.is(wrapLagoonTurtlesAbsS(0, -0, C), 0)).toBe(true);
+
+    const cylDefault: RingSpec = {
+      ...debugRing(),
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    };
+    expect(lagoonTurtlesOneillBandPairCount(cylDefault)).toBe(3);
+    expect(lagoonTurtlesOneillBandPairCount({ ...cylDefault, bands: 0 })).toBe(0);
+    expect(lagoonTurtlesOneillBandPairCount({ ...cylDefault, ends: 'rim' })).toBe(0);
+
+    const ring = debugRing();
+    expect(
+      lagoonTurtlesStaticSkipReason(
+        { ...ring, condition: '  WRECKED  ' as unknown as RingSpec['condition'] },
+        true,
+      ),
+    ).toBe('wrecked');
+    expect(lagoonTurtlesStaticSkipReason({ ...ring, generator: '  DESERT-DUNES-V1  ' }, true)).toBe(
+      'excluded-biome',
+    );
+
+    const { tracker } = createFakeGpu({ hasF16: true });
+    let attempts = 0;
+    const fallbackDevice = {
+      ...tracker.device,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        attempts++;
+        if (attempts === 1) throw new Error('simulated f16 compile error');
+        return { label: desc.label };
+      },
+    } as unknown as GPUDevice;
+
+    const atoll: RingSpec = { ...ring, generator: 'coral-atoll-v1' };
+    const pass = new LagoonTurtlesPass({ heightSampler: SHALLOW_REEF_SAMPLER });
+    pass.setDebugOverride({ sunVisible: 1, sunDirLocal: [0.3, 0.2, 0.92] });
+    await pass.init(fallbackDevice);
+    expect(attempts).toBe(2);
+    expect(pass.useF16).toBe(false);
+    expect(pass.usingF16).toBe(false);
+
+    const ctx = makeFrameCtx(tracker, { ring: atoll, shared: true, timeS: -14.5 });
+    ctx.view.ts0 = hugeTs0;
+    pass.encode(ctx);
+    expect(pass.stats.lastSkippedReason).toBe('none');
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(48);
+
+    // Steady frame -> exact 0 uploaded bytes
+    const writesBefore = tracker.writeBufferCalls.length;
+    pass.encode(ctx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(tracker.writeBufferCalls.length).toBe(writesBefore);
 
     pass.destroy();
   });

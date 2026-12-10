@@ -1,4 +1,5 @@
 import type { RingPos, SimToMain, SurveyResult, ViewState } from '@arcward/core';
+import { obs } from '@arcward/obs';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
   MAX_SURVEY_CALLOUTS,
@@ -7,9 +8,15 @@ import {
   SURVEY_CALLOUTS_READY_EVENT,
   type SurveyCalloutsDetail,
 } from '@arcward/ui';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachSurveyCallouts, shouldIgnoreSurveyCalloutsHotkey } from './boot.ts';
+import {
+  type AttachSurveyCalloutsOptions,
+  attachSurveyCallouts,
+  MAX_SURVEY_ATLAS_ENTRIES,
+  shouldIgnoreSurveyCalloutsHotkey,
+  wrapSurveyCalloutAbsS,
+} from './boot.ts';
 
 function createFakeDom() {
   const docTarget = new EventTarget();
@@ -329,6 +336,132 @@ describe('survey-callouts/boot (#166 Part 2)', () => {
         material: 1,
       }),
     ).not.toThrow();
+    ctrl.stop();
+  });
+
+  it('guards IME keyCode 229, body.aw-clean & .aw-clean, extreme ts0 wrap, prototype poses, oversized atlas, and throwing obs.event (v2)', () => {
+    const { doc, win } = createFakeDom();
+
+    // 1. IME keyCode 229 + throwing composedPath + body.aw-clean + .aw-clean selector.
+    expect(
+      shouldIgnoreSurveyCalloutsHotkey({ keyCode: 229 } as unknown as KeyboardEvent, doc),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSurveyCalloutsHotkey(
+        {
+          composedPath: () => {
+            throw new Error('composedPath boom');
+          },
+        } as unknown as KeyboardEvent,
+        doc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldIgnoreSurveyCalloutsHotkey(
+        {} as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          documentElement: { classList: { contains: () => false } },
+          body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+          querySelector: () => null,
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSurveyCalloutsHotkey(
+        {} as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          documentElement: { classList: { contains: () => false } },
+          querySelector: (sel: string) => (sel === '.aw-clean' ? ({} as Element) : null),
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+
+    // 2. Overflow-safe wrapSurveyCalloutAbsS stays finite on extreme ts0 = 1e305.
+    const circ = 10_000_000;
+    const wrapped = wrapSurveyCalloutAbsS({ ts0: 1e305, s: 123 }, circ);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(circ);
+    expect(wrapSurveyCalloutAbsS({ ts0: 0, s: 10 }, 0)).toBe(0);
+
+    // 3. Prototype-inherited RingPos is rejected by readView, oversized atlas is capped,
+    // nullish app never throws, and throwing obs.event never breaks pin or toggle updates.
+    expect(MAX_SURVEY_ATLAS_ENTRIES).toBe(4_096);
+    const nullCtrl = attachSurveyCallouts(null as unknown as App, { doc, win });
+    expect(nullCtrl.getPins()).toEqual([]);
+    nullCtrl.stop();
+
+    const harness = createFakeApp({ ts0: 10, s: 0, u: 0, h: 20 });
+    const inheritedPos = Object.create({ ts0: 1, s: 2, u: 3, h: 4 }) as RingPos;
+    const protoHarnessApp = {
+      ...harness.app,
+      readLiveView: () => ({ tick: 1, pos: inheritedPos, look: [0, 0] as const }),
+      readCurrentView: () => null,
+    };
+    const protoDom = createFakeDom();
+    const protoCtrl = attachSurveyCallouts(protoHarnessApp, {
+      doc: protoDom.doc,
+      win: protoDom.win,
+    });
+    const out = {
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+      yaw: 0,
+      pitch: 0,
+      fovRad: 1,
+      timeS: 0,
+    } as unknown as ViewState;
+    expect(protoDom.received[protoDom.received.length - 1]?.readView?.(out)).toBe(false);
+    protoCtrl.stop();
+
+    const obsSpy = vi.spyOn(obs, 'event').mockImplementation(() => {
+      throw new Error('obs boom');
+    });
+    try {
+      const ctrl = attachSurveyCallouts(harness.app, { doc, win });
+      expect(() =>
+        harness.emitSurvey({ kind: 'ground', sector: 'safe-pin', distanceM: 300, material: 1 }),
+      ).not.toThrow();
+      expect(ctrl.getPins()).toHaveLength(1);
+      expect(() => ctrl.toggleVisible()).not.toThrow();
+      expect(ctrl.isVisible()).toBe(false);
+      ctrl.stop();
+    } finally {
+      obsSpy.mockRestore();
+    }
+  });
+
+  it('guards nullish attachSurveyCallouts opts, extreme ts0 wrap overflow, and deep composedPath editable nodes', () => {
+    const hugeCirc = 1e307;
+    const wrappedHuge = wrapSurveyCalloutAbsS({ ts0: 1e305, s: 1e306 }, hugeCirc);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(hugeCirc);
+    expect(wrapSurveyCalloutAbsS(null as unknown as RingPos, 10_000)).toBe(0);
+    expect(wrapSurveyCalloutAbsS([] as unknown as RingPos, 10_000)).toBe(0);
+
+    const deepEv = {
+      code: 'KeyI',
+      defaultPrevented: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 73,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      target: { tagName: 'DIV' },
+      composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }],
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreSurveyCalloutsHotkey(deepEv, {} as Document)).toBe(true);
+
+    const harness = createFakeApp({ ts0: 0, s: 0, u: 0, h: 10 });
+    const ctrl = attachSurveyCallouts(harness.app, null as unknown as AttachSurveyCalloutsOptions);
+    expect(ctrl.isVisible()).toBe(true);
     ctrl.stop();
   });
 });

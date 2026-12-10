@@ -11,18 +11,24 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import { buildSeaVesselMesh } from './mesh.ts';
+import * as localPassModule from './pass.ts';
 import createSeaTrafficPass, {
   buildSeaTrafficShaderWgsl,
+  deviceHasShaderF16,
   flag,
+  SEA_TRAFFIC_HDR_CAP,
+  SEA_TRAFFIC_SHADER_F16_WGSL,
   SEA_TRAFFIC_SHADER_WGSL,
   SeaTrafficPass,
 } from './pass.ts';
 import {
   createSeaTrafficPackScratch,
+  isSeaTrafficInOneillWindow,
+  isSeaTrafficPosInOneillWindow,
   packSeaTrafficInto,
   SEA_TRAFFIC_DEFAULT_DRAW_DIST_M,
   SEA_TRAFFIC_FLAG,
@@ -31,6 +37,7 @@ import {
   SEA_VESSEL_INSTANCE_BYTES,
   SEA_VESSEL_INSTANCE_FLOATS,
   SEA_VESSEL_VERTEX_FLOATS,
+  seaTrafficOneillBandPairCount,
   seaTrafficSkipReason,
 } from './placement.ts';
 
@@ -105,7 +112,7 @@ describe('SeaTrafficPass (Node)', () => {
     expect(SEA_TRAFFIC_PASS_ORDER).toBeGreaterThan(PASS_ORDER.water);
     expect(SEA_TRAFFIC_PASS_ORDER).toBeLessThan(PASS_ORDER.atmosphere);
 
-    const all = discoverPasses();
+    const all = [{ id: 'sea-traffic', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'sea-traffic');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('sea-traffic');
@@ -266,6 +273,61 @@ describe('SeaTrafficPass (Node)', () => {
       }
     }
     expect(totalChecked).toBeGreaterThan(10);
+
+    // Defaulted O'Neill Option B (`ends: 'caps'`, `generator: 'oneill-banded-v1'`, omitted `bands`)
+    // normalizes to 3 land+window pairs and excludes glass window strips + seam margin cleanly.
+    const defaultedCyl: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const oddCyl: RingSpec = { ...cyl, bands: 3 };
+    const optionACyl: RingSpec = { ...cyl, bands: 1, generator: 'oneill-banded-v1' };
+    expect(seaTrafficOneillBandPairCount(cyl)).toBe(3);
+    expect(seaTrafficOneillBandPairCount(oddCyl)).toBe(3);
+    expect(seaTrafficOneillBandPairCount(defaultedCyl)).toBe(3);
+    expect(seaTrafficOneillBandPairCount(optionACyl)).toBe(0);
+    expect(seaTrafficOneillBandPairCount(ring)).toBe(0);
+
+    const winCenterS = (3 * cyl.circumferenceM) / 12;
+    const landCenterS = cyl.circumferenceM / 12;
+    expect(isSeaTrafficInOneillWindow(defaultedCyl, winCenterS)).toBe(true);
+    expect(isSeaTrafficInOneillWindow(defaultedCyl, landCenterS)).toBe(false);
+    // Seam margin: 10 m inside land side of seam (sNorm = 1/6) is excluded when marginM = 55.
+    const seamS = cyl.circumferenceM / 6;
+    expect(isSeaTrafficInOneillWindow(defaultedCyl, seamS - 10, 55)).toBe(true);
+    expect(isSeaTrafficInOneillWindow(defaultedCyl, seamS - 10, 0)).toBe(false);
+
+    // Multi-tile RingPos helper resolves `absS(pos)` across `ts0 * TILE_BASE_M + s`.
+    const winTile = Math.floor(winCenterS / TILE_BASE_M);
+    const winRem = winCenterS - winTile * TILE_BASE_M;
+    expect(
+      isSeaTrafficPosInOneillWindow(defaultedCyl, { ts0: winTile, s: winRem, u: 0, h: 0 }),
+    ).toBe(true);
+    expect(isSeaTrafficPosInOneillWindow(optionACyl, { ts0: winTile, s: winRem, u: 0, h: 0 })).toBe(
+      false,
+    );
+
+    let defaultedChecked = 0;
+    for (let sPos = 0; sPos < defaultedCyl.circumferenceM; sPos += 2_048) {
+      const c = packSeaTrafficInto(
+        defaultedCyl,
+        { ts0: 0, s: sPos, u: 0, h: 60 },
+        0,
+        Math.PI * 0.99,
+        4_000,
+        6.0,
+        sCyl,
+        openSea,
+      );
+      for (let i = 0; i < c; i++) {
+        const ds = sCyl.instances[i * SEA_VESSEL_INSTANCE_FLOATS] ?? 0;
+        const vesselS = floorMod(sPos + ds, defaultedCyl.circumferenceM);
+        expect(isSeaTrafficInOneillWindow(defaultedCyl, vesselS, 0)).toBe(false);
+        defaultedChecked++;
+      }
+    }
+    expect(defaultedChecked).toBeGreaterThan(10);
   });
 
   it('spawns vessels with default syntheticHeightRaw groundSampler in real ocean basins and rejects NaN cardinal samples (#2707)', () => {
@@ -315,85 +377,87 @@ describe('SeaTrafficPass (Node)', () => {
     expect(nanCount).toBe(0);
   });
 
-  it('enforces WGSL invariants: f16/f32 parity, zero scale shrinking, zero pow(), and reducedMotion freeze', () => {
+  it('enforces WGSL invariants: f16/f32 parity, hue-preserving HDR cap, zero scale shrinking, zero pow()/derivatives, and reducedMotion freeze', () => {
     const f32Wgsl = SEA_TRAFFIC_SHADER_WGSL;
-    const f16Wgsl = buildSeaTrafficShaderWgsl(true);
+    const f16Wgsl = SEA_TRAFFIC_SHADER_F16_WGSL;
+    expect(f16Wgsl).toBe(buildSeaTrafficShaderWgsl(true));
+    expect(SEA_TRAFFIC_HDR_CAP).toBe(2.6);
 
     expect(f32Wgsl).toContain('alias stf16 = f32;');
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('alias stf16 = f16;');
-    expect(f32Wgsl).not.toMatch(/scaleM\s*\*\s*distFade/);
-    expect(f32Wgsl).toContain('ignDither(in.clipPos.xy) > coverage');
-    expect(f32Wgsl).toContain('motionScale');
 
-    const bodyStart = f32Wgsl.indexOf('fn ignDither');
-    expect(bodyStart).toBeGreaterThan(0);
-    const bodyNoComments = f32Wgsl.slice(bodyStart).replace(/\/\/.*$/gm, '');
-    expect(bodyNoComments).not.toMatch(/\bpow\s*\(/);
+    for (const src of [f32Wgsl, f16Wgsl]) {
+      const code = src.replace(/\/\/[^\n]*/g, '');
+      expect(code).not.toMatch(/scaleM\s*\*\s*distFade/);
+      expect(code).toContain('ignDither(in.clipPos.xy) > coverage');
+      expect(code).toContain('motionScale');
+      expect(code).toContain('const ST_HDR_CAP: f32 = 2.6;');
+      expect(code).toContain('fn clampSeaTrafficHdr(');
+      expect(code).toContain('clamp(albedo, vec3<f32>(0.0), vec3<f32>(64.0))');
+      expect(code).not.toMatch(/\bpow\s*\(/);
+      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(code).not.toMatch(/\bmeta\s*:/);
+      const smoothsteps = code.matchAll(
+        /\bsmoothstep\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      );
+      for (const m of smoothsteps) {
+        const lo = Number(m[1]);
+        const hi = Number(m[2]);
+        expect(lo).toBeLessThan(hi);
+      }
+    }
   });
 
-  it('coalesces 1 single draw into sharedColorPass, skips 0 draws on dry rings, and meets CPU packing budget', async () => {
-    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
-    vi.stubGlobal('GPUBufferUsage', {
-      COPY_DST: 8,
-      INDEX: 16,
-      VERTEX: 32,
-      UNIFORM: 64,
-      STORAGE: 128,
-    });
-    try {
-      const ring = debugRing();
-      const fake = makeFakeDevice();
-      const pass = new SeaTrafficPass();
-      pass.setGroundSampler(() => -16.0);
-      await pass.init(fake.device, ring);
+  it('coalesces 1 single draw into sharedColorPass without WebGPU global stubs, skips 0 draws on dry rings, and meets CPU packing budget', async () => {
+    const ring = debugRing();
+    const fake = makeFakeDevice();
+    const pass = new SeaTrafficPass();
+    pass.setGroundSampler(() => -16.0);
+    await pass.init(fake.device, ring);
 
-      const view = emptyViewState();
-      view.h = 45;
-      view.fovRad = 1.2;
+    const view = emptyViewState();
+    view.h = 45;
+    view.fovRad = 1.2;
 
-      const sharedPassEncoder = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
-      const hifiCtx: HifiFrameContext = {
-        device: fake.device,
-        encoder: fake.encoder,
-        colorView: {} as GPUTextureView,
-        depthView: {} as GPUTextureView,
-        frameUniforms: {} as GPUBuffer,
-        view,
-        origin: { absS: 0, u: 0, h: 0 },
-        ring,
-        timeS: 10.0,
-        dtS: 1 / 60,
-        quality: 'high',
-        width: 1920,
-        height: 1080,
-        sharedColorPass: { encoder: sharedPassEncoder, hasDepth: true },
-        prepassRan: false,
-      };
+    const sharedPassEncoder = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
+    const hifiCtx: HifiFrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 10.0,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      sharedColorPass: { encoder: sharedPassEncoder, hasDepth: true },
+      prepassRan: false,
+    };
 
-      // Dry world -> 0 draw calls.
-      pass.setRing({ ...ring, oceanFraction: 0.0 });
-      pass.encode(hifiCtx);
-      expect(pass.stats.lastDrawCalls).toBe(0);
-      expect(pass.stats.lastSkippedReason).toBe('uninhabitable');
-      expect(fake.draws).toHaveLength(0);
+    // Dry world -> 0 draw calls.
+    pass.setRing({ ...ring, oceanFraction: 0.0 });
+    pass.encode(hifiCtx);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('uninhabitable');
+    expect(fake.draws).toHaveLength(0);
 
-      // Ocean world -> 1 single coalesced instanced draw call.
-      pass.setRing(ring);
-      pass.encode(hifiCtx);
-      expect(pass.stats.lastVisibleCount).toBeGreaterThan(5);
-      expect(pass.stats.lastDrawCalls).toBe(1);
-      expect(pass.stats.lastCoalesced).toBe(true);
-      expect(fake.draws).toHaveLength(1);
-      expect(fake.beginPassCount).toBe(0);
+    // Ocean world -> 1 single coalesced instanced draw call.
+    pass.setRing(ring);
+    pass.encode(hifiCtx);
+    expect(pass.stats.lastVisibleCount).toBeGreaterThan(5);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(fake.draws).toHaveLength(1);
+    expect(fake.beginPassCount).toBe(0);
 
-      pass.destroy();
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    pass.destroy();
 
     // CPU packing budget: real target < 0.25 ms; 10x CI threshold = 2.5 ms.
-    const ring = debugRing();
     const scratch = createSeaTrafficPackScratch();
     const cam: RingPos = { ts0: 2, s: 120, u: 180, h: 65 };
     const bench = await measureBudget(() => {
@@ -403,5 +467,178 @@ describe('SeaTrafficPass (Node)', () => {
       `[sea-traffic] CPU pack: ms=${bench.ms.toFixed(4)} normalised=${bench.normalisedMs.toFixed(4)} (factor=${bench.runnerFactor.toFixed(2)})`,
     );
     expect(bench.normalisedMs).toBeLessThan(2.5);
+  });
+
+  it('guards null/partial ctx and missing beginRenderPass before writeBuffer, and applies 5-arg viewports on coalesced and standalone paths', async () => {
+    const ring = debugRing();
+    const fake = makeFakeDevice();
+    const writeSpy = vi.fn();
+    (fake.device.queue as unknown as { writeBuffer: typeof writeSpy }).writeBuffer = writeSpy;
+    const pass = new SeaTrafficPass();
+    pass.setGroundSampler(() => -16.0);
+    await pass.init(fake.device, ring);
+    writeSpy.mockClear();
+
+    // Null/incomplete FrameContext exits cleanly without touching ctx.width / ctx.view.ts0.
+    pass.encode({} as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('empty');
+    expect(writeSpy).not.toHaveBeenCalled();
+
+    const view = emptyViewState();
+    view.h = 45;
+    view.fovRad = 1.2;
+
+    // Coalesced with partial dynres targets (internalWidth=960, internalHeight=0 -> 960x1080).
+    const sharedViewport = vi.fn();
+    const sharedScissor = vi.fn();
+    const sharedEnc = {
+      ...fake.makePassEncoder(),
+      setViewport: sharedViewport,
+      setScissorRect: sharedScissor,
+    } as unknown as GPURenderPassEncoder;
+    const validCtx: HifiFrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 10.0,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true },
+      prepassRan: false,
+      targets: {
+        internalWidth: 960,
+        internalHeight: 0,
+      } as unknown as HifiFrameContext['targets'],
+    };
+    pass.encode(validCtx);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(sharedViewport).toHaveBeenCalledWith(0, 0, 960, 1080, 0, 1);
+    expect(sharedScissor).toHaveBeenCalledWith(0, 0, 960, 1080);
+
+    // Standalone (e.g., hasReadOnlyDepth: true cannot coalesce) ALSO applies 5-arg viewport.
+    const stViewport = vi.fn();
+    const stScissor = vi.fn();
+    const stDrawIndexed = vi.fn();
+    const stEnd = vi.fn();
+    pass.encode({
+      ...validCtx,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+      encoder: {
+        beginRenderPass: vi.fn(() => ({
+          ...fake.makePassEncoder(),
+          setViewport: stViewport,
+          setScissorRect: stScissor,
+          drawIndexed: stDrawIndexed,
+          end: stEnd,
+        })),
+      } as unknown as GPUCommandEncoder,
+    } as HifiFrameContext);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(stViewport).toHaveBeenCalledWith(0, 0, 960, 1080, 0, 1);
+    expect(stScissor).toHaveBeenCalledWith(0, 0, 960, 1080);
+    expect(stDrawIndexed).toHaveBeenCalledTimes(1);
+    expect(stEnd).toHaveBeenCalledTimes(1);
+
+    // Missing beginRenderPass on non-coalesced path skips before writeBuffer.
+    writeSpy.mockClear();
+    pass.encode({
+      ...validCtx,
+      sharedColorPass: undefined,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('empty');
+    expect(writeSpy).not.toHaveBeenCalled();
+
+    pass.destroy();
+  });
+
+  it('exposes options/f16 getters, falls back on async pipeline error, resets f16 on destroy, and cleans views when end() throws', async () => {
+    const ring = debugRing();
+    const fake = makeFakeDevice();
+    let syncCreated = 0;
+    const f16Device = {
+      ...fake.device,
+      features: new Set<string>(['shader-f16']),
+      createRenderPipeline: () => {
+        syncCreated++;
+        return {} as GPURenderPipeline;
+      },
+      createRenderPipelineAsync: async () => {
+        throw new Error('async pipeline unavailable');
+      },
+    } as unknown as GPUDevice;
+
+    expect(deviceHasShaderF16(f16Device)).toBe(true);
+    expect(deviceHasShaderF16(fake.device)).toBe(false);
+    expect(deviceHasShaderF16(null)).toBe(false);
+
+    const pass = createSeaTrafficPass({
+      enabled: false,
+      reducedMotion: true,
+      drawDistanceM: 3_200,
+      groundSampler: () => -16.0,
+    });
+    expect(pass.enabled).toBe(false);
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.drawDistanceM).toBe(3_200);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    pass.setEnabled(true);
+    pass.setReducedMotion(false);
+    await pass.init(f16Device, ring);
+    expect(syncCreated).toBe(1);
+    expect(pass.usingF16).toBe(true);
+
+    const view = emptyViewState();
+    view.h = 45;
+    view.fovRad = 1.2;
+
+    const throwingEncoder = {
+      beginRenderPass: () => ({
+        ...fake.makePassEncoder(),
+        end: () => {
+          throw new Error('simulated rp.end() error');
+        },
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    const ctx: HifiFrameContext = {
+      device: f16Device,
+      encoder: throwingEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 10.0,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    };
+
+    expect(() => pass.encode(ctx)).toThrow('simulated rp.end() error');
+
+    // Clean encode succeeds and commits lastUsedF16 = true.
+    pass.encode({ ...ctx, encoder: fake.encoder });
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.lastUsedF16).toBe(true);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });

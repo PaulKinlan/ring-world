@@ -6,7 +6,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
+import { classifyHabitatStrip, describeHabitatGeometry, resolveHabitatBands } from './habitat.ts';
 import { handleMcp } from './handler.ts';
+import { classifyWorldAccess, emitAgentPresencePose } from './presence-hook.ts';
 import { MCP_TOOLS } from './tools.ts';
 import { MCP_PROTOCOL_VERSION, parseMcpAgentIdentity } from './types.ts';
 
@@ -917,6 +919,211 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
       };
       expect(actHumanBody.result.structuredContent.counts.total).toBe(0);
       expect(actHumanBody.result.structuredContent.counts.agents).toBe(0);
+    } finally {
+      close();
+    }
+  });
+
+  it('hardens MCP v12 Content-Type parsing, JSON-RPC id/args validation, sanitized errors, habitat Option A/B bands, and presence-hook guards', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const env = makeEnv(db);
+      const opts = { readLimiter: new RateLimiter(30, 30) };
+      const headers = { 'X-Arcward-Agent-Id': 'agent:mcp:v12-hardening' };
+
+      // 1. Spoofed Content-Type parameter (`text/plain; foo=application/json`) must be rejected with 415.
+      const spoofedCt = await handleMcp(
+        new Request('https://arcward.app/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain; foo=application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+        }),
+        env,
+        opts,
+      );
+      expect(spoofedCt.status).toBe(415);
+
+      // 2. Valid Content-Type with charset parameter succeeds.
+      const validCt = await handleMcp(
+        new Request('https://arcward.app/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 'ok-1', method: 'ping' }),
+        }),
+        env,
+        opts,
+      );
+      expect(validCt.status).toBe(200);
+
+      // 3. `notifications/initialized` without `id` returns 202 with `X-Content-Type-Options: nosniff`.
+      const notifRes = await handleMcp(
+        postMcp({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+        env,
+        opts,
+      );
+      expect(notifRes.status).toBe(202);
+      expect(notifRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+      // 4. Overlong (>256) or control-char JSON-RPC string `id` is rejected with 400 (and never treated as an omitted notification id).
+      const overlongId = await handleMcp(
+        postMcp({ jsonrpc: '2.0', id: 'a'.repeat(257), method: 'ping' }),
+        env,
+        opts,
+      );
+      expect(overlongId.status).toBe(400);
+      const ctrlId = await handleMcp(
+        postMcp({ jsonrpc: '2.0', id: 'bad\r\nid', method: 'notifications/initialized' }),
+        env,
+        opts,
+      );
+      expect(ctrlId.status).toBe(400);
+
+      // 5. Non-object/array `params.arguments` is rejected cleanly on `tools/call` and `prompts/get`.
+      const arrToolArgs = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 50,
+            method: 'tools/call',
+            params: { name: 'observe_surroundings', arguments: ['not', 'an', 'object'] },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(arrToolArgs.status).toBe(400);
+      const arrToolBody = (await arrToolArgs.json()) as { error: { message: string } };
+      expect(arrToolBody.error.message).toBe('tool arguments must be an object');
+
+      const primPromptArgs = await handleMcp(
+        postMcp({
+          jsonrpc: '2.0',
+          id: 51,
+          method: 'prompts/get',
+          params: { name: 'orient_explorer', arguments: 'bad' },
+        }),
+        env,
+        opts,
+      );
+      expect(primPromptArgs.status).toBe(400);
+      const primPromptBody = (await primPromptArgs.json()) as { error: { message: string } };
+      expect(primPromptBody.error.message).toBe('prompt arguments must be an object');
+
+      // 6. Unknown method & unknown tool echo strips control chars and caps length to 64 chars.
+      const dirtyMethod = await handleMcp(
+        postMcp({
+          jsonrpc: '2.0',
+          id: 52,
+          method: `bad\u0007\r\n${'x'.repeat(100)}`,
+        }),
+        env,
+        opts,
+      );
+      expect(dirtyMethod.status).toBe(404);
+      const dirtyMethodBody = (await dirtyMethod.json()) as { error: { message: string } };
+      expect(dirtyMethodBody.error.message).toBe(`method not found: bad${'x'.repeat(61)}`);
+
+      const dirtyTool = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 53,
+            method: 'tools/call',
+            params: { name: `tool\u001b\n${'y'.repeat(100)}` },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(dirtyTool.status).toBe(400);
+      const dirtyToolBody = (await dirtyTool.json()) as { error: { message: string } };
+      expect(dirtyToolBody.error.message).toBe(`unknown tool: tool${'y'.repeat(60)}`);
+
+      // 7. Habitat Option A/B bands parity: explicit bands < 2 (0, 0.5, 1) stay 1 on oneill-banded-v1,
+      //    omitted/NaN defaults to 6 (case-insensitive/trimmed), and large finite values cap at 12.
+      expect(resolveHabitatBands({ ends: 'caps', bands: 0, generator: 'oneill-banded-v1' })).toBe(
+        1,
+      );
+      expect(resolveHabitatBands({ ends: 'caps', bands: 0.5, generator: 'oneill-banded-v1' })).toBe(
+        1,
+      );
+      expect(resolveHabitatBands({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' })).toBe(
+        1,
+      );
+      expect(
+        resolveHabitatBands({ ends: 'caps', bands: Number.NaN, generator: ' ONEILL-BANDED-V1 ' }),
+      ).toBe(6);
+      expect(resolveHabitatBands({ ends: 'caps', bands: 99, generator: 'oneill-banded-v1' })).toBe(
+        12,
+      );
+      expect(
+        classifyHabitatStrip(
+          { circumferenceM: Number.NaN, ends: 'caps', bands: 6, generator: 'oneill-banded-v1' },
+          { ts0: 0, s: 0, u: 0, h: 0 },
+        ),
+      ).toEqual({ stripStatus: 'land', stripIndex: 0, windowPairCount: 3 });
+      const badGeom = describeHabitatGeometry(
+        {
+          id: 'bad',
+          name: 'bad',
+          seed: 1,
+          radiusM: Number.NaN,
+          widthM: Number.NaN,
+          circumferenceM: Number.NaN,
+          ends: 'caps',
+          bands: 0,
+          generator: 'oneill-banded-v1',
+        } as unknown as Parameters<typeof describeHabitatGeometry>[0],
+        { ts0: 0, s: 0, u: 0, h: 0 },
+      );
+      expect(badGeom.bands).toBe(1);
+      expect(badGeom.interiorDiameterM).toBe(0);
+      expect(badGeom.nearestEndCapDistM).toBe(0);
+
+      // 8. Presence-hook own-property & finite-coordinate fail-closed guards.
+      expect(classifyWorldAccess(null as unknown as Record<string, unknown>)).toBe('unspecified');
+      expect(classifyWorldAccess([] as unknown as Record<string, unknown>)).toBe('unspecified');
+      const inheritedArgs = Object.create({ worldMode: 'shared' }) as Record<string, unknown>;
+      expect(classifyWorldAccess(inheritedArgs)).toBe('unspecified');
+
+      let called = false;
+      const badPose = await emitAgentPresencePose(
+        {
+          ringKey: 'amber-hollow',
+          authorId: 'agent:mcp:v12-hardening',
+          mode: 'walk',
+          pos: { ts0: 0, s: Number.NaN, u: 0, h: 0 },
+          yawRad: 0,
+          pitchRad: 0,
+          circumferenceM: 20_480,
+        },
+        env,
+        () => {
+          called = true;
+        },
+      );
+      expect(badPose).toEqual({ emitted: false, shardId: '' });
+      expect(called).toBe(false);
+
+      const badCirc = await emitAgentPresencePose(
+        {
+          ringKey: 'amber-hollow',
+          authorId: 'agent:mcp:v12-hardening',
+          mode: 'walk',
+          pos: { ts0: 0, s: 0, u: 0, h: 0 },
+          yawRad: 0,
+          pitchRad: 0,
+          circumferenceM: 0,
+        },
+        env,
+        () => {
+          called = true;
+        },
+      );
+      expect(badCirc).toEqual({ emitted: false, shardId: '' });
+      expect(called).toBe(false);
     } finally {
       close();
     }

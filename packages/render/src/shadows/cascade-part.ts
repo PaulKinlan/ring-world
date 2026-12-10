@@ -134,7 +134,10 @@ export class CascadeShadowPart implements ShadowPart {
       this.#casterBuffer = device.createBuffer({
         label: 'shadow cascades (casters)',
         size: this.#stride * MAX_CASCADES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage:
+          typeof GPUBufferUsage !== 'undefined'
+            ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+            : 0x0040 | 0x0008,
       });
       const layout = shadowCasterLayout(device);
       this.#casterGroups = [];
@@ -169,7 +172,23 @@ export class CascadeShadowPart implements ShadowPart {
   encode(ctx: FrameContext, resources: ShadowResources): void {
     const device = this.#device;
     const casterBuffer = this.#casterBuffer;
-    if (!device || !casterBuffer) return;
+    if (
+      !device ||
+      !casterBuffer ||
+      !resources ||
+      resources.destroyed ||
+      !ctx?.encoder ||
+      !ctx.view ||
+      !ctx.ring ||
+      !Number.isFinite(ctx.ring.circumferenceM) ||
+      !(ctx.ring.circumferenceM > 0) ||
+      !Number.isFinite(ctx.view.ts0) ||
+      !Number.isFinite(ctx.view.s) ||
+      !Number.isFinite(ctx.view.u) ||
+      !Number.isFinite(ctx.view.h)
+    ) {
+      return;
+    }
     this.#flushRetired();
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const tier = QUALITY_TIERS[level];
@@ -362,7 +381,10 @@ export class CascadeShadowPart implements ShadowPart {
       label: 'shadow cascades',
       size: { width: side, height: side, depthOrArrayLayers: nextLayers },
       format: SHADOW_MAP_FORMAT,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      usage:
+        typeof GPUTextureUsage !== 'undefined'
+          ? GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
+          : 0x10 | 0x04,
     });
     let nextArrayView: GPUTextureView;
     const nextPasses: GPURenderPassDescriptor[] = [];

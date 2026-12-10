@@ -8,22 +8,31 @@ import { SURVIVAL_FIELD_HUD_CSS } from './field-hud.ts';
 import {
   computeInsulatedCloakBonusC,
   computeRelaySectorId,
+  computeShelterDistanceM,
   createSurvivalProgressState,
   deployShelterBeacon,
   evaluateSurvivalMilestones,
+  exceedsSurvivalStorageLimit,
   formatSurvivalHabitatLabel,
+  hasCuratedSurvivalBiomeProfile,
   isSurvivalOnOptionBWindow,
+  listSurvivalBiomeGeneratorIds,
   loadSurvivalProgressState,
+  MAX_SURVIVAL_OPTION_B_STRIPS,
+  MAX_SURVIVAL_STORAGE_BYTES,
   parseSurvivalBuildingEnclosure,
   parseSurvivalCraftEnvelope,
   parseSurvivalEcologyEvent,
   performFieldHarvest,
   repairTransitRelay,
+  resolveSafeAbsS,
+  resolveSafeDeltaS,
   resolveSurvivalBiomeProfile,
   resolveSurvivalOptionBStripCount,
   SURVIVAL_BUILDING_ENCLOSURE_EVENT,
   SURVIVAL_CRAFT_ENVELOPE_EVENT,
   SURVIVAL_ECOLOGY_EVENT,
+  SURVIVAL_PROGRESS_STORAGE_PREFIX,
   SURVIVAL_PROGRESSION_EVENT,
   type SurvivalProgressionSnapshot,
   saveSurvivalProgressState,
@@ -63,10 +72,12 @@ function makeSpec(overrides: Partial<RingSpec> = {}): RingSpec {
 }
 
 describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => {
-  it('resolves climate & harvest profiles for all 24+ live world generators and future-proof fallbacks', () => {
+  it('resolves curated climate & harvest profiles for all 26/26 live world generators (prototype-safe) and 27+ fallbacks', () => {
     const live = listWorldGenerators();
-    expect(live.length).toBeGreaterThanOrEqual(24);
+    expect(live.length).toBeGreaterThanOrEqual(26);
+    expect(listSurvivalBiomeGeneratorIds().length).toBeGreaterThanOrEqual(26);
     for (const g of live) {
+      expect(hasCuratedSurvivalBiomeProfile(g.id)).toBe(true);
       const profile = resolveSurvivalBiomeProfile(makeSpec({ generator: g.id }));
       expect(profile.label.length).toBeGreaterThan(2);
       expect(profile.floraPool.length).toBeGreaterThan(0);
@@ -80,15 +91,29 @@ describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => 
     const cenotes = resolveSurvivalBiomeProfile(makeSpec({ generator: 'limestone-cenotes-v1' }));
     const mangroves = resolveSurvivalBiomeProfile(makeSpec({ generator: 'mangrove-deltas-v1' }));
     const obsidian = resolveSurvivalBiomeProfile(makeSpec({ generator: 'obsidian-steppes-v1' }));
+    const fjords = resolveSurvivalBiomeProfile(makeSpec({ generator: 'bioluminescent-fjords-v1' }));
+    const redwoods = resolveSurvivalBiomeProfile(makeSpec({ generator: 'redwood-calderas-v1' }));
     expect(glacial.biomeHeatC).toBeLessThan(0);
     expect(badlands.biomeHeatC).toBeGreaterThan(5);
     expect(seaStacks.label).toBe('Sea-Stack Headland Coast');
     expect(cenotes.label).toBe('Turquoise Cenote Karst');
     expect(mangroves.label).toBe('Tidal Mangrove Deltas');
     expect(obsidian.label).toBe('Obsidian Basalt Steppes');
+    expect(fjords.label).toBe('Bioluminescent Glacial Fjords');
+    expect(fjords.biomeHeatC).toBeLessThan(0);
+    expect(redwoods.label).toBe('Redwood Mist Calderas');
+    expect(redwoods.biomeHeatC).toBeGreaterThan(0);
 
-    const future = resolveSurvivalBiomeProfile(makeSpec({ generator: 'bioluminescent-fjords-v1' }));
-    expect(future.label).toBe('Bioluminescent Fjords');
+    // Prototype-key safety + deterministic 27+ fallback
+    expect(hasCuratedSurvivalBiomeProfile('constructor')).toBe(false);
+    expect(hasCuratedSurvivalBiomeProfile('toString')).toBe(false);
+    expect(hasCuratedSurvivalBiomeProfile('__proto__')).toBe(false);
+    expect(resolveSurvivalBiomeProfile(makeSpec({ generator: 'constructor' })).label).toBe(
+      'Constructor',
+    );
+    const future = resolveSurvivalBiomeProfile(makeSpec({ generator: 'aurora-glaciers-v1' }));
+    expect(hasCuratedSurvivalBiomeProfile('aurora-glaciers-v1')).toBe(false);
+    expect(future.label).toBe('Aurora Glaciers');
   });
 
   it('normalizes O’Neill Option B even (6), odd (3), and defaulted oneill-banded-v1 strips and blocks harvesting/beacons on glass', () => {
@@ -228,7 +253,10 @@ describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => 
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('html.aw-clean dialog.aw-sf-dialog');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('body.aw-clean dialog.aw-sf-dialog');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('.aw-clean dialog.aw-sf-dialog');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('.aw-ui.aw-clean dialog.aw-sf-dialog');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) dialog.aw-sf-dialog');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('box-sizing: border-box');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('@media (max-width: 600px)');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('overscroll-behavior: contain;');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('background: ButtonFace;');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('outline: 2px solid Highlight;');
@@ -306,5 +334,99 @@ describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => 
       parseSurvivalCraftEnvelope({ regime: 'orbital-handoff', mounted: false })?.shielded,
     ).toBe(false);
     expect(parseSurvivalCraftEnvelope({ regime: 'unknown-regime' })).toBeNull();
+  });
+
+  it('caps Option B strips, guards prototype properties & oversized storage, handles extreme ts0 wrap/delta, and sanitizes non-finite timestamps', () => {
+    // Strip count capped at MAX_SURVIVAL_OPTION_B_STRIPS (24 = 12+12)
+    expect(MAX_SURVIVAL_OPTION_B_STRIPS).toBe(24);
+    expect(resolveSurvivalOptionBStripCount(makeSpec({ ends: 'caps', bands: 1e9 }))).toBe(24);
+    expect(formatSurvivalHabitatLabel(makeSpec({ ends: 'caps', bands: 1e9 }), 100)).toBe(
+      "O'Neill 12+12 · Land Strip",
+    );
+    expect(resolveSurvivalOptionBStripCount(makeSpec({ ends: 'rim', bands: 6 }))).toBe(0);
+
+    // Overflow-safe absS & deltaS at extreme ts0 (1e16 precision + 1e305 overflow)
+    const spec = makeSpec({ circumferenceM: 12_000 });
+    const hugeA = { ts0: 1e305, s: 120, u: 0, h: 10 };
+    const hugeB = { ts0: -1e305, s: 120, u: 0, h: 10 };
+    expect(Number.isFinite(resolveSafeAbsS(hugeA, 12_000))).toBe(true);
+    expect(Number.isFinite(resolveSafeDeltaS(hugeA, hugeB, 12_000))).toBe(true);
+    expect(Number.isFinite(computeShelterDistanceM(spec, hugeA, hugeB))).toBe(true);
+    // Exact sub-meter precision preserved at large finite ts0 = 1e16
+    const precPos = { ts0: 1e16, s: 17.5, u: 0, h: 10 };
+    const wrapped = resolveSafeAbsS(precPos, 262_144);
+    expect(wrapped % 1).toBeCloseTo(0.5, 5);
+
+    // Pre-JSON.parse storage size cap rejects oversized payloads cleanly
+    expect(MAX_SURVIVAL_STORAGE_BYTES).toBe(262_144);
+    const oversized = JSON.stringify({
+      v: 1,
+      camps: [],
+      repairedRelays: [],
+      depletedCells: ['x'.repeat(MAX_SURVIVAL_STORAGE_BYTES + 16)],
+      torchesLit: 9,
+    });
+    expect(exceedsSurvivalStorageLimit(oversized)).toBe(true);
+    const store = new MemoryStorage();
+    store.setItem(`${SURVIVAL_PROGRESS_STORAGE_PREFIX}giant-ring`, oversized);
+    expect(loadSurvivalProgressState('giant-ring', store).torchesLit).toBe(0);
+
+    // Prototype-inherited properties cannot spoof building enclosure, ecology, or craft envelope
+    const protoEnc = Object.create({
+      active: true,
+      sheltered: true,
+      enclosure: 1,
+      hearthWarmth: 1,
+    });
+    expect(parseSurvivalBuildingEnclosure(protoEnc)?.sheltered).toBe(false);
+    expect(parseSurvivalBuildingEnclosure(protoEnc)?.hearthWarmth).toBe(0);
+
+    const protoEco = Object.create({
+      seasonKind: 'orbital',
+      seasonQuarter: 'winter-refuge',
+      tempDeltaC: -20,
+    });
+    const parsedEco = parseSurvivalEcologyEvent(protoEco);
+    expect(parsedEco?.seasonKind).toBe('none');
+    expect(parsedEco?.tempDeltaC).toBe(0);
+
+    const protoCraft = Object.create({ regime: 'orbital-handoff', mounted: true });
+    expect(parseSurvivalCraftEnvelope(protoCraft)).toBeNull();
+
+    // Non-finite nowMs sanitized cleanly in deployShelterBeacon & repairTransitRelay
+    const pack = createInventoryPack();
+    const prog = createSurvivalProgressState();
+    grantPackItem(pack, 'shelter-beacon', 1, true);
+    grantPackItem(pack, 'transit-relay-kit', 1, true);
+    const campRes = deployShelterBeacon(
+      spec,
+      { ts0: 0, s: 100, u: 0, h: 10 },
+      10,
+      0,
+      pack,
+      prog,
+      Number.NaN,
+    );
+    expect(campRes.outcome.ok).toBe(true);
+    expect(campRes.camp?.id).not.toContain('NaN');
+    expect(campRes.camp?.placedAt).toBe(0);
+
+    const relayRes = repairTransitRelay(
+      spec,
+      { ts0: 0, s: 100, u: 0, h: 10 },
+      pack,
+      prog,
+      Number.NaN,
+    );
+    expect(relayRes.ok).toBe(true);
+    expect(prog.repairedRelays[0]?.repairedAt).toBe(0);
+
+    // Control-char stripping and array spec rejection in survival biome & Option B lookups.
+    expect(hasCuratedSurvivalBiomeProfile(' \x07REDWOOD-CALDERAS-V1\x1b ')).toBe(true);
+    expect(
+      resolveSurvivalBiomeProfile({ generator: ' \x07REDWOOD-CALDERAS-V1\x1b ' } as RingSpec).id,
+    ).toBe('redwood-calderas-v1');
+    expect(resolveSurvivalBiomeProfile([] as unknown as RingSpec).id).toBe('ring-v1');
+    expect(resolveSurvivalOptionBStripCount([] as unknown as RingSpec)).toBe(0);
   });
 });

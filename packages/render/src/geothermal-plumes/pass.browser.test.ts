@@ -14,14 +14,18 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createGeothermalPlumesPass, {
   buildGeothermalPlumesShaderWgsl,
   flag,
+  GEOTHERMAL_PLUMES_SHADER_F16_WGSL,
+  GEOTHERMAL_PLUMES_SHADER_WGSL,
   GeothermalPlumesPass,
 } from './pass.ts';
 import {
@@ -181,7 +185,7 @@ describe('GeothermalPlumesPass (WebGPU, ?flags=geothermal-plumes)', () => {
   it('skips airless worlds with 0 draws, renders backlit rising steam plumes in 1 coalesced draw with live rise vs 0-px reducedMotion freeze & O’Neill support', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'geothermal-plumes', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'geothermal-plumes')).toBe(false);
     expect(
       enabledPasses(all, new Set([GEOTHERMAL_PLUMES_FLAG])).some(
@@ -252,7 +256,8 @@ describe('GeothermalPlumesPass (WebGPU, ?flags=geothermal-plumes)', () => {
     const frozenB = (await captureFrame(r)).rgba;
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
 
-    // 4. O'Neill Option B (`ends === 'caps'`, `bands === 6`) renders cleanly on land strips.
+    // 4. O'Neill Option B (`ends === 'caps'`, `bands === 6`) and defaulted `oneill-banded-v1`
+    // (omitted `bands`) render cleanly on land strips.
     const cyl = bandedCylinderRing();
     r.setRing(cyl);
     view.set(aimAtNearestVent(cyl, 115.0), true);
@@ -260,6 +265,17 @@ describe('GeothermalPlumesPass (WebGPU, ?flags=geothermal-plumes)', () => {
     const cylShot = (await captureFrame(r)).rgba;
     expect(pass.stats.lastVisibleCount).toBeGreaterThan(10);
     expect(diffPixels(bare, cylShot, 4)).toBeGreaterThan(40);
+
+    const defaultedCyl: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defaultedCyl);
+    view.set(aimAtNearestVent(defaultedCyl, 115.0), true);
+    const defaultedCylShot = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastVisibleCount).toBeGreaterThan(10);
+    expect(diffPixels(bare, defaultedCylShot, 4)).toBeGreaterThan(40);
     expect(fatalErrors).toEqual([]);
   });
 
@@ -339,19 +355,26 @@ describe('GeothermalPlumesPass (WebGPU, ?flags=geothermal-plumes)', () => {
 
     try {
       device.pushErrorScope('validation');
-      const f32Mod = device.createShaderModule({ code: buildGeothermalPlumesShaderWgsl(false) });
+      expect(GEOTHERMAL_PLUMES_SHADER_WGSL).toBe(buildGeothermalPlumesShaderWgsl(false));
+      expect(GEOTHERMAL_PLUMES_SHADER_F16_WGSL).toBe(buildGeothermalPlumesShaderWgsl(true));
+      const f32Mod = device.createShaderModule({ code: GEOTHERMAL_PLUMES_SHADER_WGSL });
       const f32Info = await f32Mod.getCompilationInfo();
       expect(f32Info.messages.filter((m) => m.type === 'error')).toEqual([]);
       if (hasF16) {
-        const f16Mod = device.createShaderModule({ code: buildGeothermalPlumesShaderWgsl(true) });
+        const f16Mod = device.createShaderModule({ code: GEOTHERMAL_PLUMES_SHADER_F16_WGSL });
         const f16Info = await f16Mod.getCompilationInfo();
         expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
       }
 
       await pass.init(device, ring);
+      expect(pass.usingF16).toBe(hasF16);
 
-      const width = 1920;
-      const height = 1080;
+      const adapterTier = tierForAdapter(adapter);
+      const isSoftware = adapterTier.software;
+      const width = adapterTier.width;
+      const height = adapterTier.height;
+      const totalFrames = adapterTier.frames;
+      const warmupFrames = isSoftware ? 1 : 8;
       const colorTex = device.createTexture({
         size: [width, height],
         format: SCENE_COLOR_FORMAT,
@@ -379,7 +402,7 @@ describe('GeothermalPlumesPass (WebGPU, ?flags=geothermal-plumes)', () => {
 
       const samplesMs: number[] = [];
       try {
-        for (let f = 0; f < 24; f++) {
+        for (let f = 0; f < totalFrames; f++) {
           viewState.timeS = 14.0 + f * (1 / 60);
           const uniformData = writer.write({
             view: viewState,
@@ -459,7 +482,7 @@ describe('GeothermalPlumesPass (WebGPU, ?flags=geothermal-plumes)', () => {
           };
           pass.encode(ctx);
 
-          if (querySet && resolveBuf && readBuf && injectedTs && f >= 8) {
+          if (querySet && resolveBuf && readBuf && injectedTs && f >= warmupFrames) {
             encoder.resolveQuerySet(querySet, 0, 2, resolveBuf, 0);
             encoder.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
             device.queue.submit([encoder.finish()]);
@@ -476,19 +499,14 @@ describe('GeothermalPlumesPass (WebGPU, ?flags=geothermal-plumes)', () => {
 
         await device.queue.onSubmittedWorkDone();
         expect(pass.stats.lastVisibleCount).toBeGreaterThan(20);
+        expect(pass.lastUsedF16).toBe(hasF16);
         if (samplesMs.length > 0) {
           samplesMs.sort((a, b) => a - b);
           const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;
           const p95 =
             samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
-          const info = adapter.info;
-          const isSoftware =
-            (adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter === true ||
-            /swiftshader|llvmpipe|software|lavapipe|mesa/i.test(
-              `${info?.vendor ?? ''} ${info?.architecture ?? ''} ${info?.device ?? ''} ${info?.description ?? ''}`,
-            );
           console.log(
-            `[geothermal-plumes] gpu.geothermal-plumes 1080p high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
+            `[geothermal-plumes] gpu.geothermal-plumes ${width}x${height} high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
           // Real Metal 3 budget is < 0.08 ms (10x hardware cap = 0.8 ms; SwiftShader software cap = 25 ms).
           expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.8);
@@ -502,6 +520,8 @@ describe('GeothermalPlumesPass (WebGPU, ?flags=geothermal-plumes)', () => {
       expect(err).toBeNull();
     } finally {
       pass.destroy();
+      expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
       frameUniforms.destroy();
       querySet?.destroy();
       resolveBuf?.destroy();

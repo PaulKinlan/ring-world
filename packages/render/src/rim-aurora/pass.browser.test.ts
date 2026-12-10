@@ -3,11 +3,12 @@ import { obs } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { AURORA_SEGMENTS_PER_CURTAIN } from './aurora.ts';
+import * as localPassModule from './pass.ts';
 import createRimAuroraPass, {
   buildRimAuroraShaderWgsl,
   flag,
@@ -110,7 +111,7 @@ describe('RimAuroraPass (WebGPU, ?flags=rim-aurora)', () => {
   });
 
   it('renders high-altitude rimworld aurora curtains on Metal 3, skips O’Neill/wrecked/vacuum/noon, freezes under reducedMotion, occludes crisply, and coalesces with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'rim-aurora', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'rim-aurora')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'rim-aurora')).toBe(true);
     expect(RIM_AURORA_PASS_ORDER).toBe(PASS_ORDER.clouds + 30);
@@ -399,6 +400,7 @@ describe('RimAuroraPass (WebGPU, ?flags=rim-aurora)', () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     expect(benchPass.lastInstanceCount).toBe(8 * AURORA_SEGMENTS_PER_CURTAIN);
+    expect(benchPass.usingF16).toBe(benchPass.lastUsedF16);
     if (timestampsSupported && hist.count > 0) {
       const p50 = hist.percentile(0.5);
       const p95 = hist.percentile(0.95);

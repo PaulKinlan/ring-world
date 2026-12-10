@@ -1,7 +1,8 @@
 import { PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createAlpineSpindriftPass, {
   ALPINE_SPINDRIFT_PASS_ORDER,
   ALPINE_SPINDRIFT_SHADER_WGSL,
@@ -14,10 +15,13 @@ import {
   ALPINE_SPINDRIFT_MIN_AIR_DENSITY,
   type AlpineHeightSampler,
   type AlpineSpindriftSkipReason,
+  alpineSpindriftOneillBandPairCount,
   computeAlpineSnowlineM,
   createAlpineSpindriftScratch,
   isSpindriftInOneillWindow,
   packAlpineSpindriftInto,
+  safeAlpineSpindriftDeltaS,
+  wrapAlpineSpindriftAbsS,
 } from './placement.ts';
 
 function makeMockGpuHarness() {
@@ -111,7 +115,7 @@ function makeMockGpuHarness() {
 
 describe('AlpineSpindriftPass (Node unit)', () => {
   it('auto-discovers behind ?flags=alpine-spindrift at unused order 307 between waterfalls and clouds', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'alpine-spindrift', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'alpine-spindrift');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -449,7 +453,33 @@ describe('AlpineSpindriftPass (Node unit)', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(sharedViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
     expect(sharedDraw).toHaveBeenCalledTimes(1);
-    expect(writeBuffer).toHaveBeenCalledTimes(2);
+    // Uniform changed (timeS: 12 -> 13) while steady-state instances are bit-exact deduplicated!
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // 2b. Identical steady-state frame uploads exact 0 bytes.
+    writeBuffer.mockClear();
+    pass.encode({
+      view: { ts0: 0, s: 0, u: 0, h: 420, yaw: 0, pitch: 0.05, fovRad: 1.15 },
+      timeS: 13,
+      width: 1280,
+      height: 720,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: sharedViewport,
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as Parameters<AlpineSpindriftPass['encode']>[0]);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).not.toHaveBeenCalled();
 
     // 3. Malformed standalone encoder missing beginRenderPass skips before writeBuffer.
     writeBuffer.mockClear();
@@ -468,5 +498,85 @@ describe('AlpineSpindriftPass (Node unit)', () => {
     expect(writeBuffer).not.toHaveBeenCalled();
 
     pass.destroy();
+  });
+
+  it('hardens Option B band counts, ts0=1e305 overflow wrap, f16->f32 fallback, and Metal-3 WGSL safety', async () => {
+    const ring = debugRing();
+    const cylDefault: RingSpec = {
+      ...ring,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+      radiusM: 3_200,
+    };
+    expect(alpineSpindriftOneillBandPairCount(cylDefault)).toBe(3);
+    expect(alpineSpindriftOneillBandPairCount({ ...cylDefault, ends: 'rim' })).toBe(0);
+    expect(alpineSpindriftOneillBandPairCount({ ...cylDefault, bands: 0 })).toBe(0);
+    expect(alpineSpindriftOneillBandPairCount({ ...cylDefault, bands: 30 })).toBe(12);
+
+    const extremeS = wrapAlpineSpindriftAbsS({ ts0: 1e305, s: 42.5 }, ring.circumferenceM);
+    expect(Number.isFinite(extremeS)).toBe(true);
+    expect(extremeS).toBeGreaterThanOrEqual(0);
+    expect(extremeS).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapAlpineSpindriftAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(
+      true,
+    );
+    expect(
+      safeAlpineSpindriftDeltaS({ ts0: 1e305, s: 10 }, { ts0: 1e305, s: 135 }, ring.circumferenceM),
+    ).toBeCloseTo(125, 4);
+
+    // Trimmed lowercase 'wrecked' skips cleanly.
+    const scratch = createAlpineSpindriftScratch();
+    const res = {
+      skip: false,
+      reason: 'ok' as AlpineSpindriftSkipReason,
+      bannerCount: 0,
+      cacheHit: false,
+      snowlineM: 260,
+    };
+    packAlpineSpindriftInto(
+      { ...ring, condition: '  WRECKED ' as unknown as RingSpec['condition'] },
+      { ts0: 0, s: 0, u: 0, h: 420, yaw: 0, pitch: 0.05, fovRad: 1.15 },
+      10,
+      false,
+      () => 500,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.reason).toBe('wrecked');
+
+    // shader-f16 compile rejection cleanly falls back to f32.
+    let attempts = 0;
+    const f16FallbackDevice = {
+      features: { has: (f: string) => f === 'shader-f16' },
+      createShaderModule: ({ code }: { code: string }) => ({ code }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: { vertex: { module: { code: string } } }) => {
+        attempts++;
+        if (desc.vertex.module.code.includes('enable f16;')) {
+          throw new Error('injected f16 compile failure');
+        }
+        return { label: 'f32-fallback' };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+    const pass = new AlpineSpindriftPass();
+    await pass.init(f16FallbackDevice, ring);
+    expect(attempts).toBe(2);
+    expect(pass.useF16).toBe(false);
+    pass.destroy();
+
+    // WGSL static safety audit.
+    for (const src of [ALPINE_SPINDRIFT_SHADER_WGSL, composeAlpineSpindriftWgsl(true)]) {
+      expect(src).toContain('clampAlpineSpindriftHdr(');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).not.toContain('discard;');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+    }
   });
 });

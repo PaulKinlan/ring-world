@@ -240,6 +240,17 @@ describe('web/craft/soundscape-bridge — resolveCraftSoundscape (#331)', () => 
     expect(nanSafe.craftAirspeed).toBe(0);
     expect(nanSafe.waterSkimProximity).toBe(0);
     expect(nanSafe.waterSkimFlow).toBe(0);
+
+    // +Infinity from computeCraftAirspeedFactor must clamp to 0 (not spike to 1)
+    const infSafe = resolveCraftSoundscape({
+      craft: makeCraft({ tier: 'ship', mounted: true, speedMps: 50, airDensity: 1 }),
+      poseSpeedMps: 50,
+      surfaceAirDensity: 1,
+      airThicknessM: 30_000,
+      heightM: 100,
+      computeCraftAirspeedFactor: () => Number.POSITIVE_INFINITY,
+    });
+    expect(infSafe.craftAirspeed).toBe(0);
   });
 
   it('guards nullish input, extreme horizontal velocity overflow, and throwing computeCraftAirspeedFactor', () => {

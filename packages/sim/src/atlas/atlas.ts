@@ -11,11 +11,13 @@ import {
   parseSectorKey,
   type RingKey,
   type RingPos,
+  type RingSpec,
   sectorKey,
   type Waypoint,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { TICK_HZ } from '../core/sim.ts';
+import { isAtlasPosOnOptionBWindow } from './option-b.ts';
 
 /** Feature flag enabling the sim atlas system (`?flags=sim-atlas`). */
 export const SIM_ATLAS_FLAG = 'sim-atlas';
@@ -90,14 +92,32 @@ function sanitizeNameSeed(seed: unknown): number {
   return typeof seed === 'number' && Number.isFinite(seed) ? Math.trunc(seed) || 0 : 0;
 }
 
-function sanitizeLabel(label: unknown): string {
-  if (typeof label === 'string') return label;
-  if (label === undefined || label === null) return '';
-  try {
-    return String(label);
-  } catch {
-    return '';
+const MAX_WAYPOINT_LABEL_LEN = 128;
+
+function stripControlChars(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      out += text[i];
+    }
   }
+  return out;
+}
+
+function sanitizeLabel(label: unknown): string {
+  let raw = '';
+  if (typeof label === 'string') {
+    raw = label;
+  } else if (label !== undefined && label !== null) {
+    try {
+      raw = String(label);
+    } catch {
+      return '';
+    }
+  }
+  const clean = stripControlChars(raw);
+  return clean.length > MAX_WAYPOINT_LABEL_LEN ? clean.slice(0, MAX_WAYPOINT_LABEL_LEN) : clean;
 }
 
 /** True when a player's feet at `footH` are close enough vertically to arrive at `feature`. */
@@ -211,7 +231,12 @@ export class RingAtlas {
    * Pass `standingSectorKey` (`"i/j"`) when the player is already standing on the ring so loading
    * a saved snapshot with `sectorsVisited > 0` does not double-count the current sector on reload.
    */
-  loadSnapshot(snapshot: AtlasSnapshot | null, standingSectorKey: string | null = null): boolean {
+  loadSnapshot(
+    snapshot: AtlasSnapshot | null,
+    standingSectorKey: string | null = null,
+    spec?: Pick<RingSpec, 'circumferenceM'> &
+      Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>,
+  ): boolean {
     if (snapshot === null) {
       this.#entries.clear();
       this.#waypoints.length = 0;
@@ -221,7 +246,7 @@ export class RingAtlas {
       this.#forceSync = true;
       return true;
     }
-    if (!snapshot || typeof snapshot !== 'object') {
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
       return false;
     }
     if (snapshot.ringKey !== this.ringKey) {
@@ -236,9 +261,17 @@ export class RingAtlas {
     const rawEntries = Array.isArray(snapshot.entries) ? snapshot.entries : [];
     for (let i = 0; i < rawEntries.length; i++) {
       const raw = rawEntries[i];
-      if (!raw || !isValidRef(raw.ref) || !isValidPos(raw.pos) || !isFeatureKind(raw.kind)) {
+      if (
+        !raw ||
+        typeof raw !== 'object' ||
+        Array.isArray(raw) ||
+        !isValidRef(raw.ref) ||
+        !isValidPos(raw.pos) ||
+        !isFeatureKind(raw.kind)
+      ) {
         continue;
       }
+      if (spec && isAtlasPosOnOptionBWindow(spec, raw.pos)) continue;
       const how = raw.how === 'arrived' ? 'arrived' : raw.how === 'surveyed' ? 'surveyed' : null;
       if (!how) continue;
       const key = featureRefKey(raw.ref);
@@ -262,6 +295,8 @@ export class RingAtlas {
       const wp = rawWaypoints[i];
       if (
         !wp ||
+        typeof wp !== 'object' ||
+        Array.isArray(wp) ||
         !Number.isSafeInteger(wp.id) ||
         wp.id < 1 ||
         wp.id >= Number.MAX_SAFE_INTEGER ||
@@ -269,6 +304,7 @@ export class RingAtlas {
       ) {
         continue;
       }
+      if (spec && isAtlasPosOnOptionBWindow(spec, wp.pos)) continue;
       if (wp.id >= this.#waypointIds.next) {
         this.#waypointIds.next = wp.id + 1;
       }

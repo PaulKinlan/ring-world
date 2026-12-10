@@ -1,17 +1,11 @@
 // Deterministic op-log, placement validation, visibility queries, weathering patina, and
 // atomic snapshot import/export for player-placed signal cairns (docs/tasks/sim-signal-cairns.md).
 // Zero wall-clock (`Date.now()`) calls: all time derives strictly from caller-supplied `simTimeS`.
-import {
-  deltaPosS,
-  normalisePos,
-  type RingKey,
-  type RingPos,
-  type RingSpec,
-  type Water,
-} from '@arcward/core';
+import { deltaPosS, type RingKey, type RingPos, type RingSpec, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { FeatureSource } from '../atlas/state.ts';
 import { isSurfaceWater } from '../water/state.ts';
+import { isCairnPosOnOptionBWindow, normaliseCairnPosSafe } from './option-b.ts';
 import { type CairnPhrase, isValidCairnPhrase } from './phrases.ts';
 import {
   BEACON_VISIBLE_RANGE_M,
@@ -136,7 +130,7 @@ function sanitizeAuthor(author: unknown): string {
 
 function normCairnPos(pos: RingPos, circumferenceM: number): RingPos {
   if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
-    const norm = normalisePos(clonePos(pos), circumferenceM);
+    const norm = normaliseCairnPosSafe(pos, circumferenceM);
     if (isFinitePos(norm)) return norm;
   }
   return clonePos(pos);
@@ -162,11 +156,12 @@ export function cairnCooldownTicksForKind(kind: CairnKind): number {
  * (`0` fresh, `1` fully weathered after `CAIRN_WEATHERING_WINDOW_S`).
  */
 export function computeCairnPatina(
-  cairn: Pick<CairnRecord, 'lastVisitedSimS'>,
+  cairn: Pick<CairnRecord, 'lastVisitedSimS'> | null | undefined,
   simTimeS: number,
   windowS = CAIRN_WEATHERING_WINDOW_S,
 ): number {
   if (
+    !cairn ||
     !Number.isFinite(simTimeS) ||
     !Number.isFinite(cairn.lastVisitedSimS) ||
     !Number.isFinite(windowS) ||
@@ -200,8 +195,9 @@ export function validateCairnPlacement(
   req: PlaceCairnRequest,
   ctx: CairnValidationContext,
 ): CairnRejectReason | null {
-  if (!isValidKind(req.kind)) return 'invalid-kind';
+  if (!req || typeof req !== 'object' || !isValidKind(req.kind)) return 'invalid-kind';
   if (!isValidCairnPhrase(req.phrase)) return 'invalid-phrase';
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec) return 'out-of-bounds';
   if (!isFinitePos(req.pos) || !isFinitePos(ctx.playerPos)) return 'invalid-pos';
 
   const C = ctx.spec.circumferenceM;
@@ -210,9 +206,12 @@ export function validateCairnPlacement(
   if (Math.abs(req.pos.u) > W * 0.5) return 'out-of-bounds';
 
   const normPos = normCairnPos(req.pos, C);
-  const ds = deltaPosS(ctx.playerPos, normPos, C);
-  const du = normPos.u - ctx.playerPos.u;
-  const dh = normPos.h - ctx.playerPos.h;
+  if (isCairnPosOnOptionBWindow(ctx.spec, normPos)) return 'out-of-bounds';
+
+  const normPlayer = normCairnPos(ctx.playerPos, C);
+  const ds = deltaPosS(normPlayer, normPos, C);
+  const du = normPos.u - normPlayer.u;
+  const dh = normPos.h - normPlayer.h;
   const distM = Math.hypot(ds, du, dh);
   if (!Number.isFinite(distM) || distM > MAX_CAIRN_PLACE_REACH_M + 1e-6) {
     return 'out-of-reach';
@@ -221,7 +220,10 @@ export function validateCairnPlacement(
   if (!req.ignoreCooldown) {
     const lastTick = req.kind === 'beacon' ? ctx.lastBeaconTick : ctx.lastTrailTick;
     const cooldown = cairnCooldownTicksForKind(req.kind);
-    if (!Number.isFinite(ctx.tick) || ctx.tick - lastTick < cooldown) return 'cooldown';
+    const corruptLastTick = lastTick !== Number.NEGATIVE_INFINITY && !Number.isFinite(lastTick);
+    if (!Number.isFinite(ctx.tick) || corruptLastTick || ctx.tick - lastTick < cooldown) {
+      return 'cooldown';
+    }
   }
 
   if (log.countByKind(req.kind) >= cairnCapacityForKind(req.kind)) {
@@ -229,7 +231,12 @@ export function validateCairnPlacement(
   }
 
   if (ctx.water) {
-    const sample = ctx.water.waterAt(normPos.ts0, normPos.s, normPos.u);
+    let sample: ReturnType<Water['waterAt']> | null = null;
+    try {
+      sample = ctx.water.waterAt(normPos.ts0, normPos.s, normPos.u);
+    } catch {
+      return 'in-water';
+    }
     if (
       sample &&
       isSurfaceWater(sample.kind) &&
@@ -241,22 +248,31 @@ export function validateCairnPlacement(
 
   const protectedSq = PROTECTED_ZONE_RADIUS_M * PROTECTED_ZONE_RADIUS_M;
   if (ctx.spawnAnchor && isFinitePos(ctx.spawnAnchor)) {
-    const sDs = deltaPosS(ctx.spawnAnchor, normPos, C);
-    const sDu = normPos.u - ctx.spawnAnchor.u;
-    if (sDs * sDs + sDu * sDu < protectedSq) {
+    const normAnchor = normCairnPos(ctx.spawnAnchor, C);
+    const sDs = deltaPosS(normAnchor, normPos, C);
+    const sDu = normPos.u - normAnchor.u;
+    if (Number.isFinite(sDs) && sDs * sDs + sDu * sDu < protectedSq) {
       return 'protected-zone';
     }
   }
 
   if (ctx.featureSource) {
-    const nearby = ctx.featureSource.featuresNear(ctx.spec, normPos, PROTECTED_ZONE_RADIUS_M);
-    for (let i = 0; i < nearby.length; i++) {
-      const f = nearby[i];
-      if (!f || !isFinitePos(f.pos)) continue;
-      const fDs = deltaPosS(f.pos, normPos, C);
-      const fDu = normPos.u - f.pos.u;
-      if (fDs * fDs + fDu * fDu < protectedSq) {
-        return 'protected-zone';
+    let nearby: ReturnType<FeatureSource['featuresNear']> | null = null;
+    try {
+      nearby = ctx.featureSource.featuresNear(ctx.spec, normPos, PROTECTED_ZONE_RADIUS_M);
+    } catch {
+      nearby = null;
+    }
+    if (Array.isArray(nearby)) {
+      for (let i = 0; i < nearby.length; i++) {
+        const f = nearby[i];
+        if (!f || !isFinitePos(f.pos)) continue;
+        const normFeature = normCairnPos(f.pos, C);
+        const fDs = deltaPosS(normFeature, normPos, C);
+        const fDu = normPos.u - normFeature.u;
+        if (Number.isFinite(fDs) && fDs * fDs + fDu * fDu < protectedSq) {
+          return 'protected-zone';
+        }
       }
     }
   }
@@ -467,11 +483,13 @@ export class RingCairnLog {
    * then closer distance, then `id`).
    */
   queryVisible(
-    spec: Pick<RingSpec, 'circumferenceM'>,
+    spec: Pick<RingSpec, 'circumferenceM'> &
+      Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>,
     origin: RingPos,
     simTimeS: number,
     maxCount = 12,
   ): VisibleCairn[] {
+    if (!spec) return [];
     const C = spec.circumferenceM;
     if (
       !Number.isFinite(C) ||
@@ -482,12 +500,14 @@ export class RingCairnLog {
     ) {
       return [];
     }
+    const normOrigin = normCairnPos(origin, C);
     const limit = Math.floor(maxCount);
     const out: VisibleCairn[] = [];
     for (const rec of this.#cairns.values()) {
-      const ds = deltaPosS(origin, rec.pos, C);
-      const du = rec.pos.u - origin.u;
-      const dh = rec.pos.h - origin.h;
+      if (isCairnPosOnOptionBWindow(spec, rec.pos)) continue;
+      const ds = deltaPosS(normOrigin, rec.pos, C);
+      const du = rec.pos.u - normOrigin.u;
+      const dh = rec.pos.h - normOrigin.h;
       const distM = Math.hypot(ds, du, dh);
       if (!Number.isFinite(distM)) continue;
       if (distM > cairnVisibleRangeM(rec.kind)) continue;
@@ -526,7 +546,12 @@ export class RingCairnLog {
    * Validates and atomically replaces state from `raw`. Invalid or mismatched snapshots return
    * `false` and emit `obs.event('cairns.store.rejected', ...)` without mutating live state.
    */
-  importSnapshot(raw: unknown, circumferenceM: number): boolean {
+  importSnapshot(
+    raw: unknown,
+    circumferenceM: number,
+    spec?: Pick<RingSpec, 'circumferenceM'> &
+      Partial<Pick<RingSpec, 'widthM' | 'ends' | 'bands' | 'generator'>>,
+  ): boolean {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
       obs.event('cairns.store.rejected', { reason: 'not-object' });
       return false;
@@ -604,10 +629,26 @@ export class RingCairnLog {
         return false;
       }
       if (c.seq > maxSeq) maxSeq = c.seq;
+      const normPos = normCairnPos(c.pos, circumferenceM);
+      if (spec) {
+        if (
+          typeof spec.widthM === 'number' &&
+          Number.isFinite(spec.widthM) &&
+          spec.widthM > 0 &&
+          Math.abs(normPos.u) > spec.widthM * 0.5
+        ) {
+          obs.event('cairns.store.rejected', { reason: 'out-of-bounds', index: i });
+          return false;
+        }
+        if (isCairnPosOnOptionBWindow(spec, normPos)) {
+          obs.event('cairns.store.rejected', { reason: 'option-b-window', index: i });
+          return false;
+        }
+      }
       nextMap.set(c.id, {
         id: c.id,
         kind: c.kind,
-        pos: normCairnPos(c.pos, circumferenceM),
+        pos: normPos,
         phrase: clonePhrase(c.phrase),
         author: sanitizeAuthor(c.author),
         createdSimS: c.createdSimS as number,
@@ -622,6 +663,7 @@ export class RingCairnLog {
       if (
         !op ||
         typeof op !== 'object' ||
+        Array.isArray(op) ||
         !isValidId(op.id) ||
         !isValidSeq(op.seq) ||
         (op.author !== undefined && typeof op.author !== 'string') ||
@@ -686,10 +728,20 @@ export function replayCairnOps(
   circumferenceM: number,
 ): RingCairnLog {
   const log = new RingCairnLog(ringKey);
+  if (!Array.isArray(ops)) return log;
   const validOps: CairnOp[] = [];
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
-    if (!op || !isValidId(op.id) || !isValidSeq(op.seq) || !Number.isFinite(op.simTimeS)) continue;
+    if (
+      !op ||
+      typeof op !== 'object' ||
+      Array.isArray(op) ||
+      !isValidId(op.id) ||
+      !isValidSeq(op.seq) ||
+      !Number.isFinite(op.simTimeS)
+    ) {
+      continue;
+    }
     if (op.kind === 'place') {
       if (!isValidKind(op.cairnKind) || !isFinitePos(op.pos) || !isValidCairnPhrase(op.phrase)) {
         continue;

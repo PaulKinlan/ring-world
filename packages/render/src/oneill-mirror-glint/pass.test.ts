@@ -2,12 +2,14 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createOneillMirrorGlintScratch,
+  oneillMirrorGlintBandPairCount,
   oneillMirrorWindowMask,
   packOneillMirrorGlintInto,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createOneillMirrorGlintPass,
   flag,
@@ -15,7 +17,11 @@ import {
   ONEILL_MIRROR_GLINT_SHADER_F16_WGSL,
   ONEILL_MIRROR_GLINT_SHADER_WGSL,
 } from './pass.ts';
-import { ONEILL_MIRROR_GLINT_MAX_HDR, ONEILL_MIRROR_GLINT_UNIFORM_FLOATS } from './types.ts';
+import {
+  ONEILL_MIRROR_GLINT_MAX_HDR,
+  ONEILL_MIRROR_GLINT_UNIFORM_BYTES,
+  ONEILL_MIRROR_GLINT_UNIFORM_FLOATS,
+} from './types.ts';
 
 function islandThreeRing(bands: 1 | 3 | 6, overrides: Partial<RingSpec> = {}): RingSpec {
   const base = debugRing();
@@ -54,6 +60,8 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
   let destroyBufferCount = 0;
   let writeBufferCount = 0;
   const shaderLabels: string[] = [];
+  const bglEntries: GPUBindGroupLayoutEntry[][] = [];
+  const pipelineDescs: GPURenderPipelineDescriptor[] = [];
 
   const mockPipeline = { label: 'oneill-mirror-glint-pipe' } as unknown as GPURenderPipeline;
   const mockDevice = {
@@ -62,19 +70,23 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
       shaderLabels.push(desc.label ?? '');
       return { code: desc.code } as unknown as GPUShaderModule;
     },
-    createBindGroupLayout() {
+    createBindGroupLayout(desc: GPUBindGroupLayoutDescriptor) {
+      bglEntries.push(Array.from(desc.entries));
       return {} as unknown as GPUBindGroupLayout;
     },
     createPipelineLayout() {
       return {} as unknown as GPUPipelineLayout;
     },
-    createRenderPipelineAsync() {
+    createRenderPipelineAsync(desc: GPURenderPipelineDescriptor) {
+      pipelineDescs.push(desc);
       if (opts.deferPipeline) {
         return new Promise<GPURenderPipeline>((res) => {
           resolvePipeline = res;
         });
       }
-      return Promise.resolve(mockPipeline);
+      return Promise.resolve({
+        label: desc.label ?? 'oneill-mirror-glint-pipe',
+      } as unknown as GPURenderPipeline);
     },
     createBuffer() {
       createBufferCount++;
@@ -97,6 +109,8 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
   return {
     device: mockDevice,
     shaderLabels,
+    bglEntries,
+    pipelineDescs,
     resolveDeferred: () => resolvePipeline?.(mockPipeline),
     stats: () => ({ createBufferCount, destroyBufferCount, writeBufferCount }),
   };
@@ -116,6 +130,10 @@ function makeMockCtx(
   let viewportArgs: number[] | null = null;
   let standaloneViewportArgs: number[] | null = null;
   let standaloneScissorArgs: number[] | null = null;
+  const sharedPipelines: string[] = [];
+  const standalonePipelines: string[] = [];
+  const standalonePassRefs: GPURenderPassDescriptor[] = [];
+  const standaloneDepthReadOnly: Array<boolean | undefined> = [];
 
   const standaloneEncoder = {
     setViewport(x: number, y: number, w: number, h: number) {
@@ -124,7 +142,9 @@ function makeMockCtx(
     setScissorRect(x: number, y: number, w: number, h: number) {
       standaloneScissorArgs = [x, y, w, h];
     },
-    setPipeline() {},
+    setPipeline(p: GPURenderPipeline) {
+      standalonePipelines.push(p.label ?? '');
+    },
     setBindGroup() {},
     draw() {
       standaloneDraws++;
@@ -137,7 +157,9 @@ function makeMockCtx(
       viewportArgs = [x, y, w, h];
     },
     setScissorRect() {},
-    setPipeline() {},
+    setPipeline(p: GPURenderPipeline) {
+      sharedPipelines.push(p.label ?? '');
+    },
     setBindGroup() {},
     draw() {
       sharedDraws++;
@@ -163,7 +185,9 @@ function makeMockCtx(
     colorView: { id: 'color-v' } as unknown as GPUTextureView,
     depthView: { id: 'depth-v' } as unknown as GPUTextureView,
     encoder: {
-      beginRenderPass() {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        standalonePassRefs.push(desc);
+        standaloneDepthReadOnly.push(desc.depthStencilAttachment?.depthReadOnly);
         return standaloneEncoder;
       },
     } as unknown as GPUCommandEncoder,
@@ -182,6 +206,10 @@ function makeMockCtx(
       viewportArgs,
       standaloneViewportArgs,
       standaloneScissorArgs,
+      sharedPipelines,
+      standalonePipelines,
+      standalonePassRefs,
+      standaloneDepthReadOnly,
     }),
   };
 }
@@ -191,7 +219,9 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     expect(flag).toBe('oneill-mirror-glint');
     expect(ONEILL_MIRROR_GLINT_PASS_ORDER).toBe(371);
 
-    const discovered = discoverPasses();
+    const discovered = [
+      { id: 'oneill-mirror-glint', module: localPassModule },
+    ] satisfies PassEntry[];
     const withoutFlag = enabledPasses(discovered, new Set());
     expect(withoutFlag.some((p) => p.id === 'oneill-mirror-glint')).toBe(false);
 
@@ -336,9 +366,12 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
       ['f32', ONEILL_MIRROR_GLINT_SHADER_WGSL],
       ['f16', ONEILL_MIRROR_GLINT_SHADER_F16_WGSL],
     ] as const) {
+      expect(wgsl).toContain('override MG_HW_DEPTH: bool = false;');
       expect(wgsl).toContain('fn mgWindowMask(');
       expect(wgsl).toContain('fn mgCylinderHit(');
+      expect(wgsl).toContain('if (!MG_HW_DEPTH)');
       expect(wgsl).toContain('sceneDepth > 1e-6');
+      expect(wgsl).toContain('exp2(');
       expect(wgsl).not.toContain('pow(');
       expect(wgsl).not.toContain('dpdx(');
       expect(wgsl).not.toContain('dpdy(');
@@ -362,6 +395,17 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     await pass.init(f16Mock.device, ring);
     expect(pass.usingF16).toBe(true);
     expect(f16Mock.shaderLabels).toContain('oneill-mirror-glint.f16');
+    expect(f16Mock.bglEntries[0]?.[1]?.visibility).toBe(0x3);
+    expect(f16Mock.bglEntries[0]?.[2]?.visibility).toBe(0x3);
+    expect(f16Mock.pipelineDescs).toHaveLength(2);
+    expect(f16Mock.pipelineDescs[0]?.vertex.constants).toEqual({ MG_HW_DEPTH: 0 });
+    expect(f16Mock.pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(f16Mock.pipelineDescs[1]?.vertex.constants).toEqual({ MG_HW_DEPTH: 1 });
+    expect(f16Mock.pipelineDescs[1]?.depthStencil).toEqual({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
 
     pass.setDebugOverride({ sunElevRad: 0.45 });
 
@@ -376,12 +420,14 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     expect(depthless.stats().sharedDraws).toBe(1);
     expect(depthless.stats().standaloneDraws).toBe(0);
     expect(depthless.stats().viewportArgs).toEqual([0, 0, 1280, 720]);
+    expect(depthless.stats().sharedPipelines).toEqual(['oneill-mirror-glint']);
 
     const roDepth = makeMockCtx(ring, view, { sharedMode: 'readonly-depth' });
     pass.encode(roDepth.ctx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
     expect(roDepth.stats().sharedDraws).toBe(1);
+    expect(roDepth.stats().sharedPipelines).toEqual(['oneill-mirror-glint (ro-depth)']);
 
     const rwDepth = makeMockCtx(ring, view, {
       sharedMode: 'writable-depth',
@@ -395,6 +441,16 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     expect(rwDepth.stats().standaloneDraws).toBe(1);
     expect(rwDepth.stats().standaloneViewportArgs).toEqual([0, 0, 640, 360]);
     expect(rwDepth.stats().standaloneScissorArgs).toEqual([0, 0, 640, 360]);
+    expect(rwDepth.stats().standalonePipelines).toEqual(['oneill-mirror-glint (ro-depth)']);
+    expect(rwDepth.stats().standaloneDepthReadOnly).toEqual([true]);
+    const stDesc = rwDepth.stats().standalonePassRefs[0];
+    expect(Array.from(stDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(stDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    // Missing beginRenderPass returns cleanly without throwing.
+    const noBegin = makeMockCtx(ring, view, { sharedMode: 'none' });
+    pass.encode({ ...noBegin.ctx, encoder: {} as GPUCommandEncoder });
+    expect(pass.lastDrawCalls).toBe(0);
 
     // Missing frameUniforms returns cleanly without throwing (#3023).
     pass.encode({ ...depthless.ctx, frameUniforms: undefined as unknown as GPUBuffer });
@@ -452,5 +508,110 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
       `[oneill-mirror-glint] packOneillMirrorGlintInto normalised=${(perFrameMs * 1e6).toFixed(1)} ns/frame (${perFrameMs.toFixed(5)} ms)`,
     );
     expect(perFrameMs).toBeLessThan(0.5);
+  });
+
+  it('activates defaulted Option B 3L+3W, uses f32 NaN-safe HDR cap, coalesces without standalone views, and uploads 0 B on steady-state reducedMotion', async () => {
+    const baseOptB = islandThreeRing(6);
+    const defaultedOptB = {
+      ...baseOptB,
+      ends: 'caps' as const,
+      generator: ' ONEILL-BANDED-V1 ',
+      bands: undefined,
+    } as unknown as RingSpec;
+    const nanBandsOptB = { ...defaultedOptB, bands: Number.NaN } as unknown as RingSpec;
+    const explicitOptA = { ...defaultedOptB, bands: 1 } as unknown as RingSpec;
+
+    expect(oneillMirrorGlintBandPairCount(defaultedOptB)).toBe(3);
+    expect(oneillMirrorGlintBandPairCount(nanBandsOptB)).toBe(3);
+    expect(oneillMirrorGlintBandPairCount(explicitOptA)).toBe(0);
+    expect(oneillMirrorGlintBandPairCount(debugRing())).toBe(0);
+
+    const scratch = createOneillMirrorGlintScratch();
+    const out = new Float32Array(ONEILL_MIRROR_GLINT_UNIFORM_FLOATS);
+    const packed = packOneillMirrorGlintInto(
+      defaultedOptB,
+      baseView(),
+      42,
+      1920,
+      1080,
+      false,
+      { sunElevRad: 0.45 },
+      scratch,
+      out,
+    );
+    expect(packed.active).toBe(true);
+    expect(packed.bandPairs).toBe(3);
+
+    for (const src of [ONEILL_MIRROR_GLINT_SHADER_WGSL, ONEILL_MIRROR_GLINT_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn clampMirrorGlintHdr(');
+      expect(src).toContain('let mirrorRgbSafe = clamp(');
+      expect(src).toContain('let mullionRgbSafe = clamp(');
+    }
+
+    let writeCalls = 0;
+    const mock = makeMockDevice({ hasF16: true });
+    const origWrite = mock.device.queue.writeBuffer.bind(mock.device.queue);
+    mock.device.queue.writeBuffer = (...args: Parameters<GPUQueue['writeBuffer']>) => {
+      writeCalls++;
+      return origWrite(...args);
+    };
+
+    const pass = createOneillMirrorGlintPass({ reducedMotion: true });
+    await pass.init(mock.device, defaultedOptB);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(pass.reducedMotion).toBe(true);
+
+    let sharedDraws = 0;
+    const sharedEnc = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {
+        sharedDraws++;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    // Coalesces cleanly into sharedColorPass even when standalone colorView & encoder are omitted!
+    const sharedCtx = {
+      device: mock.device,
+      encoder: undefined as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: baseView(),
+      ring: defaultedOptB,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext;
+
+    pass.encode(sharedCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(ONEILL_MIRROR_GLINT_UNIFORM_BYTES);
+    expect(writeCalls).toBe(1);
+
+    // Frame 2 under reducedMotion with large advancing timeS draws with 0 bytes uploaded!
+    pass.encode({ ...sharedCtx, timeS: 40_000 } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(1);
+    expect(sharedDraws).toBe(2);
+
+    // Turning reducedMotion off at daytime immediately resumes uniform upload.
+    pass.setReducedMotion(false);
+    pass.encode({ ...sharedCtx, timeS: 20 } as unknown as FrameContext);
+    expect(pass.lastUploadedBytes).toBe(ONEILL_MIRROR_GLINT_UNIFORM_BYTES);
+    expect(writeCalls).toBe(2);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

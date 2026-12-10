@@ -87,6 +87,28 @@ export type DebugHopKind =
   | 'fwd-10km'
   | 'fwd-500km';
 
+/** Optional hosted build metadata surfaced in the bare-`/` `?` Help & Controls modal (#5333). */
+export interface UiBuildInfo {
+  readonly commit?: string;
+  readonly shortCommit?: string;
+  readonly commitUrl?: string;
+  readonly healthUrl?: string;
+  readonly builtAt?: string;
+}
+
+export interface ShareScreenshotResult {
+  readonly outcome: 'shared-file' | 'shared-link' | 'downloaded' | 'cancelled';
+  readonly filename: string;
+  readonly url: string;
+  readonly copiedUrl?: boolean;
+}
+
+export interface ShareLiveLocationResult {
+  readonly outcome: 'shared' | 'copied' | 'fallback' | 'cancelled';
+  readonly url: string;
+  readonly liveSyncActivated: boolean;
+}
+
 /**
  * Everything the overlay needs from the game. The overlay never talks to workers: every
  * action is a callback that `app-shell` turns into a message (sim `setTimeScale`,
@@ -98,6 +120,8 @@ export interface UiApi {
   initial: UiState;
   /** Development build: shows the errors panel and opens the HUD on start. */
   dev: boolean;
+  /** Optional hosted build commit metadata displayed in the `?` Help modal footer. */
+  readonly buildInfo?: UiBuildInfo;
   /** Sim `setTimeScale`. 0 pauses. */
   setTimeScale(x: number): void;
   /** Jump to this fraction of the local day; `app-shell` turns it into sim `setTime`. */
@@ -118,6 +142,10 @@ export interface UiApi {
   random?(): number;
   /** Writes the share link. Default: `navigator.clipboard.writeText`. */
   copyText?(text: string): Promise<void>;
+  /** Captures a PNG screenshot from the live WebGPU canvas and invokes Web Share / download fallback. */
+  shareScreenshot?(address: WorldAddress): Promise<ShareScreenshotResult>;
+  /** Activates live `/w/` multiplayer sync at the exact current location and shares/copies the join URL. */
+  shareLiveLocation?(address: WorldAddress): Promise<ShareLiveLocationResult>;
   /** Origin for share links. Default: `location.origin`. */
   origin?: string;
   /** Whether telemetry is currently on. Default: `@arcward/obs` `telemetryEnabled()`. */

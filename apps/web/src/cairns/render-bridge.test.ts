@@ -1,12 +1,15 @@
 import type { RenderPass, WorkerScope } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
+import { buildCairnPermalink } from './permalink.ts';
 import {
   attachSignalCairnsRenderBridge,
   createSignalCairnsSender,
   isSignalCairnsPortMessage,
+  MAX_SIGNAL_CAIRNS_RING_KEY_CHARS,
   SIGNAL_CAIRNS_MAX_BRIDGE_ITEMS,
   type SignalCairnRenderInput,
+  sanitizeSignalCairnItem,
   sanitizeSignalCairnItems,
 } from './render-bridge.ts';
 
@@ -275,6 +278,83 @@ describe('apps/web/cairns/render-bridge', () => {
     // Non-array passes & invalid ring objects do not throw and clear active takers.
     expect(() => hooks.onPasses?.(null as unknown as readonly RenderPass[], spec)).not.toThrow();
     expect(() => hooks.onRing?.(null as unknown as typeof spec)).not.toThrow();
+
+    // Prototype-inherited pos coordinates are rejected by sanitizeSignalCairnItem
+    expect(
+      sanitizeSignalCairnItem({
+        kind: 'cairn',
+        pos: Object.create({ ts0: 1, s: 2, u: 3, h: 4 }),
+      }),
+    ).toBeNull();
+
+    ch.port1.close();
+    ch.port2.close();
+  });
+
+  it('isolates null passes, throwing baseHooks, oversized ring keys, null sender items, and malformed permalink options', async () => {
+    const scope = new EventTarget();
+    const hooks = attachSignalCairnsRenderBridge(scope as unknown as WorkerScope, {
+      onRing: () => {
+        throw new Error('boom-ring');
+      },
+      onPasses: () => {
+        throw new Error('boom-passes');
+      },
+    });
+    const spec = ringSpecFromName('cairn-hardening', { ringClass: 'ringlet' }).spec;
+    const pass = makeFakePass();
+    expect(() => hooks.onPasses?.([null as unknown as RenderPass, pass], spec)).not.toThrow();
+    expect(() => hooks.onRing?.(spec)).not.toThrow();
+
+    const ch = new MessageChannel();
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardSignalCairnsPort: true, port: ch.port2 },
+      }),
+    );
+
+    const beforeBatches = pass.batches.length;
+    await sendAndWaitPortMessage(ch.port2, () => {
+      ch.port1.postMessage({
+        type: 'setCairns',
+        ringKey: 'k'.repeat(MAX_SIGNAL_CAIRNS_RING_KEY_CHARS + 8),
+        items: [makeItem('too-long-key')],
+      });
+    });
+    expect(pass.batches.length).toBe(beforeBatches);
+
+    // Sender tolerates null items array without throwing.
+    const sender = createSignalCairnsSender(ch.port1);
+    expect(() =>
+      sender.send(ringKey(spec), null as unknown as readonly SignalCairnRenderInput[], {
+        active: true,
+      }),
+    ).not.toThrow();
+    await vi.waitFor(() => expect(pass.batches.length).toBeGreaterThan(beforeBatches));
+    expect(pass.batches.at(-1)).toEqual([]);
+
+    // Permalink tolerates nullish/array options and rejects control chars in origin.
+    const phrase = {
+      direction: 'spinward' as const,
+      subject: 'cascade' as const,
+      distance: '1km' as const,
+      glyph: 'arch' as const,
+    };
+    const builtNull = buildCairnPermalink(
+      spec,
+      { kind: 'beacon', pos: { ts0: -0, s: -0, u: -0, h: -0 }, phrase },
+      null as unknown as Parameters<typeof buildCairnPermalink>[2],
+    );
+    expect(builtNull.startsWith('/r/')).toBe(true);
+    expect(builtNull).toContain('cairn=');
+    expect(builtNull).not.toContain('-0');
+
+    const builtCtrl = buildCairnPermalink(
+      spec,
+      { kind: 'beacon', pos: { ts0: 0, s: 10, u: 0, h: 0 }, phrase },
+      { origin: 'https://example.com\r\nX-Injected: 1' },
+    );
+    expect(builtCtrl.startsWith('/r/')).toBe(true);
 
     ch.port1.close();
     ch.port2.close();

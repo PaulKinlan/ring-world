@@ -1,11 +1,22 @@
 // M4/M5 Repairable Transit Relay Progression, O'Neill Option B Land-Strip Stop Safety,
 // and Zero-Allocation Live Multi-Hop Corridor Timetable & Boarding Kinematics (#4603).
 // Strictly pure deterministic arithmetic (zero banned `Math.*`, zero hot-path allocs).
-import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { floorMod, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { World } from '../core/types.ts';
+import {
+  isTransitPosOnOptionBWindow,
+  resolveTransitOptionBBandPairs,
+  snapTransitStopToLandStripInto,
+} from './option-b.ts';
 import { discoverTransitStation } from './state.ts';
 import type { TransitRoute, TransitStation } from './types.ts';
+
+export {
+  isTransitPosOnOptionBWindow,
+  resolveTransitOptionBBandPairs,
+  snapTransitStopToLandStripInto,
+};
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -120,8 +131,6 @@ interface WorldRelayStore {
 
 const relayStores = new WeakMap<World, WorldRelayStore>();
 const STAGE_ORDER: readonly TransitRelayStage[] = ['damaged', 'salvaged', 'online'];
-const OPTION_B_MARGIN = 0.04;
-const INV_TILE_BASE = 1 / TILE_BASE_M;
 
 function stageRank(stage: TransitRelayStage): number {
   return stage === 'online' ? 2 : stage === 'salvaged' ? 1 : 0;
@@ -169,69 +178,6 @@ function hashStationPhase01(stationId: string): number {
   }
   h ^= h >>> 16;
   return (h >>> 0) / 0x1_0000_0000;
-}
-
-/**
- * Normalizes O'Neill Option B land/window pair count (`3` for even `bands: 6` or odd `bands: 3`),
- * returning `0` on open Ringworlds and unbanded Option A cylinders.
- */
-export function resolveTransitOptionBBandPairs(
-  ring: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
-): number {
-  if (ring?.ends !== 'caps') return 0;
-  const raw = ring.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
-}
-
-/**
- * True when `pos` sits inside an O'Neill Option B transparent window strip (`p >= 0.46` or
- * `p < 0.04` retaining-wall seam margin). Strictly `false` on open rings and Option A cylinders.
- */
-export function isTransitPosOnOptionBWindow(
-  ring: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
-  pos: Readonly<RingPos>,
-  margin = OPTION_B_MARGIN,
-): boolean {
-  if (!ring) return false;
-  const pairs = resolveTransitOptionBBandPairs(ring);
-  if (pairs <= 0 || !Number.isFinite(ring.circumferenceM) || ring.circumferenceM <= 0) {
-    return false;
-  }
-  const f = floorMod(absS(pos), ring.circumferenceM) / ring.circumferenceM;
-  const p = floorMod(f * pairs, 1);
-  return p >= 0.5 - margin || p < margin;
-}
-
-/**
- * Zero-allocation projection keeping rim-wall / tube transit stops strictly on habitable
- * Option B Land Strips (`phase = 0.25`). Returns `true` when `out` was nudged off glass.
- */
-export function snapTransitStopToLandStripInto(
-  ring: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
-  pos: Readonly<RingPos>,
-  out: RingPos,
-): boolean {
-  out.ts0 = pos.ts0;
-  out.s = pos.s;
-  out.u = pos.u;
-  out.h = pos.h;
-  if (!ring) return false;
-  const pairs = resolveTransitOptionBBandPairs(ring);
-  const C = ring.circumferenceM;
-  if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
-  const wrapped = floorMod(absS(pos), C);
-  const scaled = (wrapped / C) * pairs;
-  const pairIdx = Math.floor(scaled);
-  const phase = scaled - pairIdx;
-  if (phase >= 0.06 && phase <= 0.44) return false;
-  const targetPair = phase > 0.75 ? (pairIdx + 1) % pairs : pairIdx;
-  const safeAbsS = floorMod(((targetPair + 0.25) / pairs) * C, C);
-  const ts0 = Math.floor(safeAbsS * INV_TILE_BASE);
-  out.ts0 = ts0;
-  out.s = safeAbsS - ts0 * TILE_BASE_M;
-  return true;
 }
 
 /** Returns the current M5 repairable relay state for `stationId` on `world`. */

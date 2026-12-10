@@ -78,32 +78,64 @@ export interface RegionShardDoOptions {
   readonly createSocketPair?: () => { client: unknown; server: DoWebSocketLike };
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
 function noStoreJson(body: unknown, status = 200): Response {
   const res = json(body, status);
   res.headers.set('Cache-Control', 'no-store');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
   return res;
+}
+
+function noStoreMethodNotAllowed(allow: string): Response {
+  const res = methodNotAllowed(allow);
+  res.headers.set('Cache-Control', 'no-store');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
+  return res;
+}
+
+function parseBoolParam(raw: string | null): boolean {
+  const v = (raw ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true';
+}
+
+function utf8ByteLength(str: string): number {
+  return UTF8_ENCODER.encode(str).byteLength;
 }
 
 function isValidAttachment(raw: unknown): raw is ShardSocketAttachment {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
   const a = raw as Record<string, unknown>;
-  return (
-    typeof a.entityId === 'number' &&
-    Number.isSafeInteger(a.entityId) &&
-    a.entityId >= 1 &&
-    a.entityId <= 0xffff &&
-    typeof a.authorId === 'string' &&
-    (a.actorKind === 'human' || a.actorKind === 'agent') &&
-    typeof a.readOnly === 'boolean' &&
-    typeof a.hideAgents === 'boolean'
-  );
+  if (
+    typeof a.entityId !== 'number' ||
+    !Number.isSafeInteger(a.entityId) ||
+    a.entityId < 1 ||
+    a.entityId > 0xffff ||
+    typeof a.readOnly !== 'boolean' ||
+    typeof a.hideAgents !== 'boolean'
+  ) {
+    return false;
+  }
+  const author = validatePresenceAuthor(a.authorId, a.actorKind);
+  return author !== null && author.authorId === a.authorId;
 }
 
-function safeSend(ws: DoWebSocketLike, payload: string | Uint8Array): void {
+function safeSend(ws: DoWebSocketLike, payload: string | Uint8Array): boolean {
   try {
     ws.send(payload);
+    return true;
   } catch {
     // Isolate closed/broken socket send errors.
+    return false;
+  }
+}
+
+function safeClose(ws: DoWebSocketLike, code: number, reason: string): void {
+  const safeCode = code === 1000 || (code >= 1008 && code <= 4999) ? code : 1008;
+  try {
+    ws.close(safeCode, reason);
+  } catch {
+    // Isolate already-closed or broken socket close errors.
   }
 }
 
@@ -175,9 +207,11 @@ export class RegionShardDO {
   #alarmArmed = false;
 
   constructor(state: DoStateLike, opts: RegionShardDoOptions = {}) {
+    const safeOpts: RegionShardDoOptions =
+      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
     this.#state = state;
-    this.#now = opts.now ?? (() => Date.now());
-    if (opts.createSocketPair) this.#createSocketPair = opts.createSocketPair;
+    this.#now = safeOpts.now ?? (() => Date.now());
+    if (safeOpts.createSocketPair) this.#createSocketPair = safeOpts.createSocketPair;
     const blockConcurrency = (this.#state as OptionalBlockConcurrencyState).blockConcurrencyWhile;
     if (typeof blockConcurrency === 'function') {
       void blockConcurrency.call(this.#state, () => this.#ensureHydrated());
@@ -304,28 +338,33 @@ export class RegionShardDO {
    * For Node unit tests without `WebSocketPair`, inject `opts.createSocketPair` or use `attachSocket()`.
    */
   async fetch(request: Request): Promise<Response> {
+    let url: URL;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return noStoreJson({ error: 'invalid url' }, 400);
+    }
     await this.#ensureHydrated();
-    const url = new URL(request.url);
     if (url.pathname === '/status') {
-      if (request.method !== 'GET') return methodNotAllowed('GET');
+      if (request.method !== 'GET') return noStoreMethodNotAllowed('GET');
       const status = this.getStatus();
       await this.#flushPersist();
       return noStoreJson(status);
     }
     if (url.pathname === INTERNAL_AGENT_POSE_PATH) {
-      if (request.method !== 'POST') return methodNotAllowed('POST');
+      if (request.method !== 'POST') return noStoreMethodNotAllowed('POST');
       const res = await this.#handleInternalAgentPose(request);
       await this.#flushPersist();
       return res;
     }
     if (url.pathname === INTERNAL_AGENT_LEAVE_PATH) {
-      if (request.method !== 'POST') return methodNotAllowed('POST');
+      if (request.method !== 'POST') return noStoreMethodNotAllowed('POST');
       const res = await this.#handleInternalAgentLeave(request);
       await this.#flushPersist();
       return res;
     }
 
-    const upgrade = (request.headers.get('upgrade') ?? '').toLowerCase();
+    const upgrade = (request.headers.get('upgrade') ?? '').trim().toLowerCase();
     if (upgrade !== 'websocket') {
       return noStoreJson({ error: 'expected WebSocket upgrade or /status' }, 426);
     }
@@ -340,8 +379,8 @@ export class RegionShardDO {
         400,
       );
     }
-    const hideAgents = url.searchParams.get('hideAgents') === '1';
-    const readOnly = url.searchParams.get('readOnly') === '1';
+    const hideAgents = parseBoolParam(url.searchParams.get('hideAgents'));
+    const readOnly = parseBoolParam(url.searchParams.get('readOnly'));
 
     let client: unknown;
     let server: DoWebSocketLike;
@@ -368,7 +407,7 @@ export class RegionShardDO {
       readOnly,
     });
     if (!attachment) {
-      server.close(1013, 'shard capacity reached');
+      safeClose(server, 1013, 'shard capacity reached');
       return noStoreJson({ error: 'shard capacity reached' }, 503);
     }
     await this.#flushPersist();
@@ -628,6 +667,13 @@ export class RegionShardDO {
   }
 
   async #handleInternalAgentLeave(request: Request): Promise<Response> {
+    const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
+    if (ct !== 'application/json') {
+      return noStoreJson(
+        { ok: false, code: 'invalid_input', error: 'unsupported content type' },
+        415,
+      );
+    }
     let text: string;
     try {
       text = await readLimited(request, HEADLESS_AGENT_MAX_BODY_BYTES);
@@ -696,10 +742,13 @@ export class RegionShardDO {
   }
 
   /** Cloudflare Hibernation API message handler for binary 44-byte poses and JSON controls. */
-  webSocketMessage(ws: DoWebSocketLike, message: string | ArrayBuffer | Uint8Array): void {
+  webSocketMessage(
+    ws: DoWebSocketLike,
+    message: string | ArrayBuffer | ArrayBufferView | unknown,
+  ): void {
     const att = this.#readAttachment(ws);
     if (!att) {
-      ws.close(1008, 'missing session attachment');
+      safeClose(ws, 1008, 'missing session attachment');
       return;
     }
 
@@ -716,7 +765,7 @@ export class RegionShardDO {
           message: `exceeded ${SHARD_RATE_KICK_PER_SEC} msgs/s`,
         }),
       );
-      ws.close(1008, 'rate limit exceeded');
+      safeClose(ws, 1008, 'rate limit exceeded');
       this.#cleanupActor(att.entityId, ws);
       return;
     }
@@ -782,7 +831,13 @@ export class RegionShardDO {
       );
     }
 
-    const encoded = encodePosePacket(clampedPose);
+    let encoded: Uint8Array;
+    try {
+      encoded = encodePosePacket(clampedPose);
+    } catch {
+      safeSend(ws, JSON.stringify({ type: 'warn', code: 'invalid_pose' }));
+      return;
+    }
     this.#broadcastPose(att, encoded, nowMs);
   }
 
@@ -811,7 +866,7 @@ export class RegionShardDO {
   }
 
   #handleTextControl(ws: DoWebSocketLike, att: ShardSocketAttachment, raw: string): void {
-    if (raw.length > MAX_SHARD_TEXT_BYTES) {
+    if (raw.length > MAX_SHARD_TEXT_BYTES || utf8ByteLength(raw) > MAX_SHARD_TEXT_BYTES) {
       safeSend(ws, JSON.stringify({ type: 'warn', code: 'frame_too_large' }));
       return;
     }
@@ -822,24 +877,37 @@ export class RegionShardDO {
       safeSend(ws, JSON.stringify({ type: 'warn', code: 'invalid_json' }));
       return;
     }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return;
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      safeSend(ws, JSON.stringify({ type: 'warn', code: 'invalid_control' }));
+      return;
+    }
     const msg = parsed as Record<string, unknown>;
+    const msgType = Object.hasOwn(msg, 'type') ? msg.type : undefined;
 
-    if (msg.type === 'ping') {
+    if (msgType === 'ping') {
+      const rawTs = Object.hasOwn(msg, 'ts') ? msg.ts : undefined;
       safeSend(
         ws,
         JSON.stringify({
           type: 'pong',
-          ts: typeof msg.ts === 'number' && Number.isFinite(msg.ts) ? msg.ts : this.#now(),
+          ts: typeof rawTs === 'number' && Number.isFinite(rawTs) ? rawTs : this.#now(),
         }),
       );
       return;
     }
 
-    if (msg.type === 'set_hide_agents' && typeof msg.hideAgents === 'boolean') {
+    if (
+      msgType === 'set_hide_agents' &&
+      Object.hasOwn(msg, 'hideAgents') &&
+      typeof msg.hideAgents === 'boolean'
+    ) {
       const wasHidden = att.hideAgents;
       att.hideAgents = msg.hideAgents;
-      ws.serializeAttachment(att);
+      try {
+        ws.serializeAttachment(att);
+      } catch {
+        return;
+      }
       safeSend(ws, JSON.stringify({ type: 'hide_agents_ack', hideAgents: att.hideAgents }));
       if (!wasHidden && att.hideAgents) {
         // Human sovereignty: immediately remove every visible AI agent avatar on this viewer.
@@ -871,7 +939,10 @@ export class RegionShardDO {
           viewerState.lastSentBySender.delete(virtualAgent.entityId);
         }
       }
+      return;
     }
+
+    safeSend(ws, JSON.stringify({ type: 'warn', code: 'invalid_control' }));
   }
 
   #broadcastPose(
@@ -942,9 +1013,10 @@ export class RegionShardDO {
       if (lastSent !== undefined && nowMs - lastSent < selection.minIntervalMs) {
         continue;
       }
-      recipState.lastSentBySender.set(senderAtt.entityId, nowMs);
-      safeSend(recipient.ws, encoded);
-      delivered += 1;
+      if (safeSend(recipient.ws, encoded)) {
+        recipState.lastSentBySender.set(senderAtt.entityId, nowMs);
+        delivered += 1;
+      }
     }
     return delivered;
   }

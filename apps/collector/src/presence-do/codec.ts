@@ -71,10 +71,10 @@ export interface PosePacket {
 }
 
 function clampI16(v: number): number {
-  if (!Number.isFinite(v)) return 0;
+  if (Number.isNaN(v)) return 0;
+  if (v >= MAX_I16) return MAX_I16;
+  if (v <= -MAX_I16) return -MAX_I16;
   const r = Math.round(v);
-  if (r > MAX_I16) return MAX_I16;
-  if (r < -MAX_I16) return -MAX_I16;
   return r === 0 ? 0 : r;
 }
 
@@ -88,6 +88,9 @@ function isSafeF32(n: number): boolean {
 
 /** Encodes a validated `PosePacket` into an exact 44-byte little-endian `Uint8Array`. */
 export function encodePosePacket(pkt: PosePacket, target?: Uint8Array, byteOffset = 0): Uint8Array {
+  if (typeof pkt !== 'object' || pkt === null || Array.isArray(pkt)) {
+    throw new RangeError('PosePacket must be an object');
+  }
   if (
     pkt.version !== POSE_PACKET_VERSION ||
     !Number.isSafeInteger(pkt.entityId) ||
@@ -113,11 +116,20 @@ export function encodePosePacket(pkt: PosePacket, target?: Uint8Array, byteOffse
   ) {
     throw new RangeError('invalid PosePacket numeric field');
   }
-  if (!Object.hasOwn(MODE_TO_CODE, pkt.mode) || !Object.hasOwn(EMOTE_TO_CODE, pkt.emote)) {
-    throw new RangeError('invalid PosePacket mode or emote');
+  if (
+    (pkt.actorKind !== 'human' && pkt.actorKind !== 'agent') ||
+    !Object.hasOwn(MODE_TO_CODE, pkt.mode) ||
+    !Object.hasOwn(EMOTE_TO_CODE, pkt.emote)
+  ) {
+    throw new RangeError('invalid PosePacket actorKind, mode, or emote');
   }
   const out = target ?? new Uint8Array(POSE_PACKET_BYTES);
-  if (byteOffset < 0 || byteOffset + POSE_PACKET_BYTES > out.byteLength) {
+  if (
+    typeof byteOffset !== 'number' ||
+    !Number.isInteger(byteOffset) ||
+    byteOffset < 0 ||
+    byteOffset + POSE_PACKET_BYTES > out.byteLength
+  ) {
     throw new RangeError('target buffer too small for 44-byte pose packet');
   }
   const dv = new DataView(out.buffer, out.byteOffset + byteOffset, POSE_PACKET_BYTES);
@@ -142,8 +154,17 @@ export function encodePosePacket(pkt: PosePacket, target?: Uint8Array, byteOffse
 }
 
 /** Decodes and strictly validates an exact 44-byte little-endian binary pose packet (`null` if invalid). */
-export function decodePosePacket(raw: ArrayBuffer | Uint8Array): PosePacket | null {
-  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+export function decodePosePacket(raw: ArrayBuffer | ArrayBufferView | unknown): PosePacket | null {
+  let bytes: Uint8Array;
+  if (raw instanceof Uint8Array) {
+    bytes = raw;
+  } else if (ArrayBuffer.isView(raw)) {
+    bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  } else if (raw instanceof ArrayBuffer) {
+    bytes = new Uint8Array(raw);
+  } else {
+    return null;
+  }
   if (bytes.byteLength !== POSE_PACKET_BYTES) return null;
   const dv = new DataView(bytes.buffer, bytes.byteOffset, POSE_PACKET_BYTES);
   const header = dv.getUint8(0);
@@ -223,7 +244,9 @@ export function clampPoseVelocityEnvelope(
     return { packet: next, clamped: false };
   }
   const safeDt = Number.isFinite(dtS) ? Math.max(0.05, Math.min(5, dtS)) : 0.1;
-  const maxSpeed = MAX_SPEED_MPS_BY_MODE[next.mode];
+  const maxSpeed = Object.hasOwn(MAX_SPEED_MPS_BY_MODE, next.mode)
+    ? MAX_SPEED_MPS_BY_MODE[next.mode]
+    : MAX_SPEED_MPS_BY_MODE.walk;
   // Generous 1.5x margin + 12 m jitter allowance so legitimate lag spikes never snap.
   const maxStepM = maxSpeed * safeDt * 1.5 + 12;
   const ds = next.sRegionM - prev.sRegionM;
@@ -233,19 +256,20 @@ export function clampPoseVelocityEnvelope(
   if (!Number.isFinite(distM) || distM <= maxStepM) {
     return { packet: next, clamped: false };
   }
-  const ratio = maxStepM / distM;
+  const ratio = distM > 0 ? maxStepM / distM : 0;
   const clampedSpeed = Math.hypot(next.vx, next.vy, next.vz);
-  const velRatio = clampedSpeed > maxSpeed ? maxSpeed / clampedSpeed : 1;
+  const velRatio =
+    Number.isFinite(clampedSpeed) && clampedSpeed > maxSpeed ? maxSpeed / clampedSpeed : 1;
   return {
     clamped: true,
     packet: {
       ...next,
-      sRegionM: prev.sRegionM + ds * ratio,
-      uRegionM: prev.uRegionM + du * ratio,
-      h: prev.h + dh * ratio,
-      vx: next.vx * velRatio,
-      vy: next.vy * velRatio,
-      vz: next.vz * velRatio,
+      sRegionM: normZero(prev.sRegionM + ds * ratio),
+      uRegionM: normZero(prev.uRegionM + du * ratio),
+      h: normZero(prev.h + dh * ratio),
+      vx: normZero(next.vx * velRatio),
+      vy: normZero(next.vy * velRatio),
+      vz: normZero(next.vz * velRatio),
     },
   };
 }
@@ -276,8 +300,10 @@ export function selectInterestTiers(
   peers: readonly InterestPeerCandidate[],
   hideAgents: boolean,
 ): Map<number, InterestSelection> {
-  const filtered = hideAgents ? peers.filter((p) => p.actorKind !== 'agent') : [...peers];
-  filtered.sort((a, b) => a.distM - b.distM || a.entityId - b.entityId);
+  if (!Array.isArray(peers)) return new Map();
+  const filtered = hideAgents ? peers.filter((p) => p && p.actorKind !== 'agent') : [...peers];
+  const safeDist = (d: number): number => (Number.isFinite(d) ? d : Number.POSITIVE_INFINITY);
+  filtered.sort((a, b) => safeDist(a.distM) - safeDist(b.distM) || a.entityId - b.entityId);
   const out = new Map<number, InterestSelection>();
   for (let i = 0; i < filtered.length; i++) {
     const peer = filtered[i];

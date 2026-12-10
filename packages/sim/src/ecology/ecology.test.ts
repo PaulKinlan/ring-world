@@ -14,6 +14,11 @@ import { discoverSystems } from '../core/systems.ts';
 import { input, testRing } from '../core/test-fixtures.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import {
+  isEcologyPosInOptionBWindow,
+  isEcologyRingSterile,
+  resolveEcologyOptionBBandPairs,
+} from './option-b.ts';
+import {
   ecologySimEnabled,
   exportEcologySnapshot,
   getEcologyDriverStatus,
@@ -481,5 +486,157 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
       expect(status).not.toBeNull();
       expect(Number.isFinite(status?.stepIndex ?? Number.NaN)).toBe(true);
     }
+  });
+
+  it("enforces defaulted O'Neill Option B glass-bay & vacuum/wrecked zero-biomass honesty in scalar and batch sampling", () => {
+    const base = ringSpecFromName('island-three-ecology', { ringClass: 'bishop' }).spec;
+    const oneillDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      gravityG: 1.0,
+      condition: 'weathered' as const,
+      generator: 'oneill-banded-v1' as const,
+    };
+    expect(resolveEcologyOptionBBandPairs(base)).toBe(0);
+    expect(resolveEcologyOptionBBandPairs({ ...oneillDefaulted, bands: 1 })).toBe(0);
+    expect(resolveEcologyOptionBBandPairs({ ...oneillDefaulted, bands: 6 })).toBe(3);
+    expect(resolveEcologyOptionBBandPairs({ ...oneillDefaulted, bands: 3 })).toBe(3);
+    expect(resolveEcologyOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveEcologyOptionBBandPairs({ ...oneillDefaulted, bands: Number.NaN })).toBe(3);
+
+    const glassAbsS = oneillDefaulted.circumferenceM * (0.72 / 3);
+    const glassPos = { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 0, h: 10 };
+    const seamGlassAbsS = oneillDefaulted.circumferenceM * (0.48 / 3);
+    const seamGlassPos = {
+      ts0: Math.floor(seamGlassAbsS / 64),
+      s: seamGlassAbsS % 64,
+      u: 0,
+      h: 10,
+    };
+    const landAbsS = oneillDefaulted.circumferenceM * (0.25 / 3);
+    const landPos = { ts0: Math.floor(landAbsS / 64), s: landAbsS % 64, u: 0, h: 10 };
+    const tiles = oneillDefaulted.circumferenceM / TILE_BASE_M;
+    const hugeTs0GlassPos = { ts0: tiles * 1e12 + glassPos.ts0, s: glassPos.s, u: 0, h: 10 };
+
+    expect(isEcologyPosInOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+    expect(isEcologyPosInOptionBWindow(oneillDefaulted, seamGlassPos)).toBe(true);
+    expect(isEcologyPosInOptionBWindow(oneillDefaulted, hugeTs0GlassPos)).toBe(true);
+    expect(isEcologyPosInOptionBWindow(oneillDefaulted, landPos)).toBe(false);
+    expect(
+      isEcologyPosInOptionBWindow(oneillDefaulted, { ts0: Number.NaN, s: 0, u: 0, h: 0 }),
+    ).toBe(false);
+
+    const wOneill = createWorld([ECOLOGY_SIM_FLAG]);
+    setRing(wOneill, oneillDefaulted, glassPos, [0, 0]);
+    setEcologySimOptions(wOneill, { maxCells: 128, warmupSteps: 2, colsPerTick: 16 });
+    stepEcologySim(wOneill);
+
+    // Local view over Option B glass bay must report exact 0 biomass & null dominant species.
+    const glassLocal = getLocalEcologySample(wOneill);
+    expect(glassLocal).not.toBeNull();
+    expect(glassLocal?.totalProducer).toBe(0);
+    expect(glassLocal?.totalConsumer).toBe(0);
+    expect(glassLocal?.totalBiomass).toBe(0);
+    expect(glassLocal?.dominantSpeciesId).toBeNull();
+    expect(glassLocal?.dominantRole).toBeNull();
+    expect(glassLocal?.dominantDensity).toBe(0);
+
+    // Scalar sampling on seam glass vs Land Strip, plus stale trailing density cleanup.
+    const grid = getEcologyGrid(wOneill);
+    if (!grid) throw new Error('expected grid');
+    const oversizedOut = createEcologyLocalSample(grid.layout.speciesCount + 4);
+    oversizedOut.densities.fill(0.99);
+    sampleLocalEcologyAt(wOneill, landPos, oversizedOut);
+    expect(oversizedOut.densities[grid.layout.speciesCount]).toBe(0);
+    expect(oversizedOut.densities[grid.layout.speciesCount + 3]).toBe(0);
+    const seamSample = sampleLocalEcologyAt(wOneill, seamGlassPos);
+    expect(seamSample?.totalBiomass).toBe(0);
+    expect(seamSample?.dominantSpeciesId).toBeNull();
+
+    // Batch sampling zeroes Option B glass probes while matching Land Strip probes.
+    const probes = [landPos, glassPos, seamGlassPos, hugeTs0GlassPos];
+    const batch = sampleLocalEcologyBatch(wOneill, probes);
+    expect(batch).not.toBeNull();
+    if (!batch) throw new Error('expected batch');
+    for (const idx of [1, 2, 3]) {
+      expect(batch.totalProducer[idx]).toBe(0);
+      expect(batch.totalConsumer[idx]).toBe(0);
+      expect(batch.dominantDensity[idx]).toBe(0);
+      expect(batch.dominantSlot[idx]).toBe(-1);
+      for (let sp = 0; sp < grid.layout.speciesCount; sp++) {
+        expect(batch.densities[idx * grid.layout.speciesCount + sp]).toBe(0);
+      }
+    }
+
+    // Airless vacuum ring and wrecked hulk report exact 0 surface biomass in scalar & batch.
+    const vacuumRing = { ...base, atmosphere: { ...base.atmosphere, density: 0 } };
+    const wreckedRing = { ...base, condition: 'wrecked' as const };
+    expect(isEcologyRingSterile(base)).toBe(false);
+    expect(isEcologyRingSterile(vacuumRing)).toBe(true);
+    expect(isEcologyRingSterile(wreckedRing)).toBe(true);
+
+    for (const sterileSpec of [vacuumRing, wreckedRing]) {
+      const wSterile = createWorld([ECOLOGY_SIM_FLAG]);
+      setRing(wSterile, sterileSpec, ORIGIN_POS, [0, 0]);
+      setEcologySimOptions(wSterile, { maxCells: 96, warmupSteps: 1, colsPerTick: 16 });
+      stepEcologySim(wSterile);
+      const s = getLocalEcologySample(wSterile);
+      expect(s?.totalBiomass).toBe(0);
+      expect(s?.dominantSpeciesId).toBeNull();
+      const sb = sampleLocalEcologyBatch(wSterile, [ORIGIN_POS, landPos]);
+      expect(sb?.totalProducer[0]).toBe(0);
+      expect(sb?.totalConsumer[0]).toBe(0);
+      expect(sb?.dominantSlot[0]).toBe(-1);
+      expect(sb?.totalProducer[1]).toBe(0);
+      expect(sb?.dominantSlot[1]).toBe(-1);
+    }
+  });
+
+  it('computes deterministic seed migration bias, biomass/damage gradients, and biome microclimate fields', () => {
+    const baseSpec = ringSpecFromName('amber-arc').spec;
+    const ringA = { ...baseSpec, seed: 0x71001n };
+    const ringB = { ...baseSpec, seed: 0x9e377n };
+    const wA = createWorld([ECOLOGY_SIM_FLAG]);
+    const wB = createWorld([ECOLOGY_SIM_FLAG]);
+    setRing(wA, ringA, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    setRing(wB, ringB, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    stepEcologySim(wA);
+    stepEcologySim(wB);
+
+    const gridA = getEcologyGrid(wA);
+    const gridB = getEcologyGrid(wB);
+    expect(gridA).not.toBeNull();
+    expect(gridB).not.toBeNull();
+    if (!gridA || !gridB) return;
+
+    const sA = getLocalEcologySample(wA);
+    const sB = getLocalEcologySample(wB);
+    expect(sA).not.toBeNull();
+    expect(sB).not.toBeNull();
+    if (!sA || !sB) return;
+
+    expect(Number.isFinite(sA.biomeTempC)).toBe(true);
+    expect(sA.biomeWetness >= 0 && sA.biomeWetness <= 1).toBe(true);
+    expect(Math.abs(sA.seedMigrationBiasRad)).toBeLessThanOrEqual(0.55);
+    expect(Math.abs(sB.seedMigrationBiasRad)).toBeLessThanOrEqual(0.55);
+    expect(sA.seedMigrationBiasRad).not.toBeCloseTo(sB.seedMigrationBiasRad, 4);
+
+    // Damage the spinward neighbor (+1 col) and verify migrationGradS steers west (-s) away from damage.
+    const { cols, rows } = gridA.layout;
+    const midRow = Math.floor(rows / 2);
+    const westCol = floorMod(0 - 1, cols);
+    const eastCol = floorMod(0 + 1, cols);
+    queueEcologyDelta(wA, westCol, midRow, 0, 12_000);
+    queueEcologyDamage(wA, eastCol, midRow, 55_000);
+    stepEcologySim(wA);
+
+    const afterGrad = sampleLocalEcologyAt(wA, { ts0: 0, s: 0, u: 0, h: 0 });
+    expect(afterGrad).not.toBeNull();
+    expect(afterGrad?.migrationGradS ?? 0).toBeLessThan(0);
+    expect(Math.abs(afterGrad?.migrationGradU ?? 0)).toBeLessThanOrEqual(1);
   });
 });

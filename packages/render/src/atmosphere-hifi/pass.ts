@@ -49,6 +49,19 @@ export const HIFI_SKYLIGHT_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WG
 const LUT_FORMAT: GPUTextureFormat = 'rgba16float';
 const SKYLIGHT_BUFFER_BYTES = 64; // 4 vec4<f32> = 64 bytes
 
+// Numeric WebGPU bitflag fallbacks so headless Node environments without DOM GPU globals work cleanly.
+const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x04;
+const GPU_BUF_MAP_READ = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x01;
+const GPU_BUF_COPY_SRC = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_SRC : 0x04;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x08;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x40;
+const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x80;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+const GPU_TEX_STORAGE =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.STORAGE_BINDING : 0x08;
+const GPU_MAP_READ = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x01;
+
 export interface AtmosphereHifiPrepareStats {
   lutRebuilds: number;
   skyViewRebuilds: number;
@@ -77,6 +90,10 @@ export class AtmosphereHifiPass implements RenderPass {
   #dials: HifiArtDials = { ...DEFAULT_HIFI_ART_DIALS };
   #tierOverride: QualityLevel | null = null;
   #enabled = true;
+  #reducedMotion = false;
+  #lastUploadedBytes = 0;
+  readonly #lastUploadedUniforms = new Float32Array(HIFI_ATMOS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
 
   #paramsBuffer: GPUBuffer | null = null;
   #skyLightBuffer: GPUBuffer | null = null;
@@ -135,6 +152,22 @@ export class AtmosphereHifiPass implements RenderPass {
     down: [0, 0, 0],
     sunAtCam: [0, 0, 0],
   };
+
+  constructor(opts?: { reducedMotion?: boolean }) {
+    this.#reducedMotion = Boolean(opts?.reducedMotion);
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
+  }
 
   get stats(): AtmosphereHifiPrepareStats {
     return {
@@ -273,8 +306,10 @@ export class AtmosphereHifiPass implements RenderPass {
     this.#lastStaticKey.fill(Number.NaN);
     this.#lastSkyViewKey.fill(Number.NaN);
     this.#lastSkyLightKey.fill(Number.NaN);
+    this.#lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
 
-    const texUsage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
+    const texUsage = GPU_TEX_BINDING | GPU_TEX_STORAGE;
     const cfg = HIFI_ATMOS_QUALITY_SETTINGS[this.#activeTier];
     const compileCompute = (desc: GPUComputePipelineDescriptor): Promise<GPUComputePipeline> =>
       typeof device.createComputePipelineAsync === 'function'
@@ -285,17 +320,17 @@ export class AtmosphereHifiPass implements RenderPass {
       this.#paramsBuffer = device.createBuffer({
         label: 'atmo-hifi uniforms',
         size: HIFI_ATMOS_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#skyLightBuffer = device.createBuffer({
         label: 'atmo-hifi skylight',
         size: SKYLIGHT_BUFFER_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_SRC,
+        usage: GPU_BUF_STORAGE | GPU_BUF_UNIFORM | GPU_BUF_COPY_SRC,
       });
       this.#skyLightStaging = device.createBuffer({
         label: 'atmo-hifi skylight readback',
         size: SKYLIGHT_BUFFER_BYTES,
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_MAP_READ | GPU_BUF_COPY_DST,
       });
       this.#sampler = device.createSampler({
         label: 'atmo-hifi lut sampler',
@@ -336,10 +371,10 @@ export class AtmosphereHifiPass implements RenderPass {
       const transLayout = device.createBindGroupLayout({
         label: 'atmo-hifi trans',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
           {
             binding: 1,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: GPU_STAGE_COMPUTE,
             storageTexture: { access: 'write-only', format: LUT_FORMAT },
           },
         ],
@@ -368,12 +403,12 @@ export class AtmosphereHifiPass implements RenderPass {
       const msLayout = device.createBindGroupLayout({
         label: 'atmo-hifi ms',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
           {
             binding: 3,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: GPU_STAGE_COMPUTE,
             storageTexture: { access: 'write-only', format: LUT_FORMAT },
           },
         ],
@@ -401,13 +436,13 @@ export class AtmosphereHifiPass implements RenderPass {
       const svLayout = device.createBindGroupLayout({
         label: 'atmo-hifi skyview',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
           {
             binding: 4,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: GPU_STAGE_COMPUTE,
             storageTexture: { access: 'write-only', format: LUT_FORMAT },
           },
         ],
@@ -439,12 +474,12 @@ export class AtmosphereHifiPass implements RenderPass {
       this.#skyLightLayout = device.createBindGroupLayout({
         label: 'atmo-hifi skylight',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 3, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 5, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
         ],
       });
       const slMod = device.createShaderModule({
@@ -463,14 +498,14 @@ export class AtmosphereHifiPass implements RenderPass {
       this.#froxelLayout = device.createBindGroupLayout({
         label: 'atmo-hifi froxel',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 3, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
           {
             binding: 5,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: GPU_STAGE_COMPUTE,
             storageTexture: { access: 'write-only', format: LUT_FORMAT, viewDimension: '3d' },
           },
         ],
@@ -502,7 +537,7 @@ export class AtmosphereHifiPass implements RenderPass {
         dimension: '3d',
         size: { width: cfg.froxelW, height: cfg.froxelH, depthOrArrayLayers: cfg.froxelSlices },
         format: LUT_FORMAT,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+        usage: GPU_TEX_BINDING | GPU_TEX_STORAGE,
       });
       nextView = nextTex.createView({ dimension: '3d' });
     } catch (err) {
@@ -571,7 +606,7 @@ export class AtmosphereHifiPass implements RenderPass {
     }
 
     const ring = ctx.ring;
-    const timeS = ctx.timeS ?? ctx.view.timeS;
+    const rawTimeS = ctx.timeS ?? ctx.view.timeS;
     if (
       !ring ||
       !Number.isFinite(ring.radiusM) ||
@@ -580,15 +615,17 @@ export class AtmosphereHifiPass implements RenderPass {
       !(ring.widthM > 0) ||
       !Number.isFinite(ring.circumferenceM) ||
       !(ring.circumferenceM > 0) ||
-      !Number.isFinite(timeS) ||
+      !Number.isFinite(rawTimeS) ||
       !Number.isFinite(ctx.view.ts0) ||
       !Number.isFinite(ctx.view.s) ||
       !Number.isFinite(ctx.view.u) ||
       !Number.isFinite(ctx.view.h)
     ) {
+      this.#lastUploadedBytes = 0;
       this.#lastEncodeCpuMs = performance.now() - t0;
       return;
     }
+    const timeS = this.#reducedMotion ? 0 : rawTimeS;
 
     const tier = this.#tierOverride ?? QUALITY_LEVEL_OF[ctx.quality];
     this.#activeTier = tier;
@@ -638,13 +675,25 @@ export class AtmosphereHifiPass implements RenderPass {
       this.#lightBlock,
       this.#uniformData,
     );
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniformData.buffer,
-      this.#uniformData.byteOffset,
-      HIFI_ATMOS_UNIFORM_BYTES,
-    );
+    const u = this.#uniformData;
+    const prevU = this.#lastUploadedUniforms;
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < HIFI_ATMOS_UNIFORM_FLOATS; i++) {
+        if (u[i] !== prevU[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      prevU.set(u);
+      this.#hasUploadedUniforms = true;
+      device.queue.writeBuffer(paramsBuffer, 0, u.buffer, u.byteOffset, HIFI_ATMOS_UNIFORM_BYTES);
+      this.#lastUploadedBytes = HIFI_ATMOS_UNIFORM_BYTES;
+    } else {
+      this.#lastUploadedBytes = 0;
+    }
 
     const p = packed.params;
     this.#isVacuum = p.isVacuum || p.airThicknessM <= 0;
@@ -783,7 +832,7 @@ export class AtmosphereHifiPass implements RenderPass {
           .onSubmittedWorkDone()
           .then(() => {
             if (this.#device !== device || this.#skyLightStaging !== staging) return;
-            return staging.mapAsync(GPUMapMode.READ);
+            return staging.mapAsync(GPU_MAP_READ);
           })
           .then(() => {
             if (this.#device !== device || this.#skyLightStaging !== staging) return;
@@ -850,6 +899,8 @@ export class AtmosphereHifiPass implements RenderPass {
     this.#froxelLayout = null;
     this.#froxelBG = null;
     this.#boundFrameUniforms = null;
+    this.#lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
     this.#device = null;
     this.#retireTex.drain();
     safeDestroy(paramsBuffer);
@@ -862,8 +913,8 @@ export class AtmosphereHifiPass implements RenderPass {
   }
 }
 
-export function createAtmosphereHifiPass(): AtmosphereHifiPass {
-  return new AtmosphereHifiPass();
+export function createAtmosphereHifiPass(opts?: { reducedMotion?: boolean }): AtmosphereHifiPass {
+  return new AtmosphereHifiPass(opts);
 }
 
 const factory: RenderPassFactory = () => createAtmosphereHifiPass();

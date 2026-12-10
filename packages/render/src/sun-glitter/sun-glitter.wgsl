@@ -45,7 +45,22 @@ fn vs(
   @builtin(vertex_index) vid: u32,
   @builtin(instance_index) iid: u32,
 ) -> VOut {
+  var out: VOut;
+  out.camRelPos = vec3<f32>(0.0);
+  out.worldPhase = vec2<f32>(0.0);
+  out.uvWeight = sgvec4(sgf16(0.0));
   let inst = sgTiles[iid];
+  let rawWeight = inst.phaseWeight.z;
+  let rawStrength = sg.params.y;
+  if (
+    !(rawWeight > 0.005) ||
+    !(rawWeight <= 1e20) ||
+    !(rawStrength > 0.002) ||
+    !(rawStrength <= 1e20)
+  ) {
+    out.clipPos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    return out;
+  }
 
   var qx: f32 = -1.0;
   var qy: f32 = -1.0;
@@ -67,11 +82,10 @@ fn vs(
   // occluding automatically behind islands, cliffs, piers, and ships.
   let camRel = cylinderCamRelPos(ds, du, 0.06, frame.cameraRing.z, frame.ring.x);
 
-  var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.camRelPos = camRel;
   out.worldPhase = vec2<f32>(inst.phaseWeight.x + offS, inst.phaseWeight.y + offU);
-  out.uvWeight = sgvec4(sgf16(qx), sgf16(qy), sgf16(inst.phaseWeight.z), sgf16(0.0));
+  out.uvWeight = sgvec4(sgf16(qx), sgf16(qy), sgf16(min(rawWeight, 2.0)), sgf16(0.0));
   return out;
 }
 
@@ -90,17 +104,30 @@ fn evalWaveSlope(p: vec2<f32>, drift: f32) -> vec2<f32> {
   return vec2<f32>(sx, sy);
 }
 
+// Metal-3 fast-math-safe ordered-comparison f32 hue-preserving HDR cap (no self-equality).
+fn clampSunGlitterHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.45, min(maxHdr, 4.0), maxHdr > 0.0 && maxHdr <= 1e20);
+  let r = select(select(0.0, safeCap, rgb.r > 1e20), rgb.r, rgb.r >= 0.0 && rgb.r <= 1e20);
+  let g = select(select(0.0, safeCap, rgb.g > 1e20), rgb.g, rgb.g >= 0.0 && rgb.g <= 1e20);
+  let b = select(select(0.0, safeCap, rgb.b > 1e20), rgb.b, rgb.b >= 0.0 && rgb.b <= 1e20);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(1.0, safeCap / max(peak, 1e-6), peak > safeCap);
+  return clean * scale;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let luv = vec2<f32>(in.uvWeight.xy);
   let r2 = dot(luv, luv);
-  if (r2 >= 1.0) {
+  if (!(r2 < 1.0)) {
     return vec4<f32>(0.0);
   }
   let radial = 1.0 - smoothstep(0.28, 1.0, r2);
   let weight = f32(in.uvWeight.z);
-  let env = radial * weight * sg.params.y;
-  if (env <= 0.002) {
+  let strength = select(0.0, clamp(sg.params.y, 0.0, 2.0), sg.params.y > 0.0 && sg.params.y <= 1e20);
+  let env = radial * weight * strength;
+  if (!(env > 0.002)) {
     return vec4<f32>(0.0);
   }
 
@@ -115,7 +142,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let halfVec = rawH * inverseSqrt(hLen2);
 
   // Strictly 0 drift when reducedMotion is active (exact 0-byte freeze across time).
-  let drift = sg.params.x * sg.params.w;
+  let rawAnimT = select(0.0, sg.params.x, sg.params.x >= -1e6 && sg.params.x <= 1e6);
+  let motionScale = select(0.0, clamp(sg.params.w, 0.0, 1.0), sg.params.w >= 0.0 && sg.params.w <= 1e20);
+  let drift = rawAnimT * motionScale;
   let slope = evalWaveSlope(in.worldPhase, drift);
   let rawN = vec3<f32>(slope.x, slope.y, 1.0);
   let norm = rawN * inverseSqrt(dot(rawN, rawN));
@@ -132,13 +161,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let fresnel = 0.14 + 0.86 * (omv2 * omv2 * omv);
 
   let intensity = (diamondGlint * 1.15 + sheenRoad) * fresnel * env;
-  if (intensity <= 0.001) {
+  if (!(intensity > 0.001)) {
     return vec4<f32>(0.0);
   }
 
-  let tint = sgvec3(sgf16(sg.sunTint.r), sgf16(sg.sunTint.g), sgf16(sg.sunTint.b));
-  let rawRgb = tint * sgf16(intensity);
-  let capped = min(rawRgb, sgvec3(sgf16(sg.params.z)));
+  let tintR = select(1.0, min(sg.sunTint.r, 4.0), sg.sunTint.r >= 0.0 && sg.sunTint.r <= 1e20);
+  let tintG = select(1.0, min(sg.sunTint.g, 4.0), sg.sunTint.g >= 0.0 && sg.sunTint.g <= 1e20);
+  let tintB = select(1.0, min(sg.sunTint.b, 4.0), sg.sunTint.b >= 0.0 && sg.sunTint.b <= 1e20);
+  let rawRgb = vec3<f32>(tintR, tintG, tintB) * intensity;
+  let capped = clampSunGlitterHdr(rawRgb, sg.params.z);
 
-  return vec4<f32>(vec3<f32>(capped), 0.0);
+  return vec4<f32>(capped, 0.0);
 }

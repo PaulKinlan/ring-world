@@ -608,4 +608,135 @@ describe('cairns boot integration (#959)', () => {
     expect(() => ctrlPort.stop()).not.toThrow();
     expect(closePortSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('guards body.aw-clean hotkey, prototype-spoofed / non-finite track actions, a11y prototypes, and preserves /w/ shared permalinks', async () => {
+    const cleanBodyDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+    } as unknown as Document;
+    expect(
+      shouldIgnoreCairnHotkey({ isComposing: false } as unknown as KeyboardEvent, cleanBodyDoc),
+    ).toBe(true);
+
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const sent: unknown[] = [];
+    const dispatched: SignalCairnsPanelDetail[] = [];
+    const doc = new FakeDoc();
+    doc.addEventListener(SIGNAL_CAIRNS_EVENT, (ev) => {
+      dispatched.push((ev as CustomEvent<SignalCairnsPanelDetail>).detail);
+    });
+    const win = new EventTarget();
+    const store = {
+      load: async () => null,
+      save: () => {},
+      flush: async () => {},
+      backend: () => 'memory' as const,
+      dispose: () => {},
+    };
+    const renderSender = {
+      send: vi.fn(),
+      setReducedMotion: vi.fn(),
+      clear: vi.fn(),
+      close: vi.fn(),
+    };
+    const app = {
+      spec,
+      address: {
+        ring: spec.name,
+        overrides: { ringClass: 'ringlet' },
+        flags: ['signal-cairns'],
+        shared: true,
+      },
+      readLiveView: () => ({
+        tick: 1200,
+        pos: { ts0: 20, s: 12, u: 80, h: 12 },
+        look: [0, 0] as [number, number],
+      }),
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+      exitPointerLock: () => {},
+      sim: {
+        on: () => () => {},
+        send: (m: unknown) => sent.push(m),
+      },
+    } as unknown as App;
+
+    const ctrl = attachSignalCairns(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      origin: 'https://arcward.app',
+      store,
+      renderSender,
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 12 },
+    });
+    await ctrl.ready;
+
+    // Prototype-spoofed & non-finite track actions must NOT forward malformed setWaypoint commands
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: Object.create({
+          type: 'track',
+          pos: { ts0: 1, s: 2, u: 3, h: 4 },
+          label: 'spoof',
+        }),
+      }),
+    );
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: {
+          type: 'track',
+          pos: { ts0: Number.NaN, s: 2, u: 3, h: 4 },
+          label: 'bad-pos',
+        },
+      }),
+    );
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: {
+          type: 'track',
+          pos: Object.create({ ts0: 1, s: 2, u: 3, h: 4 }),
+          label: 'proto-pos',
+        },
+      }),
+    );
+    expect(sent).toHaveLength(0);
+
+    // Valid track action forwards cleanly
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: {
+          type: 'track',
+          pos: { ts0: 5, s: 10, u: 20, h: 3 },
+          label: '  Ridge Beacon  ',
+        },
+      }),
+    );
+    expect(sent).toHaveLength(1);
+    expect((sent[0] as { label: string }).label).toBe('Ridge Beacon');
+
+    // Valid place on shared /w/ world emits /w/ permalink
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: {
+          type: 'place',
+          kind: 'trail',
+          phrase: { direction: 'spinward', subject: 'cascade', distance: '1km', glyph: 'arch' },
+        },
+      }),
+    );
+    const latest = dispatched.at(-1);
+    expect(latest?.cairns?.[0]?.permalink).toMatch(/^https:\/\/arcward\.app\/w\/amber-reach\//);
+
+    // Prototype-inherited a11y reducedMotion preference is ignored cleanly
+    doc.dispatchEvent(
+      new CustomEvent('arcward:a11y-settings', {
+        detail: Object.create({ preferences: { reducedMotion: true } }),
+      }),
+    );
+    expect(renderSender.setReducedMotion).not.toHaveBeenCalledWith(true);
+
+    ctrl.stop();
+  });
 });

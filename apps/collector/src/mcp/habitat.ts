@@ -41,23 +41,30 @@ export function safeAbsS(pos: Readonly<RingPos>, circumferenceM: number): number
   return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
 }
 
+const MAX_HABITAT_BANDS = 12;
+
 /**
  * Resolves effective Option B band count for a habitat spec:
  * - Open rings (`ends !== 'caps'`) always return `1` (continuous).
- * - Enclosed cylinders (`ends === 'caps'`) with an explicit finite `bands >= 1` honor that value
- *   (including explicit `bands: 1` for Option A continuous cylinders).
- * - Enclosed cylinders with `bands === undefined` and `generator === 'oneill-banded-v1'`
- *   default to `6` alternating strips (`3L+3W`), matching `ring-spec.ts` / WebMCP v9 / MCP Connect v7.
+ * - Enclosed cylinders (`ends === 'caps'`) with an explicit finite `bands` honor that value:
+ *   `bands < 2` (including `0`, `0.5`, and `1`) resolves to `1` (explicit Option A continuous),
+ *   and `bands >= 2` floors and caps at `12`.
+ * - Enclosed cylinders with omitted or non-finite `bands` and `generator === 'oneill-banded-v1'`
+ *   (trimmed, case-insensitive) default to `6` alternating strips (`3L+3W`), matching
+ *   `ring-spec.ts` / WebMCP v11 / MCP Connect v5.
  */
 export function resolveHabitatBands(
   spec: Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: RingSpec['generator'] },
 ): number {
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
   if (ends !== 'caps') return DEFAULT_RING_BANDS;
-  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1) {
-    return Math.floor(spec.bands);
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
+    if (spec.bands < 2) return DEFAULT_RING_BANDS;
+    return Math.min(MAX_HABITAT_BANDS, Math.floor(spec.bands));
   }
-  const generator = spec.generator ?? DEFAULT_WORLD_GENERATOR;
+  const generator = (typeof spec.generator === 'string' ? spec.generator : DEFAULT_WORLD_GENERATOR)
+    .trim()
+    .toLowerCase();
   if (generator === 'oneill-banded-v1') return 6;
   return DEFAULT_RING_BANDS;
 }
@@ -87,9 +94,15 @@ export function classifyHabitatStrip(
     return { stripStatus: 'continuous', stripIndex: 0, windowPairCount: 0 };
   }
   const stripCount = windowPairCount * 2;
-  const absS = safeAbsS(pos, spec.circumferenceM);
-  const f = spec.circumferenceM > 0 ? absS / spec.circumferenceM : 0;
-  const stripIndex = Math.floor(f * stripCount) % stripCount;
+  const circumferenceM =
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  const absS = safeAbsS(pos, circumferenceM);
+  const f = circumferenceM > 0 ? absS / circumferenceM : 0;
+  const stripIndex = floorMod(Math.floor(f * stripCount), stripCount);
   return {
     stripStatus: stripIndex % 2 === 0 ? 'land' : 'window',
     stripIndex,
@@ -106,7 +119,11 @@ export function describeHabitatGeometry(
   const bands = resolveHabitatBands(spec);
   const generator = spec.generator ?? DEFAULT_WORLD_GENERATOR;
   const isCylinder = ends === 'caps';
-  const halfW = spec.widthM * 0.5;
+  const safeWidthM = Number.isFinite(spec.widthM) && spec.widthM >= 0 ? spec.widthM : 0;
+  const safeRadiusM = Number.isFinite(spec.radiusM) && spec.radiusM >= 0 ? spec.radiusM : 0;
+  const safeCircumferenceM =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM >= 0 ? spec.circumferenceM : 0;
+  const halfW = safeWidthM * 0.5;
   const safeU = Number.isFinite(pos.u) ? pos.u : 0;
   const nearestEndCapDistM = isCylinder
     ? Math.max(0, Math.round((halfW - Math.abs(safeU)) * 10) / 10)
@@ -123,9 +140,9 @@ export function describeHabitatGeometry(
     bands,
     generator,
     isCylinder,
-    interiorDiameterM: Math.round(spec.radiusM * 2 * 10) / 10,
-    widthM: Math.round(spec.widthM * 10) / 10,
-    circumferenceM: Math.round(spec.circumferenceM * 10) / 10,
+    interiorDiameterM: Math.round(safeRadiusM * 2 * 10) / 10,
+    widthM: Math.round(safeWidthM * 10) / 10,
+    circumferenceM: Math.round(safeCircumferenceM * 10) / 10,
     nearestEndCapDistM,
     endCapSide,
     stripStatus,

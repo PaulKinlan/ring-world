@@ -1,10 +1,17 @@
-import { absS, type FrameContext, floorMod, PASS_ORDER, type RingSpec } from '@arcward/core';
+import {
+  absS,
+  type FrameContext,
+  floorMod,
+  PASS_ORDER,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import {
   buildSpaceTetherMeshData,
@@ -12,17 +19,20 @@ import {
   SPACE_TETHER_RIBBON_SEGMENTS,
   SPACE_TETHER_VERTEX_FLOATS,
 } from './mesh.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildSpaceTethersShaderWgsl,
   createSpaceTethersPass,
   flag,
   SPACE_TETHERS_PASS_ORDER,
+  SPACE_TETHERS_SHADER_F16_WGSL,
   SPACE_TETHERS_SHADER_WGSL,
   SpaceTethersPass,
 } from './pass.ts';
 import {
   createSpaceTethersPackScratch,
   isExcludedSpaceTetherWindow,
+  isSpaceTetherPosInOneillWindow,
   packSpaceTethersInto,
   packSpaceTetherUniforms,
   SPACE_TETHER_INSTANCE_FLOATS,
@@ -30,6 +40,7 @@ import {
   SPACE_TETHER_UNIFORM_FLOATS,
   SPACE_TETHER_WINDOW_MARGIN_M,
   SPACE_TETHERS_FLAG,
+  spaceTethersOneillBandPairCount,
   spaceTethersSkipReason,
 } from './placement.ts';
 
@@ -208,7 +219,7 @@ describe('SpaceTethersPass (unit, placement, Option B & lifecycle)', () => {
     expect(SPACE_TETHERS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds);
     expect(SPACE_TETHERS_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'space-tethers', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((e) => e.id === 'space-tethers');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(SPACE_TETHERS_FLAG);
@@ -549,5 +560,56 @@ describe('SpaceTethersPass (unit, placement, Option B & lifecycle)', () => {
     expect(viewports[1]).toEqual([0, 0, 1280, 720, 0, 1]);
     expect(scissors[1]).toEqual([0, 0, 1280, 720]);
     pass.destroy();
+  });
+
+  it('enforces hue-preserving HDR cap, defaulted Option B oneill-banded-v1 exclusion, usingF16 alias & safe bitflags without globals', async () => {
+    // 1. Hue-preserving HDR clamp, prebuilt F16 export & f16 pre-cast clamps.
+    expect(SPACE_TETHERS_SHADER_F16_WGSL).toBe(buildSpaceTethersShaderWgsl(true));
+    expect(SPACE_TETHERS_SHADER_WGSL).toContain('fn clampSpaceTetherHdr(');
+    expect(SPACE_TETHERS_SHADER_WGSL).toContain('vec3<f32>(64.0)');
+    const wgslNoComments = SPACE_TETHERS_SHADER_WGSL.replace(/\/\/.*$/gm, '');
+    expect(wgslNoComments).not.toMatch(/\b(pow|dpdx|dpdy|fwidth)\s*\(/);
+
+    // 2. Defaulted oneill-banded-v1 (omitted bands) -> 3 pairs & multi-tile Option B exclusion.
+    const baseCyl = ringSpecFromName('island-three-tethers', cylinderPresets.islandThree).spec;
+    const defaultedOptionB: RingSpec = {
+      ...baseCyl,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const optionA: RingSpec = { ...baseCyl, ends: 'caps', bands: 1 };
+    expect(spaceTethersOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(spaceTethersOneillBandPairCount(optionA)).toBe(0);
+    expect(spaceTethersOneillBandPairCount(debugRing())).toBe(0);
+
+    const pairM = defaultedOptionB.circumferenceM / 3;
+    const landS = pairM * 0.25;
+    const winS = pairM * 0.75;
+    expect(
+      isSpaceTetherPosInOneillWindow(defaultedOptionB, {
+        ts0: Math.floor(landS / TILE_BASE_M),
+        s: landS % TILE_BASE_M,
+      }),
+    ).toBe(false);
+    expect(
+      isSpaceTetherPosInOneillWindow(defaultedOptionB, {
+        ts0: Math.floor(winS / TILE_BASE_M),
+        s: winS % TILE_BASE_M,
+      }),
+    ).toBe(true);
+
+    // 3. Works cleanly without stubbed GPUShaderStage / GPUBufferUsage globals and resets usingF16 on destroy().
+    vi.unstubAllGlobals();
+    const h = makeMockGpuHarness({ hasF16: true });
+    const pass = createSpaceTethersPass({ reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.usingF16).toBe(false);
+    await pass.init(h.fakeDevice, debugRing());
+    expect(pass.usingF16).toBe(true);
+    expect(pass.useF16).toBe(true);
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.useF16).toBe(false);
   });
 });

@@ -2,12 +2,14 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   computeCircumzenithalElevDeg,
   createCircumzenithalArcScratch,
   packCircumzenithalArcInto,
+  wrapCircumzenithalArcAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   CIRCUMZENITHAL_ARC_PASS_ORDER,
   CIRCUMZENITHAL_ARC_SHADER_F16_WGSL,
@@ -16,7 +18,11 @@ import {
   createCircumzenithalArcPass,
   flag,
 } from './pass.ts';
-import { CIRCUMZENITHAL_ARC_MAX_HDR, CIRCUMZENITHAL_ARC_UNIFORM_FLOATS } from './types.ts';
+import {
+  CIRCUMZENITHAL_ARC_MAX_HDR,
+  CIRCUMZENITHAL_ARC_UNIFORM_BYTES,
+  CIRCUMZENITHAL_ARC_UNIFORM_FLOATS,
+} from './types.ts';
 
 function openDayRing(overrides: Partial<RingSpec> = {}): RingSpec {
   const base = debugRing();
@@ -190,7 +196,9 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
     expect(flag).toBe('circumzenithal-arc');
     expect(CIRCUMZENITHAL_ARC_PASS_ORDER).toBe(364);
 
-    const discovered = discoverPasses();
+    const discovered = [
+      { id: 'circumzenithal-arc', module: localPassModule },
+    ] satisfies PassEntry[];
     const withoutFlag = enabledPasses(discovered, new Set());
     expect(withoutFlag.some((p) => p.id === 'circumzenithal-arc')).toBe(false);
 
@@ -582,5 +590,77 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
     expect(() => pass.encode(mkSaCtx({ iw: 640, ih: 360 }))).toThrow('boom');
     expect(Array.from(readPassDesc()?.colorAttachments ?? [])[0]?.view).toBeUndefined();
     expect(readPassDesc()?.depthStencilAttachment?.view).toBeUndefined();
+  });
+
+  it('enforces hue-preserving Metal-3 WGSL, overflow-safe wrap, zero-alloc scratch reuse, f16->f32 fallback & 0-byte uniform dedup', async () => {
+    for (const src of [CIRCUMZENITHAL_ARC_SHADER_WGSL, CIRCUMZENITHAL_ARC_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\bdiscard\b/i);
+      expect(src).toContain('clampCircumzenithalArcHdr');
+      expect(src).not.toContain('vec4<f32>(2.0, 2.0, 2.0, 1.0)');
+    }
+
+    const ring = openDayRing();
+    const wrapped = wrapCircumzenithalArcAbsS({ ts0: 1e305, s: 19 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+
+    const scratch = createCircumzenithalArcScratch();
+    const out = new Float32Array(CIRCUMZENITHAL_ARC_UNIFORM_FLOATS);
+    const res = packCircumzenithalArcInto(
+      ring,
+      baseView(),
+      10,
+      1920,
+      1080,
+      true,
+      { sunElevRad: 0.384, sunAzRad: 0 },
+      scratch,
+      out,
+    );
+    expect(res).toBe(scratch.result);
+    expect(res.active).toBe(true);
+
+    // f16 -> f32 compile fallback + 0-byte uniform dedup under reducedMotion.
+    let writeCalls = 0;
+    let firstPipeFail = true;
+    const fbDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        if (firstPipeFail) {
+          firstPipeFail = false;
+          throw new Error('f16 fail');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer: () => {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createCircumzenithalArcPass({ reducedMotion: true });
+    await pass.init(fbDevice, ring);
+    expect(pass.usingF16).toBe(false);
+    pass.setDebugOverride({ sunElevRad: 0.384, sunAzRad: 0 });
+
+    const c1 = makeMockCtx(ring, baseView({ timeS: 10 }), { sharedMode: 'depthless' });
+    pass.encode(c1.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(CIRCUMZENITHAL_ARC_UNIFORM_BYTES);
+    expect(writeCalls).toBe(1);
+
+    const c2 = makeMockCtx(ring, baseView({ timeS: 70 }), { sharedMode: 'depthless' });
+    pass.encode(c2.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(1);
+    pass.destroy();
   });
 });

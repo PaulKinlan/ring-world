@@ -9,9 +9,10 @@ import { registerShadowCaster, unregisterShadowCaster } from './casters.ts';
 import { ContactShadowPass } from './contact.ts';
 import contactBodyWgsl from './contact.wgsl?raw';
 import { CONTACT_SHADOWS_PASS_ORDER, ContactShadowsRenderPass } from './contact-pass.ts';
+import { FunctionTerrainSource } from './function-source.ts';
 import { HeightfieldPart } from './heightfield.ts';
 import heightfieldMarchWgsl from './heightfield-march.wgsl?raw';
-import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
+import { SHADOW_UNIFORM_FLOATS, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
 import shadowSampleWgsl from './shadow-sample.wgsl?raw';
@@ -883,5 +884,297 @@ describe('render core GPU lifecycle and target dimension guards', () => {
       }
     }
     expect(checked).toBe(20000);
+  });
+
+  it('guards Metal-3-fast-math-safe ordered-comparison NaN sanitizers in contact.wgsl and heightfield-march.wgsl', () => {
+    // contact.wgsl: ordered `!(x > 0.0)` early-out blocks NaN sunDir/normal and `vis >= 0.0` clamps NaN to 1.0.
+    expect(contactBodyWgsl).toContain('if (!(frame.sunDir.z > 0.0) || !(frame.sunDir.w > 0.0))');
+    expect(contactBodyWgsl).toContain('if (len2 > 1e-8 && !(dot(rawN, frame.sunDir.xyz) > 0.0))');
+    expect(contactBodyWgsl).toContain('return select(1.0, clamp(vis, 0.0, 1.0), vis >= 0.0);');
+
+    // heightfield-march.wgsl: ordered `>= 0.0` guards on coarse beyondVis and stored fullVis/farVis.
+    expect(heightfieldMarchWgsl).toContain(
+      'let beyondVis = hf(select(1.0, clamp(beyond.r, 0.0, 1.0), beyond.r >= 0.0));',
+    );
+    expect(heightfieldMarchWgsl).toContain(
+      'let fullVis = select(1.0, clamp(r.fullVis, 0.0, 1.0), r.fullVis >= 0.0);',
+    );
+    expect(heightfieldMarchWgsl).toContain(
+      'let farVis = select(1.0, clamp(r.farVis, 0.0, 1.0), r.farVis >= 0.0);',
+    );
+  });
+
+  it('runs shadow passes and FunctionTerrainSource with zero global WebGPU enums', async () => {
+    const savedBuf = g.GPUBufferUsage;
+    const savedTex = g.GPUTextureUsage;
+    const savedStage = g.GPUShaderStage;
+    delete g.GPUBufferUsage;
+    delete g.GPUTextureUsage;
+    delete g.GPUShaderStage;
+    try {
+      const { device, textures, buffers } = createFakeDevice();
+      const encoder = createFakeEncoder();
+      const shadows = new ShadowsPass();
+      const contact = new ContactShadowsRenderPass();
+      const terrain = new FunctionTerrainSource(device, () => 0, smallRing.circumferenceM, 4);
+      await shadows.init(device, smallRing);
+      await contact.init(device, smallRing);
+      shadows.heightfield.setTerrainSource(terrain);
+
+      const ctx = {
+        device,
+        encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: emptyViewState(),
+        origin: { absS: 0, u: 0, h: 1.7 },
+        ring: smallRing,
+        timeS: 0,
+        quality: 'high' as const,
+        width: 320,
+        height: 180,
+        prepassRan: true,
+        targets: {
+          internalWidth: 320,
+          internalHeight: 180,
+          views: { normalRoughness: {} as GPUTextureView },
+        },
+      } as unknown as Parameters<ShadowsPass['encode']>[0];
+
+      shadows.encode(ctx);
+      contact.encode(ctx);
+      expect(contact.contact?.texture).not.toBeNull();
+
+      contact.destroy();
+      shadows.destroy();
+      terrain.destroy();
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      g.GPUBufferUsage = savedBuf;
+      g.GPUTextureUsage = savedTex;
+      g.GPUShaderStage = savedStage;
+    }
+  });
+
+  it('deduplicates bit-identical ShadowResources.flush() uploads and reports lastUploadedBytes', async () => {
+    const { device } = createFakeDevice();
+    let writes = 0;
+    device.queue.writeBuffer = () => {
+      writes++;
+    };
+    const pass = new ShadowsPass();
+    await pass.init(device, smallRing);
+    const resources = pass.resources as ShadowResources;
+    expect(resources.lastUploadedBytes).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    resources.flush();
+    expect(writes).toBe(1);
+    expect(resources.lastUploadedBytes).toBe(SHADOW_UNIFORM_FLOATS * 4);
+    expect(pass.lastUploadedBytes).toBe(SHADOW_UNIFORM_FLOATS * 4);
+
+    // Calling markDirty() without mutating uniformData must skip writeBuffer and report 0 bytes.
+    resources.markDirty();
+    resources.flush();
+    expect(writes).toBe(1);
+    expect(resources.lastUploadedBytes).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    // Mutating a uniform slot triggers a real upload again.
+    resources.uniformData[SHADOW_UNIFORM_OFFSETS.hfInfo] = 6;
+    resources.markDirty();
+    resources.flush();
+    expect(writes).toBe(2);
+    expect(resources.lastUploadedBytes).toBe(SHADOW_UNIFORM_FLOATS * 4);
+
+    // Clean flush resets lastUploadedBytes to 0.
+    resources.flush();
+    expect(writes).toBe(2);
+    expect(resources.lastUploadedBytes).toBe(0);
+
+    pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(resources.lastUploadedBytes).toBe(0);
+  });
+
+  it('falls back cleanly from f16 to f32 when shader-f16 compute compilation fails and mirrors lastUsedF16', async () => {
+    const makeF16Device = (failF16Compile: boolean) => {
+      const { device } = createFakeDevice();
+      const d = device as unknown as Record<string, unknown>;
+      d.features = new Set(['shader-f16']);
+      d.createShaderModule = (desc: GPUShaderModuleDescriptor) => ({
+        label: desc.label,
+        code: desc.code,
+      });
+      d.createComputePipeline = (desc: GPUComputePipelineDescriptor) => {
+        const mod = desc.compute.module as unknown as { code?: string };
+        if (failF16Compile && mod.code?.includes('enable f16;')) {
+          throw new Error('simulated driver rejection of shader-f16');
+        }
+        return {};
+      };
+      return device;
+    };
+
+    // 1. Failing shader-f16 compile falls back to f32 cleanly on both ShadowsPass and ContactShadowsRenderPass.
+    const fallbackDev = makeF16Device(true);
+    const shadowsFallback = new ShadowsPass();
+    const contactFallback = new ContactShadowsRenderPass();
+    await shadowsFallback.init(fallbackDev, smallRing);
+    await contactFallback.init(fallbackDev, smallRing);
+    expect(shadowsFallback.usingF16).toBe(false);
+    expect(shadowsFallback.lastUsedF16).toBe(false);
+    expect(shadowsFallback.heightfield.lastUsedF16).toBe(false);
+    expect(contactFallback.usingF16).toBe(false);
+    expect(contactFallback.lastUsedF16).toBe(false);
+    expect(contactFallback.contact?.lastUsedF16).toBe(false);
+    contactFallback.destroy();
+    shadowsFallback.destroy();
+
+    // 2. Working shader-f16 compile reports true and resets to false on destroy().
+    const okDev = makeF16Device(false);
+    const shadowsOk = new ShadowsPass();
+    const contactOk = new ContactShadowsRenderPass();
+    await shadowsOk.init(okDev, smallRing);
+    await contactOk.init(okDev, smallRing);
+    expect(shadowsOk.usingF16).toBe(true);
+    expect(shadowsOk.lastUsedF16).toBe(true);
+    expect(contactOk.usingF16).toBe(true);
+    expect(contactOk.lastUsedF16).toBe(true);
+    contactOk.destroy();
+    shadowsOk.destroy();
+    expect(shadowsOk.lastUsedF16).toBe(false);
+    expect(contactOk.lastUsedF16).toBe(false);
+  });
+
+  it('guards missing/destroyed encode contexts and builds hf blit bindGroup on generation -1', async () => {
+    const { device, textures } = createFakeDevice();
+    let writeBufCalls = 0;
+    let bindGroupCalls = 0;
+    const origWrite = device.queue.writeBuffer.bind(device.queue);
+    device.queue.writeBuffer = (...args: Parameters<GPUQueue['writeBuffer']>) => {
+      writeBufCalls++;
+      return origWrite(...args);
+    };
+    const origCreateBg = device.createBindGroup.bind(device);
+    device.createBindGroup = (...args: Parameters<GPUDevice['createBindGroup']>) => {
+      bindGroupCalls++;
+      return origCreateBg(...args);
+    };
+
+    const smallRing = ringSpecFromName('amber-reach', presets.small).spec;
+    const encoder = createFakeEncoder();
+    const resources = ShadowResources.acquire(device);
+    const frameUniforms = {} as GPUBuffer;
+    const depthView = {} as GPUTextureView;
+
+    // 1. HeightfieldPart builds its #blitBind even when TerrainSource starts at generation -1,
+    //    and skips cleanly when resources are destroyed or encoder/view are absent.
+    const hf = new HeightfieldPart();
+    hf.init(device, smallRing, resources);
+    const bgBeforeSource = bindGroupCalls;
+    hf.setTerrainSource({
+      heightView: { label: 'gen-neg-1' } as unknown as GPUTextureView,
+      generation: -1,
+      layerOf: () => -1,
+    });
+    const validCtx = {
+      device,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView,
+      frameUniforms,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 1.7 },
+      ring: smallRing,
+      timeS: 0,
+      quality: 'high' as const,
+      width: 1280,
+      height: 720,
+    } as unknown as Parameters<HeightfieldPart['encode']>[0];
+    hf.encode(validCtx, resources);
+    expect(bindGroupCalls).toBe(bgBeforeSource + 1);
+
+    const writesBeforeBadHf = writeBufCalls;
+    hf.encode({ ...validCtx, encoder: null as unknown as GPUCommandEncoder }, resources);
+    hf.encode(
+      { ...validCtx, view: null as unknown as Parameters<HeightfieldPart['encode']>[0]['view'] },
+      resources,
+    );
+    expect(writeBufCalls).toBe(writesBeforeBadHf);
+    hf.destroy();
+
+    // 2. CascadeShadowPart guards missing encoder/view/ring and non-finite view coordinates pre-writeBuffer.
+    const cascades = new CascadeShadowPart();
+    cascades.init(device, smallRing, resources);
+    const writesBeforeBadCas = writeBufCalls;
+    cascades.encode({ ...validCtx, encoder: null as unknown as GPUCommandEncoder }, resources);
+    cascades.encode({ ...validCtx, ring: { ...smallRing, circumferenceM: 0 } }, resources);
+    cascades.encode({ ...validCtx, view: { ...validCtx.view, s: Number.NaN } }, resources);
+    expect(writeBufCalls).toBe(writesBeforeBadCas);
+    cascades.destroy();
+
+    // 3. ContactShadowPass guards missing encoder/frameUniforms/depthView/destroyed resources cleanly.
+    const contact = new ContactShadowPass(device);
+    const texCountBefore = textures.length;
+    contact.encode(
+      null as unknown as GPUCommandEncoder,
+      resources,
+      frameUniforms,
+      depthView,
+      1280,
+      720,
+      'high',
+    );
+    contact.encode(encoder, resources, null as unknown as GPUBuffer, depthView, 1280, 720, 'high');
+    contact.encode(
+      encoder,
+      resources,
+      frameUniforms,
+      null as unknown as GPUTextureView,
+      1280,
+      720,
+      'high',
+    );
+    expect(textures.length).toBe(texCountBefore);
+    contact.destroy();
+
+    // 4. ShadowsPass & ContactShadowsRenderPass guard missing encoder/frameUniforms/depthView or destroyed resources.
+    const shadowsPass = new ShadowsPass();
+    await shadowsPass.init(device, smallRing);
+    const writesBeforeBadSp = writeBufCalls;
+    shadowsPass.encode({ ...validCtx, encoder: null as unknown as GPUCommandEncoder });
+    shadowsPass.encode({
+      ...validCtx,
+      view: null as unknown as Parameters<HeightfieldPart['encode']>[0]['view'],
+    });
+    expect(writeBufCalls).toBe(writesBeforeBadSp);
+
+    const contactPass = new ContactShadowsRenderPass();
+    await contactPass.init(device, smallRing);
+    contactPass.encode({
+      ...validCtx,
+      frameUniforms: null as unknown as GPUBuffer,
+      prepassRan: true,
+      targets: {
+        internalWidth: 1280,
+        internalHeight: 720,
+        views: { normalRoughness: {} as GPUTextureView },
+      },
+    } as unknown as Parameters<ContactShadowsRenderPass['encode']>[0]);
+    expect(contactPass.contact?.texture).toBeNull();
+
+    contactPass.destroy();
+    shadowsPass.destroy();
+    resources.release();
+    expect(resources.destroyed).toBe(true);
+    const writesAtDestroyed = writeBufCalls;
+    const hf2 = new HeightfieldPart();
+    hf2.init(device, smallRing, resources);
+    hf2.encode(validCtx, resources);
+    hf2.destroy();
+    expect(writeBufCalls).toBe(writesAtDestroyed);
   });
 });

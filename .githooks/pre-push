@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "${ARCWARD_SKIP_PRE_PUSH:-0}" = "1" ]; then
+  exit 0
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+exec node "$ROOT/tools/check/src/verify-receipt.ts" --pre-push

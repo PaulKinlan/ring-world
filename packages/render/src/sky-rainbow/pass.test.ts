@@ -14,10 +14,12 @@ import {
   SKY_RAINBOW_PASS_ORDER,
   SKY_RAINBOW_UNIFORM_FLOATS,
   type SkyRainbowSkipReason,
+  wrapSkyRainbowAbsS,
 } from './model.ts';
 import createSkyRainbowPass, {
   buildSkyRainbowShaderWgsl,
   flag,
+  SKY_RAINBOW_SHADER_F16_WGSL,
   SKY_RAINBOW_SHADER_WGSL,
   SkyRainbowPass,
 } from './pass.ts';
@@ -74,6 +76,7 @@ function makeMockDevice(hasF16 = true) {
     createShaderModule,
     createRenderPipelineAsync,
     destroyBuf,
+    createBindGroupLayout: device.createBindGroupLayout as ReturnType<typeof vi.fn>,
   };
 }
 
@@ -343,5 +346,205 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
 
     pass.destroy();
     expect(pass.usedF16).toBe(false);
+  });
+
+  it('uses analytical cone HW depth pipeline, falls back to f32, honors 5-arg viewports, and skips writeBuffer without pass capability', async () => {
+    const f32Wgsl = buildSkyRainbowShaderWgsl(false);
+    expect(f32Wgsl).toContain('override SR_HW_DEPTH: bool = false;');
+    expect(f32Wgsl).toContain('srAxisBounds');
+    expect(f32Wgsl).toContain('exp2(SR_NEG_HALF_LOG2E * d * d)');
+
+    const ring = debugRing();
+    const sunElev = (16 * Math.PI) / 180;
+    const sunOverride = {
+      sunDir: [-Math.cos(sunElev), 0, Math.sin(sunElev)] as readonly [number, number, number],
+      sunVisible: 1,
+    };
+
+    // 1. Adapter without shader-f16 falls back cleanly to pure-f32 and wires SR_HW_DEPTH + VERTEX|FRAGMENT visibility.
+    const {
+      device: f32Dev,
+      writeBuffer,
+      createShaderModule,
+      createRenderPipelineAsync,
+      createBindGroupLayout,
+    } = makeMockDevice(false);
+    const pass = new SkyRainbowPass();
+    await pass.init(f32Dev, ring);
+    expect(pass.usedF16).toBe(false);
+    expect(createShaderModule.mock.calls[0]?.[0]?.code).toBe(SKY_RAINBOW_SHADER_WGSL);
+    const bglEntries = createBindGroupLayout.mock.calls[0]?.[0]?.entries as Array<{
+      binding: number;
+      visibility: number;
+    }>;
+    expect(bglEntries[1]?.visibility).toBe(0x3);
+    expect(createRenderPipelineAsync).toHaveBeenCalledTimes(2);
+    const roPipeDesc = createRenderPipelineAsync.mock.calls[1]?.[0];
+    expect(roPipeDesc?.vertex?.constants).toEqual({ SR_HW_DEPTH: 1 });
+    expect(roPipeDesc?.depthStencil).toEqual({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+
+    // 2. Standalone encode attaches read-only depthStencilAttachment and applies 5-arg dynres viewport (partial internalHeight=0 -> ctx.height).
+    pass.setDebugOverride(sunOverride);
+    const rpSetPipeline = vi.fn();
+    const rpSetViewport = vi.fn();
+    const rpSetScissorRect = vi.fn();
+    const rpDraw = vi.fn();
+    const rpEnd = vi.fn();
+    let seenDepthView: unknown;
+    let seenDepthReadOnly: unknown;
+    let lastPassDesc: GPURenderPassDescriptor | undefined;
+    const standaloneBegin = vi.fn((desc: GPURenderPassDescriptor) => {
+      lastPassDesc = desc;
+      seenDepthView = desc.depthStencilAttachment?.view;
+      seenDepthReadOnly = desc.depthStencilAttachment?.depthReadOnly;
+      return {
+        setPipeline: rpSetPipeline,
+        setBindGroup: vi.fn(),
+        setViewport: rpSetViewport,
+        setScissorRect: rpSetScissorRect,
+        draw: rpDraw,
+        end: rpEnd,
+      };
+    });
+    const depthView = { id: 'ro-depth' } as unknown as GPUTextureView;
+    const colorView = { id: 'col' } as unknown as GPUTextureView;
+    const stCtx = {
+      view: makeView({ yaw: 0, pitch: 0.45 }),
+      width: 1920,
+      height: 1080,
+      timeS: 12.5,
+      dtS: 1 / 60,
+      quality: 'high',
+      colorView,
+      depthView,
+      encoder: { beginRenderPass: standaloneBegin } as unknown as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      targets: {
+        internalWidth: 960,
+        internalHeight: 0,
+      } as unknown as HifiFrameContext['targets'],
+    } as unknown as HifiFrameContext;
+    pass.encode(stCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(seenDepthView).toBe(depthView);
+    expect(seenDepthReadOnly).toBe(true);
+    expect(lastPassDesc?.depthStencilAttachment?.view).toBeUndefined();
+    expect(rpSetPipeline).toHaveBeenCalledWith(
+      expect.objectContaining({ label: 'sky-rainbow (ro-depth)' }),
+    );
+    expect(rpSetViewport).toHaveBeenCalledWith(0, 0, 960, 1080, 0, 1);
+    expect(rpSetScissorRect).toHaveBeenCalledWith(0, 0, 960, 1080);
+    expect(rpDraw).toHaveBeenCalledWith(3);
+    expect(rpEnd).toHaveBeenCalledTimes(1);
+
+    // 3. Missing beginRenderPass on non-coalesced path skips before writeBuffer.
+    writeBuffer.mockClear();
+    pass.encode({
+      ...stCtx,
+      encoder: {} as unknown as GPUCommandEncoder,
+    });
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
+  });
+
+  it('hardens Metal 3 WGSL HDR clamp, overflow-safe wrapSkyRainbowAbsS, f16 fallback, coalesced missing-targets, negative timeS & 0-byte upload dedup', async () => {
+    expect(SKY_RAINBOW_SHADER_F16_WGSL).toBe(buildSkyRainbowShaderWgsl(true));
+    for (const src of [SKY_RAINBOW_SHADER_WGSL, SKY_RAINBOW_SHADER_F16_WGSL]) {
+      expect(src).toContain('clampSkyRainbowHdr');
+      expect(src).toContain('srSafeF16Vec3');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+      expect(src).not.toMatch(/\bpow\s*\(/);
+    }
+
+    const C = 20_480;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const wrappedHuge = wrapSkyRainbowAbsS(hugeTs0, 44.5, C);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(C);
+    expect(Object.is(wrapSkyRainbowAbsS(0, -0, C), 0)).toBe(true);
+
+    const ring = debugRing();
+    expect(
+      computeSkyRainbowStrength(
+        { ...ring, condition: '  WRECKED  ' as unknown as RingSpec['condition'] },
+        1,
+        0.25,
+      ),
+    ).toBe(0);
+
+    // Negative timeS wraps cleanly via floorMod(..., 3600) into [0, 3600)
+    const out = new Float32Array(SKY_RAINBOW_UNIFORM_FLOATS);
+    const scratch = createSkyRainbowPackScratch();
+    const res = {
+      skip: true,
+      reason: 'uninitialized' as SkyRainbowSkipReason,
+      strength: 0,
+      sunElevRad: 0,
+      dotAntiSun: 0,
+    };
+    const sunElev = (16 * Math.PI) / 180;
+    const sunDir: readonly [number, number, number] = [-Math.cos(sunElev), 0, Math.sin(sunElev)];
+    packSkyRainbowUniformsInto(
+      out,
+      ring,
+      makeView({ ts0: hugeTs0, yaw: 0, pitch: 0.45 }),
+      1920,
+      1080,
+      -15.25,
+      false,
+      scratch,
+      { sunDir, sunVisible: 1 },
+      res,
+    );
+    expect(res.skip).toBe(false);
+    expect(out[11]).toBeCloseTo(3584.75, 2);
+
+    // shader-f16 -> f32 compile fallback + coalesced draw without colorView/encoder + 0-byte dedup
+    const { device, writeBuffer } = makeMockDevice(true);
+    let attempts = 0;
+    const fallbackDevice = {
+      ...device,
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        attempts++;
+        if (attempts === 1) throw new Error('simulated f16 compile error');
+        return { label: desc.label, depthStencil: desc.depthStencil };
+      }),
+    } as unknown as GPUDevice;
+
+    const pass = new SkyRainbowPass();
+    await pass.init(fallbackDevice, ring);
+    expect(pass.usedF16).toBe(false);
+    expect(pass.usingF16).toBe(false);
+    pass.setDebugOverride({ sunDir, sunVisible: 1 });
+    pass.setReducedMotion(true);
+
+    const ro = makeFrameCtx(makeView({ ts0: hugeTs0, yaw: 0, pitch: 0.45 }), {
+      sharedMode: 'readonly-depth',
+      timeS: 10,
+    });
+    ro.ctx.colorView = undefined as unknown as GPUTextureView;
+    ro.ctx.encoder = undefined as unknown as GPUCommandEncoder;
+    pass.encode(ro.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(96);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Steady reducedMotion frame -> exact 0 uploaded bytes
+    pass.encode({ ...ro.ctx, timeS: 99 });
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
   });
 });

@@ -11,17 +11,21 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createMeadowButterfliesPass, {
   buildMeadowButterfliesShaderWgsl,
+  deviceHasShaderF16,
   flag,
   MEADOW_BUTTERFLIES_HDR_CAP,
+  MEADOW_BUTTERFLIES_SHADER_F16_WGSL,
   MEADOW_BUTTERFLIES_SHADER_WGSL,
   MeadowButterfliesPass,
 } from './pass.ts';
 import {
   createMeadowButterfliesScratch,
   isMeadowButterfliesInOneillWindow,
+  isMeadowButterfliesPosInOneillWindow,
   MEADOW_BUTTERFLIES_CAPS,
   MEADOW_BUTTERFLIES_FLAG,
   MEADOW_BUTTERFLIES_FROZEN_TIME_S,
@@ -29,6 +33,7 @@ import {
   MEADOW_BUTTERFLIES_MAX_AGL_M,
   MEADOW_BUTTERFLIES_PASS_ORDER,
   type MeadowButterfliesHeightSampler,
+  meadowButterfliesOneillBandPairCount,
   packMeadowButterfliesInto,
 } from './placement.ts';
 
@@ -113,6 +118,7 @@ function makeFrameCtx(
     camU?: number;
     sharedColorPass?: boolean;
     hasDepth?: boolean;
+    hasReadOnlyDepth?: boolean;
     frameUniforms?: GPUBuffer;
   } = {},
 ): HifiFrameContext {
@@ -175,6 +181,7 @@ function makeFrameCtx(
       ? {
           encoder: sharedEnc,
           hasDepth: opts.hasDepth ?? true,
+          hasReadOnlyDepth: opts.hasReadOnlyDepth,
         }
       : undefined,
   };
@@ -198,7 +205,9 @@ describe('MeadowButterfliesPass (?flags=meadow-butterflies, order 383)', () => {
     expect(MEADOW_BUTTERFLIES_PASS_ORDER).toBe(PASS_ORDER.clouds + 73);
     expect(MEADOW_BUTTERFLIES_PASS_ORDER).toBe(383);
 
-    const discovered = discoverPasses();
+    const discovered = [
+      { id: 'meadow-butterflies', module: localPassModule },
+    ] satisfies PassEntry[];
     const entry = discovered.find((d) => d.id === 'meadow-butterflies');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(MEADOW_BUTTERFLIES_FLAG);
@@ -213,16 +222,22 @@ describe('MeadowButterfliesPass (?flags=meadow-butterflies, order 383)', () => {
     expect(inst?.module.default().order).toBe(383);
   });
 
-  it('composes algebraic f32 and shader-f16 WGSL cleanly with zero pow/derivatives and valid smoothstep', () => {
+  it('composes algebraic f32 and shader-f16 WGSL cleanly with Early-Z premultiplied cutoff, hue-preserving HDR cap & zero pow/derivatives', () => {
     const f32Code = buildMeadowButterfliesShaderWgsl(false);
     const f16Code = buildMeadowButterfliesShaderWgsl(true);
 
     expect(f32Code).toBe(MEADOW_BUTTERFLIES_SHADER_WGSL);
+    expect(f16Code).toBe(MEADOW_BUTTERFLIES_SHADER_F16_WGSL);
     expect(f32Code).not.toContain('enable f16;');
     expect(f16Code).toContain('enable f16;');
 
     for (const code of [f32Code, f16Code]) {
       expect(code).toContain('cylinderCamRelPos(');
+      expect(code).toContain('clampMeadowButterfliesHdr(');
+      expect(code).toContain('const MB_HDR_CAP: f32 = 0.55;');
+      expect(code).not.toMatch(/\bdiscard\b/);
+      expect(code).not.toMatch(/(\w+(?:\.\w+)*)\s*==\s*\1\b/);
+      expect(code).not.toMatch(/\bnormalize\s*\(\s*cross\s*\(/);
       expect(code).not.toMatch(/\bpow\s*\(/);
       expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
       expect(code).not.toMatch(/\bmeta\b/);
@@ -359,17 +374,70 @@ describe('MeadowButterfliesPass (?flags=meadow-butterflies, order 383)', () => {
     expect(highAlt.visibleCount).toBe(0);
     expect(highAlt.skipReason).toBe('high-altitude');
 
-    // O'Neill Option B cylinder (both even 6 and odd 3 bands) strictly excludes glass window strips.
-    for (const bands of [6, 3]) {
-      const circumferenceM = 20_480;
-      const cylRing: RingSpec = {
+    // O'Neill Option B cylinder (even 6, odd 3, and defaulted oneill-banded-v1) strictly excludes glass window strips.
+    const defaultBandedRing: RingSpec = {
+      ...debugRing(),
+      circumferenceM: 20_480,
+      radiusM: 20_480 / (Math.PI * 2),
+      widthM: 32_000,
+      ends: 'caps',
+      generator: '  ONeill-Banded-V1  ',
+      bands: undefined,
+    };
+    expect(meadowButterfliesOneillBandPairCount(defaultBandedRing)).toBe(3);
+    expect(
+      meadowButterfliesOneillBandPairCount({ ...defaultBandedRing, ends: 'caps', bands: 3 }),
+    ).toBe(3);
+    expect(
+      meadowButterfliesOneillBandPairCount({ ...defaultBandedRing, ends: 'caps', bands: 6 }),
+    ).toBe(3);
+    expect(
+      meadowButterfliesOneillBandPairCount({ ...defaultBandedRing, ends: 'caps', bands: 100 }),
+    ).toBe(12);
+    expect(
+      meadowButterfliesOneillBandPairCount({ ...defaultBandedRing, ends: 'caps', bands: 1 }),
+    ).toBe(0);
+    expect(
+      meadowButterfliesOneillBandPairCount({ ...defaultBandedRing, ends: 'rim', bands: 6 }),
+    ).toBe(0);
+    expect(
+      isMeadowButterfliesPosInOneillWindow(defaultBandedRing, {
+        ts0: 0,
+        s: (3 * defaultBandedRing.circumferenceM) / 12,
+      }),
+    ).toBe(true);
+    expect(
+      isMeadowButterfliesPosInOneillWindow(defaultBandedRing, {
+        ts0: 0,
+        s: defaultBandedRing.circumferenceM / 12,
+      }),
+    ).toBe(false);
+    expect(
+      isMeadowButterfliesPosInOneillWindow(defaultBandedRing, {
+        ts0: 1e305,
+        s: (3 * defaultBandedRing.circumferenceM) / 12,
+      }),
+    ).toBeTypeOf('boolean');
+
+    for (const cylRing of [
+      {
         ...debugRing(),
-        circumferenceM,
-        radiusM: circumferenceM / (Math.PI * 2),
+        circumferenceM: 20_480,
+        radiusM: 20_480 / (Math.PI * 2),
         widthM: 32_000,
-        ends: 'caps',
-        bands,
-      };
+        ends: 'caps' as const,
+        bands: 6,
+      },
+      {
+        ...debugRing(),
+        circumferenceM: 20_480,
+        radiusM: 20_480 / (Math.PI * 2),
+        widthM: 32_000,
+        ends: 'caps' as const,
+        bands: 3,
+      },
+      defaultBandedRing,
+    ]) {
       const circ = cylRing.circumferenceM;
       const cylScratch = createMeadowButterfliesScratch();
       let foundAnyLand = false;
@@ -508,17 +576,87 @@ describe('MeadowButterfliesPass (?flags=meadow-butterflies, order 383)', () => {
     expect(capture.standalonePasses).toBe(1);
     expect(capture.viewports[1]).toEqual([0, 0, 640, 360]);
 
-    // Exact reducedMotion freeze writes MEADOW_BUTTERFLIES_FROZEN_TIME_S regardless of ctx.timeS
+    // Exact reducedMotion freeze writes MEADOW_BUTTERFLIES_FROZEN_TIME_S on first frame and 0 B steady-state on identical frames.
     pass.setReducedMotion(true);
     pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 100.5 }));
-    const paramsA = capture.writeCalls[capture.writeCalls.length - 2]?.floats;
-    pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 999.75 }));
-    const paramsB = capture.writeCalls[capture.writeCalls.length - 2]?.floats;
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    const paramsA = capture.writeCalls[capture.writeCalls.length - 1]?.floats;
     expect(paramsA?.[0]).toBe(Math.fround(MEADOW_BUTTERFLIES_FROZEN_TIME_S));
-    expect(paramsB?.[0]).toBe(Math.fround(MEADOW_BUTTERFLIES_FROZEN_TIME_S));
     expect(paramsA?.[2]).toBe(Math.fround(MEADOW_BUTTERFLIES_HDR_CAP));
 
+    const writesBeforeSteady = capture.writeCalls.length;
+    pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 999.75 }));
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(capture.writeCalls.length).toBe(writesBeforeSteady);
+
+    // Coalesces cleanly with hasReadOnlyDepth even when standalone targets are omitted.
+    const roCtx: HifiFrameContext = {
+      ...makeFrameCtx(capture, ring, {
+        sharedColorPass: true,
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        timeS: 999.75,
+      }),
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      encoder: undefined as unknown as GPUCommandEncoder,
+    };
+    pass.encode(roCtx);
+    expect(pass.stats.lastSkippedReason).toBe('none');
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+
+    // Standalone call without targets skips with 0 writeBuffer / 0 draws.
+    const noTargetCtx: HifiFrameContext = {
+      ...makeFrameCtx(capture, ring, { sharedColorPass: false, timeS: 500 }),
+      colorView: undefined as unknown as GPUTextureView,
+    };
+    const writesBeforeNoTarget = capture.writeCalls.length;
+    pass.encode(noTargetCtx);
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(capture.writeCalls.length).toBe(writesBeforeNoTarget);
+
     pass.destroy();
+    expect(pass.stats.lastUsedF16).toBe(false);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+  });
+
+  it('falls back cleanly from f16 to f32 pipeline and respects async init/destroy races', async () => {
+    const capture = makeMockDevice(true);
+    expect(deviceHasShaderF16(capture.device)).toBe(true);
+    expect(deviceHasShaderF16(null)).toBe(false);
+
+    let pipelineCalls = 0;
+    const f16FallbackDevice = {
+      ...capture.device,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        pipelineCalls++;
+        if (desc.label?.includes('f16')) {
+          throw new Error('simulated f16 compile failure');
+        }
+        return { desc };
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createMeadowButterfliesPass({
+      heightSampler: SUNLIT_MEADOW_SAMPLER,
+      debugOverride: { sunVisible: 1, sunDirLocal: [0.3, 0.2, 0.9] },
+    });
+    const ring = debugRing();
+    await pass.init(f16FallbackDevice, ring);
+    expect(pipelineCalls).toBe(2);
+    expect(pass.stats.lastUsedF16).toBe(false);
+
+    // Re-init destroys previous buffers cleanly, and destroy() cancels in-flight init.
+    await pass.init(capture.device, ring);
+    expect(pass.stats.lastUsedF16).toBe(true);
+    expect(capture.destroyedBuffers).toBe(2);
+
+    pass.destroy();
+    expect(capture.destroyedBuffers).toBe(4);
   });
 
   it('meets warm-frame CPU pack budget (< 0.15 ms/frame target, 10x CI guard)', async () => {

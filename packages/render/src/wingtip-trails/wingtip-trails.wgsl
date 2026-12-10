@@ -49,12 +49,95 @@ const WT_SEGMENTS: u32 = 12u;
 const WT_VERTS_PER_RIBBON: u32 = 72u;
 const WT_INV_SEGMENTS: f32 = 1.0 / 12.0;
 
+fn wtFiniteF32(v: f32) -> bool {
+  return v > -1.0e30 && v < 1.0e30;
+}
+
+fn wtFiniteVec3(v: vec3<f32>) -> bool {
+  return wtFiniteF32(v.x) && wtFiniteF32(v.y) && wtFiniteF32(v.z);
+}
+
+fn wtFiniteVec4(v: vec4<f32>) -> bool {
+  return wtFiniteF32(v.x) && wtFiniteF32(v.y) && wtFiniteF32(v.z) && wtFiniteF32(v.w);
+}
+
+fn wtSafeF16Scalar(v: f32) -> wtf16 {
+  return wtf16(clamp(select(0.0, v, wtFiniteF32(v)), -60000.0, 60000.0));
+}
+
+fn wtSafeF16Vec3(v: vec3<f32>) -> wtvec3 {
+  return wtvec3(wtSafeF16Scalar(v.x), wtSafeF16Scalar(v.y), wtSafeF16Scalar(v.z));
+}
+
+fn wtSafeNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  if (len2 > 1e-12 && len2 < 1e24) {
+    return v * inverseSqrt(len2);
+  }
+  return fallback;
+}
+
+fn clampWingtipTrailHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.0, max(maxHdr, 0.0), wtFiniteF32(maxHdr));
+  let clean = vec3<f32>(
+    select(0.0, max(rgb.x, 0.0), wtFiniteF32(rgb.x)),
+    select(0.0, max(rgb.y, 0.0), wtFiniteF32(rgb.y)),
+    select(0.0, max(rgb.z, 0.0), wtFiniteF32(rgb.z)),
+  );
+  let peak = max(clean.x, max(clean.y, clean.z));
+  if (peak <= safeCap) {
+    return clean;
+  }
+  return clean * (safeCap / max(peak, 1e-6));
+}
+
+fn wtCulledVOut() -> VOut {
+  var out: VOut;
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.tvDensMax = wtvec4(wtf16(0.0), wtf16(0.0), wtf16(0.0), wtf16(0.0));
+  out.rgb = wtvec3(wtf16(0.0), wtf16(0.0), wtf16(0.0));
+  out.wispPhases = vec2<f32>(0.0, 0.0);
+  return out;
+}
+
 @vertex
 fn vs(
   @builtin(vertex_index) vid: u32,
   @builtin(instance_index) iid: u32,
 ) -> VOut {
   let tr = trails[iid];
+  // Strictly per-instance offscreen cull BEFORE vid corner expansion so malformed/hidden instances never stretch across clip space.
+  let instValid =
+    wtFiniteVec4(tr.noseAndAlt) &&
+    wtFiniteVec4(tr.dirAndSpan) &&
+    wtFiniteVec4(tr.curveAndCurl) &&
+    wtFiniteF32(tr.extra.x) &&
+    wtFiniteVec4(wt.params) &&
+    wtFiniteVec3(wt.dayColor.rgb) &&
+    wtFiniteVec3(wt.twilightColor.rgb) &&
+    wtFiniteVec3(wt.nightColor.rgb) &&
+    wtFiniteF32(wt.lighting.x) &&
+    tr.noseAndAlt.w > 1.0 &&
+    tr.dirAndSpan.z > 0.01 &&
+    tr.dirAndSpan.w > 0.01 &&
+    tr.curveAndCurl.w > 0.004 &&
+    wt.params.y > 0.003 &&
+    wt.params.w > 0.001;
+  if (!instValid) {
+    return wtCulledVOut();
+  }
+
+  let rawDir = vec2<f32>(tr.dirAndSpan.x, tr.dirAndSpan.y);
+  let dirLen2 = dot(rawDir, rawDir);
+  if (!(dirLen2 > 1e-8 && dirLen2 < 1e12)) {
+    return wtCulledVOut();
+  }
+  let dirInv = inverseSqrt(dirLen2);
+  let dirS = rawDir.x * dirInv;
+  let dirU = rawDir.y * dirInv;
+  let perpS = -dirU;
+  let perpU = dirS;
+
   let ribbonIdx = min(vid / WT_VERTS_PER_RIBBON, 1u);
   let wingSign = select(-1.0, 1.0, ribbonIdx == 1u);
   let localVid = vid - ribbonIdx * WT_VERTS_PER_RIBBON;
@@ -65,10 +148,6 @@ fn vs(
   let acrossSign = select(-1.0, 1.0, corner == 1u || corner == 4u || corner == 5u);
 
   let t = (f32(seg) + tStep) * WT_INV_SEGMENTS;
-  let dirS = tr.dirAndSpan.x;
-  let dirU = tr.dirAndSpan.y;
-  let perpS = -dirU;
-  let perpU = dirS;
 
   let trailLen = tr.noseAndAlt.w;
   let wingHalfSpan = tr.dirAndSpan.z;
@@ -96,15 +175,10 @@ fn vs(
   let centerCamRel = cylinderCamRelPos(centerDs, centerDu, centerAlt, frame.cameraRing.z, frame.ring.x);
 
   // Tangent vector along the ribbon in camera-relative space so billboard ribbon always faces camera.
-  let tang = normalize(vec3<f32>(-dirS, -dirU, 0.0) + vec3<f32>(perpS, perpU, 0.0) * (2.0 * t * curveAmp / max(trailLen, 1.0)));
-  let toCam = normalize(-centerCamRel + vec3<f32>(0.0, 0.0, 1e-4));
-  var sideAxis = cross(tang, toCam);
-  let sideLen = length(sideAxis);
-  if (sideLen > 1e-4) {
-    sideAxis = sideAxis / sideLen;
-  } else {
-    sideAxis = vec3<f32>(perpS, perpU, 0.0);
-  }
+  let rawTang = vec3<f32>(-dirS, -dirU, 0.0) + vec3<f32>(perpS, perpU, 0.0) * (2.0 * t * curveAmp / max(trailLen, 1.0));
+  let tang = wtSafeNorm3(rawTang, vec3<f32>(-dirS, -dirU, 0.0));
+  let toCam = wtSafeNorm3(-centerCamRel + vec3<f32>(0.0, 0.0, 1e-4), vec3<f32>(0.0, 0.0, 1.0));
+  let sideAxis = wtSafeNorm3(cross(tang, toCam), vec3<f32>(perpS, perpU, 0.0));
 
   // Contrail expands smoothly as turbulent wingtip vortices diffuse downstream.
   let ribbonHalfW = baseRibbonW * (0.48 + 2.1 * t);
@@ -117,9 +191,9 @@ fn vs(
 
   // Pearl-white sunlit day contrails -> warm rose-gold twilight contrails -> cool silver-blue night,
   // with subtle vortex-ridge highlight along illuminated curl crests (affine in curlWave -> hoisted to VS).
-  let sunlitCol = mix(wt.dayColor.rgb, wt.twilightColor.rgb, wt.params.z);
-  let litCol = mix(wt.nightColor.rgb, sunlitCol, wt.lighting.x);
-  let rgb = litCol * ((0.86 + 0.14 * curlWave) * wt.params.w);
+  let sunlitCol = mix(wt.dayColor.rgb, wt.twilightColor.rgb, clamp(wt.params.z, 0.0, 1.0));
+  let litCol = mix(wt.nightColor.rgb, sunlitCol, clamp(wt.lighting.x, 0.0, 1.0));
+  let rgb = litCol * ((0.86 + 0.14 * curlWave) * clamp(wt.params.w, 0.0, 2.0));
 
   // Helical wingtip vortex wisp phases are exact linear functions of (t, acrossSign) -> hoisted to VS.
   let wispPhase = (t * curlFreq * 2.4 + phase01) * WT_TAU + wt.params.x * 0.35 * wingSign;
@@ -128,8 +202,13 @@ fn vs(
 
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(posCamRel, 1.0);
-  out.tvDensMax = wtvec4(wtf16(t), wtf16(acrossSign), wtf16(density * distFade), wtf16(wt.params.y));
-  out.rgb = wtvec3(rgb);
+  out.tvDensMax = wtvec4(
+    wtSafeF16Scalar(t),
+    wtSafeF16Scalar(acrossSign),
+    wtSafeF16Scalar(clamp(density * distFade, 0.0, 4.0)),
+    wtSafeF16Scalar(clamp(wt.params.y, 0.0, 1.0)),
+  );
+  out.rgb = wtSafeF16Vec3(max(rgb, vec3<f32>(0.0)));
   out.wispPhases = vec2<f32>(phaseA, phaseB);
   return out;
 }
@@ -168,8 +247,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let rawAlpha = density * crossEnv * alongEnv * vortexPuff * wtf16(0.62);
   let alpha = min(rawAlpha, maxAlpha);
   // Premultiplied alpha (one / one-minus-src-alpha) with depthWriteEnabled: false: returning 0.0
-  // is an exact no-op while preserving hardware TBDR Early-Z (zero discard).
+  // is an exact no-op while preserving hardware TBDR Early-Z (zero fragment kill).
   let valid = crossEnv > wtf16(0.004) && alongEnv > wtf16(0.004) && alpha > wtf16(0.003);
-  let outAlpha = select(wtf16(0.0), alpha, valid);
-  return vec4<f32>(vec3<f32>(in.rgb * outAlpha), f32(outAlpha));
+  let outAlpha = select(0.0, clamp(f32(alpha), 0.0, 1.0), valid && wtFiniteF32(f32(alpha)));
+  let premulRgb = clampWingtipTrailHdr(vec3<f32>(in.rgb) * outAlpha, 1.6);
+  return vec4<f32>(premulRgb, outAlpha);
 }

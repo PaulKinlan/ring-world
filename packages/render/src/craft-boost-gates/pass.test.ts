@@ -2,10 +2,12 @@ import { type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createCraftBoostGatesPass, {
   buildCraftBoostGatesWgsl,
   CRAFT_BOOST_GATES_PASS_ORDER,
+  CRAFT_BOOST_GATES_SHADER_F16_WGSL,
   CRAFT_BOOST_GATES_SHADER_WGSL,
   type CraftBoostGatesPass,
   flag,
@@ -38,7 +40,7 @@ function makeFakeDevice(opts: { throwCreateBuffer?: boolean } = {}) {
 
 describe('CraftBoostGatesPass (?flags=craft-boost-gates)', () => {
   it('auto-discovers cleanly behind ?flags=craft-boost-gates and keeps WGSL safe', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-boost-gates', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'craft-boost-gates');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -191,5 +193,68 @@ describe('CraftBoostGatesPass (?flags=craft-boost-gates)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('runs without WebGPU globals, removes discard for Early-Z, clamps HDR in f32, and uploads 0 bytes on steady-state reducedMotion', async () => {
+    vi.unstubAllGlobals();
+    expect(CRAFT_BOOST_GATES_SHADER_F16_WGSL).toBe(buildCraftBoostGatesWgsl(true));
+    expect(CRAFT_BOOST_GATES_SHADER_WGSL).not.toContain('discard;');
+    expect(CRAFT_BOOST_GATES_SHADER_WGSL).toContain('fn clampBoostGateHdr(');
+    expect(CRAFT_BOOST_GATES_SHADER_F16_WGSL).not.toContain('discard;');
+
+    const { device, writeBuffer } = makeFakeDevice();
+    (device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const pass = createCraftBoostGatesPass() as CraftBoostGatesPass;
+    await pass.init(device, debugRing());
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+
+    pass.setReducedMotion(true);
+    pass.setBoostGates([{ pos: { ts0: 0, s: 120, u: 0, h: 65 }, radiusM: 18, state: 'next' }]);
+    const sharedDraw = vi.fn();
+    const ctx = {
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      view: { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0, fovRad: 1.1, mode: 'fly' },
+      sharedColorPass: {
+        encoder: {
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: sharedDraw,
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext;
+
+    // Frame 1 uploads uniforms; Frame 2 at timeS=5000 draws with 0 bytes uploaded.
+    pass.encode(ctx);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.encode({ ...ctx, timeS: 5000 } as unknown as HifiFrameContext);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(sharedDraw).toHaveBeenCalledTimes(2);
+
+    // Disabling reducedMotion immediately resumes uniform upload.
+    pass.setReducedMotion(false);
+    pass.encode({ ...ctx, timeS: 5001 } as unknown as HifiFrameContext);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

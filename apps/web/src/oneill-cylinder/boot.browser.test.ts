@@ -223,7 +223,10 @@ describe('oneill-cylinder HUD v2 browser UI, WCAG 2.2 AA contrast & capture Esca
     expect(fcCss).toContain('buttonface');
     expect(fcCss).toContain('buttontext');
     expect(fcCss).toContain('highlight');
-    expect(fcCss).toContain('outline: 2px solid highlight');
+    // Chromium versions serialise the shorthand in different orders
+    // ("2px solid highlight" or "highlight solid 2px"), so compare the parts.
+    const fcOutline = /outline:\s*([^;]+);/.exec(fcCss)?.[1]?.trim().split(/\s+/).sort();
+    expect(fcOutline).toEqual(['2px', 'highlight', 'solid']);
 
     // Clean View hides both `.aw-oneill-pill` and `.aw-oneill-popover`.
     activeCtrl.setInspectorOpen(true);

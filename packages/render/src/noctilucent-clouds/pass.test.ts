@@ -2,21 +2,25 @@ import { emptyViewState, PASS_ORDER, type RingSpec, type ViewState } from '@arcw
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   NOCTILUCENT_CLOUDS_FLAG,
   NOCTILUCENT_CLOUDS_PASS_ORDER,
   NOCTILUCENT_MAX_HDR,
+  NOCTILUCENT_UNIFORM_BYTES,
   NOCTILUCENT_UNIFORM_FLOATS,
   NOCTILUCENT_VERTEX_COUNT,
   noctilucentSeedPhase,
   noctilucentSkipReason,
   packNoctilucentCloudsInto,
+  wrapNoctilucentCloudsAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildNoctilucentCloudsShaderWgsl,
   createNoctilucentCloudsPass,
   flag,
+  NOCTILUCENT_CLOUDS_SHADER_F16_WGSL,
   NOCTILUCENT_CLOUDS_SHADER_WGSL,
 } from './pass.ts';
 
@@ -86,7 +90,7 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     expect(NOCTILUCENT_CLOUDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 56);
     expect(NOCTILUCENT_CLOUDS_PASS_ORDER).toBe(366);
 
-    const all = discoverPasses();
+    const all = [{ id: 'noctilucent-clouds', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'noctilucent-clouds')).toBe(false);
     expect(
       enabledPasses(all, new Set([NOCTILUCENT_CLOUDS_FLAG])).some(
@@ -242,6 +246,7 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     const f16Wgsl = buildNoctilucentCloudsShaderWgsl(true);
 
     expect(NOCTILUCENT_CLOUDS_SHADER_WGSL).toBe(f32Wgsl);
+    expect(NOCTILUCENT_CLOUDS_SHADER_F16_WGSL).toBe(f16Wgsl);
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('alias ncf16 = f32;');
     expect(f16Wgsl).toContain('enable f16;');
@@ -250,6 +255,10 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
 
     expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
     expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth|atan2|asin)\s*\(/);
+    expect(f32Wgsl).not.toMatch(/\bnormalize\s*\(/);
+    expect(f32Wgsl).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
+    expect(f32Wgsl).toContain('clampNoctilucentCloudsHdr');
+    expect(f32Wgsl).toContain('out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);');
 
     const earlyIdx = f32Wgsl.indexOf('horizDot <= 0.34');
     const depthIdx = f32Wgsl.indexOf('textureLoad(depthTex');
@@ -364,5 +373,105 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     await initPromise;
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
+  });
+
+  it('handles overflow-safe ts0 wrap, mixed-case wrecked, negative timeS floorMod, coalesced without standalone encoder, 0-byte uniform dedup, and async-to-sync + shader-f16 fallback', async () => {
+    const ring = debugRing();
+    const wrapped = wrapNoctilucentCloudsAbsS({ ts0: 1e305, s: 42.5 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapNoctilucentCloudsAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(
+      true,
+    );
+
+    expect(
+      noctilucentSkipReason({ ...ring, condition: '  Wrecked ' } as unknown as RingSpec, -0.17),
+    ).toBe('wrecked');
+
+    const out = new Float32Array(NOCTILUCENT_UNIFORM_FLOATS);
+    const sunDir: [number, number, number] = [Math.cos(-0.175), 0, Math.sin(-0.175)];
+    const negRes = packNoctilucentCloudsInto(
+      {
+        ring,
+        view: baseView(),
+        width: 1280,
+        height: 720,
+        sunDir,
+        timeS: -10,
+        active: true,
+        reducedMotion: false,
+      },
+      out,
+    );
+    expect(negRes.skipReason).toBe('ok');
+    expect(out[17]).toBeCloseTo(3590, 5);
+
+    const mock = makeMockDevice(true);
+    const shaderCodes: string[] = [];
+    mock.device.createShaderModule = vi.fn((desc: GPUShaderModuleDescriptor) => {
+      shaderCodes.push(desc.code);
+      return { label: desc.label, code: desc.code } as unknown as GPUShaderModule;
+    });
+    mock.device.createRenderPipelineAsync = vi.fn(async () => {
+      throw new Error('async failed');
+    }) as unknown as GPUDevice['createRenderPipelineAsync'];
+    let syncAttempts = 0;
+    mock.device.createRenderPipeline = vi.fn(() => {
+      syncAttempts += 1;
+      if (syncAttempts === 1) throw new Error('f16 rejected');
+      return {} as GPURenderPipeline;
+    }) as unknown as GPUDevice['createRenderPipeline'];
+
+    const pass = createNoctilucentCloudsPass({ reducedMotion: true });
+    pass.setDebugOverride({ sunDir });
+    await pass.init(mock.device, ring);
+    expect(pass.stats.usedF16).toBe(false);
+    expect(shaderCodes[0]).toContain('enable f16;');
+    expect(shaderCodes[1]).not.toContain('enable f16;');
+
+    const depthView = { label: 'depth' } as unknown as GPUTextureView;
+
+    // Invalid standalone encoder skips BEFORE writeBuffer.
+    pass.encode({
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: { label: 'color' } as unknown as GPUTextureView,
+      depthView,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: baseView(),
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(mock.writeBuffer).toHaveBeenCalledTimes(0);
+
+    // Coalesced path works without standalone colorView or encoder & dedups steady-state uniform uploads to 0 B.
+    const sharedEnc = makeMockPassEncoder();
+    const sharedCtx = {
+      depthView,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: baseView(),
+      sharedColorPass: {
+        encoder: sharedEnc as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(sharedCtx);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBe(NOCTILUCENT_UNIFORM_BYTES);
+    expect(mock.writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.encode({ ...sharedCtx, timeS: 500 } as unknown as HifiFrameContext);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(mock.writeBuffer).toHaveBeenCalledTimes(1);
+    pass.destroy();
   });
 });

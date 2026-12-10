@@ -11,17 +11,21 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createThermalEaglesPass, {
   buildThermalEaglesShaderWgsl,
+  deviceHasShaderF16,
   flag,
   THERMAL_EAGLES_HDR_CAP,
+  THERMAL_EAGLES_SHADER_F16_WGSL,
   THERMAL_EAGLES_SHADER_WGSL,
   ThermalEaglesPass,
 } from './pass.ts';
 import {
   createThermalEaglesScratch,
   isThermalEaglesInOneillWindow,
+  isThermalEaglesPosInOneillWindow,
   packThermalEaglesInto,
   THERMAL_EAGLES_CAPS,
   THERMAL_EAGLES_FLAG,
@@ -31,6 +35,8 @@ import {
   THERMAL_EAGLES_MIN_ORBIT_R_M,
   THERMAL_EAGLES_PASS_ORDER,
   type ThermalEaglesHeightSampler,
+  thermalEaglesOneillBandPairCount,
+  thermalEaglesStaticSkipReason,
 } from './placement.ts';
 
 interface MockDeviceCapture {
@@ -114,6 +120,9 @@ function makeFrameCtx(
     camU?: number;
     sharedColorPass?: boolean;
     hasDepth?: boolean;
+    hasReadOnlyDepth?: boolean;
+    colorView?: GPUTextureView | null;
+    depthView?: GPUTextureView | null;
     frameUniforms?: GPUBuffer;
   } = {},
 ): HifiFrameContext {
@@ -157,8 +166,8 @@ function makeFrameCtx(
   const ctx: HifiFrameContext = {
     device: capture.device,
     encoder,
-    colorView: {} as GPUTextureView,
-    depthView: {} as GPUTextureView,
+    colorView: (opts.colorView === undefined ? {} : opts.colorView) as GPUTextureView,
+    depthView: (opts.depthView === undefined ? {} : opts.depthView) as GPUTextureView,
     frameUniforms: opts.frameUniforms ?? ({ label: 'fu-1' } as unknown as GPUBuffer),
     view,
     origin: { absS: absSVal, u: view.u, h: 0 },
@@ -178,6 +187,7 @@ function makeFrameCtx(
       ? {
           encoder: sharedEnc,
           hasDepth: opts.hasDepth ?? true,
+          hasReadOnlyDepth: opts.hasReadOnlyDepth,
         }
       : undefined,
   };
@@ -196,7 +206,7 @@ describe('ThermalEaglesPass (?flags=thermal-eagles, order 389)', () => {
     expect(THERMAL_EAGLES_PASS_ORDER).toBe(PASS_ORDER.clouds + 79);
     expect(THERMAL_EAGLES_PASS_ORDER).toBe(389);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'thermal-eagles', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((d) => d.id === 'thermal-eagles');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(THERMAL_EAGLES_FLAG);
@@ -216,11 +226,15 @@ describe('ThermalEaglesPass (?flags=thermal-eagles, order 389)', () => {
     const f16Code = buildThermalEaglesShaderWgsl(true);
 
     expect(f32Code).toBe(THERMAL_EAGLES_SHADER_WGSL);
+    expect(f16Code).toBe(THERMAL_EAGLES_SHADER_F16_WGSL);
     expect(f32Code).not.toContain('enable f16;');
     expect(f16Code).toContain('enable f16;');
 
     for (const code of [f32Code, f16Code]) {
       expect(code).toContain('cylinderCamRelPos(');
+      expect(code).toContain('clampThermalEaglesHdr(');
+      expect(code).not.toMatch(/\bdiscard\b/);
+      expect(code).not.toMatch(/\bnormalize\s*\(/);
       expect(code).not.toMatch(/\bpow\s*\(/);
       expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
       expect(code).not.toMatch(/\bmeta\b/);
@@ -344,6 +358,74 @@ describe('ThermalEaglesPass (?flags=thermal-eagles, order 389)', () => {
       }
       expect(foundAnyLand).toBe(true);
     }
+
+    // Defaulted capped oneill-banded-v1 (omitted bands -> 3 pairs), Option A (bands=1 -> 0), open rim -> 0.
+    const defaultBanded: RingSpec = {
+      ...debugRing(),
+      circumferenceM: 20_480,
+      radiusM: 20_480 / (Math.PI * 2),
+      widthM: 32_000,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const optionACyl: RingSpec = { ...defaultBanded, bands: 1, generator: 'oneill-habitat-v1' };
+    const openRim: RingSpec = { ...defaultBanded, ends: 'rim', bands: 6 };
+    expect(thermalEaglesOneillBandPairCount(defaultBanded)).toBe(3);
+    expect(thermalEaglesOneillBandPairCount(optionACyl)).toBe(0);
+    expect(thermalEaglesOneillBandPairCount(openRim)).toBe(0);
+
+    const windowCenterS = (3 * defaultBanded.circumferenceM) / 12;
+    const windowTs0 = Math.floor(windowCenterS / TILE_BASE_M);
+    const windowLocalS = windowCenterS - windowTs0 * TILE_BASE_M;
+    expect(isThermalEaglesInOneillWindow(defaultBanded, windowCenterS)).toBe(true);
+    expect(
+      isThermalEaglesPosInOneillWindow(defaultBanded, { ts0: windowTs0, s: windowLocalS }),
+    ).toBe(true);
+    expect(isThermalEaglesPosInOneillWindow(optionACyl, { ts0: windowTs0, s: windowLocalS })).toBe(
+      false,
+    );
+
+    // Switching defaulted Option B -> Option A invalidates cell cache cleanly.
+    const optScratch = createThermalEaglesScratch();
+    const winRes = packThermalEaglesInto(
+      defaultBanded,
+      windowCenterS,
+      0,
+      'high',
+      true,
+      optScratch,
+      RIDGE_THERMAL_SAMPLER,
+    );
+    expect(winRes.visibleCount).toBe(0);
+    const landRes = packThermalEaglesInto(
+      optionACyl,
+      windowCenterS,
+      0,
+      'high',
+      true,
+      optScratch,
+      RIDGE_THERMAL_SAMPLER,
+    );
+    expect(landRes.cacheHit).toBe(false);
+    expect(landRes.visibleCount).toBeGreaterThan(15);
+
+    // Trimmed lowercase barren generator & non-finite atmosphere/star guards.
+    expect(
+      thermalEaglesStaticSkipReason({ ...mesaRing, generator: '  SALT-FLATS-V1  ' }, true),
+    ).toBe('barren-biome');
+    expect(
+      thermalEaglesStaticSkipReason(
+        { ...mesaRing, atmosphere: { ...mesaRing.atmosphere, density: Number.NaN } },
+        true,
+      ),
+    ).toBe('airless');
+    expect(
+      thermalEaglesStaticSkipReason(
+        { ...mesaRing, star: { ...mesaRing.star, luminositySun: Number.NaN } },
+        true,
+      ),
+    ).toBe('barren-biome');
   });
 
   it('enforces strict 0-draw / 0-writeBuffer skips across all barren-biome, night, airless, wrecked & inactive gates', async () => {
@@ -455,17 +537,57 @@ describe('ThermalEaglesPass (?flags=thermal-eagles, order 389)', () => {
     expect(capture.standalonePasses).toBe(1);
     expect(capture.viewports[1]).toEqual([0, 0, 640, 360]);
 
-    // Exact reducedMotion freeze writes THERMAL_EAGLES_FROZEN_TIME_S regardless of ctx.timeS
+    // Exact reducedMotion freeze writes THERMAL_EAGLES_FROZEN_TIME_S on frame 1 and skips
+    // redundant buffer uploads (0 bytes) on unchanged subsequent frames.
     pass.setReducedMotion(true);
+    const writesBeforeFrozen = capture.writeCalls.length;
     pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 100.5 }));
-    const paramsA = capture.writeCalls[capture.writeCalls.length - 2]?.floats;
-    pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 999.75 }));
-    const paramsB = capture.writeCalls[capture.writeCalls.length - 2]?.floats;
+    expect(capture.writeCalls.length).toBe(writesBeforeFrozen + 1);
+    const paramsA = capture.writeCalls[capture.writeCalls.length - 1]?.floats;
     expect(paramsA?.[0]).toBe(Math.fround(THERMAL_EAGLES_FROZEN_TIME_S));
-    expect(paramsB?.[0]).toBe(Math.fround(THERMAL_EAGLES_FROZEN_TIME_S));
     expect(paramsA?.[2]).toBe(Math.fround(THERMAL_EAGLES_HDR_CAP));
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
 
+    const writesAfterFrozenA = capture.writeCalls.length;
+    pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 999.75 }));
+    expect(capture.writeCalls.length).toBe(writesAfterFrozenA);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
+    // Coalesces cleanly with hasReadOnlyDepth: true even without standalone views.
+    pass.encode(
+      makeFrameCtx(capture, ring, {
+        sharedColorPass: true,
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        colorView: null,
+        depthView: null,
+        timeS: 999.75,
+      }),
+    );
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
+    // Missing standalone views skip BEFORE packing or writeBuffer (0 writes, 0 draws).
+    const writesBeforeMissing = capture.writeCalls.length;
+    pass.encode(
+      makeFrameCtx(capture, ring, {
+        sharedColorPass: false,
+        colorView: null,
+        depthView: null,
+        timeS: 1234.5,
+      }),
+    );
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(capture.writeCalls.length).toBe(writesBeforeMissing);
+
+    expect(deviceHasShaderF16(capture.device)).toBe(true);
+    expect(pass.stats.lastUsedF16).toBe(true);
     pass.destroy();
+    expect(pass.stats.lastUsedF16).toBe(false);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
   });
 
   it('meets warm-frame CPU pack budget (< 0.15 ms/frame target, 10x CI guard)', async () => {

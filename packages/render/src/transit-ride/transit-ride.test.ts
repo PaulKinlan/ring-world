@@ -1,9 +1,11 @@
 // Unit tests for render-transit-ride uniform packing, WCAG clamp, dynres viewport, and lifecycle.
+import { fromAbsS, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   buildTransitRideShaderWgsl,
+  createTransitRidePass,
   flag,
   TRANSIT_RIDE_HDR_CAP,
   TRANSIT_RIDE_PASS_ORDER,
@@ -14,11 +16,13 @@ import {
 import {
   computeTransitRideUniformsInto,
   createTransitRidePackResult,
+  isTransitRidePosInOneillWindow,
   TRANSIT_REDUCED_MOTION_HZ,
   TRANSIT_RIDE_FLAG,
   TRANSIT_RIDE_UNIFORM_FLOATS,
   TRANSIT_WCAG_MAX_FLICKER_HZ,
   type TransitRideInput,
+  transitRideOneillBandPairCount,
 } from './types.ts';
 
 function stubWebGpuGlobals(): void {
@@ -581,5 +585,238 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
 
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+  });
+
+  it('initializes without WebGPU globals and guards invalid standalone encoders before writeBuffer', async () => {
+    vi.unstubAllGlobals();
+    const { device, raw } = makeMockDevice({ hasF16: false });
+    const pass = new TransitRidePass();
+    await pass.init(device, debugRing());
+    pass.setRideTelemetry(sampleRide());
+
+    const baseCtx = {
+      frame: 1,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring: debugRing(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    expect(raw.queue.writeBuffer).not.toHaveBeenCalled();
+
+    const draw = vi.fn();
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: {
+        encoder: {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw,
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    expect(raw.queue.writeBuffer).toHaveBeenCalledTimes(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(draw).toHaveBeenCalledWith(3);
+    pass.destroy();
+  });
+
+  it('enforces NaN-safe f32 HDR cap, depthTex bounds clamp, defaulted Option B 3L+3W helpers, tracked pipelines & 0-byte reducedMotion upload skip', async () => {
+    expect(TRANSIT_RIDE_HDR_CAP).toBe(0.42);
+    for (const src of [TRANSIT_RIDE_SHADER_WGSL, TRANSIT_RIDE_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn clampTransitRideHdr(rgb: vec3<f32>) -> vec3<f32>');
+      expect(src).toContain('vec3<f32>(1e20)');
+      expect(src).toContain('textureDimensions(depthTex, 0)');
+      expect(src).toContain('0.0, 64.0');
+      const codeOnly = src.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+      expect(codeOnly).not.toMatch(/\bpow\s*\(/);
+      expect(codeOnly).not.toMatch(/\b(dFdx|dFdy|dpdx|dpdy|fwidth)\s*\(/);
+    }
+
+    const base = debugRing();
+    const defaultedOptionB: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+      radiusM: 3260,
+    };
+    const nanOptionB = { ...defaultedOptionB, bands: Number.NaN } as unknown as RingSpec;
+    const optionA: RingSpec = { ...defaultedOptionB, bands: 1 };
+
+    expect(transitRideOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(transitRideOneillBandPairCount(nanOptionB)).toBe(3);
+    expect(transitRideOneillBandPairCount(optionA)).toBe(0);
+    expect(transitRideOneillBandPairCount(base)).toBe(0);
+
+    const landPos = fromAbsS(1600, defaultedOptionB.circumferenceM, 0, 10);
+    const windowPos = fromAbsS(5120, defaultedOptionB.circumferenceM, 0, 10);
+    const wrappedWindowPos = { ts0: 1, s: 5120 - TILE_BASE_M, u: 0, h: 10 };
+    const seamPos = fromAbsS(3400, defaultedOptionB.circumferenceM, 0, 10);
+
+    expect(isTransitRidePosInOneillWindow(defaultedOptionB, landPos)).toBe(false);
+    expect(isTransitRidePosInOneillWindow(defaultedOptionB, windowPos)).toBe(true);
+    expect(isTransitRidePosInOneillWindow(defaultedOptionB, wrappedWindowPos)).toBe(true);
+    expect(isTransitRidePosInOneillWindow(defaultedOptionB, seamPos)).toBe(true);
+    expect(isTransitRidePosInOneillWindow(optionA, windowPos)).toBe(false);
+
+    // Named factory options + usingF16 / lastUsedF16 reset + waitForPendingPipelines + 0-byte reducedMotion upload skip.
+    const { device, raw } = makeMockDevice({ hasF16: true });
+    const pass = createTransitRidePass({ reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    await pass.init(device, defaultedOptionB);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+
+    pass.setRideTelemetry(sampleRide({ isRimExpress: false }));
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const ctx = {
+      frame: 1,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring: defaultedOptionB,
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(ctx);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(raw.queue.writeBuffer).toHaveBeenCalledTimes(1);
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    // Second frame with advancing timeS under reducedMotion === true uploads 0 bytes!
+    pass.encode({ ...ctx, timeS: 95 } as unknown as HifiFrameContext);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(raw.queue.writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Turning reducedMotion off immediately resumes uniform upload.
+    pass.setReducedMotion(false);
+    pass.encode({ ...ctx, timeS: 96 } as unknown as HifiFrameContext);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(raw.queue.writeBuffer).toHaveBeenCalledTimes(2);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+  });
+
+  it('ignores stale-generation specialized pipeline .finally() across destroy() -> init()', async () => {
+    const { device, raw } = makeMockDevice();
+    let specWave = 0;
+    let releaseGen1!: () => void;
+    let releaseGen2!: () => void;
+    const gen1Gate = new Promise<void>((resolve) => {
+      releaseGen1 = resolve;
+    });
+    const gen2Gate = new Promise<void>((resolve) => {
+      releaseGen2 = resolve;
+    });
+    let gen1Calls = 0;
+    let gen2Calls = 0;
+
+    (raw as unknown as Record<string, unknown>).createRenderPipelineAsync = vi.fn(
+      async (desc: GPURenderPipelineDescriptor) => {
+        if (desc.fragment?.constants) {
+          if (specWave === 1) {
+            gen1Calls++;
+            await gen1Gate;
+            return { label: 'stale-gen1' } as unknown as GPURenderPipeline;
+          }
+          gen2Calls++;
+          await gen2Gate;
+          return { label: 'fresh-gen2' } as unknown as GPURenderPipeline;
+        }
+        return { label: 'base' } as unknown as GPURenderPipeline;
+      },
+    );
+
+    const pass = new TransitRidePass();
+    await pass.init(device, debugRing());
+    pass.setRideTelemetry(sampleRide({ isRimExpress: false }));
+
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const ctx = {
+      frame: 1,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring: debugRing(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+    } as unknown as HifiFrameContext;
+
+    // Gen 1 triggers specialized warmup (pending === 1).
+    specWave = 1;
+    pass.encode(ctx);
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    expect(gen1Calls).toBeGreaterThan(0);
+
+    // Device lost / destroy() -> init() starts Gen 2 while Gen 1 promise is still in flight.
+    pass.destroy();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    await pass.init(device, debugRing());
+    specWave = 2;
+    pass.encode(ctx);
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    expect(gen2Calls).toBeGreaterThan(0);
+
+    let gen2Done = false;
+    const waitGen2 = pass.waitForPendingPipelines().then(() => {
+      gen2Done = true;
+    });
+
+    // Settling the stale Gen 1 warmup MUST NOT decrement Gen 2's pending count or wake waitGen2!
+    releaseGen1();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    expect(gen2Done).toBe(false);
+
+    // Settling Gen 2 completes the waiter cleanly.
+    releaseGen2();
+    await waitGen2;
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(gen2Done).toBe(true);
+    pass.destroy();
   });
 });

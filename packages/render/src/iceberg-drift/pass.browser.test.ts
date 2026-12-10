@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createIcebergDriftPass, flag, ICEBERG_DRIFT_PASS_ORDER } from './pass.ts';
 
 function rgbTotals(rgba: Uint8Array): {
@@ -72,7 +73,7 @@ describe('IcebergDriftPass (WebGPU, ?flags=iceberg-drift)', () => {
   });
 
   it('renders sculpted tabular icebergs & aquamarine underwater shelves on Metal 3, freezes under reducedMotion, excludes O’Neill Option B windows, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'iceberg-drift', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'iceberg-drift')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'iceberg-drift')).toBe(true);
     expect(ICEBERG_DRIFT_PASS_ORDER).toBe(PASS_ORDER.water + 7);
@@ -170,6 +171,7 @@ describe('IcebergDriftPass (WebGPU, ?flags=iceberg-drift)', () => {
     const frozenB = await captureFrame(r);
     expect(rgbTotals(frozenA.rgba).lit).toBeGreaterThan(100);
     expect(diffRgbPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 5. O'Neill Option B cylinder (ends === 'caps', bands === 3): strictly 0 icebergs inside Window Strip 1

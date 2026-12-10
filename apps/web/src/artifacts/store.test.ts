@@ -1,10 +1,17 @@
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { type ArtifactSnapshot, RingArtifactLog } from '@arcward/sim';
 import { describe, expect, it, vi } from 'vitest';
-import { buildArtifactPermalink, parseArtifactPermalinkParam } from './permalink.ts';
+import {
+  buildArtifactPermalink,
+  formatChimeLabel,
+  MAX_ARTIFACT_SEARCH_LENGTH,
+  parseArtifactPermalinkParam,
+} from './permalink.ts';
+import { sanitizeArtifactRenderItems } from './render-bridge.ts';
 import {
   artifactFileNameForRingKey,
   createArtifactStore,
+  MAX_ARTIFACT_SNAPSHOT_BYTES,
   type OpfsDirectoryHandleLike,
   type OpfsFileHandleLike,
 } from './store.ts';
@@ -313,5 +320,103 @@ describe('apps/web/artifacts/store & permalink (#194)', () => {
     expect(await store.load(key, 0)).toBeNull();
     expect(await store.load(key, Number.NaN)).toBeNull();
     store.dispose();
+  });
+
+  it('rejects oversized OPFS payloads, preserves /w/ permalinks, blocks unsafe origins, and isolates prototype keys in render-bridge', async () => {
+    const opfs = makeMockOpfs();
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const key = ringKey(spec);
+    opfs.files.set(artifactFileNameForRingKey(key), 'x'.repeat(MAX_ARTIFACT_SNAPSHOT_BYTES + 32));
+    const rejected: string[] = [];
+    const store = createArtifactStore({
+      debounceMs: 0,
+      getOpfsRoot: opfs.getRoot,
+      indexedDB: null,
+      eventTarget: null,
+      onRejected: (_rk, info) => rejected.push(info.reason),
+    });
+
+    expect(await store.load(key, spec.circumferenceM)).toBeNull();
+    expect(rejected).toEqual(['parse-error']);
+    expect(() => store.save(null as unknown as ArtifactSnapshot)).not.toThrow();
+    store.dispose();
+
+    const sharedUrl = buildArtifactPermalink(
+      spec,
+      { kind: 'chime', pos: { ts0: 10, s: 12, u: 0, h: 2 }, scale: 'lydian', material: 'glass' },
+      { origin: 'https://arcward.app/', shared: true },
+    );
+    expect(sharedUrl).toMatch(/^https:\/\/arcward\.app\/w\/amber-reach\//);
+
+    for (const badOrigin of [
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'ftp://evil.example',
+      'null',
+    ]) {
+      const safe = buildArtifactPermalink(
+        spec,
+        { kind: 'chime', pos: { ts0: 10, s: 12, u: 0, h: 2 }, scale: 'lydian', material: 'glass' },
+        { origin: badOrigin },
+      );
+      expect(safe).toMatch(/^\/r\/amber-reach\//);
+      expect(safe).not.toContain('javascript:');
+      expect(safe).not.toContain('file:');
+      expect(safe).not.toContain('ftp:');
+    }
+
+    expect(
+      formatChimeLabel('toString' as unknown as 'pentatonic', 'constructor' as unknown as 'brass'),
+    ).toBe('Pentatonic · Brass Chime');
+
+    expect(
+      parseArtifactPermalinkParam(
+        `?artifact=chime.lydian.glass&pad=${'a'.repeat(MAX_ARTIFACT_SEARCH_LENGTH)}`,
+      ),
+    ).toBeNull();
+    expect(parseArtifactPermalinkParam(null as unknown as string)).toBeNull();
+
+    // Render bridge rejects prototype-inherited kind & pos coordinates and caps id length
+    const protoItem = Object.create({
+      kind: 'chime',
+      pos: { ts0: 1, s: 2, u: 3, h: 4 },
+    });
+    const protoPosItem = {
+      kind: 'chime',
+      pos: Object.create({ ts0: 1, s: 2, u: 3, h: 4 }),
+    };
+    const longIdItem = {
+      id: 'x'.repeat(120),
+      kind: 'chime',
+      pos: { ts0: 1, s: 2, u: 3, h: 4 },
+    };
+    const cleaned = sanitizeArtifactRenderItems([protoItem, protoPosItem, longIdItem]);
+    expect(cleaned).toHaveLength(1);
+    expect(cleaned[0]?.id?.length).toBe(64);
+
+    // Control-char origin rejection, nullish buildArtifactPermalink opts, non-string artifactFileNameForRingKey & nullish store opts.
+    const ctrlOrigin = buildArtifactPermalink(
+      spec,
+      { kind: 'chime', pos: { ts0: 10, s: 12, u: 0, h: 2 }, scale: 'lydian', material: 'glass' },
+      { origin: 'https://arcward.app\x07' },
+    );
+    expect(ctrlOrigin).toMatch(/^\/r\/amber-reach\//);
+    expect(
+      buildArtifactPermalink(
+        spec,
+        { kind: 'chime', pos: { ts0: 10, s: 12, u: 0, h: 2 }, scale: 'lydian', material: 'glass' },
+        null as unknown as Parameters<typeof buildArtifactPermalink>[2],
+      ),
+    ).toMatch(/^\/r\/amber-reach\//);
+    expect(
+      artifactFileNameForRingKey(
+        null as unknown as Parameters<typeof artifactFileNameForRingKey>[0],
+      ),
+    ).toMatch(/^[0-9a-f]{16}\.json$/);
+    const nullOptsStore = createArtifactStore(
+      null as unknown as Parameters<typeof createArtifactStore>[0],
+    );
+    expect(() => nullOptsStore.save([] as unknown as ArtifactSnapshot)).not.toThrow();
+    nullOptsStore.dispose();
   });
 });

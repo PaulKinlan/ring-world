@@ -5,8 +5,20 @@ export {
   createThermalSample,
   evaluateTerminatorThermal,
   evaluateThermalField,
+  isThermalPosInOneillWindow,
+  MAX_THERMAL_OPTION_B_PAIRS,
+  resolveThermalOptionBBandPairs,
+  resolveThermalOptionBLandNudgeDir,
+  THERMAL_OPTION_B_WINDOW_MARGIN_FRAC,
+  wrapThermalAbsS,
+  wrapThermalDeltaS,
 } from './field.ts';
-export { createGliderState, stepThermalGlide } from './glide.ts';
+export {
+  createGliderState,
+  GLIDER_OPTION_B_WINDOW_FLOOR_M,
+  GLIDER_OPTION_B_WINDOW_NUDGE_MPS2,
+  stepThermalGlide,
+} from './glide.ts';
 export {
   getGliderState,
   getThermalState,

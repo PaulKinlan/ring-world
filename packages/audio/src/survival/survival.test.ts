@@ -1,5 +1,5 @@
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startSurvivalAudio } from './start.ts';
 import {
   BUDGET_SURVIVAL_AUDIO_BLOCK_MS,
@@ -20,6 +20,9 @@ function peakAbs(buf: Float32Array): number {
 }
 
 describe('@arcward/audio survival voice & handle', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it('sanitizes/clamps parameters and formats WCAG directional cues cleanly', () => {
     const p = sanitizeSurvivalAudioParams({
       airDensity: Number.NaN,
@@ -89,10 +92,11 @@ describe('@arcward/audio survival voice & handle', () => {
     monoVoice.render(L, R, 9999, emptySurvivalAudioParams());
   });
 
-  it('stays dormant with 0 nodes when active=false and preserves targetVolume across setActive toggles', () => {
+  it('stays dormant with 0 nodes when active=false and preserves targetVolume across smooth setActive toggles', () => {
     const addModule = vi.fn(async () => {});
+    const setTargetAtTime = vi.fn();
     const createGain = vi.fn(() => ({
-      gain: { value: 1, setTargetAtTime: vi.fn() },
+      gain: { value: 1, setTargetAtTime },
       connect: vi.fn(),
       disconnect: vi.fn(),
     }));
@@ -110,15 +114,15 @@ describe('@arcward/audio survival voice & handle', () => {
     expect(createGain).not.toHaveBeenCalled();
     expect(addModule).not.toHaveBeenCalled();
 
-    // Activate -> builds GainNode at configured volume 0.72 -> mute -> restore keeps 0.72!
+    // Activate -> builds GainNode at configured volume 0.72 -> smooth mute -> smooth restore keeps 0.72!
     handle.setActive(true);
     expect(handle.active).toBe(true);
     expect(handle.output).not.toBeNull();
     expect(handle.output?.gain.value).toBeCloseTo(0.72, 5);
     handle.setActive(false);
-    expect(handle.output?.gain.value).toBe(0);
+    expect(setTargetAtTime).toHaveBeenLastCalledWith(0, 0, 0.02);
     handle.setActive(true);
-    expect(handle.output?.gain.value).toBeCloseTo(0.72, 5);
+    expect(setTargetAtTime).toHaveBeenLastCalledWith(0.72, 0, 0.02);
     handle.stop();
   });
 
@@ -279,6 +283,91 @@ describe('@arcward/audio survival voice & handle', () => {
       expect(gainConnect).toHaveBeenCalledWith(customBus);
       expect(gainConnect).not.toHaveBeenCalledWith(ctx.destination);
       handle.stop();
+    } finally {
+      g.AudioWorkletNode = origNode;
+    }
+  });
+
+  it('guards nullish opts, closed contexts, malformed port replies, click-free cancelAndHoldAtTime & negative currentTime, and throwing obs', async () => {
+    const { obs } = await import('@arcward/obs');
+    const g = globalThis as { AudioWorkletNode?: unknown };
+    const origNode = g.AudioWorkletNode;
+    let lastNode: {
+      port: {
+        onmessage: ((ev: unknown) => void) | null;
+        postMessage: ReturnType<typeof vi.fn>;
+        close: ReturnType<typeof vi.fn>;
+      };
+    } | null = null;
+    let nodesCreated = 0;
+    g.AudioWorkletNode = class {
+      port = {
+        onmessage: null as ((ev: unknown) => void) | null,
+        postMessage: vi.fn(),
+        close: vi.fn(),
+      };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        nodesCreated++;
+        lastNode = this;
+      }
+    };
+
+    try {
+      // 1. Closed context short-circuits without allocating GainNode or AudioWorkletNode.
+      const createGainClosed = vi.fn();
+      const closedCtx = {
+        state: 'closed',
+        sampleRate: 48_000,
+        currentTime: 0,
+        destination: {},
+        createGain: createGainClosed,
+        audioWorklet: { addModule: vi.fn() },
+      } as unknown as BaseAudioContext;
+      const closedHandle = startSurvivalAudio(closedCtx, null);
+      await closedHandle.ready;
+      expect(createGainClosed).not.toHaveBeenCalled();
+      expect(nodesCreated).toBe(0);
+      expect(closedHandle.active).toBe(false);
+
+      // 2. Active context with nullish opts, negative currentTime, cancelAndHoldAtTime,
+      //    malformed port replies, and throwing obs callbacks stays completely crash-free.
+      const cancelAndHoldAtTime = vi.fn();
+      const setTargetAtTime = vi.fn();
+      const ctx = {
+        state: 'running',
+        sampleRate: 48_000,
+        currentTime: -6,
+        destination: {},
+        createGain: () => ({
+          gain: { value: 0.55, cancelAndHoldAtTime, setTargetAtTime },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+        audioWorklet: { addModule: vi.fn(async () => {}) },
+      } as unknown as BaseAudioContext;
+
+      vi.spyOn(obs, 'event').mockImplementation(() => {
+        throw new Error('obs event down');
+      });
+      vi.spyOn(obs, 'error').mockImplementation(() => {
+        throw new Error('obs error down');
+      });
+
+      const handle = startSurvivalAudio(ctx, null);
+      await handle.ready;
+      expect(nodesCreated).toBe(1);
+
+      handle.setVolume(0.8);
+      expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+      expect(setTargetAtTime).toHaveBeenCalledWith(0.8, 0, 0.05);
+
+      expect(() => lastNode?.port.onmessage?.(null)).not.toThrow();
+      expect(() => lastNode?.port.onmessage?.({ data: null })).not.toThrow();
+      expect(() => lastNode?.port.onmessage?.({ data: { id: 'bad' } })).not.toThrow();
+      expect(() => handle.stop()).not.toThrow();
     } finally {
       g.AudioWorkletNode = origNode;
     }

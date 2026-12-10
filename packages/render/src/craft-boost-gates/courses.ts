@@ -8,8 +8,84 @@ import {
   PASS_ORDER,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { cylinderCamRelPos } from '../wgsl/index.ts';
+
+const BOOST_GATES_ONEILL_SEAM_MARGIN = 0.015;
+const BOOST_GATES_MAX_BAND_PAIRS = 12;
+
+/**
+ * Resolves the number of alternating `(land + window)` strip pairs on an O'Neill cylinder:
+ * - `0` for open rings (`ends !== 'caps'`) or explicit Option A (`bands < 2`)
+ * - even `bands >= 2` -> `bands / 2`, odd `bands >= 3` -> `bands` (clamped to `[1, 12]`)
+ * - omitted or non-finite `bands` on `ends === 'caps'` + case-insensitive `'oneill-banded-v1'` -> `3` (`3L+3W`).
+ */
+export function boostGatesOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const raw = 'bands' in ring ? ring.bands : undefined;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const n = Math.floor(raw);
+    if (n < 2) return 0;
+    const pairs = n % 2 === 0 ? n / 2 : n;
+    return Math.min(BOOST_GATES_MAX_BAND_PAIRS, Math.max(1, pairs));
+  }
+  const gen = 'generator' in ring && typeof ring.generator === 'string' ? ring.generator : '';
+  return gen.trim().toLowerCase() === 'oneill-banded-v1' ? 3 : 0;
+}
+
+function wrapBoostGateAbsS(pos: Readonly<RingPos>, circM: number): number {
+  const direct = absS(pos);
+  if (Number.isFinite(direct)) return floorMod(direct, circM);
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesPerCirc = circM / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0) {
+    return floorMod(floorMod(ts0, tilesPerCirc) * TILE_BASE_M + s, circM);
+  }
+  return floorMod(s, circM);
+}
+
+/**
+ * Returns `true` when `pos` falls over an O'Neill Option B glass skylight bay (including a `0.015`
+ * strip-phase seam margin) on either explicit or defaulted `oneill-banded-v1` capped cylinders.
+ */
+export function isBoostGatePosInOneillWindow(
+  ring: Readonly<RingSpec> | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  if (!ring || !pos) return false;
+  const pairs = boostGatesOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circM =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
+  if (circM <= 0) return false;
+  const sNorm = wrapBoostGateAbsS(pos, circM) / circM;
+  const p = floorMod(floorMod(sNorm, 1) * pairs, 1);
+  return p >= 0.5 - BOOST_GATES_ONEILL_SEAM_MARGIN || p < BOOST_GATES_ONEILL_SEAM_MARGIN;
+}
+
+function snapBoostGateSToLandStrip(sM: number, circM: number, pairs: number): number {
+  if (pairs <= 0 || !(circM > 0)) return floorMod(sM, circM);
+  const sWrapped = floorMod(sM, circM);
+  const pairLenM = circM / pairs;
+  const pairIdx = Math.floor(sWrapped / pairLenM);
+  const localP = floorMod((sWrapped / circM) * pairs, 1);
+  if (localP >= BOOST_GATES_ONEILL_SEAM_MARGIN && localP < 0.5 - BOOST_GATES_ONEILL_SEAM_MARGIN) {
+    return sWrapped;
+  }
+  const safeLocal =
+    localP < BOOST_GATES_ONEILL_SEAM_MARGIN
+      ? BOOST_GATES_ONEILL_SEAM_MARGIN + 0.02
+      : 0.04 + 0.42 * floorMod(localP - 0.5, 0.5) * 2;
+  return floorMod((pairIdx + safeLocal) * pairLenM, circM);
+}
 
 /** Canonical URL flag gating airborne boost gates (`?flags=craft-boost-gates`). */
 export const CRAFT_BOOST_GATES_FLAG = 'craft-boost-gates';
@@ -144,11 +220,15 @@ export function generateValleyBoostCourse(
   const rawH: number[] = [];
   const rawR: number[] = [];
 
+  const bandPairs = boostGatesOneillBandPairCount(spec);
   let cursorS = safeOriginS + 140;
   for (let i = 0; i < count; i++) {
     const stepS = 165 + nextCourseRand01(prng) * 115;
     if (i > 0) cursorS += stepS;
-    const sWrapped = floorMod(cursorS, circM);
+    const sWrapped =
+      bandPairs > 0
+        ? snapBoostGateSToLandStrip(cursorS, circM, bandPairs)
+        : floorMod(cursorS, circM);
     const wavePhase = ((i + 0.5) / count) * Math.PI * 2.5;
     const uOffset =
       slalomDir * Math.sin(wavePhase) * slalomAmp + (nextCourseRand01(prng) - 0.5) * 90;
@@ -286,10 +366,12 @@ export function packBoostGatesInto(
   const camH = Number.isFinite(camPos.h) ? camPos.h : 0;
   const camU = Number.isFinite(camPos.u) ? camPos.u : 0;
 
+  const bandPairs = boostGatesOneillBandPairCount(ring);
   let count = 0;
   for (let i = 0; i < gates.length && count < MAX_VISIBLE_GATES; i++) {
     const g = gates[i];
     if (!g?.pos) continue;
+    if (bandPairs > 0 && isBoostGatePosInOneillWindow(ring, g.pos)) continue;
     const ds = deltaPosS(camPos, g.pos, circM);
     const gateU = Number.isFinite(g.pos.u) ? g.pos.u : 0;
     const du = gateU - camU;
@@ -344,7 +426,8 @@ export function packBoostGatesInto(
   const sinY = Math.sin(safeYaw);
   const cosP = Math.cos(safePitch);
   const sinP = Math.sin(safePitch);
-  writeNormBasis(-sinY, cosY, 0, 0, 1, 0, outUniforms, 0, safeTime);
+  const animTimeS = reducedMotion ? 0 : safeTime;
+  writeNormBasis(-sinY, cosY, 0, 0, 1, 0, outUniforms, 0, animTimeS);
   writeNormBasis(-sinP * cosY, -sinP * sinY, cosP, 0, 0, 1, outUniforms, 4, reducedMotion ? 1 : 0);
   writeNormBasis(
     sunDirLocal?.[0] ?? 0,

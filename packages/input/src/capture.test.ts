@@ -266,4 +266,231 @@ describe('startInput defensive guards', () => {
     expect(env.doc.listeners.get('pointerlockchange')?.size ?? 0).toBe(0);
     expect(env.target.style?.touchAction).toBe('auto');
   });
+
+  it('cancels active mouse drag-look and touch gestures immediately when a modal opens without a keydown', () => {
+    const env = makeStubEnv();
+    const buf = new ArrayBuffer(INPUT_SNAPSHOT_BYTES);
+    const views = snapshotViews(buf);
+    const snap = emptyInputState();
+    const handle = startInput(env.target as unknown as HTMLElement, buf, {
+      bindings: defaultBindings,
+      gamepad: false,
+    });
+
+    // Start mouse drag-look and verify look accumulates.
+    env.target.emit('pointerdown', {
+      pointerId: 11,
+      pointerType: 'mouse',
+      isPrimary: true,
+      button: 0,
+      clientX: 100,
+      clientY: 100,
+      target: env.target,
+    });
+    env.win.emit('pointermove', {
+      pointerId: 11,
+      pointerType: 'mouse',
+      clientX: 125,
+      clientY: 100,
+      timeStamp: 10,
+    });
+    expect(handle.isLooking()).toBe(true);
+    expect(readInput(views, snap)).toBe(true);
+    const lookBeforeModal = snap.lookAccumX;
+    expect(lookBeforeModal).toBeGreaterThan(0);
+
+    // Modal opens with NO keydown: next pointermove must cancel drag without moving camera.
+    env.setModalOpen(true);
+    env.win.emit('pointermove', {
+      pointerId: 11,
+      pointerType: 'mouse',
+      clientX: 200,
+      clientY: 100,
+      timeStamp: 20,
+    });
+    expect(handle.isLooking()).toBe(false);
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.lookAccumX).toBe(lookBeforeModal);
+
+    // Close modal, start left touch move + right touch look, then open modal mid-touch.
+    env.setModalOpen(false);
+    env.target.emit('pointerdown', {
+      pointerId: 21,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 300,
+      target: env.target,
+    });
+    env.win.emit('pointermove', {
+      pointerId: 21,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 240,
+      timeStamp: 30,
+    });
+    env.target.emit('pointerdown', {
+      pointerId: 22,
+      pointerType: 'touch',
+      clientX: 600,
+      clientY: 300,
+      target: env.target,
+    });
+    expect(handle.isLooking()).toBe(true);
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.moveY).toBeGreaterThan(0);
+
+    env.setModalOpen(true);
+    env.win.emit('pointermove', {
+      pointerId: 21,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 200,
+      timeStamp: 40,
+    });
+    env.win.emit('pointermove', {
+      pointerId: 22,
+      pointerType: 'touch',
+      clientX: 650,
+      clientY: 300,
+      timeStamp: 45,
+    });
+    expect(handle.isLooking()).toBe(false);
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.moveY).toBe(0);
+    expect(snap.lookAccumX).toBe(lookBeforeModal);
+
+    handle.stop();
+  });
+
+  it('guards non-buffer inputs, missing navigator, null opts, and prototype virtual action names', () => {
+    const env = makeStubEnv();
+    expect(() =>
+      startInput(env.target as unknown as HTMLElement, null as unknown as ArrayBuffer, {
+        bindings: defaultBindings,
+      }),
+    ).toThrow(RangeError);
+
+    (env.win as { navigator?: unknown }).navigator = undefined;
+    const buf = new ArrayBuffer(INPUT_SNAPSHOT_BYTES);
+    const handle = startInput(
+      env.target as unknown as HTMLElement,
+      buf,
+      null as unknown as { bindings: typeof defaultBindings },
+    );
+    expect(() => handle.pollGamepads(10)).not.toThrow();
+    expect(() => handle.setVirtualAction('toString' as never, true, 20)).not.toThrow();
+    expect(() => handle.setVirtualAction('constructor' as never, false, 30)).not.toThrow();
+    handle.stop();
+  });
+
+  it('ignores legacy WebKit IME keyCode 229, isolates throwing onPublish/rAF/DOM hooks, and bounds gamepad arrays', () => {
+    const env = makeStubEnv();
+    let publishCalls = 0;
+    const buf = new ArrayBuffer(INPUT_SNAPSHOT_BYTES);
+    const views = snapshotViews(buf);
+    const snap = emptyInputState();
+
+    expect(() =>
+      startInput(null as unknown as HTMLElement, buf, { bindings: defaultBindings }),
+    ).toThrow(TypeError);
+
+    env.win.requestAnimationFrame = () => {
+      throw new Error('detached frame');
+    };
+    env.win.cancelAnimationFrame = () => {
+      throw new Error('cancel failed');
+    };
+    (env.doc as { querySelector: unknown }).querySelector = () => {
+      throw new Error('querySelector unavailable');
+    };
+    env.target.getBoundingClientRect = () => {
+      throw new Error('rect failed');
+    };
+
+    const handle = startInput(env.target as unknown as HTMLElement, buf, {
+      bindings: defaultBindings,
+      onPublish: () => {
+        publishCalls++;
+        throw new Error('detached worker port');
+      },
+      gamepad: {
+        autoPoll: true,
+        getGamepads: () =>
+          ({
+            length: 1_000_000,
+            0: {
+              connected: true,
+              mapping: 'standard',
+              buttons: { length: 1_000_000, 0: { pressed: true, value: 1 } },
+              axes: { length: 4, 0: 0.5, 1: -1, 2: 0, 3: 0 },
+            },
+          }) as unknown as ArrayLike<Gamepad | null>,
+      },
+    });
+
+    // Initial publish threw, yet handle was still returned cleanly without leaking.
+    expect(publishCalls).toBe(1);
+
+    // Non-function listeners are ignored safely.
+    const unsubLook = handle.onLookingChange(
+      null as unknown as Parameters<typeof handle.onLookingChange>[0],
+    );
+    const unsubStick = handle.onTouchStick(
+      null as unknown as Parameters<typeof handle.onTouchStick>[0],
+    );
+    expect(() => unsubLook()).not.toThrow();
+    expect(() => unsubStick()).not.toThrow();
+
+    // Legacy Safari/WebKit IME keyCode 229 must not move or call preventDefault.
+    const ime = env.win.emit('keydown', {
+      code: 'KeyW',
+      key: 'Process',
+      isComposing: false,
+      keyCode: 229,
+      timeStamp: 10,
+    });
+    expect(ime.defaultPrevented).toBe(false);
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.moveY).toBe(0);
+
+    // Throwing composedPath / getAttribute on event target must not crash keydown.
+    const hostileTarget = {
+      tagName: 'DIV',
+      isContentEditable: false,
+      getAttribute: () => {
+        throw new Error('hostile attr');
+      },
+    };
+    expect(() =>
+      env.win.emit('keydown', {
+        code: 'KeyW',
+        key: 'w',
+        target: hostileTarget,
+        composedPath: () => {
+          throw new Error('hostile composedPath');
+        },
+        timeStamp: 15,
+      }),
+    ).not.toThrow();
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.moveY).toBe(1);
+
+    // Touch pointerdown with throwing getBoundingClientRect falls back cleanly.
+    expect(() =>
+      env.target.emit('pointerdown', {
+        pointerId: 42,
+        pointerType: 'touch',
+        clientX: 10,
+        clientY: 20,
+        target: env.target,
+      }),
+    ).not.toThrow();
+
+    // Infinite-length gamepad array is bounded and polled without hanging.
+    expect(() => handle.pollGamepads(50)).not.toThrow();
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.moveX).toBeGreaterThan(0);
+
+    expect(() => handle.stop()).not.toThrow();
+  });
 });

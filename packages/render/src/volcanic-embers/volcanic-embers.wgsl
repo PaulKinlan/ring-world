@@ -38,12 +38,63 @@ struct VOut {
   @location(1) emberMeta: vevec4,
 };
 
+fn veFiniteF32(v: f32) -> bool {
+  return v > -1.0e30 && v < 1.0e30;
+}
+
+fn veFiniteVec3(v: vec3<f32>) -> bool {
+  return veFiniteF32(v.x) && veFiniteF32(v.y) && veFiniteF32(v.z);
+}
+
+fn veFiniteVec4(v: vec4<f32>) -> bool {
+  return veFiniteF32(v.x) && veFiniteF32(v.y) && veFiniteF32(v.z) && veFiniteF32(v.w);
+}
+
+fn veSafeF16Scalar(v: f32) -> vef16 {
+  return vef16(clamp(select(0.0, v, veFiniteF32(v)), -60000.0, 60000.0));
+}
+
+fn clampVolcanicEmberHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.0, max(maxHdr, 0.0), veFiniteF32(maxHdr));
+  let clean = vec3<f32>(
+    select(0.0, max(rgb.x, 0.0), veFiniteF32(rgb.x)),
+    select(0.0, max(rgb.y, 0.0), veFiniteF32(rgb.y)),
+    select(0.0, max(rgb.z, 0.0), veFiniteF32(rgb.z)),
+  );
+  let peak = max(clean.x, max(clean.y, clean.z));
+  if (peak <= safeCap) {
+    return clean;
+  }
+  return clean * (safeCap / max(peak, 1e-6));
+}
+
+fn veCulledVOut() -> VOut {
+  var out: VOut;
+  out.clipPos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.localUv = vevec2(vef16(0.0), vef16(0.0));
+  out.emberMeta = vevec4(vef16(0.0), vef16(0.0), vef16(0.0), vef16(0.0));
+  return out;
+}
+
 @vertex
 fn vs(
   @builtin(vertex_index) vid: u32,
   @builtin(instance_index) iid: u32,
 ) -> VOut {
   let inst = veEmbers[iid];
+  // Strictly per-instance offscreen cull BEFORE vid corner expansion so malformed/hidden embers never stretch across clip space.
+  let instValid =
+    veFiniteVec4(inst.posRise) &&
+    veFiniteVec4(inst.style) &&
+    veFiniteVec4(ve.params) &&
+    veFiniteVec3(ve.camRight.xyz) &&
+    veFiniteVec3(ve.camUp.xyz) &&
+    inst.style.w > 0.01 &&
+    ve.params.y > 0.003 &&
+    ve.params.z > 0.001;
+  if (!instValid) {
+    return veCulledVOut();
+  }
 
   var qx: f32 = -1.0;
   var qy: f32 = -1.0;
@@ -89,8 +140,13 @@ fn vs(
 
   var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRel, 1.0);
-  out.localUv = vevec2(vef16(qx), vef16(qy));
-  out.emberMeta = vevec4(vef16(age), vef16(flicker), vef16(lifeEnv), vef16(0.0));
+  out.localUv = vevec2(veSafeF16Scalar(qx), veSafeF16Scalar(qy));
+  out.emberMeta = vevec4(
+    veSafeF16Scalar(age),
+    veSafeF16Scalar(flicker),
+    veSafeF16Scalar(lifeEnv),
+    vef16(0.0),
+  );
   return out;
 }
 
@@ -98,17 +154,17 @@ fn vs(
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let uv = vec2<f32>(in.localUv);
   let r2 = dot(uv, uv);
-  if (r2 >= 1.0) {
+  if (!(r2 >= 0.0 && r2 < 1.0)) {
     return vec4<f32>(0.0);
   }
 
-  let age = f32(in.emberMeta.x);
-  let flicker = f32(in.emberMeta.y);
-  let lifeEnv = f32(in.emberMeta.z);
+  let age = clamp(select(0.0, f32(in.emberMeta.x), veFiniteF32(f32(in.emberMeta.x))), 0.0, 1.0);
+  let flicker = clamp(select(0.0, f32(in.emberMeta.y), veFiniteF32(f32(in.emberMeta.y))), 0.0, 2.0);
+  let lifeEnv = clamp(select(0.0, f32(in.emberMeta.z), veFiniteF32(f32(in.emberMeta.z))), 0.0, 1.0);
 
   // Hot glowing pinpoint core + soft fiery halo trail.
-  let core = exp(-r2 * 12.0);
-  let halo = exp(-r2 * 3.4) * (1.0 - smoothstep(0.45, 1.0, r2));
+  let core = exp(clamp(-r2 * 12.0, -32.0, 0.0));
+  let halo = exp(clamp(-r2 * 3.4, -32.0, 0.0)) * (1.0 - smoothstep(0.45, 1.0, r2));
 
   // Blackbody cooling: young/flickering sparks glow white-gold -> molten amber -> deep crimson.
   let heat = clamp((1.0 - age * 0.85) * (0.65 + 0.45 * flicker), 0.0, 1.0);
@@ -116,12 +172,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let amber = vevec3(vef16(1.28), vef16(0.54), vef16(0.11));
   let whiteGold = vevec3(vef16(1.42), vef16(0.96), vef16(0.42));
 
-  let midCol = mix(crimson, amber, vef16(smoothstep(0.0, 0.55, heat)));
-  let hotCol = mix(midCol, whiteGold, vef16(smoothstep(0.5, 1.0, heat)));
+  let midCol = mix(crimson, amber, veSafeF16Scalar(smoothstep(0.0, 0.55, heat)));
+  let hotCol = mix(midCol, whiteGold, veSafeF16Scalar(smoothstep(0.5, 1.0, heat)));
 
-  let intensity = (core * 1.1 + halo * 0.48) * flicker * lifeEnv * ve.params.y;
-  let rawRgb = hotCol * vef16(intensity);
-  let capped = min(rawRgb, vevec3(vef16(ve.params.z)));
+  let gain = select(0.0, max(ve.params.y, 0.0), veFiniteF32(ve.params.y));
+  let intensity = (core * 1.1 + halo * 0.48) * flicker * lifeEnv * gain;
+  let capped = clampVolcanicEmberHdr(vec3<f32>(hotCol) * intensity, ve.params.z);
 
-  return vec4<f32>(vec3<f32>(capped), 0.0);
+  return vec4<f32>(capped, 0.0);
 }

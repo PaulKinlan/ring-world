@@ -30,16 +30,109 @@ struct SubsunGlitterParams {
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
+  @location(0) @interpolate(flat) subDir: vec3<f32>,
+  @location(1) @interpolate(flat) sideDir: vec3<f32>,
+  @location(2) @interpolate(flat) vertDir: vec3<f32>,
 };
+
+// Metal-3-fast-math-safe ordered-comparison HDR cap preserving golden core & icy pillar hue.
+fn clampSubsunGlitterHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.65, maxHdr, maxHdr >= 0.1 && maxHdr <= 2.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 1e20), rgb.r > 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 1e20), rgb.g > 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 1e20), rgb.b > 0.0);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > cap) {
+    return clean * (cap / max(peak, 1e-6));
+  }
+  return clean;
+}
 
 @vertex
 fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
-  let x = f32(i32(vid & 1u) * 4 - 1);
-  let y = f32(i32((vid >> 1u) & 1u) * 4 - 1);
   var out: VsOut;
-  out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.subDir = vec3<f32>(0.0, 0.0, -1.0);
+  out.sideDir = vec3<f32>(0.0, 1.0, 0.0);
+  out.vertDir = vec3<f32>(1.0, 0.0, 0.0);
+
+  let strength = sg.camUp.w;
+  let subLen2 = dot(sg.subsun.xyz, sg.subsun.xyz);
+  if (
+    !(strength > 0.0005) ||
+    !(strength <= 4.0) ||
+    !(subLen2 > 1e-8) ||
+    !(subLen2 <= 1e20)
+  ) {
+    return out;
+  }
+  let subDir = sg.subsun.xyz * inverseSqrt(subLen2);
+  let horizLen2 = dot(subDir.xy, subDir.xy);
+  let hasHoriz = horizLen2 > 1e-6 && horizLen2 <= 1e20;
+  let invHoriz = select(1.0, inverseSqrt(max(horizLen2, 1e-8)), hasHoriz);
+  let sideDir = select(
+    vec3<f32>(0.0, 1.0, 0.0),
+    vec3<f32>(-subDir.y * invHoriz, subDir.x * invHoriz, 0.0),
+    hasHoriz,
+  );
+  let rawVert = cross(subDir, sideDir);
+  let vertLen2 = dot(rawVert, rawVert);
+  let vertDir = select(
+    vec3<f32>(1.0, 0.0, 0.0),
+    rawVert * inverseSqrt(max(vertLen2, 1e-8)),
+    vertLen2 > 1e-8 && vertLen2 <= 1e20,
+  );
+
+  // Conservative 16-gon screen-space bounding triangle enclosing the cosSub >= 0.84 cone.
+  var minX: f32 = -1.0;
+  var maxX: f32 = 1.0;
+  var minY: f32 = -1.0;
+  var maxY: f32 = 1.0;
+  let tanX = max(1e-4, sg.camRight.w);
+  let tanY = max(1e-4, sg.camFwd.w);
+  let zCenter = dot(subDir, sg.camFwd.xyz);
+  if (zCenter > 0.08) {
+    var bMinX: f32 = dot(subDir, sg.camRight.xyz) / (zCenter * tanX);
+    var bMaxX: f32 = bMinX;
+    var bMinY: f32 = dot(subDir, sg.camUp.xyz) / (zCenter * tanY);
+    var bMaxY: f32 = bMinY;
+    var allFront = true;
+    let cosOuter: f32 = 0.830;
+    let sinOuter: f32 = 0.558;
+    for (var i: u32 = 0u; i < 16u; i++) {
+      let ang = f32(i) * 0.39269908; // 2pi / 16
+      let rim = subDir * cosOuter + (sideDir * cos(ang) + vertDir * sin(ang)) * sinOuter;
+      let zf = dot(rim, sg.camFwd.xyz);
+      if (zf <= 0.05) {
+        allFront = false;
+        break;
+      }
+      let nx = dot(rim, sg.camRight.xyz) / (zf * tanX);
+      let ny = dot(rim, sg.camUp.xyz) / (zf * tanY);
+      bMinX = min(bMinX, nx);
+      bMaxX = max(bMaxX, nx);
+      bMinY = min(bMinY, ny);
+      bMaxY = max(bMaxY, ny);
+    }
+    if (allFront) {
+      minX = clamp(bMinX, -1.0, 1.0);
+      maxX = clamp(bMaxX, -1.0, 1.0);
+      minY = clamp(bMinY, -1.0, 1.0);
+      maxY = clamp(bMaxY, -1.0, 1.0);
+    }
+  }
+
+  if (minX >= maxX || minY >= maxY) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  } else {
+    let x = select(minX, minX + (maxX - minX) * 2.0, (vid & 1u) != 0u);
+    let y = select(minY, minY + (maxY - minY) * 2.0, ((vid >> 1u) & 1u) != 0u);
+    out.pos = vec4<f32>(x, y, 0.0, 1.0);
+  }
+  out.subDir = subDir;
+  out.sideDir = sideDir;
+  out.vertDir = vertDir;
   return out;
 }
 
@@ -94,33 +187,37 @@ fn sgOneillLandMask(ray: vec3<f32>) -> f32 {
 
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
-  // Reconstruct unit view ray in Arcward local frame (x = +s, y = +u, z = +h).
-  let ndcX = in.uv.x * 2.0 - 1.0;
-  let ndcY = 1.0 - in.uv.y * 2.0;
+  // Reconstruct unit view ray in Arcward local frame (x = +s, y = +u, z = +h) from viewport NDC.
+  let ndcX = in.pos.x * (frame.viewport.z * 2.0) - 1.0;
+  let ndcY = 1.0 - in.pos.y * (frame.viewport.w * 2.0);
   let rawRay =
     sg.camFwd.xyz +
     sg.camRight.xyz * (ndcX * sg.camRight.w) +
     sg.camUp.xyz * (ndcY * sg.camFwd.w);
-  let ray = normalize(rawRay);
-
-  // Early-out 1: Subsun & ice-crystal mirror pillar project strictly below the horizon.
-  if (ray.z > 0.04) {
-    discard;
+  let d2 = dot(rawRay, rawRay);
+  if (!(d2 > 1e-8) || !(d2 <= 1e20)) {
+    return vec4<f32>(0.0);
   }
 
-  // Early-out 2: Tight specular subsun/pillar cone (`acos(0.84) ~ 32.8 deg`) before depth load.
-  let subDir = normalize(sg.subsun.xyz);
-  let cosSub = dot(ray, subDir);
-  if (cosSub < 0.84) {
-    discard;
+  // Early-out 1: Subsun & ice-crystal mirror pillar project strictly below the horizon (ray.z <= 0.04).
+  if (rawRay.z > 0.0 && rawRay.z * rawRay.z > 0.0016 * d2) {
+    return vec4<f32>(0.0);
   }
+
+  // Early-out 2: Tight specular subsun/pillar cone (`acos(0.84) ~ 32.8 deg`) before normalize/depth load.
+  let subDir = in.subDir;
+  let dotSub = dot(rawRay, subDir);
+  if (dotSub <= 0.0 || dotSub * dotSub < 0.7056 * d2) {
+    return vec4<f32>(0.0);
+  }
+  let ray = rawRay * inverseSqrt(d2);
 
   // Early-out 3: Analytic O'Neill Option B Land-Strip moisture check before depth load.
   var landMask: f32 = 1.0;
   if (sg.habitat.x > 0.5) {
     landMask = sgOneillLandMask(ray);
     if (landMask <= 0.005) {
-      discard;
+      return vec4<f32>(0.0);
     }
   }
 
@@ -130,17 +227,12 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let coord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), max(vec2<i32>(0), depthDims - vec2<i32>(1)));
   let sceneDepth = textureLoad(depthTex, coord, 0);
   if (sceneDepth <= 1e-6) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
-  // Orthogonal subsun basis: `sideDir` horizontal azimuth, `vertDir` along the vertical mirror pillar.
-  let horizLen = length(subDir.xy);
-  let sideDir = select(
-    vec3<f32>(0.0, 1.0, 0.0),
-    vec3<f32>(-subDir.y / horizLen, subDir.x / horizLen, 0.0),
-    horizLen > 1e-3,
-  );
-  let vertDir = normalize(cross(subDir, sideDir));
+  // Orthogonal subsun basis hoisted into vertex outputs.
+  let sideDir = in.sideDir;
+  let vertDir = in.vertDir;
 
   let dAzim = dot(ray, sideDir);
   let dElev = dot(ray, vertDir);
@@ -153,19 +245,21 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let sunElev = clamp(sg.habitat.w, 0.0, 1.0);
 
   // 1. Stretched vertical elliptical Subsun specular disc (horizontal plate crystals tilting ~2-4 deg).
-  let coreAz = dAzim / 0.038;
-  let coreEl = dElev / 0.078;
-  let coreR2 = coreAz * coreAz + coreEl * coreEl;
-  let subsunCore = 1.0 / (1.0 + coreR2 * (1.0 + coreR2 * 0.85));
+  let hdAz = sgf16(dAzim);
+  let hdEl = sgf16(dElev);
+  let coreAz = hdAz * sgf16(26.315789);
+  let coreEl = hdEl * sgf16(12.820513);
+  let coreR2 = min(sgf16(200.0), coreAz * coreAz + coreEl * coreEl);
+  let subsunCore = f32(sgf16(1.0) / (sgf16(1.0) + coreR2 * (sgf16(1.0) + coreR2 * sgf16(0.85))));
 
   // 2. Vertical plate-crystal Mirror Pillar extending above & below the subsun core.
-  let pilAz = dAzim / 0.026;
-  let pilAz2 = pilAz * pilAz;
-  let pilHoriz = 1.0 / (1.0 + pilAz2 * (1.0 + pilAz2));
-  let pilVert = (1.0 - smoothstep(0.04, 0.34, abs(dElev)));
+  let pilAz = hdAz * sgf16(38.461538);
+  let pilAz2 = min(sgf16(200.0), pilAz * pilAz);
+  let pilHoriz = sgf16(1.0) / (sgf16(1.0) + pilAz2 * (sgf16(1.0) + pilAz2));
+  let pilVert = sgf16(1.0 - smoothstep(0.04, 0.34, abs(dElev)));
   // Pillar stretches more prominently at lower solar elevations.
-  let pillarBoost = 0.38 + 0.52 * (1.0 - smoothstep(0.12, 0.65, sunElev));
-  let mirrorPillar = pilHoriz * pilVert * pilVert * pillarBoost;
+  let pillarBoost = sgf16(0.38 + 0.52 * (1.0 - smoothstep(0.12, 0.65, sunElev)));
+  let mirrorPillar = f32(pilHoriz * pilVert * pilVert * pillarBoost);
 
   // 3. Subtle glittering horizontal plate-crystal diamond sparkle (frozen exact 0-byte when t == 0).
   let glitterEnv = (1.0 - smoothstep(0.02, 0.18, abs(dAzim))) * (1.0 - smoothstep(0.05, 0.32, abs(dElev)));
@@ -185,30 +279,28 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   // Warm solar-gold specular core fading to crisp icy diamond-white pillar & glitter.
-  let starF = sgvec3(sgf16(starCol.r), sgf16(starCol.g), sgf16(starCol.b));
+  let starF = sgvec3(
+    sgf16(clamp(starCol.r, 0.0, 4.0)),
+    sgf16(clamp(starCol.g, 0.0, 4.0)),
+    sgf16(clamp(starCol.b, 0.0, 4.0)),
+  );
   let coreTint = sgvec3(sgf16(1.00), sgf16(0.95), sgf16(0.84));
   let pillarTint = sgvec3(sgf16(0.94), sgf16(0.96), sgf16(1.00));
   let glitterTint = sgvec3(sgf16(1.00), sgf16(0.98), sgf16(0.92));
 
   let horizonFade = 1.0 - smoothstep(-0.06, 0.04, ray.z);
-  let scale = sgf16(strength * landMask * horizonFade * (0.58 + 0.42 * skyLight));
-  var rgb =
+  let scale = sgf16(clamp(strength, 0.0, 2.0) * landMask * horizonFade * (0.58 + 0.42 * skyLight));
+  let rgb =
     starF *
     (coreTint * sgf16(subsunCore * 0.62) +
       pillarTint * sgf16(mirrorPillar * 0.42) +
       glitterTint * sgf16(glitter)) *
     scale;
 
-  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
-  if (peak <= 0.001) {
-    discard;
+  let clean = clampSubsunGlitterHdr(vec3<f32>(rgb), hdrCap);
+  if (max(clean.r, max(clean.g, clean.b)) <= 0.001) {
+    return vec4<f32>(0.0);
   }
 
-  // Hue-preserving WCAG-calm HDR ceiling (<= 0.65).
-  let safeCap = max(0.1, hdrCap);
-  if (peak > safeCap) {
-    rgb = rgb * sgf16(safeCap / peak);
-  }
-
-  return vec4<f32>(f32(rgb.r), f32(rgb.g), f32(rgb.b), 0.0);
+  return vec4<f32>(clean, 0.0);
 }

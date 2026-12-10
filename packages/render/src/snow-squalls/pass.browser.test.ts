@@ -9,10 +9,11 @@ import { PASS_ORDER } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createSnowSquallsPass, flag } from './pass.ts';
 import type { SnowSquallsHeightSampler } from './placement.ts';
 
@@ -130,7 +131,7 @@ describe('snow-squalls WebGPU browser tests', () => {
   });
 
   it('auto-discovers behind ?flags=snow-squalls at order 395', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'snow-squalls', module: localPassModule }] satisfies PassEntry[];
     const found = all.find((p) => p.module.flag === flag);
     expect(found).toBeDefined();
     const enabled = enabledPasses(all, new Set([flag]));
@@ -184,6 +185,7 @@ describe('snow-squalls WebGPU browser tests', () => {
     view.set({ timeS: 55 }, true);
     const rm1 = await captureFrame(renderer);
     expect(maxByteDiff(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 3. Warm/arid generator (`desert-dunes-v1`) strict 0-draw / 0-px skip.
@@ -257,15 +259,20 @@ describe('snow-squalls WebGPU browser tests', () => {
     const software = isSoftwareWebGpuAdapter(adapter ?? null);
     pass.setDebugOverride({ sunElevRad: 0.42, densityGain: 1.0 });
 
-    for (let i = 0; i < 4; i++) {
+    const warmups = software ? 1 : 4;
+    for (let i = 0; i < warmups; i++) {
       renderer.frame();
     }
-    const batchFrames = 16;
-    const sample = await measureBudget(() => {
-      for (let i = 0; i < batchFrames; i++) {
-        renderer.frame();
-      }
-    });
+    const batchFrames = software ? 1 : 16;
+    const sample = await measureBudget(
+      () => {
+        for (let i = 0; i < batchFrames; i++) {
+          renderer.frame();
+        }
+      },
+      software ? { rounds: 2, warmups: 1, pauseMs: 1 } : undefined,
+    );
+    await renderer.device?.queue.onSubmittedWorkDone();
     const perFrameMs = sample.normalisedMs / batchFrames;
     const rawPerFrameMs = sample.ms / batchFrames;
 

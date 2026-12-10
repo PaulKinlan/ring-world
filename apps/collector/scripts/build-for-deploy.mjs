@@ -32,7 +32,64 @@ const repoRoot = join(collectorDir, '..', '..');
 const webDist = join(repoRoot, 'apps', 'web', 'dist');
 const fixtures = join(collectorDir, 'fixtures');
 const PRIVATE_SOURCEMAP_DIR = '__sourcemaps__';
+const BUILD_META_FILENAME = '__build-meta.json';
+const GITHUB_COMMIT_BASE_URL = 'https://github.com/PaulKinlan/ring-world/commit/';
+const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 const SOURCE_MAPPING_COMMENT_RE = /\r?\n\/\/# sourceMappingURL=[^\r\n]+\.map\s*$/;
+
+function runGit(args, cwd) {
+  const res = spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  if (res.status !== 0 || typeof res.stdout !== 'string') return null;
+  const trimmed = res.stdout.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Resolves the hosted commit SHA & build metadata from Cloudflare Workers Builds / CI env vars
+ * (falling back to `git rev-parse HEAD`) and writes `distDir/__build-meta.json` so `GET /health`
+ * reports the exact deployed commit SHA without mutating any tracked files or `wrangler.jsonc`.
+ */
+export function writeBuildMeta(distDir, opts = {}) {
+  const env = opts.env ?? process.env;
+  const cwd = opts.cwd ?? repoRoot;
+  const rawCommit =
+    opts.commit ??
+    env.WORKERS_CI_COMMIT_SHA ??
+    env.CF_PAGES_COMMIT_SHA ??
+    env.GITHUB_SHA ??
+    runGit(['rev-parse', 'HEAD'], cwd);
+  const cleanCommit =
+    typeof rawCommit === 'string' && COMMIT_SHA_RE.test(rawCommit.trim())
+      ? rawCommit.trim().toLowerCase()
+      : null;
+
+  const rawBranch =
+    opts.branch ??
+    env.WORKERS_CI_BRANCH ??
+    env.CF_PAGES_BRANCH ??
+    env.GITHUB_REF_NAME ??
+    runGit(['rev-parse', '--abbrev-ref', 'HEAD'], cwd);
+  const cleanBranch =
+    typeof rawBranch === 'string' && rawBranch.trim() && rawBranch.trim() !== 'HEAD'
+      ? rawBranch.trim().slice(0, 128)
+      : null;
+
+  const meta = {
+    commit: cleanCommit,
+    shortCommit: cleanCommit ? cleanCommit.slice(0, 8) : null,
+    commitUrl: cleanCommit ? `${GITHUB_COMMIT_BASE_URL}${cleanCommit}` : null,
+    branch: cleanBranch,
+    builtAt: opts.builtAt ?? new Date().toISOString(),
+  };
+
+  mkdirSync(distDir, { recursive: true });
+  writeFileSync(join(distDir, BUILD_META_FILENAME), `${JSON.stringify(meta, null, 2)}\n`);
+  return meta;
+}
 
 /**
  * Moves emitted `.map` files from `distDir` into `distDir/__sourcemaps__/` so the collector
@@ -103,14 +160,16 @@ if (isDirectRun) {
 
   if (existsSync(join(webDist, 'index.html'))) {
     const movedMaps = relocateSourceMaps(webDist);
+    const meta = writeBuildMeta(webDist);
     console.log(
-      `build-for-deploy: serving the web app build from apps/web/dist (${movedMaps} source maps relocated to /${PRIVATE_SOURCEMAP_DIR}/)`,
+      `build-for-deploy: serving the web app build from apps/web/dist (${movedMaps} source maps relocated to /${PRIVATE_SOURCEMAP_DIR}/, commit=${meta.shortCommit ?? 'unknown'})`,
     );
   } else {
     mkdirSync(webDist, { recursive: true });
     cpSync(fixtures, webDist, { recursive: true });
+    const meta = writeBuildMeta(webDist);
     console.log(
-      `build-for-deploy: apps/web has no build yet; serving the collector fixture page (${readdirSync(webDist).join(', ')})`,
+      `build-for-deploy: apps/web has no build yet; serving the collector fixture page (${readdirSync(webDist).join(', ')}, commit=${meta.shortCommit ?? 'unknown'})`,
     );
   }
 }

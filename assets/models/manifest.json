@@ -732,6 +732,52 @@
       ]
     },
     {
+      "id": "ruin/alpine-glacier-weather-cairn",
+      "kind": "ruin",
+      "file": "ruin/alpine-glacier-weather-cairn/alpine-glacier-weather-cairn.81c7cb9e.glb",
+      "bytes": 336860,
+      "vertexCount": 12072,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 12072,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 12072,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 21072,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.860000133514404,
+          0,
+          -5.359117031097412
+        ],
+        "max": [
+          5.860000133514404,
+          12.800000190734863,
+          6.75
+        ],
+        "radius": 12.800012588500977
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/arch-1",
       "kind": "ruin",
       "file": "ruin/arch-1/arch-1.ba1f3346.glb",
@@ -860,6 +906,52 @@
           4.449999809265137
         ],
         "radius": 12.155440330505371
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/archlight-sundial-obelisk",
+      "kind": "ruin",
+      "file": "ruin/archlight-sundial-obelisk/archlight-sundial-obelisk.e23ebd0d.glb",
+      "bytes": 328444,
+      "vertexCount": 11748,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11748,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11748,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20748,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.296040058135986,
+          0,
+          -4.296040058135986
+        ],
+        "max": [
+          4.296040058135986,
+          15.199999809265137,
+          6.349999904632568
+        ],
+        "radius": 15.2000150680542
       },
       "materials": [
         "primary",
@@ -1056,6 +1148,98 @@
       ]
     },
     {
+      "id": "ruin/caldera-obsidian-seismograph",
+      "kind": "ruin",
+      "file": "ruin/caldera-obsidian-seismograph/caldera-obsidian-seismograph.49085a8b.glb",
+      "bytes": 334360,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.119999885559082,
+          0,
+          -5.63889741897583
+        ],
+        "max": [
+          6.119999885559082,
+          13.800000190734863,
+          7.25
+        ],
+        "radius": 13.800013542175293
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/canyon-cliffside-wind-aqueduct",
+      "kind": "ruin",
+      "file": "ruin/canyon-cliffside-wind-aqueduct/canyon-cliffside-wind-aqueduct.ed30fa72.glb",
+      "bytes": 271656,
+      "vertexCount": 9564,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 9564,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 9564,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 18564,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.570000171661377,
+          0,
+          -4.150000095367432
+        ],
+        "max": [
+          6.570000171661377,
+          13.800000190734863,
+          7.650000095367432
+        ],
+        "radius": 13.817756652832031
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/canyon-wind-harp",
       "kind": "ruin",
       "file": "ruin/canyon-wind-harp/canyon-wind-harp.e34de24c.glb",
@@ -1240,6 +1424,98 @@
       ]
     },
     {
+      "id": "ruin/desert-oasis-qanat-wellhouse",
+      "kind": "ruin",
+      "file": "ruin/desert-oasis-qanat-wellhouse/desert-oasis-qanat-wellhouse.f92d4afa.glb",
+      "bytes": 334376,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.019999980926514,
+          0,
+          -5.588897228240967
+        ],
+        "max": [
+          6.019999980926514,
+          13.399999618530273,
+          7.150000095367432
+        ],
+        "radius": 13.400012969970703
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/fungal-hollow-spore-lantern",
+      "kind": "ruin",
+      "file": "ruin/fungal-hollow-spore-lantern/fungal-hollow-spore-lantern.92b17750.glb",
+      "bytes": 292568,
+      "vertexCount": 10368,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 10368,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 10368,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 19368,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.840000152587891,
+          0,
+          -6.440000057220459
+        ],
+        "max": [
+          5.840000152587891,
+          12.600000381469727,
+          7.349999904632568
+        ],
+        "radius": 12.614290237426758
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/geothermal-bathhouse",
       "kind": "ruin",
       "file": "ruin/geothermal-bathhouse/geothermal-bathhouse.b03326f1.glb",
@@ -1274,6 +1550,144 @@
           4.519999980926514
         ],
         "radius": 5.8002214431762695
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/geyser-basin-steam-condenser",
+      "kind": "ruin",
+      "file": "ruin/geyser-basin-steam-condenser/geyser-basin-steam-condenser.820c3e07.glb",
+      "bytes": 334376,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.090000152587891,
+          0,
+          -5.6088972091674805
+        ],
+        "max": [
+          6.090000152587891,
+          13.600000381469727,
+          7.199999809265137
+        ],
+        "radius": 13.600013732910156
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/iceberg-fjord-sonar-buoy",
+      "kind": "ruin",
+      "file": "ruin/iceberg-fjord-sonar-buoy/iceberg-fjord-sonar-buoy.ad4ba898.glb",
+      "bytes": 334360,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.119999885559082,
+          0,
+          -5.63889741897583
+        ],
+        "max": [
+          6.119999885559082,
+          13.800000190734863,
+          7.25
+        ],
+        "radius": 13.800013542175293
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/karst-cenote-sanctuary",
+      "kind": "ruin",
+      "file": "ruin/karst-cenote-sanctuary/karst-cenote-sanctuary.0f93922a.glb",
+      "bytes": 388664,
+      "vertexCount": 14064,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 14064,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 14064,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 23064,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.002005100250244,
+          0,
+          -5.002005100250244
+        ],
+        "max": [
+          5.002005100250244,
+          13.800000190734863,
+          6.690000057220459
+        ],
+        "radius": 13.800013542175293
       },
       "materials": [
         "primary",
@@ -1332,6 +1746,98 @@
       ]
     },
     {
+      "id": "ruin/karst-limestone-echo-spire",
+      "kind": "ruin",
+      "file": "ruin/karst-limestone-echo-spire/karst-limestone-echo-spire.49085a8b.glb",
+      "bytes": 334360,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.119999885559082,
+          0,
+          -5.63889741897583
+        ],
+        "max": [
+          6.119999885559082,
+          13.800000190734863,
+          7.25
+        ],
+        "radius": 13.800013542175293
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/kelp-atoll-tide-mill",
+      "kind": "ruin",
+      "file": "ruin/kelp-atoll-tide-mill/kelp-atoll-tide-mill.820c3e07.glb",
+      "bytes": 334376,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.090000152587891,
+          0,
+          -5.6088972091674805
+        ],
+        "max": [
+          6.090000152587891,
+          13.600000381469727,
+          7.199999809265137
+        ],
+        "radius": 13.600013732910156
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/lore-obelisk",
       "kind": "ruin",
       "file": "ruin/lore-obelisk/lore-obelisk.23453070.glb",
@@ -1377,6 +1883,98 @@
       ]
     },
     {
+      "id": "ruin/marsh-fen-peat-lantern",
+      "kind": "ruin",
+      "file": "ruin/marsh-fen-peat-lantern/marsh-fen-peat-lantern.1edea190.glb",
+      "bytes": 334376,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.090000152587891,
+          0,
+          -5.6088972091674805
+        ],
+        "max": [
+          6.090000152587891,
+          13.600000381469727,
+          7.199999809265137
+        ],
+        "radius": 13.600013732910156
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/mesa-canyon-wind-spire",
+      "kind": "ruin",
+      "file": "ruin/mesa-canyon-wind-spire/mesa-canyon-wind-spire.79011588.glb",
+      "bytes": 281928,
+      "vertexCount": 9960,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 9960,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 9960,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 18960,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.017341613769531,
+          0,
+          -4.25
+        ],
+        "max": [
+          6.017341613769531,
+          15.199999809265137,
+          7.25
+        ],
+        "radius": 15.211852073669434
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/mesa-sun-temple",
       "kind": "ruin",
       "file": "ruin/mesa-sun-temple/mesa-sun-temple.b53eb6bb.glb",
@@ -1411,6 +2009,52 @@
           5.420000076293945
         ],
         "radius": 8.693735122680664
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/obsidian-fissure-prism-altar",
+      "kind": "ruin",
+      "file": "ruin/obsidian-fissure-prism-altar/obsidian-fissure-prism-altar.e53a4040.glb",
+      "bytes": 334376,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.150000095367432,
+          0,
+          -5.6688971519470215
+        ],
+        "max": [
+          6.150000095367432,
+          13.800000190734863,
+          7.300000190734863
+        ],
+        "radius": 13.800013542175293
       },
       "materials": [
         "primary",
@@ -1503,6 +2147,144 @@
           5.649089813232422
         ],
         "radius": 14.200014114379883
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/obsidian-steppe-monastery",
+      "kind": "ruin",
+      "file": "ruin/obsidian-steppe-monastery/obsidian-steppe-monastery.7dc49693.glb",
+      "bytes": 317524,
+      "vertexCount": 11328,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11328,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11328,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20328,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.4046950340271,
+          0,
+          -5.954695224761963
+        ],
+        "max": [
+          5.4046950340271,
+          14.199999809265137,
+          7.650000095367432
+        ],
+        "radius": 14.210661888122559
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/oneill-strip-sky-pier",
+      "kind": "ruin",
+      "file": "ruin/oneill-strip-sky-pier/oneill-strip-sky-pier.2ec2f7d5.glb",
+      "bytes": 316280,
+      "vertexCount": 11280,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11280,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11280,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20280,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.230000019073486,
+          0,
+          -6.949999809265137
+        ],
+        "max": [
+          5.230000019073486,
+          11.600000381469727,
+          12.239999771118164
+        ],
+        "radius": 12.894984245300293
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/orbital-jump-pylon",
+      "kind": "ruin",
+      "file": "ruin/orbital-jump-pylon/orbital-jump-pylon.07a76d3f.glb",
+      "bytes": 353404,
+      "vertexCount": 12708,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 12708,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 12708,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 21708,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.139601230621338,
+          0,
+          -4.78000020980835
+        ],
+        "max": [
+          4.139601230621338,
+          14.800000190734863,
+          6.28000020980835
+        ],
+        "radius": 14.800015449523926
       },
       "materials": [
         "primary",
@@ -1655,6 +2437,98 @@
       ]
     },
     {
+      "id": "ruin/red-dune-solar-still",
+      "kind": "ruin",
+      "file": "ruin/red-dune-solar-still/red-dune-solar-still.c32374c1.glb",
+      "bytes": 334376,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.050000190734863,
+          0,
+          -5.588897228240967
+        ],
+        "max": [
+          6.050000190734863,
+          13.399999618530273,
+          7.150000095367432
+        ],
+        "radius": 13.400012969970703
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/salar-brine-evaporator-shrine",
+      "kind": "ruin",
+      "file": "ruin/salar-brine-evaporator-shrine/salar-brine-evaporator-shrine.5f80bf64.glb",
+      "bytes": 334372,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.03000020980835,
+          0,
+          -5.6088972091674805
+        ],
+        "max": [
+          6.03000020980835,
+          13.399999618530273,
+          7.21999979019165
+        ],
+        "radius": 13.400012969970703
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/salar-prism-pavilion",
       "kind": "ruin",
       "file": "ruin/salar-prism-pavilion/salar-prism-pavilion.ec1d36cc.glb",
@@ -1689,6 +2563,190 @@
           4.441895961761475
         ],
         "radius": 10.600040435791016
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/salt-flat-mirror-array",
+      "kind": "ruin",
+      "file": "ruin/salt-flat-mirror-array/salt-flat-mirror-array.0bee8fa1.glb",
+      "bytes": 292868,
+      "vertexCount": 10380,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 10380,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 10380,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 19380,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.676537036895752,
+          0,
+          -5.400000095367432
+        ],
+        "max": [
+          4.676537036895752,
+          13.600000381469727,
+          6.75
+        ],
+        "radius": 13.600013732910156
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/salt-flat-solar-heliostat",
+      "kind": "ruin",
+      "file": "ruin/salt-flat-solar-heliostat/salt-flat-solar-heliostat.97164527.glb",
+      "bytes": 301616,
+      "vertexCount": 10716,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 10716,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 10716,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 19716,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.849999904632568,
+          0,
+          -5.616248607635498
+        ],
+        "max": [
+          5.849999904632568,
+          13.600000381469727,
+          7.550000190734863
+        ],
+        "radius": 13.611130714416504
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/savanna-acacia-lookout-mast",
+      "kind": "ruin",
+      "file": "ruin/savanna-acacia-lookout-mast/savanna-acacia-lookout-mast.fdfd0a3c.glb",
+      "bytes": 334360,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.130000114440918,
+          0,
+          -5.6688971519470215
+        ],
+        "max": [
+          6.130000114440918,
+          14,
+          7.300000190734863
+        ],
+        "radius": 14.000014305114746
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/sea-cliff-fog-bell-tower",
+      "kind": "ruin",
+      "file": "ruin/sea-cliff-fog-bell-tower/sea-cliff-fog-bell-tower.ad4ba898.glb",
+      "bytes": 334360,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.119999885559082,
+          0,
+          -5.63889741897583
+        ],
+        "max": [
+          6.119999885559082,
+          13.800000190734863,
+          7.25
+        ],
+        "radius": 13.800013542175293
       },
       "materials": [
         "primary",
@@ -1747,6 +2805,52 @@
       ]
     },
     {
+      "id": "ruin/sulfur-caldera-thermal-vent",
+      "kind": "ruin",
+      "file": "ruin/sulfur-caldera-thermal-vent/sulfur-caldera-thermal-vent.38ceef85.glb",
+      "bytes": 270720,
+      "vertexCount": 9528,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 9528,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 9528,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 18528,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.849999904632568,
+          0,
+          -5.616248607635498
+        ],
+        "max": [
+          5.849999904632568,
+          13.399999618530273,
+          7.550000190734863
+        ],
+        "radius": 13.411295890808105
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/sunken-amphitheater",
       "kind": "ruin",
       "file": "ruin/sunken-amphitheater/sunken-amphitheater.2d409c50.glb",
@@ -1781,6 +2885,98 @@
           3.5999999046325684
         ],
         "radius": 7.983390808105469
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/sunken-arch-cistern-well",
+      "kind": "ruin",
+      "file": "ruin/sunken-arch-cistern-well/sunken-arch-cistern-well.54ff2d6e.glb",
+      "bytes": 334360,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.070000171661377,
+          0,
+          -5.63889741897583
+        ],
+        "max": [
+          6.070000171661377,
+          13.199999809265137,
+          7.25
+        ],
+        "radius": 13.200013160705566
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/tidal-basalt-tide-clock",
+      "kind": "ruin",
+      "file": "ruin/tidal-basalt-tide-clock/tidal-basalt-tide-clock.67626338.glb",
+      "bytes": 334376,
+      "vertexCount": 11976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11976,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11976,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20976,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.130000114440918,
+          0,
+          -5.648897171020508
+        ],
+        "max": [
+          6.130000114440918,
+          13.600000381469727,
+          7.28000020980835
+        ],
+        "radius": 13.600013732910156
       },
       "materials": [
         "primary",
@@ -1887,6 +3083,144 @@
       ]
     },
     {
+      "id": "ruin/tundra-aurora-relay",
+      "kind": "ruin",
+      "file": "ruin/tundra-aurora-relay/tundra-aurora-relay.3f06d50f.glb",
+      "bytes": 320640,
+      "vertexCount": 11448,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11448,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11448,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20448,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.5270094871521,
+          0,
+          -4.5270094871521
+        ],
+        "max": [
+          4.5270094871521,
+          14.600000381469727,
+          6.519999980926514
+        ],
+        "radius": 14.600014686584473
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/volcanic-forge-monolith",
+      "kind": "ruin",
+      "file": "ruin/volcanic-forge-monolith/volcanic-forge-monolith.afa3895b.glb",
+      "bytes": 267600,
+      "vertexCount": 9408,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 9408,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 9408,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 18408,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.239999771118164,
+          0,
+          -4.949999809265137
+        ],
+        "max": [
+          5.239999771118164,
+          14.399999618530273,
+          6.679999828338623
+        ],
+        "radius": 14.40001392364502
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/volcanic-fumarole-geothermal-forge",
+      "kind": "ruin",
+      "file": "ruin/volcanic-fumarole-geothermal-forge/volcanic-fumarole-geothermal-forge.815bdb13.glb",
+      "bytes": 276320,
+      "vertexCount": 9744,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 9744,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 9744,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 18744,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.589471340179443,
+          0,
+          -6.189471244812012
+        ],
+        "max": [
+          5.589471340179443,
+          14,
+          7.849999904632568
+        ],
+        "radius": 14.01286506652832
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/wall-1",
       "kind": "ruin",
       "file": "ruin/wall-1/wall-1.a27d27e2.glb",
@@ -1981,6 +3315,52 @@
       ]
     },
     {
+      "id": "station/alpine-fjord-cable-terminal",
+      "kind": "station",
+      "file": "station/alpine-fjord-cable-terminal/alpine-fjord-cable-terminal.3076c79d.glb",
+      "bytes": 467648,
+      "vertexCount": 16548,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16548,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16548,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31548,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.739999771118164,
+          0,
+          -6.119999885559082
+        ],
+        "max": [
+          7.739999771118164,
+          14.800000190734863,
+          9.550000190734863
+        ],
+        "radius": 14.827354431152344
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/alpine-glacier-shelter",
       "kind": "station",
       "file": "station/alpine-glacier-shelter/alpine-glacier-shelter.958aa25c.glb",
@@ -2015,6 +3395,52 @@
           6.480000019073486
         ],
         "radius": 10.600010871887207
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/alpine-thermal-gondola-hub",
+      "kind": "station",
+      "file": "station/alpine-thermal-gondola-hub/alpine-thermal-gondola-hub.008416f1.glb",
+      "bytes": 442376,
+      "vertexCount": 15576,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15576,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15576,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30576,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.920000076293945,
+          0,
+          -7.055500030517578
+        ],
+        "max": [
+          7.920000076293945,
+          16.600000381469727,
+          9.649999618530273
+        ],
+        "radius": 16.600017547607422
       },
       "materials": [
         "primary",
@@ -2165,6 +3591,52 @@
       ]
     },
     {
+      "id": "station/arctic-ice-shelf-resonance-dome",
+      "kind": "station",
+      "file": "station/arctic-ice-shelf-resonance-dome/arctic-ice-shelf-resonance-dome.45126d52.glb",
+      "bytes": 445808,
+      "vertexCount": 15708,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15708,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15708,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30708,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.190000057220459,
+          0,
+          -6.130000114440918
+        ],
+        "max": [
+          7.190000057220459,
+          12.800000190734863,
+          8.850000381469727
+        ],
+        "radius": 12.828204154968262
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/aurora-sensor-array",
       "kind": "station",
       "file": "station/aurora-sensor-array/aurora-sensor-array.bf7ca034.glb",
@@ -2303,6 +3775,144 @@
       ]
     },
     {
+      "id": "station/badlands-canyon-sky-tram",
+      "kind": "station",
+      "file": "station/badlands-canyon-sky-tram/badlands-canyon-sky-tram.e80357d9.glb",
+      "bytes": 460456,
+      "vertexCount": 16272,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16272,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16272,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31272,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.880000114440918,
+          0,
+          -7.094781875610352
+        ],
+        "max": [
+          7.880000114440918,
+          16,
+          9.649999618530273
+        ],
+        "radius": 16.000015258789062
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/basalt-archipelago-wave-organ",
+      "kind": "station",
+      "file": "station/basalt-archipelago-wave-organ/basalt-archipelago-wave-organ.4c6cef24.glb",
+      "bytes": 466712,
+      "vertexCount": 16512,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16512,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16512,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31512,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.769999980926514,
+          0,
+          -6.936121463775635
+        ],
+        "max": [
+          7.769999980926514,
+          15.600000381469727,
+          9.350000381469727
+        ],
+        "radius": 15.600015640258789
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/basalt-geyser-bathhouse",
+      "kind": "station",
+      "file": "station/basalt-geyser-bathhouse/basalt-geyser-bathhouse.75d32374.glb",
+      "bytes": 486980,
+      "vertexCount": 17292,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17292,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17292,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32292,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.199999809265137,
+          0,
+          -5.5
+        ],
+        "max": [
+          6.199999809265137,
+          11.399999618530273,
+          8.289999961853027
+        ],
+        "radius": 11.40538215637207
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/basalt-sea-lighthouse",
       "kind": "station",
       "file": "station/basalt-sea-lighthouse/basalt-sea-lighthouse.6932c81c.glb",
@@ -2337,6 +3947,98 @@
           5.25
         ],
         "radius": 14.804736137390137
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/biolum-fjord-tidal-observatory",
+      "kind": "station",
+      "file": "station/biolum-fjord-tidal-observatory/biolum-fjord-tidal-observatory.1e7c11f0.glb",
+      "bytes": 430832,
+      "vertexCount": 15132,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15132,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15132,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30132,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.289999961853027,
+          0,
+          -6.199999809265137
+        ],
+        "max": [
+          7.289999961853027,
+          14.199999809265137,
+          9.350000381469727
+        ],
+        "radius": 14.228507041931152
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/bioluminescent-fjord-beacon",
+      "kind": "station",
+      "file": "station/bioluminescent-fjord-beacon/bioluminescent-fjord-beacon.c4c82bac.glb",
+      "bytes": 477320,
+      "vertexCount": 16920,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16920,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16920,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31920,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.840000152587891,
+          0,
+          -4.850367546081543
+        ],
+        "max": [
+          5.840000152587891,
+          14.800000190734863,
+          7.789999961853027
+        ],
+        "radius": 14.800015449523926
       },
       "materials": [
         "primary",
@@ -2441,6 +4143,190 @@
       ]
     },
     {
+      "id": "station/cloud-canopy-aerostat-mooring",
+      "kind": "station",
+      "file": "station/cloud-canopy-aerostat-mooring/cloud-canopy-aerostat-mooring.58561816.glb",
+      "bytes": 460472,
+      "vertexCount": 16272,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16272,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16272,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31272,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.880000114440918,
+          0,
+          -7.094781875610352
+        ],
+        "max": [
+          7.880000114440918,
+          16.399999618530273,
+          9.600000381469727
+        ],
+        "radius": 16.40001678466797
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/cloud-forest-skybridge",
+      "kind": "station",
+      "file": "station/cloud-forest-skybridge/cloud-forest-skybridge.e2e37a6b.glb",
+      "bytes": 445808,
+      "vertexCount": 15708,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15708,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15708,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30708,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.099999904632568,
+          0,
+          -2.8499999046325684
+        ],
+        "max": [
+          7.099999904632568,
+          12.600000381469727,
+          6.010000228881836
+        ],
+        "radius": 12.60001277923584
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/coral-atoll-tide-pavilion",
+      "kind": "station",
+      "file": "station/coral-atoll-tide-pavilion/coral-atoll-tide-pavilion.f75f3eb2.glb",
+      "bytes": 482936,
+      "vertexCount": 17136,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17136,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17136,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32136,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.389999866485596,
+          0,
+          -6.159999847412109
+        ],
+        "max": [
+          7.389999866485596,
+          10.800000190734863,
+          9.149999618530273
+        ],
+        "radius": 10.82960033416748
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/coral-lagoon-kelp-harvester",
+      "kind": "station",
+      "file": "station/coral-lagoon-kelp-harvester/coral-lagoon-kelp-harvester.5e4691e3.glb",
+      "bytes": 472952,
+      "vertexCount": 16752,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16752,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16752,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31752,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.789999961853027,
+          0,
+          -6.936121463775635
+        ],
+        "max": [
+          7.789999961853027,
+          15.199999809265137,
+          9.399999618530273
+        ],
+        "radius": 15.2000150680542
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/coral-observatory",
       "kind": "station",
       "file": "station/coral-observatory/coral-observatory.6f31c1f3.glb",
@@ -2475,6 +4361,52 @@
           5.340000152587891
         ],
         "radius": 10.200040817260742
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/coral-reef-sonar-observatory",
+      "kind": "station",
+      "file": "station/coral-reef-sonar-observatory/coral-reef-sonar-observatory.4c61880d.glb",
+      "bytes": 442360,
+      "vertexCount": 15576,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15576,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15576,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30576,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.869999885559082,
+          0,
+          -7.015499591827393
+        ],
+        "max": [
+          7.869999885559082,
+          16,
+          9.539999961853027
+        ],
+        "radius": 16.000015258789062
       },
       "materials": [
         "primary",
@@ -2625,6 +4557,144 @@
       ]
     },
     {
+      "id": "station/desert-wind-cistern",
+      "kind": "station",
+      "file": "station/desert-wind-cistern/desert-wind-cistern.99800e53.glb",
+      "bytes": 495416,
+      "vertexCount": 17616,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17616,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17616,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32616,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.312307357788086,
+          0,
+          -5.312307357788086
+        ],
+        "max": [
+          5.312307357788086,
+          12.199999809265137,
+          7.190000057220459
+        ],
+        "radius": 12.907719612121582
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/equatorial-ring-sky-dock",
+      "kind": "station",
+      "file": "station/equatorial-ring-sky-dock/equatorial-ring-sky-dock.a8aaf9a2.glb",
+      "bytes": 442376,
+      "vertexCount": 15576,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15576,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15576,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30576,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.920000076293945,
+          0,
+          -7.075500011444092
+        ],
+        "max": [
+          7.920000076293945,
+          16.799999237060547,
+          9.680000305175781
+        ],
+        "radius": 16.800016403198242
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/equatorial-space-elevator-anchor",
+      "kind": "station",
+      "file": "station/equatorial-space-elevator-anchor/equatorial-space-elevator-anchor.8cf6d0f3.glb",
+      "bytes": 458288,
+      "vertexCount": 16188,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16188,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16188,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31188,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.960000038146973,
+          0,
+          -6.449999809265137
+        ],
+        "max": [
+          7.960000038146973,
+          16.399999618530273,
+          9.949999809265137
+        ],
+        "radius": 16.427507400512695
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/explorer-bivouac",
       "kind": "station",
       "file": "station/explorer-bivouac/explorer-bivouac.56001029.glb",
@@ -2763,6 +4833,52 @@
       ]
     },
     {
+      "id": "station/glacial-lagoon-icebreaker-pier",
+      "kind": "station",
+      "file": "station/glacial-lagoon-icebreaker-pier/glacial-lagoon-icebreaker-pier.af6714fb.glb",
+      "bytes": 444536,
+      "vertexCount": 15660,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15660,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15660,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30660,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.5,
+          0,
+          -6.340000152587891
+        ],
+        "max": [
+          7.5,
+          14.399999618530273,
+          10.001996994018555
+        ],
+        "radius": 14.434694290161133
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/glacial-lagoon-pier",
       "kind": "station",
       "file": "station/glacial-lagoon-pier/glacial-lagoon-pier.57101bbe.glb",
@@ -2797,6 +4913,52 @@
           9.631461143493652
         ],
         "radius": 14.056885719299316
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/glacier-ice-observatory",
+      "kind": "station",
+      "file": "station/glacier-ice-observatory/glacier-ice-observatory.643ba10a.glb",
+      "bytes": 484172,
+      "vertexCount": 17184,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17184,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17184,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32184,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.099999904632568,
+          0,
+          -5.5
+        ],
+        "max": [
+          6.099999904632568,
+          13.399999618530273,
+          7.650000095367432
+        ],
+        "radius": 14.414763450622559
       },
       "materials": [
         "primary",
@@ -2993,6 +5155,144 @@
       ]
     },
     {
+      "id": "station/mangrove-canopy-skybridge-pylon",
+      "kind": "station",
+      "file": "station/mangrove-canopy-skybridge-pylon/mangrove-canopy-skybridge-pylon.130192c3.glb",
+      "bytes": 443296,
+      "vertexCount": 15612,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15612,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15612,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30612,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.659999847412109,
+          0,
+          -6.239999771118164
+        ],
+        "max": [
+          7.659999847412109,
+          15,
+          9.550000190734863
+        ],
+        "radius": 15.02699089050293
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/mangrove-delta-stilt-sanctuary",
+      "kind": "station",
+      "file": "station/mangrove-delta-stilt-sanctuary/mangrove-delta-stilt-sanctuary.10c0e9ce.glb",
+      "bytes": 455480,
+      "vertexCount": 16080,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16080,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16080,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31080,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.130000114440918,
+          0,
+          -6.260367393493652
+        ],
+        "max": [
+          7.130000114440918,
+          13.600000381469727,
+          8.949999809265137
+        ],
+        "radius": 13.626550674438477
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/mangrove-estuary-hydro-tower",
+      "kind": "station",
+      "file": "station/mangrove-estuary-hydro-tower/mangrove-estuary-hydro-tower.cabb913f.glb",
+      "bytes": 442380,
+      "vertexCount": 15576,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15576,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15576,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30576,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.869999885559082,
+          0,
+          -7.0355000495910645
+        ],
+        "max": [
+          7.869999885559082,
+          16.200000762939453,
+          9.539999961853027
+        ],
+        "radius": 16.200016021728516
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/mangrove-stilt-outpost",
       "kind": "station",
       "file": "station/mangrove-stilt-outpost/mangrove-stilt-outpost.c91189f4.glb",
@@ -3177,6 +5477,52 @@
       ]
     },
     {
+      "id": "station/oasis-palm-caravanserai",
+      "kind": "station",
+      "file": "station/oasis-palm-caravanserai/oasis-palm-caravanserai.195f5bd3.glb",
+      "bytes": 526616,
+      "vertexCount": 18816,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18816,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 18816,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 33816,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.900000095367432,
+          0,
+          -7.138055801391602
+        ],
+        "max": [
+          6.900000095367432,
+          11.199999809265137,
+          8.460000038146973
+        ],
+        "radius": 12.015106201171875
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/oneill-mirror-array-pylon",
       "kind": "station",
       "file": "station/oneill-mirror-array-pylon/oneill-mirror-array-pylon.62648644.glb",
@@ -3303,6 +5649,236 @@
           6.300000190734863
         ],
         "radius": 13.400036811828613
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/orbital-ring-arch-gate",
+      "kind": "station",
+      "file": "station/orbital-ring-arch-gate/orbital-ring-arch-gate.a129c268.glb",
+      "bytes": 445484,
+      "vertexCount": 15696,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15696,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15696,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30696,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -8.329999923706055,
+          0,
+          -4.829999923706055
+        ],
+        "max": [
+          8.329999923706055,
+          15.600000381469727,
+          7.25
+        ],
+        "radius": 17.20829963684082
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/orbital-tether-cargo-cradle",
+      "kind": "station",
+      "file": "station/orbital-tether-cargo-cradle/orbital-tether-cargo-cradle.7cf05bf7.glb",
+      "bytes": 460472,
+      "vertexCount": 16272,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16272,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16272,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31272,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.900000095367432,
+          0,
+          -7.094781875610352
+        ],
+        "max": [
+          7.900000095367432,
+          16.200000762939453,
+          9.649999618530273
+        ],
+        "radius": 16.200016021728516
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/polar-aurora-ion-observatory",
+      "kind": "station",
+      "file": "station/polar-aurora-ion-observatory/polar-aurora-ion-observatory.7cf05bf7.glb",
+      "bytes": 460472,
+      "vertexCount": 16272,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16272,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16272,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31272,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.900000095367432,
+          0,
+          -7.094781875610352
+        ],
+        "max": [
+          7.900000095367432,
+          16.200000762939453,
+          9.649999618530273
+        ],
+        "radius": 16.200016021728516
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/redwood-caldera-canopy-cathedral",
+      "kind": "station",
+      "file": "station/redwood-caldera-canopy-cathedral/redwood-caldera-canopy-cathedral.9da00dd7.glb",
+      "bytes": 447636,
+      "vertexCount": 15780,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15780,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15780,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30780,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.5,
+          0,
+          -6.260000228881836
+        ],
+        "max": [
+          7.5,
+          16,
+          9.550000190734863
+        ],
+        "radius": 16.02530860900879
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/redwood-caldera-observatory",
+      "kind": "station",
+      "file": "station/redwood-caldera-observatory/redwood-caldera-observatory.9f22d47c.glb",
+      "bytes": 464216,
+      "vertexCount": 16416,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16416,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16416,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31416,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.730000019073486,
+          0,
+          -5.210000038146973
+        ],
+        "max": [
+          6.730000019073486,
+          12.399999618530273,
+          7.650000095367432
+        ],
+        "radius": 12.404950141906738
       },
       "materials": [
         "primary",
@@ -3453,6 +6029,52 @@
       ]
     },
     {
+      "id": "station/rimwall-sky-rail-terminus",
+      "kind": "station",
+      "file": "station/rimwall-sky-rail-terminus/rimwall-sky-rail-terminus.940031d6.glb",
+      "bytes": 460472,
+      "vertexCount": 16272,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16272,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16272,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31272,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.900000095367432,
+          0,
+          -7.094781875610352
+        ],
+        "max": [
+          7.900000095367432,
+          16.399999618530273,
+          9.649999618530273
+        ],
+        "radius": 16.40001678466797
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/ring-rim-wall-beacon",
       "kind": "station",
       "file": "station/ring-rim-wall-beacon/ring-rim-wall-beacon.08cf0469.glb",
@@ -3487,6 +6109,98 @@
           5.920000076293945
         ],
         "radius": 14.415825843811035
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/savanna-baobab-water-tower",
+      "kind": "station",
+      "file": "station/savanna-baobab-water-tower/savanna-baobab-water-tower.48b0247b.glb",
+      "bytes": 447056,
+      "vertexCount": 15756,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15756,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15756,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30756,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.300000190734863,
+          0,
+          -6.110000133514404
+        ],
+        "max": [
+          7.300000190734863,
+          13.800000190734863,
+          9.050000190734863
+        ],
+        "radius": 13.826167106628418
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/sea-stack-lighthouse",
+      "kind": "station",
+      "file": "station/sea-stack-lighthouse/sea-stack-lighthouse.c6081576.glb",
+      "bytes": 504776,
+      "vertexCount": 17976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17976,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17976,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32976,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.46999979019165,
+          0,
+          -4.988949298858643
+        ],
+        "max": [
+          5.46999979019165,
+          16.399999618530273,
+          7.150000095367432
+        ],
+        "radius": 16.40001678466797
       },
       "materials": [
         "primary",
@@ -3545,6 +6259,52 @@
       ]
     },
     {
+      "id": "station/starlight-rimwall-signal-beacon",
+      "kind": "station",
+      "file": "station/starlight-rimwall-signal-beacon/starlight-rimwall-signal-beacon.a68623d2.glb",
+      "bytes": 466700,
+      "vertexCount": 16512,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16512,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16512,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31512,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.789999961853027,
+          0,
+          -7.112102508544922
+        ],
+        "max": [
+          7.789999961853027,
+          16.200000762939453,
+          9.25
+        ],
+        "radius": 16.200016021728516
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/starship-docking-cradle",
       "kind": "station",
       "file": "station/starship-docking-cradle/starship-docking-cradle.85498d96.glb",
@@ -3579,6 +6339,144 @@
           8.350000381469727
         ],
         "radius": 14.377861022949219
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/steppe-windbreak-caravan-beacon",
+      "kind": "station",
+      "file": "station/steppe-windbreak-caravan-beacon/steppe-windbreak-caravan-beacon.08a42f85.glb",
+      "bytes": 460460,
+      "vertexCount": 16272,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16272,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16272,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31272,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.860000133514404,
+          0,
+          -7.094781875610352
+        ],
+        "max": [
+          7.860000133514404,
+          15.800000190734863,
+          9.5
+        ],
+        "radius": 15.800016403198242
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/stratosphere-cloud-harvester",
+      "kind": "station",
+      "file": "station/stratosphere-cloud-harvester/stratosphere-cloud-harvester.d5b01280.glb",
+      "bytes": 442360,
+      "vertexCount": 15576,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15576,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15576,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30576,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.909999847412109,
+          0,
+          -7.055500030517578
+        ],
+        "max": [
+          7.909999847412109,
+          16,
+          9.550000190734863
+        ],
+        "radius": 16.000015258789062
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/subglacial-core-drill-rig",
+      "kind": "station",
+      "file": "station/subglacial-core-drill-rig/subglacial-core-drill-rig.349362cb.glb",
+      "bytes": 442376,
+      "vertexCount": 15576,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15576,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15576,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30576,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.829999923706055,
+          0,
+          -7.015499591827393
+        ],
+        "max": [
+          7.829999923706055,
+          16.399999618530273,
+          9.520000457763672
+        ],
+        "radius": 16.40001678466797
       },
       "materials": [
         "primary",
@@ -3774,6 +6672,52 @@
       ]
     },
     {
+      "id": "station/tundra-permafrost-seed-vault",
+      "kind": "station",
+      "file": "station/tundra-permafrost-seed-vault/tundra-permafrost-seed-vault.ce4c52ee.glb",
+      "bytes": 455480,
+      "vertexCount": 16080,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16080,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16080,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31080,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.889999866485596,
+          0,
+          -7.162102222442627
+        ],
+        "max": [
+          7.889999866485596,
+          14.800000190734863,
+          9.550000190734863
+        ],
+        "radius": 14.800015449523926
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/volcanic-forge-vent",
       "kind": "station",
       "file": "station/volcanic-forge-vent/volcanic-forge-vent.6a87be30.glb",
@@ -3900,6 +6844,52 @@
           2.440000057220459
         ],
         "radius": 13.971892356872559
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/zenith-arch-chronometer-dome",
+      "kind": "station",
+      "file": "station/zenith-arch-chronometer-dome/zenith-arch-chronometer-dome.38467676.glb",
+      "bytes": 460456,
+      "vertexCount": 16272,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16272,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16272,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31272,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.860000133514404,
+          0,
+          -7.094781875610352
+        ],
+        "max": [
+          7.860000133514404,
+          16,
+          9.550000190734863
+        ],
+        "radius": 16.000015258789062
       },
       "materials": [
         "primary",

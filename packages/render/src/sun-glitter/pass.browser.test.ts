@@ -2,10 +2,11 @@ import { floorMod, PASS_ORDER, type RenderPass, type RingSpec, TILE_BASE_M } fro
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createSunGlitterPass, { flag, SUN_GLITTER_PASS_ORDER, type SunGlitterPass } from './pass.ts';
 import type { SunGlitterHeightSampler } from './placement.ts';
 
@@ -89,7 +90,7 @@ describe('SunGlitterPass (WebGPU, ?flags=sun-glitter)', () => {
   });
 
   it('renders sparkling golden-silver ocean glitter road toward the sun, skips away-from-sun/night/Option B windows, occludes behind foreground, honors reducedMotion, and meets 1080p Metal 3 budget', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sun-glitter', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'sun-glitter')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'sun-glitter')).toBe(true);
     expect(SUN_GLITTER_PASS_ORDER).toBe(PASS_ORDER.water + 9);
@@ -170,6 +171,7 @@ describe('SunGlitterPass (WebGPU, ?flags=sun-glitter)', () => {
     const rmB = await captureFrame(r);
     expect(sumRgb(rmA.rgba).total).toBeGreaterThan(20_000);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
     view.set({ timeS: 10.0 }, true);
 

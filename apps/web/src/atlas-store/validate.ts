@@ -55,60 +55,92 @@ export interface ValidateOptions {
 const VALID_FEATURE_KINDS = new Set<string>(Object.keys(FEATURE_KIND_IDS));
 const DEFAULT_SLICE_BUDGET_MS = 8;
 const DEFAULT_CHUNK_SIZE = 2_000;
+export const MAX_ATLAS_ENTRIES = 100_000;
+export const MAX_ATLAS_WAYPOINTS = 10_000;
+export const MAX_ATLAS_VISITED_SECTORS = 100_000;
+export const MAX_ATLAS_WAYPOINT_LABEL_LEN = 1_024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function own(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 function isValidFeatureRef(value: unknown): boolean {
   if (!isRecord(value)) return false;
+  const i = own(value, 'i');
+  const j = own(value, 'j');
+  const id = own(value, 'id');
   return (
-    typeof value.i === 'number' &&
-    Number.isSafeInteger(value.i) &&
-    typeof value.j === 'number' &&
-    Number.isSafeInteger(value.j) &&
-    typeof value.id === 'number' &&
-    Number.isSafeInteger(value.id)
+    typeof i === 'number' &&
+    Number.isSafeInteger(i) &&
+    typeof j === 'number' &&
+    Number.isSafeInteger(j) &&
+    typeof id === 'number' &&
+    Number.isSafeInteger(id)
   );
 }
 
 function isValidRingPos(value: unknown): boolean {
   if (!isRecord(value)) return false;
+  const ts0 = own(value, 'ts0');
+  const s = own(value, 's');
+  const u = own(value, 'u');
+  const h = own(value, 'h');
   return (
-    typeof value.ts0 === 'number' &&
-    Number.isSafeInteger(value.ts0) &&
-    typeof value.s === 'number' &&
-    Number.isFinite(value.s) &&
-    typeof value.u === 'number' &&
-    Number.isFinite(value.u) &&
-    typeof value.h === 'number' &&
-    Number.isFinite(value.h)
+    typeof ts0 === 'number' &&
+    Number.isSafeInteger(ts0) &&
+    typeof s === 'number' &&
+    Number.isFinite(s) &&
+    typeof u === 'number' &&
+    Number.isFinite(u) &&
+    typeof h === 'number' &&
+    Number.isFinite(h)
   );
 }
 
 function isValidEntry(value: unknown): boolean {
   if (!isRecord(value)) return false;
+  const kind = own(value, 'kind');
+  const nameSeed = own(value, 'nameSeed');
+  const atMs = own(value, 'atMs');
+  const how = own(value, 'how');
   return (
-    isValidFeatureRef(value.ref) &&
-    typeof value.kind === 'string' &&
-    VALID_FEATURE_KINDS.has(value.kind) &&
-    typeof value.nameSeed === 'number' &&
-    Number.isFinite(value.nameSeed) &&
-    isValidRingPos(value.pos) &&
-    typeof value.atMs === 'number' &&
-    Number.isFinite(value.atMs) &&
-    (value.how === 'arrived' || value.how === 'surveyed')
+    isValidFeatureRef(own(value, 'ref')) &&
+    typeof kind === 'string' &&
+    VALID_FEATURE_KINDS.has(kind) &&
+    typeof nameSeed === 'number' &&
+    Number.isFinite(nameSeed) &&
+    isValidRingPos(own(value, 'pos')) &&
+    typeof atMs === 'number' &&
+    Number.isFinite(atMs) &&
+    (how === 'arrived' || how === 'surveyed')
   );
 }
 
 function isValidWaypoint(value: unknown): boolean {
   if (!isRecord(value)) return false;
+  const id = own(value, 'id');
+  const label = own(value, 'label');
+  const feature = own(value, 'feature');
   return (
-    typeof value.id === 'number' &&
-    Number.isSafeInteger(value.id) &&
-    isValidRingPos(value.pos) &&
-    typeof value.label === 'string' &&
-    (value.feature === undefined || isValidFeatureRef(value.feature))
+    typeof id === 'number' &&
+    Number.isSafeInteger(id) &&
+    isValidRingPos(own(value, 'pos')) &&
+    typeof label === 'string' &&
+    label.length <= MAX_ATLAS_WAYPOINT_LABEL_LEN &&
+    !hasControlChar(label) &&
+    (feature === undefined || isValidFeatureRef(feature))
   );
 }
 
@@ -141,48 +173,59 @@ export async function validateAtlasRecord(
   opts: ValidateOptions = {},
 ): Promise<ValidateAtlasResult> {
   if (!isRecord(raw)) return reject('not-object');
-  if (raw.version !== ATLAS_VERSION) {
+  const rawVersion = own(raw, 'version');
+  if (rawVersion !== ATLAS_VERSION) {
     return reject(
       'unknown-version',
-      typeof raw.version === 'number' && Number.isFinite(raw.version) ? raw.version : undefined,
+      typeof rawVersion === 'number' && Number.isFinite(rawVersion) ? rawVersion : undefined,
     );
   }
+  const rawRingKey = own(raw, 'ringKey');
   if (
     typeof expectedRingKey !== 'string' ||
     expectedRingKey.length === 0 ||
-    typeof raw.ringKey !== 'string' ||
-    raw.ringKey !== expectedRingKey
+    typeof rawRingKey !== 'string' ||
+    rawRingKey !== expectedRingKey
   ) {
     return reject('ring-key-mismatch');
   }
-  if (typeof raw.savedAtMs !== 'number' || !Number.isFinite(raw.savedAtMs)) {
+  const rawSavedAtMs = own(raw, 'savedAtMs');
+  if (typeof rawSavedAtMs !== 'number' || !Number.isFinite(rawSavedAtMs)) {
     return reject('invalid-saved-at');
   }
-  const snap = raw.snapshot;
+  const snap = own(raw, 'snapshot');
   if (!isRecord(snap)) return reject('invalid-snapshot');
-  if (snap.ringKey !== expectedRingKey) return reject('ring-key-mismatch');
+  if (own(snap, 'ringKey') !== expectedRingKey) return reject('ring-key-mismatch');
+  const sectorsVisited = own(snap, 'sectorsVisited');
+  const entries = own(snap, 'entries');
+  const waypoints = own(snap, 'waypoints');
+  const visitedSectors = own(snap, 'visitedSectors');
   if (
-    typeof snap.sectorsVisited !== 'number' ||
-    !Number.isSafeInteger(snap.sectorsVisited) ||
-    snap.sectorsVisited < 0 ||
-    !Array.isArray(snap.entries) ||
-    !Array.isArray(snap.waypoints) ||
-    (snap.visitedSectors !== undefined && !Array.isArray(snap.visitedSectors))
+    typeof sectorsVisited !== 'number' ||
+    !Number.isSafeInteger(sectorsVisited) ||
+    sectorsVisited < 0 ||
+    !Array.isArray(entries) ||
+    entries.length > MAX_ATLAS_ENTRIES ||
+    !Array.isArray(waypoints) ||
+    waypoints.length > MAX_ATLAS_WAYPOINTS ||
+    (visitedSectors !== undefined &&
+      (!Array.isArray(visitedSectors) || visitedSectors.length > MAX_ATLAS_VISITED_SECTORS))
   ) {
     return reject('invalid-snapshot');
   }
 
+  const safeOpts: ValidateOptions = isRecord(opts) ? (opts as ValidateOptions) : {};
   const sliceBudgetMs =
-    opts.sliceBudgetMs !== undefined &&
-    Number.isFinite(opts.sliceBudgetMs) &&
-    opts.sliceBudgetMs >= 0
-      ? opts.sliceBudgetMs
+    typeof safeOpts.sliceBudgetMs === 'number' &&
+    Number.isFinite(safeOpts.sliceBudgetMs) &&
+    safeOpts.sliceBudgetMs >= 0
+      ? safeOpts.sliceBudgetMs
       : DEFAULT_SLICE_BUDGET_MS;
   const chunkSize =
-    opts.chunkSize !== undefined && Number.isFinite(opts.chunkSize)
-      ? Math.max(1, Math.floor(opts.chunkSize))
+    typeof safeOpts.chunkSize === 'number' && Number.isFinite(safeOpts.chunkSize)
+      ? Math.max(1, Math.floor(safeOpts.chunkSize))
       : DEFAULT_CHUNK_SIZE;
-  const now = opts.now ?? (() => performance.now());
+  const now = typeof safeOpts.now === 'function' ? safeOpts.now : () => performance.now();
   let sliceStart = safeClock(now);
   const maybeYield = async (): Promise<void> => {
     const t = safeClock(now);
@@ -198,24 +241,25 @@ export async function validateAtlasRecord(
     }
   };
 
-  const entries = snap.entries;
   for (let i = 0; i < entries.length; i++) {
     if (i > 0 && i % chunkSize === 0) await maybeYield();
-    if (!isValidEntry(entries[i])) return reject('invalid-entry');
+    if (!Object.hasOwn(entries, i) || !isValidEntry(entries[i])) return reject('invalid-entry');
   }
 
-  const waypoints = snap.waypoints;
   if (waypoints.length > 0 && entries.length > 0) await maybeYield();
   for (let i = 0; i < waypoints.length; i++) {
     if (i > 0 && i % chunkSize === 0) await maybeYield();
-    if (!isValidWaypoint(waypoints[i])) return reject('invalid-waypoint');
+    if (!Object.hasOwn(waypoints, i) || !isValidWaypoint(waypoints[i])) {
+      return reject('invalid-waypoint');
+    }
   }
 
-  if (snap.visitedSectors !== undefined) {
-    const visited = snap.visitedSectors as unknown[];
+  if (visitedSectors !== undefined) {
+    const visited = visitedSectors as unknown[];
     if (visited.length > 0 && (entries.length > 0 || waypoints.length > 0)) await maybeYield();
     for (let i = 0; i < visited.length; i++) {
       if (i > 0 && i % chunkSize === 0) await maybeYield();
+      if (!Object.hasOwn(visited, i)) return reject('invalid-snapshot');
       const key = visited[i];
       if (typeof key !== 'string' || parseSectorKey(key) === null) {
         return reject('invalid-snapshot');
@@ -232,25 +276,34 @@ export async function validateAtlasRecord(
  */
 export function readRingSummary(raw: unknown): AtlasRingSummary | null {
   if (!isRecord(raw)) return null;
-  if (raw.version !== ATLAS_VERSION) return null;
-  if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return null;
-  if (typeof raw.savedAtMs !== 'number' || !Number.isFinite(raw.savedAtMs)) return null;
-  const snap = raw.snapshot;
+  if (own(raw, 'version') !== ATLAS_VERSION) return null;
+  const rawRingKey = own(raw, 'ringKey');
+  if (typeof rawRingKey !== 'string' || rawRingKey.length === 0) return null;
+  const rawSavedAtMs = own(raw, 'savedAtMs');
+  if (typeof rawSavedAtMs !== 'number' || !Number.isFinite(rawSavedAtMs)) return null;
+  const snap = own(raw, 'snapshot');
   if (!isRecord(snap)) return null;
-  if (snap.ringKey !== raw.ringKey) return null;
+  if (own(snap, 'ringKey') !== rawRingKey) return null;
+  const entries = own(snap, 'entries');
+  const waypoints = own(snap, 'waypoints');
+  const visitedSectors = own(snap, 'visitedSectors');
+  const sectorsVisited = own(snap, 'sectorsVisited');
   if (
-    !Array.isArray(snap.entries) ||
-    !Array.isArray(snap.waypoints) ||
-    (snap.visitedSectors !== undefined && !Array.isArray(snap.visitedSectors)) ||
-    typeof snap.sectorsVisited !== 'number' ||
-    !Number.isSafeInteger(snap.sectorsVisited) ||
-    snap.sectorsVisited < 0
+    !Array.isArray(entries) ||
+    entries.length > MAX_ATLAS_ENTRIES ||
+    !Array.isArray(waypoints) ||
+    waypoints.length > MAX_ATLAS_WAYPOINTS ||
+    (visitedSectors !== undefined &&
+      (!Array.isArray(visitedSectors) || visitedSectors.length > MAX_ATLAS_VISITED_SECTORS)) ||
+    typeof sectorsVisited !== 'number' ||
+    !Number.isSafeInteger(sectorsVisited) ||
+    sectorsVisited < 0
   ) {
     return null;
   }
   return {
-    ringKey: raw.ringKey,
-    entries: snap.entries.length,
-    savedAtMs: raw.savedAtMs,
+    ringKey: rawRingKey,
+    entries: entries.length,
+    savedAtMs: rawSavedAtMs,
   };
 }

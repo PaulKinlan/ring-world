@@ -6,9 +6,9 @@
 // underground/space/wrecked fast-skips, O'Neill Option B even-6/odd-3 Land-Strip condensation
 // zones (`<= 0.85 * R`), zero per-frame allocations, and exact 0-byte `reducedMotion` freeze.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -39,6 +39,7 @@ import {
   type RimWallPlumesSkipReason,
   resolveRimWallPlumesAirDensity,
   resolveRimWallPlumesHabitatMode,
+  wrapRimWallPlumesAbsS,
 } from './types.ts';
 
 /** Feature flag gating M4/M6 rim-wall orographic plumes & end-cap vapor cascades (`?flags=rim-wall-plumes`). */
@@ -132,9 +133,25 @@ export class RimWallPlumesPass implements RenderPass {
   readonly #packResult = createRimWallPlumesPackResult();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(RIM_WALL_PLUMES_UNIFORM_FLOATS);
+  readonly #uniformsU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    RIM_WALL_PLUMES_UNIFORM_FLOATS,
+  );
+  readonly #lastUploadedUniforms = new Uint32Array(RIM_WALL_PLUMES_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #instances = new Float32Array(
     RIM_WALL_PLUMES_MAX_INSTANCES * RIM_WALL_PLUMES_INSTANCE_FLOATS,
   );
+  readonly #instancesU32 = new Uint32Array(
+    this.#instances.buffer,
+    this.#instances.byteOffset,
+    RIM_WALL_PLUMES_MAX_INSTANCES * RIM_WALL_PLUMES_INSTANCE_FLOATS,
+  );
+  readonly #lastUploadedInstances = new Uint32Array(
+    RIM_WALL_PLUMES_MAX_INSTANCES * RIM_WALL_PLUMES_INSTANCE_FLOATS,
+  );
+  #lastUploadedInstanceFloats = -1;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -157,6 +174,8 @@ export class RimWallPlumesPass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usingF16: false,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   constructor(options: RimWallPlumesPassOptions = {}) {
@@ -256,7 +275,7 @@ export class RimWallPlumesPass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const wantF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'rim-wall-plumes.bgl',
         entries: [
@@ -281,48 +300,80 @@ export class RimWallPlumesPass implements RenderPass {
         label: 'rim-wall-plumes.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'rim-wall-plumes.shader',
-        code: buildRimWallPlumesShaderWgsl(useF16),
-      });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'rim-wall-plumes.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vsMain' },
-        fragment: {
-          module,
-          entryPoint: 'fsMain',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
+
+      const compilePipeline = async (useF16: boolean): Promise<GPURenderPipeline | null> => {
+        const module = device.createShaderModule({
+          label: 'rim-wall-plumes.shader',
+          code: buildRimWallPlumesShaderWgsl(useF16),
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'rim-wall-plumes.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vsMain' },
+          fragment: {
+            module,
+            entryPoint: 'fsMain',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (token !== this.#initToken) return null;
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        if (typeof device.createRenderPipeline === 'function') {
+          return device.createRenderPipeline(desc);
+        }
+        return null;
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
-      if (token !== this.#initToken) return;
+      let usedF16 = wantF16;
+      let pipeline: GPURenderPipeline | null = null;
+      if (wantF16) {
+        try {
+          pipeline = await compilePipeline(true);
+        } catch {
+          if (token !== this.#initToken) return;
+          usedF16 = false;
+          pipeline = await compilePipeline(false);
+        }
+      } else {
+        pipeline = await compilePipeline(false);
+      }
+      if (token !== this.#initToken || !pipeline) {
+        if (token === this.#initToken) {
+          this.#device = null;
+        }
+        return;
+      }
 
       uniformBuffer = device.createBuffer({
         label: 'rim-wall-plumes.uniforms',
@@ -345,12 +396,18 @@ export class RimWallPlumesPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
-      this.#usingF16 = useF16;
-      this.#stats.usingF16 = useF16;
+      this.#usingF16 = usedF16;
+      this.#stats.usingF16 = usedF16;
+      this.#stats.lastUsedF16 = usedF16;
+      this.#stats.lastUploadedBytes = 0;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedInstanceFloats = -1;
       this.#stats.lastSkipReason = 'ok';
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(instanceBuffer);
+      this.#destroyResources();
+      this.#device = null;
       throw err;
     }
   }
@@ -365,6 +422,8 @@ export class RimWallPlumesPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const instanceBuf = this.#instanceBuffer;
+    const shared = ctx?.sharedColorPass;
+    const useShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       !device ||
       !pipeline ||
@@ -372,10 +431,9 @@ export class RimWallPlumesPass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!useShared &&
+        (!ctx.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized', 'open-ring', 0, 0);
       return;
@@ -405,7 +463,7 @@ export class RimWallPlumesPass implements RenderPass {
       return;
     }
 
-    const camS = absS(ctx.view);
+    const camS = wrapRimWallPlumesAbsS(ctx.view.ts0, ctx.view.s, ring.circumferenceM);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const yaw = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
@@ -440,7 +498,7 @@ export class RimWallPlumesPass implements RenderPass {
     }
 
     const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-    lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+    lightAtInto(ring, camS, camU, this.#reducedMotion ? 0 : safeViewTime, this.#lightSample);
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
     const sunVis =
       this.#sunVisOverride !== null
@@ -462,7 +520,8 @@ export class RimWallPlumesPass implements RenderPass {
     const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.72, 1.25) : 1;
 
     const airDensity = resolveRimWallPlumesAirDensity(ring, this.#airDensityOverride);
-    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+    const animTimeS =
+      this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : floorMod(ctx.timeS, 3600);
 
     const u = this.#uniforms;
     u[0] = animTimeS;
@@ -486,14 +545,47 @@ export class RimWallPlumesPass implements RenderPass {
     u[18] = 0.84 * starB;
     u[19] = 0;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * RIM_WALL_PLUMES_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < RIM_WALL_PLUMES_UNIFORM_FLOATS; i++) {
+        if (this.#uniformsU32[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(uniformBuf, 0, u);
+      this.#lastUploadedUniforms.set(this.#uniformsU32);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += RIM_WALL_PLUMES_UNIFORM_BYTES;
+    }
+
+    const instanceFloats = packed.visibleCount * RIM_WALL_PLUMES_INSTANCE_FLOATS;
+    let instancesDirty = instanceFloats !== this.#lastUploadedInstanceFloats;
+    if (!instancesDirty) {
+      for (let i = 0; i < instanceFloats; i++) {
+        if (this.#instancesU32[i] !== this.#lastUploadedInstances[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      const instanceBytes = packed.visibleCount * RIM_WALL_PLUMES_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        instanceBytes,
+      );
+      this.#lastUploadedInstances.set(this.#instancesU32.subarray(0, instanceFloats), 0);
+      this.#lastUploadedInstanceFloats = instanceFloats;
+      uploadedBytes += instanceBytes;
+    }
+    this.#stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -508,8 +600,7 @@ export class RimWallPlumesPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (useShared && shared?.encoder) {
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,
@@ -559,6 +650,8 @@ export class RimWallPlumesPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceFloats = -1;
     this.#stats.drawCalls = 0;
     this.#stats.habitatMode = 'open-ring';
     this.#stats.visibleCount = 0;
@@ -568,6 +661,8 @@ export class RimWallPlumesPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usingF16 = false;
+    this.#stats.lastUsedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordDraw(
@@ -589,6 +684,7 @@ export class RimWallPlumesPass implements RenderPass {
     this.#stats.lastCoalesced = coalesced;
     this.#stats.lastSkipReason = 'ok';
     this.#stats.usingF16 = this.#usingF16;
+    this.#stats.lastUsedF16 = this.#usingF16;
   }
 
   #recordSkip(
@@ -605,6 +701,8 @@ export class RimWallPlumesPass implements RenderPass {
     this.#stats.maxPlumeTopM = 0;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUsedF16 = this.#usingF16;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {
@@ -616,6 +714,8 @@ export class RimWallPlumesPass implements RenderPass {
     this.#boundFrameBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceFloats = -1;
   }
 }
 

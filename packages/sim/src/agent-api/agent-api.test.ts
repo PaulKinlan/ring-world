@@ -24,11 +24,16 @@ import type { PresenceCluster } from '../presence/types.ts';
 import {
   AGENT_API_VERSION,
   createAutopilotState,
+  isAgentPosOnOptionBWindow,
   observeSurroundings,
+  probeForwardStuckHint,
+  resolveAgentOptionBBandPairs,
   runAutopilotSimulation,
   sampleLocalGrid,
   scoutCandidates,
   stepAutopilot,
+  wrapAgentAbsS,
+  wrapAgentDeltaS,
 } from './public.ts';
 
 const SMALL_PRESET = presets.small;
@@ -462,5 +467,156 @@ describe('sim/agent-api — Autopilot (move_to) & stuck recovery', () => {
     });
     expect(badState.active).toBe(false);
     expect(stepAutopilot(null as unknown as World, badState, Number.NaN).status).toBe('stuck');
+  });
+
+  it('hardens Option B glass-bay walkability & stuck probing (including defaulted oneill-banded-v1), overflow-safe ts0 wrap, malformed contacts & nullish options', () => {
+    const base = ringSpecFromName('oneill-agent-hardening', { ringClass: 'bishop' }).spec;
+    const optionBDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: '  ONEILL-BANDED-V1  ' as unknown as typeof base.generator,
+    };
+    const optionA = { ...optionBDefaulted, bands: 1 };
+    const flat = createFlatGround(optionBDefaulted.circumferenceM, 5);
+
+    expect(resolveAgentOptionBBandPairs(SMALL_RING)).toBe(0);
+    expect(resolveAgentOptionBBandPairs(optionA)).toBe(0);
+    expect(resolveAgentOptionBBandPairs(optionBDefaulted)).toBe(3);
+    expect(resolveAgentOptionBBandPairs({ ...optionBDefaulted, bands: 6 })).toBe(3);
+    expect(resolveAgentOptionBBandPairs({ ...optionBDefaulted, bands: 3 })).toBe(3);
+    expect(resolveAgentOptionBBandPairs(null)).toBe(0);
+
+    // Strip 0 is solid land [0, C/6); strip 1 is glass skylight [C/6, 2C/6).
+    const borderS = optionBDefaulted.circumferenceM / 6;
+    const beforeGlassS = borderS - 2;
+    const beforeGlassPos: RingPos = {
+      ts0: Math.floor(beforeGlassS / TILE_BASE_M),
+      s: beforeGlassS % TILE_BASE_M,
+      u: 0,
+      h: 5,
+    };
+    const onGlassS = borderS + 10;
+    const onGlassPos: RingPos = {
+      ts0: Math.floor(onGlassS / TILE_BASE_M),
+      s: onGlassS % TILE_BASE_M,
+      u: 0,
+      h: 5,
+    };
+
+    expect(isAgentPosOnOptionBWindow(optionBDefaulted, beforeGlassPos)).toBe(false);
+    expect(isAgentPosOnOptionBWindow(optionBDefaulted, onGlassPos)).toBe(true);
+    expect(isAgentPosOnOptionBWindow(optionA, onGlassPos)).toBe(false);
+
+    // Forward probe facing +s (yaw = 0) into the Option B glass skylight boundary must flag blockedAhead!
+    const stuck = probeForwardStuckHint(optionBDefaulted, beforeGlassPos, 0, flat, null, null);
+    expect(stuck.blockedAhead).toBe(true);
+    expect(stuck.suggest).not.toBeNull();
+    // Facing -s (yaw = pi) back onto solid land is unblocked.
+    expect(
+      probeForwardStuckHint(optionBDefaulted, beforeGlassPos, Math.PI, flat, null, null)
+        .blockedAhead,
+    ).toBe(false);
+
+    // Local grid marks glass skylight cells ahead as boundary ('B') and unwalkable ('0').
+    const world = createWorld(['no-sim-water']);
+    setPlayerGround(world, flat);
+    setRing(
+      world,
+      optionBDefaulted,
+      { ...beforeGlassPos, h: beforeGlassPos.h + EYE_HEIGHT_M },
+      [0, 0],
+    );
+    const grid = sampleLocalGrid(world, { size: 7, stepM: 4, ground: flat, water: null });
+    // Row 0 is farthest ahead (+s, inside the glass skylight strip); center cell (3,3) is on solid land.
+    expect(grid.surface[3]).toBe('B');
+    expect(grid.walkable[3]).toBe('0');
+    expect(grid.walkable[3 * 7 + 3]).toBe('1');
+
+    // Overflow-safe wrapAgentAbsS and wrapAgentDeltaS on extreme ts0 = 1e308.
+    const hugePos: RingPos = { ts0: 1e308, s: 16, u: 0, h: 5 };
+    const absS = wrapAgentAbsS(hugePos, SMALL_RING.circumferenceM);
+    expect(Number.isFinite(absS)).toBe(true);
+    expect(absS).toBeGreaterThanOrEqual(0);
+    expect(absS).toBeLessThan(SMALL_RING.circumferenceM);
+    expect(
+      Number.isFinite(wrapAgentDeltaS(hugePos, beforeGlassPos, SMALL_RING.circumferenceM)),
+    ).toBe(true);
+
+    // Malformed contacts (non-string id / NaN count) and nullish opts/config/ring never throw.
+    const obs = observeSurroundings(world, {
+      ground: flat,
+      water: null,
+      presenceClusters: [
+        {
+          id: 123 as unknown as string,
+          sector: 'bad-id',
+          count: Number.NaN,
+          repPos: beforeGlassPos,
+          sNorm: 0,
+          uNorm: 0,
+          phiRad: 0,
+          chordDistanceM: 0,
+          isOverheadArch: false,
+          primaryActivity: 'walking',
+          hasRally: false,
+        },
+        {
+          id: 'good-explorer',
+          sector: 'ok',
+          count: Number.NaN,
+          repPos: beforeGlassPos,
+          sNorm: 0,
+          uNorm: 0,
+          phiRad: 0,
+          chordDistanceM: 0,
+          isOverheadArch: false,
+          primaryActivity: 'walking',
+          hasRally: false,
+        },
+      ],
+      acousticCues: [
+        {
+          id: null as unknown as string,
+          kind: 'wind',
+          pos: beforeGlassPos,
+          intensity: 0.5,
+          caption: 'bad',
+        },
+      ],
+    });
+    expect(obs.radar.some((r) => r.id === 'good-explorer')).toBe(true);
+    expect(() =>
+      observeSurroundings(world, null as unknown as Parameters<typeof observeSurroundings>[1]),
+    ).not.toThrow();
+    expect(() =>
+      scoutCandidates(world, 'overlook', null as unknown as Parameters<typeof scoutCandidates>[2]),
+    ).not.toThrow();
+    expect(() =>
+      sampleLocalGrid(world, null as unknown as Parameters<typeof sampleLocalGrid>[1]),
+    ).not.toThrow();
+    expect(() =>
+      probeForwardStuckHint(
+        null as unknown as typeof optionBDefaulted,
+        beforeGlassPos,
+        Number.NaN,
+        null,
+        null,
+        null,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      createAutopilotState(world, null as unknown as Parameters<typeof createAutopilotState>[1]),
+    ).not.toThrow();
+    expect(() =>
+      runAutopilotSimulation(
+        null as unknown as World,
+        [],
+        null as unknown as Parameters<typeof runAutopilotSimulation>[2],
+      ),
+    ).not.toThrow();
   });
 });

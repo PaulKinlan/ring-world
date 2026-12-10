@@ -30,16 +30,21 @@ import {
   GENERATOR_CURATED_SPOTS,
   getFastTravelGeneratorMeta,
   guardOneillWarpTarget,
+  hasCuratedFastTravelGenerator,
   isWindowStripAt,
   loadFastTravelBookmarks,
+  MAX_FAST_TRAVEL_STORAGE_BYTES,
+  MAX_FAST_TRAVEL_STORED_RINGS,
   parseFastTravelImport,
   pushWarpHistory,
   removeFastTravelBookmark,
+  resolveOneillBandPairs,
   resolveOptionBStripCount,
   saveFastTravelBookmarks,
   scanScenicDestinations,
   shouldToggleFastTravelKey,
   snapToSafeLandStripS,
+  wrapFastTravelAbsS,
 } from './model.ts';
 
 function makeSpec(overrides: Partial<RingSpec> = {}): RingSpec {
@@ -1374,5 +1379,176 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     // Clean View body.aw-clean & forced-colors disabled GrayText parity
     expect(FAST_TRAVEL_CSS).toContain('body.aw-clean .aw-ft-host');
     expect(FAST_TRAVEL_CSS).toContain('color: GrayText;');
+  });
+
+  it('supports Fast Travel v6: 26/26 live worldgen catalog & curated spots with Object.hasOwn safety, defaulted Option B 3L+3W warp guard, Live-Presence yields & mobile clamp CSS', () => {
+    const live = listWorldGenerators();
+    expect(live.length).toBeGreaterThanOrEqual(26);
+    for (const g of live) {
+      expect(hasCuratedFastTravelGenerator(g.id)).toBe(true);
+      expect(Object.hasOwn(GENERATOR_CURATED_SPOTS, g.id)).toBe(true);
+      expect(GENERATOR_CURATED_SPOTS[g.id]).toHaveLength(3);
+      expect(getFastTravelGeneratorMeta(g.id.toUpperCase()).id).toBe(g.id);
+    }
+
+    // Prototype keys never crash buildGeneratorCuratedDestinations or leak Object.prototype methods.
+    const origin = { ts0: 26, s: 0, u: 0, h: 40 };
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedFastTravelGenerator(protoKey)).toBe(false);
+      const fallbackSpots = buildGeneratorCuratedDestinations(
+        makeSpec({ generator: protoKey }),
+        origin,
+        () => 25,
+      );
+      expect(fallbackSpots).toHaveLength(3);
+    }
+
+    // Defaulted Option B: omitted or NaN bands on ends === 'caps' + oneill-banded-v1 -> 3L+3W (6 strips).
+    const defaultedOptionB = makeSpec({
+      name: 'island-three-default',
+      ends: 'caps',
+      bands: undefined,
+      radiusM: 1_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    });
+    const nanOptionB = makeSpec({
+      ...defaultedOptionB,
+      bands: Number.NaN,
+      generator: 'ONEILL-BANDED-V1',
+    });
+    const explicitOptionA = makeSpec({
+      ...defaultedOptionB,
+      bands: 1,
+    });
+    const openBanded = makeSpec({
+      ends: 'rim',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    });
+
+    expect(resolveOneillBandPairs(defaultedOptionB)).toBe(3);
+    expect(resolveOptionBStripCount(defaultedOptionB)).toBe(6);
+    expect(resolveOneillBandPairs(nanOptionB)).toBe(3);
+    expect(resolveOneillBandPairs(explicitOptionA)).toBe(0);
+    expect(resolveOneillBandPairs(openBanded)).toBe(0);
+
+    const windowS = defaultedOptionB.circumferenceM * (0.72 / 3);
+    const windowPos = { ts0: Math.floor(windowS / 64), s: windowS % 64, u: 0, h: 25 };
+    const guarded = guardOneillWarpTarget(
+      { pos: windowPos, look: [0, 0], mode: 'walk' },
+      defaultedOptionB,
+      () => 22,
+    );
+    expect(guarded.nudgedFromWindow).toBe(true);
+    expect(guarded.totalLandStrips).toBe(3);
+    expect(isWindowStripAt(defaultedOptionB, absS(guarded.pose.pos))).toBe(false);
+
+    expect(buildOneillLandStripShortcuts(defaultedOptionB, origin, () => 22)).toHaveLength(3);
+    expect(buildOneillLandStripShortcuts(explicitOptionA, origin, () => 22)).toHaveLength(0);
+
+    // CSS contracts: Clean View on dialog.aw-ft-dialog, Live-Presence/MCPC dialog yields, mobile clamp, zero !important.
+    expect(FAST_TRAVEL_CSS).not.toContain('!important');
+    expect(FAST_TRAVEL_CSS).toContain('body.aw-clean dialog.aw-ft-dialog');
+    expect(FAST_TRAVEL_CSS).toContain('.aw-live-presence:not([hidden])');
+    expect(FAST_TRAVEL_CSS).toContain('.aw-mcpc-trigger:not([hidden])');
+    expect(FAST_TRAVEL_CSS).toContain('@media (max-width: 600px)');
+  });
+
+  it('bounds bookmark storage bytes before JSON.parse, rejects prototype keys, wraps extreme ts0, isolates throwing samplers & sanitizes live events (v7)', () => {
+    expect(MAX_FAST_TRAVEL_STORAGE_BYTES).toBe(131_072);
+    expect(MAX_FAST_TRAVEL_STORED_RINGS).toBe(64);
+
+    // 1. Oversized bookmark storage payload rejects BEFORE JSON.parse.
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const huge = `{"amber-hollow":"${'a'.repeat(MAX_FAST_TRAVEL_STORAGE_BYTES)}"}`;
+      expect(loadFastTravelBookmarks({ getItem: () => huge }, 'amber-hollow')).toEqual([]);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    // 2. Prototype ring keys ('__proto__', 'constructor', 'prototype') are rejected on load/save,
+    // and prototype-inherited keys on parsed JSON never leak.
+    const mem = makeMemoryStorage();
+    expect(saveFastTravelBookmarks(mem, '__proto__', [])).toBe(false);
+    expect(saveFastTravelBookmarks(mem, 'constructor', [])).toBe(false);
+    expect(loadFastTravelBookmarks(mem, '__proto__')).toEqual([]);
+    expect(loadFastTravelBookmarks({ getItem: () => '{}' }, 'toString')).toEqual([]);
+
+    // 3. Overflow-safe wrapFastTravelAbsS + extreme ts0 query import + non-finite margin/sAbsM guards.
+    const openSpec = makeSpec();
+    const wrapped = wrapFastTravelAbsS({ ts0: 1e305, s: 12 }, openSpec.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(openSpec.circumferenceM);
+
+    const cylSpec = makeSpec({
+      ends: 'caps',
+      bands: 6,
+      radiusM: 1_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    });
+    expect(isWindowStripAt(cylSpec, Number.NaN)).toBe(false);
+    // NaN margin falls back to conservative 0.04 seam margin: s=100 (phase 0.015) is seam-true, s=1700 (phase 0.25) is land-false.
+    expect(isWindowStripAt(cylSpec, 100, Number.NaN)).toBe(true);
+    expect(isWindowStripAt(cylSpec, 1_700, Number.NaN)).toBe(false);
+    expect(Number.isFinite(snapToSafeLandStripS(cylSpec, Number.NaN))).toBe(true);
+
+    const extremeImport = parseFastTravelImport('?ts0=1e305&s=12&u=100&alt=40', openSpec, () => 15);
+    expect(extremeImport.ok).toBe(true);
+    if (extremeImport.ok) {
+      expect(Number.isFinite(extremeImport.result.pose.pos.s)).toBe(true);
+    }
+
+    // 4. Throwing height sampler never crashes scanScenicDestinations.
+    const scanned = scanScenicDestinations(openSpec, { ts0: 0, s: 10, u: 0, h: 20 }, () => {
+      throw new Error('height sampler boom');
+    });
+    expect(scanned.length).toBeGreaterThanOrEqual(1);
+
+    // 5. Prototype-inherited live event payloads are rejected, and control chars are stripped.
+    const origin = { ts0: 0, s: 10, u: 0, h: 20 };
+    const inheritedBeacon = Object.create({
+      pos: { ts0: 1, s: 2, u: 3, h: 4 },
+      label: 'Spoofed',
+    });
+    expect(buildShelterBeaconDestination(inheritedBeacon, openSpec, origin, () => 15)).toBeNull();
+    expect(
+      buildOnlineRelayDestination(
+        Object.create({ stage: 'online', worldPos: { ts0: 1, s: 2, u: 3, h: 4 } }),
+        openSpec,
+        origin,
+        () => 15,
+      ),
+    ).toBeNull();
+
+    const dirtyBeacon = buildShelterBeaconDestination(
+      { pos: { ts0: 2, s: 0, u: 0, h: 20 }, label: 'Camp\t\n\u0007Ridge' },
+      openSpec,
+      origin,
+      () => 15,
+    );
+    expect(dirtyBeacon?.label).toBe('Jump to Camp Ridge');
+
+    const dirtyRelay = buildOnlineRelayDestination(
+      { stage: 'online', stationId: 'hub\u0000\n01', worldPos: { ts0: 2, s: 0, u: 0, h: 20 } },
+      openSpec,
+      origin,
+      () => 15,
+    );
+    expect(dirtyRelay?.label).toBe('Jump to Online Relay · hub 01');
+
+    // 6. CSS hardening: 100dvh, overscroll-behavior: contain, overflow-wrap: anywhere, Field/FieldText input forced-colors, 36px mobile tap targets.
+    expect(FAST_TRAVEL_CSS).toContain('overscroll-behavior: contain;');
+    expect(FAST_TRAVEL_CSS).toContain('100dvh');
+    expect(FAST_TRAVEL_CSS).toContain('overflow-wrap: anywhere;');
+    expect(FAST_TRAVEL_CSS).toContain('background: Field;');
+    expect(FAST_TRAVEL_CSS).toContain('color: FieldText;');
+    expect(FAST_TRAVEL_CSS).toContain('min-height: 36px;');
   });
 });

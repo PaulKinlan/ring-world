@@ -117,9 +117,16 @@ fn vsFrame(@builtin(vertex_index) vid: u32) -> FrameVOut {
   let airDensity = clamp(craft.aero.y, 0.0, 1.0);
   let pulseGlow = select(0.0, craft.tierAndMotion.z * (1.0 - airDensity), tierId == 3);
   let altNorm = 1.0 - airDensity;
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunVisRaw = select(0.0, frame.sunDir.w, frame.sunDir.w == frame.sunDir.w);
+  let sunVis = clamp(sunVisRaw, 0.0, 1.0);
   let sunL = viewSpaceSunDir();
-  let sunKey = frame.sunColor.rgb * (0.22 + 0.88 * sunVis);
+  let sunColRaw = vec3<f32>(
+    select(0.0, frame.sunColor.r, frame.sunColor.r == frame.sunColor.r),
+    select(0.0, frame.sunColor.g, frame.sunColor.g == frame.sunColor.g),
+    select(0.0, frame.sunColor.b, frame.sunColor.b == frame.sunColor.b),
+  );
+  let sunCol = clamp(sunColRaw, vec3<f32>(0.0), vec3<f32>(1e20));
+  let sunKey = sunCol * (0.22 + 0.88 * sunVis);
   let skyAtmo = mix(vec3<f32>(0.16, 0.24, 0.36), vec3<f32>(0.05, 0.08, 0.15), altNorm);
   let skyFill = skyAtmo * (0.30 + 0.70 * sunVis);
   let groundBounce = mix(
@@ -150,12 +157,21 @@ fn vsFrame(@builtin(vertex_index) vid: u32) -> FrameVOut {
   return out;
 }
 
-// Hue-preserving HDR headroom clamp (`CRAFT_HDR_CAP = 2.6`) so intense boost/Mach/star glints stay crisp.
+// Hue-preserving NaN/+Inf-safe HDR headroom clamp (`CRAFT_HDR_CAP = 2.6`) so intense boost/Mach/star glints stay crisp.
+const CRAFT_HDR_CAP: f32 = 2.6;
+
 fn hdrClampCraft(rgb: vec3<f32>) -> vec3<f32> {
-  let clean = max(rgb, vec3<f32>(0.0));
+  let safe = vec3<f32>(
+    select(0.0, rgb.r, rgb.r == rgb.r),
+    select(0.0, rgb.g, rgb.g == rgb.g),
+    select(0.0, rgb.b, rgb.b == rgb.b),
+  );
+  let clean = clamp(safe, vec3<f32>(0.0), vec3<f32>(1e20));
   let peak = max(clean.r, max(clean.g, clean.b));
-  let scale = select(1.0, 2.6 / peak, peak > 2.6);
-  return clean * scale;
+  if (peak > CRAFT_HDR_CAP) {
+    return clean * (CRAFT_HDR_CAP / peak);
+  }
+  return clean;
 }
 
 // Physically-inspired brushed anodized metal / aerospace composite shading in cockpit view space.
@@ -176,12 +192,12 @@ fn shadeCraftMetal(
   let n = safeNormalizeCraft(normal, vec3<f32>(0.0, 0.0, 1.0));
   let ndotv = max(n.z, 0.001);
   let ndotl = max(dot(n, sunL), 0.0);
-  let baseH = cvec3(baseAlbedo);
+  let baseH = cvec3(clamp(baseAlbedo, vec3<f32>(0.0), vec3<f32>(4.0)));
   let roughH = cf16(clamp(roughness, 0.05, 1.0));
   let metalH = cf16(clamp(metallic, 0.0, 1.0));
-  let sunKeyH = cvec3(sunKey);
-  let skyFillH = cvec3(skyFill);
-  let groundH = cvec3(groundBounce);
+  let sunKeyH = cvec3(clamp(sunKey, vec3<f32>(0.0), vec3<f32>(64.0)));
+  let skyFillH = cvec3(clamp(skyFill, vec3<f32>(0.0), vec3<f32>(64.0)));
+  let groundH = cvec3(clamp(groundBounce, vec3<f32>(0.0), vec3<f32>(64.0)));
 
   // Power-free forward-sun wrap rim so cowls keep crisp sculptural edges even when flying toward the star.
   let omv = cf16(clamp(1.0 - ndotv, 0.0, 1.0));

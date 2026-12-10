@@ -93,27 +93,54 @@ export const MAX_MODEL_INSTANCES = 16384;
 /** O'Neill Option B glass-bay seam safety margin (fraction of cylinder circumference). */
 export const MODEL_ONEILL_SEAM_MARGIN = 0.015;
 
+const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
+
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_INDEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
+const GPU_BUF_VERTEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.VERTEX : 0x0020;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+
+/**
+ * Returns the O'Neill Option B glass/land band pair count for `ring`, normalizing defaulted
+ * `oneill-banded-v1` closed cylinders (omitted `bands`) to `3` pairs (`3L + 3W`).
+ */
+export function modelOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || typeof ring !== 'object') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  if (ring.ends === 'caps' && ring.generator === 'oneill-banded-v1' && ring.bands === undefined) {
+    return 3;
+  }
+  return 0;
+}
+
 /**
  * Returns `true` when `pos` falls inside an O'Neill Option B transparent glass window strip
- * (normalizing even `6` and odd `3` band configurations -> `3L + 3W`, multi-tile `absS(pos)` +
- * `floorMod` safe, with `MODEL_ONEILL_SEAM_MARGIN` clearance) so hero GLB models never float on glass.
+ * (normalizing explicit even `6`, odd `3`, and defaulted `oneill-banded-v1` omitted `bands`
+ * -> `3L + 3W`, multi-tile `absS(pos)` + `floorMod` safe, with `MODEL_ONEILL_SEAM_MARGIN`
+ * clearance) so hero GLB models never float on glass.
  */
 export function isModelPlacementInOneillWindow(
   ring: RingSpec | null | undefined,
   pos: RingPos,
 ): boolean {
   if (!ring || typeof ring !== 'object') return false;
-  const pairs = windowBandPairCount(ring);
+  const explicitPairs = windowBandPairCount(ring);
+  const pairs = modelOneillBandPairCount(ring);
   if (pairs <= 0) return false;
   const circ = ring.circumferenceM;
   if (!Number.isFinite(circ) || circ <= 0) return false;
   const rawS = absS(pos);
   if (!Number.isFinite(rawS)) return false;
+  const effectiveRing = explicitPairs > 0 ? ring : DEFAULT_BANDED_STRIP;
   const uNorm = floorMod(rawS, circ) / circ;
   return (
-    isOneillWindowStrip(ring, uNorm) ||
-    isOneillWindowStrip(ring, floorMod(uNorm - MODEL_ONEILL_SEAM_MARGIN, 1)) ||
-    isOneillWindowStrip(ring, floorMod(uNorm + MODEL_ONEILL_SEAM_MARGIN, 1))
+    isOneillWindowStrip(effectiveRing, uNorm) ||
+    isOneillWindowStrip(effectiveRing, floorMod(uNorm - MODEL_ONEILL_SEAM_MARGIN, 1)) ||
+    isOneillWindowStrip(effectiveRing, floorMod(uNorm + MODEL_ONEILL_SEAM_MARGIN, 1))
   );
 }
 
@@ -130,6 +157,8 @@ export interface ModelPassOptions {
   lodBandOctaves?: number;
   /** Optional colour-free material overrides (culture seed, condition, province). */
   material?: Partial<ModelMaterialParams>;
+  /** Accessibility reduced-motion preference (models remain strictly rigid/static). */
+  reducedMotion?: boolean;
 }
 
 export interface ModelManifestOptions {
@@ -307,6 +336,7 @@ export class ModelPass implements FrameHookPass {
   readonly #meshes = new Map<DecodedModel, GpuMesh>();
   #meshBytes = 0;
   #usingF16 = false;
+  #reducedMotion = false;
   readonly #specWaiters = new Set<() => void>();
   readonly #retireBufPrev: GPUBuffer[] = [];
   readonly #retireBufNow: GPUBuffer[] = [];
@@ -357,6 +387,17 @@ export class ModelPass implements FrameHookPass {
     this.#thresholds = opts.lodThresholdsPx ?? MODEL_LOD_THRESHOLDS_PX;
     this.#band = opts.lodBandOctaves ?? MODEL_LOD_BAND_OCTAVES;
     this.#materialOverride = opts.material ?? null;
+    this.#reducedMotion = opts.reducedMotion === true;
+  }
+
+  /** Whether reduced-motion accessibility mode is enabled. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Updates reduced-motion accessibility mode (rigid models remain static). */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
   }
 
   /** Whether the active model shader module compiled with hardware `shader-f16`. */
@@ -481,17 +522,17 @@ export class ModelPass implements FrameHookPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -548,8 +589,12 @@ export class ModelPass implements FrameHookPass {
         { format: RENDER_TARGETS.motion.format },
       ];
       const litTargets: GPUColorTargetState[] = [{ format: 'rgba16float' }];
+      const compilePipeline = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
       const lit = (label: string, entryPoint: string, depthStencil: GPUDepthStencilState) =>
-        device.createRenderPipelineAsync({
+        compilePipeline({
           label,
           layout,
           vertex,
@@ -558,7 +603,7 @@ export class ModelPass implements FrameHookPass {
           depthStencil,
         });
       const pre = (label: string, entryPoint: string) =>
-        device.createRenderPipelineAsync({
+        compilePipeline({
           label,
           layout,
           vertex,
@@ -588,14 +633,14 @@ export class ModelPass implements FrameHookPass {
             depthWriteEnabled: false,
             depthCompare: 'equal',
           }),
-          device.createRenderPipelineAsync({
+          compilePipeline({
             label: 'models.shadow',
             layout: casterLayout,
             vertex: casterVertex,
             primitive: casterPrimitive,
             depthStencil: SHADOW_DEPTH_STENCIL,
           }),
-          device.createRenderPipelineAsync({
+          compilePipeline({
             label: 'models.shadow.fade',
             layout: casterLayout,
             vertex: casterVertex,
@@ -612,12 +657,12 @@ export class ModelPass implements FrameHookPass {
       rolesBuffer = device.createBuffer({
         label: 'models.roles',
         size: this.#roles.byteLength,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
       });
       materialBuffer = device.createBuffer({
         label: 'models.material',
         size: MODEL_MATERIAL_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       const materialBindGroup = device.createBindGroup({
         label: 'models.material',
@@ -918,6 +963,19 @@ export class ModelPass implements FrameHookPass {
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
     if (!ctx.frameUniforms) return;
+    const useEqual = ctx.prepassRan === true;
+    const shared = ctx.sharedColorPass;
+    const canCoalesce = Boolean(useEqual && shared?.encoder && shared.hasDepth);
+    const canStandalone = Boolean(
+      ctx.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
+    const seq = ctx.frameSeq;
+    const preparedAlready = this.#preparedFor === ctx.encoder && this.#preparedSeq === seq;
+    if (!preparedAlready && !canCoalesce && !canStandalone) return;
+
     this.#prepare(ctx);
     if (this.#visibleEntries === 0) return;
     const shadows = this.#shadows;
@@ -926,7 +984,6 @@ export class ModelPass implements FrameHookPass {
     const materialBindGroup = this.#materialBindGroup;
     if (!shadows || !ambient || !bindGroup || !materialBindGroup) return;
     const spec = this.#specPipes.get(this.#materialSpecMask);
-    const useEqual = ctx.prepassRan === true;
     const solid = useEqual ? (spec?.pLitEqual ?? this.#pLitEqual) : (spec?.pLit ?? this.#pLit);
     // After the prepass dithered the depth, 'equal' keeps exactly its pixels: no discard.
     const fade = useEqual
@@ -936,9 +993,10 @@ export class ModelPass implements FrameHookPass {
     const solidMacro = useEqual ? (spec?.pLitMacroEqual ?? null) : (spec?.pLitMacro ?? null);
     const fadeMacro = useEqual ? (spec?.pLitMacroEqual ?? null) : (spec?.pLitMacroFade ?? null);
 
+    if (!canCoalesce && !canStandalone) return;
+
     shadows.flush();
-    const shared = ctx.sharedColorPass;
-    if (useEqual && shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -960,7 +1018,7 @@ export class ModelPass implements FrameHookPass {
       return;
     }
 
-    if (!ctx.colorView || !ctx.encoder || !ctx.depthView) return;
+    if (!canStandalone) return;
     let pass: GPURenderPassEncoder | null = null;
     try {
       this.#color.view = ctx.colorView;
@@ -1067,6 +1125,7 @@ export class ModelPass implements FrameHookPass {
     this.#device = null;
     this.#ring = null;
     this.#preparedFor = null;
+    this.#preparedSeq = undefined;
     this.#entries = 0;
     this.#visibleEntries = 0;
     this.#radiusKnown.fill(0);
@@ -1520,7 +1579,7 @@ export class ModelPass implements FrameHookPass {
       const next = device.createBuffer({
         label: 'models.instances',
         size: cap * INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
       });
       if (this.#instanceBuffer) this.#retireBufNow.push(this.#instanceBuffer);
       this.#instanceBuffer = next;
@@ -1835,7 +1894,7 @@ export class ModelPass implements FrameHookPass {
       vertexBuffer = device.createBuffer({
         label: 'models.vertices',
         size: Math.max(4, vertices.byteLength),
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_VERTEX | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(vertexBuffer, 0, vertices);
       const idx = model.indices;
@@ -1845,7 +1904,7 @@ export class ModelPass implements FrameHookPass {
       indexBuffer = device.createBuffer({
         label: 'models.indices',
         size: Math.max(4, indexBytes),
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_INDEX | GPU_BUF_COPY_DST,
       });
       if (indexBytes === idx.byteLength) {
         device.queue.writeBuffer(indexBuffer, 0, idx.buffer, idx.byteOffset, idx.byteLength);
@@ -1895,6 +1954,10 @@ function orderedLayouts(
   out[MODEL_AMBIENT_GROUP] = ambient;
   out[MODEL_MATERIAL_GROUP] = material;
   return out;
+}
+
+export function createModelPass(opts?: ModelPassOptions): ModelPass {
+  return new ModelPass(opts);
 }
 
 const factory: RenderPassFactory = () => new ModelPass() as RenderPass;

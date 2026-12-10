@@ -4,13 +4,14 @@
 // 2.4 km). Wrap-safe across s = 0 / C, zero per-frame heap allocations, O'Neill radius & Option B
 // window-strip safe, reducedMotion freeze-safe, and strict 0-draw fast-skip on airless/wrecked rings.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { deltaAlong } from '../frame/view.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
 export const SKY_RIDERS_FLAG = 'sky-riders';
 /** Runs after hero-landmarks (234), before sky-flocks (238), groundcover (240) & sceneCopy (270). */
 export const SKY_RIDERS_PASS_ORDER = PASS_ORDER.trees + 16; // 236
+/** Hue-preserving linear HDR output ceiling matching `SR_MAX_HDR` in `sky-riders.wgsl`. */
+export const SKY_RIDERS_MAX_HDR = 3.2;
 
 export const SKY_RIDERS_CELL_M = 840;
 export const SKY_RIDERS_DEFAULT_DRAW_DIST_M = 2_400;
@@ -43,6 +44,7 @@ export interface SkyRidersPassStats {
   lastCoalesced: boolean;
   lastSkippedReason: 'none' | 'disabled' | 'uninhabitable' | 'empty';
   lastBindGroupRebuilds: number;
+  lastUploadedBytes: number;
 }
 
 export function createSkyRidersPackScratch(
@@ -97,6 +99,41 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
+}
+
+/**
+ * Overflow-safe wrapped along-ring coordinate in `[0, circM)`.
+ * Avoids `pos.ts0 * TILE_BASE_M` float64 overflow when `ts0` is near `1e305`.
+ */
+export function wrapSkyRidersAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (
+    !Number.isFinite(circM) ||
+    circM <= 0 ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return Number.NaN;
+  }
+  const tilesPerCirc = circM / TILE_BASE_M;
+  const wrappedTile = floorMod(pos.ts0, tilesPerCirc);
+  const wrappedS = floorMod(pos.s, circM);
+  const absS = floorMod(wrappedTile * TILE_BASE_M + wrappedS, circM);
+  return absS === 0 ? 0 : absS;
+}
+
+/** Overflow-safe shortest signed along-ring delta `toAbsS - fromAbsS` in `[-circM/2, circM/2]`. */
+export function safeSkyRidersDeltaS(fromAbsS: number, toAbsS: number, circM: number): number {
+  if (
+    !Number.isFinite(fromAbsS) ||
+    !Number.isFinite(toAbsS) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return Number.NaN;
+  }
+  let d = floorMod(toAbsS - fromAbsS, circM);
+  if (d > circM * 0.5) d -= circM;
+  return d === 0 ? 0 : d;
 }
 
 /**
@@ -192,7 +229,8 @@ export function packSkyRidersInto(
   const halfSafeW = W * 0.44;
   const safeTime = Number.isFinite(patrolTimeS) ? patrolTimeS : 0;
 
-  const camAbsS = floorMod(cam.ts0 * TILE_BASE_M + cam.s, C);
+  const camAbsS = wrapSkyRidersAbsS(cam, C);
+  if (!Number.isFinite(camAbsS)) return 0;
   const camCellS = Math.floor(camAbsS / actualCellS);
   const camCellU = Math.floor(cam.u / SKY_RIDERS_CELL_M);
   const radiusS = Math.min(Math.floor(cellsAround / 2), Math.ceil(maxDist / actualCellS) + 1);
@@ -231,9 +269,7 @@ export function packSkyRidersInto(
       // Exclude O'Neill Option B glass window strips so patrols cruise strictly over land strips.
       if (isOneillWindowStrip(ring, centerS / C)) continue;
 
-      const cTs0 = Math.floor(centerS / TILE_BASE_M);
-      const cS = centerS - cTs0 * TILE_BASE_M;
-      const cDs = deltaAlong(cam.ts0, cam.s, cTs0, cS, C);
+      const cDs = safeSkyRidersDeltaS(camAbsS, centerS, C);
       const cDu = centerU - cam.u;
       const cHorizSq = cDs * cDs + cDu * cDu;
       if (cHorizSq > (maxDist + 320) * (maxDist + 320)) continue;

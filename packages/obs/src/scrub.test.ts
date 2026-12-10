@@ -129,9 +129,25 @@ describe('scrubContextAddress (exact shareable world links)', () => {
     const lastCode = truncated.charCodeAt(truncated.length - 2);
     expect(lastCode < 0xd800 || lastCode > 0xdbff).toBe(true);
 
-    // Oversized stack frame lines are bounded safely.
+    // Oversized stack frame lines are bounded safely without splitting surrogate pairs.
     const hugeLine = `at fn (https://a.test/assets/app.js:1:2) ${'x'.repeat(2000)}`;
     expect(scrubStack(hugeLine).length).toBeLessThan(520);
+    const astralStackLine = `${'a'.repeat(511)}🪐trailing`;
+    const scrubbedStack = scrubStack(astralStackLine);
+    expect(scrubbedStack.endsWith('…')).toBe(true);
+    const stackLastCode = scrubbedStack.charCodeAt(scrubbedStack.length - 2);
+    expect(stackLastCode < 0xd800 || stackLastCode > 0xdbff).toBe(true);
+  });
+
+  it('preserves O’Neill cylinder ?ends=caps and ?bands=N canonical query parameters (#2219)', () => {
+    const oneillLink =
+      'https://arcward.app/r/island-three/tavu-mirel/4821.3,-112.8?t=0.25&gen=oneill-banded-v1&ends=caps&bands=6&secret=dropme#frag';
+    expect(scrubContextAddress(oneillLink)).toBe(
+      '/r/island-three/tavu-mirel/4821.3,-112.8?t=0.25&gen=oneill-banded-v1&ends=caps&bands=6',
+    );
+    expect(scrubContextAddress('/w/island-three?ends=caps&bands=12&token=nope')).toBe(
+      '/w/island-three?ends=caps&bands=12',
+    );
   });
 });
 

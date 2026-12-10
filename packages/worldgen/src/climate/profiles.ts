@@ -1,10 +1,13 @@
 // M3 Climate: O'Neill Option B (`3L+3W`) window-bay dryness helpers and physically honest
-// climate profiles across all 24 built-in pluggable world generators.
+// climate profiles across all 26 built-in pluggable world generators.
 // Pure deterministic arithmetic via @arcward/core (zero Math.sin/cos/exp/pow).
 import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /** Default normalized circumferential safety margin around Option B mullion seams (`1.5%`). */
 export const ONEILL_CLIMATE_WINDOW_MARGIN_FRAC = 0.015;
+
+/** Maximum Option B land/window band pairs allowed before capping (`24` strips). */
+export const MAX_CLIMATE_OPTION_B_PAIRS = 12;
 
 /** Dryness multiplier applied to climate grid rain over structural Option B glass window strips. */
 export const ONEILL_CLIMATE_WINDOW_RAIN_DAMP = 0.25;
@@ -52,6 +55,20 @@ const GENERATOR_CLIMATE_PROFILES: Readonly<Record<string, GeneratorClimateProfil
     rainScale: 1.38,
     rainFloorFactor: 0.18,
     flavor: 'Maritime Sub-Alpine Fjord & Cirque',
+  },
+  'bioluminescent-fjords-v1': {
+    generatorId: 'bioluminescent-fjords-v1',
+    tempOffsetC: -4,
+    rainScale: 1.46,
+    rainFloorFactor: 0.22,
+    flavor: 'Cool Maritime Phosphorescent Fjord & Hanging Mist Bench',
+  },
+  'redwood-calderas-v1': {
+    generatorId: 'redwood-calderas-v1',
+    tempOffsetC: 1,
+    rainScale: 1.62,
+    rainFloorFactor: 0.26,
+    flavor: 'Temperate Coastal Redwood Caldera & Sheltered Thermal Mist Basin',
   },
   'desert-dunes-v1': {
     generatorId: 'desert-dunes-v1',
@@ -202,13 +219,25 @@ const GENERATOR_CLIMATE_PROFILES: Readonly<Record<string, GeneratorClimateProfil
  * and WASM parity stay 100% bit-exact.
  */
 export function resolveGeneratorClimateProfile(generatorId?: string): GeneratorClimateProfile {
-  if (!generatorId || generatorId === 'ring-v1') return NEUTRAL_CLIMATE_PROFILE;
-  const known = GENERATOR_CLIMATE_PROFILES[generatorId];
+  if (typeof generatorId !== 'string') return NEUTRAL_CLIMATE_PROFILE;
+  const clean = generatorId.trim().toLowerCase();
+  if (!clean || clean === 'ring-v1') return NEUTRAL_CLIMATE_PROFILE;
+  const known = Object.hasOwn(GENERATOR_CLIMATE_PROFILES, clean)
+    ? GENERATOR_CLIMATE_PROFILES[clean]
+    : undefined;
   if (known) return known;
   return {
     ...NEUTRAL_CLIMATE_PROFILE,
-    generatorId,
+    generatorId: clean,
   };
+}
+
+/** Returns `true` when `generatorId` has an explicit curated climate profile entry. */
+export function hasCuratedClimateProfile(generatorId?: string): boolean {
+  if (typeof generatorId !== 'string') return false;
+  const clean = generatorId.trim().toLowerCase();
+  if (!clean) return false;
+  return Object.hasOwn(GENERATOR_CLIMATE_PROFILES, clean);
 }
 
 /**
@@ -218,14 +247,39 @@ export function resolveGeneratorClimateProfile(generatorId?: string): GeneratorC
 export function oneillClimateBandPairCount(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const rawBands = spec.bands;
-  if (typeof rawBands === 'number' && Number.isFinite(rawBands) && rawBands >= 2) {
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    if (rawBands < 2) return 0;
     const b = Math.floor(rawBands);
-    return b % 2 === 0 ? b / 2 : b;
+    const pairs = b % 2 === 0 ? b / 2 : b;
+    return Math.min(MAX_CLIMATE_OPTION_B_PAIRS, Math.max(1, pairs));
   }
-  if (spec.generator === 'oneill-banded-v1') return 3;
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  if (gen === 'oneill-banded-v1') return 3;
   return 0;
+}
+
+/**
+ * Wraps multi-tile `(ts0, s)` into `[0, circumferenceM)` safely even when `ts0 * TILE_BASE_M`
+ * overflows float64 (`ts0 = 1e305`).
+ */
+export function wrapClimateAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (!Number.isFinite(ts0) || !Number.isFinite(s)) return 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circumferenceM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  const wrappedTs0 =
+    Number.isFinite(tilesAround) && tilesAround > 0 ? floorMod(ts0, tilesAround) : 0;
+  const wrappedS = floorMod(s, circumferenceM);
+  const combined = wrappedTs0 * TILE_BASE_M + wrappedS;
+  if (!Number.isFinite(combined)) return 0;
+  const wrapped = floorMod(combined, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
 }
 
 /**
@@ -248,8 +302,8 @@ export function isOneillOptionBClimateWindow(
 }
 
 /**
- * Multi-tile `(ts0, s)` Option B window-bay check using exact `ts0 * TILE_BASE_M + s` and
- * `floorMod` wrapping around `spec.circumferenceM`.
+ * Multi-tile `(ts0, s)` Option B window-bay check using overflow-safe modular wrapping around
+ * `spec.circumferenceM`.
  */
 export function isClimatePosInOneillWindow(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
@@ -257,10 +311,17 @@ export function isClimatePosInOneillWindow(
   s: number,
   marginFrac = 0,
 ): boolean {
-  if (!spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
+    return false;
+  }
   if (!Number.isFinite(ts0) || !Number.isFinite(s)) return false;
-  const absS = ts0 * TILE_BASE_M + s;
-  if (!Number.isFinite(absS)) return false;
+  const absS = wrapClimateAbsS(ts0, s, spec.circumferenceM);
   const sNorm = floorMod(absS / spec.circumferenceM, 1);
   return isOneillOptionBClimateWindow(spec, sNorm, marginFrac);
 }

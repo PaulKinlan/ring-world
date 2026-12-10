@@ -10,6 +10,12 @@ import {
   stepCrossCountrySession,
   stepVariometer,
 } from './computer.ts';
+import {
+  isSoaringPosOnOptionBWindow,
+  isSoaringRingVacuum,
+  resolveSoaringOptionBBandPairs,
+  snapSoaringTargetToLandStripInto,
+} from './option-b.ts';
 
 describe('glider Total-Energy Variometer & Cross-Country Flight Computer (#331, #2219)', () => {
   it('compensates stick-thermal zoom climbs and produces distinct lift/zero/sink acoustic cues', () => {
@@ -229,5 +235,122 @@ describe('glider Total-Energy Variometer & Cross-Country Flight Computer (#331, 
       `soaring computer combined eval: ${usPerEval.toFixed(4)} us/eval (runner ${m.runnerFactor.toFixed(2)}, real budget 5 us)`,
     );
     expect(usPerEval).toBeLessThan(50);
+  });
+
+  it("enforces defaulted O'Neill Option B landing-target safety, vacuum honesty, huge-ts0 wrapping & NaN self-healing", () => {
+    const open = ringSpecFromName('open-soar-polish', presets.small).spec;
+    const islandBase = ringSpecFromName('island-soar-polish', cylinderPresets.islandThree).spec;
+    const oneillDefaulted = {
+      ...islandBase,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1' as const,
+    };
+    expect(resolveSoaringOptionBBandPairs(open)).toBe(0);
+    expect(resolveSoaringOptionBBandPairs({ ...oneillDefaulted, bands: 1 })).toBe(0);
+    expect(resolveSoaringOptionBBandPairs({ ...oneillDefaulted, bands: 6 })).toBe(3);
+    expect(resolveSoaringOptionBBandPairs({ ...oneillDefaulted, bands: 3 })).toBe(3);
+    expect(resolveSoaringOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveSoaringOptionBBandPairs({ ...oneillDefaulted, bands: Number.NaN })).toBe(3);
+
+    const C = oneillDefaulted.circumferenceM;
+    const glassAbsS = C * (0.72 / 3);
+    const landAbsS = C * (0.25 / 3);
+    const glassTarget = { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 14, h: 10 };
+    const landTarget = { ts0: Math.floor(landAbsS / 64), s: landAbsS % 64, u: 14, h: 10 };
+    const hugeTs0Glass = { ts0: (C / 64) * 1e12 + glassTarget.ts0, s: glassTarget.s, u: 14, h: 10 };
+
+    expect(isSoaringPosOnOptionBWindow(oneillDefaulted, glassTarget)).toBe(true);
+    expect(isSoaringPosOnOptionBWindow(oneillDefaulted, hugeTs0Glass)).toBe(true);
+    expect(isSoaringPosOnOptionBWindow(oneillDefaulted, landTarget)).toBe(false);
+
+    // computeGlideReach flags Option B glass-bay target & handles huge ts0 overflow safely.
+    const reachGlass = computeGlideReach(oneillDefaulted, {
+      from: { ts0: (C / 64) * 1e12 + landTarget.ts0, s: landTarget.s, u: 0, h: 400 },
+      target: hugeTs0Glass,
+    });
+    expect(reachGlass.targetOnOptionBWindow).toBe(true);
+    expect(Number.isFinite(reachGlass.distanceM)).toBe(true);
+    expect(reachGlass.distanceM).toBeGreaterThan(0);
+
+    // Zero-alloc target land-strip snap relocates glass targets safely onto solid Land Strip.
+    const snapped = { ts0: 0, s: 0, u: 0, h: 0 };
+    expect(snapSoaringTargetToLandStripInto(oneillDefaulted, glassTarget, snapped)).toBe(true);
+    expect(isSoaringPosOnOptionBWindow(oneillDefaulted, snapped)).toBe(false);
+    expect(snapped.u).toBe(14);
+    expect(snapped.h).toBe(10);
+    expect(snapSoaringTargetToLandStripInto(oneillDefaulted, landTarget, snapped)).toBe(false);
+
+    // Airless vacuum ring silences variometer cues and reports zero aerodynamic glide reach.
+    const vacuumRing = { ...open, atmosphere: { ...open.atmosphere, density: 0 } };
+    expect(isSoaringRingVacuum(open)).toBe(false);
+    expect(isSoaringRingVacuum(vacuumRing)).toBe(true);
+
+    const vario = createVariometerState();
+    stepVariometer(
+      vario,
+      vacuumRing,
+      { altitudeM: 200, velHMps: 4, airspeedMps: 20, yawRad: 0 },
+      0.1,
+    );
+    expect(vario.teClimbMps).toBe(0);
+    expect(vario.cue.mode).toBe('zero');
+    expect(vario.cue.beepOn).toBe(false);
+    expect(vario.centeringHint).toBe('search');
+
+    const vacReach = computeGlideReach(vacuumRing, {
+      from: { ts0: 0, s: 0, u: 0, h: 500 },
+      target: { ts0: 10, s: 0, u: 0, h: 0 },
+    });
+    expect(vacReach.effectiveLD).toBe(0);
+    expect(vacReach.trackLD).toBe(0);
+    expect(vacReach.maxReachM).toBe(0);
+    expect(vacReach.reachable).toBe(false);
+
+    // Poisoned NaN variometer state and nullish spec / huge-ts0 XC session recover cleanly.
+    vario.teClimbMps = Number.NaN;
+    vario.yawRateRadS = Number.NaN;
+    vario.beepPhase = Number.NaN;
+    stepVariometer(
+      vario,
+      open,
+      { altitudeM: 200, velHMps: 2.5, airspeedMps: 16, yawRad: 0.1 },
+      0.1,
+    );
+    expect(Number.isFinite(vario.teClimbMps)).toBe(true);
+    expect(Number.isFinite(vario.yawRateRadS)).toBe(true);
+    expect(Number.isFinite(vario.beepPhase)).toBe(true);
+
+    const nullReach = computeGlideReach(null, {
+      from: { ts0: Number.NaN, s: 0, u: 0, h: 100 },
+      target: { ts0: 0, s: 0, u: 0, h: 0 },
+    });
+    expect(Number.isFinite(nullReach.distanceM)).toBe(true);
+
+    const xc = createCrossCountryState();
+    xc.totalDistanceM = Number.NaN;
+    stepCrossCountrySession(
+      xc,
+      { ts0: (C / 64) * 1e12, s: 10, u: 0, h: 120 },
+      C,
+      true,
+      100,
+      1.5,
+      0.5,
+    );
+    stepCrossCountrySession(
+      xc,
+      { ts0: (C / 64) * 1e12, s: 35, u: 0, h: 125 },
+      C,
+      true,
+      105,
+      1.5,
+      0.5,
+    );
+    expect(xc.currentFlightDistanceM).toBeCloseTo(25, 3);
+    expect(xc.totalDistanceM).toBeCloseTo(25, 3);
   });
 });

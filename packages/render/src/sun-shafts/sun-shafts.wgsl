@@ -66,10 +66,29 @@ fn ssIgn(px: vec2<f32>, jitterPhase: f32) -> f32 {
   return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
+fn ssIsFinite(v: f32) -> bool {
+  return v >= -1e30 && v <= 1e30;
+}
+
+fn ssSafeNonNeg(v: f32) -> f32 {
+  return select(0.0, max(v, 0.0), ssIsFinite(v));
+}
+
+// Metal-3 ordered finite hue-preserving HDR radiance cap in f32.
+fn clampSunShaftsHdr(rgb: vec3<f32>, cap: f32) -> vec3<f32> {
+  let safeCap = select(0.55, clamp(cap, 0.0, 2.0), ssIsFinite(cap));
+  let clean = vec3<f32>(ssSafeNonNeg(rgb.r), ssSafeNonNeg(rgb.g), ssSafeNonNeg(rgb.b));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > safeCap) {
+    return clean * (safeCap / max(peak, 1e-6));
+  }
+  return clean;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let strength = ss.sunDir.w;
-  if (strength <= 0.001) {
+  if (!(strength > 0.001 && strength <= 16.0)) {
     return vec4<f32>(0.0);
   }
 
@@ -81,10 +100,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let lenRay2 = dot(in.ray, in.ray);
-  let cosTheta = select(
-    ss.sunDir.z,
-    dot(in.ray, ss.sunDir.xyz) * inverseSqrt(max(lenRay2, 1e-12)),
-    lenRay2 > 1e-12,
+  let sunLen2 = dot(ss.sunDir.xyz, ss.sunDir.xyz);
+  let sunUnit = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    ss.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-12)),
+    sunLen2 > 1e-12 && sunLen2 <= 1e12,
+  );
+  let cosTheta = clamp(
+    select(
+      sunUnit.z,
+      dot(in.ray, sunUnit) * inverseSqrt(max(lenRay2, 1e-12)),
+      lenRay2 > 1e-12 && lenRay2 <= 1e18,
+    ),
+    -1.0,
+    1.0,
   );
   if (cosTheta <= 0.15) {
     return vec4<f32>(0.0);
@@ -109,10 +138,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let toSun = ss.sunScreen.xy - in.uv;
   let toSunLen2 = dot(toSun, toSun);
-  let stepScale = min(1.0, 0.95 * inverseSqrt(max(toSunLen2, 1e-10))) * (ss.config.x * SS_INV_SAMPLES);
+  if (!(toSunLen2 >= 0.0 && toSunLen2 <= 1e12)) {
+    return vec4<f32>(0.0);
+  }
+  let densityScale = clamp(select(0.88, ss.config.x, ssIsFinite(ss.config.x)), 0.05, 1.5);
+  let stepScale = min(1.0, 0.95 * inverseSqrt(max(toSunLen2, 1e-10))) * (densityScale * SS_INV_SAMPLES);
   let stepUv = select(vec2<f32>(0.0), toSun * stepScale, toSunLen2 > 1e-10);
 
-  let jitter = ssIgn(in.pos.xy, ss.config.z);
+  let jitterPhase = select(0.0, ss.config.z, ssIsFinite(ss.config.z));
+  let jitter = ssIgn(in.pos.xy, jitterPhase);
   let startUv = in.uv + stepUv * jitter;
 
   // For off-screen sun positions, compute exact monotonic ray-box exit tap count `nValid` in
@@ -128,14 +162,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let tX = select(12.0, (boundX - startUv.x) / safeStepX, hasStepX);
     let tY = select(12.0, (boundY - startUv.y) / safeStepY, hasStepY);
     let tMax = min(tX, tY);
-    if (tMax < 0.0) {
+    if (!(tMax >= 0.0)) {
       return vec4<f32>(0.0);
     }
     nValid = min(u32(floor(min(tMax, 12.0))) + 1u, SS_SAMPLES);
   }
 
   // Uniform-rate geometric weight powers in `f32` before narrowing to `sf16` for accumulation.
-  let decayF = ss.config.y;
+  let decayF = clamp(select(0.89, ss.config.y, ssIsFinite(ss.config.y)), 0.05, 0.99);
   let d2F = decayF * decayF;
   let d3F = d2F * decayF;
   let d4F = d2F * d2F;
@@ -217,11 +251,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // drape gently across mountain silhouettes and forested valleys instead of washing them out.
   let centerPx = clamp(vec2<i32>(inPx), vec2<i32>(0), depthMaxI);
   let centerDepth = textureLoad(depthTex, centerPx, 0);
-  let fgScale = select(sf16(0.58), sf16(1.0), centerDepth <= 1e-5);
+  let fgScale = select(0.58, 1.0, centerDepth <= 1e-5);
 
-  let maxRad = sf16(ss.tint.w);
-  let baseGain = sf16(mie * strength * viewportFade * 0.72);
-  let scalar = min(occ * baseGain * fgScale, maxRad);
-  let col = min(svec3(ss.tint.xyz) * scalar, svec3(maxRad));
-  return vec4<f32>(vec3<f32>(col), 0.0);
+  let baseGain = mie * strength * viewportFade * 0.72;
+  let scalar = max(f32(occ) * baseGain * fgScale, 0.0);
+  let col = clampSunShaftsHdr(ss.tint.xyz * scalar, ss.tint.w);
+  return vec4<f32>(col, 0.0);
 }

@@ -5,8 +5,8 @@
 // adjacent to ocean surf), strict O'Neill Option B glass window-strip exclusion (`bands >= 2`,
 // even & odd band counts), and strict `0`-draw fast-skips on inactive, airless (`<= 0.02`),
 // wrecked, high-altitude (`> 1400 m`), or non-cliff terrain.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating wind-whipped coastal sea-cliff spray & surf spindrift plumes. */
@@ -69,6 +69,7 @@ export type CliffSpraySkipReason =
 export interface CliffSprayPassStats {
   lastVisibleCount: number;
   lastDrawCalls: number;
+  lastUploadedBytes: number;
   lastCoalesced: boolean;
   lastCacheHit: boolean;
   lastSkippedReason: CliffSpraySkipReason;
@@ -98,10 +99,40 @@ function u01(h: bigint): number {
   return Number((h >> 11n) & 0x1fffffffffffffn) / 9007199254740992;
 }
 
+function mulModFinite(a: number, b: number, mod: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(mod) || mod <= 0) return 0;
+  const aMod = floorMod(a, mod);
+  const bMod = floorMod(b, mod);
+  const direct = aMod * bMod;
+  if (Number.isFinite(direct)) {
+    const out = floorMod(direct, mod);
+    return out === 0 ? 0 : out;
+  }
+  const hi = Math.floor(aMod / 65536);
+  const lo = aMod - hi * 65536;
+  const partHi = floorMod(floorMod(hi * bMod, mod) * 65536, mod);
+  const partLo = floorMod(lo * bMod, mod);
+  const out = floorMod(partHi + partLo, mod);
+  return out === 0 ? 0 : out;
+}
+
+/** Overflow-safe circumferential coordinate in `[0, circumferenceM)` even at `ts0 = 1e305`. */
+export function wrapCliffSprayAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  const tileS = mulModFinite(ts0, TILE_BASE_M, circumferenceM);
+  const wrapped = floorMod(tileS + floorMod(s, circumferenceM), circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
 function wrapDeltaS(fromS: number, toS: number, circumferenceM: number): number {
   let d = floorMod(toS - fromS, circumferenceM);
   if (d > 0.5 * circumferenceM) d -= circumferenceM;
-  return d;
+  return d === 0 ? 0 : d;
 }
 
 function clamp01(v: number): number {
@@ -113,20 +144,58 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function ringSeedBigInt(ring: Readonly<RingSpec>): bigint {
+  const s = ring.seed as bigint | number | undefined;
+  if (typeof s === 'bigint') return s;
+  if (typeof s === 'number' && Number.isFinite(s)) return BigInt(Math.trunc(s));
+  return 0n;
+}
+
+/** Returns Option B window/land band-pair count (capped `<= 12`, defaulting `'oneill-banded-v1'` to `3`). */
+export function cliffSprayOneillBandPairCount(ring: Readonly<RingSpec>): number {
+  if (!isCappedCylinder(ring)) return 0;
+  const base = windowBandPairCount(ring);
+  if (Number.isFinite(base) && base > 0) {
+    return Math.min(12, Math.floor(base));
+  }
+  const bands = ring.bands;
+  if (typeof bands === 'number' && Number.isFinite(bands) && bands >= 2) {
+    const pairs = bands >= 4 && bands % 2 === 0 ? bands / 2 : bands;
+    return Math.min(12, Math.max(1, Math.floor(pairs)));
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (bands === undefined && gen === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
+function isCliffOneillWindowAtNorm(
+  ring: Readonly<RingSpec>,
+  sNorm: number,
+  pairs: number,
+  useCanonical: boolean,
+): boolean {
+  if (useCanonical) return isOneillWindowStrip(ring, sNorm);
+  return floorMod(sNorm * pairs, 1) >= 0.5;
+}
+
 /**
  * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`).
+ * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`, or defaulted `'oneill-banded-v1'`).
  */
 export function isCliffSprayInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  if (windowBandPairCount(ring) <= 0) return false;
+  const pairs = cliffSprayOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return false;
   const sNorm = floorMod(absSM, C) / C;
-  const margin = ONEILL_WINDOW_MARGIN_FRAC / windowBandPairCount(ring);
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
+  const useCanonical = windowBandPairCount(ring) > 0;
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isCliffOneillWindowAtNorm(ring, sNorm, pairs, useCanonical) ||
+    isCliffOneillWindowAtNorm(ring, floorMod(sNorm - margin, 1), pairs, useCanonical) ||
+    isCliffOneillWindowAtNorm(ring, floorMod(sNorm + margin, 1), pairs, useCanonical)
   );
 }
 
@@ -139,10 +208,13 @@ export function cliffSpraySkipReason(
   enabled: boolean,
 ): CliffSpraySkipReason {
   if (!enabled) return 'inactive';
-  if (ring.condition === 'wrecked') return 'wrecked';
-  if (ring.atmosphere.density <= CLIFF_SPRAY_MIN_AIR_DENSITY) return 'airless';
+  const cond = typeof ring.condition === 'string' ? ring.condition.trim().toLowerCase() : '';
+  if (cond === 'wrecked') return 'wrecked';
+  const airDensity = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
+  if (airDensity <= CLIFF_SPRAY_MIN_AIR_DENSITY) return 'airless';
   if (!Number.isFinite(camH) || camH > CLIFF_SPRAY_MAX_ALT_M) return 'high-altitude';
-  if (ring.oceanFraction <= 0.005) return 'no-sea-cliffs';
+  const oceanFrac = Number.isFinite(ring.oceanFraction) ? ring.oceanFraction : 0;
+  if (oceanFrac <= 0.005) return 'no-sea-cliffs';
   return 'none';
 }
 
@@ -233,7 +305,8 @@ function rebuildCliffSprayCache(
   scratch: CliffSprayScratch,
 ): void {
   const C = ring.circumferenceM;
-  const seedKey = BigInt.asUintN(64, ring.seed) ^ 0xc11f_5a7a_b403_9011n;
+  const seedBig = ringSeedBigInt(ring);
+  const seedKey = BigInt.asUintN(64, seedBig) ^ 0xc11f_5a7a_b403_9011n;
   const maxU = Math.max(0, halfWidthM - CLIFF_SPRAY_CELL_M * 0.75);
   const probeStepM = 14.0;
   // On compact closed O'Neill cylinders, cap vertical spray plume height comfortably below canopy/ceiling.
@@ -345,11 +418,11 @@ function rebuildCliffSprayCache(
 
   scratch.anchorCount = count;
   scratch.cacheValid = true;
-  scratch.cacheRingSeed = ring.seed;
+  scratch.cacheRingSeed = seedBig;
   scratch.cacheCircumferenceM = C;
   scratch.cacheHalfWidthM = halfWidthM;
   scratch.cacheEnds = ring.ends ?? '';
-  scratch.cacheBands = ring.bands ?? 0;
+  scratch.cacheBands = cliffSprayOneillBandPairCount(ring);
   scratch.cacheCellS = camCellS;
   scratch.cacheCellU = camCellU;
   scratch.cacheSampler = heightSampler;
@@ -387,11 +460,12 @@ export function packCliffSprayInto(
   const cappedMax = Math.max(0, Math.min(CLIFF_SPRAY_MAX_INSTANCES, Math.floor(maxInstances)));
   const halfWidthM = ring.widthM * 0.5;
   const ends = ring.ends ?? '';
-  const bands = ring.bands ?? 0;
+  const bands = cliffSprayOneillBandPairCount(ring);
+  const seedBig = ringSeedBigInt(ring);
 
   const cacheHit =
     scratch.cacheValid &&
-    scratch.cacheRingSeed === ring.seed &&
+    scratch.cacheRingSeed === seedBig &&
     scratch.cacheCircumferenceM === C &&
     scratch.cacheHalfWidthM === halfWidthM &&
     scratch.cacheEnds === ends &&

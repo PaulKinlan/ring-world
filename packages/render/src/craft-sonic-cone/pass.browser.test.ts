@@ -13,13 +13,14 @@ import {
 } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import type { SonicConeCraftState } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createCraftSonicConePass, {
   buildSonicConeShaderWgsl,
   CRAFT_SONIC_CONE_PASS_ORDER,
@@ -98,7 +99,7 @@ describe('CraftSonicConePass (WebGPU Metal 3, ?flags=craft-sonic-cone)', () => {
   });
 
   it('renders Mach vapor cone & shock diamonds, enforces low-speed/vacuum/tier skips, 0-byte reducedMotion freeze, occlusion, and coalescing', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-sonic-cone', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'craft-sonic-cone')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'craft-sonic-cone')).toBe(true);
     expect(CRAFT_SONIC_CONE_PASS_ORDER).toBe(PASS_ORDER.clouds + 37);
@@ -177,7 +178,8 @@ describe('CraftSonicConePass (WebGPU Metal 3, ?flags=craft-sonic-cone)', () => {
     expect(pass.lastSinAlpha).toBeLessThan(transonicSinAlpha);
     expect(sumRgb(hypersonicFrame.rgba)).toBeGreaterThan(200);
 
-    // 6. prefers-reduced-motion produces a strict 0-byte identical frame across advancing timeS.
+    // 6. prefers-reduced-motion produces a strict 0-byte identical frame across advancing timeS
+    //    and skips redundant uniform uploads (lastUploadedBytes === 0).
     pass.setReducedMotion(true);
     view.set(
       { ts0: 0, s: 0, u: 0, h: 62, yaw: 0.08, pitch: -0.02, fovRad: 1.15, timeS: 6.0 },
@@ -191,6 +193,8 @@ describe('CraftSonicConePass (WebGPU Metal 3, ?flags=craft-sonic-cone)', () => {
     const rmFrameB = await captureFrame(r);
     expect(sumRgb(rmFrameA.rgba)).toBeGreaterThan(200);
     expect(diffBytes(rmFrameA.rgba, rmFrameB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
     pass.setReducedMotion(false);
 
     // 7. Reversed-Z near occluder (depth = 0.99) occludes every sonic cone fragment cleanly.
@@ -303,6 +307,7 @@ describe('CraftSonicConePass (WebGPU Metal 3, ?flags=craft-sonic-cone)', () => {
 
       await pass.init(device, ring);
       expect(pass.usingF16).toBe(hasF16);
+      expect(pass.lastUsedF16).toBe(hasF16);
 
       const colorView = colorTex.createView();
       const depthView = depthTex.createView();

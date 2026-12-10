@@ -14,6 +14,8 @@ import {
 } from '../mode/format.ts';
 
 export const TOUCH_PANEL_ID = 'touch-controls';
+export const TOUCH_CONTROLS_STYLE_ID = 'aw-touch-controls-style';
+export const MAX_STICK_RADIUS_PX = 256;
 
 export const TOUCH_CONTROLS_CSS = `
 .aw-panel.aw-p-touch-controls {
@@ -30,7 +32,8 @@ export const TOUCH_CONTROLS_CSS = `
 html.aw-clean .aw-panel.aw-p-touch-controls,
 body.aw-clean .aw-panel.aw-p-touch-controls,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-touch-controls,
-.aw-ui.aw-clean .aw-panel.aw-p-touch-controls {
+.aw-ui.aw-clean .aw-panel.aw-p-touch-controls,
+.aw-clean .aw-panel.aw-p-touch-controls {
   display: none;
 }
 .aw-p-touch-controls .aw-touch-pad {
@@ -57,6 +60,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-touch-controls,
   color: #ffffff;
   font: 600 13px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif;
   box-shadow: 0 4px 14px rgb(0 0 0 / 0.4);
+  transition: none;
 }
 .aw-ui .aw-p-touch-controls .aw-touch-btn.aw-touch-main {
   width: 76px;
@@ -73,6 +77,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-touch-controls,
 .aw-p-touch-controls [data-action="fly"] { grid-area: fly; justify-self: center; }
 .aw-p-touch-controls [data-action="jump"] { grid-area: jump; justify-self: center; }
 .aw-p-touch-controls [data-action="crouch"] { grid-area: down; justify-self: center; }
+.aw-p-touch-controls [data-action="run"] { grid-area: down; justify-self: center; }
 .aw-p-touch-controls [data-action="survey"] { grid-area: survey; }
 .aw-p-touch-controls .aw-touch-stick {
   position: fixed;
@@ -195,7 +200,29 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-touch-controls,
 }
 `;
 
-const CSS = TOUCH_CONTROLS_CSS;
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(TOUCH_CONTROLS_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = TOUCH_CONTROLS_STYLE_ID;
+  style.textContent = TOUCH_CONTROLS_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(TOUCH_CONTROLS_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
 
 /** How long a keyboard or screen-reader activation holds a button down, ms. */
 const TAP_MS = 60;
@@ -213,6 +240,8 @@ const panel: Panel = {
     const doc = el.ownerDocument;
     const win = doc.defaultView ?? window;
     let destroyed = false;
+    let styleAcquired = true;
+    acquireStyle(doc);
 
     /** A button held while pressed, sending `action` down and up. */
     const holdButton = (
@@ -306,6 +335,32 @@ const panel: Panel = {
     const survey = holdButton('Survey', 'survey', 'Survey what you are aiming at', true);
     const jump = holdButton('Jump', 'jump', 'Jump');
     const down = holdButton('Down', 'crouch', 'Fly down');
+    let runLatched = false;
+    const runBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-touch-btn',
+        'aria-pressed': 'false',
+        'aria-label': 'Toggle sprint',
+        'data-action': 'run',
+      },
+      'Run',
+    ) as HTMLButtonElement;
+    const setRunLatched = (next: boolean) => {
+      if (runLatched === next) return;
+      runLatched = next;
+      setAttr(runBtn, 'aria-pressed', String(next));
+      runBtn.setAttribute('aria-label', next ? 'Stop sprinting' : 'Toggle sprint');
+      setVirtual('run', next);
+    };
+    const releaseRun = () => setRunLatched(false);
+    releasers.push(releaseRun);
+    runBtn.addEventListener('pointerdown', (e) => e.preventDefault());
+    runBtn.addEventListener('click', () => {
+      if (destroyed || state.mode === 'fly') return;
+      setRunLatched(!runLatched);
+    });
     const fly = h(
       'button',
       { type: 'button', class: 'aw-touch-btn', 'aria-pressed': 'false', 'data-action': 'fly' },
@@ -353,6 +408,7 @@ const panel: Panel = {
       { class: 'aw-touch-pad', role: 'group', 'aria-label': 'Touch controls' },
       fly,
       down,
+      runBtn,
       jump,
       survey,
     );
@@ -360,7 +416,7 @@ const panel: Panel = {
     const knob = h('div', { class: 'aw-touch-knob' });
     const stickEl = h('div', { class: 'aw-touch-stick', 'aria-hidden': 'true' }, knob);
     stickEl.hidden = true;
-    el.append(h('style', {}, CSS), speedWrap, pad, stickEl);
+    el.append(speedWrap, pad, stickEl);
 
     const syncFlySpeed = () => {
       const canSetSpeed = typeof api.setFlySpeedLog10 === 'function';
@@ -383,13 +439,20 @@ const panel: Panel = {
       jump.textContent = flying ? 'Up' : 'Jump';
       jump.setAttribute('aria-label', flying ? 'Fly up' : 'Jump');
       if (!flying) releaseDown?.();
+      else releaseRun();
       down.hidden = !flying;
+      runBtn.hidden = flying;
       syncFlySpeed();
     };
     syncMode();
 
     // Show on touch screens: a coarse pointer, or the first touch seen anywhere.
-    const coarse = win.matchMedia?.('(pointer: coarse)');
+    let coarse: MediaQueryList | undefined;
+    try {
+      coarse = win.matchMedia?.('(pointer: coarse)');
+    } catch {
+      coarse = undefined;
+    }
     let touched = false;
     const syncVisible = () => {
       el.hidden = !(touched || coarse?.matches === true);
@@ -400,21 +463,35 @@ const panel: Panel = {
       syncVisible();
     };
     doc.addEventListener('pointerdown', onAnyPointer, { capture: true, passive: true });
-    coarse?.addEventListener?.('change', syncVisible);
+    try {
+      coarse?.addEventListener?.('change', syncVisible);
+    } catch {
+      // Ignore non-standard MediaQueryList implementations.
+    }
     syncVisible();
 
     let lastDiameter = 0;
     const drawStick = (s: UiTouchStick) => {
       if (destroyed) return;
       if (
+        !s ||
+        typeof s !== 'object' ||
         !s.active ||
         !Number.isFinite(s.radiusPx) ||
         s.radiusPx <= 0 ||
+        s.radiusPx > MAX_STICK_RADIUS_PX ||
         !Number.isFinite(s.originX) ||
         !Number.isFinite(s.originY) ||
         !Number.isFinite(s.x) ||
         !Number.isFinite(s.y)
       ) {
+        stickEl.hidden = true;
+        stickEl.classList.remove('aw-sprinting');
+        return;
+      }
+      const leftPx = s.originX - s.radiusPx;
+      const topPx = s.originY - s.radiusPx;
+      if (!Number.isFinite(leftPx) || !Number.isFinite(topPx)) {
         stickEl.hidden = true;
         stickEl.classList.remove('aw-sprinting');
         return;
@@ -427,7 +504,7 @@ const panel: Panel = {
         stickEl.style.height = `${d}px`;
       }
       stickEl.classList.toggle('aw-sprinting', Boolean(s.sprinting));
-      stickEl.style.transform = `translate(${s.originX - s.radiusPx}px, ${s.originY - s.radiusPx}px)`;
+      stickEl.style.transform = `translate(${leftPx}px, ${topPx}px)`;
       let kx = s.x - s.originX;
       let ky = s.y - s.originY;
       const m = Math.hypot(kx, ky);
@@ -441,12 +518,12 @@ const panel: Panel = {
       knob.style.transform = `translate(${kx}px, ${ky}px)`;
     };
     const offStick = api.subscribeTouchStick?.(drawStick);
-    const host = el.closest<HTMLElement>('.aw-ui');
+    const host = typeof el.closest === 'function' ? el.closest<HTMLElement>('.aw-ui') : null;
     // Release buttons on window blur (tab switch) and when an overlay requests releaseGameInput.
     const releaseAll = () => {
       for (const up of releasers) up();
     };
-    win.addEventListener('blur', releaseAll);
+    win.addEventListener?.('blur', releaseAll);
     host?.addEventListener(RELEASE_GAME_INPUT_EVENT, releaseAll);
 
     return {
@@ -456,13 +533,22 @@ const panel: Panel = {
         else if (changed.has('flySpeedLog10')) syncFlySpeed();
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         releaseAll();
-        win.removeEventListener('blur', releaseAll);
+        win.removeEventListener?.('blur', releaseAll);
         host?.removeEventListener(RELEASE_GAME_INPUT_EVENT, releaseAll);
         offStick?.();
         doc.removeEventListener('pointerdown', onAnyPointer, { capture: true });
-        coarse?.removeEventListener?.('change', syncVisible);
+        try {
+          coarse?.removeEventListener?.('change', syncVisible);
+        } catch {
+          // Ignore teardown errors on non-standard MediaQueryList implementations.
+        }
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },

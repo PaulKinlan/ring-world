@@ -2,6 +2,7 @@
 // Verifies W3C `navigator.modelContext` registration, all 9 perception/catalog/route/navigation/render tools,
 // O'Neill cylinder habitat geometry & g(h), rate limits, Human Sovereignty Pause / Take Over, `#5106` DOM hygiene, and zero `/` overhead.
 import {
+  absS,
   type MainToRender,
   type MainToSim,
   PROTOCOL_VERSION,
@@ -19,8 +20,28 @@ import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { timeForT } from '../world.ts';
 import { attachWebMcp, shouldIgnoreWebMcpHotkey, WEBMCP_CSS } from './boot.ts';
-import { classifyWebMcpHabitatStrip, resolveWebMcpOptionBBands } from './habitat.ts';
 import {
+  CURATED_WEBMCP_GENERATOR_PROFILES,
+  fetchHostedHealth,
+  hasCuratedWebMcpGeneratorProfile,
+  inspectWebMcpSessionCapabilities,
+  parseHostedHealthResponse,
+  resolveWebMcpGeneratorProfile,
+} from './capabilities.ts';
+import {
+  classifyWebMcpHabitatStrip,
+  resolveWebMcpOptionBBands,
+  safeWebMcpAbsS,
+} from './habitat.ts';
+import {
+  buildWebMcpDetailedWorldCatalog,
+  normalizeOptionBStrips,
+  planWebMcpHabitatNavigation,
+} from './navigation-v4.ts';
+import {
+  createWebMcpLiveActivityTracker,
+  parseWebMcpWeatherSnapshot,
+  previewWebMcpWorldGenerator,
   WEBMCP_BUILDING_ENCLOSURE_EVENT,
   WEBMCP_CRAFT_ENVELOPE_EVENT,
   WEBMCP_DIG_SALVAGE_EVENT,
@@ -47,6 +68,7 @@ import {
   type WebMcpPreviewWorldGeneratorResponse,
   type WebMcpProbeResponse,
   type WebMcpScoutResponse,
+  type WebMcpSessionCapabilitiesResponse,
   type WebMcpStatusDetail,
   type WebMcpTerrainProfileResponse,
   type WebMcpToolDefinition,
@@ -325,8 +347,8 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     });
 
     expect(ctrl.registeredWithBrowser).toBe(true);
-    expect(ctrl.tools.length).toBe(20);
-    expect(registered.size).toBe(20);
+    expect(ctrl.tools.length).toBe(21);
+    expect(registered.size).toBe(21);
     const webmcpStyle = dom.createdNodes.find((n) => n.tag === 'style');
     expect(webmcpStyle?.textContent).toContain('top: 60px;');
     expect(webmcpStyle?.textContent).toContain('left: 50%;');
@@ -462,10 +484,10 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
 
-    // stop() aborts signals, calls unregisterTool for all 20 tools, removes pill, and rejects calls.
+    // stop() aborts signals, calls unregisterTool for all 21 tools, removes pill, and rejects calls.
     ctrl.stop();
     expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(unregistered.length).toBe(20);
+    expect(unregistered.length).toBe(21);
     expect(dom.isRemoved).toBe(true);
     expect(dom.win.listenerCount(WEBMCP_WEATHER_EVENT)).toBe(0);
     const afterStop = await ctrl.invoke('arcward_observe_surroundings');
@@ -756,6 +778,21 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(cylPreview.launchUrl).toContain('oneill-cylinder');
     expect(cylPreview.launchUrl).toContain('ends=caps');
     expect(cylPreview.launchUrl).toContain('bands=6');
+    expect(cylPreview.launchUrl).toContain('cylinder=island-three-banded');
+
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const singleBandPreviewRes = await ctrl.invoke('arcward_preview_world_generator', {
+      generator: 'oneill-habitat-v1',
+      ends: 'caps',
+      bands: 1,
+    });
+    expect(singleBandPreviewRes.isError).toBeUndefined();
+    const singleBandPreview =
+      singleBandPreviewRes.structuredContent as WebMcpPreviewWorldGeneratorResponse;
+    expect(singleBandPreview.launchUrl).toContain('ends=caps');
+    expect(singleBandPreview.launchUrl).toContain('bands=1');
+    expect(singleBandPreview.launchUrl).toContain('cylinder=island-three');
+    expect(singleBandPreview.launchUrl).not.toContain('cylinder=island-three-banded');
 
     clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
     const unknownGenRes = await ctrl.invoke('arcward_preview_world_generator', {
@@ -975,7 +1012,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       now: () => clockMs,
     });
 
-    expect(ctrl.status().toolCount).toBe(20);
+    expect(ctrl.status().toolCount).toBe(21);
 
     // 1. Dry-run plan (startNow: false): computes 6 Option B land-strip stops without moving camera
     const dryRes = await ctrl.invoke('arcward_plan_scenic_circuit', {
@@ -1060,7 +1097,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       now: () => clockMs,
     });
 
-    expect(ctrl.status().toolCount).toBe(20);
+    expect(ctrl.status().toolCount).toBe(21);
 
     // 1. 17th tool: arcward_find_landmark_vista (read-only sweep on Option B cylinder)
     const vistaRes = await ctrl.invoke('arcward_find_landmark_vista', {
@@ -1227,7 +1264,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       now: () => clockMs,
     });
 
-    expect(ctrl.status().toolCount).toBe(20);
+    expect(ctrl.status().toolCount).toBe(21);
 
     // 1. 19th tool: arcward_plan_orbital_launch on O'Neill Option B cylinder
     const launchRes = await ctrl.invoke('arcward_plan_orbital_launch', {
@@ -1388,7 +1425,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       win: stubWin as unknown as Window,
       now: () => clockMs,
     });
-    expect(ctrl.tools.length).toBe(20);
+    expect(ctrl.tools.length).toBe(21);
 
     const emitDoc = (type: string, detail: unknown) => {
       const ev = { type, detail } as unknown as Event;
@@ -1515,5 +1552,436 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       expect(docListeners.get(evName)?.size ?? 0).toBe(0);
       expect(winListeners.get(evName)?.size ?? 0).toBe(0);
     }
+  });
+
+  it('v10 covers 26/26 curated WASM generators + 27+ fallback, fixes defaulted Option B strip normalization, parses /health safely, and exposes arcward_get_session_capabilities', async () => {
+    // 1. 100% (26/26) curated coverage of all live registered generators + prototype-safe + 27+ fallback.
+    const registered = listWorldGenerators();
+    expect(registered.length).toBeGreaterThanOrEqual(26);
+    expect(Object.keys(CURATED_WEBMCP_GENERATOR_PROFILES).length).toBe(26);
+    for (const g of registered) {
+      expect(hasCuratedWebMcpGeneratorProfile(g.id)).toBe(true);
+      const prof = resolveWebMcpGeneratorProfile(g.id);
+      expect(prof.curated).toBe(true);
+      expect(prof.wasmAccelerated).toBe(true);
+      expect(prof.recommendedRenderFlags.length).toBeGreaterThanOrEqual(2);
+    }
+    expect(hasCuratedWebMcpGeneratorProfile('bioluminescent-fjords-v1')).toBe(true);
+    expect(hasCuratedWebMcpGeneratorProfile('redwood-calderas-v1')).toBe(true);
+    expect(hasCuratedWebMcpGeneratorProfile('toString')).toBe(false);
+    expect(hasCuratedWebMcpGeneratorProfile('__proto__')).toBe(false);
+
+    const custom27 = resolveWebMcpGeneratorProfile('custom-ring-27-v1');
+    expect(custom27.curated).toBe(false);
+    expect(custom27.wasmAccelerated).toBe(false);
+    expect(custom27.archetype).toBe('custom-worldgen');
+    expect(custom27.recommendedRenderFlags).toEqual(['living-explore']);
+
+    // 2. normalizeOptionBStrips honors defaulted oneill-banded-v1 (omitted bands) -> 3L+3W.
+    expect(normalizeOptionBStrips({ ends: 'caps', generator: 'oneill-banded-v1' })).toEqual({
+      stripCount: 6,
+      landStripCount: 3,
+      windowStripCount: 3,
+    });
+    expect(
+      normalizeOptionBStrips({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toEqual({ stripCount: 1, landStripCount: 1, windowStripCount: 0 });
+
+    // 3. Hosted GET /health strict parser & non-throwing fetch helper.
+    const validHealth = parseHostedHealthResponse({
+      ok: true,
+      status: 'ok',
+      env: 'prod',
+      isolation: 'prod',
+      commit: 'ecdebb60b86525779050b9d293c031ca3094b61f',
+      shortCommit: 'ecdebb60',
+      commitUrl:
+        'https://github.com/PaulKinlan/ring-world/commit/ecdebb60b86525779050b9d293c031ca3094b61f',
+      branch: 'main',
+      builtAt: '2026-12-10T04:42:00Z',
+    });
+    expect(validHealth?.shortCommit).toBe('ecdebb60');
+    expect(validHealth?.commitUrl).toContain('github.com/PaulKinlan/ring-world/commit/');
+    expect(
+      parseHostedHealthResponse({
+        ok: true,
+        status: 'ok',
+        commitUrl: 'javascript:alert(1)',
+      })?.commitUrl,
+    ).toBeNull();
+    expect(parseHostedHealthResponse({ ok: 'nope' })).toBeNull();
+
+    const offlineHealth = await fetchHostedHealth({
+      origin: 'https://arcward.app',
+      fetchFn: (async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch,
+    });
+    expect(offlineHealth).toEqual({ available: false, health: null, reason: 'network-error' });
+
+    // 4. 21st read-only WebMCP tool `arcward_get_session_capabilities` with bare-/ DOM + /health.
+    const defaultedOneillSpec: RingSpec = {
+      ...ringSpecFromName('island-three', cylinderPresets.islandThree).spec,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+    };
+    const { app } = makeFakeApp('island-three', {
+      specOverride: defaultedOneillSpec,
+      initialPos: { ts0: 0, s: 1_000, u: 0, h: 42 },
+    });
+
+    const queryMap: Record<string, { getAttribute: (k: string) => string | null }> = {
+      '[data-aw-launcher="flight-autopilot"]': {
+        getAttribute: (k) => (k === 'aria-pressed' ? 'true' : null),
+      },
+      '[data-aw-launcher="craft"]': {
+        getAttribute: () => null,
+      },
+      '.aw-p-share, .aw-share-bar, [data-aw-share-bar]': { getAttribute: () => null },
+      '.aw-share-photo, [data-role="share-screenshot"], [data-aw-share-action="screenshot"]': {
+        getAttribute: () => null,
+      },
+      '.aw-share-live, [data-role="share-live"], [data-aw-share-action="live"]': {
+        getAttribute: (k) => (k === 'aria-pressed' ? 'true' : null),
+      },
+    };
+    const stubDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      activeElement: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+      querySelector: (sel: string) => queryMap[sel] ?? null,
+    } as unknown as Document;
+    const stubWin = {
+      location: {
+        origin: 'https://arcward.app',
+        pathname: '/w/island-three/kalo/-2.5,1',
+        search: '?gen=oneill-banded-v1&flags=webmcp,live-presence',
+      },
+      navigator: { share: () => Promise.resolve() },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as Window;
+
+    let fetchCalls = 0;
+    const mockFetch = (async () => {
+      fetchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          status: 'ok',
+          env: 'prod',
+          isolation: 'prod',
+          commit: 'ecdebb60b86525779050b9d293c031ca3094b61f',
+          shortCommit: 'ecdebb60',
+          commitUrl:
+            'https://github.com/PaulKinlan/ring-world/commit/ecdebb60b86525779050b9d293c031ca3094b61f',
+          branch: 'main',
+          builtAt: '2026-12-10T04:42:00Z',
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    let clockMs = 1_000;
+    const ctrl = attachWebMcp(app, {
+      doc: stubDoc,
+      win: stubWin,
+      fetchFn: mockFetch,
+      now: () => clockMs,
+    });
+    expect(ctrl.tools.length).toBe(21);
+
+    // Default call stays 100% network-free (`includeHealth: false`).
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const resNoHealth = await ctrl.invoke('arcward_get_session_capabilities');
+    expect(resNoHealth.isError).toBeUndefined();
+    expect(fetchCalls).toBe(0);
+    const capNoHealth = resNoHealth.structuredContent as WebMcpSessionCapabilitiesResponse;
+    expect(capNoHealth.hostedHealth.reason).toBe('not-requested');
+    expect(capNoHealth.worldgen.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
+    expect(capNoHealth.worldgen.allRegisteredCurated).toBe(true);
+    expect(capNoHealth.worldgen.activeGenerator.id).toBe('oneill-banded-v1');
+    expect(capNoHealth.optionB.isOptionB).toBe(true);
+    expect(capNoHealth.optionB.bands).toBe(6);
+    expect(capNoHealth.optionB.landStripCount).toBe(3);
+    expect(capNoHealth.optionB.windowStripCount).toBe(3);
+    expect(capNoHealth.optionB.stripStatus).toBe('land');
+    expect(capNoHealth.traversal.autopilotActive).toBe(true);
+    expect(capNoHealth.share.sharedWorldMode).toBe(true);
+    expect(capNoHealth.share.barMounted).toBe(true);
+    expect(capNoHealth.share.screenshotControlMounted).toBe(true);
+    expect(capNoHealth.share.liveActive).toBe(true);
+    expect(capNoHealth.share.canNativeShare).toBe(true);
+    expect(capNoHealth.activeFlags).toEqual(['live-presence', 'webmcp']);
+
+    // Explicit `includeHealth: true` fetches same-origin `/health` cleanly.
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const resWithHealth = await ctrl.invoke('arcward_get_session_capabilities', {
+      includeHealth: true,
+    });
+    expect(resWithHealth.isError).toBeUndefined();
+    expect(fetchCalls).toBe(1);
+    const capWithHealth = resWithHealth.structuredContent as WebMcpSessionCapabilitiesResponse;
+    expect(capWithHealth.hostedHealth.available).toBe(true);
+    expect(capWithHealth.hostedHealth.health?.shortCommit).toBe('ecdebb60');
+
+    ctrl.stop();
+  });
+
+  it('#2762: arcward_plan_route decomposes absolute targetS, keeps avoidWindowStrips on starting land strip past midpoint, and flags cross-strip jumps as fly', async () => {
+    const baseBanded = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const bandedSpec: RingSpec = {
+      ...baseBanded,
+      circumferenceM: 24_576, // 6 * 4096 -> strips of 4,096 m: [0,4096)=land0, [4096,8192)=window1
+      bands: 6,
+    };
+    const { app, setPos } = makeFakeApp('island-three-banded', {
+      specOverride: bandedSpec,
+      initialPos: { ts0: 10, s: 0, u: 0, h: 10 }, // absS = 640 m (origin.ts0 !== 0)
+    });
+    const dom = makeStubDom();
+    let clockMs = 30_000;
+    const ctrl = attachWebMcp(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      modelContext: null,
+      now: () => clockMs,
+    });
+
+    // 1. targetS must be treated as absolute s from ring origin even when origin.ts0 !== 0.
+    const absTargetRes = await ctrl.invoke('arcward_plan_route', {
+      targetS: 1_280,
+      targetU: 0,
+      steps: 4,
+    });
+    expect(absTargetRes.isError).toBeUndefined();
+    const absTargetRoute = absTargetRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(absTargetRoute.totalDistanceM).toBeCloseTo(640, 0);
+    const lastWp = absTargetRoute.waypoints[absTargetRoute.waypoints.length - 1];
+    expect(lastWp).toBeDefined();
+    if (!lastWp) return;
+    expect(absS(lastWp.pos)).toBeCloseTo(1_280, 1);
+    expect(absTargetRoute.habitat.stripStatus).toBe('land');
+    expect(absTargetRoute.habitat.stripIndex).toBe(0);
+
+    // 2. avoidWindowStrips: true with targetS past window strip midpoint (6,500 m > 6,144 m) clamps back onto strip #0.
+    setPos({ ts0: 0, s: 3_000, u: 0, h: 10 });
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const pastMidRes = await ctrl.invoke('arcward_plan_route', {
+      targetS: 6_500,
+      targetU: 100,
+      steps: 8,
+      avoidWindowStrips: true,
+    });
+    expect(pastMidRes.isError).toBeUndefined();
+    const pastMidRoute = pastMidRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(pastMidRoute.reroutedAroundWindowStrip).toBe(true);
+    expect(pastMidRoute.habitat.stripStatus).toBe('land');
+    expect(pastMidRoute.habitat.stripIndex).toBe(0);
+    expect(pastMidRoute.waypoints.every((w) => w.stripStatus === 'land')).toBe(true);
+    expect(pastMidRoute.waypoints.every((w) => absS(w.pos) < 4_096)).toBe(true);
+
+    // 3. Cross-strip jump where every sampled waypoint happens to land on even land strips (0 -> 2 -> 4 -> 6 -> 8).
+    const narrowSpec: RingSpec = {
+      ...bandedSpec,
+      circumferenceM: 12_288, // 3 * 4096
+      bands: 12, // 12 strips * 1,024 m on 12,288 m circumference -> even strips every 2,048 m
+    };
+    const { app: narrowApp } = makeFakeApp('island-three-banded', {
+      specOverride: narrowSpec,
+      initialPos: { ts0: 0, s: 512, u: 0, h: 10 },
+    });
+    const narrowDom = makeStubDom();
+    const narrowCtrl = attachWebMcp(narrowApp, {
+      doc: narrowDom.doc as unknown as Document,
+      win: narrowDom.win as unknown as Window,
+      modelContext: null,
+      now: () => 40_000,
+    });
+    const jumpRes = await narrowCtrl.invoke('arcward_plan_route', {
+      bearingDeg: 0,
+      distM: 8_192,
+      steps: 4,
+    });
+    expect(jumpRes.isError).toBeUndefined();
+    const jumpRoute = jumpRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(jumpRoute.waypoints.every((w) => w.stripStatus === 'land')).toBe(true);
+    expect(jumpRoute.recommendedMode).toBe('fly');
+    expect(jumpRoute.warnings.some((w) => w.code === 'window_strip')).toBe(true);
+
+    narrowCtrl.stop();
+    ctrl.stop();
+  });
+
+  it('hardens explicit Option A bands<2, non-finite nav inputs, health proto/control/origin guards, repeated flags & throwing view readers (v11)', async () => {
+    // 1. Explicit Option A bands < 2 (including bands: 0 / 0.5) on oneill-banded-v1 must stay Option A (1),
+    // while omitted/NaN bands on ends:'caps' + oneill-banded-v1 resolves to 6 (3L+3W).
+    expect(
+      resolveWebMcpOptionBBands({ ends: 'caps', bands: 0, generator: 'oneill-banded-v1' }),
+    ).toBe(1);
+    expect(
+      resolveWebMcpOptionBBands({ ends: 'caps', bands: 0.5, generator: 'oneill-banded-v1' }),
+    ).toBe(1);
+    expect(
+      resolveWebMcpOptionBBands({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(1);
+    expect(
+      resolveWebMcpOptionBBands({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(6);
+
+    // 2. planWebMcpHabitatNavigation rejects non-finite s / u / altitudeM cleanly and isolates throwing sampleGroundH.
+    const bandedSpec: RingSpec = {
+      ...ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec,
+      ends: 'caps',
+      bands: 6,
+    };
+    const originPos: RingPos = { ts0: 0, s: 100, u: 0, h: 10 };
+    expect(planWebMcpHabitatNavigation(bandedSpec, originPos, { s: Number.NaN }).ok).toBe(false);
+    expect(
+      planWebMcpHabitatNavigation(bandedSpec, originPos, { u: Number.POSITIVE_INFINITY }).ok,
+    ).toBe(false);
+    expect(planWebMcpHabitatNavigation(bandedSpec, originPos, { altitudeM: Number.NaN }).ok).toBe(
+      false,
+    );
+    const throwingGround = planWebMcpHabitatNavigation(
+      bandedSpec,
+      originPos,
+      { s: 500, mode: 'walk' },
+      () => {
+        throw new Error('terrain boom');
+      },
+    );
+    expect(throwingGround.ok).toBe(true);
+    if (throwingGround.ok) {
+      expect(Number.isFinite(throwingGround.result.h)).toBe(true);
+    }
+
+    // 3. parseHostedHealthResponse enforces Object.hasOwn & strips C0/DEL control bytes;
+    // fetchHostedHealth rejects non-http(s) origins instead of silently falling back to '/health'.
+    expect(parseHostedHealthResponse(Object.create({ ok: true, status: 'ok' }))).toBeNull();
+    const cleaned = parseHostedHealthResponse({
+      ok: true,
+      status: 'ok',
+      env: 'prod\ninjected',
+      branch: 'main\u001b[31m',
+      shortCommit: 'ecdebb60',
+    });
+    expect(cleaned?.env).toBe('prod injected');
+    expect(cleaned?.env).not.toContain('\n');
+    expect(
+      Array.from(cleaned?.branch ?? '').some((ch) => {
+        const code = ch.charCodeAt(0);
+        return code < 0x20 || code === 0x7f;
+      }),
+    ).toBe(false);
+
+    let fetched = 0;
+    const badProtoHealth = await fetchHostedHealth({
+      origin: 'javascript:alert(1)',
+      fetchFn: async () => {
+        fetched++;
+        return new Response('{}');
+      },
+    });
+    expect(badProtoHealth).toEqual({ available: false, health: null, reason: 'invalid-origin' });
+    expect(fetched).toBe(0);
+
+    // 4. buildWebMcpDetailedWorldCatalog & inspectWebMcpSessionCapabilities isolate throwing view readers
+    // and parse repeated ?flags= query params via getAll('flags').
+    const throwingApp = {
+      spec: bandedSpec,
+      address: { ring: 'island-three-banded', overrides: {}, flags: [] },
+      readLiveView: () => {
+        throw new Error('live boom');
+      },
+      readCurrentView: () => {
+        throw new Error('current boom');
+      },
+    } as unknown as App;
+    expect(() => buildWebMcpDetailedWorldCatalog(throwingApp)).not.toThrow();
+    const caps = await inspectWebMcpSessionCapabilities({
+      app: throwingApp,
+      win: {
+        location: {
+          pathname: '/w/island-three-banded',
+          search: '?flags=webmcp&flags=live-presence,shared-edits',
+          origin: 'https://arcward.app',
+        },
+      } as unknown as Window,
+    });
+    expect(caps.activeFlags).toEqual(['live-presence', 'shared-edits', 'webmcp']);
+    expect(caps.optionB.isOptionB).toBe(true);
+
+    // 5. safeWebMcpAbsS guards NaN ts0 & s=1e308; telemetry & weather parsers enforce Object.hasOwn & C1 stripping;
+    // shouldIgnoreWebMcpHotkey walks full composedPath & checks .aw-clean; WEBMCP_CSS includes 100dvw & .aw-ui.aw-clean.
+    const extremeAbs = safeWebMcpAbsS({ ts0: Number.NaN, s: 1e308, u: 0, h: 0 }, 20_480);
+    expect(Number.isFinite(extremeAbs)).toBe(true);
+    expect(Object.is(extremeAbs, -0)).toBe(false);
+
+    const tracker = createWebMcpLiveActivityTracker();
+    tracker.applyEvent(WEBMCP_BUILDING_ENCLOSURE_EVENT, Object.create({ enclosed: true }));
+    expect(tracker.snapshot().shelter).toBeNull();
+    expect(parseWebMcpWeatherSnapshot(Object.create({ severity: 'warning' }))).toBeNull();
+    expect(parseWebMcpWeatherSnapshot([] as unknown as Record<string, unknown>)).toBeNull();
+    const cleanedWeather = parseWebMcpWeatherSnapshot({
+      severity: 'watch\u0085storm',
+      forecastSummary: 'Gusts\u009bcoming',
+    });
+    expect(cleanedWeather?.severity).toBe('watch storm');
+    expect(cleanedWeather?.forecastSummary).toBe('Gusts coming');
+
+    expect(
+      shouldIgnoreWebMcpHotkey(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyM',
+          composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }],
+        } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: () => null,
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreWebMcpHotkey(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyM',
+        } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: (sel: string) => (sel === '.aw-clean' ? ({} as Element) : null),
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(WEBMCP_CSS).toContain('100dvw');
+    expect(WEBMCP_CSS).toContain('.aw-ui.aw-clean');
+    expect(
+      previewWebMcpWorldGenerator(
+        null as unknown as Parameters<typeof previewWebMcpWorldGenerator>[0],
+      ).ok,
+    ).toBe(false);
   });
 });

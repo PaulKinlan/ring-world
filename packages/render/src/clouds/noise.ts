@@ -30,6 +30,16 @@ const WEATHER_UNIFORM_BYTES = 32; // 2 * vec4
 const WEATHER_WIND_EPS_M = 200;
 const WEATHER_COV_EPS = 1e-4;
 
+// Numeric WebGPU bitflag fallbacks so headless Node environments without DOM GPU globals work cleanly.
+const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x04;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x08;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x40;
+const GPU_TEX_COPY_SRC = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+const GPU_TEX_STORAGE =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.STORAGE_BINDING : 0x08;
+
 export const CLOUD_NOISE_BAKE_WGSL = /* wgsl */ `
 fn hash3u(p: vec3<u32>, seed: u32) -> vec3<f32> {
   var v = p * vec3<u32>(1664525u, 1013904223u, 374761393u) + vec3<u32>(seed * 668265263u);
@@ -503,20 +513,14 @@ function acquireBakedVolumes(
       size: { width: shapeSize, height: shapeSize, depthOrArrayLayers: shapeSize },
       dimension: '3d',
       format: 'rgba8unorm',
-      usage:
-        GPUTextureUsage.STORAGE_BINDING |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_SRC,
+      usage: GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC,
     });
     detail = device.createTexture({
       label: 'clouds detail 3d',
       size: { width: detailSize, height: detailSize, depthOrArrayLayers: detailSize },
       dimension: '3d',
       format: 'rgba8unorm',
-      usage:
-        GPUTextureUsage.STORAGE_BINDING |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_SRC,
+      usage: GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC,
     });
     const shapeView = shape.createView({ dimension: '3d' });
     const detailView = detail.createView({ dimension: '3d' });
@@ -530,7 +534,7 @@ function acquireBakedVolumes(
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: GPU_STAGE_COMPUTE,
           storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '3d' },
         },
       ],
@@ -674,10 +678,7 @@ export class CloudNoise {
         label: 'clouds weather 2d',
         size: { width: this.weatherSize, height: this.weatherSize },
         format: 'rgba8unorm',
-        usage:
-          GPUTextureUsage.STORAGE_BINDING |
-          GPUTextureUsage.TEXTURE_BINDING |
-          GPUTextureUsage.COPY_SRC,
+        usage: GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC,
       });
       this.weatherTexture = weatherTexture;
       this.weatherView = weatherTexture.createView();
@@ -704,7 +705,7 @@ export class CloudNoise {
       weatherUniform = device.createBuffer({
         label: 'clouds weather uniforms',
         size: WEATHER_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#weatherUniform = weatherUniform;
       const module = device.createShaderModule({
@@ -714,10 +715,10 @@ export class CloudNoise {
       const layout = device.createBindGroupLayout({
         label: 'clouds weather layout',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
           {
             binding: 1,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: GPU_STAGE_COMPUTE,
             storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d' },
           },
         ],

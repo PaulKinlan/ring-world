@@ -93,12 +93,22 @@ describe('live-presence M4 Chromium (1440x900)', () => {
     const navigated: string[] = [];
     const now = 50_000;
 
-    // Mount surrounding top-right (`Share | Saved` + `PERFORMANCE` `.aw-p-perf-hud`),
-    // top-center (`.aw-oneill-pill`), and bottom (`.aw-p-audio-captions`) landmarks to prove
-    // 0 px overlap for BOTH collapsed pill and expanded drawer at 1440x900 (`#4530`).
-    const shareSaved = document.createElement('div');
-    shareSaved.className = 'aw-share-saved-stub';
-    shareSaved.style.cssText = 'position:fixed;top:12px;right:12px;width:152px;height:32px;';
+    // Mount surrounding bare-/ top-center (`.aw-p-compass` + `.aw-oneill-pill`),
+    // top-right (`Share | Photo | Live | Saved` `.aw-p-share` + `PERFORMANCE` `.aw-p-perf-hud`),
+    // and bottom (`.aw-p-audio-captions`) landmarks to prove 0 px overlap for BOTH collapsed pill
+    // and expanded drawer at 1440x900 (#4530, #5522).
+    const compass = document.createElement('section');
+    compass.className = 'aw-panel aw-p-compass';
+    compass.setAttribute('data-panel', 'compass');
+    compass.style.cssText =
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:380px;height:40px;';
+    document.body.appendChild(compass);
+    extras.push(compass);
+
+    const shareSaved = document.createElement('section');
+    shareSaved.className = 'aw-panel aw-p-share';
+    shareSaved.setAttribute('data-panel', 'share');
+    shareSaved.style.cssText = 'position:fixed;top:12px;right:12px;width:320px;height:32px;';
     document.body.appendChild(shareSaved);
     extras.push(shareSaved);
 
@@ -292,27 +302,34 @@ describe('live-presence M4 Chromium (1440x900)', () => {
       expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
     }
 
-    // 0 px overlap between pill/drawer and Share|Saved, PERFORMANCE (.aw-p-perf-hud),
-    // top-center .aw-oneill-pill, and bottom .aw-p-audio-captions at 1440x900 (#4530).
+    // 0 px overlap between pill/drawer and compass, wider bare-/ Share|Photo|Live|Saved bar,
+    // PERFORMANCE (.aw-p-perf-hud), top-center .aw-oneill-pill, and bottom .aw-p-audio-captions
+    // at 1440x900 (#4530, #5522).
     if (pill && drawer) {
-      expect(rectsOverlap(pill.getBoundingClientRect(), shareSaved.getBoundingClientRect())).toBe(
-        false,
-      );
-      expect(rectsOverlap(pill.getBoundingClientRect(), perfHud.getBoundingClientRect())).toBe(
-        false,
-      );
-      expect(rectsOverlap(drawer.getBoundingClientRect(), perfHud.getBoundingClientRect())).toBe(
-        false,
-      );
-      expect(rectsOverlap(pill.getBoundingClientRect(), oneillPill.getBoundingClientRect())).toBe(
-        false,
-      );
-      expect(rectsOverlap(drawer.getBoundingClientRect(), oneillPill.getBoundingClientRect())).toBe(
-        false,
-      );
-      expect(rectsOverlap(drawer.getBoundingClientRect(), captions.getBoundingClientRect())).toBe(
-        false,
-      );
+      const pillRect = pill.getBoundingClientRect();
+      const drawerRect = drawer.getBoundingClientRect();
+      expect(rectsOverlap(pillRect, compass.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect, compass.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(pillRect, shareSaved.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect, shareSaved.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(pillRect, perfHud.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect, perfHud.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(pillRect, oneillPill.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect, oneillPill.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect, captions.getBoundingClientRect())).toBe(false);
+
+      // Mobile 390x844 clamp check: pill and drawer stay strictly on-screen with 0 px overlap vs compass.
+      await page.viewport(390, 844);
+      oneillPill.hidden = true;
+      const mobilePillRect = pill.getBoundingClientRect();
+      const mobileDrawerRect = drawer.getBoundingClientRect();
+      expect(mobilePillRect.left).toBeGreaterThanOrEqual(0);
+      expect(mobilePillRect.right).toBeLessThanOrEqual(390);
+      expect(mobileDrawerRect.left).toBeGreaterThanOrEqual(0);
+      expect(mobileDrawerRect.right).toBeLessThanOrEqual(390);
+      expect(rectsOverlap(mobilePillRect, compass.getBoundingClientRect())).toBe(false);
+      oneillPill.hidden = false;
+      await page.viewport(1440, 900);
     }
 
     // Toggle AI Hidden removes AI Agent row while keeping Human explorer visible.
@@ -381,6 +398,137 @@ describe('live-presence M4 Chromium (1440x900)', () => {
     activeCtrl.stop();
     activeCtrl = null;
     expect(document.querySelector('.aw-live-presence')).toBeNull();
+    expect(document.getElementById(LIVE_PRESENCE_STYLE_ID)).toBeNull();
+  });
+
+  it('preserves /w/<ring>/<sector>/<x>,<y> coordinates, annotates Option B 3L+3W roster strips, and ref-counts injected styles across sibling instances', async () => {
+    await page.viewport(1440, 900);
+
+    const oneillSpec = {
+      ...ringSpecFromName('island-three', presets.small).spec,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1',
+    };
+    const socketsA: BrowserMockSocket[] = [];
+    const copied: string[] = [];
+    const navigated: string[] = [];
+
+    const app = {
+      spec: oneillSpec,
+      readLiveView: () => ({
+        pos: { ts0: 0, s: 1_000, u: 0, h: 10 },
+        look: [0, 0] as [number, number],
+      }),
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>;
+
+    activeCtrl = attachLivePresence(app, {
+      pathname: '/w/island-three/kalo/1.5,-2',
+      search: '?ends=caps&gen=oneill-banded-v1&flags=live-presence',
+      origin: 'https://arcward.app',
+      manualTickOnly: true,
+      nowMs: () => 60_000,
+      copyText: (t) => {
+        copied.push(t);
+        return true;
+      },
+      navigate: (u) => {
+        navigated.push(u);
+      },
+      createSocket: (url) => {
+        const ws = new BrowserMockSocket(url);
+        socketsA.push(ws);
+        return ws;
+      },
+    });
+
+    const siblingCtrl = attachLivePresence(app, {
+      pathname: '/r/island-three',
+      manualTickOnly: true,
+      nowMs: () => 60_000,
+      createSocket: (url) => new BrowserMockSocket(url),
+    });
+
+    try {
+      expect(document.getElementById(LIVE_PRESENCE_STYLE_ID)).not.toBeNull();
+      // Stopping sibling instance must NOT strip the shared <style> element while activeCtrl is live.
+      siblingCtrl.stop();
+      expect(document.getElementById(LIVE_PRESENCE_STYLE_ID)).not.toBeNull();
+
+      activeCtrl.tickNow();
+      for (const s of socketsA) s.open();
+      activeCtrl.tickNow();
+
+      const shard = socketsA.find((s) => s.url.includes('/shard/')) as BrowserMockSocket;
+      expect(shard).toBeTruthy();
+
+      // Receive 1 explorer on Option B Land strip (s=1_000 m) and 1 AI agent on Window strip (s=4_500 m).
+      shard.receiveBinary(
+        encodePosePacket({
+          actorKind: 'human',
+          mode: 'walk',
+          emote: 'none',
+          entityId: 21,
+          simTick: 1,
+          rs: 0,
+          ru: 0,
+          sRegionM: 1_000,
+          uRegionM: 0,
+          h: 10,
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+        }),
+      );
+      shard.receiveBinary(
+        encodePosePacket({
+          actorKind: 'agent',
+          mode: 'fly',
+          emote: 'none',
+          entityId: 99,
+          simTick: 2,
+          rs: 2,
+          ru: 0,
+          sRegionM: 404,
+          uRegionM: 0,
+          h: 30,
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+        }),
+      );
+
+      const pill = document.querySelector<HTMLElement>('.aw-live-presence');
+      expect(pill).toBeTruthy();
+      pill?.querySelector<HTMLButtonElement>('button[data-role="roster-toggle"]')?.click();
+      const rows = pill?.querySelectorAll<HTMLLIElement>('.aw-live-presence__row');
+      expect(rows?.length).toBe(2);
+      expect(rows?.[0]?.getAttribute('data-option-b-strip')).toBe('land-strip');
+      expect(rows?.[0]?.textContent).toContain('· Land');
+      expect(rows?.[1]?.getAttribute('data-option-b-strip')).toBe('window-strip');
+      expect(rows?.[1]?.textContent).toContain('· Window');
+
+      // Invite link & Solo toggle preserve exact `/<sector>/<x>,<y>` coordinates; CLI join emits `--bands 6 --avoid-windows`.
+      pill?.querySelector<HTMLButtonElement>('button[data-role="copy-invite"]')?.click();
+      pill?.querySelector<HTMLButtonElement>('button[data-role="copy-cli-join"]')?.click();
+      await Promise.resolve();
+      expect(copied[0]).toMatch(/^https:\/\/arcward\.app\/w\/island-three\/kalo\/1\.5,-2\?/);
+      expect(copied[1]).toContain('--ends caps --bands 6 --avoid-windows');
+
+      pill?.querySelector<HTMLButtonElement>('button[data-role="mode-toggle"]')?.click();
+      expect(navigated[0]).toMatch(/^\/r\/island-three\/kalo\/1\.5,-2\?/);
+    } finally {
+      siblingCtrl.stop();
+      activeCtrl.stop();
+      activeCtrl = null;
+    }
+
     expect(document.getElementById(LIVE_PRESENCE_STYLE_ID)).toBeNull();
   });
 });

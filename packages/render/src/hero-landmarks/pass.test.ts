@@ -11,11 +11,15 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { buildAllHeroLandmarkMeshes } from './meshes.ts';
-import createHeroLandmarksPass, {
+import * as localPassModule from './pass.ts';
+import defaultCreateHeroLandmarksPass, {
   buildHeroLandmarksShaderWgsl,
+  createHeroLandmarksPass,
   flag,
+  HERO_LANDMARKS_HDR_CAP,
+  HERO_LANDMARKS_SHADER_F16_WGSL,
   HERO_LANDMARKS_SHADER_WGSL,
   HeroLandmarksPass,
 } from './pass.ts';
@@ -29,6 +33,7 @@ import {
   HERO_LANDMARK_VERTEX_FLOATS,
   HERO_LANDMARKS_FLAG,
   HERO_LANDMARKS_PASS_ORDER,
+  isHeroLandmarkPosInOneillWindow,
   isOneillWindowStrip,
   packHeroLandmarksInto,
   resolveOneillBandPairs,
@@ -48,13 +53,16 @@ function cylinderRing(): RingSpec {
   };
 }
 
-function makeFakeDevice() {
+function makeFakeDevice(opts: { hasF16?: boolean } = {}) {
   const drawCalls: Array<{
     indexCount: number;
     instanceCount: number;
     firstIndex: number;
     firstInstance: number;
   }> = [];
+  const viewports: Array<[number, number, number, number, number, number]> = [];
+  const scissors: Array<[number, number, number, number]> = [];
+  const shaderCodes: string[] = [];
   let beginPassCount = 0;
   let bindGroupCount = 0;
   const makePassEncoder = () => ({
@@ -62,8 +70,12 @@ function makeFakeDevice() {
     setBindGroup() {},
     setVertexBuffer() {},
     setIndexBuffer() {},
-    setViewport() {},
-    setScissorRect() {},
+    setViewport(x: number, y: number, w: number, h: number, minD: number, maxD: number) {
+      viewports.push([x, y, w, h, minD, maxD]);
+    },
+    setScissorRect(x: number, y: number, w: number, h: number) {
+      scissors.push([x, y, w, h]);
+    },
     drawIndexed(
       indexCount: number,
       instanceCount: number,
@@ -77,8 +89,11 @@ function makeFakeDevice() {
   });
 
   const device = {
-    features: { has: () => false },
-    createShaderModule: () => ({}),
+    features: { has: (f: string) => Boolean(opts.hasF16 && f === 'shader-f16') },
+    createShaderModule: (desc: { code: string }) => {
+      shaderCodes.push(desc.code);
+      return {};
+    },
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
     createRenderPipeline: () => ({}),
@@ -113,6 +128,9 @@ function makeFakeDevice() {
     device,
     encoder,
     drawCalls,
+    viewports,
+    scissors,
+    shaderCodes,
     makePassEncoder,
     get beginPassCount() {
       return beginPassCount;
@@ -130,7 +148,7 @@ describe('HeroLandmarksPass (Node)', () => {
     expect(HERO_LANDMARKS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.trees);
     expect(HERO_LANDMARKS_PASS_ORDER).toBeLessThan(PASS_ORDER.groundcover);
 
-    const all = discoverPasses();
+    const all = [{ id: 'hero-landmarks', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'hero-landmarks');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('hero-landmarks');
@@ -510,6 +528,106 @@ describe('HeroLandmarksPass (Node)', () => {
       }
 
       pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("excludes defaulted O'Neill Option B oneill-banded-v1 glass strips, enforces HDR clamp/usingF16, and applies 5-arg dynres viewport on standalone passes", async () => {
+    // 1. Defaulted oneill-banded-v1 (omitted bands) normalizes to 3 pairs and excludes multi-tile window positions.
+    const cyl = cylinderRing();
+    const defaultedOptionB: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const optionA: RingSpec = { ...cyl, bands: 1 };
+    expect(resolveOneillBandPairs(defaultedOptionB)).toBe(3);
+    expect(resolveOneillBandPairs(optionA)).toBe(0);
+
+    const stripPairM = defaultedOptionB.circumferenceM / 3;
+    const landS = stripPairM * 0.25;
+    const winS = stripPairM * 0.75;
+    expect(
+      isHeroLandmarkPosInOneillWindow(defaultedOptionB, {
+        ts0: Math.floor(landS / TILE_BASE_M),
+        s: landS % TILE_BASE_M,
+      }),
+    ).toBe(false);
+    expect(
+      isHeroLandmarkPosInOneillWindow(defaultedOptionB, {
+        ts0: Math.floor(winS / TILE_BASE_M),
+        s: winS % TILE_BASE_M,
+      }),
+    ).toBe(true);
+
+    // 2. HDR clamp, F16 export, and zero derivatives/pow invariants.
+    expect(HERO_LANDMARKS_HDR_CAP).toBe(8);
+    expect(HERO_LANDMARKS_SHADER_F16_WGSL).toBe(buildHeroLandmarksShaderWgsl(true));
+    expect(HERO_LANDMARKS_SHADER_WGSL).toContain('fn clampLandmarkHdr(');
+    expect(HERO_LANDMARKS_SHADER_WGSL).toContain(
+      'clamp(preBeacon, vec3<f32>(0.0), vec3<f32>(64.0))',
+    );
+    expect(HERO_LANDMARKS_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+
+    // 3. usingF16 lifecycle, options constructor, named factory, and standalone HiFi-TAA dynres viewport.
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_DST: 2,
+      TEXTURE_BINDING: 4,
+      RENDER_ATTACHMENT: 16,
+    });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    try {
+      const fake = makeFakeDevice({ hasF16: true });
+      const pass = createHeroLandmarksPass({ reducedMotion: true, drawDistanceM: 3_600 });
+      expect(defaultCreateHeroLandmarksPass()).toBeInstanceOf(HeroLandmarksPass);
+      expect(pass.reducedMotion).toBe(true);
+      expect(pass.usingF16).toBe(false);
+
+      const ring = debugRing();
+      pass.setGroundSampler(() => 48.0);
+      await pass.init(fake.device, ring);
+      expect(pass.usingF16).toBe(true);
+      expect(fake.shaderCodes[0]).toContain('enable f16;');
+
+      const view = emptyViewState();
+      view.h = 65;
+      view.fovRad = 1.2;
+      const standaloneDynCtx: HifiFrameContext = {
+        device: fake.device,
+        encoder: fake.encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 20,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        targets: {
+          internalWidth: 960,
+          internalHeight: 540,
+        } as HifiFrameContext['targets'],
+        prepassRan: true,
+      };
+      pass.encode(standaloneDynCtx);
+      expect(pass.stats.lastCoalesced).toBe(false);
+      expect(pass.stats.lastDrawCalls).toBeGreaterThan(0);
+      expect(fake.viewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+      expect(fake.scissors).toEqual([[0, 0, 960, 540]]);
+
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
     } finally {
       vi.unstubAllGlobals();
     }

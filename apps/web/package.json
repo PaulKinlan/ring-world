@@ -14,6 +14,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests && vitest run --config vitest.copy.config.ts",
+    "test:node": "vitest run --project node --passWithNoTests",
+    "test:browser": "vitest run --project chromium-isolated --passWithNoTests && vitest run --config vitest.copy.config.ts --project chromium --passWithNoTests",
+    "flags:doc": "vitest run -u --project node src/skeleton/flags-doc.test.ts",
     "dev": "node dev/serve.ts",
     "wb": "node dev/serve.ts --wb",
     "build": "vite build"

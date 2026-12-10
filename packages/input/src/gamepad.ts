@@ -27,7 +27,7 @@ export const PAD = {
 } as const;
 
 export function padCode(button: number): string {
-  if (typeof button !== 'number' || !Number.isInteger(button) || button < 0) return '';
+  if (typeof button !== 'number' || !Number.isSafeInteger(button) || button < 0) return '';
   return PAD_CODES[button] ?? `Pad${button}`;
 }
 
@@ -59,6 +59,7 @@ export function shapeStick(
   exponent: number,
   out: { x: number; y: number },
 ): void {
+  if (!out || typeof out !== 'object') return;
   if (
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
@@ -79,7 +80,16 @@ export function shapeStick(
     return;
   }
   const t = Math.min(1, (m - dz) / (1 - dz));
-  const k = (exponent === 1 ? t : t ** exponent) / m;
-  out.x = x * k;
-  out.y = y * k;
+  const mag = exponent === 1 ? t : t ** exponent;
+  if (!Number.isFinite(mag) || mag <= 0) {
+    out.x = 0;
+    out.y = 0;
+    return;
+  }
+  // Divide by `m` first so the unit vector stays in [-1, 1] and subnormal magnitudes
+  // with `exponent < 1` never overflow `mag / m` to Infinity (which would yield 0 * Inf = NaN).
+  const ox = (x / m) * mag;
+  const oy = (y / m) * mag;
+  out.x = ox === 0 ? 0 : ox;
+  out.y = oy === 0 ? 0 : oy;
 }

@@ -9,10 +9,12 @@ export {
   type CylinderPhysicsSpec,
   type CylinderVelocity,
   coriolisAcceleration,
+  coriolisAccelerationInto,
   cylinderAngularVelocityRadS,
   cylinderRimSpeedMps,
   DEFAULT_CORIOLIS_COMFORT_SCALE,
   effectiveGravityAt,
   isClosedCylinderPhysics,
   type MicrogravityZone,
+  type MutableCylinderAcceleration,
 } from './physics.ts';

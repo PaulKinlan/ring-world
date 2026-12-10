@@ -36,14 +36,27 @@ export interface MotionViews {
 
 const O = VIEW_OFFSETS;
 
+const MAX_SEQLOCK_TRIES = 1024;
+const MIN_VIEW_F64_LEN = O.prevH / 8 + 1;
+
 /**
  * Reads height and speed with the snapshot's seqlock, without a closure (core's
  * `readView` takes one, which allocates on every call). Returns false, leaving `out`
  * as it was, if the writer kept interrupting.
  */
 export function readMotion(v: MotionViews, out: Motion, maxTries = 32): boolean {
-  if (!v || !out || !Number.isFinite(maxTries) || maxTries <= 0) return false;
-  const tries = Math.floor(maxTries);
+  if (
+    !v?.i32 ||
+    !v.f64 ||
+    v.i32.length <= SEQ_INDEX ||
+    v.f64.length < MIN_VIEW_F64_LEN ||
+    !out ||
+    !Number.isFinite(maxTries) ||
+    maxTries <= 0
+  ) {
+    return false;
+  }
+  const tries = Math.min(Math.floor(maxTries), MAX_SEQLOCK_TRIES);
   for (let i = 0; i < tries; i++) {
     const before = Atomics.load(v.i32, SEQ_INDEX);
     if (before & 1) continue;
@@ -74,9 +87,9 @@ export function speedFrom(dTs0: number, dS: number, dU: number, dH: number): num
   return d / SIM_TICK_S;
 }
 
-/** Clamps to [0, 1]; NaN becomes 0, so a bad reading cannot poison the filter state. */
+/** Clamps to [0, 1]; non-finite or non-positive values become 0 so bad readings cannot spike DSP. */
 function clamp01(x: number): number {
-  if (!(x > 0)) return 0;
+  if (!Number.isFinite(x) || x <= 0) return 0;
   return Math.min(x, 1);
 }
 

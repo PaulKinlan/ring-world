@@ -58,6 +58,10 @@ describe('windStrength', () => {
     expect(windCutoffHz(1)).toBeGreaterThan(windCutoffHz(0.2));
     expect(windGain(2)).toBe(windGain(1));
     expect(windStrength(Number.NaN, 0)).toBe(windStrength(0, 0));
+    expect(windStrength(Number.POSITIVE_INFINITY, 0)).toBe(windStrength(0, 0));
+    expect(windStrength(0, Number.POSITIVE_INFINITY)).toBe(windStrength(0, 0));
+    expect(windGain(Number.POSITIVE_INFINITY)).toBe(windGain(0));
+    expect(windCutoffHz(Number.POSITIVE_INFINITY)).toBe(windCutoffHz(0));
   });
 });
 
@@ -103,5 +107,11 @@ describe('readMotion', () => {
     expect(readMotion(views, null as unknown as typeof m)).toBe(false);
     expect(readMotion(views, m, 0)).toBe(false);
     expect(readMotion(views, m, Number.NaN)).toBe(false);
+    // Truncated views fail closed without throwing RangeError.
+    expect(readMotion({ i32: new Int32Array(0), f64: new Float64Array(0) }, m)).toBe(false);
+    expect(readMotion({ i32: new Int32Array(1), f64: new Float64Array(2) }, m)).toBe(false);
+    // Huge maxTries is safely capped when writer stays busy.
+    Atomics.store(views.i32, 0, 1);
+    expect(readMotion(views, m, 1e9)).toBe(false);
   });
 });

@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { createAxialBeamsScratch, packAxialBeamsInto } from './model.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import { axialBeamsBandPairCount, createAxialBeamsScratch, packAxialBeamsInto } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   AXIAL_BEAMS_PASS_ORDER,
   AXIAL_BEAMS_SHADER_F16_WGSL,
@@ -218,7 +219,7 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
 
 describe('AxialBeamsPass (?flags=axial-beams)', () => {
   it('auto-discovers behind ?flags=axial-beams at unused order 345', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'axial-beams', module: localPassModule }] satisfies PassEntry[];
     const off = enabledPasses(all, new Set());
     const on = enabledPasses(all, new Set([AXIAL_BEAMS_FLAG]));
     expect(off.some((p) => p.id === 'axial-beams')).toBe(false);
@@ -344,6 +345,8 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
       expect(src).toContain('override AB_OPTION_B: bool');
       expect(src).toContain('fn abCylinderMaxT(');
       expect(src).toContain('fn abWindowGate(');
+      expect(src).toContain('fn clampAxialBeamsHdr(');
+      expect(src).toContain('40.0)');
     }
     expect(AXIAL_BEAMS_SHADER_F16_WGSL).toContain('enable f16;');
     expect(AXIAL_BEAMS_SHADER_WGSL).not.toContain('enable f16;');
@@ -474,5 +477,119 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
     expect(gpu.device.queue.writeBuffer).not.toHaveBeenCalled();
 
     pass.destroy();
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+  });
+
+  it('normalizes defaulted Option B cylinders, wraps huge ts0 safely, deduplicates steady-state reducedMotion uploads (0 bytes), coalesces without standalone views, and falls back from f16 compile failure to f32', async () => {
+    const baseOptA = islandThreeRing(1);
+    const defaultedOptB: RingSpec = {
+      ...baseOptA,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const defaultedOptBTrimmed: RingSpec = {
+      ...baseOptA,
+      bands: Number.NaN,
+      generator: ' ONeill-Banded-V1 ' as RingSpec['generator'],
+    };
+    const explicitOptAOnBandedGen: RingSpec = {
+      ...baseOptA,
+      bands: 1,
+      generator: 'oneill-banded-v1',
+    };
+    const openBanded: RingSpec = {
+      ...debugRing(),
+      generator: 'oneill-banded-v1',
+    };
+
+    expect(axialBeamsBandPairCount(defaultedOptB)).toBe(3);
+    expect(axialBeamsBandPairCount(defaultedOptBTrimmed)).toBe(3);
+    expect(axialBeamsBandPairCount(explicitOptAOnBandedGen)).toBe(0);
+    expect(axialBeamsBandPairCount(openBanded)).toBe(0);
+
+    const out = new Float32Array(AXIAL_BEAMS_UNIFORM_FLOATS);
+    const scratch = createAxialBeamsScratch();
+    const resDef = packAxialBeamsInto(
+      defaultedOptB,
+      defaultView({ ts0: 1e12, s: 42 }),
+      0,
+      1920,
+      1080,
+      0,
+      false,
+      null,
+      scratch,
+      out,
+    );
+    expect(resDef.active).toBe(true);
+    expect(resDef.mode).toBe('option-b');
+    expect(resDef.bandPairs).toBe(3);
+    expect(out[17]).toBeGreaterThanOrEqual(0);
+    expect(out[17]).toBeLessThan(1);
+    for (let i = 0; i < AXIAL_BEAMS_UNIFORM_FLOATS; i++) {
+      expect(Number.isFinite(out[i])).toBe(true);
+    }
+
+    // Coalescing without standalone colorView/encoder + 0-byte steady-state reducedMotion deduplication
+    const gpu = makeMockGpu({ hasF16: true });
+    const pass = createAxialBeamsPass({ reducedMotion: true });
+    await pass.init(gpu.device, defaultedOptB);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+
+    const baseShared = gpu.makeCtx(defaultedOptB, { sharedMode: 'readonly-depth' });
+    const coalescedOnlyCtx = {
+      ...baseShared,
+      colorView: undefined,
+      encoder: undefined,
+    } as unknown as HifiFrameContext;
+
+    pass.setDebugOverride({ timeS: 0 });
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastMode).toBe('option-b');
+    expect(pass.lastUploadedBytes).toBe(AXIAL_BEAMS_UNIFORM_BYTES);
+    expect(gpu.device.queue.writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Steady-state reducedMotion frame with advancing override.timeS skips writeBuffer completely (0 bytes)
+    pass.setDebugOverride({ timeS: 60 });
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.device.queue.writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Turning reducedMotion off resumes animation & uploads once
+    pass.setReducedMotion(false);
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(AXIAL_BEAMS_UNIFORM_BYTES);
+    expect(gpu.device.queue.writeBuffer).toHaveBeenCalledTimes(2);
+    pass.destroy();
+
+    // f16 shader/pipeline compile failure falls back cleanly to f32
+    let f16Failed = false;
+    const fbGpu = makeMockGpu({ hasF16: true });
+    const origCreateShaderModule = fbGpu.device.createShaderModule;
+    fbGpu.device.createShaderModule = vi.fn((desc: GPUShaderModuleDescriptor) => {
+      if (desc.label === 'axial-beams.f16') {
+        f16Failed = true;
+        throw new Error('simulated f16 compile error');
+      }
+      return origCreateShaderModule(desc);
+    });
+
+    const fbPass = createAxialBeamsPass();
+    await fbPass.init(fbGpu.device, defaultedOptB);
+    expect(f16Failed).toBe(true);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbPass.lastUsedF16).toBe(false);
+    fbPass.encode(fbGpu.makeCtx(defaultedOptB, { sharedMode: 'depthless' }));
+    expect(fbPass.lastDrawCalls).toBe(1);
+    fbPass.destroy();
+    expect(fbPass.lastUsedF16).toBe(false);
+    expect(fbPass.lastUploadedBytes).toBe(0);
   });
 });

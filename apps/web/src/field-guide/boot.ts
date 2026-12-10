@@ -23,6 +23,7 @@ import {
   loadDiscoveredMilestones,
   normalizeDiscoveredMilestones,
   type StorageLike,
+  sanitizeFieldGuideLabel,
   saveDiscoveredMilestones,
   shouldCloseFieldGuideOnEscape,
   shouldToggleFieldGuide,
@@ -81,8 +82,9 @@ export const FIELD_GUIDE_CSS = `
   outline-offset: 2px;
 }
 .aw-fg-dialog {
+  box-sizing: border-box;
   width: min(560px, calc(100vw - 28px));
-  max-height: min(82vh, 680px);
+  max-height: min(82dvh, 680px);
   border: 1px solid rgba(176, 222, 255, 0.36);
   border-radius: 14px;
   background: rgba(10, 16, 26, 0.95);
@@ -91,6 +93,7 @@ export const FIELD_GUIDE_CSS = `
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.56);
   font: 500 13px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .aw-fg-dialog::backdrop {
   background: rgba(4, 8, 16, 0.62);
@@ -114,11 +117,13 @@ export const FIELD_GUIDE_CSS = `
   font-size: 15px;
   font-weight: 700;
   color: #f4f9ff;
+  overflow-wrap: anywhere;
 }
 .aw-fg-sub {
   margin: 2px 0 0;
   font-size: 11px;
   color: #b8d4f0;
+  overflow-wrap: anywhere;
 }
 .aw-fg-btn {
   appearance: none;
@@ -231,6 +236,7 @@ export const FIELD_GUIDE_CSS = `
 .aw-fg-card-name {
   font-weight: 600;
   color: #f4f9ff;
+  overflow-wrap: anywhere;
 }
 .aw-fg-chip {
   font-size: 10px;
@@ -238,20 +244,24 @@ export const FIELD_GUIDE_CSS = `
   border-radius: 999px;
   border: 1px solid rgba(176, 222, 255, 0.35);
   color: #c8def5;
+  flex-shrink: 0;
 }
 .aw-fg-formula {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   color: #93d5ff;
+  overflow-wrap: anywhere;
 }
 .aw-fg-note {
   font-size: 11px;
   color: #86efac;
+  overflow-wrap: anywhere;
 }
 .aw-fg-body {
   margin: 0;
   font-size: 12px;
   color: #d9ebff;
+  overflow-wrap: anywhere;
 }
 .aw-fg-check-head {
   display: flex;
@@ -298,6 +308,7 @@ export const FIELD_GUIDE_CSS = `
 .aw-fg-badge {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   border-radius: 999px;
   padding: 2px 9px;
   font-size: 11px;
@@ -305,6 +316,7 @@ export const FIELD_GUIDE_CSS = `
   border: 1px solid rgba(176, 222, 255, 0.4);
   background: #132238;
   color: #e2f1ff;
+  overflow-wrap: anywhere;
 }
 .aw-fg-badge--land {
   background: #133126;
@@ -373,6 +385,28 @@ export const FIELD_GUIDE_CSS = `
   font-weight: 700;
   color: #f4f9ff;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px), (max-height: 560px) {
+  .aw-fg-dialog {
+    width: calc(100dvw - 16px);
+    max-width: calc(100dvw - 16px);
+    max-height: calc(100dvh - 140px);
+    padding: 12px;
+  }
+  .aw-fg-head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .aw-fg-pill,
+  .aw-fg-btn,
+  .aw-fg-tab,
+  .aw-fg-search {
+    min-height: 36px;
+  }
+}
+:where(body:has(.aw-p-audio-captions:not([hidden])), body:has(.aw-toast.aw-show)) .aw-fg-dialog {
+  max-height: min(76dvh, calc(100dvh - 168px));
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-fg-dialog,
@@ -474,7 +508,11 @@ export const FIELD_GUIDE_CSS = `
 html.aw-clean .aw-fg-host,
 body.aw-clean .aw-fg-host,
 body:has(.aw-ui.aw-clean) .aw-fg-host,
-.aw-clean .aw-fg-host {
+.aw-clean .aw-fg-host,
+html.aw-clean .aw-fg-dialog,
+body.aw-clean .aw-fg-dialog,
+body:has(.aw-ui.aw-clean) .aw-fg-dialog,
+.aw-clean .aw-fg-dialog {
   display: none;
 }
 `;
@@ -564,25 +602,23 @@ function dispatchDocEvent(doc: Document | null | undefined, name: string, detail
 }
 
 function resolveWeatherSeverity(detail: unknown): string | null {
-  if (!detail || typeof detail !== 'object') return null;
-  const rec = detail as {
-    severity?: unknown;
-    stormCellDistM?: unknown;
-    precipRate?: unknown;
-    windSpeedMps?: unknown;
-  };
-  if (typeof rec.severity === 'string' && rec.severity.length > 0) {
-    return rec.severity;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
+  const rec = detail as Record<string, unknown>;
+  const rawSeverity = Object.hasOwn(rec, 'severity')
+    ? sanitizeFieldGuideLabel(rec.severity, 32)
+    : '';
+  if (rawSeverity.length > 0) {
+    return rawSeverity;
   }
-  const hasDist = typeof rec.stormCellDistM === 'number' && Number.isFinite(rec.stormCellDistM);
-  const hasPrecip = typeof rec.precipRate === 'number' && Number.isFinite(rec.precipRate);
-  const hasWind = typeof rec.windSpeedMps === 'number' && Number.isFinite(rec.windSpeedMps);
+  const stormCellDistM = Object.hasOwn(rec, 'stormCellDistM') ? rec.stormCellDistM : undefined;
+  const precipRate = Object.hasOwn(rec, 'precipRate') ? rec.precipRate : undefined;
+  const windSpeedMps = Object.hasOwn(rec, 'windSpeedMps') ? rec.windSpeedMps : undefined;
+  const hasDist = typeof stormCellDistM === 'number' && Number.isFinite(stormCellDistM);
+  const hasPrecip = typeof precipRate === 'number' && Number.isFinite(precipRate);
+  const hasWind = typeof windSpeedMps === 'number' && Number.isFinite(windSpeedMps);
   if (!hasDist && !hasPrecip && !hasWind) return null;
-  if (hasDist && (rec.stormCellDistM as number) < 8_000) return 'warning';
-  if (
-    (hasPrecip && (rec.precipRate as number) >= 0.35) ||
-    (hasWind && (rec.windSpeedMps as number) >= 14)
-  ) {
+  if (hasDist && stormCellDistM < 8_000) return 'warning';
+  if ((hasPrecip && precipRate >= 0.35) || (hasWind && windSpeedMps >= 14)) {
     return 'watch';
   }
   return 'calm';
@@ -655,7 +691,12 @@ export function attachFieldGuide(
   let habitatRefsEl: HTMLDivElement | null = null;
 
   const readCurrentContext = (): FieldGuideContext => {
-    const live = app.readLiveView?.();
+    let live: ReturnType<NonNullable<App['readLiveView']>> | undefined;
+    try {
+      live = app.readLiveView?.();
+    } catch {
+      live = undefined;
+    }
     const pos: RingPos = live?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
     let groundH: number | undefined;
     if (typeof opts.readGroundH === 'function') {
@@ -1352,8 +1393,7 @@ export function attachFieldGuide(
     biomeSearchInput.className = 'aw-fg-search';
     biomeSearchInput.setAttribute('role', 'searchbox');
     biomeSearchInput.setAttribute('aria-label', 'Search biome ecology profiles');
-    biomeSearchInput.placeholder =
-      'Search 24 biome profiles (e.g. mangrove, obsidian, cenote, tepui)…';
+    biomeSearchInput.placeholder = `Search ${FIELD_GUIDE_BIOME_PROFILES.length} biome profiles (e.g. mangrove, obsidian, cenote, tepui)…`;
     biomeSearchInput.addEventListener('input', () => {
       setBiomeSearch(biomeSearchInput?.value ?? '');
     });
@@ -1465,6 +1505,9 @@ export function attachFieldGuide(
   const onStorage = (ev: Event): void => {
     if (stopped) return;
     const storageEv = ev as StorageEvent;
+    if (storageEv.storageArea != null && storage != null && storageEv.storageArea !== storage) {
+      return;
+    }
     if (storageEv.key !== null && storageEv.key !== FIELD_GUIDE_STORAGE_KEY) return;
     discovered = loadDiscoveredMilestones(storage);
     render();

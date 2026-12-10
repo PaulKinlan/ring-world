@@ -26,12 +26,68 @@ export interface WeatherHabitatProfileContext {
   readonly mistScale: number;
 }
 
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
 function resolveOptionBPairCountSafe(spec: RingSpec | null | undefined): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
+  const rawBands = spec.bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    if (rawBands < 2) return 0;
+    const fromWorldgen = oneillWeatherBandPairCount(spec);
+    if (fromWorldgen > 0) return Math.min(12, fromWorldgen);
+    const rounded = Math.floor(rawBands);
+    return Math.min(12, rounded % 2 === 0 ? Math.floor(rounded / 2) : rounded);
+  }
   const fromWorldgen = oneillWeatherBandPairCount(spec);
-  if (fromWorldgen > 0) return fromWorldgen;
+  if (fromWorldgen > 0) return Math.min(12, fromWorldgen);
   const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
-  return gen === 'oneill-banded-v1' && spec.bands === undefined ? 3 : 0;
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/** Curated set of all 26 live built-in generator IDs with bespoke meteorological profiles. */
+const WEATHER_CURATED_GENERATOR_IDS: Readonly<Record<string, true>> = {
+  'ring-v1': true,
+  'oneill-habitat-v1': true,
+  'oneill-banded-v1': true,
+  'archipelago-v1': true,
+  'canyon-rift-v1': true,
+  'alpine-fjord-v1': true,
+  'terraced-garden-v1': true,
+  'volcanic-caldera-v1': true,
+  'coral-atoll-v1': true,
+  'desert-dunes-v1': true,
+  'glacial-icecap-v1': true,
+  'fist-of-god-v1': true,
+  'karst-towers-v1': true,
+  'braided-delta-v1': true,
+  'mesa-buttes-v1': true,
+  'basalt-columns-v1': true,
+  'salt-flats-v1': true,
+  'cloud-forest-v1': true,
+  'badlands-hoodoos-v1': true,
+  'glacial-lagoons-v1': true,
+  'sea-stacks-v1': true,
+  'limestone-cenotes-v1': true,
+  'mangrove-deltas-v1': true,
+  'obsidian-steppes-v1': true,
+  'bioluminescent-fjords-v1': true,
+  'redwood-calderas-v1': true,
+};
+
+/** Prototype-safe check for whether `id` has a curated Weather HUD meteorological profile. */
+export function hasCuratedWeatherGenerator(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  const key = stripControlChars(id).trim().toLowerCase();
+  if (!key) return false;
+  return Object.hasOwn(WEATHER_CURATED_GENERATOR_IDS, key);
 }
 
 function resolveOptionBWindowSafe(
@@ -39,7 +95,18 @@ function resolveOptionBWindowSafe(
   pos: RingPos | null | undefined,
   pairCount: number,
 ): boolean {
-  if (!spec || !pos || pairCount <= 0) return false;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !pos ||
+    typeof pos !== 'object' ||
+    pairCount <= 0 ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return false;
+  }
   if (oneillWeatherBandPairCount(spec) > 0) {
     return isWeatherPosInOneillWindow(spec, pos);
   }
@@ -150,7 +217,7 @@ export function shouldDismissWeatherHudOnEscape(
   }
 }
 
-/** Zero-`!important` Weather Telemetry HUD stylesheet with 4-selector Clean View & forced-colors. */
+/** Zero-`!important` Weather Telemetry HUD stylesheet with wide-Share/Help/Options clearance, mobile clamp, 4-selector Clean View & forced-colors. */
 export const WEATHER_HUD_CSS = `
 .aw-weather-pill {
   position: fixed;
@@ -159,8 +226,9 @@ export const WEATHER_HUD_CSS = `
   left: auto;
   bottom: auto;
   z-index: 24;
+  box-sizing: border-box;
   min-width: 236px;
-  max-width: 296px;
+  max-width: min(296px, calc(100dvw - 24px));
   padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid rgba(148, 163, 184, 0.28);
@@ -171,6 +239,15 @@ export const WEATHER_HUD_CSS = `
   pointer-events: auto;
   user-select: none;
   transition: border-color 180ms ease-out;
+}
+:where(body:has(.aw-p-help:not([hidden]), .aw-p-options:not([hidden]))) .aw-weather-pill:not(.aw-weather-hosted) {
+  top: 148px;
+}
+:where(body:has(.aw-p-tool-dock:not([hidden]))) .aw-weather-pill:not(.aw-weather-hosted) {
+  top: 196px;
+}
+:where(body:has(.aw-p-help:not([hidden])):has(.aw-p-options:not([hidden])):has(.aw-p-tool-dock:not([hidden]))) .aw-weather-pill:not(.aw-weather-hosted) {
+  top: 204px;
 }
 .aw-weather-pill.aw-weather-hosted {
   position: static;
@@ -296,6 +373,23 @@ body.aw-clean .aw-weather-flash,
 .aw-clean .aw-weather-flash,
 body:has(.aw-ui.aw-clean) .aw-weather-flash {
   display: none;
+}
+@media (max-width: 600px) {
+  .aw-weather-pill:not(.aw-weather-hosted) {
+    left: 12px;
+    right: 12px;
+    top: 64px;
+    min-width: 0;
+    width: calc(100dvw - 24px);
+    max-width: calc(100dvw - 24px);
+    max-height: calc(100dvh - 140px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .aw-ui button.aw-weather-btn,
+  .aw-weather-btn {
+    min-height: 32px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-weather-flash,

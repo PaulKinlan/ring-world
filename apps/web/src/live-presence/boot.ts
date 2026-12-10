@@ -68,6 +68,7 @@ export {
   FAUNA_CALL_EVENT,
   formatCoExplorerRoster,
   formatLivePresenceHealth,
+  isSafeRelativeWorldUrl,
   isStrictCliRingKey,
   type LivePresenceHealthDisplay,
   type LivePresenceHealthTone,
@@ -92,11 +93,17 @@ const TICK_INTERVAL_MS = 67; // ~15 Hz ceiling matching craft cadence
 
 export const LIVE_PRESENCE_CSS = `
 .aw-live-presence {
+  box-sizing: border-box;
   position: fixed;
-  right: 176px;
-  top: 12px;
+  left: 50%;
+  top: 60px;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
+  max-width: calc(100dvw - 24px);
   z-index: 16;
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 5px;
   padding: 4px 8px;
@@ -108,20 +115,25 @@ export const LIVE_PRESENCE_CSS = `
   font: 500 12px/1.2 system-ui, -apple-system, sans-serif;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
 }
-:where(body:has(.aw-mcpc-trigger:not([hidden]))) .aw-live-presence {
-  right: 312px;
+:where(body:has(.aw-oneill-pill:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-first-light:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-webmcp-pill:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-sd-host:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-se-root:not([hidden]))) .aw-live-presence {
+  top: 108px;
 }
-@media (max-width: 980px) {
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-webmcp-pill:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-first-light:not([hidden])):has(.aw-webmcp-pill:not([hidden]))) .aw-live-presence {
+  top: 152px;
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-webmcp-pill:not([hidden]))) .aw-live-presence {
+  top: 196px;
+}
+@media (max-width: 600px) {
   .aw-live-presence {
-    top: 64px;
-    right: 12px;
-  }
-  :where(body:has(.aw-oneill-pill:not([hidden]))) .aw-live-presence,
-  :where(body:has(.aw-first-light:not([hidden]))) .aw-live-presence {
-    top: 108px;
-  }
-  :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-live-presence {
-    top: 152px;
+    border-radius: 14px;
+    padding: 5px 8px;
   }
 }
 .aw-live-presence[hidden],
@@ -220,9 +232,13 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   box-sizing: border-box;
   position: absolute;
   top: calc(100% + 8px);
-  right: 0;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
   width: min(296px, calc(100vw - 24px));
-  max-height: calc(100vh - 180px);
+  width: min(296px, calc(100dvw - 24px));
+  max-height: calc(100vh - 220px);
+  max-height: calc(100dvh - 220px);
   overflow-y: auto;
   padding: 10px 12px;
   border-radius: 12px;
@@ -231,9 +247,6 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   background-color: #0d1422;
   color: #f3f7ff;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62);
-}
-:where(body:has(.aw-p-perf-hud:not([hidden]))) .aw-live-presence__drawer {
-  right: 118px;
 }
 .aw-live-presence__drawer[hidden] {
   display: none;
@@ -520,17 +533,36 @@ function readMoveMode(rawMode: unknown): PresenceMoveMode {
   return 'walk';
 }
 
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate listener/DOM/callback throws during boot, update, and teardown.
+  }
+}
+
 function readAppSample(
   app: Pick<App, 'readLiveView' | 'readCurrentView'> | null | undefined,
 ): LocalExplorerSample | null {
   if (!app) return null;
-  const view =
-    typeof app.readLiveView === 'function'
-      ? app.readLiveView()
-      : typeof app.readCurrentView === 'function'
-        ? app.readCurrentView()
-        : null;
-  if (!view?.pos) return null;
+  let view: { pos?: LocalExplorerSample['pos']; look?: readonly number[]; mode?: unknown } | null =
+    null;
+  if (typeof app.readLiveView === 'function') {
+    try {
+      view = app.readLiveView() ?? null;
+    } catch {
+      view = null;
+    }
+  }
+  if (!view?.pos && typeof app.readCurrentView === 'function') {
+    try {
+      view = app.readCurrentView() ?? null;
+    } catch {
+      view = null;
+    }
+  }
+  if (!view?.pos || typeof view.pos !== 'object' || Array.isArray(view.pos)) return null;
   const look = view.look;
   const yaw = Array.isArray(look) && Number.isFinite(look[0]) ? look[0] : 0;
   const pitch = Array.isArray(look) && Number.isFinite(look[1]) ? look[1] : 0;
@@ -604,15 +636,33 @@ export function shouldToggleLivePresencePill(
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return false;
   if (e.code !== LIVE_PRESENCE_HOTKEY_CODE) return false;
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i] ?? null)) return false;
+        }
+      }
+    } catch {
+      // Ignore composedPath throws on synthetic keyboard events.
+    }
+  }
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc?.activeElement ?? null)) {
     return false;
   }
-  if (hasOpenModalDialog(doc)) return false;
+  try {
+    if (hasOpenModalDialog(doc)) return false;
+  } catch {
+    // Ignore stub doc errors.
+  }
   if (doc?.documentElement?.classList?.contains('aw-clean')) return false;
   if (doc?.body?.classList?.contains('aw-clean')) return false;
   if (typeof doc?.querySelector === 'function') {
     try {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return false;
       if (doc.querySelector('.aw-ui.aw-clean') != null) return false;
+      if (doc.querySelector('.aw-clean') != null) return false;
     } catch {
       // Ignore stub doc errors.
     }
@@ -620,17 +670,62 @@ export function shouldToggleLivePresencePill(
   return true;
 }
 
+const livePresenceStyleRefs = new WeakMap<
+  Document,
+  { count: number; el: HTMLStyleElement | null }
+>();
+
+function acquireLivePresenceStyle(doc: Document): void {
+  const existing = livePresenceStyleRefs.get(doc);
+  if (existing) {
+    existing.count += 1;
+    return;
+  }
+  let el: HTMLStyleElement | null = null;
+  if (!doc.getElementById?.(LIVE_PRESENCE_STYLE_ID) && doc.head) {
+    el = doc.createElement('style');
+    el.id = LIVE_PRESENCE_STYLE_ID;
+    el.textContent = LIVE_PRESENCE_CSS;
+    doc.head.appendChild(el);
+  }
+  livePresenceStyleRefs.set(doc, { count: 1, el });
+}
+
+function releaseLivePresenceStyle(doc: Document): void {
+  const existing = livePresenceStyleRefs.get(doc);
+  if (!existing) return;
+  existing.count -= 1;
+  if (existing.count <= 0) {
+    livePresenceStyleRefs.delete(doc);
+    if (existing.el) {
+      existing.el.remove?.();
+    } else {
+      doc.getElementById?.(LIVE_PRESENCE_STYLE_ID)?.remove?.();
+    }
+  }
+}
+
 export function attachLivePresence(
   app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachLivePresenceOptions = {},
 ): LivePresenceController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: AttachLivePresenceOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const pathname = resolvePathname(safeOpts.pathname);
   const sharedMode = isSharedWorldPathname(pathname);
   const doc = safeOpts.doc !== undefined ? safeOpts.doc : (globalThis.document ?? null);
   const win = safeOpts.win !== undefined ? safeOpts.win : (globalThis.window ?? null);
-  const nowFn = safeOpts.nowMs ?? (() => Date.now());
-  const readSampleFn = safeOpts.readSample ?? (() => readAppSample(app));
+  const rawNowFn = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
+  const nowFn = (): number => {
+    try {
+      const t = rawNowFn();
+      return typeof t === 'number' && Number.isFinite(t) ? t : Date.now();
+    } catch {
+      return Date.now();
+    }
+  };
+  const readSampleFn =
+    typeof safeOpts.readSample === 'function' ? safeOpts.readSample : () => readAppSample(app);
 
   let pillEl: HTMLElement | null = null;
   let dotEl: HTMLElement | null = null;
@@ -649,7 +744,7 @@ export function attachLivePresence(
   let copyCliJoinBtn: HTMLButtonElement | null = null;
   let drawerModeBtn: HTMLButtonElement | null = null;
   let copyStatusEl: HTMLElement | null = null;
-  let styleEl: HTMLStyleElement | null = null;
+  let styleAcquired = false;
   let pillVisible = sharedMode;
   let rosterOpen = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -716,6 +811,12 @@ export function attachLivePresence(
       sample?.pos ?? null,
       currentCircumferenceM,
       nowFn(),
+      {
+        ends: currentSpec?.ends,
+        bands: currentSpec?.bands,
+        generator: currentSpec?.generator,
+        circumferenceM: currentCircumferenceM,
+      },
     );
   };
 
@@ -775,6 +876,9 @@ export function attachLivePresence(
       const li = doc.createElement('li');
       li.className = 'aw-live-presence__row';
       li.setAttribute('data-actor-kind', entry.actorKind);
+      if (entry.stripSurface) {
+        li.setAttribute('data-option-b-strip', entry.stripSurface);
+      }
 
       const main = doc.createElement('span');
       main.className = 'aw-live-presence__row-main';
@@ -788,7 +892,13 @@ export function attachLivePresence(
 
       const name = doc.createElement('span');
       name.className = 'aw-live-presence__row-name';
-      name.textContent = `${entry.displayName} · ${entry.modeLabel}`;
+      const stripTag =
+        entry.stripSurface === 'window-strip'
+          ? ' · Window'
+          : entry.stripSurface === 'land-strip'
+            ? ' · Land'
+            : '';
+      name.textContent = `${entry.displayName} · ${entry.modeLabel}${stripTag}`;
 
       const dist = doc.createElement('span');
       dist.className = 'aw-live-presence__row-dist';
@@ -856,31 +966,34 @@ export function attachLivePresence(
     sharedMode,
     readSample: readSampleFn,
     onAvatarsChange: (payload: ExplorerAvatarsPayload) => {
-      safeOpts.onAvatarsChange?.(payload);
-      // Map remote actors to the exact `ExplorerAvatarsPass` (`arcward:explorer-avatars`) bridge shape.
-      const avatars = payload.actors.map((a) => ({
-        id: `${a.actorKind}:${a.entityId}`,
-        actorKind: a.actorKind,
-        form: a.mode === 'flycycle' || a.mode === 'ship' ? a.mode : 'explorer',
-        pos: a.pos,
-        yawRad: a.yaw,
-        pitchRad: a.pitch,
-        velS: a.vx,
-        velU: a.vy,
-        velH: a.vz,
-      }));
-      dispatchCustom(EXPLORER_AVATARS_EVENT, {
-        ringKey: payload.ringKey,
-        hideAgents: payload.hideAgents,
-        clear: avatars.length === 0,
-        avatars,
-        actors: payload.actors,
-      });
+      safeCall(() => safeOpts.onAvatarsChange?.(payload));
+      // When the dedicated `net` Web Worker already fed poses directly to `ExplorerAvatarsPass`,
+      // skip the redundant main-thread DOM CustomEvent + object-mapping hop.
+      if (!payload.fedDirectToRender) {
+        const avatars = payload.actors.map((a) => ({
+          id: `${a.actorKind}:${a.entityId}`,
+          actorKind: a.actorKind,
+          form: a.mode === 'flycycle' || a.mode === 'ship' ? a.mode : 'explorer',
+          pos: a.pos,
+          yawRad: a.yaw,
+          pitchRad: a.pitch,
+          velS: a.vx,
+          velU: a.vy,
+          velH: a.vz,
+        }));
+        dispatchCustom(EXPLORER_AVATARS_EVENT, {
+          ringKey: payload.ringKey,
+          hideAgents: payload.hideAgents,
+          clear: avatars.length === 0,
+          avatars,
+          actors: payload.actors,
+        });
+      }
       if (rosterOpen) renderDrawer(client.status());
     },
     onStatusChange: (status: LivePresenceStatus) => {
       renderPill(status);
-      safeOpts.onStatusChange?.(status);
+      safeCall(() => safeOpts.onStatusChange?.(status));
       dispatchCustom(LIVE_PRESENCE_EVENT, status);
     },
   });
@@ -901,7 +1014,7 @@ export function attachLivePresence(
     const url = getModeToggleUrl();
     if (!url || !isSafeRelativeWorldUrl(url)) return;
     if (safeOpts.navigate) {
-      safeOpts.navigate(url);
+      safeCall(() => safeOpts.navigate?.(url));
       return;
     }
     try {
@@ -926,9 +1039,16 @@ export function attachLivePresence(
     if (stopped) return;
     const inviteUrl = getInviteUrl();
     if (!inviteUrl) return;
-    const ok = safeOpts.copyText
-      ? await Promise.resolve(safeOpts.copyText(inviteUrl))
-      : await copyTextWithFallback(win, doc, inviteUrl);
+    let ok = false;
+    try {
+      ok = Boolean(
+        safeOpts.copyText
+          ? await Promise.resolve(safeOpts.copyText(inviteUrl))
+          : await copyTextWithFallback(win, doc, inviteUrl),
+      );
+    } catch {
+      ok = false;
+    }
     if (stopped || !copyStatusEl) return;
     copyStatusEl.textContent = ok
       ? `Copied Shared /w/ invite URL to clipboard.`
@@ -943,9 +1063,16 @@ export function attachLivePresence(
     if (stopped) return;
     const cmd = getAgentCliJoinCommand();
     if (!cmd) return;
-    const ok = safeOpts.copyText
-      ? await Promise.resolve(safeOpts.copyText(cmd))
-      : await copyTextWithFallback(win, doc, cmd);
+    let ok = false;
+    try {
+      ok = Boolean(
+        safeOpts.copyText
+          ? await Promise.resolve(safeOpts.copyText(cmd))
+          : await copyTextWithFallback(win, doc, cmd),
+      );
+    } catch {
+      ok = false;
+    }
     if (stopped || !copyStatusEl) return;
     copyStatusEl.textContent = ok
       ? 'Copied AI Agent CLI join command to clipboard.'
@@ -965,14 +1092,17 @@ export function attachLivePresence(
     }
   };
 
+  const onCopyInviteButtonClick = (): void => {
+    void onCopyInviteClick();
+  };
+  const onCopyCliJoinButtonClick = (): void => {
+    void onCopyCliJoinClick();
+  };
+
   // Mount accessible zero-innerHTML privacy, mode-toggle & co-explorer roster pill when DOM is available.
   if (doc && typeof doc.createElement === 'function' && doc.body) {
-    if (!doc.getElementById?.(LIVE_PRESENCE_STYLE_ID) && doc.head) {
-      styleEl = doc.createElement('style');
-      styleEl.id = LIVE_PRESENCE_STYLE_ID;
-      styleEl.textContent = LIVE_PRESENCE_CSS;
-      doc.head.appendChild(styleEl);
-    }
+    acquireLivePresenceStyle(doc);
+    styleAcquired = true;
 
     pillEl = doc.createElement('aside');
     pillEl.className = 'aw-live-presence';
@@ -1058,9 +1188,7 @@ export function attachLivePresence(
     copyInviteBtn.className = 'aw-live-presence__btn aw-live-presence__btn--primary';
     copyInviteBtn.setAttribute('data-role', 'copy-invite');
     copyInviteBtn.textContent = 'Copy /w/ Invite Link';
-    copyInviteBtn.addEventListener('click', () => {
-      void onCopyInviteClick();
-    });
+    copyInviteBtn.addEventListener('click', onCopyInviteButtonClick);
 
     copyCliJoinBtn = doc.createElement('button');
     copyCliJoinBtn.type = 'button';
@@ -1068,9 +1196,7 @@ export function attachLivePresence(
     copyCliJoinBtn.setAttribute('data-role', 'copy-cli-join');
     copyCliJoinBtn.textContent = 'Copy AI Agent CLI Join';
     copyCliJoinBtn.disabled = getAgentCliJoinCommand() === null;
-    copyCliJoinBtn.addEventListener('click', () => {
-      void onCopyCliJoinClick();
-    });
+    copyCliJoinBtn.addEventListener('click', onCopyCliJoinButtonClick);
 
     drawerModeBtn = doc.createElement('button');
     drawerModeBtn.type = 'button';
@@ -1113,6 +1239,7 @@ export function attachLivePresence(
     if (doc?.body?.classList?.contains('aw-clean')) return true;
     try {
       if (doc?.querySelector?.('.aw-ui.aw-clean') != null) return true;
+      if (doc?.querySelector?.('.aw-clean') != null) return true;
     } catch {
       // Ignore stub doc errors.
     }
@@ -1186,34 +1313,41 @@ export function attachLivePresence(
     client.handleOffline();
   };
 
-  win?.addEventListener?.('keydown', onCaptureKeyDown, true);
-  win?.addEventListener?.('keydown', onKeyDown);
-  win?.addEventListener?.('online', onOnline, { passive: true });
-  win?.addEventListener?.('offline', onOffline, { passive: true });
-  doc?.addEventListener?.('visibilitychange', onVisibilityChange, { passive: true });
+  safeCall(() => win?.addEventListener?.('keydown', onCaptureKeyDown, true));
+  safeCall(() => win?.addEventListener?.('keydown', onKeyDown));
+  safeCall(() => win?.addEventListener?.('online', onOnline, { passive: true }));
+  safeCall(() => win?.addEventListener?.('offline', onOffline, { passive: true }));
+  safeCall(() =>
+    doc?.addEventListener?.('visibilitychange', onVisibilityChange, { passive: true }),
+  );
   for (const eventName of COEXPLORER_ACTIVITY_EVENTS) {
-    doc?.addEventListener?.(eventName, onActivityEvent, { passive: true });
-    win?.addEventListener?.(eventName, onActivityEvent, { passive: true });
+    safeCall(() => doc?.addEventListener?.(eventName, onActivityEvent, { passive: true }));
+    safeCall(() => win?.addEventListener?.(eventName, onActivityEvent, { passive: true }));
   }
 
   let unsubRing: (() => void) | null = null;
   if (typeof app?.onRingChange === 'function') {
-    unsubRing = app.onRingChange((update: AppRingUpdate) => {
-      if (stopped) return;
-      currentSpec = update?.spec;
-      currentRingSlug = safeRingKey(update?.spec);
-      currentCircumferenceM = update?.spec?.circumferenceM ?? 0;
-      activityTracker.reset();
-      client.setRing(currentRingSlug, currentCircumferenceM);
-      renderPill(client.status());
-    });
+    try {
+      unsubRing = app.onRingChange((update: AppRingUpdate) => {
+        if (stopped) return;
+        currentSpec = update?.spec;
+        currentRingSlug = safeRingKey(update?.spec);
+        currentCircumferenceM = update?.spec?.circumferenceM ?? 0;
+        activityTracker.reset();
+        client.setRing(currentRingSlug, currentCircumferenceM);
+        renderPill(client.status());
+      });
+    } catch {
+      unsubRing = null;
+    }
   }
 
   let timerId: ReturnType<typeof setInterval> | null = null;
   if (!safeOpts.manualTickOnly && sharedMode) {
     client.tick();
     timerId = setInterval(() => {
-      if (!stopped) client.tick();
+      if (stopped || doc?.visibilityState === 'hidden') return;
+      client.tick();
     }, TICK_INTERVAL_MS);
   }
 
@@ -1252,22 +1386,27 @@ export function attachLivePresence(
         }
         unsubRing = null;
       }
-      win?.removeEventListener?.('keydown', onCaptureKeyDown, true);
-      win?.removeEventListener?.('keydown', onKeyDown);
-      win?.removeEventListener?.('online', onOnline);
-      win?.removeEventListener?.('offline', onOffline);
-      doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
+      safeCall(() => win?.removeEventListener?.('keydown', onCaptureKeyDown, true));
+      safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
+      safeCall(() => win?.removeEventListener?.('online', onOnline));
+      safeCall(() => win?.removeEventListener?.('offline', onOffline));
+      safeCall(() => doc?.removeEventListener?.('visibilitychange', onVisibilityChange));
       for (const eventName of COEXPLORER_ACTIVITY_EVENTS) {
-        doc?.removeEventListener?.(eventName, onActivityEvent);
-        win?.removeEventListener?.(eventName, onActivityEvent);
+        safeCall(() => doc?.removeEventListener?.(eventName, onActivityEvent));
+        safeCall(() => win?.removeEventListener?.(eventName, onActivityEvent));
       }
-      visBtn?.removeEventListener('click', onVisClick);
-      agentsBtn?.removeEventListener('click', onAgentsClick);
-      modeToggleBtn?.removeEventListener('click', onModeToggleClick);
-      drawerModeBtn?.removeEventListener('click', onModeToggleClick);
-      rosterBtn?.removeEventListener('click', onRosterClick);
-      pillEl?.remove?.();
-      styleEl?.remove?.();
+      safeCall(() => visBtn?.removeEventListener('click', onVisClick));
+      safeCall(() => agentsBtn?.removeEventListener('click', onAgentsClick));
+      safeCall(() => modeToggleBtn?.removeEventListener('click', onModeToggleClick));
+      safeCall(() => drawerModeBtn?.removeEventListener('click', onModeToggleClick));
+      safeCall(() => rosterBtn?.removeEventListener('click', onRosterClick));
+      safeCall(() => copyInviteBtn?.removeEventListener('click', onCopyInviteButtonClick));
+      safeCall(() => copyCliJoinBtn?.removeEventListener('click', onCopyCliJoinButtonClick));
+      safeCall(() => pillEl?.remove?.());
+      if (styleAcquired && doc) {
+        styleAcquired = false;
+        safeCall(() => releaseLivePresenceStyle(doc));
+      }
       pillEl = null;
       dotEl = null;
       labelEl = null;
@@ -1285,7 +1424,6 @@ export function attachLivePresence(
       copyCliJoinBtn = null;
       drawerModeBtn = null;
       copyStatusEl = null;
-      styleEl = null;
       client.stop();
     },
   };

@@ -14,12 +14,20 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import createSeaTrafficPass, { buildSeaTrafficShaderWgsl, flag, SeaTrafficPass } from './pass.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
+import createSeaTrafficPass, {
+  buildSeaTrafficShaderWgsl,
+  flag,
+  SEA_TRAFFIC_SHADER_F16_WGSL,
+  SEA_TRAFFIC_SHADER_WGSL,
+  SeaTrafficPass,
+} from './pass.ts';
 import {
   createSeaTrafficPackScratch,
   packSeaTrafficInto,
@@ -174,7 +182,7 @@ describe('SeaTrafficPass (WebGPU, ?flags=sea-traffic)', () => {
   it('skips dry worlds with 0 draws, renders sailing craft + Kelvin wakes in 1 coalesced draw with live motion vs 0-px reducedMotion freeze & O’Neill support', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'sea-traffic', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'sea-traffic')).toBe(false);
     expect(
       enabledPasses(all, new Set([SEA_TRAFFIC_FLAG])).some((e) => e.id === 'sea-traffic'),
@@ -233,7 +241,8 @@ describe('SeaTrafficPass (WebGPU, ?flags=sea-traffic)', () => {
     const frozenB = (await captureFrame(r)).rgba;
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
 
-    // 4. O'Neill Option B (`ends === 'caps'`, `bands === 6`) renders cleanly on land-strip waterways.
+    // 4. O'Neill Option B (`ends === 'caps'`, `bands === 6`) and defaulted `oneill-banded-v1`
+    // (omitted `bands`) render cleanly on land-strip waterways.
     const cyl = bandedCylinderRing();
     r.setRing(cyl);
     view.set(aimAtNearestVessel(cyl), true);
@@ -241,6 +250,17 @@ describe('SeaTrafficPass (WebGPU, ?flags=sea-traffic)', () => {
     const cylShot = (await captureFrame(r)).rgba;
     expect(pass.stats.lastVisibleCount).toBeGreaterThan(2);
     expect(diffPixels(dryBare, cylShot, 4)).toBeGreaterThan(20);
+
+    const defaultedCyl: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defaultedCyl);
+    view.set(aimAtNearestVessel(defaultedCyl), true);
+    const defaultedCylShot = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastVisibleCount).toBeGreaterThan(2);
+    expect(diffPixels(dryBare, defaultedCylShot, 4)).toBeGreaterThan(20);
     expect(fatalErrors).toEqual([]);
   });
 
@@ -320,19 +340,26 @@ describe('SeaTrafficPass (WebGPU, ?flags=sea-traffic)', () => {
 
     try {
       device.pushErrorScope('validation');
-      const f32Mod = device.createShaderModule({ code: buildSeaTrafficShaderWgsl(false) });
+      expect(SEA_TRAFFIC_SHADER_WGSL).toBe(buildSeaTrafficShaderWgsl(false));
+      expect(SEA_TRAFFIC_SHADER_F16_WGSL).toBe(buildSeaTrafficShaderWgsl(true));
+      const f32Mod = device.createShaderModule({ code: SEA_TRAFFIC_SHADER_WGSL });
       const f32Info = await f32Mod.getCompilationInfo();
       expect(f32Info.messages.filter((m) => m.type === 'error')).toEqual([]);
       if (hasF16) {
-        const f16Mod = device.createShaderModule({ code: buildSeaTrafficShaderWgsl(true) });
+        const f16Mod = device.createShaderModule({ code: SEA_TRAFFIC_SHADER_F16_WGSL });
         const f16Info = await f16Mod.getCompilationInfo();
         expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
       }
 
       await pass.init(device, ring);
+      expect(pass.usingF16).toBe(hasF16);
 
-      const width = 1920;
-      const height = 1080;
+      const adapterTier = tierForAdapter(adapter);
+      const isSoftware = adapterTier.software;
+      const width = adapterTier.width;
+      const height = adapterTier.height;
+      const totalFrames = adapterTier.frames;
+      const warmupFrames = isSoftware ? 1 : 8;
       const colorTex = device.createTexture({
         size: [width, height],
         format: SCENE_COLOR_FORMAT,
@@ -360,7 +387,7 @@ describe('SeaTrafficPass (WebGPU, ?flags=sea-traffic)', () => {
 
       const samplesMs: number[] = [];
       try {
-        for (let f = 0; f < 24; f++) {
+        for (let f = 0; f < totalFrames; f++) {
           viewState.timeS = 14.0 + f * (1 / 60);
           const uniformData = writer.write({
             view: viewState,
@@ -440,7 +467,7 @@ describe('SeaTrafficPass (WebGPU, ?flags=sea-traffic)', () => {
           };
           pass.encode(ctx);
 
-          if (querySet && resolveBuf && readBuf && injectedTs && f >= 8) {
+          if (querySet && resolveBuf && readBuf && injectedTs && f >= warmupFrames) {
             encoder.resolveQuerySet(querySet, 0, 2, resolveBuf, 0);
             encoder.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
             device.queue.submit([encoder.finish()]);
@@ -457,19 +484,14 @@ describe('SeaTrafficPass (WebGPU, ?flags=sea-traffic)', () => {
 
         await device.queue.onSubmittedWorkDone();
         expect(pass.stats.lastVisibleCount).toBeGreaterThan(5);
+        expect(pass.lastUsedF16).toBe(hasF16);
         if (samplesMs.length > 0) {
           samplesMs.sort((a, b) => a - b);
           const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;
           const p95 =
             samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
-          const info = adapter.info;
-          const isSoftware =
-            (adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter === true ||
-            /swiftshader|llvmpipe|software|lavapipe|mesa/i.test(
-              `${info?.vendor ?? ''} ${info?.architecture ?? ''} ${info?.device ?? ''} ${info?.description ?? ''}`,
-            );
           console.log(
-            `[sea-traffic] gpu.sea-traffic 1080p high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
+            `[sea-traffic] gpu.sea-traffic ${width}x${height} high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
           // Real Metal 3 budget is < 0.10 ms (10x hardware cap = 1.0 ms; SwiftShader software cap = 25 ms).
           expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.0);
@@ -483,6 +505,8 @@ describe('SeaTrafficPass (WebGPU, ?flags=sea-traffic)', () => {
       expect(err).toBeNull();
     } finally {
       pass.destroy();
+      expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
       frameUniforms.destroy();
       querySet?.destroy();
       resolveBuf?.destroy();

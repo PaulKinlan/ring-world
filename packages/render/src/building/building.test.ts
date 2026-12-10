@@ -1,9 +1,10 @@
+import { TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AmbientResources } from '../ambient/resources.ts';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import {
   buildBuildingBatchFromItems,
@@ -11,8 +12,11 @@ import {
   generateProceduralSettlementBatch,
   isBuildingPosInOneillWindow,
   packBuildingBatchInto,
+  safeBuildingDeltaS,
+  wrapBuildingAbsS,
 } from './batch.ts';
 import { buildAllBuildingMeshes } from './meshes.ts';
+import * as localPassModule from './pass.ts';
 import {
   BUILDING_HDR_CAP,
   BUILDING_SHADER_F16_WGSL,
@@ -32,7 +36,7 @@ import {
 
 describe('render-building (#1366, ?flags=building)', () => {
   it('excludes BuildingPass without ?flags=building and registers at order 212', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'building', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'building');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(BUILDING_FLAG);
@@ -818,5 +822,190 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
     expect(pass.reducedMotion).toBe(false);
     pass.destroy();
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
+  });
+
+  it('guards missing frameUniforms or invalid standalone encoders before writeBuffer and coalesces without standalone views', async () => {
+    stubWebGpuGlobals();
+    try {
+      const ring = debugRing();
+      const { device } = makeMockDevice();
+      const writeSpy = vi.spyOn(device.queue, 'writeBuffer');
+      const pass = new BuildingPass();
+      await pass.init(device, ring);
+
+      pass.setBuildingBatch(
+        buildBuildingBatchFromItems('guard-test', [
+          { kind: 'stone-wall', ts0: 0, s: 112, u: 0, h: 2.0, yawRad: 0 },
+        ]),
+      );
+      const writesAfterInit = writeSpy.mock.calls.length;
+      const baseCtx = {
+        encoder: {
+          beginRenderPass: vi.fn(() => makePassEncoder()),
+        } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 0,
+        ring,
+        origin: { absS: 0, u: 0, h: 0 },
+        view: { ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0, fovRad: 1.1 },
+      } as unknown as HifiFrameContext;
+
+      pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      pass.encode({ ...baseCtx, colorView: undefined as unknown as GPUTextureView });
+      pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+      expect(writeSpy.mock.calls.length).toBe(writesAfterInit);
+
+      // Coalesced writable-depth sharedColorPass draws without standalone views.
+      const sharedRp = makePassEncoder();
+      pass.encode({
+        ...baseCtx,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: undefined as unknown as GPUTextureView,
+        prepassRan: false,
+        sharedColorPass: { encoder: sharedRp, hasDepth: true },
+      } as unknown as HifiFrameContext);
+      expect(pass.stats.lastCoalesced).toBe(true);
+      expect(sharedRp.drawIndexed).toHaveBeenCalled();
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('falls back from shader-f16 to f32 on compile failure, deduplicates steady-state instance uploads, and stays finite at extreme ts0', async () => {
+    stubWebGpuGlobals();
+    try {
+      // 1. Metal-3 ordered finite WGSL guards (no x == x / != NaN idioms) + zero-init dead VOut + pre-f16 clamps.
+      for (const [label, code] of [
+        ['f32', BUILDING_SHADER_WGSL],
+        ['f16', BUILDING_SHADER_F16_WGSL],
+      ] as const) {
+        expect(code, `${label} must not use self-equality NaN check`).not.toMatch(
+          /\b(\w+(?:\.\w+)?)\s*([=!]=)\s*\1\b/,
+        );
+        expect(code, `${label} clampBuildingHdr must use ordered 1e20 ceiling`).toContain(
+          '<= 1e20',
+        );
+        expect(code, `${label} must zero-init culled VOut`).toContain('var dead: VOut;');
+      }
+
+      // 2. Overflow-safe wrapBuildingAbsS / safeBuildingDeltaS & trimmed lowercase oneill-banded-v1 at extreme ts0.
+      const circ = 320 * TILE_BASE_M; // 20,480 m, exact multiple of TILE_BASE_M = 64
+      const hugeTs0 = 5 * 2 ** 1018; // exact multiple of 320, hugeTs0 * 64 overflows to Infinity
+      const optBTrimmed = {
+        ...debugRing(),
+        ends: 'caps' as const,
+        bands: undefined,
+        generator: '  ONEILL-BANDED-V1  ',
+        circumferenceM: circ,
+      };
+      const optBExplicitZero = {
+        ...debugRing(),
+        ends: 'caps' as const,
+        bands: 0,
+        generator: '  ONEILL-BANDED-V1  ',
+        circumferenceM: circ,
+      };
+      // Strip width = circ / 6 = 3413.33 m: Land [0..3413), Window [3413..6826).
+      const hugeLand = { ts0: hugeTs0, s: 1200, u: 0, h: 2 };
+      const hugeWindow = { ts0: hugeTs0, s: 5000, u: 0, h: 2 };
+      expect(wrapBuildingAbsS(hugeLand, circ)).toBeCloseTo(1200, 6);
+      expect(wrapBuildingAbsS(hugeWindow, circ)).toBeCloseTo(5000, 6);
+      expect(safeBuildingDeltaS(hugeLand, { ts0: hugeTs0, s: 1225 }, circ)).toBeCloseTo(25, 6);
+      expect(isBuildingPosInOneillWindow(optBTrimmed, hugeLand)).toBe(false);
+      expect(isBuildingPosInOneillWindow(optBTrimmed, hugeWindow)).toBe(true);
+      expect(isBuildingPosInOneillWindow(optBExplicitZero, hugeWindow)).toBe(false);
+
+      const extremeBatch = buildBuildingBatchFromItems('extreme-ts0', [
+        { kind: 'stone-wall', ts0: hugeTs0, s: 1212, u: 0, h: 2, yawRad: 0 },
+        { kind: 'stone-wall', ts0: hugeTs0, s: 5012, u: 0, h: 2, yawRad: 0 },
+      ]);
+      const scratch = createBuildingPackScratch(8);
+      expect(packBuildingBatchInto(extremeBatch, hugeLand, circ, scratch, 300, optBTrimmed)).toBe(
+        1,
+      );
+      expect(packBuildingBatchInto(extremeBatch, hugeWindow, circ, scratch, 300, optBTrimmed)).toBe(
+        0,
+      );
+
+      // 3. shader-f16 -> f32 compile fallback when createRenderPipelineAsync rejects on f16 module.
+      const ring = debugRing();
+      const { device } = makeMockDevice();
+      (device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+      const shaderLabels: string[] = [];
+      const origCreateShader = device.createShaderModule.bind(device);
+      (device as unknown as Record<string, unknown>).createShaderModule = vi.fn(
+        (desc: GPUShaderModuleDescriptor) => {
+          shaderLabels.push(desc.label ?? '');
+          const mod = origCreateShader(desc);
+          return Object.assign(mod, { label: desc.label });
+        },
+      );
+      (device as unknown as Record<string, unknown>).createRenderPipelineAsync = vi.fn(
+        async (desc: GPURenderPipelineDescriptor) => {
+          const modLabel = (desc.vertex.module as unknown as { label?: string }).label;
+          if (modLabel === 'building.f16') {
+            throw new Error('simulated f16 compile failure');
+          }
+          return { label: desc.label } as unknown as GPURenderPipeline;
+        },
+      );
+
+      const writeSpy = vi.spyOn(device.queue, 'writeBuffer');
+      const pass = new BuildingPass();
+      await pass.init(device, ring);
+      expect(pass.usingF16).toBe(false);
+      expect(shaderLabels).toEqual(['building.f16', 'building']);
+
+      // 4. Bit-exact Uint32Array instance upload dedup + stats.lastUploadedBytes tracking.
+      pass.setBuildingBatch(
+        buildBuildingBatchFromItems('dedup-test', [
+          { kind: 'stone-wall', ts0: 0, s: 112, u: 0, h: 2.0, yawRad: 0 },
+        ]),
+      );
+      const writesAfterInit = writeSpy.mock.calls.length;
+      const makeCtx = (camS: number) =>
+        ({
+          encoder: {
+            beginRenderPass: vi.fn(() => makePassEncoder()),
+          } as unknown as GPUCommandEncoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1280,
+          height: 720,
+          quality: 'high',
+          timeS: 0,
+          ring,
+          origin: { absS: 0, u: 0, h: 0 },
+          view: { ts0: 0, s: camS, u: 0, h: 2.5, yaw: 0, pitch: 0, fovRad: 1.1 },
+        }) as unknown as HifiFrameContext;
+
+      pass.encode(makeCtx(100));
+      const expectedInstanceBytes = BUILDING_INSTANCE_FLOATS * 4;
+      expect(pass.stats.lastUploadedBytes).toBe(expectedInstanceBytes + 16);
+      const writesAfterFirst = writeSpy.mock.calls.length;
+      expect(writesAfterFirst).toBeGreaterThanOrEqual(writesAfterInit + 2);
+
+      // Identical steady-state second frame skips both instance and params buffer writes.
+      pass.encode(makeCtx(100));
+      expect(pass.stats.lastUploadedBytes).toBe(0);
+      expect(writeSpy.mock.calls.length).toBe(writesAfterFirst);
+
+      // Moving camera re-uploads only the instance buffer (params stay cached).
+      pass.encode(makeCtx(101));
+      expect(pass.stats.lastUploadedBytes).toBe(expectedInstanceBytes);
+      expect(writeSpy.mock.calls.length).toBe(writesAfterFirst + 1);
+
+      pass.destroy();
+      expect(pass.stats.lastUploadedBytes).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

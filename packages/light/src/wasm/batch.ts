@@ -4,7 +4,7 @@ import { clamp, floorMod } from '@arcward/detmath';
 import { artificialLightIntoTs, seedHash32 } from '../artificial/artificial.ts';
 import { TWO_PI } from '../constants.ts';
 import { orbitalLightIntoTs } from '../orbital.ts';
-import { safeAlphaRad, safeDayFrac, safeFinite, safeRadiusM } from '../sanitize.ts';
+import { isPlainRecord, safeAlphaRad, safeDayFrac, safeFinite, safeRadiusM } from '../sanitize.ts';
 import { squaresLightIntoTs } from '../squares.ts';
 import { getLightWasmRuntime, LIGHT_WASM_MAX_BATCH, squaresParams } from './runtime.ts';
 
@@ -70,13 +70,13 @@ export function lightAtBatchInto(
   }
   const n = count;
   if (
-    !absSArr ||
-    !uArr ||
-    !outDirX ||
-    !outDirY ||
-    !outDirZ ||
-    !outSunVis ||
-    !outSkyLight ||
+    !(absSArr instanceof Float64Array) ||
+    !(uArr instanceof Float64Array) ||
+    !(outDirX instanceof Float64Array) ||
+    !(outDirY instanceof Float64Array) ||
+    !(outDirZ instanceof Float64Array) ||
+    !(outSunVis instanceof Float64Array) ||
+    !(outSkyLight instanceof Float64Array) ||
     absSArr.length < n ||
     uArr.length < n ||
     outDirX.length < n ||
@@ -85,10 +85,12 @@ export function lightAtBatchInto(
     outSunVis.length < n ||
     outSkyLight.length < n
   ) {
-    throw new RangeError(`lightAtBatchInto: all input/output buffers must have length >= ${n}`);
+    throw new RangeError(
+      `lightAtBatchInto: all input/output buffers must be Float64Arrays with length >= ${n}`,
+    );
   }
 
-  const light = spec?.light;
+  const light = isPlainRecord(spec) && isPlainRecord(spec.light) ? spec.light : null;
   if (!light) {
     outDirX.fill(0, 0, n);
     outDirY.fill(0, 0, n);
@@ -98,20 +100,22 @@ export function lightAtBatchInto(
     return;
   }
 
+  const usesU = light.kind !== 'orbital';
   const safeAbsS = overlapsAnyOut(absSArr, n, outDirX, outDirY, outDirZ, outSunVis, outSkyLight)
     ? absSArr.slice(0, n)
     : absSArr;
-  const safeUArr = overlapsAnyOut(uArr, n, outDirX, outDirY, outDirZ, outSunVis, outSkyLight)
-    ? uArr.slice(0, n)
-    : uArr;
+  const safeUArr =
+    usesU && overlapsAnyOut(uArr, n, outDirX, outDirY, outDirZ, outSunVis, outSkyLight)
+      ? uArr.slice(0, n)
+      : uArr;
 
   const rt = getLightWasmRuntime();
   const radiusM = safeRadiusM(spec.radiusM);
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
   const circ = spec.circumferenceM;
 
-  let canWasm = rt !== null && Math.abs(safeTimeS) <= 1e9;
-  if (canWasm) {
+  let canWasm = rt !== null && (light.kind !== 'artificial' || Math.abs(safeTimeS) <= 1e9);
+  if (canWasm && usesU) {
     for (let i = 0; i < n; i++) {
       const ui = safeFinite(safeUArr[i] as number, 0);
       if (Math.abs(ui / radiusM) > 1e100) {
@@ -123,7 +127,7 @@ export function lightAtBatchInto(
 
   if (canWasm && rt) {
     try {
-      if (light.kind === 'squares') {
+      if (light.kind === 'squares' && isPlainRecord(light.plates)) {
         const params = squaresParams(spec, safeTimeS);
         if (params) {
           for (let start = 0; start < n; start += LIGHT_WASM_MAX_BATCH) {
@@ -151,7 +155,7 @@ export function lightAtBatchInto(
           }
           return;
         }
-      } else if (light.kind === 'orbital' && light.orbit) {
+      } else if (light.kind === 'orbital' && isPlainRecord(light.orbit)) {
         const orbit = light.orbit;
         const tiltRad = safeFinite(orbit.tiltRad, 0);
         if (Math.abs(tiltRad) < 1e6) {
@@ -171,7 +175,7 @@ export function lightAtBatchInto(
           }
           return;
         }
-      } else if (light.kind === 'artificial' && light.artificial) {
+      } else if (light.kind === 'artificial' && isPlainRecord(light.artificial)) {
         const art = light.artificial;
         const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
         const dayPhase = safeDayFrac(safeTimeS, art.dayLengthS, art.phase);
@@ -211,11 +215,11 @@ export function lightAtBatchInto(
   for (let i = 0; i < n; i++) {
     const sn = normS(safeAbsS[i] as number, circ);
     const ui = safeUArr[i] as number;
-    if (light.kind === 'squares' && light.plates) {
+    if (light.kind === 'squares' && isPlainRecord(light.plates)) {
       squaresLightIntoTs(spec, light.plates, sn, ui, timeS, _fallbackSample);
-    } else if (light.kind === 'orbital' && light.orbit) {
+    } else if (light.kind === 'orbital' && isPlainRecord(light.orbit)) {
       orbitalLightIntoTs(spec, light.orbit, sn, timeS, _fallbackSample);
-    } else if (light.kind === 'artificial' && light.artificial) {
+    } else if (light.kind === 'artificial' && isPlainRecord(light.artificial)) {
       artificialLightIntoTs(spec, light.artificial, sn, ui, timeS, _fallbackSample, repairedMask);
     } else {
       _fallbackSample.sunDirLocal[0] = 0;

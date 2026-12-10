@@ -11,17 +11,22 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import createOceanAlbatrossPass, {
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
+import defaultCreateOceanAlbatrossPass, {
   buildOceanAlbatrossShaderWgsl,
+  createOceanAlbatrossPass,
+  deviceHasShaderF16,
   flag,
   OCEAN_ALBATROSS_HDR_CAP,
+  OCEAN_ALBATROSS_SHADER_F16_WGSL,
   OCEAN_ALBATROSS_SHADER_WGSL,
   OceanAlbatrossPass,
 } from './pass.ts';
 import {
   createOceanAlbatrossScratch,
   isOceanAlbatrossInOneillWindow,
+  isOceanAlbatrossPosInOneillWindow,
   OCEAN_ALBATROSS_CAPS,
   OCEAN_ALBATROSS_FLAG,
   OCEAN_ALBATROSS_FROZEN_TIME_S,
@@ -29,6 +34,7 @@ import {
   OCEAN_ALBATROSS_MAX_AGL_M,
   OCEAN_ALBATROSS_PASS_ORDER,
   type OceanAlbatrossHeightSampler,
+  oceanAlbatrossOneillBandPairCount,
   packOceanAlbatrossInto,
 } from './placement.ts';
 
@@ -39,9 +45,17 @@ interface MockDeviceCapture {
   viewports: Array<[number, number, number, number]>;
   standalonePasses: number;
   destroyedBuffers: number;
+  syncPipelineCalls: number;
 }
 
-function makeMockDevice(hasF16 = false): MockDeviceCapture {
+function stripWgslComments(wgsl: string): string {
+  return wgsl.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
+function makeMockDevice(
+  hasF16 = false,
+  opts?: { rejectAsyncPipeline?: boolean },
+): MockDeviceCapture {
   const writeCalls: MockDeviceCapture['writeCalls'] = [];
   const drawCalls: MockDeviceCapture['drawCalls'] = [];
   const viewports: MockDeviceCapture['viewports'] = [];
@@ -52,6 +66,7 @@ function makeMockDevice(hasF16 = false): MockDeviceCapture {
     viewports,
     standalonePasses: 0,
     destroyedBuffers: 0,
+    syncPipelineCalls: 0,
   };
 
   const device = {
@@ -63,7 +78,14 @@ function makeMockDevice(hasF16 = false): MockDeviceCapture {
     createShaderModule: (desc: GPUShaderModuleDescriptor) => ({ desc }),
     createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => ({ desc }),
     createPipelineLayout: (desc: GPUPipelineLayoutDescriptor) => ({ desc }),
-    createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => ({ desc }),
+    createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+      capture.syncPipelineCalls++;
+      return { desc };
+    },
+    createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+      if (opts?.rejectAsyncPipeline) throw new Error('async pipeline rejected');
+      return { desc };
+    },
     createBuffer: (desc: GPUBufferDescriptor) => ({
       desc,
       destroy() {
@@ -194,11 +216,16 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
     expect(OCEAN_ALBATROSS_PASS_ORDER).toBe(PASS_ORDER.clouds + 83);
     expect(OCEAN_ALBATROSS_PASS_ORDER).toBe(393);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'ocean-albatross', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((d) => d.id === 'ocean-albatross');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(OCEAN_ALBATROSS_FLAG);
-    expect(entry?.module.default).toBe(createOceanAlbatrossPass);
+    expect(entry?.module.default).toBe(defaultCreateOceanAlbatrossPass);
+    const optPass = createOceanAlbatrossPass({ enabled: false, reducedMotion: true });
+    expect(optPass).toBeInstanceOf(OceanAlbatrossPass);
+    expect(optPass.enabled).toBe(false);
+    expect(optPass.reducedMotion).toBe(true);
+    expect(optPass.usingF16).toBe(false);
 
     const off = enabledPasses(discovered, new Set());
     expect(off.some((p) => p.id === 'ocean-albatross')).toBe(false);
@@ -209,19 +236,29 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
     expect(inst?.module.default().order).toBe(393);
   });
 
-  it('composes algebraic f32 and shader-f16 WGSL cleanly with zero pow/derivatives and valid smoothstep', () => {
+  it('composes algebraic f32 and shader-f16 WGSL cleanly with Early-Z zero-discard, NaN-safe HDR clamp, zero pow/derivatives and valid smoothstep', () => {
     const f32Code = buildOceanAlbatrossShaderWgsl(false);
     const f16Code = buildOceanAlbatrossShaderWgsl(true);
 
     expect(f32Code).toBe(OCEAN_ALBATROSS_SHADER_WGSL);
+    expect(f16Code).toBe(OCEAN_ALBATROSS_SHADER_F16_WGSL);
     expect(f32Code).not.toContain('enable f16;');
     expect(f16Code).toContain('enable f16;');
 
-    for (const code of [f32Code, f16Code]) {
+    for (const src of [f32Code, f16Code]) {
+      const code = stripWgslComments(src);
       expect(code).toContain('cylinderCamRelPos(');
+      expect(code).toContain('OA_HDR_CAP');
+      expect(code).toContain('clampOceanAlbatrossHdr(');
+      expect(code).not.toMatch(/\bdiscard\s*;/);
       expect(code).not.toMatch(/\bpow\s*\(/);
-      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       expect(code).not.toMatch(/\bmeta\b/);
+      for (const m of code.matchAll(
+        /\bsmoothstep\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
     }
   });
 
@@ -342,19 +379,36 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
     expect(highAlt.visibleCount).toBe(0);
     expect(highAlt.skipReason).toBe('high-altitude');
 
-    // O'Neill Option B cylinder (both even 6 and odd 3 bands) strictly excludes recessed -8 m glass
-    // window strips at cell center, bird anchor AND ±glideSpanM!
-    for (const bands of [6, 3]) {
-      const circumferenceM = 20_480;
-      const cylRing: RingSpec = {
-        ...debugRing(),
-        circumferenceM,
-        radiusM: circumferenceM / (Math.PI * 2),
-        widthM: 32_000,
-        ends: 'caps',
-        bands,
-      };
+    // O'Neill Option B cylinder (even 6, odd 3, AND defaulted `oneill-banded-v1`) strictly excludes
+    // recessed -8 m glass window strips at cell center, bird anchor AND ±glideSpanM!
+    const circumferenceM = 20_480;
+    const defB: RingSpec = {
+      ...debugRing(),
+      circumferenceM,
+      radiusM: circumferenceM / (Math.PI * 2),
+      widthM: 32_000,
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+    };
+    const optA: RingSpec = { ...defB, generator: 'ring-v1', bands: undefined };
+    expect(oceanAlbatrossOneillBandPairCount(oceanRing)).toBe(0);
+    expect(oceanAlbatrossOneillBandPairCount(optA)).toBe(0);
+    expect(oceanAlbatrossOneillBandPairCount({ ...defB, bands: 1 })).toBe(0);
+    expect(oceanAlbatrossOneillBandPairCount({ ...defB, bands: 3 })).toBe(3);
+    expect(oceanAlbatrossOneillBandPairCount({ ...defB, bands: 6 })).toBe(3);
+    expect(oceanAlbatrossOneillBandPairCount(defB)).toBe(3);
+
+    for (const cylRing of [{ ...defB, bands: 6 }, { ...defB, bands: 3 }, defB] as RingSpec[]) {
       const circ = cylRing.circumferenceM;
+      const winCenterS = (3 * circ) / 12;
+      expect(
+        isOceanAlbatrossPosInOneillWindow(cylRing, {
+          ts0: 2,
+          s: winCenterS - 2 * TILE_BASE_M,
+          u: 0,
+          h: 0,
+        }),
+      ).toBe(true);
       const cylScratch = createOceanAlbatrossScratch();
       let foundAnyLandWater = false;
       for (let step = 0; step < 12; step++) {
@@ -373,6 +427,26 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
       }
       expect(foundAnyLandWater).toBe(true);
     }
+
+    // Switching Option A -> defaulted Option B at identical (s, u) invalidates cache cleanly
+    const transScratch = createOceanAlbatrossScratch();
+    const winCenterS = (3 * circumferenceM) / 12;
+    expect(
+      packOceanAlbatrossInto(optA, winCenterS, 0, 24, 'high', true, transScratch, () => -8.0)
+        .visibleCount,
+    ).toBeGreaterThan(10);
+    const transRes = packOceanAlbatrossInto(
+      defB,
+      winCenterS,
+      0,
+      24,
+      'high',
+      true,
+      transScratch,
+      () => -8.0,
+    );
+    expect(transRes.cacheHit).toBe(false);
+    expect(transRes.visibleCount).toBe(0);
   });
 
   it('enforces strict 0-draw / 0-writeBuffer skips across all arid/volcanic, altitude, night & inactive gates', async () => {
@@ -474,6 +548,9 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
         timeS: 44.2,
       }),
     );
+    expect(pass.usingF16).toBe(true);
+    expect(pass.stats.lastUsedF16).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
     expect(pass.stats.lastSkippedReason).toBe('none');
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(pass.stats.lastDrawCalls).toBe(1);
@@ -497,17 +574,49 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
     expect(capture.standalonePasses).toBe(1);
     expect(capture.viewports[1]).toEqual([0, 0, 640, 360]);
 
-    // Exact reducedMotion freeze writes OCEAN_ALBATROSS_FROZEN_TIME_S regardless of ctx.timeS
+    // Exact reducedMotion freeze writes OCEAN_ALBATROSS_FROZEN_TIME_S on transition and skips
+    // redundant uploads on steady-state frames (exact 0 bytes uploaded!)
     pass.setReducedMotion(true);
     pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 100.5 }));
-    const paramsA = capture.writeCalls[capture.writeCalls.length - 2]?.floats;
-    pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 999.75 }));
-    const paramsB = capture.writeCalls[capture.writeCalls.length - 2]?.floats;
+    const paramsA = capture.writeCalls[capture.writeCalls.length - 1]?.floats;
     expect(paramsA?.[0]).toBe(Math.fround(OCEAN_ALBATROSS_FROZEN_TIME_S));
-    expect(paramsB?.[0]).toBe(Math.fround(OCEAN_ALBATROSS_FROZEN_TIME_S));
     expect(paramsA?.[2]).toBe(Math.fround(OCEAN_ALBATROSS_HDR_CAP));
+    const writesBeforeSteady = capture.writeCalls.length;
+    pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 999.75 }));
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(capture.writeCalls.length).toBe(writesBeforeSteady);
+
+    // Read-only depth sharedColorPass coalesces even when standalone colorView/depthView are omitted
+    const baseRoCtx = makeFrameCtx(capture, ring, {
+      sharedColorPass: true,
+      hasDepth: false,
+      timeS: 999.75,
+    });
+    const roCtx: HifiFrameContext = {
+      ...baseRoCtx,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      sharedColorPass: baseRoCtx.sharedColorPass
+        ? { ...baseRoCtx.sharedColorPass, hasReadOnlyDepth: true }
+        : undefined,
+    };
+    pass.encode(roCtx);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
 
     pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.stats.lastUsedF16).toBe(false);
+
+    // Async pipeline rejection falls back cleanly to createRenderPipeline
+    const fbCapture = makeMockDevice(false, { rejectAsyncPipeline: true });
+    expect(deviceHasShaderF16(fbCapture.device)).toBe(false);
+    expect(deviceHasShaderF16(null)).toBe(false);
+    const fbPass = createOceanAlbatrossPass({ heightSampler: OPEN_OCEAN_SAMPLER });
+    await fbPass.init(fbCapture.device, ring);
+    expect(fbCapture.syncPipelineCalls).toBe(1);
+    expect(fbPass.usingF16).toBe(false);
+    fbPass.destroy();
   });
 
   it('meets warm-frame CPU pack budget (< 0.15 ms/frame target, 10x CI guard)', async () => {

@@ -17,6 +17,12 @@ export const CRASH_REPLAY_TICKS = 30 * SIM_TICK_HZ;
  */
 export const CRASH_REPLAY_MAX_ENCODED_BYTES = 3584;
 
+/** Maximum base64url character length accepted by `decodeCrashReplay` before allocating raw bytes. */
+export const CRASH_REPLAY_MAX_DECODE_CHARS = 65_536;
+
+/** Maximum circular buffer capacity and headless replay tick count (30 minutes at 60 Hz). */
+export const MAX_REPLAY_BUFFER_CAPACITY = 108_000;
+
 /** Linear quantization scale for `moveX` / `moveY` (`[-1, 1]` -> `Int8 [-120, 120]`; exact for halves/quarters/tenths). */
 export const REPLAY_MOVE_QUANT = 120;
 

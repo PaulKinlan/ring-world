@@ -5,7 +5,13 @@ import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
-import { createOneillMirrorGlintPass, flag, type OneillMirrorGlintPass } from './pass.ts';
+import {
+  createOneillMirrorGlintPass,
+  flag,
+  ONEILL_MIRROR_GLINT_SHADER_F16_WGSL,
+  ONEILL_MIRROR_GLINT_SHADER_WGSL,
+  type OneillMirrorGlintPass,
+} from './pass.ts';
 
 function islandThreeRing(bands: 1 | 3 | 6): RingSpec {
   const base = debugRing();
@@ -242,5 +248,65 @@ describe('OneillMirrorGlintPass (WebGPU, ?flags=oneill-mirror-glint)', () => {
       const err = await device?.popErrorScope();
       expect(err).toBeNull();
     }
+  });
+
+  it('compiles prebuilt f32 & f16 WGSL cleanly on Metal 3, activates defaulted Option B 3L+3W, and uploads 0 B on steady-state reducedMotion', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const hasF16 = adapter.features.has('shader-f16');
+    const device = await adapter.requestDevice({
+      requiredFeatures: hasF16 ? ['shader-f16'] : [],
+    });
+    try {
+      const f32Info = await device
+        .createShaderModule({ code: ONEILL_MIRROR_GLINT_SHADER_WGSL })
+        .getCompilationInfo();
+      expect(f32Info.messages.filter((m) => m.type === 'error')).toHaveLength(0);
+      if (hasF16) {
+        const f16Info = await device
+          .createShaderModule({ code: ONEILL_MIRROR_GLINT_SHADER_F16_WGSL })
+          .getCompilationInfo();
+        expect(f16Info.messages.filter((m) => m.type === 'error')).toHaveLength(0);
+      }
+    } finally {
+      device.destroy();
+    }
+
+    const defaultedOptB = {
+      ...islandThreeRing(6),
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    } as unknown as RingSpec;
+    const view = new FakeView();
+    view.set(
+      { ts0: 0, s: 20_480 / 12, u: 0, h: 40, yaw: 0.3, pitch: 0.55, fovRad: 1.05, timeS: 10 },
+      true,
+    );
+
+    const pass = createOneillMirrorGlintPass({ reducedMotion: true });
+    pass.setDebugOverride({ sunElevRad: 0.45, strength: 1.0 });
+    const renderer = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'oneill-mirror-glint', module: { default: () => pass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(renderer);
+    renderer.setRing(defaultedOptB);
+    await renderer.start();
+
+    const frame1 = await captureFrame(renderer);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUsedF16).toBe(hasF16);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(sumFrame(frame1.rgba).lit).toBeGreaterThan(20);
+
+    view.set({ timeS: 5000 }, true);
+    const frame2 = await captureFrame(renderer);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(sumFrame(frame2.rgba).lit).toBe(sumFrame(frame1.rgba).lit);
   });
 });

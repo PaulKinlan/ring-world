@@ -80,4 +80,50 @@ describe('ring-picker Pocket Orrery geometry (#177)', () => {
     expect(throwingFmt.hitsArch).toBe(true);
     expect(throwingFmt.summary).toContain('Arch +90°');
   });
+
+  it('promotes 59.95+ arcmin/arcsec cleanly, avoids 2*R antipode overflow, and guards non-array look / blank formatDist', () => {
+    expect(formatArchAngularWidth(0.99999)).toBe('1.0°');
+    expect(formatArchAngularWidth(59.96 / 3600)).toBe("1.0'");
+    expect(formatArchAngularWidth(30 / 3600)).toBe('30.0"');
+
+    // Extreme radius where `2 * R` overflows Infinity still computes finite antipode angular width.
+    const huge = computeOrreryGeometry({ radiusM: 1.5e308, widthM: 1e307 }, 0.5, [0, 45]);
+    expect(huge.archApparentWidthDeg).toBeGreaterThan(1.5);
+    expect(huge.summary).toContain('1.9° wide at antipode');
+
+    // Non-array look & blank/non-string custom formatter degrade cleanly without NaN or "undefined".
+    const weirdLook = computeOrreryGeometry(
+      { radiusM: 1e6, widthM: 5e5 },
+      0.5,
+      '90' as unknown as [number, number],
+    );
+    expect(Number.isFinite(weirdLook.rayEndX)).toBe(true);
+    expect(Number.isFinite(weirdLook.rayEndY)).toBe(true);
+
+    const blankFmt = computeOrreryGeometry(
+      { radiusM: 1e6, widthM: 5e5 },
+      0.5,
+      [0, 45],
+      () => '   ',
+    );
+    expect(blankFmt.summary).toMatch(/Arch \+90° · \d+ m · 20\.0° wide/);
+
+    const nonStrFmt = computeOrreryGeometry(
+      { radiusM: 1e6, widthM: 5e5 },
+      0.5,
+      [0, 45],
+      (() => undefined) as unknown as (m: number) => string,
+    );
+    expect(nonStrFmt.summary).not.toContain('undefined');
+
+    // Rejects array / prototype-inherited ring dimensions and normalizes -0 daylight.
+    const inheritedRing = computeOrreryGeometry(
+      Object.create({ radiusM: 1e6, widthM: 5e5 }) as { radiusM: number; widthM: number },
+      -0,
+      [0, 45],
+    );
+    expect(inheritedRing.hitsArch).toBe(false);
+    expect(inheritedRing.archApparentWidthDeg).toBe(0);
+    expect(Object.is(inheritedRing.daylight, 0)).toBe(true);
+  });
 });

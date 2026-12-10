@@ -15,14 +15,18 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createOceanSpoutsPass, {
   buildOceanSpoutsShaderWgsl,
   flag,
+  OCEAN_SPOUTS_SHADER_F16_WGSL,
+  OCEAN_SPOUTS_SHADER_WGSL,
   OceanSpoutsPass,
 } from './pass.ts';
 import {
@@ -168,7 +172,7 @@ describe('OceanSpoutsPass (WebGPU, ?flags=ocean-spouts)', () => {
   it('renders coalesced sunlit whale spouts & splash rings with live cycle motion vs 0-px reducedMotion freeze', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'ocean-spouts', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'ocean-spouts')).toBe(false);
     expect(
       enabledPasses(all, new Set([OCEAN_SPOUTS_FLAG])).some((e) => e.id === 'ocean-spouts'),
@@ -282,6 +286,20 @@ describe('OceanSpoutsPass (WebGPU, ?flags=ocean-spouts)', () => {
     expect(pass.stats.lastSkippedReason).toBe('no-deep-water');
     expect(diffPixels(bare, winShot, 0)).toBe(0);
 
+    // Defaulted O'Neill Option B (`ends: 'caps'`, `generator: 'oneill-banded-v1'`, omitted `bands`)
+    // also skips the glass window strip with 0 draws / 0 changed pixels.
+    const defaultedCyl: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defaultedCyl);
+    const defaultedWinShot = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-deep-water');
+    expect(diffPixels(bare, defaultedWinShot, 0)).toBe(0);
+    r.setRing(cyl);
+
     // High altitude (> 950 m) -> exact 0 draws
     view.set({ s: cam.s, u: cam.u, h: 1100 }, true);
     const hiShot = (await captureFrame(r)).rgba;
@@ -356,9 +374,11 @@ describe('OceanSpoutsPass (WebGPU, ?flags=ocean-spouts)', () => {
       device.pushErrorScope('validation');
 
       for (const useF16 of hasF16 ? [false, true] : [false]) {
+        const code = useF16 ? OCEAN_SPOUTS_SHADER_F16_WGSL : OCEAN_SPOUTS_SHADER_WGSL;
+        expect(code).toBe(buildOceanSpoutsShaderWgsl(useF16));
         const mod = device.createShaderModule({
           label: `ocean-spouts-check-${useF16 ? 'f16' : 'f32'}`,
-          code: buildOceanSpoutsShaderWgsl(useF16),
+          code,
         });
         const info = await mod.getCompilationInfo();
         const errs = info.messages.filter((m) => m.type === 'error');
@@ -366,9 +386,14 @@ describe('OceanSpoutsPass (WebGPU, ?flags=ocean-spouts)', () => {
       }
 
       await pass.init(device, ring);
+      expect(pass.usingF16).toBe(hasF16);
 
-      const width = 1920;
-      const height = 1080;
+      const adapterTier = tierForAdapter(adapter);
+      const isSoftware = adapterTier.software;
+      const width = adapterTier.width;
+      const height = adapterTier.height;
+      const totalFrames = adapterTier.frames;
+      const warmupFrames = isSoftware ? 1 : 8;
       const colorTex = device.createTexture({
         size: { width, height },
         format: SCENE_COLOR_FORMAT,
@@ -397,7 +422,7 @@ describe('OceanSpoutsPass (WebGPU, ?flags=ocean-spouts)', () => {
 
       const samplesMs: number[] = [];
       try {
-        for (let f = 0; f < 24; f++) {
+        for (let f = 0; f < totalFrames; f++) {
           viewState.timeS = OCEAN_SPOUTS_FROZEN_TIME_S + f * (1 / 60);
           const uniformData = writer.write({
             view: viewState,
@@ -477,7 +502,7 @@ describe('OceanSpoutsPass (WebGPU, ?flags=ocean-spouts)', () => {
           };
           pass.encode(ctx);
 
-          if (querySet && resolveBuf && readBuf && injectedTs && f >= 8) {
+          if (querySet && resolveBuf && readBuf && injectedTs && f >= warmupFrames) {
             encoder.resolveQuerySet(querySet, 0, 2, resolveBuf, 0);
             encoder.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
             device.queue.submit([encoder.finish()]);
@@ -494,19 +519,14 @@ describe('OceanSpoutsPass (WebGPU, ?flags=ocean-spouts)', () => {
 
         await device.queue.onSubmittedWorkDone();
         expect(pass.stats.lastVisibleCount).toBeGreaterThanOrEqual(8);
+        expect(pass.lastUsedF16).toBe(hasF16);
         if (samplesMs.length > 0) {
           samplesMs.sort((a, b) => a - b);
           const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;
           const p95 =
             samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
-          const info = adapter.info;
-          const isSoftware =
-            (adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter === true ||
-            /swiftshader|llvmpipe|software|lavapipe|mesa/i.test(
-              `${info?.vendor ?? ''} ${info?.architecture ?? ''} ${info?.device ?? ''} ${info?.description ?? ''}`,
-            );
           console.log(
-            `[ocean-spouts] gpu.ocean-spouts 1080p high (f16=${hasF16}, sw=${isSoftware}, pods=${pass.stats.lastActivePods}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
+            `[ocean-spouts] gpu.ocean-spouts ${width}x${height} high (f16=${hasF16}, sw=${isSoftware}, pods=${pass.stats.lastActivePods}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
           // Real Metal 3 budget is < 0.05 ms (10x hardware cap = 0.5 ms; SwiftShader software cap = 25 ms).
           expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.5);
@@ -520,6 +540,8 @@ describe('OceanSpoutsPass (WebGPU, ?flags=ocean-spouts)', () => {
       expect(err).toBeNull();
     } finally {
       pass.destroy();
+      expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
       frameUniforms.destroy();
       querySet?.destroy();
       resolveBuf?.destroy();

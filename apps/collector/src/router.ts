@@ -2,27 +2,35 @@
 import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
 import type { Env } from './env.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
-import { handleMcp, MCP_ENDPOINT } from './mcp/handler.ts';
+import { MCP_ENDPOINT } from './mcp/types.ts';
 import { injectOgMeta } from './og/html.ts';
 import { buildOgMeta } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
-import { handleAdmin, isAdminPath } from './routes/admin.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
-import { handleHealth } from './routes/health.ts';
+import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
 import { handleObs } from './routes/obs.ts';
 import { handleReports } from './routes/reports.ts';
-import { handleSharedDirectory, SHARED_DIRECTORY_ENDPOINT } from './routes/shared-directory.ts';
 import { handleSharedEdits, isSharedEditsPath } from './routes/shared-edits.ts';
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
 import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
 export const HEALTH_ENDPOINT = '/_/health';
 export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
-export { MCP_ENDPOINT, WORLD_ENDPOINT_PREFIX };
+const SHARED_DIRECTORY_ENDPOINT = '/_/w/directory';
+const ADMIN_PREFIX = '/admin';
+
+export { MCP_ENDPOINT, PUBLIC_HEALTH_ENDPOINT, WORLD_ENDPOINT_PREFIX };
+
+function isAdminPath(pathname: string): boolean {
+  return pathname === ADMIN_PREFIX || pathname.startsWith(`${ADMIN_PREFIX}/`);
+}
 
 const SURFACES_PREFIX = '/assets/surfaces/';
 const MODELS_PREFIX = '/assets/models/';
 const HASHED_GLB_RE = /\.[0-9a-f]{8}\.glb$/;
+const HASHED_VITE_ASSET_RE = /^\/assets\/.*-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|png|webp|svg|woff2)$/;
+const SW_PATH = '/sw.js';
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
 function safeDecodeSegment(seg: string): string {
   try {
@@ -36,6 +44,10 @@ function hasPathTraversal(pathname: string): boolean {
   let current = pathname;
   for (let pass = 0; pass <= 3; pass++) {
     if (current.includes('\\') || current.includes('\0')) return true;
+    for (let i = 0; i < current.length; i++) {
+      const c = current.charCodeAt(i);
+      if (c < 0x20 || c === 0x7f) return true;
+    }
     for (const seg of current.split('/')) {
       if (seg === '.' || seg === '..') return true;
     }
@@ -60,6 +72,7 @@ async function handleModelAsset(request: Request, pathname: string, env: Env): P
   }
   const res = await env.ASSETS.fetch(request);
   if (res.status === 304) {
+    await res.body?.cancel().catch(() => {});
     const out = new Response(null, res);
     if (isGlb) {
       out.headers.set(
@@ -103,6 +116,7 @@ async function handleSurfaceAsset(request: Request, pathname: string, env: Env):
   }
   const res = await env.ASSETS.fetch(request);
   if (res.status === 304) {
+    await res.body?.cancel().catch(() => {});
     const out = new Response(null, res);
     if (pathname.endsWith('.ktx2') || pathname.endsWith('.png')) {
       out.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
@@ -133,19 +147,93 @@ async function handleSurfaceAsset(request: Request, pathname: string, env: Env):
   return out;
 }
 
-/** Routes a request; the caller adds the headers. */
-export async function route(request: Request, env: Env): Promise<Response> {
-  const { pathname } = new URL(request.url);
-  // Source maps and the private /__sourcemaps__ asset prefix are never served publicly (#37).
-  if (isBlockedSourceMapPath(pathname)) {
+async function handleHashedViteAsset(
+  request: Request,
+  pathname: string,
+  env: Env,
+): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return methodNotAllowed();
+  }
+  if (hasPathTraversal(pathname)) {
     return json({ error: 'not found' }, 404);
   }
+  const res = await env.ASSETS.fetch(request);
+  if (res.status === 304) {
+    await res.body?.cancel().catch(() => {});
+    const out = new Response(null, res);
+    out.headers.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
+    return out;
+  }
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  // Missing hashed build chunks must return 404 JSON rather than SPA index.html.
+  if (!res.ok || ct.startsWith('text/html')) {
+    await res.body?.cancel().catch(() => {});
+    return json({ error: 'not found' }, 404);
+  }
+  const out = new Response(res.body, res);
+  out.headers.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
+  return out;
+}
+
+async function handleServiceWorkerAsset(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return methodNotAllowed();
+  }
+  const res = await env.ASSETS.fetch(request);
+  if (res.status === 304) {
+    await res.body?.cancel().catch(() => {});
+    const out = new Response(null, res);
+    out.headers.set('Cache-Control', 'no-cache');
+    return out;
+  }
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  // Never serve SPA index.html fallback as a Service Worker script.
+  if (!res.ok || ct.startsWith('text/html')) {
+    await res.body?.cancel().catch(() => {});
+    return json({ error: 'not found' }, 404);
+  }
+  const out = new Response(res.body, res);
+  if (!ct) out.headers.set('Content-Type', 'application/javascript; charset=utf-8');
+  out.headers.set('Cache-Control', 'no-cache');
+  return out;
+}
+
+function withNoCacheHtml(res: Response): Response {
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (!ct.startsWith('text/html')) return res;
+  if (!res.ok && res.status !== 304) return res;
+  const out = new Response(res.status === 304 ? null : res.body, res);
+  out.headers.set('Cache-Control', 'no-cache');
+  return out;
+}
+
+/** Routes a request; the caller adds the headers. */
+export async function route(request: Request, env: Env): Promise<Response> {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(request.url);
+  } catch {
+    return json({ error: 'invalid url' }, 400);
+  }
+  const { pathname } = parsedUrl;
+  // Source maps, private /__sourcemaps__, and internal /__build-meta.json are never served directly.
+  if (isBlockedSourceMapPath(pathname) || pathname === BUILD_META_ASSET_PATH) {
+    return json({ error: 'not found' }, 404);
+  }
+  // Public liveness + deployed commit SHA endpoint (`GET /health`, `HEAD /health`).
+  if (pathname === PUBLIC_HEALTH_ENDPOINT) {
+    return handleHealth(request, env);
+  }
   // Streamable HTTP Remote Headless MCP endpoint (`POST /mcp` JSON-RPC 2.0, `GET /mcp` discovery).
+  // Lazily loaded so normal page/API requests and Vite dev-server startup don't pull @arcward/worldgen + @arcward/sim.
   if (pathname === MCP_ENDPOINT) {
+    const { handleMcp } = await import('./mcp/handler.ts');
     return handleMcp(request, env);
   }
   if (pathname.startsWith('/_/')) {
     if (pathname === SHARED_DIRECTORY_ENDPOINT) {
+      const { handleSharedDirectory } = await import('./routes/shared-directory.ts');
       return handleSharedDirectory(request, env);
     }
     if (isSharedEditsPath(pathname)) {
@@ -173,11 +261,18 @@ export async function route(request: Request, env: Env): Promise<Response> {
     return json({ error: 'not found' }, 404);
   }
   // The admin dashboard and its JSON API (task admin-dashboard, docs/ops/admin.md).
-  if (isAdminPath(pathname)) return handleAdmin(request, env);
+  if (isAdminPath(pathname)) {
+    const { handleAdmin } = await import('./routes/admin.ts');
+    return handleAdmin(request, env);
+  }
   // Static terrain surface library (manifest.json, 1k/ & 2k/ KTX2/PNG textures, #569).
   if (pathname.startsWith(SURFACES_PREFIX)) return handleSurfaceAsset(request, pathname, env);
   // Static 3D model library (manifest.json and content-hashed *.glb meshes, #1416).
   if (pathname.startsWith(MODELS_PREFIX)) return handleModelAsset(request, pathname, env);
+  // Content-hashed Vite build assets (/assets/*-<hash>.{js,css,wasm,...}) get immutable caching.
+  if (HASHED_VITE_ASSET_RE.test(pathname)) return handleHashedViteAsset(request, pathname, env);
+  // Service Worker script always revalidates so deploys propagate immediately.
+  if (pathname === SW_PATH) return handleServiceWorkerAsset(request, env);
   // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the
   // static-assets layer never redirects characters like commas (1,2 -> 1%2C2),
   // and inject verified Open Graph / Twitter Card metadata (#175).
@@ -187,14 +282,17 @@ export async function route(request: Request, env: Env): Promise<Response> {
     }
     const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
     if (request.method === 'HEAD') {
+      await res.body?.cancel().catch(() => {});
       const headers = new Headers(res.headers);
       headers.delete('content-length');
       headers.delete('etag');
+      headers.set('Cache-Control', 'no-cache');
       return new Response(null, { status: res.status, statusText: res.statusText, headers });
     }
-    return injectOgMeta(res, buildOgMeta(new URL(request.url)));
+    return withNoCacheHtml(await injectOgMeta(res, buildOgMeta(parsedUrl)));
   }
   // Everything else is the game: files from the Vite build, and index.html for
   // / and other SPA fallbacks (not_found_handling: single-page-application).
-  return env.ASSETS.fetch(request);
+  const assetRes = await env.ASSETS.fetch(request);
+  return withNoCacheHtml(assetRes);
 }

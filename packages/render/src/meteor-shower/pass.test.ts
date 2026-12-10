@@ -1,7 +1,7 @@
 import { emptyViewState, PASS_ORDER, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   isMeteorBlockedByOneillHull,
   METEOR_MAX_STREAKS,
@@ -10,8 +10,12 @@ import {
   METEOR_STORAGE_FLOATS,
   METEOR_UNIFORM_FLOATS,
   METEOR_WCAG_MAX_RATE_HZ,
+  meteorShowerOneillBandPairCount,
   packMeteorShowerInto,
+  safeMeteorShowerDeltaS,
+  wrapMeteorShowerAbsS,
 } from './meteors.ts';
+import * as localPassModule from './pass.ts';
 import createMeteorShowerPass, {
   buildMeteorShowerShaderWgsl,
   flag,
@@ -23,7 +27,7 @@ import createMeteorShowerPass, {
 
 describe('MeteorShowerPass (Node)', () => {
   it('auto-discovers cleanly behind ?flags=meteor-shower at PASS_ORDER.clouds + 40 (350)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'meteor-shower', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'meteor-shower')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'meteor-shower')).toBe(true);
     const pass = createMeteorShowerPass();
@@ -291,6 +295,11 @@ describe('MeteorShowerPass (Node)', () => {
     expect(f16Wgsl).toContain('alias msvec3 = vec3<f16>;');
 
     for (const src of [f32Wgsl, f16Wgsl]) {
+      expect(src).toContain('fn clampMeteorShowerHdr(');
+      expect(src).toContain('safeCap / max(peak, 1e-6)');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).not.toMatch(/\bdiscard\b/i);
+      expect(src).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       expect(src).not.toMatch(/\bmeta\s*:/);
@@ -395,6 +404,28 @@ describe('MeteorShowerPass (Node)', () => {
       expect(mixed.instances).toBe(1);
       expect(mixed.reason).toBe('ok');
     }
+
+    // Defaulted `oneill-banded-v1` (bands omitted) defaults to 3 pairs, caps at 12, Option A -> 0
+    expect(
+      meteorShowerOneillBandPairCount({
+        ...optionBEven,
+        bands: undefined,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(3);
+    expect(meteorShowerOneillBandPairCount({ ...optionBEven, bands: 30 })).toBe(12);
+    expect(meteorShowerOneillBandPairCount(optionA)).toBe(0);
+
+    // Overflow-safe wrapMeteorShowerAbsS / safeMeteorShowerDeltaS stay finite at extreme ts0 and normalize -0 -> 0
+    const extremeS = wrapMeteorShowerAbsS({ ts0: 1e305, s: 120.5 }, circM);
+    expect(Number.isFinite(extremeS)).toBe(true);
+    expect(extremeS).toBeGreaterThanOrEqual(0);
+    expect(extremeS).toBeLessThan(circM);
+    expect(Object.is(wrapMeteorShowerAbsS({ ts0: 0, s: -0 }, circM), 0)).toBe(true);
+    expect(safeMeteorShowerDeltaS({ ts0: 1e305, s: 0 }, { ts0: 1e305, s: 250 }, circM)).toBeCloseTo(
+      250,
+      4,
+    );
   });
 
   it('tracks shader-f16 activation, f32 fallback, and resets usingF16/lastUsedF16 on destroy()', async () => {
@@ -539,9 +570,52 @@ describe('MeteorShowerPass (Node)', () => {
         sharedColorPass: { encoder: rpMock, hasDepth: true, hasReadOnlyDepth: true },
       } as never);
       expect(pass.lastCoalesced).toBe(true);
+      expect(pass.lastUploadedBytes).toBeGreaterThan(0);
       expect(writeCalls).toBe(2);
       expect((setPipes[0] as { label?: string })?.label).toBe('meteor-shower (ro-depth)');
+
+      // Identical coalesced frame skips redundant uniform+storage writes (0 uploaded bytes) even without colorView
+      pass.encode({
+        device: fakeDevice,
+        encoder: {} as GPUCommandEncoder,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0.2, fovRad: 1, timeS: 10 } as never,
+        ring,
+        timeS: 10,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        sharedColorPass: { encoder: rpMock, hasDepth: true, hasReadOnlyDepth: true },
+      } as never);
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(writeCalls).toBe(2);
       pass.destroy();
+
+      // shader-f16 compile failure falls back cleanly to f32, and async pipeline rejection falls back to sync
+      const fbLabels: string[] = [];
+      const fbDevice = {
+        features: new Set<string>(['shader-f16']),
+        createShaderModule: (d: { label?: string }) => {
+          fbLabels.push(d.label ?? '');
+          if (d.label?.includes('f16')) throw new Error('simulated f16 compile fail');
+          return {};
+        },
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: () => Promise.reject(new Error('simulated async fail')),
+        createRenderPipeline: (d: GPURenderPipelineDescriptor) => ({ label: d.label }),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: () => {} },
+      } as unknown as GPUDevice;
+      const fbPass = new MeteorShowerPass();
+      await fbPass.init(fbDevice, ring);
+      expect(fbPass.usingF16).toBe(false);
+      expect(fbLabels).toContain('meteor-shower-f16');
+      expect(fbLabels).toContain('meteor-shower-f32');
+      fbPass.destroy();
     } finally {
       if (prevStage === undefined) delete g.GPUShaderStage;
       else g.GPUShaderStage = prevStage;

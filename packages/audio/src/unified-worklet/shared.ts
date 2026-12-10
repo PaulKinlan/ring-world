@@ -152,6 +152,7 @@ export function readUnifiedParamsInto(
   views: UnifiedSharedViews,
   out: UnifiedMixerParams,
   maxAttempts = 3,
+  seqOut?: Int32Array,
 ): UnifiedSeqlockReadResult {
   const { i32, f32, isShared } = views;
   let sawContention = false;
@@ -222,6 +223,7 @@ export function readUnifiedParamsInto(
       : out.submerged;
     out.duck = Number.isFinite(duck) ? Math.max(0, Math.min(1, duck)) : out.duck;
     out.mono = monoFlag >= 0.5;
+    if (seqOut && seqOut.length > 0) seqOut[0] = before;
     return 'ok';
   }
 

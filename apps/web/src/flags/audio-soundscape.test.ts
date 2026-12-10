@@ -4,11 +4,20 @@ import {
   computeRimWallPan,
   computeRimWallProximity,
 } from '@arcward/audio';
-import type { CraftTelemetry, RingSpec } from '@arcward/core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { type CraftTelemetry, parseFlags, type RingSpec } from '@arcward/core';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
-import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_A11Y_STORAGE_KEY } from '../audio/a11y-bridge.ts';
+import {
+  AUDIO_A11Y_CHANGE_EVENT,
+  AUDIO_A11Y_STORAGE_KEY,
+  AUDIO_MUTE_CHANGE_EVENT,
+  AUDIO_MUTE_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
+} from '../audio/a11y-bridge.ts';
 import { clearCraftTelemetry, publishCraftTelemetry } from '../craft/bridge.ts';
+import { allFlags, flagsOn } from '../skeleton/flags.ts';
+import { resolveSkeletonDefaultFlags } from '../skeleton/wire.ts';
 import { buildRing } from '../world.ts';
 import flag, { computeSoundscapeSnapshotParams } from './audio-soundscape.ts';
 
@@ -27,14 +36,18 @@ function fakeSpec(over: Partial<RingSpec> = {}): RingSpec {
   };
 }
 
-function fakeEnv(storedA11y?: Record<string, unknown>) {
+function fakeEnv(storedA11y?: Record<string, unknown>, storedMuted?: string) {
   const winListeners = new Map<string, Set<() => void>>();
   const docListeners = new Map<string, Set<(ev: Event) => void>>();
   const docEvents: CustomEvent[] = [];
+  const docAttrs = new Map<string, string>();
   const win = {
     localStorage: {
-      getItem: (key: string) =>
-        key === AUDIO_A11Y_STORAGE_KEY && storedA11y ? JSON.stringify(storedA11y) : null,
+      getItem: (key: string) => {
+        if (key === AUDIO_A11Y_STORAGE_KEY && storedA11y) return JSON.stringify(storedA11y);
+        if (key === AUDIO_MUTE_STORAGE_KEY && storedMuted !== undefined) return storedMuted;
+        return null;
+      },
     },
     addEventListener(type: string, fn: () => void) {
       let set = winListeners.get(type);
@@ -52,6 +65,17 @@ function fakeEnv(storedA11y?: Record<string, unknown>) {
     },
   };
   const doc = {
+    documentElement: {
+      setAttribute(k: string, v: string) {
+        docAttrs.set(k, v);
+      },
+      removeAttribute(k: string) {
+        docAttrs.delete(k);
+      },
+      getAttribute(k: string) {
+        return docAttrs.get(k) ?? null;
+      },
+    },
     addEventListener(type: string, fn: (ev: Event) => void) {
       let set = docListeners.get(type);
       if (!set) {
@@ -109,7 +133,7 @@ function fakeEnv(storedA11y?: Record<string, unknown>) {
   vi.stubGlobal('document', doc);
   vi.stubGlobal('AudioContext', FakeAudioContext);
   vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode);
-  return { win, doc, docEvents, docListeners, contexts, nodes, gains };
+  return { win, doc, docAttrs, docEvents, docListeners, contexts, nodes, gains };
 }
 
 function fakeApp(spec: RingSpec, getView: () => LiveViewPose | null): App {
@@ -121,7 +145,35 @@ function fakeApp(spec: RingSpec, getView: () => LiveViewPose | null): App {
 }
 
 describe('audio-soundscape flag math and lifecycle', () => {
+  // Pre-warm lazy runtime modules (including `world-probe-fallback.ts`, split out in #4618)
+  // before fake-timer tests run so `startFallback()`'s dynamic `import()` resolves on microtask
+  // flush instead of racing real Vite module I/O against `vi.advanceTimersByTimeAsync` (#4627).
+  beforeAll(async () => {
+    await Promise.all([
+      import('@arcward/audio'),
+      import('@arcward/light'),
+      import('@arcward/ui'),
+      import('@arcward/worldgen'),
+      import('../audio/soundscape-boot.ts'),
+      import('../audio/world-probe-fallback.ts'),
+    ]);
+  });
+
+  const activeDisposers: Array<() => void> = [];
+  const applyTracked = (app: App): (() => void) | undefined => {
+    const d = flag.apply?.(app);
+    if (d) activeDisposers.push(d);
+    return d;
+  };
+
   afterEach(() => {
+    while (activeDisposers.length > 0) {
+      try {
+        activeDisposers.pop()?.();
+      } catch {
+        // Ensure a failed assertion never leaks `activeSoundscapeCount` into subsequent tests.
+      }
+    }
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -206,7 +258,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     expect(typeof dispose).toBe('function');
     // Before any click/key gesture: AudioContext MUST NOT be constructed (31-onboarding.md).
     expect(contexts).toHaveLength(0);
@@ -252,7 +304,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       },
     } as unknown as App;
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     expect(ringListeners.size).toBe(1);
 
     await vi.advanceTimersByTimeAsync(150);
@@ -336,7 +388,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     await vi.advanceTimersByTimeAsync(50);
     win.dispatch('pointerdown');
     await vi.advanceTimersByTimeAsync(150);
@@ -382,7 +434,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     await vi.advanceTimersByTimeAsync(150);
     win.dispatch('pointerdown');
     await vi.advanceTimersByTimeAsync(150);
@@ -499,7 +551,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     await vi.advanceTimersByTimeAsync(150);
     win.dispatch('pointerdown');
     await vi.advanceTimersByTimeAsync(150);
@@ -602,7 +654,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     await vi.advanceTimersByTimeAsync(100);
     win.dispatch('pointerdown');
     await vi.advanceTimersByTimeAsync(150);
@@ -637,12 +689,23 @@ describe('audio-soundscape flag math and lifecycle', () => {
       0,
       expect.any(Number),
     );
-    expect(footstepNode?.port.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'params',
-        params: expect.objectContaining({ mono: false }),
-      }),
-    );
+    const footstepProcOpts = (
+      footstepNode?.options as
+        | { processorOptions?: { paramsBuffer?: SharedArrayBuffer | null } }
+        | undefined
+    )?.processorOptions;
+    if (footstepProcOpts?.paramsBuffer) {
+      const f32 = new Float32Array(footstepProcOpts.paramsBuffer);
+      // Mono slot is FLOAT_BASE + 4 = index 6 (`0` = stereo, `1` = mono).
+      expect(f32[6]).toBe(0);
+    } else {
+      expect(footstepNode?.port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'params',
+          params: expect.objectContaining({ mono: false }),
+        }),
+      );
+    }
 
     dispose?.();
     expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
@@ -716,7 +779,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     await vi.advanceTimersByTimeAsync(100);
     win.dispatch('pointerdown');
     await vi.advanceTimersByTimeAsync(150);
@@ -757,5 +820,101 @@ describe('audio-soundscape flag math and lifecycle', () => {
     });
 
     dispose?.();
+  });
+
+  it('graduates audio-soundscape to default-on in core while honoring opt-out flags, state events, and HUD mute (#10443)', async () => {
+    expect(flag.defaultEnabled).toBe(true);
+    const registered = allFlags();
+    const bareDefaults = resolveSkeletonDefaultFlags(parseFlags(''));
+    expect(flagsOn(bareDefaults, registered).some((f) => f.name === 'audio-soundscape')).toBe(true);
+    expect(
+      flagsOn([...parseFlags('?flags=no-audio-soundscape'), ...bareDefaults], registered).some(
+        (f) => f.name === 'audio-soundscape',
+      ),
+    ).toBe(false);
+    expect(
+      flagsOn([...parseFlags('?flags=-audio-soundscape'), ...bareDefaults], registered).some(
+        (f) => f.name === 'audio-soundscape',
+      ),
+    ).toBe(false);
+
+    await Promise.all([
+      import('@arcward/audio'),
+      import('@arcward/light'),
+      import('@arcward/ui'),
+      import('../audio/soundscape-boot.ts'),
+    ]);
+    vi.useFakeTimers();
+    const { win, doc, docAttrs, docEvents, contexts, gains } = fakeEnv(undefined, 'muted');
+    const spec = fakeSpec({ widthM: 40_000 });
+    const app = fakeApp(spec, () => ({
+      tick: 1,
+      pos: { ts0: 0, s: 0, u: 19_500, h: 10 },
+      look: [0, 0],
+    }));
+
+    const dispose = applyTracked(app);
+    expect(docAttrs.get(AUDIO_SOUNDSCAPE_ACTIVE_ATTR)).toBe('on');
+    expect(
+      docEvents.some(
+        (ev) =>
+          ev.type === AUDIO_SOUNDSCAPE_STATE_EVENT &&
+          (ev.detail as { active?: boolean } | undefined)?.active === true,
+      ),
+    ).toBe(true);
+    // Zero AudioContext before first gesture even when default-on.
+    expect(contexts).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(150);
+    // Captions still emit while muted before gesture.
+    expect(docEvents.some((ev) => ev.type === 'arcward:audio-soundscape-cue')).toBe(true);
+
+    // First user gesture unlocks AudioContext, starting muted (gain = 0) per persisted preference.
+    win.dispatch('pointerdown');
+    expect(contexts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(gains.length).toBeGreaterThanOrEqual(2);
+    for (const g of gains) {
+      expect(g.gain.value).toBe(0);
+    }
+
+    // Unmuting via HUD event restores non-zero gain smoothly; re-muting zeroes gain again.
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_MUTE_CHANGE_EVENT, { detail: { muted: false } }) as CustomEvent,
+    );
+    expect(gains[0]?.gain.setTargetAtTime).toHaveBeenCalledWith(
+      0.6,
+      expect.any(Number),
+      expect.any(Number),
+    );
+    expect(gains[1]?.gain.setTargetAtTime).toHaveBeenCalledWith(
+      0.55,
+      expect.any(Number),
+      expect.any(Number),
+    );
+
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_MUTE_CHANGE_EVENT, { detail: { muted: true } }) as CustomEvent,
+    );
+    expect(gains[0]?.gain.setTargetAtTime).toHaveBeenLastCalledWith(
+      0,
+      expect.any(Number),
+      expect.any(Number),
+    );
+    expect(gains[1]?.gain.setTargetAtTime).toHaveBeenLastCalledWith(
+      0,
+      expect.any(Number),
+      expect.any(Number),
+    );
+
+    dispose?.();
+    expect(docAttrs.has(AUDIO_SOUNDSCAPE_ACTIVE_ATTR)).toBe(false);
+    expect(
+      docEvents.some(
+        (ev) =>
+          ev.type === AUDIO_SOUNDSCAPE_STATE_EVENT &&
+          (ev.detail as { active?: boolean } | undefined)?.active === false,
+      ),
+    ).toBe(true);
   });
 });

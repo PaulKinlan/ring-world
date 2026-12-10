@@ -7,13 +7,25 @@
 // named `attach<Feature>RenderBridge(scope, baseHooks) -> RenderWorkerHooks` function).
 import type { WorkerScope } from '@arcward/core';
 import type { RenderWorkerHooks } from '@arcward/render';
+import {
+  collectRenderWorkerBridgeLoaders,
+  composeLazyRenderWorkerBridges,
+  extractRenderWorkerBridgeAttachers,
+  PORT_FLAG_TO_BRIDGE_PATH,
+  type RenderWorkerBridgeAttach,
+  type RenderWorkerBridgeLoader,
+  resolveBridgePathForPortMessage,
+} from './render-bridges-lazy.ts';
 
-export type RenderWorkerBridgeAttach = (
-  scope: Pick<WorkerScope, 'addEventListener'>,
-  baseHooks?: RenderWorkerHooks,
-) => RenderWorkerHooks;
-
-const ATTACH_EXPORT_RE = /^attach[A-Za-z0-9]*RenderBridge$/;
+export {
+  collectRenderWorkerBridgeLoaders,
+  composeLazyRenderWorkerBridges,
+  extractRenderWorkerBridgeAttachers,
+  PORT_FLAG_TO_BRIDGE_PATH,
+  type RenderWorkerBridgeAttach,
+  type RenderWorkerBridgeLoader,
+  resolveBridgePathForPortMessage,
+};
 
 const DISCOVERED_BRIDGE_MODULES = import.meta.glob<Record<string, unknown>>(
   '../*/render-bridge.ts',
@@ -29,27 +41,11 @@ const DISCOVERED_BRIDGE_MODULES = import.meta.glob<Record<string, unknown>>(
 export function collectRenderWorkerBridgeAttachers(
   modules: Readonly<Record<string, Readonly<Record<string, unknown>>>> = DISCOVERED_BRIDGE_MODULES,
 ): RenderWorkerBridgeAttach[] {
-  if (!modules || typeof modules !== 'object') return [];
+  if (!modules || typeof modules !== 'object' || Array.isArray(modules)) return [];
   const attachers: RenderWorkerBridgeAttach[] = [];
   const paths = Object.keys(modules).sort();
   for (const path of paths) {
-    const mod = modules[path];
-    if (!mod || typeof mod !== 'object') continue;
-    if (Object.hasOwn(mod, 'attachRenderBridge') && typeof mod.attachRenderBridge === 'function') {
-      attachers.push(mod.attachRenderBridge as RenderWorkerBridgeAttach);
-      continue;
-    }
-    const matchingKeys = Object.keys(mod)
-      .filter((key) => ATTACH_EXPORT_RE.test(key) && typeof mod[key] === 'function')
-      .sort();
-    if (matchingKeys.length === 0) {
-      throw new Error(
-        `render-bridge module "${path}" must export attachRenderBridge or attach*RenderBridge`,
-      );
-    }
-    for (const key of matchingKeys) {
-      attachers.push(mod[key] as RenderWorkerBridgeAttach);
-    }
+    attachers.push(...extractRenderWorkerBridgeAttachers(path, modules[path]));
   }
   return attachers;
 }
@@ -61,11 +57,12 @@ export function composeRenderWorkerBridges(
   modules: Readonly<Record<string, Readonly<Record<string, unknown>>>> = DISCOVERED_BRIDGE_MODULES,
 ): RenderWorkerHooks {
   const attachers = collectRenderWorkerBridgeAttachers(modules);
-  let hooks: RenderWorkerHooks = baseHooks && typeof baseHooks === 'object' ? baseHooks : {};
+  let hooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   for (const attach of attachers) {
     try {
       const next = attach(scope, hooks);
-      if (next && typeof next === 'object') {
+      if (next && typeof next === 'object' && !Array.isArray(next)) {
         hooks = next;
       }
     } catch {

@@ -65,11 +65,41 @@ export interface LightWasmRuntime {
 let cachedRuntime: LightWasmRuntime | null | undefined;
 let forceTsFallback = false;
 
+const B64_LUT = /* @__PURE__ */ (() => {
+  const lut = new Int16Array(128).fill(-1);
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  for (let i = 0; i < chars.length; i++) {
+    lut[chars.charCodeAt(i)] = i;
+  }
+  return lut;
+})();
+
+function decodeBase64Pure(b64: string): Uint8Array<ArrayBuffer> {
+  let end = b64.length;
+  while (end > 0 && b64.charCodeAt(end - 1) === 61) end--;
+  const out = new Uint8Array(new ArrayBuffer((end * 3) >>> 2));
+  let p = 0;
+  for (let i = 0; i < end; ) {
+    const a = B64_LUT[b64.charCodeAt(i++) & 127] ?? -1;
+    const b = B64_LUT[b64.charCodeAt(i++) & 127] ?? -1;
+    const c = i < end ? (B64_LUT[b64.charCodeAt(i++) & 127] ?? -1) : -1;
+    const d = i < end ? (B64_LUT[b64.charCodeAt(i++) & 127] ?? -1) : -1;
+    if (a < 0 || b < 0) break;
+    out[p++] = (a << 2) | (b >> 4);
+    if (c >= 0) out[p++] = ((b & 15) << 4) | (c >> 2);
+    if (d >= 0) out[p++] = ((c & 3) << 6) | d;
+  }
+  return out.subarray(0, p) as Uint8Array<ArrayBuffer>;
+}
+
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+  if (typeof atob === 'function') {
+    const bin = atob(b64);
+    const out = new Uint8Array(new ArrayBuffer(bin.length));
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  return decodeBase64Pure(b64);
 }
 
 function bindRuntimeViews(exports: LightKernelExports): LightWasmRuntime {
@@ -152,7 +182,7 @@ function squaresParams(spec: RingSpec, timeS: number) {
   const plates = spec.light.plates;
   const radiusM = safeRadiusM(spec.radiusM);
   const alpha = safeAlphaRad(spec.star?.angularRadiusRad ?? 0);
-  const pOverR = safeNonNeg(plates.plateRadiusM) / radiusM;
+  const pOverR = safeRatio(safeNonNeg(plates.plateRadiusM), radiusM, 0);
   const halfLen = 0.5 * safeNonNeg(plates.angularLength);
   const count = safePositive(plates.count, 1);
   const slotAngle = TWO_PI / count;
@@ -171,11 +201,12 @@ function squaresParams(spec: RingSpec, timeS: number) {
     plates.count <= 0
       ? 0
       : safeRatio(plates.periodS, plates.count, 0);
+  // Frozen / degenerate shadow-plate rings bypass slot-azimuth subtraction in TS
+  // (`squaresDayFractionAt` returns `safeFract(safePhase / TWO_PI)` directly), whereas
+  // `light-kernel.wat` always subtracts `count * sNorm`; fall back to TS for 0-ULP parity.
+  if (dayS <= 0) return null;
   const safePhase = safeFinite(plates.phase, 0);
-  const slotPhase0 =
-    dayS <= 0
-      ? safeFract(safePhase / TWO_PI)
-      : safeFract((count * safePhase) / TWO_PI + safeFinite(timeS, 0) / dayS);
+  const slotPhase0 = safeFract((count * safePhase) / TWO_PI + safeFinite(timeS, 0) / dayS);
 
   return { alpha, radiusM, pOverR, halfLen, count, slotAngle, slotPhase0 };
 }
@@ -195,10 +226,11 @@ export function evalSquaresLightWasmInto(
   const params = squaresParams(spec, timeS);
   if (!params) return false;
 
+  const safeSNorm = safeFinite(sNorm, 0);
   const safeU = safeFinite(u, 0);
-  if (Math.abs(safeU / params.radiusM) > 1e100) return false;
+  if (Math.abs(safeSNorm) >= 1e6 || Math.abs(safeU / params.radiusM) > 1e100) return false;
 
-  rt.sNormIn[0] = safeFinite(sNorm, 0);
+  rt.sNormIn[0] = safeSNorm;
   rt.uIn[0] = safeU;
   try {
     rt.exports.evalSquaresBatch(
@@ -311,15 +343,22 @@ export function evalArtificialLightWasmInto(
 
   const art = spec.light.artificial;
   const radiusM = safeRadiusM(spec.radiusM);
+  const safeSNorm = safeFinite(sNorm, 0);
   const safeU = safeFinite(u, 0);
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
-  if (Math.abs(safeU / radiusM) > 1e100 || Math.abs(safeTimeS) > 1e9) return false;
+  if (
+    Math.abs(safeSNorm) >= 1e6 ||
+    Math.abs(safeU / radiusM) > 1e100 ||
+    Math.abs(safeTimeS) > 1e9
+  ) {
+    return false;
+  }
 
   const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
   const dayPhase = safeDayFrac(safeTimeS, art.dayLengthS, art.phase);
   const isTrackSun = art.kind === 'track-sun' ? 1 : 0;
 
-  rt.sNormIn[0] = safeFinite(sNorm, 0);
+  rt.sNormIn[0] = safeSNorm;
   rt.uIn[0] = safeU;
   try {
     rt.exports.evalArtificialBatch(

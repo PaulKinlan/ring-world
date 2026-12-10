@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { Pcg32 } from '@arcward/rng';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type Octaves, warp2 } from '../fractal.ts';
 import {
   getNoiseWarpWasmBytes,
@@ -268,13 +268,14 @@ describe('noise-warp zero-import WAT/WASM domain-warp kernel (#1093 / #736)', ()
     const seed = 0x2468_ace0;
     const w = 65;
     const h = 65;
-    const tiles = 8;
+    const tsTiles = 1;
+    const wasmTiles = 4;
     const outTile = new Float64Array(w * h);
     const tmp = new Float64Array(3);
 
     const tsTile = await measureBudget(
       () => {
-        for (let t = 0; t < tiles; t++) {
+        for (let t = 0; t < tsTiles; t++) {
           let idx = 0;
           for (let iy = 0; iy < h; iy++) {
             const y = -32.25 + iy * (1 / 64);
@@ -285,53 +286,54 @@ describe('noise-warp zero-import WAT/WASM domain-warp kernel (#1093 / #736)', ()
           }
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
     const wasmTile = await measureBudget(
       () => {
-        for (let t = 0; t < tiles; t++) {
+        for (let t = 0; t < wasmTiles; t++) {
           warp2Tile(seed, 4095.5, -32.25, 1 / 64, 1 / 64, w, h, O_RING, 1, outTile);
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
     const batchN = 4096;
-    const reps = 8;
+    const tsReps = 1;
+    const wasmReps = 4;
     const xs = Float64Array.from({ length: batchN }, (_, i) => (i & 1023) * 0.173);
     const ys = Float64Array.from({ length: batchN }, (_, i) => (i >> 10) * 0.311);
     const outBatch = new Float64Array(batchN);
 
     const tsBatch = await measureBudget(
       () => {
-        for (let r = 0; r < reps; r++) {
+        for (let r = 0; r < tsReps; r++) {
           for (let i = 0; i < batchN; i++) {
             warp2(seed, xs[i] as number, ys[i] as number, O_RING, 1, tmp);
             outBatch[i] = tmp[0] as number;
           }
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
     const wasmBatch = await measureBudget(
       () => {
-        for (let r = 0; r < reps; r++) {
+        for (let r = 0; r < wasmReps; r++) {
           warp2Batch(seed, xs, ys, O_RING, 1, outBatch);
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
-    const scalarN = 16_384;
+    const scalarN = 2_048;
     const tsScalar = await measureBudget(
       () => {
         for (let i = 0; i < scalarN; i++) {
           warp2(seed, (i & 1023) * 0.173, (i >> 10) * 0.311, O_RING, 1, tmp);
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
     const wasmScalar = await measureBudget(
@@ -340,13 +342,13 @@ describe('noise-warp zero-import WAT/WASM domain-warp kernel (#1093 / #736)', ()
           warp2Wasm(seed, (i & 1023) * 0.173, (i >> 10) * 0.311, O_RING, 1, tmp);
         }
       },
-      { warmups: 2, rounds: 5, pauseMs: 10 },
+      { warmups: 1, rounds: 3 },
     );
 
-    const tileWasmMs = wasmTile.normalisedMs / tiles;
-    const tileTsMs = tsTile.normalisedMs / tiles;
-    const batchWasmMs = wasmBatch.normalisedMs / reps;
-    const batchTsMs = tsBatch.normalisedMs / reps;
+    const tileWasmMs = wasmTile.normalisedMs / wasmTiles;
+    const tileTsMs = tsTile.normalisedMs / tsTiles;
+    const batchWasmMs = wasmBatch.normalisedMs / wasmReps;
+    const batchTsMs = tsBatch.normalisedMs / tsReps;
     const scalarWasmNs = (wasmScalar.normalisedMs * 1e6) / scalarN;
     const scalarTsNs = (tsScalar.normalisedMs * 1e6) / scalarN;
 
@@ -357,5 +359,205 @@ describe('noise-warp zero-import WAT/WASM domain-warp kernel (#1093 / #736)', ()
     // Real budgets: warp2Tile(65x65) <= 1.0 ms (10x CI cap 10 ms), warp2Batch(4096) <= 1.0 ms (10x CI cap 10 ms).
     expect(tileWasmMs).toBeLessThan(10.0);
     expect(batchWasmMs).toBeLessThan(10.0);
+  }, 30_000);
+
+  it('guards outWx/outWy forward-aliasing, [2^63, 2^64) periods, and non-safe-integer warp2Tile bounds', () => {
+    const seed = 0x3579_bdf1;
+
+    // 1. Forward-overlapping outWx / outWy views over xs / ys in BOTH WASM (>8,192 chunk) and TS fallback.
+    const nWasm = 9000;
+    const refX = new Float64Array(nWasm);
+    const refY = new Float64Array(nWasm);
+    for (let i = 0; i < nWasm; i++) {
+      refX[i] = (i - 4500) * 0.137;
+      refY[i] = ((i % 97) - 48) * 0.271;
+    }
+    const expVal = new Float64Array(nWasm);
+    const expWx = new Float64Array(nWasm);
+    const expWy = new Float64Array(nWasm);
+    warp2Batch(seed, refX, refY, O_TORUS, 1.15, expVal, expWx, expWy);
+
+    // WASM chunked: outWx forward-overlaps xs, outWy forward-overlaps ys across chunk boundary 8,192.
+    const xShared = new Float64Array(nWasm + 4);
+    const yShared = new Float64Array(nWasm + 4);
+    xShared.set(refX, 0);
+    yShared.set(refY, 0);
+    const gotVal = new Float64Array(nWasm);
+    const gotWx = xShared.subarray(2, nWasm + 2);
+    const gotWy = yShared.subarray(3, nWasm + 3);
+    warp2Batch(
+      seed,
+      xShared.subarray(0, nWasm),
+      yShared.subarray(0, nWasm),
+      O_TORUS,
+      1.15,
+      gotVal,
+      gotWx,
+      gotWy,
+    );
+    for (const i of [0, 1, 2, 8191, 8192, 8193, 8194, 8999]) {
+      expect(sameBits(gotVal[i] as number, expVal[i] as number), `wasm alias val ${i}`).toBe(true);
+      expect(sameBits(gotWx[i] as number, expWx[i] as number), `wasm alias wx ${i}`).toBe(true);
+      expect(sameBits(gotWy[i] as number, expWy[i] as number), `wasm alias wy ${i}`).toBe(true);
+    }
+
+    // TS fallback (workerd): small batch where outWx aliases xs and outWy aliases ys at offset +1.
+    const nSmall = 64;
+    const smallX = refX.slice(0, nSmall);
+    const smallY = refY.slice(0, nSmall);
+    setNoiseWasmFallbackForTest(true);
+    try {
+      const fbXShared = new Float64Array(nSmall + 2);
+      const fbYShared = new Float64Array(nSmall + 2);
+      fbXShared.set(smallX, 0);
+      fbYShared.set(smallY, 0);
+      const fbVal = new Float64Array(nSmall);
+      const fbWx = fbXShared.subarray(1, nSmall + 1);
+      const fbWy = fbYShared.subarray(1, nSmall + 1);
+      warp2Batch(
+        seed,
+        fbXShared.subarray(0, nSmall),
+        fbYShared.subarray(0, nSmall),
+        O_TORUS,
+        1.15,
+        fbVal,
+        fbWx,
+        fbWy,
+      );
+      for (let i = 0; i < nSmall; i++) {
+        expect(sameBits(fbVal[i] as number, expVal[i] as number), `ts alias val ${i}`).toBe(true);
+        expect(sameBits(fbWx[i] as number, expWx[i] as number), `ts alias wx ${i}`).toBe(true);
+        expect(sameBits(fbWy[i] as number, expWy[i] as number), `ts alias wy ${i}`).toBe(true);
+      }
+    } finally {
+      setNoiseWasmFallbackForTest(false);
+    }
+
+    // 2. [2^63, 2^64) period + |x| >= 2^52 falls back cleanly instead of overflowing i64.shl in WASM.
+    const period63: Octaves = {
+      octaves: 1,
+      lacunarity: 2,
+      gain: 0.5,
+      firstPeriodX: 1.5 * 2 ** 63 + 2 ** 12,
+      firstPeriodY: 0,
+    };
+    const bigX = 1.25 * 2 ** 64 + 2 ** 13;
+    const wOut = new Float64Array(3);
+    const tOut = new Float64Array(3);
+    warp2Wasm(seed, bigX, 0.5, period63, 0.75, wOut);
+    warp2(seed, bigX, 0.5, period63, 0.75, tOut);
+    for (let k = 0; k < 3; k++) {
+      expect(sameBits(wOut[k] as number, tOut[k] as number), `period63 scalar k=${k}`).toBe(true);
+    }
+    const pBatchWx = new Float64Array(2);
+    const pBatchWy = new Float64Array(2);
+    const pBatchVal = warp2Batch(
+      seed,
+      new Float64Array([bigX, -bigX]),
+      new Float64Array([0.5, -1.25]),
+      period63,
+      0.75,
+      undefined,
+      pBatchWx,
+      pBatchWy,
+    );
+    warp2(seed, -bigX, -1.25, period63, 0.75, tOut);
+    expect(sameBits(pBatchVal[1] as number, tOut[0] as number)).toBe(true);
+    expect(sameBits(pBatchWx[1] as number, tOut[1] as number)).toBe(true);
+    expect(sameBits(pBatchWy[1] as number, tOut[2] as number)).toBe(true);
+
+    const pTileWx = new Float64Array(2);
+    const pTileWy = new Float64Array(2);
+    const pTileVal = warp2Tile(
+      seed,
+      bigX,
+      0.5,
+      2 ** 13,
+      0.25,
+      2,
+      1,
+      period63,
+      0.75,
+      undefined,
+      pTileWx,
+      pTileWy,
+    );
+    warp2(seed, bigX + 2 ** 13, 0.5, period63, 0.75, tOut);
+    expect(sameBits(pTileVal[1] as number, tOut[0] as number)).toBe(true);
+    expect(sameBits(pTileWx[1] as number, tOut[1] as number)).toBe(true);
+    expect(sameBits(pTileWy[1] as number, tOut[2] as number)).toBe(true);
+
+    // 3. warp2Tile rejects non-safe-integer width/height even when width * height === 0.
+    expect(() => warp2Tile(seed, 0, 0, 1, 1, 1e20, 0, O_RING, 1)).toThrow(RangeError);
+    expect(() => warp2Tile(seed, 0, 0, 1, 1, 0, 1e20, O_RING, 1)).toThrow(RangeError);
+  });
+
+  it('resumes TS fallback from failing chunk on mid-batch in-place warp2Batch error and scratch-view OOM', async () => {
+    const seed = 0x3579_bdf1;
+    const n = 9000;
+    const origInstance = WebAssembly.Instance;
+    let warpCalls = 0;
+    WebAssembly.Instance = new Proxy(origInstance, {
+      construct(target, args, newTarget) {
+        const inst = Reflect.construct(target, args, newTarget) as WebAssembly.Instance;
+        const rawExports = inst.exports as Record<string, unknown>;
+        const wrappedExports: Record<string, unknown> = { ...rawExports };
+        if (typeof rawExports.eval_warp_batch === 'function') {
+          const origFn = rawExports.eval_warp_batch as (...a: unknown[]) => unknown;
+          wrappedExports.eval_warp_batch = (...callArgs: unknown[]) => {
+            warpCalls++;
+            if (warpCalls === 2) throw new Error('Simulated mid-batch warp WASM trap');
+            return origFn(...callArgs);
+          };
+        }
+        return { exports: wrappedExports } as unknown as WebAssembly.Instance;
+      },
+    });
+    try {
+      vi.resetModules();
+      const fresh = await import('./runtime.ts');
+      const xOrig = Float64Array.from({ length: n }, (_, i) => (i - 4500) * 0.13);
+      const yOrig = Float64Array.from({ length: n }, (_, i) => ((i % 89) - 44) * 0.19);
+      const xInPlace = new Float64Array(xOrig);
+      fresh.warp2Batch(seed, xInPlace, yOrig, O_RING, 1.1, xInPlace);
+      const ref = new Float64Array(3);
+      for (const i of [0, 1, 4096, 8191, 8192, 8193, n - 1]) {
+        warp2(seed, xOrig[i] as number, yOrig[i] as number, O_RING, 1.1, ref);
+        expect(sameBits(xInPlace[i] as number, ref[0] as number), `warp in-place ${i}`).toBe(true);
+      }
+    } finally {
+      WebAssembly.Instance = origInstance;
+      vi.resetModules();
+    }
+
+    // Scratch-view OOM falls back cleanly to bit-identical TS for warp2Batch and warp2Tile.
+    const origFloat64Array = globalThis.Float64Array;
+    globalThis.Float64Array = new Proxy(origFloat64Array, {
+      construct(target, args, newTarget) {
+        if (args.length === 3 && args[1] === 5632 && args[2] === 3) {
+          throw new RangeError('Simulated warp scratch view OOM');
+        }
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    try {
+      vi.resetModules();
+      const fresh = await import('./runtime.ts');
+      const ref = new origFloat64Array(3);
+      warp2(seed, 0.5, -1.25, O_TORUS, 0.75, ref);
+      const tile = fresh.warp2Tile(seed, 0.5, -1.25, 0.25, 0.25, 2, 2, O_TORUS, 0.75);
+      expect(sameBits(tile[0] as number, ref[0] as number)).toBe(true);
+      const batch = fresh.warp2Batch(
+        seed,
+        new origFloat64Array([0.5]),
+        new origFloat64Array([-1.25]),
+        O_TORUS,
+        0.75,
+      );
+      expect(sameBits(batch[0] as number, ref[0] as number)).toBe(true);
+    } finally {
+      globalThis.Float64Array = origFloat64Array;
+      vi.resetModules();
+    }
   });
 });

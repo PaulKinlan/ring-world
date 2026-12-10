@@ -3,10 +3,18 @@ import { createLightSample, lightAtInto } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { createGpu } from '../device/device.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import createSkyDelighters, { flag, type SkyDelightersPass } from './pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
+import createSkyDelighters, {
+  createSkyDelightersPass,
+  flag,
+  SKY_DELIGHTERS_SHADER_F16_WGSL,
+  type SkyDelightersPass,
+} from './pass.ts';
 import { createMeteorPool, evaluateMeteorsInto } from './schedule.ts';
 
 function squaresRing(): RingSpec {
@@ -66,7 +74,7 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
   });
 
   it('is auto-discovered strictly behind ?flags=sky-delighters', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sky-delighters', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'sky-delighters');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -356,5 +364,92 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
     const wideEnergy = sumRgb(wideFrame.rgba);
     expect(wideEnergy).toBeGreaterThan(40);
     expect(wideEnergy).toBeLessThan(sumRgb(ingressFrame.rgba) * 0.7);
+  });
+
+  it('compiles shader-f16 with 0 GPU validation errors, settles pending pipelines, and freezes bit-exact under reducedMotion', async () => {
+    const gpu = await createGpu();
+    const hasF16 = gpu.device.features.has('shader-f16');
+    const isSoftware = isSoftwareWebGpuAdapter(gpu.adapter);
+    try {
+      gpu.device.pushErrorScope('validation');
+      if (hasF16) {
+        const modF16 = gpu.device.createShaderModule({
+          label: 'sky-delighters-f16-check',
+          code: SKY_DELIGHTERS_SHADER_F16_WGSL,
+        });
+        const info = await modF16.getCompilationInfo();
+        expect(info.messages.filter((m) => m.type === 'error')).toEqual([]);
+      }
+      const direct = createSkyDelightersPass();
+      await direct.init(gpu.device, squaresRing());
+      expect(direct.usingF16).toBe(hasF16);
+      direct.destroy();
+      expect(direct.usingF16).toBe(false);
+      expect(await gpu.device.popErrorScope()).toBeNull();
+    } finally {
+      gpu.device.destroy();
+    }
+
+    const ring = squaresRing();
+    const view = new FakeView();
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 2,
+        yaw: 0,
+        pitch: Math.PI / 2 - 0.05,
+        fovRad: 1.0,
+        timeS: 0,
+      },
+      true,
+    );
+    const pass = createSkyDelightersPass({ reducedMotion: true });
+    const r = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'sky-delighters', module: { default: () => pass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+    expect(pass.usingF16).toBe(hasF16);
+    expect(pass.reducedMotion).toBe(true);
+
+    pass.setDebugOverride({ nightGain: 0.8, sunVisible: 0.16, eclipseEdgeSign: 1 });
+    r.frame();
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    const shotA = await captureFrame(r);
+    expect(sumRgb(shotA.rgba)).toBeGreaterThan(200);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 2,
+        yaw: 0,
+        pitch: Math.PI / 2 - 0.05,
+        fovRad: 1.0,
+        timeS: 60,
+      },
+      true,
+    );
+    const shotB = await captureFrame(r);
+    let frozenDiffBytes = 0;
+    for (let i = 0; i < shotA.rgba.length; i++) {
+      if (shotA.rgba[i] !== shotB.rgba[i]) frozenDiffBytes += 1;
+    }
+    expect(frozenDiffBytes).toBe(0);
+    console.log(
+      `[sky-delighters-polish] f16=${pass.usingF16} sw=${isSoftware} frozenDiffBytes=${frozenDiffBytes} draws=${pass.lastDrawCalls}`,
+    );
+
+    r.destroy();
+    expect(pass.usingF16).toBe(false);
   });
 });

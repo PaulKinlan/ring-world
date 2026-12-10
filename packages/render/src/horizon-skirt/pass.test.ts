@@ -2,8 +2,14 @@ import { emptyViewState, type FrameContext, type OverviewData } from '@arcward/c
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SKIRT_INDEX_COUNT } from './geometry.ts';
-import { OverviewSkirtPass } from './pass.ts';
+import { SKIRT_HDR_CAP, SKIRT_INDEX_COUNT } from './geometry.ts';
+import {
+  buildOverviewSkirtShaderWgsl,
+  createOverviewSkirtPass,
+  OVERVIEW_SKIRT_SHADER_F16_WGSL,
+  OVERVIEW_SKIRT_SHADER_WGSL,
+  OverviewSkirtPass,
+} from './pass.ts';
 import skirtBodyWgsl from './skirt.wgsl?raw';
 
 function makeFullOverview(key: string, width: number, height: number): OverviewData {
@@ -495,9 +501,20 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
   it('guards skirt.wgsl against pow(0, y), unguarded cylCosSin normalize(), and inverted clamp bounds (#1784)', () => {
     expect(skirtBodyWgsl).toContain('fn skirtSafeNormalize(');
     expect(skirtBodyWgsl).toContain('inverseSqrt(max(len2, 1e-12))');
-    expect(skirtBodyWgsl).not.toContain('pow(1.0 - rUp');
-    expect(skirtBodyWgsl).not.toContain('pow(max(dot(R, sunDir)');
-    expect(skirtBodyWgsl).toContain('select(0.0, pow(max(omr, 1e-6), 2.2), omr > 1e-6)');
+    expect(skirtBodyWgsl).not.toContain('pow(');
+    expect(skirtBodyWgsl).toContain('select(0.0, exp2(log2(max(omr, 1e-6)) * 2.2), omr > 1e-6)');
+    expect(skirtBodyWgsl).toContain('fn skirtClampHdr(');
+    expect(skirtBodyWgsl).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+    expect(skirtBodyWgsl).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20))');
+    expect(skirtBodyWgsl).toContain('(rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12))');
+    expect(skirtBodyWgsl).toContain('skvec3(min(sunCol, vec3<f32>(16.0)))');
+    expect(OVERVIEW_SKIRT_SHADER_WGSL).not.toContain('pow(');
+    expect(OVERVIEW_SKIRT_SHADER_F16_WGSL).not.toContain('pow(');
+    expect(OVERVIEW_SKIRT_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(OVERVIEW_SKIRT_SHADER_F16_WGSL).toContain('alias skf16 = f16;');
+    expect(OVERVIEW_SKIRT_SHADER_F16_WGSL).toContain('alias skvec3 = vec3<f16>;');
+    expect(OVERVIEW_SKIRT_SHADER_F16_WGSL).toBe(buildOverviewSkirtShaderWgsl(true));
+    expect(SKIRT_HDR_CAP).toBe(8);
     expect(skirtBodyWgsl).toContain('let maxMip = max(skirt.tex.z, 0.0);');
     expect(skirtBodyWgsl).toContain('let uLo = min(skirt.cam.z, skirt.cam.w);');
     expect(skirtBodyWgsl).toContain('let stride = ANGULAR_SEGS + 1u;');
@@ -740,12 +757,13 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
         nearReleaseM: 24_000,
       });
 
-      // 2. Steady state next frame: preparePrepass uploads once, prepass Phase (d) does 0 extra writes.
+      // 2. Steady state next frame: bit-exact dedup skips redundant uniform writeBuffer (0 bytes).
       const writesBeforeSteady = gpu.writeBufferCalls;
       const ctx2 = makeCtx(2);
       pass.preparePrepass(ctx2);
       pass.prepass(ctx2, prepassEnc);
-      expect(gpu.writeBufferCalls).toBe(writesBeforeSteady + 1);
+      expect(gpu.writeBufferCalls).toBe(writesBeforeSteady);
+      expect(pass.lastUploadedBytes).toBe(0);
 
       // 3. Mid-streaming (drawn < selected, resident only to 1.5 km): pulls innerMinM back to cover gaps
       //    while still clamping strictly below sea level (-150 m) and refFloorH - 120 even on a +220 m ridge.
@@ -774,5 +792,191 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     } finally {
       gpu.restore();
     }
+  });
+
+  it('tracks shader-f16 usingF16, reducedMotion, safe numeric WebGPU bitflags, and waitForPendingPipelines()', async () => {
+    const spec = ringSpecFromName('delvor-furraszen', presets.small).spec;
+    let releaseSpec: () => void = () => {};
+    let pendingCount = 0;
+    const modules: Array<{ label?: string; code: string }> = [];
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      queue: { writeBuffer() {}, writeTexture() {} },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        modules.push({ label: desc.label, code: desc.code });
+        return {};
+      },
+      createRenderPipeline: () => ({}),
+      createRenderPipelineAsync: () =>
+        new Promise((resolve) => {
+          pendingCount++;
+          const prev = releaseSpec;
+          releaseSpec = () => {
+            prev();
+            resolve({});
+          };
+        }),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+    } as unknown as GPUDevice;
+
+    // Works in Node without global GPUShaderStage / GPUBufferUsage / GPUTextureUsage stubs.
+    const pass = createOverviewSkirtPass({ reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    await pass.init(device, spec);
+    expect(pass.usingF16).toBe(true);
+    expect(
+      modules.some(
+        (m) => m.label === 'horizon-skirt wgsl.f16' && m.code === OVERVIEW_SKIRT_SHADER_F16_WGSL,
+      ),
+    ).toBe(true);
+
+    pass.uploadOverview(makeFullOverview(ringKey(spec), 64, 16));
+    const ctx = {
+      device,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          setIndexBuffer() {},
+          drawIndexed() {},
+          draw() {},
+          end() {},
+        }),
+      } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 200 },
+      origin: { absS: 0, u: 0, h: 200 },
+      ring: spec,
+      timeS: 0,
+      quality: 'high' as const,
+      width: 128,
+      height: 72,
+    } as FrameContext;
+
+    pass.encode(ctx);
+    expect(pendingCount).toBe(2);
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    const waitP = pass.waitForPendingPipelines();
+    releaseSpec();
+    await waitP;
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+  });
+
+  it('guards missing frameUniforms or invalid standalone encoders before writeBuffer and coalesces without standalone views', async () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const key = ringKey(spec);
+    const gpu = makeMockGpu();
+    try {
+      const pass = new OverviewSkirtPass();
+      await pass.init(gpu.device, spec);
+      pass.uploadOverview(makeFullOverview(key, 32, 8));
+
+      const sharedDraw = [] as number[];
+      const sharedEncoder = {
+        setViewport() {},
+        setScissorRect() {},
+        setPipeline() {},
+        setBindGroup() {},
+        setIndexBuffer() {},
+        drawIndexed(n: number) {
+          sharedDraw.push(n);
+        },
+        draw(n: number) {
+          sharedDraw.push(n);
+        },
+      } as unknown as GPURenderPassEncoder;
+
+      const base = {
+        device: gpu.device,
+        encoder: { beginRenderPass: () => sharedEncoder } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ...emptyViewState(), h: 200 },
+        origin: { absS: 0, u: 0, h: 200 },
+        ring: spec,
+        timeS: 0,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      } as unknown as HifiFrameContext;
+
+      pass.encode({ ...base, frameUniforms: undefined as unknown as GPUBuffer });
+      pass.encode({ ...base, colorView: undefined as unknown as GPUTextureView });
+      pass.encode({ ...base, encoder: {} as unknown as GPUCommandEncoder });
+      expect(gpu.writeBufferCalls).toBe(0);
+
+      pass.encode({
+        ...base,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: undefined as unknown as GPUTextureView,
+        prepassRan: true,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      } as unknown as HifiFrameContext);
+      expect(gpu.writeBufferCalls).toBe(1);
+      expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+      expect(sharedDraw).toEqual([SKIRT_INDEX_COUNT]);
+      pass.destroy();
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(pass.lastUsedF16).toBe(false);
+    } finally {
+      gpu.restore();
+    }
+  });
+
+  it('falls back from shader-f16 to f32 if f16 pipeline creation throws', async () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const shaderLabels: string[] = [];
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      limits: { maxTextureDimension2D: 8192 },
+      queue: { writeBuffer() {}, writeTexture() {} },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        shaderLabels.push(desc.label ?? '');
+        return { label: desc.label };
+      },
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        const lbl = (desc.vertex?.module as unknown as { label?: string })?.label ?? '';
+        if (lbl.endsWith('.f16')) {
+          throw new Error('simulated f16 compile rejection');
+        }
+        return {} as GPURenderPipeline;
+      },
+      createBuffer: () => ({
+        getMappedRange: () => new ArrayBuffer(SKIRT_INDEX_COUNT * 2),
+        unmap() {},
+        destroy() {},
+      }),
+      createSampler: () => ({}),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBindGroup: () => ({}),
+    } as unknown as GPUDevice;
+
+    const pass = new OverviewSkirtPass();
+    await pass.init(device, spec);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(shaderLabels).toContain('horizon-skirt wgsl.f16');
+    expect(shaderLabels).toContain('horizon-skirt wgsl');
+    pass.destroy();
   });
 });

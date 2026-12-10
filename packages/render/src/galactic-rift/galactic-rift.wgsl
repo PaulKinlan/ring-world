@@ -41,6 +41,13 @@ struct VsOut {
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   var out: VsOut;
+  let strength = gr.galRight.w;
+  let dims = vec2<i32>(textureDimensions(depthTex));
+  if (!(strength > 0.0 && strength < 1e6) || dims.x <= 0 || dims.y <= 0) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    return out;
+  }
+
   let tx = gr.camRight.w;
   let ty = gr.camFwd.w;
   let rxVec = gr.camRight.xyz * tx;
@@ -68,7 +75,7 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     let wLo = max(-wLim, (-bound - p0) / gLen);
     let wHi = min(wLim, (bound - p0) / gLen);
     if (wLo >= wHi) {
-      out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+      out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
       return out;
     }
     var sLo = -(abs(t.x) + abs(t.y));
@@ -85,11 +92,11 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
           sHi = min(sHi, rhs / ptz);
         }
         if (sLo >= sHi) {
-          out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+          out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
           return out;
         }
       } else if (rhs - abs(ptz) * max(abs(sLo), abs(sHi)) > 0.0) {
-        out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
         return out;
       }
     }
@@ -103,13 +110,12 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     p = t * mix(sLo, sHi, uv.x * 0.5 + 0.5) + n * mix(wLo, wHi, uv.y * 0.5 + 0.5);
   } else {
     if (abs(p0) > bound || vid >= 3u) {
-      out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+      out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
       return out;
     }
     p = vec2<f32>(select(-1.0, 3.0, vid == 1u), select(-1.0, 3.0, vid == 2u));
   }
 
-  let dims = vec2<i32>(textureDimensions(depthTex));
   let validDims = select(0.0, 1.0, dims.x > 0 && dims.y > 0);
   out.dimsMax = max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
   out.pos = vec4<f32>(p, select(0.0, 1e-6, GR_HW_DEPTH), 1.0);
@@ -179,13 +185,28 @@ fn grOptionBWindowFactor(dir: vec3<f32>) -> f32 {
   return grWindowMask(sNorm, gr.galFwd.w);
 }
 
+fn clampGalacticRiftHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.24, clamp(maxHdr, 0.05, 4.0), maxHdr > 0.0 && maxHdr < 1e6);
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x > 0.0 && rgb.x < 1e6),
+    select(0.0, rgb.y, rgb.y > 0.0 && rgb.y < 1e6),
+    select(0.0, rgb.z, rgb.z > 0.0 && rgb.z < 1e6),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (safeCap / max(peak, 1e-6)), peak > safeCap);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  if (in.vsConst.y < 0.5) {
+  let strength = gr.galRight.w;
+  if (in.vsConst.y < 0.5 || !(strength > 0.0 && strength < 1e6)) {
     return vec4<f32>(0.0);
   }
   let raw = in.rawRay;
   let r2 = dot(raw, raw);
+  if (!(r2 > 1e-12 && r2 < 1e20)) {
+    return vec4<f32>(0.0);
+  }
   let latUn = dot(raw, gr.galPole.xyz);
   if (latUn * latUn > 0.1156 * r2) {
     return vec4<f32>(0.0);
@@ -230,8 +251,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   let seedPhase = gr.cyl1.z;
-  let strength = gr.galRight.w;
-  let atmoClarity = gr.galPole.w;
+  let atmoClarity = clamp(gr.galPole.w, 0.0, 1.0);
   let maxHdr = gr.cyl1.w;
 
   // Galactic longitude cosines/sines directly from normalized in-plane projection (zero trig).
@@ -289,11 +309,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let roseMix = gr_f(clamp(coreBulge * smoothstep(0.52, 0.84, cloudFbm) * 0.32, 0.0, 0.35));
   let armWithRose = mix(armTint, roseNebula, roseMix);
 
-  let armLum = (0.082 * bandBroad + 0.056 * bandSpine) * starMottle * dustTrans;
-  let coreLum = 0.088 * coreBulge * (0.65 + 0.35 * cloudFbm) * (0.35 + 0.65 * dustTrans);
+  let armLum = clamp((0.082 * bandBroad + 0.056 * bandSpine) * starMottle * dustTrans, 0.0, 16.0);
+  let coreLum = clamp(0.088 * coreBulge * (0.65 + 0.35 * cloudFbm) * (0.35 + 0.65 * dustTrans), 0.0, 16.0);
 
   let combined16 = armWithRose * gr_f(armLum) + warmCore * gr_f(coreLum);
   let combined = vec3<f32>(combined16) * (strength * skyMask * edgeFade);
-  let capped = min(max(combined, vec3<f32>(0.0)), vec3<f32>(maxHdr));
-  return vec4<f32>(capped, 0.0);
+  return vec4<f32>(clampGalacticRiftHdr(combined, maxHdr), 0.0);
 }

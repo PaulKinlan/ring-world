@@ -107,11 +107,15 @@ function loadFolder<T extends { id: string | number }>(
 /** Loads globbed folders into a ContentSet, every list sorted by id (determinism rule 4). Does not validate. */
 export function loadContent(modules: ContentModules): LoadedContent {
   const safeMods =
-    modules && typeof modules === 'object' ? modules : ({} as Partial<ContentModules>);
-  const ringClasses = loadFolder<RingClassData>(safeMods.ringClasses);
-  const starClasses = loadFolder<StarClassData>(safeMods.starClasses);
-  const materials = loadFolder<MaterialData>(safeMods.materials);
-  const provinceStyles = loadFolder<ProvinceStyleData>(safeMods.provinceStyles);
+    modules && typeof modules === 'object' && !Array.isArray(modules)
+      ? modules
+      : ({} as Partial<ContentModules>);
+  const ownFolder = (key: keyof ContentModules): JsonModules | undefined =>
+    Object.hasOwn(safeMods, key) ? safeMods[key] : undefined;
+  const ringClasses = loadFolder<RingClassData>(ownFolder('ringClasses'));
+  const starClasses = loadFolder<StarClassData>(ownFolder('starClasses'));
+  const materials = loadFolder<MaterialData>(ownFolder('materials'));
+  const provinceStyles = loadFolder<ProvinceStyleData>(ownFolder('provinceStyles'));
   const data = <T>(l: Loaded<T>[]) => l.map((x) => x.data);
   return {
     ringClasses: data(ringClasses),
@@ -123,7 +127,8 @@ export function loadContent(modules: ContentModules): LoadedContent {
 }
 
 function baseName(file: string): string {
-  return (file.split('/').pop() ?? file).replace(/\.json$/, '');
+  if (typeof file !== 'string') return '';
+  return (file.split(/[/\\]/).pop() ?? file).replace(/\.json$/, '');
 }
 
 function rel(a: number, b: number): number {
@@ -149,7 +154,14 @@ function inRange(v: number, r: Range): boolean {
 export function validateContent(content: LoadedContent): ContentIssue[] {
   const issues: ContentIssue[] = [];
   const add = (file: string, message: string) => issues.push({ file, message });
-  if (!content || typeof content !== 'object' || !content.files) {
+  if (
+    !content ||
+    typeof content !== 'object' ||
+    Array.isArray(content) ||
+    !content.files ||
+    typeof content.files !== 'object' ||
+    Array.isArray(content.files)
+  ) {
     add('content/', 'loaded content is missing');
     return issues;
   }
@@ -157,13 +169,18 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
   // 1. Schemas. Raw records still carry every property, so check those.
   const folders = ['ringClasses', 'starClasses', 'materials', 'provinceStyles'] as const;
   for (const folder of folders) {
-    const entries = content.files[folder];
+    const entries = Object.hasOwn(content.files, folder) ? content.files[folder] : undefined;
     if (!Array.isArray(entries)) {
       add(folder, `missing loaded entries for ${folder}`);
       continue;
     }
-    for (const { file, data } of entries) {
-      for (const m of checkSchema(data, SCHEMAS[folder])) add(file, m);
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        add(folder, `malformed loaded entry in ${folder}`);
+        continue;
+      }
+      const file = typeof entry.file === 'string' ? entry.file : folder;
+      for (const m of checkSchema(entry.data, SCHEMAS[folder])) add(file, m);
     }
   }
   if (issues.length > 0) return issues; // Later rules assume well-formed records.
@@ -184,8 +201,8 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
   }
 
   // 3. Ring classes.
-  const materialKeys = new Set(content.materials.map((m) => m.key));
-  const starClassIds = new Set(content.starClasses.map((s) => s.id));
+  const materialKeys = new Set(content.files.materials.map((m) => m.data.key));
+  const starClassIds = new Set(content.files.starClasses.map((s) => s.data.id));
   for (const { file, data: rc } of content.files.ringClasses) {
     for (const k of ['radiusM', 'widthM', 'gravityG', 'rimWallHeightM'] as const) {
       if (!rangeOk(rc[k])) add(file, `${k} is [min, max] but min > max`);
@@ -303,5 +320,17 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
 
 /** Formats issues as one readable block, for thrown errors and CI logs. */
 export function formatIssues(issues: readonly ContentIssue[]): string {
-  return issues.map((i) => `${i.file}: ${i.message}`).join('\n');
+  if (!Array.isArray(issues)) return '';
+  return issues
+    .filter((i): i is ContentIssue =>
+      Boolean(
+        i &&
+          typeof i === 'object' &&
+          !Array.isArray(i) &&
+          typeof i.file === 'string' &&
+          typeof i.message === 'string',
+      ),
+    )
+    .map((i) => `${i.file}: ${i.message}`)
+    .join('\n');
 }

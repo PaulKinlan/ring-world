@@ -26,58 +26,62 @@ class AmbientMusicProcessor extends AudioWorkletProcessor {
 
   constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const procOpts = (options?.processorOptions ?? null) as {
+    const rawProcOpts = options?.processorOptions;
+    const procOpts = (rawProcOpts && typeof rawProcOpts === 'object' ? rawProcOpts : null) as {
       profile?: RingMusicProfile;
       params?: Readonly<Partial<AmbientMusicParams>>;
     } | null;
     this.#voice = new AmbientMusicVoice(
-      typeof sampleRate === 'number' ? sampleRate : 48_000,
+      typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 48_000,
       procOpts?.profile ?? null,
     );
     if (procOpts?.params) {
       this.#voice.setParams(procOpts.params);
     }
 
-    this.port.onmessage = (ev: MessageEvent) => {
-      const msg = (ev?.data ?? null) as Partial<MusicWorkletMessage> | null;
-      if (!msg || typeof msg !== 'object') return;
-      switch (msg.type) {
-        case 'params':
-          this.#voice.setParams(msg.patch);
-          break;
-        case 'profile':
-          this.#voice.setProfile(msg.profile);
-          break;
-        case 'bloom':
-          if (isMusicBloomKind(msg.kind)) {
-            this.#voice.triggerBloom(msg.kind, msg.opts);
-          }
-          break;
-        case 'reset':
-          this.#voice.reset();
-          break;
-        case 'stats':
-          try {
-            this.port.postMessage({
-              type: 'stats',
-              id: msg.id,
-              blocks: this.#blocks,
-              active: this.#voice.isActive,
-            });
-          } catch {
-            // Ignore postMessage failures if the host port closed concurrently.
-          }
-          break;
-        case 'stop':
-          this.#stopped = true;
-          this.#voice.reset();
-          break;
-      }
-    };
+    if (this.port) {
+      this.port.onmessage = (ev: MessageEvent) => {
+        const msg = (ev?.data ?? null) as Partial<MusicWorkletMessage> | null;
+        if (!msg || typeof msg !== 'object') return;
+        switch (msg.type) {
+          case 'params':
+            this.#voice.setParams(msg.patch);
+            break;
+          case 'profile':
+            this.#voice.setProfile(msg.profile);
+            break;
+          case 'bloom':
+            if (isMusicBloomKind(msg.kind)) {
+              this.#voice.triggerBloom(msg.kind, msg.opts);
+            }
+            break;
+          case 'reset':
+            this.#voice.reset();
+            break;
+          case 'stats':
+            try {
+              this.port.postMessage({
+                type: 'stats',
+                id: msg.id,
+                blocks: this.#blocks,
+                active: this.#voice.isActive,
+              });
+            } catch {
+              // Ignore postMessage failures if the host port closed concurrently.
+            }
+            break;
+          case 'stop':
+            this.#stopped = true;
+            this.#voice.reset();
+            break;
+        }
+      };
+    }
   }
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.#stopped) return false;
+    if (!Array.isArray(outputs) || outputs.length === 0) return true;
     const out = outputs[0];
     if (!out || out.length === 0) return true;
     const ch0 = out[0];
@@ -92,4 +96,6 @@ class AmbientMusicProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor(MUSIC_PROCESSOR_NAME, AmbientMusicProcessor);
+if (typeof registerProcessor === 'function') {
+  registerProcessor(MUSIC_PROCESSOR_NAME, AmbientMusicProcessor);
+}

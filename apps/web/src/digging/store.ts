@@ -23,6 +23,9 @@ export const DEFAULT_DIG_SAVE_DEBOUNCE_MS = 1_500;
 /** Hard cap on persisted edit entries per ring to bound storage footprint cleanly. */
 export const MAX_PERSISTED_DIG_EDITS = 512;
 
+/** Maximum accepted persisted OPFS digging save size before rejecting prior to JSON.parse. */
+export const MAX_DIGGING_SAVE_BYTES = 1024 * 1024;
+
 export type DiggingStorageBackend = 'opfs' | 'idb' | 'memory';
 
 export interface DiggingPersistedEntry {
@@ -90,13 +93,20 @@ export interface DiggingStoreOptions {
 
 const VALID_KINDS = new Set<DigBrushKind>(['dig', 'fill', 'flatten', 'smooth']);
 const MAX_COORD_ABS = 1_000_000_000;
+const MAX_DIGGING_RING_KEY_LEN = 256;
+const textEncoder = new TextEncoder();
+
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
 
 /** Deterministic, filesystem-safe hex filename hash for any `RingKey` (zero path traversal). */
 export function diggingFileNameForRingKey(rk: RingKey): string {
+  const safeKey = typeof rk === 'string' ? rk.slice(0, MAX_DIGGING_RING_KEY_LEN) : '';
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
-  for (let i = 0; i < rk.length; i++) {
-    const ch = rk.charCodeAt(i);
+  for (let i = 0; i < safeKey.length; i++) {
+    const ch = safeKey.charCodeAt(i);
     h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
     h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
   }
@@ -135,15 +145,17 @@ function clampNum(v: number, lo: number, hi: number): number {
 }
 
 function sanitizeBrushOp(raw: unknown): VolumeBrushOp | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  if (typeof r.kind !== 'string' || !VALID_KINDS.has(r.kind as DigBrushKind)) return null;
-  if (!r.centre || typeof r.centre !== 'object') return null;
-  const c = r.centre as Record<string, unknown>;
-  const ts0 = c.ts0;
-  const s = c.s;
-  const u = c.u;
-  const h = c.h;
+  const rawKind = ownField(r, 'kind');
+  if (typeof rawKind !== 'string' || !VALID_KINDS.has(rawKind as DigBrushKind)) return null;
+  const rawCentre = ownField(r, 'centre');
+  if (!rawCentre || typeof rawCentre !== 'object' || Array.isArray(rawCentre)) return null;
+  const c = rawCentre as Record<string, unknown>;
+  const ts0 = ownField(c, 'ts0');
+  const s = ownField(c, 's');
+  const u = ownField(c, 'u');
+  const h = ownField(c, 'h');
   if (
     typeof ts0 !== 'number' ||
     typeof s !== 'number' ||
@@ -160,19 +172,21 @@ function sanitizeBrushOp(raw: unknown): VolumeBrushOp | null {
   ) {
     return null;
   }
-  if (typeof r.radiusM !== 'number' || !Number.isFinite(r.radiusM) || r.radiusM <= 0) {
+  const rawRadiusM = ownField(r, 'radiusM');
+  if (typeof rawRadiusM !== 'number' || !Number.isFinite(rawRadiusM) || rawRadiusM <= 0) {
     return null;
   }
-  const radiusM = clampNum(r.radiusM, MIN_DIG_RADIUS_M, MAX_DIG_RADIUS_M);
+  const radiusM = clampNum(rawRadiusM, MIN_DIG_RADIUS_M, MAX_DIG_RADIUS_M);
   let strength: number | undefined;
-  if (r.strength !== undefined) {
-    if (typeof r.strength !== 'number' || !Number.isFinite(r.strength) || r.strength <= 0) {
+  const rawStrength = ownField(r, 'strength');
+  if (rawStrength !== undefined) {
+    if (typeof rawStrength !== 'number' || !Number.isFinite(rawStrength) || rawStrength <= 0) {
       return null;
     }
-    strength = clampNum(r.strength, MIN_DIG_STRENGTH, MAX_DIG_STRENGTH);
+    strength = clampNum(rawStrength, MIN_DIG_STRENGTH, MAX_DIG_STRENGTH);
   }
   const centre = { ts0, s, u, h };
-  switch (r.kind as DigBrushKind) {
+  switch (rawKind as DigBrushKind) {
     case 'dig':
       return {
         kind: 'dig',
@@ -188,10 +202,11 @@ function sanitizeBrushOp(raw: unknown): VolumeBrushOp | null {
         ...(strength !== undefined ? { strength } : {}),
       };
     case 'flatten': {
+      const rawTargetHM = ownField(r, 'targetHM');
       if (
-        typeof r.targetHM !== 'number' ||
-        !Number.isFinite(r.targetHM) ||
-        Math.abs(r.targetHM) > MAX_COORD_ABS
+        typeof rawTargetHM !== 'number' ||
+        !Number.isFinite(rawTargetHM) ||
+        Math.abs(rawTargetHM) > MAX_COORD_ABS
       ) {
         return null;
       }
@@ -199,16 +214,17 @@ function sanitizeBrushOp(raw: unknown): VolumeBrushOp | null {
         kind: 'flatten',
         centre,
         radiusM,
-        targetHM: r.targetHM,
+        targetHM: rawTargetHM,
         ...(strength !== undefined ? { strength } : {}),
       };
     }
     case 'fill': {
+      const rawMaterial = ownField(r, 'material');
       if (
-        typeof r.material !== 'number' ||
-        !Number.isInteger(r.material) ||
-        r.material < 0 ||
-        r.material > 254
+        typeof rawMaterial !== 'number' ||
+        !Number.isInteger(rawMaterial) ||
+        rawMaterial < 0 ||
+        rawMaterial > 254
       ) {
         return null;
       }
@@ -216,7 +232,7 @@ function sanitizeBrushOp(raw: unknown): VolumeBrushOp | null {
         kind: 'fill',
         centre,
         radiusM,
-        material: r.material,
+        material: rawMaterial,
         ...(strength !== undefined ? { strength } : {}),
       };
     }
@@ -224,7 +240,7 @@ function sanitizeBrushOp(raw: unknown): VolumeBrushOp | null {
 }
 
 function sanitizeToolPatch(raw: unknown): DigBrushPatch | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const r = raw as Record<string, unknown>;
   const out: {
     kind?: DigBrushKind;
@@ -232,22 +248,26 @@ function sanitizeToolPatch(raw: unknown): DigBrushPatch | undefined {
     strength?: number;
     fillMaterial?: number;
   } = {};
-  if (typeof r.kind === 'string' && VALID_KINDS.has(r.kind as DigBrushKind)) {
-    out.kind = r.kind as DigBrushKind;
+  const rawKind = ownField(r, 'kind');
+  if (typeof rawKind === 'string' && VALID_KINDS.has(rawKind as DigBrushKind)) {
+    out.kind = rawKind as DigBrushKind;
   }
-  if (typeof r.radiusM === 'number' && Number.isFinite(r.radiusM)) {
-    out.radiusM = clampNum(r.radiusM, MIN_DIG_RADIUS_M, MAX_DIG_RADIUS_M);
+  const rawRadiusM = ownField(r, 'radiusM');
+  if (typeof rawRadiusM === 'number' && Number.isFinite(rawRadiusM)) {
+    out.radiusM = clampNum(rawRadiusM, MIN_DIG_RADIUS_M, MAX_DIG_RADIUS_M);
   }
-  if (typeof r.strength === 'number' && Number.isFinite(r.strength)) {
-    out.strength = clampNum(r.strength, MIN_DIG_STRENGTH, MAX_DIG_STRENGTH);
+  const rawStrength = ownField(r, 'strength');
+  if (typeof rawStrength === 'number' && Number.isFinite(rawStrength)) {
+    out.strength = clampNum(rawStrength, MIN_DIG_STRENGTH, MAX_DIG_STRENGTH);
   }
+  const rawFillMaterial = ownField(r, 'fillMaterial');
   if (
-    typeof r.fillMaterial === 'number' &&
-    Number.isInteger(r.fillMaterial) &&
-    r.fillMaterial >= 0 &&
-    r.fillMaterial <= 254
+    typeof rawFillMaterial === 'number' &&
+    Number.isInteger(rawFillMaterial) &&
+    rawFillMaterial >= 0 &&
+    rawFillMaterial <= 254
   ) {
-    out.fillMaterial = r.fillMaterial;
+    out.fillMaterial = rawFillMaterial;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -257,34 +277,50 @@ export function sanitizeDiggingSave(
   raw: unknown,
   expectedRingKey: RingKey,
 ): DiggingRingSave | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (
+    !raw ||
+    typeof raw !== 'object' ||
+    Array.isArray(raw) ||
+    typeof expectedRingKey !== 'string' ||
+    expectedRingKey.length === 0 ||
+    expectedRingKey.length > MAX_DIGGING_RING_KEY_LEN
+  ) {
+    return null;
+  }
   const rec = raw as Record<string, unknown>;
-  if (rec.version !== DIG_EDIT_LOG_STORE_VERSION) return null;
-  if (typeof rec.ringKey !== 'string' || rec.ringKey !== expectedRingKey) return null;
-  if (!Array.isArray(rec.entries)) return null;
+  if (ownField(rec, 'version') !== DIG_EDIT_LOG_STORE_VERSION) return null;
+  const recRingKey = ownField(rec, 'ringKey');
+  if (typeof recRingKey !== 'string' || recRingKey !== expectedRingKey) return null;
+  const rawEntries = ownField(rec, 'entries');
+  if (!Array.isArray(rawEntries)) return null;
 
   const cleanEntries: DiggingPersistedEntry[] = [];
-  const startIdx = Math.max(0, rec.entries.length - MAX_PERSISTED_DIG_EDITS);
-  for (let i = startIdx; i < rec.entries.length; i++) {
-    const item = rec.entries[i];
-    if (!item || typeof item !== 'object') return null;
+  const startIdx = Math.max(0, rawEntries.length - MAX_PERSISTED_DIG_EDITS);
+  for (let i = startIdx; i < rawEntries.length; i++) {
+    const item = rawEntries[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
     const e = item as Record<string, unknown>;
-    const op = sanitizeBrushOp(e.op);
+    const op = sanitizeBrushOp(ownField(e, 'op'));
     if (!op) return null;
+    const rawSeq = ownField(e, 'seq');
     const seq =
-      typeof e.seq === 'number' && Number.isSafeInteger(e.seq) && e.seq > 0
-        ? e.seq
+      typeof rawSeq === 'number' && Number.isSafeInteger(rawSeq) && rawSeq > 0
+        ? rawSeq
         : cleanEntries.length + 1;
+    const rawTick = ownField(e, 'tick');
     const tick =
-      typeof e.tick === 'number' && Number.isFinite(e.tick) && e.tick >= 0 ? Math.trunc(e.tick) : 0;
+      typeof rawTick === 'number' && Number.isFinite(rawTick) && rawTick >= 0
+        ? Math.trunc(rawTick)
+        : 0;
     cleanEntries.push({ seq, tick, op });
   }
 
+  const rawUpdatedAtMs = ownField(rec, 'updatedAtMs');
   const updatedAtMs =
-    typeof rec.updatedAtMs === 'number' && Number.isFinite(rec.updatedAtMs) && rec.updatedAtMs >= 0
-      ? rec.updatedAtMs
+    typeof rawUpdatedAtMs === 'number' && Number.isFinite(rawUpdatedAtMs) && rawUpdatedAtMs >= 0
+      ? rawUpdatedAtMs
       : 0;
-  const tool = sanitizeToolPatch(rec.tool);
+  const tool = sanitizeToolPatch(ownField(rec, 'tool'));
 
   return {
     version: DIG_EDIT_LOG_STORE_VERSION,
@@ -300,9 +336,17 @@ function reportRejected(
   info: DiggingStoreRejectInfo,
   cb: ((ringKey: RingKey, info: DiggingStoreRejectInfo) => void) | undefined,
 ): void {
-  obs.count('dig.store.rejected', 1);
-  obs.event('dig.store.rejected', { reason: info.reason });
-  cb?.(rk, info);
+  try {
+    obs.count('dig.store.rejected', 1);
+    obs.event('dig.store.rejected', { reason: info.reason });
+  } catch {
+    // Isolate telemetry errors cleanly.
+  }
+  try {
+    cb?.(rk, info);
+  } catch {
+    // Isolate caller rejection hook errors cleanly.
+  }
 }
 
 /**
@@ -509,11 +553,22 @@ export function createDiggingStore(opts: DiggingStoreOptions = {}): DiggingStore
   const onPageHide = (): void => {
     void flush();
   };
-  eventTarget?.addEventListener('pagehide', onPageHide);
+  try {
+    eventTarget?.addEventListener?.('pagehide', onPageHide);
+  } catch {
+    // Isolate pagehide listener errors on stub event targets.
+  }
 
   return {
     async load(rk: RingKey): Promise<DiggingRingSave | null> {
-      if (disposed || rk.length === 0) return null;
+      if (
+        disposed ||
+        typeof rk !== 'string' ||
+        rk.length === 0 ||
+        rk.length > MAX_DIGGING_RING_KEY_LEN
+      ) {
+        return null;
+      }
       const queued = pending.get(rk);
       if (queued !== undefined) return queued;
 
@@ -536,6 +591,13 @@ export function createDiggingStore(opts: DiggingStoreOptions = {}): DiggingStore
             activeBackend = !idbFailed ? 'idb' : 'memory';
           }
           if (text !== null) {
+            if (
+              text.length > MAX_DIGGING_SAVE_BYTES ||
+              textEncoder.encode(text).byteLength > MAX_DIGGING_SAVE_BYTES
+            ) {
+              reportRejected(rk, { reason: 'parse-error' }, opts.onRejected);
+              return null;
+            }
             let parsed: unknown;
             try {
               parsed = JSON.parse(text);
@@ -572,7 +634,10 @@ export function createDiggingStore(opts: DiggingStoreOptions = {}): DiggingStore
           if (disposed) return null;
           if (raw !== undefined) {
             const candidate =
-              typeof raw === 'object' && raw !== null && 'save' in raw
+              typeof raw === 'object' &&
+              raw !== null &&
+              !Array.isArray(raw) &&
+              Object.hasOwn(raw, 'save')
                 ? (raw as { save: unknown }).save
                 : raw;
             const valid = sanitizeDiggingSave(candidate, rk);
@@ -590,11 +655,28 @@ export function createDiggingStore(opts: DiggingStoreOptions = {}): DiggingStore
     },
 
     save(record: DiggingRingSave): void {
-      if (disposed || typeof record.ringKey !== 'string' || record.ringKey.length === 0) return;
+      if (
+        disposed ||
+        !record ||
+        typeof record !== 'object' ||
+        Array.isArray(record) ||
+        typeof record.ringKey !== 'string' ||
+        record.ringKey.length === 0 ||
+        record.ringKey.length > MAX_DIGGING_RING_KEY_LEN ||
+        !Array.isArray(record.entries)
+      ) {
+        return;
+      }
+      const safeUpdatedAtMs =
+        typeof record.updatedAtMs === 'number' &&
+        Number.isFinite(record.updatedAtMs) &&
+        record.updatedAtMs >= 0
+          ? record.updatedAtMs
+          : 0;
       const trimmed: DiggingRingSave = {
         version: DIG_EDIT_LOG_STORE_VERSION,
         ringKey: record.ringKey,
-        updatedAtMs: record.updatedAtMs,
+        updatedAtMs: safeUpdatedAtMs,
         ...(record.tool !== undefined ? { tool: record.tool } : {}),
         entries:
           record.entries.length > MAX_PERSISTED_DIG_EDITS
@@ -625,7 +707,11 @@ export function createDiggingStore(opts: DiggingStoreOptions = {}): DiggingStore
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      eventTarget?.removeEventListener('pagehide', onPageHide);
+      try {
+        eventTarget?.removeEventListener?.('pagehide', onPageHide);
+      } catch {
+        // Isolate teardown errors on stub event targets.
+      }
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;

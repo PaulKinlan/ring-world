@@ -2,8 +2,25 @@
 // order 372 = PASS_ORDER.clouds + 62).
 // Uses exact `cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x)` from `CYLINDER_MATH_WGSL`.
 // Pure algebraic parabolic breach phase + trailing sunlit silver spray mist: zero exponential
-// exponentiation calls, zero derivatives, all smoothstep(lo < hi), premultiplied alpha WCAG-calm
-// HDR clamp (<= 0.42), and exact 0-px reducedMotion freeze.
+// exponentiation calls, zero derivatives, zero `discard` (preserving Metal TBDR Early-Z on
+// `depthWriteEnabled: false` premultiplied alpha), all `smoothstep(lo < hi)`, `NaN`-safe
+// hue-preserving WCAG-calm HDR clamp (`OD_HDR_CAP <= 0.42`), and exact 0-px `reducedMotion` freeze.
+
+const OD_HDR_CAP: f32 = 0.42;
+
+fn clampOceanDolphinHdr(rgb: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(OD_HDR_CAP, clamp(capIn, 0.05, OD_HDR_CAP), capIn > 0.0 && capIn == capIn);
+  let safe = vec3<f32>(
+    select(0.0, max(0.0, rgb.x), rgb.x == rgb.x && rgb.x < 1e6),
+    select(0.0, max(0.0, rgb.y), rgb.y == rgb.y && rgb.y < 1e6),
+    select(0.0, max(0.0, rgb.z), rgb.z == rgb.z && rgb.z < 1e6),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  if (peak <= cap) {
+    return safe;
+  }
+  return safe * (cap / peak);
+}
 
 struct OceanDolphinsParams {
   // x = simTimeS, y = daylight [0, 1], z = hdrCap (0.42), w = reducedMotion (0 or 1)
@@ -114,12 +131,22 @@ fn vsMain(
     return out;
   }
 
-  let pitchSlope = (1.0 - 2.0 * leapU) * 0.62;
+  let pitchSlope = clamp((1.0 - 2.0 * leapU) * 0.62, -2.0, 2.0);
+  let safeGain = clamp(gain, 0.0, 1.0);
+  let safePhase = clamp(phase, 0.0, 1.0);
+  let safeLeapU = clamp(leapU, 0.0, 1.0);
+  let safeCorner = clamp(corner, vec2<f32>(-1.0), vec2<f32>(1.0));
 
-  out.leapUv = odvec4(odf16(corner.x), odf16(corner.y), odf16(leapU), odf16(phase));
+  // Pre-cast clamps keep shader-f16 varyings strictly finite and overflow-free.
+  out.leapUv = odvec4(
+    odf16(safeCorner.x),
+    odf16(safeCorner.y),
+    odf16(safeLeapU),
+    odf16(safePhase),
+  );
   out.splashInfo = odvec4(
-    odf16(gain),
-    odf16(splashBurst),
+    odf16(safeGain),
+    odf16(clamp(splashBurst, 0.0, 1.0)),
     odf16(pitchSlope),
     odf16(0.0),
   );
@@ -136,8 +163,9 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let splashBurst = f32(in.splashInfo.y);
   let pitchSlope = f32(in.splashInfo.z);
 
+  // Premultiplied zero output preserves Metal TBDR Early-Z (`depthWriteEnabled: false`).
   if (baseGain <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let hdrCap = params.anim.z;
@@ -205,13 +233,14 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 
   let combinedAlpha = clamp(max(dolphinMask * 0.92, sprayMask * 0.68) * baseGain, 0.0, 0.92);
   if (combinedAlpha <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Sleek wet slate-blue dorsal body with pale silver belly & sunlit wet specular glint
   let dorsalBlue = odvec3(odf16(0.09), odf16(0.16), odf16(0.25));
   let silverBelly = odvec3(odf16(0.42), odf16(0.54), odf16(0.64));
-  let starRgb = odvec3(params.starRgb.xyz);
+  let safeStarF32 = clamp(params.starRgb.xyz, vec3<f32>(0.0), vec3<f32>(64.0));
+  let starRgb = odvec3(safeStarF32);
   let sunGlint = odvec3(odf16(0.78), odf16(0.88), odf16(0.96)) * starRgb;
 
   let bellyGrad = odf16(1.0) - smoothstep(odf16(-0.08), odf16(0.10), odf16(dy));
@@ -224,10 +253,9 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 
   // Composite dolphin over trailing spray crescent
   let bodyBlend = smoothstep(odf16(0.15), odf16(0.65), odf16(dolphinMask));
-  let outRgb = mix(sprayRgb, dolphinRgb, bodyBlend);
+  let outRgb = vec3<f32>(mix(sprayRgb, dolphinRgb, bodyBlend));
 
-  // Premultiplied alpha with WCAG-calm HDR ceiling (<= 0.42)
-  let a16 = odf16(combinedAlpha);
-  let premul = min(outRgb * a16, odvec3(odf16(hdrCap), odf16(hdrCap), odf16(hdrCap)));
-  return vec4<f32>(vec3<f32>(premul), f32(a16));
+  // Premultiplied alpha with NaN-safe hue-preserving WCAG-calm HDR ceiling (<= 0.42)
+  let premul = clampOceanDolphinHdr(outRgb * combinedAlpha, hdrCap);
+  return vec4<f32>(premul, combinedAlpha);
 }

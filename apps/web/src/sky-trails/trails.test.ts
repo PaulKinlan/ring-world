@@ -3,14 +3,16 @@ import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import skyTrailsFlag, { SKY_TRAILS_FLAG } from '../flags/sky-trails.ts';
-import { attachSkyTrails, shouldIgnoreSkyTrailsKeyEvent } from './boot.ts';
+import { attachSkyTrails, SKY_TRAILS_CSS, shouldIgnoreSkyTrailsKeyEvent } from './boot.ts';
 import {
   attachSkyTrailsRenderBridge,
+  isSkyTrailsPortMessage,
+  MAX_SKY_TRAILS_RING_KEY_CHARS,
   type SkyTrailsPassTaker,
   type SkyTrailsSender,
   sanitizeSkyTrailItem,
 } from './render-bridge.ts';
-import { buildSkyTrailsSample } from './traffic.ts';
+import { buildSkyTrailsSample, wrapSkyTrailsAbsS } from './traffic.ts';
 
 function makeSpec(seed?: bigint): RingSpec {
   const base = ringSpecFromName('amber-hollow', {}).spec;
@@ -420,5 +422,109 @@ describe('Sky Trails (?flags=sky-trails)', () => {
     expect(host.removed).toBe(true);
     expect(doc.getElementById('aw-sky-trails-styles')?.removed).toBe(true);
     expect(sent.length).toBeGreaterThan(0);
+  });
+
+  it('hardens wrapSkyTrailsAbsS, own-prop bridge guards, 5 Clean View + mobile CSS, ref-counted style, and visibilitychange + !visible rAF pause', () => {
+    const spec = makeSpec();
+    const C = spec.circumferenceM;
+
+    const wrapped = wrapSkyTrailsAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 40 }, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(wrapSkyTrailsAbsS([] as never, C)).toBe(0);
+    expect(buildSkyTrailsSample([] as never, { ts0: 0, s: 0, u: 0, h: 0 }, 0).trails.length).toBe(
+      0,
+    );
+    const extremeSample = buildSkyTrailsSample(spec, { ts0: 1e305, s: 1e308, u: 0, h: 40 }, 1e308);
+    expect(extremeSample.trails.length).toBe(12);
+    expect(Number.isFinite(extremeSample.trails[0]?.pos.s)).toBe(true);
+
+    // Prototype-inherited fields rejected.
+    expect(
+      sanitizeSkyTrailItem(
+        Object.create({ pos: { ts0: 0, s: 0, u: 0, h: 10 }, tanS: 1, tanU: 0, tanH: 0 }),
+      ),
+    ).toBeNull();
+    expect(
+      isSkyTrailsPortMessage(
+        Object.create({ __arcwardSkyTrailsPort: true, port: { addEventListener: () => {} } }),
+      ),
+    ).toBe(false);
+    expect(isSkyTrailsPortMessage({ __arcwardSkyTrailsPort: true, port: {} })).toBe(false);
+    expect(MAX_SKY_TRAILS_RING_KEY_CHARS).toBe(256);
+
+    // 5 Clean View selectors + mobile 36px touch targets before forced-colors, zero !important.
+    expect(SKY_TRAILS_CSS).toContain('html.aw-clean .aw-st-hud');
+    expect(SKY_TRAILS_CSS).toContain('body.aw-clean .aw-st-hud');
+    expect(SKY_TRAILS_CSS).toContain('.aw-clean .aw-st-hud');
+    expect(SKY_TRAILS_CSS).toContain('.aw-ui.aw-clean .aw-st-hud');
+    expect(SKY_TRAILS_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-st-hud');
+    expect(SKY_TRAILS_CSS).toContain('100dvw');
+    expect(SKY_TRAILS_CSS).toContain('min-height: 36px');
+    expect(SKY_TRAILS_CSS).not.toContain('!important');
+    expect(SKY_TRAILS_CSS.indexOf('max-width: 680px')).toBeLessThan(
+      SKY_TRAILS_CSS.indexOf('forced-colors: active'),
+    );
+
+    // Headless !doc guard + visibilitychange rAF pause + WeakMap ref-counted style teardown.
+    const app = {
+      spec,
+      readCurrentView: () => ({ pos: { ts0: 0, s: 0, u: 0, h: 45 } }),
+    } as unknown as App;
+    const headlessCtrl = attachSkyTrails(app, [] as never);
+    expect(headlessCtrl.visible).toBe(false);
+    expect(() => headlessCtrl.stop()).not.toThrow();
+
+    const doc = new FakeDoc();
+    let hidden = false;
+    const visListeners = new Set<() => void>();
+    Object.defineProperty(doc, 'hidden', { get: () => hidden, configurable: true });
+    (doc as unknown as Record<string, unknown>).addEventListener = (
+      type: string,
+      fn: () => void,
+    ) => {
+      if (type === 'visibilitychange') visListeners.add(fn);
+    };
+    (doc as unknown as Record<string, unknown>).removeEventListener = (
+      type: string,
+      fn: () => void,
+    ) => {
+      if (type === 'visibilitychange') visListeners.delete(fn);
+    };
+
+    let rafCount = 0;
+    let cancelCount = 0;
+    const win = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      requestAnimationFrame: () => {
+        rafCount += 1;
+        return rafCount;
+      },
+      cancelAnimationFrame: () => {
+        cancelCount += 1;
+      },
+    } as unknown as Window;
+
+    const c1 = attachSkyTrails(app, { doc: doc as unknown as Document, win });
+    const c2 = attachSkyTrails(app, { doc: doc as unknown as Document, win });
+    // Both controllers coalesce onto the single per-window shared rAF loop.
+    expect(rafCount).toBe(1);
+
+    hidden = true;
+    for (const fn of [...visListeners]) fn();
+    expect(cancelCount).toBe(1);
+
+    hidden = false;
+    for (const fn of [...visListeners]) fn();
+    expect(rafCount).toBe(2);
+
+    // Stopping first controller keeps shared <style> alive; stopping second removes it.
+    c1.stop();
+    expect(doc.getElementById('aw-sky-trails-styles')?.removed).toBe(false);
+    c2.stop();
+    expect(doc.getElementById('aw-sky-trails-styles')?.removed).toBe(true);
+    expect(visListeners.size).toBe(0);
   });
 });

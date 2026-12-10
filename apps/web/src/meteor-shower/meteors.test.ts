@@ -4,10 +4,17 @@ import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import meteorShowerFlag, { METEOR_SHOWER_FLAG } from '../flags/meteor-shower.ts';
-import { attachMeteorShower, shouldIgnoreMeteorShowerKeyEvent } from './boot.ts';
-import { buildMeteorRadiantSample } from './radiant.ts';
+import {
+  attachMeteorShower,
+  METEOR_SHOWER_HUD_CSS,
+  shouldIgnoreMeteorShowerKeyEvent,
+} from './boot.ts';
+import { buildMeteorRadiantSample, wrapMeteorAbsS } from './radiant.ts';
 import {
   attachMeteorShowerRenderBridge,
+  createMeteorShowerSender,
+  isMeteorShowerPortMessage,
+  MAX_METEOR_SHOWER_RING_KEY_CHARS,
   type MeteorShowerPassTaker,
   type MeteorShowerSender,
   sanitizeMeteorStreakItem,
@@ -432,5 +439,142 @@ describe('Meteor Shower (?flags=meteor-shower)', () => {
     expect(host.removed).toBe(true);
     expect(doc.getElementById('aw-meteor-shower-styles')?.removed).toBe(true);
     expect(sent.length).toBeGreaterThan(0);
+  });
+
+  it('hardens extreme ts0 = 1e305 wrap, prototype pollution, CSS/ref-counted styles, and visibilitychange rAF', () => {
+    const spec = makeSpec();
+    const C = spec.circumferenceM;
+
+    const wrappedExtreme = wrapMeteorAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 10 }, C);
+    expect(Number.isFinite(wrappedExtreme)).toBe(true);
+    expect(wrappedExtreme).toBeGreaterThanOrEqual(0);
+    expect(wrappedExtreme).toBeLessThan(C);
+    expect(Object.is(wrapMeteorAbsS({ ts0: 0, s: -0, u: 0, h: 0 }, C), 0)).toBe(true);
+    expect(wrapMeteorAbsS(null, C)).toBe(0);
+    expect(buildMeteorRadiantSample([] as never, { ts0: 0, s: 0, u: 0, h: 0 }, 0).activeCount).toBe(
+      0,
+    );
+
+    // Reject prototype-inherited payload, pos, and port fields, and enforce ringKey cap.
+    const inheritedPos = Object.create({ ts0: 0, s: 10, u: 0, h: 10 });
+    expect(
+      sanitizeMeteorStreakItem({ pos: inheritedPos, dirS: 1, dirU: 0, dirH: -0.2 }),
+    ).toBeNull();
+    const inheritedItem = Object.create({
+      pos: { ts0: 0, s: 10, u: 0, h: 10 },
+      dirS: 1,
+      dirU: 0,
+      dirH: -0.2,
+    });
+    expect(sanitizeMeteorStreakItem(inheritedItem)).toBeNull();
+    const inheritedPort = Object.create({
+      __arcwardMeteorShowerPort: true,
+      port: { addEventListener: () => {} },
+    });
+    expect(isMeteorShowerPortMessage(inheritedPort)).toBe(false);
+    expect(isMeteorShowerPortMessage([{ __arcwardMeteorShowerPort: true, port: {} }])).toBe(false);
+    expect(
+      isMeteorShowerPortMessage({
+        __arcwardMeteorShowerPort: true,
+        port: { addEventListener: () => {} },
+      }),
+    ).toBe(true);
+
+    const posted: unknown[] = [];
+    const sender = createMeteorShowerSender({
+      postMessage: (m: unknown) => posted.push(m),
+      close: () => {},
+    } as unknown as MessagePort);
+    sender.send('m'.repeat(MAX_METEOR_SHOWER_RING_KEY_CHARS + 1), []);
+    expect(posted.length).toBe(0);
+    sender.close();
+
+    // CSS contracts: complete 5-selector Clean View, box-sizing, mobile clamp, forced-colors.
+    expect(METEOR_SHOWER_HUD_CSS).toContain('box-sizing: border-box');
+    expect(METEOR_SHOWER_HUD_CSS).toContain('html[data-aw-clean] .aw-ms-hud');
+    expect(METEOR_SHOWER_HUD_CSS).toContain('@media (max-width: 600px)');
+    expect(METEOR_SHOWER_HUD_CSS).toContain('min-height: 36px');
+    expect(METEOR_SHOWER_HUD_CSS).toContain('forced-color-adjust: auto');
+    expect(METEOR_SHOWER_HUD_CSS).not.toContain('!important');
+
+    // Deep composedPath editable target check.
+    const doc = new FakeDoc();
+    expect(
+      shouldIgnoreMeteorShowerKeyEvent(
+        {
+          code: 'KeyM',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          target: { tagName: 'DIV' },
+          composedPath: () => [
+            { tagName: 'SPAN' },
+            { tagName: 'TEXTAREA', isContentEditable: false },
+          ],
+        } as unknown as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+
+    // Multi-instance WeakMap ref-counted styles + visibilitychange rAF pause/resume.
+    const visListeners = new Set<() => void>();
+    let visState: DocumentVisibilityState = 'visible';
+    let nextRaf = 1;
+    const activeRafs = new Set<number>();
+    const docWithVis = new FakeDoc() as FakeDoc & {
+      visibilityState?: DocumentVisibilityState;
+      addEventListener?: (type: string, fn: () => void) => void;
+      removeEventListener?: (type: string, fn: () => void) => void;
+    };
+    Object.defineProperty(docWithVis, 'visibilityState', {
+      get: () => visState,
+      configurable: true,
+    });
+    docWithVis.addEventListener = (type: string, fn: () => void) => {
+      if (type === 'visibilitychange') visListeners.add(fn);
+    };
+    docWithVis.removeEventListener = (type: string, fn: () => void) => {
+      if (type === 'visibilitychange') visListeners.delete(fn);
+    };
+    const fakeWin = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      requestAnimationFrame: () => {
+        const id = nextRaf++;
+        activeRafs.add(id);
+        return id;
+      },
+      cancelAnimationFrame: (id: number) => {
+        activeRafs.delete(id);
+      },
+    } as unknown as Window;
+    const fakeApp = {
+      spec,
+      readCurrentView: () => ({ pos: { ts0: 0, s: 0, u: 0, h: 45 } }),
+    } as unknown as App;
+
+    const c1 = attachMeteorShower(fakeApp, {
+      doc: docWithVis as unknown as Document,
+      win: fakeWin,
+    });
+    const c2 = attachMeteorShower(fakeApp, {
+      doc: docWithVis as unknown as Document,
+      win: fakeWin,
+    });
+    expect(activeRafs.size).toBe(2);
+
+    visState = 'hidden';
+    for (const fn of visListeners) fn();
+    expect(activeRafs.size).toBe(0);
+    visState = 'visible';
+    for (const fn of visListeners) fn();
+    expect(activeRafs.size).toBe(2);
+
+    c1.stop();
+    expect(docWithVis.getElementById('aw-meteor-shower-styles')?.removed).toBe(false);
+    c2.stop();
+    expect(docWithVis.getElementById('aw-meteor-shower-styles')?.removed).toBe(true);
+    expect(visListeners.size).toBe(0);
   });
 });

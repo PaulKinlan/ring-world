@@ -109,6 +109,11 @@ export interface StandaloneReflectionsOptions {
 
 const DEFAULT_SUN: readonly [number, number, number] = [0.7, 0.2, 0.685565];
 
+export interface ReflectionsPassOptions {
+  /** Freezes per-frame temporal IGN jitter (`prefers-reduced-motion`). */
+  readonly reducedMotion?: boolean;
+}
+
 export class ReflectionsPass implements FrameHookPass {
   readonly name = 'reflections';
   readonly order = PASS_ORDER.reflections;
@@ -119,6 +124,11 @@ export class ReflectionsPass implements FrameHookPass {
   #explicitAtmo: HifiAtmosphereResources | null = null;
   #explicitAtmoRevision = 0;
   #frameCounter = 0;
+  #reducedMotion = false;
+
+  constructor(opts: ReflectionsPassOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
+  }
   readonly #classifyPassDesc: GPUComputePassDescriptor = { label: 'reflections.classify' };
   readonly #computePassDesc: GPUComputePassDescriptor = { label: 'reflections.compute' };
   readonly #tuning: ReflectionsTuning = {
@@ -285,6 +295,35 @@ export class ReflectionsPass implements FrameHookPass {
     return this.#ssr?.wetOpaqueView ?? null;
   }
 
+  /** True when the active SSR compute shader compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#ssr?.usingF16 ?? false;
+  }
+
+  /** Telemetry mirror of `usingF16` (`false` before `init`, after `destroy`, or on `f16 -> f32` fallback). */
+  get lastUsedF16(): boolean {
+    return this.#ssr?.lastUsedF16 ?? false;
+  }
+
+  /** Total SSR uniform bytes uploaded on the most recent frame (`0` when unchanged or skipped). */
+  get lastUploadedBytes(): number {
+    return this.#ssr?.lastUploadedBytes ?? 0;
+  }
+
+  /** True when temporal IGN jitter is frozen (`prefers-reduced-motion`). */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Toggles `prefers-reduced-motion` temporal IGN jitter freeze (resets history on toggle). */
+  setReducedMotion(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.#reducedMotion !== next) {
+      this.#reducedMotion = next;
+      this.#ssr?.resetHistory();
+    }
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const probe = new ReflectionProbe(device);
@@ -325,10 +364,31 @@ export class ReflectionsPass implements FrameHookPass {
   }
 
   encode(ctx: ReflectionFrameContext): void {
+    if (
+      !this.#probe ||
+      !this.#ssr ||
+      !this.#ring ||
+      !ctx?.encoder ||
+      typeof ctx.encoder.beginComputePass !== 'function' ||
+      !ctx.frameUniforms ||
+      !ctx.depthView ||
+      !ctx.origin
+    ) {
+      return;
+    }
     const targets = ctx.targets;
     const sceneCopy = targets?.views.sceneCopy;
     const waterSurface = targets?.views.waterSurface;
-    if (!sceneCopy || !waterSurface) return;
+    if (
+      !sceneCopy ||
+      !waterSurface ||
+      !Number.isFinite(targets.internalWidth) ||
+      targets.internalWidth < 1 ||
+      !Number.isFinite(targets.internalHeight) ||
+      targets.internalHeight < 1
+    ) {
+      return;
+    }
     const o = this.#standaloneOpts;
     o.encoder = ctx.encoder;
     o.frameUniforms = ctx.frameUniforms;
@@ -442,7 +502,7 @@ export class ReflectionsPass implements FrameHookPass {
     o.skyView = atmoRes?.skyView ?? null;
     o.skyViewSampler = atmoRes?.lutSampler ?? null;
     o.skyViewRevision = atmoRev;
-    o.frameIndex = this.#frameCounter;
+    o.frameIndex = this.#reducedMotion ? 0 : this.#frameCounter;
     o.resetHistory = ctx.resetHistory ?? false;
     try {
       this.encodeReflections(o);
@@ -456,7 +516,48 @@ export class ReflectionsPass implements FrameHookPass {
     const probe = this.#probe;
     const ssr = this.#ssr;
     const ring = this.#ring;
-    if (!probe || !ssr || !ring) return;
+    if (
+      !probe ||
+      !ssr ||
+      !ring ||
+      !opts?.encoder ||
+      typeof opts.encoder.beginComputePass !== 'function'
+    ) {
+      return;
+    }
+
+    const wantWetOpaque =
+      this.#tuning.enableWetOpaque &&
+      opts.colorViewForWetAdd != null &&
+      opts.normalRoughnessView != null &&
+      ssrConfigForQuality(opts.quality).ssrOpaque;
+    const noWaterDryExit = opts.hasWaterSurface === false && !wantWetOpaque;
+    const skipWetDry =
+      opts.hasWaterSurface === false &&
+      !noWaterDryExit &&
+      ssr.canSkipDryFrame(
+        false,
+        opts.sceneWidth,
+        opts.sceneHeight,
+        opts.quality,
+        this.#tuning.enableWetOpaque && opts.colorViewForWetAdd != null,
+        opts.normalRoughnessView ?? null,
+        opts.resetHistory ?? false,
+        opts.frameIndex,
+      );
+    if (
+      !(noWaterDryExit || skipWetDry) &&
+      (!opts.frameUniforms ||
+        !opts.sceneCopyView ||
+        !opts.depthView ||
+        !opts.waterSurfaceView ||
+        !Number.isFinite(opts.sceneWidth) ||
+        opts.sceneWidth < 1 ||
+        !Number.isFinite(opts.sceneHeight) ||
+        opts.sceneHeight < 1)
+    ) {
+      return;
+    }
 
     const pl = this.#probeLight;
     pl.ring = ring;
@@ -475,12 +576,7 @@ export class ReflectionsPass implements FrameHookPass {
       opts.skyViewRevision ?? 0,
     );
 
-    const wantWetOpaque =
-      this.#tuning.enableWetOpaque &&
-      opts.colorViewForWetAdd != null &&
-      opts.normalRoughnessView != null &&
-      ssrConfigForQuality(opts.quality).ssrOpaque;
-    if (opts.hasWaterSurface === false && !wantWetOpaque) {
+    if (noWaterDryExit) {
       ssr.drainRetired();
       ssr.resetHistory();
       if (probe.pendingDispatch) {
@@ -494,19 +590,7 @@ export class ReflectionsPass implements FrameHookPass {
       this.#frameCounter++;
       return;
     }
-    if (
-      opts.hasWaterSurface === false &&
-      ssr.canSkipDryFrame(
-        false,
-        opts.sceneWidth,
-        opts.sceneHeight,
-        opts.quality,
-        this.#tuning.enableWetOpaque && opts.colorViewForWetAdd != null,
-        opts.normalRoughnessView ?? null,
-        opts.resetHistory ?? false,
-        opts.frameIndex,
-      )
-    ) {
+    if (skipWetDry) {
       ssr.drainRetired();
       if (probe.pendingDispatch) {
         const pass = opts.encoder.beginComputePass(this.#classifyPassDesc);
@@ -629,6 +713,9 @@ export class ReflectionsPass implements FrameHookPass {
     this.#explicitAtmo = null;
     this.#explicitAtmoRevision = 0;
     this.#frameCounter = 0;
+    this.#probeLight.ring = undefined as unknown as RingSpec;
+    this.#probeLight.sunDir = DEFAULT_SUN;
+    this.#probeLight.sunColor = [1, 1, 1];
     this.#copySrc.texture = undefined as unknown as GPUTexture;
     this.#copyDst.texture = undefined as unknown as GPUTexture;
     this.#clearSsrOptRefs();
@@ -636,8 +723,8 @@ export class ReflectionsPass implements FrameHookPass {
   }
 }
 
-export function createReflectionsPass(): ReflectionsPass {
-  return new ReflectionsPass();
+export function createReflectionsPass(opts?: ReflectionsPassOptions): ReflectionsPass {
+  return new ReflectionsPass(opts);
 }
 
 const factory: RenderPassFactory = createReflectionsPass;

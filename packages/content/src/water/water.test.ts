@@ -124,5 +124,26 @@ describe('water look validation catches', () => {
     expect(loadWaterLooks(null as never).looks).toEqual([]);
     expect(validateWaterLooks(null as never, { provinceStyles: [] }).length).toBeGreaterThan(0);
     expect(resolveWaterLook(loadedWaterLooks, null as never, 'x').key).toBe(DEFAULT_WATER_LOOK);
+
+    // Windows backslash paths, missing byKey maps, malformed file entries, and null loaded handles.
+    const winLook = loadWaterLooks({ 'water\\default.json': { ...good, key: 'default' } });
+    expect(validateWaterLooks(winLook, { provinceStyles: [] })).toEqual([]);
+    expect(
+      validateWaterLooks(
+        { looks: winLook.looks, files: winLook.files, byKey: null as never },
+        { provinceStyles: [] },
+      ),
+    ).toEqual([]);
+    expect(
+      formatIssues(
+        validateWaterLooks(
+          { looks: [], files: [null as never], byKey: new Map() },
+          { provinceStyles: [] },
+        ),
+      ),
+    ).toContain('malformed loaded water look entry');
+    expect(() => resolveWaterLook(null as never, { provinceStyles: [] }, 'x')).toThrow(
+      /no "default" water look/,
+    );
   });
 });

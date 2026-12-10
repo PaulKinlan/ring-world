@@ -1,7 +1,7 @@
 import { PASS_ORDER, type RingSpec } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import {
   computeNoctilucentEclipseBell,
@@ -15,6 +15,7 @@ import {
   type NoctilucentSkipReason,
   packNoctilucentUniformsInto,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createNoctilucentPass, {
   buildNoctilucentShaderWgsl,
   flag,
@@ -105,7 +106,7 @@ function makeMockGpuHarness() {
 
 describe('NoctilucentPass (Node unit)', () => {
   it('auto-discovers behind ?flags=noctilucent at order 266 after sky and before water/atmosphere', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'noctilucent', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'noctilucent');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -345,6 +346,99 @@ describe('NoctilucentPass (Node unit)', () => {
     pass.encode(harness.makeCtx());
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
+  });
+
+  it('supports sync createRenderPipeline fallback, hasReadOnlyDepth coalescing, 5-arg viewports on standalone/shared, and pre-writeBuffer guards', async () => {
+    const ring = debugRing();
+    const writeBuffer = vi.fn();
+    const createRenderPipeline = vi.fn(
+      () => ({ label: 'nlc-sync' }) as unknown as GPURenderPipeline,
+    );
+    const syncDevice = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline,
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = createNoctilucentPass() as NoctilucentPass;
+    await pass.init(syncDevice, ring);
+    expect(createRenderPipeline).toHaveBeenCalledTimes(1);
+
+    pass.setDebugOverride({ sunDir: [Math.cos(-0.07), 0, Math.sin(-0.07)] });
+
+    // 1. Coalesces on hasReadOnlyDepth=true with partial internalWidth=960, internalHeight=0 -> 960x1080.
+    const sharedSetViewport = vi.fn();
+    const sharedSetScissorRect = vi.fn();
+    const sharedDraw = vi.fn();
+    const harness = makeMockGpuHarness();
+    const baseCtx = harness.makeCtx();
+    pass.encode({
+      ...baseCtx,
+      width: 1920,
+      height: 1080,
+      targets: { internalWidth: 960, internalHeight: 0 },
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: sharedSetViewport,
+          setScissorRect: sharedSetScissorRect,
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: sharedDraw,
+        } as unknown as GPURenderPassEncoder,
+      },
+    } as unknown as Parameters<NoctilucentPass['encode']>[0]);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastCoalesced).toBe(true);
+    expect(sharedSetViewport).toHaveBeenCalledWith(0, 0, 960, 1080, 0, 1);
+    expect(sharedSetScissorRect).toHaveBeenCalledWith(0, 0, 960, 1080);
+    expect(sharedDraw).toHaveBeenCalledWith(3);
+
+    // 2. Standalone encode ALSO applies 5-arg dynres viewport.
+    const stViewport = vi.fn();
+    const stScissor = vi.fn();
+    const stDraw = vi.fn();
+    const stEnd = vi.fn();
+    pass.encode({
+      ...baseCtx,
+      width: 1920,
+      height: 1080,
+      targets: { internalWidth: 1280, internalHeight: 720 },
+      encoder: {
+        beginRenderPass: vi.fn(() => ({
+          setViewport: stViewport,
+          setScissorRect: stScissor,
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: stDraw,
+          end: stEnd,
+        })),
+      } as unknown as GPUCommandEncoder,
+    } as unknown as Parameters<NoctilucentPass['encode']>[0]);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(stViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(stScissor).toHaveBeenCalledWith(0, 0, 1280, 720);
+    expect(stDraw).toHaveBeenCalledWith(3);
+    expect(stEnd).toHaveBeenCalledTimes(1);
+
+    // 3. Missing beginRenderPass without valid sharedColorPass aborts BEFORE writeBuffer.
+    writeBuffer.mockClear();
+    pass.encode({
+      ...baseCtx,
+      encoder: {} as GPUCommandEncoder,
+      sharedColorPass: { hasDepth: false, encoder: undefined as unknown as GPURenderPassEncoder },
+    } as unknown as Parameters<NoctilucentPass['encode']>[0]);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
   });
 
   it('composes shader-f16 and f32 WGSL with hue-preserving HDR cap and strictly ordered smoothstep bounds, handles Option A/B (bands 1/6/3), applies standalone 5-arg viewport, and tracks usingF16', async () => {

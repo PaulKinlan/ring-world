@@ -4,6 +4,7 @@ import type { App } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import {
   AUDIO_COMPASS_GLOBAL_KEY,
+  AUDIO_COMPASS_HUD_CSS,
   attachAudioCompass,
   shouldHandleAudioCompassEscape,
   shouldIgnoreAudioCompassHotkey,
@@ -16,10 +17,15 @@ import {
   formatAcousticSnapshotText,
   formatRadarDistance,
   formatSpatialRadarSummary,
+  hasCuratedAudioCompassGenerator,
   listAudioCompassGeneratorIds,
+  parseAudioCompassFaunaCallDetail,
+  parseAudioCompassShelterDetail,
   parseAudioCompassWeatherDetail,
   resolveAudioCompassHabitatStatus,
+  resolveAudioCompassOptionBBandPairs,
   resolveAudioCompassSoundscapeClass,
+  wrapAudioCompassAbsS,
 } from './radar.ts';
 import {
   bearingToStereoPan,
@@ -1098,5 +1104,221 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     expect(dom.winListenerCount('arcward:gear-beacon-deployed')).toBe(0);
     expect(dom.winListenerCount('arcward:fauna-call')).toBe(0);
     expect(dom.winListenerCount('arcward:transit-relay-repaired')).toBe(0);
+  });
+
+  it('v5: normalizes defaulted oneill-banded-v1 to 3L+3W (while explicit bands:1 stays Option A), guards 26/26 prototype-safe generators, 4-selector Clean View, mobile clamp & forced-colors', () => {
+    const defaultedBanded = {
+      ends: 'caps' as const,
+      bands: undefined as unknown as number,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+      oceanFraction: 0.2,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1] as const, haze: 0.2 },
+    };
+    const explicitOptionA = {
+      ...defaultedBanded,
+      bands: 1,
+    };
+    expect(resolveAudioCompassOptionBBandPairs(defaultedBanded)).toBe(3);
+    expect(resolveAudioCompassOptionBBandPairs(explicitOptionA)).toBe(0);
+    expect(resolveAudioCompassOptionBBandPairs({ ends: 'caps', bands: 6 })).toBe(3);
+    expect(resolveAudioCompassOptionBBandPairs({ ends: 'caps', bands: 3 })).toBe(3);
+    expect(
+      resolveAudioCompassOptionBBandPairs({
+        ends: 'rim',
+        bands: 6,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+
+    const defLand = resolveAudioCompassHabitatStatus(defaultedBanded, {
+      ts0: 0,
+      s: (20_480 / 6) * 0.5,
+      u: 0,
+      h: 5,
+    });
+    const defWin = resolveAudioCompassHabitatStatus(defaultedBanded, {
+      ts0: 0,
+      s: (20_480 / 6) * 1.5,
+      u: 0,
+      h: 5,
+    });
+    const optAHab = resolveAudioCompassHabitatStatus(explicitOptionA, {
+      ts0: 0,
+      s: (20_480 / 6) * 1.5,
+      u: 0,
+      h: 5,
+    });
+    expect(defLand.isOneillOptionB).toBe(true);
+    expect(defLand.stripKind).toBe('land');
+    expect(defLand.stripTotalOfKind).toBe(3);
+    expect(defLand.detailLabel).toBe('Land Strip 1/3');
+    expect(defWin.isOneillOptionB).toBe(true);
+    expect(defWin.stripKind).toBe('window');
+    expect(defWin.detailLabel).toBe('Glass Window Strip 1/3');
+    expect(defWin.zoneStatusLabel).toBe('Glass Window · Muted');
+    expect(optAHab.isOneillOptionB).toBe(false);
+    expect(optAHab.detailLabel).toBe('Enclosed Cylinder');
+
+    // Every live generator is curated & prototype keys are safely rejected.
+    for (const g of listWorldGenerators()) {
+      expect(hasCuratedAudioCompassGenerator(g.id)).toBe(true);
+    }
+    expect(hasCuratedAudioCompassGenerator('future-ring-biome-v99')).toBe(false);
+    expect(hasCuratedAudioCompassGenerator('constructor')).toBe(false);
+    expect(hasCuratedAudioCompassGenerator('toString')).toBe(false);
+    expect(hasCuratedAudioCompassGenerator('__proto__')).toBe(false);
+
+    // body.aw-clean suppresses both Alt+Shift+8 and Escape.
+    const bodyCleanDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+      activeElement: null,
+    } as unknown as Document;
+    expect(
+      shouldIgnoreAudioCompassHotkey(
+        {
+          code: 'Digit8',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 56,
+          target: null,
+          composedPath: () => [],
+        },
+        bodyCleanDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldHandleAudioCompassEscape(
+        {
+          code: 'Escape',
+          key: 'Escape',
+          altKey: false,
+          shiftKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 27,
+          target: null,
+          composedPath: () => [],
+        },
+        bodyCleanDoc,
+      ),
+    ).toBe(false);
+
+    // Scoped CSS invariants: zero !important, 4-selector Clean View, live 4-panel .aw-top-right
+    // monotonic clearance (60 -> 108 -> 152 -> 156 -> 204px), post-base mobile 600px clamp, forced-colors.
+    expect(AUDIO_COMPASS_HUD_CSS).not.toContain('!important');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('html.aw-clean .aw-ac-host');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('body.aw-clean .aw-ac-host');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('.aw-clean .aw-ac-host');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('.aw-ui.aw-clean .aw-ac-host');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-ac-host');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('.aw-ac-host{position:fixed;top:60px;right:12px;');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain(
+      ':where(body:has(.aw-p-help:not([hidden]))) .aw-ac-host{top:108px;}',
+    );
+    expect(AUDIO_COMPASS_HUD_CSS).toContain(
+      ':where(body:has(.aw-p-options:not([hidden]))) .aw-ac-host{top:156px;}',
+    );
+    expect(AUDIO_COMPASS_HUD_CSS).toContain(
+      ':where(body:has(.aw-p-tool-dock:not([hidden]))) .aw-ac-host{top:204px;}',
+    );
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('@media (max-width: 600px)');
+    expect(AUDIO_COMPASS_HUD_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      AUDIO_COMPASS_HUD_CSS.indexOf('.aw-ac-drawer{'),
+    );
+    expect(AUDIO_COMPASS_HUD_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      AUDIO_COMPASS_HUD_CSS.indexOf('.aw-p-tool-dock'),
+    );
+    expect(AUDIO_COMPASS_HUD_CSS.indexOf('.aw-p-audio-captions')).toBeGreaterThan(
+      AUDIO_COMPASS_HUD_CSS.indexOf('@media (max-width: 600px)'),
+    );
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('@media (forced-colors: active)');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('forced-color-adjust:auto');
+
+    // Case-insensitive & whitespace-tolerant Option B / curated generator lookups.
+    expect(
+      resolveAudioCompassOptionBBandPairs({
+        ends: 'caps',
+        bands: undefined,
+        generator: '  ONeill-Banded-V1  ',
+      }),
+    ).toBe(3);
+    expect(hasCuratedAudioCompassGenerator('  Redwood-Calderas-V1 ')).toBe(true);
+    expect(
+      resolveAudioCompassSoundscapeClass({
+        ends: 'rim',
+        bands: undefined,
+        generator: '  Redwood-Calderas-V1 ',
+      }),
+    ).toBe('Redwood Mist Caldera · Canopy Wind & Thermal Springs');
+  });
+
+  it('guards 100dvw/100dvh CSS, extreme ts0 Option B strip wrap (no NaN), prototype-inherited event details, and nullish opts', () => {
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('calc(100dvw - 24px)');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('calc(100dvh - 280px)');
+    expect(AUDIO_COMPASS_HUD_CSS).not.toContain('100vw');
+    expect(AUDIO_COMPASS_HUD_CSS).not.toContain('100vh');
+
+    // Extreme ts0 = 1e305 no longer produces "Land Strip NaN/3" in Option B status.
+    const optBSpec = {
+      ends: 'caps' as const,
+      bands: 6,
+      circumferenceM: 24_000,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1] as const, haze: 0.2 },
+      oceanFraction: 0.3,
+      generator: 'oneill-banded-v1',
+    };
+    const wrapped = wrapAudioCompassAbsS({ ts0: 1e305, s: 1e306 }, 1e307);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    const habExtreme = resolveAudioCompassHabitatStatus(optBSpec, {
+      ts0: 1e305,
+      s: 1e308,
+      u: 0,
+      h: 20,
+    });
+    expect(habExtreme.detailLabel).not.toContain('NaN');
+    expect(habExtreme.stripNumber).toBeGreaterThanOrEqual(1);
+    expect(habExtreme.stripNumber).toBeLessThanOrEqual(3);
+
+    // Trimmed uppercase ' WRECKED ' condition silences audio compass.
+    const wreckedHab = resolveAudioCompassHabitatStatus(
+      { ...optBSpec, condition: ' WRECKED ' as unknown as 'wrecked' },
+      { ts0: 0, s: 0, u: 0, h: 10 },
+    );
+    expect(wreckedHab.isWrecked).toBe(true);
+    expect(wreckedHab.isSilent).toBe(true);
+
+    // Prototype-inherited detail payloads are ignored cleanly.
+    const protoShelter = Object.create({ enclosure: 0.9, hearthLit: true });
+    expect(parseAudioCompassShelterDetail(protoShelter)).toBeNull();
+    const protoFauna = Object.create({ kind: 'beckon', responders: 4 });
+    expect(parseAudioCompassFaunaCallDetail(protoFauna, 1000)).toBeNull();
+    const protoWeather = Object.create({ windSpeedMps: 40, stormIntensity: 0.9 });
+    expect(parseAudioCompassWeatherDetail(protoWeather).stormIntensity).toBe(0);
+
+    // Nullish opts does not throw in attachAudioCompass.
+    const app = {
+      spec: optBSpec,
+      sim: { on: () => () => {} },
+      readLiveView: () => null,
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as App;
+    const ctrl = attachAudioCompass(
+      app,
+      null as unknown as Parameters<typeof attachAudioCompass>[1],
+    );
+    expect(ctrl.getStatus().habitat.isOneillOptionB).toBe(true);
+    ctrl.stop();
   });
 });

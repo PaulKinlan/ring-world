@@ -1,4 +1,5 @@
 import type { RingSpec } from '@arcward/core';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, LiveViewPose } from '../app.ts';
 import flag, { RING_ATLAS_FLAG } from '../flags/ring-atlas.ts';
@@ -14,21 +15,26 @@ import {
   detectAtlasPathKind,
   exportBookmarksJson,
   filterAtlasLandmarks,
+  hasCuratedAtlasGenerator,
   importBookmarksJson,
   isAtlasCleanView,
   isAtlasCoordinateOnWindowStrip,
   isSafeRelativeAtlasUrl,
+  MAX_ATLAS_OPTION_B_STRIPS,
+  MAX_RING_ATLAS_STORAGE_BYTES,
   RING_ATLAS_MAX_BOOKMARKS,
   RING_ATLAS_STORAGE_KEY,
   readStoredBookmarks,
   resolveAtlasGeneratorId,
   resolveAtlasHabitatBadge,
   resolveOptionBStripCount,
+  resolveRingAtlasOrigin,
   resolveSafeAtlasTeleport,
   sanitizeBookmark,
   sanitizeRingSlug,
   shouldCloseRingAtlasOnEscape,
   shouldToggleRingAtlas,
+  wrapAtlasAbsS,
   writeStoredBookmarks,
 } from './types.ts';
 
@@ -666,5 +672,276 @@ describe('apps/web/src/ring-atlas', () => {
     };
     expect(isAtlasCleanView(cleanUiDoc)).toBe(true);
     expect(shouldCloseRingAtlasOnEscape({ code: 'Escape' }, cleanUiDoc, ownDialog)).toBe(false);
+  });
+
+  it('v4: fixes defaulted Option B 3L+3W teleport safety, covers 26/26 live generators (Object.hasOwn-safe + 27+ fallback), and adds 3-tier yield & mobile clamp CSS', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    for (const id of liveIds) {
+      expect(hasCuratedAtlasGenerator(id), `missing curated atlas landmarks for ${id}`).toBe(true);
+      const lms = buildAtlasLandmarks({
+        name: 'test-ring',
+        ends: 'rim',
+        circumferenceM: 120_000,
+        widthM: 32_000,
+        radiusM: 19_000,
+        generator: id,
+      } as unknown as RingSpec);
+      expect(lms.length).toBeGreaterThanOrEqual(8);
+    }
+
+    // Prototype safety & deterministic 27+ custom generator fallback.
+    expect(hasCuratedAtlasGenerator('toString')).toBe(false);
+    expect(hasCuratedAtlasGenerator('constructor')).toBe(false);
+    expect(hasCuratedAtlasGenerator('__proto__')).toBe(false);
+    expect(hasCuratedAtlasGenerator('future-biome-27-v1')).toBe(false);
+    const customLms = buildAtlasLandmarks({
+      name: 'future-ring',
+      ends: 'rim',
+      circumferenceM: 120_000,
+      widthM: 32_000,
+      radiusM: 19_000,
+      generator: 'future-biome-27-v1',
+    } as unknown as RingSpec);
+    expect(customLms.some((l) => l.title === 'High Arch Summit')).toBe(true);
+
+    // Defaulted Option B (`ends: 'caps'` + `oneill-banded-v1` with omitted or NaN `bands`) -> 6 strips (3L+3W),
+    // explicit Option A (`bands: 1`) -> 0, and walk teleport onto glass window snaps cleanly to solid Land Strip!
+    const defaultedOptB = {
+      name: 'island-three-default',
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+      circumferenceM: 24_000,
+      widthM: 32_000,
+      radiusM: 3_800,
+    } as unknown as RingSpec;
+    const nanOptB = { ...defaultedOptB, bands: Number.NaN } as unknown as RingSpec;
+    const explicitOptA = { ...defaultedOptB, bands: 1 } as unknown as RingSpec;
+    expect(resolveOptionBStripCount(defaultedOptB)).toBe(6);
+    expect(resolveOptionBStripCount(nanOptB)).toBe(6);
+    expect(resolveOptionBStripCount(explicitOptA)).toBe(0);
+    expect(resolveAtlasHabitatBadge(defaultedOptB)).toBe("O'Neill 3+3 Banded");
+    expect(resolveAtlasHabitatBadge(explicitOptA)).toBe("O'Neill Solid");
+
+    // s = 6000 is inside Window Strip W1 (4000..8000 of 24000) -> walk teleport snaps onto Land Strip.
+    const safeTp = resolveSafeAtlasTeleport(defaultedOptB, 6_000, 0, 'walk');
+    expect(safeTp.adjusted).toBe('snapped-to-land');
+    expect(isAtlasCoordinateOnWindowStrip(defaultedOptB, safeTp.s)).toBe(false);
+
+    // CSS includes 3-tier top-center yield, dialog Clean View, box-sizing & mobile clamp, zero !important.
+    expect(ATLAS_CSS).toContain('top: 152px;');
+    expect(ATLAS_CSS).toContain('top: 196px;');
+    expect(ATLAS_CSS).toContain('body.aw-clean dialog.aw-atlas-dialog');
+    expect(ATLAS_CSS).toContain('box-sizing: border-box;');
+    expect(ATLAS_CSS).toContain('@media (max-width: 600px)');
+    expect(ATLAS_CSS).toContain('100dvh');
+    expect(ATLAS_CSS).toContain('min-height: 36px;');
+    expect(ATLAS_CSS).toContain('overflow-wrap: anywhere;');
+    expect(ATLAS_CSS).not.toContain('!important');
+  });
+
+  it('v5: bounds Option B strips, validates http(s) origins, enforces pre-parse storage/import caps & Object.hasOwn bookmarks, wraps extreme ts0/s, guards spinbutton/modals/storageArea & stale dialog close', () => {
+    // 1. Bounded Option B strip count prevents DOM DoS on huge bands values.
+    const hugeBandsSpec = {
+      name: 'huge-bands',
+      ends: 'caps',
+      bands: 100_000,
+      circumferenceM: 24_000,
+      widthM: 32_000,
+      radiusM: 3_800,
+    } as unknown as RingSpec;
+    expect(resolveOptionBStripCount(hugeBandsSpec)).toBe(MAX_ATLAS_OPTION_B_STRIPS);
+    expect(describeAtlasStrips(hugeBandsSpec)).toHaveLength(MAX_ATLAS_OPTION_B_STRIPS);
+
+    // 2. Strict http(s) origin validation across coord & bookmark share URLs.
+    expect(resolveRingAtlasOrigin('https://arcward.app/')).toBe('https://arcward.app');
+    expect(resolveRingAtlasOrigin('javascript:alert(1)')).toBe('');
+    expect(resolveRingAtlasOrigin('file:///etc/passwd')).toBe('');
+    expect(resolveRingAtlasOrigin('data:text/html,hi')).toBe('');
+    expect(
+      buildCurrentCoordShareUrl(
+        { ringKey: 'amber-hollow', pathKind: '/r', s: 10, u: 0, h: 12, yaw: 0, pitch: 0 },
+        'javascript:alert(1)',
+      ).startsWith('/r/amber-hollow?'),
+    ).toBe(true);
+    const sampleBm = sanitizeBookmark({
+      id: 'bm-1',
+      ringKey: 'amber-hollow',
+      pathKind: '/r',
+      s: 10,
+      u: 0,
+      h: 12,
+      yaw: 0,
+      pitch: 0,
+      label: 'C1\u0085\u009bSafe',
+      createdAt: 1,
+    });
+    expect(sampleBm?.label).toBe('C1Safe');
+    expect(
+      sampleBm &&
+        buildBookmarkShareUrl(sampleBm, 'javascript:alert(1)').startsWith('/r/amber-hollow?'),
+    ).toBe(true);
+
+    // 3. Object.hasOwn prototype isolation + pre-JSON.parse byte caps on storage & import.
+    const protoBm = Object.create({
+      id: 'forged',
+      ringKey: 'amber-hollow',
+      pathKind: '/r',
+      s: 0,
+      u: 0,
+      h: 0,
+      yaw: 0,
+      pitch: 0,
+    });
+    expect(sanitizeBookmark(protoBm)).toBeNull();
+
+    const hugeStorage = new MemoryStorage();
+    hugeStorage.setItem(RING_ATLAS_STORAGE_KEY, 'x'.repeat(MAX_RING_ATLAS_STORAGE_BYTES + 16));
+    expect(readStoredBookmarks(hugeStorage)).toEqual([]);
+
+    const oversizedImport = importBookmarksJson(`[${' '.repeat(MAX_RING_ATLAS_STORAGE_BYTES)}]`);
+    expect(oversizedImport.ok).toBe(false);
+
+    // 4. Overflow-safe ts0 = 1e305 / s = 1e308 wrapping.
+    const wrappedHuge = wrapAtlasAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 12 }, 262_144);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(262_144);
+
+    // 5. Spinbutton editable guard & foreign modal after ownDialog in DOM order.
+    const spinNode = {
+      tagName: 'DIV',
+      getAttribute: (name: string) => (name === 'role' ? 'spinbutton' : null),
+    };
+    expect(
+      shouldToggleRingAtlas({
+        code: 'KeyZ',
+        altKey: true,
+        shiftKey: true,
+        target: spinNode,
+      }),
+    ).toBe(false);
+
+    const ownDialog = { tagName: 'DIALOG' } as unknown as Element;
+    const foreignDialog = { tagName: 'DIALOG' } as unknown as Element;
+    expect(
+      shouldToggleRingAtlas(
+        { code: 'KeyZ', altKey: true, shiftKey: true },
+        {
+          querySelectorAll: () => [ownDialog, foreignDialog],
+          querySelector: () => ownDialog,
+        },
+        ownDialog,
+      ),
+    ).toBe(false);
+
+    // 6. Controller: huge ts0/s saveCurrentBookmark, stale async 'close' event guard & storageArea filter.
+    const storageA = new MemoryStorage();
+    const storageB = new MemoryStorage();
+    const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const createdDialogs: Array<{ open: boolean; dispatch: (t: string) => void }> = [];
+    const makeNode = (tag: string) => {
+      const listeners = new Map<string, Set<(ev: unknown) => void>>();
+      const node = {
+        tag,
+        className: '',
+        hidden: false,
+        open: false,
+        value: '',
+        type: '',
+        placeholder: '',
+        textContent: '',
+        isConnected: true,
+        style: {} as Record<string, string>,
+        setAttribute() {},
+        removeAttribute() {},
+        addEventListener(t: string, fn: (ev: unknown) => void) {
+          let s = listeners.get(t);
+          if (!s) {
+            s = new Set();
+            listeners.set(t, s);
+          }
+          s.add(fn);
+        },
+        removeEventListener(t: string, fn: (ev: unknown) => void) {
+          listeners.get(t)?.delete(fn);
+        },
+        dispatch(t: string) {
+          for (const fn of listeners.get(t) ?? []) fn({ type: t, target: node });
+        },
+        appendChild: (c: unknown) => c,
+        replaceChildren() {},
+        remove() {},
+        showModal() {
+          this.open = true;
+        },
+        close() {
+          this.open = false;
+        },
+        focus() {},
+      };
+      if (tag === 'dialog') createdDialogs.push(node);
+      return node;
+    };
+    const docStub = {
+      head: makeNode('head'),
+      body: makeNode('body'),
+      documentElement: { classList: { contains: () => false } },
+      createElement: (tag: string) => makeNode(tag),
+      createElementNS: (_ns: string, tag: string) => makeNode(tag),
+      dispatchEvent: () => true,
+    };
+    const winStub = {
+      location: { origin: 'javascript:alert(1)', pathname: '/r/velvet-ridge' },
+      addEventListener(t: string, fn: (ev: unknown) => void) {
+        let s = winListeners.get(t);
+        if (!s) {
+          s = new Set();
+          winListeners.set(t, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(t: string, fn: (ev: unknown) => void) {
+        winListeners.get(t)?.delete(fn);
+      },
+    };
+    const hugeApp = {
+      spec: { name: 'velvet-ridge', circumferenceM: 262_144 } as unknown as RingSpec,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 1e305, s: 1e308, u: 10, h: 20 },
+        look: [0.1, 0.2],
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachRingAtlas(hugeApp, {
+      doc: docStub as unknown as Document,
+      win: winStub as unknown as Window,
+      storage: storageA,
+    });
+    const saved = ctrl.saveCurrentBookmark('Huge Orbit');
+    expect(saved).not.toBeNull();
+    expect(Number.isFinite(saved?.s)).toBe(true);
+    expect(ctrl.getCurrentCoordShareUrl().startsWith('/r/velvet-ridge?')).toBe(true);
+
+    // Stale async 'close' event arriving while dialogEl.open === true must NOT shut the Atlas.
+    const dlg = createdDialogs[0];
+    ctrl.setOpen(true);
+    ctrl.setOpen(false);
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    expect(dlg?.open).toBe(true);
+    dlg?.dispatch('close');
+    expect(ctrl.open).toBe(true);
+
+    // Foreign storageArea event must be ignored.
+    storageA.setItem(RING_ATLAS_STORAGE_KEY, JSON.stringify({ v: 1, bookmarks: [] }));
+    for (const fn of winListeners.get('storage') ?? []) {
+      fn({ key: RING_ATLAS_STORAGE_KEY, storageArea: storageB });
+    }
+    expect(ctrl.getBookmarks()).toHaveLength(1);
+
+    ctrl.stop();
   });
 });

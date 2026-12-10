@@ -27,7 +27,7 @@ export interface TestWorker {
 }
 
 export async function startTestWorker(
-  vars: { ENV?: string; ISOLATION_MODE?: string } = {},
+  vars: Record<string, string | undefined> = {},
 ): Promise<TestWorker> {
   const root = mkdtempSync(join(tmpdir(), 'arcward-collector-'));
   const assets = join(root, 'dist');
@@ -35,6 +35,12 @@ export async function startTestWorker(
   mkdirSync(assets);
   writeFileSync(join(assets, 'index.html'), INDEX_HTML);
   writeFileSync(join(assets, 'app.js'), 'console.log("app");');
+  writeFileSync(join(assets, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  writeFileSync(join(assets, 'manifest.webmanifest'), '{"name":"Arcward"}');
+  writeFileSync(join(assets, 'sw.js'), 'self.addEventListener("install", () => {});');
+  mkdirSync(join(assets, 'assets'), { recursive: true });
+  writeFileSync(join(assets, 'assets', 'main-Ab12Cd34.js'), 'export const boot = 1;');
+  writeFileSync(join(assets, 'assets', 'style-Ef56_Gh8.css'), 'body{margin:0}');
   mkdirSync(join(assets, 'assets', 'surfaces', '1k', 'bc'), { recursive: true });
   writeFileSync(join(assets, 'assets', 'surfaces', 'manifest.json'), '{"version":1}');
   writeFileSync(
@@ -61,8 +67,9 @@ export async function startTestWorker(
   // wrangler.jsonc's top level is production (ENV=prod); tests run as local dev unless
   // they say otherwise, the way `pnpm dev:fixture` does.
   const bindings: Record<string, { type: 'plain_text'; value: string }> = {};
-  for (const [k, v] of Object.entries({ ENV: 'dev', ...vars }))
-    bindings[k] = { type: 'plain_text', value: v };
+  for (const [k, v] of Object.entries({ ENV: 'dev', ...vars })) {
+    if (v !== undefined) bindings[k] = { type: 'plain_text', value: v };
+  }
   const worker = await unstable_startWorker({
     config,
     assets,

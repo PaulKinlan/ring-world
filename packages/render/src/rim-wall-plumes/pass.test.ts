@@ -1,10 +1,11 @@
-import { PASS_ORDER, type RingSpec } from '@arcward/core';
+import { PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { packRimWallPlumesInto } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildRimWallPlumesShaderWgsl,
   createRimWallPlumesPass,
@@ -24,6 +25,8 @@ import {
   RIM_WALL_PLUMES_ONEILL_CEIL_FRAC,
   RIM_WALL_PLUMES_VERTS_PER_INSTANCE,
   resolveRimWallPlumesHabitatMode,
+  rimWallPlumesBandPairCount,
+  wrapRimWallPlumesAbsS,
 } from './types.ts';
 
 function makeMockDevice(hasF16: boolean) {
@@ -51,7 +54,7 @@ function makeMockDevice(hasF16: boolean) {
 
 describe('RimWallPlumesPass (?flags=rim-wall-plumes, order 313)', () => {
   it('registers behind ?flags=rim-wall-plumes at verified-unused order PASS_ORDER.clouds + 3 (313)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'rim-wall-plumes', module: localPassModule }] satisfies PassEntry[];
     expect(flag).toBe('rim-wall-plumes');
     expect(RIM_WALL_PLUMES_PASS_ORDER).toBe(PASS_ORDER.clouds + 3);
     expect(RIM_WALL_PLUMES_PASS_ORDER).toBe(313);
@@ -71,8 +74,10 @@ describe('RimWallPlumesPass (?flags=rim-wall-plumes, order 313)', () => {
     expect(f32Code).toContain('alias rwpf16 = f32;');
 
     for (const src of [f32Code, f16Code]) {
+      expect(src).toContain('fn clampRimWallPlumesHdr');
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(src).not.toMatch(/\bdiscard\s*;/);
       expect(src).not.toMatch(/\bmeta\s*:/);
       const matches = src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g);
       let checked = 0;
@@ -96,18 +101,33 @@ describe('RimWallPlumesPass (?flags=rim-wall-plumes, order 313)', () => {
     };
     const optionB6: RingSpec = { ...optionA, bands: 6 };
     const optionB3: RingSpec = { ...optionA, bands: 3 };
+    const defaultedOptionB = {
+      ...optionA,
+      bands: undefined,
+      generator: ' Oneill-Banded-V1 ',
+    } as unknown as RingSpec;
     const circ = optionB6.circumferenceM;
 
     expect(resolveRimWallPlumesHabitatMode(base)).toBe('open-ring');
     expect(resolveRimWallPlumesHabitatMode(optionA)).toBe('oneill-option-a');
     expect(resolveRimWallPlumesHabitatMode(optionB6)).toBe('oneill-option-b');
     expect(resolveRimWallPlumesHabitatMode(optionB3)).toBe('oneill-option-b');
+    expect(resolveRimWallPlumesHabitatMode(defaultedOptionB)).toBe('oneill-option-b');
+    expect(rimWallPlumesBandPairCount(defaultedOptionB)).toBe(3);
+    expect(rimWallPlumesBandPairCount({ ...defaultedOptionB, bands: Number.NaN })).toBe(3);
+    expect(rimWallPlumesBandPairCount({ ...defaultedOptionB, bands: 1 })).toBe(0);
 
-    for (const r of [optionB6, optionB3]) {
+    for (const r of [optionB6, optionB3, defaultedOptionB]) {
       expect(isRimWallPlumeInOneillWindow(r, circ * (1 / 12), 180)).toBe(false);
       expect(isRimWallPlumeInOneillWindow(r, circ * (3 / 12), 180)).toBe(true);
       expect(isRimWallPlumeInOneillWindow(r, circ * (7 / 12), 180)).toBe(true);
     }
+
+    // Overflow-safe huge `ts0` wrap parity.
+    const tilesPerWrap = Math.round(base.circumferenceM / TILE_BASE_M);
+    expect(
+      wrapRimWallPlumesAbsS(tilesPerWrap * 1_000_000_000, 1200, base.circumferenceM),
+    ).toBeCloseTo(wrapRimWallPlumesAbsS(0, 1200, base.circumferenceM), 6);
 
     const out = new Float32Array(RIM_WALL_PLUMES_MAX_INSTANCES * RIM_WALL_PLUMES_INSTANCE_FLOATS);
     const scratch = createRimWallPlumesScratch();
@@ -131,6 +151,27 @@ describe('RimWallPlumesPass (?flags=rim-wall-plumes, order 313)', () => {
     expect(res.visibleCount).toBeGreaterThan(0);
     expect(res.excludedOptionB).toBeGreaterThan(0);
     expect(res.maxPlumeTopM).toBeLessThanOrEqual(2400 * RIM_WALL_PLUMES_ONEILL_CEIL_FRAC + 1e-3);
+
+    // Defaulted Option B (`oneill-banded-v1`, omitted `bands`) also excludes glass bays in packRimWallPlumesInto (WASM + TS).
+    packRimWallPlumesInto(
+      out,
+      scratch,
+      res,
+      defaultedOptionB,
+      circ * (1 / 12),
+      5500,
+      400,
+      Math.PI * 0.5,
+      0.08,
+      1.15,
+      16 / 9,
+      true,
+    );
+    expect(res.skipReason).toBe('ok');
+    expect(res.habitatMode).toBe('oneill-option-b');
+    expect(res.visibleCount).toBeGreaterThan(0);
+    expect(res.excludedOptionB).toBeGreaterThan(0);
+    expect(res.maxPlumeTopM).toBeLessThanOrEqual(2400 * RIM_WALL_PLUMES_ONEILL_CEIL_FRAC + 1e-3);
   });
 
   it('enforces vacuum, underground, space & wrecked fast-skips and meets zero-alloc CPU budget', async () => {
@@ -139,7 +180,7 @@ describe('RimWallPlumesPass (?flags=rim-wall-plumes, order 313)', () => {
       ...ring,
       atmosphere: { ...ring.atmosphere, density: 0.03 },
     };
-    const wreckedRing: RingSpec = { ...ring, condition: 'wrecked' };
+    const wreckedRing = { ...ring, condition: ' Wrecked ' } as unknown as RingSpec;
     expect(isRimWallPlumesVacuum(ring)).toBe(false);
     expect(isRimWallPlumesVacuum(vacuumRing)).toBe(true);
 
@@ -340,13 +381,135 @@ describe('RimWallPlumesPass (?flags=rim-wall-plumes, order 313)', () => {
       expect(standaloneDraw).toHaveBeenCalledTimes(1);
       expect(standaloneEnd).toHaveBeenCalledTimes(1);
       expect(pass.getStats().lastCoalesced).toBe(false);
+      expect(pass.getStats().lastUsedF16).toBe(hasF16);
       expect(pass.getLastUniforms()[0]).toBe(0);
       expect(pass.getLastUniforms()[7]).toBe(1);
 
+      // Steady-state reducedMotion frame deduplicates BOTH uniform & instance buffers -> 0 bytes written!
+      const writesBeforeSteady = (device.queue.writeBuffer as ReturnType<typeof vi.fn>).mock.calls
+        .length;
+      pass.encode({
+        ...standaloneCtx,
+        timeS: 43_200,
+        view: { ...standaloneCtx.view, timeS: 43_200 },
+      });
+      expect(pass.getStats().drawCalls).toBe(1);
+      expect(pass.getStats().lastUploadedBytes).toBe(0);
+      expect((device.queue.writeBuffer as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+        writesBeforeSteady,
+      );
+
       pass.destroy();
       expect(pass.usingF16).toBe(false);
+      expect(pass.getStats().lastUsedF16).toBe(false);
+      expect(pass.getStats().lastUploadedBytes).toBe(0);
       expect(destroyed).toContain('rim-wall-plumes.uniforms');
       expect(destroyed).toContain('rim-wall-plumes.instances');
     }
+
+    // shader-f16 pipeline compile failure falls back cleanly to f32 without leaking buffers.
+    const fb = makeMockDevice(true);
+    let lastCode = '';
+    (fb.device as unknown as { createShaderModule: unknown }).createShaderModule = vi.fn(
+      (d: { code: string }) => {
+        lastCode = d.code;
+        return { label: 'sm' };
+      },
+    );
+    (fb.device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync =
+      vi.fn(async () => {
+        if (lastCode.includes('enable f16;')) {
+          throw new Error('simulated f16 failure');
+        }
+        return { label: 'rp-f32' };
+      });
+    const fbPass = createRimWallPlumesPass();
+    await fbPass.init(fb.device, ring);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbPass.getStats().lastUsedF16).toBe(false);
+    fbPass.destroy();
+    expect(fb.destroyed).toContain('rim-wall-plumes.uniforms');
+    expect(fb.destroyed).toContain('rim-wall-plumes.instances');
+  });
+
+  it('falls back to sync createRenderPipeline on async rejection, coalesces without standalone views, and skips before writeBuffer on incomplete standalone frames', async () => {
+    const ring: RingSpec = { ...debugRing(), widthM: 40_000 };
+    const { device } = makeMockDevice(true);
+    const writeBuffer = device.queue.writeBuffer as ReturnType<typeof vi.fn>;
+    (device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync = vi.fn(
+      async () => {
+        throw new Error('async compile rejected');
+      },
+    );
+    (device as unknown as { createRenderPipeline: unknown }).createRenderPipeline = vi.fn(() => ({
+      label: 'sync-fallback',
+    }));
+
+    const pass = createRimWallPlumesPass();
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(true);
+
+    const sharedEncoder = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    };
+    const baseCtx: HifiFrameContext = {
+      device,
+      encoder: undefined as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      frameUniforms: { label: 'frame' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      dtS: 0.016,
+      quality: 'high',
+      origin: { absS: 1000, u: 15000, h: 600 },
+      ring,
+      view: {
+        ts0: 0,
+        s: 1000,
+        u: 15000,
+        h: 600,
+        yaw: Math.PI * 0.5,
+        pitch: 0.06,
+        fovRad: 1.15,
+        timeS: 10,
+      } as unknown as HifiFrameContext['view'],
+    };
+
+    // Missing standalone colorView/depthView/beginRenderPass -> 0 writeBuffer calls.
+    pass.encode(baseCtx);
+    expect(pass.getStats().lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.encode({
+      ...baseCtx,
+      colorView: { label: 'c' } as unknown as GPUTextureView,
+      depthView: { label: 'd' } as unknown as GPUTextureView,
+      encoder: {} as unknown as GPUCommandEncoder,
+    });
+    expect(pass.getStats().lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // Depth-attached sharedColorPass coalesces without standalone colorView/depthView/encoder.
+    const coalescedCtx: HifiFrameContext = {
+      ...baseCtx,
+      sharedColorPass: {
+        encoder: sharedEncoder as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    };
+    pass.encode(coalescedCtx);
+    expect(pass.getStats().drawCalls).toBe(1);
+    expect(pass.getStats().lastCoalesced).toBe(true);
+    expect(writeBuffer).toHaveBeenCalled();
+    expect(sharedEncoder.draw).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
   });
 });

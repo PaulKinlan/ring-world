@@ -4,7 +4,11 @@ import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import flightAutopilotFlag, { FLIGHT_AUTOPILOT_FLAG } from '../flags/flight-autopilot.ts';
-import { attachFlightAutopilot, FLIGHT_AUTOPILOT_CSS } from './boot.ts';
+import {
+  attachFlightAutopilot,
+  FLIGHT_AUTOPILOT_CSS,
+  isFlightAutopilotCleanViewActive,
+} from './boot.ts';
 import {
   applyAutopilotAltitudePreset,
   applyAutopilotHeadingSnap,
@@ -22,13 +26,16 @@ import {
   FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC,
   FLIGHT_AUTOPILOT_HEADING_SNAPS,
   FLIGHT_AUTOPILOT_HOTKEY_CODE,
+  FLIGHT_AUTOPILOT_MIN_CLEARANCE_M,
   FLIGHT_AUTOPILOT_ORBITAL_TARGET_ALT_M,
   FLIGHT_AUTOPILOT_PRESETS,
   formatCraftRegimeLabel,
   getVisibleAltitudePresets,
+  hasCuratedAutopilotGenerator,
   isAutopilotManualOverrideKey,
   isPointerDragOverThreshold,
   resolveAutopilotAltitudePresetM,
+  resolveAutopilotGeneratorDefaults,
   resolveOneillBandPairs,
   resolveOneillStripCorridor,
   resolveOrbitalClimbStatus,
@@ -810,5 +817,398 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
     ctrl.stop();
     expect(docListeners.get(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
     expect(winListeners.get(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
+  });
+
+  it('Flight Autopilot v6 delivers 26/26 live generator parity (+ 27+ fallback), defaulted Option B 3L+3W guard, lookahead terrain-clearance floor, and Clean View / forced-colors hygiene', () => {
+    // 1. All 26 live worldgen generators resolve to curated autopilot defaults & circuits.
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(26);
+    expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS.length).toBe(26);
+    for (const g of liveGens) {
+      expect(hasCuratedAutopilotGenerator(g.id)).toBe(true);
+      const defs = resolveAutopilotGeneratorDefaults({ generator: g.id });
+      expect(defs.curated).toBe(true);
+      expect(defs.defaultAglM).toBeGreaterThanOrEqual(100);
+      expect(defs.speedMps).toBeGreaterThanOrEqual(70);
+    }
+    for (const id of [
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
+      'bioluminescent-fjords-v1',
+      'redwood-calderas-v1',
+    ]) {
+      expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS).toContain(id);
+    }
+    const futureDefs = resolveAutopilotGeneratorDefaults({ generator: 'aurora-glaciers-v1' });
+    expect(futureDefs.curated).toBe(false);
+    expect(futureDefs.title).toBe('Aurora Glaciers Scenic Circuit');
+
+    // 2. Defaulted oneill-banded-v1 (omitted bands) normalizes to 3 pairs (3L+3W) and activates Land-Strip guard.
+    const baseCyl = makeOneillBandedSpec();
+    const defaultedBanded: RingSpec = {
+      ...baseCyl,
+      generator: 'oneill-banded-v1',
+      bands: undefined as unknown as number,
+    };
+    const explicitOptionA: RingSpec = { ...baseCyl, generator: 'oneill-habitat-v1', bands: 1 };
+    expect(resolveOneillBandPairs(defaultedBanded)).toBe(3);
+    expect(supportsLandStripGuard(defaultedBanded)).toBe(true);
+    expect(resolveOneillBandPairs(explicitOptionA)).toBe(0);
+    expect(supportsLandStripGuard(explicitOptionA)).toBe(false);
+
+    const winS = defaultedBanded.circumferenceM * (0.72 / 3);
+    const corridor = resolveOneillStripCorridor(
+      defaultedBanded,
+      { ts0: Math.floor(winS / 64), s: winS % 64, u: 0, h: 180 },
+      true,
+      true,
+    );
+    expect(corridor.supported).toBe(true);
+    expect(corridor.bandPairs).toBe(3);
+    expect(corridor.stripKind).toBe('window');
+    expect(corridor.layoutLabel).toBe('3L+3W');
+
+    // 3. Lookahead terrain-clearance floor keeps aircraft >= peakGroundH + 18 m above steep ridges & water.
+    const openSpec = makeOpenRingSpec();
+    const session = createFlightAutopilotSession();
+    engageAutopilotPreset(session, 'low-skim', openSpec, {
+      pos: { ts0: 10, s: 0, u: 0, h: 35 },
+      look: [0, 0],
+    });
+    const cliffAhead: (ts0: number, s: number, u: number) => number = (ts0, s) => {
+      const dist = ts0 * 64 + s - 640;
+      return dist > 40 ? 220 : 12;
+    };
+    const pose = stepAutopilotSession(session, openSpec, 0.1, cliffAhead, false);
+    expect(pose).not.toBeNull();
+    expect(pose?.pos.h).toBeGreaterThanOrEqual(220 + FLIGHT_AUTOPILOT_MIN_CLEARANCE_M);
+
+    // 4. Clean View helper & CSS hygiene (4 selectors, zero !important, forced-colors :hover:not(:disabled) & opacity: 1).
+    expect(isFlightAutopilotCleanViewActive(undefined)).toBe(false);
+    expect(FLIGHT_AUTOPILOT_CSS).not.toMatch(/!important/i);
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-ui.aw-clean .aw-fa-host');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('body.aw-clean dialog.aw-fa-dialog');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('forced-color-adjust: auto');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-btn:hover:not(:disabled)');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-btn[aria-pressed="true"]:hover:not(:disabled)');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('opacity: 1');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('color: inherit');
+  });
+
+  it('guards capture Escape (editable, modifiers, Clean View, aria-modal), syncs dialog close, skips Clean View focus, ignores padding clicks, and covers forced-colors (#2890, #3023)', () => {
+    expect(FLIGHT_AUTOPILOT_CSS).not.toContain('!important');
+    const forcedIdx = FLIGHT_AUTOPILOT_CSS.indexOf('@media (forced-colors: active)');
+    expect(forcedIdx).toBeGreaterThan(-1);
+    const forcedCss = FLIGHT_AUTOPILOT_CSS.slice(forcedIdx);
+    for (const sel of [
+      '.aw-fa-kbd',
+      '.aw-fa-sub',
+      '.aw-fa-btn-desc',
+      '.aw-fa-btn[aria-pressed="true"] .aw-fa-btn-desc',
+      '.aw-fa-hint',
+      '.aw-fa-status',
+      '.aw-fa-guard-text[data-guard-state="steering"]',
+      '.aw-fa-strip-badge[data-strip-kind="window"]',
+      '.aw-fa-copy-btn:focus-visible',
+      'Highlight',
+      'HighlightText',
+      'ButtonFace',
+      'ButtonText',
+    ]) {
+      expect(forcedCss).toContain(sel);
+    }
+
+    type Listener = (ev: unknown) => void;
+    const makeFakeEl = (tag: string) => {
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Set<Listener>>();
+      let focusCount = 0;
+      const el = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        textContent: '',
+        hidden: false,
+        open: false,
+        dataset: {} as Record<string, string>,
+        style: {} as Record<string, string>,
+        children: [] as unknown[],
+        get focusCalls() {
+          return focusCount;
+        },
+        setAttribute(k: string, v: string) {
+          attrs.set(k, v);
+        },
+        getAttribute(k: string) {
+          return attrs.get(k) ?? null;
+        },
+        removeAttribute(k: string) {
+          attrs.delete(k);
+        },
+        addEventListener(type: string, fn: Listener) {
+          let s = listeners.get(type);
+          if (!s) {
+            s = new Set();
+            listeners.set(type, s);
+          }
+          s.add(fn);
+        },
+        removeEventListener(type: string, fn: Listener) {
+          listeners.get(type)?.delete(fn);
+        },
+        dispatch(type: string, ev: unknown = {}) {
+          for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
+        },
+        append(...nodes: unknown[]) {
+          el.children.push(...nodes);
+        },
+        appendChild(node: unknown) {
+          el.children.push(node);
+          return node;
+        },
+        remove() {},
+        contains(target: unknown) {
+          return target === el;
+        },
+        focus() {
+          focusCount++;
+        },
+        showModal() {
+          el.open = true;
+        },
+        close() {
+          el.open = false;
+        },
+        getBoundingClientRect() {
+          return { left: 100, top: 100, right: 600, bottom: 500, width: 500, height: 400 };
+        },
+      };
+      return el;
+    };
+
+    type FakeEl = ReturnType<typeof makeFakeEl>;
+    const cleanTokens = new Set<string>();
+    let externalAriaModal = false;
+    const domRefs: { dialog: FakeEl | null; pill: FakeEl | null } = { dialog: null, pill: null };
+    const docListeners = new Map<string, Set<Listener>>();
+    const winListeners = new Map<string, Set<Listener>>();
+    const bodyEl = makeFakeEl('body');
+    const headEl = makeFakeEl('head');
+
+    const fakeDoc = {
+      head: headEl,
+      body: bodyEl,
+      activeElement: null as unknown,
+      documentElement: {
+        classList: {
+          contains: (tok: string) => cleanTokens.has(tok),
+        },
+      },
+      createElement(tag: string) {
+        const el = makeFakeEl(tag);
+        if (tag === 'dialog') domRefs.dialog = el;
+        if (tag === 'button' && !domRefs.pill) domRefs.pill = el;
+        return el;
+      },
+      getElementById: () => null,
+      querySelector(sel: string) {
+        if (sel.includes('[aria-modal="true"]') && externalAriaModal) return {};
+        return null;
+      },
+      querySelectorAll(sel: string) {
+        const out: unknown[] = [];
+        if (sel.includes('dialog[open]') && domRefs.dialog?.open) out.push(domRefs.dialog);
+        if (sel.includes('[aria-modal="true"]') && externalAriaModal) out.push({});
+        return out;
+      },
+      addEventListener(type: string, fn: Listener) {
+        let s = docListeners.get(type);
+        if (!s) {
+          s = new Set();
+          docListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: Listener) {
+        docListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Document;
+
+    const fakeWin = {
+      addEventListener(type: string, fn: Listener) {
+        let s = winListeners.get(type);
+        if (!s) {
+          s = new Set();
+          winListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: Listener) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const { app } = makeFakeApp(makeOpenRingSpec());
+    const ctrl = attachFlightAutopilot(app, {
+      doc: fakeDoc,
+      win: fakeWin,
+      autoStartLoop: false,
+      sampleHeightM: () => 20,
+    });
+
+    const fireWinKey = (ev: Record<string, unknown>) => {
+      let prevented = false;
+      let stoppedProp = false;
+      const fullEv = {
+        ...ev,
+        defaultPrevented: Boolean(ev.defaultPrevented),
+        preventDefault() {
+          prevented = true;
+        },
+        stopPropagation() {
+          stoppedProp = true;
+        },
+      };
+      for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(fullEv);
+      return { prevented, stoppedProp };
+    };
+
+    ctrl.setPreset('scenic');
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    expect(domRefs.dialog).not.toBeNull();
+    expect(domRefs.pill).not.toBeNull();
+
+    // 1. Clicking inside dialog's padding box (e.target === dialogEl, inside getBoundingClientRect) MUST NOT close modal
+    domRefs.dialog?.dispatch('click', { target: domRefs.dialog, clientX: 108, clientY: 108 });
+    expect(ctrl.open).toBe(true);
+
+    // 2. Clicking outside dialog's rect (backdrop) closes modal and returns focus when Clean View is inactive
+    const focusBeforeClose = domRefs.pill?.focusCalls ?? 0;
+    domRefs.dialog?.dispatch('click', { target: domRefs.dialog, clientX: 20, clientY: 20 });
+    expect(ctrl.open).toBe(false);
+    expect(domRefs.pill?.focusCalls).toBe(focusBeforeClose + 1);
+
+    // 3. Native <dialog> 'close' event resyncs open + aria-expanded, and Clean View blocks pill focus theft
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    cleanTokens.add('aw-clean');
+    domRefs.dialog?.dispatch('close', {});
+    expect(ctrl.open).toBe(false);
+    expect(domRefs.pill?.getAttribute('aria-expanded')).toBe('false');
+    expect(domRefs.pill?.focusCalls).toBe(focusBeforeClose + 1);
+
+    // 4. Clean View blocks Escape disengage when dialog is closed
+    expect(ctrl.active).toBe(true);
+    const cleanEsc = fireWinKey({ key: 'Escape', code: 'Escape' });
+    expect(cleanEsc.prevented).toBe(false);
+    expect(ctrl.active).toBe(true);
+    cleanTokens.delete('aw-clean');
+
+    // 5. Editable target, modifier keys, repeat, defaultPrevented, and external [aria-modal="true"] do not trigger Escape
+    const editableEsc = fireWinKey({
+      key: 'Escape',
+      code: 'Escape',
+      target: { tagName: 'INPUT', type: 'text' },
+    });
+    expect(editableEsc.prevented).toBe(false);
+    expect(ctrl.active).toBe(true);
+
+    const modEsc = fireWinKey({ key: 'Escape', code: 'Escape', ctrlKey: true });
+    expect(modEsc.prevented).toBe(false);
+    expect(ctrl.active).toBe(true);
+
+    externalAriaModal = true;
+    const modalEsc = fireWinKey({ key: 'Escape', code: 'Escape' });
+    expect(modalEsc.prevented).toBe(false);
+    expect(ctrl.active).toBe(true);
+    externalAriaModal = false;
+
+    // 6. Clean unmodified Escape outside modals/inputs disengages active cruise
+    const realEsc = fireWinKey({ key: 'Escape', code: 'Escape' });
+    expect(realEsc.prevented).toBe(true);
+    expect(realEsc.stoppedProp).toBe(true);
+    expect(ctrl.active).toBe(false);
+
+    ctrl.stop();
+  });
+
+  it('guards prototype generator keys, extreme ts0 = 1e305 wrap, non-http(s) share URLs, prototype craft envelopes, throwing height samplers & 5-selector Clean View', () => {
+    // 1. Prototype-key safety on generator profiles (no Object.prototype.toString crash!)
+    for (const badGen of ['toString', 'constructor', '__proto__']) {
+      const defaults = resolveAutopilotGeneratorDefaults({ generator: badGen });
+      expect(defaults.curated).toBe(false);
+      expect(defaults.defaultAglM).toBe(180);
+      expect(defaults.speedMps).toBe(88);
+
+      const circuit = buildAutopilotScenicCircuit(
+        { ...makeOpenRingSpec(), generator: badGen },
+        { ts0: 0, s: 100, u: 0, h: 120 },
+      );
+      expect(circuit.waypoints).toHaveLength(4);
+      expect(circuit.waypoints[0]?.label).toBe('Origin Leg');
+
+      const sess = createFlightAutopilotSession();
+      const tel = buildAutopilotTelemetry(sess, { ...makeOpenRingSpec(), generator: badGen });
+      expect(tel.circuit.title).toBe('4-Stop Scenic Circuit');
+    }
+
+    // 2. Extreme ts0 = 1e305 overflow safety on Option B corridor, circuit, orbit & step
+    const oneill = makeOneillBandedSpec();
+    const hugePos = { ts0: 1e305, s: 120, u: 0, h: 180 };
+    const corridor = resolveOneillStripCorridor(oneill, hugePos, true, false);
+    expect(corridor.stripLabel).not.toContain('NaN');
+    expect(corridor.stripIndex).toBeGreaterThanOrEqual(1);
+    expect(corridor.stripIndex).toBeLessThanOrEqual(3);
+
+    const hugeCircuit = buildAutopilotScenicCircuit(oneill, hugePos);
+    expect(hugeCircuit.waypoints).toHaveLength(4);
+    for (const wp of hugeCircuit.waypoints) {
+      expect(Number.isFinite(wp.pos.ts0)).toBe(true);
+      expect(Number.isFinite(wp.pos.s)).toBe(true);
+    }
+
+    // 3. Throwing sampleHeightM during stepAutopilotSession is isolated cleanly
+    const sess = createFlightAutopilotSession({ pos: hugePos, look: [0, 0] });
+    engageAutopilotPreset(sess, 'scenic', oneill, { pos: hugePos, look: [0, 0] });
+    const pose = stepAutopilotSession(sess, oneill, 0.05, () => {
+      throw new Error('height sampler offline');
+    });
+    expect(pose).not.toBeNull();
+    expect(Number.isFinite(pose?.pos.ts0)).toBe(true);
+    expect(Number.isFinite(pose?.pos.h)).toBe(true);
+
+    // 4. buildAutopilotCircuitShareUrl rejects javascript:/file: origins, blocks //evil path, preserves /w/ & finite coords
+    const jsUrl = buildAutopilotCircuitShareUrl(
+      oneill,
+      { ts0: 1e305, s: 120, u: Number.NaN, h: Number.NaN },
+      { baseHref: 'javascript:alert(1)', pathname: '//evil.example/steal' },
+    );
+    expect(jsUrl.startsWith('https://arcward.app/r/')).toBe(true);
+    expect(jsUrl).not.toContain('Infinity');
+    expect(jsUrl).not.toContain('NaN');
+
+    const sharedWorldUrl = buildAutopilotCircuitShareUrl(
+      oneill,
+      { ts0: 10, s: 20, u: 30, h: 200 },
+      { baseHref: 'https://arcward.app/w/alpha-world', pathname: '/w/alpha-world' },
+    );
+    expect(sharedWorldUrl.startsWith('https://arcward.app/w/alpha-world?')).toBe(true);
+
+    // 5. sanitizeCraftEnvelopeSnapshot rejects arrays & prototype-inherited fields
+    expect(sanitizeCraftEnvelopeSnapshot(['orbital-handoff'])).toBeNull();
+    const protoEnv = Object.create({
+      regime: 'orbital-handoff',
+      orbitalHandoffReady: true,
+      altitudeM: 50_000,
+    });
+    expect(sanitizeCraftEnvelopeSnapshot(protoEnv)).toBeNull();
+
+    // 6. CSS hygiene: box-sizing: border-box, overscroll-behavior: contain, 100dvh, 5th Clean View selector, captions/toast yields
+    expect(FLIGHT_AUTOPILOT_CSS).not.toContain('!important');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('box-sizing: border-box;');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('overscroll-behavior: contain;');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-clean dialog.aw-fa-dialog');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-p-audio-captions:not([hidden])');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-toast.aw-show');
   });
 });

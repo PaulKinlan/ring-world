@@ -3,11 +3,13 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import createSummitAlpenglowPass, {
   buildSummitAlpenglowShaderWgsl,
   flag,
+  SUMMIT_ALPENGLOW_SHADER_F16_WGSL,
   SUMMIT_ALPENGLOW_SHADER_WGSL,
   SummitAlpenglowPass,
 } from './pass.ts';
@@ -26,6 +28,7 @@ import {
   type SummitAlpenglowPackResult,
   type SummitAlpenglowViewInput,
   type SummitHeightSampler,
+  wrapSummitAlpenglowAbsS,
 } from './placement.ts';
 
 function makeAlpineRing(overrides: Partial<RingSpec> = {}): RingSpec {
@@ -76,7 +79,7 @@ function makePackOut(): SummitAlpenglowPackResult {
   };
 }
 
-function makeFakeDevice(opts: { f16?: boolean; delayMs?: number } = {}) {
+function makeFakeDevice(opts: { f16?: boolean; failF16Compile?: boolean; delayMs?: number } = {}) {
   const writes: { buffer: unknown; byteLength: number }[] = [];
   const destroyedBuffers: unknown[] = [];
   let bufferId = 0;
@@ -85,12 +88,18 @@ function makeFakeDevice(opts: { f16?: boolean; delayMs?: number } = {}) {
     features: {
       has: (name: string) => (name === 'shader-f16' ? Boolean(opts.f16) : false),
     },
-    createShaderModule: vi.fn((desc: { label?: string; code: string }) => ({
-      label: desc.label,
-      code: desc.code,
-    })),
+    createShaderModule: vi.fn((desc: { label?: string; code: string }) => {
+      if (opts.failF16Compile && desc.code.includes('enable f16;')) {
+        throw new Error('simulated f16 compile failure');
+      }
+      return {
+        label: desc.label,
+        code: desc.code,
+      };
+    }),
     createBindGroupLayout: vi.fn(() => ({ id: 'bgl' })),
     createPipelineLayout: vi.fn(() => ({ id: 'pl' })),
+    createRenderPipeline: vi.fn((desc: unknown) => ({ id: 'pipeline', desc })),
     createRenderPipelineAsync: vi.fn(async (desc: unknown) => {
       if (opts.delayMs) {
         await new Promise((r) => setTimeout(r, opts.delayMs));
@@ -235,7 +244,7 @@ describe('SummitAlpenglowPass', () => {
     expect(SUMMIT_ALPENGLOW_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 73);
     expect(SUMMIT_ALPENGLOW_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'summit-alpenglow', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'summit-alpenglow')).toBe(false);
     expect(
       enabledPasses(all, new Set([SUMMIT_ALPENGLOW_FLAG])).some((p) => p.id === 'summit-alpenglow'),
@@ -251,17 +260,20 @@ describe('SummitAlpenglowPass', () => {
     const f16 = buildSummitAlpenglowShaderWgsl(true);
 
     expect(f32).toBe(SUMMIT_ALPENGLOW_SHADER_WGSL);
+    expect(f16).toBe(SUMMIT_ALPENGLOW_SHADER_F16_WGSL);
     expect(f32).not.toContain('enable f16;');
     expect(f16).toContain('enable f16;');
 
     for (const src of [f32, f16]) {
       expect(src).toContain('cylinderCamRelPos(');
+      expect(src).toContain('fn clampSummitAlpenglowHdr(');
       expect(src).toContain('smoothstep(0.0, 0.24, min(u, 1.0 - u))');
       expect(src).toContain('smoothstep(0.0, 0.22, min(v, 1.0 - v))');
       expect(src).toContain('@interpolate(flat) summitMeta: savec4');
       expect(src).not.toContain('discard;');
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\bdFdx|\bdFdy|\bdpdx|\bdpdy|\bfwidth/);
+      expect(src).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
 
       const re = /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g;
       let match: RegExpExecArray | null = re.exec(src);
@@ -352,6 +364,15 @@ describe('SummitAlpenglowPass', () => {
     expect(
       Buffer.from(scratchA.instances.buffer).equals(Buffer.from(scratchB.instances.buffer)),
     ).toBe(true);
+
+    // Overflow-safe wrapSummitAlpenglowAbsS stays finite at ts0 = 1e305 and normalizes -0 -> 0.
+    const wrappedHuge = wrapSummitAlpenglowAbsS({ ts0: 1e305, s: 42.5 }, ring.circumferenceM);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapSummitAlpenglowAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(
+      true,
+    );
   });
 
   it('maintains wrap-safe seam continuity, hits 0-probe warm cache, and stays well inside CPU budget', async () => {
@@ -659,12 +680,32 @@ describe('SummitAlpenglowPass', () => {
       sharedDepth: false,
       sharedReadOnlyDepth: true,
     });
+    expect(roCoalesced.ctx).toBeDefined();
     pass.encode(roCoalesced.ctx);
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
     expect(writes.length).toBe(2);
 
+    // Steady-state reducedMotion skips both uniform & instance uploads (0 bytes).
+    pass.setReducedMotion(true);
+    pass.encode(makeFakeContext({ sharedDepth: false, sharedReadOnlyDepth: true, timeS: 10 }).ctx);
+    const writesAfterFirstFrozen = writes.length;
+    pass.encode(makeFakeContext({ sharedDepth: false, sharedReadOnlyDepth: true, timeS: 90 }).ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writes.length).toBe(writesAfterFirstFrozen);
+    pass.setReducedMotion(false);
+
+    // shader-f16 -> f32 compile fallback degrades cleanly.
+    const fallbackMock = makeFakeDevice({ f16: true, failF16Compile: true });
+    const fallbackPass = new SummitAlpenglowPass({ heightSampler: alpinePeaksSampler });
+    await fallbackPass.init(fallbackMock.device, makeAlpineRing());
+    expect(fallbackPass.usedF16).toBe(false);
+    fallbackPass.destroy();
+
     pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 
   it('produces independent, decorrelated 24-bit PRNG spread across summit attributes (#3058 / #3145)', () => {

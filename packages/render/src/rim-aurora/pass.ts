@@ -15,6 +15,7 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
+  AURORA_MAX_HDR,
   type AuroraActivityInput,
   type AuroraCurtainRenderInput,
   type AuroraPackSkipReason,
@@ -62,6 +63,19 @@ export function buildRimAuroraShaderWgsl(useF16 = false): string {
 }
 
 export const RIM_AURORA_SHADER_WGSL = buildRimAuroraShaderWgsl(false);
+
+/** Full composed `shader-f16` WGSL source for hardware `shader-f16` devices. */
+export const RIM_AURORA_SHADER_F16_WGSL = buildRimAuroraShaderWgsl(true);
+
+/** Hue-preserving HDR ceiling enforced in `aurora.wgsl` (`clampAuroraHdr`). */
+export const RIM_AURORA_HDR_CAP = AURORA_MAX_HDR;
+
+export interface RimAuroraPassOptions {
+  /** Initial active state (default `true`). */
+  readonly active?: boolean;
+  /** Freezes geomagnetic shimmer for WCAG `prefers-reduced-motion` (default `false`). */
+  readonly reducedMotion?: boolean;
+}
 
 export type RimAuroraSkipReason =
   | AuroraPackSkipReason
@@ -115,12 +129,19 @@ export class RimAuroraPass implements RenderPass {
   lastUsedF16 = false;
   lastSkipReason: RimAuroraSkipReason = 'uninitialized';
 
-  constructor() {
+  constructor(options: RimAuroraPassOptions = {}) {
+    if (options.active !== undefined) this.#active = Boolean(options.active);
+    if (options.reducedMotion !== undefined) this.#reducedMotion = Boolean(options.reducedMotion);
     this.#passDesc = {
       label: 'rim-aurora',
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  /** Standard alias for `lastUsedF16` (true when compiled with hardware `shader-f16`). */
+  get usingF16(): boolean {
+    return this.lastUsedF16;
   }
 
   get active(): boolean {
@@ -165,7 +186,7 @@ export class RimAuroraPass implements RenderPass {
     const useF16 = device.features?.has('shader-f16') === true;
     const module = device.createShaderModule({
       label: 'rim-aurora',
-      code: buildRimAuroraShaderWgsl(useF16),
+      code: useF16 ? RIM_AURORA_SHADER_F16_WGSL : RIM_AURORA_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'rim-aurora',
@@ -439,5 +460,10 @@ export class RimAuroraPass implements RenderPass {
   }
 }
 
-const createRimAuroraPass: RenderPassFactory = () => new RimAuroraPass();
-export default createRimAuroraPass;
+/** Named factory for `RimAuroraPass` supporting optional WCAG reduced-motion config. */
+export function createRimAuroraPass(options?: RimAuroraPassOptions): RimAuroraPass {
+  return new RimAuroraPass(options);
+}
+
+const factory: RenderPassFactory = () => createRimAuroraPass();
+export default factory;

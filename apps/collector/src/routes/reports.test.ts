@@ -73,4 +73,76 @@ describe('handleReports rate limiting (#1167)', () => {
       (await handleReports(makeReportRequest('198.51.100.5\u007f'), env, limiter)).status,
     ).toBe(429);
   });
+
+  it('sets no-store + nosniff on OPTIONS/204/415 and enforces UTF-8 byte cap on multibyte report bodies', async () => {
+    const { env } = fakeEnv();
+    const optRes = await handleReports(
+      new Request('https://arcward.test/_/reports', { method: 'OPTIONS' }),
+      env,
+    );
+    expect(optRes.status).toBe(204);
+    expect(optRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(optRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    const badCt = await handleReports(
+      new Request('https://arcward.test/_/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: '[]',
+      }),
+      env,
+    );
+    expect(badCt.status).toBe(415);
+    expect(badCt.headers.get('Cache-Control')).toBe('no-store');
+    expect(badCt.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    // Multibyte UTF-8 body exceeding 16384 UTF-8 bytes despite < 16384 JS chars is truncated cleanly before D1 insert.
+    let boundBodyJson = '';
+    const captureEnv = {
+      ...env,
+      OBS_DB: {
+        prepare: () => ({
+          bind: (...args: unknown[]) => {
+            boundBodyJson = String(args[5] ?? '');
+            return {};
+          },
+        }),
+        batch: async () => [],
+      } as unknown as D1Database,
+    } as Env;
+    const bigUtf8Report = {
+      type: 'crash',
+      url: 'https://arcward.app/',
+      body: { a: '€'.repeat(3_000), b: '€'.repeat(3_000) },
+    };
+    const res = await handleReports(
+      new Request('https://arcward.test/_/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/reports+json' },
+        body: JSON.stringify([bigUtf8Report]),
+      }),
+      captureEnv,
+      new RateLimiter(10, 1),
+    );
+    expect(res.status).toBe(204);
+    expect(boundBodyJson).toBe('{"truncated":true}');
+
+    // Broken body stream returns 400 JSON instead of unhandled 500.
+    const brokenStream = new ReadableStream({
+      start(c) {
+        c.error(new Error('stream aborted'));
+      },
+    });
+    const brokenRes = await handleReports(
+      new Request('https://arcward.test/_/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/reports+json' },
+        body: brokenStream,
+        duplex: 'half',
+      } as RequestInit),
+      env,
+      new RateLimiter(10, 1),
+    );
+    expect(brokenRes.status).toBe(400);
+  });
 });

@@ -5,8 +5,7 @@ here is locked unless a record in `../decisions/` says `accepted`. Where things 
 build, and which milestone comes next, is in the top-level `README.md`. How to find open
 questions and decisions is in `../README.md`.
 
-Numbers 17 to 19 are unused. 36 is taken by the O'Neill cylinder design (pull request 2219,
-still open). Check open pull requests before you pick a new number.
+Numbers 17 to 19 are unused. Check open pull requests before you pick a new number.
 
 | File | Topic |
 | --- | --- |
@@ -43,6 +42,7 @@ still open). Check open pull requests before you pick a new number.
 | [33-visual-target.md](33-visual-target.md) | The visual bar (No Man's Sky class), ten pillars with checks, art direction, reference views |
 | [34-rendering-pipeline.md](34-rendering-pipeline.md) | The M1.5 frame: passes, targets, techniques per pillar, quality tiers and GPU budgets |
 | [35-water.md](35-water.md) | Rivers, lakes, seas and waterfalls; where water goes on a ring; water that moves when players dig; how water is drawn |
+| [36-oneill-cylinders.md](36-oneill-cylinders.md) | Parametric closed O'Neill cylinders (`ends`, `bands`), presets, and URL overrides |
 | [37-mcp-webmcp-and-shared-worlds.md](37-mcp-webmcp-and-shared-worlds.md) | MCP & WebMCP agent explorers, dual-channel perception, autopilot, Level-5 2,048 m sharding, and 3-phase shared worlds |
 
 ## The design in one page

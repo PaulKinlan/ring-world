@@ -44,6 +44,10 @@ export interface WorldMarkingsWayfindingSnapshot {
   readonly onOptionBGlassBay: boolean;
   readonly ringCount: number;
   readonly cellCount: number;
+  /** Concise 1-line inline "How to draw" instruction for the active biome & habitat strip. */
+  readonly drawGuideText: string;
+  /** Number of session stamps available for 1-click / Ctrl+Z undo. */
+  readonly undoDepth: number;
 }
 
 const DEFAULT_FLAVOR: MarkingsBiomeFlavor = {
@@ -258,6 +262,14 @@ const BIOME_FLAVORS: Readonly<Record<string, MarkingsBiomeFlavor>> = {
     recommendedStamp: 'flora-silhouette',
     flavorNote: 'Copper-oxide trail stencils blend cleanly beneath towering fog-drenched canopies',
   },
+  'cloud-forest-v1': {
+    id: 'cloud-forest-v1',
+    label: 'Cloud Forest Tepuis',
+    surfaceNoun: 'mist-draped tepui sandstone',
+    recommendedPigment: 'ochre',
+    recommendedStamp: 'flora-silhouette',
+    flavorNote: 'Warm mineral ochre cuts clearly through swirling cloud-forest canopy mist',
+  },
 };
 
 function titleCaseGeneratorId(id: string): string {
@@ -269,12 +281,25 @@ function titleCaseGeneratorId(id: string): string {
   return clean.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
 }
 
+/** Ordered list of all 26 curated built-in generator IDs with mineral pigment & surface profiles. */
+export const MARKINGS_CURATED_GENERATORS: readonly string[] = Object.freeze(
+  Object.keys(BIOME_FLAVORS),
+);
+
+/** True when `generatorId` has a bespoke curated pigment/surface profile (prototype-safe). */
+export function hasCuratedMarkingsBiomeFlavor(generatorId: string | null | undefined): boolean {
+  const id = typeof generatorId === 'string' ? generatorId.trim().toLowerCase() : '';
+  return id.length > 0 && Object.hasOwn(BIOME_FLAVORS, id);
+}
+
 /** Resolves mineral pigment & surface flavor for all 26+ built-in generators and future slugs. */
 export function resolveMarkingsBiomeFlavor(spec: RingSpec | null | undefined): MarkingsBiomeFlavor {
   const raw = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
   const id = raw || 'ring-v1';
-  const known = BIOME_FLAVORS[id];
-  if (known) return known;
+  if (Object.hasOwn(BIOME_FLAVORS, id)) {
+    const known = BIOME_FLAVORS[id];
+    if (known) return known;
+  }
   return {
     ...DEFAULT_FLAVOR,
     id,
@@ -291,7 +316,8 @@ export function resolveMarkingsOptionBStripCount(spec: RingSpec | null | undefin
   if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
     const raw = Math.floor(spec.bands);
     if (raw < 2) return 0;
-    return raw % 2 === 0 ? raw : raw * 2;
+    const strips = raw % 2 === 0 ? raw : raw * 2;
+    return Math.min(24, strips);
   }
   const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
   return gen === 'oneill-banded-v1' ? 6 : 0;
@@ -374,6 +400,90 @@ export function formatMarkingsGlassBayRejectMessage(
   return `Cannot anchor markings on an O'Neill${pairTag} glass window strip — step onto a solid land strip.`;
 }
 
+/** Crisp 1-line inline "How to draw" instruction for first-time bare-`/` Draw players. */
+export function formatMarkingsDrawGuide(
+  spec: RingSpec | null | undefined,
+  pos: RingPos | null | undefined,
+): string {
+  const strip = classifyMarkingsHabitatStrip(spec, pos);
+  if (strip.kind === 'oneill-glass') {
+    const pairTag = strip.pairCount > 0 ? ` ${strip.pairCount}+${strip.pairCount}` : '';
+    return `On O'Neill${pairTag} glass window — step onto a solid land strip to draw · Ctrl+Z undo · Esc exits`;
+  }
+  const flavor = resolveMarkingsBiomeFlavor(spec);
+  return `How to draw: aim at ${flavor.surfaceNoun} (< 8 m), pick motif & pigment, then click Stamp · Ctrl+Z undo · Esc exits`;
+}
+
+/** Initial status line seeded when Draw activates so players immediately know what to do. */
+export function formatMarkingsInitialDrawHint(
+  spec: RingSpec | null | undefined,
+  pos: RingPos | null | undefined,
+): string {
+  const strip = classifyMarkingsHabitatStrip(spec, pos);
+  if (strip.kind === 'oneill-glass') {
+    return formatMarkingsGlassBayRejectMessage(spec, pos);
+  }
+  const flavor = resolveMarkingsBiomeFlavor(spec);
+  return `Ready to draw on ${flavor.surfaceNoun}: aim within 8 m and click Stamp (X opens kit · Ctrl+Z undoes last).`;
+}
+
+function isEditableUndoTarget(target: EventTarget | null | undefined): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    closest?: (sel: string) => unknown;
+  };
+  if (el.isContentEditable) return true;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (typeof el.closest === 'function') {
+    try {
+      return Boolean(el.closest('input, textarea, select, [contenteditable="true"]'));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Guarded `Ctrl+Z` / `Cmd+Z` check for undoing the most recent session stamp.
+ * Ignores Shift/Alt, repeat, IME composing (`keyCode === 229`), editable inputs,
+ * Clean View, and unrelated open modal dialogs.
+ */
+export function shouldUndoLastMarking(
+  ev: KeyboardEvent,
+  doc: Document | null | undefined,
+  activeDoc: unknown = doc ?? NO_ACTIVE_DOC,
+): boolean {
+  if (!ev || !doc || activeDoc === NO_ACTIVE_DOC || activeDoc !== doc) return false;
+  if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
+  if (!(ev.ctrlKey || ev.metaKey) || ev.shiftKey || ev.altKey) return false;
+  const key = typeof ev.key === 'string' ? ev.key.toLowerCase() : '';
+  if (ev.code !== 'KeyZ' && key !== 'z') return false;
+  if (isEditableUndoTarget(ev.target) || isEditableUndoTarget(doc.activeElement)) return false;
+  if (isMarkingsCleanViewActive(doc)) return false;
+  if (typeof doc.querySelectorAll === 'function') {
+    try {
+      const modals = Array.from(
+        doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])'),
+      );
+      for (const m of modals) {
+        if (
+          typeof (m as Element).classList?.contains === 'function' &&
+          !(m as Element).classList.contains('aw-markings-dialog')
+        ) {
+          return false;
+        }
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** True when Clean View is active across all 4 canonical Arcward selectors. */
 export function isMarkingsCleanViewActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
@@ -432,16 +542,141 @@ export const WORLD_MARKINGS_HYGIENE_CSS = `
 html.aw-clean dialog.aw-markings-dialog,
 body.aw-clean dialog.aw-markings-dialog,
 .aw-clean dialog.aw-markings-dialog,
-body:has(.aw-ui.aw-clean) dialog.aw-markings-dialog {
+body:has(.aw-ui.aw-clean) dialog.aw-markings-dialog,
+html.aw-clean .aw-markings-draw-guide,
+body.aw-clean .aw-markings-draw-guide,
+.aw-clean .aw-markings-draw-guide,
+body:has(.aw-ui.aw-clean) .aw-markings-draw-guide {
   display: none;
 }
 dialog.aw-markings-dialog {
+  box-sizing: border-box;
   overscroll-behavior: contain;
+}
+@media (max-width: 600px), (max-height: 560px) {
+  dialog.aw-markings-dialog {
+    width: calc(100dvw - 16px);
+    max-width: calc(100dvw - 16px);
+    max-height: calc(100dvh - 140px);
+    padding: 0.72em 0.78em;
+  }
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-markings-dialog,
+:where(body:has(.aw-toast.aw-show)) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-markings-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-markings-dialog,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-markings-dialog {
+  max-height: calc(100dvh - 328px);
+}
+.aw-markings-draw-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42em;
+  margin: 0.45em 0 0.6em;
+  padding: 0.56em 0.72em;
+  border-radius: 9px;
+  border: 1px solid rgba(248, 210, 136, 0.34);
+  background: #121a2b;
+  color: #f3f6fb;
+  font-size: 0.84em;
+  line-height: 1.36;
+}
+.aw-markings-guide-copy {
+  margin: 0;
+  color: #e2e8f0;
+}
+.aw-markings-guide-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45em;
+  flex-wrap: wrap;
+}
+.aw-markings-strip-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.18em 0.54em;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: #1a2438;
+  color: #f8fafc;
+  font-size: 0.88em;
+  font-weight: 600;
+}
+.aw-markings-strip-tag[data-glass="true"] {
+  border-color: #f87171;
+  background: #3b171b;
+  color: #fee2e2;
+}
+.aw-markings-guide-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38em;
+  flex-wrap: wrap;
+}
+.aw-ui button.aw-markings-guide-btn,
+button.aw-markings-guide-btn {
+  min-height: 30px;
+  padding: 0.24em 0.64em;
+  border-radius: 7px;
+  border: 1px solid rgba(248, 210, 136, 0.46);
+  background: #1d273c;
+  color: #f8fafc;
+  font: 600 0.88em/1.2 inherit;
+  cursor: pointer;
+}
+.aw-ui button.aw-markings-guide-btn:hover:not(:disabled),
+button.aw-markings-guide-btn:hover:not(:disabled) {
+  background: #273552;
+  border-color: #f8d288;
+}
+.aw-ui button.aw-markings-guide-btn:disabled,
+button.aw-markings-guide-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.aw-ui button.aw-markings-guide-btn:focus-visible,
+button.aw-markings-guide-btn:focus-visible {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 2px;
+}
+@media (max-width: 600px) {
+  .aw-ui button.aw-markings-guide-btn,
+  button.aw-markings-guide-btn {
+    min-height: 44px;
+    padding: 0.36em 0.76em;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.aw-markings-dialog,
+  .aw-markings-draw-guide,
+  .aw-ui button.aw-markings-guide-btn,
+  button.aw-markings-guide-btn {
+    transition: none;
+    animation: none;
+  }
 }
 @media (forced-colors: active) {
   .aw-panel.aw-p-world-markings,
   dialog.aw-markings-dialog,
-  .aw-markings-summary {
+  .aw-markings-summary,
+  .aw-markings-draw-guide,
+  .aw-markings-strip-tag,
+  .aw-markings-strip-tag[data-glass="true"] {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
@@ -453,7 +688,8 @@ dialog.aw-markings-dialog {
   .aw-markings-size-val,
   .aw-markings-status,
   .aw-markings-badge,
-  .aw-markings-key {
+  .aw-markings-key,
+  .aw-markings-guide-copy {
     color: CanvasText;
   }
   .aw-markings-open-btn,
@@ -461,15 +697,30 @@ dialog.aw-markings-dialog {
   .aw-markings-pigment-btn,
   .aw-markings-roll-btn,
   .aw-markings-btn-primary,
-  .aw-markings-btn-secondary {
+  .aw-markings-btn-secondary,
+  .aw-ui button.aw-markings-guide-btn,
+  button.aw-markings-guide-btn {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
   }
+  .aw-markings-open-btn:hover:not(:disabled),
+  .aw-markings-stamp-btn:hover:not(:disabled),
+  .aw-markings-pigment-btn:hover:not(:disabled),
+  .aw-markings-roll-btn:hover:not(:disabled),
+  .aw-markings-btn-primary:hover:not(:disabled),
+  .aw-markings-btn-secondary:hover:not(:disabled),
+  .aw-ui button.aw-markings-guide-btn:hover:not(:disabled),
+  button.aw-markings-guide-btn:hover:not(:disabled) {
+    border-color: Highlight;
+  }
   .aw-markings-stamp-btn[aria-pressed="true"],
+  .aw-markings-stamp-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-markings-pigment-btn[aria-pressed="true"],
-  .aw-markings-roll-btn[aria-pressed="true"] {
+  .aw-markings-pigment-btn[aria-pressed="true"]:hover:not(:disabled),
+  .aw-markings-roll-btn[aria-pressed="true"],
+  .aw-markings-roll-btn[aria-pressed="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -479,7 +730,9 @@ dialog.aw-markings-dialog {
   .aw-markings-pigment-btn:disabled,
   .aw-markings-roll-btn:disabled,
   .aw-markings-btn-primary:disabled,
-  .aw-markings-btn-secondary:disabled {
+  .aw-markings-btn-secondary:disabled,
+  .aw-ui button.aw-markings-guide-btn:disabled,
+  button.aw-markings-guide-btn:disabled {
     background: ButtonFace;
     color: GrayText;
     border-color: GrayText;
@@ -490,7 +743,9 @@ dialog.aw-markings-dialog {
   .aw-markings-pigment-btn:focus-visible,
   .aw-markings-roll-btn:focus-visible,
   .aw-markings-btn-primary:focus-visible,
-  .aw-markings-btn-secondary:focus-visible {
+  .aw-markings-btn-secondary:focus-visible,
+  .aw-ui button.aw-markings-guide-btn:focus-visible,
+  button.aw-markings-guide-btn:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }

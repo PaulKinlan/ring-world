@@ -4,10 +4,12 @@
 //   main -> render: init, resize, setRing, setQuality, snapshot (input copies)
 //   render -> main: ready, firstFrame, fatal
 import {
+  FRAME_BUDGET_MS,
   INPUT_SNAPSHOT_BYTES,
   isMessage,
   type MainToRender,
   PROTOCOL_VERSION,
+  type Quality,
   type RenderInit,
   type RenderPass,
   type RenderToMain,
@@ -16,9 +18,14 @@ import {
   VIEW_SNAPSHOT_BYTES,
   type WorkerScope,
 } from '@arcward/core';
-import { initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
+import { flushObs, initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
 import { SnapshotReader } from '@arcward/transport';
 import { FRAME_INTERVAL_METRIC, FrameIntervalMeter } from './frame/interval.ts';
+import {
+  type FramePacingChange,
+  FramePacingController,
+  PACING_METRIC_EVENT,
+} from './frame/pacing.ts';
 import { Renderer } from './frame/renderer.ts';
 import { skyLightFill } from './sky/light-compat.ts';
 
@@ -46,6 +53,7 @@ const MAX_EARLY_MESSAGES = 64;
  * that lack a `TerrainPass` (#3153).
  */
 export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
+  if (!Array.isArray(passes)) return;
   let terrain: {
     sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
   } | null = null;
@@ -83,10 +91,108 @@ export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
 
   if (terrain && heroLandmarks) {
     const source = terrain;
-    heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) =>
-      source.sampleResidentHeight(ts0, sOffsetM, uM),
-    );
+    try {
+      heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) =>
+        source.sampleResidentHeight(ts0, sOffsetM, uM),
+      );
+    } catch {
+      // Ignore faulty pass hooks during pass wiring.
+    }
   }
+}
+
+/**
+ * Connects `ResolvePass.setOnTierHeavy` so persistent floor overload (`render.tier-heavy`)
+ * flushes telemetry over the worker's `obs` port immediately instead of waiting up to 1 s (#4573).
+ */
+export function wireResolveTierTelemetry(passes: readonly RenderPass[], onHeavy: () => void): void {
+  if (!Array.isArray(passes) || typeof onHeavy !== 'function') return;
+  for (let i = 0; i < passes.length; i++) {
+    const pass = passes[i];
+    if (pass?.name !== 'resolve') continue;
+    const target = pass as { setOnTierHeavy?: unknown };
+    if (typeof target.setOnTierHeavy !== 'function') continue;
+    try {
+      (target as { setOnTierHeavy(cb: (() => void) | null): void }).setOnTierHeavy(() => {
+        try {
+          onHeavy();
+        } catch {
+          // Isolate telemetry flush failures from the frame loop.
+        }
+      });
+    } catch {
+      // Ignore faulty pass hooks during pass wiring.
+    }
+  }
+}
+
+function safeObsError(err: unknown, meta: Record<string, string>): void {
+  try {
+    obs.error(err, meta);
+  } catch {
+    // Telemetry failures must never interrupt worker execution or teardown.
+  }
+}
+
+function safeObsEvent(name: string, fields: Record<string, unknown>): void {
+  try {
+    obs.event(name, fields);
+  } catch {
+    // Telemetry failures must never interrupt worker execution or frame pacing.
+  }
+}
+
+/** Base 60 fps GPU budget for the given quality setting (`12 ms` hero, `8 ms` laptop). */
+export function baseGpuBudgetForQuality(quality: Quality): number {
+  return quality === 'high' ? FRAME_BUDGET_MS.gpuHero : FRAME_BUDGET_MS.gpu;
+}
+
+export interface ResolvePacingTarget {
+  setGpuBudgetMs(budgetMs: number | null): void;
+  setOnGpuSample(cb: ((gpuMs: number) => void) | null): void;
+}
+
+/**
+ * Connects `ResolvePass` GPU timestamp samples and dynamic-resolution budget updates to the
+ * worker's `FramePacingController` (#4574).
+ */
+export function wireResolvePacing(
+  passes: readonly RenderPass[],
+  pacing: FramePacingController,
+): ResolvePacingTarget | null {
+  if (!Array.isArray(passes) || !pacing) return null;
+  let wired: ResolvePacingTarget | null = null;
+  for (let i = 0; i < passes.length; i++) {
+    const pass = passes[i];
+    if (pass?.name !== 'resolve') continue;
+    const candidate = pass as Partial<ResolvePacingTarget>;
+    if (
+      typeof candidate.setOnGpuSample !== 'function' ||
+      typeof candidate.setGpuBudgetMs !== 'function'
+    ) {
+      continue;
+    }
+    try {
+      candidate.setOnGpuSample((gpuMs) => {
+        pacing.recordGpuSample(gpuMs);
+      });
+      candidate.setGpuBudgetMs(pacing.gpuBudgetMs());
+      wired = candidate as ResolvePacingTarget;
+    } catch {
+      // Ignore faulty pass hooks during pass wiring.
+    }
+  }
+  return wired;
+}
+
+function ownHook<T extends (...args: never[]) => unknown>(
+  hooks: unknown,
+  key: 'onInit' | 'onRing' | 'onPasses',
+): T | undefined {
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return undefined;
+  if (!Object.hasOwn(hooks, key)) return undefined;
+  const candidate = (hooks as Record<string, unknown>)[key];
+  return typeof candidate === 'function' ? (candidate as T) : undefined;
 }
 
 function isCoalescableEarly(m: MainToRender): boolean {
@@ -102,6 +208,10 @@ function isCoalescableEarly(m: MainToRender): boolean {
 
 /** Wires a worker scope to a Renderer. Call once, in the render worker's entry file. */
 export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks = {}): RenderWorker {
+  const onInitHook = ownHook<NonNullable<RenderWorkerHooks['onInit']>>(hooks, 'onInit');
+  const onRingHook = ownHook<NonNullable<RenderWorkerHooks['onRing']>>(hooks, 'onRing');
+  const onPassesHook = ownHook<NonNullable<RenderWorkerHooks['onPasses']>>(hooks, 'onPasses');
+
   let renderer: Renderer | null = null;
   let input: SnapshotReader | null = null;
   let stopViewListen: (() => void) | null = null;
@@ -189,12 +299,24 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   const scheduleFrame = (cb: (t: number) => void): void => {
     if (stopped) return;
     if (typeof scope.requestAnimationFrame === 'function') {
-      pendingUsedTimeout = false;
-      pendingFrameId = scope.requestAnimationFrame(cb);
-    } else {
-      pendingUsedTimeout = true;
-      pendingFrameId = setTimeout(() => cb(performance.now()), 16) as unknown as number;
+      try {
+        pendingUsedTimeout = false;
+        pendingFrameId = scope.requestAnimationFrame(cb);
+        return;
+      } catch {
+        // Fall through to timer scheduling if worker rAF throws.
+      }
     }
+    pendingUsedTimeout = true;
+    const handle: unknown = setTimeout(() => cb(performance.now()), 16);
+    if (
+      handle !== null &&
+      typeof handle === 'object' &&
+      typeof (handle as { unref?: () => void }).unref === 'function'
+    ) {
+      (handle as { unref: () => void }).unref();
+    }
+    pendingFrameId = handle as number;
   };
   const cancelScheduledFrame = (): void => {
     if (pendingFrameId === null) return;
@@ -215,20 +337,55 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   // The time between frames: the frame rate itself, which `render.frame` (CPU time) and
   // the `gpu.*` passes cannot show (#267). Created lazily, after `initObs`.
   let interval: FrameIntervalMeter | null = null;
+  let obsReady = false;
+  let activeQuality: Quality = 'high';
+  let activeResolve: ResolvePacingTarget | null = null;
+  let lastResizeW = Number.NaN;
+  let lastResizeH = Number.NaN;
+  let lastResizeDpr = Number.NaN;
+
+  const emitPacingChange = (change: FramePacingChange): void => {
+    activeResolve?.setGpuBudgetMs(change.gpuBudgetMs);
+    if (!obsReady || stopped) return;
+    safeObsEvent(PACING_METRIC_EVENT, {
+      mode: change.mode,
+      divider: change.divider,
+      refreshMs: Math.round(change.refreshMs * 100) / 100,
+      targetFps: change.targetFps,
+      gpuBudgetMs: Math.round(change.gpuBudgetMs * 100) / 100,
+      frameTimeMs: Math.round(change.frameTimeMs * 100) / 100,
+      reason: change.reason,
+    });
+  };
+
+  const pacing = new FramePacingController({
+    tierGpuBudgetMs: baseGpuBudgetForQuality(activeQuality),
+    onRateChange: emitPacingChange,
+  });
+
+  const syncPacingBudget = (): void => {
+    activeResolve?.setGpuBudgetMs(pacing.gpuBudgetMs(baseGpuBudgetForQuality(activeQuality)));
+  };
 
   const tick = (t: number): void => {
     pendingFrameId = null;
     const r = renderer;
     if (stopped || !r) return;
     const now = Number.isFinite(t) ? t : performance.now();
+    const pacingStep = pacing.beginRaf(now);
+    if (!pacingStep.draw) {
+      if (!stopped) scheduleFrame(tick);
+      return;
+    }
     interval ??= new FrameIntervalMeter(obs.hist(FRAME_INTERVAL_METRIC));
     interval.frame(now);
     try {
       r.frame(now);
     } catch (e) {
-      obs.error(e, { kind: 'render.frame' });
+      safeObsError(e, { kind: 'render.frame' });
     }
     if (stopped || renderer !== r) return;
+    pacing.recordCpuSample(r.stats.lastCpuMs, now);
     if (!firstSent && Number.isFinite(r.firstFrameMs) && r.firstFrameMs >= 0) {
       firstSent = true;
       post({ v: PROTOCOL_VERSION, type: 'firstFrame', ms: Math.round(r.firstFrameMs) });
@@ -241,9 +398,30 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     if (stopped || !r) return;
     try {
       switch (m.type) {
-        case 'resize':
+        case 'resize': {
           r.resize(m.width, m.height, m.dpr);
+          const validResize =
+            Number.isFinite(m.width) &&
+            Number.isFinite(m.height) &&
+            Number.isFinite(m.dpr) &&
+            m.width > 0 &&
+            m.height > 0 &&
+            m.dpr > 0;
+          if (
+            validResize &&
+            (m.width !== lastResizeW || m.height !== lastResizeH || m.dpr !== lastResizeDpr)
+          ) {
+            const hadResize = !Number.isNaN(lastResizeW);
+            lastResizeW = m.width;
+            lastResizeH = m.height;
+            lastResizeDpr = m.dpr;
+            if (hadResize) {
+              pacing.resetRefresh();
+              syncPacingBudget();
+            }
+          }
           break;
+        }
         case 'setRing':
           r.uniforms.artificialRepairs = 0;
           r.setRing(m.spec);
@@ -253,46 +431,54 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         case 'setQuality':
           r.setQuality(m.quality);
+          activeQuality = m.quality;
+          pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality));
+          syncPacingBudget();
+          interval = null;
           break;
         case 'captureFrame':
-          void r
-            .captureOneShot({
-              ...(m.scale !== undefined ? { scale: m.scale } : {}),
-              ...(m.maxDim !== undefined ? { maxDim: m.maxDim } : {}),
-            })
-            .then(
-              ({ width, height, rgba }) => {
-                if (stopped) return;
-                const buf =
-                  rgba.byteOffset === 0 && rgba.byteLength === rgba.buffer.byteLength
-                    ? rgba.buffer
-                    : rgba.slice().buffer;
-                post(
-                  {
-                    v: PROTOCOL_VERSION,
-                    type: 'capturedFrame',
-                    id: m.id,
-                    width,
-                    height,
-                    rgba: buf,
-                  },
-                  [buf],
-                );
-              },
-              (err: unknown) => {
-                if (stopped) return;
-                const error = err instanceof Error ? err.message : String(err);
-                post({
+          void Promise.resolve(
+            r.captureOneShot({
+              ...(typeof m.scale === 'number' && Number.isFinite(m.scale) && m.scale > 0
+                ? { scale: m.scale }
+                : {}),
+              ...(typeof m.maxDim === 'number' && Number.isFinite(m.maxDim) && m.maxDim > 0
+                ? { maxDim: m.maxDim }
+                : {}),
+            }),
+          ).then(
+            ({ width, height, rgba }) => {
+              if (stopped) return;
+              const buf =
+                rgba.byteOffset === 0 && rgba.byteLength === rgba.buffer.byteLength
+                  ? rgba.buffer
+                  : rgba.slice().buffer;
+              post(
+                {
                   v: PROTOCOL_VERSION,
                   type: 'capturedFrame',
                   id: m.id,
-                  width: 0,
-                  height: 0,
-                  rgba: null,
-                  error,
-                });
-              },
-            );
+                  width,
+                  height,
+                  rgba: buf,
+                },
+                [buf],
+              );
+            },
+            (err: unknown) => {
+              if (stopped) return;
+              const error = err instanceof Error ? err.message : String(err);
+              post({
+                v: PROTOCOL_VERSION,
+                type: 'capturedFrame',
+                id: m.id,
+                width: 0,
+                height: 0,
+                rgba: null,
+                error,
+              });
+            },
+          );
           break;
         case 'setShaderDebug':
           r.setShaderDebug(m.mode, m.splitX);
@@ -301,7 +487,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           r.setCraftState(m);
           break;
         case 'probeShaderDebug':
-          void r.probeShaderDebug(m.normX, m.normY).then(
+          void Promise.resolve(r.probeShaderDebug(m.normX, m.normY)).then(
             (probe) => {
               if (!probe || stopped) return;
               post({ v: PROTOCOL_VERSION, type: 'shaderDebugProbe', ...probe });
@@ -318,7 +504,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
       }
     } catch (e) {
-      obs.error(e, { kind: 'render.message', type: m.type });
+      safeObsError(e, { kind: 'render.message', type: m.type });
       if (m.type === 'captureFrame' && !stopped) {
         const error = e instanceof Error ? e.message : String(e);
         post({
@@ -339,27 +525,31 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     try {
       snapshotPort = m.snapshotPort ?? null;
       initObs({ thread: 'render', port: m.obs, dev: import.meta.env.DEV });
+      obsReady = true;
+      activeQuality = m.quality;
+      pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality));
       installWorkerErrorHooks(scope);
       try {
-        hooks.onInit?.(m);
+        onInitHook?.(m);
       } catch (e) {
-        obs.error(e, { kind: 'render.onInit' });
+        safeObsError(e, { kind: 'render.onInit' });
       }
       if (stopped) {
         releaseInitResources();
         return;
       }
-      const flags = new Set(m.flags);
-      const view = new SnapshotReader(asShared(m.snapshots.view), {
+      const flags = new Set(
+        Array.isArray(m.flags) ? m.flags.filter((f): f is string => typeof f === 'string') : [],
+      );
+      const view = new SnapshotReader(asShared(m.snapshots?.view ?? null), {
         name: 'view',
         bytes: VIEW_SNAPSHOT_BYTES,
       });
       stopViewListen = view.listen(m.snapshotPort);
-      input = new SnapshotReader(asShared(m.snapshots.input), {
+      input = new SnapshotReader(asShared(m.snapshots?.input ?? null), {
         name: 'input',
         bytes: INPUT_SNAPSHOT_BYTES,
       });
-      const userOnPasses = hooks.onPasses;
       r = new Renderer({
         canvas: m.canvas,
         flags,
@@ -369,7 +559,13 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
         onPasses: (passes, ring) => {
           wireTerrainGroundSamplers(passes);
-          userOnPasses?.(passes, ring);
+          wireResolveTierTelemetry(passes, () => flushObs());
+          activeResolve = wireResolvePacing(passes, pacing);
+          try {
+            onPassesHook?.(passes, ring);
+          } catch (e) {
+            safeObsError(e, { kind: 'render.onPasses' });
+          }
         },
       });
       // The game's light: star, shadow squares, orbit or artificial light from @arcward/light,
@@ -392,9 +588,24 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       }
       failed = true;
       detachMessageListener();
-      releaseInitResources();
       const reason = e instanceof Error ? e.message : String(e);
-      obs.error(e, { kind: 'render.fatal' });
+      const pendingCaptures = early.filter(
+        (msg): msg is Extract<MainToRender, { type: 'captureFrame' }> =>
+          msg.type === 'captureFrame',
+      );
+      releaseInitResources();
+      safeObsError(e, { kind: 'render.fatal' });
+      for (const cap of pendingCaptures) {
+        post({
+          v: PROTOCOL_VERSION,
+          type: 'capturedFrame',
+          id: cap.id,
+          width: 0,
+          height: 0,
+          rgba: null,
+          error: reason,
+        });
+      }
       post({ v: PROTOCOL_VERSION, type: 'fatal', reason });
       return;
     }
@@ -410,15 +621,16 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
 
   const onMessage = (ev: MessageEvent): void => {
     if (stopped || failed) return;
-    const m = ev.data as unknown;
+    const m = ev?.data as unknown;
     if (!isMessage(m)) return;
     const msg = m as MainToRender;
     if (msg.type === 'setRing') {
       try {
-        hooks.onRing?.(msg.spec);
+        onRingHook?.(msg.spec);
       } catch (e) {
-        obs.error(e, { kind: 'render.onRing' });
+        safeObsError(e, { kind: 'render.onRing' });
       }
+      if (stopped || failed) return;
     }
     if (msg.type === 'init') {
       if (initializing || renderer || running) return;
@@ -440,6 +652,13 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       stopped = true;
       const r = renderer;
       renderer = null;
+      const resolveTarget = activeResolve;
+      activeResolve = null;
+      try {
+        resolveTarget?.setOnGpuSample(null);
+      } catch {
+        // Ignore pass hook teardown errors.
+      }
       cancelScheduledFrame();
       detachMessageListener();
       releaseInitResources();

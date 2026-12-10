@@ -4,6 +4,15 @@ import { computeReconnectDelayMs } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
+  parseBuildingEnclosureActivity,
+  parseCraftFlightEnvelopeActivity,
+  parseDigSalvageYieldActivity,
+  parseFaunaCallActivity,
+  parseSystemSpaceActivity,
+  parseTransitRelayActivity,
+  parseTransitRideActivity,
+} from './activity.ts';
+import {
   attachLivePresence,
   BUILDING_ENCLOSURE_EVENT,
   buildAgentCliJoinCommand,
@@ -17,6 +26,7 @@ import {
   FAUNA_CALL_EVENT,
   formatCoExplorerRoster,
   formatLivePresenceHealth,
+  isSafeRelativeWorldUrl,
   isStrictCliRingKey,
   LIVE_PRESENCE_CSS,
   LIVE_PRESENCE_EVENT,
@@ -33,8 +43,11 @@ import {
   type LivePresenceStatus,
 } from './client.ts';
 import {
+  buildRegionShardWsUrl,
+  buildRingPresenceWsUrl,
   decodePosePacket,
   encodePosePacket,
+  openManagedSocket,
   POSE_PACKET_BYTES,
   type PosePacket,
   posePacketFromJson,
@@ -1395,5 +1408,572 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
       expect(docListeners.get(eventName)?.size ?? 0).toBe(0);
       expect(winListeners.get(eventName)?.size ?? 0).toBe(0);
     }
+  });
+
+  it('hardens /w/ join URLs, standing-still live pose broadcast, socket-constructor fallback, Option B roster strips, and ref-counted teardown (v5)', () => {
+    // 1. Canonical `/w/<ring>/<sector>/<x>,<y>` coordinate preservation + traversal rejection.
+    expect(isSafeRelativeWorldUrl('/w/amber-hollow/kalo/1.5,-2?flags=live-presence')).toBe(true);
+    expect(isSafeRelativeWorldUrl('/r/amber-hollow/kalo')).toBe(true);
+    expect(isSafeRelativeWorldUrl('/w/amber-hollow/../etc/passwd')).toBe(false);
+    expect(isSafeRelativeWorldUrl('/w/amber-hollow/a/b/c')).toBe(false);
+    expect(isSafeRelativeWorldUrl('//evil.example/w/amber-hollow')).toBe(false);
+
+    const toggleToSolo = buildWorldModeToggleUrl({
+      targetMode: 'solo',
+      pathname: '/w/amber-hollow/kalo/1.5,-2',
+      search: '?gen=volcanic-caldera-v1&flags=live-presence,shared-world&t=12.5',
+      hash: '#look=0.2,-0.1',
+    });
+    expect(toggleToSolo).toBe(
+      '/r/amber-hollow/kalo/1.5,-2?gen=volcanic-caldera-v1&flags=live-presence%2Cshared-world&t=12.5#look=0.2,-0.1',
+    );
+
+    const toggleToShared = buildWorldModeToggleUrl({
+      targetMode: 'shared',
+      pathname: '/r/amber-hollow/kalo/1.5,-2',
+      search: '?gen=volcanic-caldera-v1',
+    });
+    expect(toggleToShared).toBe(
+      '/w/amber-hollow/kalo/1.5,-2?gen=volcanic-caldera-v1&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+
+    const inviteUrl = buildSharedWorldInviteUrl({
+      origin: 'https://arcward.app',
+      pathname: '/w/amber-hollow/kalo/1.5,-2',
+      search: '?gen=volcanic-caldera-v1',
+    });
+    expect(inviteUrl).toBe(
+      'https://arcward.app/w/amber-hollow/kalo/1.5,-2?gen=volcanic-caldera-v1&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+
+    // Canonical signed decimal coordinates (negative x and negative x,y) must also preserve cleanly.
+    const negXShared = buildWorldModeToggleUrl({
+      targetMode: 'shared',
+      pathname: '/r/delvor-furraszen/ba-bil/-2.5,1',
+      search: '?t=0.38',
+    });
+    expect(negXShared).toBe(
+      '/w/delvor-furraszen/ba-bil/-2.5,1?t=0.38&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+    const negXYInvite = buildSharedWorldInviteUrl({
+      origin: 'https://arcward.app',
+      pathname: '/w/kulnon-berosrus/ba-bil/-127.501,-11.763',
+      search: '',
+    });
+    expect(negXYInvite).toBe(
+      'https://arcward.app/w/kulnon-berosrus/ba-bil/-127.501,-11.763?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+    expect(
+      buildSharedWorldInviteUrl({
+        origin: 'https://arcward.app',
+        pathname: '/w/amber-hollow/--flag-inject',
+        search: '',
+      }),
+    ).toBe(
+      'https://arcward.app/w/amber-hollow?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+
+    // Path traversal segments in pathname are stripped cleanly instead of leaking into invite links.
+    const traversalInvite = buildSharedWorldInviteUrl({
+      origin: 'https://arcward.app',
+      pathname: '/w/amber-hollow/../admin',
+      search: '',
+    });
+    expect(traversalInvite).toBe(
+      'https://arcward.app/w/amber-hollow?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+
+    // 2. Defaulted `oneill-banded-v1` (omitted `bands`) emits canonical 3L+3W `--ends caps --bands 6 --avoid-windows`.
+    const defaultedOneillCli = buildAgentCliJoinCommand({
+      origin: 'https://arcward.app',
+      ringName: 'island-three',
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+    });
+    expect(defaultedOneillCli).toContain('--ends caps --bands 6 --avoid-windows');
+
+    // 3. Standing-still host going `'public'` immediately broadcasts a 44-byte pose packet,
+    // preserves `'public'` across shard reconnects, immediately re-broadcasts on reconnect,
+    // and catches synchronous socket-constructor throws without uncaught errors.
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const sockets: MockWebSocket[] = [];
+    let now = 40_000;
+    let failSocketCtor = false;
+
+    const client = createLivePresenceClient({
+      ringKey: ringKey(spec),
+      circumferenceM: spec.circumferenceM,
+      sharedMode: true,
+      origin: 'https://arcward.app',
+      localEntityId: 77,
+      reconnectBackoff: { baseMs: 1_000, maxMs: 4_000, jitterFraction: 0 },
+      nowMs: () => now,
+      createSocket: (url) => {
+        if (failSocketCtor) {
+          throw new Error('simulated offline WebSocket constructor error');
+        }
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const stillSample = { pos: { ts0: 16, s: 0, u: 1024, h: 10 }, yaw: 0.4, pitch: -0.1 };
+    client.tick(stillSample);
+    const presenceWs = sockets.find((s) => s.url.includes('/presence/ws')) as MockWebSocket;
+    const shardWs1 = sockets.find((s) => s.url.includes('/shard/')) as MockWebSocket;
+    presenceWs.open();
+    shardWs1.open();
+
+    // Advance 15 s without moving -> idling=true while still stealth (0 packets sent).
+    now += 15_000;
+    client.tick(stillSample);
+    expect(client.status().visibility).toBe('stealth');
+    expect(shardWs1.sentBinary).toHaveLength(0);
+
+    // Clicking "Live" (`setVisibility('public')`) while standing still must transmit immediately.
+    client.setVisibility('public');
+    client.tick(stillSample);
+    expect(client.status().visibility).toBe('public');
+    expect(shardWs1.sentBinary).toHaveLength(1);
+    expect(shardWs1.sentBinary[0]?.byteLength).toBe(POSE_PACKET_BYTES);
+    expect(decodePosePacket(shardWs1.sentBinary[0] as Uint8Array)?.entityId).toBe(77);
+
+    // Drop shard socket while standing still -> preserves `'public'`, catches ctor error cleanly,
+    // then reconnects on next backoff tick and immediately re-broadcasts standing-still pose.
+    shardWs1.simulateDisconnect();
+    expect(client.status().visibility).toBe('public');
+    expect(client.status().reconnecting).toBe(true);
+
+    failSocketCtor = true;
+    now += 1_000;
+    expect(() => client.tick(stillSample)).not.toThrow();
+    expect(client.status().visibility).toBe('public');
+    expect(client.status().reconnecting).toBe(true);
+
+    failSocketCtor = false;
+    now += 2_000;
+    client.tick(stillSample);
+    const shardWs2 = sockets.at(-1) as MockWebSocket;
+    expect(shardWs2).not.toBe(shardWs1);
+    expect(shardWs2.url).toContain('/shard/');
+    shardWs2.open();
+    client.tick(stillSample);
+    expect(client.status().visibility).toBe('public');
+    expect(shardWs2.sentBinary).toHaveLength(1);
+    expect(shardWs2.sentBinary[0]?.byteLength).toBe(POSE_PACKET_BYTES);
+
+    client.stop();
+
+    // 4. Option B `3L+3W` strip classification on `formatCoExplorerRoster`.
+    const oneillSpec = {
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+    };
+    const roster = formatCoExplorerRoster(
+      [
+        {
+          entityId: 10,
+          actorKind: 'human',
+          mode: 'walk',
+          emote: 'none',
+          rs: 0,
+          ru: 0,
+          pos: { ts0: 0, s: 1_000, u: 0, h: 5 },
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          lastSeenMs: 9_800,
+        },
+        {
+          entityId: 20,
+          actorKind: 'agent',
+          mode: 'fly',
+          emote: 'none',
+          rs: 0,
+          ru: 0,
+          pos: { ts0: 0, s: 4_500, u: 0, h: 40 },
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          lastSeenMs: 9_900,
+        },
+      ],
+      { ts0: 0, s: 1_000, u: 0, h: 5 },
+      20_480,
+      10_000,
+      oneillSpec,
+    );
+    expect(roster[0]?.stripSurface).toBe('land-strip');
+    expect(roster[0]?.onOptionBWindow).toBe(false);
+    expect(roster[1]?.stripSurface).toBe('window-strip');
+    expect(roster[1]?.onOptionBWindow).toBe(true);
+  });
+
+  it('closes prototype-key activity leaks, pose JSON coercion/i32/UTF-8 WS caps, Option B NaN bands, health NaN leaks, and peer map bounds (v6)', () => {
+    // 1. Prototype-key safety & C0/DEL control stripping in activity parsers.
+    expect(parseTransitRideActivity({ active: true, ride: { phase: 'toString' } }, 100)).toBeNull();
+    expect(
+      parseTransitRideActivity({ active: true, ride: { phase: 'constructor' } }, 100),
+    ).toBeNull();
+    const digProto = parseDigSalvageYieldActivity(
+      { active: true, excavatedVolumeM3: 1.5, stratum: 'toString' },
+      100,
+    );
+    expect(digProto?.detail).toBe('tostring · 1.5 m3');
+    expect(digProto?.detail).not.toContain('function');
+    const digCtrl = parseDigSalvageYieldActivity(
+      { active: true, excavatedVolumeM3: 2.0, stratum: 'soil\u001b[31m\u0000' },
+      100,
+    );
+    expect(
+      Array.from(digCtrl?.detail ?? '').some((ch) => {
+        const code = ch.charCodeAt(0);
+        return code < 0x20 || code === 0x7f;
+      }),
+    ).toBe(false);
+
+    // 2. Wire codec hardening: nullish guards, strict JSON numeric types (no ''/null/false coercion),
+    // array rejection, signed int32 rs/ru bounds, and true UTF-8 byte cap on managed WebSockets.
+    expect(() => encodePosePacket(null as unknown as PosePacket)).toThrow(RangeError);
+    expect(decodePosePacket(null as unknown as Uint8Array)).toBeNull();
+    expect(posePacketFromJson([])).toBeNull();
+    expect(
+      posePacketFromJson({
+        actorKind: 'human',
+        mode: 'walk',
+        entityId: '',
+        sRegionM: '',
+        uRegionM: '',
+        h: '',
+      }),
+    ).toBeNull();
+    expect(
+      posePacketFromJson({
+        actorKind: 'human',
+        mode: 'walk',
+        entityId: 5,
+        rs: 0x80000000,
+        ru: 0,
+        sRegionM: 10,
+        uRegionM: 10,
+        h: 2,
+      }),
+    ).toBeNull();
+    expect(
+      posePacketFromJson(
+        Object.create({
+          actorKind: 'human',
+          mode: 'walk',
+          entityId: 5,
+          sRegionM: 10,
+          uRegionM: 10,
+          h: 2,
+        }),
+      ),
+    ).toBeNull();
+
+    // Multibyte UTF-8 frame (>64 KiB UTF-8 bytes despite <64k UTF-16 chars) dropped on both send & recv.
+    const ws = new MockWebSocket('wss://arcward.app/_/w/test/presence/ws');
+    const receivedJson: unknown[] = [];
+    const managed = openManagedSocket('wss://arcward.app/_/w/test/presence/ws', () => ws, {
+      onJson: (m) => receivedJson.push(m),
+    });
+    ws.open();
+    managed.sendJson({ pad: '€'.repeat(25_000) });
+    expect(ws.sentText).toHaveLength(0);
+    ws.receiveJson({ pad: '€'.repeat(25_000) });
+    expect(receivedJson).toHaveLength(0);
+    managed.close();
+
+    // 3. Option B non-finite bands -> 3L+3W default, non-string URL safety, and bearing/overflow guards.
+    expect(
+      resolvePresenceOptionBPairCount({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(isSafeRelativeWorldUrl(null as unknown as string)).toBe(false);
+    const extremeRoster = formatCoExplorerRoster(
+      [
+        {
+          entityId: 3,
+          actorKind: 'human',
+          mode: 'walk',
+          emote: 'none',
+          rs: 0,
+          ru: 0,
+          pos: { ts0: 1e308, s: 10, u: 0, h: 0 },
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          lastSeenMs: 9_900,
+        },
+      ],
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      0,
+      10_000,
+    );
+    expect(Number.isFinite(extremeRoster[0]?.distanceM)).toBe(true);
+    expect(extremeRoster[0]?.bearingDeg).toBeGreaterThanOrEqual(0);
+    expect(extremeRoster[0]?.bearingDeg).toBeLessThan(360);
+
+    // 4. Health formatter never leaks NaN into aria-live HUD text or title.
+    const nanHealth = formatLivePresenceHealth({
+      sharedMode: true,
+      presenceConnected: true,
+      connectedShards: 1,
+      reconnecting: false,
+      reconnectInMs: null,
+      reconnectAttempt: Number.NaN,
+      linkQuality: {
+        state: 'excellent',
+        rttMs: Number.NaN,
+        minRttMs: 0,
+        maxRttMs: 0,
+        jitterMs: Number.NaN,
+        packetLossPct: Number.NaN,
+        sampleCount: 3,
+        windowSamples: 3,
+        consecutiveTimeouts: Number.NaN,
+      },
+    });
+    expect(nanHealth.text).toBe('Excellent');
+    expect(nanHealth.text).not.toContain('NaN');
+    expect(nanHealth.title).not.toContain('NaN');
+
+    const nanRecon = formatLivePresenceHealth({
+      sharedMode: true,
+      presenceConnected: false,
+      connectedShards: 0,
+      reconnecting: true,
+      reconnectInMs: 1_500,
+      reconnectAttempt: Number.NaN,
+      linkQuality: {
+        state: 'offline',
+        rttMs: 0,
+        minRttMs: 0,
+        maxRttMs: 0,
+        jitterMs: 0,
+        packetLossPct: 0,
+        sampleCount: 0,
+        windowSamples: 0,
+        consecutiveTimeouts: 0,
+      },
+    });
+    expect(nanRecon.title).toBe('Reconnecting (attempt 1)');
+
+    // 5. Client bounds remotePeers at 256, clamps summary counts, ignores bogus pong RTTs, and isolates throwing readSample / bad simTick.
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const sockets: MockWebSocket[] = [];
+    let now = 50_000;
+    const client = createLivePresenceClient({
+      ringKey: ringKey(spec),
+      circumferenceM: spec.circumferenceM,
+      sharedMode: true,
+      origin: 'https://arcward.app',
+      localEntityId: 1,
+      initialVisibility: 'public',
+      nowMs: () => now,
+      readSample: () => {
+        throw new Error('sample boom');
+      },
+      createSocket: (url) => {
+        const s = new MockWebSocket(url);
+        sockets.push(s);
+        return s;
+      },
+    });
+    expect(() => client.tick()).not.toThrow();
+    client.tick({ pos: { ts0: 0, s: 100, u: 0, h: 2 }, yaw: 0, pitch: 0, simTick: Number.NaN });
+    const presenceWs = sockets.find((s) => s.url.includes('/presence/ws')) as MockWebSocket;
+    const shardWs = sockets.find((s) => s.url.includes('/shard/')) as MockWebSocket;
+    presenceWs.open();
+    shardWs.open();
+    // Extreme simTick / out-of-range h never throws inside tick().
+    expect(() =>
+      client.tick({ pos: { ts0: 0, s: 120, u: 0, h: 1e40 }, yaw: 0, pitch: 0, simTick: -5 }),
+    ).not.toThrow();
+    // Bogus pong timestamp (-1e15) must not poison linkQuality RTT; huge summary counts clamped <= 1_000_000.
+    shardWs.receiveJson({ type: 'pong', ts: -1e15 });
+    expect(client.status().linkQuality.sampleCount).toBe(0);
+    presenceWs.receiveJson({ type: 'summary', humanCount: 99_999_999, agentCount: 88_888_888 });
+    expect(client.status().ringHumans).toBe(1_000_000);
+    expect(client.status().ringAgents).toBe(1_000_000);
+    // Flood 300 distinct remote peer entityIds -> bounded at 256 internal peers.
+    for (let id = 2; id <= 301; id++) {
+      now += 1;
+      shardWs.receiveBinary(
+        encodePosePacket({
+          actorKind: 'human',
+          mode: 'walk',
+          emote: 'none',
+          entityId: id,
+          simTick: id,
+          rs: 0,
+          ru: 0,
+          sRegionM: 10,
+          uRegionM: 10,
+          h: 2,
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+        }),
+      );
+    }
+    expect(client.status().nearbyHumans).toBeLessThanOrEqual(256);
+    client.stop();
+  });
+
+  it('hardens prototype-inherited activity/health payloads, C1 controls, NaN strip ts0, WS scheme validation, extreme ringPosToRegionLocal, composedPath hotkeys & copyText rejections', async () => {
+    // 1. Prototype-inherited payloads ignored across health & all activity parsers.
+    const inheritedHealth = Object.create({
+      sharedMode: true,
+      presenceConnected: true,
+      connectedShards: 1,
+      linkQuality: { state: 'excellent', rttMs: 12, sampleCount: 3 },
+    });
+    expect(formatLivePresenceHealth(inheritedHealth).text).toBe('');
+    const bogusStateHealth = formatLivePresenceHealth({
+      sharedMode: true,
+      presenceConnected: true,
+      connectedShards: 1,
+      reconnecting: false,
+      reconnectInMs: null,
+      reconnectAttempt: 0,
+      linkQuality: {
+        state: 'injected' as unknown as 'offline',
+        rttMs: 10,
+        minRttMs: 10,
+        maxRttMs: 10,
+        jitterMs: 1,
+        packetLossPct: 0,
+        sampleCount: 1,
+        windowSamples: 1,
+        consecutiveTimeouts: 0,
+      },
+    });
+    expect(bogusStateHealth.tone).toBe('offline');
+    expect(bogusStateHealth.title).not.toContain('injected');
+
+    expect(parseBuildingEnclosureActivity(Object.create({ enclosed: true }), 100)).toBeNull();
+    expect(parseFaunaCallActivity(Object.create({ species: 'Strider' }), 100)?.detail).toBe(
+      'Nearby fauna call',
+    );
+    expect(parseTransitRelayActivity(Object.create({ hubName: 'North' }), 100)?.detail).toBe(
+      'Relay online',
+    );
+    expect(
+      parseCraftFlightEnvelopeActivity(Object.create({ regime: 'exosphere-rcs' }), 100),
+    ).toBeNull();
+    expect(parseSystemSpaceActivity(Object.create({ active: true }), 100)).toBeNull();
+    // Negative yields cannot cancel or fabricate positive excavation activity; C1 controls stripped.
+    expect(
+      parseDigSalvageYieldActivity({ soil: -5, calcite: -2, excavatedVolumeM3: -1 }, 100),
+    ).toBeNull();
+    const cleanedFauna = parseFaunaCallActivity({ species: 'Ridge\u0085Call\u009bTest' }, 100);
+    expect(cleanedFauna?.detail).toBe('Ridge Call Test');
+
+    // 2. NaN pos.ts0 in classifyPresenceOneillStrip never produces "NaN" strip labels.
+    const oneillSpec = { ends: 'caps' as const, bands: 6, circumferenceM: 20_480 };
+    const nanStrip = classifyPresenceOneillStrip(
+      { ts0: Number.NaN, s: 100, u: 0, h: 0 },
+      oneillSpec,
+    );
+    expect(Number.isFinite(nanStrip.stripIndex)).toBe(true);
+    expect(nanStrip.badgeLabel).not.toContain('NaN');
+
+    // 3. C1 controls rejected in relative world URLs & javascript: origins blocked in WS URLs.
+    expect(isSafeRelativeWorldUrl('/w/amber-hollow?x=1\u0085')).toBe(false);
+    expect(
+      buildSharedWorldInviteUrl({ origin: 'http://evil..com', pathname: '/w/amber-hollow' }),
+    ).toBe(
+      'https://arcward.app/w/amber-hollow?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+    expect(buildRegionShardWsUrl('javascript:alert(1)', 'amber-hollow', { rs: 0, ru: 0 })).toBe(
+      'wss://arcward.app/_/w/amber-hollow/shard/0/0/ws',
+    );
+    expect(buildRingPresenceWsUrl('data:text/html,x', 'amber-hollow')).toBe(
+      'wss://arcward.app/_/w/amber-hollow/presence/ws',
+    );
+
+    // 4. Extreme ts0=1e305 & s=1e308 wrap cleanly in ringPosToRegionLocal without NaN/Infinity.
+    const extremeLocal = ringPosToRegionLocal({ ts0: 1e305, s: 1e308, u: 120, h: 5 }, 20_480);
+    expect(Number.isFinite(extremeLocal.rs)).toBe(true);
+    expect(Number.isFinite(extremeLocal.sRegionM)).toBe(true);
+
+    // 5. shouldToggleLivePresencePill walks full composedPath and respects .aw-clean / aria-modal.
+    expect(
+      shouldToggleLivePresencePill(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyP',
+          composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }],
+        } as unknown as KeyboardEvent,
+        null,
+      ),
+    ).toBe(false);
+    expect(
+      shouldToggleLivePresencePill(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyP',
+        } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: (sel: string) => (sel === '.aw-clean' ? ({} as Element) : null),
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(false);
+
+    // 6. Null opts in createLivePresenceClient and throwing readLiveView fallback in attachLivePresence.
+    const nullClient = createLivePresenceClient(
+      null as unknown as Parameters<typeof createLivePresenceClient>[0],
+    );
+    expect(nullClient.status().sharedMode).toBe(false);
+    nullClient.stop();
+
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const ctrl = attachLivePresence(
+      {
+        spec,
+        readLiveView: () => {
+          throw new Error('live boom');
+        },
+        readCurrentView: () => ({
+          pos: { ts0: 0, s: 50, u: 0, h: 5 },
+          look: [0, 0] as [number, number],
+        }),
+        onRingChange: () => () => {},
+      } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+      {
+        pathname: '/r/amber-hollow',
+        doc: null,
+        win: null,
+        manualTickOnly: true,
+        copyText: () => Promise.reject(new Error('clipboard blocked')),
+      },
+    );
+    expect(ctrl.getStripClassification().surface).toBe('open-ring');
+    expect(LIVE_PRESENCE_CSS).toContain('100dvw');
+    expect(LIVE_PRESENCE_CSS).toContain('100dvh');
+    ctrl.stop();
   });
 });

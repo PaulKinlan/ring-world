@@ -14,12 +14,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createStarshipDocksPass, {
   buildStarshipDocksShaderWgsl,
   flag,
@@ -181,7 +182,7 @@ describe('StarshipDocksPass (WebGPU, ?flags=starship-docks)', () => {
   it('renders glowing octagonal pads & animated approach funnels in 1 coalesced draw with 0-px reducedMotion freeze, underground skip & O’Neill support', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'starship-docks', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'starship-docks')).toBe(false);
     expect(
       enabledPasses(all, new Set([STARSHIP_DOCKS_FLAG])).some((e) => e.id === 'starship-docks'),
@@ -467,6 +468,7 @@ describe('StarshipDocksPass (WebGPU, ?flags=starship-docks)', () => {
         }
 
         await device.queue.onSubmittedWorkDone();
+        expect(pass.usingF16).toBe(hasF16);
         expect(pass.stats.lastVisibleCount).toBeGreaterThanOrEqual(2);
         if (samplesMs.length > 0) {
           samplesMs.sort((a, b) => a - b);

@@ -16,6 +16,7 @@ import {
 } from '@arcward/light';
 import { airDensityAt, craftAirThicknessM, safeGravityG } from '../craft/physics.ts';
 import { EARTH_SCALE_HEIGHT_M } from '../craft/tuning.ts';
+import { isTerminatorRingVacuumOrWrecked, isTerminatorWindowStripS } from './option-b.ts';
 import {
   DEFAULT_TERMINATOR_WEATHER_TUNING,
   type TerminatorMicroclimateOptions,
@@ -157,6 +158,7 @@ export function evaluateTerminatorMicroclimateIntoTs(
   if (
     !isValidRingGeom(spec) ||
     !hasValidLightConfig(spec.light) ||
+    isTerminatorRingVacuumOrWrecked(spec) ||
     !Number.isFinite(absS) ||
     !Number.isFinite(u) ||
     !Number.isFinite(heightM) ||
@@ -380,6 +382,14 @@ export function evaluateTerminatorMicroclimateIntoTs(
   );
   target.audioGustLevel = clamp01(target.gustMps / Math.max(1e-3, refGustMps));
 
+  // Recessed O'Neill Option B glass bays have no vegetated ground for surface mist or dew glint
+  // (interior cylinder air density, phase, and terminator gusts remain physically intact).
+  if (isTerminatorWindowStripS(spec, wrappedAbsS)) {
+    target.mistDensity = 0;
+    target.mistHeightM = 0;
+    target.dewGlint = 0;
+  }
+
   return target;
 }
 
@@ -402,7 +412,16 @@ export function evaluateTerminatorMicroclimateInto(
   out: TerminatorMicroclimateSample = createTerminatorMicroclimateSample(),
 ): TerminatorMicroclimateSample {
   const target = out && typeof out === 'object' ? out : createTerminatorMicroclimateSample();
+  if (isTerminatorRingVacuumOrWrecked(spec)) {
+    resetSample(target);
+    return target;
+  }
   if (evaluateTerminatorMicroclimateWasmInto(spec, absS, u, heightM, aglM, timeS, opts, target)) {
+    if (isTerminatorWindowStripS(spec, absS)) {
+      target.mistDensity = 0;
+      target.mistHeightM = 0;
+      target.dewGlint = 0;
+    }
     return target;
   }
   return evaluateTerminatorMicroclimateIntoTs(spec, absS, u, heightM, aglM, timeS, opts, target);

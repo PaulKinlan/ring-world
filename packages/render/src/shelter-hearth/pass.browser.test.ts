@@ -2,11 +2,18 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
-import { createShelterHearthPass, flag, SHELTER_HEARTH_PASS_ORDER } from './pass.ts';
+import * as localPassModule from './pass.ts';
+import {
+  createShelterHearthPass,
+  flag,
+  SHELTER_HEARTH_PASS_ORDER,
+  SHELTER_HEARTH_SHADER_F16_WGSL,
+  SHELTER_HEARTH_SHADER_WGSL,
+} from './pass.ts';
 import {
   SHELTER_HEARTH_MAX_AGL_M,
   type ShelterHearthHeightSampler,
@@ -84,7 +91,7 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
   });
 
   it('renders warm hearth embers, rising smoke & night beacon on Metal 3, freezes exact 0-byte under reducedMotion, enforces vacuum honesty, Option B exclusion, wrecked/high-alt skips & reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'shelter-hearth', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'shelter-hearth')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'shelter-hearth')).toBe(true);
     expect(SHELTER_HEARTH_PASS_ORDER).toBe(PASS_ORDER.clouds + 1);
@@ -104,6 +111,11 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
       bands: 6,
     };
     const oneillRing3: RingSpec = { ...oneillRing6, bands: 3 };
+    const oneillRingDefaulted: RingSpec = {
+      ...oneillRing6,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
 
     const view = new FakeView();
     view.set(
@@ -179,6 +191,8 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
     const rm0 = await captureFrame(r);
     view.set({ timeS: 70.0 }, true);
     const rm1 = await captureFrame(r);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
+    expect(pass.usingF16).toBe(pass.lastUsedF16);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
     pass.setReducedMotion(false);
 
@@ -194,9 +208,9 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
     expect(vacTotal.lit).toBeGreaterThan(80);
     expect(vacTotal.r).toBeGreaterThan(vacTotal.b * 1.4);
 
-    // 4. O'Neill Option B Window Strip (even 6 & odd 3) skips with 0 draws & 0 pixels; Land Strip renders cleanly.
+    // 4. O'Neill Option B Window Strip (even 6, odd 3 & defaulted omitted bands on oneill-banded-v1) skips with 0 draws & 0 pixels; Land Strip renders cleanly.
     const circ = oneillRing6.circumferenceM;
-    for (const oneill of [oneillRing6, oneillRing3]) {
+    for (const oneill of [oneillRing6, oneillRing3, oneillRingDefaulted]) {
       r.setRing(oneill);
       const winS = circ * (3 / 12);
       view.set({ s: winS - 34, u: 0, h: 18, timeS: 10.0 }, true);
@@ -232,6 +246,27 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
 
     const validationErr = await device?.popErrorScope();
     expect(validationErr).toBeNull();
+
+    // Verify both pure-f32 and conditional shader-f16 WGSL compile cleanly with 0 errors.
+    const ad32 = await navigator.gpu.requestAdapter();
+    expect(ad32).not.toBeNull();
+    if (ad32) {
+      const dev32 = await ad32.requestDevice();
+      const mod32 = dev32.createShaderModule({ code: SHELTER_HEARTH_SHADER_WGSL });
+      const info32 = await mod32.getCompilationInfo();
+      expect(info32.messages.filter((m) => m.type === 'error')).toEqual([]);
+      dev32.destroy();
+    }
+    if (ad32?.features.has('shader-f16')) {
+      const ad16 = await navigator.gpu.requestAdapter();
+      if (ad16?.features.has('shader-f16')) {
+        const dev16 = await ad16.requestDevice({ requiredFeatures: ['shader-f16'] });
+        const mod16 = dev16.createShaderModule({ code: SHELTER_HEARTH_SHADER_F16_WGSL });
+        const info16 = await mod16.getCompilationInfo();
+        expect(info16.messages.filter((m) => m.type === 'error')).toEqual([]);
+        dev16.destroy();
+      }
+    }
 
     // 6. Reversed-Z foreground occlusion (depth = 0.5) guarantees exact 0-pixel bleed.
     view.set({ s: 1000, u: 0, h: 18, pitch: 0.05, timeS: 10.0 }, true);

@@ -12,7 +12,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { writeSkyCameraUniforms } from '../sky/geometry.ts';
 import {
@@ -30,8 +30,29 @@ export const flag = 'sky-living-artefact-signals';
 /** Runs immediately after `SkyDelightersPass` (265) and before `scene-copy` (270). */
 export const SKY_LIVING_ARTEFACT_PASS_ORDER = SKY_DELIGHTERS_PASS_ORDER + 1;
 
-/** Full composed WGSL source for the living-artefact sky signals pass. */
-export const SKY_LIVING_ARTEFACT_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${signalsBodyWgsl}`;
+/** Hue-preserving HDR ceiling enforced in `signals.wgsl` (`clampSignalHdr`). */
+export const SKY_LIVING_ARTEFACT_HDR_CAP = 6.0;
+
+// Safe numeric WebGPU bitflags so Node unit tests run cleanly without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+
+const SIG_F32_ALIASES = 'alias sigf16 = f32;\nalias sigvec3 = vec3<f32>;';
+const SIG_F16_ALIASES = 'enable f16;\nalias sigf16 = f16;\nalias sigvec3 = vec3<f16>;';
+
+/** Composes WGSL for `SkyLivingArtefactPass`, enabling `shader-f16` bounded color scaling when supported. */
+export function composeSkyLivingArtefactWgsl(useF16: boolean): string {
+  const aliases = useF16 ? SIG_F16_ALIASES : SIG_F32_ALIASES;
+  return `${aliases}\n${FRAME_UNIFORMS_WGSL}\n${signalsBodyWgsl}`;
+}
+
+/** Full composed `f32` WGSL source for the living-artefact sky signals pass. */
+export const SKY_LIVING_ARTEFACT_SHADER_WGSL = composeSkyLivingArtefactWgsl(false);
+
+/** Full composed `shader-f16` WGSL source for hardware `shader-f16` devices. */
+export const SKY_LIVING_ARTEFACT_SHADER_F16_WGSL = composeSkyLivingArtefactWgsl(true);
 
 const HEADER_VEC4S = 2;
 const QUAD_VEC4S = 5;
@@ -78,6 +99,11 @@ export interface SkyLivingArtefactDebugOverride {
   readonly condition?: Condition;
 }
 
+export interface SkyLivingArtefactPassOptions {
+  /** Freezes all temporal signal modulation (`motionTimeS = 0`) for WCAG reduced-motion parity. */
+  readonly reducedMotion?: boolean;
+}
+
 export class SkyLivingArtefactPass implements RenderPass {
   readonly name = 'sky-living-artefact';
   readonly order = SKY_LIVING_ARTEFACT_PASS_ORDER;
@@ -94,11 +120,15 @@ export class SkyLivingArtefactPass implements RenderPass {
   #ring: RingSpec | null = null;
   #override: SkyLivingArtefactDebugOverride | null = null;
   #destroyed = false;
+  #usingF16 = false;
+  #reducedMotion: boolean;
 
   // 16-slot pipeline specialization cache keyed by 4-bit active signal kind mask (bit 0..3).
   // Slot 15 holds the full unspecialized fallback pipeline compiled in `init()`.
   readonly #specPipes = new Array<GPURenderPipeline | null>(16).fill(null);
   readonly #specPending = new Array<boolean>(16).fill(false);
+  readonly #specPromises = new Set<Promise<void>>();
+  #destroyWaiter: { promise: Promise<void>; resolve: () => void } | null = null;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #skyCamScratch = new Float32Array(16);
@@ -123,6 +153,46 @@ export class SkyLivingArtefactPass implements RenderPass {
   /** Last frame's encoded draw count (`0` on pristine rings, off-frustum, or invalid state). */
   lastDrawCalls = 0;
 
+  constructor(options: SkyLivingArtefactPassOptions = {}) {
+    this.#reducedMotion = Boolean(options.reducedMotion);
+  }
+
+  /** True when the active pipeline was compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when temporal signal modulation is frozen (`motionTimeS = 0`) for WCAG reduced-motion. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Sets WCAG reduced-motion freeze state. */
+  setReducedMotion(enabled: boolean): void {
+    this.#reducedMotion = Boolean(enabled);
+  }
+
+  /** Number of in-flight async specialized `SIG_KIND_MASK` pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#specPromises.size;
+  }
+
+  /** Awaits any in-flight async specialized pipeline compilations (cancels cleanly on `destroy()`). */
+  async waitForPendingPipelines(): Promise<void> {
+    if (this.#destroyed || this.#specPromises.size === 0) return;
+    if (!this.#destroyWaiter) {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => {
+        resolve = r;
+      });
+      this.#destroyWaiter = { promise, resolve };
+    }
+    const cancel = this.#destroyWaiter.promise;
+    while (!this.#destroyed && this.#specPromises.size > 0) {
+      await Promise.race([Promise.allSettled(Array.from(this.#specPromises)), cancel]);
+    }
+  }
+
   /** Sets optional test/workbench overrides (`null` clears). */
   setDebugOverride(override: SkyLivingArtefactDebugOverride | null): void {
     this.#override = override;
@@ -133,24 +203,25 @@ export class SkyLivingArtefactPass implements RenderPass {
     const token = ++this.#initToken;
     this.#destroyed = false;
     this.#ring = ring;
+    const useF16 = Boolean(device.features?.has?.('shader-f16'));
 
     let buffer: GPUBuffer | null = null;
     try {
       const module = device.createShaderModule({
         label: 'sky-living-artefact',
-        code: SKY_LIVING_ARTEFACT_SHADER_WGSL,
+        code: composeSkyLivingArtefactWgsl(useF16),
       });
       const layout = device.createBindGroupLayout({
         label: 'sky-living-artefact',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
         ],
@@ -169,7 +240,7 @@ export class SkyLivingArtefactPass implements RenderPass {
       buffer = device.createBuffer({
         label: 'sky-living-artefact-uniforms',
         size: UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       this.#device = device;
@@ -180,6 +251,7 @@ export class SkyLivingArtefactPass implements RenderPass {
       this.#specPipes[SIGNAL_FULL_KIND_MASK] = pipeline;
       this.#specPending[SIGNAL_FULL_KIND_MASK] = false;
       this.#paramsBuffer = buffer;
+      this.#usingF16 = useF16;
     } catch (err) {
       safeDestroy(buffer);
       if (this.#initToken === token) {
@@ -240,18 +312,23 @@ export class SkyLivingArtefactPass implements RenderPass {
         return;
       }
       if (pending && typeof pending.then === 'function') {
-        void pending.then(
-          (specialized) => {
-            if (this.#destroyed || this.#initToken !== token) return;
-            this.#specPipes[kindMask] = specialized;
-            this.#specPending[kindMask] = false;
-          },
-          () => {
-            if (this.#destroyed || this.#initToken !== token) return;
-            // Allow future retry if async specialization rejects transiently; keep using fallback.
-            this.#specPending[kindMask] = false;
-          },
-        );
+        const tracked = pending
+          .then(
+            (specialized) => {
+              if (this.#destroyed || this.#initToken !== token) return;
+              this.#specPipes[kindMask] = specialized;
+              this.#specPending[kindMask] = false;
+            },
+            () => {
+              if (this.#destroyed || this.#initToken !== token) return;
+              // Allow future retry if async specialization rejects transiently; keep using fallback.
+              this.#specPending[kindMask] = false;
+            },
+          )
+          .finally(() => {
+            this.#specPromises.delete(tracked);
+          });
+        this.#specPromises.add(tracked);
         return;
       }
     }
@@ -369,13 +446,14 @@ export class SkyLivingArtefactPass implements RenderPass {
     const fbH = Math.floor(rawH);
     if (fbW <= 0 || fbH <= 0) return;
 
+    const motionTimeS = this.#reducedMotion ? 0 : timeS;
     const activeTotal = evaluateSignalsInto(
       ring,
       ctx.view.ts0,
       ctx.view.s,
       ctx.view.u,
       ctx.view.h,
-      timeS,
+      motionTimeS,
       this.#pools,
       this.#override?.condition,
     );
@@ -387,7 +465,7 @@ export class SkyLivingArtefactPass implements RenderPass {
       ctx.view.s,
       ctx.view.u,
       ctx.view.h,
-      timeS,
+      motionTimeS,
       0,
       this.#skyCamScratch,
       0,
@@ -624,15 +702,11 @@ export class SkyLivingArtefactPass implements RenderPass {
         this.#depth.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
+      applySharedColorViewport(pass, fbW, fbH, ctx.width, ctx.height);
       const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
-      if (useShared && typeof pass.setViewport === 'function') {
-        pass.setViewport(0, 0, fbW, fbH, 0, 1);
-      }
       if (clipScissor) {
         pass.setScissorRect(scX, scY, scW, scH);
         scissorApplied = true;
-      } else if (useShared && typeof pass.setScissorRect === 'function') {
-        pass.setScissorRect(0, 0, fbW, fbH);
       }
       let activePipeline = this.#specPipes[kindMask] ?? null;
       if (!activePipeline) {
@@ -660,6 +734,7 @@ export class SkyLivingArtefactPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#usingF16 = false;
     const paramsBuffer = this.#paramsBuffer;
     this.#paramsBuffer = null;
     this.#pipeline = null;
@@ -668,6 +743,10 @@ export class SkyLivingArtefactPass implements RenderPass {
     this.#pipelineLayout = null;
     this.#specPipes.fill(null);
     this.#specPending.fill(false);
+    this.#specPromises.clear();
+    const waiter = this.#destroyWaiter;
+    this.#destroyWaiter = null;
+    waiter?.resolve();
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#color.view = undefined as unknown as GPUTextureView;
@@ -678,5 +757,12 @@ export class SkyLivingArtefactPass implements RenderPass {
   }
 }
 
-const create: RenderPassFactory = () => new SkyLivingArtefactPass();
+/** Named factory for `SkyLivingArtefactPass` supporting optional WCAG reduced-motion config. */
+export function createSkyLivingArtefactPass(
+  options?: SkyLivingArtefactPassOptions,
+): SkyLivingArtefactPass {
+  return new SkyLivingArtefactPass(options);
+}
+
+const create: RenderPassFactory = () => createSkyLivingArtefactPass();
 export default create;

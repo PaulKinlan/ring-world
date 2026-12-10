@@ -399,7 +399,7 @@ describe('FootstepVoice & stride cadence (#1172)', () => {
         audioWorklet: { addModule },
       } as unknown as BaseAudioContext;
 
-      const handle = startFootstepAudio(ctx);
+      const handle = startFootstepAudio(ctx, { forceCopyParams: true });
       handle.setVolume(1.25);
       expect(output.gain.value).toBe(1.25);
 
@@ -476,5 +476,99 @@ describe('FootstepVoice & stride cadence (#1172)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('guards nullish opts, nullish port.onmessage data, click-free setVolume with negative time, and nullish cadence inputs', async () => {
+    const nodeRef: {
+      current: { port: { onmessage: ((ev: MessageEvent) => void) | null } } | null;
+    } = { current: null };
+    class SafeFootstepNode {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+        close: vi.fn(),
+      };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        nodeRef.current = this;
+      }
+    }
+    vi.stubGlobal('AudioWorkletNode', SafeFootstepNode);
+    try {
+      const cancelAndHoldAtTime = vi.fn();
+      const setTargetAtTime = vi.fn();
+      const ctx = {
+        sampleRate: RATE,
+        currentTime: -3,
+        destination: {},
+        createGain: () => ({
+          gain: { value: 0.55, cancelAndHoldAtTime, setTargetAtTime },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+        audioWorklet: { addModule: () => Promise.resolve() },
+      } as unknown as BaseAudioContext;
+
+      const handle = startFootstepAudio(
+        ctx,
+        null as unknown as Parameters<typeof startFootstepAudio>[1],
+      );
+      await handle.ready;
+      handle.setVolume(0.9);
+      expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+      expect(setTargetAtTime).toHaveBeenCalledWith(0.9, 0, 0.03);
+      expect(() =>
+        nodeRef.current?.port.onmessage?.({ data: null } as unknown as MessageEvent),
+      ).not.toThrow();
+      handle.stop();
+      expect(setTargetAtTime).toHaveBeenCalledWith(0, 0, 0.005);
+
+      const closedOutput = {
+        gain: { value: 1, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      const addModuleClosed = vi.fn(() => Promise.resolve());
+      const closedCtx = {
+        state: 'closed',
+        sampleRate: RATE,
+        currentTime: 0,
+        destination: {},
+        createGain: () => closedOutput,
+        audioWorklet: { addModule: addModuleClosed },
+      } as unknown as BaseAudioContext;
+      const protoOpts = Object.create({ volume: 1.7 });
+      const hClosed = startFootstepAudio(closedCtx, protoOpts);
+      expect(closedOutput.gain.value).toBe(0.55);
+      await hClosed.ready;
+      expect(addModuleClosed).not.toHaveBeenCalled();
+      expect(closedOutput.disconnect).toHaveBeenCalledTimes(1);
+      await expect(hClosed.stats()).rejects.toThrow('audio is not running');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(
+      advanceFootstepCadence(null as never, {
+        dtS: 0.1,
+        horizontalSpeedMps: 4,
+        heightM: 0,
+        grounded: true,
+        material: 'grass',
+      }),
+    ).toBeNull();
+    const cadence = createFootstepCadence();
+    expect(advanceFootstepCadence(cadence, null as never)).toBeNull();
+    (cadence as { nextFoot: number }).nextFoot = Number.NaN;
+    const step = advanceFootstepCadence(cadence, {
+      dtS: 0.5,
+      horizontalSpeedMps: 5,
+      heightM: 0,
+      grounded: true,
+      material: 'rock',
+    });
+    expect(step?.pan).toBe(-FOOTSTEP_STRIDE_PAN);
   });
 });

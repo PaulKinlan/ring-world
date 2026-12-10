@@ -8,8 +8,10 @@
 import type { MaterialId } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
 import { LOCAL_GAIN, type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
 import { classifyMaterial, evalBaseHeightNormalised } from '../../terrain/layers.ts';
 import { carvePoint, emptyWaterInfo, type WaterInfo } from '../../water/carve/valley.ts';
+import { resolveVolumeOptionBBandPairs } from '../profiles.ts';
 import { normaliseSU } from '../types.ts';
 import { BASE_KERNEL_WASM_B64, VOLUME_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -88,6 +90,18 @@ interface BaseKernelExports {
     stride: number,
   ): void;
   evalBaseFoundationAt(ts0: number, s: number, u: number, groundH: number): number;
+  raycastBaseGround(
+    ts0: number,
+    s: number,
+    u: number,
+    h: number,
+    ds: number,
+    du: number,
+    dh: number,
+    maxDistM: number,
+    maxPossibleH: number,
+    octaveEnd: number,
+  ): number;
 }
 
 interface BaseKernelRuntime {
@@ -389,6 +403,74 @@ export function isVolumeWasmActive(): boolean {
   return getBaseRuntime() !== null && getVolumeKernelRuntime() !== null;
 }
 
+/** Direct synced Wasm base-height evaluator for hoisting outside per-step loops. */
+export type SyncedBaseEvalFn = (ts0: number, s: number, u: number, octaveEnd: number) => number;
+
+/**
+ * Acquires the synced raw `evalBaseAt` Wasm export for `ctx`, allowing callers (e.g. raycast
+ * loops) to hoist `getBaseRuntime` + `syncBaseContext` + validation outside inner loops.
+ */
+export function acquireSyncedBaseEval(ctx: RingContext): SyncedBaseEvalFn | null {
+  const rt = getBaseRuntime();
+  if (rt === null || !syncBaseContext(rt, ctx)) return null;
+  return rt.exports.evalBaseAt;
+}
+
+/**
+ * Executes the full Lipschitz sphere-trace + 28-step bisection against uncarved base terrain
+ * inside `base-kernel.wasm` in a single JS->Wasm crossing.
+ * Returns hit distance (`>= 0`), `-1` for a verified miss, or `null` when Wasm is disabled,
+ * unavailable, or inputs are non-finite so callers can fall back to JS.
+ */
+export function raycastBaseGroundWasm(
+  ctx: RingContext,
+  ts0: number,
+  s: number,
+  u: number,
+  h: number,
+  ds: number,
+  du: number,
+  dh: number,
+  maxDistM: number,
+  octaveEnd = TERRAIN_OCTAVES,
+): number | null {
+  const rt = getBaseRuntime();
+  if (rt === null || !syncBaseContext(rt, ctx)) return null;
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h) ||
+    !Number.isFinite(ds) ||
+    !Number.isFinite(du) ||
+    !Number.isFinite(dh) ||
+    !Number.isFinite(maxDistM) ||
+    maxDistM <= 0 ||
+    !Number.isFinite(ctx.maxPossibleHeightM) ||
+    !Number.isInteger(octaveEnd) ||
+    octaveEnd < 0 ||
+    octaveEnd > TERRAIN_OCTAVES
+  ) {
+    return null;
+  }
+  try {
+    return rt.exports.raycastBaseGround(
+      ts0,
+      s,
+      u,
+      h,
+      ds,
+      du,
+      dh,
+      maxDistM,
+      ctx.maxPossibleHeightM,
+      octaveEnd,
+    );
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Evaluates uncarved ground elevation via `base-kernel.wasm` bit-exact with
  * `evalBaseHeightNormalised`, returning `null` if Wasm is disabled/unavailable.
@@ -482,6 +564,8 @@ export function evalHeightNormalisedFast(
   nS: number,
   u: number,
 ): number {
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom !== null) return custom.heightAt(ctx, nTs0, nS, u);
   const base =
     evalBaseHeightWasm(ctx, nTs0, nS, u, TERRAIN_OCTAVES) ??
     evalBaseHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
@@ -490,6 +574,8 @@ export function evalHeightNormalisedFast(
 
 /** Evaluates carved ground elevation at arbitrary `(ts0, s, u)` via Wasm base height. */
 export function evalHeightFast(ctx: RingContext, ts0: number, s: number, u: number): number {
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom !== null) return custom.heightAt(ctx, ts0, s, u);
   const norm = normaliseSU(ctx.tilesAround0, ts0, s);
   const base =
     evalBaseHeightWasm(ctx, norm.ts0, norm.s, u, TERRAIN_OCTAVES) ??
@@ -499,6 +585,8 @@ export function evalHeightFast(ctx: RingContext, ts0: number, s: number, u: numb
 
 /** Evaluates full-detail surface material at `(ts0, s, u)` matching `materialAt` bit-for-bit. */
 export function evalMaterialFast(ctx: RingContext, ts0: number, s: number, u: number): MaterialId {
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom !== null) return custom.materialAt(ctx, ts0, s, u);
   const norm = normaliseSU(ctx.tilesAround0, ts0, s);
   const base =
     evalBaseHeightWasm(ctx, norm.ts0, norm.s, u, TERRAIN_OCTAVES) ??
@@ -535,9 +623,9 @@ export function evalBaseFoundationWasm(
   ) {
     return null;
   }
+  const optionB = resolveVolumeOptionBBandPairs(ctx.spec) > 0;
   if (
-    ctx.foundationBandM > 0 &&
-    groundH <= ctx.foundationBandM &&
+    (optionB || (ctx.foundationBandM > 0 && groundH <= ctx.foundationBandM)) &&
     (rawSurfaceMat ?? evalMaterialFast(ctx, ts0, s, u)) === ctx.materialIds.foundation
   ) {
     return groundH;

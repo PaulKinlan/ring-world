@@ -257,5 +257,32 @@ describe('createExploreBinding', () => {
     expect(() => safeDisposeBinding.dispose()).not.toThrow();
     expect(safeDisposeBinding.api.readViewSnapshot?.(out)).toBe(false);
     binding.dispose();
+
+    // Array spec/out & throwing readLiveView/sim.send/mounted.update stay isolated cleanly.
+    expect(totalRingSectors([] as never)).toBe(0);
+    const isolatedBinding = createExploreBinding(
+      {
+        flags: [EXPLORE_FLAG],
+        sim: {
+          on: () => () => {},
+          send: () => {
+            throw new Error('sim closed');
+          },
+        } as never,
+        readLiveView: () => {
+          throw new Error('live boom');
+        },
+      },
+      spec,
+    );
+    expect(isolatedBinding.api.readViewSnapshot?.([] as never)).toBe(false);
+    expect(() =>
+      isolatedBinding.api.setWaypoint?.({
+        pos: { ts0: 0, s: 1, u: 0, h: 1 },
+        label: 'Safe',
+      }),
+    ).not.toThrow();
+    expect(() => isolatedBinding.api.clearWaypoint?.(1)).not.toThrow();
+    isolatedBinding.dispose();
   });
 });

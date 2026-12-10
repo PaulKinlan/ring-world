@@ -1,21 +1,24 @@
 import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   computeGalacticBandVisibility,
   evaluateGalacticOpenSpaceMask,
   galacticBandOrientationFromSeed,
   packGalacticBandUniforms,
   shouldSkipGalacticBand,
+  wrapGalacticBandAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildGalacticBandShaderWgsl,
   createGalacticBandPass,
   flag,
   GALACTIC_BAND_PASS_ORDER,
+  GALACTIC_BAND_SHADER_F16_WGSL,
   GALACTIC_BAND_SHADER_WGSL,
   GalacticBandPass,
 } from './pass.ts';
@@ -27,9 +30,6 @@ import {
   GALACTIC_BAND_UNIFORM_FLOATS,
   GALACTIC_BAND_VACUUM_DENSITY,
 } from './types.ts';
-
-const MOCK_GPU_SHADER_STAGE = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
-const MOCK_GPU_BUFFER_USAGE = { UNIFORM: 64, COPY_DST: 8 };
 
 function nightOrbitalRing(): RingSpec {
   const base = debugRing();
@@ -78,7 +78,9 @@ function cross3(
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
 
-function makeMockGpu(options: { deferAsync?: boolean } = {}) {
+function makeMockGpu(
+  options: { deferAsync?: boolean; hasF16?: boolean; failF16Compile?: boolean } = {},
+) {
   const destroyed: string[] = [];
   const draws: number[] = [];
   const writes: Float32Array[] = [];
@@ -107,7 +109,15 @@ function makeMockGpu(options: { deferAsync?: boolean } = {}) {
     }) as unknown as GPURenderPassEncoder;
 
   const device = {
-    createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+    features: {
+      has: (feat: string) => feat === 'shader-f16' && Boolean(options.hasF16),
+    },
+    createShaderModule: vi.fn((desc: { code?: string }) => {
+      if (options.failF16Compile && desc.code?.includes('enable f16;')) {
+        throw new Error('simulated f16 compile failure');
+      }
+      return {} as GPUShaderModule;
+    }),
     createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
     createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
     createRenderPipeline: vi.fn(() => ({}) as GPURenderPipeline),
@@ -147,9 +157,12 @@ function makeMockGpu(options: { deferAsync?: boolean } = {}) {
     ring: RingSpec,
     overrides: {
       timeS?: number;
+      ts0?: number;
       s?: number;
       useShared?: boolean;
       sharedHasDepth?: boolean;
+      sharedHasReadOnlyDepth?: boolean;
+      omitStandaloneTargets?: boolean;
       width?: number;
       height?: number;
     } = {},
@@ -162,15 +175,21 @@ function makeMockGpu(options: { deferAsync?: boolean } = {}) {
     return {
       ring,
       device,
-      encoder: {
-        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
-          passBegins++;
-          passDescs.push(desc);
-          return standaloneEnc;
-        }),
-      } as unknown as GPUCommandEncoder,
-      colorView: { label: 'color' } as unknown as GPUTextureView,
-      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      encoder: overrides.omitStandaloneTargets
+        ? undefined
+        : ({
+            beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+              passBegins++;
+              passDescs.push(desc);
+              return standaloneEnc;
+            }),
+          } as unknown as GPUCommandEncoder),
+      colorView: overrides.omitStandaloneTargets
+        ? undefined
+        : ({ label: 'color' } as unknown as GPUTextureView),
+      depthView: overrides.omitStandaloneTargets
+        ? undefined
+        : ({ label: 'depth' } as unknown as GPUTextureView),
       frameUniforms,
       width,
       height,
@@ -178,7 +197,7 @@ function makeMockGpu(options: { deferAsync?: boolean } = {}) {
       dtS: 1 / 60,
       quality: 'high',
       view: {
-        ts0: 0,
+        ts0: overrides.ts0 ?? 0,
         s: overrides.s ?? 0,
         u: 0,
         h: 40,
@@ -191,6 +210,7 @@ function makeMockGpu(options: { deferAsync?: boolean } = {}) {
         ? {
             encoder: sharedEnc,
             hasDepth: overrides.sharedHasDepth ?? true,
+            hasReadOnlyDepth: overrides.sharedHasReadOnlyDepth ?? false,
           }
         : undefined,
     } as unknown as HifiFrameContext;
@@ -212,17 +232,8 @@ function makeMockGpu(options: { deferAsync?: boolean } = {}) {
 }
 
 describe('GalacticBandPass (?flags=galactic-band)', () => {
-  beforeEach(() => {
-    vi.stubGlobal('GPUShaderStage', MOCK_GPU_SHADER_STAGE);
-    vi.stubGlobal('GPUBufferUsage', MOCK_GPU_BUFFER_USAGE);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
   it('auto-discovers behind ?flags=galactic-band at order 263 (after sky 260, before sceneCopy 270)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'galactic-band', module: localPassModule }] satisfies PassEntry[];
     const off = enabledPasses(all, new Set());
     const on = enabledPasses(all, new Set([GALACTIC_BAND_FLAG]));
     expect(off.some((p) => p.id === 'galactic-band')).toBe(false);
@@ -288,6 +299,25 @@ describe('GalacticBandPass (?flags=galactic-band)', () => {
     expect(shouldSkipGalacticBand(optA, 0)).toBe(true);
     expect(shouldSkipGalacticBand(optB, 0)).toBe(false);
     expect(shouldSkipGalacticBand(optB, 0.8)).toBe(true);
+    // Defaulted / omitted bands on trimmed lowercase 'oneill-banded-v1' defaults to 3 window pairs.
+    expect(
+      shouldSkipGalacticBand(
+        {
+          atmosphere: open.atmosphere,
+          ends: 'caps',
+          bands: undefined,
+          generator: ' Oneill-Banded-V1 ' as RingSpec['generator'],
+        },
+        0,
+      ),
+    ).toBe(false);
+
+    // Overflow-safe along-ring wrap stays finite at ts0 = 1e305 and normalizes -0 -> 0.
+    const wrappedHuge = wrapGalacticBandAbsS({ ts0: 1e305, s: 123.5 }, open.circumferenceM);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(open.circumferenceM);
+    expect(Object.is(wrapGalacticBandAbsS({ ts0: 0, s: -0 }, open.circumferenceM), 0)).toBe(true);
 
     // Debug override forces draw or skip cleanly
     expect(shouldSkipGalacticBand(open, 1.0, { visibility: 0.8 })).toBe(false);
@@ -356,8 +386,9 @@ describe('GalacticBandPass (?flags=galactic-band)', () => {
     expect(perFrameMs).toBeLessThan(0.5);
   });
 
-  it('enforces WGSL safety invariants (no pow, no fragment derivatives, reversed-Z sky plane, f16 fallback, Option B end-cap occlusion)', () => {
+  it('enforces WGSL safety invariants (no pow, no discard, no self-equality, no fragment derivatives, reversed-Z sky plane, f16 fallback, Option B end-cap occlusion)', () => {
     const f16Wgsl = buildGalacticBandShaderWgsl(true);
+    expect(f16Wgsl).toBe(GALACTIC_BAND_SHADER_F16_WGSL);
     expect(f16Wgsl).toContain('enable f16;');
     expect(GALACTIC_BAND_SHADER_WGSL).not.toContain('enable f16;');
     for (const wgsl of [GALACTIC_BAND_SHADER_WGSL, f16Wgsl]) {
@@ -365,6 +396,9 @@ describe('GalacticBandPass (?flags=galactic-band)', () => {
       expect(wgsl).not.toContain('dpdx(');
       expect(wgsl).not.toContain('dpdy(');
       expect(wgsl).not.toContain('fwidth(');
+      expect(wgsl).not.toMatch(/\bdiscard\s*;/);
+      expect(wgsl).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
+      expect(wgsl).toContain('fn clampGalacticBandHdr(');
       expect(wgsl).toContain('vec4<f32>(ndc, 0.0, 1.0)');
       expect(wgsl).toContain('fn gbOpenSpaceMask(');
       expect(wgsl).toContain('fn gbCubeStarLayer(');
@@ -424,9 +458,55 @@ describe('GalacticBandPass (?flags=galactic-band)', () => {
     );
     expect(pass.lastDrawn).toBe(true);
     expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(GALACTIC_BAND_UNIFORM_BYTES);
     expect(gpu.draws).toEqual([3]);
     expect(gpu.getPassBegins()).toBe(0);
     expect(gpu.getSharedEnds()).toBe(0);
+
+    // Steady-state frame with identical uniforms skips GPU upload (0 bytes) and coalesces on hasReadOnlyDepth too.
+    const writesBeforeDedup = gpu.writes.length;
+    pass.encode(
+      gpu.makeCtx(ring, {
+        s: halfCirc,
+        timeS: 0,
+        useShared: true,
+        sharedHasDepth: false,
+        sharedHasReadOnlyDepth: true,
+      }),
+    );
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(writesBeforeDedup);
+
+    // Reduced-motion freezes animation time and dedups steady-state uploads across explicit animation ticks.
+    pass.setReducedMotion(true);
+    pass.setAnimationTime(0);
+    pass.encode(
+      gpu.makeCtx(ring, { s: halfCirc, timeS: 0, useShared: true, sharedHasDepth: true }),
+    );
+    expect(pass.lastUploadedBytes).toBe(GALACTIC_BAND_UNIFORM_BYTES);
+    pass.setAnimationTime(42);
+    pass.encode(
+      gpu.makeCtx(ring, { s: halfCirc, timeS: 0, useShared: true, sharedHasDepth: true }),
+    );
+    expect(pass.lastUploadedBytes).toBe(0);
+    pass.setReducedMotion(false);
+    pass.setAnimationTime(null);
+
+    // Missing standalone targets skips cleanly BEFORE writeBuffer.
+    const writesBeforeMissing = gpu.writes.length;
+    pass.encode(
+      gpu.makeCtx(ring, {
+        s: halfCirc,
+        timeS: 10,
+        useShared: false,
+        omitStandaloneTargets: true,
+      }),
+    );
+    expect(pass.lastDrawn).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(writesBeforeMissing);
 
     // Standalone fallback uses depthReadOnly: true, applies viewport, and closes cleanly
     pass.encode(gpu.makeCtx(ring, { s: halfCirc, timeS: 0, useShared: false }));
@@ -437,9 +517,33 @@ describe('GalacticBandPass (?flags=galactic-band)', () => {
     expect(gpu.passDescs[0]?.depthStencilAttachment?.depthReadOnly).toBe(true);
     expect(gpu.standaloneViewports).toEqual([[0, 0, 1920, 1080]]);
 
-    // Destroy cleans up buffer
+    // Extreme ts0 = 1e305 stays finite and renders cleanly.
+    pass.encode(
+      gpu.makeCtx(ring, {
+        ts0: 1e305,
+        s: halfCirc,
+        timeS: 0,
+        useShared: true,
+        sharedHasDepth: true,
+      }),
+    );
+    expect(pass.lastDrawn).toBe(true);
+
+    // Destroy cleans up buffer and resets telemetry.
     pass.destroy();
     expect(gpu.destroyed).toContain('galactic-band-uniforms');
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    // shader-f16 -> f32 compile fallback degrades gracefully when f16 shader compilation throws.
+    const fallbackGpu = makeMockGpu({ hasF16: true, failF16Compile: true });
+    const passFallback = new GalacticBandPass();
+    await passFallback.init(fallbackGpu.device, ring);
+    expect(passFallback.usedF16).toBe(false);
+    passFallback.encode(
+      fallbackGpu.makeCtx(ring, { s: halfCirc, timeS: 0, useShared: true, sharedHasDepth: true }),
+    );
+    expect(passFallback.lastDrawn).toBe(true);
+    passFallback.destroy();
 
     // Stale async init cancelled by destroy() never commits GPU state
     const deferredGpu = makeMockGpu({ deferAsync: true });

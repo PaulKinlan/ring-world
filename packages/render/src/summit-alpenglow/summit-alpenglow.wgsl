@@ -92,23 +92,39 @@ fn vs(
   // Project horizontal sun direction onto billboard right axis so sunlit flank glows warmest.
   let sunSideBias = clamp(sa.sunDir.x * rightS + sa.sunDir.y * rightU, -1.0, 1.0);
   let glowScale = sa.params.z * distFade * (0.55 + 0.45 * prom01);
-  if (glowScale <= 0.002) {
+  if (!(glowScale > 0.002) || !(glowScale <= 1e20)) {
     var emptyOut: VOut;
-    emptyOut.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    emptyOut.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    emptyOut.uvCoord = vec2<saf16>(saf16(0.0));
+    emptyOut.summitMeta = savec4(saf16(0.0));
     return emptyOut;
   }
-  let crimsonMix = clamp(s.tintMeta.x * 0.55 + sa.params.w * 0.55, 0.0, 1.0);
+  let safeGlow = min(glowScale, 4.0);
+  let safeCrimson = select(0.5, clamp(s.tintMeta.x * 0.55 + sa.params.w * 0.55, 0.0, 1.0), s.tintMeta.x >= -1e6 && s.tintMeta.x <= 1e6);
+  let safePhase = select(0.0, clamp(phase01, 0.0, 1.0), phase01 >= 0.0 && phase01 <= 1.0);
 
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.uvCoord = vec2<saf16>(saf16(u), saf16(v));
   out.summitMeta = savec4(
-    saf16(glowScale * 0.58),
-    saf16(crimsonMix),
-    saf16(phase01),
+    saf16(safeGlow * 0.58),
+    saf16(safeCrimson),
+    saf16(safePhase),
     saf16(sunSideBias),
   );
   return out;
+}
+
+// Metal-3 fast-math-safe ordered-comparison f32 hue-preserving HDR cap (no self-equality).
+fn clampSummitAlpenglowHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.28, min(maxHdr, 4.0), maxHdr > 0.0 && maxHdr <= 1e20);
+  let r = select(select(0.0, safeCap, rgb.r > 1e20), rgb.r, rgb.r >= 0.0 && rgb.r <= 1e20);
+  let g = select(select(0.0, safeCap, rgb.g > 1e20), rgb.g, rgb.g >= 0.0 && rgb.g <= 1e20);
+  let b = select(select(0.0, safeCap, rgb.b > 1e20), rgb.b, rgb.b >= 0.0 && rgb.b <= 1e20);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(1.0, safeCap / max(peak, 1e-6), peak > safeCap);
+  return clean * scale;
 }
 
 @fragment
@@ -130,7 +146,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let crestCore = 1.0 / (1.0 + 2.4 * r2 + 1.8 * r2 * r2);
 
   // Serene twilight atmospheric veil shimmer (0 motion when animTimeS == 0 under reducedMotion).
-  let animT = sa.params.x;
+  let animT = select(0.0, sa.params.x, sa.params.x >= -1e6 && sa.params.x <= 1e6);
   let cyc = vec2<f32>(
     u * 3.2 + phase01 - animT * (0.22 / SA_TAU) + v * (2.4 / SA_TAU),
     u * 5.4 - phase01 * 1.4 + animT * (0.16 / SA_TAU) - v * (3.1 / SA_TAU),
@@ -143,10 +159,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Blend warm rose-coral upper crown with deeper crimson-rose twilight aura.
   let flankWarmth = 0.5 + (u - 0.5) * sunSideBias * 0.9;
   let crownMix = clamp(crimsonMix * (0.65 + 0.35 * v) - 0.22 * flankWarmth, 0.0, 1.0);
-  let tint = mix(sa.coralColor.rgb, sa.crimsonColor.rgb, crownMix);
+  let coral = vec3<f32>(
+    select(1.0, min(sa.coralColor.r, 4.0), sa.coralColor.r >= 0.0 && sa.coralColor.r <= 1e20),
+    select(0.46, min(sa.coralColor.g, 4.0), sa.coralColor.g >= 0.0 && sa.coralColor.g <= 1e20),
+    select(0.44, min(sa.coralColor.b, 4.0), sa.coralColor.b >= 0.0 && sa.coralColor.b <= 1e20),
+  );
+  let crimson = vec3<f32>(
+    select(0.94, min(sa.crimsonColor.r, 4.0), sa.crimsonColor.r >= 0.0 && sa.crimsonColor.r <= 1e20),
+    select(0.28, min(sa.crimsonColor.g, 4.0), sa.crimsonColor.g >= 0.0 && sa.crimsonColor.g <= 1e20),
+    select(0.50, min(sa.crimsonColor.b, 4.0), sa.crimsonColor.b >= 0.0 && sa.crimsonColor.b <= 1e20),
+  );
+  let tint = mix(coral, crimson, crownMix);
 
   let rawRgb = tint * (crestCore * veilMod * edgeMask * scaleGlow);
-  let clamped = min(rawRgb, vec3<f32>(sa.params.y));
+  let clamped = clampSummitAlpenglowHdr(rawRgb, sa.params.y);
 
   let keep = max(clamped.r, max(clamped.g, clamped.b)) > 0.0015 && edgeMask > 0.003;
   return vec4<f32>(select(vec3<f32>(0.0), clamped, keep), 0.0);

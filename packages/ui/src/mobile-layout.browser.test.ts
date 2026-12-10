@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import { inThumbZone, MENU_PANEL_IDS, overlaps, thumbZones } from './mobile-layout.ts';
 import { mountUi } from './mount.ts';
+import { AUDIO_SOUNDSCAPE_CUE_EVENT } from './panels/audio-captions/captions.ts';
 import { defaultCraftTelemetry } from './panels/craft/format.ts';
 import { type FakeApi, fakeApi } from './testing.ts';
 import type { UiApi, UiHandle, UiVirtualAction } from './types.ts';
@@ -172,6 +173,46 @@ describe('mobile layout: thumb zones', () => {
     expect(toast?.classList.contains('aw-show')).toBe(true);
     await new Promise((r) => setTimeout(r, 300));
     expect(inThumbZone(toast?.getBoundingClientRect() as DOMRect, 740, 360)).toBe(false);
+  });
+  it('stacks audio-captions clear of controls-hint and touch-controls in both phone portrait and landscape', async () => {
+    for (const [w, hgt] of [
+      [390, 844],
+      [844, 390],
+    ] as const) {
+      await page.viewport(w, hgt);
+      const m = mountPhone({
+        initial: {
+          ...fakeApi().initial,
+          address: { ring: 'amber-hollow', overrides: {}, flags: ['audio-soundscape'] },
+        },
+      });
+      document.dispatchEvent(
+        new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
+          detail: {
+            kind: 'rim-shear',
+            label: 'Living canopy & chorus (ahead or ambient)',
+            direction: 'ahead',
+            tsMs: 12_000,
+          },
+        }),
+      );
+      m.ui.flush();
+      const captions = m.root.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+      const hint = m.root.querySelector<HTMLElement>('[data-panel="controls-hint"]');
+      const touch = m.root.querySelector<HTMLElement>('[data-panel="touch-controls"]');
+      expect(captions).not.toBeNull();
+      expect(hint).not.toBeNull();
+      expect(touch).not.toBeNull();
+      const capRect = (captions as HTMLElement).getBoundingClientRect();
+      const hintRect = (hint as HTMLElement).getBoundingClientRect();
+      const touchRect = (touch as HTMLElement).getBoundingClientRect();
+      expect(capRect.width).toBeGreaterThan(40);
+      expect(capRect.height).toBeGreaterThan(24);
+      expect(inThumbZone(capRect, w, hgt), `${w}x${hgt} captions thumb zone`).toBe(false);
+      expect(overlaps(capRect, hintRect), `${w}x${hgt} captions vs controls-hint`).toBe(false);
+      expect(overlaps(capRect, touchRect), `${w}x${hgt} captions vs touch-controls`).toBe(false);
+      expect(offenders(m.root)).toEqual([]);
+    }
   });
 });
 
@@ -369,6 +410,68 @@ describe('mobile layout: the menu', () => {
     m.sheet().querySelector<HTMLButtonElement>('[data-quality="low"]')?.click();
     const [[path]] = m.api.callsOf('navigate') as [[string]];
     expect(new URL(path, 'https://x.test').searchParams.get('q')).toBe('low');
+  });
+
+  it('stacks menu sheet panels cleanly with 0 px overlap in portrait and landscape', async () => {
+    const viewports: readonly (readonly [number, number])[] = [PORTRAIT, [844, 390]];
+    for (const [w, h] of viewports) {
+      await page.viewport(w, h);
+      const m = mountPhone({
+        shareScreenshot: async () => ({
+          outcome: 'downloaded',
+          filename: 'shot.png',
+          url: 'https://arcward.app/r/test',
+          copiedLink: true,
+        }),
+        shareLiveLocation: async () => ({
+          outcome: 'copied',
+          url: 'https://arcward.app/w/test',
+          liveSyncActivated: true,
+        }),
+      });
+      m.menuButton().click();
+      const body = m.sheet().querySelector<HTMLElement>('.aw-sheet-body');
+      expect(body).not.toBeNull();
+      const panels = Array.from(body?.children ?? []).filter((el): el is HTMLElement => {
+        if (!(el instanceof HTMLElement) || el.hasAttribute('hidden')) return false;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      expect(panels.length).toBeGreaterThanOrEqual(4);
+      const panelNames = panels.map((p) => p.getAttribute('data-panel') ?? p.className);
+      expect(panelNames).toContain('mode');
+      expect(panelNames).toContain('share');
+      expect(panelNames).toContain('perf-hud');
+      for (const p of panels) {
+        const cs = getComputedStyle(p);
+        expect(cs.overflowY, `${p.getAttribute('data-panel')} overflowY`).toBe('visible');
+        expect(cs.maxHeight, `${p.getAttribute('data-panel')} maxHeight`).toBe('none');
+      }
+      const hits: string[] = [];
+      for (let i = 0; i < panels.length; i++) {
+        const a = panels[i] as HTMLElement;
+        const ra = a.getBoundingClientRect();
+        for (let j = i + 1; j < panels.length; j++) {
+          const b = panels[j] as HTMLElement;
+          const rb = b.getBoundingClientRect();
+          if (overlaps(ra, rb)) {
+            const ix = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+            const iy = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+            if (ix > 1 && iy > 1) {
+              hits.push(
+                `${a.getAttribute('data-panel')} vs ${b.getAttribute('data-panel')} (${Math.round(ix)}x${Math.round(iy)}px)`,
+              );
+            }
+          }
+        }
+      }
+      expect(hits, `sheet panel overlaps at ${w}x${h}`).toEqual([]);
+      m.ui.destroy();
+      m.root.remove();
+      live.pop();
+    }
   });
 
   it('shows touch wording in the hints', async () => {

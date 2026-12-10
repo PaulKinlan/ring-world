@@ -31,6 +31,9 @@ import {
 /** Standard gamepad mapping index for View / Back / Select (task `ui-atlas-and-waypoints`). */
 const PAD_VIEW_BUTTON = 8;
 const NAME_CACHE_LIMIT = 512;
+const MAX_ATLAS_WAYPOINT_LABEL_LEN = 96;
+
+export const ATLAS_STYLE_ID = 'aw-atlas-style';
 
 export const ATLAS_CSS = `
 .aw-panel.aw-p-atlas {
@@ -52,7 +55,8 @@ export const ATLAS_CSS = `
 html.aw-clean .aw-panel.aw-p-atlas,
 body.aw-clean .aw-panel.aw-p-atlas,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-atlas,
-.aw-ui.aw-clean .aw-panel.aw-p-atlas {
+.aw-ui.aw-clean .aw-panel.aw-p-atlas,
+.aw-clean .aw-panel.aw-p-atlas {
   display: none;
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-atlas.aw-atlas-open,
@@ -336,7 +340,53 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-atlas,
 }
 `;
 
-const CSS = ATLAS_CSS;
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(ATLAS_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = ATLAS_STYLE_ID;
+  style.textContent = ATLAS_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(ATLAS_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
+function sanitizeWaypointText(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  let out = '';
+  let prevSpace = true;
+  for (let i = 0; i < value.length && out.length < MAX_ATLAS_WAYPOINT_LABEL_LEN; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x20) {
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+      continue;
+    }
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += value.charAt(i);
+    prevSpace = false;
+  }
+  return out.trim();
+}
+
+function isImeComposing(e: KeyboardEvent): boolean {
+  return Boolean(e.isComposing || e.keyCode === 229);
+}
 
 interface RowSlot {
   item: HTMLDivElement;
@@ -361,7 +411,6 @@ const panel: Panel = {
     const win = doc.defaultView;
     const sheetId = uid('atlas-sheet');
 
-    const styleEl = h('style', {}, CSS);
     const toggleCount = h('span', { class: 'aw-atlas-toggle-count' }, '0');
     const toggleBtn = h(
       'button',
@@ -493,7 +542,11 @@ const panel: Panel = {
       btn.addEventListener('click', () => {
         if (destroyed || !slot.entry || !api.setWaypoint) return;
         const label = getEntryName(slot.entry);
-        api.setWaypoint({ pos: slot.entry.pos, label, feature: slot.entry.ref });
+        try {
+          api.setWaypoint({ pos: slot.entry.pos, label, feature: slot.entry.ref });
+        } catch {
+          return;
+        }
         toast(`Marked ${label}`);
       });
       btn.addEventListener('keydown', (e) => {
@@ -517,6 +570,7 @@ const panel: Panel = {
     };
 
     let mountedDom = false;
+    let styleAcquired = false;
     let open = false;
     let destroyed = false;
     let lastAtlas: AtlasSnapshot | null | undefined;
@@ -577,7 +631,7 @@ const panel: Panel = {
             )
           : -1;
       const shown = wps
-        .filter((wp): wp is Waypoint => Boolean(wp && typeof wp === 'object'))
+        .filter((wp): wp is Waypoint => Boolean(wp && typeof wp === 'object' && !Array.isArray(wp)))
         .slice(0, MAX_WAYPOINTS);
       wpSection.hidden = shown.length === 0;
       if (shown.length === 0) {
@@ -588,21 +642,26 @@ const panel: Panel = {
       setText(wpHeading, `Waypoints (${shown.length} / ${MAX_WAYPOINTS})`);
       const frag = doc.createDocumentFragment();
       for (const wp of shown) {
-        const rowChildren: Node[] = [h('span', { class: 'aw-atlas-wp-name' }, wp.label)];
+        const cleanLabel = sanitizeWaypointText(wp.label) || 'Waypoint';
+        const rowChildren: Node[] = [h('span', { class: 'aw-atlas-wp-name' }, cleanLabel)];
         if (api.clearWaypoint) {
           const rm = h(
             'button',
             {
               type: 'button',
               class: 'aw-atlas-wp-rm',
-              'aria-label': `Remove waypoint ${wp.label}`,
+              'aria-label': `Remove waypoint ${cleanLabel}`,
             },
             'Remove',
           );
           const id = wp.id;
           rm.addEventListener('click', () => {
             if (destroyed) return;
-            api.clearWaypoint?.(id);
+            try {
+              api.clearWaypoint?.(id);
+            } catch {
+              // ignore host clearWaypoint failures
+            }
           });
           rowChildren.push(rm);
         }
@@ -740,8 +799,16 @@ const panel: Panel = {
       el.classList.toggle('aw-atlas-open', open);
       setAttr(toggleBtn, 'aria-expanded', String(open));
       if (open) {
-        api.releaseGameInput?.();
-        api.exitPointerLock?.();
+        try {
+          api.releaseGameInput?.();
+        } catch {
+          // ignore host releaseGameInput failures
+        }
+        try {
+          api.exitPointerLock?.();
+        } catch {
+          // ignore host exitPointerLock failures
+        }
         cachedVpHeight = 0;
         renderWindow(true);
         renderWaypoints();
@@ -760,14 +827,29 @@ const panel: Panel = {
       setOpen(false, true);
     });
 
-    const isCleanView = (): boolean =>
-      Boolean(
-        el.closest?.('.aw-ui.aw-clean') || doc.documentElement?.classList?.contains('aw-clean'),
-      );
-    const hasOpenModal = (): boolean =>
-      typeof doc.querySelector === 'function' &&
-      (doc.querySelector('dialog[open]') !== null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null);
+    const isCleanView = (): boolean => {
+      try {
+        return Boolean(
+          el.closest?.('.aw-clean') ||
+            el.closest?.('.aw-ui.aw-clean') ||
+            doc.documentElement?.classList?.contains?.('aw-clean') ||
+            doc.body?.classList?.contains?.('aw-clean'),
+        );
+      } catch {
+        return false;
+      }
+    };
+    const hasOpenModal = (): boolean => {
+      if (typeof doc.querySelector !== 'function') return false;
+      try {
+        return (
+          doc.querySelector('dialog[open]') !== null ||
+          doc.querySelector('[aria-modal="true"]:not([hidden])') !== null
+        );
+      } catch {
+        return false;
+      }
+    };
     const flagsFor = (): readonly string[] =>
       Array.isArray(state.address?.flags) ? state.address.flags : [];
 
@@ -782,7 +864,7 @@ const panel: Panel = {
     };
 
     const onElKeyDown = (e: KeyboardEvent) => {
-      if (destroyed || e.isComposing || e.defaultPrevented) return;
+      if (destroyed || isImeComposing(e) || e.defaultPrevented) return;
       if (e.code === 'Escape' && open && !hasOpenModal()) {
         e.preventDefault();
         setOpen(false, true);
@@ -816,7 +898,7 @@ const panel: Panel = {
       if (
         destroyed ||
         !mountedDom ||
-        e.isComposing ||
+        isImeComposing(e) ||
         e.defaultPrevented ||
         e.repeat ||
         e.ctrlKey ||
@@ -874,7 +956,11 @@ const panel: Panel = {
     const ensureDom = () => {
       if (mountedDom) return;
       mountedDom = true;
-      el.append(styleEl, headerRow, sheet);
+      if (!styleAcquired) {
+        styleAcquired = true;
+        acquireStyle(doc);
+      }
+      el.append(headerRow, sheet);
     };
 
     return {
@@ -893,6 +979,10 @@ const panel: Panel = {
             setOpen(false);
             el.replaceChildren();
             mountedDom = false;
+            if (styleAcquired) {
+              styleAcquired = false;
+              releaseStyle(doc);
+            }
             lastAtlas = undefined;
             lastEntriesRef = undefined;
             lastWaypointsRef = undefined;
@@ -929,6 +1019,10 @@ const panel: Panel = {
         el.removeEventListener('keydown', onElKeyDown);
         win?.removeEventListener('resize', onWinResize);
         padWatch?.destroy();
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
         nameCache.clear();
         rowPool.length = 0;
         el.replaceChildren?.();

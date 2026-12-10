@@ -1,0 +1,61 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "typecheck": {
+      "inputs": [
+        "src/**",
+        "wasm/**",
+        "test-support/**",
+        "bench/**",
+        "tsconfig.json",
+        "package.json",
+        "$TURBO_ROOT$/tsconfig.base.json"
+      ]
+    },
+    "lint": {
+      "inputs": [
+        "src/**",
+        "wasm/**",
+        "test-support/**",
+        "bench/**",
+        "*.json",
+        "*.ts",
+        "$TURBO_ROOT$/biome.json"
+      ]
+    },
+    "test": {
+      "inputs": [
+        "src/**",
+        "wasm/**",
+        "test-support/**",
+        "golden/**",
+        "fixtures/**",
+        "*.config.ts",
+        "package.json"
+      ]
+    },
+    "test:node": {
+      "inputs": [
+        "src/**",
+        "wasm/**",
+        "test-support/**",
+        "golden/**",
+        "fixtures/**",
+        "*.config.ts",
+        "package.json"
+      ]
+    },
+    "test:browser": {
+      "inputs": [
+        "src/**",
+        "wasm/**",
+        "test-support/**",
+        "golden/**",
+        "fixtures/**",
+        "*.config.ts",
+        "package.json"
+      ]
+    }
+  }
+}

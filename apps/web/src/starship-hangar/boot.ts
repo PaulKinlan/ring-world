@@ -15,11 +15,7 @@ import {
 } from '@arcward/ui';
 import type { App } from '../app.ts';
 import { craftUiApi, readLatestCraftTelemetry, subscribeCraftTelemetry } from '../craft/bridge.ts';
-import {
-  isCleanViewActive,
-  type KeyboardGuardDocumentLike,
-  shouldHandlePanelEscape,
-} from '../keyboard-guards.ts';
+import { type KeyboardGuardDocumentLike, shouldHandlePanelEscape } from '../keyboard-guards.ts';
 import {
   bookmarkCategoryLabel,
   bookmarkLookRad,
@@ -32,6 +28,7 @@ import {
   formatOverdriveLabel,
   formatSpeedLabel,
   HANGAR_CRAFT_OPTIONS,
+  isHangarCleanViewActive,
   shouldToggleStarshipHangarHotkey,
 } from './model.ts';
 import {
@@ -70,11 +67,25 @@ export const STARSHIP_HANGAR_CSS = `
 }
 body:has(.aw-sky-patrol-hud:not([hidden])) .aw-hangar-host {
   top: 224px;
+  --aw-hangar-sky-off: 20px;
 }
-html.aw-clean .aw-hangar-host,
-.aw-clean .aw-hangar-host,
-body:has(.aw-ui.aw-clean) .aw-hangar-host {
-  display: none;
+body:has(.aw-p-controls-hint:not([hidden])) .aw-hangar-host {
+  --aw-hangar-controls-off: 108px;
+}
+body:has(.aw-p-ring-picker:not([hidden]) [data-tour="bar"]:not([hidden])) .aw-hangar-host {
+  --aw-hangar-tour-off: 120px;
+}
+body:has(.aw-p-ring-picker:not([hidden]) [data-orrery="panel"]:not([hidden])) .aw-hangar-host {
+  --aw-hangar-orrery-off: 118px;
+}
+body:has(.aw-p-ring-picker:not([hidden]) > .aw-body:not([hidden])) .aw-hangar-host {
+  top: min(
+    calc(
+      236px + var(--aw-hangar-controls-off, 0px) + var(--aw-hangar-tour-off, 0px) +
+        var(--aw-hangar-orrery-off, 0px) + var(--aw-hangar-sky-off, 0px)
+    ),
+    calc(100dvh - 72px)
+  );
 }
 .aw-hangar-card-head {
   display: flex;
@@ -202,7 +213,7 @@ body:has(.aw-ui.aw-clean) .aw-hangar-host {
 dialog.aw-hangar-dialog {
   box-sizing: border-box;
   width: min(560px, calc(100vw - 24px));
-  max-height: calc(100vh - 36px);
+  max-height: calc(100dvh - 36px);
   padding: 0;
   border-radius: 14px;
   border: 1px solid rgba(180, 224, 255, 0.38);
@@ -218,9 +229,11 @@ dialog.aw-hangar-dialog::backdrop {
   background: rgba(4, 8, 14, 0.68);
 }
 .aw-hangar-dialog-inner {
+  box-sizing: border-box;
   padding: 14px 16px;
-  max-height: calc(100vh - 38px);
+  max-height: calc(100dvh - 38px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -236,11 +249,13 @@ dialog.aw-hangar-dialog::backdrop {
   font-size: 15px;
   font-weight: 700;
   color: #edf6ff;
+  overflow-wrap: anywhere;
 }
 .aw-hangar-dialog-sub {
   margin: 2px 0 0;
   font-size: 11px;
   color: #c4dcf2;
+  overflow-wrap: anywhere;
 }
 .aw-hangar-section {
   display: flex;
@@ -393,11 +408,13 @@ dialog.aw-hangar-dialog input.aw-hangar-search::placeholder {
   font-size: 12px;
   font-weight: 700;
   color: #edf6ff;
+  overflow-wrap: anywhere;
 }
 .aw-hangar-bm-sub {
   margin: 2px 0 0;
   font-size: 11px;
   color: #c4dcf2;
+  overflow-wrap: anywhere;
 }
 .aw-hangar-bm-actions {
   display: flex;
@@ -420,6 +437,7 @@ dialog.aw-hangar-dialog input.aw-hangar-search::placeholder {
   min-height: 16px;
   font-size: 11px;
   color: #c4dcf2;
+  overflow-wrap: anywhere;
 }
 .aw-hangar-btn:focus-visible,
 .aw-hangar-btn-primary:focus-visible,
@@ -428,6 +446,39 @@ dialog.aw-hangar-dialog button.aw-hangar-filter-btn:focus-visible,
 dialog.aw-hangar-dialog input.aw-hangar-search:focus-visible {
   outline: 2px solid #7dd3fc;
   outline-offset: 2px;
+}
+@media (max-width: 600px), (max-height: 560px) {
+  dialog.aw-hangar-dialog {
+    width: calc(100dvw - 16px);
+    max-width: calc(100dvw - 16px);
+    max-height: calc(100dvh - 140px);
+  }
+  .aw-hangar-dialog-inner {
+    padding: 12px;
+    max-height: calc(100dvh - 142px);
+  }
+  .aw-hangar-dialog-head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .aw-hangar-craft-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .aw-hangar-telemetry-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .aw-hangar-btn,
+  .aw-hangar-btn-primary,
+  dialog.aw-hangar-dialog button.aw-hangar-filter-btn,
+  dialog.aw-hangar-dialog input.aw-hangar-search {
+    min-height: 36px;
+  }
+}
+:where(body:has(.aw-p-audio-captions:not([hidden])), body:has(.aw-toast.aw-show)) dialog.aw-hangar-dialog {
+  max-height: min(76dvh, calc(100dvh - 168px));
+}
+:where(body:has(.aw-p-audio-captions:not([hidden])), body:has(.aw-toast.aw-show)) .aw-hangar-dialog-inner {
+  max-height: min(76dvh, calc(100dvh - 170px));
 }
 @media (forced-colors: active) {
   .aw-hangar-host,
@@ -525,6 +576,16 @@ dialog.aw-hangar-dialog input.aw-hangar-search:focus-visible {
     transition: none;
   }
 }
+html.aw-clean .aw-hangar-host,
+body.aw-clean .aw-hangar-host,
+.aw-clean .aw-hangar-host,
+body:has(.aw-ui.aw-clean) .aw-hangar-host,
+html.aw-clean dialog.aw-hangar-dialog,
+body.aw-clean dialog.aw-hangar-dialog,
+.aw-clean dialog.aw-hangar-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-hangar-dialog {
+  display: none;
+}
 `;
 
 function acquireStyle(doc: Document): () => void {
@@ -576,6 +637,17 @@ function createDialogEscapeGuardDoc(
         const found = typeof doc.querySelector === 'function' ? doc.querySelector(selector) : null;
         return found && found !== ownDialog ? found : null;
       }
+      if (selector.includes('aria-modal') && typeof doc.querySelectorAll === 'function') {
+        try {
+          const modals = Array.from(doc.querySelectorAll(selector));
+          for (const modal of modals) {
+            if (modal !== ownDialog) return modal;
+          }
+          return null;
+        } catch {
+          // Fall through to querySelector.
+        }
+      }
       if (typeof doc.querySelector !== 'function') return null;
       const found = doc.querySelector(selector);
       if (selector.includes('aria-modal') && found === ownDialog) return null;
@@ -589,7 +661,7 @@ function focusTriggerIfVisible(
   win: Window | undefined,
   trigger: HTMLButtonElement | null,
 ): void {
-  if (!doc || !trigger || isCleanViewActive(doc)) return;
+  if (!doc || !trigger || isHangarCleanViewActive(doc)) return;
   if (typeof trigger.focus !== 'function' || trigger.disabled) return;
   if ('isConnected' in trigger && trigger.isConnected === false) return;
   if (typeof trigger.closest === 'function' && trigger.closest('[hidden], [inert], .aw-clean')) {
@@ -675,11 +747,20 @@ export function attachStarshipHangar(
     app.address,
     app.flags,
   );
+  const readViewAltM = (): number => {
+    try {
+      const h = app.readCurrentView?.()?.pos?.h ?? app.readLiveView?.()?.pos?.h;
+      return typeof h === 'number' && Number.isFinite(h) ? h : 0;
+    } catch {
+      return 0;
+    }
+  };
+
   let telemetry: HangarTelemetrySnapshot = computeHangarTelemetry({
     selectedTier,
     craft: latestCraft,
     overdrive: latestOverdrive,
-    viewAltM: app.readCurrentView?.()?.pos.h ?? app.readLiveView?.()?.pos.h ?? 0,
+    viewAltM: readViewAltM(),
     spec: activeSpec,
   });
 
@@ -818,7 +899,7 @@ export function attachStarshipHangar(
   };
 
   const refreshTelemetry = (): HangarTelemetrySnapshot => {
-    const viewAltM = app.readCurrentView?.()?.pos.h ?? app.readLiveView?.()?.pos.h ?? 0;
+    const viewAltM = readViewAltM();
     telemetry = computeHangarTelemetry({
       selectedTier,
       craft: latestCraft,
@@ -905,7 +986,11 @@ export function attachStarshipHangar(
     refreshTelemetry();
     setStatus(`Active craft set to ${option.label} (${option.speedBand}).`);
     emitEvent();
-    obs.event('starship-hangar.select-craft', { tier });
+    try {
+      obs.event('starship-hangar.select-craft', { tier });
+    } catch {
+      // Isolate telemetry errors.
+    }
   };
 
   const setFilter = (next: HangarBookmarkFilter): void => {
@@ -955,7 +1040,11 @@ export function attachStarshipHangar(
     refreshTelemetry();
     setStatus(`Jumped to ${bm.title} (${formatAltitudeLabel(bm.altitudeM)}).`);
     emitEvent();
-    obs.event('starship-hangar.jump', { bookmarkId: bm.id, category: bm.category });
+    try {
+      obs.event('starship-hangar.jump', { bookmarkId: bm.id, category: bm.category });
+    } catch {
+      // Isolate telemetry errors.
+    }
     return true;
   };
 
@@ -969,8 +1058,10 @@ export function attachStarshipHangar(
     const url = variant === 'shared' ? bm.sharedUrl : bm.untouchedUrl;
     try {
       await copyText(url);
+      if (stopped) return null;
       setStatus(`Copied ${variant === 'shared' ? '/w/' : '/r/'} link for ${bm.title}.`);
     } catch {
+      if (stopped) return null;
       setStatus(`Ready ${variant === 'shared' ? '/w/' : '/r/'} link: ${url}`);
     }
     return url;
@@ -1018,7 +1109,7 @@ export function attachStarshipHangar(
 
   const onWindowKeyDownCapture = (ev: KeyboardEvent): void => {
     if (stopped || !doc) return;
-    if (open) {
+    if (open && !isHangarCleanViewActive(doc)) {
       const guardDoc = createDialogEscapeGuardDoc(doc, dom?.dialog ?? null);
       if (shouldHandlePanelEscape(ev, guardDoc)) {
         ev.preventDefault();
@@ -1037,10 +1128,14 @@ export function attachStarshipHangar(
   const onOverdriveEvent = (ev: Event): void => {
     if (stopped) return;
     const custom = ev as CustomEvent<FlightOverdriveHudDetail | undefined>;
-    if (!custom.detail || typeof custom.detail !== 'object') return;
-    latestOverdrive = custom.detail;
-    if (custom.detail.active && isCraftTier(custom.detail.tier)) {
-      selectedTier = custom.detail.tier;
+    const detail = custom.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const rec = detail as unknown as Record<string, unknown>;
+    if (!Object.hasOwn(rec, 'active')) return;
+    latestOverdrive = detail;
+    const rawTier = Object.hasOwn(rec, 'tier') ? rec.tier : undefined;
+    if (rec.active === true && isCraftTier(rawTier)) {
+      selectedTier = rawTier;
     }
     refreshTelemetry();
   };
@@ -1371,36 +1466,42 @@ export function attachStarshipHangar(
         }, TELEMETRY_POLL_MS)
       : null;
 
+  const safeTeardown = (fn: () => void): void => {
+    try {
+      fn();
+    } catch {
+      // Isolate teardown errors so DOM and <style> cleanup always completes.
+    }
+  };
+
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
     if (pollTimer !== null && win && typeof win.clearInterval === 'function') {
-      win.clearInterval(pollTimer);
+      safeTeardown(() => win.clearInterval(pollTimer));
     }
-    unsubCraft();
-    unsubRing?.();
+    safeTeardown(() => unsubCraft());
+    if (unsubRing) safeTeardown(() => unsubRing());
     if (win && typeof win.removeEventListener === 'function') {
-      win.removeEventListener('keydown', onWindowKeyDownCapture, true);
-      win.removeEventListener(FLIGHT_OVERDRIVE_EVENT, onOverdriveEvent);
+      safeTeardown(() => win.removeEventListener('keydown', onWindowKeyDownCapture, true));
+      safeTeardown(() => win.removeEventListener(FLIGHT_OVERDRIVE_EVENT, onOverdriveEvent));
     }
     if (dom) {
-      dom.dialog.removeEventListener('close', onNativeClose);
-      dom.dialog.removeEventListener('click', onDialogBackdropClick);
-      dom.bookmarkList.removeEventListener('click', onBookmarkListClick);
-      if (dom.dialog.open && typeof dom.dialog.close === 'function') {
-        try {
-          dom.dialog.close();
-        } catch {
-          // Ignore close errors during teardown.
-        }
-      }
-      dom.dialog.remove();
-      dom.host.remove();
+      const currentDom = dom;
       dom = null;
+      safeTeardown(() => currentDom.dialog.removeEventListener('close', onNativeClose));
+      safeTeardown(() => currentDom.dialog.removeEventListener('click', onDialogBackdropClick));
+      safeTeardown(() => currentDom.bookmarkList.removeEventListener('click', onBookmarkListClick));
+      if (currentDom.dialog.open && typeof currentDom.dialog.close === 'function') {
+        safeTeardown(() => currentDom.dialog.close());
+      }
+      safeTeardown(() => currentDom.dialog.remove());
+      safeTeardown(() => currentDom.host.remove());
     }
     open = false;
-    releaseStyle?.();
+    const rel = releaseStyle;
     releaseStyle = null;
+    if (rel) safeTeardown(rel);
   };
 
   return {

@@ -7,12 +7,13 @@
 import { emptyViewState, PASS_ORDER, type RenderPass } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { WARP_STREAKS_CENTER_EXCLUSION_RADIUS } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createWarpStreaksPass, {
   buildWarpStreaksShaderWgsl,
   flag,
@@ -61,7 +62,7 @@ describe('WarpStreaksPass (WebGPU Metal 3, ?flags=warp-streaks)', () => {
   });
 
   it('renders peripheral cyan-amber overdrive streaks with strict r < 0.42 center exclusion, 0-draw skips, and coalescing', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'warp-streaks', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'warp-streaks')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'warp-streaks')).toBe(true);
     expect(WARP_STREAKS_PASS_ORDER).toBe(PASS_ORDER.clouds + 48);
@@ -146,8 +147,15 @@ describe('WarpStreaksPass (WebGPU Metal 3, ?flags=warp-streaks)', () => {
     const activeFrame = await captureFrame(r);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
     expect(sumRgb(activeFrame.rgba)).toBeGreaterThan(1500);
     expect(sumCenterExclusionRgb(activeFrame.rgba, width, height)).toBe(0);
+
+    // Identical consecutive frame skips redundant uniform uploads (lastUploadedBytes === 0).
+    const activeRepeat = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(diffBytes(activeFrame.rgba, activeRepeat.rgba)).toBe(0);
 
     // 8. Coalesces directly into a preceding depthless pass (Clouds order).
     const depthlessHost = (): RenderPass => ({
@@ -246,6 +254,7 @@ describe('WarpStreaksPass (WebGPU Metal 3, ?flags=warp-streaks)', () => {
 
       await pass.init(device, ring);
       expect(pass.usingF16).toBe(hasF16);
+      expect(pass.lastUsedF16).toBe(hasF16);
 
       const colorView = colorTex.createView();
       const viewState = emptyViewState();

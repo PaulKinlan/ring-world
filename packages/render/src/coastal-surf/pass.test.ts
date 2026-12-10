@@ -1,13 +1,17 @@
 import { PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import * as localPassModule from './pass.ts';
 import createCoastalSurfPass, {
+  COASTAL_SURF_HDR_CAP,
   COASTAL_SURF_PASS_ORDER,
+  COASTAL_SURF_SHADER_F16_WGSL,
   COASTAL_SURF_SHADER_WGSL,
   type CoastalSurfPass,
   composeCoastalSurfWgsl,
+  deviceHasShaderF16,
   flag,
 } from './pass.ts';
 import {
@@ -16,7 +20,9 @@ import {
   COASTAL_SURF_MIN_AIR_DENSITY,
   type CoastalHeightSampler,
   type CoastalSurfSkipReason,
+  coastalSurfOneillBandPairCount,
   createCoastalSurfScratch,
+  isCoastalSurfPosInOneillWindow,
   isInOneillWindowExclusion,
   packCoastalSurfInto,
 } from './placement.ts';
@@ -103,7 +109,7 @@ function makeMockGpuHarness() {
 
 describe('CoastalSurfPass (Node unit)', () => {
   it('auto-discovers behind ?flags=coastal-surf at order 284 after water and before atmosphere', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'coastal-surf', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'coastal-surf');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -513,13 +519,151 @@ describe('CoastalSurfPass (Node unit)', () => {
     expect(standaloneViewports[0]).toEqual([0, 0, 960, 540, 0, 1]);
     expect(standaloneScissors[0]).toEqual([0, 0, 960, 540]);
 
+    harness.resetCounts();
     pass.encode({
       ...baseCtx,
       encoder: {},
     } as unknown as Parameters<CoastalSurfPass['encode']>[0]);
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(harness.getCounts().writeBufferCalls).toBe(0);
 
     pass.destroy();
+  });
+
+  it('pins WGSL f16/f32 HDR cap, zero pow/derivatives/meta, ordered smoothstep, defaulted Option B 3L+3W, and throwing rp.end() cleanup', async () => {
+    expect(COASTAL_SURF_SHADER_F16_WGSL).toBe(composeCoastalSurfWgsl(true));
+    expect(COASTAL_SURF_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(COASTAL_SURF_SHADER_WGSL.startsWith('enable f16;')).toBe(false);
+
+    for (const wgsl of [COASTAL_SURF_SHADER_WGSL, COASTAL_SURF_SHADER_F16_WGSL]) {
+      const code = wgsl.replace(/\/\/[^\n]*/g, '');
+      expect(code).toContain(`const CS_HDR_CAP: f32 = ${COASTAL_SURF_HDR_CAP};`);
+      expect(code).toContain('fn csClampHdr(');
+      expect(code).not.toMatch(/\bpow\s*\(/);
+      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+      expect(code).not.toMatch(/\bmeta\s*:/);
+
+      const smoothsteps = [
+        ...code.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g),
+      ];
+      expect(smoothsteps.length).toBeGreaterThanOrEqual(8);
+      for (const match of smoothsteps) {
+        expect(Number(match[1])).toBeLessThan(Number(match[2]));
+      }
+    }
+
+    // Defaulted O'Neill Option B normalization (even 6, odd 3, omitted bands on oneill-banded-v1 -> 3; Option A & open -> 0).
+    const openRing = debugRing();
+    const optionA: RingSpec = {
+      ...openRing,
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+      circumferenceM: 24_000,
+    };
+    const optionBOdd: RingSpec = {
+      ...openRing,
+      ends: 'caps',
+      bands: 3,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 24_000,
+    };
+    const optionBDefaulted: RingSpec = {
+      ...openRing,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 24_000,
+    };
+
+    expect(coastalSurfOneillBandPairCount(openRing)).toBe(0);
+    expect(coastalSurfOneillBandPairCount(optionA)).toBe(0);
+    expect(coastalSurfOneillBandPairCount(optionBOdd)).toBe(3);
+    expect(coastalSurfOneillBandPairCount(optionBDefaulted)).toBe(3);
+
+    // Multi-tile absS(pos) check across tile-seam wrap.
+    const windowAbsS = 6_000 + 24_000 * 9;
+    const windowTs0 = Math.floor(windowAbsS / TILE_BASE_M);
+    const windowPos = { ts0: windowTs0, s: windowAbsS - windowTs0 * TILE_BASE_M, u: 0, h: 35 };
+    const landAbsS = 2_000 + 24_000 * 9;
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    const landPos = { ts0: landTs0, s: landAbsS - landTs0 * TILE_BASE_M, u: 0, h: 35 };
+
+    expect(isCoastalSurfPosInOneillWindow(optionBDefaulted, windowPos)).toBe(true);
+    expect(isCoastalSurfPosInOneillWindow(optionBDefaulted, landPos)).toBe(false);
+    expect(isCoastalSurfPosInOneillWindow(optionA, windowPos)).toBe(false);
+
+    // Defaulted Option B omits surf anchors over glass window strips cleanly.
+    const scratch = createCoastalSurfScratch();
+    const res = {
+      skip: true,
+      reason: 'uninitialized' as CoastalSurfSkipReason,
+      instanceCount: 0,
+      anchorCount: 0,
+      cacheHit: false,
+    };
+    const gentleBeach: CoastalHeightSampler = (_r, _ts0, _s, u) => u * 0.1;
+    packCoastalSurfInto(
+      optionBDefaulted,
+      { ...windowPos, yaw: 0, pitch: -0.2, fovRad: 1.15 },
+      10,
+      false,
+      gentleBeach,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.skip).toBe(true);
+    expect(res.anchorCount).toBe(0);
+
+    // usingF16 / lastUsedF16 lifecycle + throwing rp.end() nested finally view cleanup.
+    const harness = makeMockGpuHarness();
+    expect(deviceHasShaderF16(harness.fakeDevice)).toBe(true);
+    const pass = createCoastalSurfPass({
+      reducedMotion: true,
+      heightSampler: gentleBeach,
+    }) as CoastalSurfPass;
+    expect(pass.reducedMotion).toBe(true);
+    await pass.init(harness.fakeDevice, openRing);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.useF16).toBe(true);
+
+    let capturedDesc: GPURenderPassDescriptor | null = null;
+    const baseCtx = harness.makeCtx({ sharedHasDepth: false });
+    expect(() =>
+      pass.encode({
+        ...baseCtx,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            capturedDesc = desc;
+            return {
+              setViewport: () => {},
+              setScissorRect: () => {},
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {},
+              end: () => {
+                throw new Error('simulated rp.end throw');
+              },
+            };
+          },
+        },
+      } as unknown as Parameters<CoastalSurfPass['encode']>[0]),
+    ).toThrow('simulated rp.end throw');
+    const descObj = capturedDesc as GPURenderPassDescriptor | null;
+    const colorAtts = descObj?.colorAttachments as Array<{ view?: unknown }> | undefined;
+    expect(colorAtts?.[0]?.view).toBeUndefined();
+    expect(
+      (descObj?.depthStencilAttachment as { view?: unknown } | undefined)?.view,
+    ).toBeUndefined();
+
+    // Normal coalesced draw sets lastUsedF16 === true; destroy() resets both.
+    pass.encode(harness.makeCtx({ sharedHasDepth: true }));
+    expect(pass.lastUsedF16).toBe(true);
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.useF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });

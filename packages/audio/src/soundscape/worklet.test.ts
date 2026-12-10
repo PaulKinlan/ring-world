@@ -147,4 +147,61 @@ describe('SoundscapeProcessor snapshot sequence & motion guards (#998)', () => {
     const statsAfterBad = proc.port.postMessage.mock.calls.at(-1)?.[0] as SoundscapeOut | undefined;
     expect(statsAfterBad?.craftLevel).toBeGreaterThan(0.05);
   });
+
+  it('falls back cleanly when processorOptions carries undersized/malformed view or paramsBuffer', async () => {
+    type WorkletCtor = new (options: AudioWorkletNodeOptions) => WorkletInstance;
+    const registry = new Map<string, WorkletCtor>();
+    class BaseProcessor {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+      };
+    }
+    (globalThis as Record<string, unknown>).AudioWorkletProcessor = BaseProcessor;
+    (globalThis as Record<string, unknown>).sampleRate = 48_000;
+    (globalThis as Record<string, unknown>).registerProcessor = (
+      name: string,
+      ctor: WorkletCtor,
+    ) => {
+      registry.set(name, ctor);
+    };
+
+    vi.resetModules();
+    await import('./worklet.ts');
+    const Ctor = registry.get(SOUNDSCAPE_PROCESSOR);
+    if (!Ctor) throw new Error('expected SoundscapeProcessor registration');
+
+    const proc = new Ctor({
+      processorOptions: {
+        view: new ArrayBuffer(8),
+        paramsBuffer: new ArrayBuffer(16),
+      },
+    } as AudioWorkletNodeOptions);
+
+    const left = new Float32Array(128);
+    const right = new Float32Array(128);
+    expect(proc.process([], [[left, right]])).toBe(true);
+    proc.port.onmessage?.({ data: { type: 'stats', id: 5 } } as MessageEvent);
+    const stats = proc.port.postMessage.mock.calls.at(-1)?.[0] as SoundscapeOut | undefined;
+    expect(stats?.sharedView).toBe(false);
+    expect(stats?.sharedParams).toBe(false);
+
+    // Mismatched stereo & surround channel lengths never throw RangeError, and stop zeros dirty buffers.
+    const l128 = new Float32Array(128).fill(0.5);
+    const r64 = new Float32Array(64).fill(0.5);
+    const s32 = new Float32Array(32).fill(0.5);
+    expect(proc.process([], [[l128, r64, s32]])).toBe(true);
+    expect(l128[127]).toBe(0);
+
+    const callCountBeforeBadStats = proc.port.postMessage.mock.calls.length;
+    proc.port.onmessage?.({ data: { type: 'stats', id: Number.NaN } } as MessageEvent);
+    expect(proc.port.postMessage.mock.calls.length).toBe(callCountBeforeBadStats);
+
+    proc.port.onmessage?.({ data: { type: 'stop' } } as MessageEvent);
+    l128.fill(0.75);
+    r64.fill(-0.75);
+    expect(proc.process([], [[l128, r64]])).toBe(false);
+    expect(l128.every((v) => v === 0)).toBe(true);
+    expect(r64.every((v) => v === 0)).toBe(true);
+  });
 });

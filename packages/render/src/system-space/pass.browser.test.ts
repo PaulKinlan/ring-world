@@ -7,11 +7,13 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createSystemSpacePass, {
   flag,
   SYSTEM_SPACE_SHADER_F16_WGSL,
@@ -107,7 +109,7 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
   it('excludes without ?flags=system-space, skips when inactive, and renders whole star-centered ring with breaches & launch arc', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'system-space', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'system-space')).toBe(false);
     expect(
       enabledPasses(all, new Set([SYSTEM_SPACE_FLAG])).some((e) => e.id === 'system-space'),
@@ -154,13 +156,15 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
     expect(pass.stats.lastDrawCalls).toBeGreaterThanOrEqual(1);
     expect(diffPixels(inactiveShot.rgba, spaceShot.rgba)).toBeGreaterThan(2000);
 
-    // 3. Reduced motion freezes shadow-plate orbital phase identically over timeS changes.
+    // 3. Reduced motion freezes shadow-plate orbital phase identically over timeS changes & uploads 0 bytes steady-state.
     pass.setReducedMotion(true);
     view.set({ ts0: 0, s: 100, u: 0, h: 3.0, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 10 }, true);
     const frozenA = await captureFrame(r);
     view.set({ ts0: 0, s: 100, u: 0, h: 3.0, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 600 }, true);
     const frozenB = await captureFrame(r);
     expect(diffPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(pass.stats.lastUsedF16).toBe(pass.usingF16);
 
     // 4. Active CPU render.frame encode budget check via @arcward/perfkit measureBudget.
     pass.setReducedMotion(false);
@@ -175,17 +179,8 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) return t.skip();
 
-    const info = adapter.info;
-    const adapterMeta = [
-      info?.vendor ?? '',
-      info?.architecture ?? '',
-      info?.description ?? '',
-      info?.device ?? '',
-    ].join(' ');
-    const isSoftwareGpu =
-      ('isFallbackAdapter' in adapter &&
-        (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter === true) ||
-      /swiftshader|llvmpipe|software|microsoft basic render/i.test(adapterMeta);
+    const adapterTier = tierForAdapter(adapter);
+    const isSoftwareGpu = adapterTier.software;
 
     const hasTs = adapter.features.has('timestamp-query');
     const reqFeatures: GPUFeatureName[] = [];
@@ -232,16 +227,11 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
         launchArcProgress: 0.85,
       });
 
-      const tiers = isSoftwareGpu
-        ? ([
-            { label: 'laptop', width: 320, height: 180 },
-            { label: 'hero', width: 640, height: 360 },
-          ] as const)
-        : ([
-            { label: 'laptop', width: 1920, height: 1080 },
-            { label: 'hero', width: 2560, height: 1440 },
-          ] as const);
-      const totalFrames = isSoftwareGpu ? 4 : 24;
+      const tiers = [
+        { label: 'laptop', ...adapterTier.laptop },
+        { label: 'hero', ...adapterTier.hero },
+      ] as const;
+      const totalFrames = adapterTier.frames;
       const warmupFrames = isSoftwareGpu ? 1 : 8;
 
       for (const tier of tiers) {

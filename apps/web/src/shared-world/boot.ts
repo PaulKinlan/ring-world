@@ -93,7 +93,8 @@ export function attachSharedWorldSync(
   app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachSharedWorldSyncOptions = {},
 ): SharedWorldSyncController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: AttachSharedWorldSyncOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const pathname = resolvePathname(safeOpts.pathname);
   const sharedMode = isSharedWorldPathname(pathname);
   const eventDoc =

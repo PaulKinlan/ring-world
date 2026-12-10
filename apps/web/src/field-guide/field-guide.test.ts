@@ -19,14 +19,21 @@ import {
   FIELD_GUIDE_STORAGE_KEY,
   FIELD_GUIDE_WEATHER_EVENT,
   filterFieldGuideBiomeProfiles,
+  hasCuratedFieldGuideBiomeProfile,
   isFieldGuideCleanViewActive,
   loadDiscoveredMilestones,
+  MAX_FIELD_GUIDE_LABEL_CHARS,
+  MAX_FIELD_GUIDE_OPTION_B_PAIRS,
+  MAX_FIELD_GUIDE_STORAGE_BYTES,
+  normalizeDiscoveredMilestones,
   resolveFieldGuideStrip,
   resolveGeneratorEcologyProfile,
   resolveHabitatGeometryClass,
   type StorageLike,
+  sanitizeFieldGuideLabel,
   shouldCloseFieldGuideOnEscape,
   shouldToggleFieldGuide,
+  wrapFieldGuideAbsS,
 } from './entries.ts';
 import {
   applyFieldGuideDiscoveryUpdate,
@@ -38,7 +45,9 @@ import {
   FIELD_GUIDE_SHELTER_EVENT,
   FIELD_GUIDE_SYSTEM_SPACE_EVENT,
   FIELD_GUIDE_TRANSIT_EVENT,
+  MAX_FIELD_GUIDE_LIVE_LABEL_CHARS,
   parseFieldGuideLiveDiscovery,
+  sanitizeFieldGuideLiveLabel,
 } from './live-discoveries.ts';
 
 function makeMemoryStorage(): StorageLike & { readonly map: Map<string, string> } {
@@ -777,5 +786,213 @@ describe('field-guide (?flags=field-guide)', () => {
       expect(docListeners.get(evType)?.size ?? 0).toBe(0);
       expect(winListeners.get(evType)?.size ?? 0).toBe(0);
     }
+  });
+
+  it('v4: pins 26/26 (100%) curated live generator coverage, prototype safety, case-insensitive Option B default & mobile clamp CSS', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    expect(FIELD_GUIDE_BIOME_PROFILES.length).toBeGreaterThanOrEqual(liveIds.length);
+    for (const id of liveIds) {
+      expect(
+        hasCuratedFieldGuideBiomeProfile(id),
+        `missing curated field-guide profile for ${id}`,
+      ).toBe(true);
+      const prof = resolveGeneratorEcologyProfile(id);
+      expect(prof.id).toBe(id);
+      expect(prof.geology).not.toContain('Pluggable procedural terrain profile');
+    }
+
+    // Prototype-safe & 27+ graceful fallback
+    expect(hasCuratedFieldGuideBiomeProfile('toString')).toBe(false);
+    expect(hasCuratedFieldGuideBiomeProfile('constructor')).toBe(false);
+    expect(resolveGeneratorEcologyProfile('crystal-spires-v1').name).toBe('Crystal Spires');
+
+    // Case-insensitive defaulted oneill-banded-v1 -> 3L+3W Option B
+    const strip = resolveFieldGuideStrip(
+      {
+        ends: 'caps',
+        bands: undefined,
+        circumferenceM: 12_000,
+        generator: ' ONEILL-BANDED-V1 ',
+      },
+      { ts0: 0, s: 3_000, u: 0, h: 10 },
+    );
+    expect(strip.isOptionB).toBe(true);
+    expect(strip.kind).toBe('window');
+    expect(strip.total).toBe(3);
+
+    expect(FIELD_GUIDE_CSS).toContain('@media (max-width: 600px)');
+    expect(FIELD_GUIDE_CSS).toContain('body.aw-clean .aw-fg-dialog');
+    expect(FIELD_GUIDE_CSS).not.toContain('!important');
+  });
+
+  it('v5: guards prototype-inherited event/storage payloads, caps storage bytes & label control chars, wraps extreme ts0/s, isolates readLiveView & storageArea, and orders mobile/caption CSS', () => {
+    // 1) Prototype-inherited properties cannot spoof any of the 7 live discovery event parsers
+    const protoDetail = Object.create({
+      speciesName: 'spoof-hawk',
+      seasonQuarter: 'winter-refuge',
+      stationId: 'spoof-relay',
+      stage: 'online',
+      sheltered: true,
+      active: true,
+      stratum: 'builder-alloy',
+      builderAlloy: 99,
+      regime: 'orbital-handoff',
+      orbitalHandoffReady: true,
+      altitudeKm: 120,
+      landmark: 'spoof-ring',
+    }) as Record<string, unknown>;
+    for (const evName of FIELD_GUIDE_LIVE_DISCOVERY_EVENTS) {
+      expect(parseFieldGuideLiveDiscovery(evName, protoDetail)).toBeNull();
+    }
+
+    // 2) Live label control-char stripping & length cap
+    const hasCtrl = (s: string) => {
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if ((c >= 0 && c <= 0x1f) || (c >= 0x7f && c <= 0x9f)) return true;
+      }
+      return false;
+    };
+    const dirtySpecies = `sky\u0000\u001b[31m-heron\n\r${'x'.repeat(200)}`;
+    const cleanedLive = sanitizeFieldGuideLiveLabel(dirtySpecies);
+    expect(cleanedLive).not.toBeNull();
+    expect(cleanedLive?.length).toBeLessThanOrEqual(MAX_FIELD_GUIDE_LIVE_LABEL_CHARS);
+    expect(hasCtrl(cleanedLive ?? '')).toBe(false);
+    const faunaParsed = parseFieldGuideLiveDiscovery(FIELD_GUIDE_FAUNA_EVENT, {
+      speciesName: dirtySpecies,
+      callKind: 'beckon\u0007\n',
+    });
+    expect(faunaParsed?.action).toBe('set');
+    if (faunaParsed?.action === 'set') {
+      expect(hasCtrl(faunaParsed.highlight.title)).toBe(false);
+      expect(hasCtrl(faunaParsed.highlight.summary)).toBe(false);
+    }
+
+    // 3) Prototype-inherited milestones & pre-JSON.parse byte cap
+    const protoMilestones = Object.create({ discovered: ['coastline', 'high-cruise'] });
+    expect(normalizeDiscoveredMilestones(protoMilestones)).toEqual([]);
+
+    const mem = makeMemoryStorage();
+    const oversized = JSON.stringify({
+      v: 1,
+      discovered: ['coastline'],
+      pad: 'a'.repeat(MAX_FIELD_GUIDE_STORAGE_BYTES + 128),
+    });
+    expect(oversized.length).toBeGreaterThan(MAX_FIELD_GUIDE_STORAGE_BYTES);
+    mem.setItem(FIELD_GUIDE_STORAGE_KEY, oversized);
+    expect(loadDiscoveredMilestones(mem)).toEqual([]);
+
+    // 4) Overflow-safe wrapFieldGuideAbsS & Option B pair cap
+    expect(
+      wrapFieldGuideAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 10 }, 12_000),
+    ).toBeGreaterThanOrEqual(0);
+    expect(wrapFieldGuideAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 10 }, 12_000)).toBeLessThan(12_000);
+    expect(Object.is(wrapFieldGuideAbsS({ ts0: -0, s: -0, u: 0, h: 0 }, 12_000), 0)).toBe(true);
+    expect(
+      wrapFieldGuideAbsS({ ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: 0, h: 0 }, 12_000),
+    ).toBe(0);
+    const cappedStrip = resolveFieldGuideStrip(
+      { ends: 'caps', bands: 1e9, circumferenceM: 12_000, generator: 'oneill-banded-v1' },
+      { ts0: 1e305, s: 1e308, u: 0, h: 10 },
+    );
+    expect(cappedStrip.isOptionB).toBe(true);
+    expect(cappedStrip.total).toBe(MAX_FIELD_GUIDE_OPTION_B_PAIRS);
+    expect(cappedStrip.index).toBeGreaterThanOrEqual(1);
+    expect(cappedStrip.index).toBeLessThanOrEqual(MAX_FIELD_GUIDE_OPTION_B_PAIRS);
+
+    // 5) Sanitized world name & custom generator IDs
+    const dirtyWorld = `Ring\u0000\nWorld\u001b[1m-${'z'.repeat(180)}`;
+    expect(sanitizeFieldGuideLabel(dirtyWorld).length).toBeLessThanOrEqual(
+      MAX_FIELD_GUIDE_LABEL_CHARS,
+    );
+    const ctx = evaluateFieldGuideContext({
+      spec: {
+        ...ringSpecFromName('test-ring').spec,
+        name: dirtyWorld,
+        generator: `crystal\u0000-spires\n-v1`,
+      },
+      pos: { ts0: 0, s: 0, u: 0, h: 10 },
+    });
+    expect(hasCtrl(ctx.ringName)).toBe(false);
+    expect(ctx.ringName.length).toBeLessThanOrEqual(MAX_FIELD_GUIDE_LABEL_CHARS);
+    expect(hasCtrl(ctx.generatorId)).toBe(false);
+    expect(hasCtrl(ctx.biomeProfile.name)).toBe(false);
+
+    // 6) attachFieldGuide: throwing readLiveView, prototype weather detail, and storageArea filter
+    const winListeners = new Map<string, Set<EventListener>>();
+    const stubWin = {
+      addEventListener: (type: string, fn: EventListener) => {
+        let s = winListeners.get(type);
+        if (!s) {
+          s = new Set();
+          winListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+    const storeA = makeMemoryStorage();
+    const storeB = makeMemoryStorage();
+    const throwingApp = {
+      spec: ringSpecFromName('throwing-ring').spec,
+      readLiveView: () => {
+        throw new Error('camera not ready');
+      },
+    } as unknown as App;
+    const ctrl = attachFieldGuide(throwingApp, {
+      doc: null,
+      win: stubWin,
+      storage: storeA,
+      sampleMs: 0,
+      mountHud: false,
+    });
+    expect(ctrl.getContext().altitudeM).toBe(0);
+
+    // Prototype-inherited weather detail must NOT trigger living-storm
+    const protoWeather = Object.create({ severity: 'warning', stormCellDistM: 500 });
+    for (const fn of winListeners.get(FIELD_GUIDE_WEATHER_EVENT) ?? []) {
+      fn({ type: FIELD_GUIDE_WEATHER_EVENT, detail: protoWeather } as unknown as Event);
+    }
+    expect(ctrl.getContext().activeEntryIds).not.toContain('living-storm');
+
+    // Unrelated storageArea event must be ignored; matching storageArea syncs
+    storeA.setItem(FIELD_GUIDE_STORAGE_KEY, JSON.stringify({ v: 1, discovered: ['high-cruise'] }));
+    for (const fn of winListeners.get('storage') ?? []) {
+      fn({
+        type: 'storage',
+        key: FIELD_GUIDE_STORAGE_KEY,
+        storageArea: storeB,
+      } as unknown as Event);
+    }
+    expect(ctrl.getDiscovered()).not.toContain('high-cruise');
+
+    for (const fn of winListeners.get('storage') ?? []) {
+      fn({
+        type: 'storage',
+        key: FIELD_GUIDE_STORAGE_KEY,
+        storageArea: storeA,
+      } as unknown as Event);
+    }
+    expect(ctrl.getDiscovered()).toContain('high-cruise');
+    ctrl.stop();
+
+    // 7) CSS cascade order & modern dvh / caption-yield / mobile touch targets
+    const searchIdx = FIELD_GUIDE_CSS.indexOf('.aw-fg-search {');
+    const mobileIdx = FIELD_GUIDE_CSS.indexOf('@media (max-width: 600px)');
+    const captionYieldIdx = FIELD_GUIDE_CSS.indexOf(
+      ':where(body:has(.aw-p-audio-captions:not([hidden])), body:has(.aw-toast.aw-show)) .aw-fg-dialog',
+    );
+    const forcedIdx = FIELD_GUIDE_CSS.indexOf('@media (forced-colors: active)');
+    expect(searchIdx).toBeGreaterThan(-1);
+    expect(mobileIdx).toBeGreaterThan(searchIdx);
+    expect(captionYieldIdx).toBeGreaterThan(mobileIdx);
+    expect(forcedIdx).toBeGreaterThan(captionYieldIdx);
+    expect(FIELD_GUIDE_CSS).toContain('max-height: min(82dvh, 680px);');
+    expect(FIELD_GUIDE_CSS).toContain('min-height: 36px;');
+    expect(FIELD_GUIDE_CSS).toContain('overflow-wrap: anywhere;');
+    expect(FIELD_GUIDE_CSS).not.toContain('!important');
   });
 });

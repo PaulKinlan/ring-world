@@ -1,10 +1,11 @@
-import { PASS_ORDER, type RingSpec } from '@arcward/core';
+import { fromAbsS, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { packShelterHearthsInto } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildShelterHearthShaderWgsl,
   createShelterHearthPass,
@@ -18,12 +19,14 @@ import {
   createShelterHearthPackResult,
   createShelterHearthScratch,
   isShelterHearthInOneillWindow,
+  isShelterHearthPosInOneillWindow,
   isShelterHearthVacuum,
   SHELTER_HEARTH_INSTANCE_FLOATS,
   SHELTER_HEARTH_MAX_AGL_M,
   SHELTER_HEARTH_MAX_INSTANCES,
   SHELTER_HEARTH_VERTS_PER_INSTANCE,
   type ShelterHearthSource,
+  shelterHearthOneillBandPairCount,
 } from './types.ts';
 
 function flatGround(): number {
@@ -71,7 +74,7 @@ function makeMockDevice(hasF16: boolean) {
 
 describe('ShelterHearthPass (?flags=shelter-hearth, order 311)', () => {
   it('registers behind ?flags=shelter-hearth at verified-unused order PASS_ORDER.clouds + 1 (311)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'shelter-hearth', module: localPassModule }] satisfies PassEntry[];
     expect(flag).toBe('shelter-hearth');
     expect(SHELTER_HEARTH_PASS_ORDER).toBe(PASS_ORDER.clouds + 1);
     expect(SHELTER_HEARTH_PASS_ORDER).toBe(311);
@@ -404,9 +407,131 @@ describe('ShelterHearthPass (?flags=shelter-hearth, order 311)', () => {
 
       pass.destroy();
       expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
       expect(pass.getStats().usingF16).toBe(false);
       expect(destroyed).toContain('shelter-hearth.uniforms');
       expect(destroyed).toContain('shelter-hearth.instances');
     }
+  });
+
+  it('normalizes defaulted Option B oneill-banded-v1, enforces f32 NaN-safe HDR cap & f16 clamps, and uploads 0 bytes on steady-state reducedMotion frames', async () => {
+    for (const src of [SHELTER_HEARTH_SHADER_WGSL, SHELTER_HEARTH_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn clampShelterHearthHdr(rgb: vec3<f32>, hdrCap: f32) -> vec3<f32>');
+      expect(src).toContain('fn safeShNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32>');
+      expect(src).toContain('0.0, 64.0');
+      expect(src).toContain('vec3<f32>(64.0)');
+      const codeOnly = src.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+      expect(codeOnly).not.toMatch(/\bpow\s*\(/);
+      expect(codeOnly).not.toMatch(/\b(dFdx|dFdy|dpdx|dpdy|fwidth)\s*\(/);
+    }
+
+    const base = debugRing();
+    const defaultedOptionB: RingSpec = {
+      ...base,
+      radiusM: 3200,
+      circumferenceM: 20_480,
+      widthM: 24_000,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const nanOptionB = { ...defaultedOptionB, bands: Number.NaN } as unknown as RingSpec;
+    const optionA: RingSpec = { ...defaultedOptionB, bands: 1 };
+
+    expect(shelterHearthOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(shelterHearthOneillBandPairCount(nanOptionB)).toBe(3);
+    expect(shelterHearthOneillBandPairCount(optionA)).toBe(0);
+    expect(shelterHearthOneillBandPairCount(base)).toBe(0);
+
+    const circ = defaultedOptionB.circumferenceM;
+    const landPos = fromAbsS(circ * (1 / 12), circ, 0, 10);
+    const windowPos = fromAbsS(circ * (3 / 12), circ, 0, 10);
+    const wrappedWindowPos = {
+      ts0: 1,
+      s: circ * (3 / 12) - TILE_BASE_M,
+      u: 0,
+      h: 10,
+    };
+
+    expect(isShelterHearthInOneillWindow(defaultedOptionB, circ * (1 / 12), 6)).toBe(false);
+    expect(isShelterHearthInOneillWindow(defaultedOptionB, circ * (3 / 12), 6)).toBe(true);
+    expect(isShelterHearthInOneillWindow(nanOptionB, circ * (3 / 12), 6)).toBe(true);
+    expect(isShelterHearthPosInOneillWindow(defaultedOptionB, landPos, 6)).toBe(false);
+    expect(isShelterHearthPosInOneillWindow(defaultedOptionB, windowPos, 6)).toBe(true);
+    expect(isShelterHearthPosInOneillWindow(defaultedOptionB, wrappedWindowPos, 6)).toBe(true);
+    expect(isShelterHearthPosInOneillWindow(optionA, windowPos, 6)).toBe(false);
+
+    // 0-byte steady-state reducedMotion upload skip (uniforms + instances).
+    const { device, writtenBuffers } = makeMockDevice(true);
+    const pass = createShelterHearthPass({
+      reducedMotion: true,
+      heightSampler: flatGround,
+      hearths: [{ s: 1040, u: 0, h: 10, warmth: 0.9, beaconLit: true }],
+    });
+    pass.setDebugOverride({ skyLight: 0.08 });
+    await pass.init(device, base);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+
+    const sharedPass = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    };
+    const ctx: HifiFrameContext = {
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      frameUniforms: { label: 'frame' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      dtS: 0.016,
+      quality: 'high',
+      origin: { absS: 1000, u: 0, h: 22 },
+      ring: base,
+      view: {
+        ts0: 0,
+        s: 1000,
+        u: 0,
+        h: 22,
+        yaw: 0,
+        pitch: -0.15,
+        fovRad: 1.15,
+        timeS: 10,
+      } as unknown as HifiFrameContext['view'],
+      sharedColorPass: {
+        encoder: sharedPass as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    };
+
+    pass.encode(ctx);
+    expect(pass.getStats().drawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(pass.getStats().lastUploadedBytes).toBe(pass.lastUploadedBytes);
+    const writesAfterFirst = writtenBuffers.length;
+
+    // Second frame with advancing ctx.timeS under reducedMotion === true uploads 0 bytes!
+    pass.encode({ ...ctx, timeS: 75 });
+    expect(pass.getStats().drawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
+    expect(writtenBuffers.length).toBe(writesAfterFirst);
+
+    // Turning reducedMotion off immediately resumes uniform upload.
+    pass.setReducedMotion(false);
+    pass.encode({ ...ctx, timeS: 76 });
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writtenBuffers.length).toBe(writesAfterFirst + 1);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

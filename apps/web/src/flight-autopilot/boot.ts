@@ -41,6 +41,19 @@ import {
 
 const STYLE_ID = 'aw-flight-autopilot-styles';
 const styleRefCounts = new WeakMap<Document, number>();
+const NO_ACTIVE_DOC = {} as Document;
+
+/** Returns true when any Clean View class (`html.aw-clean`, `body.aw-clean`, `.aw-ui.aw-clean`) is active. */
+export function isFlightAutopilotCleanViewActive(doc: Document | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore minimal test Document mocks.
+  }
+  return isCleanViewActive(doc);
+}
 
 export interface FlightAutopilotController {
   readonly open: boolean;
@@ -95,9 +108,23 @@ export const FLIGHT_AUTOPILOT_CSS = `
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
 }
+@media (max-height: 560px), (max-width: 600px) {
+  .aw-fa-host {
+    top: clamp(110px, 38dvh, 374px);
+    max-width: calc(100vw - 28px);
+    flex-wrap: wrap;
+  }
+}
 html.aw-clean .aw-fa-host,
 body.aw-clean .aw-fa-host,
-body:has(.aw-ui.aw-clean) .aw-fa-host {
+.aw-clean .aw-fa-host,
+body:has(.aw-ui.aw-clean) .aw-fa-host,
+.aw-ui.aw-clean .aw-fa-host,
+html.aw-clean dialog.aw-fa-dialog,
+body.aw-clean dialog.aw-fa-dialog,
+.aw-clean dialog.aw-fa-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-fa-dialog,
+.aw-ui.aw-clean dialog.aw-fa-dialog {
   display: none;
 }
 .aw-fa-pill {
@@ -164,8 +191,10 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   display: none;
 }
 .aw-fa-dialog {
-  width: min(500px, calc(100vw - 28px));
-  max-height: min(640px, calc(100vh - 48px));
+  box-sizing: border-box;
+  width: min(500px, calc(100vw - 24px));
+  max-width: calc(100vw - 20px);
+  max-height: min(640px, calc(100dvh - 48px));
   margin: auto;
   padding: 16px;
   border-radius: 14px;
@@ -175,6 +204,25 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 600px) {
+  .aw-fa-dialog {
+    width: min(500px, calc(100vw - 20px));
+    padding: 12px;
+    max-height: calc(100dvh - 80px);
+  }
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-fa-dialog,
+:where(body:has(.aw-toast.aw-show)) dialog.aw-fa-dialog {
+  max-height: min(640px, calc(100dvh - 196px));
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-fa-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-fa-dialog {
+  max-height: min(640px, calc(100dvh - 248px));
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-fa-dialog {
+  max-height: min(640px, calc(100dvh - 300px));
 }
 .aw-fa-dialog::backdrop {
   background: rgba(4, 8, 16, 0.64);
@@ -473,6 +521,14 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   min-height: 18px;
   font-size: 12px;
   color: #bae6fd;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .aw-fa-chip,
+  .aw-fa-close,
+  .aw-fa-switch {
+    min-height: 36px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-fa-pill,
@@ -497,46 +553,83 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   .aw-fa-envelope-badge[data-state="warn"],
   .aw-fa-strip-row,
   .aw-fa-telemetry {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
+  .aw-fa-title,
+  .aw-fa-sub,
+  .aw-fa-section-label,
+  .aw-fa-circuit-readout,
+  .aw-fa-corridor-layout,
+  .aw-fa-guard-text,
+  .aw-fa-guard-text[data-guard-state="steering"],
+  .aw-fa-envelope-meta,
+  .aw-fa-envelope-detail,
+  .aw-fa-envelope-detail[data-warn="true"],
+  .aw-fa-hint,
+  .aw-fa-status {
+    color: CanvasText;
+  }
+  .aw-fa-kbd {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
   .aw-fa-pill,
-  .aw-fa-pill:hover,
+  .aw-fa-pill:hover:not(:disabled),
   .aw-fa-pill[data-active="true"],
   .aw-fa-quick-off,
-  .aw-fa-quick-off:hover,
+  .aw-fa-quick-off:hover:not(:disabled),
   .aw-fa-btn,
-  .aw-fa-btn:hover,
+  .aw-fa-btn:hover:not(:disabled),
   .aw-fa-chip,
-  .aw-fa-chip:hover,
+  .aw-fa-chip:hover:not(:disabled),
   .aw-fa-copy-btn,
-  .aw-fa-copy-btn:hover,
+  .aw-fa-copy-btn:hover:not(:disabled),
   .aw-fa-close,
-  .aw-fa-switch {
+  .aw-fa-close:hover:not(:disabled),
+  .aw-fa-switch,
+  .aw-fa-switch:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
   }
+  .aw-fa-btn-desc {
+    color: ButtonText;
+  }
   .aw-fa-btn[aria-pressed="true"],
-  .aw-fa-btn[aria-pressed="true"]:hover,
+  .aw-fa-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-fa-chip[aria-pressed="true"],
-  .aw-fa-chip[aria-pressed="true"]:hover,
+  .aw-fa-chip[aria-pressed="true"]:hover:not(:disabled),
   .aw-fa-switch[aria-checked="true"],
-  .aw-fa-switch[aria-checked="true"]:hover {
+  .aw-fa-switch[aria-checked="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-fa-btn-desc,
+  .aw-fa-kbd {
+    color: inherit;
+  }
+  .aw-fa-btn[aria-pressed="true"] .aw-fa-btn-desc {
+    color: HighlightText;
+  }
   .aw-fa-chip:disabled,
-  .aw-fa-btn:disabled {
+  .aw-fa-btn:disabled,
+  .aw-fa-copy-btn:disabled,
+  .aw-fa-switch:disabled {
     background: ButtonFace;
     color: GrayText;
     border-color: GrayText;
+    opacity: 1;
   }
   .aw-fa-pill:focus-visible,
   .aw-fa-btn:focus-visible,
   .aw-fa-chip:focus-visible,
+  .aw-fa-copy-btn:focus-visible,
   .aw-fa-quick-off:focus-visible,
   .aw-fa-switch:focus-visible,
   .aw-fa-close:focus-visible {
@@ -570,14 +663,43 @@ function releaseStyles(doc: Document): void {
 }
 
 function hasOtherOpenDialog(doc: Document | undefined, self: HTMLDialogElement | null): boolean {
-  if (!doc || typeof doc.querySelectorAll !== 'function') return false;
-  try {
-    const dialogs = doc.querySelectorAll('dialog[open]');
-    for (let i = 0; i < dialogs.length; i++) {
-      if (dialogs[i] !== self) return true;
+  if (!doc) return false;
+  if (typeof doc.querySelectorAll === 'function') {
+    try {
+      const modals = doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])');
+      for (let i = 0; i < modals.length; i++) {
+        const el = modals[i];
+        if (
+          el !== self &&
+          !(self && el && typeof self.contains === 'function' && self.contains(el))
+        ) {
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      // Fall through to querySelector for minimal fake DOM implementations.
     }
-  } catch {
-    // Ignore non-standard fake DOM querySelectorAll implementations.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      const dlg = doc.querySelector('dialog[open]');
+      if (dlg != null && dlg !== self) return true;
+    } catch {
+      // Ignore non-standard fake DOM querySelector errors.
+    }
+    try {
+      const aria = doc.querySelector('[aria-modal="true"]:not([hidden])');
+      if (
+        aria != null &&
+        aria !== self &&
+        !(self && typeof self.contains === 'function' && self.contains(aria))
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore non-standard fake DOM querySelector errors.
+    }
   }
   return false;
 }
@@ -1041,12 +1163,14 @@ export function attachFlightAutopilot(
     return buildAutopilotCircuitShareUrl(activeSpec, stopPos, {
       baseHref:
         opts.baseHref ??
-        (typeof win?.location?.href === 'string' && win.location.href.startsWith('http')
+        (typeof win?.location?.href === 'string' && /^https?:\/\//i.test(win.location.href)
           ? win.location.href
           : undefined),
       pathname:
         opts.pathname ??
-        (typeof win?.location?.pathname === 'string' && win.location.pathname.startsWith('/')
+        (typeof win?.location?.pathname === 'string' &&
+        win.location.pathname.startsWith('/') &&
+        !win.location.pathname.startsWith('//')
           ? win.location.pathname
           : undefined),
       loop: session.circuitLoop,
@@ -1169,49 +1293,78 @@ export function attachFlightAutopilot(
           dialogEl.setAttribute('open', '');
         }
       } else {
+        open = false;
         if (typeof dialogEl.close === 'function' && dialogEl.open) {
           dialogEl.close();
         } else {
           dialogEl.removeAttribute('open');
         }
-        pillBtn?.focus?.();
+        if (!isFlightAutopilotCleanViewActive(doc)) pillBtn?.focus?.();
       }
     }
   };
 
   // Event handlers
   const onDialogClick = (e: MouseEvent): void => {
-    if (e.target === dialogEl) setOpen(false);
+    if (e.target !== dialogEl || !dialogEl) return;
+    if (
+      typeof dialogEl.getBoundingClientRect === 'function' &&
+      typeof e.clientX === 'number' &&
+      typeof e.clientY === 'number' &&
+      (e.clientX !== 0 || e.clientY !== 0)
+    ) {
+      const rect = dialogEl.getBoundingClientRect();
+      if (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        e.clientX >= rect.left &&
+        e.clientX <= rect.right &&
+        e.clientY >= rect.top &&
+        e.clientY <= rect.bottom
+      ) {
+        return;
+      }
+    }
+    setOpen(false);
   };
   const onDialogCancel = (e: Event): void => {
     e.preventDefault();
     setOpen(false);
   };
+  const onDialogClose = (): void => {
+    if (stopped || !open) return;
+    open = false;
+    pillBtn?.setAttribute('aria-expanded', 'false');
+    if (!isFlightAutopilotCleanViewActive(doc)) pillBtn?.focus?.();
+  };
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
-    if (e.code === 'Escape') {
+    if (e.key === 'Escape' || e.code === 'Escape') {
       if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (isEditableKeyTarget(e, NO_ACTIVE_DOC)) return;
+      if (doc?.activeElement && isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)) return;
+      if (isFlightAutopilotCleanViewActive(doc) || hasOtherOpenDialog(doc, dialogEl)) return;
       if (open) {
-        if (hasOtherOpenDialog(doc, dialogEl)) return;
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
         return;
       }
       if (session.preset !== 'off') {
-        if (hasOtherOpenDialog(doc, dialogEl)) return;
         e.preventDefault();
         e.stopPropagation();
         disengage('escape');
         return;
       }
+      return;
     }
 
-    if (isEditableKeyTarget(e, doc)) return;
-
+    if (isEditableKeyTarget(e, NO_ACTIVE_DOC)) return;
+    if (doc?.activeElement && isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)) return;
     if (shouldToggleFlightAutopilotKey(e)) {
-      if (isCleanViewActive(doc)) return;
+      if (isFlightAutopilotCleanViewActive(doc)) return;
       if (!open && hasOtherOpenDialog(doc, dialogEl)) return;
       e.preventDefault();
       e.stopPropagation();
@@ -1222,6 +1375,36 @@ export function attachFlightAutopilot(
     if (session.preset !== 'off' && isAutopilotManualOverrideKey(e)) {
       disengage('manual-key');
     }
+  };
+
+  let touchActive = false;
+  let touchStartX = 0;
+  let touchStartY = 0;
+
+  const onTouchStart = (e: TouchEvent): void => {
+    if (stopped || session.preset === 'off') return;
+    if (isTargetInsideElement(e.target, hostEl) || isTargetInsideElement(e.target, dialogEl)) {
+      return;
+    }
+    const t = e.touches?.[0];
+    if (!t) return;
+    touchActive = true;
+    touchStartX = t.clientX;
+    touchStartY = t.clientY;
+  };
+
+  const onTouchMove = (e: TouchEvent): void => {
+    if (stopped || !touchActive || session.preset === 'off') return;
+    const t = e.touches?.[0];
+    if (!t) return;
+    if (isPointerDragOverThreshold(t.clientX - touchStartX, t.clientY - touchStartY)) {
+      touchActive = false;
+      disengage('pointer-drag');
+    }
+  };
+
+  const clearTouchDrag = (): void => {
+    touchActive = false;
   };
 
   const onPointerDown = (e: PointerEvent): void => {
@@ -1575,6 +1758,7 @@ export function attachFlightAutopilot(
     );
     dialog.addEventListener('click', onDialogClick);
     dialog.addEventListener('cancel', onDialogCancel);
+    dialog.addEventListener('close', onDialogClose);
 
     doc.body.append(host, dialog);
     hostEl = host;
@@ -1607,8 +1791,16 @@ export function attachFlightAutopilot(
   win?.addEventListener?.('pointermove', onPointerMove, true);
   win?.addEventListener?.('pointerup', clearPointerDrag, true);
   win?.addEventListener?.('pointercancel', clearPointerDrag, true);
-  doc?.addEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
-  win?.addEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
+  win?.addEventListener?.('touchstart', onTouchStart, { capture: true, passive: true });
+  win?.addEventListener?.('touchmove', onTouchMove, { capture: true, passive: true });
+  win?.addEventListener?.('touchend', clearTouchDrag, { capture: true, passive: true });
+  win?.addEventListener?.('touchcancel', clearTouchDrag, { capture: true, passive: true });
+  doc?.addEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent, {
+    passive: true,
+  });
+  win?.addEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent, {
+    passive: true,
+  });
 
   const unsubRing = app.onRingChange?.((update: AppRingUpdate) => {
     if (stopped) return;
@@ -1679,6 +1871,7 @@ export function attachFlightAutopilot(
       stopped = true;
       cancelLoop();
       clearPointerDrag();
+      clearTouchDrag();
       if (copyResetTimer !== null) {
         clearTimeout(copyResetTimer);
         copyResetTimer = null;
@@ -1693,12 +1886,17 @@ export function attachFlightAutopilot(
       win?.removeEventListener?.('pointermove', onPointerMove, true);
       win?.removeEventListener?.('pointerup', clearPointerDrag, true);
       win?.removeEventListener?.('pointercancel', clearPointerDrag, true);
+      win?.removeEventListener?.('touchstart', onTouchStart, true);
+      win?.removeEventListener?.('touchmove', onTouchMove, true);
+      win?.removeEventListener?.('touchend', clearTouchDrag, true);
+      win?.removeEventListener?.('touchcancel', clearTouchDrag, true);
       doc?.removeEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
       win?.removeEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
       unsubRing?.();
       if (dialogEl) {
         dialogEl.removeEventListener('click', onDialogClick);
         dialogEl.removeEventListener('cancel', onDialogCancel);
+        dialogEl.removeEventListener('close', onDialogClose);
         if (typeof dialogEl.close === 'function' && dialogEl.open) {
           dialogEl.close();
         }

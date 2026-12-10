@@ -1,5 +1,5 @@
 // Pure-CPU ego-oriented local terrain/biome/walkability grid (`sampleLocalGrid`, Phase 1A).
-import { deltaPosS, type Ground, type RingPos, type Water } from '@arcward/core';
+import type { Ground, RingPos, Water } from '@arcward/core';
 import { featuresNear, heightAt, materialAt, type RingContext } from '@arcward/worldgen';
 import { wrapPos } from '../core/pos.ts';
 import type { World } from '../core/types.ts';
@@ -9,6 +9,7 @@ import { EYE_HEIGHT_M, isFiniteRingPos } from '../player/capsule.ts';
 import { defaultGroundForRing } from '../player/system.ts';
 import { SWIM_DEPTH_M } from '../water/controller.ts';
 import { activeWater, isSurfaceWater, sharedRingContext, waterEnabled } from '../water/state.ts';
+import { isAgentPosOnOptionBWindow, wrapAgentDeltaS } from './option-b.ts';
 import {
   AGENT_API_VERSION,
   type AgentGridOverlay,
@@ -131,10 +132,11 @@ function projectToCell(
  * rotated to `world.view.yaw` (`row 0` = farthest ahead, `col 0` = port/left, center = ego).
  */
 export function sampleLocalGrid(world: World, opts: AgentLocalGridOptions = {}): AgentLocalGrid {
-  const size = clampGridSize(opts.size);
+  const safeOpts: AgentLocalGridOptions = opts && typeof opts === 'object' ? opts : {};
+  const size = clampGridSize(safeOpts.size);
   const half = (size - 1) >> 1;
-  const fallbackStep = world ? defaultStepForWorld(world) : 4;
-  const stepM = clampStepM(opts.stepM, fallbackStep);
+  const fallbackStep = world && typeof world === 'object' ? defaultStepForWorld(world) : 4;
+  const stepM = clampStepM(safeOpts.stepM, fallbackStep);
   const total = size * size;
 
   const emptyOrigin: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -179,7 +181,7 @@ export function sampleLocalGrid(world: World, opts: AgentLocalGridOptions = {}):
   };
   wrapPos(originPos, C);
 
-  let ctx: RingContext | null = opts.ctx ?? null;
+  let ctx: RingContext | null = safeOpts.ctx ?? null;
   if (!ctx) {
     try {
       ctx = sharedRingContext(ring);
@@ -187,7 +189,7 @@ export function sampleLocalGrid(world: World, opts: AgentLocalGridOptions = {}):
       ctx = null;
     }
   }
-  let ground: Ground | null = opts.ground ?? null;
+  let ground: Ground | null = safeOpts.ground ?? null;
   if (!ground) {
     try {
       ground = defaultGroundForRing(ring);
@@ -196,14 +198,14 @@ export function sampleLocalGrid(world: World, opts: AgentLocalGridOptions = {}):
     }
   }
   const water: Water | null =
-    opts.water !== undefined ? opts.water : waterEnabled(world) ? activeWater(world) : null;
+    safeOpts.water !== undefined ? safeOpts.water : waterEnabled(world) ? activeWater(world) : null;
 
   const maxSlopeDeg =
-    opts.walkableMaxSlopeDeg !== undefined &&
-    Number.isFinite(opts.walkableMaxSlopeDeg) &&
-    opts.walkableMaxSlopeDeg > 0 &&
-    opts.walkableMaxSlopeDeg < 89
-      ? opts.walkableMaxSlopeDeg
+    safeOpts.walkableMaxSlopeDeg !== undefined &&
+    Number.isFinite(safeOpts.walkableMaxSlopeDeg) &&
+    safeOpts.walkableMaxSlopeDeg > 0 &&
+    safeOpts.walkableMaxSlopeDeg < 89
+      ? safeOpts.walkableMaxSlopeDeg
       : DEFAULT_WALKABLE_SLOPE_DEG;
   const maxSlopeTan = Math.tan((maxSlopeDeg * Math.PI) / 180);
 
@@ -227,12 +229,18 @@ export function sampleLocalGrid(world: World, opts: AgentLocalGridOptions = {}):
         waterDepths[idx] = 0;
         continue;
       }
-      inBounds[idx] = 1;
       samplePos.ts0 = originPos.ts0;
       samplePos.s = originPos.s + ds;
       samplePos.u = targetU;
       samplePos.h = 0;
       wrapPos(samplePos, C);
+      if (isAgentPosOnOptionBWindow(ring, samplePos)) {
+        inBounds[idx] = 0;
+        heights[idx] = originHeightM;
+        waterDepths[idx] = 0;
+        continue;
+      }
+      inBounds[idx] = 1;
       heights[idx] = safeGroundHeight(ground, ctx, samplePos);
       waterDepths[idx] = safeWaterDepth(water, samplePos);
     }
@@ -286,8 +294,8 @@ export function sampleLocalGrid(world: World, opts: AgentLocalGridOptions = {}):
   const gridRadiusM = (half + 0.5) * stepM * Math.SQRT2;
 
   let features: readonly import('@arcward/core').Feature[] | null = null;
-  if (Array.isArray(opts.featuresOverride)) {
-    features = opts.featuresOverride;
+  if (Array.isArray(safeOpts.featuresOverride)) {
+    features = safeOpts.featuresOverride;
   } else if (ctx) {
     try {
       const queried = featuresNear(ctx, originPos, gridRadiusM);
@@ -300,7 +308,7 @@ export function sampleLocalGrid(world: World, opts: AgentLocalGridOptions = {}):
     for (let i = 0; i < features.length && overlays.length < MAX_OVERLAYS; i++) {
       const f = features[i];
       if (!f || !isFiniteRingPos(f.pos)) continue;
-      const ds = deltaPosS(originPos, f.pos, C);
+      const ds = wrapAgentDeltaS(originPos, f.pos, C);
       const du = f.pos.u - originPos.u;
       const cell = projectToCell(ds, du, cy, sy, stepM, half, size);
       if (!cell) continue;
@@ -314,11 +322,11 @@ export function sampleLocalGrid(world: World, opts: AgentLocalGridOptions = {}):
     }
   }
 
-  if (Array.isArray(opts.presenceClusters)) {
-    for (let i = 0; i < opts.presenceClusters.length && overlays.length < MAX_OVERLAYS; i++) {
-      const cluster = opts.presenceClusters[i];
-      if (!cluster || !isFiniteRingPos(cluster.repPos)) continue;
-      const ds = deltaPosS(originPos, cluster.repPos, C);
+  if (Array.isArray(safeOpts.presenceClusters)) {
+    for (let i = 0; i < safeOpts.presenceClusters.length && overlays.length < MAX_OVERLAYS; i++) {
+      const cluster = safeOpts.presenceClusters[i];
+      if (!cluster || typeof cluster.id !== 'string' || !isFiniteRingPos(cluster.repPos)) continue;
+      const ds = wrapAgentDeltaS(originPos, cluster.repPos, C);
       const du = cluster.repPos.u - originPos.u;
       const cell = projectToCell(ds, du, cy, sy, stepM, half, size);
       if (!cell) continue;

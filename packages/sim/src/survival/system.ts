@@ -1,16 +1,22 @@
 // Auto-discovered M5 opt-in Survival system (`order: 230`, strictly dormant unless
 // `?flags=survival` or `setSurvivalEnabled(world, true)`).
-import { absS, deltaPosS, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import type { System, World } from '../core/types.ts';
-import { teleport } from '../core/world.ts';
+import { DEFAULT_FOV_RAD, teleport } from '../core/world.ts';
 import { airDensityAt } from '../craft/physics.ts';
 import { getCraftState } from '../craft/state.ts';
 import { EYE_HEIGHT_M } from '../player/capsule.ts';
 import { getPlayerState } from '../player/system.ts';
 import { getGliderState } from '../thermals/state.ts';
 import { activeWater, getWaterState } from '../water/state.ts';
+import {
+  isSurvivalPosOnOptionBWindow,
+  isSurvivalVacuumRing,
+  snapSurvivalPosToLandStripInto,
+  wrapSurvivalAbsS,
+} from './exposure.ts';
 import { computeAlertLevel, createSurvivalState, stepSurvivalState } from './model.ts';
 import { DEFAULT_SURVIVAL_TUNING } from './tuning.ts';
 import {
@@ -36,6 +42,8 @@ interface SurvivalRuntime {
 
 const runtimes = new WeakMap<World, SurvivalRuntime>();
 const scratchLight = createLightSample();
+const scratchRespawnRawPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchRespawnPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchInputs: SurvivalStepInputs = {
   altitudeM: 0,
   exerting: false,
@@ -155,7 +163,9 @@ export function setSurvivalShelterPos(
 
 function isNearShelter(world: World, rt: SurvivalRuntime): boolean {
   if (!rt.shelterPos || !world.ring) return false;
-  const ds = deltaPosS(world.view.pos, rt.shelterPos, world.ring.circumferenceM);
+  const C = world.ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const ds = deltaPosS(world.view.pos, rt.shelterPos, C);
   const du = world.view.pos.u - rt.shelterPos.u;
   const dh = world.view.pos.h - EYE_HEIGHT_M - rt.shelterPos.h;
   if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) return false;
@@ -183,12 +193,22 @@ export function drinkFreshwater(world: World, amount = 35, allowCanteen = false)
   syncRingState(rt, world);
   if (!survivalEnabled(world) || rt.state.needsRespawn) return false;
   const waterState = getWaterState(world);
-  let canDrink = allowCanteen || isFreshwaterKind(waterState.kind);
-  if (!canDrink && world.ring && isFinitePos(world.view.pos)) {
+  const dryRingSurface =
+    world.ring != null &&
+    (isSurvivalVacuumRing(world.ring) || isSurvivalPosOnOptionBWindow(world.ring, world.view.pos));
+  let canDrink = allowCanteen || (!dryRingSurface && isFreshwaterKind(waterState.kind));
+  if (!canDrink && !dryRingSurface && world.ring && isFinitePos(world.view.pos)) {
     const src = activeWater(world);
-    const sample = src?.waterAt(world.view.pos.ts0, world.view.pos.s, world.view.pos.u);
-    if (sample && Number.isFinite(sample.depthM) && sample.depthM > 0) {
-      canDrink = isFreshwaterKind(sample.kind);
+    if (src) {
+      let sample: ReturnType<typeof src.waterAt> | null = null;
+      try {
+        sample = src.waterAt(world.view.pos.ts0, world.view.pos.s, world.view.pos.u);
+      } catch {
+        sample = null;
+      }
+      if (sample && Number.isFinite(sample.depthM) && sample.depthM > 0) {
+        canDrink = isFreshwaterKind(sample.kind);
+      }
     }
   }
   if (!canDrink) return false;
@@ -246,24 +266,36 @@ export function respawnAtShelter(world: World): boolean {
   const rt = getOrCreateRuntime(world);
   syncRingState(rt, world);
   if (!survivalEnabled(world)) return false;
-  const target: RingPos = rt.shelterPos
-    ? {
-        ts0: rt.shelterPos.ts0,
-        s: rt.shelterPos.s,
-        u: rt.shelterPos.u,
-        h: rt.shelterPos.h + EYE_HEIGHT_M,
-      }
-    : {
-        ts0: Number.isFinite(world.view.pos.ts0) ? world.view.pos.ts0 : 0,
-        s: Number.isFinite(world.view.pos.s) ? world.view.pos.s : 0,
-        u: Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0,
-        h: Number.isFinite(world.view.pos.h)
-          ? Math.max(EYE_HEIGHT_M, world.view.pos.h)
-          : EYE_HEIGHT_M,
-      };
+  if (rt.shelterPos) {
+    scratchRespawnRawPos.ts0 = rt.shelterPos.ts0;
+    scratchRespawnRawPos.s = rt.shelterPos.s;
+    scratchRespawnRawPos.u = rt.shelterPos.u;
+    scratchRespawnRawPos.h = rt.shelterPos.h + EYE_HEIGHT_M;
+  } else {
+    scratchRespawnRawPos.ts0 = Number.isFinite(world.view.pos.ts0) ? world.view.pos.ts0 : 0;
+    scratchRespawnRawPos.s = Number.isFinite(world.view.pos.s) ? world.view.pos.s : 0;
+    scratchRespawnRawPos.u = Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0;
+    scratchRespawnRawPos.h = Number.isFinite(world.view.pos.h)
+      ? Math.max(EYE_HEIGHT_M, world.view.pos.h)
+      : EYE_HEIGHT_M;
+  }
+  snapSurvivalPosToLandStripInto(world.ring, scratchRespawnRawPos, scratchRespawnPos);
   const safeYaw = Number.isFinite(world.view.yaw) ? world.view.yaw : 0;
   const safePitch = Number.isFinite(world.view.pitch) ? world.view.pitch : 0;
-  teleport(world, target, [safeYaw, safePitch]);
+  teleport(world, scratchRespawnPos, [safeYaw, safePitch]);
+  world.view.fovRad = DEFAULT_FOV_RAD;
+  const player = getPlayerState(world) as {
+    velS: number;
+    velU: number;
+    velH: number;
+    grounded: boolean;
+  } | null;
+  if (player) {
+    player.velS = 0;
+    player.velU = 0;
+    player.velH = 0;
+    player.grounded = true;
+  }
   rt.state.health = DEFAULT_SURVIVAL_TUNING.respawnHealth;
   rt.state.hydration = DEFAULT_SURVIVAL_TUNING.respawnHydration;
   rt.state.nutrition = DEFAULT_SURVIVAL_TUNING.respawnNutrition;
@@ -357,12 +389,16 @@ export const system: System = {
       fallDamping = 0.25;
     }
 
+    const onOptionBWindow = isSurvivalPosOnOptionBWindow(ring, world.view.pos);
+    const drySurface = onOptionBWindow || isSurvivalVacuumRing(ring);
     const inSurfaceWater =
-      water.kind === 'river' ||
-      water.kind === 'stream' ||
-      water.kind === 'lake' ||
-      water.kind === 'sea';
+      !drySurface &&
+      (water.kind === 'river' ||
+        water.kind === 'stream' ||
+        water.kind === 'lake' ||
+        water.kind === 'sea');
     const inFreshwater =
+      !drySurface &&
       isFreshwaterKind(water.kind) &&
       (water.feetDepthM > 0.02 || (Number.isFinite(water.surfaceM) && water.surfaceM >= rawFootH));
 
@@ -371,18 +407,25 @@ export const system: System = {
     if (env?.sunVisible !== undefined) {
       sunVisible = env.sunVisible;
     } else if (Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0) {
-      const rawAbsS = absS(world.view.pos);
-      const safeAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+      const safeAbsS = wrapSurvivalAbsS(world.view.pos, ring.circumferenceM);
       const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
       const rawU = Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0;
       const safeU = halfW > 0 ? Math.max(-halfW, Math.min(halfW, rawU)) : 0;
       const safeTimeS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
-      lightAtInto(ring, safeAbsS, safeU, safeTimeS, scratchLight);
-      sunVisible = scratchLight.sunVisible;
+      try {
+        lightAtInto(ring, safeAbsS, safeU, safeTimeS, scratchLight);
+        sunVisible = Number.isFinite(scratchLight.sunVisible) ? scratchLight.sunVisible : 1;
+      } catch {
+        sunVisible = 1;
+      }
     }
 
     const pressurized = craft?.mounted === true && craft.tier === 'ship';
     const sheltered = isNearShelter(world, activeRt);
+    const glassRadiantShiftC =
+      onOptionBWindow && env?.biomeHeatC === undefined
+        ? sunVisible * 5.5 - (1 - sunVisible) * 4.0
+        : 0;
 
     const si = scratchInputs;
     si.altitudeM = altitudeM;
@@ -393,7 +436,7 @@ export const system: System = {
     si.pressurized = pressurized;
     si.airDensity = airDensityAt(ring, altitudeM);
     si.sunVisible = sunVisible;
-    si.biomeHeatC = env?.biomeHeatC ?? 0;
+    si.biomeHeatC = (env?.biomeHeatC ?? 0) + glassRadiantShiftC;
     si.precipCooling = env?.precipCooling ?? 0;
     si.windMps = env?.windMps ?? 0;
     si.stalledPlate = env?.stalledPlate ?? false;

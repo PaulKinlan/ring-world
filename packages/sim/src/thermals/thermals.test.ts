@@ -25,12 +25,19 @@ import { stepWorld, TICK_S } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { input } from '../core/test-fixtures.ts';
 import type { World } from '../core/types.ts';
-import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
+import { createWorld, DEFAULT_FOV_RAD, setMode, setRing, teleport } from '../core/world.ts';
+import { isGliderControllingView } from '../craft/control.ts';
 import { craftAirThicknessM, ringOmegaRadS, rotatingFrameAccel } from '../craft/physics.ts';
 import { setCraftTier } from '../craft/state.ts';
 import { CRAFT_FLAG } from '../craft/types.ts';
-import { createFlatGround, EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
-import { setPlayerGround } from '../player/system.ts';
+import {
+  createFlatGround,
+  createHeightFieldGround,
+  EYE_HEIGHT_M,
+  STANDARD_GRAVITY_MPS2,
+} from '../player/capsule.ts';
+import { getPlayerState, setPlayerGround } from '../player/system.ts';
+import { TRAVERSAL_FEEL_FLAG } from '../player/traversal-feel.ts';
 import { setWorldWater } from '../water/state.ts';
 import {
   collectThermalColumns,
@@ -38,8 +45,14 @@ import {
   createThermalSample,
   evaluateTerminatorThermal,
   evaluateThermalField,
+  isThermalPosInOneillWindow,
+  MAX_THERMAL_OPTION_B_PAIRS,
+  resolveThermalOptionBBandPairs,
+  resolveThermalOptionBLandNudgeDir,
+  wrapThermalAbsS,
+  wrapThermalDeltaS,
 } from './field.ts';
-import { createGliderState, stepThermalGlide } from './glide.ts';
+import { createGliderState, GLIDER_OPTION_B_WINDOW_FLOOR_M, stepThermalGlide } from './glide.ts';
 import {
   getGliderState,
   getThermalState,
@@ -1437,5 +1450,298 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
     expect(nanEval.terminatorLiftMps).toBeGreaterThan(0);
     expect(Number.isFinite(nanEval.liftMps)).toBe(true);
     expect(Number.isFinite(nanEval.intensity)).toBe(true);
+  });
+
+  it('enforces defaulted O’Neill Option B 3L+3W glass-bay thermal honesty, glider floor cushion & Land Strip guidance (#5531)', () => {
+    const base = ringSpecFromName('oneill-thermals', presets.small).spec;
+    const { bands: _omit, ...withoutBands } = base;
+    const oneillDefaulted: RingSpec = {
+      ...withoutBands,
+      ends: 'caps',
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      oceanFraction: 0.5,
+      generator: 'oneill-banded-v1',
+    };
+    const oneillOptionA: RingSpec = {
+      ...oneillDefaulted,
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+    };
+
+    expect(resolveThermalOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveThermalOptionBBandPairs({ ...oneillDefaulted, bands: 6 })).toBe(3);
+    expect(resolveThermalOptionBBandPairs({ ...oneillDefaulted, bands: 3 })).toBe(3);
+    expect(resolveThermalOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveThermalOptionBBandPairs(base)).toBe(0);
+
+    // Multi-tile glass bay position (ts0 > 100) vs solid Land Strip position.
+    const glassAbsS = oneillDefaulted.circumferenceM * (1.72 / 3);
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / TILE_BASE_M),
+      s: glassAbsS % TILE_BASE_M,
+      u: 0,
+      h: 40,
+    };
+    const landAbsS = oneillDefaulted.circumferenceM * (1.25 / 3);
+    const landPos: RingPos = {
+      ts0: Math.floor(landAbsS / TILE_BASE_M),
+      s: landAbsS % TILE_BASE_M,
+      u: 0,
+      h: 40,
+    };
+    expect(glassPos.ts0).toBeGreaterThan(100);
+    expect(isThermalPosInOneillWindow(oneillDefaulted, glassPos)).toBe(true);
+    expect(isThermalPosInOneillWindow(oneillDefaulted, landPos)).toBe(false);
+    expect(isThermalPosInOneillWindow(oneillOptionA, glassPos)).toBe(false);
+    // 1.72/3 => phase 3.44 (closer to Land Strip 2, direction -1); 1.85/3 => phase 3.70 (closer to Land Strip 3, direction +1).
+    expect(resolveThermalOptionBLandNudgeDir(oneillDefaulted, glassPos)).toBe(-1);
+    const glassRightAbsS = oneillDefaulted.circumferenceM * (1.85 / 3);
+    const glassRightPos: RingPos = {
+      ts0: Math.floor(glassRightAbsS / TILE_BASE_M),
+      s: glassRightAbsS % TILE_BASE_M,
+      u: 0,
+      h: 40,
+    };
+    expect(resolveThermalOptionBLandNudgeDir(oneillDefaulted, glassRightPos)).toBe(1);
+    expect(resolveThermalOptionBLandNudgeDir(oneillDefaulted, landPos)).toBe(0);
+
+    // 1. Closed O'Neill cylinder emits zero open-rim cascades and filters feature columns over glass bays.
+    const testFeatures: Feature[] = [
+      { id: 1, kind: 'peak', pos: glassPos, score: 0.95, sizeM: 200, nameSeed: 1 },
+      { id: 2, kind: 'peak', pos: landPos, score: 0.95, sizeM: 200, nameSeed: 2 },
+    ];
+    const cols = collectThermalColumns(
+      oneillDefaulted,
+      null,
+      { ...landPos, u: oneillDefaulted.widthM * 0.5 - 100 },
+      12_000,
+      [],
+      DEFAULT_THERMAL_TUNING,
+      testFeatures,
+    );
+    expect(cols.some((c) => c.kind === 'cascade')).toBe(false);
+    expect(cols.some((c) => c.id === 'spire:peak:1')).toBe(false);
+    expect(cols.some((c) => c.id === 'spire:peak:2')).toBe(true);
+
+    // 2. Over Option B glass bay: surface lift is exact 0 while airDensity & effectiveG remain physically honest.
+    const { dawnT } = findLightPhases(oneillDefaulted, glassAbsS, 0);
+    const glassSample = evaluateThermalField(
+      oneillDefaulted,
+      glassPos,
+      40,
+      dawnT,
+      cols,
+      0,
+      createThermalSample(),
+    );
+    expect(glassSample.airDensity).toBeGreaterThan(0.5);
+    expect(glassSample.effectiveG).toBeGreaterThan(0);
+    expect(glassSample.liftMps).toBe(0);
+    expect(glassSample.dominantSource).toBe('none');
+
+    // 3. Low glider descending over Option B glass bay receives safety floor cushion + gentle Land Strip nudge.
+    const flatGlass = createFlatGround(oneillDefaulted.circumferenceM, 0);
+    const glider = createGliderState(
+      { ...glassPos, h: GLIDER_OPTION_B_WINDOW_FLOOR_M - 0.8 },
+      oneillDefaulted.circumferenceM,
+    );
+    glider.active = true;
+    glider.velS = 0;
+    glider.velU = 12;
+    glider.velH = -2.5;
+    const calmControls: GliderControls = {
+      forward: 0,
+      strafe: 0,
+      flare: false,
+      dive: false,
+      yaw: Math.PI / 2,
+      pitch: 0,
+    };
+    for (let t = 0; t < 30; t++) {
+      stepThermalGlide(glider, oneillDefaulted, flatGlass, null, glassSample, calmControls, TICK_S);
+    }
+    expect(glider.active).toBe(true);
+    expect(glider.pos.h).toBeGreaterThan(1.5);
+    expect(glider.velS).toBeLessThan(-0.5);
+  });
+
+  it('clears stale player velocity on touchdown, resets dynamic FOV on yield/flag-disable, and releases view control on invalid ring (#5531)', () => {
+    const { spec } = ringSpecFromName('thermals-clean-exit', presets.small);
+    const flat = createFlatGround(spec.circumferenceM, 0);
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+
+    // 1. Deploy glider with stale downward player velocity, then land -> playerState velocity zeroed & FOV restored.
+    const w = createWorld([RING_THERMALS_FLAG, TRAVERSAL_FEEL_FLAG, 'no-sim-water']);
+    setRing(w, spec, { ts0: 2, s: 10, u: 0, h: 12 + EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, flat);
+    setThermalsGround(w, flat);
+
+    // Tick 1 airborne to arm deploy, inject stale pre-glide fall velocity, then press Space to deploy.
+    stepWorld(w, systems, input({ moveY: 1 }), consumed, TICK_S);
+    const ps = getPlayerState(w) as { velS: number; velU: number; velH: number } | null;
+    expect(ps).not.toBeNull();
+    if (ps) {
+      ps.velS = 14;
+      ps.velH = -11;
+    }
+    stepWorld(
+      w,
+      systems,
+      input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 1 }),
+      consumed,
+      TICK_S,
+    );
+    expect(getGliderState(w)?.active).toBe(true);
+    for (let t = 0; t < 15; t++) {
+      stepWorld(w, systems, input({ moveY: 1, jumpPresses: 1 }), consumed, TICK_S);
+    }
+    expect(w.view.fovRad).toBeGreaterThan(DEFAULT_FOV_RAD + 0.01);
+
+    // Dive cleanly to touchdown -> glider disengages, stale player velocity is zeroed, FOV resets cleanly.
+    for (let t = 0; t < 600 && getGliderState(w)?.active; t++) {
+      stepWorld(
+        w,
+        systems,
+        input({ moveY: 1, buttons: INPUT_BUTTONS.crouch, jumpPresses: 1 }),
+        consumed,
+        TICK_S,
+      );
+    }
+    expect(getGliderState(w)?.active).toBe(false);
+    expect(isGliderControllingView(w)).toBe(false);
+    expect(ps?.velS).toBe(0);
+    expect(ps?.velU).toBe(0);
+    expect(ps?.velH).toBe(0);
+    expect(w.view.fovRad).toBe(DEFAULT_FOV_RAD);
+
+    // 2. Yield to fly mode & invalid ring geometry both release view control and restore FOV cleanly.
+    teleport(w, { ts0: 2, s: 10, u: 0, h: 40 + EYE_HEIGHT_M }, [0, 0]);
+    stepWorld(w, systems, input({ moveY: 1, jumpPresses: 1 }), consumed, TICK_S);
+    stepWorld(
+      w,
+      systems,
+      input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 2 }),
+      consumed,
+      TICK_S,
+    );
+    expect(getGliderState(w)?.active).toBe(true);
+    for (let t = 0; t < 15; t++) {
+      stepWorld(w, systems, input({ moveY: 1, jumpPresses: 2 }), consumed, TICK_S);
+    }
+    expect(w.view.fovRad).toBeGreaterThan(DEFAULT_FOV_RAD + 0.01);
+    setMode(w, 'fly');
+    stepWorld(w, systems, input({ jumpPresses: 2 }), consumed, TICK_S);
+    expect(getGliderState(w)?.active).toBe(false);
+    expect(isGliderControllingView(w)).toBe(false);
+    expect(w.view.fovRad).toBe(DEFAULT_FOV_RAD);
+
+    // 3. Invalid ring geometry while glider is active releases isGliderControllingView cleanly.
+    setMode(w, 'walk');
+    teleport(w, { ts0: 2, s: 10, u: 0, h: 40 + EYE_HEIGHT_M }, [0, 0]);
+    stepWorld(w, systems, input({ moveY: 1, jumpPresses: 2 }), consumed, TICK_S);
+    stepWorld(
+      w,
+      systems,
+      input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 3 }),
+      consumed,
+      TICK_S,
+    );
+    expect(isGliderControllingView(w)).toBe(true);
+    w.ring = { ...spec, circumferenceM: Number.NaN };
+    thermalsSystem.tick(w, TICK_S);
+    expect(isGliderControllingView(w)).toBe(false);
+    expect(w.view.fovRad).toBe(DEFAULT_FOV_RAD);
+  });
+
+  it('caps pathological Option B bands, normalizes mixed-case generator, and wraps extreme ts0/s without overflow', () => {
+    const base = ringSpecFromName('oneill-thermals-edge', presets.small).spec;
+    const oneillMixed: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+
+    // Trimmed mixed-case generator defaults to 3 pairs; huge `bands` is capped at MAX_THERMAL_OPTION_B_PAIRS (12).
+    expect(resolveThermalOptionBBandPairs(oneillMixed)).toBe(3);
+    expect(resolveThermalOptionBBandPairs({ ...oneillMixed, bands: 1e9 })).toBe(
+      MAX_THERMAL_OPTION_B_PAIRS,
+    );
+    expect(resolveThermalOptionBBandPairs({ ...oneillMixed, bands: 99 })).toBe(
+      MAX_THERMAL_OPTION_B_PAIRS,
+    );
+    expect(resolveThermalOptionBBandPairs({ ...oneillMixed, bands: 1 })).toBe(0);
+
+    // Extreme ts0 = 1e308 and s = 1e308 stay finite and preserve glass-bay detection & Land Strip nudges.
+    const C = oneillMixed.circumferenceM;
+    const baseHuge = wrapThermalAbsS({ ts0: 1e308, s: 0, u: 0, h: 10 }, C);
+    expect(Number.isFinite(baseHuge)).toBe(true);
+    expect(baseHuge).toBeGreaterThanOrEqual(0);
+    expect(baseHuge).toBeLessThan(C);
+
+    const desiredGlassS = C * (1.72 / 3);
+    const offsetS = (((desiredGlassS - baseHuge) % C) + C) % C;
+    const hugeGlassPos: RingPos = { ts0: 1e308, s: offsetS, u: 0, h: 10 };
+    expect(isThermalPosInOneillWindow(oneillMixed, hugeGlassPos)).toBe(true);
+    expect(resolveThermalOptionBLandNudgeDir(oneillMixed, hugeGlassPos)).toBe(-1);
+
+    const deltaHuge = wrapThermalDeltaS(
+      { ts0: 1e308, s: 10, u: 0, h: 10 },
+      { ts0: 1e308, s: 35, u: 0, h: 10 },
+      C,
+    );
+    expect(Number.isFinite(deltaHuge)).toBe(true);
+    expect(deltaHuge).toBeCloseTo(25, 6);
+
+    // Array / nullish pos safely rejected.
+    expect(isThermalPosInOneillWindow(oneillMixed, [] as never)).toBe(false);
+    expect(resolveThermalOptionBLandNudgeDir(oneillMixed, [] as never)).toBe(0);
+    expect(Number.isNaN(wrapThermalAbsS([] as never, C))).toBe(true);
+    expect(Number.isNaN(wrapThermalDeltaS(null, hugeGlassPos, C))).toBe(true);
+  });
+
+  it('prevents an ascending glider (velH > 0) from clipping underground into a rising hillside', () => {
+    const spec = ringSpecFromName('glider-slope-clip', presets.small).spec;
+    const steepHill = createHeightFieldGround(
+      (ts0, s) => Math.max(0, (ts0 * 64 + s - 10) * 6),
+      spec.circumferenceM,
+    );
+    const glider = createGliderState({ ts0: 0, s: 10, u: 0, h: 1 }, spec.circumferenceM);
+    glider.active = true;
+    glider.velS = 20;
+    glider.velU = 0;
+    glider.velH = 1.5; // climbing slowly while hillside rises 6 m per m horizontally!
+
+    const thermal = createThermalSample();
+    thermal.liftMps = 4;
+    thermal.airDensity = 1;
+
+    for (let i = 0; i < 30; i++) {
+      stepThermalGlide(
+        glider,
+        spec,
+        steepHill,
+        null,
+        thermal,
+        {
+          forward: 1,
+          strafe: 0,
+          flare: false,
+          dive: false,
+          yaw: 0,
+          pitch: 0,
+          reducedMotion: false,
+        },
+        TICK_S,
+      );
+      const gh = steepHill.heightAt(glider.pos.ts0, glider.pos.s, glider.pos.u);
+      expect(glider.pos.h).toBeGreaterThanOrEqual(gh - 1e-6);
+    }
   });
 });

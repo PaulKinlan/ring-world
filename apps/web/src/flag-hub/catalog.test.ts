@@ -8,7 +8,7 @@ import {
   matchingPresetId,
   normalizeFlagHubDetail,
 } from '@arcward/ui';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flagHubFlag, { FLAG_HUB_FLAG } from '../flags/flag-hub.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
@@ -17,6 +17,7 @@ import { attachFlagHub } from './boot.ts';
 import {
   buildWebEntries,
   EXPERIENCE_BUNDLE_PRESETS,
+  hasCuratedFlagHubDescription,
   MILESTONE_SHOWCASE_BUNDLES,
   WAVE_600_700_RENDER_SPECTACLE_ENTRIES,
   WEB_FLAG_HUB_CONTROLS,
@@ -115,16 +116,13 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
 
     // Wait for dynamic import('../skeleton/flags.ts') inside attachFlagHub to settle.
     let latestDetail: FlagHubDetail | undefined;
-    for (let i = 0; i < 20; i++) {
+    await vi.waitFor(() => {
       const candidate = [...emitted].reverse().find((e) => e.type === FLAG_HUB_EVENT)?.detail as
         | FlagHubDetail
         | undefined;
-      if (candidate?.availableFlags && candidate.availableFlags.length === registered.length) {
-        latestDetail = candidate;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 10));
-    }
+      expect(candidate?.availableFlags?.length).toBe(registered.length);
+      latestDetail = candidate;
+    });
 
     expect(latestDetail).toBeDefined();
     const items = latestDetail?.availableFlags ?? [];
@@ -496,12 +494,39 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       expect(filterFlagHubEntries(liveEntries, id).some((e) => e.id === id)).toBe(true);
     }
 
-    // v3: 4-selector Clean View + forced-colors hover/disabled parity with zero !important.
+    // v3/v4: 5-selector Clean View + mobile 600px clamp + tool-dock/live-presence max-height yields + forced-colors parity with zero !important.
     expect(FLAG_HUB_SEARCH_CSS).toContain('body.aw-clean dialog.aw-flaghub-dialog');
+    expect(FLAG_HUB_SEARCH_CSS).toContain('.aw-ui.aw-clean dialog.aw-flaghub-dialog');
+    expect(FLAG_HUB_SEARCH_CSS).toContain('@media (max-width: 600px)');
+    expect(FLAG_HUB_SEARCH_CSS).toContain('width: calc(100vw - 24px);');
+    expect(FLAG_HUB_SEARCH_CSS).toContain(
+      ':where(body:has(.aw-p-tool-dock:not([hidden]))) dialog.aw-flaghub-dialog',
+    );
+    expect(FLAG_HUB_SEARCH_CSS).toContain(
+      ':where(body:has(.aw-live-presence:not([hidden]))) dialog.aw-flaghub-dialog',
+    );
     expect(FLAG_HUB_SEARCH_CSS).toContain('forced-color-adjust: auto');
     expect(FLAG_HUB_SEARCH_CSS).toContain(':hover:not(:disabled)');
     expect(FLAG_HUB_SEARCH_CSS).toContain('color: GrayText;');
     expect(FLAG_HUB_SEARCH_CSS).toContain('opacity: 1;');
     expect(FLAG_HUB_SEARCH_CSS).not.toContain('!important');
+
+    // v4: prototype-key safety in ENTRY_DESCRIPTION_OVERRIDES & refreshed 26+ generator catalog copy.
+    expect(hasCuratedFlagHubDescription('audio-compass')).toBe(true);
+    expect(hasCuratedFlagHubDescription('toString')).toBe(false);
+    expect(hasCuratedFlagHubDescription('constructor')).toBe(false);
+    expect(hasCuratedFlagHubDescription('__proto__')).toBe(false);
+    const protoEntries = buildWebEntries([
+      { name: 'toString', task: 't', turnsOn: 'Safe custom flag description' },
+      { name: 'constructor', task: 't', turnsOn: 'Safe constructor flag description' },
+    ]);
+    expect(protoEntries.find((e) => e.id === 'toString')?.description).toBe(
+      'Safe custom flag description',
+    );
+    expect(protoEntries.find((e) => e.id === 'constructor')?.description).toBe(
+      'Safe constructor flag description',
+    );
+    expect(entryMap.get('world-lab')?.description).toContain('26+');
+    expect(entryMap.get('audio-compass')?.description).toContain('26+');
   });
 });

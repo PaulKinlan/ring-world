@@ -10,12 +10,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createMeadowButterfliesPass, {
   buildMeadowButterfliesShaderWgsl,
   flag,
@@ -142,7 +143,7 @@ describe('MeadowButterfliesPass (WebGPU, ?flags=meadow-butterflies)', () => {
   it('coalesces 1 draw of fluttering 3-species meadow butterflies with live motion and exact 0-px reducedMotion freeze', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'meadow-butterflies', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'meadow-butterflies')).toBe(false);
     expect(
       enabledPasses(all, new Set([MEADOW_BUTTERFLIES_FLAG])).some(
@@ -215,6 +216,7 @@ describe('MeadowButterfliesPass (WebGPU, ?flags=meadow-butterflies)', () => {
     const frozenB = (await captureFrame(r)).rgba;
     expect(diffPixels(bare, frozenA, 4)).toBeGreaterThan(30);
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     expect(fatalErrors).toEqual([]);
   });
 
@@ -269,11 +271,22 @@ describe('MeadowButterfliesPass (WebGPU, ?flags=meadow-butterflies)', () => {
     expect(pass.stats.lastDrawCalls).toBe(1);
     expect(pass.stats.lastVisibleCount).toBeGreaterThan(0);
 
-    // 2. Over O'Neill Option B glass window strip -> strictly 0 draws
+    // 2. Over O'Neill Option B glass window strip -> strictly 0 draws (explicit bands: 6 & defaulted oneill-banded-v1)
     view.set({ s: windowCenterS }, true);
     await captureFrame(r);
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('no-meadow');
+
+    const defaultedBandedCyl: RingSpec = {
+      ...cyl,
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    };
+    r.setRing(defaultedBandedCyl);
+    await captureFrame(r);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-meadow');
+    r.setRing(cyl);
 
     // 3. High AGL (> 45 m above meadow) -> strictly 0 draws
     view.set({ s: landCenterS, h: 90 }, true);

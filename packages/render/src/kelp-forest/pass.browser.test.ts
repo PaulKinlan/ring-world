@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createKelpForestPass, flag, KELP_FOREST_PASS_ORDER } from './pass.ts';
 
 function rgbTotals(rgba: Uint8Array): {
@@ -72,7 +73,7 @@ describe('KelpForestPass (WebGPU, ?flags=kelp-forest)', () => {
   });
 
   it('renders swaying amber-olive giant kelp fronds & canopy on Metal 3, freezes under reducedMotion, excludes O’Neill Option B windows, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'kelp-forest', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'kelp-forest')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'kelp-forest')).toBe(true);
     expect(KELP_FOREST_PASS_ORDER).toBe(PASS_ORDER.water + 2);
@@ -167,6 +168,8 @@ describe('KelpForestPass (WebGPU, ?flags=kelp-forest)', () => {
     expect(kelpTotals.r).toBeGreaterThan(kelpTotals.b);
     if (device?.features.has('shader-f16')) {
       expect(pass.stats.usedF16).toBe(true);
+      expect(pass.usingF16).toBe(true);
+      expect(pass.lastUsedF16).toBe(true);
     }
 
     // 3. Warm-frame 0-probe cache hit + live underwater sway across +2.2 s vs exact 0-px reducedMotion freeze across +60 s.
@@ -183,6 +186,7 @@ describe('KelpForestPass (WebGPU, ?flags=kelp-forest)', () => {
     const frozenB = await captureFrame(r);
     expect(rgbTotals(frozenA.rgba).lit).toBeGreaterThan(150);
     expect(diffRgbPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 4. O'Neill Option B cylinder (ends === 'caps', bands === 3): strictly 0 kelp inside Window Strip 1
@@ -235,6 +239,20 @@ describe('KelpForestPass (WebGPU, ?flags=kelp-forest)', () => {
     expect(pass.stats.visibleCount).toBeGreaterThan(20);
     expect(pass.stats.drawCalls).toBe(1);
     expect(rgbTotals(landStripFrame.rgba).total).toBeGreaterThan(0);
+
+    // 4b. Defaulted O'Neill Option B (`ends === 'caps', bands === undefined, generator === 'oneill-banded-v1'`)
+    //     normalizes to 3 pairs and excludes Window Strip 1 with exact 0 kelp & 0 RGB!
+    const oneillDefaulted: RingSpec = {
+      ...oneillOptionB,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(oneillDefaulted);
+    view.set({ ts0: 0, s: oneillOptionB.circumferenceM * (1.5 / 6) }, true);
+    const defWinFrame = await captureFrame(r);
+    expect(pass.stats.visibleCount).toBe(0);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(rgbTotals(defWinFrame.rgba).total).toBe(0);
 
     const validationErr = await device?.popErrorScope();
     expect(validationErr).toBeNull();
@@ -337,5 +355,9 @@ describe('KelpForestPass (WebGPU, ?flags=kelp-forest)', () => {
       );
       expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.5);
     }
+
+    benchPass.destroy();
+    expect(benchPass.usingF16).toBe(false);
+    expect(benchPass.lastUsedF16).toBe(false);
   });
 });

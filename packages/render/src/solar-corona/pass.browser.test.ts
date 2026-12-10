@@ -2,11 +2,12 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { SOLAR_CORONA_PASS_ORDER } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createSolarCoronaPass, { flag, type SolarCoronaPass } from './pass.ts';
 
 function makeOpenRing(overrides: Partial<RingSpec> = {}): RingSpec {
@@ -98,7 +99,7 @@ describe('SolarCoronaPass (WebGPU browser, ?flags=solar-corona)', () => {
   });
 
   it('renders pearly eclipse corona + diamond-ring on both atmospheric & vacuum rings, honors reducedMotion freeze, occludes behind terrain, and skips un-eclipsed/night/cylinder', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'solar-corona', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'solar-corona')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'solar-corona')).toBe(true);
     expect(SOLAR_CORONA_PASS_ORDER).toBe(PASS_ORDER.clouds + 64);
@@ -148,6 +149,7 @@ describe('SolarCoronaPass (WebGPU browser, ?flags=solar-corona)', () => {
       const totalRgb = sumRgb(totalFrame.rgba);
       expect(pass.lastDrawCalls).toBe(1);
       expect(pass.lastCoalesced).toBe(true);
+      expect(pass.lastUsedF16).toBe(pass.usedF16);
       expect(pass.lastTotalityStrength).toBeGreaterThan(0.8);
       expect(totalRgb.sum).toBeGreaterThan(8000);
 
@@ -173,6 +175,7 @@ describe('SolarCoronaPass (WebGPU browser, ?flags=solar-corona)', () => {
       view.set({ timeS: 43.0 }, true);
       const rmB = await captureFrame(renderer);
       expect(sumRgb(rmA.rgba).sum).toBeGreaterThan(8000);
+      expect(pass.lastUploadedBytes).toBe(0);
       expect(diffPixels(rmA.rgba, rmB.rgba)).toBe(0);
       pass.setReducedMotion(false);
 

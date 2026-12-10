@@ -1,5 +1,5 @@
 // Pure CPU orientation, fast-skip gates, and uniform packing for Galactic Dust-Lane (`?flags=galactic-band`).
-import { floorMod, type RingSpec } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   GALACTIC_BAND_MAX_DAY_SUN_VIS,
@@ -10,6 +10,30 @@ import {
 } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
+
+/**
+ * Overflow-safe wrapped along-ring coordinate in `[0, circM)` for `GalacticBandPass`.
+ * Uses the exact `ts0 * TILE_BASE_M + s` fast path when finite and falls back to modular
+ * `TILE_BASE_M` reduction so extreme tile indices (e.g. `ts0 = 1e305`) stay finite without
+ * collapsing to `0`.
+ */
+export function wrapGalacticBandAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tilesPerCirc = circM / TILE_BASE_M;
+  const tilePart =
+    Number.isFinite(tilesPerCirc) && tilesPerCirc > 0
+      ? floorMod(ts0, tilesPerCirc) * TILE_BASE_M
+      : floorMod(ts0, circM) * floorMod(TILE_BASE_M, circM);
+  const wrapped = floorMod(tilePart + floorMod(s, circM), circM);
+  return wrapped === 0 ? 0 : wrapped;
+}
 
 function finiteOr(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
@@ -85,7 +109,12 @@ export function galacticBandOrientationFromSeed(seed: bigint): GalacticOrientati
  * Always active on airless/space rings (`density <= 0.02`), and at night, twilight, and eclipse totality.
  */
 export function shouldSkipGalacticBand(
-  ring: Pick<RingSpec, 'atmosphere' | 'ends' | 'bands'> | null | undefined,
+  ring:
+    | (Pick<RingSpec, 'atmosphere' | 'ends' | 'bands'> & {
+        readonly generator?: RingSpec['generator'];
+      })
+    | null
+    | undefined,
   sunVis: number,
   override?: GalacticBandDebugOverride | null,
 ): boolean {
@@ -104,7 +133,9 @@ export function shouldSkipGalacticBand(
 
 /** Smooth deep-space galactic visibility in `[0, 1]`. */
 export function computeGalacticBandVisibility(
-  ring: Pick<RingSpec, 'atmosphere' | 'ends' | 'bands'>,
+  ring: Pick<RingSpec, 'atmosphere' | 'ends' | 'bands'> & {
+    readonly generator?: RingSpec['generator'];
+  },
   sunVis: number,
   skyLight: number,
 ): number {
@@ -139,7 +170,7 @@ export interface GalacticBandUniformInput {
 /** Packs 7 x vec4<f32> (112 bytes) into `out` with zero allocations and full non-finite sanitization. */
 export function packGalacticBandUniforms(out: Float32Array, p: GalacticBandUniformInput): void {
   const o = p.orientation;
-  const angle = Number.isFinite(p.inertialAngleRad) ? p.inertialAngleRad : 0;
+  const angle = Number.isFinite(p.inertialAngleRad) ? floorMod(p.inertialAngleRad, TWO_PI) : 0;
   const wrappedTime = p.reducedMotion
     ? 0
     : Number.isFinite(p.animTimeS)
@@ -150,6 +181,7 @@ export function packGalacticBandUniforms(out: Float32Array, p: GalacticBandUnifo
   const safeFov = Math.max(0.2, Math.min(2.6, finiteOr(p.fovRad, 1.1)));
   const pixAngApprox = (2 * Math.tan(safeFov * 0.5)) / safeH;
   const airFade = clamp01(finiteOr(p.atmosDensity, 0) / 1.0);
+  const camSNorm = floorMod(finiteOr(p.camSNorm, 0), 1);
 
   // galX: xyz, visibility
   out[0] = finiteOr(o.galX[0], 1);
@@ -169,7 +201,7 @@ export function packGalacticBandUniforms(out: Float32Array, p: GalacticBandUnifo
   // rot0: cosInertial, sinInertial, wrappedAnimTimeS, reducedMotion
   out[12] = Math.cos(angle);
   out[13] = Math.sin(angle);
-  out[14] = wrappedTime;
+  out[14] = wrappedTime === 0 ? 0 : wrappedTime;
   out[15] = p.reducedMotion ? 1 : 0;
   // arch0: rc, u0Norm, halfWOverR, rOverHalfW
   out[16] = finiteOr(p.rc, 1);
@@ -180,7 +212,7 @@ export function packGalacticBandUniforms(out: Float32Array, p: GalacticBandUnifo
   out[20] = finiteOr(p.cCyl, 0);
   out[21] = p.isCapped ? 1 : 0;
   out[22] = Math.max(0, finiteOr(p.bandPairs, 0));
-  out[23] = floorMod(finiteOr(p.camSNorm, 0), 1);
+  out[23] = camSNorm === 0 ? 0 : camSNorm;
   // view0: invWidth, invHeight, pixAngApprox, airFade
   out[24] = 1 / safeW;
   out[25] = 1 / safeH;
@@ -206,48 +238,59 @@ export function evaluateGalacticOpenSpaceMask(
   },
 ): number {
   const [dx, dy, dz] = dir;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) {
+    return 0.0;
+  }
+  const rc = finiteOr(arch.rc, 1);
+  const u0Norm = finiteOr(arch.u0Norm, 0);
+  const halfWOverR = Math.max(1e-6, finiteOr(arch.halfWOverR, 0.01));
+  const rOverHalfW = finiteOr(arch.rOverHalfW, 100);
+  const cCyl = finiteOr(arch.cCyl, 0);
+  const bandPairs = Math.max(0, finiteOr(arch.bandPairs, 0));
+  const camSNorm = floorMod(finiteOr(arch.camSNorm, 0), 1);
+
   const a = dx * dx + dz * dz;
-  const b = arch.rc * dz;
-  const disc = b * b + a * arch.cCyl;
-  if (a <= 1e-12) {
-    if (arch.isCapped && Math.abs(arch.u0Norm) <= 1.0 && arch.cCyl >= 0.0) {
+  const b = rc * dz;
+  const disc = b * b + a * cCyl;
+  if (!(a > 1e-12)) {
+    if (arch.isCapped && Math.abs(u0Norm) <= 1.0 && cCyl >= 0.0) {
       return 0.0;
     }
     return 1.0;
   }
-  if (disc < 0.0) {
+  if (!(disc >= 0.0)) {
     return 1.0;
   }
 
   const sq = Math.sqrt(disc);
   let tRing = -1.0;
-  if (arch.cCyl >= 0.0) {
-    tRing = b >= 0.0 ? (b + sq) / a : arch.cCyl / Math.max(sq - b, 1e-30);
+  if (cCyl >= 0.0) {
+    tRing = b >= 0.0 ? (b + sq) / a : cCyl / Math.max(sq - b, 1e-30);
   } else if (b > 0.0) {
-    tRing = -arch.cCyl / Math.max(b + sq, 1e-30);
+    tRing = -cCyl / Math.max(b + sq, 1e-30);
   }
-  if (tRing <= 0.0) {
+  if (!(tRing > 0.0)) {
     return 1.0;
   }
 
-  if (arch.isCapped && Math.abs(dy) > 1e-9 && Math.abs(arch.u0Norm) <= 1.0) {
+  if (arch.isCapped && Math.abs(dy) > 1e-9 && Math.abs(u0Norm) <= 1.0) {
     const outSign = dy > 0.0 ? 1.0 : -1.0;
-    const tCap = ((outSign - arch.u0Norm) * arch.halfWOverR) / dy;
+    const tCap = ((outSign - u0Norm) * halfWOverR) / dy;
     if (tCap >= 0.0 && tCap < tRing) {
       return 0.0;
     }
   }
 
-  const uHit = arch.u0Norm + tRing * dy * arch.rOverHalfW;
+  const uHit = u0Norm + tRing * dy * rOverHalfW;
   if (Math.abs(uHit) > 1.0) {
     return 1.0;
   }
-  if (arch.isCapped && arch.bandPairs >= 0.5) {
+  if (arch.isCapped && bandPairs >= 0.5) {
     const qx = tRing * dx;
-    const qz = tRing * dz - arch.rc;
+    const qz = tRing * dz - rc;
     const phi = Math.atan2(qx, -qz);
-    const sNorm = floorMod(arch.camSNorm + phi / TWO_PI, 1);
-    const phase = floorMod(sNorm * arch.bandPairs, 1);
+    const sNorm = floorMod(camSNorm + phi / TWO_PI, 1);
+    const phase = floorMod(sNorm * bandPairs, 1);
     return smoothstepGB(0.49, 0.52, phase) * (1.0 - smoothstepGB(0.97, 0.995, phase));
   }
   return smoothstepGB(0.96, 1.03, Math.abs(uHit));

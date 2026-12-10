@@ -4,6 +4,17 @@
 // depthStencilAttachment so it coalesces directly into `ctx.sharedColorPass`.
 
 const CA_TWO_PI: f32 = 6.283185307179586;
+const CA_MAX_HDR: f32 = 1.65;
+
+// Metal-3-fast-math-safe ordered-comparison NaN/Inf stripping + hue-preserving HDR peak cap.
+fn clampChordArcHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.0, min(maxHdr, 64.0), maxHdr >= 0.0);
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let safe = min(nonNeg, vec3<f32>(1e20));
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return safe * scale;
+}
 
 // True when the pass attaches read-only reversed-Z depth (`depthCompare: 'greater-equal'`),
 // letting hardware Early-Z handle occlusion without per-fragment `textureLoad(depthTex)`.
@@ -82,11 +93,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
 
-  if (!CA_HW_DEPTH) {
-    let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
-    if (depthDims.x <= 0 || depthDims.y <= 0) {
-      return out;
-    }
+  // Retain the vertex-stage depthTex dimensions check across all pipeline variants: on Apple
+  // Metal 3 this keeps coalesced readOnlyDepth vertex/fragment scheduling hazard-free.
+  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    return out;
   }
 
   let inst = instances[iid];
@@ -215,34 +226,35 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let phase = select(timeS * pulseHz, 0.0, reducedMotion);
   let mode = in.info.w;
 
-  var glow = 0.0;
-  var col = in.color;
+  var glow: ca_f = ca_f(0.0);
+  var col = ca_vec3(min(select(vec3<f32>(0.0), in.color, in.color >= vec3<f32>(0.0)), vec3<f32>(64.0)));
 
   if (mode < 0.5) {
     // Ribbon cross-section: crisp luminous core + soft outer plasma sheath.
     let cross = abs(in.uv.x);
-    let core = exp2(-cross * cross * 15.86964545);
-    let sheath = exp2(-cross * cross * 4.03954612) * 0.42;
+    let cross2 = cross * cross;
+    let core = exp2(ca_f(-min(cross2 * 15.86964545, 40.0)));
+    let sheath = exp2(ca_f(-min(cross2 * 4.03954612, 40.0))) * ca_f(0.42);
 
     // Animated directional pulse dashes traveling launch (0) -> target (1).
     let tArc = in.info.x;
     let dashCount = max(ca.ringMeta.w, 8.0);
     let dashCoord = fract(tArc * dashCount - phase * 2.0);
-    let dashPulse = select(
+    let dashPulse = ca_f(select(
       0.52 + 0.68 * smoothstep(0.10, 0.42, dashCoord) * (1.0 - smoothstep(0.58, 0.92, dashCoord)),
       0.88,
       reducedMotion,
-    );
+    ));
 
     // Dim already-flown tail slightly during active flight so remaining trajectory stands out.
     let progress = ca.flight.y;
     let phaseId = ca.flight.z;
-    let trailWeight = select(1.0, mix(0.32, 1.15, smoothstep(progress - 0.06, progress + 0.03, tArc)), phaseId > 0.5);
+    let trailWeight = ca_f(select(1.0, mix(0.32, 1.15, smoothstep(progress - 0.06, progress + 0.03, tArc)), phaseId > 0.5));
 
     // Gentle endpoint taper at exact launch/landing anchors.
-    let endFade = smoothstep(0.0, 0.035, tArc) * (1.0 - smoothstep(0.965, 1.0, tArc));
-    glow = (core * 1.15 + sheath) * dashPulse * trailWeight * max(endFade, 0.25);
-    col = mix(col, vec3<f32>(0.96, 0.99, 1.0), core * 0.45);
+    let endFade = ca_f(smoothstep(0.0, 0.035, tArc) * (1.0 - smoothstep(0.965, 1.0, tArc)));
+    glow = (core * ca_f(1.15) + sheath) * dashPulse * trailWeight * max(endFade, ca_f(0.25));
+    col = mix(col, ca_vec3(ca_f(0.96), ca_f(0.99), ca_f(1.0)), core * ca_f(0.45));
   } else if (mode < 1.5) {
     // Altitude apex marker: crisp diamond reticle + soft concentric altitude halo.
     let p = in.uv;
@@ -252,11 +264,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       return vec4<f32>(0.0);
     }
     let dRing = (diamond - 0.58) * 8.5;
-    let ring = exp2(-(dRing * dRing) * 1.44269504);
-    let halo = exp2(-rad * rad * 6.49212768) * 0.55;
-    let breathe = select(0.84 + 0.16 * sin(phase * CA_TWO_PI), 0.92, reducedMotion);
-    glow = (ring * 1.25 + halo) * breathe;
-    col = mix(col, vec3<f32>(1.0, 1.0, 1.0), ring * 0.55);
+    let ring = exp2(ca_f(-min((dRing * dRing) * 1.44269504, 40.0)));
+    let halo = exp2(ca_f(-min(rad * rad * 6.49212768, 40.0))) * ca_f(0.55);
+    let breathe = ca_f(select(0.84 + 0.16 * sin(fract(phase) * CA_TWO_PI), 0.92, reducedMotion));
+    glow = (ring * ca_f(1.25) + halo) * breathe;
+    col = mix(col, ca_vec3(ca_f(1.0), ca_f(1.0), ca_f(1.0)), ring * ca_f(0.55));
   } else {
     // Landing target ring: crisp outer circle + secondary pulse ring + center dot.
     let rad = length(in.uv);
@@ -264,19 +276,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       return vec4<f32>(0.0);
     }
     let dOuter = (rad - 0.80) * 14.0;
-    let outerRing = exp2(-(dOuter * dOuter) * 1.44269504);
+    let outerRing = exp2(ca_f(-min((dOuter * dOuter) * 1.44269504, 40.0)));
     let pulseRad = select(fract(phase) * 0.78, 0.44, reducedMotion);
     let dInner = (rad - pulseRad) * 12.0;
-    let innerRing = exp2(-(dInner * dInner) * 1.44269504) * (1.0 - pulseRad * 0.7) * 0.75;
-    let centerDot = exp2(-rad * rad * 51.9370215) * 0.85;
-    glow = outerRing * 1.25 + innerRing + centerDot;
-    col = mix(col, vec3<f32>(0.92, 1.0, 0.96), outerRing * 0.45);
+    let innerRing = exp2(ca_f(-min((dInner * dInner) * 1.44269504, 40.0))) * ca_f((1.0 - pulseRad * 0.7) * 0.75);
+    let centerDot = exp2(ca_f(-min(rad * rad * 51.9370215, 40.0))) * ca_f(0.85);
+    glow = outerRing * ca_f(1.25) + innerRing + centerDot;
+    col = mix(col, ca_vec3(ca_f(0.92), ca_f(1.0), ca_f(0.96)), outerRing * ca_f(0.45));
   }
 
-  let energy = glow * alpha;
+  let safeAlpha = clamp(select(0.0, alpha, alpha >= 0.0), 0.0, 4.0);
+  let energy = f32(glow) * safeAlpha;
   if (energy <= 0.004) {
     return vec4<f32>(0.0);
   }
 
-  return vec4<f32>(col * energy, 0.0);
+  return vec4<f32>(clampChordArcHdr(vec3<f32>(col) * energy, CA_MAX_HDR), 0.0);
 }

@@ -5,10 +5,11 @@ import { type FrameContext, PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
+import * as debugPassModule from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import type { FrameHookPass, HifiFrameContext } from './hifi-hooks.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
+import { enabledPasses, type PassEntry } from './pass-filter.ts';
 import { MAX_RECOVERIES, Renderer } from './renderer.ts';
 import { captureFrame, FakeView } from './testing.ts';
 
@@ -28,8 +29,7 @@ async function hasWebGpu(): Promise<boolean> {
 function debugPasses(flags: ReadonlySet<string>): PassEntry[] {
   // Isolate render-core tests to the debug pass so unflagged real passes added in later
   // tasks (sky, terrain, atmosphere) do not perturb the debug-grid golden or pass counts.
-  const entries = discoverPasses().filter((e) => e.id === 'debug');
-  if (entries.length !== 1) throw new Error(`expected 1 debug pass entry, found ${entries.length}`);
+  const entries: PassEntry[] = [{ id: 'debug', module: debugPassModule }];
   return enabledPasses(entries, flags);
 }
 

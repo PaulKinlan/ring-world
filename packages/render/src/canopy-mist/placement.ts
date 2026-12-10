@@ -4,14 +4,14 @@
 // sampler (`h in [14 m, 420 m]` below climate snowline), strict O'Neill Option B window-strip
 // exclusion, and zero per-frame heap allocations.
 import {
-  absS,
   floorMod,
   PASS_ORDER,
+  type RingPos,
   type RingSpec,
   TILE_BASE_M,
   type ViewState,
 } from '@arcward/core';
-import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
 /** Feature flag gating rising forest-canopy transpiration mist (`?flags=canopy-mist`). */
@@ -45,6 +45,8 @@ export const CANOPY_MIST_MIN_ELEV_M = 14;
 export const CANOPY_MIST_MAX_ELEV_M = 420;
 /** WCAG-calm translucent vapor wisp premultiplied alpha cap. */
 export const CANOPY_MIST_MAX_ALPHA = 0.28;
+/** Hue-preserving finite HDR luminance ceiling matching `CM_HDR_CAP` in WGSL. */
+export const CANOPY_MIST_HDR_CAP = 2.4;
 
 export type CanopyMistSkipReason =
   | 'ok'
@@ -64,6 +66,7 @@ export interface CanopyMistPassStats {
   usedF16: boolean;
   cacheHit: boolean;
   probesThisFrame: number;
+  lastUploadedBytes: number;
 }
 
 /** Injectable terrain height sampler (`>= 0` land elevation in metres). */
@@ -145,27 +148,93 @@ export function computeCanopyCeilingM(ring: RingSpec): number {
 }
 
 /**
+ * Returns the O'Neill Option B `(land + window)` band pair count for `ring` (`0` for open rings
+ * and Option A continuous land). Normalizes even (`bands: 6` -> 3), odd (`bands: 3` -> 3), and
+ * omitted/defaulted `bands` on `ends: 'caps'` + `generator: 'oneill-banded-v1'` (-> 3 pairs).
+ */
+export function canopyMistOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (
+    gen === 'oneill-banded-v1' &&
+    (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+/**
+ * Overflow-safe modular circumferential coordinate for any `RingPos` (`ts0`, `s`) in `[0, circM)`,
+ * remaining finite even at extreme `ts0 = 1e305`.
+ */
+export function wrapCanopyMistAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const tiles = circM / TILE_BASE_M;
+  const tileS = floorMod(pos.ts0, tiles) * TILE_BASE_M;
+  return floorMod(tileS + floorMod(pos.s, circM), circM);
+}
+
+function isSNormOnOneillWindowPair(sNorm: number, pairs: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = floorMod(sNorm, 1);
+  const p = floorMod(f * pairs, 1);
+  return p >= 0.5;
+}
+
+/**
  * Returns `true` when `absSCoord` (including wisp half-width plus a `1.5%` angular safety margin)
- * overlaps a transparent glass window strip on a banded O'Neill Option B cylinder (`ends === 'caps'`,
- * `bands >= 2`). Always `false` on open rings and Option A continuous cylinders.
+ * overlaps a transparent glass window strip on a banded O'Neill Option B cylinder (`3L+3W`,
+ * including omitted `bands` on `oneill-banded-v1`). Always `false` on open rings and Option A.
  */
 export function isCanopyMistInOneillWindow(
   ring: RingSpec,
   absSCoord: number,
   halfWidthM = 36,
 ): boolean {
-  if (!isCappedCylinder(ring)) return false;
-  const bands = ring.bands;
-  if (typeof bands !== 'number' || !Number.isFinite(bands) || bands < 2) return false;
+  const pairs = canopyMistOneillBandPairCount(ring);
+  if (pairs <= 0 || !Number.isFinite(absSCoord)) return false;
   const circM = ring.circumferenceM;
   if (!Number.isFinite(circM) || circM <= 0) return false;
 
   const sNorm = floorMod(absSCoord, circM) / circM;
   const marginNorm = 0.015 + Math.max(0, halfWidthM * 1.4) / circM;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (isOneillWindowStrip(ring, sNorm - marginNorm)) return true;
-  if (isOneillWindowStrip(ring, sNorm + marginNorm)) return true;
+  if (isSNormOnOneillWindowPair(sNorm, pairs)) return true;
+  if (isSNormOnOneillWindowPair(sNorm - marginNorm, pairs)) return true;
+  if (isSNormOnOneillWindowPair(sNorm + marginNorm, pairs)) return true;
   return false;
+}
+
+/** Multi-tile overflow-safe O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
+export function isCanopyMistPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  halfWidthM = 36,
+): boolean {
+  if (!ring || !pos) return false;
+  const sAbs = wrapCanopyMistAbsS(pos, ring.circumferenceM);
+  if (!Number.isFinite(sAbs)) return false;
+  return isCanopyMistInOneillWindow(ring, sAbs, halfWidthM);
 }
 
 /**
@@ -181,7 +250,7 @@ export function canopyMistSkipReason(
   if (ring.condition === 'wrecked') return 'wrecked';
   const density = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(density) || density <= CANOPY_MIST_MIN_DENSITY) return 'vacuum';
-  if (Number.isFinite(camH) && camH > CANOPY_MIST_MAX_CAM_H_M) return 'high-altitude';
+  if (!Number.isFinite(camH) || camH > CANOPY_MIST_MAX_CAM_H_M) return 'high-altitude';
   return 'ok';
 }
 
@@ -202,6 +271,7 @@ interface CachedMistSlot {
 export class CanopyMistCellCache {
   ring: RingSpec | null = null;
   sampler: CanopyHeightSampler | null = null;
+  bandPairs = -1;
   camCellS = Number.NaN;
   camCellU = Number.NaN;
   spawnChance = -1;
@@ -226,6 +296,7 @@ export class CanopyMistCellCache {
   invalidate(): void {
     this.ring = null;
     this.sampler = null;
+    this.bandPairs = -1;
     this.camCellS = Number.NaN;
     this.camCellU = Number.NaN;
     this.spawnChance = -1;
@@ -277,7 +348,8 @@ export function packCanopyMistInto(
   const cellS = circM / cellsAround;
   const cellU = CANOPY_MIST_CELL_M;
 
-  const camAbsS = floorMod(absS(view), circM);
+  const camAbsS = wrapCanopyMistAbsS(view, circM);
+  if (!Number.isFinite(camAbsS)) return 0;
   const camU = Number.isFinite(view.u) ? view.u : 0;
   const camCellS = Math.floor(camAbsS / cellS);
   const camCellU = Math.floor(camU / cellU);
@@ -288,9 +360,11 @@ export function packCanopyMistInto(
     0.98,
   );
 
+  const bandPairs = canopyMistOneillBandPairCount(ring);
   const hit =
     cache.ring === ring &&
     cache.sampler === sampler &&
+    cache.bandPairs === bandPairs &&
     cache.camCellS === camCellS &&
     cache.camCellU === camCellU &&
     cache.spawnChance === spawnChance;
@@ -363,6 +437,7 @@ export function packCanopyMistInto(
 
     cache.ring = ring;
     cache.sampler = sampler;
+    cache.bandPairs = bandPairs;
     cache.camCellS = camCellS;
     cache.camCellU = camCellU;
     cache.spawnChance = spawnChance;

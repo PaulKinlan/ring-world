@@ -2,7 +2,7 @@
 // Split out of `apps/web/src/flags/audio-stings.ts` so earned-moment tracking and polling stay
 // off the cold-boot `wire` chunk.
 import type { StingCaptionEvent, StingKind, StingPlayer } from '@arcward/audio';
-import { absS, type LightSample, type RingSpec } from '@arcward/core';
+import type { LightSample, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -10,13 +10,17 @@ import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from './a11y-
 import type { AudioGestureUnlock } from './gesture-unlock.ts';
 import {
   claimBeaconDeployMoment,
+  claimBuilderAlloyDiscoveryMoment,
+  claimDeepCavernMoment,
   claimDiscoveryMoment,
   claimOrbitalHandoffMoment,
   claimRelayRepairMoment,
   claimShelterWarmthMoment,
+  claimSystemSpaceGateMoment,
   createEarnedMomentTracker,
   evaluateEarnedMoment,
 } from './moments.ts';
+import { wrapAudioAbsS } from './slab.ts';
 
 /** DOM event dispatched on `document` whenever an earned sting or waypoint lock fires. */
 export const AUDIO_STING_CAPTION_EVENT = 'arcward:audio-sting-caption';
@@ -25,6 +29,10 @@ const BUILDING_ENCLOSURE_EVENT_NAME = 'arcward:building-enclosure';
 const GEAR_BEACON_DEPLOYED_EVENT_NAME = 'arcward:gear-beacon-deployed';
 const TRANSIT_RELAY_REPAIRED_EVENT_NAME = 'arcward:transit-relay-repaired';
 const CRAFT_FLIGHT_ENVELOPE_EVENT_NAME = 'arcward:craft-flight-envelope';
+const DIG_SALVAGE_YIELD_EVENT_NAME = 'arcward:dig-salvage-yield';
+const CAVE_ACOUSTICS_EVENT_NAME = 'arcward:underground-cave-acoustics';
+const CAVES_HUD_EVENT_NAME = 'arcward:caves-hud';
+const SYSTEM_SPACE_RENDER_EVENT_NAME = 'arcward:system-space-render';
 
 const POLL_MS = 500;
 const STING_UI_BASE_GAIN = 0.7;
@@ -33,6 +41,18 @@ const STING_MUSIC_BASE_GAIN = 0.65;
 function clamp01(x: number): number {
   if (!(x > 0)) return 0;
   return Math.min(x, 1);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function safeObsError(err: unknown, where: string): void {
+  try {
+    obs.error(err, { where });
+  } catch {
+    // Telemetry errors must never break sting teardown.
+  }
 }
 
 export interface StingsBootHandle {
@@ -51,22 +71,35 @@ export interface StingsBootInitialState {
 export function attachAudioStings(
   app: App,
   gesture: AudioGestureUnlock,
-  initial: StingsBootInitialState = {},
+  initial: StingsBootInitialState | null = {},
 ): StingsBootHandle {
+  const safeInitial: StingsBootInitialState =
+    initial && typeof initial === 'object' && !Array.isArray(initial) ? initial : {};
+  const initTimeVal = Object.hasOwn(safeInitial, 'initialTimeS')
+    ? safeInitial.initialTimeS
+    : undefined;
+  const initMaskVal = Object.hasOwn(safeInitial, 'initialRepairedMask')
+    ? safeInitial.initialRepairedMask
+    : undefined;
+
   let disposed = false;
   let ctx: AudioContext | null = null;
   let player: StingPlayer | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
 
   let lastTimeS =
-    initial.initialTimeS !== undefined && Number.isFinite(initial.initialTimeS)
-      ? initial.initialTimeS
+    typeof initTimeVal === 'number' && Number.isFinite(initTimeVal)
+      ? initTimeVal
       : (() => {
-          const cur = app.readCurrentView?.();
-          return cur && Number.isFinite(cur.timeS) ? cur.timeS : 0;
+          try {
+            const cur = app.readCurrentView?.();
+            return cur && Number.isFinite(cur.timeS) ? cur.timeS : 0;
+          } catch {
+            return 0;
+          }
         })();
-  let hasSimTime = initial.initialTimeS !== undefined;
-  let repairedMask = (initial.initialRepairedMask ?? 0) >>> 0;
+  let hasSimTime = typeof initTimeVal === 'number' && Number.isFinite(initTimeVal);
+  let repairedMask = (typeof initMaskVal === 'number' ? initMaskVal : 0) >>> 0;
 
   let audioMod: typeof import('@arcward/audio') | undefined;
   let lightMod: typeof import('@arcward/light') | undefined;
@@ -82,28 +115,40 @@ export function attachAudioStings(
 
   const a11ySub = subscribeAudioA11yPreferences((prefs) => {
     if (disposed || !player) return;
-    player.setUiGain(STING_UI_BASE_GAIN * prefs.uiGain);
-    player.setMusicGain(STING_MUSIC_BASE_GAIN * prefs.effectsGain);
-    player.setMono(prefs.monoAudio);
+    try {
+      player.setUiGain(STING_UI_BASE_GAIN * prefs.uiGain);
+      player.setMusicGain(STING_MUSIC_BASE_GAIN * prefs.effectsGain);
+      player.setMono(prefs.monoAudio);
+    } catch {
+      // Ignore post-teardown player errors.
+    }
   });
 
   const emitCaption = (ev: StingCaptionEvent) => {
     if (disposed || typeof document === 'undefined') return;
-    document.dispatchEvent(
-      new CustomEvent<StingCaptionEvent>(AUDIO_STING_CAPTION_EVENT, { detail: ev }),
-    );
-    document.dispatchEvent(
-      new CustomEvent(AUDIO_CAPTIONS_CUE_EVENT, {
-        detail: {
-          kind: `sting-${ev.kind}`,
-          label: ev.label,
-          direction: 'center',
-          pan: 0,
-          intensity: ev.category === 'music' ? 0.85 : 0.55,
-          tsMs: performance.now(),
-        },
-      }),
-    );
+    try {
+      document.dispatchEvent(
+        new CustomEvent<StingCaptionEvent>(AUDIO_STING_CAPTION_EVENT, { detail: ev }),
+      );
+    } catch {
+      // Ignore DOM dispatch errors so cue caption still fires.
+    }
+    try {
+      document.dispatchEvent(
+        new CustomEvent(AUDIO_CAPTIONS_CUE_EVENT, {
+          detail: {
+            kind: `sting-${ev.kind}`,
+            label: ev.label,
+            direction: 'center',
+            pan: 0,
+            intensity: ev.category === 'music' ? 0.85 : 0.55,
+            tsMs: performance.now(),
+          },
+        }),
+      );
+    } catch {
+      // Ignore DOM dispatch errors.
+    }
   };
 
   const triggerMoment = (kind: StingKind) => {
@@ -119,16 +164,32 @@ export function attachAudioStings(
     // Keep WCAG captions active regardless of gesture unlock or muted channel gain.
     const caption = audioMod.formatStingCaption(kind);
     if (caption) emitCaption(caption);
-    player?.play(kind);
+    try {
+      player?.play(kind);
+    } catch {
+      // Ignore audio player errors during teardown.
+    }
   };
 
   const releaseAudio = () => {
     const active = player;
     player = null;
-    active?.dispose();
+    try {
+      active?.dispose();
+    } catch {
+      // Ignore player dispose errors.
+    }
     const closing = ctx;
     ctx = null;
-    if (closing) void closing.close().catch(() => {});
+    if (closing) {
+      // Close in the same tick as dispose so the device is released at once;
+      // a throwing or non-promise close() must not break teardown.
+      try {
+        void Promise.resolve(closing.close()).catch(() => {});
+      } catch {
+        // Ignore synchronous close() errors on teardown.
+      }
+    }
   };
 
   const onViewTime = (timeS: number) => {
@@ -150,7 +211,7 @@ export function attachAudioStings(
   };
 
   const onRingChange = (next: AppRingUpdate) => {
-    if (disposed) return;
+    if (disposed || !next || typeof next !== 'object') return;
     tracker = createEarnedMomentTracker();
     lastTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     hasSimTime = true;
@@ -158,7 +219,13 @@ export function attachAudioStings(
     cachedSpec = undefined;
     cachedWorldCtx = null;
     cachedCustomGen = null;
-    if (next.spec) player?.setSeed(next.spec.seed);
+    if (next.spec) {
+      try {
+        player?.setSeed(next.spec.seed);
+      } catch {
+        // Ignore player errors.
+      }
+    }
   };
 
   const onBuildingEnclosure = (ev: Event) => {
@@ -166,8 +233,10 @@ export function attachAudioStings(
     seenCrossEvents.add(ev);
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    const enc = typeof detail.enclosure === 'number' ? detail.enclosure : 0;
-    const warmth = typeof detail.hearthWarmth === 'number' ? detail.hearthWarmth : 0;
+    const rawEnc = ownProp(detail, 'enclosure');
+    const rawWarmth = ownProp(detail, 'hearthWarmth');
+    const enc = typeof rawEnc === 'number' ? rawEnc : 0;
+    const warmth = typeof rawWarmth === 'number' ? rawWarmth : 0;
     if (claimShelterWarmthMoment(tracker, enc, warmth)) {
       triggerMoment('discovery');
     }
@@ -177,10 +246,11 @@ export function attachAudioStings(
     if (disposed || seenCrossEvents.has(ev)) return;
     seenCrossEvents.add(ev);
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
-    const active =
-      detail && typeof detail === 'object' && typeof detail.active === 'boolean'
-        ? detail.active
-        : true;
+    const rawActive =
+      detail && typeof detail === 'object' && !Array.isArray(detail)
+        ? ownProp(detail, 'active')
+        : undefined;
+    const active = typeof rawActive === 'boolean' ? rawActive : true;
     if (claimBeaconDeployMoment(tracker, active, performance.now())) {
       triggerMoment('waypoint-lock');
     }
@@ -191,8 +261,10 @@ export function attachAudioStings(
     seenCrossEvents.add(ev);
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    const stationId = typeof detail.stationId === 'string' ? detail.stationId : undefined;
-    const status = typeof detail.status === 'string' ? detail.status : 'online';
+    const rawStationId = ownProp(detail, 'stationId');
+    const rawStatus = ownProp(detail, 'status');
+    const stationId = typeof rawStationId === 'string' ? rawStationId : undefined;
+    const status = typeof rawStatus === 'string' ? rawStatus : 'online';
     if (claimRelayRepairMoment(tracker, stationId, status, performance.now())) {
       triggerMoment('discovery');
     }
@@ -203,32 +275,103 @@ export function attachAudioStings(
     seenCrossEvents.add(ev);
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    if (claimOrbitalHandoffMoment(tracker, detail.orbitalHandoffReady === true)) {
+    if (claimOrbitalHandoffMoment(tracker, ownProp(detail, 'orbitalHandoffReady') === true)) {
+      triggerMoment('arch-reveal');
+    }
+  };
+
+  const onDigSalvageYield = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const rawStratum = ownProp(detail, 'stratum');
+    const rawAlloy = ownProp(detail, 'builderAlloy');
+    const stratum = typeof rawStratum === 'string' ? rawStratum : undefined;
+    const alloy = typeof rawAlloy === 'number' ? rawAlloy : 0;
+    if (claimBuilderAlloyDiscoveryMoment(tracker, stratum, alloy, performance.now())) {
+      triggerMoment('discovery');
+    }
+  };
+
+  const onCaveAcoustics = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const rawEnc = ownProp(detail, 'enclosure');
+    const rawDepth = ownProp(detail, 'depthBelowM');
+    const rawCaveKind = ownProp(detail, 'caveKind');
+    const enc = typeof rawEnc === 'number' ? rawEnc : 0;
+    const depth = typeof rawDepth === 'number' ? rawDepth : 0;
+    const caveKind = typeof rawCaveKind === 'string' ? rawCaveKind : undefined;
+    if (claimDeepCavernMoment(tracker, enc, depth, caveKind)) {
+      triggerMoment('discovery');
+    }
+  };
+
+  const onCavesHud = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (ownProp(detail, 'active') === false) return;
+    const rawEnc = ownProp(detail, 'enclosure');
+    const rawDepth = ownProp(detail, 'depthBelowM');
+    const enc = typeof rawEnc === 'number' ? rawEnc : 0;
+    const depth = typeof rawDepth === 'number' ? rawDepth : 0;
+    if (claimDeepCavernMoment(tracker, enc, depth, undefined)) {
+      triggerMoment('discovery');
+    }
+  };
+
+  const onSystemSpaceRender = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const active = ownProp(detail, 'active') === true;
+    const rawPhase = ownProp(detail, 'plumeClimbPhase');
+    const rawApproach = ownProp(detail, 'gateApproach01');
+    const phase = typeof rawPhase === 'string' ? rawPhase : undefined;
+    const approach = typeof rawApproach === 'number' ? rawApproach : 0;
+    const handoff = ownProp(detail, 'orbitalHandoffReady') === true;
+    if (claimSystemSpaceGateMoment(tracker, active, phase, approach, handoff)) {
       triggerMoment('arch-reveal');
     }
   };
 
   const crossDoc = typeof document !== 'undefined' ? document : null;
   const crossWin = typeof window !== 'undefined' ? window : null;
+  const crossEventPairs: ReadonlyArray<readonly [string, (ev: Event) => void]> = [
+    [BUILDING_ENCLOSURE_EVENT_NAME, onBuildingEnclosure],
+    [GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed],
+    [TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired],
+    [CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope],
+    [DIG_SALVAGE_YIELD_EVENT_NAME, onDigSalvageYield],
+    [CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics],
+    [CAVES_HUD_EVENT_NAME, onCavesHud],
+    [SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender],
+  ];
   const attachCrossListeners = (target: EventTarget | null) => {
     if (!target) return;
-    target.addEventListener(BUILDING_ENCLOSURE_EVENT_NAME, onBuildingEnclosure, { passive: true });
-    target.addEventListener(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed, {
-      passive: true,
-    });
-    target.addEventListener(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired, {
-      passive: true,
-    });
-    target.addEventListener(CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope, {
-      passive: true,
-    });
+    for (const [name, fn] of crossEventPairs) {
+      try {
+        target.addEventListener(name, fn, { passive: true });
+      } catch {
+        // Isolate host listener registration errors.
+      }
+    }
   };
   const detachCrossListeners = (target: EventTarget | null) => {
     if (!target) return;
-    target.removeEventListener(BUILDING_ENCLOSURE_EVENT_NAME, onBuildingEnclosure);
-    target.removeEventListener(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed);
-    target.removeEventListener(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired);
-    target.removeEventListener(CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope);
+    for (const [name, fn] of crossEventPairs) {
+      try {
+        target.removeEventListener(name, fn);
+      } catch {
+        // Isolate host listener cleanup errors.
+      }
+    }
   };
   attachCrossListeners(crossWin);
   if ((crossDoc as unknown) !== (crossWin as unknown)) {
@@ -237,11 +380,17 @@ export function attachAudioStings(
 
   const pollMoments = () => {
     if (disposed || !lightMod || !lightScratch) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     const spec = app.spec;
     if (!spec) return;
-    const live = app.readLiveView();
+    let live: ReturnType<App['readLiveView']>;
+    try {
+      live = app.readLiveView();
+    } catch {
+      return;
+    }
     if (
-      !live ||
+      !live?.pos ||
       !Number.isFinite(live.pos.ts0) ||
       !Number.isFinite(live.pos.s) ||
       !Number.isFinite(live.pos.u) ||
@@ -250,9 +399,17 @@ export function attachAudioStings(
       return;
     }
 
-    const curView = hasSimTime ? null : app.readCurrentView?.();
+    let curView: ReturnType<NonNullable<App['readCurrentView']>> | null = null;
+    if (!hasSimTime) {
+      try {
+        curView = app.readCurrentView?.() ?? null;
+      } catch {
+        curView = null;
+      }
+    }
     const lightTimeS = curView && Number.isFinite(curView.timeS) ? curView.timeS : lastTimeS;
-    lightMod.lightAtInto(spec, absS(live.pos), live.pos.u, lightTimeS, lightScratch, repairedMask);
+    const safeAbsS = wrapAudioAbsS(live.pos, spec.circumferenceM);
+    lightMod.lightAtInto(spec, safeAbsS, live.pos.u, lightTimeS, lightScratch, repairedMask);
     const sunVis = Number.isFinite(lightScratch.sunVisible) ? clamp01(lightScratch.sunVisible) : 1;
     const skyLit = Number.isFinite(lightScratch.skyLight) ? clamp01(lightScratch.skyLight) : 1;
     const daylight = clamp01(0.75 * sunVis + 0.25 * skyLit);
@@ -288,7 +445,8 @@ export function attachAudioStings(
       }
     }
 
-    const pitchRad = Number.isFinite(live.look[1]) ? live.look[1] : 0;
+    const rawPitch = live.look?.[1];
+    const pitchRad = typeof rawPitch === 'number' && Number.isFinite(rawPitch) ? rawPitch : 0;
     const moment = evaluateEarnedMoment(tracker, {
       daylight,
       aglM: Math.max(0, live.pos.h - groundH),
@@ -312,10 +470,11 @@ export function attachAudioStings(
     pollMoments();
     if (timer === undefined) {
       timer = setInterval(pollMoments, POLL_MS);
+      (timer as unknown as { unref?: () => void }).unref?.();
     }
   });
   lazyModules.catch((err: unknown) => {
-    if (!disposed) obs.error(err, { where: 'flag.audio-stings.init' });
+    if (!disposed) safeObsError(err, 'flag.audio-stings.init');
   });
 
   gesture.onUnlock(({ resumePromise }) => {
@@ -341,7 +500,7 @@ export function attachAudioStings(
         });
       })
       .catch((err: unknown) => {
-        obs.error(err, { where: 'flag.audio-stings' });
+        safeObsError(err, 'flag.audio-stings');
         releaseAudio();
       });
   });

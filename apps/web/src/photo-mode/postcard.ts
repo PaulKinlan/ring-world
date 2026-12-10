@@ -35,12 +35,24 @@ export interface ExportPhotoPostcardDeps {
   readonly scale?: 1 | 2;
 }
 
+function resolveSafeOrigin(raw: string | undefined): string {
+  if (typeof raw !== 'string') return 'https://arcward.app';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'null') return 'https://arcward.app';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Reject non-URL or malformed origins cleanly.
+  }
+  return 'https://arcward.app';
+}
+
 /** Resolves a canonical Ring-Address caption (with zero external URLs and wrapped solar fraction). */
 export function buildPhotoPostcardCaption(input: PhotoPostcardMetaInput): PostcardCaption {
-  const safeOrigin =
-    typeof input.origin === 'string' && input.origin && input.origin !== 'null'
-      ? input.origin
-      : 'https://arcward.app';
+  const safeOrigin = resolveSafeOrigin(input.origin);
   const viewAddr = addressFromView(input.spec, input.baseAddress, {
     pos: input.pos,
     look: [input.look[0], input.look[1]],

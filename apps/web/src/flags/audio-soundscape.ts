@@ -6,6 +6,10 @@
 // user gesture (`docs/design/31-onboarding.md`) while keeping captions active regardless of mute.
 import { obs } from '@arcward/obs';
 import type { App, AppRingUpdate } from '../app.ts';
+import {
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
+} from '../audio/a11y-bridge.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
 import type { SoundscapeBootHandle } from '../audio/soundscape-boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -16,9 +20,45 @@ export {
   type SoundscapePoseInput,
 } from '../audio/soundscape-params.ts';
 
+let activeSoundscapeCount = 0;
+
+function safeCall(fn: (() => void) | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate cleanup failures so all remaining listeners and audio resources release cleanly.
+  }
+}
+
+function safeObsError(err: unknown, where: string): void {
+  try {
+    obs.error(err, { where });
+  } catch {
+    // Telemetry errors must never break flag teardown.
+  }
+}
+
+function publishSoundscapeState(active: boolean): void {
+  if (typeof document === 'undefined') return;
+  try {
+    if (active) {
+      document.documentElement?.setAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR, 'on');
+    } else {
+      document.documentElement?.removeAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
+    }
+    if (typeof CustomEvent === 'function') {
+      document.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_STATE_EVENT, { detail: { active } }));
+    }
+  } catch {
+    // Ignore restricted/partial document environments cleanly.
+  }
+}
+
 const flag: FeatureFlag = {
   name: 'audio-soundscape',
   task: 'audio-soundscape',
+  defaultEnabled: true,
   turnsOn:
     'procedural AudioWorklet rim shear, upper-slab air, cave & canyon acoustics, spatial water/waterfalls, living canopy/chorus, craft slipstream, shadow-edge stillness, and directional captions',
   apply(app: App) {
@@ -30,16 +70,19 @@ const flag: FeatureFlag = {
     let bufferedRepairedMask: number | undefined;
     let pendingRingUpdate: AppRingUpdate | undefined;
 
+    activeSoundscapeCount += 1;
+    publishSoundscapeState(true);
+
     const gesture = createAudioGestureUnlock('flag.audio-soundscape');
 
     const offView = app.sim?.on('view', (m) => {
-      if (stopped || !Number.isFinite(m.timeS)) return;
+      if (stopped || !m || !Number.isFinite(m.timeS)) return;
       if (boot) boot.onViewTime(m.timeS);
       else bufferedTimeS = m.timeS;
     });
 
     const offRepairs = app.sim?.on('artificialRepairs', (m) => {
-      if (stopped) return;
+      if (stopped || !m) return;
       const mask = m.repairedMask >>> 0;
       if (boot) boot.onRepairs(mask);
       else bufferedRepairedMask = mask;
@@ -66,20 +109,22 @@ const flag: FeatureFlag = {
         }
       })
       .catch((err: unknown) => {
-        if (!stopped) obs.error(err, { where: 'flag.audio-soundscape' });
-        gesture.dispose();
+        if (!stopped) safeObsError(err, 'flag.audio-soundscape');
+        safeCall(() => gesture.dispose());
       });
 
     return () => {
       if (stopped) return;
       stopped = true;
-      offRing?.();
-      offView?.();
-      offRepairs?.();
+      activeSoundscapeCount = Math.max(0, activeSoundscapeCount - 1);
+      if (activeSoundscapeCount === 0) publishSoundscapeState(false);
+      safeCall(offRing);
+      safeCall(offView);
+      safeCall(offRepairs);
       const active = boot;
       boot = undefined;
-      active?.dispose();
-      gesture.dispose();
+      safeCall(() => active?.dispose());
+      safeCall(() => gesture.dispose());
     };
   },
 };

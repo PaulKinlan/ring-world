@@ -3,21 +3,30 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { baseHeightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
+import { heightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachDiggingBridge,
+  DIG_HOW_TO_HINT,
   DIG_SALVAGE_YIELD_EVENT,
   DIG_STRATA_GENERATORS,
   DIGGING_HUD_CSS,
   type DigSalvageYieldDetail,
+  hasCuratedWebDigStrataProfile,
   isWebDigPosOnOptionBWindow,
   resolveWebDigOptionBBandPairs,
   resolveWebDigStrataProfile,
   shouldCloseDiggingOnEscape,
 } from './boot.ts';
 import { classifyWebDigStratum, evaluateWebDigSalvageYield } from './excavation-bridge.ts';
+import {
+  createDiggingStore,
+  type DigOpfsDirectoryHandleLike,
+  diggingFileNameForRingKey,
+  MAX_DIGGING_SAVE_BYTES,
+  sanitizeDiggingSave,
+} from './store.ts';
 
 function createFakeApp(initialSpec: RingSpec, initialPos: RingPos, groundH = 12) {
   let spec = initialSpec;
@@ -127,7 +136,7 @@ describe('web-digging M3/M5 Option B Glass Guard, Salvage-Yield Bridge & Escape 
       condition: 'failing',
     };
     const ctx = ringContext(cenoteSpec);
-    const surfH = baseHeightAt(ctx, 2, 12, 0);
+    const surfH = heightAt(ctx, 2, 12, 0);
     const origin: RingPos = { ts0: 2, s: 12, u: 0, h: surfH - 3.5 };
 
     expect(classifyWebDigStratum(cenoteSpec, 1.0)).toBe('soil');
@@ -249,26 +258,34 @@ describe('web-digging M3/M5 Option B Glass Guard, Salvage-Yield Bridge & Escape 
     ctrl.stop();
   });
 
-  it('supports v3 24/24 generator-honest strata, defaulted oneill-banded-v1 multi-tile glass hull refusal & forced-colors/Clean View CSS', () => {
+  it('supports v4 26/26 curated generator-honest strata (+ 27+ fallback), defaulted Option B multi-tile glass hull refusal, onboarding hint & forced-colors/Clean View CSS', () => {
     const liveIds = listWorldGenerators().map((g) => g.id);
-    expect(liveIds.length).toBeGreaterThanOrEqual(24);
-    expect(DIG_STRATA_GENERATORS.length).toBeGreaterThanOrEqual(24);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    expect(DIG_STRATA_GENERATORS.length).toBe(26);
 
-    // Every live built-in generator + future unknown slug resolves a valid strata profile
-    for (const id of new Set([...liveIds, 'future-crater-v9'])) {
+    // Every live built-in generator resolves a curated non-fallback strata profile; future 27+ falls back cleanly
+    for (const id of liveIds) {
+      expect(hasCuratedWebDigStrataProfile(id)).toBe(true);
       const profile = resolveWebDigStrataProfile({ generator: id });
       expect(profile.generatorId).toBe(id);
       expect(profile.flavorLabel.length).toBeGreaterThan(4);
       expect(profile.soilDepthM).toBeGreaterThan(0);
     }
+    expect(hasCuratedWebDigStrataProfile('future-crater-v9')).toBe(false);
+    expect(resolveWebDigStrataProfile({ generator: 'future-crater-v9' }).flavorLabel).toBe(
+      'Loam & Ring Basalt',
+    );
 
-    // Generator-honest mid-depth strata across the 4 newest generators
+    // Generator-honest mid-depth strata across the newest generators incl. bioluminescent-fjords-v1 & redwood-calderas-v1
     expect(classifyWebDigStratum({ generator: 'sea-stacks-v1' }, 4.0)).toBe('calcite');
     expect(classifyWebDigStratum({ generator: 'limestone-cenotes-v1' }, 4.0)).toBe('calcite');
     expect(classifyWebDigStratum({ generator: 'mangrove-deltas-v1' }, 3.5)).toBe('soil');
     expect(classifyWebDigStratum({ generator: 'obsidian-steppes-v1' }, 3.5)).toBe('basalt');
+    expect(classifyWebDigStratum({ generator: 'bioluminescent-fjords-v1' }, 3.5)).toBe('basalt');
+    expect(classifyWebDigStratum({ generator: 'redwood-calderas-v1' }, 3.5)).toBe('soil');
+    expect(DIG_HOW_TO_HINT).toMatch(/Q.*Undo.*Esc/i);
 
-    // Defaulted oneill-banded-v1 (omitted bands) normalizes -> 3 pairs (3L+3W) & refuses multi-tile window bay
+    // Defaulted oneill-banded-v1 (omitted bands) normalizes -> 3 pairs (3L+3W); explicit bands=1 -> 0 (Option A)
     const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
     const oneillOmitted: RingSpec = {
       ...base,
@@ -280,6 +297,7 @@ describe('web-digging M3/M5 Option B Glass Guard, Salvage-Yield Bridge & Escape 
       generator: 'oneill-banded-v1',
     };
     expect(resolveWebDigOptionBBandPairs(oneillOmitted)).toBe(3);
+    expect(resolveWebDigOptionBBandPairs({ ...oneillOmitted, bands: 1 })).toBe(0);
 
     // Multi-tile ts0 > 0 position wrapping cleanly onto Glass Window Strip 2/3
     const wrapGlassAbsS = oneillOmitted.circumferenceM * (1 + 1.72 / 3);
@@ -307,11 +325,144 @@ describe('web-digging M3/M5 Option B Glass Guard, Salvage-Yield Bridge & Escape 
     );
     ctrl.stop();
 
-    // CSS hygiene: zero !important, html/body.aw-clean, forced-colors button/container/disabled separation
+    // CSS hygiene: zero !important, 4-selector Clean View, forced-colors button/container/disabled separation
     expect(DIGGING_HUD_CSS).not.toContain('!important');
     expect(DIGGING_HUD_CSS).toContain('body.aw-clean .aw-digging-hud');
+    expect(DIGGING_HUD_CSS).toContain('.aw-ui.aw-clean .aw-digging-hud');
+    expect(DIGGING_HUD_CSS).toContain('forced-color-adjust: auto');
     expect(DIGGING_HUD_CSS).toContain('ButtonFace');
     expect(DIGGING_HUD_CSS).toContain('GrayText');
     expect(DIGGING_HUD_CSS).toContain('.aw-digging-btn[aria-pressed="true"]:hover:not(:disabled)');
+  });
+
+  it('hardens prototype-key strata lookup, open-ring Option B gate, extreme ts0 window guard, OPFS size cap & v5 CSS yields', async () => {
+    // 1. Prototype keys ('toString', 'constructor', '__proto__') never crash resolveWebDigStrataProfile / evaluateWebDigSalvageYield
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedWebDigStrataProfile(protoKey)).toBe(false);
+      const profile = resolveWebDigStrataProfile({
+        generator: protoKey as RingSpec['generator'],
+      });
+      expect(profile.flavorLabel).toBe('Loam & Ring Basalt');
+      expect(profile.yieldScale.soil).toBe(1);
+      const salvage = evaluateWebDigSalvageYield(
+        { generator: protoKey as RingSpec['generator'], condition: 'pristine' },
+        'rk',
+        { ts0: 0, s: 10, u: 0, h: Number.NaN },
+        12,
+        2,
+        0.75,
+      );
+      expect(Number.isFinite(salvage.soil)).toBe(true);
+      expect(Number.isFinite(salvage.depthBelowSurfaceM)).toBe(true);
+    }
+
+    // 2. Open ring (ends: 'rim') with generator:'oneill-banded-v1' returns 0 pairs & never blocks digging
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const openBanded: RingSpec = {
+      ...base,
+      ends: 'rim',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    expect(resolveWebDigOptionBBandPairs(openBanded)).toBe(0);
+    expect(isWebDigPosOnOptionBWindow(openBanded, { ts0: 0, s: 0, u: 0, h: 12 }, 2)).toBe(false);
+
+    // 3. Extreme ts0 = 1e305 still wraps cleanly onto Option B glass-hull guard (never bypassed via Infinity)
+    const oneillClosed: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    };
+    // With C=20_480 (320 tiles of 64m), find an exact glass window center at ts0 = 1e305 + offset
+    const tiles = oneillClosed.circumferenceM / 64;
+    const baseWrap = ((1e305 % tiles) + tiles) % tiles;
+    const targetTile = Math.round((0.75 / 3) * tiles); // window center is at 0.75 of pair 0 (0.5..1.0)
+    const sShift = (((targetTile - baseWrap) % tiles) + tiles) % tiles;
+    expect(
+      isWebDigPosOnOptionBWindow(oneillClosed, { ts0: 1e305, s: sShift * 64, u: 0, h: 12 }, 0),
+    ).toBe(true);
+
+    // 4. OPFS save store rejects oversized files cleanly before JSON.parse & guards invalid save()
+    const files = new Map<string, string>();
+    const rk = 'ring:oversized';
+    files.set(diggingFileNameForRingKey(rk), 'x'.repeat(MAX_DIGGING_SAVE_BYTES + 32));
+    const dir: DigOpfsDirectoryHandleLike = {
+      async getDirectoryHandle() {
+        return dir;
+      },
+      async getFileHandle(name: string) {
+        return {
+          async getFile() {
+            return {
+              async text() {
+                return files.get(name) ?? '';
+              },
+            };
+          },
+          async createWritable() {
+            return { async write() {}, async close() {} };
+          },
+        };
+      },
+    };
+    const rejected: string[] = [];
+    const store = createDiggingStore({
+      debounceMs: 0,
+      getOpfsRoot: async () => dir,
+      indexedDB: null,
+      eventTarget: null,
+      onRejected: (_k, info) => rejected.push(info.reason),
+    });
+    expect(await store.load(rk)).toBeNull();
+    expect(rejected).toEqual(['parse-error']);
+    expect(() => store.save(null as unknown as Parameters<typeof store.save>[0])).not.toThrow();
+    store.dispose();
+
+    // 5. CSS v5 hygiene: 5th Clean View selector, standalone caption/toast yields, mobile tap height & forced-colors last
+    expect(DIGGING_HUD_CSS).not.toContain('!important');
+    expect(DIGGING_HUD_CSS).toContain('.aw-clean .aw-digging-hud');
+    expect(DIGGING_HUD_CSS).toContain('bottom: 196px;');
+    expect(DIGGING_HUD_CSS).toContain('min-height: 32px;');
+    const mobileIdx = DIGGING_HUD_CSS.indexOf('@media (max-width: 600px)');
+    const forcedIdx = DIGGING_HUD_CSS.indexOf('@media (forced-colors: active)');
+    expect(mobileIdx).toBeGreaterThan(-1);
+    expect(forcedIdx).toBeGreaterThan(mobileIdx);
+    const forcedBlock = DIGGING_HUD_CSS.slice(forcedIdx);
+    expect(forcedBlock).not.toMatch(/#[0-9a-fA-F]{3,8}|rgba?\(/);
+
+    // 6. Hardening guards: prototype-inherited digging saves, non-string keys/generators, nullish pos & NaN margin
+    expect(diggingFileNameForRingKey(null as unknown as string)).toMatch(/^[0-9a-f]{16}\.json$/);
+    const protoDigSave = Object.create({
+      version: 1,
+      ringKey: 'ring:proto',
+      entries: [],
+    });
+    expect(sanitizeDiggingSave(protoDigSave, 'ring:proto')).toBeNull();
+    expect(sanitizeDiggingSave([], 'ring:proto')).toBeNull();
+    expect(hasCuratedWebDigStrataProfile(123 as unknown as string)).toBe(false);
+    expect(
+      resolveWebDigStrataProfile({ generator: ' \x07Volcanic-Caldera-V1\x1b ' }).generatorId,
+    ).toBe('volcanic-caldera-v1');
+    expect(isWebDigPosOnOptionBWindow(oneillClosed, null as unknown as RingPos, 0)).toBe(false);
+    expect(
+      isWebDigPosOnOptionBWindow(
+        oneillClosed,
+        { ts0: 0, s: (0.75 / 3) * oneillClosed.circumferenceM, u: 0, h: 12 },
+        0,
+        Number.NaN,
+      ),
+    ).toBe(true);
+    const safeYield = evaluateWebDigSalvageYield(
+      null as unknown as Pick<RingSpec, 'generator' | 'condition'>,
+      'ring:safe',
+      null as unknown as RingPos,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+    );
+    expect(Number.isFinite(safeYield.excavatedVolumeM3)).toBe(true);
+    expect(safeYield.pos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
   });
 });

@@ -47,6 +47,18 @@ export interface AttachFlagHubOptions {
   readonly navigate?: (url: string) => void;
 }
 
+export const MAX_FLAG_HUB_CATALOG_ENTRIES = 256;
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue;
+    out += raw[i] ?? '';
+  }
+  return out;
+}
+
 function safeCall(fn: (() => void) | undefined): void {
   if (typeof fn !== 'function') return;
   try {
@@ -58,11 +70,18 @@ function safeCall(fn: (() => void) | undefined): void {
 
 const NO_ACTIVE_DOC = { activeElement: null } as unknown as Document;
 
-/** True when Clean View is active via `html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`. */
+/** True when Clean View is active via `html.aw-clean`, `body.aw-clean`, `.aw-ui.aw-clean`, or `.aw-clean`. */
 export function isFlagHubCleanViewActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
   if (isCleanViewActive(doc)) return true;
   if (doc.body?.classList?.contains('aw-clean')) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-clean') != null) return true;
+    } catch {
+      // Ignore querySelector failures on minimal stubs.
+    }
+  }
   return false;
 }
 
@@ -71,7 +90,17 @@ function isEditableTargetIsolated(
   doc: Document,
   ownDialog: Element | null = null,
 ): boolean {
-  const composedFirst = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : null;
+  let composedFirst: EventTarget | null = null;
+  if (typeof ev.composedPath === 'function') {
+    try {
+      const path = ev.composedPath();
+      if (Array.isArray(path) && path.length > 0) {
+        composedFirst = (path[0] as EventTarget | undefined) ?? null;
+      }
+    } catch {
+      composedFirst = null;
+    }
+  }
   if (
     isEditableKeyTarget(ev.target, NO_ACTIVE_DOC) ||
     isEditableKeyTarget(composedFirst, NO_ACTIVE_DOC)
@@ -228,16 +257,24 @@ function sanitizeCatalog(
 ): readonly FlagCatalogEntry[] {
   if (!Array.isArray(raw)) return [];
   const out: FlagCatalogEntry[] = [];
-  for (let i = 0; i < raw.length; i++) {
+  for (let i = 0; i < raw.length && out.length < MAX_FLAG_HUB_CATALOG_ENTRIES; i++) {
     const entry = raw[i];
     if (
       entry &&
       typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      Object.hasOwn(entry, 'name') &&
+      Object.hasOwn(entry, 'task') &&
+      Object.hasOwn(entry, 'turnsOn') &&
       typeof entry.name === 'string' &&
       typeof entry.task === 'string' &&
       typeof entry.turnsOn === 'string'
     ) {
-      out.push(entry);
+      out.push({
+        name: entry.name,
+        task: stripControlChars(entry.task),
+        turnsOn: stripControlChars(entry.turnsOn),
+      });
     }
   }
   return out;
@@ -245,7 +282,7 @@ function sanitizeCatalog(
 
 /** Attaches the `?flags=flag-hub` runtime bridge cleanly to `app`. */
 export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHubController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   let catalog: readonly FlagCatalogEntry[] = sanitizeCatalog(safeOpts.availableFlags);
@@ -264,7 +301,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
       typeof rawOrigin === 'string' && /^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(rawOrigin.trim())
         ? rawOrigin.trim().replace(/\/+$/, '')
         : '';
-    return origin && rel.startsWith('/') ? `${origin}${rel}` : rel;
+    return origin && rel.startsWith('/') && !rel.startsWith('//') ? `${origin}${rel}` : rel;
   };
 
   const searchEnhancer = attachFlagHubSearchEnhancer(doc, () => latestEntries ?? [], {
@@ -411,8 +448,20 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
   const onApply = (ev: Event): void => {
     if (stopped || !ev) return;
     const detail = (ev as CustomEvent<FlagHubApplyDetail>).detail;
-    if (!detail || typeof detail !== 'object' || !Array.isArray(detail.flags)) return;
-    applyFlags(detail.flags, detail.keepHub ?? true);
+    if (
+      !detail ||
+      typeof detail !== 'object' ||
+      Array.isArray(detail) ||
+      !Object.hasOwn(detail, 'flags') ||
+      !Array.isArray(detail.flags)
+    ) {
+      return;
+    }
+    const keepHub =
+      Object.hasOwn(detail, 'keepHub') && typeof detail.keepHub === 'boolean'
+        ? detail.keepHub
+        : true;
+    applyFlags(detail.flags, keepHub);
   };
 
   const onKeyDown = (ev: KeyboardEvent): void => {
@@ -462,13 +511,20 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
     setOpen(!currentlyOpen);
   };
 
-  doc?.addEventListener(FLAG_HUB_READY_EVENT, onReady as EventListener);
-  doc?.addEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener);
-  win?.addEventListener('keydown', onKeyDown as EventListener, true);
+  safeCall(() => doc?.addEventListener(FLAG_HUB_READY_EVENT, onReady as EventListener));
+  safeCall(() => doc?.addEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener));
+  safeCall(() => win?.addEventListener('keydown', onKeyDown as EventListener, true));
 
-  const offRing = app?.onRingChange?.(() => {
-    if (!stopped) refresh();
-  });
+  let offRing: (() => void) | undefined;
+  if (typeof app?.onRingChange === 'function') {
+    try {
+      offRing = app.onRingChange(() => {
+        if (!stopped) refresh();
+      });
+    } catch {
+      offRing = undefined;
+    }
+  }
 
   refresh();
 

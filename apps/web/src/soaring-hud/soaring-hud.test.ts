@@ -2,12 +2,23 @@
 // centering, O'Neill low-g L/D boost, 120 Hz velocity stability, XC distance & hotkey guards).
 import type { RingPos, RingSpec } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import flag, { SOARING_HUD_FLAG } from '../flags/soaring-hud.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachSoaringHud, SOARING_HUD_CSS } from './boot.ts';
+import {
+  attachSoaringHud,
+  formatSystemSpaceBadge,
+  hasCuratedSoaringBiomeGenerator,
+  parseSystemSpaceRenderDetail,
+  resolveSoaringBiomeThermalContext,
+  SOARING_BIOME_GENERATORS,
+  SOARING_BIOME_THERMALS,
+  SOARING_HUD_CSS,
+  SOARING_SYSTEM_SPACE_EVENT,
+} from './boot.ts';
 import {
   classifyFlightRegime,
   classifyLiftAdvisor,
@@ -15,6 +26,7 @@ import {
   computeOneillFlightEnvelope,
   computeThermalCenteringHint,
   computeTotalEnergyClimbMps,
+  createSoaringTracker,
   formatCenteringLabel,
   formatCraftEnvelopeRegimeBadge,
   formatFlightRegimeLabel,
@@ -27,8 +39,11 @@ import {
   resolveSoaringOneillStrip,
   SOARING_CRAFT_ENVELOPE_EVENT,
   SOARING_CYLINDER_CEILING_FRAC,
+  safeSoaringDeltaS,
   shouldHandleSoaringHudEscape,
   shouldToggleSoaringHud,
+  stepSoaringTracker,
+  wrapSoaringAbsS,
 } from './model.ts';
 
 describe('soaring-hud (?flags=soaring-hud)', () => {
@@ -501,5 +516,308 @@ describe('soaring-hud (?flags=soaring-hud)', () => {
     expect(ctrl.getCraftEnvelope()).toBeNull();
     doc.dispatchEvent(new CustomEvent(SOARING_CRAFT_ENVELOPE_EVENT, { detail: orbitalSig }));
     expect(ctrl.getCraftEnvelope()).toBeNull();
+  });
+
+  it('normalizes defaulted oneill-banded-v1 (omitted bands), covers all >= 26 live worldgen generators + future fallback, and couples arcward:system-space-render (#5304)', () => {
+    const base = ringSpecFromName('island-three').spec;
+    const { bands: _omit, ...withoutBands } = base;
+    const oneillDefaulted: RingSpec = {
+      ...withoutBands,
+      ends: 'caps',
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1',
+    };
+    const oneillOptionA: RingSpec = {
+      ...oneillDefaulted,
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+    };
+
+    expect(resolveSoaringOneillBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveSoaringOneillBandPairs(oneillOptionA)).toBe(0);
+
+    // Multi-tile ts0 > 100 glass window strip on pair #2
+    const glassAbsS = oneillDefaulted.circumferenceM * (1.72 / 3);
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / 64),
+      s: glassAbsS % 64,
+      u: 100,
+      h: 400,
+    };
+    expect(glassPos.ts0).toBeGreaterThan(100);
+    const glassStrip = resolveSoaringOneillStrip(oneillDefaulted, glassPos);
+    expect(glassStrip.supported).toBe(true);
+    expect(glassStrip.stripKind).toBe('window');
+    expect(glassStrip.stripIndex).toBe(2);
+    expect(glassStrip.layoutLabel).toBe('3L+3W');
+
+    // All >= 26 live worldgen generators covered + graceful future fallback
+    const live = listWorldGenerators();
+    expect(live.length).toBeGreaterThanOrEqual(26);
+    expect(SOARING_BIOME_GENERATORS.length).toBeGreaterThanOrEqual(26);
+    for (const gen of live) {
+      const ctx = resolveSoaringBiomeThermalContext({ ends: 'rim', generator: gen.id });
+      expect(ctx.generator).toBe(gen.id);
+      expect(ctx.liftBiasLabel.length).toBeGreaterThan(6);
+      expect(ctx.ridgeTip.length).toBeGreaterThan(12);
+    }
+    expect(SOARING_BIOME_THERMALS['bioluminescent-fjords-v1']).toBeDefined();
+    expect(SOARING_BIOME_THERMALS['redwood-calderas-v1']).toBeDefined();
+
+    const future = resolveSoaringBiomeThermalContext({
+      ends: 'rim',
+      generator: 'obsidian-glacier-v9',
+    });
+    expect(future.biomeName).toBe('Obsidian Glacier');
+    expect(future.ridgeTip).toContain('Obsidian Glacier');
+
+    // Passive arcward:system-space-render parsing (exact live SystemSpaceRenderSnapshot + fallback),
+    // WeakSet dedup, ring-swap reset & stop detach
+    const parsedLive = parseSystemSpaceRenderDetail({
+      active: true,
+      blendAlpha: 0.9,
+      plumeClimbPhase: 'orbital-handoff',
+      oneillBandPairs: 3,
+      mirrorDeploy: 1,
+      ringPos: { ts0: 0, s: 0, u: 0, h: 42_500 },
+    });
+    expect(parsedLive?.active).toBe(true);
+    expect(parsedLive?.jumpPhase).toBe('orbital-handoff');
+    expect(parsedLive?.isOneillOptionB).toBe(true);
+    expect(parsedLive?.orbitalAltitudeKm).toBe(42.5);
+    expect(parsedLive && formatSystemSpaceBadge(parsedLive).label).toBe(
+      'M6 Jump · orbital-handoff',
+    );
+    expect(parsedLive && formatSystemSpaceBadge(parsedLive).detail).toContain('3L+3W 45° Mirrors');
+
+    const parsedGroundExterior = parseSystemSpaceRenderDetail({
+      active: true,
+      plumeClimbPhase: 'ground',
+      oneillBandPairs: 0,
+      mirrorDeploy: 0,
+      ringPos: { ts0: 0, s: 0, u: 0, h: 120_000 },
+    });
+    expect(parsedGroundExterior && formatSystemSpaceBadge(parsedGroundExterior)).toEqual({
+      mode: 'orbital',
+      label: 'M6 System Space',
+      detail: 'Orbital 120.0 km',
+    });
+
+    const parsedJump = parseSystemSpaceRenderDetail({
+      active: true,
+      jumpPhase: 'Transit',
+      isOneillOptionB: true,
+      targetRingName: 'amber-reach',
+      orbitalAltitudeKm: 420,
+    });
+    expect(parsedJump?.active).toBe(true);
+    expect(parsedJump && formatSystemSpaceBadge(parsedJump).label).toContain('M6 Jump');
+
+    let onRing: (() => void) | undefined;
+    const fakeApp = {
+      spec: oneillDefaulted,
+      readLiveView: () => ({ pos: glassPos, look: [0, 0] as const }),
+      sim: { on: () => () => {} },
+      onRingChange: (fn: () => void) => {
+        onRing = fn;
+        return () => {
+          onRing = undefined;
+        };
+      },
+    } as unknown as Parameters<typeof attachSoaringHud>[0];
+    const doc = new EventTarget() as unknown as Document;
+    const win = new EventTarget() as unknown as Window;
+
+    const ctrl = attachSoaringHud(fakeApp, { doc, win, sampleMs: 0, mountHud: false });
+    expect(ctrl.getSystemSpaceSignal()).toBeNull();
+    expect(ctrl.getBiomeThermalContext().generator).toBe('oneill-banded-v1');
+
+    const sharedEv = new CustomEvent(SOARING_SYSTEM_SPACE_EVENT, {
+      detail: { active: true, jumpPhase: 'Charging', isOneillOptionB: true },
+    });
+    doc.dispatchEvent(sharedEv);
+    win.dispatchEvent(sharedEv);
+    expect(ctrl.getSystemSpaceSignal()?.active).toBe(true);
+    expect(ctrl.getSystemSpaceSignal()?.jumpPhase).toBe('Charging');
+
+    onRing?.();
+    expect(ctrl.getSystemSpaceSignal()).toBeNull();
+    ctrl.stop();
+  });
+
+  it('guards body.aw-clean & maintains forced-colors button/container CSS separation (#5304)', () => {
+    const cleanBodyDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+    };
+
+    expect(
+      shouldToggleSoaringHud(
+        { code: 'Digit6', altKey: true, shiftKey: true, ctrlKey: false, metaKey: false },
+        cleanBodyDoc,
+      ),
+    ).toBe(false);
+    expect(shouldHandleSoaringHudEscape({ code: 'Escape', key: 'Escape' }, cleanBodyDoc)).toBe(
+      false,
+    );
+
+    expect(SOARING_HUD_CSS).not.toContain('!important');
+    expect(SOARING_HUD_CSS).toContain('body.aw-clean .aw-sh-root');
+    expect(SOARING_HUD_CSS).toContain('@media (forced-colors: active)');
+    expect(SOARING_HUD_CSS).toContain('ButtonFace');
+    expect(SOARING_HUD_CSS).toContain('ButtonText');
+    expect(SOARING_HUD_CSS).toContain('GrayText');
+    expect(SOARING_HUD_CSS).toContain('CanvasText');
+    expect(SOARING_HUD_CSS).toContain('Highlight');
+  });
+
+  it('hardens biome prototype keys, case-insensitive/NaN Option B pairs, extreme ts0 wrap, event payload prototypes & v6 tool-dock/mobile CSS', () => {
+    // 1. Prototype-key safety & case-insensitive lookup on SOARING_BIOME_THERMALS
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedSoaringBiomeGenerator(protoKey)).toBe(false);
+      const ctx = resolveSoaringBiomeThermalContext({
+        ends: 'rim',
+        generator: protoKey as RingSpec['generator'],
+      });
+      expect(typeof ctx.biomeName).toBe('string');
+      expect(ctx.biomeName.length).toBeGreaterThan(0);
+      expect(typeof ctx.liftBiasLabel).toBe('string');
+      expect(typeof ctx.ridgeTip).toBe('string');
+    }
+    expect(hasCuratedSoaringBiomeGenerator(' ALPINE-FJORD-V1 ')).toBe(true);
+    expect(
+      resolveSoaringBiomeThermalContext({
+        ends: 'rim',
+        generator: ' ALPINE-FJORD-V1 ' as RingSpec['generator'],
+      }).biomeName,
+    ).toBe('Alpine Fjord');
+
+    // 2. NaN bands & case-insensitive oneill-banded-v1 on ends:'caps' -> 3 pairs; Option A bands:1 & open ring -> 0
+    const base = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
+    expect(
+      resolveSoaringOneillBandPairs({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' ONEILL-BANDED-V1 ' as RingSpec['generator'],
+      }),
+    ).toBe(3);
+    expect(
+      resolveSoaringOneillBandPairs({
+        ends: 'caps',
+        bands: 1,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    expect(
+      resolveSoaringOneillBandPairs({
+        ends: 'rim',
+        bands: undefined,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+
+    // 3. Extreme ts0 = 1e305 produces finite strip banner without NaN
+    const extremeStrip = resolveSoaringOneillStrip(
+      {
+        ...base,
+        ends: 'caps',
+        bands: 6,
+        circumferenceM: 20_480,
+        generator: 'oneill-banded-v1',
+      },
+      { ts0: 1e305, s: 12, u: 0, h: 400 },
+    );
+    expect(extremeStrip.supported).toBe(true);
+    expect(Number.isFinite(extremeStrip.stripIndex)).toBe(true);
+    expect(extremeStrip.stripIndex).toBeGreaterThanOrEqual(1);
+    expect(extremeStrip.stripIndex).toBeLessThanOrEqual(3);
+    expect(extremeStrip.stripLabel).not.toContain('NaN');
+
+    // 4. Prototype-chain spoofing rejected/isolated in craft & system-space event parsers
+    const protoCraft = Object.create({
+      regime: 'orbital-handoff',
+      orbitalHandoffReady: true,
+      ceilingExceeded: true,
+    });
+    expect(parseCraftEnvelopeEventDetail(protoCraft)).toBeNull();
+    const mixedCraft = Object.assign(
+      Object.create({
+        orbitalHandoffReady: true,
+        ceilingExceeded: true,
+        landingSafe: false,
+        landingWarning: 'proto-spoof',
+      }),
+      { regime: 'surface-aero' },
+    );
+    const parsedCraft = parseCraftEnvelopeEventDetail(mixedCraft);
+    expect(parsedCraft?.orbitalHandoffReady).toBe(false);
+    expect(parsedCraft?.ceilingExceeded).toBe(false);
+    expect(parsedCraft?.landingSafe).toBe(true);
+    expect(parsedCraft?.landingWarning).toBeNull();
+
+    const protoSys = Object.create({ active: true, plumeClimbPhase: 'plume-burn' });
+    expect(parseSystemSpaceRenderDetail(protoSys)).toBeNull();
+    const mixedSys = Object.assign(
+      Object.create({
+        plumeClimbPhase: 'proto-phase',
+        oneillBandPairs: 3,
+        targetRingName: 'proto-ring',
+        orbitalAltitudeKm: 500,
+      }),
+      { active: true },
+    );
+    const parsedSys = parseSystemSpaceRenderDetail(mixedSys);
+    expect(parsedSys?.active).toBe(true);
+    expect(parsedSys?.jumpPhase).toBe('idle');
+    expect(parsedSys?.isOneillOptionB).toBe(false);
+    expect(parsedSys?.targetRingName).toBeNull();
+    expect(parsedSys?.orbitalAltitudeKm).toBe(0);
+
+    // 5. CSS v6 cascade: .aw-p-tool-dock bottom yield, @media (max-width: 600px) clamp, forced-colors last with zero hex/rgba
+    expect(SOARING_HUD_CSS).not.toContain('!important');
+    expect(SOARING_HUD_CSS).toContain('.aw-p-tool-dock:not([hidden])');
+    expect(SOARING_HUD_CSS).toContain('bottom: 242px;');
+    const mobileIdx = SOARING_HUD_CSS.indexOf('@media (max-width: 600px)');
+    const forcedIdx = SOARING_HUD_CSS.indexOf('@media (forced-colors: active)');
+    expect(mobileIdx).toBeGreaterThan(-1);
+    expect(forcedIdx).toBeGreaterThan(mobileIdx);
+    const forcedBlock = SOARING_HUD_CSS.slice(forcedIdx);
+    expect(forcedBlock).not.toMatch(/#[0-9a-fA-F]{3,8}|rgba?\(/);
+
+    // 6. Extreme ts0 = 1e305 stepSoaringTracker remains finite without deltaPosS overflow
+    const tracker = createSoaringTracker();
+    stepSoaringTracker(tracker, base, { ts0: 1e305, s: 100, u: 0, h: 120 }, 0, 1_000, 0);
+    const extremeStep = stepSoaringTracker(
+      tracker,
+      base,
+      { ts0: 1e305, s: 120, u: 0, h: 124 },
+      0,
+      2_000,
+      0,
+    );
+    expect(Number.isFinite(extremeStep.speedMps)).toBe(true);
+    expect(Number.isFinite(extremeStep.teClimbMps)).toBe(true);
+    expect(Number.isFinite(extremeStep.currentXcDistM)).toBe(true);
+    expect(extremeStep.currentXcDistM).toBeGreaterThan(0);
+    expect(
+      Number.isFinite(
+        safeSoaringDeltaS(
+          { ts0: 1e305, s: 0, u: 0, h: 0 },
+          { ts0: 0, s: 10, u: 0, h: 0 },
+          base.circumferenceM,
+        ),
+      ),
+    ).toBe(true);
+    expect(Object.is(wrapSoaringAbsS({ ts0: 0, s: -0, u: 0, h: 0 }, base.circumferenceM), 0)).toBe(
+      true,
+    );
+
+    // Array spec safely returns fallback without throwing
+    expect(resolveSoaringOneillBandPairs([] as never)).toBe(0);
+    expect(resolveSoaringBiomeThermalContext([] as never).generator).toBe('ring-v1');
   });
 });

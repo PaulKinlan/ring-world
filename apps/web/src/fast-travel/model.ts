@@ -16,6 +16,8 @@ import { clamp, dcos, dhypot, dsin } from '@arcward/detmath';
 import { placeFromAddress, sectorOf } from '../world.ts';
 
 export const FAST_TRAVEL_STORAGE_KEY = 'arcward.fasttravel.v1';
+export const MAX_FAST_TRAVEL_STORAGE_BYTES = 131_072;
+export const MAX_FAST_TRAVEL_STORED_RINGS = 64;
 export const FAST_TRAVEL_SWOOP_DURATION_MS = 1_200;
 export const FAST_TRAVEL_MAX_BOOKMARKS_PER_RING = 24;
 export const FAST_TRAVEL_MAX_NAME_LEN = 48;
@@ -62,6 +64,7 @@ export const FAST_TRAVEL_GENERATOR_CATALOG: readonly FastTravelGeneratorMeta[] =
   { id: 'glacial-icecap-v1', name: 'Glacial Icecap', category: 'oceans-ice' },
   { id: 'glacial-lagoons-v1', name: 'Iceberg Glacial Lagoons', category: 'oceans-ice' },
   { id: 'sea-stacks-v1', name: 'Sea Stacks', category: 'oceans-ice' },
+  { id: 'bioluminescent-fjords-v1', name: 'Bioluminescent Fjords', category: 'oceans-ice' },
   { id: 'canyon-rift-v1', name: 'Canyon Rift', category: 'peaks-canyons' },
   { id: 'fist-of-god-v1', name: 'Fist-of-God Spire', category: 'peaks-canyons' },
   { id: 'karst-towers-v1', name: 'Karst Towers', category: 'peaks-canyons' },
@@ -77,11 +80,18 @@ export const FAST_TRAVEL_GENERATOR_CATALOG: readonly FastTravelGeneratorMeta[] =
   { id: 'cloud-forest-v1', name: 'Tepui Cloud Forest', category: 'lush-wetlands' },
   { id: 'limestone-cenotes-v1', name: 'Limestone Cenotes', category: 'lush-wetlands' },
   { id: 'mangrove-deltas-v1', name: 'Mangrove Deltas', category: 'lush-wetlands' },
+  { id: 'redwood-calderas-v1', name: 'Redwood Calderas', category: 'lush-wetlands' },
 ]);
 
 const GENERATOR_META_BY_ID = new Map<string, FastTravelGeneratorMeta>(
   FAST_TRAVEL_GENERATOR_CATALOG.map((entry) => [entry.id, entry]),
 );
+
+/** True iff `id` matches a curated generator entry in `FAST_TRAVEL_GENERATOR_CATALOG` (case-insensitive). */
+export function hasCuratedFastTravelGenerator(id: string | undefined): boolean {
+  const key = typeof id === 'string' ? id.trim().toLowerCase() : '';
+  return key.length > 0 && GENERATOR_META_BY_ID.has(key);
+}
 
 function titleCaseGeneratorId(id: string): string {
   const cleaned = id
@@ -92,12 +102,13 @@ function titleCaseGeneratorId(id: string): string {
   return cleaned.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 }
 
-/** Resolves human-readable name & biome category for any built-in or future (`22+`) generator ID. */
+/** Resolves human-readable name & biome category for any built-in (26/26) or future (27+) generator ID. */
 export function getFastTravelGeneratorMeta(id: string | undefined): FastTravelGeneratorMeta {
-  const key = typeof id === 'string' && id.trim() ? id.trim() : 'ring-v1';
-  const found = GENERATOR_META_BY_ID.get(key);
+  const raw = typeof id === 'string' && id.trim() ? id.trim() : 'ring-v1';
+  const normalized = raw.toLowerCase();
+  const found = GENERATOR_META_BY_ID.get(normalized);
   if (found) return found;
-  return { id: key, name: titleCaseGeneratorId(key), category: 'habitats' };
+  return { id: raw, name: titleCaseGeneratorId(raw), category: 'habitats' };
 }
 
 const TWO_PI = 2 * Math.PI;
@@ -234,15 +245,44 @@ export function shouldToggleFastTravelKey(e: FastTravelKeyEvent | null | undefin
   return e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'Digit2';
 }
 
-/** Returns O'Neill Option B land/window pair count (`3` for `bands: 6`), or `0` on open rings / Option A. */
+/**
+ * Returns O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
+ * defaulted/non-finite `bands` on `ends === 'caps'` + `oneill-banded-v1`), or `0` on open rings
+ * and explicit Option A (`bands <= 1`).
+ */
 export function resolveOneillBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
+export function wrapFastTravelAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circumferenceM);
+    return w === 0 ? 0 : w;
+  }
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return 0;
+  const wrappedTs0 = floorMod(ts0, tilesAround);
+  const wrappedS = floorMod(s, circumferenceM);
+  const w = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  return w === 0 ? 0 : w;
 }
 
 /**
@@ -250,24 +290,33 @@ export function resolveOneillBandPairs(
  * to avoid landing right on the retaining-wall glass seam). Strictly `false` on open rings & Option A.
  */
 export function isWindowStripAt(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'>,
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'>,
   sAbsM: number,
   margin = 0.04,
 ): boolean {
   const pairs = resolveOneillBandPairs(spec);
-  if (pairs <= 0 || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
+  if (
+    pairs <= 0 ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0 ||
+    !Number.isFinite(sAbsM)
+  ) {
+    return false;
+  }
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, Math.min(0.2, margin)) : 0.04;
   const f = floorMod(sAbsM, spec.circumferenceM) / spec.circumferenceM;
   const p = floorMod(f * pairs, 1);
-  return p >= 0.5 - margin || p < margin;
+  return p >= 0.5 - safeMargin || p < safeMargin;
 }
 
 /** Projects any `sAbsM` onto the nearest safe interior land strip when on an Option B banded cylinder. */
 export function snapToSafeLandStripS(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'>,
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'>,
   sAbsM: number,
 ): number {
-  const c = spec.circumferenceM;
-  const wrapped = floorMod(sAbsM, c);
+  const c =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 262_144;
+  const wrapped = floorMod(Number.isFinite(sAbsM) ? sAbsM : 0, c);
   const pairs = resolveOneillBandPairs(spec);
   if (pairs <= 0) return wrapped;
   const f = wrapped / c;
@@ -300,8 +349,12 @@ function clampUInsideRing(spec: Pick<RingSpec, 'widthM'>, uM: number): number {
 }
 
 function safeSampleH(sampleHeightM: HeightSampler, pos: RingPos): number {
-  const h = sampleHeightM(pos.ts0, pos.s, pos.u);
-  return Number.isFinite(h) ? h : 0;
+  try {
+    const h = sampleHeightM(pos.ts0, pos.s, pos.u);
+    return Number.isFinite(h) ? h : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function headingBetween(ds: number, du: number): number {
@@ -615,10 +668,36 @@ export function sanitizeBookmarkName(raw: string): string {
   return out.replace(/\s+/g, ' ').trim().slice(0, FAST_TRAVEL_MAX_NAME_LEN);
 }
 
+const SHARED_FT_TEXT_ENCODER = new TextEncoder();
+
+function exceedsFastTravelStorageBytes(raw: string): boolean {
+  if (raw.length > MAX_FAST_TRAVEL_STORAGE_BYTES) return true;
+  if (raw.length * 3 <= MAX_FAST_TRAVEL_STORAGE_BYTES) return false;
+  return SHARED_FT_TEXT_ENCODER.encode(raw).byteLength > MAX_FAST_TRAVEL_STORAGE_BYTES;
+}
+
+function isSafeStorageRingKey(ringKey: string): boolean {
+  return (
+    typeof ringKey === 'string' &&
+    ringKey.length > 0 &&
+    ringKey.length <= 128 &&
+    ringKey !== '__proto__' &&
+    ringKey !== 'constructor' &&
+    ringKey !== 'prototype'
+  );
+}
+
 function isValidBookmark(v: unknown): v is FastTravelBookmark {
-  if (!v || typeof v !== 'object') return false;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
   const b = v as Record<string, unknown>;
   if (
+    !Object.hasOwn(b, 'id') ||
+    !Object.hasOwn(b, 'name') ||
+    !Object.hasOwn(b, 'ringKey') ||
+    !Object.hasOwn(b, 'mode') ||
+    !Object.hasOwn(b, 'savedAtMs') ||
+    !Object.hasOwn(b, 'pos') ||
+    !Object.hasOwn(b, 'look') ||
     typeof b.id !== 'string' ||
     b.id.length === 0 ||
     typeof b.name !== 'string' ||
@@ -635,6 +714,11 @@ function isValidBookmark(v: unknown): v is FastTravelBookmark {
   if (
     !pos ||
     typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Object.hasOwn(pos, 'ts0') ||
+    !Object.hasOwn(pos, 's') ||
+    !Object.hasOwn(pos, 'u') ||
+    !Object.hasOwn(pos, 'h') ||
     typeof pos.ts0 !== 'number' ||
     !Number.isFinite(pos.ts0) ||
     typeof pos.s !== 'number' ||
@@ -660,18 +744,22 @@ function isValidBookmark(v: unknown): v is FastTravelBookmark {
   return true;
 }
 
-/** Loads persisted bookmarks for `ringKey` from `storage` safely (resilient to malformed JSON). */
+/** Loads persisted bookmarks for `ringKey` from `storage` safely (resilient to malformed/oversized JSON). */
 export function loadFastTravelBookmarks(
   storage: Pick<Storage, 'getItem'> | null | undefined,
   ringKey: string,
 ): readonly FastTravelBookmark[] {
-  if (!storage || !ringKey) return [];
+  if (!storage || !isSafeStorageRingKey(ringKey)) return [];
   try {
     const raw = storage.getItem(FAST_TRAVEL_STORAGE_KEY);
-    if (!raw) return [];
+    if (typeof raw !== 'string' || raw.length === 0 || exceedsFastTravelStorageBytes(raw)) {
+      return [];
+    }
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
-    const list = (parsed as Record<string, unknown>)[ringKey];
+    const rec = parsed as Record<string, unknown>;
+    if (!Object.hasOwn(rec, ringKey)) return [];
+    const list = rec[ringKey];
     if (!Array.isArray(list)) return [];
     return list.filter(isValidBookmark).slice(0, FAST_TRAVEL_MAX_BOOKMARKS_PER_RING);
   } catch {
@@ -685,14 +773,28 @@ export function saveFastTravelBookmarks(
   ringKey: string,
   bookmarks: readonly FastTravelBookmark[],
 ): boolean {
-  if (!storage || !ringKey) return false;
+  if (!storage || !isSafeStorageRingKey(ringKey)) return false;
   try {
-    let map: Record<string, FastTravelBookmark[]> = {};
+    const map = Object.create(null) as Record<string, FastTravelBookmark[]>;
     const existing = storage.getItem(FAST_TRAVEL_STORAGE_KEY);
-    if (existing) {
+    if (
+      typeof existing === 'string' &&
+      existing.length > 0 &&
+      !exceedsFastTravelStorageBytes(existing)
+    ) {
       const parsed: unknown = JSON.parse(existing);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        map = { ...(parsed as Record<string, FastTravelBookmark[]>) };
+        const rec = parsed as Record<string, unknown>;
+        let keptRings = 0;
+        for (const k of Object.keys(rec)) {
+          if (k === ringKey || !isSafeStorageRingKey(k)) continue;
+          if (keptRings >= MAX_FAST_TRAVEL_STORED_RINGS - 1) break;
+          const v = rec[k];
+          if (Array.isArray(v)) {
+            map[k] = v.filter(isValidBookmark).slice(0, FAST_TRAVEL_MAX_BOOKMARKS_PER_RING);
+            keptRings++;
+          }
+        }
       }
     }
     map[ringKey] = bookmarks.slice(0, FAST_TRAVEL_MAX_BOOKMARKS_PER_RING);
@@ -740,9 +842,9 @@ export interface BookmarkShareUrlOptions {
   readonly gen?: string;
 }
 
-/** Returns total alternating Option B strips (`6` for both `bands: 6` and odd `bands: 3` -> `3L+3W`), or `0`. */
+/** Returns total alternating Option B strips (`6` for `bands: 6`, odd `bands: 3`, or defaulted `oneill-banded-v1`), or `0`. */
 export function resolveOptionBStripCount(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   return resolveOneillBandPairs(spec) * 2;
 }
@@ -815,7 +917,7 @@ export function applyArrivalProfile(
  */
 export function guardOneillWarpTarget(
   target: FastTravelPose,
-  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'widthM' | 'ends' | 'bands'>,
+  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'widthM' | 'ends' | 'bands' | 'generator'>,
   sampleHeightM: HeightSampler,
 ): OneillWarpGuardResult {
   const C = Math.max(
@@ -1809,6 +1911,68 @@ export const GENERATOR_CURATED_SPOTS: Readonly<Record<string, readonly Generator
         preferFly: true,
       },
     ],
+    'bioluminescent-fjords-v1': [
+      {
+        id: 'biolum-glow-inlet',
+        label: 'Luminous Fjord Inlet',
+        tagline: 'Twilight tide-pool glow threading sheer glacial basalt walls',
+        sFrac: 0.14,
+        uFrac: 0.16,
+        preferredAglM: 120,
+        look: [0.35, -0.08],
+        preferFly: true,
+      },
+      {
+        id: 'biolum-hanging-bench',
+        label: 'Hanging Glacial Bench',
+        tagline: 'Mossy granite terrace overlooking illuminated tidal sounds',
+        sFrac: 0.48,
+        uFrac: -0.26,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [-0.4, -0.04],
+      },
+      {
+        id: 'biolum-aurora-sound',
+        label: 'Phosphor Sound Overlook',
+        tagline: 'High sweep tracing luminous braided sea arms beneath the arch',
+        sFrac: 0.81,
+        uFrac: 0.32,
+        preferredAglM: 540,
+        look: [0.15, -0.12],
+        preferFly: true,
+      },
+    ],
+    'redwood-calderas-v1': [
+      {
+        id: 'redwood-canopy-rim',
+        label: 'Giant Canopy Rim',
+        tagline: 'Mist-draped volcanic crater rim rising above ancient redwoods',
+        sFrac: 0.16,
+        uFrac: 0.18,
+        preferredAglM: 210,
+        look: [0.28, -0.07],
+        preferFly: true,
+      },
+      {
+        id: 'redwood-fern-floor',
+        label: 'Fern Basin Sanctuary',
+        tagline: 'Cathedral grove floor shaded by towering timber columns',
+        sFrac: 0.51,
+        uFrac: -0.22,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [0.62, 0.04],
+      },
+      {
+        id: 'redwood-thermal-lake',
+        label: 'Caldera Mist Lake Vista',
+        tagline: 'High thermal-spring panorama inside the sunken timber basin',
+        sFrac: 0.84,
+        uFrac: 0.3,
+        preferredAglM: 620,
+        look: [-0.48, -0.11],
+        preferFly: true,
+      },
+    ],
   });
 
 function buildCuratedSpotsForGenerator(
@@ -1824,7 +1988,13 @@ function buildCuratedSpotsForGenerator(
   );
   const halfW = Math.max(64, (Number.isFinite(spec.widthM) ? spec.widthM : 64_000) * 0.5);
   const normOrigin = normalisePos(origin, C);
-  const spots = GENERATOR_CURATED_SPOTS[genId] ?? GENERATOR_CURATED_SPOTS['ring-v1'] ?? [];
+  const normalizedGenId = genId.trim().toLowerCase();
+  const spots =
+    (Object.hasOwn(GENERATOR_CURATED_SPOTS, normalizedGenId)
+      ? GENERATOR_CURATED_SPOTS[normalizedGenId]
+      : undefined) ??
+    GENERATOR_CURATED_SPOTS['ring-v1'] ??
+    [];
   const bandPairs = resolveOneillBandPairs(spec);
   const isCylinder = spec.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0;
   const cylCapM = isCylinder
@@ -2037,7 +2207,7 @@ export function parseFastTravelImport(
       if (!Number.isFinite(sVal) || !Number.isFinite(ts0Val)) {
         return { ok: false, error: 'Invalid s or ts0 coordinate in pasted link.' };
       }
-      sAbsM = ts0Raw !== null ? ts0Val * TILE_BASE_M + sVal : sVal;
+      sAbsM = ts0Raw !== null ? wrapFastTravelAbsS({ ts0: ts0Val, s: sVal }, C) : sVal;
       if (uRaw !== null) {
         const parsedU = parseDistanceToken(uRaw);
         if (!Number.isFinite(parsedU)) {
@@ -2084,7 +2254,7 @@ export function parseFastTravelImport(
         const sVal = sToken !== undefined ? parseDistanceToken(sToken) : 0;
         const ts0Val = ts0Token !== undefined ? Number(ts0Token) : 0;
         if (Number.isFinite(sVal) && Number.isFinite(ts0Val)) {
-          sAbsM = ts0Token !== undefined ? ts0Val * TILE_BASE_M + sVal : sVal;
+          sAbsM = ts0Token !== undefined ? wrapFastTravelAbsS({ ts0: ts0Val, s: sVal }, C) : sVal;
           const uToken = kv.get('u');
           if (uToken !== undefined) {
             const parsedU = parseDistanceToken(uToken);
@@ -2200,9 +2370,13 @@ export function parseFastTravelImport(
 }
 
 function extractFiniteRingPos(raw: unknown): RingPos | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const p = raw as Record<string, unknown>;
   if (
+    !Object.hasOwn(p, 'ts0') ||
+    !Object.hasOwn(p, 's') ||
+    !Object.hasOwn(p, 'u') ||
+    !Object.hasOwn(p, 'h') ||
     typeof p.ts0 !== 'number' ||
     typeof p.s !== 'number' ||
     typeof p.u !== 'number' ||
@@ -2284,14 +2458,17 @@ export function buildShelterBeaconDestination(
   origin: RingPos,
   sampleHeightM: HeightSampler,
 ): ScenicDestination | null {
-  if (!detail || typeof detail !== 'object') return null;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
   const d = detail as Record<string, unknown>;
-  const rawPos = extractFiniteRingPos(d.pos) ?? extractFiniteRingPos(d.worldPos);
+  const rawPos =
+    (Object.hasOwn(d, 'pos') ? extractFiniteRingPos(d.pos) : null) ??
+    (Object.hasOwn(d, 'worldPos') ? extractFiniteRingPos(d.worldPos) : null);
   if (!rawPos) return null;
-  const rawLabel =
-    typeof d.label === 'string' && d.label.trim().length > 0
-      ? d.label.trim().slice(0, 40)
-      : 'Shelter Beacon';
+  const cleanedLabel =
+    Object.hasOwn(d, 'label') && typeof d.label === 'string'
+      ? sanitizeBookmarkName(d.label).slice(0, 40)
+      : '';
+  const rawLabel = cleanedLabel.length > 0 ? cleanedLabel : 'Shelter Beacon';
   const label = /^jump to /i.test(rawLabel) ? rawLabel : `Jump to ${rawLabel}`;
   const safe = clampLiveDestinationTarget(rawPos, spec, origin, sampleHeightM);
   const stripNote =
@@ -2323,16 +2500,19 @@ export function buildOnlineRelayDestination(
   origin: RingPos,
   sampleHeightM: HeightSampler,
 ): ScenicDestination | null {
-  if (!detail || typeof detail !== 'object') return null;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
   const d = detail as Record<string, unknown>;
-  if (d.stage === 'damaged') return null;
-  const rawPos = extractFiniteRingPos(d.worldPos) ?? extractFiniteRingPos(d.pos);
+  const stage = Object.hasOwn(d, 'stage') ? d.stage : undefined;
+  if (stage === 'damaged') return null;
+  const rawPos =
+    (Object.hasOwn(d, 'worldPos') ? extractFiniteRingPos(d.worldPos) : null) ??
+    (Object.hasOwn(d, 'pos') ? extractFiniteRingPos(d.pos) : null);
   if (!rawPos) return null;
   const stationId =
-    typeof d.stationId === 'string' && d.stationId.trim().length > 0
-      ? d.stationId.trim().slice(0, 32)
+    Object.hasOwn(d, 'stationId') && typeof d.stationId === 'string'
+      ? sanitizeBookmarkName(d.stationId).slice(0, 32)
       : '';
-  const stageLabel = d.stage === 'salvaged' ? 'Salvaged Relay' : 'Online Relay';
+  const stageLabel = stage === 'salvaged' ? 'Salvaged Relay' : 'Online Relay';
   const label = stationId ? `Jump to ${stageLabel} · ${stationId}` : `Jump to ${stageLabel}`;
   const safe = clampLiveDestinationTarget(rawPos, spec, origin, sampleHeightM);
   const stripNote =
@@ -2345,7 +2525,7 @@ export function buildOnlineRelayDestination(
     id: stationId ? `live-relay-${stationId}` : 'live-online-relay',
     kind: 'transit-relay',
     label,
-    subtitle: `M4/M5 Transit Hub (${d.stage === 'salvaged' ? 'Salvaged' : 'Online'})${stripNote} · ${formatDistanceM(safe.distanceM)} away`,
+    subtitle: `M4/M5 Transit Hub (${stage === 'salvaged' ? 'Salvaged' : 'Online'})${stripNote} · ${formatDistanceM(safe.distanceM)} away`,
     pos: safe.pos,
     look: [0, -0.05],
     mode: safe.mode,

@@ -1,20 +1,32 @@
-import { emptyViewState, type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
+import {
+  emptyViewState,
+  type FrameContext,
+  fromAbsS,
+  PASS_ORDER,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
+  buildersGateOneillBandPairCount,
   buildersGateWindowMask,
   createBuildersGatePackResult,
   createBuildersGateScratch,
+  isBuildersGatePosInOneillWindow,
   packBuildersGateInto,
   resolveBuildersGateHabitatMode,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
+  BUILDERS_GATE_MAX_HDR,
   BUILDERS_GATE_PASS_ORDER,
   BUILDERS_GATE_SHADER_F16_WGSL,
   BUILDERS_GATE_SHADER_WGSL,
   BuildersGatePass,
+  createBuildersGatePass,
   flag,
 } from './pass.ts';
 import {
@@ -49,7 +61,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
     expect(BUILDERS_GATE_PASS_ORDER).toBeGreaterThan(335);
     expect(BUILDERS_GATE_PASS_ORDER).toBeLessThan(PASS_ORDER.post);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'builders-gate', module: localPassModule }] satisfies PassEntry[];
     const withFlag = enabledPasses(discovered, new Set([BUILDERS_GATE_FLAG]));
     const withoutFlag = enabledPasses(discovered, new Set());
     const found = withFlag.find((p) => p.id === 'builders-gate');
@@ -442,5 +454,153 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
     expect((setPipes[1] as { label?: string })?.label).toBe('builders-gate (ro-depth)');
     expect(drawCalls.at(-1)).toEqual([6, 1, 0, 0]);
     pass.destroy();
+  });
+
+  it('normalizes defaulted Option B oneill-banded-v1, enforces NaN-safe HDR cap & f16 clamps, and skips steady-state reducedMotion writeBuffer uploads (0 bytes)', async () => {
+    expect(BUILDERS_GATE_MAX_HDR).toBe(0.85);
+    for (const src of [BUILDERS_GATE_SHADER_WGSL, BUILDERS_GATE_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn clampBuildersGateHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32>');
+      expect(src).toContain('vec3<f32>(64.0)');
+      expect(src).toContain('0.0, 64.0');
+      const codeOnly = src.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+      expect(codeOnly).not.toMatch(/\bpow\s*\(/);
+      expect(codeOnly).not.toMatch(/\b(dFdx|dFdy|dpdx|dpdy|fwidth)\s*\(/);
+    }
+
+    const base = makeOpenRing();
+    const defaultedOptionB: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+      widthM: 32_000,
+    };
+    const nanOptionB = { ...defaultedOptionB, bands: Number.NaN } as unknown as RingSpec;
+    const optionA: RingSpec = { ...defaultedOptionB, bands: 1 };
+
+    expect(buildersGateOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(buildersGateOneillBandPairCount(nanOptionB)).toBe(3);
+    expect(buildersGateOneillBandPairCount(optionA)).toBe(0);
+    expect(buildersGateOneillBandPairCount(base)).toBe(0);
+
+    expect(resolveBuildersGateHabitatMode(defaultedOptionB)).toEqual({
+      mode: 'oneill-option-b',
+      bandPairs: 3,
+    });
+    expect(resolveBuildersGateHabitatMode(nanOptionB)).toEqual({
+      mode: 'oneill-option-b',
+      bandPairs: 3,
+    });
+    expect(resolveBuildersGateHabitatMode(optionA)).toEqual({
+      mode: 'oneill-option-a',
+      bandPairs: 0,
+    });
+
+    const landPos = fromAbsS(1600, defaultedOptionB.circumferenceM, 0, 12);
+    const windowPos = fromAbsS(5120, defaultedOptionB.circumferenceM, 0, 12);
+    const wrappedWindowPos = { ts0: 1, s: 5120 - TILE_BASE_M, u: 0, h: 12 };
+    const seamPos = fromAbsS(3400, defaultedOptionB.circumferenceM, 0, 12);
+
+    expect(isBuildersGatePosInOneillWindow(defaultedOptionB, landPos)).toBe(false);
+    expect(isBuildersGatePosInOneillWindow(defaultedOptionB, windowPos)).toBe(true);
+    expect(isBuildersGatePosInOneillWindow(defaultedOptionB, wrappedWindowPos)).toBe(true);
+    expect(isBuildersGatePosInOneillWindow(defaultedOptionB, seamPos)).toBe(true);
+    expect(isBuildersGatePosInOneillWindow(optionA, windowPos)).toBe(false);
+
+    const out = new Float32Array(BUILDERS_GATE_UNIFORM_FLOATS);
+    const scratch = createBuildersGateScratch();
+    packBuildersGateInto(
+      defaultedOptionB,
+      { ...emptyViewState(), h: 10, yaw: 0, pitch: 0, fovRad: 1.1 },
+      10,
+      1280,
+      720,
+      false,
+      { gateDir: [1, 0, 0] },
+      scratch,
+      out,
+    );
+    expect(out[31]).toBe(3);
+
+    let writeCalls = 0;
+    const fakePass = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {},
+      end: () => {},
+    };
+    const fakeDevice = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: () => {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createBuildersGatePass({
+      reducedMotion: true,
+      initialState: { gateDir: [1, 0, 0], charge: 0.85 },
+    });
+    expect(pass.reducedMotion).toBe(true);
+    await pass.init(fakeDevice, defaultedOptionB);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+
+    const ctx = {
+      device: fakeDevice,
+      encoder: { beginRenderPass: () => fakePass },
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 120, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 10 },
+      ring: defaultedOptionB,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+    } as unknown as FrameContext;
+
+    pass.encode(ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastHabitatMode).toBe('oneill-option-b');
+    expect(pass.lastBandPairs).toBe(3);
+    expect(pass.lastUploadedBytes).toBe(BUILDERS_GATE_UNIFORM_BYTES);
+    expect(writeCalls).toBe(1);
+
+    // Second frame with advancing timeS under reducedMotion === true uploads 0 bytes!
+    pass.encode({
+      ...ctx,
+      timeS: 95,
+      view: { ...ctx.view, timeS: 95 },
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(1);
+
+    // Turning reducedMotion off immediately resumes uniform upload.
+    pass.setReducedMotion(false);
+    pass.encode({
+      ...ctx,
+      timeS: 96,
+      view: { ...ctx.view, timeS: 96 },
+    } as unknown as FrameContext);
+    expect(pass.lastUploadedBytes).toBe(BUILDERS_GATE_UNIFORM_BYTES);
+    expect(writeCalls).toBe(2);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

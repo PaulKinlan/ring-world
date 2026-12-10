@@ -162,13 +162,26 @@ class FakeEvent {
   readonly key: string;
   readonly code: string;
   readonly bubbles: boolean;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
   defaultPrevented = false;
   propagationStopped = false;
-  constructor(type: string, init?: { key?: string; code?: string; bubbles?: boolean }) {
+  constructor(
+    type: string,
+    init?: {
+      key?: string;
+      code?: string;
+      bubbles?: boolean;
+      isComposing?: boolean;
+      keyCode?: number;
+    },
+  ) {
     this.type = type;
     this.key = init?.key ?? '';
     this.code = init?.code ?? '';
     this.bubbles = Boolean(init?.bubbles);
+    this.isComposing = Boolean(init?.isComposing);
+    this.keyCode = init?.keyCode ?? 0;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -242,6 +255,7 @@ describe('ring-picker/panel (#1908)', () => {
     expect(RING_PICKER_CSS).toContain('body.aw-clean .aw-panel.aw-p-ring-picker');
     expect(RING_PICKER_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker');
     expect(RING_PICKER_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-ring-picker');
+    expect(RING_PICKER_CSS).toContain('.aw-clean .aw-panel.aw-p-ring-picker');
     expect(RING_PICKER_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = RING_PICKER_CSS.slice(
       RING_PICKER_CSS.indexOf('@media (forced-colors: active)'),
@@ -325,11 +339,20 @@ describe('ring-picker/panel (#1908)', () => {
     expect(tourBox?.hidden).toBe(true);
     expect(doc.activeElement).toBe(tourBtn);
 
-    // Re-opening Tour then pressing Escape inside a tour control closes Tour and restores focus.
+    // Re-opening Tour then pressing Escape inside a tour control closes Tour and restores focus,
+    // while IME composition (isComposing / keyCode 229) keeps Tour open.
     tourBtn?.click();
     expect(tourBox?.hidden).toBe(false);
     const nextBtn = elA.querySelector('[aria-label="Next preset"]');
     nextBtn?.focus();
+    nextBtn?.dispatchEvent(
+      new FakeEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }),
+    );
+    expect(tourBox?.hidden).toBe(false);
+    nextBtn?.dispatchEvent(
+      new FakeEvent('keydown', { key: 'Escape', bubbles: true, keyCode: 229 }),
+    );
+    expect(tourBox?.hidden).toBe(false);
     const esc = new FakeEvent('keydown', { key: 'Escape', bubbles: true });
     nextBtn?.dispatchEvent(esc);
     expect(esc.defaultPrevented).toBe(true);
@@ -368,6 +391,83 @@ describe('ring-picker/panel (#1908)', () => {
     cOrrery?.click();
     expect(doc.exitPointerLockCalls).toBe(1);
     instC.destroy?.();
+  });
+
+  it('preserves /w/ shared-world mode, gen, and O’Neill overrides on Tour & Class navigation and guards malformed presets', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    const navigated: string[] = [];
+    const state: UiState = {
+      ...makeTestState(),
+      ring: { ...makeTestState().ring, name: 'solstice-bay', ringClass: 'orbital' },
+      address: {
+        ring: 'solstice-bay',
+        shared: true,
+        gen: 'oneill-banded-v1',
+        overrides: {
+          ringClass: 'orbital',
+          ends: 'caps',
+          bands: 6,
+        },
+        look: [90, 5],
+        flags: ['live-presence', 'shared-edits'],
+      },
+    };
+    const api: UiApi = {
+      presets: [
+        null as unknown as UiApi['presets'][number],
+        { id: 'great', name: 'Great' },
+        { id: 'orbital', name: 'Orbital' },
+      ],
+      initial: state,
+      dev: false,
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+      navigate(path) {
+        navigated.push(path);
+      },
+    };
+
+    const el = doc.createElement('section');
+    doc.body.append(el);
+    const inst = panel.mount({
+      api,
+      state,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+    } as unknown as PanelContext);
+
+    // Tour view switch preserves /w/ shared mode, gen, and O'Neill overrides.
+    const archBtn = el.querySelector('[data-tour-view="arch"]');
+    archBtn?.click();
+    expect(navigated.at(-1)).toContain('/w/solstice-bay?');
+    expect(navigated.at(-1)).toContain('gen=oneill-banded-v1');
+    expect(navigated.at(-1)).toContain('ends=caps');
+    expect(navigated.at(-1)).toContain('bands=6');
+    expect(navigated.at(-1)).toContain('tour=1');
+
+    // Tour preset step keeps /w/ shared mode and gen while switching ringClass.
+    const nextBtn = el.querySelector('[aria-label="Next preset"]');
+    nextBtn?.click();
+    expect(navigated.at(-1)).toContain('/w/solstice-bay?');
+    expect(navigated.at(-1)).toContain('gen=oneill-banded-v1');
+    expect(navigated.at(-1)).toContain('class=great');
+    expect(navigated.at(-1)).toContain('tour=1');
+
+    // Class dropdown fallback preserves /w/ shared mode and gen instead of kicking back to /r/.
+    const selectEl = el.querySelector('select');
+    if (selectEl) {
+      selectEl.value = 'great';
+      selectEl.dispatchEvent(new FakeEvent('change'));
+    }
+    expect(navigated.at(-1)).toBe(
+      '/w/solstice-bay?gen=oneill-banded-v1&class=great&flags=live-presence,shared-edits',
+    );
+
+    inst.destroy?.();
   });
 
   it('exposes IP-clean Closed Habitat and 3-Land / 3-Window preset controls with live cancelable event and URL fallback (#2219)', () => {

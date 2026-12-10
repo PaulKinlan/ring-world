@@ -27,13 +27,15 @@ const SPARK_MAX_MS = 33.4;
 const UI_REFRESH_MS = 250;
 const MAX_PASS_BARS = 6;
 
-const CSS = `
+export const PERF_PROFILER_CSS = `
 .aw-pp-root {
   position: fixed;
   left: 50%;
   bottom: 14px;
   transform: translateX(-50%);
   z-index: 12;
+  max-width: calc(100dvw - 16px);
+  box-sizing: border-box;
   font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
   color: #f1f5f9;
   pointer-events: auto;
@@ -42,8 +44,11 @@ const CSS = `
   align-items: center;
   gap: 6px;
 }
-body:has(.aw-ui.aw-clean) .aw-pp-root,
-.aw-clean .aw-pp-root {
+html.aw-clean .aw-pp-root,
+body.aw-clean .aw-pp-root,
+.aw-clean .aw-pp-root,
+.aw-ui.aw-clean .aw-pp-root,
+body:has(.aw-ui.aw-clean) .aw-pp-root {
   display: none;
 }
 .aw-pp-pill {
@@ -68,7 +73,8 @@ body:has(.aw-ui.aw-clean) .aw-pp-root,
   outline-offset: 2px;
 }
 .aw-pp-card {
-  width: 288px;
+  width: min(288px, calc(100dvw - 16px));
+  box-sizing: border-box;
   border: 1px solid rgba(148, 163, 184, 0.42);
   border-radius: 10px;
   background: rgba(9, 13, 21, 0.94);
@@ -157,10 +163,17 @@ body:has(.aw-ui.aw-clean) .aw-pp-root,
   color: #94a3b8;
   min-height: 14px;
 }
+@media (max-width: 680px) {
+  .aw-pp-pill,
+  .aw-pp-btn {
+    min-height: 36px;
+  }
+}
 @media (forced-colors: active) {
   .aw-pp-card,
   .aw-pp-spark,
   .aw-pp-bar-track {
+    forced-color-adjust: auto;
     border-color: CanvasText;
     background: Canvas;
     color: CanvasText;
@@ -202,24 +215,32 @@ body:has(.aw-ui.aw-clean) .aw-pp-root,
 }
 `;
 
-let styleRefCount = 0;
+const styleRefCounts = new WeakMap<Document, number>();
 
 function acquireStyle(doc: Document): () => void {
-  styleRefCount++;
+  const nextCount = (styleRefCounts.get(doc) ?? 0) + 1;
+  styleRefCounts.set(doc, nextCount);
   let el = doc.getElementById(STYLE_ID);
   if (!el) {
     el = doc.createElement('style');
     el.id = STYLE_ID;
-    el.textContent = CSS;
-    doc.head?.append(el);
+    el.textContent = PERF_PROFILER_CSS;
+    (doc.head ?? doc.documentElement)?.append(el);
   }
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    styleRefCount = Math.max(0, styleRefCount - 1);
-    if (styleRefCount === 0) {
-      doc.getElementById(STYLE_ID)?.remove();
+    const remaining = Math.max(0, (styleRefCounts.get(doc) ?? 1) - 1);
+    if (remaining === 0) {
+      styleRefCounts.delete(doc);
+      try {
+        doc.getElementById(STYLE_ID)?.remove();
+      } catch {
+        // Ignore detached style errors.
+      }
+    } else {
+      styleRefCounts.set(doc, remaining);
     }
   };
 }
@@ -259,16 +280,30 @@ export function attachPerfProfiler(
   app: App,
   opts: AttachPerfProfilerOptions = {},
 ): PerfProfilerController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
-  const nowMs = opts.nowMs ?? (() => performance.now());
+  const safeOpts: AttachPerfProfilerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
+  const nowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => performance.now();
   const copyText =
-    opts.copyText ??
-    (async (text: string) => {
-      await globalThis.navigator?.clipboard?.writeText(text);
-    });
+    typeof safeOpts.copyText === 'function'
+      ? safeOpts.copyText
+      : async (text: string) => {
+          await globalThis.navigator?.clipboard?.writeText(text);
+        };
 
   const ring = new FrameProfilerRing();
+  const currentRingName = () => app?.address?.ring ?? 'unknown';
+
+  if (!doc || typeof doc.createElement !== 'function') {
+    return {
+      ring,
+      snapshot: () => ring.snapshot({ ring: currentRingName() }),
+      setOpen() {},
+      stop() {},
+    };
+  }
+
   let stopped = false;
   let open = false;
   let rafId = 0;
@@ -277,20 +312,30 @@ export function attachPerfProfiler(
   let longTaskObs: PerformanceObserver | null = null;
   const releaseStyle = acquireStyle(doc);
 
-  const currentRingName = () => app.address?.ring ?? 'unknown';
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc?.hidden);
+    } catch {
+      return false;
+    }
+  };
 
   // Register live @arcward/obs sink on app.hub so GPU pass & render.frame histograms stream in.
   const obsSink: Sink = {
     name: 'perf-profiler',
     write(records: readonly ObsRecord[]) {
-      if (stopped) return;
+      if (stopped || !Array.isArray(records)) return;
       for (let i = 0; i < records.length; i++) {
         const rec = records[i];
         if (rec) ring.recordObsRecord(rec);
       }
     },
   };
-  app.hub?.addSink?.(obsSink);
+  try {
+    app?.hub?.addSink?.(obsSink);
+  } catch {
+    // Isolate hub sink registration errors.
+  }
 
   // Optional PerformanceObserver('longtask') fallback when supported by the browser.
   if (typeof PerformanceObserver === 'function') {
@@ -473,15 +518,17 @@ export function attachPerfProfiler(
   });
   copyBtn.addEventListener('click', () => {
     const json = formatPerfSnapshotJson(ring.snapshot({ ring: currentRingName() }));
-    void copyText(json).then(
-      () => {
-        if (!stopped) statusLine.textContent = `Copied JSON (${json.length} B).`;
-      },
-      () => {
-        if (!stopped)
-          statusLine.textContent = 'Clipboard unavailable; use __arcwardPerfProfiler.json().';
-      },
-    );
+    void Promise.resolve()
+      .then(() => copyText(json))
+      .then(
+        () => {
+          if (!stopped) statusLine.textContent = `Copied JSON (${json.length} B).`;
+        },
+        () => {
+          if (!stopped)
+            statusLine.textContent = 'Clipboard unavailable; use __arcwardPerfProfiler.json().';
+        },
+      );
   });
 
   // Isolate internal button/control keydowns from leaking to sim while keeping Escape & Alt+Shift+O working.
@@ -513,10 +560,26 @@ export function attachPerfProfiler(
     ke.preventDefault?.();
     setOpen(!open);
   };
-  win.addEventListener('keydown', onWinKeyDown, true);
+  try {
+    win?.addEventListener?.('keydown', onWinKeyDown, true);
+  } catch {
+    // Isolate window listener errors.
+  }
+
+  const cancelLoop = () => {
+    if (rafId && typeof win?.cancelAnimationFrame === 'function') {
+      try {
+        win.cancelAnimationFrame(rafId);
+      } catch {
+        // Isolate cancel errors.
+      }
+      rafId = 0;
+    }
+  };
 
   const onRaf = (ts: number) => {
-    if (stopped) return;
+    rafId = 0;
+    if (stopped || isDocHidden()) return;
     const t = Number.isFinite(ts) ? ts : nowMs();
     if (lastFrameMs >= 0) {
       ring.pushFrame(t - lastFrameMs);
@@ -526,13 +589,34 @@ export function attachPerfProfiler(
       lastPaintMs = t;
       renderUi();
     }
-    if (typeof win.requestAnimationFrame === 'function') {
+    if (!stopped && !isDocHidden() && typeof win?.requestAnimationFrame === 'function') {
       rafId = win.requestAnimationFrame(onRaf);
     }
   };
-  if (typeof win.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(onRaf);
+
+  const scheduleLoop = () => {
+    if (stopped || isDocHidden() || rafId) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(onRaf);
+    }
+  };
+
+  const onVisibilityChange = () => {
+    if (stopped) return;
+    if (isDocHidden()) {
+      cancelLoop();
+      lastFrameMs = -1;
+    } else {
+      scheduleLoop();
+    }
+  };
+  try {
+    doc.addEventListener?.('visibilitychange', onVisibilityChange);
+  } catch {
+    // Isolate non-standard document mocks.
   }
+
+  scheduleLoop();
 
   const globalApi: PerfProfilerGlobalApi = {
     snapshot: () => ring.snapshot({ ring: currentRingName() }),
@@ -547,7 +631,10 @@ export function attachPerfProfiler(
     },
   };
   const g = globalThis as { __arcwardPerfProfiler?: PerfProfilerGlobalApi };
-  const prevGlobal = g.__arcwardPerfProfiler;
+  if (activeGlobalApis.length === 0) {
+    savedExternalGlobal = g.__arcwardPerfProfiler;
+  }
+  activeGlobalApis.push(globalApi);
   g.__arcwardPerfProfiler = globalApi;
 
   return {
@@ -557,21 +644,41 @@ export function attachPerfProfiler(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (rafId && typeof win.cancelAnimationFrame === 'function') {
-        win.cancelAnimationFrame(rafId);
-        rafId = 0;
+      cancelLoop();
+      for (const cleanup of [
+        () => doc.removeEventListener?.('visibilitychange', onVisibilityChange),
+        () => longTaskObs?.disconnect(),
+        () => app?.hub?.removeSink?.(obsSink),
+        () => win?.removeEventListener?.('keydown', onWinKeyDown, true),
+        () => root.removeEventListener('keydown', onRootKeyDown),
+        () => root.remove(),
+        () => releaseStyle(),
+      ]) {
+        try {
+          cleanup();
+        } catch {
+          // Isolate teardown failures.
+        }
       }
-      longTaskObs?.disconnect();
       longTaskObs = null;
-      app.hub?.removeSink?.(obsSink);
-      win.removeEventListener('keydown', onWinKeyDown, true);
-      root.removeEventListener('keydown', onRootKeyDown);
-      root.remove();
-      releaseStyle();
+      const idx = activeGlobalApis.lastIndexOf(globalApi);
+      if (idx !== -1) activeGlobalApis.splice(idx, 1);
       if (g.__arcwardPerfProfiler === globalApi) {
-        if (prevGlobal === undefined) delete g.__arcwardPerfProfiler;
-        else g.__arcwardPerfProfiler = prevGlobal;
+        const nextLive = activeGlobalApis[activeGlobalApis.length - 1];
+        if (nextLive) {
+          g.__arcwardPerfProfiler = nextLive;
+        } else if (savedExternalGlobal === undefined) {
+          delete g.__arcwardPerfProfiler;
+        } else {
+          g.__arcwardPerfProfiler = savedExternalGlobal;
+        }
+      }
+      if (activeGlobalApis.length === 0) {
+        savedExternalGlobal = undefined;
       }
     },
   };
 }
+
+const activeGlobalApis: PerfProfilerGlobalApi[] = [];
+let savedExternalGlobal: PerfProfilerGlobalApi | undefined;

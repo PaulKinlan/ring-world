@@ -2,7 +2,7 @@ import { type PlantLeaf, plantSpecies, type TreeSpecies } from '@arcward/content
 import { TREE_VARIANTS } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { Pcg32, seedFromName } from '@arcward/rng';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   emitFoliageSites,
   type LeafBounds,
@@ -42,6 +42,10 @@ function assertBufferBytesEqual(
     }
   }
 }
+
+afterEach(() => {
+  vi.resetModules();
+});
 
 describe('worldgen-life-shapes-wasm', () => {
   it('compiles shapes-kernel and frond-kernel synchronously within 4096 bytes each', () => {
@@ -281,5 +285,52 @@ describe('worldgen-life-shapes-wasm', () => {
     ).toBe(false);
     // Rejected calls must leave RNG state untouched so TS fallback stays bit-exact.
     expect(rng.nextU32()).toBe(refRng.nextU32());
+  });
+
+  it('falls back cleanly to pure-TS without retry storms when WebAssembly.Instance throws OOM (#3686)', async () => {
+    const treeSpecies = plantSpecies().find((s): s is TreeSpecies => s.kind === 'tree');
+    expect(treeSpecies).toBeDefined();
+    if (!treeSpecies) return;
+
+    setShapesWasmEnabled(false);
+    const seed = seedFromName('shapes-oom-fallback-3686');
+    const refTree = growTree(treeSpecies, 0, seed, 0);
+    setShapesWasmEnabled(true);
+
+    const origInstance = WebAssembly.Instance;
+    for (const failAtAttempt of [1, 2]) {
+      let instanceAttempts = 0;
+      WebAssembly.Instance = new Proxy(origInstance, {
+        construct(target, args, newTarget) {
+          instanceAttempts++;
+          if (instanceAttempts >= failAtAttempt) {
+            throw new RangeError(
+              'WebAssembly.Instance(): Out of memory: Cannot allocate Wasm memory for new instance',
+            );
+          }
+          return Reflect.construct(target, args, newTarget);
+        },
+      });
+
+      try {
+        vi.resetModules();
+        const freshRuntime = await import('./runtime.ts');
+        const freshGrow = await import('../grow.ts');
+        expect(freshRuntime.isShapesWasmSupported()).toBe(false);
+        expect(freshRuntime.isShapesWasmSupported()).toBe(false);
+        expect(freshRuntime.getShapesWasmModules()).toEqual({ shapes: null, frond: null });
+        expect(instanceAttempts).toBe(failAtAttempt);
+
+        // growTree also triggers fresh @arcward/detmath modules under OOM and must stay bit-exact without retry storms.
+        const fallbackTree = freshGrow.growTree(treeSpecies, 0, seed, 0);
+        expect(fingerprintTreeMesh(fallbackTree)).toBe(fingerprintTreeMesh(refTree));
+        const attemptsAfterFirstGrow = instanceAttempts;
+        freshGrow.growTree(treeSpecies, 0, seed, 1);
+        expect(instanceAttempts).toBe(attemptsAfterFirstGrow);
+      } finally {
+        WebAssembly.Instance = origInstance;
+        vi.resetModules();
+      }
+    }
   });
 });

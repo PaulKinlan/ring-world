@@ -34,35 +34,65 @@ function finiteOr(v: number, fallback: number): number {
   return v === 0 ? 0 : v;
 }
 
+function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
+  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
+}
+
+function stripAsciiControls(s: string): string {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) out += s[i];
+  }
+  return out;
+}
+
+/** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`, `-0 -> 0`). */
+export function wrapHotSwapAbsS(pos: Readonly<RingPos> | null | undefined, circM: number): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const rawS = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesAround = circM / TILE_BASE_M;
+  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return 0;
+  const tilePart = Number.isInteger(tilesAround)
+    ? floorMod(rawTs0, tilesAround) * TILE_BASE_M
+    : floorMod(rawTs0, circM) * TILE_BASE_M;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(rawS) ? floorMod(rawS, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return finiteOr(wrapped, 0);
+}
+
 /**
  * Projects `pos` onto `newSpec` preserving fractional ring arc `[0, 1)` and clamping cross-ring `u`
  * within `[-newSpec.widthM * 0.48, +newSpec.widthM * 0.48]`.
  */
 export function projectRingSpawn(oldSpec: RingSpec, newSpec: RingSpec, pos: RingPos): RingPos {
+  const safeOld =
+    oldSpec && typeof oldSpec === 'object' && !Array.isArray(oldSpec) ? oldSpec : null;
+  const safeNew =
+    newSpec && typeof newSpec === 'object' && !Array.isArray(newSpec) ? newSpec : null;
+  const safePos = pos && typeof pos === 'object' && !Array.isArray(pos) ? pos : null;
   const oldCircumference =
-    oldSpec && Number.isFinite(oldSpec.circumferenceM) && oldSpec.circumferenceM > 0
-      ? oldSpec.circumferenceM
+    safeOld && Number.isFinite(safeOld.circumferenceM) && safeOld.circumferenceM > 0
+      ? safeOld.circumferenceM
       : 1;
   const newCircumference =
-    newSpec && Number.isFinite(newSpec.circumferenceM) && newSpec.circumferenceM > 0
-      ? newSpec.circumferenceM
+    safeNew && Number.isFinite(safeNew.circumferenceM) && safeNew.circumferenceM > 0
+      ? safeNew.circumferenceM
       : 1;
   const rawPos: RingPos = {
-    ts0: finiteOr(pos?.ts0, 0),
-    s: finiteOr(pos?.s, 0),
-    u: finiteOr(pos?.u, 0),
-    h: finiteOr(pos?.h, 0),
+    ts0: finiteOr(safePos?.ts0 as number, 0),
+    s: finiteOr(safePos?.s as number, 0),
+    u: finiteOr(safePos?.u as number, 0),
+    h: finiteOr(safePos?.h as number, 0),
   };
-  const tilesAround = oldCircumference / TILE_BASE_M;
-  let oldAbsS = 0;
-  if (Number.isFinite(tilesAround) && tilesAround > 0) {
-    const wrappedTs0 = floorMod(rawPos.ts0, tilesAround);
-    const wrappedS = floorMod(rawPos.s, oldCircumference);
-    oldAbsS = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, oldCircumference);
-  }
+  const oldAbsS = wrapHotSwapAbsS(rawPos, oldCircumference);
   const arcFraction = Number.isFinite(oldAbsS) ? oldAbsS / oldCircumference : 0;
   const newAbsS = arcFraction * newCircumference;
-  const maxU = Math.max(0, finiteOr(newSpec?.widthM, 0) * 0.48);
+  const maxU = Math.max(0, finiteOr(safeNew?.widthM as number, 0) * 0.48);
   const clampedU = Math.min(maxU, Math.max(-maxU, rawPos.u));
   return fromAbsS(newAbsS, newCircumference, clampedU, 0);
 }
@@ -159,15 +189,22 @@ export interface KeptQueryParams {
 /** Appends preserved query flags (`telemetry`, `q`, `tour=1`) and `hash` to a formatted ring URL. */
 export function appendKeptQueryExtras(url: string, kept: KeptQueryParams = {}): string {
   const safeUrl = typeof url === 'string' ? url : '';
-  const safeKept = kept && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};
+  const safeKept =
+    kept && typeof kept === 'object' && !Array.isArray(kept)
+      ? (kept as Record<string, unknown>)
+      : {};
+  const telemetry = ownProp<unknown>(safeKept, 'telemetry');
+  const quality = ownProp<unknown>(safeKept, 'quality');
+  const tour = ownProp<unknown>(safeKept, 'tour');
+  const hashVal = ownProp<unknown>(safeKept, 'hash');
   const extras: string[] = [];
-  if (safeKept.telemetry === 'off' || safeKept.telemetry === 'on') {
-    extras.push(`telemetry=${safeKept.telemetry}`);
+  if (telemetry === 'off' || telemetry === 'on') {
+    extras.push(`telemetry=${telemetry}`);
   }
-  if (safeKept.quality === 'low' || safeKept.quality === 'high') {
-    extras.push(`q=${safeKept.quality}`);
+  if (quality === 'low' || quality === 'high') {
+    extras.push(`q=${quality}`);
   }
-  if (safeKept.tour) {
+  if (tour === true) {
     extras.push('tour=1');
   }
   const hashIdx = safeUrl.indexOf('#');
@@ -176,7 +213,7 @@ export function appendKeptQueryExtras(url: string, kept: KeptQueryParams = {}): 
   const withExtras =
     extras.length > 0 ? `${base}${base.includes('?') ? '&' : '?'}${extras.join('&')}` : base;
   const rawHash =
-    typeof safeKept.hash === 'string' && safeKept.hash.length > 0 ? safeKept.hash : existingHash;
+    typeof hashVal === 'string' && hashVal.length > 0 ? stripAsciiControls(hashVal) : existingHash;
   const normalizedHash = rawHash.length > 0 && !rawHash.startsWith('#') ? `#${rawHash}` : rawHash;
   return `${withExtras}${normalizedHash}`;
 }

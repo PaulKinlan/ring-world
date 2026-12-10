@@ -1,6 +1,7 @@
 // W3C WebMCP tool implementations for `?flags=webmcp` (Lens 4 Phase 1B).
 // Enforces rate limits, closed schemas, human pause/take-over sovereignty, and real sim physics.
 import {
+  fromAbsS,
   type PathKeyframe,
   PROTOCOL_VERSION,
   type RingEnds,
@@ -29,6 +30,7 @@ import {
   createWorkerFrameCapture,
   type WorkerFrameCaptureHandle,
 } from '../postcard/worker-capture.ts';
+import { inspectWebMcpSessionCapabilities } from './capabilities.ts';
 import {
   buildWebMcpExpeditionBrief,
   compareWebMcpGenerators,
@@ -166,6 +168,9 @@ export interface WebMcpToolsRuntime {
   readonly onActivity: (toolName: string | null) => void;
   readonly getLatestWeather?: () => WebMcpWeatherTelemetry | null;
   readonly getLiveActivity?: () => WebMcpLiveActivitySnapshot | null;
+  readonly doc?: Document | null;
+  readonly win?: Window | null;
+  readonly fetchFn?: typeof fetch | null;
   readonly capture?: WorkerFrameCaptureHandle | null;
   readonly encodeCapture?: (
     rgba: ArrayBuffer,
@@ -767,9 +772,13 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
             const targetU = readFiniteNumber(safeArgs, 'targetU');
             if (targetS !== undefined && targetU !== undefined) {
               const origin = synced.world.view.pos;
+              const circumferenceM = synced.spec.circumferenceM;
               target = {
                 kind: 'pos',
-                pos: { ts0: origin.ts0, s: targetS, u: targetU, h: origin.h },
+                pos:
+                  Number.isFinite(circumferenceM) && circumferenceM > 0
+                    ? fromAbsS(targetS, circumferenceM, targetU, origin.h)
+                    : { ts0: 0, s: targetS, u: targetU, h: origin.h },
               };
             } else {
               const bearingDeg = readFiniteNumber(safeArgs, 'bearingDeg');
@@ -1398,6 +1407,39 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           }
 
           return okResult(outcome.found.response);
+        }),
+    },
+    {
+      name: 'arcward_get_session_capabilities',
+      title: 'Inspect Live Session Capabilities & Hosted Health',
+      description:
+        "Read-only snapshot of live Arcward capabilities: 26/26 curated WASM worldgen generator discovery (+ 27+ fallback), O'Neill Option B 3L+3W safe-strip status, bare-/ traversal/craft/autopilot/share launcher state, and optional hosted GET /health build/commit metadata.",
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          includeHealth: {
+            type: 'boolean',
+            description:
+              'When true, fetches same-origin GET /health for hosted build/commit metadata (bounded timeout, never throws offline). Defaults to false.',
+          },
+        },
+      },
+      execute: (args) =>
+        runTool('arcward_get_session_capabilities', async () => {
+          const rateErr = guardObserveRate('arcward_get_session_capabilities');
+          if (rateErr) return rateErr;
+          const includeHealth = args.includeHealth === true;
+          const res = await inspectWebMcpSessionCapabilities({
+            app: rt.app,
+            ...(rt.doc !== undefined ? { doc: rt.doc } : {}),
+            ...(rt.win !== undefined ? { win: rt.win } : {}),
+            liveActivity: rt.getLiveActivity ? rt.getLiveActivity() : null,
+            includeHealth,
+            ...(rt.fetchFn !== undefined ? { fetchFn: rt.fetchFn } : {}),
+          });
+          return okResult(res);
         }),
     },
   ];

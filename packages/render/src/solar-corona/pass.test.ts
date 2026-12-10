@@ -3,7 +3,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   computeSolarCoronaWeights,
   createSolarCoronaPackScratch,
@@ -11,10 +11,12 @@ import {
   SOLAR_CORONA_FLAG,
   SOLAR_CORONA_HDR_CAP,
   SOLAR_CORONA_PASS_ORDER,
+  SOLAR_CORONA_UNIFORM_BYTES,
   SOLAR_CORONA_UNIFORM_FLOATS,
   type SolarCoronaPackResult,
   type SolarCoronaViewInput,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createSolarCoronaPass, {
   buildSolarCoronaShaderWgsl,
   flag,
@@ -211,7 +213,7 @@ describe('SolarCoronaPass', () => {
     expect(SOLAR_CORONA_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 63);
     expect(SOLAR_CORONA_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'solar-corona', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'solar-corona')).toBe(false);
     expect(
       enabledPasses(all, new Set([SOLAR_CORONA_FLAG])).some((p) => p.id === 'solar-corona'),
@@ -246,6 +248,7 @@ describe('SolarCoronaPass', () => {
       expect(earlyOutIdx).toBeGreaterThan(-1);
       expect(depthLoadIdx).toBeGreaterThan(earlyOutIdx);
       expect(fsBody).toContain('sceneDepth > 1e-6');
+      expect(src).toContain('fn clampSolarCoronaHdr(');
 
       const re = /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g;
       let match: RegExpExecArray | null = re.exec(src);
@@ -524,5 +527,124 @@ describe('SolarCoronaPass', () => {
     await pending;
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(destroyedBuffers.length).toBeGreaterThanOrEqual(1);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+  });
+
+  it('wraps huge ts0 & timeS safely, guards non-callable beginRenderPass before writeBuffer, coalesces without standalone views, deduplicates steady-state reducedMotion uploads (0 bytes), and falls back from f16 compile failure to f32', async () => {
+    const scratch = createSolarCoronaPackScratch();
+    const out = makePackOut();
+    const uniforms = new Float32Array(SOLAR_CORONA_UNIFORM_FLOATS);
+    const sunDir: readonly [number, number, number] = [Math.cos(0.35), 0, Math.sin(0.35)];
+
+    // Huge ts0 + large timeS + missing star field pack cleanly and wrap animTimeS into [0, 3600)
+    const missingStarRing = {
+      ...makeOpenRing(),
+      star: undefined,
+    } as unknown as RingSpec;
+    packSolarCoronaUniformsInto(
+      uniforms,
+      missingStarRing,
+      makeView({ ts0: 1e12, yaw: 0, pitch: 0.35 }),
+      1920,
+      1080,
+      1_000_012.5,
+      true,
+      false,
+      scratch,
+      { sunDir, sunVisible: 0.08 },
+      out,
+    );
+    expect(out.skip).toBe(false);
+    expect(uniforms[11]).toBeGreaterThanOrEqual(0);
+    expect(uniforms[11]).toBeLessThan(3_600);
+    for (let i = 0; i < SOLAR_CORONA_UNIFORM_FLOATS; i++) {
+      expect(Number.isFinite(uniforms[i])).toBe(true);
+    }
+
+    // Non-finite override sunDir falls back safely to unit horizon vector (night skip, no NaN)
+    packSolarCoronaUniformsInto(
+      uniforms,
+      makeOpenRing(),
+      makeView({ ts0: 1e12 }),
+      1920,
+      1080,
+      10,
+      true,
+      false,
+      scratch,
+      { sunDir: [Number.NaN, Number.POSITIVE_INFINITY, Number.NaN], sunVisible: 0.08 },
+      out,
+    );
+    expect(out.skip).toBe(true);
+    expect(Number.isFinite(out.sunElevRad)).toBe(true);
+
+    // Pre-writeBuffer guard on non-callable standalone beginRenderPass + coalescing without standalone views + 0-byte reducedMotion dedup
+    const { device, writes } = makeFakeDevice({ f16: true });
+    const pass = new SolarCoronaPass({ reducedMotion: true });
+    await pass.init(device, makeOpenRing());
+    expect(pass.usedF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    pass.setDebugOverride({ sunDir, sunVisible: 0.08 });
+
+    const badStandalone = makeFakeContext({ sharedMode: 'none', timeS: 10 });
+    pass.encode({
+      ...badStandalone.ctx,
+      encoder: {} as unknown as GPUCommandEncoder,
+    });
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(writes.length).toBe(0);
+
+    const sharedBase = makeFakeContext({ sharedMode: 'readonly-depth', timeS: 10 });
+    const coalescedOnlyCtx = {
+      ...sharedBase.ctx,
+      colorView: undefined,
+      encoder: undefined,
+    } as unknown as FrameContext;
+
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(SOLAR_CORONA_UNIFORM_BYTES);
+    expect(writes.length).toBe(1);
+
+    // Advancing timeS under reducedMotion skips writeBuffer completely (0 bytes)
+    pass.encode({ ...coalescedOnlyCtx, timeS: 900 });
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writes.length).toBe(1);
+
+    // Turning reducedMotion off resumes animation and uploads once
+    pass.setReducedMotion(false);
+    pass.encode({ ...coalescedOnlyCtx, timeS: 900 });
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(SOLAR_CORONA_UNIFORM_BYTES);
+    expect(writes.length).toBe(2);
+    pass.destroy();
+
+    // f16 compile failure falls back cleanly to f32
+    let f16Failed = false;
+    const fb = makeFakeDevice({ f16: true });
+    const origMod = fb.device.createShaderModule;
+    fb.device.createShaderModule = vi.fn((desc: GPUShaderModuleDescriptor) => {
+      if (desc.label === 'solar-corona-f16') {
+        f16Failed = true;
+        throw new Error('simulated f16 compile error');
+      }
+      return origMod(desc);
+    });
+
+    const fbPass = new SolarCoronaPass();
+    await fbPass.init(fb.device, makeOpenRing());
+    expect(f16Failed).toBe(true);
+    expect(fbPass.usedF16).toBe(false);
+    expect(fbPass.lastUsedF16).toBe(false);
+    fbPass.setDebugOverride({ sunDir, sunVisible: 0.08 });
+    fbPass.encode(coalescedOnlyCtx);
+    expect(fbPass.lastDrawCalls).toBe(1);
+    fbPass.destroy();
+    expect(fbPass.lastUsedF16).toBe(false);
+    expect(fbPass.lastUploadedBytes).toBe(0);
   });
 });

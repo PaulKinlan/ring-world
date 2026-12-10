@@ -25,6 +25,7 @@ let emulating = false;
 
 beforeEach(() => setTelemetry(false));
 afterEach(async () => {
+  await sk?.stopAsync?.();
   sk?.stop();
   sk = undefined;
   document.body.replaceChildren();
@@ -354,11 +355,15 @@ function overlayLayout(): Record<string, string> {
     }
     const r = el.getBoundingClientRect();
     const q = (v: number) => Math.round(v / 4) * 4;
-    // The perf HUD grows with what it has measured so far; its place is what counts.
+    // The perf HUD grows downward with what it has measured so far; audio-captions grows upward
+    // from its fixed bottom anchor as async soundscape/audio-director caption pills arrive.
+    // Their anchor position (plus fixed width for audio-captions) is what counts for layout parity.
     out[name] =
       name === 'perf-hud'
         ? `${q(r.left)},${q(r.top)}`
-        : `${q(r.left)},${q(r.top)} ${q(r.width)}x${q(r.height)}`;
+        : name === 'audio-captions'
+          ? `${q(r.left)},${q(r.bottom)} ${q(r.width)}`
+          : `${q(r.left)},${q(r.top)} ${q(r.width)}x${q(r.height)}`;
   }
   return out;
 }
@@ -368,8 +373,9 @@ async function canPresent(): Promise<boolean> {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) return false;
   const device = await adapter.requestDevice();
+  let ctx: GPUCanvasContext | null = null;
   try {
-    const ctx = new OffscreenCanvas(4, 4).getContext('webgpu') as GPUCanvasContext;
+    ctx = new OffscreenCanvas(4, 4).getContext('webgpu') as GPUCanvasContext;
     ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
     const enc = device.createCommandEncoder();
     enc
@@ -385,6 +391,11 @@ async function canPresent(): Promise<boolean> {
   } catch {
     return false;
   } finally {
+    try {
+      ctx?.unconfigure();
+    } catch {
+      // Ignore unconfigure errors if context creation or configure failed.
+    }
     device.destroy();
   }
 }
@@ -407,6 +418,7 @@ async function laptopPage(search: string) {
   const box = p.canvas.getBoundingClientRect();
   const size = `${box.width}x${box.height}`;
   const out = { layout, phone, startStep, drew: frame > 0, size };
+  await sk?.stopAsync?.();
   sk?.stop();
   sk = undefined;
   document.body.replaceChildren();

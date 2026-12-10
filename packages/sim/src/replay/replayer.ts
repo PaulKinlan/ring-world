@@ -8,6 +8,7 @@ import {
   type CrashReplayResult,
   type CrashReplayTick,
   type CrashReplayTrace,
+  MAX_REPLAY_BUFFER_CAPACITY,
   REPLAY_LOOK_QUANT,
   REPLAY_MOVE_QUANT,
   REPLAY_WHEEL_QUANT,
@@ -36,17 +37,47 @@ export function replayCrashTrace(
   systemsFactory: SystemsFactory,
   options?: ReplayCrashTraceOptions | null,
 ): CrashReplayResult {
-  if (!trace || typeof trace !== 'object' || !trace.anchor || !trace.anchor.spec) {
+  if (
+    !trace ||
+    typeof trace !== 'object' ||
+    Array.isArray(trace) ||
+    !trace.anchor ||
+    typeof trace.anchor !== 'object' ||
+    Array.isArray(trace.anchor) ||
+    !trace.anchor.spec ||
+    typeof trace.anchor.spec !== 'object' ||
+    Array.isArray(trace.anchor.spec)
+  ) {
     throw new TypeError('replayCrashTrace requires a valid CrashReplayTrace with anchor.spec');
+  }
+  const spec = trace.anchor.spec;
+  if (
+    !Number.isFinite(spec.radiusM) ||
+    !(spec.radiusM > 0) ||
+    !Number.isFinite(spec.widthM) ||
+    !(spec.widthM > 0) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    !(spec.circumferenceM > 0)
+  ) {
+    throw new RangeError(
+      'replayCrashTrace requires positive finite anchor.spec radiusM, widthM, and circumferenceM',
+    );
   }
   if (typeof systemsFactory !== 'function') {
     throw new TypeError('replayCrashTrace requires a systemsFactory function');
   }
-  const safeOptions = options ?? {};
+  const safeOptions: ReplayCrashTraceOptions =
+    options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const { anchor } = trace;
   const ticks = Array.isArray(trace.ticks) ? trace.ticks : [];
+  if (ticks.length > MAX_REPLAY_BUFFER_CAPACITY) {
+    throw new RangeError(
+      `replayCrashTrace tick count (${ticks.length}) exceeds limit (${MAX_REPLAY_BUFFER_CAPACITY})`,
+    );
+  }
   const world = createWorld(safeOptions.flags ?? []);
-  const systems = systemsFactory();
+  const rawSystems = systemsFactory();
+  const systems = Array.isArray(rawSystems) ? rawSystems : [];
 
   const spawn = anchor.spawn;
   const look = anchor.look;
@@ -87,7 +118,9 @@ export function replayCrashTrace(
   copyInput(input, world.input.cur);
   copyInput(input, world.input.prev);
 
-  safeOptions.onWorldInit?.(world);
+  if (typeof safeOptions.onWorldInit === 'function') {
+    safeOptions.onWorldInit(world);
+  }
 
   let ticksReplayed = 0;
   for (let i = 0; i < ticks.length; i++) {
@@ -116,7 +149,8 @@ export function replayCrashTrace(
     input.flyTogglePresses = (input.flyTogglePresses + clampPressDelta(t.dFlyTogglePresses)) >>> 0;
     input.surveyPresses = (input.surveyPresses + clampPressDelta(t.dSurveyPresses)) >>> 0;
 
-    const dtS = t.dtS !== undefined && Number.isFinite(t.dtS) && t.dtS > 0 ? t.dtS : TICK_S;
+    const dtS =
+      t.dtS !== undefined && Number.isFinite(t.dtS) && t.dtS > 0 ? Math.min(10, t.dtS) : TICK_S;
     stepWorld(world, systems, input, consumed, dtS);
   }
 

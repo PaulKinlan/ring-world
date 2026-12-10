@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { THERMALS_CSS } from './panel.ts';
 import {
   formatAloftSubline,
   formatLiftReadout,
@@ -203,6 +204,30 @@ describe('ring-thermals variometer formatting & sanitization (#173)', () => {
     expect(formatLiftReadout(-0.05).text).toBe('-0.1 m/s ↓');
     expect(formatAloftSubline(null as never)).toBe('');
     expect(formatAloftSubline(undefined as never)).toBe('');
+    expect(formatAloftSubline([] as never)).toBe('');
+    expect(
+      formatAloftSubline(Object.create({ gliding: true, airspeedMps: 25, effectiveG: 1 }) as never),
+    ).toBe('');
+    expect(
+      formatAloftSubline({
+        active: true,
+        liftMps: 1,
+        source: 'spire',
+        gliding: true,
+        airspeedMps: Number.NaN,
+        effectiveG: Number.POSITIVE_INFINITY,
+      }),
+    ).toBe('Gliding');
     expect(formatThermalSourceLabel(undefined as never)).toBe('Calm Air');
+
+    expect(THERMALS_CSS).not.toContain('!important');
+    expect(THERMALS_CSS).toContain('html.aw-clean .aw-panel.aw-p-thermals');
+    expect(THERMALS_CSS).toContain('body.aw-clean .aw-panel.aw-p-thermals');
+    expect(THERMALS_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-thermals');
+    expect(THERMALS_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-thermals');
+    expect(THERMALS_CSS).toContain('.aw-clean .aw-panel.aw-p-thermals');
+    const fcBlock = THERMALS_CSS.slice(THERMALS_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('forced-color-adjust: none');
   });
 });

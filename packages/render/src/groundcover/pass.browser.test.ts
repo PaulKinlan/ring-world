@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
 import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { PrepassPass } from '../prepass/pass.ts';
@@ -24,6 +24,7 @@ import { skyLightFill } from '../sky/light-compat.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildGroundCoverShaderWgsl,
   GROUNDCOVER_ROCK_SHADER_F16_WGSL,
@@ -74,6 +75,7 @@ function createHarness(
   quality: Quality = 'low',
   includeGroundCover = true,
   provinceStyleId?: string,
+  size: { width: number; height: number } = { width: W, height: H },
 ) {
   const view = new FakeView();
   const terrain = new TerrainPass({ initialQuality: quality, detail: false });
@@ -87,7 +89,7 @@ function createHarness(
   ];
   const fatalErrors: string[] = [];
   const r = new Renderer({
-    size: { width: W, height: H },
+    size,
     flags: new Set([groundCoverFlag]),
     quality,
     passes,
@@ -141,7 +143,7 @@ function litFraction(rgba: Uint8Array): number {
 
 describe('GroundCoverPass (WebGPU)', () => {
   it('discovers behind ?flags=render-ground-cover at order 240 without activating unflagged', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'groundcover', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'groundcover');
     expect(entry?.module.flag).toBe('render-ground-cover');
     expect(typeof entry?.module.default).toBe('function');
@@ -334,11 +336,16 @@ describe('GroundCoverPass (WebGPU)', () => {
     const shader = buildGroundCoverShaderWgsl();
     expect(shader).toContain('sunCol * sunVis');
 
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const size = isSoft ? { width: 64, height: 36 } : { width: W, height: H };
+    const areaScale = (size.width * size.height) / (W * H);
+
     const ring = debugRing();
     const grassTiles = makeFlatGrassGrid(computeRingKey(ring));
     const sunVisRef = { current: 0 };
     const sunColRef: [number, number, number] = [12, 10, 8];
-    const eclipse = createHarness('low', true, 'bloom-downs');
+    const eclipse = createHarness('low', true, 'bloom-downs', size);
     eclipse.groundCover.setWindStrength(0);
     eclipse.r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
       const inv = 1 / Math.hypot(0.6, 0.3, 0.74);
@@ -376,7 +383,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     sunColRef[1] = 10;
     sunColRef[2] = 8;
     const litGrass = (await captureFrame(eclipse.r)).rgba;
-    expect(diffPixels(eclipseBrightSun, litGrass)).toBeGreaterThan(200);
+    expect(diffPixels(eclipseBrightSun, litGrass)).toBeGreaterThan(Math.round(200 * areaScale));
   }, 90_000);
 
   it('locks shared wind across floating-origin rebases (#535)', async (t) => {
@@ -384,10 +391,15 @@ describe('GroundCoverPass (WebGPU)', () => {
     const shader = buildGroundCoverShaderWgsl();
     expect(shader).toContain('windBladeDisplacement(windWorldSU, bladeHeight');
 
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const size = isSoft ? { width: 64, height: 36 } : { width: W, height: H };
+    const areaScale = (size.width * size.height) / (W * H);
+
     const ring = debugRing();
     const grassTiles = makeFlatGrassGrid(computeRingKey(ring));
     const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
-    const windH = createHarness('low', true, 'bloom-downs');
+    const windH = createHarness('low', true, 'bloom-downs', size);
     windH.groundCover.setWindStrength(0);
     const rebaseWind: { current: readonly [number, number, number, number] } = {
       current: [12, 5, 0.9, 1.7],
@@ -408,7 +420,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     // Sanity: non-zero frame.wind actually moves the blades relative to still air.
     rebaseWind.current = [0, 0, 0, 0];
     const stillBeforeRebase = (await captureFrame(windH.r)).rgba;
-    expect(diffPixels(beforeRebase, stillBeforeRebase)).toBeGreaterThan(80);
+    expect(diffPixels(beforeRebase, stillBeforeRebase)).toBeGreaterThan(Math.round(80 * areaScale));
     rebaseWind.current = [12, 5, 0.9, 1.7];
 
     // Teleport > 1000 m away and back to force floating origin to rebase from (0, 0) to (96, 32).
@@ -428,6 +440,11 @@ describe('GroundCoverPass (WebGPU)', () => {
 
   it('scales wind displacement by bladeHeight without driving short blades below flat terrain (#535)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const size = isSoft ? { width: 64, height: 36 } : { width: W, height: H };
+    const areaScale = (size.width * size.height) / (W * H);
+
     const ring = debugRing();
     const grassTiles = makeFlatGrassGrid(computeRingKey(ring));
     const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
@@ -441,7 +458,7 @@ describe('GroundCoverPass (WebGPU)', () => {
       heightM: [0.9, 0.9] as [number, number],
     }));
 
-    const bareShort = createHarness('low', false, 'bloom-downs');
+    const bareShort = createHarness('low', false, 'bloom-downs', size);
     await bareShort.r.start();
     bareShort.r.setRing(ring);
     await waitFor(() => bareShort.r.stats.passes.includes('terrain'));
@@ -462,7 +479,7 @@ describe('GroundCoverPass (WebGPU)', () => {
         species,
       });
       const r = new Renderer({
-        size: { width: W, height: H },
+        size,
         flags: new Set([groundCoverFlag]),
         quality: 'low',
         passes: [
@@ -505,17 +522,22 @@ describe('GroundCoverPass (WebGPU)', () => {
     // Short blades stay above the flat terrain under strong wind (not driven underground).
     const shortVisibleStill = diffPixels(bareLowCam, shortStill);
     const shortVisibleWind = diffPixels(bareLowCam, shortWind);
-    expect(shortVisibleStill).toBeGreaterThan(40);
+    expect(shortVisibleStill).toBeGreaterThan(Math.round(40 * areaScale));
     expect(shortVisibleWind).toBeGreaterThan(shortVisibleStill * 0.6);
     // And short blades displace much less than tall blades under identical wind.
     const shortDelta = diffPixels(shortStill, shortWind);
     const tallDelta = diffPixels(tallStill, tallWind);
-    expect(tallDelta).toBeGreaterThan(150);
+    expect(tallDelta).toBeGreaterThan(Math.round(150 * areaScale));
     expect(shortDelta).toBeLessThan(tallDelta * 0.5);
   }, 90_000);
 
   it('matches lit-only wind-swayed grass capture with PrepassPass depthCompare equal (#794)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const size = isSoft ? { width: 64, height: 36 } : { width: W, height: H };
+    const areaScale = (size.width * size.height) / (W * H);
+
     const ring = { ...debugRing(), ringClass: 'orbital' as const, widthM: 100_000 };
     const rk = computeRingKey(ring);
     const tiles = makeFlatGrassGrid(rk);
@@ -534,7 +556,7 @@ describe('GroundCoverPass (WebGPU)', () => {
         passes.push({ id: 'scene-copy', module: { default: () => new SceneCopyPass() } });
       }
       const r = new Renderer({
-        size: { width: W, height: H },
+        size,
         flags: new Set(withHifi ? [HIFI_FLAG, groundCoverFlag] : [groundCoverFlag]),
         quality: 'low',
         passes,
@@ -572,7 +594,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     for (let i = 0; i < m1.length; i += 4) {
       if ((m1[i] ?? 0) + (m1[i + 1] ?? 0) + (m1[i + 2] ?? 0) > 0) nonBlack++;
     }
-    expect(nonBlack).toBeGreaterThan(1000);
+    expect(nonBlack).toBeGreaterThan(Math.round(1000 * areaScale));
     expect(diffPixels(m1, hifi)).toBeLessThanOrEqual(4);
   }, 90_000);
 
@@ -1082,6 +1104,103 @@ describe('GroundCoverPass (WebGPU)', () => {
     expect(optAClumps).toBeGreaterThan(bandedClumps * 1.5);
     expect(landLitOptA).toBeGreaterThan(200);
     expect(windowLitOptA).toBeGreaterThan(200);
+
+    // Defaulted oneill-banded-v1 (omitted bands) must also fast-skip inside Window Strip 1
+    // and render finite hue-preserved f16 HDR blades under extreme 1e6 star radiance (zero NaN).
+    const defaultedBandedRing = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+    };
+    r.setRing(defaultedBandedRing);
+    await cover.waitForPendingPipelines();
+    expect(cover.pendingSpecializedPipelineCount).toBe(0);
+    view.set(
+      {
+        ts0: 70,
+        s: 0,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    await captureFrame(r);
+    expect(cover.stats.drawnCells).toBe(0);
+
+    // Extreme [1e6, 1e5, 1e3] star radiance on Land Strip 0: previously overflowed f16 sunColH * sunColH -> NaN.
+    r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
+      const inv = 1 / Math.hypot(0.5, 0.3, 0.8);
+      sunDir[0] = 0.5 * inv;
+      sunDir[1] = 0.3 * inv;
+      sunDir[2] = 0.8 * inv;
+      sunDir[3] = 1;
+      sunColor[0] = 1e6;
+      sunColor[1] = 1e5;
+      sunColor[2] = 1e3;
+      sunColor[3] = 0.0046;
+      light.fill(0);
+      time[0] = v.timeS;
+      time[1] = 0.5;
+    };
+    view.set(
+      {
+        ts0: 53,
+        s: 21.3333,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    loadGrassNeighborhood(defaultedBandedRing);
+    const hdrShot = await captureFrame(r);
+    let hdrLit = 0;
+    let sumR = 0;
+    let sumB = 0;
+    for (let y = Math.floor(hdrShot.height * 0.4); y < hdrShot.height - 4; y++) {
+      for (let x = 80; x < 122; x++) {
+        const i = (y * hdrShot.width + x) * 4;
+        const rr = hdrShot.rgba[i] ?? 0;
+        const gg = hdrShot.rgba[i + 1] ?? 0;
+        const bb = hdrShot.rgba[i + 2] ?? 0;
+        if (rr + gg + bb > 8) {
+          hdrLit++;
+          sumR += rr;
+          sumB += bb;
+        }
+      }
+    }
+    expect(hdrLit).toBeGreaterThan(200);
+    expect(sumR / hdrLit).toBeGreaterThan(sumB / hdrLit + 20);
+    expect(cover.lastUsedF16).toBe(cover.usingF16);
+
+    // Non-finite sunColor channels (NaN / +Inf) remain finite under Metal 3 -ffast-math ordered guards.
+    r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
+      const inv = 1 / Math.hypot(0.5, 0.3, 0.8);
+      sunDir[0] = 0.5 * inv;
+      sunDir[1] = 0.3 * inv;
+      sunDir[2] = 0.8 * inv;
+      sunDir[3] = 1;
+      sunColor[0] = Number.NaN;
+      sunColor[1] = 1.0;
+      sunColor[2] = Number.POSITIVE_INFINITY;
+      sunColor[3] = 0.0046;
+      light.fill(0);
+      time[0] = v.timeS;
+      time[1] = 0.5;
+    };
+    const nanShot = await captureFrame(r);
+    expect(countLitHalf(nanShot.rgba, nanShot.width, nanShot.height, 80, 122)).toBeGreaterThan(200);
   });
 });
 

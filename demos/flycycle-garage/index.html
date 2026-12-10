@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arcward · Flycycle &amp; Craft Boost-Envelope Garage</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    background: #0a0f18;
+    color: #eef3f8;
+  }
+  .garage-shell {
+    max-width: 68rem;
+    margin: 0 auto;
+    padding: 1.5rem 1.25rem 3rem;
+    display: grid;
+    gap: 1rem;
+  }
+  .garage-panel {
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 12px;
+    background: rgba(16, 24, 38, 0.92);
+    padding: 1rem 1.2rem;
+    display: grid;
+    gap: 0.75rem;
+  }
+  .garage-title {
+    margin: 0;
+    font-size: 1.35rem;
+    color: #7dd3fc;
+  }
+  .garage-subtitle {
+    margin: 0;
+    font-size: 1rem;
+    color: #bae6fd;
+  }
+  .garage-sub {
+    margin: 0.3rem 0 0;
+    color: #b7c5d4;
+    font-size: 0.9rem;
+  }
+  .garage-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .garage-btn {
+    appearance: none;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.08);
+    color: inherit;
+    font: inherit;
+    padding: 0.35rem 0.75rem;
+    cursor: pointer;
+  }
+  .garage-btn[aria-pressed='true'] {
+    background: #38bdf8;
+    color: #08101c;
+    border-color: #38bdf8;
+    font-weight: 700;
+  }
+  .garage-btn:focus-visible,
+  .garage-slider:focus-visible {
+    outline: 2px solid #7dd3fc;
+    outline-offset: 2px;
+  }
+  .garage-slider {
+    accent-color: #38bdf8;
+  }
+  .garage-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    background: rgba(6, 10, 18, 0.8);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 8px;
+  }
+  .garage-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    gap: 0.65rem;
+  }
+  .garage-card {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    padding: 0.6rem 0.75rem;
+    display: grid;
+    gap: 0.2rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .garage-k {
+    font-size: 0.78rem;
+    color: #94a3b8;
+  }
+  .garage-v {
+    font-size: 0.95rem;
+    color: #f8fafc;
+  }
+  .garage-status {
+    margin: 0;
+    font-size: 0.85rem;
+    color: #cbd5e1;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .garage-btn,
+    .garage-panel {
+      transition: none;
+      animation: none;
+    }
+  }
+  @media (forced-colors: active) {
+    .garage-panel,
+    .garage-card,
+    .garage-svg {
+      background: Canvas;
+      color: CanvasText;
+      border-color: CanvasText;
+    }
+    .garage-btn {
+      background: ButtonFace;
+      color: ButtonText;
+      border-color: ButtonText;
+    }
+    .garage-btn[aria-pressed='true'],
+    .garage-btn:focus-visible,
+    .garage-slider:focus-visible {
+      outline: 2px solid Highlight;
+    }
+  }
+</style>
+</head>
+<body>
+<main id="app" class="garage-shell"></main>
+<script type="module" src="./main.ts"></script>
+</body>
+</html>

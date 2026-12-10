@@ -16,12 +16,17 @@ import {
   describeOptionBBands,
   describeWorldPreset,
   detectWebMcpStatus,
+  extractSafeWorldCoordinateTail,
+  fetchMcpConnectHealth,
+  isKnownBuiltInWorldGenerator,
   isSafeRelativeNavigationUrl,
   MCP_CONNECT_HOTKEY_CODE,
   MCP_PROMPT_DIRECTORY,
   MCP_RESOURCE_DIRECTORY,
+  parseMcpConnectHealth,
   REMOTE_MCP_TOOL_NAMES,
   SAFE_AGENT_GUARDRAILS,
+  sanitizeOrigin,
   shouldToggleMcpConnectKey,
   WEBMCP_TOOL_NAMES,
 } from './model.ts';
@@ -136,7 +141,7 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(available.flagEnabled).toBe(true);
     expect(available.inSharedWorld).toBe(true);
     expect(available.tools).toEqual(WEBMCP_TOOL_NAMES);
-    expect(WEBMCP_TOOL_NAMES.length).toBe(20);
+    expect(WEBMCP_TOOL_NAMES.length).toBe(21);
     expect(available.tools).toContain('arcward_observe_surroundings');
     expect(available.tools).toContain('arcward_capture_view');
     expect(available.tools).toContain('arcward_list_world_generators');
@@ -542,5 +547,264 @@ describe('mcp-connect Alt+Shift+N hotkey guard, CSS compliance & headless lifecy
     expect(MCP_CONNECT_CSS).toContain('body.aw-clean button.aw-mcpc-trigger');
     expect(MCP_CONNECT_CSS).toContain('color: GrayText;');
     expect(MCP_CONNECT_CSS).toContain('color: CanvasText;');
+  });
+
+  it('v8 covers 26/26 built-in WASM generators, signed-coordinate /w/ URLs, strict /health parsing, lazy zero-network-at-boot health load, and WebMCP v10 tool parity', async () => {
+    // 1. 26/26 built-in WASM generators (Object.hasOwn prototype-safe + 27+ custom fallback).
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(26);
+    for (const g of liveGens) {
+      expect(isKnownBuiltInWorldGenerator(g.id)).toBe(true);
+    }
+    expect(isKnownBuiltInWorldGenerator('bioluminescent-fjords-v1')).toBe(true);
+    expect(isKnownBuiltInWorldGenerator('redwood-calderas-v1')).toBe(true);
+    expect(isKnownBuiltInWorldGenerator('custom-world-27-v1')).toBe(false);
+    expect(isKnownBuiltInWorldGenerator('toString')).toBe(false);
+    expect(isKnownBuiltInWorldGenerator('__proto__')).toBe(false);
+    expect(WEBMCP_TOOL_NAMES).toContain('arcward_get_session_capabilities');
+
+    // 2. Signed-coordinate `/w/<ring>/<sector>/<x>,<y>` preservation (incl. negative x & x,y) + traversal/`--` rejection.
+    expect(extractSafeWorldCoordinateTail('/r/delvor-furraszen/ba-bil/-2.5,1')).toBe(
+      '/ba-bil/-2.5,1',
+    );
+    expect(extractSafeWorldCoordinateTail('/w/kulnon-berosrus/ba-bil/-127.501,-11.763')).toBe(
+      '/ba-bil/-127.501,-11.763',
+    );
+    expect(extractSafeWorldCoordinateTail('/r/amber-hollow/../admin')).toBe('');
+    expect(extractSafeWorldCoordinateTail('/r/amber-hollow/--flag-inject')).toBe('');
+
+    const sharedSigned = buildSharedWorldRelativeUrl({
+      ringName: 'delvor-furraszen',
+      pathname: '/r/delvor-furraszen/ba-bil/-2.5,1',
+      search: '?gen=bioluminescent-fjords-v1&t=0.38',
+      enableWebMcpSuite: true,
+    });
+    expect(sharedSigned).toMatch(
+      /^\/w\/delvor-furraszen\/ba-bil\/-2\.5,1\?gen=bioluminescent-fjords-v1&t=0\.38&flags=/,
+    );
+
+    // 3. Strict hosted `GET /health` parser + non-throwing offline fallback + Explorer prompt build metadata.
+    const parsedHealth = parseMcpConnectHealth({
+      ok: true,
+      status: 'ok',
+      env: 'prod',
+      commit: 'ecdebb60b86525779050b9d293c031ca3094b61f',
+      shortCommit: 'ecdebb60',
+      commitUrl:
+        'https://github.com/PaulKinlan/ring-world/commit/ecdebb60b86525779050b9d293c031ca3094b61f',
+      branch: 'main',
+      builtAt: '2026-12-10T04:42:00Z',
+    });
+    expect(parsedHealth?.shortCommit).toBe('ecdebb60');
+    expect(
+      parseMcpConnectHealth({ ok: true, status: 'ok', commitUrl: 'javascript:alert(1)' })
+        ?.commitUrl,
+    ).toBeNull();
+    expect(parseMcpConnectHealth({ ok: 'bad' })).toBeNull();
+
+    const offline = await fetchMcpConnectHealth({
+      origin: 'https://arcward.app',
+      fetchFn: (async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch,
+    });
+    expect(offline).toBeNull();
+
+    const promptWithHealth = buildExplorerPrompt({
+      origin: 'https://arcward.app',
+      ringName: 'delvor-furraszen',
+      worldSummary: 'Open Ringworld (tuned)',
+      sharedRelativeUrl: sharedSigned,
+      worldGeneratorCount: 26,
+      hostedHealth: parsedHealth,
+    });
+    expect(promptWithHealth).toContain('26 world generators · WASM');
+    expect(promptWithHealth).toContain(
+      'Hosted Build: ecdebb60 · prod (https://arcward.app/health)',
+    );
+    expect(promptWithHealth).toContain('arcward_get_session_capabilities');
+
+    // 4. Controller stays 100% network-free at attach time and fetches `/health` lazily ONLY on `open()`.
+    let fetchCalls = 0;
+    const mockFetch = (async () => {
+      fetchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          status: 'ok',
+          env: 'prod',
+          commit: 'ecdebb60b86525779050b9d293c031ca3094b61f',
+          shortCommit: 'ecdebb60',
+          branch: 'main',
+          builtAt: '2026-12-10T04:42:00Z',
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    const app = {
+      spec: {
+        name: 'delvor-furraszen',
+        ringClass: 'tuned',
+        ends: 'rim',
+        bands: 1,
+        generator: 'bioluminescent-fjords-v1',
+      } as RingSpec,
+      flags: ['mcp-connect', 'webmcp'],
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 120, u: 0, h: 15 },
+        look: [0, 0] as const,
+      }),
+    } as unknown as App;
+
+    const handle = attachMcpConnect(app, {
+      win: {
+        location: {
+          origin: 'https://arcward.app',
+          protocol: 'https:',
+          pathname: '/r/delvor-furraszen/ba-bil/-2.5,1',
+          search: '?gen=bioluminescent-fjords-v1',
+          hash: '',
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      } as unknown as Window & typeof globalThis,
+      fetchFn: mockFetch,
+    });
+    expect(fetchCalls).toBe(0);
+    expect(handle.getHostedHealth()).toBeNull();
+    expect(handle.getSharedWorldUrl()).toContain('/w/delvor-furraszen/ba-bil/-2.5,1?');
+
+    handle.open();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchCalls).toBe(1);
+    expect(handle.getHostedHealth()?.shortCommit).toBe('ecdebb60');
+    expect(handle.getExplorerPrompt()).toContain('Hosted Build: ecdebb60 · prod');
+    handle.stop();
+  });
+
+  it('hardens Option B NaN bands, health prototype/control-char safety, relative URL backslashes, extreme prompt coords & nullish guards (v5)', async () => {
+    // 1. Non-finite bands (NaN/Infinity) on ends:'caps' + oneill-banded-v1 defaults cleanly to 3L+3W.
+    const nanOptionB = describeOptionBBands({
+      ends: 'caps',
+      bands: Number.NaN,
+      generator: ' ONEILL-BANDED-V1 ',
+    });
+    expect(nanOptionB.isOptionB).toBe(true);
+    expect(nanOptionB.bandPairs).toBe(3);
+    expect(nanOptionB.totalStrips).toBe(6);
+
+    // 2. parseMcpConnectHealth rejects prototype-inherited ok/status and strips C0/DEL control bytes.
+    expect(parseMcpConnectHealth(Object.create({ ok: true, status: 'ok' }))).toBeNull();
+    const cleaned = parseMcpConnectHealth({
+      ok: true,
+      status: 'ok',
+      env: 'prod\n- Injected: evil',
+      branch: 'main\u001b[31m',
+      shortCommit: 'ecdebb60',
+    });
+    expect(cleaned?.env).toBe('prod - Injected: evil');
+    expect(cleaned?.env).not.toContain('\n');
+    expect(
+      Array.from(cleaned?.branch ?? '').some((ch) => {
+        const code = ch.charCodeAt(0);
+        return code < 0x20 || code === 0x7f;
+      }),
+    ).toBe(false);
+
+    // 3. Relative URL safety blocks non-strings, backslashes, and control chars; hash strips CR/LF.
+    expect(isSafeRelativeNavigationUrl(null as unknown as string)).toBe(false);
+    expect(isSafeRelativeNavigationUrl('/\\evil.example')).toBe(false);
+    expect(isSafeRelativeNavigationUrl('/w/amber\n-reach')).toBe(false);
+    expect(
+      buildSharedWorldRelativeUrl({ ringName: 'amber-reach', hash: '#look=1\n2' }),
+    ).not.toContain('\n');
+
+    // 4. Extreme ts0 / non-finite pos never emits s = NaN m or Infinity into AI Explorer prompt.
+    const prompt = buildExplorerPrompt({
+      origin: 'https://arcward.app',
+      ringName: 'amber-reach',
+      worldSummary: 'Open Ringworld',
+      sharedRelativeUrl: '/w/amber-reach',
+      pos: { ts0: 1e308, s: 10, u: Number.NaN, h: Number.POSITIVE_INFINITY },
+    });
+    expect(prompt).toContain('Rendezvous Coordinates: s = 0 m, u = 0 m, h = 12 m');
+    expect(prompt).not.toContain('NaN');
+    expect(prompt).not.toContain('Infinity');
+
+    // 5. buildMcpServerConfigJson guards non-string/overlong agentId; nullish key & non-array flags safe.
+    const cfg = JSON.parse(
+      buildMcpServerConfigJson('https://arcward.app', `agent:a:${'x'.repeat(80)}`),
+    ) as { mcpServers: { arcward: { headers: Record<string, string> } } };
+    expect(cfg.mcpServers.arcward.headers['X-Arcward-Agent-Id']).toBe('agent:claude:explorer');
+    expect(shouldToggleMcpConnectKey(null as unknown as never)).toBe(false);
+    expect(detectWebMcpStatus(undefined, null as unknown as string[], '/w/amber').flagEnabled).toBe(
+      false,
+    );
+
+    // 6. C1 controls rejected in URLs/health, full composedPath walk & .aw-clean guard, WeakMap ref-counted style, and error body cancel.
+    expect(isSafeRelativeNavigationUrl('/w/amber\u0085reach')).toBe(false);
+    expect(sanitizeOrigin('http://evil..com')).toBe('https://arcward.app');
+    const c1Health = parseMcpConnectHealth({ ok: true, status: 'ok', env: 'prod\u009btest' });
+    expect(c1Health?.env).toBe('prod test');
+    expect(
+      shouldToggleMcpConnectKey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 0,
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyN',
+          target: null,
+          composedPath: () =>
+            [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }] as unknown as EventTarget[],
+        },
+        null,
+      ),
+    ).toBe(false);
+    expect(
+      shouldToggleMcpConnectKey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 0,
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyN',
+          target: null,
+        },
+        {
+          querySelector: (sel: string) => (sel === '.aw-clean' ? ({} as Element) : null),
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(false);
+
+    let cancelled = false;
+    const errHealth = await fetchMcpConnectHealth({
+      origin: 'https://arcward.app',
+      fetchFn: async () =>
+        ({
+          ok: false,
+          status: 503,
+          body: {
+            cancel: async () => {
+              cancelled = true;
+            },
+          },
+        }) as unknown as Response,
+    });
+    expect(errHealth).toBeNull();
+    expect(cancelled).toBe(true);
+    expect(MCP_CONNECT_CSS).toContain('100dvw');
   });
 });

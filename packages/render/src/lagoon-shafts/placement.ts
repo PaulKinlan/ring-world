@@ -91,6 +91,7 @@ export interface LagoonShaftsPassStats {
   lastCoalesced: boolean;
   lastSkipReason: LagoonShaftsSkipReason;
   usedF16: boolean;
+  lastUploadedBytes?: number;
 }
 
 export type LagoonShaftsHeightSampler = (ring: RingSpec, sM: number, uM: number) => number;
@@ -157,6 +158,57 @@ function seedLowBits(seed: bigint | number | undefined): number {
   return 0x3a9c74d1;
 }
 
+function normalizeZero(v: number): number {
+  return v === 0 ? 0 : v;
+}
+
+function mulModFinite(a: number, b: number, mod: number): number {
+  const aMod = floorMod(a, mod);
+  const bMod = floorMod(b, mod);
+  const direct = aMod * bMod;
+  if (Number.isFinite(direct)) {
+    return normalizeZero(floorMod(direct, mod));
+  }
+  const bInt = Math.trunc(bMod);
+  let res = normalizeZero(floorMod(aMod * (bMod - bInt), mod));
+  let cur = aMod;
+  let rem = bInt;
+  while (rem > 0) {
+    if (rem % 2 === 1) {
+      res = floorMod(res + cur, mod);
+    }
+    rem = Math.floor(rem / 2);
+    if (rem > 0) {
+      cur = floorMod(cur + cur, mod);
+    }
+  }
+  return normalizeZero(res);
+}
+
+/**
+ * Overflow-safe circumferential wrap `(ts0 * TILE_BASE_M + s) mod circumferenceM`
+ * without forming `ts0 * TILE_BASE_M` directly (stays exact even near `Number.MAX_VALUE`).
+ */
+export function wrapLagoonShaftsAbsS(ts0: number, s: number, circumferenceM: number): number {
+  const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
+  const safeS = Number.isFinite(s) ? s : 0;
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+    const raw = safeTs0 * TILE_BASE_M + safeS;
+    return Number.isFinite(raw) ? normalizeZero(raw) : 0;
+  }
+  const tsMod = mulModFinite(safeTs0, TILE_BASE_M, circumferenceM);
+  const sMod = floorMod(safeS, circumferenceM);
+  return normalizeZero(floorMod(tsMod + sMod, circumferenceM));
+}
+
+/**
+ * Number of alternating O'Neill Option B `(land + window)` strip pairs for `ring` (`0` for open
+ * rings or Option A continuous land).
+ */
+export function lagoonShaftsOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  return windowBandPairCount(ring);
+}
+
 /** Shortest signed wrap-safe circumferential delta `s - camS` on `[-C/2, +C/2)`. */
 export function wrapDeltaS(absS: number, camS: number, circumferenceM: number): number {
   if (!(circumferenceM > 0)) return absS - camS;
@@ -173,7 +225,7 @@ export function wrapDeltaS(absS: number, camS: number, circumferenceM: number): 
  * - `'standard'`: `ring-v1`, `oneill-banded-v1`, `oneill-habitat-v1`, etc.
  */
 export function lagoonShaftsBiomeMode(ring: RingSpec | null | undefined): LagoonShaftsBiomeMode {
-  const gen = ring?.generator ?? '';
+  const gen = typeof ring?.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
   if (EXCLUDED_GENERATORS.has(gen)) return 'excluded-biome';
   if (LAGOON_RICH_GENERATORS.has(gen)) return 'lagoon-rich';
   return 'standard';
@@ -190,10 +242,12 @@ export function isLagoonShaftInOneillWindow(
   absSM: number,
   halfSpanM = 0,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  const pairs = lagoonShaftsOneillBandPairCount(ring);
+  if (!ring || pairs <= 0) return false;
   const circ = ring.circumferenceM;
-  if (!Number.isFinite(circ) || circ <= 0) return false;
-  const spanNorm = Math.max(0, halfSpanM) / circ;
+  if (!Number.isFinite(circ) || circ <= 0 || !Number.isFinite(absSM)) return false;
+  const safeHalfSpan = Number.isFinite(halfSpanM) ? Math.max(0, halfSpanM) : 0;
+  const spanNorm = safeHalfSpan / circ;
   const margin = WINDOW_STRIP_MARGIN + spanNorm;
   const sNorm = floorMod(absSM, circ) / circ;
   if (isOneillWindowStrip(ring, sNorm)) return true;
@@ -215,7 +269,9 @@ export function lagoonShaftsSkipReason(
   active = true,
 ): LagoonShaftsSkipReason {
   if (!active || !ring) return 'disabled';
-  if (ring.condition === 'wrecked') return 'wrecked';
+  if (typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked') {
+    return 'wrecked';
+  }
   if (lagoonShaftsBiomeMode(ring) === 'excluded-biome') return 'excluded-biome';
   if (
     !Number.isFinite(sunElevRad) ||
@@ -625,8 +681,12 @@ function packLagoonShaftsImpl(
   const spawnChance = clamp(options?.spawnChance ?? 0.74, 0.05, 1);
 
   const circ = ring.circumferenceM;
+  if (!Number.isFinite(circ) || circ <= 0 || !Number.isFinite(camS) || !Number.isFinite(camU)) {
+    return { skipReason: 'no-shallows', visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
+  }
   const totalCellsS = Math.max(1, Math.round(circ / cellSizeM));
-  const centerCellS = floorMod(Math.floor(floorMod(camS, circ) / cellSizeM), totalCellsS);
+  const wrappedCamS = floorMod(camS, circ);
+  const centerCellS = floorMod(Math.floor(wrappedCamS / cellSizeM), totalCellsS);
   const centerCellU = Math.floor(camU / cellSizeM);
 
   const syncRes = cache.sync(

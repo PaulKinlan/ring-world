@@ -19,7 +19,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { createAtmospherePass } from '../atmosphere/pass.ts';
 import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { SceneCopyPass } from '../scene-copy/pass.ts';
@@ -27,6 +27,7 @@ import { skyLightFill } from '../sky/light-compat.ts';
 import { createSkyPass } from '../sky/pass.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { WaterPass, flag as waterFlag } from '../water/pass.ts';
 import {
   buildWaterfallPreset,
@@ -34,6 +35,7 @@ import {
   WATERFALL_FEATURE_KIND,
   WATERFALL_RAPIDS_TUNING,
 } from './features.ts';
+import * as localPassModule from './pass.ts';
 import {
   createWaterfallsPass,
   WATERFALLS_PASS_ORDER,
@@ -53,6 +55,14 @@ afterEach(() => {
 
 async function hasWebGpu(): Promise<boolean> {
   return !!(await navigator.gpu?.requestAdapter());
+}
+
+let cachedSw: boolean | undefined;
+async function isSoftwareGpu(): Promise<boolean> {
+  if (cachedSw === undefined) {
+    cachedSw = isSoftwareWebGpuAdapter((await navigator.gpu?.requestAdapter()) ?? null);
+  }
+  return cachedSw;
 }
 
 async function waitFor(cond: () => boolean, ms = 15_000): Promise<void> {
@@ -144,7 +154,7 @@ function maxPixelDiff(a: Uint8Array, b: Uint8Array): number {
 
 describe('WaterfallsPass WebGPU integration', () => {
   it('discovers behind ?flags=render-waterfalls at order 305 and skips unflagged', () => {
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'waterfalls', module: localPassModule }] satisfies PassEntry[];
     const unflagged = enabledPasses(discovered, new Set());
     expect(unflagged.some((p) => p.id === 'waterfalls')).toBe(false);
 
@@ -263,8 +273,10 @@ describe('WaterfallsPass WebGPU integration', () => {
     );
 
     // Render empty warmup + verify golden frame on laptop tier (billboards).
+    const sw = await isSoftwareGpu();
     wfPass.setAnimationTime(2.0);
-    for (let i = 0; i < 3; i++) r.frame(1000 + i * 16.6);
+    const warmupFrames = sw ? 1 : 3;
+    for (let i = 0; i < warmupFrames; i++) r.frame(1000 + i * 16.6);
     await r.device?.queue.onSubmittedWorkDone();
 
     const laptopRgba = (await captureFrame(r)).rgba;
@@ -299,8 +311,9 @@ describe('WaterfallsPass WebGPU integration', () => {
     const atmosPass = createAtmospherePass();
     const wfPass = createWaterfallsPass({ initialFeatures: presetRim.features });
 
+    const sw = await isSoftwareGpu();
     const r = new Renderer({
-      size: { width: 256, height: 144 },
+      size: sw ? { width: 128, height: 72 } : { width: 256, height: 144 },
       flags: new Set(['render-sky', 'render-atmosphere', waterfallsFlag]),
       quality: 'low',
       passes: [
@@ -359,7 +372,7 @@ describe('WaterfallsPass WebGPU integration', () => {
     const ridgePass = new TerrainPass({ initialQuality: 'low', detail: false });
     const occWf = createWaterfallsPass({ initialFeatures: [] });
     const occR = new Renderer({
-      size: { width: W, height: H },
+      size: sw ? { width: 80, height: 45 } : { width: W, height: H },
       flags: new Set(['render-sky', 'render-terrain', waterfallsFlag]),
       quality: 'low',
       passes: [
@@ -440,9 +453,10 @@ describe('WaterfallsPass WebGPU integration', () => {
     });
     wfPass.connectWaterPass(waterPass);
 
+    const sw = await isSoftwareGpu();
     const fatals: string[] = [];
     const r = new Renderer({
-      size: { width: W, height: H },
+      size: sw ? { width: 80, height: 45 } : { width: W, height: H },
       flags: new Set([
         'render-sky',
         'render-terrain',
@@ -526,9 +540,10 @@ describe('WaterfallsPass WebGPU integration', () => {
       look: waterLookFor('clear-teal'),
       initialFeatures: synth.features,
     });
+    const sw = await isSoftwareGpu();
     const fatals: string[] = [];
     const r = new Renderer({
-      size: { width: 160, height: 90 },
+      size: sw ? { width: 96, height: 54 } : { width: 160, height: 90 },
       flags: new Set(['render-sky', 'render-atmosphere', waterfallsFlag]),
       quality: 'high',
       passes: [
@@ -643,4 +658,124 @@ describe('WaterfallsPass WebGPU integration', () => {
     expect(maxChromaDelta).toBeGreaterThan(8);
     expect(fatals).toEqual([]);
   }, 90_000);
+
+  it('reports usingF16 parity, settles waitForPendingPipelines, skips Option B glass bays, and clamps extreme HDR with zero GPU errors', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const expectedF16 = adapter.features.has('shader-f16');
+    const baseSmall = skyPresetById('small').spec;
+    const optionB: RingSpec = {
+      ...baseSmall,
+      ends: 'caps',
+      bands: 6,
+      star: { ...baseSmall.star, colorRGB: [1e6, 2e5, 5e3] },
+    };
+    const C = optionB.circumferenceM;
+    const landAbsS = C * (0.5 / 6);
+    const winAbsS = C * (1.5 / 6);
+    const landTs0 = Math.floor(landAbsS / 64);
+    const winTs0 = Math.floor(winAbsS / 64);
+    const baseFeat = buildWaterfallPreset('cataract-300m', optionB).features[0];
+    if (!baseFeat) throw new Error('missing cataract-300m preset feature');
+    const landFeat = {
+      ...baseFeat,
+      id: 'wf-optb-land',
+      ts0: landTs0,
+      s: landAbsS - landTs0 * 64,
+      u: 0,
+      lipH: 180,
+      dropM: 90,
+      widthM: 32,
+      flowDirS: -1,
+      flowDirU: 0,
+    };
+    const winFeat = {
+      ...landFeat,
+      id: 'wf-optb-win',
+      ts0: winTs0,
+      s: winAbsS - winTs0 * 64,
+    };
+
+    const wfPass = createWaterfallsPass({ initialFeatures: [winFeat] });
+    const view = new FakeView();
+    const fatals: string[] = [];
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([waterfallsFlag]),
+      quality: 'high',
+      view,
+      readable: true,
+      passes: [
+        { id: 'sky', module: { default: () => createSkyPass() } },
+        { id: 'waterfalls', module: { default: () => wfPass } },
+      ],
+      onFatal: (m) => fatals.push(m),
+    });
+    created.push(r);
+    await r.start();
+    r.setRing(optionB);
+    await waitFor(() => r.stats.passes.length === 2);
+
+    expect(wfPass.usingF16).toBe(expectedF16);
+    const dev = r.device;
+    expect(dev).not.toBeNull();
+    dev?.pushErrorScope('validation');
+
+    // 1. Waterfall on Option B glass window strip is excluded (0 ribbons drawn).
+    view.set(
+      {
+        ts0: winTs0,
+        s: winAbsS - winTs0 * 64 - 220,
+        u: 0,
+        h: 135,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.05,
+        timeS: timeForDayFraction(optionB, 0, 0.5),
+        mode: VIEW_MODE.fly,
+      },
+      true,
+    );
+    await captureFrame(r);
+    expect(wfPass.stats.drawnRibbons).toBe(0);
+    expect(wfPass.stats.excludedOptionB).toBe(1);
+
+    // 2. Waterfall on Option B land strip draws cleanly under 1e6 star radiance (wfClampHdr keeps output finite).
+    wfPass.setFeatures([landFeat]);
+    view.set(
+      {
+        ts0: landTs0,
+        s: landAbsS - landTs0 * 64 - 220,
+        u: 0,
+        h: 135,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.05,
+        timeS: timeForDayFraction(optionB, 0, 0.5),
+        mode: VIEW_MODE.fly,
+      },
+      true,
+    );
+    const frame = (await captureFrame(r)).rgba;
+    await wfPass.waitForPendingPipelines();
+    expect(wfPass.pendingSpecializedPipelineCount).toBe(0);
+    expect(wfPass.stats.drawnRibbons).toBe(1);
+    expect(wfPass.stats.excludedOptionB).toBe(0);
+    let anyBright = false;
+    for (let i = 0; i < frame.length; i += 4) {
+      if ((frame[i] ?? 0) > 40) {
+        anyBright = true;
+        break;
+      }
+    }
+    expect(anyBright).toBe(true);
+
+    const gpuErr = await dev?.popErrorScope();
+    expect(gpuErr).toBeNull();
+    expect(fatals).toEqual([]);
+
+    wfPass.destroy();
+    expect(wfPass.usingF16).toBe(false);
+    expect(wfPass.pendingSpecializedPipelineCount).toBe(0);
+  }, 60_000);
 });

@@ -35,15 +35,15 @@ export interface PresenceStripClassification {
 export function resolvePresenceOptionBPairCount(
   spec: Pick<PresenceHabitatSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (raw === undefined) {
-    const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
-    return gen === 'oneill-banded-v1' ? 3 : 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
   }
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /**
@@ -54,7 +54,7 @@ export function classifyPresenceOneillStrip(
   pos: Readonly<RingPos> | null | undefined,
   spec: PresenceHabitatSpec | null | undefined,
 ): PresenceStripClassification {
-  if (spec?.ends !== 'caps') {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') {
     return { surface: 'open-ring', onWindow: false, stripIndex: 0, pairCount: 0, badgeLabel: null };
   }
   const pairCount = resolvePresenceOptionBPairCount(spec);
@@ -68,7 +68,13 @@ export function classifyPresenceOneillStrip(
     };
   }
   const circ = spec.circumferenceM ?? 0;
-  if (!pos || !Number.isFinite(circ) || circ <= 0) {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circ) ||
+    circ <= 0
+  ) {
     return {
       surface: 'land-strip',
       onWindow: false,
@@ -79,11 +85,15 @@ export function classifyPresenceOneillStrip(
   }
   const stripCount = pairCount * 2;
   const tilesPerRing = circ / TILE_BASE_M;
+  const safeTs0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
   const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const rawS = wrappedTs0 * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
-  const wrappedS = Number.isFinite(rawS) ? floorMod(rawS, circ) : 0;
-  const stripIdx = floorMod(Math.floor((wrappedS / circ) * stripCount), stripCount);
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(safeTs0, tilesPerRing) : 0;
+  const wrappedS = floorMod(wrappedTs0 * TILE_BASE_M + floorMod(safeS, circ), circ);
+  const stripIdx = floorMod(
+    Math.floor(((Number.isFinite(wrappedS) ? wrappedS : 0) / circ) * stripCount),
+    stripCount,
+  );
   const onWindow = stripIdx % 2 === 1;
   const stripIndex = Math.floor(stripIdx / 2) + 1;
   return {
@@ -139,13 +149,22 @@ export interface CoExplorerRosterEntry {
   readonly cardinal: string;
   readonly regionLabel: string;
   readonly freshnessLabel: string;
+  readonly stripSurface?: PresenceStripSurface;
+  readonly onOptionBWindow?: boolean;
 }
 
 function sanitizeOrigin(rawOrigin: string | undefined | null): string {
   if (typeof rawOrigin === 'string') {
     const trimmed = rawOrigin.trim().replace(/\/+$/, '');
-    if (/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(trimmed)) {
-      return trimmed;
+    if (/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(trimmed) && !trimmed.includes('..')) {
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.origin;
+        }
+      } catch {
+        // Fall through to default origin.
+      }
     }
   }
   return 'https://arcward.app';
@@ -176,20 +195,67 @@ export function resolveWorldRingSlug(
   return null;
 }
 
+const SAFE_COORD_SEGMENT_RE = /^(?:-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?|[a-z0-9][a-z0-9._,-]{0,47})$/i;
+
+function extractSafeCoordinateTail(pathname: string | undefined | null): string {
+  if (typeof pathname !== 'string') return '';
+  const cleanPath = pathname.trim().split(/[?#]/, 1)[0] ?? '';
+  const m = /^\/(?:r|w)\/[^/]+(\/.*)$/i.exec(cleanPath);
+  if (!m?.[1]) return '';
+  const rawSegments = m[1].split('/').filter((s) => s.length > 0);
+  if (rawSegments.length === 0 || rawSegments.length > 2) return '';
+  const normalized: string[] = [];
+  for (const seg of rawSegments) {
+    let decoded = seg;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return '';
+    }
+    const trimmed = decoded.trim();
+    if (
+      !trimmed ||
+      trimmed.length > 48 ||
+      trimmed === '.' ||
+      trimmed === '..' ||
+      trimmed.includes('..') ||
+      trimmed.includes('--')
+    ) {
+      return '';
+    }
+    if (!SAFE_COORD_SEGMENT_RE.test(trimmed)) return '';
+    // Keep commas unencoded in canonical `/w/<ring>/<sector>/<x>,<y>` links.
+    normalized.push(encodeURIComponent(trimmed).replace(/%2C/gi, ','));
+  }
+  return normalized.length > 0 ? `/${normalized.join('/')}` : '';
+}
+
 export function isSafeRelativeWorldUrl(url: string): boolean {
-  return /^\/(?:r|w)\/[a-z0-9%._:-]+(?:[?#].*)?$/i.test(url) && !url.startsWith('//');
+  if (
+    typeof url !== 'string' ||
+    url.startsWith('//') ||
+    url.includes('..') ||
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL/C1 control characters and backslashes.
+    /[\u0000-\u001f\u007f-\u009f\\]/.test(url)
+  ) {
+    return false;
+  }
+  return /^\/(?:r|w)\/[a-z0-9%._:-]+(?:\/[a-z0-9%._,-]+){0,2}(?:[?#].*)?$/i.test(url);
 }
 
 /**
  * Builds a safe same-origin relative URL toggling between Solo `/r/<slug>` and Shared `/w/<slug>`,
- * preserving world geometry/generator query params (`ends`, `bands`, `gen`, `cylinder`, etc.)
- * and camera `#hash`. Switching to `'shared'` merges M4 co-exploration flags cleanly.
+ * preserving optional `/<sector>/<x>,<y>` coordinate segments, world geometry/generator query
+ * params (`ends`, `bands`, `gen`, `cylinder`, `t`, `look`), and camera `#hash`.
+ * Switching to `'shared'` merges M4 co-exploration flags cleanly.
  */
 export function buildWorldModeToggleUrl(input: Readonly<WorldModeToggleInput>): string | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const slug = resolveWorldRingSlug(input.pathname, input.ringKey);
   if (!slug) return null;
+  const coordTail = extractSafeCoordinateTail(input.pathname);
 
-  const params = new URLSearchParams(input.search ?? '');
+  const params = new URLSearchParams(typeof input.search === 'string' ? input.search : '');
   const existingFlags = (params.get('flags') ?? '')
     .split(',')
     .map((f) => f.trim())
@@ -207,15 +273,19 @@ export function buildWorldModeToggleUrl(input: Readonly<WorldModeToggleInput>): 
   const prefix = input.targetMode === 'shared' ? '/w/' : '/r/';
   const qs = params.toString();
   const hash =
-    typeof input.hash === 'string' && input.hash.startsWith('#') && !/[\r\n]/.test(input.hash)
+    typeof input.hash === 'string' &&
+    input.hash.startsWith('#') &&
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL/C1 control characters in URL hash.
+    !/[\u0000-\u001f\u007f-\u009f]/.test(input.hash)
       ? input.hash
       : '';
-  const url = `${prefix}${encodeURIComponent(slug)}${qs ? `?${qs}` : ''}${hash}`;
+  const url = `${prefix}${encodeURIComponent(slug)}${coordTail}${qs ? `?${qs}` : ''}${hash}`;
   return isSafeRelativeWorldUrl(url) ? url : null;
 }
 
 /** Builds a copy-ready full `https://<origin>/w/<slug>?...` invite link for humans & AI agents. */
 export function buildSharedWorldInviteUrl(input: Readonly<SharedInviteUrlInput>): string | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const rel = buildWorldModeToggleUrl({
     pathname: input.pathname,
     search: input.search,
@@ -281,23 +351,32 @@ export interface AgentCliJoinInput {
  * command targeting the active `/w/<ringKey>` world via `${origin}/mcp`.
  */
 export function buildAgentCliJoinCommand(input: Readonly<AgentCliJoinInput>): string | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const slug = resolveStrictCliRingKey(input.pathname, input.ringName);
   if (!slug) return null;
 
   const origin = sanitizeOrigin(input.origin);
-  const params = new URLSearchParams(input.search ?? '');
+  const params = new URLSearchParams(typeof input.search === 'string' ? input.search : '');
   const rawGen = (input.generator ?? params.get('gen') ?? '').trim().toLowerCase();
   const safeGen =
     rawGen && rawGen !== 'ring-v1' && STRICT_GENERATOR_ID_RE.test(rawGen) ? rawGen : null;
   const rawEnds = (input.ends ?? params.get('ends') ?? '').trim().toLowerCase();
   const isCaps = rawEnds === 'caps';
   const paramBands = Number(params.get('bands'));
-  const rawBands =
+  const explicitBands =
     typeof input.bands === 'number' && Number.isFinite(input.bands)
       ? Math.max(1, Math.min(12, Math.floor(input.bands)))
       : Number.isFinite(paramBands) && paramBands >= 1
         ? Math.max(1, Math.min(12, Math.floor(paramBands)))
-        : 1;
+        : undefined;
+  const optionBPairs = isCaps
+    ? resolvePresenceOptionBPairCount({
+        ends: 'caps',
+        bands: explicitBands,
+        generator: safeGen ?? undefined,
+      })
+    : 0;
+  const rawBands = isCaps ? (optionBPairs > 0 ? optionBPairs * 2 : (explicitBands ?? 1)) : 1;
 
   const parts = [
     'node tools/mcp-explorer/src/cli.ts explore',
@@ -347,6 +426,29 @@ function formatFreshness(ageMs: number): string {
   return `${Math.max(1, Math.round(ageMs / 1_000))}s ago`;
 }
 
+function safeCoExplorerDeltaS(
+  from: Readonly<RingPos>,
+  to: Readonly<RingPos>,
+  circumferenceM: number,
+): number {
+  const rawDs = deltaPosS(from, to, circumferenceM);
+  if (Number.isFinite(rawDs)) return rawDs === 0 ? 0 : rawDs;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const wrapAbs = (pos: Readonly<RingPos>): number => {
+    const safeTs0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+    const safeS = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+    const wrappedTs0 =
+      Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(safeTs0, tilesPerRing) : 0;
+    const total = wrappedTs0 * TILE_BASE_M + floorMod(safeS, circumferenceM);
+    return Number.isFinite(total) ? floorMod(total, circumferenceM) : 0;
+  };
+  let diff = wrapAbs(to) - wrapAbs(from);
+  const half = circumferenceM * 0.5;
+  if (diff > half) diff -= circumferenceM;
+  if (diff < -half) diff += circumferenceM;
+  return Number.isFinite(diff) ? (diff === 0 ? 0 : diff) : 0;
+}
+
 /**
  * Formats live remote Human & AI Agent actors into a deterministic, nearest-first co-explorer
  * roster with wrap-safe distance, compass bearing, movement mode, and region coordinates.
@@ -356,34 +458,65 @@ export function formatCoExplorerRoster(
   localPos: Readonly<RingPos> | null,
   circumferenceM: number,
   nowMs: number,
+  habitatSpec?: PresenceHabitatSpec | null,
 ): readonly CoExplorerRosterEntry[] {
-  const entries: CoExplorerRosterEntry[] = actors.map((actor) => {
+  if (!Array.isArray(actors)) return [];
+  const safeLocal =
+    localPos && typeof localPos === 'object' && !Array.isArray(localPos) ? localPos : null;
+  const safeHabitat =
+    habitatSpec && typeof habitatSpec === 'object' && !Array.isArray(habitatSpec)
+      ? habitatSpec
+      : null;
+  const entries: CoExplorerRosterEntry[] = [];
+  for (let i = 0; i < actors.length; i++) {
+    const actor = actors[i];
+    if (
+      !actor ||
+      typeof actor !== 'object' ||
+      !actor.pos ||
+      typeof actor.pos !== 'object' ||
+      Array.isArray(actor.pos)
+    ) {
+      continue;
+    }
     let ds = 0;
     let du = 0;
     let dh = 0;
-    if (localPos) {
+    if (safeLocal) {
       if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
-        ds = deltaPosS(localPos, actor.pos, circumferenceM);
+        ds = safeCoExplorerDeltaS(safeLocal, actor.pos, circumferenceM);
       } else {
-        ds =
+        const rawDs =
           ((Number.isFinite(actor.pos.ts0) ? actor.pos.ts0 : 0) -
-            (Number.isFinite(localPos.ts0) ? localPos.ts0 : 0)) *
-            64 +
+            (Number.isFinite(safeLocal.ts0) ? safeLocal.ts0 : 0)) *
+            TILE_BASE_M +
           ((Number.isFinite(actor.pos.s) ? actor.pos.s : 0) -
-            (Number.isFinite(localPos.s) ? localPos.s : 0));
+            (Number.isFinite(safeLocal.s) ? safeLocal.s : 0));
+        ds = Number.isFinite(rawDs) ? rawDs : 0;
       }
-      du =
+      const rawDu =
         (Number.isFinite(actor.pos.u) ? actor.pos.u : 0) -
-        (Number.isFinite(localPos.u) ? localPos.u : 0);
-      dh =
+        (Number.isFinite(safeLocal.u) ? safeLocal.u : 0);
+      const rawDh =
         (Number.isFinite(actor.pos.h) ? actor.pos.h : 0) -
-        (Number.isFinite(localPos.h) ? localPos.h : 0);
+        (Number.isFinite(safeLocal.h) ? safeLocal.h : 0);
+      du = Number.isFinite(rawDu) ? rawDu : 0;
+      dh = Number.isFinite(rawDh) ? rawDh : 0;
     }
-    const distanceM = localPos ? Math.hypot(ds, du, dh) : 0;
-    const rawDeg = localPos ? (Math.atan2(du, ds) * 180) / Math.PI : 0;
-    const bearingDeg = Math.round(((rawDeg % 360) + 360) % 360);
+    const rawDist = safeLocal ? Math.hypot(ds, du, dh) : 0;
+    const distanceM = Number.isFinite(rawDist) ? rawDist : 0;
+    const roundedDist = Math.round(distanceM);
+    const rawDeg = safeLocal ? (Math.atan2(du, ds) * 180) / Math.PI : 0;
+    const rawBearing = Number.isFinite(rawDeg) ? Math.round(((rawDeg % 360) + 360) % 360) % 360 : 0;
+    const bearingDeg = rawBearing === 0 ? 0 : rawBearing;
+    const strip = safeHabitat
+      ? classifyPresenceOneillStrip(actor.pos, {
+          ...safeHabitat,
+          circumferenceM: safeHabitat.circumferenceM ?? circumferenceM,
+        })
+      : null;
 
-    return {
+    entries.push({
       id: `${actor.actorKind}:${actor.entityId}`,
       entityId: actor.entityId,
       actorKind: actor.actorKind,
@@ -392,14 +525,15 @@ export function formatCoExplorerRoster(
       mode: actor.mode,
       modeLabel: formatMoveModeLabel(actor.mode),
       emote: actor.emote,
-      distanceM: Math.round(distanceM),
+      distanceM: roundedDist === 0 ? 0 : roundedDist,
       distanceLabel: formatDistanceCompact(distanceM),
       bearingDeg,
       cardinal: cardinalFromDeg(bearingDeg),
       regionLabel: `(${actor.rs}, ${actor.ru})`,
       freshnessLabel: formatFreshness(nowMs - actor.lastSeenMs),
-    };
-  });
+      ...(strip ? { stripSurface: strip.surface, onOptionBWindow: strip.onWindow } : {}),
+    });
+  }
 
   entries.sort(
     (a, b) =>

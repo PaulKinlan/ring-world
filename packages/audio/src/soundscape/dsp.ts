@@ -97,6 +97,11 @@ export class TptSvf {
     const v3 = x - this.ic2;
     const v1 = this.a1 * this.ic1 + this.a2 * v3;
     const v2 = this.ic2 + this.a2 * this.ic1 + this.a3 * v3;
+    if (!Number.isFinite(v1) || !Number.isFinite(v2)) {
+      this.ic1 = 0;
+      this.ic2 = 0;
+      return 0;
+    }
     this.ic1 = 2 * v1 - this.ic1;
     this.ic2 = 2 * v2 - this.ic2;
     return v1;
@@ -108,6 +113,11 @@ export class TptSvf {
     const v3 = x - this.ic2;
     const v1 = this.a1 * this.ic1 + this.a2 * v3;
     const v2 = this.ic2 + this.a2 * this.ic1 + this.a3 * v3;
+    if (!Number.isFinite(v1) || !Number.isFinite(v2)) {
+      this.ic1 = 0;
+      this.ic2 = 0;
+      return 0;
+    }
     this.ic1 = 2 * v1 - this.ic1;
     this.ic2 = 2 * v2 - this.ic2;
     return v2;
