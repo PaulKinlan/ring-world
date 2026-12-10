@@ -4,6 +4,7 @@ import { absS, floorMod, fromAbsS, type RingPos, type RingSpec } from '@arcward/
 import { listWorldGenerators } from '@arcward/worldgen';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
+import type { MinimapTacticalPin, MinimapTacticalPinKind } from './pins.ts';
 
 export const RING_MINIMAP_FLAG = 'ring-minimap';
 export const RING_MINIMAP_HOTKEY = 'Alt+Shift+5';
@@ -151,6 +152,24 @@ export function buildArcPathD(
   const y1 = cy + radius * Math.sin(a1);
   const largeArc = endRad - startRad > Math.PI ? 1 : 0;
   return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${radius.toFixed(2)} ${radius.toFixed(2)} 0 ${largeArc} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+
+/** Formats a closed radial sector wedge SVG path from `(cx, cy)` across `[startRad, endRad]` (0 rad at 12 o'clock, CW). */
+export function buildSectorWedgePathD(
+  cx: number,
+  cy: number,
+  radius: number,
+  startRad: number,
+  endRad: number,
+): string {
+  const a0 = startRad - Math.PI / 2;
+  const a1 = endRad - Math.PI / 2;
+  const x0 = cx + radius * Math.cos(a0);
+  const y0 = cy + radius * Math.sin(a0);
+  const x1 = cx + radius * Math.cos(a1);
+  const y1 = cy + radius * Math.sin(a1);
+  const largeArc = endRad - startRad > Math.PI ? 1 : 0;
+  return `M ${cx.toFixed(2)} ${cy.toFixed(2)} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${radius.toFixed(2)} ${radius.toFixed(2)} 0 ${largeArc} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`;
 }
 
 /**
@@ -585,7 +604,18 @@ function createSvgNode(
 
 export interface MinimapDiagramDom {
   readonly svg: Element;
-  readonly update: (snap: MinimapSnapshot, zoom?: MinimapZoomScale) => void;
+  readonly update: (
+    snap: MinimapSnapshot,
+    zoom?: MinimapZoomScale,
+    pins?: readonly MinimapTacticalPin[],
+  ) => void;
+}
+
+function pinFill(kind: MinimapTacticalPinKind): string {
+  if (kind === 'shelter') return '#fbbf24';
+  if (kind === 'beacon') return '#38bdf8';
+  if (kind === 'fauna') return '#fb7185';
+  return '#34d399';
 }
 
 function zoneStroke(zone: TerminatorZone): string {
@@ -615,6 +645,13 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
     'stroke-width': 1.5,
   });
   svg.appendChild(backdrop);
+
+  const stripShadingGroup = createSvgNode(doc, 'g', {
+    'data-layer': 'strip-shading',
+    hidden: '',
+    display: 'none',
+  });
+  svg.appendChild(stripShadingGroup);
 
   const ringsGroup = createSvgNode(doc, 'g', { 'data-layer': 'arcs' });
   svg.appendChild(ringsGroup);
@@ -685,6 +722,13 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
   });
   svg.appendChild(headingCone);
 
+  const tacticalPinsGroup = createSvgNode(doc, 'g', {
+    'data-layer': 'tactical-pins',
+    hidden: '',
+    display: 'none',
+  });
+  svg.appendChild(tacticalPinsGroup);
+
   const playerHalo = createSvgNode(doc, 'circle', {
     cx: CENTER,
     cy: CENTER - RING_RADIUS,
@@ -705,6 +749,7 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
   svg.appendChild(playerDot);
 
   let renderedKey = '';
+  let renderedPinsKey = '';
 
   const clearChildren = (el: Element): void => {
     while (el.firstChild) {
@@ -722,7 +767,11 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
     }
   };
 
-  const update = (snap: MinimapSnapshot, zoom: MinimapZoomScale = 'full'): void => {
+  const update = (
+    snap: MinimapSnapshot,
+    zoom: MinimapZoomScale = 'full',
+    pins: readonly MinimapTacticalPin[] = [],
+  ): void => {
     svg.setAttribute('viewBox', computeMinimapViewBox(snap, zoom));
     svg.setAttribute('data-zoom', zoom);
     const key = snap.isCylinder
@@ -731,6 +780,7 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
 
     if (key !== renderedKey) {
       renderedKey = key;
+      clearChildren(stripShadingGroup);
       clearChildren(ringsGroup);
       clearChildren(stripTicksGroup);
 
@@ -747,9 +797,21 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
               'data-strip': 'continuous-land',
             }),
           );
+          setSvgVisible(stripShadingGroup, false);
           setSvgVisible(stripTicksGroup, false);
         } else {
           for (const seg of snap.cylinderStrips) {
+            stripShadingGroup.appendChild(
+              createSvgNode(doc, 'path', {
+                d: buildSectorWedgePathD(CENTER, CENTER, RING_RADIUS - 3, seg.startRad, seg.endRad),
+                fill: seg.kind === 'land' ? 'rgba(63, 212, 144, 0.14)' : 'rgba(92, 225, 255, 0.09)',
+                stroke: seg.kind === 'window' ? 'rgba(186, 244, 255, 0.24)' : 'none',
+                'stroke-width': seg.kind === 'window' ? 0.75 : 0,
+                'stroke-dasharray': seg.kind === 'window' ? '2 3' : 'none',
+                'data-strip-sector': seg.kind,
+                'data-strip-index': seg.index,
+              }),
+            );
             ringsGroup.appendChild(
               createSvgNode(doc, 'path', {
                 d: seg.pathD,
@@ -792,6 +854,7 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
               }),
             );
           }
+          setSvgVisible(stripShadingGroup, true);
           setSvgVisible(stripTicksGroup, true);
         }
         setSvgVisible(halfGRing, true);
@@ -810,6 +873,7 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
             }),
           );
         }
+        setSvgVisible(stripShadingGroup, false);
         setSvgVisible(stripTicksGroup, false);
         setSvgVisible(halfGRing, false);
         axisDot.setAttribute('fill', '#f5c96b');
@@ -860,6 +924,35 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
       headingCone.setAttribute('d', '');
       headingCone.removeAttribute('data-heading-deg');
       setSvgVisible(headingCone, false);
+    }
+
+    const nextPinsKey = pins
+      .map((p) => `${p.id}@${p.svgX.toFixed(1)},${p.svgY.toFixed(1)}:${p.label}`)
+      .join('|');
+    if (nextPinsKey !== renderedPinsKey) {
+      renderedPinsKey = nextPinsKey;
+      clearChildren(tacticalPinsGroup);
+      if (pins.length === 0) {
+        setSvgVisible(tacticalPinsGroup, false);
+      } else {
+        for (const pin of pins) {
+          const marker = createSvgNode(doc, 'circle', {
+            cx: pin.svgX.toFixed(2),
+            cy: pin.svgY.toFixed(2),
+            r: pin.kind === 'fauna' ? 3.2 : 3.6,
+            fill: pinFill(pin.kind),
+            stroke: '#071620',
+            'stroke-width': 1.2,
+            'data-tactical-pin': pin.kind,
+            'data-pin-id': pin.id,
+          });
+          const titleNode = createSvgNode(doc, 'title', {});
+          titleNode.textContent = pin.label;
+          marker.appendChild(titleNode);
+          tacticalPinsGroup.appendChild(marker);
+        }
+        setSvgVisible(tacticalPinsGroup, true);
+      }
     }
 
     playerHalo.setAttribute('cx', safeDotX.toFixed(2));
@@ -949,11 +1042,12 @@ function isRingMinimapEditableEvent(e: KeyboardEvent, doc: Document): boolean {
   return false;
 }
 
-/** True when Clean View (`html.aw-clean` or `.aw-ui.aw-clean`) is currently active in `doc`. */
+/** True when Clean View (`html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`) is currently active in `doc`. */
 export function isRingMinimapCleanViewActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
   } catch {
     // Ignore classList failures on minimal stubs.
   }

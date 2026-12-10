@@ -47,6 +47,7 @@ describe('ring-minimap browser UI', () => {
     activeCtrl?.stop();
     activeCtrl = null;
     document.documentElement.classList.remove('aw-clean');
+    document.body.classList.remove('aw-clean');
     for (const el of document.querySelectorAll(
       '.aw-ui, .aw-oneill-pill, .aw-first-light, dialog',
     )) {
@@ -111,6 +112,7 @@ describe('ring-minimap browser UI', () => {
     const radialTether = document.querySelector('[data-marker="radial-tether"]');
     const activeStrip = document.querySelector('[data-marker="active-strip"]');
     const stripTicks = document.querySelector('[data-layer="strip-ticks"]');
+    const stripShading = document.querySelector('[data-layer="strip-shading"]');
     const headingCone = document.querySelector('[data-marker="heading-cone"]');
     const optionBLegend = document.querySelector<HTMLElement>('[data-minimap-legend="option-b"]');
     const genCaption = document.querySelector<HTMLElement>('[data-minimap-caption="generator"]');
@@ -119,6 +121,7 @@ describe('ring-minimap browser UI', () => {
     expect(radialTether ? getComputedStyle(radialTether).display : '').toBe('none');
     expect(activeStrip ? getComputedStyle(activeStrip).display : '').toBe('none');
     expect(stripTicks ? getComputedStyle(stripTicks).display : '').toBe('none');
+    expect(stripShading ? getComputedStyle(stripShading).display : '').toBe('none');
     expect(optionBLegend?.hidden).toBe(true);
     expect(genCaption?.textContent).toBe(baseSpec.generator ?? 'ring-v1');
     expect(altCaption?.textContent).toBe('25 m AGL');
@@ -146,11 +149,14 @@ describe('ring-minimap browser UI', () => {
     currentPos = { ts0: 0, s: 5120, u: 8000, h: 3200 };
     for (const cb of ringCbs) cb({ spec: currentSpec });
 
-    // Verify 3 land strips + 3 window strips + glass mullions + 6 seam ticks + active strip + legend + footer caption.
+    // Verify 3 land strips + 3 window strips + glass mullions + 6 seam ticks + v4 shaded sectors + active strip + legend + footer caption.
     expect(document.querySelectorAll('[data-strip="land"]').length).toBe(3);
     expect(document.querySelectorAll('[data-strip="window"]').length).toBe(3);
     expect(document.querySelectorAll('[data-strip-glass="window"]').length).toBe(3);
     expect(document.querySelectorAll('[data-strip-tick]').length).toBe(6);
+    expect(stripShading ? getComputedStyle(stripShading).display : '').not.toBe('none');
+    expect(document.querySelectorAll('[data-strip-sector="land"]').length).toBe(3);
+    expect(document.querySelectorAll('[data-strip-sector="window"]').length).toBe(3);
     expect(halfGRing ? getComputedStyle(halfGRing).display : '').not.toBe('none');
     expect(radialTether ? getComputedStyle(radialTether).display : '').not.toBe('none');
     expect(activeStrip ? getComputedStyle(activeStrip).display : '').not.toBe('none');
@@ -170,7 +176,56 @@ describe('ring-minimap browser UI', () => {
     for (const cb of ringCbs) cb({ spec: currentSpec });
     expect(document.querySelectorAll('[data-strip="land"]').length).toBe(3);
     expect(document.querySelectorAll('[data-strip="window"]').length).toBe(3);
+    expect(document.querySelectorAll('[data-strip-sector="land"]').length).toBe(3);
+    expect(document.querySelectorAll('[data-strip-sector="window"]').length).toBe(3);
     expect(activeStrip?.getAttribute('data-active-kind')).toBe('land');
+
+    // v4 Live M3/M4/M5 tactical pins via bubbling document events (WeakSet dedup across doc -> win).
+    const pinsSummary = document.querySelector<HTMLElement>('[data-minimap-pins-summary="true"]');
+    expect(pinsSummary?.hidden).toBe(true);
+    document.dispatchEvent(
+      new CustomEvent('arcward:building-enclosure', {
+        bubbles: true,
+        detail: {
+          shelterId: 'outpost-1',
+          enclosureFactor: 0.92,
+          hearthActive: true,
+          pos: { ts0: 0, s: 1200, u: 0, h: 0 },
+        },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent('arcward:gear-beacon-deployed', {
+        bubbles: true,
+        detail: { beaconId: 'b1', label: 'Camp Beacon', pos: { ts0: 0, s: 6400, u: 0, h: 400 } },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent('arcward:fauna-call', {
+        bubbles: true,
+        detail: {
+          speciesId: 'sky-heron',
+          callKind: 'call',
+          pos: { ts0: 0, s: 11200, u: 0, h: 800 },
+        },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent('arcward:transit-relay-repaired', {
+        bubbles: true,
+        detail: {
+          stationId: 'relay-alpha',
+          stage: 'online',
+          pos: { ts0: 0, s: 16400, u: 0, h: 0 },
+        },
+      }),
+    );
+    expect(activeCtrl.tacticalPins()).toHaveLength(4);
+    expect(
+      document.querySelectorAll('[data-layer="tactical-pins"] circle[data-tactical-pin]').length,
+    ).toBe(4);
+    expect(pinsSummary?.hidden).toBe(false);
+    expect(pinsSummary?.textContent).toBe('Pins: Shelter 1 · Beacon 1 · Fauna 1 · Relay 1');
     expect(altCaption?.textContent).toBe('1.60 km · 0.50g');
     expect(
       document.querySelector<HTMLElement>('[data-minimap-caption="habitat-class"]')?.textContent,
@@ -263,6 +318,7 @@ describe('ring-minimap browser UI', () => {
         '.aw-rm-alt',
         '.aw-rm-habitat-class',
         '.aw-rm-strip-status',
+        '.aw-rm-pins-summary',
       ]) {
         const el = card.querySelector<HTMLElement>(sel);
         if (el) {
@@ -307,12 +363,21 @@ describe('ring-minimap browser UI', () => {
     expect(card?.hidden).toBe(true);
     expect(document.activeElement).toBe(trigger);
 
-    // Clean View (`body:has(.aw-ui.aw-clean)`) hides widget cleanly.
+    // Clean View (`body:has(.aw-ui.aw-clean)` and `body.aw-clean`) hides widget cleanly.
     const hud = document.createElement('div');
     hud.className = 'aw-ui aw-clean';
     document.body.appendChild(hud);
     if (root) expect(getComputedStyle(root).display).toBe('none');
     hud.remove();
+
+    document.body.classList.add('aw-clean');
+    if (root) expect(getComputedStyle(root).display).toBe('none');
+    document.body.classList.remove('aw-clean');
+
+    // Ring change clears tactical pins cleanly.
+    for (const cb of ringCbs) cb({ spec: { ...baseSpec, ends: 'rim' } });
+    expect(activeCtrl.tacticalPins()).toHaveLength(0);
+    expect(pinsSummary?.hidden).toBe(true);
 
     // Full idempotent stop().
     activeCtrl.stop();
