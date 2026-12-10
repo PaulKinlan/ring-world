@@ -80,12 +80,17 @@ describe('options panel browser integration', () => {
     if (!trigger || !dialog || !sharePanel) return;
     expect(dialog.hidden).toBe(true);
 
-    // Zero overlap against Share panel at 1440x900.
+    // Zero overlap against Share and Help panels at 1440x900.
+    const helpTrigger = root.querySelector<HTMLButtonElement>('button.aw-help-trigger');
     const tr = trigger.getBoundingClientRect();
     const sr = sharePanel.getBoundingClientRect();
     expect(tr.width).toBeGreaterThanOrEqual(32);
     expect(tr.height).toBeGreaterThanOrEqual(32);
     expect(tr.top).toBeGreaterThanOrEqual(sr.bottom - 0.5);
+    if (helpTrigger) {
+      const hr = helpTrigger.getBoundingClientRect();
+      expect(tr.top).toBeGreaterThanOrEqual(hr.bottom - 0.5);
+    }
 
     // Open via click, toggle quality/reduced-motion/mute/mode, and persist.
     trigger.click();
@@ -103,7 +108,7 @@ describe('options panel browser integration', () => {
     expect(modeCalls).toContain('fly');
     expect(storage.map.has(OPTIONS_STORAGE_KEY)).toBe(true);
 
-    // Quick launcher for Help dispatches arcward:open-help; Craft navigates with flag.
+    // Quick launcher for Help dispatches arcward:open-help and opens the live Help dialog cleanly.
     let helpOpened = false;
     const onHelp = () => {
       helpOpened = true;
@@ -113,6 +118,11 @@ describe('options panel browser integration', () => {
     expect(helpOpened).toBe(true);
     expect(dialog.open).toBe(false);
     document.removeEventListener('arcward:open-help', onHelp);
+    const helpDialog = root.querySelector<HTMLDialogElement>('dialog.aw-help-dialog');
+    if (helpDialog?.open) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(helpDialog.open).toBe(false);
+    }
 
     // Quick launcher matches live bare-launchers [data-aw-launcher="<flag>"] in-page (zero reload),
     // and falls back to api.navigate when no in-page launcher exists.
