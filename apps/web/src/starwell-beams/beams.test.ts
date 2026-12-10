@@ -352,25 +352,52 @@ describe('Starwell Beams web module (`?flags=starwell-beams`)', () => {
 
     // Direct controller check + flag apply/stop lifecycle wait
     const stopApply = flag.apply?.(app);
-    await new Promise((res) => setTimeout(res, 25));
+    await vi.waitFor(() => expect(receivedBeams.length).toBeGreaterThan(0), {
+      interval: 1,
+      timeout: 5_000,
+    });
     stopApply?.();
     unconfigure?.();
 
     // Explicit channel delivery verification
     const ch = new MessageChannel();
+    let portDeliveries = 0;
+    const onPortMsg = (): void => {
+      portDeliveries++;
+    };
     for (const fn of workerListeners) {
       fn({ data: { __arcwardStarwellBeamsPort: true, port: ch.port2 } } as MessageEvent);
     }
-    const ctrl = attachStarwellBeams(app, { renderPort: ch.port1, doc, win });
-    await new Promise((res) => setTimeout(res, 25));
-    expect(receivedBeams.some((n) => n === 8)).toBe(true);
+    ch.port2.addEventListener('message', onPortMsg);
 
-    // Mismatched ringKey clear does not clobber active key; matching clear empties beams.
-    ch.port1.postMessage({ type: 'clear', ringKey: `${key}-other` });
-    await new Promise((res) => setTimeout(res, 15));
-    ctrl.stop();
-    await new Promise((res) => setTimeout(res, 15));
-    expect(receivedBeams[receivedBeams.length - 1]).toBe(0);
-    expect(bodyChildren.length).toBe(0);
+    try {
+      const beforeAttach = portDeliveries;
+      const ctrl = attachStarwellBeams(app, { renderPort: ch.port1, doc, win });
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeAttach), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(receivedBeams.some((n) => n === 8)).toBe(true);
+
+      // Mismatched ringKey clear does not clobber active key; matching clear empties beams.
+      const beforeOtherClear = portDeliveries;
+      ch.port1.postMessage({ type: 'clear', ringKey: `${key}-other` });
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeOtherClear), {
+        interval: 1,
+        timeout: 5_000,
+      });
+
+      const beforeStop = portDeliveries;
+      ctrl.stop();
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeStop), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(receivedBeams[receivedBeams.length - 1]).toBe(0);
+      expect(bodyChildren.length).toBe(0);
+    } finally {
+      ch.port2.removeEventListener('message', onPortMsg);
+      ch.port2.close();
+    }
   });
 });

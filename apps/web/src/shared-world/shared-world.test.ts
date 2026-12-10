@@ -890,8 +890,10 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
 
     // Release gate -> in-flight syncNow drains pending handoff resync and pulls (127:0) automatically!
     gateHold.release?.();
-    await new Promise((r) => setTimeout(r, 15));
-    expect(pulledRegions).toContain('127:0');
+    await vi.waitFor(() => expect(pulledRegions).toContain('127:0'), {
+      interval: 1,
+      timeout: 5_000,
+    });
     expect(client.telemetry().handoffCount).toBe(1);
 
     // Traverse 6 distinct regions -> trackedCursors stays strictly bounded <= maxTrackedCursors (4).
@@ -1260,8 +1262,7 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
 
     client.setPosition(makePos(1_000, 1_000));
     client.start();
-    await new Promise((r) => setTimeout(r, 15));
-    expect(pullCalls).toBe(1);
+    await vi.waitFor(() => expect(pullCalls).toBe(1), { interval: 1, timeout: 5_000 });
     expect(client.telemetry().pullRetryCount).toBe(1);
     expect(client.telemetry().lastPullBackoffMs).toBe(4_000);
     expect(client.telemetry().nextPullAllowedMs).toBe(14_000);
@@ -1277,7 +1278,8 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
     // Region handoff during active pull backoff emits handoff metadata cleanly WITHOUT hammering fetch.
     clock += 1_000; // 11_000 < 14_000
     client.setPosition(makePos(3_000, 1_000));
-    await new Promise((r) => setTimeout(r, 15));
+    await Promise.resolve();
+    await new Promise<void>((r) => queueMicrotask(r));
     expect(handoffs).toHaveLength(1);
     expect(handoffs[0]?.generator).toBe('mangrove-deltas-v1');
     expect(handoffs[0]?.stripSurface).toBe('open-ring');
@@ -1291,8 +1293,7 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
     const fn = onlineFns[0] as (ev: Event) => void;
     fn(onlineEv);
     fn(onlineEv); // duplicate same Event instance -> ignored!
-    await new Promise((r) => setTimeout(r, 15));
-    expect(pullCalls).toBe(2);
+    await vi.waitFor(() => expect(pullCalls).toBe(2), { interval: 1, timeout: 5_000 });
     expect(client.telemetry().lastPullBackoffMs).toBe(0);
     expect(client.telemetry().nextPullAllowedMs).toBe(0);
 
