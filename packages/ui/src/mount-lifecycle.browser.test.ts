@@ -1,6 +1,6 @@
 // Lifecycle, clean-view focus restoration, perf-hud, and time slider edge-case regressions (#580).
 import { afterEach, describe, expect, it } from 'vitest';
-import { mountUi } from './mount.ts';
+import { MAX_TOAST_TEXT_LEN, mountUi } from './mount.ts';
 import perfHudPanel from './panels/perf-hud/panel.ts';
 import timePanel from './panels/time/panel.ts';
 import { fakeApi } from './testing.ts';
@@ -316,5 +316,112 @@ describe('mountUi lifecycle & clean-view focus (#580)', () => {
     live.push({ ui: ui2, root: root2 });
     expect(root2.querySelector('.aw-ui')).not.toBeNull();
     ui2.destroy();
+  });
+
+  it('guards IME composition, prototype hotkey codes, ARIA editables/modals, external clean view, sanitized toast, and throwing craft/preset callbacks', () => {
+    let craftCalls = 0;
+    let presetCalls = 0;
+    let savedToast: ((t: string) => void) | undefined;
+    const probePanel: Panel = {
+      id: 'probe',
+      area: 'top-left',
+      order: 0,
+      mount({ toast, el }) {
+        savedToast = toast;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = 'Focusable';
+        el.append(b);
+        return {};
+      },
+    };
+    const api = fakeApi({
+      dev: true,
+      presets: [{ id: 'great', name: 'Great Ring' }],
+      setCraftTier() {
+        craftCalls++;
+        throw new Error('craft boom');
+      },
+      switchPreset() {
+        presetCalls++;
+        throw new Error('preset boom');
+      },
+    });
+    const { ui, root } = mountHost(api, [perfHudPanel, probePanel]);
+    const hudSection = root.querySelector<HTMLElement>('[data-panel="perf-hud"]');
+    expect(hudSection?.hidden).toBe(false);
+
+    // IME composition (isComposing or keyCode 229) must not trigger hotkeys or blur focus.
+    const imeKey = new KeyboardEvent('keydown', {
+      code: 'KeyH',
+      isComposing: true,
+      bubbles: true,
+    });
+    document.dispatchEvent(imeKey);
+    expect(root.querySelector('.aw-ui.aw-clean')).toBeNull();
+
+    const ime229 = new KeyboardEvent('keydown', { code: 'Backquote', bubbles: true });
+    Object.defineProperty(ime229, 'keyCode', { value: 229 });
+    document.dispatchEvent(ime229);
+    expect(hudSection?.hidden).toBe(false);
+
+    // Prototype keys on PANEL_HOTKEYS never crash or treat inherited keys as panels.
+    expect(() =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'toString', bubbles: true })),
+    ).not.toThrow();
+
+    // ARIA combobox/textbox ignores overlay hotkeys.
+    const combo = document.createElement('div');
+    combo.setAttribute('role', 'combobox');
+    combo.tabIndex = 0;
+    root.append(combo);
+    combo.focus();
+    combo.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyH', bubbles: true }));
+    expect(root.querySelector('.aw-ui.aw-clean')).toBeNull();
+    combo.remove();
+
+    // ARIA modal dialog blocks hotkeys.
+    const ariaModal = document.createElement('div');
+    ariaModal.setAttribute('role', 'dialog');
+    ariaModal.setAttribute('aria-modal', 'true');
+    root.append(ariaModal);
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Backquote', bubbles: true }));
+    expect(hudSection?.hidden).toBe(false);
+    ariaModal.remove();
+
+    // External body.aw-clean blocks KeyG & Digit1.
+    document.body.classList.add('aw-clean');
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit1', bubbles: true }));
+      expect(craftCalls).toBe(0);
+      expect(presetCalls).toBe(0);
+    } finally {
+      document.body.classList.remove('aw-clean');
+    }
+
+    // Throwing setCraftTier / switchPreset are isolated without emitting false toast.
+    const toastEl = root.querySelector<HTMLElement>('.aw-toast');
+    expect(() =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', bubbles: true })),
+    ).not.toThrow();
+    expect(craftCalls).toBe(1);
+    expect(toastEl?.textContent).toBe('');
+    expect(() =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit1', bubbles: true })),
+    ).not.toThrow();
+    expect(presetCalls).toBe(1);
+
+    // Toast strips C0/C1/DEL control chars and caps length; array/proto update() payloads are ignored.
+    savedToast?.(`  Hello\u0000\n\u007f${'z'.repeat(400)}  `);
+    expect((toastEl?.textContent ?? '').length).toBeLessThanOrEqual(MAX_TOAST_TEXT_LEN);
+    expect(toastEl?.textContent?.startsWith('Hello ')).toBe(true);
+    expect(() => ui.update([] as unknown as Partial<typeof api.initial>)).not.toThrow();
+    expect(() =>
+      ui.update(JSON.parse('{"__proto__":{"polluted":true}}') as Partial<typeof api.initial>),
+    ).not.toThrow();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    ui.destroy();
   });
 });
