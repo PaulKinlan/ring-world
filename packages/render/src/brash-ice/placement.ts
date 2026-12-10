@@ -12,6 +12,13 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  beginBrashIceColdScanWasm,
+  clearBrashIceWasmCache,
+  packBrashIceWasm,
+  readBrashIceAnchorsForCache,
+  syncBrashIceAnchorsFromTs,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating floating brash-ice & ice-pancake floes (`?flags=brash-ice`). */
 export const BRASH_ICE_FLAG = 'brash-ice';
@@ -238,7 +245,8 @@ export class BrashIceCellCache {
   #cellSizeM = 0;
   #gridRadius = 0;
   #spawnChance = 0;
-  readonly anchors: CachedBrashIceAnchor[] = [];
+  readonly #anchors: CachedBrashIceAnchor[] = [];
+  #anchorsDirty = false;
 
   // Dedicated independent camera ground-height / AGL cache key
   #aglRingRef: RingSpec | null = null;
@@ -247,12 +255,22 @@ export class BrashIceCellCache {
   #aglCellU = Number.NaN;
   #aglGroundH = 0;
 
+  get anchors(): readonly CachedBrashIceAnchor[] {
+    if (this.#anchorsDirty) {
+      readBrashIceAnchorsForCache(this, this.#anchors);
+      this.#anchorsDirty = false;
+    }
+    return this.#anchors;
+  }
+
   clear(): void {
     this.#ringRef = null;
     this.#samplerRef = null;
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
-    this.anchors.length = 0;
+    this.#anchors.length = 0;
+    this.#anchorsDirty = false;
+    clearBrashIceWasmCache(this);
     this.#aglRingRef = null;
     this.#aglSamplerRef = null;
     this.#aglCellS = Number.NaN;
@@ -320,10 +338,12 @@ export class BrashIceCellCache {
     this.#cellSizeM = cellSizeM;
     this.#gridRadius = gridRadius;
     this.#spawnChance = spawnChance;
-    this.anchors.length = 0;
+    this.#anchors.length = 0;
+    this.#anchorsDirty = false;
 
     const biomeMode = brashIceBiomeMode(ring);
     if (biomeMode === 'warm-skip') {
+      clearBrashIceWasmCache(this);
       return { cacheHit: false, probes: 0 };
     }
 
@@ -332,10 +352,44 @@ export class BrashIceCellCache {
     const totalCellsS = Math.max(1, Math.round(circ / cellSizeM));
     const halfWidth = ring.widthM * 0.5 - cellSizeM;
     const seedLo = seedLowBits(ring.seed);
+    const biomeScale = biomeMode === 'glacial-rich' ? 1.0 : 0.76;
+    const windowPairs = windowBandPairCount(ring);
     let probes = 0;
 
-    // Concentric outward shell iteration guarantees 360-degree symmetric brash-ice floe coverage
-    // around the explorer even when `maxInstances` caps over wide proglacial lagoons.
+    const wasmScan = beginBrashIceColdScanWasm(
+      this,
+      centerCellS,
+      centerCellU,
+      totalCellsS,
+      cellSizeM,
+      gridRadius,
+      circ,
+      halfWidth,
+      effectiveSpawn,
+      windowPairs,
+      seedLo,
+      biomeScale,
+    );
+    if (wasmScan) {
+      let accCount = 0;
+      for (let k = 0; k < wasmScan.candCount; k += 1) {
+        const absS = wasmScan.candAbsS[k] as number;
+        const absU = wasmScan.candAbsU[k] as number;
+        const h = sampler(ring, absS, absU);
+        probes += 1;
+        if (!Number.isFinite(h) || h < BRASH_ICE_MIN_WATER_H_M || h > BRASH_ICE_MAX_WATER_H_M) {
+          continue;
+        }
+        wasmScan.accCandIdx[accCount] = k;
+        wasmScan.accH[accCount] = h;
+        accCount += 1;
+      }
+      wasmScan.commit(accCount);
+      this.#anchorsDirty = true;
+      return { cacheHit: false, probes };
+    }
+
+    // Pure-TS fallback concentric outward shell iteration.
     const tryCell = (dsCell: number, duCell: number): void => {
       const cellS = floorMod(centerCellS + dsCell, totalCellsS);
       const cellU = centerCellU + duCell;
@@ -376,10 +430,9 @@ export class BrashIceCellCache {
       const baseZ = 0.06 + 0.08 * rSeed; // +0.06..+0.14 m floating cleanly on sea level
       const yaw = rYaw * Math.PI * 2;
       const aspect = 0.72 + 0.56 * rAspect;
-      const biomeScale = biomeMode === 'glacial-rich' ? 1.0 : 0.76;
       const intensity = clamp(biomeScale * depthWeight * (0.7 + 0.3 * rSpan), 0.28, 1.0);
 
-      this.anchors.push({
+      this.#anchors.push({
         absS,
         absU,
         baseZ,
@@ -407,6 +460,7 @@ export class BrashIceCellCache {
       }
     }
 
+    syncBrashIceAnchorsFromTs(this, this.#anchors);
     return { cacheHit: false, probes };
   }
 }
@@ -480,6 +534,24 @@ export function packBrashIceInto(
 
   const farDistM = Math.max(cellSizeM * gridRadius, BRASH_ICE_FAR_FADE_M);
   const farDistSq = farDistM * farDistM;
+  const wasmVisible = packBrashIceWasm(cache, out, camS, camU, circ, farDistSq, maxInstances);
+  if (wasmVisible >= 0) {
+    if (wasmVisible === 0) {
+      return {
+        skipReason: 'no-frigid-water',
+        visibleCount: 0,
+        cacheHit: allCacheHit,
+        probesThisFrame: totalProbes,
+      };
+    }
+    return {
+      skipReason: 'ok',
+      visibleCount: wasmVisible,
+      cacheHit: allCacheHit,
+      probesThisFrame: totalProbes,
+    };
+  }
+
   const anchors = cache.anchors;
   let visible = 0;
 
