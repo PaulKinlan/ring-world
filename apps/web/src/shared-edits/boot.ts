@@ -48,11 +48,24 @@ export const SHARED_EDITS_HUD_CSS = `
   color: #f1f5f9;
   pointer-events: auto;
 }
-:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) .aw-se-root {
+:where(
+  body:has(.aw-oneill-pill:not([hidden])),
+  body:has(.aw-first-light:not([hidden])),
+  body:has(.aw-sd-host:not([hidden]))
+) .aw-se-root {
   top: 108px;
 }
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-se-root {
+:where(
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])),
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-sd-host:not([hidden])),
+  body:has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden]))
+) .aw-se-root {
   top: 152px;
+}
+:where(
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden]))
+) .aw-se-root {
+  top: 196px;
 }
 .aw-clean .aw-se-root,
 body:has(.aw-ui.aw-clean) .aw-se-root {
