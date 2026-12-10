@@ -140,11 +140,7 @@ export function shouldSkipShadowSquares(
     }
   }
 
-  const effIntensity = clamp(
-    override?.intensity !== undefined ? override.intensity : intensity,
-    0,
-    2,
-  );
+  const effIntensity = clamp(cleanFinite(override?.intensity, cleanFinite(intensity, 0)), 0, 2);
   if (effIntensity <= 1e-4) return true;
   return false;
 }
@@ -367,17 +363,13 @@ export function computeShadowSquaresStateInto(
   out.airFade = airFade;
   out.animTimeRad = animTimeRad;
   out.reducedMotion = reducedMotion;
-  out.intensity = clamp(override?.intensity !== undefined ? override.intensity : intensity, 0, 2);
+  out.intensity = clamp(cleanFinite(override?.intensity, cleanFinite(intensity, 1)), 0, 2);
   out.wireGlintGain = clamp(
-    override?.wireGlintGain !== undefined ? override.wireGlintGain : wireGlintGain,
+    cleanFinite(override?.wireGlintGain, cleanFinite(wireGlintGain, 1)),
     0,
     2,
   );
-  out.twilightGain = clamp(
-    override?.twilightGain !== undefined ? override.twilightGain : twilightGain,
-    0,
-    2,
-  );
+  out.twilightGain = clamp(cleanFinite(override?.twilightGain, cleanFinite(twilightGain, 1)), 0, 2);
   return out;
 }
 

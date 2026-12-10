@@ -174,11 +174,17 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
         let p10 = rc0 + rx0 * x1 + ry0 * y0;
         let p01 = rc0 + rx0 * x0 + ry0 * y1;
         let p11 = rc0 + rx0 * x1 + ry0 * y1;
-        let maxLen = sqrt(max(max(dot(p00, p00), dot(p10, p10)), max(dot(p01, p01), dot(p11, p11))));
+        let maxLen = max(
+          sqrt(max(max(max(dot(p00, p00), dot(p10, p10)), max(dot(p01, p01), dot(p11, p11))), 0.0)),
+          1e-6,
+        );
         let xc = clamp(xMinG, x0, x1);
         let yc = clamp(yMinG, y0, y1);
         let pc = rc0 + rx0 * xc + ry0 * yc;
-        let minLen = max(sqrt(min(min(min(dot(p00, p00), dot(p10, p10)), min(dot(p01, p01), dot(p11, p11))), dot(pc, pc))), 1e-6);
+        let minLen = max(
+          sqrt(max(min(min(min(dot(p00, p00), dot(p10, p10)), min(dot(p01, p01), dot(p11, p11))), dot(pc, pc)), 0.0)),
+          1e-6,
+        );
         let zLo = min(min(p00.z, p10.z), min(p01.z, p11.z));
         let zHi = max(max(p00.z, p10.z), max(p01.z, p11.z));
         let cellMinZ = select(zLo / maxLen, zLo / minLen, zLo < 0.0);
@@ -228,6 +234,17 @@ fn ssSafeAtan2(y: f32, x: f32) -> f32 {
   return atan2(y, x);
 }
 
+// IEEE-754 NaN/+Inf-safe hue-preserving f32 HDR cap (avoids Metal 3 f16 clamp NaN & hue skew).
+fn clampShadowSquaresHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeMax = select(1.85, clamp(maxHdr, 0.0, 64.0), maxHdr >= 0.0 && maxHdr <= 1e20);
+  let finite = min(select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  if (peak > safeMax && peak > 1e-6) {
+    return finite * (safeMax / peak);
+  }
+  return finite;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let rayLenSq = dot(in.ray, in.ray);
@@ -238,13 +255,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let count = ss.plate0.x;
   let pOverR = ss.plate0.y;
-  let halfLen = ss.plate0.z;
+  let halfLen = max(ss.plate0.z, 1e-4);
   let slotPhase0 = ss.plate0.w;
 
   let slotAngle = ss.plate1.x;
-  let zp = ss.plate1.y;
+  let zp = max(ss.plate1.y, 1e-4);
   let camSNorm = ss.plate1.z;
-  let silhouetteOpacity = ss.plate1.w;
+  let silhouetteOpacity = clamp(select(0.0, ss.plate1.w, ss.plate1.w >= 0.0), 0.0, 1.0);
 
   let rc = ss.ring0.x;
   let cCyl = ss.ring0.y;
@@ -253,22 +270,24 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let starDir = ss.star0.xyz;
   let effAlpha = max(ss.star0.w, 1e-4);
-  let starCol = svec3(sf16(ss.star1.x), sf16(ss.star1.y), sf16(ss.star1.z));
+  let starRgbRaw = ss.star1.xyz;
+  let starRgbSafe = clamp(select(vec3<f32>(0.0), starRgbRaw, starRgbRaw >= vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(64.0));
+  let starCol = svec3(sf16(starRgbSafe.x), sf16(starRgbSafe.y), sf16(starRgbSafe.z));
   let cosCoronaCone = ss.star1.w;
 
-  let eclipseAmt = ss.eclipse0.x;
-  let penumbra = ss.eclipse0.y;
-  let totality = ss.eclipse0.z;
+  let eclipseAmt = clamp(select(0.0, ss.eclipse0.x, ss.eclipse0.x >= 0.0), 0.0, 1.0);
+  let penumbra = clamp(select(0.0, ss.eclipse0.y, ss.eclipse0.y >= 0.0), 0.0, 1.0);
+  let totality = clamp(select(0.0, ss.eclipse0.z, ss.eclipse0.z >= 0.0), 0.0, 1.0);
   let diamondSide = ss.eclipse0.w;
 
   let pixAng = max(ss.view0.x, 1e-5);
-  let airFade = ss.view0.y;
+  let airFade = clamp(select(0.0, ss.view0.y, ss.view0.y >= 0.0), 0.0, 1.0);
   let animTime = ss.view0.z;
 
-  let intensity = ss.style0.x;
-  let wireGain = ss.style0.y;
-  let twilightGain = ss.style0.z;
-  let maxHdr = sf16(ss.style0.w);
+  let intensity = clamp(select(0.0, ss.style0.x, ss.style0.x >= 0.0), 0.0, 64.0);
+  let wireGain = clamp(select(0.0, ss.style0.y, ss.style0.y >= 0.0), 0.0, 64.0);
+  let twilightGain = clamp(select(0.0, ss.style0.z, ss.style0.z >= 0.0), 0.0, 64.0);
+  let maxHdrF32 = ss.style0.w;
 
   // --- 1. Inner shadow-square cylinder intersection (near curtain + wires + far vault) ---
   var nearPlateCov: f32 = 0.0;
@@ -327,8 +346,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
             if (nearPlateCov > 1e-4) {
               // Sun-backlit metallic rim bevel along plate edges + subtle scrith structural ribs.
-              let angRim = smoothstep(max(halfLen - angAA * 1.8, halfLen * 0.85), halfLen, deltaAng) * covAng;
-              let uRim = smoothstep(max(zp - uAA * 1.5, zp * 0.78), zp, abs(ppY)) * covU;
+              let angRimLo = min(max(halfLen - angAA * 1.8, halfLen * 0.85), halfLen - 1e-5);
+              let uRimLo = min(max(zp - uAA * 1.5, zp * 0.78), zp - 1e-5);
+              let angRim = smoothstep(angRimLo, halfLen, deltaAng) * covAng;
+              let uRim = smoothstep(uRimLo, zp, abs(ppY)) * covU;
               nearEdgeRim = clamp(max(angRim * covU, uRim * covAng), 0.0, 1.0);
               let uFrac = abs(ppY) / max(zp, 1e-4);
               let ribWave = 0.5 + 0.5 * cos((deltaAng / max(halfLen, 1e-4)) * 18.849556);
@@ -384,7 +405,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             let covU = 1.0 - smoothstep(zp - uAA, zp + uAA, abs(ppY));
             farPlateCov = covAng * covU * (1.0 - nearPlateCov);
             if (farPlateCov > 1e-4) {
-              let uRim = smoothstep(max(zp - uAA * 1.5, zp * 0.78), zp, abs(ppY)) * covU;
+              let farURimLo = min(max(zp - uAA * 1.5, zp * 0.78), zp - 1e-5);
+              let uRim = smoothstep(farURimLo, zp, abs(ppY)) * covU;
               farEdgeRim = clamp(uRim * covAng, 0.0, 1.0);
             }
           }
@@ -423,7 +445,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // leaving pearly streamers flaring cleanly out from behind the dark monolith's silhouette.
     let plateCoronaOcc = 1.0 - 0.94 * nearPlateCov;
     let pearlTint = mix(starCol, svec3(sf16(0.76), sf16(0.87), sf16(1.0)), sf16(0.52));
-    coronaCol += pearlTint * sf16(coronaRadial * coronaStrength * plateCoronaOcc * 0.92);
+    coronaCol += pearlTint * sf16(clamp(coronaRadial * coronaStrength * plateCoronaOcc * 0.92, 0.0, 64.0));
 
     // Diamond-ring Baily's-bead flare on the exact uncovered solar limb during ingress/egress.
     if (penumbra > 0.01) {
@@ -435,7 +457,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let spikeY = 1.0 / (1.0 + abs(dLimb.x / effAlpha) * 14.0 + abs(dLimb.y / effAlpha) * 1.4);
       let diamondBurst = (coreInv * coreInv * 1.15 + (spikeX + spikeY) * 0.24) * penumbra;
       let rubyGold = mix(svec3(sf16(1.0), sf16(0.84), sf16(0.56)), svec3(sf16(1.0), sf16(0.42), sf16(0.32)), sf16(clamp(limbR * 0.35, 0.0, 0.65)));
-      coronaCol += rubyGold * sf16(diamondBurst * (1.0 - 0.65 * nearPlateCov));
+      coronaCol += rubyGold * sf16(clamp(diamondBurst * (1.0 - 0.65 * nearPlateCov), 0.0, 64.0));
     }
   }
 
@@ -449,7 +471,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let elevFrac = clamp(dir.z / 0.36, 0.0, 1.0);
     let azimBoost = 0.68 + 0.32 * max(dir.x * starDir.x + dir.y * starDir.y, 0.0);
     let warmBelt = mix(svec3(sf16(0.46), sf16(0.18), sf16(0.08)), svec3(sf16(0.14), sf16(0.09), sf16(0.24)), sf16(elevFrac));
-    twilightCol = warmBelt * sf16(bandMask * azimBoost * twilightStrength * 0.34);
+    twilightCol = warmBelt * sf16(clamp(bandMask * azimBoost * twilightStrength * 0.34, 0.0, 64.0));
   }
 
   // --- 4. Premultiplied-alpha composite (dark monolith + additive filaments/corona/twilight) ---
@@ -460,25 +482,28 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   var outRgb = svec3(sf16(0.0));
   if (nearAlpha > 1e-4) {
-    let airVeil = svec3(sf16(0.012), sf16(0.018), sf16(0.032)) * sf16(airFade * (1.0 - 0.65 * totality));
-    let monolith = svec3(sf16(0.014), sf16(0.018), sf16(0.028)) * sf16(nearRibShade) + airVeil;
-    let rimGlow = starCol * sf16(nearEdgeRim * (0.14 + 0.48 * penumbra + 0.18 * totality));
+    let airVeil = svec3(sf16(0.012), sf16(0.018), sf16(0.032)) * sf16(clamp(airFade * (1.0 - 0.65 * totality), 0.0, 64.0));
+    let monolith = svec3(sf16(0.014), sf16(0.018), sf16(0.028)) * sf16(clamp(nearRibShade, 0.0, 64.0)) + airVeil;
+    let rimGlow = starCol * sf16(clamp(nearEdgeRim * (0.14 + 0.48 * penumbra + 0.18 * totality), 0.0, 64.0));
     outRgb += (monolith + rimGlow) * sf16(nearAlpha);
   }
   if (farAlpha > 1e-4) {
-    let farTint = svec3(sf16(0.020), sf16(0.024), sf16(0.034)) + starCol * sf16(0.05 + 0.12 * farEdgeRim);
+    let farTint = svec3(sf16(0.020), sf16(0.024), sf16(0.034)) + starCol * sf16(clamp(0.05 + 0.12 * farEdgeRim, 0.0, 64.0));
     outRgb += farTint * sf16(farAlpha * (1.0 - nearAlpha));
   }
   if (wireCov > 0.005) {
     let wireTint = mix(svec3(sf16(0.68), sf16(0.78), sf16(0.95)), starCol, sf16(0.62));
-    outRgb += wireTint * sf16(wireCov * wireGlint * wireGain * intensity * 0.65);
+    outRgb += wireTint * sf16(clamp(wireCov * wireGlint * wireGain * intensity * 0.65, 0.0, 64.0));
   }
 
-  outRgb += (coronaCol + twilightCol) * sf16(intensity);
-  outRgb = clamp(outRgb, svec3(sf16(0.0)), svec3(maxHdr));
+  let outF32 = vec3<f32>(f32(outRgb.x), f32(outRgb.y), f32(outRgb.z))
+    + (vec3<f32>(f32(coronaCol.x), f32(coronaCol.y), f32(coronaCol.z))
+      + vec3<f32>(f32(twilightCol.x), f32(twilightCol.y), f32(twilightCol.z))) * intensity;
+  let safeRgb = clampShadowSquaresHdr(outF32, maxHdrF32);
+  let safeAlpha = select(0.0, totalAlpha, totalAlpha >= 0.0);
 
-  if (totalAlpha < 1e-4 && max(outRgb.x, max(outRgb.y, outRgb.z)) < 1e-4) {
+  if (safeAlpha < 1e-4 && max(safeRgb.x, max(safeRgb.y, safeRgb.z)) < 1e-4) {
     return vec4<f32>(0.0);
   }
-  return vec4<f32>(f32(outRgb.x), f32(outRgb.y), f32(outRgb.z), totalAlpha);
+  return vec4<f32>(safeRgb, safeAlpha);
 }

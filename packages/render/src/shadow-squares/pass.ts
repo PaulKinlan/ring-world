@@ -36,6 +36,12 @@ import {
 /** Feature flag gating this pass (`?flags=shadow-squares`). */
 export const flag = SHADOW_SQUARES_FLAG;
 
+// Numeric WebGPU bitflag fallbacks so Node/SSR unit tests run without DOM/WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x8;
+const BUFFER_USAGE_UNIFORM = 0x40;
+
 /** Builds the complete WGSL shader module, optionally enabling hardware `shader-f16`. */
 export function buildShadowSquaresShaderWgsl(useF16 = false): string {
   const body = useF16
@@ -50,6 +56,9 @@ export function buildShadowSquaresShaderWgsl(useF16 = false): string {
 /** Full composed `f32` WGSL source for `ShadowSquaresPass`. */
 export const SHADOW_SQUARES_SHADER_WGSL = buildShadowSquaresShaderWgsl(false);
 
+/** Full composed `shader-f16` WGSL source for `ShadowSquaresPass`. */
+export const SHADOW_SQUARES_SHADER_F16_WGSL = buildShadowSquaresShaderWgsl(true);
+
 export { SHADOW_SQUARES_PASS_ORDER };
 
 const SKY_DEPTH_STENCIL: GPUDepthStencilState = {
@@ -62,6 +71,11 @@ const PREMULTIPLIED_BLEND: GPUBlendState = {
   color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
   alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
 };
+
+function pickRenderExtent(internal: number | undefined, fallback: number): number {
+  if (typeof internal === 'number' && Number.isFinite(internal) && internal > 0) return internal;
+  return Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
+}
 
 function clampGain(value: number | undefined, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -104,6 +118,8 @@ export class ShadowSquaresPass implements RenderPass {
   #debugOverride: ShadowSquaresDebugOverride | null = null;
 
   readonly #uniforms = new Float32Array(SHADOW_SQUARES_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(SHADOW_SQUARES_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratchLight = createLightSample();
   readonly #scratchState = createShadowSquaresState();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -121,6 +137,10 @@ export class ShadowSquaresPass implements RenderPass {
   lastDrawn = false;
   /** True when the last frame coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** Uniform bytes uploaded to the GPU on the last `encode()` (`0` on steady-state dedup). */
+  lastUploadedBytes = 0;
+  /** True when the active pipeline uses `shader-f16`. */
+  lastUsedF16 = false;
   /** Last evaluated eclipse coverage fraction `[0, 1]`. */
   lastEclipseAmount = 0;
   /** Last evaluated eclipse penumbra / diamond-ring factor `[0, 1]`. */
@@ -194,8 +214,10 @@ export class ShadowSquaresPass implements RenderPass {
     return {
       enabled: this.#enabled,
       useF16: this.#useF16,
+      lastUsedF16: this.lastUsedF16,
       lastDrawn: this.lastDrawn,
       lastCoalesced: this.lastCoalesced,
+      lastUploadedBytes: this.lastUploadedBytes,
       lastEclipseAmount: this.lastEclipseAmount,
       lastPenumbra: this.lastPenumbra,
     };
@@ -215,19 +237,23 @@ export class ShadowSquaresPass implements RenderPass {
     try {
       const module = device.createShaderModule({
         label: useF16 ? 'shadow-squares-f16' : 'shadow-squares-f32',
-        code: buildShadowSquaresShaderWgsl(useF16),
+        code: useF16 ? SHADOW_SQUARES_SHADER_F16_WGSL : SHADOW_SQUARES_SHADER_WGSL,
       });
+      const stageVF =
+        typeof GPUShaderStage !== 'undefined'
+          ? GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
+          : SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT;
       layout = device.createBindGroupLayout({
         label: 'shadow-squares',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: stageVF,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: stageVF,
             buffer: { type: 'uniform' },
           },
         ],
@@ -258,10 +284,14 @@ export class ShadowSquaresPass implements RenderPass {
         return;
       }
 
+      const uniformUsage =
+        typeof GPUBufferUsage !== 'undefined'
+          ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+          : BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST;
       paramsBuffer = device.createBuffer({
         label: 'shadow-squares-uniforms',
         size: SHADOW_SQUARES_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: uniformUsage,
       });
     } catch (err) {
       safeDestroy(paramsBuffer);
@@ -278,6 +308,8 @@ export class ShadowSquaresPass implements RenderPass {
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipeline;
     this.#useF16 = useF16;
+    this.lastUsedF16 = useF16;
+    this.#hasUploadedUniforms = false;
   }
 
   setRing(ring: RingSpec): void {
@@ -288,15 +320,31 @@ export class ShadowSquaresPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawn = false;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
     this.lastEclipseAmount = 0;
     this.lastPenumbra = 0;
     if (this.#destroyed) return;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring ?? ctx?.ring;
-    if (!device || !pipeline || !paramsBuffer || !ring || !ctx?.view || !ctx.frameUniforms) {
+    if (
+      !device ||
+      !pipeline ||
+      !layout ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms
+    ) {
+      return;
+    }
+
+    const widthPx = pickRenderExtent(ctx.targets?.internalWidth, ctx.width);
+    const heightPx = pickRenderExtent(ctx.targets?.internalHeight, ctx.height);
+    if (widthPx <= 0 || heightPx <= 0) {
       return;
     }
 
@@ -338,8 +386,6 @@ export class ShadowSquaresPass implements RenderPass {
     const camUClamped = Math.min(halfW, Math.max(-halfW, rawU));
     lightAtInto(ring, camAbsS, camUClamped, lightTimeS, this.#scratchLight);
 
-    const widthPx = ctx.targets?.internalWidth ?? ctx.width;
-    const heightPx = ctx.targets?.internalHeight ?? ctx.height;
     const state = computeShadowSquaresStateInto(
       this.#scratchState,
       ring,
@@ -359,11 +405,23 @@ export class ShadowSquaresPass implements RenderPass {
     this.lastPenumbra = state.penumbra;
 
     packShadowSquaresUniforms(this.#uniforms, state);
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < SHADOW_SQUARES_UNIFORM_FLOATS; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+      this.#lastUploadedUniforms.set(this.#uniforms);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = SHADOW_SQUARES_UNIFORM_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'shadow-squares',
         layout,
@@ -430,6 +488,9 @@ export class ShadowSquaresPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#useF16 = false;
+    this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
   }
 }
 
