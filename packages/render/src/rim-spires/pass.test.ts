@@ -22,6 +22,7 @@ import { buildRimSpireMesh } from './mesh.ts';
 import createRimSpiresPass, {
   buildRimSpiresShaderWgsl,
   flag,
+  RIM_SPIRES_SHADER_F16_WGSL,
   RIM_SPIRES_SHADER_WGSL,
   RimSpiresPass,
 } from './pass.ts';
@@ -35,6 +36,7 @@ import {
   RIM_SPIRES_PASS_ORDER,
   type RimSpiresPackResult,
   rimSpiresSkipReason,
+  wrapRimSpiresAbsS,
 } from './placement.ts';
 
 function cylinderRing(): RingSpec {
@@ -72,6 +74,7 @@ function greatNivenRing(): RingSpec {
 function mockGpuDevice(opts?: {
   hasF16?: boolean;
   failOnBufferIndex?: number;
+  failF16Pipeline?: boolean;
   deferredPipeline?: { resolve: () => void };
 }) {
   let bufferCount = 0;
@@ -80,6 +83,9 @@ function mockGpuDevice(opts?: {
   let standalonePassCalls = 0;
   let sharedDraws = 0;
   let viewportCalls = 0;
+  let writeBufferCalls = 0;
+  let writeBufferBytes = 0;
+  let lastShaderCode = '';
 
   const makeBuffer = () => {
     const idx = ++bufferCount;
@@ -118,19 +124,42 @@ function mockGpuDevice(opts?: {
     features: {
       has: (name: string) => (name === 'shader-f16' ? Boolean(opts?.hasF16) : false),
     },
-    queue: { writeBuffer() {} },
-    createShaderModule: () => ({}) as GPUShaderModule,
+    queue: {
+      writeBuffer(
+        _buf: GPUBuffer,
+        _offset: number,
+        data: ArrayBufferLike | ArrayBufferView,
+        _dataOffset?: number,
+        size?: number,
+      ) {
+        writeBufferCalls++;
+        writeBufferBytes += size ?? (ArrayBuffer.isView(data) ? data.byteLength : data.byteLength);
+      },
+    },
+    createShaderModule: (desc: { code: string }) => {
+      lastShaderCode = desc.code;
+      return {} as GPUShaderModule;
+    },
     createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
     createPipelineLayout: () => ({}) as GPUPipelineLayout,
-    createRenderPipeline: () => ({}) as GPURenderPipeline,
-    createRenderPipelineAsync: () =>
-      opts?.deferredPipeline
+    createRenderPipeline: () => {
+      if (opts?.failF16Pipeline && lastShaderCode.includes('enable f16;')) {
+        throw new Error('simulated f16 pipeline failure');
+      }
+      return {} as GPURenderPipeline;
+    },
+    createRenderPipelineAsync: () => {
+      if (opts?.failF16Pipeline && lastShaderCode.includes('enable f16;')) {
+        return Promise.reject(new Error('simulated f16 pipeline failure'));
+      }
+      return opts?.deferredPipeline
         ? new Promise<GPURenderPipeline>((resolve) => {
             if (opts.deferredPipeline) {
               opts.deferredPipeline.resolve = () => resolve({} as GPURenderPipeline);
             }
           })
-        : Promise.resolve({} as GPURenderPipeline),
+        : Promise.resolve({} as GPURenderPipeline);
+    },
     createBuffer: makeBuffer,
     createBindGroup: () => ({}) as GPUBindGroup,
   } as unknown as GPUDevice;
@@ -153,6 +182,8 @@ function mockGpuDevice(opts?: {
       standalonePassCalls,
       sharedDraws,
       viewportCalls,
+      writeBufferCalls,
+      writeBufferBytes,
     }),
   };
 }
@@ -162,27 +193,9 @@ describe('RimSpiresPass (Node)', () => {
   const prevBufferUsage = (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage;
 
   beforeAll(() => {
-    if (typeof (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage === 'undefined') {
-      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = {
-        VERTEX: 1,
-        FRAGMENT: 2,
-        COMPUTE: 4,
-      };
-    }
-    if (typeof (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage === 'undefined') {
-      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
-        MAP_READ: 1,
-        MAP_WRITE: 2,
-        COPY_SRC: 4,
-        COPY_DST: 8,
-        INDEX: 16,
-        VERTEX: 32,
-        UNIFORM: 64,
-        STORAGE: 128,
-        INDIRECT: 256,
-        QUERY_RESOLVE: 512,
-      };
-    }
+    // Verify RimSpiresPass requires zero browser WebGPU globals in Node.
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = undefined;
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = undefined;
   });
 
   afterAll(() => {
@@ -359,6 +372,25 @@ describe('RimSpiresPass (Node)', () => {
       expect(sA.instances[i]).toBeCloseTo(sB.instances[i] ?? 0, 3);
     }
 
+    // Overflow-safe huge `ts0` wrap parity (no `ts0 * TILE_BASE_M` float64 precision loss) & non-bigint seed safety.
+    const hugeCycles = 1_000_000_000;
+    expect(wrapRimSpiresAbsS(tilesAround * hugeCycles, 80, ring.circumferenceM)).toBeCloseTo(
+      wrapRimSpiresAbsS(0, 80, ring.circumferenceM),
+      6,
+    );
+    const sHuge = createRimSpiresPackScratch();
+    const cHuge = packRimSpiresInto(
+      { ...ring, seed: undefined as unknown as bigint },
+      { ts0: tilesAround * hugeCycles, s: 80, u: 4_000, h: 90 },
+      0.4,
+      1.2,
+      sHuge,
+    );
+    expect(cHuge).toBe(cA);
+    for (let i = 0; i < cHuge * RIM_SPIRE_INSTANCE_FLOATS; i++) {
+      expect(Number.isFinite(sHuge.instances[i])).toBe(true);
+    }
+
     // Full Niven 1,600 km Ringworld scale sanity (`widthM = 1.6e9`, `rimWallHeightM = 1.6e6`).
     const gridGreat = computeRimSpireSectorGrid(great);
     expect(gridGreat.rimH).toBe(1_600_000);
@@ -378,9 +410,10 @@ describe('RimSpiresPass (Node)', () => {
     }
   });
 
-  it('enforces WGSL invariants: conditional f16/f32 parity, CYLINDER_MATH_WGSL, zero pow/derivatives/barriers, reducedMotion freeze', () => {
+  it('enforces WGSL invariants: conditional f16/f32 parity, CYLINDER_MATH_WGSL, Metal-3-safe HDR clamp, zero pow/derivatives/barriers, reducedMotion freeze', () => {
     const f32Wgsl = RIM_SPIRES_SHADER_WGSL;
-    const f16Wgsl = buildRimSpiresShaderWgsl(true);
+    const f16Wgsl = RIM_SPIRES_SHADER_F16_WGSL;
+    expect(f16Wgsl).toBe(buildRimSpiresShaderWgsl(true));
 
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('alias rs_f16 = f32;');
@@ -391,6 +424,8 @@ describe('RimSpiresPass (Node)', () => {
       const codeOnly = src.replace(/\/\/[^\n]*/g, '');
       expect(codeOnly).toContain('fn vsRimSpire');
       expect(codeOnly).toContain('fn fsRimSpire');
+      expect(codeOnly).toContain('fn clampRimSpiresHdr');
+      expect(codeOnly).toContain('RS_MAX_HDR');
       expect(codeOnly).toContain('sincSafe');
       expect(codeOnly).toContain('motionScale');
       expect(codeOnly).not.toMatch(/\bpow\s*\(/);
@@ -418,12 +453,22 @@ describe('RimSpiresPass (Node)', () => {
     expect(gpuOom.counts().bufferCount).toBe(3);
     expect(gpuOom.counts().destroyedBuffers).toBe(2);
 
-    // 3. Coalesced draw, read-only depth fallback, cylinder-capped & underground skips, idempotent destroy.
+    // 2b. shader-f16 pipeline compilation failure falls back cleanly to f32 without leaking buffers.
+    const gpuFallback = mockGpuDevice({ hasF16: true, failF16Pipeline: true });
+    const passFallback = new RimSpiresPass();
+    await passFallback.init(gpuFallback.device, ring);
+    expect(passFallback.usesShaderF16).toBe(false);
+    expect(passFallback.stats.lastUsedF16).toBe(false);
+    passFallback.destroy();
+    expect(gpuFallback.counts().destroyedBuffers).toBe(gpuFallback.counts().bufferCount);
+
+    // 3. Coalesced draw, read-only depth fallback, upload deduplication, throwing groundSampler, missing target guard, cylinder-capped & underground skips, idempotent destroy.
     const gpu = mockGpuDevice({ hasF16: true });
     const pass = new RimSpiresPass();
     pass.setGroundSampler(() => 24.0);
     await pass.init(gpu.device, ring);
     expect(pass.usesShaderF16).toBe(true);
+    expect(pass.stats.lastUsedF16).toBe(true);
 
     const view = emptyViewState();
     view.ts0 = 0;
@@ -458,10 +503,44 @@ describe('RimSpiresPass (Node)', () => {
     expect(pass.stats.lastDrawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(pass.stats.lastSkippedReason).toBe('none');
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    expect(pass.stats.lastUsedF16).toBe(true);
     expect(gpu.counts().sharedDraws).toBe(1);
     expect(gpu.counts().viewportCalls).toBe(1);
 
+    // Steady-state reducedMotion frame deduplicates both params & instances -> 0 uploaded bytes!
+    pass.setReducedMotion(true);
+    pass.encode(baseCtx);
+    const writesAfterFreeze = gpu.counts().writeBufferCalls;
+    pass.encode({ ...baseCtx, timeS: 99.5 });
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(gpu.counts().writeBufferCalls).toBe(writesAfterFreeze);
+    pass.setReducedMotion(false);
+
+    // Missing standalone targets / non-callable beginRenderPass skips BEFORE writeBuffer!
+    const writesBeforeMissing = gpu.counts().writeBufferCalls;
+    const missingCtx: HifiFrameContext = {
+      ...baseCtx,
+      sharedColorPass: undefined,
+      colorView: undefined as unknown as GPUTextureView,
+      timeS: 12.3,
+    };
+    pass.encode(missingCtx);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(gpu.counts().writeBufferCalls).toBe(writesBeforeMissing);
+
+    // Throwing groundSampler is isolated and does not abort encode().
+    pass.setGroundSampler(() => {
+      throw new Error('boom');
+    });
+    pass.encode(baseCtx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    pass.setGroundSampler(() => 24.0);
+
     // Read-only depth sharedColorPass -> safe standalone fallback (also applies viewport!).
+    const viewportBeforeRo = gpu.counts().viewportCalls;
     const roCtx: HifiFrameContext = {
       ...baseCtx,
       sharedColorPass: {
@@ -474,7 +553,7 @@ describe('RimSpiresPass (Node)', () => {
     expect(pass.stats.lastDrawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(gpu.counts().standalonePassCalls).toBe(1);
-    expect(gpu.counts().viewportCalls).toBe(2);
+    expect(gpu.counts().viewportCalls).toBe(viewportBeforeRo + 1);
 
     // Underground camera (h = 5 < 24 - 12 = 12) -> strict 0-draw fast-skip.
     view.h = 5;

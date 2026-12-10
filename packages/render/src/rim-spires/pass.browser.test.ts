@@ -222,6 +222,8 @@ describe('RimSpiresPass (WebGPU, ?flags=rim-spires)', () => {
     view.set({ timeS: 4.9 }, true);
     const frozenB = (await captureFrame(r)).rgba;
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(pass.stats.lastUsedF16).toBe(pass.usesShaderF16);
 
     // 4. Antispinward rim wall (-W/2, yaw = -PI/2) verifies proper 180-deg CW rotation (`sideSign = +1`).
     pass.setReducedMotion(false);

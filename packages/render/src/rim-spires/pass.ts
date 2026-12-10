@@ -8,7 +8,6 @@
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
-  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingPos,
@@ -33,8 +32,18 @@ import {
   type RimSpiresPackResult,
   type RimSpiresPassStats,
   rimSpiresSkipReason,
+  wrapRimSpiresAbsS,
 } from './placement.ts';
 import rimSpiresBodyWgsl from './rim-spires.wgsl?raw';
+
+// Standard numeric WebGPU bitflags so Node unit tests run cleanly without DOM/WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x8;
+const BUFFER_USAGE_INDEX = 0x10;
+const BUFFER_USAGE_VERTEX = 0x20;
+const BUFFER_USAGE_UNIFORM = 0x40;
+const BUFFER_USAGE_STORAGE = 0x80;
 
 /** Feature flag gating Niven Ringworld rim-wall buttresses & spill-mountain spires (`?flags=rim-spires`). */
 export const flag = RIM_SPIRES_FLAG;
@@ -70,6 +79,9 @@ export function buildRimSpiresShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const RIM_SPIRES_SHADER_WGSL = buildRimSpiresShaderWgsl(false);
 
+/** Full composed `shader-f16` WGSL shader source for `RimSpiresPass`. */
+export const RIM_SPIRES_SHADER_F16_WGSL = buildRimSpiresShaderWgsl(true);
+
 const RS_PARAMS_FLOATS = 8;
 const RS_PARAMS_BYTES = RS_PARAMS_FLOATS * 4;
 
@@ -90,7 +102,12 @@ export class RimSpiresPass implements RenderPass {
     lastCoalesced: false,
     lastSkippedReason: 'empty',
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
+    lastUsedF16: false,
   };
+
+  lastUploadedBytes = 0;
+  lastUsedF16 = false;
 
   #initToken = 0;
   #destroyed = false;
@@ -119,6 +136,10 @@ export class RimSpiresPass implements RenderPass {
     antispinwardCount: 0,
   };
   readonly #paramsData = new Float32Array(RS_PARAMS_FLOATS);
+  readonly #lastUploadedInstances = new Float32Array(
+    RIM_SPIRES_MAX_INSTANCES * RIM_SPIRE_INSTANCE_FLOATS,
+  );
+  #lastUploadedCount = -1;
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -161,14 +182,14 @@ export class RimSpiresPass implements RenderPass {
   }
 
   setRing(ring: RingSpec): void {
-    this.#ring = ring;
+    this.#ring = ring && typeof ring === 'object' ? ring : null;
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
     this.#destroyed = false;
-    this.#ring = ring;
+    this.#ring = ring && typeof ring === 'object' ? ring : null;
 
     let vertexBuffer: GPUBuffer | null = null;
     let indexBuffer: GPUBuffer | null = null;
@@ -179,27 +200,23 @@ export class RimSpiresPass implements RenderPass {
       const mesh = buildRimSpireMesh();
       const hasF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const module = device.createShaderModule({
-        label: 'rim-spires',
-        code: hasF16 ? buildRimSpiresShaderWgsl(true) : RIM_SPIRES_SHADER_WGSL,
-      });
 
       const layout = device.createBindGroupLayout({
         label: 'rim-spires',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: SHADER_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -210,43 +227,63 @@ export class RimSpiresPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'rim-spires',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsRimSpire',
-          buffers: [
-            {
-              arrayStride: RIM_SPIRE_VERTEX_BYTES,
-              attributes: [
-                { shaderLocation: 0, offset: 0, format: 'float32x4' },
-                { shaderLocation: 1, offset: 16, format: 'float32x4' },
-              ],
-            },
-          ],
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsRimSpire',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'back',
-          frontFace: 'cw',
-        },
-      };
-
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
+      const compilePipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'rim-spires-f16' : 'rim-spires',
+          code: useF16 ? RIM_SPIRES_SHADER_F16_WGSL : RIM_SPIRES_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: 'rim-spires',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsRimSpire',
+            buffers: [
+              {
+                arrayStride: RIM_SPIRE_VERTEX_BYTES,
+                attributes: [
+                  { shaderLocation: 0, offset: 0, format: 'float32x4' },
+                  { shaderLocation: 1, offset: 16, format: 'float32x4' },
+                ],
+              },
+            ],
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsRimSpire',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'back',
+            frontFace: 'cw',
+          },
+        };
+        return typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(pipelineDesc)
           : device.createRenderPipeline(pipelineDesc);
+      };
+
+      let usedF16 = hasF16;
+      let pipeline: GPURenderPipeline;
+      if (hasF16) {
+        try {
+          pipeline = await compilePipeline(true);
+        } catch {
+          if (this.#destroyed || token !== this.#initToken) {
+            return;
+          }
+          usedF16 = false;
+          pipeline = await compilePipeline(false);
+        }
+      } else {
+        pipeline = await compilePipeline(false);
+      }
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -255,27 +292,27 @@ export class RimSpiresPass implements RenderPass {
       vertexBuffer = device.createBuffer({
         label: 'rim-spires-vertices',
         size: mesh.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(vertexBuffer, 0, mesh.vertices as Float32Array<ArrayBuffer>);
 
       indexBuffer = device.createBuffer({
         label: 'rim-spires-indices',
         size: mesh.indices.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(indexBuffer, 0, mesh.indices as Uint32Array<ArrayBuffer>);
 
       instanceBuffer = device.createBuffer({
         label: 'rim-spires-instances',
         size: RIM_SPIRES_MAX_INSTANCES * RIM_SPIRE_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'rim-spires-params',
         size: RS_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -296,7 +333,12 @@ export class RimSpiresPass implements RenderPass {
       this.#paramsBuffer = paramsBuffer;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
-      this.#usesShaderF16 = hasF16;
+      this.#usesShaderF16 = usedF16;
+      this.#lastUploadedCount = -1;
+      this.stats.lastUsedF16 = usedF16;
+      this.stats.lastUploadedBytes = 0;
+      this.lastUsedF16 = usedF16;
+      this.lastUploadedBytes = 0;
       this.#paramsData.fill(Number.NaN);
     } catch (err) {
       try {
@@ -321,11 +363,23 @@ export class RimSpiresPass implements RenderPass {
     this.stats.lastAntispinwardCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
+    this.lastUploadedBytes = 0;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'disabled';
       return;
     }
+
+    const ring = this.#ring ?? ctx?.ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const coalesced = Boolean(
+      shared?.encoder &&
+        shared.hasDepth &&
+        shared.hasReadOnlyDepth !== true &&
+        hifiCtx.prepassRan !== true,
+    );
 
     if (
       this.#destroyed ||
@@ -337,8 +391,14 @@ export class RimSpiresPass implements RenderPass {
       this.#indexCount <= 0 ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring ||
-      !ctx.frameUniforms
+      !ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      (!coalesced &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.stats.lastSkippedReason = 'empty';
       return;
@@ -354,7 +414,6 @@ export class RimSpiresPass implements RenderPass {
       return;
     }
 
-    const ring = this.#ring;
     const C = ring.circumferenceM;
     let camGroundH = Number.NaN;
     if (
@@ -365,10 +424,14 @@ export class RimSpiresPass implements RenderPass {
       Number.isFinite(ctx.view.s) &&
       Number.isFinite(ctx.view.u)
     ) {
-      const camAbsS = floorMod(ctx.view.ts0 * TILE_BASE_M + ctx.view.s, C);
+      const camAbsS = wrapRimSpiresAbsS(ctx.view.ts0, ctx.view.s, C);
       const camTs0 = Math.floor(camAbsS / TILE_BASE_M);
       const camS = camAbsS - camTs0 * TILE_BASE_M;
-      camGroundH = this.#groundSampler(ring, camTs0, camS, ctx.view.u);
+      try {
+        camGroundH = this.#groundSampler(ring, camTs0, camS, ctx.view.u);
+      } catch {
+        camGroundH = Number.NaN;
+      }
     }
 
     const skip = rimSpiresSkipReason(ring, ctx.view.h, camGroundH);
@@ -407,6 +470,7 @@ export class RimSpiresPass implements RenderPass {
     const p6 = Math.fround(clampFinite(tint?.[2], 0, 2, 1.0));
     const p7 = 0;
 
+    let uploadedBytes = 0;
     if (
       this.#paramsData[0] !== p0 ||
       this.#paramsData[1] !== p1 ||
@@ -426,15 +490,33 @@ export class RimSpiresPass implements RenderPass {
       this.#paramsData[6] = p6;
       this.#paramsData[7] = p7;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      uploadedBytes += RS_PARAMS_BYTES;
     }
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instances,
-      0,
-      visible * RIM_SPIRE_INSTANCE_FLOATS,
-    );
+    const instFloats = visible * RIM_SPIRE_INSTANCE_FLOATS;
+    let instancesDirty = visible !== this.#lastUploadedCount;
+    if (!instancesDirty) {
+      for (let i = 0; i < instFloats; i++) {
+        if (this.#scratch.instances[i] !== this.#lastUploadedInstances[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.instances,
+        0,
+        instFloats,
+      );
+      this.#lastUploadedInstances.set(this.#scratch.instances.subarray(0, instFloats), 0);
+      this.#lastUploadedCount = visible;
+      uploadedBytes += instFloats * 4;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
+    this.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -450,11 +532,6 @@ export class RimSpiresPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(
-      shared?.hasDepth && shared.hasReadOnlyDepth !== true && hifiCtx.prepassRan !== true,
-    );
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {
@@ -507,6 +584,12 @@ export class RimSpiresPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#indexCount = 0;
     this.#usesShaderF16 = false;
+    this.#lastUploadedCount = -1;
+    this.#paramsData.fill(Number.NaN);
+    this.stats.lastUploadedBytes = 0;
+    this.stats.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
+    this.lastUsedF16 = false;
 
     try {
       this.#vertexBuffer?.destroy();
