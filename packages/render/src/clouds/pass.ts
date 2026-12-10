@@ -45,6 +45,7 @@ import {
   resolveSharedColorPipeline,
   type SharedColorPass,
 } from '../frame/hifi-hooks.ts';
+import type { QualityPreset } from '../frame/quality-preset.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import type { UniformInputs } from '../frame/uniforms.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -1383,9 +1384,9 @@ export class CloudsPass implements FrameHookPass {
   #marchMod: GPUShaderModule | null = null;
   #compMod: GPUShaderModule | null = null;
   #marchPipes: Record<QualityLevel, GPUComputePipeline> | null = null;
-  readonly #marchSpecPipes: (GPUComputePipeline | null)[] = Array(16).fill(null);
-  #marchSpecPendingMask = 0;
-  #marchSpecFailedMask = 0;
+  readonly #marchSpecPipes: (GPUComputePipeline | null)[] = Array(32).fill(null);
+  readonly #marchSpecPendingMask = new Uint16Array(4);
+  readonly #marchSpecFailedMask = new Uint16Array(4);
   readonly #pendingSpecPromises = new Set<Promise<void>>();
   #usingF16 = false;
   #lastUploadedBytes = 0;
@@ -1909,9 +1910,9 @@ export class CloudsPass implements FrameHookPass {
     this.#atmoFallbackBg = atmoFallbackBg;
     this.#marchPipes = { laptop: laptopPipe, hero: heroPipe };
     this.#marchSpecPipes[7] = laptopPipe;
-    this.#marchSpecPipes[15] = heroPipe;
-    this.#marchSpecPendingMask = 0;
-    this.#marchSpecFailedMask = 0;
+    this.#marchSpecPipes[23] = heroPipe;
+    this.#marchSpecPendingMask.fill(0);
+    this.#marchSpecFailedMask.fill(0);
     this.#reprojPipe = reprojPipe;
     this.#compPipe = compPipe;
     this.#compPipeReadOnly = compPipeReadOnly;
@@ -2411,32 +2412,35 @@ export class CloudsPass implements FrameHookPass {
     device: GPUDevice,
     marchPipes: Record<QualityLevel, GPUComputePipeline>,
     level: QualityLevel,
+    preset: QualityPreset,
+    tier: typeof QUALITY_TIERS.laptop,
     useSun: boolean,
     useDetail: boolean,
     useDissolve: boolean,
   ): GPUComputePipeline {
     const isHero = level === 'hero' ? 1 : 0;
-    const key = (isHero << 3) | (useSun ? 4 : 0) | (useDetail ? 2 : 0) | (useDissolve ? 1 : 0);
+    const presetSlot = preset === 'low' ? 0 : preset === 'medium' ? 1 : preset === 'high' ? 2 : 3;
+    const subKey = (useSun ? 4 : 0) | (useDetail ? 2 : 0) | (useDissolve ? 1 : 0);
+    const key = (presetSlot << 3) | subKey;
     const cached = this.#marchSpecPipes[key];
     if (cached) return cached;
-    const bit = 1 << key;
+    const bit = 1 << subKey;
     if (
-      (this.#marchSpecPendingMask & bit) === 0 &&
-      (this.#marchSpecFailedMask & bit) === 0 &&
+      ((this.#marchSpecPendingMask[presetSlot] ?? 0) & bit) === 0 &&
+      ((this.#marchSpecFailedMask[presetSlot] ?? 0) & bit) === 0 &&
       this.#marchPipeLayout &&
       this.#marchMod &&
       typeof device.createComputePipelineAsync === 'function'
     ) {
       const gen = this.#initGen;
-      const tier = QUALITY_TIERS[level];
       const layout = this.#marchPipeLayout;
       const module = this.#marchMod;
-      this.#marchSpecPendingMask |= bit;
+      this.#marchSpecPendingMask[presetSlot] = (this.#marchSpecPendingMask[presetSlot] ?? 0) | bit;
       try {
         let pending!: Promise<void>;
         pending = device
           .createComputePipelineAsync({
-            label: isHero ? 'clouds march hero' : 'clouds march laptop',
+            label: `clouds march ${preset}`,
             layout,
             compute: {
               module,
@@ -2454,14 +2458,17 @@ export class CloudsPass implements FrameHookPass {
           })
           .then(
             (pipe) => {
-              this.#marchSpecPendingMask &= ~bit;
+              this.#marchSpecPendingMask[presetSlot] =
+                (this.#marchSpecPendingMask[presetSlot] ?? 0) & ~bit;
               if (this.#initGen !== gen || this.#device !== device) return;
               this.#marchSpecPipes[key] = pipe;
             },
             () => {
-              this.#marchSpecPendingMask &= ~bit;
+              this.#marchSpecPendingMask[presetSlot] =
+                (this.#marchSpecPendingMask[presetSlot] ?? 0) & ~bit;
               if (this.#initGen === gen && this.#device === device) {
-                this.#marchSpecFailedMask |= bit;
+                this.#marchSpecFailedMask[presetSlot] =
+                  (this.#marchSpecFailedMask[presetSlot] ?? 0) | bit;
               }
             },
           )
@@ -2470,8 +2477,9 @@ export class CloudsPass implements FrameHookPass {
           });
         this.#pendingSpecPromises.add(pending);
       } catch {
-        this.#marchSpecPendingMask &= ~bit;
-        this.#marchSpecFailedMask |= bit;
+        this.#marchSpecPendingMask[presetSlot] =
+          (this.#marchSpecPendingMask[presetSlot] ?? 0) & ~bit;
+        this.#marchSpecFailedMask[presetSlot] = (this.#marchSpecFailedMask[presetSlot] ?? 0) | bit;
       }
     }
     return marchPipes[level];
@@ -2787,8 +2795,10 @@ export class CloudsPass implements FrameHookPass {
     }
     this.stats.active = true;
 
+    const hifiCtx = ctx as HifiFrameContext;
     const level = QUALITY_LEVEL_OF[ctx.quality];
-    const tier = QUALITY_TIERS[level];
+    const preset: QualityPreset = hifiCtx.preset ?? (level === 'hero' ? 'high' : 'low');
+    const tier = hifiCtx.tierSettings ?? QUALITY_TIERS[level];
     const layer = this.#sanitizedLayer(ring);
     const baseM = layer.baseM;
     const topM = layer.topM;
@@ -2955,6 +2965,8 @@ export class CloudsPass implements FrameHookPass {
         device,
         marchPipes,
         level,
+        preset,
+        tier,
         this.#resolveCpuSunActive(),
         this.detailEnabled,
         horizon.horizonDissolve > 0,
@@ -3153,8 +3165,8 @@ export class CloudsPass implements FrameHookPass {
     for (let i = 0; i < this.#marchSpecPipes.length; i++) {
       this.#marchSpecPipes[i] = null;
     }
-    this.#marchSpecPendingMask = 0;
-    this.#marchSpecFailedMask = 0;
+    this.#marchSpecPendingMask.fill(0);
+    this.#marchSpecFailedMask.fill(0);
     this.#pendingSpecPromises.clear();
     this.#usingF16 = false;
     this.#lastUploadedBytes = 0;
