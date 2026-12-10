@@ -2,12 +2,8 @@
 // a small card offers lighter graphics; the answer is remembered. On by default;
 // `?flags=no-lighter-graphics-offer` turns it off. Never shown with `?q=`, `?scale=fixed`
 // or `?bench=` in the link.
-import {
-  applyOffer,
-  browserOfferEnv,
-  configureOffer,
-  type OfferState,
-} from '../perf-offer/offer.ts';
+import { obs } from '@arcward/obs';
+import { browserOfferEnv, configureOffer, type OfferState } from '../perf-offer/configure.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 let state: OfferState | undefined;
@@ -27,7 +23,28 @@ const flag: FeatureFlag = {
     };
   },
   apply(app) {
-    return state ? applyOffer(app, state) : undefined;
+    const active = state;
+    if (!active) return undefined;
+
+    let stopped = false;
+    let teardown: (() => void) | undefined;
+
+    void import('../perf-offer/offer.ts')
+      .then(({ applyOffer }) => {
+        if (stopped) return;
+        teardown = applyOffer(app, active);
+      })
+      .catch((err: unknown) => {
+        if (!stopped) obs.error(err, { source: 'lighter-graphics-offer-flag' });
+      });
+
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      const run = teardown;
+      teardown = undefined;
+      run?.();
+    };
   },
 };
 

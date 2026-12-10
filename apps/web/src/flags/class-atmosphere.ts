@@ -2,8 +2,10 @@
 // and atmospheric scattering signatures loaded from @arcward/content ring-classes/*.json.
 // Applied synchronously during address -> RingSpec generation in apps/web/src/app.ts so
 // render, sky, light, and worldgen all receive the same RingSpec from frame 0.
-import { CLASS_ATMOSPHERE_FLAG } from '@arcward/ringspec';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+
+/** Matches `CLASS_ATMOSPHERE_FLAG` in `@arcward/ringspec` (inlined for cold-boot diet, Refs #4765). */
+export const CLASS_ATMOSPHERE_FLAG = 'class-atmosphere';
 
 const flag: FeatureFlag = {
   name: CLASS_ATMOSPHERE_FLAG,

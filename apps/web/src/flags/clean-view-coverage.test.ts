@@ -38,7 +38,10 @@ const NON_HUD_DOM_ALLOWLIST = new Set([
 ]);
 
 /** Modules wired into `@arcward/ui`'s `.aw-ui` root container rather than standalone custom CSS. */
-const ARCWARD_UI_MOUNT_MODULES = new Set(['flags/ui-onboarding-and-privacy.ts']);
+const ARCWARD_UI_MOUNT_MODULES = new Set([
+  'flags/ui-onboarding-and-privacy.ts',
+  'ui/onboarding-boot.ts',
+]);
 
 function buildSourceMap(rawSources: Readonly<Record<string, string>>): Map<string, string> {
   const byRel = new Map<string, string>();

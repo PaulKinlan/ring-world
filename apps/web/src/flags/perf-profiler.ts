@@ -1,7 +1,7 @@
 // ?flags=perf-profiler: Live 300-frame sparkline & @arcward/obs GPU pass profiler HUD
 // (`Alt+Shift+O`, capture-phase `Escape` close, one-click Copy JSON Snapshot).
-// Strictly opt-in and cold-boot-diet safe (zero eager heavy-package imports).
-import { setPerfProfilerSource } from '../perf-profiler/toggle.ts';
+// Strictly opt-in and cold-boot-diet safe (zero eager heavy imports, Refs #4765).
+import { obs } from '@arcward/obs';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export const PERF_PROFILER_FLAG = 'perf-profiler';
@@ -15,12 +15,24 @@ const flag: FeatureFlag = {
     if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
 
     let stopped = false;
-    setPerfProfilerSource(app, 'flag', true, { defaultOpen: true });
+    let clearFlag: (() => void) | undefined;
+
+    void import('../perf-profiler/toggle.ts')
+      .then(({ setPerfProfilerSource }) => {
+        if (stopped) return;
+        setPerfProfilerSource(app, 'flag', true, { defaultOpen: true });
+        clearFlag = () => setPerfProfilerSource(app, 'flag', false);
+      })
+      .catch((err: unknown) => {
+        if (!stopped) obs.error(err, { source: 'perf-profiler-flag' });
+      });
 
     return () => {
       if (stopped) return;
       stopped = true;
-      setPerfProfilerSource(app, 'flag', false);
+      const run = clearFlag;
+      clearFlag = undefined;
+      run?.();
     };
   },
 };

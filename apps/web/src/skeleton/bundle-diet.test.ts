@@ -1,3 +1,4 @@
+import { CLASS_ATMOSPHERE_FLAG as RINGSPEC_CLASS_ATMOSPHERE_FLAG } from '@arcward/ringspec';
 import {
   DEFAULT_FOV_RAD,
   MAX_SPEED_LOG10,
@@ -6,23 +7,58 @@ import {
 } from '@arcward/sim';
 import { A11Y_SETTINGS_FLAG as UI_A11Y_SETTINGS_FLAG } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
+} from '../audio/a11y-bridge.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
 import { ECOLOGY_PORT_FLAG } from '../ecology/render-bridge.ts';
 import { A11Y_SETTINGS_FLAG } from '../flags/a11y-settings.ts';
+import {
+  SOUNDSCAPE_FLAG_ACTIVE_ATTR,
+  SOUNDSCAPE_FLAG_STATE_EVENT,
+} from '../flags/audio-soundscape.ts';
+import { CLASS_ATMOSPHERE_FLAG } from '../flags/class-atmosphere.ts';
+import { SHARED_WORLD_SYNC_FLAG } from '../flags/shared-world-sync.ts';
 import {
   UI_MAX_SPEED_LOG10,
   UI_MIN_SPEED_LOG10,
   UI_NOTCHES_PER_DECADE,
 } from '../flags/ui-onboarding-and-privacy.ts';
 import { EXPLORE_DEFAULT_FOV_RAD } from '../integration/explore-api.ts';
+import { SHARED_WORLD_SYNC_FLAG as SHARED_WORLD_TYPES_FLAG } from '../shared-world/types.ts';
 
 const FORBIDDEN_EAGER_PACKAGES = new Set([
   '@arcward/audio',
+  '@arcward/content',
+  '@arcward/detmath',
+  '@arcward/light',
   '@arcward/render',
+  '@arcward/ringspec',
   '@arcward/sim',
   '@arcward/terrain',
   '@arcward/ui',
   '@arcward/worldgen',
+]);
+
+/** Heavy relative feature modules that must stay behind dynamic `import()` in `src/flags/*.ts` (#4765). */
+const FORBIDDEN_EAGER_FLAG_REL_IMPORTS = new Set([
+  '../audio/a11y-bridge.ts',
+  '../audio/soundscape-params.ts',
+  '../audio/world-probe.ts',
+  '../living-explore/compose.ts',
+  '../mobile/quality/apply-tier.ts',
+  '../mobile/quality/governor.ts',
+  '../mobile/quality/tier.ts',
+  '../perf-offer/card.ts',
+  '../perf-offer/detector.ts',
+  '../perf-offer/offer.ts',
+  '../perf-profiler/boot.ts',
+  '../perf-profiler/model.ts',
+  '../perf-profiler/toggle.ts',
+  '../shared-world/types.ts',
+  '../ui/onboarding-boot.ts',
+  '../underground-caves/acoustics.ts',
 ]);
 
 /**
@@ -34,7 +70,7 @@ function findStaticValueImports(source: string): string[] {
   // Strip single-line and block comments so JSDoc examples do not trigger false positives.
   const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   const specs: string[] = [];
-  const re = /^\s*import\s+(?!type\b)([\s\S]*?)\s+from\s+['"]([^'"]+)['"]\s*;/gm;
+  const re = /^\s*(?:import|export)\s+(?!type\b)([\s\S]*?)\s+from\s+['"]([^'"]+)['"]\s*;/gm;
   for (const match of stripped.matchAll(re)) {
     const clause = match[1]?.trim() ?? '';
     const spec = match[2] ?? '';
@@ -59,16 +95,20 @@ describe('cold-boot bundle diet guards', () => {
     vi.unstubAllGlobals();
   });
 
-  it('keeps inlined cold-boot constants strictly equal to @arcward/ui and @arcward/sim exports', () => {
+  it('keeps inlined cold-boot constants strictly equal to canonical workspace exports', () => {
     expect(A11Y_SETTINGS_FLAG).toBe(UI_A11Y_SETTINGS_FLAG);
     expect(UI_MIN_SPEED_LOG10).toBe(MIN_SPEED_LOG10);
     expect(UI_MAX_SPEED_LOG10).toBe(MAX_SPEED_LOG10);
     expect(UI_NOTCHES_PER_DECADE).toBe(NOTCHES_PER_DECADE);
     expect(EXPLORE_DEFAULT_FOV_RAD).toBe(DEFAULT_FOV_RAD);
     expect(ECOLOGY_PORT_FLAG).toBe('__arcwardEcologyPort');
+    expect(SOUNDSCAPE_FLAG_ACTIVE_ATTR).toBe(AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
+    expect(SOUNDSCAPE_FLAG_STATE_EVENT).toBe(AUDIO_SOUNDSCAPE_STATE_EVENT);
+    expect(SHARED_WORLD_SYNC_FLAG).toBe(SHARED_WORLD_TYPES_FLAG);
+    expect(CLASS_ATMOSPHERE_FLAG).toBe(RINGSPEC_CLASS_ATMOSPHERE_FLAG);
   });
 
-  it('forbids eager static value imports of heavy workspace packages in src/flags/*.ts and explore-api.ts', () => {
+  it('forbids eager static value imports of heavy workspace packages and feature modules in src/flags/*.ts and explore-api.ts', () => {
     const sources: Record<string, string> = {
       ...import.meta.glob<string>(['../flags/*.ts', '!../flags/*.test.ts'], {
         eager: true,
@@ -88,6 +128,8 @@ describe('cold-boot bundle diet guards', () => {
       for (const spec of findStaticValueImports(src)) {
         if (FORBIDDEN_EAGER_PACKAGES.has(spec)) {
           violations.push(`${file} statically imports ${spec}`);
+        } else if (file.includes('/flags/') && FORBIDDEN_EAGER_FLAG_REL_IMPORTS.has(spec)) {
+          violations.push(`${file} statically imports heavy feature module ${spec}`);
         }
       }
     }
