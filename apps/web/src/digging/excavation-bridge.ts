@@ -8,6 +8,7 @@ import {
   floorMod,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 
@@ -278,9 +279,13 @@ export function hasCuratedWebDigStrataProfile(generatorId?: string): boolean {
 export function resolveWebDigStrataProfile(
   spec: Pick<RingSpec, 'generator'> | null | undefined,
 ): DigGeneratorStrataProfile {
-  const rawGen = (spec?.generator ?? DEFAULT_WORLD_GENERATOR).trim().toLowerCase();
-  const found = GENERATOR_STRATA_PROFILES[rawGen];
-  if (found) return { generatorId: rawGen, ...found };
+  const rawGen = (typeof spec?.generator === 'string' ? spec.generator : DEFAULT_WORLD_GENERATOR)
+    .trim()
+    .toLowerCase();
+  if (Object.hasOwn(GENERATOR_STRATA_PROFILES, rawGen)) {
+    const found = GENERATOR_STRATA_PROFILES[rawGen];
+    if (found) return { generatorId: rawGen, ...found };
+  }
   return {
     generatorId: rawGen || DEFAULT_WORLD_GENERATOR,
     flavorLabel: 'Loam & Ring Basalt',
@@ -299,19 +304,33 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function wrapDigAbsS(pos: Readonly<RingPos>, circ: number): number | null {
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : Number.NaN;
+  const safeS = Number.isFinite(pos.s) ? pos.s : Number.NaN;
+  if (!Number.isFinite(safeTs0) || !Number.isFinite(safeS)) return null;
+  const raw = absS(pos);
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circ);
+    return Number.isFinite(wrapped) ? wrapped : null;
+  }
+  const tiles = circ / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return null;
+  const candidate = floorMod(floorMod(safeTs0, tiles) * TILE_BASE_M + floorMod(safeS, circ), circ);
+  return Number.isFinite(candidate) ? candidate : null;
+}
+
 /**
  * Normalizes O'Neill Option B land/window pair count (`3` for even `bands: 6`, odd `bands: 3`,
- * AND defaulted `generator: 'oneill-banded-v1'` with omitted `bands`), returning `0` on open
- * Ringworlds and unbanded Option A cylinders.
+ * AND defaulted `generator: 'oneill-banded-v1'` with omitted/non-finite `bands` on `ends === 'caps'`),
+ * returning `0` on open Ringworlds (`ends !== 'caps'`) and explicit Option A cylinders (`bands < 2`).
  */
 export function resolveWebDigOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (!spec) return 0;
+  if (spec?.ends !== 'caps') return 0;
   const isBandedGen =
     typeof spec.generator === 'string' &&
     spec.generator.trim().toLowerCase() === 'oneill-banded-v1';
-  if (spec.ends !== 'caps' && !isBandedGen) return 0;
   const raw = spec.bands;
   if (typeof raw !== 'number' || !Number.isFinite(raw)) {
     return isBandedGen ? 3 : 0;
@@ -324,7 +343,7 @@ export function resolveWebDigOptionBBandPairs(
 /**
  * True when an excavation sphere `(pos, brushRadiusM)` intersects an O'Neill Option B
  * transparent window strip (`p >= 0.46` or `p < 0.04` plus angular brush clearance),
- * using multi-tile `absS(pos)` + `floorMod`. Strictly `false` on open rings & Option A cylinders.
+ * using overflow-safe multi-tile wrapping. Strictly `false` on open rings & Option A cylinders.
  */
 export function isWebDigPosOnOptionBWindow(
   spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
@@ -339,9 +358,9 @@ export function isWebDigPosOnOptionBWindow(
   const safeR = Number.isFinite(brushRadiusM) && brushRadiusM > 0 ? brushRadiusM : 0;
   const padPhase = clamp((safeR / C) * pairs, 0, 0.2);
   const effMargin = margin + padPhase;
-  const rawAbsS = absS(pos);
-  if (!Number.isFinite(rawAbsS)) return false;
-  const f = floorMod(rawAbsS, C) / C;
+  const wrappedAbsS = wrapDigAbsS(pos, C);
+  if (wrappedAbsS === null) return false;
+  const f = wrappedAbsS / C;
   const p = floorMod(f * pairs, 1);
   return p >= 0.5 - effMargin || p < effMargin;
 }
@@ -373,8 +392,9 @@ export function evaluateWebDigSalvageYield(
   radiusM: number,
   strength: number,
 ): DigSalvageYieldDetail {
-  const safeSurf = Number.isFinite(surfaceHeightM) ? surfaceHeightM : pos.h;
-  const depthBelowSurfaceM = Math.max(0, safeSurf - pos.h);
+  const safePosH = Number.isFinite(pos.h) ? pos.h : 0;
+  const safeSurf = Number.isFinite(surfaceHeightM) ? surfaceHeightM : safePosH;
+  const depthBelowSurfaceM = Math.max(0, safeSurf - safePosH);
   const profile = resolveWebDigStrataProfile(spec);
   const stratum = classifyWebDigStratum(spec, depthBelowSurfaceM);
   const safeR = clamp(Number.isFinite(radiusM) ? radiusM : 2, 0.5, 8);
