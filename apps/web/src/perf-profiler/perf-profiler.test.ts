@@ -708,26 +708,43 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     await flushMicrotasks();
     expect(bootLoads).toBe(0);
 
-    // 2. Rapid ON -> OFF before dynamic import resolves leaves 0 mounted controllers & 0 DOM.
-    let resolvePending!: (m: { attachPerfProfiler: typeof attachPerfProfiler }) => void;
+    // 2. Rapid ON -> OFF and ON -> OFF -> ON before initial import resolves: stale import cancels, latest ON mounts once.
+    let resolvePending1!: (m: { attachPerfProfiler: typeof attachPerfProfiler }) => void;
+    let resolvePending2!: (m: { attachPerfProfiler: typeof attachPerfProfiler }) => void;
     let attachedCalls = 0;
     setPerfProfilerSource(app, 'option', true, {
       doc,
       win: win as unknown as Window,
       loadBoot: () =>
         new Promise((res) => {
-          resolvePending = res;
+          resolvePending1 = res;
         }),
     });
     setPerfProfilerSource(app, 'option', false);
-    resolvePending({
-      attachPerfProfiler: (targetApp, opts) => {
-        attachedCalls += 1;
-        return attachPerfProfiler(targetApp, opts);
-      },
+    setPerfProfilerSource(app, 'option', true, {
+      doc,
+      win: win as unknown as Window,
+      loadBoot: () =>
+        new Promise((res) => {
+          resolvePending2 = res;
+        }),
     });
+    const trackedAttach = (targetApp: App, opts?: Parameters<typeof attachPerfProfiler>[1]) => {
+      attachedCalls += 1;
+      return attachPerfProfiler(targetApp, opts);
+    };
+    resolvePending1({ attachPerfProfiler: trackedAttach });
     await flushMicrotasks();
     expect(attachedCalls).toBe(0);
+    expect(isPerfProfilerMounted(app)).toBe(false);
+    expect(body.children).toHaveLength(0);
+
+    resolvePending2({ attachPerfProfiler: trackedAttach });
+    await flushMicrotasks();
+    expect(attachedCalls).toBe(1);
+    expect(isPerfProfilerMounted(app)).toBe(true);
+    expect(body.children).toHaveLength(1);
+    setPerfProfilerSource(app, 'option', false);
     expect(isPerfProfilerMounted(app)).toBe(false);
     expect(body.children).toHaveLength(0);
 

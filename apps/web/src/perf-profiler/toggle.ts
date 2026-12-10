@@ -82,6 +82,7 @@ export function setPerfProfilerSource(
     }
     if (state.sources.size === 0) {
       state.epoch += 1;
+      state.loading = undefined;
       state.pendingOpen = false;
       state.ctrl?.stop();
       state.ctrl = undefined;
@@ -118,15 +119,17 @@ export function setPerfProfilerSource(
   }
   state.loading = bootPromise
     .then(({ attachPerfProfiler }) => {
+      if (state.epoch !== epoch) return;
       state.loading = undefined;
-      if (state.epoch !== epoch || state.sources.size === 0) return;
+      if (state.sources.size === 0) return;
       const openNow = state.pendingOpen;
       state.pendingOpen = false;
       state.ctrl = attachPerfProfiler(app, { ...attachOpts, defaultOpen: openNow });
     })
     .catch((err: unknown) => {
+      if (state.epoch !== epoch) return;
       state.loading = undefined;
-      if (state.epoch === epoch && state.sources.size > 0) {
+      if (state.sources.size > 0) {
         state.sources.delete(source);
         obs.error(err, { kind: 'flag.apply', flag: PERF_PROFILER_FLAG });
       }
