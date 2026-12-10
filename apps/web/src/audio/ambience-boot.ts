@@ -19,6 +19,20 @@ function clamp01(x: number): number {
   return Math.min(x, 1);
 }
 
+function safeObsError(err: unknown, where: string): void {
+  try {
+    obs.error(err, { where });
+  } catch {
+    // Telemetry errors must never break ambience teardown.
+  }
+}
+
+function readAtmosphereDensity(spec: App['spec']): number {
+  if (!spec) return 1;
+  const raw = spec.atmosphere?.density;
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, raw) : 0;
+}
+
 export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () => void {
   let disposed = false;
   let ctx: AudioContext | null = null;
@@ -30,8 +44,12 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
 
   const a11ySub = subscribeAudioA11yPreferences((prefs) => {
     if (disposed || !handle) return;
-    handle.setVolume(AMBIENCE_BASE_VOLUME * prefs.ambienceGain);
-    handle.setParams({ mono: prefs.monoAudio });
+    try {
+      handle.setVolume(AMBIENCE_BASE_VOLUME * prefs.ambienceGain);
+      handle.setParams({ mono: prefs.monoAudio });
+    } catch {
+      // Ignore post-teardown handle errors.
+    }
   });
 
   const releaseAudio = () => {
@@ -41,10 +59,18 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
     }
     const active = handle;
     handle = null;
-    active?.stop();
+    try {
+      active?.stop();
+    } catch {
+      // Ignore handle teardown errors.
+    }
     const closing = ctx;
     ctx = null;
-    if (closing) void closing.close().catch(() => {});
+    if (closing) {
+      void Promise.resolve()
+        .then(() => closing.close())
+        .catch(() => {});
+    }
   };
 
   const updateFromPose = (
@@ -53,11 +79,17 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
     airDensityScaleFn: (airDensity: number, h: number, airThicknessM: number) => number,
   ) => {
     if (disposed || !handle) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     // Retain the last valid parameters on contended/unavailable seqlock reads instead of
     // overwriting altitude-attenuated density with surface density.
-    const live = app.readLiveView();
+    let live: ReturnType<App['readLiveView']>;
+    try {
+      live = app.readLiveView();
+    } catch {
+      return;
+    }
     if (
-      !live ||
+      !live?.pos ||
       !Number.isFinite(live.pos.ts0) ||
       !Number.isFinite(live.pos.s) ||
       !Number.isFinite(live.pos.u) ||
@@ -67,11 +99,7 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
     }
 
     const spec = app.spec;
-    const density = spec
-      ? Number.isFinite(spec.atmosphere.density)
-        ? Math.max(0, spec.atmosphere.density)
-        : 0
-      : 1;
+    const density = readAtmosphereDensity(spec);
     const airThicknessM = computeSlabThicknessM(spec, defaultAirThicknessM);
     const now = performance.now();
     let speedMps = 0;
@@ -83,7 +111,7 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
           : (live.pos.ts0 - prevPos.ts0) * TILE_BASE_M + (live.pos.s - prevPos.s);
       const dU = live.pos.u - prevPos.u;
       const dH = live.pos.h - prevPos.h;
-      const dist = Math.hypot(dS, dU, dH);
+      const dist = Number.isFinite(dS) ? Math.hypot(dS, dU, dH) : Number.POSITIVE_INFINITY;
       if (Number.isFinite(dist) && dist < TELEPORT_POLL_M && dtS > 0.005) speedMps = dist / dtS;
     }
     prevPos.ts0 = live.pos.ts0;
@@ -103,19 +131,28 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
     const rawScale = airDensityScaleFn(density, h, airThicknessM);
     const effectiveScale = Number.isFinite(rawScale) ? Math.max(0, rawScale) : 0;
     const rawWind = windStrengthFn(h, speedMps);
-    handle.setWindOverride(Number.isFinite(rawWind) ? clamp01(rawWind) : 0);
-    handle.setParams({
-      airDensity: effectiveScale * effectiveScale,
-      airThicknessM,
-      submerged,
-      waterProximity,
-      waterFlow: 0.25,
-    });
+    try {
+      handle.setWindOverride(Number.isFinite(rawWind) ? clamp01(rawWind) : 0);
+      handle.setParams({
+        airDensity: effectiveScale * effectiveScale,
+        airThicknessM,
+        submerged,
+        waterProximity,
+        waterFlow: 0.25,
+      });
+    } catch {
+      // Ignore post-teardown handle errors.
+    }
   };
 
-  const offRingChange = app.onRingChange?.(() => {
-    hasPrev = false;
-  });
+  let offRingChange: (() => void) | undefined;
+  try {
+    offRingChange = app.onRingChange?.(() => {
+      hasPrev = false;
+    });
+  } catch {
+    offRingChange = undefined;
+  }
 
   gesture.onUnlock(({ resumePromise }) => {
     if (disposed) return;
@@ -133,14 +170,15 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
             return;
           }
           const spec = app.spec;
-          const density = spec
-            ? Number.isFinite(spec.atmosphere.density)
-              ? Math.max(0, spec.atmosphere.density)
-              : 0
-            : 1;
+          const density = readAtmosphereDensity(spec);
           const airThicknessM = computeSlabThicknessM(spec, DEFAULT_AIR_THICKNESS_M);
-          const live = app.readLiveView();
-          const initialH = live && Number.isFinite(live.pos.h) ? live.pos.h : 0;
+          let live: ReturnType<App['readLiveView']> = null;
+          try {
+            live = app.readLiveView();
+          } catch {
+            live = null;
+          }
+          const initialH = live?.pos && Number.isFinite(live.pos.h) ? live.pos.h : 0;
           const rawInitialScale = airDensityScale(density, initialH, airThicknessM);
           const initialScale = Number.isFinite(rawInitialScale) ? Math.max(0, rawInitialScale) : 0;
           // App does not expose the raw ViewSnapshot SAB, so pose is polled gently at 10 Hz.
@@ -172,17 +210,22 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
             () => updateFromPose(DEFAULT_AIR_THICKNESS_M, windStrength, airDensityScale),
             POLL_MS,
           );
+          (timer as unknown as { unref?: () => void }).unref?.();
         },
       )
       .catch((err: unknown) => {
-        obs.error(err, { where: 'flag.audio-ambience' });
+        safeObsError(err, 'flag.audio-ambience');
         releaseAudio();
       });
   });
 
   return () => {
     disposed = true;
-    offRingChange?.();
+    try {
+      offRingChange?.();
+    } catch {
+      // Ignore ring listener cleanup errors.
+    }
     a11ySub.stop();
     releaseAudio();
   };
