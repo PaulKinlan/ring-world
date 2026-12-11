@@ -1,6 +1,6 @@
 # 46. The ring keeps time while you are away (idea W6)
 
-Status: **proposed design; the search (`sim-upcoming-events`) is built, nothing on the page yet.** Idea W6 of
+Status: **part one built behind `?flags=ring-alerts`** (the search and the Upcoming list); notifications not started. Idea W6 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -39,6 +39,23 @@ returns `{ kind, startS, endS, strength, where, detail }`, earliest first, in ga
   It is a forecast from the grid as it stands, not a promise.
 - On a ring with a short day (the small ring's is 75 minutes) eclipses fill the list. The panel
   should show the next one per kind and place, not every one.
+
+## As built: the list (`web-upcoming-panel`, #4905)
+
+With `?flags=ring-alerts` an "Upcoming" panel sits with the play controls on the right. The
+player watches up to eight places per ring (cairns, pins, the ring's landmarks, or "where I
+stand"), kept in this browser. Once a minute each place is searched and the panel shows up to ten
+lines: the event under way or the next one per place and kind, with the time on the player's own
+clock and a "Set waypoint" button. A season turn is listed once for the whole ring.
+
+Two things are not there yet:
+
+- **Migrations.** The ecology grid lives in the sim worker and the panel runs on the page
+  (issue #5053).
+- **Times that hold between visits.** The game clock starts from the address's time of day on
+  every load and can be paused, sped up and jumped, so a real time is only true while the page
+  stays open. The list copes (it re-reads the clock each minute); notifications cannot. How a
+  ring keeps time between visits has to be chosen before part two starts (issue #5052).
 
 ## What it builds on (checked on `main` at `4ae639e`)
 
