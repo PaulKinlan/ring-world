@@ -68,17 +68,24 @@
       </select>
       <select id="sel-time" title="Time of day">
         <option value="0.02" selected>Night</option>
+        <option value="0.755">Dusk</option>
         <option value="0.27">Dawn</option>
         <option value="0.5">Noon</option>
       </select>
     </div>
     <script type="module">
-      // Links: ?view=arch|near&n=2000&t=0.02&quality=high&hud=0
+      // Links: ?view=arch|near&n=2000&t=0.02&quality=high&hud=0&firelight=1
+      import { TILE_BASE_M } from '@arcward/core';
       import { splitSignalFires } from '../src/signal-fires/far.ts';
       import createSignalFiresPass from '../src/signal-fires/pass.ts';
       import { SIGNAL_FIRES_FLAG } from '../src/signal-fires/types.ts';
-      import { firesNearby, ringOfFires } from '../src/signal-fires/workbench.ts';
+      import {
+        createSignalFireHearthRocksPass,
+        firesNearby,
+        ringOfFires,
+      } from '../src/signal-fires/workbench.ts';
       import { skyPresetById } from '../src/sky/presets.ts';
+      import { syntheticHeightRaw } from '../src/terrain/synthetic.ts';
       import { startWorkbenchHost } from './_shared.ts';
 
       const params = new URLSearchParams(location.search);
@@ -90,36 +97,49 @@
       if (params.has('t')) timeSel.value = params.get('t');
 
       const ring = skyPresetById('tuned').spec;
+      const heightAt = (absSM, uM) => {
+        const wrapped = ((absSM % ring.circumferenceM) + ring.circumferenceM) % ring.circumferenceM;
+        const ts0 = Math.floor(wrapped / TILE_BASE_M);
+        return syntheticHeightRaw(ring, ts0, wrapped - ts0 * TILE_BASE_M, uM);
+      };
       const pass = createSignalFiresPass();
-      const CAM_S = 1000;
+      if (params.get('firelight') === '0') pass.setFirelightEnabled(false);
+
+      // Stand on high-detail preloaded tile ts=0 so near fires rest on textured terrain & hearth rocks.
+      const CAM_S = 16;
+      const camGroundH = heightAt(CAM_S, 0);
+      const nearFires = firesNearby(ring, CAM_S, 0, heightAt);
+      const rocksPass = createSignalFireHearthRocksPass(nearFires, heightAt);
+
       const camFor = (view) => ({
         s: CAM_S,
         u: 0,
-        h: 1.7,
+        h: camGroundH + 1.85,
         yaw: 0,
-        pitch: view === 'near' ? 0.02 : 0.55,
+        pitch: view === 'near' ? -0.10 : 0.55,
         fovRad: 1.15,
       });
 
       const host = await startWorkbenchHost({
         id: 'signal-fires',
         ring,
-        enableTerrain: false,
+        enableTerrain: true,
         enableAtmosphere: true,
         initialCamera: camFor(viewSel.value),
         initialTimeFrac: Number(timeSel.value),
         flags: [SIGNAL_FIRES_FLAG],
         extraPasses: [
+          { id: 'signal-fires-workbench-rocks', module: { default: () => rocksPass } },
           { id: 'signal-fires', module: { default: () => pass, flag: SIGNAL_FIRES_FLAG } },
         ],
         formatExtraStats: () =>
-          `fires: near=${pass.lastNearCount} · points on the arch=${pass.lastFarCount} (after clustering)`,
+          `fires: near=${pass.lastNearCount} (firelight=${pass.lastFirelightActive ? 'on' : 'off'}) · points on the arch=${pass.lastFarCount}`,
       });
 
       const sync = () => {
         const all = [
           ...ringOfFires(ring, Number(countSel.value) || 0),
-          ...firesNearby(ring, CAM_S, 0),
+          ...nearFires,
         ];
         const cam = { ts0: Math.floor(host.camera.s / 64), s: host.camera.s % 64, u: host.camera.u, h: host.camera.h };
         const { near, far } = splitSignalFires(ring, cam, all);
