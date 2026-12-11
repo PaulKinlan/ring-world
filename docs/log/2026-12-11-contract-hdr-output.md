@@ -38,8 +38,19 @@ Claude Code (Fable 5.2), thread "Build the HDR sky". First of the four W1 tasks
 
 ## Checked
 
-- `pnpm vitest run` in `packages/core`: all pass.
-- `pnpm check --all`: result is in the pull request comment.
+- `pnpm vitest run` in `packages/core`: 17 files, 129 tests pass.
+- `pnpm check` (latest `main` merged in): passed; the sha and time are in the pull request
+  comment.
+- `pnpm check --all` on `4d072d5`, 1021 s: every typecheck and lint task passed and every
+  Node test passed except the one below; the run ended red on two browser test tasks,
+  neither caused by this change:
+  - `@arcward/render` browser tests: 19 failures under the load of the whole run. Re-run
+    by themselves, 12 of the 16 files pass. `terrain/ocean-seam`, `frame/hifi` and
+    `waterfalls/pass` fail the same way on a clean `main` (`b3e61f0`) in this cloud
+    container (software GPU); reported as a `found` issue.
+  - `@arcward/web` `mobile/integration.browser.test.ts`: the known flake, #4838.
+  - `@arcward/audio` `salar-saltflats/wasm.test.ts` needs `wat2wasm`, which the container
+    lacks. `apt-get install wabt` fixes it; with it installed the test passes.
 
 ## Left for the next tasks
 
