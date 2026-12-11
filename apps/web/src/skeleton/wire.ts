@@ -17,9 +17,10 @@ import {
 } from './bare-launchers.ts';
 import { attachSkeletonCrashReportTags } from './crash-report.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
-import { startsOnLowQuality } from './low-start.ts';
+import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
+import { resolveSceneryLowQualityGateFlags, SCENERY_DEFAULT_FLAGS } from './scenery-defaults.ts';
 
-export { BARE_ROOT_LAZY_WORKER_FLAGS };
+export { BARE_ROOT_LAZY_WORKER_FLAGS, SCENERY_DEFAULT_FLAGS };
 
 /**
  * The verified 16-pass M1.5 visual stack (decision `2026-12-08-default-m15-visual-stack`).
@@ -86,71 +87,6 @@ export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] = [
   'echo-stones',
   'physical-artifacts',
   'sky-living-artefact-signals',
-];
-
-/**
- * Scenery: sky optics, weather wisps, water, ice and geology effects that Antigravity
- * built and Paul chose to turn on (card, 2026-12-11 16:59 UTC: "Scenery on, tools stay in
- * panel"; decision `2026-12-11-scenery-extras-on`). Render passes only: no page code and
- * no controls. Each draws only where and when its phenomenon occurs and skips otherwise.
- *
- * Left out on a low-quality start (never phones or Low), and all go at once with
- * `?flags=no-scenery` or with the M1.5 stack; `?flags=no-<name>` switches one off.
- * What is NOT in the list, and why, is in the decision record.
- */
-export const SCENERY_DEFAULT_FLAGS: readonly string[] = [
-  'airglow-limb',
-  'alpine-spindrift',
-  'anticrepuscular-rays',
-  'arch-earthshine',
-  'arch-optics',
-  'axial-beams',
-  'banner-clouds',
-  'blossom-drift',
-  'brash-ice',
-  'caldera-glow',
-  'canopy-mist',
-  'canyon-shimmer',
-  'cirrus-wisps',
-  'cliff-spray',
-  'cloud-glory',
-  'cloud-virga',
-  'coastal-surf',
-  'diamond-dust',
-  'dune-saltation',
-  'endcap-veil',
-  'fog-bow',
-  'galactic-band',
-  'gegenschein',
-  'geothermal-plumes',
-  'glacier-calving',
-  'gorge-spraybows',
-  'green-flash',
-  'halo-sundogs',
-  'iceberg-drift',
-  'lagoon-shafts',
-  'langmuir-foam',
-  'lenticular-caps',
-  'lunar-moonbow',
-  'nacreous-clouds',
-  'noctilucent-clouds',
-  'oneill-mirror-glint',
-  'parhelic-circle',
-  'river-rapids',
-  'salt-mirage',
-  'sand-devils',
-  'sea-phosphor',
-  'sea-smoke',
-  'sky-rainbow',
-  'summit-alpenglow',
-  'sun-glitter',
-  'sun-pillars',
-  'tangent-halo',
-  'twilight-arch',
-  'upper-sprites',
-  'valley-mist',
-  'volcanic-embers',
-  'water-caustics',
 ];
 
 /** The umbrella opt-out for `SCENERY_DEFAULT_FLAGS`: `?flags=no-scenery`. */
@@ -264,12 +200,13 @@ export function resolveSkeletonDefaultFlags(
 export function resolveBrowserDefaultFlags(
   requested: ReadonlySet<string>,
   search: string,
+  qualityOpts?: LowStartQualityOptions,
 ): string[] {
   const safeReq: ReadonlySet<string> =
     requested && typeof requested.has === 'function' ? requested : new Set<string>();
   let lowStart = false;
   try {
-    lowStart = startsOnLowQuality(search, safeReq);
+    lowStart = startsOnLowQuality(search, safeReq, undefined, qualityOpts);
   } catch {
     lowStart = false;
   }
@@ -323,13 +260,17 @@ export function startSkeleton(
   const loc = opts.location ?? globalThis.location;
   const search = typeof loc?.search === 'string' ? loc.search : '';
   const requested = parseFlags(search);
-  const defaults = resolveBrowserDefaultFlags(requested, search);
+  const defaults = resolveBrowserDefaultFlags(requested, search, {
+    ...(opts.quality !== undefined ? { quality: opts.quality } : {}),
+    ...(opts.preset !== undefined ? { preset: opts.preset } : {}),
+  });
   const lazyWorkerFlags = resolveBareRootWorkerFlags(requested, opts.hud);
+  const sceneryGateFlags = resolveSceneryLowQualityGateFlags(requested, defaults);
   const on = flagsOn([...requested, ...defaults], flags);
   const combinedWorkerFlags: string[] = [];
   const seenWorkerFlags = new Set<string>();
   const extraWorkerFlags = Array.isArray(opts.workerFlags) ? opts.workerFlags : [];
-  for (const f of [...extraWorkerFlags, ...defaults, ...lazyWorkerFlags]) {
+  for (const f of [...extraWorkerFlags, ...defaults, ...lazyWorkerFlags, ...sceneryGateFlags]) {
     if (!seenWorkerFlags.has(f)) {
       seenWorkerFlags.add(f);
       combinedWorkerFlags.push(f);
@@ -413,6 +354,16 @@ export function startSkeleton(
         stops.push(
           statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
         );
+      }
+      if (opts.hud !== false) {
+        void import('../save-registry/persistence-ui.ts')
+          .then(({ attachStoragePersistenceOptions }) => {
+            if (stopped) return;
+            stops.push(attachStoragePersistenceOptions());
+          })
+          .catch((err: unknown) => {
+            obs.error(err, { kind: 'storage-persistence.load' });
+          });
       }
       if (enableBareLaunchers) {
         const launchers = attachBareRootLaunchers(app, {
