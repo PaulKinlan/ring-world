@@ -193,7 +193,7 @@ fn hullPattern(xAbs: f32, sOff: f32, uPat: f32, uRel: f32, wx: f32, wu: f32) -> 
       let collar = hullStep(rad, d, wMax) * (1.0 - hullStep(rad + 1.2, d, wMax));
       let well = 1.0 - hullStep(rad, d, wMax);
       relief += collar * 0.5 - well * 0.45;
-      let ang = atan2(dv.y, dv.x);
+      let ang = select(0.0, atan2(dv.y, dv.x), d > 1e-5);
       let stripes = hullLines(ang * (rad + 0.6), 1.0, 0.5, wMax);
       let hazard = mix(vec3<f32>(0.04, 0.04, 0.04), vec3<f32>(0.75, 0.6, 0.08), stripes);
       albedo = mix(albedo, hazard, collar);
