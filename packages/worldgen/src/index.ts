@@ -15,6 +15,7 @@ export * from './lore/public.ts';
 export * from './models/public.ts';
 export * from './overview/plants/public.ts';
 export * from './overview/public.ts';
+export * from './telescope/public.ts';
 export * from './terrain/public.ts';
 export * from './transit/public.ts';
 export * from './vista-hunts/public.ts';
