@@ -36,7 +36,7 @@ each named in the task's "Consumes": `app.ts`, `world.ts`, `ui/onboarding-boot.t
 
 ## Checked
 
-Tests: `ring-real-time/arrival.test.ts` (9, Node) and `ring-real-time/boot.browser.test.ts`
+Tests: `ring-real-time/arrival.test.ts` (8, Node) and `ring-real-time/boot.browser.test.ts`
 (12, Chromium): option off sends `setRing` then `setTime` and nothing else; a bare link sends
 `setClockMode real` and no time; a link with `t` sends both; the mark, the ease, the first
 arrival; two loads a minute apart list the same real time for the next eclipse.
