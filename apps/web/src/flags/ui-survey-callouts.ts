@@ -10,9 +10,6 @@ export const SURVEY_CALLOUTS_FLAG = 'ui-survey-callouts';
 const flag: FeatureFlag = {
   name: SURVEY_CALLOUTS_FLAG,
   task: 'ui-survey-callouts',
-  // Approved M2 extra (decision 2026-12-09-extra-m2-features-kept); on by default since 2026-12-11 (decision
-  // 2026-12-11-flags-on-as-much-as-possible). `?flags=no-ui-survey-callouts` switches it off.
-  defaultEnabled: true,
   turnsOn:
     'Diegetic HTML-in-canvas / projected world-space survey callout pins on ground and arch (KeyI)',
   apply(app) {
