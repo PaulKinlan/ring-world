@@ -27,6 +27,7 @@ import {
   unregisterWorldGenerator,
 } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_FOV_RAD, getBaseFovRad, horizontalFovDegToVerticalRad } from './core/world.ts';
 import {
   getCraftReducedMotion,
   getCraftState,
@@ -47,6 +48,7 @@ import {
 import { getWaterState, setWorldWater } from './water/state.ts';
 import {
   CRAFT_TELEMETRY_EVERY,
+  isCameraFovSimMessage,
   isDiggingSimPortMessage,
   type SimWorkerHandle,
   startSimWorker,
@@ -1404,5 +1406,77 @@ describe('sim worker telemetry metrics', () => {
       look: [0, 0],
     });
     expect(world.ring?.seed).toBe(openSpec.seed);
+  });
+
+  it('applies __arcwardCameraFov before and after init directly to ViewSnapshot.fovRad with zero transport errors (#4857)', async () => {
+    expect(isCameraFovSimMessage({ __arcwardCameraFov: true, fovDeg: 95 })).toBe(true);
+    expect(isCameraFovSimMessage({ __arcwardCameraFov: true, fovRad: 1.0 })).toBe(true);
+    expect(isCameraFovSimMessage(Object.create({ __arcwardCameraFov: true, fovDeg: 95 }))).toBe(
+      false,
+    );
+    expect(isCameraFovSimMessage({ __arcwardCameraFov: true, fovDeg: Number.NaN })).toBe(false);
+    expect(isCameraFovSimMessage({ __arcwardCameraFov: false, fovDeg: 95 })).toBe(false);
+
+    const { scope, deliver } = fakeScope();
+    const handle = startSimWorker(scope);
+    const snapCh = new MessageChannel();
+    const obsCh = new MessageChannel();
+    const obsErrors: ObsRecord[] = [];
+    obsCh.port1.onmessage = (ev: MessageEvent<ObsPortMessage>) => {
+      for (const r of ev.data.records) {
+        if (r.k === 'error') obsErrors.push(r);
+      }
+    };
+    const viewSab = new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES);
+    const viewReader = new SnapshotReader(viewSab, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES });
+    const scratch = emptyViewState();
+
+    try {
+      // Pre-init FOV message is buffered and applied as soon as init() constructs the world.
+      deliver({ __arcwardCameraFov: true, fovDeg: 102 });
+      deliver({
+        v: 1,
+        type: 'init',
+        flags: [],
+        snapshots: {
+          input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+          view: viewSab,
+        },
+        snapshotPort: snapCh.port2,
+        obs: obsCh.port2,
+      });
+
+      const world = handle.world;
+      expect(world).not.toBeNull();
+      if (!world) return;
+      const expected102 = horizontalFovDegToVerticalRad(102);
+      expect(getBaseFovRad(world)).toBeCloseTo(expected102, 6);
+      expect(world.view.fovRad).toBeCloseTo(expected102, 6);
+
+      // Live FOV update writes ViewSnapshot.fovRad immediately and clamps extremes into [50, 110].
+      deliver({ __arcwardCameraFov: true, fovDeg: 55 });
+      const expected55 = horizontalFovDegToVerticalRad(55);
+      expect(world.view.fovRad).toBeCloseTo(expected55, 6);
+      expect(viewReader.read(readView, scratch)).toBe(true);
+      expect(scratch.fovRad).toBeCloseTo(expected55, 5);
+
+      deliver({ __arcwardCameraFov: true, fovDeg: 999 });
+      const expected110 = horizontalFovDegToVerticalRad(110);
+      expect(world.view.fovRad).toBeCloseTo(expected110, 6);
+      expect(viewReader.read(readView, scratch)).toBe(true);
+      expect(scratch.fovRad).toBeCloseTo(expected110, 5);
+
+      deliver({ __arcwardCameraFov: true, fovDeg: 80 });
+      expect(world.view.fovRad).toBeCloseTo(DEFAULT_FOV_RAD, 6);
+
+      await flushAll();
+      expect(obsErrors).toEqual([]);
+    } finally {
+      handle.stop();
+      snapCh.port1.close();
+      snapCh.port2.close();
+      obsCh.port1.close();
+      obsCh.port2.close();
+    }
   });
 });

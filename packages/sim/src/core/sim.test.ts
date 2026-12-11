@@ -6,13 +6,32 @@ import {
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
+import { stepDynamicFov, TRAVERSAL_FEEL } from '../player/traversal-feel.ts';
 import { discretePressCount } from './input.ts';
 import { applyLook, applyLookTs, integrateLookBatch, wrapAngleBatch } from './look.ts';
 import { copyInput, stepWorld } from './sim.ts';
 import { discoverSystems, orderSystems } from './systems.ts';
 import { input, testRing } from './test-fixtures.ts';
 import type { World } from './types.ts';
-import { createWorld, setMode, setRing, teleport } from './world.ts';
+import {
+  clampBaseFovRad,
+  clampFovDeg,
+  createWorld,
+  DEFAULT_FOV_DEG,
+  DEFAULT_FOV_RAD,
+  getBaseFovRad,
+  horizontalFovDegToVerticalRad,
+  MAX_FOV_DEG,
+  MAX_FOV_RAD,
+  MIN_FOV_DEG,
+  MIN_FOV_RAD,
+  setFovDeg,
+  setFovRad,
+  setMode,
+  setRing,
+  teleport,
+  verticalFovRadToHorizontalDeg,
+} from './world.ts';
 
 /** A scripted input stream: a cheap deterministic generator, so both runs see the same. */
 function scriptedInput(tick: number, acc: InputState): InputState {
@@ -242,5 +261,58 @@ describe('systems', () => {
       }),
     ).toThrow(/callable tick/);
     expect(orderSystems(null as never)).toEqual([]);
+  });
+});
+
+describe('camera field of view (#4857)', () => {
+  it('clamps horizontal FOV degrees into [50, 110], matches DEFAULT_FOV_RAD at 80 deg, and round-trips cleanly', () => {
+    expect(DEFAULT_FOV_DEG).toBe(80);
+    expect(MIN_FOV_DEG).toBe(50);
+    expect(MAX_FOV_DEG).toBe(110);
+    expect(horizontalFovDegToVerticalRad(DEFAULT_FOV_DEG)).toBe(DEFAULT_FOV_RAD);
+    expect(clampFovDeg(10)).toBe(50);
+    expect(clampFovDeg(200)).toBe(110);
+    expect(clampFovDeg(Number.NaN)).toBe(80);
+    expect(clampFovDeg(Number.POSITIVE_INFINITY)).toBe(80);
+    expect(clampBaseFovRad(0.01)).toBe(MIN_FOV_RAD);
+    expect(clampBaseFovRad(3.0)).toBe(MAX_FOV_RAD);
+    expect(clampBaseFovRad(Number.NaN)).toBe(DEFAULT_FOV_RAD);
+    for (const deg of [50, 65, 80, 95, 110]) {
+      const rad = horizontalFovDegToVerticalRad(deg);
+      expect(verticalFovRadToHorizontalDeg(rad)).toBeCloseTo(deg, 9);
+    }
+    expect(verticalFovRadToHorizontalDeg(Number.NaN)).toBe(80);
+    expect(verticalFovRadToHorizontalDeg(-1)).toBe(80);
+  });
+
+  it('updates live world FOV, preserves active dynamic boost across changes, and lets stepDynamicFov track custom base FOV', () => {
+    const w = createWorld(['traversal-feel']);
+    expect(getBaseFovRad(w)).toBe(DEFAULT_FOV_RAD);
+    expect(w.view.fovRad).toBe(DEFAULT_FOV_RAD);
+
+    // Narrow to 60 deg horizontal and verify resting FOV drops cleanly.
+    const base60 = setFovDeg(w, 60);
+    expect(base60).toBe(horizontalFovDegToVerticalRad(60));
+    expect(getBaseFovRad(w)).toBe(base60);
+    expect(w.view.fovRad).toBe(base60);
+
+    // Dynamic sprint FOV widens on top of 60 deg base rather than snapping back to 80 deg.
+    for (let i = 0; i < 60; i++) {
+      stepDynamicFov(w.view, 15, 1 / 60, false, getBaseFovRad(w));
+    }
+    expect(w.view.fovRad).toBeGreaterThan(base60 + 0.05);
+    expect(w.view.fovRad).toBeLessThanOrEqual(base60 + TRAVERSAL_FEEL.fovHighSpeedBoostRad + 1e-6);
+
+    // Raising base FOV mid-sprint preserves the current positive dynamic boost cleanly.
+    const boostBefore = w.view.fovRad - base60;
+    const base100 = setFovRad(w, horizontalFovDegToVerticalRad(100));
+    expect(getBaseFovRad(w)).toBe(base100);
+    expect(w.view.fovRad).toBeCloseTo(base100 + boostBefore, 6);
+
+    // Reduced motion settles cleanly back onto the custom 100 deg base (not 80 deg).
+    for (let i = 0; i < 120; i++) {
+      stepDynamicFov(w.view, 40, 1 / 60, true, getBaseFovRad(w));
+    }
+    expect(w.view.fovRad).toBeCloseTo(base100, 5);
   });
 });

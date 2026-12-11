@@ -9,7 +9,7 @@ import {
 } from '@arcward/core';
 import { discretePressCount } from '../core/input.ts';
 import type { System, World } from '../core/types.ts';
-import { copyPos, DEFAULT_FOV_RAD, DEFAULT_SPEED_LOG10 } from '../core/world.ts';
+import { copyPos, DEFAULT_SPEED_LOG10, getBaseFovRad } from '../core/world.ts';
 import { getPlayerGround } from '../player/system.ts';
 import {
   isTraversalFeelEnabled,
@@ -146,7 +146,7 @@ export const system: System = {
     if (!ring || world.path || view.mode !== 'fly') {
       if (rt.wasFlying) {
         resetFlyDampedVelocity(rt.vel);
-        if (world.path) view.fovRad = DEFAULT_FOV_RAD;
+        if (world.path) view.fovRad = getBaseFovRad(world);
       }
       rt.wasFlying = false;
       rt.hasLastPos = false;
@@ -173,7 +173,7 @@ export const system: System = {
     if (ringChanged || teleported) {
       resetFlyDampedVelocity(rt.vel);
       if (ringChanged || (teleported && rt.wasFlying)) {
-        view.fovRad = DEFAULT_FOV_RAD;
+        view.fovRad = getBaseFovRad(world);
       }
     }
 
@@ -187,7 +187,7 @@ export const system: System = {
       TRAVERSAL_FEEL.flyDampingRatePerS,
       getPlayerGround(world, ring),
     );
-    stepDynamicFov(view, speedMps, dtS, isTraversalFeelReducedMotion(world));
+    stepDynamicFov(view, speedMps, dtS, isTraversalFeelReducedMotion(world), getBaseFovRad(world));
 
     if (Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
       const h = Number.isFinite(view.pos.h) ? Math.max(0, view.pos.h) : 0;

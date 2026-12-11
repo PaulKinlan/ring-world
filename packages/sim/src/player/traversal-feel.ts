@@ -3,7 +3,7 @@
 // Pure math + zero per-tick heap allocations; completely inactive unless `traversal-feel` is set.
 
 import type { View, World } from '../core/types.ts';
-import { DEFAULT_FOV_RAD } from '../core/world.ts';
+import { DEFAULT_FOV_RAD, MAX_DYNAMIC_FOV_RAD } from '../core/world.ts';
 import { WHEEL_PX_PER_NOTCH } from '../fly/fly.ts';
 import { JUMP_VELOCITY_MPS, STANDARD_GRAVITY_MPS2 } from './capsule.ts';
 
@@ -289,27 +289,31 @@ export function targetFovBoostRad(speedMps: number, reducedMotion: boolean): num
   return fovStriderBoostRad + t * (fovHighSpeedBoostRad - fovStriderBoostRad);
 }
 
-/** Smoothly updates `view.fovRad` toward `DEFAULT_FOV_RAD + targetFovBoostRad(...)`. */
+/** Smoothly updates `view.fovRad` toward `baseFovRad + targetFovBoostRad(...)`. */
 export function stepDynamicFov(
   view: View,
   speedMps: number,
   dtS: number,
   reducedMotion: boolean,
+  baseFovRad = DEFAULT_FOV_RAD,
 ): number {
+  const safeBase =
+    Number.isFinite(baseFovRad) && baseFovRad > 0 && baseFovRad < Math.PI
+      ? baseFovRad
+      : DEFAULT_FOV_RAD;
   if (!Number.isFinite(dtS) || dtS <= 0) {
-    return Number.isFinite(view.fovRad) ? Math.max(0, view.fovRad - DEFAULT_FOV_RAD) : 0;
+    return Number.isFinite(view.fovRad) ? Math.max(0, view.fovRad - safeBase) : 0;
   }
   const boost = targetFovBoostRad(speedMps, reducedMotion);
-  const targetFov = DEFAULT_FOV_RAD + boost;
-  const curFov = Number.isFinite(view.fovRad) && view.fovRad > 0 ? view.fovRad : DEFAULT_FOV_RAD;
+  const maxFov = Math.min(MAX_DYNAMIC_FOV_RAD, safeBase + TRAVERSAL_FEEL.fovHighSpeedBoostRad);
+  const targetFov = Math.min(maxFov, safeBase + boost);
+  const curFov = Number.isFinite(view.fovRad) && view.fovRad > 0 ? view.fovRad : safeBase;
   const alpha = 1 - Math.exp(-TRAVERSAL_FEEL.fovSmoothRatePerS * dtS);
   const nextFov = curFov + (targetFov - curFov) * alpha;
   const clamped =
-    Math.abs(nextFov - targetFov) < 1e-5
-      ? targetFov
-      : clamp(nextFov, DEFAULT_FOV_RAD, DEFAULT_FOV_RAD + TRAVERSAL_FEEL.fovHighSpeedBoostRad);
+    Math.abs(nextFov - targetFov) < 1e-5 ? targetFov : clamp(nextFov, safeBase, maxFov);
   view.fovRad = clamped;
-  return Math.max(0, clamped - DEFAULT_FOV_RAD);
+  return Math.max(0, clamped - safeBase);
 }
 
 /**

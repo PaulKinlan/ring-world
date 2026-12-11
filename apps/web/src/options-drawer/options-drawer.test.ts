@@ -23,8 +23,11 @@ import {
 import {
   buildFieldPackOverrides,
   buildOptionsReloadFlagList,
+  CAMERA_FOV_CHANGE_EVENT,
+  clampCameraFovDeg,
   countOptionsByCategory,
   countRingTravelPackEnabled,
+  DEFAULT_CAMERA_FOV_DEG,
   DEFAULT_OPTIONS_PREFERENCES,
   FIELD_EXPLORATION_PACK_FLAGS,
   filterOptionCatalog,
@@ -33,6 +36,8 @@ import {
   isOptionOptedOut,
   isRingTravelPackEnabled,
   loadOptionsPreferences,
+  MAX_CAMERA_FOV_DEG,
+  MIN_CAMERA_FOV_DEG,
   normalizeOptionsPreferences,
   OPTION_CATEGORIES,
   OPTION_TOGGLE_CATALOG,
@@ -367,7 +372,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(
       resolveEffectiveOptionEnabled(
         'quick-jump',
-        { version: 1, flagOverrides: { 'quick-jump': true }, audioMuted: false },
+        { version: 1, flagOverrides: { 'quick-jump': true }, audioMuted: false, fovDeg: 80 },
         parseFlags('?flags=no-quick-jump'),
         new Set(),
       ),
@@ -389,6 +394,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
         version: 1,
         flagOverrides: { 'oneill-cylinder': true, 'render-hifi': false },
         audioMuted: false,
+        fovDeg: 80,
       }),
     ).toEqual(['expedition-journal', 'no-render-hifi', 'oneill-cylinder']);
   });
@@ -753,6 +759,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
         version: 1,
         flagOverrides: { 'sound-mixer': false, 'photo-mode': false },
         audioMuted: false,
+        fovDeg: 80,
       }),
     ).toEqual(['no-photo-mode', 'no-sound-mixer']);
   });
@@ -1252,5 +1259,125 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       saveOptionsPreferences(DEFAULT_OPTIONS_PREFERENCES, { setItem: (_k, v) => writes.push(v) }),
     ).toBe(true);
     expect(JSON.parse(writes[0] ?? '{}')).toEqual(DEFAULT_OPTIONS_PREFERENCES);
+  });
+
+  it('clamps, persists, resets, and live-updates Field of View (50°–110°, default 80°) with 0 B cold-boot static imports (#4857)', () => {
+    expect(DEFAULT_CAMERA_FOV_DEG).toBe(80);
+    expect(MIN_CAMERA_FOV_DEG).toBe(50);
+    expect(MAX_CAMERA_FOV_DEG).toBe(110);
+    expect(clampCameraFovDeg(undefined)).toBe(80);
+    expect(clampCameraFovDeg('90')).toBe(80);
+    expect(clampCameraFovDeg(Number.NaN)).toBe(80);
+    expect(clampCameraFovDeg(10)).toBe(50);
+    expect(clampCameraFovDeg(160)).toBe(110);
+    expect(clampCameraFovDeg(94.6)).toBe(95);
+
+    const polluted = Object.create({ fovDeg: 105 }) as Record<string, unknown>;
+    expect(normalizeOptionsPreferences(polluted).fovDeg).toBe(80);
+    expect(normalizeOptionsPreferences({ fovDeg: 62 }).fovDeg).toBe(62);
+    expect(normalizeOptionsPreferences({ fovDeg: 25 }).fovDeg).toBe(50);
+    expect(normalizeOptionsPreferences({ fovDeg: 150 }).fovDeg).toBe(110);
+
+    const env = createFakeDom();
+    env.storage.setItem(OPTIONS_STORAGE_KEY, '{"quality":"low","uiScale":1.25,"fovDeg":96}');
+    const fovCalls: number[] = [];
+    const appStub = {
+      address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+      flags: [],
+      fovDeg: 80,
+      setFov(deg: number) {
+        fovCalls.push(deg);
+        appStub.fovDeg = deg;
+      },
+      onRingChange: () => () => undefined,
+    };
+    const app = appStub as unknown as App;
+
+    const ctrl = attachOptionsDrawer(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      storage: env.storage,
+      availableFlags: [],
+    });
+
+    // Hydrates saved non-default 96° FOV into app immediately on attach.
+    expect(ctrl.readPreferences().fovDeg).toBe(96);
+    expect(fovCalls).toEqual([96]);
+
+    // Locate Field of View range slider, readout, and Reset button in Comfort & Accessibility.
+    const findEl = (root: FakeEl, pred: (n: FakeEl) => boolean): FakeEl | undefined => {
+      if (pred(root)) return root;
+      for (const ch of root.children) {
+        const hit = findEl(ch, pred);
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+    const dialog = env.doc.body.children.find((e) => e.tag === 'DIALOG');
+    expect(dialog).toBeDefined();
+    const fovInput = dialog
+      ? findEl(dialog, (n) => n.tag === 'INPUT' && n.dataset.optSlider === 'fovDeg')
+      : undefined;
+    const fovVal = dialog ? findEl(dialog, (n) => n.dataset.role === 'fov-value') : undefined;
+    const fovReset = dialog
+      ? findEl(dialog, (n) => n.tag === 'BUTTON' && n.dataset.role === 'reset-fov')
+      : undefined;
+    expect(fovInput).toBeDefined();
+    expect(fovInput?.min).toBe('50');
+    expect(fovInput?.max).toBe('110');
+    expect(fovInput?.value).toBe('96');
+    expect(fovVal?.textContent).toBe('96°');
+    expect(fovReset?.disabled).toBe(false);
+
+    // Dragging slider live-updates app.setFov, persists alongside foreign keys, and dispatches event.
+    if (fovInput) {
+      fovInput.value = '64';
+      fovInput.dispatch('input');
+    }
+    expect(ctrl.readPreferences().fovDeg).toBe(64);
+    expect(fovCalls).toEqual([96, 64]);
+    expect(fovVal?.textContent).toBe('64°');
+    const fovEvents = env.dispatchedDoc
+      .filter((e) => e.type === CAMERA_FOV_CHANGE_EVENT)
+      .map((e) => e.detail);
+    expect(fovEvents[fovEvents.length - 1]).toEqual({ fovDeg: 64 });
+    const persisted = JSON.parse(env.storage.getItem(OPTIONS_STORAGE_KEY) ?? '{}');
+    expect(persisted).toMatchObject({ quality: 'low', uiScale: 1.25, fovDeg: 64 });
+
+    // Programmatic out-of-range clamp + Reset button back to 80° default (disables Reset button).
+    expect(ctrl.setFovDeg(999)).toBe(110);
+    expect(fovInput?.value).toBe('110');
+    expect(fovVal?.textContent).toBe('110°');
+    fovReset?.click();
+    expect(ctrl.readPreferences().fovDeg).toBe(80);
+    expect(fovInput?.value).toBe('80');
+    expect(fovVal?.textContent).toBe('80°');
+    expect(fovReset?.disabled).toBe(true);
+    expect(fovCalls[fovCalls.length - 1]).toBe(80);
+
+    // resetDefaults() also restores FOV to 80°.
+    ctrl.setFovDeg(104);
+    ctrl.resetDefaults();
+    expect(ctrl.readPreferences().fovDeg).toBe(80);
+    expect(fovCalls[fovCalls.length - 1]).toBe(80);
+
+    ctrl.stop();
+
+    // Cold-boot 0 B static-import guard: neither app.ts nor flags/options-drawer.ts pulls options-drawer or @arcward/sim eagerly.
+    const coldSources = import.meta.glob<string>(['../app.ts', '../flags/options-drawer.ts'], {
+      eager: true,
+      query: '?raw',
+      import: 'default',
+    });
+    const appSrc = coldSources['../app.ts'] ?? '';
+    const flagSrc = coldSources['../flags/options-drawer.ts'] ?? '';
+    expect(appSrc.length).toBeGreaterThan(100);
+    expect(flagSrc.length).toBeGreaterThan(50);
+    expect(appSrc).not.toMatch(
+      /^\s*import\s+(?!type\b)[^;]*?from\s+['"](?:@arcward\/sim|\.\/options-drawer\/)/m,
+    );
+    expect(flagSrc).not.toMatch(
+      /^\s*import\s+(?!type\b)[^;]*?from\s+['"](?:@arcward\/sim|\.\.\/options-drawer\/)/m,
+    );
   });
 });
