@@ -168,6 +168,11 @@ dialog.aw-opt-dialog::backdrop {
   gap: 0.65em;
   flex-wrap: wrap;
 }
+.aw-opt-row[data-opt-highlight] {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 5px;
+  border-radius: 6px;
+}
 .aw-opt-label {
   font-size: 0.88em;
   font-weight: 600;
@@ -501,7 +506,8 @@ const optionsPanel: Panel = {
     const qualityLowBtn = h(
       'button',
       { type: 'button', class: 'aw-opt-chip', 'data-opt-quality': 'low' },
-      'Low',
+      // "Lighter" is the word the slow-device card uses for this level (#4829).
+      'Low (lighter)',
     );
     const qualityPresetBtns = fourTierEnabled
       ? QUALITY_PRESETS.map((preset) =>
@@ -669,24 +675,29 @@ const optionsPanel: Panel = {
       fourTierEnabled
         ? h(
             'div',
-            { class: 'aw-opt-row' },
-            h('span', { class: 'aw-opt-label' }, 'Render Quality'),
+            { class: 'aw-opt-row', 'data-opt-row': 'quality' },
+            h('span', { class: 'aw-opt-label' }, 'Graphics quality'),
             h(
               'div',
-              { class: 'aw-opt-group', role: 'group', 'aria-label': 'Render Quality Preset' },
+              { class: 'aw-opt-group', role: 'group', 'aria-label': 'Graphics quality' },
               ...qualityPresetBtns,
             ),
             h(
               'p',
               { class: 'aw-opt-hint' },
-              'Medium = balanced Apple Silicon/integrated 60 fps · Ultra = showcase max',
+              'Low = the "lighter graphics" Arcward suggests when it runs slowly · Medium = balanced Apple Silicon/integrated 60 fps · Ultra = showcase max',
             ),
           )
         : h(
             'div',
-            { class: 'aw-opt-row' },
-            h('span', { class: 'aw-opt-label' }, 'Render Quality'),
+            { class: 'aw-opt-row', 'data-opt-row': 'quality' },
+            h('span', { class: 'aw-opt-label' }, 'Graphics quality'),
             h('div', { class: 'aw-opt-group' }, qualityHighBtn, qualityLowBtn),
+            h(
+              'p',
+              { class: 'aw-opt-hint' },
+              'Low is the "lighter graphics" Arcward suggests when it runs slowly: the same world, much smoother.',
+            ),
           ),
       h(
         'div',
@@ -1242,15 +1253,28 @@ const optionsPanel: Panel = {
         else openModal();
       }
     };
+    // Opened from the lighter-graphics note (#4829): land on the Graphics quality row, mark it
+    // for a moment and put focus on the level in use.
+    let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+    const showQualityRow = (): void => {
+      const row = dialog.querySelector<HTMLElement>('[data-opt-row="quality"]');
+      if (!row) return;
+      row.scrollIntoView?.({ block: 'center' });
+      row.setAttribute('data-opt-highlight', '');
+      clearTimeout(highlightTimer);
+      highlightTimer = setTimeout(() => row.removeAttribute('data-opt-highlight'), 4000);
+      row.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus();
+    };
     const onOpenEvent = (ev: Event): void => {
       if (destroyed) return;
-      const d = (ev as CustomEvent<{ open?: boolean } | undefined>).detail;
+      const d = (ev as CustomEvent<{ open?: boolean; focus?: string } | undefined>).detail;
       if (d && typeof d.open === 'boolean') {
         if (d.open) openModal();
         else closeModal(false);
       } else {
         openModal();
       }
+      if (d?.focus === 'quality' && dialog.open) showQualityRow();
     };
 
     const scaleHandlers = scaleBtns.map((btn, idx) => {
@@ -1386,6 +1410,7 @@ const optionsPanel: Panel = {
         dialog.removeEventListener('cancel', onDialogCancel);
         dialog.removeEventListener('close', onDialogClose);
         doc.removeEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
+        clearTimeout(highlightTimer);
         doc.removeEventListener(OPTIONS_PERF_HUD_EVENT, onPerfHudEvent);
         win?.removeEventListener('keydown', onWindowKeyDown, true);
         releaseStyle?.();
