@@ -872,7 +872,10 @@ fn surfaceSampleLayer(
   let resident = st.w;
 
   let macroH = sm_v3(macroN);
-  if (activeWeight <= 0.025 || resident < 0.5 || (fineFade <= 0.005 && macroFade <= 0.005)) {
+  let effTri = select(triFactor, 0.0, activeWeight < 0.18);
+  // Every caller dispatches planar fragments to `surfaceSamplePlanarTap`; guarding `effTri <= 0.004`
+  // here eliminates a dead 4th inlined `surfaceSamplePlanar` copy inside triplanar shaders (#4722).
+  if (activeWeight <= 0.025 || resident < 0.5 || effTri <= 0.004 || (fineFade <= 0.005 && macroFade <= 0.005)) {
     var flatTap: SurfaceTap;
     flatTap.normal = macroH;
     flatTap.height = sm_f(meanH);
@@ -884,29 +887,6 @@ fn surfaceSampleLayer(
   let p = detailPosM * invTile;
   let dx = posDx * invTile;
   let dy = posDy * invTile;
-  let effTri = select(triFactor, 0.0, activeWeight < 0.18);
-
-  if (effTri <= 0.004) {
-    let minorLayer = activeWeight < 0.18;
-    let tZ = surfaceSamplePlanar(
-      lIdx,
-      p.xy,
-      dx.xy,
-      dy.xy,
-      fineFade,
-      select(macroFade, 0.0, minorLayer),
-      macroBlend,
-      meanH,
-      meanR,
-      !minorLayer,
-    );
-    let nZ = sm_v3(tZ.normal.x + macroH.x, tZ.normal.y + macroH.y, abs(tZ.normal.z) * macroH.z);
-    var planarOut: SurfaceTap;
-    planarOut.normal = surfaceSafeNormalizeH(nZ, macroH);
-    planarOut.height = tZ.height;
-    planarOut.roughness = tZ.roughness;
-    return planarOut;
-  }
 
   // Prune minor triplanar axes (< 0.06 weight) and omit redundant macro HR taps on minor axes (#1579).
   let axMaskZ = select(0.0, triWeights.z, effTri < 0.996 || triWeights.z > 0.06);
