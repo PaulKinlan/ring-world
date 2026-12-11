@@ -328,7 +328,8 @@ export function createSurvivalAudioBridge(
   const muteSub = subscribeAudioMutePreference(
     () => {
       if (stopped) return;
-      if (handle) safeCall(() => handle.setVolume(volumeNow()));
+      const activeHandle = handle;
+      if (activeHandle) safeCall(() => activeHandle.setVolume(volumeNow()));
     },
     { doc, storage: safeOpts.storage },
   );

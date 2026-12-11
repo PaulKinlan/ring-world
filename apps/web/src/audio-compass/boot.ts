@@ -408,7 +408,7 @@ export function attachAudioCompass(
   const muteSub = subscribeAudioMutePreference(
     () => {
       if (!stopped) {
-        synth.updateVariometer(lastVarioState, getSynthParams(), varioEnabled);
+        lastVarioState = synth.updateVariometer(lastAglM, climbMps, varioEnabled, getSynthParams());
         renderUi();
       }
     },
