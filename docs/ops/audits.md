@@ -1,0 +1,124 @@
+# Scheduled audits: performance and Cloudflare cost
+
+Paul asked (2026-12-11) for regular, unattended audits of Arcward: one on how fast the
+game loads and runs, one on what hosting it on Cloudflare costs and would cost if it
+became very popular. Two scheduled Claude sessions run them. This file is their
+playbook; edit it by pull request and the next run follows the new version.
+
+Each run starts fresh, with no memory of earlier runs. Its memory is GitHub: the issues
+it filed (label `audit`) and the report comment it left last time.
+
+## Shared rules for both audits
+
+- **Read only.** Never deploy, change Cloudflare settings, write to D1, call any
+  `POST /admin/api/...` route, or rotate tokens. Fixes go through the normal task and
+  pull request process, and only when Paul asks for them.
+- **Findings are GitHub issues** in `PaulKinlan/ring-world`, labelled `audit` and
+  `perf` or `cost` (create the label if it is missing). One issue per concrete problem:
+  what was measured, where (URL, device profile, build), the evidence (numbers, a trace
+  file name, an API response excerpt), the likely cause with file paths, a suggested fix,
+  and how to check the fix. Title starts with `perf:` or `cost:`.
+- **Dedupe first.** Search open and recently closed issues (`search/issues` with
+  `repo:PaulKinlan/ring-world`, keywords from the finding, and `label:audit`). If one
+  already covers it, add a comment with the new numbers instead of filing again, and
+  only if they changed in a way that matters. Known perf issues to check against
+  include #4573, #4574, #4575, #4722, #4765, #4797 and #4798.
+- **No noise.** File only what has evidence and a plausible fix. At most five new
+  issues per run; put the rest in the report as "watch list".
+- **Report.** Each audit has one pinned tracking issue (`Perf audit log` or
+  `Cost audit log`, label `audit`; create it on the first run). Add one comment per run:
+  date, build or commit measured, headline numbers compared with the last run, issues
+  filed or updated, and what could not be measured and why. Keep it short.
+- **Tell the project chat** in at most five lines: the headline, the issue links, and
+  anything that needs Paul. If nothing changed, say so in one line.
+- **Never print secrets.** `ARCWARD_ACCESS_CLIENT_ID` and `ARCWARD_ACCESS_CLIENT_SECRET`
+  stay in the environment; never echo them, put them in an issue, or commit them.
+- **If something is missing** (no service token, a connector refused, Analytics Engine
+  not configured), carry on with what works and list the gap in the report. Do not
+  invent numbers.
+
+## Data sources
+
+| Source | How | Notes |
+| --- | --- | --- |
+| Admin API | `pnpm -s logs <cmd> --remote --json`, or `curl https://arcward.app/admin/api/<path>` with the two `CF-Access-Client-*` headers | See `docs/ops/admin.md`. Needs the service token in the environment. A redirect to `cloudflareaccess.com` means no token. `perf`, `counts` and `frames` read Analytics Engine only if the Worker has `AE_API_TOKEN`; otherwise they fall back to D1 overflow rows, which undercount. |
+| Cloudflare connector | `mcp__cloudflare__*` tools (`search` for endpoints, `execute` to call them) | Workers analytics (requests, CPU time, errors, subrequests), D1 and R2 usage, Analytics Engine SQL, zone cache analytics. Querying production D1 directly may be refused; that is fine, use the admin API. |
+| In-page profiler | `https://arcward.app/?flags=perf-profiler`, Alt+Shift+O, "Copy JSON Snapshot" | Works in headless Chromium with WebGPU flags (below). |
+| Bench | `pnpm bench`, `pnpm bench --compare <name>` | Scenes in `tools/bench/scenes/`. Software GPU in the container: compare runs with each other, not with real hardware. |
+| Trace | `pnpm trace <address> --preset startup` or `cpu` / `memory` | `tools/trace/TRACE.md`. Good for boot and main-thread work. |
+| Build output | `pnpm --filter @arcward/web build`, then sizes in `apps/web/dist` | Gzip and Brotli sizes per chunk. |
+
+Container notes: set `ARCWARD_CHROMIUM=/opt/pw-browsers/chromium-1243/chrome-linux64/chrome`
+(or whatever `ls /opt/pw-browsers` shows) for bench and browser tests. Chromium args that
+give WebGPU in the container: `--enable-unsafe-webgpu --enable-features=Vulkan --use-angle=vulkan`.
+The adapter is a software one, so absolute frame times are pessimistic; real-device
+numbers come from production telemetry.
+
+## Performance audit
+
+Goal: find the most valuable ways to make Arcward load faster, run smoother and respond
+quicker, on the devices people actually use.
+
+1. **Production first.** From the admin API, over the last 48 hours (or since the last
+   run): `summary`, `frames` (budget 16.7 ms), `slow`, `perf` (boot, frame, gpu,
+   worker spans), `errors`, `reports` (crash, intervention), `events` with
+   `name=quality.*`. Note the build ids. Look for: p95 and p99 frame time by tier and
+   device class, long animation frames and which spans fill them, boot to first frame,
+   automatic quality step-downs, out-of-memory or device-lost crashes, new error
+   fingerprints.
+2. **Loading.** Build the web app and record entry and lazy chunk sizes (gzip, Brotli),
+   compared with the last report. Load `https://arcward.app/` in headless Chromium with
+   a `startup` trace and record time to first frame, main-thread long tasks, shader
+   compile time, request count and bytes, and cache headers on assets.
+3. **Runtime.** Run `pnpm bench` on the four standard scenes, quality low and high.
+   Compare with the numbers in the last report. Use the profiler snapshot for per-pass
+   GPU timings and worker message rates.
+4. **Interaction latency.** With the profiler on, measure input-to-frame latency for
+   look, move, dig and build, and Options/menu open time (INP-style).
+5. **Memory.** JS heap per thread, GPU buffer and texture totals from the profiler,
+   growth over a five-minute walk (leaks), tile cache sizes.
+6. **Code reading.** Pick one area per run, rotating through: renderer passes, terrain
+   and water streaming, sim worker, audio worklet, boot and flags, UI. Look for work
+   that runs every frame and need not, allocations in hot loops, sync points between
+   workers, oversized buffers.
+7. File or update issues, then the report.
+
+## Cloudflare cost audit
+
+Goal: know what Arcward costs to run today, what it would cost at 10x, 100x and
+1000x the traffic, and the cheapest changes that keep that bill low.
+
+1. **Usage now.** With the Cloudflare connector, for the `arcward` Worker and the
+   `arcward.app` zone over the last 7 days: requests (static assets vs Worker
+   invocations), Worker CPU time (p50, p99, total), subrequests, errors; D1
+   `arcward_obs` and `arcward_obs_preview` rows read and written and storage; Analytics
+   Engine data points written; R2, KV and Durable Objects if any are bound (check
+   `apps/*/wrangler.jsonc`); bandwidth and cache hit ratio.
+2. **Price it.** Look up current Workers, D1, Analytics Engine, R2 and Durable Objects
+   pricing in the Cloudflare docs (it changes; do not use memory). Work out this week's
+   cost and the 10x, 100x and 1000x projections, stating the assumptions (sessions per
+   day, telemetry records per session, average session length).
+3. **Where the money goes.** Find the biggest drivers. Typical suspects: telemetry
+   ingest per session (records per minute, batch size, sampling rate), Worker running
+   on static asset requests (`run_worker_first: true`), uncached or short-cached
+   assets, large downloads per visit, D1 write volume, shared-world sync traffic.
+4. **Popularity check.** What breaks or gets expensive first if a link goes viral:
+   free-tier or plan limits, D1 write limits, Analytics Engine limits, per-request CPU
+   limits, anything without rate limiting or sampling. Say what protection exists.
+5. **Recommendations.** File issues for concrete savings with an estimate of the
+   saving at 100x traffic. Report the cost table (now, 10x, 100x, 1000x) in the log
+   issue.
+
+## The schedules
+
+Set up 2026-12-11 by the project thread "Schedule regular performance and cost audits",
+cadence chosen by Paul on a decision card (perf every two days, cost weekly). Each run
+starts a new thread in the Ring World project. Times are UTC.
+
+| Audit | When | Scheduled task id |
+| --- | --- | --- |
+| Performance | 05:47 every other day (odd days of the month) | `trig_01MC26c4WnGBTpVwaavnQkjE` |
+| Cloudflare cost | 06:13 every Monday | `trig_01FMtDcSMDygASx35KHpcnQZ` |
+
+To change the cadence or pause a run, ask in the project; the prompts point here, so
+changing what the audits do needs only a pull request to this file.
