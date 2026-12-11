@@ -1,6 +1,8 @@
 # 55. Repairs you can see from anywhere (idea G5)
 
-Status: **proposed design, nothing built.** Idea G5 of
+Status: **foundations built 2026-12-11** (contract #4933 PR 5129, worldgen faults #4934
+PR 5138, fault-aware light #4935 PR 5151); no player-facing flag yet, nothing on screen.
+Repairs themselves (#4936 to #4938) wait for M4 and identity (#4859). Idea G5 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
