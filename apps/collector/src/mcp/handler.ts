@@ -10,6 +10,7 @@
 import { lineageKeys, listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
+import { clientIpRateKey, RateLimiter } from '../lib/rate-limit.ts';
 import { PUBLIC_HEALTH_ENDPOINT, resolveBuildMetadata } from '../routes/health.ts';
 import {
   CURATED_MCP_GENERATOR_PROFILES,
@@ -126,9 +127,7 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-function authorizeBearer(request: Request, env: Env): boolean {
-  const configured = typeof env?.MCP_API_TOKENS === 'string' ? env.MCP_API_TOKENS.trim() : '';
-  if (!configured) return true;
+function bearerMatches(request: Request, configured: string): boolean {
   const auth = request.headers.get('authorization')?.trim() ?? '';
   if (!auth.toLowerCase().startsWith('bearer ')) return false;
   const presented = auth.slice(7).trim();
@@ -143,6 +142,38 @@ function authorizeBearer(request: Request, env: Env): boolean {
     matched |= constantTimeEqual(presented, token) ? 1 : 0;
   }
   return matched === 1;
+}
+
+function authorizeBearer(request: Request, env: Env): boolean {
+  const configured = typeof env?.MCP_API_TOKENS === 'string' ? env.MCP_API_TOKENS.trim() : '';
+  if (!configured) return true;
+  return bearerMatches(request, configured);
+}
+
+/** Remote MCP tools that write to shared worlds. */
+export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'place_cairn',
+  'place_echo_stone',
+  'submit_shared_edit',
+]);
+
+/**
+ * Per-IP bucket for MCP write tools, alongside the per-agent one in `tools.ts`: the agent id
+ * is chosen by the caller, so without this a script could rotate ids (threat model 40, S2).
+ */
+const defaultWriteIpLimiter = new RateLimiter(8, 0.05);
+
+/**
+ * Write tools need a token from `MCP_WRITE_TOKENS` (or `MCP_API_TOKENS`, which already
+ * gates everything when set). With neither configured they are refused outside `ENV=dev`:
+ * there is no server-issued identity yet (#4859), so anonymous writes are not allowed.
+ */
+export function authorizeWriteBearer(request: Request, env: Env): boolean {
+  const writeTokens = typeof env?.MCP_WRITE_TOKENS === 'string' ? env.MCP_WRITE_TOKENS.trim() : '';
+  const apiTokens = typeof env?.MCP_API_TOKENS === 'string' ? env.MCP_API_TOKENS.trim() : '';
+  const configured = [writeTokens, apiTokens].filter((t) => t.length > 0).join(',');
+  if (!configured) return env?.ENV === 'dev';
+  return bearerMatches(request, configured);
 }
 
 function resolveAgentIdentity(request: Request): McpAgentIdentity | null {
@@ -179,6 +210,8 @@ export async function handleMcp(
         agentIdHeader: 'X-Arcward-Agent-Id',
         agentIdFormat: 'agent:<provider>:<slug>',
         bearerRequired: Boolean(env.MCP_API_TOKENS?.trim()),
+        writeBearerRequired: env.ENV !== 'dev' || Boolean(env.MCP_WRITE_TOKENS?.trim()),
+        writeTools: [...MCP_WRITE_TOOL_NAMES],
       },
       tools: MCP_TOOLS.map((t) => t.name),
       resources: MCP_RESOURCES.map((r) => r.uri),
@@ -342,6 +375,20 @@ export async function handleMcp(
         `unknown tool: ${safeToolName || '(empty)'}`,
         400,
       );
+    }
+    if (MCP_WRITE_TOOL_NAMES.has(toolName)) {
+      if (!authorizeWriteBearer(request, env)) {
+        return rpcErr(
+          replyId,
+          JSONRPC_UNAUTHORIZED,
+          'write tools need an MCP write token (Authorization: Bearer); read tools stay open',
+          401,
+        );
+      }
+      const ipLimiter = opts.writeIpLimiter ?? defaultWriteIpLimiter;
+      if (!ipLimiter.take(`${clientIpRateKey(request)}:mcp-w`, (opts.now ?? Date.now)())) {
+        return rpcErr(replyId, JSONRPC_RATE_LIMITED, 'write rate limit exceeded for this address', 429);
+      }
     }
     const rawToolArgs = params ? own(params, 'arguments') : undefined;
     if (rawToolArgs !== undefined && !isPlainObject(rawToolArgs)) {

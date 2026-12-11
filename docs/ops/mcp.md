@@ -86,6 +86,8 @@ Pass `--help` for all options (`--generator`, `--generators`, `--stops`, `--loop
 
 Every `tools/call` request requires a scoped `X-Arcward-Agent-Id` header matching `agent:<provider>:<slug>`. When `MCP_API_TOKENS` is set on the collector Worker, also pass `Authorization: Bearer <token>`.
 
+**Write tools need a token** (`place_cairn`, `place_echo_stone`, `submit_shared_edit`; decided by Paul 2026-12-11, threat model design 40 rule A5.1). On production and previews they answer `401` unless the request carries `Authorization: Bearer <token>` matching the Worker secret `MCP_WRITE_TOKENS` (comma-separated; `MCP_API_TOKENS` also counts). With no token configured, writes are refused. They also have a per-IP limit (8 burst, one every 20 s) alongside the per-agent one. Read tools, resources and prompts stay open. Local dev (`ENV=dev`) needs no token. With `tools/mcp-explorer`, pass `--token` or set `ARCWARD_MCP_TOKEN`. This holds until server-issued identity (#4859) replaces shared tokens with per-owner ones.
+
 ### Claude Desktop / Cursor / Antigravity
 
 ```json
