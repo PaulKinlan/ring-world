@@ -9,6 +9,13 @@ const HALF = TELESCOPE_PATCH_SIZE / 2;
 /** Texel spacing never passes 2^30 m: far beyond any ring's width. */
 const MAX_LEVEL = 30;
 
+/** 2 to the power `level`, exactly, without `**` (not the same on every engine). */
+export function telescopeStepM(level: number): number {
+  let step = 1;
+  for (let i = 0; i < level; i++) step *= 2;
+  return step;
+}
+
 function assertCtx(ctx: RingContext, caller: string): void {
   if (
     !ctx ||
@@ -63,16 +70,16 @@ export function telescopePatchLayout(
   }
   const tiles = ctx.tilesAround0;
   let level = 0;
-  while (level < MAX_LEVEL && HALF * 2 ** level < widthM) level++;
+  while (level < MAX_LEVEL && HALF * telescopeStepM(level) < widthM) level++;
   // Never more than half the way round, and (at tile levels) on a tile grid that closes.
   while (level > 0) {
-    const step = 2 ** level;
+    const step = telescopeStepM(level);
     const fitsRound = 2 * step <= tiles / 2;
     const closes = level >= TILE_LEVELS || tiles % step === 0;
     if (fitsRound && closes) break;
     level--;
   }
-  const stepM = 2 ** level;
+  const stepM = telescopeStepM(level);
   const blockM = HALF * stepM;
   const sAbs = floorMod(centre.ts0 * TILE_BASE_M + centre.s, tiles * TILE_BASE_M);
   const blockS = Math.round(sAbs / blockM);

@@ -48,7 +48,7 @@ export interface TelescopePlace {
 export interface TelescopeLayout {
   /** The ring's level 0 tile count round the ring, for the wrap. */
   tilesAround0: number;
-  /** Texel spacing is `2 ** level` metres. Levels 0 to 12 are the terrain tile levels. */
+  /** Texel spacing is 2 to the power `level` metres. Levels 0 to 12 are the terrain tile levels. */
   level: number;
   stepM: number;
   /** Metres the patch covers each way: `TELESCOPE_PATCH_SIZE * stepM`. */

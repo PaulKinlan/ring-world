@@ -27,7 +27,7 @@ import { classifyMaterial, evalBaseHeightNormalised, octavesForLevel } from '../
 import { generateTile } from '../terrain/tile.ts';
 import { weatherInto } from '../weather/field.ts';
 import { createWeatherSample } from '../weather/types.ts';
-import { telescopePatchLayout } from './layout.ts';
+import { telescopePatchLayout, telescopeStepM } from './layout.ts';
 import {
   TELESCOPE_COVER,
   TELESCOPE_FINE_MAX_LEVEL,
@@ -104,7 +104,7 @@ const weather = createWeatherSample();
 const weatherPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 function tileFor(ctx: RingContext, level: number, ts: number, tu: number): TileData {
-  const around = ctx.tilesAround0 / 2 ** level;
+  const around = ctx.tilesAround0 / telescopeStepM(level);
   const wrapped = floorMod(ts, around);
   const key = `${ctx.ringKey}|${level}|${wrapped}|${tu}`;
   let tile = recall(tileCache, key);
