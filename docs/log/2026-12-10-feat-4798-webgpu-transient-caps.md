@@ -30,4 +30,9 @@
 
 ## Verification
 
-- Pending off-GPU `pnpm check --browser=none` and live Metal 3 `[gpu-lock]` probe results below.
+- `pnpm --filter @arcward/render exec vitest run --project node --repeats 10 src/device/capabilities.test.ts src/device/device.test.ts src/device/vram.test.ts src/trees/impostors.test.ts`: `4/4` files / `29/29` tests × 10 PASS (`1.68 s`, `0` flakes).
+- Off-GPU `pnpm install --frozen-lockfile --prefer-offline && pnpm check --browser=none` (`47 s`):
+  - `19/19` repo checks PASS.
+  - `@arcward/render`: `lint` (`1,142` files), `typecheck`, `test:node` **`296/296` files / `2,103/2,103` tests** PASS.
+  - `@arcward/web`: `lint`, `typecheck`, `build` (`0` `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings), `test:node` **`278/278` files / `1,567/1,567` tests** PASS.
+- Live Apple Metal 3 `[gpu-lock]` `capabilities.browser.test.ts` + full `pnpm check`: queued behind `@light` (`PR #4803`).
