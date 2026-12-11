@@ -63,6 +63,7 @@ describe('messages', () => {
       'exportCrashReplay',
       'setCraftTier',
       'setCraftOptions',
+      'forecastMigrations',
       'view',
       'survey',
       'pathDone',
@@ -71,6 +72,7 @@ describe('messages', () => {
       'artificialRepairs',
       'crashReplay',
       'craft',
+      'migrationForecast',
       'obs',
     ];
     for (const type of allTypes) {
