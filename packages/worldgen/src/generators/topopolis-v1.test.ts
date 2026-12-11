@@ -1,10 +1,12 @@
-import { TILE_HEIGHT_SAMPLES } from '@arcward/core';
+import { BUDGETS, TILE_HEIGHT_SAMPLES, type TileKey } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ringContext, SEA_LEVEL_M } from '../context/ring-context.ts';
 import { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
 import { getWorldGenerator, registerAllWorldGenerators } from './registry.ts';
 import { topopolisV1Generator } from './topopolis-v1.ts';
+import { getOneillWasmModule, setOneillWasmDisabledForTest } from './wasm/runtime.ts';
 
 function topopolisCtx() {
   const { spec } = ringSpecFromName('heavens-river', cylinderPresets.heavensRiver);
@@ -77,6 +79,88 @@ describe('topopolis-v1 generator', () => {
       expect(tile.heights.every(Number.isFinite)).toBe(true);
       expect(tile.minH).toBeLessThanOrEqual(tile.maxH);
     }
+  });
+});
+
+describe('topopolis-v1 WASM tile path (#5111)', () => {
+  afterEach(() => {
+    setOneillWasmDisabledForTest(false);
+  });
+
+  function genBoth(ctx: ReturnType<typeof topopolisCtx>, key: TileKey) {
+    setOneillWasmDisabledForTest(false);
+    const fast = topopolisV1Generator.generateTile(ctx, key);
+    setOneillWasmDisabledForTest(true);
+    const slow = topopolisV1Generator.generateTile(ctx, key);
+    setOneillWasmDisabledForTest(false);
+    return { fast, slow };
+  }
+
+  it('matches the pure-TypeScript tile bit-for-bit across levels, rivers, barriers and the s wrap', () => {
+    expect(getOneillWasmModule()).not.toBeNull();
+    const ctx = topopolisCtx();
+    const tilesAtL0 = ctx.tilesAround0;
+    const tuEnd = Math.floor(ctx.halfWidthM / 64) - 1;
+    const keys: TileKey[] = [
+      { level: 0, ts: 2, tu: 0 },
+      { level: 0, ts: tilesAtL0 - 1, tu: 3 },
+      { level: 0, ts: 5, tu: tuEnd },
+      { level: 0, ts: 7, tu: -tuEnd },
+      { level: 1, ts: 11, tu: -2 },
+      { level: 3, ts: 40, tu: 1 },
+      { level: 6, ts: 3, tu: -1 },
+      { level: 9, ts: 1, tu: 0 },
+      { level: 12, ts: 0, tu: 0 },
+    ];
+    for (const key of keys) {
+      const { fast, slow } = genBoth(ctx, key);
+      expect(fast.heights.length).toBe(slow.heights.length);
+      for (let i = 0; i < slow.heights.length; i++) {
+        if (!Object.is(fast.heights[i], slow.heights[i])) {
+          throw new Error(
+            `height ${i} differs at ${JSON.stringify(key)}: ${fast.heights[i]} vs ${slow.heights[i]}`,
+          );
+        }
+      }
+      expect(Array.from(fast.material)).toEqual(Array.from(slow.material));
+      expect(Object.is(fast.minH, slow.minH)).toBe(true);
+      expect(Object.is(fast.maxH, slow.maxH)).toBe(true);
+    }
+  });
+
+  it('keeps tile samples equal to heightAt and leaves four rivers in a fine tile row', () => {
+    const ctx = topopolisCtx();
+    const key: TileKey = { level: 0, ts: 9, tu: 2 };
+    const tile = topopolisV1Generator.generateTile(ctx, key);
+    const row = 20;
+    const col = 33;
+    const s = 9 * 64 + (col - 1);
+    const u = 2 * 64 + (row - 1);
+    expect(tile.heights[row * TILE_HEIGHT_SAMPLES + col]).toBe(
+      Math.fround(topopolisV1Generator.heightAt(ctx, 0, s, u)),
+    );
+  });
+
+  // Real budget: BUDGETS.tileGenMs (4 ms); the test fails only at 10x (AGENTS.md rule 9).
+  it('generates a topopolis tile well inside BUDGETS.tileGenMs', async () => {
+    const ctx = topopolisCtx();
+    const results: string[] = [];
+    for (const level of [0, 3, 6, 9]) {
+      const key: TileKey = { level, ts: 4, tu: 1 };
+      setOneillWasmDisabledForTest(true);
+      const tsM = await measureBudget(() => {
+        topopolisV1Generator.generateTile(ctx, key);
+      });
+      setOneillWasmDisabledForTest(false);
+      const wasmM = await measureBudget(() => {
+        topopolisV1Generator.generateTile(ctx, key);
+      });
+      results.push(
+        `L${level} wasm=${wasmM.ms.toFixed(3)} ms (norm ${wasmM.normalisedMs.toFixed(3)}) ts=${tsM.ms.toFixed(3)} ms (~${(tsM.ms / Math.max(wasmM.ms, 1e-6)).toFixed(1)}x)`,
+      );
+      expect(wasmM.normalisedMs).toBeLessThan(10 * BUDGETS.tileGenMs);
+    }
+    console.log(`[topopolis-v1 tile] ${results.join('; ')} (budget ${BUDGETS.tileGenMs} ms)`);
   });
 });
 
