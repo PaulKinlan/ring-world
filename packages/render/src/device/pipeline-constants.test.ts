@@ -26,10 +26,7 @@ const RENDER_ROOT = path.resolve(SRC_ROOT, '..');
  * keeps this suite green against `main` until those PRs merge, without relaxing checks
  * on any other stage or file.
  */
-const IN_FLIGHT_PR_EXCEPTIONS = new Map<string, ReadonlySet<string>>([
-  ['src/terrain/pass.ts::fsSurfacesFar', new Set(['TER_HAS_AO'])],
-  ['src/reflections/ssr.ts::csWetOpaqueSsr', new Set(['SSR_TEMPORAL', 'SSR_USE_WATER_DEPTH'])],
-]);
+const IN_FLIGHT_PR_EXCEPTIONS = new Map<string, ReadonlySet<string>>([]);
 
 // ---------------------------------------------------------------------------
 // WGSL transitive `override` reachability analysis

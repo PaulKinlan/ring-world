@@ -2,6 +2,11 @@
 // firefly suppression (docs/tasks/render-post.md). All downsample and upsample dispatches can be
 // encoded inside one shared `GPUComputePassEncoder` via `prepare()` + `encodeIntoPass()`.
 import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
+import {
+  type HdrRgbStorageFormat,
+  MAX_RG11B10_FLOAT,
+  selectHdrRgbStorageFormat,
+} from '../device/capabilities.ts';
 import { deviceSupportsSubgroup32 } from '../device/subgroups.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import bloomWgsl from './bloom.wgsl?raw';
@@ -50,11 +55,19 @@ const BLOOM_FUSED_SUBGROUP_REDUCE = [
   '  }',
 ].join('\n');
 
+const BLOOM_STORAGE_DECL = 'var dstTex: texture_storage_2d<rgba16float, write>;';
+const BLOOM_MAX_FP16_DECL = 'const MAX_FP16: vec3<f32> = vec3<f32>(65504.0);';
+
 /**
- * Builds compute bloom WGSL with optional `shader-f16` half-precision registers (#736) and
- * optional zero-barrier SIMD32+ subgroup quad reduction in `csDownFused` (#4798).
+ * Builds compute bloom WGSL with optional `shader-f16` half-precision registers (#736),
+ * optional zero-barrier SIMD32+ subgroup quad reduction in `csDownFused` (#4798), and
+ * optional `texture-formats-tier1` `rg11b10ufloat` compact HDR storage (`-50%` VRAM & bandwidth).
  */
-export function buildBloomWgsl(useF16: boolean, useSubgroups = false): string {
+export function buildBloomWgsl(
+  useF16: boolean,
+  useSubgroups = false,
+  storageFormat: HdrRgbStorageFormat = 'rgba16float',
+): string {
   let body = BLOOM_WGSL;
   if (useF16) {
     body = body.replace(
@@ -70,6 +83,17 @@ export function buildBloomWgsl(useF16: boolean, useSubgroups = false): string {
       .replace(BLOOM_QUAD_TILE_DECL, '')
       .replace(BLOOM_FUSED_BARRIER_REDUCE, BLOOM_FUSED_SUBGROUP_REDUCE);
   }
+  if (storageFormat === 'rg11b10ufloat') {
+    if (!body.includes(BLOOM_STORAGE_DECL) || !body.includes(BLOOM_MAX_FP16_DECL)) {
+      throw new Error('bloom.wgsl storage format anchor not found');
+    }
+    body = body
+      .replace(BLOOM_STORAGE_DECL, 'var dstTex: texture_storage_2d<rg11b10ufloat, write>;')
+      .replace(
+        BLOOM_MAX_FP16_DECL,
+        `const MAX_FP16: vec3<f32> = vec3<f32>(${MAX_RG11B10_FLOAT.toFixed(1)});`,
+      );
+  }
   const directives: string[] = [];
   if (useSubgroups) directives.push('enable subgroups;');
   if (useF16) directives.push('enable f16;');
@@ -83,7 +107,7 @@ export const BLOOM_SUBGROUP_WGSL = buildBloomWgsl(false, true);
 /** Pre-composed zero-barrier SIMD32+ subgroup compute bloom WGSL (`shader-f16`). */
 export const BLOOM_F16_SUBGROUP_WGSL = buildBloomWgsl(true, true);
 
-const BLOOM_FORMAT: GPUTextureFormat = 'rgba16float';
+const BLOOM_FALLBACK_FORMAT: HdrRgbStorageFormat = 'rgba16float';
 const BLOOM_WG_X = 8;
 const BLOOM_WG_Y = 8;
 const BLOOM_FUSED_WG_X = 16;
@@ -270,6 +294,7 @@ interface MipSlot {
 export class BloomPyramid {
   readonly #device: GPUDevice;
   readonly #levels: number;
+  readonly #storageFormat: HdrRgbStorageFormat;
   readonly #downLayout: GPUBindGroupLayout;
   readonly #upLayout: GPUBindGroupLayout;
   readonly #downPipeLayout: GPUPipelineLayout;
@@ -338,87 +363,120 @@ export class BloomPyramid {
         addressModeU: 'clamp-to-edge',
         addressModeV: 'clamp-to-edge',
       });
-      const sharedEntries: GPUBindGroupLayoutEntry[] = [
-        { binding: 0, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 1, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
-        {
-          binding: 2,
-          visibility: GPU_STAGE_COMPUTE,
-          storageTexture: { access: 'write-only', format: BLOOM_FORMAT },
-        },
-        { binding: 3, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-      ];
-      this.#downLayout = device.createBindGroupLayout({
-        label: 'post.bloom.down',
-        entries: sharedEntries,
-      });
-      this.#upLayout = device.createBindGroupLayout({
-        label: 'post.bloom.up',
-        entries: [
-          ...sharedEntries,
-          { binding: 4, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
-        ],
-      });
-      const downPipeLayout = device.createPipelineLayout({
-        label: 'post.bloom.down',
-        bindGroupLayouts: [this.#downLayout],
-      });
-      this.#downPipeLayout = downPipeLayout;
-      const upPipeLayout = device.createPipelineLayout({
-        label: 'post.bloom.up',
-        bindGroupLayouts: [this.#upLayout],
-      });
       const hasF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const wantsSubgroups = deviceSupportsSubgroup32(device);
-      const buildBloomPipelines = (useSubgroups: boolean) => {
-        const mod = device.createShaderModule({
-          label: useSubgroups ? 'post.bloom.subgroups' : 'post.bloom',
-          code: useSubgroups
-            ? hasF16
-              ? BLOOM_F16_SUBGROUP_WGSL
-              : BLOOM_SUBGROUP_WGSL
-            : hasF16
-              ? BLOOM_F16_WGSL
-              : BLOOM_WGSL,
+      const preferredFormat = selectHdrRgbStorageFormat(device);
+
+      const buildForFormat = (storageFormat: HdrRgbStorageFormat) => {
+        const sharedEntries: GPUBindGroupLayoutEntry[] = [
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
+          {
+            binding: 2,
+            visibility: GPU_STAGE_COMPUTE,
+            storageTexture: { access: 'write-only', format: storageFormat },
+          },
+          { binding: 3, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+        ];
+        const downLayout = device.createBindGroupLayout({
+          label: 'post.bloom.down',
+          entries: sharedEntries,
         });
+        const upLayout = device.createBindGroupLayout({
+          label: 'post.bloom.up',
+          entries: [
+            ...sharedEntries,
+            { binding: 4, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
+          ],
+        });
+        const downPipeLayout = device.createPipelineLayout({
+          label: 'post.bloom.down',
+          bindGroupLayouts: [downLayout],
+        });
+        const upPipeLayout = device.createPipelineLayout({
+          label: 'post.bloom.up',
+          bindGroupLayouts: [upLayout],
+        });
+        const buildBloomPipelines = (useSubgroups: boolean) => {
+          const code =
+            storageFormat === BLOOM_FALLBACK_FORMAT
+              ? useSubgroups
+                ? hasF16
+                  ? BLOOM_F16_SUBGROUP_WGSL
+                  : BLOOM_SUBGROUP_WGSL
+                : hasF16
+                  ? BLOOM_F16_WGSL
+                  : BLOOM_WGSL
+              : buildBloomWgsl(hasF16, useSubgroups, storageFormat);
+          const mod = device.createShaderModule({
+            label: useSubgroups ? 'post.bloom.subgroups' : 'post.bloom',
+            code,
+          });
+          return {
+            module: mod,
+            downFirst: device.createComputePipeline({
+              label: 'post.bloom.downFirst',
+              layout: downPipeLayout,
+              compute: { module: mod, entryPoint: 'csDownFirst' },
+            }),
+            downFused: device.createComputePipeline({
+              label: useSubgroups ? 'post.bloom.downFused.subgroups' : 'post.bloom.downFused',
+              layout: downPipeLayout,
+              compute: { module: mod, entryPoint: 'csDownFused' },
+            }),
+            down: device.createComputePipeline({
+              label: 'post.bloom.down',
+              layout: downPipeLayout,
+              compute: { module: mod, entryPoint: 'csDown' },
+            }),
+            up: device.createComputePipeline({
+              label: 'post.bloom.up',
+              layout: upPipeLayout,
+              compute: { module: mod, entryPoint: 'csUp' },
+            }),
+          };
+        };
+        let usingSubgroups = false;
+        let pipes: ReturnType<typeof buildBloomPipelines>;
+        if (wantsSubgroups) {
+          try {
+            pipes = buildBloomPipelines(true);
+            usingSubgroups = true;
+          } catch {
+            pipes = buildBloomPipelines(false);
+            usingSubgroups = false;
+          }
+        } else {
+          pipes = buildBloomPipelines(false);
+          usingSubgroups = false;
+        }
         return {
-          module: mod,
-          downFirst: device.createComputePipeline({
-            label: 'post.bloom.downFirst',
-            layout: downPipeLayout,
-            compute: { module: mod, entryPoint: 'csDownFirst' },
-          }),
-          downFused: device.createComputePipeline({
-            label: useSubgroups ? 'post.bloom.downFused.subgroups' : 'post.bloom.downFused',
-            layout: downPipeLayout,
-            compute: { module: mod, entryPoint: 'csDownFused' },
-          }),
-          down: device.createComputePipeline({
-            label: 'post.bloom.down',
-            layout: downPipeLayout,
-            compute: { module: mod, entryPoint: 'csDown' },
-          }),
-          up: device.createComputePipeline({
-            label: 'post.bloom.up',
-            layout: upPipeLayout,
-            compute: { module: mod, entryPoint: 'csUp' },
-          }),
+          storageFormat,
+          downLayout,
+          upLayout,
+          downPipeLayout,
+          usingSubgroups,
+          ...pipes,
         };
       };
-      let builtBloom: ReturnType<typeof buildBloomPipelines>;
-      if (wantsSubgroups) {
+
+      let builtBloom: ReturnType<typeof buildForFormat>;
+      if (preferredFormat !== BLOOM_FALLBACK_FORMAT) {
         try {
-          builtBloom = buildBloomPipelines(true);
-          this.#usingSubgroupFused = true;
+          builtBloom = buildForFormat(preferredFormat);
         } catch {
-          builtBloom = buildBloomPipelines(false);
-          this.#usingSubgroupFused = false;
+          builtBloom = buildForFormat(BLOOM_FALLBACK_FORMAT);
         }
       } else {
-        builtBloom = buildBloomPipelines(false);
-        this.#usingSubgroupFused = false;
+        builtBloom = buildForFormat(BLOOM_FALLBACK_FORMAT);
       }
+
+      this.#storageFormat = builtBloom.storageFormat;
+      this.#downLayout = builtBloom.downLayout;
+      this.#upLayout = builtBloom.upLayout;
+      this.#downPipeLayout = builtBloom.downPipeLayout;
+      this.#usingSubgroupFused = builtBloom.usingSubgroups;
       this.#usingF16 = hasF16;
       this.#module = builtBloom.module;
       this.#downFirstPipeline = builtBloom.downFirst;
@@ -485,6 +543,11 @@ export class BloomPyramid {
     return this.#usingSubgroupFused;
   }
 
+  /** Storage/sampled texture format used by pyramid mip targets (`rg11b10ufloat` on tier-1 GPUs). */
+  get storageFormat(): HdrRgbStorageFormat {
+    return this.#storageFormat;
+  }
+
   /** Reallocates the pyramid only when the source HDR resolution or mip cap changes. */
   ensure(width: number, height: number, maxQuarterLevels?: number): boolean {
     if (this.#destroyed) return false;
@@ -534,7 +597,7 @@ export class BloomPyramid {
         const dt = this.#device.createTexture({
           label: 'post.bloom.down1',
           size: { width: sz1.width, height: sz1.height },
-          format: BLOOM_FORMAT,
+          format: this.#storageFormat,
           usage,
         });
         downTexs.push(dt);
@@ -567,7 +630,7 @@ export class BloomPyramid {
           const dt = this.#device.createTexture({
             label: `post.bloom.down${i}`,
             size: { width: sz.width, height: sz.height },
-            format: BLOOM_FORMAT,
+            format: this.#storageFormat,
             usage,
           });
           downTexs.push(dt);
@@ -579,7 +642,7 @@ export class BloomPyramid {
             const ut = this.#device.createTexture({
               label: `post.bloom.up${i}`,
               size: { width: sz.width, height: sz.height },
-              format: BLOOM_FORMAT,
+              format: this.#storageFormat,
               usage,
             });
             upTexs.push(ut);
