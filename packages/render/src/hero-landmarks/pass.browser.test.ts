@@ -22,7 +22,7 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { TerrainPass, flag as terrainFlag } from '../terrain/pass.ts';
-import { tierForAdapter } from '../testing/software-adapter.ts';
+import { assertHardwareGpuTimestampBudget, tierForAdapter } from '../testing/software-adapter.ts';
 import { wireTerrainGroundSamplers } from '../worker.ts';
 import * as localPassModule from './pass.ts';
 import createHeroLandmarksPass, {
@@ -499,7 +499,14 @@ describe('HeroLandmarksPass (WebGPU, ?flags=hero-landmarks)', () => {
             `[hero-landmarks] gpu.hero-landmarks 1080p high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
           // Real Metal 3 budget is < 0.25 ms (10x hardware cap = 2.5 ms; SwiftShader software cap = 25 ms).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 2.5);
+          assertHardwareGpuTimestampBudget({
+            label: 'gpu.hero-landmarks',
+            p50Ms: p50,
+            p95Ms: p95,
+            hardwareCapMs: 2.5,
+            software: isSoftware,
+            sampleCount: samplesMs.length,
+          });
         }
       } finally {
         colorTex.destroy();

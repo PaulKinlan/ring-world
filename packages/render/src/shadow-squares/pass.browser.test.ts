@@ -12,7 +12,10 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import {
   buildShadowSquaresShaderWgsl,
   createShadowSquaresPass,
@@ -445,7 +448,14 @@ describe('ShadowSquaresPass (WebGPU / Metal 3, ?flags=shadow-squares)', () => {
             `[shadow-squares metal3 ${width}x${height}] f16=${hasF16} sw=${isSoftware} p50=${p50.toFixed(4)}ms p95=${p95.toFixed(4)}ms (n=${samplesMs.length})`,
           );
           // Hardware Metal 3 real budget <= 0.25 ms at 1080p; Rule-9 10x CI cap = 2.5 ms (software fallback cap = 25 ms at 320x180).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 2.5);
+          assertHardwareGpuTimestampBudget({
+            label: 'gpu.shadow-squares',
+            p50Ms: p50,
+            p95Ms: p95,
+            hardwareCapMs: 2.5,
+            software: isSoftware,
+            sampleCount: samplesMs.length,
+          });
         }
       } finally {
         colorTex.destroy();

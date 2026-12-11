@@ -134,6 +134,61 @@ export function isSoftwareWebGpuAdapter(
   return isSoftwareWebGpuAdapterInfo(safeProp<WebGpuAdapterInfoLike>(adapter, 'info'));
 }
 
+export interface HardwareGpuTimestampBudgetOptions {
+  /** Human-readable pass/benchmark label for advisory & failure diagnostics. */
+  readonly label: string;
+  /** Measured p50 GPU timestamp duration in ms (`NaN`/negative fails on all adapters). */
+  readonly p50Ms: number;
+  /** Hardware GPU p50 budget in ms (enforced strictly whenever `!software`). */
+  readonly hardwareCapMs: number;
+  /** Software-adapter flag (`isSoftwareWebGpuAdapter(...)`). */
+  readonly software: boolean;
+  /** Optional p95 GPU timestamp duration in ms for diagnostic logging. */
+  readonly p95Ms?: number;
+  /** Optional timestamp sample count for diagnostic logging. */
+  readonly sampleCount?: number;
+}
+
+/**
+ * Enforces hardware GPU `p50` timestamp budgets strictly (`p50Ms < hardwareCapMs`) while printing
+ * an advisory log and skipping ONLY the brittle wall-clock timestamp cap on software WebGPU
+ * rasterizers (`software === true`, `#5060`), where CPU timing under host load is not a GPU
+ * signal. Always validates finite non-negative timings on both hardware and software adapters.
+ * Returns `true` when the hardware assertion ran and passed, or `false` when skipped on software.
+ */
+export function assertHardwareGpuTimestampBudget(opts: HardwareGpuTimestampBudgetOptions): boolean {
+  if (!Number.isFinite(opts.p50Ms) || opts.p50Ms < 0) {
+    throw new Error(
+      `${opts.label}: expected finite non-negative GPU p50 ms, got ${String(opts.p50Ms)}`,
+    );
+  }
+  if (!Number.isFinite(opts.hardwareCapMs) || opts.hardwareCapMs <= 0) {
+    throw new Error(
+      `${opts.label}: expected positive finite hardwareCapMs, got ${String(opts.hardwareCapMs)}`,
+    );
+  }
+  if (opts.software) {
+    const p95Part =
+      typeof opts.p95Ms === 'number' && Number.isFinite(opts.p95Ms)
+        ? ` p95=${opts.p95Ms.toFixed(4)} ms`
+        : '';
+    const nPart =
+      typeof opts.sampleCount === 'number' && Number.isFinite(opts.sampleCount)
+        ? ` (n=${opts.sampleCount})`
+        : '';
+    console.info(
+      `[${opts.label}] software WebGPU p50=${opts.p50Ms.toFixed(4)} ms${p95Part}${nPart} — skipping hardware GPU cap (< ${opts.hardwareCapMs} ms; software timing is not a GPU signal, #5060)`,
+    );
+    return false;
+  }
+  if (!(opts.p50Ms < opts.hardwareCapMs)) {
+    throw new Error(
+      `${opts.label}: hardware GPU p50 ${opts.p50Ms.toFixed(4)} ms exceeded budget ${opts.hardwareCapMs} ms`,
+    );
+  }
+  return true;
+}
+
 /**
  * Selects safe test resolution & frame budgets for WebGPU browser tests:
  * compact `320x180` / `4`-frame runs on software/CI adapters (`< 3 s` under SwiftShader)

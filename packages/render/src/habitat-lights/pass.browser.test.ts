@@ -19,7 +19,11 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+  tierForAdapter,
+} from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import createHabitatLightsPass, {
   buildHabitatLightsShaderWgsl,
@@ -348,8 +352,9 @@ describe('HabitatLightsPass (WebGPU, ?flags=habitat-lights)', () => {
 
       await pass.init(device, ring);
 
-      const width = 1920;
-      const height = 1080;
+      const adapterTier = tierForAdapter(adapter);
+      const width = adapterTier.width;
+      const height = adapterTier.height;
       const colorTex = device.createTexture({
         size: [width, height],
         format: SCENE_COLOR_FORMAT,
@@ -485,7 +490,14 @@ describe('HabitatLightsPass (WebGPU, ?flags=habitat-lights)', () => {
             `[habitat-lights] gpu.habitat-lights 1080p high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
           // Real Metal 3 budget is < 0.15 ms (10x hardware cap = 1.5 ms; SwiftShader software cap = 25 ms).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.5);
+          assertHardwareGpuTimestampBudget({
+            label: 'gpu.habitat-lights',
+            p50Ms: p50,
+            p95Ms: p95,
+            hardwareCapMs: 1.5,
+            software: isSoftware,
+            sampleCount: samplesMs.length,
+          });
         }
       } finally {
         colorTex.destroy();

@@ -12,7 +12,10 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import {
   AXIAL_BEAMS_SHADER_F16_WGSL,
   AXIAL_BEAMS_SHADER_WGSL,
@@ -429,7 +432,14 @@ describe('AxialBeamsPass (WebGPU, ?flags=axial-beams)', () => {
             `[axial-beams metal3 ${width}x${height}] f16=${hasF16} sw=${isSoftware} p50=${p50.toFixed(4)}ms p95=${p95.toFixed(4)}ms (n=${samplesMs.length})`,
           );
           // Hardware Metal 3 real 1080p Option B budget <= 1.2 ms; Rule-9 10x CI cap = 12.0 ms (software 25.0 ms at 320x180).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 12.0);
+          assertHardwareGpuTimestampBudget({
+            label: 'gpu.axial-beams',
+            p50Ms: p50,
+            p95Ms: p95,
+            hardwareCapMs: 12.0,
+            software: isSoftware,
+            sampleCount: samplesMs.length,
+          });
         }
       } finally {
         colorTex.destroy();

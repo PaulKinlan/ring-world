@@ -18,7 +18,10 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import type { SonicConeCraftState } from './model.ts';
 import * as localPassModule from './pass.ts';
 import createCraftSonicConePass, {
@@ -428,11 +431,17 @@ describe('CraftSonicConePass (WebGPU Metal 3, ?flags=craft-sonic-cone)', () => {
         const p95 =
           samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
         // Real Metal 3 budget is <= 0.15 ms standalone 1080p (<= 0.08 ms coalesced); Rule-9 10x hardware cap = 1.5 ms (SwiftShader cap = 25 ms).
-        const capMs = isSoftware ? 25.0 : 1.5;
         console.info(
-          `[craft-sonic-cone GPU] ${width}x${height} f16=${String(hasF16)} software=${String(isSoftware)} p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (cap=${capMs} ms)`,
+          `[craft-sonic-cone GPU] ${width}x${height} f16=${String(hasF16)} software=${String(isSoftware)} p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (hwCap=1.5 ms)`,
         );
-        expect(p50).toBeLessThan(capMs);
+        assertHardwareGpuTimestampBudget({
+          label: 'gpu.craft-sonic-cone',
+          p50Ms: p50,
+          p95Ms: p95,
+          hardwareCapMs: 1.5,
+          software: isSoftware,
+          sampleCount: samplesMs.length,
+        });
       }
     } finally {
       pass.destroy();

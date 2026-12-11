@@ -11,7 +11,10 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import {
   buildGalacticBandShaderWgsl,
   createGalacticBandPass,
@@ -439,11 +442,17 @@ describe('GalacticBandPass (WebGPU, ?flags=galactic-band)', () => {
         const sorted = [...gpuSamplesMs].sort((a, b) => a - b);
         const p50 = sorted[Math.floor(sorted.length * 0.5)] ?? 0;
         const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0;
-        const capMs = isSoftware ? 25.0 : 3.0;
         console.info(
-          `[galactic-band ${width}x${height} gpu] f16=${hasF16} sw=${isSoftware} p50=${p50.toFixed(4)}ms p95=${p95.toFixed(4)}ms (cap=${capMs}ms)`,
+          `[galactic-band ${width}x${height} gpu] f16=${hasF16} sw=${isSoftware} p50=${p50.toFixed(4)}ms p95=${p95.toFixed(4)}ms (hwCap=3.0ms)`,
         );
-        expect(p50).toBeLessThan(capMs);
+        assertHardwareGpuTimestampBudget({
+          label: 'gpu.galactic-band',
+          p50Ms: p50,
+          p95Ms: p95,
+          hardwareCapMs: 3.0,
+          software: isSoftware,
+          sampleCount: gpuSamplesMs.length,
+        });
       }
     } finally {
       for (const res of resources.reverse()) {

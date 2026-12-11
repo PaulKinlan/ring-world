@@ -5,7 +5,10 @@ import { debugRing } from '../debug/ring.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import { createKelpForestPass, flag, KELP_FOREST_PASS_ORDER } from './pass.ts';
 
@@ -353,7 +356,14 @@ describe('KelpForestPass (WebGPU, ?flags=kelp-forest)', () => {
       console.info(
         `gpu.kelp-forest ${isSoftware ? '320x180' : '1080p'} high (f16=${benchPass.stats.usedF16}, sw=${isSoftware}, clusters=${benchPass.stats.visibleCount}, calls=${benchPass.stats.drawCalls}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );
-      expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.5);
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.kelp-forest',
+        p50Ms: p50,
+        p95Ms: p95,
+        hardwareCapMs: 1.5,
+        software: isSoftware,
+        sampleCount: hist.count,
+      });
     }
 
     benchPass.destroy();

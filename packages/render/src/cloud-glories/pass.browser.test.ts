@@ -5,7 +5,10 @@ import { debugRing } from '../debug/ring.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import { CLOUD_GLORIES_PASS_ORDER, createCloudGloriesPass, flag } from './pass.ts';
 
@@ -292,7 +295,14 @@ describe('CloudGloriesPass (WebGPU, ?flags=cloud-glories)', () => {
       console.info(
         `gpu.cloud-glories ${isSoftware ? '320x180' : '1080p'} high (f16=${stats.usingF16}, sw=${isSoftware}, calls=${stats.drawCalls}, coalesced=${stats.lastCoalesced}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );
-      expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.5);
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.cloud-glories',
+        p50Ms: p50,
+        p95Ms: p95,
+        hardwareCapMs: 1.5,
+        software: isSoftware,
+        sampleCount: hist.count,
+      });
     }
   });
 });

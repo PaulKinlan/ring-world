@@ -18,7 +18,11 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+  tierForAdapter,
+} from '../testing/software-adapter.ts';
 import { buildSpaceTethersShaderWgsl, createSpaceTethersPass, flag } from './pass.ts';
 import {
   createSpaceTethersPackScratch,
@@ -337,8 +341,9 @@ describe('SpaceTethersPass (WebGPU / Metal 3, ?flags=space-tethers)', () => {
       await pass.init(device, ring);
       expect(pass.useF16).toBe(hasF16);
 
-      const width = 1920;
-      const height = 1080;
+      const adapterTier = tierForAdapter(adapter);
+      const width = adapterTier.width;
+      const height = adapterTier.height;
       const colorTex = device.createTexture({
         size: [width, height],
         format: SCENE_COLOR_FORMAT,
@@ -470,7 +475,14 @@ describe('SpaceTethersPass (WebGPU / Metal 3, ?flags=space-tethers)', () => {
             `[space-tethers metal3 1080p] f16=${hasF16} sw=${isSoftware} visible=${pass.lastVisibleCount} p50=${p50.toFixed(4)}ms p95=${p95.toFixed(4)}ms (n=${samplesMs.length})`,
           );
           // Real Metal 3 budget is <= 0.12 ms at 1080p; Rule-9 10x test cap = 1.2 ms (software fallback cap = 25 ms).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.2);
+          assertHardwareGpuTimestampBudget({
+            label: 'gpu.space-tethers',
+            p50Ms: p50,
+            p95Ms: p95,
+            hardwareCapMs: 1.2,
+            software: isSoftware,
+            sampleCount: samplesMs.length,
+          });
         }
       } finally {
         colorTex.destroy();

@@ -6,7 +6,10 @@ import { debugRing } from '../debug/ring.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import { AURORA_SEGMENTS_PER_CURTAIN } from './aurora.ts';
 import * as localPassModule from './pass.ts';
 import createRimAuroraPass, {
@@ -409,7 +412,14 @@ describe('RimAuroraPass (WebGPU, ?flags=rim-aurora)', () => {
       console.info(
         `gpu.rim-aurora ${isSoftware ? '320x180' : '1080p'} high (f16=${benchPass.lastUsedF16}, sw=${isSoftware}, instances=${benchPass.lastInstanceCount}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );
-      expect(p50).toBeLessThan(isSoftware ? 25.0 : 5.0);
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.rim-aurora',
+        p50Ms: p50,
+        p95Ms: p95,
+        hardwareCapMs: 5.0,
+        software: isSoftware,
+        sampleCount: hist.count,
+      });
     }
   });
 });

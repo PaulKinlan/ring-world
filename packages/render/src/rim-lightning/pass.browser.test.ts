@@ -6,7 +6,10 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import createRimLightningPass, {
   buildRimLightningShaderWgsl,
   flag,
@@ -416,7 +419,14 @@ describe('RimLightningPass (WebGPU, ?flags=rim-lightning)', () => {
         `gpu.rim-lightning ${isSoftware ? '320x180' : '1080p'} high (f16=${benchPass.lastUsedF16}, sw=${isSoftware}, instances=${benchPass.lastInstanceCount}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );
       // Real Metal 3 budget: <= 0.25 ms standalone 1080p high (~0.201 ms isolated); Rule-9 10x CI cap = 2.5 ms HW / 25.0 ms SwiftShader.
-      expect(p50).toBeLessThan(isSoftware ? 25.0 : 2.5);
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.rim-lightning',
+        p50Ms: p50,
+        p95Ms: p95,
+        hardwareCapMs: 2.5,
+        software: isSoftware,
+        sampleCount: hist.count,
+      });
     }
   });
 });

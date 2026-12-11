@@ -8,7 +8,10 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import type { StarwellBeamRenderInput } from './beams.ts';
 import * as localPassModule from './pass.ts';
 import createStarwellBeamsPass, {
@@ -465,7 +468,14 @@ describe('StarwellBeamsPass GPU (WebGPU Metal 3)', () => {
             `[starwell-beams metal3 ${width}x${height}] f16=${pass.usingF16} sw=${isSoftware} p50=${p50.toFixed(4)}ms p95=${p95.toFixed(4)}ms (n=${samplesMs.length})`,
           );
           // Hardware Metal 3 real 1080p budget <= 0.15 ms; Rule-9 10x CI cap = 1.5 ms (software 25.0 ms at 320x180).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.5);
+          assertHardwareGpuTimestampBudget({
+            label: 'gpu.starwell-beams',
+            p50Ms: p50,
+            p95Ms: p95,
+            hardwareCapMs: 1.5,
+            software: isSoftware,
+            sampleCount: samplesMs.length,
+          });
         }
       } finally {
         colorTex.destroy();
