@@ -315,7 +315,10 @@ export function evalCanyonRiftTileWasm(
     lOct.firstPeriodY !== 0 ||
     !Number.isInteger(lOct.firstPeriodX) ||
     lOct.firstPeriodX < 0 ||
-    (safeOct > 0 && lOct.firstPeriodX * 2 ** (safeOct - 1) > MAX_WRAP_PERIOD) ||
+    !Number.isInteger(safeOct) ||
+    safeOct < 0 ||
+    safeOct > MAX_OCT ||
+    (safeOct > 0 && lOct.firstPeriodX * (1 << (safeOct - 1)) > MAX_WRAP_PERIOD) ||
     !Number.isFinite(lOct.gain) ||
     lOct.gain <= 0
   ) {
