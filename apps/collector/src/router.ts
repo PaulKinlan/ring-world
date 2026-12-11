@@ -12,6 +12,7 @@ import {
   type OgCardMeta,
 } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
+import { handlePush, isPushPath } from './push/route.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleEchoStones, isEchoStonesPath } from './routes/echo-stones.ts';
 import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
@@ -342,6 +343,9 @@ export async function route(request: Request, env: Env): Promise<Response> {
     }
     if (pathname.startsWith(WORLD_ENDPOINT_PREFIX)) {
       return handleWorld(request, env);
+    }
+    if (isPushPath(pathname)) {
+      return handlePush(request, env);
     }
     switch (pathname) {
       case OBS_ENDPOINT:

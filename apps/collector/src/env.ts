@@ -60,6 +60,14 @@ export interface Env {
    * write tools are refused (fail closed) until server-issued identity exists (#4859).
    */
   MCP_WRITE_TOKENS?: string;
+  /**
+   * The Web Push signing key (VAPID): a P-256 private key as JWK text. Worker secret, set
+   * through the Cloudflare connector, never in the repo. Unset means nothing is sent and
+   * `GET /_/push/key` answers 503 (task collector-push-schedule, #4906).
+   */
+  PUSH_VAPID_PRIVATE_KEY?: string;
+  /** Optional `https://` contact URL sent to push services; defaults to `https://arcward.app`. */
+  PUSH_VAPID_SUBJECT?: string;
   /** Optional deployed commit SHA overrides read by `GET /health` (falls back to `/__build-meta.json`). */
   BUILD_COMMIT_SHA?: string;
   BUILD_BRANCH?: string;

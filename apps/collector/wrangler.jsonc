@@ -89,6 +89,9 @@
     "AE_DATASET": "arcward_obs"
   },
   "observability": { "enabled": true },
+  // Once a minute: send the timed notifications that are due (src/push/sender.ts, #4906).
+  // Production only; previews have no schedule.
+  "triggers": { "crons": ["* * * * *"] },
   // Production's public origin. Paul registered arcward.app and attached it on
   // 2026-12-08; declaring it here keeps `wrangler deploy` from ever dropping it.
   // Previews never take production routes: they stay on workers.dev.
