@@ -75,6 +75,7 @@ describe('the vista hunt card', () => {
     expect(photo?.disabled).toBe(true);
     expect(photo?.textContent).toBe('Solved');
 
+    card.setOpen(true);
     root.querySelector<HTMLButtonElement>('.aw-vh-head button')?.click();
     expect(root.dataset.open).toBe('false');
     expect(getComputedStyle(root.querySelector('.aw-vh-body') as Element).display).toBe('none');

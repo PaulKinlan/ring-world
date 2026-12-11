@@ -22,6 +22,9 @@ export const VISTA_HUNTS_CSS = `
   backdrop-filter: blur(10px);
   font: 13px/1.42 ui-sans-serif, system-ui, sans-serif;
   pointer-events: auto;
+  max-height: min(64dvh, 460px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .aw-vista-hunt[data-open='true'] { z-index: var(--aw-z-hud-popover, 50); }
 .aw-vista-hunt[data-open='false'] .aw-vh-body { display: none; }
@@ -126,13 +129,15 @@ export function createVistaCard(doc: Document, handlers: VistaCardHandlers): Vis
 
   const root = el(doc, 'section', 'aw-vista-hunt');
   root.setAttribute('aria-label', 'Vista hunt');
-  root.dataset.open = 'true';
+  // Open where there is room for it; a one-line pill on a small screen.
+  const roomy = (doc.defaultView?.innerWidth ?? 1280) >= 900;
+  root.dataset.open = roomy ? 'true' : 'false';
 
   const head = el(doc, 'div', 'aw-vh-head');
   const title = el(doc, 'h2', 'aw-vh-title', 'Vista hunt');
-  const toggle = el(doc, 'button', 'aw-vh-btn', 'Hide');
+  const toggle = el(doc, 'button', 'aw-vh-btn', roomy ? 'Hide' : 'Show');
   toggle.type = 'button';
-  toggle.setAttribute('aria-expanded', 'true');
+  toggle.setAttribute('aria-expanded', roomy ? 'true' : 'false');
   head.append(title, toggle);
 
   const body = el(doc, 'div', 'aw-vh-body');
