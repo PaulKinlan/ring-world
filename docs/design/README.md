@@ -46,6 +46,7 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [37-mcp-webmcp-and-shared-worlds.md](37-mcp-webmcp-and-shared-worlds.md) | MCP & WebMCP agent explorers, dual-channel perception, autopilot, Level-5 2,048 m sharding, and 3-phase shared worlds |
 | [38-chrome-capabilities.md](38-chrome-capabilities.md) | Progressive Chrome platform capabilities roadmap: Crash Reporting & LoAF, scheduling/WebGPU, modern CSS HUD & a11y, immersion/WebCodecs, and Built-in AI/WebMCP |
 | [39-ai-sidekicks.md](39-ai-sidekicks.md) | AI sidekicks (draft): one capability registry for every surface, tool search, sim-side sidekick behaviours, on-device brain and voice, pluggable brains, cross-player security |
+| [40-security-and-agent-threat-model.md](40-security-and-agent-threat-model.md) | Security threat model: other players must never steer or read your agent; identity, endpoints, admin, audits |
 
 ## The design in one page
 
