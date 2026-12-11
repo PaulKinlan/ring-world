@@ -23,7 +23,7 @@ export const FIELD_NOTE_CSS = `
   border-radius: 10px;
   background: rgba(14, 18, 24, 0.92);
   pointer-events: auto;
-  z-index: 40;
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-fn-title {
   margin: 0;
