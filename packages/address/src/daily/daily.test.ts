@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { formatAddress, parseAddress } from '../address.ts';
 import { normaliseRingName } from '../names.ts';
@@ -222,12 +223,12 @@ describe('ringOfTheDay', () => {
     }
   });
 
-  it('is quick: 1,000 days in well under a second', () => {
-    const t0 = performance.now();
-    run(START, 1000);
-    const ms = performance.now() - t0;
-    console.log(`ringOfTheDay x1000: ${ms.toFixed(1)} ms`);
+  it('is quick: 1,000 days in well under a second', async () => {
+    const m = await measureBudget(() => {
+      run(START, 1000);
+    });
+    console.log(`ringOfTheDay x1000: ${m.ms.toFixed(1)} ms`);
     // Budget 50 ms for 1,000 days; fails only at ten times that (AGENTS.md rule 9).
-    expect(ms).toBeLessThan(500);
+    expect(m.normalisedMs).toBeLessThan(500);
   });
 });

@@ -40,7 +40,7 @@ Tool: Claude Code (Fable 5.2), thread "Build ring of the day". Idea G1, design 5
 - One-off run from `apps/web` (scratch test, not committed): for the same 1,000 days,
   `ringSpecFromName(address.ring, address.overrides)` built a spec every time with nothing
   corrected, 1,000 distinct ring keys, and no great ring.
-- Speed: 1,000 days in 4.1 ms (one run, Node 22, cloud container); the test's budget is
+- Speed: 1,000 days in 4.6 ms (best of `measureBudget` rounds, Node 22, cloud container); the test's budget is
   50 ms and it fails only at 500 ms.
 
 ## The next 14 days
