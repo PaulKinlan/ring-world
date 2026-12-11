@@ -13,6 +13,7 @@ import {
   queryAnalyticsPerf,
 } from '../lib/analytics-sql.ts';
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
+import { extractCrashReportTags, extractLoafDetails } from '../lib/crash-loaf.ts';
 
 export const API_PREFIX = '/admin/api';
 
@@ -52,8 +53,25 @@ export interface Query {
   thread?: string;
   build?: string;
   q?: string;
+  tag?: { key: string; value?: string };
   budget: number;
   minDur?: number;
+}
+
+const REPORT_TAG_KEY_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
+const FORBIDDEN_TAG_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+
+function parseTagFilter(raw: string | undefined): { key: string; value?: string } | undefined {
+  if (raw === undefined) return undefined;
+  const colon = raw.indexOf(':');
+  const key = (colon < 0 ? raw : raw.slice(0, colon)).trim();
+  if (!key || FORBIDDEN_TAG_KEYS.has(key) || !REPORT_TAG_KEY_RE.test(key)) {
+    throw new BadRequest('tag: invalid key');
+  }
+  if (colon < 0) return { key };
+  const value = raw.slice(colon + 1);
+  if (value.length > 128) throw new BadRequest('tag: value too long');
+  return { key, value };
 }
 
 const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
@@ -148,6 +166,7 @@ export function parseQuery(params: URLSearchParams, now: number): Query {
     thread: str('thread'),
     build: str('build'),
     q: str('q'),
+    tag: parseTagFilter(str('tag')),
     budget: num('budget', safeParams.get('budget')) ?? DEFAULT_BUDGET_MS,
     minDur: num('min_dur', safeParams.get('min_dur')),
   };
@@ -256,13 +275,40 @@ async function reports(db: D1Database, q: Query) {
   const extra: [string, ...Param[]][] = [];
   if (q.type) extra.push(['type = ?', q.type]);
   if (q.q) extra.push(["body_json LIKE ? ESCAPE '\\'", likeText(q.q)]);
+  if (q.tag) {
+    const apiPath = `$."crash_report_api"."${q.tag.key}"`;
+    const altPath = `$."crash_report"."${q.tag.key}"`;
+    if (q.tag.value !== undefined) {
+      extra.push([
+        'json_valid(body_json) AND (' +
+          'CAST(json_extract(body_json, ?) AS TEXT) = ? OR ' +
+          'CAST(json_extract(body_json, ?) AS TEXT) = ?)',
+        apiPath,
+        q.tag.value,
+        altPath,
+        q.tag.value,
+      ]);
+    } else {
+      extra.push([
+        'json_valid(body_json) AND (' +
+          'json_extract(body_json, ?) IS NOT NULL OR ' +
+          'json_extract(body_json, ?) IS NOT NULL)',
+        apiPath,
+        altPath,
+      ]);
+    }
+  }
   const w = where(q, 'received_at', { build: true }, extra);
   const rows = (
     await all(db, `SELECT * FROM reports${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`, [
       ...w.params,
       q.limit,
     ])
-  ).map(({ body_json, ...r }) => ({ ...r, body: parseJson(body_json) }));
+  ).map(({ body_json, ...r }) => {
+    const body = parseJson(body_json);
+    const crashReport = extractCrashReportTags(body);
+    return crashReport ? { ...r, body, crashReport } : { ...r, body };
+  });
   return page(q, rows, 'received_at');
 }
 
@@ -432,6 +478,12 @@ interface SlowFrame {
   approx: boolean;
   window: [number, number];
   data?: unknown;
+  styleDuration?: number | null;
+  forcedStyleDuration?: number | null;
+  blockingDuration?: number | null;
+  scriptSource?: string | null;
+  invoker?: string | null;
+  scripts?: ReturnType<typeof extractLoafDetails>['scripts'];
   spans: Record<string, unknown>[];
 }
 
@@ -485,6 +537,7 @@ async function slow(db: D1Database, q: Query) {
     const hasStart = typeof d.start === 'number' && Number.isFinite(d.start);
     const baseT = typeof e.t === 'number' && Number.isFinite(e.t) ? e.t : 0;
     const t0 = hasStart ? (d.start as number) : baseT - ms;
+    const details = extractLoafDetails(d);
     frames.push({
       id: e.id,
       kind: 'loaf',
@@ -496,6 +549,14 @@ async function slow(db: D1Database, q: Query) {
       approx: !hasStart,
       window: [hasStart ? t0 : t0 - LOAF_SLACK_MS, t0 + ms],
       data: d,
+      ...(details.styleDuration !== null ? { styleDuration: details.styleDuration } : {}),
+      ...(details.forcedStyleDuration !== null
+        ? { forcedStyleDuration: details.forcedStyleDuration }
+        : {}),
+      ...(details.blockingDuration !== null ? { blockingDuration: details.blockingDuration } : {}),
+      ...(details.scriptSource !== null ? { scriptSource: details.scriptSource } : {}),
+      ...(details.invoker !== null ? { invoker: details.invoker } : {}),
+      ...(details.scripts.length > 0 ? { scripts: details.scripts } : {}),
       spans: [],
     });
   }
@@ -714,6 +775,9 @@ async function summary(db: D1Database, q: Query, now: number, env: Env) {
     byType,
     topErrors,
     builds,
+    crashTagRows,
+    loafEventRows,
+    loafHistRows,
   ] = await Promise.all([
     one('SELECT count(*) AS n FROM errors WHERE last_seen >= ?', since),
     one('SELECT coalesce(sum(count), 0) AS n FROM errors WHERE last_seen >= ?', since),
@@ -750,7 +814,118 @@ async function summary(db: D1Database, q: Query, now: number, env: Env) {
         ' WHERE received_at >= ? AND build IS NOT NULL GROUP BY build ORDER BY last_seen DESC LIMIT 10',
       [since],
     ),
+    all<{ body_json: string }>(
+      db,
+      "SELECT body_json FROM reports WHERE received_at >= ? AND type = 'crash'" +
+        ' ORDER BY received_at DESC LIMIT 500',
+      [since],
+    ),
+    all<{ data_json: string | null }>(
+      db,
+      "SELECT data_json FROM events WHERE received_at >= ? AND name = 'loaf'" +
+        ' ORDER BY received_at DESC LIMIT 500',
+      [since],
+    ),
+    all<{
+      name: string;
+      windows: number;
+      samples: number;
+      p50: number;
+      p95: number;
+      p99: number;
+      max: number;
+    }>(
+      db,
+      'SELECT name, count(*) AS windows, sum(count) AS samples,' +
+        ' sum(p50 * count) / max(sum(count), 1) AS p50, max(p95) AS p95, max(p99) AS p99,' +
+        " max(max) AS max FROM hists WHERE received_at >= ? AND name IN ('main.loaf', 'main.loaf.style', 'main.loaf.forcedStyle')" +
+        ' GROUP BY name',
+      [since],
+    ),
   ]);
+
+  const crashTags: Record<string, Record<string, number>> = {};
+  let crashReportsWithTags = 0;
+  for (const row of crashTagRows) {
+    const tags = extractCrashReportTags(parseJson(row.body_json));
+    if (!tags) continue;
+    crashReportsWithTags++;
+    for (const [k, v] of Object.entries(tags)) {
+      const valStr = String(v);
+      let bucket = Object.hasOwn(crashTags, k) ? crashTags[k] : undefined;
+      if (!bucket) {
+        bucket = Object.create(null) as Record<string, number>;
+        crashTags[k] = bucket;
+      }
+      bucket[valStr] = (Object.hasOwn(bucket, valStr) ? (bucket[valStr] ?? 0) : 0) + 1;
+    }
+  }
+
+  let loafCount = 0;
+  let maxMs = 0;
+  let styleSum = 0;
+  let styleCount = 0;
+  let maxStyleDuration = 0;
+  let forcedStyleSum = 0;
+  let forcedStyleCount = 0;
+  let maxForcedStyleDuration = 0;
+  const scriptStats = new Map<
+    string,
+    { src: string | null; invoker: string | null; count: number; totalMs: number; maxMs: number }
+  >();
+  for (const row of loafEventRows) {
+    loafCount++;
+    const details = extractLoafDetails(parseJson(row.data_json));
+    if (details.ms > maxMs) maxMs = details.ms;
+    if (details.styleDuration !== null) {
+      styleSum += details.styleDuration;
+      styleCount++;
+      if (details.styleDuration > maxStyleDuration) maxStyleDuration = details.styleDuration;
+    }
+    if (details.forcedStyleDuration !== null) {
+      forcedStyleSum += details.forcedStyleDuration;
+      forcedStyleCount++;
+      if (details.forcedStyleDuration > maxForcedStyleDuration) {
+        maxForcedStyleDuration = details.forcedStyleDuration;
+      }
+    }
+    for (const s of details.scripts) {
+      if (!s.src && !s.invoker) continue;
+      const key = `${s.src ?? ''}\0${s.invoker ?? ''}`;
+      const existing = scriptStats.get(key);
+      if (existing) {
+        existing.count++;
+        existing.totalMs += s.ms;
+        if (s.ms > existing.maxMs) existing.maxMs = s.ms;
+      } else {
+        scriptStats.set(key, {
+          src: s.src,
+          invoker: s.invoker,
+          count: 1,
+          totalMs: s.ms,
+          maxMs: s.ms,
+        });
+      }
+    }
+  }
+  const topScripts = [...scriptStats.values()]
+    .sort((a, b) => b.totalMs - a.totalMs || b.count - a.count)
+    .slice(0, 10);
+  const loafHistograms: Record<
+    string,
+    { windows: number; samples: number; p50: number; p95: number; p99: number; max: number }
+  > = {};
+  for (const h of loafHistRows) {
+    loafHistograms[h.name] = {
+      windows: h.windows,
+      samples: h.samples,
+      p50: h.p50,
+      p95: h.p95,
+      p99: h.p99,
+      max: h.max,
+    };
+  }
+
   return {
     db: q.db,
     analyticsEngine: q.db === 'prod' && hasAnalyticsEngineConfig(env),
@@ -766,6 +941,18 @@ async function summary(db: D1Database, q: Query, now: number, env: Env) {
       sessions: sessionsN,
     },
     reportsByType: byType,
+    crashReportsWithTags,
+    crashTags,
+    loafSummary: {
+      count: loafCount,
+      maxMs,
+      avgStyleDuration: styleCount > 0 ? styleSum / styleCount : null,
+      maxStyleDuration: styleCount > 0 ? maxStyleDuration : null,
+      avgForcedStyleDuration: forcedStyleCount > 0 ? forcedStyleSum / forcedStyleCount : null,
+      maxForcedStyleDuration: forcedStyleCount > 0 ? maxForcedStyleDuration : null,
+      histograms: loafHistograms,
+      topScripts,
+    },
     topErrors,
     builds,
   };
@@ -796,8 +983,9 @@ export const API_INDEX = {
       params: ['...common', 'thread', 'build', 'q (text in message or stack)'],
     },
     [`${API_PREFIX}/reports`]: {
-      about: 'browser reports: crash, deprecation, intervention, coop, coep...',
-      params: ['...common', 'type', 'build', 'q (text in body)'],
+      about:
+        'browser reports: crash (incl. window.crashReport tags), deprecation, intervention, coop, coep...',
+      params: ['...common', 'type', 'build', 'tag (key or key:value)', 'q (text in body)'],
     },
     [`${API_PREFIX}/events`]: {
       about: 'obs events (loaf, navigation, ...)',

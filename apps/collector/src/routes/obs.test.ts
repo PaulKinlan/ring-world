@@ -254,4 +254,76 @@ describe('planBatch privacy and limits', () => {
     );
     expect(brokenRes.status).toBe(400);
   });
+
+  it('stores extended LoAF style/forcedStyle histograms & script attribution while scrubbing/compacting (#4796)', async () => {
+    const b = batch([
+      {
+        k: 'hist',
+        n: 'main.loaf.style',
+        th: 'main',
+        t: 10,
+        count: 4,
+        p50: 8,
+        p95: 19,
+        p99: 22,
+        max: 24,
+      },
+      {
+        k: 'hist',
+        n: 'main.loaf.forcedStyle',
+        th: 'main',
+        t: 10,
+        count: 2,
+        p50: 5,
+        p95: 11,
+        p99: 11,
+        max: 12,
+      },
+      {
+        k: 'event',
+        n: 'loaf',
+        th: 'main',
+        t: 2000,
+        d: {
+          start: 1900,
+          ms: 92,
+          styleDuration: 19,
+          forcedStyleDuration: 7,
+          scripts: [
+            {
+              src: 'https://arcward.app/assets/boot.js?secret=1',
+              invoker: 'requestAnimationFrame',
+              ms: 60,
+            },
+            { scriptSource: 'chrome-extension://ext/bad.js', invoker: 'EventListener', ms: 12 },
+            ...Array.from({ length: 120 }, (_, i) => ({
+              src: `https://arcward.app/assets/mod-${i}.js?t=secret`,
+              invoker: 'ModuleScript',
+              ms: 1,
+            })),
+          ],
+        },
+      },
+    ]);
+    const plan = await planBatch(b, 'dev', 5000);
+    expect(plan.rows.filter((r) => r.table === 'hists').map((r) => r.values.name)).toEqual([
+      'main.loaf.style',
+      'main.loaf.forcedStyle',
+    ]);
+    const ev = plan.rows.find((r) => r.table === 'events');
+    const data = JSON.parse(String(ev?.values.data_json ?? '{}')) as {
+      ms?: number;
+      styleDuration?: number;
+      forcedStyleDuration?: number;
+      truncated?: boolean;
+      scripts?: Array<{ src?: string | null; invoker?: string | null }>;
+    };
+    expect(data.ms).toBe(92);
+    expect(data.styleDuration).toBe(19);
+    expect(data.forcedStyleDuration).toBe(7);
+    expect(data.truncated).toBe(true);
+    expect(data.scripts?.[0]?.src).toBe('https://arcward.app/assets/boot.js');
+    expect(data.scripts?.[1]?.src).toBe('<url>');
+    expect(JSON.stringify(data)).not.toContain('secret=1');
+  });
 });

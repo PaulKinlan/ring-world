@@ -253,7 +253,7 @@ export async function scrubJsonValue(
   const safeDepth = Number.isFinite(depth) && depth >= 0 ? Math.floor(depth) : 0;
   const safeMaxString = Number.isFinite(maxString) && maxString >= 0 ? Math.floor(maxString) : 4096;
   if (typeof value === 'string') {
-    if (/url|sourceFile|referrer/i.test(safeKey)) {
+    if (/^(?:url|.*url|sourceFile|referrer|scriptSource|src)$/i.test(safeKey)) {
       const trimmedUrl = stripControlChars(value).trim();
       if (trimmedUrl.length === 0) return '';
       const url = await scrubPageUrl(trimmedUrl);
