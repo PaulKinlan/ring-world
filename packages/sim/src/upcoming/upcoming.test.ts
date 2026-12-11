@@ -2,6 +2,7 @@
 // functions say when sampled directly at those times.
 import type { RingPos, RingSpec } from '@arcward/core';
 import { dayLengthS, lightAt } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import {
   createEcologyGrid,
@@ -241,18 +242,25 @@ describe('upcomingEvents', () => {
     expect(found).toBeGreaterThan(0);
   });
 
-  it('searches a three day window in well under the budget', () => {
+  it('searches a three day window in well under the budget', async () => {
     // Budget: 5 ms per place for a 3 day window (task file). Fails only at ten times that.
     const ctx = ctxFor('bishop');
     const places = [1_000, 250_000, 3_300_000].map((s) => placeAt(ctx, s));
     for (const place of places) upcomingEvents(ctx, place, 0, THREE_DAYS_S);
     const runs = 20;
-    const t0 = performance.now();
-    for (let i = 0; i < runs; i++) {
-      for (const place of places) upcomingEvents(ctx, place, i * 60, i * 60 + THREE_DAYS_S);
-    }
-    const perPlaceMs = (performance.now() - t0) / (runs * places.length);
-    console.log(`upcomingEvents: ${perPlaceMs.toFixed(2)} ms per place, 3 day window (bishop)`);
+    let found = 0;
+    const m = await measureBudget(() => {
+      for (let i = 0; i < runs; i++) {
+        for (const place of places) {
+          found += upcomingEvents(ctx, place, i * 60, i * 60 + THREE_DAYS_S).length;
+        }
+      }
+    });
+    const perPlaceMs = m.normalisedMs / (runs * places.length);
+    console.log(
+      `[sim-upcoming] ${perPlaceMs.toFixed(2)} ms per place, 3 day window, bishop (factor ${m.runnerFactor.toFixed(2)}, real budget 5 ms)`,
+    );
+    expect(found).toBeGreaterThan(0);
     expect(perPlaceMs).toBeLessThan(50);
   });
 });
