@@ -63,7 +63,7 @@ Node, cloud container, `measureBudget` normalised, one patch, budget 6 ms:
 tiles cost about 9 ms cold and 3 ms warm). A patch next to one already made costs 0.2 ms.
 First patch in a fresh browser page took 10 to 60 ms (cold code). The `heavensRiver`
 topopolis tile generator takes 13 to 22 ms a tile, so a patch there costs about 60 ms: that
-is the generator's own cost (tile budget is 4 ms), reported as a found issue.
+is the generator's own cost (tile budget is 4 ms), reported as found issue #5111.
 
 ## Departures from the task file
 
@@ -79,3 +79,11 @@ is the generator's own cost (tile budget is 4 ms), reported as a found issue.
 - Real plant cover and other players' fires in the patch (AT2) need the ecology grid and
   shared worlds.
 - The small-ring cold-province cost.
+
+## Check
+
+- First full `pnpm check` failed on a repo rule: `**` is not allowed in worldgen (not the
+  same on every engine). Replaced by `telescopeStepM` (a loop of doublings).
+- Second full `pnpm check` (with `main` merged): everything passed except one collector test,
+  `rate-limit.worker.test.ts`, which is load-sensitive and unrelated (found issue #5110). The
+  collector suite passed alone straight after (44 files, 330 tests).
