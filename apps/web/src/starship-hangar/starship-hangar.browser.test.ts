@@ -286,12 +286,7 @@ describe('starship-hangar browser DOM, :has() yield, WCAG AA, forced-colors & gu
     expect(sentSim.some((m) => m.type === 'teleport')).toBe(true);
     copyRBtn?.click();
     copyWBtn?.click();
-    {
-      const copyDeadline = Date.now() + 500;
-      while (copied.length < 2 && Date.now() < copyDeadline) {
-        await new Promise((r) => setTimeout(r, 10));
-      }
-    }
+    await expect.poll(() => copied.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(2);
     expect(copied.some((u) => u.startsWith('/r/'))).toBe(true);
     expect(copied.some((u) => u.startsWith('/w/'))).toBe(true);
 
@@ -331,27 +326,17 @@ describe('starship-hangar browser DOM, :has() yield, WCAG AA, forced-colors & gu
     expect(activeCtrl.open).toBe(true);
     expect(dialog?.open).toBe(true);
     const ctrlRef = activeCtrl;
-    const waitClose = new Promise<void>((resolve) => {
-      const onClose = (): void => {
-        if (!dialog?.open && !ctrlRef.open) {
-          dialog?.removeEventListener('close', onClose);
-          resolve();
-        }
-      };
-      dialog?.addEventListener('close', onClose);
-      setTimeout(() => {
-        dialog?.removeEventListener('close', onClose);
-        resolve();
-      }, 500);
-    });
     dialog?.close();
-    await waitClose;
-    const closeDeadline = Date.now() + 500;
-    while (activeCtrl.open && Date.now() < closeDeadline) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    expect(activeCtrl.open).toBe(false);
-    expect(openBtn?.getAttribute('aria-expanded')).toBe('false');
+    await expect
+      .poll(
+        () => ({
+          dialogOpen: dialog?.open,
+          ctrlOpen: ctrlRef.open,
+          expanded: openBtn?.getAttribute('aria-expanded'),
+        }),
+        { timeout: 5_000 },
+      )
+      .toEqual({ dialogOpen: false, ctrlOpen: false, expanded: 'false' });
 
     // 10. Backdrop click outside getBoundingClientRect closes; interior click keeps open.
     activeCtrl.setOpen(true);

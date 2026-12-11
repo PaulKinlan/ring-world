@@ -29,7 +29,7 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
       const csBody = src.slice(src.indexOf('fn resolveAt('));
       expect(src).toContain('textureStore(historyOut, outCoord, resolveAt(outCoord));');
       const colorIdx = csBody.indexOf('let rawC = textureLoad(sceneColor');
-      const depthIdx = csBody.indexOf('var nearDepth = textureLoad(sceneDepth');
+      const depthIdx = csBody.indexOf('let dg = textureGather(sceneDepth');
       const motionIdx = csBody.indexOf('textureLoad(motionTex');
       const workIdx = csBody.indexOf('let centre = toWorkFast(');
       const reprojectIdx = csBody.indexOf('reprojectFromMatrices(nearUv, nearDepth)');
@@ -38,6 +38,31 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
       expect(motionIdx).toBeGreaterThan(depthIdx);
       expect(workIdx).toBeGreaterThan(motionIdx);
       expect(reprojectIdx).toBeGreaterThan(workIdx);
+    }
+  });
+
+  it('uses 1-tap hardware textureGather(sceneDepth, depthSampler), 2-op sane(), Keys identity, and single-scale mean (#4798, #4722)', () => {
+    for (const src of [
+      RESOLVE_WGSL,
+      RESOLVE_F16_WGSL,
+      RESOLVE_COMPUTE_WGSL,
+      RESOLVE_COMPUTE_F16_WGSL,
+    ]) {
+      const code = src.replace(/\/\/[^\n]*/g, '');
+      expect(code).toContain('@group(0) @binding(10) var depthSampler: sampler;');
+      expect(code).toContain('textureGather(sceneDepth, depthSampler,');
+      expect(code).not.toContain('textureLoad(sceneDepth');
+      expect(code).toContain(
+        'min(select(vec3<f32>(0.0), c, c >= vec3<f32>(0.0)), vec3<f32>(MAX_RADIANCE))',
+      );
+      expect(code).toContain('let wsum = w12.x + w12.y - wc;');
+      expect(code).toContain(
+        'exp2((-1.44269504 * falloff) * dot(distanceOutputPx, distanceOutputPx))',
+      );
+    }
+    for (const src of [RESOLVE_COMPUTE_WGSL, RESOLVE_COMPUTE_F16_WGSL]) {
+      expect(src).toContain('let m1 = sum1 * hf(1.0 / 7.0);');
+      expect(src).toContain('let m2 = sum2 * hf(1.0 / 7.0);');
     }
   });
 });

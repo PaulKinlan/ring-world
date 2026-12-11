@@ -8,11 +8,17 @@
 // Node test; `attachFieldNotes` wires it to the document.
 import type { RingSpec, Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { prepareFieldNoteFacts } from '@arcward/sim';
+import { type FieldNoteFacts, prepareFieldNoteFacts } from '@arcward/sim';
 import { FIELD_JOURNAL_ACTION_EVENT, type FieldJournalActionDetail } from '@arcward/ui';
 import { createWater, type RingContext } from '@arcward/worldgen';
 import type { App } from '../../app.ts';
-import { buildPhotoPostcardCaption } from '../../photo-mode/postcard.ts';
+import {
+  buildPhotoPostcardCaption,
+  PHOTO_BEFORE_COMPOSE_EVENT,
+  PHOTO_SAVED_EVENT,
+  type PhotoBeforeComposeDetail,
+  type PhotoSavedDetail,
+} from '../../photo-mode/postcard.ts';
 import { composePostcardBlob } from '../../postcard/compose.ts';
 import { createWorkerFrameCapture } from '../../postcard/worker-capture.ts';
 import { sharedMainRingContext } from '../../shared-ring-context.ts';
@@ -30,7 +36,6 @@ import { createFieldNoteCard, type FieldNoteCardHandle, type FieldNoteCardView }
 /** `PHOTO_MODE_EVENT` of `photo-mode/boot.ts`, repeated so this file does not load photo mode. */
 const PHOTO_MODE_EVENT = 'arcward:photo-mode';
 const PHOTO_DRAWER_SELECTOR = '[data-panel="photo-mode"]';
-const PHOTO_SAVE_BUTTON_SELECTOR = `${PHOTO_DRAWER_SELECTOR} .aw-photo-btn-primary`;
 /** How often the note follows the view while photo mode is open. */
 const REFRESH_MS = 750;
 
@@ -48,6 +53,11 @@ export interface FieldNotesDeps {
   copyText(text: string): Promise<void>;
   /** Runs work when the page is idle; returns a cancel. */
   whenIdle(work: () => void): () => void;
+  /** Optional on-device LanguageModel phrasing hook (#4917). */
+  phraseModelNote?: (
+    facts: FieldNoteFacts,
+    opts: { readonly ctx: RingContext; readonly signal: AbortSignal },
+  ) => Promise<string | undefined>;
   render(view: FieldNoteCardView): void;
 }
 
@@ -60,33 +70,55 @@ export interface FieldNotesController {
   /** The view moved or the time changed: write the note again if the photo would differ. */
   refresh(): void;
   /** A photo was saved by photo mode: save its note with it. */
-  photoTaken(): boolean;
+  photoTaken(overrideView?: FieldNoteView): boolean;
+  /** Returns the verified (or cached/active on-device phrased) note text for a photo pose (#5061). */
+  noteTextFor(targetView: FieldNoteView, targetCtx?: RingContext): string | undefined;
   copy(): Promise<boolean>;
   savePostcard(): Promise<boolean>;
   stop(): void;
 }
+
+const MAX_MODEL_NOTE_CACHE = 24;
 
 export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): FieldNotesController {
   let ctx = ring;
   let active = false;
   let stopped = false;
   let busy = false;
+  let deviceAuthored = false;
   let status = '';
   let photo: PhotoNote | null = null;
   let photoView: FieldNoteView | null = null;
   let cancelIdle: (() => void) | null = null;
+  let modelAbort: AbortController | null = null;
+  const modelCache = new Map<number, string | null>();
   let view: FieldNoteCardView = {
     visible: false,
     note: '',
+    deviceAuthored: false,
     status: '',
     busy: false,
     canPostcard: deps.savePostcard !== null,
+  };
+
+  const cancelModel = (): void => {
+    modelAbort?.abort();
+    modelAbort = null;
+  };
+
+  const cacheModelNote = (seed: number, note: string | null): void => {
+    if (modelCache.size >= MAX_MODEL_NOTE_CACHE && !modelCache.has(seed)) {
+      const oldest = modelCache.keys().next().value;
+      if (oldest !== undefined) modelCache.delete(oldest);
+    }
+    modelCache.set(seed, note);
   };
 
   const publish = (): void => {
     view = {
       visible: active,
       note: photo?.note ?? '',
+      deviceAuthored,
       status,
       busy,
       canPostcard: deps.savePostcard !== null,
@@ -94,15 +126,51 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
     deps.render(view);
   };
 
-  /** Writes the note for the view now. True when its words changed. */
-  const write = (): boolean => {
-    const now = deps.readView();
+  const maybePhraseWithModel = (next: PhotoNote): void => {
+    if (!active || stopped || !deps.phraseModelNote) return;
+    if (modelCache.has(next.seed)) return;
+    cancelModel();
+    const ac = new AbortController();
+    modelAbort = ac;
+    const requestSeed = next.seed;
+    void deps
+      .phraseModelNote(next.facts, { ctx, signal: ac.signal })
+      .then((phrased) => {
+        if (modelAbort === ac) modelAbort = null;
+        if (stopped || ac.signal.aborted) return;
+        cacheModelNote(requestSeed, phrased ?? null);
+        if (!active || !phrased) return;
+        if (photo?.seed !== requestSeed || !photo) return;
+        if (photo.note === phrased && deviceAuthored) return;
+        photo = { ...photo, note: phrased };
+        deviceAuthored = true;
+        publish();
+      })
+      .catch(() => {
+        if (modelAbort === ac) modelAbort = null;
+        if (!stopped && !ac.signal.aborted) cacheModelNote(requestSeed, null);
+      });
+  };
+
+  /** Writes the note for `overrideView` or the current view. True when its words changed. */
+  const write = (overrideView?: FieldNoteView): boolean => {
+    const now = overrideView ?? deps.readView();
     if (!now) return false;
     try {
-      const next = noteForPhoto(ctx, now, { water: deps.waterFor(ctx) });
-      const changed = next.note !== photo?.note;
+      const base = noteForPhoto(ctx, now, { water: deps.waterFor(ctx) });
+      const cached = modelCache.get(base.seed);
+      const cachedText = typeof cached === 'string' ? cached : null;
+      const next = cachedText !== null ? { ...base, note: cachedText } : base;
+      const nextDeviceAuthored = cachedText !== null;
+      const seedChanged = next.seed !== photo?.seed;
+      const changed = next.note !== photo?.note || nextDeviceAuthored !== deviceAuthored;
+      if (seedChanged) cancelModel();
       photo = next;
       photoView = now;
+      deviceAuthored = nextDeviceAuthored;
+      if (active && !modelCache.has(next.seed) && (seedChanged || changed || modelAbort === null)) {
+        maybePhraseWithModel(next);
+      }
       return changed;
     } catch (err) {
       obs.error(err, { kind: 'field-notes.note' });
@@ -134,9 +202,11 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
       return photo;
     },
     setRing(next) {
+      cancelModel();
       ctx = next;
       photo = null;
       photoView = null;
+      deviceAuthored = false;
       status = '';
       if (active) write();
       publish();
@@ -147,7 +217,9 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
       status = '';
       cancelIdle?.();
       cancelIdle = null;
-      if (active) {
+      if (!active) {
+        cancelModel();
+      } else {
         write();
         // The slow, cached parts (tree of life, feature cells) for the next photos here.
         cancelIdle = deps.whenIdle(() => {
@@ -165,14 +237,31 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
         publish();
       }
     },
-    photoTaken() {
+    photoTaken(overrideView) {
       if (stopped) return false;
-      write();
-      if (!photo) return false;
+      write(overrideView);
+      if (!photo || !photoView) return false;
       const saved = save();
       status = saved ? 'Note saved with this photo.' : 'This note could not be saved.';
       publish();
       return saved;
+    },
+    noteTextFor(targetView, targetCtx = ctx) {
+      if (stopped) return undefined;
+      try {
+        const computed = noteForPhoto(targetCtx, targetView, {
+          water: deps.waterFor(targetCtx),
+        });
+        if (photo && photo.seed === computed.seed && photo.note.length > 0) {
+          return photo.note;
+        }
+        const cached = modelCache.get(computed.seed);
+        if (typeof cached === 'string' && cached.length > 0) return cached;
+        return computed.note;
+      } catch (err) {
+        obs.error(err, { kind: 'field-notes.note' });
+        return undefined;
+      }
     },
     async copy() {
       if (stopped || !photo) return false;
@@ -209,6 +298,7 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
     },
     stop() {
       stopped = true;
+      cancelModel();
       cancelIdle?.();
       cancelIdle = null;
     },
@@ -232,13 +322,46 @@ function whenIdle(win: Window | undefined, work: () => void): () => void {
   return () => clearTimeout(id);
 }
 
+function viewFromPhotoEventDetail(
+  detail: { pos?: unknown; look?: unknown; timeS?: unknown } | undefined,
+): FieldNoteView | null {
+  if (!detail || typeof detail !== 'object') return null;
+  const pos = detail.pos as Record<string, unknown> | undefined;
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    typeof pos.ts0 !== 'number' ||
+    !Number.isFinite(pos.ts0) ||
+    typeof pos.s !== 'number' ||
+    !Number.isFinite(pos.s) ||
+    typeof pos.u !== 'number' ||
+    !Number.isFinite(pos.u) ||
+    typeof pos.h !== 'number' ||
+    !Number.isFinite(pos.h)
+  ) {
+    return null;
+  }
+  if (typeof detail.timeS !== 'number' || !Number.isFinite(detail.timeS)) return null;
+  const look = Array.isArray(detail.look) ? detail.look : [];
+  const yaw = typeof look[0] === 'number' && Number.isFinite(look[0]) ? look[0] : 0;
+  const pitch = typeof look[1] === 'number' && Number.isFinite(look[1]) ? look[1] : 0;
+  return {
+    pose: {
+      pos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
+      look: { yaw, pitch },
+    },
+    timeS: detail.timeS,
+  };
+}
+
 /** Mounts field notes on the running page. */
 export function attachFieldNotes(
   app: App,
-  opts: { doc?: Document; win?: Window } = {},
+  opts: { doc?: Document; win?: Window; mountCard?: boolean } = {},
 ): { stop(): void; readonly controller: FieldNotesController | null } {
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const mountCard = opts.mountCard !== false;
   let spec: RingSpec | undefined = app?.spec;
   if (!doc || !spec) return { stop() {}, controller: null };
 
@@ -342,16 +465,42 @@ export function attachFieldNotes(
         ? win.navigator.clipboard.writeText(text)
         : Promise.reject(new Error('no clipboard')),
     whenIdle: (work) => whenIdle(win, work),
+    phraseModelNote: async (facts, { ctx: ringCtx, signal }) => {
+      const host = (win ?? globalThis) as {
+        LanguageModel?: unknown;
+        ai?: { languageModel?: unknown };
+      };
+      if (!host?.LanguageModel && !host?.ai?.languageModel) return undefined;
+      const { hasAvailableLanguageModel, modelNote } = await import('../model/note.ts');
+      if (signal.aborted) return undefined;
+      // Check availability before grabbing a GPU frame capture so `'downloadable'`/`'unavailable'` skips readback.
+      const ready = await hasAvailableLanguageModel(Boolean(capture), { signal });
+      if (!ready || signal.aborted) return undefined;
+      let frame: Awaited<ReturnType<NonNullable<typeof capture>['provider']>> | undefined;
+      try {
+        if (capture) {
+          frame = await capture.provider({ scale: 1 });
+        }
+        if (signal.aborted) return undefined;
+        return await modelNote(facts, frame?.source, { ctx: ringCtx, signal });
+      } catch {
+        return undefined;
+      } finally {
+        frame?.release?.();
+      }
+    },
     render: (view) => {
       if (view.visible) card?.place(doc.querySelector(PHOTO_DRAWER_SELECTOR));
       card?.sync(view);
     },
   });
-  card = createFieldNoteCard(doc, {
-    onCopy: () => void controller.copy(),
-    onPostcard: () => void controller.savePostcard(),
-  });
-  card.sync(controller.view);
+  if (mountCard) {
+    card = createFieldNoteCard(doc, {
+      onCopy: () => void controller.copy(),
+      onPostcard: () => void controller.savePostcard(),
+    });
+    card.sync(controller.view);
+  }
 
   let timer: ReturnType<typeof setInterval> | null = null;
   const onPhotoMode = (ev: Event): void => {
@@ -366,13 +515,36 @@ export function attachFieldNotes(
       timer = null;
     }
   };
-  // Photo mode's own "Save Postcard PNG": the note is saved with that photo.
-  const onClick = (ev: Event): void => {
-    const target = ev.target as Element | null;
-    if (target?.closest?.(PHOTO_SAVE_BUTTON_SELECTOR)) controller.photoTaken();
+  // Photo Mode's own "Save Postcard PNG": paint the note band across the top before captioning
+  // (#5061), then save the record and journal entry once export succeeds.
+  const onPhotoBeforeCompose = (ev: Event): void => {
+    if (ev.defaultPrevented) return;
+    const detail = (ev as CustomEvent<PhotoBeforeComposeDetail | undefined>).detail;
+    if (!detail || !Array.isArray(detail.decorators)) return;
+    const targetView = viewFromPhotoEventDetail(detail);
+    if (!targetView) return;
+    const targetCtx = detail.spec ? sharedMainRingContext(detail.spec) : undefined;
+    const noteText = controller.noteTextFor(targetView, targetCtx);
+    if (!noteText) return;
+    detail.decorators.push((ctx2d, width, height) => {
+      drawNoteBand(ctx2d, width, height, noteText);
+    });
+  };
+  const onPhotoSaved = (ev: Event): void => {
+    const detail = (ev as CustomEvent<PhotoSavedDetail | undefined>).detail;
+    const savedView = viewFromPhotoEventDetail(detail);
+    if (
+      detail?.spec &&
+      (!spec || detail.spec.name !== spec.name || detail.spec.seed !== spec.seed)
+    ) {
+      spec = detail.spec;
+      controller.setRing(sharedMainRingContext(detail.spec));
+    }
+    controller.photoTaken(savedView ?? undefined);
   };
   doc.addEventListener(PHOTO_MODE_EVENT, onPhotoMode);
-  doc.addEventListener('click', onClick, true);
+  doc.addEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onPhotoBeforeCompose);
+  doc.addEventListener(PHOTO_SAVED_EVENT, onPhotoSaved);
   // Photo mode may have been opened before this module arrived.
   const drawer = doc.querySelector<HTMLElement>(PHOTO_DRAWER_SELECTOR);
   if (drawer && !drawer.hidden) {
@@ -391,7 +563,8 @@ export function attachFieldNotes(
       if (timer !== null) clearInterval(timer);
       timer = null;
       doc.removeEventListener(PHOTO_MODE_EVENT, onPhotoMode);
-      doc.removeEventListener('click', onClick, true);
+      doc.removeEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onPhotoBeforeCompose);
+      doc.removeEventListener(PHOTO_SAVED_EVENT, onPhotoSaved);
       try {
         offRing?.();
         capture?.dispose();
