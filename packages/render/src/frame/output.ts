@@ -1,10 +1,19 @@
 // Where the tone map writes: a canvas (the game), or a plain texture (tests, benches and
 // headless runs where a canvas cannot be presented).
+//
+// A canvas can be `standard` (today's 8-bit canvas) or `extended` (16-bit float, Display
+// P3, extended tone mapping: docs/design/42-hdr-sky.md). The texture output is always
+// standard, so tests, benches and captures never change.
+import type { OutputRange } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { canvasConfiguration, keptExtended, OUTPUT_RANGE_METRIC } from '../hdr/canvas-config.ts';
 
 export interface Output {
   readonly format: GPUTextureFormat;
   readonly width: number;
   readonly height: number;
+  /** What the output can show right now. Only a canvas is ever `extended`. */
+  readonly effectiveRange: OutputRange;
   /** The texture to draw this frame into. */
   current(): GPUTexture;
   /** Sets the size in device pixels. */
@@ -13,30 +22,108 @@ export interface Output {
 }
 
 export class CanvasOutput implements Output {
-  readonly format: GPUTextureFormat;
   readonly #canvas: OffscreenCanvas | HTMLCanvasElement;
   readonly #context: GPUCanvasContext;
+  readonly #device: GPUDevice;
+  readonly #standardFormat: GPUTextureFormat;
+  readonly #usage: GPUTextureUsageFlags;
+  #format: GPUTextureFormat;
+  #requested: OutputRange = 'standard';
+  #effective: OutputRange = 'standard';
+  /** Extended was tried on this context and not kept: do not reconfigure for it again. */
+  #extendedRefused = false;
 
   constructor(
     canvas: OffscreenCanvas | HTMLCanvasElement,
     device: GPUDevice,
     format: GPUTextureFormat,
     readable: boolean,
+    outputRange: OutputRange = 'standard',
   ) {
     const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
     if (!context) throw new Error('canvas has no webgpu context');
     this.#canvas = canvas;
     this.#context = context;
-    this.format = format;
+    this.#device = device;
+    this.#standardFormat = format;
+    this.#format = format;
     const texRenderAttachment =
       typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
     const texCopySrc = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
-    context.configure({
-      device,
-      format,
-      alphaMode: 'opaque',
-      usage: texRenderAttachment | (readable ? texCopySrc : 0),
-    });
+    this.#usage = texRenderAttachment | (readable ? texCopySrc : 0);
+    this.#requested = outputRange === 'extended' ? 'extended' : 'standard';
+    if (this.#requested === 'extended') {
+      if (!this.#tryExtended()) this.#configureStandard();
+    } else {
+      this.#configureStandard();
+    }
+  }
+
+  /** The format of `current()`. Changes when the range does: read it each frame. */
+  get format(): GPUTextureFormat {
+    return this.#format;
+  }
+
+  /** What was last asked for. */
+  get requestedRange(): OutputRange {
+    return this.#requested;
+  }
+
+  /** What the canvas is: `extended` only if the browser kept that configuration. */
+  get effectiveRange(): OutputRange {
+    return this.#effective;
+  }
+
+  /**
+   * Asks for a range. Call between frames: configuring replaces the drawing buffer, so the
+   * texture from `current()` must be fetched again afterwards. Returns true if `format`
+   * changed, which is when the caller's final pipeline has to match the new format.
+   */
+  setOutputRange(range: OutputRange): boolean {
+    const want: OutputRange = range === 'extended' ? 'extended' : 'standard';
+    this.#requested = want;
+    if (want === this.#effective) return false;
+    const before = this.#format;
+    if (want === 'extended') {
+      if (this.#extendedRefused) return false;
+      if (!this.#tryExtended()) this.#configureStandard();
+    } else {
+      this.#configureStandard();
+    }
+    return this.#format !== before;
+  }
+
+  #configureStandard(): void {
+    this.#context.configure(
+      canvasConfiguration(this.#device, 'standard', this.#standardFormat, this.#usage),
+    );
+    this.#format = this.#standardFormat;
+    this.#effective = 'standard';
+    reportRange('standard');
+  }
+
+  /** Configures for extended range and reads it back. False (and nothing claimed) if it did not hold. */
+  #tryExtended(): boolean {
+    const config = canvasConfiguration(
+      this.#device,
+      'extended',
+      this.#standardFormat,
+      this.#usage,
+    );
+    try {
+      this.#context.configure(config);
+    } catch {
+      this.#extendedRefused = true;
+      return false;
+    }
+    if (!keptExtended(this.#context)) {
+      this.#extendedRefused = true;
+      return false;
+    }
+    this.#format = config.format;
+    this.#effective = 'extended';
+    reportRange('extended');
+    return true;
   }
 
   get width(): number {
@@ -65,12 +152,21 @@ export class CanvasOutput implements Output {
   }
 }
 
+function reportRange(range: OutputRange): void {
+  try {
+    obs.gauge(OUTPUT_RANGE_METRIC, range === 'extended' ? 1 : 0);
+  } catch {
+    // obs is not started in some tests and tools; the canvas still works.
+  }
+}
+
 function sanitizeExtent(n: number): number {
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
 }
 
 export class TextureOutput implements Output {
   readonly format: GPUTextureFormat;
+  readonly effectiveRange: OutputRange = 'standard';
   width: number;
   height: number;
   readonly #device: GPUDevice;
