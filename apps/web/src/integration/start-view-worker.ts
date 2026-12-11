@@ -1,6 +1,7 @@
 // One-shot worker handler for `findStartPlace` (#370) so even the winning candidate's
 // province water network build never touches the browser main thread.
 import type { RingPos, RingSpec } from '@arcward/core';
+import { ensureGeneratorForSpec, needsWorldGeneratorLoad } from '@arcward/worldgen';
 import { openStartForRing, type StartView } from './start-view-search.ts';
 
 export interface StartViewRequest {
@@ -22,14 +23,26 @@ export function startStartViewWorker(
   scope.addEventListener('message', (ev) => {
     if (handled) return;
     handled = true;
-    try {
-      const view = openStartForRing(ev.data.spec, ev.data.from);
-      scope.postMessage({ ok: true, view });
-    } catch (err) {
-      scope.postMessage({
-        ok: false,
-        message: err instanceof Error ? err.message : String(err),
+    const run = (): void => {
+      try {
+        const view = openStartForRing(ev.data.spec, ev.data.from);
+        scope.postMessage({ ok: true, view });
+      } catch (err) {
+        scope.postMessage({
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    };
+    if (needsWorldGeneratorLoad(ev.data?.spec)) {
+      void ensureGeneratorForSpec(ev.data.spec).then(run, (err) => {
+        scope.postMessage({
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+        });
       });
+      return;
     }
+    run();
   });
 }

@@ -1,7 +1,7 @@
 import { TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { heightAt, materialAt, sampleCoarse } from '../terrain/layers.ts';
 import { generateTile } from '../terrain/tile.ts';
@@ -15,9 +15,17 @@ import {
   sampleWindowBand,
   stripPhaseAt,
 } from './oneill-banded-v1.ts';
-import { generatorForSpec, hasWorldGenerator, listWorldGenerators } from './registry.ts';
+import {
+  generatorForSpec,
+  hasWorldGenerator,
+  listWorldGenerators,
+  registerAllWorldGenerators,
+} from './registry.ts';
 
 describe("O'Neill Option B banded generator (`oneill-banded-v1`, #2219)", () => {
+  beforeAll(() => {
+    registerAllWorldGenerators();
+  });
   it('registers oneill-banded-v1 and resolves cleanly from cylinderPresets.islandThreeBanded', () => {
     expect(hasWorldGenerator('oneill-banded-v1')).toBe(true);
     expect(listWorldGenerators().map((g) => g.id)).toContain('oneill-banded-v1');

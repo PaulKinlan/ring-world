@@ -6,6 +6,7 @@
 import { memMetric, QUALITY_LEVEL_OF, type Quality, type QualityLevel } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { FrameHooks } from '../frame/hifi-hooks.ts';
+import { isTransientTextureUsage } from './capabilities.ts';
 
 export type VramSubsystem = 'targets' | 'terrain' | 'shadows' | 'assets' | 'atmosphere' | 'other';
 
@@ -204,6 +205,11 @@ function mipExtent(base: number, level: number): number {
 /** Estimates exact GPU VRAM bytes for a WebGPU texture descriptor (including mips, arrays, and MSAA). */
 export function estimateTextureBytes(desc: GPUTextureDescriptor): number {
   if (!desc || typeof desc !== 'object' || !desc.size || typeof desc.size !== 'object') {
+    return 0;
+  }
+  // Memoryless TBDR transient attachments (`GPUTextureUsage.TRANSIENT_ATTACHMENT`, #4798)
+  // live strictly in on-chip tile memory and consume zero backing VRAM.
+  if (isTransientTextureUsage(desc.usage)) {
     return 0;
   }
   const [rawW, rawH, rawD] = readExtent3D(desc.size);
