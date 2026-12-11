@@ -204,9 +204,9 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         flag: 'sky-arch-beacons',
         label: 'Sky-Arch Presence Beacons',
         description:
-          'Ring-wide explorer beacons, sky-arch constellations & opt-in privacy controls.',
+          'Ring-wide explorer beacons, sky-arch constellations & opt-in privacy controls (demo explorers until live presence ships).',
         category: 'world-visuals',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'U',
       },
