@@ -322,6 +322,51 @@ async function runWorkbench(): Promise<void> {
     };
   }
 
+  const hitQuadUv = (
+    clientX: number,
+    clientY: number,
+    angleRad: number,
+  ): { u: number; v: number } | null => {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
+    const aspect = rect.width / rect.height;
+    const f = 1 / Math.tan(Math.PI / 5);
+    const rx = (ndcX * aspect) / f;
+    const ry = ndcY / f;
+    const rz = -1;
+    const c = Math.cos(angleRad);
+    const s = Math.sin(angleRad);
+    // Quad center (0, 0, -2.6), rotated by Ry(angleRad): normal (s, 0, c), axisX (c, 0, -s).
+    const denom = rx * s + rz * c;
+    if (Math.abs(denom) < 1e-5) return null;
+    const tHit = (-2.6 * c) / denom;
+    if (tHit <= 0) return null;
+    const relX = tHit * rx;
+    const relY = tHit * ry;
+    const relZ = tHit * rz + 2.6;
+    const localX = relX * c - relZ * s;
+    const u = 0.5 + localX / (2 * hw);
+    const v = 0.5 - relY / (2 * hh);
+    if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+    return { u, v };
+  };
+
+  let currentAngleRad = 0;
+  const bindPointer = (domType: string, screenType: 'move' | 'down' | 'up' | 'click'): void => {
+    canvas.addEventListener(domType, (ev) => {
+      if (!screen?.supported) return;
+      const pe = ev as MouseEvent;
+      const hit = hitQuadUv(pe.clientX, pe.clientY, currentAngleRad);
+      if (hit) screen.pointerAt(hit.u, hit.v, screenType);
+    });
+  };
+  bindPointer('pointermove', 'move');
+  bindPointer('pointerdown', 'down');
+  bindPointer('pointerup', 'up');
+  bindPointer('click', 'click');
+
   const uniformScratch = new Float32Array(20);
   const startMs = performance.now();
   const drawFrame = (): void => {
@@ -331,8 +376,9 @@ async function runWorkbench(): Promise<void> {
       screen.syncGeometry({ preserveHitTestOrder: true });
     }
     const t = still ? 0.35 : (performance.now() - startMs) * 0.0009;
+    currentAngleRad = Math.sin(t) * 0.55;
     const aspect = canvas.width / Math.max(1, canvas.height);
-    buildMvp(uniformScratch, Math.sin(t) * 0.55, aspect);
+    buildMvp(uniformScratch, currentAngleRad, aspect);
     const b = Number(card.slider.value) / 100;
     uniformScratch[16] = b;
     uniformScratch[17] = b;
