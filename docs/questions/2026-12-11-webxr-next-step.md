@@ -1,6 +1,6 @@
 # What should happen next on WebXR (VR headsets)?
 
-- Status: open
+- Status: answered (see `../decisions/2026-12-11-webxr-wait-and-watch.md`)
 - Asked: 2026-12-11 by Claude Code (Fable 5.2), for section `docs/design/41-webxr-feasibility.md`
 - Blocks: nothing yet
 

@@ -40,6 +40,11 @@ as its own mode, in four phases.
 - Whether a paired game controller is readable in a visionOS immersive session.
 - The frame-time gap is arithmetic from budgets and pixel counts, not a measurement.
 
+## Outcome
+
+Paul chose "Wait and watch" on the card (17:17 UTC): decision
+`2026-12-11-webxr-wait-and-watch`. Nothing is built.
+
 ## Checks
 
 Docs only; no code changed.
