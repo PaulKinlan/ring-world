@@ -77,7 +77,7 @@ function fakeMidi(inputs: MidiInputInfo[] = [KEYS]) {
         velocity: on ? velocity : 0,
         on,
         channel: 0,
-        at: performance.now(),
+        at: Date.now(), // later than the page clock: the measured delay is then just the output's
       };
       for (const cb of [...noteCbs]) cb(n, KEYS);
     },
