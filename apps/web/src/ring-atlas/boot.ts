@@ -8,6 +8,7 @@
 // - Accessible WCAG 2.2 AA (`>= 4.5:1`), zero-`innerHTML`, `#5106`-compliant `<dialog>` toggled
 //   via collision-free `Alt+Shift+Z`, capture-phase `Escape`, Clean View safe, idempotent `stop()`.
 import { floorMod, fromAbsS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
+import { ATLAS_MARKER_PALETTE, buildSvgMarkerSpec } from '../a11y-settings/colorblind-palette.ts';
 import type { App } from '../app.ts';
 import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import {
@@ -196,8 +197,14 @@ body:has(.aw-ui.aw-clean) dialog.aw-atlas-dialog {
   border: 1px solid #6ee7b7;
 }
 .aw-atlas-swatch--window {
-  background: #14365c;
-  border: 1px solid #7dd3fc;
+  background: repeating-linear-gradient(
+    -45deg,
+    #14365c,
+    #14365c 2px,
+    #25639b 2px,
+    #25639b 4px
+  );
+  border: 1px dashed #7dd3fc;
 }
 .aw-atlas-sector-summary {
   font-size: 11.5px;
@@ -881,55 +888,71 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     );
     for (const lm of visibleLandmarks) {
       const pt = coordToSvgXY(lm.s, lm.u);
-      mapSvgEl.appendChild(
-        createSvgEl('circle', {
-          cx: pt.x,
-          cy: pt.y,
-          r: 3.5,
-          fill: lm.category === 'strips' ? '#a7f3d0' : '#f472b6',
-          stroke: '#0c121a',
-          'stroke-width': 1,
-          'data-atlas-marker': 'landmark',
-          'data-landmark-id': lm.id,
-        }),
-      );
+      const tok =
+        lm.category === 'strips'
+          ? ATLAS_MARKER_PALETTE.stripLandmark
+          : ATLAS_MARKER_PALETTE.featureLandmark;
+      const geom = buildSvgMarkerSpec(tok.shape, pt.x, pt.y, tok.size);
+      const pin = createSvgEl(geom.tag, {
+        ...geom.attrs,
+        fill: tok.hex,
+        stroke: tok.stroke,
+        'stroke-width': tok.strokeWidth,
+        'data-atlas-marker': 'landmark',
+        'data-marker-shape': tok.shape,
+        'data-landmark-id': lm.id,
+      });
+      const pinTitle = createSvgEl('title', {});
+      pinTitle.textContent = `${tok.glyph} ${lm.title}`;
+      pin.appendChild(pinTitle);
+      mapSvgEl.appendChild(pin);
     }
 
     const exp = coordToSvgXY(pose.s, pose.u);
-    mapSvgEl.appendChild(
-      createSvgEl('circle', {
-        cx: exp.x,
-        cy: exp.y,
-        r: 6,
-        fill: '#38bdf8',
-        stroke: '#f8fafc',
-        'stroke-width': 2,
-        'data-atlas-marker': 'explorer',
-      }),
-    );
+    const expTok = ATLAS_MARKER_PALETTE.explorer;
+    const expGeom = buildSvgMarkerSpec(expTok.shape, exp.x, exp.y, expTok.size);
+    const expEl = createSvgEl(expGeom.tag, {
+      ...expGeom.attrs,
+      fill: expTok.hex,
+      stroke: expTok.stroke,
+      'stroke-width': expTok.strokeWidth,
+      'data-atlas-marker': 'explorer',
+      'data-marker-shape': expTok.shape,
+    });
+    const expTitle = createSvgEl('title', {});
+    expTitle.textContent = `${expTok.glyph} Explorer position`;
+    expEl.appendChild(expTitle);
+    mapSvgEl.appendChild(expEl);
 
+    const targetTok = ATLAS_MARKER_PALETTE.target;
+    const targetPt = selectedTarget
+      ? coordToSvgXY(selectedTarget.s, selectedTarget.u)
+      : { x: 0, y: 0 };
+    const targetGeom = buildSvgMarkerSpec(targetTok.shape, targetPt.x, targetPt.y, targetTok.size);
     const targetAttrs: Record<string, string | number> = selectedTarget
       ? {
-          ...(() => {
-            const pt = coordToSvgXY(selectedTarget.s, selectedTarget.u);
-            return { cx: pt.x, cy: pt.y };
-          })(),
-          r: 5,
-          fill: '#fbbf24',
-          stroke: '#0c121a',
-          'stroke-width': 1.5,
+          ...targetGeom.attrs,
+          fill: targetTok.hex,
+          stroke: targetTok.stroke,
+          'stroke-width': targetTok.strokeWidth,
           'data-atlas-marker': 'target',
+          'data-marker-shape': targetTok.shape,
         }
       : {
-          cx: 0,
-          cy: 0,
-          r: 5,
-          fill: '#fbbf24',
+          ...targetGeom.attrs,
+          fill: targetTok.hex,
+          stroke: targetTok.stroke,
+          'stroke-width': targetTok.strokeWidth,
           'data-atlas-marker': 'target',
+          'data-marker-shape': targetTok.shape,
           hidden: '',
           display: 'none',
         };
-    mapSvgEl.appendChild(createSvgEl('circle', targetAttrs));
+    const targetEl = createSvgEl(targetGeom.tag, targetAttrs);
+    const targetTitle = createSvgEl('title', {});
+    targetTitle.textContent = `${targetTok.glyph} Selected warp target`;
+    targetEl.appendChild(targetTitle);
+    mapSvgEl.appendChild(targetEl);
 
     if (mapLegendEl) {
       mapLegendEl.hidden = strips.length < 2;

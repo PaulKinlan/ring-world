@@ -36,14 +36,19 @@ import { timeForT } from '../world.ts';
 import {
   buildFieldPackOverrides,
   buildOptionsReloadFlagList,
+  CAMERA_FOV_CHANGE_EVENT,
+  clampCameraFovDeg,
   countOptionsByCategory,
   countRingTravelPackEnabled,
+  DEFAULT_CAMERA_FOV_DEG,
   DEFAULT_OPTIONS_PREFERENCES,
   FIELD_EXPLORATION_PACK_FLAGS,
   filterOptionCatalog,
   isFieldPackFullyEnabled,
   isRingTravelPackEnabled,
   loadOptionsPreferences,
+  MAX_CAMERA_FOV_DEG,
+  MIN_CAMERA_FOV_DEG,
   OPTION_CATEGORIES,
   OPTION_TOGGLE_CATALOG,
   type OptionCategoryId,
@@ -78,6 +83,7 @@ export interface OptionsDrawerController {
   toggleFieldPack(enabled?: boolean): boolean;
   toggleRingTravelPack(enabled?: boolean): boolean;
   selectHabitat(presetId: HabitatPresetId): Promise<boolean>;
+  setFovDeg(fovDeg: number): number;
   resetDefaults(): void;
   applyReload(): string;
   readPreferences(): OptionsPreferences;
@@ -300,6 +306,16 @@ dialog.aw-opt-dialog::backdrop {
 .aw-opt-select:focus-visible {
   outline: 2px solid #7dd3fc;
   outline-offset: 2px;
+}
+.aw-opt-slider-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.aw-opt-fov-reset {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 11px;
 }
 .aw-opt-tabs {
   display: flex;
@@ -784,6 +800,9 @@ export function attachOptionsDrawer(
   let muteBtnRef: HTMLButtonElement | null = null;
   let uiScaleSliderEl: HTMLInputElement | null = null;
   let uiScaleValueEl: HTMLElement | null = null;
+  let fovSliderEl: HTMLInputElement | null = null;
+  let fovValueEl: HTMLElement | null = null;
+  let fovResetBtnEl: HTMLButtonElement | null = null;
   let captionScaleSliderEl: HTMLInputElement | null = null;
   let captionScaleValueEl: HTMLElement | null = null;
   let ambienceSliderEl: HTMLInputElement | null = null;
@@ -802,6 +821,28 @@ export function attachOptionsDrawer(
     writeA11yPrefs(storage, a11yPrefs);
     dispatchDocEvent(doc, A11Y_SETTINGS_CHANGE_EVENT, { preferences: { ...a11yPrefs } });
   };
+
+  const setFovDeg = (nextDeg: number): number => {
+    const clamped = clampCameraFovDeg(nextDeg);
+    prefs = { ...prefs, fovDeg: clamped };
+    saveOptionsPreferences(prefs, storage);
+    safeCall(() => app?.setFov?.(clamped));
+    dispatchDocEvent(doc, CAMERA_FOV_CHANGE_EVENT, { fovDeg: clamped });
+    statusText =
+      clamped === DEFAULT_CAMERA_FOV_DEG
+        ? `Field of View reset to ${DEFAULT_CAMERA_FOV_DEG}°.`
+        : `Field of View set to ${clamped}°.`;
+    syncUi();
+    return clamped;
+  };
+
+  // Hydrate persisted non-default FOV into the active app on attach (safe no-op if already matched).
+  if (
+    prefs.fovDeg !== DEFAULT_CAMERA_FOV_DEG ||
+    (typeof app?.fovDeg === 'number' && app.fovDeg !== prefs.fovDeg)
+  ) {
+    safeCall(() => app?.setFov?.(prefs.fovDeg));
+  }
 
   const toggleMute = (wantMuted?: boolean): void => {
     const nextMuted = wantMuted ?? !prefs.audioMuted;
@@ -1064,6 +1105,8 @@ export function attachOptionsDrawer(
   const resetDefaults = (): void => {
     prefs = DEFAULT_OPTIONS_PREFERENCES;
     saveOptionsPreferences(prefs, storage);
+    safeCall(() => app?.setFov?.(DEFAULT_CAMERA_FOV_DEG));
+    dispatchDocEvent(doc, CAMERA_FOV_CHANGE_EVENT, { fovDeg: DEFAULT_CAMERA_FOV_DEG });
     for (const flagName of [...liveStops.keys()]) {
       if (!activeFlagsSet.has(flagName)) continue;
       stopLiveFlag(flagName);
@@ -1112,6 +1155,13 @@ export function attachOptionsDrawer(
       const pct = Math.round(a11yPrefs.uiScale * 100);
       uiScaleSliderEl.value = String(pct);
       uiScaleValueEl.textContent = `${pct}%`;
+    }
+    if (fovSliderEl && fovValueEl) {
+      fovSliderEl.value = String(prefs.fovDeg);
+      fovValueEl.textContent = `${prefs.fovDeg}°`;
+    }
+    if (fovResetBtnEl) {
+      fovResetBtnEl.disabled = prefs.fovDeg === DEFAULT_CAMERA_FOV_DEG;
     }
     if (captionScaleSliderEl && captionScaleValueEl) {
       const pct = Math.round(a11yPrefs.captionScale * 100);
@@ -1657,6 +1707,58 @@ export function attachOptionsDrawer(
     uiScaleSliderEl = scaleS.input;
     uiScaleValueEl = scaleS.valEl;
     comfortSliders.appendChild(scaleS.wrap);
+
+    const fovWrap = doc.createElement('div');
+    fovWrap.className = 'aw-opt-slider-item';
+    const fovTop = doc.createElement('div');
+    fovTop.className = 'aw-opt-head';
+    const fovLbl = doc.createElement('label');
+    fovLbl.setAttribute('for', 'aw-opt-fov-input');
+    fovLbl.textContent = 'Field of View';
+    const fovRight = doc.createElement('span');
+    fovRight.className = 'aw-opt-slider-head-right';
+    const fovVal = doc.createElement('span');
+    fovVal.dataset.role = 'fov-value';
+    fovVal.textContent = `${prefs.fovDeg}°`;
+    const fovResetBtn = doc.createElement('button');
+    fovResetBtn.type = 'button';
+    fovResetBtn.className = 'aw-opt-btn aw-opt-fov-reset';
+    fovResetBtn.dataset.role = 'reset-fov';
+    fovResetBtn.setAttribute('aria-label', `Reset Field of View to ${DEFAULT_CAMERA_FOV_DEG}°`);
+    fovResetBtn.textContent = 'Reset';
+    fovResetBtn.disabled = prefs.fovDeg === DEFAULT_CAMERA_FOV_DEG;
+    const onFovReset = () => {
+      setFovDeg(DEFAULT_CAMERA_FOV_DEG);
+    };
+    fovResetBtn.addEventListener('click', onFovReset);
+    removers.push(() => fovResetBtn.removeEventListener('click', onFovReset));
+    fovRight.appendChild(fovVal);
+    fovRight.appendChild(fovResetBtn);
+    fovTop.appendChild(fovLbl);
+    fovTop.appendChild(fovRight);
+    const fovInput = doc.createElement('input');
+    fovInput.id = 'aw-opt-fov-input';
+    fovInput.type = 'range';
+    fovInput.min = String(MIN_CAMERA_FOV_DEG);
+    fovInput.max = String(MAX_CAMERA_FOV_DEG);
+    fovInput.step = '1';
+    fovInput.value = String(prefs.fovDeg);
+    fovInput.dataset.optSlider = 'fovDeg';
+    fovInput.setAttribute('aria-label', 'Field of View');
+    const onFovInput = () => {
+      const n = Number(fovInput.value);
+      if (!Number.isFinite(n)) return;
+      setFovDeg(n);
+    };
+    fovInput.addEventListener('input', onFovInput);
+    removers.push(() => fovInput.removeEventListener('input', onFovInput));
+    fovWrap.appendChild(fovTop);
+    fovWrap.appendChild(fovInput);
+    fovSliderEl = fovInput;
+    fovValueEl = fovVal;
+    fovResetBtnEl = fovResetBtn;
+    comfortSliders.appendChild(fovWrap);
+
     quickComfort.appendChild(comfortHeading);
     quickComfort.appendChild(comfortRow);
     quickComfort.appendChild(comfortSliders);
@@ -1818,6 +1920,7 @@ export function attachOptionsDrawer(
     toggleFieldPack,
     toggleRingTravelPack,
     selectHabitat,
+    setFovDeg,
     resetDefaults,
     applyReload,
     readPreferences: () => prefs,
@@ -1836,6 +1939,9 @@ export function attachOptionsDrawer(
       releaseStyle = null;
       triggerBtn = null;
       dialogEl = null;
+      fovSliderEl = null;
+      fovValueEl = null;
+      fovResetBtnEl = null;
       fieldPackBtnRef = null;
       ringTravelPackBtnRef = null;
       ringTravelPackBadgeEl = null;
