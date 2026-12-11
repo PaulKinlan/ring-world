@@ -972,7 +972,7 @@ export function attachFieldGuide(
 
     subEl.textContent = latest.isCylinder
       ? `${latest.ringName} · ${latest.habitatClass} (${latest.effectiveGravityG.toFixed(2)} g · ${latest.stripLabel})`
-      : `${latest.ringName} · Open ${latest.habitatClass} (AGL ${Math.round(latest.aglM)} m)`;
+      : `${latest.ringName} · ${latest.habitatClass} (AGL ${Math.round(latest.aglM)} m)`;
 
     if (bannerClassEl) {
       bannerClassEl.textContent = latest.habitatClass;

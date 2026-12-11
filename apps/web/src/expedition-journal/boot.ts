@@ -903,7 +903,7 @@ function mountJournalDom(
     const stampHabitatEl = doc.createElement('span');
     stampHabitatEl.className = 'aw-ej-stamp-chip';
     stampHabitatEl.dataset.journalStamp = 'habitat';
-    stampHabitatEl.textContent = 'Ringworld';
+    stampHabitatEl.textContent = 'Open Ring';
     const stampStripEl = doc.createElement('span');
     stampStripEl.className = 'aw-ej-stamp-chip aw-ej-stamp-chip--strip';
     stampStripEl.dataset.journalStamp = 'strip';
