@@ -1,8 +1,10 @@
-// Public exports for packages/audio/src/echo-stones (#1495, #2049).
+// Public exports for packages/audio/src/echo-stones (#1495, #2049, #5057).
 export {
   type CreateEchoStonePlayerOptions,
   createEchoStonePlayer,
   type EchoStonePlayer,
+  type EchoStoneStrikeHandle,
+  type EchoStoneStrikeRequest,
   type EchoStoneTriggerRequest,
 } from './player.ts';
 export {
@@ -19,6 +21,13 @@ export {
   ECHO_PROXIMITY_HUM_RANGE_M,
   ECHO_STONES_FLAG,
   ECHO_STOP_FADE_S,
+  ECHO_STRIKE_ATTACK_S,
+  ECHO_STRIKE_HOLD_TAU_S,
+  ECHO_STRIKE_MAX_HOLD_S,
+  ECHO_STRIKE_MAX_HZ,
+  ECHO_STRIKE_MAX_VOICES,
+  ECHO_STRIKE_MIN_HZ,
+  ECHO_STRIKE_RELEASE_S,
   ECHO_TIMBRES,
   type EchoCadence,
   type EchoStonePlaybackParams,
@@ -30,10 +39,12 @@ export {
   isEchoCadence,
   isEchoTimbre,
   mergeEchoStoneParams,
+  normalizeEchoStrikeVelocity,
   patinaCutoffHz,
   resolveEchoCadenceId,
   resolveEchoTimbreId,
   sanitizeEchoSeed,
   sanitizeEchoStoneParams,
+  sanitizeEchoStrikeHz,
 } from './types.ts';
 export { EchoStoneVoice } from './voice.ts';

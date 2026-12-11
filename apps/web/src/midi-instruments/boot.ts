@@ -1,8 +1,15 @@
-// ?flags=midi-instruments (task web-midi-instruments, design 47, idea W7): a "Connect a
+// ?flags=midi-instruments (task web-midi-instruments, design 47, idea W7, #5057): a "Connect a
 // keyboard" button in the echo stones bar. Pressing it is the only thing that asks Chrome
-// for MIDI access. After that every key plays a stone tone in the ring's own scale, and the
-// markers of the stones nearby light as their tones sound.
-import { musicProfileFromRing } from '@arcward/audio';
+// for MIDI access. After that every key plays the real polyphonic echo stone formant voice
+// in the ring's own scale and pulses the matching 3D stone monolith as its tone sounds.
+import {
+  createEchoStonePlayer,
+  type EchoStonePlayer,
+  type EchoStoneStrikeHandle,
+  type EchoTimbre,
+  isEchoTimbre,
+  musicProfileFromRing,
+} from '@arcward/audio';
 import {
   connectMidi,
   type MidiConnection,
@@ -21,13 +28,13 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
+import { dispatchEchoStonePulse } from '../echo-stones/render-bridge.ts';
 import { noteToStoneTone, type StoneScale } from './note-to-tone.ts';
 import { acquireMidiStyle } from './style.ts';
-import { createStoneSynth, isStoneTimbre, type StoneSynth, type StoneTimbre } from './tone.ts';
 
 /** Latency target from the task file: key to sound under 30 ms. */
 export const MIDI_LATENCY_TARGET_MS = 30;
-/** How long a marker stays lit after a short tap, so it can be seen. */
+/** How long a 3D stone pulse stays lit after a short tap, so it can be seen. */
 export const MIDI_MARKER_MIN_LIT_MS = 180;
 /** Wait this long for the echo stones bar before showing the button by itself. */
 const FLOAT_AFTER_MS = 2500;
@@ -56,8 +63,8 @@ export interface AttachMidiInstrumentsOptions {
   connect?: () => Promise<MidiConnection>;
   /** Default: `midiSupported()`. */
   supported?: boolean;
-  /** Default: `createStoneSynth` (Web Audio). */
-  createSynth?: (volume: number) => StoneSynth;
+  /** Default: `createEchoStonePlayer` with an interactive-latency `AudioContext`. */
+  createPlayer?: (volume: number) => EchoStonePlayer;
   /** How long to wait for the echo stones bar before showing the button alone, ms. */
   floatAfterMs?: number;
   /** Clock on the MIDI time stamp's timeline. Default `performance.now`. */
@@ -72,6 +79,23 @@ const median = (values: readonly number[]): number => {
   return sorted[Math.floor(sorted.length / 2)] ?? 0;
 };
 
+function createDefaultMidiPlayer(volume: number): EchoStonePlayer {
+  return createEchoStonePlayer(undefined, {
+    volume,
+    createContext: () => {
+      const Ctor = (
+        globalThis as { AudioContext?: new (opts?: AudioContextOptions) => AudioContext }
+      ).AudioContext;
+      if (typeof Ctor !== 'function') return null;
+      const ctx = new Ctor({ latencyHint: 'interactive' });
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        void Promise.resolve(ctx.resume()).catch(() => {});
+      }
+      return ctx;
+    },
+  });
+}
+
 export function attachMidiInstruments(
   app: AppLike,
   options: AttachMidiInstrumentsOptions = {},
@@ -80,7 +104,7 @@ export function attachMidiInstruments(
   const connect = options.connect ?? (() => connectMidi());
   const supported = options.supported ?? midiSupported();
   const now = options.now ?? (() => performance.now());
-  const makeSynth = options.createSynth ?? ((volume) => createStoneSynth({ volume }));
+  const makePlayer = options.createPlayer ?? ((volume) => createDefaultMidiPlayer(volume));
 
   const releaseStyle = acquireMidiStyle(doc);
   const wrap = doc.createElement('span');
@@ -96,27 +120,35 @@ export function attachMidiInstruments(
 
   let state: MidiInstrumentsState = 'idle';
   let midi: MidiConnection | undefined;
-  let synth: StoneSynth | undefined;
+  let player: EchoStonePlayer | undefined;
   let stopped = false;
   let notes = 0;
   let scale: StoneScale = musicProfileFromRing(app.spec);
-  let timbre: StoneTimbre = 'crystal';
+  let timbre: EchoTimbre = 'crystal';
+  let nearbyStoneIds: string[] = [];
   let effectsGain = 1;
+  let monoAudio = false;
   let muted = false;
   const lags: number[] = [];
-  /** key -> the marker it lit and when. */
-  const lit = new Map<number, { el: Element; at: number }>();
+  /** key -> active AudioWorklet strike handle. */
+  const held = new Map<number, EchoStoneStrikeHandle>();
+  /** key -> the stone ID it pulsed and when. */
+  const lit = new Map<number, { stoneId: string; at: number }>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
 
   const volume = (): number => (muted ? 0 : effectsGain);
   const a11y = subscribeAudioA11yPreferences((prefs) => {
     effectsGain = prefs.effectsGain;
-    synth?.setVolume(volume());
+    monoAudio = prefs.monoAudio;
+    player?.setVolume(volume());
+    player?.updateSpatial({ mono: monoAudio });
   });
-  effectsGain = a11y.get().effectsGain;
+  const initialA11y = a11y.get();
+  effectsGain = initialA11y.effectsGain;
+  monoAudio = initialA11y.monoAudio;
   const mute = subscribeAudioMutePreference((next) => {
     muted = next;
-    synth?.setVolume(volume());
+    player?.setVolume(volume());
   });
   muted = mute.get();
 
@@ -157,8 +189,9 @@ export function attachMidiInstruments(
     if (!stopped) place();
   };
   doc.addEventListener(ECHO_STONES_READY_EVENT, onReady);
+  const placedInitially = place();
   let floatTimer: ReturnType<typeof setTimeout> | undefined;
-  if (!place()) {
+  if (!placedInitially) {
     floatTimer = setTimeout(() => {
       floatTimer = undefined;
       if (stopped || place()) return;
@@ -167,20 +200,36 @@ export function attachMidiInstruments(
     }, options.floatAfterMs ?? FLOAT_AFTER_MS);
   }
 
-  // --- the nearest stone gives the timbre; the panel re-renders may drop our node ---------
+  // --- the nearest stone gives the timbre and nearby list for 3D pulses -------------------
   const onPanel = (e: Event): void => {
-    const detail = (e as CustomEvent<EchoStonesPanelDetail>).detail;
+    const detail = (e as CustomEvent<EchoStonesPanelDetail | undefined>).detail;
     const next = detail?.nearest?.timbre;
-    if (isStoneTimbre(next) && next !== timbre) {
+    if (isEchoTimbre(next) && next !== timbre) {
       timbre = next;
-      synth?.setTimbre(timbre);
+    }
+    if (detail?.active === false) {
+      nearbyStoneIds = [];
+    } else if (Array.isArray(detail?.stones)) {
+      const nextIds: string[] = [];
+      for (const stone of detail.stones) {
+        if (stone && typeof stone.id === 'string' && stone.id.length > 0) {
+          nextIds.push(stone.id);
+        }
+      }
+      nearbyStoneIds = nextIds;
     }
     if (!wrap.isConnected || wrap.classList.contains('aw-midi-float')) place();
   };
   doc.addEventListener(ECHO_STONES_EVENT, onPanel);
+  // If `.aw-echo-bar` already existed before MIDI mounted (deferred opt-in flag), ask
+  // `attachEchoStones` to replay its active stones & timbre once `onPanel` is subscribed.
+  if (placedInitially && typeof CustomEvent === 'function') {
+    doc.dispatchEvent(new CustomEvent(ECHO_STONES_READY_EVENT));
+  }
 
   const offRing = app.onRingChange?.((next) => {
     scale = musicProfileFromRing(next.spec);
+    nearbyStoneIds = [];
   });
 
   // --- notes ------------------------------------------------------------------------------
@@ -190,9 +239,9 @@ export function attachMidiInstruments(
     lit.delete(key);
     const wait = MIDI_MARKER_MIN_LIT_MS - (now() - entry.at);
     const off = (): void => {
-      // Another held key may be lighting the same stone.
-      for (const other of lit.values()) if (other.el === entry.el) return;
-      entry.el.classList.remove('aw-midi-lit');
+      // Another held key may still be sounding the same stone.
+      for (const other of lit.values()) if (other.stoneId === entry.stoneId) return;
+      dispatchEchoStonePulse(doc, { stoneId: entry.stoneId, active: false });
     };
     if (wait <= 0) off();
     else {
@@ -205,17 +254,32 @@ export function attachMidiInstruments(
   };
 
   const onNote = (note: MidiNote): void => {
-    if (stopped || !synth) return;
+    if (stopped || !player) return;
     if (!note.on) {
-      synth.noteOff(note.note);
+      const activeHandle = held.get(note.note);
+      if (activeHandle) {
+        held.delete(note.note);
+        activeHandle.release();
+      }
       unlight(note.note);
       return;
     }
+    const prev = held.get(note.note);
+    if (prev) {
+      held.delete(note.note);
+      prev.release();
+    }
     const tone = noteToStoneTone(note.note, scale);
-    synth.noteOn(note.note, tone.hz, note.velocity);
+    const velocity = Number.isFinite(note.velocity)
+      ? Math.min(1, Math.max(0.05, note.velocity / 127))
+      : 0.6;
+    const handle = player.strike({ timbre, hz: tone.hz, velocity });
+    if (handle.active) {
+      held.set(note.note, handle);
+    }
     const t = now();
     notes++;
-    lags.push(Math.max(0, t - note.at) + synth.outputLatencyMs());
+    lags.push(Math.max(0, t - note.at) + player.getOutputLatencyMs());
     if (lags.length > 32) lags.shift();
     if (notes === 16) {
       const ms = median(lags);
@@ -224,23 +288,33 @@ export function attachMidiInstruments(
         overTarget: ms > MIDI_LATENCY_TARGET_MS,
       });
     }
-    // Nearest stones first in the panel's marker order: each scale tone has its stone.
-    const markers = doc.querySelectorAll('.aw-echo-marker:not([hidden])');
-    if (markers.length > 0) {
-      const el = markers[tone.degree % markers.length] as Element;
-      unlight(note.note);
-      el.classList.add('aw-midi-lit');
-      lit.set(note.note, { el, at: t });
+    // Nearest stones first: pulse the stone's 3D monolith for its scale degree.
+    if (nearbyStoneIds.length > 0) {
+      const stoneId = nearbyStoneIds[tone.degree % nearbyStoneIds.length];
+      if (stoneId) {
+        unlight(note.note);
+        const intensity = Math.min(1, Math.max(0.55, velocity));
+        dispatchEchoStonePulse(doc, { stoneId, active: true, intensity });
+        lit.set(note.note, { stoneId, at: t });
+      }
     }
   };
 
   const disconnect = (): void => {
     midi?.close();
     midi = undefined;
-    synth?.dispose();
-    synth = undefined;
-    for (const entry of lit.values()) entry.el.classList.remove('aw-midi-lit');
+    for (const handle of held.values()) handle.release();
+    held.clear();
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+    const unlitIds = new Set<string>();
+    for (const entry of lit.values()) unlitIds.add(entry.stoneId);
     lit.clear();
+    for (const stoneId of unlitIds) {
+      dispatchEchoStonePulse(doc, { stoneId, active: false });
+    }
+    player?.dispose();
+    player = undefined;
   };
 
   const press = async (): Promise<void> => {
@@ -257,10 +331,11 @@ export function attachMidiInstruments(
       render('This browser has no Web MIDI. Chrome and Edge do.');
       return;
     }
-    // In the press itself, before any await: the audio context needs the gesture.
+    // In the press itself, before any await: start and pre-warm the worklet during gesture.
     try {
-      synth = makeSynth(volume());
-      synth.setTimbre(timbre);
+      player = makePlayer(volume());
+      player.updateSpatial({ distanceM: 0, pan: 0, airDensity: 1, mono: monoAudio, gain: 1 });
+      void player.warmup().catch(() => {});
     } catch (err) {
       obs.error(err, { source: 'midi-instruments', step: 'audio' });
       render('Sound could not start in this browser.');
@@ -285,8 +360,7 @@ export function attachMidiInstruments(
       obs.event('midi-instruments.connect', { inputs: midi.inputs.length });
       render();
     } catch (err) {
-      synth?.dispose();
-      synth = undefined;
+      disconnect();
       if (stopped) return;
       const name = err instanceof Error ? err.name : '';
       state = name === 'NotSupportedError' ? 'unsupported' : 'blocked';

@@ -15,6 +15,7 @@ import {
   ECHO_PROXIMITY_HUM_RANGE_M,
   ECHO_STONES_FLAG,
   ECHO_STOP_FADE_S,
+  ECHO_STRIKE_MAX_VOICES,
   ECHO_TIMBRES,
   type EchoCadence,
   type EchoStonePlaybackParams,
@@ -25,10 +26,12 @@ import {
   emptyEchoStoneRenderFrame,
   isEchoCadence,
   isEchoTimbre,
+  normalizeEchoStrikeVelocity,
   patinaCutoffHz,
   resolveEchoCadenceId,
   resolveEchoTimbreId,
   sanitizeEchoStoneParams,
+  sanitizeEchoStrikeHz,
 } from '../index.ts';
 
 const SR = 48_000;
@@ -1072,5 +1075,228 @@ describe('audio/echo-stones — createEchoStonePlayer lazy lifecycle & ducking (
     } finally {
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe('audio/echo-stones — polyphonic strike() & release() (#5057)', () => {
+  let restoreWorklet: (() => void) | null = null;
+
+  afterEach(() => {
+    restoreWorklet?.();
+    restoreWorklet = null;
+  });
+
+  function estimateZeroCrossingHz(samples: Float32Array, startOffset: number, len: number): number {
+    let crossings = 0;
+    let prev = samples[startOffset] ?? 0;
+    const end = Math.min(samples.length, startOffset + len);
+    for (let i = startOffset + 1; i < end; i++) {
+      const cur = samples[i] ?? 0;
+      if ((prev <= 0 && cur > 0) || (prev >= 0 && cur < 0)) {
+        crossings++;
+      }
+      prev = cur;
+    }
+    const seconds = (end - startOffset) / SR;
+    return crossings / (2 * seconds);
+  }
+
+  it('synthesizes polyphonic struck notes across all timbres with patina, velocity, mono, vacuum & voice-stealing bounds', async () => {
+    expect(normalizeEchoStrikeVelocity(undefined)).toBe(0.8);
+    expect(normalizeEchoStrikeVelocity(0.5)).toBe(0.5);
+    expect(normalizeEchoStrikeVelocity(1)).toBe(1);
+    expect(normalizeEchoStrikeVelocity(90)).toBeCloseTo(90 / 127, 6);
+    expect(normalizeEchoStrikeVelocity(-3)).toBe(0);
+    expect(sanitizeEchoStrikeHz(Number.NaN)).toBe(0);
+    expect(sanitizeEchoStrikeHz(440)).toBe(440);
+
+    // 1. Pitched single strikes sound at target pitch and darken with patina.
+    for (const timbre of ECHO_TIMBRES) {
+      const bright = new EchoStoneVoice(SR);
+      const aged = new EchoStoneVoice(SR);
+      const id1 = bright.strike(timbre, 330, 0.9, 0, 11);
+      const id2 = aged.strike(timbre, 330, 0.9, 1, 11);
+      expect(id1).toBeGreaterThan(0);
+      expect(id2).toBeGreaterThan(0);
+      const outBright = renderBlocks(bright, { pan: 0, airDensity: 1, gain: 1 }, 60);
+      const outAged = renderBlocks(aged, { pan: 0, airDensity: 1, gain: 1 }, 60);
+      expect(highFreqRatio(outAged.left)).toBeLessThan(highFreqRatio(outBright.left));
+      for (let i = 0; i < outBright.left.length; i++) {
+        const s = outBright.left[i] ?? 0;
+        expect(Number.isFinite(s) && Math.abs(s) <= 0.85).toBe(true);
+      }
+    }
+
+    // Check fundamental pitch tracking via zero crossings after bright attack settles.
+    const pitchVoice = new EchoStoneVoice(SR);
+    pitchVoice.strike('crystal', 440, 1, 0.9, 7);
+    const pitchBuf = renderBlocks(pitchVoice, { pan: 0, airDensity: 1, gain: 1 }, 120);
+    const estHz = estimateZeroCrossingHz(pitchBuf.left, 4800, 9600);
+    expect(estHz).toBeGreaterThan(390);
+    expect(estHz).toBeLessThan(490);
+
+    // 2. Polyphonic chord + release damps cleanly to idle and honors mono / vacuum.
+    const poly = new EchoStoneVoice(SR);
+    const n1 = poly.strike('brass', 261.63, 0.4, 0.2, 1);
+    const n2 = poly.strike('brass', 329.63, 0.9, 0.2, 2);
+    const n3 = poly.strike('brass', 392.0, 0.9, 0.2, 3);
+    expect(poly.activeStrikeCount).toBe(3);
+
+    const monoBlock = renderBlocks(poly, { pan: 0.9, airDensity: 1, mono: true, gain: 1 }, 16);
+    for (let i = 0; i < monoBlock.left.length; i++) {
+      expect(monoBlock.left[i]).toBe(monoBlock.right[i]);
+    }
+
+    expect(poly.releaseStrike(n1)).toBe(true);
+    expect(poly.releaseStrike(n1)).toBe(false);
+    expect(poly.releaseStrike(n2)).toBe(true);
+    expect(poly.releaseStrike(n3)).toBe(true);
+    renderBlocks(poly, { pan: 0, airDensity: 1, gain: 1 }, 100);
+    expect(poly.activeStrikeCount).toBe(0);
+
+    // Vacuum zeroes output cleanly even with active strike.
+    poly.strike('reed', 440, 1, 0, 5);
+    const vac = renderBlocks(poly, { pan: 0, airDensity: 0, gain: 1 }, 10);
+    for (let i = 0; i < vac.left.length; i++) {
+      expect(vac.left[i]).toBe(0);
+      expect(vac.right[i]).toBe(0);
+    }
+
+    // 3. Voice stealing caps strictly at ECHO_STRIKE_MAX_VOICES (16).
+    const full = new EchoStoneVoice(SR);
+    for (let k = 0; k < ECHO_STRIKE_MAX_VOICES + 6; k++) {
+      full.strike('crystal', 220 + k * 25, 0.85, 0.1, k + 1);
+    }
+    expect(full.activeStrikeCount).toBe(ECHO_STRIKE_MAX_VOICES);
+
+    // 4. Simultaneous cadence + 4-note chord meets Rule-9 128-frame audio block budget (< 1000 us / 2666 us real).
+    full.reset();
+    full.trigger('crystal', 'wonder', 42, 0.1);
+    full.strike('crystal', 261.63, 0.85, 0.1, 1);
+    full.strike('crystal', 329.63, 0.85, 0.1, 2);
+    full.strike('crystal', 392.0, 0.85, 0.1, 3);
+    full.strike('crystal', 523.25, 0.85, 0.1, 4);
+    const bL = new Float32Array(BLOCK);
+    const bR = new Float32Array(BLOCK);
+    const m = await measureBudget(
+      () => {
+        full.render(bL, bR, BLOCK, { active: true, distanceM: 4, pan: 0, airDensity: 1, gain: 1 });
+      },
+      { rounds: 8, warmups: 2, pauseMs: 2 },
+    );
+    expect(m.normalisedMs).toBeLessThan(1.5);
+  });
+
+  it('prewarms AudioWorklet, sends strikes synchronously when warm, queues pre-boot strikes, and supports fallback release', async () => {
+    const posted: unknown[] = [];
+    let capturedOpts: Record<string, unknown> | undefined;
+    const original = globalThis.AudioWorkletNode;
+    class RecordingWorkletNode {
+      readonly port = {
+        onmessage: null,
+        postMessage: vi.fn((m: unknown) => posted.push(m)),
+        close: vi.fn(),
+      };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor(
+        _ctx: unknown,
+        _name: string,
+        opts?: { processorOptions?: Record<string, unknown> },
+      ) {
+        capturedOpts = opts?.processorOptions;
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode =
+      RecordingWorkletNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const output = {
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      state: 'running',
+      sampleRate: SR,
+      currentTime: 0,
+      baseLatency: 0.004,
+      outputLatency: 0.006,
+      destination: {},
+      createGain: vi.fn(() => output),
+      audioWorklet: { addModule: vi.fn(() => Promise.resolve()) },
+    } as unknown as BaseAudioContext;
+
+    // 1. Pre-warmed player sends strike & release synchronously over port with zero addModule delay.
+    const warm = createEchoStonePlayer(ctx);
+    await warm.warmup();
+    expect(warm.getOutputLatencyMs()).toBeCloseTo((0.004 + 0.006 + 128 / SR) * 1000, 3);
+    const h1 = warm.strike({ timbre: 'brass', hz: 440, velocity: 0.75 });
+    expect(h1.active).toBe(true);
+    expect(warm.activeStrikeCount).toBe(1);
+    expect(posted.some((m) => (m as { type?: string }).type === 'strike')).toBe(true);
+    h1.release();
+    h1.release();
+    expect(h1.active).toBe(false);
+    expect(warm.activeStrikeCount).toBe(0);
+    expect(posted.some((m) => (m as { type?: string; noteId?: number }).noteId === h1.id)).toBe(
+      true,
+    );
+    warm.dispose();
+
+    // 2. Cold-start strikes queue into processorOptions.initialStrikes cleanly.
+    const cold = createEchoStonePlayer(ctx);
+    const c1 = cold.strike({ timbre: 'crystal', hz: 330, velocity: 90 });
+    await cold.ready;
+    expect(
+      (
+        capturedOpts?.initialStrikes as Array<{ noteId: number; hz: number; velocity: number }>
+      )?.[0],
+    ).toMatchObject({ noteId: c1.id, hz: 330, velocity: 90 / 127 });
+    cold.dispose();
+
+    // 3. Fallback buffer polyphony cleans up on individual release().
+    const fbSources: Array<{
+      stop: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+    const fbCtx = {
+      state: 'running',
+      sampleRate: SR,
+      currentTime: 0,
+      destination: {},
+      createGain: () => output,
+      createBuffer: (ch: number, len: number) => {
+        const bufs = Array.from({ length: ch }, () => new Float32Array(len));
+        return { getChannelData: (i: number) => bufs[i] as Float32Array };
+      },
+      createBufferSource: () => {
+        const src = {
+          buffer: null as unknown,
+          onended: null,
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+        fbSources.push(src);
+        return src;
+      },
+    } as unknown as BaseAudioContext;
+    const fb = createEchoStonePlayer(fbCtx, { disableWorklet: true });
+    const f1 = fb.strike({ timbre: 'reed', hz: 261.63, velocity: 0.8 });
+    const f2 = fb.strike({ timbre: 'reed', hz: 329.63, velocity: 0.8 });
+    expect(fbSources).toHaveLength(2);
+    expect(fb.activeStrikeCount).toBe(2);
+    f1.release();
+    expect(fbSources[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(fbSources[1]?.stop).toHaveBeenCalledTimes(0);
+    expect(fb.activeStrikeCount).toBe(1);
+    f2.release();
+    expect(fbSources[1]?.stop).toHaveBeenCalledTimes(1);
+    fb.dispose();
   });
 });

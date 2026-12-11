@@ -16,10 +16,13 @@ import {
 import type { App } from '../app.ts';
 import {
   createEchoStonesSender,
+  ECHO_STONE_PULSE_EVENT,
   type EchoCadence,
+  type EchoStonePulseDetail,
   type EchoStoneRenderItem,
   type EchoStonesSender,
   type EchoTimbre,
+  hashEchoStoneId,
   MAX_VISIBLE_ECHO_STONES,
 } from './render-bridge.ts';
 
@@ -37,15 +40,6 @@ export interface EchoStonesRenderRelayOptions {
 function clamp01(value: number, fallback = 0): number {
   if (!Number.isFinite(value)) return fallback;
   return Math.max(0, Math.min(1, value));
-}
-
-function hashStoneId(id: string): number {
-  let h = 0x811c_9dc5;
-  for (let i = 0; i < id.length; i++) {
-    h ^= id.charCodeAt(i);
-    h = Math.imul(h, 0x0100_0193);
-  }
-  return h >>> 0 || 1;
 }
 
 /** Converts `@arcward/ui` `ECHO_STONES_EVENT` detail into visual `EchoStoneRenderItem[]`. */
@@ -77,7 +71,7 @@ export function echoStonesDetailToRenderItems(
       patina: clamp01(stone.patina, 0),
       activation,
       scale,
-      seed: hashStoneId(stone.id),
+      seed: hashEchoStoneId(stone.id),
     });
   }
   return out;
@@ -197,6 +191,30 @@ export function attachEchoStonesRenderRelay(
   };
   doc?.addEventListener(ECHO_STONES_EVENT, onEchoStonesPanel as EventListener);
 
+  const onEchoStonePulse = (ev: Event): void => {
+    if (stopped || !activeRingKey) return;
+    const rawDetail = (ev as CustomEvent<EchoStonePulseDetail | undefined>).detail;
+    if (!rawDetail || typeof rawDetail !== 'object' || Array.isArray(rawDetail)) return;
+    const active = Object.hasOwn(rawDetail, 'active') ? rawDetail.active : undefined;
+    if (typeof active !== 'boolean') return;
+    const rawSeed = Object.hasOwn(rawDetail, 'seed') ? rawDetail.seed : undefined;
+    const rawId = Object.hasOwn(rawDetail, 'stoneId') ? rawDetail.stoneId : undefined;
+    const rawIntensity = Object.hasOwn(rawDetail, 'intensity') ? rawDetail.intensity : undefined;
+    let stoneOrSeed: number | string | null = null;
+    if (typeof rawSeed === 'number' && Number.isFinite(rawSeed) && rawSeed > 0) {
+      stoneOrSeed = Math.trunc(rawSeed) >>> 0 || 1;
+    } else if (typeof rawId === 'string' && rawId.length > 0 && rawId.length <= 64) {
+      stoneOrSeed = rawId;
+    }
+    if (stoneOrSeed === null) return;
+    const intensity =
+      typeof rawIntensity === 'number' && Number.isFinite(rawIntensity)
+        ? clamp01(rawIntensity, active ? 1 : 0)
+        : undefined;
+    sender.pulseStone(activeRingKey, stoneOrSeed, active, intensity);
+  };
+  doc?.addEventListener(ECHO_STONE_PULSE_EVENT, onEchoStonePulse as EventListener);
+
   const offRingChange = app.onRingChange?.((next) => {
     if (stopped) return;
     const prevKey = activeRingKey;
@@ -211,6 +229,7 @@ export function attachEchoStonesRenderRelay(
     stop(): void {
       if (stopped) return;
       stopped = true;
+      doc?.removeEventListener(ECHO_STONE_PULSE_EVENT, onEchoStonePulse as EventListener);
       doc?.removeEventListener(ECHO_STONES_EVENT, onEchoStonesPanel as EventListener);
       doc?.removeEventListener(A11Y_SETTINGS_CHANGE_EVENT, onA11yChange as EventListener);
       mediaQuery?.removeEventListener?.('change', onMediaChange);

@@ -98,9 +98,13 @@ function makeFakePlayer() {
     get isPlaying() {
       return playing;
     },
+    get activeStrikeCount() {
+      return 0;
+    },
     get disposed() {
       return disposed;
     },
+    warmup: () => Promise.resolve(),
     preview(first: EchoStoneTriggerRequest | EchoTimbre, cadence?: EchoCadence) {
       const t = typeof first === 'string' ? first : first.timbre;
       const c = typeof first === 'string' ? (cadence ?? 'beacon') : first.cadence;
@@ -112,6 +116,10 @@ function makeFakePlayer() {
       const c = typeof first === 'string' ? (cadence ?? 'beacon') : first.cadence;
       calls.push(`play:${t}:${c}`);
     },
+    strike() {
+      return { id: 0, active: false, release() {} };
+    },
+    release() {},
     stop() {
       playing = false;
       calls.push('stop');
@@ -126,6 +134,7 @@ function makeFakePlayer() {
       };
     },
     setVolume() {},
+    getOutputLatencyMs: () => 0,
     getDuckGain: () => (playing ? 0.42 : 1),
     getFrame: () => ({
       duckGain: playing ? 0.42 : 1,

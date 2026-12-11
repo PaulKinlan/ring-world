@@ -23,6 +23,11 @@ import {
   ECHO_PLAYBACK_DURATION_S,
   ECHO_PROXIMITY_HUM_RANGE_M,
   ECHO_STOP_FADE_S,
+  ECHO_STRIKE_ATTACK_S,
+  ECHO_STRIKE_HOLD_TAU_S,
+  ECHO_STRIKE_MAX_HOLD_S,
+  ECHO_STRIKE_MAX_VOICES,
+  ECHO_STRIKE_RELEASE_S,
   type EchoCadence,
   type EchoStonePlaybackParams,
   type EchoStoneRenderFrame,
@@ -30,11 +35,13 @@ import {
   echoDistanceAttenuation,
   emptyEchoStoneParams,
   emptyEchoStoneRenderFrame,
+  normalizeEchoStrikeVelocity,
   patinaCutoffHz,
   resolveEchoCadenceId,
   resolveEchoTimbreId,
   sanitizeEchoSeed,
   sanitizeEchoStoneParams,
+  sanitizeEchoStrikeHz,
 } from './types.ts';
 import { ECHO_STONES_WASM_MAX_FRAMES, getEchoStonesWasmKernel } from './wasm/index.ts';
 
@@ -205,6 +212,93 @@ const HUM_LFO_HZ = 0.42;
 const WARMTH_LFO_HZ = 1.35;
 const HUM_SMOOTH_S = 0.025;
 const CADENCE_DRIVE = 0.46;
+const STRIKE_DRIVE = 0.42;
+
+interface StrikeSlot {
+  active: boolean;
+  releasing: boolean;
+  noteId: number;
+  timbreId: number;
+  hz: number;
+  velocity: number;
+  velGain: number;
+  patina: number;
+  hasPanOverride: boolean;
+  panL: number;
+  panR: number;
+  elapsedSamples: number;
+  releaseTotal: number;
+  releaseRemaining: number;
+  releaseStartEnv: number;
+  currentEnv: number;
+  p0: number;
+  p1: number;
+  p2: number;
+  p3: number;
+  pShimmer: number;
+  warmthLfoPhase: number;
+  r1: number;
+  r2: number;
+  r3: number;
+  w0: number;
+  w1: number;
+  w2: number;
+  w3: number;
+  bodyMix: number;
+  formantMix: number;
+  upperSoften: number;
+  breathGain: number;
+  shimmerGain: number;
+  warmthDepth: number;
+  readonly f1: TptSvf;
+  readonly f2: TptSvf;
+  readonly patinaLp: TptSvf;
+  readonly rng: XorShift32;
+}
+
+function createStrikeSlot(): StrikeSlot {
+  return {
+    active: false,
+    releasing: false,
+    noteId: 0,
+    timbreId: 0,
+    hz: 440,
+    velocity: 0.8,
+    velGain: 0.8,
+    patina: 0,
+    hasPanOverride: false,
+    panL: Math.SQRT1_2,
+    panR: Math.SQRT1_2,
+    elapsedSamples: 0,
+    releaseTotal: 1,
+    releaseRemaining: 0,
+    releaseStartEnv: 0,
+    currentEnv: 0,
+    p0: 0,
+    p1: 0,
+    p2: 0,
+    p3: 0,
+    pShimmer: 0,
+    warmthLfoPhase: 0,
+    r1: 2,
+    r2: 3,
+    r3: 5,
+    w0: 0.44,
+    w1: 0.24,
+    w2: 0.16,
+    w3: 0.16,
+    bodyMix: 0.36,
+    formantMix: 0.74,
+    upperSoften: 1,
+    breathGain: 0.06,
+    shimmerGain: 0.24,
+    warmthDepth: 0,
+    f1: new TptSvf(),
+    f2: new TptSvf(),
+    patinaLp: new TptSvf(),
+    rng: new XorShift32(1),
+  };
+}
 
 function softLimit(raw: number): number {
   if (!Number.isFinite(raw) || raw === 0) return 0;
@@ -246,6 +340,13 @@ export class EchoStoneVoice {
   readonly #totalPlaySamples: number;
   readonly #duckAttackRatePerS: number;
   readonly #duckReleaseRatePerS: number;
+  readonly #strikeAttackSamples: number;
+  readonly #strikeHoldDecayRate: number;
+  readonly #strikeTransientDecayRate: number;
+  readonly #strikeMaxHoldSamples: number;
+  readonly #strikeDefaultReleaseSamples: number;
+  readonly #strikeStopReleaseSamples: number;
+  readonly #strikeSlots: readonly StrikeSlot[];
 
   // Active triggered cadence state.
   #playing = false;
@@ -258,6 +359,8 @@ export class EchoStoneVoice {
   #formantSeedScale = 1;
   #configuredNoteIndex = -1;
   #configuredPatina = Number.NaN;
+  #activeStrikeCount = 0;
+  #nextStrikeNoteId = 0;
 
   // Oscillator phase accumulators (zero-allocation scalars).
   #p0 = 0;
@@ -289,11 +392,26 @@ export class EchoStoneVoice {
     this.#totalPlaySamples = Math.max(1, Math.round(ECHO_PLAYBACK_DURATION_S * sr));
     this.#duckAttackRatePerS = (1 - ECHO_DUCK_GAIN) / ECHO_DUCK_ATTACK_S;
     this.#duckReleaseRatePerS = (1 - ECHO_DUCK_GAIN) / ECHO_DUCK_RELEASE_S;
+    this.#strikeAttackSamples = Math.max(1, Math.round(ECHO_STRIKE_ATTACK_S * sr));
+    this.#strikeHoldDecayRate = 1 / (ECHO_STRIKE_HOLD_TAU_S * sr);
+    this.#strikeTransientDecayRate = 1 / (0.14 * sr);
+    this.#strikeMaxHoldSamples = Math.max(1, Math.round(ECHO_STRIKE_MAX_HOLD_S * sr));
+    this.#strikeDefaultReleaseSamples = Math.max(1, Math.round(ECHO_STRIKE_RELEASE_S * sr));
+    this.#strikeStopReleaseSamples = Math.max(1, Math.round(ECHO_STOP_FADE_S * sr));
+    const slots: StrikeSlot[] = [];
+    for (let i = 0; i < ECHO_STRIKE_MAX_VOICES; i++) {
+      slots.push(createStrikeSlot());
+    }
+    this.#strikeSlots = slots;
     this.#configureFilters(0, 1, 0);
   }
 
   get isPlaying(): boolean {
     return this.#playing;
+  }
+
+  get activeStrikeCount(): number {
+    return this.#activeStrikeCount;
   }
 
   get duckGain(): number {
@@ -392,12 +510,181 @@ export class EchoStoneVoice {
     this.#configuredPatina = safePatina;
   }
 
-  /** Initiates a click-free `60 ms` raised-cosine fadeout if currently playing. Idempotent. */
+  /**
+   * Strikes one polyphonic resonant Echo-Stone formant note on demand with zero heap allocations.
+   * Returns the assigned positive `noteId`, or `0` if `hz`/`velocity` are non-audible.
+   */
+  strike(
+    timbre: EchoTimbre,
+    hz: number,
+    velocity = 0.8,
+    patina = 0,
+    seed = 1,
+    pan?: number,
+    explicitNoteId?: number,
+  ): number {
+    const safeHz = sanitizeEchoStrikeHz(hz);
+    const vel = normalizeEchoStrikeVelocity(velocity);
+    if (safeHz <= 0 || vel <= 0) return 0;
+
+    const timbreId = resolveEchoTimbreId(timbre);
+    const safePatina = clampFinite(patina, 0, 1, 0);
+    const safeSeed = sanitizeEchoSeed(seed);
+    const tProfile = TIMBRE_PROFILES[timbreId] ?? DEFAULT_TIMBRE;
+
+    let slot: StrikeSlot | null = null;
+    const slots = this.#strikeSlots;
+    for (let i = 0; i < slots.length; i++) {
+      const candidate = slots[i];
+      if (candidate && !candidate.active) {
+        slot = candidate;
+        break;
+      }
+    }
+    if (!slot) {
+      // Steal cleanly: prefer a releasing slot with lowest envelope, else lowest active envelope.
+      let bestReleasing: StrikeSlot | null = null;
+      let bestAny: StrikeSlot | null = null;
+      for (let i = 0; i < slots.length; i++) {
+        const candidate = slots[i];
+        if (!candidate) continue;
+        if (candidate.releasing) {
+          if (!bestReleasing || candidate.currentEnv < bestReleasing.currentEnv) {
+            bestReleasing = candidate;
+          }
+        } else if (!bestAny || candidate.currentEnv < bestAny.currentEnv) {
+          bestAny = candidate;
+        }
+      }
+      slot = bestReleasing ?? bestAny;
+      if (slot?.active) {
+        this.#activeStrikeCount = Math.max(0, this.#activeStrikeCount - 1);
+      }
+    }
+    if (!slot) return 0;
+
+    const mixed = Math.imul(safeSeed ^ 0x9e37_79b9, 0x85eb_ca6b) >>> 0;
+    const formantJitter = 0.94 + (((mixed >>> 8) & 0xff) / 255) * 0.12;
+    const noteId =
+      typeof explicitNoteId === 'number' && Number.isFinite(explicitNoteId) && explicitNoteId > 0
+        ? Math.trunc(explicitNoteId)
+        : ++this.#nextStrikeNoteId;
+
+    const sr = this.sampleRate;
+    const brightBoost = 1 + 0.14 * vel;
+    const f1 = tProfile.f1Hz * formantJitter * brightBoost;
+    const f2 = tProfile.f2Hz * formantJitter * (1 - 0.16 * safePatina) * brightBoost;
+
+    slot.active = true;
+    slot.releasing = false;
+    slot.noteId = noteId;
+    slot.timbreId = timbreId;
+    slot.hz = safeHz;
+    slot.velocity = vel;
+    slot.velGain = 0.08 + 0.92 * vel * vel;
+    slot.patina = safePatina;
+    if (typeof pan === 'number' && Number.isFinite(pan)) {
+      slot.hasPanOverride = true;
+      writeConstantPowerPan(clampFinite(pan, -1, 1, 0), false, this.#panScratch, 0);
+      slot.panL = this.#panScratch[0] ?? Math.SQRT1_2;
+      slot.panR = this.#panScratch[1] ?? Math.SQRT1_2;
+    } else {
+      slot.hasPanOverride = false;
+      slot.panL = Math.SQRT1_2;
+      slot.panR = Math.SQRT1_2;
+    }
+    slot.elapsedSamples = 0;
+    slot.releaseTotal = this.#strikeDefaultReleaseSamples;
+    slot.releaseRemaining = 0;
+    slot.releaseStartEnv = 0;
+    slot.currentEnv = 0;
+    slot.p0 = 0;
+    slot.p1 = 0;
+    slot.p2 = 0;
+    slot.p3 = 0;
+    slot.pShimmer = 0;
+    slot.warmthLfoPhase = 0;
+    slot.r1 = tProfile.r1;
+    slot.r2 = tProfile.r2;
+    slot.r3 = tProfile.r3;
+    slot.w0 = tProfile.w0;
+    slot.w1 = tProfile.w1;
+    slot.w2 = tProfile.w2;
+    slot.w3 = tProfile.w3;
+    slot.bodyMix = tProfile.bodyMix;
+    slot.formantMix = tProfile.formantMix;
+    slot.upperSoften = 1 - 0.5 * safePatina;
+    slot.breathGain = tProfile.breathMix * (1 - 0.45 * safePatina);
+    slot.shimmerGain = tProfile.shimmerMix * (1 - 0.65 * safePatina);
+    slot.warmthDepth = safePatina * 0.004;
+    slot.rng.rng = (safeSeed ^ 0x517c_c1b7 ^ Math.imul(noteId, 0x27d4_eb2d)) >>> 0 || 1;
+
+    slot.f1.set(f1, tProfile.q1, sr);
+    slot.f2.set(f2, tProfile.q2, sr);
+    slot.patinaLp.set(patinaCutoffHz(safePatina), Math.SQRT1_2, sr);
+    slot.f1.reset();
+    slot.f2.reset();
+    slot.patinaLp.reset();
+
+    this.#activeStrikeCount++;
+    return noteId;
+  }
+
+  /** Initiates a click-free damped release on a struck note by `noteId`. Idempotent. */
+  releaseStrike(noteId: number): boolean {
+    if (typeof noteId !== 'number' || !Number.isFinite(noteId) || noteId <= 0) return false;
+    const targetId = Math.trunc(noteId);
+    const slots = this.#strikeSlots;
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      if (slot?.active && slot.noteId === targetId && !slot.releasing) {
+        this.#beginSlotRelease(slot, this.#strikeDefaultReleaseSamples);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  #beginSlotRelease(slot: StrikeSlot, totalSamples: number): void {
+    if (!slot.active || slot.releasing) return;
+    if (slot.currentEnv <= 1e-6) {
+      this.#deactivateStrikeSlot(slot);
+      return;
+    }
+    slot.releasing = true;
+    slot.releaseStartEnv = slot.currentEnv;
+    slot.releaseTotal = Math.max(1, totalSamples);
+    slot.releaseRemaining = slot.releaseTotal;
+  }
+
+  #deactivateStrikeSlot(slot: StrikeSlot): void {
+    if (!slot.active) return;
+    slot.active = false;
+    slot.releasing = false;
+    slot.currentEnv = 0;
+    slot.releaseRemaining = 0;
+    slot.f1.reset();
+    slot.f2.reset();
+    slot.patinaLp.reset();
+    this.#activeStrikeCount = Math.max(0, this.#activeStrikeCount - 1);
+  }
+
+  /** Initiates a click-free `60 ms` raised-cosine fadeout on active cadence & struck notes. Idempotent. */
   stop(): void {
-    if (!this.#playing || this.#stopping) return;
-    this.#stopping = true;
-    this.#stopFadeTotal = Math.max(1, Math.round(ECHO_STOP_FADE_S * this.sampleRate));
-    this.#stopFadeRemaining = this.#stopFadeTotal;
+    if (this.#playing && !this.#stopping) {
+      this.#stopping = true;
+      this.#stopFadeTotal = Math.max(1, Math.round(ECHO_STOP_FADE_S * this.sampleRate));
+      this.#stopFadeRemaining = this.#stopFadeTotal;
+    }
+    if (this.#activeStrikeCount > 0) {
+      const slots = this.#strikeSlots;
+      for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i];
+        if (slot?.active && !slot.releasing) {
+          this.#beginSlotRelease(slot, this.#strikeStopReleaseSamples);
+        }
+      }
+    }
   }
 
   /** Hard-resets all oscillators, filters, and envelopes to clean idle state. */
@@ -424,6 +711,19 @@ export class EchoStoneVoice {
     this.#formant1.reset();
     this.#formant2.reset();
     this.#patinaLp.reset();
+    const slots = this.#strikeSlots;
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      if (!slot) continue;
+      slot.active = false;
+      slot.releasing = false;
+      slot.currentEnv = 0;
+      slot.releaseRemaining = 0;
+      slot.f1.reset();
+      slot.f2.reset();
+      slot.patinaLp.reset();
+    }
+    this.#activeStrikeCount = 0;
   }
 
   #configureFilters(timbreId: number, vowelScale: number, patina: number): void {
@@ -475,6 +775,110 @@ export class EchoStoneVoice {
     return f;
   }
 
+  #advanceSilentStrikes(count: number): void {
+    const slots = this.#strikeSlots;
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      if (!slot?.active) continue;
+      if (slot.releasing) {
+        slot.releaseRemaining -= count;
+        if (slot.releaseRemaining <= 0) {
+          this.#deactivateStrikeSlot(slot);
+        } else {
+          slot.f1.reset();
+          slot.f2.reset();
+          slot.patinaLp.reset();
+        }
+      } else {
+        slot.elapsedSamples += count;
+        if (slot.elapsedSamples >= this.#strikeMaxHoldSamples) {
+          this.#deactivateStrikeSlot(slot);
+        } else {
+          slot.f1.reset();
+          slot.f2.reset();
+          slot.patinaLp.reset();
+        }
+      }
+    }
+  }
+
+  #stepStrikeSlot(
+    slot: StrikeSlot,
+    nyquistSafe: number,
+    twoPiOverSr: number,
+    warmthLfoInc: number,
+    strikeGain: number,
+  ): number {
+    let env = 0;
+    if (slot.releasing) {
+      if (slot.releaseRemaining <= 0) {
+        this.#deactivateStrikeSlot(slot);
+        return 0;
+      }
+      const frac = slot.releaseRemaining / slot.releaseTotal;
+      env = slot.releaseStartEnv * (0.5 - 0.5 * Math.cos(Math.PI * frac));
+      slot.releaseRemaining--;
+    } else {
+      const elapsed = slot.elapsedSamples;
+      if (elapsed < this.#strikeAttackSamples) {
+        env = 0.5 - 0.5 * Math.cos(Math.PI * (elapsed / this.#strikeAttackSamples));
+      } else {
+        env = Math.exp(-(elapsed - this.#strikeAttackSamples) * this.#strikeHoldDecayRate);
+      }
+      slot.elapsedSamples++;
+      if (
+        elapsed >= this.#strikeAttackSamples &&
+        (slot.elapsedSamples >= this.#strikeMaxHoldSamples || env < 1e-5)
+      ) {
+        slot.currentEnv = env;
+        this.#beginSlotRelease(slot, this.#strikeDefaultReleaseSamples);
+      }
+    }
+    slot.currentEnv = env;
+
+    slot.warmthLfoPhase = wrapPhase(slot.warmthLfoPhase + warmthLfoInc);
+    const pitchMul =
+      slot.warmthDepth > 0 ? 1 + slot.warmthDepth * Math.sin(slot.warmthLfoPhase) : 1;
+    const baseF = slot.hz * pitchMul;
+    const f0Hz = Math.min(nyquistSafe, baseF);
+    const f1Hz = Math.min(nyquistSafe, baseF * slot.r1);
+    const f2Hz = Math.min(nyquistSafe, baseF * slot.r2);
+    const f3Hz = Math.min(nyquistSafe, baseF * slot.r3);
+    const shimmerHz = Math.min(nyquistSafe, 2_750 + (baseF % 950));
+
+    slot.p0 = wrapPhase(slot.p0 + f0Hz * twoPiOverSr);
+    slot.p1 = wrapPhase(slot.p1 + f1Hz * twoPiOverSr);
+    slot.p2 = wrapPhase(slot.p2 + f2Hz * twoPiOverSr);
+    slot.p3 = wrapPhase(slot.p3 + f3Hz * twoPiOverSr);
+    slot.pShimmer = wrapPhase(slot.pShimmer + shimmerHz * twoPiOverSr);
+
+    const body = Math.sin(slot.p0);
+    const h1 = Math.sin(slot.p1);
+    const h2 = Math.sin(slot.p2);
+    const h3 = Math.sin(slot.p3);
+    const transient =
+      1 + 0.65 * slot.velocity * Math.exp(-slot.elapsedSamples * this.#strikeTransientDecayRate);
+    const breath = slot.rng.next() * slot.breathGain * transient;
+    const shimmer = Math.sin(slot.pShimmer) * slot.shimmerGain * transient;
+
+    const exciter =
+      slot.w0 * body +
+      slot.w1 * h1 +
+      slot.w2 * slot.upperSoften * h2 +
+      slot.w3 * slot.upperSoften * h3 +
+      breath +
+      shimmer;
+    const formants = 0.58 * slot.f1.stepBand(exciter) + 0.48 * slot.f2.stepBand(exciter);
+    const voiced = slot.bodyMix * body + slot.formantMix * formants + shimmer * 0.65;
+    const warm = slot.patinaLp.stepLow(voiced);
+    const out = warm * env * slot.velGain * strikeGain;
+
+    if (slot.releasing && slot.releaseRemaining <= 0) {
+      this.#deactivateStrikeSlot(slot);
+    }
+    return out;
+  }
+
   /**
    * Renders `n` samples into `left` (and `right` if provided) with zero heap allocations.
    * When `outFrame` is omitted, returns a reused internal `EchoStoneRenderFrame` reference.
@@ -507,27 +911,36 @@ export class EchoStoneVoice {
     const humAtten = s.active
       ? echoDistanceAttenuation(s.distanceM, ECHO_PROXIMITY_HUM_RANGE_M)
       : 0;
-    const audible = airScale > 0 && s.gain > 0 && cadAtten > 0;
+    const airAudible = airScale > 0 && s.gain > 0;
+    const cadenceAudible = airAudible && cadAtten > 0;
+    const hasActiveStrikes = this.#activeStrikeCount > 0;
+    const audible = cadenceAudible || (airAudible && hasActiveStrikes);
     const humTarget =
-      audible && humAtten > 0
+      cadenceAudible && humAtten > 0
         ? Math.min(ECHO_HUM_MAX_LINEAR, ECHO_HUM_MAX_LINEAR * humAtten * airScale * s.gain)
         : 0;
 
     // Advance ducking envelope for this block.
-    const duckActive = this.#playing && !this.#stopping && audible;
+    const duckActive = this.#playing && !this.#stopping && cadenceAudible;
     this.#advanceDuck(count, duckActive);
 
     // Exact-silence fast path for vacuum rings, out-of-range distance, gain === 0, or full idle.
-    if (!audible || (!this.#playing && humTarget <= 0 && this.#humGain <= 1e-7)) {
+    if (
+      !audible ||
+      (!this.#playing && !hasActiveStrikes && humTarget <= 0 && this.#humGain <= 1e-7)
+    ) {
       for (let i = 0; i < count; i++) {
         left[i] = 0;
         if (right) right[i] = 0;
       }
-      if (!audible) {
+      if (!airAudible || !cadenceAudible) {
         this.#humGain = 0;
         this.#formant1.reset();
         this.#formant2.reset();
         this.#patinaLp.reset();
+      }
+      if (!airAudible && hasActiveStrikes) {
+        this.#advanceSilentStrikes(count);
       }
       if (this.#playing) {
         this.#playSample += count;
@@ -594,9 +1007,11 @@ export class EchoStoneVoice {
     const f2 = this.#formant2;
     const lp = this.#patinaLp;
     const rng = this.#rng;
+    const strikeSlots = this.#strikeSlots;
+    const strikeSpatialGain = STRIKE_DRIVE * airScale * s.gain;
 
     const kernel = getEchoStonesWasmKernel();
-    if (kernel) {
+    if (kernel && !hasActiveStrikes) {
       const S = kernel.stateF64;
       const I = kernel.stateI32;
 
@@ -871,12 +1286,35 @@ export class EchoStoneVoice {
         }
       }
 
-      // 3. Mix, constant-power pan, and bounded soft-limit output.
-      const mix = humSample + cadSample;
-      const outL = softLimit(mix * panL);
+      // 3. Polyphonic struck notes, constant-power pan, and bounded soft-limit output.
+      let mixL = (humSample + cadSample) * panL;
+      let mixR = mono ? mixL : (humSample + cadSample) * panR;
+      if (this.#activeStrikeCount > 0) {
+        for (let k = 0; k < strikeSlots.length; k++) {
+          const slot = strikeSlots[k];
+          if (!slot?.active) continue;
+          const sample = this.#stepStrikeSlot(
+            slot,
+            nyquistSafe,
+            twoPiOverSr,
+            warmthLfoInc,
+            strikeSpatialGain,
+          );
+          if (mono || !slot.hasPanOverride) {
+            mixL += sample * panL;
+            if (!mono) mixR += sample * panR;
+          } else {
+            mixL += sample * slot.panL;
+            mixR += sample * slot.panR;
+          }
+        }
+        if (mono) mixR = mixL;
+      }
+
+      const outL = softLimit(mixL);
       left[i] = outL;
       if (hasRight) {
-        right[i] = mono ? outL : softLimit(mix * panR);
+        right[i] = mono ? outL : softLimit(mixR);
       }
     }
 
@@ -884,6 +1322,15 @@ export class EchoStoneVoice {
     f1.flush();
     f2.flush();
     lp.flush();
+    if (this.#activeStrikeCount > 0) {
+      for (let k = 0; k < strikeSlots.length; k++) {
+        const slot = strikeSlots[k];
+        if (!slot?.active) continue;
+        slot.f1.flush();
+        slot.f2.flush();
+        slot.patinaLp.flush();
+      }
+    }
     this.#p0 = p0;
     this.#p1 = p1;
     this.#p2 = p2;

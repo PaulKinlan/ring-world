@@ -11,6 +11,7 @@ import {
   ECHO_STONE_PROCESSOR,
   type EchoStoneWorkletIn,
   type EchoStoneWorkletOptions,
+  type EchoStoneWorkletStrike,
   type EchoStoneWorkletTrigger,
 } from './protocol.ts';
 import {
@@ -21,6 +22,7 @@ import {
   ECHO_HUM_MAX_LINEAR,
   ECHO_PLAYBACK_DURATION_S,
   ECHO_PROXIMITY_HUM_RANGE_M,
+  ECHO_STRIKE_MAX_VOICES,
   type EchoCadence,
   type EchoStonePlaybackParams,
   type EchoStoneRenderFrame,
@@ -30,7 +32,9 @@ import {
   isEchoCadence,
   isEchoTimbre,
   mergeEchoStoneParams,
+  normalizeEchoStrikeVelocity,
   sanitizeEchoSeed,
+  sanitizeEchoStrikeHz,
 } from './types.ts';
 import { EchoStoneVoice } from './voice.ts';
 import workletUrl from './worklet.ts?worker&url';
@@ -50,6 +54,23 @@ export interface EchoStoneTriggerRequest {
   readonly gain?: number;
 }
 
+export interface EchoStoneStrikeRequest {
+  readonly timbre?: EchoTimbre;
+  readonly hz: number;
+  /** Strike velocity in `[0, 1]` (or MIDI `1..127`). Default `0.8`. */
+  readonly velocity?: number;
+  readonly patina?: number;
+  readonly seed?: number;
+  readonly pan?: number;
+}
+
+export interface EchoStoneStrikeHandle {
+  readonly id: number;
+  readonly active: boolean;
+  /** Initiates click-free damped release of this struck note. Idempotent. */
+  release(): void;
+}
+
 export interface CreateEchoStonePlayerOptions {
   /** Master output linear volume in `[0, 2]`. Default `0.85`. */
   readonly volume?: number;
@@ -66,20 +87,30 @@ export interface EchoStonePlayer {
   readonly ready: Promise<void>;
   /** Whether an Echo-Stone cadence or preview is currently active. */
   readonly isPlaying: boolean;
+  /** Number of currently held / releasing struck notes (<= ECHO_STRIKE_MAX_VOICES). */
+  readonly activeStrikeCount: number;
   /** Whether this player has been permanently disposed. */
   readonly disposed: boolean;
+  /** Lazily initializes audio context & AudioWorklet during a user gesture for `< 30 ms` strikes. */
+  warmup(): Promise<void>;
   /** Plays a spatial Echo-Stone cadence (starts lazy Web Audio on this user-gesture call). */
   play(req: EchoStoneTriggerRequest): void;
   play(timbre: EchoTimbre, cadence: EchoCadence, seed?: number, patina?: number): void;
   /** Plays a centered composer preview (`distanceM = 0`, `pan = 0`, `airDensity = 1`). */
   preview(req: EchoStoneTriggerRequest): void;
   preview(timbre: EchoTimbre, cadence: EchoCadence, seed?: number, patina?: number): void;
-  /** Stops active cadence playback with a click-free `60 ms` fadeout. */
+  /** Strikes one polyphonic Echo-Stone formant note on demand (< 30 ms worklet latency). */
+  strike(req: EchoStoneStrikeRequest): EchoStoneStrikeHandle;
+  /** Releases an active struck note by its handle ID (click-free damp). */
+  release(noteId: number): void;
+  /** Stops active cadence playback and fades any struck notes cleanly (`60 ms`). */
   stop(): void;
   /** Updates spatial proximity/environment state and returns the current telemetry frame. */
   updateSpatial(params: Readonly<Partial<EchoStonePlaybackParams>>): EchoStoneRenderFrame;
   /** Updates master linear output volume in `[0, 2]`. */
   setVolume(v: number): void;
+  /** Estimated output latency in milliseconds (browser latency + AudioWorklet quantum). */
+  getOutputLatencyMs(): number;
   /** Returns the current smooth ambient-wind ducking multiplier in `[ECHO_DUCK_GAIN, 1]`. */
   getDuckGain(): number;
   /** Returns the latest telemetry/accessibility frame (`duckGain`, `humLevel`, `activeProgress`, `direction`). */
@@ -196,6 +227,10 @@ export function createEchoStonePlayer(
 
   const pending: EchoStoneWorkletIn[] = [];
   let pendingInitialTrigger: EchoStoneWorkletTrigger | null = null;
+  const pendingInitialStrikes: EchoStoneWorkletStrike[] = [];
+  const activeStrikeIds = new Set<number>();
+  const fallbackStrikeSources = new Map<number, AudioBufferSourceNode>();
+  let nextStrikeId = 0;
   const spatial = emptyEchoStoneParams();
   const lastSentSpatial = emptyEchoStoneParams();
   let hasSentSpatial = false;
@@ -267,10 +302,7 @@ export function createEchoStonePlayer(
     };
   };
 
-  const stopFallbackSource = (): void => {
-    const src = activeBufferSource;
-    activeBufferSource = null;
-    if (!src) return;
+  const stopAudioSource = (src: AudioBufferSourceNode): void => {
     src.onended = null;
     try {
       src.stop();
@@ -282,6 +314,19 @@ export function createEchoStonePlayer(
     } catch {
       // Ignore InvalidStateError if already disconnected.
     }
+  };
+
+  const stopFallbackSource = (): void => {
+    const src = activeBufferSource;
+    activeBufferSource = null;
+    if (src) stopAudioSource(src);
+  };
+
+  const stopAllFallbackStrikes = (): void => {
+    for (const src of fallbackStrikeSources.values()) {
+      stopAudioSource(src);
+    }
+    fallbackStrikeSources.clear();
   };
 
   const ensureOutput = (c: BaseAudioContext): GainNode | null => {
@@ -306,6 +351,7 @@ export function createEchoStonePlayer(
   const teardownWorklet = (sendStop: boolean): void => {
     pending.length = 0;
     pendingInitialTrigger = null;
+    pendingInitialStrikes.length = 0;
     hasSentSpatial = false;
     const current = node;
     node = null;
@@ -388,9 +434,11 @@ export function createEchoStonePlayer(
       }
       const initialTrigger = pendingInitialTrigger;
       pendingInitialTrigger = null;
+      const initialStrikes = pendingInitialStrikes.splice(0, pendingInitialStrikes.length);
       const processorOptions: EchoStoneWorkletOptions = {
         initialParams: { ...spatial },
         ...(initialTrigger ? { initialTrigger } : {}),
+        ...(initialStrikes.length > 0 ? { initialStrikes } : {}),
       };
       const workletNode = new AudioWorkletNode(c, ECHO_STONE_PROCESSOR, {
         numberOfInputs: 0,
@@ -442,28 +490,27 @@ export function createEchoStonePlayer(
     return true;
   };
 
-  const playFallbackBuffer = (
+  const startFallbackBuffer = (
     c: BaseAudioContext,
-    timbre: EchoTimbre,
-    cadence: EchoCadence,
-    seed: number,
-    patina: number,
+    durationS: number,
+    setupVoice: (voice: EchoStoneVoice) => void,
+    onAssign: (src: AudioBufferSourceNode) => void,
+    onDone: (src: AudioBufferSourceNode) => void,
   ): void => {
     if (typeof c.createBuffer !== 'function' || typeof c.createBufferSource !== 'function') {
       return;
     }
     const out = ensureOutput(c);
     if (!out) return;
-    stopFallbackSource();
 
     const sr = safeSampleRate(c.sampleRate);
-    const totalFrames = Math.max(1, Math.round(ECHO_PLAYBACK_DURATION_S * sr));
+    const totalFrames = Math.max(1, Math.round(durationS * sr));
     try {
       const buffer = c.createBuffer(2, totalFrames, sr);
       const chL = buffer.getChannelData(0);
       const chR = buffer.getChannelData(1);
       const offlineVoice = new EchoStoneVoice(sr, spatial);
-      offlineVoice.trigger(timbre, cadence, seed, patina);
+      setupVoice(offlineVoice);
 
       const blockL = new Float32Array(FALLBACK_RENDER_BLOCK);
       const blockR = new Float32Array(FALLBACK_RENDER_BLOCK);
@@ -475,19 +522,29 @@ export function createEchoStonePlayer(
         chR.set(count === FALLBACK_RENDER_BLOCK ? blockR : blockR.subarray(0, count), offset);
       }
 
-      const src = c.createBufferSource();
-      src.buffer = buffer;
-      src.connect(out);
-      src.onended = () => {
-        if (activeBufferSource === src) activeBufferSource = null;
-        try {
-          src.disconnect();
-        } catch {
-          // Ignore already disconnected source.
+      let src: AudioBufferSourceNode | null = null;
+      try {
+        src = c.createBufferSource();
+        src.buffer = buffer;
+        src.connect(out);
+        const ownedSrc = src;
+        src.onended = () => {
+          onDone(ownedSrc);
+          try {
+            ownedSrc.disconnect();
+          } catch {
+            // Ignore already disconnected source.
+          }
+        };
+        onAssign(src);
+        src.start();
+      } catch (err) {
+        if (src) {
+          onDone(src);
+          stopAudioSource(src);
         }
-      };
-      activeBufferSource = src;
-      src.start();
+        throw err;
+      }
       if (!startedAudio) {
         startedAudio = true;
         safeObsEvent('audio.echo_stones.start', {
@@ -496,9 +553,62 @@ export function createEchoStonePlayer(
         });
       }
     } catch (err) {
-      stopFallbackSource();
       safeObsError(err, { where: 'audio.echo_stones.fallback' });
     }
+  };
+
+  const playFallbackBuffer = (
+    c: BaseAudioContext,
+    timbre: EchoTimbre,
+    cadence: EchoCadence,
+    seed: number,
+    patina: number,
+  ): void => {
+    stopFallbackSource();
+    startFallbackBuffer(
+      c,
+      ECHO_PLAYBACK_DURATION_S,
+      (v) => v.trigger(timbre, cadence, seed, patina),
+      (src) => {
+        activeBufferSource = src;
+      },
+      (src) => {
+        if (activeBufferSource === src) activeBufferSource = null;
+      },
+    );
+  };
+
+  const strikeFallbackBuffer = (c: BaseAudioContext, strike: EchoStoneWorkletStrike): void => {
+    while (fallbackStrikeSources.size >= ECHO_STRIKE_MAX_VOICES) {
+      const oldestKey = fallbackStrikeSources.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldSrc = fallbackStrikeSources.get(oldestKey);
+      fallbackStrikeSources.delete(oldestKey);
+      if (oldSrc) stopAudioSource(oldSrc);
+    }
+    startFallbackBuffer(
+      c,
+      3.0,
+      (v) =>
+        v.strike(
+          strike.timbre,
+          strike.hz,
+          strike.velocity,
+          strike.patina,
+          strike.seed,
+          strike.pan,
+          strike.noteId,
+        ),
+      (src) => {
+        fallbackStrikeSources.set(strike.noteId, src);
+      },
+      (src) => {
+        if (fallbackStrikeSources.get(strike.noteId) === src) {
+          fallbackStrikeSources.delete(strike.noteId);
+        }
+        activeStrikeIds.delete(strike.noteId);
+      },
+    );
   };
 
   const ensureContextOnGesture = (): BaseAudioContext | null => {
@@ -587,7 +697,12 @@ export function createEchoStonePlayer(
       } else {
         // Clear any stale pre-boot fadeStop/params queued before this cold-start trigger so a
         // prior `stop()` during `addModule()` cannot kill this newly requested playback.
-        pending.length = 0;
+        for (let i = pending.length - 1; i >= 0; i--) {
+          const item = pending[i];
+          if (!item || item.type === 'params' || item.type === 'fadeStop') {
+            pending.splice(i, 1);
+          }
+        }
         // Deliver cold-start trigger synchronously via processorOptions so OfflineAudioContext
         // and live AudioContext begin cleanly from sample 0 without MessagePort startup lag.
         pendingInitialTrigger = {
@@ -602,6 +717,39 @@ export function createEchoStonePlayer(
     }
   };
 
+  const releaseStrikeById = (noteId: number): void => {
+    if (disposed || typeof noteId !== 'number' || !Number.isFinite(noteId) || noteId <= 0) {
+      return;
+    }
+    const id = Math.trunc(noteId);
+    if (!activeStrikeIds.delete(id)) {
+      // Still forward worklet release in case voice-steal tracking on main thread dropped early.
+      if (node) sendToWorklet({ type: 'releaseStrike', noteId: id });
+      return;
+    }
+    const fallbackSrc = fallbackStrikeSources.get(id);
+    if (fallbackSrc) {
+      fallbackStrikeSources.delete(id);
+      stopAudioSource(fallbackSrc);
+      return;
+    }
+    if (node) {
+      sendToWorklet({ type: 'releaseStrike', noteId: id });
+      return;
+    }
+    // Note queued in `pendingInitialStrikes` before `AudioWorkletNode` finished loading:
+    // queue damped release once node starts rather than silently dropping the note.
+    if (workletLoading) {
+      sendToWorklet({ type: 'releaseStrike', noteId: id });
+    }
+  };
+
+  const inactiveStrikeHandle: EchoStoneStrikeHandle = {
+    id: 0,
+    active: false,
+    release() {},
+  };
+
   return {
     get ready(): Promise<void> {
       return readyPromise;
@@ -611,8 +759,18 @@ export function createEchoStonePlayer(
       advanceClock();
       return playing;
     },
+    get activeStrikeCount(): number {
+      return disposed ? 0 : activeStrikeIds.size;
+    },
     get disposed(): boolean {
       return disposed;
+    },
+
+    warmup(): Promise<void> {
+      if (disposed) return readyPromise;
+      const c = ensureContextOnGesture();
+      if (c) ensureWorkletStarted(c);
+      return readyPromise;
     },
 
     play(
@@ -633,13 +791,85 @@ export function createEchoStonePlayer(
       triggerPlayback(normalizeTriggerArgs(first, cadence, seed, patina), true);
     },
 
+    strike(req: EchoStoneStrikeRequest): EchoStoneStrikeHandle {
+      if (disposed || !req || typeof req !== 'object') return inactiveStrikeHandle;
+      const safeHz = sanitizeEchoStrikeHz(req.hz);
+      const vel = normalizeEchoStrikeVelocity(req.velocity);
+      if (safeHz <= 0 || vel <= 0) return inactiveStrikeHandle;
+
+      if (!hasSpatialUpdate && spatial.distanceM >= ECHO_AUDIBLE_RANGE_M) {
+        spatial.distanceM = 0;
+      }
+
+      const safeTimbre: EchoTimbre = isEchoTimbre(req.timbre) ? req.timbre : spatial.timbre;
+      const safePatina = clampFinite(req.patina, 0, 1, spatial.patina);
+      const safeSeed = sanitizeEchoSeed(req.seed);
+      const safePan =
+        typeof req.pan === 'number' && Number.isFinite(req.pan)
+          ? clampFinite(req.pan, -1, 1, 0)
+          : undefined;
+
+      const c = ensureContextOnGesture();
+      if (!c) return inactiveStrikeHandle;
+
+      const noteId = ++nextStrikeId;
+      while (activeStrikeIds.size >= ECHO_STRIKE_MAX_VOICES) {
+        const oldest = activeStrikeIds.values().next().value;
+        if (oldest === undefined) break;
+        activeStrikeIds.delete(oldest);
+      }
+      activeStrikeIds.add(noteId);
+
+      const strikeMsg: EchoStoneWorkletStrike = {
+        noteId,
+        timbre: safeTimbre,
+        hz: safeHz,
+        velocity: vel,
+        patina: safePatina,
+        seed: safeSeed,
+        ...(safePan !== undefined ? { pan: safePan } : {}),
+      };
+
+      if (ensureWorkletStarted(c)) {
+        if (node) {
+          pushSpatialIfChanged();
+          sendToWorklet({ type: 'strike', strike: strikeMsg });
+        } else {
+          while (pendingInitialStrikes.length >= ECHO_STRIKE_MAX_VOICES) {
+            const evicted = pendingInitialStrikes.shift();
+            if (evicted) activeStrikeIds.delete(evicted.noteId);
+          }
+          pendingInitialStrikes.push(strikeMsg);
+        }
+      } else {
+        strikeFallbackBuffer(c, strikeMsg);
+      }
+
+      return {
+        id: noteId,
+        get active() {
+          return !disposed && activeStrikeIds.has(noteId);
+        },
+        release() {
+          releaseStrikeById(noteId);
+        },
+      };
+    },
+
+    release(noteId: number): void {
+      releaseStrikeById(noteId);
+    },
+
     stop(): void {
       if (disposed) return;
       advanceClock();
       playing = false;
       playElapsedS = 0;
       pendingInitialTrigger = null;
+      pendingInitialStrikes.length = 0;
+      activeStrikeIds.clear();
       stopFallbackSource();
+      stopAllFallbackStrikes();
       sendToWorklet({ type: 'fadeStop' });
     },
 
@@ -700,6 +930,23 @@ export function createEchoStonePlayer(
       }
     },
 
+    getOutputLatencyMs(): number {
+      if (disposed || !audioCtx || audioCtx.state === 'closed') return 0;
+      const latCtx = audioCtx as { baseLatency?: number; outputLatency?: number };
+      const base =
+        typeof latCtx.baseLatency === 'number' && Number.isFinite(latCtx.baseLatency)
+          ? Math.max(0, latCtx.baseLatency)
+          : 0;
+      const out =
+        typeof latCtx.outputLatency === 'number' && Number.isFinite(latCtx.outputLatency)
+          ? Math.max(0, latCtx.outputLatency)
+          : 0;
+      const workletQuantumS = canUseWorklet(audioCtx)
+        ? 128 / safeSampleRate(audioCtx.sampleRate)
+        : 0;
+      return (base + out + workletQuantumS) * 1000;
+    },
+
     getDuckGain(): number {
       if (disposed) return 1;
       advanceClock();
@@ -716,8 +963,10 @@ export function createEchoStonePlayer(
       playing = false;
       playElapsedS = 0;
       duckGain = 1;
+      activeStrikeIds.clear();
 
       stopFallbackSource();
+      stopAllFallbackStrikes();
       const hadWorklet = node !== null || workletLoading;
       teardownWorklet(node !== null);
 

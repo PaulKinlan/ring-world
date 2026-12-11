@@ -23,10 +23,6 @@ export const MIDI_CSS = [
   '}',
   '.aw-midi-float .aw-midi-btn:focus-visible { outline: 2px solid var(--aw-accent, #fbbf24); outline-offset: 2px; }',
   '.aw-midi-float .aw-midi-status { padding: 4px 10px; border-radius: 10px; background: var(--aw-bg, rgba(11,15,22,0.82)); }',
-  // A stone's marker while a key sounds it.
-  '.aw-ui button.aw-echo-marker.aw-midi-lit { border-color: #fbbf24; box-shadow: 0 0 0 2px rgb(251 191 36 / 0.55), 0 0 18px rgb(251 191 36 / 0.7); }',
-  '.aw-ui button.aw-echo-marker.aw-midi-lit .aw-echo-marker-dot { background: #fbbf24; }',
-  '@media (prefers-reduced-motion: no-preference) { .aw-ui button.aw-echo-marker { transition: box-shadow 120ms ease-out; } }',
 ].join('\n');
 
 /** Adds the style once; returns a function that removes it when the last user lets go. */
