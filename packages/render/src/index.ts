@@ -195,6 +195,39 @@ export {
   type RimWallPlumesPassStats,
   type RimWallPlumesSkipReason,
 } from './rim-wall-plumes/types.ts';
+export {
+  blendEcologySeasonState,
+  blendWeatherSeasonSample,
+  createSetterChannel,
+  type EcologySeasonTarget,
+  ecologySeasonChannel,
+  type SetterChannel,
+  type SetterChannelOptions,
+  type WeatherSeasonTarget,
+  weatherSeasonChannel,
+} from './season-preview/channel.ts';
+export { SeasonPreview } from './season-preview/preview.ts';
+export {
+  SEASON_MAX_KEYFRAMES,
+  SEASON_PREPARE_BUDGET_MS,
+  SEASON_SHOW_GPU_BUDGET_MS,
+  SEASON_SLICE_BUDGET_MS,
+  type SeasonChannel,
+  type SeasonPreviewOptions,
+  type SeasonPreviewStats,
+  type SeasonSlot,
+  YEAR_SCRUB_FLAG,
+} from './season-preview/types.ts';
+export {
+  bracketSeasonDayInto,
+  SEASON_KEYFRAMES_HERO,
+  SEASON_KEYFRAMES_LAPTOP,
+  SEASON_KEYFRAMES_MIN,
+  type SeasonBracket,
+  seasonKeyframeCountForQuality,
+  seasonKeyframeDay,
+  wrapSeasonDay,
+} from './season-preview/year.ts';
 export * from './shadow-squares/public.ts';
 export {
   buildShelterHearthShaderWgsl,
