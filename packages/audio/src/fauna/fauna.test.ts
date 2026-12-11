@@ -636,4 +636,49 @@ describe('audio-fauna types, weights, DSP voice, cues, and lazy lifecycle (#1309
       (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = prevAWN;
     }
   });
+
+  it('attenuates ground birds, insects, and herds to silence when flying aloft while preserving nearby gliders (#5013)', () => {
+    const onGround = faunaParamsFromWorldState({
+      ecologyHealth: 0.9,
+      daylight: 0.65,
+      grazerCount: 4,
+      burrowerCount: 2,
+      gliderCount: 0,
+      aglM: 2,
+      airDensity: 1,
+    });
+    expect(isFaunaAudioActive(onGround)).toBe(true);
+    expect(onGround.birdActivity).toBeGreaterThan(0.3);
+    expect(onGround.insectActivity).toBeGreaterThan(0.1);
+    expect(onGround.herdProximity).toBeGreaterThan(0.3);
+
+    const flyingHigh = faunaParamsFromWorldState({
+      ecologyHealth: 0.9,
+      daylight: 0.65,
+      grazerCount: 4,
+      burrowerCount: 2,
+      gliderCount: 0,
+      aglM: 120,
+      airDensity: 1,
+    });
+    expect(flyingHigh.birdActivity).toBe(0);
+    expect(flyingHigh.insectActivity).toBe(0);
+    expect(flyingHigh.herdProximity).toBe(0);
+    expect(flyingHigh.faunaDensity).toBe(0);
+    expect(isFaunaAudioActive(flyingHigh)).toBe(false);
+
+    const flyingWithGliders = faunaParamsFromWorldState({
+      ecologyHealth: 0.9,
+      daylight: 0.65,
+      grazerCount: 4,
+      gliderCount: 2,
+      aglM: 200,
+      airDensity: 1,
+    });
+    expect(flyingWithGliders.birdActivity).toBe(0);
+    expect(flyingWithGliders.insectActivity).toBe(0);
+    expect(flyingWithGliders.herdProximity).toBe(0);
+    expect(flyingWithGliders.gliderActivity).toBeGreaterThan(0.5);
+    expect(isFaunaAudioActive(flyingWithGliders)).toBe(true);
+  });
 });

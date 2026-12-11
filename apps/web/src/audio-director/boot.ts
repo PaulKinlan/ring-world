@@ -110,7 +110,9 @@ import {
   AUDIO_A11Y_STORAGE_KEY,
   AUDIO_CAPTIONS_CUE_EVENT,
   type AudioA11yPreferences,
+  publishAudioMutePreference,
   subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import {
@@ -818,6 +820,18 @@ export function attachAudioDirector(
 
   const initialA11y = a11ySub.get();
   syncA11yToDirector(director, initialA11y);
+
+  let broadcastingMute = false;
+  const muteSub = subscribeAudioMutePreference(
+    (muted) => {
+      if (disposed || broadcastingMute) return;
+      applyMutedState(muted, false);
+    },
+    { doc, storage: opts.storage },
+  );
+  if (muteSub.get() && !director.getMixState().muted) {
+    director.setMuted(true);
+  }
 
   const music: AmbientMusicController = opts.createMusic
     ? opts.createMusic(director.context, handleMusicCaption, app.spec)
@@ -3165,11 +3179,34 @@ export function attachAudioDirector(
     return resumePromise;
   };
 
-  const setMuted = (muted: boolean): void => {
+  const syncAllEngineGains = (): void => {
+    syncMusicMix();
+    syncHabitatParams();
+    syncBiomeParams();
+    syncBeaconParams();
+    syncWaterParams();
+    syncCylinderParams();
+    syncVolcanicParams();
+    syncGlacierParams();
+    syncDesertParams();
+    syncShelterParams();
+    syncBuildersGateParams();
+    syncMaglevParams();
+    syncSoaringWindParams();
+    syncExcavationParams();
+    syncCaveDripParams();
+    syncAuroraChoirParams();
+    syncTidalEstuaryParams();
+    syncRedwoodCanopyParams();
+    syncObsidianSteppeParams();
+    syncCoralLagoonParams();
+  };
+
+  function applyMutedState(muted: boolean, broadcast: boolean): void {
     if (disposed) return;
     const next = Boolean(muted);
     director.setMuted(next);
-    syncMusicMix();
+    syncAllEngineGains();
     director.emitCue({
       id: 'audio-director-mute',
       kind: 'ambient',
@@ -3177,7 +3214,25 @@ export function attachAudioDirector(
       intensity: 0.5,
       ttlMs: 2_200,
     });
+    if (broadcast) {
+      broadcastingMute = true;
+      try {
+        publishAudioMutePreference(next, {
+          doc,
+          storage:
+            opts.storage === undefined
+              ? undefined
+              : (opts.storage as Pick<Storage, 'setItem'> | null),
+        });
+      } finally {
+        broadcastingMute = false;
+      }
+    }
     emitStatus();
+  }
+
+  const setMuted = (muted: boolean): void => {
+    applyMutedState(muted, true);
   };
 
   const toggleMute = (): boolean => {
@@ -3974,7 +4029,7 @@ export function attachAudioDirector(
       const simMode: 'walk' | 'fly' = m.mode === 'fly' ? 'fly' : 'walk';
 
       const refreshGroundH = (): void => {
-        if (simMode === 'fly' || !worldgenMod || !app.spec) return;
+        if (!worldgenMod || !app.spec) return;
         if (cachedSpec !== app.spec) {
           cachedSpec = app.spec;
           try {
@@ -3993,6 +4048,9 @@ export function attachAudioDirector(
         }
       };
 
+      // Always keep terrain elevation fresh (including during flight) so AGL stays exact
+      // when crossing valleys, seas, or mountains (#5013).
+      refreshGroundH();
       const computeAgl = () => Math.max(0, m.pos.h - lastGroundH);
       let nextAgl = computeAgl();
       const nextOptB = isPoseInOptionBWindow(app.spec, m.pos);
@@ -4010,6 +4068,10 @@ export function attachAudioDirector(
         syncDesertParams();
         syncShelterParams();
         syncBuildersGateParams();
+        syncTidalEstuaryParams();
+        syncRedwoodCanopyParams();
+        syncObsidianSteppeParams();
+        syncCoralLagoonParams();
       } else if (nextOptB !== lastBiomeOptionB || nextSubmerged !== lastBiomeSubmerged) {
         lastBiomeOptionB = nextOptB;
         lastBiomeSubmerged = nextSubmerged;
@@ -4021,6 +4083,10 @@ export function attachAudioDirector(
         syncDesertParams();
         syncShelterParams();
         syncBuildersGateParams();
+        syncTidalEstuaryParams();
+        syncRedwoodCanopyParams();
+        syncObsidianSteppeParams();
+        syncCoralLagoonParams();
       } else if (Math.abs(m.pos.h - prevHeightM) >= 1) {
         syncWaterParams();
         syncCylinderParams();
@@ -4029,6 +4095,10 @@ export function attachAudioDirector(
         syncDesertParams();
         syncShelterParams();
         syncBuildersGateParams();
+        syncTidalEstuaryParams();
+        syncRedwoodCanopyParams();
+        syncObsidianSteppeParams();
+        syncCoralLagoonParams();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
@@ -4676,6 +4746,7 @@ export function attachAudioDirector(
       safeCall(offView);
       safeCall(offRepairs);
       safeCall(() => a11ySub.stop());
+      safeCall(() => muteSub.stop());
       removeGestureListeners();
       safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
       detachWeatherListeners(win);

@@ -57,6 +57,23 @@ X survey, Y fly toggle, d-pad up/down fly speed. `buttons` always reflects the c
 held state with no tap latch; `jump`, `flyToggle`, and `survey` also increment wrapping
 `uint32` press counters on each unheld-to-held transition so the sim never misses fast taps.
 
+## MIDI keyboards
+
+Task `input-midi` (design 47). `connectMidi()` asks Chrome for MIDI access (call it from a
+press, never on load) and resolves to `{ inputs, onNote(cb), onInputsChange(cb), close() }`.
+Notes arrive as `{ note, velocity, on, channel, at }`; keyboards plugged in later are picked
+up. `createMidiParser()` / `parseMidi()` are the pure byte parser. Notes do not go into the
+input snapshot: they are for the page (the echo stones). Workbench: `/wb/input/midi.html`.
+
+## Flight sticks and throttles
+
+Task `input-flight-stick` (design 47). A stick has no standard mapping, so the pad code
+above ignores it. `detectStick(gamepad)` recognises one and gives a profile (which axis is
+roll, pitch, yaw twist and throttle); `stickToActions(gamepad, profile, out)` gives roll,
+pitch, yaw in -1..1 and the throttle as an absolute 0..1 lever. `StickOverride` is what a
+bindings UI stores per device. `InputHandle.setExternalMove(x, y)` is how the page feeds
+the result into the move axes. Workbench: `/wb/input/flight-stick.html`.
+
 ## Not here yet
 
 Touch, the remapping UI, gamepad settings UI and per-pad button glyphs (design 26 and

@@ -1,0 +1,714 @@
+// Threat Model 40 Rule S2 & #4862 coverage suite:
+// 1. Verifies `wrangler.jsonc` configures matching `ratelimits` bindings across prod + `previews`.
+// 2. Asserts every public write route (`/_/obs`, `/_/reports`, `/_/w/*/ops`, `/_/w/*/edits`,
+//    `/_/w/*/echo-stones`, `.../audio`, `.../report`) and `/mcp` read/write tools consult
+//    both a per-identity and a per-IP Rate Limiting binding and fail closed (`429`) when
+//    either binding denies without touching D1/R2.
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
+import type { Env } from '../env.ts';
+import { handleMcp, MCP_WRITE_TOOL_NAMES } from '../mcp/handler.ts';
+import { handleEchoStones } from '../routes/echo-stones.ts';
+import { handleObs } from '../routes/obs.ts';
+import { handleReports } from '../routes/reports.ts';
+import { handleSharedEdits } from '../routes/shared-edits.ts';
+import { handleWorld } from '../routes/world.ts';
+import { batch, crash } from '../test/samples.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const collectorRoot = join(here, '..', '..');
+
+function stripJsonComments(raw: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i] ?? '';
+    const next = raw[i + 1] ?? '';
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+interface WranglerRateLimitEntry {
+  name: string;
+  namespace_id: string;
+  simple: { limit: number; period: number };
+}
+
+interface WranglerConfigShape {
+  ratelimits?: WranglerRateLimitEntry[];
+  previews?: { ratelimits?: WranglerRateLimitEntry[] };
+}
+
+function makeFullSqliteD1(): { db: D1Database; close: () => void } {
+  const sqlite = new DatabaseSync(':memory:');
+  for (const mig of [
+    '2026-12-08-initial.sql',
+    '2026-12-08-resolved-stack.sql',
+    '2026-12-09-shared-world.sql',
+    '2026-12-09-shared-edits.sql',
+    '2026-12-10-echo-stones.sql',
+  ]) {
+    sqlite.exec(readFileSync(join(collectorRoot, 'migrations', mig), 'utf8'));
+  }
+
+  const wrap = (sql: string, params: SQLInputValue[] = []): D1PreparedStatement =>
+    ({
+      bind(...values: unknown[]) {
+        return wrap(sql, values as SQLInputValue[]);
+      },
+      async first<T>() {
+        const row = sqlite.prepare(sql).get(...params) as T | undefined;
+        return row ?? null;
+      },
+      async all<T>() {
+        const results = sqlite.prepare(sql).all(...params) as T[];
+        return { results, success: true, meta: { changes: 0 } };
+      },
+      async run() {
+        const info = sqlite.prepare(sql).run(...params);
+        return {
+          results: [],
+          success: true,
+          meta: {
+            changed_db: Number(info.changes) > 0,
+            changes: Number(info.changes ?? 0),
+            last_row_id: Number(info.lastInsertRowid ?? 0),
+          },
+        };
+      },
+    }) as unknown as D1PreparedStatement;
+
+  const db = {
+    prepare(sql: string) {
+      return wrap(sql);
+    },
+    async batch(stmts: { run: () => Promise<unknown> }[]) {
+      const results = [];
+      for (const s of stmts) results.push(await s.run());
+      return results;
+    },
+  } as unknown as D1Database;
+
+  return { db, close: () => sqlite.close() };
+}
+
+function makeSpyBinding(denyKeySubstring?: string): {
+  binding: RateLimit;
+  calls: string[];
+} {
+  const calls: string[] = [];
+  return {
+    calls,
+    binding: {
+      async limit({ key }) {
+        calls.push(key);
+        if (denyKeySubstring !== undefined && key.includes(denyKeySubstring)) {
+          return { success: false };
+        }
+        return { success: true };
+      },
+    },
+  };
+}
+
+function makeSpyEnv(
+  db: D1Database,
+  opts: {
+    readonly denyWorldId?: string;
+    readonly denyWorldIp?: string;
+    readonly denyTelId?: string;
+    readonly denyTelIp?: string;
+    readonly denyMcpReadId?: string;
+    readonly denyMcpReadIp?: string;
+    readonly envMode?: Env['ENV'];
+  } = {},
+) {
+  const rlWorldId = makeSpyBinding(opts.denyWorldId);
+  const rlWorldIp = makeSpyBinding(opts.denyWorldIp);
+  const rlTelId = makeSpyBinding(opts.denyTelId);
+  const rlTelIp = makeSpyBinding(opts.denyTelIp);
+  const rlMcpReadId = makeSpyBinding(opts.denyMcpReadId);
+  const rlMcpReadIp = makeSpyBinding(opts.denyMcpReadIp);
+
+  const env: Env = {
+    ASSETS: { fetch: async () => new Response('not found', { status: 404 }) },
+    OBS_DB: db,
+    RL_WORLD_WRITE_ID: rlWorldId.binding,
+    RL_WORLD_WRITE_IP: rlWorldIp.binding,
+    RL_TELEMETRY_ID: rlTelId.binding,
+    RL_TELEMETRY_IP: rlTelIp.binding,
+    RL_MCP_READ_ID: rlMcpReadId.binding,
+    RL_MCP_READ_IP: rlMcpReadIp.binding,
+    ISOLATION_MODE: 'enforce',
+    ENV: opts.envMode ?? 'prod',
+    MCP_WRITE_TOKENS: 'test-write-token',
+  };
+
+  return {
+    env,
+    rlWorldId,
+    rlWorldIp,
+    rlTelId,
+    rlTelIp,
+    rlMcpReadId,
+    rlMcpReadIp,
+  };
+}
+
+function makeOgg(): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(new ArrayBuffer(36));
+  out[0] = 0x4f;
+  out[1] = 0x67;
+  out[2] = 0x67;
+  out[3] = 0x53;
+  for (let i = 4; i < out.length; i++) out[i] = (i * 7 + 3) & 0xff;
+  return out;
+}
+
+describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4862)', () => {
+  it('declares matching production and preview ratelimits bindings with valid period/limit and disjoint namespace_ids', () => {
+    const raw = readFileSync(join(collectorRoot, 'wrangler.jsonc'), 'utf8');
+    const parsed = JSON.parse(stripJsonComments(raw)) as WranglerConfigShape;
+    const expectedNames = [
+      'RL_WORLD_WRITE_ID',
+      'RL_WORLD_WRITE_IP',
+      'RL_TELEMETRY_ID',
+      'RL_TELEMETRY_IP',
+      'RL_MCP_READ_ID',
+      'RL_MCP_READ_IP',
+    ];
+
+    const prod = parsed.ratelimits ?? [];
+    const preview = parsed.previews?.ratelimits ?? [];
+    expect(prod.map((r) => r.name)).toEqual(expectedNames);
+    expect(preview.map((r) => r.name)).toEqual(expectedNames);
+
+    const allNamespaceIds = new Set<string>();
+    for (const [idx, p] of prod.entries()) {
+      const pv = preview[idx];
+      expect(pv).toBeDefined();
+      if (!pv) continue;
+      expect(p.simple.limit).toBeGreaterThan(0);
+      expect([10, 60]).toContain(p.simple.period);
+      expect(pv.simple).toEqual(p.simple);
+      expect(p.namespace_id).toMatch(/^[1-9]\d*$/);
+      expect(pv.namespace_id).toMatch(/^[1-9]\d*$/);
+      expect(pv.namespace_id).not.toBe(p.namespace_id);
+      allNamespaceIds.add(p.namespace_id);
+      allNamespaceIds.add(pv.namespace_id);
+    }
+    expect(allNamespaceIds.size).toBe(expectedNames.length * 2);
+  });
+
+  it('consults BOTH per-identity and per-IP bindings on every public write route and enforces 429 when either rejects', async () => {
+    const { db, close } = makeFullSqliteD1();
+    try {
+      // Seed an Echo-Stone first (outside rate-limit spies) for POST .../report target testing.
+      const seedStoneEnv = makeSpyEnv(db).env;
+      const seedRes = await handleEchoStones(
+        new Request('https://arcward.app/_/w/amber-hollow/echo-stones', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
+          body: JSON.stringify({
+            objectId: 's2-target-stone',
+            authorId: 'seed-walker',
+            authorKind: 'human',
+            timbre: 'crystal',
+            cadence: 'welcome',
+            pos: { ts0: 12, s: 60, u: 120, h: 8 },
+            normal: [0, 1, 0],
+            transcript: 'Look spinward.',
+            createdSimS: 10,
+          }),
+        }),
+        seedStoneEnv,
+      );
+      expect(seedRes.status).toBe(201);
+
+      // 1. POST /_/obs
+      {
+        const s = makeSpyEnv(db);
+        const res = await handleObs(
+          new Request('https://arcward.app/_/obs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.10' },
+            body: JSON.stringify(
+              batch([{ k: 'count', n: 'c', th: 'main', t: 1, v: 1 }], 'sess-s2'),
+            ),
+          }),
+          s.env,
+        );
+        expect(res.status).toBe(204);
+        expect(s.rlTelId.calls).toEqual(['obs:id:sess-s2']);
+        expect(s.rlTelIp.calls).toEqual(['obs:ip:ip:203.0.113.10']);
+
+        // Rotated ctx.session from blocked IP returns 429
+        const blockedIp = makeSpyEnv(db, { denyTelIp: 'ip:203.0.113.10' });
+        const bRes = await handleObs(
+          new Request('https://arcward.app/_/obs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.10' },
+            body: JSON.stringify(
+              batch([{ k: 'count', n: 'c', th: 'main', t: 1, v: 1 }], 'rotated-sess'),
+            ),
+          }),
+          blockedIp.env,
+        );
+        expect(bRes.status).toBe(429);
+
+        // Blocked identity returns 429
+        const blockedId = makeSpyEnv(db, { denyTelId: 'obs:id:noisy-sess' });
+        const idRes = await handleObs(
+          new Request('https://arcward.app/_/obs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.11' },
+            body: JSON.stringify(
+              batch([{ k: 'count', n: 'c', th: 'main', t: 1, v: 1 }], 'noisy-sess'),
+            ),
+          }),
+          blockedId.env,
+        );
+        expect(idRes.status).toBe(429);
+      }
+
+      // 2. POST /_/reports
+      {
+        const s = makeSpyEnv(db);
+        const res = await handleReports(
+          new Request('https://arcward.app/_/reports', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/reports+json',
+              'CF-Connecting-IP': '203.0.113.20',
+            },
+            body: JSON.stringify([crash]),
+          }),
+          s.env,
+        );
+        expect(res.status).toBe(204);
+        expect(s.rlTelId.calls).toEqual(['reports:id:ip:203.0.113.20:type:crash']);
+        expect(s.rlTelIp.calls).toEqual(['reports:ip:ip:203.0.113.20']);
+
+        const blockedId = makeSpyEnv(db, { denyTelId: 'reports:id:' });
+        expect(
+          (
+            await handleReports(
+              new Request('https://arcward.app/_/reports', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/reports+json',
+                  'CF-Connecting-IP': '203.0.113.20',
+                },
+                body: JSON.stringify([crash]),
+              }),
+              blockedId.env,
+            )
+          ).status,
+        ).toBe(429);
+
+        const blockedIp = makeSpyEnv(db, { denyTelIp: 'reports:ip:' });
+        expect(
+          (
+            await handleReports(
+              new Request('https://arcward.app/_/reports', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/reports+json',
+                  'CF-Connecting-IP': '203.0.113.20',
+                },
+                body: JSON.stringify([crash]),
+              }),
+              blockedIp.env,
+            )
+          ).status,
+        ).toBe(429);
+      }
+
+      // 3. POST /_/w/:ringKey/ops
+      {
+        const s = makeSpyEnv(db);
+        const makeOpReq = (authorId: string, clientOpId: string) =>
+          new Request('https://arcward.app/_/w/amber-hollow/ops', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.30' },
+            body: JSON.stringify({
+              rs: 3,
+              ru: -1,
+              kind: 'cairn',
+              action: 'place',
+              entityId: `c-${clientOpId}`,
+              clientOpId,
+              authorId,
+              authorKind: 'human',
+              simTimeS: 10,
+              payload: {
+                cairnKind: 'trail',
+                pos: { ts0: 12, s: 32.5, u: -18.25, h: 145 },
+                phrase: {
+                  direction: 'spinward',
+                  subject: 'overlook',
+                  distance: '200m',
+                  glyph: 'arch',
+                },
+              },
+            }),
+          });
+        expect((await handleWorld(makeOpReq('walker-ops', 's2-op-1'), s.env)).status).toBe(201);
+        expect(s.rlWorldId.calls).toEqual(['wops:id:human:walker-ops']);
+        expect(s.rlWorldIp.calls).toEqual(['wops:ip:ip:203.0.113.30']);
+
+        expect(
+          (
+            await handleWorld(
+              makeOpReq('walker-ops-2', 's2-op-2'),
+              makeSpyEnv(db, { denyWorldIp: 'wops:ip:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+        expect(
+          (
+            await handleWorld(
+              makeOpReq('walker-ops', 's2-op-3'),
+              makeSpyEnv(db, { denyWorldId: 'wops:id:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+      }
+
+      // 4. POST /_/w/:ringKey/edits
+      {
+        const s = makeSpyEnv(db);
+        const makeEditReq = (authorId: string, clientOpId: string) =>
+          new Request('https://arcward.app/_/w/amber-hollow/edits', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.40' },
+            body: JSON.stringify({
+              kind: 'dig',
+              action: 'carve',
+              entityId: `d-${clientOpId}`,
+              clientOpId,
+              authorId,
+              authorKind: 'human',
+              simTimeS: 20,
+              payload: { pos: { ts0: 6, s: 48, u: 120, h: 12 }, radiusM: 1.5, strength: 0.7 },
+            }),
+          });
+        expect((await handleSharedEdits(makeEditReq('walker-ed', 's2-ed-1'), s.env)).status).toBe(
+          201,
+        );
+        expect(s.rlWorldId.calls).toEqual(['edits:id:human:walker-ed']);
+        expect(s.rlWorldIp.calls).toEqual(['edits:ip:ip:203.0.113.40']);
+
+        expect(
+          (
+            await handleSharedEdits(
+              makeEditReq('walker-ed-2', 's2-ed-2'),
+              makeSpyEnv(db, { denyWorldIp: 'edits:ip:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+        expect(
+          (
+            await handleSharedEdits(
+              makeEditReq('walker-ed', 's2-ed-3'),
+              makeSpyEnv(db, { denyWorldId: 'edits:id:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+      }
+
+      // 5. POST /_/w/:ringKey/echo-stones
+      {
+        const s = makeSpyEnv(db);
+        const makeStoneReq = (authorId: string, objectId: string) =>
+          new Request('https://arcward.app/_/w/amber-hollow/echo-stones', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.50' },
+            body: JSON.stringify({
+              objectId,
+              authorId,
+              authorKind: 'human',
+              timbre: 'crystal',
+              cadence: 'welcome',
+              pos: { ts0: 15, s: 64, u: 130, h: 8 },
+              normal: [0, 1, 0],
+              transcript: 'Shelter ahead.',
+              createdSimS: 22,
+            }),
+          });
+        expect((await handleEchoStones(makeStoneReq('walker-ec', 's2-ec-1'), s.env)).status).toBe(
+          201,
+        );
+        expect(s.rlWorldId.calls).toEqual(['echo:id:human:walker-ec']);
+        expect(s.rlWorldIp.calls).toEqual(['echo:ip:ip:203.0.113.50']);
+
+        expect(
+          (
+            await handleEchoStones(
+              makeStoneReq('walker-ec-2', 's2-ec-2'),
+              makeSpyEnv(db, { denyWorldIp: 'echo:ip:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+        expect(
+          (
+            await handleEchoStones(
+              makeStoneReq('walker-ec', 's2-ec-3'),
+              makeSpyEnv(db, { denyWorldId: 'echo:id:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+      }
+
+      // 6. PUT /_/w/:ringKey/echo-stones/audio (both identity and IP even when CF-Connecting-IP is present)
+      {
+        const s = makeSpyEnv(db);
+        const makeAudioReq = (authorId: string) =>
+          new Request('https://arcward.app/_/w/amber-hollow/echo-stones/audio', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'audio/ogg',
+              'CF-Connecting-IP': '203.0.113.60',
+              'X-Arcward-Author-Id': authorId,
+            },
+            body: makeOgg(),
+          });
+        expect((await handleEchoStones(makeAudioReq('walker-au'), s.env)).status).toBe(201);
+        expect(s.rlWorldId.calls).toEqual(['echo-audio:id:author:walker-au']);
+        expect(s.rlWorldIp.calls).toEqual(['echo-audio:ip:ip:203.0.113.60']);
+
+        expect(
+          (
+            await handleEchoStones(
+              makeAudioReq('walker-au-2'),
+              makeSpyEnv(db, { denyWorldIp: 'echo-audio:ip:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+        expect(
+          (
+            await handleEchoStones(
+              makeAudioReq('walker-au'),
+              makeSpyEnv(db, { denyWorldId: 'echo-audio:id:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+      }
+
+      // 7. POST /_/w/:ringKey/echo-stones/:objectId/report
+      {
+        const s = makeSpyEnv(db);
+        const makeReportStoneReq = (reporterId: string) =>
+          new Request('https://arcward.app/_/w/amber-hollow/echo-stones/s2-target-stone/report', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.70' },
+            body: JSON.stringify({ reporterId, reason: 'spam' }),
+          });
+        expect((await handleEchoStones(makeReportStoneReq('rep-s2-1'), s.env)).status).toBe(200);
+        expect(s.rlWorldId.calls).toEqual(['echo-report:id:rep-s2-1']);
+        expect(s.rlWorldIp.calls).toEqual(['echo-report:ip:ip:203.0.113.70']);
+
+        // Blocked by identity or IP does NOT increment report_count in D1
+        expect(
+          (
+            await handleEchoStones(
+              makeReportStoneReq('rep-s2-2'),
+              makeSpyEnv(db, { denyWorldIp: 'echo-report:ip:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+        expect(
+          (
+            await handleEchoStones(
+              makeReportStoneReq('rep-s2-3'),
+              makeSpyEnv(db, { denyWorldId: 'echo-report:id:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+        const stoneRow = await db
+          .prepare('SELECT report_count FROM echo_stones WHERE object_id = ?')
+          .bind('s2-target-stone')
+          .first<{ report_count: number }>();
+        expect(stoneRow?.report_count).toBe(1);
+      }
+
+      // 8. All 3 MCP write tools (`place_cairn`, `place_echo_stone`, `submit_shared_edit`)
+      const mcpWritePayloads: Record<string, Record<string, unknown>> = {
+        place_cairn: {
+          ringKey: 'amber-hollow',
+          pos: { ts0: 2, s: 14, u: 2, h: 100 },
+          cairnKind: 'trail',
+          phrase: { direction: 'spinward', subject: 'overlook', distance: '200m', glyph: 'arch' },
+          clientOpId: 'mcp-s2-cairn',
+        },
+        place_echo_stone: {
+          ringKey: 'amber-hollow',
+          pos: { ts0: 3, s: 18, u: 4, h: 100 },
+          timbre: 'crystal',
+          cadence: 'beacon',
+          phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'arch' },
+          clientOpId: 'mcp-s2-echo',
+        },
+        submit_shared_edit: {
+          ringKey: 'amber-hollow',
+          worldPath: '/w/amber-hollow',
+          kind: 'dig',
+          action: 'carve',
+          clientOpId: 'mcp-s2-edit',
+          payload: { pos: { ts0: 8, s: 44, u: 88, h: 12 }, radiusM: 1.5, strength: 0.7 },
+        },
+      };
+      expect(Object.keys(mcpWritePayloads).sort()).toEqual([...MCP_WRITE_TOOL_NAMES].sort());
+
+      for (const toolName of MCP_WRITE_TOOL_NAMES) {
+        const s = makeSpyEnv(db);
+        const agentId = `agent:s2:${toolName}`;
+        const makeMcpReq = (idHeader: string) =>
+          new Request('https://arcward.app/mcp', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: 'Bearer test-write-token',
+              'X-Arcward-Agent-Id': idHeader,
+              'CF-Connecting-IP': '203.0.113.80',
+            },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: { name: toolName, arguments: mcpWritePayloads[toolName] },
+            }),
+          });
+        const okRes = await handleMcp(makeMcpReq(agentId), s.env);
+        expect(okRes.status, toolName).toBe(200);
+        expect(s.rlWorldId.calls).toEqual([`mcp-w:id:${agentId}`]);
+        expect(s.rlWorldIp.calls).toEqual(['mcp-w:ip:ip:203.0.113.80']);
+
+        expect(
+          (
+            await handleMcp(
+              makeMcpReq(`agent:s2:rot-${toolName}`),
+              makeSpyEnv(db, { denyWorldIp: 'mcp-w:ip:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+        expect(
+          (await handleMcp(makeMcpReq(agentId), makeSpyEnv(db, { denyWorldId: 'mcp-w:id:' }).env))
+            .status,
+        ).toBe(429);
+      }
+
+      // 9. MCP read tools + resources/read
+      {
+        const s = makeSpyEnv(db);
+        const readRes = await handleMcp(
+          new Request('https://arcward.app/mcp', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Arcward-Agent-Id': 'agent:s2:reader',
+              'CF-Connecting-IP': '203.0.113.90',
+            },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 2,
+              method: 'tools/call',
+              params: { name: 'list_world_generators', arguments: {} },
+            }),
+          }),
+          s.env,
+        );
+        expect(readRes.status).toBe(200);
+        expect(s.rlMcpReadId.calls).toEqual(['mcp-r:id:agent:s2:reader']);
+        expect(s.rlMcpReadIp.calls).toEqual(['mcp-r:ip:ip:203.0.113.90']);
+
+        const blockedReadIp = await handleMcp(
+          new Request('https://arcward.app/mcp', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'CF-Connecting-IP': '203.0.113.90',
+            },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 3,
+              method: 'resources/read',
+              params: { uri: 'arcward://world/catalog' },
+            }),
+          }),
+          makeSpyEnv(db, { denyMcpReadIp: 'mcp-r:ip:' }).env,
+        );
+        expect(blockedReadIp.status).toBe(429);
+      }
+    } finally {
+      close();
+    }
+  });
+
+  it('guarantees zero D1 writes when bindings reject on /_/obs and /_/reports', async () => {
+    const batchSpy = vi.fn(async () => []);
+    const obsEnv: Env = {
+      ASSETS: { fetch: async () => new Response('') },
+      OBS_DB: { prepare: vi.fn(), batch: batchSpy } as unknown as D1Database,
+      RL_TELEMETRY_ID: {
+        async limit() {
+          return { success: false };
+        },
+      },
+      RL_TELEMETRY_IP: {
+        async limit() {
+          return { success: true };
+        },
+      },
+      ISOLATION_MODE: 'enforce',
+      ENV: 'prod',
+    };
+    const obsRes = await handleObs(
+      new Request('https://arcward.app/_/obs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.99' },
+        body: JSON.stringify(batch([{ k: 'count', n: 'c', th: 'main', t: 1, v: 1 }], 's')),
+      }),
+      obsEnv,
+    );
+    expect(obsRes.status).toBe(429);
+    expect(batchSpy).not.toHaveBeenCalled();
+
+    const repRes = await handleReports(
+      new Request('https://arcward.app/_/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/reports+json', 'CF-Connecting-IP': '203.0.113.99' },
+        body: JSON.stringify([crash]),
+      }),
+      obsEnv,
+    );
+    expect(repRes.status).toBe(429);
+    expect(batchSpy).not.toHaveBeenCalled();
+  });
+});

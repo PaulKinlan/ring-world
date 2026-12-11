@@ -2,6 +2,7 @@
 // Completely hidden when `api.setCraftTier` is omitted so default pages stay unchanged.
 import type { CraftTier } from '@arcward/core';
 import { collapsibleHeader, h, setAttr, setText } from '../../dom.ts';
+import { wireRadioGroup } from '../../radiogroup.ts';
 import type { Panel, UiState } from '../../types.ts';
 import {
   CRAFT_TIER_OPTIONS,
@@ -115,7 +116,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-craft,
     border-color: ButtonText;
   }
   .aw-p-craft button[aria-pressed="true"],
-  .aw-p-craft button[aria-pressed="true"]:hover:not(:disabled) {
+  .aw-p-craft button[aria-pressed="true"]:hover:not(:disabled),
+  .aw-p-craft button[aria-checked="true"],
+  .aw-p-craft button[aria-checked="true"]:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
@@ -160,16 +163,17 @@ const panel: Panel = {
     let destroyed = false;
     const styleEl = h('style', {}, CSS);
     const tierButtons = new Map<CraftTier, HTMLButtonElement>();
+    const tierBtnList: HTMLButtonElement[] = [];
     const tierRow = h(
       'div',
-      { class: 'aw-craft-tiers', role: 'group', 'aria-label': 'Craft tier' },
+      { class: 'aw-craft-tiers', 'aria-label': 'Craft tier' },
       ...CRAFT_TIER_OPTIONS.map((opt) => {
         const btn = h(
           'button',
           {
             type: 'button',
             'data-craft-tier': opt.id,
-            'aria-pressed': 'false',
+            'data-aw-kind': 'choice',
             title: `${opt.label} (G cycles tiers)`,
           },
           opt.label,
@@ -192,9 +196,11 @@ const panel: Panel = {
           toast(`Craft: ${opt.label}`);
         });
         tierButtons.set(opt.id, btn);
+        tierBtnList.push(btn);
         return btn;
       }),
     );
+    const tierGroup = wireRadioGroup(tierRow, { buttons: tierBtnList, label: 'Craft tier' });
 
     const flyWarn = h(
       'div',
@@ -309,9 +315,7 @@ const panel: Panel = {
         const craft = rawCraft
           ? { ...base, ...rawCraft, tier: base.tier, reducedMotion: ownReduced }
           : base;
-        for (const [id, btn] of tierButtons) {
-          setAttr(btn, 'aria-pressed', String(craft.tier === id));
-        }
+        tierGroup.sync(tierButtons.get(craft.tier) ?? null);
 
         const speedStr = formatCraftSpeed(craft);
         const altStr = formatCraftAltitude(craft);
@@ -345,6 +349,7 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        tierGroup.destroy();
         tierButtons.clear();
         el.replaceChildren?.();
       },
