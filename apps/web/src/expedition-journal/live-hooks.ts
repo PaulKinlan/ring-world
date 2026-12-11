@@ -361,7 +361,7 @@ export function parseJournalLiveEvent(
       readOwnString(rec, 'landmark') ??
       readOwnString(rec, 'target') ??
       readOwnString(rec, 'phase') ??
-      'Ringworld Orbital View';
+      'Open Ring Orbital View';
     const landmarkLabel = formatSlug(landmark);
     return {
       action: 'log',
