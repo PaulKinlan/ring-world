@@ -33,7 +33,7 @@ import {
   readLimitedBytes,
   TooLarge,
 } from '../lib/body.ts';
-import { clientIpRateKey, extractClientIp } from '../lib/rate-limit.ts';
+import { checkDualRateLimit, clientIpRateKey, hourlyQuota } from '../lib/rate-limit.ts';
 import { WORLD_ENDPOINT_PREFIX } from './world.ts';
 import type { WorldAuthorKind } from './world-validate.ts';
 
@@ -46,8 +46,13 @@ const IMMUTABLE_AUDIO_CACHE = 'public, max-age=31536000, immutable';
 const defaultPlaceLimiter = new HourlyEchoRateLimiter();
 const defaultPlaceIpLimiter = new HourlyEchoRateLimiter(48, 48);
 
-/** Isolate-scoped hourly Echo-Stone audio upload quota (`12/hr` human, `4/hr` agent). */
+/** Isolate-scoped hourly Echo-Stone audio upload quota (`12/hr` human, `4/hr` agent) + IP cap (`48/hr`). */
 const defaultAudioLimiter = new HourlyEchoRateLimiter();
+const defaultAudioIpLimiter = new HourlyEchoRateLimiter(48, 48);
+
+/** Isolate-scoped hourly Echo-Stone moderation report quota (`24/hr` human, `8/hr` agent) + IP cap (`48/hr`). */
+const defaultReportLimiter = new HourlyEchoRateLimiter(24, 8);
+const defaultReportIpLimiter = new HourlyEchoRateLimiter(48, 48);
 
 /** Default 35 m protected spawn anchor at ring origin `(ts0: 0, s: 0, u: 0)`. */
 export const DEFAULT_ECHO_SPAWN_ZONE: ProtectedZoneAnchor = Object.freeze({
@@ -69,6 +74,9 @@ export interface EchoStonesHandlerOptions {
   readonly limiter?: HourlyEchoRateLimiter;
   readonly ipLimiter?: HourlyEchoRateLimiter;
   readonly audioLimiter?: HourlyEchoRateLimiter;
+  readonly audioIpLimiter?: HourlyEchoRateLimiter;
+  readonly reportLimiter?: HourlyEchoRateLimiter;
+  readonly reportIpLimiter?: HourlyEchoRateLimiter;
   readonly now?: () => number;
 }
 
@@ -124,16 +132,16 @@ export function isEchoStonesPath(pathname: string): boolean {
   return segs.length >= 2 && segs[0] !== '' && segs[1] === 'echo-stones';
 }
 
-function resolveAudioUploaderKey(request: Request): { id: string; kind: WorldAuthorKind } {
+function resolveAudioUploader(
+  request: Request,
+  ipKey: string,
+): { id: string; kind: WorldAuthorKind } {
   const headerAuthor = parseAuthorId(request.headers.get('X-Arcward-Author-Id'));
   const rawKind = (request.headers.get('X-Arcward-Author-Kind') ?? '').trim().toLowerCase();
   const kind: WorldAuthorKind =
     rawKind === 'agent' || headerAuthor?.startsWith('agent:') ? 'agent' : 'human';
-  // Prefer verified edge IP (`CF-Connecting-IP`) over caller-supplied author headers so rotating headers cannot bypass quotas.
-  const clientIp = extractClientIp(request);
-  if (clientIp) return { id: `ip:${clientIp}`, kind };
-  if (headerAuthor) return { id: headerAuthor, kind };
-  return { id: 'ip:anonymous', kind };
+  if (headerAuthor) return { id: `author:${headerAuthor}`, kind };
+  return { id: `anon:${ipKey}`, kind };
 }
 
 async function handleAudioPut(
@@ -171,15 +179,24 @@ async function handleAudioPut(
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
   }
 
-  const limiter = opts.audioLimiter ?? defaultAudioLimiter;
+  const idLimiter = opts.audioLimiter ?? defaultAudioLimiter;
+  const ipLimiter = opts.audioIpLimiter ?? defaultAudioIpLimiter;
   const nowMs = Math.floor((opts.now ?? Date.now)());
-  const uploader = resolveAudioUploaderKey(request);
-  if (!limiter.allow(uploader.id, uploader.kind, nowMs)) {
+  const ipKey = clientIpRateKey(request);
+  const uploader = resolveAudioUploader(request, ipKey);
+  const rl = await checkDualRateLimit({
+    identityMemory: hourlyQuota(idLimiter, uploader.id, uploader.kind, nowMs),
+    ipMemory: hourlyQuota(ipLimiter, ipKey, uploader.kind, nowMs),
+    identityBinding: { binding: env.RL_WORLD_WRITE_ID, key: `echo-audio:id:${uploader.id}` },
+    ipBinding: { binding: env.RL_WORLD_WRITE_IP, key: `echo-audio:ip:${ipKey}` },
+  });
+  if (!rl.allowed) {
+    const usedLimiter = rl.scope === 'ip' ? ipLimiter : idLimiter;
     return noStoreJson(
       {
         ok: false,
         code: 'rate_limited',
-        error: `hourly audio upload limit (${limiter.limitFor(uploader.kind)}/hr) exceeded`,
+        error: `hourly audio upload limit (${usedLimiter.limitFor(uploader.kind)}/hr) exceeded`,
       },
       429,
     );
@@ -278,6 +295,8 @@ async function handleStonePost(
       protectedZones,
       limiter,
       ipLimiter,
+      identityBinding: env.RL_WORLD_WRITE_ID,
+      ipBinding: env.RL_WORLD_WRITE_IP,
       ipKey: clientIpRateKey(request),
       ...(opts.now ? { now: opts.now } : {}),
     });
@@ -394,13 +413,14 @@ async function handleReportPost(
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'body is not JSON' }, 400);
   }
 
-  const result = await reportEchoStone(
-    worldDb(env),
-    ringKey,
-    objectId,
-    raw,
-    opts.now ? { now: opts.now } : {},
-  );
+  const result = await reportEchoStone(worldDb(env), ringKey, objectId, raw, {
+    limiter: opts.reportLimiter ?? defaultReportLimiter,
+    ipLimiter: opts.reportIpLimiter ?? defaultReportIpLimiter,
+    identityBinding: env.RL_WORLD_WRITE_ID,
+    ipBinding: env.RL_WORLD_WRITE_IP,
+    ipKey: clientIpRateKey(request),
+    ...(opts.now ? { now: opts.now } : {}),
+  });
   if (!result.ok) {
     return noStoreJson({ ok: false, code: result.code, error: result.error }, result.status);
   }

@@ -1,6 +1,7 @@
 // Walk or fly (sim `setMode`), inline altitude/speed/sector chip (#250), fly speed presets
 // with /10 and 10x steppers, and debug transport hops (#327).
 import { h, setAttr, setText } from '../../dom.ts';
+import { type RadioGroupHandle, wireRadioGroup } from '../../radiogroup.ts';
 import type { DebugHopKind, Panel, UiState } from '../../types.ts';
 import {
   clampFlySpeedLog10,
@@ -80,7 +81,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode,
     color: ButtonText;
   }
   .aw-p-mode button[aria-pressed="true"],
-  .aw-p-mode button[aria-pressed="true"]:hover:not(:disabled) {
+  .aw-p-mode button[aria-pressed="true"]:hover:not(:disabled),
+  .aw-p-mode button[aria-checked="true"],
+  .aw-p-mode button[aria-checked="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
@@ -218,11 +221,7 @@ const panel: Panel = {
     };
     let prevMode = state.mode;
     const buttons = MODES.map((m) => {
-      const b = h(
-        'button',
-        { type: 'button', 'aria-pressed': 'false', 'data-aw-kind': 'choice' },
-        LABELS[m],
-      );
+      const b = h('button', { type: 'button', 'data-aw-kind': 'choice' }, LABELS[m]);
       b.addEventListener('click', (e) => {
         if (destroyed) return;
         // Release focus on pointer click so Space ascends instead of re-activating the button
@@ -240,6 +239,8 @@ const panel: Panel = {
       });
       return b;
     });
+    const modeRadioRow = h('div', { class: 'aw-radio-row' }, ...buttons);
+    const modeGroup = wireRadioGroup(modeRadioRow, { buttons, label: 'Movement mode' });
     const readout = h('span', {
       class: 'aw-mode-readout',
       'data-role': 'mode-readout',
@@ -248,7 +249,7 @@ const panel: Panel = {
       title: 'Live flight speed, elevation, and sector',
     });
     el.append(
-      h('div', { class: 'aw-row', role: 'group', 'aria-label': 'Movement' }, ...buttons, readout),
+      h('div', { class: 'aw-row', role: 'group', 'aria-label': 'Movement' }, modeRadioRow, readout),
     );
 
     let flyTools: HTMLElement | null = null;
@@ -257,6 +258,7 @@ const panel: Panel = {
         ? clampFlySpeedLog10(state.flySpeedLog10)
         : null;
     const speedButtons: { preset: SpeedPreset; btn: HTMLButtonElement }[] = [];
+    let speedGroup: RadioGroupHandle<HTMLButtonElement> | null = null;
 
     const syncReadout = (): void => {
       const rawSector = own(state?.address, 'sector');
@@ -274,9 +276,9 @@ const panel: Panel = {
     };
 
     const syncSpeedButtons = (): void => {
-      for (const entry of speedButtons) {
-        setAttr(entry.btn, 'aria-pressed', String(selectedSpeedLog10 === entry.preset.log10));
-      }
+      const active =
+        speedButtons.find((entry) => selectedSpeedLog10 === entry.preset.log10)?.btn ?? null;
+      speedGroup?.sync(active);
     };
 
     const setFlySpeed = api.setFlySpeedLog10;
@@ -333,7 +335,6 @@ const panel: Panel = {
                 'button',
                 {
                   type: 'button',
-                  'aria-pressed': 'false',
                   'data-aw-kind': 'choice',
                   'data-speed-log10': String(preset.log10),
                   title: 'Set fly speed (or scroll / press [ and ]; hold Shift for 10x)',
@@ -358,6 +359,14 @@ const panel: Panel = {
               return btn;
             })
           : [];
+        const speedChipsGroup =
+          presetChips.length > 0 ? h('div', { class: 'aw-fly-chips' }, ...presetChips) : null;
+        if (speedChipsGroup) {
+          speedGroup = wireRadioGroup(speedChipsGroup, {
+            buttons: presetChips,
+            label: 'Fly speed presets',
+          });
+        }
         rows.push(
           h(
             'div',
@@ -367,7 +376,7 @@ const panel: Panel = {
               'div',
               { class: 'aw-fly-chips', role: 'group', 'aria-label': 'Fly speed' },
               makeStepButton(-1),
-              ...presetChips,
+              ...(speedChipsGroup ? [speedChipsGroup] : []),
               makeStepButton(1),
             ),
           ),
@@ -505,10 +514,8 @@ const panel: Panel = {
         if (all || changed.has('mode')) {
           if (mode === 'fly' && prevMode === 'walk') safeToast(FLY_MODE_TOAST);
           prevMode = mode;
-          MODES.forEach((m, i) => {
-            const btn = buttons[i];
-            if (btn) setAttr(btn, 'aria-pressed', String(mode === m));
-          });
+          const activeIdx = MODES.indexOf(mode);
+          modeGroup.sync(activeIdx >= 0 ? (buttons[activeIdx] ?? null) : null);
           if (flyTools) flyTools.hidden = mode !== 'fly';
         }
         if (all || changed.has('flySpeedLog10')) {
@@ -526,6 +533,8 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        modeGroup.destroy();
+        speedGroup?.destroy();
         if (hasSpeedControls && win) {
           try {
             win.removeEventListener('wheel', onWheel);

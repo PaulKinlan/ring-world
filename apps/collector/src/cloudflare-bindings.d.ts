@@ -50,6 +50,19 @@ interface AnalyticsEngineDataset {
   writeDataPoint(event?: AnalyticsEngineDataPoint): void;
 }
 
+interface RateLimitOptions {
+  readonly key: string;
+  readonly delta?: number;
+}
+
+interface RateLimitOutcome {
+  readonly success: boolean;
+}
+
+interface RateLimit {
+  limit(options: RateLimitOptions): Promise<RateLimitOutcome>;
+}
+
 interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
   passThroughOnException(): void;

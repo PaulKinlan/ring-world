@@ -4,6 +4,11 @@
 // and `ring-minimap`), collision-free `Alt+Shift+4` (`Digit4`), capture-phase `Escape`,
 // localStorage persistence, live AudioDirector & a11y-settings sync, and full idempotent `stop()`.
 import type { App } from '../app.ts';
+import {
+  AUDIO_MUTE_CHANGE_EVENT,
+  publishAudioMutePreference,
+  readStoredAudioMuted,
+} from '../audio/a11y-bridge.ts';
 import { isCleanViewActive } from '../keyboard-guards.ts';
 import {
   A11Y_SETTINGS_CHANGE_EVENT_NAME,
@@ -594,6 +599,7 @@ export function attachSoundMixer(
   let expanded = false;
   let syncingDirector = false;
   let emittingA11y = false;
+  let emittingMute = false;
   let lastPose: SoundMixerPoseLike | null = (() => {
     try {
       return app.readLiveView?.()?.pos ?? app.readCurrentView?.()?.pos ?? null;
@@ -601,7 +607,13 @@ export function attachSoundMixer(
       return null;
     }
   })();
-  let state: SoundMixerState = loadSoundMixerState(storage);
+  let state: SoundMixerState = (() => {
+    const loaded = loadSoundMixerState(storage);
+    const canonicalMuted = readStoredAudioMuted(storage);
+    return canonicalMuted && !loaded.muted
+      ? normalizeSoundMixerState({ ...loaded, muted: true })
+      : loaded;
+  })();
   let habitatStatus: SoundMixerHabitatStatus = classifySoundMixerHabitatStatus(app.spec, lastPose);
   let env: AcousticEnvironmentBadge = classifyAcousticEnvironment(app.spec, lastPose);
   let generatorSoundscape: SoundMixerGeneratorSoundscape = resolveSoundMixerGeneratorSoundscape(
@@ -751,12 +763,24 @@ export function attachSoundMixer(
     }
   };
 
-  const commitState = (next: SoundMixerState, syncA11yMono = false): SoundMixerState => {
+  const commitState = (
+    next: SoundMixerState,
+    syncA11yMono = false,
+    broadcastMute = true,
+  ): SoundMixerState => {
     if (stopped) return state;
     const prevMuted = state.muted;
     state = normalizeSoundMixerState(next);
     saveSoundMixerState(storage, state);
     applyToDirector(prevMuted !== state.muted);
+    if (broadcastMute && prevMuted !== state.muted) {
+      emittingMute = true;
+      try {
+        publishAudioMutePreference(state.muted, { doc, storage });
+      } finally {
+        emittingMute = false;
+      }
+    }
     if (syncA11yMono) {
       emittingA11y = true;
       try {
@@ -1120,6 +1144,18 @@ export function attachSoundMixer(
     win.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings, { passive: true });
   }
 
+  const onGlobalMuteChange = (ev: Event): void => {
+    if (stopped || emittingMute) return;
+    const detail = (ev as CustomEvent<{ muted?: unknown }> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (!Object.hasOwn(detail, 'muted') || typeof detail.muted !== 'boolean') return;
+    if (detail.muted === state.muted) return;
+    state = normalizeSoundMixerState({ ...state, muted: detail.muted });
+    saveSoundMixerState(storage, state);
+    render();
+  };
+  doc?.addEventListener?.(AUDIO_MUTE_CHANGE_EVENT, onGlobalMuteChange, { passive: true });
+
   const seenStatusEvents = new WeakSet<Event>();
   const onDirectorStatus = (ev: Event): void => {
     if (stopped || seenStatusEvents.has(ev)) return;
@@ -1129,7 +1165,18 @@ export function attachSoundMixer(
       lastDirectorStatus = detail;
     }
     if (syncingDirector) return;
-    applyToDirector(true);
+    if (
+      detail &&
+      typeof detail === 'object' &&
+      !Array.isArray(detail) &&
+      Object.hasOwn(detail, 'muted') &&
+      typeof detail.muted === 'boolean' &&
+      detail.muted !== state.muted
+    ) {
+      state = normalizeSoundMixerState({ ...state, muted: detail.muted });
+      saveSoundMixerState(storage, state);
+    }
+    applyToDirector(false);
     render();
   };
   doc?.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus, { passive: true });
@@ -1243,6 +1290,7 @@ export function attachSoundMixer(
       safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings));
       safeCall(() => win?.removeEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings));
       safeCall(() => win?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings));
+      safeCall(() => doc?.removeEventListener?.(AUDIO_MUTE_CHANGE_EVENT, onGlobalMuteChange));
       safeCall(() =>
         doc?.removeEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus),
       );
