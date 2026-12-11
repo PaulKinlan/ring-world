@@ -1217,6 +1217,75 @@ describe('linkWorldgen', () => {
     expect(uploads[4]).toBe(baseBand);
   });
 
+  it('lazily imports overview-plants/tinter.ts only when enabled and respects off-toggle before resolve (#4765)', async () => {
+    const smallSpec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    const uploads: OverviewData[] = [];
+
+    link.onInit?.(init(1));
+    link.onRing?.(smallSpec);
+    link.onPasses?.([sky(uploads)], smallSpec);
+
+    const overviewJob = f.sent.find((s) => s.job.kind === 'genOverview');
+    expect(overviewJob).toBeDefined();
+    if (overviewJob?.job.kind !== 'genOverview') throw new Error('unreachable');
+    const baseResult = band(overviewJob.job);
+    if (baseResult.kind !== 'overview') throw new Error('unreachable');
+    const baseBand = baseResult.data;
+    baseBand.heights.fill(120);
+    for (let i = 0; i < baseBand.albedo.length; i += 4) {
+      baseBand.albedo[i] = 110;
+      baseBand.albedo[i + 1] = 95;
+      baseBand.albedo[i + 2] = 75;
+      baseBand.albedo[i + 3] = 0;
+    }
+    const baseSnapshot = baseBand.albedo.slice();
+
+    overviewJob.resolve(baseResult);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploads).toEqual([baseBand]);
+
+    // Enabling triggers lazy dynamic import of `overview-plants/tinter.ts` and upgrades baseBand.
+    link.setOverviewPlantsEnabled(true);
+    await vi.waitFor(() => {
+      expect(uploads.length).toBeGreaterThanOrEqual(2);
+    });
+    const tinted = uploads.at(-1);
+    expect(tinted).toBeDefined();
+    expect(tinted).not.toBe(baseBand);
+    expect(baseBand.albedo).toEqual(baseSnapshot);
+
+    // Toggling back off cancels any subsequent tint uploads cleanly.
+    link.setOverviewPlantsEnabled(false);
+    expect(uploads.at(-1)).toBe(baseBand);
+
+    // Mid-load disable on a fresh link prevents lazy tinter arrival from overwriting baseBand.
+    const f2 = fakePool();
+    const link2 = linkWorldgen({ makePool: () => f2.pool });
+    const uploads2: OverviewData[] = [];
+    link2.onInit?.(init(1));
+    link2.onRing?.(smallSpec);
+    link2.onPasses?.([sky(uploads2)], smallSpec);
+    const job2 = f2.sent.find((s) => s.job.kind === 'genOverview');
+    if (job2?.job.kind !== 'genOverview') throw new Error('unreachable');
+    const base2 = band(job2.job);
+    if (base2.kind !== 'overview') throw new Error('unreachable');
+    job2.resolve(base2);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploads2).toEqual([base2.data]);
+
+    link2.setOverviewPlantsEnabled(true);
+    link2.setOverviewPlantsEnabled(false);
+    await vi.dynamicImportSettled();
+    // Only pristine base bands (never tinted) were uploaded after mid-load disable.
+    expect(uploads2).toHaveLength(2);
+    expect(uploads2[0]).toBe(base2.data);
+    expect(uploads2[1]).toBe(base2.data);
+  });
+
   it('keeps craft look-ahead inert when ?flags=craft is off, and shifts focus + routes wet prefetch when enabled (#1101)', async () => {
     const smallSpec = ringSpecFromName('amber-hollow', presets.small).spec;
     const baseCol = overviewStartColumn(smallSpec, 0);

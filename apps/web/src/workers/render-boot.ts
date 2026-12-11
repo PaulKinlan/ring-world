@@ -6,7 +6,7 @@ import { absS, type WorkerScope } from '@arcward/core';
 import { type RenderWorker, startRenderWorker } from '@arcward/render';
 import { attachCraftLookaheadRenderBridge } from '../craft/lookahead.ts';
 import { linkWorldgen } from '../integration/worldgen-link.ts';
-import { attachOverviewPlantsRenderBridge } from '../overview-plants/tinter.ts';
+import { attachOverviewPlantsRenderBridge } from '../overview-plants/bridge.ts';
 import { composeLazyRenderWorkerBridges } from './render-bridges-lazy.ts';
 
 export function bootRenderWorker(
