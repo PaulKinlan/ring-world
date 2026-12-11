@@ -13,7 +13,6 @@ import {
   showsBuildPreview,
 } from './aim.ts';
 import { attachBuildingBridge, snapBuildingPos } from './boot.ts';
-import type { BuildingRenderSender } from './render-bridge.ts';
 import {
   BUILDING_GRID_M,
   BUILDING_MAX_PARTS,
