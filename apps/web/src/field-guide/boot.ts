@@ -4,6 +4,10 @@
 // capture-phase `Escape`, cross-tab `localStorage` sync, and full idempotent `stop()`.
 import { floorMod, type RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
+import {
+  attachFieldGuideAiTranslate,
+  type ChromeCapsTriggerHandle,
+} from '../chrome-caps/ui-triggers.ts';
 import { tAt } from '../world.ts';
 import {
   buildFieldGuideNoteText,
@@ -305,6 +309,46 @@ export const FIELD_GUIDE_CSS = `
   align-items: center;
   margin-bottom: 10px;
 }
+.aw-fg-select {
+  min-height: 28px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(176, 222, 255, 0.4);
+  background: #132033;
+  color: #e2f1ff;
+  font: inherit;
+  font-size: 12px;
+}
+.aw-fg-select:focus-visible {
+  outline: 2px solid #93d5ff;
+  outline-offset: 2px;
+}
+.aw-fg-translation {
+  margin-bottom: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  background: rgba(15, 36, 56, 0.88);
+  color: #f4f9ff;
+}
+.aw-fg-translation[hidden] {
+  display: none;
+}
+.aw-fg-translation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.aw-fg-translation-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #e2f1ff;
+}
 .aw-fg-badge {
   display: inline-flex;
   align-items: center;
@@ -420,7 +464,8 @@ export const FIELD_GUIDE_CSS = `
   .aw-fg-dialog,
   .aw-fg-card,
   .aw-fg-kv,
-  .aw-fg-ms {
+  .aw-fg-ms,
+  .aw-fg-translation {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
@@ -479,7 +524,8 @@ export const FIELD_GUIDE_CSS = `
     border-color: GrayText;
     opacity: 1;
   }
-  .aw-fg-search {
+  .aw-fg-search,
+  .aw-fg-select {
     forced-color-adjust: auto;
     background: Field;
     color: FieldText;
@@ -500,7 +546,8 @@ export const FIELD_GUIDE_CSS = `
   .aw-fg-btn:focus-visible,
   .aw-fg-copy-btn:focus-visible,
   .aw-fg-tab:focus-visible,
-  .aw-fg-search:focus-visible {
+  .aw-fg-search:focus-visible,
+  .aw-fg-select:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
@@ -661,6 +708,7 @@ export function attachFieldGuide(
   let stormSeverity = 'calm';
   let timer: ReturnType<typeof setInterval> | undefined;
   let releaseStyle: (() => void) | null = null;
+  let aiTranslateHandle: ChromeCapsTriggerHandle | null = null;
   let discovered: FieldGuideMilestoneId[] = loadDiscoveredMilestones(storage);
   let liveDiscoveries: FieldGuideLiveHighlight[] = [];
   const seenLiveEvents = new WeakSet<Event>();
@@ -1472,6 +1520,18 @@ export function attachFieldGuide(
     dialogEl.appendChild(biomesPanel);
     dialogEl.appendChild(habitatPanel);
 
+    aiTranslateHandle = attachFieldGuideAiTranslate({
+      doc,
+      win,
+      actionsHost: headActions,
+      cardParent: dialogEl,
+      insertBeforeEl: banner,
+      getNoteText: getFieldNoteText,
+      onStatus: (msg) => {
+        if (!stopped && copyStatusEl) copyStatusEl.textContent = msg;
+      },
+    });
+
     const parent = doc.body ?? doc.documentElement;
     parent?.appendChild(hostEl);
     parent?.appendChild(dialogEl);
@@ -1599,6 +1659,8 @@ export function attachFieldGuide(
       safeCall(() => {
         if (dialogEl?.open && typeof dialogEl.close === 'function') dialogEl.close();
       });
+      safeCall(() => aiTranslateHandle?.dispose());
+      aiTranslateHandle = null;
       safeCall(() => dialogEl?.remove?.());
       safeCall(() => hostEl?.remove?.());
       dialogEl = null;
