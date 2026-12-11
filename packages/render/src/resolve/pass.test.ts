@@ -973,7 +973,9 @@ describe('frame hooks', () => {
     expect(RESOLVE_F16_WGSL).toContain('alias hvec3 = vec3<f16>;');
     expect(RESOLVE_F16_WGSL).not.toContain('alias hf = f32;');
     expect(RESOLVE_COMPUTE_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
-    expect(RESOLVE_WGSL).toContain('(c >= vec3<f32>(0.0)) & (c <= vec3<f32>(MAX_RADIANCE))');
+    expect(RESOLVE_WGSL).toContain(
+      'min(select(vec3<f32>(0.0), c, c >= vec3<f32>(0.0)), vec3<f32>(MAX_RADIANCE))',
+    );
     expect(RESOLVE_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
     expect(RESOLVE_WGSL).toContain('select(0.0, clamp(h.a, 0.0, 1.0), h.a >= 0.0 && h.a <= 1.0)');
 

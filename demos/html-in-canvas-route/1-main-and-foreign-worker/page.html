@@ -1,0 +1,81 @@
+<!doctype html><html><body>
+<canvas id="c" width="512" height="384" content="drawable" layoutsubtree>
+  <div id="el" drawable style="width:512px;height:384px;background:#123;color:#fff;font:24px sans-serif">
+    <h1>Departures</h1><p id="t">0</p><button id="b">Go</button></div>
+</canvas>
+<script type="module">
+const R = window.R = { log: [] };
+const c = document.getElementById('c'), el = document.getElementById('el');
+const has = (o, k) => { try { return k in o; } catch { return false; } };
+R.features = {
+  requestPaint: typeof c.requestPaint, onpaint: has(c,'onpaint'),
+  captureElementImage: typeof c.captureElementImage,
+  updateElementGeometry: typeof c.updateElementGeometry,
+  getElementTransform: typeof c.getElementTransform,
+  ElementImage: typeof globalThis.ElementImage,
+  CanvasPaintEvent: typeof globalThis.CanvasPaintEvent,
+  ctx2d_drawElementImage: typeof CanvasRenderingContext2D.prototype.drawElementImage,
+  ctx2d_drawElement: typeof CanvasRenderingContext2D.prototype.drawElement,
+  gl_texElementSubImage2D: typeof WebGL2RenderingContext.prototype.texElementSubImage2D,
+  gl_texElementImage2D: typeof WebGL2RenderingContext.prototype.texElementImage2D,
+  gpu_drawElementImageToTexture: typeof globalThis.GPUQueue?.prototype.drawElementImageToTexture,
+  gpu_copyElementImageToTexture: typeof globalThis.GPUQueue?.prototype.copyElementImageToTexture,
+  offscreen_drawElementImage: typeof OffscreenCanvasRenderingContext2D.prototype.drawElementImage,
+};
+async function main() {
+  // main-thread WebGPU route
+  const adapter = await navigator.gpu?.requestAdapter();
+  if (!adapter) { R.log.push('no adapter'); R.done = true; return; }
+  const device = await adapter.requestDevice();
+  const gctx = c.getContext('webgpu'); // canvas's own context, needed for paint event?
+  gctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+  const tex = device.createTexture({ size: [512,384], format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC });
+  const times = [], capTimes = [];
+  let paints = 0, frame = 0;
+  const worker = new Worker('worker.js', { type: 'module' });
+  const wres = new Promise(r => worker.onmessage = e => r(e.data));
+  let sentToWorker = false;
+  c.onpaint = (ev) => {
+    paints++;
+    try {
+      const t0 = performance.now();
+      device.queue.drawElementImageToTexture({ source: el }, { texture: tex, size: { width: 512, height: 384 } });
+      times.push(performance.now() - t0);
+    } catch (e) { R.log.push('main draw: ' + e.message); }
+    if (!sentToWorker && typeof c.captureElementImage === 'function') {
+      try {
+        const t0 = performance.now();
+        const img = c.captureElementImage(el);
+        capTimes.push(performance.now() - t0);
+        R.elementImage = { type: Object.prototype.toString.call(img), w: img?.width, h: img?.height };
+        worker.postMessage({ img }, [img]);
+        sentToWorker = true;
+      } catch (e) { R.log.push('capture/transfer: ' + e.message); sentToWorker = true; worker.postMessage({ img: null }); }
+    }
+  };
+  const tick = () => {
+    document.getElementById('t').textContent = String(frame++);
+    c.requestPaint?.();
+    if (frame < 120) requestAnimationFrame(tick);
+    else finish();
+  };
+  requestAnimationFrame(tick);
+  async function finish() {
+    await device.queue.onSubmittedWorkDone();
+    // read back a pixel
+    const buf = device.createBuffer({ size: 256*1, usage: GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ });
+    const enc = device.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: tex, origin: [10, 10] }, { buffer: buf, bytesPerRow: 256 }, [1,1]);
+    device.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    R.pixel = Array.from(new Uint8Array(buf.getMappedRange()).slice(0,4));
+    const s = times.slice(5).sort((a,b)=>a-b);
+    R.main = { paints, n: times.length, median: s[s.length>>1], p95: s[Math.floor(s.length*0.95)], max: s.at(-1) };
+    R.capture = capTimes;
+    R.worker = await Promise.race([wres, new Promise(r => setTimeout(() => r('worker timeout'), 5000))]);
+    R.done = true;
+  }
+}
+main().catch(e => { R.log.push('fatal: ' + e.message); R.done = true; });
+</script></body></html>

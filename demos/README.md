@@ -18,6 +18,8 @@
   envelopes compared across ring classes (`#2329`).
 - [`terminator-weather-lab`](terminator-weather-lab/README.md): a small WebAssembly kernel for
   temperature drop and storm shear at the shadow-square terminator, checked against TypeScript.
+- [`html-in-canvas-route`](html-in-canvas-route/README.md): which HTML-in-canvas route reaches
+  the render worker's GPU device and what it costs (W4, #4897).
 - [`wasm-and-audio-lab`](wasm-and-audio-lab/README.md): every WebAssembly kernel against its
   size budget and TypeScript parity, plus generated sound with no audio files.
 
