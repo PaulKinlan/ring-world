@@ -196,7 +196,6 @@ export class FogBowPass implements RenderPass {
           fragment: {
             module,
             entryPoint: 'fs',
-            constants: { FB_HW_DEPTH: 0 },
             targets,
           },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
@@ -208,7 +207,6 @@ export class FogBowPass implements RenderPass {
           fragment: {
             module,
             entryPoint: 'fs',
-            constants: { FB_HW_DEPTH: 1 },
             targets,
           },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
