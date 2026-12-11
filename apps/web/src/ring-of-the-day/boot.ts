@@ -8,6 +8,7 @@ import type { RingKey } from '@arcward/core';
 import { CLASS_ATMOSPHERE_FLAG, ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import type { AtlasRingSummary } from '../atlas-store/validate.ts';
+import { POSTCARD_CAPTURED_EVENT } from '../postcard/overlay.ts';
 import { type CalendarHandle, openCalendar } from './calendar.ts';
 import {
   formatCountdown,
@@ -17,6 +18,13 @@ import {
   progressText,
   ringTitle,
 } from './model.ts';
+import {
+  createDayPostcardsStore,
+  type DayPostcardsSource,
+  type DayPostcardsStore,
+  type DayPostcardThumbnail,
+  resolvePostcardCaptureDay,
+} from './postcards.ts';
 import { dayRingKey, type ProgressSource, readProgress } from './progress.ts';
 import { dayHref, lastDayArrival, markedDay } from './route.ts';
 import { acquireRingOfTheDayStyle } from './style.ts';
@@ -38,6 +46,8 @@ export interface AttachRingOfTheDayOptions {
   readonly tickMs?: number;
   /** Where saved atlases are read from. Default: the atlas store's database. `null`: none. */
   readonly progressSource?: ProgressSource | null;
+  /** Where day postcard thumbnails are read/saved. Default: IndexedDB store. `null`: none. */
+  readonly postcardSource?: DayPostcardsSource | DayPostcardsStore | null;
   readonly locale?: string;
   readonly timeZone?: string;
 }
@@ -83,6 +93,22 @@ export function attachRingOfTheDay(
   const keyForDay = (date: string): RingKey => dayRingKey(date, classAtmosphere);
   const loadProgress = (): Promise<ReadonlyMap<RingKey, AtlasRingSummary>> =>
     options.progressSource === undefined ? defaultProgress() : readProgress(options.progressSource);
+
+  let ownedPostcardStore: DayPostcardsStore | undefined;
+  const getPostcardStore = (): DayPostcardsSource | DayPostcardsStore | null => {
+    if (options.postcardSource !== undefined) return options.postcardSource;
+    ownedPostcardStore ??= createDayPostcardsStore({ now });
+    return ownedPostcardStore;
+  };
+  const loadPostcards = async (): Promise<ReadonlyMap<string, readonly DayPostcardThumbnail[]>> => {
+    const source = getPostcardStore();
+    if (!source) return new Map();
+    try {
+      return await source.loadAll();
+    } catch {
+      return new Map();
+    }
+  };
 
   let stopped = false;
   let collapsed = false;
@@ -211,6 +237,7 @@ export function attachRingOfTheDay(
       ...(selected ? { selected, here: selected } : {}),
       search: win.location.search,
       progress: loadProgress(),
+      postcards: loadPostcards(),
       keyForDay,
       ...(locale ? { locale } : {}),
       onClose: () => {
@@ -255,6 +282,49 @@ export function attachRingOfTheDay(
   });
   const onHash = (): void => refresh();
   win.addEventListener('hashchange', onHash);
+  const onPostcardCaptured = (ev: Event): void => {
+    if (stopped) return;
+    const source = getPostcardStore();
+    if (!source || !('save' in source) || typeof source.save !== 'function') return;
+    const detail = (ev as CustomEvent<unknown>).detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const { blob, width, height, url } = detail as {
+      blob?: unknown;
+      width?: unknown;
+      height?: unknown;
+      url?: unknown;
+    };
+    if (
+      !blob ||
+      typeof (blob as { arrayBuffer?: unknown }).arrayBuffer !== 'function' ||
+      typeof width !== 'number' ||
+      !Number.isFinite(width) ||
+      width <= 0 ||
+      typeof height !== 'number' ||
+      !Number.isFinite(height) ||
+      height <= 0 ||
+      typeof url !== 'string'
+    ) {
+      return;
+    }
+    const date = resolvePostcardCaptureDay({
+      nowMs: now(),
+      hash: win.location.hash,
+      ringName: currentRing(),
+      captureUrl: url,
+    });
+    if (!date) return;
+    void source
+      .save(date, { blob: blob as Blob, width, height, url })
+      .then((saved) => {
+        if (!saved || stopped || !calendar) return;
+        return loadPostcards().then((all) => {
+          if (!stopped) calendar?.updatePostcards(all);
+        });
+      })
+      .catch(() => {});
+  };
+  win.addEventListener(POSTCARD_CAPTURED_EVENT, onPostcardCaptured);
 
   // Sit in the HUD's top-left column when the HUD is there.
   let observer: MutationObserver | undefined;
@@ -298,9 +368,12 @@ export function attachRingOfTheDay(
       observer?.disconnect();
       observer = undefined;
       win.removeEventListener('hashchange', onHash);
+      win.removeEventListener(POSTCARD_CAPTURED_EVENT, onPostcardCaptured);
       offAtlas?.();
       offRing?.();
       calendar?.close();
+      ownedPostcardStore?.dispose();
+      ownedPostcardStore = undefined;
       card.remove();
       releaseStyle();
     },
