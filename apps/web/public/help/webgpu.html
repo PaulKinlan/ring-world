@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Arcward help: the browser can't use the graphics card</title>
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0; background: #0b0f16; color: #e8ecf2;
+        font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main { max-width: 44rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+      h1 { font-size: 1.7rem; line-height: 1.25; margin: 0 0 0.5rem; }
+      h2 { font-size: 1.25rem; margin: 2.2rem 0 0.5rem; }
+      p, li { color: #d5dbe6; }
+      li { margin-bottom: 0.45rem; }
+      a { color: #9fd0ff; }
+      code, pre {
+        font: 0.88em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        background: #05070b; border: 1px solid #263042; border-radius: 6px;
+      }
+      code { padding: 0.1em 0.35em; }
+      pre { padding: 0.8rem 1rem; overflow-x: auto; }
+      pre code { border: 0; padding: 0; background: none; font-size: 1em; }
+      .note { border-left: 3px solid #ffc872; padding: 0.2rem 0 0.2rem 1rem; }
+      button {
+        font: inherit; font-weight: 600; min-height: 44px; padding: 0.5rem 1rem;
+        border-radius: 8px; border: 1px solid #5b6577; background: #1a2130; color: inherit;
+        cursor: pointer;
+      }
+      :focus-visible { outline: 2px solid #ffc872; outline-offset: 2px; }
+      @media (forced-colors: active) { .note { border-color: CanvasText; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p><a href="/">Back to Arcward</a></p>
+      <h1>The browser can't use the graphics card</h1>
+      <p>
+        Arcward draws its world with WebGPU. If you were sent here, your browser has WebGPU
+        but would not give Arcward a graphics card ("adapter") to draw with, or could not
+        start it. That is nearly always a browser or driver setting, not a fault in your
+        computer. Work down this page; reload Arcward after each step.
+      </p>
+
+      <h2>1. Check what the browser says</h2>
+      <ol>
+        <li>
+          Type <code>chrome://gpu</code> in the address bar (<code>edge://gpu</code> in Edge).
+          Under "Graphics Feature Status", the line <strong>WebGPU</strong> should say
+          "Hardware accelerated". "Disabled", "Unavailable" or "Software only" means the
+          browser has switched it off on this machine.
+        </li>
+        <li>
+          Open the
+          <a href="https://webgpu.github.io/webgpu-samples/?sample=helloTriangle" rel="noopener noreferrer" target="_blank">WebGPU test triangle</a>.
+          If no triangle appears there either, the problem is in the browser or the driver,
+          not in Arcward, and the steps below are the fix.
+        </li>
+      </ol>
+
+      <h2>2. For every computer</h2>
+      <ul>
+        <li>
+          In the browser's Settings, under System, turn on "Use graphics acceleration when
+          available", then restart the browser.
+        </li>
+        <li>Update the browser. Arcward is built for a recent Chrome or Edge.</li>
+        <li>Update your graphics drivers, then restart the computer.</li>
+        <li>
+          Close other tabs and programs that use the graphics card heavily, then reload.
+        </li>
+      </ul>
+
+      <h2>3. Windows laptops with two graphics chips</h2>
+      <p>
+        Open Settings, System, Display, Graphics. Add your browser to the list and set it to
+        "High performance", then restart the browser.
+      </p>
+
+      <h2 id="linux">4. Linux</h2>
+      <p>
+        WebGPU on Linux is newer than on Windows and macOS, and Chrome only switches it on
+        for some graphics chips. At the time of writing that is recent Intel chips and, on
+        Wayland, NVIDIA; other hardware needs a flag.
+      </p>
+      <ul>
+        <li>
+          If <code>chrome://gpu</code> shows WebGPU as disabled, open
+          <code>chrome://flags/#enable-unsafe-webgpu</code> and
+          <code>chrome://flags/#enable-vulkan</code>, enable both and restart Chrome.
+        </li>
+        <li>
+          Chrome's WebGPU works best on Wayland. Check your session with
+          <code>echo $XDG_SESSION_TYPE</code>, and start Chrome with
+          <code>--ozone-platform=wayland</code> if it says <code>wayland</code>.
+        </li>
+      </ul>
+      <h3>Laptops with Intel and NVIDIA graphics</h3>
+      <p>
+        On these laptops Chrome can end up on a chip it cannot use, and WebGPU then fails
+        with no adapter or a Vulkan memory error. Starting Chrome pinned to the Intel chip
+        fixed this for a player on Kubuntu. For Chrome installed with Flatpak:
+      </p>
+      <pre><code id="cmd-flatpak">flatpak run \
+  --env=DRI_PRIME=pci-0000_00_02_0 \
+  --env='VK_LOADER_DRIVERS_SELECT=*intel*' \
+  com.google.Chrome --ozone-platform=wayland</code></pre>
+      <p><button type="button" data-copy="cmd-flatpak">Copy command</button></p>
+      <p>For Chrome installed as a normal package:</p>
+      <pre><code id="cmd-chrome">DRI_PRIME=pci-0000_00_02_0 VK_LOADER_DRIVERS_SELECT='*intel*' google-chrome --ozone-platform=wayland</code></pre>
+      <p><button type="button" data-copy="cmd-chrome">Copy command</button></p>
+      <p class="note">
+        <code>pci-0000_00_02_0</code> is where the Intel chip sits on most laptops. To check
+        yours, run <code>lspci | grep -i -E 'vga|3d'</code>: a line starting
+        <code>00:02.0</code> becomes <code>pci-0000_00_02_0</code>. To test without touching
+        your normal Chrome profile, add <code>--user-data-dir=/tmp/chrome-webgpu-test</code>.
+      </p>
+
+      <h2>5. Still stuck?</h2>
+      <p>
+        In Arcward's message, press "Copy details" and send that text with what
+        <code>chrome://gpu</code> says about WebGPU. It contains only the error and your
+        browser's name and version.
+      </p>
+    </main>
+    <script>
+      for (const b of document.querySelectorAll('button[data-copy]')) {
+        b.addEventListener('click', async () => {
+          const text = document.getElementById(b.dataset.copy).textContent;
+          try {
+            await navigator.clipboard.writeText(text);
+            b.textContent = 'Copied';
+          } catch {
+            b.textContent = 'Could not copy. Select the text instead.';
+          }
+        });
+      }
+    </script>
+  </body>
+</html>
