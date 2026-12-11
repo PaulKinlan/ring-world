@@ -2,6 +2,7 @@
 // within `< 400 m` of the player (docs/tasks/sim-fauna.md, design 12).
 import { deltaPosS, floorMod, type Ground, type RingPos, TILE_BASE_M } from '@arcward/core';
 import type { FaunaCatalog, FaunaSpecies } from '@arcward/worldgen';
+import { faunaAtan2, faunaCos, faunaSin } from './det-trig.ts';
 import {
   type ActiveHerdBuffer,
   FAUNA_BEHAVIOR_ID,
@@ -380,8 +381,8 @@ function stepCreaturesInternal(
   const safeSunDot = Number.isFinite(sunDotUp) ? sunDotUp : 1;
 
   const kernel = useWasm ? getFaunaSteeringWasmKernel() : null;
-  const usedWasm =
-    kernel?.run(
+  if (
+    kernel?.stepFull(
       buf,
       herds,
       catalog,
@@ -390,113 +391,81 @@ function stepCreaturesInternal(
       safePlayerScratch.u,
       safePlayerSpd,
       safeSunDot,
+      waterLevelM,
       circumferenceM,
       tilesAround0,
       maxU,
       safeDt,
+      dtS,
       tickSeq,
-    ) ?? false;
-
-  if (!usedWasm) {
-    computeSteeringForcesTs(
-      buf,
-      herds,
-      catalog,
-      safePlayerScratch,
-      safePlayerSpd,
-      safeSunDot,
-      circumferenceM,
-      tickSeq,
-    );
+      ground,
+      groundCache,
+    )
+  ) {
+    return;
   }
 
-  const relSArr = usedWasm && kernel ? kernel.relS : scratchRelS;
-  const relUArr = usedWasm && kernel ? kernel.relU : scratchRelU;
-  const steerSArr = usedWasm && kernel ? kernel.outSteerS : scratchSteerS;
-  const steerUArr = usedWasm && kernel ? kernel.outSteerU : scratchSteerU;
-  const targetSpdArr = usedWasm && kernel ? kernel.outTargetSpd : scratchTargetSpd;
-  const behaviorArr = usedWasm && kernel ? kernel.outBehavior : scratchBehavior;
-  const wTs0 = usedWasm && kernel ? kernel.outTs0 : buf.ts0;
-  const wS = usedWasm && kernel ? kernel.outS : buf.s;
-  const wU = usedWasm && kernel ? kernel.outU : buf.u;
+  computeSteeringForcesTs(
+    buf,
+    herds,
+    catalog,
+    safePlayerScratch,
+    safePlayerSpd,
+    safeSunDot,
+    circumferenceM,
+    tickSeq,
+  );
 
-  // Steer & integrate each creature cleanly in place.
+  // Pure-TS reference integration, ground conformance, yaw, and gait (0-ULP parity with fauna-kernel.wat).
   for (let i = 0; i < n; i++) {
-    const rawBehavior = behaviorArr[i] as number;
-    if (rawBehavior === SKIP_BEHAVIOR_SENTINEL) continue;
+    const desiredBehavior = scratchBehavior[i] as number;
+    if (desiredBehavior === SKIP_BEHAVIOR_SENTINEL) continue;
     const sp = catalog.species[buf.speciesId[i] as number] as FaunaSpecies | undefined;
     if (!sp) continue;
 
-    const desiredBehavior = rawBehavior & 127;
-    const integratedInWasm = usedWasm && (rawBehavior & 128) === 0;
-
     const rawHerdIdx = buf.herdIndex[i] as number;
     const herdIdx = herds.count > 0 && rawHerdIdx >= 0 && rawHerdIdx < herds.count ? rawHerdIdx : 0;
-    const relS = relSArr[i] as number;
-    const relU = relUArr[i] as number;
+    const relS = scratchRelS[i] as number;
+    const relU = scratchRelU[i] as number;
+    const steerS = scratchSteerS[i] as number;
+    const steerU = scratchSteerU[i] as number;
+    const targetSpeed = scratchTargetSpd[i] as number;
 
-    let vS: number;
-    let vU: number;
-    let nextTs0: number;
-    let nextS: number;
-    let nextU: number;
-    let speedMag: number;
-
-    if (integratedInWasm) {
-      const rawVS = steerSArr[i] as number;
-      const rawVU = steerUArr[i] as number;
-      const rawSpd = targetSpdArr[i] as number;
-      const rawTs0 = wTs0[i] as number;
-      const rawS = wS[i] as number;
-      const rawU = wU[i] as number;
-      vS = Number.isFinite(rawVS) ? rawVS : 0;
-      vU = Number.isFinite(rawVU) ? rawVU : 0;
-      speedMag = Number.isFinite(rawSpd) ? rawSpd : 0;
-      nextTs0 = Number.isFinite(rawTs0) ? floorMod(rawTs0, tilesAround0) : 0;
-      nextS = Number.isFinite(rawS) ? floorMod(rawS, TILE_BASE_M) : 0;
-      nextU = Number.isFinite(rawU) ? Math.max(-maxU, Math.min(maxU, rawU)) : 0;
-      buf.ts0[i] = nextTs0;
-      buf.s[i] = nextS;
+    // Smooth steering acceleration toward desired velocity.
+    let vS = (buf.velS[i] as number) + steerS * safeDt * 2.4;
+    let vU = (buf.velU[i] as number) + steerU * safeDt * 2.4;
+    const curSpd = Math.sqrt(vS * vS + vU * vU);
+    if (curSpd > 1e-4) {
+      const blendSpd = curSpd + (targetSpeed - curSpd) * Math.min(1, safeDt * 3.5);
+      const scale = blendSpd / curSpd;
+      vS *= scale;
+      vU *= scale;
     } else {
-      const steerS = steerSArr[i] as number;
-      const steerU = steerUArr[i] as number;
-      const targetSpeed = targetSpdArr[i] as number;
-
-      // Smooth steering acceleration toward desired velocity.
-      vS = (buf.velS[i] as number) + steerS * safeDt * 2.4;
-      vU = (buf.velU[i] as number) + steerU * safeDt * 2.4;
-      const curSpd = Math.sqrt(vS * vS + vU * vU);
-      if (curSpd > 1e-4) {
-        const blendSpd = curSpd + (targetSpeed - curSpd) * Math.min(1, safeDt * 3.5);
-        const scale = blendSpd / curSpd;
-        vS *= scale;
-        vU *= scale;
-      } else {
-        const yaw = buf.yawRad[i] as number;
-        vS = Math.cos(yaw) * targetSpeed;
-        vU = Math.sin(yaw) * targetSpeed;
-      }
-
-      // Clamp non-finite velocity safeguard.
-      if (!Number.isFinite(vS) || !Number.isFinite(vU)) {
-        vS = targetSpeed;
-        vU = 0;
-      }
-
-      const rawNextS = (buf.s[i] as number) + vS * safeDt;
-      writeNormalizedTileS(buf.ts0, buf.s, i, buf.ts0[i] as number, rawNextS, tilesAround0);
-      nextTs0 = buf.ts0[i] as number;
-      nextS = buf.s[i] as number;
-      nextU = (buf.u[i] as number) + vU * safeDt;
-      if (nextU < -maxU) {
-        nextU = -maxU;
-        vU = Math.abs(vU);
-      } else if (nextU > maxU) {
-        nextU = maxU;
-        vU = -Math.abs(vU);
-      }
-      speedMag = Math.sqrt(vS * vS + vU * vU);
+      const yaw = buf.yawRad[i] as number;
+      vS = faunaCos(yaw) * targetSpeed;
+      vU = faunaSin(yaw) * targetSpeed;
     }
+
+    // Clamp non-finite velocity safeguard.
+    if (!Number.isFinite(vS) || !Number.isFinite(vU)) {
+      vS = targetSpeed;
+      vU = 0;
+    }
+
+    const rawNextS = (buf.s[i] as number) + vS * safeDt;
+    writeNormalizedTileS(buf.ts0, buf.s, i, buf.ts0[i] as number, rawNextS, tilesAround0);
+    const nextTs0 = buf.ts0[i] as number;
+    const nextS = buf.s[i] as number;
+    let nextU = (buf.u[i] as number) + vU * safeDt;
+    if (nextU < -maxU) {
+      nextU = -maxU;
+      vU = Math.abs(vU);
+    } else if (nextU > maxU) {
+      nextU = maxU;
+      vU = -Math.abs(vU);
+    }
+    if (!Number.isFinite(nextU)) nextU = 0;
+    const speedMag = Math.sqrt(vS * vS + vU * vU);
 
     // Query terrain ground height (staggered 1-in-3 ticks for calm creatures or when displaced > 1 m).
     const cacheGroundH = groundCache.groundH;
@@ -519,6 +488,7 @@ function stepCreaturesInternal(
         gH = Number.isFinite(bh) ? bh : 0;
       }
       cacheGroundH[i] = gH;
+      gH = cacheGroundH[i] as number;
       cacheLastS[i] = relS;
       cacheLastU[i] = relU;
       cacheHas[i] = 1;
@@ -544,7 +514,7 @@ function stepCreaturesInternal(
       const seaFloor = gH;
       const minH = seaFloor + 0.15;
       const maxWaterH = waterRefM - 0.1;
-      const bob = Math.sin((buf.gaitPhase[i] as number) * 0.5) * 0.35;
+      const bob = faunaSin((buf.gaitPhase[i] as number) * 0.5) * 0.35;
       const targetH =
         minH < maxWaterH ? Math.max(minH, Math.min(maxWaterH, minH + 0.8 + bob)) : maxWaterH;
       nextH = Math.min(waterRefM - 0.05, nextH + (targetH - nextH) * Math.min(1, dtS * 5));
@@ -553,13 +523,13 @@ function stepCreaturesInternal(
       // 'glider': enforce >= 15 m AGL above dry terrain or coastal sea surface.
       const surfRef = Math.max(gH, waterRefM);
       const cruiseAlt = 22 + ((buf.seed[i] as number) & 31);
-      const targetH = surfRef + cruiseAlt + Math.sin((tickSeq + i) * 0.04) * 1.5;
+      const targetH = surfRef + cruiseAlt + faunaSin((tickSeq + i) * 0.04) * 1.5;
       nextH = nextH + (targetH - nextH) * Math.min(1, dtS * 2.5);
       if (nextH - surfRef < 15.05) nextH = surfRef + 15.05;
       vH = (nextH - (buf.h[i] as number)) / Math.max(dtS, 1e-3);
     }
 
-    const yaw = Math.atan2(vU, vS);
+    const yaw = faunaAtan2(vU, vS);
     const stride = Math.max(0.8, sp.bodyLengthM * 1.2);
     const nextGait = floorMod(
       (buf.gaitPhase[i] as number) + (speedMag / stride) * TWO_PI * dtS * invHalfPI * 0.45,
