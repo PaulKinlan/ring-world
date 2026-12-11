@@ -7,6 +7,7 @@ export * from './craft.ts';
 export * from './cylinder-light.ts';
 export * from './explore.ts';
 export * from './flags.ts';
+export * from './forecast.ts';
 export * from './frame-uniforms.ts';
 export * from './groves.ts';
 export * from './ids.ts';
