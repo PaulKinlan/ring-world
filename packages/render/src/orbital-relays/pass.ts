@@ -222,11 +222,6 @@ export class OrbitalRelaysPass implements RenderPass {
       const roDesc: GPURenderPipelineDescriptor = {
         ...baseDesc,
         label: 'orbital-relays.ro-depth',
-        vertex: {
-          module,
-          entryPoint: 'vs_main',
-          constants: { OR_EARLY_Z: 1 },
-        },
         fragment: {
           ...fragmentState,
           constants: { OR_EARLY_Z: 1 },

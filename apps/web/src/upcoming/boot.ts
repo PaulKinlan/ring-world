@@ -6,7 +6,7 @@ import type { MainToSim, RingPos, RingSpec } from '@arcward/core';
 import { dayLengthS } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
-import { type UpcomingKind, upcomingEvents } from '@arcward/sim';
+import { ringTimeS, type UpcomingKind, upcomingEvents } from '@arcward/sim';
 import { SIGNAL_CAIRNS_EVENT, type SignalCairnsPanelDetail } from '@arcward/ui';
 import { ECOLOGY_FLAG, WEATHER_FLAG } from '@arcward/worldgen';
 import type { App } from '../app.ts';
@@ -147,15 +147,22 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
   const refresh = async (): Promise<void> => {
     const mine = ++generation;
     const ringSpec = spec;
-    const first = posOf(app);
-    if (stopped || !ringSpec || !first || first.timeS === null) {
+    // Ring time (design 61): events are searched from the ring's real time, which is a fixed
+    // function of the clock on the wall. A preview on screen, a pause or a reload changes
+    // nothing here, so a listed time holds.
+    const realTime = app.ringRealTime === true;
+    const first = realTime ? null : posOf(app);
+    if (stopped || !ringSpec || (!realTime && (!first || first.timeS === null))) {
       ready = false;
       lines = [];
       draw();
       return;
     }
-    let clock: GameClock = { nowMs: now(), nowGameS: first.timeS, rate };
-    if (rateSampleMs > 0) {
+    const startMs = now();
+    let clock: GameClock = realTime
+      ? { nowMs: startMs, nowGameS: ringTimeS(ringSpec, startMs), rate: 1 }
+      : { nowMs: startMs, nowGameS: first?.timeS ?? 0, rate };
+    if (!realTime && rateSampleMs > 0) {
       await pause(rateSampleMs);
       if (stopped || mine !== generation) return;
       const second = posOf(app);

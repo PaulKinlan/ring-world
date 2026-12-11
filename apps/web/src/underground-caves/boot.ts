@@ -36,7 +36,7 @@ export function attachUndergroundCaves(
   let handle: SoundscapeAudioHandle | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   let audioMod: typeof import('./audio-shim.ts') | undefined;
-  let worldgenMod: typeof import('@arcward/worldgen') | undefined;
+  let worldgenMod: typeof import('./worldgen-shim.ts') | undefined;
   let renderSender: UndergroundCavesSender | null = null;
   let activeSpec: RingSpec | undefined = app.spec;
   let cachedSpec: RingSpec | undefined;
@@ -234,7 +234,7 @@ export function attachUndergroundCaves(
   }
 
   const lazyRender = Promise.all([
-    import('@arcward/worldgen').catch(() => undefined),
+    import('./worldgen-shim.ts').catch(() => undefined),
     import('./render-bridge.ts').catch((err: unknown) => {
       if (!disposed) obs.error(err, { where: 'flag.underground-caves.render-bridge' });
       return undefined;
