@@ -1516,4 +1516,152 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       r3.destroy();
     }
   });
+
+  it('treats instance-loss pass-init rejections as one device loss: no per-pass error storm, workers stop, one recovery, no submits on the lost device (#5163)', async () => {
+    const ring = debugRing();
+    const fake = makeFrameCapableFakeGpu();
+    const baseAdapter = await fake.gpu.requestAdapter();
+    if (!baseAdapter) throw new Error('expected fake adapter');
+    const baseDevice = await baseAdapter.requestDevice();
+    // Each recovery gets its own device object, as a real browser would hand out.
+    const devices: GPUDevice[] = [];
+    const submits = new Map<GPUDevice, number>();
+    const uncapturedListeners = new Map<GPUDevice, (ev: unknown) => void>();
+    const gpu = {
+      requestAdapter: async () => ({
+        ...baseAdapter,
+        features: baseAdapter.features,
+        limits: baseAdapter.limits,
+        info: baseAdapter.info,
+        requestDevice: async () => {
+          const d = Object.create(baseDevice) as GPUDevice;
+          const queue = Object.create(baseDevice.queue) as GPUQueue;
+          queue.submit = () => {
+            submits.set(d, (submits.get(d) ?? 0) + 1);
+          };
+          Object.defineProperty(d, 'queue', { value: queue });
+          Object.defineProperty(d, 'addEventListener', {
+            value: (type: string, fn: (ev: unknown) => void) => {
+              if (type === 'uncapturederror') uncapturedListeners.set(d, fn);
+            },
+          });
+          devices.push(d);
+          return d;
+        },
+      }),
+      getPreferredCanvasFormat: () => 'bgra8unorm',
+    } as unknown as GPU;
+
+    let firstDeviceInits = 0;
+    let destroyed = 0;
+    const entries: PassEntry[] = Array.from({ length: 20 }, (_, i) => ({
+      id: `l-${String(i).padStart(2, '0')}`,
+      module: {
+        default: () => ({
+          name: `l-${String(i).padStart(2, '0')}`,
+          order: 100 + i,
+          async init(device: GPUDevice) {
+            if (device === devices[0]) {
+              firstDeviceInits++;
+              await Promise.resolve();
+              throw new Error('A valid external Instance reference no longer exists.');
+            }
+          },
+          setRing() {},
+          encode() {},
+          destroy() {
+            destroyed++;
+          },
+        }),
+      },
+    }));
+
+    const records: Array<{ k: string; n?: string; d?: Record<string, unknown> }> = [];
+    stopObs();
+    initObs({
+      thread: 'render',
+      dev: true,
+      port: {
+        postMessage(batch: {
+          records?: Array<{ k: string; n?: string; d?: Record<string, unknown> }>;
+        }) {
+          for (const rec of batch?.records ?? []) records.push(rec);
+        },
+      } as unknown as MessagePort,
+    });
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes: entries,
+      gpu,
+    });
+    try {
+      r.setRing(ring);
+      await r.start();
+      for (let t = 0; t < 40 && r.stats.passes.length < 20; t++) await Promise.resolve();
+      for (let t = 0; t < 40 && r.stats.passes.length < 20; t++) {
+        await new Promise((res) => setTimeout(res, 0));
+      }
+
+      // Only the in-flight wave ever started on the lost device; the rest never began there.
+      expect(firstDeviceInits).toBeLessThanOrEqual(PASS_INIT_CONCURRENCY);
+      expect(r.stats.recoveries).toBe(1);
+      expect(devices).toHaveLength(2);
+      // The recovered device mounted every pass.
+      expect(r.stats.passes).toHaveLength(20);
+      flushObs();
+      const initErrors = records.filter(
+        (rec) => rec.k === 'error' && rec.d?.kind === 'render.pass' && rec.d?.phase === 'init',
+      );
+      expect(initErrors).toHaveLength(0);
+      const detected = records.filter(
+        (rec) => rec.k === 'event' && rec.n === 'render.device-loss-detected',
+      );
+      expect(detected).toHaveLength(1);
+
+      // Frames render on the recovered device, never on the lost one.
+      r.frame(1000);
+      r.frame(1016);
+      expect(submits.get(devices[0] as GPUDevice) ?? 0).toBe(0);
+      expect(submits.get(devices[1] as GPUDevice) ?? 0).toBe(2);
+
+      // A loss-shaped uncaptured error on the live device latches it at once: no further submits.
+      uncapturedListeners.get(devices[1] as GPUDevice)?.({
+        error: { message: 'Instance dropped in popErrorScope' },
+      });
+      const before = submits.get(devices[1] as GPUDevice) ?? 0;
+      r.frame(1033);
+      expect(submits.get(devices[1] as GPUDevice) ?? 0).toBe(before);
+    } finally {
+      r.destroy();
+      stopObs();
+    }
+    expect(destroyed).toBeGreaterThan(0);
+  });
+});
+
+describe('isDeviceLossError (#5163)', () => {
+  it('recognises Dawn instance/device-loss rejections and nothing else', async () => {
+    const { isDeviceLossError } = await import('./renderer.ts');
+    expect(
+      isDeviceLossError(new Error('A valid external Instance reference no longer exists.')),
+    ).toBe(true);
+    expect(
+      isDeviceLossError({ name: 'OperationError', message: 'Instance dropped in popErrorScope' }),
+    ).toBe(true);
+    expect(isDeviceLossError('Device is lost')).toBe(true);
+    expect(
+      isDeviceLossError(new Error('[Invalid CommandBuffer] is invalid due to a previous error.')),
+    ).toBe(false);
+    expect(isDeviceLossError(new Error('shader compile failed'))).toBe(false);
+    expect(isDeviceLossError(null)).toBe(false);
+    expect(
+      isDeviceLossError({
+        get message() {
+          throw new Error('boom');
+        },
+      }),
+    ).toBe(false);
+  });
 });
