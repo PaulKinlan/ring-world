@@ -1,6 +1,6 @@
 # 59. Watch a year pass (idea G9)
 
-Status: **renderer part built (`render-season-preview`, #4949); the dial and the clip (`web-year-scrub`, #4950) are next.** See "As built" below. Idea G9 of
+Status: **built behind `?flags=year-scrub`, off by default** (`render-season-preview` #4949, `web-year-scrub` #4950). See "As built" below; read "What the year does not change yet" before judging the look. Idea G9 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -94,4 +94,38 @@ mist) and the pollen and spore motes, and on tilted orbital rings the light when
 also moves the viewing time, but the valley does not yet green, brown and whiten. That needs
 season inputs on those passes (issue #5103); each then joins the preview as one more
 channel, with no change to `SeasonPreview`.
+
+## As built: the dial and the clip (#4950, 2026-12-11)
+
+Code: `apps/web/src/year-scrub/`, flag file `apps/web/src/flags/web-year-scrub.ts`.
+
+- **Where it is (YS1).** Photo mode's time control is a slider in a drawer, not a round
+  dial, so the year is a second slider in the same drawer: a "Year" row with the date, the
+  slider, and three buttons, "Play the year", "Save the year" and "Back to today". Outside
+  photo mode a small "Sit and watch the year" button sits with the other play controls: it
+  lets go of the pointer, opens photo mode and puts the keyboard on the year slider.
+- **The dial counts from today.** 0 is today, halfway is half a year on, the end is today
+  again. Today is always a keyframe, and at 0 the preview lets go altogether, so there is
+  no jump on the way in or out.
+- **The date.** A year is one season cycle of the ring (`deriveSeasonCycle`), often only a
+  few ring days long. The label names the part of the season and, when the year has two or
+  more days, the day: "Midsummer, day 2 of 7". At 0 it starts with "Today:".
+- **Keyframes.** 24, one every 15 degrees of year. On first use the page works out each
+  day's state where the player stands (`sampler.ts`: `evalSeasonForcing` for growth and
+  wetness, `weatherInto` for the weather at that game time) and posts the list to the render
+  worker over a private port. The worker side (`render-bridge.ts`) owns the `SeasonPreview`.
+  Keyframes are worked out again after 60 s or 500 m, but never while a preview is up.
+- **It is a view (the rule from design 61).** The feature sends the sim nothing: no
+  `setTime`, no time scale. It writes no storage. So the world's clock, real ring time,
+  vista hunts, journeys and laps cannot be affected; a test holds this. Photo mode's own
+  time-of-day slider is untouched and still works as before.
+- **Leaving.** Closing photo mode, changing ring or stopping the flag ends the preview and
+  returns the dial to today.
+- **Auto-play (YS2).** One year in 36 seconds. With reduced motion the button is disabled
+  and says why, the slider snaps to keyframes and the renderer is told not to fade.
+- **The clip.** "Save the year" turns the year once over 12 s at 30 frames a second through
+  `clip-capture` (WebCodecs; MediaRecorder as the fallback) and downloads
+  `arcward-year-<ring>.webm`. The dial then goes back to where it was.
+- **Not done:** the sun's own seasonal path on tilted orbital rings is not previewed,
+  because that would need the previewed clock; and see "What the year does not change yet".
 
