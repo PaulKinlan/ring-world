@@ -35,6 +35,11 @@ describe('the field note card', () => {
     expect(card.root.querySelector('img')).toBeNull();
     card.sync(VIEW);
     expect(card.root.querySelector('.aw-fn-note')?.textContent).toBe(NOTE);
+    expect((card.root.querySelector('.aw-fn-badge') as HTMLElement | null)?.hidden).toBe(true);
+    card.sync({ ...VIEW, deviceAuthored: true });
+    const badge = card.root.querySelector('.aw-fn-badge') as HTMLElement | null;
+    expect(badge?.hidden).toBe(false);
+    expect(badge?.textContent).toBe('written on your device');
     card.sync({ ...VIEW, visible: false });
     expect(card.root.hidden).toBe(true);
   });
