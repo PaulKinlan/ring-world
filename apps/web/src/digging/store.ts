@@ -12,6 +12,7 @@ import {
   MIN_DIG_STRENGTH,
 } from '@arcward/sim';
 import type { VolumeBrushOp } from '@arcward/worldgen';
+import { requestPersistentStorageOnce } from '../save-registry/persistence.ts';
 
 export const DIG_EDIT_LOG_STORE_VERSION = 1;
 export const DIGGING_OPFS_DIR = 'arcward-digging';
@@ -520,16 +521,21 @@ export function createDiggingStore(opts: DiggingStoreOptions = {}): DiggingStore
       for (const snap of batch) {
         memoryFallback.set(snap.ringKey, snap);
       }
+      let persisted = false;
       if (!opfsFailed) {
-        const ok = await writeOpfsBatch(batch);
-        if (ok) continue;
+        persisted = await writeOpfsBatch(batch);
       }
-      if (!idbFailed) {
+      if (!persisted && !idbFailed) {
         const db = openDb ?? (await ensureIdb());
         if (db !== null) {
-          const ok = await writeIdbBatch(db, batch);
-          if (ok) continue;
+          persisted = await writeIdbBatch(db, batch);
         }
+      }
+      if (persisted) {
+        if (batch.some((snap) => snap.entries.length > 0)) {
+          void requestPersistentStorageOnce('digging');
+        }
+        continue;
       }
       activeBackend = 'memory';
     }

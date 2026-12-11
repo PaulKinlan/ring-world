@@ -1,6 +1,7 @@
 import type { RingKey } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { CAIRN_SNAPSHOT_VERSION, type CairnSnapshot, RingCairnLog } from '@arcward/sim';
+import { requestPersistentStorageOnce } from '../save-registry/persistence.ts';
 
 export const CAIRNS_OPFS_DIR = 'arcward-cairns';
 export const CAIRNS_IDB_NAME = 'arcward-cairns';
@@ -299,21 +300,21 @@ export function createCairnStore(opts: CairnStoreOptions = {}): CairnStore {
         memoryFallback.set(snap.ringKey, snap);
       }
 
+      let persisted = false;
       if (!opfsFailed) {
-        const ok = await writeOpfsBatch(batch);
-        if (ok) continue;
+        persisted = await writeOpfsBatch(batch);
       }
-      if (!idbFailed) {
-        if (openDb !== null) {
-          const ok = await writeIdbBatchSync(openDb, batch);
-          if (ok) continue;
-        } else {
-          const db = await ensureIdb();
-          if (db !== null) {
-            const ok = await writeIdbBatchSync(db, batch);
-            if (ok) continue;
-          }
+      if (!persisted && !idbFailed) {
+        const db = openDb ?? (await ensureIdb());
+        if (db !== null) {
+          persisted = await writeIdbBatchSync(db, batch);
         }
+      }
+      if (persisted) {
+        if (batch.some((snap) => snap.ops.length > 0)) {
+          void requestPersistentStorageOnce('cairns');
+        }
+        continue;
       }
       activeBackend = 'memory';
     }
