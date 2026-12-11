@@ -7,6 +7,10 @@
 // Usage:
 //   node src/salar-saltflats/wasm/build.ts          Compile .wat -> .wasm and regenerate bytes.ts
 //   node src/salar-saltflats/wasm/build.ts --check  Verify committed .wasm and bytes.ts match .wat
+//
+// `--check` without `wat2wasm` (wabt) on PATH still verifies that the committed .wasm is valid,
+// within budget, import-free, and that bytes.ts matches it byte for byte; it only skips the .wat
+// recompile, so `pnpm check` passes in containers without wabt (issue #5141).
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,10 +36,7 @@ export function resolveWat2Wasm(): string | null {
   return null;
 }
 
-function compileWat(wat2wasm: string, outPath: string): Uint8Array {
-  const watPath = join(wasmDir, `${KERNEL_NAME}.wat`);
-  execFileSync(wat2wasm, [watPath, '-o', outPath], { stdio: 'inherit' });
-  const bytes = new Uint8Array(readFileSync(outPath));
+function validateKernelBytes(bytes: Uint8Array<ArrayBuffer>): void {
   if (!WebAssembly.validate(bytes)) {
     throw new Error(`${KERNEL_NAME}.wasm failed WebAssembly.validate`);
   }
@@ -53,6 +54,13 @@ function compileWat(wat2wasm: string, outPath: string): Uint8Array {
       `${KERNEL_NAME}.wasm is ${bytes.byteLength} bytes, exceeding the ${MAX_SYNC_WASM_BYTES}-byte synchronous limit`,
     );
   }
+}
+
+function compileWat(wat2wasm: string, outPath: string): Uint8Array<ArrayBuffer> {
+  const watPath = join(wasmDir, `${KERNEL_NAME}.wat`);
+  execFileSync(wat2wasm, [watPath, '-o', outPath], { stdio: 'inherit' });
+  const bytes = new Uint8Array(readFileSync(outPath));
+  validateKernelBytes(bytes);
   return bytes;
 }
 
@@ -71,36 +79,91 @@ function renderTs(bytes: Uint8Array): string {
   ].join('\n');
 }
 
+export interface SalarSaltflatsArtifactCheck {
+  readonly ok: boolean;
+  /** True when the .wat was recompiled with wat2wasm and compared; false for the byte-only check. */
+  readonly recompiled: boolean;
+  readonly message: string;
+}
+
+/**
+ * The `--check` logic, callable in-process. With `wat2wasm` it recompiles the .wat and compares
+ * the committed .wasm and bytes.ts against the fresh build. Without it (`wat2wasm === null`) it
+ * still verifies the committed .wasm (valid, <= 4,096 B, 0 imports, static 1-page memory) and
+ * that bytes.ts encodes exactly those bytes, and skips only the recompile.
+ */
+export function checkSalarSaltflatsArtifacts(wat2wasm: string | null): SalarSaltflatsArtifactCheck {
+  const outWasmPath = join(wasmDir, `${KERNEL_NAME}.wasm`);
+  const committedWasm = new Uint8Array(readFileSync(outWasmPath));
+  const committedTs = readFileSync(outTsPath, 'utf8');
+
+  if (wat2wasm === null) {
+    try {
+      validateKernelBytes(committedWasm);
+    } catch (err) {
+      return {
+        ok: false,
+        recompiled: false,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+    if (committedTs !== renderTs(committedWasm)) {
+      return {
+        ok: false,
+        recompiled: false,
+        message: `bytes.ts does not match the committed ${KERNEL_NAME}.wasm. Re-run build.ts.`,
+      };
+    }
+    return {
+      ok: true,
+      recompiled: false,
+      message: `OK: ${KERNEL_NAME}.wasm (${committedWasm.byteLength} B <= ${MAX_SYNC_WASM_BYTES} B) and bytes.ts match each other (wat2wasm absent; skipped .wat recompile)`,
+    };
+  }
+
+  const tmp = mkdtempSync(join(tmpdir(), 'audio-salar-saltflats-wasm-'));
+  try {
+    const freshBytes = compileWat(wat2wasm, join(tmp, `${KERNEL_NAME}.wasm`));
+    if (Buffer.compare(freshBytes, committedWasm) !== 0) {
+      return {
+        ok: false,
+        recompiled: true,
+        message: `${KERNEL_NAME}.wasm is out of date vs ${KERNEL_NAME}.wat. Re-run build.ts.`,
+      };
+    }
+    if (committedTs !== renderTs(freshBytes)) {
+      return {
+        ok: false,
+        recompiled: true,
+        message: 'bytes.ts is out of date vs salar-saltflats-kernel.wat. Re-run build.ts.',
+      };
+    }
+    return {
+      ok: true,
+      recompiled: true,
+      message: `OK: ${KERNEL_NAME}.wasm (${freshBytes.byteLength} B <= ${MAX_SYNC_WASM_BYTES} B) and bytes.ts match ${KERNEL_NAME}.wat`,
+    };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 function main(): void {
   const wat2wasm = resolveWat2Wasm();
+  if (checkOnly) {
+    const result = checkSalarSaltflatsArtifacts(wat2wasm);
+    if (!result.ok) {
+      console.error(result.message);
+      process.exit(1);
+    }
+    console.info(result.message);
+    return;
+  }
   if (!wat2wasm) {
     console.error('wat2wasm not found; install wabt (e.g. `brew install wabt`) to rebuild .wasm');
     process.exit(1);
   }
   const outWasmPath = join(wasmDir, `${KERNEL_NAME}.wasm`);
-  if (checkOnly) {
-    const tmp = mkdtempSync(join(tmpdir(), 'audio-salar-saltflats-wasm-'));
-    try {
-      const freshBytes = compileWat(wat2wasm, join(tmp, `${KERNEL_NAME}.wasm`));
-      const committedWasm = new Uint8Array(readFileSync(outWasmPath));
-      if (Buffer.compare(freshBytes, committedWasm) !== 0) {
-        console.error(`${KERNEL_NAME}.wasm is out of date vs ${KERNEL_NAME}.wat. Re-run build.ts.`);
-        process.exit(1);
-      }
-      const committedTs = readFileSync(outTsPath, 'utf8');
-      if (committedTs !== renderTs(freshBytes)) {
-        console.error('bytes.ts is out of date vs salar-saltflats-kernel.wat. Re-run build.ts.');
-        process.exit(1);
-      }
-      console.info(
-        `OK: ${KERNEL_NAME}.wasm (${freshBytes.byteLength} B <= ${MAX_SYNC_WASM_BYTES} B) and bytes.ts match ${KERNEL_NAME}.wat`,
-      );
-      return;
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  }
-
   const built = compileWat(wat2wasm, outWasmPath);
   writeFileSync(outTsPath, renderTs(built), 'utf8');
   console.info(
