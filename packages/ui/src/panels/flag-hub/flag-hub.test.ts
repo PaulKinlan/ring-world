@@ -309,6 +309,11 @@ describe('ui-flag-hub types & flag list helpers', () => {
   it('includes zero-!important reduced-motion, Clean View, #3053/#3088 HUD-yield, and complete forced-colors CSS rules', () => {
     expect(FLAG_HUB_CSS).not.toContain('!important');
     expect(FLAG_HUB_CSS).toContain(':focus-visible');
+    expect(FLAG_HUB_CSS).toContain('@media (prefers-reduced-motion: no-preference)');
+    expect(FLAG_HUB_CSS).toContain('@starting-style');
+    expect(FLAG_HUB_CSS).toContain('@supports (content-visibility: auto)');
+    expect(FLAG_HUB_CSS).toContain('contain-intrinsic-size: auto 64px;');
+    expect(FLAG_HUB_CSS).toContain('scale: none;');
     expect(FLAG_HUB_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     expect(FLAG_HUB_CSS).toContain('html.aw-clean .aw-panel.aw-p-flag-hub');
     expect(FLAG_HUB_CSS).toContain('body.aw-clean .aw-panel.aw-p-flag-hub');

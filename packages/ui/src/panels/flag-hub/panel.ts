@@ -1,6 +1,7 @@
 // Dormant Feature & Milestone Flag Explorer panel (`?flags=flag-hub`, #1414).
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `FLAG_HUB_EVENT`. Zero `style.ts` edits.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel, PanelInstance, UiApi } from '../../types.ts';
 import {
@@ -481,6 +482,12 @@ button.aw-flaghub-chip:focus-visible {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
 }
+${progressiveDialogCss('dialog.aw-flaghub-dialog', [
+  { selector: '.aw-flaghub-preset', intrinsicHeightPx: 58 },
+  { selector: '.aw-flaghub-chip:not([data-search-hidden="true"])', intrinsicHeightPx: 64 },
+  { selector: '.aw-flaghub-ctrl:not([hidden])', intrinsicHeightPx: 72 },
+  { selector: 'a.aw-flaghub-wb', intrinsicHeightPx: 64 },
+])}
 @media (forced-colors: active) {
   dialog.aw-flaghub-dialog,
   .aw-flaghub-group,
@@ -635,6 +642,7 @@ button.aw-flaghub-chip:focus-visible {
   dialog.aw-flaghub-dialog * {
     transition: none;
     animation: none;
+    scale: none;
     scroll-behavior: auto;
   }
 }
@@ -994,6 +1002,7 @@ export function mountFlagHubPanel(
 
     dialog = h('dialog', {
       class: 'aw-flaghub-dialog',
+      closedby: 'any',
       'data-flaghub-dialog': 'true',
       'aria-labelledby': titleId,
     }) as HTMLDialogElement;

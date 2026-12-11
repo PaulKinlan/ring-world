@@ -101,6 +101,7 @@ describe('ui/panels/flag-hub Chromium', () => {
     openBtn?.click();
     const dialog = host.querySelector<HTMLDialogElement>('dialog.aw-flaghub-dialog');
     expect(dialog?.open).toBe(true);
+    expect(dialog?.getAttribute('closedby')).toBe('any');
     expect(host.querySelectorAll('input, textarea, select')).toHaveLength(0);
 
     const milestoneHeaders = [...host.querySelectorAll('.aw-flaghub-group-title')].map(
@@ -416,6 +417,8 @@ describe('ui/panels/flag-hub Chromium', () => {
     expect(cssText).toContain('background: Canvas;');
     expect(cssText).toContain('color: LinkText;');
     expect(cssText).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(cssText).toContain('@starting-style');
+    expect(cssText).toContain('content-visibility: auto;');
     expect(cssText).toContain(':focus-visible');
 
     // Controls & Active-Flag Hotkeys reference highlights active flags, checks contrast, and filters cleanly.

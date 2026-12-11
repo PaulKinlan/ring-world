@@ -1,6 +1,7 @@
 // Dormant Expedition Field Journal & Ring-Scale Photo-Survey Logbook panel
 // (docs/tasks/field-journal.md, #1109). Strictly `hidden`, zero DOM nodes, and zero
 // per-frame work until `?flags=field-journal` activates it via `FIELD_JOURNAL_EVENT`.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import type { Panel, PanelContext, PanelInstance } from '../../types.ts';
 import {
   FIELD_JOURNAL_ACTION_EVENT,
@@ -321,6 +322,9 @@ dialog.aw-journal-dialog::backdrop {
   font-size: 12px;
   color: #cbd5e1;
 }
+${progressiveDialogCss('dialog.aw-journal-dialog', [
+  { selector: '.aw-journal-card', intrinsicHeightPx: 88 },
+])}
 @media (prefers-reduced-motion: reduce) {
   dialog.aw-journal-dialog,
   .aw-ui button.aw-journal-open-btn,
@@ -328,6 +332,7 @@ dialog.aw-journal-dialog::backdrop {
   .aw-ui button.aw-journal-chip {
     transition: none;
     animation: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {
@@ -521,20 +526,8 @@ export const panel: Panel = {
       renderDialogBody();
     }
 
-    function closeDialog(): void {
-      if (!dialog || (!dialog.open && !dialog.hasAttribute?.('open'))) {
-        returnFocusEl = null;
-        return;
-      }
-      if (dialog.open && typeof dialog.close === 'function') {
-        try {
-          dialog.close();
-        } catch {
-          dialog.removeAttribute('open');
-        }
-      } else {
-        dialog.removeAttribute('open');
-      }
+    let closingProgrammatically = false;
+    function restoreClosedFocus(): void {
       if (!destroyed) {
         if (isFocusableElement(returnFocusEl) && doc.contains(returnFocusEl)) {
           returnFocusEl.focus();
@@ -543,6 +536,27 @@ export const panel: Panel = {
         }
       }
       returnFocusEl = null;
+    }
+    function closeDialog(): void {
+      if (!dialog || (!dialog.open && !dialog.hasAttribute?.('open'))) {
+        returnFocusEl = null;
+        return;
+      }
+      closingProgrammatically = true;
+      try {
+        if (dialog.open && typeof dialog.close === 'function') {
+          try {
+            dialog.close();
+          } catch {
+            dialog.removeAttribute('open');
+          }
+        } else {
+          dialog.removeAttribute('open');
+        }
+      } finally {
+        closingProgrammatically = false;
+      }
+      restoreClosedFocus();
     }
 
     function syncComposerControls(): void {
@@ -735,10 +749,14 @@ export const panel: Panel = {
 
       dialog = doc.createElement('dialog');
       dialog.className = 'aw-journal-dialog';
+      dialog.setAttribute('closedby', 'any');
       dialog.setAttribute('aria-labelledby', 'aw-journal-heading');
       dialog.addEventListener('cancel', (e) => {
         e.preventDefault();
         if (!destroyed) closeDialog();
+      });
+      dialog.addEventListener?.('close', () => {
+        if (!closingProgrammatically && !destroyed) restoreClosedFocus();
       });
 
       const head = doc.createElement('div');

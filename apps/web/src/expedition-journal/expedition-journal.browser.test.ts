@@ -144,6 +144,7 @@ describe('expedition-journal browser UI', () => {
     const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-ej-dialog');
     expect(host).not.toBeNull();
     expect(trigger).not.toBeNull();
+    expect(dialog?.getAttribute('closedby')).toBe('any');
     expect(dialog?.open).toBe(false);
 
     // Zero-overlap left placement (`left: 14px; top: 326px` — clears RING + controls-hint (`b <= 309px`),

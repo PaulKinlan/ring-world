@@ -1,6 +1,7 @@
 // Dormant World Lab — Geometry & Generator Switcher panel (`?flags=world-lab`, #2219).
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `WORLD_LAB_EVENT`. Zero `style.ts` edits; zero `innerHTML`.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, uid } from '../../dom.ts';
 import type { Panel, UiApi } from '../../types.ts';
 import {
@@ -524,6 +525,10 @@ button.aw-worldlab-primary {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
 }
+${progressiveDialogCss('dialog.aw-worldlab-dialog', [
+  { selector: '.aw-worldlab-card', intrinsicHeightPx: 84 },
+  { selector: '.aw-worldlab-showcase-item:not([hidden])', intrinsicHeightPx: 68 },
+])}
 @media (prefers-reduced-motion: reduce) {
   .aw-p-world-lab,
   .aw-p-world-lab *,
@@ -531,6 +536,7 @@ button.aw-worldlab-primary {
   dialog.aw-worldlab-dialog * {
     transition: none;
     animation: none;
+    scale: none;
     scroll-behavior: auto;
   }
 }
@@ -1475,6 +1481,7 @@ const panel: Panel = {
         {
           id: dialogId,
           class: 'aw-worldlab-dialog',
+          closedby: 'any',
           'aria-labelledby': titleId,
         },
         h(
