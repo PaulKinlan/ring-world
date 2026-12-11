@@ -15,6 +15,7 @@ import { createSeasonForcing, deriveSeasonCycle, evalSeasonForcing } from '../ec
 import { probeStandableAbs } from '../features/probe.ts';
 import {
   herdAt,
+  JOURNEY_START_SEARCH_M,
   JOURNEY_WITH_HERD_M,
   type Journey,
   journeyEcologyGrid,
@@ -63,22 +64,46 @@ function everyJourney(fn: (j: Journey, ctx: RingContext, label: string) => void)
 }
 
 describe('migrationJourneys', () => {
-  it('gives every living preset ring one or two journeys a year, each of another lineage', () => {
-    let rings = 0;
+  it('gives a ring one or two journeys a year, each of another lineage', () => {
+    let withJourneys = 0;
     for (const { preset, name } of cases) {
       const ctx = ctxFor(preset, name);
       const journeys = migrationJourneys(ctx, 0);
-      expect(journeys.length, `${preset}/${name}`).toBeGreaterThanOrEqual(1);
+      // Rings whose landing ground is far out at sea have none in reach; cylinders always do.
+      if (preset in cylinderPresets) {
+        expect(journeys.length, `${preset}/${name}`).toBeGreaterThanOrEqual(1);
+      }
       expect(journeys.length).toBeLessThanOrEqual(2);
       expect(new Set(journeys.map((j) => j.speciesId)).size).toBe(journeys.length);
       expect(new Set(journeys.map((j) => j.id)).size).toBe(journeys.length);
-      rings++;
+      expect(migrationJourneys(ctx, 0, { maxJourneys: 1 }).length).toBeLessThanOrEqual(1);
+      if (journeys.length > 0) withJourneys++;
     }
-    expect(rings).toBe(cases.length);
+    // Measured: 22 of 27 (five landing grounds are more than 40 km out at sea).
+    expect(withJourneys).toBeGreaterThanOrEqual(20);
+  });
+
+  it('goes again next year: the same places, one year later', () => {
+    const ctx = ctxFor('heavensRiver', 'amber-hollow');
+    const a = migrationJourneys(ctx, 4);
+    const b = migrationJourneys(ctx, 5);
+    expect(a.length).toBeGreaterThan(0);
+    expect(b.length).toBe(a.length);
+    a.forEach((j, k) => {
+      const next = b[k] as Journey;
+      expect(next.speciesId).toBe(j.speciesId);
+      expect(next.id).not.toBe(j.id);
+      expect(next.startS).toBeCloseTo(j.endS, 6);
+      j.stages.forEach((stage, i) => {
+        expect(next.stages[i]?.pos).toEqual(stage.pos);
+        expect(next.stages[i]?.kind).toBe(stage.kind);
+        expect(next.stages[i]?.startS).toBeCloseTo(stage.startS + j.periodS, 6);
+      });
+    });
   });
 
   it('is pure and deterministic: the same ring and year give the same journeys', () => {
-    const { spec } = ringSpecFromName('amber-hollow', presets.bishop as never) as {
+    const { spec } = ringSpecFromName('saffron-deep', presets.bishop as never) as {
       spec: RingSpec;
     };
     const a = migrationJourneys(ringContext(spec), 7);
@@ -165,6 +190,7 @@ describe('migrationJourneys', () => {
         moved += d;
         prev = herd.pos;
       }
+      // Worth following: the herd goes somewhere.
       expect(moved, label).toBeGreaterThan(500);
       // Between stages the herd is on its way: no stage counts.
       const a = j.stages[0];
@@ -214,21 +240,24 @@ describe('migrationJourneys', () => {
   });
 
   it('starts near the place asked for, the landing ground by default', () => {
-    const ctx = ctxFor('bishop', 'amber-hollow');
+    const reachM = (JOURNEY_START_SEARCH_M.at(-1) as number) + 1000;
+    const ctx = ctxFor('bishop', 'saffron-deep');
     const origin: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-    for (const j of migrationJourneys(ctx, 1)) {
-      expect(distanceM(ctx.spec, origin, j.stages[0]?.pos as RingPos)).toBeLessThan(6000);
-    }
-    const far: RingPos = { ts0: 9000, s: 100, u: 40_000, h: 0 };
+    const here = migrationJourneys(ctx, 1);
+    expect(here.length).toBeGreaterThan(0);
+    // Land is at hand on this ring: the first journey winters within a walk of the landing ground.
+    expect(distanceM(ctx.spec, origin, here[0]?.stages[0]?.pos as RingPos)).toBeLessThan(4000);
+    const far: RingPos = { ts0: 9000, s: 10, u: 40_000, h: 0 };
     const there = migrationJourneys(ctx, 1, { near: far });
     expect(there.length).toBeGreaterThan(0);
     for (const j of there) {
-      expect(distanceM(ctx.spec, far, j.stages[0]?.pos as RingPos)).toBeLessThan(6000);
+      expect(distanceM(ctx.spec, far, j.stages[0]?.pos as RingPos)).toBeLessThan(reachM);
     }
+    expect(there[0]?.stages[0]?.pos).not.toEqual(here[0]?.stages[0]?.pos);
   });
 
   it('gives none on a ring nothing lives on, and throws on bad input', () => {
-    const { spec } = ringSpecFromName('amber-hollow', presets.bishop as never) as {
+    const { spec } = ringSpecFromName('saffron-deep', presets.bishop as never) as {
       spec: RingSpec;
     };
     const wrecked = ringContext({ ...spec, condition: 'wrecked' });
@@ -237,7 +266,7 @@ describe('migrationJourneys', () => {
     expect(() => migrationJourneys(null as never, 0)).toThrow(RangeError);
   });
 
-  it('builds a ring\'s journeys within its budget', async () => {
+  it("builds a ring's journeys within its budget", async () => {
     // Budget: 400 ms cold for one ring (an ecology grid of 4,096 cells and two journeys). Fails
     // only at ten times that (AGENTS.md rule 9); the measured number is printed and logged.
     const BUDGET_MS = 400;
