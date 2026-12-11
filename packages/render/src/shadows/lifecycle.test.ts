@@ -833,24 +833,113 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     );
   });
 
-  it('keeps shadowAt loop-free over heightfield levels and cascades (#736 Metal 3)', () => {
+  it('keeps shadowAt loop-free with pick-first heightfield selection and <= 2 samples (#736, #4722 Metal 3)', () => {
     const body = (name: string): string => {
       const start = shadowSampleWgsl.indexOf(`fn ${name}(`);
       expect(start).toBeGreaterThanOrEqual(0);
       const next = shadowSampleWgsl.indexOf('\nfn ', start + 1);
       return shadowSampleWgsl.slice(start, next < 0 ? undefined : next);
     };
-    // Heightfield: every level 0..7 visited in order with a constant index, none twice.
+    // Heightfield: division-free reverse pick over levels 7..0 and at most 2 coherent texture fetches.
     const hf = body('shadowHeightfieldAt');
     expect(hf).not.toMatch(/\bfor\s*\(/);
-    const steps = [...hf.matchAll(/shadowHfStep\((\d), ringPos, &acc\)/g)].map((m) => Number(m[1]));
-    expect(steps).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
-    for (let k = 1; k < 8; k++) {
-      expect(hf).toContain(
-        `if (!done && count > ${k}) { done = shadowHfStep(${k}, ringPos, &acc); }`,
-      );
-    }
+    const picks = [...hf.matchAll(/shadowHfCovers\((\d), xy\)/g)].map((m) => Number(m[1]));
+    expect(picks).toEqual([7, 6, 5, 4, 3, 2, 1, 0]);
+    const fetches = [...hf.matchAll(/shadowHfSampleLevel\(/g)];
+    expect(fetches).toHaveLength(2);
     expect(body('shadowCascadesAt')).not.toMatch(/\bfor\s*\(/);
+    expect(body('shadowCascadesFarAt')).not.toMatch(/\bfor\s*\(/);
+    expect(body('shadowAtFar')).not.toContain('shadowContactAt');
+  });
+
+  it('matches the 8-step heightfield shadow blend across 20,000 nested & gap-resident points (#4722)', () => {
+    const USABLE = 0.8125;
+    const BLEND_FROM = 0.65;
+    const smooth = (a: number, b: number, x: number): number => {
+      const t = Math.min(Math.max((x - a) / (b - a), 0), 1);
+      return t * t * (3 - 2 * t);
+    };
+    let seed = 4722;
+    const rand = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let t = 0; t < 20_000; t++) {
+      const count = 1 + (t % 8);
+      const levels: Array<{ cx: number; cy: number; half: number; valid: boolean; vis: number }> =
+        [];
+      for (let i = 0; i < count; i++) {
+        const half = 256 * 2 ** i;
+        // Real HeightfieldPart snaps centres within +/- (24/128) * half of camera.
+        const maxOff = (24 / 128) * half;
+        levels.push({
+          cx: (rand() * 2 - 1) * maxOff,
+          cy: (rand() * 2 - 1) * maxOff,
+          half,
+          valid: rand() > 0.12,
+          vis: rand(),
+        });
+      }
+      const scale = 256 * 2 ** Math.floor(rand() * (count + 1));
+      const px = (rand() * 2 - 1) * scale;
+      const py = (rand() * 2 - 1) * scale;
+
+      // Reference 8-step waterfall
+      let refAcc = 1;
+      let refRem = 1;
+      for (let i = 0; i < count; i++) {
+        const lv = levels[i];
+        if (!lv?.valid || lv.half <= 1e-3) continue;
+        const edge = Math.max(Math.abs((px - lv.cx) / lv.half), Math.abs((py - lv.cy) / lv.half));
+        if (edge >= USABLE) continue;
+        const keep = 1 - smooth(BLEND_FROM, USABLE, edge);
+        refAcc -= refRem * keep * (1 - lv.vis);
+        refRem *= 1 - keep;
+        if (refRem <= 0.001) break;
+      }
+      const refVal = Math.min(Math.max(refAcc, 0), 1);
+
+      // Pick-first reverse scan 7..0 + <= 2 fetches
+      let k0 = -1;
+      let k1 = -1;
+      for (let i = count - 1; i >= 0; i--) {
+        const lv = levels[i];
+        if (
+          lv?.valid &&
+          lv.half > 1e-3 &&
+          Math.max(Math.abs(px - lv.cx), Math.abs(py - lv.cy)) < lv.half * USABLE
+        ) {
+          k1 = k0;
+          k0 = i;
+        }
+      }
+      let fastVal = 1;
+      const lv0 = k0 >= 0 ? levels[k0] : undefined;
+      if (lv0) {
+        const edge0 = Math.max(
+          Math.abs((px - lv0.cx) / lv0.half),
+          Math.abs((py - lv0.cy) / lv0.half),
+        );
+        if (edge0 <= BLEND_FROM) {
+          fastVal = Math.min(Math.max(lv0.vis, 0), 1);
+        } else {
+          const keep0 = 1 - smooth(BLEND_FROM, USABLE, edge0);
+          let acc = 1 - keep0 * (1 - lv0.vis);
+          const rem = 1 - keep0;
+          const lv1 = k1 >= 0 && rem > 0.001 ? levels[k1] : undefined;
+          if (lv1) {
+            const edge1 = Math.max(
+              Math.abs((px - lv1.cx) / lv1.half),
+              Math.abs((py - lv1.cy) / lv1.half),
+            );
+            const keep1 = 1 - smooth(BLEND_FROM, USABLE, edge1);
+            acc -= rem * keep1 * (1 - lv1.vis);
+          }
+          fastVal = Math.min(Math.max(acc, 0), 1);
+        }
+      }
+      expect(Math.abs(fastVal - refVal)).toBeLessThan(1e-12);
+    }
   });
 
   it('picks the same cascade as the old first-far-beyond scan, monotonic or not (#736)', () => {

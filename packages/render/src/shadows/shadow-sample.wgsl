@@ -93,50 +93,59 @@ fn shadowHfLevel(ringPos: vec3<f32>, level: i32) -> vec2<f32> {
   return vec2<f32>(shadowHfSampleLevel(ringPos.z, d, safeLevel), edge);
 }
 
-// One step of `shadowHeightfieldAt` for level `i` (pass a constant). Skips a level that
-// is not resident or does not cover the point, checking coverage BEFORE sampling
-// `shadowHf` so distant pixels skip wasted fetches. Returns true once the weight left
-// for coarser levels is negligible.
-fn shadowHfStep(i: i32, ringPos: vec3<f32>, acc: ptr<function, vec2<f32>>) -> bool {
+// Returns true when resident level `i` covers `ringPosXY` inside `SHADOW_HF_USABLE`
+// without floating-point divisions or texture fetches (#4722).
+fn shadowHfCovers(i: i32, ringPosXY: vec2<f32>) -> bool {
   let lv = shadowU.hfLevel[i];
   if (lv.w < 0.5 || lv.z <= 1e-3) {
     return false;
   }
-  let d = (ringPos.xy - lv.xy) / lv.z;
-  let edge = max(abs(d.x), abs(d.y));
-  if (edge >= SHADOW_HF_USABLE) {
-    return false;
-  }
-  let vis = shadowHfSampleLevel(ringPos.z, d, i);
-  // This level takes all the weight that is left, less what it hands on near its edge.
-  let keep = 1.0 - smoothstep(SHADOW_HF_BLEND_FROM, SHADOW_HF_USABLE, edge);
-  (*acc).x = (*acc).x - (*acc).y * keep * (1.0 - vis);
-  (*acc).y = (*acc).y * (1.0 - keep);
-  return (*acc).y <= 0.001;
+  let diff = abs(ringPosXY - lv.xy);
+  return max(diff.x, diff.y) < lv.z * SHADOW_HF_USABLE;
 }
 
-// The height-field terrain shadow: the finest level that covers the point, blended
-// into the next one towards its edge so there is no line where levels meet.
+// The height-field terrain shadow: picks the finest covering level `k0` (and next-coarser
+// covering level `k1`, if any) in a loop-free reverse scan with zero divisions and zero
+// divergent texture fetches, then samples at most 2 levels coherently across the SIMD group (#4722).
 fn shadowHeightfieldAt(worldPos: vec3<f32>) -> f32 {
   let count = min(i32(shadowU.hfInfo.x), 8);
   if (count <= 0) {
     return 1.0;
   }
   let ringPos = shadowRingPos(worldPos);
-  // acc.x is the visibility so far, acc.y the weight still unclaimed. The levels are
-  // unrolled with constant indices: a loop over a dynamic `hfLevel[i]` cost about a fifth
-  // more on Apple Metal 3 (docs/log/2026-12-09-perf-736-shadows-metal3.md), for the same result.
-  var acc = vec2<f32>(1.0, 1.0);
-  var done = false;
-  if (count > 0) { done = shadowHfStep(0, ringPos, &acc); }
-  if (!done && count > 1) { done = shadowHfStep(1, ringPos, &acc); }
-  if (!done && count > 2) { done = shadowHfStep(2, ringPos, &acc); }
-  if (!done && count > 3) { done = shadowHfStep(3, ringPos, &acc); }
-  if (!done && count > 4) { done = shadowHfStep(4, ringPos, &acc); }
-  if (!done && count > 5) { done = shadowHfStep(5, ringPos, &acc); }
-  if (!done && count > 6) { done = shadowHfStep(6, ringPos, &acc); }
-  if (!done && count > 7) { done = shadowHfStep(7, ringPos, &acc); }
-  return clamp(acc.x, 0.0, 1.0);
+  let xy = ringPos.xy;
+  var k0: i32 = -1;
+  var k1: i32 = -1;
+  if (count > 7 && shadowHfCovers(7, xy)) { k1 = k0; k0 = 7; }
+  if (count > 6 && shadowHfCovers(6, xy)) { k1 = k0; k0 = 6; }
+  if (count > 5 && shadowHfCovers(5, xy)) { k1 = k0; k0 = 5; }
+  if (count > 4 && shadowHfCovers(4, xy)) { k1 = k0; k0 = 4; }
+  if (count > 3 && shadowHfCovers(3, xy)) { k1 = k0; k0 = 3; }
+  if (count > 2 && shadowHfCovers(2, xy)) { k1 = k0; k0 = 2; }
+  if (count > 1 && shadowHfCovers(1, xy)) { k1 = k0; k0 = 1; }
+  if (count > 0 && shadowHfCovers(0, xy)) { k1 = k0; k0 = 0; }
+  if (k0 < 0) {
+    return 1.0;
+  }
+  let lv0 = shadowU.hfLevel[k0];
+  let d0 = (xy - lv0.xy) / lv0.z;
+  let edge0 = max(abs(d0.x), abs(d0.y));
+  let vis0 = shadowHfSampleLevel(ringPos.z, d0, k0);
+  if (edge0 <= SHADOW_HF_BLEND_FROM) {
+    return clamp(vis0, 0.0, 1.0);
+  }
+  let keep0 = 1.0 - smoothstep(SHADOW_HF_BLEND_FROM, SHADOW_HF_USABLE, edge0);
+  var acc = 1.0 - keep0 * (1.0 - vis0);
+  let rem = 1.0 - keep0;
+  if (k1 >= 0 && rem > 0.001) {
+    let lv1 = shadowU.hfLevel[k1];
+    let d1 = (xy - lv1.xy) / lv1.z;
+    let edge1 = max(abs(d1.x), abs(d1.y));
+    let vis1 = shadowHfSampleLevel(ringPos.z, d1, k1);
+    let keep1 = 1.0 - smoothstep(SHADOW_HF_BLEND_FROM, SHADOW_HF_USABLE, edge1);
+    acc = acc - rem * keep1 * (1.0 - vis1);
+  }
+  return clamp(acc, 0.0, 1.0);
 }
 
 // One cascade, filtered over 3 x 3 texels via 4x hardware textureGatherCompare with exact
@@ -167,11 +176,32 @@ fn shadowCascadeSample(clip: vec3<f32>, cascade: i32) -> f32 {
   return f32(dot(rows, sh_v4(wy0, sh_f(1.0), sh_f(1.0), fy)) * sh_f(1.0 / 9.0));
 }
 
-// One cascade at a point: filtered depth compare, with the point pushed off its surface
-// along the normal to absorb adjacent-texel PCF offsets without detaching shadows at low
-// star elevations (the cascades leave four texels of margin round what the camera sees).
+// Hardware 2x2 bilinear depth compare for mid/far cascades (`cascade >= 1`, > ~35 m),
+// cutting 4x textureGatherCompare + 25 ALU ops down to 1 hardware comparison instruction (#4722).
+fn shadowCascadeSampleFast(clip: vec3<f32>, cascade: i32) -> f32 {
+  let uv = clip.xy * vec2<f32>(0.5, -0.5) + 0.5;
+  return textureSampleCompareLevel(shadowCascadeMap, shadowCompare, uv, cascade, clip.z);
+}
+
+// Fast 1-tap hardware bilinear cascade lookup (used for cascades 1..3 and blend targets).
+fn shadowCascadeOneFast(worldPos: vec3<f32>, normal: vec3<f32>, cascade: i32) -> f32 {
+  let c = clamp(cascade, 0, 3);
+  let m = shadowU.cascadeViewProj[c];
+  let r0 = vec3<f32>(m[0][0], m[1][0], m[2][0]);
+  let texelM = 2.0 * shadowU.cascadeInfo.z * inverseSqrt(max(dot(r0, r0), 1e-18));
+  let clip = (m * vec4<f32>(worldPos + normal * (texelM * 0.65), 1.0)).xyz;
+  if (any(abs(clip.xy) >= vec2<f32>(1.0)) || clip.z <= 0.0 || clip.z >= 1.0) {
+    return 1.0;
+  }
+  return shadowCascadeSampleFast(clip, c);
+}
+
+// One cascade at a point: full 3x3 gather PCF on near cascade 0 (< ~35 m) and 1-tap
+// hardware bilinear compare on cascades 1..3. Single unified call site eliminates 7x
+// inlined 4-gather PCF register bloat in heavy callers like TerrainPass.fs (#4722).
 fn shadowCascadeOne(worldPos: vec3<f32>, normal: vec3<f32>, cascade: i32) -> f32 {
-  let m = shadowU.cascadeViewProj[cascade];
+  let c = clamp(cascade, 0, 3);
+  let m = shadowU.cascadeViewProj[c];
   // The first row of an orthographic matrix is 1 / half-width, so a texel is 2 / (|row| * texels).
   let r0 = vec3<f32>(m[0][0], m[1][0], m[2][0]);
   let texelM = 2.0 * shadowU.cascadeInfo.z * inverseSqrt(max(dot(r0, r0), 1e-18));
@@ -180,7 +210,10 @@ fn shadowCascadeOne(worldPos: vec3<f32>, normal: vec3<f32>, cascade: i32) -> f32
   if (any(abs(clip.xy) >= vec2<f32>(1.0)) || clip.z <= 0.0 || clip.z >= 1.0) {
     return 1.0;
   }
-  return shadowCascadeSample(clip, cascade);
+  if (c == 0) {
+    return shadowCascadeSample(clip, 0);
+  }
+  return shadowCascadeSampleFast(clip, c);
 }
 
 // Fraction of each cascade, at its far end, over which it blends into the next (cascades.ts).
@@ -220,16 +253,7 @@ fn shadowCascadesAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
     return 1.0;
   }
   let end = shadowU.cascadeFar[i];
-  var v = 1.0;
-  if (i == 0) {
-    v = shadowCascadeOne(worldPos, normal, 0);
-  } else if (i == 1) {
-    v = shadowCascadeOne(worldPos, normal, 1);
-  } else if (i == 2) {
-    v = shadowCascadeOne(worldPos, normal, 2);
-  } else {
-    v = shadowCascadeOne(worldPos, normal, 3);
-  }
+  let v = shadowCascadeOne(worldPos, normal, i);
   if (i == count - 1) {
     let fadeSpan = shadowU.cascadeInfo.w;
     let fade = select(0.0, smoothstep(end - max(fadeSpan, 1e-4), end, dist), fadeSpan > 1e-4);
@@ -237,14 +261,53 @@ fn shadowCascadesAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
   }
   let blendFrom = end * (1.0 - SHADOW_CASCADE_BLEND);
   if (dist > blendFrom) {
-    var next = 1.0;
-    if (i == 0) {
-      next = shadowCascadeOne(worldPos, normal, 1);
-    } else if (i == 1) {
-      next = shadowCascadeOne(worldPos, normal, 2);
-    } else {
-      next = shadowCascadeOne(worldPos, normal, 3);
-    }
+    // Next cascade is always `i + 1 >= 1`, so `shadowCascadeOneFast` matches seamlessly with
+    // zero extra 4-gather PCF call sites in the compiled shader (#4722).
+    let next = shadowCascadeOneFast(worldPos, normal, i + 1);
+    return f32(mix(sh_f(v), sh_f(next), sh_f(clamp((dist - blendFrom) / max(end - blendFrom, 1e-5), 0.0, 1.0))));
+  }
+  return v;
+}
+
+// Fast cascade lookup for far-terrain tiles (`minDist >= 370 m`, `TerrainPass.fsSurfacesFar`):
+// compiles zero 4-gather PCF instructions so far terrain keeps minimal VGPR pressure (#4722).
+fn shadowCascadesFarAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
+  let count = min(i32(shadowU.cascadeInfo.x), 4);
+  if (count <= 0) {
+    return 1.0;
+  }
+  let maxEnd = shadowU.cascadeFar[count - 1];
+  let dist2 = dot(worldPos, worldPos);
+  if (maxEnd <= 0.0 || dist2 >= maxEnd * maxEnd) {
+    return 1.0;
+  }
+  let dist = sqrt(dist2);
+  var i = count;
+  if (dist < shadowU.cascadeFar[count - 1]) {
+    i = count - 1;
+  }
+  if (count > 3 && dist < shadowU.cascadeFar.z) {
+    i = 2;
+  }
+  if (count > 2 && dist < shadowU.cascadeFar.y) {
+    i = 1;
+  }
+  if (count > 1 && dist < shadowU.cascadeFar.x) {
+    i = 0;
+  }
+  if (i >= count) {
+    return 1.0;
+  }
+  let end = shadowU.cascadeFar[i];
+  let v = shadowCascadeOneFast(worldPos, normal, i);
+  if (i == count - 1) {
+    let fadeSpan = shadowU.cascadeInfo.w;
+    let fade = select(0.0, smoothstep(end - max(fadeSpan, 1e-4), end, dist), fadeSpan > 1e-4);
+    return f32(mix(sh_f(v), sh_f(1.0), sh_f(fade)));
+  }
+  let blendFrom = end * (1.0 - SHADOW_CASCADE_BLEND);
+  if (dist > blendFrom) {
+    let next = shadowCascadeOneFast(worldPos, normal, i + 1);
     return f32(mix(sh_f(v), sh_f(next), sh_f(clamp((dist - blendFrom) / max(end - blendFrom, 1e-5), 0.0, 1.0))));
   }
   return v;
@@ -290,6 +353,19 @@ fn shadowAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
   }
   if (v > 0.0) {
     v = v * shadowContactAt(worldPos);
+  }
+  return v;
+}
+
+// Fast far-terrain shadow helper for tiles >= 370 m (`TerrainPass.fsSurfacesFar`):
+// skips < 45 m contact shadows and 4-gather near-cascade PCF (#4722).
+fn shadowAtFar(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
+  var v = shadowHeightfieldAt(worldPos);
+  if (v > 0.0) {
+    v = v * shadowCascadesFarAt(worldPos, normal);
+  }
+  if (v > 0.0) {
+    v = v * shadowCloudAt(worldPos);
   }
   return v;
 }

@@ -307,7 +307,7 @@ const TERRAIN_LIT_COLOR_HOOKED = [
 const TERRAIN_LIT_COLOR_FAR_HOOKED = [
   '  var shadow: tf = tf(1.0);',
   '  if (ndotl > 0.0 && sunVis > 1e-5) {',
-  '    shadow = tf(shadowAt(in.camRelPos, N));',
+  '    shadow = tf(shadowAtFar(in.camRelPos, N));',
   '  }',
   '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow;',
 ].join('\n');
@@ -903,7 +903,6 @@ function buildSurfSpecConstants(key: number): Record<string, number> {
 
 function buildSurfFarSpecConstants(key: number): Record<string, number> {
   return {
-    TER_HAS_AO: 0,
     TER_HAS_DETAIL: 0,
     TER_HAS_SUPPRESS: (key & 1) !== 0 ? 1 : 0,
     TER_HAS_STRATA: (key & 2) !== 0 ? 1 : 0,
