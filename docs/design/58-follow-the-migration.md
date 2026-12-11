@@ -1,6 +1,6 @@
 # 58. Follow the migration (idea G8)
 
-Status: **being built behind `?flags=follow-migration`.** The generator is built (see "As built"). Idea G8 of
+Status: **being built behind `?flags=follow-migration`.** The generator and the tracker are built (see "As built"). Idea G8 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -51,6 +51,22 @@ journeys near a place; `herdAt(journey, timeS)` says where the herd is. Log:
 - **Where.** Journeys start within 40 km of the place asked for (the player's place in the sim).
   A ring whose land is further away than that has none there.
 - **Next year** the same lineage goes again from the same wintering ground.
+
+### Following a journey (`sim-migration-journey`, #4947)
+
+`packages/sim/src/journeys`. `JourneyTracker` holds the journeys on offer and the one joined.
+Log: `docs/log/2026-12-11-sim-migration-journey.md`.
+
+- A stage is **witnessed** when the player is within 2 km of the herd at any moment inside the
+  stage's window. Once per stage; any way of being there counts.
+- One journey at a time. Joining late leaves the earlier stages unwitnessed.
+- The journey is finished when its last stage is witnessed or its year ends, and stays joined
+  for its last page until the player leaves it. Past journeys are kept as records.
+- Time is ring time, never the previewed time of day.
+- A witnessed stage becomes a pinned journal entry at the stage's place (a `landmark` until the
+  journal has a kind for journeys).
+- The saved state holds the whole joined journey, so a reload or a later change to the
+  generator cannot move it.
 
 ## Choices
 

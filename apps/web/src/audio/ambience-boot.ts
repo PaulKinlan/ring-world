@@ -5,7 +5,7 @@ import { deltaPosS, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { subscribeAudioA11yPreferences, subscribeAudioMutePreference } from './a11y-bridge.ts';
-import type { AudioGestureUnlock } from './gesture-unlock.ts';
+import { type AudioGestureUnlock, enqueueAudioPostUnlock } from './gesture-unlock.ts';
 import { computeSlabThicknessM } from './slab.ts';
 
 const POLL_MS = 100;
@@ -204,34 +204,50 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
           // App does not expose the raw ViewSnapshot SAB, so pose is polled gently at 10 Hz.
           const a11y = a11ySub.get();
           const muteFactor = muteSub.get() ? 0 : 1;
-          const active = startAmbienceAudio(audioCtx, null, {
-            volume: AMBIENCE_BASE_VOLUME * a11y.ambienceGain * muteFactor,
-            seed: spec?.seed ?? 0x9e37_79b9,
-            initialParams: {
-              airDensity: initialScale * initialScale,
-              airThicknessM,
-              mono: a11y.monoAudio,
-            },
-          });
-          handle = active;
-          try {
-            await active.ready;
-          } catch {
-            // startAmbienceAudio already forwards startup failures to obs.error; release resources
-            // immediately and avoid starting the polling loop on a dead handle.
-            releaseAudio();
-            return;
+          const startWorklet = async () => {
+            if (disposed) {
+              releaseAudio();
+              return;
+            }
+            const active = startAmbienceAudio(audioCtx, null, {
+              volume: AMBIENCE_BASE_VOLUME * a11y.ambienceGain * muteFactor,
+              seed: spec?.seed ?? 0x9e37_79b9,
+              initialParams: {
+                airDensity: initialScale * initialScale,
+                airThicknessM,
+                mono: a11y.monoAudio,
+              },
+            });
+            handle = active;
+            try {
+              await active.ready;
+            } catch {
+              // startAmbienceAudio already forwards startup failures to obs.error; release resources
+              // immediately and avoid starting the polling loop on a dead handle.
+              releaseAudio();
+              return;
+            }
+            if (disposed) {
+              releaseAudio();
+              return;
+            }
+            updateFromPose(DEFAULT_AIR_THICKNESS_M, windStrength, airDensityScale);
+            timer = setInterval(
+              () => updateFromPose(DEFAULT_AIR_THICKNESS_M, windStrength, airDensityScale),
+              POLL_MS,
+            );
+            (timer as unknown as { unref?: () => void }).unref?.();
+          };
+          if (typeof AudioWorkletNode === 'function') {
+            enqueueAudioPostUnlock(
+              () => {
+                void startWorklet();
+              },
+              { isDisposed: () => disposed },
+            );
+          } else {
+            await startWorklet();
           }
-          if (disposed) {
-            releaseAudio();
-            return;
-          }
-          updateFromPose(DEFAULT_AIR_THICKNESS_M, windStrength, airDensityScale);
-          timer = setInterval(
-            () => updateFromPose(DEFAULT_AIR_THICKNESS_M, windStrength, airDensityScale),
-            POLL_MS,
-          );
-          (timer as unknown as { unref?: () => void }).unref?.();
         },
       )
       .catch((err: unknown) => {

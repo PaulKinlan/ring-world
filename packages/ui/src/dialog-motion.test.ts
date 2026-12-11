@@ -20,15 +20,15 @@ import { WORLD_LAB_CSS } from './panels/world-lab/panel.ts';
 import { WORLD_MARKINGS_CSS } from './panels/world-markings/panel.ts';
 
 describe('dialog-motion progressive CSS builders (#4799)', () => {
-  it('builds @starting-style fade/translate rules inside prefers-reduced-motion: no-preference', () => {
+  it('builds @starting-style opacity-only fade rules inside prefers-reduced-motion: no-preference without geometry scale', () => {
     const css = dialogEntryMotionCss('dialog.aw-demo-dialog');
     expect(css).toContain('@media (prefers-reduced-motion: no-preference)');
     expect(css).toContain('dialog.aw-demo-dialog[open]');
     expect(css).toContain('opacity: 1;');
-    expect(css).toContain('scale: 1;');
+    expect(css).toContain('transition: opacity 0.16s ease;');
     expect(css).toContain('@starting-style');
     expect(css).toContain('opacity: 0.01;');
-    expect(css).toContain('scale: 0.985;');
+    expect(css).not.toContain('scale:');
     expect(css).not.toContain('!important');
     expect(css).not.toContain('.aw-ui[hidden]');
   });
