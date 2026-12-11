@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  type PressureSample,
-  pressureLevel,
-  pressureSources,
-  watchPressure,
-} from './watch.ts';
+import { type PressureSample, pressureLevel, pressureSources, watchPressure } from './watch.ts';
 
 type Cb = (records: { source: string; state: string; time: number }[]) => void;
 
