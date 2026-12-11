@@ -204,6 +204,63 @@ describe('vistaHunt', () => {
     ).toBe(true);
   });
 
+  it('widens the near search in steps (3 km -> 10 km -> 30 km) so sparse-origin rings still get near hunts (#5018)', () => {
+    // Reproduces #5018: `/r/tavu-mirel?class=small` has open sea within 3 km of (0, 0).
+    // Before #5018 all seven days of 2026-12-05..2026-12-11 fell back to 269..465 km landmarks.
+    const { spec: tavuUrlSpec } = ringSpecFromName('tavu-mirel', { ringClass: 'small' });
+    const tavu = ringContext(tavuUrlSpec);
+    const tavuWeek: VistaHunt[] = [];
+    for (let day = 5; day <= 11; day++) {
+      const date = `2026-12-${String(day).padStart(2, '0')}`;
+      const hunt = vistaHunt(tavu, date, testLight);
+      expect(vistaHolds(tavu.spec, hunt, hunt.solution.pose, hunt.solution.timeS, testLight)).toBe(
+        true,
+      );
+      tavuWeek.push(hunt);
+    }
+    const tavuNear = tavuWeek.filter((h) => h.place.distanceFromStartM <= 30_000);
+    const tavuFar = tavuWeek.filter((h) => h.place.distanceFromStartM > 30_000);
+    expect(tavuNear.length).toBeGreaterThanOrEqual(3);
+    expect(tavuFar.length).toBeGreaterThanOrEqual(1);
+    // VH1 determinism: fresh RingContext reproduces the exact widened hunt.
+    expect(vistaHunt(ringContext(tavuUrlSpec), '2026-12-05', testLight)).toEqual(tavuWeek[0]);
+
+    // Step-order check: moving the origin ~6 km off the 29 km ridge lands inside the 10 km step.
+    const nearPlace = tavuNear[0]?.place.pos as RingPos;
+    const shiftedStart: RingPos = {
+      ...nearPlace,
+      u: nearPlace.u - 6_000,
+    };
+    const within10km = vistaHunt(tavu, '2026-12-05', testLight, { start: shiftedStart });
+    expect(within10km.place.distanceFromStartM).toBeLessThanOrEqual(10_000);
+    expect(
+      vistaHolds(
+        tavu.spec,
+        within10km,
+        within10km.solution.pose,
+        within10km.solution.timeS,
+        testLight,
+      ),
+    ).toBe(true);
+
+    // Parity check: rings that already have walking features within 3 km stay within 3 km for
+    // every `first: 'walk'` template without widening past 3 km.
+    const amber = ctxFor('great', 'amber-hollow');
+    const walkTemplateIds = new Set(
+      VISTA_TEMPLATES.filter((t) => t.search.first === 'walk').map((t) => t.id),
+    );
+    let amberWalkDays = 0;
+    for (let day = 5; day <= 11; day++) {
+      const date = `2026-12-${String(day).padStart(2, '0')}`;
+      const hunt = vistaHunt(amber, date, testLight);
+      if (walkTemplateIds.has(hunt.template)) {
+        amberWalkDays++;
+        expect(hunt.place.distanceFromStartM, date).toBeLessThanOrEqual(3_000);
+      }
+    }
+    expect(amberWalkDays).toBeGreaterThanOrEqual(3);
+  });
+
   it('says which part of a photo is wrong', () => {
     const ctx = ctxFor('bishop', 'tavu-mirel');
     const hunt = vistaHunt(ctx, START_MS, testLight);
