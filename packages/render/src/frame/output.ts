@@ -109,12 +109,7 @@ export class CanvasOutput implements Output {
 
   /** Configures for extended range and reads it back. False (and nothing claimed) if it did not hold. */
   #tryExtended(): boolean {
-    const config = canvasConfiguration(
-      this.#device,
-      'extended',
-      this.#standardFormat,
-      this.#usage,
-    );
+    const config = canvasConfiguration(this.#device, 'extended', this.#standardFormat, this.#usage);
     try {
       this.#context.configure(config);
     } catch {

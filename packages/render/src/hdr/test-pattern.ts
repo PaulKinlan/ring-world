@@ -124,7 +124,10 @@ export class HdrTestPattern {
 
   constructor(device: GPUDevice) {
     this.#device = device;
-    this.#module = device.createShaderModule({ label: 'hdr.test-pattern', code: TEST_PATTERN_WGSL });
+    this.#module = device.createShaderModule({
+      label: 'hdr.test-pattern',
+      code: TEST_PATTERN_WGSL,
+    });
   }
 
   /** The pipeline for a target. Switching range builds (once) only this one pipeline. */

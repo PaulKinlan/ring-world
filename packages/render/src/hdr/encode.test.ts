@@ -33,7 +33,10 @@ function inv(m: M3): M3 {
   ];
 }
 /** RGB to XYZ for a set of primaries and a white point, from chromaticities. */
-function rgbToXyz(prim: [[number, number], [number, number], [number, number]], white: [number, number]): M3 {
+function rgbToXyz(
+  prim: [[number, number], [number, number], [number, number]],
+  white: [number, number],
+): M3 {
   const xyz = (x: number, y: number): V3 => [x / y, 1, (1 - x - y) / y];
   const cols = prim.map(([x, y]) => xyz(x, y)) as [V3, V3, V3];
   const P = IDX.map((r) => IDX.map((c) => cols[c][r]) as V3) as M3;

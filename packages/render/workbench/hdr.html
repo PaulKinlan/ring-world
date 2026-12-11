@@ -18,18 +18,20 @@
         font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
         overflow: hidden;
       }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+      /* The pattern gets the whole area above the panel: nothing may cover the wedge. */
       #hdr-canvas {
         display: block;
         width: 100vw;
-        height: 100vh;
+        flex: 1 1 auto;
+        min-height: 0;
       }
       #panel {
-        position: fixed;
-        left: 14px;
-        bottom: 14px;
-        max-width: min(560px, calc(100vw - 28px));
+        flex: 0 0 auto;
         padding: 12px 14px;
-        border-radius: 12px;
         /* Plain standard white text on near black: the HUD's white, to judge against the wedge. */
         background: rgb(8 10 14 / 0.88);
         border: 1px solid rgb(156 184 228 / 0.25);
@@ -46,6 +48,12 @@
         display: flex;
         gap: 6px;
         margin: 8px 0;
+        padding: 0;
+        border: 0;
+      }
+      .row legend {
+        padding: 0 0 4px;
+        color: #b9c6da;
       }
       button {
         font: inherit;
@@ -94,10 +102,11 @@
     <canvas id="hdr-canvas" aria-label="HDR test pattern: grey ramp, colour patches and a step wedge"></canvas>
     <div id="panel">
       <h1>HDR output test pattern</h1>
-      <div class="row" role="group" aria-label="Canvas range">
+      <fieldset class="row">
+        <legend>Canvas range</legend>
         <button id="range-standard" type="button" aria-pressed="false">Standard</button>
         <button id="range-extended" type="button" aria-pressed="true">Extended (HDR)</button>
-      </div>
+      </fieldset>
       <p>
         Top: grey from black to 4 times white. Middle: six colours at white, then at 2.5 times
         white. Bottom: seven steps from 1 to 4 times white, split by thin lines of standard white.
@@ -110,14 +119,6 @@
       <pre id="status">starting…</pre>
     </div>
     <div id="err" role="alert"></div>
-    <script type="module">
-      import { mountHdrWorkbench } from '../src/hdr/workbench.ts';
-
-      mountHdrWorkbench().catch((e) => {
-        const box = document.getElementById('err');
-        box.style.display = 'block';
-        box.textContent = String(e?.message ?? e);
-      });
-    </script>
+    <script type="module" src="./hdr.ts"></script>
   </body>
 </html>

@@ -4,7 +4,7 @@
 import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import type { FrameHookContext } from '../frame/hifi-hooks.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import type { PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { canPresent } from '../frame/testing.ts';
@@ -22,7 +22,7 @@ function patternPostPass(): PassEntry {
     },
     setRing() {},
     encode(ctx) {
-      const c = ctx as FrameHookContext;
+      const c = ctx as HifiFrameContext;
       if (!pattern || !c.outputView || !c.outputFormat) return;
       formatsSeen.push(c.outputFormat);
       pattern.draw(

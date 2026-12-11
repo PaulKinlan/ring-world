@@ -19,10 +19,10 @@ import {
   FRAME_UNIFORMS_BYTES,
   frameMetric,
   type InputState,
+  type OutputRange,
   PASS_ORDER,
   QUALITY_LEVEL_OF,
   QUALITY_PRESET_SETTINGS,
-  type OutputRange,
   type Quality,
   type QualityPreset,
   type RenderPass,
@@ -558,8 +558,7 @@ export class Renderer {
     );
     const resized = target.width !== baseW || target.height !== baseH;
     // Captures are always the standard picture (42, choice H3), whatever the canvas is.
-    const captureFormat =
-      prevOut instanceof CanvasOutput ? prevOut.standardFormat : prevOut.format;
+    const captureFormat = prevOut instanceof CanvasOutput ? prevOut.standardFormat : prevOut.format;
     const tempOut = new TextureOutput(device, target.width, target.height, captureFormat);
     let width = 0;
     let height = 0;
@@ -979,7 +978,7 @@ export class Renderer {
         // The fallback pipeline is built for the standard format. If the post pass was
         // dropped in the middle of a frame on an extended canvas, skip this one frame; the
         // next frame boundary puts the canvas back to standard.
-        if (canvasTexture.format === this.#format) {
+        if (out.format === this.#format) {
           toneMap.encode(passEncoder, toneSrc, canvasView);
         }
         for (let i = 0; i < this.#hooks.length; i++)
