@@ -3,6 +3,7 @@
 // and by a runtime check).
 import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { dayLengthS } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import {
   createWater,
@@ -262,7 +263,7 @@ describe('no player-written text', () => {
 });
 
 describe('budget', () => {
-  it('takes under 2 ms once the ring is prepared', () => {
+  it('takes under 2 ms once the ring is prepared', async () => {
     // Budget: 2 ms a call (task file). Fails only at ten times that (AGENTS.md rule 9).
     const ctx = ctxFor('small', 'amber-hollow');
     const water = createWater(ctx);
@@ -273,11 +274,18 @@ describe('budget', () => {
       const pos = offset(ctx, land, i * 3, i * 2);
       poses.push({ pos, look: { yaw: i * 0.4, pitch: 0 } });
     }
-    for (const pose of poses) fieldNoteFacts(ctx, pose, FOV_DEG, 1000, { water });
-    const t0 = performance.now();
-    for (const pose of poses) fieldNoteFacts(ctx, pose, FOV_DEG, 1234, { water });
-    const meanMs = (performance.now() - t0) / poses.length;
-    console.log(`fieldNoteFacts: ${meanMs.toFixed(3)} ms a call (budget 2 ms)`);
-    expect(meanMs).toBeLessThan(20);
+    let sink = 0;
+    const m = await measureBudget(
+      () => {
+        for (const pose of poses) sink += fieldNoteFacts(ctx, pose, FOV_DEG, 1234, { water }).v;
+      },
+      { rounds: 5, warmups: 1 },
+    );
+    const msPerCall = m.normalisedMs / poses.length;
+    console.log(
+      `fieldNoteFacts: ${msPerCall.toFixed(3)} ms a call (budget 2 ms, runner ${m.runnerFactor.toFixed(2)})`,
+    );
+    expect(sink).toBeGreaterThan(0);
+    expect(msPerCall).toBeLessThan(20);
   });
 });
