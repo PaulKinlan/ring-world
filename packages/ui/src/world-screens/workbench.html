@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ui-world-screen-surface workbench — HTML-in-Canvas spinning quad</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #070b14;
+        color: #f3f6fb;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        overflow: hidden;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid rgb(255 255 255 / 0.18);
+        background: rgb(10 13 20 / 0.86);
+        color: #f3f6fb;
+        font: 12px/1.45 ui-monospace, Menlo, monospace;
+        white-space: pre;
+        z-index: 20;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="ws-canvas"></canvas>
+    <pre id="stats">probing HTML-in-canvas...</pre>
+    <script type="module" src="./workbench.ts"></script>
+  </body>
+</html>

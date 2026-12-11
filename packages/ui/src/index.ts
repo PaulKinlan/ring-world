@@ -32,3 +32,4 @@ export * from './panels/universe-chart/public.ts';
 export * from './panels/weather-hud/public.ts';
 export * from './panels/world-lab/public.ts';
 export * from './panels/world-markings/public.ts';
+export * from './world-screens/public.ts';
