@@ -1,0 +1,26 @@
+// Public exports for packages/sim/src/seeds (idea G6 seed carrying, design 56, #4940).
+export { RingSeedLog, replaySeedOps } from './log.ts';
+export {
+  type GatherOutcome,
+  MAX_PLANTINGS_PER_DAY,
+  MAX_PLANTINGS_PER_RING,
+  PLANTING_DAY_S,
+  PLANTING_MIN_SPACING_M,
+  type PlantingReadout,
+  type PlantOutcome,
+  SEED_AUTHOR_LOCAL,
+  SEED_AUTHOR_MAX_LENGTH,
+  SEED_MATURE_SCALE,
+  SEED_POUCH_MAX_PER_SPECIES,
+  SEED_POUCH_MAX_TOTAL,
+  SEED_REACH_M,
+  SEED_SNAPSHOT_VERSION,
+  SEEDS_PER_GATHER,
+  type SeedOp,
+  type SeedPlanting,
+  type SeedPouchEntry,
+  type SeedRejectReason,
+  type SeedSnapshot,
+  type SeedSnapshotPlanting,
+  type SeedSource,
+} from './types.ts';

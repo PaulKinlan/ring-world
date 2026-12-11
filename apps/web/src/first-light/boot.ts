@@ -7,6 +7,7 @@ import { PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
+import { skipArrivalTime } from '../ring-real-time/arrival.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   advanceFirstLightOnDiscovery,
@@ -297,7 +298,15 @@ export function attachFirstLight(
       Number.isFinite(app.address.look[0]) &&
       Number.isFinite(app.address.look[1]);
 
-    if (applyArrivalFraming && !hasExplicitTime && spectacleChoice && app.sim) {
+    // Ring time (design 61): only the first arrival ever opens on the box-art moment (as a
+    // preview that eases to now); after that a ring opens at its real time.
+    if (
+      applyArrivalFraming &&
+      !hasExplicitTime &&
+      spectacleChoice &&
+      app.sim &&
+      !skipArrivalTime(app)
+    ) {
       try {
         app.sim.send({
           v: PROTOCOL_VERSION,
@@ -333,7 +342,8 @@ export function attachFirstLight(
 
     state = createFirstLightState({
       spectacleLabel: spectacleChoice?.spectacle.label ?? 'First Light',
-      spectacleLeadS: spectacleChoice?.spectacle.leadS ?? leadS,
+      // No "Dawn in ~24 s" when the ring was left at its real time (design 61).
+      spectacleLeadS: skipArrivalTime(app) ? 0 : (spectacleChoice?.spectacle.leadS ?? leadS),
       target,
       originPos: isFinitePos(rawPos) ? rawPos : null,
       initialYawRad: framedYaw,

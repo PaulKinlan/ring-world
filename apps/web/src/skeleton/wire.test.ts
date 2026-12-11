@@ -7,12 +7,13 @@ import type { AppOptions } from '../app.ts';
 import { RENDER_PASS_FLAGS } from '../flag-hub/render-pass-flags.ts';
 import atmoHifiFlag from '../flags/atmo-hifi.ts';
 import renderHifiFlag from '../flags/render-hifi.ts';
-import { allFlags } from './flags.ts';
+import { allFlags, flagsOn } from './flags.ts';
 import {
   isFlagDisabled,
   LIVING_RING_DEFAULT_FLAGS,
   M15_HIFI_VISUAL_FLAGS,
   resolveSkeletonDefaultFlags,
+  resolveSkeletonWorkerFlags,
   SCENERY_DEFAULT_FLAGS,
   SKELETON_DEFAULT_FLAGS,
   statusText,
@@ -219,5 +220,75 @@ describe('scenery defaults (decision 2026-12-11-scenery-extras-on)', () => {
       .sort()
       .map((id) => [id, PASS_METADATA[id]?.flag] as const);
     expect(RENDER_PASS_FLAGS).toEqual(expected);
+  });
+});
+
+describe('default Craft 3D model pass wiring across quality tiers (#4854)', () => {
+  it('enables the `models` flag & pass on Desktop High bare / and enables craft-only `models` pass on Low Quality', () => {
+    const registered = allFlags();
+    const highReq = parseFlags('');
+    const highDefaults = resolveSkeletonDefaultFlags(highReq);
+    const highOn = flagsOn([...highReq, ...highDefaults], registered);
+    const highWorker = resolveSkeletonWorkerFlags({
+      requested: highReq,
+      defaults: highDefaults,
+      on: highOn,
+    });
+    expect(highDefaults).toContain('models');
+    expect(highOn.some((f) => f.name === 'models')).toBe(true);
+    expect(highWorker.workerFlags).toContain('models');
+    expect(highWorker.craftNeedsModelsPass).toBe(true);
+
+    const lowReq = parseFlags('');
+    const lowDefaults = resolveSkeletonDefaultFlags(lowReq, { lowStart: true });
+    const lowOn = flagsOn([...lowReq, ...lowDefaults], registered);
+    const lowWorker = resolveSkeletonWorkerFlags({
+      requested: lowReq,
+      defaults: lowDefaults,
+      on: lowOn,
+    });
+    expect(lowDefaults).not.toContain('models');
+    expect(lowOn.some((f) => f.name === 'models')).toBe(false);
+    expect(lowWorker.lazyWorkerFlags).toContain('craft');
+    expect(lowWorker.craftNeedsModelsPass).toBe(true);
+    expect(lowWorker.workerFlags).toContain('models');
+  });
+
+  it('respects explicit ?flags=no-models and leaves `models` off Low quality when ?flags=no-craft is set', () => {
+    const registered = allFlags();
+    const noModelsReq = parseFlags('?flags=no-models');
+    const noModelsDefaults = resolveSkeletonDefaultFlags(noModelsReq, { lowStart: true });
+    const noModelsOn = flagsOn([...noModelsReq, ...noModelsDefaults], registered);
+    const noModelsWorker = resolveSkeletonWorkerFlags({
+      requested: noModelsReq,
+      defaults: noModelsDefaults,
+      on: noModelsOn,
+    });
+    expect(noModelsWorker.craftNeedsModelsPass).toBe(false);
+    expect(noModelsWorker.workerFlags).not.toContain('models');
+
+    const noCraftReq = parseFlags('?flags=no-craft');
+    const noCraftDefaults = resolveSkeletonDefaultFlags(noCraftReq, { lowStart: true });
+    const noCraftOn = flagsOn([...noCraftReq, ...noCraftDefaults], registered);
+    const noCraftWorker = resolveSkeletonWorkerFlags({
+      requested: noCraftReq,
+      defaults: noCraftDefaults,
+      on: noCraftOn,
+      hud: false,
+    });
+    expect(noCraftWorker.craftNeedsModelsPass).toBe(false);
+    expect(noCraftWorker.workerFlags).not.toContain('models');
+
+    const explicitCraftReq = parseFlags('?flags=craft');
+    const explicitCraftDefaults = resolveSkeletonDefaultFlags(explicitCraftReq, { lowStart: true });
+    const explicitCraftOn = flagsOn([...explicitCraftReq, ...explicitCraftDefaults], registered);
+    const explicitCraftWorker = resolveSkeletonWorkerFlags({
+      requested: explicitCraftReq,
+      defaults: explicitCraftDefaults,
+      on: explicitCraftOn,
+      hud: false,
+    });
+    expect(explicitCraftWorker.craftNeedsModelsPass).toBe(true);
+    expect(explicitCraftWorker.workerFlags).toContain('models');
   });
 });

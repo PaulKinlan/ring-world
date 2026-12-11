@@ -8,6 +8,7 @@
 //      slider (`0.2..1.5 m`), rotation presets (`-45° / 0° / +45°`), and Stamp Surface / Erase
 //      Nearest actions. Zero free-text inputs (MP2), WCAG 2.2 AA contrast (`>= 4.5:1`),
 //      `prefers-reduced-motion`, and zero `@arcward/sim` / `@arcward/render` imports.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText, uid } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 import {
@@ -386,7 +387,14 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-markings,
     grid-template-columns: 1fr;
   }
 }
+${progressiveDialogCss('dialog.aw-markings-dialog', [
+  {
+    selector: '.aw-ui button.aw-markings-stamp-btn, button.aw-markings-stamp-btn',
+    intrinsicHeightPx: 60,
+  },
+])}
 @media (prefers-reduced-motion: reduce) {
+  dialog.aw-markings-dialog,
   .aw-markings-dialog,
   .aw-ui button.aw-markings-stamp-btn,
   .aw-ui button.aw-markings-pigment-btn,
@@ -396,6 +404,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-markings,
   .aw-markings-roll-btn {
     transition: none;
     animation: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {
@@ -666,21 +675,31 @@ const panel: Panel = {
       }
     };
 
-    const closeDialog = (): void => {
-      if (!dialogEl) return;
-      if (dialogEl.open && typeof dialogEl.close === 'function') {
-        try {
-          dialogEl.close();
-        } catch {
-          dialogEl.removeAttribute('open');
-        }
-      } else {
-        dialogEl.removeAttribute('open');
-      }
+    let closingDialog = false;
+    const finishClosedDialog = (): void => {
       if (!destroyed && returnFocusTo?.isConnected && typeof returnFocusTo.focus === 'function') {
         returnFocusTo.focus();
       }
       returnFocusTo = null;
+    };
+
+    const closeDialog = (): void => {
+      if (!dialogEl) return;
+      closingDialog = true;
+      try {
+        if (dialogEl.open && typeof dialogEl.close === 'function') {
+          try {
+            dialogEl.close();
+          } catch {
+            dialogEl.removeAttribute('open');
+          }
+        } else {
+          dialogEl.removeAttribute('open');
+        }
+      } finally {
+        closingDialog = false;
+      }
+      finishClosedDialog();
     };
 
     const ensureDom = (): void => {
@@ -928,6 +947,7 @@ const panel: Panel = {
         'dialog',
         {
           class: 'aw-markings-dialog',
+          closedby: 'any',
           'aria-labelledby': titleId,
         },
         h('div', { class: 'aw-markings-head' }, titleEl, countsEl, headCloseBtn),
@@ -946,6 +966,9 @@ const panel: Panel = {
       dialogEl.addEventListener('cancel', (ev) => {
         ev.preventDefault();
         if (!destroyed) closeDialog();
+      });
+      dialogEl.addEventListener?.('close', () => {
+        if (!closingDialog && !destroyed) finishClosedDialog();
       });
       // Handle Escape directly on `<dialog>` before `.aw-ui`'s `onOverlayKey` can swallow it.
       dialogEl.addEventListener('keydown', (ev) => {
