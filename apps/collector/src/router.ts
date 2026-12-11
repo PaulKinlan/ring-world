@@ -3,8 +3,14 @@ import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
 import type { Env } from './env.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
 import { MCP_ENDPOINT } from './mcp/types.ts';
-import { injectOgMeta } from './og/html.ts';
-import { buildHomeOgMeta, buildOgMeta, type OgCardMeta } from './og/moderate.ts';
+import { type DayPrebootRewrite, injectOgMeta } from './og/html.ts';
+import {
+  buildDayOgMeta,
+  buildHomeOgMeta,
+  buildOgMeta,
+  isDayPath,
+  type OgCardMeta,
+} from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleEchoStones, isEchoStonesPath } from './routes/echo-stones.ts';
@@ -95,26 +101,33 @@ async function resolveLiveOgMeta(meta: OgCardMeta, origin: string, env: Env): Pr
   return { ...meta, imageUrl: meta.fallbackImageUrl, imageType: meta.fallbackImageType };
 }
 
+interface ServeOgHtmlOptions {
+  readonly cacheControl?: string;
+  readonly dayPreboot?: DayPrebootRewrite;
+}
+
 async function serveHtmlWithOgMeta(
   request: Request,
   meta: OgCardMeta,
   origin: string,
   env: Env,
+  opts: ServeOgHtmlOptions = {},
 ): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return methodNotAllowed();
   }
+  const cacheControl = opts.cacheControl ?? 'no-cache';
   const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
   if (request.method === 'HEAD') {
     await res.body?.cancel().catch(() => {});
     const headers = new Headers(res.headers);
     headers.delete('content-length');
     headers.delete('etag');
-    headers.set('Cache-Control', 'no-cache');
+    headers.set('Cache-Control', cacheControl);
     return new Response(null, { status: res.status, statusText: res.statusText, headers });
   }
   const liveMeta = await resolveLiveOgMeta(meta, origin, env);
-  return withNoCacheHtml(await injectOgMeta(res, liveMeta));
+  return withNoCacheHtml(await injectOgMeta(res, liveMeta, opts.dayPreboot), cacheControl);
 }
 
 function safeDecodeSegment(seg: string): string {
@@ -284,12 +297,12 @@ async function handleServiceWorkerAsset(request: Request, env: Env): Promise<Res
   return out;
 }
 
-function withNoCacheHtml(res: Response): Response {
+function withNoCacheHtml(res: Response, cacheControl = 'no-cache'): Response {
   const ct = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!ct.startsWith('text/html')) return res;
   if (!res.ok && res.status !== 304) return res;
   const out = new Response(res.status === 304 ? null : res.body, res);
-  out.headers.set('Cache-Control', 'no-cache');
+  out.headers.set('Cache-Control', cacheControl);
   return out;
 }
 
@@ -374,6 +387,19 @@ export async function route(request: Request, env: Env): Promise<Response> {
   // and inject verified Open Graph / Twitter Card metadata (#175, #4823).
   if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {
     return serveHtmlWithOgMeta(request, buildOgMeta(parsedUrl), parsedUrl.origin, env);
+  }
+  // Ring-of-the-day links (/day/<date>, /day/today, /day) inject verified OG meta for that
+  // day's ring (clamping future dates to UTC today, never caching /day/today past 00:00 UTC)
+  // plus a synchronous pre-boot address rewrite so links work without ?flags=ring-of-the-day (#4979).
+  if (isDayPath(pathname)) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return methodNotAllowed();
+    }
+    const day = buildDayOgMeta(parsedUrl);
+    return serveHtmlWithOgMeta(request, day.meta, parsedUrl.origin, env, {
+      cacheControl: day.dependsOnToday ? 'no-store' : 'no-cache',
+      dayPreboot: { targetPathAndSearch: day.targetPathAndSearch, date: day.date },
+    });
   }
   // Everything else is the game: files from the Vite build, and index.html for
   // / and other SPA fallbacks (not_found_handling: single-page-application).
