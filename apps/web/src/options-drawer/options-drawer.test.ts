@@ -739,16 +739,13 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
 
     // Waves 4–6 graduations that previously drifted (#11657).
     const byFlag = new Map(OPTION_TOGGLE_CATALOG.map((item) => [item.flag, item]));
-    for (const f of [
-      'world-lab',
-      'sky-arch-beacons',
-      'photo-mode',
-      'audio-director',
-      'sound-mixer',
-    ]) {
+    for (const f of ['world-lab', 'photo-mode', 'audio-director', 'sound-mixer']) {
       expect(registeredMap.get(f)?.defaultEnabled, f).toBe(true);
       expect(byFlag.get(f)?.defaultOn, f).toBe(true);
     }
+    // Demo presence stays off until live presence ships (2026-12-11-hide-demo-presence-until-real).
+    expect(registeredMap.get('sky-arch-beacons')?.defaultEnabled).toBe(false);
+    expect(byFlag.get('sky-arch-beacons')?.defaultOn).toBe(false);
 
     // Disabling a default-on live flag now persists a `no-<flag>` opt-out across reloads.
     expect(
