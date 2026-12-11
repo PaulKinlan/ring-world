@@ -1,6 +1,6 @@
 // Phase-3 D1 persistence, hourly rate buckets, >256 ops/chunk snapshot compaction,
 // and 1-action moderator rollback-by-author (`apps/collector/src/shared-edits/store.ts`).
-import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
+import { checkDualRateLimit, HourlyQuotaLimiter, hourlyQuota } from '../lib/rate-limit.ts';
 import { parseRingKey, type WorldAuthorKind } from '../routes/world-validate.ts';
 import {
   checkProtectedZones,
@@ -75,6 +75,8 @@ export interface SubmitSharedEditOptions {
   readonly protectedZones?: readonly ProtectedZoneAnchor[];
   readonly limiter?: HourlyEditRateLimiter;
   readonly ipLimiter?: HourlyEditRateLimiter;
+  readonly identityBinding?: RateLimit;
+  readonly ipBinding?: RateLimit;
   readonly ipKey?: string;
   readonly compactionThreshold?: number;
   readonly now?: () => number;
@@ -314,33 +316,50 @@ export async function submitSharedEditOp(
     };
   }
 
-  // 3. Per-IP and per-author hourly quota checks (`256 ops/hr` human, `128 ops/hr` agent).
-  if (
-    opts.ipLimiter &&
-    opts.ipKey &&
-    opts.ipLimiter.remaining(opts.ipKey, op.authorKind, nowMs) < 1
-  ) {
+  // 3. Per-IP and per-author hourly quota checks (`256 ops/hr` human, `128 ops/hr` agent)
+  // plus cross-isolate Workers Rate Limiting bindings.
+  const rl = await checkDualRateLimit({
+    ...(opts.limiter
+      ? { identityMemory: hourlyQuota(opts.limiter, op.authorId, op.authorKind, nowMs) }
+      : {}),
+    ...(opts.ipLimiter && opts.ipKey
+      ? { ipMemory: hourlyQuota(opts.ipLimiter, opts.ipKey, op.authorKind, nowMs) }
+      : {}),
+    ...(opts.identityBinding
+      ? {
+          identityBinding: {
+            binding: opts.identityBinding,
+            key: `edits:id:${op.authorKind}:${op.authorId}`,
+          },
+        }
+      : {}),
+    ...(opts.ipBinding
+      ? {
+          ipBinding: {
+            binding: opts.ipBinding,
+            key: `edits:ip:${opts.ipKey ?? 'ip:anonymous'}`,
+          },
+        }
+      : {}),
+  });
+  if (!rl.allowed) {
+    if (rl.scope === 'ip') {
+      const limitLabel = opts.ipLimiter
+        ? ` (${opts.ipLimiter.limitFor(op.authorKind)} ops/hr)`
+        : '';
+      return {
+        ok: false,
+        status: 429,
+        code: 'rate_limited',
+        error: `hourly IP edit quota exceeded${limitLabel}`,
+      };
+    }
+    const limitLabel = opts.limiter ? ` (${opts.limiter.limitFor(op.authorKind)} ops/hr)` : '';
     return {
       ok: false,
       status: 429,
       code: 'rate_limited',
-      error: `hourly IP edit quota exceeded (${opts.ipLimiter.limitFor(op.authorKind)} ops/hr)`,
-    };
-  }
-  if (opts.limiter && !opts.limiter.allow(op.authorId, op.authorKind, nowMs)) {
-    return {
-      ok: false,
-      status: 429,
-      code: 'rate_limited',
-      error: `hourly edit quota exceeded (${opts.limiter.limitFor(op.authorKind)} ops/hr)`,
-    };
-  }
-  if (opts.ipLimiter && opts.ipKey && !opts.ipLimiter.allow(opts.ipKey, op.authorKind, nowMs)) {
-    return {
-      ok: false,
-      status: 429,
-      code: 'rate_limited',
-      error: `hourly IP edit quota exceeded (${opts.ipLimiter.limitFor(op.authorKind)} ops/hr)`,
+      error: `hourly edit quota exceeded${limitLabel}`,
     };
   }
 

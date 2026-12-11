@@ -200,8 +200,10 @@ Requirement, before shared worlds are opened to the public or sidekicks act on `
   belong in the sidekick package and run in `pnpm check`.
 - A test per rule where one is cheap: for example, a context-card builder test that feeds
   every shared-world field type with injection strings and asserts none reaches the
-  output; a route test that every write route rejects a body-supplied identity once
-  section 6 exists.
+  output; every public write route and MCP write tool must have both a per-identity and a
+  per-IP limit backed by `wrangler.jsonc` `ratelimits` bindings (asserted in
+  `apps/collector/src/lib/rate-limit-coverage.test.ts`); a route test that every write
+  route rejects a body-supplied identity once section 6 exists.
 
 ## 8. Audit findings, 2026-12-11 (first audit)
 
@@ -230,4 +232,4 @@ someone abuse the live site before it is fixed went to Paul privately instead):
   Paul's agent concern.
 - Identifiers act as short free text into agent context (rule A1.2).
 - No Content-Security-Policy on the game or the admin (S5).
-- Rate limits live in isolate memory only; no limit that holds across isolates (S2).
+- Rate limits live in isolate memory only; no limit that holds across isolates (S2) — fixed in #4862 via Workers `ratelimits` bindings (`apps/collector/wrangler.jsonc`) and dual per-identity + per-IP limits on every write route and MCP tool.

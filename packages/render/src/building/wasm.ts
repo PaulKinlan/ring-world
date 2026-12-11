@@ -30,10 +30,13 @@ const FLAG_HAS_TINT_R = 512;
 const FLAG_HAS_TINT_G = 1024;
 const FLAG_HAS_TINT_B = 2048;
 const FLAG_HAS_PROVINCE = 4096;
+const FLAG_HAS_PREVIEW = 8192;
 
 const COUNTS_I32 = 64 >> 2;
 const OFFSETS_I32 = 96 >> 2;
 const MESH_STATE_I32 = 160 >> 2;
+const GHOST_COUNTS_I32 = 176 >> 2;
+const GHOST_OFFSETS_I32 = 208 >> 2;
 
 const IN_TS0_F64 = 1024 >> 3;
 const IN_S_F64 = 66560 >> 3;
@@ -52,6 +55,7 @@ const IN_WEATHER_F32 = 525312 >> 2;
 const IN_SEED_U32 = 558080 >> 2;
 const IN_KIND_U8 = 590848;
 const IN_SHELTERED_U8 = 599040;
+const IN_PREVIEW_U8 = 960512;
 
 const OUT_INST_F32 = 656384 >> 2;
 const MESH_VERTS_F32 = 918528 >> 2;
@@ -208,6 +212,7 @@ export function packBuildingBatchWithWasm(
   const shelteredArr = batch.enclosed ?? batch.sheltered;
   const weatherArr = batch.patina ?? batch.weathering;
   const seedArr = batch.seed;
+  const previewArr = batch.preview;
   const tintRArr = batch.tintR;
   const tintGArr = batch.tintG;
   const tintBArr = batch.tintB;
@@ -223,6 +228,7 @@ export function packBuildingBatchWithWasm(
     (shelteredArr && shelteredArr.length < limit) ||
     (weatherArr && weatherArr.length < limit) ||
     (seedArr && seedArr.length < limit) ||
+    (previewArr && previewArr.length < limit) ||
     (tintRArr && tintRArr.length < limit) ||
     (tintGArr && tintGArr.length < limit) ||
     (tintBArr && tintBArr.length < limit)
@@ -281,6 +287,17 @@ export function packBuildingBatchWithWasm(
     flags |= FLAG_HAS_SEED;
     rt.u32.set(seedArr.subarray(0, limit), IN_SEED_U32);
   }
+  if (previewArr) {
+    flags |= FLAG_HAS_PREVIEW;
+    if (previewArr instanceof Uint8Array) {
+      rt.u8.set(previewArr.subarray(0, limit), IN_PREVIEW_U8);
+    } else {
+      for (let i = 0; i < limit; i++) {
+        const pv = previewArr[i];
+        rt.u8[IN_PREVIEW_U8 + i] = pv === 1 || pv === 2 || pv === 3 ? pv : 0;
+      }
+    }
+  }
   if (tintRArr) {
     flags |= FLAG_HAS_TINT_R;
     rt.f32.set(tintRArr.subarray(0, limit), IN_TINT_R_F32);
@@ -320,11 +337,16 @@ export function packBuildingBatchWithWasm(
   );
 
   for (let p = 0; p < BUILDING_PART_COUNT; p++) {
-    const cnt = rt.i32[COUNTS_I32 + p] ?? 0;
-    const off = rt.i32[OFFSETS_I32 + p] ?? 0;
+    const cnt = visible > 0 ? (rt.i32[COUNTS_I32 + p] ?? 0) : 0;
+    const off = visible > 0 ? (rt.i32[OFFSETS_I32 + p] ?? 0) : 0;
     scratch.partCounts[p] = cnt;
     scratch.partOffsets[p] = off;
     scratch.partCursors[p] = off + cnt;
+    const gCnt = visible > 0 ? (rt.i32[GHOST_COUNTS_I32 + p] ?? 0) : 0;
+    const gOff = visible > 0 ? (rt.i32[GHOST_OFFSETS_I32 + p] ?? 0) : 0;
+    scratch.ghostCounts[p] = gCnt;
+    scratch.ghostOffsets[p] = gOff;
+    scratch.ghostCursors[p] = gOff + gCnt;
   }
 
   if (visible > 0) {
