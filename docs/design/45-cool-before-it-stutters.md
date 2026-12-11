@@ -1,6 +1,7 @@
 # 45. Cool before it stutters (idea W5)
 
-Status: **proposed design, nothing built.** Idea W5 of
+Status: **the signal is recorded behind `?flags=web-pressure-signal` (#4902, log
+`docs/log/2026-12-11-web-pressure-signal.md`); the rule is not built.** Idea W5 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -40,7 +41,8 @@ Each has a default that stands unless Paul says otherwise.
 
 ## Flag and tasks
 
-Flag: `?flags=pressure-governor`. 2 tasks, one issue each.
+Flags: `?flags=web-pressure-signal` records the signal (built); `?flags=pressure-governor`
+is for the rule. Chrome exposes only the `cpu` source (checked 2026-12-11). 2 tasks, one issue each.
 
 | Task | Package | Size | Group | What |
 | --- | --- | --- | --- | --- |
