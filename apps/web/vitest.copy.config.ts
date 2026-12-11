@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { browserTest } from '@arcward/testkit';
+import { throttleBrowserProjects } from './dev/browser-parallelism.ts';
 import { models } from './dev/models.ts';
 import { surfaces } from './dev/surfaces.ts';
 
@@ -36,12 +37,15 @@ const COPY_FALLBACK_BROWSER_TESTS = [
 ];
 
 // Not cross-origin isolated: the SAB/Worker browser tests, with snapshots copied over ports.
+// Serial on software-GPU hosts, like vitest.config.ts (#5131).
 const config = browserTest({
   isolated: false,
   include: COPY_FALLBACK_BROWSER_TESTS,
   nodeInclude: [],
 });
+const projects = throttleBrowserProjects(config.test?.projects);
 export default {
   ...config,
   plugins: [...(config.plugins ?? []), surfaces(repo), models(repo)],
+  ...(projects ? { test: { ...config.test, projects } } : {}),
 };

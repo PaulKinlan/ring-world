@@ -50,10 +50,13 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     await active.app.started;
     await active.applied;
 
-    const deadline = Date.now() + 10_000;
+    // The first live view can take a while when the full check runs other skeleton boots next to
+    // this one (#5131); fail with a clear message instead of a bare `spec missing`.
+    const deadline = Date.now() + 30_000;
     while (!active.app.readLiveView() && Date.now() < deadline) {
       await waitMs(25);
     }
+    expect(active.app.readLiveView(), 'first live sim view within 30 s').toBeTruthy();
     const spec = active.app.spec;
     expect(spec).not.toBeNull();
     if (!spec) throw new Error('spec missing');
@@ -135,5 +138,5 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     }
     expect(maxH - preJumpH).toBeGreaterThan(0.4);
     expect(readView()?.mode).toBe('walk');
-  }, 30_000);
+  }, 60_000);
 });
