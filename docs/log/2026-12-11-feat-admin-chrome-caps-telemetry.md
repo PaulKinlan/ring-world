@@ -21,8 +21,16 @@ Surface the four Chrome Capabilities telemetry signals in `/admin/api` and the `
 - `apps/collector/src/routes/admin-api.ts`: added `GET /admin/api/capabilities` (`?db=`, `?since=`, `?build=`, `?session=`, `?limit=`), embedded `capabilities` inside `GET /admin/api/summary`, documented `/admin/api/capabilities` in `API_INDEX`, and forwarded `fetchFn` cleanly into both handlers.
 - `apps/collector/src/routes/admin-page.ts`: added a `Chrome capabilities` summary card group on `#summary` and a dedicated `#capabilities` (`Capabilities`) tab rendering all four sections, transition/category/vendor/adapter breakdowns, raw capability event shortcuts (`#events?q=...`), and recent events using safe DOM creation (`el` / `table`, zero `innerHTML`).
 - `docs/ops/admin.md`: documented `/admin/api/capabilities`, `/admin#capabilities`, `summary.capabilities`, and production Analytics Engine capability query routing.
-- Tests: added `apps/collector/src/lib/chrome-caps.test.ts` and expanded `apps/collector/src/lib/analytics-sql.test.ts`, `apps/collector/src/routes/admin-page.test.ts`, and `apps/collector/src/admin-worker.test.ts`.
+- Tests: added `apps/collector/src/lib/chrome-caps.test.ts` and `apps/collector/src/chrome-caps-worker.test.ts`, and expanded `apps/collector/src/lib/analytics-sql.test.ts`, `apps/collector/src/routes/admin-page.test.ts`, and `apps/collector/src/admin-worker.test.ts`.
 
 ## Verification
 
-- Pending final `pnpm check` after all edits complete.
+- `pnpm exec biome check --write apps/collector/src/ docs/ops/admin.md`: checked 110 files (`0` errors).
+- Focused collector suites (`chrome-caps.test.ts`, `analytics-sql.test.ts`, `admin-page.test.ts`, `admin-worker.test.ts`): `4/4` test files, `50/50` tests passed in `42.74 s`.
+- Uncached full `pnpm install --frozen-lockfile && pnpm check` on clean commit `2730bfaf9` (`origin/main` `e513ec822` merged, `0 cached, 5 total`):
+  - `19/19` repo checks passed (`76.5 s`)
+  - `@arcward/collector:lint` (`117` files), `@arcward/collector:typecheck` PASS
+  - `@arcward/collector:test:node` **`44 passed (44)` / `330 passed (330)`** (`93.32 s`; `chrome-caps-worker.test.ts` `39.9 s`, `admin-worker.test.ts` `23/23`)
+  - `@arcward/collector:build`: `collector dry-run build passed in 53.9 s (apps/web/dist)`
+  - `pnpm check passed on 2730bfaf9 in 176 s`
+
