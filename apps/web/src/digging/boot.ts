@@ -89,6 +89,9 @@ import {
   type DiggingStoreOptions,
 } from './store.ts';
 
+/** The reticle's words when there is no ground in reach to dig (too far, or looking at the sky). */
+export const DIG_MISS_LABEL = `Too far · aim at ground within ${MAX_DIG_REACH_M} m`;
+
 /** Primary conflict-free hotkey: unshifted applies brush at gaze; Shift+Q toggles HUD pill. */
 export const DIG_HOTKEY_CODE = 'KeyQ';
 /** Default interactive web brush radius (m) so the first press of Q / Apply carves an unmistakable crater. */
@@ -274,16 +277,63 @@ body:has(.aw-ui.aw-clean) .aw-digging-reticle,
   background: rgba(248, 250, 252, 0.92);
   box-shadow: 0 0 2px rgba(0, 0, 0, 0.8);
 }
+/* The three states differ by shape and size as well as colour (#4830):
+   can dig = a larger solid ring with a filled centre; can't reach = a small dashed ring
+   struck through; bedrock = a square with a bar across it. */
+.aw-digging-reticle-ring::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: currentColor;
+  transform: translate(-50%, -50%);
+}
 .aw-digging-reticle[data-state="hit"] .aw-digging-reticle-ring {
+  width: 34px;
+  height: 34px;
+  border-width: 3px;
   border-color: #7ee7ff;
   box-shadow: 0 0 0 1px rgba(10, 15, 24, 0.8), 0 0 10px rgba(126, 231, 255, 0.45);
+  animation: aw-digging-reticle-in 140ms ease-out;
+}
+.aw-digging-reticle[data-state="hit"] .aw-digging-reticle-dot {
+  width: 10px;
+  height: 10px;
+  background: #7ee7ff;
 }
 .aw-digging-reticle[data-state="foundation"] .aw-digging-reticle-ring {
   border-color: #fbbf24;
+  border-width: 3px;
+  border-radius: 5px;
+  color: #fbbf24;
+}
+.aw-digging-reticle[data-state="foundation"] .aw-digging-reticle-ring::after {
+  width: 14px;
+  height: 4px;
+}
+.aw-digging-reticle[data-state="foundation"] .aw-digging-reticle-dot {
+  display: none;
 }
 .aw-digging-reticle[data-state="miss"] .aw-digging-reticle-ring {
-  border-color: rgba(203, 213, 225, 0.52);
+  border-color: rgba(226, 232, 240, 0.8);
   border-style: dashed;
+  color: rgba(226, 232, 240, 0.9);
+}
+.aw-digging-reticle[data-state="miss"] .aw-digging-reticle-ring::after {
+  width: 30px;
+  height: 2px;
+  transform: translate(-50%, -50%) rotate(-45deg);
+  box-shadow: 0 0 0 1px rgba(10, 15, 24, 0.7);
+}
+.aw-digging-reticle[data-state="miss"] .aw-digging-reticle-dot {
+  display: none;
+}
+@keyframes aw-digging-reticle-in {
+  from { transform: scale(0.7); }
+  to { transform: scale(1); }
 }
 .aw-digging-reticle[data-flash="true"] .aw-digging-reticle-ring {
   transform: scale(1.38);
@@ -296,7 +346,7 @@ body:has(.aw-ui.aw-clean) .aw-digging-reticle,
   background: rgba(12, 18, 28, 0.84);
   border: 1px solid rgba(147, 197, 253, 0.32);
   color: #f0f6fc;
-  font: 600 11px/1.3 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: 600 12.5px/1.3 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
@@ -328,6 +378,9 @@ body:has(.aw-ui.aw-clean) .aw-digging-reticle,
   .aw-digging-reticle[data-flash="true"] .aw-digging-reticle-ring {
     transform: none;
   }
+  .aw-digging-reticle[data-state="hit"] .aw-digging-reticle-ring {
+    animation: none;
+  }
 }
 @media (forced-colors: active) {
   .aw-digging-hud,
@@ -338,10 +391,15 @@ body:has(.aw-ui.aw-clean) .aw-digging-reticle,
     color: CanvasText;
     border-color: CanvasText;
   }
-  .aw-digging-reticle-ring {
+  .aw-digging-reticle-ring,
+  .aw-digging-reticle[data-state] .aw-digging-reticle-ring {
     forced-color-adjust: auto;
     border-color: CanvasText;
+    color: CanvasText;
     box-shadow: none;
+  }
+  .aw-digging-reticle[data-state="hit"] .aw-digging-reticle-dot {
+    background: CanvasText;
   }
   .aw-digging-reticle-dot {
     forced-color-adjust: auto;
@@ -794,7 +852,7 @@ export function attachDiggingBridge(
         distM: null,
         hitFoundation: false,
         state: 'miss',
-        label: `Aim down at ground (< ${MAX_DIG_REACH_M} m)`,
+        label: DIG_MISS_LABEL,
       };
     }
     syncWorldView();
@@ -805,7 +863,7 @@ export function attachDiggingBridge(
         distM: null,
         hitFoundation: false,
         state: 'miss',
-        label: `Aim down at ground (< ${MAX_DIG_REACH_M} m)`,
+        label: DIG_MISS_LABEL,
       };
     }
     const activeVol = getActiveDigVolume(world);
@@ -816,7 +874,7 @@ export function attachDiggingBridge(
         distM: null,
         hitFoundation: false,
         state: 'miss',
-        label: `Aim down at ground (< ${MAX_DIG_REACH_M} m)`,
+        label: DIG_MISS_LABEL,
       };
     }
     if (hit.hitFoundation) {
@@ -1456,7 +1514,7 @@ export function attachDiggingBridge(
     const labelEl = doc.createElement('div');
     labelEl.className = 'aw-digging-reticle-label';
     labelEl.setAttribute('data-dig-reticle-label', 'true');
-    labelEl.textContent = `Aim down at ground (< ${MAX_DIG_REACH_M} m)`;
+    labelEl.textContent = DIG_MISS_LABEL;
 
     reticle.append(ringEl, labelEl);
     doc.body.append(reticle);

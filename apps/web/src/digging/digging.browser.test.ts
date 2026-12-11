@@ -119,7 +119,37 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
       currentLook = [0, 0.8];
       const skyAim = activeCtrl.getAimStatus();
       expect(skyAim.hit).toBe(false);
-      expect(skyAim.label).toBe('Aim down at ground (< 16 m)');
+      expect(skyAim.label).toBe('Too far · aim at ground within 16 m');
+
+      // The three states differ by shape and size, not only colour (#4830).
+      const ring = reticle?.querySelector<HTMLElement>('.aw-digging-reticle-ring') as HTMLElement;
+      const dot = reticle?.querySelector<HTMLElement>('.aw-digging-reticle-dot') as HTMLElement;
+      const shape = (state: string) => {
+        reticle?.setAttribute('data-state', state);
+        const cs = getComputedStyle(ring);
+        return {
+          width: Number.parseFloat(cs.width),
+          style: cs.borderTopStyle,
+          radius: cs.borderTopLeftRadius,
+          dot: getComputedStyle(dot).display,
+          bar: Number.parseFloat(getComputedStyle(ring, '::after').width),
+        };
+      };
+      const before = reticle?.getAttribute('data-state') ?? 'hit';
+      const hitShape = shape('hit');
+      const missShape = shape('miss');
+      const rockShape = shape('foundation');
+      reticle?.setAttribute('data-state', before);
+      expect(hitShape.width).toBeGreaterThan(missShape.width + 6);
+      expect(hitShape.style).toBe('solid');
+      expect(hitShape.dot).not.toBe('none');
+      expect(hitShape.bar).toBe(0);
+      expect(missShape.style).toBe('dashed');
+      expect(missShape.dot).toBe('none');
+      expect(missShape.bar).toBeGreaterThan(20);
+      expect(rockShape.style).toBe('solid');
+      expect(rockShape.radius).not.toBe(hitShape.radius);
+      expect(rockShape.bar).toBeGreaterThan(8);
       currentPos = prevPos;
       currentLook = [0, -0.4];
 
