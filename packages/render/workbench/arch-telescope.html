@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · arch-telescope workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.8);
+      }
+      #hud select,
+      #hud input {
+        font: inherit;
+        color: #eef3fb;
+        background: rgb(10 14 22 / 0.8);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <label>
+        Zoom
+        <input id="zoom" type="range" min="0" max="1" step="0.001" value="0.59" />
+        <output id="zoom-out">40x</output>
+      </label>
+      <select id="sel-time" title="Time of day at the camera">
+        <option value="0.5" selected>Noon</option>
+        <option value="0.755">Dusk</option>
+        <option value="0.02">Night</option>
+        <option value="0.27">Dawn</option>
+      </select>
+      <label><input id="open" type="checkbox" checked /> Raised</label>
+    </div>
+    <script type="module">
+      // Links: ?zoom=4|40|200&t=0.5&open=0&quality=high&hud=0
+      import { telescopeAim, telescopeBasis } from '../src/arch-telescope/geometry.ts';
+      import createArchTelescopePass from '../src/arch-telescope/pass.ts';
+      import { makeTestPatch } from '../src/arch-telescope/test-patch.ts';
+      import {
+        ARCH_TELESCOPE_FLAG,
+        ARCH_TELESCOPE_MAX_ZOOM,
+        ARCH_TELESCOPE_MIN_ZOOM,
+        ARCH_TELESCOPE_RADIUS_FRACTION,
+      } from '../src/arch-telescope/types.ts';
+      import { captureFrame } from '../src/frame/testing.ts';
+      import { skyPresetById } from '../src/sky/presets.ts';
+      import { startWorkbenchHost } from './_shared.ts';
+
+      const params = new URLSearchParams(location.search);
+      const zoomEl = document.getElementById('zoom');
+      const zoomOut = document.getElementById('zoom-out');
+      const timeSel = document.getElementById('sel-time');
+      const openEl = document.getElementById('open');
+      // The slider is even in the logarithm of the zoom: 4 at one end, 200 at the other.
+      const span = Math.log(ARCH_TELESCOPE_MAX_ZOOM / ARCH_TELESCOPE_MIN_ZOOM);
+      const zoomOf = (t) => ARCH_TELESCOPE_MIN_ZOOM * Math.exp(span * t);
+      if (params.has('zoom')) {
+        zoomEl.value = String(Math.log(Number(params.get('zoom')) / ARCH_TELESCOPE_MIN_ZOOM) / span);
+      }
+      if (params.has('t')) timeSel.value = params.get('t');
+      if (params.get('open') === '0') openEl.checked = false;
+
+      const ring = skyPresetById('tuned').spec;
+      const pass = createArchTelescopePass();
+      let patch = null;
+      let patchKey = '';
+
+      const host = await startWorkbenchHost({
+        id: 'arch-telescope',
+        ring,
+        enableTerrain: true,
+        enableAtmosphere: true,
+        initialCamera: { s: 16, u: 0, h: 40, yaw: 0, pitch: 0.55, fovRad: 1.15 },
+        initialTimeFrac: Number(timeSel.value),
+        flags: [ARCH_TELESCOPE_FLAG],
+        extraPasses: [
+          { id: 'arch-telescope', module: { default: () => pass, flag: ARCH_TELESCOPE_FLAG } },
+        ],
+        onTick: ({ camera }) => {
+          if (!openEl.checked) {
+            pass.setView(null);
+            return;
+          }
+          const zoom = zoomOf(Number(zoomEl.value));
+          zoomOut.textContent = `${zoom.toFixed(zoom < 20 ? 1 : 0)}x`;
+          const dir = telescopeBasis(camera.yaw, camera.pitch).forward;
+          const eye = { ts0: Math.floor(camera.s / 64), s: camera.s % 64, u: camera.u, h: camera.h };
+          const aim = telescopeAim(ring, eye, dir);
+          if (aim) {
+            // As the game will: ask for the square the eyepiece shows, get a patch at least
+            // twice as wide, on a power-of-two step, snapped so a small move keeps it.
+            const focal = 1 / (2 * Math.tan(camera.fovRad / 2));
+            const field = 2 * Math.atan(ARCH_TELESCOPE_RADIUS_FRACTION / zoom / focal);
+            const widthM = (aim.rangeM * field) / Math.max(0.2, aim.cosIncidence);
+            let stepM = 1;
+            while (stepM * 64 < widthM) stepM *= 2;
+            const block = stepM * 64;
+            const cs = Math.round(aim.absS / block) * block;
+            const cu = Math.round(aim.u / block) * block;
+            const key = `${stepM}|${cs}|${cu}`;
+            if (key !== patchKey) {
+              patchKey = key;
+              patch = makeTestPatch({
+                centreAbsS: cs,
+                centreU: cu,
+                stepM,
+                circumferenceM: ring.circumferenceM,
+                halfWidthM: ring.widthM / 2,
+              });
+            }
+          }
+          pass.setView({ dir, zoom, patch: aim ? patch : null });
+        },
+        formatExtraStats: () =>
+          `telescope: ${pass.open ? 'raised' : 'down'} · draws=${pass.lastDraws} · patch=${pass.lastPatchDrawn ? 'drawn' : 'none'} · far star=${pass.lastFarSunVisible.toFixed(2)} · haze=${pass.lastHaze.toFixed(2)}`,
+      });
+
+      timeSel.addEventListener('change', () => host.handle.setTimeFrac(Number(timeSel.value)));
+      // For screenshots without touching the WebGPU canvas: one frame as a PNG data URL.
+      const capturePng = async () => {
+        const f = await captureFrame(host.renderer);
+        const c = document.createElement('canvas');
+        c.width = f.width;
+        c.height = f.height;
+        c.getContext('2d').putImageData(
+          new ImageData(new Uint8ClampedArray(f.rgba.buffer), f.width, f.height),
+          0,
+          0,
+        );
+        return c.toDataURL('image/png');
+      };
+      window.__archTelescope = { pass, handle: host.handle, capturePng };
+    </script>
+  </body>
+</html>

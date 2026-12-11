@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · season preview workbench</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 13px/1.4 system-ui, sans-serif;
+      }
+      #view {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #sheet {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        object-fit: contain;
+        background: #000;
+      }
+      #stats,
+      #panel,
+      #err {
+        position: fixed;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.8);
+        border: 1px solid rgb(160 190 230 / 0.25);
+        border-radius: 8px;
+      }
+      #stats {
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+        white-space: pre;
+        pointer-events: none;
+      }
+      #panel {
+        left: 50%;
+        bottom: 16px;
+        transform: translateX(-50%);
+        width: min(680px, calc(100vw - 40px));
+        display: grid;
+        gap: 8px;
+      }
+      #panel .row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      #date {
+        font-weight: 600;
+        font-size: 15px;
+        margin-right: auto;
+      }
+      #dial {
+        width: 100%;
+      }
+      .ticks {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        font-size: 12px;
+        opacity: 0.8;
+      }
+      button {
+        padding: 6px 10px;
+        border: 1px solid rgb(255 255 255 / 0.3);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.85);
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 2px solid #9cc7ff;
+        outline-offset: 2px;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      #err {
+        top: 10px;
+        right: 10px;
+        max-width: 420px;
+        border-color: #ff8f8f;
+      }
+      #sheet[hidden],
+      #err[hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view" aria-label="One view of the ring, drawn at the day the year dial shows"></canvas>
+    <canvas id="sheet" hidden aria-label="Twelve days through the year"></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="panel">
+      <div class="row">
+        <span id="date" aria-live="polite">Day</span>
+        <button id="btn-play" type="button">Play the year</button>
+        <button id="btn-reduced" type="button">Reduced motion: off</button>
+        <button id="btn-leave" type="button">Back to today</button>
+      </div>
+      <label for="dial">Day of the year</label>
+      <input id="dial" type="range" />
+      <div class="ticks" aria-hidden="true">
+        <span>Spring</span><span>Summer</span><span>Autumn</span><span>Winter</span>
+      </div>
+    </div>
+    <div id="err" role="alert" hidden></div>
+    <script type="module" src="./season-preview.ts"></script>
+  </body>
+</html>

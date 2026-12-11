@@ -15,6 +15,22 @@ export const ALPINE_SPINDRIFT_GRID_RADIUS = 12; // 25x25 cells => +-1,920 m rang
 export const ALPINE_SPINDRIFT_MAX_RANGE_M = ALPINE_SPINDRIFT_CELL_M * ALPINE_SPINDRIFT_GRID_RADIUS; // 1,920 m
 export const ALPINE_SPINDRIFT_MIN_AIR_DENSITY = 0.02;
 export const ALPINE_SPINDRIFT_MAX_BANNERS = 48;
+
+const ALPINE_SPINDRIFT_NON_ALPINE_GENERATORS = new Set([
+  'desert-dunes-v1',
+  'salt-flats-v1',
+  'mesa-buttes-v1',
+  'badlands-hoodoos-v1',
+  'coral-atoll-v1',
+  'volcanic-caldera-v1',
+]);
+
+export function isAlpineSpindriftExcludedGenerator(
+  ring: Readonly<RingSpec> | null | undefined,
+): boolean {
+  const gen = typeof ring?.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return gen.length > 0 && ALPINE_SPINDRIFT_NON_ALPINE_GENERATORS.has(gen);
+}
 export const ALPINE_SPINDRIFT_VERTS_PER_BANNER = 10; // 4 curved leeward segments (triangle-strip)
 export const ALPINE_SPINDRIFT_UNIFORM_FLOATS = 16; // 64 bytes (4 x vec4f)
 export const ALPINE_SPINDRIFT_UNIFORM_BYTES = ALPINE_SPINDRIFT_UNIFORM_FLOATS * 4;
@@ -461,6 +477,11 @@ export function packAlpineSpindriftInto(
   const cond = typeof ring.condition === 'string' ? ring.condition.trim().toLowerCase() : '';
   if (cond === 'wrecked') {
     resultOut.reason = 'wrecked';
+    return resultOut;
+  }
+
+  if (isAlpineSpindriftExcludedGenerator(ring)) {
+    resultOut.reason = 'no-peaks';
     return resultOut;
   }
 

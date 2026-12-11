@@ -528,5 +528,148 @@ describe('GeothermalPlumesPass (Node)', () => {
     pass.destroy();
     expect(pass.usingF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+  });
+
+  it('hits zero-probe neighborhood cache with 0-ULP active parity and deduplicates steady writeBuffer calls', async () => {
+    const ring = debugRing();
+    const uncached = { instances: new Float32Array(320 * GEOTHERMAL_PUFF_FLOATS) };
+    const cached = createGeothermalPackScratch();
+    let probes = 0;
+    const ridgeSampler = (_r: RingSpec, ts0: number, sOff: number, uM: number) => {
+      probes++;
+      const ws = ts0 * TILE_BASE_M + sOff;
+      return 110 + 40 * Math.sin(ws * 0.002) * Math.cos(uM * 0.002);
+    };
+
+    // 1. Exact 0-ULP parity across distinct headings, heights, and timestamps inside a cell.
+    const views: Array<{ cam: RingPos; yaw: number; timeS: number }> = [
+      { cam: { ts0: 1, s: 120, u: 80, h: 135 }, yaw: 0.2, timeS: 12.5 },
+      { cam: { ts0: 1, s: 240, u: 140, h: 145 }, yaw: 2.4, timeS: 19.75 },
+      { cam: { ts0: 1, s: 310, u: 210, h: 160 }, yaw: -1.1, timeS: 0 },
+    ];
+    for (let i = 0; i < views.length; i++) {
+      const v = views[i];
+      if (!v) continue;
+      probes = 0;
+      const nCached = packGeothermalPlumesInto(
+        ring,
+        v.cam,
+        v.yaw,
+        1.2,
+        GEOTHERMAL_DEFAULT_DRAW_DIST_M,
+        v.timeS,
+        cached,
+        ridgeSampler,
+      );
+      const cachedProbes = probes;
+      const nUncached = packGeothermalPlumesInto(
+        ring,
+        v.cam,
+        v.yaw,
+        1.2,
+        GEOTHERMAL_DEFAULT_DRAW_DIST_M,
+        v.timeS,
+        uncached,
+        ridgeSampler,
+      );
+      expect(nCached).toBeGreaterThan(0);
+      expect(nCached).toBe(nUncached);
+      expect(cached.instances.subarray(0, nCached * GEOTHERMAL_PUFF_FLOATS)).toEqual(
+        uncached.instances.subarray(0, nUncached * GEOTHERMAL_PUFF_FLOATS),
+      );
+      if (i > 0) {
+        expect(cachedProbes).toBe(0);
+        expect(cached.lastCacheHit).toBe(true);
+        expect(cached.lastProbeCount).toBe(0);
+      }
+    }
+
+    // 2. Barren ocean ring caches 0 active vents and skips high-altitude frames with 0 probes.
+    const oceanScratch = createGeothermalPackScratch();
+    let oceanProbes = 0;
+    const flatOcean = () => {
+      oceanProbes++;
+      return 0;
+    };
+    expect(
+      packGeothermalPlumesInto(
+        ring,
+        { ts0: 0, s: 50, u: 0, h: 40 },
+        0,
+        1.2,
+        4000,
+        10,
+        oceanScratch,
+        flatOcean,
+      ),
+    ).toBe(0);
+    expect(oceanScratch.lastCacheHit).toBe(false);
+    const firstOceanProbes = oceanProbes;
+    expect(firstOceanProbes).toBeGreaterThan(0);
+    expect(
+      packGeothermalPlumesInto(
+        ring,
+        { ts0: 0, s: 90, u: 20, h: 40 },
+        1.5,
+        1.2,
+        4000,
+        11,
+        oceanScratch,
+        flatOcean,
+      ),
+    ).toBe(0);
+    expect(oceanProbes).toBe(firstOceanProbes);
+    expect(oceanScratch.lastCacheHit).toBe(true);
+    expect(oceanScratch.lastProbeCount).toBe(0);
+
+    // High altitude (cam.h - maxGroundH > drawDist) returns 0 with 0 probes even over active ground.
+    expect(
+      packGeothermalPlumesInto(
+        ring,
+        { ts0: 1, s: 120, u: 80, h: 4_500 },
+        0.2,
+        1.2,
+        4_000,
+        12.5,
+        cached,
+        ridgeSampler,
+      ),
+    ).toBe(0);
+
+    // 3. Steady-state GPU writeBuffer dedup under reducedMotion (0 bytes uploaded on repeat frames).
+    const fake = makeFakeDevice();
+    const writeBufferSpy = vi.spyOn(fake.device.queue, 'writeBuffer');
+    const pass = new GeothermalPlumesPass({ reducedMotion: true, groundSampler: () => 115.0 });
+    await pass.init(fake.device, ring);
+    const sharedPass = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
+    const ctx: HifiFrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 135, fovRad: 1.2 },
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 10,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      sharedColorPass: { encoder: sharedPass, hasDepth: false, hasReadOnlyDepth: true },
+    };
+    pass.encode(ctx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writeBufferSpy).toHaveBeenCalledTimes(2);
+
+    writeBufferSpy.mockClear();
+    pass.encode({ ...ctx, timeS: 999 });
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBufferSpy).toHaveBeenCalledTimes(0);
+
+    pass.destroy();
   });
 });
