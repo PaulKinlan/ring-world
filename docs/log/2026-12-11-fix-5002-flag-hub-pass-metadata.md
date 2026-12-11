@@ -23,4 +23,9 @@ Issue: [#5002](https://github.com/PaulKinlan/ring-world/issues/5002) (`Closes #5
   - `src/skeleton/wire.test.ts`: **`26 ms` (`×5`)** (`1:1` live parity with `@arcward/render` `PASS_METADATA` verified)
 - **Full uncached `pnpm check --browser=none` (`ea3dd4341`, `0` cached):**
   - `19/19` repo checks (`2.7 s`), `@arcward/web:lint` (`1108` files, `601 ms`), `@arcward/web:typecheck`, `@arcward/web:build` (`2465` modules), `@arcward/web:test:node` **`304/304` files / `1754/1754` tests in `7.37 s`** (down from `58.52 s` — **`flag-hub.test.ts` `47.1 s -> 85 ms`**, **`catalog.test.ts` `20.1 s` timeout -> `11 ms`**, `boot.test.ts` `12 ms`, `wire.test.ts` `5 ms`), total **`13 s`**.
-- `[chromium-slot]` full `pnpm check`: queued cleanly behind `PR #5003` (`#4978`).
+- **Chromium `flag-hub-v2.browser.test.ts --repeats 3` (`fb5335e4f`):** `1/1` file / `1/1` test × 3 PASS (`343 ms`, `1.73 s` total).
+- **Full uncached `pnpm check` (`d714db341`, merged through `origin/main` `6085feebd`, `0` cached):**
+  - `19/19` repo checks (`6.4 s`), `@arcward/web` `typecheck` / `build` (`2468` modules) / `lint`, `@arcward/web:test:node` **`306/306` files / `1771/1771` tests in `9.53 s`** (`flag-hub.test.ts` `103 ms`, `catalog.test.ts` `16 ms`).
+  - `@arcward/web:test:browser` (`69.3 s`): `chromium-isolated` **`104/104` files / `296/296` tests in `44.44 s`** (`flag-hub-v2.browser.test.ts` `188 ms`), `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests in `22.63 s`** (pre-existing `skeleton-shared.browser.test.ts` skip).
+  - Total: **`pnpm check passed on d714db341 in 88 s`**.
+- Note: also diagnosed & commented on open issue `#4838` (`mobile/integration.browser.test.ts:456` cold-vs-warm `caves-hud` race seen once on `vitest.copy.config.ts` during an unrelated earlier run on `fb5335e4f`).
