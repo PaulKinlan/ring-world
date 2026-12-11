@@ -2,6 +2,11 @@
 // for `?flags=ring-minimap` (#3377, v2 #3872, v3 Wave 700).
 import { absS, floorMod, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
 import { listWorldGeneratorMeta } from '@arcward/worldgen';
+import {
+  buildSvgMarkerSpec,
+  MINIMAP_PIN_PALETTE,
+  MINIMAP_ZONE_PALETTE,
+} from '../a11y-settings/colorblind-palette.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import type { MinimapTacticalPin, MinimapTacticalPinKind } from './pins.ts';
@@ -620,17 +625,17 @@ export interface MinimapDiagramDom {
   ) => void;
 }
 
-function pinFill(kind: MinimapTacticalPinKind): string {
-  if (kind === 'shelter') return '#fbbf24';
-  if (kind === 'beacon') return '#38bdf8';
-  if (kind === 'fauna') return '#fb7185';
-  return '#34d399';
+function pinToken(kind: MinimapTacticalPinKind) {
+  if (kind === 'shelter') return MINIMAP_PIN_PALETTE.shelter;
+  if (kind === 'beacon') return MINIMAP_PIN_PALETTE.beacon;
+  if (kind === 'fauna') return MINIMAP_PIN_PALETTE.fauna;
+  return MINIMAP_PIN_PALETTE.transit;
 }
 
-function zoneStroke(zone: TerminatorZone): string {
-  if (zone === 'day') return '#f5c96b';
-  if (zone === 'terminator') return '#e88d67';
-  return '#354d73';
+function zoneToken(zone: TerminatorZone) {
+  if (zone === 'day') return MINIMAP_ZONE_PALETTE.day;
+  if (zone === 'terminator') return MINIMAP_ZONE_PALETTE.terminator;
+  return MINIMAP_ZONE_PALETTE.night;
 }
 
 /**
@@ -871,14 +876,17 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
         axisDot.setAttribute('r', '3');
       } else {
         for (const seg of snap.orbitalSegments) {
+          const zt = zoneToken(seg.zone);
           ringsGroup.appendChild(
             createSvgNode(doc, 'path', {
               d: seg.pathD,
               fill: 'none',
-              stroke: zoneStroke(seg.zone),
-              'stroke-width': 6,
+              stroke: zt.hex,
+              'stroke-width': zt.strokeWidth,
+              'stroke-dasharray': zt.dashArray,
               'stroke-linecap': 'butt',
               'data-zone': seg.zone,
+              'data-zone-pattern': zt.pattern,
             }),
           );
         }
@@ -945,18 +953,19 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
         setSvgVisible(tacticalPinsGroup, false);
       } else {
         for (const pin of pins) {
-          const marker = createSvgNode(doc, 'circle', {
-            cx: pin.svgX.toFixed(2),
-            cy: pin.svgY.toFixed(2),
-            r: pin.kind === 'fauna' ? 3.2 : 3.6,
-            fill: pinFill(pin.kind),
+          const tok = pinToken(pin.kind);
+          const geom = buildSvgMarkerSpec(tok.shape, pin.svgX, pin.svgY, tok.radius);
+          const marker = createSvgNode(doc, geom.tag, {
+            ...geom.attrs,
+            fill: tok.hex,
             stroke: '#071620',
             'stroke-width': 1.2,
             'data-tactical-pin': pin.kind,
+            'data-pin-shape': tok.shape,
             'data-pin-id': pin.id,
           });
           const titleNode = createSvgNode(doc, 'title', {});
-          titleNode.textContent = pin.label;
+          titleNode.textContent = `${tok.glyph} ${pin.label}`;
           marker.appendChild(titleNode);
           tacticalPinsGroup.appendChild(marker);
         }
