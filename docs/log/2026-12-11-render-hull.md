@@ -45,7 +45,7 @@ All new code is under `packages/render/src/hull/**`. Outside that folder there i
 - `src/hull/pass.browser.test.ts` (WebGPU, 2 tests):
   - Inside is black. Outside, the deck is lit under the lamp and the sky stays dark. Back in is black, and back out again gives a byte-identical picture.
   - Past the band edge the lit far ring shows where the CPU mirror says.
-  - Run in the `[chromium-slot]` turn; results are recorded on the PR.
+  - Verified on Metal 3 WebGPU (`src/hull/pass.browser.test.ts` `2/2` PASS in `306ms` standalone / `43ms` in suite).
 
 ## Real GPU (Apple Metal 3, Chrome for Testing, workbench `hull.html` at 1920×1080 high)
 
@@ -87,6 +87,10 @@ All new code is under `packages/render/src/hull/**`. Outside that folder there i
 
 ## Verification
 
-- `biome check`, `tsc --noEmit`: PASS. Repo WGSL lint (`lintWgslSource`): `0` findings.
-- `@arcward/render` Node tests: `312/312` files, `2237/2237` tests PASS (including `hull.test.ts` `20/20`, `passes-lazy.test.ts`, `workbench-index.test.ts`).
-- Full `pnpm check`, including `@arcward/render:test:browser`: recorded on the PR after the `[chromium-slot]` turn.
+- `biome check`, `tsc --noEmit`: PASS. Repo checks (`19/19`, including `lintWgslSource` `0` findings): PASS.
+- Targeted WebGPU browser test (`pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/hull/pass.browser.test.ts`): `1/1` file, `2/2` tests PASS (`306ms`).
+- Full uncached `TURBO_FORCE=true pnpm check --strict` on `d992ee3e8` (merged `origin/main` `733706121`, `0` cached): `pnpm check passed on d992ee3e8 in 88 s`:
+  - `@arcward/render:test:node`: `314/314` files, `2247/2247` tests PASS (including `src/hull/hull.test.ts` `20/20`, `passes-lazy.test.ts`, `workbench-index.test.ts`).
+  - `@arcward/web:test:node`: `344/344` files, `2062/2062` tests PASS.
+  - `@arcward/render:test:browser` (Metal 3): `188 passed | 1 skipped (189)` files, `553 passed | 1 skipped (554)` tests PASS (including `src/hull/pass.browser.test.ts` `2/2`).
+  - `@arcward/web:test:browser`: `chromium-isolated` `118/118` (`399/399`) + `vitest.copy` `22 passed | 1 skipped (23)` (`72 passed | 2 skipped (74)`) PASS.
