@@ -25,7 +25,7 @@
 
 ### 3. Router & S2 Rate-Limit Coverage
 - `apps/collector/src/router.ts`: added minimal lazy hook (`isRingRepairsPath(pathname)` -> `await import('./ring-repairs/route.ts')`) immediately before the `/r/*` SPA fallback so normal `/r/:ring` and `/r/:ring/:sector` world links stay intact and never import `@arcward/worldgen`.
-- `apps/collector/src/lib/rate-limit-coverage.test.ts`: registered `2026-12-11-ring_repairs.sql` and section 11 verifying dual per-identity + per-IP rate limiting (`RL_WORLD_WRITE_{ID,IP}` + fallback) on `POST /r/:ring/repairs/:fault/work`.
+- `apps/collector/src/lib/rate-limit-coverage.test.ts`: registered `2026-12-11-ring_repairs.sql` and section 12 verifying dual per-identity + per-IP rate limiting (`RL_WORLD_WRITE_{ID,IP}` + fallback) on `POST /r/:ring/repairs/:fault/work`.
 
 ## Verification
 
