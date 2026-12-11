@@ -1,4 +1,5 @@
 // Node tests for `SeasonPreview` (#4949, docs/tasks/render-season-preview.md).
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { EcologyPass } from '../ecology/pass.ts';
@@ -375,7 +376,7 @@ describe('SeasonPreview', () => {
     expect(preview.ready(40)).toBe(true);
   });
 
-  it('showing is cheap on the CPU', () => {
+  it('showing is cheap on the CPU', async () => {
     const ecology = new EcologyPass();
     const weather = new WeatherPass();
     const preview = new SeasonPreview({
@@ -387,10 +388,16 @@ describe('SeasonPreview', () => {
     });
     prepareAll(preview, [0, 15]);
     const N = 20_000;
-    const t0 = performance.now();
-    for (let i = 0; i < N; i++) preview.show(0, 15, (i % 100) / 100);
-    const perShowMs = (performance.now() - t0) / N;
-    console.log(`season preview show: ${(perShowMs * 1000).toFixed(2)} µs`);
+    const budget = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) preview.show(0, 15, (i % 100) / 100);
+      },
+      { rounds: 5, warmups: 2, pauseMs: 10 },
+    );
+    const perShowMs = budget.normalisedMs / N;
+    console.info(
+      `season preview show: raw ${((budget.ms / N) * 1000).toFixed(2)} µs, normalised ${(perShowMs * 1000).toFixed(2)} µs`,
+    );
     // Budget 0.02 ms a call; the test fails only at ten times that (AGENTS.md rule 9).
     expect(perShowMs).toBeLessThan(0.2);
   });
