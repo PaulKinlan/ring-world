@@ -22,6 +22,23 @@ export {
 } from './capture.ts';
 export { type GamepadOptions, PAD, padCode, shapeStick } from './gamepad.ts';
 export {
+  type Attitude,
+  createOrientationLook,
+  isOrientationReading,
+  type OrientationLook,
+  type OrientationLookOptions,
+  type OrientationReading,
+  type OrientationSmoothing,
+  type OrientationTarget,
+  orientationToQuat,
+  type Quat,
+  quatAttitude,
+  quatForward,
+  quatUp,
+  type Vec3,
+  watchOrientationAvailable,
+} from './orientation/index.ts';
+export {
   createWheelLimiter,
   WHEEL_MAX_BURST_PX,
   WHEEL_MAX_RATE_PX_PER_MS,
