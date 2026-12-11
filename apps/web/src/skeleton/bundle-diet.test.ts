@@ -1,7 +1,10 @@
 import { CLASS_ATMOSPHERE_FLAG as RINGSPEC_CLASS_ATMOSPHERE_FLAG } from '@arcward/ringspec';
 import {
+  DEFAULT_FOV_DEG,
   DEFAULT_FOV_RAD,
+  MAX_FOV_DEG,
   MAX_SPEED_LOG10,
+  MIN_FOV_DEG,
   MIN_SPEED_LOG10,
   NOTCHES_PER_DECADE,
 } from '@arcward/sim';
@@ -26,6 +29,11 @@ import {
   UI_NOTCHES_PER_DECADE,
 } from '../flags/ui-onboarding-and-privacy.ts';
 import { EXPLORE_DEFAULT_FOV_RAD } from '../integration/explore-api.ts';
+import {
+  DEFAULT_CAMERA_FOV_DEG,
+  MAX_CAMERA_FOV_DEG,
+  MIN_CAMERA_FOV_DEG,
+} from '../options-drawer/preferences.ts';
 import { SHARED_WORLD_SYNC_FLAG as SHARED_WORLD_TYPES_FLAG } from '../shared-world/types.ts';
 
 const FORBIDDEN_EAGER_PACKAGES = new Set([
@@ -101,6 +109,9 @@ describe('cold-boot bundle diet guards', () => {
     expect(UI_MAX_SPEED_LOG10).toBe(MAX_SPEED_LOG10);
     expect(UI_NOTCHES_PER_DECADE).toBe(NOTCHES_PER_DECADE);
     expect(EXPLORE_DEFAULT_FOV_RAD).toBe(DEFAULT_FOV_RAD);
+    expect(DEFAULT_CAMERA_FOV_DEG).toBe(DEFAULT_FOV_DEG);
+    expect(MIN_CAMERA_FOV_DEG).toBe(MIN_FOV_DEG);
+    expect(MAX_CAMERA_FOV_DEG).toBe(MAX_FOV_DEG);
     expect(ECOLOGY_PORT_FLAG).toBe('__arcwardEcologyPort');
     expect(SOUNDSCAPE_FLAG_ACTIVE_ATTR).toBe(AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
     expect(SOUNDSCAPE_FLAG_STATE_EVENT).toBe(AUDIO_SOUNDSCAPE_STATE_EVENT);
@@ -250,13 +261,7 @@ describe('cold-boot bundle diet guards', () => {
 
   it('keeps lazy @arcward/audio and @arcward/light dynamic imports behind narrow re-export shims (#4765)', () => {
     const webSources = import.meta.glob<string>(
-      [
-        '../**/*.ts',
-        '!../**/*.test.ts',
-        '!../**/*.browser.test.ts',
-        '!../**/*.d.ts',
-        '!../audio-director/boot.ts',
-      ],
+      ['../**/*.ts', '!../**/*.test.ts', '!../**/*.browser.test.ts', '!../**/*.d.ts'],
       { eager: true, query: '?raw', import: 'default' },
     );
 

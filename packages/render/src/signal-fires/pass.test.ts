@@ -118,7 +118,7 @@ describe('SignalFiresPass (?flags=signal-fires)', () => {
     expect(writes.filter((w) => w.label === 'signal-fires-far').length).toBe(1);
   });
 
-  it('hands near fires to the hearth effect and keeps at most four', async () => {
+  it('hands near fires to the hearth effect (firelight + flame) and keeps at most four', async () => {
     const { device } = mockDevice();
     const pass = createSignalFiresPass() as SignalFiresPass;
     await pass.init(device, debugRing());
@@ -127,7 +127,15 @@ describe('SignalFiresPass (?flags=signal-fires)', () => {
     const f = frame();
     pass.encode(f.ctx);
     expect(pass.lastNearCount).toBe(4);
-    expect(f.draws.length).toBe(1);
+    expect(pass.lastFirelightActive).toBe(true);
+    expect(f.draws.length).toBe(2); // deferred firelight + flame billboard in one pass
+    expect(f.encoder.beginRenderPass).toHaveBeenCalledTimes(1);
+
+    pass.setFirelightEnabled(false);
+    const fNoLight = frame();
+    pass.encode(fNoLight.ctx);
+    expect(pass.lastFirelightActive).toBe(false);
+    expect(fNoLight.draws.length).toBe(1);
   });
 
   it('turning it off draws nothing', async () => {

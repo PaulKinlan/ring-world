@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { batch } from '../test/samples.ts';
 import { parseRequestUrl, readLimited, readLimitedBytes, TooLarge } from './body.ts';
 import { fingerprint, normaliseMessage, topFrames } from './fingerprint.ts';
@@ -11,7 +11,16 @@ import {
   shortHash,
   userAgentClass,
 } from './privacy.ts';
-import { clientIpRateKey, extractClientIp, HourlyQuotaLimiter, RateLimiter } from './rate-limit.ts';
+import {
+  checkDualRateLimit,
+  clientIpRateKey,
+  extractClientIp,
+  HourlyQuotaLimiter,
+  hourlyQuota,
+  RateLimiter,
+  sanitizeRateLimitKey,
+  tokenBucketQuota,
+} from './rate-limit.ts';
 import { checkBatch, checkReports } from './validate.ts';
 
 describe('userAgentClass', () => {
@@ -433,5 +442,88 @@ describe('hardening guards across body, privacy, and validation', () => {
       8,
     );
     expect(bytes).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it('enforces dual isolate + Workers RateLimit checks without cross-polluting buckets and degrades gracefully on binding errors (#4862)', async () => {
+    expect(sanitizeRateLimitKey('  user\x00name\n ')).toBe('username');
+    expect(sanitizeRateLimitKey('   ', 'fallback')).toBe('fallback');
+    expect(sanitizeRateLimitKey('a'.repeat(200)).length).toBe(128);
+
+    const idLimiter = new RateLimiter(2, 0);
+    const ipLimiter = new RateLimiter(1, 0);
+    const seenId: string[] = [];
+    const seenIp: string[] = [];
+    const idBinding: RateLimit = {
+      async limit({ key }) {
+        seenId.push(key);
+        return { success: true };
+      },
+    };
+    const ipBinding: RateLimit = {
+      async limit({ key }) {
+        seenIp.push(key);
+        return { success: true };
+      },
+    };
+
+    // Call 1 consumes 1 token from both buckets and consults both bindings.
+    const r1 = await checkDualRateLimit({
+      identityMemory: tokenBucketQuota(idLimiter, 'alice', 1000),
+      ipMemory: tokenBucketQuota(ipLimiter, 'ip:198.51.100.1', 1000),
+      identityBinding: { binding: idBinding, key: 'id:alice' },
+      ipBinding: { binding: ipBinding, key: 'ip:198.51.100.1' },
+    });
+    expect(r1).toEqual({ allowed: true });
+    expect(seenId).toEqual(['id:alice']);
+    expect(seenIp).toEqual(['ip:198.51.100.1']);
+
+    // Call 2 hits in-memory IP cap first without consuming 'bob' or calling remote bindings.
+    const r2 = await checkDualRateLimit({
+      identityMemory: tokenBucketQuota(idLimiter, 'bob', 1000),
+      ipMemory: tokenBucketQuota(ipLimiter, 'ip:198.51.100.1', 1000),
+      identityBinding: { binding: idBinding, key: 'id:bob' },
+      ipBinding: { binding: ipBinding, key: 'ip:198.51.100.1' },
+    });
+    expect(r2).toEqual({ allowed: false, source: 'memory', scope: 'ip' });
+    expect(idLimiter.hasToken('bob', 1000)).toBe(true);
+    expect(seenId).toHaveLength(1);
+    expect(seenIp).toHaveLength(1);
+
+    // Exhausted remote identity binding returns source=binding, scope=identity.
+    const hourly = new HourlyQuotaLimiter(10, 10);
+    const blockId = await checkDualRateLimit({
+      identityMemory: hourlyQuota(hourly, 'carol', 'human', 1000),
+      ipMemory: hourlyQuota(hourly, 'ip:198.51.100.2', 'human', 1000),
+      identityBinding: {
+        binding: {
+          async limit() {
+            return { success: false };
+          },
+        },
+        key: 'id:carol',
+      },
+      ipBinding: { binding: ipBinding, key: 'ip:198.51.100.2' },
+    });
+    expect(blockId).toEqual({ allowed: false, source: 'binding', scope: 'identity' });
+
+    // Unexpected throwing binding falls back safely behind the already-checked in-memory filter.
+    const throwingBinding: RateLimit = {
+      async limit() {
+        throw new Error('edge ratelimit RPC timeout');
+      },
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const rFallback = await checkDualRateLimit({
+        identityMemory: tokenBucketQuota(new RateLimiter(5, 0), 'dave', 1000),
+        ipMemory: tokenBucketQuota(new RateLimiter(5, 0), 'ip:198.51.100.3', 1000),
+        identityBinding: { binding: throwingBinding, key: 'id:dave' },
+        ipBinding: { binding: throwingBinding, key: 'ip:198.51.100.3' },
+      });
+      expect(rFallback).toEqual({ allowed: true });
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

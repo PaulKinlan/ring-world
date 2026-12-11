@@ -12,6 +12,52 @@ export interface CleanViewDocLike {
   readonly body?: { readonly classList?: Pick<DOMTokenList, 'add'> } | null;
 }
 
+export interface BenchFlagLocation {
+  readonly pathname: string;
+  readonly search: string;
+  readonly hash: string;
+}
+
+/**
+ * Default-on arrival/re-aim flags opted out during scripted benchmarks and fixed reference shots
+ * unless explicitly requested in `?flags=` (`#4969` turned both default-on, which otherwise lets
+ * `app-sector-link-landing` fire an async `setRing` mid-`followPath` and wipe `world.path` without
+ * emitting `pathDone`).
+ */
+export const BENCH_DEFAULT_OPT_OUT_FLAGS = ['app-sector-link-landing', 'first-light'] as const;
+
+/**
+ * Appends `no-<flag>` opt-outs for scripted `?bench=` runs and `?benchShot=1` captures without
+ * overriding explicit caller requests (`<flag>`, `no-<flag>`, or `-<flag>`).
+ */
+export function applyBenchDefaultOptOuts(
+  loc: BenchFlagLocation,
+  opts: { readonly bench?: boolean; readonly shotOnly?: boolean },
+): BenchFlagLocation {
+  const toOptOut: string[] = [];
+  if (opts.bench || opts.shotOnly) {
+    toOptOut.push(...BENCH_DEFAULT_OPT_OUT_FLAGS);
+  }
+  if (opts.shotOnly) {
+    toOptOut.push('ui-onboarding-and-privacy');
+  }
+  if (toOptOut.length === 0) return loc;
+
+  const q = new URLSearchParams(loc.search);
+  const flags = (q.get('flags') ?? '').split(',').filter(Boolean);
+  let changed = false;
+  for (const name of toOptOut) {
+    if (flags.includes(name) || flags.includes(`no-${name}`) || flags.includes(`-${name}`)) {
+      continue;
+    }
+    flags.push(`no-${name}`);
+    changed = true;
+  }
+  if (!changed) return loc;
+  q.set('flags', flags.join(','));
+  return { ...loc, search: `?${q.toString()}` };
+}
+
 /**
  * Adds Clean View to `<html>` and `<body>` for a bench shot. Returns true when at least one
  * element received the class. Never throws on minimal or detached documents.
