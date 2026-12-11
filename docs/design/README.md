@@ -62,7 +62,7 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [53-first-lap.md](53-first-lap.md) | Idea G3 (proposed, nothing built): walk all the way round a small ring and arrive back at your own cairn, which you watch coming down the arch towards you |
 | [54-the-arch-telescope.md](54-the-arch-telescope.md) | Idea G4 (proposed, nothing built): zoom into any point on the arch, see its terrain, weather and daylight, pin it and travel there |
 | [55-repairs-you-can-see-from-anywhere.md](55-repairs-you-can-see-from-anywhere.md) | Idea G5 (proposed, nothing built): fix a dead light segment or a stalled shadow plate and the change shows in the sky for the whole ring, for good |
-| [56-seed-carrying.md](56-seed-carrying.md) | Idea G6 (proposed, nothing built): gather seeds in one province and plant them in another; groves grow by the ecology rules and show as colour on the arch |
+| [56-seed-carrying.md](56-seed-carrying.md) | Idea G6 (being built behind `seed-carrying`): gather seeds in one province and plant them in another; groves grow by the ecology rules and show as colour on the arch |
 | [57-vista-hunts.md](57-vista-hunts.md) | Idea G7 (proposed, nothing built): a daily generated assignment: find the place where an eclipse lines up with a waterfall |
 | [58-follow-the-migration.md](58-follow-the-migration.md) | Idea G8 (proposed, nothing built): travel with a herd or flock across provinces for a season, as a journey with a beginning and an end |
 | [59-watch-a-year-pass.md](59-watch-a-year-pass.md) | Idea G9 (proposed, nothing built): sit on a ridge and scrub time through seasons, not only through a day |

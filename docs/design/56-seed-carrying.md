@@ -1,6 +1,6 @@
 # 56. Seed carrying (idea G6)
 
-Status: **proposed design, nothing built.** Idea G6 of
+Status: **being built behind `?flags=seed-carrying`** (see "As built" below). Idea G6 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -52,6 +52,20 @@ Flag: `?flags=seed-carrying`. 4 tasks, one issue each.
 | `sim-seed-carrying` | `packages/sim` | M | 2 | Gather seeds, carry them, plant them |
 | `render-planted-groves-arch` | `packages/worldgen` | S | 2 | Large groves tint the arch |
 | `web-seed-carrying` | `apps/web` | S | 2 | Seed pouch, planting prompt and grove notes |
+
+## As built
+
+`worldgen-planted-groves` (#4939, 2026-12-11), in `packages/worldgen/src/groves/`:
+
+- A lineage is a plant species from `plantSpecies()`. Its comfort bands for temperature and
+  wetness are measured from where it grows wild on the ring it is planted on.
+- Fit is the lowest of: ground (under water, wrong material), slope, altitude, temperature,
+  wetness. The lowest one is the "limiting factor" the survey tool names.
+- A planting's time is ring time (`ringTimeS`, design 61), never the previewed clock.
+- SC1 as defaulted: saplings at 7 days, size limit at 30 days, each plant full size 30 days
+  after the grove's edge reaches it. SC2: the hard limit is a 96 m radius (about 200 trees).
+  A fit under 0.25 sprouts and dies back within 30 days.
+- Only trees are placed. A tile carries at most 208 grove plants (the 0.3 ms budget).
 
 ## When
 
