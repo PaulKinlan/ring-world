@@ -212,6 +212,15 @@ describe('options panel pure model & guards', () => {
     );
     expect(OPTIONS_CSS).toContain('@media (forced-colors: active)');
     expect(OPTIONS_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(OPTIONS_CSS).toContain('@supports (content-visibility: auto)');
+    expect(OPTIONS_CSS).toContain('@supports (reading-flow: grid-rows)');
+    expect(OPTIONS_CSS).toContain('@supports (reading-flow: flex-visual)');
+    expect(OPTIONS_CSS).toContain('@supports (text-box: trim-both cap alphabetic)');
+    expect(OPTIONS_CSS).toContain('@supports (color: contrast-color(red))');
+    expect(OPTIONS_CSS).toContain('@starting-style');
+    expect(OPTIONS_CSS.indexOf('@media (forced-colors: active)')).toBeGreaterThan(
+      OPTIONS_CSS.indexOf('contrast-color(#f8d288)'),
+    );
   });
 
   it('blocks protocol-relative paths, merges repeated flags, clamps NaN audio gains, caps storage size, and ignores prototype keys', () => {

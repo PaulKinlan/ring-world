@@ -219,5 +219,12 @@ describe('panels/help (#5323 Item #8 & #5333 hosted commit link)', () => {
     expect(HELP_CSS).toContain('box-sizing: border-box;');
     expect(HELP_CSS).toContain('flex-shrink: 0;');
     expect(HELP_CSS).toContain('minmax(min(17.5em, 100%), 1fr)');
+    expect(HELP_CSS).toContain('@supports (content-visibility: auto)');
+    expect(HELP_CSS).toContain('@supports (reading-flow: grid-rows)');
+    expect(HELP_CSS).toContain('@supports (text-box: trim-both cap alphabetic)');
+    expect(HELP_CSS).toContain('@starting-style');
+    expect(HELP_CSS.indexOf('@media (forced-colors: active)')).toBeGreaterThan(
+      HELP_CSS.indexOf('@starting-style'),
+    );
   });
 });

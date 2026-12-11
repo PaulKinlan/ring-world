@@ -526,6 +526,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     const dialog = env.body.children.find((c) => c.tag === 'DIALOG');
     const trigger = env.body.children.find((c) => c.className === 'aw-opt-trigger');
     expect(dialog?.open).toBe(true);
+    expect(dialog?.getAttribute('closedby')).toBe('any');
     expect(trigger?.getAttribute('aria-expanded')).toBe('true');
 
     // Find Mute button & High Contrast button inside rendered dialog.
@@ -686,6 +687,15 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(OPTIONS_DRAWER_CSS).toContain('forced-colors: active');
     expect(OPTIONS_DRAWER_CSS).toContain('prefers-reduced-motion: reduce');
     expect(OPTIONS_DRAWER_CSS).toContain('body:has(.aw-ui.aw-clean)');
+    expect(OPTIONS_DRAWER_CSS).toContain('@supports (content-visibility: auto)');
+    expect(OPTIONS_DRAWER_CSS).toContain('@supports (reading-flow: flex-visual)');
+    expect(OPTIONS_DRAWER_CSS).toContain('@supports (reading-flow: grid-rows)');
+    expect(OPTIONS_DRAWER_CSS).toContain('@supports (text-box: trim-both cap alphabetic)');
+    expect(OPTIONS_DRAWER_CSS).toContain('@supports (color: contrast-color(red))');
+    expect(OPTIONS_DRAWER_CSS).toContain('@starting-style');
+    expect(OPTIONS_DRAWER_CSS.indexOf('@media (forced-colors: active)')).toBeGreaterThan(
+      OPTIONS_DRAWER_CSS.indexOf('contrast-color(#0d5478)'),
+    );
     expect(env.doc.getElementById(OPTIONS_DRAWER_STYLE_ID)).not.toBeNull();
 
     // Full teardown removes style, DOM nodes, listeners & delegated live flags cleanly.

@@ -53,6 +53,7 @@ describe('panels/help browser (Chromium 1440×900)', () => {
     expect(trigger).not.toBeNull();
     expect(dialog).not.toBeNull();
     if (!trigger || !dialog) return;
+    expect(dialog.getAttribute('closedby')).toBe('any');
 
     // 0 px overlap against top-right Share panel at 1440×900
     expect(rectsOverlap(helpEl.getBoundingClientRect(), shareEl.getBoundingClientRect())).toBe(

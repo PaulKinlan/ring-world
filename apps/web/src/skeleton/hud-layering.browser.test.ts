@@ -559,6 +559,22 @@ describe('HUD launcher dock: four clean zones with 0 px overlap (#4734)', () => 
         smTrigger?.click();
         expect(zIndexOf(dock)).toBe(HUD_Z_LAUNCHER);
       }
+      if (CSS.supports('reading-flow', 'flex-visual')) {
+        expect(getComputedStyle(dock as HTMLElement).getPropertyValue('reading-flow')).toBe(
+          'flex-visual',
+        );
+      }
+      if (
+        smPanel &&
+        CSS.supports('anchor-name', '--a') &&
+        CSS.supports('position-anchor', '--a') &&
+        CSS.supports('position-try-fallbacks', 'flip-inline')
+      ) {
+        expect(getComputedStyle(smPanel).position).toBe('fixed');
+        expect(getComputedStyle(smPanel).getPropertyValue('position-anchor')).toBe(
+          '--aw-dock-mixer',
+        );
+      }
 
       // 6. Clean View (`aw-clean`) hides the dock completely and restores it cleanly.
       document.documentElement.classList.add('aw-clean');

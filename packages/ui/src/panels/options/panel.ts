@@ -287,6 +287,50 @@ button.aw-opt-launcher:hover:not(:disabled) {
   font-size: 0.8em;
   color: #cbd5e1;
 }
+@media (prefers-reduced-motion: no-preference) {
+  dialog.aw-opt-dialog[open] {
+    opacity: 1;
+    translate: 0 0;
+    transition: opacity 0.16s ease, translate 0.16s ease;
+  }
+  @starting-style {
+    dialog.aw-opt-dialog[open] {
+      opacity: 0.01;
+      translate: 0 8px;
+    }
+  }
+}
+@supports (content-visibility: auto) {
+  .aw-opt-section {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 180px;
+  }
+}
+@supports (reading-flow: grid-rows) {
+  .aw-opt-grid,
+  .aw-opt-launchers {
+    reading-flow: grid-rows;
+  }
+}
+@supports (reading-flow: flex-visual) {
+  .aw-opt-group {
+    reading-flow: flex-visual;
+  }
+}
+@supports (text-box: trim-both cap alphabetic) {
+  .aw-ui button.aw-opt-btn,
+  button.aw-opt-btn,
+  .aw-ui button.aw-opt-chip,
+  button.aw-opt-chip {
+    text-box: trim-both cap alphabetic;
+  }
+}
+@supports (color: contrast-color(red)) {
+  .aw-ui button.aw-opt-chip[aria-pressed="true"],
+  button.aw-opt-chip[aria-pressed="true"] {
+    color: contrast-color(#f8d288);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-ui button.aw-opt-trigger,
   button.aw-opt-trigger,
@@ -299,6 +343,7 @@ button.aw-opt-launcher:hover:not(:disabled) {
   dialog.aw-opt-dialog {
     transition: none;
     animation: none;
+    translate: none;
   }
 }
 @media (forced-colors: active) {
@@ -820,6 +865,7 @@ const optionsPanel: Panel = {
       'dialog',
       {
         class: 'aw-opt-dialog',
+        closedby: 'any',
         'aria-labelledby': titleId,
         hidden: true,
       },
