@@ -34,5 +34,6 @@
 
 ## Verification
 
-- Targeted `--repeats 10` (`7/7` files, `21/21` tests x10, incl. `defer-slice-2c.test.ts`, `clean-view-coverage.test.ts`, `bundle-diet.test.ts`, `core-graduation-w{2,4,5,6}.test.ts`) + feature unit suites (`9/9` files): passed.
-- Off-GPU `pnpm check --browser=none` and full `[chromium-slot]` `pnpm check`: recorded on PR.
+- Targeted `--repeats 10` (`7/7` files, `22/22` tests x10, `1.35 s`, incl. `defer-slice-2c.test.ts`, `clean-view-coverage.test.ts`, `bundle-diet.test.ts`, `core-graduation-w{2,4,5,6}.test.ts`) + feature unit suites (`9/9` files): passed.
+- Uncached full `[chromium-slot]` `pnpm check` on `88e3029a2` (merged through `origin/main` `1f9128d16`): passed in `150 s` (`19/19` repo checks, `@arcward/web` `lint` `1002` files, `typecheck`, `build`, `test:node` `279/279` files / `1,573/1,573` tests, `test:browser` `chromium-isolated` `96/96` / `257/257` + `vitest.copy.config.ts` `22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`).
+- Final SHA post-`origin/main` (`e4c4b292c`, incl. `#4788` & `#4806`) verification: recorded in PR comment.
