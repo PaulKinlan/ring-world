@@ -1,15 +1,18 @@
 // Unit tests for default M1.5 visual stack resolution & `render-hifi` umbrella preset
 // (decision 2026-12-08-default-m15-visual-stack).
 import { parseFlags } from '@arcward/core';
+import { PASS_METADATA } from '@arcward/render';
 import { describe, expect, it } from 'vitest';
 import type { AppOptions } from '../app.ts';
 import atmoHifiFlag from '../flags/atmo-hifi.ts';
 import renderHifiFlag from '../flags/render-hifi.ts';
+import { allFlags } from './flags.ts';
 import {
   isFlagDisabled,
   LIVING_RING_DEFAULT_FLAGS,
   M15_HIFI_VISUAL_FLAGS,
   resolveSkeletonDefaultFlags,
+  SCENERY_DEFAULT_FLAGS,
   SKELETON_DEFAULT_FLAGS,
   statusText,
   viewSpeedMps,
@@ -162,6 +165,51 @@ describe('living ring defaults (M3, decision 2026-12-11-flags-on-as-much-as-poss
     for (const umbrella of ['no-living-ring', '-living-ring', 'no-render-hifi']) {
       const on = resolveSkeletonDefaultFlags(new Set([umbrella]));
       for (const f of LIVING_RING_DEFAULT_FLAGS) expect(on).not.toContain(f);
+    }
+  });
+});
+
+describe('scenery defaults (decision 2026-12-11-scenery-extras-on)', () => {
+  it('are render passes only: each name is a pass flag and none has a page file', () => {
+    const passFlags = new Set(Object.values(PASS_METADATA).map((m) => m.flag));
+    const pageFlags = new Set(allFlags().map((f) => f.name));
+    for (const f of SCENERY_DEFAULT_FLAGS) {
+      expect(passFlags.has(f), `${f} must be a render pass flag`).toBe(true);
+      expect(pageFlags.has(f), `${f} must not have a page file`).toBe(false);
+    }
+    expect(new Set(SCENERY_DEFAULT_FLAGS).size).toBe(SCENERY_DEFAULT_FLAGS.length);
+  });
+
+  it('are on with a bare link and off on a low-quality start', () => {
+    const on = resolveSkeletonDefaultFlags(new Set());
+    const low = resolveSkeletonDefaultFlags(new Set(), { lowStart: true });
+    for (const f of SCENERY_DEFAULT_FLAGS) {
+      expect(on).toContain(f);
+      expect(low).not.toContain(f);
+    }
+  });
+
+  it('go off one at a time, all at once with no-scenery, and with the M1.5 stack', () => {
+    const one = resolveSkeletonDefaultFlags(new Set(['no-green-flash']));
+    expect(one).not.toContain('green-flash');
+    expect(one).toContain('sky-rainbow');
+    for (const umbrella of ['no-scenery', '-scenery', 'no-render-hifi']) {
+      const on = resolveSkeletonDefaultFlags(new Set([umbrella]));
+      for (const f of SCENERY_DEFAULT_FLAGS) expect(on).not.toContain(f);
+    }
+    // The living ring has its own switch.
+    expect(resolveSkeletonDefaultFlags(new Set(['no-scenery']))).toContain('fauna');
+  });
+
+  it('leaves out passes that clash with decisions or duplicate something already on', () => {
+    for (const f of [
+      'ocean-dolphins', // Earth animals: life is native to each ring
+      'habitat-lights', // settlements: nobody has decided the ring is inhabited
+      'ice-halo', // duplicate of halo-sundogs
+      'eclipse-corona', // sky-delighters already draws the eclipse corona
+      'debug-grid',
+    ]) {
+      expect(SCENERY_DEFAULT_FLAGS).not.toContain(f);
     }
   });
 });

@@ -134,7 +134,8 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
     const itemByName = new Map(items.map((item) => [item.name, item]));
     expect(itemByName.size).toBe(items.length);
     // A render-only pass is listed, and one that is on by default shows as on.
-    expect(itemByName.get('green-flash')?.active).toBe(false);
+    expect(itemByName.get('ice-halo')?.active).toBe(false);
+    expect(itemByName.get('green-flash')?.active).toBe(true);
     expect(itemByName.get('render-post')?.active).toBe(true);
     const defaultsOn = new Set(resolveSkeletonDefaultFlags(new Set()));
 
