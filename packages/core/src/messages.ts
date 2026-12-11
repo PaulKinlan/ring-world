@@ -9,6 +9,7 @@ import type {
   FeatureRef,
   SectorFeatures,
 } from './explore.ts';
+import type { MigrationForecastRequest, MigrationForecastResult } from './forecast.ts';
 import type { GrovePlantsJob, PlantingsUpdate } from './groves.ts';
 import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
@@ -175,6 +176,8 @@ export type MainToSim =
   | M<'setCraftTier', { tier: CraftTier }>
   /** Update craft comfort options (`reducedMotion`) behind `?flags=craft` (#331). */
   | M<'setCraftOptions', { reducedMotion?: boolean }>
+  /** Ask when migrations pass the given places; answered by `migrationForecast` (46, #5053). */
+  | M<'forecastMigrations', MigrationForecastRequest>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -260,7 +263,9 @@ export type SimToMain =
   /** Compact base64url deterministic crash replay snapshot from sim's input ring (#181). */
   | M<'crashReplay', { id: number; encoded: string; byteLength: number; error?: string }>
   /** Bounded craft HUD telemetry emitted by sim while `?flags=craft` is active (#331). */
-  | M<'craft', CraftTelemetry>;
+  | M<'craft', CraftTelemetry>
+  /** The answer to a `forecastMigrations` request, with the same `id` (46, #5053). */
+  | M<'migrationForecast', MigrationForecastResult>;
 
 // main -> each worldgen worker, once
 export type MainToGen = M<
@@ -383,6 +388,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   exportCrashReplay: true,
   setCraftTier: true,
   setCraftOptions: true,
+  forecastMigrations: true,
   view: true,
   survey: true,
   pathDone: true,
@@ -391,6 +397,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   artificialRepairs: true,
   crashReplay: true,
   craft: true,
+  migrationForecast: true,
   obs: true,
 };
 

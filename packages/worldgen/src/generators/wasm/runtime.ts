@@ -51,6 +51,10 @@ const OFF_ROW_LY = 9008;
 const OFF_ROW_BASE_H = 9544;
 const OFF_ROW_STREAM_A = 10080;
 const OFF_ROW_WIN_SILL = 10616;
+// Raw (un-normalised) per-sample octave sums written by `accumMacro` / `accumLocalDual`.
+const OFF_BUF_MACRO = 16384;
+const OFF_BUF_HILLS = 53248;
+const OFF_BUF_RIDGES = 90112;
 const OFF_OUT_HEIGHTS = 126976;
 const OFF_OUT_MAT = 145408;
 
@@ -161,6 +165,15 @@ export interface OneillTileRuntime {
   readonly rowBaseH: Float64Array;
   readonly rowStreamA: Float64Array;
   readonly rowWinSill: Float64Array;
+  /**
+   * Raw `fbm2` octave sums (`builderSeed`, `colMacroX`, `rowMacroY`) after `evalOneillTile`;
+   * `clampUnit(rawMacro[i] / builderNorm)` equals `fbm2(...)` bit-for-bit.
+   */
+  readonly rawMacro: Float64Array;
+  /** Raw local `fbm2` octave sums (`fbmSeed`, `colLx`, `rowLy`); valid only when `localOct > 0`. */
+  readonly rawHills: Float64Array;
+  /** Raw local `ridged2` octave sums (`ridgedSeed`, `colLx`, `rowLy`); valid only when `localOct > 0`. */
+  readonly rawRidges: Float64Array;
   readonly outHeights: Float32Array;
   readonly outMat: Uint8Array;
   lastBuilderSeed: number | null;
@@ -268,6 +281,9 @@ export function getOneillTileRuntime(
         rowBaseH: new Float64Array(buf, OFF_ROW_BASE_H, TILE_HEIGHT_SAMPLES),
         rowStreamA: new Float64Array(buf, OFF_ROW_STREAM_A, TILE_HEIGHT_SAMPLES),
         rowWinSill: new Float64Array(buf, OFF_ROW_WIN_SILL, TILE_HEIGHT_SAMPLES),
+        rawMacro: new Float64Array(buf, OFF_BUF_MACRO, GRID_HEIGHT_COUNT),
+        rawHills: new Float64Array(buf, OFF_BUF_HILLS, GRID_HEIGHT_COUNT),
+        rawRidges: new Float64Array(buf, OFF_BUF_RIDGES, GRID_HEIGHT_COUNT),
         outHeights: new Float32Array(buf, OFF_OUT_HEIGHTS, GRID_HEIGHT_COUNT),
         outMat: new Uint8Array(buf, OFF_OUT_MAT, GRID_MAT_COUNT),
         lastBuilderSeed: null,

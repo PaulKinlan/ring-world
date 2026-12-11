@@ -175,7 +175,7 @@ describe('ui/panels/field-journal (Chromium #1109)', () => {
       pinned: false,
     });
 
-    // 'lap' entries render cleanly with the Lap badge and Laps filter chip (#4964).
+    // 'lap' and 'journey' entries render cleanly with dedicated badges and filter chips (#4964, #5115).
     document.dispatchEvent(
       new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
         detail: {
@@ -196,6 +196,20 @@ describe('ui/panels/field-journal (Chromium #1109)', () => {
               simTimeS: 600,
               pinned: true,
             },
+            {
+              id: 'j-jou-4',
+              seq: 4,
+              kind: 'journey',
+              addressLabel: '/r/amber-hollow/basne-gen/0,0',
+              provinceId: 4,
+              sectorCode: 'basne-gen',
+              elevationM: 14,
+              distanceM: 0,
+              tags: [],
+              glyph: null,
+              simTimeS: 720,
+              pinned: true,
+            },
           ],
           summary: sampleSummary(),
         },
@@ -209,6 +223,17 @@ describe('ui/panels/field-journal (Chromium #1109)', () => {
     const lapCards = dialog?.querySelectorAll('.aw-journal-card') ?? [];
     expect(lapCards.length).toBe(1);
     expect(lapCards[0]?.querySelector('.aw-journal-badge')?.textContent).toBe('Lap · Pinned');
+
+    const journeysFilter = [
+      ...(dialog?.querySelectorAll<HTMLButtonElement>('button.aw-journal-chip') ?? []),
+    ].find((b) => b.textContent === 'Journeys');
+    expect(journeysFilter).toBeDefined();
+    journeysFilter?.click();
+    const journeyCards = dialog?.querySelectorAll('.aw-journal-card') ?? [];
+    expect(journeyCards.length).toBe(1);
+    expect(journeyCards[0]?.querySelector('.aw-journal-badge')?.textContent).toBe(
+      'Journey · Pinned',
+    );
 
     // Deactivating closes dialog and hides panel.
     document.dispatchEvent(
