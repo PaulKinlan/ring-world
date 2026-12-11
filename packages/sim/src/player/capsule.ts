@@ -538,6 +538,7 @@ export function stepCapsule(
   let startU: number;
   let landedWalkable = false;
   let hitSteepSlope = false;
+  let hitUnwalkable = false;
   let landNs = 0;
   let landNu = 0;
   let landNh = 1;
@@ -578,6 +579,9 @@ export function stepCapsule(
       const hitU = scratchHitLocal[1];
       const hitH = scratchHitLocal[2];
       if (!hit.hitNormal) {
+        sl[0] = 0;
+        sl[1] = 0;
+        sl[2] = 0;
         sl[3] = hitS;
         sl[4] = hitU;
         sl[5] = hitH;
@@ -585,13 +589,22 @@ export function stepCapsule(
       }
       const hn = hit.hitNormal;
       if (!rt.exports.resolveSlideHit(hitS, hitU, hitH, hn[0], hn[1], hn[2])) {
+        sl[0] = 0;
+        sl[1] = 0;
+        sl[2] = 0;
         break;
+      }
+      if ((sl[14] ?? 0) < MIN_WALKABLE_NORMAL_H) {
+        hitUnwalkable = true;
       }
     }
 
     state.velS = f[7] ?? 0;
     state.velU = f[8] ?? 0;
     state.velH = f[9] ?? 0;
+    remS = sl[0] ?? 0;
+    remU = sl[1] ?? 0;
+    remH = sl[2] ?? 0;
     curS = sl[3] ?? state.localS;
     curU = sl[4] ?? state.localU;
     curH = sl[5] ?? state.localH;
@@ -633,7 +646,10 @@ export function stepCapsule(
         const scale = slopeLen > 1e-12 ? stepLen / slopeLen : 1;
         remS = rawS * scale;
         remU = rawU * scale;
-        remH = rawH * scale;
+        // Project uphill along the walkable slope, but keep downhill sweeps horizontal and let the
+        // post-move ground snap follow descending terrain smoothly without diving into concave bowls
+        // or catching on rounded cliff lips.
+        remH = Math.max(0, rawH * scale);
       } else {
         remS = wishS * dtS;
         remU = wishU * dtS;
@@ -716,6 +732,9 @@ export function stepCapsule(
         curS = hitS;
         curU = hitU;
         curH = hitH;
+        remS = 0;
+        remU = 0;
+        remH = 0;
         break;
       }
 
@@ -724,6 +743,9 @@ export function stepCapsule(
         curS = hitS;
         curU = hitU;
         curH = hitH;
+        remS = 0;
+        remU = 0;
+        remH = 0;
         break;
       }
       const ns = scratchNormal[0];
@@ -736,6 +758,7 @@ export function stepCapsule(
       remS -= movedS;
       remU -= movedU;
       remH -= movedH;
+      if (startedGrounded && remH < 0) remH = 0;
 
       // Step slightly off the hit plane along its outward normal so the next sweep does not re-hit at t=0.
       curS = hitS + ns * SKIN_WIDTH_M;
@@ -761,7 +784,7 @@ export function stepCapsule(
           const scale = projLen > 1e-12 ? remLen / projLen : 1;
           remS *= scale;
           remU *= scale;
-          remH = projH * scale;
+          remH = Math.max(0, projH * scale);
         } else {
           const dot = remS * ns + remU * nu + remH * nh;
           if (dot < 0) {
@@ -771,6 +794,7 @@ export function stepCapsule(
           }
         }
       } else if (nh < WALL_NORMAL_MIN_H) {
+        hitUnwalkable = true;
         // Ceiling or overhang: standard 3D slide and cancel upward velocity into ceiling.
         const dot = remS * ns + remU * nu + remH * nh;
         if (dot < 0) {
@@ -781,6 +805,7 @@ export function stepCapsule(
         const vDot = state.velS * ns + state.velU * nu + state.velH * nh;
         if (vDot < 0) state.velH -= vDot * nh;
       } else {
+        hitUnwalkable = true;
         // Steep slope (> 45 deg) or vertical wall:
         // Bounded step-up for grounded players over small curbs/terraces (strictly requiring
         // clear headroom and a walkable flat top <= 45 deg so steep ramps & cliffs never climb).
@@ -908,6 +933,86 @@ export function stepCapsule(
             state.velS -= vDot * ns;
             state.velU -= vDot * nu;
             state.velH -= vDot * nh;
+          }
+        }
+      }
+    }
+  }
+
+  // Grounded walkable terrain-conform: when walking across curved or creased walkable ground
+  // (valleys, hollows, bumps, ridged-noise folds), straight tangent chords can exhaust
+  // MAX_SLIDE_ITERS against walkable faces leaving unspent horizontal travel. Perform a bounded
+  // lift -> horizontal sweep -> drop that respects ceilings and strictly enforces <= 45 deg slopes.
+  if (startedGrounded && !jumped && landedWalkable && !hitUnwalkable) {
+    const remHoriz = Math.hypot(remS, remU);
+    if (remHoriz > 1e-4) {
+      const dirS = remS / remHoriz;
+      const dirU = remU / remHoriz;
+      const maxWalkTan = Math.tan(MAX_WALKABLE_SLOPE_RAD);
+      const maxLift = Math.min(0.35, remHoriz * maxWalkTan + 0.08);
+      localToRingPos(origin, curS, curU, curH, circumferenceM, scratchStepFrom);
+      localToRingPos(origin, curS, curU, curH + maxLift, circumferenceM, scratchStepTo);
+      const upHit = ground.sweepCapsule(
+        scratchStepFrom,
+        scratchStepTo,
+        CAPSULE_RADIUS_M,
+        CAPSULE_HEIGHT_M,
+      );
+      if (upHit && isFiniteRingPos(upHit.pos)) {
+        ringPosToLocal(origin, upHit.pos, circumferenceM, scratchStepLocal);
+        const raisedH = upHit.hitNormal ? scratchStepLocal[2] - SKIN_WIDTH_M : scratchStepLocal[2];
+        const availLift = raisedH - curH;
+        if (availLift > 1e-3) {
+          localToRingPos(origin, curS, curU, raisedH, circumferenceM, scratchStepFrom);
+          localToRingPos(origin, curS + remS, curU + remU, raisedH, circumferenceM, scratchStepTo);
+          const fwdHit = ground.sweepCapsule(
+            scratchStepFrom,
+            scratchStepTo,
+            CAPSULE_RADIUS_M,
+            CAPSULE_HEIGHT_M,
+          );
+          if (fwdHit && isFiniteRingPos(fwdHit.pos)) {
+            ringPosToLocal(origin, fwdHit.pos, circumferenceM, scratchStepLocal);
+            const fwdS = scratchStepLocal[0];
+            const fwdU = scratchStepLocal[1];
+            const fwdH = scratchStepLocal[2];
+            const prog = (fwdS - curS) * dirS + (fwdU - curU) * dirU;
+            if (prog > 1e-4) {
+              localToRingPos(origin, fwdS, fwdU, fwdH, circumferenceM, scratchStepFrom);
+              localToRingPos(
+                origin,
+                fwdS,
+                fwdU,
+                curH - (prog * maxWalkTan + GROUND_SNAP_EXTRA_M),
+                circumferenceM,
+                scratchStepTo,
+              );
+              const downHit = ground.sweepCapsule(
+                scratchStepFrom,
+                scratchStepTo,
+                CAPSULE_RADIUS_M,
+                CAPSULE_HEIGHT_M,
+              );
+              if (
+                downHit?.hitNormal &&
+                isFiniteRingPos(downHit.pos) &&
+                isWalkableNormal(downHit.hitNormal)
+              ) {
+                ringPosToLocal(origin, downHit.pos, circumferenceM, scratchStepLocal);
+                const landS = scratchStepLocal[0];
+                const landU = scratchStepLocal[1];
+                const landH = scratchStepLocal[2];
+                const rise = landH - curH;
+                if (rise <= prog * maxWalkTan + 0.025 && rise <= availLift + 1e-3) {
+                  curS = landS;
+                  curU = landU;
+                  curH = landH + SKIN_WIDTH_M;
+                  landNs = scratchNormal[0];
+                  landNu = scratchNormal[1];
+                  landNh = scratchNormal[2];
+                }
+              }
+            }
           }
         }
       }
@@ -1222,7 +1327,7 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
     const dhds = slopeDhds;
     const dhdu = slopeDhdu;
     const gradSq = dhds * dhds + dhdu * dhdu;
-    if (gradSq > 1e-4) {
+    if (gradSq > 1e-6) {
       const gradLen = Math.sqrt(gradSq);
       const upS = dhds / gradLen;
       const upU = dhdu / gradLen;
@@ -1261,7 +1366,7 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
         const ohr = evalHeight(ts0, s + odx, u + ody);
         const prevOuter = out.clearance;
         considerHemispherePoint(odx, ody, ohr, cH, radiusM, rSq, out);
-        if ((out.clearance < prevOuter || (gradSq <= 1e-4 && ohr > h0 + 1e-4)) && ohr > outerMaxZ) {
+        if ((out.clearance < prevOuter || (gradSq <= 1e-6 && ohr > h0 + 1e-4)) && ohr > outerMaxZ) {
           outerMaxZ = ohr;
           outerDirS = dir[0];
           outerDirU = dir[1];

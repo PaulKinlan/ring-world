@@ -522,4 +522,83 @@ describe('kinematic capsule controller', () => {
     expect(getFootPos(steepSt, SMALL_C).s).toBeLessThanOrEqual(3.05);
     expect(getFootPos(steepSt, SMALL_C).h).toBeLessThan(0.25);
   });
+
+  it('walks and sprints across concave valleys, creases, and side-sloped downhill bowls without stalling (#4785)', () => {
+    // 1. Smooth concave parabolic bowl (slope 0..31 deg): both default walk (maxStep=0) and sprint (15 m/s).
+    const bowl = createHeightFieldGround((ts0, s) => {
+      const x = signedS(ts0, s, SMALL_C) - 4;
+      return 0.15 * x * x;
+    }, SMALL_C);
+    for (const [speed, maxStep] of [
+      [WALK_SPEED_MPS, 0],
+      [4.0, 0.32],
+      [15.0, 0.32],
+    ] as const) {
+      const st = createCapsuleState(
+        { ts0: 0, s: 2.0, u: 0, h: bowl.heightAt(0, 2.0, 0) },
+        SMALL_C,
+        true,
+      );
+      let prev = getFootPos(st, SMALL_C);
+      let minSpd = Infinity;
+      const ticks = speed >= 10 ? 20 : 60;
+      for (let t = 0; t < ticks; t++) {
+        stepCapsule(st, bowl, SMALL_C, 1, speed, 0, false, DT, undefined, maxStep);
+        const cur = getFootPos(st, SMALL_C);
+        const spd = deltaPosS(prev, cur, SMALL_C) / DT;
+        if (spd < minSpd) minSpd = spd;
+        expect(st.grounded).toBe(true);
+        prev = cur;
+      }
+      expect(minSpd).toBeGreaterThan(speed * 0.55);
+    }
+
+    // 2. Sharp C0 concave V-crease (-19.3 deg into +19.3 deg): must cross cleanly with zero stall.
+    const vCrease = createHeightFieldGround((ts0, s) => {
+      const x = signedS(ts0, s, SMALL_C);
+      return Math.abs(x - 3) * 0.35;
+    }, SMALL_C);
+    const vSt = createCapsuleState(
+      { ts0: 0, s: 1.5, u: 0, h: vCrease.heightAt(0, 1.5, 0) },
+      SMALL_C,
+      true,
+    );
+    let vPrev = getFootPos(vSt, SMALL_C);
+    let vMinSpd = Infinity;
+    for (let t = 0; t < 90; t++) {
+      stepCapsule(vSt, vCrease, SMALL_C, 1, 4.0, 0, false, DT, undefined, 0.32);
+      const cur = getFootPos(vSt, SMALL_C);
+      const spd = deltaPosS(vPrev, cur, SMALL_C) / DT;
+      if (spd < vMinSpd) vMinSpd = spd;
+      expect(vSt.grounded).toBe(true);
+      vPrev = cur;
+    }
+    expect(vPrev.s).toBeGreaterThan(6.0);
+    expect(vMinSpd).toBeGreaterThan(2.0);
+
+    // 3. Side-sloped undulating downhill bowl (reproduces concave downhill chord-dive stall):
+    const sideBowl = createHeightFieldGround((ts0, s, u) => {
+      const x = signedS(ts0, s, SMALL_C);
+      return 10 - 0.25 * x + 0.3 * u + 0.06 * Math.sin(x * 2.5);
+    }, SMALL_C);
+    const sbSt = createCapsuleState(
+      { ts0: 0, s: 1.0, u: 0, h: sideBowl.heightAt(0, 1.0, 0) + 0.05 },
+      SMALL_C,
+      true,
+    );
+    let sbPrev = getFootPos(sbSt, SMALL_C);
+    let sbMinSpd = Infinity;
+    for (let t = 0; t < 120; t++) {
+      stepCapsule(sbSt, sideBowl, SMALL_C, 1, 4.0, 0, false, DT, undefined, 0.32);
+      const cur = getFootPos(sbSt, SMALL_C);
+      if (t > 2) {
+        const spd = deltaPosS(sbPrev, cur, SMALL_C) / DT;
+        if (spd < sbMinSpd) sbMinSpd = spd;
+      }
+      expect(sbSt.grounded).toBe(true);
+      sbPrev = cur;
+    }
+    expect(sbPrev.s).toBeGreaterThan(7.0);
+    expect(sbMinSpd).toBeGreaterThan(2.5);
+  });
 });

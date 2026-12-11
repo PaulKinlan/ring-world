@@ -303,9 +303,9 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     expect(legacy.rings[ringJournalKey(openSpec)]?.walkDistanceM).toBe(88);
     expect(legacy.entries).toEqual([]);
 
-    // Generator, habitat class (Ringworld / Island Three / Rama) & even/odd Option B strip math.
+    // Generator, habitat class (Open Ring / Island Three / Deep Cylinder) & even/odd Option B strip math.
     expect(resolveJournalGeneratorId(openSpec)).toBe('ring-v1');
-    expect(resolveJournalHabitatClass(openSpec)).toBe('Ringworld');
+    expect(resolveJournalHabitatClass(openSpec)).toBe('Open Ring');
     expect(resolveJournalStripLabel(openSpec, { ts0: 0, s: 0, u: 0, h: 10 })).toBeNull();
 
     const islandEven = makeRingSpec({
@@ -344,7 +344,7 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     expect(resolveJournalBandPairs(ramaSpec)).toBe(0);
     expect(resolveJournalHabitatClass(islandEven)).toBe('Island Three');
     expect(resolveJournalHabitatClass(islandOdd)).toBe('Island Three');
-    expect(resolveJournalHabitatClass(ramaSpec)).toBe('Rama');
+    expect(resolveJournalHabitatClass(ramaSpec)).toBe('Deep Cylinder');
     expect(resolveJournalStripLabel(islandOdd, { ts0: 0, s: (20480 * 1) / 12, u: 0, h: 10 })).toBe(
       'Land Strip 1/3',
     );
@@ -379,7 +379,7 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     expect(e1.stripLabel).toBe('Land Strip 1/3');
     expect(e1.gravityG).toBeCloseTo(0.5, 3);
     expect(e2.generator).toBe('ring-v1');
-    expect(e2.habitatClass).toBe('Ringworld');
+    expect(e2.habitatClass).toBe('Open Ring');
     expect(e2.stripLabel).toBeNull();
 
     const merged = mergeJournalEntries([{ ...e1, pinned: true }], [e1, e2]);
@@ -447,7 +447,7 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     activePos = { ts0: 0, s: 1200, u: 50, h: 40 };
     for (const fn of ringListeners) fn({ spec: activeSpec });
     const added2 = ctrl.addEntry('Open ring meadow', 60_000);
-    expect(added2?.habitatClass).toBe('Ringworld');
+    expect(added2?.habitatClass).toBe('Open Ring');
     expect(ctrl.entries.length).toBe(2);
 
     ctrl.setFilter('pinned');
@@ -482,9 +482,9 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     expect(formatJournalGeneratorName('glacial-lagoons-v1')).toBe('Iceberg Glacial Lagoons');
     expect(formatJournalGeneratorName('sea-stacks-v1')).toBe('Sea Stacks');
     expect(normalizeJournalSearchQuery('  Mirror SALT  ')).toBe('mirror salt');
-    expect(isJournalOneillHabitat('Ringworld')).toBe(false);
+    expect(isJournalOneillHabitat('Open Ring')).toBe(false);
     expect(isJournalOneillHabitat('Island Three')).toBe(true);
-    expect(isJournalOneillHabitat('Rama')).toBe(true);
+    expect(isJournalOneillHabitat('Deep Cylinder')).toBe(true);
     expect(JOURNAL_FILTER_MODES).toEqual(['all', 'open-ring', 'oneill', 'pinned', 'this-world']);
 
     // Multi-habitat entries spanning Open Ring (salt-flats-v1), Island Three (odd 3 bands), and Rama.
@@ -1326,6 +1326,7 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     expect(Object.keys(loaded.rings).length).toBeLessThanOrEqual(MAX_EXPEDITION_JOURNAL_RINGS);
     expect(loaded.entries?.[0]?.deepLinkUrl).toBeUndefined();
     expect(loaded.entries?.[0]?.worldName).toBe('Safe World');
+    expect(loaded.entries?.[0]?.habitatClass).toBe('Open Ring');
 
     expect(sanitizeExpeditionText('a'.repeat(200)).length).toBe(MAX_EXPEDITION_JOURNAL_LABEL_CHARS);
     expect(resolveExpeditionJournalOrigin('https://arcward.app')).toBe('https://arcward.app');
