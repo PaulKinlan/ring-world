@@ -377,13 +377,20 @@ describe('sim/fauna/wasm steering kernel', () => {
     baseBuf.s[7] = Math.fround(63.9999);
     baseBuf.velS[7] = Math.fround(5.0);
 
-    const synthGround: Ground = {
-      heightAt(ts0, s, u) {
+    const synthGround = {
+      heightAt(ts0: number, s: number, u: number): number {
         // Return NaN periodically to verify cache retention parity.
         if ((Math.floor(ts0 + s) & 7) === 3) return Number.NaN;
         return 12 + Math.sin(ts0 * 0.13 + s * 0.07) * 6 + Math.cos(u * 0.03) * 3;
       },
-    };
+      sweepCapsule: () => ({
+        hit: false,
+        fraction: 1,
+        pos: { ts0: 0, s: 0, u: 0, h: 12 },
+        normal: [0, 0, 1],
+        surface: 'terrain',
+      }),
+    } as unknown as Ground;
 
     const wasmBuf = cloneCreatureBuffer(baseBuf);
     const wasmHerds = cloneHerdBuffer(baseHerds);
