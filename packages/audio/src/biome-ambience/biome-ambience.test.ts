@@ -142,6 +142,20 @@ describe('computeBiomeAmbienceTargets', () => {
     expect(forestDawn.cricketChorus).toBeGreaterThan(0.2);
     expect(forestDawn.alpineWind).toBe(0);
 
+    // Flying > 90 m AGL silences ground birds, crickets, and forest canopy cleanly (#5013).
+    const flyingAloft = computeBiomeAmbienceTargets({
+      altitudeM: 275,
+      groundH: 175,
+      forestDensity: 0.9,
+      oceanFraction: 0.2,
+      windSpeedMps: 7,
+      daylight: 0.32,
+      airDensity: 1,
+    });
+    expect(flyingAloft.avianChorus).toBe(0);
+    expect(flyingAloft.cricketChorus).toBe(0);
+    expect(flyingAloft.canopyRustle).toBe(0);
+
     const wreckedForest = computeBiomeAmbienceTargets({
       altitudeM: 180,
       groundH: 175,
