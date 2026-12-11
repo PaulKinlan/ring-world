@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { handleDayAtlas } from '../day-atlas/route.ts';
 import type { Env } from '../env.ts';
 import { handleMcp, MCP_WRITE_TOOL_NAMES } from '../mcp/handler.ts';
+import { handleRingRepairs } from '../ring-repairs/route.ts';
 import { handleEchoStones } from '../routes/echo-stones.ts';
 import { handleObs } from '../routes/obs.ts';
 import { handleReports } from '../routes/reports.ts';
@@ -75,6 +76,7 @@ function makeFullSqliteD1(): { db: D1Database; close: () => void } {
     '2026-12-09-shared-edits.sql',
     '2026-12-10-echo-stones.sql',
     '2026-12-11-day_atlas.sql',
+    '2026-12-11-ring_repairs.sql',
   ]) {
     sqlite.exec(readFileSync(join(collectorRoot, 'migrations', mig), 'utf8'));
   }
@@ -764,6 +766,48 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
               }),
               makeSpyEnv(db, { denyWorldId: 'day-postcard:id:' }).env,
               { now: dayNow },
+            )
+          ).status,
+        ).toBe(429);
+      }
+
+      // 11. Shared ring repairs write route (`POST /r/:ring/repairs/:fault/work`, #4937)
+      {
+        const sRepair = makeSpyEnv(db);
+        const repairRes = await handleRingRepairs(
+          new Request('https://arcward.app/r/amber-hollow/repairs/tl-0/work?class=small', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.97' },
+            body: JSON.stringify({ amount: 4 }),
+          }),
+          sRepair.env,
+        );
+        expect(repairRes.status).toBe(201);
+        expect(sRepair.rlWorldId.calls).toHaveLength(1);
+        expect(sRepair.rlWorldId.calls[0]).toMatch(/^ring-repairs:id:p_[0-9a-f]{32}$/);
+        expect(sRepair.rlWorldIp.calls).toEqual(['ring-repairs:ip:ip:203.0.113.97']);
+
+        expect(
+          (
+            await handleRingRepairs(
+              new Request('https://arcward.app/r/amber-hollow/repairs/tl-0/work?class=small', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.97' },
+                body: JSON.stringify({ amount: 4 }),
+              }),
+              makeSpyEnv(db, { denyWorldIp: 'ring-repairs:ip:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+        expect(
+          (
+            await handleRingRepairs(
+              new Request('https://arcward.app/r/amber-hollow/repairs/tl-0/work?class=small', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.97' },
+                body: JSON.stringify({ amount: 4 }),
+              }),
+              makeSpyEnv(db, { denyWorldId: 'ring-repairs:id:' }).env,
             )
           ).status,
         ).toBe(429);

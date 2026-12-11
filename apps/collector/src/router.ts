@@ -13,6 +13,7 @@ import {
   type OgCardMeta,
 } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
+import { isRingRepairsPath } from './ring-repairs/path.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleEchoStones, isEchoStonesPath } from './routes/echo-stones.ts';
 import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
@@ -382,6 +383,12 @@ export async function route(request: Request, env: Env): Promise<Response> {
   // Root `/` serves index.html with origin-resolved Open Graph & Twitter Card tags (#4823).
   if (pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     return serveHtmlWithOgMeta(request, buildHomeOgMeta(parsedUrl), parsedUrl.origin, env);
+  }
+  // Shared ring repairs API (`/r/:ring/repairs`, `/r/:ring/repairs/events`, `/r/:ring/repairs/:fault/work`, #4937).
+  // Lazily loaded before SPA `/r/*` fallback so normal page requests never pull `@arcward/worldgen`.
+  if (isRingRepairsPath(pathname)) {
+    const { handleRingRepairs } = await import('./ring-repairs/route.ts');
+    return handleRingRepairs(request, env);
   }
   // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the
   // static-assets layer never redirects characters like commas (1,2 -> 1%2C2),

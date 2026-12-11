@@ -1,0 +1,418 @@
+// Unit and in-memory D1 tests for shared ring repairs (`collector-ring-repairs`, #4937):
+//   - Forged/unknown fault ids and extra/free-text fields refused (400)
+//   - Server-issued HMAC identity cookie verified (`401` tamper, `503` unconfigured outside dev)
+//   - Rolling per-identity hourly work cap holds (`429`) and resets after 1 hour
+//   - Many players' work totals up permanently (`409 already_repaired` after completion)
+//   - Two simultaneous completion requests record strictly ONE completion & ONE notice
+//   - Connected SSE clients receive live `repairComplete` notices and clean up on cancel
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { Env } from '../env.ts';
+import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
+import { repairNoticeSubscriberCount } from './notices.ts';
+import { isRingRepairsPath } from './path.ts';
+import { resolveRingFaultCatalog } from './ring.ts';
+import { handleRingRepairs, type RingRepairsHandlerOptions } from './route.ts';
+import type { RingRepairsDocument } from './store.ts';
+import { MAX_WORK_PER_IDENTITY_PER_HOUR, WORK_CAP_WINDOW_MS } from './validate.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const migrationSql = readFileSync(
+  join(here, '..', '..', 'migrations', '2026-12-11-ring_repairs.sql'),
+  'utf8',
+);
+
+const BASE_TIME_MS = Date.UTC(2026, 11, 11, 15, 0, 0);
+
+function makeSqliteD1(): { db: D1Database; sqlite: DatabaseSync; close: () => void } {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(migrationSql);
+
+  const wrap = (sql: string, params: SQLInputValue[] = []): D1PreparedStatement =>
+    ({
+      bind(...values: unknown[]) {
+        return wrap(sql, values as SQLInputValue[]);
+      },
+      async first<T>() {
+        const row = sqlite.prepare(sql).get(...params) as T | undefined;
+        return row ?? null;
+      },
+      async all<T>() {
+        const results = sqlite.prepare(sql).all(...params) as T[];
+        return { results, success: true, meta: { changes: 0 } };
+      },
+      async run() {
+        const info = sqlite.prepare(sql).run(...params);
+        return {
+          results: [],
+          success: true,
+          meta: {
+            changed_db: Number(info.changes) > 0,
+            changes: Number(info.changes ?? 0),
+            last_row_id: Number(info.lastInsertRowid ?? 0),
+          },
+        };
+      },
+    }) as unknown as D1PreparedStatement;
+
+  const db = {
+    prepare(sql: string) {
+      return wrap(sql);
+    },
+    async batch(stmts: { run: () => Promise<unknown> }[]) {
+      const results = [];
+      for (const s of stmts) results.push(await s.run());
+      return results;
+    },
+  } as unknown as D1Database;
+
+  return { db, sqlite, close: () => sqlite.close() };
+}
+
+function makeEnv(db: D1Database, overrides: Partial<Env> = {}): Env {
+  return {
+    ASSETS: { fetch: async () => new Response('') },
+    OBS_DB: db,
+    WORLD_DB: db,
+    IDENTITY_SECRET: 'test-ring-repairs-hmac-secret-key-0123456789',
+    ISOLATION_MODE: 'enforce',
+    ENV: 'prod',
+    ...overrides,
+  };
+}
+
+function makeOpts(
+  nowMs: number,
+  capPerHour = MAX_WORK_PER_IDENTITY_PER_HOUR,
+): RingRepairsHandlerOptions {
+  return {
+    now: () => nowMs,
+    capPerHour,
+    workIdLimiter: new HourlyQuotaLimiter(500, 500),
+    workIpLimiter: new HourlyQuotaLimiter(500, 500),
+  };
+}
+
+function extractCookie(res: Response): string {
+  const raw = res.headers.get('set-cookie') ?? '';
+  const pair = raw.split(';')[0]?.trim() ?? '';
+  expect(pair.startsWith('arcward_id=')).toBe(true);
+  return pair;
+}
+
+const openDbs: Array<() => void> = [];
+afterEach(() => {
+  while (openDbs.length > 0) openDbs.pop()?.();
+});
+
+describe('collector-ring-repairs (#4937)', () => {
+  it('matches only repair endpoints and leaves normal /r/:ring SPA links untouched', () => {
+    expect(isRingRepairsPath('/r/amber-hollow/repairs')).toBe(true);
+    expect(isRingRepairsPath('/r/amber-hollow/repairs/events')).toBe(true);
+    expect(isRingRepairsPath('/r/amber-hollow/repairs/tl-0/work')).toBe(true);
+    expect(isRingRepairsPath('/r/amber-hollow')).toBe(false);
+    expect(isRingRepairsPath('/r/amber-hollow/tavu-mirel')).toBe(false);
+    expect(isRingRepairsPath('/r/amber-hollow/tavu-mirel/1,2')).toBe(false);
+    expect(isRingRepairsPath('/r/amber-hollow/fires')).toBe(false);
+  });
+
+  it('refuses forged fault ids, extra fields, tampered cookies, and unconfigured prod secret', async () => {
+    const { db, close } = makeSqliteD1();
+    openDbs.push(close);
+    const env = makeEnv(db);
+    const opts = makeOpts(BASE_TIME_MS);
+
+    // Forged fault id on a real ring -> 400 unknown_fault
+    const forged = await handleRingRepairs(
+      new Request('https://arcward.app/r/amber-hollow/repairs/forged-99/work?class=small', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: 4 }),
+      }),
+      env,
+      opts,
+    );
+    expect(forged.status).toBe(400);
+    expect(await forged.json()).toMatchObject({ ok: false, code: 'unknown_fault' });
+
+    // Forged fault on a pristine ring (0 faults) -> 400 unknown_fault
+    const pristineForged = await handleRingRepairs(
+      new Request('https://arcward.app/r/pale-span/repairs/tl-0/work?class=small', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: 4 }),
+      }),
+      env,
+      opts,
+    );
+    expect(pristineForged.status).toBe(400);
+    expect(await pristineForged.json()).toMatchObject({ ok: false, code: 'unknown_fault' });
+
+    // Extra free-text field refused -> 400 unexpected_field
+    const extraField = await handleRingRepairs(
+      new Request('https://arcward.app/r/amber-hollow/repairs/tl-0/work?class=small', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: 4, author: 'spoofed' }),
+      }),
+      env,
+      opts,
+    );
+    expect(extraField.status).toBe(400);
+    expect(await extraField.json()).toMatchObject({ ok: false, code: 'unexpected_field' });
+
+    // Tampered HMAC cookie refused -> 401 invalid_identity
+    const tampered = await handleRingRepairs(
+      new Request('https://arcward.app/r/amber-hollow/repairs/tl-0/work?class=small', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `arcward_id=p_${'a'.repeat(32)}.${'0'.repeat(64)}`,
+        },
+        body: JSON.stringify({ amount: 4 }),
+      }),
+      env,
+      opts,
+    );
+    expect(tampered.status).toBe(401);
+    expect(await tampered.json()).toMatchObject({ ok: false, code: 'invalid_identity' });
+
+    // Unconfigured secret outside dev fails closed -> 503 identity_unconfigured
+    const unconfigured = await handleRingRepairs(
+      new Request('https://arcward.app/r/amber-hollow/repairs/tl-0/work?class=small', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: 4 }),
+      }),
+      makeEnv(db, { IDENTITY_SECRET: undefined, ENV: 'prod' }),
+      opts,
+    );
+    expect(unconfigured.status).toBe(503);
+    expect(await unconfigured.json()).toMatchObject({ ok: false, code: 'identity_unconfigured' });
+  });
+
+  it('enforces rolling per-identity hourly work cap and resets after 1 hour', async () => {
+    const { db, close } = makeSqliteD1();
+    openDbs.push(close);
+    const env = makeEnv(db);
+    // Pick a community fault (`tl-2`, workNeeded > 100) so capping hits before completion.
+    const catalog = resolveRingFaultCatalog('amber-hollow', '?class=small');
+    const bigFault = catalog?.faults.find((f) => f.workNeeded >= 100);
+    if (!bigFault) throw new Error('expected community/party fault');
+
+    const url = `https://arcward.app/r/amber-hollow/repairs/${bigFault.id}/work?class=small`;
+    let now = BASE_TIME_MS;
+    const opts = (): RingRepairsHandlerOptions => ({
+      now: () => now,
+      capPerHour: 30,
+      workIdLimiter: new HourlyQuotaLimiter(500, 500),
+      workIpLimiter: new HourlyQuotaLimiter(500, 500),
+    });
+
+    // Identity A contributes 20 work -> accepted (remaining = 10)
+    const r1 = await handleRingRepairs(
+      new Request(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.1' },
+        body: JSON.stringify({ amount: 20 }),
+      }),
+      env,
+      opts(),
+    );
+    expect(r1.status).toBe(201);
+    const cookieA = extractCookie(r1);
+    expect(await r1.json()).toMatchObject({ ok: true, workDone: 20, remainingInHour: 10 });
+
+    // Identity A tries 15 more (> 10 remaining) -> 429 work_cap_exceeded
+    const capped = await handleRingRepairs(
+      new Request(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.1',
+          Cookie: cookieA,
+        },
+        body: JSON.stringify({ amount: 15 }),
+      }),
+      env,
+      opts(),
+    );
+    expect(capped.status).toBe(429);
+    expect(capped.headers.get('retry-after')).toBeTruthy();
+    expect(await capped.json()).toMatchObject({
+      ok: false,
+      code: 'work_cap_exceeded',
+      remainingInHour: 10,
+      capPerHour: 30,
+    });
+
+    // Separate Identity B can still contribute toward the same fault!
+    const rB = await handleRingRepairs(
+      new Request(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.2' },
+        body: JSON.stringify({ amount: 20 }),
+      }),
+      env,
+      opts(),
+    );
+    expect(rB.status).toBe(201);
+    expect(await rB.json()).toMatchObject({ ok: true, workDone: 40 });
+
+    // Advance past 1-hour rolling window -> Identity A can contribute again!
+    now += WORK_CAP_WINDOW_MS + 1_000;
+    const afterWindow = await handleRingRepairs(
+      new Request(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.1',
+          Cookie: cookieA,
+        },
+        body: JSON.stringify({ amount: 15 }),
+      }),
+      env,
+      opts(),
+    );
+    expect(afterWindow.status).toBe(201);
+    expect(await afterWindow.json()).toMatchObject({ ok: true, workDone: 55, remainingInHour: 15 });
+  });
+
+  it('records strictly ONE completion and broadcasts ONE notice across two simultaneous completions', async () => {
+    const { db, sqlite, close } = makeSqliteD1();
+    openDbs.push(close);
+    const env = makeEnv(db);
+
+    const catalog = resolveRingFaultCatalog('amber-hollow', '?class=small');
+    const soloFault = catalog?.faults.find((f) => f.workNeeded <= 24);
+    if (!catalog || !soloFault) throw new Error('expected solo fault');
+
+    // Open TWO simultaneous SSE client streams watching this ring!
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const sse1 = await handleRingRepairs(
+      new Request('https://arcward.app/r/amber-hollow/repairs/events?class=small', {
+        signal: ac1.signal,
+      }),
+      env,
+      makeOpts(BASE_TIME_MS),
+    );
+    const sse2 = await handleRingRepairs(
+      new Request('https://arcward.app/r/amber-hollow/repairs/events?class=small', {
+        signal: ac2.signal,
+      }),
+      env,
+      makeOpts(BASE_TIME_MS),
+    );
+    expect(sse1.status).toBe(200);
+    expect(sse2.status).toBe(200);
+    expect(repairNoticeSubscriberCount(catalog.ringKey)).toBe(2);
+
+    const reader1 = sse1.body?.getReader();
+    const reader2 = sse2.body?.getReader();
+    if (!reader1 || !reader2) throw new Error('expected SSE stream readers');
+    const dec = new TextDecoder();
+
+    // Consume initial snapshot frames from both clients.
+    const init1 = dec.decode((await reader1.read()).value);
+    const init2 = dec.decode((await reader2.read()).value);
+    expect(init1).toContain('event: snapshot');
+    expect(init2).toContain('event: snapshot');
+
+    // Fire TWO simultaneous completion requests from two different players that both exceed workNeeded!
+    const workUrl = `https://arcward.app/r/amber-hollow/repairs/${soloFault.id}/work?class=small`;
+    const [resA, resB] = await Promise.all([
+      handleRingRepairs(
+        new Request(workUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.10' },
+          body: JSON.stringify({ amount: soloFault.workNeeded }),
+        }),
+        env,
+        makeOpts(BASE_TIME_MS + 100),
+      ),
+      handleRingRepairs(
+        new Request(workUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.11' },
+          body: JSON.stringify({ amount: soloFault.workNeeded }),
+        }),
+        env,
+        makeOpts(BASE_TIME_MS + 100),
+      ),
+    ]);
+
+    const bodies = [
+      { status: resA.status, body: (await resA.json()) as Record<string, unknown> },
+      { status: resB.status, body: (await resB.json()) as Record<string, unknown> },
+    ];
+    // Exactly ONE request wins completion (`201`, `justCompleted: true`), and the concurrent
+    // loser gets `409 already_repaired` without burning its hourly cap.
+    const winners = bodies.filter((x) => x.status === 201 && x.body.justCompleted === true);
+    const conflicts = bodies.filter((x) => x.status === 409 && x.body.code === 'already_repaired');
+    expect(winners.length).toBe(1);
+    expect(conflicts.length).toBe(1);
+
+    const logCountRow = sqlite
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM ring_repair_work_log WHERE ring_key = ? AND fault_id = ?',
+      )
+      .get(catalog.ringKey, soloFault.id) as { cnt: number };
+    expect(logCountRow.cnt).toBe(1);
+
+    // Database contains strictly ONE completion notice row for this fault!
+    const noticeCountRow = sqlite
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM ring_repair_notices WHERE ring_key = ? AND fault_id = ?',
+      )
+      .get(catalog.ringKey, soloFault.id) as { cnt: number };
+    expect(noticeCountRow.cnt).toBe(1);
+
+    // BOTH connected SSE clients receive the exact completion notice!
+    const ev1 = dec.decode((await reader1.read()).value);
+    const ev2 = dec.decode((await reader2.read()).value);
+    expect(ev1).toContain('event: repairComplete');
+    expect(ev1).toContain(`"faultId":"${soloFault.id}"`);
+    expect(ev2).toContain('event: repairComplete');
+    expect(ev2).toContain(`"faultId":"${soloFault.id}"`);
+
+    // Subsequent work after completion is permanently refused with 409 already_repaired.
+    const late = await handleRingRepairs(
+      new Request(workUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.12' },
+        body: JSON.stringify({ amount: 4 }),
+      }),
+      env,
+      makeOpts(BASE_TIME_MS + 200),
+    );
+    expect(late.status).toBe(409);
+    expect(await late.json()).toMatchObject({
+      ok: false,
+      code: 'already_repaired',
+      completed: true,
+    });
+
+    // GET /r/:ring/repairs reflects the permanent completion with zero contributor identities.
+    const statusRes = await handleRingRepairs(
+      new Request('https://arcward.app/r/amber-hollow/repairs?class=small'),
+      env,
+      makeOpts(BASE_TIME_MS + 300),
+    );
+    expect(statusRes.status).toBe(200);
+    const doc = (await statusRes.json()) as RingRepairsDocument;
+    expect(doc.repaired).toContain(soloFault.id);
+    expect(doc.notices.length).toBe(1);
+    expect(JSON.stringify(doc)).not.toContain('p_');
+
+    // Cleanly tear down both SSE streams -> subscriber count drops to 0.
+    await reader1.cancel();
+    await reader2.cancel();
+    ac1.abort();
+    ac2.abort();
+    expect(repairNoticeSubscriberCount(catalog.ringKey)).toBe(0);
+  });
+});
