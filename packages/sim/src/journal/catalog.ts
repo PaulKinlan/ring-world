@@ -30,6 +30,7 @@ export const JOURNAL_ENTRY_KIND_META: readonly JournalLabelMeta<JournalEntryKind
   { id: 'cairn', label: 'Signal Cairn' },
   { id: 'artifact', label: 'Artifact' },
   { id: 'marking', label: 'Surface Marking' },
+  { id: 'lap', label: 'Lap' },
 ];
 
 export const JOURNAL_FIELD_TAG_META: readonly JournalLabelMeta<JournalFieldTag>[] = [

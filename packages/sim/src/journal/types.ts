@@ -38,6 +38,7 @@ export const JOURNAL_ENTRY_KINDS = [
   'cairn',
   'artifact',
   'marking',
+  'lap',
 ] as const;
 
 export type JournalEntryKind = (typeof JOURNAL_ENTRY_KINDS)[number];

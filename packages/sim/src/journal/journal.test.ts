@@ -8,6 +8,7 @@ import {
   isValidJournalBuilderGlyph,
   isValidJournalEntryKind,
   isValidJournalFieldTag,
+  JOURNAL_ENTRY_KIND_META,
   sanitizeJournalSectorCode,
   sanitizeJournalTags,
 } from './catalog.ts';
@@ -79,6 +80,8 @@ function pos(ts0: number, s: number, u = 0, h = 10): RingPos {
 describe('packages/sim/src/journal (#1109)', () => {
   it('enforces closed catalogs and rejects prototype pollution and arbitrary free text', () => {
     for (const k of JOURNAL_ENTRY_KINDS) expect(isValidJournalEntryKind(k)).toBe(true);
+    expect(JOURNAL_ENTRY_KIND_META.map((m) => m.id)).toEqual([...JOURNAL_ENTRY_KINDS]);
+    expect(JOURNAL_ENTRY_KIND_META.find((m) => m.id === 'lap')?.label).toBe('Lap');
     for (const t of JOURNAL_FIELD_TAGS) expect(isValidJournalFieldTag(t)).toBe(true);
     for (const g of JOURNAL_BUILDER_GLYPHS) expect(isValidJournalBuilderGlyph(g)).toBe(true);
 
@@ -544,12 +547,27 @@ describe('packages/sim/src/journal (#1109)', () => {
     if (!log) throw new Error('expected active journal log');
     const snap = log.exportSnapshot();
     const copy = new FieldJournalLog(log.ringKey, C);
+    const lapEntry = copy.recordEntry({
+      kind: 'lap',
+      pos: landPos,
+      distanceM: C,
+      simTimeS: 600,
+      pinned: true,
+    });
+    expect(lapEntry.ok).toBe(true);
+    expect(copy.summary().countsByKind.lap).toBe(1);
     expect(
       copy.importSnapshot({
         ...snap,
         entries: [{ ...snap.entries[0], id: 'j-bad\u0007id' }],
       }),
     ).toBe(false);
+
+    // A snapshot carrying a valid `lap` entry round-trips intact (#4964).
+    const lapSnap = copy.exportSnapshot();
+    const lapCopy = new FieldJournalLog(log.ringKey, C);
+    expect(lapCopy.importSnapshot(structuredClone(lapSnap))).toBe(true);
+    expect(lapCopy.summary().countsByKind.lap).toBe(1);
     const inheritedSnap = Object.create(snap) as unknown;
     expect(copy.importSnapshot(inheritedSnap)).toBe(false);
     const inheritedEntry = Object.create(snap.entries[0] ?? null) as unknown;
