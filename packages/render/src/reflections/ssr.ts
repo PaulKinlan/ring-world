@@ -238,8 +238,10 @@ const SSR_CLASSIFY_COMMIT_WGSL = /* wgsl */ `
 /**
  * Builds the 16x16 active/transition tile classifier WGSL (`csClassifyTiles`).
  * When `useSubgroups` is true (requires `subgroups` with `subgroupMinSize >= 32`, Refs #4798),
- * runs a single 32-lane `(8, 4, 1)` subgroup per 16x16 tile and reduces `localBits` via
- * `subgroupOr()` with zero `var<workgroup>`, zero `workgroupBarrier()`, and zero WG atomics.
+ * packs two independent 32-lane 16x16 tiles into each `(64, 1, 1)` workgroup (halving dispatch
+ * count along X), pipelines both vertical `textureGather` quads (ILP=2), and reduces `localBits`
+ * via `subgroupOr` / `subgroupShuffleXor` with zero `var<workgroup>`, zero `workgroupBarrier()`,
+ * and zero workgroup atomics.
  */
 export function buildSsrClassifyWgsl(useSubgroups = false): string {
   if (!useSubgroups) {
@@ -363,13 +365,22 @@ fn csClassifyTiles(
 
   return /* wgsl */ `enable subgroups;
 ${SSR_CLASSIFY_HEADER_WGSL}
-@compute @workgroup_size(8, 4, 1)
+// Two-tile-per-workgroup SIMD32+ classifier (64 threads = 2 independent 32-lane 16x16 tiles):
+// halves threadgroup dispatch count (7,220 vs 14,440 WGs at Retina 2429x1518), pipelines both
+// vertical textureGather quads per lane (ILP=2), and reduces via subgroupOr (SIMD32) or
+// 5-step subgroupShuffleXor (Wave64+) with zero shared memory and zero barrier stalls.
+@compute @workgroup_size(64, 1, 1)
 fn csClassifyTiles(
   @builtin(workgroup_id) wid: vec3<u32>,
-  @builtin(local_invocation_id) lid: vec3<u32>,
   @builtin(local_invocation_index) lidx: u32,
+  @builtin(subgroup_invocation_id) sgId: u32,
+  @builtin(subgroup_size) sgSize: u32,
 ) {
-  let tx = wid.x;
+  let sg = select(min(subgroupBroadcastFirst(lidx) >> 5u, 1u), sgId >> 5u, sgSize >= 64u);
+  let lane = sgId & 31u;
+  let lx = lane & 7u;
+  let ly = lane >> 3u;
+  let tx = wid.x * 2u + sg;
   let ty = wid.y;
   let tilesX = u32(sp.tile.x);
   let tilesY = u32(sp.tile.y);
@@ -389,18 +400,24 @@ fn csClassifyTiles(
   let wetOnly = sp.tile.w > 1.5;
 
   if (tx < tilesX && ty < tilesY) {
-    let bx = tx * 16u + lid.x * 2u;
-    for (var subY = 0u; subY < 2u; subY++) {
-      let row = lid.y * 2u + subY;
-      if (!wetOnly) {
-        let by = ty * 16u + row * 2u;
-        if (outW == sceneW && outH == sceneH && bx + 1u < outW && by + 1u < outH) {
-          let gUv = vec2<f32>(f32(bx + 1u), f32(by + 1u)) * sp.sceneSize.zw;
-          let wsA = textureGather(3, waterSurface, nearestSampler, gUv);
-          let hit4 = wsA > vec4<f32>(0.001);
-          foundW = foundW || any(hit4);
-          hasDry = hasDry || !all(hit4);
-        } else {
+    let bx = tx * 16u + lx * 2u;
+    let row0 = ly * 2u;
+    let row1 = row0 + 1u;
+    if (!wetOnly) {
+      let by0 = ty * 16u + row0 * 2u;
+      let by1 = ty * 16u + row1 * 2u;
+      if (outW == sceneW && outH == sceneH && bx + 1u < outW && by1 + 1u < outH) {
+        let gUv0 = vec2<f32>(f32(bx + 1u), f32(by0 + 1u)) * sp.sceneSize.zw;
+        let gUv1 = vec2<f32>(f32(bx + 1u), f32(by1 + 1u)) * sp.sceneSize.zw;
+        let wsA0 = textureGather(3, waterSurface, nearestSampler, gUv0);
+        let wsA1 = textureGather(3, waterSurface, nearestSampler, gUv1);
+        let hit0 = wsA0 > vec4<f32>(0.001);
+        let hit1 = wsA1 > vec4<f32>(0.001);
+        foundW = any(hit0) || any(hit1);
+        hasDry = !all(hit0) || !all(hit1);
+      } else {
+        for (var subY = 0u; subY < 2u; subY++) {
+          let by = ty * 16u + (row0 + subY) * 2u;
           if (bx + 1u >= outW || by + 1u >= outH) {
             hasDry = true;
           }
@@ -425,28 +442,39 @@ fn csClassifyTiles(
           }
         }
       }
+    }
 
-      if (wantWet) {
-        if (!scaleWetHalf) {
-          let wetPx = vec2<u32>(tx * 8u + lid.x, ty * 8u + row);
-          if (wetPx.x < wetW && wetPx.y < wetH) {
-            let uv = (vec2<f32>(wetPx) + vec2<f32>(0.5)) * sp.wetSize.zw;
-            let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
-            let nr = textureLoad(normalRoughness, scenePx, 0);
-            if (nr.a > 0.01 && nr.b <= sp.trace.z) {
-              foundWet = true;
-            }
+    if (wantWet) {
+      if (!scaleWetHalf) {
+        let wx = tx * 8u + lx;
+        let wy0 = ty * 8u + row0;
+        let wy1 = ty * 8u + row1;
+        if (wx < wetW && wy0 < wetH) {
+          let uv0 = (vec2<f32>(f32(wx), f32(wy0)) + vec2<f32>(0.5)) * sp.wetSize.zw;
+          let scenePx0 = clamp(vec2<i32>(uv0 * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+          let nr0 = textureLoad(normalRoughness, scenePx0, 0);
+          if (nr0.a > 0.01 && nr0.b <= sp.trace.z) {
+            foundWet = true;
           }
-        } else {
-          let wbx = tx * 16u + lid.x * 2u;
-          let wby = ty * 16u + row * 2u;
+        }
+        if (wx < wetW && wy1 < wetH) {
+          let uv1 = (vec2<f32>(f32(wx), f32(wy1)) + vec2<f32>(0.5)) * sp.wetSize.zw;
+          let scenePx1 = clamp(vec2<i32>(uv1 * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+          let nr1 = textureLoad(normalRoughness, scenePx1, 0);
+          if (nr1.a > 0.01 && nr1.b <= sp.trace.z) {
+            foundWet = true;
+          }
+        }
+      } else {
+        for (var subY = 0u; subY < 2u; subY++) {
+          let wby = ty * 16u + (row0 + subY) * 2u;
           for (var dy = 0u; dy < 2u; dy++) {
             let wy = wby + dy;
             if (wy >= wetH) {
               continue;
             }
             for (var dx = 0u; dx < 2u; dx++) {
-              let wx = wbx + dx;
+              let wx = bx + dx;
               if (wx >= wetW) {
                 continue;
               }
@@ -464,9 +492,20 @@ fn csClassifyTiles(
   }
 
   let localBits = u32(foundW) | (u32(foundWet) << 1u) | (u32(hasDry) << 2u);
-  let flags = subgroupOr(localBits);
+  var flags: u32 = 0u;
+  if (sgSize == 32u) {
+    flags = subgroupOr(localBits);
+  } else {
+    var b = localBits;
+    b = b | subgroupShuffleXor(b, 1u);
+    b = b | subgroupShuffleXor(b, 2u);
+    b = b | subgroupShuffleXor(b, 4u);
+    b = b | subgroupShuffleXor(b, 8u);
+    b = b | subgroupShuffleXor(b, 16u);
+    flags = b;
+  }
 
-  if (lidx == 0u && tx < tilesX && ty < tilesY) {${SSR_CLASSIFY_COMMIT_WGSL}
+  if (lane == 0u && tx < tilesX && ty < tilesY) {${SSR_CLASSIFY_COMMIT_WGSL}
   }
 }
 `;
@@ -2338,7 +2377,8 @@ export class SsrEngine {
     if (this.#destroyed || !this.#classifyBg) return;
     pass.setPipeline(this.#classifyPipe);
     pass.setBindGroup(0, this.#classifyBg);
-    pass.dispatchWorkgroups(this.#tilesX, this.#tilesY, 1);
+    const wgX = this.#usingSubgroupClassify ? Math.ceil(this.#tilesX / 2) : this.#tilesX;
+    pass.dispatchWorkgroups(wgX, this.#tilesY, 1);
   }
 
   #baselineWaterPipe(mode: 0 | 1 | 2, sameRes: boolean): GPUComputePipeline {

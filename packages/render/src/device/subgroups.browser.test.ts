@@ -178,15 +178,15 @@ function makeFrameUniforms(device: GPUDevice, width: number, height: number): GP
 }
 
 function makeFlatGrassTile(ringKey: string, ts: number, tu: number): TileData {
-  const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(20);
-  const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(0);
+  const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(25);
+  const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2);
   return {
     key: { level: 0, ts, tu },
     ringKey,
     heights,
     material,
-    minH: 20,
-    maxH: 20,
+    minH: 25,
+    maxH: 25,
   };
 }
 
@@ -373,7 +373,7 @@ describe('Pass 2 WebGPU subgroups compute reductions (real WebGPU parity, #4798)
         const pass = enc.beginComputePass();
         pass.setPipeline(pipe);
         pass.setBindGroup(0, bg);
-        pass.dispatchWorkgroups(tilesX, tilesY, 1);
+        pass.dispatchWorkgroups(useSubgroups ? Math.ceil(tilesX / 2) : tilesX, tilesY, 1);
         pass.end();
         device.queue.submit([enc.finish()]);
 
@@ -626,11 +626,12 @@ describe('Pass 2 WebGPU subgroups compute reductions (real WebGPU parity, #4798)
           }
         }
         const view = emptyViewState();
+        view.ts0 = 1;
         view.s = 32;
-        view.u = 0;
-        view.h = 21.7;
+        view.u = 32;
+        view.h = 26.7;
         view.yaw = 0;
-        view.pitch = -0.15;
+        view.pitch = -0.35;
         view.fovRad = Math.PI / 3;
         const enc = device.createCommandEncoder();
         pass.encode({
@@ -640,7 +641,7 @@ describe('Pass 2 WebGPU subgroups compute reductions (real WebGPU parity, #4798)
           depthView: depthTex.createView(),
           frameUniforms: frameBuf,
           view,
-          origin: { absS: 0, u: 0, h: 0 },
+          origin: { absS: 32, u: 32, h: 26.7 },
           ring,
           timeS: 1.0,
           quality: 'high',

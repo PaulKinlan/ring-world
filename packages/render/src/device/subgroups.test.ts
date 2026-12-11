@@ -115,14 +115,15 @@ describe('device/subgroups capability guards (#4798)', () => {
 });
 
 describe('Pass 2 WebGPU subgroups WGSL structural invariants (#4798)', () => {
-  it('SSR_CLASSIFY_SUBGROUP_WGSL replaces wgFlags + 2 barriers with (8,4,1) subgroupOr', () => {
+  it('SSR_CLASSIFY_SUBGROUP_WGSL replaces wgFlags + 2 barriers with 2-tile (64,1,1) subgroupOr', () => {
     expect(SSR_CLASSIFY_WGSL).not.toContain('enable subgroups;');
     expect(SSR_CLASSIFY_WGSL).toContain('var<workgroup> wgFlags');
     expect(SSR_CLASSIFY_WGSL).toContain('workgroupBarrier()');
 
     expect(SSR_CLASSIFY_SUBGROUP_WGSL.startsWith('enable subgroups;')).toBe(true);
-    expect(SSR_CLASSIFY_SUBGROUP_WGSL).toContain('@workgroup_size(8, 4, 1)');
+    expect(SSR_CLASSIFY_SUBGROUP_WGSL).toContain('@workgroup_size(64, 1, 1)');
     expect(SSR_CLASSIFY_SUBGROUP_WGSL).toContain('subgroupOr(localBits)');
+    expect(SSR_CLASSIFY_SUBGROUP_WGSL).toContain('subgroupShuffleXor(b, 16u)');
     expect(SSR_CLASSIFY_SUBGROUP_WGSL).not.toContain('var<workgroup>');
     expect(SSR_CLASSIFY_SUBGROUP_WGSL).not.toContain('workgroupBarrier()');
     expect(SSR_CLASSIFY_SUBGROUP_WGSL).not.toContain('atomicOr(&wgFlags');
