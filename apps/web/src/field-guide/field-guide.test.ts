@@ -993,6 +993,11 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(FIELD_GUIDE_CSS).toContain('max-height: min(82dvh, 680px);');
     expect(FIELD_GUIDE_CSS).toContain('min-height: 36px;');
     expect(FIELD_GUIDE_CSS).toContain('overflow-wrap: anywhere;');
+    expect(FIELD_GUIDE_CSS).toContain('@media (prefers-reduced-motion: no-preference)');
+    expect(FIELD_GUIDE_CSS).toContain('@starting-style');
+    expect(FIELD_GUIDE_CSS).toContain('@supports (content-visibility: auto)');
+    expect(FIELD_GUIDE_CSS).toContain('contain-intrinsic-size: auto 96px;');
+    expect(FIELD_GUIDE_CSS).toContain('translate: none;');
     expect(FIELD_GUIDE_CSS).not.toContain('!important');
   });
 });

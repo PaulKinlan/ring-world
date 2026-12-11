@@ -1,6 +1,7 @@
 // Dormant 1-button / `/` Command & Tool Dock panel (`?flags=ui-tool-dock`).
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `TOOL_DOCK_EVENT`. Zero `style.ts` edits; zero `innerHTML`.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, uid } from '../../dom.ts';
 import type { Panel, UiApi } from '../../types.ts';
 import {
@@ -198,6 +199,9 @@ button.aw-tooldock-item[data-selected="true"] {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
 }
+${progressiveDialogCss('dialog.aw-tooldock-dialog', [
+  { selector: '.aw-ui button.aw-tooldock-item, button.aw-tooldock-item', intrinsicHeightPx: 52 },
+])}
 @media (prefers-reduced-motion: reduce) {
   .aw-p-tool-dock,
   .aw-p-tool-dock *,
@@ -205,6 +209,7 @@ button.aw-tooldock-item[data-selected="true"] {
   dialog.aw-tooldock-dialog * {
     transition: none;
     animation: none;
+    translate: none;
     scroll-behavior: auto;
   }
 }
@@ -402,16 +407,8 @@ const panel: Panel = {
       else releaseStyle(doc);
     };
 
-    const closeDialog = () => {
-      if (!dialog) return;
-      if (dialog.open) {
-        try {
-          if (typeof dialog.close === 'function') dialog.close();
-          else dialog.removeAttribute('open');
-        } catch {
-          dialog.removeAttribute('open');
-        }
-      }
+    let closingDialog = false;
+    const finishClosedDialog = () => {
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
       const target = returnFocusEl?.isConnected ? returnFocusEl : openBtn;
       returnFocusEl = null;
@@ -422,6 +419,24 @@ const panel: Panel = {
           // ignore focus restoration failures
         }
       }
+    };
+
+    const closeDialog = () => {
+      if (!dialog) return;
+      closingDialog = true;
+      try {
+        if (dialog.open) {
+          try {
+            if (typeof dialog.close === 'function') dialog.close();
+            else dialog.removeAttribute('open');
+          } catch {
+            dialog.removeAttribute('open');
+          }
+        }
+      } finally {
+        closingDialog = false;
+      }
+      finishClosedDialog();
     };
 
     const invokeItem = (item: ToolDockItem) => {
@@ -598,6 +613,7 @@ const panel: Panel = {
         {
           id: dialogId,
           class: 'aw-tooldock-dialog',
+          closedby: 'any',
           'aria-labelledby': titleId,
         },
         h(
@@ -613,6 +629,9 @@ const panel: Panel = {
         if (destroyed) return;
         e.preventDefault();
         closeDialog();
+      });
+      dialog.addEventListener?.('close', () => {
+        if (!closingDialog && !destroyed) finishClosedDialog();
       });
       dialog.addEventListener('keydown', (e) => {
         if (destroyed || e.isComposing || e.keyCode === 229) return;

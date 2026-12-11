@@ -1,6 +1,7 @@
 // Dormant Wave M4-A Transit Network & Compressed Ride panel (`?flags=transit`, #1322).
 // Strictly hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `TRANSIT_RIDE_EVENT`. Zero `@arcward/worldgen`/`@arcward/sim` imports.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel, PanelInstance } from '../../types.ts';
 import { renderTransitRouteSvg } from './svg.ts';
@@ -393,6 +394,12 @@ button.aw-transit-repair:focus-visible {
   outline: 2px solid var(--aw-accent, #93e5ff);
   outline-offset: 2px;
 }
+${progressiveDialogCss('dialog.aw-transit-dialog', [
+  {
+    selector: '.aw-ui button.aw-transit-station-btn, button.aw-transit-station-btn',
+    intrinsicHeightPx: 52,
+  },
+])}
 @media (prefers-reduced-motion: reduce) {
   .aw-transit-progress-fill,
   .aw-transit-flicker-pill,
@@ -400,6 +407,7 @@ button.aw-transit-repair:focus-visible {
   dialog.aw-transit-dialog::backdrop {
     transition: none;
     animation: none;
+    translate: none;
   }
 }
 @media (forced-colors: active) {
@@ -619,6 +627,17 @@ export function mountTransitRidePanel(
     }
   }
 
+  let closingDialog = false;
+  function finishClosedDialog(): void {
+    emitAction({ action: 'close-selector' });
+    dialog?.removeAttribute('aria-modal');
+    const target = returnFocusEl;
+    returnFocusEl = null;
+    if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
+      target.focus();
+    }
+  }
+
   function closeDialog(): void {
     if (!dialog) return;
     if (!dialog.open && !dialog.hasAttribute('open')) {
@@ -626,22 +645,21 @@ export function mountTransitRidePanel(
       returnFocusEl = null;
       return;
     }
-    if (dialog.open && typeof dialog.close === 'function') {
-      try {
-        dialog.close();
-      } catch {
+    closingDialog = true;
+    try {
+      if (dialog.open && typeof dialog.close === 'function') {
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute('open');
+        }
+      } else {
         dialog.removeAttribute('open');
       }
-    } else {
-      dialog.removeAttribute('open');
+    } finally {
+      closingDialog = false;
     }
-    emitAction({ action: 'close-selector' });
-    dialog.removeAttribute('aria-modal');
-    const target = returnFocusEl;
-    returnFocusEl = null;
-    if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
-      target.focus();
-    }
+    finishClosedDialog();
   }
 
   function openDialog(): void {
@@ -880,6 +898,7 @@ export function mountTransitRidePanel(
 
     dialog = doc.createElement('dialog');
     dialog.className = 'aw-transit-dialog';
+    dialog.setAttribute('closedby', 'any');
     dialog.setAttribute('aria-label', 'Transit Network');
     dialog.appendChild(h('div', { class: 'aw-transit-dialog-head' }, titleEl, closeBtn));
     dialog.appendChild(subtitleEl);
@@ -888,6 +907,9 @@ export function mountTransitRidePanel(
     dialog.addEventListener('cancel', (ev) => {
       ev.preventDefault();
       if (!destroyed) closeDialog();
+    });
+    dialog.addEventListener?.('close', () => {
+      if (!closingDialog && !destroyed) finishClosedDialog();
     });
 
     host.appendChild(openBtn);

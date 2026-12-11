@@ -1,6 +1,7 @@
 // Dormant Wave M4-D Builders' Script Decoder panel (`?flags=lore-decoder`, #1297).
 // Strictly hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `SCRIPT_DECODER_EVENT`. Zero `@arcward/worldgen` imports.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel, PanelInstance } from '../../types.ts';
 import { renderGlyphSvg } from './svg.ts';
@@ -286,10 +287,17 @@ button.aw-decoder-card[aria-pressed="true"] {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+${progressiveDialogCss('dialog.aw-decoder-dialog', [
+  { selector: '.aw-decoder-item', intrinsicHeightPx: 68 },
+  { selector: '.aw-ui button.aw-decoder-card, button.aw-decoder-card', intrinsicHeightPx: 88 },
+])}
 @media (prefers-reduced-motion: reduce) {
+  dialog.aw-decoder-dialog,
   .aw-ui button.aw-decoder-open,
   .aw-ui button.aw-decoder-card {
     transition: none;
+    animation: none;
+    translate: none;
   }
 }
 @media (forced-colors: active) {
@@ -507,20 +515,8 @@ export function mountScriptDecoderPanel(
     renderDialogBody();
   };
 
-  const closeDialog = (): void => {
-    if (!dialog || (!dialog.open && !dialog.hasAttribute?.('open'))) {
-      returnFocusEl = null;
-      return;
-    }
-    if (dialog.open && typeof dialog.close === 'function') {
-      try {
-        dialog.close();
-      } catch {
-        dialog.removeAttribute('open');
-      }
-    } else {
-      dialog.removeAttribute('open');
-    }
+  let closingDialog = false;
+  const finishClosedDialog = (): void => {
     if (!destroyed) {
       if (isFocusableElement(returnFocusEl) && doc.contains(returnFocusEl)) {
         returnFocusEl.focus();
@@ -529,6 +525,28 @@ export function mountScriptDecoderPanel(
       }
     }
     returnFocusEl = null;
+  };
+
+  const closeDialog = (): void => {
+    if (!dialog || (!dialog.open && !dialog.hasAttribute?.('open'))) {
+      returnFocusEl = null;
+      return;
+    }
+    closingDialog = true;
+    try {
+      if (dialog.open && typeof dialog.close === 'function') {
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute('open');
+        }
+      } else {
+        dialog.removeAttribute('open');
+      }
+    } finally {
+      closingDialog = false;
+    }
+    finishClosedDialog();
   };
 
   const glyphMap = (): Map<UiLoreConceptId, UiBuilderGlyph> => {
@@ -705,10 +723,14 @@ export function mountScriptDecoderPanel(
 
     dialog = doc.createElement('dialog');
     dialog.className = 'aw-decoder-dialog';
+    dialog.setAttribute('closedby', 'any');
     dialog.setAttribute('aria-labelledby', 'aw-decoder-title');
     dialog.addEventListener('cancel', (ev) => {
       ev.preventDefault();
       if (!destroyed) closeDialog();
+    });
+    dialog.addEventListener?.('close', () => {
+      if (!closingDialog && !destroyed) finishClosedDialog();
     });
 
     const head = doc.createElement('div');

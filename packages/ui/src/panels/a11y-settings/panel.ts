@@ -1,6 +1,7 @@
 // Dormant Accessibility & Comfort Settings panel (`?flags=a11y-settings`, #1335).
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `A11Y_SETTINGS_EVENT`. Zero `style.ts` edits.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel, PanelInstance } from '../../types.ts';
 import {
@@ -244,6 +245,9 @@ button.aw-a11y-toggle:focus-visible,
   outline: 2px solid #93e5ff;
   outline-offset: 2px;
 }
+${progressiveDialogCss('dialog.aw-a11y-dialog', [
+  { selector: '.aw-a11y-row', intrinsicHeightPx: 48 },
+])}
 @media (prefers-reduced-motion: reduce) {
   dialog.aw-a11y-dialog,
   .aw-ui button.aw-a11y-open,
@@ -253,6 +257,7 @@ button.aw-a11y-toggle:focus-visible,
   .aw-ui button.aw-a11y-toggle {
     transition: none;
     animation: none;
+    translate: none;
   }
 }
 @media (forced-colors: active) {
@@ -489,24 +494,34 @@ export function mountA11ySettingsPanel(
     }
   }
 
-  function closeDialog(): void {
-    if (!dialog) return;
-    if (dialog.open || dialog.hasAttribute('open')) {
-      if (typeof dialog.close === 'function' && dialog.open) {
-        try {
-          dialog.close();
-        } catch {
-          dialog.removeAttribute('open');
-        }
-      } else {
-        dialog.removeAttribute('open');
-      }
-    }
+  let closingDialog = false;
+  function finishClosedDialog(): void {
     const target = returnFocusEl;
     returnFocusEl = null;
     if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
       target.focus();
     }
+  }
+
+  function closeDialog(): void {
+    if (!dialog) return;
+    closingDialog = true;
+    try {
+      if (dialog.open || dialog.hasAttribute('open')) {
+        if (typeof dialog.close === 'function' && dialog.open) {
+          try {
+            dialog.close();
+          } catch {
+            dialog.removeAttribute('open');
+          }
+        } else {
+          dialog.removeAttribute('open');
+        }
+      }
+    } finally {
+      closingDialog = false;
+    }
+    finishClosedDialog();
   }
 
   function openDialog(): void {
@@ -777,6 +792,7 @@ export function mountA11ySettingsPanel(
 
     dialog = doc.createElement('dialog');
     dialog.className = 'aw-a11y-dialog';
+    dialog.setAttribute('closedby', 'any');
     dialog.setAttribute('aria-label', 'Accessibility and Comfort Settings');
     dialog.appendChild(
       h(
@@ -809,6 +825,9 @@ export function mountA11ySettingsPanel(
     dialog.addEventListener('cancel', (ev) => {
       ev.preventDefault();
       closeDialog();
+    });
+    dialog.addEventListener?.('close', () => {
+      if (!closingDialog) finishClosedDialog();
     });
 
     host.appendChild(openBtn);

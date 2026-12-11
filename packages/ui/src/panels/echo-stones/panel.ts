@@ -10,6 +10,7 @@
 //      6-cadence selectors, Preview Tone button, closed Tier 1 phrase wheel (zero free text),
 //      Place Echo-Stone, and Remove Nearest actions with Escape focus restore.
 import { emptyViewState } from '@arcward/core';
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText, uid } from '../../dom.ts';
 import { formatLength } from '../../format.ts';
 import type { Panel } from '../../types.ts';
@@ -411,13 +412,18 @@ body:has(.aw-ui.aw-clean) .aw-echo-markers-layer,
   min-height: 36px;
   padding: 0.36em 0.8em;
 }
+${progressiveDialogCss('dialog.aw-echo-dialog', [
+  { selector: '.aw-ui button.aw-echo-chip, button.aw-echo-chip', intrinsicHeightPx: 36 },
+])}
 @media (prefers-reduced-motion: reduce) {
   .aw-ui button.aw-echo-marker,
+  dialog.aw-echo-dialog,
   .aw-echo-dialog,
   .aw-echo-dialog::backdrop,
   .aw-echo-progress-fill {
     transition: none;
     animation: none;
+    translate: none;
   }
 }
 @media (forced-colors: active) {
@@ -1320,6 +1326,7 @@ const panel: Panel = {
         'dialog',
         {
           class: 'aw-echo-dialog',
+          closedby: 'any',
           'aria-labelledby': titleId,
         },
         h(

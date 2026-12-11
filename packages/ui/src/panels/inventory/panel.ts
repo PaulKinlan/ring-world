@@ -1,6 +1,7 @@
 // Dormant Wave M5-B Field Pack & Hand-Crafting HUD (`?flags=survival`, #1350).
 // Strictly hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `INVENTORY_HUD_EVENT`. Zero `@arcward/sim` imports.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel, PanelInstance } from '../../types.ts';
 import {
@@ -328,6 +329,10 @@ button.aw-inv-drop:disabled {
   outline: 2px solid var(--aw-accent, #93e5ff);
   outline-offset: 2px;
 }
+${progressiveDialogCss('dialog.aw-inv-dialog', [
+  { selector: '.aw-ui button.aw-inv-slot, button.aw-inv-slot', intrinsicHeightPx: 72 },
+  { selector: '.aw-inv-recipe-card', intrinsicHeightPx: 76 },
+])}
 @media (prefers-reduced-motion: reduce) {
   dialog.aw-inv-dialog,
   .aw-inv-weight-fill,
@@ -341,6 +346,7 @@ button.aw-inv-drop:disabled {
   .aw-ui button.aw-inv-overflow {
     transition: none;
     animation: none;
+    translate: none;
   }
 }
 @media (forced-colors: active) {
@@ -539,6 +545,16 @@ export function mountInventoryPanel(
     }
   }
 
+  let closingDialog = false;
+  function finishClosedDialog(): void {
+    dialog?.removeAttribute('aria-modal');
+    const target = returnFocusEl;
+    returnFocusEl = null;
+    if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
+      target.focus();
+    }
+  }
+
   function closeDialog(): void {
     if (!dialog) return;
     if (!dialog.open && !dialog.hasAttribute('open')) {
@@ -546,21 +562,21 @@ export function mountInventoryPanel(
       returnFocusEl = null;
       return;
     }
-    if (dialog.open && typeof dialog.close === 'function') {
-      try {
-        dialog.close();
-      } catch {
+    closingDialog = true;
+    try {
+      if (dialog.open && typeof dialog.close === 'function') {
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute('open');
+        }
+      } else {
         dialog.removeAttribute('open');
       }
-    } else {
-      dialog.removeAttribute('open');
+    } finally {
+      closingDialog = false;
     }
-    dialog.removeAttribute('aria-modal');
-    const target = returnFocusEl;
-    returnFocusEl = null;
-    if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
-      target.focus();
-    }
+    finishClosedDialog();
   }
 
   function openDialog(): void {
@@ -727,6 +743,7 @@ export function mountInventoryPanel(
 
     dialog = doc.createElement('dialog');
     dialog.className = 'aw-inv-dialog';
+    dialog.setAttribute('closedby', 'any');
     dialog.setAttribute('aria-label', 'Field Pack and Crafting');
     dialog.append(
       h(
@@ -743,6 +760,9 @@ export function mountInventoryPanel(
     dialog.addEventListener('cancel', (ev) => {
       ev.preventDefault();
       closeDialog();
+    });
+    dialog.addEventListener?.('close', () => {
+      if (!closingDialog) finishClosedDialog();
     });
 
     host.append(openBtn, dialog, liveEl);
