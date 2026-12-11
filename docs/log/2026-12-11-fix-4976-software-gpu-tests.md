@@ -2,7 +2,7 @@
 
 - **Tool / Model:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/fix-4976-software-gpu-tests`
-- **Base `origin/main`:** `7d5d5f064`
+- **Base `origin/main`:** `faa7969f4` (post-`#4997` / `#4993` merge after initial branch off `7d5d5f064`)
 
 ## Root Causes
 
@@ -28,5 +28,10 @@
 
 - `biome check` (`4` edited files): passed (`0` warnings/errors).
 - `pnpm --filter @arcward/render typecheck`: passed (`0` errors).
-- Uncached `pnpm check --browser=none` (pre-commit): **`pnpm check passed on 7d5d5f064 in 49 s`** (`19/19` repo checks in `3.9 s`, `7/7` Turbo tasks `0` cached: `@arcward/render` lint `1,146` files / typecheck / `test:node` **`298/298` files / `2,111/2,111` tests** in `13.83 s`; `@arcward/web` lint `1,098` files / typecheck / `build` / `test:node` **`302/302` files / `1,748/1,748` tests** in `39.93 s`).
-- Real SwiftShader (`--use-webgpu-adapter=swiftshader`) + full Apple Metal 3 `[chromium-slot]` `pnpm check` queued behind `#4990`.
+- Uncached `pnpm check --browser=none` (`7d5d5f064` -> `f7651ad4a`): passed (`49 s` uncached pre-commit, `7 s` on `f7651ad4a`; `19/19` repo checks, `@arcward/render` `298/298` / `2,111/2,111`, `@arcward/web` `302/302` / `1,748/1,748`).
+- **Chrome 159 SwiftShader (`--use-webgpu-adapter=swiftshader`, `software=true`, `f16=false`, `maxWorkers=1` on `f7651ad4a`):** **`4/4` files / `16/16` tests passed (`0` failures) in `58.69 s`**:
+  - `frame/hifi.browser.test.ts`: `4/4` (`6.53 s`, pixel-identical capture `6,393 ms` at `128×72`).
+  - `waterfalls/pass.browser.test.ts`: `7/7` (`23.34 s`, cataract golden `0.99%` `< 2%` in `6,876 ms`, `200 km` rim cascade at `256×144` `maxPixelDiff > 8` in `7,417 ms`, `42°` rainbow `chromaDelta=59` in `2,556 ms`).
+  - `terrain/ocean-seam.browser.test.ts`: `3/3` (`26.82 s`: `8,102 ms`, `5,165 ms`, `13,551 ms`).
+  - `warp-streaks/pass.browser.test.ts`: `2/2` (`342 ms`; `320x180 f16=false software=true p50=1.0536 ms`, `cap=50 ms`).
+- **Full uncached Apple Metal 3 `[chromium-slot]` `pnpm check` (`0d67a0270`, post-`#4997`):** **`pnpm check passed on 0d67a0270 in 40 s`** (`19/19` repo checks in `3.2 s`; `@arcward/render:test:browser` `0` cached: **`179 passed | 1 skipped (180)` files / `531 passed | 1 skipped (532)` tests in `16.55 s`** — `ocean-seam` `573 ms`, `hifi` `576 ms`, `waterfalls/pass` `1,082 ms`, `warp-streaks` `112 ms` at `1920x1080 f16=true sw=false p50=0.0276 ms`; `@arcward/web:test:node` **`303/303` files / `1,752/1,752` tests in `16.22 s`**).
