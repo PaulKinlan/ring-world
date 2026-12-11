@@ -12,6 +12,7 @@ import {
   SALAR_SALTFLATS_MODES,
   setSalarSaltflatsWasmEnabled,
 } from './public.ts';
+import { checkSalarSaltflatsArtifacts, resolveWat2Wasm } from './wasm/build.ts';
 import {
   AUDIO_SALAR_SALTFLATS_KERNEL_WASM_B64,
   AUDIO_SALAR_SALTFLATS_KERNEL_WASM_BYTES,
@@ -109,15 +110,23 @@ describe('packages/audio/src/salar-saltflats/wasm zero-import WAT/WASM DSP kerne
       expect(allFinite(kernel.outR4096)).toBe(true);
     }
 
-    // Verify committed .wasm and bytes.ts match .wat via build.ts --check.
+    // The committed .wasm and bytes.ts must always agree, with or without wabt installed (#5141).
     const watSource = readFileSync(join(wasmDir, 'salar-saltflats-kernel.wat'), 'utf8');
     expect(watSource.replace(/;;[^\n]*/g, '')).not.toContain('memory.grow');
-    const out = execFileSync(
-      process.execPath,
-      ['--experimental-strip-types', join(wasmDir, 'build.ts'), '--check'],
-      { encoding: 'utf8' },
-    );
-    expect(out).toContain('OK: salar-saltflats-kernel.wasm');
+    const byteOnly = checkSalarSaltflatsArtifacts(null);
+    expect(byteOnly.message).toContain('OK: salar-saltflats-kernel.wasm');
+    expect(byteOnly).toMatchObject({ ok: true, recompiled: false });
+
+    // Bit-exact .wat recompile via `build.ts --check` only where wat2wasm is installed.
+    if (resolveWat2Wasm() !== null) {
+      const out = execFileSync(
+        process.execPath,
+        ['--experimental-strip-types', join(wasmDir, 'build.ts'), '--check'],
+        { encoding: 'utf8' },
+      );
+      expect(out).toContain('OK: salar-saltflats-kernel.wasm');
+      expect(out).toContain('match salar-saltflats-kernel.wat');
+    }
   });
 
   it('matches pure-TS DSP within < 1e-6 across all 4 modes, auto/manual voices, monoAudio, aliased outR===outL, and 5,000-frame chunking', () => {
