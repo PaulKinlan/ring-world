@@ -425,7 +425,7 @@ export function bindWorldScreenToCanvas(params: {
               return true;
             }
           } catch {
-            lastElementImage = null;
+            releaseBufferedFrames();
           }
         }
         if (support.route !== '2d-bitmap-bridge') {
