@@ -6,6 +6,11 @@ export {
   UI_UPDATE_MS,
 } from '../mount.ts';
 export {
+  type RadioGroupHandle,
+  type RadioGroupOptions,
+  wireRadioGroup,
+} from '../radiogroup.ts';
+export {
   formatScrimAlpha,
   parseDatasetLuminance,
   SCENE_LUMINANCE_DATASET_KEY,

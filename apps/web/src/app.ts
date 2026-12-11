@@ -198,6 +198,8 @@ export interface App {
   readonly quality: Quality;
   /** Active 4-tier quality preset (`'low' | 'medium' | 'high' | 'ultra'`, #4603). */
   readonly qualityPreset?: QualityPreset;
+  /** Active resting horizontal camera field of view in degrees (`50..110`, default `80`, #4857). */
+  readonly fovDeg?: number;
   /** Active offscreen WebGPU backing dimensions and quality tier (#300). */
   readonly backingSize: BackingResolution;
   /** True when snapshots are shared memory, false when they are copied over ports. */
@@ -212,6 +214,8 @@ export interface App {
   setQuality(quality: Quality): void;
   /** Switches the active 4-tier quality preset (`low | medium | high | ultra`, #4603). */
   setQualityPreset?(preset: QualityPreset, opts?: { readonly persist?: boolean }): void;
+  /** Updates the live resting horizontal camera FOV in degrees (`50..110`, #4857). */
+  setFov?(fovDeg: number): void;
   /** Subscribes to quality tier and backing-resolution updates (#300). Returns its remover. */
   onQualityChange(listener: (info: BackingResolution) => void): () => void;
   /** Shifts fly speed by `notches` wheel steps (no-op before input starts or after stop). */
@@ -240,6 +244,34 @@ export const NO_WEBGPU_MESSAGE =
 const MAX_GEN_WORKERS = 16;
 const MAX_URL_SYNC_MS = 3_600_000;
 const RENDER_STOP_TIMEOUT_MS = 500;
+const APP_DEFAULT_FOV_DEG = 80;
+const APP_MIN_FOV_DEG = 50;
+const APP_MAX_FOV_DEG = 110;
+const APP_OPTIONS_STORAGE_KEY = 'arcward.options.v1';
+const APP_MAX_OPTIONS_BYTES = 16_384;
+
+function clampAppFovDeg(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return APP_DEFAULT_FOV_DEG;
+  return Math.round(Math.min(APP_MAX_FOV_DEG, Math.max(APP_MIN_FOV_DEG, raw)));
+}
+
+function readSavedCameraFovDeg(): number {
+  try {
+    const raw = globalThis.localStorage?.getItem?.(APP_OPTIONS_STORAGE_KEY);
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > APP_MAX_OPTIONS_BYTES) {
+      return APP_DEFAULT_FOV_DEG;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return APP_DEFAULT_FOV_DEG;
+    }
+    const rec = parsed as Record<string, unknown>;
+    if (!Object.hasOwn(rec, 'fovDeg')) return APP_DEFAULT_FOV_DEG;
+    return clampAppFovDeg(rec.fovDeg);
+  } catch {
+    return APP_DEFAULT_FOV_DEG;
+  }
+}
 
 function stopRenderWorkerGracefully(w: Worker): Promise<void> {
   if (
@@ -491,6 +523,8 @@ export function startApp(opts: AppOptions): App {
     }
   };
 
+  let sendCameraFov: ((fovDeg: number) => void) | undefined;
+  const initialFovDeg = readSavedCameraFovDeg();
   const app = {
     hub,
     dev,
@@ -499,6 +533,7 @@ export function startApp(opts: AppOptions): App {
     flags: [] as string[],
     quality: initialQuality.quality as Quality,
     qualityPreset: initialQuality.preset as QualityPreset,
+    fovDeg: initialFovDeg,
     get backingSize(): BackingResolution {
       return backingSize;
     },
@@ -546,6 +581,12 @@ export function startApp(opts: AppOptions): App {
           dpr: effectiveDprForPreset(readDpr(), preset),
         });
       }
+    },
+    setFov(fovDeg: number) {
+      if (stopped || typeof fovDeg !== 'number' || !Number.isFinite(fovDeg)) return;
+      const clamped = clampAppFovDeg(fovDeg);
+      app.fovDeg = clamped;
+      sendCameraFov?.(clamped);
     },
     onQualityChange(listener: (info: BackingResolution) => void): () => void {
       if (stopped || typeof listener !== 'function') return () => {};
@@ -930,6 +971,20 @@ export function startApp(opts: AppOptions): App {
         { v: 1, type: 'init', flags, snapshots, snapshotPort: simRender.port1, obs: simObs },
         [simRender.port1, simObs],
       );
+      sendCameraFov = (deg: number) => {
+        if (stopped) return;
+        try {
+          simWorker.postMessage({ __arcwardCameraFov: true, fovDeg: deg });
+        } catch {
+          // Ignore postMessage failures on torn-down workers.
+        }
+      };
+      stops.push(() => {
+        sendCameraFov = undefined;
+      });
+      if (app.fovDeg !== APP_DEFAULT_FOV_DEG) {
+        sendCameraFov(app.fovDeg);
+      }
       const sendRing = (p: Place, expectedRingGen = ringGen) => {
         if (stopped || ringGen !== expectedRingGen) return;
         const activeSpec = app.spec ?? spec;

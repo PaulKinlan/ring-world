@@ -135,6 +135,17 @@ export interface AnalyticsCountRow {
   value: number;
 }
 
+export interface AnalyticsCapabilityCountsFilter extends AnalyticsBaseFilter {
+  names: readonly string[];
+}
+
+export interface AnalyticsCapabilityCountRow {
+  name: string;
+  bucketValue: number;
+  samples: number;
+  total: number;
+}
+
 const DATASET_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
 
 /** True only in production when both Analytics Engine SQL API credentials are configured. */
@@ -318,6 +329,44 @@ export function buildCountsSql(filter: AnalyticsBaseFilter): string {
     `FROM ${dataset}`,
     `WHERE ${where}`,
     'ORDER BY timestamp DESC',
+    `LIMIT ${limit}`,
+    'FORMAT JSON',
+  ].join('\n');
+}
+
+/** Builds grouped capability counter SQL for Chrome capability metrics. */
+export function buildCapabilityCountsSql(filter: AnalyticsCapabilityCountsFilter): string {
+  if (!isRecordRow(filter)) {
+    throw new AnalyticsSqlError('missing query filter');
+  }
+  const dataset = resolveDataset(filter.dataset);
+  const limit = clampLimit(filter.limit);
+  if (!Array.isArray(filter.names) || filter.names.length === 0) {
+    return [
+      'SELECT',
+      '  blob2 AS name,',
+      '  double1 AS bucketValue,',
+      '  sum(_sample_interval) AS samples,',
+      '  sum(double1 * _sample_interval) AS total',
+      `FROM ${dataset}`,
+      'WHERE 1 = 0',
+      'GROUP BY name, bucketValue',
+      `LIMIT ${limit}`,
+      'FORMAT JSON',
+    ].join('\n');
+  }
+  const baseWhere = buildWhere('count', { ...filter, name: undefined });
+  const namesList = filter.names.map((n) => escapeSqlString(n)).join(', ');
+  const where = baseWhere === '1 = 0' ? '1 = 0' : `${baseWhere} AND blob2 IN (${namesList})`;
+  return [
+    'SELECT',
+    '  blob2 AS name,',
+    '  double1 AS bucketValue,',
+    '  sum(_sample_interval) AS samples,',
+    '  sum(double1 * _sample_interval) AS total',
+    `FROM ${dataset}`,
+    `WHERE ${where}`,
+    'GROUP BY name, bucketValue',
     `LIMIT ${limit}`,
     'FORMAT JSON',
   ].join('\n');
@@ -514,5 +563,27 @@ export async function queryAnalyticsCounts(
     ring: strField(own(r, 'ring')),
     t: numField(own(r, 't')),
     value: numField(own(r, 'value')),
+  }));
+}
+
+/** Queries aggregated Chrome capability counters and state gauges from Workers Analytics Engine. */
+export async function queryAnalyticsCapabilityCounts(
+  config: AnalyticsEngineConfig,
+  filter: AnalyticsCapabilityCountsFilter,
+  fetchFn: typeof fetch = fetch,
+): Promise<AnalyticsCapabilityCountRow[]> {
+  if (!isRecordRow(config)) {
+    throw new AnalyticsSqlError('missing Analytics Engine config');
+  }
+  if (!isRecordRow(filter)) {
+    throw new AnalyticsSqlError('missing query filter');
+  }
+  const sql = buildCapabilityCountsSql({ ...filter, dataset: filter.dataset ?? config.dataset });
+  const rows = await executeAnalyticsSql(config, sql, fetchFn);
+  return rows.filter(isRecordRow).map((r) => ({
+    name: strField(own(r, 'name')),
+    bucketValue: numField(own(r, 'bucketValue')),
+    samples: numField(own(r, 'samples')),
+    total: numField(own(r, 'total')),
   }));
 }

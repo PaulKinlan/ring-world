@@ -33,6 +33,13 @@ import {
   updateTileProvinceBounds,
 } from './density.ts';
 import { isOptionBPhaseInWindow, isPlantTileEntirelyInOptionBWindow } from './profiles.ts';
+import {
+  getPass2BatchKernel,
+  PASS2_BATCH_CHUNK_CAP,
+  PASS2_BATCH_MAX_SITES,
+  PASS2_BATCH_MAX_SPECIES,
+  runPass2BatchWasm,
+} from './wasm/pass2-batch/runtime.ts';
 import { getPlacementNoiseKernel } from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -378,6 +385,12 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
   }
 
   ensureScratch(CELL_COUNT * Math.max(1, pctx.treeIndices.length));
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  const canUsePass2Batch =
+    customGen === null &&
+    getPass2BatchKernel() !== null &&
+    pctx.species.length <= PASS2_BATCH_MAX_SPECIES &&
+    (singleStyle >= 0 || (activeExact && bounds.activeCount <= PASS2_BATCH_MAX_SITES));
   const pass2 = getLifePass2Kernel();
 
   // Pass 1: collect pre-terrain surviving candidates across active species.
@@ -462,37 +475,55 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       );
       const survF64 = kernel.survF64;
       const survU32 = kernel.survU32;
-      for (let k = 0; k < survCount; k++) {
-        const fOff = k * 6;
-        const uOff = k * 12;
-        const ds = survF64[fOff] as number;
-        const du = survF64[fOff + 1] as number;
-        const uAccept = survF64[fOff + 2] as number;
-        const wVal = survF64[fOff + 3] as number;
-        const cVal = survF64[fOff + 4] as number;
-        const cellIdx = survU32[uOff + 10] as number;
-        const rank = survU32[uOff + 11] as number;
-        const cx = cellIdx & 63;
-        const subTileS = cx >> 4;
-        const u = uTileMin + du;
-        const uNorm = u * invHalfW;
+      if (canUsePass2Batch) {
+        for (let k = 0; k < survCount; k++) {
+          const fOff = k * 6;
+          const uOff = k * 12;
+          const cellIdx = survU32[uOff + 10] as number;
+          const idx = preCount++;
+          candDs[idx] = survF64[fOff] as number;
+          candDu[idx] = survF64[fOff + 1] as number;
+          candSpecies[idx] = spIndex;
+          candRank[idx] = survU32[uOff + 11] as number;
+          candCell[idx] = cellIdx;
+          preUAccept[idx] = survF64[fOff + 2] as number;
+          preWeight[idx] = survF64[fOff + 3] as number;
+          preCover[idx] = survF64[fOff + 4] as number;
+          preCellLo[idx] = (baseCellLo + (cellIdx & 63)) | 0;
+        }
+      } else {
+        for (let k = 0; k < survCount; k++) {
+          const fOff = k * 6;
+          const uOff = k * 12;
+          const ds = survF64[fOff] as number;
+          const du = survF64[fOff + 1] as number;
+          const uAccept = survF64[fOff + 2] as number;
+          const wVal = survF64[fOff + 3] as number;
+          const cVal = survF64[fOff + 4] as number;
+          const cellIdx = survU32[uOff + 10] as number;
+          const rank = survU32[uOff + 11] as number;
+          const cx = cellIdx & 63;
+          const subTileS = cx >> 4;
+          const u = uTileMin + du;
+          const uNorm = u * invHalfW;
 
-        const idx = preCount++;
-        candDs[idx] = ds;
-        candDu[idx] = du;
-        candSpecies[idx] = spIndex;
-        candRank[idx] = rank;
-        candCell[idx] = cellIdx;
-        orderIdx[idx] = idx;
-        preNTs0[idx] = baseTs0 + subTileS;
-        preNS[idx] = ds - subTileS * TILE_BASE_M;
-        preU[idx] = u;
-        preUAbs[idx] = uNorm < 0 ? -uNorm : uNorm;
-        preUAccept[idx] = uAccept;
-        preWeight[idx] = wVal;
-        preCover[idx] = cVal;
-        preCellLo[idx] = (baseCellLo + cx) | 0;
-        preCellHi[idx] = baseCellHi;
+          const idx = preCount++;
+          candDs[idx] = ds;
+          candDu[idx] = du;
+          candSpecies[idx] = spIndex;
+          candRank[idx] = rank;
+          candCell[idx] = cellIdx;
+          orderIdx[idx] = idx;
+          preNTs0[idx] = baseTs0 + subTileS;
+          preNS[idx] = ds - subTileS * TILE_BASE_M;
+          preU[idx] = u;
+          preUAbs[idx] = uNorm < 0 ? -uNorm : uNorm;
+          preUAccept[idx] = uAccept;
+          preWeight[idx] = wVal;
+          preCover[idx] = cVal;
+          preCellLo[idx] = (baseCellLo + cx) | 0;
+          preCellHi[idx] = baseCellHi;
+        }
       }
       continue;
     }
@@ -574,7 +605,6 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
   // central-difference slopes) so rank-sorted Pass 2 never thrashes carvePoint's 64 m block cache.
   // Non-default pluggable world generators bypass ring-v1 river carving and evaluate their own
   // `heightAt` / `materialAt` directly inside `evalCellTerrainProb`.
-  const customGen = resolveNonDefaultGenerator(ctx.spec);
   if (customGen === null) {
     const tileSMin = baseTs0 * TILE_BASE_M - 1;
     const tileSMax = baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M + 1;
@@ -595,6 +625,55 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       uTileMax + 1,
       tileCarveFast,
     );
+
+    if (canUsePass2Batch) {
+      let rankOrder: Int32Array | null = null;
+      if (preCount > PASS2_BATCH_CHUNK_CAP) {
+        if (pass2 && preCount <= MAX_LIFE_PASS2_CANDIDATES) {
+          pass2.candRankU32.set(candRank.subarray(0, preCount));
+          pass2.candSpI32.set(candSpecies.subarray(0, preCount));
+          pass2.candCellU16.set(candCell.subarray(0, preCount));
+          pass2.sortCandidates(preCount);
+          rankOrder = pass2.orderI32;
+        } else {
+          for (let i = 0; i < preCount; i++) orderIdx[i] = i;
+          sortOrder(orderIdx, preCount);
+          rankOrder = orderIdx;
+        }
+      }
+      const batchRes = runPass2BatchWasm({
+        ctx,
+        pctx,
+        bounds,
+        carveSet: tileCarveSet,
+        carveFast: tileCarveFast,
+        baseTs0,
+        uTileMin,
+        uTileMax,
+        baseCellHi,
+        baseCellU,
+        optionBBandPairs,
+        preCount,
+        rankOrder,
+        candDs,
+        candDu,
+        candSpecies,
+        candRank,
+        candCell,
+        preUAccept,
+        preWeight,
+        preCover,
+        preCellLo,
+      });
+      if (batchRes !== null) {
+        return {
+          key: canonicalKey,
+          ringKey: ctx.ringKey,
+          count: batchRes.count,
+          instances: batchRes.instances,
+        };
+      }
+    }
   }
 
   // Sort by ascending rank BEFORE terrain evaluation so same-cell suppression never lets a

@@ -4,7 +4,7 @@ import type { Ground, RingPos, RingSpec, Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { wrapPos } from '../core/pos.ts';
 import type { World } from '../core/types.ts';
-import { activeSpinRing, copyPos, DEFAULT_FOV_RAD } from '../core/world.ts';
+import { activeSpinRing, copyPos, getBaseFovRad } from '../core/world.ts';
 import { createFlatGround, EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { getPlayerGround } from '../player/system.ts';
 import { isTraversalFeelEnabled } from '../player/traversal-feel.ts';
@@ -323,7 +323,7 @@ export function dismountCraft(world: World): void {
     world.view.pos.u = rt.state.pos.u;
     world.view.pos.h = footH + EYE_HEIGHT_M;
     if (isTraversalFeelEnabled(world)) {
-      world.view.fovRad = DEFAULT_FOV_RAD;
+      world.view.fovRad = getBaseFovRad(world);
     }
     if (world.view.prev) copyPos(world.view.pos, world.view.prev);
   }

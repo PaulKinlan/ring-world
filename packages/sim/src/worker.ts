@@ -49,7 +49,16 @@ import {
   sortSystems,
 } from './core/systems-lazy.ts';
 import type { System, World } from './core/types.ts';
-import { createWorld, setMode, setRing, setSpin, teleport } from './core/world.ts';
+import {
+  clampBaseFovRad,
+  createWorld,
+  horizontalFovDegToVerticalRad,
+  setFovRad,
+  setMode,
+  setRing,
+  setSpin,
+  teleport,
+} from './core/world.ts';
 import {
   type CraftRuntime,
   dismountCraft,
@@ -133,6 +142,15 @@ export interface DiggingSimPortMessage {
   readonly port: MessagePort;
 }
 
+/** Private sideband message setting the camera's resting field of view without altering `@arcward/core`. */
+export interface CameraFovSimMessage {
+  readonly __arcwardCameraFov: true;
+  /** 16:9 horizontal FOV in degrees (`50..110`, default `80`). */
+  readonly fovDeg?: number;
+  /** Optional vertical FOV in radians (used if `fovDeg` is omitted). */
+  readonly fovRad?: number;
+}
+
 export type DiggingSimPortPayload =
   | { readonly type: 'applyOp'; readonly ringKey?: string; readonly op: VolumeBrushOp }
   | { readonly type: 'undo'; readonly ringKey?: string }
@@ -165,6 +183,19 @@ export function isDiggingSimPortMessage(value: unknown): value is DiggingSimPort
     typeof port === 'object' &&
     port !== null &&
     typeof (port as Partial<MessagePort>).addEventListener === 'function'
+  );
+}
+
+/** Type guard identifying private `__arcwardCameraFov` sideband messages. */
+export function isCameraFovSimMessage(value: unknown): value is CameraFovSimMessage {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (ownProp(rec, '__arcwardCameraFov') !== true) return false;
+  const fovDeg = ownProp(rec, 'fovDeg');
+  const fovRad = ownProp(rec, 'fovRad');
+  return (
+    (typeof fovDeg === 'number' && Number.isFinite(fovDeg)) ||
+    (typeof fovRad === 'number' && Number.isFinite(fovRad))
   );
 }
 
@@ -201,7 +232,7 @@ function createChannelPortSkippingDigPort(scope: WorkerScope): PortLike {
     },
     addEventListener(type: 'message', listener: (ev: MessageEvent) => void) {
       const wrapped = (ev: MessageEvent) => {
-        if (isDiggingSimPortMessage(ev?.data)) return;
+        if (isDiggingSimPortMessage(ev?.data) || isCameraFovSimMessage(ev?.data)) return;
         listener(ev);
       };
       wrappedMap.set(listener, wrapped);
@@ -228,6 +259,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   let disposed = false;
   let diggingPort: MessagePort | null = null;
   let activeDigRingKey: string | null = null;
+  let pendingFovRad: number | null = null;
   const pendingDigMessages: DiggingSimPortPayload[] = [];
   const inputState: InputState = emptyInputState();
   const scratchInput: InputState = emptyInputState();
@@ -371,8 +403,23 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     bindDiggingPort(ev.data.port);
   };
 
+  const onCameraFovMessage = (ev: MessageEvent): void => {
+    if (disposed || !isCameraFovSimMessage(ev?.data)) return;
+    const msg = ev.data;
+    const targetRad =
+      typeof msg.fovDeg === 'number' && Number.isFinite(msg.fovDeg)
+        ? horizontalFovDegToVerticalRad(msg.fovDeg)
+        : clampBaseFovRad(msg.fovRad ?? Number.NaN);
+    pendingFovRad = targetRad;
+    if (run && !run.stopped) {
+      setFovRad(run.world, targetRad);
+      writeViewSnapshot(run);
+    }
+  };
+
   try {
     scope.addEventListener('message', onDiggingPortHandoff as EventListener);
+    scope.addEventListener('message', onCameraFovMessage as EventListener);
   } catch {
     // Isolate worker scope listener registration failures.
   }
@@ -586,6 +633,9 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       ? msg.flags.filter((f): f is string => typeof f === 'string')
       : [];
     const world = createWorld(flags);
+    if (pendingFovRad !== null) {
+      setFovRad(world, pendingFovRad);
+    }
     const coreSystems = discoverCoreSystems();
     const currentRun: Running = {
       world,
@@ -920,11 +970,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       pendingDigMessages.length = 0;
       closeDiggingPort();
       try {
-        (
-          scope as WorkerScope & {
-            removeEventListener?: (type: string, listener: EventListener) => void;
-          }
-        ).removeEventListener?.('message', onDiggingPortHandoff as EventListener);
+        const removable = scope as WorkerScope & {
+          removeEventListener?: (type: string, listener: EventListener) => void;
+        };
+        removable.removeEventListener?.('message', onDiggingPortHandoff as EventListener);
+        removable.removeEventListener?.('message', onCameraFovMessage as EventListener);
       } catch {
         // Isolate scope listener cleanup failures.
       }

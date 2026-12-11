@@ -202,7 +202,7 @@ describe('dev', () => {
 });
 
 describe('prod without Access', () => {
-  it.each(['/admin', '/admin/', '/admin/api', '/admin/api/errors'])(
+  it.each(['/admin', '/admin/', '/admin/api', '/admin/api/errors', '/admin/api/capabilities'])(
     '%s is absent',
     async (path) => {
       const { res, body } = await get(prod, path);
@@ -287,6 +287,17 @@ describe('Analytics Engine SQL routing (#183)', () => {
                 max: 18.5,
                 overBudget: '1',
               },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (sql.includes('GROUP BY name, bucketValue')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { name: 'storage.persist.attempt', bucketValue: 1, samples: 4, total: 4 },
+              { name: 'storage.persist.granted', bucketValue: 1, samples: 3, total: 3 },
             ],
           }),
           { status: 200 },
@@ -392,8 +403,15 @@ describe('Analytics Engine SQL routing (#183)', () => {
       1_700_003_600_000,
       fetchMock,
     );
-    expect(await summaryRes.json()).toMatchObject({ analyticsEngine: true });
-    expect(queries).toHaveLength(3);
+    expect(await summaryRes.json()).toMatchObject({
+      analyticsEngine: true,
+      capabilities: {
+        countsSource: 'analytics-engine',
+        storagePersist: { attempts: 4, granted: 3 },
+      },
+    });
+    expect(queries).toHaveLength(4);
+    expect(queries[3]).toContain('GROUP BY name, bucketValue');
   });
 
   it('keeps db=preview, session queries, missing secrets, and failed AE calls on D1', async () => {
