@@ -261,13 +261,7 @@ describe('cold-boot bundle diet guards', () => {
 
   it('keeps lazy @arcward/audio and @arcward/light dynamic imports behind narrow re-export shims (#4765)', () => {
     const webSources = import.meta.glob<string>(
-      [
-        '../**/*.ts',
-        '!../**/*.test.ts',
-        '!../**/*.browser.test.ts',
-        '!../**/*.d.ts',
-        '!../audio-director/boot.ts',
-      ],
+      ['../**/*.ts', '!../**/*.test.ts', '!../**/*.browser.test.ts', '!../**/*.d.ts'],
       { eager: true, query: '?raw', import: 'default' },
     );
 

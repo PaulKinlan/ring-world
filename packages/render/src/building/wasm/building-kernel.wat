@@ -10,19 +10,23 @@
   ;;   96..115      : i32[5]  partOffsets
   ;;   128..147     : i32[5]  partCursors
   ;;   160..171     : i32     vertFloatsCount, idxCount, baseVert
+  ;;   176..195     : i32[5]  ghostCounts
+  ;;   208..227     : i32[5]  ghostOffsets
+  ;;   240..259     : i32[5]  ghostCursors
   ;;   1024..       : IN_TS0..IN_SHELTERED (CAP_IN = 8192)
   ;;   607232..     : B_IDX, B_DS, B_DU (CAP_OUT = 4096)
   ;;   656384..     : OUT_INST f32[4096 * 16]
   ;;   918528..     : MESH_VERTS f32[8192]
   ;;   951296..     : MESH_INDICES u16[2048]
+  ;;   960512..     : IN_PREVIEW u8[8192]
   (memory (export "mem") 16)
 
   (data (i32.const 0)
-    "\8f\c2\75\3e\ae\47\21\3e\b8\1e\b8\3d" ;; 0: timber-beam [0.24, 0.16, 0.09]
-    "\b8\1e\ae\3e\8f\c2\a3\3e\ec\51\94\3e" ;; 1: stone-wall  [0.34, 0.32, 0.29]
-    "\85\eb\38\3e\c3\f5\58\3e\00\00\80\3e" ;; 2: roof-slate  [0.18, 0.21, 0.25]
-    "\85\eb\b8\3e\29\5c\c2\3e\ec\51\d7\3e" ;; 3: alloy-strut [0.36, 0.38, 0.42]
-    "\ec\51\85\3e\8f\c2\75\3e\8f\c2\61\3e" ;; 4: beacon      [0.26, 0.24, 0.22]
+    "\8f\c2\75\3e\0a\d7\23\3e\ec\51\b8\3d" ;; 0: timber-beam [0.24, 0.16, 0.09]
+    "\7b\14\ae\3e\0a\d7\a3\3e\e1\7a\94\3e" ;; 1: stone-wall  [0.34, 0.32, 0.29]
+    "\ec\51\38\3e\3d\0a\57\3e\00\00\80\3e" ;; 2: roof-slate  [0.18, 0.21, 0.25]
+    "\ec\51\b8\3e\5c\8f\c2\3e\3d\0a\d7\3e" ;; 3: alloy-strut [0.36, 0.38, 0.42]
+    "\b8\1e\85\3e\8f\c2\75\3e\ae\47\61\3e" ;; 4: beacon      [0.26, 0.24, 0.22]
   )
 
   (func $is_finite_f64 (param $x f64) (result i32)
@@ -130,13 +134,21 @@
     (local $g f64)
     (local $b f64)
     (local $hasProv i32)
+    (local $pMode i32)
+    (local $isGhost i32)
+    (local $cursorAddr i32)
 
-    ;; Zero counts[0..4]
+    ;; Zero counts[0..4] & ghostCounts[0..4]
     (i32.store (i32.const 64) (i32.const 0))
     (i32.store (i32.const 68) (i32.const 0))
     (i32.store (i32.const 72) (i32.const 0))
     (i32.store (i32.const 76) (i32.const 0))
     (i32.store (i32.const 80) (i32.const 0))
+    (i32.store (i32.const 176) (i32.const 0))
+    (i32.store (i32.const 180) (i32.const 0))
+    (i32.store (i32.const 184) (i32.const 0))
+    (i32.store (i32.const 188) (i32.const 0))
+    (i32.store (i32.const 192) (i32.const 0))
 
     (if (i32.or (i32.le_s (local.get $limit) (i32.const 0)) (i32.le_s (local.get $maxCap) (i32.const 0)))
       (then (return (i32.const 0)))
@@ -198,9 +210,25 @@
                 (if (i32.gt_u (local.get $kId) (i32.const 4))
                   (then (local.set $kId (i32.const 4)))
                 )
+                (local.set $pMode
+                  (if (result i32) (i32.and (local.get $flags) (i32.const 8192))
+                    (then (i32.load8_u (i32.add (i32.const 960512) (local.get $i))))
+                    (else (i32.const 0))
+                  )
+                )
+                (if (i32.gt_u (local.get $pMode) (i32.const 3))
+                  (then (local.set $pMode (i32.const 0)))
+                )
+                (local.set $cursorAddr
+                  (if (result i32)
+                    (i32.or (i32.eq (local.get $pMode) (i32.const 1)) (i32.eq (local.get $pMode) (i32.const 2)))
+                    (then (i32.add (i32.const 176) (i32.shl (local.get $kId) (i32.const 2))))
+                    (else (i32.add (i32.const 64) (i32.shl (local.get $kId) (i32.const 2))))
+                  )
+                )
                 (i32.store
-                  (i32.add (i32.const 64) (i32.shl (local.get $kId) (i32.const 2)))
-                  (i32.add (i32.load (i32.add (i32.const 64) (i32.shl (local.get $kId) (i32.const 2)))) (i32.const 1))
+                  (local.get $cursorAddr)
+                  (i32.add (i32.load (local.get $cursorAddr)) (i32.const 1))
                 )
                 (i32.store (i32.add (i32.const 607232) (i32.shl (local.get $visible) (i32.const 2))) (local.get $i))
                 (f32.store (i32.add (i32.const 623616) (i32.shl (local.get $visible) (i32.const 2))) (f32.demote_f64 (local.get $ds)))
@@ -217,7 +245,7 @@
 
     (if (i32.eqz (local.get $visible)) (then (return (i32.const 0))))
 
-    ;; Prefix sums: offsets + cursors
+    ;; Prefix sums: solid offsets/cursors then ghost offsets/cursors
     (local.set $running (i32.const 0))
     (local.set $p (i32.const 0))
     (loop $pfx
@@ -229,19 +257,46 @@
       (local.set $p (i32.add (local.get $p) (i32.const 1)))
       (br_if $pfx (i32.lt_s (local.get $p) (i32.const 5)))
     )
+    (local.set $p (i32.const 0))
+    (loop $gpfx
+      (i32.store (i32.add (i32.const 208) (i32.shl (local.get $p) (i32.const 2))) (local.get $running))
+      (i32.store (i32.add (i32.const 240) (i32.shl (local.get $p) (i32.const 2))) (local.get $running))
+      (local.set $running
+        (i32.add (local.get $running) (i32.load (i32.add (i32.const 176) (i32.shl (local.get $p) (i32.const 2)))))
+      )
+      (local.set $p (i32.add (local.get $p) (i32.const 1)))
+      (br_if $gpfx (i32.lt_s (local.get $p) (i32.const 5)))
+    )
 
     (local.set $hasProv (i32.and (local.get $flags) (i32.const 4096)))
 
-    ;; Pass 2: scatter sorted 64 B GPU instances
+    ;; Pass 2: scatter sorted 64 B GPU instances (solid first, ghosts appended after)
     (local.set $i (i32.const 0))
     (loop $pass2
       (local.set $src (i32.load (i32.add (i32.const 607232) (i32.shl (local.get $i) (i32.const 2)))))
       (local.set $kId (i32.load8_u (i32.add (i32.const 590848) (local.get $src))))
       (if (i32.gt_u (local.get $kId) (i32.const 4)) (then (local.set $kId (i32.const 4))))
-
-      (local.set $slot (i32.load (i32.add (i32.const 128) (i32.shl (local.get $kId) (i32.const 2)))))
+      (local.set $pMode
+        (if (result i32) (i32.and (local.get $flags) (i32.const 8192))
+          (then (i32.load8_u (i32.add (i32.const 960512) (local.get $src))))
+          (else (i32.const 0))
+        )
+      )
+      (if (i32.gt_u (local.get $pMode) (i32.const 3))
+        (then (local.set $pMode (i32.const 0)))
+      )
+      (local.set $isGhost
+        (i32.or (i32.eq (local.get $pMode) (i32.const 1)) (i32.eq (local.get $pMode) (i32.const 2)))
+      )
+      (local.set $cursorAddr
+        (i32.add
+          (select (i32.const 240) (i32.const 128) (local.get $isGhost))
+          (i32.shl (local.get $kId) (i32.const 2))
+        )
+      )
+      (local.set $slot (i32.load (local.get $cursorAddr)))
       (i32.store
-        (i32.add (i32.const 128) (i32.shl (local.get $kId) (i32.const 2)))
+        (local.get $cursorAddr)
         (i32.add (local.get $slot) (i32.const 1))
       )
       ;; base byte offset = 656384 + slot * 64
@@ -425,7 +480,7 @@
       )
       (f32.store offset=52 (local.get $base) (f32.demote_f64 (local.get $weather)))
       (f32.store offset=56 (local.get $base) (f32.demote_f64 (local.get $seedNorm)))
-      (f32.store offset=60 (local.get $base) (f32.const 1.0))
+      (f32.store offset=60 (local.get $base) (f32.convert_i32_s (local.get $pMode)))
 
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br_if $pass2 (i32.lt_s (local.get $i) (local.get $visible)))

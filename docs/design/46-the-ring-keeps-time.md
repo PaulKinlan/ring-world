@@ -1,6 +1,6 @@
 # 46. The ring keeps time while you are away (idea W6)
 
-Status: **proposed design, nothing built.** Idea W6 of
+Status: **proposed design; the search (`sim-upcoming-events`) is built, nothing on the page yet.** Idea W6 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -18,6 +18,27 @@ A list in the game of what is about to happen at your camp and your cairns: "Ecl
 - The server side is a table in D1 and a scheduled Worker that sends what is due each minute through Web Push. Sending needs a signing key pair; the private key is a Worker secret set through the Cloudflare connector, not a repository secret.
 - Limits: opt in per kind of event; at most 6 pending alerts per device and 3 a day; quiet hours in the player's local time; one tap to turn everything off. Opening the game clears the badge.
 - Installing: the page already registers a service worker (`apps/web/src/sw.ts`). The install prompt is offered once, after the player has pinned a place, never on arrival.
+
+## As built: the search (`sim-upcoming-events`, #4904)
+
+`upcomingEvents(ctx, place, fromS, toS, kinds?, options?)` in `packages/sim/src/upcoming`
+returns `{ kind, startS, endS, strength, where, detail }`, earliest first, in game seconds.
+
+| Kind | What counts | Read from |
+| --- | --- | --- |
+| `eclipse` | Less than half the star shows. On orbital rings and cylinders this is the night. | `lightAt` |
+| `first-light` | The star returns: from 2% showing to 98%. | `lightAt` |
+| `season-turn` | The season phase enters a new quarter (a moment). | `weatherInto` |
+| `storm` | Rain, snow or dust at rate 0.3 or more for at least 15 game minutes. | `weatherInto` |
+| `migration` | The seasonal wave within 85% of its peak at the place, if that peak is 0.35 or more. | ecology grid flow |
+
+- An event already under way is returned with its real start, so the list can say "now".
+- The coarse pass samples on a grid of absolute times, so asking a minute later returns the same
+  events at the same times.
+- `migration` needs the ecology grid passed in (`ctx.ecology`); without it that kind is empty.
+  It is a forecast from the grid as it stands, not a promise.
+- On a ring with a short day (the small ring's is 75 minutes) eclipses fill the list. The panel
+  should show the next one per kind and place, not every one.
 
 ## What it builds on (checked on `main` at `4ae639e`)
 
