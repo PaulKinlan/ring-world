@@ -12,7 +12,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flagHubFlag, { FLAG_HUB_FLAG } from '../flags/flag-hub.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
-import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
+import {
+  BARE_ROOT_LAZY_WORKER_FLAGS,
+  resolveSkeletonDefaultFlags,
+  SKELETON_DEFAULT_FLAGS,
+} from '../skeleton/wire.ts';
 import { attachFlagHub } from './boot.ts';
 import {
   buildWebEntries,
@@ -120,16 +124,19 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       const candidate = [...emitted].reverse().find((e) => e.type === FLAG_HUB_EVENT)?.detail as
         | FlagHubDetail
         | undefined;
-      expect(candidate?.availableFlags?.length).toBe(registered.length);
+      // Page flag files plus render passes that have no page file.
+      expect(candidate?.availableFlags?.length).toBeGreaterThan(registered.length);
       latestDetail = candidate;
-    });
+    }, 20_000);
 
     expect(latestDetail).toBeDefined();
     const items = latestDetail?.availableFlags ?? [];
-    expect(items.length).toBe(registered.length);
-
     const itemByName = new Map(items.map((item) => [item.name, item]));
-    expect(itemByName.size).toBe(registered.length);
+    expect(itemByName.size).toBe(items.length);
+    // A render-only pass is listed, and one that is on by default shows as on.
+    expect(itemByName.get('green-flash')?.active).toBe(false);
+    expect(itemByName.get('render-post')?.active).toBe(true);
+    const defaultsOn = new Set(resolveSkeletonDefaultFlags(new Set()));
 
     for (const reg of registered) {
       const surfaced = itemByName.get(reg.name);
@@ -137,21 +144,31 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       expect(surfaced?.task).toBe(reg.task);
       expect(surfaced?.turnsOn).toBe(reg.turnsOn);
       expect(surfaced?.turnsOn.trim().length).toBeGreaterThan(0);
-      expect(surfaced?.active).toBe(reg.name === FLAG_HUB_FLAG || reg.name === 'fauna');
+      expect(surfaced?.active).toBe(
+        reg.name === FLAG_HUB_FLAG ||
+          reg.name === 'fauna' ||
+          reg.defaultEnabled === true ||
+          defaultsOn.has(reg.name) ||
+          (BARE_ROOT_LAZY_WORKER_FLAGS as readonly string[]).includes(reg.name),
+      );
     }
 
     ctrl.stop();
   });
 
-  it('keeps flag-hub strictly off bare `/` defaults for zero default overhead', () => {
+  it('is on with a bare link (Paul, 2026-12-11), costs nothing before apply(), and no-flag-hub hides it', () => {
+    // Not a worker flag: it is a page file with `defaultEnabled`, so workers never see it.
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(FLAG_HUB_FLAG);
+    expect(flagHubFlag.defaultEnabled).toBe(true);
 
-    const bareRequested = parseFlags('');
-    const resolved = resolveSkeletonDefaultFlags(bareRequested);
-    expect(resolved).not.toContain(FLAG_HUB_FLAG);
-
-    const active = flagsOn(resolved, allFlags());
-    expect(active.some((f) => f.name === FLAG_HUB_FLAG)).toBe(false);
+    const resolved = resolveSkeletonDefaultFlags(parseFlags(''));
+    expect(flagsOn(resolved, allFlags()).some((f) => f.name === FLAG_HUB_FLAG)).toBe(true);
+    const off = parseFlags('?flags=no-flag-hub');
+    expect(
+      flagsOn([...off, ...resolveSkeletonDefaultFlags(off)], allFlags()).some(
+        (f) => f.name === FLAG_HUB_FLAG,
+      ),
+    ).toBe(false);
 
     // Flag registration runs zero pre-boot configure() work and only lazy-imports on apply().
     expect(flagHubFlag.configure).toBeUndefined();

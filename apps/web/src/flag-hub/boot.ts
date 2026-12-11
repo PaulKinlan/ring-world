@@ -3,6 +3,13 @@ import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { allFlags } from '../skeleton/flags.ts';
+import {
+  isFlagDisabled,
+  resolveBareRootWorkerFlags,
+  resolveSkeletonDefaultFlags,
+} from '../skeleton/wire.ts';
+import { effectiveFlags, type FlagDefaults, isOptOutToken, linkTokensFor } from './effective.ts';
 import {
   buildWebEntries,
   WEB_FLAG_HUB_CONTROLS,
@@ -31,7 +38,11 @@ export interface FlagHubController {
   readonly open: boolean;
   setOpen(open: boolean): void;
   refresh(): FlagHubDetail;
-  applyFlags(flags: readonly string[], keepHub?: boolean): string;
+  applyFlags(
+    flags: readonly string[],
+    keepHub?: boolean,
+    source?: FlagHubApplyDetail['source'],
+  ): string;
   getActiveFlagsUrl(): string;
   stop(): void;
 }
@@ -45,9 +56,15 @@ export interface AttachFlagHubOptions {
   readonly controls?: FlagHubDetail['controls'];
   readonly copyText?: (text: string) => boolean | Promise<boolean>;
   readonly navigate?: (url: string) => void;
+  /**
+   * How the page decides its defaults. Given (or loaded from the skeleton when
+   * `availableFlags` is not given), chips show what is really on and the link holds only
+   * the differences from the defaults (`effective.ts`).
+   */
+  readonly defaults?: FlagDefaults;
 }
 
-export const MAX_FLAG_HUB_CATALOG_ENTRIES = 256;
+export const MAX_FLAG_HUB_CATALOG_ENTRIES = 512;
 
 function stripControlChars(raw: string): string {
   let out = '';
@@ -280,6 +297,15 @@ function sanitizeCatalog(
   return out;
 }
 
+function safeResolve(defaults: FlagDefaults, requested: ReadonlySet<string>): readonly string[] {
+  try {
+    const out = defaults.resolve(requested);
+    return Array.isArray(out) ? out : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Attaches the `?flags=flag-hub` runtime bridge cleanly to `app`. */
 export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHubController {
   const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
@@ -328,38 +354,72 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
     }
   }
 
+  let defaults: FlagDefaults | undefined = safeOpts.defaults;
+  /** What a bare link switches on; the link only ever names differences from this. */
+  let baseline: readonly string[] = defaults ? safeResolve(defaults, new Set()) : [];
+
   if (safeOpts.availableFlags === undefined) {
-    void import('../skeleton/flags.ts').then(
-      ({ allFlags }) => {
+    // The page's own flag files and defaults are already in the main bundle, so the true
+    // on/off state is known before the panel can be opened.
+    try {
+      const loaded = allFlags();
+      catalog = loaded.map((f) => ({ name: f.name, task: f.task, turnsOn: f.turnsOn }));
+      if (!defaults) {
+        const defaultFiles = loaded.filter((f) => f.defaultEnabled === true);
+        defaults = {
+          resolve(requested) {
+            const out = new Set(resolveSkeletonDefaultFlags(requested));
+            for (const f of defaultFiles) {
+              if (!isFlagDisabled(requested, f.name)) out.add(f.name);
+            }
+            for (const f of resolveBareRootWorkerFlags(requested)) out.add(f);
+            return [...out];
+          },
+        };
+        baseline = safeResolve(defaults, new Set());
+      }
+    } catch {
+      // Catalog load failure safely leaves empty list fallback.
+    }
+    // Render passes with no page file are flags too. Their names come from the render
+    // package's static table (no pass or shader is loaded), fetched lazily.
+    void import('@arcward/render').then(
+      ({ PASS_METADATA }) => {
         if (stopped) return;
-        try {
-          const loaded = allFlags();
-          if (Array.isArray(loaded)) {
-            catalog = loaded.map((f) => ({ name: f.name, task: f.task, turnsOn: f.turnsOn }));
-          }
-          refresh();
-        } catch {
-          // Catalog load failure safely leaves empty list fallback.
+        const seen = new Set(catalog.map((f) => f.name));
+        const extra: FlagCatalogEntry[] = [];
+        for (const id of Object.keys(PASS_METADATA).sort()) {
+          const name = PASS_METADATA[id]?.flag;
+          if (typeof name !== 'string' || seen.has(name)) continue;
+          seen.add(name);
+          extra.push({ name, task: 'render', turnsOn: `Render pass ${id}` });
         }
+        if (extra.length === 0) return;
+        catalog = [...catalog, ...extra];
+        refresh();
       },
       () => {
-        // Catalog load failure safely leaves empty list fallback.
+        // The page flags are still listed.
       },
     );
   }
 
   function currentActiveFlags(): string[] {
-    let fromSearch: string[] = [];
+    let requested: ReadonlySet<string> = new Set();
     const search = win?.location?.search;
     if (typeof search === 'string' && search.length > 0) {
       try {
-        fromSearch = Array.from(parseFlags(search));
+        requested = parseFlags(search);
       } catch {
-        fromSearch = [];
+        requested = new Set();
       }
     }
     const fromApp = app && Array.isArray(app.flags) ? app.flags : [];
-    return sanitizeFlagList([...fromSearch, ...fromApp]);
+    if (defaults) {
+      const all = new Set<string>([...requested, ...fromApp.filter(isOptOutToken)]);
+      return sanitizeFlagList(effectiveFlags(all, defaults, fromApp));
+    }
+    return sanitizeFlagList([...requested, ...fromApp]);
   }
 
   function buildDetail(): FlagHubDetail {
@@ -407,9 +467,16 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
     return detail;
   }
 
-  function applyFlags(rawFlags: readonly string[], keepHub = true): string {
+  function applyFlags(
+    rawFlags: readonly string[],
+    keepHub = true,
+    source: FlagHubApplyDetail['source'] = 'apply',
+  ): string {
     const sanitized = sanitizeFlagList(rawFlags);
-    const next = keepHub ? [...sanitized, FLAG_HUB_FLAG] : sanitized;
+    const wanted = keepHub ? [...sanitized, FLAG_HUB_FLAG] : sanitized;
+    // With the defaults known, the link names only what differs from them. A single toggle
+    // may switch a default off (`no-<flag>`); presets and resets leave every default on.
+    const next = defaults ? linkTokensFor(wanted, baseline, source === 'toggle') : wanted;
     const url = buildFlagHubUrl(
       app,
       next,
@@ -461,7 +528,8 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
       Object.hasOwn(detail, 'keepHub') && typeof detail.keepHub === 'boolean'
         ? detail.keepHub
         : true;
-    applyFlags(detail.flags, keepHub);
+    const source = Object.hasOwn(detail, 'source') ? detail.source : 'apply';
+    applyFlags(detail.flags, keepHub, source === 'toggle' ? 'toggle' : 'apply');
   };
 
   const onKeyDown = (ev: KeyboardEvent): void => {

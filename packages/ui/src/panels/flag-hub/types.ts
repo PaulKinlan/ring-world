@@ -925,7 +925,7 @@ export const FLAG_HUB_WORKBENCHES: readonly FlagHubWorkbench[] = [
 ];
 
 /** Hard upper bound on list entries accepted per flag-hub snapshot payload. */
-export const MAX_FLAG_HUB_ITEMS = 256;
+export const MAX_FLAG_HUB_ITEMS = 512;
 
 /** Hard upper bound on sanitized single-line text fields in flag-hub payloads. */
 export const MAX_FLAG_HUB_TEXT_LEN = 200;
