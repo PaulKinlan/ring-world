@@ -44,6 +44,16 @@ errors, events and reports are also printed as one JSON line each in the output.
 See `@arcward/core` `budgets.ts` and plan sections 7 to 13. Record measurements in your
 log file.
 
+## Write-route rate limiting (threat model S2, #4862)
+
+Every public write route (`/_/obs`, `/_/reports`, `/_/w/:ringKey/ops`, `/_/w/:ringKey/edits`,
+`/_/w/:ringKey/echo-stones*`) and every remote MCP write tool (`place_cairn`, `place_echo_stone`,
+`submit_shared_edit`) must consult both a per-identity and a per-IP limit, combining an
+in-memory first filter with the Workers Rate Limiting bindings in `wrangler.jsonc`
+(`RL_WORLD_WRITE_{ID,IP}`, `RL_TELEMETRY_{ID,IP}`, `RL_MCP_READ_{ID,IP}`, kept identical across
+top-level production and `previews`). Keep `src/lib/rate-limit-coverage.test.ts` updated for any
+new write route.
+
 ## Do not touch
 
 Files outside this folder, except through the task that owns them. Root files and the

@@ -12,12 +12,25 @@ import {
 import { compactOversizedLoafEvent } from '../lib/crash-loaf.ts';
 import { fingerprint } from '../lib/fingerprint.ts';
 import { scrubAddress, scrubFreeText, scrubJsonValue, shortHash } from '../lib/privacy.ts';
-import { RateLimiter } from '../lib/rate-limit.ts';
+import {
+  checkDualRateLimit,
+  clientIpRateKey,
+  RateLimiter,
+  tokenBucketQuota,
+} from '../lib/rate-limit.ts';
 import { checkBatch, MAX_ANALYTICS_RECORDS } from '../lib/validate.ts';
 import { createAssetsMapStore, resolveStack, type SourceMapStore } from '../sourcemaps/index.ts';
 
 /** The hub flushes every 10 s plus a beacon on pagehide: 20 at once, then one per 5 s. */
 const limiter = new RateLimiter(20, 0.2);
+/** Per-IP cheap filter stopping rotated-session floods from one address across isolates. */
+const ipLimiter = new RateLimiter(120, 2);
+
+export interface ObsHandlerOptions {
+  readonly idLimiter?: RateLimiter;
+  readonly ipLimiter?: RateLimiter;
+  readonly now?: () => number;
+}
 
 const MAX_MESSAGE = 1024;
 const MAX_STACK = 8192;
@@ -290,7 +303,11 @@ export function devLog(rows: Row[]): void {
   }
 }
 
-export async function handleObs(request: Request, env: Env): Promise<Response> {
+export async function handleObs(
+  request: Request,
+  env: Env,
+  opts: ObsHandlerOptions = {},
+): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
   if (hasOptedOut(request)) return noContent();
   const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
@@ -313,8 +330,16 @@ export async function handleObs(request: Request, env: Env): Promise<Response> {
   const check = checkBatch(data);
   if (!check.ok) return json({ error: check.error }, 400);
   const batch = check.value;
-  const now = Date.now();
-  if (!limiter.take(batch.ctx.session.trim(), now)) return json({ error: 'rate limited' }, 429);
+  const now = (opts.now ?? Date.now)();
+  const sessionKey = batch.ctx.session.trim();
+  const ipKey = clientIpRateKey(request);
+  const rl = await checkDualRateLimit({
+    identityMemory: tokenBucketQuota(opts.idLimiter ?? limiter, sessionKey, now),
+    ipMemory: tokenBucketQuota(opts.ipLimiter ?? ipLimiter, ipKey, now),
+    identityBinding: { binding: env.RL_TELEMETRY_ID, key: `obs:id:${sessionKey}` },
+    ipBinding: { binding: env.RL_TELEMETRY_IP, key: `obs:ip:${ipKey}` },
+  });
+  if (!rl.allowed) return json({ error: 'rate limited' }, 429);
 
   const hasStackError = batch.records.some((r) => r.k === 'error' && r.stack !== undefined);
   const reqOrigin = parseRequestUrl(request)?.origin;

@@ -18,7 +18,7 @@ import {
   scoutCandidates,
 } from '@arcward/sim';
 import type { Env } from '../env.ts';
-import { RateLimiter } from '../lib/rate-limit.ts';
+import { checkDualRateLimit, RateLimiter, tokenBucketQuota } from '../lib/rate-limit.ts';
 import {
   checkWorldOpInput,
   isWorldOpKind,
@@ -581,17 +581,22 @@ export type McpToolExecutionOutcome =
 
 export interface McpExecutionOptions {
   readonly readLimiter?: RateLimiter;
+  readonly readIpLimiter?: RateLimiter;
   readonly writeLimiter?: RateLimiter;
   /** Per-IP bucket for write tools, checked in `handler.ts` before the tool runs. */
   readonly writeIpLimiter?: RateLimiter;
   readonly sharedEditLimiter?: HourlyEditRateLimiter;
   readonly protectedZones?: readonly ProtectedZoneAnchor[];
+  readonly clientIpKey?: string;
+  readonly skipHandlerIpLimit?: boolean;
   readonly onAgentPose?: (event: McpAgentPresenceEvent) => void | Promise<void>;
   readonly now?: () => number;
 }
 
 const defaultReadLimiter = new RateLimiter(6, 2);
+const defaultReadIpLimiter = new RateLimiter(60, 10);
 const defaultWriteLimiter = new RateLimiter(4, 0.1);
+const defaultWriteIpLimiter = new RateLimiter(8, 0.05);
 const defaultSharedEditLimiter = new HourlyEditRateLimiter();
 const DEFAULT_SPAWN_PROTECTED_ZONES: readonly ProtectedZoneAnchor[] = Object.freeze([
   Object.freeze({
@@ -969,12 +974,39 @@ export async function executeMcpTool(
   const limiter = isWrite
     ? (opts.writeLimiter ?? defaultWriteLimiter)
     : (opts.readLimiter ?? defaultReadLimiter);
-  if (!limiter.take(`${identity.authorId}:${isWrite ? 'w' : 'r'}`, nowMs)) {
+  const ipKey = opts.clientIpKey ?? 'ip:anonymous';
+  const ipLim = opts.skipHandlerIpLimit
+    ? null
+    : isWrite
+      ? (opts.writeIpLimiter ?? (env.ENV === 'dev' ? null : defaultWriteIpLimiter))
+      : (opts.readIpLimiter ?? (env.ENV === 'dev' ? null : defaultReadIpLimiter));
+  const rl = await checkDualRateLimit({
+    identityMemory: tokenBucketQuota(limiter, `${identity.authorId}:${isWrite ? 'w' : 'r'}`, nowMs),
+    ...(ipLim
+      ? { ipMemory: tokenBucketQuota(ipLim, `${ipKey}:mcp-${isWrite ? 'w' : 'r'}`, nowMs) }
+      : {}),
+    identityBinding: {
+      binding: isWrite ? env.RL_WORLD_WRITE_ID : env.RL_MCP_READ_ID,
+      key: `mcp-${isWrite ? 'w' : 'r'}:id:${identity.authorId}`,
+    },
+    ...(opts.skipHandlerIpLimit
+      ? {}
+      : {
+          ipBinding: {
+            binding: isWrite ? env.RL_WORLD_WRITE_IP : env.RL_MCP_READ_IP,
+            key: `mcp-${isWrite ? 'w' : 'r'}:ip:${ipKey}`,
+          },
+        }),
+  });
+  if (!rl.allowed) {
     return {
       ok: false,
       error: {
         kind: 'rate_limited',
-        message: `rate limit exceeded for ${identity.authorId}`,
+        message:
+          rl.scope === 'ip'
+            ? `${isWrite ? 'write' : 'read'} rate limit exceeded for this address`
+            : `rate limit exceeded for ${identity.authorId}`,
       },
     };
   }

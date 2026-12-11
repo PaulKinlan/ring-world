@@ -3,7 +3,7 @@
 // automatic global hiding at >= 3 distinct reports (`apps/collector/src/echo-stones/store.ts`, Refs #193).
 import type { RingPos } from '@arcward/core';
 import type { R2Bucket } from '../env.ts';
-import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
+import { checkDualRateLimit, HourlyQuotaLimiter, hourlyQuota } from '../lib/rate-limit.ts';
 import type { WorldAuthorKind } from '../routes/world-validate.ts';
 import {
   checkEchoProtectedZones,
@@ -96,6 +96,8 @@ export interface PlaceEchoStoneOptions {
   readonly protectedZones?: readonly ProtectedZoneAnchor[];
   readonly limiter?: HourlyEchoRateLimiter;
   readonly ipLimiter?: HourlyEchoRateLimiter;
+  readonly identityBinding?: RateLimit;
+  readonly ipBinding?: RateLimit;
   readonly ipKey?: string;
   readonly now?: () => number;
 }
@@ -126,6 +128,15 @@ export interface QueryRegionEchoStonesResult {
   readonly stones: readonly EchoStoneRecord[];
 }
 
+export interface ReportEchoStoneOptions {
+  readonly limiter?: HourlyEchoRateLimiter;
+  readonly ipLimiter?: HourlyEchoRateLimiter;
+  readonly identityBinding?: RateLimit;
+  readonly ipBinding?: RateLimit;
+  readonly ipKey?: string;
+  readonly now?: () => number;
+}
+
 export type ReportEchoStoneResult =
   | {
       readonly ok: true;
@@ -137,8 +148,8 @@ export type ReportEchoStoneResult =
     }
   | {
       readonly ok: false;
-      readonly status: 400 | 404;
-      readonly code: 'invalid_input' | 'not_found';
+      readonly status: 400 | 404 | 429;
+      readonly code: 'invalid_input' | 'not_found' | 'rate_limited';
       readonly error: string;
     };
 
@@ -466,32 +477,46 @@ export async function placeEchoStone(
   }
 
   const nowMs = Math.floor((opts.now ?? Date.now)());
-  if (
-    opts.ipLimiter &&
-    opts.ipKey &&
-    opts.ipLimiter.remaining(opts.ipKey, input.authorKind, nowMs) < 1
-  ) {
+  const rl = await checkDualRateLimit({
+    ...(opts.limiter
+      ? { identityMemory: hourlyQuota(opts.limiter, input.authorId, input.authorKind, nowMs) }
+      : {}),
+    ...(opts.ipLimiter && opts.ipKey
+      ? { ipMemory: hourlyQuota(opts.ipLimiter, opts.ipKey, input.authorKind, nowMs) }
+      : {}),
+    ...(opts.identityBinding
+      ? {
+          identityBinding: {
+            binding: opts.identityBinding,
+            key: `echo:id:${input.authorKind}:${input.authorId}`,
+          },
+        }
+      : {}),
+    ...(opts.ipBinding
+      ? {
+          ipBinding: {
+            binding: opts.ipBinding,
+            key: `echo:ip:${opts.ipKey ?? 'ip:anonymous'}`,
+          },
+        }
+      : {}),
+  });
+  if (!rl.allowed) {
+    if (rl.scope === 'ip') {
+      const limitLabel = opts.ipLimiter ? ` (${opts.ipLimiter.limitFor(input.authorKind)}/hr)` : '';
+      return {
+        ok: false,
+        status: 429,
+        code: 'rate_limited',
+        error: `hourly IP echo-stone limit${limitLabel} exceeded`,
+      };
+    }
+    const limitLabel = opts.limiter ? ` (${opts.limiter.limitFor(input.authorKind)}/hr)` : '';
     return {
       ok: false,
       status: 429,
       code: 'rate_limited',
-      error: `hourly IP echo-stone limit (${opts.ipLimiter.limitFor(input.authorKind)}/hr) exceeded`,
-    };
-  }
-  if (opts.limiter && !opts.limiter.allow(input.authorId, input.authorKind, nowMs)) {
-    return {
-      ok: false,
-      status: 429,
-      code: 'rate_limited',
-      error: `hourly echo-stone limit (${opts.limiter.limitFor(input.authorKind)}/hr) exceeded`,
-    };
-  }
-  if (opts.ipLimiter && opts.ipKey && !opts.ipLimiter.allow(opts.ipKey, input.authorKind, nowMs)) {
-    return {
-      ok: false,
-      status: 429,
-      code: 'rate_limited',
-      error: `hourly IP echo-stone limit (${opts.ipLimiter.limitFor(input.authorKind)}/hr) exceeded`,
+      error: `hourly echo-stone limit${limitLabel} exceeded`,
     };
   }
 
@@ -616,7 +641,7 @@ export async function reportEchoStone(
   rawRingKey: string,
   rawObjectId: string,
   rawBody: unknown,
-  opts: { readonly now?: () => number } = {},
+  opts: ReportEchoStoneOptions = {},
 ): Promise<ReportEchoStoneResult> {
   const ringKey = parseRingKey(rawRingKey);
   if (!ringKey) {
@@ -640,6 +665,49 @@ export async function reportEchoStone(
   }
 
   const nowMs = Math.floor((opts.now ?? Date.now)());
+  const reporterKind: WorldAuthorKind = checked.value.reporterId
+    .trim()
+    .toLowerCase()
+    .startsWith('agent:')
+    ? 'agent'
+    : 'human';
+  const rl = await checkDualRateLimit({
+    ...(opts.limiter
+      ? {
+          identityMemory: hourlyQuota(opts.limiter, checked.value.reporterId, reporterKind, nowMs),
+        }
+      : {}),
+    ...(opts.ipLimiter && opts.ipKey
+      ? { ipMemory: hourlyQuota(opts.ipLimiter, opts.ipKey, reporterKind, nowMs) }
+      : {}),
+    ...(opts.identityBinding
+      ? {
+          identityBinding: {
+            binding: opts.identityBinding,
+            key: `echo-report:id:${checked.value.reporterId}`,
+          },
+        }
+      : {}),
+    ...(opts.ipBinding
+      ? {
+          ipBinding: {
+            binding: opts.ipBinding,
+            key: `echo-report:ip:${opts.ipKey ?? 'ip:anonymous'}`,
+          },
+        }
+      : {}),
+  });
+  if (!rl.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'rate_limited',
+      error:
+        rl.scope === 'ip'
+          ? 'hourly IP echo-stone report limit exceeded'
+          : 'hourly echo-stone report limit exceeded',
+    };
+  }
   const insertRes = await db
     .prepare(
       `INSERT OR IGNORE INTO echo_stone_reports

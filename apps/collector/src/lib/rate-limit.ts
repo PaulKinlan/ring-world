@@ -2,6 +2,14 @@ import { stripControlChars } from './privacy.ts';
 
 const ONE_HOUR_MS = 3_600_000;
 const MAX_CLIENT_IP_LEN = 64;
+const MAX_RATE_LIMIT_KEY_LEN = 128;
+
+/** Sanitizes and bounds a rate-limit key so control characters or oversized inputs never reach bindings. */
+export function sanitizeRateLimitKey(raw: string, fallback = 'anonymous'): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = stripControlChars(raw).trim().slice(0, MAX_RATE_LIMIT_KEY_LEN);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
 
 /**
  * Extracts the Cloudflare-verified client IP from `CF-Connecting-IP`. Caller-controlled
@@ -31,9 +39,9 @@ function evictOldestLru<V>(map: Map<string, V>, maxKeys: number): void {
 }
 
 /**
- * A per-session token bucket. It lives in the isolate's memory, so on Cloudflare it
- * limits each session per isolate, which is enough to stop a runaway client loop;
- * a global limit would need the Rate Limiting binding or a Durable Object.
+ * A per-session token bucket in isolate memory. Used as a fast synchronous first filter
+ * in front of the shared Workers Rate Limiting bindings (`wrangler.jsonc` `ratelimits`)
+ * so saturated keys are rejected locally before crossing isolates (threat model 40, rule S2).
  */
 export class RateLimiter {
   readonly #buckets = new Map<string, { tokens: number; at: number }>();
@@ -160,4 +168,112 @@ export class HourlyQuotaLimiter {
     }
     evictOldestLru(this.#buckets, this.#maxKeys);
   }
+}
+
+export interface DualQuotaBucket {
+  canTake(): boolean;
+  take(): boolean;
+}
+
+export interface DualRateLimitBinding {
+  readonly binding?: RateLimit;
+  readonly key: string;
+}
+
+export interface DualRateLimitOptions {
+  readonly identityMemory?: DualQuotaBucket;
+  readonly ipMemory?: DualQuotaBucket;
+  readonly identityBinding?: DualRateLimitBinding;
+  readonly ipBinding?: DualRateLimitBinding;
+}
+
+export interface DualRateLimitOutcome {
+  readonly allowed: boolean;
+  readonly source?: 'memory' | 'binding';
+  readonly scope?: 'identity' | 'ip';
+}
+
+/** Adapts an isolate-scoped `RateLimiter` to a non-mutating + mutating `DualQuotaBucket`. */
+export function tokenBucketQuota(
+  limiter: RateLimiter,
+  key: string,
+  nowMs: number,
+): DualQuotaBucket {
+  const safeKey = sanitizeRateLimitKey(key);
+  return {
+    canTake: () => limiter.hasToken(safeKey, nowMs),
+    take: () => limiter.take(safeKey, nowMs),
+  };
+}
+
+/** Adapts a sliding 1-hour `HourlyQuotaLimiter` to a non-mutating + mutating `DualQuotaBucket`. */
+export function hourlyQuota(
+  limiter: HourlyQuotaLimiter,
+  key: string,
+  kind: HourlyActorKind,
+  nowMs: number,
+): DualQuotaBucket {
+  const safeKey = sanitizeRateLimitKey(key);
+  return {
+    canTake: () => limiter.remaining(safeKey, kind, nowMs) >= 1,
+    take: () => limiter.allow(safeKey, kind, nowMs),
+  };
+}
+
+async function limitBinding(entry: DualRateLimitBinding | undefined): Promise<boolean> {
+  const binding = entry?.binding;
+  if (!binding || typeof binding.limit !== 'function') return true;
+  const key = sanitizeRateLimitKey(entry.key);
+  try {
+    const outcome = await binding.limit({ key });
+    return Boolean(outcome?.success);
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        arcward: 'ratelimit-binding-error',
+        key,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    // Keep serving behind the already-checked in-memory filter on transient binding failures.
+    return true;
+  }
+}
+
+/**
+ * Enforces both per-identity and per-IP rate limits across two layers:
+ * 1. Cheap synchronous isolate-memory filter (`ipMemory` pre-check so rotated-ID floods never
+ *    consume identity quota, followed by `identityMemory` and `ipMemory` consumption).
+ * 2. Distributed Workers Rate Limiting bindings (`identityBinding` and `ipBinding`), both
+ *    always consulted when bound in `env`.
+ */
+export async function checkDualRateLimit(
+  opts: DualRateLimitOptions,
+): Promise<DualRateLimitOutcome> {
+  if (opts.ipMemory && !opts.ipMemory.canTake()) {
+    return { allowed: false, source: 'memory', scope: 'ip' };
+  }
+  if (opts.identityMemory && !opts.identityMemory.take()) {
+    return { allowed: false, source: 'memory', scope: 'identity' };
+  }
+  if (opts.ipMemory && !opts.ipMemory.take()) {
+    return { allowed: false, source: 'memory', scope: 'ip' };
+  }
+
+  const hasIdBinding = Boolean(opts.identityBinding?.binding);
+  const hasIpBinding = Boolean(opts.ipBinding?.binding);
+  if (hasIdBinding || hasIpBinding) {
+    const [idAllowed, ipAllowed] = await Promise.all([
+      limitBinding(opts.identityBinding),
+      limitBinding(opts.ipBinding),
+    ]);
+    if (!ipAllowed) {
+      return { allowed: false, source: 'binding', scope: 'ip' };
+    }
+    if (!idAllowed) {
+      return { allowed: false, source: 'binding', scope: 'identity' };
+    }
+  }
+
+  return { allowed: true };
 }

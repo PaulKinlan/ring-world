@@ -402,7 +402,7 @@ describe('HTTP routes: /_/w/:ringKey/echo-stones/* (#193)', () => {
             body: makeOgg(32, 30 + i),
           }),
           env,
-          { audioLimiter: ipAudioLimiter },
+          { audioIpLimiter: ipAudioLimiter },
         );
         expect(audioIpRes.status).toBe(i <= 2 ? 201 : 429);
       }

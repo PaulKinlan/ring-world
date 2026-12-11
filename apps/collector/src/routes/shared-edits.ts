@@ -157,6 +157,8 @@ async function handleEditsPost(
       protectedZones,
       limiter,
       ipLimiter,
+      identityBinding: env.RL_WORLD_WRITE_ID,
+      ipBinding: env.RL_WORLD_WRITE_IP,
       ipKey: clientIpRateKey(request),
       ...(opts.compactionThreshold !== undefined
         ? { compactionThreshold: opts.compactionThreshold }
