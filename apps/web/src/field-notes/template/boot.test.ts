@@ -3,7 +3,7 @@
 import type { RingSpec } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, ringContext } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { wrapNote } from './band.ts';
 import { createFieldNotes, type FieldNotesDeps } from './boot.ts';
 import { type FieldNoteView, loadFieldNoteRecords, noteForPhoto } from './model.ts';
@@ -170,6 +170,49 @@ describe('field notes on the page', () => {
     expect(controller.photoTaken()).toBe(false);
     expect(await controller.copy()).toBe(false);
     expect(state.renders.length).toBe(renders);
+  });
+
+  it('shows deviceAuthored badge note when phraseModelNote succeeds, falls back on undefined, and aborts on view/stop changes', async () => {
+    const templateFirst = harness({
+      phraseModelNote: async () => 'Model phrased note.',
+    });
+    templateFirst.controller.setPhotoMode(true);
+    expect(templateFirst.controller.view.deviceAuthored).toBe(false);
+    await vi.waitFor(() => {
+      expect(templateFirst.controller.view.note).toBe('Model phrased note.');
+    });
+    expect(templateFirst.controller.view.deviceAuthored).toBe(true);
+
+    const phraseFallbackSpy = vi.fn(async () => undefined);
+    const fallback = harness({
+      phraseModelNote: phraseFallbackSpy,
+    });
+    fallback.controller.setPhotoMode(true);
+    await vi.waitFor(() => {
+      expect(phraseFallbackSpy).toHaveBeenCalledTimes(1);
+    });
+    await Promise.resolve();
+    fallback.controller.refresh();
+    fallback.controller.refresh();
+    fallback.controller.refresh();
+    expect(phraseFallbackSpy).toHaveBeenCalledTimes(1);
+    expect(fallback.controller.view.deviceAuthored).toBe(false);
+    expect(fallback.controller.view.note).toBe(
+      noteForPhoto(ctx, fallback.state.view as FieldNoteView).note,
+    );
+
+    let aborted = false;
+    const cancelCheck = harness({
+      phraseModelNote: async (_facts, { signal }) => {
+        signal.addEventListener('abort', () => {
+          aborted = true;
+        });
+        return undefined;
+      },
+    });
+    cancelCheck.controller.setPhotoMode(true);
+    cancelCheck.controller.stop();
+    expect(aborted).toBe(true);
   });
 });
 

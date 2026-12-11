@@ -47,6 +47,13 @@ class EchoStoneProcessor extends AudioWorkletProcessor {
         opts.initialTrigger.patina,
       );
     }
+    if (Array.isArray(opts.initialStrikes)) {
+      for (let i = 0; i < opts.initialStrikes.length; i++) {
+        const s = opts.initialStrikes[i];
+        if (!s || typeof s !== 'object') continue;
+        this.#voice.strike(s.timbre, s.hz, s.velocity, s.patina, s.seed, s.pan, s.noteId);
+      }
+    }
     if (this.port) {
       this.port.onmessage = (ev: MessageEvent<EchoStoneWorkletIn>) => this.#onMessage(ev?.data);
     }
@@ -60,6 +67,15 @@ class EchoStoneProcessor extends AudioWorkletProcessor {
         break;
       case 'trigger':
         this.#voice.trigger(m.timbre, m.cadence, m.seed, m.patina);
+        break;
+      case 'strike':
+        if (m.strike && typeof m.strike === 'object') {
+          const s = m.strike;
+          this.#voice.strike(s.timbre, s.hz, s.velocity, s.patina, s.seed, s.pan, s.noteId);
+        }
+        break;
+      case 'releaseStrike':
+        this.#voice.releaseStrike(m.noteId);
         break;
       case 'fadeStop':
         this.#voice.stop();
