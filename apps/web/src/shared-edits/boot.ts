@@ -507,6 +507,8 @@ export interface AttachSharedEditsOptions {
   readonly pollIntervalMs?: number;
   readonly copyText?: (text: string) => Promise<void> | void;
   readonly mountHud?: boolean;
+  /** Open the Shared World Edits drawer immediately upon attach (used by lazy click / `Alt+Shift+X`). */
+  readonly startOpen?: boolean;
 }
 
 /**
@@ -1159,6 +1161,7 @@ export function attachSharedEdits(
   }
 
   client.start();
+  if (safeOpts.startOpen) setOpen(true);
 
   return {
     client,
