@@ -128,23 +128,23 @@ const DIG_CUTOUT_BUFFER_BYTES = DIG_CUTOUT_BUFFER_FLOATS * 4;
 const DIG_CUTOUT_OUTER_INSET_M = 0.05;
 /** Tolerance (m) for recognizing two edited chunks that share an interior seam (0 inset across shared seams). */
 const DIG_CUTOUT_SEAM_EPS_M = 0.05;
-/** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055, #1632). */
+/** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055, #1632, #4722). */
 const COARSE_MESH_MIN_LEVEL_LOW = 3;
-const COARSE_MESH_MIN_LEVEL_HIGH = 6;
+const COARSE_MESH_MIN_LEVEL_HIGH = 4;
 /** 2D horizontal distance threshold (m) matching fsPrepass 225 m normal/surface cutoff (+1 m pad). */
 const PREPASS_NEAR_RADIUS_M = 226;
 const PREPASS_NEAR_RADIUS_SQ = PREPASS_NEAR_RADIUS_M * PREPASS_NEAR_RADIUS_M;
 /**
- * 2D horizontal distance threshold (m) beyond which close fine textures (<=220 m),
- * triplanar blending (<=260 m), micro patch noise (<=145 m), and GTAO (<=240 m) fade to 0.
+ * 2D horizontal distance threshold (m) beyond which close fine textures (<=160 m),
+ * triplanar blending (<=160 m), micro patch noise (<=145 m), and GTAO (<=220 m) fade to 0.
  */
-const SURFACES_MID_MIN_RADIUS_M = 261;
+const SURFACES_MID_MIN_RADIUS_M = 226;
 const SURFACES_MID_MIN_RADIUS_SQ = SURFACES_MID_MIN_RADIUS_M * SURFACES_MID_MIN_RADIUS_M;
 /**
- * 2D horizontal distance threshold (m) beyond which fine (<=220 m), triplanar (<=260 m),
- * macro (<=520 m), and GTAO (<=240 m) surface/ambient effects have all faded to 0.
+ * 2D horizontal distance threshold (m) beyond which fine (<=160 m), triplanar (<=160 m),
+ * macro (<=360 m), and GTAO (<=220 m) surface/ambient effects have all faded to 0 (#4722).
  */
-const SURFACES_FAR_MIN_RADIUS_M = 530;
+const SURFACES_FAR_MIN_RADIUS_M = 370;
 const SURFACES_FAR_MIN_RADIUS_SQ = SURFACES_FAR_MIN_RADIUS_M * SURFACES_FAR_MIN_RADIUS_M;
 /** Aggregated bucket snow flag (either snow/ice texel or maxH above snowLine - 90 m). */
 const TILE_BAND_FLAG_SNOW = 1 << 6;
@@ -442,6 +442,8 @@ fn evaluateTerrainSurfaceFar(
       }
     }
 
+    var hasFarMassif = false;
+    var farMassifX = sm_f(0.5);
     if (d < 24000.0) {
       let geoVis = 1.0 - smoothstep(10000.0, 24000.0, d);
       if (geoVis > 0.005) {
@@ -452,16 +454,27 @@ fn evaluateTerrainSurfaceFar(
           detailPosM.y * 0.0078125 - detailPosM.z * 0.011,
         );
         if (d < 16000.0) {
-          let gMid = surfaceNoiseGradH(detailPosM.xy * 0.03125, 127);
+          let midGradFade = 1.0 - smoothstep(1600.0, 6000.0, d);
+          var gMidX = sm_f(0.0);
+          var gMidGrad = sm_v2(0.0, 0.0);
+          if (midGradFade > 0.001) {
+            let gMid = surfaceNoiseGradH(detailPosM.xy * 0.03125, 127);
+            gMidX = gMid.x;
+            gMidGrad = gMid.yz;
+          } else {
+            gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
+          }
           let gFar = surfaceNoiseGradH(farNoiseUv, 31);
           let gMassif = surfaceNoiseGradH(detailPosM.xy * 0.00390625, 15);
+          hasFarMassif = true;
+          farMassifX = gMassif.x;
           let tonalDelta =
-            (gMid.x - sm_f(0.5)) * sm_f(0.28) +
+            (gMidX - sm_f(0.5)) * sm_f(0.28) +
             (gFar.x - sm_f(0.5)) * sm_f(0.36) +
             (gMassif.x - sm_f(0.5)) * sm_f(0.26);
           albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
           let cragSlope =
-            (gMid.yz * sm_f(0.14 * (1.0 - smoothstep(1600.0, 6000.0, d))) +
+            (gMidGrad * sm_f(0.14 * midGradFade) +
               gFar.yz * sm_f(0.13) +
               gMassif.yz * sm_f(0.09)) *
             sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
@@ -473,6 +486,8 @@ fn evaluateTerrainSurfaceFar(
           let gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
           let gFarX = surfaceNoiseValH(farNoiseUv, 31);
           let gMassifX = surfaceNoiseValH(detailPosM.xy * 0.00390625, 15);
+          hasFarMassif = true;
+          farMassifX = gMassifX;
           let tonalDelta =
             (gMidX - sm_f(0.5)) * sm_f(0.28) +
             (gFarX - sm_f(0.5)) * sm_f(0.36) +
@@ -483,8 +498,44 @@ fn evaluateTerrainSurfaceFar(
     }
 
     // Talus/scree foothill transition & steep cliff geological strata/crevices (matching evaluateTerrainSurfaceGrad).
-    if (TER_HAS_GEOLOGY && slope > 0.30 && d < 4800.0) {
-      let talusRes = applyTalusScreeTransition(
+    if (TER_HAS_GEOLOGY && slope > 0.30 && d < 4800.0 && materialId != 0u && snowMask < 0.95) {
+      if (slope < 0.50 && d < 1200.0) {
+        let talusRes = applyTalusScreeTransition(
+          detailPosM,
+          macroN,
+          albedo,
+          roughness,
+          localN,
+          slope,
+          materialId,
+          snowMask,
+          d,
+        );
+        albedo = talusRes.albedo;
+        roughness = talusRes.roughness;
+        localN = talusRes.localNormal;
+      }
+      if (slope > 0.42) {
+        let cliffRes = applyCliffGeology(
+          detailPosM,
+          macroN,
+          albedo,
+          roughness,
+          localN,
+          slope,
+          materialId,
+          snowMask,
+          d,
+        );
+        albedo = cliffRes.albedo;
+        roughness = cliffRes.roughness;
+        localN = cliffRes.localNormal;
+      }
+    }
+
+    // Province-canopy-matched macro forest continuity (> 260 m, matching evaluateTerrainSurfaceGrad).
+    if (TER_HAS_CANOPY && materialId == 2u && d > 260.0 && d < 26000.0 && slope < 0.38 && snowMask < 0.95) {
+      let canopyRes = applyFarForestCanopyCore(
         detailPosM,
         macroN,
         albedo,
@@ -494,38 +545,13 @@ fn evaluateTerrainSurfaceFar(
         materialId,
         snowMask,
         d,
+        hasFarMassif,
+        farMassifX,
       );
-      let cliffRes = applyCliffGeology(
-        detailPosM,
-        macroN,
-        talusRes.albedo,
-        talusRes.roughness,
-        talusRes.localNormal,
-        slope,
-        materialId,
-        snowMask,
-        d,
-      );
-      albedo = cliffRes.albedo;
-      roughness = cliffRes.roughness;
-      localN = cliffRes.localNormal;
+      albedo = canopyRes.albedo;
+      roughness = canopyRes.roughness;
+      localN = canopyRes.localNormal;
     }
-
-    // Province-canopy-matched macro forest continuity (> 260 m, matching evaluateTerrainSurfaceGrad).
-    let canopyRes = applyFarForestCanopy(
-      detailPosM,
-      macroN,
-      albedo,
-      roughness,
-      localN,
-      slope,
-      materialId,
-      snowMask,
-      d,
-    );
-    albedo = canopyRes.albedo;
-    roughness = canopyRes.roughness;
-    localN = canopyRes.localNormal;
   }
 
   if (TER_HAS_SNOW && snowMask > 0.005) {
@@ -2029,27 +2055,15 @@ export class TerrainPass implements RenderPass {
         (this.#bucketMetaFlags[BUCKET_PRE_NEAR_STEEP] ?? 0);
       const preWater = (preFlags & TILE_LAYER_FLAG_WATER) !== 0;
       const preVertSup = this.#suppressFlatWaterBeforeM > 0 && preWater;
-      let prepassKey: number;
-      if (!this.#surfacesEnabled) {
-        prepassKey =
-          (hasCutout ? 2 : 0) |
-          (preWater ? 32 : 0) |
-          (preVertSup ? 64 : 0) |
-          (hasDigCutout ? 128 : 0);
-      } else {
-        const hasSnow = (preFlags & TILE_BAND_FLAG_SNOW) !== 0;
-        const hasWet = (preFlags & TILE_LAYER_FLAG_WET) !== 0;
-        const max2 = this.#quality === 'low';
-        prepassKey =
-          1 |
-          (hasCutout ? 2 : 0) |
-          (hasSnow ? 4 : 0) |
-          (hasWet ? 8 : 0) |
-          (max2 ? 16 : 0) |
-          (preWater ? 32 : 0) |
-          (preVertSup ? 64 : 0) |
-          (hasDigCutout ? 128 : 0);
-      }
+      // Prepass normals serve only half-res 1.5-4 m GTAO and < 45 m contact-shadow bias (SSR skips
+      // terrain via flagByte <= 2/255, and TerrainPass.fs computes its own full-res surface normals).
+      // Keeping TER_SURFACES_ACTIVE=0 in prepass skips materialTex, 2-3x surfaceNormalTex fetches,
+      // and dpdx/dpdy(detailCoord) in fsPrepass (-0.35..-0.46 ms on Retina, #4722).
+      const prepassKey =
+        (hasCutout ? 2 : 0) |
+        (preWater ? 32 : 0) |
+        (preVertSup ? 64 : 0) |
+        (hasDigCutout ? 128 : 0);
       const activePrepass = this.#resolveSpecializedPipeline(
         this.#specPrepass,
         this.#specPrepassPending,
@@ -2154,7 +2168,8 @@ export class TerrainPass implements RenderPass {
     const prov = this.#surfaces?.province;
     const hasStrata = prov ? prov.strataStepM > 0 && prov.strataStrength > 0 : true;
     const hasCanopy = prov ? (prov.canopyStrength ?? 0) > 0.001 : true;
-    const max2 = this.#quality === 'low';
+    // Lean 2-slot sampler across terrain color buckets halves VGPR pressure on Apple Metal 3 (#4722).
+    const max2 = true;
 
     let activePipeline: GPURenderPipeline;
     let useBucketPipes = false;
