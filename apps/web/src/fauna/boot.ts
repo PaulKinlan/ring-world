@@ -28,7 +28,11 @@ import {
 } from '@arcward/sim';
 import type { FaunaCatalog, RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
-import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import {
+  AUDIO_CAPTIONS_CUE_EVENT,
+  subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
+} from '../audio/a11y-bridge.ts';
 import { unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
@@ -300,12 +304,24 @@ export function attachFaunaExperience(
     onCue: emitCue,
   });
 
+  const applyFaunaAudioGain = () => {
+    if (stopped) return;
+    const prefs = a11ySub.get();
+    const gain = muteSub.get() ? 0 : prefs.ambienceGain;
+    audioInput.faunaGain = gain;
+    audioInput.mono = prefs.monoAudio;
+    audio.update({ faunaGain: gain, mono: prefs.monoAudio }, safeNowMs());
+  };
+
   const a11ySub = subscribeAudioA11yPreferences(
-    (prefs) => {
-      if (stopped) return;
-      audioInput.faunaGain = prefs.ambienceGain;
-      audioInput.mono = prefs.monoAudio;
-      audio.update({ faunaGain: prefs.ambienceGain, mono: prefs.monoAudio }, safeNowMs());
+    () => {
+      applyFaunaAudioGain();
+    },
+    { doc: doc ?? null },
+  );
+  const muteSub = subscribeAudioMutePreference(
+    () => {
+      applyFaunaAudioGain();
     },
     { doc: doc ?? null },
   );
@@ -329,7 +345,7 @@ export function attachFaunaExperience(
     airDensity: 1,
     airThicknessM: AIR_THICKNESS_FALLBACK_M,
     heightM: 0,
-    faunaGain: initialA11y.ambienceGain,
+    faunaGain: muteSub.get() ? 0 : initialA11y.ambienceGain,
     mono: initialA11y.monoAudio,
   };
 
@@ -771,6 +787,7 @@ export function attachFaunaExperience(
         });
       }
       safeCall(() => a11ySub.stop());
+      safeCall(() => muteSub.stop());
       safeCall(removeUnlockListeners);
       safeCall(() =>
         win?.removeEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent, passiveOpts),
