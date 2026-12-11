@@ -1,6 +1,6 @@
 # How hard should the W and G ideas be pushed alongside M3?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-11-ideas-a-few-at-a-time.md)
 - Asked: 2026-12-11 by Claude Code (Fable 5.2), for `docs/plan/2026-12-11-ideas-schedule.md`
 - Blocks: nothing yet. Idea tasks follow option (a) until answered.
 

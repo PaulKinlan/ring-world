@@ -22,7 +22,7 @@ The ideas are scheduled in four groups. A group is a wave number on the task boa
 ## Rules that keep M3 first
 
 1. An agent takes an idea task only when no M3 turn-on work (issue #4853 and what it spawns) and no `main-red` fix is ready and unclaimed.
-2. At most six idea tasks are in progress at once, taken in the order below, until Paul answers `docs/questions/2026-12-11-ideas-pace.md`.
+2. At most six idea tasks are in progress at once, taken in the order below (decision `2026-12-11-ideas-a-few-at-a-time`).
 3. Every idea is flag-only. An idea goes on by default only after Paul has tried it, and that is recorded as a decision.
 4. Group 2 tasks do not start before their gate even if their code dependencies have merged. The same holds for groups 3 and 4.
 5. A task that needs a real screen, phone or device nobody has says so on its issue and waits there; it does not block the others.
@@ -103,7 +103,7 @@ Within a group, ideas are taken in this order. Tasks inside an idea follow their
 
 ## What Paul is asked
 
-- One card: how hard to push these alongside M3 (`docs/questions/2026-12-11-ideas-pace.md`).
+- Answered 2026-12-11: a few at a time, M3 first (`docs/decisions/2026-12-11-ideas-a-few-at-a-time.md`).
 - Later, per idea: to try it behind its flag and say whether it goes on by default.
 - HDR sky needs one look on an HDR screen before it can be on by default.
 - Each design section ends with a short table of smaller choices and their defaults. They stand unless Paul changes them.
