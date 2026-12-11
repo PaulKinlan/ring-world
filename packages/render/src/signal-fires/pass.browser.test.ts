@@ -1,13 +1,99 @@
 // Real WebGPU tests for `SignalFiresPass` (#4925): the shader compiles, fires put light on
 // screen, nearer geometry hides them, and a ring of 2,000 fires stays cheap.
-import { PASS_ORDER, type RenderPass, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  FRAME_UNIFORMS_WGSL,
+  PASS_ORDER,
+  type RenderPass,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { obs } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createSignalFiresPass, { flag, type SignalFiresPass } from './pass.ts';
 import type { SignalFireRenderInput } from './types.ts';
+
+const GROUND_PLANE_WGSL = /* wgsl */ `
+${FRAME_UNIFORMS_WGSL}
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+  // Large flat dark ground slab at camera-relative z = -2.0 (h = 0 when camH = 2.0).
+  var x: f32 = 2.0;
+  var y: f32 = -20.0;
+  switch vid {
+    case 0u: { x = 1.0; y = -22.0; }
+    case 1u: { x = 35.0; y = -22.0; }
+    case 2u: { x = 35.0; y = 22.0; }
+    case 3u: { x = 1.0; y = -22.0; }
+    case 4u: { x = 35.0; y = 22.0; }
+    default: { x = 1.0; y = 22.0; }
+  }
+  return frame.viewProj * vec4<f32>(x, y, -2.0, 1.0);
+}
+@fragment
+fn fs() -> @location(0) vec4<f32> {
+  return vec4<f32>(0.004, 0.004, 0.005, 1.0);
+}
+`;
+
+function opaqueGroundSlab(): RenderPass {
+  let pipeline: GPURenderPipeline | null = null;
+  let layout: GPUBindGroupLayout | null = null;
+  let bg: GPUBindGroup | null = null;
+  let boundBuf: GPUBuffer | null = null;
+  return {
+    name: 'test-ground-slab',
+    order: 200,
+    async init(device) {
+      layout = device.createBindGroupLayout({
+        entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }],
+      });
+      const mod = device.createShaderModule({ code: GROUND_PLANE_WGSL });
+      pipeline = await device.createRenderPipelineAsync({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module: mod, entryPoint: 'vs' },
+        fragment: { module: mod, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: true,
+          depthCompare: 'greater',
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      });
+    },
+    setRing() {},
+    encode(ctx) {
+      if (!pipeline || !layout || !ctx.frameUniforms) return;
+      if (!bg || boundBuf !== ctx.frameUniforms) {
+        bg = ctx.device.createBindGroup({
+          layout,
+          entries: [{ binding: 0, resource: { buffer: ctx.frameUniforms } }],
+        });
+        boundBuf = ctx.frameUniforms;
+      }
+      const rp = ctx.encoder.beginRenderPass({
+        colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+      });
+      rp.setPipeline(pipeline);
+      rp.setBindGroup(0, bg);
+      rp.draw(6);
+      rp.end();
+    },
+    destroy() {
+      pipeline = null;
+      layout = null;
+      bg = null;
+      boundBuf = null;
+    },
+  };
+}
 
 function sumRgb(rgba: Uint8Array): number {
   let total = 0;
@@ -124,6 +210,89 @@ describe('SignalFiresPass (WebGPU, ?flags=signal-fires)', () => {
     expect(sumRgb(frame.rgba)).toBeGreaterThan(50);
   }, 180_000);
 
+  it('a near fire draws a sculpted flickering flame and illuminates surrounding opaque ground in warm light', async () => {
+    const pass = createSignalFiresPass() as SignalFiresPass;
+    const view = lookingAlongTheRing(-0.18);
+    const r = new Renderer({
+      size: { width: 192, height: 108 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-ground-slab', module: { default: () => opaqueGroundSlab() } },
+        { id: 'signal-fires', module: { default: () => pass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(r);
+    r.setRing(debugRing());
+    await r.start();
+
+    const device = r.device;
+    device?.pushErrorScope('validation');
+    pass.setFires([{ pos: { ts0: 0, s: 10, u: 0, h: 0 }, strength: 1 }], []);
+
+    // Measure warm ground flanking left/right of the flame billboard (x outside center third, lower half).
+    const measureFlankGround = (rgba: Uint8Array) => {
+      let red = 0;
+      let blue = 0;
+      let lit = 0;
+      for (let y = 58; y < 106; y++) {
+        for (let x = 16; x < 176; x++) {
+          if (x >= 72 && x <= 120) continue; // skip the flame billboard column itself
+          const idx = (y * 192 + x) * 4;
+          const cr = rgba[idx] ?? 0;
+          const cb = rgba[idx + 2] ?? 0;
+          red += cr;
+          blue += cb;
+          if (cr > cb + 10) lit++;
+        }
+      }
+      return { red, blue, lit };
+    };
+
+    pass.setFirelightEnabled(false);
+    const withoutLight = await captureFrame(r);
+    const darkFlank = measureFlankGround(withoutLight.rgba);
+
+    pass.setFirelightEnabled(true);
+    const withLight = await captureFrame(r);
+    const warmFlank = measureFlankGround(withLight.rgba);
+    expect(pass.lastNearCount).toBe(1);
+    expect(pass.lastFirelightActive).toBe(true);
+    expect(warmFlank.red).toBeGreaterThan(darkFlank.red + 5000);
+    expect(warmFlank.red).toBeGreaterThan(warmFlank.blue * 2.0);
+    expect(warmFlank.lit).toBeGreaterThan(250);
+
+    // Laptop quality tier also renders warm firelight & flame cleanly.
+    r.setQuality('low');
+    const laptopFrame = await captureFrame(r);
+    const laptopFlank = measureFlankGround(laptopFrame.rgba);
+    expect(laptopFlank.lit).toBeGreaterThan(200);
+    r.setQuality('high');
+
+    // Reduced motion freezes both sculpted flame and ground firelight to exact 0-pixel delta.
+    pass.setReducedMotion(true);
+    view.set({ timeS: 12 }, true);
+    const rm0 = await captureFrame(r);
+    view.set({ timeS: 54 }, true);
+    const rm1 = await captureFrame(r);
+    let diff = 0;
+    for (let i = 0; i < rm0.rgba.length; i += 4) {
+      if (
+        rm0.rgba[i] !== rm1.rgba[i] ||
+        rm0.rgba[i + 1] !== rm1.rgba[i + 1] ||
+        rm0.rgba[i + 2] !== rm1.rgba[i + 2]
+      ) {
+        diff++;
+      }
+    }
+    expect(diff).toBe(0);
+    pass.setReducedMotion(false);
+
+    const err = await device?.popErrorScope();
+    expect(err).toBeNull();
+  }, 180_000);
+
   it('a ring of 2,000 fires and four near ones stays inside the frame budget', async () => {
     const ring = debugRing();
     const pass = createSignalFiresPass() as SignalFiresPass;
@@ -131,17 +300,76 @@ describe('SignalFiresPass (WebGPU, ?flags=signal-fires)', () => {
     for (let i = 0; i < 2_000; i++)
       far.push(onRing(ring, 0.01 + (0.98 * i) / 2_000, (i % 9) * 700));
     const near = [12, 20, 28, 36].map((s) => ({ pos: { ts0: 0, s, u: 2, h: 0 } }));
-    const r = await start(pass, [], { width: 1280, height: 720 });
+    let isSoftware = false;
+    let timestampsSupported = false;
+    const r = new Renderer({
+      size: { width: 1280, height: 720 },
+      view: lookingAlongTheRing(0.35),
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-ground-slab', module: { default: () => opaqueGroundSlab() } },
+        { id: 'signal-fires', module: { default: () => pass, flag } },
+      ],
+      quality: 'high',
+      onDevice: (gpu) => {
+        isSoftware = isSoftwareWebGpuAdapter(gpu.adapter);
+        timestampsSupported = gpu.timestamps;
+      },
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
     pass.setFires(near, far);
     await captureFrame(r);
     expect(pass.lastFarCount).toBeGreaterThan(1_000);
     expect(PASS_ORDER.clouds).toBeLessThan(pass.order);
     const m = await measureBudget(() => r.frame());
     console.info(
-      `[render-signal-fires] frame CPU+submit with 4 near + ${pass.lastFarCount} far points: best=${m.ms.toFixed(3)} ms (${m.normalisedMs.toFixed(3)} ms norm, factor ${m.runnerFactor.toFixed(2)}); software GPU, so this is the CPU side only`,
+      `[render-signal-fires] frame CPU+submit with 4 near + ${pass.lastFarCount} far points: best=${m.ms.toFixed(3)} ms (${m.normalisedMs.toFixed(3)} ms norm, factor ${m.runnerFactor.toFixed(2)}); sw=${isSoftware}`,
     );
-    // Real budget: 0.1 ms of GPU on the hero tier, measured on a real GPU (see the log).
-    // CPU side here should be well under 0.3 ms; the test fails only at ten times that.
     expect(m.normalisedMs).toBeLessThan(3);
+
+    if (timestampsSupported && !isSoftware) {
+      for (const [label, size, quality] of [
+        ['1440p high', { width: 2560, height: 1440 }, 'high'],
+        ['810p low', { width: 1440, height: 810 }, 'low'],
+      ] as const) {
+        const bp = createSignalFiresPass() as SignalFiresPass;
+        bp.setFires(near, far);
+        const rb = new Renderer({
+          size,
+          view: lookingAlongTheRing(-0.12),
+          flags: new Set([flag]),
+          passes: [
+            { id: 'test-ground-slab', module: { default: () => opaqueGroundSlab() } },
+            { id: 'signal-fires', module: { default: () => bp, flag } },
+          ],
+          quality,
+        });
+        renderers.push(rb);
+        rb.setRing(ring);
+        await rb.start();
+        for (let i = 0; i < 4; i++) {
+          rb.frame(500 + i * 16.67);
+          await rb.device?.queue.onSubmittedWorkDone();
+        }
+        const hist = obs.hist('gpu.signal-fires');
+        hist.reset();
+        for (let i = 0; i < 24; i++) {
+          rb.frame(1000 + i * 16.67);
+          await rb.device?.queue.onSubmittedWorkDone();
+        }
+        await new Promise((res) => setTimeout(res, 25));
+        if (hist.count > 0) {
+          const p50 = hist.percentile(0.5);
+          const p95 = hist.percentile(0.95);
+          console.info(
+            `gpu.signal-fires ${label} (near=${bp.lastNearCount}, far=${bp.lastFarCount}, firelight=${bp.lastFirelightActive}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
+          );
+          // Hardware budget: <= 0.10 ms hero target (10x CI cap = 1.00 ms).
+          expect(p50).toBeLessThan(1.0);
+        }
+      }
+    }
   }, 180_000);
 });
