@@ -31,10 +31,11 @@
    - `apps/web/src/vista-hunts/boot.test.ts`: verified `preparePhoto`/`commitPhoto` staging, preview rejection, uncommitted-solve clearing, and full `attachPhotoMode` + `attachVistaHunts` hook integration (stamping, filename override, journal dispatch, storage persistence, cancellation safety, and no double-stamp/double-solve on subsequent photos).
    - `apps/web/src/photo-mode/photo-mode.browser.test.ts`: added real-Chromium pixel verification that `PHOTO_BEFORE_COMPOSE_EVENT` decorators (`drawVistaStamp`) paint onto the top-right of the encoded PNG before the bottom address caption band and fire `PHOTO_SAVED_EVENT`.
 
-## Verification (off-GPU pre-flight)
+## Verification
 
 - `pnpm exec biome check apps/web/src/photo-mode/ apps/web/src/vista-hunts/` — `15` files, `0` errors / `0` warnings.
 - `pnpm --filter @arcward/web run typecheck` — PASS (`tsconfig.json` + `tsconfig.node.json`).
 - Targeted Node tests (`--repeats 4`, `3` files: `photo-mode.test.ts` `10/10`, `vista-hunts/boot.test.ts` `6/6`, `skeleton/bundle-diet.test.ts` `5/5`) — **`21/21` PASS** in `3.21 s`.
-- **`pnpm check passed on 86228618c in 37 s`** (`--browser=none`, `0 cached, 4 total`: `19/19` repo checks, `@arcward/web:lint` `1,232` files, `@arcward/web:typecheck`, `@arcward/web:test:node` **`330/330` files / `1,957/1,957` tests**, `@arcward/web:build` `2,604` modules).
-- Real Chromium browser verification (`photo-mode.browser.test.ts`, `vista-hunts/ui.browser.test.ts`, and full uncached `pnpm check`) queued for `[chromium-slot]`.
+- Targeted Chromium browser tests (`--repeats 3`, `photo-mode.browser.test.ts` + `vista-hunts/ui.browser.test.ts`, verifying real Canvas 2D PNG pixel output of `drawVistaStamp` before caption band) — **`2/2` files / `5/5` tests × `4` PASS in `3.12 s`**.
+- **Full uncached Chromium `pnpm check` (merged with green `origin/main` `05cfa965c`):**
+  - **`pnpm check passed on eab3a4218 in 101 s`** (`0` cached across all tasks: `19/19` repo checks, `@arcward/web:lint` `1,232` files, `@arcward/web:typecheck`, `@arcward/web:build` `2,649` modules, `@arcward/web:test:node` **`330/330` files / `1,964/1,964` tests**, `@arcward/web:test:browser` `chromium-isolated` **`113/113` files / `365/365` tests** + `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`**).
