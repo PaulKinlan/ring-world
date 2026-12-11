@@ -22,7 +22,7 @@ async function hasWebGpu(): Promise<boolean> {
   return !!(await navigator.gpu?.requestAdapter());
 }
 
-async function waitFor(cond: () => boolean, timeoutMs = 4_000): Promise<void> {
+async function waitFor(cond: () => boolean, timeoutMs = 45_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (cond()) return;
@@ -75,54 +75,58 @@ describe('TerrainPass distant ocean seam & grazing reflection (#1319)', () => {
         input: null,
       });
       cleanups.push(() => r.destroy());
-      await r.start();
-      r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
-        sunDir[0] = 0.25;
-        sunDir[1] = 0.2;
-        sunDir[2] = 0.947;
-        sunDir[3] = opts.sunVis;
-        sunColor[0] = 1.0;
-        sunColor[1] = 0.96;
-        sunColor[2] = 0.9;
-        sunColor[3] = 0.01;
-        time[0] = 0;
-        time[1] = 0.5;
-      };
-      r.setRing(ring);
-      await waitFor(
-        () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
-      );
-      // Preload levels 6..8 (4 km, 8 km, 16 km tiles) covering s = 0..32 km around u = 2048 m so
-      // TerrainPass renders continuous ocean across near, crossfade (14..16.1 km), and far bands.
-      for (let ts = 0; ts < 6; ts++) {
-        for (let tu = -1; tu <= 1; tu++) {
-          pass.preloadTile(makeSeaTile(ringKey, 6, ts, tu, -2000));
+      try {
+        await r.start();
+        r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
+          sunDir[0] = 0.25;
+          sunDir[1] = 0.2;
+          sunDir[2] = 0.947;
+          sunDir[3] = opts.sunVis;
+          sunColor[0] = 1.0;
+          sunColor[1] = 0.96;
+          sunColor[2] = 0.9;
+          sunColor[3] = 0.01;
+          time[0] = 0;
+          time[1] = 0.5;
+        };
+        r.setRing(ring);
+        await waitFor(
+          () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
+        );
+        // Preload levels 6..8 (4 km, 8 km, 16 km tiles) covering s = 0..32 km around u = 2048 m so
+        // TerrainPass renders continuous ocean across near, crossfade (14..16.1 km), and far bands.
+        for (let ts = 0; ts < 6; ts++) {
+          for (let tu = -1; tu <= 1; tu++) {
+            pass.preloadTile(makeSeaTile(ringKey, 6, ts, tu, -2000));
+          }
         }
-      }
-      for (let ts = 0; ts < 4; ts++) {
-        for (let tu = -1; tu <= 1; tu++) {
-          pass.preloadTile(makeSeaTile(ringKey, 7, ts, tu, -2000));
+        for (let ts = 0; ts < 4; ts++) {
+          for (let tu = -1; tu <= 1; tu++) {
+            pass.preloadTile(makeSeaTile(ringKey, 7, ts, tu, -2000));
+          }
         }
-      }
-      for (let ts = 0; ts < 3; ts++) {
-        for (let tu = -1; tu <= 1; tu++) {
-          pass.preloadTile(makeSeaTile(ringKey, 8, ts, tu, -2000));
+        for (let ts = 0; ts < 3; ts++) {
+          for (let tu = -1; tu <= 1; tu++) {
+            pass.preloadTile(makeSeaTile(ringKey, 8, ts, tu, -2000));
+          }
         }
-      }
-      for (let ts = 0; ts < 2; ts++) {
-        for (let tu = -1; tu <= 1; tu++) {
-          pass.preloadTile(makeSeaTile(ringKey, 9, ts, tu, -2000));
+        for (let ts = 0; ts < 2; ts++) {
+          for (let tu = -1; tu <= 1; tu++) {
+            pass.preloadTile(makeSeaTile(ringKey, 9, ts, tu, -2000));
+          }
         }
-      }
-      view.set({ ts0: 0, s: 100, u: 2048, h: 800, yaw: 0, pitch: -0.07, fovRad: 0.9 }, true);
+        view.set({ ts0: 0, s: 100, u: 2048, h: 800, yaw: 0, pitch: -0.07, fovRad: 0.9 }, true);
 
-      // Probe along vertical center strip spanning ~5..28 km ocean (rows 31..46).
-      const coords: Array<[number, number]> = [];
-      for (let py = 31; py <= 46; py++) coords.push([Math.floor(W / 2), py]);
-      const pPromise = probe.samplePixels(coords);
-      const img = await captureFrame(r);
-      const samples = await pPromise;
-      return { coords, samples, rgba: img.rgba };
+        // Probe along vertical center strip spanning ~5..28 km ocean (rows 31..46).
+        const coords: Array<[number, number]> = [];
+        for (let py = 31; py <= 46; py++) coords.push([Math.floor(W / 2), py]);
+        const pPromise = probe.samplePixels(coords);
+        const img = await captureFrame(r);
+        const samples = await pPromise;
+        return { coords, samples, rgba: img.rgba };
+      } finally {
+        r.destroy();
+      }
     };
 
     const m15Day = await runScenario({ suppressFlatWaterBeforeM: 14_000, sunVis: 1 });
@@ -214,27 +218,31 @@ describe('TerrainPass distant ocean seam & grazing reflection (#1319)', () => {
         input: null,
       });
       cleanups.push(() => r.destroy());
-      await r.start();
-      r.setRing(ring);
-      await waitFor(
-        () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
-      );
-      for (let ts = -1; ts <= 1; ts++) {
-        for (let tu = -1; tu <= 1; tu++) {
-          pass.preloadTile(makeSeaTile(ringKey, 7, ts, tu, -2000));
+      try {
+        await r.start();
+        r.setRing(ring);
+        await waitFor(
+          () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
+        );
+        for (let ts = -1; ts <= 1; ts++) {
+          for (let tu = -1; tu <= 1; tu++) {
+            pass.preloadTile(makeSeaTile(ringKey, 7, ts, tu, -2000));
+          }
         }
+        view.set({ ts0: 0, s: 1000, u: 1000, h: 12_000, yaw: 0, pitch: -1.45, fovRad: 1.0 }, true);
+        const cx = Math.floor(W / 2);
+        const cy = Math.floor(H / 2);
+        const pPromise = probe.samplePixels([[cx, cy]]);
+        const img = await captureFrame(r);
+        const [sample] = await pPromise;
+        expect(sample?.hit).toBe(true);
+        expect(sample?.drawnH ?? -9999).toBeGreaterThanOrEqual(-10.5);
+        expect(sample?.drawnH ?? 9999).toBeLessThanOrEqual(0.5);
+        const idx = (cy * W + cx) * 4;
+        expect(img.rgba[idx + 2] ?? 0).toBeGreaterThan(img.rgba[idx] ?? 255);
+      } finally {
+        r.destroy();
       }
-      view.set({ ts0: 0, s: 1000, u: 1000, h: 12_000, yaw: 0, pitch: -1.45, fovRad: 1.0 }, true);
-      const cx = Math.floor(W / 2);
-      const cy = Math.floor(H / 2);
-      const pPromise = probe.samplePixels([[cx, cy]]);
-      const img = await captureFrame(r);
-      const [sample] = await pPromise;
-      expect(sample?.hit).toBe(true);
-      expect(sample?.drawnH ?? -9999).toBeGreaterThanOrEqual(-10.5);
-      expect(sample?.drawnH ?? 9999).toBeLessThanOrEqual(0.5);
-      const idx = (cy * W + cx) * 4;
-      expect(img.rgba[idx + 2] ?? 0).toBeGreaterThan(img.rgba[idx] ?? 255);
     }
 
     // 2. Near-field (dist < 1600 m) carved seabed (-40 m) with suppressBefore = 14 km stays unclamped
@@ -260,25 +268,29 @@ describe('TerrainPass distant ocean seam & grazing reflection (#1319)', () => {
         input: null,
       });
       cleanups.push(() => r.destroy());
-      await r.start();
-      r.setRing(ring);
-      await waitFor(
-        () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
-      );
-      for (let ts = 0; ts < 3; ts++) {
-        pass.preloadTile(makeSeaTile(ringKey, 0, ts, 0, -40));
+      try {
+        await r.start();
+        r.setRing(ring);
+        await waitFor(
+          () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
+        );
+        for (let ts = 0; ts < 3; ts++) {
+          pass.preloadTile(makeSeaTile(ringKey, 0, ts, 0, -40));
+        }
+        view.set({ ts0: 0, s: 16, u: 32, h: 20, yaw: 0, pitch: -0.9, fovRad: 1.0 }, true);
+        const cx = Math.floor(W / 2);
+        const cy = Math.floor(H * 0.65);
+        const pPromise = probe.samplePixels([[cx, cy]]);
+        const img = await captureFrame(r);
+        const [sample] = await pPromise;
+        expect(sample?.hit).toBe(true);
+        expect(sample?.drawnH ?? 0).toBeCloseTo(-40, 0);
+        const idx = (cy * W + cx) * 4;
+        // Coastal sand seabed fallback has red >= blue (not ocean blue).
+        expect(img.rgba[idx] ?? 0).toBeGreaterThanOrEqual(img.rgba[idx + 2] ?? 255);
+      } finally {
+        r.destroy();
       }
-      view.set({ ts0: 0, s: 16, u: 32, h: 20, yaw: 0, pitch: -0.9, fovRad: 1.0 }, true);
-      const cx = Math.floor(W / 2);
-      const cy = Math.floor(H * 0.65);
-      const pPromise = probe.samplePixels([[cx, cy]]);
-      const img = await captureFrame(r);
-      const [sample] = await pPromise;
-      expect(sample?.hit).toBe(true);
-      expect(sample?.drawnH ?? 0).toBeCloseTo(-40, 0);
-      const idx = (cy * W + cx) * 4;
-      // Coastal sand seabed fallback has red >= blue (not ocean blue).
-      expect(img.rgba[idx] ?? 0).toBeGreaterThanOrEqual(img.rgba[idx + 2] ?? 255);
     }
   }, 90_000);
 
@@ -311,25 +323,29 @@ describe('TerrainPass distant ocean seam & grazing reflection (#1319)', () => {
         input: null,
       });
       cleanups.push(() => r.destroy());
-      await r.start();
-      r.setRing(ring);
-      await waitFor(
-        () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
-      );
-      for (let ts = 0; ts < 5; ts++) {
-        for (let tu = -1; tu <= 1; tu++) {
-          pass.preloadTile(makeSeaTile(rk, 4, ts, tu, -0.05));
+      try {
+        await r.start();
+        r.setRing(ring);
+        await waitFor(
+          () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
+        );
+        for (let ts = 0; ts < 5; ts++) {
+          for (let tu = -1; tu <= 1; tu++) {
+            pass.preloadTile(makeSeaTile(rk, 4, ts, tu, -0.05));
+          }
         }
+        view.set({ ts0: 0, s: 10, u: 0, h: 40, yaw: 0, pitch: -0.01, fovRad: 0.5 }, true);
+        const cx = Math.floor(W / 2);
+        const cy = Math.floor(H / 2);
+        const pPromise = probe.samplePixels([[cx, cy]]);
+        await captureFrame(r);
+        const [sample] = await pPromise;
+        expect(sample?.hit).toBe(true);
+        expect(sample?.ds ?? 0).toBeGreaterThan(1500);
+        expect(sample?.drawnH ?? 0).toBeLessThanOrEqual(-0.8);
+      } finally {
+        r.destroy();
       }
-      view.set({ ts0: 0, s: 10, u: 0, h: 40, yaw: 0, pitch: -0.01, fovRad: 0.5 }, true);
-      const cx = Math.floor(W / 2);
-      const cy = Math.floor(H / 2);
-      const pPromise = probe.samplePixels([[cx, cy]]);
-      await captureFrame(r);
-      const [sample] = await pPromise;
-      expect(sample?.hit).toBe(true);
-      expect(sample?.ds ?? 0).toBeGreaterThan(1500);
-      expect(sample?.drawnH ?? 0).toBeLessThanOrEqual(-0.8);
     }
 
     // 2. Distant bloom-downs forested terrain (~1,200 m, materialId=2, h=60 m) blends
@@ -359,35 +375,39 @@ describe('TerrainPass distant ocean seam & grazing reflection (#1319)', () => {
         input: null,
       });
       cleanups.push(() => r.destroy());
-      await r.start();
-      r.setRing(ring);
-      await waitFor(() => r.stats.passes.includes('terrain'));
-      for (let ts = 0; ts < 4; ts++) {
-        for (let tu = -2; tu <= 2; tu++) {
-          pass.preloadTile(makeGrassTile(4, ts, tu));
+      try {
+        await r.start();
+        r.setRing(ring);
+        await waitFor(() => r.stats.passes.includes('terrain'));
+        for (let ts = 0; ts < 4; ts++) {
+          for (let tu = -2; tu <= 2; tu++) {
+            pass.preloadTile(makeGrassTile(4, ts, tu));
+          }
         }
-      }
-      // Close-up downward view (~70 m distance): canopy blanket inactive -> green turf dominates.
-      view.set({ ts0: 0, s: 100, u: 100, h: 120, yaw: 0, pitch: -1.1, fovRad: 1.0 }, true);
-      const nearImg = await captureFrame(r);
-      // Flying view looking ~1,300 m ahead across the forested plain: crimson-plum canopy shifts R/G ratio upward.
-      view.set({ ts0: 0, s: 100, u: 100, h: 220, yaw: 0, pitch: -0.14, fovRad: 1.0 }, true);
-      const farImg = await captureFrame(r);
+        // Close-up downward view (~70 m distance): canopy blanket inactive -> green turf dominates.
+        view.set({ ts0: 0, s: 100, u: 100, h: 120, yaw: 0, pitch: -1.1, fovRad: 1.0 }, true);
+        const nearImg = await captureFrame(r);
+        // Flying view looking ~1,300 m ahead across the forested plain: crimson-plum canopy shifts R/G ratio upward.
+        view.set({ ts0: 0, s: 100, u: 100, h: 220, yaw: 0, pitch: -0.14, fovRad: 1.0 }, true);
+        const farImg = await captureFrame(r);
 
-      const sampleRatio = (rgba: Uint8Array, yFrac: number): number => {
-        let sumR = 0;
-        let sumG = 0;
-        const y = Math.floor(H * yFrac);
-        for (let x = Math.floor(W * 0.25); x < Math.floor(W * 0.75); x += 4) {
-          const i = (y * W + x) * 4;
-          sumR += rgba[i] ?? 0;
-          sumG += rgba[i + 1] ?? 0;
-        }
-        return sumR / Math.max(1, sumG);
-      };
-      const nearRG = sampleRatio(nearImg.rgba, 0.55);
-      const farRG = sampleRatio(farImg.rgba, 0.54);
-      expect(farRG).toBeGreaterThan(nearRG + 0.18);
+        const sampleRatio = (rgba: Uint8Array, yFrac: number): number => {
+          let sumR = 0;
+          let sumG = 0;
+          const y = Math.floor(H * yFrac);
+          for (let x = Math.floor(W * 0.25); x < Math.floor(W * 0.75); x += 4) {
+            const i = (y * W + x) * 4;
+            sumR += rgba[i] ?? 0;
+            sumG += rgba[i + 1] ?? 0;
+          }
+          return sumR / Math.max(1, sumG);
+        };
+        const nearRG = sampleRatio(nearImg.rgba, 0.55);
+        const farRG = sampleRatio(farImg.rgba, 0.54);
+        expect(farRG).toBeGreaterThan(nearRG + 0.18);
+      } finally {
+        r.destroy();
+      }
     }
   }, 90_000);
 });

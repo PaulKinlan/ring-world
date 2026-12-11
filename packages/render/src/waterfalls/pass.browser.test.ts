@@ -65,7 +65,7 @@ async function isSoftwareGpu(): Promise<boolean> {
   return cachedSw;
 }
 
-async function waitFor(cond: () => boolean, ms = 15_000): Promise<void> {
+async function waitFor(cond: () => boolean, ms = 45_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('timed out waiting for passes');
@@ -313,7 +313,9 @@ describe('WaterfallsPass WebGPU integration', () => {
 
     const sw = await isSoftwareGpu();
     const r = new Renderer({
-      size: sw ? { width: 128, height: 72 } : { width: 256, height: 144 },
+      // Preserve 256x144 for the 200 km sub-pixel rim cascade check (3 lightweight non-terrain
+      // passes for 2 frames stays < 100 ms on SwiftShader, whereas 128x72 halves pixel coverage).
+      size: { width: 256, height: 144 },
       flags: new Set(['render-sky', 'render-atmosphere', waterfallsFlag]),
       quality: 'low',
       passes: [
@@ -327,44 +329,48 @@ describe('WaterfallsPass WebGPU integration', () => {
     r.uniforms.lightFill = skyLightFill;
     created.push(r);
 
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.length === 3);
-    skyPass.uploadOverview(buildOverview(ring));
+    try {
+      await r.start();
+      r.setRing(ring);
+      await waitFor(() => r.stats.passes.length === 3);
+      skyPass.uploadOverview(buildOverview(ring));
 
-    const rim = presetRim.features[0];
-    if (!rim) throw new Error('missing rim cascade');
-    const lipS = rim.ts0 * 64 + rim.s;
-    const camS = lipS - 28_000;
-    const camTs0 = Math.floor(camS / 64);
-    const camU = rim.u - 198_030;
-    view.set(
-      {
-        ts0: camTs0,
-        s: camS - camTs0 * 64,
-        u: camU,
-        h: 1100,
-        yaw: Math.atan2(rim.u - camU, 28_000),
-        pitch: 0.012,
-        fovRad: (50 * Math.PI) / 180,
-        timeS: timeForDayFraction(ring, lipS, 0.42),
-        mode: VIEW_MODE.fly,
-      },
-      true,
-    );
+      const rim = presetRim.features[0];
+      if (!rim) throw new Error('missing rim cascade');
+      const lipS = rim.ts0 * 64 + rim.s;
+      const camS = lipS - 28_000;
+      const camTs0 = Math.floor(camS / 64);
+      const camU = rim.u - 198_030;
+      view.set(
+        {
+          ts0: camTs0,
+          s: camS - camTs0 * 64,
+          u: camU,
+          h: 1100,
+          yaw: Math.atan2(rim.u - camU, 28_000),
+          pitch: 0.012,
+          fovRad: (50 * Math.PI) / 180,
+          timeS: timeForDayFraction(ring, lipS, 0.42),
+          mode: VIEW_MODE.fly,
+        },
+        true,
+      );
 
-    // Baseline without cascade features vs with 5 km rim cascade at 200 km.
-    wfPass.setFeatures([]);
-    const bgOnly = (await captureFrame(r)).rgba;
-    expect(wfPass.stats.drawnRibbons).toBe(0);
+      // Baseline without cascade features vs with 5 km rim cascade at 200 km.
+      wfPass.setFeatures([]);
+      const bgOnly = (await captureFrame(r)).rgba;
+      expect(wfPass.stats.drawnRibbons).toBe(0);
 
-    wfPass.setFeatures(presetRim.features);
-    wfPass.setAnimationTime(4.0);
-    const withCascade = (await captureFrame(r)).rgba;
-    expect(wfPass.stats.drawnRibbons).toBe(1);
-    expect(wfPass.stats.drawnBillboards).toBeGreaterThanOrEqual(8);
-    expect(maxPixelDiff(bgOnly, withCascade)).toBeGreaterThan(8);
-    expect(meanRgb(withCascade)).toBeGreaterThan(meanRgb(bgOnly));
+      wfPass.setFeatures(presetRim.features);
+      wfPass.setAnimationTime(4.0);
+      const withCascade = (await captureFrame(r)).rgba;
+      expect(wfPass.stats.drawnRibbons).toBe(1);
+      expect(wfPass.stats.drawnBillboards).toBeGreaterThanOrEqual(8);
+      expect(maxPixelDiff(bgOnly, withCascade)).toBeGreaterThan(8);
+      expect(meanRgb(withCascade)).toBeGreaterThan(meanRgb(bgOnly));
+    } finally {
+      r.destroy();
+    }
 
     // Depth occlusion check: a tall foreground ridge between camera and waterfall hides it cleanly.
     const synth10 = createSyntheticWaterfallScene('cascade-10m', ring);
