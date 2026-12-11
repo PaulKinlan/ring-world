@@ -99,7 +99,7 @@ export const DAY_GALLERY_CSS = [
   '}',
   '.aw-dg-card-btn { padding: 0; border: 0; background: transparent; cursor: pointer; display: block; width: 100%; }',
   '.aw-dg-card-btn:focus-visible { outline: 2px solid #fbbf24; outline-offset: -2px; }',
-  '.aw-dg-card-img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: rgba(15, 23, 42, 0.9); }',
+  '.aw-dg-card-img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; background: rgba(15, 23, 42, 0.9); }',
   '.aw-dg-card-meta { padding: 6px 8px; font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; gap: 6px; }',
   '.aw-dg-empty { margin: 6px 0 0; font-size: 12.5px; color: #94a3b8; }',
   '.aw-dg-shift-note { margin: 12px 0 0; padding: 8px 10px; border-radius: 8px; background: rgba(148, 163, 184, 0.12); color: #cbd5e1; font-size: 12px; }',

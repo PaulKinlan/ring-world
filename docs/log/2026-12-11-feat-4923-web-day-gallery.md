@@ -30,5 +30,13 @@
 - Tests written first:
   - `apps/web/src/day-gallery/day-gallery.test.ts` (Node unit tests: unreachable hiding, adversarial player-name/author/vote stripping, off-origin/XSS URL rejection, sector heat & arch projection, closed survey JSON & postcard offering).
   - `apps/web/src/day-gallery/day-gallery.browser.test.ts` (Real Chromium tests: unreachable hiding, live day layer + postcard offering + zero player names + Clean View, frozen past day gallery + walk link + teardown).
-- Off-GPU `pnpm check --browser=none` run prior to Draft PR Part-1 audit.
-- Pending `[chromium-slot]`: real Chromium `day-gallery.browser.test.ts` + live-day and frozen-day screenshots committed to `docs/log/2026-12-11-feat-4923-web-day-gallery/` + full uncached Chromium `pnpm check`.
+- Real page in headless Chromium (`pnpm dev`: Vite + the real collector Worker with local D1, `?flags=ring-of-the-day&q=low`, 1280×1240):
+  - **Live day** (`2026-12-11`, Lokon Fintis, orbital): seeded through the real collector HTTP API: 8 server-issued identities, 60 accepted sector/feature surveys (the server's own `sectorFeatures` check refused the rest), 3 offered postcards (real in-game renders from earlier logs, PNG, `201`). `GET /day/2026-12-11/atlas` then returned `8 explorers · 5 sectors · 10 finds · 3 postcards`. Opened from the Today's ring card's **Gallery** button:
+    [live-day-gallery.png](2026-12-11-feat-4923-web-day-gallery/live-day-gallery.png)
+  - **Frozen day** (`2026-12-09`, Gele Busul, small ring): past days refuse writes, so this day's `/atlas` JSON and postcard images were route-mocked in Playwright with the collector's exact document shape; everything else (route, card, gallery) is the real page. Opened via `/day/2026-12-09` then **Gallery**:
+    [frozen-day-gallery.png](2026-12-11-feat-4923-web-day-gallery/frozen-day-gallery.png)
+  - Element-only captures of the dialog: headless Chromium crashes when the 3D canvas itself is captured (same note as `docs/log/2026-12-11-web-seed-carrying.md`).
+- The first real-page capture found two bugs the unit and browser tests could not see, both fixed in this PR:
+  1. Postcard `<img>` elements carried `width`/`height` attributes (1920×1080), and without `height: auto` the attribute height won over `aspect-ratio: 16 / 9`, so each card was ~1080 px tall. `.aw-dg-card-img` now sets `height: auto`.
+  2. The found-so-far band drew each sector starting at its midpoint, so a sector covering half a small cylinder showed as the right half of the band. Marks now start at the sector's own start (`sNorm - sSpan / 2`).
+- `pnpm check` (full, with Chromium) result is recorded on the pull request.

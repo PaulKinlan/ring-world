@@ -395,7 +395,9 @@ export function createFoundAtlasStrip(
       for (const sec of lit.slice(0, 128)) {
         const mark = doc.createElement('span');
         mark.className = 'aw-dg-band-mark';
-        const leftPct = Math.min(99, Math.max(0, sec.sNorm * 100));
+        // Draw the sector's own span [start, start + span), not centred on its midpoint.
+        const startPct = Math.max(0, (sec.sNorm - sec.sSpan / 2) * 100);
+        const leftPct = Math.min(99, startPct);
         const widthPct = Math.min(100 - leftPct, Math.max(1.2, sec.sSpan * 100));
         mark.style.left = `${leftPct.toFixed(2)}%`;
         mark.style.width = `${widthPct.toFixed(2)}%`;
