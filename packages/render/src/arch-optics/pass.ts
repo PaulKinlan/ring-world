@@ -91,6 +91,13 @@ export class ArchOpticsPass implements RenderPass {
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #skyCamScratch = new Float32Array(16);
   readonly #uniforms = new Float32Array(ARCH_OPTICS_UNIFORM_FLOATS);
+  readonly #uniformsU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    ARCH_OPTICS_UNIFORM_FLOATS,
+  );
+  readonly #lastUniformU32 = new Uint32Array(ARCH_OPTICS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #lightView = this.#uniforms.subarray(20, 36);
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -109,6 +116,9 @@ export class ArchOpticsPass implements RenderPass {
 
   /** Last frame's encoded draw count (`0` on O'Neill cylinders or skipped states). */
   lastDrawCalls = 0;
+
+  /** Bytes uploaded via `queue.writeBuffer` on the latest `encode()` (`0` when skipped or steady). */
+  lastUploadedBytes = 0;
 
   /** Whether the active pipeline was compiled with hardware `shader-f16` enabled. */
   lastUsedF16 = false;
@@ -224,9 +234,11 @@ export class ArchOpticsPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
+    this.lastUploadedBytes = 0;
     if (!ctx?.view) return;
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring ?? ctx.ring;
     const timeS = ctx.timeS ?? ctx.view.timeS;
@@ -234,6 +246,7 @@ export class ArchOpticsPass implements RenderPass {
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !paramsBuffer ||
       !ctx.frameUniforms ||
       shouldSkipArchOptics(ring, this.#override) ||
@@ -256,6 +269,18 @@ export class ArchOpticsPass implements RenderPass {
     }
 
     const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const ownPass = !shared?.encoder || !shared?.hasDepth;
+    if (
+      ownPass &&
+      (!ctx.colorView ||
+        !ctx.depthView ||
+        !ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      return;
+    }
+
     const rawW =
       hifiCtx.targets &&
       Number.isFinite(hifiCtx.targets.internalWidth) &&
@@ -298,19 +323,32 @@ export class ArchOpticsPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      ARCH_OPTICS_UNIFORM_BYTES,
-    );
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < ARCH_OPTICS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformsU32[i] !== this.#lastUniformU32[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        ARCH_OPTICS_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformsU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = ARCH_OPTICS_UNIFORM_BYTES;
+    }
 
     if (this.#boundFrameUniforms !== ctx.frameUniforms || !this.#bindGroup) {
-      if (!this.#layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'arch-optics',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -319,11 +357,6 @@ export class ArchOpticsPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const ownPass = !shared?.encoder || !shared?.hasDepth;
-    if (ownPass && (!ctx.colorView || !ctx.depthView || !ctx.encoder)) {
-      return;
-    }
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (ownPass) {
@@ -370,7 +403,9 @@ export class ArchOpticsPass implements RenderPass {
     this.#ring = null;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
     this.lastDrawCalls = 0;
+    this.lastUploadedBytes = 0;
     this.lastUsedF16 = false;
   }
 }

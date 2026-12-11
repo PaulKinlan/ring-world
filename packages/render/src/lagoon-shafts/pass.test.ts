@@ -679,6 +679,25 @@ describe('LagoonShaftsPass (?flags=lagoon-shafts)', () => {
     expect(pass.getStats().lastUploadedBytes).toBe(0);
     expect(gpu.counts.writeBufferCount).toBe(0);
 
+    // Excluded biomes & wrecked rings fast-skip before any probe or GPU write.
+    for (const gen of [
+      'desert-dunes-v1',
+      'salt-flats-v1',
+      'mesa-buttes-v1',
+      'volcanic-caldera-v1',
+      'glacial-icecap-v1',
+    ]) {
+      gpu.resetCounts();
+      pass.encode(
+        makeFrameCtx(gpu.encoder, makeAtollRing({ generator: gen }), {
+          shared: { encoder: sharedEnc, hasDepth: true },
+        }),
+      );
+      expect(pass.getStats().lastSkipReason, gen).toBe('excluded-biome');
+      expect(pass.getStats().drawCalls, gen).toBe(0);
+      expect(gpu.counts.writeBufferCount, gen).toBe(0);
+    }
+
     pass.destroy();
   });
 });

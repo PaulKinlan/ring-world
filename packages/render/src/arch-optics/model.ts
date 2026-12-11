@@ -63,7 +63,8 @@ export function archSeedPhaseRad(seed: Seed | number | undefined): number {
 /**
  * Returns `true` when `ArchOpticsPass` must fast-skip with zero GPU draws:
  * - Closed O'Neill cylinders (`ends === 'caps'`) have no open Ringworld overhead arch.
- * - Invalid ring dimensions or completely airless dry worlds (`ocean <= 0.005 && atmo <= 0.01`).
+ * - Invalid ring dimensions or zero contributing channels (`ocean <= 0.005 || glintGain <= 0.001`
+ *   AND (`atmo <= 0.05 || (terminatorGain <= 0.001 && cloudGain <= 0.001)`)).
  */
 export function shouldSkipArchOptics(
   ring: RingSpec | null | undefined,
@@ -89,7 +90,23 @@ export function shouldSkipArchOptics(
     override?.atmoDensity !== undefined && Number.isFinite(override.atmoDensity)
       ? clamp(override.atmoDensity, 0, 2)
       : clamp(ring.atmosphere?.density ?? 0, 0, 2);
-  return ocean <= 0.005 && atmo <= 0.01;
+  const glintGain =
+    override?.glintGain !== undefined && Number.isFinite(override.glintGain)
+      ? clamp(override.glintGain, 0, 4)
+      : 1;
+  const termGain =
+    override?.terminatorGain !== undefined && Number.isFinite(override.terminatorGain)
+      ? clamp(override.terminatorGain, 0, 4)
+      : 1;
+  const cloudGain =
+    override?.cloudGain !== undefined && Number.isFinite(override.cloudGain)
+      ? clamp(override.cloudGain, 0, 4)
+      : 1;
+  // Matches `arch-optics.wgsl` thresholds: glint needs `ocean > 0.005 && glintGain > 0.001`,
+  // while terminator & planetary clouds gate on `atmoFactor = smoothstep(0.05, 0.65, atmo) > 0`.
+  const hasGlint = glintGain > 0.001 && ocean > 0.005;
+  const hasAtmoEffects = atmo > 0.05 && (termGain > 0.001 || cloudGain > 0.001);
+  return !hasGlint && !hasAtmoEffects;
 }
 
 /**

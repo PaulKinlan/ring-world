@@ -36,8 +36,44 @@ export type GeothermalGroundSampler = (
   uM: number,
 ) => number;
 
+export interface CachedGeothermalVent {
+  readonly ventS: number;
+  readonly ventU: number;
+  readonly vTs0: number;
+  readonly vS: number;
+  readonly groundH: number;
+  readonly isVolcanic: boolean;
+  readonly plumeHeightM: number;
+  readonly puffCount: number;
+  readonly driftCos: number;
+  readonly driftSin: number;
+  readonly riseRate: number;
+  readonly ventPhase: number;
+  readonly swirlSeeds: Float32Array;
+}
+
+const EMPTY_VENT: unique symbol = Symbol('empty-vent');
+
+export interface GeothermalVentCache {
+  ring: RingSpec | null;
+  sampler: GeothermalGroundSampler | null;
+  cellsAround: number;
+  maxAllowedH: number;
+  winValid: boolean;
+  winCamCellS: number;
+  winCamCellU: number;
+  winMaxDist: number;
+  winMinH: number;
+  winMaxH: number;
+  readonly cellMap: Map<number, CachedGeothermalVent | typeof EMPTY_VENT>;
+  readonly winVents: CachedGeothermalVent[];
+}
+
 export interface GeothermalPackScratch {
   readonly instances: Float32Array;
+  readonly cache?: GeothermalVentCache;
+  lastCacheHit?: boolean;
+  lastProbeCount?: number;
 }
 
 export interface GeothermalPlumesPassStats {
@@ -48,11 +84,31 @@ export interface GeothermalPlumesPassStats {
   lastBindGroupRebuilds: number;
 }
 
+function createGeothermalVentCache(): GeothermalVentCache {
+  return {
+    ring: null,
+    sampler: null,
+    cellsAround: 0,
+    maxAllowedH: Number.POSITIVE_INFINITY,
+    winValid: false,
+    winCamCellS: 0,
+    winCamCellU: 0,
+    winMaxDist: 0,
+    winMinH: Number.POSITIVE_INFINITY,
+    winMaxH: Number.NEGATIVE_INFINITY,
+    cellMap: new Map(),
+    winVents: [],
+  };
+}
+
 export function createGeothermalPackScratch(
   maxPuffs: number = GEOTHERMAL_MAX_PUFFS,
 ): GeothermalPackScratch {
   return {
     instances: new Float32Array(Math.max(1, maxPuffs) * GEOTHERMAL_PUFF_FLOATS),
+    cache: createGeothermalVentCache(),
+    lastCacheHit: false,
+    lastProbeCount: 0,
   };
 }
 
@@ -235,6 +291,205 @@ export function packGeothermalPlumesInto(
   const maxPuffs = Math.floor(out.length / GEOTHERMAL_PUFF_FLOATS);
   let count = 0;
 
+  const bandPairs = geothermalPlumesOneillBandPairCount(ring);
+  const canKeyCells = cellsAround <= 16_777_216 && Math.abs(camCellU) + radiusU < 268_435_456;
+  const cache = canKeyCells ? scratch.cache : undefined;
+  let cacheHit = false;
+  let probes = 0;
+
+  if (cache) {
+    if (
+      cache.ring !== ring ||
+      cache.sampler !== groundSampler ||
+      cache.cellsAround !== cellsAround ||
+      cache.maxAllowedH !== maxAllowedH
+    ) {
+      cache.ring = ring;
+      cache.sampler = groundSampler;
+      cache.cellsAround = cellsAround;
+      cache.maxAllowedH = maxAllowedH;
+      cache.cellMap.clear();
+      cache.winValid = false;
+    }
+
+    if (
+      !cache.winValid ||
+      cache.winCamCellS !== camCellS ||
+      cache.winCamCellU !== camCellU ||
+      cache.winMaxDist !== maxDist
+    ) {
+      cache.winVents.length = 0;
+      let winMinH = Number.POSITIVE_INFINITY;
+      let winMaxH = Number.NEGATIVE_INFINITY;
+
+      for (let duCell = -radiusU; duCell <= radiusU; duCell++) {
+        const cu = camCellU + duCell;
+        const cellCenterU = (cu + 0.5) * GEOTHERMAL_CELL_M;
+        if (Math.abs(cellCenterU) > halfSafeW + GEOTHERMAL_CELL_M * 0.5) continue;
+
+        for (let dsCell = -radiusS; dsCell <= radiusS; dsCell++) {
+          if (cellsAround <= radiusS * 2 && dsCell === radiusS && cellsAround % 2 === 0) continue;
+          const cs = floorMod(camCellS + dsCell, cellsAround);
+          const cellKey = cu * 16_777_216 + cs;
+          let entry = cache.cellMap.get(cellKey);
+          if (entry === undefined) {
+            // ~26% of 768 m cells host a volcanic fumarole or hot-spring steam vent.
+            const spawnU = hashToUnit(hashVentCell(seedU32, cs, cu, 23));
+            if (spawnU >= 0.26) {
+              entry = EMPTY_VENT;
+            } else {
+              const jx = hashToUnit(hashVentCell(seedU32, cs, cu, 41));
+              const jy = hashToUnit(hashVentCell(seedU32, cs, cu, 59));
+              const ventS = floorMod((cs + 0.15 + jx * 0.7) * actualCellS, C);
+              const ventU = (cu + 0.15 + jy * 0.7) * GEOTHERMAL_CELL_M;
+              if (Math.abs(ventU) > halfSafeW || isGeothermalInOneillWindow(ring, ventS, 60)) {
+                entry = EMPTY_VENT;
+              } else {
+                const vTs0 = Math.floor(ventS / TILE_BASE_M);
+                const vS = ventS - vTs0 * TILE_BASE_M;
+                probes++;
+                const groundH = groundSampler(ring, vTs0, vS, ventU);
+                if (!Number.isFinite(groundH) || groundH <= 3.5 || groundH > maxAllowedH) {
+                  entry = EMPTY_VENT;
+                } else {
+                  const isVolcanic = groundH >= 80.0;
+                  const plumeHeightM =
+                    (isVolcanic ? 58.0 : 34.0) +
+                    hashToUnit(hashVentCell(seedU32, cs, cu, 73)) * 38.0;
+                  const puffCount = 6 + (hashVentCell(seedU32, cs, cu, 89) % 4);
+                  const driftYaw = hashToUnit(hashVentCell(seedU32, cs, cu, 101)) * Math.PI * 2;
+                  const swirlSeeds = new Float32Array(puffCount);
+                  for (let p = 0; p < puffCount; p++) {
+                    swirlSeeds[p] = hashToUnit(hashVentCell(seedU32, cs, cu, 151 + p * 17));
+                  }
+                  entry = {
+                    ventS,
+                    ventU,
+                    vTs0,
+                    vS,
+                    groundH,
+                    isVolcanic,
+                    plumeHeightM,
+                    puffCount,
+                    driftCos: Math.cos(driftYaw),
+                    driftSin: Math.sin(driftYaw),
+                    riseRate: 0.065 + hashToUnit(hashVentCell(seedU32, cs, cu, 113)) * 0.045,
+                    ventPhase: hashToUnit(hashVentCell(seedU32, cs, cu, 131)),
+                    swirlSeeds,
+                  };
+                }
+              }
+            }
+            if (cache.cellMap.size >= 2048) {
+              cache.cellMap.clear();
+            }
+            cache.cellMap.set(cellKey, entry);
+          }
+
+          if (entry !== EMPTY_VENT) {
+            cache.winVents.push(entry);
+            if (entry.groundH < winMinH) winMinH = entry.groundH;
+            if (entry.groundH > winMaxH) winMaxH = entry.groundH;
+          }
+        }
+      }
+
+      cache.winValid = true;
+      cache.winCamCellS = camCellS;
+      cache.winCamCellU = camCellU;
+      cache.winMaxDist = maxDist;
+      cache.winMinH = winMinH;
+      cache.winMaxH = winMaxH;
+    } else {
+      cacheHit = true;
+    }
+
+    scratch.lastCacheHit = cacheHit;
+    scratch.lastProbeCount = probes;
+
+    const vents = cache.winVents;
+    const ventLen = vents.length;
+    if (ventLen === 0 || cam.h - cache.winMaxH > maxDist || cache.winMinH - cam.h > maxDist) {
+      return 0;
+    }
+
+    for (let vi = 0; vi < ventLen && count < maxPuffs; vi++) {
+      const vent = vents[vi];
+      if (!vent) continue;
+      const vDs = deltaAlong(cam.ts0, cam.s, vent.vTs0, vent.vS, C);
+      const vDu = vent.ventU - cam.u;
+      const horizSq = vDs * vDs + vDu * vDu;
+      if (horizSq > maxDistSq) continue;
+
+      if (horizSq > 14_400) {
+        const horiz = Math.sqrt(horizSq);
+        if ((vDs * fwdS + vDu * fwdU) / horiz < coneCos) continue;
+      }
+
+      const dhBase = vent.groundH - cam.h;
+      const dist3dSq = horizSq + dhBase * dhBase;
+      if (dist3dSq > maxDistSq) continue;
+
+      const dist3d = Math.sqrt(dist3dSq);
+      const distFade = 1.0 - smoothstep(fadeStart, maxDist, dist3d);
+      if (distFade <= 0.015) continue;
+
+      const {
+        ventS,
+        groundH,
+        isVolcanic,
+        plumeHeightM,
+        puffCount,
+        driftCos,
+        driftSin,
+        riseRate,
+        ventPhase,
+        swirlSeeds,
+      } = vent;
+      const driftMax = isVolcanic ? 26.0 : 16.0;
+      const baseRad = isVolcanic ? 5.2 : 3.8;
+      const radSlope = isVolcanic ? 15.5 : 10.5;
+      const opScale = isVolcanic ? 0.56 : 0.44;
+
+      for (let p = 0; p < puffCount && count < maxPuffs; p++) {
+        const baseFrac = p / puffCount;
+        const age = (baseFrac + ventPhase + safeTime * riseRate) % 1.0;
+        const riseH = 2.0 + age * plumeHeightM;
+        const driftDist = age * age * driftMax;
+        const swirlSeed = swirlSeeds[p] ?? 0;
+        const lateralWiggle =
+          Math.sin(age * Math.PI * 2 + swirlSeed * 6.2831853) * (2.5 + age * 4.5);
+
+        const puffOffsetS = driftCos * driftDist - driftSin * lateralWiggle;
+        if (bandPairs > 0) {
+          const puffS = floorMod(ventS + puffOffsetS, C);
+          if (isGeothermalInOneillWindow(ring, puffS, 8)) continue;
+        }
+        const puffDs = vDs + puffOffsetS;
+        const puffDu = vDu + driftSin * driftDist + driftCos * lateralWiggle;
+        const puffH = groundH + riseH;
+        const radiusM = baseRad + age * radSlope;
+
+        const ageAlpha = smoothstep(0.0, 0.14, age) * (1.0 - smoothstep(0.58, 1.0, age));
+        const opacity = ageAlpha * distFade * opScale;
+        if (opacity <= 0.015) continue;
+
+        const o = count * GEOTHERMAL_PUFF_FLOATS;
+        out[o] = puffDs;
+        out[o + 1] = puffDu;
+        out[o + 2] = puffH;
+        out[o + 3] = radiusM;
+        out[o + 4] = opacity;
+        out[o + 5] = age;
+        out[o + 6] = swirlSeed;
+        out[o + 7] = swirlSeed * 6.2831853 + age * (swirlSeed > 0.5 ? 1.4 : -1.4);
+        count++;
+      }
+    }
+
+    return count;
+  }
+
   for (let duCell = -radiusU; duCell <= radiusU && count < maxPuffs; duCell++) {
     const cu = camCellU + duCell;
     const cellCenterU = (cu + 0.5) * GEOTHERMAL_CELL_M;
@@ -267,6 +522,7 @@ export function packGeothermalPlumesInto(
         if ((vDs * fwdS + vDu * fwdU) / horiz < coneCos) continue;
       }
 
+      probes++;
       const groundH = groundSampler(ring, vTs0, vS, ventU);
       // Dry rocky highland ridges & geothermal terraces (> 3.5 m above water).
       if (!Number.isFinite(groundH) || groundH <= 3.5 || groundH > maxAllowedH) continue;
@@ -330,5 +586,7 @@ export function packGeothermalPlumesInto(
     }
   }
 
+  scratch.lastCacheHit = cacheHit;
+  scratch.lastProbeCount = probes;
   return count;
 }

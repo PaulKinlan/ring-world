@@ -128,6 +128,13 @@ export class GeothermalPlumesPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createGeothermalPackScratch(GEOTHERMAL_MAX_PUFFS);
+  readonly #instancesU32 = new Uint32Array(
+    this.#scratch.instances.buffer,
+    this.#scratch.instances.byteOffset,
+    GEOTHERMAL_MAX_PUFFS * GEOTHERMAL_PUFF_FLOATS,
+  );
+  readonly #lastInstancesU32 = new Uint32Array(GEOTHERMAL_MAX_PUFFS * GEOTHERMAL_PUFF_FLOATS);
+  #lastUploadedInstanceCount = -1;
   readonly #paramsData = new Float32Array(4);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -140,6 +147,9 @@ export class GeothermalPlumesPass implements RenderPass {
     depthReadOnly: true,
   };
   readonly #passDesc: GPURenderPassDescriptor;
+
+  /** Bytes uploaded via `queue.writeBuffer` on the latest `encode()` (`0` when skipped or steady). */
+  lastUploadedBytes = 0;
 
   constructor(opts?: GeothermalPlumesPassOptions) {
     if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
@@ -314,6 +324,8 @@ export class GeothermalPlumesPass implements RenderPass {
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
+      this.#lastUploadedInstanceCount = -1;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(instanceBuffer);
       safeDestroy(paramsBuffer);
@@ -326,6 +338,7 @@ export class GeothermalPlumesPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'disabled';
@@ -399,6 +412,7 @@ export class GeothermalPlumesPass implements RenderPass {
     const motionScale = this.#reducedMotion ? 0 : 1;
     const drawDist = Math.fround(this.#drawDistanceM);
     const hdrCap = Math.fround(GEOTHERMAL_PLUMES_HDR_CAP);
+    let uploadedBytes = 0;
     if (
       this.#paramsData[0] !== animTime ||
       this.#paramsData[1] !== motionScale ||
@@ -410,15 +424,34 @@ export class GeothermalPlumesPass implements RenderPass {
       this.#paramsData[2] = drawDist;
       this.#paramsData[3] = hdrCap;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      uploadedBytes += this.#paramsData.byteLength;
     }
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instances,
-      0,
-      visible * GEOTHERMAL_PUFF_FLOATS,
-    );
+    const instFloatCount = visible * GEOTHERMAL_PUFF_FLOATS;
+    let instancesDirty = this.#lastUploadedInstanceCount !== visible;
+    if (!instancesDirty) {
+      for (let i = 0; i < instFloatCount; i++) {
+        if (this.#instancesU32[i] !== this.#lastInstancesU32[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.instances,
+        0,
+        instFloatCount,
+      );
+      for (let i = 0; i < instFloatCount; i++) {
+        this.#lastInstancesU32[i] = this.#instancesU32[i] ?? 0;
+      }
+      this.#lastUploadedInstanceCount = visible;
+      uploadedBytes += visible * GEOTHERMAL_PUFF_BYTES;
+    }
+    this.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -476,6 +509,8 @@ export class GeothermalPlumesPass implements RenderPass {
     this.#destroyed = true;
     this.#usingF16 = false;
     this.lastUsedF16 = false;
+    this.#lastUploadedInstanceCount = -1;
+    this.lastUploadedBytes = 0;
     this.#device = null;
     this.#pipeline = null;
     this.#layout = null;

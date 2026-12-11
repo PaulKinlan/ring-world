@@ -48,6 +48,21 @@ export const CANOPY_MIST_MAX_ALPHA = 0.28;
 /** Hue-preserving finite HDR luminance ceiling matching `CM_HDR_CAP` in WGSL. */
 export const CANOPY_MIST_HDR_CAP = 2.4;
 
+const CANOPY_MIST_NON_CANOPY_GENERATORS = new Set([
+  'desert-dunes-v1',
+  'salt-flats-v1',
+  'mesa-buttes-v1',
+  'badlands-hoodoos-v1',
+  'glacial-icecap-v1',
+  'coral-atoll-v1',
+  'volcanic-caldera-v1',
+]);
+
+export function isCanopyMistExcludedGenerator(ring: RingSpec | null | undefined): boolean {
+  const gen = typeof ring?.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return gen.length > 0 && CANOPY_MIST_NON_CANOPY_GENERATORS.has(gen);
+}
+
 export type CanopyMistSkipReason =
   | 'ok'
   | 'uninitialized'
@@ -248,6 +263,7 @@ export function canopyMistSkipReason(
 ): CanopyMistSkipReason {
   if (!active || !ring) return 'inactive';
   if (ring.condition === 'wrecked') return 'wrecked';
+  if (isCanopyMistExcludedGenerator(ring)) return 'no-canopy';
   const density = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(density) || density <= CANOPY_MIST_MIN_DENSITY) return 'vacuum';
   if (!Number.isFinite(camH) || camH > CANOPY_MIST_MAX_CAM_H_M) return 'high-altitude';

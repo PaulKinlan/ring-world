@@ -377,6 +377,13 @@ export class SandDevilsPass implements RenderPass {
     }
 
     const ring = ctx.ring ?? this.#ring;
+    const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+    const staticSkip = sandDevilsSkipReason(ring, 1, this.#enabled, camH);
+    if (staticSkip !== 'none') {
+      this.stats.lastSkippedReason = staticSkip;
+      return;
+    }
+
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camU = halfW > 0 ? Math.min(halfW, Math.max(-halfW, rawU)) : rawU;
@@ -411,13 +418,20 @@ export class SandDevilsPass implements RenderPass {
     const daylight = computeSandDaylight(sunVis, sunZ);
     this.stats.lastDaylight = daylight;
 
-    const skip = sandDevilsSkipReason(ring, daylight, this.#enabled);
+    const skip = sandDevilsSkipReason(ring, daylight, this.#enabled, camH);
     if (skip !== 'none') {
       this.stats.lastSkippedReason = skip;
       return;
     }
 
-    const visible = packSandDevilsInto(ring, camAbsS, camU, this.#heightSampler, this.#scratch);
+    const visible = packSandDevilsInto(
+      ring,
+      camAbsS,
+      camU,
+      this.#heightSampler,
+      this.#scratch,
+      camH,
+    );
     this.stats.lastCacheHit = this.#scratch.lastCacheHit;
     if (visible <= 0) {
       this.stats.lastSkippedReason = 'no-basins';

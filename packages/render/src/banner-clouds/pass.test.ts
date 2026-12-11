@@ -580,4 +580,108 @@ describe('BannerCloudsPass (Node unit & contract tests)', () => {
     expect(writeBuffer).toHaveBeenCalledTimes(0);
     pass.destroy();
   });
+
+  it('resolves warm-frame empty and active summit neighborhoods in O(1) with 0-ULP parity', () => {
+    const ring = debugRing();
+    const peakS = 320;
+    const peakU = 40;
+    const sampler = alpinePeakSampler(peakS, peakU, 560);
+    const cacheWarm = new BannerCloudsCellCache();
+    const outWarm = new Float32Array(BANNER_CLOUDS_MAX_INSTANCES * BANNER_CLOUDS_INSTANCE_FLOATS);
+    const outFresh = new Float32Array(BANNER_CLOUDS_MAX_INSTANCES * BANNER_CLOUDS_INSTANCE_FLOATS);
+
+    // Warm cell with summit peak.
+    const c1 = packBannerCloudsInto(
+      ring,
+      10,
+      5,
+      500,
+      1280,
+      720,
+      true,
+      1,
+      10,
+      0,
+      sampler,
+      cacheWarm,
+      outWarm,
+    );
+    expect(c1.skipReason).toBe('ok');
+    expect(c1.visibleCount).toBeGreaterThan(0);
+
+    const w2 = packBannerCloudsInto(
+      ring,
+      45,
+      22,
+      500,
+      1280,
+      720,
+      true,
+      1,
+      12,
+      0,
+      sampler,
+      cacheWarm,
+      outWarm,
+    );
+    const f2 = packBannerCloudsInto(
+      ring,
+      45,
+      22,
+      500,
+      1280,
+      720,
+      true,
+      1,
+      12,
+      0,
+      sampler,
+      new BannerCloudsCellCache(),
+      outFresh,
+    );
+    expect(w2.cacheHit).toBe(true);
+    expect(w2.probesThisFrame).toBe(0);
+    expect(w2.visibleCount).toBe(f2.visibleCount);
+    expect(outWarm.subarray(0, w2.visibleCount * BANNER_CLOUDS_INSTANCE_FLOATS)).toEqual(
+      outFresh.subarray(0, f2.visibleCount * BANNER_CLOUDS_INSTANCE_FLOATS),
+    );
+
+    // Flat barren terrain caches empty window -> 0 probes & 0 lookups on warm frames.
+    const flatCache = new BannerCloudsCellCache();
+    const flat = flatPlateauSampler(450);
+    const b1 = packBannerCloudsInto(
+      ring,
+      0,
+      0,
+      500,
+      1280,
+      720,
+      true,
+      1,
+      10,
+      0,
+      flat,
+      flatCache,
+      outWarm,
+    );
+    expect(b1.skipReason).toBe('no-summits');
+    const b2 = packBannerCloudsInto(
+      ring,
+      20,
+      15,
+      500,
+      1280,
+      720,
+      true,
+      1,
+      10,
+      0,
+      flat,
+      flatCache,
+      outWarm,
+    );
+    expect(b2.skipReason).toBe('no-summits');
+    expect(b2.cacheHit).toBe(true);
+    expect(b2.probesThisFrame).toBe(0);
+  });
 });

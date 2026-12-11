@@ -610,6 +610,41 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
     await pass.init(f16FailDevice, ring);
     expect(attempts).toBe(2);
     expect(pass.usedF16).toBe(false);
+
+    // Warm/arid/atoll/volcanic biomes fast-skip with 0 writes/draws before light/terrain probes.
+    for (const gen of [
+      'desert-dunes-v1',
+      'salt-flats-v1',
+      'badlands-hoodoos-v1',
+      'mesa-buttes-v1',
+      'coral-atoll-v1',
+      'volcanic-caldera-v1',
+    ]) {
+      const rWarmBiome = packDiamondDustInto(
+        scratch,
+        { ...ring, generator: gen },
+        makeView(),
+        12,
+        false,
+        alpineSampler,
+        daySun,
+        res,
+      );
+      expect(rWarmBiome.skip, gen).toBe(true);
+      expect(rWarmBiome.reason, gen).toBe('warm-air');
+      expect(rWarmBiome.probes, gen).toBe(0);
+    }
+
+    const qWrite = f16FailDevice.queue.writeBuffer as ReturnType<typeof vi.fn>;
+    qWrite.mockClear();
+    const { ctx } = makeFrameCtx(makeView(), { sharedMode: 'has-depth' });
+    ctx.ring = { ...ring, generator: 'desert-dunes-v1' };
+    pass.encode(ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('warm-air');
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(qWrite).not.toHaveBeenCalled();
+
     pass.destroy();
   });
 });

@@ -253,6 +253,18 @@ export class BannerCloudsCellCache {
   #customOffsets: Int16Array | null = null;
   #maxEntries = 2048;
 
+  #winValid = false;
+  #winRing: RingSpec | null = null;
+  #winSampler: BannerCloudsHeightSampler | null = null;
+  #winCamCellI = 0;
+  #winCamCellJ = 0;
+  #winGridRadius = -1;
+  #winProbeStep = 0;
+  #winCircM = 0;
+  #winHalfW = 0;
+  #winWindDirS = 0;
+  readonly #winPlumes: CachedSummitPlume[] = [];
+
   readonly wind: BannerWindVector = { speedMps: 0, dirS: 1, dirU: 0, dirRad: 0 };
   readonly result: PackBannerCloudsResult = {
     skipReason: 'uninitialized',
@@ -269,6 +281,7 @@ export class BannerCloudsCellCache {
       this.#ringIdentity = ringKey;
       this.#hasScalarContext = false;
       this.#map.clear();
+      this.#winValid = false;
     }
   }
 
@@ -304,6 +317,7 @@ export class BannerCloudsCellCache {
       this.#windBucket = windBucket;
       this.#ringIdentity = '';
       this.#map.clear();
+      this.#winValid = false;
     }
   }
 
@@ -314,6 +328,67 @@ export class BannerCloudsCellCache {
       this.#customOffsets = buildConcentricOffsets(gridRadius);
     }
     return this.#customOffsets;
+  }
+
+  matchesWindow(
+    ring: RingSpec,
+    sampler: BannerCloudsHeightSampler,
+    camCellI: number,
+    camCellJ: number,
+    gridRadius: number,
+    probeStep: number,
+    circM: number,
+    halfW: number,
+    windDirS: number,
+  ): boolean {
+    return (
+      this.#winValid &&
+      this.#winRing === ring &&
+      this.#winSampler === sampler &&
+      this.#winCamCellI === camCellI &&
+      this.#winCamCellJ === camCellJ &&
+      this.#winGridRadius === gridRadius &&
+      this.#winProbeStep === probeStep &&
+      this.#winCircM === circM &&
+      this.#winHalfW === halfW &&
+      this.#winWindDirS === windDirS
+    );
+  }
+
+  beginWindow(): void {
+    this.#winValid = false;
+    this.#winPlumes.length = 0;
+  }
+
+  addWindowPlume(plume: CachedSummitPlume): void {
+    this.#winPlumes.push(plume);
+  }
+
+  finishWindow(
+    ring: RingSpec,
+    sampler: BannerCloudsHeightSampler,
+    camCellI: number,
+    camCellJ: number,
+    gridRadius: number,
+    probeStep: number,
+    circM: number,
+    halfW: number,
+    windDirS: number,
+  ): void {
+    this.#winValid = true;
+    this.#winRing = ring;
+    this.#winSampler = sampler;
+    this.#winCamCellI = camCellI;
+    this.#winCamCellJ = camCellJ;
+    this.#winGridRadius = gridRadius;
+    this.#winProbeStep = probeStep;
+    this.#winCircM = circM;
+    this.#winHalfW = halfW;
+    this.#winWindDirS = windDirS;
+  }
+
+  get windowPlumes(): readonly CachedSummitPlume[] {
+    return this.#winPlumes;
   }
 
   get(key: number): CachedSummitPlume | undefined {
@@ -331,6 +406,8 @@ export class BannerCloudsCellCache {
     this.#map.clear();
     this.#ringIdentity = '';
     this.#hasScalarContext = false;
+    this.#winValid = false;
+    this.#winPlumes.length = 0;
   }
 
   get size(): number {
@@ -467,12 +544,71 @@ export function packBannerCloudsInto(
   const airFactor = clamp((density - BANNER_CLOUDS_VACUUM_DENSITY) / 0.98, 0.25, 1.0);
   const windScale = clamp((wind.speedMps - BANNER_CLOUDS_MIN_WIND_MPS) / 10.0, 0.2, 1.4);
 
+  if (
+    cache.matchesWindow(
+      ring,
+      sampler,
+      camCellI,
+      camCellJ,
+      gridRadius,
+      probeStep,
+      circM,
+      halfW,
+      wind.dirS,
+    )
+  ) {
+    const plumes = cache.windowPlumes;
+    let visibleCount = 0;
+    const maxDist2 = maxDistM * maxDistM;
+    for (let i = 0; i < plumes.length && visibleCount < maxInstances; i++) {
+      const entry = plumes[i];
+      if (!entry) continue;
+      const ds = shortestDeltaS(entry.sPeak, camAbsS, circM);
+      const du = entry.uPeak - camU;
+      if (ds * ds + du * du > maxDist2) continue;
+
+      const base = visibleCount * BANNER_CLOUDS_INSTANCE_FLOATS;
+      const scaledLength = entry.lengthM * clamp(0.7 + windScale * 0.35, 0.75, 1.35);
+      const finalOpacity = clamp(entry.opacity * airFactor * strength, 0, 1);
+
+      out[base + 0] = ds;
+      out[base + 1] = du;
+      out[base + 2] = entry.hPeak - 5.0;
+      out[base + 3] = finalOpacity;
+      out[base + 4] = wind.dirS;
+      out[base + 5] = wind.dirU;
+      out[base + 6] = scaledLength;
+      out[base + 7] = entry.heightM;
+      out[base + 8] = wind.speedMps;
+      out[base + 9] = entry.phase01;
+      out[base + 10] = maxDistM;
+      out[base + 11] = entry.curlAmp;
+      visibleCount++;
+    }
+    return writeBannerCloudsResult(
+      cache.result,
+      visibleCount > 0 ? 'ok' : 'no-summits',
+      visibleCount,
+      true,
+      0,
+      wind.speedMps,
+      wind.dirS,
+      wind.dirU,
+    );
+  }
+
   let visibleCount = 0;
   let probesThisFrame = 0;
   let allHits = true;
+  let stoppedEarly = false;
+  cache.beginWindow();
 
   const pairCount = offsets.length >> 1;
-  for (let idx = 0; idx < pairCount && visibleCount < maxInstances; idx++) {
+  for (let idx = 0; idx < pairCount; idx++) {
+    if (visibleCount >= maxInstances) {
+      stoppedEarly = true;
+      break;
+    }
     const di = offsets[idx * 2] ?? 0;
     const dj = offsets[idx * 2 + 1] ?? 0;
     const wrappedI = floorMod(camCellI + di, circCells);
@@ -575,6 +711,7 @@ export function packBannerCloudsInto(
     }
 
     if (!entry.present) continue;
+    cache.addWindowPlume(entry);
 
     const ds = shortestDeltaS(entry.sPeak, camAbsS, circM);
     const du = entry.uPeak - camU;
@@ -602,6 +739,20 @@ export function packBannerCloudsInto(
     out[base + 11] = entry.curlAmp;
 
     visibleCount++;
+  }
+
+  if (!stoppedEarly) {
+    cache.finishWindow(
+      ring,
+      sampler,
+      camCellI,
+      camCellJ,
+      gridRadius,
+      probeStep,
+      circM,
+      halfW,
+      wind.dirS,
+    );
   }
 
   return writeBannerCloudsResult(

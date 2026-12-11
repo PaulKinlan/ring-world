@@ -569,6 +569,31 @@ describe('AlpineSpindriftPass (Node unit)', () => {
     await pass.init(f16FallbackDevice, ring);
     expect(attempts).toBe(2);
     expect(pass.useF16).toBe(false);
+
+    // Arid/atoll/volcanic biomes skip cleanly as 'no-peaks' with 0 GPU work.
+    for (const gen of [
+      'desert-dunes-v1',
+      'salt-flats-v1',
+      'mesa-buttes-v1',
+      'badlands-hoodoos-v1',
+      'coral-atoll-v1',
+      'volcanic-caldera-v1',
+    ]) {
+      packAlpineSpindriftInto(
+        { ...ring, generator: gen },
+        { ts0: 0, s: 0, u: 0, h: 420, yaw: 0, pitch: 0.05, fovRad: 1.15 },
+        10,
+        false,
+        () => 500,
+        null,
+        scratch,
+        res,
+      );
+      expect(res.skip, gen).toBe(true);
+      expect(res.reason, gen).toBe('no-peaks');
+      expect(res.bannerCount, gen).toBe(0);
+    }
+
     pass.destroy();
 
     // WGSL static safety audit.

@@ -22,6 +22,20 @@ export const DIAMOND_DUST_MAX_HDR_CAP = 0.38;
 export const DIAMOND_DUST_CRYSTALS_PER_CELL = 4;
 export const DIAMOND_DUST_MAX_CRYSTALS = 192;
 
+const DIAMOND_DUST_WARM_GENERATORS = new Set([
+  'desert-dunes-v1',
+  'salt-flats-v1',
+  'badlands-hoodoos-v1',
+  'mesa-buttes-v1',
+  'coral-atoll-v1',
+  'volcanic-caldera-v1',
+]);
+
+export function isDiamondDustWarmGenerator(ring: RingSpec | null | undefined): boolean {
+  const gen = typeof ring?.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return gen.length > 0 && DIAMOND_DUST_WARM_GENERATORS.has(gen);
+}
+
 export const DIAMOND_DUST_UNIFORM_FLOATS = 16; // 64 bytes (4 x vec4f)
 export const DIAMOND_DUST_UNIFORM_BYTES = DIAMOND_DUST_UNIFORM_FLOATS * 4;
 export const DIAMOND_DUST_INSTANCE_FLOATS = 8; // 32 bytes (2 x vec4f)
@@ -378,6 +392,11 @@ export function packDiamondDustInto(
     return resultOut;
   }
 
+  if (isDiamondDustWarmGenerator(ring)) {
+    resultOut.reason = 'warm-air';
+    return resultOut;
+  }
+
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
   const circ = ring.circumferenceM;
   const wrappedCamS = wrapDiamondDustAbsS(view, circ);
@@ -505,14 +524,16 @@ export function packDiamondDustInto(
 
   const inst = scratch.instances;
   const crystals = scratch.crystals;
+  const maxRange2 = DIAMOND_DUST_MAX_RANGE_M * DIAMOND_DUST_MAX_RANGE_M;
   let visible = 0;
   for (let i = 0; i < crystalCount; i++) {
     const c = crystals[i];
     if (!c) continue;
     const ds = wrapDeltaS(wrappedCamS, c.worldS, circ);
     const du = c.worldU - camU;
-    const dist = Math.hypot(ds, du);
-    if (dist > DIAMOND_DUST_MAX_RANGE_M) continue;
+    const dist2 = ds * ds + du * du;
+    if (dist2 > maxRange2) continue;
+    const dist = Math.sqrt(dist2);
     const distFade =
       smoothstep(1.2, 4.5, dist) *
       (1 - smoothstep(DIAMOND_DUST_MAX_RANGE_M * 0.65, DIAMOND_DUST_MAX_RANGE_M, dist));

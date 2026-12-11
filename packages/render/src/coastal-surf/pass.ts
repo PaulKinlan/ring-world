@@ -104,6 +104,20 @@ export class CoastalSurfPass implements RenderPass {
   #override: CoastalSurfDebugOverride | null = null;
 
   readonly #scratch = createCoastalSurfScratch();
+  readonly #uniformsU32 = new Uint32Array(
+    this.#scratch.uniforms.buffer,
+    this.#scratch.uniforms.byteOffset,
+    COASTAL_SURF_UNIFORM_BYTES >> 2,
+  );
+  readonly #lastUniformsU32 = new Uint32Array(COASTAL_SURF_UNIFORM_BYTES >> 2);
+  #hasUploadedUniforms = false;
+  readonly #instancesU32 = new Uint32Array(
+    this.#scratch.instances.buffer,
+    this.#scratch.instances.byteOffset,
+    COASTAL_SURF_STORAGE_BYTES >> 2,
+  );
+  readonly #lastInstancesU32 = new Uint32Array(COASTAL_SURF_STORAGE_BYTES >> 2);
+  #lastUploadedInstanceCount = -1;
   readonly #packResult = {
     skip: true,
     reason: 'uninitialized' as CoastalSurfSkipReason,
@@ -128,6 +142,7 @@ export class CoastalSurfPass implements RenderPass {
   lastCoalesced = false;
   lastCacheHit = false;
   lastUsedF16 = false;
+  lastUploadedBytes = 0;
   lastSkipReason: CoastalSurfSkipReason = 'uninitialized';
 
   constructor(opts: CoastalSurfPassOptions = {}) {
@@ -257,6 +272,9 @@ export class CoastalSurfPass implements RenderPass {
     this.#uniformBuffer = uniformBuffer;
     this.#storageBuffer = storageBuffer;
     this.#useF16 = useF16;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
+    this.lastUploadedBytes = 0;
   }
 
   setRing(ring: RingSpec): void {
@@ -271,15 +289,18 @@ export class CoastalSurfPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     const ring = ctx?.ring ?? this.#ring;
     if (
       !device ||
       !pipeline ||
+      !layout ||
       !uniformBuffer ||
       !storageBuffer ||
       !ring ||
@@ -336,18 +357,51 @@ export class CoastalSurfPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
-    device.queue.writeBuffer(
-      storageBuffer,
-      0,
-      this.#scratch.instances.buffer,
-      this.#scratch.instances.byteOffset,
-      packed.instanceCount * COASTAL_SURF_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < this.#uniformsU32.length; i++) {
+        if (this.#uniformsU32[i] !== this.#lastUniformsU32[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
+      this.#lastUniformsU32.set(this.#uniformsU32);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += COASTAL_SURF_UNIFORM_BYTES;
+    }
+
+    const instBytes = packed.instanceCount * COASTAL_SURF_INSTANCE_BYTES;
+    const instWords = instBytes >> 2;
+    let instancesDirty = this.#lastUploadedInstanceCount !== packed.instanceCount;
+    if (!instancesDirty) {
+      for (let i = 0; i < instWords; i++) {
+        if (this.#instancesU32[i] !== this.#lastInstancesU32[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      device.queue.writeBuffer(
+        storageBuffer,
+        0,
+        this.#scratch.instances.buffer,
+        this.#scratch.instances.byteOffset,
+        instBytes,
+      );
+      for (let i = 0; i < instWords; i++) {
+        this.#lastInstancesU32[i] = this.#instancesU32[i] ?? 0;
+      }
+      this.#lastUploadedInstanceCount = packed.instanceCount;
+      uploadedBytes += instBytes;
+    }
+    this.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'coastal-surf',
         layout,
@@ -412,12 +466,15 @@ export class CoastalSurfPass implements RenderPass {
     this.#device = null;
     this.#useF16 = false;
     this.#scratch.cacheValid = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
     this.lastDrawCalls = 0;
     this.lastInstanceCount = 0;
     this.lastAnchorCount = 0;
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);
