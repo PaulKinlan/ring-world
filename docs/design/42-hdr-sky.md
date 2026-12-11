@@ -38,6 +38,11 @@ A is chosen because it cannot change the standard picture and it keeps one grade
   configuration back. If the browser did not keep `extended`, it falls back to today's
   configuration. Today `CanvasOutput` (`packages/render/src/frame/output.ts`) configures only
   `format` and `alphaMode`.
+  As built (`render-hdr-output`): `CanvasOutput.setOutputRange` does this, and the
+  renderer applies it only at the top of a frame. A canvas texture holds values encoded in
+  its colour space, so above 1 the sRGB curve simply continues (4 times white is written as
+  1.825); `packages/render/src/hdr/encode.wgsl` is that encoding. Extended needs the post
+  pass: the M1 fallback tone map only writes the standard encoding.
 - Chrome does not tell a page how much headroom a screen has. The proposal to expose it
   (HDR headroom on `ScreenDetailed`) was still being discussed on the W3C lists in November
   2025 and was not confirmed as shipped when this was written. So the design uses a fixed,
