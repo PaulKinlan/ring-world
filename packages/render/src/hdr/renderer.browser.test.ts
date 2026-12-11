@@ -39,7 +39,7 @@ function patternPostPass(): PassEntry {
 
 async function settle(r: Renderer, frames = 3): Promise<void> {
   for (let i = 0; i < frames; i++) {
-    r.frame(performance.now());
+    r.frame(Date.now());
     await r.device?.queue.onSubmittedWorkDone();
   }
 }
