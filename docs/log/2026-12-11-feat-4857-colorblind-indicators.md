@@ -24,4 +24,8 @@
 
 - **Cold-boot impact (`#4765`):** `colorblind-palette.ts` is imported strictly by lazy panel modules (`ring-minimap`, `ring-atlas`) and tests (`0` references across `main.ts`, `app.ts`, `skeleton/wire.ts`, `flags/*.ts`).
 - **Targeted 5× repeat Node tests:** `colorblind-palette.test.ts`, `ring-minimap.test.ts`, `ring-atlas.test.ts`, `waypoints.test.ts` — **`4/4` files / `33/33` tests × 5 repeats PASS (`903 ms`)**.
-- **Off-GPU workspace check (`pnpm check --browser=none --no-shared-browser`):** **`pnpm check passed on 8ae355f59 in 20 s`** (`0` cached: `19/19` repo checks `3.1 s`; `@arcward/web` `lint` `1,126` files `484 ms`, `typecheck`, `build` `2,492` modules, `test:node` **`311/311` files / `1,812/1,812` tests** `14.81 s`). Full `[chromium-slot]` `pnpm check` queued next before marking Ready.
+- **Off-GPU workspace check (`pnpm check --browser=none --no-shared-browser`):** **`pnpm check passed on dd9c74ad7 in 34 s`** (`0` cached: `19/19` repo checks; `@arcward/web` `lint` `1,152` files, `typecheck`, `build`, `test:node` **`313/313` files / `1,826/1,826` tests**).
+- **Full uncached `[chromium-slot]` workspace + Chromium check (`pnpm check` on `c09b2cdab`, merged onto `origin/main` `bc750d2a8`, `0` cached across all tasks):** **`pnpm check passed on c09b2cdab in 291 s`**:
+  - `19/19` repo checks (`39.2 s`)
+  - `@arcward/web`: `lint` `1,192` files (`3 s`), `typecheck` PASS, `build` (`13.92 s`), `test:node` **`322/322` files / `1,892/1,892` tests (`62.72 s`)**
+  - `@arcward/web:test:browser` (`0` cached): `chromium-isolated` **`109 passed (109)` files / `328 passed (328)` tests (`87.40 s`)** — including updated `ring-atlas.browser.test.ts` (`156 ms`), `ring-minimap.browser.test.ts` (`59 ms`), and `weather-hud.browser.test.ts` (`469 ms`) — plus `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests (`50.47 s`)**
