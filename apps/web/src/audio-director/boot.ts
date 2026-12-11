@@ -4029,7 +4029,7 @@ export function attachAudioDirector(
       const simMode: 'walk' | 'fly' = m.mode === 'fly' ? 'fly' : 'walk';
 
       const refreshGroundH = (): void => {
-        if (simMode === 'fly' || !worldgenMod || !app.spec) return;
+        if (!worldgenMod || !app.spec) return;
         if (cachedSpec !== app.spec) {
           cachedSpec = app.spec;
           try {
@@ -4048,6 +4048,9 @@ export function attachAudioDirector(
         }
       };
 
+      // Always keep terrain elevation fresh (including during flight) so AGL stays exact
+      // when crossing valleys, seas, or mountains (#5013).
+      refreshGroundH();
       const computeAgl = () => Math.max(0, m.pos.h - lastGroundH);
       let nextAgl = computeAgl();
       const nextOptB = isPoseInOptionBWindow(app.spec, m.pos);
@@ -4065,6 +4068,10 @@ export function attachAudioDirector(
         syncDesertParams();
         syncShelterParams();
         syncBuildersGateParams();
+        syncTidalEstuaryParams();
+        syncRedwoodCanopyParams();
+        syncObsidianSteppeParams();
+        syncCoralLagoonParams();
       } else if (nextOptB !== lastBiomeOptionB || nextSubmerged !== lastBiomeSubmerged) {
         lastBiomeOptionB = nextOptB;
         lastBiomeSubmerged = nextSubmerged;
@@ -4076,6 +4083,10 @@ export function attachAudioDirector(
         syncDesertParams();
         syncShelterParams();
         syncBuildersGateParams();
+        syncTidalEstuaryParams();
+        syncRedwoodCanopyParams();
+        syncObsidianSteppeParams();
+        syncCoralLagoonParams();
       } else if (Math.abs(m.pos.h - prevHeightM) >= 1) {
         syncWaterParams();
         syncCylinderParams();
@@ -4084,6 +4095,10 @@ export function attachAudioDirector(
         syncDesertParams();
         syncShelterParams();
         syncBuildersGateParams();
+        syncTidalEstuaryParams();
+        syncRedwoodCanopyParams();
+        syncObsidianSteppeParams();
+        syncCoralLagoonParams();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
