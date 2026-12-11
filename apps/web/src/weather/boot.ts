@@ -25,7 +25,11 @@ import {
   weatherInto,
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
-import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import {
+  AUDIO_CAPTIONS_CUE_EVENT,
+  subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
+} from '../audio/a11y-bridge.ts';
 import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
@@ -285,14 +289,26 @@ export function attachWeatherHud(
   let audioHandle: WeatherAudioHandle | null = null;
   let audioStarted = false;
 
+  const applyWeatherAudioGains = (): void => {
+    if (stopped || !audioHandle) return;
+    const prefs = a11ySub.get();
+    const muteFactor = muteSub.get() ? 0 : 1;
+    audioHandle.setParams({
+      rainGain: prefs.ambienceGain * muteFactor,
+      thunderGain: prefs.effectsGain * muteFactor,
+      mono: prefs.monoAudio,
+    });
+  };
+
   const a11ySub = subscribeAudioA11yPreferences(
-    (prefs) => {
-      if (stopped || !audioHandle) return;
-      audioHandle.setParams({
-        rainGain: prefs.ambienceGain,
-        thunderGain: prefs.effectsGain,
-        mono: prefs.monoAudio,
-      });
+    () => {
+      applyWeatherAudioGains();
+    },
+    { doc: doc ?? null },
+  );
+  const muteSub = subscribeAudioMutePreference(
+    () => {
+      applyWeatherAudioGains();
     },
     { doc: doc ?? null },
   );
@@ -416,6 +432,7 @@ export function attachWeatherHud(
     if (stopped || !enableAudio || audioStarted || !activeSpec) return;
     audioStarted = true;
     const a11y = a11ySub.get();
+    const muteFactor = muteSub.get() ? 0 : 1;
     const startOpts: StartWeatherOptions = {
       seed: activeSpec.seed,
       initialParams: {
@@ -423,8 +440,8 @@ export function attachWeatherHud(
         airDensity: activeSpec.atmosphere.density,
         airThicknessM: airThicknessForSpec(activeSpec),
         heightM: 0,
-        rainGain: a11y.ambienceGain,
-        thunderGain: a11y.effectsGain,
+        rainGain: a11y.ambienceGain * muteFactor,
+        thunderGain: a11y.effectsGain * muteFactor,
         mono: a11y.monoAudio,
       },
       onThunderArrive: handleThunderCaption,
@@ -889,6 +906,7 @@ export function attachWeatherHud(
       rafHandle?.dispose();
       if (timer !== null) clearInterval(timer);
       a11ySub.stop();
+      muteSub.stop();
       gestureUnlock.dispose();
       win?.removeEventListener('keydown', onKeyDown);
       win?.removeEventListener('keydown', onCaptureEscape, true);

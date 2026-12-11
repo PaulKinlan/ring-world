@@ -106,6 +106,7 @@ export function readStoredAudioA11yPreferences(
 export interface AudioA11yEventTarget {
   addEventListener?(type: string, listener: (ev: Event) => void): void;
   removeEventListener?(type: string, listener: (ev: Event) => void): void;
+  dispatchEvent?(ev: Event): boolean;
 }
 
 export interface SubscribeAudioA11yOptions {
@@ -244,6 +245,44 @@ export function writeStoredAudioMuted(
   } catch {
     return false;
   }
+}
+
+export interface PublishAudioMuteOptions {
+  readonly doc?: AudioA11yEventTarget | null;
+  readonly storage?: Pick<Storage, 'setItem'> | null;
+}
+
+/**
+ * Persists global audio mute state (`arcward.audio.muted.v1`) and broadcasts
+ * `arcward:audio-mute-change` so every audio runtime and HUD mute control stays in sync.
+ */
+export function publishAudioMutePreference(
+  muted: boolean,
+  opts: PublishAudioMuteOptions | null = {},
+): boolean {
+  const safeOpts: PublishAudioMuteOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const next = Boolean(muted);
+  const storageOpt = Object.hasOwn(safeOpts, 'storage') ? safeOpts.storage : undefined;
+  const persisted = writeStoredAudioMuted(next, storageOpt);
+  const hasDoc = Object.hasOwn(safeOpts, 'doc') && safeOpts.doc !== undefined;
+  const doc: AudioA11yEventTarget | null = hasDoc
+    ? (safeOpts.doc ?? null)
+    : typeof document !== 'undefined'
+      ? document
+      : null;
+  if (doc && typeof doc.dispatchEvent === 'function') {
+    try {
+      const ev =
+        typeof CustomEvent === 'function'
+          ? new CustomEvent(AUDIO_MUTE_CHANGE_EVENT, { detail: { muted: next } })
+          : ({ type: AUDIO_MUTE_CHANGE_EVENT, detail: { muted: next } } as unknown as Event);
+      doc.dispatchEvent(ev);
+    } catch {
+      // Isolate synthetic/headless document dispatch errors cleanly.
+    }
+  }
+  return persisted;
 }
 
 export interface AudioMuteSubscription {

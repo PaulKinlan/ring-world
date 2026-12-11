@@ -18,6 +18,7 @@ import {
   type AudioA11yPreferences,
   readStoredAudioA11yPreferences,
   subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import { unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 
@@ -145,13 +146,16 @@ export function createSystemSpaceAudioBridge(
   const factory: SystemSpaceAudioCreator =
     opts.createAudioController ?? ((o) => createSystemSpaceAudioController(null, o));
 
+  const effectiveMasterVolume = (prefs: AudioA11yPreferences): number =>
+    muteSub.get() ? 0 : masterVolume(prefs);
+
   const ensureController = (): SystemSpaceAudioController | null => {
     if (stopped || !enabled) return null;
     if (ctrl) return ctrl;
     try {
       ctrl = factory({
         seed: activeSpec?.seed,
-        volume: masterVolume(a11y),
+        volume: effectiveMasterVolume(a11y),
         onCue: emitCue,
       });
     } catch {
@@ -204,7 +208,7 @@ export function createSystemSpaceAudioBridge(
       scratchSnapshot.cabinPressurized = false;
       scratchSnapshot.airDensity = surfAir;
       scratchSnapshot.dockPan = 0;
-      scratchSnapshot.masterGain = masterVolume(a11y);
+      scratchSnapshot.masterGain = effectiveMasterVolume(a11y);
       scratchSnapshot.mono = a11y.monoAudio;
       try {
         lastFrame = ctrl.updateSnapshot(scratchSnapshot);
@@ -223,7 +227,7 @@ export function createSystemSpaceAudioBridge(
 
     scratchSnapshot.active = true;
     scratchSnapshot.dockPan = clampFinite(input.dockPan ?? 0, -1, 1, 0);
-    scratchSnapshot.masterGain = masterVolume(a11y);
+    scratchSnapshot.masterGain = effectiveMasterVolume(a11y);
     scratchSnapshot.mono = a11y.monoAudio;
 
     if (mode === 'rim-launch') {
@@ -261,10 +265,28 @@ export function createSystemSpaceAudioBridge(
       a11y = prefs;
       if (!ctrl) return;
       const activeCtrl = ctrl;
-      safeCall(() => activeCtrl.setVolume(masterVolume(prefs)));
+      const vol = effectiveMasterVolume(prefs);
+      safeCall(() => activeCtrl.setVolume(vol));
       if (started) {
-        scratchSnapshot.masterGain = masterVolume(prefs);
+        scratchSnapshot.masterGain = vol;
         scratchSnapshot.mono = prefs.monoAudio;
+        try {
+          lastFrame = activeCtrl.updateSnapshot(scratchSnapshot);
+        } catch {
+          lastFrame = ZERO_FRAME;
+        }
+      }
+    },
+    { doc, storage: opts.storage },
+  );
+  const muteSub = subscribeAudioMutePreference(
+    () => {
+      if (!ctrl) return;
+      const activeCtrl = ctrl;
+      const vol = effectiveMasterVolume(a11y);
+      safeCall(() => activeCtrl.setVolume(vol));
+      if (started) {
+        scratchSnapshot.masterGain = vol;
         try {
           lastFrame = activeCtrl.updateSnapshot(scratchSnapshot);
         } catch {
@@ -342,6 +364,7 @@ export function createSystemSpaceAudioBridge(
       stopped = true;
       gestureUnlock.dispose();
       safeCall(() => a11ySub.stop());
+      safeCall(() => muteSub.stop());
       const activeCtrl = ctrl;
       ctrl = null;
       safeCall(() => activeCtrl?.dispose());

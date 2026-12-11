@@ -4,7 +4,7 @@ import type { AmbienceAudioHandle } from '@arcward/audio';
 import { deltaPosS, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { subscribeAudioA11yPreferences } from './a11y-bridge.ts';
+import { subscribeAudioA11yPreferences, subscribeAudioMutePreference } from './a11y-bridge.ts';
 import type { AudioGestureUnlock } from './gesture-unlock.ts';
 import { computeSlabThicknessM } from './slab.ts';
 
@@ -42,14 +42,30 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
   let hasPrev = false;
   let prevTimeMs = 0;
 
+  const applyOutputVolume = () => {
+    if (disposed || !handle) return;
+    const prefs = a11ySub.get();
+    const muteFactor = muteSub.get() ? 0 : 1;
+    try {
+      handle.setVolume(AMBIENCE_BASE_VOLUME * prefs.ambienceGain * muteFactor);
+    } catch {
+      // Ignore post-teardown handle errors.
+    }
+  };
+
   const a11ySub = subscribeAudioA11yPreferences((prefs) => {
     if (disposed || !handle) return;
+    applyOutputVolume();
     try {
-      handle.setVolume(AMBIENCE_BASE_VOLUME * prefs.ambienceGain);
       handle.setParams({ mono: prefs.monoAudio });
     } catch {
       // Ignore post-teardown handle errors.
     }
+  });
+
+  const muteSub = subscribeAudioMutePreference(() => {
+    if (disposed) return;
+    applyOutputVolume();
   });
 
   const releaseAudio = () => {
@@ -187,8 +203,9 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
           const initialScale = Number.isFinite(rawInitialScale) ? Math.max(0, rawInitialScale) : 0;
           // App does not expose the raw ViewSnapshot SAB, so pose is polled gently at 10 Hz.
           const a11y = a11ySub.get();
+          const muteFactor = muteSub.get() ? 0 : 1;
           const active = startAmbienceAudio(audioCtx, null, {
-            volume: AMBIENCE_BASE_VOLUME * a11y.ambienceGain,
+            volume: AMBIENCE_BASE_VOLUME * a11y.ambienceGain * muteFactor,
             seed: spec?.seed ?? 0x9e37_79b9,
             initialParams: {
               airDensity: initialScale * initialScale,
@@ -231,6 +248,7 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
       // Ignore ring listener cleanup errors.
     }
     a11ySub.stop();
+    muteSub.stop();
     releaseAudio();
   };
 }

@@ -46,7 +46,10 @@ import {
 } from '@arcward/ui';
 import { createWater, featuresNear, type RingContext, ringContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
-import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import {
+  subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
+} from '../audio/a11y-bridge.ts';
 import {
   getAudioContextCtor,
   isAudioContextSettled,
@@ -263,12 +266,18 @@ export function attachPhysicalArtifacts(
     readonly ambienceGain: number;
   }): void => {
     if (stopped || !chimeAudio) return;
-    chimeAudio.setVolume(CHIME_BASE_VOLUME * prefs.ambienceGain);
+    chimeAudio.setVolume(muteSub.get() ? 0 : CHIME_BASE_VOLUME * prefs.ambienceGain);
     chimeAudio.setParams({ mono: prefs.monoAudio });
   };
   const a11y = subscribeAudioA11yPreferences(
     (prefs) => {
       applyAudioA11y(prefs);
+    },
+    { doc: doc ?? null, storage: opts.storage },
+  );
+  const muteSub = subscribeAudioMutePreference(
+    () => {
+      applyAudioA11y(a11y.get());
     },
     { doc: doc ?? null, storage: opts.storage },
   );
@@ -868,6 +877,7 @@ export function attachPhysicalArtifacts(
       stopped = true;
       loadGen++;
       a11y.stop();
+      muteSub.stop();
       removeGestureListeners();
       doc?.removeEventListener(PHYSICAL_ARTIFACTS_ACTION_EVENT, onAction);
       doc?.removeEventListener(PHYSICAL_ARTIFACTS_READY_EVENT, onReady);

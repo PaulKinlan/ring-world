@@ -44,7 +44,10 @@ import {
   type UiEchoStoneItem,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
-import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import {
+  subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
+} from '../audio/a11y-bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   createSharedEchoStonesClient,
@@ -360,19 +363,32 @@ export function attachEchoStones(
   const initialSharedMode = detectSharedEchoWorld(app, opts.pathname, win);
 
   let stopped = false;
+  const applyEchoVolume = () => {
+    if (stopped) return;
+    const prefs = a11ySub.get();
+    const muteFactor = muteSub.get() ? 0 : 1;
+    player.setVolume(ECHO_STONE_BASE_VOLUME * prefs.effectsGain * muteFactor);
+  };
+
   const a11ySub = subscribeAudioA11yPreferences(
     (prefs) => {
       if (stopped) return;
       mono = forcedMono || prefs.monoAudio;
-      player.setVolume(ECHO_STONE_BASE_VOLUME * prefs.effectsGain);
+      applyEchoVolume();
       player.updateSpatial({ mono });
+    },
+    { doc: doc ?? null },
+  );
+  const muteSub = subscribeAudioMutePreference(
+    () => {
+      applyEchoVolume();
     },
     { doc: doc ?? null },
   );
   const initialA11y = a11ySub.get();
   let mono = forcedMono || initialA11y.monoAudio;
-  if (initialA11y.effectsGain !== 1) {
-    player.setVolume(ECHO_STONE_BASE_VOLUME * initialA11y.effectsGain);
+  if (initialA11y.effectsGain !== 1 || muteSub.get()) {
+    applyEchoVolume();
   }
   if (mono) {
     player.updateSpatial({ mono: true });
@@ -1240,6 +1256,7 @@ export function attachEchoStones(
       loadGen++;
       clearPlaybackTimer();
       a11ySub.stop();
+      muteSub.stop();
       playingStoneId = null;
       offView?.();
       offRingChange?.();

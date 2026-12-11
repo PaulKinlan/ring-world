@@ -5,7 +5,11 @@
 // tears down idempotently on `stop()`.
 import { type CraftAudioController, createCraftAudioController } from '@arcward/audio';
 import type { App } from '../app.ts';
-import { type AudioA11yEventTarget, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import {
+  type AudioA11yEventTarget,
+  subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
+} from '../audio/a11y-bridge.ts';
 import { getAudioContextCtor, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import { subscribeCraftTelemetry } from './bridge.ts';
 
@@ -75,17 +79,30 @@ export function attachCraftAudio(
 
   let stopped = false;
 
+  const applyCraftVolume = () => {
+    if (stopped) return;
+    const prefs = a11ySub.get();
+    const muteFactor = muteSub.get() ? 0 : 1;
+    safeCall(() => ctrl.setVolume(CRAFT_AUDIO_BASE_VOLUME * prefs.effectsGain * muteFactor));
+  };
+
   const a11ySub = subscribeAudioA11yPreferences(
     (prefs) => {
       if (stopped) return;
-      safeCall(() => ctrl.setVolume(CRAFT_AUDIO_BASE_VOLUME * prefs.effectsGain));
+      applyCraftVolume();
       safeCall(() => ctrl.update({ mono: prefs.monoAudio }));
     },
     { doc: opts.doc, storage: opts.storage },
   );
+  const muteSub = subscribeAudioMutePreference(
+    () => {
+      applyCraftVolume();
+    },
+    { doc: opts.doc, storage: opts.storage },
+  );
   const initialA11y = a11ySub.get();
-  if (initialA11y.effectsGain !== 1) {
-    safeCall(() => ctrl.setVolume(CRAFT_AUDIO_BASE_VOLUME * initialA11y.effectsGain));
+  if (initialA11y.effectsGain !== 1 || muteSub.get()) {
+    applyCraftVolume();
   }
   if (initialA11y.monoAudio) {
     safeCall(() => ctrl.update({ mono: true }));
@@ -132,6 +149,7 @@ export function attachCraftAudio(
       if (stopped) return;
       stopped = true;
       safeCall(() => a11ySub.stop());
+      safeCall(() => muteSub.stop());
       gestureUnlock.dispose();
       safeCall(offTelemetry);
       safeCall(offRing);

@@ -1484,4 +1484,94 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(SOUND_MIXER_CSS).toContain('@media (max-width: 720px)');
     expect(SOUND_MIXER_CSS).toContain('100dvw');
   });
+
+  it('never unmutes AudioDirector on status events and syncs bidirectionally with global mute (#5012)', () => {
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    const dispatched: Array<{ type: string; detail: unknown }> = [];
+    const doc = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev: Event) {
+        const ce = ev as CustomEvent<unknown>;
+        dispatched.push({ type: ev.type, detail: ce.detail });
+        for (const fn of [...(listeners.get(ev.type) ?? [])]) fn(ev);
+        return true;
+      },
+    } as unknown as Document;
+
+    let directorMuted = false;
+    let setMutedCalls = 0;
+    const bridge = {
+      get muted() {
+        return directorMuted;
+      },
+      setMuted(next: boolean) {
+        setMutedCalls += 1;
+        directorMuted = next;
+      },
+      director: {
+        setMasterVolume() {},
+        setCategoryGain() {},
+        setMono() {},
+      },
+    };
+    const storeMap = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storeMap.set(k, v);
+      },
+    };
+
+    const ctrl = attachSoundMixer({ spec } as unknown as App, {
+      doc,
+      win: null,
+      storage,
+      mountHud: false,
+      resolveDirector: () => bridge,
+    });
+    expect(ctrl.getState().muted).toBe(false);
+    setMutedCalls = 0;
+
+    // Director muted externally (e.g. Options or Option+Shift+D): sound-mixer must adopt muted=true
+    // and MUST NOT call bridge.setMuted(false).
+    directorMuted = true;
+    doc.dispatchEvent({
+      type: AUDIO_DIRECTOR_STATUS_EVENT_NAME,
+      detail: { muted: true },
+    } as unknown as Event);
+    expect(setMutedCalls).toBe(0);
+    expect(directorMuted).toBe(true);
+    expect(ctrl.getState().muted).toBe(true);
+
+    // HUD mute event unmutes cleanly without clobbering.
+    doc.dispatchEvent({
+      type: 'arcward:audio-mute-change',
+      detail: { muted: false },
+    } as unknown as Event);
+    expect(ctrl.getState().muted).toBe(false);
+
+    // Clicking Mute All in Sound Mixer publishes arcward:audio-mute-change & persists canonical key.
+    ctrl.setMuted(true);
+    expect(storeMap.get('arcward.audio.muted.v1')).toBe('muted');
+    expect(
+      dispatched.some(
+        (d) =>
+          d.type === 'arcward:audio-mute-change' &&
+          (d.detail as { muted?: unknown })?.muted === true,
+      ),
+    ).toBe(true);
+
+    ctrl.stop();
+  });
 });
