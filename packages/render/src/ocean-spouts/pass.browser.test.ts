@@ -20,7 +20,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { tierForAdapter } from '../testing/software-adapter.ts';
+import { assertHardwareGpuTimestampBudget, tierForAdapter } from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import createOceanSpoutsPass, {
   buildOceanSpoutsShaderWgsl,
@@ -529,7 +529,14 @@ describe('OceanSpoutsPass (WebGPU, ?flags=ocean-spouts)', () => {
             `[ocean-spouts] gpu.ocean-spouts ${width}x${height} high (f16=${hasF16}, sw=${isSoftware}, pods=${pass.stats.lastActivePods}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
           // Real Metal 3 budget is <= 0.15 ms standalone 1080p high (< 0.05 ms coalesced); Rule-9 10x hardware cap = 1.5 ms (SwiftShader cap = 25 ms).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.5);
+          assertHardwareGpuTimestampBudget({
+            label: 'gpu.ocean-spouts',
+            p50Ms: p50,
+            p95Ms: p95,
+            hardwareCapMs: 1.5,
+            software: isSoftware,
+            sampleCount: samplesMs.length,
+          });
         }
       } finally {
         colorTex.destroy();
