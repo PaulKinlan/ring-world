@@ -83,5 +83,10 @@ W6's notification tasks (#4906, #4907) start only after both have merged.
   90 seconds. Later visits open at now and first light leaves the clock alone.
 - "Return to now" runs the sky back over 1.4 s (at once with reduced motion, or when the
   preview is more than a day away).
-- Still reading the previewed clock inside the sim (issue #5080): ecology steps, saved
-  timestamps (journal, cairns, markings, stones, artifacts, gear), transit, survival.
+- Counting sim readers (`ecology`, `journal`, `markings`, `cairns`, `echo-stones`,
+  `artifacts`, `gear`, `transit/relay`, `survival`) read `ringNowS(world.clock)` (#5080),
+  while `agent-api/observe.ts` reports both `simTimeS` and `ringTimeS`. Saved snapshots
+  crossing between `free` and `real` clock epochs re-anchor their newest timestamp to
+  `ringNowS(world.clock)` on load (`docs/decisions/2026-12-11-ring-time-saved-timestamps.md`).
+  Preview/display readers (`fauna`, `system-space`, `transit` shadow flicker, `survey`,
+  `replay`, view snapshot) keep `world.clock.timeS`.

@@ -247,8 +247,8 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     const wgsl = buildTerrainShaderWgsl();
     expect(wgsl).toContain('fn vsPrepass(');
     expect(wgsl).toContain('out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);');
-    expect(wgsl).toContain('let rawSignedFw = max(fwidth(rawSignedH), 0.04);');
-    expect(wgsl).toContain('let farContourBlend = smoothstep(1800.0, 3500.0, distM);');
+    expect(wgsl).toContain('rawSignedFw = max(fwidth(in.waterState.z), 0.04);');
+    expect(wgsl).toContain('farContourBlend = smoothstep(1800.0, 3500.0, distM);');
     expect(wgsl).toContain('if (distM < 240.0)');
     expect(wgsl).toContain('if (ndotl > 0.0 && sunVis > 1e-5)');
   });
@@ -535,7 +535,7 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(wgsl).toContain('fn fsM1(');
     const fsM1Body = wgsl.slice(wgsl.indexOf('fn fsM1('), wgsl.indexOf('struct PrepassVOut'));
     expect(fsM1Body).not.toContain('evaluateTerrainSurfaceGrad(');
-    expect(wgsl).toContain('if (shoreWater >= 0.9999 && suppressFrac <= 0.0)');
+    expect(wgsl).toContain('if (TER_HAS_WATER && shoreWater >= 0.9999 && suppressFrac <= 0.0)');
     expect(wgsl).toContain('if (shoreWater < 0.999 && ndoth > 1e-4)');
     expect(wgsl).toContain('if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5)');
     expect(wgsl).toContain('if (!TER_HAS_WET || heightAboveWaterM >= 12.0 || localNz <= 0.65)');
@@ -2153,5 +2153,191 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(pass.digCutoutCount).toBe(1);
     pass.destroy();
     expect(pass.digCutoutCount).toBe(0);
+  });
+
+  it('derives exact terrainParentMatUv, gates fragment TER_HAS_WATER/TER_HAS_WET, and promotes flying/ring-near buckets (#4722)', async () => {
+    // 1. Structural WGSL guards: no parentUv varying, no dpdx(pMatUv), fragment TER_HAS_WATER DCE,
+    //    water-free sampleMatFootprint fast path, and triplanar-gated surfDx/surfDy.z.
+    for (const f16 of [false, true]) {
+      const wgsl = buildTerrainShaderWgsl(f16);
+      expect(wgsl).toContain('fn terrainParentMatUv(');
+      expect(wgsl).not.toContain('parentUv: vec2<f32>');
+      expect(wgsl).not.toContain('dpdx(pMatUv)');
+      expect(wgsl).not.toContain('dpdy(pMatUv)');
+      expect(wgsl).toContain('if (!excludeWater) {');
+      expect(wgsl).toContain('if (TER_HAS_WATER && shoreWater > 0.02) {');
+      expect(wgsl).toContain('if (TER_HAS_TRIPLANAR) {\n    surfDx = dpdx(surfDetailPos);');
+      expect(wgsl).toContain('if (TER_HAS_WET && landClearanceM > -0.08 && landClearanceM < 2.25)');
+      expect(wgsl).toContain('if (TER_HAS_WET && landClearanceM > -0.08 && landClearanceM < 1.95)');
+    }
+
+    // 2. Exact mathematical equivalence of terrainParentMatUv across all 4 quadrants and [0, 1]^2.
+    const minUv = 0.5 / 65;
+    const maxUv = 64.5 / 65;
+    let maxErr = 0;
+    for (let subS = 0; subS <= 1; subS++) {
+      for (let subU = 0; subU <= 1; subU++) {
+        for (let ix = 0; ix <= 32; ix++) {
+          const ax = ix / 32;
+          for (let iy = 0; iy <= 32; iy++) {
+            const ay = iy / 32;
+            const matU = Math.min(maxUv, Math.max(minUv, (ax * 64 + 0.5) / 65));
+            const matV = Math.min(maxUv, Math.max(minUv, (ay * 64 + 0.5) / 65));
+            const refU = Math.min(
+              maxUv,
+              Math.max(minUv, ((subS * 0.5 + ax * 0.5) * 64 + 0.5) / 65),
+            );
+            const refV = Math.min(
+              maxUv,
+              Math.max(minUv, ((subU * 0.5 + ay * 0.5) * 64 + 0.5) / 65),
+            );
+            const fastU = matU * 0.5 + (subS * 32 + 0.25) / 65;
+            const fastV = matV * 0.5 + (subU * 32 + 0.25) / 65;
+            maxErr = Math.max(maxErr, Math.abs(fastU - refU), Math.abs(fastV - refV));
+          }
+        }
+      }
+    }
+    expect(maxErr).toBeLessThan(1e-12);
+
+    // 3. Fragment TER_HAS_WATER/TER_HAS_WET specialization & 3D flying bucket promotion.
+    const ring = debugRing();
+    const fragSpecs: Array<{
+      label?: string;
+      entryPoint?: string;
+      constants?: Record<string, number>;
+    }> = [];
+    const drawnPipelines: Array<{
+      label?: string;
+      entryPoint?: string;
+      constants?: Record<string, number>;
+    }> = [];
+    let currentPipe:
+      | { label?: string; entryPoint?: string; constants?: Record<string, number> }
+      | undefined;
+    const passEnc = {
+      setViewport() {},
+      setPipeline(p: GPURenderPipeline) {
+        currentPipe = p as unknown as {
+          label?: string;
+          entryPoint?: string;
+          constants?: Record<string, number>;
+        };
+      },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {
+        if (currentPipe) drawnPipelines.push(currentPipe);
+      },
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+    const device = {
+      features: new Set(['shader-f16']),
+      limits: { maxTextureArrayLayers: 256 },
+      createShaderModule: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: { writeBuffer() {}, writeTexture() {} },
+      createRenderPipelineAsync: (desc: {
+        label?: string;
+        fragment?: { entryPoint?: string; constants?: Record<string, number> };
+      }) => {
+        if (desc.fragment?.constants) {
+          fragSpecs.push({
+            label: desc.label,
+            entryPoint: desc.fragment.entryPoint,
+            constants: desc.fragment.constants,
+          });
+        }
+        return Promise.resolve({
+          label: desc.label ?? 'unknown',
+          entryPoint: desc.fragment?.entryPoint,
+          constants: desc.fragment?.constants,
+        } as unknown as GPURenderPipeline);
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new TerrainPass({
+      ringKey: 'dry-fly',
+      initialQuality: 'high',
+      surfaces: true,
+      frustumCull: false,
+      surfaceAutoStream: false,
+    });
+    await pass.init(device, ring);
+
+    const makeDryTile = (level: number, ts: number, tu: number, h: number) => ({
+      key: { level, ts, tu },
+      ringKey: 'dry-fly',
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(h),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+      minH: h,
+      maxH: h,
+    });
+
+    // Preload dry tiles covering (0, 0) across levels 0..4 so both 210 m and 420 m LODs resolve.
+    for (let level = 0; level <= 4; level++) {
+      pass.preloadTile(makeDryTile(level, 0, 0, 20));
+    }
+    const mkCtx = (camH: number, seq: number): FrameContext =>
+      ({
+        encoder: { beginRenderPass: () => passEnc, copyTextureToTexture() {} },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: 0,
+          s: 16,
+          u: 16,
+          h: camH,
+          yaw: 0,
+          pitch: -0.2,
+          fovRad: 1.2,
+        },
+        origin: { absS: 16, u: 16, h: camH },
+        ring,
+        timeS: seq,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        frameSeq: seq,
+        prepassRan: true,
+      }) as unknown as FrameContext;
+
+    // Flying at h = 210 m (190 m above h = 20 m tile) lands in RING_NEAR ([164, 228) m): TER_HAS_FINE=0, TER_HAS_WATER=0.
+    pass.encode(mkCtx(210, 1));
+    await pass.waitForPendingPipelines();
+    const ringSpec = fragSpecs.find((c) => c.label === 'terrain.surfaces.ring.equal');
+    expect(ringSpec?.constants).toMatchObject({
+      TER_HAS_FINE: 0,
+      TER_HAS_TRIPLANAR: 0,
+      TER_HAS_WATER: 0,
+      TER_HAS_WET: 0,
+    });
+
+    // Flying at h = 420 m (400 m above h = 20 m tile) promotes every tile straight to fsSurfacesFar
+    // with WATER=0, WET=0, MAX_2_LAYERS=1 and no unreferenced TER_HAS_AO (#4722, #5074).
+    pass.encode(mkCtx(420, 2));
+    await pass.waitForPendingPipelines();
+    drawnPipelines.length = 0;
+    pass.encode(mkCtx(420, 3));
+    expect(drawnPipelines.length).toBeGreaterThan(0);
+    for (const p of drawnPipelines) {
+      expect(p.entryPoint).toBe('fsSurfacesFar');
+      expect(p.constants).toMatchObject({
+        TER_HAS_WATER: 0,
+        TER_HAS_WET: 0,
+        TER_MAX_2_LAYERS: 1,
+      });
+      expect(p.constants).not.toHaveProperty('TER_HAS_AO');
+    }
+
+    pass.destroy();
   });
 });
