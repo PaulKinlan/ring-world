@@ -30,6 +30,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalAlpineFjordTileWasm } from './alpine-fjord-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -264,6 +265,27 @@ function fjordGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const inlets = fjordInletCount(ctx);
   const inletHalfWidth = 0.24 + 0.12 * clamp(ctx.spec.oceanFraction, 0, 1);
   const invInletHalfWidth = 1 / inletHalfWidth;
+
+  const wasmTile = evalAlpineFjordTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    inlets,
+    invInletHalfWidth,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
 
   const localOct =
     safeOct === TERRAIN_OCTAVES
