@@ -192,7 +192,7 @@ export const UI_CSS = `
   background: var(--aw-control-hover);
   border-color: rgb(255 255 255 / 0.42);
 }
-.aw-ui button[aria-pressed="true"] {
+.aw-ui button:is([aria-pressed="true"], [aria-checked="true"]) {
   background: var(--aw-accent-bg);
   border-color: var(--aw-accent);
   font-weight: 600;
@@ -202,16 +202,13 @@ export const UI_CSS = `
   outline-offset: 2px;
 }
 /* Two kinds of pressed button, told apart by a mark before the label so the player can see
-   how a control behaves before clicking it (#4828). Colour says only "on / selected", and it
-   is the same amber everywhere.
-   - choice: one of a set (Walk / Fly, quality, UI scale). A radio mark: hollow ring, filled
-     when selected.
-   - toggle: independent on / off (Craft, Captions, Diagnostics). A switch mark: knob left
-     when off, right when on.
-   Opt in with data-aw-kind="choice" | "toggle" on a button that also carries aria-pressed.
+   how a control behaves before clicking it (#4828, #4843). Colour says only "on / selected",
+   and it is the same amber everywhere.
+   - choice: one of a set (Walk / Fly, quality, UI scale), wired as role="radio" + aria-checked.
+   - toggle: independent on / off (Craft, Captions, Diagnostics), carrying aria-pressed.
    Options chips and the caption pills are covered here by their existing attributes. */
-button[data-aw-kind="choice"][aria-pressed]::before,
-button.aw-opt-chip[aria-pressed]:not([data-opt-toggle])::before {
+button[data-aw-kind="choice"]:is([aria-checked], [aria-pressed])::before,
+button.aw-opt-chip:is([aria-checked], [aria-pressed]):not([data-opt-toggle])::before {
   content: "";
   display: inline-block;
   box-sizing: border-box;
@@ -223,8 +220,8 @@ button.aw-opt-chip[aria-pressed]:not([data-opt-toggle])::before {
   border-radius: 50%;
   opacity: 0.8;
 }
-button[data-aw-kind="choice"][aria-pressed="true"]::before,
-button.aw-opt-chip[aria-pressed="true"]:not([data-opt-toggle])::before {
+button[data-aw-kind="choice"]:is([aria-checked="true"], [aria-pressed="true"])::before,
+button.aw-opt-chip:is([aria-checked="true"], [aria-pressed="true"]):not([data-opt-toggle])::before {
   background: radial-gradient(circle, currentColor 0 38%, transparent 44%);
   opacity: 1;
 }
@@ -254,7 +251,7 @@ button.aw-opt-chip[data-opt-toggle][aria-pressed="true"]::before,
   opacity: 1;
 }
 /* On a solid amber chip the text is dark, so the knob is the light one. */
-button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
+button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-knob: #f8d288; }
 .aw-ui input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
@@ -872,6 +869,13 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
   text-transform: uppercase;
   color: var(--aw-dim);
 }
+.aw-radio-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45em;
+  min-width: 0;
+}
 .aw-fly-chips {
   display: flex;
   flex-wrap: wrap;
@@ -1120,9 +1124,9 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
     color: ButtonText;
     border: 1px solid ButtonText;
   }
-  button[aria-pressed]::before { forced-color-adjust: auto; }
-  button[aria-pressed="true"] { --aw-kind-knob: Highlight; }
-  .aw-ui button[aria-pressed="true"] {
+  button:is([aria-pressed], [aria-checked])::before { forced-color-adjust: auto; }
+  button:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-knob: Highlight; }
+  .aw-ui button:is([aria-pressed="true"], [aria-checked="true"]) {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;

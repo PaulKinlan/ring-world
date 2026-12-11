@@ -11,7 +11,15 @@ describe('mode', () => {
   it('switches between walk and fly, blurs on pointer click while preserving keyboard focus, and shows the fly toast', () => {
     const { root, panel, api, ui } = mountFake();
     const [walk, fly] = [...panel('mode').querySelectorAll('button')];
-    expect(walk?.getAttribute('aria-pressed')).toBe('true');
+    const modeRadioGroup = walk?.closest<HTMLElement>('[role="radiogroup"]');
+    expect(modeRadioGroup).not.toBeNull();
+    expect(walk?.getAttribute('role')).toBe('radio');
+    expect(fly?.getAttribute('role')).toBe('radio');
+    expect(walk?.hasAttribute('aria-pressed')).toBe(false);
+    expect(fly?.hasAttribute('aria-pressed')).toBe(false);
+    expect(walk?.getAttribute('aria-checked')).toBe('true');
+    expect(walk?.tabIndex).toBe(0);
+    expect(fly?.tabIndex).toBe(-1);
     // Pointer click (detail === 1) releases focus so Space ascends cleanly (#327).
     fly?.focus();
     pointerClick(fly);
@@ -22,8 +30,22 @@ describe('mode', () => {
     expect(document.activeElement).toBe(fly);
     ui.flush();
     expect(api.callsOf('setMode')).toEqual([['fly']]);
-    expect(fly?.getAttribute('aria-pressed')).toBe('true');
-    expect(walk?.getAttribute('aria-pressed')).toBe('false');
+    expect(fly?.getAttribute('aria-checked')).toBe('true');
+    expect(walk?.getAttribute('aria-checked')).toBe('false');
+    expect(fly?.tabIndex).toBe(0);
+    expect(walk?.tabIndex).toBe(-1);
+    // Arrow keys inside the radiogroup move selection + roving tabindex (#4843).
+    fly?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    ui.flush();
+    expect(document.activeElement).toBe(walk);
+    expect(walk?.getAttribute('aria-checked')).toBe('true');
+    expect(fly?.getAttribute('aria-checked')).toBe('false');
+    expect(walk?.tabIndex).toBe(0);
+    expect(fly?.tabIndex).toBe(-1);
+    walk?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    ui.flush();
+    expect(document.activeElement).toBe(fly);
+    expect(fly?.getAttribute('aria-checked')).toBe('true');
     expect(root.querySelector('.aw-toast')?.textContent).toBe(FLY_MODE_TOAST);
     const tools = panel('mode').querySelector<HTMLElement>('[data-role="fly-tools"]');
     expect(tools?.hidden).toBe(false);
@@ -51,23 +73,27 @@ describe('mode', () => {
   it('wires fly speed presets (clearing highlight on wheel/speed key) and debug hops', () => {
     const { panel, api } = mountFake({ initial: fakeState({ mode: 'fly' }) });
     const speedBtn = panel('mode').querySelector<HTMLButtonElement>('button[data-speed-log10="4"]');
+    expect(speedBtn?.closest('[role="radiogroup"]')).not.toBeNull();
+    expect(speedBtn?.getAttribute('role')).toBe('radio');
+    expect(speedBtn?.hasAttribute('aria-pressed')).toBe(false);
     expect(speedBtn?.textContent).toBe('10 km/s');
     speedBtn?.focus();
     pointerClick(speedBtn);
     expect(document.activeElement).not.toBe(speedBtn);
-    expect(speedBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(speedBtn?.getAttribute('aria-checked')).toBe('true');
+    expect(speedBtn?.tabIndex).toBe(0);
     expect(api.callsOf('setFlySpeedLog10')).toEqual([[4]]);
 
     window.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
-    expect(speedBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(speedBtn?.getAttribute('aria-checked')).toBe('false');
 
     const maxBtn = panel('mode').querySelector<HTMLButtonElement>('button[data-speed-log10="6"]');
     maxBtn?.focus();
     maxBtn?.click(); // keyboard activation keeps focus
     expect(document.activeElement).toBe(maxBtn);
-    expect(maxBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(maxBtn?.getAttribute('aria-checked')).toBe('true');
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'BracketLeft' }));
-    expect(maxBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(maxBtn?.getAttribute('aria-checked')).toBe('false');
 
     const hopIds = [
       'ground',
@@ -138,7 +164,7 @@ describe('mode', () => {
     downBtn?.click(); // back to 10^5
     expect(api.callsOf('setFlySpeedLog10')).toEqual([[6], [6], [5]]);
     expect(
-      modePanel.querySelector('button[data-speed-log10="5"]')?.getAttribute('aria-pressed'),
+      modePanel.querySelector('button[data-speed-log10="5"]')?.getAttribute('aria-checked'),
     ).toBe('true');
     expect(readout?.textContent).toBe('100 km/s · h 200 m · kalo');
 
@@ -157,7 +183,7 @@ describe('mode', () => {
     });
     const modePanel = panel('mode');
     const chip4 = modePanel.querySelector('button[data-speed-log10="4"]');
-    expect(chip4?.getAttribute('aria-pressed')).toBe('true');
+    expect(chip4?.getAttribute('aria-checked')).toBe('true');
 
     // Typing `[` inside a text input must not wipe the active speed preset.
     const input = document.createElement('input');
@@ -166,20 +192,20 @@ describe('mode', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { code: 'BracketLeft', bubbles: true }));
     ui.flush();
     input.remove();
-    expect(chip4?.getAttribute('aria-pressed')).toBe('true');
+    expect(chip4?.getAttribute('aria-checked')).toBe('true');
 
     // Modifier combos and open modal dialogs must not clear the selected fly speed preset (#979).
     window.dispatchEvent(
       new KeyboardEvent('keydown', { code: 'BracketLeft', ctrlKey: true, bubbles: true }),
     );
-    expect(chip4?.getAttribute('aria-pressed')).toBe('true');
+    expect(chip4?.getAttribute('aria-checked')).toBe('true');
 
     const dialog = document.createElement('dialog');
     dialog.setAttribute('open', '');
     document.body.append(dialog);
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'BracketRight', bubbles: true }));
     dialog.remove();
-    expect(chip4?.getAttribute('aria-pressed')).toBe('true');
+    expect(chip4?.getAttribute('aria-checked')).toBe('true');
 
     // Non-fly mode preserves stored flySpeedLog10 on stray speed keydown until fly is re-entered.
     ui.update({ mode: 'walk' });
@@ -187,7 +213,7 @@ describe('mode', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Minus', bubbles: true }));
     ui.update({ mode: 'fly' });
     ui.flush();
-    expect(chip4?.getAttribute('aria-pressed')).toBe('true');
+    expect(chip4?.getAttribute('aria-checked')).toBe('true');
   });
 
   it('omits fly tools when neither optional callback is supplied', () => {

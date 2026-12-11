@@ -421,7 +421,9 @@ function readBareRootLaunchers(doc: Document | null | undefined): readonly WebMc
       const el = doc.querySelector(`[data-aw-launcher="${flag}"]`) as HTMLElement | null;
       if (!el) return { flag, mounted: false, active: false };
       const active =
-        el.getAttribute?.('aria-pressed') === 'true' || el.getAttribute?.('data-active') === 'true';
+        el.getAttribute?.('aria-pressed') === 'true' ||
+        el.getAttribute?.('aria-checked') === 'true' ||
+        el.getAttribute?.('data-active') === 'true';
       return { flag, mounted: true, active };
     } catch {
       return { flag, mounted: false, active: false };
