@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalDesertDunesTileWasm } from './desert-dunes-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -225,10 +226,23 @@ function dunesGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
-  const c = ctx.spec.circumferenceM;
-  const invC = 1 / c;
   const amp = dunesAmplitudeM(ctx);
   const duneCount = duneWaveCountS(ctx);
+
+  const wasmTile = evalDesertDunesTileWasm(ctx, step, wrappedTs, tu, safeOct, amp, duneCount);
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
+  const c = ctx.spec.circumferenceM;
+  const invC = 1 / c;
   const mesaFreq = Math.max(4, Math.round(duneCount * 0.25));
   const oasisS = Math.max(4, Math.round(ctx.builderPeriodS));
   const oasisDepth = -Math.max(8, amp * 0.045);
