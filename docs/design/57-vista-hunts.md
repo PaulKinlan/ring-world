@@ -1,6 +1,6 @@
 # 57. Vista hunts (idea G7)
 
-Status: **proposed design; the generator (`worldgen-vista-hunt`, #4943) and the photo check (`sim-vista-check`, #4944) are built, the interface is not.** Idea G7 of
+Status: **proposed design; built behind `?flags=vista-hunts` (off by default): generator #4943, photo check #4944, card and postcard #4945. Not yet seen on a real GPU.** Idea G7 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -34,6 +34,8 @@ Each day a card sets a photograph to find: "The star goes dark above a waterfall
 - If no template fits, the hunt is the star at its height over any feature in reach, or over the landing ground. Templates are dealt in shuffled blocks of six, so two days running never ask for the same one.
 - A hunt is only set where some spot within the allowed distance has a clear view of the subject (ground within 400 m does not hide it). The generator and the photo check share one sight-line function.
 - `checkVista(hunt, pose, fovDeg, timeS, world)` in `packages/sim/src/vista-hunts` answers `solved`, or the first thing missing: `place`, `time`, `framing`, `blocked`. `dailyVistaHunt(ctx, dateUTC)` there is the generator with the real light bound in.
+- On the page (`apps/web/src/vista-hunts`, `?flags=vista-hunts`): a card with the day's clue, the plainer clue on request, a hint line that follows the camera in photo mode, "Take the hunt photo", and the last week's hunts. A solve saves a stamped postcard and a pinned journal entry. Solved hunts are kept per ring in the browser.
+- A photo counts only if the game clock ran by itself into the window. A window reached by photo mode's scrubber, a timelapse or a link is a preview; the next time it comes round, it counts.
 
 ## Limits and risks
 
