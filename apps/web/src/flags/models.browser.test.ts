@@ -92,7 +92,7 @@ afterEach(() => {
 });
 
 describe('?flags=models web integration (#1116)', () => {
-  it('changes nothing and transfers no models port when ?flags=models is off', async () => {
+  it('changes nothing and transfers no models port with ?flags=no-models', async () => {
     const canvas = document.createElement('canvas');
     const message = document.createElement('div');
     message.hidden = true;
@@ -105,7 +105,7 @@ describe('?flags=models web integration (#1116)', () => {
         message,
         location: {
           pathname: '/r/amber-hollow/ba-bil',
-          search: '?class=small&t=0.4&telemetry=off',
+          search: '?class=small&t=0.4&telemetry=off&flags=no-models',
           hash: '',
         },
         workers,

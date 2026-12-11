@@ -4,7 +4,12 @@ import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, expect } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { allFlags } from './flags.ts';
-import { SKELETON_HINT, type Skeleton, startSkeleton } from './wire.ts';
+import {
+  SKELETON_HINT,
+  type Skeleton,
+  startSkeleton,
+  WORLD_OBJECTS_DEFAULT_FLAGS,
+} from './wire.ts';
 
 export type View = Extract<SimToMain, { type: 'view' }>;
 
@@ -183,6 +188,8 @@ export const PLUMBING = [
   // for the same reason as mobile-shell.
   'no-input-touch-and-drag-look',
   'no-ui-mobile-layout',
+  // M2 world objects are default page + render flags that do not depend on the M1.5 stack.
+  ...WORLD_OBJECTS_DEFAULT_FLAGS.map((f) => `no-${f}`),
 ];
 
 export async function runWalkingSkeletonInputTest(

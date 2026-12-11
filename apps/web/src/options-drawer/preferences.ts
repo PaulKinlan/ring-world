@@ -361,7 +361,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Resonance Echo-Stones',
         description: 'Harmonic 3D monoliths with directional captions & local composition storage.',
         category: 'craft-exploration',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'reload',
         shortcut: 'N',
       },
@@ -371,7 +371,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: '3D Landmarks & Craft Models',
         description: 'Instanced 3D ruins, stations, props & personal flying craft meshes.',
         category: 'craft-exploration',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'reload',
       },
       {
