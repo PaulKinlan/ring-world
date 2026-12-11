@@ -19,4 +19,7 @@ Because Vitest browser tests in `chromium-isolated` share the same localhost ori
 
 ## Verification
 
-- Pending `[chromium-slot]` full `pnpm check` (`@arcward/web:test:browser` incl. concurrent `walk-mechanics.browser.test.ts` + `expedition-journal.browser.test.ts`).
+- Sequential repro (`pnpm --filter @arcward/web exec vitest run --project chromium-isolated --no-file-parallelism src/skeleton/walk-mechanics.browser.test.ts src/expedition-journal/expedition-journal.browser.test.ts` on `20ef0623d`): `2/2` files / `2/2` tests PASS in `7.08 s` (`0` `expedition-journal.milestone` events emitted by `walk-mechanics.browser.test.ts`).
+- Full uncached `[chromium-slot]` `@arcward/web:test:browser` on `20ef0623d`: `chromium-isolated` **`97/97` files / `258/258` tests PASS** in `25.68 s`; `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests PASS** in `13.99 s` (`41.7 s` total).
+- Full `pnpm check` on `20ef0623d`: **`pnpm check passed on 20ef0623d in 10 s`** (`19/19` repo checks PASS; `@arcward/web` `lint` `1,009` files / `typecheck` / `build` `2,393` modules / `test:node` **`279/279` files / `1,574/1,574` tests** + `test:browser` PASS).
+
