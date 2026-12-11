@@ -370,7 +370,7 @@ export function bindWorldScreenToCanvas(params: {
         if (typeof cand.captureElementImage === 'function') {
           const image = cand.captureElementImage(hostContainer);
           if (image) {
-            lastElementImage?.close?.();
+            releaseBufferedFrames();
             lastElementImage = image;
             const captureMs = Math.max(0, nowMs() - t0);
             const variant: Extract<
@@ -395,7 +395,7 @@ export function bindWorldScreenToCanvas(params: {
         if (support.apiVariant === '2d-draw-element-image') {
           const bitmap = createBitmapFromScratchCanvas(doc, hostContainer, widthPx, heightPx);
           if (bitmap) {
-            lastBitmap?.close?.();
+            releaseBufferedFrames();
             lastBitmap = bitmap;
             const captureMs = Math.max(0, nowMs() - t0);
             return {
@@ -417,11 +417,16 @@ export function bindWorldScreenToCanvas(params: {
     drawToTexture(queue: GPUQueue, texture: GPUTexture): boolean {
       if (disposed || !queue || !texture) return false;
       try {
-        // Prefer drawing the ElementImage snapshot if captured, or the live drawable hostContainer
-        // when running main-thread WebGPU inside a canvas `paint` callback.
+        // Prefer drawing the ElementImage snapshot if captured, falling cleanly through to
+        // `hostContainer` if that handle was already detached by worker transfer.
         if (lastElementImage) {
-          const ok = drawSourceToWebGpuTexture(queue, lastElementImage, texture, widthPx, heightPx);
-          if (ok) return true;
+          try {
+            if (drawSourceToWebGpuTexture(queue, lastElementImage, texture, widthPx, heightPx)) {
+              return true;
+            }
+          } catch {
+            lastElementImage = null;
+          }
         }
         if (support.route !== '2d-bitmap-bridge') {
           if (drawSourceToWebGpuTexture(queue, hostContainer, texture, widthPx, heightPx)) {
@@ -431,7 +436,7 @@ export function bindWorldScreenToCanvas(params: {
         if (support.apiVariant === '2d-draw-element-image') {
           const bitmap = createBitmapFromScratchCanvas(doc, hostContainer, widthPx, heightPx);
           if (bitmap && typeof queue.copyExternalImageToTexture === 'function') {
-            lastBitmap?.close?.();
+            releaseBufferedFrames();
             lastBitmap = bitmap;
             queue.copyExternalImageToTexture({ source: bitmap }, { texture }, [widthPx, heightPx]);
             return true;

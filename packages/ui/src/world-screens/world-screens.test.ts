@@ -408,6 +408,30 @@ describe('world-screens host (`ui-world-screen-surface`, #4897)', () => {
       }
       expect(drawElementImageToTexture).toHaveBeenCalledTimes(1);
 
+      // Simulate Chrome detached ElementImage throwing InvalidStateError on close() & draw():
+      // subsequent captureFrame() must still succeed and drawToTexture() must fall back to hostContainer.
+      if (frame?.payload.kind === 'element-image') {
+        const detachedImg = frame.payload.image as { close?: () => void };
+        detachedImg.close = () => {
+          throw new Error('InvalidStateError: ElementImage was already transferred');
+        };
+      }
+      const frame2 = screen.textureSource?.captureFrame() ?? null;
+      expect(frame2).not.toBeNull();
+      expect(frame2?.payload.kind).toBe('element-image');
+
+      let throwFirst = true;
+      const flakyQueue = {
+        drawElementImageToTexture: () => {
+          if (throwFirst) {
+            throwFirst = false;
+            throw new Error('InvalidStateError: ElementImage closed/detached');
+          }
+        },
+      } as unknown as GPUQueue;
+      expect(screen.textureSource?.drawToTexture(flakyQueue, dummyTex)).toBe(true);
+      expect(throwFirst).toBe(false);
+
       screen.dispose();
       expect(canvas.hasAttribute('content')).toBe(false);
       expect(clearElementGeometry).toHaveBeenCalledTimes(1);

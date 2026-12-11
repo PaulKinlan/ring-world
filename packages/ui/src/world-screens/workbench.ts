@@ -363,8 +363,6 @@ async function runWorkbench(): Promise<void> {
     });
   };
   bindPointer('pointermove', 'move');
-  bindPointer('pointerdown', 'down');
-  bindPointer('pointerup', 'up');
   bindPointer('click', 'click');
 
   const uniformScratch = new Float32Array(20);
