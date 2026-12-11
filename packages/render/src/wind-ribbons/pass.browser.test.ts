@@ -12,7 +12,10 @@ import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import { createWindRibbonsPass, flag as windRibbonsFlag } from './pass.ts';
 
 const cleanups: (() => void)[] = [];
@@ -266,7 +269,14 @@ describe('WindRibbonsPass (WebGPU)', () => {
           `[wind-ribbons] gpu.wind-ribbons 1080p high (f16=${pass.stats.usedF16}, sw=${isSoftware}, drawn=${pass.stats.visibleCount}, calls=${pass.stats.drawCalls}, n=${hist.count}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms`,
         );
         // Real hardware budget is <= 0.15 ms standalone 1080p (< 0.08 ms coalesced; ~0.089 ms isolated); Rule-9 10x CI cap = 1.5 ms HW / 25.0 ms SwiftShader.
-        expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.5);
+        assertHardwareGpuTimestampBudget({
+          label: 'gpu.wind-ribbons',
+          p50Ms: p50,
+          p95Ms: p95,
+          hardwareCapMs: 1.5,
+          software: isSoftware,
+          sampleCount: hist.count,
+        });
       }
     }
     expect(gpuErrors).toEqual([]);
