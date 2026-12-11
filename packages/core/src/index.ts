@@ -4,6 +4,7 @@ export * from './address.ts';
 export * from './budgets.ts';
 export * from './coords.ts';
 export * from './craft.ts';
+export * from './cylinder-light.ts';
 export * from './explore.ts';
 export * from './flags.ts';
 export * from './frame-uniforms.ts';
