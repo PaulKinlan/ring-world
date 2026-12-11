@@ -125,7 +125,7 @@ body:has(.aw-ui.aw-clean) .${FOLLOW_MIGRATION_MARKER_CLASS} { display: none; }
   left: 0;
   top: 0;
   /* Under the HUD: a marker never covers a panel. */
-  z-index: 14;
+  z-index: 9;
   margin: -34px 0 0 0;
   padding: 3px 8px;
   border-radius: 10px;
