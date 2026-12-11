@@ -2,6 +2,7 @@
 // Lazy Feature & Milestone Flag Explorer bridge preserving `/r/<ring>` path, coords, and query params.
 import type { FlagHubController } from '../flag-hub/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical query flag enabling the Milestone Flag Explorer (`?flags=flag-hub`). */
 export const FLAG_HUB_FLAG = 'flag-hub';
@@ -18,14 +19,13 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: FlagHubController | undefined;
 
-    void import('../flag-hub/boot.ts').then(
+    mountLazyFlag(
+      () => import('../flag-hub/boot.ts'),
       ({ attachFlagHub }) => {
         if (stopped) return;
         controller = attachFlagHub(app);
       },
-      () => {
-        // Optional feature flag: dynamic load failure never blocks the game.
-      },
+      { isStopped: () => stopped },
     );
 
     return () => {

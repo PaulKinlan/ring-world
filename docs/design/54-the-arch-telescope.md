@@ -1,6 +1,6 @@
 # 54. The arch telescope (idea G4)
 
-Status: **proposed design, nothing built.** Idea G4 of
+Status: **proposed design; being built behind `?flags=arch-telescope`** (see "As built"). Idea G4 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -30,6 +30,23 @@ Raise the telescope, point at a spot on the arch and zoom. The thread of land ov
 - Generating a patch for wherever the player points costs worldgen time; patches are small, cached and generated only when the view settles.
 - A true narrow-angle render of the real far terrain would look better but needs the streaming system to load a second place at once. That is a later step if the eyepiece image is not convincing.
 - What the telescope shows must match what you find when you get there. A test compares the two.
+
+## As built: the patch (`worldgen-telescope-patch`, #4930)
+
+- `telescopePatch(ctx, centre, widthM, timeS)` in `packages/worldgen/src/telescope` returns 128 by 128 texels of height, cover class, water kind, cloud and albedo.
+- Patches snap to the terrain tile grid: the step is a power of two and the asked square sits inside the patch, 32 to 64 texels wide. A small change of aim gives the same patch.
+- With texels up to 64 m the patch is cut from terrain tiles, so it is the ground you arrive on, rivers and lakes included. Wider patches sample the uncarved terrain function and mark sea only.
+- Cover has no plant layer yet (plants live in the sim worker's ecology grid): grass country is split into dryland, grass and woodland by climate wetness.
+- Only cloud depends on time, and it takes the ring's own time, never a previewed clock.
+- Numbers and limits: `docs/log/2026-12-11-worldgen-telescope-patch.md`.
+
+## As built: the eyepiece (`render-arch-telescope`, #4931)
+
+- `ArchTelescopePass` in `packages/render/src/arch-telescope` draws one circular inset, 0.3 of the screen height in radius, late in the frame. `setView({ dir, zoom, patch })` opens it and `setView(null)` closes it. Closed, it makes no draw, no copy and no upload.
+- The backdrop is the finished picture magnified: the pass copies at most 256 by 256 pixels round the aim and stretches them. Where the renderer has no scene copy to give, the inset is see-through outside the patch.
+- The patch is placed by a ray from the eye to the far floor of the ring, worked out in 64-bit numbers on the CPU, then laid out flat round that point. It is lit with the sun and shadow of the far place (`lightAt` at the frame's time), shaded by its own slopes, dimmed by its cloud and hazed toward the backdrop with distance, so the join fades instead of ending on a line.
+- The pass takes a plain patch shape (`ArchTelescopePatchInput`), because render may not import worldgen. A `TelescopePatch` fits it as it is.
+- Not seen on a real GPU yet: that the zoom is smooth, that the join cannot be seen, and the 0.4 ms cost. Details: `docs/log/2026-12-11-render-arch-telescope.md`.
 
 ## Choices
 

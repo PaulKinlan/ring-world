@@ -1,6 +1,26 @@
 // @arcward/render: WebGPU in the render worker: device, frame loop, passes (sky, terrain, atmosphere, debug).
 // Public entry point. Other packages may import only from here.
 export {
+  type ArchTelescopeEye,
+  clampTelescopeZoom,
+  telescopeAim,
+  telescopeBasis,
+  telescopeFootprint,
+} from './arch-telescope/geometry.ts';
+export { ARCH_TELESCOPE_SHADER_WGSL, ArchTelescopePass } from './arch-telescope/pass.ts';
+export {
+  ARCH_TELESCOPE_FLAG,
+  ARCH_TELESCOPE_MAX_ZOOM,
+  ARCH_TELESCOPE_MIN_ZOOM,
+  ARCH_TELESCOPE_PASS_ORDER,
+  ARCH_TELESCOPE_PATCH_SIZE,
+  ARCH_TELESCOPE_RADIUS_FRACTION,
+  type ArchTelescopeAim,
+  type ArchTelescopeFootprint,
+  type ArchTelescopePatchInput,
+  type ArchTelescopeView,
+} from './arch-telescope/types.ts';
+export {
   ARTIFACTS_SHADER_F16_WGSL,
   ARTIFACTS_SHADER_WGSL,
   ArtifactsPass,
@@ -195,6 +215,39 @@ export {
   type RimWallPlumesPassStats,
   type RimWallPlumesSkipReason,
 } from './rim-wall-plumes/types.ts';
+export {
+  blendEcologySeasonState,
+  blendWeatherSeasonSample,
+  createSetterChannel,
+  type EcologySeasonTarget,
+  ecologySeasonChannel,
+  type SetterChannel,
+  type SetterChannelOptions,
+  type WeatherSeasonTarget,
+  weatherSeasonChannel,
+} from './season-preview/channel.ts';
+export { SeasonPreview } from './season-preview/preview.ts';
+export {
+  SEASON_MAX_KEYFRAMES,
+  SEASON_PREPARE_BUDGET_MS,
+  SEASON_SHOW_GPU_BUDGET_MS,
+  SEASON_SLICE_BUDGET_MS,
+  type SeasonChannel,
+  type SeasonPreviewOptions,
+  type SeasonPreviewStats,
+  type SeasonSlot,
+  YEAR_SCRUB_FLAG,
+} from './season-preview/types.ts';
+export {
+  bracketSeasonDayInto,
+  SEASON_KEYFRAMES_HERO,
+  SEASON_KEYFRAMES_LAPTOP,
+  SEASON_KEYFRAMES_MIN,
+  type SeasonBracket,
+  seasonKeyframeCountForQuality,
+  seasonKeyframeDay,
+  wrapSeasonDay,
+} from './season-preview/year.ts';
 export * from './shadow-squares/public.ts';
 export {
   buildShelterHearthShaderWgsl,

@@ -4,6 +4,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { featuresNear } from '@arcward/worldgen';
 import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
+import { ringNowS } from '../clock/clock.ts';
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { activeWater, sharedRingContext } from '../water/state.ts';
@@ -149,7 +150,7 @@ export function placeWorldEchoStone(
     req.timbre,
     req.cadence,
     req.phrase,
-    world.clock.timeS,
+    ringNowS(world.clock),
     world.ring.circumferenceM,
     req.author,
   );
@@ -167,7 +168,7 @@ export function removeWorldEchoStone(
 ): EchoStoneOp | null {
   const log = getWorldEchoStoneLog(world);
   if (!log) return null;
-  return log.applyRemove(id, world.clock.timeS, author);
+  return log.applyRemove(id, ringNowS(world.clock), author);
 }
 
 /** Lists all Echo-Stones placed on the active ring (empty when disabled or no ring). */
@@ -185,7 +186,7 @@ export function queryNearbyWorldEchoStones(
   if (!world.ring) return [];
   const log = getWorldEchoStoneLog(world);
   if (!log) return [];
-  return log.queryNearby(world.ring, world.view.pos, maxDistM, maxCount, world.clock.timeS);
+  return log.queryNearby(world.ring, world.view.pos, maxDistM, maxCount, ringNowS(world.clock));
 }
 
 /** Exports the active ring's Echo-Stone snapshot (or `null` when disabled / no ring). */
@@ -199,7 +200,9 @@ export function importWorldEchoStoneSnapshot(world: World, snapshot: unknown): b
   if (!world.ring) return false;
   const log = getWorldEchoStoneLog(world);
   if (!log) return false;
-  return log.importSnapshot(snapshot, world.ring.circumferenceM, world.ring);
+  const ok = log.importSnapshot(snapshot, world.ring.circumferenceM, world.ring);
+  if (ok) log.reanchorTimestamps(world.clock);
+  return ok;
 }
 
 /**

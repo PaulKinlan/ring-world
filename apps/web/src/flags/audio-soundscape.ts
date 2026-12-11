@@ -9,6 +9,7 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
 import type { SoundscapeBootHandle } from '../audio/soundscape-boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export type { SoundscapeAudioMath, SoundscapePoseInput } from '../audio/soundscape-params.ts';
 
@@ -91,8 +92,9 @@ const flag: FeatureFlag = {
       else pendingRingUpdate = next;
     });
 
-    void import('../audio/soundscape-boot.ts')
-      .then(({ attachAudioSoundscape }) => {
+    mountLazyFlag(
+      () => import('../audio/soundscape-boot.ts'),
+      ({ attachAudioSoundscape }) => {
         if (stopped) return;
         const handle = attachAudioSoundscape(app, gesture, {
           initialTimeS: bufferedTimeS,
@@ -104,11 +106,15 @@ const flag: FeatureFlag = {
           pendingRingUpdate = undefined;
           handle.onRingChange(next);
         }
-      })
-      .catch((err: unknown) => {
-        if (!stopped) safeObsError(err, 'flag.audio-soundscape');
-        safeCall(() => gesture.dispose());
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          if (!stopped) safeObsError(err, 'flag.audio-soundscape');
+          safeCall(() => gesture.dispose());
+        },
+      },
+    );
 
     return () => {
       if (stopped) return;

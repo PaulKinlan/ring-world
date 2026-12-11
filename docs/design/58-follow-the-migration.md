@@ -1,6 +1,6 @@
 # 58. Follow the migration (idea G8)
 
-Status: **proposed design, nothing built.** Idea G8 of
+Status: **being built behind `?flags=follow-migration`.** The generator and the tracker are built (see "As built"). Idea G8 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -29,6 +29,44 @@ In spring the grazers leave the lowlands. Join them. The journal opens a journey
 - Needs the Living Ring on by default (#4853).
 - How long a season lasts in real time decides whether this is a weekend or a month; the first task reports it and the stage count is set from that.
 - If herds are thin on screen at a stage, the moment falls flat. Stages are chosen where density is highest, and the render budget for fauna may need a short allowance there.
+
+## As built
+
+### Journeys (`worldgen-migration-journeys`, #4946)
+
+`packages/worldgen/src/journeys`. `migrationJourneys(ctx, year, { near })` gives one or two
+journeys near a place; `herdAt(journey, timeS)` says where the herd is. Log:
+`docs/log/2026-12-11-worldgen-migration-journeys.md`.
+
+- **A year is short.** One cycle of seasons is 8 to 32 real hours on the preset rings (the code
+  allows 6 to 96). So a journey is an evening to a day and a half, with 4 to 6 stages; each
+  stage window is 45 minutes to about 2.5 hours. This answers the "weekend or a month" question
+  under Limits: neither, unless a journey is made to span several years.
+- **The herd is a rule, not animals.** A journey is planned on the ring's ecology grid as
+  generated, with the season of the time asked about, so it is the same for everyone and does
+  not change with play. The herd waits at each stage for its whole window and walks straight to
+  the next in between, at about 1.2 m/s. Legs go with the seasonal flow and may cross water.
+- **Stages** are notable features where there are any. Kinds: `wintering`, `crossing`, `pass`,
+  `gathering`, `summer-grounds`, `winter-refuge`.
+- **Where.** Journeys start within 40 km of the place asked for (the player's place in the sim).
+  A ring whose land is further away than that has none there.
+- **Next year** the same lineage goes again from the same wintering ground.
+
+### Following a journey (`sim-migration-journey`, #4947)
+
+`packages/sim/src/journeys`. `JourneyTracker` holds the journeys on offer and the one joined.
+Log: `docs/log/2026-12-11-sim-migration-journey.md`.
+
+- A stage is **witnessed** when the player is within 2 km of the herd at any moment inside the
+  stage's window. Once per stage; any way of being there counts.
+- One journey at a time. Joining late leaves the earlier stages unwitnessed.
+- The journey is finished when its last stage is witnessed or its year ends, and stays joined
+  for its last page until the player leaves it. Past journeys are kept as records.
+- Time is ring time, never the previewed time of day.
+- A witnessed stage becomes a pinned journal entry at the stage's place (a `landmark` until the
+  journal has a kind for journeys).
+- The saved state holds the whole joined journey, so a reload or a later change to the
+  generator cannot move it.
 
 ## Choices
 
