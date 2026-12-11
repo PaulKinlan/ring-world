@@ -4,6 +4,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { generateOverview, ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
+import worldgenLinkSource from '../integration/worldgen-link.ts?raw';
+import renderBootSource from '../workers/render-boot.ts?raw';
 import {
   attachOverviewPlantsRenderBridge,
   createOverviewPlantsTinter,
@@ -337,5 +339,19 @@ describe('overview-plants render-worker tinter & bridge', () => {
         { setOverviewPlantsEnabled: vi.fn() },
       )(),
     ).not.toThrow();
+  });
+
+  it('keeps overview-plants/tinter.ts off the static Render Worker boot graph (#4765)', () => {
+    const stripComments = (src: string) =>
+      src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    const tinterImportLines = stripComments(worldgenLinkSource)
+      .split('\n')
+      .filter((line) => line.includes('overview-plants/tinter.ts'));
+
+    expect(stripComments(renderBootSource)).not.toContain('overview-plants/tinter.ts');
+    expect(tinterImportLines).toEqual([
+      "import type { OverviewPlantsTinter } from '../overview-plants/tinter.ts';",
+      "    overviewPlantsTinterPromise = import('../overview-plants/tinter.ts')",
+    ]);
   });
 });

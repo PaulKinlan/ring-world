@@ -61,10 +61,7 @@ import {
   type CraftPrefetchStats,
   computePredictiveFocusS,
 } from '../craft/lookahead.ts';
-import {
-  createOverviewPlantsTinter,
-  type OverviewPlantsTinter,
-} from '../overview-plants/tinter.ts';
+import type { OverviewPlantsTinter } from '../overview-plants/tinter.ts';
 import { createOpfsWorldgenCache, type OpfsWorldgenCache } from './opfs-tile-cache.ts';
 
 /** Jobs each worldgen worker may hold at once (as in the terrain workbench). */
@@ -536,9 +533,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const getCraftTelemetry = opts.getCraftTelemetry;
   const opfsCache: OpfsWorldgenCache | null =
     opts.opfsCache === undefined ? defaultOpfsCache() : opts.opfsCache;
-  const makeOverviewPlantsTinter = opts.createOverviewPlantsTinter ?? createOverviewPlantsTinter;
+  const makeOverviewPlantsTinter = opts.createOverviewPlantsTinter;
   let overviewPlantsEnabled = Boolean(opts.overviewPlants);
   let overviewPlantsTinter: OverviewPlantsTinter | null = null;
+  let overviewPlantsTinterPromise: Promise<OverviewPlantsTinter | null> | null = null;
   const tintedOverviewBands = new WeakMap<OverviewData, OverviewData>();
   let craftEnabled = Boolean(opts.craftLookahead);
   let craftTelemetry: CraftTelemetry | null = null;
@@ -980,6 +978,29 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     }
   };
 
+  const ensureOverviewPlantsTinter = (): void => {
+    if (overviewPlantsTinter) return;
+    if (makeOverviewPlantsTinter) {
+      overviewPlantsTinter = makeOverviewPlantsTinter();
+      return;
+    }
+    if (overviewPlantsTinterPromise) return;
+    overviewPlantsTinterPromise = import('../overview-plants/tinter.ts')
+      .then(({ createOverviewPlantsTinter }) => {
+        const created = createOverviewPlantsTinter();
+        overviewPlantsTinter = created;
+        if (overviewPlantsEnabled && overviewTakers.length > 0 && spec) {
+          for (const b of bands) uploadOverviewBand(b);
+        }
+        return created;
+      })
+      .catch((err: unknown) => {
+        overviewPlantsTinterPromise = null;
+        obs.error(err, { kind: 'worldgen.overview-plants' });
+        return null;
+      });
+  };
+
   const uploadOverviewBand = (
     baseBand: OverviewData,
     dirtyRows?: readonly [number, number],
@@ -989,7 +1010,11 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       return;
     }
     try {
-      overviewPlantsTinter ??= makeOverviewPlantsTinter();
+      ensureOverviewPlantsTinter();
+      if (!overviewPlantsTinter) {
+        safeUploadOverview(baseBand);
+        return;
+      }
       const existing = tintedOverviewBands.get(baseBand);
       const { band: tinted } = overviewPlantsTinter.tintBand(spec, baseBand, existing, dirtyRows);
       if (tinted !== baseBand) {
@@ -1369,7 +1394,12 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         }
         return;
       }
-      if (overviewTakers.length > 0 && spec) {
+      try {
+        ensureOverviewPlantsTinter();
+      } catch (e) {
+        obs.error(e, { kind: 'worldgen.overview-plants' });
+      }
+      if (overviewPlantsTinter && overviewTakers.length > 0 && spec) {
         for (const b of bands) uploadOverviewBand(b);
       }
     },
