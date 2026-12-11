@@ -68,6 +68,7 @@ export const DAY_GALLERY_CSS = [
   '.aw-dg-btn:hover:not(:disabled) { border-color: #fbbf24; }',
   '.aw-dg-btn:focus-visible { outline: 2px solid #fbbf24; outline-offset: 2px; }',
   '.aw-dg-btn:disabled { opacity: 0.5; cursor: default; }',
+  '.aw-dg-btn[hidden] { display: none; }',
   'dialog.aw-dg-dialog {',
   '  box-sizing: border-box; width: min(760px, calc(100dvw - 24px)); max-height: calc(100dvh - 24px);',
   '  padding: 18px 20px; border-radius: 14px; border: 1px solid rgba(148, 163, 184, 0.34);',

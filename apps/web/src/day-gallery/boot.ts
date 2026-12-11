@@ -166,7 +166,7 @@ export function attachDayGallery(
       onOfferPending:
         pendingPostcard && pendingPostcard.date === targetDate
           ? async () => {
-              if (!pendingPostcard) return;
+              if (!pendingPostcard) return false;
               const res = await offerDayPostcard(pendingPostcard.date, pendingPostcard.blob, {
                 sectorId: pendingPostcard.sectorId,
                 ...(fetchFn ? { fetchFn } : {}),
@@ -176,7 +176,9 @@ export function attachDayGallery(
                 offerBar.hide();
                 const updated = await refresh();
                 modal?.update(updated);
+                return true;
               }
+              return false;
             }
           : undefined,
       onClose: () => {
@@ -212,22 +214,27 @@ export function attachDayGallery(
 
   const mountDomAttachments = (): void => {
     if (stopped) return;
+    if (atlasStrip.element.isConnected && galleryCardBtn?.isConnected) return;
     // Attach the "Found so far" strip inside the Atlas panel sheet when mounted.
-    const atlasSheet = doc.querySelector<HTMLElement>('.aw-p-atlas .aw-atlas-sheet');
-    if (atlasSheet && atlasStrip.element.parentElement !== atlasSheet) {
-      atlasSheet.prepend(atlasStrip.element);
+    if (!atlasStrip.element.isConnected) {
+      const atlasSheet = doc.querySelector<HTMLElement>('.aw-p-atlas .aw-atlas-sheet');
+      if (atlasSheet) {
+        atlasSheet.prepend(atlasStrip.element);
+      }
     }
     // Add a compact "Gallery" button beside "Past days" on the Today's Ring card when mounted.
-    const rotdActions = doc.querySelector<HTMLElement>('.aw-rotd .aw-rotd-actions');
-    if (rotdActions && !galleryCardBtn?.isConnected) {
-      galleryCardBtn = doc.createElement('button');
-      galleryCardBtn.type = 'button';
-      galleryCardBtn.className = 'aw-rotd-btn aw-dg-card-gallery-btn';
-      galleryCardBtn.textContent = 'Gallery';
-      galleryCardBtn.addEventListener('click', () => {
-        void openGallery();
-      });
-      rotdActions.append(galleryCardBtn);
+    if (!galleryCardBtn?.isConnected) {
+      const rotdActions = doc.querySelector<HTMLElement>('.aw-rotd .aw-rotd-actions');
+      if (rotdActions) {
+        galleryCardBtn = doc.createElement('button');
+        galleryCardBtn.type = 'button';
+        galleryCardBtn.className = 'aw-rotd-btn aw-dg-card-gallery-btn';
+        galleryCardBtn.textContent = 'Gallery';
+        galleryCardBtn.addEventListener('click', () => {
+          void openGallery();
+        });
+        rotdActions.append(galleryCardBtn);
+      }
     }
   };
 

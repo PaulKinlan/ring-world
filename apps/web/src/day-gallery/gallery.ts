@@ -18,7 +18,7 @@ export interface OpenDayGalleryOptions {
   readonly isWalkingThisRing: boolean;
   readonly search: string;
   readonly locale?: string;
-  readonly onOfferPending?: (() => Promise<void>) | undefined;
+  readonly onOfferPending?: (() => Promise<boolean>) | undefined;
   readonly hasPendingPostcard?: boolean;
   readonly onClose?: () => void;
 }
@@ -158,9 +158,19 @@ export function openDayGallery(opts: OpenDayGalleryOptions): DayGalleryModalHand
     offerBtn.addEventListener('click', () => {
       if (!offerBtn) return;
       offerBtn.disabled = true;
-      void opts.onOfferPending?.().finally(() => {
-        if (!closed && offerBtn) offerBtn.disabled = false;
-      });
+      void opts
+        .onOfferPending?.()
+        .then((offered) => {
+          if (closed || !offerBtn) return;
+          if (offered) {
+            offerBtn.hidden = true;
+          } else {
+            offerBtn.disabled = false;
+          }
+        })
+        .catch(() => {
+          if (!closed && offerBtn) offerBtn.disabled = false;
+        });
     });
     footActions.append(offerBtn);
   }
