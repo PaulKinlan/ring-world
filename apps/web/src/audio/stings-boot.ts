@@ -101,8 +101,8 @@ export function attachAudioStings(
   let hasSimTime = typeof initTimeVal === 'number' && Number.isFinite(initTimeVal);
   let repairedMask = (typeof initMaskVal === 'number' ? initMaskVal : 0) >>> 0;
 
-  let audioMod: typeof import('@arcward/audio') | undefined;
-  let lightMod: typeof import('@arcward/light') | undefined;
+  let audioMod: typeof import('./stings-audio-shim.ts') | undefined;
+  let lightMod: typeof import('../shared/light-sample-shim.ts') | undefined;
   let worldgenMod: typeof import('@arcward/worldgen') | undefined;
   let lightScratch: LightSample | undefined;
   let cachedSpec: RingSpec | undefined;
@@ -458,8 +458,8 @@ export function attachAudioStings(
   };
 
   const lazyModules = Promise.all([
-    import('@arcward/audio'),
-    import('@arcward/light'),
+    import('./stings-audio-shim.ts'),
+    import('../shared/light-sample-shim.ts'),
     import('@arcward/worldgen').catch(() => undefined),
   ]).then(([a, l, w]) => {
     if (disposed) return;

@@ -97,8 +97,8 @@ export function attachAudioSoundscape(
   let hasPrev = false;
   let prevTimeMs = 0;
 
-  let audioMod: typeof import('@arcward/audio') | undefined;
-  let lightMod: typeof import('@arcward/light') | undefined;
+  let audioMod: typeof import('./soundscape-audio-shim.ts') | undefined;
+  let lightMod: typeof import('../shared/light-sample-shim.ts') | undefined;
   let soundscapeCueEvent: string | undefined;
   let lightScratch: LightSample | undefined;
   let cueTracker: SoundscapeCueTracker | undefined;
@@ -352,8 +352,8 @@ export function attachAudioSoundscape(
   };
 
   const lazyModules = Promise.all([
-    import('@arcward/audio'),
-    import('@arcward/light'),
+    import('./soundscape-audio-shim.ts'),
+    import('../shared/light-sample-shim.ts'),
     import('@arcward/ui').then(({ AUDIO_SOUNDSCAPE_CUE_EVENT }) => AUDIO_SOUNDSCAPE_CUE_EVENT),
   ]).then(([a, l, cueEvent]) => {
     if (disposed) return;

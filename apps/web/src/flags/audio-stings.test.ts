@@ -117,7 +117,9 @@ describe('audio-stings flag (#1401)', () => {
       import('@arcward/audio'),
       import('@arcward/light'),
       import('@arcward/worldgen'),
+      import('../audio/stings-audio-shim.ts'),
       import('../audio/stings-boot.ts'),
+      import('../shared/light-sample-shim.ts'),
     ]);
   });
 
