@@ -20,6 +20,7 @@ import {
 import {
   getAudioContextCtor,
   isAudioContextSettled,
+  runAudioPostUnlock,
   unlockAudioContextOnGesture,
 } from '../audio/gesture-unlock.ts';
 import {
@@ -337,7 +338,7 @@ export function createBuildingAudioBridge(
     audioStarted = false;
   }
 
-  function ensureStarted(): BuildingAudioHandle | null {
+  function ensureStarted(ev?: Event): BuildingAudioHandle | null {
     if (stopped || !enableAudio || !gestureUnlocked || !activeSpec) return null;
     if (audioStarted) {
       if (ownedCtx && !isAudioContextSettled(ownedCtx)) {
@@ -372,33 +373,45 @@ export function createBuildingAudioBridge(
     try {
       const ac = new AudioCtxCtor();
       ownedCtx = ac;
-      const created = startBuildingAudio(ac, startOpts);
-      handle = created;
-      void created.ready.catch(() => {
-        if (handle === created) teardownAudio();
-      });
       if (ac.state === 'suspended') {
         void ac.resume().catch(() => {});
       }
-      return created;
+      runAudioPostUnlock(
+        ev,
+        () => {
+          if (stopped || ownedCtx !== ac || handle) return;
+          try {
+            const created = startBuildingAudio(ac, startOpts);
+            handle = created;
+            void created.ready.catch(() => {
+              if (handle === created) teardownAudio();
+            });
+          } catch {
+            if (ownedCtx === ac) teardownAudio();
+          }
+        },
+        { isDisposed: () => stopped || ownedCtx !== ac },
+      );
+      return handle;
     } catch {
       teardownAudio();
       return null;
     }
   }
 
-  const onUserGesture = (): void => {
+  const onUserGesture = (ev?: Event): void => {
     if (stopped) return;
     gestureUnlocked = true;
-    ensureStarted();
+    ensureStarted(ev);
   };
 
   const gestureTarget = win ?? doc;
-  // Keep retry listeners active across ring swaps and deferred activeSpec until stop().
+  // Keep retry listeners active while ctx is suspended or pending ring swap, detaching cleanly once settled.
   const gestureUnlock = unlockAudioContextOnGesture(onUserGesture, {
     target: gestureTarget,
     capture: true,
-    isSettled: () => false,
+    getContext: () => ownedCtx,
+    isSettled: () => !resumeAfterSwap && audioStarted && isAudioContextSettled(ownedCtx),
   });
 
   return {

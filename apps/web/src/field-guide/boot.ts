@@ -455,12 +455,35 @@ export const FIELD_GUIDE_CSS = `
 :where(body:has(.aw-p-audio-captions:not([hidden])), body:has(.aw-toast.aw-show)) .aw-fg-dialog {
   max-height: min(76dvh, calc(100dvh - 168px));
 }
+@media (prefers-reduced-motion: no-preference) {
+  .aw-fg-dialog[open] {
+    opacity: 1;
+    transition: opacity 0.16s ease;
+  }
+  @starting-style {
+    .aw-fg-dialog[open] {
+      opacity: 0.01;
+    }
+  }
+}
+@supports (content-visibility: auto) {
+  .aw-fg-card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 96px;
+  }
+  .aw-fg-ms {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 54px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-fg-dialog,
   .aw-fg-pill,
   .aw-fg-tab,
   .aw-fg-btn {
     transition: none;
+    animation: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {
@@ -1269,6 +1292,7 @@ export function attachFieldGuide(
 
     dialogEl = doc.createElement('dialog');
     dialogEl.className = 'aw-fg-dialog';
+    dialogEl.setAttribute('closedby', 'any');
     dialogEl.setAttribute('aria-label', 'Naturalist and Astrophysics Field Guide');
     dialogEl.addEventListener('click', onDialogClick);
     dialogEl.addEventListener('cancel', onDialogCancel);

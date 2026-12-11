@@ -1,6 +1,7 @@
 // Dormant Creature Field Guide / Bestiary HUD panel (`?flags=fauna`, Wave M3-B #1624).
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `FAUNA_GUIDE_EVENT`. Zero `style.ts` edits.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel, PanelInstance } from '../../types.ts';
 import {
@@ -291,6 +292,9 @@ button.aw-fguide-card:focus-visible {
   outline: 2px solid #93e5ff;
   outline-offset: 2px;
 }
+${progressiveDialogCss('dialog.aw-fguide-dialog', [
+  { selector: 'button.aw-fguide-card', intrinsicHeightPx: 72 },
+])}
 @media (prefers-reduced-motion: reduce) {
   .aw-ui button.aw-fguide-open,
   .aw-ui button.aw-fguide-close,
@@ -300,6 +304,7 @@ button.aw-fguide-card:focus-visible {
   .aw-fguide-list {
     transition: none;
     animation: none;
+    scale: none;
     scroll-behavior: auto;
   }
 }
@@ -545,6 +550,7 @@ export function mountFaunaGuidePanel(
 
     dialog = h('dialog', {
       class: 'aw-fguide-dialog',
+      closedby: 'any',
       'data-fguide-dialog': 'true',
       'aria-labelledby': titleId,
     }) as HTMLDialogElement;
