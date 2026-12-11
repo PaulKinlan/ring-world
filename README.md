@@ -276,6 +276,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `ring-atlas` | **on** | Arcward World Atlas Featured Worlds launcher (Ringworld, O'Neill Option A/B, Rama, Shared /w/) & personal waypoint bookmarks (Alt+Shift+Z) | page |
 | `ring-codex` | off | Offline encyclopedic field guide for ring classes, physical scales, and discovered landmarks (Alt+Shift+[) | page |
 | `ring-minimap` | **on** | Live SVG Ringworld Orbital & O'Neill Cylinder Cross-Section Mini-Map with terminator zones, Option B 3+3 strips, radial 0g altitude & rim/end-cap bar (Alt+Shift+5) | page |
+| `ring-of-the-day` | off | Today's ring card with a countdown, /day/<date> and /day/today links, and a calendar of past days with your atlas progress | page |
 | `ring-thermals` | **on** | Ringworld thermal physics (terminator surfing, spire uplifts, rim cascades) and lift-variometer HUD (KeyL) | page |
 | `ringworld-flight` | off | Great Ring & Pulse-Boost Ship flight showcase (Sky Riders, sonic cone, warp streaks, rim spires, space tethers, shadow squares, starship docks & flight HUDs) | page |
 | `river-dragonflies` | off | Sunlit wetland & riverbank iridescent dragonfly darters (render pass) | render |
