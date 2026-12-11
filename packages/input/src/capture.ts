@@ -96,6 +96,12 @@ export interface InputHandle {
    * immediately publish the snapshot. No-op when stopped, zero, or non-finite.
    */
   adjustSpeed(notches: number): void;
+  /**
+   * Add look movement from a source outside this capture (device orientation, design 43):
+   * `dx` > 0 turns right and `dy` > 0 looks down, in the same pixels as mouse movement
+   * (`LOOK_RAD_PER_PX` radians each). Publishes at once. No-op when stopped or not finite.
+   */
+  addLook(dx: number, dy: number, timeMs?: number): void;
   /** Request pointer lock on the target element (no-op when stopped or unsupported). */
   requestPointerLock(): void;
   /**
@@ -1193,6 +1199,12 @@ export function startInput(
       if (!Number.isFinite(delta) || !Number.isFinite(next)) return;
       state.wheelAccum = next;
       publish(performance.now());
+    },
+    addLook(dx: number, dy: number, timeMs?: number): void {
+      if (stopped || !Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return;
+      state.lookAccumX = addFinite(state.lookAccumX, dx);
+      state.lookAccumY = addFinite(state.lookAccumY, dy);
+      publish(timeMs !== undefined && Number.isFinite(timeMs) ? timeMs : performance.now());
     },
     requestPointerLock(): void {
       requestLock();

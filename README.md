@@ -219,6 +219,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `living-explore` | off | Curated Living Explore game bundle (landmarks, Atlas, Survey, Audio, Photo Mode, A11y, Flag Hub, brisk traversal & Explore Modes drawer) | page |
 | `lore-decoder` | off | Builders' script decoder panel, ring history, and site inscription study (Shift+L) | page + render |
 | `lunar-moonbow` | **on** | Archlight & Nocturnal Moonbow (render pass) | render |
+| `magic-window` | off | Magic window: on a phone, a "Look around" button makes the view follow the phone (a link with ?look=window shows it prominently) | page |
 | `mcp-connect` | off | Invite an AI Agent modal (Alt+Shift+N) with copyable MCP config, Explorer prompt, WebMCP status & guardrails | page |
 | `meadow-butterflies` | off | Daytime lowland meadow & cloud-forest fluttering butterfly swarms (render pass) | render |
 | `meadow-fireflies` | off | Twilight meadow fireflies & daytime sunlit butterflies/pollen (render pass) | render |
