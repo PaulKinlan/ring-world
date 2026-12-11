@@ -2,7 +2,16 @@ import { FRAME_BUDGET_MS } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
-import { discoverPanels, mountUi, UI_UPDATE_MS } from './mount.ts';
+import {
+  discoverPanels,
+  LOCK_ESC_TIP,
+  LOCK_ESC_TIP_KEY,
+  LOCK_HINT_FIRST_COUNT,
+  LOCK_HINT_FIRST_MS,
+  LOCK_HINT_SEEN_KEY,
+  mountUi,
+  UI_UPDATE_MS,
+} from './mount.ts';
 import { SCENE_LUMINANCE_DATASET_KEY, SCENE_LUMINANCE_EVENT } from './scrim.ts';
 import { mountFake } from './test-mount.ts';
 import { fakeApi, fakeState } from './testing.ts';
@@ -389,6 +398,50 @@ describe('mountUi', () => {
     }
   });
 
+  it('marks single-choice buttons with a radio mark and on/off buttons with a switch mark (#4828)', () => {
+    const { root, panel } = mountFake();
+    const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+    const mark = (el: Element) => {
+      const cs = getComputedStyle(el, '::before');
+      return {
+        shown: cs.content !== 'none',
+        w: Number.parseFloat(cs.width),
+        h: Number.parseFloat(cs.height),
+        bg: cs.backgroundImage,
+      };
+    };
+    // Walk / Fly are a single-choice set: a round mark, filled only on the selected one.
+    const [walk, fly] = [...panel('mode').querySelectorAll<HTMLElement>('button[data-aw-kind]')];
+    expect(walk?.dataset.awKind).toBe('choice');
+    expect(fly?.dataset.awKind).toBe('choice');
+    const walkMark = mark(walk as HTMLElement);
+    expect(walkMark.shown).toBe(true);
+    expect(Math.abs(walkMark.w - walkMark.h)).toBeLessThan(0.5);
+    const selected = walk?.getAttribute('aria-pressed') === 'true' ? walk : fly;
+    const other = selected === walk ? fly : walk;
+    expect(mark(selected as HTMLElement).bg).toContain('radial-gradient');
+    expect(mark(other as HTMLElement).bg).toBe('none');
+
+    // A toggle gets a wide switch mark; off and on differ in where the knob sits.
+    const toggle = document.createElement('button');
+    toggle.dataset.awKind = 'toggle';
+    toggle.setAttribute('aria-pressed', 'false');
+    toggle.textContent = 'Craft';
+    host.append(toggle);
+    const off = mark(toggle);
+    expect(off.shown).toBe(true);
+    expect(off.w).toBeGreaterThan(off.h * 1.5);
+    toggle.setAttribute('aria-pressed', 'true');
+    const on = mark(toggle);
+    expect(on.bg).not.toBe(off.bg);
+
+    // A plain action button gets no mark.
+    const plain = document.createElement('button');
+    plain.textContent = 'New world';
+    host.append(plain);
+    expect(mark(plain).shown).toBe(false);
+  });
+
   it('keeps reduced-motion and forced-colors rules valid in Chromium (no mixed vendor selectors)', () => {
     const { root } = mountFake();
     const sheet = root.querySelector('style')?.sheet;
@@ -445,7 +498,13 @@ describe('mountUi', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       let locked = false;
-      const { root, ui } = mountFake({ isPointerLocked: () => locked });
+      // A store that says the hint has been seen often enough: the short duration applies.
+      const seen = new Map<string, string>([[LOCK_HINT_SEEN_KEY, '9']]);
+      const storage = {
+        getItem: (k: string) => seen.get(k) ?? null,
+        setItem: (k: string, v: string) => void seen.set(k, v),
+      };
+      const { root, ui } = mountFake({ isPointerLocked: () => locked, storage });
       const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
       const hint = root.querySelector<HTMLElement>('.aw-lock-hint') as HTMLElement;
       expect(host.classList.contains('aw-locked')).toBe(false);
@@ -455,7 +514,10 @@ describe('mountUi', () => {
       document.dispatchEvent(new Event('pointerlockchange'));
       expect(host.classList.contains('aw-locked')).toBe(true);
       expect(hint.classList.contains('aw-show')).toBe(true);
-      expect(hint.textContent).toContain('Tab for cursor');
+      expect(hint.querySelector('kbd')?.textContent).toBe('Tab');
+      expect(hint.querySelector('.aw-lock-hint-main')?.textContent).toBe('Tab Show cursor');
+      expect(hint.textContent).toContain('Hold Alt to peek');
+      expect(hint.textContent).not.toContain('Esc');
 
       await vi.advanceTimersByTimeAsync(3600);
       expect(hint.classList.contains('aw-show')).toBe(false);
@@ -476,6 +538,93 @@ describe('mountUi', () => {
       ) as HTMLElement;
       expect(suppressedHint.hidden).toBe(true);
       expect(suppressedHint.classList.contains('aw-show')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the pointer-lock hint up longer the first three times, large and clear of the top banner (#4831)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let locked = false;
+      const store = new Map<string, string>();
+      const storage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+      };
+      const { root } = mountFake({ isPointerLocked: () => locked, storage });
+      const hint = root.querySelector<HTMLElement>('.aw-lock-hint') as HTMLElement;
+      const relock = () => {
+        locked = false;
+        document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Tab', key: 'Tab' }));
+        document.dispatchEvent(new Event('pointerlockchange'));
+        locked = true;
+        document.dispatchEvent(new Event('pointerlockchange'));
+      };
+      for (let i = 1; i <= LOCK_HINT_FIRST_COUNT; i++) {
+        relock();
+        expect(store.get(LOCK_HINT_SEEN_KEY)).toBe(String(i));
+        await vi.advanceTimersByTimeAsync(3600);
+        expect(hint.classList.contains('aw-show')).toBe(true);
+        await vi.advanceTimersByTimeAsync(LOCK_HINT_FIRST_MS - 3500);
+        expect(hint.classList.contains('aw-show')).toBe(false);
+      }
+      relock();
+      await vi.advanceTimersByTimeAsync(3600);
+      expect(hint.classList.contains('aw-show')).toBe(false);
+
+      // Placed in the lower half of the view, away from the browser's banner at the top,
+      // and its main line is larger than body text.
+      relock();
+      const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+      const hostRect = host.getBoundingClientRect();
+      const r = hint.getBoundingClientRect();
+      expect(r.top).toBeGreaterThan(hostRect.top + hostRect.height * 0.5);
+      expect(r.bottom).toBeLessThan(hostRect.bottom);
+      const main = hint.querySelector<HTMLElement>('.aw-lock-hint-main') as HTMLElement;
+      expect(Number.parseFloat(getComputedStyle(main).fontSize)).toBeGreaterThan(
+        Number.parseFloat(getComputedStyle(host).fontSize) * 1.2,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tells the player about Tab once after they leave pointer lock with Esc (#4831)', () => {
+    let locked = true;
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    };
+    const { root } = mountFake({ isPointerLocked: () => locked, storage });
+    const toast = root.querySelector<HTMLElement>('.aw-toast') as HTMLElement;
+    if (!document.hasFocus()) return; // an unfocused test window cannot tell Esc from a blur
+    document.dispatchEvent(new Event('pointerlockchange'));
+
+    // Unlock right after a key of ours (Tab): no tip.
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Tab', key: 'Tab' }));
+    locked = false;
+    document.dispatchEvent(new Event('pointerlockchange'));
+    expect(toast.textContent).not.toBe(LOCK_ESC_TIP);
+    expect(store.has(LOCK_ESC_TIP_KEY)).toBe(false);
+
+    // Unlock with no key behind it (the browser swallowed Esc): the tip, once.
+    locked = true;
+    document.dispatchEvent(new Event('pointerlockchange'));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 5000);
+      locked = false;
+      document.dispatchEvent(new Event('pointerlockchange'));
+      expect(toast.textContent).toBe(LOCK_ESC_TIP);
+      expect(toast.classList.contains('aw-show')).toBe(true);
+      toast.textContent = '';
+      locked = true;
+      document.dispatchEvent(new Event('pointerlockchange'));
+      locked = false;
+      document.dispatchEvent(new Event('pointerlockchange'));
+      expect(toast.textContent).toBe('');
     } finally {
       vi.useRealTimers();
     }

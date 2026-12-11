@@ -44,13 +44,6 @@ const GENERATOR_FAUNA_PROFILES: Readonly<Record<string, GeneratorFaunaProfile>> 
     airScale: 1.05,
     constructScale: 1.25,
   }),
-  'topopolis-v1': Object.freeze({
-    generatorId: 'topopolis-v1',
-    landScale: 1.12,
-    seaScale: 0.9,
-    airScale: 1.05,
-    constructScale: 1.25,
-  }),
   'oneill-banded-v1': Object.freeze({
     generatorId: 'oneill-banded-v1',
     landScale: 1.14,

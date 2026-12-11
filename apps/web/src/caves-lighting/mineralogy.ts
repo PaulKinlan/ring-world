@@ -4,6 +4,7 @@
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import {
   type CaveTheme,
+  inheritEntry,
   isCavePosInOneillWindow,
   optionBCaveWindowPairCount,
   resolveCaveProfileForSpec,
@@ -34,6 +35,15 @@ function tint(r: number, g: number, b: number): readonly [number, number, number
 }
 
 /** Curated cavern mineralogy & subterranean lighting profiles across 26 built-in generators. */
+const ONEILL_HABITAT_MINERALOGY: CaveMineralogyProfile = Object.freeze({
+  generator: 'oneill-habitat-v1',
+  biomeName: "O'Neill Habitat Cylinder",
+  caveTheme: 'undercroft',
+  mineralLabel: 'Cylinder Undercroft · Full-Hull Conduit',
+  headlampTintRgb: tint(0.96, 0.96, 1.0),
+  flavor: 'Closed-Cylinder Hull Undercroft & Structural Conduits',
+});
+
 export const CAVE_MINERALOGY_PROFILES: Readonly<Record<string, CaveMineralogyProfile>> =
   Object.freeze({
     'alpine-fjord-v1': Object.freeze({
@@ -188,21 +198,10 @@ export const CAVE_MINERALOGY_PROFILES: Readonly<Record<string, CaveMineralogyPro
       headlampTintRgb: tint(0.96, 0.96, 1.0),
       flavor: 'O’Neill Land-Strip Hull Undercroft & Service Galleries',
     }),
-    'oneill-habitat-v1': Object.freeze({
-      generator: 'oneill-habitat-v1',
-      biomeName: "O'Neill Habitat Cylinder",
-      caveTheme: 'undercroft',
-      mineralLabel: 'Cylinder Undercroft · Full-Hull Conduit',
-      headlampTintRgb: tint(0.96, 0.96, 1.0),
-      flavor: 'Closed-Cylinder Hull Undercroft & Structural Conduits',
-    }),
-    'topopolis-v1': Object.freeze({
+    'oneill-habitat-v1': ONEILL_HABITAT_MINERALOGY,
+    'topopolis-v1': inheritEntry(ONEILL_HABITAT_MINERALOGY, {
       generator: 'topopolis-v1',
       biomeName: 'Topopolis Cylinder',
-      caveTheme: 'undercroft',
-      mineralLabel: 'Cylinder Undercroft · Full-Hull Conduit',
-      headlampTintRgb: tint(0.96, 0.96, 1.0),
-      flavor: 'Closed-Cylinder Hull Undercroft & Structural Conduits',
     }),
     'redwood-calderas-v1': Object.freeze({
       generator: 'redwood-calderas-v1',

@@ -5,17 +5,7 @@
 
 @group(0) @binding(7) var historyOut: texture_storage_2d<rgba16float, write>;
 
-@compute @workgroup_size(16, 4, 1)
-fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let storageDim = vec2<i32>(textureDimensions(historyOut));
-  let outDim = min(
-    vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5)),
-    storageDim,
-  );
-  let outCoord = vec2<i32>(gid.xy);
-  if (outCoord.x >= outDim.x || outCoord.y >= outDim.y) {
-    return;
-  }
+fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
   let outSize = params.outSize.xy;
   let invOutSize = params.outSize.zw;
   let inDim = max(vec2<i32>(textureDimensions(sceneColor)), vec2<i32>(1));
@@ -97,7 +87,7 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     inFront = was.z > 0.5;
   }
 
-  let resolved = resolveFinish(
+  return resolveFinish(
     outCoord,
     outSize,
     invOutSize,
@@ -118,7 +108,20 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     lo,
     hi,
   );
-  textureStore(historyOut, outCoord, resolved);
+}
+
+@compute @workgroup_size(16, 4, 1)
+fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let storageDim = vec2<i32>(textureDimensions(historyOut));
+  let outDim = min(
+    vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5)),
+    storageDim,
+  );
+  let outCoord = vec2<i32>(gid.xy);
+  if (outCoord.x >= outDim.x || outCoord.y >= outDim.y) {
+    return;
+  }
+  textureStore(historyOut, outCoord, resolveAt(outCoord));
 }
 
 @compute @workgroup_size(16, 4, 1)

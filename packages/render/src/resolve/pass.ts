@@ -34,12 +34,22 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import {
+  type BloomSeedChannel,
+  bloomSeedChannel,
+  bloomSeedQuarterSize,
+  clearBloomSeed,
+  publishBloomSeed,
+  supportsSubgroup32BloomSeed,
+  wantsBloomSeed,
+} from '../frame/bloom-seed.ts';
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
 import { DynamicResolution, type DynResFloorInfo, type DynResStepInfo } from './dynres.ts';
 import { jitterNdc } from './jitter.ts';
 import { MOTION_UNWRITTEN } from './reproject.ts';
 import resolveBodyWgsl from './resolve.wgsl?raw';
 import resolveComputeBodyWgsl from './resolve-compute.wgsl?raw';
+import resolveSeedBodyWgsl from './resolve-seed.wgsl?raw';
 
 /**
  * The pass runs only behind `?flags=taa` until it has been looked at in the deployed
@@ -86,10 +96,17 @@ export function buildResolveComputeWgsl(useShaderF16 = false): string {
   return `${buildResolveWgsl(useShaderF16)}\n${resolveComputeBodyWgsl}`;
 }
 
+/** Builds the zero-barrier subgroup bloom-seed compute resolve WGSL (`enable subgroups;`). */
+export function buildResolveSeedWgsl(useShaderF16 = false): string {
+  return `enable subgroups;\n${buildResolveComputeWgsl(useShaderF16)}\n${resolveSeedBodyWgsl}`;
+}
+
 export const RESOLVE_WGSL = buildResolveWgsl(false);
 export const RESOLVE_F16_WGSL = buildResolveWgsl(true);
 export const RESOLVE_COMPUTE_WGSL = buildResolveComputeWgsl(false);
 export const RESOLVE_COMPUTE_F16_WGSL = buildResolveComputeWgsl(true);
+export const RESOLVE_SEED_WGSL = buildResolveSeedWgsl(false);
+export const RESOLVE_SEED_F16_WGSL = buildResolveSeedWgsl(true);
 
 const RESOLVE_COMPUTE_MOTION_BODY = resolveComputeBodyWgsl.replace(
   'if (params.mode.y <= 0.5)',
@@ -97,11 +114,16 @@ const RESOLVE_COMPUTE_MOTION_BODY = resolveComputeBodyWgsl.replace(
 );
 const RESOLVE_COMPUTE_MOTION_WGSL = `${RESOLVE_WGSL}\n${RESOLVE_COMPUTE_MOTION_BODY}`;
 const RESOLVE_COMPUTE_MOTION_F16_WGSL = `${RESOLVE_F16_WGSL}\n${RESOLVE_COMPUTE_MOTION_BODY}`;
+const RESOLVE_SEED_MOTION_WGSL = `enable subgroups;\n${RESOLVE_COMPUTE_MOTION_WGSL}\n${resolveSeedBodyWgsl}`;
+const RESOLVE_SEED_MOTION_F16_WGSL = `enable subgroups;\n${RESOLVE_COMPUTE_MOTION_F16_WGSL}\n${resolveSeedBodyWgsl}`;
 
 /** Floats in the ResolveParams uniform block of resolve.wgsl: three vec4. */
 const PARAM_FLOATS = 12;
+const SEED_PARAM_FLOATS = 4;
 const WG_SIZE_X = 16;
 const WG_SIZE_Y = 4;
+const SEED_TILE_W = 16;
+const SEED_TILE_H = 4;
 const GPU_STAGE_VERTEX = 0x01;
 const GPU_STAGE_FRAGMENT = 0x02;
 const GPU_STAGE_COMPUTE = 0x04;
@@ -192,6 +214,9 @@ interface Bound {
   group: GPUBindGroup | null;
   writeTex: GPUTexture | null;
   csGroup: GPUBindGroup | null;
+  seedGroup: GPUBindGroup | null;
+  seedWriteTex: GPUTexture | null;
+  seedTex: GPUTexture | null;
   /** Frame it was last used, to pick which to replace. */
   used: number;
 }
@@ -234,6 +259,7 @@ export class ResolvePass implements RenderPass {
 
   #device: GPUDevice | null = null;
   #useShaderF16 = false;
+  #canSubgroupSeed = false;
   #lastUploadedBytes = 0;
   #layout: GPUBindGroupLayout | null = null;
   #resolve: GPURenderPipeline | null = null;
@@ -265,6 +291,22 @@ export class ResolvePass implements RenderPass {
     null,
     null,
   ];
+  #seedChannel: BloomSeedChannel | null = null;
+  #seedLayout: GPUBindGroupLayout | null = null;
+  #seedPipelineLayout: GPUPipelineLayout | null = null;
+  #seedModule: GPUShaderModule | null = null;
+  #seedMotionModule: GPUShaderModule | null = null;
+  readonly #csSeedSpecs: Array<GPUComputePipeline | null> = [null, null, null, null];
+  readonly #csSeedPending: boolean[] = [false, false, false, false];
+  readonly #csSeedPromises: Array<Promise<void> | null> = [null, null, null, null];
+  #seedTex: GPUTexture | null = null;
+  #seedView: GPUTextureView | null = null;
+  #seedW = 0;
+  #seedH = 0;
+  #seedParamsBuffer: GPUBuffer | null = null;
+  readonly #seedParams = new Float32Array(SEED_PARAM_FLOATS);
+  readonly #seedWritten = new Float32Array(SEED_PARAM_FLOATS).fill(Number.NaN);
+  #seededFrames = 0;
   #sampler: GPUSampler | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   /** 1x1, stands in for a missing motion or history target. */
@@ -287,6 +329,9 @@ export class ResolvePass implements RenderPass {
       group: null,
       writeTex: null,
       csGroup: null,
+      seedGroup: null,
+      seedWriteTex: null,
+      seedTex: null,
       used: -1,
     },
     {
@@ -298,6 +343,9 @@ export class ResolvePass implements RenderPass {
       group: null,
       writeTex: null,
       csGroup: null,
+      seedGroup: null,
+      seedWriteTex: null,
+      seedTex: null,
       used: -1,
     },
   ];
@@ -392,6 +440,9 @@ export class ResolvePass implements RenderPass {
     for (let i = 0; i < this.#csPending.length; i++) {
       if (this.#csPending[i]) n++;
     }
+    for (let i = 0; i < this.#csSeedPending.length; i++) {
+      if (this.#csSeedPending[i]) n++;
+    }
     return n;
   }
 
@@ -402,7 +453,26 @@ export class ResolvePass implements RenderPass {
       const p = this.#csPromises[i];
       if (p) active.push(p);
     }
+    for (let i = 0; i < this.#csSeedPromises.length; i++) {
+      const p = this.#csSeedPromises[i];
+      if (p) active.push(p);
+    }
     if (active.length > 0) await Promise.all(active);
+  }
+
+  /** True when the active device supports zero-barrier SIMD32 subgroup bloom seeding. */
+  get usingSubgroups(): boolean {
+    return this.#canSubgroupSeed;
+  }
+
+  /** Frames whose compute resolve also wrote the post pass's 1/4-res subgroup bloom seed (#4722). */
+  get seededFrames(): number {
+    return this.#seededFrames;
+  }
+
+  /** The 1/4-res bloom seed texture view written by `csResolveSeed`, when allocated. */
+  get bloomSeedView(): GPUTextureView | null {
+    return this.#seedView;
   }
 
   get sharpness(): number {
@@ -616,6 +686,8 @@ export class ResolvePass implements RenderPass {
     try {
       this.#device = device;
       this.#useShaderF16 = actualUseF16;
+      this.#canSubgroupSeed = supportsSubgroup32BloomSeed(device);
+      this.#seedChannel = bloomSeedChannel(device);
       this.#lastUploadedBytes = 0;
       this.#layout = layout;
       this.#resolve = resolve;
@@ -737,26 +809,43 @@ export class ResolvePass implements RenderPass {
       typeof ctx.encoder.beginComputePass === 'function';
 
     if (useCompute) {
-      const group = this.#computeGroupFor(device, ctx, t.views.motion, history, writeTex);
-      const computePipeline = taa
-        ? this.#csResolveFor(
-            device,
-            t.views.motion !== undefined,
-            needReset,
-            inW === outW && inH === outH,
-            csResolve,
-          )
-        : csUpscale;
+      const hasMotion = t.views.motion !== undefined;
+      const scaleOne = inW === outW && inH === outH;
+      const seedPipeline =
+        taa && !needReset && this.#canSubgroupSeed
+          ? this.#seedPipelineFor(device, outW, outH, hasMotion, scaleOne)
+          : null;
+      const seedView = this.#seedView;
       let pass: GPUComputePassEncoder | null = null;
-      try {
-        pass = ctx.encoder.beginComputePass(this.#csDesc);
-        pass.setPipeline(computePipeline);
-        pass.setBindGroup(0, group);
-        pass.dispatchWorkgroups(Math.ceil(outW / WG_SIZE_X), Math.ceil(outH / WG_SIZE_Y));
-      } finally {
-        pass?.end();
+      if (seedPipeline && seedView && this.#seedChannel) {
+        const group = this.#seedGroupFor(device, ctx, t.views.motion, history, writeTex);
+        try {
+          pass = ctx.encoder.beginComputePass(this.#csDesc);
+          pass.setPipeline(seedPipeline);
+          pass.setBindGroup(0, group);
+          pass.dispatchWorkgroups(Math.ceil(outW / SEED_TILE_W), Math.ceil(outH / SEED_TILE_H));
+        } finally {
+          pass?.end();
+        }
+        publishBloomSeed(this.#seedChannel, out, outW, outH, seedView, this.#seedW, this.#seedH);
+        this.#seededFrames++;
+      } else {
+        if (this.#seedChannel) clearBloomSeed(this.#seedChannel);
+        const group = this.#computeGroupFor(device, ctx, t.views.motion, history, writeTex);
+        const computePipeline = taa
+          ? this.#csResolveFor(device, hasMotion, needReset, scaleOne, csResolve)
+          : csUpscale;
+        try {
+          pass = ctx.encoder.beginComputePass(this.#csDesc);
+          pass.setPipeline(computePipeline);
+          pass.setBindGroup(0, group);
+          pass.dispatchWorkgroups(Math.ceil(outW / WG_SIZE_X), Math.ceil(outH / WG_SIZE_Y));
+        } finally {
+          pass?.end();
+        }
       }
     } else {
+      if (this.#seedChannel) clearBloomSeed(this.#seedChannel);
       const group = this.#groupFor(device, ctx, t.views.motion, history);
       let pass: GPURenderPassEncoder | null = null;
       try {
@@ -799,6 +888,7 @@ export class ResolvePass implements RenderPass {
     this.#paramsBuffer = null;
     this.#blank = null;
     this.#blankView = null;
+    this.#destroySeed();
     this.#resolve = null;
     this.#upscale = null;
     this.#layout = null;
@@ -823,6 +913,9 @@ export class ResolvePass implements RenderPass {
       b.group = null;
       b.csGroup = null;
       b.writeTex = null;
+      b.seedGroup = null;
+      b.seedWriteTex = null;
+      b.seedTex = null;
       b.color = b.depth = b.motion = b.history = null;
       b.uniforms = null;
       b.used = -1;
@@ -902,6 +995,9 @@ export class ResolvePass implements RenderPass {
     oldest.group = null;
     oldest.csGroup = null;
     oldest.writeTex = null;
+    oldest.seedGroup = null;
+    oldest.seedWriteTex = null;
+    oldest.seedTex = null;
     oldest.used = this.#frame;
     return oldest;
   }
@@ -1025,6 +1121,226 @@ export class ResolvePass implements RenderPass {
       }
     }
     return fallback;
+  }
+
+  #destroySeed(): void {
+    if (this.#seedChannel) clearBloomSeed(this.#seedChannel);
+    try {
+      this.#seedTex?.destroy();
+    } catch {
+      // Ignore lost-device destroy throws.
+    }
+    try {
+      this.#seedParamsBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy throws.
+    }
+    this.#seedChannel = null;
+    this.#canSubgroupSeed = false;
+    this.#seedLayout = null;
+    this.#seedPipelineLayout = null;
+    this.#seedModule = null;
+    this.#seedMotionModule = null;
+    this.#csSeedSpecs.fill(null);
+    this.#csSeedPending.fill(false);
+    this.#csSeedPromises.fill(null);
+    this.#seedTex = null;
+    this.#seedView = null;
+    this.#seedW = 0;
+    this.#seedH = 0;
+    this.#seedParamsBuffer = null;
+    this.#seedWritten.fill(Number.NaN);
+    this.#seededFrames = 0;
+  }
+
+  #seedPipelineFor(
+    device: GPUDevice,
+    outW: number,
+    outH: number,
+    hasMotion: boolean,
+    scaleOne: boolean,
+  ): GPUComputePipeline | null {
+    const ch = this.#seedChannel;
+    if (!wantsBloomSeed(ch)) return null;
+    const sz = bloomSeedQuarterSize(outW, outH);
+    if (!sz) return null;
+    if (typeof device.createComputePipelineAsync !== 'function') return null;
+
+    if (!this.#seedPipelineLayout) {
+      const stageCompute =
+        typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : GPU_STAGE_COMPUTE;
+      const bufUniformDst =
+        typeof GPUBufferUsage !== 'undefined'
+          ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+          : GPU_BUF_UNIFORM | GPU_BUF_COPY_DST;
+      this.#seedLayout = device.createBindGroupLayout({
+        label: 'resolve compute bloom seed',
+        entries: [
+          { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: stageCompute, texture: { sampleType: 'depth' } },
+          { binding: 4, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 5, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 6, visibility: stageCompute, sampler: { type: 'filtering' } },
+          {
+            binding: 7,
+            visibility: stageCompute,
+            storageTexture: { access: 'write-only', format: RENDER_TARGETS.history.format },
+          },
+          {
+            binding: 8,
+            visibility: stageCompute,
+            storageTexture: { access: 'write-only', format: 'rgba16float' },
+          },
+          { binding: 9, visibility: stageCompute, buffer: { type: 'uniform' } },
+        ],
+      });
+      this.#seedPipelineLayout = device.createPipelineLayout({
+        label: 'resolve compute bloom seed',
+        bindGroupLayouts: [this.#seedLayout],
+      });
+      this.#seedParamsBuffer = device.createBuffer({
+        label: 'resolve bloom seed params',
+        size: SEED_PARAM_FLOATS * 4,
+        usage: bufUniformDst,
+      });
+      this.#seedWritten.fill(Number.NaN);
+    }
+
+    if (!this.#seedTex || this.#seedW !== sz.width || this.#seedH !== sz.height) {
+      const prev = this.#seedTex;
+      const texUsage =
+        typeof GPUTextureUsage !== 'undefined'
+          ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING
+          : GPU_TEX_BINDING | TEX_STORAGE_BINDING;
+      const next = device.createTexture({
+        label: 'resolve.bloom.seed',
+        size: { width: sz.width, height: sz.height },
+        format: 'rgba16float',
+        usage: texUsage,
+      });
+      this.#seedTex = next;
+      this.#seedView = next.createView({ label: 'resolve.bloom.seed' });
+      this.#seedW = sz.width;
+      this.#seedH = sz.height;
+      for (const b of this.#bound) {
+        b.seedGroup = null;
+        b.seedTex = null;
+      }
+      if (prev) {
+        try {
+          prev.destroy();
+        } catch {
+          // Ignore lost-device destroy throws.
+        }
+      }
+    }
+
+    const sp = this.#seedParams;
+    const sw = this.#seedWritten;
+    const rawK = ch?.fireflyStrength ?? 0;
+    sp[0] = Number.isFinite(rawK) && rawK > 0 ? rawK : 0;
+    sp[1] = sz.width;
+    sp[2] = sz.height;
+    sp[3] = 0;
+    let dirty = false;
+    for (let i = 0; i < SEED_PARAM_FLOATS; i++) {
+      if (sw[i] !== sp[i]) {
+        dirty = true;
+        break;
+      }
+    }
+    if (dirty && this.#seedParamsBuffer) {
+      device.queue.writeBuffer(this.#seedParamsBuffer, 0, sp.buffer, sp.byteOffset, sp.byteLength);
+      for (let i = 0; i < SEED_PARAM_FLOATS; i++) sw[i] = sp[i] as number;
+    }
+
+    const k = (hasMotion ? 2 : 0) | (scaleOne ? 1 : 0);
+    const cached = this.#csSeedSpecs[k];
+    if (cached) return cached;
+    if (!this.#csSeedPending[k]) {
+      const layout = this.#seedPipelineLayout;
+      if (hasMotion) {
+        this.#seedMotionModule ??= device.createShaderModule({
+          label: 'resolve compute seed motion',
+          code: this.#useShaderF16 ? RESOLVE_SEED_MOTION_F16_WGSL : RESOLVE_SEED_MOTION_WGSL,
+        });
+      } else {
+        this.#seedModule ??= device.createShaderModule({
+          label: 'resolve compute seed',
+          code: this.#useShaderF16 ? RESOLVE_SEED_F16_WGSL : RESOLVE_SEED_WGSL,
+        });
+      }
+      const mod = hasMotion ? this.#seedMotionModule : this.#seedModule;
+      if (layout && mod) {
+        this.#csSeedPending[k] = true;
+        const gen = this.#initGen;
+        const p = device
+          .createComputePipelineAsync({
+            label: 'resolve csResolveSeed',
+            layout,
+            compute: {
+              module: mod,
+              entryPoint: 'csResolveSeed',
+              constants: { R_USE_SPEC: 1, R_NEED_RESET: 0, R_SCALE_ONE: scaleOne ? 1 : 0 },
+            },
+          })
+          .then(
+            (pipe) => {
+              if (gen === this.#initGen) {
+                this.#csSeedSpecs[k] = pipe;
+                this.#csSeedPending[k] = false;
+                this.#csSeedPromises[k] = null;
+              }
+            },
+            () => {
+              // Permanently fall back to unseeded csResolve if subgroup seed compilation fails.
+              if (gen === this.#initGen) {
+                this.#canSubgroupSeed = false;
+                this.#csSeedPending[k] = false;
+                this.#csSeedPromises[k] = null;
+              }
+            },
+          );
+        this.#csSeedPromises[k] = p;
+      }
+    }
+    return null;
+  }
+
+  #seedGroupFor(
+    device: GPUDevice,
+    ctx: FrameContext,
+    motion: GPUTextureView | undefined,
+    history: GPUTextureView | undefined,
+    writeTex: GPUTexture,
+  ): GPUBindGroup {
+    const slot = this.#acquireSlot(ctx, motion, history);
+    const seedTex = this.#seedTex;
+    if (slot.seedGroup && slot.seedWriteTex === writeTex && slot.seedTex === seedTex) {
+      return slot.seedGroup;
+    }
+    const entries = this.#sharedEntries(
+      ctx,
+      slot.motion as GPUTextureView,
+      slot.history as GPUTextureView,
+    );
+    entries.push(
+      { binding: 7, resource: writeTex.createView({ label: 'resolve history out' }) },
+      { binding: 8, resource: this.#seedView as GPUTextureView },
+      { binding: 9, resource: { buffer: this.#seedParamsBuffer as GPUBuffer } },
+    );
+    const nextGroup = device.createBindGroup({
+      label: 'resolve compute bloom seed',
+      layout: this.#seedLayout as GPUBindGroupLayout,
+      entries,
+    });
+    slot.seedGroup = nextGroup;
+    slot.seedWriteTex = writeTex;
+    slot.seedTex = seedTex;
+    this.stats.bindGroups++;
+    return nextGroup;
   }
 }
 

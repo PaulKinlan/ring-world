@@ -41,6 +41,8 @@ export interface ModelSiteWorkerScope {
 export interface ModelSiteWorldgenDeps {
   readonly ringContext: (spec: RingSpec) => unknown;
   readonly modelSitesFor: (ctx: never, key: TileKey) => ModelSites;
+  readonly needsWorldGeneratorLoad?: (spec: RingSpec) => boolean;
+  readonly ensureGeneratorForSpec?: (spec: RingSpec) => Promise<unknown>;
 }
 
 /**
@@ -56,6 +58,34 @@ export function attachModelSiteWorker(
 ): void {
   let activeKey: RingKey | null = null;
   let activeCtx: unknown = null;
+  let pendingGenLoad: Promise<void> | null = null;
+  let activeRingSeq = 0;
+
+  const handleQueryTiles = (
+    msg: Partial<ModelSiteWorkerRequest> & { type: 'queryTiles' },
+  ): void => {
+    const reqId = typeof msg.reqId === 'number' ? msg.reqId : 0;
+    const reqKey = typeof msg.ringKey === 'string' ? msg.ringKey : '';
+    const keys = Array.isArray(msg.keys) ? msg.keys : [];
+    if (!activeCtx || !activeKey || reqKey !== activeKey || keys.length === 0) {
+      scope.postMessage({ type: 'tiles', reqId, ringKey: reqKey, tiles: [] });
+      return;
+    }
+    const tiles: ModelSiteWorkerTileResult[] = [];
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (!key) continue;
+      const t0 = nowMs();
+      try {
+        const tile = deps.modelSitesFor(activeCtx as never, key);
+        const elapsedMs = Math.max(0, nowMs() - t0);
+        tiles.push({ id: tileKeyString(key), tile, elapsedMs });
+      } catch {
+        // Skip faulty individual tile queries so sibling tiles still deliver.
+      }
+    }
+    scope.postMessage({ type: 'tiles', reqId, ringKey: activeKey, tiles });
+  };
 
   scope.addEventListener('message', (ev: MessageEvent) => {
     const msg = ev?.data as Partial<ModelSiteWorkerRequest> | null | undefined;
@@ -69,35 +99,44 @@ export function attachModelSiteWorker(
         if (rk === activeKey && activeCtx !== null) return;
         activeCtx = deps.ringContext(spec);
         activeKey = rk;
+        activeRingSeq++;
+        pendingGenLoad = null;
+        if (
+          typeof deps.needsWorldGeneratorLoad === 'function' &&
+          typeof deps.ensureGeneratorForSpec === 'function' &&
+          deps.needsWorldGeneratorLoad(spec)
+        ) {
+          const seq = activeRingSeq;
+          const load = deps
+            .ensureGeneratorForSpec(spec)
+            .then(() => undefined)
+            .catch(() => undefined)
+            .finally(() => {
+              if (activeRingSeq === seq && pendingGenLoad === load) {
+                pendingGenLoad = null;
+              }
+            });
+          pendingGenLoad = load;
+        }
       } catch {
         activeCtx = null;
         activeKey = null;
+        pendingGenLoad = null;
       }
       return;
     }
 
     if (msg.type === 'queryTiles') {
-      const reqId = typeof msg.reqId === 'number' ? msg.reqId : 0;
-      const reqKey = typeof msg.ringKey === 'string' ? msg.ringKey : '';
-      const keys = Array.isArray(msg.keys) ? msg.keys : [];
-      if (!activeCtx || !activeKey || reqKey !== activeKey || keys.length === 0) {
-        scope.postMessage({ type: 'tiles', reqId, ringKey: reqKey, tiles: [] });
+      if (pendingGenLoad) {
+        const seq = activeRingSeq;
+        void pendingGenLoad.then(() => {
+          if (activeRingSeq === seq) {
+            handleQueryTiles(msg as Partial<ModelSiteWorkerRequest> & { type: 'queryTiles' });
+          }
+        });
         return;
       }
-      const tiles: ModelSiteWorkerTileResult[] = [];
-      for (let i = 0; i < keys.length; i++) {
-        const key = keys[i];
-        if (!key) continue;
-        const t0 = nowMs();
-        try {
-          const tile = deps.modelSitesFor(activeCtx as never, key);
-          const elapsedMs = Math.max(0, nowMs() - t0);
-          tiles.push({ id: tileKeyString(key), tile, elapsedMs });
-        } catch {
-          // Skip faulty individual tile queries so sibling tiles still deliver.
-        }
-      }
-      scope.postMessage({ type: 'tiles', reqId, ringKey: activeKey, tiles });
+      handleQueryTiles(msg as Partial<ModelSiteWorkerRequest> & { type: 'queryTiles' });
     }
   });
 }
@@ -110,10 +149,13 @@ const isWorkerGlobal =
 
 if (isWorkerGlobal) {
   bootstrapSeededWorker(async () => {
-    const { modelSitesFor, ringContext } = await import('@arcward/worldgen');
+    const { ensureGeneratorForSpec, modelSitesFor, needsWorldGeneratorLoad, ringContext } =
+      await import('./site-worker-boot.ts');
     attachModelSiteWorker(self as unknown as ModelSiteWorkerScope, {
       ringContext,
       modelSitesFor: modelSitesFor as (ctx: never, key: TileKey) => ModelSites,
+      needsWorldGeneratorLoad,
+      ensureGeneratorForSpec,
     });
   });
 }

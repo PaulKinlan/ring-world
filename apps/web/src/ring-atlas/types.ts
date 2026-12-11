@@ -3,6 +3,8 @@
 // 1-click pin link builder, JSON import/export validation, and collision-free `Alt+Shift+Z`
 // guards for `?flags=ring-atlas` (v3, #4173, Refs #2219).
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { hasByLineage } from '@arcward/worldgen';
+import { lineageEntry } from '../shared/generator-lineage.ts';
 
 /** Canonical query flag enabling the Arcward World Atlas & Bookmark Warp Launcher. */
 export const RING_ATLAS_FLAG = 'ring-atlas';
@@ -170,7 +172,6 @@ const ATLAS_GENERATOR_LANDMARK_TITLES: Readonly<
 > = {
   'ring-v1': { peak: 'High Arch Summit', coast: 'Spinward Coastal Bay' },
   'oneill-habitat-v1': { peak: 'Cylinder Ridge Crest', coast: 'Axial Reservoir Shore' },
-  'topopolis-v1': { peak: 'Cylinder Ridge Crest', coast: 'Axial Reservoir Shore' },
   'oneill-banded-v1': { peak: 'Land-Strip Ridge', coast: 'Mullion Cove Basin' },
   'archipelago-v1': { peak: 'Volcanic Island Peak', coast: 'Archipelago Reef Sound' },
   'canyon-rift-v1': { peak: 'Rift Rim Escarpment', coast: 'Sunken Gorge Confluence' },
@@ -180,7 +181,7 @@ const ATLAS_GENERATOR_LANDMARK_TITLES: Readonly<
   'coral-atoll-v1': { peak: 'Coral Cay Highpoint', coast: 'Turquoise Lagoon Atoll' },
   'desert-dunes-v1': { peak: 'Star-Dune Crest', coast: 'Oasis Salt-Pan Edge' },
   'glacial-icecap-v1': { peak: 'Nunatak Ice Spire', coast: 'Ice-Shelf Calving Bay' },
-  'fist-of-god-v1': { peak: 'Fist-of-God Crown', coast: 'Impact Sea Shoreline' },
+  'fist-of-god-v1': { peak: 'Impact Spire Crown', coast: 'Impact Sea Shoreline' },
   'karst-towers-v1': { peak: 'Karst Spire Ridge', coast: 'Limestone River Bend' },
   'braided-delta-v1': { peak: 'Alluvial Bluff Overlook', coast: 'Braided Delta Estuary' },
   'mesa-buttes-v1': { peak: 'Sunlit Mesa Crown', coast: 'Redrock Wash Basin' },
@@ -202,7 +203,7 @@ export function hasCuratedAtlasGenerator(id: unknown): boolean {
   if (typeof id !== 'string') return false;
   const clean = id.trim().toLowerCase();
   if (!clean) return false;
-  return Object.hasOwn(ATLAS_GENERATOR_LANDMARK_TITLES, clean);
+  return hasByLineage(ATLAS_GENERATOR_LANDMARK_TITLES, clean);
 }
 
 /** Formats a concise habitat badge label for the Ring Atlas header. */
@@ -409,9 +410,7 @@ export function buildAtlasLandmarks(spec: RingSpec | null | undefined): AtlasLan
   const landFrac2 = isBanded ? 2.5 / stripCount : 0.42;
   const landFrac3 = isBanded ? 4.5 / stripCount : 0.76;
 
-  const curatedTitles = Object.hasOwn(ATLAS_GENERATOR_LANDMARK_TITLES, gen)
-    ? ATLAS_GENERATOR_LANDMARK_TITLES[gen]
-    : undefined;
+  const curatedTitles = lineageEntry(ATLAS_GENERATOR_LANDMARK_TITLES, gen);
   const peakTitle = curatedTitles?.peak ?? 'High Arch Summit';
   const coastTitle = curatedTitles?.coast ?? 'Spinward Coastal Bay';
 
@@ -623,9 +622,9 @@ export function buildFeaturedWorlds(currentRingName?: string | null): FeaturedWo
   return [
     {
       id: 'classic-dawn',
-      title: 'Classic Ringworld — Dawn Overlook',
-      badge: 'Ringworld',
-      description: 'Canonical open ringworld in golden morning sunlight.',
+      title: 'Classic Open Ring — Dawn Overlook',
+      badge: 'Open Ring',
+      description: 'Canonical open ring in golden morning sunlight.',
       url: '/r/amber-hollow?t=0.38',
     },
     {
@@ -644,7 +643,7 @@ export function buildFeaturedWorlds(currentRingName?: string | null): FeaturedWo
     },
     {
       id: 'rama-hollow',
-      title: 'Rama Hollow Cylinder',
+      title: 'Deep Hollow Cylinder',
       badge: 'Cylinder · 50 km',
       description: '50 km × 16 km monumental hollow cylinder with axial zero-g skylight.',
       url: '/r/rama-habitat?flags=oneill-cylinder&preset=rama&ends=caps&bands=1&gen=oneill-habitat-v1',

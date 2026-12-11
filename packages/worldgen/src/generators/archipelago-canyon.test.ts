@@ -5,10 +5,16 @@ import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { archipelagoV1Generator } from './archipelago-v1.ts';
 import { canyonRiftV1Generator } from './canyon-rift-v1.ts';
-import { generatorForSpec, hasWorldGenerator, listWorldGenerators } from './registry.ts';
+import {
+  generatorForSpec,
+  hasWorldGenerator,
+  listWorldGenerators,
+  registerAllWorldGenerators,
+} from './registry.ts';
 
 describe('pluggable world generators: archipelago-v1 & canyon-rift-v1 (#2219)', () => {
   it('registers all 5 built-in pluggable WorldGenerators and resolves archipelago-v1 & canyon-rift-v1', () => {
+    registerAllWorldGenerators();
     expect(hasWorldGenerator('archipelago-v1')).toBe(true);
     expect(hasWorldGenerator('canyon-rift-v1')).toBe(true);
     const ids = listWorldGenerators().map((g) => g.id);

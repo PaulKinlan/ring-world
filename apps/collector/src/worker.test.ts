@@ -8,7 +8,7 @@ import {
   deprecation,
   intervention,
 } from './test/samples.ts';
-import { INDEX_HTML, startTestWorker, type TestWorker } from './test/worker.ts';
+import { startTestWorker, type TestWorker } from './test/worker.ts';
 
 const REQUIRED = [
   'cross-origin-opener-policy',
@@ -57,13 +57,31 @@ describe('headers on every response', () => {
     );
   });
 
-  it('serves index.html for /r/ addresses with injected OG tags', async () => {
+  it('serves index.html for /, /r/, and /w/ addresses with origin-resolved OG tags', async () => {
     const ringHtml = await (await w.fetch('/r/anything/deep')).text();
     expect(ringHtml.startsWith('<!doctype html>')).toBe(true);
     expect(ringHtml).toContain('<title>Tuned Ring · Arcward</title>');
     expect(ringHtml).toContain('<meta property="og:title" content="Tuned Ring · Arcward">');
     expect(ringHtml).not.toContain('content="anything');
-    expect(await (await w.fetch('/')).text()).toBe(INDEX_HTML);
+
+    const rootRes = await w.fetch('/');
+    expect(rootRes.status).toBe(200);
+    const rootHtml = await rootRes.text();
+    expect(rootHtml).toContain(
+      '<title>Arcward — Explore Procedural Orbital Rings in WebGPU</title>',
+    );
+    expect(rootHtml).toContain('<meta name="description" content="');
+    expect(rootHtml).toContain(
+      '<meta property="og:image" content="http://arcward.app/og/home.jpg">',
+    );
+    expect(rootHtml).toContain('<meta property="og:image:type" content="image/jpeg">');
+    expect(rootHtml).toContain('<meta name="twitter:image:alt"');
+
+    const rootHead = await w.fetch('/', { method: 'HEAD' });
+    expect(rootHead.status).toBe(200);
+    expect(rootHead.headers.get('content-type')).toContain('text/html');
+    expect(rootHead.headers.get('etag')).toBeNull();
+    expect((await rootHead.arrayBuffer()).byteLength).toBe(0);
   });
 
   it('serves world links with commas directly without redirecting', async () => {
@@ -474,12 +492,23 @@ describe('Open Graph postcard routes (#175)', () => {
     );
     expect(html).toContain('<meta property="og:image:width" content="1200">');
     expect(html).toContain('<meta name="twitter:card" content="summary_large_image">');
+    expect(html).toContain('<meta name="twitter:image:alt"');
+    // Fallback to /_/og/card.png when static /og/world-tuned.jpg is absent in ASSETS.
+    expect(html).toContain('<meta property="og:image" content="http://arcward.app/_/og/card.png?');
+    expect(html).toContain('<meta property="og:image:type" content="image/png">');
 
     const shared = await w.fetch('/w/amber-hollow');
     expect(shared.status).toBe(200);
     const sharedHtml = await shared.text();
     expect(sharedHtml).toContain('Shared world');
     expect(shared.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+
+    // Present static /og/world-island-three-banded.jpg resolves directly with image/jpeg.
+    const cylHtml = await (await w.fetch('/w/island-three-banded')).text();
+    expect(cylHtml).toContain(
+      '<meta property="og:image" content="http://arcward.app/og/world-island-three-banded.jpg">',
+    );
+    expect(cylHtml).toContain('<meta property="og:image:type" content="image/jpeg">');
 
     const xss = await w.fetch('/r/%22%27><script>alert(1)<%2Fscript>?class=bishop');
     expect(xss.status).toBe(200);
@@ -508,6 +537,41 @@ describe('Open Graph postcard routes (#175)', () => {
     const dollarHtml = await dollarRes.text();
     expect(dollarHtml.match(/<title>/g)).toHaveLength(1);
     expect(dollarHtml).toContain('<link rel="canonical" href="');
+  });
+
+  it('serves static /og/* images and PNG app icons with CORP: cross-origin and 404/405 guards (#4823)', async () => {
+    for (const [path, expectedCt] of [
+      ['/og/home.jpg', 'image/jpeg'],
+      ['/og/world-island-three-banded.jpg', 'image/jpeg'],
+      ['/apple-touch-icon.png', 'image/png'],
+      ['/icon-192.png', 'image/png'],
+      ['/icon-512.png', 'image/png'],
+      ['/favicon-32.png', 'image/png'],
+    ] as const) {
+      const res = await w.fetch(path, {
+        headers: { Cookie: 'arcward_telemetry=off', 'Sec-GPC': '1' },
+      });
+      await res.arrayBuffer();
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get('content-type'), path).toBe(expectedCt);
+      expect(res.headers.get('cross-origin-resource-policy'), path).toBe('cross-origin');
+      expect(res.headers.get('x-content-type-options'), path).toBe('nosniff');
+      expect(res.headers.get('cache-control'), path).toBe('public, max-age=31536000, immutable');
+      expect(res.headers.get('vary'), path).toBeNull();
+      expect(res.headers.get('cross-origin-opener-policy'), path).toBeNull();
+    }
+
+    for (const badPath of ['/og/missing.jpg', '/og/%252e%252e/home.jpg', '/og/script.html']) {
+      const res = await w.fetch(badPath);
+      expect(res.status, badPath).toBe(404);
+      expect(res.headers.get('content-type'), badPath).toContain('application/json');
+      await res.arrayBuffer();
+    }
+
+    const post = await w.fetch('/og/home.jpg', { method: 'POST' });
+    expect(post.status).toBe(405);
+    expect(post.headers.get('allow')).toBe('GET, HEAD');
+    await post.arrayBuffer();
   });
 });
 

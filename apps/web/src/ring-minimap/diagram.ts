@@ -1,7 +1,7 @@
 // Pure orbital & O'Neill cylinder cross-section math + zero-`innerHTML` SVG diagram renderer
 // for `?flags=ring-minimap` (#3377, v2 #3872, v3 Wave 700).
 import { absS, floorMod, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
-import { listWorldGenerators } from '@arcward/worldgen';
+import { listWorldGeneratorMeta } from '@arcward/worldgen';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import type { MinimapTacticalPin, MinimapTacticalPinKind } from './pins.ts';
@@ -300,7 +300,7 @@ export function resolveGeneratorDisplayName(generatorId: string): string {
       : 'ring-v1';
   const lowerClean = clean.toLowerCase();
   try {
-    for (const g of listWorldGenerators()) {
+    for (const g of listWorldGeneratorMeta()) {
       if (
         (g.id === clean || g.id.toLowerCase() === lowerClean) &&
         typeof g.label === 'string' &&

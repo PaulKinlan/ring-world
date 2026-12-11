@@ -2,6 +2,7 @@
 // all 26 live `@arcward/worldgen` generators (including `bioluminescent-fjords-v1` &
 // `redwood-calderas-v1`) plus deterministic future `27+` fallback (#5185, #5486).
 import type { RingSpec } from '@arcward/core';
+import { inheritEntry } from '@arcward/worldgen';
 import type { BuildingEnclosureMaterial } from './enclosure.ts';
 import type { BuildingPartKind } from './types.ts';
 
@@ -17,6 +18,17 @@ export interface BuildingBiomeMaterialHint {
 }
 
 /** Curated shelter architectural palettes & anchoring hints across all 26 live worldgen generators. */
+const ONEILL_HABITAT_BUILDING_HINT: BuildingBiomeMaterialHint = Object.freeze({
+  generator: 'oneill-habitat-v1',
+  biomeName: "O'Neill Habitat Cylinder",
+  paletteName: 'Hull-Terrace Timber Pavilion',
+  recommendedMaterial: 'timber',
+  recommendedPart: 'timber-beam',
+  recommendedYawDeg: 0,
+  starterKit: Object.freeze(['timber-beam', 'roof-slate', 'shelter-beacon'] as const),
+  materialHint: 'Mild cylinder weather favors timber pavilions anchored along full-hull terraces.',
+});
+
 export const BUILDING_BIOME_HINTS: Readonly<Record<string, BuildingBiomeMaterialHint>> =
   Object.freeze({
     'alpine-fjord-v1': Object.freeze({
@@ -219,27 +231,10 @@ export const BUILDING_BIOME_HINTS: Readonly<Record<string, BuildingBiomeMaterial
       materialHint:
         'Anchor foundations strictly on 3L+3W Land Strips — glass window bays are protected.',
     }),
-    'oneill-habitat-v1': Object.freeze({
-      generator: 'oneill-habitat-v1',
-      biomeName: "O'Neill Habitat Cylinder",
-      paletteName: 'Hull-Terrace Timber Pavilion',
-      recommendedMaterial: 'timber',
-      recommendedPart: 'timber-beam',
-      recommendedYawDeg: 0,
-      starterKit: Object.freeze(['timber-beam', 'roof-slate', 'shelter-beacon'] as const),
-      materialHint:
-        'Mild cylinder weather favors timber pavilions anchored along full-hull terraces.',
-    }),
-    'topopolis-v1': Object.freeze({
+    'oneill-habitat-v1': ONEILL_HABITAT_BUILDING_HINT,
+    'topopolis-v1': inheritEntry(ONEILL_HABITAT_BUILDING_HINT, {
       generator: 'topopolis-v1',
       biomeName: 'Topopolis Cylinder',
-      paletteName: 'Hull-Terrace Timber Pavilion',
-      recommendedMaterial: 'timber',
-      recommendedPart: 'timber-beam',
-      recommendedYawDeg: 0,
-      starterKit: Object.freeze(['timber-beam', 'roof-slate', 'shelter-beacon'] as const),
-      materialHint:
-        'Mild cylinder weather favors timber pavilions anchored along full-hull terraces.',
     }),
     'redwood-calderas-v1': Object.freeze({
       generator: 'redwood-calderas-v1',

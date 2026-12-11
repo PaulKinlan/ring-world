@@ -356,12 +356,12 @@ describe('photo-studio v2 (?flags=photo-studio, #3698)', () => {
     const ringStamp = buildPostcardStamp(ringApp, '21:9', 0.25);
     expect(ringStamp).toMatchObject({
       worldName: 'Amber Hollow',
-      habitatPreset: 'Open Ringworld',
+      habitatPreset: 'Open Ring',
       generatorLabel: 'Alpine Fjord',
       altitudeLabel: '85 m AGL',
       gravityLabel: null,
       localTimeLabel: '06:00 LT',
-      captionLine: 'Open Ringworld · Alpine Fjord · 85 m AGL · 06:00 LT',
+      captionLine: 'Open Ring · Alpine Fjord · 85 m AGL · 06:00 LT',
       filename: 'arcward-amber-hollow-21x9.png',
     });
 
@@ -597,7 +597,7 @@ describe('photo-studio capture-phase Escape guards (#2654)', () => {
 });
 
 describe('photo-studio v3 O’Neill strip stamp, guide role=group, capture auto-hide & shot-card export (#4028)', () => {
-  it('normalizes Option B even (6) & odd (3) bands, classifies Ringworld / Island Three / Rama & formats strip labels', () => {
+  it('normalizes Option B even (6) & odd (3) bands, classifies Open Ring / Island Three / Deep Cylinder & formats strip labels', () => {
     const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
     const openRing = { ...baseSpec, ends: 'rim' as const, bands: 0 };
     const bandedEven = { ...baseSpec, ends: 'caps' as const, bands: 6, circumferenceM: 12_000 };
@@ -623,10 +623,10 @@ describe('photo-studio v3 O’Neill strip stamp, guide role=group, capture auto-
     expect(resolvePhotoStudioBandPairs(bandedOdd)).toBe(3);
     expect(resolvePhotoStudioBandPairs(continuous)).toBe(0);
 
-    expect(resolvePhotoStudioHabitatClass(openRing)).toBe('Ringworld');
+    expect(resolvePhotoStudioHabitatClass(openRing)).toBe('Open Ring');
     expect(resolvePhotoStudioHabitatClass(bandedEven)).toBe('Island Three');
     expect(resolvePhotoStudioHabitatClass(continuous)).toBe('Island Three');
-    expect(resolvePhotoStudioHabitatClass(rama)).toBe('Rama');
+    expect(resolvePhotoStudioHabitatClass(rama)).toBe('Deep Cylinder');
 
     expect(describeHabitatPreset(bandedOdd)).toBe("O'Neill Cylinder · 3+3 Windows");
 
@@ -708,7 +708,7 @@ describe('photo-studio v3 O’Neill strip stamp, guide role=group, capture auto-
       lighting: null,
       deepLinkUrl: 'https://arcward.app/r/amber-hollow',
     });
-    expect(ringCard).toContain('braided-delta-v1 (Braided Delta) · Ringworld\n');
+    expect(ringCard).toContain('braided-delta-v1 (Braided Delta) · Open Ring\n');
     expect(ringCard).toContain('Frame: 16:9 · Lighting: Live Solar');
 
     // Stage auto-hides while capturePostcard() is awaiting frame capture, then restores cleanly.

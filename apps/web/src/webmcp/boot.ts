@@ -1,5 +1,5 @@
-// Lazy-loaded `?flags=webmcp` in-browser W3C WebMCP (`navigator.modelContext`) controller &
-// Human Sovereignty "Agent Active — Pause / Take Over" pill (Lens 4 Phase 1B).
+// Lazy-loaded `?flags=webmcp` in-browser W3C WebMCP (`document.modelContext` / `navigator.modelContext`)
+// controller & Human Sovereignty "Agent Active — Pause / Take Over" pill (Lens 4 Phase 1B).
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
@@ -253,12 +253,29 @@ export function shouldIgnoreWebMcpHotkey(
   return false;
 }
 
-function resolveBrowserModelContext(): ModelContextLike | null {
-  const nav =
-    typeof navigator !== 'undefined' ? (navigator as unknown as Record<string, unknown>) : null;
-  if (!nav || typeof nav !== 'object') return null;
-  const mc = nav.modelContext;
-  return mc && typeof mc === 'object' ? (mc as ModelContextLike) : null;
+function asValidModelContext(candidate: unknown): ModelContextLike | null {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
+  const mc = candidate as ModelContextLike;
+  return typeof mc.registerTool === 'function' ? mc : null;
+}
+
+/**
+ * Resolves the browser W3C WebMCP `ModelContextLike`, preferring `document.modelContext`
+ * (Chrome 150+ spec) and falling back to legacy `navigator.modelContext`.
+ */
+export function resolveBrowserModelContext(
+  doc: Document | null | undefined = typeof document !== 'undefined' ? document : undefined,
+  nav: unknown = typeof navigator !== 'undefined' ? navigator : undefined,
+): ModelContextLike | null {
+  const docMc =
+    doc && typeof doc === 'object'
+      ? asValidModelContext((doc as unknown as Record<string, unknown>).modelContext)
+      : null;
+  if (docMc) return docMc;
+
+  return nav && typeof nav === 'object'
+    ? asValidModelContext((nav as Record<string, unknown>).modelContext)
+    : null;
 }
 
 const styleRefCounts = new WeakMap<Document, { node: HTMLStyleElement; refs: number }>();
@@ -358,7 +375,7 @@ function mountPill(doc: Document, onTogglePause: () => void): PillDom | null {
 
 /**
  * Attaches the `?flags=webmcp` controller to `app`:
- * - Registers Arcward's 9 bounded tools with `navigator.modelContext` (when available).
+ * - Registers Arcward's 9 bounded tools with `document.modelContext` (or `navigator.modelContext` fallback).
  * - Mounts the Human Sovereignty Pause / Take Over status pill (`Alt+Shift+M`).
  * - Cleans up every tool registration, DOM node, listener, and worker capture handle on `stop()`.
  */
@@ -370,7 +387,7 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
   const now = safeOpts.now ?? (() => performance.now());
   const shadow = safeOpts.shadow ?? createShadowWorldCache();
   const modelContext =
-    safeOpts.modelContext !== undefined ? safeOpts.modelContext : resolveBrowserModelContext();
+    safeOpts.modelContext !== undefined ? safeOpts.modelContext : resolveBrowserModelContext(doc);
 
   let stopped = false;
   let paused = false;
@@ -407,6 +424,30 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
 
   const toolByName = new Map(bundle.tools.map((t) => [t.name, t]));
 
+  const pushHandleUnregister = (handle: unknown, toolName: string): void => {
+    if (typeof handle === 'function') {
+      if (stopped) safeCall(handle as () => void);
+      else unregisterHooks.push(handle as () => void);
+      return;
+    }
+    if (
+      handle &&
+      typeof handle === 'object' &&
+      'unregister' in handle &&
+      typeof (handle as { unregister?: unknown }).unregister === 'function'
+    ) {
+      const fn = () => (handle as { unregister: () => void }).unregister();
+      if (stopped) safeCall(fn);
+      else unregisterHooks.push(fn);
+      return;
+    }
+    if (typeof modelContext?.unregisterTool === 'function') {
+      const fn = () => modelContext.unregisterTool?.(toolName);
+      if (stopped) safeCall(fn);
+      else unregisterHooks.push(fn);
+    }
+  };
+
   if (modelContext && typeof modelContext.registerTool === 'function') {
     let registeredAny = false;
     for (const tool of bundle.tools) {
@@ -414,18 +455,22 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
         const regOpts = toolAbort ? { signal: toolAbort.signal } : undefined;
         const handle = modelContext.registerTool(tool, regOpts);
         registeredAny = true;
-        if (typeof handle === 'function') {
-          unregisterHooks.push(handle as () => void);
-        } else if (
+        if (
           handle &&
           typeof handle === 'object' &&
-          'unregister' in handle &&
-          typeof (handle as { unregister?: unknown }).unregister === 'function'
+          'then' in handle &&
+          typeof (handle as { then?: unknown }).then === 'function'
         ) {
-          unregisterHooks.push(() => (handle as { unregister: () => void }).unregister());
-        } else if (typeof modelContext.unregisterTool === 'function') {
-          const name = tool.name;
-          unregisterHooks.push(() => modelContext.unregisterTool?.(name));
+          const toolName = tool.name;
+          void Promise.resolve(handle as PromiseLike<unknown>)
+            .then((resolved) => {
+              pushHandleUnregister(resolved, toolName);
+            })
+            .catch(() => {
+              // Isolate rejected async Chrome 151+ `document.modelContext.registerTool()` promises.
+            });
+        } else {
+          pushHandleUnregister(handle, tool.name);
         }
       } catch {
         // Isolate partial or unsupported browser WebMCP implementations cleanly.

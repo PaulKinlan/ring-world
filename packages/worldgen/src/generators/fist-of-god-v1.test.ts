@@ -12,13 +12,19 @@ import { type RingContext, ringContext } from '../context/ring-context.ts';
 import { heightAt, octavesForLevel } from '../terrain/layers.ts';
 import { generateTile } from '../terrain/tile.ts';
 import { fistOfGodV1Generator } from './fist-of-god-v1.ts';
-import { generatorForSpec, hasWorldGenerator, listWorldGenerators } from './registry.ts';
+import {
+  generatorForSpec,
+  hasWorldGenerator,
+  listWorldGenerators,
+  registerAllWorldGenerators,
+} from './registry.ts';
 
 describe('pluggable world generator: fist-of-god-v1 (#2219)', () => {
   const openBase = ringSpecFromName('fist-impact-prime', { ringClass: 'bishop' }).spec;
   const cylinderBase = ringSpecFromName('fist-impact-cylinder', cylinderPresets.islandThree).spec;
 
   it('registers fist-of-god-v1 cleanly and dispatches live heightAt & generateTile', () => {
+    registerAllWorldGenerators();
     expect(hasWorldGenerator('fist-of-god-v1')).toBe(true);
     const ids = listWorldGenerators().map((g) => g.id);
     expect(ids).toContain('fist-of-god-v1');

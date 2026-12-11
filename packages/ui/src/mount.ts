@@ -36,6 +36,14 @@ export const UI_UPDATE_MS = 250;
 export const MAX_TOAST_TEXT_LEN = 240;
 const TOAST_MS = 2500;
 const LOCK_HINT_MS = 3500;
+/** The first few times the pointer locks, the hint stays longer (#4831). */
+export const LOCK_HINT_FIRST_MS = 8000;
+export const LOCK_HINT_FIRST_COUNT = 3;
+export const LOCK_HINT_SEEN_KEY = 'aw-lock-hint-seen';
+export const LOCK_ESC_TIP_KEY = 'aw-lock-esc-tip';
+export const LOCK_ESC_TIP = 'Tip: press Tab to show the cursor without leaving the game.';
+/** A key pressed this recently explains an unlock (Tab, a panel hotkey); otherwise it was Esc. */
+const LOCK_KEY_EXPLAINS_MS = 400;
 const PANEL_HOTKEYS: Readonly<Record<string, string>> = {
   KeyM: 'ring-picker',
   KeyR: 'ring-picker',
@@ -176,6 +184,20 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     areas.set(a, el);
     host.append(el);
   }
+  // The right column stops above the bottom right corner (#4827): publish that corner's
+  // height so CSS can cap the column. Written only when the height changes.
+  let cornerObserver: ResizeObserver | null = null;
+  const cornerEl = areas.get('bottom-right');
+  if (cornerEl && typeof ResizeObserver !== 'undefined') {
+    let last = -1;
+    cornerObserver = new ResizeObserver(() => {
+      const h = Math.ceil(cornerEl.offsetHeight);
+      if (h === last) return;
+      last = h;
+      host.style.setProperty('--aw-br-h', h > 0 ? `${h + 8}px` : '0px');
+    });
+    cornerObserver.observe(cornerEl);
+  }
   const restoreBtn = doc.createElement('button');
   restoreBtn.type = 'button';
   restoreBtn.className = 'aw-restore';
@@ -196,7 +218,17 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
   const lockHintEl = doc.createElement('div');
   lockHintEl.className = 'aw-lock-hint';
   lockHintEl.setAttribute('aria-hidden', 'true');
-  lockHintEl.textContent = 'Tab for cursor · Hold Alt to peek · Esc to exit';
+  // One action, large, with a key cap; the gentler alternative small beneath. Chrome's own
+  // banner already says what Esc does, so it is not repeated here (#4831).
+  const lockHintKey = doc.createElement('kbd');
+  lockHintKey.textContent = 'Tab';
+  const lockHintMain = doc.createElement('span');
+  lockHintMain.className = 'aw-lock-hint-main';
+  lockHintMain.append(lockHintKey, doc.createTextNode(' Show cursor'));
+  const lockHintSub = doc.createElement('span');
+  lockHintSub.className = 'aw-lock-hint-sub';
+  lockHintSub.textContent = 'Hold Alt to peek';
+  lockHintEl.append(lockHintMain, lockHintSub);
   if (suppressLockHint) lockHintEl.hidden = true;
   host.append(lockHintEl);
 
@@ -376,6 +408,49 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     lockHintTimer = undefined;
     lockHintEl.classList.remove('aw-show');
   };
+  const hintStore = (): Pick<Storage, 'getItem' | 'setItem'> | null => {
+    try {
+      return api.storage ?? doc.defaultView?.localStorage ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const readHintCount = (key: string): number => {
+    try {
+      const n = Number(hintStore()?.getItem(key) ?? 0);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const bumpHintCount = (key: string): void => {
+    try {
+      hintStore()?.setItem(key, String(readHintCount(key) + 1));
+    } catch {
+      // Private mode or a full store: the hint just keeps its first-time length.
+    }
+  };
+  let lastKeyMs = Number.NEGATIVE_INFINITY;
+  const onAnyKey = () => {
+    lastKeyMs = Date.now();
+  };
+  doc.addEventListener('keydown', onAnyKey, true);
+  /**
+   * Pointer lock ended with no key of ours behind it while the page still has focus: the
+   * player pressed Esc (the browser swallows that key). Tell them once about Tab.
+   */
+  const maybeEscTip = () => {
+    if (suppressLockHint || cleanView) return;
+    if (Date.now() - lastKeyMs < LOCK_KEY_EXPLAINS_MS) return;
+    try {
+      if (doc.visibilityState === 'hidden' || !doc.hasFocus()) return;
+    } catch {
+      return;
+    }
+    if (readHintCount(LOCK_ESC_TIP_KEY) > 0) return;
+    bumpHintCount(LOCK_ESC_TIP_KEY);
+    toast(LOCK_ESC_TIP);
+  };
   const syncLock = () => {
     if (destroyed) return;
     let nextLocked = false;
@@ -388,7 +463,9 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       nextLocked = doc.pointerLockElement != null;
     }
     const entered = nextLocked && !pointerLocked;
+    const left = !nextLocked && pointerLocked;
     pointerLocked = nextLocked;
+    if (left) maybeEscTip();
     host.classList.toggle('aw-locked', pointerLocked);
     if (entered) {
       const active = doc.activeElement;
@@ -401,7 +478,9 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     if (entered) {
       lockHintEl.classList.add('aw-show');
       clearTimeout(lockHintTimer);
-      lockHintTimer = setTimeout(hideLockHint, LOCK_HINT_MS);
+      const first = readHintCount(LOCK_HINT_SEEN_KEY) < LOCK_HINT_FIRST_COUNT;
+      if (first) bumpHintCount(LOCK_HINT_SEEN_KEY);
+      lockHintTimer = setTimeout(hideLockHint, first ? LOCK_HINT_FIRST_MS : LOCK_HINT_MS);
     }
   };
 
@@ -675,6 +754,8 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      cornerObserver?.disconnect();
+      cornerObserver = null;
       clearTimeout(timer);
       timer = undefined;
       clearTimeout(toastTimer);
@@ -682,6 +763,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       clearTimeout(lockHintTimer);
       lockHintTimer = undefined;
       doc.removeEventListener('keydown', onKey);
+      doc.removeEventListener('keydown', onAnyKey, true);
       doc.removeEventListener('pointerlockchange', syncLock);
       doc.removeEventListener(SCENE_LUMINANCE_EVENT, onSceneLuminance);
       host.removeEventListener('keydown', onOverlayKey);

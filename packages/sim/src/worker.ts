@@ -30,7 +30,11 @@ import {
 import { initObs, installWorkerErrorHooks, nowEpoch, obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import { Channel, type PortLike, SnapshotReader, SnapshotWriter } from '@arcward/transport';
-import type { VolumeBrushOp } from '@arcward/worldgen';
+import {
+  ensureGeneratorForSpec,
+  needsWorldGeneratorLoad,
+  type VolumeBrushOp,
+} from '@arcward/worldgen';
 import { handleClearWaypoint, handleLoadAtlas, handleSetWaypoint } from './atlas/state.ts';
 import { setTime, setTimeScale } from './clock/clock.ts';
 import { type LoopStep, TickLoop } from './core/loop.ts';
@@ -661,6 +665,29 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   channel.on('snapshot', (m) => {
     if (m.name === 'input') run?.input.receive(m);
   });
+  let ringLoadSeq = 0;
+
+  type SetRingMessage = Extract<MainToSim, { type: 'setRing' }>;
+
+  function placePlayerOnRing(targetRun: Running, m: SetRingMessage): void {
+    // Place the player onto generated terrain (or clear flight if altM is above ground)
+    // unless `?flags=fly` explicitly requested starting in debug fly mode.
+    if (!targetRun.world.flags.has('fly') && isFullRingSpec(m.spec)) {
+      // Allow a ring-width coastal search when landing without an explicit alt= so fresh
+      // arrivals over a wide sea still land on dry walkable ground (fresh-start-on-the-ground).
+      const searchM = Math.max(512, m.spec.widthM * 0.48);
+      placePlayer(
+        targetRun.world,
+        defaultGroundForRing(m.spec),
+        m.spawn,
+        m.look,
+        m.altM === undefined
+          ? { maxSearchRadiusM: searchM }
+          : { altM: m.altM, maxSearchRadiusM: searchM },
+      );
+    }
+  }
+
   channel.on('setRing', (m) => {
     if (
       !run ||
@@ -678,27 +705,17 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     ) {
       return;
     }
-    const prevRepairs = getArtificialRepairedMask(run.world);
-    setRing(run.world, m.spec, m.spawn, m.look, m.altM);
-    const nextRepairs = getArtificialRepairedMask(run.world);
+    const seq = ++ringLoadSeq;
+    const targetRun = run;
+    const prevRepairs = getArtificialRepairedMask(targetRun.world);
+    setRing(targetRun.world, m.spec, m.spawn, m.look, m.altM);
+    const nextRepairs = getArtificialRepairedMask(targetRun.world);
     if (prevRepairs !== nextRepairs) {
       channel.send({ v: 1, type: 'artificialRepairs', repairedMask: nextRepairs });
     }
-    // Place the player onto generated terrain (or clear flight if altM is above ground)
-    // unless `?flags=fly` explicitly requested starting in debug fly mode.
-    if (!run.world.flags.has('fly') && isFullRingSpec(m.spec)) {
-      // Allow a ring-width coastal search when landing without an explicit alt= so fresh
-      // arrivals over a wide sea still land on dry walkable ground (fresh-start-on-the-ground).
-      const searchM = Math.max(512, m.spec.widthM * 0.48);
-      placePlayer(
-        run.world,
-        defaultGroundForRing(m.spec),
-        m.spawn,
-        m.look,
-        m.altM === undefined
-          ? { maxSearchRadiusM: searchM }
-          : { altM: m.altM, maxSearchRadiusM: searchM },
-      );
+    const deferGround = needsWorldGeneratorLoad(m.spec);
+    if (!deferGround) {
+      placePlayerOnRing(targetRun, m);
     }
     activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
     if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
@@ -708,7 +725,21 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         if (item) handleDigSimPayload(item);
       }
     }
-    resetReplayAnchor(run);
+    resetReplayAnchor(targetRun);
+
+    if (deferGround) {
+      void ensureGeneratorForSpec(m.spec)
+        .catch((err: unknown) => {
+          obs.error(err, { kind: 'sim.generator.load', generator: m.spec.generator ?? 'auto' });
+        })
+        .then(() => {
+          if (disposed || run !== targetRun || targetRun.stopped || ringLoadSeq !== seq) return;
+          placePlayerOnRing(targetRun, m);
+          writeViewSnapshot(targetRun);
+          sendView(targetRun.world);
+          resetReplayAnchor(targetRun);
+        });
+    }
   });
   channel.on('setTimeScale', (m) => {
     if (!run) return;

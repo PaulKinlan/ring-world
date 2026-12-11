@@ -1,7 +1,7 @@
 import { BUDGETS, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { heightAt, materialAt, sampleCoarse } from '../terrain/layers.ts';
 import { generateTile } from '../terrain/tile.ts';
@@ -11,12 +11,16 @@ import {
   getWorldGenerator,
   hasWorldGenerator,
   listWorldGenerators,
+  registerAllWorldGenerators,
   registerWorldGenerator,
   unregisterWorldGenerator,
 } from './registry.ts';
 import { ringV1Generator } from './ring-v1.ts';
 
 describe('pluggable WorldGenerator registry & oneill-habitat-v1 (#2219)', () => {
+  beforeAll(() => {
+    registerAllWorldGenerators();
+  });
   it('resolves ring-v1 by default and stays 100% bit-exact with canonical worldgen', () => {
     const spec = ringSpecFromName('amber-hollow', presets.small).spec;
     const ctx = ringContext(spec);

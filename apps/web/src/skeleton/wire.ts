@@ -15,6 +15,7 @@ import {
   type BareRenderPortToken,
   type BareSimPortToken,
 } from './bare-launchers.ts';
+import { attachSkeletonCrashReportTags } from './crash-report.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
 
 export { BARE_ROOT_LAZY_WORKER_FLAGS };
@@ -247,6 +248,7 @@ export function startSkeleton(
   const applied = app.started.then(
     (ok) => {
       if (!ok || stopped) return false;
+      stops.push(attachSkeletonCrashReportTags(app, on.length));
       stops.push(statusMessages(app, opts.message, !hideSkeletonHud));
       if (!hideSkeletonHud) {
         stops.push(

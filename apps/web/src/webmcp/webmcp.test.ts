@@ -12,14 +12,19 @@ import {
 } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import type { AgentLocalGrid } from '@arcward/sim';
-import { listWorldGenerators } from '@arcward/worldgen';
+import { lineageKeys, listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import webMcpFlag, { WEBMCP_FLAG } from '../flags/webmcp.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { timeForT } from '../world.ts';
-import { attachWebMcp, shouldIgnoreWebMcpHotkey, WEBMCP_CSS } from './boot.ts';
+import {
+  attachWebMcp,
+  resolveBrowserModelContext,
+  shouldIgnoreWebMcpHotkey,
+  WEBMCP_CSS,
+} from './boot.ts';
 import {
   CURATED_WEBMCP_GENERATOR_PROFILES,
   fetchHostedHealth,
@@ -1558,7 +1563,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     // 1. 100% (26/26) curated coverage of all live registered generators + prototype-safe + 27+ fallback.
     const registered = listWorldGenerators();
     expect(registered.length).toBeGreaterThanOrEqual(26);
-    expect(Object.keys(CURATED_WEBMCP_GENERATOR_PROFILES).length).toBe(27);
+    expect(lineageKeys(CURATED_WEBMCP_GENERATOR_PROFILES).length).toBe(27);
     for (const g of registered) {
       expect(hasCuratedWebMcpGeneratorProfile(g.id)).toBe(true);
       const prof = resolveWebMcpGeneratorProfile(g.id);
@@ -1983,5 +1988,48 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
         null as unknown as Parameters<typeof previewWebMcpWorldGenerator>[0],
       ).ok,
     ).toBe(false);
+  });
+
+  it('aligns resolveBrowserModelContext with Chrome document.modelContext preference and async registerTool handles (#4801)', async () => {
+    const docCtx: ModelContextLike = { registerTool: () => () => {} };
+    const navCtx: ModelContextLike = { registerTool: () => () => {} };
+
+    // Prefers document.modelContext over navigator.modelContext when both exist.
+    expect(
+      resolveBrowserModelContext({ modelContext: docCtx } as unknown as Document, {
+        modelContext: navCtx,
+      }),
+    ).toBe(docCtx);
+
+    // Falls back to legacy navigator.modelContext when document.modelContext is absent or invalid.
+    expect(
+      resolveBrowserModelContext({ modelContext: {} } as unknown as Document, {
+        modelContext: navCtx,
+      }),
+    ).toBe(navCtx);
+    expect(resolveBrowserModelContext(null, { modelContext: navCtx })).toBe(navCtx);
+    expect(resolveBrowserModelContext(null, null)).toBeNull();
+
+    // Attaches via doc.modelContext and awaits async Chrome 151+ Promise registerTool cleanup cleanly.
+    const { app } = makeFakeApp('amber-hollow');
+    const dom = makeStubDom();
+    let unregistered = 0;
+    const asyncDocMc: ModelContextLike = {
+      registerTool() {
+        return Promise.resolve(() => {
+          unregistered += 1;
+        });
+      },
+    };
+    (dom.doc as unknown as Record<string, unknown>).modelContext = asyncDocMc;
+
+    const ctrl = attachWebMcp(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+    });
+    expect(ctrl.registeredWithBrowser).toBe(true);
+    await Promise.resolve();
+    ctrl.stop();
+    expect(unregistered).toBe(ctrl.tools.length);
   });
 });

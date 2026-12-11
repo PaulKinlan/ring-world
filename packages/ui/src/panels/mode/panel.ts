@@ -195,8 +195,8 @@ function isRelevant(changed: ReadonlySet<keyof UiState> | undefined): boolean {
 
 const panel: Panel = {
   id: 'mode',
-  area: 'bottom-left',
-  order: 10,
+  area: 'top-right',
+  order: 5,
   mount({ api, state, el, set, toast }) {
     const doc = el.ownerDocument;
     let destroyed = false;
@@ -218,7 +218,11 @@ const panel: Panel = {
     };
     let prevMode = state.mode;
     const buttons = MODES.map((m) => {
-      const b = h('button', { type: 'button', 'aria-pressed': 'false' }, LABELS[m]);
+      const b = h(
+        'button',
+        { type: 'button', 'aria-pressed': 'false', 'data-aw-kind': 'choice' },
+        LABELS[m],
+      );
       b.addEventListener('click', (e) => {
         if (destroyed) return;
         // Release focus on pointer click so Space ascends instead of re-activating the button
@@ -330,6 +334,7 @@ const panel: Panel = {
                 {
                   type: 'button',
                   'aria-pressed': 'false',
+                  'data-aw-kind': 'choice',
                   'data-speed-log10': String(preset.log10),
                   title: 'Set fly speed (or scroll / press [ and ]; hold Shift for 10x)',
                 },

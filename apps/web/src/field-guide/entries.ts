@@ -1,6 +1,7 @@
 // Pure naturalist & astrophysics field guide catalog, live contextual evaluator,
 // auto-discovery milestone checklist persistence, and Alt+Shift+3 hotkey guards.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { inheritEntry } from '@arcward/worldgen';
 import {
   hasOpenModalDialog,
   isCleanViewActive,
@@ -193,6 +194,14 @@ export interface FieldGuideSampleInput {
   readonly stormSeverity?: string;
 }
 
+const ONEILL_HABITAT_BIOME_PROFILE: FieldGuideBiomeProfile = {
+  id: 'oneill-habitat-v1',
+  name: "O'Neill Habitat · Option A",
+  geology: 'Continuous 360° curved valley floor bounded by hemispherical end-cap foothills.',
+  floraAndPhenomena: 'Axial rivers, terraced groves, Coriolis wind spirals & axial low-g soaring.',
+  elevationZones: 'Rim floor (1.0 g) · Ridges (0.5–0.8 g) · Zero-G central axis (h ≈ R)',
+};
+
 export const FIELD_GUIDE_BIOME_PROFILES: readonly FieldGuideBiomeProfile[] = Object.freeze([
   {
     id: 'ring-v1',
@@ -201,22 +210,8 @@ export const FIELD_GUIDE_BIOME_PROFILES: readonly FieldGuideBiomeProfile[] = Obj
     floraAndPhenomena: 'Temperate forests, river valleys, shadow-square archlight & thermals.',
     elevationZones: 'Sea (0 m) · Forests (15–380 m) · Alpine snowline (> 420 m)',
   },
-  {
-    id: 'oneill-habitat-v1',
-    name: "O'Neill Habitat · Option A",
-    geology: 'Continuous 360° curved valley floor bounded by hemispherical end-cap foothills.',
-    floraAndPhenomena:
-      'Axial rivers, terraced groves, Coriolis wind spirals & axial low-g soaring.',
-    elevationZones: 'Rim floor (1.0 g) · Ridges (0.5–0.8 g) · Zero-G central axis (h ≈ R)',
-  },
-  {
-    id: 'topopolis-v1',
-    name: 'Topopolis · Option A',
-    geology: 'Continuous 360° curved valley floor bounded by hemispherical end-cap foothills.',
-    floraAndPhenomena:
-      'Axial rivers, terraced groves, Coriolis wind spirals & axial low-g soaring.',
-    elevationZones: 'Rim floor (1.0 g) · Ridges (0.5–0.8 g) · Zero-G central axis (h ≈ R)',
-  },
+  ONEILL_HABITAT_BIOME_PROFILE,
+  inheritEntry(ONEILL_HABITAT_BIOME_PROFILE, { id: 'topopolis-v1', name: 'Topopolis · Option A' }),
   {
     id: 'oneill-banded-v1',
     name: "O'Neill Banded · Option B",

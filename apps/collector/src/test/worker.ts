@@ -37,6 +37,19 @@ export async function startTestWorker(
   writeFileSync(join(assets, 'app.js'), 'console.log("app");');
   writeFileSync(join(assets, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
   writeFileSync(join(assets, 'manifest.webmanifest'), '{"name":"Arcward"}');
+  const stubPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  for (const iconName of [
+    'apple-touch-icon.png',
+    'icon-192.png',
+    'icon-512.png',
+    'favicon-32.png',
+  ]) {
+    writeFileSync(join(assets, iconName), stubPng);
+  }
+  mkdirSync(join(assets, 'og'), { recursive: true });
+  const stubJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  writeFileSync(join(assets, 'og', 'home.jpg'), stubJpg);
+  writeFileSync(join(assets, 'og', 'world-island-three-banded.jpg'), stubJpg);
   writeFileSync(join(assets, 'sw.js'), 'self.addEventListener("install", () => {});');
   mkdirSync(join(assets, 'assets'), { recursive: true });
   writeFileSync(join(assets, 'assets', 'main-Ab12Cd34.js'), 'export const boot = 1;');

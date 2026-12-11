@@ -227,11 +227,22 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
     expect(loadWorldMarkings).toHaveBeenCalledOnce();
     expect(markingsCtrl.toggleKit).toHaveBeenCalledOnce();
     expect(ctrl.getActiveHint()).toBe(BARE_TOOL_HINTS['world-markings']);
+    // One tool at a time (decided 2026-12-11): opening Draw puts the Dig brush away.
+    expect(diggingCtrl.panelOpen).toBe(false);
+    await ctrl.launch('digging');
+    expect(diggingCtrl.panelOpen).toBe(true);
 
     await ctrl.launch('building');
     expect(loadBuilding).toHaveBeenCalledOnce();
     expect(buildingCtrl.setPanelOpen).toHaveBeenCalledWith(true);
     expect(ctrl.getActiveHint()).toBe(BARE_TOOL_HINTS.building);
+    // Tools are one at a time (#4828): opening Build put Dig away, and Dig puts Build away.
+    expect(diggingCtrl.setPanelOpen).toHaveBeenLastCalledWith(false);
+    expect(diggingCtrl.panelOpen).toBe(false);
+    await ctrl.launch('digging');
+    expect(diggingCtrl.panelOpen).toBe(true);
+    expect(buildingCtrl.panelOpen).toBe(false);
+    expect(ctrl.getActiveHint()).toBe(BARE_TOOL_HINTS.digging);
 
     expect(portsOpened).toEqual([
       '__arcwardDiggingRenderPort',

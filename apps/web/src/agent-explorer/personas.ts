@@ -11,6 +11,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import type { AgentLocalGrid } from '@arcward/sim';
+import { inheritEntry } from '@arcward/worldgen';
 import { formatWorldSignalsSummary } from './signals.ts';
 import type {
   AgentExplorerPersona,
@@ -90,6 +91,15 @@ export interface GeneratorCommentaryProfile {
   readonly highVistaCue: string;
 }
 
+const ONEILL_HABITAT_COMMENTARY: GeneratorCommentaryProfile = {
+  id: 'oneill-habitat-v1',
+  label: "O'Neill Habitat",
+  scenicCue: 'surveying terraced cylinder valleys and curved endcap slopes',
+  coastalCue: 'following axial canals and basin shorelines',
+  patrolCue: 'running continuous-cylinder interior rim patrol',
+  highVistaCue: 'ascending toward lower-gravity axial vistas',
+};
+
 const GENERATOR_COMMENTARY_PROFILES: Readonly<Record<string, GeneratorCommentaryProfile>> = {
   'ring-v1': {
     id: 'ring-v1',
@@ -99,22 +109,11 @@ const GENERATOR_COMMENTARY_PROFILES: Readonly<Record<string, GeneratorCommentary
     patrolCue: 'sweeping longitudinal rim corridors',
     highVistaCue: 'climbing above the curvature horizon for an arch vista',
   },
-  'oneill-habitat-v1': {
-    id: 'oneill-habitat-v1',
-    label: "O'Neill Habitat",
-    scenicCue: 'surveying terraced cylinder valleys and curved endcap slopes',
-    coastalCue: 'following axial canals and basin shorelines',
-    patrolCue: 'running continuous-cylinder interior rim patrol',
-    highVistaCue: 'ascending toward lower-gravity axial vistas',
-  },
-  'topopolis-v1': {
+  'oneill-habitat-v1': ONEILL_HABITAT_COMMENTARY,
+  'topopolis-v1': inheritEntry(ONEILL_HABITAT_COMMENTARY, {
     id: 'topopolis-v1',
     label: 'Topopolis',
-    scenicCue: 'surveying terraced cylinder valleys and curved endcap slopes',
-    coastalCue: 'following axial canals and basin shorelines',
-    patrolCue: 'running continuous-cylinder interior rim patrol',
-    highVistaCue: 'ascending toward lower-gravity axial vistas',
-  },
+  }),
   'oneill-banded-v1': {
     id: 'oneill-banded-v1',
     label: "O'Neill Island Three",

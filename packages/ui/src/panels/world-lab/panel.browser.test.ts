@@ -376,7 +376,7 @@ describe('world-lab panel', () => {
     await vi.waitFor(
       () => {
         expect(copyText).toHaveBeenCalledTimes(1);
-        expect(copyStatusEl.textContent).toContain('Copied Fist-of-God Spire link.');
+        expect(copyStatusEl.textContent).toContain('Copied Impact Spire link.');
       },
       { timeout: 3000 },
     );

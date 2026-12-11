@@ -1,0 +1,241 @@
+// The troubleshooting panel for "the browser would not give us a graphics card" (issue #4834).
+// A calm, centred card over the page instead of the red "The renderer stopped" banner. Plain
+// DOM, no innerHTML. It is not hidden by Clean View: without it the page is a black screen.
+// Shown as a manual popover, so it needs no z-index (tools/check hud-z-ladder).
+import {
+  GPU_HELP_PAGE,
+  type GpuHelpPlatform,
+  gpuHelpDetails,
+  gpuHelpText,
+  type RenderFatalCategory,
+  WEBGPU_SAMPLE_URL,
+} from './text.ts';
+
+export const GPU_HELP_ID = 'aw-gpu-help';
+export const GPU_HELP_STYLE_ID = 'aw-gpu-help-style';
+/** The phone screen from `mobile/quality/unsupported.ts`; when it is up we stay out of the way. */
+const PHONE_UNSUPPORTED_ID = 'quality-unsupported';
+
+export const GPU_HELP_CSS = `
+#${GPU_HELP_ID} {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  right: auto;
+  bottom: auto;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+  width: min(560px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 20px 22px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(16, 20, 28, 0.97);
+  color: #f2f4f8;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+}
+#${GPU_HELP_ID} h2 { margin: 0 0 8px; font-size: 1.25rem; line-height: 1.3; font-weight: 650; }
+#${GPU_HELP_ID} p { margin: 0 0 10px; color: #d5dbe6; }
+#${GPU_HELP_ID} ol { margin: 0 0 12px; padding-left: 1.4em; }
+#${GPU_HELP_ID} li { margin: 0 0 6px; }
+#${GPU_HELP_ID} pre {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #0a0d13;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e6ecf5;
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+#${GPU_HELP_ID} .aw-gh-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+#${GPU_HELP_ID} button,
+#${GPU_HELP_ID} a.aw-gh-btn {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 9px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f2f4f8;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+#${GPU_HELP_ID} a.aw-gh-btn[data-primary] {
+  background: #ffc872;
+  border-color: #ffc872;
+  color: #1a1408;
+}
+#${GPU_HELP_ID} button:hover,
+#${GPU_HELP_ID} a.aw-gh-btn:hover { filter: brightness(1.12); }
+#${GPU_HELP_ID} a { color: #9fd0ff; }
+#${GPU_HELP_ID} :focus-visible { outline: 2px solid #ffc872; outline-offset: 2px; }
+#${GPU_HELP_ID} .aw-gh-detail { font-size: 0.87em; color: #aab3c2; margin: 12px 0 0; overflow-wrap: anywhere; }
+@media (forced-colors: active) {
+  #${GPU_HELP_ID} {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  #${GPU_HELP_ID} p, #${GPU_HELP_ID} .aw-gh-detail, #${GPU_HELP_ID} pre { color: CanvasText; }
+  #${GPU_HELP_ID} button, #${GPU_HELP_ID} a.aw-gh-btn {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  #${GPU_HELP_ID} :focus-visible { outline-color: Highlight; }
+}
+`;
+
+export interface GpuHelpPanelOptions {
+  /** The render worker's own words, shown small at the bottom and copied with the details. */
+  readonly reason: string;
+  readonly category: RenderFatalCategory;
+  readonly platform: GpuHelpPlatform;
+  readonly userAgent: string;
+  /** Reloads the page ("Try again"). */
+  readonly onRetry?: () => void;
+  /** Writes text to the clipboard; resolves true when it worked. */
+  readonly copy?: (text: string) => Promise<boolean>;
+}
+
+export interface GpuHelpPanel {
+  readonly element: HTMLElement;
+  remove(): void;
+}
+
+async function defaultCopy(text: string): Promise<boolean> {
+  try {
+    await globalThis.navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Shows the panel (replacing an earlier one). Returns null when there is no document, or when
+ * the phone "cannot run Arcward" screen is already up.
+ */
+export function showGpuHelpPanel(doc: Document, opts: GpuHelpPanelOptions): GpuHelpPanel | null {
+  if (!doc || typeof doc.createElement !== 'function' || !doc.body) return null;
+  if (doc.getElementById(PHONE_UNSUPPORTED_ID)) return null;
+  doc.getElementById(GPU_HELP_ID)?.remove();
+  if (!doc.getElementById(GPU_HELP_STYLE_ID)) {
+    const style = doc.createElement('style');
+    style.id = GPU_HELP_STYLE_ID;
+    style.textContent = GPU_HELP_CSS;
+    (doc.head ?? doc.body).append(style);
+  }
+  const text = gpuHelpText(opts.category, opts.platform);
+  const copy = opts.copy ?? defaultCopy;
+
+  const root = doc.createElement('section');
+  root.id = GPU_HELP_ID;
+  root.setAttribute('role', 'alertdialog');
+  root.setAttribute('aria-labelledby', `${GPU_HELP_ID}-title`);
+  root.setAttribute('aria-describedby', `${GPU_HELP_ID}-body`);
+  root.dataset.category = opts.category;
+  root.dataset.platform = opts.platform;
+  root.tabIndex = -1;
+
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, content?: string) => {
+    const node = doc.createElement(tag);
+    if (content !== undefined) node.textContent = content;
+    return node;
+  };
+  const copyButton = (label: string, value: string, action: string): HTMLButtonElement => {
+    const b = el('button', label);
+    b.type = 'button';
+    b.dataset.action = action;
+    b.addEventListener('click', () => {
+      void copy(value).then((ok) => {
+        b.textContent = ok ? 'Copied' : 'Could not copy. Select the text instead.';
+      });
+    });
+    return b;
+  };
+
+  const title = el('h2', text.title);
+  title.id = `${GPU_HELP_ID}-title`;
+  const body = el('p', text.body);
+  body.id = `${GPU_HELP_ID}-body`;
+  const lead = el('p', 'Things to try, in order:');
+  const steps = el('ol');
+  for (const s of text.steps) steps.append(el('li', s));
+  root.append(title, body, lead, steps);
+
+  if (text.platformNote) root.append(el('p', text.platformNote));
+  if (text.command) {
+    const pre = el('pre', text.command);
+    pre.tabIndex = 0;
+    pre.setAttribute('aria-label', 'Command to start Chrome on the Intel graphics chip');
+    const row = el('div');
+    row.className = 'aw-gh-row';
+    row.style.margin = '0 0 12px';
+    row.append(copyButton('Copy command', text.command, 'copy-command'));
+    root.append(pre, row);
+  }
+
+  const row = el('div');
+  row.className = 'aw-gh-row';
+  const guide = el('a', 'Open the full guide');
+  guide.className = 'aw-gh-btn';
+  guide.dataset.primary = '';
+  guide.href = GPU_HELP_PAGE;
+  guide.target = '_blank';
+  guide.rel = 'noopener';
+  const sample = el('a', 'WebGPU test triangle');
+  sample.className = 'aw-gh-btn';
+  sample.href = WEBGPU_SAMPLE_URL;
+  sample.target = '_blank';
+  sample.rel = 'noopener noreferrer';
+  const retry = el('button', 'Try again');
+  retry.type = 'button';
+  retry.dataset.action = 'retry';
+  retry.addEventListener('click', () => {
+    if (opts.onRetry) opts.onRetry();
+    else globalThis.location?.reload();
+  });
+  row.append(
+    guide,
+    sample,
+    retry,
+    copyButton(
+      'Copy details',
+      gpuHelpDetails(opts.reason, opts.category, opts.userAgent),
+      'copy-details',
+    ),
+  );
+  const detail = el('p', `What the browser said: ${opts.reason}`);
+  detail.className = 'aw-gh-detail';
+  root.append(row, detail);
+
+  // A manual popover: the browser's top layer puts it above the whole HUD without a z-index,
+  // and it does not trap focus or close on a click outside.
+  root.setAttribute('popover', 'manual');
+  doc.body.append(root);
+  try {
+    root.showPopover();
+  } catch {
+    // No popover support: it still shows as a fixed card, under any open HUD drawer.
+    root.removeAttribute('popover');
+  }
+  return {
+    element: root,
+    remove() {
+      root.remove();
+    },
+  };
+}

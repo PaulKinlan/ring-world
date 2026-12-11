@@ -72,6 +72,111 @@ export function securityHeaders(opts: HeaderOptions): [string, string][] {
 
 const STATIC_EXACT_PATHS = new Set(['/icon.svg', '/manifest.webmanifest', '/sw.js']);
 
+const PUBLIC_PNG_ICON_PATHS = new Set([
+  '/apple-touch-icon.png',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/favicon-32.png',
+]);
+
+/**
+ * True when `pathname` is a public social-preview image or PNG app icon that crawlers and
+ * cross-origin unfurlers fetch without credentials: `/_/og/card.png`, `/og/*`, or PNG icons.
+ */
+export function isPublicSocialAssetPath(pathname: string): boolean {
+  if (typeof pathname !== 'string') return false;
+  if (pathname === OG_CARD_ENDPOINT || PUBLIC_PNG_ICON_PATHS.has(pathname)) return true;
+  return pathname.startsWith('/og/') && !pathname.includes('..') && !pathname.includes('\\');
+}
+
+// Immutable hashed `/assets/<prefix>-<hash>.(js|wasm)` patterns for RFC 9842 Compression
+// Dictionary Transport (`Use-As-Dictionary`). Checked strictly against top-level `/assets/*`
+// filenames (no nested slashes, no `..`, bounded prefix length) so URLPattern `match` strings
+// stay safe and valid RFC 9651 structured-field strings.
+const HASHED_HEX_ASSET_RE = /^\/assets\/([A-Za-z0-9][A-Za-z0-9._-]*)-([0-9a-f]{9,64})\.(js|wasm)$/;
+const HASHED_VITE_ASSET_RE =
+  /^\/assets\/([A-Za-z0-9][A-Za-z0-9._-]*)-([A-Za-z0-9_-]{8})\.(js|wasm)$/;
+const WORKLET_PREFIX_RE = /(?:^|[-_.])worklet(?:$|[-_.])/i;
+const MAX_DICTIONARY_PREFIX_LEN = 128;
+
+interface ParsedDictionaryAsset {
+  readonly prefix: string;
+  readonly ext: 'js' | 'wasm';
+}
+
+function parseHashedDictionaryAsset(pathname: string): ParsedDictionaryAsset | null {
+  if (typeof pathname !== 'string' || !pathname.startsWith('/assets/')) return null;
+  const match = HASHED_HEX_ASSET_RE.exec(pathname) ?? HASHED_VITE_ASSET_RE.exec(pathname);
+  if (!match) return null;
+  const prefix = match[1] as string;
+  const hash = match[2] as string;
+  const ext = match[3] as 'js' | 'wasm';
+  if (
+    prefix.length === 0 ||
+    prefix.length > MAX_DICTIONARY_PREFIX_LEN ||
+    prefix.includes('..') ||
+    prefix.endsWith('-') ||
+    prefix.endsWith('.') ||
+    !/[A-Za-z0-9]/.test(hash)
+  ) {
+    return null;
+  }
+  return { prefix, ext };
+}
+
+function formatCompressionDictionaryHeader(parsed: ParsedDictionaryAsset): string {
+  const pattern = `/assets/${parsed.prefix}-*.${parsed.ext}`;
+  if (parsed.ext === 'wasm') {
+    return `match="${pattern}"`;
+  }
+  const dests = WORKLET_PREFIX_RE.test(parsed.prefix)
+    ? '("script" "worker" "audioworklet")'
+    : '("script" "worker")';
+  return `match="${pattern}", match-dest=${dests}`;
+}
+
+/**
+ * Computes an RFC 9842 / Chrome 130+ `Use-As-Dictionary` header value for immutable hashed
+ * top-level `/assets/<prefix>-<hash>.(js|wasm)` chunks, or `null` for all other paths.
+ *
+ * - `.js` chunks emit `match="/assets/<prefix>-*.js", match-dest=("script" "worker")`
+ *   (plus `"audioworklet"` for AudioWorklet chunks) so browsers only offer JS dictionaries
+ *   for script/worker/worklet destinations.
+ * - `.wasm` chunks emit `match="/assets/<prefix>-*.wasm"` without `match-dest` because
+ *   `fetch()` / `WebAssembly.instantiateStreaming()` uses the empty Fetch destination `""`,
+ *   which RFC 9842 §2.1.2 matches when `match-dest` is omitted.
+ */
+export function compressionDictionaryHeader(pathname: string): string | null {
+  const parsed = parseHashedDictionaryAsset(pathname);
+  return parsed ? formatCompressionDictionaryHeader(parsed) : null;
+}
+
+function contentTypeMatchesDictionaryExt(
+  contentType: string,
+  ext: 'js' | 'wasm',
+  status: number,
+): boolean {
+  const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (status === 304 && mediaType === '') return true;
+  if (ext === 'js') {
+    return (
+      mediaType === 'application/javascript' ||
+      mediaType === 'text/javascript' ||
+      mediaType === 'application/x-javascript'
+    );
+  }
+  return mediaType === 'application/wasm';
+}
+
+function hasDisallowedDictionaryCacheControl(cacheControl: string | null): boolean {
+  if (!cacheControl) return false;
+  for (const part of cacheControl.split(',')) {
+    const token = part.split('=', 1)[0]?.trim().toLowerCase();
+    if (token === 'no-store' || token === 'private') return true;
+  }
+  return false;
+}
+
 /**
  * True when `pathname` is a cookie-independent static subresource or worker script
  * (`/assets/*`, `/assets/models/*`, `/assets/surfaces/*`, `/icon.svg`, `/manifest.webmanifest`,
@@ -106,18 +211,21 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
   // Never re-wrap WebSocket 101 Switching Protocols responses.
   if (response.status === 101) return response;
   const url = new URL(request.url);
-  if (url.pathname === OG_CARD_ENDPOINT) {
-    // Public, cookie-independent Open Graph image: allow cross-origin embedding and omit Vary: Cookie, Sec-GPC.
+  const ct = (response.headers.get('Content-Type') ?? '').toLowerCase();
+  const isHtml = ct.startsWith('text/html');
+  const isOkOrNotModified = response.ok || response.status === 304;
+  if (isPublicSocialAssetPath(url.pathname) && isOkOrNotModified && !isHtml) {
+    // Public, cookie-independent social card / PNG icon: allow cross-origin unfurling and omit Vary: Cookie, Sec-GPC.
     const out = new Response(response.body, response);
     out.headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
     out.headers.set('X-Content-Type-Options', 'nosniff');
+    if (url.pathname !== OG_CARD_ENDPOINT && !out.headers.has('Cache-Control')) {
+      out.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    }
     return out;
   }
   const mode: Env['ISOLATION_MODE'] =
     env.ISOLATION_MODE === 'report-only' ? 'report-only' : 'enforce';
-  const ct = (response.headers.get('Content-Type') ?? '').toLowerCase();
-  const isHtml = ct.startsWith('text/html');
-  const isOkOrNotModified = response.ok || response.status === 304;
 
   // Successful static subresources & worker scripts stay cookie-independent so Cloudflare CDN
   // and browsers never fragment or bypass cache on Cookie / Sec-GPC.
@@ -125,6 +233,16 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
     const out = new Response(response.body, response);
     for (const [name, value] of staticAssetHeaders(mode)) {
       out.headers.set(name, value);
+    }
+    if (
+      (response.status === 200 || response.status === 304) &&
+      !out.headers.has('Use-As-Dictionary') &&
+      !hasDisallowedDictionaryCacheControl(out.headers.get('Cache-Control'))
+    ) {
+      const parsed = parseHashedDictionaryAsset(url.pathname);
+      if (parsed && contentTypeMatchesDictionaryExt(ct, parsed.ext, response.status)) {
+        out.headers.set('Use-As-Dictionary', formatCompressionDictionaryHeader(parsed));
+      }
     }
     return out;
   }

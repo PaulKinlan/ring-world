@@ -5,6 +5,19 @@ import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
+import {
+  type BuildAim,
+  type BuildAimView,
+  buildAdjustLabel,
+  buildAimLabel,
+  buildMoveLabel,
+  buildPartLabel,
+  partIndexAtAim,
+  resolveBuildAim,
+  showsBuildPreview,
+} from './aim.ts';
 import { type BuildingAudioCreator, createBuildingAudioBridge } from './audio.ts';
 import {
   BUILDING_BIOME_HINTS,
@@ -56,10 +69,20 @@ export {
 
 /** Concise inline 1-line "How to build" onboarding hint rendered inside `.aw-panel.aw-p-building`. */
 export const BUILDING_HOWTO_HINT =
-  'Click Place or press B to place · R rotate · [ / ] pieces · Ctrl+Z undo · Esc exit';
+  'Click Place or press B to place · R rotate · [ / ] pieces · aim at a part: E pick up, Del remove · Ctrl+Z undo · Esc exit';
 
 /** Keyboard actions accepted while the Builder Kit panel is open. */
-export type BuildingPanelKeyAction = 'place' | 'rotate' | 'prev-part' | 'next-part' | 'undo' | null;
+export type BuildingPanelKeyAction =
+  | 'place'
+  | 'rotate'
+  | 'prev-part'
+  | 'next-part'
+  | 'undo'
+  /** E: pick up the placed part being aimed at (#4833). */
+  | 'pick-up'
+  /** Delete: remove the placed part being aimed at (#4833). */
+  | 'remove'
+  | null;
 
 /** Style element id for the in-panel Building onboarding, biome palette & Option B anchor strip. */
 export const BUILDING_V3_STYLE_ID = 'aw-building-v3-styles';
@@ -270,7 +293,90 @@ button.aw-bld-v4-undo:focus-visible {
     outline-offset: 2px;
   }
 }
+.aw-bld-reticle {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 9;
+  pointer-events: none;
+  user-select: none;
+  width: 0;
+  height: 0;
+}
+.aw-bld-reticle[hidden] { display: none; }
+html.aw-clean .aw-bld-reticle,
+body.aw-clean .aw-bld-reticle,
+body:has(.aw-ui.aw-clean) .aw-bld-reticle { display: none; }
+.aw-bld-reticle-mark {
+  position: absolute;
+  left: -15px;
+  top: -15px;
+  width: 30px;
+  height: 30px;
+  box-sizing: border-box;
+  border: 3px solid #6ee7a0;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px rgba(10, 15, 24, 0.8);
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  font: 700 20px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  text-shadow: 0 0 3px #000;
+  transition: transform 140ms ease;
+}
+.aw-bld-reticle[data-state="blocked"] .aw-bld-reticle-mark {
+  border-color: #f87171;
+  border-style: dashed;
+  border-radius: 999px;
+}
+.aw-bld-reticle[data-flash="placed"] .aw-bld-reticle-mark {
+  transform: scale(1.45);
+  border-color: #ffffff;
+}
+.aw-bld-reticle-label {
+  position: absolute;
+  left: 0;
+  bottom: 26px;
+  transform: translateX(-50%);
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(12, 18, 28, 0.88);
+  border: 1px solid rgba(110, 231, 160, 0.5);
+  color: #f0f6fc;
+  font: 600 13px/1.3 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  white-space: nowrap;
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.aw-bld-reticle[data-state="blocked"] .aw-bld-reticle-label {
+  border-color: rgba(248, 113, 113, 0.7);
+  color: #fee2e2;
+}
+.aw-bld-reticle[data-flash="placed"] .aw-bld-reticle-label {
+  background: #14532d;
+  border-color: #bbf7d0;
+  color: #ffffff;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-bld-reticle-mark { transition: none; }
+  .aw-bld-reticle[data-flash="placed"] .aw-bld-reticle-mark { transform: none; }
+}
+@media (forced-colors: active) {
+  .aw-bld-reticle-mark { border-color: CanvasText; color: CanvasText; forced-color-adjust: auto; }
+  .aw-bld-reticle-label {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+    forced-color-adjust: auto;
+  }
+}
 `;
+
+/** How long "Wall placed · Ctrl+Z to undo" stays by the reticle, ms. */
+export const BUILD_PLACED_FLASH_MS = 2600;
+export const BUILD_RETICLE_CLASS = 'aw-bld-reticle';
 
 const buildingV3StyleRefCount = new WeakMap<Document, number>();
 
@@ -323,6 +429,22 @@ export interface BuildingBridgeController {
   getBiomeHint(): BuildingBiomeMaterialHint;
   getStripInfo(): BuildingOptionBStripInfo;
   placePartAt(kind: BuildingPartKind, rawPos: RingPos, yawDeg?: number): boolean;
+  /** Places the selected part where the player is aiming (#4832). False when it is blocked. */
+  placeAtAim(): boolean;
+  /** Where the selected part would go right now, and whether it can. */
+  getAim(): BuildAim;
+  /** The placed part being aimed at (#4833), or null. Nothing is aimed at while one is held. */
+  getAimedPart(): { readonly kind: BuildingPartKind; readonly yawDeg: number } | null;
+  /** The part picked up and not yet put down, or null. */
+  getHeldPart(): { readonly kind: BuildingPartKind; readonly yawDeg: number } | null;
+  /** Picks up the aimed part: it becomes the preview until placed again or put back. */
+  pickUpAimed(): boolean;
+  /** Puts a held part back where it was. */
+  cancelMove(): boolean;
+  /** Turns the aimed part a quarter turn where it stands. */
+  rotateAimed(): boolean;
+  /** Removes the aimed part. */
+  removeAimed(): boolean;
   undoLastPart(): boolean;
   applyBiomePreset(): BuildingPartKind;
   packNow(): BuildingPartInstanceBuffer;
@@ -441,6 +563,8 @@ export function resolveBuildingPanelKeyAction(
   if (e.code === 'BracketLeft') return 'prev-part';
   if (e.code === 'BracketRight') return 'next-part';
   if (e.code === 'Backspace') return 'undo';
+  if (e.code === 'KeyE') return 'pick-up';
+  if (e.code === 'Delete') return 'remove';
   return null;
 }
 
@@ -662,6 +786,24 @@ export function attachBuildingBridge(
   let hintCopyEl: HTMLSpanElement | null = null;
   let hintPresetBtn: HTMLButtonElement | null = null;
   let hintUndoBtn: HTMLButtonElement | null = null;
+  // Aim-based placement (#4832): the target, the reticle that explains it, and the preview part.
+  let lastAim: BuildAim = { state: 'unknown', pos: null, distM: null, ahead: false };
+  // Moving a placed part (#4833). `held` is out of `parts` until it is put down or put back.
+  let held: {
+    rec: BuildingPartRecord;
+    index: number;
+    prevSelected: BuildingPartKind;
+    prevYawDeg: number;
+  } | null = null;
+  /** The last completed move, so undo takes the part back instead of deleting it. */
+  let lastMove: { newId: number; rec: BuildingPartRecord; index: number } | null = null;
+  let lastAimKey = '';
+  let reticleEl: HTMLDivElement | null = null;
+  let reticleMarkEl: HTMLDivElement | null = null;
+  let reticleLabelEl: HTMLDivElement | null = null;
+  let aimRaf: SharedRafHandle | null = null;
+  let flashTimer: ReturnType<typeof setTimeout> | null = null;
+  let flashText = '';
 
   const onPresetClick = (): void => {
     if (stopped) return;
@@ -828,6 +970,274 @@ export function attachBuildingBridge(
     return buffer;
   }
 
+  function readAimView(): BuildAimView | null {
+    let view:
+      | ReturnType<NonNullable<typeof app.readCurrentView>>
+      | ReturnType<NonNullable<typeof app.readLiveView>>
+      | null
+      | undefined;
+    try {
+      view = app.readCurrentView?.() ?? app.readLiveView?.();
+    } catch {
+      view = null;
+    }
+    const yaw = view?.look?.[0];
+    const pitch = view?.look?.[1];
+    if (!view || !isFinitePos(view.pos) || typeof yaw !== 'number' || typeof pitch !== 'number') {
+      return null;
+    }
+    return { pos: view.pos, yaw, pitch };
+  }
+
+  function computeAim(): BuildAim {
+    const spec = currentSpec;
+    let ctx: ReturnType<typeof sharedMainRingContext> | null = null;
+    if (spec) {
+      try {
+        ctx = sharedMainRingContext(spec);
+      } catch {
+        ctx = null;
+      }
+    }
+    return resolveBuildAim({
+      ctx,
+      spec,
+      view: readAimView(),
+      parts,
+      kind: selectedPart,
+      yawRad: yawDeg * DEG_TO_RAD,
+      maxParts: BUILDING_MAX_PARTS,
+      snap: (pos) => (spec ? snapBuildingPos(pos, spec, snapEnabled) : pos),
+    });
+  }
+
+  /**
+   * What the renderer draws: the placed parts, plus one preview part at the aim target while
+   * Build is open and the target is free. The preview is never stored or counted.
+   */
+  function buildRenderSnapshot(): BuildingStateSnapshot {
+    const state = buildState();
+    const n = Math.min(BUILDING_MAX_PARTS, parts.length);
+    if (!panelOpen || !showsBuildPreview(lastAim) || n >= BUILDING_MAX_PARTS) return state;
+    const kindId = BUILDING_PART_KIND_ID[selectedPart];
+    buffer.ts0[n] = lastAim.pos.ts0;
+    buffer.s[n] = lastAim.pos.s;
+    buffer.u[n] = lastAim.pos.u;
+    buffer.h[n] = lastAim.pos.h;
+    buffer.yawRad[n] = yawDeg * DEG_TO_RAD;
+    buffer.partKindId[n] = kindId;
+    buffer.scaleX[n] = 1;
+    buffer.scaleY[n] = 1;
+    buffer.scaleZ[n] = 1;
+    buffer.enclosed[n] = 0;
+    buffer.patina[n] = 0;
+    buffer.seed[n] = 1;
+    return { ...state, count: n + 1, parts: { ...buffer, count: n + 1 } };
+  }
+
+  function sendRender(): void {
+    if (!renderSender) return;
+    renderSender.send(currentSpec ? buildRenderSnapshot() : null, isReducedMotionPreferred(win));
+  }
+
+  function ensureReticle(): void {
+    if (reticleEl || !doc || typeof doc.createElement !== 'function' || !doc.body) return;
+    const root = doc.createElement('div');
+    root.className = BUILD_RETICLE_CLASS;
+    root.hidden = true;
+    const mark = doc.createElement('div');
+    mark.className = 'aw-bld-reticle-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    const label = doc.createElement('div');
+    label.className = 'aw-bld-reticle-label';
+    label.setAttribute('role', 'status');
+    label.setAttribute('aria-live', 'polite');
+    root.append(label, mark);
+    doc.body.append(root);
+    reticleEl = root;
+    reticleMarkEl = mark;
+    reticleLabelEl = label;
+  }
+
+  function syncReticle(): void {
+    if (!reticleEl || !reticleMarkEl || !reticleLabelEl) return;
+    const show = panelOpen && !stopped;
+    if (reticleEl.hidden !== !show) reticleEl.hidden = !show;
+    if (!show) return;
+    const aimedIdx = aimedIndex(lastAim);
+    const aimedKind = aimedIdx >= 0 ? parts[aimedIdx]?.kind : undefined;
+    // Aiming at a placed part is not an error, even when the same part cannot go there again.
+    const blocked = lastAim.state !== 'ok' && lastAim.state !== 'unknown' && !aimedKind;
+    const state = blocked && !flashText ? 'blocked' : 'ok';
+    if (reticleEl.dataset.state !== state) reticleEl.dataset.state = state;
+    const flash = flashText ? 'placed' : '';
+    if ((reticleEl.dataset.flash ?? '') !== flash) reticleEl.dataset.flash = flash;
+    // The mark's shape changes with the state as well as its colour: a square frame when the
+    // part can go here, a dashed circle with a cross when it cannot.
+    const glyph = flashText ? '✓' : blocked ? '×' : '';
+    if (reticleMarkEl.textContent !== glyph) reticleMarkEl.textContent = glyph;
+    const text =
+      flashText ||
+      (held
+        ? buildMoveLabel(held.rec.kind, lastAim.state === 'ok' || lastAim.state === 'unknown')
+        : aimedKind
+          ? buildAdjustLabel(aimedKind)
+          : buildAimLabel(lastAim, selectedPart));
+    if (reticleLabelEl.textContent !== text) reticleLabelEl.textContent = text;
+  }
+
+  /** Recomputes the aim; re-sends the preview only when the target or the part changed. */
+  function refreshAim(force = false): void {
+    if (stopped) return;
+    lastAim = panelOpen ? computeAim() : { state: 'unknown', pos: null, distM: null, ahead: false };
+    const p = lastAim.pos;
+    const key = panelOpen
+      ? `${lastAim.state}|${p ? `${p.ts0}:${p.s}:${p.u}:${p.h}` : '-'}|${selectedPart}|${yawDeg}`
+      : 'closed';
+    const changed = key !== lastAimKey;
+    lastAimKey = key;
+    if (changed || force) sendRender();
+    syncReticle();
+  }
+
+  function flashPlaced(text: string): void {
+    flashText = text;
+    if (flashTimer !== null) clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flashTimer = null;
+      flashText = '';
+      syncReticle();
+    }, BUILD_PLACED_FLASH_MS);
+    syncReticle();
+  }
+
+  /**
+   * Place and B both come here: the part goes where the reticle is, or not at all with the
+   * reason shown. When the aim cannot be worked out (no view direction, no terrain), it falls
+   * back to the player's own position, as before #4832.
+   */
+  function placeAtAim(): boolean {
+    if (stopped) return false;
+    const aim = computeAim();
+    lastAim = aim;
+    if (aim.state === 'unknown') {
+      const { pos } = readLivePosAndYaw();
+      const placed = pos ? placePartAt(selectedPart, pos, yawDeg) : false;
+      if (placed) finishMove();
+      return placed;
+    }
+    if (aim.state !== 'ok' || !aim.pos) {
+      statusMessage = buildAimLabel(aim, selectedPart);
+      safeObsEvent('building.part.blocked', { kind: selectedPart, reason: aim.state });
+      recomputeAndPublish(false);
+      syncReticle();
+      return false;
+    }
+    const kind = selectedPart;
+    const moving = held !== null;
+    const ok = placePartAt(kind, aim.pos, yawDeg);
+    if (ok) {
+      finishMove();
+      const name = buildPartLabel(kind);
+      flashPlaced(
+        `${name.charAt(0).toUpperCase()}${name.slice(1)} ${moving ? 'moved' : 'placed'} · Ctrl+Z to undo`,
+      );
+    }
+    refreshAim(true);
+    return ok;
+  }
+
+  /** The placed part in the aimed cell; none while Build is closed or a part is held. */
+  function aimedIndex(aim: BuildAim): number {
+    if (!panelOpen || held || !currentSpec) return -1;
+    return partIndexAtAim(parts, aim.pos, currentSpec.circumferenceM);
+  }
+
+  function freshAimedIndex(): number {
+    if (stopped || !panelOpen || held) return -1;
+    lastAim = computeAim();
+    return aimedIndex(lastAim);
+  }
+
+  function partSummary(rec: BuildingPartRecord): { kind: BuildingPartKind; yawDeg: number } {
+    return { kind: rec.kind, yawDeg: normalizeBuildingYawDeg(Math.round(rec.yawRad / DEG_TO_RAD)) };
+  }
+
+  function saveParts(): void {
+    try {
+      store.save({ version: 1, ringKey: currentKey, parts });
+    } catch {
+      // Continue live state even if storage quota is exceeded.
+    }
+  }
+
+  /** Called after the held part has been placed again: remember the move for undo. */
+  function finishMove(): void {
+    if (!held) return;
+    const placed = parts.at(-1);
+    lastMove = placed ? { newId: placed.id, rec: held.rec, index: held.index } : null;
+    selectedPart = held.prevSelected;
+    yawDeg = held.prevYawDeg;
+    held = null;
+    safeObsEvent('building.part.moved', { kind: placed?.kind, count: parts.length });
+    recomputeAndPublish(false);
+  }
+
+  function pickUpAimed(): boolean {
+    const idx = freshAimedIndex();
+    if (idx < 0) return false;
+    const [rec] = parts.splice(idx, 1);
+    if (!rec) return false;
+    held = { rec, index: idx, prevSelected: selectedPart, prevYawDeg: yawDeg };
+    lastMove = null;
+    const summary = partSummary(rec);
+    selectedPart = summary.kind;
+    yawDeg = summary.yawDeg;
+    statusMessage = `Moving ${buildPartLabel(rec.kind)}`;
+    saveParts();
+    safeObsEvent('building.part.picked-up', { kind: rec.kind, count: parts.length });
+    recomputeAndPublish(true);
+    refreshAim(true);
+    return true;
+  }
+
+  function cancelMove(): boolean {
+    if (!held) return false;
+    const { rec, index, prevSelected, prevYawDeg } = held;
+    held = null;
+    parts.splice(Math.min(index, parts.length), 0, rec);
+    selectedPart = prevSelected;
+    yawDeg = prevYawDeg;
+    statusMessage = `Put the ${buildPartLabel(rec.kind)} back`;
+    saveParts();
+    recomputeAndPublish(true);
+    if (!stopped) refreshAim(true);
+    return true;
+  }
+
+  function rotateAimed(): boolean {
+    const idx = freshAimedIndex();
+    const rec = idx >= 0 ? parts[idx] : undefined;
+    if (!rec) return false;
+    const nextDeg = normalizeBuildingYawDeg(partSummary(rec).yawDeg + 90);
+    parts[idx] = { ...rec, yawRad: nextDeg * DEG_TO_RAD };
+    lastMove = null;
+    statusMessage = `Turned ${buildPartLabel(rec.kind)} to ${nextDeg}°`;
+    saveParts();
+    safeObsEvent('building.part.rotated', { kind: rec.kind, yawDeg: nextDeg });
+    recomputeAndPublish(true);
+    refreshAim(true);
+    return true;
+  }
+
+  function removeAimed(): boolean {
+    const idx = freshAimedIndex();
+    if (idx < 0) return false;
+    const ok = removeIndex(idx);
+    if (ok) refreshAim(true);
+    return ok;
+  }
+
   function buildState(): BuildingStateSnapshot {
     return {
       active: Boolean(currentSpec),
@@ -851,6 +1261,7 @@ export function attachBuildingBridge(
       rawValidation.valid && candidatePos
         ? validateBuildingPlacement(currentSpec, candidatePos, parts.length, BUILDING_MAX_PARTS)
         : rawValidation;
+    const aimKnown = panelOpen && lastAim.state !== 'unknown';
     return {
       active: Boolean(currentSpec),
       visible: panelOpen,
@@ -859,8 +1270,11 @@ export function attachBuildingBridge(
       snapEnabled,
       count: parts.length,
       maxParts: BUILDING_MAX_PARTS,
-      validPlacement: validation.valid,
-      placementReason: validation.reason,
+      validPlacement: aimKnown ? lastAim.state === 'ok' : validation.valid,
+      placementReason:
+        aimKnown && lastAim.state !== 'ok'
+          ? buildAimLabel(lastAim, selectedPart)
+          : validation.reason,
       enclosedShelter: {
         sheltered: shelter.sheltered,
         wallCount: shelter.wallCount,
@@ -927,7 +1341,7 @@ export function attachBuildingBridge(
       } catch {
         // Ignore isolated render listener errors.
       }
-      renderSender?.send(renderSnapshot, isReducedMotionPreferred(win));
+      sendRender();
       if (doc && renderSnapshot) {
         emitEvent(doc, BUILDING_RENDER_EVENT, renderSnapshot);
       }
@@ -997,6 +1411,7 @@ export function attachBuildingBridge(
     ) {
       return false;
     }
+    lastMove = null;
     const snapped = snapBuildingPos(rawPos, currentSpec, snapEnabled);
     if (isBuildingPosOnOptionBWindow(currentSpec, snapped)) {
       statusMessage = "Cannot build on O'Neill glass window strip — step onto a solid Land Strip.";
@@ -1021,7 +1436,7 @@ export function attachBuildingBridge(
       createdTick: 0,
     };
     parts.push(rec);
-    statusMessage = `Placed ${kind}`;
+    statusMessage = `Placed ${buildPartLabel(kind)}`;
     try {
       store.save({ version: 1, ringKey: currentKey, parts });
     } catch {
@@ -1067,7 +1482,12 @@ export function attachBuildingBridge(
     if (bestIdx < 0) {
       bestIdx = parts.length - 1;
     }
-    const [removed] = parts.splice(bestIdx, 1);
+    return removeIndex(bestIdx);
+  }
+
+  function removeIndex(index: number): boolean {
+    lastMove = null;
+    const [removed] = parts.splice(index, 1);
     if (!removed) return false;
     statusMessage = `Removed ${removed.kind}`;
     try {
@@ -1078,6 +1498,7 @@ export function attachBuildingBridge(
     safeObsEvent('building.part.removed', { kind: removed.kind, count: parts.length });
     recomputeAndPublish(true);
     const { pos, yawRad } = readLivePosAndYaw();
+    if (!currentSpec) return true;
     try {
       audioBridge.onRemove(removed.kind, removed.pos, shelter, currentSpec, pos, yawRad);
     } catch {
@@ -1087,7 +1508,23 @@ export function attachBuildingBridge(
   }
 
   function undoLastPart(): boolean {
-    if (stopped || !currentSpec || parts.length === 0) return false;
+    if (stopped || !currentSpec) return false;
+    // A part being carried: undo puts it back. A finished move: undo takes it back.
+    if (held) return cancelMove();
+    if (lastMove && parts.at(-1)?.id === lastMove.newId) {
+      const { rec, index } = lastMove;
+      lastMove = null;
+      parts.pop();
+      parts.splice(Math.min(index, parts.length), 0, rec);
+      statusMessage = `Moved the ${buildPartLabel(rec.kind)} back`;
+      saveParts();
+      safeObsEvent('building.part.moved', { kind: rec.kind, count: parts.length, undo: true });
+      recomputeAndPublish(true);
+      refreshAim(true);
+      return true;
+    }
+    lastMove = null;
+    if (parts.length === 0) return false;
     const removed = parts.pop();
     if (!removed) return false;
     statusMessage = `Undid ${removed.kind}`;
@@ -1130,6 +1567,25 @@ export function attachBuildingBridge(
   function setPanelOpen(open: boolean): void {
     if (stopped) return;
     panelOpen = open;
+    if (open) {
+      ensureReticle();
+      if (
+        !aimRaf &&
+        win &&
+        typeof win.requestAnimationFrame === 'function' &&
+        typeof win.cancelAnimationFrame === 'function'
+      ) {
+        aimRaf = subscribeSharedRaf(() => refreshAim(), { win, doc, intervalMs: 50 });
+      } else {
+        aimRaf?.resume();
+      }
+    } else {
+      // A part still in hand goes back where it was: closing Build never loses one.
+      cancelMove();
+      aimRaf?.pause();
+      flashText = '';
+    }
+    refreshAim(true);
     recomputeAndPublish(false);
   }
 
@@ -1163,17 +1619,7 @@ export function attachBuildingBridge(
       if (Object.hasOwn(detail, 'snapEnabled') && typeof detail.snapEnabled === 'boolean') {
         snapEnabled = detail.snapEnabled;
       }
-      let view:
-        | ReturnType<NonNullable<typeof app.readCurrentView>>
-        | ReturnType<NonNullable<typeof app.readLiveView>>
-        | null
-        | undefined;
-      try {
-        view = app.readCurrentView?.() ?? app.readLiveView?.();
-      } catch {
-        view = null;
-      }
-      if (view) placePartAt(selectedPart, view.pos, yawDeg);
+      placeAtAim();
     } else if (detail.action === 'rotate-step') {
       if (
         !Object.hasOwn(detail, 'deltaDeg') ||
@@ -1200,7 +1646,8 @@ export function attachBuildingBridge(
       } catch {
         view = null;
       }
-      if (view) removeNearest(view.pos);
+      // Remove takes the part aimed at (#4833); with none, the nearest as before.
+      if (!removeAimed() && view) removeNearest(view.pos);
     }
   };
 
@@ -1209,7 +1656,8 @@ export function attachBuildingBridge(
     if (panelOpen && shouldCloseBuildingOnEscape(ev, doc)) {
       ev.preventDefault();
       ev.stopPropagation?.();
-      setPanelOpen(false);
+      // Esc with a part in hand puts it back; Esc again closes Build.
+      if (!cancelMove()) setPanelOpen(false);
       return;
     }
     if (!shouldIgnoreBuildingHotkey(ev, doc)) {
@@ -1220,15 +1668,25 @@ export function attachBuildingBridge(
     if (!panelOpen) return;
     const keyAction = resolveBuildingPanelKeyAction(ev, doc);
     if (!keyAction) return;
+    // E and Delete only act on a part being aimed at; otherwise the key stays the game's.
+    if ((keyAction === 'pick-up' || keyAction === 'remove') && freshAimedIndex() < 0) return;
     ev.preventDefault();
     ev.stopPropagation?.();
-    if (keyAction === 'place') {
+    if (keyAction === 'pick-up') {
       audioBridge.unlock();
-      const { pos } = readLivePosAndYaw();
-      if (pos) placePartAt(selectedPart, pos, yawDeg);
+      pickUpAimed();
+    } else if (keyAction === 'remove') {
+      audioBridge.unlock();
+      removeAimed();
+    } else if (keyAction === 'rotate' && rotateAimed()) {
+      // Turned the placed part in place.
+    } else if (keyAction === 'place') {
+      audioBridge.unlock();
+      placeAtAim();
     } else if (keyAction === 'rotate') {
       yawDeg = normalizeBuildingYawDeg(yawDeg + 90);
       statusMessage = `Rotated ${yawDeg}°`;
+      refreshAim();
       recomputeAndPublish(false);
     } else if (keyAction === 'prev-part') {
       cyclePart(-1);
@@ -1246,6 +1704,7 @@ export function attachBuildingBridge(
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped || !next) return;
+    cancelMove();
     loadForRing(next.spec);
   });
 
@@ -1260,13 +1719,33 @@ export function attachBuildingBridge(
     getBiomeHint: () => lastBiomeHint,
     getStripInfo: () => lastStripInfo,
     placePartAt,
+    placeAtAim,
+    getAim: () => lastAim,
+    getAimedPart() {
+      const rec = parts[freshAimedIndex()];
+      return rec ? partSummary(rec) : null;
+    },
+    getHeldPart: () => (held ? partSummary(held.rec) : null),
+    pickUpAimed,
+    cancelMove,
+    rotateAimed,
+    removeAimed,
     undoLastPart,
     applyBiomePreset,
     packNow,
     setPanelOpen,
     stop() {
       if (stopped) return;
+      cancelMove();
       stopped = true;
+      aimRaf?.dispose();
+      aimRaf = null;
+      if (flashTimer !== null) clearTimeout(flashTimer);
+      flashTimer = null;
+      reticleEl?.remove();
+      reticleEl = null;
+      reticleMarkEl = null;
+      reticleLabelEl = null;
       removeHintStrip();
       releaseBuildingV3Styles(doc);
       offRing?.();

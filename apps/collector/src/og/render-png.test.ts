@@ -24,7 +24,7 @@ function crc32(bytes: Uint8Array): number {
 describe('OG deterministic 1200x630 PNG card renderer (#175)', () => {
   it('renders a valid, CRC-verified 1200x630 PNG under 40 KiB and within CPU budget', async () => {
     const meta = buildOgMeta(new URL('https://arcward.app/r/amber-hollow?class=great&t=0.5'));
-    const params = parseCardParams(new URL(meta.imageUrl).searchParams);
+    const params = parseCardParams(new URL(meta.fallbackImageUrl).searchParams);
 
     const png = await renderOgCardPng(params);
     const m = await measureBudget(() => renderOgCardPng(params), {
@@ -67,13 +67,14 @@ describe('OG deterministic 1200x630 PNG card renderer (#175)', () => {
 
   it('produces identical bytes for identical inputs and distinct images for day/night and ring classes', async () => {
     const dayGreatUrl = new URL(
-      buildOgMeta(new URL('https://arcward.app/r/amber-hollow?class=great&t=0.5')).imageUrl,
+      buildOgMeta(new URL('https://arcward.app/r/amber-hollow?class=great&t=0.5')).fallbackImageUrl,
     );
     const nightGreatUrl = new URL(
-      buildOgMeta(new URL('https://arcward.app/r/amber-hollow?class=great&t=0.0')).imageUrl,
+      buildOgMeta(new URL('https://arcward.app/r/amber-hollow?class=great&t=0.0')).fallbackImageUrl,
     );
     const dayBishopUrl = new URL(
-      buildOgMeta(new URL('https://arcward.app/r/amber-hollow?class=bishop&t=0.5')).imageUrl,
+      buildOgMeta(new URL('https://arcward.app/r/amber-hollow?class=bishop&t=0.5'))
+        .fallbackImageUrl,
     );
 
     const dayA = await renderOgCardPng(parseCardParams(dayGreatUrl.searchParams));

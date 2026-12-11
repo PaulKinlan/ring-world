@@ -199,14 +199,6 @@ const GENERATOR_LORE_PROFILES: Readonly<Record<string, GeneratorLoreProfile>> = 
     chronicleNote:
       'Continuous-hull ecological seals and axial-hub arrival steles within sealed rotational habitats.',
   }),
-  'topopolis-v1': Object.freeze({
-    generatorId: 'topopolis-v1',
-    preferredStyleFamily: 'lattice',
-    signatureConcepts: Object.freeze(['station', 'garden', 'origin'] as const),
-    architecturalOrder: 'Closed-Cylinder Conservators',
-    chronicleNote:
-      'Continuous-hull ecological seals and axial-hub arrival steles within sealed rotational habitats.',
-  }),
   'salt-flats-v1': Object.freeze({
     generatorId: 'salt-flats-v1',
     preferredStyleFamily: 'radial',

@@ -59,6 +59,43 @@ export const UI_CSS = `
 .aw-top-right { top: 12px; right: 12px; align-items: flex-end; }
 .aw-bottom-left { bottom: 12px; left: 12px; }
 .aw-bottom-right { bottom: 12px; right: 12px; align-items: flex-end; }
+@media (min-width: 641px) {
+  /* Play controls together on the right (#4827): Tools, then Walk / Fly / Craft, then the
+     open tool's panel. The column stops above whatever sits in the bottom right corner
+     (--aw-br-h, kept by mount.ts) and the tool panel scrolls inside itself. */
+  .aw-ui .aw-top-right {
+    max-height: calc(100% - 24px - var(--aw-br-h, 0px));
+  }
+  .aw-ui .aw-top-right > * { flex: 0 0 auto; }
+  .aw-ui .aw-top-right > .aw-p-building,
+  .aw-ui .aw-top-right > .aw-digging-hud {
+    flex: 0 1 auto;
+    min-height: 150px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  /* Walk / Fly / Craft can grow tall in Fly with Craft and Autopilot open. When the column is
+     full it gives way together with the tool panels and scrolls inside itself (it has
+     overflow-y: auto) instead of pushing into the bottom right corner. */
+  .aw-ui .aw-top-right > .aw-p-mode {
+    flex: 0 1 auto;
+    min-height: 52px;
+  }
+  /* The dev-only Performance HUD gives way first. */
+  .aw-ui .aw-top-right > .aw-p-perf-hud {
+    flex: 0 1000 auto;
+    min-height: 0;
+  }
+}
+@media (min-width: 641px) and (max-height: 760px) {
+  /* On a short window with Craft instruments and the privacy notice both up there is no room
+     left under Walk / Fly / Craft, so the dev-only Performance HUD steps aside. */
+  .aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden])):has(.aw-craft-instruments:not([hidden])):has(.aw-privacy-card:not([hidden]))
+    .aw-top-right > .aw-p-perf-hud {
+    display: none;
+  }
+}
 .aw-panel {
   pointer-events: auto;
   background: linear-gradient(180deg, var(--aw-surface-hi), transparent 45%), var(--aw-bg);
@@ -164,6 +201,60 @@ export const UI_CSS = `
   outline: 2px solid var(--aw-accent);
   outline-offset: 2px;
 }
+/* Two kinds of pressed button, told apart by a mark before the label so the player can see
+   how a control behaves before clicking it (#4828). Colour says only "on / selected", and it
+   is the same amber everywhere.
+   - choice: one of a set (Walk / Fly, quality, UI scale). A radio mark: hollow ring, filled
+     when selected.
+   - toggle: independent on / off (Craft, Captions, Diagnostics). A switch mark: knob left
+     when off, right when on.
+   Opt in with data-aw-kind="choice" | "toggle" on a button that also carries aria-pressed.
+   Options chips and the caption pills are covered here by their existing attributes. */
+button[data-aw-kind="choice"][aria-pressed]::before,
+button.aw-opt-chip[aria-pressed]:not([data-opt-toggle])::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 0.78em;
+  height: 0.78em;
+  margin-inline-end: 0.45em;
+  vertical-align: -0.06em;
+  border: 0.13em solid currentColor;
+  border-radius: 50%;
+  opacity: 0.8;
+}
+button[data-aw-kind="choice"][aria-pressed="true"]::before,
+button.aw-opt-chip[aria-pressed="true"]:not([data-opt-toggle])::before {
+  background: radial-gradient(circle, currentColor 0 38%, transparent 44%);
+  opacity: 1;
+}
+button[data-aw-kind="toggle"][aria-pressed]::before,
+button.aw-opt-chip[data-opt-toggle][aria-pressed]::before,
+.aw-ui button.aw-cap-toggle[aria-pressed]::before,
+.aw-ui button.aw-cap-mute[aria-pressed]::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 1.7em;
+  height: 0.95em;
+  margin-inline-end: 0.5em;
+  vertical-align: -0.14em;
+  border: 0.11em solid currentColor;
+  border-radius: 999px;
+  background: radial-gradient(circle at 0.38em 50%, currentColor 0 0.23em, transparent 0.27em);
+  opacity: 0.8;
+}
+button[data-aw-kind="toggle"][aria-pressed="true"]::before,
+button.aw-opt-chip[data-opt-toggle][aria-pressed="true"]::before,
+.aw-ui button.aw-cap-toggle[aria-pressed="true"]::before,
+.aw-ui button.aw-cap-mute[aria-pressed="true"]::before {
+  background:
+    radial-gradient(circle at calc(100% - 0.38em) 50%, var(--aw-kind-knob, #0b1220) 0 0.23em, transparent 0.27em),
+    currentColor;
+  opacity: 1;
+}
+/* On a solid amber chip the text is dark, so the knob is the light one. */
+button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
 .aw-ui input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
@@ -309,30 +400,46 @@ export const UI_CSS = `
   opacity: 0.78;
 }
 .aw-lock-hint {
+  /* Below the centre of the view, well clear of the browser's own "press Esc" banner at
+     the top of the page and of the tool reticles at the centre (#4831). */
   position: absolute;
-  top: 12px;
+  top: 62%;
   left: 50%;
-  transform: translate(-50%, -6px);
+  transform: translate(-50%, 6px);
   pointer-events: none;
   user-select: none;
   white-space: nowrap;
-  font-size: 0.88em;
-  color: var(--aw-dim);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25em;
+  color: var(--aw-text);
   background: var(--aw-bg-strong);
   border: 1px solid var(--aw-line);
-  border-radius: 999px;
-  padding: 0.34em 0.9em;
+  border-radius: 14px;
+  padding: 0.6em 1.2em;
   box-shadow: 0 6px 18px rgb(0 0 0 / 0.38);
   opacity: 0;
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
+.aw-lock-hint-main { font-size: 1.3em; font-weight: 650; display: flex; align-items: center; gap: 0.5em; }
+.aw-lock-hint-main kbd {
+  font: inherit;
+  font-size: 0.85em;
+  padding: 0.12em 0.55em;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  border-bottom-width: 3px;
+  background: rgb(255 255 255 / 0.1);
+}
+.aw-lock-hint-sub { font-size: 0.88em; color: var(--aw-dim); }
 .aw-lock-hint.aw-show { opacity: 1; transform: translate(-50%, 0); }
-:where(.aw-ui:has(.aw-p-compass:not([hidden]):not(:empty))) .aw-lock-hint { top: 64px; }
 .aw-lock-hint[hidden] { display: none; }
 .aw-ui {
   --aw-rh-help: 0px;
   --aw-rh-options: 0px;
   --aw-rh-tool-dock: 0px;
+  --aw-rh-mode: 0px;
   --aw-rh-saved: 0px;
   --aw-rh-craft: 0px;
   --aw-rh-atlas: 0px;
@@ -348,6 +455,7 @@ export const UI_CSS = `
 .aw-ui:has(.aw-p-help:not([hidden])) { --aw-rh-help: 46px; }
 .aw-ui:has(.aw-p-options:not([hidden])) { --aw-rh-options: 46px; }
 .aw-ui:has(.aw-p-tool-dock:not([hidden])) { --aw-rh-tool-dock: 48px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden])) { --aw-rh-mode: 60px; }
 .aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden])) { --aw-rh-saved: 155px; }
 .aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden]) .aw-bm-item ~ .aw-bm-item) { --aw-rh-saved: 230px; }
 .aw-ui:has(.aw-p-craft:not([hidden])) { --aw-rh-craft: 112px; }
@@ -445,7 +553,7 @@ export const UI_CSS = `
   max-height: max(
     44px,
     calc(
-      100dvh - 116px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) -
+      100dvh - 116px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) - var(--aw-rh-mode) -
         var(--aw-rh-saved) - var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-iv2) -
         var(--aw-rh-privacy) - var(--aw-rh-presence)
     )
@@ -707,10 +815,8 @@ export const UI_CSS = `
     right: max(8px, env(safe-area-inset-right));
   }
   .aw-lock-hint {
-    top: max(8px, env(safe-area-inset-top));
     max-width: calc(100dvw - 24px);
     overflow: hidden;
-    text-overflow: ellipsis;
   }
   .aw-ui .aw-hud { width: 100%; }
   .aw-ui .aw-errors { width: 100%; }
@@ -877,6 +983,8 @@ export const UI_CSS = `
     color: ButtonText;
     border: 1px solid ButtonText;
   }
+  button[aria-pressed]::before { forced-color-adjust: auto; }
+  button[aria-pressed="true"] { --aw-kind-knob: Highlight; }
   .aw-ui button[aria-pressed="true"] {
     background: Highlight;
     color: HighlightText;

@@ -439,6 +439,23 @@ describe('options panel browser integration', () => {
     try {
       defaultRoot.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
       expect(defaultRoot.querySelectorAll('[data-opt-quality]')).toHaveLength(2);
+      // Same words as the lighter-graphics card and its note (#4829).
+      const qualityRow = defaultRoot.querySelector<HTMLElement>('[data-opt-row="quality"]');
+      expect(qualityRow?.querySelector('.aw-opt-label')?.textContent).toBe('Graphics quality');
+      expect(defaultRoot.querySelector('[data-opt-quality="low"]')?.textContent).toBe(
+        'Low (lighter)',
+      );
+      expect(qualityRow?.querySelector('.aw-opt-hint')?.textContent).toContain('lighter graphics');
+      // Asked to open on the quality row: the row is marked and the current level has focus.
+      defaultRoot.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog')?.close();
+      document.dispatchEvent(
+        new CustomEvent(OPTIONS_OPEN_EVENT, { detail: { open: true, focus: 'quality' } }),
+      );
+      expect(defaultRoot.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog')?.open).toBe(true);
+      expect(qualityRow?.hasAttribute('data-opt-highlight')).toBe(true);
+      expect(document.activeElement).toBe(
+        defaultRoot.querySelector('[data-opt-quality][aria-pressed="true"]'),
+      );
       expect(defaultRoot.querySelectorAll('[data-quality-preset]')).toHaveLength(0);
     } finally {
       defaultUi.destroy();

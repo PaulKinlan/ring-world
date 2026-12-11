@@ -2,12 +2,12 @@
 // composer, 20+ dynamic generator & O'Neill Option B strip metadata, live bearing stamp, shot-card
 // export, and collision-free `Alt+Shift+9` hotkey guards for `?flags=photo-studio` (v4).
 import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { listWorldGenerators } from '@arcward/worldgen';
+import { listWorldGeneratorMeta } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 
-export type PhotoStudioHabitatClass = 'Ringworld' | 'Island Three' | 'Rama';
+export type PhotoStudioHabitatClass = 'Open Ring' | 'Island Three' | 'Deep Cylinder';
 
 export const PHOTO_STUDIO_FLAG = 'photo-studio';
 export const PHOTO_STUDIO_HOTKEY = 'Alt+Shift+9';
@@ -206,7 +206,7 @@ export const HORIZON_CROSSHAIR_LINES: readonly {
   // Upper & lower zenith/nadir plumb arms
   { x1: 500, y1: 80, x2: 500, y2: 416 },
   { x1: 500, y1: 584, x2: 500, y2: 920 },
-  // Horizon quarter ticks for aligning Ringworld arch or O'Neill window ribs
+  // Horizon quarter ticks for aligning Open Ring arch or O'Neill window ribs
   { x1: 250, y1: 482, x2: 250, y2: 518 },
   { x1: 750, y1: 482, x2: 750, y2: 518 },
   // Fine center crosshair ticks
@@ -343,7 +343,7 @@ const KNOWN_GENERATOR_LABELS: Record<string, string> = {
   'coral-atoll-v1': 'Coral Atoll',
   'desert-dunes-v1': 'Desert Dunes',
   'glacial-icecap-v1': 'Glacial Icecap',
-  'fist-of-god-v1': 'Fist of God',
+  'fist-of-god-v1': 'Impact Spire',
   'karst-towers-v1': 'Karst Towers',
   'braided-delta-v1': 'Braided Delta',
   'mesa-buttes-v1': 'Mesa Buttes',
@@ -356,7 +356,7 @@ const KNOWN_GENERATOR_LABELS: Record<string, string> = {
   'topopolis-v1': 'Topopolis',
   'oneill-banded-v1': "O'Neill Banded 3+3",
   'oneill-valley-v1': "O'Neill Valley",
-  'rama-sea-v1': 'Rama Sea',
+  'rama-sea-v1': 'Deep Basin Sea',
 };
 
 const COMPASS_8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
@@ -395,20 +395,20 @@ export function resolvePhotoStudioBandPairs(
   return 0;
 }
 
-/** Classifies habitat geometry cleanly as `'Ringworld'`, `'Island Three'`, or `'Rama'`. */
+/** Classifies habitat geometry cleanly as `'Open Ring'`, `'Island Three'`, or `'Deep Cylinder'`. */
 export function resolvePhotoStudioHabitatClass(
   spec:
     | Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'radiusM' | 'circumferenceM'>
     | null
     | undefined,
 ): PhotoStudioHabitatClass {
-  if (spec?.ends !== 'caps') return 'Ringworld';
+  if (spec?.ends !== 'caps') return 'Open Ring';
   const gen = (spec.generator ?? '').trim().toLowerCase();
   const radiusM = Number.isFinite(spec.radiusM) ? spec.radiusM : 0;
   const circM = Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 0;
   const bandPairs = resolvePhotoStudioBandPairs(spec);
   if (bandPairs === 0 && (gen === 'rama-sea-v1' || radiusM >= 6_000 || circM >= 38_000)) {
-    return 'Rama';
+    return 'Deep Cylinder';
   }
   return 'Island Three';
 }
@@ -439,7 +439,7 @@ export function formatGeneratorLabel(raw: string | undefined): string {
     if (typeof known === 'string') return known;
   }
   try {
-    const live = listWorldGenerators().find((g) => g.id.toLowerCase() === clean);
+    const live = listWorldGeneratorMeta().find((g) => g.id.toLowerCase() === clean);
     if (live?.label && live.label.trim().length > 0) return live.label.trim();
   } catch {
     // Fall through cleanly if registry lookup is unavailable.
@@ -495,13 +495,13 @@ function slugify(raw: string): string {
 }
 
 export function describeHabitatPreset(spec: RingSpec | undefined): string {
-  if (!spec) return 'Open Ringworld';
+  if (!spec) return 'Open Ring';
   if (spec.ends === 'caps') {
     const pairs = resolvePhotoStudioBandPairs(spec);
     if (pairs > 0) return `O'Neill Cylinder · ${pairs}+${pairs} Windows`;
     return "O'Neill Cylinder · Continuous";
   }
-  return 'Open Ringworld';
+  return 'Open Ring';
 }
 
 export function formatAltitudeLabel(altitudeM: number | undefined): string {
