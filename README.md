@@ -376,6 +376,7 @@ The **On** / **Off** links open `arcward.app` with that flag forced on or off.
 | `world-lab` | **on** | [On](https://arcward.app/?flags=world-lab) · [Off](https://arcward.app/?flags=no-world-lab) | World Lab (Alt+Shift+W): 1-click switcher for Open Ring, Island Three, Rama cylinders & worldgen profiles | page |
 | `world-markings` | off | [On](https://arcward.app/?flags=world-markings) · [Off](https://arcward.app/?flags=no-world-markings) | Discoverable surface markings, Stamp & Stencil Kit (KeyX), projected WebGPU decals, and private OPFS persistence | page + render |
 | `worldgen-notable-features` | off | [On](https://arcward.app/?flags=worldgen-notable-features) · [Off](https://arcward.app/?flags=no-worldgen-notable-features) | Debug post + score markers on notable features near the player | page |
+| `year-scrub` | off | [On](https://arcward.app/?flags=year-scrub) · [Off](https://arcward.app/?flags=no-year-scrub) | Watch a year pass: a year dial in photo mode shows the view at any day of the year, plays the year, and saves it as a clip (a view only, no clock moves) | page |
 | `zodiacal-band` | off | [On](https://arcward.app/?flags=zodiacal-band) · [Off](https://arcward.app/?flags=no-zodiacal-band) | Nocturnal Zodiacal Light Cone, Ecliptic Dust Band & Gegenschein (render pass) | render |
 
 <!-- flags-doc:end -->
