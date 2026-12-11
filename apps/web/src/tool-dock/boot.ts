@@ -22,7 +22,13 @@ export interface ToolDockCatalogEntry {
   readonly flag?: string;
   readonly alwaysActive?: boolean;
   readonly selector?: string;
-  readonly triggerKey?: { readonly code: string; readonly key: string };
+  readonly dialogSelector?: string;
+  readonly preferTriggerKey?: boolean;
+  readonly triggerKey?: {
+    readonly code: string;
+    readonly key: string;
+    readonly shiftKey?: boolean;
+  };
 }
 
 export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
@@ -147,6 +153,55 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     category: 'settings',
     flag: 'a11y-settings',
     selector: '[data-panel="a11y-settings"] button',
+    dialogSelector: 'dialog.aw-a11y-dialog',
+  },
+  {
+    id: 'transit',
+    label: 'Transit Network',
+    description: 'Inspect unlocked tube & rim stations, repair broken hops & board rides.',
+    category: 'explore',
+    shortcut: 'Z',
+    flag: 'transit',
+    selector: '[data-panel="transit-ride"] button.aw-transit-open',
+    dialogSelector: 'dialog.aw-transit-dialog',
+    preferTriggerKey: true,
+    triggerKey: { code: 'KeyZ', key: 'z' },
+  },
+  {
+    id: 'lore-decoder',
+    label: "Builders' Script Decoder",
+    description: 'Decode glyph concepts, study local inscriptions & read ring history.',
+    category: 'explore',
+    shortcut: 'Shift+L',
+    flag: 'lore-decoder',
+    selector: '[data-panel="script-decoder"] button.aw-decoder-open',
+    dialogSelector: 'dialog.aw-decoder-dialog',
+    preferTriggerKey: true,
+    triggerKey: { code: 'KeyL', key: 'L', shiftKey: true },
+  },
+  {
+    id: 'gear',
+    label: 'Field Gear & Survey Lenses',
+    description: 'Equip survey lenses (Shift+V), pressurized suits & shelter beacons.',
+    category: 'craft',
+    shortcut: 'Shift+G',
+    flag: 'gear',
+    selector: '[data-panel="gear"] button.aw-gear-open',
+    dialogSelector: 'dialog.aw-gear-dialog',
+    preferTriggerKey: true,
+    triggerKey: { code: 'KeyG', key: 'G', shiftKey: true },
+  },
+  {
+    id: 'system-space',
+    label: 'Universe Star Chart',
+    description: 'Launch from rim-wall ports, inspect orbital view & jump star systems.',
+    category: 'explore',
+    shortcut: 'Shift+U',
+    flag: 'system-space',
+    selector: '[data-panel="universe-chart"] button.aw-uchart-open',
+    dialogSelector: 'dialog.aw-uchart-dialog',
+    preferTriggerKey: true,
+    triggerKey: { code: 'KeyU', key: 'U', shiftKey: true },
   },
   {
     id: 'interaction-v2',
@@ -337,32 +392,57 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
       return;
     }
 
-    if (active) {
-      if (entry.selector && typeof document.querySelector === 'function') {
-        try {
-          const btn = document.querySelector<HTMLElement>(entry.selector);
-          if (btn && typeof btn.click === 'function') {
-            btn.click();
-            return;
-          }
-        } catch {
-          // Fall through to keyboard shortcut fallback.
-        }
+    const isDialogOpen = (dialogSelector: string | undefined): boolean => {
+      if (!dialogSelector || typeof document.querySelector !== 'function') return false;
+      try {
+        return document.querySelector(`${dialogSelector}[open]`) !== null;
+      } catch {
+        return false;
       }
-      if (entry.triggerKey && typeof KeyboardEvent !== 'undefined') {
-        try {
-          const target = document.body ?? document;
-          target.dispatchEvent(
-            new KeyboardEvent('keydown', {
-              code: entry.triggerKey.code,
-              key: entry.triggerKey.key,
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
-        } catch {
-          // Isolate synthetic keyboard dispatch failures.
+    };
+
+    const dispatchTrigger = (trigger: NonNullable<ToolDockCatalogEntry['triggerKey']>): void => {
+      if (typeof KeyboardEvent === 'undefined') return;
+      try {
+        const target = document.body ?? document;
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            code: trigger.code,
+            key: trigger.key,
+            shiftKey: Boolean(trigger.shiftKey),
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      } catch {
+        // Isolate synthetic keyboard dispatch failures.
+      }
+    };
+
+    const clickSelector = (selector: string | undefined): boolean => {
+      if (!selector || typeof document.querySelector !== 'function') return false;
+      try {
+        const btn = document.querySelector<HTMLElement>(selector);
+        if (btn && typeof btn.click === 'function') {
+          btn.click();
+          return true;
         }
+      } catch {
+        // Fall through to keyboard shortcut fallback.
+      }
+      return false;
+    };
+
+    if (active) {
+      if (entry.preferTriggerKey && entry.triggerKey) {
+        dispatchTrigger(entry.triggerKey);
+        if (isDialogOpen(entry.dialogSelector)) return;
+      }
+      if (clickSelector(entry.selector)) {
+        return;
+      }
+      if (!entry.preferTriggerKey && entry.triggerKey) {
+        dispatchTrigger(entry.triggerKey);
       }
       return;
     }
