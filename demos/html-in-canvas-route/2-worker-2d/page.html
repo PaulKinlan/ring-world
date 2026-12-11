@@ -1,0 +1,28 @@
+<!doctype html><html><body>
+<canvas id="c" width="512" height="384" content="drawable">
+  <div id="el" drawable style="width:512px;height:384px;background:#123;color:#fff;font:24px sans-serif">
+    <h1>Departures</h1><p id="t">0</p><button id="b">Go</button></div>
+</canvas>
+<script type="module">
+const R = window.R = { log: [] };
+const c = document.getElementById('c'), el = document.getElementById('el');
+const off = c.transferControlToOffscreen();
+const worker = new Worker('worker.js', { type: 'module' });
+let ready; const readyP = new Promise(r => ready = r);
+const results = new Promise(r => worker.onmessage = e => { if (e.data === 'ready') ready(); else r(e.data); });
+worker.postMessage({ off }, [off]);
+await readyP;
+let paints = 0, frame = 0; const cap = [], post = [];
+c.onpaint = () => {
+  paints++;
+  try { const t0 = performance.now(); const img = c.captureElementImage(el); const t1 = performance.now();
+    worker.postMessage({ img }, [img]); post.push(performance.now() - t1); cap.push(t1 - t0);
+  } catch (e) { R.log.push('capture: ' + e.message); }
+};
+const tick = () => { document.getElementById('t').textContent = String(frame++); c.requestPaint(); if (frame < 120) requestAnimationFrame(tick); else setTimeout(async () => {
+  worker.postMessage({ finish: true });
+  const st = a => { const s = a.slice(5).sort((x,y)=>x-y); return { n: a.length, median: s[s.length>>1], p95: s[Math.floor(s.length*.95)], max: s.at(-1) }; };
+  R.main = { paints, capture: st(cap), postMessage: st(post) };
+  R.worker = await Promise.race([results, new Promise(r => setTimeout(() => r('timeout'), 5000))]); R.done = true; }, 300); };
+requestAnimationFrame(tick);
+</script></body></html>
