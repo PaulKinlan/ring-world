@@ -1,7 +1,15 @@
 // Ring-name moderation and Open Graph / Twitter Card metadata builder (#175).
 // Enforces docs/design/22-multiplayer.md ("Names in links"): arbitrary user-typed ring names
 // never leak into public og:title, og:description, og:image:alt, or rendered card bytes.
-import { decodeSector, formatAddress, normaliseRingName, parseAddress } from '@arcward/address';
+import {
+  dayNumber,
+  dayOf,
+  decodeSector,
+  formatAddress,
+  normaliseRingName,
+  parseAddress,
+  ringOfTheDay,
+} from '@arcward/address';
 import type {
   KnownRingClass,
   KnownStarClass,
@@ -584,5 +592,83 @@ export function buildOgMeta(url: URL): OgCardMeta {
     fallbackImageType: 'image/png',
     worldMode,
     verifiedName,
+  };
+}
+
+const DAY_PATH_RE = /^\/day(?:\/([^/]*))?\/?$/;
+
+export interface DayOgResult {
+  readonly date: string;
+  readonly dependsOnToday: boolean;
+  readonly targetPathAndSearch: string;
+  readonly meta: OgCardMeta;
+}
+
+/** True when `pathname` matches `/day`, `/day/`, `/day/today`, or `/day/<date>`. */
+export function isDayPath(pathname: string): boolean {
+  return typeof pathname === 'string' && DAY_PATH_RE.test(pathname);
+}
+
+/**
+ * Resolves verified Open Graph & Twitter Card metadata plus the target `/r/<ring>?class=...`
+ * address for `/day/<yyyy-mm-dd>`, `/day/today`, or `/day`. Future or unparseable dates clamp
+ * cleanly to UTC today (`dependsOnToday: true`) so tomorrow's ring never leaks and `/day/today`
+ * can be marked non-cacheable past 00:00 UTC (#4979).
+ */
+export function buildDayOgMeta(url: URL, nowMs: number = Date.now()): DayOgResult {
+  const safeUrl = url instanceof URL ? url : new URL('https://arcward.app/day/today');
+  const safeOrigin = safeOriginFromUrl(safeUrl);
+  const m = DAY_PATH_RE.exec(safeUrl.pathname);
+  let rawSeg = m?.[1] ?? '';
+  try {
+    rawSeg = decodeURIComponent(rawSeg);
+  } catch {
+    rawSeg = '';
+  }
+  const asked = rawSeg.trim().toLowerCase();
+  const today = dayOf(nowMs);
+  const todayNum = dayNumber(today) as number;
+
+  let date = today;
+  let dependsOnToday = true;
+  if (asked !== '' && asked !== 'today') {
+    const askedNum = dayNumber(asked);
+    if (askedNum !== undefined && askedNum <= todayNum) {
+      date = asked;
+      dependsOnToday = false;
+    }
+  }
+
+  const daily = ringOfTheDay(date);
+  const targetPathAndSearch = formatAddress(daily.address);
+  const resolvedUrl = new URL(targetPathAndSearch, safeOrigin);
+  const requestedT = safeUrl.searchParams.get('t');
+  if (requestedT !== null) {
+    const tNum = Number(requestedT);
+    if (Number.isFinite(tNum) && tNum >= 0 && tNum <= 1) {
+      resolvedUrl.searchParams.set('t', requestedT);
+    }
+  }
+
+  const baseMeta = buildOgMeta(resolvedUrl);
+  const classSuffix = baseMeta.title.includes(' — ')
+    ? baseMeta.title.slice(baseMeta.title.indexOf(' — ') + 3)
+    : baseMeta.title;
+  const title = baseMeta.verifiedName
+    ? `${baseMeta.verifiedName} — Ring of ${date} · ${classSuffix}`
+    : `Ring of ${date} — ${classSuffix}`;
+  const description = `Ring of the day (${date}) · ${baseMeta.description}`;
+  const canonicalUrl = new URL(`/day/${date}`, safeOrigin).href;
+
+  return {
+    date,
+    dependsOnToday,
+    targetPathAndSearch,
+    meta: {
+      ...baseMeta,
+      title,
+      description,
+      canonicalUrl,
+    },
   };
 }
