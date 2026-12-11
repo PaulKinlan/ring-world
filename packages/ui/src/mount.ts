@@ -184,20 +184,28 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     areas.set(a, el);
     host.append(el);
   }
-  // The right column stops above the bottom right corner (#4827): publish that corner's
-  // height so CSS can cap the column. Written only when the height changes.
-  let cornerObserver: ResizeObserver | null = null;
-  const cornerEl = areas.get('bottom-right');
-  if (cornerEl && typeof ResizeObserver !== 'undefined') {
+  // Publish corner/top-left area outer heights (#4827, #4980) on `host` only when
+  // changed so sibling areas cap cleanly without layout-feedback ResizeObserver loops.
+  const areaObservers: ResizeObserver[] = [];
+  function observeAreaHeight(
+    area: 'bottom-right' | 'top-left',
+    cssVar: string,
+    gapPx: number,
+  ): void {
+    const el = areas.get(area);
+    if (!el || typeof ResizeObserver === 'undefined') return;
     let last = -1;
-    cornerObserver = new ResizeObserver(() => {
-      const h = Math.ceil(cornerEl.offsetHeight);
+    const observer = new ResizeObserver(() => {
+      const h = Math.ceil(el.offsetHeight);
       if (h === last) return;
       last = h;
-      host.style.setProperty('--aw-br-h', h > 0 ? `${h + 8}px` : '0px');
+      host.style.setProperty(cssVar, h > 0 ? `${h + gapPx}px` : '0px');
     });
-    cornerObserver.observe(cornerEl);
+    observer.observe(el);
+    areaObservers.push(observer);
   }
+  observeAreaHeight('bottom-right', '--aw-br-h', 8);
+  observeAreaHeight('top-left', '--aw-tl-h', 14);
   const restoreBtn = doc.createElement('button');
   restoreBtn.type = 'button';
   restoreBtn.className = 'aw-restore';
@@ -754,8 +762,9 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      cornerObserver?.disconnect();
-      cornerObserver = null;
+      while (areaObservers.length > 0) {
+        areaObservers.pop()?.disconnect();
+      }
       clearTimeout(timer);
       timer = undefined;
       clearTimeout(toastTimer);

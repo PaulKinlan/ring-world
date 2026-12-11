@@ -4,6 +4,10 @@ import { formatAddress } from '@arcward/address';
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import {
+  attachJournalAiSummary,
+  type ChromeCapsTriggerHandle,
+} from '../chrome-caps/ui-triggers.ts';
 import { addressFromView } from '../world.ts';
 import { createJournalLiveEventTracker, JOURNAL_LIVE_EVENTS } from './live-hooks.ts';
 import {
@@ -218,6 +222,32 @@ dialog.aw-ej-dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+.aw-ej-ai-summary {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(123, 224, 195, 0.42);
+  background: rgba(16, 40, 48, 0.88);
+  color: #edf6ff;
+}
+.aw-ej-ai-summary[hidden] {
+  display: none;
+}
+.aw-ej-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.aw-ej-ai-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #dff5ee;
 }
 .aw-ej-primary {
   appearance: none;
@@ -572,7 +602,8 @@ body:has(.aw-ui.aw-clean) dialog.aw-ej-dialog,
   .aw-ej-entry-item,
   .aw-ej-empty,
   .aw-ej-badge,
-  .aw-ej-entry-tag {
+  .aw-ej-entry-tag,
+  .aw-ej-ai-summary {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
@@ -587,7 +618,8 @@ body:has(.aw-ui.aw-clean) dialog.aw-ej-dialog,
   .aw-ej-entry-note,
   .aw-ej-entry-meta,
   .aw-ej-filter-count,
-  .aw-ej-status {
+  .aw-ej-status,
+  .aw-ej-ai-body {
     color: inherit;
   }
   .aw-ej-badge--on {
@@ -832,6 +864,7 @@ interface JournalDom {
   readonly entryListEl: HTMLElement;
   readonly entryEmptyEl: HTMLElement;
   readonly copyLogBtn: HTMLButtonElement;
+  readonly actionsEl: HTMLElement;
   readonly milestoneBadges: Map<ExpeditionMilestoneId, HTMLElement>;
   readonly statusEl: HTMLElement;
   readonly remove: () => void;
@@ -1196,6 +1229,7 @@ function mountJournalDom(
       entryListEl,
       entryEmptyEl,
       copyLogBtn,
+      actionsEl: actions,
       milestoneBadges,
       statusEl,
       remove() {
@@ -1729,6 +1763,7 @@ export function attachExpeditionJournal(
     emitEvent();
   };
 
+  let aiSummaryHandle: ChromeCapsTriggerHandle | null = null;
   if (doc) {
     dom = mountJournalDom(doc, {
       onToggleOpen: () => setOpen(!open),
@@ -1752,6 +1787,28 @@ export function attachExpeditionJournal(
         removeEntry(id);
       },
     });
+    if (dom) {
+      aiSummaryHandle = attachJournalAiSummary({
+        doc,
+        win,
+        actionsHost: dom.actionsEl,
+        summaryParent: dom.dialog,
+        insertBeforeEl: dom.statusEl,
+        getDigestInput: () =>
+          entries.length > 0
+            ? entries.map((e) => ({
+                title: e.note,
+                ring: e.worldName,
+                biome: formatJournalGeneratorName(e.generator),
+                altitudeM: e.altitudeM,
+                ...(e.stripLabel ? { detail: e.stripLabel } : {}),
+              }))
+            : getMarkdownLogText(),
+        onStatus: (msg) => {
+          if (dom && !stopped) dom.statusEl.textContent = msg;
+        },
+      });
+    }
   }
 
   const onLiveWorldEvent = (ev: Event): void => {
@@ -1895,6 +1952,8 @@ export function attachExpeditionJournal(
       safeCall(() => win?.removeEventListener('storage', onStorage as EventListener));
       safeCall(() => win?.removeEventListener('pagehide', onPageHide));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
+      safeCall(() => aiSummaryHandle?.dispose());
+      aiSummaryHandle = null;
       safeCall(() => dom?.remove());
       dom = null;
       emitEvent();

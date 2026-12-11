@@ -1,9 +1,9 @@
 // Workbench discovery (plan: "found by the dev server from packages/*/workbench/*.html,
 // so adding one edits no config"). /wb/ lists them; /wb/<pkg>/<file> serves
 // packages/<pkg>/workbench/<file> through Vite, so its TypeScript is compiled as usual.
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
-import type { Plugin } from 'vite';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import type { Plugin, ViteDevServer } from 'vite';
 
 export interface Workbench {
   pkg: string;
@@ -12,6 +12,45 @@ export interface Workbench {
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 const PATH = /^\/wb\/([a-z0-9][a-z0-9-]*)\/([^?#]*)([?#].*)?$/;
+const SRC_PATH = /^\/wb\/src\/([^?#]*)([?#].*)?$/;
+const REFERER_WB_PKG = /^\/wb\/([a-z0-9][a-z0-9-]*)\//;
+const HTML_TOKEN_RE =
+  /<!--[\s\S]*?-->|<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script>|<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+const ATTR_REF_RE = /(\b(src|href)\s*=\s*)(["'])([^"']*)\3/gi;
+const VITE_NON_PAGE_QUERY_RE = /(?:^|[?&])(?:html-proxy|raw|url|inline|import|direct)(?:=|&|$)/;
+
+/** Decodes a URL subpath safely and rejects traversal, backslashes, NUL bytes, and empty segments. */
+function decodeSafeSubpath(raw: string): string | undefined {
+  let decoded = raw;
+  try {
+    for (let pass = 0; pass < 2; pass++) {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    }
+  } catch {
+    return undefined;
+  }
+  if (decoded === '' || decoded.includes('\\') || decoded.includes('\0')) return undefined;
+  if (decoded.split('/').some((p) => p === '' || p === '..' || p === '.')) return undefined;
+  return decoded;
+}
+
+/** Resolves a subpath strictly inside `packages/<pkg>/<subdir>`, returning the absolute path or undefined. */
+function resolvePackageFile(
+  repo: string,
+  pkg: string,
+  subdir: 'workbench' | 'src',
+  rawSubpath: string,
+): { readonly filePath: string; readonly decoded: string } | undefined {
+  if (!NAME.test(pkg) || pkg === 'src') return undefined;
+  const decoded = decodeSafeSubpath(rawSubpath);
+  if (!decoded) return undefined;
+  const rootDir = resolve(repo, 'packages', pkg, subdir);
+  const filePath = resolve(rootDir, decoded);
+  if (!filePath.startsWith(`${rootDir}${sep}`)) return undefined;
+  return { filePath, decoded };
+}
 
 /** Every packages/<pkg>/workbench/<name>.html, sorted. */
 export function findWorkbenches(repo: string): Workbench[] {
@@ -38,22 +77,99 @@ export function workbenchTarget(repo: string, url: string): string | undefined {
   const m = PATH.exec(url);
   if (!m) return undefined;
   const [, pkg = '', rest = '', query = ''] = m;
-  let decoded = rest;
+  const resolved = resolvePackageFile(repo, pkg, 'workbench', rest);
+  if (!resolved) return undefined;
+  return `/@fs${resolved.filePath}${query}`;
+}
+
+/**
+ * Resolves a `/wb/src/<file>` request back to `packages/<pkg>/src/<file>` when the request's
+ * `Referer` identifies the owning `/wb/<pkg>/...` workbench (fallback for runtime fetches or
+ * direct relative-URL requests alongside HTML transformation, #4982).
+ */
+export function workbenchSrcTarget(
+  repo: string,
+  url: string,
+  referer: string | undefined,
+): string | undefined {
+  if (!referer) return undefined;
+  const srcMatch = SRC_PATH.exec(url);
+  if (!srcMatch) return undefined;
+  let refPathname: string;
   try {
-    for (let pass = 0; pass < 2; pass++) {
-      const next = decodeURIComponent(decoded);
-      if (next === decoded) break;
-      decoded = next;
-    }
+    refPathname = new URL(referer, 'http://localhost').pathname;
   } catch {
     return undefined;
   }
-  if (decoded === '' || decoded.includes('\\') || decoded.includes('\0')) return undefined;
-  if (decoded.split('/').some((p) => p === '' || p === '..' || p === '.')) return undefined;
-  const wbRoot = resolve(repo, 'packages', pkg, 'workbench');
-  const filePath = resolve(wbRoot, decoded);
-  if (!filePath.startsWith(`${wbRoot}${sep}`)) return undefined;
-  return `/@fs${filePath}${query}`;
+  const refMatch = REFERER_WB_PKG.exec(refPathname);
+  if (!refMatch) return undefined;
+  const pkg = refMatch[1] ?? '';
+  const [, rest = '', query = ''] = srcMatch;
+  const resolved = resolvePackageFile(repo, pkg, 'src', rest);
+  if (!resolved) return undefined;
+  return `/@fs${resolved.filePath}${query}`;
+}
+
+function rewriteTagAttrs(
+  attrs: string,
+  expectedAttr: 'src' | 'href',
+  repo: string,
+  pkg: string,
+): string {
+  return attrs.replace(
+    ATTR_REF_RE,
+    (full, prefix: string, attrName: string, quote: string, rawRef: string) => {
+      if (attrName.toLowerCase() !== expectedAttr) return full;
+      const suffixIdx = rawRef.search(/[?#]/);
+      const rawPath = suffixIdx >= 0 ? rawRef.slice(0, suffixIdx) : rawRef;
+      const rawSuffix = suffixIdx >= 0 ? rawRef.slice(suffixIdx) : '';
+
+      let rel: string | undefined;
+      let requireExists = false;
+      if (rawPath.startsWith('../src/')) {
+        rel = rawPath.slice('../src/'.length);
+      } else if (rawPath.startsWith('/src/')) {
+        rel = rawPath.slice('/src/'.length);
+        requireExists = true;
+      } else {
+        return full;
+      }
+
+      const resolved = resolvePackageFile(repo, pkg, 'src', rel);
+      if (!resolved) return full;
+      if (requireExists && !existsSync(resolved.filePath)) return full;
+      return `${prefix}${quote}/@fs${resolved.filePath}${rawSuffix}${quote}`;
+    },
+  );
+}
+
+/**
+ * Rewrites `<script src="../src/...">`, `<script src="/src/...">`, and `<link href="...">`
+ * references inside a package workbench HTML page to `/@fs` URLs pointing into
+ * `packages/<pkg>/src/` so they resolve cleanly under `/wb/<pkg>/<name>.html` (#4982).
+ * Comments and inline `<script>` bodies are left untouched so Vite handles inline imports.
+ */
+export function rewriteWorkbenchHtml(html: string, repo: string, pkg: string): string {
+  if (!NAME.test(pkg) || pkg === 'src') return html;
+  return html.replace(
+    HTML_TOKEN_RE,
+    (
+      token: string,
+      scriptAttrs: string | undefined,
+      scriptBody: string | undefined,
+      linkAttrs: string | undefined,
+    ) => {
+      if (scriptAttrs !== undefined && scriptBody !== undefined) {
+        const nextAttrs = rewriteTagAttrs(scriptAttrs, 'src', repo, pkg);
+        return nextAttrs === scriptAttrs ? token : `<script${nextAttrs}>${scriptBody}</script>`;
+      }
+      if (linkAttrs !== undefined) {
+        const nextAttrs = rewriteTagAttrs(linkAttrs, 'href', repo, pkg);
+        return nextAttrs === linkAttrs ? token : `<link${nextAttrs}>`;
+      }
+      return token;
+    },
+  );
 }
 
 function escapeHtml(s: string): string {
@@ -231,15 +347,106 @@ export function workbenchIndex(list: Workbench[], only?: string): string {
 </html>`;
 }
 
+function sanitizeQuery(rawQuery: string): string {
+  if (!rawQuery.startsWith('?')) return '';
+  const hashIdx = rawQuery.indexOf('#');
+  const queryOnly = hashIdx >= 0 ? rawQuery.slice(0, hashIdx) : rawQuery;
+  return queryOnly.replace(/[\r\n]/g, '');
+}
+
+function writeIfChanged(filePath: string, content: string): void {
+  try {
+    if (readFileSync(filePath, 'utf8') === content) return;
+  } catch {
+    // File does not exist yet.
+  }
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, content);
+}
+
+/**
+ * Transforms a workbench `.html` file through `rewriteWorkbenchHtml` and Vite's
+ * `transformIndexHtml` (resolving inline `<script type="module">` imports such as
+ * `../src/...` and `@arcward/*` relative to the original workbench file on disk) and
+ * caches the resulting HTML under `cacheDir/pages/<pkg>/...` so the collector Worker
+ * still serves it with full COOP/COEP/CORP/Reporting headers (#4982).
+ */
+async function prepareWorkbenchHtml(
+  server: Pick<ViteDevServer, 'transformIndexHtml'>,
+  repo: string,
+  cacheDir: string,
+  pkg: string,
+  decodedFile: string,
+  filePath: string,
+  originalUrl: string,
+): Promise<string> {
+  const rawHtml = readFileSync(filePath, 'utf8');
+  const rewritten = rewriteWorkbenchHtml(rawHtml, repo, pkg);
+  const transformed = await server.transformIndexHtml(`/@fs${filePath}`, rewritten, originalUrl);
+  const cachedRoot = resolve(cacheDir, 'pages', pkg);
+  const cachedFile = resolve(cachedRoot, decodedFile);
+  if (!cachedFile.startsWith(`${cachedRoot}${sep}`)) {
+    throw new Error(`Invalid cached workbench path for ${pkg}/${decodedFile}`);
+  }
+  writeIfChanged(cachedFile, transformed);
+  return `/@fs${cachedFile}`;
+}
+
 /**
  * Serves workbenches. Runs before the Cloudflare plugin, so the collector Worker still
  * answers every request and adds the isolation headers. The Worker's asset lookup only
- * finds real files, so generated index pages are written to `cacheDir` and served from there.
+ * finds real files, so generated index pages and Vite-transformed workbench HTML pages
+ * are written to `cacheDir` and served from there.
  */
 export function workbenches(repo: string, cacheDir: string): Plugin {
   return {
     name: 'arcward-workbenches',
     configureServer(server) {
+      const canTransformHtml = typeof server.transformIndexHtml === 'function';
+
+      const serveHtmlOrFallback = (
+        req: { url?: string; method?: string },
+        next: (err?: unknown) => void,
+        pkg: string,
+        decodedFile: string,
+        filePath: string,
+        safeQuery: string,
+        originalUrl: string,
+      ): boolean => {
+        const isGetOrHead = !req.method || req.method === 'GET' || req.method === 'HEAD';
+        if (
+          !canTransformHtml ||
+          !isGetOrHead ||
+          !decodedFile.endsWith('.html') ||
+          VITE_NON_PAGE_QUERY_RE.test(safeQuery)
+        ) {
+          return false;
+        }
+        try {
+          if (!statSync(filePath).isFile()) return false;
+        } catch {
+          return false;
+        }
+        void prepareWorkbenchHtml(
+          server,
+          repo,
+          cacheDir,
+          pkg,
+          decodedFile,
+          filePath,
+          originalUrl,
+        ).then(
+          (cachedUrl) => {
+            req.url = `${cachedUrl}${safeQuery}`;
+            next();
+          },
+          (err) => {
+            next(err);
+          },
+        );
+        return true;
+      };
+
       server.middlewares.use((req, res, next) => {
         const url = req.url ?? '';
         const index = /^\/wb(?:\/([a-z0-9][a-z0-9-]*))?(\/?)([?#].*)?$/.exec(url);
@@ -247,7 +454,7 @@ export function workbenches(repo: string, cacheDir: string): Plugin {
           const only = index[1];
           const slash = index[2] ?? '';
           const rawQuery = index[3] ?? '';
-          const safeQuery = rawQuery.startsWith('?') ? rawQuery.replace(/[\r\n]/g, '') : '';
+          const safeQuery = sanitizeQuery(rawQuery);
           if (!slash) {
             res.statusCode = 302;
             res.setHeader('Location', `/wb${only ? `/${only}` : ''}/${safeQuery}`);
@@ -255,20 +462,63 @@ export function workbenches(repo: string, cacheDir: string): Plugin {
             return;
           }
           if (only && hasCustomWorkbenchIndex(repo, only)) {
-            const customTarget = workbenchTarget(repo, `/wb/${only}/index.html${safeQuery}`);
-            if (customTarget) {
-              req.url = customTarget;
+            const customResolved = resolvePackageFile(repo, only, 'workbench', 'index.html');
+            if (customResolved) {
+              if (
+                serveHtmlOrFallback(
+                  req,
+                  next,
+                  only,
+                  customResolved.decoded,
+                  customResolved.filePath,
+                  safeQuery,
+                  url,
+                )
+              ) {
+                return;
+              }
+              req.url = `/@fs${customResolved.filePath}${safeQuery}`;
               next();
               return;
             }
           }
           const file = join(cacheDir, `${only ?? 'all'}.html`);
-          mkdirSync(cacheDir, { recursive: true });
-          writeFileSync(file, workbenchIndex(findWorkbenches(repo), only));
+          writeIfChanged(file, workbenchIndex(findWorkbenches(repo), only));
           req.url = `/@fs${file}`;
-        } else {
-          const target = workbenchTarget(repo, url);
-          if (target) req.url = target;
+          next();
+          return;
+        }
+
+        const rawReferer = req.headers?.referer;
+        const referer = Array.isArray(rawReferer) ? rawReferer[0] : rawReferer;
+        const srcTarget = workbenchSrcTarget(repo, url, referer);
+        if (srcTarget) {
+          req.url = srcTarget;
+          next();
+          return;
+        }
+
+        const m = PATH.exec(url);
+        if (m) {
+          const [, pkg = '', rest = '', rawQuery = ''] = m;
+          const resolved = resolvePackageFile(repo, pkg, 'workbench', rest);
+          if (resolved) {
+            const safeQuery = sanitizeQuery(rawQuery);
+            if (
+              serveHtmlOrFallback(
+                req,
+                next,
+                pkg,
+                resolved.decoded,
+                resolved.filePath,
+                safeQuery,
+                url,
+              )
+            ) {
+              return;
+            }
+            req.url = `/@fs${resolved.filePath}${rawQuery}`;
+          }
         }
         next();
       });
