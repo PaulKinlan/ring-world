@@ -160,8 +160,10 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('@arcward/light'),
       import('@arcward/ui'),
       import('@arcward/worldgen'),
+      import('../audio/soundscape-audio-shim.ts'),
       import('../audio/soundscape-boot.ts'),
       import('../audio/world-probe-fallback.ts'),
+      import('../shared/light-sample-shim.ts'),
     ]);
   });
 
@@ -253,7 +255,9 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('@arcward/audio'),
       import('@arcward/light'),
       import('@arcward/ui'),
+      import('../audio/soundscape-audio-shim.ts'),
       import('../audio/soundscape-boot.ts'),
+      import('../shared/light-sample-shim.ts'),
     ]);
     vi.useFakeTimers();
     const { win, docEvents, contexts } = fakeEnv();
@@ -289,7 +293,9 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('@arcward/audio'),
       import('@arcward/light'),
       import('@arcward/ui'),
+      import('../audio/soundscape-audio-shim.ts'),
       import('../audio/soundscape-boot.ts'),
+      import('../shared/light-sample-shim.ts'),
     ]);
     vi.useFakeTimers();
     const { docEvents } = fakeEnv();
@@ -339,7 +345,9 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('@arcward/audio'),
       import('@arcward/light'),
       import('@arcward/ui'),
+      import('../audio/soundscape-audio-shim.ts'),
       import('../audio/soundscape-boot.ts'),
+      import('../shared/light-sample-shim.ts'),
     ]);
     const spec = fakeSpec({ widthM: 40_000 });
     const lightDay = {
@@ -848,7 +856,9 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('@arcward/audio'),
       import('@arcward/light'),
       import('@arcward/ui'),
+      import('../audio/soundscape-audio-shim.ts'),
       import('../audio/soundscape-boot.ts'),
+      import('../shared/light-sample-shim.ts'),
     ]);
     vi.useFakeTimers();
     const { win, doc, docAttrs, docEvents, contexts, gains } = fakeEnv(undefined, 'muted');
