@@ -1,8 +1,8 @@
 # Ring of the day: the pool, the draw, and what the function returns
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
-- Decided by: proposed by Claude Code (Fable 5.2) while building `address-ring-of-the-day` (#4920); Paul to accept
+- Decided by: Paul, 2026-12-11 19:35 UTC, by choosing "Accept as built" on the decision card (the alternatives offered were only small rings and cylinders, more cylinders, or ask later). Proposed by Claude Code (Fable 5.2) while building `address-ring-of-the-day` (#4920).
 
 ## Context
 
