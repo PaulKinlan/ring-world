@@ -43,6 +43,12 @@ source would be picked up without a change, and records the first one that repor
   rendering) and one `web.pressure.state` count record a second with value 3, in the
   same session as `render.interval` windows.
 
+- On the preview (`a8bba4d6-arcward.kinlan-test.workers.dev`, commit 03d6b3f) with the
+  flag: in 45 s the page posted `web.pressure.start`, `web.pressure.change`,
+  `web.pressure.transitions` and `web.pressure.state` to the collector. No real GPU or
+  thermal load was available here, so the values themselves mean nothing yet.
+- `pnpm check` passed on 03d6b3f (214 s).
+
 ## The query: pressure against slow frames
 
 Per session, from the admin API (`docs/ops/admin.md`; add `--preview`/`db=preview` for a
@@ -72,6 +78,4 @@ D1, so the transition times are reliable even where the per-second rows are not.
 - The flag is off by default, so only links that carry it record anything. A week of
   useful data needs it on by default for desktop; that is a choice for Paul (flag defaults
   were left alone here, as asked).
-- Not tried on a preview URL from this container (no real GPU or thermal load here); the
-  record path is the same as local.
 - `web-pressure-governor` (#4903) is not started.
