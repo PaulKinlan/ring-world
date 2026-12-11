@@ -25,7 +25,31 @@ Audited how Craft 3D GLBs (`craft/flycycle` Lancer per decision `2026-12-09-flyc
   - [`apps/web/src/skeleton/bare-launchers.test.ts`](../../apps/web/src/skeleton/bare-launchers.test.ts): asserts `../craft/craft-models.ts` is not eagerly imported at cold boot (`FORBIDDEN_EAGER_IMPORTS`) and transfers `__arcwardModelsPort` lazily on `launch('craft')`.
   - [`apps/web/src/skeleton/wire.test.ts`](../../apps/web/src/skeleton/wire.test.ts): asserts High default (`models` flag + pass), Low quality craft-only `models` pass without `models` flag (keeping ruins/stations off), `?flags=no-models`, and `?flags=no-craft` behavior.
 
-## Off-GPU Verification & Real-GPU Measurement Status
+## Real Apple Metal 3 GPU Verification & Per-Frame Cost
 
-- Off-GPU unit & build verification: see latest run recorded on Draft PR / check comments before Ready.
-- Real Apple Metal 3 GPU verification & per-frame `ms` cost (Desktop High `/` & Low Quality `?q=low` launching Flycycle Lancer and Personal Ship Swept Delta Cruiser): **pending `[gpu-lock]` check on this PR**.
+Measured on `apple metal-3` (1920x1080, dpr 1, stationary airborne viewpoint) via 6 interleaved 5 s `obs` windows (`suit -> flycycle -> ship -> ship -> flycycle -> suit`) running live game pages with `0` console errors, `0` page errors, and `0` `obs` errors:
+
+### 1. Visual & Network Behavior
+
+- **Desktop High (`/r/amber-hollow/ba-bil?t=0.42&telemetry=off`, `Models flag active: true`):** Both **Lancer** (`craft/flycycle`) and **Swept Delta Cruiser** (`craft/personal-ship`) render in full 3D with terrain shadows and suppress procedural 2D `CraftPass` lines once GLBs upload.
+- **Low Quality (`/r/amber-hollow/ba-bil?q=low&t=0.42&telemetry=off` and bare `/?q=low&t=0.42&telemetry=off`, `Models flag active: false`):**
+  - Unmounted cold boot / Suit walking triggers **0** `/assets/models/` fetches (`manifest.json` = 0, `.glb` = 0).
+  - Launching **Flycycle** and **Personal Ship** fetches only `/assets/models/manifest.json`, `craft/flycycle/flycycle.1e1e3804.glb`, and `craft/personal-ship/personal-ship.2e637171.glb` (**0** ruins, stations, or props downloaded) and renders both 3D GLB silhouettes cleanly in-world with cast shadows.
+
+### 2. Per-Frame GPU Cost (`ms` on `apple metal-3`, 1920x1080 dpr 1)
+
+`ModelPass` (`order = 230`) renders inside `Renderer`'s coalesced opaque `sharedColorPass` (`PASS_ORDER.terrain` 200 .. `PASS_ORDER.sceneCopy` 270), so its raster cost appears in `gpu.prepass` (prepass), `gpu.shadows` (shadow map), and `gpu.terrain` + `gpu.frame` (total GPU frame time), while `gpu.models` reports `0.0000 ms` inside the shared pass:
+
+- **Low Quality (`?q=low`):**
+  - `Suit` baseline (`0` craft instances, `n=224,188`): `gpu.frame` median `2.5146 ms` (p95 `2.9911 ms`), `gpu.prepass` `0.3691 ms`, `gpu.shadows` `0.0787 ms`, `gpu.terrain` `1.1466 ms`, `render.frame` CPU `2.0021 ms`.
+  - `Flycycle` (Lancer, `n=211,196`): `gpu.frame` median `2.6623 ms` (p95 `3.4881 ms`, **`+0.1477 ms` GPU/frame** vs Suit), `gpu.prepass` `0.4318 ms` (`+0.0627 ms`), `gpu.shadows` `0.0865 ms` (`+0.0078 ms`), `gpu.terrain` `1.2714 ms` (`+0.1248 ms`), `render.frame` CPU `2.0858 ms` (`+0.0837 ms`).
+  - `Personal Ship` (Swept Delta Cruiser, `n=207,205`): `gpu.frame` median `2.7862 ms` (p95 `3.3395 ms`, **`+0.2716 ms` GPU/frame** vs Suit), `gpu.prepass` `0.4325 ms` (`+0.0634 ms`), `gpu.shadows` `0.0817 ms` (`+0.0030 ms`), `gpu.terrain` `1.3732 ms` (`+0.2266 ms`), `render.frame` CPU `2.0603 ms` (`+0.0582 ms`).
+- **Desktop High (default `models` ON):**
+  - `Suit` baseline (`n=129,140`): `gpu.frame` median `5.8557 ms` (p95 `7.1779 ms`), `gpu.prepass` `0.7906 ms`, `gpu.shadows` `0.1596 ms`, `gpu.terrain` `1.8280 ms`, `render.frame` CPU `3.2702 ms`.
+  - `Flycycle` (Lancer, `n=130,107`): `gpu.frame` median `6.2092 ms` (p95 `7.5420 ms`, **`+0.3535 ms` GPU/frame** vs Suit), `gpu.prepass` `0.9084 ms` (`+0.1178 ms`), `gpu.shadows` `0.1974 ms` (`+0.0378 ms`), `gpu.terrain` `1.9851 ms` (`+0.1571 ms`), `render.frame` CPU `3.3803 ms` (`+0.1101 ms`).
+  - `Personal Ship` (Swept Delta Cruiser, `n=99,115`): `gpu.frame` median `6.4382 ms` (p95 `7.6646 ms`, **`+0.5825 ms` GPU/frame** vs Suit), `gpu.prepass` `0.9468 ms` (`+0.1562 ms`), `gpu.shadows` `0.1509 ms` (`-0.0087 ms`), `gpu.terrain` `2.1422 ms` (`+0.3142 ms`), `render.frame` CPU `3.5493 ms` (`+0.2791 ms`).
+
+## Off-GPU & Final Check Status
+
+- Initial off-GPU full `--browser=none` check passed on `d8b6f6c7c` (`19/19` repo checks + `320/320` test files / `1,869/1,869` tests PASS in `101 s`).
+- Final uncached full workspace + Chromium `pnpm check` will run on `[chromium-slot]` once the queue reaches `@player-controller`.
