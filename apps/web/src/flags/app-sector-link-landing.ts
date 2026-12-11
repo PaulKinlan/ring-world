@@ -42,9 +42,12 @@ const flag: FeatureFlag = {
     const ac = new AbortController();
     let userActed = false;
     const win = typeof window !== 'undefined' ? window : null;
+    let offRing: (() => void) | undefined;
     const removeInputListeners = () => {
       win?.removeEventListener('keydown', onUserInput);
       win?.removeEventListener('pointerdown', onUserInput);
+      offRing?.();
+      offRing = undefined;
     };
     const onUserInput = () => {
       userActed = true;
@@ -54,6 +57,7 @@ const flag: FeatureFlag = {
     };
     win?.addEventListener('keydown', onUserInput, { passive: true, once: true });
     win?.addEventListener('pointerdown', onUserInput, { passive: true, once: true });
+    offRing = app.onRingChange?.(() => onUserInput());
 
     void import('../integration/start-view.ts')
       .then(({ createSectorFeatureWorkerPool, findSectorLandingPlace }) => {
@@ -68,6 +72,8 @@ const flag: FeatureFlag = {
       .then(
         (res) => {
           if (!res || ac.signal.aborted || userActed || !res.feature) return;
+          if (app.spec !== spec) return;
+          if (app.readCurrentView?.()?.mode === 'fly') return;
           const { place } = res;
           const setRing: MainToSim = {
             v: 1,

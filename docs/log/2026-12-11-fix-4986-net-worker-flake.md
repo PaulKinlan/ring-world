@@ -18,5 +18,8 @@
 
 ## Verification
 
-- Dual-mode Chromium stress check (`--repeats 10`): `src/live-presence/net-worker.browser.test.ts` passed `1/1 × 10` on both `chromium-isolated` (`1.54 s`) and `vitest.copy.config.ts` (`2.01 s`).
-- Node `--repeats 10` (`net-worker.test.ts` + `avatars.test.ts`) and full `[chromium-slot]` `pnpm check`: recorded on PR.
+- On `ed5514598`:
+  - `pnpm check --browser=none`: passed in `14 s` (`19/19` repo checks `2.7 s`; `@arcward/web:test:node` `302/302` files / `1,749/1,749` tests in `9.47 s`).
+  - `chromium-isolated`: `src/live-presence/net-worker.browser.test.ts --repeats 10` (`1/1 × 10`, `1.87 s`); `src/live-presence/live-presence.browser.test.ts` (`2/2`, `885 ms`).
+  - `vitest.copy.config.ts`: full suite `22 passed | 1 skipped (23)`, `72 passed | 2 skipped (74)` in `12.65 s` (includes `net-worker.browser.test.ts`; the 2 skipped are `skeleton-shared.browser.test.ts`).
+- Post-`origin/main` (`faa7969f4`) merge: off-GPU `pnpm check --browser=none` and full `[chromium-slot]` `pnpm check` verified on latest commit SHA and recorded in the PR Ready comment.
