@@ -11,8 +11,8 @@ Antigravity (`gemini-flash-next`, swarm `player-controller`). Task
   reported in board `#12417`: live production `/admin/api/capabilities` shows real 4-core desktop
   users hitting `serious 40% / critical 40%` Compute Pressure while `web-pressure-signal` is
   recording on by default (`defaultEnabled: true`, desktop Chrome `cpu` source).
-- `ARCWARD_ACCESS_CLIENT_ID` / `ARCWARD_ACCESS_CLIENT_SECRET` are not configured in this
-  environment, so direct `/admin/api` `web.pressure.state` vs `render.interval` queries did not run
+- Cloudflare Access service token credentials for `arcward.app/admin/api` are not configured in
+  this environment, so direct remote `web.pressure.state` vs `render.interval` queries did not run
   locally. Flag remains opt-in (`?flags=pressure-governor`) per task spec and Design 45 so zero
   default traffic is affected.
 
