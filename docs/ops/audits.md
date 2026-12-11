@@ -122,3 +122,5 @@ starts a new thread in the Ring World project. Times are UTC.
 
 To change the cadence or pause a run, ask in the project; the prompts point here, so
 changing what the audits do needs only a pull request to this file.
+
+The weekly security audit has its own playbook: `docs/ops/security-audit.md`.
