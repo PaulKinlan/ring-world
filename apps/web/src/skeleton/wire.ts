@@ -93,6 +93,20 @@ export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] = [
   'sky-living-artefact-signals',
 ];
 
+/**
+ * Later-milestone HUD panels & world systems whose resting launchers live inside the right-side
+ * Tools dock (`/` + hotkeys Z, Shift+L, Shift+G, Shift+U) so the left HUD column stays clear
+ * (#5006). Left off on a low-quality start like the living ring and world objects;
+ * `?flags=no-<name>` switches any of them off individually.
+ */
+export const DOCKED_TOOLS_DEFAULT_FLAGS: readonly string[] = [
+  'transit',
+  'lore-decoder',
+  'gear',
+  'system-space',
+  'a11y-settings',
+];
+
 /** The umbrella opt-out for `SCENERY_DEFAULT_FLAGS`: `?flags=no-scenery`. */
 export const SCENERY_UMBRELLA = 'scenery';
 
@@ -103,6 +117,7 @@ export const LIVING_RING_UMBRELLA = 'living-ring';
 
 const LIVING_RING_SET = new Set<string>(LIVING_RING_DEFAULT_FLAGS);
 const WORLD_OBJECTS_SET = new Set<string>(WORLD_OBJECTS_DEFAULT_FLAGS);
+const DOCKED_TOOLS_SET = new Set<string>(DOCKED_TOOLS_DEFAULT_FLAGS);
 
 /**
  * Flags every worker gets by default; `?flags=no-<flag>` or `?flags=-<flag>` turns one off,
@@ -133,10 +148,15 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   // pointer with a short side under 500 px. Mouse and keyboard laptops are unchanged.
   'input-touch-and-drag-look',
   'ui-mobile-layout',
+  // Brisk walk/sprint/coyote-jump game feel (#331, #3718, #4785); listed here so workerFlags,
+  // README.md, and Flag Hub match identically (#5006).
+  'traversal-feel',
   // M3 (see LIVING_RING_DEFAULT_FLAGS): left out again on a low-quality start.
   ...LIVING_RING_DEFAULT_FLAGS,
   // M2 world objects (see WORLD_OBJECTS_DEFAULT_FLAGS): also left out on a low-quality start.
   ...WORLD_OBJECTS_DEFAULT_FLAGS,
+  // Tool-docked M4-M6 exploration & comfort panels (#5006): also left out on a low-quality start.
+  ...DOCKED_TOOLS_DEFAULT_FLAGS,
   // Scenery passes (see SCENERY_DEFAULT_FLAGS): also left out on a low-quality start.
   ...SCENERY_DEFAULT_FLAGS,
 ];
@@ -191,6 +211,7 @@ export function resolveSkeletonDefaultFlags(
     if (hifiDisabled && M15_HIFI_VISUAL_SET.has(f)) continue;
     if (livingOff && LIVING_RING_SET.has(f)) continue;
     if (options?.lowStart === true && WORLD_OBJECTS_SET.has(f)) continue;
+    if (options?.lowStart === true && DOCKED_TOOLS_SET.has(f)) continue;
     if (sceneryOff && SCENERY_SET.has(f)) continue;
     if (isFlagDisabled(safeReq, f)) continue;
     add(f);
