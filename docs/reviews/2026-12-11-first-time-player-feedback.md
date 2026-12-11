@@ -24,7 +24,7 @@
 
 ## Decisions
 
-- Panel layout (#4827): put to Paul as a decision card on 2026-12-11; this file will be
-  updated with his choice.
+- Panel layout (#4827): Paul chose "play controls together on the right" (2026-12-11),
+  recorded in `docs/decisions/2026-12-11-hud-play-controls-on-the-right.md`.
 - Linux adapter failure (#4834): Paul chose a troubleshooting warning, not a code workaround
   (2026-12-11).

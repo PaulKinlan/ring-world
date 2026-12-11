@@ -6,4 +6,4 @@
 - Filed issues #4827 to #4834, one per problem; related existing work linked: #4603 (four
   quality levels, auto step-down) and #4799 (anchor positioning, focusgroup).
 - Full write-up: `docs/reviews/2026-12-11-first-time-player-feedback.md`.
-- Layout choice for #4827 sent to Paul as a decision card. No code changed.
+- Layout for #4827: Paul chose play controls together on the right (decision record added). No code changed.
