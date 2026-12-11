@@ -8,13 +8,19 @@ import {
   MIN_SPEED_LOG10,
   NOTCHES_PER_DECADE,
 } from '@arcward/sim';
-import { A11Y_SETTINGS_FLAG as UI_A11Y_SETTINGS_FLAG } from '@arcward/ui';
+import {
+  A11Y_SETTINGS_FLAG as UI_A11Y_SETTINGS_FLAG,
+  AUDIO_SOUNDSCAPE_CUE_EVENT as UI_AUDIO_SOUNDSCAPE_CUE_EVENT,
+  SCENE_LUMINANCE_DATASET_KEY as UI_SCENE_LUMINANCE_DATASET_KEY,
+  SCENE_LUMINANCE_EVENT as UI_SCENE_LUMINANCE_EVENT,
+} from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
   AUDIO_SOUNDSCAPE_STATE_EVENT,
 } from '../audio/a11y-bridge.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
+import { SOUNDSCAPE_BOOT_CUE_EVENT } from '../audio/soundscape-boot.ts';
 import { ECOLOGY_PORT_FLAG } from '../ecology/render-bridge.ts';
 import { A11Y_SETTINGS_FLAG } from '../flags/a11y-settings.ts';
 import {
@@ -23,6 +29,7 @@ import {
 } from '../flags/audio-soundscape.ts';
 import { CLASS_ATMOSPHERE_FLAG } from '../flags/class-atmosphere.ts';
 import { SHARED_WORLD_SYNC_FLAG } from '../flags/shared-world-sync.ts';
+import { SCRIM_LUMINANCE_DATASET_KEY, SCRIM_LUMINANCE_EVENT } from '../flags/ui-adaptive-scrim.ts';
 import {
   UI_MAX_SPEED_LOG10,
   UI_MIN_SPEED_LOG10,
@@ -115,6 +122,9 @@ describe('cold-boot bundle diet guards', () => {
     expect(ECOLOGY_PORT_FLAG).toBe('__arcwardEcologyPort');
     expect(SOUNDSCAPE_FLAG_ACTIVE_ATTR).toBe(AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
     expect(SOUNDSCAPE_FLAG_STATE_EVENT).toBe(AUDIO_SOUNDSCAPE_STATE_EVENT);
+    expect(SOUNDSCAPE_BOOT_CUE_EVENT).toBe(UI_AUDIO_SOUNDSCAPE_CUE_EVENT);
+    expect(SCRIM_LUMINANCE_EVENT).toBe(UI_SCENE_LUMINANCE_EVENT);
+    expect(SCRIM_LUMINANCE_DATASET_KEY).toBe(UI_SCENE_LUMINANCE_DATASET_KEY);
     expect(SHARED_WORLD_SYNC_FLAG).toBe(SHARED_WORLD_TYPES_FLAG);
     expect(CLASS_ATMOSPHERE_FLAG).toBe(RINGSPEC_CLASS_ATMOSPHERE_FLAG);
   });
@@ -259,14 +269,15 @@ describe('cold-boot bundle diet guards', () => {
     expect(uncovered).toEqual([]);
   });
 
-  it('keeps lazy @arcward/audio and @arcward/light dynamic imports behind narrow re-export shims (#4765)', () => {
+  it('keeps lazy heavy workspace package dynamic imports behind narrow re-export shims (#4765)', () => {
     const webSources = import.meta.glob<string>(
       ['../**/*.ts', '!../**/*.test.ts', '!../**/*.browser.test.ts', '!../**/*.d.ts'],
       { eager: true, query: '?raw', import: 'default' },
     );
 
     expect(Object.keys(webSources).length).toBeGreaterThan(100);
-    const bareNamespaceRe = /\bimport\s*\(\s*['"]@arcward\/(?:audio|light)['"]\s*\)/g;
+    const bareNamespaceRe =
+      /\bimport\s*\(\s*['"]@arcward\/(?:audio|light|render|sim|ui|worldgen)['"]\s*\)/g;
     const violations: string[] = [];
     for (const [file, source] of Object.entries(webSources)) {
       const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');

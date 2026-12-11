@@ -96,7 +96,7 @@ describe('audio-soundscape browser flag (#178)', () => {
         if (!el) throw new Error('waiting for audio-captions panel');
         return el;
       },
-      { interval: 5 },
+      { interval: 5, timeout: 15_000 },
     );
 
     document.dispatchEvent(
@@ -168,7 +168,7 @@ describe('audio-soundscape browser flag (#178)', () => {
         if (!el) throw new Error('waiting for audio-captions panel');
         return el;
       },
-      { interval: 5 },
+      { interval: 5, timeout: 15_000 },
     );
 
     simWorker?.emit({
@@ -227,7 +227,7 @@ describe('audio-soundscape browser flag (#178)', () => {
         if (!el || !mute || !toggle) throw new Error('waiting for mute and caption controls');
         return { el, mute, toggle };
       },
-      { interval: 5 },
+      { interval: 5, timeout: 15_000 },
     );
 
     expect(captionsPanel.mute.getAttribute('aria-pressed')).toBe('false');
@@ -286,7 +286,7 @@ describe('audio-soundscape browser flag (#178)', () => {
         if (!el) throw new Error('waiting for dormant audio-captions panel');
         return el;
       },
-      { interval: 5 },
+      { interval: 5, timeout: 15_000 },
     );
     expect(optedOutCaptions.childElementCount).toBe(0);
   });

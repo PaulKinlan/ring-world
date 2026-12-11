@@ -563,7 +563,7 @@ export function attachBareRootLaunchers(
     }
     pendingRadioGroups.push(initFn);
     if (pendingRadioGroups.length > 1) return;
-    void import('@arcward/ui')
+    void import('./ui-radiogroup-shim.ts')
       .then((mod) => {
         if (stopped) return;
         wireRadioFn = mod.wireRadioGroup;

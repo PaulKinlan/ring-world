@@ -239,7 +239,7 @@ export function attachModels(
   const ensureFallbackSyncQuery = (): void => {
     if (fallbackReady || fallbackLoading || stopped) return;
     fallbackLoading = true;
-    void import('@arcward/worldgen').then(
+    void import('./worldgen-sites-shim.ts').then(
       ({ modelSitesFor }) => {
         fallbackLoading = false;
         if (stopped) return;
