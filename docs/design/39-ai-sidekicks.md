@@ -205,18 +205,51 @@ backends in priority order:
 - Later: Prompt API audio input could replace separate speech recognition, but it needs the
   GPU, so measure first.
 
-### 7. Multiplayer and "leave it running"
+### 7. Multiplayer and "leave it running" (SK5 decided: design server running now)
 
 - A sidekick's world changes are ordinary authored ops with `authorKind: 'agent'`, so every
   rule in 37 section 4 applies: visible agent badge, agent rate limits, rollback by author,
   no free text between players. The brain always runs on the owner's side; only behaviours
   and ops are shared.
 - Limit: 1 sidekick per player to start (2 later if it is fun).
-- **First version:** the sidekick runs while your tab is open (private `/r/` worlds).
-  Background tabs keep the sim worker ticking at a low rate.
-- **Later, with shared worlds:** because behaviours are deterministic and the sim runs in
-  `workerd`, a `RegionShardDO` can keep running a sidekick's queued task after you leave,
-  with no language model on the server.
+
+**While your tab is open** the sidekick runs in your sim worker (background tabs keep it
+ticking at a low rate).
+
+**When you close the tab, the sidekick keeps working on the server.** This works because
+behaviours are deterministic and `@arcward/sim` already runs in `workerd`; no language model
+runs on the server, it only finishes the jobs you already gave it.
+
+- **`SidekickDO`**, one Durable Object per sidekick (`v1:sidekick:<ownerId>:<n>`), new in
+  `apps/collector` beside the existing `RegionShardDO`. It holds the sidekick's state, its
+  task queue, its place memory and an op log of what it has done.
+- **Hand-off:** when the tab closes or hides for more than a minute (`pagehide` /
+  `visibilitychange`, with a `sendBeacon` fallback), or when you say "keep working while
+  I'm gone", the client sends a snapshot: ring spec, sidekick pose and queue, and the edits it
+  needs for the task area (only ops inside the task's bounding area plus a margin). The tab
+  stops ticking its own copy. One owner of the sidekick at a time: the DO hands out a lease
+  with a version number and rejects stale writers, so a reopened tab never runs a second copy.
+- **Running:** the DO steps the behaviour with alarms at a low rate (for example 2 Hz, in
+  short CPU slices), terrain from `@arcward/worldgen`, physics simplified to what the job
+  needs (no frame-by-frame flight when it can path-plan). It stops when the queue is empty,
+  when it is stuck or blocked, or at a cap (for example 8 hours or a CPU budget per day), and
+  then waits.
+- **Coming back:** the client asks the DO for its result, gets the op log since hand-off,
+  replays the ops (deterministic, so the world ends up identical), takes the lease back, and
+  the sidekick reports what it did ("Flattened 3 of 4 areas, stuck at the river"). Optional
+  later: a Web Push notification when it finishes or gets stuck.
+- **Private `/r/` worlds:** `/r/` stays offline by default (MP5). Server running is an
+  explicit opt-in per hand-off ("Keep working while I'm gone" is off until you switch it
+  on once); only the task area's edits are uploaded, stored only in that sidekick's DO,
+  never published, and deleted when you take the sidekick back or after 30 days.
+- **Shared `/w/` worlds:** the `SidekickDO` sends its ops to the `RegionShardDO` for the
+  area as an agent author (through the existing headless agent bridge), which validates them
+  like any other agent edit, so other players see the work happen live.
+- **Security:** hand-off and result calls carry the owner's session token; the DO accepts
+  nothing from anyone else and never exposes place memory. The server never runs a brain, so
+  nothing other players do can talk it into a new job; it can only finish, get stuck or stop.
+- **Cost:** DO alarms and CPU are the cost; caps above, plus metrics `sidekick.do.cpu_ms`,
+  `sidekick.do.alarms` and `sidekick.do.active` feed the regular cost audit.
 
 ### 8. Performance and observability
 
@@ -290,13 +323,13 @@ the recommendation.
   `2026-12-11-sidekick-sees-a-picture`. (Was recommended: pictures only on request.)
 - **SK2. First brain to build:** (a) **on-device Prompt API plus the no-model command
   grammar** *(recommended)*; (b) on-device only; (c) Workers AI first.
-- **SK3. Sidekick world edits:** (a) **act at once, everything undoable ("undo that")**
-  *(recommended)*; (b) ask before every dig or build; (c) show a ghost preview, then confirm.
-- **SK4. What the sidekick is:** (a) **a small flying survey drone that lands to dig and
-  build** *(recommended: fits following you in flight and using tools)*; (b) a creature
-  native to the ring; (c) no body, voice only.
-- **SK5. Leaving it running:** (a) **only while your tab is open for now; server-run with
-  shared worlds later** *(recommended)*; (b) design server-run now.
+- **SK3. Sidekick world edits: DECIDED (a), 2026-12-11 by Paul:** act at once, everything
+  undoable ("undo that"). Decision `2026-12-11-sidekick-edits-act-then-undo`.
+- **SK4. What the sidekick is: DECIDED (a), 2026-12-11 by Paul:** a small flying survey
+  drone that lands to dig and build. Decision `2026-12-11-sidekick-is-a-survey-drone`.
+- **SK5. Leaving it running: DECIDED (b), 2026-12-11 by Paul:** design server running now
+  (section 7). Decision `2026-12-11-sidekick-keeps-working-on-the-server`. (Was recommended:
+  tab only for now.)
 - **SK6. Bring-your-own agent:** (a) **MCP first, ACP through a local bridge after**
   *(recommended)*; (b) ACP bridge now.
 - **SK7. Flight Copilot (#4801):** (a) **fold into the sidekick brain** *(recommended: one
@@ -328,4 +361,8 @@ parallel. Rough order:
     playtest layout work.
 12. `perf-sidekick-gpu-contention`: measure frame time during on-device inference, including
     the per-plan frame capture and image prompt (SK1).
-13. Later: `collector-workers-ai-brain`, `tools-acp-bridge`, `do-sidekick-offline`.
+13. `collector-sidekick-do`: `SidekickDO` with lease, alarms, caps and result op log
+    (section 7).
+14. `web-sidekick-handoff`: hand-off on tab close, take-back and replay, the `/r/` opt-in.
+15. `collector-sidekick-shared-edits`: `SidekickDO` writing through `RegionShardDO` on `/w/`.
+16. Later: `collector-workers-ai-brain`, `tools-acp-bridge`, Web Push on finish.
