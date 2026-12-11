@@ -19,10 +19,14 @@ import {
   isSignalCairnInOneillWindow,
   packSignalCairnsInto,
   SIGNAL_BEACON_MAX_DISTANCE_M,
+  SIGNAL_CAIRN_KIND_BEACON,
+  SIGNAL_CAIRN_KIND_LAP,
+  SIGNAL_CAIRN_KIND_TRAIL,
   SIGNAL_CAIRN_MAX_DISTANCE_M,
   SIGNAL_CAIRN_MAX_INSTANCES,
   SIGNAL_CAIRN_WCAG_PULSE_HZ,
   SIGNAL_CAIRNS_FLAG,
+  SIGNAL_CAIRNS_UNIFORM_BYTES,
   SIGNAL_CAIRNS_UNIFORM_FLOATS,
   type SignalCairnRenderInput,
   safeSignalCairnDeltaS,
@@ -873,5 +877,145 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
       );
       expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
     }
+  });
+
+  it('packs kind: "lap" with its own arch colour/crest, full-ring distance, non-eviction under >64 cairns, and mixed-kind pipeline (#4981)', async () => {
+    expect(SIGNAL_CAIRN_KIND_TRAIL).toBe(0);
+    expect(SIGNAL_CAIRN_KIND_BEACON).toBe(1);
+    expect(SIGNAL_CAIRN_KIND_LAP).toBe(2);
+    expect(SIGNAL_CAIRNS_UNIFORM_BYTES).toBe(2112);
+
+    // WGSL includes lap kind tag, overhead arch-tilt billboarding, diamond crest, and rose-violet hue.
+    for (const src of [SIGNAL_CAIRNS_SHADER_WGSL, SIGNAL_CAIRNS_SHADER_F16_WGSL]) {
+      expect(src).toContain('let isLap = CAIRN_KIND_MODE == 0u && inst.posKind.w > 1.5;');
+      expect(src).toContain('let isLap = CAIRN_KIND_MODE == 0u && in.metaGlowFade.x > sc_f(1.5);');
+      expect(src).toContain('archTilt');
+      expect(src).toContain('camFacingUp');
+      expect(src).toContain('sc_v3(sc_f(0.96), sc_f(0.36), sc_f(0.78))');
+    }
+
+    // 1. Full-ring visibility on a craft-lap ring (31,457 km): lap cairn at opposite zenith (ds = C/2)
+    // stays packed while an ordinary beacon at the same distance (> 500 km) is culled.
+    const smallRing: RingSpec = {
+      ...debugRing(),
+      circumferenceM: 31_457_280,
+      radiusM: 31_457_280 / (2 * Math.PI),
+    };
+    const oppositeS = smallRing.circumferenceM / 2;
+    const oppTs0 = Math.floor(oppositeS / TILE_BASE_M);
+    const oppRemS = oppositeS - oppTs0 * TILE_BASE_M;
+    const u = new Float32Array(SIGNAL_CAIRNS_UNIFORM_FLOATS);
+    const scratch = createSignalCairnPackScratch();
+    const res = { instanceCount: 0 };
+
+    packSignalCairnsInto(
+      u,
+      scratch,
+      smallRing,
+      { ts0: 0, s: 0, u: 0, h: 2 },
+      0,
+      0,
+      10,
+      [0, 0, 1],
+      [1, 1, 1],
+      0.7,
+      false,
+      [
+        { kind: 'beacon', pos: { ts0: oppTs0, s: oppRemS, u: 0, h: 0 }, charge: 1 },
+        { kind: 'lap', pos: { ts0: oppTs0, s: oppRemS, u: 0, h: 0 }, charge: 1, scale: 1.25 },
+      ],
+      res,
+    );
+    expect(res.instanceCount).toBe(1);
+    expect(u[19]).toBe(SIGNAL_CAIRN_KIND_LAP);
+    expect(u[18]).toBeCloseTo(2 * smallRing.radiusM, -2); // directly overhead (+Z = 2R)
+
+    // 2. Active lap cairn is never evicted when > 64 closer ordinary cairns exist.
+    const ring = debugRing();
+    const crowded: SignalCairnRenderInput[] = [
+      { kind: 'lap', pos: { ts0: 0, s: 12_000, u: 0, h: 0 }, charge: 1, scale: 1.25 },
+      ...Array.from({ length: SIGNAL_CAIRN_MAX_INSTANCES + 8 }, (_, i) => ({
+        kind: 'cairn' as const,
+        pos: { ts0: 0, s: 10 + i * 5, u: 0, h: 0 },
+      })),
+    ];
+    packSignalCairnsInto(
+      u,
+      scratch,
+      ring,
+      { ts0: 0, s: 0, u: 0, h: 2 },
+      0,
+      0,
+      10,
+      [0, 0, 1],
+      [1, 1, 1],
+      0.7,
+      false,
+      crowded,
+      res,
+    );
+    expect(res.instanceCount).toBe(SIGNAL_CAIRN_MAX_INSTANCES);
+    // Back-to-front sorted: the distant lap cairn is first (index 0) and was never evicted!
+    expect(u[19]).toBe(SIGNAL_CAIRN_KIND_LAP);
+
+    // 3. Banded O'Neill cylinder: explicit lap cairn at s = 0 is preserved while glass-strip beacons stay culled.
+    const circCyl = Math.round(2 * Math.PI * 3_200);
+    const bandedCyl: RingSpec = {
+      ...ring,
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: circCyl,
+      radiusM: 3_200,
+      widthM: 32_000,
+    };
+    packSignalCairnsInto(
+      u,
+      scratch,
+      bandedCyl,
+      { ts0: 0, s: 25, u: 0, h: 2 },
+      0,
+      0,
+      10,
+      [0, 0, 1],
+      [1, 1, 1],
+      0.7,
+      false,
+      [
+        { kind: 'lap', pos: { ts0: 0, s: 0, u: 0, h: 0 }, charge: 1 },
+        { kind: 'beacon', pos: { ts0: 0, s: circCyl * 0.25, u: 0, h: 0 }, charge: 1 },
+      ],
+      res,
+    );
+    expect(res.instanceCount).toBe(1);
+    expect(u[19]).toBe(SIGNAL_CAIRN_KIND_LAP);
+
+    // 4. SignalCairnsPass keeps kindMode = 0 (base mixed pipeline) for lap-only batches so isLap never folds false.
+    const asyncDescs: GPURenderPipelineDescriptor[] = [];
+    const rpEncoder = {
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    };
+    const dev = {
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => ({ label: desc.label })),
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        asyncDescs.push(desc);
+        return { label: desc.label, vertexConstants: desc.vertex.constants };
+      }),
+      createBindGroup: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+    const pass = createSignalCairnsPass() as SignalCairnsPass;
+    await pass.init(dev, ring);
+    pass.setCairns([{ kind: 'lap', pos: { ts0: 0, s: 80, u: 0, h: 0 }, charge: 1 }]);
+    pass.encode(makeCtx(rpEncoder));
+    expect(asyncDescs.length).toBe(2); // Uses pre-warmed base k0-r0-c1 slot, 0 extra compiles!
+    expect(rpEncoder.setPipeline.mock.calls.at(-1)?.[0]).toMatchObject({ label: 'signal-cairns' });
+    pass.destroy();
   });
 });

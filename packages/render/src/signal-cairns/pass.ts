@@ -395,10 +395,14 @@ export class SignalCairnsPass implements RenderPass {
     const u = this.#uniforms;
     let hasCairn = false;
     let hasBeacon = false;
+    let hasLap = false;
     let hasCharge = false;
     for (let i = 0; i < packed.instanceCount; i++) {
       const base = 16 + i * 8;
-      if ((u[base + 3] ?? 0) > 0.5) {
+      const k = u[base + 3] ?? 0;
+      if (k > 1.5) {
+        hasLap = true;
+      } else if (k > 0.5) {
         hasBeacon = true;
       } else {
         hasCairn = true;
@@ -406,9 +410,9 @@ export class SignalCairnsPass implements RenderPass {
       if ((u[base + 4] ?? 0) > 0) {
         hasCharge = true;
       }
-      if (hasCairn && hasBeacon && hasCharge) break;
+      if ((hasLap || (hasCairn && hasBeacon)) && hasCharge) break;
     }
-    const kindMode = hasCairn ? (hasBeacon ? 0 : 1) : 2;
+    const kindMode = hasLap ? 0 : hasCairn ? (hasBeacon ? 0 : 1) : 2;
     const reducedMotion = this.#reducedMotion;
     const specKey = kindMode * 4 + (reducedMotion ? 2 : 0) + (hasCharge ? 1 : 0);
     const activePair = this.#resolveOrWarmPair(

@@ -38,7 +38,13 @@ export type FirstLapState =
       readonly nearCairnId: string | null;
       readonly lapsDone: number;
     }
-  | { readonly phase: 'active'; readonly progress: LapProgress; readonly lapLengthM: number }
+  | {
+      readonly phase: 'active';
+      readonly progress: LapProgress;
+      readonly lapLengthM: number;
+      readonly cairnId: string;
+      readonly cairnPos: RingPos;
+    }
   | { readonly phase: 'complete'; readonly lap: LapRecord; readonly ringName: string };
 
 export type StartFirstLapResult =
@@ -54,6 +60,8 @@ export interface FirstLapModelOptions {
 
 export interface FirstLapModel {
   readonly state: FirstLapState;
+  /** Active (or just-completed) lap cairn for arch rendering, or `null` when idle/abandoned. */
+  readonly lapCairn: LapCairnCandidate | null;
   setRing(spec: RingSpec | undefined): void;
   /** Feed every sim view message. */
   onView(pos: RingPos, simTimeS: number, viewMode: 'walk' | 'fly'): void;
@@ -94,6 +102,7 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
   let craftMounted = false;
   let gliding = false;
   let cairns: readonly LapCairnCandidate[] = [];
+  let currentLapCairn: LapCairnCandidate | null = null;
   let completed: LapRecord | null = null;
   let lastSaveMs = Number.NEGATIVE_INFINITY;
   let lapCairnSeq = 0;
@@ -117,7 +126,15 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
     if (!spec || !tracker || !estimate) return { phase: 'unavailable', reason: 'no-ring' };
     if (completed) return { phase: 'complete', lap: completed, ringName: spec.name };
     const progress = tracker.lapProgress();
-    if (progress) return { phase: 'active', progress, lapLengthM: tracker.circumferenceM };
+    if (progress) {
+      return {
+        phase: 'active',
+        progress,
+        lapLengthM: tracker.circumferenceM,
+        cairnId: currentLapCairn?.id ?? '',
+        cairnPos: currentLapCairn ? { ...currentLapCairn.pos } : { ts0: 0, s: 0, u: 0, h: 0 },
+      };
+    }
     if (estimate.offer === null) return { phase: 'unavailable', reason: 'too-large' };
     return {
       phase: 'idle',
@@ -152,7 +169,12 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
     try {
       const raw = storage.getItem(FIRST_LAP_STORAGE_PREFIX + key);
       if (typeof raw !== 'string' || raw.length > FIRST_LAP_MAX_STORED_BYTES) return;
-      tracker.importSnapshot(JSON.parse(raw));
+      if (tracker.importSnapshot(JSON.parse(raw))) {
+        const activeSnap = tracker.exportSnapshot().active;
+        currentLapCairn = activeSnap
+          ? { id: activeSnap.cairnId, pos: { ...activeSnap.cairnPos } }
+          : null;
+      }
     } catch {
       // Damaged or unreadable: start clean.
     }
@@ -162,12 +184,16 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
     get state() {
       return state;
     },
+    get lapCairn() {
+      return currentLapCairn;
+    },
     setRing(next) {
       if (tracker?.active) save();
       spec = next;
       tracker = null;
       estimate = null;
       completed = null;
+      currentLapCairn = null;
       lastPos = null;
       cairns = [];
       key = '';
@@ -207,6 +233,7 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
       const event = tracker.update(pos, mode, lastSimTimeS);
       if (event) {
         completed = event.lap;
+        currentLapCairn = { id: event.lap.cairnId, pos: { ...event.lap.cairnPos } };
         save();
         publish();
         try {
@@ -238,10 +265,15 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
       if (!lastPos) return { ok: false, reason: 'no-position' };
       const near = nearCairn();
       const cairnId = near?.id ?? `lap-cairn-${Math.floor(lastSimTimeS)}-${++lapCairnSeq}`;
-      const out = tracker.startLap(cairnId, near?.pos ?? lastPos, lastSimTimeS, lastPos);
+      const cairnPos = near?.pos ?? lastPos;
+      const out = tracker.startLap(cairnId, cairnPos, lastSimTimeS, lastPos);
       if (!out.ok) {
         return { ok: false, reason: out.reason === 'lap-active' ? 'lap-active' : 'no-position' };
       }
+      currentLapCairn = {
+        id: cairnId,
+        pos: { ts0: cairnPos.ts0, s: cairnPos.s, u: cairnPos.u, h: cairnPos.h },
+      };
       completed = null;
       save();
       publish();
@@ -249,6 +281,7 @@ export function createFirstLapModel(opts: FirstLapModelOptions = {}): FirstLapMo
     },
     abandon() {
       if (!tracker?.abandonLap()) return false;
+      currentLapCairn = null;
       save();
       publish();
       return true;

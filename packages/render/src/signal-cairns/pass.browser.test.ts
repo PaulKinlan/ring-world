@@ -105,6 +105,71 @@ describe('SignalCairnsPass (WebGPU, ?flags=signal-cairns)', () => {
     expect(pass.lastSkipReason).toBe('ok');
     expect(sumRgb(litFrame.rgba)).toBeGreaterThan(200);
 
+    // 2b. Lap cairn renders its own rose-violet hue (higher B/G ratio than amber beacons) and
+    // stays visibly rendered directly overhead on the cylinder arch (#4981).
+    const channelTotals = (rgba: Uint8Array) => {
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      for (let i = 0; i < rgba.length; i += 4) {
+        rSum += rgba[i] ?? 0;
+        gSum += rgba[i + 1] ?? 0;
+        bSum += rgba[i + 2] ?? 0;
+      }
+      return { r: rSum, g: gSum, b: bSum };
+    };
+    pass.setCairns([{ kind: 'beacon', pos: { ts0: 0, s: 30, u: 0, h: 0 }, charge: 1, scale: 1.4 }]);
+    const beaconOnly = channelTotals((await captureFrame(r)).rgba);
+    pass.setCairns([{ kind: 'lap', pos: { ts0: 0, s: 30, u: 0, h: 0 }, charge: 1, scale: 1.4 }]);
+    const lapOnly = channelTotals((await captureFrame(r)).rgba);
+    expect(lapOnly.r + lapOnly.g + lapOnly.b).toBeGreaterThan(200);
+    // Amber beacon glows warm yellow-orange (G > B), whereas rose-violet lap cairn has B > G.
+    expect(beaconOnly.g).toBeGreaterThan(beaconOnly.b);
+    expect(lapOnly.b).toBeGreaterThan(lapOnly.g);
+
+    // Overhead arch check: opposite side of an Island Three cylinder (ds = C/2), looking straight up.
+    const cylCirc = 20_480;
+    const cylRing = {
+      ...ring,
+      ends: 'caps' as const,
+      circumferenceM: cylCirc,
+      radiusM: cylCirc / (2 * Math.PI),
+      widthM: 32_000,
+    };
+    r.setRing(cylRing);
+    pass.setCairns([
+      {
+        kind: 'lap',
+        pos: { ts0: Math.floor(cylCirc / 2 / 64), s: 0, u: 0, h: 0 },
+        charge: 1,
+        scale: 1.25,
+      },
+    ]);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 1.7,
+        yaw: 0,
+        pitch: 1.54,
+        fovRad: 1.15,
+        timeS: 12.0,
+      },
+      true,
+    );
+    const overheadLap = channelTotals((await captureFrame(r)).rgba);
+    expect(pass.lastInstanceCount).toBe(1);
+    expect(overheadLap.r + overheadLap.g + overheadLap.b).toBeGreaterThan(50);
+    expect(overheadLap.b).toBeGreaterThan(overheadLap.g);
+
+    // Restore ring & cairns for reduced-motion check below.
+    r.setRing(ring);
+    pass.setCairns([
+      { kind: 'cairn', pos: { ts0: 0, s: 12, u: -1.5, h: 0 }, charge: 1, scale: 1.2 },
+      { kind: 'beacon', pos: { ts0: 0, s: 45, u: 4, h: 0 }, charge: 1, scale: 1.4 },
+    ]);
+
     // 3. Reduced motion freezes the 0.25 Hz lantern pulse exact 0-byte across +60 s (with static solar angle).
     const staticSunRing = {
       ...ring,

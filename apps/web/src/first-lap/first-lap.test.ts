@@ -1,7 +1,10 @@
 import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { cylinderPresets, presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { estimateLapTimes } from '@arcward/sim';
+import { SIGNAL_CAIRNS_ACTION_EVENT, SIGNAL_CAIRNS_EVENT } from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import { attachFirstLap } from './boot.ts';
 import { formatLapDistance, formatLapDuration, formatLapPercent, lapOfferLine } from './format.ts';
 import { createFirstLapModel, FIRST_LAP_STORAGE_PREFIX, type FirstLapState } from './model.ts';
 
@@ -160,6 +163,185 @@ describe('first-lap model (#4929)', () => {
     const c = createFirstLapModel({ storage });
     c.setRing(island);
     expect(c.state.phase).toBe('idle');
+    expect(c.lapCairn).toBeNull();
+  });
+
+  it('tracks model.lapCairn across start, reload, completion, and abandon (#4981)', () => {
+    const storage = memoryStorage();
+    const m = createFirstLapModel({ storage });
+    m.setRing(island);
+    m.onView(at(240), 0, 'walk');
+    expect(m.lapCairn).toBeNull();
+
+    const started = m.start();
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    expect(m.lapCairn).toEqual({ id: started.cairnId, pos: at(240) });
+    expect(m.state.phase).toBe('active');
+    if (m.state.phase === 'active') {
+      expect(m.state.cairnId).toBe(started.cairnId);
+      expect(m.state.cairnPos).toEqual(at(240));
+    }
+
+    // Reload restores lapCairn from snapshot.
+    const t = walk(m, 240, 240 + 0.5 * C, 0);
+    m.flush();
+    const restored = createFirstLapModel({ storage });
+    restored.setRing(island);
+    expect(restored.lapCairn).toEqual({ id: started.cairnId, pos: at(240) });
+
+    // Completing keeps lapCairn lit for postcard capture; abandoning clears it.
+    walk(restored, 240 + 0.5 * C, 240 + C, t);
+    expect(restored.state.phase).toBe('complete');
+    expect(restored.lapCairn).toEqual({ id: started.cairnId, pos: at(240) });
+
+    restored.dismiss();
+    restored.onView(at(300), t + 60, 'walk');
+    restored.start();
+    expect(restored.lapCairn).not.toBeNull();
+    restored.abandon();
+    expect(restored.lapCairn).toBeNull();
+  });
+});
+
+class FakeEl extends EventTarget {
+  readonly tagName: string;
+  id = '';
+  className = '';
+  textContent = '';
+  type = '';
+  hidden = false;
+  dataset: Record<string, string> = {};
+  readonly attributes = new Map<string, string>();
+  readonly children: FakeEl[] = [];
+  parent: FakeEl | null = null;
+  constructor(tag: string) {
+    super();
+    this.tagName = tag.toUpperCase();
+  }
+  setAttribute(k: string, v: string): void {
+    this.attributes.set(k, v);
+  }
+  removeAttribute(k: string): void {
+    this.attributes.delete(k);
+  }
+  appendChild(child: FakeEl): FakeEl {
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+  append(...nodes: FakeEl[]): void {
+    for (const n of nodes) this.appendChild(n);
+  }
+  replaceChildren(...nodes: FakeEl[]): void {
+    this.children.length = 0;
+    this.append(...nodes);
+  }
+  remove(): void {
+    if (!this.parent) return;
+    const idx = this.parent.children.indexOf(this);
+    if (idx >= 0) this.parent.children.splice(idx, 1);
+    this.parent = null;
+  }
+  findButtons(): FakeEl[] {
+    const out: FakeEl[] = [];
+    const walkEl = (node: FakeEl) => {
+      if (node.tagName === 'BUTTON') out.push(node);
+      for (const c of node.children) walkEl(c);
+    };
+    walkEl(this);
+    return out;
+  }
+}
+
+class FakeDoc extends EventTarget {
+  readonly head = new FakeEl('head');
+  readonly body = new FakeEl('body');
+  createElement(tag: string): FakeEl {
+    return new FakeEl(tag);
+  }
+  createElementNS(_ns: string, tag: string): FakeEl {
+    return new FakeEl(tag);
+  }
+  getElementById(id: string): FakeEl | null {
+    return this.head.children.find((c) => c.id === id) ?? null;
+  }
+  querySelector(): FakeEl | null {
+    return null;
+  }
+}
+
+describe('first-lap boot arch-colour sync (#4981)', () => {
+  it('dispatches setLapCairn / clearLapCairn without placing a plain signal beacon, and replays on late SIGNAL_CAIRNS_EVENT', () => {
+    const doc = new FakeDoc();
+    const storage = memoryStorage();
+    const actions: Array<Record<string, unknown>> = [];
+    doc.addEventListener(SIGNAL_CAIRNS_ACTION_EVENT, (ev) => {
+      actions.push((ev as CustomEvent<Record<string, unknown>>).detail);
+    });
+    const ringListeners: Array<(next: AppRingUpdate) => void> = [];
+    const app = {
+      spec: island,
+      readCurrentView: () => ({
+        pos: at(150),
+        look: [0, 0] as [number, number],
+        timeS: 10,
+        mode: 'walk' as const,
+      }),
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringListeners.push(fn);
+        return () => {
+          const i = ringListeners.indexOf(fn);
+          if (i >= 0) ringListeners.splice(i, 1);
+        };
+      },
+      sim: {
+        on: () => () => {},
+      },
+    } as unknown as App;
+
+    const ctrl = attachFirstLap(app, {
+      doc: doc as unknown as Document,
+      storage,
+      playChime: () => {},
+    });
+    // Start a lap via UI button.
+    const startBtn = doc.body.findButtons().find((b) => b.textContent === 'Start a lap here');
+    expect(startBtn).toBeDefined();
+    startBtn?.dispatchEvent(new Event('click'));
+
+    expect(actions.some((a) => a.type === 'place')).toBe(false);
+    const setAction = actions.find((a) => a.type === 'setLapCairn');
+    expect(setAction).toMatchObject({
+      type: 'setLapCairn',
+      pos: at(150),
+    });
+    expect(typeof setAction?.id).toBe('string');
+
+    // Late signal-cairns activation triggers an immediate setLapCairn replay.
+    actions.length = 0;
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_EVENT, { detail: { active: true, cairns: [] } }),
+    );
+    expect(actions).toEqual([setAction]);
+
+    // Abandoning dispatches clearLapCairn.
+    actions.length = 0;
+    const abandonBtn = doc.body.findButtons().find((b) => b.textContent === 'Abandon lap');
+    expect(abandonBtn).toBeDefined();
+    abandonBtn?.dispatchEvent(new Event('click'));
+    expect(actions).toEqual([{ type: 'clearLapCairn' }]);
+
+    // Ring switch to a non-lap ring dispatches clearLapCairn; stop() clears cleanly too.
+    actions.length = 0;
+    for (const fn of ringListeners) {
+      fn({ spec: great, spawn: at(0), look: [0, 0], timeS: 20 } as unknown as AppRingUpdate);
+    }
+    expect(actions).toEqual([{ type: 'clearLapCairn' }]);
+
+    actions.length = 0;
+    ctrl.stop();
+    expect(actions).toEqual([{ type: 'clearLapCairn' }]);
   });
 });
 

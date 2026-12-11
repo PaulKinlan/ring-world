@@ -13,13 +13,13 @@ import {
   sanitizeSignalCairnItems,
 } from './render-bridge.ts';
 
-function makeItem(id: string, kind: 'cairn' | 'beacon' = 'cairn'): SignalCairnRenderInput {
+function makeItem(id: string, kind: 'cairn' | 'beacon' | 'lap' = 'cairn'): SignalCairnRenderInput {
   return {
     id,
     kind,
     pos: { ts0: 1, s: 12, u: 4, h: 2 },
     charge: 0.9,
-    scale: kind === 'beacon' ? 1.15 : 1,
+    scale: kind === 'lap' ? 1.25 : kind === 'beacon' ? 1.15 : 1,
     patina: 0.15,
   };
 }
@@ -86,6 +86,7 @@ describe('apps/web/cairns/render-bridge', () => {
 
   it('sanitizes malformed/non-finite payloads, clamps attributes, and caps batch size', () => {
     const valid = makeItem('ok-beacon', 'beacon');
+    const validLap = makeItem('ok-lap', 'lap');
     const clamped = {
       id: 'x'.repeat(100),
       kind: 'cairn',
@@ -100,11 +101,13 @@ describe('apps/web/cairns/render-bridge', () => {
       { kind: 'trail', pos: { ts0: 0, s: 0, u: 0, h: 0 } },
       { kind: 'cairn', pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 } },
       { kind: 'beacon', pos: { ts0: 0, s: Number.POSITIVE_INFINITY, u: 0, h: 0 } },
+      { kind: 'lap', pos: { ts0: 0, s: Number.NaN, u: 0, h: 0 } },
     ];
-    const clean = sanitizeSignalCairnItems([...bads, valid, clamped]);
-    expect(clean).toHaveLength(2);
+    const clean = sanitizeSignalCairnItems([...bads, valid, validLap, clamped]);
+    expect(clean).toHaveLength(3);
     expect(clean[0]).toEqual(valid);
-    expect(clean[1]).toEqual({
+    expect(clean[1]).toEqual(validLap);
+    expect(clean[2]).toEqual({
       id: 'x'.repeat(64),
       kind: 'cairn',
       pos: { ts0: 2, s: 10, u: -3, h: 4.5 },

@@ -9,6 +9,7 @@ import {
   RING_THERMALS_EVENT,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
+  SIGNAL_CAIRNS_READY_EVENT,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
 import { playLapChime } from './chime.ts';
@@ -54,13 +55,25 @@ export function attachFirstLap(
   const doc = opts.doc ?? globalThis.document;
   const storage = opts.storage === undefined ? safeStorage() : opts.storage;
   let stopped = false;
-  let cairnsActive = false;
 
-  const dispatch = (type: string, detail: unknown): void => {
+  const dispatch = (type: string, detail?: unknown): void => {
     try {
       doc.dispatchEvent(new CustomEvent(type, { detail }));
     } catch {
       // The other feature is optional.
+    }
+  };
+
+  const syncLapCairn = (): void => {
+    const cairn = model.lapCairn;
+    if (cairn) {
+      dispatch(SIGNAL_CAIRNS_ACTION_EVENT, {
+        type: 'setLapCairn',
+        id: cairn.id,
+        pos: cairn.pos,
+      });
+    } else {
+      dispatch(SIGNAL_CAIRNS_ACTION_EVENT, { type: 'clearLapCairn' });
     }
   };
 
@@ -87,18 +100,15 @@ export function attachFirstLap(
       const out = model.start();
       if (!out.ok) return;
       obs.event('first-lap.start', { placedNew: out.placedNew });
-      // A new lap cairn is also set down as a real signal beacon when cairns are on, so it
-      // is a stone on the ground and a light on the arch. The lap does not depend on it.
-      if (out.placedNew && cairnsActive) {
-        dispatch(SIGNAL_CAIRNS_ACTION_EVENT, {
-          type: 'place',
-          kind: 'beacon',
-          phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'arch' },
-        });
-      }
+      // Mark the lap cairn directly with its own `'lap'` colour on the arch (#4981); no plain
+      // beacon is added to the player's cairn log. The lap still works when cairns are off.
+      syncLapCairn();
     },
     onAbandon: () => {
-      if (model.abandon()) obs.event('first-lap.abandon', {});
+      if (model.abandon()) {
+        obs.event('first-lap.abandon', {});
+        syncLapCairn();
+      }
     },
     onDismiss: () => model.dismiss(),
     get onPostcard() {
@@ -119,6 +129,7 @@ export function attachFirstLap(
     onComplete,
   });
   model.setRing(app.spec);
+  if (model.lapCairn) syncLapCairn();
 
   const initial = app.readCurrentView?.();
   if (initial) model.onView(initial.pos as RingPos, initial.timeS, initial.mode);
@@ -130,14 +141,20 @@ export function attachFirstLap(
     if (!stopped && m) model.setCraft(m.tier, m.mounted);
   });
   const offRing = app.onRingChange?.((next) => {
-    if (!stopped) model.setRing(next.spec);
+    if (!stopped) {
+      model.setRing(next.spec);
+      syncLapCairn();
+    }
   });
 
   const onCairns = (ev: Event): void => {
-    const cairns = readCairns((ev as CustomEvent<unknown>).detail);
+    const detail = (ev as CustomEvent<{ active?: unknown } | null>).detail;
+    const cairns = readCairns(detail);
     if (cairns === null) return;
-    cairnsActive = (ev as CustomEvent<{ active?: unknown }>).detail?.active === true;
     model.setCairns(cairns);
+    if (detail?.active === true && model.lapCairn) {
+      syncLapCairn();
+    }
   };
   const onThermals = (ev: Event): void => {
     const d = (ev as CustomEvent<{ active?: unknown; gliding?: unknown } | null>).detail;
@@ -148,6 +165,7 @@ export function attachFirstLap(
   doc.addEventListener(RING_THERMALS_EVENT, onThermals);
   doc.addEventListener('visibilitychange', onHide);
   globalThis.addEventListener?.('pagehide', onHide);
+  dispatch(SIGNAL_CAIRNS_READY_EVENT);
 
   return {
     model,
@@ -155,6 +173,7 @@ export function attachFirstLap(
       if (stopped) return;
       stopped = true;
       model.flush();
+      dispatch(SIGNAL_CAIRNS_ACTION_EVENT, { type: 'clearLapCairn' });
       offView?.();
       offCraft?.();
       offRing?.();
