@@ -104,7 +104,15 @@ Goal: know what Arcward costs to run today, what it would cost at 10x, 100x and
    assets, large downloads per visit, D1 write volume, shared-world sync traffic.
 4. **Popularity check.** What breaks or gets expensive first if a link goes viral:
    free-tier or plan limits, D1 write limits, Analytics Engine limits, per-request CPU
-   limits, anything without rate limiting or sampling. Say what protection exists.
+   limits, anything without rate limiting or sampling. Say what protection exists. (As of
+   `#4862`, every public write route — `/_/obs`, `/_/reports`, `/_/w/*/ops`, `/_/w/*/edits`,
+   `/_/w/*/echo-stones`, `.../audio`, `.../report` — and `/mcp` tools pair in-memory isolate
+   filters with per-identity and per-IP Cloudflare Workers Rate Limiting bindings in
+   `apps/collector/wrangler.jsonc` (`RL_WORLD_WRITE_{ID,IP}` at 30/60s & 60/60s,
+   `RL_TELEMETRY_{ID,IP}` at 30/60s & 120/60s, `RL_MCP_READ_{ID,IP}` at 60/60s & 120/60s).
+   These bindings add zero separate binding cost and cap per-colo bursts across isolates,
+   though limits remain eventually consistent per Cloudflare location and telemetry-heavy traffic
+   will still hit Workers/D1 plan caps before global per-user auth lands in threat model §6.)
 5. **Recommendations.** File issues for concrete savings with an estimate of the
    saving at 100x traffic. Report the cost table (now, 10x, 100x, 1000x) in the log
    issue.

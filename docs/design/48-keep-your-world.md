@@ -1,6 +1,6 @@
 # 48. Keep your world (idea W8)
 
-Status: **proposed design; the save registry (#4912) and the file format (#4913) are built, the buttons are not.** Idea W8 of
+Status: **proposed design; built behind `?flags=world-file`, off by default: the save registry (#4912), the file format (#4913) and the buttons in Options (#4914).** Idea W8 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -83,6 +83,32 @@ Rules a reader follows:
   into per-ring stores, so it can never remove the player's other rings.
 - The report lists, per section, whether the store can hold text a person typed
   (`holdsText`), so the buttons can mark it as someone else's words (issue #4860).
+
+## The buttons (built behind `?flags=world-file`, #4914)
+
+Code: `apps/web/src/world-file/ui/`, flag file `apps/web/src/flags/web-world-file.ts`.
+Options gains a "Your world" section with "Save my world to a file" and "Load a world
+file".
+
+- Saving uses the save file picker where the browser has one and a plain download where it
+  does not. The file is named `arcward-world-<date>.arcward`.
+- Loading uses the open file picker or a file input. The file is read and checked first,
+  then a question shows what it holds and asks: "Add it to my world" (the default) or
+  "Replace my world with it". Replace asks a second time, saying it cannot be undone.
+- "Add it to my world" leaves the player's settings alone. This departs from "settings
+  replace" above: loading a friend's world should not change your controls. Replace takes
+  the file's settings too.
+- A tick box, off by default, says "This is my own file". When it is off, every record
+  that arrives in a store that can hold typed text is noted in a list
+  (`arcward.world-file.foreign.v1`, registered as `foreign-text`); `isForeignRecord(save,
+  record)` answers whether a record is another person's words. Nothing reads the list yet:
+  the AI sidekick work (design 40, issue #4860) is its first reader. The list never goes
+  into a world file.
+- After a load the page must reload, because the running game still holds the old world
+  and would write it back. Until it does, this page's writes to storage are turned away
+  (`freezeStorageWrites`), and the report has one button, "Reload now"; leaving the report
+  any other way reloads too.
+- Everything from a file is shown with `textContent`, never as markup.
 
 ## What it builds on (checked on `main` at `4ae639e`)
 

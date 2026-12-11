@@ -2,6 +2,7 @@
 // in-memory fallback (docs/tasks/field-journal.md, #1109). Never throws on storage failures.
 import type { RingKey } from '@arcward/core';
 import { FIELD_JOURNAL_SNAPSHOT_VERSION, type FieldJournalSnapshot } from '@arcward/sim';
+import { requestPersistentStorageOnce } from '../save-registry/persistence.ts';
 
 const OPFS_DIR = 'arcward-field-journal';
 const IDB_NAME = 'arcward-field-journal-v1';
@@ -205,7 +206,10 @@ export async function createFieldJournalStore(
     return mem.get(fileKey) ?? null;
   }
 
-  async function writeRaw(ringKey: RingKey, text: string): Promise<boolean> {
+  const hasMeaningfulEntries = (snap: FieldJournalSnapshot): boolean =>
+    Array.isArray(snap.entries) && snap.entries.some((e) => e.kind !== 'province');
+
+  async function writeRaw(ringKey: RingKey, text: string, meaningful = false): Promise<boolean> {
     const fileKey = `${hashRingKey(ringKey)}.json`;
     if (opfsDir) {
       let writable: FileSystemWritableFileStream | null = null;
@@ -215,6 +219,7 @@ export async function createFieldJournalStore(
         await writable.write(text);
         await writable.close();
         mem.delete(fileKey);
+        if (meaningful) void requestPersistentStorageOnce('journal');
         return true;
       } catch {
         if (writable) {
@@ -231,6 +236,7 @@ export async function createFieldJournalStore(
       const ok = await idbPut(idb, fileKey, text);
       if (ok) {
         mem.delete(fileKey);
+        if (meaningful) void requestPersistentStorageOnce('journal');
         return true;
       }
     }
@@ -248,16 +254,18 @@ export async function createFieldJournalStore(
       pending.clear();
       for (const [rk, getter] of entries) {
         let raw: string | null = null;
+        let meaningful = false;
         try {
           const snap = getter();
           if (!snap || typeof snap !== 'object' || Array.isArray(snap)) continue;
           const serialized = JSON.stringify(snap);
           if (typeof serialized !== 'string') continue;
           raw = serialized;
+          meaningful = hasMeaningfulEntries(snap);
         } catch {
           continue;
         }
-        await writeRaw(rk, raw);
+        await writeRaw(rk, raw, meaningful);
       }
     }
   }
@@ -324,7 +332,7 @@ export async function createFieldJournalStore(
         if (typeof serialized !== 'string' || serialized.length > MAX_JOURNAL_SNAPSHOT_BYTES) {
           return false;
         }
-        return await writeRaw(ringKey, serialized);
+        return await writeRaw(ringKey, serialized, hasMeaningfulEntries(snapshot));
       } catch {
         return false;
       }

@@ -1,0 +1,20 @@
+// Public barrel for lazy progressive Chrome Capabilities UI triggers (Refs #4800, Refs #4801).
+export {
+  AUDIO_SINK_CHANGE_EVENT,
+  type AudioSinkChangeDetail,
+  attachFieldGuideAiTranslate,
+  attachJournalAiSummary,
+  attachOptionsChromeCaps,
+  attachPhotoStudioClipCapture,
+  type ChromeCapsTriggerHandle,
+  type FieldGuideAiTranslateOptions,
+  hasAudioOutputSelectionFeature,
+  hasBuiltinSummarizerFeature,
+  hasBuiltinTranslatorFeature,
+  hasDocumentPipFeature,
+  hasFlightClipCaptureFeature,
+  type JournalAiSummaryOptions,
+  type OptionsChromeCapsOptions,
+  type PhotoStudioClipCaptureOptions,
+  TRANSLATION_TARGET_LANGUAGES,
+} from './ui-triggers.ts';

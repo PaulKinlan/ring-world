@@ -16,6 +16,7 @@ import {
   WEB_FLAG_HUB_ENTRIES,
   WEB_FLAG_HUB_PRESETS,
 } from './presets.ts';
+import { RENDER_PASS_FLAGS } from './render-pass-flags.ts';
 import { attachFlagHubSearchEnhancer } from './search.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
@@ -363,7 +364,18 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
     // on/off state is known before the panel can be opened.
     try {
       const loaded = allFlags();
-      catalog = loaded.map((f) => ({ name: f.name, task: f.task, turnsOn: f.turnsOn }));
+      const built: FlagCatalogEntry[] = loaded.map((f) => ({
+        name: f.name,
+        task: f.task,
+        turnsOn: f.turnsOn,
+      }));
+      const seen = new Set(built.map((f) => f.name));
+      for (const [id, name] of RENDER_PASS_FLAGS) {
+        if (seen.has(name)) continue;
+        seen.add(name);
+        built.push({ name, task: 'render', turnsOn: `Render pass ${id}` });
+      }
+      catalog = built;
       if (!defaults) {
         const defaultFiles = loaded.filter((f) => f.defaultEnabled === true);
         defaults = {
@@ -381,27 +393,6 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
     } catch {
       // Catalog load failure safely leaves empty list fallback.
     }
-    // Render passes with no page file are flags too. Their names come from the render
-    // package's static table (no pass or shader is loaded), fetched lazily.
-    void import('@arcward/render').then(
-      ({ PASS_METADATA }) => {
-        if (stopped) return;
-        const seen = new Set(catalog.map((f) => f.name));
-        const extra: FlagCatalogEntry[] = [];
-        for (const id of Object.keys(PASS_METADATA).sort()) {
-          const name = PASS_METADATA[id]?.flag;
-          if (typeof name !== 'string' || seen.has(name)) continue;
-          seen.add(name);
-          extra.push({ name, task: 'render', turnsOn: `Render pass ${id}` });
-        }
-        if (extra.length === 0) return;
-        catalog = [...catalog, ...extra];
-        refresh();
-      },
-      () => {
-        // The page flags are still listed.
-      },
-    );
   }
 
   function currentActiveFlags(): string[] {
