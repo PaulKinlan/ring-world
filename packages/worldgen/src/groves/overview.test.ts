@@ -67,7 +67,7 @@ function world(preset: object, id = 'p1'): World {
   };
 }
 
-const ring = world(presets.small);
+const ring = world(presets.small as never);
 const cylinder = world(cylinderPresets.islandThree as never);
 
 describe('groves on the arch: a ring (texels are kilometres across)', () => {
