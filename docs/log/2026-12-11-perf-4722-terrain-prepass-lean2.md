@@ -41,23 +41,37 @@ On `macbook-coastal-high` (`2429x1518`, `6.668 ms`), `surfaces` similarly accoun
 
 ---
 
-## 3. Diagnostic Apple Metal 3 Measurements & Visual Parity
+## 3. Balanced Apple Metal 3 `ABBAABBA` Measurements & Visual Parity
 
-*(Preliminary prototype measurements on `darwin-arm64`, Headless Chrome `159.0.8154.6`, `apple · metal-3`, unquantized timestamps, `?flags=no-scenery`, `durationS: 3`; full balanced `ABBAABBA` Metal 3 benchmark + direct pixel-diff against clean `origin/main` PNGs queued next on `[gpu-lock]`):*
+Measured on `darwin-arm64`, Headless Chrome for Testing (`channel: 'chromium'`, `apple · metal-3`, `isSoftwareAdapter: false`, unquantized timestamps `--enable-dawn-features=disable_timestamp_query_quantization`, `0` errors across all 24 runs). Two isolated prebundled Vite builds (`A = origin/main @ 8c824ff1a`, `B = PR #5026 @ f07b0ffb5`) were warmed up (discarded) and alternated in strict balanced `ABBAABBA` order (`4` paired rounds, `durationS: 3`, `?flags=no-scenery,no-app-sector-link-landing,no-first-light` so all GPU timer segments stay unclipped under `MAX_SEGMENTS = 64` on `origin/main`):
 
-| Scene (`2880x1800 -> 2429x1518 high`) | Baseline `gpu.frame` (ms) | Optimized `gpu.frame` (ms) | Delta | `gpu.terrain` | `gpu.prepass` |
+| Scene (`2880x1800 -> 2429x1518 high`) | Baseline A `gpu.frame` (med ms) | Branch B `gpu.frame` (med ms) | Delta (`pairedMed`, pair range) | `gpu.terrain` (A -> B) | `gpu.prepass` (A -> B) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `macbook-into-the-ground-high` | `7.315` | **`6.527`** | **`-0.788 ms` (`-10.8%`)** | `3.976 -> 3.499` (`-0.477 ms`) | `1.349 -> 0.908` (`-0.441 ms`, `-32.7%`) |
-| `macbook-coastal-high` | `6.668` | **`6.279`** | **`-0.389 ms` (`-5.8%`)** | `2.864 -> 2.739` (`-0.125 ms`) | `1.302 -> 0.844` (`-0.458 ms`, `-35.2%`) |
-| `macbook-great-bare-high` | `4.905` | **`4.554`** | **`-0.351 ms` (`-7.2%`)** | `1.606 -> 1.467` (`-0.139 ms`) | `0.837 -> 0.730` (`-0.107 ms`, `-12.8%`) |
+| `macbook-into-the-ground-high` | `7.386` | **`6.311`** | **`-1.075 ms` (`-14.6%`)** (`-1.053 ms`, `-1.003..-1.186 ms`) | `3.997 -> 3.401` (**`-0.595 ms`**, `-14.9%`) | `1.344 -> 0.911` (**`-0.433 ms`**, `-32.3%`) |
+| `macbook-coastal-high` | `6.588` | **`6.088`** | **`-0.499 ms` (`-7.6%`)** (`-0.495 ms`, `-0.398..-0.574 ms`) | `2.806 -> 2.655` (**`-0.151 ms`**, `-5.4%`) | `1.046 -> 0.846` (**`-0.200 ms`**, `-19.1%`) |
+| `macbook-great-bare-high` | `4.872` | **`4.714`** | **`-0.158 ms` (`-3.2%`)** (`-0.145 ms`, `-0.033..-0.264 ms`) | `1.578 -> 1.484` (**`-0.094 ms`**, `-5.9%`) | `0.847 -> 0.788` (**`-0.059 ms`**, `-7.0%`) |
 
-- **`1920x1080` Hardware Visual Parity (preliminary):** `ref-first-light` `0.11%` PASS (`mean Δ = 0.07`), `ref-from-the-ridge` `0.89%` PASS (`mean Δ = 0.45`), `ref-into-the-star` `0.08%` PASS (`mean Δ = 0.09`), `ref-long-dusk` `0.00%` PASS (`mean Δ = 0.02`); daytime shots matched clean `origin/main` within `+0.01%` (`ref-high-day`) and `+0.08%` (`ref-under-the-plate`). Full direct PNG comparison against clean `origin/main` captures will be recorded in the final `ABBAABBA` run.
+Tail passes remained flat within noise (`macbook-into-the-ground-high`: `gpu.resolve` `0.720 -> 0.720 ms` [`-0.000 ms`], `gpu.post` `0.318 -> 0.316 ms` [`-0.002 ms`]). Every single B run beat every single A run on both `macbook-into-the-ground-high` (`6.287..6.393 ms` vs `7.322..7.502 ms`) and `macbook-coastal-high` (`5.968..6.202 ms` vs `6.463..6.672 ms`).
+
+### `7/7` Hardware Visual Parity (`1920x1080`, `apple · metal-3`, `0` errors)
+
+All 7 reference views pass well under the `2.5%` (`channelThreshold = 16`) visual gate:
+
+- **Committed hardware baselines (`pnpm bench --visual --hardware`):**
+  - `ref-first-light`: **PASS `0.11%`** (`2,325 / 2,073,600` px, `mean Δ = 0.07`)
+  - `ref-from-the-ridge`: **PASS `0.89%`** (`18,419 / 2,073,600` px, `mean Δ = 0.45`)
+  - `ref-into-the-star`: **PASS `0.08%`** (`1,614 / 2,073,600` px, `mean Δ = 0.09`)
+  - `ref-long-dusk`: **PASS `0.00%`** (`87 / 2,073,600` px, `mean Δ = 0.02`)
+- **Direct A vs B pixel diff against clean `origin/main` (the 3 daytime/scenery views shifted by `#4984` relative to pre-`#4984` committed PNGs):**
+  - `ref-high-day`: **PASS `0.134%`** (`2,785 / 2,073,600` px, `mean Δ = 0.50`)
+  - `ref-into-the-ground`: **PASS `0.383%`** (`7,952 / 2,073,600` px, `mean Δ = 2.36`)
+  - `ref-under-the-plate` (`origin/main @ 5279bc7f5`, `no-app-sector-link-landing,no-first-light` to avoid `#4969` teleport): **PASS `0.132%`** (`2,745 / 2,073,600` px, `mean Δ = 0.73`, `meanLuma 104.43 -> 104.53`, `0` errors)
 
 ---
 
-## 4. Off-GPU Checks Run
+## 4. Verification
 
 - `pnpm exec biome check` on all edited TS files: **PASS (`0` issues)**.
-- `pnpm --filter @arcward/render exec vitest run --project node src/terrain/`: **13/13 files, 112/112 tests PASS**.
+- `pnpm --filter @arcward/render exec vitest run --project node src/terrain/`: **13/13 files, 112/112 tests PASS** (`pass-lifecycle.test.ts` + `materials.test.ts` `--repeats 5`: `2/2`, `36/36 x 5` PASS in `1.98 s`).
 - `pnpm check --browser=none`: **PASS in `19 s`** (`19/19` repo checks, `@arcward/render` lint/typecheck/298 Node test files, `@arcward/web` lint/typecheck/build/306 Node test files / 1,771 tests).
-- Pending before Ready: balanced Metal 3 `ABBAABBA` benchmark + direct `7/7` `1920x1080` visual diff (`[gpu-lock]`) + full uncached `pnpm check` (`[chromium-slot]`).
+- Pending `[chromium-slot]`: terrain Chromium/WebGPU browser suite + full uncached `pnpm check` on merged `origin/main`.
