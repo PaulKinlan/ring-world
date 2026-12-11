@@ -34,7 +34,7 @@ describe('@arcward/render workbench gallery index', () => {
   const cardHrefs = extractCardHrefs(html);
 
   it('links every sibling *.html workbench file with no broken or duplicate hrefs', () => {
-    expect(htmlFiles).toHaveLength(37);
+    expect(htmlFiles).toHaveLength(38);
     for (const required of [
       'craft.html',
       'world-markings.html',
