@@ -24,6 +24,7 @@ export interface BuildingRenderBatchPayload {
   readonly enclosed: Uint8Array;
   readonly patina: Float32Array;
   readonly seed: Uint32Array;
+  readonly preview?: Uint8Array | Uint16Array | Float32Array;
 }
 
 export interface BuildingRenderPortMessage {
@@ -137,7 +138,8 @@ function isValidBatchPayload(raw: unknown): raw is BuildingRenderBatchPayload {
     Object.hasOwn(b, 'patina') &&
     isSizedTypedArray(b.patina, n) &&
     Object.hasOwn(b, 'seed') &&
-    isSizedTypedArray(b.seed, n)
+    isSizedTypedArray(b.seed, n) &&
+    (!Object.hasOwn(b, 'preview') || b.preview === undefined || isSizedTypedArray(b.preview, n))
   );
 }
 
@@ -232,6 +234,15 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
       const enclosed = src.enclosed.subarray(0, count).slice();
       const patina = src.patina.subarray(0, count).slice();
       const seed = src.seed.subarray(0, count).slice();
+      const srcPreview = (src as { readonly preview?: unknown }).preview;
+      const preview =
+        srcPreview instanceof Uint8Array && srcPreview.length >= count
+          ? srcPreview.subarray(0, count).slice()
+          : srcPreview instanceof Uint16Array && srcPreview.length >= count
+            ? srcPreview.subarray(0, count).slice()
+            : srcPreview instanceof Float32Array && srcPreview.length >= count
+              ? srcPreview.subarray(0, count).slice()
+              : undefined;
 
       const batch: BuildingRenderBatchPayload = {
         count,
@@ -248,6 +259,7 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
         enclosed,
         patina,
         seed,
+        ...(preview ? { preview } : {}),
       };
       const transfer: Transferable[] = [
         ts0.buffer,
@@ -262,6 +274,7 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
         enclosed.buffer,
         patina.buffer,
         seed.buffer,
+        ...(preview ? [preview.buffer] : []),
       ];
       post(
         { type: 'setBatch', ringKey: rk, reducedMotion: Boolean(reducedMotion), batch },

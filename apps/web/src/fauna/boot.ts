@@ -26,9 +26,13 @@ import {
   triggerFaunaScatter,
   type World,
 } from '@arcward/sim';
-import type { FaunaCatalog, RingContext } from '@arcward/worldgen';
+import { type FaunaCatalog, heightAt, type RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
-import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import {
+  AUDIO_CAPTIONS_CUE_EVENT,
+  subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
+} from '../audio/a11y-bridge.ts';
 import { unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
@@ -146,6 +150,7 @@ interface MutableWorldAudioInput {
   airDensity: number;
   airThicknessM: number;
   heightM: number;
+  aglM: number;
   faunaGain: number;
   mono: boolean;
 }
@@ -300,12 +305,24 @@ export function attachFaunaExperience(
     onCue: emitCue,
   });
 
+  const applyFaunaAudioGain = () => {
+    if (stopped) return;
+    const prefs = a11ySub.get();
+    const gain = muteSub.get() ? 0 : prefs.ambienceGain;
+    audioInput.faunaGain = gain;
+    audioInput.mono = prefs.monoAudio;
+    audio.update({ faunaGain: gain, mono: prefs.monoAudio }, safeNowMs());
+  };
+
   const a11ySub = subscribeAudioA11yPreferences(
-    (prefs) => {
-      if (stopped) return;
-      audioInput.faunaGain = prefs.ambienceGain;
-      audioInput.mono = prefs.monoAudio;
-      audio.update({ faunaGain: prefs.ambienceGain, mono: prefs.monoAudio }, safeNowMs());
+    () => {
+      applyFaunaAudioGain();
+    },
+    { doc: doc ?? null },
+  );
+  const muteSub = subscribeAudioMutePreference(
+    () => {
+      applyFaunaAudioGain();
     },
     { doc: doc ?? null },
   );
@@ -329,7 +346,8 @@ export function attachFaunaExperience(
     airDensity: 1,
     airThicknessM: AIR_THICKNESS_FALLBACK_M,
     heightM: 0,
-    faunaGain: initialA11y.ambienceGain,
+    aglM: 0,
+    faunaGain: muteSub.get() ? 0 : initialA11y.ambienceGain,
     mono: initialA11y.monoAudio,
   };
 
@@ -598,6 +616,14 @@ export function attachFaunaExperience(
 
     const daylight = clamp01(Number.isFinite(state.sunDotUp) ? state.sunDotUp : 0.75);
     const submerged = pos.h < activeCtx.waterLevelM - 0.5;
+    let groundH = 0;
+    try {
+      const h = heightAt(activeCtx, pos.ts0, pos.s, pos.u);
+      if (Number.isFinite(h)) groundH = h;
+    } catch {
+      groundH = 0;
+    }
+    const aglM = Math.max(0, pos.h - groundH);
 
     const creatures = state.creatures;
     const species = state.catalog.species;
@@ -612,6 +638,10 @@ export function attachFaunaExperience(
     for (let i = 0; i < state.creatureCount; i++) {
       const sp = species[creatures.speciesId[i] as number];
       if (!sp) continue;
+      const creatureH = creatures.h[i] as number;
+      const dH = Number.isFinite(creatureH) ? Math.abs(creatureH - pos.h) : 0;
+      if (sp.bodyPlan === 'glider' && dH > 120) continue;
+      if (sp.bodyPlan !== 'glider' && dH > 80) continue;
       let pan = 0;
       if (hasValidCirc) {
         creaturePos.ts0 = creatures.ts0[i] as number;
@@ -659,6 +689,7 @@ export function attachFaunaExperience(
       (spec.atmosphere as { scaleHeightM?: number } | undefined)?.scaleHeightM ??
       AIR_THICKNESS_FALLBACK_M;
     audioInput.heightM = pos.h;
+    audioInput.aglM = aglM;
 
     const audioFrame = audio.updateWorldState(audioInput as FaunaWorldAudioInput, safeNowMs());
 
@@ -771,6 +802,7 @@ export function attachFaunaExperience(
         });
       }
       safeCall(() => a11ySub.stop());
+      safeCall(() => muteSub.stop());
       safeCall(removeUnlockListeners);
       safeCall(() =>
         win?.removeEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent, passiveOpts),

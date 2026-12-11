@@ -2,18 +2,47 @@ import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
 import { json, methodNotAllowed, noContent, readLimited, TooLarge } from '../lib/body.ts';
 import { scrubCrashReportBody } from '../lib/crash-loaf.ts';
-import { scrubPageUrl, stripControlChars, userAgentClass } from '../lib/privacy.ts';
-import { RateLimiter } from '../lib/rate-limit.ts';
+import { scrubPageUrl, userAgentClass } from '../lib/privacy.ts';
+import {
+  checkDualRateLimit,
+  clientIpRateKey,
+  RateLimiter,
+  sanitizeRateLimitKey,
+  tokenBucketQuota,
+} from '../lib/rate-limit.ts';
 import { type BrowserReport, checkReports } from '../lib/validate.ts';
 
 /** Per-client Reporting API throttle: 30 bursts (up to 3k reports), then 1 delivery per 2 s (#1167). */
-const limiter = new RateLimiter(30, 0.5);
+const defaultIpLimiter = new RateLimiter(30, 0.5);
+const defaultIdLimiter = new RateLimiter(30, 0.5);
+
+export interface ReportsHandlerOptions {
+  readonly idLimiter?: RateLimiter;
+  readonly ipLimiter?: RateLimiter;
+  readonly now?: () => number;
+}
 
 const MAX_BYTES = 65536;
 const MAX_BODY_JSON = 16384;
 
 /** Content types browsers use for Reporting API deliveries (and tools that post JSON). */
 const ACCEPTED = ['application/reports+json', 'application/json'];
+
+function resolveReportIdentityKey(
+  request: Request,
+  ipKey: string,
+  reports: readonly BrowserReport[],
+): string {
+  const headerId =
+    request.headers.get('X-Arcward-Session-Id') ?? request.headers.get('X-Arcward-Author-Id');
+  if (typeof headerId === 'string' && headerId.trim().length > 0) {
+    return sanitizeRateLimitKey(`id:${headerId}`);
+  }
+  // Browser Reporting API sends no auth session until section 6 cookies exist; scope anonymous
+  // identity by (ipKey, report.type) so one caller cannot throttle crash reports for another IP.
+  const primaryType = sanitizeRateLimitKey(reports[0]?.type ?? 'report', 'report').slice(0, 32);
+  return `${ipKey}:type:${primaryType}`;
+}
 
 /**
  * `POST /_/reports`: deliveries from the browser's Reporting API to the endpoint in
@@ -24,7 +53,7 @@ const ACCEPTED = ['application/reports+json', 'application/json'];
 export async function handleReports(
   request: Request,
   env: Env,
-  rateLimiter: RateLimiter = limiter,
+  rateLimiterOrOpts: RateLimiter | ReportsHandlerOptions = {},
 ): Promise<Response> {
   if (request.method === 'OPTIONS') return noContent();
   if (request.method !== 'POST') return methodNotAllowed('POST, OPTIONS');
@@ -48,10 +77,20 @@ export async function handleReports(
   if (!check.ok) return json({ error: check.error }, 400);
   if (check.value.length === 0) return noContent();
 
-  const now = Date.now();
-  const rawIp = stripControlChars(request.headers.get('CF-Connecting-IP') ?? '').trim();
-  const clientKey = rawIp.slice(0, 64) || 'default';
-  if (!rateLimiter.take(clientKey, now)) return json({ error: 'rate limited' }, 429);
+  const opts: ReportsHandlerOptions =
+    rateLimiterOrOpts instanceof RateLimiter ? { ipLimiter: rateLimiterOrOpts } : rateLimiterOrOpts;
+  const now = (opts.now ?? Date.now)();
+  const ipKey = clientIpRateKey(request);
+  const identityKey = resolveReportIdentityKey(request, ipKey, check.value);
+  const idLim = opts.idLimiter ?? defaultIdLimiter;
+  const ipLim = opts.ipLimiter ?? defaultIpLimiter;
+  const rl = await checkDualRateLimit({
+    identityMemory: tokenBucketQuota(idLim, identityKey, now),
+    ipMemory: tokenBucketQuota(ipLim, ipKey, now),
+    identityBinding: { binding: env.RL_TELEMETRY_ID, key: `reports:id:${identityKey}` },
+    ipBinding: { binding: env.RL_TELEMETRY_IP, key: `reports:ip:${ipKey}` },
+  });
+  if (!rl.allowed) return json({ error: 'rate limited' }, 429);
   const headerUa = request.headers.get('User-Agent');
   const rows = await Promise.all(check.value.map((r) => reportRow(r, now, headerUa)));
   await env.OBS_DB.batch(
