@@ -4,6 +4,7 @@
 // Readout HUD (Shift+E) so default pages pay zero bundle bytes, zero worker overhead, and zero GPU draws.
 import { defaultWorkers } from '../app.ts';
 import type { EcologyHudController } from '../ecology/boot.ts';
+import { isExplicitFlag } from '../skeleton/explicit-flag.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 /** Canonical flag name matching `ECOLOGY_FLAG` in `@arcward/worldgen`. */
@@ -87,7 +88,12 @@ const flag: FeatureFlag = {
           if (renderPort) closePortQuietly(renderPort);
           return;
         }
-        controller = attachEcologyHud(app, { renderPort });
+        controller = attachEcologyHud(app, {
+          renderPort,
+          // On by default since 2026-12-11: the panel stays closed until its hotkey
+          // unless the link names the flag.
+          initialVisible: isExplicitFlag(app, flag.name),
+        });
       },
       () => {
         if (renderPort) closePortQuietly(renderPort);

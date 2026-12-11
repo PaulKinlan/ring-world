@@ -110,12 +110,18 @@ describe('weather-terminator/boot (#1106, #1873)', () => {
     vi.useRealTimers();
   });
 
-  it('remains strictly off bare `/` defaults for zero default overhead', () => {
-    expect(SKELETON_DEFAULT_FLAGS).not.toContain(TERMINATOR_WEATHER_FLAG);
+  it('is on with a bare link since 2026-12-11, off on a low-quality start and with no-terminator-weather', () => {
+    expect(SKELETON_DEFAULT_FLAGS).toContain(TERMINATOR_WEATHER_FLAG);
     const bareFlags = resolveSkeletonDefaultFlags(parseFlags(''));
-    expect(bareFlags).not.toContain(TERMINATOR_WEATHER_FLAG);
+    expect(bareFlags).toContain(TERMINATOR_WEATHER_FLAG);
     const active = flagsOn(bareFlags, allFlags());
-    expect(active.some((f) => f.name === TERMINATOR_WEATHER_FLAG)).toBe(false);
+    expect(active.some((f) => f.name === TERMINATOR_WEATHER_FLAG)).toBe(true);
+    expect(resolveSkeletonDefaultFlags(parseFlags(''), { lowStart: true })).not.toContain(
+      TERMINATOR_WEATHER_FLAG,
+    );
+    expect(resolveSkeletonDefaultFlags(parseFlags('?flags=no-terminator-weather'))).not.toContain(
+      TERMINATOR_WEATHER_FLAG,
+    );
   });
 
   it('hardens computeTerminatorCaptionCue against none phase, infinite/NaN gusts, and yaw panning', () => {
