@@ -164,6 +164,60 @@ export const UI_CSS = `
   outline: 2px solid var(--aw-accent);
   outline-offset: 2px;
 }
+/* Two kinds of pressed button, told apart by a mark before the label so the player can see
+   how a control behaves before clicking it (#4828). Colour says only "on / selected", and it
+   is the same amber everywhere.
+   - choice: one of a set (Walk / Fly, quality, UI scale). A radio mark: hollow ring, filled
+     when selected.
+   - toggle: independent on / off (Craft, Captions, Diagnostics). A switch mark: knob left
+     when off, right when on.
+   Opt in with data-aw-kind="choice" | "toggle" on a button that also carries aria-pressed.
+   Options chips and the caption pills are covered here by their existing attributes. */
+button[data-aw-kind="choice"][aria-pressed]::before,
+button.aw-opt-chip[aria-pressed]:not([data-opt-toggle])::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 0.78em;
+  height: 0.78em;
+  margin-inline-end: 0.45em;
+  vertical-align: -0.06em;
+  border: 0.13em solid currentColor;
+  border-radius: 50%;
+  opacity: 0.8;
+}
+button[data-aw-kind="choice"][aria-pressed="true"]::before,
+button.aw-opt-chip[aria-pressed="true"]:not([data-opt-toggle])::before {
+  background: radial-gradient(circle, currentColor 0 38%, transparent 44%);
+  opacity: 1;
+}
+button[data-aw-kind="toggle"][aria-pressed]::before,
+button.aw-opt-chip[data-opt-toggle][aria-pressed]::before,
+.aw-ui button.aw-cap-toggle[aria-pressed]::before,
+.aw-ui button.aw-cap-mute[aria-pressed]::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 1.7em;
+  height: 0.95em;
+  margin-inline-end: 0.5em;
+  vertical-align: -0.14em;
+  border: 0.11em solid currentColor;
+  border-radius: 999px;
+  background: radial-gradient(circle at 0.38em 50%, currentColor 0 0.23em, transparent 0.27em);
+  opacity: 0.8;
+}
+button[data-aw-kind="toggle"][aria-pressed="true"]::before,
+button.aw-opt-chip[data-opt-toggle][aria-pressed="true"]::before,
+.aw-ui button.aw-cap-toggle[aria-pressed="true"]::before,
+.aw-ui button.aw-cap-mute[aria-pressed="true"]::before {
+  background:
+    radial-gradient(circle at calc(100% - 0.38em) 50%, var(--aw-kind-knob, #0b1220) 0 0.23em, transparent 0.27em),
+    currentColor;
+  opacity: 1;
+}
+/* On a solid amber chip the text is dark, so the knob is the light one. */
+button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
 .aw-ui input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
@@ -845,6 +899,8 @@ export const UI_CSS = `
     color: ButtonText;
     border: 1px solid ButtonText;
   }
+  button[aria-pressed]::before { forced-color-adjust: auto; }
+  button[aria-pressed="true"] { --aw-kind-knob: Highlight; }
   .aw-ui button[aria-pressed="true"] {
     background: Highlight;
     color: HighlightText;
