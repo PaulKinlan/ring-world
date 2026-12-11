@@ -38,4 +38,10 @@
   - `@arcward/web:build` (`vite build`): `2568` modules transformed, passed
   - `@arcward/web:test:node`: `323 passed (323)` test files / `1909 passed (1909)` tests (`32.10 s`)
   - `Tasks: 4 successful, 4 total` (`34.862 s`), `pnpm check --browser=none` overall passed (`147 s`).
-- **Browser Check:** Pending `[chromium-slot]` full uncached `pnpm check` (`@arcward/web:test:browser`).
+- **Full Uncached Chromium `pnpm check` (`7f773b4ba`, merged onto green `origin/main` `b1e746ab3`, `0` cached across browser tasks, `82 s`):**
+  - `repo checks`: `19/19` passed (`4.4 s`)
+  - `@arcward/web:build`: `2633` modules transformed, passed
+  - `@arcward/web:test:node`: **`330 passed (330)` / `1960 passed (1960)`** (`28.26 s`)
+  - `@arcward/web:test:browser` (`0` cached, `45.935 s`):
+    - `chromium-isolated`: **`113 passed (113)` / `364 passed (364)`** (`31.89 s`)
+    - `vitest.copy.config.ts`: **`22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`** (`12.37 s`)
