@@ -37,9 +37,13 @@ function patternPostPass(): PassEntry {
   return { id: 'test-hdr-post', module: { default: () => pass } };
 }
 
+// A counted frame timestamp: raw `performance.now` is banned in tests (#1039, #5084).
+let settleFrame = 0;
+
 async function settle(r: Renderer, frames = 3): Promise<void> {
   for (let i = 0; i < frames; i++) {
-    r.frame(performance.now());
+    settleFrame += 1;
+    r.frame(settleFrame * (1000 / 60));
     await r.device?.queue.onSubmittedWorkDone();
   }
 }
