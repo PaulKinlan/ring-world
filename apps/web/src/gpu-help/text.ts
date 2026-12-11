@@ -5,7 +5,14 @@
 /** Why the renderer could not run, as `render.fatal` reports it in its `category` field. */
 export type RenderFatalCategory = 'no-adapter' | 'device-create' | 'device-lost' | 'other';
 
-export type GpuHelpPlatform = 'linux' | 'windows' | 'mac' | 'chromeos' | 'android' | 'ios' | 'other';
+export type GpuHelpPlatform =
+  | 'linux'
+  | 'windows'
+  | 'mac'
+  | 'chromeos'
+  | 'android'
+  | 'ios'
+  | 'other';
 
 export const GPU_HELP_PAGE = '/help/webgpu.html';
 export const WEBGPU_SAMPLE_URL = 'https://webgpu.github.io/webgpu-samples/?sample=helloTriangle';
@@ -102,7 +109,11 @@ export function gpuHelpText(category: RenderFatalCategory, platform: GpuHelpPlat
 }
 
 /** What "Copy details" puts on the clipboard, for a bug report. No address, no ring name. */
-export function gpuHelpDetails(reason: string, category: RenderFatalCategory, userAgent: string): string {
+export function gpuHelpDetails(
+  reason: string,
+  category: RenderFatalCategory,
+  userAgent: string,
+): string {
   return [
     'Arcward could not start its renderer.',
     `Problem: ${category}`,

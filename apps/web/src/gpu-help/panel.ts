@@ -1,10 +1,11 @@
 // The troubleshooting panel for "the browser would not give us a graphics card" (issue #4834).
 // A calm, centred card over the page instead of the red "The renderer stopped" banner. Plain
 // DOM, no innerHTML. It is not hidden by Clean View: without it the page is a black screen.
+// Shown as a manual popover, so it needs no z-index (tools/check hud-z-ladder).
 import {
   GPU_HELP_PAGE,
-  gpuHelpDetails,
   type GpuHelpPlatform,
+  gpuHelpDetails,
   gpuHelpText,
   type RenderFatalCategory,
   WEBGPU_SAMPLE_URL,
@@ -20,8 +21,10 @@ export const GPU_HELP_CSS = `
   position: fixed;
   left: 50%;
   top: 50%;
+  right: auto;
+  bottom: auto;
+  margin: 0;
   transform: translate(-50%, -50%);
-  z-index: 2147483000;
   box-sizing: border-box;
   width: min(560px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
@@ -219,7 +222,16 @@ export function showGpuHelpPanel(doc: Document, opts: GpuHelpPanelOptions): GpuH
   detail.className = 'aw-gh-detail';
   root.append(row, detail);
 
+  // A manual popover: the browser's top layer puts it above the whole HUD without a z-index,
+  // and it does not trap focus or close on a click outside.
+  root.setAttribute('popover', 'manual');
   doc.body.append(root);
+  try {
+    root.showPopover();
+  } catch {
+    // No popover support: it still shows as a fixed card, under any open HUD drawer.
+    root.removeAttribute('popover');
+  }
   return {
     element: root,
     remove() {

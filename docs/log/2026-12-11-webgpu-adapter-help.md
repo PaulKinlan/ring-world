@@ -15,7 +15,7 @@ Paul (2026-12-11): a warning that says how to fix it is enough; no code workarou
 - `apps/web/src/gpu-help/panel.ts`: a calm centred panel, "Your browser can't use the graphics
   card right now", with four steps for everyone, a note for the platform (Linux gets the
   tester's Intel-pinning Flatpak command with a Copy button; Windows gets the per-app GPU
-  setting), links to the full guide and the WebGPU test triangle, Try again, and Copy details
+  setting), links to the full guide and the WebGPU test triangle, Try again, and Copy details. It is a manual popover (top layer), so it sits above the HUD with no z-index
   (the error and the user agent only). Loaded on demand, so it costs nothing on a normal start.
 - `apps/web/public/help/webgpu.html`: the full guide, a static page at `/help/webgpu.html`.
 - `apps/web/src/app.ts`: the `fatal` handler shows the panel for `no-adapter` and
