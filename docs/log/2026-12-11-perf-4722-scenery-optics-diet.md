@@ -77,3 +77,7 @@ Direct pixel comparison (`channelThreshold = 16`, `maxDiffRatio = 0.025`, `2,073
 - `pnpm --filter @arcward/render exec tsc --noEmit`: **PASS (`0` errors)**.
 - `pnpm --filter @arcward/render exec vitest run --project node src/device/pipeline-constants.test.ts src/sky-rainbow/ src/valley-mist/`: **`4/4` files, `19/19` tests PASS** (incl. `#5074` strict stage override guard `2/2` PASS).
 - `pnpm check --browser=none`: **PASS** (recorded on commit; full uncached Metal 3 Chromium `pnpm check` queued for `[chromium-slot]`).
+
+## Chromium check (chromium-slot turn)
+
+Merged origin/main `2c421fd56`. Targeted Chromium: `src/sky-rainbow/` + `src/valley-mist/` 2 files / 3 tests passed. Full `pnpm check` passed on the merge commit in 70 s (render browser 187 files / 551 tests passed, 1 skipped).
