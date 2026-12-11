@@ -75,7 +75,11 @@ over `render.fatal` events whose category is `no-adapter` or `device-create`
     first paragraph; the dev collector's `events` table has `web.gpu.compat` with the
     description and limits, and its `counts` table has `web.gpu.compat_only` = 1;
   - without the flag: no line, no event.
+- On the preview (`df2b8711-arcward.kinlan-test.workers.dev`, commit 5332a48) with the
+  flag and the same stand-in adapter: the panel showed the line, and the page posted
+  `web.gpu.compat` and `web.gpu.compat_only` to the collector (answer 204).
   Telemetry is sent in batches; the event arrived about 10 s after the failure.
+- `pnpm check` passed on 5332a48 (254 s).
 
 ## Left for later
 
