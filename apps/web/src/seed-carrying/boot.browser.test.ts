@@ -1,6 +1,6 @@
 // Real-DOM tests for the seed carrying panel (`web-seed-carrying`, #4942): the gather and
 // plant prompts appear only with a valid target.
-import type { MainToSim, RingPos } from '@arcward/core';
+import type { MainToRender, MainToSim, RingPos } from '@arcward/core';
 import { ringTimeS } from '@arcward/sim';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
@@ -42,7 +42,7 @@ function harness() {
     ...document.querySelectorAll<HTMLElement>(`.aw-seed-carrying ${sel}`),
   ];
   const status = () => q('[role=status]')?.textContent ?? '';
-  return { f, attach, state, sent, storage, q, all, status };
+  return { f, app, attach, state, sent, storage, q, all, status };
 }
 
 describe('seed carrying panel', () => {
@@ -149,5 +149,63 @@ describe('seed carrying panel', () => {
     expect(root && getComputedStyle(root).display).toBe('none');
     c.stop();
     expect(document.querySelector('.aw-seed-carrying')).toBeNull();
+  });
+});
+
+describe('seed carrying sends the groves to the render worker (#5133)', () => {
+  function withRender() {
+    const h = harness();
+    const toRender: MainToRender[] = [];
+    (h.app as unknown as { render: unknown }).render = {
+      send: (m: MainToRender) => void toRender.push(m),
+    };
+    return { ...h, toRender };
+  }
+
+  it('sends nothing with no plantings, then the list after planting, look-ahead and an hour', () => {
+    const h = withRender();
+    const c = h.attach();
+    expect(h.toRender).toEqual([]);
+    h.q<HTMLButtonElement>('button[data-action=gather]')?.click();
+    expect(h.toRender).toEqual([]);
+    h.state.pos = h.f.soil;
+    c.refresh();
+    h.all('button[data-action=plant]')[0]?.click();
+    const first = h.toRender.at(-1);
+    expect(first?.type).toBe('setPlantings');
+    if (first?.type !== 'setPlantings') throw new Error('no setPlantings');
+    expect(first.plantings).toHaveLength(1);
+    expect(Object.keys(first.plantings[0] ?? {}).sort()).toEqual([
+      'id',
+      'plantedAtS',
+      'pos',
+      'speciesIndex',
+    ]);
+    expect(first.ringTimeS).toBeCloseTo(ringTimeS(h.f.spec, NOW_MS), 3);
+
+    // Same state, same second: nothing new.
+    const n = h.toRender.length;
+    c.refresh();
+    expect(h.toRender.length).toBe(n);
+
+    // An hour of ring time later it is sent again, grown.
+    h.state.nowMs += 3_600_000;
+    c.refresh();
+    expect(h.toRender.length).toBe(n + 1);
+
+    // Looking ahead a week sends the list grown a week further.
+    const sel = h.q<HTMLSelectElement>('select[data-action=look-ahead]');
+    if (!sel) throw new Error('no look-ahead');
+    sel.value = '7';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    const ahead = h.toRender.at(-1);
+    if (ahead?.type !== 'setPlantings') throw new Error('no setPlantings');
+    expect(ahead.ringTimeS).toBeCloseTo(ringTimeS(h.f.spec, h.state.nowMs) + 7 * 86_400, 3);
+
+    // Switching seed carrying off takes the groves out of the world.
+    c.stop();
+    const last = h.toRender.at(-1);
+    if (last?.type !== 'setPlantings') throw new Error('no setPlantings');
+    expect(last.plantings).toEqual([]);
   });
 });

@@ -7,7 +7,7 @@
 // Time: a grove's age is ring time (`ringTimeS`, design 61), which is real time. It never
 // follows the previewed clock, so scrubbing the Time panel does not age a grove. The panel's
 // own "Show groves as they will be" looks ahead instead, and changes nothing.
-import type { RingPos, RingSpec } from '@arcward/core';
+import { capPlantings, type Planting, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringTimeS } from '@arcward/sim';
 import type { RingContext } from '@arcward/worldgen';
@@ -20,6 +20,8 @@ export { SEED_CARRYING_STYLE_ID } from './panel.ts';
 
 const TICK_MS = 1000;
 const DAY_S = 86_400;
+/** The planting list goes to the render worker after every change and once an hour of ring time. */
+const RESEND_S = 3600;
 
 export interface AttachSeedCarryingOptions {
   readonly doc?: Document;
@@ -45,7 +47,7 @@ function localStorageOrNull(): SeedStorage | null {
 }
 
 export function attachSeedCarrying(
-  app: Pick<App, 'spec' | 'sim' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachSeedCarryingOptions = {},
 ): SeedCarryingController {
   const doc = opts.doc ?? globalThis.document;
@@ -57,6 +59,9 @@ export function attachSeedCarrying(
   let spec: RingSpec | undefined;
   let model: SeedCarryingModel | null = null;
   let lookAheadDays = 0;
+  /** What the render worker last got (#5133), so the list is sent only when it changes. */
+  let sentKey = '';
+  let sentRing = '';
 
   const useRing = (next: RingSpec | undefined): void => {
     spec = next;
@@ -75,11 +80,49 @@ export function attachSeedCarrying(
   /** Ring time now: real time, whatever the Time panel is previewing. */
   const now = (): number => ringTimeS(spec, nowMs());
 
+  /**
+   * Sends this ring's planting list to the render worker so the groves are drawn (#5133):
+   * after every change, when the look-ahead changes, and once an hour of ring time as they
+   * grow. The time sent is ring time plus the panel's look-ahead, never the Time panel's
+   * previewed clock, so "Show groves as they will be" shows them grown in the world too.
+   */
+  const sendPlantings = (t: number): void => {
+    const render = app.render;
+    if (!render || !model) return;
+    const hour = Math.floor(t / RESEND_S);
+    const key = `${model.ringKey}|${model.version}|${lookAheadDays}|${hour}`;
+    if (key === sentKey) return;
+    const plantings: Planting[] = capPlantings(model.plantings()).map((p) => ({
+      id: p.id,
+      speciesIndex: p.speciesIndex,
+      pos: { ts0: p.pos.ts0, s: p.pos.s, u: p.pos.u },
+      plantedAtS: p.plantedAtS,
+    }));
+    if (plantings.length === 0 && sentRing !== model.ringKey) {
+      sentKey = key;
+      return;
+    }
+    render.send({
+      v: 1,
+      type: 'setPlantings',
+      ringKey: model.ringKey,
+      plantings,
+      ringTimeS: t + lookAheadDays * DAY_S,
+    });
+    sentKey = key;
+    sentRing = model.ringKey;
+  };
+
   const refresh = (): void => {
     if (stopped || !model || !spec) return;
+    const t = now();
+    try {
+      sendPlantings(t);
+    } catch (err) {
+      obs.error(err, { kind: 'seed-carrying.send' });
+    }
     const at = pose();
     if (!at) return;
-    const t = now();
     try {
       panel.update({
         prompts: model.prompts(at, t),
@@ -159,6 +202,16 @@ export function attachSeedCarrying(
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
+      // Take the groves out of the world again when seed carrying is switched off.
+      if (sentRing) {
+        app.render?.send({
+          v: 1,
+          type: 'setPlantings',
+          ringKey: sentRing,
+          plantings: [],
+          ringTimeS: 0,
+        });
+      }
       offRing?.();
       panel.remove();
     },
