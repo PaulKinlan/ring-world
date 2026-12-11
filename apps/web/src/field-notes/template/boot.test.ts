@@ -1,11 +1,19 @@
 // The field notes controller with stand-ins for the page (#4916): the note follows the view in
 // photo mode, a saved photo saves its note, and copy and postcard report what happened.
-import type { RingSpec } from '@arcward/core';
+import type { RingSpec, SimToMain } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { heightAt, ringContext } from '@arcward/worldgen';
+import { FIELD_JOURNAL_ACTION_EVENT } from '@arcward/ui';
+import { createWater, heightAt, ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
+import type { App } from '../../app.ts';
+import {
+  attachPhotoMode,
+  PHOTO_BEFORE_COMPOSE_EVENT,
+  PHOTO_SAVED_EVENT,
+  type PhotoSavedDetail,
+} from '../../photo-mode/boot.ts';
 import { wrapNote } from './band.ts';
-import { createFieldNotes, type FieldNotesDeps } from './boot.ts';
+import { attachFieldNotes, createFieldNotes, type FieldNotesDeps } from './boot.ts';
 import { type FieldNoteView, loadFieldNoteRecords, noteForPhoto } from './model.ts';
 import type { FieldNoteCardView } from './ui.ts';
 
@@ -213,6 +221,198 @@ describe('field notes on the page', () => {
     cancelCheck.controller.setPhotoMode(true);
     cancelCheck.controller.stop();
     expect(aborted).toBe(true);
+  });
+
+  it('resolves pose notes for postcard decorators without clobbering active view (#5061)', async () => {
+    const other = viewAt(12000, 1.4, 2400);
+    const { state, controller } = harness({
+      phraseModelNote: async () => 'Model phrased active note.',
+    });
+    controller.setPhotoMode(true);
+    await vi.waitFor(() => {
+      expect(controller.view.note).toBe('Model phrased active note.');
+    });
+    expect(controller.noteTextFor(state.view as FieldNoteView)).toBe('Model phrased active note.');
+    expect(controller.noteTextFor(other)).toBe(noteForPhoto(ctx, other).note);
+    controller.stop();
+    expect(controller.noteTextFor(other)).toBeUndefined();
+  });
+});
+
+describe('Photo Mode postcard decorator (#5061)', () => {
+  it('draws the field note across Photo Mode own Save Postcard PNG and logs on PHOTO_SAVED_EVENT', async () => {
+    const initial = viewAt(5000, 0.2, 1000);
+    const storageMap = new Map<string, string>();
+    const drawnText: string[] = [];
+    const journalDetails: unknown[] = [];
+    const savedDetails: PhotoSavedDetail[] = [];
+
+    class HookDoc extends EventTarget {
+      readonly head = { appendChild: () => {} };
+      readonly documentElement = {
+        classList: { add: () => {}, remove: () => {}, contains: () => false },
+      };
+      readonly body = {
+        appendChild: () => {},
+        classList: { add: () => {}, remove: () => {}, contains: () => false },
+      };
+      querySelector() {
+        return null;
+      }
+      querySelectorAll() {
+        return [];
+      }
+      getElementById() {
+        return null;
+      }
+      createElement(tag: string) {
+        if (tag === 'canvas') {
+          return {
+            width: 0,
+            height: 0,
+            getContext(kind: string) {
+              if (kind !== '2d') return null;
+              return {
+                imageSmoothingEnabled: false,
+                imageSmoothingQuality: 'low',
+                shadowColor: '',
+                shadowBlur: 0,
+                fillStyle: '',
+                textAlign: 'left',
+                textBaseline: 'alphabetic',
+                font: '',
+                drawImage: () => {},
+                save: () => {},
+                restore: () => {},
+                createLinearGradient: () => ({ addColorStop: () => {} }),
+                fillRect: () => {},
+                measureText: (line: string) => ({ width: line.length * 8 }),
+                fillText: (line: string) => {
+                  drawnText.push(line);
+                },
+              };
+            },
+          };
+        }
+        return {
+          href: '',
+          download: '',
+          rel: '',
+          style: {},
+          click: () => {},
+          remove: () => {},
+        };
+      }
+    }
+
+    const doc = new HookDoc();
+    doc.addEventListener(FIELD_JOURNAL_ACTION_EVENT, (ev) => {
+      journalDetails.push((ev as CustomEvent).detail);
+    });
+    doc.addEventListener(PHOTO_SAVED_EVENT, (ev) => {
+      savedDetails.push((ev as CustomEvent<PhotoSavedDetail>).detail);
+    });
+
+    const storage = {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => void storageMap.set(k, v),
+    };
+    const win = Object.assign(new EventTarget(), {
+      location: { origin: 'https://arcward.app' },
+      localStorage: storage,
+    });
+    const simListeners = new Set<(m: SimToMain) => void>();
+    const app = {
+      spec,
+      address: { ring: spec.name, overrides: {}, flags: ['photo-mode', 'field-notes'], t: 0.25 },
+      flags: ['photo-mode', 'field-notes'],
+      sim: {
+        send: () => {},
+        on: (kind: string, cb: (m: SimToMain) => void) => {
+          if (kind === 'view') {
+            simListeners.add(cb);
+            return () => simListeners.delete(cb);
+          }
+          return () => {};
+        },
+      },
+      readLiveView: () => ({
+        tick: 1,
+        pos: initial.pose.pos,
+        look: [initial.pose.look.yaw, initial.pose.look.pitch] as const,
+      }),
+      readCurrentView: () => ({
+        pos: initial.pose.pos,
+        look: [initial.pose.look.yaw, initial.pose.look.pitch] as const,
+        timeS: initial.timeS,
+        mode: 'fly' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const capture = {
+      requestRaw: async () => {
+        throw new Error('unused');
+      },
+      provider: async () => ({
+        source: {} as CanvasImageSource,
+        width: 640,
+        height: 360,
+        via: 'provider' as const,
+        nativeScale: 1 as const,
+        release() {},
+      }),
+      dispose() {},
+    };
+
+    const notes = attachFieldNotes(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      mountCard: false,
+    });
+    const photo = attachPhotoMode(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      mountUi: false,
+      capture,
+      composePostcard: async (_source, width, height) => ({
+        blob: new Blob(['png-bytes'], { type: 'image/png' }),
+        width,
+        height,
+      }),
+    });
+
+    try {
+      // Cancelled compose does not store a field note or write a journal entry.
+      const cancelOnce = (ev: Event) => ev.preventDefault();
+      doc.addEventListener(PHOTO_BEFORE_COMPOSE_EVENT, cancelOnce);
+      expect(await photo.exportPostcard()).toBe(false);
+      doc.removeEventListener(PHOTO_BEFORE_COMPOSE_EVENT, cancelOnce);
+      expect(drawnText).toHaveLength(0);
+      expect(loadFieldNoteRecords(storage)).toHaveLength(0);
+      expect(journalDetails).toHaveLength(0);
+
+      // Exporting via Photo Mode draws the note band via PHOTO_BEFORE_COMPOSE_EVENT and saves record + journal.
+      const expected = noteForPhoto(ctx, initial, { water: createWater(ctx) }).note;
+      expect(await photo.exportPostcard()).toBe(true);
+      expect(savedDetails).toHaveLength(1);
+      const rendered = drawnText.join(' ').replace(/…$/, '');
+      expect(rendered.length).toBeGreaterThan(20);
+      expect(expected.startsWith(rendered)).toBe(true);
+      expect(loadFieldNoteRecords(storage)).toHaveLength(1);
+      expect(journalDetails).toMatchObject([{ action: 'log-entry', kind: 'postcard', tags: [] }]);
+
+      // Detaching stops further decoration or saving.
+      notes.stop();
+      const linesBefore = drawnText.length;
+      expect(await photo.exportPostcard()).toBe(true);
+      expect(drawnText).toHaveLength(linesBefore);
+      expect(loadFieldNoteRecords(storage)).toHaveLength(1);
+      expect(journalDetails).toHaveLength(1);
+    } finally {
+      photo.stop();
+      notes.stop();
+    }
   });
 });
 
