@@ -37,6 +37,7 @@ import hifiAtmosCommonWgsl from '../atmosphere-hifi/common.wgsl?raw';
 import { HIFI_SKYLIGHT_WGSL } from '../atmosphere-hifi/skylight.ts';
 import type { HifiAtmosphereResources } from '../atmosphere-hifi/tiers.ts';
 import { HIFI_ATMOS_UNIFORM_BYTES } from '../atmosphere-hifi/uniforms.ts';
+import { deviceHasSubgroups } from '../device/subgroups.ts';
 import { mat4, viewProjection } from '../frame/camera.ts';
 import {
   applySharedColorViewport,
@@ -797,7 +798,183 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 export const CLOUD_MARCH_WGSL = buildCloudMarchWgsl(false);
 export const CLOUD_MARCH_F16_WGSL = buildCloudMarchWgsl(true);
 
-export const CLOUD_REPROJECT_WGSL = /* wgsl */ `
+/**
+ * Builds the quarter-res cloud temporal reprojection & sparse 32x32 tile classifier WGSL.
+ * When `useSubgroups` is true (Refs #4798), packs the 4x4 local tile footprint (16 tiles x 2 bits)
+ * into a single `u32` register and reduces via `subgroupOr()`, eliminating `var<workgroup> wgTiles`,
+ * workgroup atomics, and both `workgroupBarrier()` stalls for any `subgroup_size`.
+ */
+export function buildCloudReprojectWgsl(useSubgroups = false): string {
+  const enableHeader = useSubgroups ? 'enable subgroups;\n' : '';
+  const wgTilesDecl = useSubgroups ? '' : 'var<workgroup> wgTiles: array<atomic<u32>, 16>;\n';
+  const entryFn = useSubgroups
+    ? /* wgsl */ `
+@compute @workgroup_size(8, 8, 1)
+fn main(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(workgroup_id) wgid: vec3<u32>,
+  @builtin(subgroup_invocation_id) sgId: u32,
+  @builtin(subgroup_size) sgSize: u32,
+) {
+  let fullW = i32(cu.sizes.x);
+  let fullH = i32(cu.sizes.y);
+  let qW = i32(cu.sizes.z);
+  let qH = i32(cu.sizes.w);
+  let coord = vec2<i32>(gid.xy);
+  let scaleX = f32(fullW) / f32(max(qW, 1));
+  let scaleY = f32(fullH) / f32(max(qH, 1));
+  let wgPx0 = max(0, i32(floor((f32(i32(wgid.x) * 8) - 0.5) * scaleX)));
+  let wgPy0 = max(0, i32(floor((f32(i32(wgid.y) * 8) - 0.5) * scaleY)));
+  let wgTx0 = wgPx0 >> 5;
+  let wgTy0 = wgPy0 >> 5;
+
+  let sparseEnabled = cu.hifi.w > 0.5;
+  let scissorH = max(0.0, cu.hifi.z);
+  let scissorTilesY = (i32(ceil(scissorH)) + 31) >> 5;
+  let activeQRows = select(
+    0,
+    min(qH, i32(ceil(scissorH * cu.sizes.w * cu.invSizes.y)) + 2),
+    scissorH > 0.0,
+  );
+  let tilesX = (fullW + 31) >> 5;
+  let tilesY = (fullH + 31) >> 5;
+  let maxTileY = min(tilesY, scissorTilesY) - 1;
+
+  var myTileBits: u32 = 0u;
+  if (coord.x < qW && coord.y < qH) {
+    let res = reprojPixel(coord, qW, qH, activeQRows);
+    let outC = res.col;
+    let isCloudy = outC.a < 0.9995 || (outC.r + outC.g + outC.b) > 0.0005;
+    let tileMask = select(0u, 1u, isCloudy) | select(0u, 2u, !res.pureSky);
+    if (sparseEnabled && tileMask != 0u) {
+      let px0 = max(0, i32(floor((f32(coord.x) - 0.55) * scaleX)));
+      let px1 = min(fullW - 1, i32(floor((f32(coord.x) + 1.55) * scaleX)));
+      let py0 = max(0, i32(floor((f32(coord.y) - 0.55) * scaleY)));
+      let py1 = min(fullH - 1, i32(floor((f32(coord.y) + 1.55) * scaleY)));
+      let tx0 = px0 >> 5;
+      let tx1 = px1 >> 5;
+      let ty0 = py0 >> 5;
+      let ty1 = py1 >> 5;
+      for (var ty = ty0; ty <= ty1; ty = ty + 1) {
+        let dy = ty - wgTy0;
+        if (ty >= 0 && ty <= maxTileY && dy >= 0 && dy < 4) {
+          for (var tx = tx0; tx <= tx1; tx = tx + 1) {
+            let dx = tx - wgTx0;
+            if (tx >= 0 && tx < tilesX && dx >= 0 && dx < 4) {
+              myTileBits = myTileBits | (tileMask << u32((dy * 4 + dx) * 2));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let sgTileBits = subgroupOr(myTileBits);
+  if (sparseEnabled && sgTileBits != 0u) {
+    for (var i = sgId; i < 16u; i = i + sgSize) {
+      let mask = (sgTileBits >> (i * 2u)) & 3u;
+      if (mask != 0u) {
+        let dx = i32(i & 3u);
+        let dy = i32(i >> 2u);
+        let tx = wgTx0 + dx;
+        let ty = wgTy0 + dy;
+        if (tx >= 0 && tx < tilesX && ty >= 0 && ty <= maxTileY) {
+          let tIdx = u32(ty * tilesX + tx);
+          let prev = atomicOr(&tileFlags[tIdx], mask);
+          if ((mask & 1u) != 0u && (prev & 1u) == 0u) {
+            let slot = atomicAdd(&drawArgs[1], 1u);
+            tileCoords[slot] = (u32(tx) & 0xFFFFu) | ((u32(ty) & 0xFFFFu) << 16u);
+          }
+        }
+      }
+    }
+  }
+}`
+    : /* wgsl */ `
+@compute @workgroup_size(8, 8, 1)
+fn main(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32,
+  @builtin(workgroup_id) wgid: vec3<u32>,
+) {
+  if (lidx < 16u) {
+    atomicStore(&wgTiles[lidx], 0u);
+  }
+  workgroupBarrier();
+
+  let fullW = i32(cu.sizes.x);
+  let fullH = i32(cu.sizes.y);
+  let qW = i32(cu.sizes.z);
+  let qH = i32(cu.sizes.w);
+  let coord = vec2<i32>(gid.xy);
+  let scaleX = f32(fullW) / f32(max(qW, 1));
+  let scaleY = f32(fullH) / f32(max(qH, 1));
+  let wgPx0 = max(0, i32(floor((f32(i32(wgid.x) * 8) - 0.5) * scaleX)));
+  let wgPy0 = max(0, i32(floor((f32(i32(wgid.y) * 8) - 0.5) * scaleY)));
+  let wgTx0 = wgPx0 >> 5;
+  let wgTy0 = wgPy0 >> 5;
+
+  let sparseEnabled = cu.hifi.w > 0.5;
+  let scissorH = max(0.0, cu.hifi.z);
+  let scissorTilesY = (i32(ceil(scissorH)) + 31) >> 5;
+  let activeQRows = select(
+    0,
+    min(qH, i32(ceil(scissorH * cu.sizes.w * cu.invSizes.y)) + 2),
+    scissorH > 0.0,
+  );
+  let tilesX = (fullW + 31) >> 5;
+  let tilesY = (fullH + 31) >> 5;
+  let maxTileY = min(tilesY, scissorTilesY) - 1;
+
+  if (coord.x < qW && coord.y < qH) {
+    let res = reprojPixel(coord, qW, qH, activeQRows);
+    let outC = res.col;
+    let isCloudy = outC.a < 0.9995 || (outC.r + outC.g + outC.b) > 0.0005;
+    let tileMask = select(0u, 1u, isCloudy) | select(0u, 2u, !res.pureSky);
+    if (sparseEnabled && tileMask != 0u) {
+      let px0 = max(0, i32(floor((f32(coord.x) - 0.55) * scaleX)));
+      let px1 = min(fullW - 1, i32(floor((f32(coord.x) + 1.55) * scaleX)));
+      let py0 = max(0, i32(floor((f32(coord.y) - 0.55) * scaleY)));
+      let py1 = min(fullH - 1, i32(floor((f32(coord.y) + 1.55) * scaleY)));
+      let tx0 = px0 >> 5;
+      let tx1 = px1 >> 5;
+      let ty0 = py0 >> 5;
+      let ty1 = py1 >> 5;
+      for (var ty = ty0; ty <= ty1; ty = ty + 1) {
+        let dy = ty - wgTy0;
+        if (ty >= 0 && ty <= maxTileY && dy >= 0 && dy < 4) {
+          for (var tx = tx0; tx <= tx1; tx = tx + 1) {
+            let dx = tx - wgTx0;
+            if (tx >= 0 && tx < tilesX && dx >= 0 && dx < 4) {
+              atomicOr(&wgTiles[dy * 4 + dx], tileMask);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  workgroupBarrier();
+  if (sparseEnabled && lidx < 16u) {
+    let mask = atomicLoad(&wgTiles[lidx]);
+    if (mask != 0u) {
+      let dx = i32(lidx & 3u);
+      let dy = i32(lidx >> 2u);
+      let tx = wgTx0 + dx;
+      let ty = wgTy0 + dy;
+      if (tx >= 0 && tx < tilesX && ty >= 0 && ty <= maxTileY) {
+        let tIdx = u32(ty * tilesX + tx);
+        let prev = atomicOr(&tileFlags[tIdx], mask);
+        if ((mask & 1u) != 0u && (prev & 1u) == 0u) {
+          let slot = atomicAdd(&drawArgs[1], 1u);
+          tileCoords[slot] = (u32(tx) & 0xFFFFu) | ((u32(ty) & 0xFFFFu) << 16u);
+        }
+      }
+    }
+  }
+}`;
+
+  return /* wgsl */ `${enableHeader}
 ${FRAME_UNIFORMS_WGSL}
 ${CLOUD_MATH_WGSL}
 ${CLOUD_PASS_UNIFORMS_WGSL}
@@ -815,9 +992,7 @@ ${CLOUD_PASS_UNIFORMS_WGSL}
 @group(0) @binding(10) var<storage, read_write> tileFlags: array<atomic<u32>>;
 @group(0) @binding(11) var<storage, read_write> tileCoords: array<u32>;
 
-var<workgroup> wgTiles: array<atomic<u32>, 16>;
-
-struct ReprojOut {
+${wgTilesDecl}struct ReprojOut {
   col: vec4<f32>,
   pureSky: bool,
 };
@@ -989,90 +1164,12 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
   textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
   return ReprojOut(outC, pureSky);
 }
-
-@compute @workgroup_size(8, 8, 1)
-fn main(
-  @builtin(global_invocation_id) gid: vec3<u32>,
-  @builtin(local_invocation_index) lidx: u32,
-  @builtin(workgroup_id) wgid: vec3<u32>,
-) {
-  if (lidx < 16u) {
-    atomicStore(&wgTiles[lidx], 0u);
-  }
-  workgroupBarrier();
-
-  let fullW = i32(cu.sizes.x);
-  let fullH = i32(cu.sizes.y);
-  let qW = i32(cu.sizes.z);
-  let qH = i32(cu.sizes.w);
-  let coord = vec2<i32>(gid.xy);
-  let scaleX = f32(fullW) / f32(max(qW, 1));
-  let scaleY = f32(fullH) / f32(max(qH, 1));
-  let wgPx0 = max(0, i32(floor((f32(i32(wgid.x) * 8) - 0.5) * scaleX)));
-  let wgPy0 = max(0, i32(floor((f32(i32(wgid.y) * 8) - 0.5) * scaleY)));
-  let wgTx0 = wgPx0 >> 5;
-  let wgTy0 = wgPy0 >> 5;
-
-  let sparseEnabled = cu.hifi.w > 0.5;
-  let scissorH = max(0.0, cu.hifi.z);
-  let scissorTilesY = (i32(ceil(scissorH)) + 31) >> 5;
-  let activeQRows = select(
-    0,
-    min(qH, i32(ceil(scissorH * cu.sizes.w * cu.invSizes.y)) + 2),
-    scissorH > 0.0,
-  );
-  let tilesX = (fullW + 31) >> 5;
-  let tilesY = (fullH + 31) >> 5;
-  let maxTileY = min(tilesY, scissorTilesY) - 1;
-
-  if (coord.x < qW && coord.y < qH) {
-    let res = reprojPixel(coord, qW, qH, activeQRows);
-    let outC = res.col;
-    let isCloudy = outC.a < 0.9995 || (outC.r + outC.g + outC.b) > 0.0005;
-    let tileMask = select(0u, 1u, isCloudy) | select(0u, 2u, !res.pureSky);
-    if (sparseEnabled && tileMask != 0u) {
-      let px0 = max(0, i32(floor((f32(coord.x) - 0.55) * scaleX)));
-      let px1 = min(fullW - 1, i32(floor((f32(coord.x) + 1.55) * scaleX)));
-      let py0 = max(0, i32(floor((f32(coord.y) - 0.55) * scaleY)));
-      let py1 = min(fullH - 1, i32(floor((f32(coord.y) + 1.55) * scaleY)));
-      let tx0 = px0 >> 5;
-      let tx1 = px1 >> 5;
-      let ty0 = py0 >> 5;
-      let ty1 = py1 >> 5;
-      for (var ty = ty0; ty <= ty1; ty = ty + 1) {
-        let dy = ty - wgTy0;
-        if (ty >= 0 && ty <= maxTileY && dy >= 0 && dy < 4) {
-          for (var tx = tx0; tx <= tx1; tx = tx + 1) {
-            let dx = tx - wgTx0;
-            if (tx >= 0 && tx < tilesX && dx >= 0 && dx < 4) {
-              atomicOr(&wgTiles[dy * 4 + dx], tileMask);
-            }
-          }
-        }
-      }
-    }
-  }
-
-  workgroupBarrier();
-  if (sparseEnabled && lidx < 16u) {
-    let mask = atomicLoad(&wgTiles[lidx]);
-    if (mask != 0u) {
-      let dx = i32(lidx & 3u);
-      let dy = i32(lidx >> 2u);
-      let tx = wgTx0 + dx;
-      let ty = wgTy0 + dy;
-      if (tx >= 0 && tx < tilesX && ty >= 0 && ty <= maxTileY) {
-        let tIdx = u32(ty * tilesX + tx);
-        let prev = atomicOr(&tileFlags[tIdx], mask);
-        if ((mask & 1u) != 0u && (prev & 1u) == 0u) {
-          let slot = atomicAdd(&drawArgs[1], 1u);
-          tileCoords[slot] = (u32(tx) & 0xFFFFu) | ((u32(ty) & 0xFFFFu) << 16u);
-        }
-      }
-    }
-  }
-}
+${entryFn}
 `;
+}
+
+export const CLOUD_REPROJECT_WGSL = buildCloudReprojectWgsl(false);
+export const CLOUD_REPROJECT_SUBGROUP_WGSL = buildCloudReprojectWgsl(true);
 
 function buildCloudCompositeWgsl(useF16: boolean): string {
   const f16Header = useF16
@@ -1419,6 +1516,7 @@ export class CloudsPass implements FrameHookPass {
   readonly #marchSpecFailedMask = new Uint16Array(4);
   readonly #pendingSpecPromises = new Set<Promise<void>>();
   #usingF16 = false;
+  #usingSubgroupReproj = false;
   #lastUploadedBytes = 0;
   readonly #lastUploadedUniforms = new Float32Array(PASS_UNIFORM_FLOATS);
   #hasUploadedUniforms = false;
@@ -1539,6 +1637,11 @@ export class CloudsPass implements FrameHookPass {
   /** Alias of `usingF16` matching the shared render-pass f16 diagnostic contract. */
   get lastUsedF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** True when the quarter-res reprojection pass uses the zero-barrier subgroup tile classifier (#4798). */
+  get usingSubgroupReproj(): boolean {
+    return this.#usingSubgroupReproj;
   }
 
   /** Bytes uploaded to the pass uniform buffer on the most recent `encode()` (`0` when deduplicated). */
@@ -1691,10 +1794,6 @@ export class CloudsPass implements FrameHookPass {
       ],
     });
 
-    const reprojMod = device.createShaderModule({
-      label: 'clouds reproject',
-      code: CLOUD_REPROJECT_WGSL,
-    });
     const atmoLayout = device.createBindGroupLayout({
       label: 'clouds hifi atmosphere layout',
       entries: [
@@ -1809,11 +1908,33 @@ export class CloudsPass implements FrameHookPass {
     };
 
     const wantsF16 = device.features?.has('shader-f16') === true;
-    const reprojPipePromise = device.createComputePipelineAsync({
-      label: 'clouds reproject',
-      layout: reprojPipeLayout,
-      compute: { module: reprojMod, entryPoint: 'main' },
-    });
+    const wantsSubgroupReproj = deviceHasSubgroups(device);
+    const compileReprojPipeline = async (): Promise<{
+      usedSubgroups: boolean;
+      pipeline: GPUComputePipeline;
+    }> => {
+      const build = (useSubgroups: boolean) => {
+        const mod = device.createShaderModule({
+          label: useSubgroups ? 'clouds reproject.subgroups' : 'clouds reproject',
+          code: useSubgroups ? CLOUD_REPROJECT_SUBGROUP_WGSL : CLOUD_REPROJECT_WGSL,
+        });
+        return device.createComputePipelineAsync({
+          label: useSubgroups ? 'clouds reproject.subgroups' : 'clouds reproject',
+          layout: reprojPipeLayout,
+          compute: { module: mod, entryPoint: 'main' },
+        });
+      };
+      if (!wantsSubgroupReproj) {
+        return { usedSubgroups: false, pipeline: await build(false) };
+      }
+      try {
+        return { usedSubgroups: true, pipeline: await build(true) };
+      } catch (err) {
+        if (gen !== this.#initGen) throw err;
+        return { usedSubgroups: false, pipeline: await build(false) };
+      }
+    };
+    const reprojPipePromise = compileReprojPipeline();
     let useF16 = wantsF16;
     let compiled: Awaited<ReturnType<typeof compileVariantPipelines>>;
     try {
@@ -1826,7 +1947,8 @@ export class CloudsPass implements FrameHookPass {
       useF16 = false;
       compiled = await compileVariantPipelines(false);
     }
-    const reprojPipe = await reprojPipePromise;
+    const reprojRes = await reprojPipePromise;
+    const reprojPipe = reprojRes.pipeline;
     const { marchMod, compMod, laptopPipe, heroPipe, compPipe, compPipeReadOnly } = compiled;
     if (gen !== this.#initGen) return;
 
@@ -1931,6 +2053,7 @@ export class CloudsPass implements FrameHookPass {
     this.#marchMod = marchMod;
     this.#compMod = compMod;
     this.#usingF16 = useF16;
+    this.#usingSubgroupReproj = reprojRes.usedSubgroups;
     this.#lastUploadedBytes = 0;
     this.#hasUploadedUniforms = false;
     this.#fallbackAtmoParams = fallbackAtmoParams;
@@ -3199,6 +3322,7 @@ export class CloudsPass implements FrameHookPass {
     this.#marchSpecFailedMask.fill(0);
     this.#pendingSpecPromises.clear();
     this.#usingF16 = false;
+    this.#usingSubgroupReproj = false;
     this.#lastUploadedBytes = 0;
     this.#hasUploadedUniforms = false;
     this.#frozenWindTimeS = null;
