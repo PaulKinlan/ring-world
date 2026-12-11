@@ -4,6 +4,11 @@ import { formatAddress } from '@arcward/address';
 import { PROTOCOL_VERSION } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import {
+  attachPhotoStudioClipCapture,
+  type ChromeCapsTriggerHandle,
+} from '../chrome-caps/ui-triggers.ts';
+import type { ClipCaptureCanvasLike } from '../clip-capture/types.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type CapturedFrame, captureCanvasFrame } from '../postcard/capture.ts';
 import {
@@ -832,6 +837,7 @@ interface StudioDom {
   readonly faunaChipEl: HTMLElement;
   readonly flightChipEl: HTMLElement;
   readonly copyShotBtn: HTMLButtonElement;
+  readonly actionsEl: HTMLElement;
   readonly statusEl: HTMLElement;
   readonly stampBtn: HTMLButtonElement;
   readonly stampBadge: HTMLElement;
@@ -1147,6 +1153,7 @@ function mountStudioDom(
       faunaChipEl,
       flightChipEl,
       copyShotBtn,
+      actionsEl: actions,
       statusEl,
       stampBtn,
       stampBadge,
@@ -1543,6 +1550,7 @@ export function attachPhotoStudio(
     safeCall(() => dom?.trigger.focus?.());
   };
 
+  let clipCaptureHandle: ChromeCapsTriggerHandle | null = null;
   if (doc) {
     dom = mountStudioDom(doc, sharedWorld, {
       onToggleOpen: () => setOpen(!state.open),
@@ -1563,6 +1571,21 @@ export function attachPhotoStudio(
         void capturePostcard();
       },
     });
+    if (dom) {
+      clipCaptureHandle = attachPhotoStudioClipCapture({
+        doc,
+        win,
+        actionsHost: dom.actionsEl,
+        getCanvas: () =>
+          (typeof doc.querySelector === 'function'
+            ? doc.querySelector('canvas')
+            : null) as ClipCaptureCanvasLike | null,
+        getRingSlug: () => app?.address?.ring || app?.spec?.name || 'arcward',
+        onStatus: (msg) => {
+          if (dom && !stopped) dom.statusEl.textContent = msg;
+        },
+      });
+    }
   }
 
   const onContextSignal = (ev: Event): void => {
@@ -1649,6 +1672,8 @@ export function attachPhotoStudio(
       safeCall(offRingChange);
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
       safeCall(() => win?.removeEventListener('resize', onResize));
+      safeCall(() => clipCaptureHandle?.dispose());
+      clipCaptureHandle = null;
       safeCall(() => workerCapture?.dispose());
       safeCall(() => dom?.remove());
       dom = null;
