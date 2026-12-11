@@ -8,6 +8,7 @@ import {
   RENDER_TARGETS,
   renderTargetExtent,
 } from '@arcward/core';
+import { deviceSupportsSubgroup32 } from '../device/subgroups.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { DEPTH_RECONSTRUCT_WGSL } from '../wgsl/depth.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/octahedral.ts';
@@ -168,8 +169,7 @@ export function buildSsrWgsl(useShaderF16: boolean): string {
   return code;
 }
 
-/** Tile classifier building compact 16x16 active & transition-clear lists for indirect dispatch. */
-export const SSR_CLASSIFY_WGSL = /* wgsl */ `
+const SSR_CLASSIFY_HEADER_WGSL = /* wgsl */ `
 struct SsrClassifyParams {
   reflSize: vec4<f32>,
   sceneSize: vec4<f32>,
@@ -191,7 +191,59 @@ struct SsrClassifyParams {
 @group(0) @binding(7) var<storage, read_write> wetTiles: array<u32>;
 @group(0) @binding(8) var<storage, read_write> clearWetTiles: array<u32>;
 @group(0) @binding(9) var nearestSampler: sampler;
+`;
 
+const SSR_CLASSIFY_COMMIT_WGSL = /* wgsl */ `
+    let tileIdx = ty * tilesX + tx;
+    let prev = tileState[tileIdx];
+    let prevW = prev & 3u;
+    let curW = (flags & 1u) != 0u;
+    let allW = curW && ((flags & 4u) == 0u);
+    let packed = (ty << 16u) | tx;
+    let packedWater = packed | select(0u, 0x80000000u, allW);
+    let quarter = sp.tile.z > 0.5;
+    let wStep = select(4u, 1u, quarter);
+    if (!wetOnly) {
+      if (curW) {
+        let rOld = atomicAdd(&indirect[4], wStep);
+        waterTiles[select(rOld >> 2u, rOld, quarter)] = packedWater;
+      } else if (prevW != 0u) {
+        let cOld = atomicAdd(&indirect[12], wStep);
+        clearWaterTiles[select(cOld >> 2u, cOld, quarter)] = packed;
+      }
+    }
+
+    let prevWet = (prev >> 2u) & 1u;
+    let curWet = (flags & 2u) != 0u;
+    let wetStep = select(1u, 4u, scaleWetHalf);
+    if (curWet) {
+      let wOld = atomicAdd(&indirect[16], wetStep);
+      wetTiles[select(wOld, wOld >> 2u, scaleWetHalf)] = packed;
+      let _dOld = atomicAdd(&indirect[25], 1u);
+    } else if (prevWet != 0u) {
+      let cwOld = atomicAdd(&indirect[20], wetStep);
+      clearWetTiles[select(cwOld, cwOld >> 2u, scaleWetHalf)] = packed;
+    }
+
+    if ((curW || curWet) && sp.hiz.w > 0.5) {
+      let hizWgX = (u32(sp.hiz.x) + 7u) >> 3u;
+      atomicStore(&indirect[0], hizWgX);
+    }
+
+    let nextW = ((prevW & 1u) << 1u) | select(0u, 1u, curW);
+    let nextWet = select(0u, 4u, curWet);
+    tileState[tileIdx] = nextW | nextWet;
+`;
+
+/**
+ * Builds the 16x16 active/transition tile classifier WGSL (`csClassifyTiles`).
+ * When `useSubgroups` is true (requires `subgroups` with `subgroupMinSize >= 32`, Refs #4798),
+ * runs a single 32-lane `(8, 4, 1)` subgroup per 16x16 tile and reduces `localBits` via
+ * `subgroupOr()` with zero `var<workgroup>`, zero `workgroupBarrier()`, and zero WG atomics.
+ */
+export function buildSsrClassifyWgsl(useSubgroups = false): string {
+  if (!useSubgroups) {
+    return /* wgsl */ `${SSR_CLASSIFY_HEADER_WGSL}
 var<workgroup> wgFlags: atomic<u32>;
 
 @compute @workgroup_size(8, 8, 1)
@@ -303,49 +355,127 @@ fn csClassifyTiles(
   workgroupBarrier();
 
   if (lidx == 0u && tx < tilesX && ty < tilesY) {
-    let flags = atomicLoad(&wgFlags);
-    let tileIdx = ty * tilesX + tx;
-    let prev = tileState[tileIdx];
-    let prevW = prev & 3u;
-    let curW = (flags & 1u) != 0u;
-    let allW = curW && ((flags & 4u) == 0u);
-    let packed = (ty << 16u) | tx;
-    let packedWater = packed | select(0u, 0x80000000u, allW);
-    let quarter = sp.tile.z > 0.5;
-    let wStep = select(4u, 1u, quarter);
-    if (!wetOnly) {
-      if (curW) {
-        let rOld = atomicAdd(&indirect[4], wStep);
-        waterTiles[select(rOld >> 2u, rOld, quarter)] = packedWater;
-      } else if (prevW != 0u) {
-        let cOld = atomicAdd(&indirect[12], wStep);
-        clearWaterTiles[select(cOld >> 2u, cOld, quarter)] = packed;
-      }
-    }
-
-    let prevWet = (prev >> 2u) & 1u;
-    let curWet = (flags & 2u) != 0u;
-    let wetStep = select(1u, 4u, scaleWetHalf);
-    if (curWet) {
-      let wOld = atomicAdd(&indirect[16], wetStep);
-      wetTiles[select(wOld, wOld >> 2u, scaleWetHalf)] = packed;
-      let _dOld = atomicAdd(&indirect[25], 1u);
-    } else if (prevWet != 0u) {
-      let cwOld = atomicAdd(&indirect[20], wetStep);
-      clearWetTiles[select(cwOld, cwOld >> 2u, scaleWetHalf)] = packed;
-    }
-
-    if ((curW || curWet) && sp.hiz.w > 0.5) {
-      let hizWgX = (u32(sp.hiz.x) + 7u) >> 3u;
-      atomicStore(&indirect[0], hizWgX);
-    }
-
-    let nextW = ((prevW & 1u) << 1u) | select(0u, 1u, curW);
-    let nextWet = select(0u, 4u, curWet);
-    tileState[tileIdx] = nextW | nextWet;
+    let flags = atomicLoad(&wgFlags);${SSR_CLASSIFY_COMMIT_WGSL}
   }
 }
 `;
+  }
+
+  return /* wgsl */ `enable subgroups;
+${SSR_CLASSIFY_HEADER_WGSL}
+@compute @workgroup_size(8, 4, 1)
+fn csClassifyTiles(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32,
+) {
+  let tx = wid.x;
+  let ty = wid.y;
+  let tilesX = u32(sp.tile.x);
+  let tilesY = u32(sp.tile.y);
+  let outW = u32(sp.reflSize.x);
+  let outH = u32(sp.reflSize.y);
+  let sceneW = u32(sp.sceneSize.x);
+  let sceneH = u32(sp.sceneSize.y);
+  let maxScenePx = vec2<i32>(i32(sceneW) - 1, i32(sceneH) - 1);
+  let wetW = u32(sp.wetSize.x);
+  let wetH = u32(sp.wetSize.y);
+  let scaleWetHalf = wetW > tilesX * 8u;
+
+  var foundW = false;
+  var foundWet = false;
+  var hasDry = false;
+  let wantWet = sp.tile.w > 0.5;
+  let wetOnly = sp.tile.w > 1.5;
+
+  if (tx < tilesX && ty < tilesY) {
+    let bx = tx * 16u + lid.x * 2u;
+    for (var subY = 0u; subY < 2u; subY++) {
+      let row = lid.y * 2u + subY;
+      if (!wetOnly) {
+        let by = ty * 16u + row * 2u;
+        if (outW == sceneW && outH == sceneH && bx + 1u < outW && by + 1u < outH) {
+          let gUv = vec2<f32>(f32(bx + 1u), f32(by + 1u)) * sp.sceneSize.zw;
+          let wsA = textureGather(3, waterSurface, nearestSampler, gUv);
+          let hit4 = wsA > vec4<f32>(0.001);
+          foundW = foundW || any(hit4);
+          hasDry = hasDry || !all(hit4);
+        } else {
+          if (bx + 1u >= outW || by + 1u >= outH) {
+            hasDry = true;
+          }
+          for (var dy = 0u; dy < 2u; dy++) {
+            let py = by + dy;
+            if (py >= outH) {
+              continue;
+            }
+            for (var dx = 0u; dx < 2u; dx++) {
+              let px = bx + dx;
+              if (px >= outW) {
+                continue;
+              }
+              let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * sp.reflSize.zw;
+              let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+              if (textureLoad(waterSurface, scenePx, 0).a > 0.001) {
+                foundW = true;
+              } else {
+                hasDry = true;
+              }
+            }
+          }
+        }
+      }
+
+      if (wantWet) {
+        if (!scaleWetHalf) {
+          let wetPx = vec2<u32>(tx * 8u + lid.x, ty * 8u + row);
+          if (wetPx.x < wetW && wetPx.y < wetH) {
+            let uv = (vec2<f32>(wetPx) + vec2<f32>(0.5)) * sp.wetSize.zw;
+            let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+            let nr = textureLoad(normalRoughness, scenePx, 0);
+            if (nr.a > 0.01 && nr.b <= sp.trace.z) {
+              foundWet = true;
+            }
+          }
+        } else {
+          let wbx = tx * 16u + lid.x * 2u;
+          let wby = ty * 16u + row * 2u;
+          for (var dy = 0u; dy < 2u; dy++) {
+            let wy = wby + dy;
+            if (wy >= wetH) {
+              continue;
+            }
+            for (var dx = 0u; dx < 2u; dx++) {
+              let wx = wbx + dx;
+              if (wx >= wetW) {
+                continue;
+              }
+              let uv = (vec2<f32>(f32(wx), f32(wy)) + vec2<f32>(0.5)) * sp.wetSize.zw;
+              let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+              let nr = textureLoad(normalRoughness, scenePx, 0);
+              if (nr.a > 0.01 && nr.b <= sp.trace.z) {
+                foundWet = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let localBits = u32(foundW) | (u32(foundWet) << 1u) | (u32(hasDry) << 2u);
+  let flags = subgroupOr(localBits);
+
+  if (lidx == 0u && tx < tilesX && ty < tilesY) {${SSR_CLASSIFY_COMMIT_WGSL}
+  }
+}
+`;
+}
+
+/** Tile classifier building compact 16x16 active & transition-clear lists for indirect dispatch. */
+export const SSR_CLASSIFY_WGSL = buildSsrClassifyWgsl(false);
+/** Zero-barrier SIMD32+ subgroup tile classifier (`enable subgroups;`, Refs #4798). */
+export const SSR_CLASSIFY_SUBGROUP_WGSL = buildSsrClassifyWgsl(true);
 
 /** 5-tap cross neighborhood-clamped temporal reflection resolver (runs over active 16x16 tiles). */
 const SSR_RESOLVE_BODY_WGSL = /* wgsl */ `
@@ -1063,6 +1193,7 @@ export class SsrEngine {
   #hasUploadedResolveParams = false;
   #lastUploadedBytes = 0;
   #usingF16 = false;
+  #usingSubgroupClassify = false;
   readonly #wetFlagBuf: GPUBuffer;
   readonly #wetFlagStaging: GPUBuffer;
   readonly #indirectBuf: GPUBuffer;
@@ -1274,10 +1405,6 @@ export class SsrEngine {
         compute: { module: hizMod, entryPoint: 'csHiZQuarter' },
       });
 
-      const classifyMod = device.createShaderModule({
-        label: 'reflections.classify',
-        code: SSR_CLASSIFY_WGSL,
-      });
       this.#classifyLayout = device.createBindGroupLayout({
         label: 'reflections.classify',
         entries: [
@@ -1297,11 +1424,33 @@ export class SsrEngine {
           },
         ],
       });
-      this.#classifyPipe = device.createComputePipeline({
-        label: 'reflections.classify',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#classifyLayout] }),
-        compute: { module: classifyMod, entryPoint: 'csClassifyTiles' },
+      const classifyPipeLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#classifyLayout],
       });
+      const buildClassifyPipe = (useSubgroups: boolean): GPUComputePipeline => {
+        const mod = device.createShaderModule({
+          label: useSubgroups ? 'reflections.classify.subgroups' : 'reflections.classify',
+          code: useSubgroups ? SSR_CLASSIFY_SUBGROUP_WGSL : SSR_CLASSIFY_WGSL,
+        });
+        return device.createComputePipeline({
+          label: useSubgroups ? 'reflections.classify.subgroups' : 'reflections.classify',
+          layout: classifyPipeLayout,
+          compute: { module: mod, entryPoint: 'csClassifyTiles' },
+        });
+      };
+      const wantsSubgroupClassify = deviceSupportsSubgroup32(device);
+      if (wantsSubgroupClassify) {
+        try {
+          this.#classifyPipe = buildClassifyPipe(true);
+          this.#usingSubgroupClassify = true;
+        } catch {
+          this.#classifyPipe = buildClassifyPipe(false);
+          this.#usingSubgroupClassify = false;
+        }
+      } else {
+        this.#classifyPipe = buildClassifyPipe(false);
+        this.#usingSubgroupClassify = false;
+      }
 
       this.#ssrLayout = device.createBindGroupLayout({
         label: 'reflections.ssr',
@@ -1836,6 +1985,11 @@ export class SsrEngine {
   /** Telemetry mirror of `usingF16` (`false` after `destroy()` or on `f16 -> f32` fallback). */
   get lastUsedF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** True when `csClassifyTiles` uses the zero-barrier SIMD32+ subgroup reduction pipeline (#4798). */
+  get usingSubgroupClassify(): boolean {
+    return this.#usingSubgroupClassify;
   }
 
   /** Total uniform bytes uploaded by the most recent `prepare()` call (`0` when bit-identical). */
