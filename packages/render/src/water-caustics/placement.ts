@@ -14,6 +14,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -92,6 +93,7 @@ export interface WaterCausticsScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly patches: CachedLagoonPatch[];
   readonly patchDist2: Float64Array;
+  readonly cellMap: BoundedCellCache<CachedLagoonPatch>;
   patchCount: number;
   cachedRing: Readonly<RingSpec> | null;
   cachedRingSeed: bigint;
@@ -132,6 +134,7 @@ export function createWaterCausticsScratch(): WaterCausticsScratch {
     light: createLightSample(),
     patches,
     patchDist2: new Float64Array(WATER_CAUSTICS_MAX_PATCHES),
+    cellMap: new BoundedCellCache<CachedLagoonPatch>(),
     patchCount: 0,
     cachedRing: null,
     cachedRingSeed: 0n,
@@ -307,6 +310,65 @@ function rebuildShallowCache(
   const maxU = Math.max(0, halfW - WATER_CAUSTICS_PATCH_RADIUS_M);
   const seedLo = Number(BigInt.asUintN(32, ring.seed ?? 0n));
   const totalCellsS = circ > 0 ? Math.max(1, Math.round(circ / WATER_CAUSTICS_CELL_M)) : 0;
+  const bands = waterCausticsOneillBandPairCount(ring);
+  const maxRange2 = WATER_CAUSTICS_MAX_RANGE_M * WATER_CAUSTICS_MAX_RANGE_M;
+
+  scratch.cellMap.ensureScope(
+    ring,
+    ring.seed ?? 0n,
+    circ,
+    ring.widthM,
+    ring.ends ?? '',
+    bands,
+    '',
+    sampler,
+    WATER_CAUSTICS_CELL_M,
+    0,
+    0,
+    cellS,
+    cellU,
+    totalCellsS,
+  );
+
+  const evaluateCell = (cs: number, cu: number, baseU: number): CachedLagoonPatch | null => {
+    // Subtle deterministic jitter within +/-20% of cell size for organic lagoon coverage.
+    const jS = (cellHash(cs, cu, seedLo ^ 0x13579bdf) - 0.5) * (WATER_CAUSTICS_CELL_M * 0.4);
+    const jU = (cellHash(cs, cu, seedLo ^ 0x2468ace0) - 0.5) * (WATER_CAUSTICS_CELL_M * 0.4);
+    const worldS =
+      circ > 0
+        ? floorMod((cs + 0.5) * WATER_CAUSTICS_CELL_M + jS, circ)
+        : (cs + 0.5) * WATER_CAUSTICS_CELL_M + jS;
+    const worldU = clamp(baseU + jU, -maxU, maxU);
+
+    if (isCausticInOneillWindow(ring, worldS, WATER_CAUSTICS_PATCH_RADIUS_M)) {
+      return null;
+    }
+
+    const bedH = sampleSignedHeight(sampler, ring, worldS, worldU);
+    probes++;
+    if (
+      !Number.isFinite(bedH) ||
+      bedH > WATER_CAUSTICS_MAX_BED_M ||
+      bedH < WATER_CAUSTICS_MIN_BED_M
+    ) {
+      return null;
+    }
+
+    const depthM = -bedH;
+    return {
+      worldS,
+      worldU,
+      bedH,
+      // Sit 8 cm above seabed (always <= -0.05 m underwater) to pass reversed-Z cleanly.
+      patchH: Math.min(-0.05, bedH + 0.08),
+      radiusM: WATER_CAUSTICS_PATCH_RADIUS_M,
+      // Wrap continuous world-space lattice phase mod 256 m so f32 trig never loses precision.
+      phaseS: floorMod(worldS, 256),
+      phaseU: floorMod(worldU, 256),
+      // Slightly stronger clarity in bright 1.0..4.5 m turquoise shallows.
+      clarity: smoothstep(0.25, 1.05, depthM) * (1 - smoothstep(5.5, 10.1, depthM)),
+    };
+  };
 
   let count = 0;
   let probes = 0;
@@ -321,34 +383,18 @@ function rebuildShallowCache(
     for (let ds = -WATER_CAUSTICS_GRID_RADIUS; ds <= WATER_CAUSTICS_GRID_RADIUS; ds++) {
       const rawCs = cellS + ds;
       const cs = totalCellsS > 0 ? floorMod(rawCs, totalCellsS) : rawCs;
-
-      // Subtle deterministic jitter within +/-20% of cell size for organic lagoon coverage.
-      const jS = (cellHash(cs, cu, seedLo ^ 0x13579bdf) - 0.5) * (WATER_CAUSTICS_CELL_M * 0.4);
-      const jU = (cellHash(cs, cu, seedLo ^ 0x2468ace0) - 0.5) * (WATER_CAUSTICS_CELL_M * 0.4);
-      const worldS =
-        circ > 0
-          ? floorMod((cs + 0.5) * WATER_CAUSTICS_CELL_M + jS, circ)
-          : (cs + 0.5) * WATER_CAUSTICS_CELL_M + jS;
-      const worldU = clamp(baseU + jU, -maxU, maxU);
-
-      if (isCausticInOneillWindow(ring, worldS, WATER_CAUSTICS_PATCH_RADIUS_M)) {
-        continue;
+      const key = scratch.cellMap.keyFor(cs, cu, totalCellsS);
+      let evaluated = key !== null ? scratch.cellMap.get(key) : undefined;
+      if (evaluated === undefined) {
+        evaluated = evaluateCell(cs, cu, baseU);
+        if (key !== null) scratch.cellMap.set(key, evaluated);
       }
+      if (evaluated === null) continue;
 
-      const bedH = sampleSignedHeight(sampler, ring, worldS, worldU);
-      probes++;
-      if (
-        !Number.isFinite(bedH) ||
-        bedH > WATER_CAUSTICS_MAX_BED_M ||
-        bedH < WATER_CAUSTICS_MIN_BED_M
-      ) {
-        continue;
-      }
-
-      const relS = wrapDeltaS(camS, worldS, circ);
-      const relU = worldU - camU;
+      const relS = wrapDeltaS(camS, evaluated.worldS, circ);
+      const relU = evaluated.worldU - camU;
       const d2 = relS * relS + relU * relU;
-      if (d2 > WATER_CAUSTICS_MAX_RANGE_M * WATER_CAUSTICS_MAX_RANGE_M) continue;
+      if (d2 > maxRange2) continue;
 
       // Keep the nearest WATER_CAUSTICS_MAX_PATCHES cells via zero-alloc insertion sort.
       let insertIdx = count;
@@ -381,18 +427,14 @@ function rebuildShallowCache(
       dist2[insertIdx] = d2;
       const slot = patches[insertIdx];
       if (slot) {
-        slot.worldS = worldS;
-        slot.worldU = worldU;
-        slot.bedH = bedH;
-        // Sit 8 cm above seabed (always <= -0.05 m underwater) to pass reversed-Z cleanly.
-        slot.patchH = Math.min(-0.05, bedH + 0.08);
-        slot.radiusM = WATER_CAUSTICS_PATCH_RADIUS_M;
-        // Wrap continuous world-space lattice phase mod 256 m so f32 trig never loses precision.
-        slot.phaseS = floorMod(worldS, 256);
-        slot.phaseU = floorMod(worldU, 256);
-        // Slightly stronger clarity in bright 1.0..4.5 m turquoise shallows.
-        const depthM = -bedH;
-        slot.clarity = smoothstep(0.25, 1.05, depthM) * (1 - smoothstep(5.5, 10.1, depthM));
+        slot.worldS = evaluated.worldS;
+        slot.worldU = evaluated.worldU;
+        slot.bedH = evaluated.bedH;
+        slot.patchH = evaluated.patchH;
+        slot.radiusM = evaluated.radiusM;
+        slot.phaseS = evaluated.phaseS;
+        slot.phaseU = evaluated.phaseU;
+        slot.clarity = evaluated.clarity;
       }
     }
   }

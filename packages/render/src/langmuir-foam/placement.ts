@@ -7,6 +7,7 @@
 // 1.5% + half-span margin pre-probe so recessed `-8 m` Option B structural glass never receives
 // ocean foam), and strict 0-draw skips.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -310,6 +311,7 @@ export class LangmuirFoamCellCache {
   #gridRadius = 0;
   #spawnChance = 0;
   readonly anchors: CachedLangmuirAnchor[] = [];
+  readonly #cellMap = new BoundedCellCache<CachedLangmuirAnchor>();
   readonly syncStats = { cacheHit: false, probes: 0 };
   readonly result: PackLangmuirFoamResult = {
     skipReason: 'disabled',
@@ -330,6 +332,7 @@ export class LangmuirFoamCellCache {
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
     this.anchors.length = 0;
+    this.#cellMap.clear();
     this.syncStats.cacheHit = false;
     this.syncStats.probes = 0;
   }
@@ -393,20 +396,32 @@ export class LangmuirFoamCellCache {
     const seedLo = seedLowBits(ring.seed);
     let probes = 0;
 
-    // Concentric outward shell iteration guarantees 360-degree symmetric open-ocean coverage
-    // around the explorer even when `maxInstances` caps the drawn windrow count.
-    const tryCell = (dsCell: number, duCell: number): void => {
-      const cellS = floorMod(centerCellS + dsCell, totalCellsS);
-      const cellU = centerCellU + duCell;
+    this.#cellMap.ensureScope(
+      ring,
+      ring.seed,
+      circ,
+      ring.widthM,
+      ends,
+      bandPairs,
+      gen,
+      sampler,
+      cellSizeM,
+      0,
+      spawnChance,
+      centerCellS,
+      centerCellU,
+      totalCellsS,
+    );
 
+    const evaluateCell = (cellS: number, cellU: number): CachedLangmuirAnchor | null => {
       const roll = hashCell(seedLo, cellS, cellU, 0x17b3);
-      if (roll > spawnChance) return;
+      if (roll > spawnChance) return null;
 
       const jS = hashCell(seedLo, cellS, cellU, 0x2d49);
       const jU = hashCell(seedLo, cellS, cellU, 0x43a1);
       const absS = floorMod((cellS + 0.14 + 0.72 * jS) * cellSizeM, circ);
       const absU = (cellU + 0.14 + 0.72 * jU) * cellSizeM;
-      if (Math.abs(absU) > halfWidth) return;
+      if (Math.abs(absU) > halfWidth) return null;
 
       const rLen = hashCell(seedLo, cellS, cellU, 0x5c87);
       const halfLenM = 28 + rLen * 44; // 56..144 m wind-aligned foam streak length
@@ -416,11 +431,11 @@ export class LangmuirFoamCellCache {
       // Exclude O'Neill Option B glass window strips BEFORE probing height so recessed `-8 m`
       // structural glass never receives ocean foam.
       const maxExtentS = Math.max(halfLenM, halfWidthM);
-      if (isLangmuirFoamInOneillWindow(ring, absS, maxExtentS)) return;
+      if (isLangmuirFoamInOneillWindow(ring, absS, maxExtentS)) return null;
 
       const h = sampler(ring, absS, absU);
       probes += 1;
-      if (!Number.isFinite(h) || h > LANGMUIR_FOAM_MAX_WATER_H_M) return;
+      if (!Number.isFinite(h) || h > LANGMUIR_FOAM_MAX_WATER_H_M) return null;
 
       const rYaw = hashCell(seedLo, cellS, cellU, 0x892d);
       const rFreq = hashCell(seedLo, cellS, cellU, 0x9e51);
@@ -434,7 +449,7 @@ export class LangmuirFoamCellCache {
       const streakFreq = 0.85 + 0.55 * rFreq;
       const intensity = clamp(depthWeight * (0.68 + 0.32 * rLen), 0.25, 1);
 
-      this.anchors.push({
+      return {
         absS,
         absU,
         baseZ,
@@ -446,7 +461,23 @@ export class LangmuirFoamCellCache {
         phase01: rPhase,
         depthWeight,
         seed01: rSeed,
-      });
+      };
+    };
+
+    // Concentric outward shell iteration guarantees 360-degree symmetric open-ocean coverage
+    // around the explorer even when `maxInstances` caps the drawn windrow count.
+    const tryCell = (dsCell: number, duCell: number): void => {
+      const cellS = floorMod(centerCellS + dsCell, totalCellsS);
+      const cellU = centerCellU + duCell;
+      const key = this.#cellMap.keyFor(cellS, cellU, totalCellsS);
+      const cached = key !== null ? this.#cellMap.get(key) : undefined;
+      if (cached !== undefined) {
+        if (cached !== null) this.anchors.push(cached);
+        return;
+      }
+      const evaluated = evaluateCell(cellS, cellU);
+      if (key !== null) this.#cellMap.set(key, evaluated);
+      if (evaluated !== null) this.anchors.push(evaluated);
     };
 
     tryCell(0, 0);

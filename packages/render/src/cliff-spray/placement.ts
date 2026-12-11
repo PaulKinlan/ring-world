@@ -6,6 +6,7 @@
 // even & odd band counts), and strict `0`-draw fast-skips on inactive, airless (`<= 0.02`),
 // wrecked, high-altitude (`> 1400 m`), or non-cliff terrain.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -246,6 +247,7 @@ export interface PackCliffSprayResult {
 export interface CliffSprayScratch {
   readonly packed: Float32Array;
   readonly anchors: CachedCliffSprayAnchor[];
+  readonly cellMap: BoundedCellCache<readonly CachedCliffSprayAnchor[]>;
   readonly result: { visibleCount: number; cacheHit: boolean };
   anchorCount: number;
   cacheValid: boolean;
@@ -279,6 +281,7 @@ export function createCliffSprayScratch(): CliffSprayScratch {
   return {
     packed: new Float32Array(CLIFF_SPRAY_MAX_INSTANCES * CLIFF_SPRAY_INSTANCE_FLOATS),
     anchors,
+    cellMap: new BoundedCellCache<readonly CachedCliffSprayAnchor[]>(),
     result: { visibleCount: 0, cacheHit: false },
     anchorCount: 0,
     cacheValid: false,
@@ -309,9 +312,123 @@ function rebuildCliffSprayCache(
   const seedKey = BigInt.asUintN(64, seedBig) ^ 0xc11f_5a7a_b403_9011n;
   const maxU = Math.max(0, halfWidthM - CLIFF_SPRAY_CELL_M * 0.75);
   const probeStepM = 14.0;
+  const ends = ring.ends ?? '';
+  const bands = cliffSprayOneillBandPairCount(ring);
   // On compact closed O'Neill cylinders, cap vertical spray plume height comfortably below canopy/ceiling.
-  const cylinderScale =
-    ring.ends === 'caps' ? Math.min(1.0, Math.max(0.55, ring.radiusM / 4000)) : 1.0;
+  const cylinderScale = ends === 'caps' ? Math.min(1.0, Math.max(0.55, ring.radiusM / 4000)) : 1.0;
+
+  scratch.cellMap.ensureScope(
+    ring,
+    seedBig,
+    C,
+    halfWidthM,
+    ends,
+    bands,
+    '',
+    heightSampler,
+    CLIFF_SPRAY_CELL_M,
+    cylinderScale,
+    0,
+    camCellS,
+    camCellU,
+    totalCellsS,
+  );
+
+  const evaluateCell = (
+    cellS: number,
+    cellU: number,
+    centerS: number,
+    centerU: number,
+  ): readonly CachedCliffSprayAnchor[] | null => {
+    if (isCliffSprayInOneillWindow(ring, centerS)) return null;
+
+    const hCenter = heightSampler(ring, centerS, centerU);
+    if (
+      !Number.isFinite(hCenter) ||
+      hCenter < CLIFF_SPRAY_MIN_H_M ||
+      hCenter > CLIFF_SPRAY_MAX_H_M
+    ) {
+      return null;
+    }
+
+    // Measure local coastal cliff gradient and verify ocean surf lies on the downhill side.
+    const hSp = heightSampler(ring, floorMod(centerS + probeStepM, C), centerU);
+    const hSm = heightSampler(ring, floorMod(centerS - probeStepM, C), centerU);
+    const hUp = heightSampler(ring, centerS, centerU + probeStepM);
+    const hUm = heightSampler(ring, centerS, centerU - probeStepM);
+    if (
+      !Number.isFinite(hSp) ||
+      !Number.isFinite(hSm) ||
+      !Number.isFinite(hUp) ||
+      !Number.isFinite(hUm)
+    ) {
+      return null;
+    }
+
+    const gradS = (hSp - hSm) / (2 * probeStepM);
+    const gradU = (hUp - hUm) / (2 * probeStepM);
+    const slope = Math.hypot(gradS, gradU);
+    if (slope < CLIFF_SPRAY_MIN_SLOPE) return null;
+
+    // Confirm true coastal sea-cliff (water or wet surf shelf within local probe reach).
+    const minNeighborH = Math.min(hCenter, hSp, hSm, hUp, hUm);
+    if (minNeighborH > 2.0) return null;
+
+    const upS = gradS / slope;
+    const upU = gradU / slope;
+    // Tangent runs along the cliff face perpendicular to uphill gradient.
+    const tangS = -upU;
+    const tangU = upS;
+
+    const baseHash = mix64(
+      seedKey ^
+        (BigInt(cellS) * 0x9e3779b185ebca87n) ^
+        (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
+    );
+
+    // Steeper sea-cliffs spawn 2 overlapping curtains/bursts; moderate headlands spawn 1.
+    const slotCount = slope >= 0.72 ? 2 : 1;
+    const steepBoost = smoothstep(CLIFF_SPRAY_MIN_SLOPE, 1.35, slope);
+    let cellAnchors: CachedCliffSprayAnchor[] | null = null;
+
+    for (let slot = 0; slot < slotCount; slot++) {
+      const sh = mix64(baseHash ^ (BigInt(slot + 1) * 0x2545f4914f6cdd1dn));
+      const sh2 = mix64(sh ^ 0x94d049bb133111ebn);
+      const sh3 = mix64(sh2 ^ 0xbf58476d1ce4e5b9n);
+
+      // Offset mainly along cliff tangent so plumes hug the breaking surf line.
+      const alongOff = (u01(sh) - 0.5) * CLIFF_SPRAY_CELL_M * 0.65;
+      const acrossOff = (u01(sh2) - 0.5) * 10.0;
+      const absS = floorMod(centerS + tangS * alongOff + upS * acrossOff, C);
+      const u = centerU + tangU * alongOff + upU * acrossOff;
+      if (Math.abs(u) > maxU) continue;
+      if (isCliffSprayInOneillWindow(ring, absS)) continue;
+
+      const rHeight = u01(sh3);
+      const rWidth = u01(mix64(sh3 ^ 0x4444n));
+      // Rising sea-spray curtains & spindrift plumes: 8..42 m tall scaled by cliff steepness.
+      const heightM = (8.0 + (14.0 + steepBoost * 20.0) * (0.45 + 0.55 * rHeight)) * cylinderScale;
+      const widthM = 12.0 + rWidth * 18.0;
+      const baseH = Math.max(0.25, Math.min(4.5, hCenter * 0.35 + 0.35));
+      const strength = 0.42 + 0.58 * steepBoost * (0.7 + 0.3 * u01(mix64(sh ^ 0x9999n)));
+
+      const entry: CachedCliffSprayAnchor = {
+        absS,
+        u,
+        baseH,
+        heightM,
+        widthM,
+        upS,
+        upU,
+        phase: u01(mix64(sh2 ^ 0x3333n)),
+        strength: clamp01(strength),
+        variant: u01(mix64(sh ^ 0x7777n)),
+      };
+      if (cellAnchors === null) cellAnchors = [entry];
+      else cellAnchors.push(entry);
+    }
+    return cellAnchors;
+  };
 
   let count = 0;
 
@@ -323,93 +440,32 @@ function rebuildCliffSprayCache(
         const cellS = floorMod(camCellS + dsCell, totalCellsS);
         const cellU = camCellU + duCell;
 
-        const centerS = floorMod((cellS + 0.5) * CLIFF_SPRAY_CELL_M, C);
         const centerU = (cellU + 0.5) * CLIFF_SPRAY_CELL_M;
         if (Math.abs(centerU) > maxU) continue;
-        if (isCliffSprayInOneillWindow(ring, centerS)) continue;
 
-        const hCenter = heightSampler(ring, centerS, centerU);
-        if (
-          !Number.isFinite(hCenter) ||
-          hCenter < CLIFF_SPRAY_MIN_H_M ||
-          hCenter > CLIFF_SPRAY_MAX_H_M
-        ) {
-          continue;
+        const key = scratch.cellMap.keyFor(cellS, cellU, totalCellsS);
+        let cellAnchors = key !== null ? scratch.cellMap.get(key) : undefined;
+        if (cellAnchors === undefined) {
+          const centerS = floorMod((cellS + 0.5) * CLIFF_SPRAY_CELL_M, C);
+          cellAnchors = evaluateCell(cellS, cellU, centerS, centerU);
+          if (key !== null) scratch.cellMap.set(key, cellAnchors);
         }
+        if (cellAnchors === null) continue;
 
-        // Measure local coastal cliff gradient and verify ocean surf lies on the downhill side.
-        const hSp = heightSampler(ring, floorMod(centerS + probeStepM, C), centerU);
-        const hSm = heightSampler(ring, floorMod(centerS - probeStepM, C), centerU);
-        const hUp = heightSampler(ring, centerS, centerU + probeStepM);
-        const hUm = heightSampler(ring, centerS, centerU - probeStepM);
-        if (
-          !Number.isFinite(hSp) ||
-          !Number.isFinite(hSm) ||
-          !Number.isFinite(hUp) ||
-          !Number.isFinite(hUm)
-        ) {
-          continue;
-        }
-
-        const gradS = (hSp - hSm) / (2 * probeStepM);
-        const gradU = (hUp - hUm) / (2 * probeStepM);
-        const slope = Math.hypot(gradS, gradU);
-        if (slope < CLIFF_SPRAY_MIN_SLOPE) continue;
-
-        // Confirm true coastal sea-cliff (water or wet surf shelf within local probe reach).
-        const minNeighborH = Math.min(hCenter, hSp, hSm, hUp, hUm);
-        if (minNeighborH > 2.0) continue;
-
-        const upS = gradS / slope;
-        const upU = gradU / slope;
-        // Tangent runs along the cliff face perpendicular to uphill gradient.
-        const tangS = -upU;
-        const tangU = upS;
-
-        const baseHash = mix64(
-          seedKey ^
-            (BigInt(cellS) * 0x9e3779b185ebca87n) ^
-            (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
-        );
-
-        // Steeper sea-cliffs spawn 2 overlapping curtains/bursts; moderate headlands spawn 1.
-        const slotCount = slope >= 0.72 ? 2 : 1;
-        const steepBoost = smoothstep(CLIFF_SPRAY_MIN_SLOPE, 1.35, slope);
-
-        for (let slot = 0; slot < slotCount && count < maxInstances; slot++) {
-          const sh = mix64(baseHash ^ (BigInt(slot + 1) * 0x2545f4914f6cdd1dn));
-          const sh2 = mix64(sh ^ 0x94d049bb133111ebn);
-          const sh3 = mix64(sh2 ^ 0xbf58476d1ce4e5b9n);
-
-          // Offset mainly along cliff tangent so plumes hug the breaking surf line.
-          const alongOff = (u01(sh) - 0.5) * CLIFF_SPRAY_CELL_M * 0.65;
-          const acrossOff = (u01(sh2) - 0.5) * 10.0;
-          const absS = floorMod(centerS + tangS * alongOff + upS * acrossOff, C);
-          const u = centerU + tangU * alongOff + upU * acrossOff;
-          if (Math.abs(u) > maxU) continue;
-          if (isCliffSprayInOneillWindow(ring, absS)) continue;
-
-          const rHeight = u01(sh3);
-          const rWidth = u01(mix64(sh3 ^ 0x4444n));
-          // Rising sea-spray curtains & spindrift plumes: 8..42 m tall scaled by cliff steepness.
-          const heightM =
-            (8.0 + (14.0 + steepBoost * 20.0) * (0.45 + 0.55 * rHeight)) * cylinderScale;
-          const widthM = 12.0 + rWidth * 18.0;
-          const baseH = Math.max(0.25, Math.min(4.5, hCenter * 0.35 + 0.35));
-          const strength = 0.42 + 0.58 * steepBoost * (0.7 + 0.3 * u01(mix64(sh ^ 0x9999n)));
-
+        for (let k = 0; k < cellAnchors.length && count < maxInstances; k++) {
+          const src = cellAnchors[k];
           const dst = scratch.anchors[count];
-          if (!dst) break;
-          dst.absS = absS;
-          dst.u = u;
-          dst.baseH = baseH;
-          dst.heightM = heightM;
-          dst.widthM = widthM;
-          dst.upS = upS;
-          dst.upU = upU;
-          dst.phase = u01(mix64(sh2 ^ 0x3333n));
-          dst.strength = clamp01(strength);
-          dst.variant = u01(mix64(sh ^ 0x7777n));
+          if (!src || !dst) break;
+          dst.absS = src.absS;
+          dst.u = src.u;
+          dst.baseH = src.baseH;
+          dst.heightM = src.heightM;
+          dst.widthM = src.widthM;
+          dst.upS = src.upS;
+          dst.upU = src.upU;
+          dst.phase = src.phase;
+          dst.strength = src.strength;
+          dst.variant = src.variant;
           count++;
         }
       }

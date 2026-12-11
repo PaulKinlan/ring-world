@@ -7,6 +7,7 @@
 // (both even `6` and odd `3` bands), and fast-skips airless or wrecked worlds with 0 GPU work.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -76,6 +77,7 @@ export interface VolcanicEmbersScratch {
   readonly instances: Float32Array;
   readonly light: ReturnType<typeof createLightSample>;
   readonly embers: CachedEmber[];
+  readonly cellMap: BoundedCellCache<readonly CachedEmber[]>;
   emberCount: number;
   cachedGroundH: number;
   cachedRing: Readonly<RingSpec> | null;
@@ -118,6 +120,7 @@ export function createVolcanicEmbersScratch(): VolcanicEmbersScratch {
     instances: new Float32Array(VOLCANIC_EMBERS_STORAGE_FLOATS),
     light: createLightSample(),
     embers,
+    cellMap: new BoundedCellCache<readonly CachedEmber[]>(),
     emberCount: 0,
     cachedGroundH: 0,
     cachedRing: null,
@@ -317,6 +320,84 @@ function rebuildVentCache(
   const embers = scratch.embers;
   const maxR2 = VOLCANIC_EMBERS_MAX_RANGE_M * VOLCANIC_EMBERS_MAX_RANGE_M;
 
+  scratch.cellMap.ensureScope(
+    ring,
+    seedBig,
+    circ,
+    ring.widthM,
+    ring.ends ?? '',
+    volcanicEmbersOneillBandPairCount(ring),
+    normalizedGen,
+    sampler,
+    VOLCANIC_EMBERS_CELL_M,
+    minVentH,
+    embersPerVent,
+    cellS,
+    cellU,
+    totalCellsS,
+  );
+
+  const evaluateCell = (
+    cs: number,
+    cu: number,
+    baseS: number,
+    baseU: number,
+  ): readonly CachedEmber[] | null => {
+    if (isEmberInOneillWindow(ring, baseS, 24)) return null;
+
+    const hC = sampleTerrainH(sampler, ring, baseS, baseU);
+    probes++;
+    if (!Number.isFinite(hC) || hC < minVentH) return null;
+
+    // Measure local rocky relief (caldera walls, ridges, fissure slopes) rejecting flat plains.
+    const hE = sampleTerrainH(sampler, ring, baseS + probeStep, baseU);
+    const hW = sampleTerrainH(sampler, ring, baseS - probeStep, baseU);
+    const hN = sampleTerrainH(sampler, ring, baseS, clamp(baseU + probeStep, -maxU, maxU));
+    const hS = sampleTerrainH(sampler, ring, baseS, clamp(baseU - probeStep, -maxU, maxU));
+    probes += 4;
+
+    const relief = Math.max(
+      Math.abs(hC - hE),
+      Math.abs(hC - hW),
+      Math.abs(hC - hN),
+      Math.abs(hC - hS),
+    );
+    if (!Number.isFinite(relief) || relief < minRelief) return null;
+
+    let cellList: CachedEmber[] | null = null;
+    for (let k = 0; k < embersPerVent; k++) {
+      const salt = seedLo ^ Math.imul(k + 1, 0x9e3779b1);
+      const rS = cellHash(cs, cu, salt ^ 0x13572468) - 0.5;
+      const rU = cellHash(cs, cu, salt ^ 0x24681357) - 0.5;
+      const rP = cellHash(cs, cu, salt ^ 0x35792468);
+      const rR = cellHash(cs, cu, salt ^ 0x468a3579);
+      const rF = cellHash(cs, cu, salt ^ 0x579b468a);
+
+      const worldS =
+        circ > 0
+          ? floorMod(baseS + rS * VOLCANIC_EMBERS_CELL_M * 0.85, circ)
+          : baseS + rS * VOLCANIC_EMBERS_CELL_M * 0.85;
+      const worldU = clamp(baseU + rU * VOLCANIC_EMBERS_CELL_M * 0.85, -maxU, maxU);
+
+      if (isEmberInOneillWindow(ring, worldS, 16)) continue;
+
+      const entry: CachedEmber = {
+        worldS,
+        worldU,
+        ventH: hC,
+        riseHeightM: 42 + 56 * rR,
+        sizeM: 0.32 + 0.36 * rF,
+        phase: rP,
+        riseRate: 0.055 + 0.065 * rR,
+        flickerHz: 3.2 + 4.8 * rF,
+        heatBias: rF,
+      };
+      if (cellList === null) cellList = [entry];
+      else cellList.push(entry);
+    }
+    return cellList;
+  };
+
   // Iterate concentric shells outward from the camera so closest volcanic vents always fill first.
   for (let shell = 0; shell <= VOLCANIC_EMBERS_GRID_RADIUS && count < maxEmbers; shell++) {
     for (let du = -shell; du <= shell && count < maxEmbers; du++) {
@@ -337,55 +418,27 @@ function rebuildVentCache(
         const cRelU = baseU - camU;
         if (cRelS * cRelS + cRelU * cRelU > maxR2) continue;
 
-        if (isEmberInOneillWindow(ring, baseS, 24)) continue;
+        const key = scratch.cellMap.keyFor(cs, cu, totalCellsS);
+        let cellList = key !== null ? scratch.cellMap.get(key) : undefined;
+        if (cellList === undefined) {
+          cellList = evaluateCell(cs, cu, baseS, baseU);
+          if (key !== null) scratch.cellMap.set(key, cellList);
+        }
+        if (cellList === null) continue;
 
-        const hC = sampleTerrainH(sampler, ring, baseS, baseU);
-        probes++;
-        if (!Number.isFinite(hC) || hC < minVentH) continue;
-
-        // Measure local rocky relief (caldera walls, ridges, fissure slopes) rejecting flat plains.
-        const hE = sampleTerrainH(sampler, ring, baseS + probeStep, baseU);
-        const hW = sampleTerrainH(sampler, ring, baseS - probeStep, baseU);
-        const hN = sampleTerrainH(sampler, ring, baseS, clamp(baseU + probeStep, -maxU, maxU));
-        const hS = sampleTerrainH(sampler, ring, baseS, clamp(baseU - probeStep, -maxU, maxU));
-        probes += 4;
-
-        const relief = Math.max(
-          Math.abs(hC - hE),
-          Math.abs(hC - hW),
-          Math.abs(hC - hN),
-          Math.abs(hC - hS),
-        );
-        if (!Number.isFinite(relief) || relief < minRelief) continue;
-
-        for (let k = 0; k < embersPerVent && count < maxEmbers; k++) {
-          const salt = seedLo ^ Math.imul(k + 1, 0x9e3779b1);
-          const rS = cellHash(cs, cu, salt ^ 0x13572468) - 0.5;
-          const rU = cellHash(cs, cu, salt ^ 0x24681357) - 0.5;
-          const rP = cellHash(cs, cu, salt ^ 0x35792468);
-          const rR = cellHash(cs, cu, salt ^ 0x468a3579);
-          const rF = cellHash(cs, cu, salt ^ 0x579b468a);
-
-          const worldS =
-            circ > 0
-              ? floorMod(baseS + rS * VOLCANIC_EMBERS_CELL_M * 0.85, circ)
-              : baseS + rS * VOLCANIC_EMBERS_CELL_M * 0.85;
-          const worldU = clamp(baseU + rU * VOLCANIC_EMBERS_CELL_M * 0.85, -maxU, maxU);
-
-          if (isEmberInOneillWindow(ring, worldS, 16)) continue;
-
+        for (let k = 0; k < cellList.length && count < maxEmbers; k++) {
+          const src = cellList[k];
           const slot = embers[count];
-          if (slot) {
-            slot.worldS = worldS;
-            slot.worldU = worldU;
-            slot.ventH = hC;
-            slot.riseHeightM = 42 + 56 * rR;
-            slot.sizeM = 0.32 + 0.36 * rF;
-            slot.phase = rP;
-            slot.riseRate = 0.055 + 0.065 * rR;
-            slot.flickerHz = 3.2 + 4.8 * rF;
-            slot.heatBias = rF;
-          }
+          if (!src || !slot) break;
+          slot.worldS = src.worldS;
+          slot.worldU = src.worldU;
+          slot.ventH = src.ventH;
+          slot.riseHeightM = src.riseHeightM;
+          slot.sizeM = src.sizeM;
+          slot.phase = src.phase;
+          slot.riseRate = src.riseRate;
+          slot.flickerHz = src.flickerHz;
+          slot.heatBias = src.heatBias;
           count++;
         }
       }

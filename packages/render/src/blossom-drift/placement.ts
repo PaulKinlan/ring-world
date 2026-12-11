@@ -3,6 +3,7 @@
 // 18 m camera cell; wrap-safe across s = 0 / C via `floorMod`/`wrapDeltaS`), strictly excludes
 // ocean, bare high snow, high altitude (> 110 m AGL), and O'Neill Option B glass window strips.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -195,6 +196,21 @@ export function computeBlossomDaylight(sunVisible: number, sunDirZ: number): num
   return clamp01(vis * smoothstep(-0.06, 0.34, elev));
 }
 
+const BLOSSOM_BARREN_GENERATORS = new Set<string>([
+  'desert-dunes-v1',
+  'salt-flats-v1',
+  'mesa-buttes-v1',
+  'badlands-hoodoos-v1',
+  'glacial-icecap-v1',
+  'coral-atoll-v1',
+  'volcanic-caldera-v1',
+]);
+
+function isBlossomBarrenGenerator(ring: Pick<RingSpec, 'generator'>): boolean {
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return BLOSSOM_BARREN_GENERATORS.has(gen);
+}
+
 /**
  * Fast-skip gate evaluated before any woodland probes or GPU draws.
  */
@@ -207,10 +223,26 @@ export function blossomDriftSkipReason(
   if (ring.condition === 'wrecked') return 'wrecked';
   const air = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
   if (air <= BLOSSOM_DRIFT_MIN_AIR_DENSITY) return 'airless';
+  if (isBlossomBarrenGenerator(ring)) return 'no-woodland';
   if (!Number.isFinite(camAglM) || camAglM > BLOSSOM_DRIFT_MAX_AGL_M || camAglM < -15) {
     return 'high-altitude';
   }
   return 'none';
+}
+
+interface CachedBlossomCellAnchor {
+  readonly absS: number;
+  readonly u: number;
+  readonly groundH: number;
+  readonly baseAgl: number;
+  readonly fallSpeed: number;
+  readonly driftSpeed: number;
+  readonly tumbleHz: number;
+  readonly phaseRad: number;
+  readonly kind: number;
+  readonly hueSeed: number;
+  readonly sizeM: number;
+  readonly aspect: number;
 }
 
 /**
@@ -248,6 +280,7 @@ export interface BlossomDriftScratch {
 
   readonly instances: Float32Array;
   readonly capacity: number;
+  readonly cellMap: BoundedCellCache<readonly CachedBlossomCellAnchor[]>;
 }
 
 export function createBlossomDriftScratch(
@@ -283,6 +316,7 @@ export function createBlossomDriftScratch(
     lastProbeCount: 0,
     instances: new Float32Array(cap * BLOSSOM_DRIFT_INSTANCE_FLOATS),
     capacity: cap,
+    cellMap: new BoundedCellCache<readonly CachedBlossomCellAnchor[]>(),
   };
 }
 
@@ -299,7 +333,12 @@ export function packBlossomDriftInto(
 ): number {
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
-  if (C <= 0 || !Number.isFinite(camAbsS) || !Number.isFinite(camU)) {
+  if (
+    C <= 0 ||
+    !Number.isFinite(camAbsS) ||
+    !Number.isFinite(camU) ||
+    isBlossomBarrenGenerator(ring)
+  ) {
     scratch.lastCacheHit = false;
     scratch.lastProbeCount = 0;
     return 0;
@@ -351,6 +390,88 @@ export function packBlossomDriftInto(
     let count = 0;
     let probes = 0;
 
+    scratch.cellMap.ensureScope(
+      ring,
+      seed,
+      C,
+      widthM,
+      ends,
+      bands,
+      normGen,
+      sampler,
+      BLOSSOM_DRIFT_CELL_M,
+      ceilingM,
+      0,
+      centerCellS,
+      centerCellU,
+      totalCellsS,
+    );
+
+    const evaluateCell = (
+      cs: number,
+      cu: number,
+      cellCenterS: number,
+      cellCenterU: number,
+    ): readonly CachedBlossomCellAnchor[] | null => {
+      // Strict O'Neill Option B window-strip exclusion
+      if (isBlossomInOneillWindow(ring, cellCenterS)) return null;
+
+      probes++;
+      const groundH = sampler(ring, cellCenterS, cellCenterU);
+      if (!Number.isFinite(groundH) || groundH < BLOSSOM_DRIFT_MIN_GROUND_M || groundH > ceilingM) {
+        return null;
+      }
+
+      const cellKey =
+        (seed ^
+          (BigInt(cs) * 0x517cc1b727220a95n) ^
+          (BigInt(cu + 0x40000000) * 0x2545f4914f6cdd1dn)) &
+        MASK64;
+      const hCell = mix64(cellKey);
+      const perCell = u01(hCell) < 0.5 ? 2 : 3;
+      let cellList: CachedBlossomCellAnchor[] | null = null;
+
+      for (let k = 0; k < perCell; k++) {
+        const hk = mix64(hCell ^ (BigInt(k + 1) * 0x94d049bb133111ebn));
+        const h2 = mix64(hk ^ 0xbf58476d1ce4e5b9n);
+        const h3 = mix64(h2 ^ 0x9e3779b97f4a7c15n);
+
+        const offS = (u01(hk) - 0.5) * cellStepS * 0.9;
+        const offU = (u01(h2) - 0.5) * BLOSSOM_DRIFT_CELL_M * 0.9;
+        const anchorS = floorMod(cellCenterS + offS, C);
+        if (isBlossomInOneillWindow(ring, anchorS)) continue;
+        const anchorU = cellCenterU + offU;
+
+        // 55% sakura blossom petals, 45% golden woodland leaf flakes
+        const kind = u01(h3) < 0.55 ? 0 : 1;
+        const baseAgl = 1.0 + u01(mix64(hk ^ 0x11n)) * 25.0; // 1..26 m AGL
+        const fallSpeed = 0.45 + u01(mix64(h2 ^ 0x22n)) * 0.9; // 0.45..1.35 m/s
+        const driftSpeed = 1.8 + u01(mix64(h3 ^ 0x33n)) * 2.8; // 1.8..4.6 m/s spinward breeze
+        const tumbleHz = 1.2 + u01(mix64(hk ^ 0x44n)) * 1.9;
+        const sizeM =
+          kind === 0 ? 0.19 + u01(mix64(h2 ^ 0x55n)) * 0.11 : 0.22 + u01(mix64(h2 ^ 0x55n)) * 0.12;
+        const aspect = kind === 0 ? 0.78 : 0.58;
+
+        const entry: CachedBlossomCellAnchor = {
+          absS: anchorS,
+          u: anchorU,
+          groundH,
+          baseAgl,
+          fallSpeed,
+          driftSpeed,
+          tumbleHz,
+          phaseRad: u01(mix64(h3 ^ 0x66n)) * Math.PI * 2,
+          kind,
+          hueSeed: u01(mix64(hk ^ 0x77n)),
+          sizeM,
+          aspect,
+        };
+        if (cellList === null) cellList = [entry];
+        else cellList.push(entry);
+      }
+      return cellList;
+    };
+
     for (let du = -R; du <= R && count < cap; du++) {
       const cu = centerCellU + du;
       const cellCenterU = (cu + 0.5) * BLOSSOM_DRIFT_CELL_M;
@@ -360,64 +481,30 @@ export function packBlossomDriftInto(
         if (ds * ds + du * du > R * R + 2) continue;
 
         const cs = (((centerCellS + ds) % totalCellsS) + totalCellsS) % totalCellsS;
-        const cellCenterS = (cs + 0.5) * cellStepS;
-
-        // Strict O'Neill Option B window-strip exclusion
-        if (isBlossomInOneillWindow(ring, cellCenterS)) continue;
-
-        probes++;
-        const groundH = sampler(ring, cellCenterS, cellCenterU);
-        if (
-          !Number.isFinite(groundH) ||
-          groundH < BLOSSOM_DRIFT_MIN_GROUND_M ||
-          groundH > ceilingM
-        ) {
-          continue;
+        const key = scratch.cellMap.keyFor(cs, cu, totalCellsS);
+        let cellList = key !== null ? scratch.cellMap.get(key) : undefined;
+        if (cellList === undefined) {
+          const cellCenterS = (cs + 0.5) * cellStepS;
+          cellList = evaluateCell(cs, cu, cellCenterS, cellCenterU);
+          if (key !== null) scratch.cellMap.set(key, cellList);
         }
+        if (cellList === null) continue;
 
-        const cellKey =
-          (seed ^
-            (BigInt(cs) * 0x517cc1b727220a95n) ^
-            (BigInt(cu + 0x40000000) * 0x2545f4914f6cdd1dn)) &
-          MASK64;
-        const hCell = mix64(cellKey);
-        const perCell = u01(hCell) < 0.5 ? 2 : 3;
-
-        for (let k = 0; k < perCell && count < cap; k++) {
-          const hk = mix64(hCell ^ (BigInt(k + 1) * 0x94d049bb133111ebn));
-          const h2 = mix64(hk ^ 0xbf58476d1ce4e5b9n);
-          const h3 = mix64(h2 ^ 0x9e3779b97f4a7c15n);
-
-          const offS = (u01(hk) - 0.5) * cellStepS * 0.9;
-          const offU = (u01(h2) - 0.5) * BLOSSOM_DRIFT_CELL_M * 0.9;
-          const anchorS = floorMod(cellCenterS + offS, C);
-          if (isBlossomInOneillWindow(ring, anchorS)) continue;
-          const anchorU = cellCenterU + offU;
-
-          // 55% sakura blossom petals, 45% golden woodland leaf flakes
-          const kind = u01(h3) < 0.55 ? 0 : 1;
-          const baseAgl = 1.0 + u01(mix64(hk ^ 0x11n)) * 25.0; // 1..26 m AGL
-          const fallSpeed = 0.45 + u01(mix64(h2 ^ 0x22n)) * 0.9; // 0.45..1.35 m/s
-          const driftSpeed = 1.8 + u01(mix64(h3 ^ 0x33n)) * 2.8; // 1.8..4.6 m/s spinward breeze
-          const tumbleHz = 1.2 + u01(mix64(hk ^ 0x44n)) * 1.9;
-          const sizeM =
-            kind === 0
-              ? 0.19 + u01(mix64(h2 ^ 0x55n)) * 0.11
-              : 0.22 + u01(mix64(h2 ^ 0x55n)) * 0.12;
-          const aspect = kind === 0 ? 0.78 : 0.58;
-
-          scratch.anchorAbsS[count] = anchorS;
-          scratch.anchorU[count] = anchorU;
-          scratch.anchorGroundH[count] = groundH;
-          scratch.anchorBaseAgl[count] = baseAgl;
-          scratch.anchorFallSpeed[count] = fallSpeed;
-          scratch.anchorDriftSpeed[count] = driftSpeed;
-          scratch.anchorTumbleHz[count] = tumbleHz;
-          scratch.anchorPhaseRad[count] = u01(mix64(h3 ^ 0x66n)) * Math.PI * 2;
-          scratch.anchorKind[count] = kind;
-          scratch.anchorHueSeed[count] = u01(mix64(hk ^ 0x77n));
-          scratch.anchorSizeM[count] = sizeM;
-          scratch.anchorAspect[count] = aspect;
+        for (let k = 0; k < cellList.length && count < cap; k++) {
+          const item = cellList[k];
+          if (!item) break;
+          scratch.anchorAbsS[count] = item.absS;
+          scratch.anchorU[count] = item.u;
+          scratch.anchorGroundH[count] = item.groundH;
+          scratch.anchorBaseAgl[count] = item.baseAgl;
+          scratch.anchorFallSpeed[count] = item.fallSpeed;
+          scratch.anchorDriftSpeed[count] = item.driftSpeed;
+          scratch.anchorTumbleHz[count] = item.tumbleHz;
+          scratch.anchorPhaseRad[count] = item.phaseRad;
+          scratch.anchorKind[count] = item.kind;
+          scratch.anchorHueSeed[count] = item.hueSeed;
+          scratch.anchorSizeM[count] = item.sizeM;
+          scratch.anchorAspect[count] = item.aspect;
           count++;
         }
       }

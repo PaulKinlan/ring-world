@@ -13,6 +13,7 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating sunlit whitewater river-rapids foam & braided-delta streaks (`?flags=river-rapids`). */
@@ -225,6 +226,7 @@ export class RiverRapidsCellCache {
   #probeStepM = 0;
   #spawnChance = 0;
   readonly anchors: CachedRapidAnchor[] = [];
+  readonly #cellMap = new BoundedCellCache<CachedRapidAnchor>();
   readonly #syncStats: RiverRapidsSyncStats = { cacheHit: false, probes: 0 };
   readonly result: PackRiverRapidsResult = {
     skipReason: 'uninitialized',
@@ -243,6 +245,7 @@ export class RiverRapidsCellCache {
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
     this.anchors.length = 0;
+    this.#cellMap.clear();
   }
 
   /**
@@ -300,6 +303,124 @@ export class RiverRapidsCellCache {
     const seedLo = seedLowBits(ring.seed);
     let probes = 0;
 
+    this.#cellMap.ensureScope(
+      ring,
+      ring.seed,
+      circ,
+      ring.widthM,
+      ends,
+      bands,
+      '',
+      sampler,
+      cellSizeM,
+      probeStepM,
+      spawnChance,
+      centerCellS,
+      centerCellU,
+      totalCellsS,
+    );
+
+    const evaluateCell = (
+      isWrap: number,
+      iu: number,
+      cellCenterS: number,
+      cellCenterU: number,
+    ): CachedRapidAnchor | null => {
+      // O'Neill Option B glass window-strip exclusion at cell center.
+      if (isRiverRapidsInOneillWindow(ring, cellCenterS)) return null;
+
+      const rSpawn = hashCell(seedLo, isWrap, iu, 0x13579bdf);
+      if (rSpawn > spawnChance) return null;
+
+      const jitS = (hashCell(seedLo, isWrap, iu, 0x2468ace0) - 0.5) * cellSizeM * 0.65;
+      const jitU = (hashCell(seedLo, isWrap, iu, 0x369cf258) - 0.5) * cellSizeM * 0.65;
+      const absS = floorMod(cellCenterS + jitS, circ);
+      const absU = cellCenterU + jitU;
+      if (Math.abs(absU) > halfWidth) return null;
+
+      // O'Neill Option B glass window-strip exclusion at jittered anchor as well.
+      if (isRiverRapidsInOneillWindow(ring, absS)) return null;
+
+      const h = sampler(ring, absS, absU);
+      probes++;
+      if (!Number.isFinite(h) || h < RIVER_RAPIDS_MIN_HEIGHT_M || h > RIVER_RAPIDS_MAX_HEIGHT_M) {
+        return null;
+      }
+
+      // Probe 4 cardinal neighbors to distinguish narrow river/delta channels flanked by land banks
+      // from wide open ocean (all neighbors underwater) or dry uplands (center > +1.2 m).
+      const hSp = sampler(ring, floorMod(absS + probeStepM, circ), absU);
+      const hSm = sampler(ring, floorMod(absS - probeStepM, circ), absU);
+      const hUp = sampler(ring, absS, absU + probeStepM);
+      const hUm = sampler(ring, absS, absU - probeStepM);
+      probes += 4;
+      if (
+        !Number.isFinite(hSp) ||
+        !Number.isFinite(hSm) ||
+        !Number.isFinite(hUp) ||
+        !Number.isFinite(hUm)
+      ) {
+        return null;
+      }
+
+      const maxBankH = Math.max(hSp, hSm, hUp, hUm);
+      if (maxBankH < RIVER_RAPIDS_MIN_BANK_HEIGHT_M) {
+        // Wide open ocean / flat mudflat without flanking riverbanks: reject.
+        return null;
+      }
+
+      // Require genuine channel confinement: either flanking banks across an axis OR >=2 raised banks.
+      const banksS = (hSp >= 0.8 ? 1 : 0) + (hSm >= 0.8 ? 1 : 0);
+      const banksU = (hUp >= 0.8 ? 1 : 0) + (hUm >= 0.8 ? 1 : 0);
+      if (banksS + banksU < 2) {
+        return null;
+      }
+      // Reject enclosed dry bowls where every neighbor is steep highland without any channel continuation.
+      const minNeighborH = Math.min(hSp, hSm, hUp, hUm);
+      if (minNeighborH > 2.5) {
+        return null;
+      }
+
+      // Compute channel tangent along the open corridor, pointing gently downstream.
+      const confineU = hUp + hUm - 2 * h;
+      const confineS = hSp + hSm - 2 * h;
+      let flowS: number;
+      let flowU: number;
+      if (confineU >= confineS) {
+        // Banks flank along U -> channel runs along S, directed toward the lower S neighbor.
+        flowS = hSp <= hSm ? 1 : -1;
+        flowU = clamp((hUm - hUp) * 0.08, -0.35, 0.35);
+      } else {
+        // Banks flank along S -> channel runs along U, directed toward the lower U neighbor.
+        flowS = clamp((hSm - hSp) * 0.08, -0.35, 0.35);
+        flowU = hUp <= hUm ? 1 : -1;
+      }
+      const fLen = Math.hypot(flowS, flowU);
+      const dirS = fLen > 1e-4 ? flowS / fLen : 1;
+      const dirU = fLen > 1e-4 ? flowU / fLen : 0;
+
+      // Float cleanly just above sea-level water surface or slightly elevated riffle bed.
+      const waterZ = Math.max(0.08, h + 0.14);
+      const rLen = hashCell(seedLo, isWrap, iu, 0x48c1e7a3);
+      const rWid = hashCell(seedLo, isWrap, iu, 0x5a7e9b2d);
+      const rSpd = hashCell(seedLo, isWrap, iu, 0x6f2d8c41);
+      const phase01 = hashCell(seedLo, isWrap, iu, 0x7b3a19e5);
+
+      const bankContrast = clamp((maxBankH - h) / 6.0, 0.35, 1.0);
+      return {
+        absS,
+        absU,
+        waterZ,
+        dirS,
+        dirU,
+        lengthM: 26 + rLen * 24,
+        widthM: 9 + rWid * 11,
+        speedMps: 2.2 + rSpd * 2.6,
+        intensity: 0.58 + 0.42 * bankContrast,
+        phase01,
+      };
+    };
+
     for (let duCell = -gridRadius; duCell <= gridRadius; duCell++) {
       const iu = centerCellU + duCell;
       const cellCenterU = (iu + 0.5) * cellSizeM;
@@ -307,102 +428,16 @@ export class RiverRapidsCellCache {
 
       for (let dsCell = -gridRadius; dsCell <= gridRadius; dsCell++) {
         const isWrap = floorMod(centerCellS + dsCell, totalCellsS);
+        const key = this.#cellMap.keyFor(isWrap, iu, totalCellsS);
+        const cached = key !== null ? this.#cellMap.get(key) : undefined;
+        if (cached !== undefined) {
+          if (cached !== null) this.anchors.push(cached);
+          continue;
+        }
         const cellCenterS = (isWrap + 0.5) * cellSizeM;
-
-        // O'Neill Option B glass window-strip exclusion at cell center.
-        if (isRiverRapidsInOneillWindow(ring, cellCenterS)) continue;
-
-        const rSpawn = hashCell(seedLo, isWrap, iu, 0x13579bdf);
-        if (rSpawn > spawnChance) continue;
-
-        const jitS = (hashCell(seedLo, isWrap, iu, 0x2468ace0) - 0.5) * cellSizeM * 0.65;
-        const jitU = (hashCell(seedLo, isWrap, iu, 0x369cf258) - 0.5) * cellSizeM * 0.65;
-        const absS = floorMod(cellCenterS + jitS, circ);
-        const absU = cellCenterU + jitU;
-        if (Math.abs(absU) > halfWidth) continue;
-
-        // O'Neill Option B glass window-strip exclusion at jittered anchor as well.
-        if (isRiverRapidsInOneillWindow(ring, absS)) continue;
-
-        const h = sampler(ring, absS, absU);
-        probes++;
-        if (!Number.isFinite(h) || h < RIVER_RAPIDS_MIN_HEIGHT_M || h > RIVER_RAPIDS_MAX_HEIGHT_M) {
-          continue;
-        }
-
-        // Probe 4 cardinal neighbors to distinguish narrow river/delta channels flanked by land banks
-        // from wide open ocean (all neighbors underwater) or dry uplands (center > +1.2 m).
-        const hSp = sampler(ring, floorMod(absS + probeStepM, circ), absU);
-        const hSm = sampler(ring, floorMod(absS - probeStepM, circ), absU);
-        const hUp = sampler(ring, absS, absU + probeStepM);
-        const hUm = sampler(ring, absS, absU - probeStepM);
-        probes += 4;
-        if (
-          !Number.isFinite(hSp) ||
-          !Number.isFinite(hSm) ||
-          !Number.isFinite(hUp) ||
-          !Number.isFinite(hUm)
-        ) {
-          continue;
-        }
-
-        const maxBankH = Math.max(hSp, hSm, hUp, hUm);
-        if (maxBankH < RIVER_RAPIDS_MIN_BANK_HEIGHT_M) {
-          // Wide open ocean / flat mudflat without flanking riverbanks: reject.
-          continue;
-        }
-
-        // Require genuine channel confinement: either flanking banks across an axis OR >=2 raised banks.
-        const banksS = (hSp >= 0.8 ? 1 : 0) + (hSm >= 0.8 ? 1 : 0);
-        const banksU = (hUp >= 0.8 ? 1 : 0) + (hUm >= 0.8 ? 1 : 0);
-        const totalBanks = banksS + banksU;
-        if (totalBanks < 2) {
-          continue;
-        }
-        // Reject enclosed dry bowls where every neighbor is steep highland without any channel continuation.
-        const minNeighborH = Math.min(hSp, hSm, hUp, hUm);
-        if (minNeighborH > 2.5) {
-          continue;
-        }
-
-        // Compute channel tangent along the open corridor, pointing gently downstream.
-        const confineU = hUp + hUm - 2 * h;
-        const confineS = hSp + hSm - 2 * h;
-        let flowS: number;
-        let flowU: number;
-        if (confineU >= confineS) {
-          // Banks flank along U -> channel runs along S, directed toward the lower S neighbor.
-          flowS = hSp <= hSm ? 1 : -1;
-          flowU = clamp((hUm - hUp) * 0.08, -0.35, 0.35);
-        } else {
-          // Banks flank along S -> channel runs along U, directed toward the lower U neighbor.
-          flowS = clamp((hSm - hSp) * 0.08, -0.35, 0.35);
-          flowU = hUp <= hUm ? 1 : -1;
-        }
-        const fLen = Math.hypot(flowS, flowU);
-        const dirS = fLen > 1e-4 ? flowS / fLen : 1;
-        const dirU = fLen > 1e-4 ? flowU / fLen : 0;
-
-        // Float cleanly just above sea-level water surface or slightly elevated riffle bed.
-        const waterZ = Math.max(0.08, h + 0.14);
-        const rLen = hashCell(seedLo, isWrap, iu, 0x48c1e7a3);
-        const rWid = hashCell(seedLo, isWrap, iu, 0x5a7e9b2d);
-        const rSpd = hashCell(seedLo, isWrap, iu, 0x6f2d8c41);
-        const phase01 = hashCell(seedLo, isWrap, iu, 0x7b3a19e5);
-
-        const bankContrast = clamp((maxBankH - h) / 6.0, 0.35, 1.0);
-        this.anchors.push({
-          absS,
-          absU,
-          waterZ,
-          dirS,
-          dirU,
-          lengthM: 26 + rLen * 24,
-          widthM: 9 + rWid * 11,
-          speedMps: 2.2 + rSpd * 2.6,
-          intensity: 0.58 + 0.42 * bankContrast,
-          phase01,
-        });
+        const evaluated = evaluateCell(isWrap, iu, cellCenterS, cellCenterU);
+        if (key !== null) this.#cellMap.set(key, evaluated);
+        if (evaluated !== null) this.anchors.push(evaluated);
       }
     }
 

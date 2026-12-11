@@ -10,6 +10,7 @@
 // strict pre-probe O'Neill Option B `-8 m` glass exclusion (even 6 & odd 3 bands, 1.5% + half-span
 // margin), and strict 0-draw skips.
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -265,6 +266,7 @@ export class BrashIceCellCache {
   #gridRadius = 0;
   #spawnChance = 0;
   readonly anchors: CachedBrashIceAnchor[] = [];
+  readonly #cellMap = new BoundedCellCache<CachedBrashIceAnchor>();
 
   // Dedicated independent camera ground-height / AGL cache key
   #aglRingRef: RingSpec | null = null;
@@ -279,6 +281,7 @@ export class BrashIceCellCache {
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
     this.anchors.length = 0;
+    this.#cellMap.clear();
     this.#aglRingRef = null;
     this.#aglSamplerRef = null;
     this.#aglCellS = Number.NaN;
@@ -360,32 +363,44 @@ export class BrashIceCellCache {
     const seedLo = seedLowBits(ring.seed);
     let probes = 0;
 
-    // Concentric outward shell iteration guarantees 360-degree symmetric brash-ice floe coverage
-    // around the explorer even when `maxInstances` caps over wide proglacial lagoons.
-    const tryCell = (dsCell: number, duCell: number): void => {
-      const cellS = floorMod(centerCellS + dsCell, totalCellsS);
-      const cellU = centerCellU + duCell;
+    this.#cellMap.ensureScope(
+      ring,
+      ring.seed,
+      circ,
+      ring.widthM,
+      ring.ends ?? '',
+      windowBandPairCount(ring),
+      typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '',
+      sampler,
+      cellSizeM,
+      0,
+      effectiveSpawn,
+      centerCellS,
+      centerCellU,
+      totalCellsS,
+    );
 
+    const evaluateCell = (cellS: number, cellU: number): CachedBrashIceAnchor | null => {
       const roll = hashCell(seedLo, cellS, cellU, 0x1d23);
-      if (roll > effectiveSpawn) return;
+      if (roll > effectiveSpawn) return null;
 
       const jS = hashCell(seedLo, cellS, cellU, 0x3177);
       const jU = hashCell(seedLo, cellS, cellU, 0x45cb);
       const absS = floorMod((cellS + 0.14 + 0.72 * jS) * cellSizeM, circ);
       const absU = (cellU + 0.14 + 0.72 * jU) * cellSizeM;
-      if (Math.abs(absU) > halfWidth) return;
+      if (Math.abs(absU) > halfWidth) return null;
 
       const rSpan = hashCell(seedLo, cellS, cellU, 0x5a1f);
       const halfSpanM = 11 + rSpan * 15; // 22..52 m brash-ice & pancake cluster mosaic
 
       // Strictly exclude O'Neill Option B glass window strips BEFORE probing bathymetry so
       // recessed `-8 m` Option B structural glass NEVER receives floating brash ice!
-      if (isBrashIceInOneillWindow(ring, absS, halfSpanM)) return;
+      if (isBrashIceInOneillWindow(ring, absS, halfSpanM)) return null;
 
       const h = sampler(ring, absS, absU);
       probes += 1;
       if (!Number.isFinite(h) || h < BRASH_ICE_MIN_WATER_H_M || h > BRASH_ICE_MAX_WATER_H_M) {
-        return;
+        return null;
       }
 
       const rYaw = hashCell(seedLo, cellS, cellU, 0x6e73);
@@ -405,7 +420,7 @@ export class BrashIceCellCache {
       const biomeScale = biomeMode === 'glacial-rich' ? 1.0 : 0.76;
       const intensity = clamp(biomeScale * depthWeight * (0.7 + 0.3 * rSpan), 0.28, 1.0);
 
-      this.anchors.push({
+      return {
         absS,
         absU,
         baseZ,
@@ -418,7 +433,23 @@ export class BrashIceCellCache {
         phase01: rPhase,
         depthWeight,
         seed01: rSeed,
-      });
+      };
+    };
+
+    // Concentric outward shell iteration guarantees 360-degree symmetric brash-ice floe coverage
+    // around the explorer even when `maxInstances` caps over wide proglacial lagoons.
+    const tryCell = (dsCell: number, duCell: number): void => {
+      const cellS = floorMod(centerCellS + dsCell, totalCellsS);
+      const cellU = centerCellU + duCell;
+      const key = this.#cellMap.keyFor(cellS, cellU, totalCellsS);
+      const cached = key !== null ? this.#cellMap.get(key) : undefined;
+      if (cached !== undefined) {
+        if (cached !== null) this.anchors.push(cached);
+        return;
+      }
+      const evaluated = evaluateCell(cellS, cellU);
+      if (key !== null) this.#cellMap.set(key, evaluated);
+      if (evaluated !== null) this.anchors.push(evaluated);
     };
 
     tryCell(0, 0);

@@ -8,6 +8,7 @@
 // envelope (55..680 m, evaporating < 45 m), O'Neill Option B glass window-strip exclusion
 // (even 6 & odd 3 bands checked at BOTH center and +-halfSpanS edges), and strict 0-draw fast-skips.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -330,6 +331,7 @@ export class SaltMirageCellCache {
   readonly #groundOut = { groundH: 0, probes: 0 };
   readonly #syncOut = { cacheHit: false, probes: 0 };
   readonly anchors: CachedMirageAnchor[] = [];
+  readonly #cellMap = new BoundedCellCache<CachedMirageAnchor>();
 
   clear(): void {
     this.#ringRef = null;
@@ -342,6 +344,7 @@ export class SaltMirageCellCache {
     this.#aglCellU = Number.NaN;
     this.#aglGroundH = 0;
     this.anchors.length = 0;
+    this.#cellMap.clear();
   }
 
   /** Returns cached ground height at camera `(camS, camU)` (`0` probes & `0` allocs on warm frames). */
@@ -426,6 +429,93 @@ export class SaltMirageCellCache {
     const invTwoStep = 1 / (2 * probeStepM);
     let probes = 0;
 
+    this.#cellMap.ensureScope(
+      ring,
+      ring.seed,
+      circ,
+      ring.widthM,
+      ring.ends ?? '',
+      saltMirageOneillBandPairCount(ring),
+      typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '',
+      sampler,
+      cellSizeM,
+      probeStepM,
+      spawnChance,
+      centerCellS,
+      centerCellU,
+      totalCellsS,
+    );
+
+    const evaluateCell = (
+      isWrap: number,
+      iu: number,
+      cellCenterS: number,
+      cellCenterU: number,
+    ): CachedMirageAnchor | null => {
+      // O'Neill Option B glass window-strip exclusion at cell center.
+      if (isSaltMirageInOneillWindow(ring, cellCenterS, 0)) return null;
+
+      const rSpawn = hashCell(seedLo, isWrap, iu, 0x17b3e921);
+      if (rSpawn > effectiveSpawn) return null;
+
+      const rSpanS = hashCell(seedLo, isWrap, iu, 0x2c4a8d53);
+      const rSpanU = hashCell(seedLo, isWrap, iu, 0x3e6f1c79);
+      const halfSpanS = 42 + rSpanS * 30;
+      const halfSpanU = 42 + rSpanU * 30;
+
+      const jitS = (hashCell(seedLo, isWrap, iu, 0x4a82d165) - 0.5) * cellSizeM * 0.55;
+      const jitU = (hashCell(seedLo, isWrap, iu, 0x5d94b387) - 0.5) * cellSizeM * 0.55;
+      const absS = floorMod(cellCenterS + jitS, circ);
+      const absU = cellCenterU + jitU;
+      if (Math.abs(absU) > halfWidth) return null;
+
+      // O'Neill Option B glass window-strip exclusion at BOTH center and +-halfSpanS edges.
+      if (isSaltMirageInOneillWindow(ring, absS, halfSpanS)) return null;
+
+      const h = sampler(ring, absS, absU);
+      probes++;
+      if (!Number.isFinite(h) || h < SALT_MIRAGE_MIN_HEIGHT_M) {
+        return null;
+      }
+
+      const hSp = sampler(ring, floorMod(absS + probeStepM, circ), absU);
+      const hSm = sampler(ring, floorMod(absS - probeStepM, circ), absU);
+      const hUp = sampler(ring, absS, absU + probeStepM);
+      const hUm = sampler(ring, absS, absU - probeStepM);
+      probes += 4;
+      if (
+        !Number.isFinite(hSp) ||
+        !Number.isFinite(hSm) ||
+        !Number.isFinite(hUp) ||
+        !Number.isFinite(hUm)
+      ) {
+        return null;
+      }
+      // Reject submerged shorelines & steep hills/cliffs.
+      if (Math.min(hSp, hSm, hUp, hUm) < 0.1) return null;
+      const gradS = (hSp - hSm) * invTwoStep;
+      const gradU = (hUp - hUm) * invTwoStep;
+      const slope = Math.hypot(gradS, gradU);
+      if (slope > maxSlope) return null;
+
+      const rHover = hashCell(seedLo, isWrap, iu, 0x6b1e7f43);
+      const yawRad = hashCell(seedLo, isWrap, iu, 0x7c3a9d25) * Math.PI * 2;
+      const phase01 = hashCell(seedLo, isWrap, iu, 0x8e5c2b97);
+      const flatnessBoost = clamp(1 - slope / Math.max(0.01, maxSlope), 0.35, 1.0);
+
+      return {
+        absS,
+        absU,
+        mirageZ: h + 0.4 + rHover * 2.1,
+        halfSpanS,
+        halfSpanU,
+        cosYaw: Math.cos(yawRad),
+        sinYaw: Math.sin(yawRad),
+        intensity: (biomeMode === 'mirage-rich' ? 0.72 : 0.54) + 0.28 * flatnessBoost,
+        phase01,
+      };
+    };
+
     // Traverse in concentric outward shells around the camera so maxInstances caps never bias one side
     // of a wide flat Salar pan and always surround the explorer symmetrically across 55..680 m.
     for (let shell = 0; shell <= gridRadius; shell++) {
@@ -437,70 +527,16 @@ export class SaltMirageCellCache {
         for (let dsCell = -shell; dsCell <= shell; dsCell++) {
           if (shell > 0 && Math.abs(duCell) < shell && Math.abs(dsCell) < shell) continue;
           const isWrap = floorMod(centerCellS + dsCell, totalCellsS);
+          const key = this.#cellMap.keyFor(isWrap, iu, totalCellsS);
+          const cached = key !== null ? this.#cellMap.get(key) : undefined;
+          if (cached !== undefined) {
+            if (cached !== null) this.anchors.push(cached);
+            continue;
+          }
           const cellCenterS = (isWrap + 0.5) * cellSizeM;
-
-          // O'Neill Option B glass window-strip exclusion at cell center.
-          if (isSaltMirageInOneillWindow(ring, cellCenterS, 0)) continue;
-
-          const rSpawn = hashCell(seedLo, isWrap, iu, 0x17b3e921);
-          if (rSpawn > effectiveSpawn) continue;
-
-          const rSpanS = hashCell(seedLo, isWrap, iu, 0x2c4a8d53);
-          const rSpanU = hashCell(seedLo, isWrap, iu, 0x3e6f1c79);
-          const halfSpanS = 42 + rSpanS * 30;
-          const halfSpanU = 42 + rSpanU * 30;
-
-          const jitS = (hashCell(seedLo, isWrap, iu, 0x4a82d165) - 0.5) * cellSizeM * 0.55;
-          const jitU = (hashCell(seedLo, isWrap, iu, 0x5d94b387) - 0.5) * cellSizeM * 0.55;
-          const absS = floorMod(cellCenterS + jitS, circ);
-          const absU = cellCenterU + jitU;
-          if (Math.abs(absU) > halfWidth) continue;
-
-          // O'Neill Option B glass window-strip exclusion at BOTH center and +-halfSpanS edges.
-          if (isSaltMirageInOneillWindow(ring, absS, halfSpanS)) continue;
-
-          const h = sampler(ring, absS, absU);
-          probes++;
-          if (!Number.isFinite(h) || h < SALT_MIRAGE_MIN_HEIGHT_M) {
-            continue;
-          }
-
-          const hSp = sampler(ring, floorMod(absS + probeStepM, circ), absU);
-          const hSm = sampler(ring, floorMod(absS - probeStepM, circ), absU);
-          const hUp = sampler(ring, absS, absU + probeStepM);
-          const hUm = sampler(ring, absS, absU - probeStepM);
-          probes += 4;
-          if (
-            !Number.isFinite(hSp) ||
-            !Number.isFinite(hSm) ||
-            !Number.isFinite(hUp) ||
-            !Number.isFinite(hUm)
-          ) {
-            continue;
-          }
-          // Reject submerged shorelines & steep hills/cliffs.
-          if (Math.min(hSp, hSm, hUp, hUm) < 0.1) continue;
-          const gradS = (hSp - hSm) * invTwoStep;
-          const gradU = (hUp - hUm) * invTwoStep;
-          const slope = Math.hypot(gradS, gradU);
-          if (slope > maxSlope) continue;
-
-          const rHover = hashCell(seedLo, isWrap, iu, 0x6b1e7f43);
-          const yawRad = hashCell(seedLo, isWrap, iu, 0x7c3a9d25) * Math.PI * 2;
-          const phase01 = hashCell(seedLo, isWrap, iu, 0x8e5c2b97);
-          const flatnessBoost = clamp(1 - slope / Math.max(0.01, maxSlope), 0.35, 1.0);
-
-          this.anchors.push({
-            absS,
-            absU,
-            mirageZ: h + 0.4 + rHover * 2.1,
-            halfSpanS,
-            halfSpanU,
-            cosYaw: Math.cos(yawRad),
-            sinYaw: Math.sin(yawRad),
-            intensity: (biomeMode === 'mirage-rich' ? 0.72 : 0.54) + 0.28 * flatnessBoost,
-            phase01,
-          });
+          const evaluated = evaluateCell(isWrap, iu, cellCenterS, cellCenterU);
+          if (key !== null) this.#cellMap.set(key, evaluated);
+          if (evaluated !== null) this.anchors.push(evaluated);
         }
       }
     }
