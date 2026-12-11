@@ -8,9 +8,9 @@ export interface ContentVisibilityRule {
 }
 
 /**
- * Progressive `@starting-style` fade + subtle scale-in for open modal `<dialog>`s
- * when motion is not reduced. Using center-anchored `scale` rather than downward `translate`
- * avoids pushing viewport-filling dialogs past the bottom viewport edge during frame-0 transitions.
+ * Progressive `@starting-style` fade-in for open modal `<dialog>`s when motion is not reduced.
+ * Uses pure GPU-composited `opacity` (no `scale` transform) so touch-target geometry (`>= 36px`)
+ * and `getBoundingClientRect()` assertions remain exact from frame 0 on `showModal()`.
  * Callers still list their dialog selector in `@media (prefers-reduced-motion: reduce)` with
  * `transition: none; animation: none; scale: none;`.
  */
@@ -18,13 +18,11 @@ export function dialogEntryMotionCss(dialogSelector: string): string {
   return `@media (prefers-reduced-motion: no-preference) {
   ${dialogSelector}[open] {
     opacity: 1;
-    scale: 1;
-    transition: opacity 0.16s ease, scale 0.16s ease;
+    transition: opacity 0.16s ease;
   }
   @starting-style {
     ${dialogSelector}[open] {
       opacity: 0.01;
-      scale: 0.985;
     }
   }
 }`;

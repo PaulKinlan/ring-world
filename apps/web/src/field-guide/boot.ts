@@ -458,13 +458,11 @@ export const FIELD_GUIDE_CSS = `
 @media (prefers-reduced-motion: no-preference) {
   .aw-fg-dialog[open] {
     opacity: 1;
-    scale: 1;
-    transition: opacity 0.16s ease, scale 0.16s ease;
+    transition: opacity 0.16s ease;
   }
   @starting-style {
     .aw-fg-dialog[open] {
       opacity: 0.01;
-      scale: 0.985;
     }
   }
 }
