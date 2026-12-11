@@ -227,12 +227,20 @@ export function tAt(spec: RingSpec, pos: RingPos, timeS: number): number {
 
 /**
  * The address of where the view is, keeping the ring, shared mode, overrides, gen and flags of `base`.
- * `alt` is left out: the main thread does not know the ground height.
+ * `alt` is left out: the main thread does not know the ground height. `t` is left out when the
+ * view is at the ring's real time (design 61).
  */
 export function addressFromView(
   spec: RingSpec,
   base: WorldAddress,
-  view: { pos: RingPos; look: [number, number]; timeS: number },
+  view: {
+    pos: RingPos;
+    look: [number, number];
+    timeS: number;
+    /** Ring time now, from the sim's `view` in the clock's real mode (design 61). */
+    ringNowS?: number;
+    previewing?: boolean;
+  },
 ): WorldAddress {
   const safeBase = isPlainRecord(base) ? base : null;
   const safeView = isPlainRecord(view) ? view : null;
@@ -271,6 +279,9 @@ export function addressFromView(
     overrides: isPlainRecord(safeBase?.overrides) ? safeBase.overrides : {},
     flags: Array.isArray(safeBase?.flags) ? safeBase.flags : [],
   };
+  // Ring time (61): a ring at now has no time in its address, so the link opens at now for
+  // whoever follows it. A preview keeps its `t`, and so does every view without ring time.
+  if (typeof safeView?.ringNowS === 'number' && safeView.previewing !== true) delete a.t;
   if (safeBase?.shared === true) a.shared = true;
   if (typeof safeBase?.gen === 'string') a.gen = safeBase.gen;
   return a;

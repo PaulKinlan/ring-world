@@ -138,6 +138,14 @@ export type MainToSim =
   | M<'setRing', { spec: RingSpec; spawn: RingPos; look: [number, number]; altM?: number }>
   | M<'setTimeScale', { x: number }>
   | M<'setTime', { timeS: number }>
+  /**
+   * Ring time (61). `real`: the clock follows the real clock (`nowMs`, Unix ms, defaults to
+   * the worker's own clock) and `setTime`/`setTimeScale` act on a viewing offset (a preview).
+   * `free`: the clock as before (the default; benches and tests stay here).
+   */
+  | M<'setClockMode', { mode: 'free' | 'real'; nowMs?: number }>
+  /** Clear the viewing offset and the time scale: leave the preview (61). No-op in `free`. */
+  | M<'returnToNow'>
   | M<'setSpin', { spinMps: number }>
   | M<'teleport', { pos: RingPos; look: [number, number] }>
   | M<'setMode', { mode: 'walk' | 'fly' }>
@@ -226,6 +234,10 @@ export type SimToMain =
         look: [number, number];
         timeS: number;
         mode: 'walk' | 'fly';
+        /** Ring time now (61): the time that counts. Present only in the clock's `real` mode. */
+        ringNowS?: number;
+        /** True when `timeS` is a preview (differs from `ringNowS`). Only in `real` mode. */
+        previewing?: boolean;
         spinMps?: number;
         gravityG?: number;
         effectiveG?: number;
@@ -348,6 +360,8 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   fatal: true,
   setTimeScale: true,
   setTime: true,
+  setClockMode: true,
+  returnToNow: true,
   teleport: true,
   setMode: true,
   setFlySpeed: true,
