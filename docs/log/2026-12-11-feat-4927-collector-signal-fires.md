@@ -44,4 +44,6 @@ Measured via `estimateSignalFiresSize(10_000)` in `apps/collector/src/signal-fir
   - `pnpm check --browser=none` (`fb7bfacd6`, `0 cached`): PASSED in `62 s` (`19/19` repo checks in `5.7 s`, `8/8` Turbo tasks PASS).
   - `@arcward/collector`: `biome check .` (`130` files), `tsc --noEmit`, `test:node` **`48/48` files / `343/343` tests** PASS (`38.67 s`, incl. `signal-fires.test.ts`, `signal-fires.worker.test.ts` in live `workerd` + D1, `day-atlas.worker.test.ts`, `rate-limit-coverage.test.ts`), and `collector dry-run build` PASS.
   - `@arcward/web`: `biome check .` (`1,241` files), `tsc --noEmit`, `vite build`, `test:node` **`332/332` files / `1,974/1,974` tests** PASS (`49.19 s`).
-  - Pending `[chromium-slot]` real-Chromium pass for `apps/web:test:browser` (`src/signal-fires/boot.browser.test.ts`) + full uncached `pnpm check`.
+- Real Chromium check (`0` code delta after merging `origin/main` `cb9475fa9`):
+  - Uncached `@arcward/web:test:browser` (`0 cached`, `1m09.71s`): `chromium-isolated` **`117/117` files / `394/394` tests** PASS in `31.05 s` (incl. `src/signal-fires/boot.browser.test.ts` `7/7` in `58 ms`); `chromium` **`22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`** PASS in `36.39 s` (`2` skipped in `skeleton-shared.browser.test.ts`).
+  - Final `pnpm check --strict` executed on final commit SHA before Ready for Review.
