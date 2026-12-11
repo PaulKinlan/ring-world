@@ -19,7 +19,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { tierForAdapter } from '../testing/software-adapter.ts';
+import { assertHardwareGpuTimestampBudget, tierForAdapter } from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import createSeaTrafficPass, {
   buildSeaTrafficShaderWgsl,
@@ -494,7 +494,14 @@ describe('SeaTrafficPass (WebGPU, ?flags=sea-traffic)', () => {
             `[sea-traffic] gpu.sea-traffic ${width}x${height} high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
           // Real Metal 3 budget is < 0.10 ms (10x hardware cap = 1.0 ms; SwiftShader software cap = 25 ms).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.0);
+          assertHardwareGpuTimestampBudget({
+            label: 'gpu.sea-traffic',
+            p50Ms: p50,
+            p95Ms: p95,
+            hardwareCapMs: 1.0,
+            software: isSoftware,
+            sampleCount: samplesMs.length,
+          });
         }
       } finally {
         colorTex.destroy();
