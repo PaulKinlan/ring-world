@@ -1,10 +1,18 @@
 # 60. The hull walk (idea G10)
 
-Status: **proposed design, nothing built.** Idea G10 of
+Status: **worldgen built (`#4951`); sim/render/web proposed.** Idea G10 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
 `docs/plan/2026-12-11-ideas-schedule.md`.
+
+### As built
+
+- **`worldgen-hull` (`#4951`, `packages/worldgen/src/hull/`):**
+  - `hullHatches(ctx, sector)` and `hullHatchesNear(ctx, pos, radiusM)` generate sparse airlock hatches on exact `512 m` Builders' undercroft junctions, verified live via `caveSampleInto(...)` (`carveM > 0 && kind === 'undercroft'`) and excluded from O'Neill Option B glass window strips. Super-cells scale to `<= 4×4` per sector across all 5 ring classes (`small` through `great`) for constant-time sector queries.
+  - `hullSurface(ctx, pos, detail)` and zero-allocation `hullSurfaceInto(ctx, pos, detail, out)` synthesize the cylindrical outer-hull deck datum (`< foundationHeightAt` everywhere) with `512 m` primary girders, `64 m` secondary cross-ribs, `32 m` modular deck plates, raised bolted patch bays, `2,048 m`-lattice meteorite impact scars, `1,024 m`-lattice glowing thermal radiator louver fields, rim-wall buttress roots (`|u| >= 0.86 * halfWidthM`), sea spill-pipe vents strictly beneath deep interior seas (`heightAt < waterLevelM - 2`), airlock hatch collars, O'Neill Option B `'window-frame'` mullions, boot `grip`, `roughness`, `emissive`, and outward-pointing unit normals `(normalS, normalU, normalH)` that wrap seamlessly across `s = 0`.
+  - `hullFeaturesInSector(ctx, sector)` and `hullFeaturesNear(ctx, pos, radiusM)` expose balanced notable hull features (`<= 24` per sector) for the survey & field guide.
+  - Standalone workbench at `packages/worldgen/workbench/hull.html` (linked from `packages/worldgen/workbench/index.html`).
 
 ## What the player gets
 
