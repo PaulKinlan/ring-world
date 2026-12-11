@@ -22,6 +22,22 @@ export {
 } from './capture.ts';
 export { type GamepadOptions, PAD, padCode, shapeStick } from './gamepad.ts';
 export {
+  type ConnectMidiOptions,
+  connectMidi,
+  createMidiParser,
+  type MidiAccessLike,
+  type MidiConnection,
+  type MidiInputInfo,
+  type MidiInputLike,
+  type MidiMessageLike,
+  type MidiNote,
+  type MidiParser,
+  midiNoteHz,
+  midiNoteName,
+  midiSupported,
+  parseMidi,
+} from './midi/index.ts';
+export {
   type Attitude,
   createOrientationLook,
   isOrientationReading,

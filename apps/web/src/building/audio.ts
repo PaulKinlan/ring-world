@@ -12,7 +12,11 @@ import {
 } from '@arcward/audio';
 import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import type { AudioCaptionCue } from '@arcward/ui';
-import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import {
+  AUDIO_CAPTIONS_CUE_EVENT,
+  subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
+} from '../audio/a11y-bridge.ts';
 import {
   getAudioContextCtor,
   isAudioContextSettled,
@@ -288,6 +292,17 @@ export function createBuildingAudioBridge(
     },
     { doc, storage: resolveA11yStorage(win, opts.storage) },
   );
+  const muteSub = subscribeAudioMutePreference(
+    () => {
+      if (stopped || !handle) return;
+      try {
+        handle.setVolume(volumeNow());
+      } catch {
+        // Ignore transient AudioWorklet port errors cleanly.
+      }
+    },
+    { doc, storage: resolveA11yStorage(win, opts.storage) },
+  );
   {
     const initial = a11ySub.get();
     monoAudio = initial.monoAudio;
@@ -296,7 +311,7 @@ export function createBuildingAudioBridge(
   }
 
   function volumeNow(): number {
-    return DEFAULT_BUILDING_VOLUME * effectsGain;
+    return muteSub.get() ? 0 : DEFAULT_BUILDING_VOLUME * effectsGain;
   }
 
   function emitCueEvents(cue: BuildingAudioCueEvent): void {
@@ -457,6 +472,7 @@ export function createBuildingAudioBridge(
       hasParts = false;
       gestureUnlock.dispose();
       a11ySub.stop();
+      muteSub.stop();
       teardownAudio();
     },
   };
