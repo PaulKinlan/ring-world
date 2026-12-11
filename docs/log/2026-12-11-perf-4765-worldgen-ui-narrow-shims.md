@@ -20,9 +20,10 @@ The entire monolith existed because 8 non-test modules still issued bare dynamic
   - `apps/web/src/models/worldgen-sites-shim.ts` (`modelSitesFor`) -> used by `models/boot.ts` (sync fallback only).
   - `apps/web/src/instant-class-switch/worldgen-ground-shim.ts` (`groundFor`, `ringContext`) -> used by `instant-class-switch/swap.ts`.
   - `apps/web/src/worldgen-notable-features/worldgen-features-shim.ts` (`featuresNear`, `ringContext`) -> used by `worldgen-notable-features/boot.ts`.
-- **Eliminated bare `import('@arcward/ui')` constant fetches:**
+- **Eliminated bare `import('@arcward/ui')` leaks:**
   - `apps/web/src/flags/ui-adaptive-scrim.ts`: exported `SCRIM_LUMINANCE_EVENT` and `SCRIM_LUMINANCE_DATASET_KEY` inline (eliminating a bare-`/` dynamic chunk fetch).
   - `apps/web/src/audio/soundscape-boot.ts`: exported `SOUNDSCAPE_BOOT_CUE_EVENT` inline.
+  - `apps/web/src/skeleton/ui-radiogroup-shim.ts`: narrow re-export shim (`wireRadioGroup`) replacing the bare `import('@arcward/ui')` added to `apps/web/src/skeleton/bare-launchers.ts` in `PR #5024` (caught automatically by our extended `bundle-diet.test.ts` guard upon merging `origin/main`).
 - **Permanent regression guard (`apps/web/src/skeleton/bundle-diet.test.ts`):**
   - Pinned `SCRIM_LUMINANCE_EVENT`, `SCRIM_LUMINANCE_DATASET_KEY`, and `SOUNDSCAPE_BOOT_CUE_EVENT` strictly equal (`toBe`) against `@arcward/ui`.
   - Extended the bare dynamic namespace import guard from `audio|light` to **`audio|light|render|sim|ui|worldgen`** across every non-test file under `apps/web/src/`.
