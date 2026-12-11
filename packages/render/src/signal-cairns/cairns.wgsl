@@ -122,7 +122,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   // Physical height & billboard half-width scale gently with distance so far 500 km beacons and
   // full-ring lap cairns climbing overhead stay legible across the entire arch (#4981).
   let heightM = select(1.45, 5.8, isBeacon) * scale;
-  let minVisRadius = distM * select(0.0045, 0.006, isLap);
+  let minVisRadius = distM * select(0.0045, 0.015, isLap);
   let halfWidthM = max(select(0.85, 1.85, isBeacon) * scale, minVisRadius);
   let totalHeightM = max(heightM, halfWidthM * 2.1);
 
@@ -239,7 +239,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let isBeacon = isLap || select(in.metaGlowFade.x > sc_f(0.5), CAIRN_KIND_MODE == 2u, CAIRN_KIND_MODE != 0u);
   var minEdge = sc_f(1024.0);
   var lanternCenter = sc_v2(sc_f(0.0), sc_f(0.72));
-  var invHalo = sc_f(1.0 / 0.28);
+  var invHalo = sc_v2(sc_f(1.0 / 0.28), sc_f(1.0 / 0.28));
 
   if (!isBeacon) {
     // 4 stacked river-cobble / slab tiers narrowing upward cleanly from y = 0.05..0.68.
@@ -254,7 +254,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       ),
     );
     lanternCenter = sc_v2(sc_f(0.0), sc_f(0.67));
-    invHalo = sc_f(1.0 / 0.24);
+    invHalo = sc_v2(sc_f(1.0 / 0.24), sc_f(1.0 / 0.24));
   } else {
     // Slender weathered Signal Beacon pedestal + tapered obelisk shaft.
     minEdge = min(
@@ -263,11 +263,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     );
     if (isLap) {
       // Distinct diamond crest crowning the player's lap cairn (shape + colour redundancy, #4981).
-      let crest = abs(p.x) + abs(p.y - sc_f(0.78)) * sc_f(0.85) - sc_f(0.14);
+      let crest = abs(p.x) + abs(p.y - sc_f(0.68)) * sc_f(0.85) - sc_f(0.16);
       minEdge = min(minEdge, crest);
     }
-    lanternCenter = sc_v2(sc_f(0.0), sc_f(0.78));
-    invHalo = select(sc_f(1.0 / 0.40), sc_f(1.0 / 0.44), isLap);
+    lanternCenter = sc_v2(sc_f(0.0), select(sc_f(0.78), sc_f(0.68), isLap));
+    invHalo = select(
+      sc_v2(sc_f(1.0 / 0.40), sc_f(1.0 / 0.40)),
+      sc_v2(sc_f(1.0 / 0.72), sc_f(1.0 / 0.46)),
+      isLap,
+    );
   }
 
   let dVec = (p - lanternCenter) * invHalo;
