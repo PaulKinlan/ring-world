@@ -385,8 +385,12 @@ export async function handleMcp(
           401,
         );
       }
-      const ipLimiter = opts.writeIpLimiter ?? defaultWriteIpLimiter;
-      if (!ipLimiter.take(`${clientIpRateKey(request)}:mcp-w`, (opts.now ?? Date.now)())) {
+      // Local dev is one person; production and previews always get the per-IP bucket.
+      const ipLimiter = opts.writeIpLimiter ?? (env.ENV === 'dev' ? null : defaultWriteIpLimiter);
+      if (
+        ipLimiter &&
+        !ipLimiter.take(`${clientIpRateKey(request)}:mcp-w`, (opts.now ?? Date.now)())
+      ) {
         return rpcErr(
           replyId,
           JSONRPC_RATE_LIMITED,
