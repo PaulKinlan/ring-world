@@ -34,4 +34,5 @@
   - Wall time to first world frame (`__arcwardShotReady`, `settleMs=0`): **`3363.3 -> 3185.7 ms`** (**`-177.6 ms` / `-5.3%`**).
 
 ### Chromium Verification
-- Queued for `[chromium-slot]` full uncached `pnpm check` (`@arcward/render:test:browser`, incl. `src/frame/renderer.browser.test.ts`) alongside `PR #5051`.
+- Targeted Apple Metal 3 WebGPU suite (`pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/frame/renderer.browser.test.ts src/frame/worker.browser.test.ts`): **`2/2` files, `10/10` tests PASS in `6.13 s`** (`renderer.browser.test.ts` `9/9` in `103 ms`, `worker.browser.test.ts` `1/1` in `5072 ms`, `seam vs far: 0 of 9216 pixels differ`).
+- Full uncached `pnpm check` (post-`origin/main` `b5973e95b` merge, `0` cached across all tasks): **`pnpm check passed on 271ac0bcd in 37 s`** (`19/19` repo checks `2.7 s`; `@arcward/render:test:node` `306/306` / `2169/2169`; `@arcward/web:test:node` `330/330` / `1953/1953`; `@arcward/render:test:browser` `184 passed | 1 skipped (185)` / `547 passed | 1 skipped (548)` in `14.77 s`).
