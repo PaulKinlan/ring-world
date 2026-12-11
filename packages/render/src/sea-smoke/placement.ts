@@ -9,6 +9,7 @@
 // defaulted capped `oneill-banded-v1` bands checked at BOTH center and +-halfWidthM span edges
 // with 1.5% margin), and strict 0-draw skips.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -301,6 +302,7 @@ export class SeaSmokeCellCache {
   #gridRadius = 0;
   #spawnChance = 0;
   readonly anchors: CachedSeaSmokeAnchor[] = [];
+  readonly #cellMap = new BoundedCellCache<CachedSeaSmokeAnchor>();
   readonly syncStats: SeaSmokeSyncStats = { cacheHit: false, probes: 0 };
   readonly result: PackSeaSmokeResult = {
     skipReason: 'uninitialized',
@@ -321,6 +323,7 @@ export class SeaSmokeCellCache {
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
     this.anchors.length = 0;
+    this.#cellMap.clear();
   }
 
   sync(
@@ -384,29 +387,41 @@ export class SeaSmokeCellCache {
     const seedLo = seedLowBits(ring.seed);
     let probes = 0;
 
-    // Traverse concentric outward shells around the camera cell so open fjord expanses surround
-    // the explorer 360 degrees symmetrically even when maxInstances caps the drawn count.
-    const tryCell = (dsCell: number, duCell: number): void => {
-      const cellS = floorMod(centerCellS + dsCell, totalCellsS);
-      const cellU = centerCellU + duCell;
+    this.#cellMap.ensureScope(
+      ring,
+      ring.seed,
+      circ,
+      ring.widthM,
+      ends,
+      bandPairs,
+      gen,
+      sampler,
+      cellSizeM,
+      0,
+      effectiveSpawn,
+      centerCellS,
+      centerCellU,
+      totalCellsS,
+    );
 
+    const evaluateCell = (cellS: number, cellU: number): CachedSeaSmokeAnchor | null => {
       const roll = hashCell(seedLo, cellS, cellU, 0x13a7);
-      if (roll > effectiveSpawn) return;
+      if (roll > effectiveSpawn) return null;
 
       const jS = hashCell(seedLo, cellS, cellU, 0x29c1);
       const jU = hashCell(seedLo, cellS, cellU, 0x4b1d);
       const absS = floorMod((cellS + 0.16 + 0.68 * jS) * cellSizeM, circ);
       const absU = (cellU + 0.16 + 0.68 * jU) * cellSizeM;
-      if (Math.abs(absU) > halfWidth) return;
+      if (Math.abs(absU) > halfWidth) return null;
 
       const rSpan = hashCell(seedLo, cellS, cellU, 0x62f3);
       const halfWidthM = 12 + rSpan * 16; // 12..28 m half-width (24..56 m curling ribbon sheet)
-      if (isSeaSmokeInOneillWindow(ring, absS, halfWidthM)) return;
+      if (isSeaSmokeInOneillWindow(ring, absS, halfWidthM)) return null;
 
       const h = sampler(ring, absS, absU);
       probes += 1;
       if (!Number.isFinite(h) || h < SEA_SMOKE_MIN_WATER_H_M || h > SEA_SMOKE_MAX_WATER_H_M) {
-        return;
+        return null;
       }
 
       const rHeight = hashCell(seedLo, cellS, cellU, 0x7e41);
@@ -432,7 +447,7 @@ export class SeaSmokeCellCache {
       const biomeScale = biomeMode === 'polar-rich' ? 1.0 : 0.72;
       const intensity = clamp(biomeScale * depthWeight * (0.72 + 0.28 * rHeight), 0.25, 1);
 
-      this.anchors.push({
+      return {
         absS,
         absU,
         baseZ,
@@ -445,7 +460,23 @@ export class SeaSmokeCellCache {
         phase01: rPhase,
         depthWeight,
         seed01: rSeed,
-      });
+      };
+    };
+
+    // Traverse concentric outward shells around the camera cell so open fjord expanses surround
+    // the explorer 360 degrees symmetrically even when maxInstances caps the drawn count.
+    const tryCell = (dsCell: number, duCell: number): void => {
+      const cellS = floorMod(centerCellS + dsCell, totalCellsS);
+      const cellU = centerCellU + duCell;
+      const key = this.#cellMap.keyFor(cellS, cellU, totalCellsS);
+      const cached = key !== null ? this.#cellMap.get(key) : undefined;
+      if (cached !== undefined) {
+        if (cached !== null) this.anchors.push(cached);
+        return;
+      }
+      const evaluated = evaluateCell(cellS, cellU);
+      if (key !== null) this.#cellMap.set(key, evaluated);
+      if (evaluated !== null) this.anchors.push(evaluated);
     };
 
     tryCell(0, 0);
