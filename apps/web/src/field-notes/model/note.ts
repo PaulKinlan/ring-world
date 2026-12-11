@@ -63,6 +63,32 @@ function isPlainFacts(facts: FieldNoteFacts): boolean {
   return proto === Object.prototype || proto === null;
 }
 
+function buildCreateOptions(hasImage: boolean): LanguageModelCreateOptions & {
+  readonly expectedInputs: readonly { readonly type: 'text' | 'image' }[];
+} {
+  const expectedInputs = hasImage
+    ? ([{ type: 'text' }, { type: 'image' }] as const)
+    : ([{ type: 'text' }] as const);
+  return {
+    initialPrompts: [{ role: 'system', content: FIELD_NOTE_SYSTEM_PROMPT }],
+    systemPrompt: FIELD_NOTE_SYSTEM_PROMPT,
+    expectedInputs,
+  };
+}
+
+/** Checks without triggering a download whether an on-device `LanguageModel` is `'available'`. */
+export async function hasAvailableLanguageModel(
+  hasImage: boolean,
+  opts: Pick<ModelNoteOptions, 'env' | 'loadBuiltinAi' | 'signal'> = {},
+): Promise<boolean> {
+  if (opts.signal?.aborted || !hasHostApi(opts.env)) return false;
+  const { getLanguageModelAvailability } = await (opts.loadBuiltinAi
+    ? opts.loadBuiltinAi()
+    : import('../../builtin-ai/index.ts'));
+  const avail = await getLanguageModelAvailability(buildCreateOptions(hasImage), opts.env);
+  return avail === 'available' && !opts.signal?.aborted;
+}
+
 /**
  * Asks an already-downloaded Chrome built-in `LanguageModel` to phrase a note from `facts` and
  * `image`, verifying every claim against `facts`. Returns `undefined` when unavailable, aborted,
@@ -86,16 +112,7 @@ export async function modelNote(
   if (!api) return undefined;
 
   const hasImage = image !== null && image !== undefined;
-  const expectedInputs = hasImage
-    ? ([{ type: 'text' }, { type: 'image' }] as const)
-    : ([{ type: 'text' }] as const);
-  const createOpts = {
-    initialPrompts: [{ role: 'system', content: FIELD_NOTE_SYSTEM_PROMPT }],
-    systemPrompt: FIELD_NOTE_SYSTEM_PROMPT,
-    expectedInputs,
-  } as LanguageModelCreateOptions & {
-    readonly expectedInputs: readonly { readonly type: 'text' | 'image' }[];
-  };
+  const createOpts = buildCreateOptions(hasImage);
 
   // Choice FN1: only proceed when the model is already available (`available` / `readily`); never trigger a download.
   const availability = await getLanguageModelAvailability(createOpts, opts.env);

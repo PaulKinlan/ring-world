@@ -20,7 +20,8 @@ Antigravity (`gemini-flash-next`, swarm `player-controller`). Task
   - Passes multimodal text + image prompt (`expectedInputs: ['text', 'image']` when image present), `responseConstraint: FIELD_NOTE_RESPONSE_SCHEMA`, and enforces a `6_000 ms` `AbortController` timeout limit (`MODEL_NOTE_TIMEOUT_MS = 6_000`) with session `destroy()` cleanup in `finally`.
   - Validates the response with `parseModelNoteResponse` + `supportedByFacts`, returning `undefined` on any mismatch, timeout, or error so callers keep `templateNote`.
 - `apps/web/src/field-notes/template/{ui.ts,boot.ts}`:
-  - Renders immediate verified `templateNote`, then lazily refines via `modelNote` when `LanguageModel` exists on `window`/`globalThis` (caching per `seed`, aborting stale requests on camera/ring/photo-mode changes or `stop()`, and never writing words into storage).
+  - Renders immediate verified `templateNote`, then lazily refines via `modelNote` when `LanguageModel` exists on `window`/`globalThis` and `hasAvailableLanguageModel` confirms `'available'` before requesting a GPU frame capture.
+  - Caches settled outcomes (`string | null`) per quantized `seed` so `REFRESH_MS` ticks never re-run GPU frame capture or prompt attempts after an `undefined` fallback, while still retrying if an in-flight call was aborted before settling.
   - Shows a subtle plain-DOM `"written on your device"` badge (`.aw-fn-badge`, zero `innerHTML`) on model-authored notes and hides it cleanly on template notes.
 
 ## Real-device Prompt API note

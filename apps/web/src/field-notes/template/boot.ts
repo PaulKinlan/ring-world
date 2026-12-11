@@ -84,7 +84,7 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
   let photoView: FieldNoteView | null = null;
   let cancelIdle: (() => void) | null = null;
   let modelAbort: AbortController | null = null;
-  const modelCache = new Map<number, string>();
+  const modelCache = new Map<number, string | null>();
   let view: FieldNoteCardView = {
     visible: false,
     note: '',
@@ -99,8 +99,8 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
     modelAbort = null;
   };
 
-  const cacheModelNote = (seed: number, note: string): void => {
-    if (modelCache.size >= MAX_MODEL_NOTE_CACHE) {
+  const cacheModelNote = (seed: number, note: string | null): void => {
+    if (modelCache.size >= MAX_MODEL_NOTE_CACHE && !modelCache.has(seed)) {
       const oldest = modelCache.keys().next().value;
       if (oldest !== undefined) modelCache.delete(oldest);
     }
@@ -130,8 +130,9 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
       .phraseModelNote(next.facts, { ctx, signal: ac.signal })
       .then((phrased) => {
         if (modelAbort === ac) modelAbort = null;
-        if (stopped || !active || ac.signal.aborted || !phrased) return;
-        cacheModelNote(requestSeed, phrased);
+        if (stopped || ac.signal.aborted) return;
+        cacheModelNote(requestSeed, phrased ?? null);
+        if (!active || !phrased) return;
         if (photo?.seed !== requestSeed || !photo) return;
         if (photo.note === phrased && deviceAuthored) return;
         photo = { ...photo, note: phrased };
@@ -140,6 +141,7 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
       })
       .catch(() => {
         if (modelAbort === ac) modelAbort = null;
+        if (!stopped && !ac.signal.aborted) cacheModelNote(requestSeed, null);
       });
   };
 
@@ -150,19 +152,16 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
     try {
       const base = noteForPhoto(ctx, now, { water: deps.waterFor(ctx) });
       const cached = modelCache.get(base.seed);
-      const next = cached !== undefined ? { ...base, note: cached } : base;
-      const nextDeviceAuthored = cached !== undefined;
+      const cachedText = typeof cached === 'string' ? cached : null;
+      const next = cachedText !== null ? { ...base, note: cachedText } : base;
+      const nextDeviceAuthored = cachedText !== null;
       const seedChanged = next.seed !== photo?.seed;
       const changed = next.note !== photo?.note || nextDeviceAuthored !== deviceAuthored;
       if (seedChanged) cancelModel();
       photo = next;
       photoView = now;
       deviceAuthored = nextDeviceAuthored;
-      if (
-        active &&
-        nextDeviceAuthored === false &&
-        (seedChanged || changed || modelAbort === null)
-      ) {
+      if (active && !modelCache.has(next.seed) && (seedChanged || changed || modelAbort === null)) {
         maybePhraseWithModel(next);
       }
       return changed;
@@ -415,8 +414,11 @@ export function attachFieldNotes(
         ai?: { languageModel?: unknown };
       };
       if (!host?.LanguageModel && !host?.ai?.languageModel) return undefined;
-      const { modelNote } = await import('../model/note.ts');
+      const { hasAvailableLanguageModel, modelNote } = await import('../model/note.ts');
       if (signal.aborted) return undefined;
+      // Check availability before grabbing a GPU frame capture so `'downloadable'`/`'unavailable'` skips readback.
+      const ready = await hasAvailableLanguageModel(Boolean(capture), { signal });
+      if (!ready || signal.aborted) return undefined;
       let frame: Awaited<ReturnType<NonNullable<typeof capture>['provider']>> | undefined;
       try {
         if (capture) {

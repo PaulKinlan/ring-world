@@ -1,4 +1,5 @@
 export {
+  hasAvailableLanguageModel,
   MODEL_NOTE_TIMEOUT_MS,
   type ModelNoteImageInput,
   type ModelNoteOptions,

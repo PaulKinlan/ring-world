@@ -183,11 +183,19 @@ describe('field notes on the page', () => {
     });
     expect(templateFirst.controller.view.deviceAuthored).toBe(true);
 
+    const phraseFallbackSpy = vi.fn(async () => undefined);
     const fallback = harness({
-      phraseModelNote: async () => undefined,
+      phraseModelNote: phraseFallbackSpy,
     });
     fallback.controller.setPhotoMode(true);
+    await vi.waitFor(() => {
+      expect(phraseFallbackSpy).toHaveBeenCalledTimes(1);
+    });
     await Promise.resolve();
+    fallback.controller.refresh();
+    fallback.controller.refresh();
+    fallback.controller.refresh();
+    expect(phraseFallbackSpy).toHaveBeenCalledTimes(1);
     expect(fallback.controller.view.deviceAuthored).toBe(false);
     expect(fallback.controller.view.note).toBe(
       noteForPhoto(ctx, fallback.state.view as FieldNoteView).note,
