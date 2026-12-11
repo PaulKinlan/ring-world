@@ -11,6 +11,15 @@ export {
 } from './extent.ts';
 export { groveFit } from './fit.ts';
 export { groveLineage, groveLineages } from './lineage.ts';
+export {
+  applyGrovesToOverview,
+  GROVE_OVERVIEW_MARK_BLEND,
+  GROVE_OVERVIEW_MIN_COVER,
+  type GroveOverviewOptions,
+  type GroveOverviewPatch,
+  groveOverviewPatches,
+  undoGroveOverviewPatches,
+} from './overview.ts';
 export { GROVE_TILE_CAP, grovePlants, plantingFit, withGrovePlants } from './plants.ts';
 export {
   type GroveExtent,

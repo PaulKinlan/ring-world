@@ -123,6 +123,8 @@ describe('migrationJourneys', () => {
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
     // Plain data: survives a structured clone (it crosses threads and is stored).
     expect(structuredClone(a)).toEqual(a);
+    // And a JSON round trip, exactly: no -0, NaN or undefined anywhere.
+    expect(JSON.parse(JSON.stringify(a))).toStrictEqual(a);
   });
 
   it('spans exactly its year, which starts when spring starts', () => {

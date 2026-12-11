@@ -10,6 +10,7 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['arch-earthshine', 'arch-earthshine'],
   ['arch-optics', 'arch-optics'],
   ['arch-sunbeams', 'arch-sunbeams'],
+  ['arch-telescope', 'arch-telescope'],
   ['artifacts', 'physical-artifacts'],
   ['atmo-hifi-apply', 'atmo-hifi'],
   ['atmosphere', 'render-atmosphere'],

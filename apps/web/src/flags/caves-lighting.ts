@@ -5,6 +5,7 @@
 import { type App, defaultWorkers } from '../app.ts';
 import type { CavesLightingBootHandle } from '../caves-lighting/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const CAVES_LIGHTING_FLAG = 'caves-lighting';
 
@@ -76,7 +77,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let handle: CavesLightingBootHandle | undefined;
 
-    void import('../caves-lighting/boot.ts').then(
+    mountLazyFlag(
+      () => import('../caves-lighting/boot.ts'),
       ({ attachCavesLightingBoot }) => {
         if (stopped) {
           if (renderPort) closePortQuietly(renderPort);
@@ -84,8 +86,11 @@ const flag: FeatureFlag = {
         }
         handle = attachCavesLightingBoot(app, { renderPort });
       },
-      () => {
-        if (renderPort) closePortQuietly(renderPort);
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          if (renderPort) closePortQuietly(renderPort);
+        },
       },
     );
 
