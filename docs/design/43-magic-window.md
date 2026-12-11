@@ -1,6 +1,8 @@
 # 43. Magic window (idea W2)
 
-Status: **proposed design, nothing built.** Idea W2 of
+Status: **built behind `?flags=magic-window`, not yet tried on a real phone** (pull request
+#5001, logs `docs/log/2026-12-11-input-device-orientation.md` and
+`docs/log/2026-12-11-web-magic-window.md`). Idea W2 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -18,6 +20,26 @@ Open a shared link on a phone, tap "Look around", and the view follows the phone
 - Drag adds a heading offset on top. A "recentre" button resets it. Walking with the left thumb still works.
 - Chrome on Android gives the events without a prompt on a secure page. Safari asks for permission through `DeviceOrientationEvent.requestPermission()`; the button calls it when it exists, which costs nothing.
 - A shared link can ask for it: `?look=window` shows the "Look around" button prominently on arrival. It never starts without a tap.
+
+## As built (2026-12-11)
+
+- `packages/input/src/orientation`: `orientationToQuat`, `createOrientationLook`,
+  `watchOrientationAvailable`. The source reports look movement in `lookAccum` pixels and
+  the page passes it to `InputHandle.addLook`.
+- Heading is relative to the tap; pitch settles onto the phone's own tilt over about a
+  second, so a level phone shows the horizon. Near straight up or down the heading is read
+  from the top of the picture, so a phone laid flat is stable.
+- Smoothing: time constant 80 ms while still, 15 ms at 40 degrees per second and above.
+  Measured lag behind a steady turn: 8.2 ms (budget 30 ms).
+- Recentre: the way the phone points now becomes the heading the view had at the tap.
+- The button is shown on the first real reading, or up front on a touch device whose
+  browser has a permission call. Chrome has `requestPermission()` too and can answer
+  `prompt`; only `denied` counts as a refusal.
+- Reduced motion: no invitation from `?look=window` and nothing pulses; the plain button
+  still works.
+- `look=window` shares its name with the address's `look=<heading>,<pitch>`; the address
+  parser ignores it and the page's first address write drops it.
+- Details proposed for acceptance: `docs/decisions/2026-12-11-magic-window-look-rules.md`.
 
 ## What it builds on (checked on `main` at `4ae639e`)
 
