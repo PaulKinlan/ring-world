@@ -108,6 +108,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward.signal-fires.v1:')],
     { perRing: true, maxRecordBytes: 512 * KIB },
   ),
+  entry(
+    'world',
+    'seed-carrying',
+    `${WEB}/seed-carrying`,
+    'Seeds carried and groves planted, per ring',
+    [localPrefix('arcward.seed-carrying.v1:')],
+    { perRing: true, maxRecordBytes: 256 * KIB },
+  ),
 
   // What the player found or achieved.
   entry(
