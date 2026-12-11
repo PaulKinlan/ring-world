@@ -2581,8 +2581,6 @@ export class SsrEngine {
       {
         SSR_USE_SPEC: 1,
         SSR_HIZ_ENABLED: hizBit,
-        SSR_TEMPORAL: 0,
-        SSR_USE_WATER_DEPTH: 0,
         SSR_PROBE_ONLY: probeBit,
       },
       this.#wetPipeLayout,
