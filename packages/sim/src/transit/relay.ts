@@ -3,6 +3,8 @@
 // Strictly pure deterministic arithmetic (zero banned `Math.*`, zero hot-path allocs).
 import { floorMod, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { ringNowS } from '../clock/clock.ts';
+import { computeSimTimestampShiftS, shiftSimTimestamp } from '../clock/timestamp-bridge.ts';
 import type { World } from '../core/types.ts';
 import {
   isTransitPosOnOptionBWindow,
@@ -211,7 +213,7 @@ export function advanceTransitRelay(
   if (nextStage === current.stage) {
     return { ok: true, changed: false, previousStage: current.stage, state: current };
   }
-  const nowS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+  const nowS = ringNowS(world.clock);
   const next = makeRelayState(stationId, nextStage, nowS);
   const store = getOrCreateRelayStore(world);
   store.byStation.set(stationId, next);
@@ -244,6 +246,20 @@ export function importTransitRelaySnapshot(
 ): number {
   const store = getOrCreateRelayStore(world);
   store.byStation.clear();
+  const rawStamps: number[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (!entry || typeof entry.stationId !== 'string' || !entry.stationId) continue;
+    const stage: TransitRelayStage =
+      entry.stage === 'online' || entry.stage === 'salvaged' || entry.stage === 'damaged'
+        ? entry.stage
+        : 'damaged';
+    const rawRepairedAtS = Number.isFinite(entry.repairedAtS) ? Math.max(0, entry.repairedAtS) : 0;
+    if (stage !== 'damaged' || rawRepairedAtS > 0) {
+      rawStamps.push(rawRepairedAtS);
+    }
+  }
+  const shiftS = computeSimTimestampShiftS(rawStamps, world.clock);
   let count = 0;
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
@@ -252,7 +268,9 @@ export function importTransitRelaySnapshot(
       entry.stage === 'online' || entry.stage === 'salvaged' || entry.stage === 'damaged'
         ? entry.stage
         : 'damaged';
-    const repairedAtS = Number.isFinite(entry.repairedAtS) ? Math.max(0, entry.repairedAtS) : 0;
+    const rawRepairedAtS = Number.isFinite(entry.repairedAtS) ? Math.max(0, entry.repairedAtS) : 0;
+    const repairedAtS =
+      stage === 'damaged' && rawRepairedAtS === 0 ? 0 : shiftSimTimestamp(rawRepairedAtS, shiftS);
     store.byStation.set(entry.stationId, makeRelayState(entry.stationId, stage, repairedAtS));
     count++;
   }
@@ -330,7 +348,7 @@ export function sampleCorridorTimetableInto(
   const cfg = TRANSIT_LINE_TIMETABLE[lineClass];
   const headwayS = Math.max(24, cfg.baseHeadwayS / relay.frequencyBoostFactor);
   const phaseOffsetS = hashStationPhase01(station.id) * headwayS;
-  const clockS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+  const clockS = ringNowS(world.clock);
   const cyclePosS = floorMod(clockS + phaseOffsetS, headwayS);
 
   const approachEnd = Math.min(cfg.approachS, headwayS * 0.2);

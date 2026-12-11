@@ -2,6 +2,8 @@
 // strictly dormant unless `?flags=survival` or `setGearEnabled(world, true)`).
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { ringNowS } from '../clock/clock.ts';
+import { computeSimTimestampShiftS, shiftSimTimestamp } from '../clock/timestamp-bridge.ts';
 import type { System, World } from '../core/types.ts';
 import { getCraftState } from '../craft/state.ts';
 import { countPackItem, removePackItem } from '../inventory/pack.ts';
@@ -475,7 +477,7 @@ export function deployShelterBeacon(
     ringKey: rt.ringKey,
     pos,
     radiusM: DEFAULT_BEACON_SHELTER_RADIUS_M,
-    deployedAtTimeS: Number.isFinite(world.clock.timeS) ? Math.max(0, world.clock.timeS) : 0,
+    deployedAtTimeS: Math.max(0, ringNowS(world.clock)),
   };
   rt.beacons.push(rec);
   rt.activeBeaconId = id;
@@ -700,6 +702,21 @@ export function importGearSnapshot(world: World, snapshot: GearSnapshot): boolea
           radiusM,
           deployedAtTimeS,
         });
+      }
+      if (rt.beacons.length > 0) {
+        const shiftS = computeSimTimestampShiftS(
+          rt.beacons.map((b) => b.deployedAtTimeS),
+          world.clock,
+        );
+        if (shiftS !== 0) {
+          for (let i = 0; i < rt.beacons.length; i++) {
+            const b = rt.beacons[i] as ShelterBeaconRecord;
+            rt.beacons[i] = {
+              ...b,
+              deployedAtTimeS: shiftSimTimestamp(b.deployedAtTimeS, shiftS),
+            };
+          }
+        }
       }
     }
     const targetActiveId =

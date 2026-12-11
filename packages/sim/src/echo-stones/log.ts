@@ -5,6 +5,8 @@ import { deltaPosS, type RingKey, type RingPos, type RingSpec, type Water } from
 import { obs } from '@arcward/obs';
 import type { FeatureSource } from '../atlas/state.ts';
 import { type CairnPhrase, isValidCairnPhrase } from '../cairns/phrases.ts';
+import { computeSimTimestampShiftS, shiftSimTimestamp } from '../clock/timestamp-bridge.ts';
+import type { Clock } from '../core/types.ts';
 import { isSurfaceWater } from '../water/state.ts';
 import { isEchoStonePosOnOptionBWindow, normaliseEchoStonePosSafe } from './option-b.ts';
 import {
@@ -674,6 +676,35 @@ export class RingEchoStoneLog {
     this.#dirty = false;
     this.#spatialDirty = true;
     return true;
+  }
+
+  /** Re-anchors saved timestamps on cross-epoch (`free` <-> `real`) load; no-op within same epoch. */
+  reanchorTimestamps(clock: Clock): number {
+    if (this.#stones.size === 0 && this.#ops.length === 0) return 0;
+    const stamps: number[] = [];
+    for (const rec of this.#stones.values()) stamps.push(rec.createdSimS);
+    for (let i = 0; i < this.#ops.length; i++) {
+      const op = this.#ops[i];
+      if (op) stamps.push(op.simTimeS);
+    }
+    const shiftS = computeSimTimestampShiftS(stamps, clock);
+    if (shiftS === 0) return 0;
+    for (const [id, rec] of this.#stones) {
+      this.#stones.set(id, {
+        ...rec,
+        createdSimS: shiftSimTimestamp(rec.createdSimS, shiftS),
+      });
+    }
+    for (let i = 0; i < this.#ops.length; i++) {
+      const op = this.#ops[i] as EchoStoneOp;
+      this.#ops[i] = {
+        ...op,
+        simTimeS: shiftSimTimestamp(op.simTimeS, shiftS),
+      };
+    }
+    this.#dirty = true;
+    this.#spatialDirty = true;
+    return shiftS;
   }
 }
 

@@ -3,6 +3,8 @@
 // Zero `Date.now()` calls: all ages and weathering factors derive strictly from `simTimeS`.
 import { absS, deltaPosS, type RingKey, type RingPos, type RingSpec } from '@arcward/core';
 import type { FeatureSource } from '../atlas/state.ts';
+import { computeSimTimestampShiftS, shiftSimTimestamp } from '../clock/timestamp-bridge.ts';
+import type { Clock } from '../core/types.ts';
 import {
   isValidPigmentId,
   isValidStampId,
@@ -679,6 +681,33 @@ export class RingMarkingLog {
     this.#ops = nextOps;
     this.#nextSeq = Math.max(snap.nextSeq, maxSeq + 1);
     return true;
+  }
+
+  /** Re-anchors saved timestamps on cross-epoch (`free` <-> `real`) load; no-op within same epoch. */
+  reanchorTimestamps(clock: Clock): number {
+    if (this.#records.size === 0 && this.#ops.length === 0) return 0;
+    const stamps: number[] = [];
+    for (const rec of this.#records.values()) stamps.push(rec.createdSimS);
+    for (let i = 0; i < this.#ops.length; i++) {
+      const op = this.#ops[i];
+      if (op) stamps.push(op.simTimeS);
+    }
+    const shiftS = computeSimTimestampShiftS(stamps, clock);
+    if (shiftS === 0) return 0;
+    for (const [id, rec] of this.#records) {
+      this.#records.set(id, {
+        ...rec,
+        createdSimS: shiftSimTimestamp(rec.createdSimS, shiftS),
+      });
+    }
+    for (let i = 0; i < this.#ops.length; i++) {
+      const op = this.#ops[i] as WorldMarkingOp;
+      this.#ops[i] = {
+        ...op,
+        simTimeS: shiftSimTimestamp(op.simTimeS, shiftS),
+      };
+    }
+    return shiftS;
   }
 }
 

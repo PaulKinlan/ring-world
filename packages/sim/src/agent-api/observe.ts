@@ -5,6 +5,7 @@ import { createLightSample, dayFractionAt, lightAtInto } from '@arcward/light';
 import { featuresNear, heightAt, type RingContext } from '@arcward/worldgen';
 import { formatCairnPhrase } from '../cairns/phrases.ts';
 import { queryVisibleWorldCairns } from '../cairns/state.ts';
+import { ringNowS } from '../clock/clock.ts';
 import { wrapPos } from '../core/pos.ts';
 import type { World } from '../core/types.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel, safeGravityG } from '../craft/physics.ts';
@@ -282,6 +283,7 @@ export function observeSurroundings(
       version: AGENT_API_VERSION,
       tick: world && Number.isFinite(world.tick) ? world.tick : 0,
       simTimeS: world?.clock && Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0,
+      ringTimeS: world?.clock ? ringNowS(world.clock) : 0,
       pose: emptyPose,
       environment: emptyEnv,
       radar: [],
@@ -292,6 +294,7 @@ export function observeSurroundings(
   const ring = world.ring;
   const C = ring.circumferenceM;
   const simTimeS = Number.isFinite(world.clock?.timeS) ? world.clock.timeS : 0;
+  const ringTimeS = world.clock ? ringNowS(world.clock) : 0;
   const yaw = Number.isFinite(world.view.yaw) ? world.view.yaw : 0;
   const pitch = Number.isFinite(world.view.pitch) ? world.view.pitch : 0;
   const yawDeg = safeNormAngleDeg(yaw);
@@ -551,6 +554,7 @@ export function observeSurroundings(
     version: AGENT_API_VERSION,
     tick: Number.isFinite(world.tick) ? world.tick : 0,
     simTimeS,
+    ringTimeS,
     pose,
     environment,
     radar: items,

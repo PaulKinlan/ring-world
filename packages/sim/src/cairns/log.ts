@@ -4,6 +4,8 @@
 import { deltaPosS, type RingKey, type RingPos, type RingSpec, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { FeatureSource } from '../atlas/state.ts';
+import { computeSimTimestampShiftS, shiftSimTimestamp } from '../clock/timestamp-bridge.ts';
+import type { Clock } from '../core/types.ts';
 import { isSurfaceWater } from '../water/state.ts';
 import { isCairnPosOnOptionBWindow, normaliseCairnPosSafe } from './option-b.ts';
 import { type CairnPhrase, isValidCairnPhrase } from './phrases.ts';
@@ -714,6 +716,39 @@ export class RingCairnLog {
     this.#nextSeq = maxSeq + 1;
     this.#dirty = false;
     return true;
+  }
+
+  /** Re-anchors saved timestamps on cross-epoch (`free` <-> `real`) load; no-op within same epoch. */
+  reanchorTimestamps(clock: Clock): number {
+    if (this.#cairns.size === 0 && this.#ops.length === 0) return 0;
+    const stamps: number[] = [];
+    for (const rec of this.#cairns.values()) {
+      stamps.push(rec.createdSimS, rec.lastVisitedSimS);
+    }
+    for (let i = 0; i < this.#ops.length; i++) {
+      const op = this.#ops[i];
+      if (op) stamps.push(op.simTimeS);
+    }
+    const shiftS = computeSimTimestampShiftS(stamps, clock);
+    if (shiftS === 0) return 0;
+    for (const [id, rec] of this.#cairns) {
+      const nextCreated = shiftSimTimestamp(rec.createdSimS, shiftS);
+      const nextVisited = Math.max(nextCreated, shiftSimTimestamp(rec.lastVisitedSimS, shiftS));
+      this.#cairns.set(id, {
+        ...rec,
+        createdSimS: nextCreated,
+        lastVisitedSimS: nextVisited,
+      });
+    }
+    for (let i = 0; i < this.#ops.length; i++) {
+      const op = this.#ops[i] as CairnOp;
+      this.#ops[i] = {
+        ...op,
+        simTimeS: shiftSimTimestamp(op.simTimeS, shiftS),
+      };
+    }
+    this.#dirty = true;
+    return shiftS;
   }
 }
 

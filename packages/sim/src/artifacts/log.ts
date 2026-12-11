@@ -4,6 +4,8 @@ import { deltaPosS, type RingKey, type RingPos, type RingSpec, type Water } from
 import { obs } from '@arcward/obs';
 import type { FeatureSource } from '../atlas/state.ts';
 import { type CairnPhrase, isValidCairnPhrase } from '../cairns/phrases.ts';
+import { computeSimTimestampShiftS, shiftSimTimestamp } from '../clock/timestamp-bridge.ts';
+import type { Clock } from '../core/types.ts';
 import { isSurfaceWater } from '../water/state.ts';
 import { stepRiverBottle } from './advect.ts';
 import {
@@ -1087,6 +1089,50 @@ export class RingArtifactLog {
     this.#visDirty = true;
     this.#chimeDirty = true;
     return true;
+  }
+
+  /** Re-anchors saved timestamps on cross-epoch (`free` <-> `real`) load; no-op within same epoch. */
+  reanchorTimestamps(clock: Clock): number {
+    if (this.#bottles.size === 0 && this.#chimes.size === 0 && this.#ops.length === 0) return 0;
+    const stamps: number[] = [];
+    for (const b of this.#bottles.values()) stamps.push(b.createdSimS, b.lastSimS);
+    for (const c of this.#chimes.values()) stamps.push(c.createdSimS);
+    for (let i = 0; i < this.#ops.length; i++) {
+      const op = this.#ops[i];
+      if (op) stamps.push(op.simTimeS);
+    }
+    const shiftS = computeSimTimestampShiftS(stamps, clock);
+    if (shiftS === 0) return 0;
+    for (const [id, b] of this.#bottles) {
+      const nextCreated = shiftSimTimestamp(b.createdSimS, shiftS);
+      const nextLast = Math.max(nextCreated, shiftSimTimestamp(b.lastSimS, shiftS));
+      const next: BottleRecord = {
+        ...b,
+        createdSimS: nextCreated,
+        lastSimS: nextLast,
+      };
+      this.#bottles.set(id, next);
+      if (this.#drifting.has(id)) {
+        this.#drifting.set(id, next);
+      }
+    }
+    for (const [id, c] of this.#chimes) {
+      this.#chimes.set(id, {
+        ...c,
+        createdSimS: shiftSimTimestamp(c.createdSimS, shiftS),
+      });
+    }
+    for (let i = 0; i < this.#ops.length; i++) {
+      const op = this.#ops[i] as ArtifactOp;
+      this.#ops[i] = {
+        ...op,
+        simTimeS: shiftSimTimestamp(op.simTimeS, shiftS),
+      };
+    }
+    this.#dirty = true;
+    this.#visDirty = true;
+    this.#chimeDirty = true;
+    return shiftS;
   }
 
   /** Deterministically replays validated `ArtifactOp`s into a fresh log without live obs pollution. */

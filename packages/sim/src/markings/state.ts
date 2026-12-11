@@ -4,6 +4,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { featuresNear } from '@arcward/worldgen';
 import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
+import { ringNowS } from '../clock/clock.ts';
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { sharedRingContext } from '../water/state.ts';
@@ -170,7 +171,7 @@ export function stampWorldMarking(world: World, req: StampMarkingRequest): Stamp
     req.stampId,
     req.pigment,
     req.sheltered,
-    world.clock.timeS,
+    ringNowS(world.clock),
     world.ring.circumferenceM,
     req.author,
   );
@@ -196,7 +197,7 @@ export function eraseWorldMarking(
   const log = getWorldMarkingLog(world);
   if (!log) return null;
   const trimmedId = id.trim();
-  const op = log.applyErase(trimmedId, world.clock.timeS, author);
+  const op = log.applyErase(trimmedId, ringNowS(world.clock), author);
   if (op) {
     obs.count('markings.remove', 1);
     obs.event('markings.remove', { id: trimmedId });
@@ -219,7 +220,7 @@ export function queryNearbyWorldMarkings(
   if (!world.ring) return [];
   const log = getWorldMarkingLog(world);
   if (!log) return [];
-  return log.queryNearby(world.ring, world.view.pos, maxDistM, maxCount, world.clock.timeS);
+  return log.queryNearby(world.ring, world.view.pos, maxDistM, maxCount, ringNowS(world.clock));
 }
 
 /** Exports the active ring's marking snapshot (or `null` when disabled / no ring). */
@@ -245,7 +246,9 @@ export function importWorldMarkingSnapshot(world: World, snapshot: unknown): boo
   const log = getWorldMarkingLog(world);
   if (!log) return false;
   const ok = log.importSnapshot(snapshot, ring.circumferenceM, ring.widthM * 0.5, ring);
-  if (!ok) {
+  if (ok) {
+    log.reanchorTimestamps(world.clock);
+  } else {
     obs.count('markings.store.rejected', 1);
     obs.event('markings.store.rejected', { ringKey: log.ringKey });
   }
