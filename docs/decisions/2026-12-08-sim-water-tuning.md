@@ -1,8 +1,8 @@
 # Wading and swimming tuning (sim-water)
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decided by: Claude Code (Opus 5.5), task `sim-water` (#324); awaiting Paul
+- Decided by: Paul (decision card, 2026-12-11: "Accept as built"); proposed by Claude Code (Opus 5.5), task `sim-water` (#324)
 
 ## Context
 
