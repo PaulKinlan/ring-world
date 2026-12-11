@@ -1,0 +1,43 @@
+# Collector signal fires (`#4927`)
+
+- **Tool / Model:** Antigravity (`swarm render-trees`)
+- **Task:** [`docs/tasks/collector-signal-fires.md`](../tasks/collector-signal-fires.md) (`Closes #4927`)
+- **Design:** [`docs/design/52-signal-fires-on-the-arch.md`](../design/52-signal-fires-on-the-arch.md)
+- **Branch:** `antigravity/feat-4927-collector-signal-fires`
+
+## What changed
+
+### 1. Collector persistence, strict validation, S2 rate limits, and scheduled purge (`apps/collector/`)
+- Added D1 migration [`apps/collector/migrations/2026-12-11-signal_fires.sql`](../../apps/collector/migrations/2026-12-11-signal_fires.sql) defining `signal_fires` (`id`, `ring_key`, `author_id`, `ts0`, `s`, `u`, `h`, `lit_at_s`, `burns_out_at_s`) with lookup indexes on `(ring_key, burns_out_at_s, lit_at_s)`, `(ring_key, author_id, burns_out_at_s)`, and `(burns_out_at_s)`.
+- Added [`apps/collector/src/signal-fires/validate.ts`](../../apps/collector/src/signal-fires/validate.ts):
+  - `POST /r/:ring/fires` strictly accepts `{ pos: { ts0, s, u, h } }` ONLY (`400 invalid_input` on any unexpected top-level or nested key so no text, label, or arbitrary metadata can enter).
+  - `POST /r/:ring/fires/:id/feed` strictly accepts empty body or `{}` ONLY (`400 invalid_input` on any extra field).
+  - Traversals (`..`, `\\`, `\0`, control bytes) and normal SPA routes (`/r/:ring`, `/r/:ring/...`) remain untouched.
+- Added [`apps/collector/src/signal-fires/store.ts`](../../apps/collector/src/signal-fires/store.ts) and [`apps/collector/src/signal-fires/route.ts`](../../apps/collector/src/signal-fires/route.ts):
+  - `GET` / `HEAD /r/:ring/fires`: returns alight fires only (`Cache-Control: public, max-age=60`), NEVER including `author_id` / player identifiers (`id`, `pos`, `litAtS`, `burnsOutAtS` only).
+  - `POST /r/:ring/fires`: enforces S2 fail-closed dual rate limits (`RL_WORLD_WRITE_ID` + `RL_WORLD_WRITE_IP`) and hourly in-memory author quota (`24/hr` human, `8/hr` agent) before D1 writes, plus server-enforced caps: `3` alight fires per author per ring, `50 m` minimum 3D wrap-aware distance, `4096` alight cap per ring, and `12 h` initial burn.
+  - `POST /r/:ring/fires/:id/feed`: enforces dual S2 rate limits and extends `burnsOutAtS` by `+12 h`, capped at `now + 24 h`.
+  - Canonical preset `ringKey` bounds resolution (`resolveRingBounds`) checks `presets` by slug and canonical `ringKey(spec)`.
+  - `purgeExpiredSignalFires(db, nowS)`: batched D1 delete of burnt-out fires wired into the Worker [`scheduled`](../../apps/collector/src/worker.ts) handler and [`wrangler.jsonc`](../../apps/collector/wrangler.jsonc) cron trigger (`"0 * * * *"`).
+- Updated [`apps/collector/src/router.ts`](../../apps/collector/src/router.ts) to route `/r/:ring/fires` and `/r/:ring/fires/:id/feed` before the `/r/` SPA HTML handler.
+- Extended [`apps/collector/src/lib/rate-limit-coverage.test.ts`](../../apps/collector/src/lib/rate-limit-coverage.test.ts) with the D1 migration and `signal-fires` fail-closed `429` coverage (`fires:id:` + `fires:ip:`).
+- Added unit tests ([`signal-fires.test.ts`](../../apps/collector/src/signal-fires/signal-fires.test.ts)) and live `workerd` + local D1 tests ([`signal-fires.worker.test.ts`](../../apps/collector/src/signal-fires/signal-fires.worker.test.ts)).
+
+### 2. Shared signal-fires client merge (`apps/web/src/signal-fires/`)
+- Updated [`apps/web/src/signal-fires/model.ts`](../../apps/web/src/signal-fires/model.ts): added `SharedFireRecord`, `setSharedFires()`, `upsertSharedFire()`, `removeSharedFire()`, and merged `fireInReach()` / `rows()` / `renderLists()` deduplicating within `1 m` (preferring server IDs for feeding) while leaving `localStorage` purely local.
+- Added [`apps/web/src/signal-fires/remote.ts`](../../apps/web/src/signal-fires/remote.ts): `detectSharedSignalFiresWorld()` matches `detectSharedEchoWorld` (`/w/...` or `app.route?.kind === 'shared'`; strictly silent with zero fetches/timers on `/` and `/r/...`), polls `/r/:ring/fires` every `60 s`, and posts strictly `{ pos }` (`POST /r/:ring/fires`) and `{}` (`POST /r/:ring/fires/:id/feed`) with `X-Arcward-Player-Id`.
+- Wired [`apps/web/src/signal-fires/boot.ts`](../../apps/web/src/signal-fires/boot.ts) so shared fires feed `SignalFiresPass` (`near`/`far`) and panel rows alongside local ones, falling back cleanly to local storage when offline/5xx.
+- Added [`apps/web/src/signal-fires/remote.test.ts`](../../apps/web/src/signal-fires/remote.test.ts) and extended [`apps/web/src/signal-fires/boot.browser.test.ts`](../../apps/web/src/signal-fires/boot.browser.test.ts).
+
+## Budget & Size Estimate (10,000 alight fires)
+Measured via `estimateSignalFiresSize(10_000)` in `apps/collector/src/signal-fires/store.ts`:
+- `fireCount`: `10,000`
+- `avgJsonBytesPerFire`: `127 B` (`{ id, pos: { ts0, s, u, h }, litAtS, burnsOutAtS }`, no author ID)
+- `totalJsonBytes`: `1,270,064 B` (`1,240.3 KiB`) uncompressed; `~423,355 B` (`~413 KiB`) gzipped
+- `estimatedD1Bytes`: `3,200,000 B` (`~3.05 MiB` at `~320 B/row` including 3 indexes)
+
+## Checks run
+- Targeted checks before off-GPU sweep:
+  - `@arcward/collector` `tsc --noEmit` + `vitest run` (`signal-fires.test.ts`, `signal-fires.worker.test.ts`, `rate-limit-coverage.test.ts`): `3/3` files, `7/7` tests PASS (`3.02 s`, including live `workerd` + D1 multi-client light/list/feed & SPA `/r/` preservation).
+  - `@arcward/web` `biome check`, `tsc --noEmit`, `vitest run --project node` (`model.test.ts`, `remote.test.ts`): `2/2` files, `12/12` tests PASS (`783 ms`).
+  - Pending `[chromium-slot]` real-Chromium pass for `@arcward/web:test:browser` (`boot.browser.test.ts`) + uncached `pnpm check`.
