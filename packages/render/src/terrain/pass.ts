@@ -903,7 +903,6 @@ function buildSurfSpecConstants(key: number): Record<string, number> {
 
 function buildSurfFarSpecConstants(key: number): Record<string, number> {
   return {
-    TER_HAS_AO: 0,
     TER_HAS_DETAIL: 0,
     TER_HAS_SUPPRESS: (key & 1) !== 0 ? 1 : 0,
     TER_HAS_STRATA: (key & 2) !== 0 ? 1 : 0,
