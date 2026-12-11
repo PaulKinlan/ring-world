@@ -8,6 +8,20 @@ export {
   toSharedAddress,
   toUntouchedAddress,
 } from './address.ts';
+export {
+  type DailyRing,
+  dateOfDay,
+  dayNumber,
+  dayOf,
+  msUntilNextDay,
+  ringOfTheDay,
+} from './daily/daily.ts';
+export {
+  DAILY_DECK_SIZE,
+  DAILY_NAME_CYCLE_DAYS,
+  DAILY_POOL,
+  type DailyPoolEntry,
+} from './daily/pool.ts';
 export { featureName } from './feature-names.ts';
 export { normaliseRingName, randomRingName } from './names.ts';
 export {
