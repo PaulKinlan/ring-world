@@ -71,5 +71,4 @@ Measured on Apple Silicon (`apple · metal-3`, macOS arm64, Chrome `159.0.8154.6
 
 ## Verification
 
-- Off-GPU `pnpm check --browser=none` passed on `40e9ab9d7` in `110 s` (`19/19` repo checks, `@arcward/render:test:node` `302/302` / `2,149/2,149`, `@arcward/web:test:node` `321/321` / `1,887/1,887`).
-- Full uncached `[chromium-slot]` `pnpm check` post-`origin/main` merge: pending `[chromium-slot]` turn.
+- Full uncached `[chromium-slot]` `pnpm check` on `5254339f7` (cleanly merged with `origin/main` `cf6bf5288`): **`pnpm check passed on 5254339f7 in 38 s`** (`19/19` repo checks in `3.2 s`, `@arcward/render:test:node` `307/307` / `2,176/2,176` incl. `device/pipeline-constants.test.ts` with `0` in-flight exceptions, `@arcward/web:test:node` `330/330` / `1,953/1,953`, `@arcward/render:test:browser` `0` cached: `185 passed | 1 skipped (186)` / `548 passed | 1 skipped (549)` in `15.52 s`).
