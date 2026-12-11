@@ -907,7 +907,11 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
         depthWriteEnabled: false,
         depthCompare: 'greater',
       });
-      expect(fc?.WF_HW_DEPTH).toBe(1);
+      if (pipeDescs[i]?.label === 'waterfalls.volume.ro-depth') {
+        expect(fc?.WF_HW_DEPTH).toBeUndefined();
+      } else {
+        expect(fc?.WF_HW_DEPTH).toBe(1);
+      }
     }
 
     // Resolve ro-depth triplet -> Frame 2 coalesces into ro-depth sharedColorPass with 0 beginRenderPass calls!

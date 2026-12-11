@@ -301,7 +301,7 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
       depthWriteEnabled: false,
       depthCompare: 'equal',
     });
-    expect(pipelineDescs[1]?.vertex.constants).toEqual({ OR_EARLY_Z: 1 });
+    expect(pipelineDescs[1]?.vertex.constants).toBeUndefined();
     expect(pipelineDescs[1]?.fragment?.constants).toEqual({ OR_EARLY_Z: 1 });
 
     pass.encode({

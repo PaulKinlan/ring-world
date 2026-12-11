@@ -1071,6 +1071,8 @@ export class WaterfallsPass implements RenderPass {
     const token = this.#initToken;
     const vertConsts = { WF_HAS_ATMOS: hasAtmos ? 1 : 0 };
     const fragConsts = { WF_HAS_DEPTH: 1, WF_SUN_LIT: sunLit ? 1 : 0, WF_HW_DEPTH: 1 };
+    // `fsVolume` reads depth only for soft volumetric fade and does not declare `WF_HW_DEPTH`.
+    const fragVolumeConsts = { WF_HAS_DEPTH: 1, WF_SUN_LIT: sunLit ? 1 : 0 };
     const p = Promise.all([
       device.createRenderPipelineAsync({
         label: 'waterfalls.ribbon.ro-depth',
@@ -1103,7 +1105,7 @@ export class WaterfallsPass implements RenderPass {
           module,
           entryPoint: 'fsVolume',
           targets: [WATERFALL_TARGET_STATE],
-          constants: fragConsts,
+          constants: fragVolumeConsts,
         },
         primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'front' },
         depthStencil: WATERFALL_RO_DEPTH_STATE,

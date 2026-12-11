@@ -410,9 +410,12 @@ export class OverviewSkirtPass implements FrameHookPass {
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
       const hasF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const baseConstants = {
+      const vertBaseConstants = {
         ANGULAR_SEGS: SKIRT_ANGULAR_SEGS,
         RADIAL_RINGS: SKIRT_RADIAL_RINGS,
+        SKIRT_USE_SPEC: 0,
+      };
+      const fragBaseConstants = {
         SKIRT_USE_SPEC: 0,
       };
       const primitiveState: GPUPrimitiveState = {
@@ -428,7 +431,7 @@ export class OverviewSkirtPass implements FrameHookPass {
         const vertexState: GPUVertexState = {
           module,
           entryPoint: 'vs',
-          constants: baseConstants,
+          constants: vertBaseConstants,
         };
         const pipeline = device.createRenderPipeline({
           label: 'horizon-skirt pipeline',
@@ -437,7 +440,7 @@ export class OverviewSkirtPass implements FrameHookPass {
           fragment: {
             module,
             entryPoint: 'fs',
-            constants: baseConstants,
+            constants: fragBaseConstants,
             targets: [{ format: SCENE_COLOR_FORMAT }],
           },
           primitive: primitiveState,
@@ -454,7 +457,7 @@ export class OverviewSkirtPass implements FrameHookPass {
           fragment: {
             module,
             entryPoint: 'fs',
-            constants: baseConstants,
+            constants: fragBaseConstants,
             targets: [{ format: SCENE_COLOR_FORMAT }],
           },
           primitive: primitiveState,
@@ -470,12 +473,12 @@ export class OverviewSkirtPass implements FrameHookPass {
           vertex: {
             module,
             entryPoint: 'vsPrepass',
-            constants: baseConstants,
+            constants: vertBaseConstants,
           },
           fragment: {
             module,
             entryPoint: 'fsPrepass',
-            constants: baseConstants,
+            constants: fragBaseConstants,
             targets: [
               { format: RENDER_TARGETS.normalRoughness.format },
               { format: RENDER_TARGETS.motion.format },
@@ -803,9 +806,13 @@ export class OverviewSkirtPass implements FrameHookPass {
     if (!pipelineLayout || !module) return fallback;
     this.#specPrepassPending[idx] = true;
     const token = this.#initToken;
-    const constants = {
+    const vertConstants = {
       ANGULAR_SEGS: SKIRT_ANGULAR_SEGS,
       RADIAL_RINGS: SKIRT_RADIAL_RINGS,
+      SKIRT_USE_SPEC: 1,
+      SKIRT_HAS_WATER: idx,
+    };
+    const fragConstants = {
       SKIRT_USE_SPEC: 1,
       SKIRT_HAS_WATER: idx,
     };
@@ -814,11 +821,11 @@ export class OverviewSkirtPass implements FrameHookPass {
         .createRenderPipelineAsync({
           label: `horizon-skirt pipeline.prepass.spec(${idx})`,
           layout: pipelineLayout,
-          vertex: { module, entryPoint: 'vsPrepass', constants },
+          vertex: { module, entryPoint: 'vsPrepass', constants: vertConstants },
           fragment: {
             module,
             entryPoint: 'fsPrepass',
-            constants,
+            constants: fragConstants,
             targets: [
               { format: RENDER_TARGETS.normalRoughness.format },
               { format: RENDER_TARGETS.motion.format },
@@ -873,18 +880,23 @@ export class OverviewSkirtPass implements FrameHookPass {
     if (!pipelineLayout || !module) return fallback;
     this.#specColorPending[idx] = true;
     const token = this.#initToken;
-    const constants = {
+    const hasWaterBit = hasWater ? 1 : 0;
+    const vertConstants = {
       ANGULAR_SEGS: SKIRT_ANGULAR_SEGS,
       RADIAL_RINGS: SKIRT_RADIAL_RINGS,
       SKIRT_USE_SPEC: 1,
-      SKIRT_HAS_AIR: hasAir ? 1 : 0,
-      SKIRT_HAS_WATER: hasWater ? 1 : 0,
+      SKIRT_HAS_WATER: hasWaterBit,
     };
-    const vertex: GPUVertexState = { module, entryPoint: 'vs', constants };
+    const fragConstants = {
+      SKIRT_USE_SPEC: 1,
+      SKIRT_HAS_AIR: hasAir ? 1 : 0,
+      SKIRT_HAS_WATER: hasWaterBit,
+    };
+    const vertex: GPUVertexState = { module, entryPoint: 'vs', constants: vertConstants };
     const fragment: GPUFragmentState = {
       module,
       entryPoint: 'fs',
-      constants,
+      constants: fragConstants,
       targets: [{ format: SCENE_COLOR_FORMAT }],
     };
     const primitive: GPUPrimitiveState = {
