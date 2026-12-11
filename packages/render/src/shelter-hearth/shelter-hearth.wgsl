@@ -1,10 +1,12 @@
-// M5 Warm Shelter Hearth Embers, Rising Smoke Plumes & Night-Shelter Beacon Glow
-// (`?flags=shelter-hearth`, order 311 = PASS_ORDER.clouds + 1).
+// M5 Warm Shelter Hearth & Near Signal Fire: Sculpted Multi-Tongue Flame, Glowing Coal Bed,
+// Rising Embers, Woodsmoke Plumes & Night-Shelter Beacon Glow (`?flags=shelter-hearth`, order 311).
+// Shared with `SignalFiresPass` so near signal fires and shelter hearths both receive the sculpted
+// flame and deferred ground firelight (`firelight.wgsl`).
 // Prepended with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Power-free math (zero power calls, zero derivatives), strictly ordered smoothstep(lo < hi),
-// strict vacuum honesty (zero combustion smoke/sparks when vacuumMode > 0.5 -> warm electric
+// strict vacuum honesty (zero combustion flames/smoke/sparks when vacuumMode > 0.5 -> warm electric
 // induction beacon glow only), WCAG-calm hue-preserving HDR cap (<= 0.85), reversed-Z depth
-// test, and exact 0-byte reducedMotion freeze when animTimeS == 0.
+// test, Hero/Laptop quality tiers, and exact 0-byte reducedMotion freeze when animTimeS == 0.
 
 const SH_TAU: f32 = 6.283185307179586;
 
@@ -37,6 +39,8 @@ struct ShelterHearthUniforms {
   windStar: vec4<f32>,
   // (starB, camH, ringRadiusM, airDensity)
   env: vec4<f32>,
+  // (qualityTier, firelightGain, firelightHdrCap, sunVisible)
+  tuning: vec4<f32>,
 }
 
 struct ShelterHearthInstance {
@@ -134,11 +138,86 @@ fn vsMain(
   return out;
 }
 
-// Fast algebraic 2D hash (f32 coordinates for crisp drift-free ember sparkle).
+// Fast algebraic 2D hash (f32 coordinates for crisp drift-free ember sparkle & flame detail).
 fn shHash21(p: vec2<f32>) -> f32 {
   let q = fract(p * vec2<f32>(123.34, 456.21));
   let r = q + dot(q, q + vec2<f32>(45.32));
   return fract(r.x * r.y);
+}
+
+// Smooth Hermite 2D value noise (power-free, derivative-free).
+fn shNoise2(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let w = f * f * (vec2<f32>(3.0) - 2.0 * f);
+  let a = shHash21(i);
+  let b = shHash21(i + vec2<f32>(1.0, 0.0));
+  let c = shHash21(i + vec2<f32>(0.0, 1.0));
+  let d = shHash21(i + vec2<f32>(1.0, 1.0));
+  return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+
+// Upward-advected domain-warped flame turbulence (3 octaves on Hero, 2 octaves on Laptop).
+fn shFlameFbm(p: vec2<f32>, t: f32, seed: f32, highQuality: bool) -> f32 {
+  let sOff = vec2<f32>(seed * 19.7, seed * 11.3);
+  let p1 = p * vec2<f32>(2.4, 2.15) + vec2<f32>(0.0, -t * 2.15) + sOff;
+  let n1 = shNoise2(p1);
+  let p2 = p * vec2<f32>(5.1, 4.65) + vec2<f32>(n1 * 0.65 - 0.32, -t * 3.45) + sOff * 1.7;
+  let n2 = shNoise2(p2);
+  if (!highQuality) {
+    return n1 * 0.64 + n2 * 0.36;
+  }
+  let p3 = p * vec2<f32>(10.2, 9.4) + vec2<f32>(n2 * 0.55 - 0.27, -t * 5.05) + sOff * 2.9;
+  let n3 = shNoise2(p3);
+  return n1 * 0.52 + n2 * 0.31 + n3 * 0.17;
+}
+
+// Tapered, swaying campfire tongue with turbulent tip erosion (power-free, smoothstep lo < hi).
+fn shFlameTongue(
+  fx: f32,
+  fy: f32,
+  xOff: f32,
+  baseW: f32,
+  hScale: f32,
+  windBend: f32,
+  t: f32,
+  phase: f32,
+  turb: f32,
+  curl: f32,
+) -> f32 {
+  let y = fy / max(0.22, hScale);
+  if (y < -0.14 || y > 1.16) {
+    return 0.0;
+  }
+  let yc = clamp(y, 0.0, 1.0);
+  // Upward-travelling buoyant S-curve sway + wind lean increasing toward the licking tip.
+  let sway =
+    sin(yc * 4.8 - t * 2.6 + phase) * (0.04 + 0.13 * yc * yc) +
+    cos(yc * 8.2 - t * 3.8 + phase * 1.7) * (0.024 * yc) +
+    windBend * (0.26 * yc * yc) +
+    (curl - 0.5) * (0.14 + 0.34 * yc);
+  // Natural fire teardrop profile: swells cleanly above the coal cradle, tapers to sharp licking tips.
+  let swell = 0.78 + 0.32 * smoothstep(0.0, 0.18, yc);
+  let oneMinusY = 1.0 - yc;
+  let taper = oneMinusY * (0.42 + 0.58 * oneMinusY);
+  let halfW = max(0.026, baseW * swell * taper);
+  let dx = abs(fx - xOff - sway) / halfW;
+  let erosion = (turb - 0.48) * (0.34 + 1.18 * yc);
+  let baseCap = smoothstep(-0.10, 0.06, y);
+  let tipCap = 1.0 - smoothstep(0.82, 1.04, y + (0.5 - turb) * 0.24);
+  let body = 1.0 - smoothstep(0.42, 1.06, dx - erosion);
+  return clamp(body * baseCap * tipCap, 0.0, 1.0);
+}
+
+// Physical 4-stop blackbody campfire ramp: crimson tip -> fiery vermilion -> amber -> white-gold core.
+fn shFlameBlackbody(temp: f32) -> vec3<f32> {
+  let c0 = vec3<f32>(0.42, 0.04, 0.005);
+  let c1 = vec3<f32>(0.96, 0.26, 0.03);
+  let c2 = vec3<f32>(1.00, 0.64, 0.14);
+  let c3 = vec3<f32>(1.00, 0.95, 0.74);
+  let m01 = mix(c0, c1, smoothstep(0.0, 0.34, temp));
+  let m12 = mix(m01, c2, smoothstep(0.32, 0.68, temp));
+  return mix(m12, c3, smoothstep(0.66, 0.98, temp));
 }
 
 // Rising ember spark layer inside the warm thermal updraft column.
@@ -186,39 +265,114 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let smokeDensity = f32(in.thermal.z) * (1.0 - step(0.5, vacuumMode));
   let phaseTau = f32(in.thermal.w) * SH_TAU;
   let seed = f32(in.aux.x);
+  let windProj = f32(in.aux.y);
   let aspect = max(0.5, f32(in.aux.z));
 
   let t = u.motion.x;
   let hdrCap = u.motion.z;
-  let skyLight = clamp(u.motion.w, 0.04, 1.5);
+  let skyLight = clamp(u.motion.w, 0.02, 1.5);
   let starCol = vec3<f32>(u.windStar.z, u.windStar.w, u.env.x);
+  let highQuality = u.tuning.x >= 0.5;
   let nightBoost = 1.0 - smoothstep(0.08, 0.62, skyLight);
 
-  // Soft lateral & top/bottom billboard fade so quad edges never clip.
+  // Soft lateral & top/bottom billboard fade so quad edges never clip while keeping the coal bed crisp.
   let edgeX = 1.0 - smoothstep(0.68, 0.99, abs(lx));
   let edgeTop = 1.0 - smoothstep(0.84, 0.995, vy);
-  let edgeBot = smoothstep(0.0, 0.045, vy);
+  let edgeBot = smoothstep(0.0, 0.016, vy);
   let quadEnv = edgeX * edgeTop * edgeBot;
   if (quadEnv <= 0.001) {
     discard;
   }
 
-  // Gentle WCAG-calm hearth breath (<= 0.22 Hz, strictly frozen when t == 0 for reducedMotion).
-  let hearthBreath = 0.92 + 0.08 * sin(t * 1.25 + phaseTau);
+  // Lively yet WCAG-calm hearth breath (<= 1.15 Hz, strictly frozen when t == 0 for reducedMotion).
+  let flameFlicker = 0.92 + 0.05 * sin(t * 4.3 + phaseTau) + 0.03 * cos(t * 7.1 + seed * SH_TAU);
+  let hearthBreath = 0.94 + 0.06 * sin(t * 1.25 + phaseTau);
   let beaconPulse = 0.95 + 0.05 * sin(t * 0.85 + phaseTau * 0.5);
 
-  // 1. Warm Hearth Fire Dome & Glowing Bed (atmospheric combustion only; 0 in vacuum).
-  let domeY = (vy - 0.11) * (aspect * 1.55);
-  let domeR = length(vec2<f32>(lx * 1.35, domeY));
-  let fireCore = (1.0 - smoothstep(0.05, 0.42, domeR)) * combustionWarmth * hearthBreath;
-  let fireHalo = (1.0 - smoothstep(0.12, 0.92, domeR)) * combustionWarmth * hearthBreath;
-  let fireHaloSoft = fireHalo * fireHalo;
+  // 1. Sculpted Multi-Tongue Flame & Grounded Coal Bed (atmospheric combustion only; 0 in vacuum).
+  var fireRgb = shvec3(shf16(0.0));
+  var flameAlpha: f32 = 0.0;
+  let vyGround = clamp(0.0926 / aspect, 0.015, 0.08);
+  let flameSpanV = clamp(0.62 / aspect, 0.14, 0.34);
+  if (combustionWarmth > 0.01 && vy < vyGround + flameSpanV * 1.38) {
+    let fy = (vy - vyGround) / flameSpanV;
+    let fx = lx * 1.45;
+    let flameUv = vec2<f32>(fx, fy);
+    let turb = shFlameFbm(flameUv, t, seed, highQuality);
+    let curl = shNoise2(vec2<f32>(fx * 1.5 + seed * 7.1, fy * 2.2 - t * 1.85 + seed * 13.7));
 
-  let emberCoreCol = shvec3(shf16(1.00), shf16(0.64), shf16(0.20));
-  let emberHaloCol = shvec3(shf16(0.92), shf16(0.36), shf16(0.09));
-  let fireRgb =
-    emberCoreCol * shf16(clamp(fireCore * (0.48 + 0.28 * nightBoost), 0.0, 64.0)) +
-    emberHaloCol * shf16(clamp(fireHaloSoft * (0.28 + 0.24 * nightBoost), 0.0, 64.0));
+    // Three organic flame tongues on Hero (central spire + left/right shoulder licks); two on Laptop.
+    let hMain = 0.96 + 0.08 * sin(t * 2.4 + phaseTau);
+    let hLeft = 0.68 + 0.09 * sin(t * 3.1 + phaseTau + 2.1);
+    let tMain = shFlameTongue(fx, fy, 0.0, 0.43, hMain, windProj, t, phaseTau, turb, curl);
+    let tLeft = shFlameTongue(fx, fy, -0.22, 0.30, hLeft, windProj, t, phaseTau + 2.09, turb, curl);
+    var tRight: f32 = 0.0;
+    var wisp: f32 = 0.0;
+    if (highQuality) {
+      let hRight = 0.64 + 0.09 * cos(t * 2.7 + phaseTau + 4.2);
+      tRight = shFlameTongue(fx, fy, 0.23, 0.29, hRight, windProj, t, phaseTau + 4.19, turb, curl);
+      // Detached curling flame wisp pinching off near the crown of the fire.
+      let wispX = fx - windProj * 0.16 - 0.12 * sin(fy * 6.0 - t * 3.2 + phaseTau);
+      let wispEnv =
+        (1.0 - smoothstep(0.06, 0.34, abs(wispX))) *
+        smoothstep(0.54, 0.72, fy) *
+        (1.0 - smoothstep(0.84, 1.12, fy));
+      wisp = smoothstep(0.56, 0.84, turb) * wispEnv * 0.72;
+    }
+
+    let sideMax = max(tLeft, tRight);
+    let flameField = clamp(max(tMain, sideMax) + 0.26 * min(tMain, sideMax) + wisp, 0.0, 1.0);
+
+    // Grounded glowing coal & charred-wood cradle hugging the base (fy in [-0.14..0.18]).
+    let coalEdgeNoise = shNoise2(vec2<f32>(fx * 6.2 + seed * 13.3, 1.7));
+    let coalTop = 0.09 + 0.055 * coalEdgeNoise;
+    let coalWidth = 0.56 + 0.08 * coalEdgeNoise;
+    let coalHoriz = 1.0 - smoothstep(coalWidth * 0.62, coalWidth, abs(fx));
+    let coalVert = smoothstep(-0.14, -0.02, fy) * (1.0 - smoothstep(coalTop, coalTop + 0.09, fy));
+    let coalMask = coalHoriz * coalVert * combustionWarmth;
+    let coalCracks = shNoise2(vec2<f32>(fx * 9.5 + seed * 5.7, fy * 14.0 - t * 0.35));
+    let coalGlow = coalMask * (0.35 + 0.65 * smoothstep(0.28, 0.78, coalCracks)) * hearthBreath;
+    let coalCol = mix(
+      vec3<f32>(0.16, 0.03, 0.01),
+      vec3<f32>(1.00, 0.42, 0.07),
+      clamp(coalGlow * 1.25, 0.0, 1.0),
+    );
+
+    // Hot blackbody core-to-tip temperature profile inside the sculpted flame silhouette.
+    let coreMask =
+      flameField *
+      smoothstep(-0.02, 0.14, fy) *
+      (1.0 - smoothstep(0.18, 0.78, fy)) *
+      (1.0 - smoothstep(0.12, 0.52, abs(fx) + (0.5 - turb) * 0.14));
+    let temp = clamp(
+      flameField * 0.60 + coreMask * 0.54 - smoothstep(0.52, 1.02, fy) * 0.28,
+      0.0,
+      1.0,
+    );
+    let flameCol = shFlameBlackbody(temp);
+    let flameIntensity = flameField * combustionWarmth * flameFlicker * (0.86 + 0.24 * nightBoost);
+
+    // Tight, warm atmospheric air-scatter halo around the sculpted tongues (keeps flame crisp!).
+    let haloR = length(vec2<f32>(fx * 0.92, (fy - 0.26) * 0.96));
+    let haloSoft = 1.0 - smoothstep(0.14, 1.18, haloR);
+    let fireHalo = haloSoft * haloSoft * combustionWarmth * flameFlicker;
+    let haloCol = vec3<f32>(0.96, 0.34, 0.06) * (fireHalo * (0.14 + 0.14 * nightBoost));
+
+    // Blend coal bed beneath the flame body so the base looks anchored and dark-rimmed at edges.
+    let fireLinear = clamp(
+      coalCol * coalMask * (0.65 + 0.25 * nightBoost) +
+      flameCol * flameIntensity +
+      haloCol,
+      vec3<f32>(0.0),
+      vec3<f32>(64.0),
+    );
+    fireRgb = shvec3(shf16(fireLinear.r), shf16(fireLinear.g), shf16(fireLinear.b));
+    flameAlpha = clamp(
+      smoothstep(0.16, 0.72, flameField) * 0.84 * combustionWarmth + coalMask * 0.86,
+      0.0,
+      0.90,
+    );
+  }
 
   // 2. Night-Shelter Beacon Glow (active in both atmosphere AND vacuum as electric induction glow).
   let beaconCenterY = mix(0.16, 0.36, step(0.5, vacuumMode));
@@ -239,24 +393,30 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     mix(beaconCoreAtmo, beaconCoreVac, vacMix) * shf16(clamp(beaconCore * beaconCore * beaconGain * 0.72, 0.0, 64.0)) +
     mix(beaconHaloAtmo, beaconHaloVac, vacMix) * shf16(clamp(beaconHaloSq * beaconGain * 0.44, 0.0, 64.0));
 
-  // 3. Slow Rising Embers inside the thermal column (strictly 0 in vacuum!).
+  // 3. Slow Rising Embers leaping out of the flame into the thermal column (strictly 0 in vacuum!).
   var emberRgb = shvec3(shf16(0.0));
-  if (combustionWarmth > 0.01 && vy > 0.04 && vy < 0.82) {
+  if (combustionWarmth > 0.01 && vy > 0.04 && vy < 0.84) {
     let colMask =
-      (1.0 - smoothstep(0.18, 0.66, abs(lx))) *
+      (1.0 - smoothstep(0.18, 0.68, abs(lx))) *
       smoothstep(0.04, 0.14, vy) *
-      (1.0 - smoothstep(0.48, 0.82, vy));
-    let e1 = shEmberLayer(lx, vy, t, seed, 5.0, 9.0, 0.24);
-    let e2 = shEmberLayer(lx * 1.15, vy, t, seed + 0.37, 7.0, 12.0, 0.32);
-    let emberGlow = (e1 + e2 * 0.75) * colMask * combustionWarmth * (0.65 + 0.35 * nightBoost);
-    emberRgb = shvec3(shf16(1.00), shf16(0.58), shf16(0.14)) * shf16(clamp(emberGlow * 0.85, 0.0, 64.0));
+      (1.0 - smoothstep(0.48, 0.84, vy));
+    let e1 = shEmberLayer(lx, vy, t, seed, 5.0, 9.0, 0.26);
+    let e2 = shEmberLayer(lx * 1.15, vy, t, seed + 0.37, 7.0, 12.0, 0.34);
+    let emberGlow = (e1 + e2 * 0.75) * colMask * combustionWarmth * (0.68 + 0.32 * nightBoost);
+    let sparkCol = mix(
+      vec3<f32>(1.00, 0.72, 0.24),
+      vec3<f32>(0.96, 0.32, 0.05),
+      smoothstep(0.12, 0.75, vy),
+    );
+    let safeEmber = clamp(sparkCol * (emberGlow * 0.90), vec3<f32>(0.0), vec3<f32>(64.0));
+    emberRgb = shvec3(shf16(safeEmber.r), shf16(safeEmber.g), shf16(safeEmber.b));
   }
 
   // 4. Rising Woodsmoke Plume (strictly 0 in vacuum!).
   var smokeRgb = shvec3(shf16(0.0));
   var smokeAlpha: f32 = 0.0;
   if (smokeDensity > 0.01 && vy > 0.10) {
-    let plumeWidth = mix(0.28, 0.72, smoothstep(0.10, 0.92, vy));
+    let plumeWidth = mix(0.26, 0.72, smoothstep(0.10, 0.92, vy));
     let curl =
       0.11 * sin(vy * 7.5 - t * 0.42 + phaseTau) +
       0.06 * cos(vy * 13.0 - t * 0.68 + seed * SH_TAU);
@@ -266,13 +426,13 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     let wisp1 = 0.5 + 0.5 * sin(vy * 14.0 - t * 0.55 + lx * 3.8 + phaseTau);
     let wisp2 = 0.5 + 0.5 * cos(vy * 21.0 - t * 0.78 - lx * 4.5 + seed * SH_TAU);
     let puffs = 0.48 + 0.52 * (wisp1 * 0.6 + wisp2 * 0.4);
-    smokeAlpha = radial * radial * vertEnv * puffs * smokeDensity * 0.38;
+    smokeAlpha = radial * radial * vertEnv * puffs * smokeDensity * 0.36;
 
-    // Warm underlighting from the hearth near the base fading into cool starlit twilight smoke.
-    let underlit = (1.0 - smoothstep(0.10, 0.46, vy)) * combustionWarmth;
+    // Warm underlighting from the flickering flame near the base fading into cool starlit twilight smoke.
+    let underlit = (1.0 - smoothstep(0.10, 0.44, vy)) * combustionWarmth * flameFlicker;
     let ambientSmoke = vec3<f32>(0.24, 0.25, 0.28) * starCol * (0.28 + 0.55 * skyLight);
-    let hearthLitSmoke = vec3<f32>(0.68, 0.36, 0.16) * (0.45 + 0.45 * nightBoost);
-    let smokeLit = mix(ambientSmoke, hearthLitSmoke, clamp(underlit * 0.82, 0.0, 0.85));
+    let hearthLitSmoke = vec3<f32>(0.76, 0.34, 0.12) * (0.48 + 0.48 * nightBoost);
+    let smokeLit = mix(ambientSmoke, hearthLitSmoke, clamp(underlit * 0.85, 0.0, 0.88));
     let safeSmoke = clamp(smokeLit * smokeAlpha, vec3<f32>(0.0), vec3<f32>(64.0));
     smokeRgb = shvec3(
       shf16(safeSmoke.r),
@@ -281,13 +441,14 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     );
   }
 
-  // Promote to f32 for NaN-safe hue-preserving HDR cap (<= 0.85) so bright embers/beacons stay rich amber-gold.
+  // Promote to f32 for NaN-safe hue-preserving HDR cap (<= 0.85) so bright flames/beacons stay rich.
   let rawRgb = (vec3<f32>(fireRgb) + vec3<f32>(beaconRgb) + vec3<f32>(emberRgb) + vec3<f32>(smokeRgb)) * (quadEnv * distFade);
   let outRgb = clampShelterHearthHdr(rawRgb, hdrCap);
   let glowLum = max(outRgb.r, max(outRgb.g, outRgb.b));
 
-  // Premultiplied alpha: translucent smoke occludes gently while luminous embers/glow add softly.
-  let alpha = clamp((smokeAlpha + (fireCore * 0.35 + beaconCore * 0.32)) * quadEnv * distFade, 0.0, 0.88);
+  // Premultiplied alpha: crisp sculpted flame & coal base read clearly in day & dusk, while soft
+  // halos & embers add smoothly onto the lit background.
+  let alpha = clamp((smokeAlpha + flameAlpha + beaconCore * 0.32) * quadEnv * distFade, 0.0, 0.90);
   if (glowLum <= 0.001 && alpha <= 0.001) {
     discard;
   }

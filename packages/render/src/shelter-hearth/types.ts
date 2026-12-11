@@ -21,8 +21,8 @@ export const SHELTER_HEARTH_LOW_INSTANCES = 24;
 /** 3 x vec4<f32> = 48 bytes per GPU instance. */
 export const SHELTER_HEARTH_INSTANCE_FLOATS = 12;
 export const SHELTER_HEARTH_INSTANCE_BYTES = SHELTER_HEARTH_INSTANCE_FLOATS * 4;
-/** 5 x vec4<f32> = 80 bytes per uniform block. */
-export const SHELTER_HEARTH_UNIFORM_FLOATS = 20;
+/** 6 x vec4<f32> = 96 bytes per uniform block. */
+export const SHELTER_HEARTH_UNIFORM_FLOATS = 24;
 export const SHELTER_HEARTH_UNIFORM_BYTES = SHELTER_HEARTH_UNIFORM_FLOATS * 4;
 
 /** Maximum camera AGL (m) above which ground shelter hearths fast-skip cleanly with 0 draws. */
@@ -33,6 +33,14 @@ export const SHELTER_HEARTH_MAX_DIST_M = 1200;
 export const SHELTER_HEARTH_VACUUM_DENSITY = 0.02;
 /** WCAG-calm hue-preserving HDR luminance ceiling (`<= 0.85`). */
 export const SHELTER_HEARTH_HDR_CAP = 0.85;
+/** Hue-preserving HDR ceiling for deferred firelight illuminated onto ground & rocks. */
+export const SHELTER_HEARTH_FIRELIGHT_HDR_CAP = 0.72;
+/** Deferred firelight reach multiplier from hearth `radiusM`, clamped to `[13, 28]` m. */
+export const SHELTER_HEARTH_FIRELIGHT_RADIUS_SCALE = 8.5;
+export const SHELTER_HEARTH_FIRELIGHT_MIN_RADIUS_M = 13.0;
+export const SHELTER_HEARTH_FIRELIGHT_MAX_RADIUS_M = 28.0;
+/** Target GPU budget (ms) for deferred firelight across 4 near signal fires on hero tier. */
+export const SHELTER_HEARTH_FIRELIGHT_GPU_BUDGET_MS = 0.08;
 /** Default hearth ember/dome horizontal half-width (m). */
 export const SHELTER_HEARTH_DEFAULT_RADIUS_M = 5.5;
 /** Default rising smoke plume column height (m). */
@@ -102,6 +110,7 @@ export interface ShelterHearthPackResult {
 
 export interface ShelterHearthPassStats {
   drawCalls: number;
+  firelightDrawCalls: number;
   visibleCount: number;
   vacuumMode: boolean;
   excludedOptionB: number;
@@ -111,6 +120,15 @@ export interface ShelterHearthPassStats {
   lastSkipReason: ShelterHearthSkipReason;
   usingF16: boolean;
   lastUploadedBytes: number;
+}
+
+/** Resolves the deferred ground/rock firelight reach radius (m) matching `firelight.wgsl`. */
+export function shelterHearthFirelightRadiusM(radiusM: number): number {
+  const safe = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : SHELTER_HEARTH_DEFAULT_RADIUS_M;
+  return Math.min(
+    SHELTER_HEARTH_FIRELIGHT_MAX_RADIUS_M,
+    Math.max(SHELTER_HEARTH_FIRELIGHT_MIN_RADIUS_M, safe * SHELTER_HEARTH_FIRELIGHT_RADIUS_SCALE),
+  );
 }
 
 export type ShelterHearthHeightSampler = (ring: RingSpec, sM: number, uM: number) => number;
