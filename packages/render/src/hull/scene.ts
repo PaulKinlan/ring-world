@@ -21,10 +21,10 @@ type Vec3 = [number, number, number];
 const TWO_PI = 2 * Math.PI;
 const DEFAULT_FOV = 1.15;
 /** Suit lamp: radiance scale at 1 m, and the cosine of the cone's edge. */
-export const HULL_LAMP_INTENSITY = 60;
+export const HULL_LAMP_INTENSITY = 6;
 export const HULL_LAMP_COS_OUTER = 0.8;
 /** Starlight and zodiacal glow on the hull where nothing else lights it. */
-export const HULL_AMBIENT = 0.0035;
+export const HULL_AMBIENT = 0.006;
 /** Radiance of the star's disc (the post pass blooms and tone maps it). */
 export const HULL_STAR_RADIANCE = 40;
 const STAR_TINT: Vec3 = [1, 0.95, 0.88];
