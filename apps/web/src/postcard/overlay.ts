@@ -13,6 +13,16 @@ import {
 const STYLE_ID = 'aw-postcard-style';
 const TOAST_MS = 4500;
 
+/** Window event dispatched after a postcard capture succeeds. */
+export const POSTCARD_CAPTURED_EVENT = 'arcward:postcard';
+
+export interface PostcardCapturedEventDetail {
+  readonly blob: Blob;
+  readonly width: number;
+  readonly height: number;
+  readonly url: string;
+}
+
 /** Scoped zero-`!important` stylesheet for `?flags=postcard` (live 4-panel `.aw-top-right` clearance + 390×844 mobile + 4-selector Clean View + forced-colors). */
 export const POSTCARD_OVERLAY_CSS = `
 .aw-postcard-host {
@@ -663,6 +673,14 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
         clipboardCopied ? 'Postcard saved · Link copied' : 'Postcard saved · Copy link above',
         blob,
       );
+      const eventTarget = win ?? (typeof window !== 'undefined' ? window : null);
+      if (eventTarget && typeof CustomEvent === 'function') {
+        eventTarget.dispatchEvent(
+          new CustomEvent<PostcardCapturedEventDetail>(POSTCARD_CAPTURED_EVENT, {
+            detail: { blob, width, height, url: caption.fullUrl },
+          }),
+        );
+      }
       return {
         blob,
         filename,
