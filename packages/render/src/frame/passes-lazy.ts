@@ -140,6 +140,7 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'shelter-hearth': { flag: 'shelter-hearth' },
   'shore-glow': { flag: 'shore-glow' },
   'signal-cairns': { flag: 'signal-cairns' },
+  'signal-fires': { flag: 'signal-fires' },
   sky: { flag: 'render-sky', supersededBy: ['atmo-hifi'] },
   'sky-delighters': { flag: 'sky-delighters' },
   'sky-flocks': { flag: 'sky-flocks' },

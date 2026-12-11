@@ -215,6 +215,17 @@ export {
   type ShelterHearthSkipReason,
   type ShelterHearthSource,
 } from './shelter-hearth/types.ts';
+export { clusterBrightness, farFireRelPosInto, splitSignalFires } from './signal-fires/far.ts';
+export { SIGNAL_FIRES_SHADER_WGSL, SignalFiresPass } from './signal-fires/pass.ts';
+export {
+  SIGNAL_FIRES_FLAG,
+  SIGNAL_FIRES_MAX_FAR,
+  SIGNAL_FIRES_MAX_NEAR,
+  SIGNAL_FIRES_NEAR_MAX_DISTANCE_M,
+  SIGNAL_FIRES_PASS_ORDER,
+  SIGNAL_FIRES_PEAK_EXPOSED_LUMINANCE,
+  type SignalFireRenderInput,
+} from './signal-fires/types.ts';
 export {
   type BuildOneillCylinderOptions,
   buildOneillCylinderRingSpec,
