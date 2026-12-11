@@ -575,6 +575,8 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
       expect(src).toContain('fn vmIsFinite(');
       expect(src).toContain('fn vmClampHdr(rgb: vec3<f32>)');
       expect(src).toContain('if (!(abs(clipPos.w) > 1e-6))');
+      expect(src).toContain('sunDirAndCurv');
+      expect(src).toContain('if (tauMax <= 1e-4)');
       expect(src).not.toContain('discard;');
     }
 
