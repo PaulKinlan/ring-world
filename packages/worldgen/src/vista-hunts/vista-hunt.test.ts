@@ -5,7 +5,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { type RingContext, ringContext } from '../context/ring-context.ts';
-import { vistaFacts, vistaHolds, vistaHunt } from './index.ts';
+import { heightAt } from '../terrain/layers.ts';
+import { vistaFacts, vistaHolds, vistaHunt, vistaSightBlocked } from './index.ts';
 import { VISTA_TEMPLATES } from './templates.ts';
 import { flatLight, testLight } from './test-light.ts';
 import type { VistaHunt, VistaPose } from './types.ts';
@@ -71,6 +72,7 @@ describe('vistaHunt', () => {
     const templatesSeen = new Set<string>();
     const kindsSeen = new Set<string>();
     let count = 0;
+    const blocked: string[] = [];
     for (const { preset, name, dateMs } of pairs()) {
       const ctx = ctxFor(preset, name);
       const hunt = vistaHunt(ctx, dateMs, testLight);
@@ -85,6 +87,24 @@ describe('vistaHunt', () => {
       expect(vistaHolds(ctx.spec, hunt, hunt.solution.pose, hunt.solution.timeS, testLight)).toBe(
         true,
       );
+
+      // The land does not hide the subject from where the solution stands.
+      const look = hunt.solution.pose.look;
+      const lookDir = [
+        Math.cos(look.pitch) * Math.cos(look.yaw),
+        Math.cos(look.pitch) * Math.sin(look.yaw),
+        Math.sin(look.pitch),
+      ] as const;
+      if (
+        vistaSightBlocked(
+          ctx.spec,
+          (t, s, u) => heightAt(ctx, t, s, u),
+          hunt.solution.pose.pos,
+          lookDir,
+        )
+      ) {
+        blocked.push(where);
+      }
 
       // It holds across the whole window, a day later too, and not half a day away.
       const dayS = testLight.dayLengthS(ctx.spec);
@@ -135,6 +155,7 @@ describe('vistaHunt', () => {
       expect(structuredClone(hunt)).toEqual(hunt);
     }
     expect(count).toBe(200);
+    expect(blocked).toEqual([]);
     expect(templatesSeen.size).toBe(6);
     expect(kindsSeen.size).toBeGreaterThanOrEqual(4);
   });
@@ -188,7 +209,7 @@ describe('vistaHunt', () => {
     const hunt = vistaHunt(ctx, START_MS, testLight);
     const { pose, timeS } = hunt.solution;
     const away: VistaPose = {
-      pos: { ...pose.pos, u: pose.pos.u + hunt.tolerance.distanceM * 1.5 },
+      pos: { ...pose.pos, u: hunt.place.pos.u + hunt.tolerance.distanceM * 1.5 },
       look: pose.look,
     };
     expect(vistaFacts(ctx.spec, hunt, away, timeS, testLight)).toMatchObject({

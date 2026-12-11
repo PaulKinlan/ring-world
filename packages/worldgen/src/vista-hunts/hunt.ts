@@ -8,7 +8,7 @@ import {
   type RingPos,
   TILE_BASE_M,
 } from '@arcward/core';
-import { clamp, dsqrt } from '@arcward/detmath';
+import { clamp, dcos, dsin, dsqrt } from '@arcward/detmath';
 import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
 import { provinceBlendAt, type RingContext } from '../context/ring-context.ts';
@@ -18,12 +18,14 @@ import { featuresNear } from '../features/walking.ts';
 import { heightAt } from '../terrain/layers.ts';
 import { vistaClue, vistaPlainClue } from './clues.ts';
 import { lookAlong, vistaSubjectDirs } from './predicate.ts';
+import { vistaOffsetPos, vistaSightBlocked } from './sight.ts';
 import { FALLBACK_TEMPLATE_ID, VISTA_TEMPLATES, vistaTemplate } from './templates.ts';
 import type {
   VistaHunt,
   VistaLight,
   VistaPlace,
   VistaPlaceKind,
+  VistaPose,
   VistaTemplate,
   VistaWindow,
 } from './types.ts';
@@ -39,6 +41,16 @@ const TOP_CHOICES = 4;
 const EYE_HEIGHT_M = 1.7;
 /** How far off the subject the camera may point when the caller has no field of view to use. */
 const AIM_TOLERANCE_RAD = 0.5;
+const LANDING_SIZE_M = 100;
+/**
+ * Where a clear view is looked for: on the place itself, then on rings at these shares of the
+ * allowed distance, this many spots each.
+ */
+const SOLUTION_RINGS: readonly (readonly [number, number])[] = [
+  [0, 1],
+  [0.45, 8],
+  [0.9, 8],
+];
 
 export interface VistaHuntOptions {
   /** The landing ground hunts are measured from. Default: the ring's origin, on the centre line. */
@@ -213,15 +225,17 @@ function provinceName(ctx: RingContext, pos: RingPos): string {
   return 'open';
 }
 
-function pickCandidate(
+/** Up to `TOP_CHOICES` of the best places of the wanted kinds, starting from the day's draw. */
+function topCandidates(
   pool: readonly Candidate[],
   kinds: readonly FeatureKind[] | null,
   draw: number,
-): Candidate | null {
+): Candidate[] {
   const matching = kinds ? pool.filter((c) => kinds.includes(c.feature.kind)) : pool;
-  if (matching.length === 0) return null;
-  const top = Math.min(TOP_CHOICES, matching.length);
-  return matching[Math.min(top - 1, Math.floor(draw * top))] ?? null;
+  const top = matching.slice(0, TOP_CHOICES);
+  if (top.length === 0) return top;
+  const first = Math.min(top.length - 1, Math.floor(draw * top.length));
+  return [...top.slice(first), ...top.slice(0, first)];
 }
 
 /**
@@ -245,6 +259,7 @@ export function vistaHunt(
   const start = normaliseRingPos(ctx, options.start ?? { ts0: 0, s: 0, u: 0, h: 0 });
   const startPos: RingPos = { ...start, u: clamp(start.u, -ctx.halfWidthM, ctx.halfWidthM) };
 
+  let landing: RingPos | null = null;
   let walk: Candidate[] | null = null;
   let sector: Candidate[] | null = null;
   const pool = (which: 'walk' | 'sector'): Candidate[] => {
@@ -258,54 +273,127 @@ export function vistaHunt(
 
   const order = templateOrder(ctx, dayIndex);
 
-  const windowAt = (template: VistaTemplate, pos: RingPos): VistaWindow | null =>
-    vistaWindow(spec, light, template.phase, pos.ts0 * TILE_BASE_M + pos.s, pos.u);
+  const ground = (ts0: number, s: number, u: number): number => heightAt(ctx, ts0, s, u);
+  const toleranceFor = (sizeM: number) => ({
+    distanceM: Math.round(clamp(sizeM * 1.5, 40, 400)),
+    aimRad: AIM_TOLERANCE_RAD,
+  });
 
-  let chosen: { template: VistaTemplate; cand: Candidate | null; window: VistaWindow } | null =
-    null;
+  /**
+   * The window for `template` at a place, and a pose there with a clear view of the subject in
+   * the middle of it. Null when the light never does what the template asks there, or when the
+   * land hides the subject from everywhere within the tolerance (`mustBeClear`).
+   */
+  const solve = (
+    template: VistaTemplate,
+    pos: RingPos,
+    sizeM: number,
+    mustBeClear: boolean,
+  ): { window: VistaWindow; pose: VistaPose; timeS: number } | null => {
+    const absS = pos.ts0 * TILE_BASE_M + pos.s;
+    const window = vistaWindow(spec, light, template.phase, absS, pos.u);
+    if (!window) return null;
+    const midFraction = floorMod(
+      window.startFraction + floorMod(window.endFraction - window.startFraction, 1) / 2,
+      1,
+    );
+    const rawTime = window.dayLengthS > 0 ? light.timeForDayFraction(spec, absS, midFraction) : 0;
+    const timeS = Number.isFinite(rawTime) ? rawTime : 0;
+    const dirs = vistaSubjectDirs(spec, template.subject, light, absS, pos.u, timeS);
+    const reach = toleranceFor(sizeM).distanceM;
+    for (const [ringShare, steps] of SOLUTION_RINGS) {
+      for (let k = 0; k < steps; k++) {
+        const angle = (k / steps) * 2 * Math.PI;
+        const at = vistaOffsetPos(
+          spec,
+          pos,
+          ringShare * reach * dcos(angle),
+          ringShare * reach * dsin(angle),
+        );
+        if (Math.abs(at.u) > ctx.halfWidthM) continue;
+        let h = pos.h;
+        if (ringShare > 0) {
+          h = ground(at.ts0, at.s, at.u);
+          // Somewhere to stand: dry land, not a cliff away from the place.
+          if (!Number.isFinite(h) || h <= ctx.waterLevelM + 0.5) continue;
+          if (Math.abs(h - pos.h) > ringShare * reach) continue;
+        }
+        const eye: RingPos = { ...at, h: h + EYE_HEIGHT_M };
+        for (const dir of dirs) {
+          if (!vistaSightBlocked(spec, ground, eye, dir)) {
+            return { window, pose: { pos: eye, look: lookAlong(dir) }, timeS };
+          }
+        }
+      }
+    }
+    if (mustBeClear) return null;
+    const dir = dirs[0] as readonly [number, number, number];
+    return {
+      window,
+      pose: { pos: { ...pos, h: pos.h + EYE_HEIGHT_M }, look: lookAlong(dir) },
+      timeS,
+    };
+  };
+
+  type Solved = NonNullable<ReturnType<typeof solve>>;
+  let chosen: { template: VistaTemplate; cand: Candidate | null; solved: Solved } | null = null;
   for (const template of order) {
     const draw = draws.next();
     const second = template.search.first === 'walk' ? 'sector' : 'walk';
     for (const which of [template.search.first, second] as const) {
-      const cand = pickCandidate(pool(which), template.search.kinds, draw);
-      if (!cand) continue;
-      const window = windowAt(template, cand.feature.pos);
-      if (window) chosen = { template, cand, window };
-      break;
+      for (const cand of topCandidates(pool(which), template.search.kinds, draw)) {
+        const solved = solve(template, cand.feature.pos, cand.feature.sizeM, true);
+        if (solved) {
+          chosen = { template, cand, solved };
+          break;
+        }
+      }
+      if (chosen) break;
     }
     if (chosen) break;
   }
   if (!chosen) {
-    // No template found both a place of its kind and its light. Midday holds under any light,
-    // at any feature in reach; with no feature at all, at the landing ground.
+    // No template found a place of its kind with its light and a clear view. Midday holds under
+    // any light: take any feature in reach with a clear view of the star at its height, then any
+    // feature at all, and with no feature, the landing ground.
     const template = vistaTemplate(FALLBACK_TEMPLATE_ID) as VistaTemplate;
     const draw = draws.next();
-    const cand =
-      pickCandidate(pool('walk'), null, draw) ?? pickCandidate(pool('sector'), null, draw);
-    const pos = cand ? cand.feature.pos : startPos;
-    chosen = { template, cand, window: windowAt(template, pos) as VistaWindow };
+    const all = [
+      ...topCandidates(pool('walk'), null, draw),
+      ...topCandidates(pool('sector'), null, draw),
+    ];
+    for (const mustBeClear of [true, false]) {
+      for (const cand of all) {
+        const solved = solve(template, cand.feature.pos, cand.feature.sizeM, mustBeClear);
+        if (solved) {
+          chosen = { template, cand, solved };
+          break;
+        }
+      }
+      if (chosen) break;
+    }
+    if (!chosen) {
+      let h = 0;
+      try {
+        const g = ground(startPos.ts0, startPos.s, startPos.u);
+        if (Number.isFinite(g)) h = g;
+      } catch {
+        // Keep the datum.
+      }
+      landing = { ...startPos, h };
+      chosen = {
+        template,
+        cand: null,
+        solved: solve(template, landing, LANDING_SIZE_M, false) as Solved,
+      };
+    }
   }
 
-  const { template, cand, window } = chosen;
-  let pos: RingPos;
-  let kind: VistaPlaceKind;
-  let sizeM: number;
-  if (cand) {
-    pos = { ...cand.feature.pos };
-    kind = cand.feature.kind;
-    sizeM = cand.feature.sizeM;
-  } else {
-    let h = 0;
-    try {
-      const ground = heightAt(ctx, startPos.ts0, startPos.s, startPos.u);
-      if (Number.isFinite(ground)) h = ground;
-    } catch {
-      // Keep the datum.
-    }
-    pos = { ...startPos, h };
-    kind = 'landing';
-    sizeM = 100;
-  }
+  const { template, cand, solved } = chosen;
+  const { window } = solved;
+  const pos: RingPos = cand ? { ...cand.feature.pos } : (landing as RingPos);
+  const kind: VistaPlaceKind = cand ? cand.feature.kind : 'landing';
+  const tolerance = toleranceFor(cand ? cand.feature.sizeM : LANDING_SIZE_M);
 
   const alongM = deltaPosS(startPos, pos, spec.circumferenceM);
   const acrossM = pos.u - startPos.u;
@@ -316,22 +404,6 @@ export function vistaHunt(
     province: provinceName(ctx, pos),
     distanceFromStartM: dsqrt(alongM * alongM + acrossM * acrossM),
   };
-  const tolerance = {
-    distanceM: Math.round(clamp(sizeM * 1.5, 40, 400)),
-    aimRad: AIM_TOLERANCE_RAD,
-  };
-
-  // One solution: stand on the place in the middle of the window and look at the subject.
-  const absS = pos.ts0 * TILE_BASE_M + pos.s;
-  const midFraction = floorMod(
-    window.startFraction + floorMod(window.endFraction - window.startFraction, 1) / 2,
-    1,
-  );
-  const rawTime = window.dayLengthS > 0 ? light.timeForDayFraction(spec, absS, midFraction) : 0;
-  const timeS = Number.isFinite(rawTime) ? rawTime : 0;
-  const dirs = vistaSubjectDirs(spec, template.subject, light, absS, pos.u, timeS);
-  const look = lookAlong(dirs[0] as readonly [number, number, number]);
-
   const clueInput = {
     spec,
     template: template.id,
@@ -355,6 +427,6 @@ export function vistaHunt(
     clue: vistaClue(clueInput),
     plainClue: vistaPlainClue(clueInput),
     tolerance,
-    solution: { pose: { pos: { ...pos, h: pos.h + EYE_HEIGHT_M }, look }, timeS },
+    solution: { pose: solved.pose, timeS: solved.timeS },
   };
 }
