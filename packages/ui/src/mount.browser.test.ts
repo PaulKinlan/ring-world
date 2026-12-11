@@ -398,6 +398,50 @@ describe('mountUi', () => {
     }
   });
 
+  it('marks single-choice buttons with a radio mark and on/off buttons with a switch mark (#4828)', () => {
+    const { root, panel } = mountFake();
+    const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+    const mark = (el: Element) => {
+      const cs = getComputedStyle(el, '::before');
+      return {
+        shown: cs.content !== 'none',
+        w: Number.parseFloat(cs.width),
+        h: Number.parseFloat(cs.height),
+        bg: cs.backgroundImage,
+      };
+    };
+    // Walk / Fly are a single-choice set: a round mark, filled only on the selected one.
+    const [walk, fly] = [...panel('mode').querySelectorAll<HTMLElement>('button[data-aw-kind]')];
+    expect(walk?.dataset.awKind).toBe('choice');
+    expect(fly?.dataset.awKind).toBe('choice');
+    const walkMark = mark(walk as HTMLElement);
+    expect(walkMark.shown).toBe(true);
+    expect(Math.abs(walkMark.w - walkMark.h)).toBeLessThan(0.5);
+    const selected = walk?.getAttribute('aria-pressed') === 'true' ? walk : fly;
+    const other = selected === walk ? fly : walk;
+    expect(mark(selected as HTMLElement).bg).toContain('radial-gradient');
+    expect(mark(other as HTMLElement).bg).toBe('none');
+
+    // A toggle gets a wide switch mark; off and on differ in where the knob sits.
+    const toggle = document.createElement('button');
+    toggle.dataset.awKind = 'toggle';
+    toggle.setAttribute('aria-pressed', 'false');
+    toggle.textContent = 'Craft';
+    host.append(toggle);
+    const off = mark(toggle);
+    expect(off.shown).toBe(true);
+    expect(off.w).toBeGreaterThan(off.h * 1.5);
+    toggle.setAttribute('aria-pressed', 'true');
+    const on = mark(toggle);
+    expect(on.bg).not.toBe(off.bg);
+
+    // A plain action button gets no mark.
+    const plain = document.createElement('button');
+    plain.textContent = 'New world';
+    host.append(plain);
+    expect(mark(plain).shown).toBe(false);
+  });
+
   it('keeps reduced-motion and forced-colors rules valid in Chromium (no mixed vendor selectors)', () => {
     const { root } = mountFake();
     const sheet = root.querySelector('style')?.sheet;

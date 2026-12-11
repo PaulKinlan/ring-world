@@ -147,8 +147,9 @@ button.aw-bare-btn:hover:not(:disabled) {
 }
 .aw-ui button.aw-bare-btn[aria-pressed="true"],
 button.aw-bare-btn[aria-pressed="true"] {
-  background: #164e63;
-  border-color: #67e8f9;
+  /* The same amber as every other selected or switched-on control (#4828). */
+  background: rgb(255 200 114 / 0.24);
+  border-color: #ffc872;
   color: #f8fafc;
 }
 .aw-ui button.aw-bare-btn:disabled,
@@ -579,6 +580,20 @@ export function attachBareRootLaunchers(
     }
   };
 
+  /**
+   * Tools are one at a time (#4828): opening Dig puts Build away and the other way round, so
+   * two aim reticles are never on screen together. Draw's kit cannot be asked whether it is
+   * open, so it is left as it is; only its pressed state moves.
+   */
+  const closeOtherDockTools = (keep: 'digging' | 'building'): void => {
+    try {
+      if (keep !== 'digging' && diggingCtrl?.panelOpen) diggingCtrl.setPanelOpen(false);
+      if (keep !== 'building' && buildingCtrl?.panelOpen) buildingCtrl.setPanelOpen(false);
+    } catch (err) {
+      safeObsError(err, { kind: 'bare-launcher.action', id: keep });
+    }
+  };
+
   const syncDockUi = (): void => {
     for (const [id, btn] of dockToolBtns) {
       const pressed =
@@ -786,6 +801,7 @@ export function attachBareRootLaunchers(
       }
       try {
         const openNext = wasLoaded ? !diggingCtrl.panelOpen : true;
+        if (openNext) closeOtherDockTools('digging');
         diggingCtrl.setPanelOpen(openNext);
         activeDockTool = openNext ? 'digging' : null;
         activeDockHint = openNext ? BARE_TOOL_HINTS.digging : '';
@@ -880,6 +896,7 @@ export function attachBareRootLaunchers(
     }
     try {
       const openNext = wasLoaded ? !buildingCtrl.panelOpen : true;
+      if (openNext) closeOtherDockTools('building');
       buildingCtrl.setPanelOpen(openNext);
       activeDockTool = openNext ? 'building' : null;
       activeDockHint = openNext ? BARE_TOOL_HINTS.building : '';
@@ -934,6 +951,7 @@ export function attachBareRootLaunchers(
             'Craft',
             {
               'data-aw-launcher': 'craft',
+              'data-aw-kind': 'toggle',
               'aria-pressed': 'false',
               'aria-expanded': 'false',
               title: 'Personal Craft — Suit, Flycycle & Ship (lazy-loaded)',
@@ -965,6 +983,7 @@ export function attachBareRootLaunchers(
             item.label,
             {
               'data-aw-craft-tier': item.tier,
+              'data-aw-kind': 'choice',
               'aria-pressed': String(item.tier === currentCraftTier),
               title: `Switch personal craft to ${item.label}`,
             },
@@ -1013,6 +1032,7 @@ export function attachBareRootLaunchers(
             'Autopilot',
             {
               'data-aw-launcher': 'flight-autopilot',
+              'data-aw-kind': 'toggle',
               'aria-pressed': 'false',
               title: 'Open Flight Autopilot controls (lazy-loaded)',
             },
@@ -1028,6 +1048,7 @@ export function attachBareRootLaunchers(
               quick.label,
               {
                 'data-aw-autopilot-mode': quick.mode,
+                'data-aw-kind': 'choice',
                 'aria-pressed': 'false',
                 title: quick.title,
               },
@@ -1066,6 +1087,9 @@ export function attachBareRootLaunchers(
           tool.label,
           {
             'data-aw-launcher': tool.id,
+            // One tool at a time (#4828): a single-choice set, and picking one puts the
+            // other away (see closeOtherDockTools).
+            'data-aw-kind': 'choice',
             'aria-pressed': 'false',
             title: tool.title,
           },
