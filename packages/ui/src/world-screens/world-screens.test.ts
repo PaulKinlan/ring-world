@@ -472,6 +472,136 @@ describe('world-screens host (`ui-world-screen-surface`, #4897)', () => {
     expect(screen.openAsPanel()).toBeNull();
   });
 
+  it('supports Chrome 150 copyElementImageToTexture & bitmap worker routes, ref-counted canvas attrs, and runtime panel fallback', () => {
+    const doc = new MockDoc();
+    const copyDictCalls: unknown[][] = [];
+    const copyBitmapCalls: unknown[][] = [];
+    const fakeDictQueue = {
+      copyElementImageToTexture: (...args: unknown[]) => {
+        copyDictCalls.push(args);
+      },
+    } as unknown as GPUQueue;
+    const fakeLegacyQueue = {
+      copyElementImageToTexture: (...args: unknown[]) => {
+        if (args.length === 2) throw new Error('dict not supported');
+        copyDictCalls.push(args);
+      },
+    } as unknown as GPUQueue;
+    const fakeBitmapQueue = {
+      copyExternalImageToTexture: (...args: unknown[]) => {
+        copyBitmapCalls.push(args);
+      },
+    } as unknown as GPUQueue;
+
+    const dummyTex = {} as GPUTexture;
+    expect(
+      uploadWorldScreenFrame(fakeDictQueue, dummyTex, {
+        screenId: 's1',
+        version: 1,
+        widthPx: 512,
+        heightPx: 384,
+        captureMs: 0.05,
+        payload: {
+          kind: 'element-image',
+          image: { mock: 1 } as unknown as Transferable,
+          apiVariant: 'chrome-150-copy',
+        },
+        transferables: [],
+      }),
+    ).toBe(true);
+    expect(
+      uploadWorldScreenFrame(fakeLegacyQueue, dummyTex, {
+        screenId: 's1',
+        version: 2,
+        widthPx: 512,
+        heightPx: 384,
+        captureMs: 0.05,
+        payload: {
+          kind: 'element-image',
+          image: { mock: 2 } as unknown as Transferable,
+          apiVariant: 'chrome-legacy-copy',
+        },
+        transferables: [],
+      }),
+    ).toBe(true);
+    expect(copyDictCalls).toHaveLength(2);
+    expect(
+      uploadWorldScreenFrame(fakeBitmapQueue, dummyTex, {
+        screenId: 's1',
+        version: 3,
+        widthPx: 512,
+        heightPx: 384,
+        captureMs: 0.05,
+        payload: {
+          kind: 'bitmap',
+          bitmap: { width: 512, height: 384 } as unknown as ImageBitmap,
+          apiVariant: '2d-draw-element-image',
+        },
+        transferables: [],
+      }),
+    ).toBe(true);
+    expect(copyBitmapCalls).toHaveLength(1);
+
+    // Two screens sharing one canvas: content="drawable" stays until last screen disposes;
+    // throwing requestPaint triggers openAsPanel() automatically.
+    let failPaint = false;
+    const updateElementGeometry = vi.fn();
+    const canvas = doc.createElement('canvas') as unknown as MockNode & {
+      content?: string;
+      requestPaint: () => void;
+      updateElementGeometry: (el: Element, opts: unknown) => void;
+    };
+    canvas.content = 'fallback';
+    canvas.requestPaint = () => {
+      if (failPaint) throw new Error('GPU context lost');
+    };
+    canvas.updateElementGeometry = updateElementGeometry;
+
+    const origGpuQueue = (globalThis as { GPUQueue?: unknown }).GPUQueue;
+    (globalThis as { GPUQueue?: unknown }).GPUQueue = {
+      prototype: { copyElementImageToTexture: vi.fn() },
+    };
+    try {
+      const a = makeButtonAndInputCard(doc);
+      const b = makeButtonAndInputCard(doc);
+      const s1 = createWorldScreen({
+        element: a.card,
+        widthPx: 512,
+        heightPx: 384,
+        canvas: canvas as unknown as HTMLCanvasElement,
+      });
+      const s2 = createWorldScreen({
+        element: b.card,
+        widthPx: 256,
+        heightPx: 192,
+        canvas: canvas as unknown as HTMLCanvasElement,
+        panelHost: doc.body as unknown as HTMLElement,
+      });
+      expect(canvas.getAttribute('content')).toBe('drawable');
+
+      s2.updateSize(400, 300);
+      expect(s2.textureSource?.widthPx).toBe(400);
+      s1.syncGeometry({ preserveHitTestOrder: true });
+      expect(updateElementGeometry).toHaveBeenCalledTimes(1);
+
+      s1.dispose();
+      expect(canvas.getAttribute('content')).toBe('drawable');
+
+      failPaint = true;
+      s2.paintNow();
+      expect(s2.route).toBe('panel-fallback');
+      expect(s2.panelOpen).toBe(true);
+      expect(canvas.hasAttribute('content')).toBe(false);
+      s2.dispose();
+    } finally {
+      if (origGpuQueue === undefined) {
+        delete (globalThis as { GPUQueue?: unknown }).GPUQueue;
+      } else {
+        (globalThis as { GPUQueue?: unknown }).GPUQueue = origGpuQueue;
+      }
+    }
+  });
+
   it('keeps fallback CSS free of !important and .aw-ui[hidden]', () => {
     expect(WORLD_SCREEN_PANEL_CSS).not.toMatch(/!\s*important/i);
     expect(WORLD_SCREEN_PANEL_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
