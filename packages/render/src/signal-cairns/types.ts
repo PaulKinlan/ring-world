@@ -131,7 +131,12 @@ export const SIGNAL_CAIRNS_UNIFORM_VEC4S =
 export const SIGNAL_CAIRNS_UNIFORM_FLOATS = SIGNAL_CAIRNS_UNIFORM_VEC4S * 4; // 528
 export const SIGNAL_CAIRNS_UNIFORM_BYTES = SIGNAL_CAIRNS_UNIFORM_FLOATS * 4; // 2,112 B
 
-export type SignalCairnKind = 'cairn' | 'beacon';
+export type SignalCairnKind = 'cairn' | 'beacon' | 'lap';
+
+/** Numeric GPU instance kind tags packed into `posKind.w` (`cairns.wgsl`). */
+export const SIGNAL_CAIRN_KIND_TRAIL = 0;
+export const SIGNAL_CAIRN_KIND_BEACON = 1;
+export const SIGNAL_CAIRN_KIND_LAP = 2;
 
 export interface SignalCairnRenderInput {
   readonly id?: string;
@@ -242,9 +247,20 @@ export function packSignalCairnsInto(
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (!item?.pos) continue;
-    if (isSignalCairnInOneillWindow(ring, item.pos)) continue;
+    const isLap = item.kind === 'lap';
+    if (!isLap && isSignalCairnInOneillWindow(ring, item.pos)) continue;
     const isBeacon = item.kind === 'beacon';
-    const maxDist = isBeacon ? SIGNAL_BEACON_MAX_DISTANCE_M : SIGNAL_CAIRN_MAX_DISTANCE_M;
+    const kindCode = isLap
+      ? SIGNAL_CAIRN_KIND_LAP
+      : isBeacon
+        ? SIGNAL_CAIRN_KIND_BEACON
+        : SIGNAL_CAIRN_KIND_TRAIL;
+    // Lap cairns stay visible around the entire ring arch (cylinders and craft-lap rings, #4981).
+    const maxDist = isLap
+      ? Math.max(SIGNAL_BEACON_MAX_DISTANCE_M, circM)
+      : isBeacon
+        ? SIGNAL_BEACON_MAX_DISTANCE_M
+        : SIGNAL_CAIRN_MAX_DISTANCE_M;
 
     const ds = safeSignalCairnDeltaS(camPos, item.pos, circM);
     const du =
@@ -252,7 +268,7 @@ export function packSignalCairnsInto(
     if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
 
     // Fast Euclidean reject before trig cylinder projection.
-    if (Math.abs(ds) > maxDist || Math.abs(du) > maxDist) continue;
+    if (!isLap && (Math.abs(ds) > maxDist || Math.abs(du) > maxDist)) continue;
     const h = Number.isFinite(item.pos.h) ? item.pos.h : 0;
     const rel = cylinderCamRelPos(ds, du, h, camH, radiusM);
     const rx = rel[0];
@@ -270,29 +286,31 @@ export function packSignalCairnsInto(
       scratch.relY[count] = ry;
       scratch.relZ[count] = rz;
       scratch.dist[count] = d;
-      scratch.kind[count] = isBeacon ? 1 : 0;
+      scratch.kind[count] = kindCode;
       scratch.charge[count] = charge;
       scratch.scale[count] = scale;
       scratch.patina[count] = patina;
       scratch.order[count] = count;
       count++;
     } else {
-      // Keep the nearest `SIGNAL_CAIRN_MAX_INSTANCES` entries when > 64 exist.
-      let farthestIdx = 0;
-      let farthestD = scratch.dist[0] ?? 0;
-      for (let k = 1; k < SIGNAL_CAIRN_MAX_INSTANCES; k++) {
+      // Keep the nearest `SIGNAL_CAIRN_MAX_INSTANCES` entries when > 64 exist, never evicting
+      // the player's active lap cairn in favour of an ordinary trail cairn or beacon (#4981).
+      let farthestIdx = -1;
+      let farthestD = -1;
+      for (let k = 0; k < SIGNAL_CAIRN_MAX_INSTANCES; k++) {
+        if (!isLap && scratch.kind[k] === SIGNAL_CAIRN_KIND_LAP) continue;
         const kd = scratch.dist[k] ?? 0;
         if (kd > farthestD) {
           farthestD = kd;
           farthestIdx = k;
         }
       }
-      if (d < farthestD) {
+      if (farthestIdx >= 0 && (isLap || d < farthestD)) {
         scratch.relX[farthestIdx] = rx;
         scratch.relY[farthestIdx] = ry;
         scratch.relZ[farthestIdx] = rz;
         scratch.dist[farthestIdx] = d;
-        scratch.kind[farthestIdx] = isBeacon ? 1 : 0;
+        scratch.kind[farthestIdx] = kindCode;
         scratch.charge[farthestIdx] = charge;
         scratch.scale[farthestIdx] = scale;
         scratch.patina[farthestIdx] = patina;

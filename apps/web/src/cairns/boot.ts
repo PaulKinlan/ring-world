@@ -218,6 +218,7 @@ export function attachSignalCairns(
   let lastBeaconTick = -100_000;
   let lastStatus: SignalCairnsStatusMessage | null = null;
   let lastRenderSyncSimS = Number.NEGATIVE_INFINITY;
+  let lapCairn: { readonly id: string; readonly pos: RingPos } | null = null;
 
   const readReducedMotion = (): boolean => {
     try {
@@ -240,7 +241,11 @@ export function attachSignalCairns(
     return cachedCtx;
   };
 
-  const resolveRenderGroundH = (spec: RingSpec, rk: string, rec: CairnRecord): number => {
+  const resolveRenderGroundH = (
+    spec: RingSpec,
+    rk: string,
+    rec: Pick<CairnRecord, 'id' | 'pos'>,
+  ): number => {
     const cacheKey = `${rk}:${rec.id}`;
     const hit = groundCache.get(cacheKey);
     if (hit !== undefined) return hit;
@@ -277,9 +282,16 @@ export function attachSignalCairns(
     lastRenderSyncSimS = lastSimTimeS;
     reducedMotion = readReducedMotion();
     const items: SignalCairnRenderInput[] = [];
+    let matchedLapCairn = false;
     for (const rec of log.valuesUnsafe()) {
+      const isLap = lapCairn !== null && rec.id === lapCairn.id;
+      if (isLap) matchedLapCairn = true;
       const patina = clamp01(computeCairnPatina(rec, lastSimTimeS));
-      const kind = rec.kind === 'beacon' ? 'beacon' : 'cairn';
+      const kind: SignalCairnRenderInput['kind'] = isLap
+        ? 'lap'
+        : rec.kind === 'beacon'
+          ? 'beacon'
+          : 'cairn';
       items.push({
         id: rec.id,
         kind,
@@ -289,9 +301,24 @@ export function attachSignalCairns(
           u: rec.pos.u,
           h: resolveRenderGroundH(activeSpec, activeRingKey, rec),
         },
-        charge: Math.max(0.25, clamp01(1 - patina * 0.75)),
-        scale: kind === 'beacon' ? 1.15 : 1.0,
+        charge: isLap ? 1 : Math.max(0.25, clamp01(1 - patina * 0.75)),
+        scale: isLap ? 1.25 : kind === 'beacon' ? 1.15 : 1.0,
         patina,
+      });
+    }
+    if (lapCairn !== null && !matchedLapCairn) {
+      items.push({
+        id: lapCairn.id,
+        kind: 'lap',
+        pos: {
+          ts0: lapCairn.pos.ts0,
+          s: lapCairn.pos.s,
+          u: lapCairn.pos.u,
+          h: resolveRenderGroundH(activeSpec, activeRingKey, lapCairn),
+        },
+        charge: 1,
+        scale: 1.25,
+        patina: 0,
       });
     }
     renderSender.send(activeRingKey, items, { active: true, reducedMotion });
@@ -515,7 +542,7 @@ export function attachSignalCairns(
       lastSimTick = Math.max(lastSimTick, Math.floor(m.timeS * TICK_HZ));
     }
     rechargeNearby(m.pos, lastSimTimeS);
-    if (renderSender && log && log.count > 0) {
+    if (renderSender && log && (log.count > 0 || lapCairn !== null)) {
       syncRender(false);
     }
   });
@@ -528,6 +555,7 @@ export function attachSignalCairns(
     }
     void store.flush();
     arrivalPreview = null;
+    lapCairn = null;
     spawnAnchor = isFinitePos(next.spawn) ? { ...next.spawn } : null;
     lastViewPos = isFinitePos(next.spawn) ? next.spawn : null;
     if (Number.isFinite(next.look?.[0]) && Number.isFinite(next.look?.[1])) {
@@ -660,6 +688,42 @@ export function attachSignalCairns(
           pos,
           label,
         });
+        return;
+      }
+      case 'setLapCairn': {
+        const rawId = Object.hasOwn(d, 'id') ? d.id : undefined;
+        const id = typeof rawId === 'string' ? rawId.trim().slice(0, 64) : '';
+        if (id.length === 0) return;
+        const rawPos = Object.hasOwn(d, 'pos') ? d.pos : undefined;
+        if (!rawPos || typeof rawPos !== 'object' || Array.isArray(rawPos)) return;
+        const pr = rawPos as Record<string, unknown>;
+        const pos: RingPos = {
+          ts0: Object.hasOwn(pr, 'ts0') ? (pr.ts0 as number) : Number.NaN,
+          s: Object.hasOwn(pr, 's') ? (pr.s as number) : Number.NaN,
+          u: Object.hasOwn(pr, 'u') ? (pr.u as number) : Number.NaN,
+          h: Object.hasOwn(pr, 'h') ? (pr.h as number) : Number.NaN,
+        };
+        if (!isFinitePos(pos)) return;
+        if (
+          lapCairn !== null &&
+          lapCairn.id === id &&
+          lapCairn.pos.ts0 === pos.ts0 &&
+          lapCairn.pos.s === pos.s &&
+          lapCairn.pos.u === pos.u &&
+          lapCairn.pos.h === pos.h
+        ) {
+          return;
+        }
+        groundCache.delete(`${activeRingKey}:${id}`);
+        lapCairn = { id, pos };
+        syncRender(true);
+        return;
+      }
+      case 'clearLapCairn': {
+        if (lapCairn === null) return;
+        groundCache.delete(`${activeRingKey}:${lapCairn.id}`);
+        lapCairn = null;
+        syncRender(true);
         return;
       }
       case 'copyPermalink': {
@@ -796,6 +860,7 @@ export function attachSignalCairns(
       safeCall(() => doc?.removeEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady));
       safeCall(() => doc?.removeEventListener(A11Y_SETTINGS_EVENT, onA11ySettings));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown));
+      lapCairn = null;
       groundCache.clear();
       if (renderSender) {
         safeCall(() => renderSender.clear(activeRingKey || undefined));
