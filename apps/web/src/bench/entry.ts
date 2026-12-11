@@ -15,7 +15,7 @@ import {
   SHOT_SETTLE_BASE_MS,
   SHOT_SETTLE_FULL_MS,
 } from './settle.ts';
-import { applyBenchShotCleanView } from './shot-clean-view.ts';
+import { applyBenchDefaultOptOuts, applyBenchShotCleanView } from './shot-clean-view.ts';
 import type { BenchAdapterInfo } from './types.ts';
 
 const benchWorkers: WorkerFactory = (kind, index) => {
@@ -62,17 +62,6 @@ function targetLocation(search: string): { pathname: string; search: string; has
   return { pathname: u.pathname, search: u.search, hash: u.hash };
 }
 
-function withFlag(
-  l: { pathname: string; search: string; hash: string },
-  flag: string,
-): { pathname: string; search: string; hash: string } {
-  const q = new URLSearchParams(l.search);
-  const flags = (q.get('flags') ?? '').split(',').filter(Boolean);
-  if (!flags.includes(flag)) flags.push(flag);
-  q.set('flags', flags.join(','));
-  return { ...l, search: `?${q.toString()}` };
-}
-
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const message = document.getElementById('boot-message') as HTMLElement;
 const runnerSearch = location.search;
@@ -84,9 +73,12 @@ const noopHistory: Pick<History, 'replaceState' | 'state'> = {
 
 // The game page itself (skeleton/wire.ts): the same default features and page overlay,
 // so benchmarks measure the M1 page as players get it; `?flags=no-<flag>` still turns one
-// off. Screenshots (`benchShot`) leave out the overlay and the skeleton's hint and status
-// line, so the reference views are clear (#275).
+// off. Scripted `?bench=` runs and `?benchShot=1` captures opt out of async arrival
+// teleport/re-aim (`app-sector-link-landing`, `first-light`, default-on since #4969) unless
+// explicitly requested, so `followPath` and fixed views stay deterministic. Screenshots
+// (`benchShot`) also leave out the onboarding overlay and skeleton hint/status line (#275).
 const params = new URLSearchParams(runnerSearch);
+const isBench = params.has('bench');
 const shotOnly = params.get('benchShot') === '1';
 const shotQuality = shotOnly ? ((params.get('quality') as Quality | null) ?? 'high') : undefined;
 // Reference views show the world only (#4739): Clean View (`aw-clean`) hides every HUD pill and
@@ -95,7 +87,7 @@ if (shotOnly) applyBenchShotCleanView(document);
 const app = startSkeleton({
   canvas,
   message,
-  location: shotOnly ? withFlag(loc, 'no-ui-onboarding-and-privacy') : loc,
+  location: applyBenchDefaultOptOuts(loc, { bench: isBench, shotOnly }),
   hud: !shotOnly,
   ...(shotQuality ? { quality: shotQuality } : {}),
   history: noopHistory,
@@ -105,7 +97,7 @@ const app = startSkeleton({
   reload: null,
 }).app;
 
-if (params.has('bench')) {
+if (isBench) {
   attachBench(app, runnerSearch);
 } else if (shotOnly) {
   const quality = shotQuality ?? 'high';

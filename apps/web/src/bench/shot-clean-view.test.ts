@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { applyBenchShotCleanView, BENCH_SHOT_CLEAN_CLASS } from './shot-clean-view.ts';
+import {
+  applyBenchDefaultOptOuts,
+  applyBenchShotCleanView,
+  BENCH_DEFAULT_OPT_OUT_FLAGS,
+  BENCH_SHOT_CLEAN_CLASS,
+} from './shot-clean-view.ts';
 
 function makeClassList() {
   const set = new Set<string>();
@@ -44,5 +49,48 @@ describe('bench shot Clean View (#4739)', () => {
     const body = makeClassList();
     expect(applyBenchShotCleanView({ documentElement: { classList: throwing }, body })).toBe(true);
     expect(body.set.has('aw-clean')).toBe(true);
+  });
+});
+
+describe('applyBenchDefaultOptOuts (#4969)', () => {
+  const baseLoc = { pathname: '/r/great', search: '?t=0.5&q=high', hash: '' };
+
+  it('opts out of async arrival flags in ?bench= runs without touching non-flag params', () => {
+    expect(BENCH_DEFAULT_OPT_OUT_FLAGS).toEqual(['app-sector-link-landing', 'first-light']);
+    const out = applyBenchDefaultOptOuts(baseLoc, { bench: true });
+    expect(out.pathname).toBe('/r/great');
+    expect(out.hash).toBe('');
+    const q = new URLSearchParams(out.search);
+    expect(q.get('t')).toBe('0.5');
+    expect(q.get('q')).toBe('high');
+    expect(q.get('flags')?.split(',')).toEqual(['no-app-sector-link-landing', 'no-first-light']);
+  });
+
+  it('opts out of arrival flags and onboarding overlay in ?benchShot=1 captures', () => {
+    const out = applyBenchDefaultOptOuts(baseLoc, { shotOnly: true });
+    const q = new URLSearchParams(out.search);
+    expect(q.get('flags')?.split(',')).toEqual([
+      'no-app-sector-link-landing',
+      'no-first-light',
+      'no-ui-onboarding-and-privacy',
+    ]);
+  });
+
+  it('preserves explicit caller opt-ins and existing opt-outs without duplicating', () => {
+    const loc = {
+      pathname: '/r/great',
+      search: '?flags=app-sector-link-landing,-first-light,no-ui-onboarding-and-privacy',
+      hash: '',
+    };
+    const out = applyBenchDefaultOptOuts(loc, { bench: true, shotOnly: true });
+    expect(out).toBe(loc);
+
+    const once = applyBenchDefaultOptOuts(baseLoc, { bench: true });
+    const twice = applyBenchDefaultOptOuts(once, { bench: true });
+    expect(twice).toBe(once);
+  });
+
+  it('returns the original location when neither bench nor shotOnly is active', () => {
+    expect(applyBenchDefaultOptOuts(baseLoc, {})).toBe(baseLoc);
   });
 });
