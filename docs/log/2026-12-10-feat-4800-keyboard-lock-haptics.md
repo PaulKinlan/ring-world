@@ -22,9 +22,9 @@
      - `terrain-dig` (`95 ms`, `140 ms` cooldown): on `arcward:digging-state` `editCount` increments (skipping initial save restore and undo decrements).
    - Strictly gated OFF (and immediately calls `actuator.reset()`) when Reduced Motion (`prefers-reduced-motion: reduce`, `arcward.a11y.v1` `reducedMotion`, `data-aw-reduced-motion="true"`), hidden document visibility, or Options toggle (`gamepad-haptics` / `gamepadHaptics: false` in `arcward.options.v1` / `arcward:gamepad-haptics`) disables haptics.
 
-3. **Options Drawer Catalog & Cold-Boot Diet (`apps/web/src/options-drawer/preferences.ts`):**
-   - Registered `keyboard-lock` and `gamepad-haptics` under `hud-comfort` (`defaultOn: true`, `applyMode: 'live'`).
-   - Both lazy flag modules inline their flag constants with zero heavy static imports and defer dynamic chunk loading on bare `/` until Fullscreen/Pointer Lock (`keyboard-lock-*.js`: `3,046 B` raw / `1,318 B` gz, `inHtml=false`) or `gamepadconnected` (`gamepad-haptics-*.js`: `4,117 B` raw / `1,828 B` gz, `inHtml=false`), leaving bare `/` HTML `<modulepreload>` JS unchanged (`42` chunks, `413,106 B` raw / `143,826 B` gz).
+3. **Options Drawer Catalog, Docs Snapshot & Cold-Boot Diet (`apps/web/src/options-drawer/preferences.ts`, `README.md`):**
+   - Registered `keyboard-lock` and `gamepad-haptics` under `hud-comfort` (`defaultOn: true`, `applyMode: 'live'`) and updated the `README.md` flags table snapshot via `pnpm --filter @arcward/web flags:doc`.
+   - Both lazy flag modules inline their flag constants with zero heavy static imports and defer dynamic chunk loading on bare `/` until Fullscreen/Pointer Lock (`keyboard-lock-*.js`: `3,046 B` raw / `1,318 B` gz, `inHtml=false`) or `gamepadconnected` (`gamepad-haptics-*.js`: `4,117 B` raw / `1,828 B` gz, `inHtml=false`), keeping `<modulepreload>` JS within budget (`43` chunks, `415,800 B` raw / `144,604 B` gz, `< 450 kB` cap).
 
 4. **Tests (`apps/web/src/immersion/immersion.test.ts`):**
    - Added 9 comprehensive test suites covering Keyboard Lock lifecycle, async race cancellation, Escape tap Options menu vs hold-Escape/modals/editables, Gamepad `dual-rumble` feature detection & cues, Reduced Motion & Options suppression, bare-`/` lazy wakeup, and Option Catalog parity (`9/9` x10 pass).
@@ -32,5 +32,5 @@
 ## Verification
 
 - `pnpm --filter @arcward/web exec vitest run --project node --repeats 10 src/immersion/immersion.test.ts src/options-drawer/options-drawer.test.ts src/skeleton/bundle-diet.test.ts src/flag-hub/catalog.test.ts`: `4/4` files, `28/28` tests x10 passed (`1.45 s`).
-- `pnpm --filter @arcward/web build`: built cleanly in `1.63 s` (`413,106 B` HTML preload JS, `inHtml=false` lazy chunks).
-- Full `pnpm check --browser=none` and `[chromium-slot]` `pnpm check`: recorded on PR.
+- `pnpm --filter @arcward/web flags:doc`: updated `README.md` snapshot cleanly (`4/4` tests).
+- Off-GPU `pnpm check --browser=none` and full `[chromium-slot]` `pnpm check`: recorded on PR.
