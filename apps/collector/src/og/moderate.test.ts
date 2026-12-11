@@ -1,12 +1,21 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomRingName } from '@arcward/address';
+import { runInNewContext } from 'node:vm';
+import {
+  dateOfDay,
+  dayNumber,
+  formatAddress,
+  randomRingName,
+  ringOfTheDay,
+} from '@arcward/address';
 import { describe, expect, it } from 'vitest';
 import { escapeHtml, injectOgMeta } from './html.ts';
 import {
+  buildDayOgMeta,
   buildHomeOgMeta,
   buildOgMeta,
+  isDayPath,
   isVerifiedPreviewRingName,
   normalizePreviewRingClass,
 } from './moderate.ts';
@@ -262,5 +271,119 @@ describe('OG ring name moderation & metadata (#175)', () => {
       expect(dv.getUint32(16, false), name).toBe(size);
       expect(dv.getUint32(20, false), name).toBe(size);
     }
+  });
+
+  it('resolves /day/<date> & /day/today OG metadata, clamps future dates, and injects flag-free preboot script (#4979)', async () => {
+    expect(isDayPath('/day')).toBe(true);
+    expect(isDayPath('/day/')).toBe(true);
+    expect(isDayPath('/day/today')).toBe(true);
+    expect(isDayPath('/day/2026-12-11')).toBe(true);
+    expect(isDayPath('/day/2026-12-11/')).toBe(true);
+    expect(isDayPath('/day/2026-12-11/extra')).toBe(false);
+    expect(isDayPath('/days')).toBe(false);
+    expect(isDayPath('/r/amber-hollow')).toBe(false);
+
+    const beforeMidnight = Date.UTC(2026, 11, 11, 23, 59, 59);
+    const afterMidnight = Date.UTC(2026, 11, 12, 0, 0, 0);
+
+    // Explicit fixed past/present date is deterministic and does not depend on "today".
+    const pinnedDaily = ringOfTheDay('2026-12-11');
+    const explicit = buildDayOgMeta(new URL('https://arcward.app/day/2026-12-11'), beforeMidnight);
+    expect(explicit.date).toBe('2026-12-11');
+    expect(explicit.dependsOnToday).toBe(false);
+    expect(explicit.targetPathAndSearch).toBe(formatAddress(pinnedDaily.address));
+    expect(explicit.meta.title).toContain(pinnedDaily.ring);
+    expect(explicit.meta.title).toContain('Ring of 2026-12-11');
+    expect(explicit.meta.description).toContain('Ring of the day (2026-12-11)');
+    expect(explicit.meta.canonicalUrl).toBe('https://arcward.app/day/2026-12-11');
+
+    // /day/today turns cleanly at 00:00 UTC and flags dependsOnToday=true for no-store caching.
+    const todayBefore = buildDayOgMeta(new URL('https://arcward.app/day/today'), beforeMidnight);
+    const todayAfter = buildDayOgMeta(new URL('https://arcward.app/day/today'), afterMidnight);
+    expect(todayBefore.date).toBe('2026-12-11');
+    expect(todayBefore.dependsOnToday).toBe(true);
+    expect(todayAfter.date).toBe('2026-12-12');
+    expect(todayAfter.dependsOnToday).toBe(true);
+    expect(todayAfter.targetPathAndSearch).not.toBe(todayBefore.targetPathAndSearch);
+
+    // Future and invalid dates clamp strictly to UTC today and never leak tomorrow's ring or XSS.
+    for (const badHref of [
+      'https://arcward.app/day/2099-01-01',
+      'https://arcward.app/day/2026-12-12',
+      'https://arcward.app/day/2026-02-30',
+      'https://arcward.app/day/%22%3Cscript%3Ealert(1)%3C%2Fscript%3E',
+    ]) {
+      const clamped = buildDayOgMeta(new URL(badHref), beforeMidnight);
+      expect(clamped.date, badHref).toBe('2026-12-11');
+      expect(clamped.dependsOnToday, badHref).toBe(true);
+      expect(clamped.targetPathAndSearch, badHref).toBe(explicit.targetPathAndSearch);
+      expect(clamped.meta.title, badHref).toBe(explicit.meta.title);
+      expect(clamped.meta.title.toLowerCase(), badHref).not.toContain('script');
+      expect(clamped.meta.canonicalUrl, badHref).toBe('https://arcward.app/day/2026-12-11');
+    }
+
+    // Visual ?t= dusk override carries to OG image variant without allowing ?class=great spoofing.
+    const duskDay = buildDayOgMeta(
+      new URL('https://arcward.app/day/2026-12-11?t=0.85&class=great'),
+      beforeMidnight,
+    );
+    expect(duskDay.meta.imagePath).toBe('/og/world-dusk.jpg');
+    expect(duskDay.targetPathAndSearch).toBe(explicit.targetPathAndSearch);
+
+    // Cylinder day in the 10-day deck resolves to world-island-three.jpg.
+    let cylinderDate = '';
+    const startDay = dayNumber('2026-12-11') as number;
+    for (let offset = 0; offset < 10; offset += 1) {
+      const candidate = dateOfDay(startDay + offset);
+      if (ringOfTheDay(candidate).kind === 'cylinder') {
+        cylinderDate = candidate;
+        break;
+      }
+    }
+    expect(cylinderDate).toBeTruthy();
+    const cylDay = buildDayOgMeta(
+      new URL(`https://arcward.app/day/${cylinderDate}`),
+      afterMidnight + 20 * 86_400_000,
+    );
+    expect(cylDay.meta.imagePath).toBe('/og/world-island-three.jpg');
+
+    // Synchronous preboot script rewrites location cleanly without ?flags=ring-of-the-day,
+    // yields when ?flags=ring-of-the-day is present, and still runs for ?flags=no-ring-of-the-day.
+    const rawHtml =
+      '<!doctype html><html><head><title>Arcward</title></head><body><script type="module" src="/src/main.ts"></script></body></html>';
+    const injected = await injectOgMeta(
+      new Response(rawHtml, { status: 200, headers: { 'content-type': 'text/html' } }),
+      explicit.meta,
+      { targetPathAndSearch: explicit.targetPathAndSearch, date: explicit.date },
+    );
+    const out = await injected.text();
+    const scriptMatch = out.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch?.[1]).toBeTruthy();
+
+    const runPreboot = (search: string, hash = '') => {
+      let replacedUrl: string | null = null;
+      runInNewContext(scriptMatch?.[1] ?? '', {
+        URL,
+        URLSearchParams,
+        location: { origin: 'https://arcward.app', pathname: '/day/2026-12-11', search, hash },
+        history: {
+          state: null,
+          replaceState: (_state: unknown, _title: string, nextUrl: string) => {
+            replacedUrl = nextUrl;
+          },
+        },
+      });
+      return replacedUrl;
+    };
+
+    expect(runPreboot('')).toBe(`${explicit.targetPathAndSearch}#day=2026-12-11`);
+    expect(runPreboot('?flags=postcard,telemetry', '#spot=1')).toBe(
+      `${explicit.targetPathAndSearch}&flags=postcard,telemetry#spot=1&day=2026-12-11`,
+    );
+    expect(runPreboot('?flags=no-ring-of-the-day')).toBe(
+      `${explicit.targetPathAndSearch}&flags=no-ring-of-the-day#day=2026-12-11`,
+    );
+    expect(runPreboot('?flags=ring-of-the-day')).toBeNull();
+    expect(runPreboot('?flags=postcard,ring-of-the-day')).toBeNull();
   });
 });

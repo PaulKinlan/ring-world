@@ -1,4 +1,5 @@
 // End-to-end: the real Worker in the local Workers runtime with a local D1 database.
+import { dayOf, formatAddress, ringOfTheDay } from '@arcward/address';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   batch,
@@ -572,6 +573,47 @@ describe('Open Graph postcard routes (#175)', () => {
     expect(post.status).toBe(405);
     expect(post.headers.get('allow')).toBe('GET, HEAD');
     await post.arrayBuffer();
+  });
+
+  it('serves /day/<date> and /day/today with OG cards, no-store past 00:00 UTC, future clamping, and flag-free preboot (#4979)', async () => {
+    const pinnedDaily = ringOfTheDay('2026-12-11');
+    const fixedRes = await w.fetch('/day/2026-12-11');
+    expect(fixedRes.status).toBe(200);
+    expect(fixedRes.headers.get('cache-control')).toBe('no-cache');
+    for (const h of REQUIRED) expect(fixedRes.headers.get(h), h).toBeTruthy();
+    const fixedHtml = await fixedRes.text();
+    expect(fixedHtml).toContain(pinnedDaily.ring);
+    expect(fixedHtml).toContain('Ring of 2026-12-11');
+    expect(fixedHtml).toContain('property="og:image"');
+    expect(fixedHtml).toContain('name="twitter:card" content="summary_large_image"');
+    expect(fixedHtml).toContain('history.replaceState');
+    expect(fixedHtml).toContain(formatAddress(pinnedDaily.address));
+
+    const today = dayOf(Date.now());
+    const todayDaily = ringOfTheDay(today);
+    for (const dynamicPath of ['/day/today', '/day', '/day/2099-12-31', '/day/not-a-date']) {
+      const res = await w.fetch(dynamicPath);
+      expect(res.status, dynamicPath).toBe(200);
+      expect(res.headers.get('cache-control'), dynamicPath).toBe('no-store');
+      const html = await res.text();
+      expect(html, dynamicPath).toContain(todayDaily.ring);
+      expect(html, dynamicPath).toContain(`Ring of ${today}`);
+      expect(html, dynamicPath).toContain('property="og:image"');
+      expect(html, dynamicPath).toContain(formatAddress(todayDaily.address));
+      expect(html, dynamicPath).not.toContain('2099-12-31');
+    }
+
+    const headToday = await w.fetch('/day/today', { method: 'HEAD' });
+    expect(headToday.status).toBe(200);
+    expect(headToday.headers.get('cache-control')).toBe('no-store');
+    expect(headToday.headers.get('content-type')).toContain('text/html');
+    expect(headToday.headers.get('etag')).toBeNull();
+    expect((await headToday.arrayBuffer()).byteLength).toBe(0);
+
+    const postDay = await w.fetch('/day/today', { method: 'POST' });
+    expect(postDay.status).toBe(405);
+    expect(postDay.headers.get('allow')).toBe('GET, HEAD');
+    await postDay.arrayBuffer();
   });
 });
 
