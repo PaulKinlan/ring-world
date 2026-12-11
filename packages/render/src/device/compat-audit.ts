@@ -156,7 +156,10 @@ export function auditGpu(
     if (assumeFlatFixed) {
       const create = device.createShaderModule.bind(device);
       device.createShaderModule = (d: GPUShaderModuleDescriptor) =>
-        create({ ...d, code: d.code.replace(/@interpolate\(\s*flat\s*\)/g, '@interpolate(flat, either)') });
+        create({
+          ...d,
+          code: d.code.replace(/@interpolate\(\s*flat\s*\)/g, '@interpolate(flat, either)'),
+        });
     }
     const pop = device.popErrorScope.bind(device);
     device.popErrorScope = () =>
@@ -177,7 +180,9 @@ export function auditGpu(
       adapter.requestDevice = async (descriptor?: GPUDeviceDescriptor) => {
         let wanted = descriptor;
         if (limits === 'adapter') {
-          const requiredLimits: Record<string, number> = { ...descriptor?.requiredLimits };
+          const requiredLimits: Record<string, number | undefined> = {
+            ...descriptor?.requiredLimits,
+          };
           for (const k of AUDIT_LIMITS) {
             const v = (adapter.limits as unknown as Record<string, unknown>)[k];
             if (typeof v === 'number') requiredLimits[k] = v;

@@ -62,7 +62,10 @@ describe('auditCompatibility', () => {
 
     const byId = new Map(r.passes.map((p) => [p.id, p]));
     expect(byId.get('clean')).toMatchObject({ status: 'ok', errors: [], thrown: [] });
-    expect(byId.get('throws')).toMatchObject({ status: 'init-failed', thrown: ['init: no thanks'] });
+    expect(byId.get('throws')).toMatchObject({
+      status: 'init-failed',
+      thrown: ['init: no thanks'],
+    });
     const canary = byId.get('vertex-storage');
     expect(canary?.name).toBe('vertex-storage');
     expect(canary?.errors.length).toBe(1);
@@ -72,7 +75,11 @@ describe('auditCompatibility', () => {
 
   it('the same passes on a full WebGPU device are clean (the control run)', async (t) => {
     if (!(await hasCompatAdapter())) return t.skip();
-    const r = await auditCompatibility({ ...base, mode: 'core', only: ['clean', 'vertex-storage'] });
+    const r = await auditCompatibility({
+      ...base,
+      mode: 'core',
+      only: ['clean', 'vertex-storage'],
+    });
     expect(r.enforced).toBe(false);
     expect(r.passes.map((p) => [p.id, p.errors.length])).toEqual([
       ['clean', 0],
