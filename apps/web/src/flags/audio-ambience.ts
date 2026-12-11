@@ -4,7 +4,7 @@
 // and leaves default page audio unchanged when the flag is absent.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
+import { createAudioGestureUnlock, getAudioContextCtor } from '../audio/gesture-unlock.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export { computeSlabThicknessM } from '../audio/slab.ts';
@@ -33,10 +33,7 @@ const flag: FeatureFlag = {
   turnsOn:
     'procedural AudioWorklet wind, thin-air attenuation, submersion muffling, and shoreline water ambience',
   apply(app: App) {
-    if (
-      typeof window === 'undefined' ||
-      typeof (globalThis as { AudioContext?: unknown }).AudioContext !== 'function'
-    ) {
+    if (typeof window === 'undefined' || typeof getAudioContextCtor() !== 'function') {
       return undefined;
     }
 

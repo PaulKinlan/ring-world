@@ -16,6 +16,7 @@ import {
   AUDIO_CAPTIONS_CUE_EVENT,
   subscribeAudioA11yPreferences,
 } from '../audio/a11y-bridge.ts';
+import { unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import {
   AUDIO_COMPASS_CUE_CATEGORIES,
   type AudioCompassCueCategory,
@@ -956,12 +957,12 @@ export function attachAudioCompass(
     renderUi();
   }
 
-  const onGestureUnlock = (): void => {
-    if (stopped) return;
-    synth.unlock();
-    safeCall(() => win?.removeEventListener?.('pointerdown', onGestureUnlock));
-  };
-  win?.addEventListener?.('pointerdown', onGestureUnlock, { passive: true });
+  const gestureUnlock = unlockAudioContextOnGesture(
+    () => {
+      if (!stopped) synth.unlock();
+    },
+    { target: win },
+  );
 
   const onEscapeCapture = (ev: Event): void => {
     if (stopped || !drawerOpen) return;
@@ -1199,7 +1200,7 @@ export function attachAudioCompass(
       safeCall(offView);
       safeCall(offRing);
       safeCall(() => a11ySub.stop());
-      safeCall(() => win?.removeEventListener?.('pointerdown', onGestureUnlock));
+      gestureUnlock.dispose();
       safeCall(() => win?.removeEventListener?.('keydown', onEscapeCapture, true));
       safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
       detachSignalListeners(win);

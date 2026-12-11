@@ -1,7 +1,8 @@
 // ?flags=shared-edits (Multiplayer Phase-3 Shared World Digging & Building Bridge):
 // Lazy-loaded optimistic local delta overlay + server ack/rollback + WCAG 2.2 AA HUD pill
 // (`Alt+Shift+X`), enforcing strict zero-network silence on `/r/` untouched worlds.
-// Zero eager `@arcward/{audio,light,worldgen,ui,sim,render,terrain}` imports on bare `/`.
+// #4765: Explicit `?flags=shared-edits` loads eagerly; bare `/` (/r/) mounts a lightweight pill
+// stub until clicked, Alt+Shift+X pressed, an edit op fires, or `/w/<ring>` opens.
 import { obs } from '@arcward/obs';
 import type { SharedEditsController } from '../shared-edits/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -18,18 +19,34 @@ const flag: FeatureFlag = {
   apply(app) {
     let stopped = false;
     let ctrl: SharedEditsController | null = null;
+    let stopStub: (() => void) | undefined;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(SHARED_EDITS_FLAG);
 
-    void import('../shared-edits/boot.ts')
-      .then(({ attachSharedEdits }) => {
-        if (stopped) return;
-        ctrl = attachSharedEdits(app);
-      })
-      .catch((err: unknown) => {
-        if (!stopped) obs.error(err, { source: 'shared-edits-flag' });
-      });
+    if (explicit) {
+      void import('../shared-edits/boot.ts')
+        .then(({ attachSharedEdits }) => {
+          if (stopped) return;
+          ctrl = attachSharedEdits(app);
+        })
+        .catch((err: unknown) => {
+          if (!stopped) obs.error(err, { source: 'shared-edits-flag' });
+        });
+    } else {
+      void import('../shared-edits/stub.ts')
+        .then(({ attachSharedEditsStub }) => {
+          if (stopped) return;
+          stopStub = attachSharedEditsStub(app);
+        })
+        .catch((err: unknown) => {
+          if (!stopped) obs.error(err, { source: 'shared-edits-flag' });
+        });
+    }
 
     return () => {
       stopped = true;
+      stopStub?.();
+      stopStub = undefined;
       ctrl?.stop();
       ctrl = null;
     };
