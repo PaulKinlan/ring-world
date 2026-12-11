@@ -134,6 +134,76 @@ export function filterWorldRecords<R extends WorldRowFilterable, A extends Agent
   };
 }
 
+const CRASH_TAG_KEY_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
+const FORBIDDEN_CRASH_TAG_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+const MAX_CRASH_TAG_VALUE_CHARS = 128;
+
+export interface CrashTagRow {
+  readonly key: string;
+  readonly value: string;
+  readonly count: number;
+  readonly tagFilter: string;
+}
+
+/** Validates a `window.crashReport` tag key against collector query constraints. */
+export function isValidCrashTagKey(key: string): boolean {
+  return (
+    typeof key === 'string' && !FORBIDDEN_CRASH_TAG_KEYS.has(key) && CRASH_TAG_KEY_RE.test(key)
+  );
+}
+
+/**
+ * Builds a safe `/admin#reports?tag=...` hash URL for filtering browser reports by
+ * `window.crashReport` tag key or `key:value` pair. Returns `null` for invalid inputs.
+ */
+export function buildCrashTagFilterHref(
+  key: string,
+  value?: string,
+  opts: { readonly db?: string; readonly since?: string } = {},
+): string | null {
+  const cleanKey = typeof key === 'string' ? key.trim() : '';
+  if (!isValidCrashTagKey(cleanKey)) return null;
+  let tagParam = cleanKey;
+  if (value !== undefined) {
+    const strVal = String(value);
+    if (strVal.length > MAX_CRASH_TAG_VALUE_CHARS) return null;
+    tagParam = `${cleanKey}:${strVal}`;
+  }
+  const params = new URLSearchParams();
+  if (opts.db === 'prod' || opts.db === 'preview') params.set('db', opts.db);
+  if (typeof opts.since === 'string' && opts.since.trim()) params.set('since', opts.since.trim());
+  params.set('tag', tagParam);
+  return `#reports?${params.toString()}`;
+}
+
+/** Flattens and validates `summary.crashTags` buckets into count-sorted rows for rendering. */
+export function buildCrashTagRows(
+  crashTags: Record<string, Record<string, number>> | null | undefined,
+): CrashTagRow[] {
+  if (!crashTags || typeof crashTags !== 'object' || Array.isArray(crashTags)) return [];
+  const rows: CrashTagRow[] = [];
+  for (const key of Object.keys(crashTags)) {
+    if (!Object.hasOwn(crashTags, key) || !isValidCrashTagKey(key)) continue;
+    const bucket = crashTags[key];
+    if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+    for (const value of Object.keys(bucket)) {
+      if (!Object.hasOwn(bucket, value) || value.length > MAX_CRASH_TAG_VALUE_CHARS) continue;
+      const count = bucket[value];
+      if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) continue;
+      rows.push({
+        key,
+        value,
+        count,
+        tagFilter: `${key}:${value}`,
+      });
+    }
+  }
+  rows.sort(
+    (a, b) => b.count - a.count || a.key.localeCompare(b.key) || a.value.localeCompare(b.value),
+  );
+  return rows;
+}
+
 export function adminPage(who: string, env: string): string {
   return `<!doctype html>
 <html lang="en">
@@ -196,12 +266,18 @@ export function adminPage(who: string, env: string): string {
     border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-top: 8px; }
   .cli-bar code { font: 12px/1.4 ui-monospace, monospace; background: var(--bg); border: 1px solid var(--line);
     border-radius: 5px; padding: 3px 7px; word-break: break-all; }
+  .tag-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .tag-chip { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--fg); text-decoration: none; white-space: nowrap; }
+  .tag-chip:hover { border-color: var(--accent); color: var(--accent); }
+  .filter-banner { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--card);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }
   button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (forced-colors: active) {
-    body, header, .tile, .card-form, .cli-bar, .cli-bar code, .role-badge, .habitat-badge {
+    body, header, .tile, .card-form, .cli-bar, .cli-bar code, .role-badge, .habitat-badge, .tag-chip, .filter-banner {
       background: Canvas; color: CanvasText; border-color: CanvasText;
     }
-    a, a:hover, a:focus-visible { color: LinkText; }
+    a, a:hover, a:focus-visible, .tag-chip, .tag-chip:hover, .tag-chip:focus-visible { color: LinkText; }
     button, button:hover, button:focus-visible,
     nav a, nav a:hover, nav a:focus-visible,
     .card-form button.danger, .card-form button.danger:hover, .card-form button.danger:focus-visible {
@@ -361,21 +437,142 @@ async function paged(path, params, cols, rowClass) {
   return wrap;
 }
 
+const CRASH_TAG_KEY_RE = new RegExp(${JSON.stringify(CRASH_TAG_KEY_RE.source)});
+const FORBIDDEN_CRASH_TAG_KEYS = new Set(${JSON.stringify([...FORBIDDEN_CRASH_TAG_KEYS])});
+const MAX_CRASH_TAG_VALUE_LEN = ${MAX_CRASH_TAG_VALUE_CHARS};
+function validCrashTagKey(k) { return typeof k === 'string' && !FORBIDDEN_CRASH_TAG_KEYS.has(k) && CRASH_TAG_KEY_RE.test(k); }
+function reportsTagHref(tagQuery) {
+  const p = new URLSearchParams({ db: $('db').value, since: $('since').value, tag: tagQuery });
+  for (const [k, v] of [...p]) if (!v) p.delete(k);
+  return '#reports?' + p;
+}
+function crashTagLink(label, tagQuery) {
+  return el('a', {
+    href: reportsTagHref(tagQuery),
+    class: 'tag-chip',
+    'data-tag-filter': tagQuery,
+    onclick: (ev) => { ev.preventDefault(); go('reports', { tag: tagQuery }); },
+  }, label);
+}
+function collectCrashTagRows(crashTags) {
+  if (!crashTags || typeof crashTags !== 'object' || Array.isArray(crashTags)) return [];
+  const rows = [];
+  for (const key of Object.keys(crashTags)) {
+    if (!Object.hasOwn(crashTags, key) || !validCrashTagKey(key)) continue;
+    const bucket = crashTags[key];
+    if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+    for (const value of Object.keys(bucket)) {
+      if (!Object.hasOwn(bucket, value) || value.length > MAX_CRASH_TAG_VALUE_LEN) continue;
+      const count = bucket[value];
+      if (typeof count === 'number' && Number.isFinite(count) && count > 0) {
+        rows.push({ key, value, count, tagFilter: key + ':' + value });
+      }
+    }
+  }
+  rows.sort((a, b) => b.count - a.count || a.key.localeCompare(b.key) || a.value.localeCompare(b.value));
+  return rows;
+}
+function crashTagPills(tags) {
+  if (!tags || typeof tags !== 'object' || Array.isArray(tags)) return '';
+  const chips = [];
+  for (const k of Object.keys(tags)) {
+    if (!Object.hasOwn(tags, k) || !validCrashTagKey(k)) continue;
+    const val = String(tags[k]);
+    if (val.length > MAX_CRASH_TAG_VALUE_LEN) continue;
+    chips.push(crashTagLink(k + '=' + val, k + ':' + val));
+  }
+  return chips.length ? el('div', { class: 'tag-chips' }, chips) : '';
+}
+function formatLoafStyleCell(r) {
+  const hasStyle = typeof r.styleDuration === 'number' || typeof r.forcedStyleDuration === 'number';
+  if (!hasStyle) return '—';
+  const parts = [];
+  if (typeof r.styleDuration === 'number') parts.push('style ' + fmtNum(r.styleDuration) + ' ms');
+  if (typeof r.forcedStyleDuration === 'number') parts.push('forced ' + fmtNum(r.forcedStyleDuration) + ' ms');
+  return parts.join(' / ');
+}
+function formatLoafScriptCell(r) {
+  const lines = [];
+  if (r.scriptSource || r.invoker) {
+    lines.push((r.scriptSource || '(inline)') + (r.invoker ? ' [' + r.invoker + ']' : ''));
+  }
+  if (Array.isArray(r.scripts)) {
+    for (const s of r.scripts) {
+      const label = (s.src || '(inline)') + (s.invoker ? ' [' + s.invoker + ']' : '') + ' ' + fmtNum(s.ms) + ' ms';
+      if (!lines.includes(label)) lines.push(label);
+    }
+  }
+  return lines.join('\\n');
+}
+
 const views = {
   async summary({ since }) {
     const s = await api('/summary', { since });
     const t = s.totals;
     const tile = (n, label, cls) => el('div', { class: 'tile' }, el('b', cls ? { class: cls } : {}, fmtNum(n)), el('span', {}, label));
     const crashes = s.reportsByType.find((r) => r.type === 'crash')?.n ?? 0;
+    const taggedCrashes = s.crashReportsWithTags ?? 0;
+    const loaf = s.loafSummary || {
+      count: 0, maxMs: 0, avgStyleDuration: null, maxStyleDuration: null,
+      avgForcedStyleDuration: null, maxForcedStyleDuration: null, histograms: {}, topScripts: [],
+    };
+    const tagRows = collectCrashTagRows(s.crashTags);
+    const loafHistRows = Object.entries(loaf.histograms || {}).map(([name, h]) => ({ name, ...h }));
+    const loafOverviewRows = loaf.count > 0 || loafHistRows.length > 0 ? [{
+      count: loaf.count ?? 0,
+      maxMs: loaf.maxMs ?? 0,
+      avgStyleDuration: loaf.avgStyleDuration ?? '—',
+      maxStyleDuration: loaf.maxStyleDuration ?? '—',
+      avgForcedStyleDuration: loaf.avgForcedStyleDuration ?? '—',
+      maxForcedStyleDuration: loaf.maxForcedStyleDuration ?? '—',
+    }] : [];
     return [
       el('div', { class: 'tiles' },
         tile(t.sessions, 'sessions'), tile(t.errors, 'distinct errors', t.errors ? 'bad' : ''),
         tile(t.errorHits, 'error hits'), tile(crashes, 'crashes', crashes ? 'bad' : ''),
-        tile(t.reports, 'browser reports'), tile(t.events, 'events'), tile(t.spans, 'spans'), tile(t.hists, 'perf windows')),
+        tile(t.reports, 'browser reports'), tile(taggedCrashes, 'tagged crash reports', taggedCrashes ? 'warn' : ''),
+        tile(t.events, 'events'), tile(loaf.count ?? 0, 'LoAF events', (loaf.count ?? 0) ? 'warn' : ''),
+        tile(t.spans, 'spans'), tile(t.hists, 'perf windows')),
       el('h2', {}, 'Top errors'),
       table(s.topErrors, [['count', 'Hits', 'num'], ['message', 'Message', 'long'], ['thread', 'Thread'], ['build', 'Build'], ['last_seen', 'Last seen', 'time']]),
       el('h2', {}, 'Browser reports by type'),
       table(s.reportsByType, [['type', 'Type'], ['n', 'Count', 'num']], (r) => r.type === 'crash' ? 'bad' : ''),
+      el('h2', { 'data-crash-tags': '' }, 'window.crashReport tags (' + fmtNum(taggedCrashes) + ' tagged reports)'),
+      tagRows.length
+        ? table(tagRows, [
+            [(r) => crashTagLink(r.key, r.key), 'Tag key'],
+            [(r) => crashTagLink(r.value, r.tagFilter), 'Value'],
+            ['count', 'Reports', 'num'],
+            [(r) => el('a', {
+              href: reportsTagHref(r.tagFilter),
+              'data-tag-filter': r.tagFilter,
+              onclick: (ev) => { ev.preventDefault(); go('reports', { tag: r.tagFilter }); },
+            }, '?tag=' + r.tagFilter), 'Filter reports'],
+          ])
+        : el('p', { class: 'empty' }, 'No window.crashReport tags in this window.'),
+      el('h2', { 'data-loaf-summary': '' }, 'LoAF summary (styleDuration, forcedStyleDuration & top scripts)'),
+      table(loafOverviewRows, [
+        ['count', 'Events', 'num'],
+        ['maxMs', 'Max ms', 'num'],
+        ['avgStyleDuration', 'Avg style ms', 'num'],
+        ['maxStyleDuration', 'Max style ms', 'num'],
+        ['avgForcedStyleDuration', 'Avg forced ms', 'num'],
+        ['maxForcedStyleDuration', 'Max forced ms', 'num'],
+      ]),
+      loafHistRows.length
+        ? table(loafHistRows, [
+            ['name', 'Histogram'], ['windows', 'Windows', 'num'], ['samples', 'Samples', 'num'],
+            ['p50', 'p50 ms', 'num'], ['p95', 'p95 ms', 'num'], ['p99', 'p99 ms', 'num'], ['max', 'max ms', 'num'],
+          ])
+        : null,
+      el('h2', {}, 'Top LoAF scripts'),
+      table(loaf.topScripts || [], [
+        [(r) => r.src || '(inline)', 'Script source', 'long'],
+        [(r) => r.invoker || '—', 'Invoker'],
+        ['count', 'Hits', 'num'],
+        ['totalMs', 'Total ms', 'num'],
+        ['maxMs', 'Max ms', 'num'],
+      ]),
       el('h2', {}, 'Builds seen'),
       table(s.builds, [['build', 'Build'], ['sessions', 'Sessions', 'num'], ['last_seen', 'Last seen', 'time']]),
       el('p', { class: 'note' }, s.analyticsEngine
@@ -389,10 +586,33 @@ const views = {
       ['thread', 'Thread'], ['build', 'Build'], ['gpu', 'GPU'], ['address', 'Where', 'address'], ['session', 'Session', 'session'],
       ['first_seen', 'First seen', 'time']]);
   },
-  async reports({ since, q }) {
-    return paged('/reports', { since, q }, [
-      ['received_at', 'Received', 'time'], ['type', 'Type'], ['url', 'Page'], ['user_agent_class', 'Browser'],
-      ['body', 'Body', 'long'], ['build', 'Build'], ['session', 'Session', 'session']], (r) => r.type === 'crash' ? 'bad' : '');
+  async reports({ since, q, tag }) {
+    const tagInput = el('input', {
+      type: 'search',
+      name: 'tag',
+      value: tag || '',
+      placeholder: 'key or key:value',
+      size: '24',
+      'aria-label': 'Filter browser reports by window.crashReport tag',
+    });
+    const filterBar = el('form', {
+      class: 'filter-banner',
+      'data-reports-tag-filter': '',
+      onsubmit: (ev) => {
+        ev.preventDefault();
+        go('reports', { tag: tagInput.value.trim() });
+      },
+    },
+      el('label', {}, 'Tag filter (?tag=)', tagInput),
+      el('button', { type: 'submit' }, 'Filter tag'),
+      tag ? el('button', { type: 'button', onclick: () => go('reports', { tag: '' }) }, 'Clear tag') : null,
+      tag ? el('span', { class: 'note' }, 'Active ?tag=' + tag) : null,
+    );
+    const list = await paged('/reports', { since, q, tag }, [
+      ['received_at', 'Received', 'time'], ['type', 'Type'], [(r) => crashTagPills(r.crashReport), 'Crash tags'],
+      ['url', 'Page'], ['user_agent_class', 'Browser'], ['body', 'Body', 'long'], ['build', 'Build'], ['session', 'Session', 'session']],
+      (r) => r.type === 'crash' ? 'bad' : '');
+    return [filterBar, list];
   },
   async events({ since, q }) {
     return paged('/events', { since, name: q }, [
@@ -411,6 +631,8 @@ const views = {
         (r) => r.p95 > frames.budget ? 'warn' : ''),
       el('h2', {}, 'Slow frames and long animation frames'),
       table(slow.frames, [['t0', 'At', 'time'], ['kind', 'Kind'], ['thread', 'Thread'], ['name', 'Name'], ['ms', 'ms', 'num'],
+        [formatLoafStyleCell, 'Style / Forced'],
+        [formatLoafScriptCell, 'Script / Invoker', 'long'],
         [(r) => r.spans.map((s) => s.name + ' ' + fmtNum(s.dur) + ' ms').join('\\n'), 'Spans inside', 'long'], ['session', 'Session', 'session']]),
       el('h2', {}, 'Slow spans'),
       await paged('/spans', { since, name: q, min_dur: 16.6 }, [['received_at', 'Received', 'time'], ['name', 'Name'],
@@ -926,7 +1148,7 @@ async function render() {
     el('a', { href: '#' + t, ...(t === tab ? { 'aria-current': 'page' } : {}), onclick: (ev) => { ev.preventDefault(); go(t); } }, label)));
   const my = ++seq;
   try {
-    const args = { since: $('since').value, q: $('q').value };
+    const args = { since: $('since').value, q: $('q').value, tag: p.get('tag') ?? '' };
     const out = tab.startsWith('session/')
       ? await views.session(args, decodeURIComponent(tab.slice(8)), p.get('offset') ?? '')
       : await views[tab](args);
@@ -934,8 +1156,13 @@ async function render() {
   } catch (e) { if (my === seq) show(e); }
 }
 const current = () => state().tab;
-$('db').onchange = $('since').onchange = () => go(current());
-$('q').onchange = () => go(current());
+const syncFilters = () => {
+  const { tab, p } = state();
+  const tag = tab === 'reports' ? (p.get('tag') ?? '') : '';
+  go(tab, tag ? { tag } : {});
+};
+$('db').onchange = $('since').onchange = syncFilters;
+$('q').onchange = syncFilters;
 $('refresh').onclick = render;
 let timer;
 $('auto').onchange = () => { clearInterval(timer); if ($('auto').checked) timer = setInterval(render, 15000); };
