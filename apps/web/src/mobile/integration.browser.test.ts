@@ -19,6 +19,8 @@ const PHONE = { width: 844, height: 390, dpr: 3 } as const;
 const LAPTOP = { width: 1280, height: 720 } as const;
 /** The two flags this task made default; switching both off is main before it. */
 const BEFORE = ['no-input-touch-and-drag-look', 'no-ui-mobile-layout'];
+/** Default flags that move the start view after boot (on by default since 2026-12-11). */
+const STILL = ['no-first-light', 'no-app-sector-link-landing'];
 
 let sk: Skeleton | undefined;
 let emulating = false;
@@ -411,7 +413,16 @@ async function laptopPage(search: string) {
   );
   const frame = await Promise.race([p.sk.app.firstFrame, sleep(20_000).then(() => -1)]);
   await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-  const layout = overlayLayout();
+  // Panels arrive lazily and push their neighbours as they size themselves, so read the
+  // layout only once it has stopped moving: two identical readings 300 ms apart (#4838).
+  let layout = overlayLayout();
+  for (let i = 0; i < 20; i++) {
+    await sleep(300);
+    const next = overlayLayout();
+    const same = JSON.stringify(next) === JSON.stringify(layout);
+    layout = next;
+    if (same) break;
+  }
   const phone = document.querySelector('#arcward-ui .aw-phone') !== null;
   const startStep = document.querySelector('.aw-mobile-start') !== null;
   // The canvas box (the drawing buffer belongs to the render worker once transferred).
@@ -430,8 +441,10 @@ describe('a laptop is unchanged (1280x720, mouse)', () => {
     await page.viewport(LAPTOP.width, LAPTOP.height);
     expect(matchMedia('(pointer: coarse)').matches).toBe(false);
     const present = await canPresent();
-    const now = await laptopPage('');
-    const main = await laptopPage(`?flags=${BEFORE.join(',')}`);
+    // Both loads leave out the arrival flags: they move the start view while the page
+    // settles, which changes the live place text (and so panel sizes) from load to load.
+    const now = await laptopPage(`?flags=${STILL.join(',')}`);
+    const main = await laptopPage(`?flags=${[...BEFORE, ...STILL].join(',')}`);
     expect(now.phone).toBe(false);
     expect(now.startStep).toBe(false);
     expect(now.layout['touch-controls'] ?? 'hidden').toBe('hidden');
