@@ -25,10 +25,11 @@
    - `packages/render/src/ecology/workbench.test.ts`: unit test for `resolveMountedEcologyAltitudeM` across all 6 presets + static guard scanning every mounted `packages/render/src/*/workbench.ts` to ensure no workbench calls `preloadTile` or `preloadSynthetic*` before `await renderer.start()`.
    - `packages/render/src/ecology/pass.browser.test.ts`: real WebGPU/Chromium test mounting `mountEcologyWorkbench` and asserting `residentTiles > 0`, `drawnTiles > 0`, `pass.lastActive === true`, `lastSkipReason === 'ok'`, `lastInstanceCount > 0`, `alpine-dormant` fade skip (`'altitude'`), and `live-baseline` active motes.
 
-## Verification (off-GPU pre-flight)
+## Verification
 
 - `pnpm exec biome check` across all 10 touched/inspected files — `0` errors / `0` warnings.
 - `pnpm --filter @arcward/render run typecheck` — PASS (`tsc --noEmit`).
 - Targeted workbench Node suites (`--repeats 4`, `5` files: `ecology`, `inscriptions`, `survey-lens`, `transit-ride`, `underground-caves`) — **`23/23` PASS** in `498 ms`.
-- **`pnpm check passed on 6f4c54789 in 19 s`** (`--browser=none`, `7/7` tasks: `19/19` repo checks, `@arcward/render:lint` `1,173` files, `@arcward/render:typecheck`, `@arcward/render:test:node` **`306/306` files / `2,172/2,172` tests**, `@arcward/web:lint`, `@arcward/web:typecheck`, `@arcward/web:test:node` **`330/330` files / `1,953/1,953` tests**, `@arcward/web:build` `2,617` modules).
-- Real WebGPU Chromium browser verification (`ecology/pass.browser.test.ts` and full uncached `pnpm check`) queued for `[chromium-slot]`.
+- Targeted real Apple Metal 3 WebGPU browser test (`ecology/pass.browser.test.ts --repeats 3`, `f16=true, sw=false`, verifying `mountEcologyWorkbench` `residentTiles > 0`, `drawnTiles > 0`, `lastActive === true`, `lastSkipReason === 'ok'`, `alpine-dormant` fade, and `live-baseline` active motes) — **`1/1` file / `3/3` tests × `4` PASS** (`0.025–0.050 ms` CPU+submit).
+- **Full uncached Metal 3 Chromium `pnpm check` (merged with green `origin/main` `05cfa965c`):**
+  - **`pnpm check passed on 5b591d3e5 in 59 s`** (`0` cached browser & render tasks: `19/19` repo checks, `@arcward/render:lint` `1,186` files, `@arcward/render:typecheck`, `@arcward/render:test:node` **`310/310` files / `2,202/2,202` tests**, `@arcward/render:test:browser` **`186 passed | 1 skipped (187)` / `550 passed | 1 skipped (551)`** on Apple Metal 3 in `32.06 s`, `@arcward/web:test:node` **`330/330` files / `1,960/1,960` tests**, `@arcward/web:build` `2,649` modules).
