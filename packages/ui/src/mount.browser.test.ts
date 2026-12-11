@@ -568,9 +568,9 @@ describe('mountUi', () => {
     // Unlock with no key behind it (the browser swallowed Esc): the tip, once.
     locked = true;
     document.dispatchEvent(new Event('pointerlockchange'));
-    const realNow = performance.now.bind(performance);
-    const spy = vi.spyOn(performance, 'now').mockImplementation(() => realNow() + 5000);
+    vi.useFakeTimers({ toFake: ['Date'] });
     try {
+      vi.setSystemTime(Date.now() + 5000);
       locked = false;
       document.dispatchEvent(new Event('pointerlockchange'));
       expect(toast.textContent).toBe(LOCK_ESC_TIP);
@@ -582,7 +582,7 @@ describe('mountUi', () => {
       document.dispatchEvent(new Event('pointerlockchange'));
       expect(toast.textContent).toBe('');
     } finally {
-      spy.mockRestore();
+      vi.useRealTimers();
     }
   });
 

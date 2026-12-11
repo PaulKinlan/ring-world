@@ -418,7 +418,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
   };
   let lastKeyMs = Number.NEGATIVE_INFINITY;
   const onAnyKey = () => {
-    lastKeyMs = performance.now();
+    lastKeyMs = Date.now();
   };
   doc.addEventListener('keydown', onAnyKey, true);
   /**
@@ -427,7 +427,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
    */
   const maybeEscTip = () => {
     if (suppressLockHint || cleanView) return;
-    if (performance.now() - lastKeyMs < LOCK_KEY_EXPLAINS_MS) return;
+    if (Date.now() - lastKeyMs < LOCK_KEY_EXPLAINS_MS) return;
     try {
       if (doc.visibilityState === 'hidden' || !doc.hasFocus()) return;
     } catch {
