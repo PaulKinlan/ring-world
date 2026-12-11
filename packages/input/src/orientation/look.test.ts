@@ -255,6 +255,8 @@ describe('createOrientationLook: smoothing', () => {
       }
       const behindRad = -alpha * DEG - sum.yaw;
       const lagMs = (behindRad / (degPerS * DEG)) * 1000;
+      // Budget (design 43): under 30 ms.
+      console.log(`orientation lag at ${degPerS} deg/s: ${lagMs.toFixed(1)} ms`);
       expect(lagMs).toBeGreaterThanOrEqual(0);
       expect(lagMs).toBeLessThan(30);
       expect(lagMs).toBeLessThan(ORIENTATION_SMOOTH_MOVING_MS + 1);
