@@ -46,6 +46,7 @@ import {
 } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import { parseRingKey, WORLD_REGION_EDGE_M } from '../routes/world-validate.ts';
+import { aliasAuthorId, aliasEntityId } from './id-alias.ts';
 
 const MAX_CACHED_RINGS = 4;
 const DEG_TO_RAD = Math.PI / 180;
@@ -278,6 +279,8 @@ async function hydrateRegionOpsFromD1(
       continue;
     }
 
+    const aliasedEntityId = aliasEntityId(row.entity_id);
+    const aliasedAuthorId = aliasAuthorId(row.author_id);
     if (row.kind === 'cairn' && cairnLog) {
       if (row.action === 'place') {
         const cairnKind = payload.cairnKind;
@@ -292,16 +295,16 @@ async function hydrateRegionOpsFromD1(
             payload.phrase,
             row.sim_time_s,
             C,
-            row.author_id,
-            row.entity_id,
+            aliasedAuthorId,
+            aliasedEntityId,
             undefined,
             false,
           );
         }
       } else if (row.action === 'remove') {
-        cairnLog.applyRemove(row.entity_id, row.sim_time_s, row.author_id, undefined, false);
+        cairnLog.applyRemove(aliasedEntityId, row.sim_time_s, aliasedAuthorId, undefined, false);
       } else if (row.action === 'recharge') {
-        cairnLog.applyRecharge(row.entity_id, row.sim_time_s, row.author_id, undefined, false);
+        cairnLog.applyRecharge(aliasedEntityId, row.sim_time_s, aliasedAuthorId, undefined, false);
       }
     } else if (row.kind === 'echo-stone' && echoLog) {
       if (row.action === 'place') {
@@ -318,14 +321,14 @@ async function hydrateRegionOpsFromD1(
             payload.phrase,
             row.sim_time_s,
             C,
-            row.author_id,
-            row.entity_id,
+            aliasedAuthorId,
+            aliasedEntityId,
             undefined,
             false,
           );
         }
       } else if (row.action === 'remove') {
-        echoLog.applyRemove(row.entity_id, row.sim_time_s, row.author_id, undefined, false);
+        echoLog.applyRemove(aliasedEntityId, row.sim_time_s, aliasedAuthorId, undefined, false);
       }
     }
   }
