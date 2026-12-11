@@ -26,6 +26,56 @@ const RECORDED_LIMITS = [
   'maxComputeInvocationsPerWorkgroup',
 ] as const;
 
+export interface SubgroupInfo {
+  readonly minSize: number;
+  readonly maxSize: number;
+}
+
+const deviceSubgroups = new WeakMap<object, SubgroupInfo>();
+
+/** Records the adapter's subgroup size range for `device` (used by `createGpu` and tests). */
+export function registerDeviceSubgroupInfo(
+  device: GPUDevice,
+  minSize: number,
+  maxSize: number,
+): void {
+  if (!Number.isFinite(minSize) || !Number.isFinite(maxSize) || minSize < 1 || maxSize < minSize) {
+    return;
+  }
+  deviceSubgroups.set(device as unknown as object, {
+    minSize: Math.floor(minSize),
+    maxSize: Math.floor(maxSize),
+  });
+}
+
+/**
+ * Returns the known subgroup size bounds for `device`, checking the `createGpu` registry first
+ * and falling back to `device.adapterInfo` (for standalone browser tests/harnesses).
+ */
+export function deviceSubgroupInfo(device: GPUDevice | null | undefined): SubgroupInfo | null {
+  if (!device) return null;
+  const cached = deviceSubgroups.get(device as unknown as object);
+  if (cached) return cached;
+  const a = (
+    device as unknown as { adapterInfo?: { subgroupMinSize?: number; subgroupMaxSize?: number } }
+  ).adapterInfo;
+  if (
+    a &&
+    typeof a.subgroupMinSize === 'number' &&
+    typeof a.subgroupMaxSize === 'number' &&
+    Number.isFinite(a.subgroupMinSize) &&
+    Number.isFinite(a.subgroupMaxSize) &&
+    a.subgroupMinSize >= 1 &&
+    a.subgroupMaxSize >= a.subgroupMinSize
+  ) {
+    return {
+      minSize: Math.floor(a.subgroupMinSize),
+      maxSize: Math.floor(a.subgroupMaxSize),
+    };
+  }
+  return null;
+}
+
 export class NoWebGpuError extends Error {
   override name = 'NoWebGpuError';
 }
@@ -45,29 +95,57 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
   if (hasShaderF16) {
     requiredFeatures.push('shader-f16');
   }
+  const hasSubgroups = Boolean(adapter.features?.has('subgroups'));
+  if (hasSubgroups) {
+    requiredFeatures.push('subgroups');
+  }
+  const attempts: GPUFeatureName[][] = [requiredFeatures];
+  if (hasSubgroups) {
+    attempts.push(requiredFeatures.filter((f) => f !== 'subgroups'));
+  }
+  if (hasShaderF16) {
+    attempts.push(requiredFeatures.filter((f) => f !== 'subgroups' && f !== 'shader-f16'));
+  }
+  if (requiredFeatures.length > 0 && (attempts[attempts.length - 1]?.length ?? 0) > 0) {
+    attempts.push([]);
+  }
   let device: GPUDevice | null | undefined;
-  try {
-    device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
-  } catch (err) {
-    if (requiredFeatures.length === 0) throw err;
-    const baseFeatures = hasShaderF16 ? requiredFeatures.filter((f) => f !== 'shader-f16') : [];
+  let lastErr: unknown;
+  for (const features of attempts) {
     try {
-      device = await adapter.requestDevice({ requiredFeatures: baseFeatures, label: 'arcward' });
-    } catch (baseErr) {
-      if (baseFeatures.length === 0) throw baseErr;
-      device = await adapter.requestDevice({ requiredFeatures: [], label: 'arcward' });
+      device = await adapter.requestDevice({ requiredFeatures: features, label: 'arcward' });
+      lastErr = undefined;
+      break;
+    } catch (err) {
+      lastErr = err;
     }
   }
+  if (lastErr !== undefined) throw lastErr;
   if (!device) throw new NoWebGpuError('no WebGPU device');
   try {
     const timestamps = Boolean(device.features?.has('timestamp-query'));
-    const a = adapter.info;
+    const a = adapter.info as
+      | (GPUAdapterInfo & { subgroupMinSize?: number; subgroupMaxSize?: number })
+      | undefined;
     const info: Record<string, string> = {
       vendor: a?.vendor ?? '',
       architecture: a?.architecture ?? '',
       device: a?.device ?? '',
       description: a?.description ?? '',
     };
+    if (typeof a?.subgroupMinSize === 'number' && Number.isFinite(a.subgroupMinSize)) {
+      info.subgroupMinSize = String(a.subgroupMinSize);
+    }
+    if (typeof a?.subgroupMaxSize === 'number' && Number.isFinite(a.subgroupMaxSize)) {
+      info.subgroupMaxSize = String(a.subgroupMaxSize);
+    }
+    if (
+      device.features?.has('subgroups') &&
+      typeof a?.subgroupMinSize === 'number' &&
+      typeof a?.subgroupMaxSize === 'number'
+    ) {
+      registerDeviceSubgroupInfo(device, a.subgroupMinSize, a.subgroupMaxSize);
+    }
     for (const k of RECORDED_LIMITS) info[k] = String(device.limits?.[k] ?? '');
     const features = device.features ? [...device.features].map(String).sort() : [];
     obs.event('gpu', { ...info, features: features.join(','), timestamps });

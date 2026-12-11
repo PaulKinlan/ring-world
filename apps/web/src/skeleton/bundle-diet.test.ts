@@ -208,6 +208,7 @@ describe('cold-boot bundle diet guards', () => {
       'rng',
       'sim',
       'transport',
+      'worldgen',
     ] as const;
 
     for (const pkg of purePackages) {
@@ -245,5 +246,31 @@ describe('cold-boot bundle diet guards', () => {
     }
     expect(matchedWorklets).toBeGreaterThanOrEqual(35);
     expect(uncovered).toEqual([]);
+  });
+
+  it('keeps lazy @arcward/audio and @arcward/light dynamic imports behind narrow re-export shims (#4765)', () => {
+    const webSources = import.meta.glob<string>(
+      [
+        '../**/*.ts',
+        '!../**/*.test.ts',
+        '!../**/*.browser.test.ts',
+        '!../**/*.d.ts',
+        '!../audio-director/boot.ts',
+      ],
+      { eager: true, query: '?raw', import: 'default' },
+    );
+
+    expect(Object.keys(webSources).length).toBeGreaterThan(100);
+    const bareNamespaceRe = /\bimport\s*\(\s*['"]@arcward\/(?:audio|light)['"]\s*\)/g;
+    const violations: string[] = [];
+    for (const [file, source] of Object.entries(webSources)) {
+      const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+      if (bareNamespaceRe.test(stripped)) {
+        violations.push(file);
+      }
+      bareNamespaceRe.lastIndex = 0;
+    }
+
+    expect(violations).toEqual([]);
   });
 });
