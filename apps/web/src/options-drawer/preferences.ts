@@ -186,7 +186,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'Storm fronts, wind gusts & precipitation synced between atmosphere and surface.',
         category: 'world-visuals',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'reload',
       },
       {

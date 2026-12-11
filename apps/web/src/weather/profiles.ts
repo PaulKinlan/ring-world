@@ -287,16 +287,38 @@ body:has(.aw-ui.aw-clean) .aw-weather-pill,
   color: #38bdf8;
 }
 .aw-weather-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-weight: 600;
   font-size: 11px;
-  color: #7ef2a6;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #7dd3fc;
+  background: rgba(12, 42, 68, 0.55);
+  border: 1px solid rgba(125, 211, 252, 0.48);
   white-space: nowrap;
 }
+.aw-weather-badge::before {
+  content: '●';
+  font-size: 9px;
+  line-height: 1;
+}
 .aw-weather-badge[data-severity="watch"] {
-  color: #ffd07b;
+  color: #f0e442;
+  background: rgba(66, 56, 10, 0.55);
+  border: 1px dashed rgba(240, 228, 66, 0.78);
+}
+.aw-weather-badge[data-severity="watch"]::before {
+  content: '▲';
 }
 .aw-weather-badge[data-severity="warning"] {
-  color: #ff9f9f;
+  color: #ff9666;
+  background: rgba(74, 24, 12, 0.68);
+  border: 2px double rgba(255, 150, 102, 0.92);
+}
+.aw-weather-badge[data-severity="warning"]::before {
+  content: '◆';
 }
 .aw-weather-meta {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -410,10 +432,15 @@ body:has(.aw-ui.aw-clean) .aw-weather-flash {
     color: CanvasText;
     border: 1px solid CanvasText;
   }
-  .aw-weather-title,
   .aw-weather-badge,
   .aw-weather-badge[data-severity="watch"],
-  .aw-weather-badge[data-severity="warning"],
+  .aw-weather-badge[data-severity="warning"] {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-weather-title,
   .aw-weather-meta,
   .aw-weather-val,
   .aw-weather-caption {
