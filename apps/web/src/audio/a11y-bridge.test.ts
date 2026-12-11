@@ -21,6 +21,7 @@ import {
   DEFAULT_AUDIO_A11Y_PREFERENCES,
   MAX_AUDIO_A11Y_PREFS_BYTES,
   normalizeAudioA11yPreferences,
+  publishAudioMutePreference,
   readStoredAudioA11yPreferences,
   readStoredAudioMuted,
   subscribeAudioA11yPreferences,
@@ -282,6 +283,39 @@ describe('audio a11y-bridge (#1537)', () => {
     doc.dispatch(AUDIO_MUTE_CHANGE_EVENT, Object.create({ muted: true }));
     expect(onMute).not.toHaveBeenCalled();
     expect(sub.get()).toBe(false);
+    sub.stop();
+  });
+
+  it('publishAudioMutePreference persists canonical mute key and broadcasts live event (#5012)', () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+    const base = fakeDoc();
+    const doc = {
+      ...base,
+      dispatchEvent(ev: Event) {
+        const ce = ev as CustomEvent<unknown>;
+        base.dispatch(ev.type, ce.detail);
+        return true;
+      },
+    };
+    const seen: boolean[] = [];
+    const sub = subscribeAudioMutePreference((m) => seen.push(m), { doc, storage });
+    expect(sub.get()).toBe(false);
+
+    expect(publishAudioMutePreference(true, { doc, storage })).toBe(true);
+    expect(map.get(AUDIO_MUTE_STORAGE_KEY)).toBe('muted');
+    expect(sub.get()).toBe(true);
+    expect(seen).toEqual([true]);
+
+    expect(publishAudioMutePreference(false, { doc, storage })).toBe(true);
+    expect(map.get(AUDIO_MUTE_STORAGE_KEY)).toBe('on');
+    expect(sub.get()).toBe(false);
+    expect(seen).toEqual([true, false]);
     sub.stop();
   });
 });

@@ -20,6 +20,7 @@ import {
   type AudioA11yPreferences,
   readStoredAudioA11yPreferences,
   subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 
@@ -172,7 +173,7 @@ export function createSurvivalAudioBridge(
   const lastCueMs = new Map<SurvivalCueKind, number>();
 
   const volumeNow = (prefs: AudioA11yPreferences = a11y): number =>
-    clamp01(baseVolume * prefs.effectsGain);
+    muteSub.get() ? 0 : clamp01(baseVolume * prefs.effectsGain);
 
   const emitCueEvents = (cue: SurvivalAudioCueEvent): void => {
     if (stopped || !doc) return;
@@ -324,6 +325,14 @@ export function createSurvivalAudioBridge(
 
   const gestureTarget = win ?? doc;
   // Keep retry listeners active across dormant/active transitions and suspended contexts until stop().
+  const muteSub = subscribeAudioMutePreference(
+    () => {
+      if (stopped) return;
+      if (handle) safeCall(() => handle.setVolume(volumeNow()));
+    },
+    { doc, storage: safeOpts.storage },
+  );
+
   const gestureUnlock = unlockAudioContextOnGesture(onUserGesture, {
     target: gestureTarget,
     capture: true,
@@ -427,6 +436,7 @@ export function createSurvivalAudioBridge(
       stopped = true;
       gestureUnlock.dispose();
       safeCall(() => a11ySub.stop());
+      safeCall(() => muteSub.stop());
       teardownAudio();
     },
   };

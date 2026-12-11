@@ -15,6 +15,7 @@ import {
   AUDIO_A11Y_STORAGE_KEY,
   AUDIO_CAPTIONS_CUE_EVENT,
   subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import { unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import {
@@ -404,6 +405,15 @@ export function attachAudioCompass(
     },
     { doc, storage: safeOpts.storage },
   );
+  const muteSub = subscribeAudioMutePreference(
+    () => {
+      if (!stopped) {
+        synth.updateVariometer(lastVarioState, getSynthParams(), varioEnabled);
+        renderUi();
+      }
+    },
+    { doc, storage: safeOpts.storage },
+  );
 
   let reducedMotion = (() => {
     try {
@@ -465,10 +475,10 @@ export function attachAudioCompass(
   const getSynthParams = () => {
     const prefs = a11ySub.get();
     return {
-      gain: prefs.effectsGain,
+      gain: muteSub.get() ? 0 : prefs.effectsGain,
       mono: prefs.monoAudio,
       reducedMotion,
-      muted: prefs.effectsGain <= 0,
+      muted: muteSub.get() || prefs.effectsGain <= 0,
     };
   };
 
@@ -1200,6 +1210,7 @@ export function attachAudioCompass(
       safeCall(offView);
       safeCall(offRing);
       safeCall(() => a11ySub.stop());
+      safeCall(() => muteSub.stop());
       gestureUnlock.dispose();
       safeCall(() => win?.removeEventListener?.('keydown', onEscapeCapture, true));
       safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
