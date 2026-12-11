@@ -160,3 +160,41 @@ export function buildAimLabel(aim: BuildAim, kind: BuildingPartKind): string {
 export function showsBuildPreview(aim: BuildAim): aim is BuildAim & { pos: RingPos } {
   return aim.state === 'ok' && aim.pos !== null;
 }
+
+/**
+ * The index of the placed part in the aimed cell, whatever its kind or facing (#4833); the
+ * newest when several share the cell, -1 when there is none.
+ */
+export function partIndexAtAim(
+  parts: readonly BuildingPartRecord[],
+  pos: RingPos | null,
+  circumferenceM: number,
+): number {
+  if (!pos) return -1;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    if (!p) continue;
+    if (Math.abs(p.pos.u - pos.u) > SAME_CELL_M || Math.abs(p.pos.h - pos.h) > SAME_CELL_M) {
+      continue;
+    }
+    if (Math.abs(deltaPosS(pos, p.pos, circumferenceM)) <= SAME_CELL_M) return i;
+  }
+  return -1;
+}
+
+function sentenceCase(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
+/** Under the reticle while aiming at a placed part: what can be done with it. */
+export function buildAdjustLabel(kind: BuildingPartKind): string {
+  return `${sentenceCase(buildPartLabel(kind))} · E to pick up · R to turn · Del to remove`;
+}
+
+/** Under the reticle while carrying a picked-up part. */
+export function buildMoveLabel(kind: BuildingPartKind, canPlace: boolean): string {
+  const name = buildPartLabel(kind);
+  return canPlace
+    ? `Moving ${name} · B to put it down · Esc to put it back`
+    : `Moving ${name} · can't go here · Esc to put it back`;
+}

@@ -10,8 +10,11 @@ import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   type BuildAim,
   type BuildAimView,
+  buildAdjustLabel,
   buildAimLabel,
+  buildMoveLabel,
   buildPartLabel,
+  partIndexAtAim,
   resolveBuildAim,
   showsBuildPreview,
 } from './aim.ts';
@@ -66,10 +69,20 @@ export {
 
 /** Concise inline 1-line "How to build" onboarding hint rendered inside `.aw-panel.aw-p-building`. */
 export const BUILDING_HOWTO_HINT =
-  'Click Place or press B to place · R rotate · [ / ] pieces · Ctrl+Z undo · Esc exit';
+  'Click Place or press B to place · R rotate · [ / ] pieces · aim at a part: E pick up, Del remove · Ctrl+Z undo · Esc exit';
 
 /** Keyboard actions accepted while the Builder Kit panel is open. */
-export type BuildingPanelKeyAction = 'place' | 'rotate' | 'prev-part' | 'next-part' | 'undo' | null;
+export type BuildingPanelKeyAction =
+  | 'place'
+  | 'rotate'
+  | 'prev-part'
+  | 'next-part'
+  | 'undo'
+  /** E: pick up the placed part being aimed at (#4833). */
+  | 'pick-up'
+  /** Delete: remove the placed part being aimed at (#4833). */
+  | 'remove'
+  | null;
 
 /** Style element id for the in-panel Building onboarding, biome palette & Option B anchor strip. */
 export const BUILDING_V3_STYLE_ID = 'aw-building-v3-styles';
@@ -420,6 +433,18 @@ export interface BuildingBridgeController {
   placeAtAim(): boolean;
   /** Where the selected part would go right now, and whether it can. */
   getAim(): BuildAim;
+  /** The placed part being aimed at (#4833), or null. Nothing is aimed at while one is held. */
+  getAimedPart(): { readonly kind: BuildingPartKind; readonly yawDeg: number } | null;
+  /** The part picked up and not yet put down, or null. */
+  getHeldPart(): { readonly kind: BuildingPartKind; readonly yawDeg: number } | null;
+  /** Picks up the aimed part: it becomes the preview until placed again or put back. */
+  pickUpAimed(): boolean;
+  /** Puts a held part back where it was. */
+  cancelMove(): boolean;
+  /** Turns the aimed part a quarter turn where it stands. */
+  rotateAimed(): boolean;
+  /** Removes the aimed part. */
+  removeAimed(): boolean;
   undoLastPart(): boolean;
   applyBiomePreset(): BuildingPartKind;
   packNow(): BuildingPartInstanceBuffer;
@@ -538,6 +563,8 @@ export function resolveBuildingPanelKeyAction(
   if (e.code === 'BracketLeft') return 'prev-part';
   if (e.code === 'BracketRight') return 'next-part';
   if (e.code === 'Backspace') return 'undo';
+  if (e.code === 'KeyE') return 'pick-up';
+  if (e.code === 'Delete') return 'remove';
   return null;
 }
 
@@ -761,6 +788,15 @@ export function attachBuildingBridge(
   let hintUndoBtn: HTMLButtonElement | null = null;
   // Aim-based placement (#4832): the target, the reticle that explains it, and the preview part.
   let lastAim: BuildAim = { state: 'unknown', pos: null, distM: null, ahead: false };
+  // Moving a placed part (#4833). `held` is out of `parts` until it is put down or put back.
+  let held: {
+    rec: BuildingPartRecord;
+    index: number;
+    prevSelected: BuildingPartKind;
+    prevYawDeg: number;
+  } | null = null;
+  /** The last completed move, so undo takes the part back instead of deleting it. */
+  let lastMove: { newId: number; rec: BuildingPartRecord; index: number } | null = null;
   let lastAimKey = '';
   let reticleEl: HTMLDivElement | null = null;
   let reticleMarkEl: HTMLDivElement | null = null;
@@ -1028,7 +1064,10 @@ export function attachBuildingBridge(
     const show = panelOpen && !stopped;
     if (reticleEl.hidden !== !show) reticleEl.hidden = !show;
     if (!show) return;
-    const blocked = lastAim.state !== 'ok' && lastAim.state !== 'unknown';
+    const aimedIdx = aimedIndex(lastAim);
+    const aimedKind = aimedIdx >= 0 ? parts[aimedIdx]?.kind : undefined;
+    // Aiming at a placed part is not an error, even when the same part cannot go there again.
+    const blocked = lastAim.state !== 'ok' && lastAim.state !== 'unknown' && !aimedKind;
     const state = blocked && !flashText ? 'blocked' : 'ok';
     if (reticleEl.dataset.state !== state) reticleEl.dataset.state = state;
     const flash = flashText ? 'placed' : '';
@@ -1037,7 +1076,13 @@ export function attachBuildingBridge(
     // part can go here, a dashed circle with a cross when it cannot.
     const glyph = flashText ? '✓' : blocked ? '×' : '';
     if (reticleMarkEl.textContent !== glyph) reticleMarkEl.textContent = glyph;
-    const text = flashText || buildAimLabel(lastAim, selectedPart);
+    const text =
+      flashText ||
+      (held
+        ? buildMoveLabel(held.rec.kind, lastAim.state === 'ok' || lastAim.state === 'unknown')
+        : aimedKind
+          ? buildAdjustLabel(aimedKind)
+          : buildAimLabel(lastAim, selectedPart));
     if (reticleLabelEl.textContent !== text) reticleLabelEl.textContent = text;
   }
 
@@ -1077,7 +1122,9 @@ export function attachBuildingBridge(
     lastAim = aim;
     if (aim.state === 'unknown') {
       const { pos } = readLivePosAndYaw();
-      return pos ? placePartAt(selectedPart, pos, yawDeg) : false;
+      const placed = pos ? placePartAt(selectedPart, pos, yawDeg) : false;
+      if (placed) finishMove();
+      return placed;
     }
     if (aim.state !== 'ok' || !aim.pos) {
       statusMessage = buildAimLabel(aim, selectedPart);
@@ -1087,12 +1134,107 @@ export function attachBuildingBridge(
       return false;
     }
     const kind = selectedPart;
+    const moving = held !== null;
     const ok = placePartAt(kind, aim.pos, yawDeg);
     if (ok) {
+      finishMove();
       const name = buildPartLabel(kind);
-      flashPlaced(`${name.charAt(0).toUpperCase()}${name.slice(1)} placed · Ctrl+Z to undo`);
+      flashPlaced(
+        `${name.charAt(0).toUpperCase()}${name.slice(1)} ${moving ? 'moved' : 'placed'} · Ctrl+Z to undo`,
+      );
     }
     refreshAim(true);
+    return ok;
+  }
+
+  /** The placed part in the aimed cell; none while Build is closed or a part is held. */
+  function aimedIndex(aim: BuildAim): number {
+    if (!panelOpen || held || !currentSpec) return -1;
+    return partIndexAtAim(parts, aim.pos, currentSpec.circumferenceM);
+  }
+
+  function freshAimedIndex(): number {
+    if (stopped || !panelOpen || held) return -1;
+    lastAim = computeAim();
+    return aimedIndex(lastAim);
+  }
+
+  function partSummary(rec: BuildingPartRecord): { kind: BuildingPartKind; yawDeg: number } {
+    return { kind: rec.kind, yawDeg: normalizeBuildingYawDeg(Math.round(rec.yawRad / DEG_TO_RAD)) };
+  }
+
+  function saveParts(): void {
+    try {
+      store.save({ version: 1, ringKey: currentKey, parts });
+    } catch {
+      // Continue live state even if storage quota is exceeded.
+    }
+  }
+
+  /** Called after the held part has been placed again: remember the move for undo. */
+  function finishMove(): void {
+    if (!held) return;
+    const placed = parts.at(-1);
+    lastMove = placed ? { newId: placed.id, rec: held.rec, index: held.index } : null;
+    selectedPart = held.prevSelected;
+    yawDeg = held.prevYawDeg;
+    held = null;
+    safeObsEvent('building.part.moved', { kind: placed?.kind, count: parts.length });
+    recomputeAndPublish(false);
+  }
+
+  function pickUpAimed(): boolean {
+    const idx = freshAimedIndex();
+    if (idx < 0) return false;
+    const [rec] = parts.splice(idx, 1);
+    if (!rec) return false;
+    held = { rec, index: idx, prevSelected: selectedPart, prevYawDeg: yawDeg };
+    lastMove = null;
+    const summary = partSummary(rec);
+    selectedPart = summary.kind;
+    yawDeg = summary.yawDeg;
+    statusMessage = `Moving ${buildPartLabel(rec.kind)}`;
+    saveParts();
+    safeObsEvent('building.part.picked-up', { kind: rec.kind, count: parts.length });
+    recomputeAndPublish(true);
+    refreshAim(true);
+    return true;
+  }
+
+  function cancelMove(): boolean {
+    if (!held) return false;
+    const { rec, index, prevSelected, prevYawDeg } = held;
+    held = null;
+    parts.splice(Math.min(index, parts.length), 0, rec);
+    selectedPart = prevSelected;
+    yawDeg = prevYawDeg;
+    statusMessage = `Put the ${buildPartLabel(rec.kind)} back`;
+    saveParts();
+    recomputeAndPublish(true);
+    if (!stopped) refreshAim(true);
+    return true;
+  }
+
+  function rotateAimed(): boolean {
+    const idx = freshAimedIndex();
+    const rec = idx >= 0 ? parts[idx] : undefined;
+    if (!rec) return false;
+    const nextDeg = normalizeBuildingYawDeg(partSummary(rec).yawDeg + 90);
+    parts[idx] = { ...rec, yawRad: nextDeg * DEG_TO_RAD };
+    lastMove = null;
+    statusMessage = `Turned ${buildPartLabel(rec.kind)} to ${nextDeg}°`;
+    saveParts();
+    safeObsEvent('building.part.rotated', { kind: rec.kind, yawDeg: nextDeg });
+    recomputeAndPublish(true);
+    refreshAim(true);
+    return true;
+  }
+
+  function removeAimed(): boolean {
+    const idx = freshAimedIndex();
+    if (idx < 0) return false;
+    const ok = removeIndex(idx);
+    if (ok) refreshAim(true);
     return ok;
   }
 
@@ -1269,6 +1411,7 @@ export function attachBuildingBridge(
     ) {
       return false;
     }
+    lastMove = null;
     const snapped = snapBuildingPos(rawPos, currentSpec, snapEnabled);
     if (isBuildingPosOnOptionBWindow(currentSpec, snapped)) {
       statusMessage = "Cannot build on O'Neill glass window strip — step onto a solid Land Strip.";
@@ -1339,7 +1482,12 @@ export function attachBuildingBridge(
     if (bestIdx < 0) {
       bestIdx = parts.length - 1;
     }
-    const [removed] = parts.splice(bestIdx, 1);
+    return removeIndex(bestIdx);
+  }
+
+  function removeIndex(index: number): boolean {
+    lastMove = null;
+    const [removed] = parts.splice(index, 1);
     if (!removed) return false;
     statusMessage = `Removed ${removed.kind}`;
     try {
@@ -1350,6 +1498,7 @@ export function attachBuildingBridge(
     safeObsEvent('building.part.removed', { kind: removed.kind, count: parts.length });
     recomputeAndPublish(true);
     const { pos, yawRad } = readLivePosAndYaw();
+    if (!currentSpec) return true;
     try {
       audioBridge.onRemove(removed.kind, removed.pos, shelter, currentSpec, pos, yawRad);
     } catch {
@@ -1359,7 +1508,23 @@ export function attachBuildingBridge(
   }
 
   function undoLastPart(): boolean {
-    if (stopped || !currentSpec || parts.length === 0) return false;
+    if (stopped || !currentSpec) return false;
+    // A part being carried: undo puts it back. A finished move: undo takes it back.
+    if (held) return cancelMove();
+    if (lastMove && parts.at(-1)?.id === lastMove.newId) {
+      const { rec, index } = lastMove;
+      lastMove = null;
+      parts.pop();
+      parts.splice(Math.min(index, parts.length), 0, rec);
+      statusMessage = `Moved the ${buildPartLabel(rec.kind)} back`;
+      saveParts();
+      safeObsEvent('building.part.moved', { kind: rec.kind, count: parts.length, undo: true });
+      recomputeAndPublish(true);
+      refreshAim(true);
+      return true;
+    }
+    lastMove = null;
+    if (parts.length === 0) return false;
     const removed = parts.pop();
     if (!removed) return false;
     statusMessage = `Undid ${removed.kind}`;
@@ -1415,6 +1580,8 @@ export function attachBuildingBridge(
         aimRaf?.resume();
       }
     } else {
+      // A part still in hand goes back where it was: closing Build never loses one.
+      cancelMove();
       aimRaf?.pause();
       flashText = '';
     }
@@ -1479,7 +1646,8 @@ export function attachBuildingBridge(
       } catch {
         view = null;
       }
-      if (view) removeNearest(view.pos);
+      // Remove takes the part aimed at (#4833); with none, the nearest as before.
+      if (!removeAimed() && view) removeNearest(view.pos);
     }
   };
 
@@ -1488,7 +1656,8 @@ export function attachBuildingBridge(
     if (panelOpen && shouldCloseBuildingOnEscape(ev, doc)) {
       ev.preventDefault();
       ev.stopPropagation?.();
-      setPanelOpen(false);
+      // Esc with a part in hand puts it back; Esc again closes Build.
+      if (!cancelMove()) setPanelOpen(false);
       return;
     }
     if (!shouldIgnoreBuildingHotkey(ev, doc)) {
@@ -1499,9 +1668,19 @@ export function attachBuildingBridge(
     if (!panelOpen) return;
     const keyAction = resolveBuildingPanelKeyAction(ev, doc);
     if (!keyAction) return;
+    // E and Delete only act on a part being aimed at; otherwise the key stays the game's.
+    if ((keyAction === 'pick-up' || keyAction === 'remove') && freshAimedIndex() < 0) return;
     ev.preventDefault();
     ev.stopPropagation?.();
-    if (keyAction === 'place') {
+    if (keyAction === 'pick-up') {
+      audioBridge.unlock();
+      pickUpAimed();
+    } else if (keyAction === 'remove') {
+      audioBridge.unlock();
+      removeAimed();
+    } else if (keyAction === 'rotate' && rotateAimed()) {
+      // Turned the placed part in place.
+    } else if (keyAction === 'place') {
       audioBridge.unlock();
       placeAtAim();
     } else if (keyAction === 'rotate') {
@@ -1525,6 +1704,7 @@ export function attachBuildingBridge(
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped || !next) return;
+    cancelMove();
     loadForRing(next.spec);
   });
 
@@ -1541,12 +1721,22 @@ export function attachBuildingBridge(
     placePartAt,
     placeAtAim,
     getAim: () => lastAim,
+    getAimedPart() {
+      const rec = parts[freshAimedIndex()];
+      return rec ? partSummary(rec) : null;
+    },
+    getHeldPart: () => (held ? partSummary(held.rec) : null),
+    pickUpAimed,
+    cancelMove,
+    rotateAimed,
+    removeAimed,
     undoLastPart,
     applyBiomePreset,
     packNow,
     setPanelOpen,
     stop() {
       if (stopped) return;
+      cancelMove();
       stopped = true;
       aimRaf?.dispose();
       aimRaf = null;
