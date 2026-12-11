@@ -28,11 +28,20 @@
 - **`packages/render/src/index.ts`:** Exports capability helpers and types.
 - **Tests:** `packages/render/src/device/capabilities.test.ts` (Node), `packages/render/src/device/vram.test.ts` (transient zero-VRAM accounting), and `packages/render/src/device/capabilities.browser.test.ts` (real Apple Metal 3 hardware probe + zero-validation-error transient pass & `ImpostorAtlas` test).
 
+## Live Apple Metal 3 Hardware Probe (`Chrome 159`, `apple · metal-3`)
+
+Captured via `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/device/capabilities.browser.test.ts src/device/vram.browser.test.ts src/trees/pass.browser.test.ts` (`3/3` files / `14/14` tests PASS in `1.83 s`, `0` WebGPU validation errors):
+
+- **Granted features:** `core-features-and-limits`, `rg11b10ufloat-renderable`, `shader-f16`, `texture-compression-astc`, `texture-compression-bc`, `texture-formats-tier1`, `texture-formats-tier2`, `timestamp-query` (`compression: "bc+astc"`).
+- **`GPUTextureUsage.TRANSIENT_ATTACHMENT` (`0x20`):** **`true`** (live-verified via `probeTransientAttachment`, zero validation errors on both a `64×64` `depth32float` `clear`/`discard` render pass and `ImpostorAtlas.create` + all `12/12` `trees/pass.browser.test.ts` tests; `vram.ts` accounts **`0 B`** backing VRAM vs `1,048,576 B` non-transient, saving **`-1.0 MiB`** on `impostor bake depth`).
+- **`Immediates` probe:** `maxImmediateSize = 64` exposed in `device.limits`; `GPURenderPassEncoder.prototype.setImmediateData` and `GPUComputePassEncoder.prototype.setImmediateData` are not yet unflagged (`supported: false`), cleanly reported without false positives.
+- **`uniform-buffer-standard-layout`:** Not separately advertised on this build (skipped with `0` extra `requestDevice` retries); `subgroups` and `subgroup-size-control` detected and recorded in `obs.event('gpu')` `extensions`.
+
 ## Verification
 
 - `pnpm --filter @arcward/render exec vitest run --project node --repeats 10 src/device/capabilities.test.ts src/device/device.test.ts src/device/vram.test.ts src/trees/impostors.test.ts`: `4/4` files / `29/29` tests × 10 PASS (`1.68 s`, `0` flakes).
-- Off-GPU `pnpm install --frozen-lockfile --prefer-offline && pnpm check --browser=none` (`47 s`):
-  - `19/19` repo checks PASS.
-  - `@arcward/render`: `lint` (`1,142` files), `typecheck`, `test:node` **`296/296` files / `2,103/2,103` tests** PASS.
-  - `@arcward/web`: `lint`, `typecheck`, `build` (`0` `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings), `test:node` **`278/278` files / `1,567/1,567` tests** PASS.
-- Live Apple Metal 3 `[gpu-lock]` `capabilities.browser.test.ts` + full `pnpm check`: queued behind `@light` (`PR #4803`).
+- Live Apple Metal 3 `[gpu-lock]` `capabilities.browser.test.ts`, `vram.browser.test.ts`, `trees/pass.browser.test.ts`: **`3/3` files / `14/14` tests PASS** (`1.83 s`, `0` validation errors).
+- Full `[gpu-lock]` `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (`36 s` on `3f99b4386`):
+  - `19/19` repo checks PASS (`2.9 s`).
+  - `@arcward/render`: `lint` (`1,142` files), `typecheck`, `test:node` **`296/296` files / `2,103/2,103` tests**, and **uncached real Apple Metal 3 `@arcward/render:test:browser` (`17.63 s`): `178 passed | 1 skipped (179)` files / `530 passed | 1 skipped (531)` tests PASS**.
+  - `@arcward/web`: `lint`, `typecheck`, `build` (`2,396` modules), `test:node` **`279/279` files / `1,574/1,574` tests** PASS.
