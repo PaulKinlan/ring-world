@@ -10,6 +10,7 @@ import type { App, AppOptions } from '../app.ts';
 import type { BackingResolution } from '../quality.ts';
 import { OFFER_CARD_ID, OFFER_CARD_STYLE_ID, OFFER_TEXT } from './card.ts';
 import { KEEP_FOR_MS, OFFER_STORAGE_KEY } from './memory.ts';
+import { GRAPHICS_NOTE_ID, graphicsNoteText } from './note.ts';
 import { applyOffer, configureOffer, type OfferEnv } from './offer.ts';
 
 function memStore(initial?: string) {
@@ -162,6 +163,10 @@ describe('applyOffer', () => {
     click('accept');
     expect(f.raw.quality).toBe('low');
     expect(card()).toBeNull();
+    // The card is gone, so say where the setting lives (#4829).
+    expect(document.getElementById(GRAPHICS_NOTE_ID)?.textContent).toContain(
+      graphicsNoteText('lighter'),
+    );
     expect(JSON.parse(storage.data.get(OFFER_STORAGE_KEY) ?? '{}')).toEqual({
       choice: 'low',
       at: 1_000_000,
@@ -180,9 +185,14 @@ describe('applyOffer', () => {
     click('keep');
     expect(f.raw.quality).toBe('high');
     expect(card()).toBeNull();
+    expect(document.getElementById(GRAPHICS_NOTE_ID)?.textContent).toContain(
+      graphicsNoteText('kept'),
+    );
     f.runSlow();
     expect(card()).toBeNull();
     stop();
+    // Stopping the page takes the note with it.
+    expect(document.getElementById(GRAPHICS_NOTE_ID)).toBeNull();
     // A later visit inside 30 days: still quiet. After it: asked again.
     const g = fakeApp();
     stop = applyOffer(g.app, configureOffer(bootOpts(), env({ storage, now: () => 2_000_000 })));

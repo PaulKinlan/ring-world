@@ -32,6 +32,7 @@ import {
 } from './configure.ts';
 import { createSlowFrameDetector, type SlowFrameDetector } from './detector.ts';
 import { type OfferChoice, saveOfferMemory } from './memory.ts';
+import { showGraphicsNote } from './note.ts';
 
 export { browserOfferEnv, configureOffer, type OfferEnv, type OfferState };
 
@@ -49,6 +50,7 @@ export function applyOffer(app: App, state: OfferState): () => void {
   let stopped = false;
   let dismissed = false;
   let removeCard: (() => void) | undefined;
+  let removeNote: (() => void) | undefined;
   let lastT: number | undefined;
   let lastP50 = 0;
   let lastP95 = 0;
@@ -91,11 +93,14 @@ export function applyOffer(app: App, state: OfferState): () => void {
         } catch {
           // The page is stopping: the answer is saved and applies on the next visit.
         }
+        // The card is gone: say where this setting lives (#4829).
+        removeNote = showGraphicsNote(env.doc, 'lighter');
       },
       onKeep() {
         removeCard = undefined;
         remember('keep');
         event('quality.offer', { action: 'kept', ...shown });
+        removeNote = showGraphicsNote(env.doc, 'kept');
       },
       onDismiss() {
         removeCard = undefined;
@@ -211,6 +216,8 @@ export function applyOffer(app: App, state: OfferState): () => void {
     if (rafId !== undefined) env.cancelRaf?.(rafId);
     removeCard?.();
     removeCard = undefined;
+    removeNote?.();
+    removeNote = undefined;
     try {
       app.hub.removeSink(sink);
     } catch {
