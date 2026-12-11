@@ -145,4 +145,60 @@ describe('handleReports rate limiting (#1167)', () => {
     );
     expect(brokenRes.status).toBe(400);
   });
+
+  it('normalizes and preserves window.crashReport crash_report_api tags on crash reports (#4796)', async () => {
+    const boundRows: string[] = [];
+    const { env } = fakeEnv();
+    const captureEnv: Env = {
+      ...env,
+      OBS_DB: {
+        prepare: () => ({
+          bind: (...args: unknown[]) => {
+            boundRows.push(String(args[5] ?? ''));
+            return {};
+          },
+        }),
+        batch: async () => [],
+      } as unknown as D1Database,
+    };
+
+    const crashWithTags = {
+      type: 'crash',
+      url: 'https://arcward.app/r/amber-hollow?t=0.5&token=secret',
+      body: {
+        reason: 'oom',
+        is_top_level: true,
+        page_visibility: 'visible',
+        stack: `Error: oom\n${'    at frame (https://arcward.app/assets/sim.js:1:1)\n'.repeat(80)}`,
+        extraA: '€'.repeat(2_000),
+        extraB: '€'.repeat(2_000),
+        extraC: '€'.repeat(2_000),
+        crash_report_api: {
+          ringClass: 'small',
+          habitat: 'Open Ring',
+          qualityTier: 'high',
+          contact: 'pilot@example.com',
+        },
+      },
+    };
+    const res = await handleReports(
+      new Request('https://arcward.test/_/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/reports+json' },
+        body: JSON.stringify([crashWithTags]),
+      }),
+      captureEnv,
+      new RateLimiter(10, 1),
+    );
+    expect(res.status).toBe(204);
+    const stored = JSON.parse(boundRows[0] ?? '{}') as Record<string, unknown>;
+    expect(stored.reason).toBe('oom');
+    expect(stored.truncated).toBe(true);
+    expect(stored.crash_report_api).toEqual({
+      ringClass: 'small',
+      habitat: 'Open Ring',
+      qualityTier: 'high',
+      contact: '<email>',
+    });
+  });
 });
