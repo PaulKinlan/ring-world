@@ -318,7 +318,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastSkipReason).toBe('ok');
-    expect(ro.sharedDraw).toHaveBeenCalledWith(3);
+    expect(ro.sharedDraw).toHaveBeenCalledWith(288);
     expect(ro.sharedSetViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
     expect(ro.sharedSetScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
     expect(ro.beginRenderPass).not.toHaveBeenCalled();
@@ -332,7 +332,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     expect(pass.lastCoalesced).toBe(false);
     expect(wr.sharedDraw).not.toHaveBeenCalled();
     expect(wr.beginRenderPass).toHaveBeenCalledTimes(1);
-    expect(wr.draw).toHaveBeenCalledWith(3);
+    expect(wr.draw).toHaveBeenCalledWith(288);
 
     // 3. Inactive fast-skip executes 0 writes and 0 draws.
     writeBuffer.mockClear();
@@ -348,11 +348,15 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     expect(pass.usedF16).toBe(false);
   });
 
-  it('uses analytical cone HW depth pipeline, falls back to f32, honors 5-arg viewports, and skips writeBuffer without pass capability', async () => {
+  it('uses 48-quad annular ring HW depth pipeline, falls back to f32, honors 5-arg viewports, and skips writeBuffer without pass capability', async () => {
     const f32Wgsl = buildSkyRainbowShaderWgsl(false);
     expect(f32Wgsl).toContain('override SR_HW_DEPTH: bool = false;');
-    expect(f32Wgsl).toContain('srAxisBounds');
+    expect(f32Wgsl).toContain('SR_RING_SEGS');
+    expect(f32Wgsl).toContain('SR_DARK_HI_COS');
     expect(f32Wgsl).toContain('exp2(SR_NEG_HALF_LOG2E * d * d)');
+    // Angular & horizon early-outs must run BEFORE textureLoad(depthTex) in fs().
+    const fsBody = f32Wgsl.slice(f32Wgsl.indexOf('fn fs('));
+    expect(fsBody.indexOf('SR_OUTER_COS_MIN')).toBeLessThan(fsBody.indexOf('textureLoad(depthTex'));
 
     const ring = debugRing();
     const sunElev = (16 * Math.PI) / 180;
@@ -439,7 +443,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     );
     expect(rpSetViewport).toHaveBeenCalledWith(0, 0, 960, 1080, 0, 1);
     expect(rpSetScissorRect).toHaveBeenCalledWith(0, 0, 960, 1080);
-    expect(rpDraw).toHaveBeenCalledWith(3);
+    expect(rpDraw).toHaveBeenCalledWith(288);
     expect(rpEnd).toHaveBeenCalledTimes(1);
 
     // 3. Missing beginRenderPass on non-coalesced path skips before writeBuffer.
