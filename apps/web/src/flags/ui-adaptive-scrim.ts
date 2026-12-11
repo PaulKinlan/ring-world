@@ -15,6 +15,11 @@ export function sceneLuminanceFromLight(
   return clampUnit(0.65 * clampUnit(sample.sunVisible) + 0.35 * clampUnit(sample.skyLight));
 }
 
+// Inlined from `@arcward/ui` (pinned strictly equal in `skeleton/bundle-diet.test.ts`) so
+// bare `/` never downloads the `@arcward/ui` barrel just to read two event constants (#4765).
+export const SCRIM_LUMINANCE_EVENT = 'arcward:ui-scene-luminance';
+export const SCRIM_LUMINANCE_DATASET_KEY = 'awSceneLuminance';
+
 const flag: FeatureFlag = {
   name: 'ui-adaptive-scrim',
   task: 'ui-adaptive-scrim',
@@ -29,19 +34,18 @@ const flag: FeatureFlag = {
     let repairedMask = 0;
     let lastQuantized = -1;
     let lightMod: typeof import('../shared/light-sample-shim.ts') | undefined;
-    let sceneLuminanceKeys: { readonly datasetKey: string; readonly eventName: string } | undefined;
     let scratch: LightSample | undefined;
 
     const sync = () => {
       const spec = app.spec;
-      if (stopped || !spec || !lastPos || !lightMod || !sceneLuminanceKeys || !scratch) return;
+      if (stopped || !spec || !lastPos || !lightMod || !scratch) return;
       lightMod.lightAtInto(spec, absS(lastPos), lastPos.u, lastTimeS, scratch, repairedMask);
       const q = Math.round(sceneLuminanceFromLight(scratch) * 100) / 100;
       if (q === lastQuantized) return;
       lastQuantized = q;
       if (typeof document !== 'undefined') {
-        document.documentElement.dataset[sceneLuminanceKeys.datasetKey] = String(q);
-        document.dispatchEvent(new CustomEvent(sceneLuminanceKeys.eventName, { detail: q }));
+        document.documentElement.dataset[SCRIM_LUMINANCE_DATASET_KEY] = String(q);
+        document.dispatchEvent(new CustomEvent(SCRIM_LUMINANCE_EVENT, { detail: q }));
       }
     };
 
@@ -75,17 +79,10 @@ const flag: FeatureFlag = {
       sync();
     });
 
-    void Promise.all([
-      import('../shared/light-sample-shim.ts'),
-      import('@arcward/ui').then(({ SCENE_LUMINANCE_DATASET_KEY, SCENE_LUMINANCE_EVENT }) => ({
-        datasetKey: SCENE_LUMINANCE_DATASET_KEY,
-        eventName: SCENE_LUMINANCE_EVENT,
-      })),
-    ])
-      .then(([lightPkg, keys]) => {
+    void import('../shared/light-sample-shim.ts')
+      .then((lightPkg) => {
         if (stopped) return;
         lightMod = lightPkg;
-        sceneLuminanceKeys = keys;
         scratch = lightPkg.createLightSample();
         sync();
       })
@@ -98,11 +95,9 @@ const flag: FeatureFlag = {
       offView?.();
       offRepairs?.();
       offRing?.();
-      if (sceneLuminanceKeys && typeof document !== 'undefined') {
-        delete document.documentElement.dataset[sceneLuminanceKeys.datasetKey];
-        document.dispatchEvent(
-          new CustomEvent(sceneLuminanceKeys.eventName, { detail: undefined }),
-        );
+      if (lightMod && typeof document !== 'undefined') {
+        delete document.documentElement.dataset[SCRIM_LUMINANCE_DATASET_KEY];
+        document.dispatchEvent(new CustomEvent(SCRIM_LUMINANCE_EVENT, { detail: undefined }));
       }
     };
   },

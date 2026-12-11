@@ -29,7 +29,7 @@ export interface FallbackAcousticProber {
 
 export async function createFallbackAcousticProber(): Promise<FallbackAcousticProber> {
   const worldgen: WorldgenAcousticModule & WorldgenBuildersHallModule = await import(
-    '@arcward/worldgen'
+    './world-probe-fallback-shim.ts'
   );
   let cachedSpec: RingSpec | undefined;
   let cachedQueries: AcousticWorldQueries | null = null;
