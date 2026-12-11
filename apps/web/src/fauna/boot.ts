@@ -26,7 +26,7 @@ import {
   triggerFaunaScatter,
   type World,
 } from '@arcward/sim';
-import type { FaunaCatalog, RingContext } from '@arcward/worldgen';
+import { type FaunaCatalog, heightAt, type RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   AUDIO_CAPTIONS_CUE_EVENT,
@@ -150,6 +150,7 @@ interface MutableWorldAudioInput {
   airDensity: number;
   airThicknessM: number;
   heightM: number;
+  aglM: number;
   faunaGain: number;
   mono: boolean;
 }
@@ -345,6 +346,7 @@ export function attachFaunaExperience(
     airDensity: 1,
     airThicknessM: AIR_THICKNESS_FALLBACK_M,
     heightM: 0,
+    aglM: 0,
     faunaGain: muteSub.get() ? 0 : initialA11y.ambienceGain,
     mono: initialA11y.monoAudio,
   };
@@ -614,6 +616,14 @@ export function attachFaunaExperience(
 
     const daylight = clamp01(Number.isFinite(state.sunDotUp) ? state.sunDotUp : 0.75);
     const submerged = pos.h < activeCtx.waterLevelM - 0.5;
+    let groundH = 0;
+    try {
+      const h = heightAt(activeCtx, pos.ts0, pos.s, pos.u);
+      if (Number.isFinite(h)) groundH = h;
+    } catch {
+      groundH = 0;
+    }
+    const aglM = Math.max(0, pos.h - groundH);
 
     const creatures = state.creatures;
     const species = state.catalog.species;
@@ -628,6 +638,10 @@ export function attachFaunaExperience(
     for (let i = 0; i < state.creatureCount; i++) {
       const sp = species[creatures.speciesId[i] as number];
       if (!sp) continue;
+      const creatureH = creatures.h[i] as number;
+      const dH = Number.isFinite(creatureH) ? Math.abs(creatureH - pos.h) : 0;
+      if (sp.bodyPlan === 'glider' && dH > 120) continue;
+      if (sp.bodyPlan !== 'glider' && dH > 80) continue;
       let pan = 0;
       if (hasValidCirc) {
         creaturePos.ts0 = creatures.ts0[i] as number;
@@ -675,6 +689,7 @@ export function attachFaunaExperience(
       (spec.atmosphere as { scaleHeightM?: number } | undefined)?.scaleHeightM ??
       AIR_THICKNESS_FALLBACK_M;
     audioInput.heightM = pos.h;
+    audioInput.aglM = aglM;
 
     const audioFrame = audio.updateWorldState(audioInput as FaunaWorldAudioInput, safeNowMs());
 

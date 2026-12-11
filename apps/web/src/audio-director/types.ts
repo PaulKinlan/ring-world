@@ -2689,7 +2689,7 @@ export function buildTidalEstuarySample(input: BuildTidalEstuarySampleInput): Ti
   // Smooth rolloff with elevation, AGL, underwater submersion, and deep subterranean occlusion.
   const submerged = heightM < -0.5;
   const elevFade = groundH <= 18 ? 1 : clamp01(1 - (groundH - 18) / 72);
-  const aglFade = aglM <= 45 ? 1 : clamp01(1 - (aglM - 45) / 175);
+  const aglFade = aglM <= 15 ? 1 : clamp01(1 - (aglM - 15) / 65);
   const openAir = clamp01(1 - caveOcclusion * 0.9);
   const rawPresence =
     airDensity <= 0 || inOptionBWindow || submerged
@@ -2807,7 +2807,7 @@ export function buildRedwoodCanopySample(
 
   const submerged = heightM < -0.5 || groundH < 2;
   const elevFade = groundH <= 320 ? 1 : clamp01(1 - (groundH - 320) / 260);
-  const aglFade = aglM <= 110 ? 1 : clamp01(1 - (aglM - 110) / 240);
+  const aglFade = aglM <= 20 ? 1 : clamp01(1 - (aglM - 20) / 70);
   const openAir = clamp01(1 - caveOcclusion * 0.92);
   const rawCanopy =
     airDensity <= 0 || inOptionBWindow || submerged
@@ -2926,7 +2926,7 @@ export function buildObsidianSteppeSample(
   else if (curatedMode === 'mesa-rim') baseAffinity = 0.72;
 
   const submerged = heightM < -0.5 || groundH < -1;
-  const aglFade = aglM <= 140 ? 1 : clamp01(1 - (aglM - 140) / 260);
+  const aglFade = aglM <= 25 ? 1 : clamp01(1 - (aglM - 25) / 95);
   const openAir = clamp01(1 - caveOcclusion * 0.9);
   const steppePresence =
     airDensity <= 0 || inOptionBWindow || submerged ? 0 : clamp01(baseAffinity * aglFade * openAir);
@@ -3049,7 +3049,7 @@ export function buildCoralLagoonSample(input: BuildCoralLagoonSampleInput): Cora
 
   const deepSubmerged = heightM < -2.5;
   const shoreProximity = groundH <= 35 ? 1 : clamp01(1 - (groundH - 35) / 115);
-  const aglFade = aglM <= 120 ? 1 : clamp01(1 - (aglM - 120) / 220);
+  const aglFade = aglM <= 18 ? 1 : clamp01(1 - (aglM - 18) / 72);
   const openAir = clamp01(1 - caveOcclusion * 0.9);
   const lagoonPresence =
     airDensity <= 0 || inOptionBWindow || deepSubmerged

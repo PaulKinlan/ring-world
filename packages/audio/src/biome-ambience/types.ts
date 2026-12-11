@@ -232,8 +232,8 @@ export function computeBiomeAmbienceTargets(
 
   // 2. Forest Canopy Rustle: band-pass breeze shimmer scaled by forest density & wind speed.
   let canopyRustle = 0;
-  if (!s.inOptionBWindow && s.forestDensity > 0.01 && aglM < 220) {
-    const aglFade = 1 - smoothstep01(45, 220, aglM);
+  if (!s.inOptionBWindow && s.forestDensity > 0.01 && aglM < 85) {
+    const aglFade = 1 - smoothstep01(15, 85, aglM);
     const breeze = 0.18 + 0.82 * smoothstep01(0.5, 16, s.windSpeedMps);
     canopyRustle = clamp01(s.forestDensity * aglFade * breeze);
   }
@@ -246,25 +246,26 @@ export function computeBiomeAmbienceTargets(
     alpineWind = clamp01(altFade * highAirThin * (0.35 + 0.65 * windNorm));
   }
 
-  // 4. Dawn/Dusk Distant Avian Chorus & Crickets: silent at high altitude (> 1,200 m), wrecked, or Option B window.
+  // 4. Dawn/Dusk Distant Avian Chorus & Crickets: silent aloft (> 90 m / 60 m AGL), alpine (> 1,200 m), wrecked, or Option B window.
   let avianChorus = 0;
   let cricketChorus = 0;
-  if (!s.wrecked && !s.inOptionBWindow && s.altitudeM < BIOME_ALPINE_START_M && aglM < 260) {
+  if (!s.wrecked && !s.inOptionBWindow && s.altitudeM < BIOME_ALPINE_START_M && aglM < 90) {
     const altMute = 1 - smoothstep01(750, BIOME_ALPINE_START_M, s.altitudeM);
-    const aglMute = 1 - smoothstep01(70, 260, aglM);
+    const birdAglMute = 1 - smoothstep01(18, 90, aglM);
+    const insectAglMute = 1 - smoothstep01(10, 60, aglM);
     const habitatLife = Math.max(0.25, s.forestDensity);
     const windCalm = 1 - 0.65 * smoothstep01(10, 26, s.windSpeedMps);
 
     // Avian chorus peaks gently around dawn/dusk (`daylight ~ 0.25..0.50`), softer at bright noon.
     const dawnDuskPeak =
       smoothstep01(0.08, 0.26, s.daylight) * (1 - 0.55 * smoothstep01(0.55, 0.95, s.daylight));
-    avianChorus = clamp01(dawnDuskPeak * altMute * aglMute * habitatLife * windCalm);
+    avianChorus = clamp01(dawnDuskPeak * altMute * birdAglMute * habitatLife * windCalm);
 
     // Crickets peak at twilight/night (`daylight ~ 0.02..0.38`) and fade out by full day.
     const nightTwilightPeak =
       (0.45 + 0.55 * smoothstep01(0.02, 0.16, s.daylight)) *
       (1 - smoothstep01(0.28, 0.52, s.daylight));
-    cricketChorus = clamp01(nightTwilightPeak * altMute * aglMute * habitatLife * windCalm);
+    cricketChorus = clamp01(nightTwilightPeak * altMute * insectAglMute * habitatLife * windCalm);
   }
 
   // 5. O'Neill Axial Interior Hum: ultra-subtle low-mid air-circulation resonance when `ends === 'caps'` & `h > 0.35 * R`.

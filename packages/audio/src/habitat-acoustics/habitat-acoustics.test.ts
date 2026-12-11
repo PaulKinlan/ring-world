@@ -510,4 +510,41 @@ describe('habitat-acoustics — AudioDirector-compatible worklet host lifecycle'
     h1.stop();
     h2.stop();
   });
+
+  it('silences ground birdsong, canopy rustle, and insect chorus when flying aloft (#5013)', () => {
+    const aL = new Float32Array(128);
+    const aR = new Float32Array(128);
+    const ground = new HabitatAcousticsEngine({
+      sampleRate: 48_000,
+      ring: { seed: 42n, ends: 'rim', atmosphere: { density: 1 } },
+      initialParams: {
+        biome: 'forest',
+        forestCanopy: 0.9,
+        meadowOpenness: 0.5,
+        daylight: 0.35,
+        aglM: 2,
+      },
+    });
+    const flying = new HabitatAcousticsEngine({
+      sampleRate: 48_000,
+      ring: { seed: 42n, ends: 'rim', atmosphere: { density: 1 } },
+      initialParams: {
+        biome: 'forest',
+        forestCanopy: 0.9,
+        meadowOpenness: 0.5,
+        daylight: 0.35,
+        aglM: 120,
+      },
+    });
+    let groundEnergy = 0;
+    let flyingEnergy = 0;
+    for (let blk = 0; blk < 60; blk++) {
+      ground.processBlock(aL, aR);
+      groundEnergy += rms(aL);
+      flying.processBlock(aL, aR);
+      flyingEnergy += rms(aL);
+    }
+    expect(groundEnergy).toBeGreaterThan(0.05);
+    expect(flyingEnergy).toBeLessThan(1e-5);
+  });
 });

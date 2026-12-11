@@ -336,7 +336,7 @@ export class HabitatAcousticsEngine {
         const weights = biomeWeights(p.biome);
         const motionScale = p.reducedMotion ? 0.45 : 1.0;
         const birdDay = smoothstep(0.28, 0.55, p.daylight);
-        const birdAlt = 1 - smoothstep(250, 900, p.aglM);
+        const birdAlt = 1 - smoothstep(18, 85, p.aglM);
         S[2] = p.gain;
         S[3] = this.#targetAirScale();
         S[4] = 1 - 0.85 * p.stormIntensity;
@@ -407,7 +407,7 @@ export class HabitatAcousticsEngine {
 
     // Birdsong density depends on daylight (>0.30), forest/meadow cover, low altitude, calm weather.
     const birdDay = smoothstep(0.28, 0.55, p.daylight);
-    const birdAlt = 1 - smoothstep(250, 900, p.aglM);
+    const birdAlt = 1 - smoothstep(18, 85, p.aglM);
     const birdActivity =
       bBird * birdDay * birdAlt * clamp01(p.forestCanopy * 0.75 + p.meadowOpenness * 0.65);
 
@@ -766,12 +766,12 @@ export class HabitatAcousticsEngine {
 
   #targetCanopyLevel(): number {
     const bCanopy = biomeWeights(this.#params.biome)[1];
-    const lowAlt = 1 - smoothstep(180, 700, this.#params.aglM);
+    const lowAlt = 1 - smoothstep(15, 75, this.#params.aglM);
     return clamp01(this.#params.forestCanopy * bCanopy * lowAlt);
   }
 
   #targetCoastLevel(): number {
-    const lowAlt = 1 - smoothstep(120, 500, this.#params.aglM);
+    const lowAlt = 1 - smoothstep(25, 140, this.#params.aglM);
     return clamp01(this.#params.coastProximity * lowAlt);
   }
 
@@ -782,7 +782,7 @@ export class HabitatAcousticsEngine {
 
   #targetChorusLevel(): number {
     const bChorus = biomeWeights(this.#params.biome)[2];
-    const lowAlt = 1 - smoothstep(220, 800, this.#params.aglM);
+    const lowAlt = 1 - smoothstep(10, 55, this.#params.aglM);
     // Peaks during twilight (daylight 0.06..0.48), silent at harsh noon (> 0.62) and deep blackout (< 0.02).
     const rise = smoothstep(0.02, 0.14, this.#params.daylight);
     const fall = 1 - smoothstep(0.38, 0.62, this.#params.daylight);
