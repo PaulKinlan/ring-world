@@ -11,6 +11,7 @@ import { mountPostcardOverlay, type PostcardOverlayHandle } from '../postcard/ov
 import { attachRingOfTheDay, type RingOfTheDayController } from './boot.ts';
 import {
   createDayPostcardsStore,
+  type DayPostcardsStore,
   MAX_POSTCARDS_PER_DAY,
   MAX_THUMB_HEIGHT,
   MAX_THUMB_WIDTH,
@@ -78,15 +79,30 @@ function deleteIdb(name: string): Promise<void> {
   });
 }
 
+function bitmapProvider(source: HTMLCanvasElement) {
+  return async () => {
+    const bitmap = await createImageBitmap(source);
+    return {
+      source: bitmap,
+      width: bitmap.width,
+      height: bitmap.height,
+      via: 'provider' as const,
+      release: () => bitmap.close(),
+    };
+  };
+}
+
 describe('daily ring postcards (Chromium)', () => {
   const handles: PostcardOverlayHandle[] = [];
   const controllers: RingOfTheDayController[] = [];
+  const stores: DayPostcardsStore[] = [];
   const elements: HTMLElement[] = [];
   const dbs: string[] = [];
 
   afterEach(async () => {
     while (handles.length > 0) handles.pop()?.dispose();
     while (controllers.length > 0) controllers.pop()?.stop();
+    while (stores.length > 0) stores.pop()?.dispose();
     while (elements.length > 0) elements.pop()?.remove();
     history.replaceState(ORIGINAL_STATE, '', ORIGINAL_URL);
     await page.viewport(1440, 900);
@@ -115,6 +131,7 @@ describe('daily ring postcards (Chromium)', () => {
       const today = ringOfTheDay('2026-12-14');
       const handle = mountPostcardOverlay({
         canvas: source,
+        provider: bitmapProvider(source),
         readCaptionInput: () => ({
           address: {
             ring: today.ring,
@@ -160,6 +177,7 @@ describe('daily ring postcards (Chromium)', () => {
     elements.push(source);
 
     const store1 = createDayPostcardsStore({ dbName, now: () => DEC_14 });
+    stores.push(store1);
     const fake = makeFakeApp(dec14.ring, dec14.address.overrides);
     const ctrl1 = attachRingOfTheDay(fake.app, {
       now: () => DEC_14,
@@ -174,6 +192,7 @@ describe('daily ring postcards (Chromium)', () => {
     let activeDaily = dec14;
     const overlay = mountPostcardOverlay({
       canvas: source,
+      provider: bitmapProvider(source),
       readCaptionInput: () => ({
         address: {
           ring: activeDaily.ring,
@@ -208,6 +227,7 @@ describe('daily ring postcards (Chromium)', () => {
 
     // 3. Reopen from a fresh controller + store instance to verify persistence across reloads.
     const store2 = createDayPostcardsStore({ dbName, now: () => DEC_14 });
+    stores.push(store2);
     const fake2 = makeFakeApp(dec14.ring, dec14.address.overrides);
     history.replaceState(null, '', `${location.pathname}?flags=ring-of-the-day`);
     const ctrl2 = attachRingOfTheDay(fake2.app, {
