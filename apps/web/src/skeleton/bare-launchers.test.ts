@@ -28,6 +28,7 @@ const FORBIDDEN_EAGER_IMPORTS = [
   '../flight-autopilot/boot.ts',
   '../craft/controller.ts',
   '../craft/audio.ts',
+  '../craft/craft-models.ts',
   '../digging/boot.ts',
   '../world-markings/boot.ts',
   '../building/boot.ts',
@@ -347,5 +348,37 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
       null as unknown as Parameters<typeof attachBareRootLaunchers>[1],
     );
     expect(() => fallback.stop()).not.toThrow();
+
+    // Launches craft without 'models' flag -> opens __arcwardModelsPort lazily ONLY on craft activation.
+    const openedTokens: BareRenderPortToken[] = [];
+    const lazyCraftPort = { postMessage: vi.fn(), close: vi.fn() } as unknown as MessagePort;
+    const lowApp = {
+      spec: {
+        name: 'small',
+        radiusM: 100_000,
+        circumferenceM: 65_536,
+        widthM: 10_000,
+        rotationPeriodS: 3600,
+        gSurface: 9.81,
+        ends: 'rim',
+        bands: 1,
+        seed: 1,
+        generator: 'default',
+      },
+      flags: [],
+      sim: { on: () => () => {}, send: vi.fn() },
+      render: { send: vi.fn() },
+    } as unknown as App;
+    const lowCtrl = attachBareRootLaunchers(lowApp, {
+      activeFlagNames: new Set<string>(),
+      openRenderPort: (tok) => {
+        openedTokens.push(tok);
+        return tok === '__arcwardModelsPort' ? lazyCraftPort : null;
+      },
+    });
+    expect(openedTokens).toEqual([]);
+    expect(await lowCtrl.launch('craft', { craftTier: 'flycycle' })).toBe(true);
+    expect(openedTokens).toEqual(['__arcwardModelsPort']);
+    lowCtrl.stop();
   });
 });
