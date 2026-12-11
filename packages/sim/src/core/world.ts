@@ -16,10 +16,76 @@ import { clampPitch, wrapAngle } from './look.ts';
 import { wrapPos } from './pos.ts';
 import type { SpinState, ViewMode, World } from './types.ts';
 
+/** Default horizontal field of view in degrees at 16:9 (design 21). */
+export const DEFAULT_FOV_DEG = 80;
+/** Minimum comfort horizontal field of view in degrees (design 30, #4857). */
+export const MIN_FOV_DEG = 50;
+/** Maximum horizontal field of view in degrees (design 21 & 30, #4857). */
+export const MAX_FOV_DEG = 110;
+/** Upper safety clamp (radians) for vertical FOV including dynamic speed boost. */
+export const MAX_DYNAMIC_FOV_RAD = Math.PI - 0.1;
+
+/** Clamps a horizontal FOV in degrees into `[MIN_FOV_DEG, MAX_FOV_DEG]` (fallback `DEFAULT_FOV_DEG`). */
+export function clampFovDeg(fovDeg: number): number {
+  if (!Number.isFinite(fovDeg)) return DEFAULT_FOV_DEG;
+  return Math.min(MAX_FOV_DEG, Math.max(MIN_FOV_DEG, fovDeg));
+}
+
+/** Converts a 16:9 horizontal field of view (degrees) to vertical field of view (radians). */
+export function horizontalFovDegToVerticalRad(fovDeg: number): number {
+  const clamped = clampFovDeg(fovDeg);
+  return 2 * Math.atan(Math.tan((clamped * Math.PI) / 360) * (9 / 16));
+}
+
+/** Converts a vertical field of view (radians) to a clamped 16:9 horizontal FOV (degrees). */
+export function verticalFovRadToHorizontalDeg(fovRad: number): number {
+  if (!Number.isFinite(fovRad) || fovRad <= 0 || fovRad >= Math.PI) return DEFAULT_FOV_DEG;
+  const deg = (360 / Math.PI) * Math.atan(Math.tan(fovRad * 0.5) * (16 / 9));
+  return clampFovDeg(deg);
+}
+
 /** Default vertical field of view: 80 degrees horizontal (21) at 16:9 is about 50.5 vertical. */
-export const DEFAULT_FOV_RAD = 2 * Math.atan(Math.tan((80 * Math.PI) / 360) * (9 / 16));
+export const DEFAULT_FOV_RAD =
+  2 * Math.atan(Math.tan((DEFAULT_FOV_DEG * Math.PI) / 360) * (9 / 16));
+/** Minimum base vertical field of view (radians, corresponding to `MIN_FOV_DEG` horizontal at 16:9). */
+export const MIN_FOV_RAD = horizontalFovDegToVerticalRad(MIN_FOV_DEG);
+/** Maximum base vertical field of view (radians, corresponding to `MAX_FOV_DEG` horizontal at 16:9). */
+export const MAX_FOV_RAD = horizontalFovDegToVerticalRad(MAX_FOV_DEG);
 /** Starting fly speed, log10 m/s (10 m/s). */
 export const DEFAULT_SPEED_LOG10 = 1;
+
+const worldBaseFovRad = new WeakMap<World, number>();
+
+/** Clamps a base vertical FOV (radians) into `[MIN_FOV_RAD, MAX_FOV_RAD]`. */
+export function clampBaseFovRad(fovRad: number): number {
+  if (!Number.isFinite(fovRad)) return DEFAULT_FOV_RAD;
+  return Math.min(MAX_FOV_RAD, Math.max(MIN_FOV_RAD, fovRad));
+}
+
+/** Returns the player's configured resting vertical FOV (radians) for `world`. */
+export function getBaseFovRad(world: World | null | undefined): number {
+  const stored = world ? worldBaseFovRad.get(world) : undefined;
+  return stored !== undefined && Number.isFinite(stored) ? stored : DEFAULT_FOV_RAD;
+}
+
+/** Updates the player's resting vertical FOV (radians), preserving any active dynamic boost. */
+export function setFovRad(world: World, fovRad: number): number {
+  if (!world?.view) return DEFAULT_FOV_RAD;
+  const prevBase = getBaseFovRad(world);
+  const nextBase = clampBaseFovRad(fovRad);
+  const currentBoost =
+    Number.isFinite(world.view.fovRad) && world.view.fovRad > prevBase
+      ? world.view.fovRad - prevBase
+      : 0;
+  worldBaseFovRad.set(world, nextBase);
+  world.view.fovRad = Math.min(MAX_DYNAMIC_FOV_RAD, nextBase + currentBoost);
+  return nextBase;
+}
+
+/** Updates the player's resting horizontal FOV (degrees, 16:9 reference) in `world`. */
+export function setFovDeg(world: World, fovDeg: number): number {
+  return setFovRad(world, horizontalFovDegToVerticalRad(fovDeg));
+}
 
 function createSpinState(): SpinState {
   return {
