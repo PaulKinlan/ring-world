@@ -11,7 +11,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import bodyWgsl from './arch-telescope.wgsl?raw';
@@ -428,7 +428,7 @@ export class ArchTelescopePass implements RenderPass {
       const r = Math.ceil(radiusPx) + 1;
       const sx = Math.max(0, Math.floor(width / 2 - r));
       const sy = Math.max(0, Math.floor(height / 2 - r));
-      rp.setViewport(0, 0, width, height, 0, 1);
+      applySharedColorViewport(rp, width, height, ctx.width, ctx.height);
       rp.setScissorRect(sx, sy, Math.min(width - sx, 2 * r), Math.min(height - sy, 2 * r));
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);

@@ -148,7 +148,7 @@ describe('ArchTelescopePass (?flags=arch-telescope)', () => {
     expect(pass.lastPatchDrawn).toBe(true);
     expect(f.rp.draw).toHaveBeenCalledTimes(1);
     expect(f.rp.draw).toHaveBeenCalledWith(3);
-    const scissor = f.rp.setScissorRect.mock.calls[0] as number[];
+    const scissor = f.rp.setScissorRect.mock.calls.at(-1) as number[];
     expect(scissor[2]).toBeLessThan(720 * 0.7);
     expect(scissor[3]).toBeLessThan(720 * 0.7);
     const copy = f.encoder.copyTextureToTexture.mock.calls[0] as unknown[];
