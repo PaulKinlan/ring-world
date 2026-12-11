@@ -237,6 +237,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   entry('progress', 'boost-router', `${WEB}/boost-router`, 'Boost router records', [
     local('arcward.boost-router.v1'),
   ]),
+  entry(
+    'progress',
+    'day-postcards',
+    `${WEB}/ring-of-the-day`,
+    'Postcard thumbnails taken on daily rings, per day',
+    [ringDb('arcward-day-postcards', 'days', 'date')],
+    { maxRecordBytes: 512 * KIB },
+  ),
 
   // How the player likes the game.
   entry(
