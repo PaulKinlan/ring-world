@@ -446,6 +446,11 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
 
   it('includes focus-visible, prefers-reduced-motion without !important, Clean View, and complete #3075 forced-colors CSS rules', () => {
     expect(WORLD_LAB_CSS).toContain(':focus-visible');
+    expect(WORLD_LAB_CSS).toContain('@media (prefers-reduced-motion: no-preference)');
+    expect(WORLD_LAB_CSS).toContain('@starting-style');
+    expect(WORLD_LAB_CSS).toContain('@supports (content-visibility: auto)');
+    expect(WORLD_LAB_CSS).toContain('contain-intrinsic-size: auto 84px;');
+    expect(WORLD_LAB_CSS).toContain('scale: none;');
     expect(WORLD_LAB_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     expect(WORLD_LAB_CSS).not.toContain('!important');
     expect(WORLD_LAB_CSS).toContain('@media (forced-colors: active)');
