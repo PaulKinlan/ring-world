@@ -52,4 +52,4 @@ Measured on `apple metal-3` (1920x1080, dpr 1, stationary airborne viewpoint) vi
 ## Off-GPU & Final Check Status
 
 - Initial off-GPU full `--browser=none` check passed on `d8b6f6c7c` (`19/19` repo checks + `320/320` test files / `1,869/1,869` tests PASS in `101 s`).
-- Final uncached full workspace + Chromium `pnpm check` will run on `[chromium-slot]` once the queue reaches `@player-controller`.
+- Full uncached `[chromium-slot]` `pnpm check --strict` after merging latest green `origin/main` (`714631d45`) on `66faeda43` -> **`pnpm check passed on 66faeda43 in 60 s`** (`0` cached across all tasks; `19/19` repo checks `2.5 s`; `@arcward/web:lint` `1,230` files; `typecheck`; `build` `2,603` modules; `@arcward/web:test:node` **`329/329` / `1,948/1,948`** `10.72 s`; `@arcward/web:test:browser` **`113/113` / `364/364`** in `28.18 s` + `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`** in `14.02 s`).
