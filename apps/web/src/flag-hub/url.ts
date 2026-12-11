@@ -8,7 +8,7 @@ import { addressFromView } from '../world.ts';
 
 const VALID_FLAG_RE = /^[a-z0-9-]+$/;
 
-export const MAX_FLAG_HUB_FLAGS = 128;
+export const MAX_FLAG_HUB_FLAGS = 512;
 export const MAX_FLAG_HUB_TOKEN_CHARS = 64;
 export const MAX_FLAG_HUB_HASH_CHARS = 256;
 

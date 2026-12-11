@@ -9,7 +9,11 @@ export const FLAG_HUB_FLAG = 'flag-hub';
 const flag: FeatureFlag = {
   name: FLAG_HUB_FLAG,
   task: 'web-flag-hub-flag',
-  turnsOn: 'Milestone Flag Explorer & URL preset switcher preserving /r/<ring> state (Shift+F)',
+  turnsOn:
+    'Flags panel (Flags button or Shift+F): every flag with its real on/off state, switch any one, bundles, and a short link to share',
+  // On for everyone while the game is pre-launch, so any flag can be tried without typing
+  // a link (Paul, 2026-12-11). `?flags=no-flag-hub` hides it.
+  defaultEnabled: true,
   apply(app) {
     let stopped = false;
     let controller: FlagHubController | undefined;
