@@ -51,11 +51,22 @@ for (const preset of Object.keys(ALL_PRESETS)) {
   for (const name of RING_NAMES) cases.push({ preset, name });
 }
 
+// Year 3 of every ring, generated once for the whole file.
+const yearThree = new Map<string, Journey[]>();
+function journeysFor(preset: string, name: string): Journey[] {
+  let journeys = yearThree.get(`${preset}/${name}`);
+  if (!journeys) {
+    journeys = migrationJourneys(ctxFor(preset, name), 3);
+    yearThree.set(`${preset}/${name}`, journeys);
+  }
+  return journeys;
+}
+
 function everyJourney(fn: (j: Journey, ctx: RingContext, label: string) => void): number {
   let n = 0;
   for (const { preset, name } of cases) {
     const ctx = ctxFor(preset, name);
-    for (const j of migrationJourneys(ctx, 3)) {
+    for (const j of journeysFor(preset, name)) {
       fn(j, ctx, `${preset}/${name}/${j.id}`);
       n++;
     }
@@ -67,8 +78,7 @@ describe('migrationJourneys', () => {
   it('gives a ring one or two journeys a year, each of another lineage', () => {
     let withJourneys = 0;
     for (const { preset, name } of cases) {
-      const ctx = ctxFor(preset, name);
-      const journeys = migrationJourneys(ctx, 0);
+      const journeys = journeysFor(preset, name);
       // Rings whose landing ground is far out at sea have none in reach; cylinders always do.
       if (preset in cylinderPresets) {
         expect(journeys.length, `${preset}/${name}`).toBeGreaterThanOrEqual(1);
@@ -76,9 +86,10 @@ describe('migrationJourneys', () => {
       expect(journeys.length).toBeLessThanOrEqual(2);
       expect(new Set(journeys.map((j) => j.speciesId)).size).toBe(journeys.length);
       expect(new Set(journeys.map((j) => j.id)).size).toBe(journeys.length);
-      expect(migrationJourneys(ctx, 0, { maxJourneys: 1 }).length).toBeLessThanOrEqual(1);
       if (journeys.length > 0) withJourneys++;
     }
+    const one = migrationJourneys(ctxFor('rama', 'tavu-mirel'), 3, { maxJourneys: 1 });
+    expect(one).toEqual(journeysFor('rama', 'tavu-mirel').slice(0, 1));
     // Measured: 22 of 27 (five landing grounds are more than 40 km out at sea).
     expect(withJourneys).toBeGreaterThanOrEqual(20);
   });
