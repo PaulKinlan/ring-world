@@ -1,6 +1,6 @@
 # 48. Keep your world (idea W8)
 
-Status: **proposed design; the save registry (#4912) is built, the file and the buttons are not.** Idea W8 of
+Status: **proposed design; the save registry (#4912) and the file format (#4913) are built, the buttons are not.** Idea W8 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -29,6 +29,60 @@ and are never exported. Stores are read and written where they live (decision
 per record: a ring the player already has is kept. Two tests fail when a store is added
 without an entry: one reads the source, one starts the page. The inventory is in
 `docs/log/2026-12-11-app-save-registry.md`; how to add an entry is in the folder's README.
+
+## File format (version 1, built, #4913)
+
+Code: `apps/web/src/world-file/format/`. `exportWorld({ rings?, build?, include?, onProgress? })`
+returns a stream of bytes; `importWorld(stream, { mode, include?, onProgress? })` returns a
+report; `readWorldFile(stream)` reads and checks a file without writing anything (for a
+"this file holds…" preview).
+
+A `.arcward` file is:
+
+| Bytes | What |
+| --- | --- |
+| 0 to 7 | `41 52 43 57 0D 0A 1A 0A`: "ARCW", then a line ending, Ctrl-Z and a line feed, so a file mangled as text is spotted at once |
+| 8 to 9 | Format version, unsigned 16 bit, little endian. Now 1 |
+| 10 to 11 | Packing, unsigned 16 bit, little endian. 1 = gzip |
+| 12 to the end | One gzip stream of frames |
+
+A frame is a type (1 byte), a length (unsigned 32 bit, little endian) and a body:
+
+| Type | Body |
+| --- | --- |
+| 1 header | JSON: `app` ("arcward"), `format`, `build`, `savedAt` (ISO date), `sections` (names, in order), and `rings` when the file holds only some rings |
+| 2 section | JSON: `name` (the save registry name), `version` (of that store's records), `records` (how many follow) |
+| 3 record | Name length (unsigned 32 bit), name as JSON, then the data. localStorage: `{a:"l",k}` and the value as UTF-8 text. Private file: `{a:"o",p}` and the file's bytes. IndexedDB: `{a:"i",d,s,k}` and the value as JSON |
+| 4 end | JSON: `sections` and `records` totals. Nothing may follow |
+
+IndexedDB values can hold things JSON cannot (binary arrays, dates, maps, sets). Those are
+written as `{"$arc": "<kind>", "v": …}` with binary as base64; a plain object that itself
+has a `$arc` field is wrapped as `{"$arc":"obj","v":{…}}`.
+
+Limits, all checked while reading and before anything is written: file 128 MiB, unpacked
+256 MiB, one section 64 MiB, one frame 32 MiB, a JSON heading 64 KiB, 256 sections, header
+text 256 characters, values nested 64 deep. Each store then applies its own limits (record
+size, record count, names it uses, valid JSON or UTF-8) through the save registry.
+
+Loading is all or nothing. The whole file is read and every section is checked by its store
+first. Then each store is backed up in memory and written; if a write fails, the stores
+already written are put back. The page must be reloaded after a load.
+
+Rules a reader follows:
+
+- A larger format version is refused: "made by a newer version of the game". A smaller one
+  is brought forward one version at a time by an upgrader (`WORLD_FILE_UPGRADERS`); there
+  is none yet because there is only version 1.
+- A section for a store this game does not know is skipped and reported. A section for a
+  store that is never loaded from a file (graphics level, the telemetry notice, caches) is
+  skipped the same way, whatever the file says.
+- A section whose `version` differs from the store's is refused until that store gains a
+  way to bring old records forward.
+- Merge adds records the player does not have and keeps theirs. A store that cannot merge
+  (settings) is replaced. A file that holds only some rings (choice KW1) is always merged
+  into per-ring stores, so it can never remove the player's other rings.
+- The report lists, per section, whether the store can hold text a person typed
+  (`holdsText`), so the buttons can mark it as someone else's words (issue #4860).
 
 ## What it builds on (checked on `main` at `4ae639e`)
 
