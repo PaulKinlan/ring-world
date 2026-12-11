@@ -23,6 +23,7 @@ import {
   resolveOptionBPairCount,
   safeAbsS,
 } from './habitat.ts';
+import { aliasAuthorId, aliasEntityId, aliasRingKey, isAgentAuthorId } from './id-alias.ts';
 import { parseOptionalRingPos } from './types.ts';
 import { resolveRingRuntime } from './world-session.ts';
 
@@ -150,8 +151,7 @@ function resolveSpec(ringKey: string): RingSpec {
 }
 
 function classifyAuthor(authorKind: string, authorId: string): WorldActivityAuthorType {
-  if (authorKind === 'agent' || authorId.startsWith('agent:')) return 'agent';
-  return 'human';
+  return isAgentAuthorId(authorId, authorKind) ? 'agent' : 'human';
 }
 
 const M6_ORBITAL_RE = /orbital|launch|gate|relay|system-space|dock|plume|star-?port/i;
@@ -328,14 +328,36 @@ function describeEntrySummary(
   return phrase ? `${kind} ${action} (${phrase})` : `${kind} ${action}`;
 }
 
+export interface ActiveWorldRawSummary {
+  readonly rawRingKey: string;
+  readonly ringKey: string;
+  readonly totalOps: number;
+  readonly humanOps: number;
+  readonly agentOps: number;
+  readonly lastActivityMs: number;
+  readonly latestSummary: string | null;
+}
+
+export interface WorldActivityInternalResult {
+  readonly snapshot: WorldActivitySnapshot;
+  readonly activeRawRings: readonly ActiveWorldRawSummary[];
+}
+
+interface InternalMergedActivity {
+  readonly entry: WorldActivityEntry;
+  readonly rawRingKey: string;
+  readonly milestoneBucket: WorldActivityMilestoneBucket;
+}
+
 /**
- * Queries recent multi-agent + human activity across `shared_edit_ops` and `world_ops`,
- * computing collaborator breakdowns and Option B safe coordinates.
+ * Internal query helper returning both the sanitized public `WorldActivitySnapshot`
+ * (every identifier replaced with an opaque handle) and internal raw ring metadata so
+ * server-side habitat inspection can resolve true `RingSpec` without exposing raw keys.
  */
-export async function queryWorldActivity(
+export async function queryWorldActivityInternal(
   env: Env,
   opts: Readonly<QueryWorldActivityOptions> = {},
-): Promise<WorldActivitySnapshot> {
+): Promise<WorldActivityInternalResult> {
   const ringKey = opts.ringKey?.trim() || null;
   const authorType: WorldActivityAuthorFilter = opts.authorType ?? 'all';
   const limit =
@@ -397,7 +419,7 @@ export async function queryWorldActivity(
     return spec;
   };
 
-  const merged: WorldActivityEntry[] = [];
+  const merged: InternalMergedActivity[] = [];
 
   for (const row of editRows) {
     const rk = String(row.ring_key);
@@ -405,23 +427,32 @@ export async function queryWorldActivity(
     const payload = parsePayloadObject(row.payload_json);
     const pos = extractPos(payload, row.rs, row.ru, spec);
     const { stripStatus, optionBSafe, safePos } = resolveOptionBSafePos(spec, pos);
+    const rawEntityId = String(row.entity_id);
+    const rawAuthorId = String(row.author_id);
+    const kind = String(row.kind);
+    const action = String(row.action);
+    const resolvedType = classifyAuthor(String(row.author_kind), rawAuthorId);
     merged.push({
-      source: 'shared_edit',
-      seq: Number(row.seq) || 0,
-      ringKey: rk,
-      region: { rs: Number(row.rs) || 0, ru: Number(row.ru) || 0 },
-      kind: String(row.kind),
-      action: String(row.action),
-      entityId: String(row.entity_id),
-      authorId: String(row.author_id),
-      authorType: classifyAuthor(String(row.author_kind), String(row.author_id)),
-      createdAt: Number(row.created_at) || 0,
-      simTimeS: Number(row.sim_time_s) || 0,
-      pos,
-      safePos,
-      stripStatus,
-      optionBSafe,
-      summary: describeEntrySummary('shared_edit', String(row.kind), String(row.action), payload),
+      rawRingKey: rk,
+      milestoneBucket: classifyWorldActivityMilestone('shared_edit', kind, action, rawEntityId),
+      entry: {
+        source: 'shared_edit',
+        seq: Number(row.seq) || 0,
+        ringKey: aliasRingKey(rk),
+        region: { rs: Number(row.rs) || 0, ru: Number(row.ru) || 0 },
+        kind,
+        action,
+        entityId: aliasEntityId(rawEntityId),
+        authorId: aliasAuthorId(rawAuthorId, resolvedType),
+        authorType: resolvedType,
+        createdAt: Number(row.created_at) || 0,
+        simTimeS: Number(row.sim_time_s) || 0,
+        pos,
+        safePos,
+        stripStatus,
+        optionBSafe,
+        summary: describeEntrySummary('shared_edit', kind, action, payload),
+      },
     });
   }
 
@@ -431,32 +462,42 @@ export async function queryWorldActivity(
     const payload = parsePayloadObject(row.payload_json);
     const pos = extractPos(payload, row.rs, row.ru, spec);
     const { stripStatus, optionBSafe, safePos } = resolveOptionBSafePos(spec, pos);
+    const rawEntityId = String(row.entity_id);
+    const rawAuthorId = String(row.author_id);
+    const kind = String(row.kind);
+    const action = String(row.action);
+    const resolvedType = classifyAuthor(String(row.author_kind), rawAuthorId);
     merged.push({
-      source: 'world_op',
-      seq: Number(row.seq) || 0,
-      ringKey: rk,
-      region: { rs: Number(row.rs) || 0, ru: Number(row.ru) || 0 },
-      kind: String(row.kind),
-      action: String(row.action),
-      entityId: String(row.entity_id),
-      authorId: String(row.author_id),
-      authorType: classifyAuthor(String(row.author_kind), String(row.author_id)),
-      createdAt: Number(row.created_at) || 0,
-      simTimeS: Number(row.sim_time_s) || 0,
-      pos,
-      safePos,
-      stripStatus,
-      optionBSafe,
-      summary: describeEntrySummary('world_op', String(row.kind), String(row.action), payload),
+      rawRingKey: rk,
+      milestoneBucket: classifyWorldActivityMilestone('world_op', kind, action, rawEntityId),
+      entry: {
+        source: 'world_op',
+        seq: Number(row.seq) || 0,
+        ringKey: aliasRingKey(rk),
+        region: { rs: Number(row.rs) || 0, ru: Number(row.ru) || 0 },
+        kind,
+        action,
+        entityId: aliasEntityId(rawEntityId),
+        authorId: aliasAuthorId(rawAuthorId, resolvedType),
+        authorType: resolvedType,
+        createdAt: Number(row.created_at) || 0,
+        simTimeS: Number(row.sim_time_s) || 0,
+        pos,
+        safePos,
+        stripStatus,
+        optionBSafe,
+        summary: describeEntrySummary('world_op', kind, action, payload),
+      },
     });
   }
 
   merged.sort((a, b) => {
-    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
-    if (b.seq !== a.seq) return b.seq - a.seq;
-    return a.source.localeCompare(b.source);
+    if (b.entry.createdAt !== a.entry.createdAt) return b.entry.createdAt - a.entry.createdAt;
+    if (b.entry.seq !== a.entry.seq) return b.entry.seq - a.entry.seq;
+    return a.entry.source.localeCompare(b.entry.source);
   });
-  const entries = merged.slice(0, limit);
+  const selected = merged.slice(0, limit);
+  const entries = selected.map((item) => item.entry);
 
   let sharedEditsCount = 0;
   let worldOpsCount = 0;
@@ -468,6 +509,17 @@ export async function queryWorldActivity(
     string,
     { totalOps: number; humanOps: number; agentOps: number; lastActivityMs: number }
   >();
+  const rawRingMap = new Map<
+    string,
+    {
+      ringKey: string;
+      totalOps: number;
+      humanOps: number;
+      agentOps: number;
+      lastActivityMs: number;
+      latestSummary: string | null;
+    }
+  >();
 
   const milestoneBreakdown = {
     m3World: 0,
@@ -477,10 +529,11 @@ export async function queryWorldActivity(
     other: 0,
   };
 
-  for (const e of entries) {
+  for (const item of selected) {
+    const e = item.entry;
     if (e.source === 'shared_edit') sharedEditsCount += 1;
     else worldOpsCount += 1;
-    milestoneBreakdown[classifyWorldActivityMilestone(e.source, e.kind, e.action, e.entityId)] += 1;
+    milestoneBreakdown[item.milestoneBucket] += 1;
     if (e.authorType === 'agent') {
       agentEntries += 1;
       agentSet.add(e.authorId);
@@ -502,10 +555,33 @@ export async function queryWorldActivity(
       else existing.agentOps += 1;
       if (e.createdAt > existing.lastActivityMs) existing.lastActivityMs = e.createdAt;
     }
+    const rawExisting = rawRingMap.get(item.rawRingKey);
+    if (!rawExisting) {
+      rawRingMap.set(item.rawRingKey, {
+        ringKey: e.ringKey,
+        totalOps: 1,
+        humanOps: e.authorType === 'human' ? 1 : 0,
+        agentOps: e.authorType === 'agent' ? 1 : 0,
+        lastActivityMs: e.createdAt,
+        latestSummary: e.summary,
+      });
+    } else {
+      rawExisting.totalOps += 1;
+      if (e.authorType === 'human') rawExisting.humanOps += 1;
+      else rawExisting.agentOps += 1;
+      if (e.createdAt > rawExisting.lastActivityMs) {
+        rawExisting.lastActivityMs = e.createdAt;
+        rawExisting.latestSummary = e.summary;
+      }
+    }
   }
 
   const activeRings: ActiveWorldSummary[] = [...ringMap.entries()]
     .map(([rk, info]) => ({ ringKey: rk, ...info }))
+    .sort((a, b) => b.lastActivityMs - a.lastActivityMs || b.totalOps - a.totalOps);
+
+  const activeRawRings: ActiveWorldRawSummary[] = [...rawRingMap.entries()]
+    .map(([rawRingKey, info]) => ({ rawRingKey, ...info }))
     .sort((a, b) => b.lastActivityMs - a.lastActivityMs || b.totalOps - a.totalOps);
 
   const humans = [...humanSet];
@@ -513,26 +589,41 @@ export async function queryWorldActivity(
   const habitat = ringKey ? summarizeActivityHabitat(getSpec(ringKey)) : null;
 
   return {
-    scope: ringKey ? 'ring' : 'global',
-    ringKey,
-    authorType,
-    habitat,
-    stats: {
-      totalEntries: entries.length,
-      sharedEditsCount,
-      worldOpsCount,
-      humanEntries,
-      agentEntries,
-      uniqueAuthors: humans.length + agents.length,
-      uniqueHumans: humans.length,
-      uniqueAgents: agents.length,
-      activeRings,
-      milestoneBreakdown,
+    snapshot: {
+      scope: ringKey ? 'ring' : 'global',
+      ringKey: ringKey ? aliasRingKey(ringKey) : null,
+      authorType,
+      habitat,
+      stats: {
+        totalEntries: entries.length,
+        sharedEditsCount,
+        worldOpsCount,
+        humanEntries,
+        agentEntries,
+        uniqueAuthors: humans.length + agents.length,
+        uniqueHumans: humans.length,
+        uniqueAgents: agents.length,
+        activeRings,
+        milestoneBreakdown,
+      },
+      collaborators: {
+        humans,
+        agents,
+      },
+      entries,
     },
-    collaborators: {
-      humans,
-      agents,
-    },
-    entries,
+    activeRawRings,
   };
+}
+
+/**
+ * Queries recent multi-agent + human activity across `shared_edit_ops` and `world_ops`,
+ * computing collaborator breakdowns and Option B safe coordinates with aliased identifiers.
+ */
+export async function queryWorldActivity(
+  env: Env,
+  opts: Readonly<QueryWorldActivityOptions> = {},
+): Promise<WorldActivitySnapshot> {
+  const { snapshot } = await queryWorldActivityInternal(env, opts);
+  return snapshot;
 }

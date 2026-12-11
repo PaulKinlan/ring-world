@@ -2,6 +2,7 @@ import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import { handleMcp as handleMcpRequest } from './handler.ts';
+import { aliasRingKey } from './id-alias.ts';
 import { MCP_RESOURCE_TEMPLATES, MCP_RESOURCES } from './resources-prompts.ts';
 import { MCP_TOOLS } from './tools.ts';
 import {
@@ -234,10 +235,9 @@ describe('Remote MCP v9 — plan_orbital_launch (19th), list_active_shared_world
     const live = liveRpc.result.structuredContent;
     expect(live.source).toBe('live-d1');
     expect(live.worlds).toHaveLength(1);
-    expect(live.worlds[0]?.ringKey).toBe('verdant-halo');
-    expect(live.worlds[0]?.joinUrl).toBe(
-      'https://arcward.app/w/verdant-halo?flags=shared-edits,live-presence',
-    );
+    expect(live.worlds[0]?.ringKey).toBe(aliasRingKey('verdant-halo'));
+    expect(live.worlds[0]?.ringKey).not.toBe('verdant-halo');
+    expect(live.worlds[0]?.joinUrl).toBeNull();
     expect(live.worlds[0]?.totalOps).toBeGreaterThanOrEqual(1);
   });
 

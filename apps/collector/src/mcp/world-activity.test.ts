@@ -17,6 +17,7 @@ import {
   resolveOptionBPairCount,
 } from './habitat.ts';
 import { handleMcp } from './handler.ts';
+import { aliasAuthorId, aliasEntityId, MCP_UNTRUSTED_ID_NOTICE } from './id-alias.ts';
 import { buildHabitatProfile } from './profile.ts';
 import { recommendRenderFlagsForSpec } from './vista-profile.ts';
 import { classifyWorldActivityMilestone, resolveOptionBSafePos } from './world-activity.ts';
@@ -224,8 +225,11 @@ describe('Remote MCP v5 — list_world_activity tool, activity resource & join-l
     expect(sc.stats.worldOpsCount).toBe(1);
     expect(sc.stats.humanEntries).toBe(2);
     expect(sc.stats.agentEntries).toBe(1);
-    expect(sc.collaborators.agents).toEqual(['agent:claude:scout-1']);
-    expect(sc.collaborators.humans).toEqual(['human:explorer-7', 'human:paul']);
+    expect(sc.collaborators.agents).toEqual([aliasAuthorId('agent:claude:scout-1', 'agent')]);
+    expect(sc.collaborators.humans).toEqual([
+      aliasAuthorId('human:explorer-7', 'human'),
+      aliasAuthorId('human:paul', 'human'),
+    ]);
     expect(sc.stats.activeRings[0]?.ringKey).toBe('island-three-banded');
 
     // First entry is on Option B window strip -> optionBSafe=false and safePos snapped onto a Land Strip!
@@ -283,8 +287,17 @@ describe('Remote MCP v5 — list_world_activity tool, activity resource & join-l
     expect(parsedActivity.scope).toBe('ring');
     expect(parsedActivity.ringKey).toBe('island-three-banded');
     expect(parsedActivity.stats.totalEntries).toBe(2);
-    expect(parsedActivity.collaborators.agents).toEqual(['agent:claude:scout-1']);
-    expect(parsedActivity.collaborators.humans).toEqual(['human:explorer-7']);
+    expect(parsedActivity.collaborators.agents).toEqual([
+      aliasAuthorId('agent:claude:scout-1', 'agent'),
+    ]);
+    expect(parsedActivity.collaborators.humans).toEqual([
+      aliasAuthorId('human:explorer-7', 'human'),
+    ]);
+    // Raw client-chosen IDs must never appear in activity responses, and entityId is aliased too.
+    expect(readBody.result.contents[0]?.text).not.toContain('agent:claude:scout-1');
+    expect(readBody.result.contents[0]?.text).not.toContain('human:explorer-7');
+    expect(readBody.result.contents[0]?.text).toContain(aliasEntityId('beacon-1'));
+    expect(MCP_UNTRUSTED_ID_NOTICE.length).toBeGreaterThan(20);
   });
 
   it('falls back cleanly when D1 is absent or tables are missing, and validates invalid parameters', async () => {

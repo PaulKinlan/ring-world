@@ -8,6 +8,7 @@ import type { Env } from '../env.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { classifyHabitatStrip, describeHabitatGeometry, resolveHabitatBands } from './habitat.ts';
 import { handleMcp } from './handler.ts';
+import { aliasEntityId } from './id-alias.ts';
 import { classifyWorldAccess, emitAgentPresencePose } from './presence-hook.ts';
 import { MCP_TOOLS } from './tools.ts';
 import { MCP_PROTOCOL_VERSION, parseMcpAgentIdentity } from './types.ts';
@@ -416,8 +417,8 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
         };
       };
       const radarIds = obsBody.result.structuredContent.surroundings.radar.map((r) => r.id);
-      expect(radarIds).toContain('cairn:mcp-cairn-1');
-      expect(radarIds).toContain('echo:mcp-echo-1');
+      expect(radarIds).toContain(`cairn:${aliasEntityId('mcp-cairn-1')}`);
+      expect(radarIds).toContain(`echo:${aliasEntityId('mcp-echo-1')}`);
 
       // 3. sample_local_grid returns exact 17x17 elevation + surface + walkability matrices.
       const gridRes = await handleMcp(

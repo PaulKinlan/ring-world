@@ -12,6 +12,7 @@ import {
   normalizeOptionBBandPairs,
 } from './compare-brief.ts';
 import { handleMcp } from './handler.ts';
+import { aliasAuthorId } from './id-alias.ts';
 import { MCP_RESOURCE_TEMPLATES } from './resources-prompts.ts';
 import { MCP_TOOLS } from './tools.ts';
 
@@ -278,7 +279,8 @@ describe('Remote MCP v6 — compare_world_generators (16th tool) & expedition-br
     expect(cylMd).toContain('Land Strip 3/3');
     expect(cylMd).toContain('avoidWindowStrips: true');
     expect(cylMd).toContain('`1` recent ops');
-    expect(cylMd).toContain('agent:claude:scout-1');
+    expect(cylMd).not.toContain('agent:claude:scout-1');
+    expect(cylMd).toContain(aliasAuthorId('agent:claude:scout-1', 'agent'));
 
     // 2b. Emitted plan_route(...) JSON strictly matches plan_route inputSchema (canonical `pos`, zero `startPos`, #3061)
     const planRouteSchema = MCP_TOOLS.find((t) => t.name === 'plan_route')?.inputSchema as {

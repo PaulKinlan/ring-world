@@ -14,6 +14,7 @@ import {
   formatHabitatBadge,
   type HabitatGeometryInfo,
 } from './habitat.ts';
+import { aliasRingKey } from './id-alias.ts';
 import { MCP_TOPO_DEFAULT_SIZE_PX, MCP_TOPO_MAX_SIZE_PX, MCP_TOPO_MIN_SIZE_PX } from './types.ts';
 
 export type TopoCardView = 'topdown' | 'horizon';
@@ -148,7 +149,7 @@ function renderTopDownSvg(
   parts.push(`<rect width="${widthPx}" height="${heightPx}" fill="#0d131a"/>`);
   parts.push(
     `<text x="${pad}" y="17" fill="#d7e4f2" font-family="monospace" font-size="11">${escapeXml(
-      `${ring.name} · ${formatHabitatBadge(habitat)} · TOPDOWN · R=${Math.round(radiusM)}m · HDG ${Math.round(pose.yawDeg)}°`,
+      `${aliasRingKey(ring.name)} · ${formatHabitatBadge(habitat)} · TOPDOWN · R=${Math.round(radiusM)}m · HDG ${Math.round(pose.yawDeg)}°`,
     )}</text>`,
   );
 
@@ -330,7 +331,7 @@ function renderHorizonSvg(
   );
   parts.push(
     `<text x="${pad}" y="17" fill="#d7e4f2" font-family="monospace" font-size="11">${escapeXml(
-      `${ring.name} · ${formatHabitatBadge(habitat)} · HORIZON · HDG ${Math.round(pose.yawDeg)}°`,
+      `${aliasRingKey(ring.name)} · ${formatHabitatBadge(habitat)} · HORIZON · HDG ${Math.round(pose.yawDeg)}°`,
     )}</text>`,
   );
   parts.push(
