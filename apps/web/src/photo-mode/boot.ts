@@ -2,14 +2,21 @@
 import { PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { formatPostcardClock } from '../postcard/compose.ts';
+import { type composePostcardBlob, formatPostcardClock } from '../postcard/compose.ts';
 import {
   createWorkerFrameCapture,
   type WorkerFrameCaptureHandle,
 } from '../postcard/worker-capture.ts';
 import { tAt, timeForT } from '../world.ts';
 import { resolvePhotoModeSceneGuide } from './flavor.ts';
-import { exportPhotoPostcard } from './postcard.ts';
+import {
+  exportPhotoPostcard,
+  PHOTO_BEFORE_COMPOSE_EVENT,
+  PHOTO_SAVED_EVENT,
+  type PhotoBeforeComposeDetail,
+  type PhotoPostcardDecorator,
+  type PhotoSavedDetail,
+} from './postcard.ts';
 import {
   clampTimelapseSpeed,
   createInitialPhotoModeState,
@@ -22,6 +29,13 @@ import {
 import { createPhotoModeUi, type PhotoModeUi } from './ui.ts';
 
 export const PHOTO_MODE_EVENT = 'arcward:photo-mode';
+export {
+  PHOTO_BEFORE_COMPOSE_EVENT,
+  PHOTO_SAVED_EVENT,
+  type PhotoBeforeComposeDetail,
+  type PhotoPostcardDecorator,
+  type PhotoSavedDetail,
+};
 
 export interface PhotoModeController {
   readonly state: PhotoModeState;
@@ -41,6 +55,8 @@ export interface AttachPhotoModeOptions {
   readonly win?: Window;
   readonly copyText?: (text: string) => Promise<void>;
   readonly mountUi?: boolean;
+  readonly capture?: WorkerFrameCaptureHandle;
+  readonly composePostcard?: typeof composePostcardBlob;
 }
 
 function safeObsEvent(name: string, data: Record<string, string | number | boolean>): void {
@@ -111,10 +127,12 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
   let timeScaleChanged = false;
   let exporting = false;
 
+  const ownsCapture = !safeOpts.capture;
   const capture: WorkerFrameCaptureHandle | null =
-    app?.render && typeof app.render.on === 'function' && typeof app.render.send === 'function'
+    safeOpts.capture ??
+    (app?.render && typeof app.render.on === 'function' && typeof app.render.send === 'function'
       ? createWorkerFrameCapture(app.render)
-      : null;
+      : null);
 
   const collectUiRoots = (): Element[] => {
     if (!doc) return [];
@@ -272,9 +290,52 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
       return false;
     }
     exporting = true;
-    ui?.setStatus('Capturing Ring-Address postcard…');
     try {
       const v = readViewPose(app, currentSpec);
+      const beforeDetail: PhotoBeforeComposeDetail = {
+        spec: currentSpec,
+        pos: v.pos,
+        look: v.look,
+        timeS: v.timeS,
+        dayFraction: state.dayFraction,
+        decorators: [],
+      };
+      if (doc && typeof doc.dispatchEvent === 'function') {
+        let cancelled = false;
+        try {
+          if (typeof CustomEvent === 'function') {
+            const ev = new CustomEvent(PHOTO_BEFORE_COMPOSE_EVENT, {
+              cancelable: true,
+              detail: beforeDetail,
+            });
+            doc.dispatchEvent(ev);
+            cancelled = ev.defaultPrevented;
+          } else {
+            let prevented = false;
+            const ev = {
+              type: PHOTO_BEFORE_COMPOSE_EVENT,
+              cancelable: true,
+              detail: beforeDetail,
+              get defaultPrevented() {
+                return prevented;
+              },
+              preventDefault() {
+                prevented = true;
+              },
+            };
+            doc.dispatchEvent(ev as unknown as Event);
+            cancelled = prevented;
+          }
+        } catch {
+          // Isolate DOM listener throws so postcard export still proceeds.
+        }
+        if (cancelled) {
+          if (!stopped) ui?.setStatus('Postcard export cancelled.');
+          return false;
+        }
+      }
+
+      ui?.setStatus('Capturing Ring-Address postcard…');
       const res = await exportPhotoPostcard({
         capture,
         doc,
@@ -283,6 +344,9 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
           (typeof navigator !== 'undefined' && navigator.clipboard?.writeText
             ? (text) => navigator.clipboard.writeText(text)
             : undefined),
+        decorators: beforeDetail.decorators,
+        filename: beforeDetail.filename,
+        compose: safeOpts.composePostcard,
         meta: {
           spec: currentSpec,
           baseAddress: app.address,
@@ -298,6 +362,31 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
           res.copiedUrl ? `Saved ${res.filename} and copied share link.` : `Saved ${res.filename}.`,
         );
         safeObsEvent('photo-mode.export', { bytes: res.bytes, copiedUrl: res.copiedUrl });
+        if (doc && typeof doc.dispatchEvent === 'function') {
+          const savedDetail: PhotoSavedDetail = {
+            filename: res.filename,
+            spec: currentSpec,
+            pos: v.pos,
+            look: v.look,
+            timeS: v.timeS,
+            dayFraction: state.dayFraction,
+            caption: res.caption,
+            bytes: res.bytes,
+            copiedUrl: res.copiedUrl,
+          };
+          try {
+            if (typeof CustomEvent === 'function') {
+              doc.dispatchEvent(new CustomEvent(PHOTO_SAVED_EVENT, { detail: savedDetail }));
+            } else {
+              doc.dispatchEvent({
+                type: PHOTO_SAVED_EVENT,
+                detail: savedDetail,
+              } as unknown as Event);
+            }
+          } catch {
+            // Isolate DOM listener throws after saving.
+          }
+        }
       }
       return true;
     } catch (err) {
@@ -412,7 +501,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
         // Ignore teardown errors.
       }
       try {
-        capture?.dispose();
+        if (ownsCapture) capture?.dispose();
       } catch {
         // Ignore capture disposal errors.
       }

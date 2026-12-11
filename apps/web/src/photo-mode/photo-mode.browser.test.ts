@@ -2,8 +2,15 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
+import { drawVistaStamp } from '../vista-hunts/stamp.ts';
 import { timeForT } from '../world.ts';
-import { attachPhotoMode } from './boot.ts';
+import {
+  attachPhotoMode,
+  PHOTO_BEFORE_COMPOSE_EVENT,
+  PHOTO_SAVED_EVENT,
+  type PhotoBeforeComposeDetail,
+  type PhotoSavedDetail,
+} from './boot.ts';
 import { PHOTO_MODE_STYLE_ID } from './ui.ts';
 
 function rectsOverlap(a: DOMRect, b: DOMRect, tol = 0.5): boolean {
@@ -176,5 +183,102 @@ describe('photo-mode real Chromium layout, Clean View, Option B & mobile clamp',
     }
 
     expect(document.getElementById(PHOTO_MODE_STYLE_ID)).toBeNull();
+  });
+
+  it('paints before-compose decorators (vista stamp) onto the composed PNG before the caption band and fires photo-saved (#5019)', async () => {
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = 640;
+    srcCanvas.height = 360;
+    const srcCtx = srcCanvas.getContext('2d') as CanvasRenderingContext2D;
+    srcCtx.fillStyle = '#204060';
+    srcCtx.fillRect(0, 0, 640, 360);
+
+    const app = makeFakeApp('ring-v1', 'rim', 500);
+    let capturedBlob: Blob | null = null;
+    const origCreateObjectUrl = URL.createObjectURL.bind(URL);
+    const createUrlSpy = (obj: Blob | MediaSource): string => {
+      if (obj instanceof Blob) capturedBlob = obj;
+      return origCreateObjectUrl(obj);
+    };
+    URL.createObjectURL = createUrlSpy;
+
+    const savedEvents: PhotoSavedDetail[] = [];
+    const onBefore = (ev: Event) => {
+      const detail = (ev as CustomEvent<PhotoBeforeComposeDetail>).detail;
+      detail.decorators.push((ctx2d, width, height) => {
+        drawVistaStamp(ctx2d, width, height, {
+          date: '2026-12-11',
+          province: 'Blue shelf',
+        });
+      });
+      detail.filename = 'arcward-vista-amber-reach-2026-12-11.png';
+    };
+    const onSaved = (ev: Event) => {
+      savedEvents.push((ev as CustomEvent<PhotoSavedDetail>).detail);
+    };
+    document.addEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onBefore);
+    document.addEventListener(PHOTO_SAVED_EVENT, onSaved);
+
+    const ctrl = attachPhotoMode(app, {
+      doc: document,
+      win: window,
+      mountUi: false,
+      capture: {
+        requestRaw: async () => {
+          throw new Error('unused');
+        },
+        provider: async () => ({
+          source: srcCanvas,
+          width: 640,
+          height: 360,
+          via: 'provider',
+          nativeScale: 1,
+          release() {},
+        }),
+        dispose() {},
+      },
+    });
+
+    try {
+      expect(await ctrl.exportPostcard()).toBe(true);
+      expect(savedEvents).toHaveLength(1);
+      expect(savedEvents[0]?.filename).toBe('arcward-vista-amber-reach-2026-12-11.png');
+      expect(savedEvents[0]?.bytes).toBeGreaterThan(500);
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      if (!capturedBlob) return;
+
+      const bitmap = await createImageBitmap(capturedBlob);
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = bitmap.width;
+      outCanvas.height = bitmap.height;
+      try {
+        const outCtx = outCanvas.getContext('2d') as CanvasRenderingContext2D;
+        outCtx.drawImage(bitmap, 0, 0);
+        const changed = (x: number, y: number, w: number, h: number): number => {
+          const px = outCtx.getImageData(x, y, w, h).data;
+          let n = 0;
+          for (let i = 0; i < px.length; i += 4) {
+            if (px[i] !== 0x20 || px[i + 1] !== 0x40 || px[i + 2] !== 0x60) n++;
+          }
+          return n;
+        };
+        // Top-right corner carries the vista stamp decorator; bottom carries the address caption;
+        // top-left remains untouched base sky color.
+        expect(changed(520, 0, 120, 110)).toBeGreaterThan(1500);
+        expect(changed(0, 300, 640, 60)).toBeGreaterThan(2000);
+        expect(changed(0, 0, 200, 140)).toBe(0);
+      } finally {
+        bitmap.close();
+        outCanvas.width = 0;
+        outCanvas.height = 0;
+      }
+    } finally {
+      ctrl.stop();
+      document.removeEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onBefore);
+      document.removeEventListener(PHOTO_SAVED_EVENT, onSaved);
+      URL.createObjectURL = origCreateObjectUrl;
+      srcCanvas.width = 0;
+      srcCanvas.height = 0;
+    }
   });
 });

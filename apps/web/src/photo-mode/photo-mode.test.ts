@@ -8,7 +8,14 @@ import photoModeFlag, { PHOTO_MODE_FLAG } from '../flags/photo-mode.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { timeForT } from '../world.ts';
-import { attachPhotoMode, PHOTO_MODE_EVENT } from './boot.ts';
+import {
+  attachPhotoMode,
+  PHOTO_BEFORE_COMPOSE_EVENT,
+  PHOTO_MODE_EVENT,
+  PHOTO_SAVED_EVENT,
+  type PhotoBeforeComposeDetail,
+  type PhotoSavedDetail,
+} from './boot.ts';
 import {
   hasCuratedPhotoModeGenerator,
   isPhotoModePosInOptionBWindow,
@@ -18,7 +25,7 @@ import {
   resolvePhotoModeOptionBBandPairs,
   resolvePhotoModeSceneGuide,
 } from './flavor.ts';
-import { buildPhotoPostcardCaption } from './postcard.ts';
+import { buildPhotoPostcardCaption, exportPhotoPostcard } from './postcard.ts';
 import {
   clampTimelapseSpeed,
   createInitialPhotoModeState,
@@ -726,5 +733,251 @@ describe('photo-mode state & #5106 keyboard guards', () => {
     expect(forcedIdx).toBeGreaterThan(captionYieldIdx);
     expect(PHOTO_MODE_HUD_CSS).not.toContain('!important');
     expect(PHOTO_MODE_HUD_CSS).toContain('.aw-toast.aw-show');
+  });
+
+  it('runs exportPhotoPostcard decorators before captioning with error isolation, filename sanitization, and cleanup (#5019)', async () => {
+    const { spec } = ringSpecFromName('amber-reach', { ringClass: 'small' });
+    const ops: string[] = [];
+    const createdCanvases: Array<{ width: number; height: number }> = [];
+    const downloads: string[] = [];
+
+    const doc = {
+      body: { appendChild: () => {} },
+      createElement(tag: string) {
+        if (tag === 'canvas') {
+          const canvas = {
+            width: 0,
+            height: 0,
+            getContext(kind: string) {
+              if (kind !== '2d') return null;
+              return {
+                imageSmoothingEnabled: false,
+                imageSmoothingQuality: 'low',
+                drawImage: (_src: unknown, _x: number, _y: number, w: number, h: number) => {
+                  ops.push(`drawImage:${w}x${h}`);
+                },
+                save: () => ops.push('save'),
+                restore: () => ops.push('restore'),
+                fillRect: () => ops.push('fillRect'),
+              };
+            },
+          };
+          createdCanvases.push(canvas);
+          return canvas;
+        }
+        const anchor = {
+          href: '',
+          download: '',
+          rel: '',
+          style: {} as Record<string, string>,
+          click() {
+            downloads.push(anchor.download);
+          },
+          remove() {},
+        };
+        return anchor;
+      },
+    } as unknown as Document;
+
+    let released = 0;
+    const capture = {
+      requestRaw: async () => {
+        throw new Error('unused');
+      },
+      provider: async () => ({
+        source: {} as CanvasImageSource,
+        width: 320,
+        height: 180,
+        via: 'provider' as const,
+        nativeScale: 1 as const,
+        release: () => {
+          released += 1;
+        },
+      }),
+      dispose() {},
+    };
+
+    let composedWithCanvas = false;
+    const result = await exportPhotoPostcard({
+      capture,
+      doc,
+      scale: 2,
+      filename: '../evil/\u0007custom-shot',
+      decorators: [
+        (ctx, w, h) => {
+          ops.push(`dec1:${w}x${h}`);
+          ctx.fillRect(0, 0, w, h);
+        },
+        () => {
+          ops.push('dec2-throw');
+          throw new Error('listener bug');
+        },
+        (_ctx, w, h) => {
+          ops.push(`dec3:${w}x${h}`);
+        },
+      ],
+      compose: async (source, width, height, opts) => {
+        ops.push(`compose:${width}x${height}:scale=${opts?.scale ?? 1}`);
+        composedWithCanvas = source === (createdCanvases[0] as unknown as CanvasImageSource);
+        return { blob: new Blob(['png-bytes'], { type: 'image/png' }), width, height };
+      },
+      meta: {
+        spec,
+        baseAddress: { ring: 'amber-reach', overrides: {}, flags: [PHOTO_MODE_FLAG] },
+        pos: { ts0: 0, s: 20, u: 0, h: 12 },
+        look: [0.25, -0.1],
+        timeS: 100,
+        dayFractionOverride: 0.5,
+        origin: 'https://arcward.app',
+      },
+    });
+
+    expect(composedWithCanvas).toBe(true);
+    expect(ops).toEqual([
+      'drawImage:640x360',
+      'save',
+      'dec1:640x360',
+      'fillRect',
+      'restore',
+      'save',
+      'dec2-throw',
+      'restore',
+      'save',
+      'dec3:640x360',
+      'restore',
+      'compose:640x360:scale=1',
+    ]);
+    expect(result.filename).toBe('evilcustom-shot.png');
+    expect(downloads).toEqual(['evilcustom-shot.png']);
+    expect(createdCanvases[0]?.width).toBe(0);
+    expect(createdCanvases[0]?.height).toBe(0);
+    expect(released).toBe(1);
+
+    // Fast path: 0 decorators allocates no intermediate canvas.
+    const fastCanvasesBefore = createdCanvases.length;
+    const fastRes = await exportPhotoPostcard({
+      capture,
+      doc,
+      filename: '   ',
+      compose: async (_source, width, height) => ({
+        blob: new Blob(['ok'], { type: 'image/png' }),
+        width,
+        height,
+      }),
+      meta: {
+        spec,
+        baseAddress: { ring: 'amber-reach', overrides: {}, flags: [PHOTO_MODE_FLAG] },
+        pos: { ts0: 0, s: 20, u: 0, h: 12 },
+        look: [0, 0],
+        timeS: 100,
+        dayFractionOverride: 0.5,
+        origin: 'https://arcward.app',
+      },
+    });
+    expect(createdCanvases.length).toBe(fastCanvasesBefore);
+    expect(fastRes.filename).toBe('arcward-amber-reach-12-00.png');
+    expect(released).toBe(2);
+  });
+
+  it('dispatches cancellable arcward:photo-before-compose and arcward:photo-saved hooks around exportPostcard (#5019)', async () => {
+    const { spec } = ringSpecFromName('amber-reach', { ringClass: 'small' });
+    const pos = { ts0: 0, s: 100, u: 0, h: 20 };
+    const look = [0.4, -0.15] as const;
+    const timeS = timeForT(spec, pos, 0.38);
+
+    const app = {
+      spec,
+      address: { ring: 'amber-reach', overrides: {}, flags: [PHOTO_MODE_FLAG], t: 0.38 },
+      flags: [PHOTO_MODE_FLAG],
+      sim: { send: () => {}, on: () => () => {} },
+      readLiveView: () => ({ tick: 1, pos, look }),
+      readCurrentView: () => ({ pos, look, timeS, mode: 'fly' as const }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const doc = new StubDoc();
+    let captureCalls = 0;
+    let shouldFailCapture = false;
+    const capture = {
+      requestRaw: async () => {
+        throw new Error('unused');
+      },
+      provider: async () => {
+        captureCalls += 1;
+        if (shouldFailCapture) throw new Error('gpu lost');
+        return {
+          source: {} as CanvasImageSource,
+          width: 160,
+          height: 90,
+          via: 'provider' as const,
+          nativeScale: 1 as const,
+          release() {},
+        };
+      },
+      dispose() {},
+    };
+
+    const ctrl = attachPhotoMode(app, {
+      doc: doc as unknown as Document,
+      win: new EventTarget() as unknown as Window,
+      mountUi: false,
+      capture,
+      copyText: async () => {},
+      composePostcard: async (_source, width, height) => ({
+        blob: new Blob(['png-data'], { type: 'image/png' }),
+        width,
+        height,
+      }),
+    });
+
+    const beforeDetails: PhotoBeforeComposeDetail[] = [];
+    const savedDetails: PhotoSavedDetail[] = [];
+    let cancelNext = true;
+    const onBefore = (ev: Event) => {
+      const detail = (ev as CustomEvent<PhotoBeforeComposeDetail>).detail;
+      beforeDetails.push(detail);
+      if (cancelNext) {
+        ev.preventDefault();
+        return;
+      }
+      detail.decorators.push(() => {});
+      detail.filename = 'arcward-hook-override.png';
+    };
+    const onSaved = (ev: Event) => {
+      savedDetails.push((ev as CustomEvent<PhotoSavedDetail>).detail);
+    };
+    doc.addEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onBefore);
+    doc.addEventListener(PHOTO_SAVED_EVENT, onSaved);
+
+    // 1. preventDefault() aborts before GPU frame capture and suppresses photo-saved.
+    expect(await ctrl.exportPostcard()).toBe(false);
+    expect(beforeDetails).toHaveLength(1);
+    expect(beforeDetails[0]).toMatchObject({ spec, pos, look, timeS });
+    expect(captureCalls).toBe(0);
+    expect(savedDetails).toHaveLength(0);
+
+    // 2. Normal flow forwards filename override & fires photo-saved with filename and metadata.
+    cancelNext = false;
+    expect(await ctrl.exportPostcard()).toBe(true);
+    expect(captureCalls).toBe(1);
+    expect(savedDetails).toHaveLength(1);
+    expect(savedDetails[0]).toMatchObject({
+      filename: 'arcward-hook-override.png',
+      spec,
+      pos,
+      look,
+      timeS,
+      bytes: 8,
+      copiedUrl: true,
+    });
+
+    // 3. Capture failure does not dispatch photo-saved.
+    shouldFailCapture = true;
+    expect(await ctrl.exportPostcard()).toBe(false);
+    expect(savedDetails).toHaveLength(1);
+
+    doc.removeEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onBefore);
+    doc.removeEventListener(PHOTO_SAVED_EVENT, onSaved);
+    ctrl.stop();
   });
 });
