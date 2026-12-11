@@ -349,10 +349,18 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     });
     await pass.init(mock.device, ring);
 
-    // Seed near level-0 tiles (ts=0,1 at 0..256m) + far level-0 tiles (ts=4,5 at 512..768m)
-    // and coarse level-6 tiles (>= 6 switches to coarse index buffer on high quality).
+    // Seed near level-0 tiles (ts=0,1 at 0..128 m), far fine level-2/3 tiles (level < 4 uses the
+    // 65x65 fine mesh on high quality), and coarse level-6 tiles (>= 4 switches to coarse 33x33).
     for (const ts of [0, 1, 4, 5]) {
       expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts, tu: 0 }))).toBe(
+        true,
+      );
+    }
+    for (const level of [1, 2, 3]) {
+      expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level, ts: 1, tu: 0 }))).toBe(
+        true,
+      );
+      expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level, ts: 2, tu: 0 }))).toBe(
         true,
       );
     }
@@ -628,6 +636,11 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(farBody).not.toContain('evaluateTerrainSurfaceGrad(');
     expect(farBody).not.toContain('ambientAt(');
     expect(farBody).not.toContain('dpdx(surfDetailPos)');
+    // Far-terrain evaluator reuses cached massif noise in canopy and skips gMid gradients past 6 km (#4722).
+    const evalFarStart = wgsl.indexOf('fn evaluateTerrainSurfaceFar(');
+    const evalFarBody = wgsl.slice(evalFarStart, farStart);
+    expect(evalFarBody).toContain('applyFarForestCanopyCore(');
+    expect(evalFarBody).toContain('if (midGradFade > 0.001)');
 
     pass.destroy();
   });
@@ -786,7 +799,7 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       TER_HAS_STRATA: 1,
       TER_HAS_CANOPY: 1,
       TER_HAS_FINE: 1,
-      TER_MAX_2_LAYERS: 0,
+      TER_MAX_2_LAYERS: 1,
       TER_HAS_WINDOW_CUTOUT: 0,
       TER_HAS_NORMAL_ROUGHNESS: 0,
       TER_SURFACES_ACTIVE: 1,
@@ -799,8 +812,8 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(specCalls.length).toBe(1);
     expect(usedSpecs[0]).toEqual(specCalls[0]?.constants);
 
-    // Prepass with surfaces toggled off compiles TER_SURFACES_ACTIVE: 0 and fences stale resolutions across destroy().
-    pass.setSurfacesEnabled(false);
+    // Prepass ALWAYS compiles macro-only TER_SURFACES_ACTIVE: 0 (even with surfaces enabled, #4722)
+    // and fences stale resolutions across destroy().
     deferNext = true;
     pass.prepass(frameCtx(3), enc);
     expect(specCalls.length).toBe(2);
