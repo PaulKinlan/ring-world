@@ -387,7 +387,12 @@ export async function handleMcp(
       }
       const ipLimiter = opts.writeIpLimiter ?? defaultWriteIpLimiter;
       if (!ipLimiter.take(`${clientIpRateKey(request)}:mcp-w`, (opts.now ?? Date.now)())) {
-        return rpcErr(replyId, JSONRPC_RATE_LIMITED, 'write rate limit exceeded for this address', 429);
+        return rpcErr(
+          replyId,
+          JSONRPC_RATE_LIMITED,
+          'write rate limit exceeded for this address',
+          429,
+        );
       }
     }
     const rawToolArgs = params ? own(params, 'arguments') : undefined;

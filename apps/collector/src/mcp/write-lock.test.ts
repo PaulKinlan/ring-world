@@ -65,9 +65,9 @@ describe('remote MCP write lock', () => {
     const env = makeEnv({ MCP_WRITE_TOKENS: 'w-tok-1, w-tok-2' });
     const bad = await handleMcp(call('place_cairn', { Authorization: 'Bearer nope' }), env);
     expect(bad.status).toBe(401);
-    expect(authorizeWriteBearer(call('place_cairn', { Authorization: 'Bearer w-tok-2' }), env)).toBe(
-      true,
-    );
+    expect(
+      authorizeWriteBearer(call('place_cairn', { Authorization: 'Bearer w-tok-2' }), env),
+    ).toBe(true);
     const good = await handleMcp(call('place_cairn', { Authorization: 'Bearer w-tok-2' }), env, {
       writeIpLimiter: new RateLimiter(10, 10),
     });
@@ -76,9 +76,9 @@ describe('remote MCP write lock', () => {
 
   it('accepts MCP_API_TOKENS for writes when those gate everything', () => {
     const env = makeEnv({ MCP_API_TOKENS: 'api-tok' });
-    expect(authorizeWriteBearer(call('place_cairn', { Authorization: 'Bearer api-tok' }), env)).toBe(
-      true,
-    );
+    expect(
+      authorizeWriteBearer(call('place_cairn', { Authorization: 'Bearer api-tok' }), env),
+    ).toBe(true);
   });
 
   it('keeps local dev open without tokens', () => {
