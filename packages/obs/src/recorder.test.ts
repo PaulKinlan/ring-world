@@ -299,6 +299,62 @@ describe('recorder with a listener', () => {
     expect(got.some((r) => r.k === 'error' && r.d?.kind === 'gpu.uncaptured')).toBe(true);
   });
 
+  it('counts device-loss scope rejections and post-loss uncaptured cascades instead of reporting each (#5163)', async () => {
+    initObs({ thread: 'render', dev: false, sampleEvery: 1 });
+    const got = capture();
+
+    // 1. Every open scope rejecting with "Instance dropped" after loss is counted, not an error;
+    //    an unrelated scope rejection is still an error.
+    const droppedDevice = {
+      pushErrorScope() {},
+      popErrorScope: () =>
+        Promise.reject(
+          Object.assign(new Error('Instance dropped in popErrorScope'), { name: 'OperationError' }),
+        ),
+    } as unknown as GPUDevice;
+    for (let i = 0; i < 8; i++) gpuErrorScope(droppedDevice, `pass.init.p${i}`, () => i);
+    const oddDevice = {
+      pushErrorScope() {},
+      popErrorScope: () => Promise.reject(new Error('unexpected scope failure')),
+    } as unknown as GPUDevice;
+    gpuErrorScope(oddDevice, 'odd', () => 0);
+    for (let t = 0; t < 4; t++) await Promise.resolve();
+    flushObs();
+    // The unrelated device still reports both of its rejected scopes (validation + out-of-memory).
+    expect(got.filter((r) => r.k === 'error' && r.d?.kind === 'gpu.scope')).toHaveLength(2);
+    const scopeLost = got.find((r) => r.k === 'count' && r.n === 'gpu.scope-lost');
+    expect(scopeLost?.k === 'count' && scopeLost.v).toBe(16);
+
+    // 2. Uncaptured errors are reported until the device is lost, then only counted.
+    got.length = 0;
+    const listeners = new Map<string, (ev: Event) => void>();
+    let resolveLost!: (info: GPUDeviceLostInfo) => void;
+    const device = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        listeners.set(type, fn);
+      },
+      lost: new Promise<GPUDeviceLostInfo>((res) => {
+        resolveLost = res;
+      }),
+    } as unknown as GPUDevice;
+    watchDevice(device);
+    const fire = (message: string) =>
+      listeners.get('uncapturederror')?.({ error: { message } } as unknown as Event);
+    fire('real validation error before loss');
+    resolveLost({
+      reason: 'unknown',
+      message: 'A valid external Instance reference no longer exists.',
+    } as GPUDeviceLostInfo);
+    await Promise.resolve();
+    for (let i = 0; i < 50; i++)
+      fire('[Invalid CommandBuffer] is invalid due to a previous error.');
+    flushObs();
+    expect(got.filter((r) => r.k === 'error' && r.d?.kind === 'gpu.uncaptured')).toHaveLength(1);
+    expect(got.filter((r) => r.k === 'error' && r.d?.kind === 'gpu.lost')).toHaveLength(1);
+    const after = got.find((r) => r.k === 'count' && r.n === 'gpu.uncaptured-after-lost');
+    expect(after?.k === 'count' && after.v).toBe(50);
+  });
+
   it('guards obs.count finite overflow and caps span name table at MAX_SPAN_NAMES without Uint16 wrap (#1659)', () => {
     initObs({ thread: 'sim', dev: false, sampleEvery: 1 });
     const got = capture();

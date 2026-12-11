@@ -5,7 +5,10 @@ import { debugRing } from '../debug/ring.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import { createMigrationFlocksPass, flag, MIGRATION_FLOCKS_PASS_ORDER } from './pass.ts';
 
@@ -291,7 +294,14 @@ describe('MigrationFlocksPass (WebGPU, ?flags=migration-flocks)', () => {
       console.info(
         `gpu.migration-flocks ${isSoftware ? '320x180' : '1080p'} high (f16=${stats.usingF16}, sw=${isSoftware}, birds=${stats.visibleCount}, skeins=${stats.skeinCount}, thermals=${stats.thermalCount}, calls=${stats.drawCalls}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );
-      expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.0);
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.migration-flocks',
+        p50Ms: p50,
+        p95Ms: p95,
+        hardwareCapMs: 1.0,
+        software: isSoftware,
+        sampleCount: hist.count,
+      });
     }
   });
 });
