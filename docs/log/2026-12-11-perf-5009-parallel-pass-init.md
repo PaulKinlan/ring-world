@@ -26,5 +26,12 @@
 - `vitest --project node src/frame/`: **`14/14` files / `97/97` tests PASS**.
 - `pnpm check --browser=none`: **PASS** (`19/19` repo checks, `7/7` tasks — `@arcward/render:lint`, `typecheck`, `test:node` `305/305`; `@arcward/web:lint`, `typecheck`, `test:node` **`323/323` / `1,903/1,903`**, `build`).
 
-### Chromium & Real Metal 3 Verification
-- Queued for `[chromium-slot]` full uncached `pnpm check` (`@arcward/render:test:browser`, incl. `src/frame/renderer.browser.test.ts`) alongside `PR #5051`, plus boot-to-world timing verification on `[gpu-lock]`.
+### Real Apple Metal 3 Verification (`apple · metal-3`, `sw=false`, `0` errors)
+- **Balanced `ABBA` `macbook-great-bare-high` (`2429×1518`, `origin/main` `c3fa92495` vs `PASS_INIT_CONCURRENCY = 8`):**
+  - Pre-world `gpu.tonemap` frames during `#initPasses`: **`19, 19 -> 8, 7`** (median **`19.0 -> 7.5`**, **`-60.5%`** / `~2.5×` faster `#initPasses`).
+  - Rendered world `gpu.terrain` frames in the first 2 s: **`49, 48 -> 59, 55`** (`+17%`, `0` errors).
+- **Balanced 8-run `ABBAABBA` fresh-browser cold boot (`ref-high-day`, `1440×900@2x`, `0` errors):**
+  - Wall time to first world frame (`__arcwardShotReady`, `settleMs=0`): **`3363.3 -> 3185.7 ms`** (**`-177.6 ms` / `-5.3%`**).
+
+### Chromium Verification
+- Queued for `[chromium-slot]` full uncached `pnpm check` (`@arcward/render:test:browser`, incl. `src/frame/renderer.browser.test.ts`) alongside `PR #5051`.
