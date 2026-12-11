@@ -244,12 +244,20 @@ describe('daily ring postcards (Chromium)', () => {
     expect(dialog).toBeDefined();
     if (!dialog) throw new Error('no calendar');
 
-    await expect.poll(() => dialog.querySelectorAll('.aw-rotd-thumbs img').length).toBe(1);
+    await expect
+      .poll(() => dialog.querySelectorAll('.aw-rotd-thumbs img').length, {
+        timeout: 10_000,
+        interval: 25,
+      })
+      .toBe(1);
     const todayImgs = Array.from(dialog.querySelectorAll<HTMLImageElement>('.aw-rotd-thumbs img'));
     expect(todayImgs[0]?.width).toBeLessThanOrEqual(MAX_THUMB_WIDTH);
     expect(todayImgs[0]?.height).toBeLessThanOrEqual(MAX_THUMB_HEIGHT);
     await expect
-      .poll(() => todayImgs[0]?.complete && (todayImgs[0]?.naturalWidth ?? 0) > 0)
+      .poll(() => todayImgs[0]?.complete && (todayImgs[0]?.naturalWidth ?? 0) > 0, {
+        timeout: 10_000,
+        interval: 25,
+      })
       .toBe(true);
     // Still no link inside today's detail when already on today's ring.
     expect(dialog.querySelector('.aw-rotd-detail a')).toBeNull();
@@ -267,10 +275,19 @@ describe('daily ring postcards (Chromium)', () => {
     expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth);
 
     // Capture a second postcard while today's detail is open and verify live update.
+    // Wait for thumbnail downscaling + IndexedDB write persistence to flush before polling the
+    // follow-up `loadPostcards()` -> `calendar.updatePostcards()` refresh so heavy parallel runs
+    // never race Vitest's default 1 s poll timeout (#5044).
     activeDaily = dec14;
     dialog.querySelector<HTMLButtonElement>('.aw-rotd-cell[data-date="2026-12-14"]')?.click();
     await overlay.capture();
-    await expect.poll(() => dialog.querySelectorAll('.aw-rotd-thumbs img').length).toBe(2);
+    await store2.flush();
+    await expect
+      .poll(() => dialog.querySelectorAll('.aw-rotd-thumbs img').length, {
+        timeout: 10_000,
+        interval: 25,
+      })
+      .toBe(2);
 
     ctrl2.stop();
     store2.dispose();

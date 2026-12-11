@@ -431,6 +431,19 @@ async function canPresent(): Promise<boolean> {
   }
 }
 
+/**
+ * Eagerly-hydrating feature flags whose `@arcward/ui` panels load asynchronously inside
+ * `#arcward-ui [data-panel="<id>"]` after boot (`packages/ui/src/lazy.ts`, #5050).
+ * Dormant zero-import flags (`flag-hub`, `world-lab`, `coriolis-hops`, `rim-ascender`,
+ * `hydro-skimmer`) intentionally stay empty until triggered by hotkey/launcher and are excluded.
+ */
+const LAZY_FLAG_TO_PANEL: readonly (readonly [flagName: string, panelId: string])[] = [
+  ['physical-artifacts', 'artifacts'],
+  ['signal-cairns', 'cairns'],
+  ['echo-stones', 'echo-stones'],
+  ['fauna', 'fauna-guide'],
+];
+
 async function laptopPage(search: string) {
   const p = boot(search);
   expect(await p.sk.app.started).toBe(true);
@@ -443,11 +456,29 @@ async function laptopPage(search: string) {
   // Wait for lazy `contextual-hud` to finish its dynamic import and mark `<html>` active so
   // dormant panels (`caves-hud`, `craft`, `thermals`, `weather-hud`) settle identically on
   // cold-cache and warm-cache boots (#4838).
-  if (p.sk.flags.some((f) => f.name === 'contextual-hud')) {
+  const activeFlags = new Set(p.sk.flags.map((f) => f.name));
+  if (activeFlags.has('contextual-hud')) {
     await until(
       () => document.documentElement.getAttribute('data-chud-active') === 'true',
       15_000,
       'contextual-hud to attach',
+    );
+  }
+  // Wait for every active flag's lazy-loaded UI panel to finish both dynamic import hops
+  // (flag boot module -> `DORMANT_PANEL_SPECS` panel module) so the stability poll below cannot
+  // exit prematurely during a cold Vite transform gap between boots (#5050).
+  const expectedLazyPanels = LAZY_FLAG_TO_PANEL.filter(([flagName]) =>
+    activeFlags.has(flagName),
+  ).map(([, panelId]) => panelId);
+  if (expectedLazyPanels.length > 0) {
+    await until(
+      () =>
+        expectedLazyPanels.every((panelId) => {
+          const el = document.querySelector<HTMLElement>(`#arcward-ui [data-panel="${panelId}"]`);
+          return el !== null && el.childElementCount > 0;
+        }),
+      20_000,
+      `lazy overlay panels (${expectedLazyPanels.join(', ')}) to hydrate`,
     );
   }
   // Wait for the first sim `view` message to reach the overlay so `[data-panel="mode"]` has
@@ -468,12 +499,12 @@ async function laptopPage(search: string) {
   const frame = await Promise.race([p.sk.app.firstFrame, sleep(20_000).then(() => -1)]);
   await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
   // Panels arrive lazily and animate over 220 ms CSS transitions (`contextual-hud`), so read the
-  // layout only once all finite panel animations have finished and two consecutive captures 250 ms
-  // apart match (#4838).
+  // layout only once all finite panel animations have finished and two consecutive captures 300 ms
+  // apart match (#4838, #5050).
   let layout = overlayLayout();
   let stableRuns = 0;
   for (let i = 0; i < 24; i++) {
-    await sleep(250);
+    await sleep(300);
     const next = overlayLayout();
     const animating = hasFinitePanelAnimation();
     const same = !animating && JSON.stringify(next) === JSON.stringify(layout);
@@ -483,15 +514,20 @@ async function laptopPage(search: string) {
   }
   const phone = document.querySelector('#arcward-ui .aw-phone') !== null;
   const startStep = document.querySelector('.aw-mobile-start') !== null;
+  // Capture any dev-mode `[data-panel="errors"]` text so a boot-time error on one run prints a
+  // self-diagnosing report if the laptop parity check fails (#5044).
+  const errorsText =
+    document.querySelector<HTMLElement>('#arcward-ui [data-panel="errors"]')?.textContent?.trim() ??
+    '';
   // The canvas box (the drawing buffer belongs to the render worker once transferred).
   const box = p.canvas.getBoundingClientRect();
   const size = `${box.width}x${box.height}`;
-  const out = { layout, phone, startStep, drew: frame > 0, size };
+  const result = { layout, phone, startStep, drew: frame > 0, size };
   await sk?.stopAsync?.();
   sk?.stop();
   sk = undefined;
   document.body.replaceChildren();
-  return out;
+  return { result, errorsText };
 }
 
 describe('a laptop is unchanged (1280x720, mouse)', () => {
@@ -503,14 +539,31 @@ describe('a laptop is unchanged (1280x720, mouse)', () => {
     // settles, which changes the live place text (and so panel sizes) from load to load.
     const now = await laptopPage(`?flags=${STILL.join(',')}`);
     const main = await laptopPage(`?flags=${[...BEFORE, ...STILL].join(',')}`);
-    expect(now.phone).toBe(false);
-    expect(now.startStep).toBe(false);
-    expect(now.layout['touch-controls'] ?? 'hidden').toBe('hidden');
+    expect(now.result.phone).toBe(false);
+    expect(now.result.startStep).toBe(false);
+    expect(now.result.layout['touch-controls'] ?? 'hidden').toBe('hidden');
     if (present) {
-      expect(now.drew).toBe(true);
+      expect(now.result.drew).toBe(true);
     } else {
       console.warn('laptop first frame not checked: this browser cannot present WebGPU frames');
     }
-    expect(now).toEqual(main);
-  }, 60_000);
+    if (JSON.stringify(now.result) !== JSON.stringify(main.result)) {
+      const keys = new Set([...Object.keys(now.result.layout), ...Object.keys(main.result.layout)]);
+      const layoutDiffs: Record<string, { now: string | undefined; main: string | undefined }> = {};
+      for (const k of keys) {
+        if (now.result.layout[k] !== main.result.layout[k]) {
+          layoutDiffs[k] = { now: now.result.layout[k], main: main.result.layout[k] };
+        }
+      }
+      console.error('[mobile-integration] laptop parity mismatch (#5044/#5050):', {
+        layoutDiffs,
+        nowErrors: now.errorsText || '(none)',
+        mainErrors: main.errorsText || '(none)',
+      });
+    }
+    expect(
+      now.result,
+      `laptop layout mismatch (now errors: ${JSON.stringify(now.errorsText || 'none')}; main errors: ${JSON.stringify(main.errorsText || 'none')})`,
+    ).toEqual(main.result);
+  }, 90_000);
 });
