@@ -226,9 +226,11 @@ describe('ring-minimap browser UI', () => {
       }),
     );
     expect(activeCtrl.tacticalPins()).toHaveLength(4);
-    expect(
-      document.querySelectorAll('[data-layer="tactical-pins"] circle[data-tactical-pin]').length,
-    ).toBe(4);
+    const pinEls = Array.from(
+      document.querySelectorAll('[data-layer="tactical-pins"] [data-tactical-pin]'),
+    );
+    expect(pinEls.length).toBe(4);
+    expect(new Set(pinEls.map((el) => el.getAttribute('data-pin-shape'))).size).toBe(4);
     expect(pinsSummary?.hidden).toBe(false);
     expect(pinsSummary?.textContent).toBe('Pins: Shelter 1 · Beacon 1 · Fauna 1 · Relay 1');
     expect(altCaption?.textContent).toBe('1.60 km · 0.50g');

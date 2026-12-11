@@ -101,6 +101,10 @@ Within a group, ideas are taken in this order. Tasks inside an idea follow their
 | G9 Watch a year pass | [59](../design/59-watch-a-year-pass.md) | 2 | 2 | M3 on (#4853) |
 | G10 The hull walk | [60](../design/60-the-hull-walk.md) | 4 | 4 | M6 |
 
+## Added 2026-12-11: ring time
+
+Building W6 showed that the game clock restarts on every load (#5052). Paul chose "Real time, always" (`docs/decisions/2026-12-11-ring-time-is-real-time.md`, design 61). Two group 1 tasks, `sim-ring-real-time` and `web-ring-real-time`, come before W6's notification tasks (#4906, #4907).
+
 ## What Paul is asked
 
 - Answered 2026-12-11: a few at a time, M3 first (`docs/decisions/2026-12-11-ideas-a-few-at-a-time.md`).
