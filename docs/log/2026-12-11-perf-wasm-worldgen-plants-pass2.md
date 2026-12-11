@@ -59,4 +59,12 @@ Every module is strictly `<= 4,096 B` (for synchronous `new WebAssembly.Module` 
 | `bishop` | `407` | `1.355 ms` | `0.848 ms` | **`1.60×`** / `1.85×` |
 | `tuned` | `331` | `1.140 ms` | `0.745 ms` | **`1.53×`** / `1.68×` |
 
-*(Chromium WebGPU `pnpm check` & browser `perf.browser.test.ts` measurement will be appended once `[chromium-slot]` is claimed.)*
+### Real Chromium Browser Verification (`@arcward/worldgen:test:browser`, `9776abb7e`, `0` cached)
+
+- **`pnpm check` (full workspace + real Chromium):** `19/19` repo checks, `14/14` affected lint/typecheck/Node/build tasks (incl. `@arcward/web:test:node` `321/321` files / `1,887/1,887` tests), and `@arcward/worldgen:test:browser` **`22/22` files / `33/33` tests passed in `8.36 s`**.
+- **Live Chromium `src/life/placement/perf.browser.test.ts` (4 tiles per preset, budget `2 ms`):**
+  - `small`: **`0.684 ms/tile`** (`0.595 ms` normalized, `factor = 1.15`)
+  - `tuned`: **`1.071 ms/tile`** (`1.020 ms` normalized, `factor = 1.05`)
+  - `great`: **`1.124 ms/tile`** (`0.938 ms` normalized, `factor = 1.31`)
+  - `orbital`: **`1.129 ms/tile`** (`1.101 ms` normalized, `factor = 1.02`)
+- **`src/life/placement/golden.browser.test.ts`:** PASS (`94 ms`, all 15 golden 64-bit hashes bit-exact in Chromium).
