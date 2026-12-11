@@ -15,7 +15,7 @@ interface Hint {
 const FRESH_HINTS: readonly Hint[] = [
   {
     id: 'look-up',
-    text: 'Look up — drag or click to look around (Tab frees cursor) and spot the ring arch overhead.',
+    text: 'Look up — drag or click to look around (Tab shows the cursor) and spot the ring arch overhead.',
   },
   {
     id: 'move',

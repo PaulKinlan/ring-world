@@ -309,25 +309,40 @@ export const UI_CSS = `
   opacity: 0.78;
 }
 .aw-lock-hint {
+  /* Below the centre of the view, well clear of the browser's own "press Esc" banner at
+     the top of the page and of the tool reticles at the centre (#4831). */
   position: absolute;
-  top: 12px;
+  top: 62%;
   left: 50%;
-  transform: translate(-50%, -6px);
+  transform: translate(-50%, 6px);
   pointer-events: none;
   user-select: none;
   white-space: nowrap;
-  font-size: 0.88em;
-  color: var(--aw-dim);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25em;
+  color: var(--aw-text);
   background: var(--aw-bg-strong);
   border: 1px solid var(--aw-line);
-  border-radius: 999px;
-  padding: 0.34em 0.9em;
+  border-radius: 14px;
+  padding: 0.6em 1.2em;
   box-shadow: 0 6px 18px rgb(0 0 0 / 0.38);
   opacity: 0;
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
+.aw-lock-hint-main { font-size: 1.3em; font-weight: 650; display: flex; align-items: center; gap: 0.5em; }
+.aw-lock-hint-main kbd {
+  font: inherit;
+  font-size: 0.85em;
+  padding: 0.12em 0.55em;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  border-bottom-width: 3px;
+  background: rgb(255 255 255 / 0.1);
+}
+.aw-lock-hint-sub { font-size: 0.88em; color: var(--aw-dim); }
 .aw-lock-hint.aw-show { opacity: 1; transform: translate(-50%, 0); }
-:where(.aw-ui:has(.aw-p-compass:not([hidden]):not(:empty))) .aw-lock-hint { top: 64px; }
 .aw-lock-hint[hidden] { display: none; }
 .aw-ui {
   --aw-rh-help: 0px;
@@ -707,10 +722,8 @@ export const UI_CSS = `
     right: max(8px, env(safe-area-inset-right));
   }
   .aw-lock-hint {
-    top: max(8px, env(safe-area-inset-top));
     max-width: calc(100dvw - 24px);
     overflow: hidden;
-    text-overflow: ellipsis;
   }
   .aw-ui .aw-hud { width: 100%; }
   .aw-ui .aw-errors { width: 100%; }

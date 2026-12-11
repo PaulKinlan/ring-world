@@ -409,7 +409,7 @@ export function buildControlGroups(
     {
       action: 'Ring Atlas & Waypoints',
       keys: 'J',
-      note: 'Tab unlocks cursor cleanly',
+      note: 'Tab shows the cursor without leaving the game',
       devices: ['keyboard', 'mouse'],
     },
     { action: 'Hide HUD (Clean View)', keys: 'H', devices: ['keyboard'] },
