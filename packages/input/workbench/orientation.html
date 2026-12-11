@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>@arcward/input workbench: device orientation (magic window)</title>
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0; display: flex; flex-direction: column;
+        font: 14px/1.4 system-ui, -apple-system, sans-serif; background: #0b101b; color: #e2e8f0;
+      }
+      header { padding: 10px 12px 6px; }
+      h1 { margin: 0 0 4px; font-size: 16px; }
+      p { margin: 0; color: #94a3b8; }
+      .bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 12px; align-items: center; }
+      button {
+        min-height: 40px; padding: 6px 14px; border-radius: 8px; cursor: pointer;
+        border: 1px solid rgba(148,163,184,0.4); background: #1e293b; color: #e2e8f0; font: inherit;
+      }
+      button[data-primary] { border-color: #fbbf24; color: #fef3c7; }
+      button:disabled { opacity: 0.5; cursor: default; }
+      label { display: inline-flex; gap: 6px; align-items: center; }
+      canvas { flex: 1 1 auto; min-height: 0; width: 100%; display: block; touch-action: none; }
+      pre {
+        margin: 0; padding: 6px 12px 10px; font: 12px/1.45 ui-monospace, monospace; color: #cbd5e1;
+        white-space: pre-wrap; font-variant-numeric: tabular-nums;
+      }
+      #status { color: #fde68a; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Device orientation: horizon and compass</h1>
+      <p>
+        Task <code>input-device-orientation</code> (design 43). Tap Start on a phone, then turn
+        and tilt it: the horizon stays level with the real one and the rose turns with you, in
+        portrait and both landscapes. The "view" numbers are what the game's camera would get.
+      </p>
+    </header>
+    <div class="bar">
+      <button id="start" type="button" data-primary>Start</button>
+      <button id="recentre" type="button" disabled>Recentre</button>
+      <button id="stop" type="button" disabled>Stop</button>
+      <label><input id="smooth" type="checkbox" checked /> Smoothing</label>
+      <span id="status" role="status">Not started.</span>
+    </div>
+    <canvas id="view" aria-label="Horizon and compass rose drawn from the phone's attitude"></canvas>
+    <pre id="readout">Waiting for readings.</pre>
+    <script type="module" src="./orientation.ts"></script>
+  </body>
+</html>
