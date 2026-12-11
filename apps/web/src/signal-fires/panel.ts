@@ -8,7 +8,7 @@ const CSS = `
 .aw-signal-fires{pointer-events:auto;box-sizing:border-box;max-width:290px;padding:6px 10px;
   font:13px/1.4 system-ui,sans-serif;color:#f6ecdc;background:rgb(22 17 12 / .86);
   border:1px solid rgb(255 186 120 / .3);border-radius:10px}
-.aw-signal-fires.aw-signal-fires-floating{position:fixed;top:12px;right:12px;z-index:20}
+.aw-signal-fires.aw-signal-fires-floating{position:fixed;top:12px;right:12px;z-index:var(--aw-z-hud-pill, 15)}
 .aw-signal-fires summary{cursor:pointer;min-height:28px;display:flex;align-items:center;font-weight:600}
 .aw-signal-fires button{min-height:30px;padding:4px 10px;font:inherit;color:inherit;cursor:pointer;
   background:rgb(120 62 20 / .55);border:1px solid rgb(255 186 120 / .45);border-radius:7px}
