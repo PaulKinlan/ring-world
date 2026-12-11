@@ -1,6 +1,6 @@
 # 61. Ring time: every ring keeps real time
 
-Status: **decided in principle, not built.** Paul chose "Real time, always" on a card on
+Status: **built behind `?flags=ring-real-time`** (2026-12-11, PRs 5075, 5081 and the `web-ring-real-time` pull request; see "As built" below). Decided in principle: Paul chose "Real time, always" on a card on
 2026-12-11 19:49 UTC (`docs/decisions/2026-12-11-ring-time-is-real-time.md`). Written by
 Claude Code (Fable 5.2). It came out of building idea W6 (issue #5052).
 
@@ -62,3 +62,26 @@ W6's notification tasks (#4906, #4907) start only after both have merged.
 | --- | --- | --- |
 | RT4 | Epoch and per-ring offset | 2026-01-01 UTC, offset from the seed |
 | RT5 | How long a preview lasts | Until "Return to now" or a reload |
+
+## As built (2026-12-11)
+
+- `ringTimeS` and the clock's `real` mode are in `packages/sim/src/clock/clock.ts`. The
+  per-ring offset is a hash of the seed spread over one of the ring's own days.
+- Main asks for the mode with `setClockMode` and leaves a preview with `returnToNow`; the
+  sim's `view` message carries `ringNowS` and `previewing` in `real` mode.
+- **Old-style times fold.** Everything in the page that sets a time (the link's `t`, the Time
+  panel, photo mode's dial, first light) asks for a time of day as seconds into the ring's
+  first day. In `real` mode `setTime` moves a time more than a day behind now forward to its
+  next occurrence, so each of those is a preview of "that time of day, next" with no change
+  to the caller.
+- A preview is an offset **or** a speed other than 1 (a pause is a preview at once).
+- An address at now has no `t`. A preview's address keeps its `t`, so a shared preview opens
+  as a preview.
+- First arrival: the browser keeps one record, `arcward.arrived.v1` (save registry name
+  `arrived`). Only a first arrival with no time in the link gets first light's jump; that
+  preview is not marked, and it eases to now when the first-light steps are done or after
+  90 seconds. Later visits open at now and first light leaves the clock alone.
+- "Return to now" runs the sky back over 1.4 s (at once with reduced motion, or when the
+  preview is more than a day away).
+- Still reading the previewed clock inside the sim (issue #5080): ecology steps, saved
+  timestamps (journal, cairns, markings, stones, artifacts, gear), transit, survival.
