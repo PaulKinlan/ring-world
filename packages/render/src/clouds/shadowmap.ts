@@ -1,11 +1,13 @@
 // Top-down cloud transmittance map updated each frame for surface and haze lighting
-// (docs/tasks/render-clouds.md). Stores `vec4(transmittance, opticalDepth, 0, 1)` in
-// `rgba16float` (core storage-binding and linearly filterable on every WebGPU adapter).
+// (docs/tasks/render-clouds.md). Stores `(transmittance, opticalDepth)` in `rg16float` (`4 B/px`,
+// `-50%` VRAM & bandwidth, bit-exact fp16 precision) on `texture-formats-tier1` GPUs, falling back
+// to `rgba16float` (`8 B/px`) on baseline WebGPU adapters.
 //
 // Also publishes a per-device `CloudShadowResources` handle (mirroring ShadowResources) and
 // `cloudShadowAtWgsl(group)` so `shadowAt` and aerial light shafts can sample cloud shadows
 // safely even when `?flags=render-clouds` is switched off (defaults to neutral 1.0).
 import type { QualityLevel } from '@arcward/core';
+import { type RgFloatStorageFormat, selectRgFloatStorageFormat } from '../device/capabilities.ts';
 import { CLOUD_SHADOW_MIN_SUN_Z, type CloudLayer, cloudShadowMatrix } from './model.ts';
 import type { CloudNoise } from './noise.ts';
 import { CLOUD_MATH_WGSL, SHAPE_PERIOD_M } from './wgsl-common.ts';
@@ -149,6 +151,25 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   textureStore(outShadow, vec2<i32>(gid.xy), vec4<f32>(transmittance, od, 0.0, 1.0));
 }
 `;
+
+const CLOUD_SHADOW_STORAGE_DECL = 'var outShadow: texture_storage_2d<rgba16float, write>;';
+
+/**
+ * Builds the cloud transmittance shadowmap compute shader for `storageFormat`
+ * (`rg16float` halves VRAM & sampling bandwidth on `texture-formats-tier1` GPUs with bit-exact fp16 `.rg`).
+ */
+export function buildCloudShadowComputeWgsl(
+  storageFormat: RgFloatStorageFormat = 'rgba16float',
+): string {
+  if (storageFormat !== 'rg16float') return CLOUD_SHADOW_COMPUTE_WGSL;
+  if (!CLOUD_SHADOW_COMPUTE_WGSL.includes(CLOUD_SHADOW_STORAGE_DECL)) {
+    throw new Error('shadowmap.ts storage format anchor not found');
+  }
+  return CLOUD_SHADOW_COMPUTE_WGSL.replace(
+    CLOUD_SHADOW_STORAGE_DECL,
+    'var outShadow: texture_storage_2d<rg16float, write>;',
+  );
+}
 
 /**
  * Self-contained WGSL snippet exposing `cloudShadowAt(camRelPos) -> f32` (transmittance in
@@ -357,6 +378,7 @@ export interface CloudShadowEncodeInput {
  */
 export class CloudShadowMap {
   readonly extentM: number;
+  readonly format: RgFloatStorageFormat;
   readonly matrix = new Float32Array(16);
   readonly #device: GPUDevice;
   readonly #uniform: GPUBuffer;
@@ -415,30 +437,47 @@ export class CloudShadowMap {
         usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#uniform = uniform;
-      const module = device.createShaderModule({
-        label: 'clouds shadow compute',
-        code: CLOUD_SHADOW_COMPUTE_WGSL,
-      });
-      this.#layout = device.createBindGroupLayout({
-        label: 'clouds shadow compute layout',
-        entries: [
-          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '3d' } },
-          { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '2d' } },
-          { binding: 3, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
-          { binding: 4, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
-          {
-            binding: 5,
-            visibility: GPU_STAGE_COMPUTE,
-            storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' },
-          },
-        ],
-      });
-      this.#pipe = device.createComputePipeline({
-        label: 'clouds shadow compute pipe',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
-        compute: { module, entryPoint: 'main' },
-      });
+      const buildShadowPipeline = (fmt: RgFloatStorageFormat) => {
+        const module = device.createShaderModule({
+          label: 'clouds shadow compute',
+          code: buildCloudShadowComputeWgsl(fmt),
+        });
+        const layout = device.createBindGroupLayout({
+          label: 'clouds shadow compute layout',
+          entries: [
+            { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+            { binding: 1, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '3d' } },
+            { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '2d' } },
+            { binding: 3, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
+            { binding: 4, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
+            {
+              binding: 5,
+              visibility: GPU_STAGE_COMPUTE,
+              storageTexture: { access: 'write-only', format: fmt, viewDimension: '2d' },
+            },
+          ],
+        });
+        const pipe = device.createComputePipeline({
+          label: 'clouds shadow compute pipe',
+          layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+          compute: { module, entryPoint: 'main' },
+        });
+        return { fmt, layout, pipe };
+      };
+      const preferred = selectRgFloatStorageFormat(device);
+      let built: ReturnType<typeof buildShadowPipeline>;
+      if (preferred !== 'rgba16float') {
+        try {
+          built = buildShadowPipeline(preferred);
+        } catch {
+          built = buildShadowPipeline('rgba16float');
+        }
+      } else {
+        built = buildShadowPipeline('rgba16float');
+      }
+      this.format = built.fmt;
+      this.#layout = built.layout;
+      this.#pipe = built.pipe;
     } catch (err) {
       uniform?.destroy();
       throw err;
@@ -482,7 +521,7 @@ export class CloudShadowMap {
       const nextTex = this.#device.createTexture({
         label: `clouds shadow map ${size}`,
         size: { width: size, height: size },
-        format: 'rgba16float',
+        format: this.format,
         usage: GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC,
       });
       let nextView: GPUTextureView;
