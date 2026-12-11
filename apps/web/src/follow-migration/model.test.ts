@@ -189,6 +189,18 @@ describe('follow-migration model (#4948)', () => {
     expect(setup(storage).model.state.phase).toBe('idle');
   });
 
+  it('forgets the offer once the player is far from where it was made', () => {
+    const { model, a } = setup();
+    model.onView(at(0), a.startS + 60);
+    model.setOffer([a]);
+    model.onView(at(5000), a.startS + 70);
+    expect(model.state).toMatchObject({ phase: 'idle', offer: 'ready' });
+    // Half the cylinder away: those herds are not the ones near here any more.
+    model.onView(at(10_000, 30_000), a.startS + 80);
+    expect(model.state).toMatchObject({ phase: 'idle', offer: 'unknown', journeys: [] });
+    expect(model.requestOffer()).toBe(true);
+  });
+
   it('works with no storage at all', () => {
     const model = createFollowMigrationModel({ storage: null });
     model.setRing(SPEC);

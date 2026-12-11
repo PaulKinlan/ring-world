@@ -122,6 +122,14 @@ describe('the follow-the-migration card', () => {
     expect(ui.host.querySelector('.aw-fm-herd')?.textContent).toBe(
       'The herd is 4.5 km behind you.',
     );
+    // The card stays small: the next stage is on it, the full list is folded away.
+    expect(ui.host.querySelector('.aw-fm-next')?.textContent).toMatch(
+      /^Next: The crossing at .+, in 1 h\.$/,
+    );
+    expect(ui.host.querySelector<HTMLDetailsElement>('details.aw-fm-all')?.open).toBe(false);
+    expect(ui.host.querySelector('details.aw-fm-all summary')?.textContent).toBe(
+      'All 4 stages, 0 seen',
+    );
     const next = ui.host.querySelector<HTMLElement>('.aw-fm-stage[data-when="next"]');
     expect(next?.textContent).toContain('in 1 h');
     expect(next?.textContent).not.toContain(' to ');
@@ -173,6 +181,26 @@ describe('the follow-the-migration card', () => {
     expect(ui.herdMarker.style.transform).toContain('translate(640px');
     expect(ui.stageMarker.hidden).toBe(false);
     expect(ui.stageMarker.textContent).toContain('3.0 km');
+    // All but at the stage, the herd's marker stands for both.
+    ui.render(
+      stateAfter((m) => {
+        m.onView(at(5000, 100, 2), a.startS + 60);
+        m.setOffer([a]);
+        m.join(a.id);
+        m.onView(at(5000, 100, 2), a.startS + 3 * HOUR - 60);
+      }),
+    );
+    ui.placeMarkers({ pos: at(5000, 100, 2), look: [0, 0] }, R, 1280, 720);
+    expect(ui.herdMarker.hidden).toBe(false);
+    expect(ui.stageMarker.hidden).toBe(true);
+    ui.render(
+      stateAfter((m) => {
+        m.onView(at(3000, 50, 2), a.startS + 60);
+        m.setOffer([a]);
+        m.join(a.id);
+        m.onView(at(3000, 50, 2), a.startS + 2 * HOUR);
+      }),
+    );
     ui.placeMarkers({ pos: at(3000, 50, 2), look: [Math.PI, 0] }, R, 1280, 720);
     expect(ui.herdMarker.hidden).toBe(true);
     expect(ui.stageMarker.hidden).toBe(true);

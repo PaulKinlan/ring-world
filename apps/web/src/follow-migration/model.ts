@@ -22,6 +22,8 @@ export const FOLLOW_MIGRATION_STORAGE_PREFIX = 'arcward.follow-migration.v1:';
 export const FOLLOW_MIGRATION_MAX_STORED_BYTES = 64 * 1024;
 /** The page is redrawn at most this often while nothing happens, ms. */
 export const FOLLOW_MIGRATION_REDRAW_MS = 1_000;
+/** The offer is forgotten once the player is this far from where it was made, metres. */
+export const OFFER_STALE_M = 25_000;
 /** An empty offer is asked for again after this much ring time, seconds. */
 export const EMPTY_OFFER_RETRY_S = 3_600;
 
@@ -177,6 +179,7 @@ export function createFollowMigrationModel(
   let offer: 'unknown' | 'loading' | 'none' | 'ready' = 'unknown';
   let offered: readonly Journey[] = [];
   let offerExpiresS = Number.POSITIVE_INFINITY;
+  let offerPos: RingPos | null = null;
   let lastPos: RingPos | null = null;
   let nowS = Number.NaN;
   let realTime = false;
@@ -317,6 +320,7 @@ export function createFollowMigrationModel(
       offer = 'unknown';
       offered = [];
       offerExpiresS = Number.POSITIVE_INFINITY;
+      offerPos = null;
       lastPos = null;
       nowS = Number.NaN;
       realTime = false;
@@ -349,8 +353,14 @@ export function createFollowMigrationModel(
         save();
         changed = true;
       }
-      // A new ring year, or an hour after finding nothing: the offer is worth asking for again.
-      if ((offer === 'ready' || offer === 'none') && t >= offerExpiresS) {
+      // A new ring year, an hour after finding nothing, or a long way from where the herds
+      // were looked for: the offer is worth asking for again.
+      const movedOn =
+        offerPos !== null &&
+        Math.hypot(deltaPosS(offerPos, lastPos, circumferenceM), lastPos.u - offerPos.u) >
+          OFFER_STALE_M;
+      if ((offer === 'ready' || offer === 'none') && (t >= offerExpiresS || movedOn)) {
+        offerPos = null;
         offer = 'unknown';
         offered = [];
         tracker.offerJourneys([]);
@@ -369,6 +379,7 @@ export function createFollowMigrationModel(
       tracker.offerJourneys(Array.isArray(journeys) ? journeys : []);
       offered = tracker.journeyState().offered.slice();
       offer = offered.length > 0 ? 'ready' : 'none';
+      offerPos = lastPos;
       const t = Number.isFinite(nowS) ? nowS : 0;
       offerExpiresS =
         offered.length > 0 ? Math.max(...offered.map((j) => j.endS)) : t + EMPTY_OFFER_RETRY_S;

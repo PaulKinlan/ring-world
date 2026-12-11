@@ -16,13 +16,13 @@ export const FOLLOW_MIGRATION_STYLE_ID = 'aw-fm-style';
 export const FOLLOW_MIGRATION_CSS = `
 .${FOLLOW_MIGRATION_HOST_CLASS} {
   position: fixed;
-  /* Top centre, under the compass, like the lap card. */
+  /* Top centre, under the compass and the hint pill. */
   left: 50%;
-  top: max(96px, calc(env(safe-area-inset-top, 0px) + 96px));
+  top: max(168px, calc(env(safe-area-inset-top, 0px) + 168px));
   transform: translateX(-50%);
   z-index: var(--aw-z-hud-pill, 15);
   width: 264px;
-  max-height: calc(100vh - 200px);
+  max-height: calc(100vh - 290px);
   overflow-y: auto;
   box-sizing: border-box;
   padding: 12px 14px;
@@ -65,6 +65,11 @@ body:has(.aw-ui.aw-clean) .${FOLLOW_MIGRATION_MARKER_CLASS} { display: none; }
 .aw-fm-strong { color: #fff; font-size: 15px; font-weight: 600; }
 .aw-fm-said { margin-top: 6px; color: #9fe0b4; }
 .aw-fm-said:empty { display: none; }
+.aw-fm-next { color: #fff; }
+.aw-fm-next:empty { display: none; }
+.aw-fm-all { margin-top: 8px; }
+.aw-fm-all-summary { cursor: pointer; color: #c9d0dc; }
+.aw-fm-all-summary:focus-visible { outline: 2px solid #9fe0b4; outline-offset: 2px; }
 .aw-fm-list { list-style: none; margin: 8px 0 0; padding: 0; }
 .aw-fm-offer {
   display: flex;
@@ -119,7 +124,8 @@ body:has(.aw-ui.aw-clean) .${FOLLOW_MIGRATION_MARKER_CLASS} { display: none; }
   position: fixed;
   left: 0;
   top: 0;
-  z-index: var(--aw-z-hud-pill, 15);
+  /* Under the HUD: a marker never covers a panel. */
+  z-index: 14;
   margin: -34px 0 0 0;
   padding: 3px 8px;
   border-radius: 10px;
@@ -144,13 +150,14 @@ body:has(.aw-ui.aw-clean) .${FOLLOW_MIGRATION_MARKER_CLASS} { display: none; }
 .${FOLLOW_MIGRATION_MARKER_CLASS}[data-kind='stage']::after { background: #ffc66b; }
 @media (max-width: 860px), (max-height: 560px) {
   .${FOLLOW_MIGRATION_HOST_CLASS} {
-    top: max(72px, calc(env(safe-area-inset-top, 0px) + 72px));
+    top: max(120px, calc(env(safe-area-inset-top, 0px) + 120px));
+    max-height: calc(100vh - 180px);
     width: 216px;
     padding: 10px 12px;
   }
   body:has(.aw-fl-host:not([hidden])) .${FOLLOW_MIGRATION_HOST_CLASS} {
     transform: translateX(-50%);
-    top: max(252px, calc(env(safe-area-inset-top, 0px) + 252px));
+    top: max(280px, calc(env(safe-area-inset-top, 0px) + 280px));
   }
 }
 `;
@@ -214,6 +221,9 @@ function button(doc: Document, label: string, variant: string, onClick: () => vo
   return b;
 }
 
+/** The herd and the next stage share one marker when they are this close, metres. */
+const SAME_PLACE_M = 250;
+
 function groundDistance(a: RingPos, b: RingPos, circumferenceM: number): number {
   return Math.hypot(deltaPosS(a, b, circumferenceM), b.u - a.u);
 }
@@ -244,6 +254,8 @@ export function mountFollowMigrationUi(
 
   // Following-phase nodes are built once per journey and updated in place.
   const herdLine = el(doc, 'p', 'aw-fm-line aw-fm-herd');
+  const nextLine = el(doc, 'p', 'aw-fm-line aw-fm-next');
+  const allSummary = el(doc, 'summary', 'aw-fm-all-summary');
   const said = el(doc, 'p', 'aw-fm-line aw-fm-said');
   said.setAttribute('role', 'status');
   let stageRows: { row: HTMLElement; when: HTMLElement }[] = [];
@@ -343,13 +355,16 @@ export function mountFollowMigrationUi(
       }
       const actions = el(doc, 'div', 'aw-fm-actions');
       actions.append(button(doc, 'Leave the herd', 'quiet', handlers.onLeave));
+      // The card stays small over the view: the full list is one press away.
+      const all = el(doc, 'details', 'aw-fm-all');
+      all.append(allSummary, list, actions);
       host.append(
         el(doc, 'h2', 'aw-fm-title', 'Following the herd'),
         el(doc, 'p', 'aw-fm-line aw-fm-strong', state.journey.title),
         herdLine,
+        nextLine,
         said,
-        list,
-        actions,
+        all,
       );
       return;
     }
@@ -424,6 +439,16 @@ export function mountFollowMigrationUi(
       } else {
         herdLine.textContent = 'Finding the herd…';
       }
+      const next = state.stages[state.nextStageIndex];
+      let nextText = '';
+      if (next) {
+        const when = whenText(next, state.nowS, state.realTime);
+        nextText = `${next.when === 'now' ? 'Now' : 'Next'}: ${next.label}${when ? `, ${when}` : ''}.`;
+      }
+      if (nextLine.textContent !== nextText) nextLine.textContent = nextText;
+      const seen = state.stages.filter((stage) => stage.witnessed).length;
+      const summary = `All ${state.stages.length} stages, ${seen} seen`;
+      if (allSummary.textContent !== summary) allSummary.textContent = summary;
       state.stages.forEach((stage, i) => {
         const nodes = stageRows[i];
         if (!nodes) return;
@@ -473,8 +498,12 @@ export function mountFollowMigrationUi(
       };
       herdText = place(herdMarker, state.herd.pos, 'Herd', herdText);
       const next = state.stages[state.nextStageIndex];
-      // While the herd is at the stage, one marker is enough.
-      if (next && state.herd.stageIndex !== next.index) {
+      // While the herd is at the stage, or all but there, one marker is enough.
+      if (
+        next &&
+        state.herd.stageIndex !== next.index &&
+        groundDistance(state.herd.pos, next.pos, C) > SAME_PLACE_M
+      ) {
         stageText = place(stageMarker, next.pos, `Next: ${next.label}`, stageText);
       } else {
         stageMarker.hidden = true;
