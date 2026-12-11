@@ -148,6 +148,30 @@ export { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from './frame/targets.ts';
 export type { PostToneMapHook } from './frame/tonemap.ts';
 export { defaultLight, type LightFill } from './frame/uniforms.ts';
 export { REBASE_M } from './frame/view.ts';
+export { HULL_SHADER_WGSL, HullPass } from './hull/pass.ts';
+export {
+  HULL_OUTSIDE_ATMOSPHERE_PASSES,
+  HULL_OUTSIDE_KEEP_PASSES,
+  HullFrameGate,
+  isPassSuppressedOutside,
+} from './hull/policy.ts';
+export {
+  buildHullUniformsInto,
+  hullBasis,
+  hullStarVisibility,
+  resolveHullScene,
+  traceHullRay,
+} from './hull/scene.ts';
+export {
+  HULL_GPU_BUDGET_MS,
+  HULL_PASS_ORDER,
+  HULL_WALK_FLAG,
+  type HullCameraBasis,
+  type HullHatchInput,
+  type HullPassStats,
+  type HullRayHit,
+  type HullView,
+} from './hull/types.ts';
 export {
   buildMigrationFlocksShaderWgsl,
   createMigrationFlocksPass,
