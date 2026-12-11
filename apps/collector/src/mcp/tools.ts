@@ -580,6 +580,8 @@ export type McpToolExecutionOutcome =
 export interface McpExecutionOptions {
   readonly readLimiter?: RateLimiter;
   readonly writeLimiter?: RateLimiter;
+  /** Per-IP bucket for write tools, checked in `handler.ts` before the tool runs. */
+  readonly writeIpLimiter?: RateLimiter;
   readonly sharedEditLimiter?: HourlyEditRateLimiter;
   readonly protectedZones?: readonly ProtectedZoneAnchor[];
   readonly onAgentPose?: (event: McpAgentPresenceEvent) => void | Promise<void>;
