@@ -18,4 +18,8 @@
 
 ## Verification
 
-- Pending off-GPU `vitest --repeats 10` & `pnpm check --browser=none`.
+- `pnpm --filter @arcward/web exec vitest run --project node --repeats 10 src/workers/opfs-tile-cache.test.ts`: **`6/6` × 10 PASS** (`262 ms`, `0` flakes).
+- Uncached off-GPU `pnpm install --frozen-lockfile --prefer-offline && pnpm check --browser=none` (`0` cached, `16 s` on `154a9f8e8`):
+  - `19/19` repo checks PASS.
+  - `@arcward/web`: `lint` (`1,005` files), `typecheck`, `build` (`0 B` added to bare `/` cold boot), `test:node` **`280/280` files / `1,579/1,579` tests** PASS.
+- `[chromium-slot]` full `pnpm check`: queued for final browser verification.
