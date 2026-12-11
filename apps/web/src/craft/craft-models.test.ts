@@ -1,0 +1,209 @@
+import {
+  MODEL_INSTANCE_FIELD,
+  MODEL_MANIFEST_VERSION,
+  type ModelManifest,
+  PROTOCOL_VERSION,
+  type RenderPass,
+} from '@arcward/core';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import {
+  attachModelsRenderBridge,
+  type CraftExternalModelPassTaker,
+  type ModelsPassTaker,
+} from '../models/render-bridge.ts';
+import { publishCraftTelemetry } from './bridge.ts';
+import { attachCraftModels, filterCraftManifest } from './craft-models.ts';
+
+const RAW_MANIFEST =
+  Object.values(
+    import.meta.glob<string>('../../../../assets/models/manifest.json', {
+      eager: true,
+      query: '?raw',
+      import: 'default',
+    }),
+  )[0] ?? '';
+
+function parseRepoManifest(): ModelManifest {
+  return JSON.parse(RAW_MANIFEST) as ModelManifest;
+}
+
+describe('craft/craft-models lazy craft GLB loader (#4854)', () => {
+  const stops: Array<() => void> = [];
+
+  afterEach(() => {
+    for (const fn of stops.splice(0).reverse()) fn();
+    vi.restoreAllMocks();
+  });
+
+  it('ships valid Lancer (flycycle) & Swept Delta Cruiser (personal-ship) entries in manifest.json and strips ruins/stations in filterCraftManifest', () => {
+    expect(RAW_MANIFEST.length).toBeGreaterThan(100);
+    const manifestJson = parseRepoManifest();
+    expect(manifestJson.version).toBe(MODEL_MANIFEST_VERSION);
+
+    const craftOnly = filterCraftManifest(manifestJson);
+    expect(craftOnly).not.toBeNull();
+    if (!craftOnly) return;
+
+    expect(craftOnly.models.every((m) => m.kind === 'craft')).toBe(true);
+    const flycycle = craftOnly.models.find((m) => m.id === 'craft/flycycle');
+    const ship = craftOnly.models.find((m) => m.id === 'craft/personal-ship');
+    expect(flycycle?.file).toMatch(/^craft\/flycycle\/flycycle\.[0-9a-f]+\.glb$/);
+    expect(flycycle?.vertexCount).toBe(8483);
+    expect(ship?.file).toMatch(/^craft\/personal-ship\/personal-ship\.[0-9a-f]+\.glb$/);
+    expect(ship?.vertexCount).toBe(3184);
+    expect(craftOnly.models.some((m) => m.kind === 'ruin' || m.kind === 'station')).toBe(false);
+    expect(filterCraftManifest(null)).toBeNull();
+  });
+
+  it('streams ONLY active mounted Flycycle / Ship instances onto ModelPass + disables 2D CraftPass silhouette without loading ruins/stations', async () => {
+    const manifestJson = parseRepoManifest();
+    const channel = new MessageChannel();
+    const workerScope = new EventTarget();
+    const hooks = attachModelsRenderBridge(workerScope as unknown as Worker);
+
+    let lastManifestCount = 0;
+    let lastInstanceCount = 0;
+    let lastPacked = new Float32Array(0);
+    const externalTiers = new Map<string, boolean>();
+
+    const fakeModelPass: RenderPass & ModelsPassTaker = {
+      name: 'models',
+      order: 230,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setManifest(m) {
+        lastManifestCount = m.models.length;
+      },
+      setInstances(packed, count) {
+        lastPacked = new Float32Array(packed);
+        lastInstanceCount = count;
+      },
+    };
+    const fakeCraftPass: RenderPass & CraftExternalModelPassTaker = {
+      name: 'craft',
+      order: 330,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setExternalModelTier(tier, active) {
+        externalTiers.set(tier, active);
+      },
+    };
+
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec;
+    workerScope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardModelsPort: true, port: channel.port2 },
+      }),
+    );
+    hooks.onPasses?.([fakeModelPass, fakeCraftPass], spec);
+
+    const simHandlers = new Map<string, Set<(msg: unknown) => void>>();
+    const app = {
+      spec,
+      flags: ['craft'],
+      readLiveView: () => ({
+        pos: { ts0: 0, s: 100, u: 0, h: 12 },
+        look: [0.5, 0],
+        timeS: 1,
+        mode: 'walk',
+      }),
+      sim: {
+        on(type: string, fn: (msg: unknown) => void) {
+          let set = simHandlers.get(type);
+          if (!set) {
+            set = new Set();
+            simHandlers.set(type, set);
+          }
+          set.add(fn);
+          return () => set?.delete(fn);
+        },
+      },
+      render: { send: vi.fn() },
+    } as unknown as App;
+
+    const fetchManifest = vi.fn(async () => manifestJson);
+    const ctrl = attachCraftModels(app, {
+      renderPort: channel.port1,
+      fetchManifest,
+    });
+    stops.push(() => ctrl.stop());
+    await ctrl.ready;
+
+    // Defer even manifest.json network fetch & external tier setup until Flycycle/Ship mounts.
+    expect(fetchManifest).not.toHaveBeenCalled();
+    expect(lastInstanceCount).toBe(0);
+
+    // Mount Flycycle -> loads filtered manifest once + emits 1 Lancer instance.
+    publishCraftTelemetry(app, {
+      tier: 'flycycle',
+      mounted: true,
+      speedMps: 40,
+      velS: 40,
+      velU: 0,
+      velH: 0,
+      altAglM: 12,
+      energy: 1,
+      boostActive: false,
+      overWater: false,
+      grounded: false,
+      airDensity: 1,
+      effectiveG: 1,
+      rollRad: 0,
+      reducedMotion: false,
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(fetchManifest).toHaveBeenCalledTimes(1);
+        expect(externalTiers.get('flycycle')).toBe(true);
+        expect(externalTiers.get('ship')).toBe(true);
+        expect(lastInstanceCount).toBe(1);
+      },
+      { interval: 5 },
+    );
+    const craftOnlyCount = manifestJson.models.filter((m) => m.kind === 'craft').length;
+    expect(lastManifestCount).toBe(craftOnlyCount);
+    const craftOnlyManifest = filterCraftManifest(manifestJson) as ModelManifest;
+    const flyIdx = craftOnlyManifest.models.findIndex((m) => m.id === 'craft/flycycle');
+    const shipIdx = craftOnlyManifest.models.findIndex((m) => m.id === 'craft/personal-ship');
+    expect(lastPacked[MODEL_INSTANCE_FIELD.modelIndex]).toBe(flyIdx);
+
+    // Switch to Ship via sim craft event -> Swept Delta Cruiser instance without refetching manifest!
+    for (const fn of simHandlers.get('craft') ?? []) {
+      fn({ v: PROTOCOL_VERSION, type: 'craft', tier: 'ship', mounted: true });
+    }
+    await vi.waitFor(
+      () => {
+        expect(lastPacked[MODEL_INSTANCE_FIELD.modelIndex]).toBe(shipIdx);
+      },
+      { interval: 5 },
+    );
+    expect(fetchManifest).toHaveBeenCalledTimes(1);
+
+    // Dismount cleanly restores 0 ModelPass instances.
+    for (const fn of simHandlers.get('craft') ?? []) {
+      fn({ v: PROTOCOL_VERSION, type: 'craft', tier: 'none', mounted: false });
+    }
+    await vi.waitFor(
+      () => {
+        expect(lastInstanceCount).toBe(0);
+      },
+      { interval: 5 },
+    );
+
+    ctrl.stop();
+    await vi.waitFor(
+      () => {
+        expect(externalTiers.get('flycycle')).toBe(false);
+        expect(externalTiers.get('ship')).toBe(false);
+      },
+      { interval: 5 },
+    );
+  });
+});

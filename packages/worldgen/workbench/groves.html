@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Planted Groves</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0c1016;
+        --panel: #141b25;
+        --border: #334663;
+        --text: #eef4fc;
+        --muted: #b9c9e0;
+        --accent: #93e5ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        line-height: 1.45;
+      }
+      main {
+        max-width: 76rem;
+        margin: 0 auto;
+        padding: 1.25rem;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 21rem;
+        gap: 1.25rem;
+      }
+      @media (max-width: 60rem) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      h1 {
+        font-size: 1.3rem;
+        margin: 0 0 0.25rem;
+      }
+      p {
+        margin: 0 0 0.75rem;
+        color: var(--muted);
+        font-size: 0.92rem;
+      }
+      canvas {
+        width: 100%;
+        height: auto;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: #000;
+        cursor: crosshair;
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.9rem;
+      }
+      label {
+        display: block;
+        font-size: 0.82rem;
+        color: var(--muted);
+        margin-top: 0.6rem;
+      }
+      input,
+      select,
+      button {
+        width: 100%;
+        font: inherit;
+        color: var(--text);
+        background: #0f151e;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 0.35rem 0.5rem;
+      }
+      input[type="range"] {
+        padding: 0;
+      }
+      .row {
+        display: flex;
+        gap: 0.4rem;
+        margin-top: 0.5rem;
+      }
+      button {
+        cursor: pointer;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 0.2rem 0.75rem;
+        margin: 0.9rem 0 0;
+        font-size: 0.9rem;
+      }
+      dt {
+        color: var(--muted);
+      }
+      dd {
+        margin: 0;
+        font-variant-numeric: tabular-nums;
+      }
+      .big {
+        font-size: 1.05rem;
+        color: var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div>
+        <h1>Planted groves</h1>
+        <p>
+          A planting is a record: which plant, where, when. This page plants one and scrubs the
+          days. The map is 768 m across (nine plant tiles); grey dots are wild trees, coloured
+          dots are the grove. Click the map to plant somewhere else.
+        </p>
+        <canvas id="map" width="768" height="768" aria-label="Top-down map of the grove"></canvas>
+      </div>
+      <div class="panel">
+        <label for="ring">Ring name</label>
+        <input id="ring" value="amber-hollow" />
+        <label for="cls">Ring class</label>
+        <select id="cls"></select>
+        <label for="species">Plant</label>
+        <select id="species"></select>
+        <div class="row">
+          <button id="best" type="button">Find a place it suits</button>
+          <button id="worst" type="button">Find a poor place</button>
+        </div>
+        <label for="days">Days since planting: <span id="daysOut" class="big">30</span></label>
+        <input id="days" type="range" min="0" max="120" step="1" value="30" />
+        <div class="row">
+          <button data-day="7" type="button">A week</button>
+          <button data-day="30" type="button">A month</button>
+          <button data-day="90" type="button">A season</button>
+        </div>
+        <dl>
+          <dt>Fit</dt>
+          <dd id="fit"></dd>
+          <dt>Held back by</dt>
+          <dd id="why"></dd>
+          <dt>Stage</dt>
+          <dd id="stage"></dd>
+          <dt>Radius</dt>
+          <dd id="radius"></dd>
+          <dt>Grove plants</dt>
+          <dd id="count"></dd>
+          <dt>Wild trees</dt>
+          <dd id="wild"></dd>
+          <dt>Comfort</dt>
+          <dd id="comfort"></dd>
+          <dt>Cost</dt>
+          <dd id="cost"></dd>
+        </dl>
+      </div>
+    </main>
+    <script type="module">
+      import { plantSpecies } from '@arcward/content';
+      import { PLANT_FIELD, PLANT_INSTANCE_FLOATS, PLANT_TILE_LEVEL, TILE_BASE_M } from '@arcward/core';
+      import { presets, ringSpecFromName } from '@arcward/ringspec';
+      import {
+        GROVE_MAX_RADIUS_M,
+        groveExtent,
+        groveFit,
+        groveLineage,
+        grovePlants,
+        heightAt,
+        placePlants,
+        ringContext,
+      } from '../src/index.ts';
+
+      const TILE_M = 256;
+      const DAY_S = 86400;
+      const $ = (id) => document.getElementById(id);
+      const canvas = $('map');
+      const g = canvas.getContext('2d');
+      const species = plantSpecies();
+      const state = { ctx: null, pos: null, originS: 0, originU: 0, wild: [], ground: null };
+
+      for (const name of Object.keys(presets)) $('cls').add(new Option(name, name));
+      $('cls').value = 'small';
+      species.forEach((sp, i) => {
+        if (sp.kind === 'tree') $('species').add(new Option(sp.name ?? sp.id, String(i)));
+      });
+      const query = new URLSearchParams(location.search);
+      if (query.has('ring')) $('ring').value = query.get('ring');
+      if (query.has('days')) $('days').value = query.get('days');
+
+      const speciesIndex = () => Number($('species').value);
+      const rgb = (c, k = 1) =>
+        `rgb(${c.map((v) => Math.round(255 * Math.min(1, v ** (1 / 2.2) * k))).join(',')})`;
+
+      function find(wantBest) {
+        const { ctx } = state;
+        const lineage = groveLineage(ctx, speciesIndex());
+        let pick = null;
+        for (let i = 0; i < 600; i++) {
+          const pos = {
+            ts0: Math.floor(((i * 0.618034) % 1) * ctx.tilesAround0),
+            s: 17,
+            u: (((i * 0.3819) % 1) * 1.6 - 0.8) * ctx.halfWidthM,
+          };
+          const fit = groveFit(ctx, lineage, pos);
+          // A poor place: alive but held back, so there is something to see.
+          const score = wantBest
+            ? fit.score
+            : fit.score > 0 && fit.score < 0.8
+              ? -Math.abs(fit.score - 0.4)
+              : -1;
+          if (!pick || score > pick.score) pick = { pos, score };
+        }
+        plantAt(pick.pos);
+      }
+
+      function plantAt(pos) {
+        state.pos = pos;
+        const sM = pos.ts0 * TILE_BASE_M + pos.s;
+        state.originS = (Math.floor(sM / TILE_M) - 1) * TILE_M;
+        state.originU = (Math.floor(pos.u / TILE_M) - 1) * TILE_M;
+        state.ground = null;
+        draw();
+      }
+
+      function tiles() {
+        const keys = [];
+        for (let a = 0; a < 3; a++) {
+          for (let b = 0; b < 3; b++) {
+            keys.push({
+              level: PLANT_TILE_LEVEL,
+              ts: state.originS / TILE_M + a,
+              tu: state.originU / TILE_M + b,
+              a,
+              b,
+            });
+          }
+        }
+        return keys;
+      }
+
+      function drawGround() {
+        const { ctx } = state;
+        const n = 96;
+        const img = g.createImageData(n, n);
+        const hs = new Float32Array(n * n);
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (let y = 0; y < n; y++) {
+          for (let x = 0; x < n; x++) {
+            const h = heightAt(ctx, state.originS / TILE_BASE_M, ((x + 0.5) / n) * 768, state.originU + ((y + 0.5) / n) * 768);
+            hs[y * n + x] = h;
+            if (h < lo) lo = h;
+            if (h > hi) hi = h;
+          }
+        }
+        for (let i = 0; i < n * n; i++) {
+          const h = hs[i];
+          const t = hi > lo ? (h - lo) / (hi - lo) : 0.5;
+          const wet = h <= ctx.waterLevelM;
+          img.data[i * 4] = wet ? 22 : 38 + 60 * t;
+          img.data[i * 4 + 1] = wet ? 48 : 52 + 62 * t;
+          img.data[i * 4 + 2] = wet ? 84 : 40 + 40 * t;
+          img.data[i * 4 + 3] = 255;
+        }
+        const off = new OffscreenCanvas(n, n);
+        off.getContext('2d').putImageData(img, 0, 0);
+        state.ground = off;
+        state.wild = tiles().map((k) => ({ k, tile: placePlants(ctx, k) }));
+      }
+
+      function dots(tile, k, colour, grove) {
+        for (let i = 0; i < tile.count; i++) {
+          const o = i * PLANT_INSTANCE_FLOATS;
+          const x = k.a * TILE_M + tile.instances[o + PLANT_FIELD.ds];
+          const y = k.b * TILE_M + tile.instances[o + PLANT_FIELD.du];
+          const scale = tile.instances[o + PLANT_FIELD.scale];
+          g.fillStyle = colour(tile.instances[o + PLANT_FIELD.species], tile.instances[o + PLANT_FIELD.tint]);
+          g.beginPath();
+          g.arc(x, y, grove ? 1 + 3.2 * scale : 2, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+
+      function draw() {
+        const { ctx, pos } = state;
+        if (!state.ground) drawGround();
+        const days = Number($('days').value);
+        $('daysOut').textContent = String(days);
+        const planting = { id: 'workbench', speciesIndex: speciesIndex(), pos, plantedAtS: 0 };
+        const lineage = groveLineage(ctx, planting.speciesIndex);
+        const fit = groveFit(ctx, lineage, pos);
+        const extent = groveExtent(planting, fit, days * DAY_S);
+
+        g.imageSmoothingEnabled = true;
+        g.drawImage(state.ground, 0, 0, 768, 768);
+        let wildCount = 0;
+        for (const { k, tile } of state.wild) {
+          wildCount += tile.count;
+          dots(tile, k, () => 'rgba(190,200,210,0.5)', false);
+        }
+        let count = 0;
+        let ms = 0;
+        for (const k of tiles()) {
+          const t0 = performance.now();
+          const tile = grovePlants(ctx, [planting], k, days * DAY_S);
+          ms = Math.max(ms, performance.now() - t0);
+          count += tile.count;
+          dots(tile, k, (s, tint) => {
+            const [a, b] = species[s].leafColours;
+            return rgb(a.map((v, i) => v + (b[i] - v) * tint), 1.35);
+          }, true);
+        }
+        const cx = pos.ts0 * TILE_BASE_M + pos.s - state.originS;
+        const cy = pos.u - state.originU;
+        g.lineWidth = 1.5;
+        g.setLineDash([6, 6]);
+        g.strokeStyle = 'rgba(255,255,255,0.35)';
+        g.beginPath();
+        g.arc(cx, cy, GROVE_MAX_RADIUS_M, 0, Math.PI * 2);
+        g.stroke();
+        g.setLineDash([]);
+        g.strokeStyle = 'rgba(255,255,255,0.9)';
+        g.beginPath();
+        g.arc(cx, cy, Math.max(extent.radiusM, 1), 0, Math.PI * 2);
+        g.stroke();
+
+        $('fit').textContent = fit.score.toFixed(2);
+        $('why').textContent = fit.limitingFactor.replace(/-/g, ' ');
+        $('stage').textContent = extent.stage;
+        $('radius').textContent = `${extent.radiusM.toFixed(1)} m of ${extent.limitRadiusM.toFixed(0)} m (hard limit ${GROVE_MAX_RADIUS_M} m)`;
+        $('count').textContent = String(count);
+        $('wild').textContent = String(wildCount);
+        $('comfort').textContent = `${lineage.comfortTempC.map((v) => v.toFixed(0)).join(' to ')} °C, wetness ${lineage.comfortWetness.map((v) => v.toFixed(2)).join(' to ')}${lineage.fromWildRange ? '' : ' (not wild here)'}`;
+        $('cost').textContent = `${ms.toFixed(2)} ms slowest tile (budget 0.3 ms)`;
+      }
+
+      function reset() {
+        const cls = presets[$('cls').value] ?? presets.small;
+        state.ctx = ringContext(ringSpecFromName($('ring').value.trim() || 'amber-hollow', cls).spec);
+        find(true);
+      }
+
+      $('ring').addEventListener('change', reset);
+      $('cls').addEventListener('change', reset);
+      $('species').addEventListener('change', () => find(true));
+      $('best').addEventListener('click', () => find(true));
+      $('worst').addEventListener('click', () => find(false));
+      $('days').addEventListener('input', draw);
+      for (const b of document.querySelectorAll('button[data-day]')) {
+        b.addEventListener('click', () => {
+          $('days').value = b.dataset.day;
+          draw();
+        });
+      }
+      canvas.addEventListener('click', (e) => {
+        const r = canvas.getBoundingClientRect();
+        const sM = state.originS + ((e.clientX - r.left) / r.width) * 768;
+        const ts0 = Math.floor(sM / TILE_BASE_M);
+        plantAt({ ts0, s: sM - ts0 * TILE_BASE_M, u: state.originU + ((e.clientY - r.top) / r.height) * 768 });
+      });
+      reset();
+      globalThis.__grovesReady = true;
+    </script>
+  </body>
+</html>

@@ -56,7 +56,8 @@ body:has(.aw-ui.aw-clean) .${FIRST_LAP_HOST_CLASS} { display: none; }
 .aw-fl-ring { flex: none; width: 64px; height: 64px; }
 .aw-fl-ring-track { fill: none; stroke: rgba(255, 255, 255, 0.18); stroke-width: 2; }
 .aw-fl-ring-done { fill: none; stroke: #ffc66b; stroke-width: 2.5; stroke-linecap: round; }
-.aw-fl-ring-cairn { fill: #ffc66b; }
+/* Matches the rose-violet lap cairn light on the arch (#4981). */
+.aw-fl-ring-cairn { fill: #f56cd0; }
 .aw-fl-ring-you { fill: #fff; stroke: rgba(10, 13, 20, 0.9); stroke-width: 1.5; }
 .aw-fl-pct { font-size: 20px; font-weight: 600; color: #fff; font-variant-numeric: tabular-nums; }
 .aw-fl-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }

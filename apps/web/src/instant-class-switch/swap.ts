@@ -21,7 +21,7 @@ export interface CreateSwapControllerOptions {
 
 const groundCache = new WeakMap<RingSpec, GroundSampler>();
 const FLAT_GROUND: GroundSampler = { heightAt: () => 0 };
-let worldgenModulePromise: Promise<typeof import('@arcward/worldgen')> | undefined;
+let worldgenModulePromise: Promise<typeof import('./worldgen-ground-shim.ts')> | undefined;
 
 async function defaultGetGround(spec: RingSpec): Promise<GroundSampler> {
   if (!spec || typeof spec.seed !== 'bigint' || typeof spec.ringClass !== 'string') {
@@ -30,7 +30,7 @@ async function defaultGetGround(spec: RingSpec): Promise<GroundSampler> {
   let cached = groundCache.get(spec);
   if (!cached) {
     if (!worldgenModulePromise) {
-      const pending = import('@arcward/worldgen').catch((err) => {
+      const pending = import('./worldgen-ground-shim.ts').catch((err) => {
         if (worldgenModulePromise === pending) worldgenModulePromise = undefined;
         throw err;
       });

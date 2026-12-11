@@ -1,6 +1,7 @@
 // Dormant Wave M5-C Gear Progression & Station Repair HUD panel (?flags=survival, #1439).
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `GEAR_HUD_EVENT`. Zero `style.ts` edits.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel, PanelInstance, UiApi } from '../../types.ts';
 import {
@@ -225,6 +226,10 @@ button.aw-gear-relay:focus-visible {
   outline: 2px solid #93e5ff;
   outline-offset: 2px;
 }
+${progressiveDialogCss('dialog.aw-gear-dialog', [
+  { selector: '.aw-gear-card', intrinsicHeightPx: 72 },
+  { selector: '.aw-gear-beacon-item', intrinsicHeightPx: 44 },
+])}
 @media (forced-colors: active) {
   dialog.aw-gear-dialog {
     forced-color-adjust: auto;
@@ -300,6 +305,7 @@ button.aw-gear-relay:focus-visible {
   dialog.aw-gear-dialog * {
     transition: none;
     animation: none;
+    scale: none;
     scroll-behavior: auto;
   }
 }
@@ -500,6 +506,7 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
 
     dialog = h('dialog', {
       class: 'aw-gear-dialog',
+      closedby: 'any',
       'data-gear-dialog': 'true',
       'aria-labelledby': titleId,
     }) as HTMLDialogElement;
