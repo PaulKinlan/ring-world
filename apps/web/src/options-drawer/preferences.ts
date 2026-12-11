@@ -637,6 +637,26 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         applyMode: 'live',
       },
       {
+        id: 'keyboard-lock',
+        flag: 'keyboard-lock',
+        label: 'Fullscreen Escape Menu Lock',
+        description:
+          'Locks Esc during Fullscreen + Pointer Lock so quick Esc taps open Options instead of exiting fullscreen.',
+        category: 'hud-comfort',
+        defaultOn: true,
+        applyMode: 'live',
+      },
+      {
+        id: 'gamepad-haptics',
+        flag: 'gamepad-haptics',
+        label: 'Gamepad Rumble Haptics',
+        description:
+          'Subtle dual-rumble pulses on craft boost, touchdown, thermals & digging (off with Reduced Motion).',
+        category: 'hud-comfort',
+        defaultOn: true,
+        applyMode: 'live',
+      },
+      {
         id: 'perf-profiler',
         flag: 'perf-profiler',
         label: 'FPS & Perf HUD',
