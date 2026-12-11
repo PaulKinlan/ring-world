@@ -28,6 +28,7 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'arch-earthshine': { flag: 'arch-earthshine' },
   'arch-optics': { flag: 'arch-optics' },
   'arch-sunbeams': { flag: 'arch-sunbeams' },
+  'arch-telescope': { flag: 'arch-telescope' },
   artifacts: { flag: 'physical-artifacts' },
   'atmo-hifi-apply': { flag: 'atmo-hifi' },
   atmosphere: { flag: 'render-atmosphere', supersededBy: ['atmo-hifi'] },
