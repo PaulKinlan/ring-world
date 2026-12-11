@@ -222,10 +222,11 @@ export function createTransientRenderAttachment(
 /**
  * Builds the ordered fallback ladder of `requiredFeatures` arrays for `adapter.requestDevice`.
  * Preserves existing fallback priority:
- * 1. All supported features (base + `shader-f16` + optional `#4798` extensions)
- * 2. Base + `shader-f16` (if optional extensions were present and rejected)
- * 3. Base (`timestamp-query`, `texture-compression-bc`) (if `shader-f16` was present)
- * 4. `[]` (bare minimum fallback)
+ * 1. All supported features (base + `shader-f16` + `subgroups` + optional `#4798` extensions)
+ * 2. Base + `shader-f16` + `subgroups` (if optional extensions were present and rejected)
+ * 3. Base + `shader-f16` (if `subgroups` was present and rejected, preserving `shader-f16`)
+ * 4. Base (`timestamp-query`, `texture-compression-bc`) (if `shader-f16` was present)
+ * 5. `[]` (bare minimum fallback)
  */
 export function buildFeatureRequestAttempts(
   adapterFeatures: FeatureSetLike | null | undefined,
@@ -237,6 +238,9 @@ export function buildFeatureRequestAttempts(
   const hasF16 = hasFeature(adapterFeatures, 'shader-f16');
   const withF16: GPUFeatureName[] = hasF16 ? [...base, 'shader-f16'] : [...base];
 
+  const hasSubgroups = hasFeature(adapterFeatures, 'subgroups');
+  const withSubgroups: GPUFeatureName[] = hasSubgroups ? [...withF16, 'subgroups'] : [...withF16];
+
   const extensions: GPUFeatureName[] = [];
   for (let i = 0; i < OPTIONAL_EXTENSION_FEATURES.length; i++) {
     const feat = OPTIONAL_EXTENSION_FEATURES[i] as OptionalExtensionFeature;
@@ -245,9 +249,13 @@ export function buildFeatureRequestAttempts(
     }
   }
 
-  const full: GPUFeatureName[] = extensions.length > 0 ? [...withF16, ...extensions] : [...withF16];
+  const full: GPUFeatureName[] =
+    extensions.length > 0 ? [...withSubgroups, ...extensions] : [...withSubgroups];
   const attempts: GPUFeatureName[][] = [full];
   if (extensions.length > 0) {
+    attempts.push([...withSubgroups]);
+  }
+  if (hasSubgroups) {
     attempts.push([...withF16]);
   }
   if (hasF16) {

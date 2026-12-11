@@ -147,6 +147,7 @@ describe('WebGPU capability negotiation and probes (#4798)', () => {
         'timestamp-query',
         'texture-compression-bc',
         'shader-f16',
+        'subgroups',
         'texture-compression-astc',
         'uniform-buffer-standard-layout',
         'texture-formats-tier1',
