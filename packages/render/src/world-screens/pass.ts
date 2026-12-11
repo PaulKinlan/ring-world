@@ -42,8 +42,6 @@ import {
 } from './screens.ts';
 import screensBodyWgsl from './world-screens.wgsl?raw';
 
-export * from './screens.ts';
-
 const SHADER_STAGE_VERTEX = 0x1;
 const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x8;
@@ -497,11 +495,7 @@ export class WorldScreensPass implements RenderPass {
       }
       const sizeChanged = g.mipW !== tex.width || g.mipH !== tex.height || !g.mip;
       const needs =
-        sizeChanged ||
-        g.source !== tex ||
-        !hasVersion ||
-        !g.hasVersion ||
-        g.version !== s.version;
+        sizeChanged || g.source !== tex || !hasVersion || !g.hasVersion || g.version !== s.version;
       if (!needs || g.builtAt === stamp) continue;
       if (sizeChanged) {
         safeDestroy(g.mip);
@@ -528,7 +522,12 @@ export class WorldScreensPass implements RenderPass {
     this.stats.mipRebuilds = rebuilds;
   }
 
-  #buildMips(device: GPUDevice, encoder: GPUCommandEncoder, src: GPUTexture, mip: GPUTexture): void {
+  #buildMips(
+    device: GPUDevice,
+    encoder: GPUCommandEncoder,
+    src: GPUTexture,
+    mip: GPUTexture,
+  ): void {
     const mipLayout = this.#mipLayout;
     const blitSampler = this.#blitSampler;
     const copyPipe = src.format.endsWith('-srgb') ? this.#mipCopyLinear : this.#mipCopyDecode;

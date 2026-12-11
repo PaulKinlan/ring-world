@@ -1,6 +1,6 @@
 # 44. Screens in the world (idea W4)
 
-Status: **proposed design, nothing built.** Idea W4 of
+Status: **proposed design; the surface (#4897) and the render pass (#4898) are built behind the flag.** Idea W4 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -19,6 +19,18 @@ Raise a hand-held atlas and it is a real object in the world showing the real at
 - Pointing works by casting the survey ray onto the quad, turning the hit into a position on the element, and sending ordinary pointer events. Keyboard focus moves into the element when the player "uses" the screen.
 - Where the feature is missing, the same HTML opens as a normal panel over the view. Nothing is ever drawn as baked text.
 - First three screens, in order: the hand-held atlas (useful everywhere), the transit board (at stations, with the transit flag), the craft cockpit panel.
+
+### The render pass as built (`render-world-screens`, #4898)
+
+`packages/render/src/world-screens` (`WorldScreensPass`, order `PASS_ORDER.groundcover + 14`):
+
+- `setScreens([{ id, pose: { pos, yawRad, pitchRad? }, sizeM: [w, h], texture, version? }])`. `texture` is a plain `GPUTexture` (what `WorldScreenTextureSource.drawToTexture` fills), so `@arcward/render` needs no dependency on `@arcward/ui`. `yawRad` is the direction the picture faces, in the look-yaw convention.
+- Screens are opaque scene geometry. With `render-hifi` they join the shared opaque prepass (depth, normal, motion), so fog, reflections, AO and TAA treat them like any other surface; the lit draw then tests against that depth without writing. Without the prepass, the lit draw writes depth itself.
+- The picture is copied into a pass-owned `rgba8unorm-srgb` texture with a full mip chain, rebuilt only when `version` changes. Filtering happens in linear light and far screens average their text instead of shimmering. A texture that already has mips in an `-srgb` format is sampled directly.
+- The picture is emissive at a fixed on-screen brightness (exposure is divided out, as signal fires do), with a thin dark bezel and a little glass: Schlick fresnel over a sky tint and a tight sun glint.
+- The distance fade is in multiples of the screen's larger side. From 200× it dims toward a glow; past 400× (about 3 px at 1440p) it is not drawn at all. At most the eight nearest screens are drawn. With no screens there are zero GPU calls.
+- `hitScreen(ray)` and the pure `hitWorldScreen(ring, ray, screens, maxDistanceM?)` cast the survey ray (`worldScreenRayFromView(pos, yaw, pitch)`) onto the front of each picture. They return `{ id, u, v, distanceM }`: `u` runs left to right, `v` top to bottom, matching element pixel coordinates.
+- Measured on Metal 3 at 1440p: four screens add 0.018 ms to the GPU span. The log is `docs/log/2026-12-11-render-world-screens.md`.
 
 ## What it builds on (checked on `main` at `4ae639e`)
 

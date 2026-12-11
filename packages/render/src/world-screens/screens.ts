@@ -106,11 +106,7 @@ function finiteOr(v: number | undefined, fallback: number): number {
 
 function clampSize(v: number | undefined): number {
   const x = finiteOr(v, 1);
-  return x < WORLD_SCREEN_MIN_SIZE_M
-    ? WORLD_SCREEN_MIN_SIZE_M
-    : x > WORLD_SCREEN_MAX_SIZE_M
-      ? WORLD_SCREEN_MAX_SIZE_M
-      : x;
+  return Math.min(WORLD_SCREEN_MAX_SIZE_M, Math.max(WORLD_SCREEN_MIN_SIZE_M, x));
 }
 
 /** Look direction for `(yaw, pitch)` in the local frame (same convention as `@arcward/sim`). */
@@ -189,7 +185,9 @@ export function createWorldScreenPackScratch(): WorldScreenPackScratch {
 }
 
 function ringCircumference(ring: Readonly<RingSpec>): number {
-  return Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1e6;
+  return Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0
+    ? ring.circumferenceM
+    : 1e6;
 }
 
 function ringRadius(ring: Readonly<RingSpec>): number {
@@ -349,7 +347,9 @@ export function hitWorldScreen(
 }
 
 /** True when the texture can be sampled straight away (full mip chain, sRGB view format). */
-export function worldScreenTextureIsDirect(tex: Pick<GPUTexture, 'format' | 'mipLevelCount'>): boolean {
+export function worldScreenTextureIsDirect(
+  tex: Pick<GPUTexture, 'format' | 'mipLevelCount'>,
+): boolean {
   return (
     !!tex &&
     tex.mipLevelCount > 1 &&
