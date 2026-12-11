@@ -185,11 +185,36 @@ describe('clock in real mode', () => {
   it('enterFreeTime keeps the time on show and removes every ring-time field', () => {
     const c = freeClock();
     enterRealTime(c, A, T0);
-    setTime(c, 77);
+    const shown = ringNowS(c) + 77;
+    setTime(c, shown);
     enterFreeTime(c);
-    expect(c).toEqual({ timeS: 77, scale: 1 });
+    expect(c).toEqual({ timeS: shown, scale: 1 });
     advanceClock(c, 1);
-    expect(c.timeS).toBe(78);
+    expect(c.timeS).toBe(shown + 1);
+  });
+
+  it('setTime with a time of day from the first day previews its next occurrence', () => {
+    const c = freeClock();
+    enterRealTime(c, A, T0);
+    const now = ringNowS(c);
+    // What the page sends for `?t=`: seconds into the ring's first day.
+    const firstDay = 0.38 * DAY_S;
+    setTime(c, firstDay);
+    expect(c.timeS).toBeGreaterThanOrEqual(now);
+    expect(c.timeS).toBeLessThan(now + DAY_S);
+    const days = (c.timeS - firstDay) / DAY_S;
+    expect(days).toBeCloseTo(Math.round(days), 6);
+    expect(isPreviewing(c)).toBe(true);
+    // A time near now is taken as it is, behind or ahead.
+    setTime(c, now - 600);
+    expect(c.timeS).toBe(now - 600);
+    setTime(c, now + 5 * DAY_S);
+    expect(c.timeS).toBe(now + 5 * DAY_S);
+    // A ring with no day length cannot fold: the jump is literal.
+    const d = freeClock();
+    enterRealTime(d, { seed: 9n } as never, T0);
+    setTime(d, 100);
+    expect(d.timeS).toBe(100);
   });
 
   it('the clock system ticks a real clock, and nullish clocks do not throw', () => {

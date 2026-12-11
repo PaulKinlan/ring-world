@@ -37,10 +37,22 @@ export interface RingClock extends Clock {
   previewing?: boolean;
   /** The ring's fixed offset from the epoch, seconds (so rings do not share one noon). */
   ringOffsetS?: number;
+  /** The ring's day length when real time was entered, seconds (0: none). For `setTime`. */
+  dayS?: number;
 }
 
 function isObject(clock: unknown): clock is RingClock {
   return !!clock && typeof clock === 'object';
+}
+
+function safeDayS(spec: Pick<RingSpec, 'seed' | 'light'> | null | undefined): number {
+  if (!spec || typeof spec !== 'object') return 0;
+  try {
+    const dayS = dayLengthS(spec as RingSpec);
+    return Number.isFinite(dayS) && dayS > 0 ? dayS : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function isReal(clock: RingClock): boolean {
@@ -53,13 +65,7 @@ function isReal(clock: RingClock): boolean {
  */
 export function ringOffsetS(spec: Pick<RingSpec, 'seed' | 'light'> | null | undefined): number {
   if (!spec || typeof spec !== 'object') return 0;
-  let dayS = 0;
-  try {
-    dayS = dayLengthS(spec as RingSpec);
-  } catch {
-    dayS = 0;
-  }
-  if (!Number.isFinite(dayS) || dayS <= 0) dayS = 3600;
+  const dayS = safeDayS(spec) || 3600;
   let lo = 0;
   let hi = 0;
   try {
@@ -136,6 +142,7 @@ export function enterRealTime(
   c.mode = 'real';
   c.ringOffsetS = ringOffsetS(spec);
   c.ringNowS = ringTimeS(spec, nowMs);
+  c.dayS = safeDayS(spec);
   c.offsetS = 0;
   c.scale = 1;
   settle(c);
@@ -150,6 +157,7 @@ export function enterFreeTime(clock: Clock): void {
   delete c.offsetS;
   delete c.previewing;
   delete c.ringOffsetS;
+  delete c.dayS;
 }
 
 /**
@@ -186,12 +194,23 @@ export function setTimeScale(clock: Clock, x: number): void {
   if (isReal(clock)) settle(clock);
 }
 
+/**
+ * `free`: the clock is set to `timeS`. `real`: the view jumps to `timeS` (a preview). Every
+ * caller written before ring time asks for a time of day as seconds into the ring's first day
+ * (`timeForT` in the page), which in ring time is months ago; so a time more than a day
+ * behind now is taken as a time of day and moved forward by whole days to its next
+ * occurrence, in `[now, now + one day)`. A time within a day of now, or ahead, is literal.
+ */
 export function setTime(clock: Clock, timeS: number): void {
   if (!clock || typeof clock !== 'object') return;
   if (!Number.isFinite(timeS)) return;
   if (isReal(clock)) {
     const c: RingClock = clock;
-    c.offsetS = timeS - (c.ringNowS as number);
+    const now = c.ringNowS as number;
+    const dayS = Number.isFinite(c.dayS) ? (c.dayS as number) : 0;
+    let t = timeS;
+    if (dayS > 0 && t < now - dayS) t += Math.ceil((now - t) / dayS) * dayS;
+    c.offsetS = t - now;
     settle(c);
     return;
   }

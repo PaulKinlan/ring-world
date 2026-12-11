@@ -14,9 +14,15 @@ Claude Code (Fable 5.2), thread "Make rings keep real time". Design
     `isPreviewing`. In `real`, `timeS` is ring time plus the viewing offset; `setTime` and
     `setTimeScale` move only the offset; a tick advances ring time by the real `dtS` whatever
     the scale.
-  - The ring-time fields (`mode`, `ringNowS`, `offsetS`, `previewing`, `ringOffsetS`) are
+  - The ring-time fields (`mode`, `ringNowS`, `offsetS`, `previewing`, `ringOffsetS`, `dayS`) are
     optional on `RingClock extends Clock` and absent in `free`, so a plain `{ timeS, scale }`
     is still a free clock and `packages/sim/src/core/types.ts` did not change.
+  - `setTime` in `real` mode folds old-style times. Every caller in the page (the link's `t`,
+    the Time panel, photo mode's dial, first light) asks for a time of day as seconds into the
+    ring's first day, which in ring time is months ago. A time more than a day behind now is
+    moved forward by whole days to its next occurrence, in `[now, now + one day)`; a time
+    within a day of now, or ahead, is literal. So those callers need no change to become
+    previews of "that time of day, today".
   - `previewing` is true for an offset **or** a scale other than 1, so a pause shows as a
     preview from the moment it is pressed (the task file said "offset is non-zero"; a pause
     has no offset until the next tick).
@@ -60,7 +66,7 @@ Moved: none inside `packages/sim` needed moving in the folders this task owns.
 
 - Float64 at 3e7 s resolves about 4 ns, so ticked ring time drifts under 1 ms an hour; the
   0.25 s pull-back covers the rest.
-- Tests: `src/clock/real-time.test.ts` (15), `src/clock/worker-real-time.test.ts` (4),
+- Tests: `src/clock/real-time.test.ts` (16), `src/clock/worker-real-time.test.ts` (4),
   `src/clock/clock.test.ts` (7, untouched).
 
 ## Left for later
