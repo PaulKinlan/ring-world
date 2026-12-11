@@ -47,6 +47,12 @@ export interface Env {
   AE_DATASET?: string;
   /** Optional comma-separated Bearer tokens guarding `POST /mcp` Remote Headless MCP tool calls. */
   MCP_API_TOKENS?: string;
+  /**
+   * Comma-separated Bearer tokens that may call the remote MCP WRITE tools (`place_cairn`,
+   * `place_echo_stone`, `submit_shared_edit`). Worker secret. Unset outside `ENV=dev` means
+   * write tools are refused (fail closed) until server-issued identity exists (#4859).
+   */
+  MCP_WRITE_TOKENS?: string;
   /** Optional deployed commit SHA overrides read by `GET /health` (falls back to `/__build-meta.json`). */
   BUILD_COMMIT_SHA?: string;
   BUILD_BRANCH?: string;
