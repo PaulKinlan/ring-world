@@ -46,7 +46,9 @@ export const MAGIC_WINDOW_CSS = [
   ':root[data-aw-reduced-motion="true"] .aw-mw[data-prominent] .aw-mw-toggle, [data-aw-reduced-motion="true"] .aw-mw[data-prominent] .aw-mw-toggle { animation: none; }',
   '@media (forced-colors: active) {',
   '  .aw-mw-btn, .aw-mw-note { forced-color-adjust: auto; background: ButtonFace; color: ButtonText; border-color: ButtonText; }',
+  '  .aw-mw-btn:disabled { opacity: 1; background: ButtonFace; color: GrayText; border-color: GrayText; }',
   '  .aw-mw-btn[aria-pressed="true"] { background: Highlight; color: HighlightText; border-color: Highlight; }',
+  '  .aw-mw-btn:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }',
   '}',
 ].join('\n');
 
