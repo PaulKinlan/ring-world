@@ -69,3 +69,7 @@ about `0.4 ms`. All levels are now well inside the `4 ms` budget (about 5.8x hea
 - A dedicated topopolis WAT kernel could move the river combine into WASM too (maybe another
   `~0.3 ms`), but it would be a fifth copy of the same noise code for a small gain; not worth it
   while tiles are at `~0.7 ms` against a `4 ms` budget.
+
+## Chromium check (chromium-slot turn)
+
+Merged origin/main `2c421fd56`. Full `pnpm check` passed on the merge commit `eca0488a7` in 61 s, including `@arcward/worldgen:test:browser` 33/33 (Chromium).
