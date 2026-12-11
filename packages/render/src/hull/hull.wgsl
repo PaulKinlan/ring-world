@@ -1,0 +1,397 @@
+// The hull walk view (`?flags=hull-walk`, #4953): one fullscreen triangle, ray-traced against the
+// ring in the cross-section. The outer hull deck (ribs, plates, scars, radiators, rim roots and
+// hatch collars, box-filtered so ribs never shimmer), the rim walls, the lit far side of the ring
+// beyond the band's edges, the star (only past the rim), and the stars. No air: no haze, hard
+// light from the suit lamp, the hatch beacons, and the star where it can reach.
+//
+// Lanes of `hu.v` are documented in `scene.ts` (`buildHullUniformsInto`).
+
+struct HullUniforms {
+  v: array<vec4<f32>, 48>,
+};
+
+@group(0) @binding(0) var<uniform> hu: HullUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) ndc: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32) -> VsOut {
+  let x = f32((vi << 1u) & 2u);
+  let y = f32(vi & 2u);
+  let p = vec2<f32>(x * 2.0 - 1.0, y * 2.0 - 1.0);
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.ndc = p;
+  return out;
+}
+
+const HULL_TAU: f32 = 6.283185307179586;
+const HULL_CELL: f32 = 2048.0;
+const HULL_INF: f32 = 1e30;
+
+// ---- hashing (integer, exact for the cell indices we feed it) ----
+
+fn hullHash3(a: f32, b: f32, c: f32) -> f32 {
+  var h = bitcast<u32>(i32(a)) * 0x9e3779b1u;
+  h = (h ^ (bitcast<u32>(i32(b)) * 0x85ebca77u)) * 0xc2b2ae3du;
+  h = (h ^ (bitcast<u32>(i32(c)) * 0x27d4eb2fu)) * 0x165667b1u;
+  h = h ^ (h >> 15u);
+  h = h * 0x2c1b3c6du;
+  h = h ^ (h >> 12u);
+  return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+// ---- box-filtered line trains (no shimmer: the filter width follows the pixel footprint) ----
+
+// Integral from -inf-ish of a train of pulses of width `wl` starting at every multiple of `p`.
+fn hullPulseInt(x: f32, p: f32, wl: f32) -> f32 {
+  let n = floor(x / p);
+  return n * wl + min(x - n * p, wl);
+}
+
+// Fraction of a box filter of width `w` centred on `x` covered by lines of width `wl`, centred
+// on every multiple of `p`. Tends to the average `wl / p` as `w` grows past `p`.
+fn hullLines(x: f32, p: f32, wl: f32, w: f32) -> f32 {
+  let xs = x + 0.5 * wl;
+  let hw = max(0.5 * w, 1e-3);
+  return clamp((hullPulseInt(xs + hw, p, wl) - hullPulseInt(xs - hw, p, wl)) / (2.0 * hw), 0.0, 1.0);
+}
+
+// Filtered step: 0 well below `edge`, 1 well above, linear across the filter width.
+fn hullStep(edge: f32, x: f32, w: f32) -> f32 {
+  return clamp((x - edge) / max(w, 1e-3) + 0.5, 0.0, 1.0);
+}
+
+struct HullPat {
+  relief: f32,
+  albedo: vec3<f32>,
+  emit: vec3<f32>,
+  metal: f32,
+};
+
+// The deck at pattern coordinates, filtered over footprint `(wx, wu)` metres. `xAbs` and `uPat`
+// count from the 2048 m cell corner the eye's phases are measured from (exact in f32 however far
+// round or across the ring the eye is); `sOff` and `uRel` are metres from the eye.
+fn hullPattern(xAbs: f32, sOff: f32, uPat: f32, uRel: f32, wx: f32, wu: f32) -> HullPat {
+  let halfW = hu.v[3].w;
+  let wMax = max(wx, wu);
+  let cellF = floor(xAbs / HULL_CELL);
+  let xl = xAbs - cellF * HULL_CELL;
+  let cellId = hu.v[8].x + cellF;
+  let rowF = floor(uPat / HULL_CELL);
+  let u = uPat - rowF * HULL_CELL;
+  let rowId = hu.v[46].z + rowF;
+
+  // Primary girders every 512 m both ways, ribs every 64 m round the ring, stringers every
+  // 64 m across it, plate seams every 32 m.
+  let girder = max(hullLines(xl, 512.0, 6.0, wx), hullLines(u, 512.0, 6.0, wu));
+  let rib = hullLines(xl, 64.0, 1.2, wx);
+  let stringer = hullLines(u, 64.0, 0.8, wu);
+  let seam = max(hullLines(xl, 32.0, 0.12, wx), hullLines(u, 32.0, 0.12, wu));
+
+  // Patch plates: one 32 m bay in eight replaced; fades to its average once a bay is sub-pixel.
+  let bayFade = 1.0 - smoothstep(12.0, 48.0, wMax);
+  let hp = hullHash3(cellId * 64.0 + floor(xl / 32.0), rowId * 64.0 + floor(u / 32.0), 11.0);
+  let bayPatch = select(0.0, 1.0, hp > 0.875) * bayFade + 0.125 * (1.0 - bayFade);
+  let bayTone = mix(1.0, 0.9 + 0.2 * hp, bayFade);
+
+  var relief = girder * 2.5 + rib * 0.6 + stringer * 0.35 - seam * 0.05 + bayPatch * 0.08;
+  var albedo = vec3<f32>(0.30, 0.31, 0.33) * bayTone;
+  albedo = mix(albedo, vec3<f32>(0.42, 0.40, 0.36), bayPatch * (1.0 - girder));
+  albedo = mix(albedo, vec3<f32>(0.21, 0.215, 0.235), max(girder, rib * 0.8));
+  var emit = vec3<f32>(0.0);
+  var metal = 0.35 + 0.4 * max(girder, rib);
+
+  // Impact scars: at most one per 2048 m cell, kept clear of the cell's edges.
+  let hs = hullHash3(cellId, rowId, 23.0);
+  if (hs > 0.55) {
+    let r = 15.0 + 55.0 * fract(hs * 5.31);
+    let cx = r + (HULL_CELL - 2.0 * r) * fract(hs * 13.17);
+    let cy = r + (HULL_CELL - 2.0 * r) * fract(hs * 71.73);
+    let d = length(vec2<f32>(xl - cx, u - cy));
+    let inside = 1.0 - hullStep(r, d, wMax);
+    let bowl = 1.0 - min(d * d / (r * r), 1.0);
+    let rimAmp = clamp(0.15 * r / max(wMax, 1e-3), 0.0, 1.0);
+    let lipX = (d - r) / (0.15 * r);
+    let rimLip = exp(-lipX * lipX) * rimAmp;
+    relief += -1.6 * bowl * inside + 0.5 * rimLip;
+    albedo = mix(albedo, vec3<f32>(0.10, 0.09, 0.085), inside * (0.6 + 0.4 * bowl));
+    metal = mix(metal, 0.9, rimLip * 0.6);
+  }
+
+  // Radiator fields: one in three 1024 m sub-cells, fins every 2 m, a dull red glow.
+  let subX = floor(xl / 1024.0);
+  let subY = floor(u / 1024.0);
+  let hr = hullHash3(cellId * 2.0 + subX, rowId * 2.0 + subY, 37.0);
+  if (hr > 0.66) {
+    let cx = subX * 1024.0 + 200.0 + 624.0 * fract(hr * 3.7);
+    let cy = subY * 1024.0 + 200.0 + 624.0 * fract(hr * 9.1);
+    let box = hullStep(-80.0, -abs(xl - cx), wx) * hullStep(-40.0, -abs(u - cy), wu);
+    let fins = hullLines(u, 2.0, 0.7, wu);
+    relief += box * (0.3 + 0.5 * fins);
+    albedo = mix(albedo, vec3<f32>(0.06, 0.06, 0.07), box);
+    emit += box * vec3<f32>(0.9, 0.24, 0.06) * (0.035 + 0.03 * fins);
+    metal = mix(metal, 0.15, box);
+  }
+
+  // Rim-wall roots: buttresses every 128 m flaring out toward the edges of the band.
+  let toEdge = min(hu.v[46].x - uRel, hu.v[46].y + uRel);
+  let rootSpan = max(0.14 * halfW, 1.0);
+  let e = clamp((rootSpan - toEdge) / rootSpan, 0.0, 1.0);
+  if (e > 0.0) {
+    let flare = e * e * (3.0 - 2.0 * e);
+    let buttress = hullLines(xl, 128.0, 12.0, wx);
+    relief += flare * (2.0 + 6.0 * buttress);
+    albedo = mix(albedo, vec3<f32>(0.27, 0.26, 0.25), flare * 0.7);
+  }
+
+  // Hatch collars (nearest four): a hazard-striped ring, a recessed well, beacons.
+  let nHatch = i32(hu.v[9].x);
+  for (var i = 0; i < 4; i++) {
+    if (i >= nHatch) {
+      break;
+    }
+    let hv = hu.v[10 + i];
+    let dv = vec2<f32>(sOff - hv.x, uRel - hv.y);
+    let d = length(dv);
+    let rad = hv.z;
+    if (d < rad + 4.0 + wMax) {
+      let collar = hullStep(rad, d, wMax) * (1.0 - hullStep(rad + 1.2, d, wMax));
+      let well = 1.0 - hullStep(rad, d, wMax);
+      relief += collar * 0.5 - well * 0.45;
+      let ang = atan2(dv.y, dv.x);
+      let stripes = hullLines(ang * (rad + 0.6), 1.0, 0.5, wMax);
+      let hazard = mix(vec3<f32>(0.04, 0.04, 0.04), vec3<f32>(0.75, 0.6, 0.08), stripes);
+      albedo = mix(albedo, hazard, collar);
+      albedo = mix(albedo, vec3<f32>(0.08, 0.085, 0.09), well);
+      // Four beacons round the collar, a slow pulse (well under 1.5 Hz).
+      let beaconAng = abs(fract(ang * (4.0 / HULL_TAU)) - 0.5);
+      let beacon = (1.0 - hullStep(0.08, beaconAng, 0.02 + wMax / max(rad, 1.0))) * collar;
+      let pulse = 0.55 + 0.45 * sin(hu.v[8].y * 2.4);
+      emit += beacon * vec3<f32>(0.25, 1.0, 0.45) * (1.5 * pulse);
+    }
+  }
+
+  var out: HullPat;
+  out.relief = relief;
+  out.albedo = albedo;
+  out.emit = emit;
+  out.metal = metal;
+  return out;
+}
+
+// ---- far side of the ring ----
+
+fn hullStrip(sNorm: f32) -> f32 {
+  let x = fract(sNorm) * 128.0 - 0.5;
+  let i0 = i32(floor(x));
+  let f = x - floor(x);
+  let a = (i0 + 128) % 128;
+  let b = (i0 + 129) % 128;
+  let va = hu.v[14 + a / 4][a % 4];
+  let vb = hu.v[14 + b / 4][b % 4];
+  return mix(va, vb, f);
+}
+
+fn hullValueNoise(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  let f = p - i;
+  let s = f * f * (3.0 - 2.0 * f);
+  let a = hullHash3(i.x, i.y, 5.0);
+  let b = hullHash3(i.x + 1.0, i.y, 5.0);
+  let c = hullHash3(i.x, i.y + 1.0, 5.0);
+  let d = hullHash3(i.x + 1.0, i.y + 1.0, 5.0);
+  return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
+fn hullFarRing(sNorm: f32, uFrac: f32) -> vec3<f32> {
+  let lit = hullStrip(sNorm);
+  let p = vec2<f32>(fract(sNorm) * 1600.0, uFrac * 12.0);
+  let land = hullValueNoise(p) * 0.65 + hullValueNoise(p * 3.1) * 0.35;
+  let sea = vec3<f32>(0.04, 0.09, 0.16);
+  let ground = mix(vec3<f32>(0.22, 0.26, 0.14), vec3<f32>(0.38, 0.33, 0.24), hullValueNoise(p * 0.37));
+  let cloud = smoothstep(0.55, 0.8, hullValueNoise(p * 1.7 + vec2<f32>(31.0, 7.0)));
+  var albedo = mix(sea, ground, smoothstep(0.45, 0.55, land));
+  albedo = mix(albedo, vec3<f32>(0.85, 0.87, 0.9), cloud * 0.8);
+  let night = vec3<f32>(0.004, 0.005, 0.009);
+  return albedo * lit * 2.2 + night * (1.0 - lit);
+}
+
+// ---- the sky outside: stars and the band of the galaxy ----
+
+fn hullStars(rd: vec3<f32>, pixelAngle: f32) -> vec3<f32> {
+  let a = abs(rd);
+  var uv = rd.xy;
+  var denom = max(a.z, 1e-4);
+  var face = select(1.0, 2.0, rd.z > 0.0);
+  if (a.x >= a.y && a.x >= a.z) {
+    uv = rd.yz;
+    denom = max(a.x, 1e-4);
+    face = select(3.0, 4.0, rd.x > 0.0);
+  } else if (a.y >= a.x && a.y >= a.z) {
+    uv = rd.xz;
+    denom = max(a.y, 1e-4);
+    face = select(5.0, 6.0, rd.y > 0.0);
+  }
+  let scale = 220.0;
+  let g = uv * (scale / denom);
+  let cell = floor(g);
+  let h = hullHash3(cell.x, cell.y, face);
+  // Faint glow: the band of the galaxy across one great circle.
+  let bandX = dot(rd, normalize(vec3<f32>(0.3, 0.55, 0.78))) * 5.0;
+  let band = exp(-bandX * bandX);
+  var col = vec3<f32>(0.0012, 0.0015, 0.0024) + vec3<f32>(0.010, 0.011, 0.016) * band;
+  if (h > 0.93 - 0.05 * band) {
+    let jitter = vec2<f32>(fract(h * 17.3), fract(h * 41.9)) * 0.6 + 0.2;
+    let sub = fract(g) - jitter;
+    // Spread each star over at least a pixel so it neither sparkles nor vanishes as you turn.
+    let pxCells = pixelAngle * scale / max(denom, 0.25);
+    let sigma = max(0.07, 0.55 * pxCells);
+    let flux = 0.0035 * (0.3 + 2.7 * pow(fract(h * 91.7), 3.0));
+    let peak = flux / (HULL_TAU * sigma * sigma);
+    let tint = mix(vec3<f32>(0.72, 0.82, 1.0), vec3<f32>(1.0, 0.86, 0.66), fract(h * 37.1));
+    col += tint * peak * exp(-dot(sub, sub) / (2.0 * sigma * sigma));
+  }
+  return col;
+}
+
+@fragment
+fn fs(in: VsOut) -> @location(0) vec4<f32> {
+  let fwd = hu.v[1].xyz;
+  let tanHalf = hu.v[1].w;
+  let right = hu.v[2].xyz;
+  let aspect = hu.v[2].w;
+  let up = hu.v[3].xyz;
+  let rd = normalize(fwd + right * (in.ndc.x * tanHalf * aspect) + up * (in.ndc.y * tanHalf));
+
+  let camPhase = hu.v[0].x;
+  let rH = hu.v[0].w;
+  let k = hu.v[4].x;
+  let kIn = hu.v[4].y;
+  let kTop = hu.v[4].z;
+  let pixelAngle = hu.v[7].w;
+  let halfWN = hu.v[9].y;
+  let uCamN = hu.v[9].z;
+
+  let ds = rd.x;
+  let du = rd.y;
+  let dn = -rd.z; // outward
+  let rho = 1.0 + k;
+  let a2 = ds * ds + dn * dn;
+  let b = rho * dn;
+
+  // Background first: star, sky, then the far ring and the rim walls over it.
+  var col = hullStars(rd, pixelAngle);
+  let starDir = hu.v[5].xyz;
+  let starVis = hu.v[6].w;
+  let hasStar = dot(hu.v[6].xyz, vec3<f32>(1.0)) > 0.0;
+  if (starVis > 0.0) {
+    let cosA = dot(rd, starDir);
+    let cosR = cos(hu.v[5].w);
+    let px = max(pixelAngle, 1e-6);
+    let edge = clamp((cosA - cosR) / max(px * sin(hu.v[5].w) + 1e-7, 1e-7) + 0.5, 0.0, 1.0);
+    let limb = 0.6 + 0.4 * sqrt(clamp((cosA - cosR) / max(1.0 - cosR, 1e-9), 0.0, 1.0));
+    col += hu.v[6].xyz * (edge * limb * starVis);
+  }
+
+  var nearest = HULL_INF;
+
+  // The far side of the ring: leaving the inside of the floor's circle, inside the band.
+  if (dn < 0.0 && a2 > 0.0) {
+    let q = rho - kIn;
+    let c = kIn * (rho + q);
+    let disc = b * b - a2 * c;
+    if (disc >= 0.0) {
+      let t2 = (-b + sqrt(disc)) / a2;
+      let uN = uCamN + t2 * du;
+      let fp = max(t2 * pixelAngle, 1e-9);
+      let cov = clamp((halfWN - abs(uN)) / fp + 0.5, 0.0, 1.0);
+      if (cov > 0.0) {
+        let phi = atan2(t2 * ds, rho + t2 * dn);
+        let sNorm = hu.v[8].z + phi / HULL_TAU;
+        col = mix(col, hullFarRing(sNorm, uN / max(halfWN, 1e-12)), cov);
+        nearest = t2 * rH;
+      }
+    }
+  }
+
+  // The rim walls, seen from past the band's edge: planes u = +-halfW from the deck to the tops.
+  let edgePos = hu.v[46].x; // halfW - uCam
+  let edgeNeg = hu.v[46].y; // halfW + uCam
+  if (abs(du) > 1e-7) {
+    for (var si = 0; si < 2; si++) {
+      let side = select(-1.0, 1.0, si == 1);
+      let tm = select(-edgeNeg, edgePos, si == 1) / du;
+      if (tm > 0.0 && tm < nearest) {
+        let tn = tm / rH;
+        let x = tn * ds;
+        let y = rho + tn * dn;
+        let r = sqrt(x * x + y * y);
+        // Depth inward from the eye's radius, without cancellation.
+        let depth = -tn * (a2 * tn + 2.0 * rho * dn) / (rho + r);
+        if (depth >= k && depth <= kTop) {
+          // The face toward the eye: outward from the band when looking from past its edge.
+          let n = vec3<f32>(0.0, select(side, -side, select(edgeNeg, edgePos, si == 1) > 0.0), 0.0);
+          let lampI = hu.v[7].x / (tm * tm + 1.0);
+          let ndl = max(dot(n, -rd), 0.0);
+          let starL = max(dot(n, starDir), 0.0) * select(0.0, 1.0, hasStar);
+          col = vec3<f32>(0.2, 0.2, 0.21) * (hu.v[7].z + lampI * ndl + starL * 2.5);
+          nearest = tm;
+        }
+      }
+    }
+  }
+
+  // The hull deck, across the band, entering the deck's circle from outside.
+  if (dn < 0.0 && a2 > 0.0) {
+    let c = k * (rho + 1.0);
+    let disc = b * b - a2 * c;
+    if (disc >= 0.0) {
+      let tn = c / (-b + sqrt(disc));
+      let tm = tn * rH;
+      let uRel = tm * du;
+      let theta = atan2(tn * ds, rho + tn * dn);
+      let n0 = vec3<f32>(sin(theta), 0.0, -cos(theta));
+      let ts = vec3<f32>(cos(theta), 0.0, sin(theta));
+      let cosInc = max(abs(dot(rd, n0)), 0.02);
+      let ps = dot(rd, ts);
+      let pl = max(sqrt(ps * ps + du * du), 1e-6);
+      let fp = tm * pixelAngle;
+      let wx = fp * sqrt((ps / pl) * (ps / pl) / (cosInc * cosInc) + (du / pl) * (du / pl));
+      let wu = fp * sqrt((du / pl) * (du / pl) / (cosInc * cosInc) + (ps / pl) * (ps / pl));
+      let toEdge = min(edgePos - uRel, edgeNeg + uRel);
+      let cov = clamp(toEdge / max(wu, 1e-3) + 0.5, 0.0, 1.0);
+      if (cov > 0.0 && tm < nearest + 1e-3 * tm) {
+        let sOff = theta * rH;
+        let xAbs = camPhase + sOff;
+        let ex = max(wx, 0.05);
+        let eu = max(wu, 0.05);
+        let uPat = hu.v[9].w + uRel;
+        let p0 = hullPattern(xAbs, sOff, uPat, uRel, wx, wu);
+        let px = hullPattern(xAbs + ex, sOff + ex, uPat, uRel, wx, wu);
+        let pu = hullPattern(xAbs, sOff, uPat + eu, uRel + eu, wx, wu);
+        let gx = (px.relief - p0.relief) / ex;
+        let gu = (pu.relief - p0.relief) / eu;
+        let n = normalize(n0 - gx * ts - gu * vec3<f32>(0.0, 1.0, 0.0));
+
+        // Hard light: the suit lamp from the eye, the star if it is on the outward side.
+        let v = -rd;
+        let cone = smoothstep(hu.v[7].y, 1.0 - (1.0 - hu.v[7].y) * 0.35, dot(rd, fwd));
+        let lampI = hu.v[7].x * cone / (tm * tm + 1.0);
+        let ndl = max(dot(n, v), 0.0);
+        let spec = pow(ndl, 48.0) * p0.metal;
+        // The deck faces outward: only a star outside the ring (orbital light) can reach it.
+        let ndlS = select(0.0, max(dot(n, starDir), 0.0), hasStar && dot(n0, starDir) > 0.0);
+        var hull = p0.albedo * (hu.v[7].z + lampI * ndl + ndlS * 3.0) + vec3<f32>(spec * lampI * 0.25) + p0.emit;
+        col = mix(col, hull, cov);
+      }
+    }
+  }
+
+  // Keep the target finite whatever the inputs.
+  let ok = all(col == col) && all(abs(col) < vec3<f32>(6e4));
+  return vec4<f32>(select(vec3<f32>(0.0), col, ok), 1.0);
+}
