@@ -367,8 +367,9 @@ export function attachExplorerAvatarsRenderBridge(
         activeSabIds = null;
         if (typeof rawRingKey === 'string' && rawRingKey.length > 0 && rawRingKey.length <= 256) {
           latestRingKey = rawRingKey;
-          if (syncFromSab()) pushToTakers();
         }
+        // Defer pushing avatars until the paired `sabUpdate` message delivers `ids` so
+        // placeholder `*:slot-N` IDs never leak to the render worker when SAB writes win the race.
       }
       return;
     }
