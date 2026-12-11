@@ -30,6 +30,13 @@ export interface Env {
   /** Optional R2 bucket for shared-world Echo-Stone audio clips; falls back to D1 `echo_stone_audio.blob`. */
   ECHO_AUDIO_BUCKET?: R2Bucket;
   OBS_AE?: AnalyticsEngineDataset;
+  /** Workers Rate Limiting bindings shared across isolates (`wrangler.jsonc` `ratelimits`). */
+  RL_WORLD_WRITE_ID?: RateLimit;
+  RL_WORLD_WRITE_IP?: RateLimit;
+  RL_TELEMETRY_ID?: RateLimit;
+  RL_TELEMETRY_IP?: RateLimit;
+  RL_MCP_READ_ID?: RateLimit;
+  RL_MCP_READ_IP?: RateLimit;
   /** `enforce` sends COOP/COEP; `report-only` sends their -Report-Only forms. */
   ISOLATION_MODE: 'enforce' | 'report-only';
   ENV: 'dev' | 'preview' | 'prod';

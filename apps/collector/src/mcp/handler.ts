@@ -10,7 +10,12 @@
 import { lineageKeys, listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
-import { clientIpRateKey, RateLimiter } from '../lib/rate-limit.ts';
+import {
+  checkDualRateLimit,
+  clientIpRateKey,
+  RateLimiter,
+  tokenBucketQuota,
+} from '../lib/rate-limit.ts';
 import { PUBLIC_HEALTH_ENDPOINT, resolveBuildMetadata } from '../routes/health.ts';
 import {
   CURATED_MCP_GENERATOR_PROFILES,
@@ -158,10 +163,11 @@ export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Per-IP bucket for MCP write tools, alongside the per-agent one in `tools.ts`: the agent id
- * is chosen by the caller, so without this a script could rotate ids (threat model 40, S2).
+ * Per-IP buckets for MCP write & read endpoints, paired with per-agent buckets in `tools.ts`
+ * and Workers Rate Limiting bindings across isolates (threat model 40, rule S2).
  */
 const defaultWriteIpLimiter = new RateLimiter(8, 0.05);
+const defaultReadIpLimiter = new RateLimiter(60, 10);
 
 /**
  * Write tools need a token from `MCP_WRITE_TOKENS` (or `MCP_API_TOKENS`, which already
@@ -313,6 +319,22 @@ export async function handleMcp(
     if (!authorizeBearer(request, env)) {
       return rpcErr(replyId, JSONRPC_UNAUTHORIZED, 'missing or invalid MCP bearer token', 401);
     }
+    const ipKey = clientIpRateKey(request);
+    const readIpLim = opts.readIpLimiter ?? (env.ENV === 'dev' ? null : defaultReadIpLimiter);
+    const nowMs = (opts.now ?? Date.now)();
+    const rl = await checkDualRateLimit({
+      ...(readIpLim ? { ipMemory: tokenBucketQuota(readIpLim, `${ipKey}:mcp-r`, nowMs) } : {}),
+      identityBinding: { binding: env.RL_MCP_READ_ID, key: `mcp-r:res:${ipKey}` },
+      ipBinding: { binding: env.RL_MCP_READ_IP, key: `mcp-r:ip:${ipKey}` },
+    });
+    if (!rl.allowed) {
+      return rpcErr(
+        replyId,
+        JSONRPC_RATE_LIMITED,
+        'read rate limit exceeded for this address',
+        429,
+      );
+    }
     const rawParams = own(req, 'params');
     const params = isPlainObject(rawParams) ? rawParams : null;
     const rawUri = params ? own(params, 'uri') : undefined;
@@ -376,6 +398,8 @@ export async function handleMcp(
         400,
       );
     }
+    const ipKey = clientIpRateKey(request);
+    const nowMs = (opts.now ?? Date.now)();
     if (MCP_WRITE_TOOL_NAMES.has(toolName)) {
       if (!authorizeWriteBearer(request, env)) {
         return rpcErr(
@@ -385,16 +409,31 @@ export async function handleMcp(
           401,
         );
       }
-      // Local dev is one person; production and previews always get the per-IP bucket.
+      // Local dev keeps lenient in-memory limits unless overridden; Workers RL bindings always run when bound.
       const ipLimiter = opts.writeIpLimiter ?? (env.ENV === 'dev' ? null : defaultWriteIpLimiter);
-      if (
-        ipLimiter &&
-        !ipLimiter.take(`${clientIpRateKey(request)}:mcp-w`, (opts.now ?? Date.now)())
-      ) {
+      const rl = await checkDualRateLimit({
+        ...(ipLimiter ? { ipMemory: tokenBucketQuota(ipLimiter, `${ipKey}:mcp-w`, nowMs) } : {}),
+        ipBinding: { binding: env.RL_WORLD_WRITE_IP, key: `mcp-w:ip:${ipKey}` },
+      });
+      if (!rl.allowed) {
         return rpcErr(
           replyId,
           JSONRPC_RATE_LIMITED,
           'write rate limit exceeded for this address',
+          429,
+        );
+      }
+    } else {
+      const readIpLim = opts.readIpLimiter ?? (env.ENV === 'dev' ? null : defaultReadIpLimiter);
+      const rl = await checkDualRateLimit({
+        ...(readIpLim ? { ipMemory: tokenBucketQuota(readIpLim, `${ipKey}:mcp-r`, nowMs) } : {}),
+        ipBinding: { binding: env.RL_MCP_READ_IP, key: `mcp-r:ip:${ipKey}` },
+      });
+      if (!rl.allowed) {
+        return rpcErr(
+          replyId,
+          JSONRPC_RATE_LIMITED,
+          'read rate limit exceeded for this address',
           429,
         );
       }
@@ -405,7 +444,11 @@ export async function handleMcp(
     }
     const toolArgs: Record<string, unknown> = isPlainObject(rawToolArgs) ? rawToolArgs : {};
     try {
-      const outcome = await executeMcpTool(toolName, toolArgs, identity, env, opts);
+      const outcome = await executeMcpTool(toolName, toolArgs, identity, env, {
+        ...opts,
+        clientIpKey: ipKey,
+        skipHandlerIpLimit: true,
+      });
       if (!outcome.ok) {
         if (outcome.error.kind === 'rate_limited') {
           return rpcErr(replyId, JSONRPC_RATE_LIMITED, outcome.error.message, 429);
