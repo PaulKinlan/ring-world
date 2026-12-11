@@ -247,11 +247,12 @@ export class HullPass implements RenderPass {
       if (shared) {
         rp = shared.encoder;
         this.stats.lastCoalesced = true;
+        applySharedColorViewport(rp, width, height, ctx.width, ctx.height);
       } else {
         this.#colorAttachment.view = ctx.colorView;
         rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(rp, width, height, ctx.width, ctx.height);
       }
-      applySharedColorViewport(rp, width, height, ctx.width, ctx.height);
       rp.setPipeline(shared?.hasDepth ? pipelineDepth : pipeline);
       rp.setBindGroup(0, bindGroup);
       rp.draw(3);
