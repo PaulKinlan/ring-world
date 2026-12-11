@@ -18,7 +18,7 @@ import {
   scoutCandidates,
 } from '@arcward/sim';
 import type { Env } from '../env.ts';
-import { RateLimiter } from '../lib/rate-limit.ts';
+import { checkDualRateLimit, RateLimiter, tokenBucketQuota } from '../lib/rate-limit.ts';
 import {
   checkWorldOpInput,
   isWorldOpKind,
@@ -45,6 +45,14 @@ import {
 import { buildWorldGeneratorCatalog } from './catalog.ts';
 import { compareWorldGenerators, MAX_COMPARE_GENERATORS } from './compare-brief.ts';
 import { describeHabitatGeometry } from './habitat.ts';
+import {
+  aliasAuthorId,
+  aliasCourseId,
+  aliasEntityId,
+  aliasRingKey,
+  isAgentAuthorId,
+  MCP_UNTRUSTED_ID_NOTICE,
+} from './id-alias.ts';
 import {
   listNearbyLandmarks,
   type NearbyLandmarkCategory,
@@ -135,8 +143,7 @@ const CAIRN_PHRASE_SCHEMA = {
 export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'observe_surroundings',
-    description:
-      'Channel-1 structured spatial radar (~1.5 KB JSON): returns pose, lighting/gravity/atmosphere environment, nearby landmarks, live shared-world cairns & echo-stones from D1, and forward obstacle stuckHint.',
+    description: `Channel-1 structured spatial radar (~1.5 KB JSON): returns pose, lighting/gravity/atmosphere environment, nearby landmarks, live shared-world cairns & echo-stones from D1, and forward obstacle stuckHint. ${MCP_UNTRUSTED_ID_NOTICE}`,
     annotations: { readOnlyHint: true, idempotentHint: true },
     inputSchema: {
       type: 'object',
@@ -190,8 +197,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   },
   {
     name: 'move_to',
-    description:
-      'Sim-side deterministic autopilot navigation (never teleports): steers through real terrain height, slope, and rim physics with 3-stage stuck recovery.',
+    description: `Sim-side deterministic autopilot navigation (never teleports): steers through real terrain height, slope, and rim physics with 3-stage stuck recovery. ${MCP_UNTRUSTED_ID_NOTICE}`,
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: 'object',
@@ -217,8 +223,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   },
   {
     name: 'scout_for',
-    description:
-      'Goal-directed landmark & uplift scouting: ranks nearby overlooks, waterfalls, ruins, transit, rim cascades, or explorers by relevance and distance.',
+    description: `Goal-directed landmark & uplift scouting: ranks nearby overlooks, waterfalls, ruins, transit, rim cascades, or explorers by relevance and distance. ${MCP_UNTRUSTED_ID_NOTICE}`,
     annotations: { readOnlyHint: true, idempotentHint: true },
     inputSchema: {
       type: 'object',
@@ -358,8 +363,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   },
   {
     name: 'get_shared_world_activity',
-    description:
-      'Read-only summary of recent shared-world beacons, cairns, echo-stones, and markings stored in D1 world_ops for a /w/<ring> shared world (gracefully empty on unvisited or /r/ worlds).',
+    description: `Read-only summary of recent shared-world beacons, cairns, echo-stones, and markings stored in D1 world_ops for a /w/<ring> shared world (gracefully empty on unvisited or /r/ worlds). Author, entity, course, and non-curated ring identifiers are aliased; ${MCP_UNTRUSTED_ID_NOTICE}`,
     annotations: { readOnlyHint: true, idempotentHint: true },
     inputSchema: {
       type: 'object',
@@ -455,8 +459,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   },
   {
     name: 'list_world_activity',
-    description:
-      'Returns recent multi-agent & human shared edits (`shared_edit_ops`) and community annotations (`world_ops`) across one ring or all active shared worlds, classified by authorType (`agent` vs `human`) with Option B land-strip-safe `safePos` coordinates ready for `observe_surroundings` or `plan_route`.',
+    description: `Returns recent multi-agent & human shared edits (\`shared_edit_ops\`) and community annotations (\`world_ops\`) across one ring or all active shared worlds, classified by authorType (\`agent\` vs \`human\`) with Option B land-strip-safe \`safePos\` coordinates ready for \`observe_surroundings\` or \`plan_route\`. ${MCP_UNTRUSTED_ID_NOTICE}`,
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -548,8 +551,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   },
   {
     name: 'list_active_shared_worlds',
-    description:
-      'Surfaces active /w/ multiplayer shared worlds from D1 (or deterministic curated starter worlds when D1 is empty) with canonical /w/<ringKey>?flags=shared-edits,live-presence join URLs, human/AI activity digest, and strict ring-key validation (no ".." or ":").',
+    description: `Surfaces active /w/ multiplayer shared worlds from D1 (or deterministic curated starter worlds when D1 is empty) with canonical /w/<ringKey>?flags=shared-edits,live-presence join URLs for curated rings, aliased opaque ring-* handles (with joinUrl: null) for non-curated player rings, human/AI activity digest, and strict ring-key validation (no ".." or ":"). ${MCP_UNTRUSTED_ID_NOTICE}`,
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -579,17 +581,22 @@ export type McpToolExecutionOutcome =
 
 export interface McpExecutionOptions {
   readonly readLimiter?: RateLimiter;
+  readonly readIpLimiter?: RateLimiter;
   readonly writeLimiter?: RateLimiter;
   /** Per-IP bucket for write tools, checked in `handler.ts` before the tool runs. */
   readonly writeIpLimiter?: RateLimiter;
   readonly sharedEditLimiter?: HourlyEditRateLimiter;
   readonly protectedZones?: readonly ProtectedZoneAnchor[];
+  readonly clientIpKey?: string;
+  readonly skipHandlerIpLimit?: boolean;
   readonly onAgentPose?: (event: McpAgentPresenceEvent) => void | Promise<void>;
   readonly now?: () => number;
 }
 
 const defaultReadLimiter = new RateLimiter(6, 2);
+const defaultReadIpLimiter = new RateLimiter(60, 10);
 const defaultWriteLimiter = new RateLimiter(4, 0.1);
+const defaultWriteIpLimiter = new RateLimiter(8, 0.05);
 const defaultSharedEditLimiter = new HourlyEditRateLimiter();
 const DEFAULT_SPAWN_PROTECTED_ZONES: readonly ProtectedZoneAnchor[] = Object.freeze([
   Object.freeze({
@@ -821,10 +828,11 @@ async function querySharedWorldActivity(
   const limitRaw = finiteOpt(args.limit);
   const limit = limitRaw !== undefined ? Math.max(1, Math.min(50, Math.floor(limitRaw))) : 20;
   const scope: 'region' | 'ring' = parsedPos ? 'region' : 'ring';
+  const displayRingKey = aliasRingKey(ringKey);
 
   if (!db) {
     return okResult({
-      ringKey,
+      ringKey: displayRingKey,
       scope,
       hideAgents,
       counts: { total: 0, humans: 0, agents: 0, byKind: {} },
@@ -896,7 +904,8 @@ async function querySharedWorldActivity(
   let agents = 0;
   const byKind: Record<string, number> = {};
   const recentOps = rows.map((r) => {
-    if (r.author_kind === 'agent') agents += 1;
+    const isAgent = isAgentAuthorId(r.author_id, r.author_kind);
+    if (isAgent) agents += 1;
     else humans += 1;
     byKind[r.kind] = (byKind[r.kind] ?? 0) + 1;
     let payload: Record<string, unknown> = {};
@@ -908,22 +917,26 @@ async function querySharedWorldActivity(
     } catch {
       payload = {};
     }
+    const sanitizedPayload =
+      typeof payload.courseId === 'string'
+        ? { ...payload, courseId: aliasCourseId(payload.courseId) }
+        : payload;
     return {
       seq: r.seq,
       region: { rs: r.rs, ru: r.ru },
       kind: r.kind,
       action: r.action,
-      entityId: r.entity_id,
-      authorId: r.author_id,
+      entityId: aliasEntityId(r.entity_id),
+      authorId: aliasAuthorId(r.author_id, isAgent ? 'agent' : 'human'),
       authorKind: r.author_kind,
       simTimeS: r.sim_time_s,
       createdAt: r.created_at,
-      payload,
+      payload: sanitizedPayload,
     };
   });
 
   return okResult({
-    ringKey,
+    ringKey: displayRingKey,
     scope,
     hideAgents,
     counts: {
@@ -961,12 +974,39 @@ export async function executeMcpTool(
   const limiter = isWrite
     ? (opts.writeLimiter ?? defaultWriteLimiter)
     : (opts.readLimiter ?? defaultReadLimiter);
-  if (!limiter.take(`${identity.authorId}:${isWrite ? 'w' : 'r'}`, nowMs)) {
+  const ipKey = opts.clientIpKey ?? 'ip:anonymous';
+  const ipLim = opts.skipHandlerIpLimit
+    ? null
+    : isWrite
+      ? (opts.writeIpLimiter ?? (env.ENV === 'dev' ? null : defaultWriteIpLimiter))
+      : (opts.readIpLimiter ?? (env.ENV === 'dev' ? null : defaultReadIpLimiter));
+  const rl = await checkDualRateLimit({
+    identityMemory: tokenBucketQuota(limiter, `${identity.authorId}:${isWrite ? 'w' : 'r'}`, nowMs),
+    ...(ipLim
+      ? { ipMemory: tokenBucketQuota(ipLim, `${ipKey}:mcp-${isWrite ? 'w' : 'r'}`, nowMs) }
+      : {}),
+    identityBinding: {
+      binding: isWrite ? env.RL_WORLD_WRITE_ID : env.RL_MCP_READ_ID,
+      key: `mcp-${isWrite ? 'w' : 'r'}:id:${identity.authorId}`,
+    },
+    ...(opts.skipHandlerIpLimit
+      ? {}
+      : {
+          ipBinding: {
+            binding: isWrite ? env.RL_WORLD_WRITE_IP : env.RL_MCP_READ_IP,
+            key: `mcp-${isWrite ? 'w' : 'r'}:ip:${ipKey}`,
+          },
+        }),
+  });
+  if (!rl.allowed) {
     return {
       ok: false,
       error: {
         kind: 'rate_limited',
-        message: `rate limit exceeded for ${identity.authorId}`,
+        message:
+          rl.scope === 'ip'
+            ? `${isWrite ? 'write' : 'read'} rate limit exceeded for this address`
+            : `rate limit exceeded for ${identity.authorId}`,
       },
     };
   }
@@ -1905,7 +1945,7 @@ export async function executeMcpTool(
   });
   return okResult(
     {
-      ringKey,
+      ringKey: aliasRingKey(ringKey),
       view: card.view,
       widthPx: card.widthPx,
       heightPx: card.heightPx,

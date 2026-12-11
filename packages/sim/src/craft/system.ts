@@ -7,7 +7,7 @@ import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
 import type { System, World } from '../core/types.ts';
-import { activeSpinRing, copyPos, DEFAULT_FOV_RAD } from '../core/world.ts';
+import { activeSpinRing, copyPos, getBaseFovRad } from '../core/world.ts';
 import { EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { getPlayerState } from '../player/system.ts';
 import {
@@ -265,7 +265,7 @@ export const system: System = {
           state.velU = 0;
           state.velH = 0;
           state.discontinuity = true;
-          if (feelEnabled) view.fovRad = DEFAULT_FOV_RAD;
+          if (feelEnabled) view.fovRad = getBaseFovRad(world);
           return;
         }
 
@@ -303,7 +303,7 @@ export const system: System = {
 
         if (feelEnabled) {
           const speedMps = Math.hypot(state.velS, state.velU, state.velH);
-          stepDynamicFov(view, speedMps, dtS, feelReducedMotion);
+          stepDynamicFov(view, speedMps, dtS, feelReducedMotion, getBaseFovRad(world));
         }
 
         const landedOrPlunged =
@@ -427,6 +427,7 @@ export const system: System = {
             Math.hypot(state.velS, state.velU, state.velH),
             dtS,
             feelReducedMotion,
+            getBaseFovRad(world),
           );
         }
         safeObsEvent('craft.boost.start', { tier: 'suit', energy: state.energy });
@@ -497,7 +498,7 @@ export const system: System = {
       resetCraftAux(state, params.hoverTargetM);
       forcedDiscontinuity = true;
       if (feelEnabled && ringChanged) {
-        view.fovRad = DEFAULT_FOV_RAD;
+        view.fovRad = getBaseFovRad(world);
       }
     }
 
@@ -659,7 +660,7 @@ export const system: System = {
     view.pos.u = state.pos.u;
     view.pos.h = state.pos.h + params.eyeOffsetM;
     if (feelEnabled) {
-      stepDynamicFov(view, totalSpeedMps, dtS, feelReducedMotion);
+      stepDynamicFov(view, totalSpeedMps, dtS, feelReducedMotion, getBaseFovRad(world));
     }
     copyPos(view.pos, rt.lastEyePos);
     rt.hasLastEye = true;

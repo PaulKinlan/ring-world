@@ -98,6 +98,8 @@ export interface FaunaWorldAudioInput {
   readonly airDensity?: number;
   readonly airThicknessM?: number;
   readonly heightM?: number;
+  /** Listener height above local terrain in metres (`0` = ground level; attenuates ground/canopy fauna when flying). */
+  readonly aglM?: number;
   readonly faunaGain?: number;
   readonly mono?: boolean;
 }
@@ -256,6 +258,12 @@ export function computeFaunaActivityWeights(
   return out;
 }
 
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  if (!(edge1 > edge0)) return x >= edge1 ? 1 : 0;
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
 /** Converts high-level ecology & nearby wildlife counts into sanitized `FaunaAudioParams`. */
 export function faunaParamsFromWorldState(
   input: FaunaWorldAudioInput | null | undefined,
@@ -265,16 +273,25 @@ export function faunaParamsFromWorldState(
   const eco = clampFinite(s.ecologyHealth, 0, 1, 0.65);
   const daylight = clampFinite(s.daylight, 0, 1, 0.75);
   const dawnDusk = clamp01(4 * daylight * (1 - daylight));
+  const aglM = clampFinite(s.aglM, 0, 1e7, 0);
+  const birdAglAtt = 1 - smoothstep01(18, 90, aglM);
+  const insectAglAtt = 1 - smoothstep01(10, 55, aglM);
+  const herdAglAtt = 1 - smoothstep01(15, 80, aglM);
+  const groundAglAtt = Math.max(birdAglAtt, insectAglAtt, herdAglAtt);
+
   const gliderAct = clamp01((s.gliderCount ?? 0) * 0.35);
-  const herdAct = clamp01(((s.grazerCount ?? 0) + (s.burrowerCount ?? 0) * 0.4) * 0.2);
-  const birdAct = clampFinite(s.birdScore, 0, 1, eco * 0.65 * (0.4 + 0.6 * daylight));
-  const insectAct = clampFinite(
-    s.insectScore,
-    0,
-    1,
-    eco * 0.6 * (0.35 + 0.65 * clamp01(1 - daylight + 0.35 * dawnDusk)),
+  const herdAct = clamp01(((s.grazerCount ?? 0) + (s.burrowerCount ?? 0) * 0.4) * 0.2 * herdAglAtt);
+  const birdAct = clampFinite(s.birdScore, 0, 1, eco * 0.65 * (0.4 + 0.6 * daylight)) * birdAglAtt;
+  const insectAct =
+    clampFinite(
+      s.insectScore,
+      0,
+      1,
+      eco * 0.6 * (0.35 + 0.65 * clamp01(1 - daylight + 0.35 * dawnDusk)),
+    ) * insectAglAtt;
+  const density = clamp01(
+    Math.max(eco * 0.7 * groundAglAtt, birdAct, insectAct, gliderAct, herdAct),
   );
-  const density = clamp01(Math.max(eco * 0.7, birdAct, insectAct, gliderAct, herdAct));
 
   out.faunaDensity = density;
   out.ecologyHealth = eco;

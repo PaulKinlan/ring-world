@@ -6,7 +6,11 @@ import type { LightSample, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
-import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from './a11y-bridge.ts';
+import {
+  AUDIO_CAPTIONS_CUE_EVENT,
+  subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
+} from './a11y-bridge.ts';
 import type { AudioGestureUnlock } from './gesture-unlock.ts';
 import {
   claimBeaconDeployMoment,
@@ -110,15 +114,25 @@ export function attachAudioStings(
   let tracker = createEarnedMomentTracker();
   const seenCrossEvents = new WeakSet<Event>();
 
-  const a11ySub = subscribeAudioA11yPreferences((prefs) => {
+  const applyPlayerGains = () => {
     if (disposed || !player) return;
+    const prefs = a11ySub.get();
+    const muteFactor = muteSub.get() ? 0 : 1;
     try {
-      player.setUiGain(STING_UI_BASE_GAIN * prefs.uiGain);
-      player.setMusicGain(STING_MUSIC_BASE_GAIN * prefs.effectsGain);
+      player.setUiGain(STING_UI_BASE_GAIN * prefs.uiGain * muteFactor);
+      player.setMusicGain(STING_MUSIC_BASE_GAIN * prefs.effectsGain * muteFactor);
       player.setMono(prefs.monoAudio);
     } catch {
       // Ignore post-teardown player errors.
     }
+  };
+
+  const a11ySub = subscribeAudioA11yPreferences(() => {
+    applyPlayerGains();
+  });
+
+  const muteSub = subscribeAudioMutePreference(() => {
+    applyPlayerGains();
   });
 
   const emitCaption = (ev: StingCaptionEvent) => {
@@ -475,11 +489,12 @@ export function attachAudioStings(
           return;
         }
         const a11y = a11ySub.get();
+        const muteFactor = muteSub.get() ? 0 : 1;
         player = audioMod.createStingPlayer(audioCtx, {
           seed: app.spec?.seed ?? 0x9e37_79b9,
           initialParams: {
-            uiGain: STING_UI_BASE_GAIN * a11y.uiGain,
-            musicGain: STING_MUSIC_BASE_GAIN * a11y.effectsGain,
+            uiGain: STING_UI_BASE_GAIN * a11y.uiGain * muteFactor,
+            musicGain: STING_MUSIC_BASE_GAIN * a11y.effectsGain * muteFactor,
             mono: a11y.monoAudio,
           },
         });
@@ -508,6 +523,7 @@ export function attachAudioStings(
       cachedSpec = undefined;
       cachedWorldCtx = null;
       a11ySub.stop();
+      muteSub.stop();
       releaseAudio();
     },
   };

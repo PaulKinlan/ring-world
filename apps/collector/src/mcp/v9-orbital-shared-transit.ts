@@ -39,7 +39,8 @@ import {
   resolveHabitatBands,
   safeAbsS,
 } from './habitat.ts';
-import { queryWorldActivity, resolveOptionBSafePos } from './world-activity.ts';
+import { aliasRingKey, isCuratedRingKey } from './id-alias.ts';
+import { queryWorldActivityInternal, resolveOptionBSafePos } from './world-activity.ts';
 import { resolveRingRuntime } from './world-session.ts';
 
 const LAUNCH_BASE_URL = 'https://arcward.app';
@@ -133,7 +134,7 @@ export interface ListActiveSharedWorldsInput {
 
 export interface ActiveSharedWorldItem {
   readonly ringKey: string;
-  readonly joinUrl: string;
+  readonly joinUrl: string | null;
   readonly source: 'live-d1' | 'curated-fallback';
   readonly habitatClass: 'Open Ring' | 'Island Three' | 'Deep Cylinder';
   readonly ends: RingEnds;
@@ -430,7 +431,7 @@ export function planOrbitalLaunch(
 }
 
 function buildActiveWorldItem(
-  ringKey: string,
+  rawRingKey: string,
   source: 'live-d1' | 'curated-fallback',
   stats: {
     readonly totalOps: number;
@@ -440,14 +441,18 @@ function buildActiveWorldItem(
     readonly recentSummary: string;
   },
 ): ActiveSharedWorldItem {
-  const runtime = resolveRingRuntime(ringKey);
-  const spec = runtime ? runtime.spec : ringSpecFromName(ringKey).spec;
+  const runtime = resolveRingRuntime(rawRingKey);
+  const spec = runtime ? runtime.spec : ringSpecFromName(rawRingKey).spec;
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
   const bands = resolveHabitatBands(spec);
   const bandPairs = normalizeOptionBBandPairs(spec);
+  const displayRingKey = aliasRingKey(rawRingKey);
+  const curated = isCuratedRingKey(rawRingKey);
   return {
-    ringKey,
-    joinUrl: `${LAUNCH_BASE_URL}/w/${encodeURIComponent(ringKey)}?flags=shared-edits,live-presence`,
+    ringKey: displayRingKey,
+    joinUrl: curated
+      ? `${LAUNCH_BASE_URL}/w/${encodeURIComponent(displayRingKey)}?flags=shared-edits,live-presence`
+      : null,
     source,
     habitatClass: classifyHabitatLabel(spec),
     ends,
@@ -465,7 +470,8 @@ function buildActiveWorldItem(
 /**
  * 20th Remote MCP Tool (`list_active_shared_worlds`):
  * Lists active `/w/` shared worlds from D1 (with deterministic curated fallback when D1 is empty),
- * enforcing strict ring-key validation (no `..` or `:`) and canonical `/w/<ringKey>` join URLs.
+ * enforcing strict ring-key validation (no `..` or `:`) and aliasing non-curated ring keys
+ * so client-chosen slugs never leak into external agent context.
  */
 export async function listActiveSharedWorlds(
   env: Env,
@@ -478,16 +484,15 @@ export async function listActiveSharedWorlds(
   const includeCuratedFallback = input.includeCuratedFallback !== false;
   const registeredGeneratorsCount = listWorldGenerators().length;
 
-  const activity = await queryWorldActivity(env, {
+  const { activeRawRings } = await queryWorldActivityInternal(env, {
     limit: 50,
     authorType: 'all',
   });
 
   const liveWorlds: ActiveSharedWorldItem[] = [];
-  for (const ring of activity.stats.activeRings) {
-    const validKey = validateStrictRingKey(ring.ringKey);
+  for (const ring of activeRawRings) {
+    const validKey = validateStrictRingKey(ring.rawRingKey);
     if (!validKey) continue;
-    const latestEntry = activity.entries.find((e) => e.ringKey === ring.ringKey);
     liveWorlds.push(
       buildActiveWorldItem(validKey, 'live-d1', {
         totalOps: ring.totalOps,
@@ -495,7 +500,7 @@ export async function listActiveSharedWorlds(
         agentOps: ring.agentOps,
         lastActivityMs: ring.lastActivityMs,
         recentSummary:
-          latestEntry?.summary ??
+          ring.latestSummary ??
           `${ring.totalOps} recent ops (${ring.humanOps} human, ${ring.agentOps} AI agent)`,
       }),
     );
