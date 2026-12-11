@@ -30,6 +30,10 @@ import {
   BUILDING_PART_COUNT,
   BUILDING_PART_KINDS,
   BUILDING_PASS_ORDER,
+  BUILDING_PREVIEW_BLOCKED,
+  BUILDING_PREVIEW_NONE,
+  BUILDING_PREVIEW_PLACED,
+  BUILDING_PREVIEW_VALID,
   BUILDING_VERTEX_FLOATS,
   MAX_VISIBLE_BUILDINGS,
 } from './types.ts';
@@ -827,7 +831,7 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
   it('guards missing frameUniforms or invalid standalone encoders before writeBuffer and coalesces without standalone views', async () => {
     stubWebGpuGlobals();
     try {
-      const ring = debugRing();
+      const ring = { ...debugRing(), radiusM: 50_000 };
       const { device } = makeMockDevice();
       const writeSpy = vi.spyOn(device.queue, 'writeBuffer');
       const pass = new BuildingPass();
@@ -1073,5 +1077,159 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
     }
     expect(maxDiff).toBeLessThanOrEqual(4e-3);
     expect(maxRadiant).toBeLessThan(65504);
+  });
+
+  it('draws translucent green/red ghost previews after opaque parts on a lazy blended ghost pipeline without shadows/patina (#4839)', async () => {
+    stubWebGpuGlobals();
+    try {
+      const ring = { ...debugRing(), radiusM: 50_000 };
+      const { device } = makeMockDevice();
+      const createdDescs: GPURenderPipelineDescriptor[] = [];
+      (device as unknown as Record<string, unknown>).createRenderPipeline = vi.fn(
+        (desc: GPURenderPipelineDescriptor) => {
+          createdDescs.push(desc);
+          return { label: desc.label } as unknown as GPURenderPipeline;
+        },
+      );
+      (device as unknown as Record<string, unknown>).createRenderPipelineAsync = vi.fn(
+        async (desc: GPURenderPipelineDescriptor) => {
+          createdDescs.push(desc);
+          return { label: desc.label } as unknown as GPURenderPipeline;
+        },
+      );
+
+      const pass = new BuildingPass();
+      await pass.init(device, ring);
+      // 1. No ghost pipeline compiled during init() or solid-only draws.
+      expect(createdDescs).toHaveLength(1);
+      pass.setBuildingBatch(
+        buildBuildingBatchFromItems('solid-only', [
+          { kind: 'stone-wall', ts0: 0, s: 110, u: 0, h: 2.0, yawRad: 0 },
+        ]),
+      );
+      const rp1 = makePassEncoder();
+      const makeCtx = (rp: GPURenderPassEncoder, activeRing = ring) =>
+        ({
+          encoder: { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1280,
+          height: 720,
+          quality: 'high',
+          timeS: 0,
+          ring: activeRing,
+          origin: { absS: 0, u: 0, h: 0 },
+          view: { ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0, fovRad: 1.1 },
+        }) as unknown as HifiFrameContext;
+
+      pass.encode(makeCtx(rp1));
+      expect(createdDescs.some((d) => d.label?.startsWith('building-ghost'))).toBe(false);
+
+      // 2. Mixed batch (ghost precedes solid in input) compiles building-ghost lazily and draws solids before ghosts.
+      pass.setBuildingBatch(
+        buildBuildingBatchFromItems('mixed-preview', [
+          {
+            kind: 'timber-beam',
+            ts0: 0,
+            s: 112,
+            u: 1,
+            h: 2.0,
+            yawRad: 0,
+            preview: BUILDING_PREVIEW_VALID,
+          },
+          {
+            kind: 'stone-wall',
+            ts0: 0,
+            s: 110,
+            u: 0,
+            h: 2.0,
+            yawRad: 0,
+            preview: BUILDING_PREVIEW_PLACED,
+          },
+          {
+            kind: 'roof-slate',
+            ts0: 0,
+            s: 114,
+            u: -1,
+            h: 2.0,
+            yawRad: 0,
+            preview: BUILDING_PREVIEW_BLOCKED,
+          },
+          {
+            kind: 'alloy-strut',
+            ts0: 0,
+            s: 115,
+            u: 0,
+            h: 2.0,
+            yawRad: 0,
+            preview: BUILDING_PREVIEW_NONE,
+          },
+        ]),
+      );
+      const rp2 = makePassEncoder();
+      pass.encode(makeCtx(rp2));
+
+      const ghostDesc = createdDescs.find((d) => d.label === 'building-ghost');
+      expect(ghostDesc).toBeDefined();
+      const target = Array.from(ghostDesc?.fragment?.targets ?? [])[0];
+      expect(target?.blend).toEqual({
+        color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+      });
+      expect(ghostDesc?.depthStencil).toMatchObject({
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      });
+      expect(ghostDesc?.fragment?.constants).toEqual({
+        BLDG_HAS_AMBIENT: 0,
+        BLDG_HAS_WEATHERING: 0,
+        BLDG_HAS_BEACON: 0,
+      });
+
+      const pipelines = (rp2.setPipeline as ReturnType<typeof vi.fn>).mock.calls.map(
+        (c) => (c[0] as { label?: string }).label,
+      );
+      expect(pipelines).toEqual(['building', 'building-ghost']);
+      const drawOffsets = (rp2.drawIndexed as ReturnType<typeof vi.fn>).mock.calls.map(
+        (c) => c[4] as number,
+      );
+      // Two solid parts (slots 0, 1) drawn before two ghost parts (slots 2, 3).
+      expect(drawOffsets).toEqual([0, 1, 2, 3]);
+
+      // 3. Option B glass window strip drops solid placed parts while still allowing blocked red ghosts.
+      const optBRing = { ...ring, ends: 'caps' as const, bands: 6, circumferenceM: 60_000 };
+      pass.setRing(optBRing);
+      pass.setBuildingBatch(
+        buildBuildingBatchFromItems('opt-b-ghost', [
+          { kind: 'stone-wall', ts0: 200, s: 10, u: 0, h: 2.0, yawRad: 0 },
+          {
+            kind: 'stone-wall',
+            ts0: 200,
+            s: 10,
+            u: 0,
+            h: 2.0,
+            yawRad: 0,
+            preview: BUILDING_PREVIEW_BLOCKED,
+          },
+        ]),
+      );
+      const rp3 = makePassEncoder();
+      const winCtx = {
+        ...makeCtx(rp3, optBRing),
+        view: { ts0: 200, s: 0, u: 0, h: 2.5, yaw: 0, pitch: 0, fovRad: 1.1 },
+      } as unknown as HifiFrameContext;
+      pass.encode(winCtx);
+      expect(pass.stats.lastVisibleCount).toBe(1);
+      expect(pass.stats.lastDrawCalls).toBe(1);
+
+      // 4. Both WGSL variants declare previewMeta at @location(5).
+      for (const code of [BUILDING_SHADER_WGSL, BUILDING_SHADER_F16_WGSL]) {
+        expect(code).toContain('@location(5) previewMeta: b_v2');
+      }
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

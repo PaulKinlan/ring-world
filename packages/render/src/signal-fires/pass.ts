@@ -143,6 +143,16 @@ export class SignalFiresPass implements RenderPass {
     this.#hearth.setReducedMotion(reduced);
   }
 
+  /** Toggles deferred ground/rock firelight around near fires (enabled by default). */
+  setFirelightEnabled(enabled: boolean): void {
+    this.#hearth.setFirelightEnabled(enabled);
+  }
+
+  /** True when deferred ground firelight executed for near fires on the last frame. */
+  get lastFirelightActive(): boolean {
+    return this.#hearth.getStats().firelightDrawCalls > 0;
+  }
+
   /**
    * Replaces the fires. `near` (at most four are kept) are drawn as fires; `far` become
    * points on the arch. `splitSignalFires` makes the two lists. Empty lists cost nothing.

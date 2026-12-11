@@ -6794,4 +6794,83 @@ describe('apps/web/src/audio-director', () => {
     expect(listeners.get('arcward:audio-mute-change')?.size ?? 0).toBe(0);
     director.dispose();
   });
+
+  it('refreshes groundH during flight and silences ground biome audio when flying aloft (#5013)', () => {
+    const spec = makeSpec();
+    const fake = createFakeApp(spec);
+    const redwoodAloft = buildRedwoodCanopySample({
+      spec,
+      pos: { ts0: 0, s: 0, u: 0, h: 120 },
+      groundH: 15,
+      aglM: 105,
+      heightM: 120,
+      daylight: 0.5,
+      windSpeedMps: 4,
+      gain: 0.6,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(redwoodAloft.canopyDensity).toBe(0);
+
+    const estuaryAloft = buildTidalEstuarySample({
+      spec: { ...spec, generator: 'mangrove-deltas-v1' },
+      pos: { ts0: 0, s: 0, u: 0, h: 95 },
+      groundH: 5,
+      aglM: 90,
+      heightM: 95,
+      daylight: 0.5,
+      windSpeedMps: 4,
+      gain: 0.6,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(estuaryAloft.wetlandPresence).toBe(0);
+
+    const lagoonAloft = buildCoralLagoonSample({
+      spec: { ...spec, generator: 'coral-atoll-v1' },
+      pos: { ts0: 0, s: 0, u: 0, h: 110 },
+      groundH: 10,
+      aglM: 100,
+      heightM: 110,
+      daylight: 0.5,
+      windSpeedMps: 4,
+      gain: 0.6,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(lagoonAloft.lagoonPresence).toBe(0);
+
+    // Flying from a 200 m mountain over a 0 m valley must refresh groundH even in fly mode
+    // so AGL updates immediately from ~2 m to ~202 m instead of staying stale.
+    let terrainH = 200;
+    const director = createAudioDirector({ context: null });
+    const ctrl = attachAudioDirector(fake.app, {
+      director,
+      doc: null,
+      win: null,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: {
+        ringContext: () => ({}) as never,
+        heightAt: () => terrainH,
+      },
+    });
+    fake.emitSim('view', {
+      pos: { ts0: 0, s: 0, u: 0, h: 202 },
+      look: [0, 0],
+      timeS: 100,
+      mode: 'walk',
+    });
+    terrainH = 0;
+    fake.emitSim('view', {
+      pos: { ts0: 0, s: 25, u: 0, h: 202 },
+      look: [0, 0],
+      timeS: 101,
+      mode: 'fly',
+    });
+    expect(ctrl.getStatus().habitat.aglM).toBeGreaterThanOrEqual(200);
+    ctrl.stop();
+    director.dispose();
+  });
 });

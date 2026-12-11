@@ -16,6 +16,7 @@ export * from './digging/public.ts';
 export * from './echo-stones/public.ts';
 export * from './ecology/public.ts';
 export * from './fauna/public.ts';
+export * from './field-notes/public.ts';
 export * from './fly/public.ts';
 export * from './gear/public.ts';
 export * from './hydro-skimmer/public.ts';

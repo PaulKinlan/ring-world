@@ -5,6 +5,7 @@
 // 0-px HUD overlap (`1440×900` + mobile), 4-selector Clean View, and forced-colors hygiene intact.
 import { type CraftTier, PROTOCOL_VERSION } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import type { RadioGroupHandle, wireRadioGroup } from '@arcward/ui';
 import type { App } from '../app.ts';
 import type { BuildingBridgeController } from '../building/boot.ts';
 import type { CraftAudioBridgeHandle } from '../craft/audio.ts';
@@ -107,8 +108,9 @@ export const BARE_LAUNCHER_CSS = `
   background: rgba(11, 18, 32, 0.9);
   color: #f0f6fc;
 }
-.aw-bare-craft-row {
-  display: flex;
+.aw-bare-craft-row,
+.aw-bare-pilot-radios {
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
@@ -148,7 +150,9 @@ button.aw-bare-btn:hover:not(:disabled) {
   border-color: #93e5ff;
 }
 .aw-ui button.aw-bare-btn[aria-pressed="true"],
-button.aw-bare-btn[aria-pressed="true"] {
+button.aw-bare-btn[aria-pressed="true"],
+.aw-ui button.aw-bare-btn[aria-checked="true"],
+button.aw-bare-btn[aria-checked="true"] {
   /* The same amber as every other selected or switched-on control (#4828). */
   background: rgb(255 200 114 / 0.24);
   border-color: #ffc872;
@@ -229,7 +233,11 @@ body:has(.aw-ui.aw-clean) .aw-bare-autopilot-group,
   .aw-ui button.aw-bare-btn[aria-pressed="true"],
   .aw-ui button.aw-bare-btn[aria-pressed="true"]:hover:not(:disabled),
   button.aw-bare-btn[aria-pressed="true"],
-  button.aw-bare-btn[aria-pressed="true"]:hover:not(:disabled) {
+  button.aw-bare-btn[aria-pressed="true"]:hover:not(:disabled),
+  .aw-ui button.aw-bare-btn[aria-checked="true"],
+  .aw-ui button.aw-bare-btn[aria-checked="true"]:hover:not(:disabled),
+  button.aw-bare-btn[aria-checked="true"],
+  button.aw-bare-btn[aria-checked="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border: 2px solid Highlight;
@@ -556,14 +564,51 @@ export function attachBareRootLaunchers(
   let craftBarEl: HTMLDivElement | null = null;
   let craftMetaEl: HTMLSpanElement | null = null;
   const craftTierBtns = new Map<CraftTier, HTMLButtonElement>();
+  let craftTierRg: RadioGroupHandle<HTMLButtonElement> | null = null;
   let autopilotGroupEl: HTMLDivElement | null = null;
   let autopilotToggleBtn: HTMLButtonElement | null = null;
   let pilotHintEl: HTMLParagraphElement | null = null;
   const autopilotModeBtns = new Map<Exclude<BareAutopilotQuickMode, 'panel'>, HTMLButtonElement>();
+  let autopilotRg: RadioGroupHandle<HTMLButtonElement> | null = null;
   let dockStripEl: HTMLDivElement | null = null;
   let dockHintEl: HTMLParagraphElement | null = null;
   const dockToolBtns = new Map<'digging' | 'world-markings' | 'building', HTMLButtonElement>();
+  let dockRg: RadioGroupHandle<HTMLButtonElement> | null = null;
   let observer: MutationObserver | null = null;
+  let wireRadioFn: typeof wireRadioGroup | null = null;
+  const pendingRadioGroups: Array<() => void> = [];
+
+  const ensureRadioWiring = (initFn: () => void): void => {
+    if (wireRadioFn) {
+      initFn();
+      return;
+    }
+    pendingRadioGroups.push(initFn);
+    if (pendingRadioGroups.length > 1) return;
+    void import('@arcward/ui')
+      .then((mod) => {
+        if (stopped) return;
+        wireRadioFn = mod.wireRadioGroup;
+        const queue = pendingRadioGroups.splice(0, pendingRadioGroups.length);
+        for (const fn of queue) fn();
+      })
+      .catch(() => {
+        pendingRadioGroups.length = 0;
+      });
+  };
+
+  const syncFallbackRadioGroup = (
+    buttons: Iterable<HTMLButtonElement>,
+    active: HTMLButtonElement | null,
+  ): void => {
+    const list = [...buttons];
+    const focusIdx = active ? list.indexOf(active) : 0;
+    const targetIdx = Math.max(focusIdx, 0);
+    list.forEach((btn, i) => {
+      btn.setAttribute('aria-checked', String(btn === active));
+      btn.tabIndex = i === targetIdx ? 0 : -1;
+    });
+  };
 
   if (doc) {
     acquireBareLauncherStyle(doc);
@@ -581,9 +626,9 @@ export function attachBareRootLaunchers(
     if (craftBarEl) {
       craftBarEl.hidden = !craftBarOpen;
     }
-    for (const [tier, btn] of craftTierBtns) {
-      btn.setAttribute('aria-pressed', String(currentCraftTier === tier));
-    }
+    const activeTierBtn = craftTierBtns.get(currentCraftTier) ?? null;
+    if (craftTierRg) craftTierRg.sync(activeTierBtn);
+    else syncFallbackRadioGroup(craftTierBtns.values(), activeTierBtn);
   };
 
   const syncAutopilotUi = (): void => {
@@ -594,9 +639,12 @@ export function attachBareRootLaunchers(
         String(Boolean(autopilotCtrl?.open || active)),
       );
     }
-    for (const [mode, btn] of autopilotModeBtns) {
-      btn.setAttribute('aria-pressed', String(activeAutopilotMode === mode));
-    }
+    const activeModeBtn =
+      activeAutopilotMode && activeAutopilotMode !== 'panel'
+        ? (autopilotModeBtns.get(activeAutopilotMode) ?? null)
+        : null;
+    if (autopilotRg) autopilotRg.sync(activeModeBtn);
+    else syncFallbackRadioGroup(autopilotModeBtns.values(), activeModeBtn);
     if (pilotHintEl) {
       pilotHintEl.hidden = !active;
     }
@@ -617,6 +665,7 @@ export function attachBareRootLaunchers(
   };
 
   const syncDockUi = (): void => {
+    let activeToolBtn: HTMLButtonElement | null = null;
     for (const [id, btn] of dockToolBtns) {
       const pressed =
         id === 'digging'
@@ -624,8 +673,10 @@ export function attachBareRootLaunchers(
           : id === 'building'
             ? Boolean(buildingCtrl?.panelOpen) || activeDockTool === 'building'
             : activeDockTool === 'world-markings';
-      btn.setAttribute('aria-pressed', String(pressed));
+      if (pressed && !activeToolBtn) activeToolBtn = btn;
     }
+    if (dockRg) dockRg.sync(activeToolBtn);
+    else syncFallbackRadioGroup(dockToolBtns.values(), activeToolBtn);
     if (dockHintEl) {
       dockHintEl.textContent = activeDockHint;
       dockHintEl.hidden = activeDockHint.length === 0;
@@ -1010,7 +1061,7 @@ export function attachBareRootLaunchers(
 
         const row = doc.createElement('div');
         row.className = 'aw-bare-craft-row';
-        row.setAttribute('role', 'group');
+        row.setAttribute('role', 'radiogroup');
         row.setAttribute('aria-label', 'Personal craft tier');
 
         for (const item of CRAFT_TIER_LIST) {
@@ -1018,9 +1069,10 @@ export function attachBareRootLaunchers(
             doc,
             item.label,
             {
+              role: 'radio',
               'data-aw-craft-tier': item.tier,
               'data-aw-kind': 'choice',
-              'aria-pressed': String(item.tier === currentCraftTier),
+              'aria-checked': String(item.tier === currentCraftTier),
               title: `Switch personal craft to ${item.label}`,
             },
             () => {
@@ -1030,6 +1082,15 @@ export function attachBareRootLaunchers(
           craftTierBtns.set(item.tier, btn);
           row.append(btn);
         }
+        ensureRadioWiring(() => {
+          if (stopped || !craftBarEl || craftTierRg) return;
+          craftTierRg =
+            wireRadioFn?.(row, {
+              buttons: [...craftTierBtns.values()],
+              label: 'Personal craft tier',
+            }) ?? null;
+          syncCraftUi();
+        });
 
         craftMetaEl = doc.createElement('span');
         craftMetaEl.className = 'aw-bare-craft-meta';
@@ -1078,14 +1139,20 @@ export function attachBareRootLaunchers(
           );
           chips.append(autopilotToggleBtn);
 
+          const modeRadioGroupEl = doc.createElement('div');
+          modeRadioGroupEl.className = 'aw-bare-pilot-radios';
+          modeRadioGroupEl.setAttribute('role', 'radiogroup');
+          modeRadioGroupEl.setAttribute('aria-label', 'Flight autopilot mode');
+
           for (const quick of AUTOPILOT_QUICK_MODES) {
             const btn = makeBtn(
               doc,
               quick.label,
               {
+                role: 'radio',
                 'data-aw-autopilot-mode': quick.mode,
                 'data-aw-kind': 'choice',
-                'aria-pressed': 'false',
+                'aria-checked': 'false',
                 title: quick.title,
               },
               () => {
@@ -1093,8 +1160,18 @@ export function attachBareRootLaunchers(
               },
             );
             autopilotModeBtns.set(quick.mode, btn);
-            chips.append(btn);
+            modeRadioGroupEl.append(btn);
           }
+          chips.append(modeRadioGroupEl);
+          ensureRadioWiring(() => {
+            if (stopped || autopilotRg) return;
+            autopilotRg =
+              wireRadioFn?.(modeRadioGroupEl, {
+                buttons: [...autopilotModeBtns.values()],
+                label: 'Flight autopilot mode',
+              }) ?? null;
+            syncAutopilotUi();
+          });
 
           pilotHintEl = doc.createElement('p');
           pilotHintEl.className = 'aw-bare-pilot-hint';
@@ -1114,7 +1191,7 @@ export function attachBareRootLaunchers(
     if (dockPanel && dockOpenBtn && !dockStripEl) {
       dockStripEl = doc.createElement('div');
       dockStripEl.className = 'aw-bare-dock-strip';
-      dockStripEl.setAttribute('role', 'group');
+      dockStripEl.setAttribute('role', 'radiogroup');
       dockStripEl.setAttribute('aria-label', 'World tools');
 
       for (const tool of DOCK_TOOLS) {
@@ -1122,11 +1199,12 @@ export function attachBareRootLaunchers(
           doc,
           tool.label,
           {
+            role: 'radio',
             'data-aw-launcher': tool.id,
-            // One tool at a time (#4828): a single-choice set, and picking one puts the
-            // other away (see closeOtherDockTools).
+            // One tool at a time (#4828, #4843): a single-choice radiogroup, and picking
+            // one puts the other away (see closeOtherDockTools).
             'data-aw-kind': 'choice',
-            'aria-pressed': 'false',
+            'aria-checked': 'false',
             title: tool.title,
           },
           () => {
@@ -1136,6 +1214,17 @@ export function attachBareRootLaunchers(
         dockToolBtns.set(tool.id, btn);
         dockStripEl.append(btn);
       }
+
+      const dockStripRef = dockStripEl;
+      ensureRadioWiring(() => {
+        if (stopped || dockRg) return;
+        dockRg =
+          wireRadioFn?.(dockStripRef, {
+            buttons: [...dockToolBtns.values()],
+            label: 'World tools',
+          }) ?? null;
+        syncDockUi();
+      });
 
       dockHintEl = doc.createElement('p');
       dockHintEl.className = 'aw-bare-dock-hint';
@@ -1263,6 +1352,15 @@ export function attachBareRootLaunchers(
       diggingCtrl = null;
       markingsCtrl = null;
       buildingCtrl = null;
+
+      pendingRadioGroups.length = 0;
+      wireRadioFn = null;
+      craftTierRg?.destroy();
+      craftTierRg = null;
+      autopilotRg?.destroy();
+      autopilotRg = null;
+      dockRg?.destroy();
+      dockRg = null;
 
       craftToggleBtn?.remove();
       craftToggleBtn = null;
