@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Ring Faults &amp; Repair Sites</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0c1016;
+        --panel: #141b25;
+        --border: #334663;
+        --text: #eef4fc;
+        --muted: #b9c9e0;
+        --accent: #93e5ff;
+        --gold: #f5b942;
+        --violet: #b694ff;
+        --cyan: #5ee6e6;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        line-height: 1.45;
+      }
+      main {
+        max-width: 78rem;
+        margin: 0 auto;
+        padding: 1.25rem;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 23rem;
+        gap: 1.25rem;
+      }
+      @media (max-width: 62rem) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      h1 {
+        font-size: 1.3rem;
+        margin: 0 0 0.25rem;
+      }
+      p {
+        margin: 0 0 0.75rem;
+        color: var(--muted);
+        font-size: 0.92rem;
+      }
+      canvas {
+        width: 100%;
+        height: auto;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: #080c12;
+        display: block;
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.9rem;
+      }
+      label {
+        display: block;
+        font-size: 0.82rem;
+        color: var(--muted);
+        margin-top: 0.6rem;
+      }
+      input,
+      select {
+        width: 100%;
+        font: inherit;
+        color: var(--text);
+        background: #0f151e;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 0.35rem 0.5rem;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.85rem;
+        margin-top: 0.7rem;
+        font-size: 0.84rem;
+        color: var(--muted);
+      }
+      .swatch {
+        display: inline-block;
+        width: 0.75rem;
+        height: 0.75rem;
+        border-radius: 2px;
+        margin-right: 0.3rem;
+        vertical-align: -1px;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 0.2rem 0.75rem;
+        margin: 0.9rem 0 0;
+        font-size: 0.88rem;
+      }
+      dt {
+        color: var(--muted);
+      }
+      dd {
+        margin: 0;
+        font-variant-numeric: tabular-nums;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 1rem;
+        font-size: 0.82rem;
+        font-variant-numeric: tabular-nums;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 0.38rem 0.45rem;
+        border-bottom: 1px solid #223045;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 600;
+      }
+      tbody tr {
+        cursor: pointer;
+      }
+      tbody tr.selected {
+        background: rgba(147, 229, 255, 0.14);
+      }
+      .ok {
+        color: #7ee787;
+      }
+      .bad {
+        color: #ff7b72;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div>
+        <h1>Ring Faults &amp; Repair Sites (G5 · <code>ring-repairs</code>)</h1>
+        <p>
+          Full-circumference strip map of deterministic ring faults, affected spans, work scales
+          (solo / party / community), and verified access routes (<code>ringFaults</code> +
+          <code>verifyFaultSiteReachable</code>).
+        </p>
+        <canvas id="map" width="960" height="360"></canvas>
+        <div class="legend">
+          <span><i class="swatch" style="background: var(--gold)"></i>light-segment</span>
+          <span><i class="swatch" style="background: var(--violet)"></i>shadow-plate</span>
+          <span><i class="swatch" style="background: var(--cyan)"></i>transit-line</span>
+          <span>Pin radius: solo &lt; party &lt; community</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Kind</th>
+              <th>Scale</th>
+              <th>Work</th>
+              <th>Span</th>
+              <th>Access</th>
+              <th>Route</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <aside class="panel">
+        <label for="ring">Ring name</label>
+        <input id="ring" type="text" value="amber-hollow" />
+
+        <label for="preset">Ring preset</label>
+        <select id="preset">
+          <option value="small">Small (first-ring class)</option>
+          <option value="great">Great (shadow squares)</option>
+          <option value="orbital">Orbital (tilted star)</option>
+          <option value="bishop">Bishop</option>
+          <option value="tuned">Tuned</option>
+          <option value="islandThree">Cylinder · Island Three (Option A)</option>
+          <option value="islandThreeBanded">Cylinder · Island Three Banded (Option B)</option>
+        </select>
+
+        <label for="light">Light scheme override</label>
+        <select id="light">
+          <option value="auto">From preset / name</option>
+          <option value="squares">squares (shadow plates)</option>
+          <option value="orbital">orbital (no plates)</option>
+          <option value="artificial">artificial (24 segments)</option>
+        </select>
+
+        <label for="cond">Condition / tone override</label>
+        <select id="cond">
+          <option value="auto">From ring seed</option>
+          <option value="pristine">pristine (0 faults)</option>
+          <option value="weathered">weathered</option>
+          <option value="failing">failing</option>
+          <option value="wrecked">wrecked</option>
+        </select>
+
+        <dl>
+          <dt>Condition</dt>
+          <dd id="outCond">—</dd>
+          <dt>Light</dt>
+          <dd id="outLight">—</dd>
+          <dt>Faults</dt>
+          <dd id="outCount">—</dd>
+          <dt>Reachable</dt>
+          <dd id="outReach">—</dd>
+          <dt>Gen time</dt>
+          <dd id="outMs">—</dd>
+          <dt>Selected</dt>
+          <dd id="outSel">—</dd>
+        </dl>
+      </aside>
+    </main>
+
+    <script type="module">
+      import { absS, floorMod } from '@arcward/core';
+      import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
+      import {
+        coarseSample,
+        describeRingFaults,
+        ringContext,
+        verifyFaultSiteReachable,
+      } from '../src/index.ts';
+
+      const $ = (id) => document.getElementById(id);
+      const canvas = $('map');
+      const g = canvas.getContext('2d');
+      const KIND_COLOR = {
+        'light-segment': '#f5b942',
+        'shadow-plate': '#b694ff',
+        'transit-line': '#5ee6e6',
+      };
+      const SCALE_RADIUS = { solo: 5, party: 8, community: 12 };
+
+      let state = { ctx: null, entries: [], selected: 0, backdrop: null };
+
+      function buildBackdrop(ctx) {
+        const w = 160;
+        const h = 48;
+        const img = g.createImageData(w, h);
+        const circ = ctx.spec.circumferenceM;
+        const widthM = ctx.spec.widthM;
+        for (let y = 0; y < h; y++) {
+          const u = ((y + 0.5) / h - 0.5) * widthM;
+          for (let x = 0; x < w; x++) {
+            const s = ((x + 0.5) / w) * circ;
+            const c = coarseSample(ctx, s, u);
+            const i = (y * w + x) * 4;
+            img.data[i] = Math.round(c.albedo[0] * (c.water ? 120 : 175));
+            img.data[i + 1] = Math.round(c.albedo[1] * (c.water ? 140 : 175));
+            img.data[i + 2] = Math.round(c.albedo[2] * (c.water ? 175 : 175));
+            img.data[i + 3] = 255;
+          }
+        }
+        const off = new OffscreenCanvas(w, h);
+        off.getContext('2d').putImageData(img, 0, 0);
+        return off;
+      }
+
+      function draw() {
+        const { ctx, entries, selected, backdrop } = state;
+        if (!ctx || !backdrop) return;
+        const W = canvas.width;
+        const H = canvas.height;
+        g.clearRect(0, 0, W, H);
+        g.imageSmoothingEnabled = true;
+        g.drawImage(backdrop, 0, 0, W, H);
+
+        // Centre-line guide
+        g.strokeStyle = 'rgba(255,255,255,0.18)';
+        g.setLineDash([5, 5]);
+        g.beginPath();
+        g.moveTo(0, H * 0.5);
+        g.lineTo(W, H * 0.5);
+        g.stroke();
+        g.setLineDash([]);
+
+        const circ = ctx.spec.circumferenceM;
+        const halfW = ctx.halfWidthM;
+
+        for (let i = 0; i < entries.length; i++) {
+          const { detail, reach } = entries[i];
+          const f = detail.fault;
+          const color = KIND_COLOR[f.kind] ?? '#ffffff';
+          const isSel = i === selected;
+
+          // Affected span band along sNorm (handles wrap across 0)
+          g.fillStyle = color;
+          g.globalAlpha = isSel ? 0.32 : 0.16;
+          const x0 = f.span.startNorm * W;
+          const spanW = Math.max(4, f.span.lengthNorm * W);
+          if (x0 + spanW <= W) {
+            g.fillRect(x0, 0, spanW, H);
+          } else {
+            g.fillRect(x0, 0, W - x0, H);
+            g.fillRect(0, 0, x0 + spanW - W, H);
+          }
+          g.globalAlpha = 1;
+
+          // Site pin
+          const sx = (floorMod(absS(f.site.pos), circ) / circ) * W;
+          const sy = (0.5 + f.site.pos.u / (2 * halfW)) * H;
+          const r = SCALE_RADIUS[detail.scale] ?? 6;
+          g.fillStyle = color;
+          g.strokeStyle = isSel ? '#ffffff' : '#0c1016';
+          g.lineWidth = isSel ? 2.5 : 1.5;
+          g.beginPath();
+          g.arc(sx, sy, r, 0, Math.PI * 2);
+          g.fill();
+          g.stroke();
+
+          g.fillStyle = '#eef4fc';
+          g.font = '11px ui-monospace, Menlo, monospace';
+          g.fillText(`${f.id}${reach.reachable ? '' : ' !'}`, sx + r + 4, sy + 4);
+        }
+
+        const sel = entries[selected];
+        $('outSel').textContent = sel
+          ? `${sel.detail.fault.id} · ${sel.detail.accessNote} (${sel.reach.steps} steps, drop ${sel.reach.verticalDropM.toFixed(0)} m)`
+          : 'None';
+      }
+
+      function renderTable() {
+        const tbody = $('rows');
+        tbody.replaceChildren();
+        for (let i = 0; i < state.entries.length; i++) {
+          const { detail, reach } = state.entries[i];
+          const f = detail.fault;
+          const tr = document.createElement('tr');
+          if (i === state.selected) tr.className = 'selected';
+          const spanText = `${f.span.startNorm.toFixed(3)} +${f.span.lengthNorm.toFixed(3)}${
+            f.span.plateState
+              ? ` (${f.span.plateState})`
+              : f.span.segmentIndex !== undefined
+                ? ` (seg ${f.span.segmentIndex})`
+                : ''
+          }`;
+          const cells = [
+            f.id,
+            f.kind,
+            detail.scale,
+            String(f.workNeeded),
+            spanText,
+            f.site.access,
+            reach.reachable ? `OK (${reach.steps})` : `FAIL: ${reach.reason ?? ''}`,
+          ];
+          for (let c = 0; c < cells.length; c++) {
+            const td = document.createElement('td');
+            td.textContent = cells[c];
+            if (c === 6) td.className = reach.reachable ? 'ok' : 'bad';
+            tr.appendChild(td);
+          }
+          tr.addEventListener('click', () => {
+            state.selected = i;
+            renderTable();
+            draw();
+          });
+          tbody.appendChild(tr);
+        }
+      }
+
+      function rebuild() {
+        const name = $('ring').value.trim() || 'amber-hollow';
+        const key = $('preset').value;
+        const baseOv = presets[key] ?? cylinderPresets[key] ?? presets.small;
+        const lightOv = $('light').value;
+        const overrides = lightOv === 'auto' ? baseOv : { ...baseOv, light: lightOv };
+        let { spec } = ringSpecFromName(name, overrides);
+        const condOv = $('cond').value;
+        if (condOv !== 'auto') {
+          spec = { ...spec, condition: condOv };
+        }
+        const ctx = ringContext(spec);
+        const t0 = performance.now();
+        const details = describeRingFaults(ctx);
+        const ms = performance.now() - t0;
+        const entries = details.map((detail) => ({
+          detail,
+          reach: verifyFaultSiteReachable(ctx, detail.fault),
+        }));
+        state = {
+          ctx,
+          entries,
+          selected: 0,
+          backdrop: buildBackdrop(ctx),
+        };
+        const okCount = entries.filter((e) => e.reach.reachable).length;
+        $('outCond').textContent = spec.condition;
+        $('outLight').textContent = spec.light.kind;
+        $('outCount').textContent = String(entries.length);
+        $('outReach').textContent = `${okCount} / ${entries.length}`;
+        $('outMs').textContent = `${ms.toFixed(2)} ms`;
+        renderTable();
+        draw();
+      }
+
+      for (const id of ['ring', 'preset', 'light', 'cond']) {
+        $(id).addEventListener('change', rebuild);
+      }
+      rebuild();
+      globalThis.__faultsWorkbenchReady = true;
+    </script>
+  </body>
+</html>
