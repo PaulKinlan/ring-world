@@ -1,6 +1,6 @@
 # 53. First lap (idea G3)
 
-Status: **proposed design, nothing built.** Idea G3 of
+Status: **proposed design; the sim half (`sim-first-lap`) is built, nothing shows yet.** Idea G3 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -18,6 +18,16 @@ On a small ring or a cylinder, set down a lap cairn and set off spinward. The ca
 - Laps are recorded by how they were made: on foot, by glider, by craft. A lap on foot is the honour; the others are quicker ways to see the idea.
 - The first task works out the real time a lap takes on each preset, on foot and by craft, and the design is adjusted so that at least one ring offers a lap on foot in a single sitting or a few. If the smallest ring is still days on foot, the feature leads with cylinders and craft laps and says so.
 - It uses only things that exist, so it is one of the cheapest ways to give a new player a goal.
+
+## Measured: which worlds offer a lap (2026-12-11, `sim-first-lap`)
+
+The table is in `docs/log/2026-12-11-sim-first-lap.md`. No ring offers a lap on foot: the smallest ring preset is 31,457 km round, 260 days of walking. So the feature leads with cylinders and craft laps, as the point above allows.
+
+- On foot: Island Three (20.5 km, about four hours walking) and `rama` (49.2 km, about ten).
+- By craft: `heavensRiver`, `bishop`, `small` and `tuned` (5.3 hours at the ship's speed cap).
+- Not offered: `orbital` and `great`.
+
+`estimateLapTimes` in `packages/sim/src/lap` holds the rule: offer a lap by the slowest honest means that fits in eight hours.
 
 ## What it builds on (checked on `main` at `4ae639e`)
 

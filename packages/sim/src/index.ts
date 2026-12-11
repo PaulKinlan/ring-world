@@ -21,6 +21,7 @@ export * from './gear/public.ts';
 export * from './hydro-skimmer/public.ts';
 export * from './inventory/public.ts';
 export * from './journal/public.ts';
+export * from './lap/public.ts';
 export * from './maneuvers/public.ts';
 export * from './markings/public.ts';
 export * from './player/public.ts';
