@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · HDR output workbench</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        color: #eef3fb;
+        font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
+        overflow: hidden;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+      /* The pattern gets the whole area above the panel: nothing may cover the wedge. */
+      #hdr-canvas {
+        display: block;
+        width: 100vw;
+        flex: 1 1 auto;
+        min-height: 0;
+      }
+      #panel {
+        flex: 0 0 auto;
+        padding: 12px 14px;
+        /* Plain standard white text on near black: the HUD's white, to judge against the wedge. */
+        background: rgb(8 10 14 / 0.88);
+        border: 1px solid rgb(156 184 228 / 0.25);
+      }
+      #panel h1 {
+        margin: 0 0 6px;
+        font-size: 14px;
+      }
+      #panel p {
+        margin: 6px 0;
+        color: #b9c6da;
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+        margin: 8px 0;
+        padding: 0;
+        border: 0;
+      }
+      .row legend {
+        padding: 0 0 4px;
+        color: #b9c6da;
+      }
+      button {
+        font: inherit;
+        color: #eef3fb;
+        background: rgb(22 29 44 / 0.9);
+        border: 1px solid rgb(156 184 228 / 0.3);
+        border-radius: 7px;
+        padding: 5px 12px;
+        cursor: pointer;
+      }
+      button[aria-pressed='true'] {
+        background: rgb(36 66 116 / 0.95);
+        border-color: #7cb4ff;
+        color: #fff;
+      }
+      #status {
+        margin: 8px 0 0;
+        font: 11.5px/1.5 ui-monospace, Menlo, monospace;
+        color: #d7e4f8;
+        white-space: pre;
+      }
+      #white {
+        display: inline-block;
+        width: 2.2em;
+        height: 1em;
+        vertical-align: -2px;
+        background: #fff;
+        border-radius: 2px;
+      }
+      #err {
+        display: none;
+        position: fixed;
+        top: 14px;
+        left: 14px;
+        right: 14px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: rgb(42 12 16 / 0.94);
+        border: 1px solid rgb(255 120 120 / 0.5);
+        color: #ffd6d6;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="hdr-canvas" aria-label="HDR test pattern: grey ramp, colour patches and a step wedge"></canvas>
+    <div id="panel">
+      <h1>HDR output test pattern</h1>
+      <fieldset class="row">
+        <legend>Canvas range</legend>
+        <button id="range-standard" type="button" aria-pressed="false">Standard</button>
+        <button id="range-extended" type="button" aria-pressed="true">Extended (HDR)</button>
+      </fieldset>
+      <p>
+        Top: grey from black to 4 times white. Middle: six colours at white, then at 2.5 times
+        white. Bottom: seven steps from 1 to 4 times white, split by thin lines of standard white.
+      </p>
+      <p>
+        On an HDR screen with Extended on, the seven steps look different from each other and
+        brighter than this patch of page white <span id="white"></span>. With Standard on, the
+        whole bottom band is one flat white. Press H or space to switch.
+      </p>
+      <pre id="status">starting…</pre>
+    </div>
+    <div id="err" role="alert"></div>
+    <script type="module" src="./hdr.ts"></script>
+  </body>
+</html>
