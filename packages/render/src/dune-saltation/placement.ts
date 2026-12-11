@@ -15,6 +15,7 @@
 // - WCAG-calm premultiplied alpha HDR cap (`<= 0.34`) & exact `0`-byte `reducedMotion` freeze.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -116,6 +117,7 @@ export interface DuneSaltationScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly streamers: CachedDuneStreamer[];
   readonly dist2: Float64Array;
+  readonly cellMap: BoundedCellCache<CachedDuneStreamer>;
   streamerCount: number;
   cachedCamGroundH: number;
   cachedRing: Readonly<RingSpec> | null;
@@ -265,6 +267,7 @@ export function createDuneSaltationScratch(): DuneSaltationScratch {
     light: createLightSample(),
     streamers,
     dist2: new Float64Array(DUNE_SALTATION_MAX_STREAMERS),
+    cellMap: new BoundedCellCache<CachedDuneStreamer>(),
     streamerCount: 0,
     cachedCamGroundH: 0,
     cachedRing: null,
@@ -569,92 +572,133 @@ export function packDuneSaltationInto(
     const maxSlope = 1.35;
     const spawnProb = genMode === 'arid-rich' ? 0.24 : 0.48;
 
+    scratch.cellMap.ensureScope(
+      ring,
+      ringSeed,
+      circM,
+      ring.widthM,
+      ring.ends ?? '',
+      ringBands,
+      ringGen,
+      heightFn,
+      DUNE_SALTATION_CELL_M,
+      genMode === 'arid-rich' ? 1 : 0,
+      0,
+      camCellS,
+      camCellU,
+      cellsAround,
+    );
+
+    const evaluateCell = (
+      gS: number,
+      gU: number,
+      worldS: number,
+      worldU: number,
+    ): CachedDuneStreamer | null => {
+      const [windS, windU] = computeCoriolisWindDir(ring, worldU, windScratch);
+      const hLen = mixHashU32(gS, gU, seedLo, 0x6b2f1d93);
+      const lengthM = 18.0 + hashUnit(hLen) * 38.0; // 18..56 m wind-blown streamer
+      const tipWorldS = floorMod(worldS + windS * lengthM, circM);
+
+      // Strict O'Neill Option B exclusion BEFORE terrain probes (both crest center & tip).
+      if (isDuneSaltationInOneillWindow(ring, worldS, tipWorldS)) {
+        return null;
+      }
+
+      // Probe crest elevation + upwind/downwind profile along wind to find dune/ridge crests.
+      const centerH = probeAt(heightFn, ring, worldS, worldU);
+      probes++;
+      if (centerH < minCrestH) return null;
+
+      const probeStep = 14.0;
+      const hDown = probeAt(heightFn, ring, worldS + windS * probeStep, worldU + windU * probeStep);
+      const hUp = probeAt(heightFn, ring, worldS - windS * probeStep, worldU - windU * probeStep);
+      probes += 2;
+
+      // Reject underwater shorelines or steep cliff walls.
+      if (hDown < 0.0 || hUp < 0.0) return null;
+      const slope = Math.abs(hDown - hUp) / (2.0 * probeStep);
+      if (slope > maxSlope) return null;
+
+      // Detect dune crest / ridge lip: center sits above leeward slip-face or average neighbors.
+      const avgNeighbor = 0.5 * (hDown + hUp);
+      const crestDrop = centerH - Math.min(hDown, avgNeighbor);
+      if (crestDrop < minProminence && slope < 0.06) return null;
+
+      // Streamer skims 0.5..14 m above the dune crest (independent salted hashes for full [0, 1) spread).
+      const hLift = mixHashU32(gS, gU, seedLo, 0x7c3e9a15);
+      const hHeight = mixHashU32(gS, gU, seedLo, 0x8f41c2b7);
+      const hPhase = mixHashU32(gS, gU, seedLo, 0xa153d4e9);
+      const hSpeed = mixHashU32(gS, gU, seedLo, 0xb265e71b);
+      const hWarmth = mixHashU32(gS, gU, seedLo, 0xc377f94d);
+      const liftM = DUNE_SALTATION_MIN_LIFT_M + hashUnit(hLift) * 1.5; // 0.5..2.0 m
+      const heightM = clamp(
+        2.8 + hashUnit(hHeight) * 8.2,
+        2.5,
+        DUNE_SALTATION_MAX_HEIGHT_M - liftM,
+      ); // base+height strictly <= 14.0 m AGL
+      const crestStrength = clamp01(0.45 + crestDrop * 0.22 + slope * 0.35);
+      const streamerDensity = (genMode === 'arid-rich' ? 0.65 : 0.48) + 0.35 * crestStrength;
+      const phase01 = hashUnit(hPhase);
+      const speedScale = 0.8 + hashUnit(hSpeed) * 0.65;
+      const warmth = clamp01(0.35 + hashUnit(hWarmth) * 0.65);
+
+      return {
+        worldS,
+        worldU,
+        baseH: centerH + liftM,
+        windS,
+        windU,
+        lengthM,
+        heightM,
+        density: clamp01(streamerDensity),
+        phase01,
+        speedScale,
+        warmth,
+      };
+    };
+
     let count = 0;
 
     // Concentric outward shells so nearest sunlit dune crests around the camera always fill first.
     for (let shell = 0; shell <= DUNE_SALTATION_GRID_RADIUS; shell++) {
       for (let duIdx = -shell; duIdx <= shell; duIdx++) {
+        const minOffU = Math.max(0, Math.abs(duIdx) - 1) * DUNE_SALTATION_CELL_M;
+        const minOffU2 = minOffU * minOffU;
+        if (minOffU2 > maxRange2) continue;
         for (let dsIdx = -shell; dsIdx <= shell; dsIdx++) {
           if (shell > 0 && Math.abs(dsIdx) !== shell && Math.abs(duIdx) !== shell) continue;
+          const minOffS = Math.max(0, Math.abs(dsIdx) - 1) * DUNE_SALTATION_CELL_M;
+          if (minOffS * minOffS + minOffU2 > maxRange2) continue;
 
           const gS = floorMod(camCellS + dsIdx, cellsAround);
           const gU = camCellU + duIdx;
 
-          const hSpawn = mixHashU32(gS, gU, seedLo, 0x44554e45);
-          if (hashUnit(hSpawn) < spawnProb) continue;
+          const key = scratch.cellMap.keyFor(gS, gU, cellsAround);
+          let evaluated = key !== null ? scratch.cellMap.get(key) : undefined;
+          if (evaluated === undefined) {
+            const hSpawn = mixHashU32(gS, gU, seedLo, 0x44554e45);
+            if (hashUnit(hSpawn) < spawnProb) {
+              evaluated = null;
+            } else {
+              const hJitS = mixHashU32(gS, gU, seedLo, 0x297a2d39);
+              const hJitU = mixHashU32(gS, gU, seedLo, 0x517cc1b7);
+              const jitterS = (hashUnit(hJitS) - 0.5) * 0.68 * DUNE_SALTATION_CELL_M;
+              const jitterU = (hashUnit(hJitU) - 0.5) * 0.68 * DUNE_SALTATION_CELL_M;
 
-          const hJitS = mixHashU32(gS, gU, seedLo, 0x297a2d39);
-          const hJitU = mixHashU32(gS, gU, seedLo, 0x517cc1b7);
-          const jitterS = (hashUnit(hJitS) - 0.5) * 0.68 * DUNE_SALTATION_CELL_M;
-          const jitterU = (hashUnit(hJitU) - 0.5) * 0.68 * DUNE_SALTATION_CELL_M;
+              const worldS = floorMod((gS + 0.5) * DUNE_SALTATION_CELL_M + jitterS, circM);
+              const worldU = (gU + 0.5) * DUNE_SALTATION_CELL_M + jitterU;
+              evaluated =
+                Math.abs(worldU) > halfWidthLimit ? null : evaluateCell(gS, gU, worldS, worldU);
+            }
+            if (key !== null) scratch.cellMap.set(key, evaluated);
+          }
+          if (evaluated === null) continue;
 
-          const worldS = floorMod((gS + 0.5) * DUNE_SALTATION_CELL_M + jitterS, circM);
-          const worldU = (gU + 0.5) * DUNE_SALTATION_CELL_M + jitterU;
-
-          if (Math.abs(worldU) > halfWidthLimit) continue;
-
-          const ds = wrapDeltaS(worldS, camS, circM);
-          const du = worldU - camU;
+          const ds = wrapDeltaS(evaluated.worldS, camS, circM);
+          const du = evaluated.worldU - camU;
           const dist2 = ds * ds + du * du;
           if (dist2 > maxRange2 || dist2 < 25) continue;
-
-          const [windS, windU] = computeCoriolisWindDir(ring, worldU, windScratch);
-          const hLen = mixHashU32(gS, gU, seedLo, 0x6b2f1d93);
-          const lengthM = 18.0 + hashUnit(hLen) * 38.0; // 18..56 m wind-blown streamer
-          const tipWorldS = floorMod(worldS + windS * lengthM, circM);
-
-          // Strict O'Neill Option B exclusion BEFORE terrain probes (both crest center & tip).
-          if (isDuneSaltationInOneillWindow(ring, worldS, tipWorldS)) {
-            continue;
-          }
-
-          // Probe crest elevation + upwind/downwind profile along wind to find dune/ridge crests.
-          const centerH = probeAt(heightFn, ring, worldS, worldU);
-          probes++;
-          if (centerH < minCrestH) continue;
-
-          const probeStep = 14.0;
-          const hDown = probeAt(
-            heightFn,
-            ring,
-            worldS + windS * probeStep,
-            worldU + windU * probeStep,
-          );
-          const hUp = probeAt(
-            heightFn,
-            ring,
-            worldS - windS * probeStep,
-            worldU - windU * probeStep,
-          );
-          probes += 2;
-
-          // Reject underwater shorelines or steep cliff walls.
-          if (hDown < 0.0 || hUp < 0.0) continue;
-          const slope = Math.abs(hDown - hUp) / (2.0 * probeStep);
-          if (slope > maxSlope) continue;
-
-          // Detect dune crest / ridge lip: center sits above leeward slip-face or average neighbors.
-          const avgNeighbor = 0.5 * (hDown + hUp);
-          const crestDrop = centerH - Math.min(hDown, avgNeighbor);
-          if (crestDrop < minProminence && slope < 0.06) continue;
-
-          // Streamer skims 0.5..14 m above the dune crest (independent salted hashes for full [0, 1) spread).
-          const hLift = mixHashU32(gS, gU, seedLo, 0x7c3e9a15);
-          const hHeight = mixHashU32(gS, gU, seedLo, 0x8f41c2b7);
-          const hPhase = mixHashU32(gS, gU, seedLo, 0xa153d4e9);
-          const hSpeed = mixHashU32(gS, gU, seedLo, 0xb265e71b);
-          const hWarmth = mixHashU32(gS, gU, seedLo, 0xc377f94d);
-          const liftM = DUNE_SALTATION_MIN_LIFT_M + hashUnit(hLift) * 1.5; // 0.5..2.0 m
-          const heightM = clamp(
-            2.8 + hashUnit(hHeight) * 8.2,
-            2.5,
-            DUNE_SALTATION_MAX_HEIGHT_M - liftM,
-          ); // base+height strictly <= 14.0 m AGL
-          const crestStrength = clamp01(0.45 + crestDrop * 0.22 + slope * 0.35);
-          const streamerDensity = (genMode === 'arid-rich' ? 0.65 : 0.48) + 0.35 * crestStrength;
-          const phase01 = hashUnit(hPhase);
-          const speedScale = 0.8 + hashUnit(hSpeed) * 0.65;
-          const warmth = clamp01(0.35 + hashUnit(hWarmth) * 0.65);
 
           let slot = count;
           if (count < maxStreamers) {
@@ -675,17 +719,17 @@ export function packDuneSaltationInto(
 
           const dst = scratch.streamers[slot];
           if (!dst) continue;
-          dst.worldS = worldS;
-          dst.worldU = worldU;
-          dst.baseH = centerH + liftM;
-          dst.windS = windS;
-          dst.windU = windU;
-          dst.lengthM = lengthM;
-          dst.heightM = heightM;
-          dst.density = clamp01(streamerDensity);
-          dst.phase01 = phase01;
-          dst.speedScale = speedScale;
-          dst.warmth = warmth;
+          dst.worldS = evaluated.worldS;
+          dst.worldU = evaluated.worldU;
+          dst.baseH = evaluated.baseH;
+          dst.windS = evaluated.windS;
+          dst.windU = evaluated.windU;
+          dst.lengthM = evaluated.lengthM;
+          dst.heightM = evaluated.heightM;
+          dst.density = evaluated.density;
+          dst.phase01 = evaluated.phase01;
+          dst.speedScale = evaluated.speedScale;
+          dst.warmth = evaluated.warmth;
           scratch.dist2[slot] = dist2;
         }
       }

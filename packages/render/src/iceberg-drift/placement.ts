@@ -4,6 +4,7 @@
 // bathymetry sampler (`bedH <= -4.0 m`), strict O'Neill Option B window-strip exclusion, and
 // zero per-frame heap allocations.
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -156,9 +157,19 @@ export function isIcebergInOneillWindow(ring: RingSpec, absSCoord: number, radiu
   return false;
 }
 
+const ICEBERG_WARM_SKIP_GENERATORS = new Set<string>([
+  'desert-dunes-v1',
+  'salt-flats-v1',
+  'mesa-buttes-v1',
+  'badlands-hoodoos-v1',
+  'coral-atoll-v1',
+  'volcanic-caldera-v1',
+  'cloud-forest-v1',
+]);
+
 /**
  * Fast-skip gate guaranteeing `0` GPU work on airless worlds (`density <= 0.02`),
- * wrecked habitats, dry worlds (`oceanFraction <= 0.01`), or inactive pass state.
+ * wrecked habitats, dry worlds (`oceanFraction <= 0.01`), warm/arid worlds, or inactive pass state.
  */
 export function icebergDriftSkipReason(
   ring: RingSpec | null | undefined,
@@ -172,6 +183,8 @@ export function icebergDriftSkipReason(
   if (!Number.isFinite(oceanFrac) || oceanFrac <= ICEBERG_DRIFT_MIN_OCEAN_FRACTION) {
     return 'dry-world';
   }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (ICEBERG_WARM_SKIP_GENERATORS.has(gen)) return 'no-icebergs';
   return 'ok';
 }
 
@@ -196,6 +209,7 @@ export class IcebergDriftCellCache {
   spawnChance = -1;
   count = 0;
   readonly slots: CachedIcebergSlot[];
+  readonly cellMap = new BoundedCellCache<CachedIcebergSlot>();
 
   constructor() {
     this.slots = Array.from({ length: ICEBERG_DRIFT_MAX_COUNT }, () => ({
@@ -218,6 +232,7 @@ export class IcebergDriftCellCache {
     this.camCellU = Number.NaN;
     this.spawnChance = -1;
     this.count = 0;
+    this.cellMap.clear();
   }
 }
 
@@ -296,6 +311,83 @@ export function packIcebergDriftInto(
     const radiusCells = Math.min(ICEBERG_DRIFT_GRID_RADIUS, Math.floor(cellsAround * 0.5));
     let count = 0;
 
+    cache.cellMap.ensureScope(
+      ring,
+      ring.seed,
+      circM,
+      widthM,
+      ring.ends ?? '',
+      ring.bands ?? 0,
+      typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '',
+      sampler,
+      cellS,
+      coldBoost,
+      spawnChance,
+      camCellS,
+      camCellU,
+      cellsAround,
+    );
+
+    const evaluateCell = (cS: number, cU: number): CachedIcebergSlot | null => {
+      const h0 = hashU32(seed ^ 0x3c6ef372, cS, cU);
+      if (hashUnit(h0) > spawnChance) return null;
+
+      const h1 = hashU32(seed ^ 0xa54ff53a, cS * 17 + 9, cU * 31 + 5);
+      const h2 = hashU32(seed ^ 0x510e527f, cS * 29 + 3, cU * 13 + 11);
+
+      const jitterS = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 101))) * cellS;
+      const jitterU = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 211))) * cellU;
+      const worldAbsS = floorMod(cS * cellS + jitterS, circM);
+      const worldU = cU * cellU + jitterU;
+
+      if (Math.abs(worldU) > uLimit) return null;
+
+      // 55% tall sculpted tabular icebergs (radius 8..18 m, freeboard 4..14 m),
+      // 45% wide low sea-ice floes (radius 4..14 m, freeboard 2..3.6 m).
+      const isTabular = hashUnit(h1) > 0.45 ? 1 : 0;
+      const radiusU = hashUnit(mixHashU32(h1, 307));
+      const freeboardU = hashUnit(mixHashU32(h1, 409));
+      const radiusM = isTabular
+        ? 8 + radiusU * 10 // diameter 16..36 m
+        : 4 + radiusU * 10; // diameter 8..28 m
+      const freeboardM = isTabular
+        ? 4.0 + freeboardU * 10.0 // 4..14 m sculpted tabular cliff
+        : 2.0 + freeboardU * 1.8; // 2..3.8 m sea-ice floe
+
+      // Strictly exclude O'Neill Option B glass window strips before touching heightfield.
+      if (isIcebergInOneillWindow(ring, worldAbsS, radiusM)) return null;
+
+      // Center + 2 perimeter signed bathymetry probes: require bedH <= -4.0 m clear of land/beaches.
+      const bedCenter = sampler(ring, worldAbsS, worldU);
+      probes++;
+      if (!Number.isFinite(bedCenter) || bedCenter > ICEBERG_DRIFT_MAX_BED_H_M) return null;
+
+      const bedS = sampler(ring, floorMod(worldAbsS + radiusM * 1.2, circM), worldU);
+      const bedU = sampler(ring, worldAbsS, worldU + radiusM * 1.2);
+      probes += 2;
+      if (
+        !Number.isFinite(bedS) ||
+        bedS > ICEBERG_DRIFT_MAX_BED_H_M ||
+        !Number.isFinite(bedU) ||
+        bedU > ICEBERG_DRIFT_MAX_BED_H_M
+      ) {
+        return null;
+      }
+
+      const shelfU = hashUnit(mixHashU32(h2, 503));
+      return {
+        worldAbsS,
+        worldU,
+        radiusM,
+        freeboardM,
+        yawRad: hashUnit(h2) * Math.PI * 2,
+        shelfDepthM: isTabular ? 1.8 + shelfU * 1.2 : 0.9 + shelfU * 0.7,
+        phase01: hashUnit(mixHashU32(h2, 607)),
+        ridgeSeed: hashUnit(mixHashU32(h0, 709)),
+        isTabular,
+      };
+    };
+
     for (let ringIdx = 0; ringIdx <= radiusCells && count < maxOut; ringIdx++) {
       for (let dsCell = -ringIdx; dsCell <= ringIdx && count < maxOut; dsCell++) {
         for (let duCell = -ringIdx; duCell <= ringIdx && count < maxOut; duCell++) {
@@ -305,63 +397,25 @@ export function packIcebergDriftInto(
 
           const cS = floorMod(camCellS + dsCell, cellsAround);
           const cU = camCellU + duCell;
-          const h0 = hashU32(seed ^ 0x3c6ef372, cS, cU);
-          if (hashUnit(h0) > spawnChance) continue;
-
-          const h1 = hashU32(seed ^ 0xa54ff53a, cS * 17 + 9, cU * 31 + 5);
-          const h2 = hashU32(seed ^ 0x510e527f, cS * 29 + 3, cU * 13 + 11);
-
-          const jitterS = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 101))) * cellS;
-          const jitterU = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 211))) * cellU;
-          const worldAbsS = floorMod(cS * cellS + jitterS, circM);
-          const worldU = cU * cellU + jitterU;
-
-          if (Math.abs(worldU) > uLimit) continue;
-
-          // 55% tall sculpted tabular icebergs (radius 8..18 m, freeboard 4..14 m),
-          // 45% wide low sea-ice floes (radius 4..14 m, freeboard 2..3.6 m).
-          const isTabular = hashUnit(h1) > 0.45 ? 1 : 0;
-          const radiusU = hashUnit(mixHashU32(h1, 307));
-          const freeboardU = hashUnit(mixHashU32(h1, 409));
-          const radiusM = isTabular
-            ? 8 + radiusU * 10 // diameter 16..36 m
-            : 4 + radiusU * 10; // diameter 8..28 m
-          const freeboardM = isTabular
-            ? 4.0 + freeboardU * 10.0 // 4..14 m sculpted tabular cliff
-            : 2.0 + freeboardU * 1.8; // 2..3.8 m sea-ice floe
-
-          // Strictly exclude O'Neill Option B glass window strips before touching heightfield.
-          if (isIcebergInOneillWindow(ring, worldAbsS, radiusM)) continue;
-
-          // Center + 2 perimeter signed bathymetry probes: require bedH <= -4.0 m clear of land/beaches.
-          const bedCenter = sampler(ring, worldAbsS, worldU);
-          probes++;
-          if (!Number.isFinite(bedCenter) || bedCenter > ICEBERG_DRIFT_MAX_BED_H_M) continue;
-
-          const bedS = sampler(ring, floorMod(worldAbsS + radiusM * 1.2, circM), worldU);
-          const bedU = sampler(ring, worldAbsS, worldU + radiusM * 1.2);
-          probes += 2;
-          if (
-            !Number.isFinite(bedS) ||
-            bedS > ICEBERG_DRIFT_MAX_BED_H_M ||
-            !Number.isFinite(bedU) ||
-            bedU > ICEBERG_DRIFT_MAX_BED_H_M
-          ) {
-            continue;
+          const key = cache.cellMap.keyFor(cS, cU, cellsAround);
+          let evaluated = key !== null ? cache.cellMap.get(key) : undefined;
+          if (evaluated === undefined) {
+            evaluated = evaluateCell(cS, cU);
+            if (key !== null) cache.cellMap.set(key, evaluated);
           }
+          if (evaluated === null) continue;
 
           const slot = cache.slots[count];
           if (!slot) break;
-          slot.worldAbsS = worldAbsS;
-          slot.worldU = worldU;
-          slot.radiusM = radiusM;
-          slot.freeboardM = freeboardM;
-          slot.yawRad = hashUnit(h2) * Math.PI * 2;
-          const shelfU = hashUnit(mixHashU32(h2, 503));
-          slot.shelfDepthM = isTabular ? 1.8 + shelfU * 1.2 : 0.9 + shelfU * 0.7;
-          slot.phase01 = hashUnit(mixHashU32(h2, 607));
-          slot.ridgeSeed = hashUnit(mixHashU32(h0, 709));
-          slot.isTabular = isTabular;
+          slot.worldAbsS = evaluated.worldAbsS;
+          slot.worldU = evaluated.worldU;
+          slot.radiusM = evaluated.radiusM;
+          slot.freeboardM = evaluated.freeboardM;
+          slot.yawRad = evaluated.yawRad;
+          slot.shelfDepthM = evaluated.shelfDepthM;
+          slot.phase01 = evaluated.phase01;
+          slot.ridgeSeed = evaluated.ridgeSeed;
+          slot.isTabular = evaluated.isTabular;
           count++;
         }
       }
