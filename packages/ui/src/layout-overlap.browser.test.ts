@@ -635,4 +635,131 @@ describe('HUD layout non-overlap invariants (#936)', () => {
       await page.viewport(1280, 720);
     }
   });
+
+  for (const [w, h] of [
+    [1440, 900],
+    [1280, 720],
+  ] as const) {
+    it(`docks the five modal launcher pills out of bottom-left without overlapping Time or controls hint at ${w}x${h} (#5006)`, async () => {
+      window.localStorage.clear();
+      await page.viewport(w, h);
+      try {
+        const { root, panel, ui } = mountFake();
+        root.style.width = `${w}px`;
+        root.style.height = `${h}px`;
+        ui.flush();
+
+        const toolDock = panel('tool-dock');
+        toolDock.hidden = false;
+        const dockBtn = document.createElement('button');
+        dockBtn.type = 'button';
+        dockBtn.textContent = 'Tools /';
+        dockBtn.style.height = '34px';
+        toolDock.append(dockBtn);
+
+        const controlsHint = panel('controls-hint');
+        controlsHint.hidden = false;
+        const timePanel = panel('time');
+        timePanel.hidden = false;
+
+        for (const id of [
+          'cairns',
+          'artifacts',
+          'echo-stones',
+          'fauna-guide',
+          'field-journal',
+          'flag-hub',
+        ]) {
+          const el = panel(id);
+          el.hidden = false;
+          el.replaceChildren();
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = id;
+          el.append(btn);
+        }
+
+        const fiveDocked = [
+          ['a11y-settings', 'aw-a11y-open', 'aw-a11y-dialog'],
+          ['gear', 'aw-gear-open', 'aw-gear-dialog'],
+          ['script-decoder', 'aw-decoder-open', 'aw-decoder-dialog'],
+          ['transit-ride', 'aw-transit-open', 'aw-transit-dialog'],
+          ['universe-chart', 'aw-uchart-open', 'aw-uchart-dialog'],
+        ] as const;
+
+        const dockedDialogs = new Map<string, HTMLDialogElement>();
+        const dockedButtons = new Map<string, HTMLButtonElement>();
+        for (const [id, openCls, dialogCls] of fiveDocked) {
+          const el = panel(id);
+          el.hidden = false;
+          el.replaceChildren();
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = openCls;
+          btn.textContent = id;
+          const dlg = document.createElement('dialog');
+          dlg.className = dialogCls;
+          dlg.style.width = '320px';
+          dlg.style.height = '220px';
+          dlg.textContent = `${id} dialog`;
+          el.append(btn, dlg);
+          dockedButtons.set(id, btn);
+          dockedDialogs.set(id, dlg);
+          if (id === 'transit-ride') {
+            const rideCard = document.createElement('div');
+            rideCard.className = 'aw-transit-ride-card';
+            rideCard.hidden = true;
+            rideCard.textContent = 'Tube Cruise';
+            el.append(rideCard);
+          }
+        }
+
+        await new Promise<void>((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => r())),
+        );
+
+        const topLeft = root.querySelector<HTMLElement>('.aw-top-left');
+        const bottomLeft = root.querySelector<HTMLElement>('.aw-bottom-left');
+        expect(topLeft && bottomLeft).toBeTruthy();
+        if (!topLeft || !bottomLeft) return;
+
+        const tlRect = topLeft.getBoundingClientRect();
+        const blRect = bottomLeft.getBoundingClientRect();
+        const hintRect = controlsHint.getBoundingClientRect();
+        const timeRect = timePanel.getBoundingClientRect();
+
+        expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top);
+        expect(hintRect.bottom).toBeLessThanOrEqual(timeRect.top);
+        expect(blRect.bottom).toBeLessThanOrEqual(h);
+        for (const [id] of fiveDocked) {
+          const r = panel(id).getBoundingClientRect();
+          expect(r.width, `${id} resting width`).toBe(0);
+          expect(r.height, `${id} resting height`).toBe(0);
+        }
+
+        // Opening one docked dialog renders it in top-layer while leaving its collapsed pill hidden.
+        const gearDlg = dockedDialogs.get('gear');
+        gearDlg?.showModal();
+        const gearDlgRect = gearDlg?.getBoundingClientRect();
+        expect(gearDlg?.open).toBe(true);
+        expect(gearDlgRect?.width).toBeGreaterThan(100);
+        expect(gearDlgRect?.height).toBeGreaterThan(100);
+        expect(dockedButtons.get('gear')?.getBoundingClientRect().height).toBe(0);
+        gearDlg?.close();
+
+        // Active transit ride card appears cleanly without pushing into controls-hint.
+        const rideCard = panel('transit-ride').querySelector<HTMLElement>('.aw-transit-ride-card');
+        expect(rideCard).not.toBeNull();
+        if (rideCard) rideCard.hidden = false;
+        expect(panel('transit-ride').getBoundingClientRect().height).toBeGreaterThan(0);
+        expect(dockedButtons.get('transit-ride')?.getBoundingClientRect().height).toBe(0);
+        expect(controlsHint.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          bottomLeft.getBoundingClientRect().top,
+        );
+      } finally {
+        window.localStorage.clear();
+        await page.viewport(1280, 720);
+      }
+    });
+  }
 });
