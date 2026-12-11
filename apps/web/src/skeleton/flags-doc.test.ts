@@ -99,9 +99,22 @@ describe('collectFlagRows', () => {
 });
 
 describe('renderFlagsDoc and spliceFlagsDoc', () => {
-  it('escapes pipes and replaces only the marked block', () => {
+  it('escapes pipes, renders On/Off links with URL encoding and baseUrl, and replaces only the marked block', () => {
     const block = renderFlagsDoc([{ name: 'x', on: false, turnsOn: 'a | b', where: 'page' }]);
-    expect(block).toContain('| `x` | off | A \\| b | page |');
+    expect(block).toContain(
+      'The **On** / **Off** links open `arcward.app` with that flag forced on or off.',
+    );
+    expect(block).toContain('| Flag | Default | Try | What it does | Read by |');
+    expect(block).toContain(
+      '| `x` | off | [On](https://arcward.app/?flags=x) · [Off](https://arcward.app/?flags=no-x) | A \\| b | page |',
+    );
+    const encoded = renderFlagsDoc(
+      [{ name: 'a/b?c', on: true, turnsOn: 'desc', where: 'render' }],
+      'https://preview.arcward.dev/',
+    );
+    expect(encoded).toContain(
+      '| `a/b?c` | **on** | [On](https://preview.arcward.dev/?flags=a%2Fb%3Fc) · [Off](https://preview.arcward.dev/?flags=no-a%2Fb%3Fc) | Desc | render |',
+    );
     const readme = `top\n${FLAGS_DOC_START}\nold\n${FLAGS_DOC_END}\nbottom\n`;
     expect(spliceFlagsDoc(readme, block)).toBe(`top\n${block}\nbottom\n`);
     expect(() => spliceFlagsDoc('no markers', block)).toThrow(/markers/);
