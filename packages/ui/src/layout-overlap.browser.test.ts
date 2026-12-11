@@ -503,4 +503,134 @@ describe('HUD layout non-overlap invariants (#936)', () => {
       await page.viewport(1280, 720);
     }
   });
+
+  it('wraps compact launcher pills and keeps left column non-overlapping at 1280x720 with ring-of-the-day (#4980)', async () => {
+    window.localStorage.clear();
+    await page.viewport(1280, 720);
+    try {
+      const { root, panel, ui } = mountFake();
+      root.style.width = '1280px';
+      root.style.height = '720px';
+      ui.flush();
+
+      const topLeft = root.querySelector<HTMLElement>('.aw-top-left');
+      const bottomLeft = root.querySelector<HTMLElement>('.aw-bottom-left');
+      const controlsHint = panel('controls-hint');
+      expect(topLeft && bottomLeft && controlsHint).toBeTruthy();
+      if (!topLeft || !bottomLeft || !controlsHint) return;
+
+      controlsHint.hidden = false;
+
+      // Simulate #4970 TODAY'S RING card inside .aw-top-left after .aw-p-ring-picker.
+      const rotd = document.createElement('section');
+      rotd.className = 'aw-rotd';
+      rotd.style.height = '108px';
+      rotd.style.pointerEvents = 'auto';
+      rotd.textContent = "Today's Ring";
+      panel('ring-picker').after(rotd);
+
+      // Activate time + all 6 single-pill launcher bars (cairns, artifacts, echo-stones,
+      // fauna-guide, field-journal, flag-hub) with realistic hidden <style>/<dialog>/card children.
+      panel('time').hidden = false;
+      const pillSpecs = [
+        ['cairns', 'Trail Cairns 0', true],
+        ['artifacts', 'Artifacts 0/3 J', true],
+        ['echo-stones', 'Echo-Stones 0/6 · F', true],
+        ['fauna-guide', 'Fauna Guide 0/4', false],
+        ['field-journal', 'Field Journal 0 · L', false],
+        ['flag-hub', 'Flags (75)', false],
+      ] as const;
+
+      for (const [id, label, withHiddenCard] of pillSpecs) {
+        const el = panel(id);
+        el.hidden = false;
+        el.replaceChildren();
+        const styleEl = document.createElement('style');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = label;
+        const bar = document.createElement('div');
+        bar.append(btn);
+        const dialog = document.createElement('dialog');
+        el.append(styleEl, bar, dialog);
+        if (withHiddenCard) {
+          const arrival = document.createElement('div');
+          arrival.hidden = true;
+          arrival.textContent = 'Nearby';
+          el.append(arrival);
+        }
+      }
+
+      // Let ResizeObserver publish --aw-tl-h before checking final geometry.
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+
+      const tlRect = topLeft.getBoundingClientRect();
+      const blRect = bottomLeft.getBoundingClientRect();
+      const hintRect = controlsHint.getBoundingClientRect();
+      const rotdRect = rotd.getBoundingClientRect();
+      const flagRect = panel('flag-hub').getBoundingClientRect();
+      const cairnRect = panel('cairns').getBoundingClientRect();
+      const artifactRect = panel('artifacts').getBoundingClientRect();
+
+      expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top);
+      expect(rotdRect.bottom).toBeLessThanOrEqual(blRect.top);
+      expect(hintRect.bottom).toBeLessThanOrEqual(blRect.top);
+      expect(blRect.bottom).toBeLessThanOrEqual(720);
+      expect(flagRect.bottom).toBeLessThanOrEqual(720);
+      expect(bottomLeft.scrollHeight).toBeLessThanOrEqual(bottomLeft.clientHeight + 1);
+      // Single-pill launcher bars share a horizontal row rather than each claiming a whole row.
+      expect(artifactRect.left).toBeGreaterThan(cairnRect.left);
+      expect(Math.abs(artifactRect.top - cairnRect.top)).toBeLessThanOrEqual(4);
+
+      // Opening an in-panel notification expands that panel back to a full row cleanly.
+      const arrival = panel('cairns').querySelector<HTMLElement>('div[hidden]');
+      expect(arrival).not.toBeNull();
+      if (arrival) arrival.hidden = false;
+      expect(panel('cairns').getBoundingClientRect().width).toBeGreaterThan(artifactRect.width);
+      expect(topLeft.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        bottomLeft.getBoundingClientRect().top,
+      );
+    } finally {
+      window.localStorage.clear();
+      await page.viewport(1280, 720);
+    }
+  });
+
+  it('caps and scrolls an overloaded top-left column above bottom-left at 1280x720 (#4980)', async () => {
+    window.localStorage.clear();
+    await page.viewport(1280, 720);
+    try {
+      const { root, panel, ui } = mountFake();
+      root.style.width = '1280px';
+      root.style.height = '720px';
+      ui.flush();
+
+      const topLeft = root.querySelector<HTMLElement>('.aw-top-left');
+      const bottomLeft = root.querySelector<HTMLElement>('.aw-bottom-left');
+      expect(topLeft && bottomLeft).toBeTruthy();
+      if (!topLeft || !bottomLeft) return;
+
+      panel('controls-hint').hidden = false;
+      panel('time').hidden = false;
+
+      // Simulate Tour + Orrery + Today's Ring pushing top-left well past 720px.
+      const filler = document.createElement('section');
+      filler.className = 'aw-panel aw-rotd';
+      filler.style.height = '420px';
+      filler.textContent = 'Tall left card';
+      panel('ring-picker').after(filler);
+
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+
+      const tlRect = topLeft.getBoundingClientRect();
+      const blRect = bottomLeft.getBoundingClientRect();
+      expect(getComputedStyle(topLeft).overflowY).toBe('auto');
+      expect(topLeft.scrollHeight).toBeGreaterThan(topLeft.clientHeight);
+      expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top);
+      expect(blRect.bottom).toBeLessThanOrEqual(720);
+    } finally {
+      window.localStorage.clear();
+      await page.viewport(1280, 720);
+    }
+  });
 });
