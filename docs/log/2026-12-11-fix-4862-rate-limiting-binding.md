@@ -27,3 +27,10 @@
    - Codified the per-identity + per-IP write-route rule and shared the rate-limit surface + binding caps with the weekly Cloudflare cost audit (`docs/ops/audits.md`).
 5. **Verification coverage (`src/lib/lib.test.ts`, `src/lib/rate-limit-coverage.test.ts`, `src/lib/rate-limit.worker.test.ts`):**
    - Verified `wrangler.jsonc` prod/preview parity, asserted every public write route and MCP tool consults both identity & IP bindings and returns `429` without hitting D1/R2 when either denies, and verified live `RL_WORLD_WRITE_ID` (`#31 -> 429`) and `RL_WORLD_WRITE_IP` (`#61 -> 429`) inside `workerd` (`Miniflare` `RateLimiterObject` DO).
+
+## Checks
+
+- Targeted Vitest (`src/lib/lib.test.ts`, `src/lib/rate-limit-coverage.test.ts`, `src/lib/rate-limit.worker.test.ts`): `3/3` files, `38/38` tests passed (`5.12 s`).
+- Live `workerd` `ratelimits` + Sybil report verification (`src/lib/rate-limit.worker.test.ts`): `1/1` file, `1/1` test passed (`3.57 s`, `873 ms` test execution).
+- Full uncached `pnpm install --frozen-lockfile && pnpm check --force` on `60ee936a6`: **`pnpm check passed on 60ee936a6 in 16 s`** (`0 cached, 5 total`: `19/19` repo checks `3.4 s`; `@arcward/collector:lint` `114` files `45 ms`; `@arcward/collector:typecheck` PASS; `@arcward/collector:build` `collector dry-run build passed in 1.9 s (apps/web/dist)`; `@arcward/collector:test:node` **`42 passed (42)` / `324 passed (324)`** in `10.19 s`).
+- Final check on merged log commit recorded below on PR `#5058`.
