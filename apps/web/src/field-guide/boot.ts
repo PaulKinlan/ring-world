@@ -526,6 +526,8 @@ export interface AttachFieldGuideOptions {
   readonly readDaylight?: () => number | undefined;
   readonly copyText?: (text: string) => Promise<void> | void;
   readonly mountHud?: boolean;
+  /** Open the Field Guide modal immediately upon attach (used by lazy click / `Alt+Shift+3`). */
+  readonly startOpen?: boolean;
 }
 
 export interface FieldGuideController {
@@ -1546,6 +1548,7 @@ export function attachFieldGuide(
   mergeDiscoveries(latest.triggeredMilestones);
   render();
   dispatchDocEvent(doc, FIELD_GUIDE_EVENT, { open, context: latest, discovered });
+  if (opts.startOpen) setOpen(true);
 
   if (sampleMs > 0) {
     timer = setInterval(() => {

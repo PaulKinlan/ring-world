@@ -291,9 +291,9 @@ export async function playHydroSkimmerAudioCue(
     Math.ceil((sampleRate * clampedDur) / AUDIO_QUANTUM_FRAMES) * AUDIO_QUANTUM_FRAMES,
   );
 
-  let HydroSkimmerSynthCtor: typeof import('@arcward/audio').HydroSkimmerSynth;
+  let HydroSkimmerSynthCtor: typeof import('./audio-shim.ts').HydroSkimmerSynth;
   try {
-    const mod = await import('@arcward/audio');
+    const mod = await import('./audio-shim.ts');
     HydroSkimmerSynthCtor = mod.HydroSkimmerSynth;
   } catch {
     return null;
