@@ -15,4 +15,5 @@
 ## Checks
 
 - `pnpm --filter @arcward/web exec vitest run --project node src/skeleton/flags-doc.test.ts`: `1/1` files, `4/4` tests passed (`8 ms` tests / `1.12 s` total).
-- Uncached `pnpm check` results will be recorded right after verification.
+- Uncached off-GPU `pnpm check --browser=none --no-shared-browser` on `1e22d2045`: `pnpm check passed on 1e22d2045 in 19 s` (`0 cached, 4 total`: `19/19` repo checks `6.2 s`, `@arcward/web:lint` `1165` files `691 ms`, `typecheck` PASS, `build` PASS, `@arcward/web:test:node` `316/316` files / `1841/1841` tests `9.16 s`).
+- Uncached full Chromium `pnpm check` on `25186055d` (merged cleanly onto `origin/main` `b91d123a9`): `pnpm check passed on 25186055d in 60 s` (`0 cached`: `19/19` repo checks `2.4 s`, `@arcward/web:lint` `1168` files `1096 ms`, `typecheck` PASS, `build` PASS, `@arcward/web:test:node` `317/317` files / `1846/1846` tests, `@arcward/web:test:browser` `chromium-isolated` `107/107` / `320/320` + `vitest.copy.config.ts` `22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)` in `39.501 s`).
