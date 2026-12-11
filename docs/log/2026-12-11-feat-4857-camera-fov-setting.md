@@ -30,4 +30,8 @@ Wired an end-to-end persisted **Field of View** comfort & accessibility slider (
   - `@arcward/sim`: `lint` `377` files (`287 ms`), `typecheck`, `test:node` **`88 passed | 1 skipped (89)` files / `687 passed | 1 skipped (688)` tests (`14.71 s`)** (pre-existing `water/capture.test.ts` skip)
   - `@arcward/web`: `lint` `1,124` files (`642 ms`), `typecheck`, `build` (`7.51 s`), `test:node` **`310/310` files / `1,807/1,807` tests (`14.72 s`)**
   - `@arcward/collector`: `lint`, `typecheck`, `build`, `test:node` **`39/39` files / `316/316` tests (`16.83 s`)**
-- Full `[chromium-slot]` `pnpm check` queued next before marking Ready.
+- **Full uncached `[chromium-slot]` workspace + Chromium check (`pnpm check --no-cache` on `b03ff05d1`, merged onto `origin/main` `3ca933555`):** **`pnpm check passed on b03ff05d1 in 112 s`**:
+  - `19/19` repo checks (`9.3 s`)
+  - `@arcward/sim`: `lint` `389` files (`589 ms`), `typecheck` PASS, `test:node` **`90 passed | 1 skipped (91)` files / `706 passed | 1 skipped (707)` tests (`24.14 s`)**, `test:browser` (Chromium, `0` cached) **`1 passed (1)` file / `3 passed (3)` tests (`3.63 s`)**
+  - `@arcward/web`: `lint` `1,176` files (`1,374 ms`), `typecheck` PASS, `build` (`6.38 s`), `test:node` **`319/319` files / `1,866/1,866` tests (`23.01 s`)**, `test:browser` (`0` cached): `chromium-isolated` **`108 passed (108)` files / `323 passed (323)` tests (`30.01 s`)** + `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests (`11.83 s`)**
+  - `@arcward/collector`: `lint`, `typecheck`, `build`, `test:node` **`40/40` files / `319/319` tests (`23.85 s`)**
