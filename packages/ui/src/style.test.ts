@@ -156,4 +156,11 @@ describe('UI_CSS badge contrast (WCAG AA)', () => {
     expect(rmIdx).toBeGreaterThan(UI_CSS.indexOf('@starting-style'));
     expect(fcIdx).toBeGreaterThan(rmIdx);
   });
+
+  it('caps both left-column areas via --aw-tl-h / --aw-lh-rotd and wraps launcher pills under 800px height (#4980)', () => {
+    expect(UI_CSS).toContain('--aw-lh-rotd: 0px;');
+    expect(UI_CSS).toContain('--aw-tl-h');
+    expect(UI_CSS).toContain('@media (min-width: 641px) and (max-height: 800px)');
+    expect(UI_CSS).toContain('.aw-ui .aw-top-left');
+  });
 });
