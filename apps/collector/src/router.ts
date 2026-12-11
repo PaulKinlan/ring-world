@@ -1,5 +1,6 @@
 // Request routing for the collector Worker (plan section 10).
 import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
+import { isDayAtlasPath } from './day-atlas/path.ts';
 import type { Env } from './env.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
 import { MCP_ENDPOINT } from './mcp/types.ts';
@@ -394,6 +395,12 @@ export async function route(request: Request, env: Env): Promise<Response> {
   // and inject verified Open Graph / Twitter Card metadata (#175, #4823).
   if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {
     return serveHtmlWithOgMeta(request, buildOgMeta(parsedUrl), parsedUrl.origin, env);
+  }
+  // Ring of the Day shared atlas API (`/day/:date/atlas`, `/day/:date/survey`, `/day/:date/postcard*`, #4922).
+  // Lazily loaded so normal page/API requests don't pull @arcward/worldgen.
+  if (isDayAtlasPath(pathname)) {
+    const { handleDayAtlas } = await import('./day-atlas/route.ts');
+    return handleDayAtlas(request, env);
   }
   // Ring-of-the-day links (/day/<date>, /day/today, /day) inject verified OG meta for that
   // day's ring (clamping future dates to UTC today, never caching /day/today past 00:00 UTC)
