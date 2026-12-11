@@ -744,4 +744,163 @@ describe('cairns boot integration (#959)', () => {
 
     ctrl.stop();
   });
+
+  it('marks standalone and existing lap cairns with kind: "lap" without mutating RingCairnLog (#4981)', async () => {
+    const specA = ringSpecFromName('lap-arch-a', { ringClass: 'ringlet' }).spec;
+    const specB = ringSpecFromName('lap-arch-b', { ringClass: 'ringlet' }).spec;
+    const doc = new FakeDoc();
+    const win = new EventTarget();
+    const dispatched: SignalCairnsPanelDetail[] = [];
+    doc.addEventListener(SIGNAL_CAIRNS_EVENT, (ev) => {
+      dispatched.push((ev as CustomEvent<SignalCairnsPanelDetail>).detail);
+    });
+    const ringListeners: Array<(next: AppRingUpdate) => void> = [];
+    const renderSender = {
+      send: vi.fn(),
+      setReducedMotion: vi.fn(),
+      clear: vi.fn(),
+      close: vi.fn(),
+    };
+    const store = {
+      load: async () => null,
+      save: vi.fn(),
+      flush: async () => {},
+      backend: () => 'memory' as const,
+      dispose: () => {},
+    };
+    const app = {
+      spec: specA,
+      address: { ring: specA.name, overrides: { ringClass: 'ringlet' }, flags: ['signal-cairns'] },
+      readLiveView: () => ({
+        tick: 1200,
+        pos: { ts0: 20, s: 12, u: 80, h: 12 },
+        look: [0, 0] as [number, number],
+      }),
+      readCurrentView: () => null,
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringListeners.push(fn);
+        return () => {
+          const i = ringListeners.indexOf(fn);
+          if (i >= 0) ringListeners.splice(i, 1);
+        };
+      },
+      exitPointerLock: () => {},
+      sim: {
+        on: () => () => {},
+        send: () => {},
+      },
+    } as unknown as App;
+
+    const ctrl = attachSignalCairns(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store,
+      renderSender,
+      getGroundHeightM: () => 4.5,
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 12 },
+    });
+    await ctrl.ready;
+    renderSender.send.mockClear();
+    const eventsBefore = dispatched.length;
+
+    // Prototype-spoofed / non-finite setLapCairn payloads are ignored.
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: Object.create({
+          type: 'setLapCairn',
+          id: 'spoof',
+          pos: { ts0: 0, s: 10, u: 0, h: 2 },
+        }),
+      }),
+    );
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: { type: 'setLapCairn', id: 'bad-pos', pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 } },
+      }),
+    );
+    expect(renderSender.send).not.toHaveBeenCalled();
+
+    // 1. Standalone lap cairn renders as kind: 'lap' at resolved ground height without polluting RingCairnLog.
+    const lapPos: RingPos = { ts0: 0, s: 15, u: 2, h: 6.2 };
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: { type: 'setLapCairn', id: 'lap-cairn-0-1', pos: lapPos },
+      }),
+    );
+    expect(renderSender.send).toHaveBeenCalledTimes(1);
+    expect(renderSender.send.mock.calls.at(-1)?.[1]).toEqual([
+      {
+        id: 'lap-cairn-0-1',
+        kind: 'lap',
+        pos: { ts0: 0, s: 15, u: 2, h: 4.5 },
+        charge: 1,
+        scale: 1.25,
+        patina: 0,
+      },
+    ]);
+    // Zero RingCairnLog saves and zero redundant UI panel republishes.
+    expect(store.save).not.toHaveBeenCalled();
+    expect(dispatched.length).toBe(eventsBefore);
+
+    // Identical duplicate setLapCairn is an idempotent no-op.
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: { type: 'setLapCairn', id: 'lap-cairn-0-1', pos: { ...lapPos } },
+      }),
+    );
+    expect(renderSender.send).toHaveBeenCalledTimes(1);
+
+    // 2. Place a real trail cairn, then promote it in-place to kind: 'lap' with zero duplicates.
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: {
+          type: 'place',
+          kind: 'trail',
+          phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'arch' },
+        },
+      }),
+    );
+    const placedId = dispatched.at(-1)?.cairns?.[0]?.id;
+    expect(placedId).toBeTruthy();
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: { type: 'setLapCairn', id: placedId, pos: { ts0: 20, s: 12, u: 80, h: 12 } },
+      }),
+    );
+    const promotedItems = renderSender.send.mock.calls.at(-1)?.[1] as SignalCairnRenderInput[];
+    expect(promotedItems).toHaveLength(1);
+    expect(promotedItems[0]?.id).toBe(placedId);
+    expect(promotedItems[0]?.kind).toBe('lap');
+
+    // 3. clearLapCairn reverts the stored cairn back to its ordinary 'cairn' kind without deleting it.
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: { type: 'clearLapCairn' },
+      }),
+    );
+    const revertedItems = renderSender.send.mock.calls.at(-1)?.[1] as SignalCairnRenderInput[];
+    expect(revertedItems).toHaveLength(1);
+    expect(revertedItems[0]?.id).toBe(placedId);
+    expect(revertedItems[0]?.kind).toBe('cairn');
+
+    // 4. Ring change clears any active lap cairn cleanly.
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: { type: 'setLapCairn', id: 'lap-ring-a', pos: lapPos },
+      }),
+    );
+    renderSender.send.mockClear();
+    for (const fn of ringListeners) {
+      fn({
+        spec: specB,
+        spawn: { ts0: 0, s: 0, u: 0, h: 2 },
+        look: [0, 0],
+        timeS: 0,
+      } as unknown as AppRingUpdate);
+    }
+    await vi.waitFor(() => expect(renderSender.send).toHaveBeenCalled());
+    expect(renderSender.send.mock.calls.at(-1)?.[1]).toEqual([]);
+
+    ctrl.stop();
+  });
 });
