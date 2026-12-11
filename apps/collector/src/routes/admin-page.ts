@@ -318,7 +318,7 @@ export function adminPage(who: string, env: string): string {
 <script type="module">
 const API = '/admin/api';
 const TABS = [
-  ['summary', 'Summary'], ['errors', 'Errors'], ['reports', 'Reports and crashes'], ['events', 'Events'],
+  ['summary', 'Summary'], ['capabilities', 'Capabilities'], ['errors', 'Errors'], ['reports', 'Reports and crashes'], ['events', 'Events'],
   ['perf', 'Perf'], ['sessions', 'Sessions'], ['worlds', 'Shared worlds'], ['activity', 'Activity'], ['api', 'API'],
 ];
 const $ = (id) => document.getElementById(id);
@@ -505,6 +505,45 @@ function formatLoafScriptCell(r) {
   return lines.join('\\n');
 }
 
+function fmtPct(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(1) + '%' : '—';
+}
+function fmtCapNum(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? fmtNum(v) : '—';
+}
+function capTile(valueText, label, cls) {
+  return el('div', { class: 'tile' }, el('b', cls ? { class: cls } : {}, String(valueText)), el('span', {}, label));
+}
+function capEventsLink(name, label) {
+  return el('a', {
+    href: '#events?q=' + encodeURIComponent(name) + '&db=' + encodeURIComponent($('db').value),
+    'data-cap-event-link': name,
+    onclick: (ev) => { ev.preventDefault(); go('events', { q: name }); },
+  }, label || name);
+}
+function renderCapabilitiesOverview(caps) {
+  if (!caps || typeof caps !== 'object') return null;
+  const sp = caps.storagePersist || {};
+  const cpu = caps.cpuPerformance || {};
+  const pr = caps.computePressure || {};
+  const wg = caps.webgpuCompat || {};
+  const byTier = Array.isArray(cpu.byTier) ? cpu.byTier.filter((t) => (t.count || 0) > 0).map((t) => String(t.label) + ':' + fmtNum(t.count)) : [];
+  const prStates = Array.isArray(pr.byState) ? pr.byState : [];
+  const elevated = prStates.filter((r) => r.level >= 2).reduce((acc, r) => acc + (r.gaugeSamples || r.eventReadings || 0), 0);
+  return el('section', { 'data-capabilities-summary': '' },
+    el('h2', {}, 'Chrome capabilities (', el('a', {
+      href: '#capabilities?db=' + encodeURIComponent($('db').value),
+      'data-capabilities-link': '',
+      onclick: (ev) => { ev.preventDefault(); go('capabilities'); },
+    }, 'open full breakdown'), ')'),
+    el('div', { class: 'tiles' },
+      capTile(fmtPct(sp.grantRatePct), 'storage.persist() grant (' + fmtNum(sp.granted || 0) + ' granted / ' + fmtNum(sp.denied || 0) + ' denied; ' + fmtPct(sp.effectivePersistedPct) + ' persisted)', (sp.denied || 0) > 0 && (sp.grantRatePct ?? 100) < 50 ? 'warn' : ''),
+      capTile(fmtPct(cpu.supportRatePct), 'navigator.cpuPerformance supported (' + fmtNum(cpu.samples || 0) + ' samples' + (byTier.length ? '; ' + byTier.join(', ') : '') + ')'),
+      capTile(pr.avgLevel != null ? 'avg ' + fmtNum(pr.avgLevel) : '—', 'Compute Pressure (' + fmtNum(pr.stateSamples || 0) + ' gauge samples, ' + fmtNum(pr.transitionsMetric || 0) + ' transitions; ' + fmtNum(elevated) + ' serious/critical)', (pr.maxLevel ?? 0) >= 2 ? 'warn' : ''),
+      capTile(fmtNum(wg.compatOnlyCount || 0) + ' (' + fmtPct(wg.rescuableSharePct) + ')', 'WebGPU compat-only rescuable (' + fmtNum(wg.probes || 0) + ' probes / ' + fmtNum(wg.renderFatalEligible || 0) + ' eligible render.fatal)', (wg.compatOnlyCount || 0) > 0 ? 'warn' : ''),
+    ));
+}
+
 const views = {
   async summary({ since }) {
     const s = await api('/summary', { since });
@@ -573,6 +612,7 @@ const views = {
         ['totalMs', 'Total ms', 'num'],
         ['maxMs', 'Max ms', 'num'],
       ]),
+      renderCapabilitiesOverview(s.capabilities),
       el('h2', {}, 'Builds seen'),
       table(s.builds, [['build', 'Build'], ['sessions', 'Sessions', 'num'], ['last_seen', 'Last seen', 'time']]),
       el('p', { class: 'note' }, s.analyticsEngine
@@ -1104,6 +1144,165 @@ const views = {
       worldsBox,
       el('h2', {}, 'Recent Shared Activity Feed'),
       feedBox,
+    ];
+  },
+  async capabilities({ since, q, build, session }) {
+    const cleanQ = (q || '').trim();
+    const sessionFilter = session || (cleanQ.startsWith('session:') ? cleanQ.slice(8).trim() : undefined);
+    const buildFilter = build || (cleanQ && !cleanQ.startsWith('session:') ? cleanQ : undefined);
+    const c = await api('/capabilities', { since, build: buildFilter, session: sessionFilter, limit: 25 });
+    const sp = c.storagePersist || {};
+    const cpu = c.cpuPerformance || {};
+    const hc = cpu.hardwareConcurrency || {};
+    const pr = c.computePressure || {};
+    const wg = c.webgpuCompat || {};
+    return [
+      el('p', { class: 'note' },
+        'Counts source: ' + String(c.countsSource || 'd1') +
+        (c.analyticsFallback ? ' (Analytics Engine fallback to D1)' : '') +
+        ' · ' + fmtNum(c.sampledEventRows || 0) + ' of ' + fmtNum(c.totalEventRows || 0) + ' capability events' +
+        (c.truncated ? ' (truncated to latest 5,000 event rows)' : '') +
+        (buildFilter ? ' · build ' + buildFilter : '') +
+        (sessionFilter ? ' · session ' + sessionFilter : '') + '.'),
+      el('p', { class: 'note' },
+        'Inspect raw events: ',
+        capEventsLink('storage.persist'), ' · ',
+        capEventsLink('client.cpu_performance'), ' · ',
+        capEventsLink('web.pressure.*', 'web.pressure.*'), ' · ',
+        capEventsLink('web.gpu.compat'), ' · ',
+        capEventsLink('render.fatal')),
+      el('h2', { 'data-cap-section': 'storage-persist' }, '1. storage.persist() grant rates'),
+      el('div', { class: 'tiles' },
+        capTile(fmtPct(sp.grantRatePct), 'prompt grant rate (granted / prompted)', (sp.denied || 0) > 0 && (sp.grantRatePct ?? 100) < 50 ? 'warn' : ''),
+        capTile(fmtPct(sp.effectivePersistedPct), 'effective persisted (granted + already-granted)'),
+        capTile(fmtNum(sp.attempts || 0), 'persist() attempts'),
+        capTile(fmtNum(sp.granted || 0), 'granted'),
+        capTile(fmtNum(sp.denied || 0), 'denied', (sp.denied || 0) > 0 ? 'warn' : ''),
+        capTile(fmtNum(sp.alreadyGranted || 0), 'already granted'),
+        capTile(fmtNum((sp.unsupported || 0) + (sp.error || 0)), 'unsupported / error'),
+      ),
+      el('div', { class: 'split-grid' },
+        el('div', {},
+          el('h2', {}, 'Persistence by outcome & reason'),
+          table(sp.byOutcome || [], [['outcome', 'Outcome'], ['count', 'Count', 'num'], [(r) => fmtPct(r.sharePct), 'Share']]),
+          table(sp.byReason || [], [['reason', 'Reason'], ['count', 'Events', 'num']]),
+        ),
+        el('div', {},
+          el('h2', {}, 'Persistence by trigger'),
+          table(sp.byTrigger || [], [
+            ['trigger', 'Trigger'],
+            ['attempts', 'Attempts', 'num'],
+            ['granted', 'Granted', 'num'],
+            ['denied', 'Denied', 'num'],
+            ['alreadyGranted', 'Already', 'num'],
+            [(r) => fmtPct(r.grantRatePct), 'Grant rate'],
+          ]),
+        ),
+      ),
+      el('h2', { 'data-cap-section': 'cpu-performance' }, '2. navigator.cpuPerformance tiers'),
+      el('div', { class: 'tiles' },
+        capTile(fmtNum(cpu.samples || 0), 'samples'),
+        capTile(fmtPct(cpu.supportRatePct), 'API supported share'),
+        capTile(fmtNum(cpu.supportedCount || 0), 'supported'),
+        capTile(fmtNum(cpu.unsupportedCount || 0), 'unsupported'),
+        capTile(fmtCapNum(hc.avg), 'avg hardwareConcurrency (min ' + fmtCapNum(hc.min) + ' / max ' + fmtCapNum(hc.max) + ')'),
+      ),
+      el('div', { class: 'split-grid' },
+        el('div', {},
+          el('h2', {}, 'CPU performance tier breakdown'),
+          table(cpu.byTier || [], [
+            ['tier', 'Tier', 'num'],
+            ['label', 'Label'],
+            ['count', 'Samples', 'num'],
+            [(r) => fmtPct(r.sharePct), 'Share'],
+          ]),
+        ),
+        el('div', {},
+          el('h2', {}, 'hardwareConcurrency distribution'),
+          table(hc.distribution || [], [
+            ['cores', 'Logical cores', 'num'],
+            ['count', 'Samples', 'num'],
+          ]),
+        ),
+      ),
+      el('h2', { 'data-cap-section': 'compute-pressure' }, '3. Compute Pressure states'),
+      el('div', { class: 'tiles' },
+        capTile(fmtNum(pr.stateSamples || 0), '1Hz gauge samples (web.pressure.state)'),
+        capTile(fmtNum(pr.transitionsMetric || 0), 'state transitions'),
+        capTile(fmtCapNum(pr.avgLevel), 'average level (0–3)'),
+        capTile(fmtCapNum(pr.maxLevel), 'max level observed', (pr.maxLevel ?? 0) >= 2 ? 'warn' : ''),
+        capTile(fmtNum(pr.sessions || 0), 'sessions with pressure events'),
+      ),
+      el('div', { class: 'split-grid' },
+        el('div', {},
+          el('h2', {}, 'Pressure distribution by state'),
+          table(pr.byState || [], [
+            ['state', 'State'],
+            ['level', 'Level', 'num'],
+            ['gaugeSamples', 'Gauge samples', 'num'],
+            ['eventReadings', 'Event readings', 'num'],
+            [(r) => fmtPct(r.sharePct), 'Share'],
+          ], (r) => r.level >= 2 ? 'warn' : ''),
+        ),
+        el('div', {},
+          el('h2', {}, 'Pressure transitions & sources'),
+          table(pr.transitions || [], [
+            [(r) => String(r.from) + ' -> ' + String(r.to), 'Transition'],
+            ['count', 'Count', 'num'],
+          ]),
+          table(pr.bySource || [], [
+            ['source', 'Source'],
+            ['count', 'Events', 'num'],
+          ]),
+        ),
+      ),
+      el('h2', { 'data-cap-section': 'webgpu-compat' }, '4. WebGPU compatibility-mode probes'),
+      el('div', { class: 'tiles' },
+        capTile(fmtNum(wg.probes || 0), 'compat probes (web.gpu.compat)'),
+        capTile(fmtNum(wg.compatOnlyCount || 0), 'compat-only adapters (rescuable)', (wg.compatOnlyCount || 0) > 0 ? 'warn' : ''),
+        capTile(fmtPct(wg.rescuableSharePct), 'rescuable share of eligible render.fatal'),
+        capTile(fmtNum(wg.renderFatalEligible || 0), 'eligible render.fatal (no-adapter / device-create)'),
+        capTile(fmtNum(wg.coreSupportedCount || 0), 'core WebGPU worked'),
+        capTile(fmtNum(wg.noneFoundCount || 0), 'no compat adapter found'),
+      ),
+      el('div', { class: 'split-grid' },
+        el('div', {},
+          el('h2', {}, 'Failures & probes by category'),
+          table(wg.byCategory || [], [
+            ['category', 'Category'],
+            ['renderFatal', 'render.fatal', 'num'],
+            ['probes', 'Probes', 'num'],
+            ['compatOnly', 'Compat-only', 'num'],
+          ]),
+        ),
+        el('div', {},
+          el('h2', {}, 'Probed GPU vendors'),
+          table(wg.byVendor || [], [
+            ['vendor', 'Vendor'],
+            ['probes', 'Probes', 'num'],
+            ['compatOnly', 'Compat-only', 'num'],
+            ['coreSupported', 'Core ok', 'num'],
+          ]),
+        ),
+      ),
+      el('h2', {}, 'Probed compatibility adapters'),
+      table(wg.adapters || [], [
+        ['vendor', 'Vendor'],
+        ['architecture', 'Arch'],
+        ['device', 'Device'],
+        ['description', 'Description'],
+        ['probes', 'Probes', 'num'],
+        ['compatOnly', 'Compat-only', 'num'],
+        ['coreSupported', 'Core ok', 'num'],
+      ]),
+      el('h2', {}, 'Recent capability events'),
+      table(c.recentEvents || [], [
+        ['received_at', 'Received', 'time'],
+        ['name', 'Event'],
+        ['build', 'Build'],
+        ['session', 'Session', 'session'],
+        ['data', 'Data', 'long'],
+      ]),
     ];
   },
   async api() {

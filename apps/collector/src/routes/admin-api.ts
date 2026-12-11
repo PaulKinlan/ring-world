@@ -13,6 +13,7 @@ import {
   queryAnalyticsPerf,
 } from '../lib/analytics-sql.ts';
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
+import { queryChromeCapabilities } from '../lib/chrome-caps.ts';
 import { extractCrashReportTags, extractLoafDetails } from '../lib/crash-loaf.ts';
 
 export const API_PREFIX = '/admin/api';
@@ -755,7 +756,35 @@ async function sessionDetail(db: D1Database, q: Query, id: string, params: URLSe
 }
 
 /** Totals for the window and the noisiest errors: the dashboard's first screen. */
-async function summary(db: D1Database, q: Query, now: number, env: Env) {
+async function capabilities(
+  db: D1Database,
+  q: Query,
+  now: number,
+  env: Env,
+  includeRecent: boolean,
+  fetchFn: typeof fetch = fetch,
+) {
+  const since = Math.max(0, q.since ?? now - DEFAULT_SESSIONS_WINDOW_MS);
+  return queryChromeCapabilities(db, {
+    dbName: q.db,
+    env,
+    since,
+    build: q.build,
+    session: q.session,
+    includeRecent,
+    limit: q.limit,
+    fetchFn,
+  });
+}
+
+/** Totals for the window and the noisiest errors: the dashboard's first screen. */
+async function summary(
+  db: D1Database,
+  q: Query,
+  now: number,
+  env: Env,
+  fetchFn: typeof fetch = fetch,
+) {
   const since = Math.max(0, q.since ?? now - DEFAULT_SESSIONS_WINDOW_MS);
   const one = async (sql: string, ...p: Param[]) =>
     (
@@ -778,6 +807,7 @@ async function summary(db: D1Database, q: Query, now: number, env: Env) {
     crashTagRows,
     loafEventRows,
     loafHistRows,
+    capabilitiesReport,
   ] = await Promise.all([
     one('SELECT count(*) AS n FROM errors WHERE last_seen >= ?', since),
     one('SELECT coalesce(sum(count), 0) AS n FROM errors WHERE last_seen >= ?', since),
@@ -842,6 +872,7 @@ async function summary(db: D1Database, q: Query, now: number, env: Env) {
         ' GROUP BY name',
       [since],
     ),
+    capabilities(db, q, now, env, false, fetchFn),
   ]);
 
   const crashTags: Record<string, Record<string, number>> = {};
@@ -955,6 +986,7 @@ async function summary(db: D1Database, q: Query, now: number, env: Env) {
     },
     topErrors,
     builds,
+    capabilities: capabilitiesReport,
   };
 }
 
@@ -975,8 +1007,14 @@ export const API_INDEX = {
   common: COMMON,
   endpoints: {
     [`${API_PREFIX}/summary`]: {
-      about: 'totals, report types, top errors and builds (default since 24h)',
-      params: ['db', 'since'],
+      about:
+        'totals, report types, Chrome capabilities summary, top errors and builds (default since 24h)',
+      params: ['db', 'since', 'build', 'session'],
+    },
+    [`${API_PREFIX}/capabilities`]: {
+      about:
+        'Chrome Capabilities telemetry: storage.persist() grant rates, navigator.cpuPerformance tiers, Compute Pressure states, and WebGPU compatibility-mode probes (default since 24h)',
+      params: ['db', 'since', 'build', 'session', 'limit'],
     },
     [`${API_PREFIX}/errors`]: {
       about: 'errors grouped by fingerprint, by last_seen',
@@ -1056,7 +1094,9 @@ export async function handleAdminApi(
   if (!db) return json({ error: 'the preview database is readable only from production' }, 400);
   switch (path) {
     case '/summary':
-      return json(await summary(db, q, now, env));
+      return json(await summary(db, q, now, env, fetchFn));
+    case '/capabilities':
+      return json(await capabilities(db, q, now, env, true, fetchFn));
     case '/errors':
       return json(await errors(db, q));
     case '/reports':

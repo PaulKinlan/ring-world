@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AE_MAX_LIMIT,
   AnalyticsSqlError,
+  buildCapabilityCountsSql,
   buildCountsSql,
   buildFramesSql,
   buildNameClause,
@@ -10,6 +11,7 @@ import {
   DEFAULT_AE_DATASET,
   escapeSqlString,
   hasAnalyticsEngineConfig,
+  queryAnalyticsCapabilityCounts,
   queryAnalyticsCounts,
   queryAnalyticsFrames,
   queryAnalyticsPerf,
@@ -281,6 +283,40 @@ describe('analytics-sql HTTP execution and response mapping', () => {
         t: 1_700_000_005_000,
         value: 12,
       },
+    ]);
+
+    const capSql = buildCapabilityCountsSql({
+      since: 1_700_000_000_000,
+      build: "main'b1",
+      names: ['storage.persist.granted', 'web.pressure.state'],
+      limit: 50,
+    });
+    expect(capSql).toContain("blob1 = 'count'");
+    expect(capSql).toContain("blob4 = 'main\\'b1'");
+    expect(capSql).toContain("blob2 IN ('storage.persist.granted', 'web.pressure.state')");
+    expect(capSql).toContain('sum(_sample_interval) AS samples');
+    expect(capSql).toContain('GROUP BY name, bucketValue');
+
+    const capEmptySql = buildCapabilityCountsSql({
+      since: 1_700_000_000_000,
+      names: [],
+      limit: 10,
+    });
+    expect(capEmptySql).toContain('WHERE 1 = 0');
+
+    const capRows = await queryAnalyticsCapabilityCounts(
+      { accountId: 'acct', apiToken: 'tok' },
+      { since: 1_700_000_000_000, names: ['web.pressure.state'], limit: 10 },
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: [{ name: 'web.pressure.state', bucketValue: '2', samples: '5', total: '10' }],
+          }),
+          { status: 200 },
+        ),
+    );
+    expect(capRows).toEqual([
+      { name: 'web.pressure.state', bucketValue: 2, samples: 5, total: 10 },
     ]);
   });
 
