@@ -469,6 +469,38 @@ describe('SandDevilsPass (Node)', () => {
     expect(pass.stats.lastDrawCalls).toBe(1);
     expect(pass.stats.lastUploadedBytes).toBe(0);
     expect(writeBuffer).toHaveBeenCalledTimes(0);
+
+    // Non-arid biomes & orbital altitude (h = 4000 m) fast-skip with 0 writes/draws before probing.
+    for (const gen of ['glacial-icecap-v1', 'coral-atoll-v1', 'cloud-forest-v1']) {
+      expect(sandDevilsSkipReason({ ...ring, generator: gen }, 0.9, true)).toBe('no-basins');
+    }
+    expect(sandDevilsSkipReason(ring, 0.9, true, 4_000)).toBe('no-basins');
+    expect(packSandDevilsInto(ring, 2000, 0, () => 75, createSandDevilsScratch(), 4_000)).toBe(0);
+    // Mid-air 3D sphere culling (`d^2 > 1080^2`) omits distant ground vortices cleanly.
+    const camJustAbove = computeSandBasinCeilingM(ring) + 1120;
+    expect(sandDevilsSkipReason(ring, 0.9, true, camJustAbove)).toBe('none');
+    expect(
+      packSandDevilsInto(ring, 2000, 0, () => 40, createSandDevilsScratch(), camJustAbove),
+    ).toBe(0);
+
+    writeBuffer.mockClear();
+    pass.encode({
+      device: fallbackDevice,
+      frameUniforms,
+      view: { ...view, ts0: 0, h: 4_000 },
+      origin: { absS: 0, u: 0, h: 0 },
+      ring: { ...ring, generator: 'glacial-icecap-v1' },
+      timeS: 10,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      sharedColorPass: { encoder: mock.passEnc, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-basins');
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(0);
+
     pass.destroy();
   });
 });

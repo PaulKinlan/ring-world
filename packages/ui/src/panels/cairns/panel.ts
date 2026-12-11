@@ -8,6 +8,7 @@
 //   3. A compact inspector card for any selected cairn with Track as Waypoint, Copy
 //      Permalink, and Remove controls.
 import { emptyViewState, type ViewState } from '@arcward/core';
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText, uid } from '../../dom.ts';
 import { formatLength } from '../../format.ts';
 import type { Panel } from '../../types.ts';
@@ -374,14 +375,17 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-cairns,
   outline: 2px solid var(--aw-accent, #93e5ff);
   outline-offset: 2px;
 }
+${progressiveDialogCss('dialog.aw-cairn-dialog')}
 @media (prefers-reduced-motion: reduce) {
   .aw-ui button.aw-cairn-marker,
   .aw-cairn-marker,
   .aw-cairn-arrow,
+  dialog.aw-cairn-dialog,
   .aw-cairn-dialog,
   .aw-cairn-dialog::backdrop {
     transition: none;
     animation: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {
@@ -675,6 +679,16 @@ const panel: Panel = {
       trailKindBtn?.focus();
     };
 
+    let closingComposer = false;
+    const finishClosedComposer = (): void => {
+      dialogEl?.removeAttribute('aria-modal');
+      const target = returnFocusTo;
+      returnFocusTo = null;
+      if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
+        target.focus();
+      }
+    };
+
     const closeComposer = (): void => {
       if (!dialogEl) return;
       if (!dialogEl.open && !dialogEl.hasAttribute('open')) {
@@ -682,21 +696,21 @@ const panel: Panel = {
         returnFocusTo = null;
         return;
       }
-      if (dialogEl.open && typeof dialogEl.close === 'function') {
-        try {
-          dialogEl.close();
-        } catch {
+      closingComposer = true;
+      try {
+        if (dialogEl.open && typeof dialogEl.close === 'function') {
+          try {
+            dialogEl.close();
+          } catch {
+            dialogEl.removeAttribute('open');
+          }
+        } else {
           dialogEl.removeAttribute('open');
         }
-      } else {
-        dialogEl.removeAttribute('open');
+      } finally {
+        closingComposer = false;
       }
-      dialogEl.removeAttribute('aria-modal');
-      const target = returnFocusTo;
-      returnFocusTo = null;
-      if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
-        target.focus();
-      }
+      finishClosedComposer();
     };
 
     const stopLoop = (): void => {
@@ -1204,6 +1218,7 @@ const panel: Panel = {
         'dialog',
         {
           class: 'aw-cairn-dialog',
+          closedby: 'any',
           'aria-labelledby': dialogTitleId,
         },
         h(
@@ -1217,6 +1232,9 @@ const panel: Panel = {
       dialogEl.addEventListener('cancel', (e) => {
         e.preventDefault();
         if (!destroyed) closeComposer();
+      });
+      dialogEl.addEventListener?.('close', () => {
+        if (!closingComposer && !destroyed) finishClosedComposer();
       });
 
       frag.append(dialogEl);

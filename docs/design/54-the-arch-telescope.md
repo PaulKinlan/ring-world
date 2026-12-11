@@ -1,6 +1,6 @@
 # 54. The arch telescope (idea G4)
 
-Status: **proposed design, nothing built.** Idea G4 of
+Status: **proposed design; being built behind `?flags=arch-telescope`** (see "As built"). Idea G4 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -30,6 +30,15 @@ Raise the telescope, point at a spot on the arch and zoom. The thread of land ov
 - Generating a patch for wherever the player points costs worldgen time; patches are small, cached and generated only when the view settles.
 - A true narrow-angle render of the real far terrain would look better but needs the streaming system to load a second place at once. That is a later step if the eyepiece image is not convincing.
 - What the telescope shows must match what you find when you get there. A test compares the two.
+
+## As built: the patch (`worldgen-telescope-patch`, #4930)
+
+- `telescopePatch(ctx, centre, widthM, timeS)` in `packages/worldgen/src/telescope` returns 128 by 128 texels of height, cover class, water kind, cloud and albedo.
+- Patches snap to the terrain tile grid: the step is a power of two and the asked square sits inside the patch, 32 to 64 texels wide. A small change of aim gives the same patch.
+- With texels up to 64 m the patch is cut from terrain tiles, so it is the ground you arrive on, rivers and lakes included. Wider patches sample the uncarved terrain function and mark sea only.
+- Cover has no plant layer yet (plants live in the sim worker's ecology grid): grass country is split into dryland, grass and woodland by climate wetness.
+- Only cloud depends on time, and it takes the ring's own time, never a previewed clock.
+- Numbers and limits: `docs/log/2026-12-11-worldgen-telescope-patch.md`.
 
 ## Choices
 
