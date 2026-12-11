@@ -157,8 +157,10 @@ the model works with names.** Three layers, cheapest first:
 2. **Structured perception (on request).** The existing radar and text mini-map, plus a
    **place memory** per sidekick: places you named, places it has worked, and atlas entries.
    About 300 to 600 tokens, deterministic, works with every brain.
-3. **A picture (rarely).** A small `capture_view` image passed to a multimodal brain, only
-   when you ask about how something looks. Costly on the GPU, so never polled.
+3. **A picture (every plan, decided SK1 b).** A small capture of the scene (render worker,
+   256 to 512 px, WebP, size steps down with the quality tier) goes with every plan to a
+   multimodal brain, so it knows what things look like and what is in view. The sim still
+   does the geometry. Brains without image input skip it.
 
 Example, "flatten this area": push to talk, on-device speech gives the text, the resolver
 binds `@target` from the reticle, the brain (with `find_tools` result `terrain.flatten`)
@@ -245,9 +247,11 @@ actions.
    text ever reaches a brain.** Shared-world content is closed vocabulary already (MP2); the
    context card carries only typed, enumerated fields (`cairn: trail/beacon`, a phrase id),
    never raw strings from others, and the card builder rejects any field not on its
-   allow-list. Pictures (SK1 c) can carry text painted into the world, so pictures are never
-   taken on `/w/` shared worlds unless you ask in that moment, and the tool set is cut to
-   read-only for that plan.
+   allow-list. Pictures (sent with every plan, SK1) can carry shapes or letters other players
+   built into the world, so on `/w/` shared worlds the capture hides other players' authored
+   content (builds, markings, cairns, avatars) unless you ask about them in that moment, and
+   a picture can never widen the tools allowed for a plan: those are fixed from your own
+   command before the picture is read.
 2. **Commands from someone who is not the owner.** Rule: a sidekick takes commands only from
    its owner's own session (signed owner id on every `sidekickTask`); the sim and the region
    server reject tasks for a sidekick whose owner did not send them. No voice or text
@@ -281,9 +285,9 @@ happens), added to the regular security audit.
 Codes `SK1` to `SK7`. Recommendations are marked; anything Paul does not pick defaults to
 the recommendation.
 
-- **SK1. How the sidekick understands the world:** (a) **bound references plus structured
-  perception, pictures only on request** *(recommended: cheap, deterministic, works with
-  every brain)*; (b) also send a picture with every plan; (c) picture first.
+- **SK1. How the sidekick understands the world: DECIDED (b), 2026-12-11 by Paul:** bound
+  references and structured perception, plus a picture with every plan. Decision
+  `2026-12-11-sidekick-sees-a-picture`. (Was recommended: pictures only on request.)
 - **SK2. First brain to build:** (a) **on-device Prompt API plus the no-model command
   grammar** *(recommended)*; (b) on-device only; (c) Workers AI first.
 - **SK3. Sidekick world edits:** (a) **act at once, everything undoable ("undo that")**
@@ -314,11 +318,14 @@ parallel. Rough order:
    undo by author.
 6. `sim-ref-resolver`: bound references and place memory.
 7. `render-sidekick`: the sidekick's body and its working effects (after SK4).
+7b. `render-sidekick-capture`: small per-plan scene capture, with other players' authored
+    content hidden on shared worlds (SK1, section 9).
 8. `web-sidekick-brain-ondevice`: Prompt API brain, native tools plus JSON fallback,
    replaces the Flight Copilot path.
 9. `web-sidekick-commands`: no-model grammar, recall hotkey and whistle button.
 10. `web-sidekick-voice`: push to talk, on-device speech, captions.
 11. `web-sidekick-hud`: sidekick panel (state, current task, undo), consistent with the
     playtest layout work.
-12. `perf-sidekick-gpu-contention`: measure frame time during on-device inference.
+12. `perf-sidekick-gpu-contention`: measure frame time during on-device inference, including
+    the per-plan frame capture and image prompt (SK1).
 13. Later: `collector-workers-ai-brain`, `tools-acp-bridge`, `do-sidekick-offline`.
