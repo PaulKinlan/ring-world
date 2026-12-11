@@ -18,9 +18,9 @@ implementation.
   `worker.ts`, `frame/view.ts`, `frame/pacing.ts`, `frame/hifi-targets.ts`,
   `device/device.ts`; `packages/core/src/frame-uniforms.ts`, `render-pass.ts`, `budgets.ts`;
   `packages/input`; design sections 14, 21, 26, 30.
-- Wrote `docs/design/40-webxr-feasibility.md` (verdict, platform table, code findings,
+- Wrote `docs/design/41-webxr-feasibility.md` (verdict, platform table, code findings,
   risks, phased plan, sources) and the question `docs/questions/2026-12-11-webxr-next-step.md`.
-- `docs/design/26-input-and-devices.md`: the VR row now points at section 40.
+- `docs/design/26-input-and-devices.md`: the VR row now points at section 41.
 
 ## Findings in one paragraph
 

@@ -23,7 +23,7 @@ Two kinds of action:
 | Keyboard and mouse | First | Pointer lock for look, requested with `unadjustedMovement` for raw mouse input where supported. Keys bound by physical position (`KeyboardEvent.code`), so WASD works on any layout; labels shown in the player's layout via the Keyboard Map API in Chrome |
 | Gamepad | First, alongside | Standard mapping; dead zones and response curves in settings; glyphs for the detected pad. Covers handheld PCs too |
 | Touch | Later, with mobile | The action layer allows it; no touch UI is built now (I1) |
-| VR / WebXR | Not planned; feasibility studied in 40 | 00, 40 |
+| VR / WebXR | Not planned; feasibility studied in 41 | 00, 41 |
 
 ## Threads
 

@@ -1,12 +1,12 @@
 # What should happen next on WebXR (VR headsets)?
 
 - Status: open
-- Asked: 2026-12-11 by Claude Code (Fable 5.2), for section `docs/design/40-webxr-feasibility.md`
+- Asked: 2026-12-11 by Claude Code (Fable 5.2), for section `docs/design/41-webxr-feasibility.md`
 - Blocks: nothing yet
 
 ## Context
 Someone asked Paul whether Arcward works in WebXR. It does not. The study in
-`docs/design/40-webxr-feasibility.md` finds it feasible later as a separate render mode,
+`docs/design/41-webxr-feasibility.md` finds it feasible later as a separate render mode,
 but WebGPU inside WebXR is on by default only in Safari on Vision Pro, is flagged in
 Chrome, cannot run in our render worker, and needs about five times today's frame
 performance. No agent can test a headset session.

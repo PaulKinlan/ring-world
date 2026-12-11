@@ -1,4 +1,4 @@
-# 40. WebXR: is it feasible, and what would it take?
+# 41. WebXR: is it feasible, and what would it take?
 
 Status: **feasibility study, nothing is planned or built.** Asked by Paul on 2026-12-11
 after someone asked him whether Arcward works in WebXR. The choice of what to do next is
