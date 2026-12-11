@@ -21,4 +21,4 @@ Added RFC 9842 / Chrome 130+ `Use-As-Dictionary` headers for immutable hashed `/
 
 - `pnpm --filter @arcward/collector exec vitest run --repeats 10 src/headers.test.ts`: **`14/14` × 10 PASS (`55 ms`)**.
 - Real Vite dist validation: **`618/618` (`100%`)** of `apps/web/dist/assets/*.js` matched cleanly with zero rejections.
-- Full `pnpm check`: recording exact result below after committing cleanly.
+- **Full `pnpm check` (zero Chromium/GPU required):** **`pnpm check passed on d8c8ccad2 in 19 s`** (`19/19` repo checks PASS in `7.1 s`; `@arcward/collector` `lint` `107` files, `typecheck`, `test:node` **`37/37` files / `296/296` tests** incl. live `workerd` + D1 E2E `worker.test.ts` `29/29`, `build` dry-run passed in `2.2 s`).
