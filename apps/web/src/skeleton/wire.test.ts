@@ -7,6 +7,7 @@ import atmoHifiFlag from '../flags/atmo-hifi.ts';
 import renderHifiFlag from '../flags/render-hifi.ts';
 import {
   isFlagDisabled,
+  LIVING_RING_DEFAULT_FLAGS,
   M15_HIFI_VISUAL_FLAGS,
   resolveSkeletonDefaultFlags,
   SKELETON_DEFAULT_FLAGS,
@@ -135,5 +136,32 @@ describe('default M1.5 visual stack & render-hifi umbrella', () => {
     expect(
       resolveSkeletonDefaultFlags(null as unknown as ReadonlySet<string>).length,
     ).toBeGreaterThan(0);
+  });
+});
+
+describe('living ring defaults (M3, decision 2026-12-11-flags-on-as-much-as-possible)', () => {
+  it('are on with a bare link and reach the workers through SKELETON_DEFAULT_FLAGS', () => {
+    const on = resolveSkeletonDefaultFlags(new Set());
+    for (const f of LIVING_RING_DEFAULT_FLAGS) {
+      expect(SKELETON_DEFAULT_FLAGS).toContain(f);
+      expect(on).toContain(f);
+    }
+  });
+
+  it('are all left out on a low-quality start, while the M1.5 stack stays', () => {
+    const on = resolveSkeletonDefaultFlags(new Set(), { lowStart: true });
+    for (const f of LIVING_RING_DEFAULT_FLAGS) expect(on).not.toContain(f);
+    expect(on).toContain('render-hifi');
+    expect(on).toContain('render-terrain');
+  });
+
+  it('go off one at a time, all at once with no-living-ring, and with the M1.5 stack', () => {
+    const one = resolveSkeletonDefaultFlags(new Set(['no-fauna']));
+    expect(one).not.toContain('fauna');
+    expect(one).toContain('weather');
+    for (const umbrella of ['no-living-ring', '-living-ring', 'no-render-hifi']) {
+      const on = resolveSkeletonDefaultFlags(new Set([umbrella]));
+      for (const f of LIVING_RING_DEFAULT_FLAGS) expect(on).not.toContain(f);
+    }
   });
 });

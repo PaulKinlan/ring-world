@@ -7,7 +7,7 @@ import { allFlags } from '../skeleton/flags.ts';
 import {
   isFlagDisabled,
   resolveBareRootWorkerFlags,
-  resolveSkeletonDefaultFlags,
+  resolveBrowserDefaultFlags,
 } from '../skeleton/wire.ts';
 import { effectiveFlags, type FlagDefaults, isOptOutToken, linkTokensFor } from './effective.ts';
 import {
@@ -368,7 +368,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
         const defaultFiles = loaded.filter((f) => f.defaultEnabled === true);
         defaults = {
           resolve(requested) {
-            const out = new Set(resolveSkeletonDefaultFlags(requested));
+            const out = new Set(resolveBrowserDefaultFlags(requested, win?.location?.search ?? ''));
             for (const f of defaultFiles) {
               if (!isFlagDisabled(requested, f.name)) out.add(f.name);
             }

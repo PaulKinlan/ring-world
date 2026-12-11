@@ -3,6 +3,7 @@
 // thunder audio, and a dedicated MessagePort live sample bridge to `WeatherPass.setWeatherSample`
 // behind a lazy dynamic import so default page startup pays zero bundle bytes and zero CPU cost.
 import { defaultWorkers } from '../app.ts';
+import { isExplicitFlag } from '../skeleton/explicit-flag.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import type { WeatherHudController } from '../weather/boot.ts';
 
@@ -96,7 +97,12 @@ const flag: FeatureFlag = {
           closePortQuietly(renderPort);
           return;
         }
-        controller = attachWeatherHud(app, { renderPort });
+        controller = attachWeatherHud(app, {
+          renderPort,
+          // On by default since 2026-12-11: the panel stays closed until its hotkey
+          // unless the link names the flag.
+          initialVisible: isExplicitFlag(app, flag.name),
+        });
       },
       () => {
         closePortQuietly(renderPort);

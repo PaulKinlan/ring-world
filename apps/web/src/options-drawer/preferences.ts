@@ -196,7 +196,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'GPU rain, snow and dust sheets, wet-surface sheen & synoptic barometer readout.',
         category: 'world-visuals',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'reload',
       },
       {

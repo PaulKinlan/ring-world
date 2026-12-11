@@ -23,12 +23,19 @@ describe('?flags=weather-precip (#1298, #1827)', () => {
     expect(matches).toHaveLength(1);
     expect(matches[0]?.task).toBe('render-weather');
 
-    // Bare `/` defaults must never enable weather-precip.
-    expect(SKELETON_DEFAULT_FLAGS).not.toContain(WEATHER_PRECIP_FLAG);
+    // On by default since 2026-12-11 (decision 2026-12-11-flags-on-as-much-as-possible),
+    // except where the page starts on low quality; `no-weather-precip` switches it off.
+    expect(SKELETON_DEFAULT_FLAGS).toContain(WEATHER_PRECIP_FLAG);
     const resolvedDefaults = resolveSkeletonDefaultFlags(new Set());
-    expect(resolvedDefaults).not.toContain(WEATHER_PRECIP_FLAG);
+    expect(resolvedDefaults).toContain(WEATHER_PRECIP_FLAG);
     expect(flagsOn(resolvedDefaults, registered).some((f) => f.name === WEATHER_PRECIP_FLAG)).toBe(
-      false,
+      true,
+    );
+    expect(resolveSkeletonDefaultFlags(new Set(), { lowStart: true })).not.toContain(
+      WEATHER_PRECIP_FLAG,
+    );
+    expect(resolveSkeletonDefaultFlags(new Set(['no-weather-precip']))).not.toContain(
+      WEATHER_PRECIP_FLAG,
     );
 
     const entry = discoverPasses().find((p) => p.id === 'weather');

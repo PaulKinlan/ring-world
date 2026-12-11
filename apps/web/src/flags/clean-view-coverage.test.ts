@@ -37,6 +37,12 @@ const NON_HUD_DOM_ALLOWLIST = new Set([
   'share/actions.ts',
 ]);
 
+/**
+ * Modules that build the DOM while their stylesheet (with the Clean View rules) lives in a
+ * sibling module. The sibling is checked instead, so the rules cannot go missing there.
+ */
+const CLEAN_VIEW_CSS_IN_SIBLING = new Map([['weather/boot.ts', 'weather/profiles.ts']]);
+
 /** Modules wired into `@arcward/ui`'s `.aw-ui` root container rather than standalone custom CSS. */
 const ARCWARD_UI_MOUNT_MODULES = new Set([
   'flags/ui-onboarding-and-privacy.ts',
@@ -202,7 +208,15 @@ describe('clean view (aw-clean) coverage guard across all default-on flags (#473
 
         // Require Clean View suppression in every persistent DOM / position:fixed UI module itself
         // so a second overlay in an already-covered flag cannot slip through without aw-clean CSS.
-        const missing = missingCleanViewRequirements(src);
+        const cssRel = CLEAN_VIEW_CSS_IN_SIBLING.get(rel);
+        if (cssRel !== undefined) {
+          expect(src, `${rel} must still import its stylesheet module`).toContain(
+            cssRel.split('/').at(-1) ?? cssRel,
+          );
+        }
+        const missing = missingCleanViewRequirements(
+          cssRel !== undefined ? (sources.get(cssRel) ?? '') : src,
+        );
         if (missing.length > 0) {
           gaps.push(`${flag.name} (${rel}): missing [${missing.join(', ')}]`);
         }

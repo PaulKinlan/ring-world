@@ -17,6 +17,7 @@ import {
 } from './bare-launchers.ts';
 import { attachSkeletonCrashReportTags } from './crash-report.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
+import { startsOnLowQuality } from './low-start.ts';
 
 export { BARE_ROOT_LAZY_WORKER_FLAGS };
 
@@ -49,6 +50,34 @@ export const M15_HIFI_VISUAL_FLAGS: readonly string[] = [
 const M15_HIFI_VISUAL_SET = new Set<string>(M15_HIFI_VISUAL_FLAGS);
 
 /**
+ * M3 "The Living Ring", on by default since 2026-12-11 (decision
+ * `2026-12-11-flags-on-as-much-as-possible`, issue #4853): wildlife, the seasonal ecology
+ * field, weather with rain and snow, plants on the arch, caves and their lighting, and the
+ * terminator's dawn and dusk weather. Each has a page file and a render pass, so the names
+ * must reach the workers; that is why they are listed here and not `defaultEnabled`.
+ *
+ * Not on where the page starts on low quality (phones, `?q=low`, a remembered lighter
+ * choice: `low-start.ts`), because their frame cost has only been measured piecemeal on a
+ * real GPU. `?flags=<name>` switches any of them on anywhere; `?flags=no-<name>` off, and
+ * `?flags=no-living-ring` switches the whole set off at once.
+ */
+export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = [
+  'fauna',
+  'ecology',
+  'weather',
+  'weather-precip',
+  'overview-plants',
+  'underground-caves',
+  'caves-lighting',
+  'terminator-weather',
+];
+
+/** The umbrella opt-out for `LIVING_RING_DEFAULT_FLAGS`: `?flags=no-living-ring`. */
+export const LIVING_RING_UMBRELLA = 'living-ring';
+
+const LIVING_RING_SET = new Set<string>(LIVING_RING_DEFAULT_FLAGS);
+
+/**
  * Flags every worker gets by default; `?flags=no-<flag>` or `?flags=-<flag>` turns one off,
  * and none of them is written into the link. `render-sky` and `render-atmosphere` stay in
  * the list as automatic M1 fallbacks whenever `atmo-hifi` or `render-hifi` is turned off
@@ -73,6 +102,8 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   // pointer with a short side under 500 px. Mouse and keyboard laptops are unchanged.
   'input-touch-and-drag-look',
   'ui-mobile-layout',
+  // M3 (see LIVING_RING_DEFAULT_FLAGS): left out again on a low-quality start.
+  ...LIVING_RING_DEFAULT_FLAGS,
 ];
 
 /** True when `requested` explicitly opts out of `flag` via `no-<flag>` or `-<flag>`. */
@@ -91,7 +122,18 @@ export function isFlagDisabled(requested: ReadonlySet<string>, flag: string): bo
  *   umbrella preset.
  * - Individual default flags can be disabled via `no-<flag>` or `-<flag>`.
  */
-export function resolveSkeletonDefaultFlags(requested: ReadonlySet<string>): string[] {
+export interface ResolveDefaultsOptions {
+  /**
+   * True when the page starts on low quality (`startsOnLowQuality`): the defaults that are
+   * kept off low-end devices (`LIVING_RING_DEFAULT_FLAGS`) are then left out.
+   */
+  readonly lowStart?: boolean;
+}
+
+export function resolveSkeletonDefaultFlags(
+  requested: ReadonlySet<string>,
+  options: ResolveDefaultsOptions = {},
+): string[] {
   const safeReq: ReadonlySet<string> =
     requested && typeof requested.has === 'function' ? requested : new Set<string>();
   const hifiRequested = safeReq.has('render-hifi');
@@ -104,8 +146,13 @@ export function resolveSkeletonDefaultFlags(requested: ReadonlySet<string>): str
       out.push(f);
     }
   };
+  // The living ring draws on top of the M1.5 stack, so it goes when that stack goes; it is
+  // also left off a low-quality start and by its own umbrella opt-out.
+  const livingOff =
+    options?.lowStart === true || hifiDisabled || isFlagDisabled(safeReq, LIVING_RING_UMBRELLA);
   for (const f of SKELETON_DEFAULT_FLAGS) {
     if (hifiDisabled && M15_HIFI_VISUAL_SET.has(f)) continue;
+    if (livingOff && LIVING_RING_SET.has(f)) continue;
     if (isFlagDisabled(safeReq, f)) continue;
     add(f);
   }
@@ -116,6 +163,22 @@ export function resolveSkeletonDefaultFlags(requested: ReadonlySet<string>): str
     }
   }
   return out;
+}
+
+/** `resolveSkeletonDefaultFlags` for this browser and link: asks `startsOnLowQuality` itself. */
+export function resolveBrowserDefaultFlags(
+  requested: ReadonlySet<string>,
+  search: string,
+): string[] {
+  const safeReq: ReadonlySet<string> =
+    requested && typeof requested.has === 'function' ? requested : new Set<string>();
+  let lowStart = false;
+  try {
+    lowStart = startsOnLowQuality(search, safeReq);
+  } catch {
+    lowStart = false;
+  }
+  return resolveSkeletonDefaultFlags(safeReq, { lowStart });
 }
 
 /**
@@ -163,8 +226,9 @@ export function startSkeleton(
   flags: readonly FeatureFlag[] = allFlags(),
 ): Skeleton {
   const loc = opts.location ?? globalThis.location;
-  const requested = parseFlags(typeof loc?.search === 'string' ? loc.search : '');
-  const defaults = resolveSkeletonDefaultFlags(requested);
+  const search = typeof loc?.search === 'string' ? loc.search : '';
+  const requested = parseFlags(search);
+  const defaults = resolveBrowserDefaultFlags(requested, search);
   const lazyWorkerFlags = resolveBareRootWorkerFlags(requested, opts.hud);
   const on = flagsOn([...requested, ...defaults], flags);
   const combinedWorkerFlags: string[] = [];
