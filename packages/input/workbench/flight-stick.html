@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@arcward/input workbench: flight stick</title>
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; padding: 12px; font: 14px/1.4 system-ui, -apple-system, sans-serif;
+        background: #0b101b; color: #e2e8f0;
+      }
+      h1 { margin: 0 0 4px; font-size: 16px; }
+      h2 { margin: 0 0 6px; font-size: 14px; }
+      p { margin: 0 0 8px; color: #94a3b8; max-width: 72ch; }
+      #status { color: #fde68a; margin: 6px 0 10px; }
+      .device {
+        margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; max-width: 900px;
+        border: 1px solid rgba(148,163,184,0.3); background: #111827;
+      }
+      .device[data-stick="false"] { opacity: 0.6; }
+      .meta { color: #94a3b8; margin: 0 0 8px; font-size: 13px; }
+      .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; }
+      @media (max-width: 640px) { .cols { grid-template-columns: 1fr; } }
+      .row { display: grid; grid-template-columns: 7.5em 1fr 4.2em; gap: 8px; align-items: center; }
+      .row span:first-child { color: #cbd5e1; }
+      .row span:last-child {
+        text-align: right; font: 12px ui-monospace, monospace; font-variant-numeric: tabular-nums;
+      }
+      .bar { position: relative; height: 12px; border-radius: 6px; background: #020617; overflow: hidden; }
+      .bar i { position: absolute; top: 0; bottom: 0; background: #38bdf8; }
+      .bar.action i { background: #fbbf24; }
+      .bar.centred::after {
+        content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: #475569;
+      }
+      .buttons { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+      .buttons b {
+        min-width: 22px; padding: 1px 4px; border-radius: 4px; text-align: center;
+        font: 11px ui-monospace, monospace; background: #020617; color: #64748b;
+      }
+      .buttons b.down { background: #fbbf24; color: #0b101b; }
+      .flags { margin-top: 6px; color: #cbd5e1; font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <h1>Flight stick: live axes and what the game makes of them</h1>
+    <p>
+      Task <code>input-flight-stick</code> (design 47). Plug in a flight stick or throttle and
+      press any button on it (browsers hide game devices until then). Each device shows its
+      raw axes as the browser reports them (blue) and the flight actions its profile gives
+      (amber). Standard gamepads are listed too, greyed: the game's pad code handles those.
+    </p>
+    <div id="status" role="status">Waiting for a device. Press a button on it.</div>
+    <div id="devices"></div>
+    <script type="module" src="./flight-stick.ts"></script>
+  </body>
+</html>

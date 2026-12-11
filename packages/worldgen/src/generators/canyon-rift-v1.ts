@@ -31,6 +31,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalCanyonRiftTileWasm } from './canyon-rift-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const INV_TILE_BASE = 1 / TILE_BASE_M;
@@ -259,12 +260,26 @@ function canyonGenerateTile(ctx: RingContext, key: TileKey): TileData {
   }
   const step = 1 << level;
   const octaves = octavesForLevel(level);
+  const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
   const tilesAround0 = ctx.tilesAround0;
   const wrappedTs = tilesAround0 % step === 0 ? floorMod(ts, tilesAround0 / step) : ts;
+  const scaleM = plateauScaleM(ctx);
+
+  const wasmTile = evalCanyonRiftTileWasm(ctx, step, wrappedTs, tu, safeOct, scaleM);
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
   const c = ctx.spec.circumferenceM;
-  const scaleM = plateauScaleM(ctx);
   const bundle = makeCanyonOctaves(ctx, octaves);
 
   for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {

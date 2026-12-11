@@ -1,8 +1,8 @@
 # Signal fires burn on the real clock, and one feeding adds twelve hours
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
-- Decided by: proposed by Claude Code (Fable 5.2) while building `sim-signal-fires` (#4924); Paul to accept
+- Decided by: Paul, 2026-12-11 19:35 UTC, on a card in the thread "Build signal fires on the arch" (option "Accept as built"); proposed by Claude Code (Fable 5.2) while building `sim-signal-fires` (#4924)
 
 ## Context
 

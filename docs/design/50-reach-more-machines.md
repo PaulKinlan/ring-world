@@ -1,6 +1,9 @@
 # 50. Reach more machines (idea W10)
 
-Status: **proposed design, nothing built.** Idea W10 of
+Status: **both tasks done, no compatibility level built.** The check is on by default
+(flag `compat-request`, #4918, decision `2026-12-11-compat-request-on-by-default`) and the audit report is
+`docs/perf/2026-12-compat-audit.md` (#4919): 81 of 88 default-on passes fail today, for
+three reasons, and the fixes are about two small and two medium tasks. Originally a proposed design. Idea W10 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -16,6 +19,7 @@ People whose machine cannot run full WebGPU today, as the first playtester's Lin
 - It is still raw WebGPU, so it fits the hard requirement. But our renderer was written against full WebGPU and will break some of the restrictions.
 - Step one costs little and is useful whatever happens next: when the normal adapter request fails, try the compatibility request and record whether it would have worked. That tells us how many real visitors this would rescue.
 - Step two is an audit: run the renderer with compatibility limits switched on (a full-WebGPU machine can do this, so agents can run it) and list every validation error by pass. The output is a report with a size estimate, and a recommendation: build a "compatibility" level below Low, or not.
+- The audit's answer (2026-12-11, `docs/perf/2026-12-compat-audit.md`): worth building if a week of `web.gpu.compat` data shows visitors it would rescue; today compatibility mode means older Android phones, not the Linux laptop of the first playtester.
 - Building that level is not planned here. Its tasks are written after the audit, if Paul says go.
 
 ## What it builds on (checked on `main` at `4ae639e`)
@@ -36,7 +40,7 @@ Each has a default that stands unless Paul says otherwise.
 
 | Id | Choice | Default |
 | --- | --- | --- |
-| RM1 | Build a compatibility level | Decide after the audit and a week of data on how many visitors it would rescue |
+| RM1 | Build a compatibility level | Decide after the audit (done) and a week of data on how many visitors it would rescue (collecting since 2026-12-11; look again on or after 2026-12-18) |
 
 ## Flag and tasks
 

@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { GPU_HELP_ID } from '../gpu-help/panel.ts';
 import type { CompatProbeResult } from './probe.ts';
 import {
   COMPAT_EVENT,
   COMPAT_NOTE_ATTR,
   COMPAT_NOTE_TEXT,
   COMPAT_ONLY_METRIC,
+  COMPAT_PANEL_ID,
   type CompatDoc,
   watchCompat,
 } from './watch.ts';
@@ -108,6 +110,10 @@ function harness(
 }
 
 describe('watchCompat', () => {
+  it('looks for the help panel under the id the panel uses', () => {
+    expect(COMPAT_PANEL_ID).toBe(GPU_HELP_ID);
+  });
+
   it('a working renderer never triggers the probe', async () => {
     const h = harness(COMPAT_ONLY);
     await h.settle();

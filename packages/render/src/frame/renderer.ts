@@ -19,6 +19,7 @@ import {
   FRAME_UNIFORMS_BYTES,
   frameMetric,
   type InputState,
+  type OutputRange,
   PASS_ORDER,
   QUALITY_LEVEL_OF,
   QUALITY_PRESET_SETTINGS,
@@ -29,6 +30,7 @@ import {
   readInput,
   readView,
   renderPhaseMetric,
+  resolveOutputRange,
   resolveQualityPreset,
   type ShaderDebugMode,
   type ShaderDebugProbe,
@@ -112,6 +114,12 @@ export interface RendererOptions {
   lazyPasses?: readonly LazyPassEntry[];
   /** Let the canvas texture be copied (screenshots in tests and benches). Default false. */
   readable?: boolean;
+  /**
+   * What the canvas should show (docs/design/42-hdr-sky.md). Default `standard`: today's
+   * canvas. `extended` is applied before the first frame that has the post pass, and only
+   * if the browser keeps it. Ignored without a canvas.
+   */
+  outputRange?: OutputRange;
   /** For tests: a GPU object other than navigator.gpu. */
   gpu?: GPU;
   view?: SnapshotSource | null;
@@ -263,6 +271,8 @@ export class Renderer {
   #width: number;
   #height: number;
   #format: GPUTextureFormat = 'bgra8unorm';
+  /** The range asked for; the canvas follows it at the next frame boundary. */
+  #wantedRange: OutputRange = 'standard';
   #capturing = false;
   #uniformBuffer: GPUBuffer | null = null;
   #toneMap: ToneMap | null = null;
@@ -289,6 +299,7 @@ export class Renderer {
     this.#opts = opts;
     this.#quality = opts.quality;
     this.#preset = resolveQualityPreset(opts.quality, opts.preset);
+    this.#wantedRange = resolveOutputRange(opts.outputRange);
     // With a canvas, its own size until the first resize; without, `size`.
     const rawW = opts.size?.width ?? 640;
     const rawH = opts.size?.height ?? 360;
@@ -364,9 +375,9 @@ export class Renderer {
     return this.#firstFrameMs;
   }
 
-  /** The canvas format the final output pass writes. */
+  /** The format the final output pass writes now (it follows the canvas range). */
   get format(): GPUTextureFormat {
-    return this.#format;
+    return this.#out?.format ?? this.#format;
   }
 
   get ring(): RingSpec | null {
@@ -418,6 +429,25 @@ export class Renderer {
   /** Active 4-tier quality preset (`low | medium | high | ultra`). */
   get qualityPreset(): QualityPreset {
     return this.#preset;
+  }
+
+  /**
+   * Asks for a standard or extended canvas (42-hdr-sky). Takes effect at the start of the
+   * next frame, never inside one. Only the final pipeline follows the new format: the post
+   * pass keeps one tone map pipeline per output format.
+   */
+  setOutputRange(range: OutputRange): void {
+    this.#wantedRange = resolveOutputRange(range);
+  }
+
+  /** The range last asked for. */
+  get requestedOutputRange(): OutputRange {
+    return this.#wantedRange;
+  }
+
+  /** What the output shows now: `extended` only on a canvas whose browser kept it. */
+  get outputRange(): OutputRange {
+    return this.#out?.effectiveRange ?? 'standard';
   }
 
   setQuality(q: Quality, preset?: QualityPreset): void {
@@ -527,7 +557,9 @@ export class Renderer {
       device.limits.maxTextureDimension2D,
     );
     const resized = target.width !== baseW || target.height !== baseH;
-    const tempOut = new TextureOutput(device, target.width, target.height, this.#format);
+    // Captures are always the standard picture (42, choice H3), whatever the canvas is.
+    const captureFormat = prevOut instanceof CanvasOutput ? prevOut.standardFormat : prevOut.format;
+    const tempOut = new TextureOutput(device, target.width, target.height, captureFormat);
     let width = 0;
     let height = 0;
     let bytesPerRow = 0;
@@ -571,7 +603,7 @@ export class Renderer {
         width,
         height,
         bytesPerRow,
-        this.#format.startsWith('bgra'),
+        captureFormat.startsWith('bgra'),
       );
       return { width, height, rgba };
     } finally {
@@ -607,6 +639,13 @@ export class Renderer {
     const toneMap = this.#toneMap;
     const timer = this.#timer;
     if (!gpu || !out || !uniforms || !toneMap || !timer || this.#encoding) return;
+    // Frame boundary: the one place the canvas may change range. The M1 fallback tone map
+    // only knows the standard encoding, so extended waits for (and needs) the post pass.
+    if (out instanceof CanvasOutput) {
+      const range =
+        this.#wantedRange === 'extended' && this.#postPassIndex >= 0 ? 'extended' : 'standard';
+      if (out.requestedRange !== range) out.setOutputRange(range);
+    }
     const device = gpu.device;
     const h = this.#hist;
     obs.frame();
@@ -775,7 +814,8 @@ export class Renderer {
     ctx.dtS = rafDeltaMs / 1000;
     ctx.outputView = undefined;
     ctx.outputTexture = undefined;
-    ctx.outputFormat = this.#format;
+    // The output's own format: a capture's texture, or the canvas in its current range.
+    ctx.outputFormat = out.format;
     ctx.postToneMapHooks = undefined;
     ctx.postToneMapHooksRan = false;
     ctx.artDials = this.uniforms.artDials;
@@ -935,7 +975,12 @@ export class Renderer {
           ctx.resolvedHistory && ctx.targets?.historyWrite
             ? ctx.targets.historyWrite
             : ctx.colorView;
-        toneMap.encode(passEncoder, toneSrc, canvasView);
+        // The fallback pipeline is built for the standard format. If the post pass was
+        // dropped in the middle of a frame on an extended canvas, skip this one frame; the
+        // next frame boundary puts the canvas back to standard.
+        if (out.format === this.#format) {
+          toneMap.encode(passEncoder, toneSrc, canvasView);
+        }
         for (let i = 0; i < this.#hooks.length; i++)
           (this.#hooks[i] as PostToneMapHook)(passEncoder, canvasView, canvasTexture);
       }

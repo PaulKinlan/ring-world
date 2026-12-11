@@ -1,0 +1,365 @@
+import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { cylinderPresets, presets, ringSpecFromSeed } from '@arcward/ringspec';
+import { estimateLapTimes } from '@arcward/sim';
+import { SIGNAL_CAIRNS_ACTION_EVENT, SIGNAL_CAIRNS_EVENT } from '@arcward/ui';
+import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import { attachFirstLap } from './boot.ts';
+import { formatLapDistance, formatLapDuration, formatLapPercent, lapOfferLine } from './format.ts';
+import { createFirstLapModel, FIRST_LAP_STORAGE_PREFIX, type FirstLapState } from './model.ts';
+
+const island: RingSpec = ringSpecFromSeed(1n, 'Island', cylinderPresets.islandThree).spec;
+const great: RingSpec = ringSpecFromSeed(1n, 'Great', presets.great ?? {}).spec;
+const C = island.circumferenceM;
+
+function at(absS: number, u = 0): RingPos {
+  const w = ((absS % C) + C) % C;
+  const ts0 = Math.floor(w / TILE_BASE_M);
+  return { ts0, s: w - ts0 * TILE_BASE_M, u, h: 0 };
+}
+
+function memoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => void map.set(k, v),
+    removeItem: (k: string) => void map.delete(k),
+  };
+}
+
+/** Walks from `from` to `to` in 40 m steps, 30 s of game time each (1.3 m/s). */
+function walk(m: ReturnType<typeof createFirstLapModel>, from: number, to: number, t0: number) {
+  const n = Math.ceil(Math.abs(to - from) / 40);
+  for (let i = 1; i <= n; i++) m.onView(at(from + ((to - from) * i) / n), t0 + i * 30, 'walk');
+  return t0 + n * 30;
+}
+
+describe('first-lap model (#4929)', () => {
+  it('offers a lap on a cylinder and not on a great ring', () => {
+    const m = createFirstLapModel();
+    expect(m.state).toEqual({ phase: 'unavailable', reason: 'no-ring' });
+    m.setRing(great);
+    expect(m.state).toEqual({ phase: 'unavailable', reason: 'too-large' });
+    expect(m.start()).toEqual({ ok: false, reason: 'unavailable' });
+    m.setRing(island);
+    expect(m.state.phase).toBe('idle');
+    expect(m.start()).toEqual({ ok: false, reason: 'no-position' });
+  });
+
+  it('allows one lap at a time', () => {
+    const m = createFirstLapModel();
+    m.setRing(island);
+    m.onView(at(100), 0, 'walk');
+    const first = m.start();
+    expect(first.ok).toBe(true);
+    expect(m.start()).toEqual({ ok: false, reason: 'lap-active' });
+    walk(m, 100, 900, 0);
+    expect(m.start()).toEqual({ ok: false, reason: 'lap-active' });
+    expect(m.state.phase).toBe('active');
+  });
+
+  it('abandoning is one press and leaves the cairn', () => {
+    const cairns = [{ id: 'cairn-7', pos: at(105) }];
+    const m = createFirstLapModel();
+    m.setRing(island);
+    m.setCairns(cairns);
+    m.onView(at(100), 0, 'walk');
+    expect(m.state).toMatchObject({ phase: 'idle', nearCairnId: 'cairn-7' });
+    expect(m.start()).toEqual({ ok: true, cairnId: 'cairn-7', placedNew: false });
+    walk(m, 100, 3000, 0);
+    expect(m.abandon()).toBe(true);
+    expect(m.state.phase).toBe('idle');
+    expect(m.abandon()).toBe(false);
+    // The model never removes or changes cairns: the list it was given is as it was.
+    expect(cairns).toEqual([{ id: 'cairn-7', pos: at(105) }]);
+    walk(m, 3000, 100, 5000);
+    expect(m.state).toMatchObject({ phase: 'idle', nearCairnId: 'cairn-7' });
+    expect(m.start()).toMatchObject({ ok: true, cairnId: 'cairn-7' });
+  });
+
+  it('sets a new lap cairn when none is in reach, and completes a lap on foot', () => {
+    const states: FirstLapState['phase'][] = [];
+    const done: string[] = [];
+    const m = createFirstLapModel({
+      onChange: (s) => states.push(s.phase),
+      onComplete: (lap) => done.push(`${lap.mode}:${lap.direction}:${lap.first}`),
+    });
+    m.setRing(island);
+    m.setCairns([{ id: 'far', pos: at(5000) }]);
+    m.onView(at(100), 0, 'walk');
+    const out = m.start();
+    expect(out).toMatchObject({ ok: true, placedNew: true });
+    let t = walk(m, 100, 100 + C / 2, 0);
+    expect(m.state).toMatchObject({ phase: 'active' });
+    if (m.state.phase === 'active') expect(m.state.progress.fraction).toBeCloseTo(0.5, 3);
+    t = walk(m, 100 + C / 2, 100 + C, t);
+    expect(done).toEqual(['foot:spinward:true']);
+    expect(m.state).toMatchObject({ phase: 'complete', ringName: 'Island' });
+    m.dismiss();
+    expect(m.state).toMatchObject({ phase: 'idle', lapsDone: 1 });
+    expect(states).toContain('complete');
+  });
+
+  it('records craft, fly camera and fast travel as what they are', () => {
+    const run = (drive: (m: ReturnType<typeof createFirstLapModel>) => void) => {
+      let mode = '';
+      const m = createFirstLapModel({ onComplete: (lap) => (mode = lap.mode) });
+      m.setRing(island);
+      m.onView(at(0), 0, 'walk');
+      m.start();
+      drive(m);
+      return mode;
+    };
+    expect(
+      run((m) => {
+        m.setCraft('flycycle', true);
+        for (let i = 1; i <= 64; i++) m.onView(at((C * i) / 64), i * 10, 'walk');
+      }),
+    ).toBe('craft');
+    expect(
+      run((m) => {
+        for (let i = 1; i <= 64; i++) m.onView(at((C * i) / 64), i * 0.5, 'fly');
+      }),
+    ).toBe('other');
+    expect(
+      run((m) => {
+        // A jump of 5 km in half a second with no craft is fast travel.
+        const t = walk(m, 0, 4000, 0);
+        m.onView(at(9000), t + 0.5, 'walk');
+        walk(m, 9000, C, t + 1);
+      }),
+    ).toBe('other');
+    expect(
+      run((m) => {
+        m.setGliding(true);
+        for (let i = 1; i <= 640; i++) m.onView(at((C * i) / 640), i * 2, 'walk');
+      }),
+    ).toBe('glider');
+  });
+
+  it('carries a lap across a reload and keeps rings apart', () => {
+    const storage = memoryStorage();
+    const a = createFirstLapModel({ storage });
+    a.setRing(island);
+    a.onView(at(200), 0, 'walk');
+    a.start();
+    const t = walk(a, 200, 200 + 0.4 * C, 0);
+    a.flush();
+    expect([...storage.map.keys()].every((k) => k.startsWith(FIRST_LAP_STORAGE_PREFIX))).toBe(true);
+
+    const b = createFirstLapModel({ storage });
+    b.setRing(island);
+    expect(b.state.phase).toBe('active');
+    if (b.state.phase === 'active') expect(b.state.progress.fraction).toBeCloseTo(0.4, 3);
+    b.setRing(great);
+    expect(b.state.phase).toBe('unavailable');
+    b.setRing(island);
+    expect(b.state.phase).toBe('active');
+    walk(b, 200 + 0.4 * C, 200 + C, t);
+    expect(b.state.phase).toBe('complete');
+
+    storage.map.set([...storage.map.keys()][0] as string, '{not json');
+    const c = createFirstLapModel({ storage });
+    c.setRing(island);
+    expect(c.state.phase).toBe('idle');
+    expect(c.lapCairn).toBeNull();
+  });
+
+  it('tracks model.lapCairn across start, reload, completion, and abandon (#4981)', () => {
+    const storage = memoryStorage();
+    const m = createFirstLapModel({ storage });
+    m.setRing(island);
+    m.onView(at(240), 0, 'walk');
+    expect(m.lapCairn).toBeNull();
+
+    const started = m.start();
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    expect(m.lapCairn).toEqual({ id: started.cairnId, pos: at(240) });
+    expect(m.state.phase).toBe('active');
+    if (m.state.phase === 'active') {
+      expect(m.state.cairnId).toBe(started.cairnId);
+      expect(m.state.cairnPos).toEqual(at(240));
+    }
+
+    // Reload restores lapCairn from snapshot.
+    const t = walk(m, 240, 240 + 0.5 * C, 0);
+    m.flush();
+    const restored = createFirstLapModel({ storage });
+    restored.setRing(island);
+    expect(restored.lapCairn).toEqual({ id: started.cairnId, pos: at(240) });
+
+    // Completing keeps lapCairn lit for postcard capture; abandoning clears it.
+    walk(restored, 240 + 0.5 * C, 240 + C, t);
+    expect(restored.state.phase).toBe('complete');
+    expect(restored.lapCairn).toEqual({ id: started.cairnId, pos: at(240) });
+
+    restored.dismiss();
+    restored.onView(at(300), t + 60, 'walk');
+    restored.start();
+    expect(restored.lapCairn).not.toBeNull();
+    restored.abandon();
+    expect(restored.lapCairn).toBeNull();
+  });
+});
+
+class FakeEl extends EventTarget {
+  readonly tagName: string;
+  id = '';
+  className = '';
+  textContent = '';
+  type = '';
+  hidden = false;
+  dataset: Record<string, string> = {};
+  readonly attributes = new Map<string, string>();
+  readonly children: FakeEl[] = [];
+  parent: FakeEl | null = null;
+  constructor(tag: string) {
+    super();
+    this.tagName = tag.toUpperCase();
+  }
+  setAttribute(k: string, v: string): void {
+    this.attributes.set(k, v);
+  }
+  removeAttribute(k: string): void {
+    this.attributes.delete(k);
+  }
+  appendChild(child: FakeEl): FakeEl {
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+  append(...nodes: FakeEl[]): void {
+    for (const n of nodes) this.appendChild(n);
+  }
+  replaceChildren(...nodes: FakeEl[]): void {
+    this.children.length = 0;
+    this.append(...nodes);
+  }
+  remove(): void {
+    if (!this.parent) return;
+    const idx = this.parent.children.indexOf(this);
+    if (idx >= 0) this.parent.children.splice(idx, 1);
+    this.parent = null;
+  }
+  findButtons(): FakeEl[] {
+    const out: FakeEl[] = [];
+    const walkEl = (node: FakeEl) => {
+      if (node.tagName === 'BUTTON') out.push(node);
+      for (const c of node.children) walkEl(c);
+    };
+    walkEl(this);
+    return out;
+  }
+}
+
+class FakeDoc extends EventTarget {
+  readonly head = new FakeEl('head');
+  readonly body = new FakeEl('body');
+  createElement(tag: string): FakeEl {
+    return new FakeEl(tag);
+  }
+  createElementNS(_ns: string, tag: string): FakeEl {
+    return new FakeEl(tag);
+  }
+  getElementById(id: string): FakeEl | null {
+    return this.head.children.find((c) => c.id === id) ?? null;
+  }
+  querySelector(): FakeEl | null {
+    return null;
+  }
+}
+
+describe('first-lap boot arch-colour sync (#4981)', () => {
+  it('dispatches setLapCairn / clearLapCairn without placing a plain signal beacon, and replays on late SIGNAL_CAIRNS_EVENT', () => {
+    const doc = new FakeDoc();
+    const storage = memoryStorage();
+    const actions: Array<Record<string, unknown>> = [];
+    doc.addEventListener(SIGNAL_CAIRNS_ACTION_EVENT, (ev) => {
+      actions.push((ev as CustomEvent<Record<string, unknown>>).detail);
+    });
+    const ringListeners: Array<(next: AppRingUpdate) => void> = [];
+    const app = {
+      spec: island,
+      readCurrentView: () => ({
+        pos: at(150),
+        look: [0, 0] as [number, number],
+        timeS: 10,
+        mode: 'walk' as const,
+      }),
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringListeners.push(fn);
+        return () => {
+          const i = ringListeners.indexOf(fn);
+          if (i >= 0) ringListeners.splice(i, 1);
+        };
+      },
+      sim: {
+        on: () => () => {},
+      },
+    } as unknown as App;
+
+    const ctrl = attachFirstLap(app, {
+      doc: doc as unknown as Document,
+      storage,
+      playChime: () => {},
+    });
+    // Start a lap via UI button.
+    const startBtn = doc.body.findButtons().find((b) => b.textContent === 'Start a lap here');
+    expect(startBtn).toBeDefined();
+    startBtn?.dispatchEvent(new Event('click'));
+
+    expect(actions.some((a) => a.type === 'place')).toBe(false);
+    const setAction = actions.find((a) => a.type === 'setLapCairn');
+    expect(setAction).toMatchObject({
+      type: 'setLapCairn',
+      pos: at(150),
+    });
+    expect(typeof setAction?.id).toBe('string');
+
+    // Late signal-cairns activation triggers an immediate setLapCairn replay.
+    actions.length = 0;
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_EVENT, { detail: { active: true, cairns: [] } }),
+    );
+    expect(actions).toEqual([setAction]);
+
+    // Abandoning dispatches clearLapCairn.
+    actions.length = 0;
+    const abandonBtn = doc.body.findButtons().find((b) => b.textContent === 'Abandon lap');
+    expect(abandonBtn).toBeDefined();
+    abandonBtn?.dispatchEvent(new Event('click'));
+    expect(actions).toEqual([{ type: 'clearLapCairn' }]);
+
+    // Ring switch to a non-lap ring dispatches clearLapCairn; stop() clears cleanly too.
+    actions.length = 0;
+    for (const fn of ringListeners) {
+      fn({ spec: great, spawn: at(0), look: [0, 0], timeS: 20 } as unknown as AppRingUpdate);
+    }
+    expect(actions).toEqual([{ type: 'clearLapCairn' }]);
+
+    actions.length = 0;
+    ctrl.stop();
+    expect(actions).toEqual([{ type: 'clearLapCairn' }]);
+  });
+});
+
+describe('first-lap words', () => {
+  it('formats distances, times and progress', () => {
+    expect(formatLapDistance(840)).toBe('840 m');
+    expect(formatLapDistance(12_940)).toBe('12.9 km');
+    expect(formatLapDistance(31_457_300)).toBe('31,457 km');
+    expect(formatLapDuration(50)).toBe('50 s');
+    expect(formatLapDuration(1260)).toBe('21 min');
+    expect(formatLapDuration(14_629)).toBe('4.1 h');
+    expect(formatLapPercent(0.0312)).toBe('3.1%');
+    expect(formatLapPercent(0.379)).toBe('37%');
+    expect(formatLapPercent(1)).toBe('99.9%');
+    expect(lapOfferLine(estimateFor(island))).toBe('20.5 km round. About 4.1 h on foot.');
+  });
+});
+
+function estimateFor(spec: RingSpec) {
+  return estimateLapTimes(spec.circumferenceM, spec.spinMps);
+}

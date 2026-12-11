@@ -186,7 +186,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'Storm fronts, wind gusts & precipitation synced between atmosphere and surface.',
         category: 'world-visuals',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'reload',
       },
       {
@@ -681,18 +681,32 @@ const SEARCH_HAYSTACK = new Map(
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_FLAG_RE = /^[a-z0-9-]+$/;
 
+export const DEFAULT_CAMERA_FOV_DEG = 80;
+export const MIN_CAMERA_FOV_DEG = 50;
+export const MAX_CAMERA_FOV_DEG = 110;
+export const CAMERA_FOV_CHANGE_EVENT = 'arcward:camera-fov';
+
+/** Clamps a horizontal camera field of view (degrees) into `[50, 110]` (fallback `80`). */
+export function clampCameraFovDeg(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_CAMERA_FOV_DEG;
+  return Math.round(Math.min(MAX_CAMERA_FOV_DEG, Math.max(MIN_CAMERA_FOV_DEG, raw)));
+}
+
 export interface OptionsPreferences {
   readonly version: 1;
   /** Per-flag user overrides (`true` = enabled by user, `false` = disabled by user). */
   readonly flagOverrides: Readonly<Record<string, boolean>>;
   /** Quick master audio mute managed alongside `arcward.a11y.v1` gain sliders. */
   readonly audioMuted: boolean;
+  /** Resting horizontal camera FOV in degrees at 16:9 (`50..110`, default `80`, #4857). */
+  readonly fovDeg: number;
 }
 
 export const DEFAULT_OPTIONS_PREFERENCES: OptionsPreferences = Object.freeze({
   version: 1,
   flagOverrides: Object.freeze({}),
   audioMuted: false,
+  fovDeg: DEFAULT_CAMERA_FOV_DEG,
 });
 
 /** Normalizes untrusted or partial stored preferences safely (zero prototype pollution). */
@@ -702,7 +716,7 @@ export function normalizeOptionsPreferences(raw: unknown): OptionsPreferences {
   }
   const obj = raw as Record<string, unknown>;
   const flagOverrides: Record<string, boolean> = Object.create(null) as Record<string, boolean>;
-  const rawOverrides = obj.flagOverrides;
+  const rawOverrides = Object.hasOwn(obj, 'flagOverrides') ? obj.flagOverrides : undefined;
   if (rawOverrides && typeof rawOverrides === 'object' && !Array.isArray(rawOverrides)) {
     for (const [key, val] of Object.entries(rawOverrides as Record<string, unknown>)) {
       const clean = key.trim().toLowerCase();
@@ -715,10 +729,13 @@ export function normalizeOptionsPreferences(raw: unknown): OptionsPreferences {
   for (const k of Object.keys(flagOverrides).sort()) {
     plainOverrides[k] = Boolean(flagOverrides[k]);
   }
+  const rawAudioMuted = Object.hasOwn(obj, 'audioMuted') ? obj.audioMuted : undefined;
+  const rawFovDeg = Object.hasOwn(obj, 'fovDeg') ? obj.fovDeg : undefined;
   return Object.freeze({
     version: 1,
     flagOverrides: Object.freeze(plainOverrides),
-    audioMuted: obj.audioMuted === true,
+    audioMuted: rawAudioMuted === true,
+    fovDeg: clampCameraFovDeg(rawFovDeg),
   });
 }
 
@@ -749,6 +766,7 @@ const DRAWER_PREFERENCE_KEYS: ReadonlySet<string> = new Set([
   'version',
   'flagOverrides',
   'audioMuted',
+  'fovDeg',
 ]);
 /** Same cap as the ⚙ Options panel uses for this key; larger blobs are treated as corrupt. */
 const MAX_SHARED_OPTIONS_BYTES = 16 * 1024;
