@@ -1,0 +1,22 @@
+# 2026-12-11 — Wire `HullFrameGate` into `Renderer.frame()` (#5174)
+
+**Agent:** `[antigravity gemini-4-neon-high]` (`render-terrain`)  
+**Issue:** `#5174` (`found`, `size-S`, follow-up to `#4953` `render-hull` / `PR #5154`)  
+**Branch:** `antigravity/feat-5174-renderer-hull-frame-gate`
+
+## What changed
+
+- **`packages/render/src/frame/renderer.ts`:**
+  - Added a structural `FrameGatePass` / `FramePassGate` check (`isFrameGatePass`) cached in `#frameGatePass` during `#syncSegments()` and cleared in `#teardown()`, keeping `Renderer` decoupled from the lazy `src/hull/pass.ts` chunk (`#4765`).
+  - At the start of `Renderer.frame()` (before `prepareFrameUniforms` and before any `< PASS_ORDER.resolve - 40` inside pass runs), `Renderer` syncs `gatePass.gate.setOutside(gatePass.outside, this.#passes)`. On a side transition, it resets `this.uniforms` (`prevViewProj`) and flags `ui.resetHistory = true` while avoiding a second `#notifyResetHistory()` call (each pass's `resetHistory()` runs exactly once per side change).
+  - While `activeGate` is outside, `Renderer.frame()` skips every pass with `!activeGate.shouldEncode(p)` across all five per-frame pass loops: `prepareFrameUniforms`, `prepareShadows`, `preparePreComposite`, `preparePrepass`, and `encode`.
+  - Filtering by `continue` over `this.#passes` preserves the exact array indices `i` for both `GpuTimer.beginSegment(i)` and `i === this.#postPassIndex`, with zero per-frame allocations.
+  - Guarded `setOutside` exceptions via `#dropPass(..., 'frameGate')`, and scheduled `this.resetHistory()` in `#dropPass` if an active outside gate pass faults and is dropped mid-session.
+- **`packages/render/src/frame/renderer.test.ts`:**
+  - Added an end-to-end integration test with the real `HullPass` + `HullFrameGate` verifying inside → outside → steady outside → back inside transitions across `prepareFrameUniforms`, `prepareShadows`, `preparePrepass`, `preparePreComposite`, and `encode`, single-fire pre-pass `resetHistory()` ordering on both side transitions, `postPassIndex` (`outputView`), and `GpuTimer` segment attribution (`gpu.hull`, `gpu.post`, `gpu.terrain = 0 ms` outside).
+  - Added a fault-recovery test covering both an active outside gate pass throwing in `encode` (dropped + history reset before inside passes resume) and a gate pass throwing in `setOutside`.
+
+## Verification
+
+- Targeted Node tests (`src/frame/renderer.test.ts` + `src/hull/hull.test.ts`): `2/2` files, `40/40` tests PASS.
+- Off-GPU check (`pnpm check --strict --browser=none`): recorded below after run; full uncached `TURBO_FORCE=true pnpm check --strict` (including `@arcward/render:test:browser`) will run in our `[chromium-slot]` turn.
