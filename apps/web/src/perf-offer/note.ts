@@ -89,6 +89,7 @@ body:has(.aw-ui.aw-clean) #${GRAPHICS_NOTE_ID} { display: none; }
   #${GRAPHICS_NOTE_ID} { background: Canvas; color: CanvasText; border-color: CanvasText; }
   #${GRAPHICS_NOTE_ID} button { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
   [data-panel="options"][data-aw-attention] { outline-color: Highlight; }
+  #${GRAPHICS_NOTE_ID} button:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
 `;
 
