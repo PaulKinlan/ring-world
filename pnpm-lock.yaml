@@ -124,6 +124,9 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
+      '@arcward/rng':
+        specifier: workspace:*
+        version: link:../rng
     devDependencies:
       '@arcward/perfkit':
         specifier: workspace:*
