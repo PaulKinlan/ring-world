@@ -1,7 +1,9 @@
 // Public exports for packages/sim/src/core (#1495, #2049).
 
 export {
+  type CameraFovSimMessage,
   CRAFT_TELEMETRY_EVERY,
+  isCameraFovSimMessage,
   type SimWorkerHandle,
   type SimWorkerOptions,
   startSimWorker,
@@ -50,10 +52,23 @@ export type {
 } from './types.ts';
 export {
   activeSpinRing,
+  clampBaseFovRad,
+  clampFovDeg,
   createWorld,
+  DEFAULT_FOV_DEG,
   DEFAULT_FOV_RAD,
+  getBaseFovRad,
+  horizontalFovDegToVerticalRad,
+  MAX_DYNAMIC_FOV_RAD,
+  MAX_FOV_DEG,
+  MAX_FOV_RAD,
+  MIN_FOV_DEG,
+  MIN_FOV_RAD,
+  setFovDeg,
+  setFovRad,
   setMode,
   setRing,
   setSpin,
   teleport,
+  verticalFovRadToHorizontalDeg,
 } from './world.ts';
