@@ -9,6 +9,7 @@ import type {
   FeatureRef,
   SectorFeatures,
 } from './explore.ts';
+import type { GrovePlantsJob, PlantingsUpdate } from './groves.ts';
 import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
 import type { PlantJob, PlantJobResult } from './plants.ts';
@@ -108,6 +109,11 @@ export type MainToRender =
   | M<'captureFrame', FrameCaptureRequest>
   /** Forward bounded craft telemetry to the render worker behind `?flags=craft` (#331). */
   | M<'setCraftState', CraftTelemetry>
+  /**
+   * A ring's planted groves, the whole list each time, behind `?flags=seed-carrying`
+   * (design 56, `contract-planted-groves`).
+   */
+  | M<'setPlantings', PlantingsUpdate>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -288,6 +294,8 @@ export type GenJob =
       rows: [number, number];
     }
   | PlantJob
+  /** A plant tile with planted groves laid over it, behind `?flags=seed-carrying` (56). */
+  | GrovePlantsJob
   /** The rivers, lakes and seas of one province (35). */
   | { kind: 'genWaterNetwork'; ringKey: RingKey; provinceId: number }
   /** Ranked notable features of one sector (20). */
@@ -314,7 +322,7 @@ export type GenResultOf<J extends GenJob> = J extends { kind: 'genTile' }
   ? Extract<GenResult, { kind: 'tile' }>
   : J extends { kind: 'genOverview' }
     ? Extract<GenResult, { kind: 'overview' }>
-    : J extends { kind: 'genPlants' }
+    : J extends { kind: 'genPlants' } | { kind: 'genGrovePlants' }
       ? Extract<GenResult, { kind: 'plants' }>
       : J extends { kind: 'genTreeMesh' }
         ? Extract<GenResult, { kind: 'treeMesh' }>
@@ -352,6 +360,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   setArtificialRepairs: true,
   setSpin: true,
   setCraftState: true,
+  setPlantings: true,
   captureFrame: true,
   capturedFrame: true,
   snapshot: true,
