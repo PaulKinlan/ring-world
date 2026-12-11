@@ -32,10 +32,10 @@ function passHist(name: string): Hist | undefined {
   }
 }
 
-/** Most timed segments per frame (passes plus tone map). */
-export const MAX_SEGMENTS = 64;
-/** Most WebGPU render/compute passes timed in one frame (2 timestamp slots each). */
-export const MAX_PASS_WRITES = 128;
+/** Most timed segments per frame (passes plus tone map; covers 52+ High scenery passes + tail resolve/post). */
+export const MAX_SEGMENTS = 128;
+/** Most WebGPU render/compute passes timed in one frame (2 timestamp slots each; <= 4096 WebGPU query limit). */
+export const MAX_PASS_WRITES = 256;
 const SLOTS = MAX_PASS_WRITES * 2;
 const RING = 3;
 /** Frames between timed frames: 15 samples a second at 60 fps is plenty for 5 s histograms. */

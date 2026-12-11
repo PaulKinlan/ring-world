@@ -64,6 +64,7 @@ import {
   computePredictiveFocusS,
 } from '../craft/lookahead.ts';
 import type { OverviewPlantsTinter } from '../overview-plants/tinter.ts';
+import { createLowQualitySceneryGate } from '../skeleton/scenery-defaults.ts';
 import { createOpfsWorldgenCache, type OpfsWorldgenCache } from './opfs-tile-cache.ts';
 
 /** Jobs each worldgen worker may hold at once (as in the terrain workbench). */
@@ -536,6 +537,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const opfsCache: OpfsWorldgenCache | null =
     opts.opfsCache === undefined ? defaultOpfsCache() : opts.opfsCache;
   const makeOverviewPlantsTinter = opts.createOverviewPlantsTinter;
+  const sceneryGate = createLowQualitySceneryGate();
   let overviewPlantsEnabled = Boolean(opts.overviewPlants);
   let overviewPlantsTinter: OverviewPlantsTinter | null = null;
   let overviewPlantsTinterPromise: Promise<OverviewPlantsTinter | null> | null = null;
@@ -1415,6 +1417,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       }
     },
     onInit(init: RenderInit) {
+      sceneryGate.onInit(init);
       craftEnabled =
         Boolean(opts.craftLookahead) ||
         (Array.isArray(init.flags) && init.flags.includes(CRAFT_FLAG));
@@ -1438,6 +1441,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       setRing(s);
     },
     onPasses(passes: readonly RenderPass[]) {
+      sceneryGate.onPasses(passes);
       overviewTakers = [];
       waterTakers = [];
       waterfallsTakers = [];
