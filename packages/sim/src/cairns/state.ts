@@ -4,6 +4,7 @@ import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { featuresNear } from '@arcward/worldgen';
 import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
+import { ringNowS } from '../clock/clock.ts';
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { activeWater, sharedRingContext } from '../water/state.ts';
@@ -151,7 +152,7 @@ export function placeWorldCairn(world: World, req: PlaceCairnRequest): PlaceCair
     req.pos,
     req.kind,
     req.phrase,
-    world.clock.timeS,
+    ringNowS(world.clock),
     world.ring.circumferenceM,
     req.author,
   );
@@ -166,14 +167,14 @@ export function placeWorldCairn(world: World, req: PlaceCairnRequest): PlaceCair
 export function removeWorldCairn(world: World, id: string, author?: string): CairnOp | null {
   const log = getWorldCairnLog(world);
   if (!log) return null;
-  return log.applyRemove(id, world.clock.timeS, author);
+  return log.applyRemove(id, ringNowS(world.clock), author);
 }
 
 /** Manually recharges a cairn by `id` on `world`. */
 export function rechargeWorldCairn(world: World, id: string, author?: string): CairnOp | null {
   const log = getWorldCairnLog(world);
   if (!log) return null;
-  return log.applyRecharge(id, world.clock.timeS, author);
+  return log.applyRecharge(id, ringNowS(world.clock), author);
 }
 
 /** Lists all cairns placed on the active ring (empty when disabled or no ring). */
@@ -187,7 +188,7 @@ export function queryVisibleWorldCairns(world: World, maxCount = 12): VisibleCai
   if (!world.ring) return [];
   const log = getWorldCairnLog(world);
   if (!log) return [];
-  return log.queryVisible(world.ring, world.view.pos, world.clock.timeS, maxCount);
+  return log.queryVisible(world.ring, world.view.pos, ringNowS(world.clock), maxCount);
 }
 
 /** Exports the active ring's cairn snapshot (or `null` when disabled / no ring). */
@@ -201,7 +202,9 @@ export function importWorldCairnSnapshot(world: World, snapshot: unknown): boole
   if (!world.ring) return false;
   const log = getWorldCairnLog(world);
   if (!log) return false;
-  return log.importSnapshot(snapshot, world.ring.circumferenceM, world.ring);
+  const ok = log.importSnapshot(snapshot, world.ring.circumferenceM, world.ring);
+  if (ok) log.reanchorTimestamps(world.clock);
+  return ok;
 }
 
 const RECHARGE_RADIUS_SQ = CAIRN_RECHARGE_RADIUS_M * CAIRN_RECHARGE_RADIUS_M;
@@ -231,7 +234,7 @@ export function stepCairns(world: World): void {
 
   const pos = world.view.pos;
   const C = ring.circumferenceM;
-  const simTimeS = world.clock.timeS;
+  const simTimeS = ringNowS(world.clock);
   if (
     !Number.isFinite(C) ||
     C <= 0 ||

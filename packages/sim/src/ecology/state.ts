@@ -22,6 +22,7 @@ import {
   stepEcologyCols,
   type TreeOfLife,
 } from '@arcward/worldgen';
+import { type ClockMode, clockMode, ringNowS } from '../clock/clock.ts';
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { sharedRingContext } from '../water/state.ts';
@@ -72,6 +73,7 @@ interface EcologyRuntime {
   cursorCol: number;
   pendingSteps: number;
   lastClockS: number;
+  lastClockMode: ClockMode;
   hasClock: boolean;
   season: SeasonForcing;
   localSample: EcologyLocalSample;
@@ -93,6 +95,7 @@ function getOrCreateRuntime(world: World): EcologyRuntime {
       cursorCol: 0,
       pendingSteps: 0,
       lastClockS: 0,
+      lastClockMode: 'free',
       hasClock: false,
       season: createSeasonForcing(),
       localSample: createEcologyLocalSample(),
@@ -169,7 +172,8 @@ function ensureGrid(world: World, rt: EcologyRuntime): EcologyGrid | null {
   rt.ring = ring;
   rt.tree = tree;
   rt.grid = grid;
-  rt.lastClockS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+  rt.lastClockS = ringNowS(world.clock);
+  rt.lastClockMode = clockMode(world.clock);
   rt.hasClock = true;
   if (rt.localSample.densities.length < grid.layout.speciesCount) {
     rt.localSample = createEcologyLocalSample(grid.layout.speciesCount);
@@ -437,10 +441,14 @@ export function stepEcologySim(world: World): void {
   const grid = ensureGrid(world, rt);
   if (!grid || !rt.ring) return;
 
-  // Track game-time progression and schedule full ecology steps whenever time advances by stepGameS.
-  const nowS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : rt.lastClockS;
-  if (!rt.hasClock) {
+  // Track ring-time progression (never the previewed clock) and schedule full ecology steps
+  // whenever ring time advances by stepGameS.
+  const mode = clockMode(world.clock);
+  const nowS = ringNowS(world.clock);
+  if (!rt.hasClock || rt.lastClockMode !== mode) {
+    // First tick or clock mode switched between free and real time: re-anchor cleanly.
     rt.lastClockS = nowS;
+    rt.lastClockMode = mode;
     rt.hasClock = true;
   } else if (nowS >= rt.lastClockS) {
     const elapsedS = nowS - rt.lastClockS;
@@ -634,7 +642,8 @@ export function importEcologySnapshot(world: World, bytes: Uint8Array): boolean 
   }
   rt.cursorCol = 0;
   rt.pendingSteps = 0;
-  rt.lastClockS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+  rt.lastClockS = ringNowS(world.clock);
+  rt.lastClockMode = clockMode(world.clock);
   rt.hasClock = true;
   rt.queuedDeltas.length = 0;
   rt.queuedDamages.length = 0;
