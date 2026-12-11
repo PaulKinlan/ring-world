@@ -35,45 +35,45 @@ Within a group, ideas are taken in this order. Tasks inside an idea follow their
 
 | Order | Idea | Design | Flag | Tasks in this group | Why here |
 | --- | --- | --- | --- | --- | --- |
-| 1 | W1 HDR sky | [42](../design/42-hdr-sky.md) | `hdr-sky` | `contract-hdr-output`, `render-hdr-output`, `render-hdr-tonemap`, `web-hdr-sky` | Chosen first by Paul. Small, and it serves the first goal: grandeur |
-| 2 | G3 First lap | [53](../design/53-first-lap.md) | `first-lap` | `sim-first-lap`, `web-first-lap` | Cheapest goal for a new player; uses only what exists |
-| 3 | G7 Vista hunts | [57](../design/57-vista-hunts.md) | `vista-hunts` | `worldgen-vista-hunt`, `sim-vista-check`, `web-vista-hunts` | A reason to come back each day; uses only what exists |
-| 4 | W8 Keep your world | [48](../design/48-keep-your-world.md) | `world-file` | `app-save-registry`, `app-world-file-format`, `web-world-file` | Protects everything players make from here on |
-| 5 | G1 Ring of the day | [51](../design/51-ring-of-the-day.md) | `ring-of-the-day` | `address-ring-of-the-day`, `web-ring-of-the-day` | Single-player part: a new ring every day |
-| 6 | G2 Signal fires on the arch | [52](../design/52-signal-fires-on-the-arch.md) | `signal-fires` | `sim-signal-fires`, `render-signal-fires`, `web-signal-fires` | Single-player part: your own fires on the arch |
-| 7 | W5 Cool before it stutters | [45](../design/45-cool-before-it-stutters.md) | `pressure-governor` | `web-pressure-signal`, `web-pressure-governor` | Record first; act only if the data supports it |
-| 8 | W2 Magic window | [43](../design/43-magic-window.md) | `magic-window` | `input-device-orientation`, `web-magic-window` | Small; makes shared links better on phones |
-| 9 | W10 Reach more machines | [50](../design/50-reach-more-machines.md) | `compat-request` | `web-compat-request`, `render-compat-audit` | A probe and an audit; decides whether more is worth doing |
-| 10 | W6 The ring keeps time while you are away | [46](../design/46-the-ring-keeps-time.md) | `ring-alerts` | `sim-upcoming-events`, `web-upcoming-panel` | First half only: the in-game Upcoming list |
-| 11 | W9 Field notes from a photo | [49](../design/49-field-notes-from-a-photo.md) | `field-notes` | `sim-field-note-facts`, `web-field-note-template` | First half only: notes from templates |
-| 12 | W7 Bring your own hardware | [47](../design/47-bring-your-own-hardware.md) | `midi-instruments`, `flight-stick` | `input-midi`, `web-midi-instruments`, `input-flight-stick`, `web-flight-stick` | Small and niche; last in the group |
+| 1 | W1 HDR sky | [42](../design/42-hdr-sky.md) | `hdr-sky` | `contract-hdr-output` (#4891), `render-hdr-output` (#4892), `render-hdr-tonemap` (#4893), `web-hdr-sky` (#4894) | Chosen first by Paul. Small, and it serves the first goal: grandeur |
+| 2 | G3 First lap | [53](../design/53-first-lap.md) | `first-lap` | `sim-first-lap` (#4928), `web-first-lap` (#4929) | Cheapest goal for a new player; uses only what exists |
+| 3 | G7 Vista hunts | [57](../design/57-vista-hunts.md) | `vista-hunts` | `worldgen-vista-hunt` (#4943), `sim-vista-check` (#4944), `web-vista-hunts` (#4945) | A reason to come back each day; uses only what exists |
+| 4 | W8 Keep your world | [48](../design/48-keep-your-world.md) | `world-file` | `app-save-registry` (#4912), `app-world-file-format` (#4913), `web-world-file` (#4914) | Protects everything players make from here on |
+| 5 | G1 Ring of the day | [51](../design/51-ring-of-the-day.md) | `ring-of-the-day` | `address-ring-of-the-day` (#4920), `web-ring-of-the-day` (#4921) | Single-player part: a new ring every day |
+| 6 | G2 Signal fires on the arch | [52](../design/52-signal-fires-on-the-arch.md) | `signal-fires` | `sim-signal-fires` (#4924), `render-signal-fires` (#4925), `web-signal-fires` (#4926) | Single-player part: your own fires on the arch |
+| 7 | W5 Cool before it stutters | [45](../design/45-cool-before-it-stutters.md) | `pressure-governor` | `web-pressure-signal` (#4902), `web-pressure-governor` (#4903) | Record first; act only if the data supports it |
+| 8 | W2 Magic window | [43](../design/43-magic-window.md) | `magic-window` | `input-device-orientation` (#4895), `web-magic-window` (#4896) | Small; makes shared links better on phones |
+| 9 | W10 Reach more machines | [50](../design/50-reach-more-machines.md) | `compat-request` | `web-compat-request` (#4918), `render-compat-audit` (#4919) | A probe and an audit; decides whether more is worth doing |
+| 10 | W6 The ring keeps time while you are away | [46](../design/46-the-ring-keeps-time.md) | `ring-alerts` | `sim-upcoming-events` (#4904), `web-upcoming-panel` (#4905) | First half only: the in-game Upcoming list |
+| 11 | W9 Field notes from a photo | [49](../design/49-field-notes-from-a-photo.md) | `field-notes` | `sim-field-note-facts` (#4915), `web-field-note-template` (#4916) | First half only: notes from templates |
+| 12 | W7 Bring your own hardware | [47](../design/47-bring-your-own-hardware.md) | `midi-instruments`, `flight-stick` | `input-midi` (#4908), `web-midi-instruments` (#4909), `input-flight-stick` (#4910), `web-flight-stick` (#4911) | Small and niche; last in the group |
 
 ### Group 2: with the Living Ring (wave 28)
 
 | Order | Idea | Design | Flag | Tasks in this group | Why here |
 | --- | --- | --- | --- | --- | --- |
-| 1 | G4 The arch telescope | [54](../design/54-the-arch-telescope.md) | `arch-telescope` | `worldgen-telescope-patch`, `render-arch-telescope`, `web-arch-telescope` | Makes the sky the map; best once far places have weather |
-| 2 | G9 Watch a year pass | [59](../design/59-watch-a-year-pass.md) | `year-scrub` | `render-season-preview`, `web-year-scrub` | Shows off seasons as soon as they are on |
-| 3 | G8 Follow the migration | [58](../design/58-follow-the-migration.md) | `follow-migration` | `worldgen-migration-journeys`, `sim-migration-journey`, `web-follow-migration` | Gives the migrations a story |
-| 4 | G6 Seed carrying | [56](../design/56-seed-carrying.md) | `seed-carrying` | `worldgen-planted-groves`, `sim-seed-carrying`, `render-planted-groves-arch`, `web-seed-carrying` | Lets players change the living world |
-| 5 | W6 The ring keeps time while you are away | [46](../design/46-the-ring-keeps-time.md) | `ring-alerts` | `collector-push-schedule`, `web-ring-alerts` | Second half: notifications |
-| 6 | W9 Field notes from a photo | [49](../design/49-field-notes-from-a-photo.md) | `field-notes` | `web-field-notes-model` | Second half: the on-device model |
-| 7 | W4 Screens in the world | [44](../design/44-screens-in-the-world.md) | `world-screens` | `ui-world-screen-surface`, `render-world-screens`, `web-world-screen-atlas`, `web-world-screen-transit-board`, `web-world-screen-cockpit` | Tied to an origin trial; start when the first screen can be tried |
-| 8 | G5 Repairs you can see from anywhere | [55](../design/55-repairs-you-can-see-from-anywhere.md) | `ring-repairs` | `contract-ring-faults`, `worldgen-ring-faults`, `light-ring-repairs` | Foundations only: faults and fault-aware light |
+| 1 | G4 The arch telescope | [54](../design/54-the-arch-telescope.md) | `arch-telescope` | `worldgen-telescope-patch` (#4930), `render-arch-telescope` (#4931), `web-arch-telescope` (#4932) | Makes the sky the map; best once far places have weather |
+| 2 | G9 Watch a year pass | [59](../design/59-watch-a-year-pass.md) | `year-scrub` | `render-season-preview` (#4949), `web-year-scrub` (#4950) | Shows off seasons as soon as they are on |
+| 3 | G8 Follow the migration | [58](../design/58-follow-the-migration.md) | `follow-migration` | `worldgen-migration-journeys` (#4946), `sim-migration-journey` (#4947), `web-follow-migration` (#4948) | Gives the migrations a story |
+| 4 | G6 Seed carrying | [56](../design/56-seed-carrying.md) | `seed-carrying` | `worldgen-planted-groves` (#4939), `sim-seed-carrying` (#4940), `render-planted-groves-arch` (#4941), `web-seed-carrying` (#4942) | Lets players change the living world |
+| 5 | W6 The ring keeps time while you are away | [46](../design/46-the-ring-keeps-time.md) | `ring-alerts` | `collector-push-schedule` (#4906), `web-ring-alerts` (#4907) | Second half: notifications |
+| 6 | W9 Field notes from a photo | [49](../design/49-field-notes-from-a-photo.md) | `field-notes` | `web-field-notes-model` (#4917) | Second half: the on-device model |
+| 7 | W4 Screens in the world | [44](../design/44-screens-in-the-world.md) | `world-screens` | `ui-world-screen-surface` (#4897), `render-world-screens` (#4898), `web-world-screen-atlas` (#4899), `web-world-screen-transit-board` (#4900), `web-world-screen-cockpit` (#4901) | Tied to an origin trial; start when the first screen can be tried |
+| 8 | G5 Repairs you can see from anywhere | [55](../design/55-repairs-you-can-see-from-anywhere.md) | `ring-repairs` | `contract-ring-faults` (#4933), `worldgen-ring-faults` (#4934), `light-ring-repairs` (#4935) | Foundations only: faults and fault-aware light |
 
 ### Group 3: with Shared Worlds (wave 29)
 
 | Order | Idea | Design | Flag | Tasks in this group | Why here |
 | --- | --- | --- | --- | --- | --- |
-| 1 | G2 Signal fires on the arch | [52](../design/52-signal-fires-on-the-arch.md) | `signal-fires` | `collector-signal-fires` | Shared fires: the real replacement for the demo presence list |
-| 2 | G1 Ring of the day | [51](../design/51-ring-of-the-day.md) | `ring-of-the-day` | `collector-day-atlas`, `web-day-gallery` | Shared atlas and gallery for the day's ring |
-| 3 | G5 Repairs you can see from anywhere | [55](../design/55-repairs-you-can-see-from-anywhere.md) | `ring-repairs` | `sim-ring-repairs`, `collector-ring-repairs`, `web-ring-repairs` | Repairs, alone and together |
+| 1 | G2 Signal fires on the arch | [52](../design/52-signal-fires-on-the-arch.md) | `signal-fires` | `collector-signal-fires` (#4927) | Shared fires: the real replacement for the demo presence list |
+| 2 | G1 Ring of the day | [51](../design/51-ring-of-the-day.md) | `ring-of-the-day` | `collector-day-atlas` (#4922), `web-day-gallery` (#4923) | Shared atlas and gallery for the day's ring |
+| 3 | G5 Repairs you can see from anywhere | [55](../design/55-repairs-you-can-see-from-anywhere.md) | `ring-repairs` | `sim-ring-repairs` (#4936), `collector-ring-repairs` (#4937), `web-ring-repairs` (#4938) | Repairs, alone and together |
 
 ### Group 4: later (wave 30)
 
 | Order | Idea | Design | Flag | Tasks in this group | Why here |
 | --- | --- | --- | --- | --- | --- |
-| 1 | G10 The hull walk | [60](../design/60-the-hull-walk.md) | `hull-walk` | `worldgen-hull`, `sim-hull-walk`, `render-hull`, `web-hull-walk` | First step off the ring; M6 |
+| 1 | G10 The hull walk | [60](../design/60-the-hull-walk.md) | `hull-walk` | `worldgen-hull` (#4951), `sim-hull-walk` (#4952), `render-hull` (#4953), `web-hull-walk` (#4954) | First step off the ring; M6 |
 | 2 | W3 Stand on the ring in VR | [41](../design/41-webxr-feasibility.md) | none | none yet | VR: waits on the open question in `docs/questions/2026-12-11-webxr-next-step.md` |
 
 ## Every idea at a glance

@@ -24,7 +24,7 @@ first. Design only; no code.
 - Wrote design sections 42 to 60, 64 task files, the schedule
   (`docs/plan/2026-12-11-ideas-schedule.md`), the decision record
   `2026-12-11-all-ideas-planned-and-scheduled` and the question `2026-12-11-ideas-pace`.
-- Opened one issue per task, labelled `task`, `ideas`, a size and `wave-27` to `wave-30`.
+- Opened one issue per task, #4891 to #4954, labelled `task`, `ideas`, a size and `wave-27` to `wave-30`.
 
 ## Choices made here (not Paul's; each can be changed)
 
