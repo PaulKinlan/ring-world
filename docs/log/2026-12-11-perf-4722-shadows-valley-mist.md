@@ -21,14 +21,15 @@ After `PR #5026` (`aab73de3a`, `-1.075 ms` / `-14.6%` on `macbook-into-the-groun
 
 ---
 
-## 2. Changes (`6` code/test files strictly inside `packages/render/src/{shadows,terrain,valley-mist}/`)
+## 2. Changes (`7` code/test files strictly inside `packages/render/src/{shadows,terrain,valley-mist,device}/`)
 
 1. **`packages/render/src/shadows/shadow-sample.wgsl`:**
    - Replaced the 8-step `shadowHfStep` waterfall in `shadowHeightfieldAt` with a loop-free, division-free reverse coverage scan (`shadowHfCovers(7..0)`) selecting the finest covering level `k0` and next-coarser covering level `k1`, followed by at most 2 coherent `shadowHfSampleLevel` fetches (`8 -> 2` texture sites, `0` divisions on skipped levels, verified `< 1e-12` equivalent across 20,000 randomized nested & gap-resident points).
    - Replaced the 7x inlined `shadowCascadeOne` calls in `shadowCascadesAt` with a single unified `shadowCascadeOne` call (preserving full 4x `textureGatherCompare` 3x3 PCF on near cascade `0`, and switching cascades `1..3` and secondary blend targets `i + 1 >= 1` to 1-tap hardware 2x2 bilinear `textureSampleCompareLevel` via `shadowCascadeSampleFast`).
    - Added `shadowCascadesFarAt` and `shadowAtFar(worldPos, normal)` (zero 4-gather PCF, zero `< 45 m` `shadowContactAt`) for distant terrain buckets.
-2. **`packages/render/src/terrain/pass.ts`:**
+2. **`packages/render/src/terrain/pass.ts` & `packages/render/src/device/pipeline-constants.test.ts`:**
    - Wired `TERRAIN_LIT_COLOR_FAR_HOOKED` (`fsSurfacesFar`, `minDist >= 370 m`) to call `shadowAtFar(in.camRelPos, N)` while keeping `shadowAt(in.camRelPos, N)` on `fs` and `fsSurfacesMid`.
+   - Dropped unreferenced `TER_HAS_AO: 0` from `buildSurfFarSpecConstants` and removed its temporary `IN_FLIGHT_PR_EXCEPTIONS` entry in `packages/render/src/device/pipeline-constants.test.ts` (`Refs #5074`).
 3. **`packages/render/src/valley-mist/valley-mist.wgsl`:**
    - Hoisted uniform-only `unitSunDir`, `invTwoRadius = 0.5 / max(vm.env0.z, 1000.0)`, and `-invScaleSafe * VM_LOG2E` from `fs` into `vs` (`sunDirAndCurv` + `ambientRgb.w`).
    - Deferred `inverseSqrt(dist2)` / `nearFade` past `basinWeight <= 1e-4` and deferred `rd = rel * invDist` past `alpha <= 1e-4`.
@@ -78,5 +79,6 @@ Direct pixel comparison (`channelThreshold = 16`, `maxDiffRatio = 0.025`) of bra
 
 - `pnpm exec biome check` on all edited TS files: **PASS (`0` warnings/errors)**.
 - `pnpm --filter @arcward/render exec vitest run --project node --repeats 3 src/shadows/lifecycle.test.ts src/shadows/producers.test.ts src/valley-mist/pass.test.ts`: **3/3 files, 42/42 x 3 PASS in `2.25 s`**.
-- `pnpm --filter @arcward/render exec vitest run --project node src/shadows/ src/terrain/ src/valley-mist/`: **24/24 files, 220/220 tests PASS**.
-- Off-GPU `pnpm check --browser=none`: **PASS** (full uncached `pnpm check` with `@arcward/render` Chromium/WebGPU suites queued on `[chromium-slot]`).
+- `pnpm --filter @arcward/render exec vitest run --project node src/device/pipeline-constants.test.ts src/shadows/ src/terrain/ src/valley-mist/`: **25/25 files, 222/222 tests PASS in `3.10 s`**.
+- Targeted Apple Metal 3 Chromium/WebGPU suite (`pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/shadows/ src/terrain/ src/valley-mist/`): **13/13 files, 57/57 tests PASS in `9.40 s`** (`terrain golden: 0 of 9216 pixels differ`, `valley-mist 1080p high: cpuP50=0.0050 ms f16=true sw=false`).
+- Full uncached `pnpm check` (post-`origin/main` `714631d45` merge, `0` cached across all tasks): **`pnpm check passed on 66dbc3b36 in 50 s`** (`19/19` repo checks `4.3 s`; `@arcward/render:test:node` `306/306` / `2169/2169`; `@arcward/web:test:node` `328/328` / `1944/1944`; `@arcward/render:test:browser` `184 passed | 1 skipped (185)` / `547 passed | 1 skipped (548)` in `21.54 s`).
