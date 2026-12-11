@@ -81,27 +81,6 @@ import {
   type StartVolcanicGeothermalOptions,
   type StartWaterAcousticsOptions,
   type StormFrontAudioHandle,
-  startAlpineGlacier,
-  startAuroraChoir,
-  startBeaconChimes,
-  startBiomeAmbience,
-  startBuildersGate,
-  startCaveDrip,
-  startCoralLagoon,
-  startCylinderResonance,
-  startDesertCanyon,
-  startExcavationBed,
-  startHabitatAcoustics,
-  startObsidianSteppe,
-  startRedwoodCanopy,
-  startShelterHearth,
-  startSoaringWind,
-  startStormFrontAudio,
-  startTidalEstuary,
-  startTransitMaglev,
-  startTraversalAudio,
-  startVolcanicGeothermal,
-  startWaterAcoustics,
   type TidalEstuaryHandle,
   type TidalEstuarySample,
   type TidalEstuaryTargets,
@@ -131,7 +110,9 @@ import {
   AUDIO_A11Y_STORAGE_KEY,
   AUDIO_CAPTIONS_CUE_EVENT,
   type AudioA11yPreferences,
+  publishAudioMutePreference,
   subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import {
@@ -139,6 +120,10 @@ import {
   createEarnedMomentTracker,
   evaluateEarnedMoment,
 } from '../audio/moments.ts';
+import {
+  type AudioDirectorEngineLoaders,
+  DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS,
+} from './engines/loaders.ts';
 import {
   AUDIO_DIRECTOR_AURORA_CHOIR_BASE_GAIN,
   AUDIO_DIRECTOR_AURORA_GLINT_COOLDOWN_MS,
@@ -200,26 +185,26 @@ import {
   detectEclipseTransition,
   EXCAVATION_ACTIVITY_DECAY_MS,
   extractStormWeatherSample,
+  formatAudioDirectorAuroraChoirStatus,
+  formatAudioDirectorBiomeStatus,
+  formatAudioDirectorBuildersGateStatus,
+  formatAudioDirectorCaveDripStatus,
+  formatAudioDirectorCoralLagoonStatus,
+  formatAudioDirectorCylinderStatus,
+  formatAudioDirectorDesertStatus,
+  formatAudioDirectorExcavationStatus,
+  formatAudioDirectorGlacierStatus,
+  formatAudioDirectorMaglevStatus,
+  formatAudioDirectorObsidianSteppeStatus,
+  formatAudioDirectorRedwoodCanopyStatus,
+  formatAudioDirectorShelterStatus,
+  formatAudioDirectorSoaringWindStatus,
+  formatAudioDirectorTidalEstuaryStatus,
+  formatAudioDirectorVolcanicStatus,
+  formatAudioDirectorWaterStatus,
   isPoseInOptionBWindow,
   normalizeDigStratum,
-  resolveAudioDirectorAuroraChoirStatus,
   resolveAudioDirectorBeaconStatus,
-  resolveAudioDirectorBiomeStatus,
-  resolveAudioDirectorBuildersGateStatus,
-  resolveAudioDirectorCaveDripStatus,
-  resolveAudioDirectorCoralLagoonStatus,
-  resolveAudioDirectorCylinderStatus,
-  resolveAudioDirectorDesertStatus,
-  resolveAudioDirectorExcavationStatus,
-  resolveAudioDirectorGlacierStatus,
-  resolveAudioDirectorMaglevStatus,
-  resolveAudioDirectorObsidianSteppeStatus,
-  resolveAudioDirectorRedwoodCanopyStatus,
-  resolveAudioDirectorShelterStatus,
-  resolveAudioDirectorSoaringWindStatus,
-  resolveAudioDirectorTidalEstuaryStatus,
-  resolveAudioDirectorVolcanicStatus,
-  resolveAudioDirectorWaterStatus,
   resolveTraversalSurfaceForPose,
   ringSpecToHabitatRing,
   ringSpecToMusicSeed,
@@ -481,10 +466,20 @@ export interface AttachAudioDirectorOptions {
         options: StartCoralLagoonOptions,
       ) => CoralLagoonHandle)
     | null;
+  /** Optional overrides for lazy per-engine dynamic module loaders (useful in deterministic tests). */
+  readonly engineLoaders?: Partial<AudioDirectorEngineLoaders>;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
   readonly initialGestureUnlocked?: boolean;
+}
+
+function hasAudioWorkletSupport(ctx: BaseAudioContext): boolean {
+  return (
+    Boolean(ctx.audioWorklet) &&
+    typeof ctx.audioWorklet.addModule === 'function' &&
+    typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode === 'function'
+  );
 }
 
 function safeCall(fn: (() => void) | undefined): void {
@@ -751,6 +746,57 @@ export function attachAudioDirector(
   let cachedWorldCtx: RingContext | null = null;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
 
+  const engineLoaders: AudioDirectorEngineLoaders = opts.engineLoaders
+    ? { ...DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS, ...opts.engineLoaders }
+    : DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS;
+  const loadingEngines = new Set<keyof AudioDirectorEngineLoaders>();
+  const failedEngines = new Set<keyof AudioDirectorEngineLoaders>();
+
+  const launchEngine = <K extends keyof AudioDirectorEngineLoaders>(
+    key: K,
+    customFactory: Awaited<ReturnType<AudioDirectorEngineLoaders[K]>> | null | undefined,
+    isAlreadyStarted: () => boolean,
+    shouldActivate: (() => boolean) | null,
+    mount: (
+      ctx: BaseAudioContext,
+      factory: Awaited<ReturnType<AudioDirectorEngineLoaders[K]>>,
+      isCustom: boolean,
+    ) => void,
+  ): void => {
+    if (disposed || isAlreadyStarted() || customFactory === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    if (typeof customFactory === 'function') {
+      mount(ctx, customFactory, true);
+      return;
+    }
+    if (!hasAudioWorkletSupport(ctx)) return;
+    if (loadingEngines.has(key) || failedEngines.has(key)) return;
+    if (shouldActivate && !shouldActivate()) return;
+    loadingEngines.add(key);
+    const load = engineLoaders[key] as () => Promise<
+      Awaited<ReturnType<AudioDirectorEngineLoaders[K]>>
+    >;
+    let pending: Promise<Awaited<ReturnType<AudioDirectorEngineLoaders[K]>>>;
+    try {
+      pending = Promise.resolve(load());
+    } catch {
+      loadingEngines.delete(key);
+      failedEngines.add(key);
+      return;
+    }
+    void pending
+      .then((factory) => {
+        loadingEngines.delete(key);
+        if (disposed || isAlreadyStarted() || director.context !== ctx) return;
+        mount(ctx, factory, false);
+      })
+      .catch(() => {
+        loadingEngines.delete(key);
+        failedEngines.add(key);
+      });
+  };
+
   const handleMusicCaption = (ev: MusicCaptionEvent): void => {
     if (disposed) return;
     director.emitCue({
@@ -774,6 +820,18 @@ export function attachAudioDirector(
 
   const initialA11y = a11ySub.get();
   syncA11yToDirector(director, initialA11y);
+
+  let broadcastingMute = false;
+  const muteSub = subscribeAudioMutePreference(
+    (muted) => {
+      if (disposed || broadcastingMute) return;
+      applyMutedState(muted, false);
+    },
+    { doc, storage: opts.storage },
+  );
+  if (muteSub.get() && !director.getMixState().muted) {
+    director.setMuted(true);
+  }
 
   const music: AmbientMusicController = opts.createMusic
     ? opts.createMusic(director.context, handleMusicCaption, app.spec)
@@ -828,76 +886,73 @@ export function attachAudioDirector(
   };
 
   const ensureHabitatStarted = (): void => {
-    if (disposed || habitatHandle || opts.startHabitat === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startHabitat === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startHabitat ?? startHabitatAcoustics;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const prefs = a11ySub.get();
-    const mix = director.getMixState();
-    const biomeMix = deriveHabitatBiomeMix(lastGroundH, lastAglM, app.spec?.oceanFraction);
-    const airDensity =
-      typeof app.spec?.atmosphere?.density === 'number' &&
-      Number.isFinite(app.spec.atmosphere.density)
-        ? app.spec.atmosphere.density
-        : 1;
-    try {
-      const created = factory(ctx, dest, {
-        ring: ringSpecToHabitatRing(app.spec),
-        initialParams: {
-          gain: mix.muted
-            ? 0
-            : AUDIO_DIRECTOR_HABITAT_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience,
-          biome: biomeMix.biome,
-          forestCanopy: biomeMix.forestCanopy,
-          meadowOpenness: biomeMix.meadowOpenness,
-          coastProximity: biomeMix.coastProximity,
-          aglM: lastAglM,
-          heightM: lastHeightM,
-          daylight,
-          stormIntensity,
-          airDensity,
-          reducedMotion,
-          mono: mix.mono,
-        },
-      });
-      habitatHandle = created;
-      habitatProfile = created.profile;
-      habitatActive = true;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (habitatHandle === created) {
-            habitatActive = true;
-            syncHabitatParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load (incognito/headless/CSP).
-          if (habitatHandle === created) {
-            habitatHandle = null;
-            habitatActive = false;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      habitatHandle = null;
-      habitatActive = false;
-    }
+    launchEngine(
+      'habitat',
+      opts.startHabitat,
+      () => habitatHandle !== null,
+      null,
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const prefs = a11ySub.get();
+        const mix = director.getMixState();
+        const biomeMix = deriveHabitatBiomeMix(lastGroundH, lastAglM, app.spec?.oceanFraction);
+        const airDensity =
+          typeof app.spec?.atmosphere?.density === 'number' &&
+          Number.isFinite(app.spec.atmosphere.density)
+            ? app.spec.atmosphere.density
+            : 1;
+        try {
+          const created = factory(ctx, dest, {
+            ring: ringSpecToHabitatRing(app.spec),
+            initialParams: {
+              gain: mix.muted
+                ? 0
+                : AUDIO_DIRECTOR_HABITAT_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience,
+              biome: biomeMix.biome,
+              forestCanopy: biomeMix.forestCanopy,
+              meadowOpenness: biomeMix.meadowOpenness,
+              coastProximity: biomeMix.coastProximity,
+              aglM: lastAglM,
+              heightM: lastHeightM,
+              daylight,
+              stormIntensity,
+              airDensity,
+              reducedMotion,
+              mono: mix.mono,
+            },
+          });
+          habitatHandle = created;
+          habitatProfile = created.profile;
+          habitatActive = true;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (habitatHandle === created) {
+                habitatActive = true;
+                syncHabitatParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load (incognito/headless/CSP).
+              if (!isCustom) failedEngines.add('habitat');
+              if (habitatHandle === created) {
+                habitatHandle = null;
+                habitatActive = false;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('habitat');
+          habitatHandle = null;
+          habitatActive = false;
+        }
+      },
+    );
   };
 
   const syncTraversalParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
@@ -935,71 +990,70 @@ export function attachAudioDirector(
   };
 
   const ensureTraversalStarted = (): void => {
-    if (disposed || traversalHandle || opts.startTraversal === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startTraversal === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startTraversal ?? startTraversalAudio;
-    const dest = director.categoryInput('footsteps') ?? director.masterOutput ?? null;
-    const prefs = a11ySub.get();
-    const mix = director.getMixState();
-    const airDensity =
-      typeof app.spec?.atmosphere?.density === 'number' &&
-      Number.isFinite(app.spec.atmosphere.density)
-        ? app.spec.atmosphere.density
-        : 1;
-    try {
-      const created = factory(ctx, dest, {
-        initialParams: {
-          airDensity,
-          mode: traversalMode,
-          surface: traversalSurface,
-          grounded: traversalGrounded,
-          speedMps: traversalSpeedMps,
-          verticalSpeedMps: traversalVerticalMps,
-          bankRad: traversalBankRad,
-          gain: mix.muted
-            ? 0
-            : AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN * prefs.effectsGain * mix.duckFactors.footsteps,
-          reducedMotion,
-          mono: mix.mono,
-        },
-      });
-      traversalHandle = created;
-      traversalActive = true;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (traversalHandle === created) {
-            traversalActive = true;
-            syncTraversalParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (traversalHandle === created) {
-            traversalHandle = null;
-            traversalActive = false;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      traversalHandle = null;
-      traversalActive = false;
-    }
+    launchEngine(
+      'traversal',
+      opts.startTraversal,
+      () => traversalHandle !== null,
+      null,
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('footsteps') ?? director.masterOutput ?? null;
+        const prefs = a11ySub.get();
+        const mix = director.getMixState();
+        const airDensity =
+          typeof app.spec?.atmosphere?.density === 'number' &&
+          Number.isFinite(app.spec.atmosphere.density)
+            ? app.spec.atmosphere.density
+            : 1;
+        try {
+          const created = factory(ctx, dest, {
+            initialParams: {
+              airDensity,
+              mode: traversalMode,
+              surface: traversalSurface,
+              grounded: traversalGrounded,
+              speedMps: traversalSpeedMps,
+              verticalSpeedMps: traversalVerticalMps,
+              bankRad: traversalBankRad,
+              gain: mix.muted
+                ? 0
+                : AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN *
+                  prefs.effectsGain *
+                  mix.duckFactors.footsteps,
+              reducedMotion,
+              mono: mix.mono,
+            },
+          });
+          traversalHandle = created;
+          traversalActive = true;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (traversalHandle === created) {
+                traversalActive = true;
+                syncTraversalParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('traversal');
+              if (traversalHandle === created) {
+                traversalHandle = null;
+                traversalActive = false;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('traversal');
+          traversalHandle = null;
+          traversalActive = false;
+        }
+      },
+    );
   };
 
   const getSpecAirDensity = (): number => {
@@ -1007,8 +1061,24 @@ export function attachAudioDirector(
     return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(4, raw)) : 1;
   };
 
+  const shouldActivateStorm = (): boolean => {
+    const specDensity = getSpecAirDensity();
+    const effectiveAirDensity = specDensity <= 0.01 ? 0 : stormAirDensity;
+    return (
+      effectiveAirDensity > 0.01 &&
+      (stormPrecipIntensity > 0 ||
+        stormIntensity > 0.01 ||
+        stormWindMps > 0.5 ||
+        stormCellDistM < 20_000)
+    );
+  };
+
   const syncStormParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !stormHandle) return;
+    if (disposed) return;
+    if (!stormHandle) {
+      if (unlocked) ensureStormStarted();
+      return;
+    }
     const mix = director.getMixState();
     const specDensity = getSpecAirDensity();
     const effectiveAirDensity = specDensity <= 0.01 ? 0 : stormAirDensity;
@@ -1032,67 +1102,64 @@ export function attachAudioDirector(
     }
   };
 
-  const ensureStormStarted = (): void => {
-    if (disposed || stormHandle || opts.startStorm === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startStorm === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startStorm ?? startStormFrontAudio;
-    const dest = director.categoryInput('weather') ?? director.masterOutput ?? null;
-    const prefs = a11ySub.get();
-    const mix = director.getMixState();
-    const specDensity = getSpecAirDensity();
-    const effectiveAirDensity = specDensity <= 0.01 ? 0 : stormAirDensity;
-    try {
-      const created = factory(ctx, dest, {
-        initialParams: {
-          precipitation: stormPrecipitation,
-          intensity: effectiveAirDensity <= 0.01 ? 0 : stormPrecipIntensity,
-          windSpeedMps: stormWindMps,
-          airDensity: effectiveAirDensity,
-          shelter: enclosure,
-          gain: mix.muted
-            ? 0
-            : AUDIO_DIRECTOR_STORM_BASE_GAIN * prefs.effectsGain * mix.duckFactors.weather,
-          reducedMotion,
-          mono: mix.mono,
-        },
-      });
-      stormHandle = created;
-      stormActive = true;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (stormHandle === created) {
-            stormActive = true;
-            syncStormParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (stormHandle === created) {
-            stormHandle = null;
-            stormActive = false;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      stormHandle = null;
-      stormActive = false;
-    }
+  const ensureStormStarted = (force = false): void => {
+    launchEngine(
+      'storm',
+      opts.startStorm,
+      () => stormHandle !== null,
+      force ? null : shouldActivateStorm,
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('weather') ?? director.masterOutput ?? null;
+        const prefs = a11ySub.get();
+        const mix = director.getMixState();
+        const specDensity = getSpecAirDensity();
+        const effectiveAirDensity = specDensity <= 0.01 ? 0 : stormAirDensity;
+        try {
+          const created = factory(ctx, dest, {
+            initialParams: {
+              precipitation: stormPrecipitation,
+              intensity: effectiveAirDensity <= 0.01 ? 0 : stormPrecipIntensity,
+              windSpeedMps: stormWindMps,
+              airDensity: effectiveAirDensity,
+              shelter: enclosure,
+              gain: mix.muted
+                ? 0
+                : AUDIO_DIRECTOR_STORM_BASE_GAIN * prefs.effectsGain * mix.duckFactors.weather,
+              reducedMotion,
+              mono: mix.mono,
+            },
+          });
+          stormHandle = created;
+          stormActive = true;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (stormHandle === created) {
+                stormActive = true;
+                syncStormParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('storm');
+              if (stormHandle === created) {
+                stormHandle = null;
+                stormActive = false;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('storm');
+          stormHandle = null;
+          stormActive = false;
+        }
+      },
+    );
   };
 
   const computeCurrentBiomeSample = (
@@ -1128,53 +1195,50 @@ export function attachAudioDirector(
   };
 
   const ensureBiomeStarted = (): void => {
-    if (disposed || biomeHandle || opts.startBiome === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startBiome === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startBiome ?? startBiomeAmbience;
-    const dest = director.categoryInput('soundscape') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentBiomeSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      biomeHandle = created;
-      biomeActive = true;
-      lastBiomeTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (biomeHandle === created) {
-            biomeActive = true;
-            syncBiomeParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (biomeHandle === created) {
-            biomeHandle = null;
-            biomeActive = false;
-            lastBiomeTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      biomeHandle = null;
-      biomeActive = false;
-      lastBiomeTargets = null;
-    }
+    launchEngine(
+      'biome',
+      opts.startBiome,
+      () => biomeHandle !== null,
+      null,
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('soundscape') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentBiomeSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          biomeHandle = created;
+          biomeActive = true;
+          lastBiomeTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (biomeHandle === created) {
+                biomeActive = true;
+                syncBiomeParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('biome');
+              if (biomeHandle === created) {
+                biomeHandle = null;
+                biomeActive = false;
+                lastBiomeTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('biome');
+          biomeHandle = null;
+          biomeActive = false;
+          lastBiomeTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentBeaconParams = (
@@ -1207,7 +1271,12 @@ export function attachAudioDirector(
     if (disposed) return;
     const params = computeCurrentBeaconParams(prefs);
     lastBeaconParams = params;
-    if (!beaconsHandle) return;
+    if (!beaconsHandle) {
+      if (unlocked && params.airDensity > 0 && params.sources.length > 0) {
+        ensureBeaconsStarted();
+      }
+      return;
+    }
     try {
       beaconsHandle.setParams(params);
     } catch {
@@ -1216,53 +1285,54 @@ export function attachAudioDirector(
   };
 
   const ensureBeaconsStarted = (): void => {
-    if (disposed || beaconsHandle || opts.startBeacons === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startBeacons === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startBeacons ?? startBeaconChimes;
-    const dest = director.categoryInput('ui') ?? director.masterOutput ?? null;
-    const initialParams = computeCurrentBeaconParams();
-    lastBeaconParams = initialParams;
-    try {
-      const created = factory(ctx, dest, { initialParams });
-      beaconsHandle = created;
-      beaconsActive = true;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (beaconsHandle === created) {
-            beaconsActive = true;
-            syncBeaconParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (beaconsHandle === created) {
-            beaconsHandle = null;
-            beaconsActive = false;
-            lastBeaconParams = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      beaconsHandle = null;
-      beaconsActive = false;
-      lastBeaconParams = null;
-    }
+    launchEngine(
+      'beacons',
+      opts.startBeacons,
+      () => beaconsHandle !== null,
+      () => {
+        const params = computeCurrentBeaconParams();
+        lastBeaconParams = params;
+        return params.airDensity > 0 && params.sources.length > 0;
+      },
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ui') ?? director.masterOutput ?? null;
+        const initialParams = computeCurrentBeaconParams();
+        lastBeaconParams = initialParams;
+        try {
+          const created = factory(ctx, dest, { initialParams });
+          beaconsHandle = created;
+          beaconsActive = true;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (beaconsHandle === created) {
+                beaconsActive = true;
+                syncBeaconParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('beacons');
+              if (beaconsHandle === created) {
+                beaconsHandle = null;
+                beaconsActive = false;
+                lastBeaconParams = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('beacons');
+          beaconsHandle = null;
+          beaconsActive = false;
+          lastBeaconParams = null;
+        }
+      },
+    );
   };
 
   const computeCurrentWaterSample = (
@@ -1285,8 +1355,18 @@ export function attachAudioDirector(
     });
   };
 
+  const isWaterSampleActive = (sample: WaterAcousticsSample): boolean =>
+    sample.airDensity > 0 &&
+    !sample.wrecked &&
+    !sample.inOptionBWindow &&
+    (sample.submerged || sample.shoreProximity > 0 || sample.cascadeProximity > 0);
+
   const syncWaterParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !waterHandle) return;
+    if (disposed) return;
+    if (!waterHandle) {
+      if (unlocked) ensureWaterStarted();
+      return;
+    }
     const sample = computeCurrentWaterSample(prefs);
     try {
       lastWaterTargets = waterHandle.setSample(sample);
@@ -1296,53 +1376,50 @@ export function attachAudioDirector(
   };
 
   const ensureWaterStarted = (): void => {
-    if (disposed || waterHandle || opts.startWater === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startWater === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startWater ?? startWaterAcoustics;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentWaterSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      waterHandle = created;
-      waterActive = true;
-      lastWaterTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (waterHandle === created) {
-            waterActive = true;
-            syncWaterParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (waterHandle === created) {
-            waterHandle = null;
-            waterActive = false;
-            lastWaterTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      waterHandle = null;
-      waterActive = false;
-      lastWaterTargets = null;
-    }
+    launchEngine(
+      'water',
+      opts.startWater,
+      () => waterHandle !== null,
+      () => isWaterSampleActive(computeCurrentWaterSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentWaterSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          waterHandle = created;
+          waterActive = true;
+          lastWaterTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (waterHandle === created) {
+                waterActive = true;
+                syncWaterParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('water');
+              if (waterHandle === created) {
+                waterHandle = null;
+                waterActive = false;
+                lastWaterTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('water');
+          waterHandle = null;
+          waterActive = false;
+          lastWaterTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentCylinderSample = (
@@ -1362,8 +1439,15 @@ export function attachAudioDirector(
     });
   };
 
+  const isCylinderSampleActive = (sample: CylinderResonanceSample): boolean =>
+    sample.ends === 'caps' && sample.airDensity > 0 && !sample.wrecked;
+
   const syncCylinderParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !cylinderHandle) return;
+    if (disposed) return;
+    if (!cylinderHandle) {
+      if (unlocked) ensureCylinderStarted();
+      return;
+    }
     const sample = computeCurrentCylinderSample(prefs);
     try {
       lastCylinderTargets = cylinderHandle.setSample(sample);
@@ -1373,53 +1457,50 @@ export function attachAudioDirector(
   };
 
   const ensureCylinderStarted = (): void => {
-    if (disposed || cylinderHandle || opts.startCylinder === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startCylinder === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startCylinder ?? startCylinderResonance;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentCylinderSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      cylinderHandle = created;
-      cylinderActive = true;
-      lastCylinderTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (cylinderHandle === created) {
-            cylinderActive = true;
-            syncCylinderParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (cylinderHandle === created) {
-            cylinderHandle = null;
-            cylinderActive = false;
-            lastCylinderTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      cylinderHandle = null;
-      cylinderActive = false;
-      lastCylinderTargets = null;
-    }
+    launchEngine(
+      'cylinder',
+      opts.startCylinder,
+      () => cylinderHandle !== null,
+      () => isCylinderSampleActive(computeCurrentCylinderSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentCylinderSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          cylinderHandle = created;
+          cylinderActive = true;
+          lastCylinderTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (cylinderHandle === created) {
+                cylinderActive = true;
+                syncCylinderParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('cylinder');
+              if (cylinderHandle === created) {
+                cylinderHandle = null;
+                cylinderActive = false;
+                lastCylinderTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('cylinder');
+          cylinderHandle = null;
+          cylinderActive = false;
+          lastCylinderTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentVolcanicSample = (
@@ -1442,8 +1523,19 @@ export function attachAudioDirector(
     });
   };
 
+  const isVolcanicSampleActive = (sample: VolcanicGeothermalSample): boolean =>
+    sample.airDensity > 0 &&
+    !sample.wrecked &&
+    !sample.inOptionBWindow &&
+    !sample.submerged &&
+    (sample.ventProximity > 0 || sample.springProximity > 0 || sample.calderaActivity > 0);
+
   const syncVolcanicParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !volcanicHandle) return;
+    if (disposed) return;
+    if (!volcanicHandle) {
+      if (unlocked) ensureVolcanicStarted();
+      return;
+    }
     const sample = computeCurrentVolcanicSample(prefs);
     try {
       lastVolcanicTargets = volcanicHandle.setSample(sample);
@@ -1453,53 +1545,50 @@ export function attachAudioDirector(
   };
 
   const ensureVolcanicStarted = (): void => {
-    if (disposed || volcanicHandle || opts.startVolcanic === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startVolcanic === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startVolcanic ?? startVolcanicGeothermal;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentVolcanicSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      volcanicHandle = created;
-      volcanicActive = true;
-      lastVolcanicTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (volcanicHandle === created) {
-            volcanicActive = true;
-            syncVolcanicParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (volcanicHandle === created) {
-            volcanicHandle = null;
-            volcanicActive = false;
-            lastVolcanicTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      volcanicHandle = null;
-      volcanicActive = false;
-      lastVolcanicTargets = null;
-    }
+    launchEngine(
+      'volcanic',
+      opts.startVolcanic,
+      () => volcanicHandle !== null,
+      () => isVolcanicSampleActive(computeCurrentVolcanicSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentVolcanicSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          volcanicHandle = created;
+          volcanicActive = true;
+          lastVolcanicTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (volcanicHandle === created) {
+                volcanicActive = true;
+                syncVolcanicParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('volcanic');
+              if (volcanicHandle === created) {
+                volcanicHandle = null;
+                volcanicActive = false;
+                lastVolcanicTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('volcanic');
+          volcanicHandle = null;
+          volcanicActive = false;
+          lastVolcanicTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentGlacierSample = (
@@ -1524,8 +1613,19 @@ export function attachAudioDirector(
     });
   };
 
+  const isGlacierSampleActive = (sample: AlpineGlacierSample): boolean =>
+    sample.airDensity > 0 &&
+    !sample.wrecked &&
+    !sample.inOptionBWindow &&
+    !sample.submerged &&
+    (sample.iceCoverage > 0 || sample.calvingProximity > 0);
+
   const syncGlacierParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !glacierHandle) return;
+    if (disposed) return;
+    if (!glacierHandle) {
+      if (unlocked) ensureGlacierStarted();
+      return;
+    }
     const sample = computeCurrentGlacierSample(prefs);
     try {
       lastGlacierTargets = glacierHandle.setSample(sample);
@@ -1535,53 +1635,50 @@ export function attachAudioDirector(
   };
 
   const ensureGlacierStarted = (): void => {
-    if (disposed || glacierHandle || opts.startGlacier === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startGlacier === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startGlacier ?? startAlpineGlacier;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentGlacierSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      glacierHandle = created;
-      glacierActive = true;
-      lastGlacierTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (glacierHandle === created) {
-            glacierActive = true;
-            syncGlacierParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (glacierHandle === created) {
-            glacierHandle = null;
-            glacierActive = false;
-            lastGlacierTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      glacierHandle = null;
-      glacierActive = false;
-      lastGlacierTargets = null;
-    }
+    launchEngine(
+      'glacier',
+      opts.startGlacier,
+      () => glacierHandle !== null,
+      () => isGlacierSampleActive(computeCurrentGlacierSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentGlacierSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          glacierHandle = created;
+          glacierActive = true;
+          lastGlacierTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (glacierHandle === created) {
+                glacierActive = true;
+                syncGlacierParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('glacier');
+              if (glacierHandle === created) {
+                glacierHandle = null;
+                glacierActive = false;
+                lastGlacierTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('glacier');
+          glacierHandle = null;
+          glacierActive = false;
+          lastGlacierTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentDesertSample = (
@@ -1606,8 +1703,19 @@ export function attachAudioDirector(
     });
   };
 
+  const isDesertSampleActive = (sample: DesertCanyonSample): boolean =>
+    sample.airDensity > 0 &&
+    !sample.wrecked &&
+    !sample.inOptionBWindow &&
+    !sample.submerged &&
+    (sample.duneProximity > 0 || sample.slotEnclosure > 0);
+
   const syncDesertParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !desertHandle) return;
+    if (disposed) return;
+    if (!desertHandle) {
+      if (unlocked) ensureDesertStarted();
+      return;
+    }
     const sample = computeCurrentDesertSample(prefs);
     try {
       lastDesertTargets = desertHandle.setSample(sample);
@@ -1617,53 +1725,50 @@ export function attachAudioDirector(
   };
 
   const ensureDesertStarted = (): void => {
-    if (disposed || desertHandle || opts.startDesert === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startDesert === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startDesert ?? startDesertCanyon;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentDesertSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      desertHandle = created;
-      desertActive = true;
-      lastDesertTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (desertHandle === created) {
-            desertActive = true;
-            syncDesertParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (desertHandle === created) {
-            desertHandle = null;
-            desertActive = false;
-            lastDesertTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      desertHandle = null;
-      desertActive = false;
-      lastDesertTargets = null;
-    }
+    launchEngine(
+      'desert',
+      opts.startDesert,
+      () => desertHandle !== null,
+      () => isDesertSampleActive(computeCurrentDesertSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentDesertSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          desertHandle = created;
+          desertActive = true;
+          lastDesertTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (desertHandle === created) {
+                desertActive = true;
+                syncDesertParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('desert');
+              if (desertHandle === created) {
+                desertHandle = null;
+                desertActive = false;
+                lastDesertTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('desert');
+          desertHandle = null;
+          desertActive = false;
+          lastDesertTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentShelterSample = (
@@ -1691,8 +1796,19 @@ export function attachAudioDirector(
     });
   };
 
+  const isShelterSampleActive = (sample: ShelterHearthSample): boolean =>
+    !sample.wrecked &&
+    !sample.inOptionBWindow &&
+    !sample.submerged &&
+    (sample.enclosure > 0 || sample.hearthLit || sample.hearthWarmth > 0 || sample.beaconLit) &&
+    (sample.airDensity > 0 || sample.pressurized);
+
   const syncShelterParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !shelterHandle) return;
+    if (disposed) return;
+    if (!shelterHandle) {
+      if (unlocked) ensureShelterStarted();
+      return;
+    }
     const sample = computeCurrentShelterSample(prefs);
     try {
       lastShelterTargets = shelterHandle.setSample(sample);
@@ -1702,53 +1818,50 @@ export function attachAudioDirector(
   };
 
   const ensureShelterStarted = (): void => {
-    if (disposed || shelterHandle || opts.startShelter === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startShelter === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startShelter ?? startShelterHearth;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentShelterSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      shelterHandle = created;
-      shelterActive = true;
-      lastShelterTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (shelterHandle === created) {
-            shelterActive = true;
-            syncShelterParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (shelterHandle === created) {
-            shelterHandle = null;
-            shelterActive = false;
-            lastShelterTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      shelterHandle = null;
-      shelterActive = false;
-      lastShelterTargets = null;
-    }
+    launchEngine(
+      'shelter',
+      opts.startShelter,
+      () => shelterHandle !== null,
+      () => isShelterSampleActive(computeCurrentShelterSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentShelterSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          shelterHandle = created;
+          shelterActive = true;
+          lastShelterTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (shelterHandle === created) {
+                shelterActive = true;
+                syncShelterParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('shelter');
+              if (shelterHandle === created) {
+                shelterHandle = null;
+                shelterActive = false;
+                lastShelterTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('shelter');
+          shelterHandle = null;
+          shelterActive = false;
+          lastShelterTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentBuildersGateSample = (
@@ -1779,8 +1892,19 @@ export function attachAudioDirector(
     });
   };
 
+  const isBuildersGateSampleActive = (sample: BuildersGateSample): boolean =>
+    sample.phase !== 'on-ring' ||
+    sample.gateProximity > 0 ||
+    sample.railCharge > 0 ||
+    sample.orbitalHush > 0 ||
+    craftMounted;
+
   const syncBuildersGateParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !buildersGateHandle) return;
+    if (disposed) return;
+    if (!buildersGateHandle) {
+      if (unlocked) ensureBuildersGateStarted();
+      return;
+    }
     const sample = computeCurrentBuildersGateSample(prefs);
     try {
       lastBuildersGateTargets = buildersGateHandle.setSample(sample);
@@ -1790,53 +1914,50 @@ export function attachAudioDirector(
   };
 
   const ensureBuildersGateStarted = (): void => {
-    if (disposed || buildersGateHandle || opts.startBuildersGate === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startBuildersGate === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startBuildersGate ?? startBuildersGate;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentBuildersGateSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      buildersGateHandle = created;
-      buildersGateActive = true;
-      lastBuildersGateTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (buildersGateHandle === created) {
-            buildersGateActive = true;
-            syncBuildersGateParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (buildersGateHandle === created) {
-            buildersGateHandle = null;
-            buildersGateActive = false;
-            lastBuildersGateTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      buildersGateHandle = null;
-      buildersGateActive = false;
-      lastBuildersGateTargets = null;
-    }
+    launchEngine(
+      'buildersGate',
+      opts.startBuildersGate,
+      () => buildersGateHandle !== null,
+      () => isBuildersGateSampleActive(computeCurrentBuildersGateSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentBuildersGateSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          buildersGateHandle = created;
+          buildersGateActive = true;
+          lastBuildersGateTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (buildersGateHandle === created) {
+                buildersGateActive = true;
+                syncBuildersGateParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('buildersGate');
+              if (buildersGateHandle === created) {
+                buildersGateHandle = null;
+                buildersGateActive = false;
+                lastBuildersGateTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('buildersGate');
+          buildersGateHandle = null;
+          buildersGateActive = false;
+          lastBuildersGateTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentMaglevSample = (
@@ -1858,8 +1979,15 @@ export function attachAudioDirector(
     });
   };
 
+  const isMaglevSampleActive = (sample: TransitMaglevSample): boolean =>
+    sample.speedMps > 0 || sample.braking > 0;
+
   const syncMaglevParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !maglevHandle) return;
+    if (disposed) return;
+    if (!maglevHandle) {
+      if (unlocked) ensureMaglevStarted();
+      return;
+    }
     const sample = computeCurrentMaglevSample(prefs);
     try {
       lastMaglevTargets = maglevHandle.setSample(sample);
@@ -1869,53 +1997,50 @@ export function attachAudioDirector(
   };
 
   const ensureMaglevStarted = (): void => {
-    if (disposed || maglevHandle || opts.startMaglev === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startMaglev === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startMaglev ?? startTransitMaglev;
-    const dest = director.categoryInput('craft') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentMaglevSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      maglevHandle = created;
-      maglevActive = true;
-      lastMaglevTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (maglevHandle === created) {
-            maglevActive = true;
-            syncMaglevParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (maglevHandle === created) {
-            maglevHandle = null;
-            maglevActive = false;
-            lastMaglevTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      maglevHandle = null;
-      maglevActive = false;
-      lastMaglevTargets = null;
-    }
+    launchEngine(
+      'maglev',
+      opts.startMaglev,
+      () => maglevHandle !== null,
+      () => isMaglevSampleActive(computeCurrentMaglevSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('craft') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentMaglevSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          maglevHandle = created;
+          maglevActive = true;
+          lastMaglevTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (maglevHandle === created) {
+                maglevActive = true;
+                syncMaglevParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('maglev');
+              if (maglevHandle === created) {
+                maglevHandle = null;
+                maglevActive = false;
+                lastMaglevTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('maglev');
+          maglevHandle = null;
+          maglevActive = false;
+          lastMaglevTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentSoaringWindSample = (
@@ -1946,8 +2071,16 @@ export function attachAudioDirector(
     });
   };
 
+  const isSoaringWindSampleActive = (sample: SoaringWindSample): boolean =>
+    sample.airDensity > 0 &&
+    (sample.airspeedMps > 0 || sample.thermalLift > 0 || sample.cloudMoisture > 0);
+
   const syncSoaringWindParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !soaringWindHandle) return;
+    if (disposed) return;
+    if (!soaringWindHandle) {
+      if (unlocked) ensureSoaringWindStarted();
+      return;
+    }
     const sample = computeCurrentSoaringWindSample(prefs);
     try {
       lastSoaringWindTargets = soaringWindHandle.setSample(sample);
@@ -1957,53 +2090,50 @@ export function attachAudioDirector(
   };
 
   const ensureSoaringWindStarted = (): void => {
-    if (disposed || soaringWindHandle || opts.startSoaringWind === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startSoaringWind === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startSoaringWind ?? startSoaringWind;
-    const dest = director.categoryInput('craft') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentSoaringWindSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      soaringWindHandle = created;
-      soaringWindActive = true;
-      lastSoaringWindTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (soaringWindHandle === created) {
-            soaringWindActive = true;
-            syncSoaringWindParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (soaringWindHandle === created) {
-            soaringWindHandle = null;
-            soaringWindActive = false;
-            lastSoaringWindTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      soaringWindHandle = null;
-      soaringWindActive = false;
-      lastSoaringWindTargets = null;
-    }
+    launchEngine(
+      'soaringWind',
+      opts.startSoaringWind,
+      () => soaringWindHandle !== null,
+      () => isSoaringWindSampleActive(computeCurrentSoaringWindSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('craft') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentSoaringWindSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          soaringWindHandle = created;
+          soaringWindActive = true;
+          lastSoaringWindTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (soaringWindHandle === created) {
+                soaringWindActive = true;
+                syncSoaringWindParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('soaringWind');
+              if (soaringWindHandle === created) {
+                soaringWindHandle = null;
+                soaringWindActive = false;
+                lastSoaringWindTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('soaringWind');
+          soaringWindHandle = null;
+          soaringWindActive = false;
+          lastSoaringWindTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentExcavationSample = (
@@ -2024,8 +2154,15 @@ export function attachAudioDirector(
     });
   };
 
+  const isExcavationSampleActive = (sample: ExcavationBedSample): boolean =>
+    sample.digIntensity > 0;
+
   const syncExcavationParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !excavationHandle) return;
+    if (disposed) return;
+    if (!excavationHandle) {
+      if (unlocked) ensureExcavationStarted();
+      return;
+    }
     const sample = computeCurrentExcavationSample(prefs);
     try {
       lastExcavationTargets = excavationHandle.setSample(sample);
@@ -2034,54 +2171,51 @@ export function attachAudioDirector(
     }
   };
 
-  const ensureExcavationStarted = (): void => {
-    if (disposed || excavationHandle || opts.startExcavation === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startExcavation === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startExcavation ?? startExcavationBed;
-    const dest = director.categoryInput('footsteps') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentExcavationSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      excavationHandle = created;
-      excavationActive = true;
-      lastExcavationTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (excavationHandle === created) {
-            excavationActive = true;
-            syncExcavationParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (excavationHandle === created) {
-            excavationHandle = null;
-            excavationActive = false;
-            lastExcavationTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      excavationHandle = null;
-      excavationActive = false;
-      lastExcavationTargets = null;
-    }
+  const ensureExcavationStarted = (force = false): void => {
+    launchEngine(
+      'excavation',
+      opts.startExcavation,
+      () => excavationHandle !== null,
+      force ? null : () => isExcavationSampleActive(computeCurrentExcavationSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('footsteps') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentExcavationSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          excavationHandle = created;
+          excavationActive = true;
+          lastExcavationTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (excavationHandle === created) {
+                excavationActive = true;
+                syncExcavationParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('excavation');
+              if (excavationHandle === created) {
+                excavationHandle = null;
+                excavationActive = false;
+                lastExcavationTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('excavation');
+          excavationHandle = null;
+          excavationActive = false;
+          lastExcavationTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentCaveDripSample = (
@@ -2106,8 +2240,15 @@ export function attachAudioDirector(
     });
   };
 
+  const isCaveDripSampleActive = (sample: CaveDripSample): boolean =>
+    sample.enclosure > 0 && sample.airDensity > 0 && !sample.inOptionBWindow;
+
   const syncCaveDripParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !caveDripHandle) return;
+    if (disposed) return;
+    if (!caveDripHandle) {
+      if (unlocked) ensureCaveDripStarted();
+      return;
+    }
     const sample = computeCurrentCaveDripSample(prefs);
     try {
       lastCaveDripTargets = caveDripHandle.setSample(sample);
@@ -2117,53 +2258,50 @@ export function attachAudioDirector(
   };
 
   const ensureCaveDripStarted = (): void => {
-    if (disposed || caveDripHandle || opts.startCaveDrip === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startCaveDrip === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startCaveDrip ?? startCaveDrip;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentCaveDripSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      caveDripHandle = created;
-      caveDripActive = true;
-      lastCaveDripTargets = created.targets;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (caveDripHandle === created) {
-            caveDripActive = true;
-            syncCaveDripParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (caveDripHandle === created) {
-            caveDripHandle = null;
-            caveDripActive = false;
-            lastCaveDripTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      caveDripHandle = null;
-      caveDripActive = false;
-      lastCaveDripTargets = null;
-    }
+    launchEngine(
+      'caveDrip',
+      opts.startCaveDrip,
+      () => caveDripHandle !== null,
+      () => isCaveDripSampleActive(computeCurrentCaveDripSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentCaveDripSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          caveDripHandle = created;
+          caveDripActive = true;
+          lastCaveDripTargets = created.targets;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (caveDripHandle === created) {
+                caveDripActive = true;
+                syncCaveDripParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('caveDrip');
+              if (caveDripHandle === created) {
+                caveDripHandle = null;
+                caveDripActive = false;
+                lastCaveDripTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('caveDrip');
+          caveDripHandle = null;
+          caveDripActive = false;
+          lastCaveDripTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentAuroraChoirSample = (
@@ -2188,8 +2326,17 @@ export function attachAudioDirector(
     });
   };
 
+  const isAuroraChoirSampleActive = (sample: AuroraChoirSample): boolean =>
+    sample.airDensity > 0 &&
+    !sample.wrecked &&
+    (sample.auroraIntensity > 0 || sample.eclipseDepth > 0);
+
   const syncAuroraChoirParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !auroraChoirHandle) return;
+    if (disposed) return;
+    if (!auroraChoirHandle) {
+      if (unlocked) ensureAuroraChoirStarted();
+      return;
+    }
     const sample = computeCurrentAuroraChoirSample(prefs);
     const strength = Math.max(sample.auroraIntensity, sample.eclipseDepth);
     const prev = prevAuroraStrength;
@@ -2222,54 +2369,51 @@ export function attachAudioDirector(
   };
 
   const ensureAuroraChoirStarted = (): void => {
-    if (disposed || auroraChoirHandle || opts.startAuroraChoir === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startAuroraChoir === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startAuroraChoir ?? startAuroraChoir;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentAuroraChoirSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      auroraChoirHandle = created;
-      auroraChoirActive = true;
-      lastAuroraChoirTargets = created.targets;
-      prevAuroraStrength = Math.max(initialSample.auroraIntensity, initialSample.eclipseDepth);
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (auroraChoirHandle === created) {
-            auroraChoirActive = true;
-            syncAuroraChoirParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (auroraChoirHandle === created) {
-            auroraChoirHandle = null;
-            auroraChoirActive = false;
-            lastAuroraChoirTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      auroraChoirHandle = null;
-      auroraChoirActive = false;
-      lastAuroraChoirTargets = null;
-    }
+    launchEngine(
+      'auroraChoir',
+      opts.startAuroraChoir,
+      () => auroraChoirHandle !== null,
+      () => isAuroraChoirSampleActive(computeCurrentAuroraChoirSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentAuroraChoirSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          auroraChoirHandle = created;
+          auroraChoirActive = true;
+          lastAuroraChoirTargets = created.targets;
+          prevAuroraStrength = Math.max(initialSample.auroraIntensity, initialSample.eclipseDepth);
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (auroraChoirHandle === created) {
+                auroraChoirActive = true;
+                syncAuroraChoirParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('auroraChoir');
+              if (auroraChoirHandle === created) {
+                auroraChoirHandle = null;
+                auroraChoirActive = false;
+                lastAuroraChoirTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('auroraChoir');
+          auroraChoirHandle = null;
+          auroraChoirActive = false;
+          lastAuroraChoirTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentTidalEstuarySample = (
@@ -2295,8 +2439,18 @@ export function attachAudioDirector(
     });
   };
 
+  const isTidalEstuarySampleActive = (sample: TidalEstuarySample): boolean =>
+    sample.wetlandPresence > 0 &&
+    sample.airDensity > 0 &&
+    !sample.wrecked &&
+    !sample.inOptionBWindow;
+
   const syncTidalEstuaryParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !tidalEstuaryHandle) return;
+    if (disposed) return;
+    if (!tidalEstuaryHandle) {
+      if (unlocked) ensureTidalEstuaryStarted();
+      return;
+    }
     const sample = computeCurrentTidalEstuarySample(prefs);
     const prev = prevWetlandPresence;
     prevWetlandPresence = sample.wetlandPresence;
@@ -2329,54 +2483,51 @@ export function attachAudioDirector(
   };
 
   const ensureTidalEstuaryStarted = (): void => {
-    if (disposed || tidalEstuaryHandle || opts.startTidalEstuary === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startTidalEstuary === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startTidalEstuary ?? startTidalEstuary;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentTidalEstuarySample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      tidalEstuaryHandle = created;
-      tidalEstuaryActive = true;
-      lastTidalEstuaryTargets = created.targets;
-      prevWetlandPresence = initialSample.wetlandPresence;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (tidalEstuaryHandle === created) {
-            tidalEstuaryActive = true;
-            syncTidalEstuaryParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (tidalEstuaryHandle === created) {
-            tidalEstuaryHandle = null;
-            tidalEstuaryActive = false;
-            lastTidalEstuaryTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      tidalEstuaryHandle = null;
-      tidalEstuaryActive = false;
-      lastTidalEstuaryTargets = null;
-    }
+    launchEngine(
+      'tidalEstuary',
+      opts.startTidalEstuary,
+      () => tidalEstuaryHandle !== null,
+      () => isTidalEstuarySampleActive(computeCurrentTidalEstuarySample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentTidalEstuarySample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          tidalEstuaryHandle = created;
+          tidalEstuaryActive = true;
+          lastTidalEstuaryTargets = created.targets;
+          prevWetlandPresence = initialSample.wetlandPresence;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (tidalEstuaryHandle === created) {
+                tidalEstuaryActive = true;
+                syncTidalEstuaryParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('tidalEstuary');
+              if (tidalEstuaryHandle === created) {
+                tidalEstuaryHandle = null;
+                tidalEstuaryActive = false;
+                lastTidalEstuaryTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('tidalEstuary');
+          tidalEstuaryHandle = null;
+          tidalEstuaryActive = false;
+          lastTidalEstuaryTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentRedwoodCanopySample = (
@@ -2402,8 +2553,15 @@ export function attachAudioDirector(
     });
   };
 
+  const isRedwoodCanopySampleActive = (sample: RedwoodCanopySample): boolean =>
+    sample.canopyDensity > 0 && sample.airDensity > 0 && !sample.wrecked && !sample.inOptionBWindow;
+
   const syncRedwoodCanopyParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !redwoodCanopyHandle) return;
+    if (disposed) return;
+    if (!redwoodCanopyHandle) {
+      if (unlocked) ensureRedwoodCanopyStarted();
+      return;
+    }
     const sample = computeCurrentRedwoodCanopySample(prefs);
     const prev = prevCanopyDensity;
     prevCanopyDensity = sample.canopyDensity;
@@ -2436,54 +2594,51 @@ export function attachAudioDirector(
   };
 
   const ensureRedwoodCanopyStarted = (): void => {
-    if (disposed || redwoodCanopyHandle || opts.startRedwoodCanopy === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startRedwoodCanopy === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startRedwoodCanopy ?? startRedwoodCanopy;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentRedwoodCanopySample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      redwoodCanopyHandle = created;
-      redwoodCanopyActive = true;
-      lastRedwoodCanopyTargets = created.targets;
-      prevCanopyDensity = initialSample.canopyDensity;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (redwoodCanopyHandle === created) {
-            redwoodCanopyActive = true;
-            syncRedwoodCanopyParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (redwoodCanopyHandle === created) {
-            redwoodCanopyHandle = null;
-            redwoodCanopyActive = false;
-            lastRedwoodCanopyTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      redwoodCanopyHandle = null;
-      redwoodCanopyActive = false;
-      lastRedwoodCanopyTargets = null;
-    }
+    launchEngine(
+      'redwoodCanopy',
+      opts.startRedwoodCanopy,
+      () => redwoodCanopyHandle !== null,
+      () => isRedwoodCanopySampleActive(computeCurrentRedwoodCanopySample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentRedwoodCanopySample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          redwoodCanopyHandle = created;
+          redwoodCanopyActive = true;
+          lastRedwoodCanopyTargets = created.targets;
+          prevCanopyDensity = initialSample.canopyDensity;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (redwoodCanopyHandle === created) {
+                redwoodCanopyActive = true;
+                syncRedwoodCanopyParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('redwoodCanopy');
+              if (redwoodCanopyHandle === created) {
+                redwoodCanopyHandle = null;
+                redwoodCanopyActive = false;
+                lastRedwoodCanopyTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('redwoodCanopy');
+          redwoodCanopyHandle = null;
+          redwoodCanopyActive = false;
+          lastRedwoodCanopyTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentObsidianSteppeSample = (
@@ -2509,8 +2664,18 @@ export function attachAudioDirector(
     });
   };
 
+  const isObsidianSteppeSampleActive = (sample: ObsidianSteppeSample): boolean =>
+    sample.steppePresence > 0 &&
+    sample.airDensity > 0 &&
+    !sample.wrecked &&
+    !sample.inOptionBWindow;
+
   const syncObsidianSteppeParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !obsidianSteppeHandle) return;
+    if (disposed) return;
+    if (!obsidianSteppeHandle) {
+      if (unlocked) ensureObsidianSteppeStarted();
+      return;
+    }
     const sample = computeCurrentObsidianSteppeSample(prefs);
     const prev = prevSteppePresence;
     prevSteppePresence = sample.steppePresence;
@@ -2543,54 +2708,51 @@ export function attachAudioDirector(
   };
 
   const ensureObsidianSteppeStarted = (): void => {
-    if (disposed || obsidianSteppeHandle || opts.startObsidianSteppe === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startObsidianSteppe === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startObsidianSteppe ?? startObsidianSteppe;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentObsidianSteppeSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      obsidianSteppeHandle = created;
-      obsidianSteppeActive = true;
-      lastObsidianSteppeTargets = created.targets;
-      prevSteppePresence = initialSample.steppePresence;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (obsidianSteppeHandle === created) {
-            obsidianSteppeActive = true;
-            syncObsidianSteppeParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (obsidianSteppeHandle === created) {
-            obsidianSteppeHandle = null;
-            obsidianSteppeActive = false;
-            lastObsidianSteppeTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      obsidianSteppeHandle = null;
-      obsidianSteppeActive = false;
-      lastObsidianSteppeTargets = null;
-    }
+    launchEngine(
+      'obsidianSteppe',
+      opts.startObsidianSteppe,
+      () => obsidianSteppeHandle !== null,
+      () => isObsidianSteppeSampleActive(computeCurrentObsidianSteppeSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentObsidianSteppeSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          obsidianSteppeHandle = created;
+          obsidianSteppeActive = true;
+          lastObsidianSteppeTargets = created.targets;
+          prevSteppePresence = initialSample.steppePresence;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (obsidianSteppeHandle === created) {
+                obsidianSteppeActive = true;
+                syncObsidianSteppeParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('obsidianSteppe');
+              if (obsidianSteppeHandle === created) {
+                obsidianSteppeHandle = null;
+                obsidianSteppeActive = false;
+                lastObsidianSteppeTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('obsidianSteppe');
+          obsidianSteppeHandle = null;
+          obsidianSteppeActive = false;
+          lastObsidianSteppeTargets = null;
+        }
+      },
+    );
   };
 
   const computeCurrentCoralLagoonSample = (
@@ -2616,8 +2778,18 @@ export function attachAudioDirector(
     });
   };
 
+  const isCoralLagoonSampleActive = (sample: CoralLagoonSample): boolean =>
+    sample.lagoonPresence > 0 &&
+    sample.airDensity > 0 &&
+    !sample.wrecked &&
+    !sample.inOptionBWindow;
+
   const syncCoralLagoonParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !coralLagoonHandle) return;
+    if (disposed) return;
+    if (!coralLagoonHandle) {
+      if (unlocked) ensureCoralLagoonStarted();
+      return;
+    }
     const sample = computeCurrentCoralLagoonSample(prefs);
     const prev = prevLagoonPresence;
     prevLagoonPresence = sample.lagoonPresence;
@@ -2650,54 +2822,51 @@ export function attachAudioDirector(
   };
 
   const ensureCoralLagoonStarted = (): void => {
-    if (disposed || coralLagoonHandle || opts.startCoralLagoon === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    const hasCustomFactory = typeof opts.startCoralLagoon === 'function';
-    if (
-      !hasCustomFactory &&
-      (!ctx.audioWorklet ||
-        typeof ctx.audioWorklet.addModule !== 'function' ||
-        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
-    ) {
-      return;
-    }
-    const factory = opts.startCoralLagoon ?? startCoralLagoon;
-    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-    const initialSample = computeCurrentCoralLagoonSample();
-    try {
-      const created = factory(ctx, dest, { initialSample });
-      coralLagoonHandle = created;
-      coralLagoonActive = true;
-      lastCoralLagoonTargets = created.targets;
-      prevLagoonPresence = initialSample.lagoonPresence;
-      void Promise.resolve(created.ready)
-        .then(() => {
-          if (disposed) {
-            safeCall(() => created.stop());
-            return;
-          }
-          if (coralLagoonHandle === created) {
-            coralLagoonActive = true;
-            syncCoralLagoonParams();
-            emitStatus();
-          }
-        })
-        .catch(() => {
-          // Graceful fallback when AudioWorklet fails to load.
-          if (coralLagoonHandle === created) {
-            coralLagoonHandle = null;
-            coralLagoonActive = false;
-            lastCoralLagoonTargets = null;
-            emitStatus();
-          }
-          safeCall(() => created.stop());
-        });
-    } catch {
-      coralLagoonHandle = null;
-      coralLagoonActive = false;
-      lastCoralLagoonTargets = null;
-    }
+    launchEngine(
+      'coralLagoon',
+      opts.startCoralLagoon,
+      () => coralLagoonHandle !== null,
+      () => isCoralLagoonSampleActive(computeCurrentCoralLagoonSample()),
+      (ctx, factory, isCustom) => {
+        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+        const initialSample = computeCurrentCoralLagoonSample();
+        try {
+          const created = factory(ctx, dest, { initialSample });
+          coralLagoonHandle = created;
+          coralLagoonActive = true;
+          lastCoralLagoonTargets = created.targets;
+          prevLagoonPresence = initialSample.lagoonPresence;
+          void Promise.resolve(created.ready)
+            .then(() => {
+              if (disposed) {
+                safeCall(() => created.stop());
+                return;
+              }
+              if (coralLagoonHandle === created) {
+                coralLagoonActive = true;
+                syncCoralLagoonParams();
+                emitStatus();
+              }
+            })
+            .catch(() => {
+              // Graceful fallback when AudioWorklet fails to load.
+              if (!isCustom) failedEngines.add('coralLagoon');
+              if (coralLagoonHandle === created) {
+                coralLagoonHandle = null;
+                coralLagoonActive = false;
+                lastCoralLagoonTargets = null;
+                emitStatus();
+              }
+              safeCall(() => created.stop());
+            });
+        } catch {
+          if (!isCustom) failedEngines.add('coralLagoon');
+          coralLagoonHandle = null;
+          coralLagoonActive = false;
+          lastCoralLagoonTargets = null;
+        }
+      },
+    );
   };
 
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
@@ -2776,7 +2945,7 @@ export function attachAudioDirector(
         stormCellDistM,
         airDensity: getSpecAirDensity() <= 0.01 ? 0 : stormAirDensity,
       },
-      biome: resolveAudioDirectorBiomeStatus(
+      biome: formatAudioDirectorBiomeStatus(
         biomeActive && !disposed,
         computeCurrentBiomeSample(),
         lastBiomeTargets,
@@ -2785,82 +2954,82 @@ export function attachAudioDirector(
         beaconsActive && !disposed,
         lastBeaconParams ?? computeCurrentBeaconParams(),
       ),
-      water: resolveAudioDirectorWaterStatus(
+      water: formatAudioDirectorWaterStatus(
         waterActive && !disposed,
         computeCurrentWaterSample(),
         lastWaterTargets,
       ),
-      cylinder: resolveAudioDirectorCylinderStatus(
+      cylinder: formatAudioDirectorCylinderStatus(
         cylinderActive && !disposed,
         computeCurrentCylinderSample(),
         lastCylinderTargets,
       ),
-      volcanic: resolveAudioDirectorVolcanicStatus(
+      volcanic: formatAudioDirectorVolcanicStatus(
         volcanicActive && !disposed,
         computeCurrentVolcanicSample(),
         lastVolcanicTargets,
       ),
-      glacier: resolveAudioDirectorGlacierStatus(
+      glacier: formatAudioDirectorGlacierStatus(
         glacierActive && !disposed,
         computeCurrentGlacierSample(),
         lastGlacierTargets,
       ),
-      desert: resolveAudioDirectorDesertStatus(
+      desert: formatAudioDirectorDesertStatus(
         desertActive && !disposed,
         computeCurrentDesertSample(),
         lastDesertTargets,
       ),
-      shelter: resolveAudioDirectorShelterStatus(
+      shelter: formatAudioDirectorShelterStatus(
         shelterActive && !disposed,
         computeCurrentShelterSample(),
         lastShelterTargets,
       ),
-      buildersGate: resolveAudioDirectorBuildersGateStatus(
+      buildersGate: formatAudioDirectorBuildersGateStatus(
         buildersGateActive && !disposed,
         computeCurrentBuildersGateSample(),
         lastBuildersGateTargets,
       ),
-      maglev: resolveAudioDirectorMaglevStatus(
+      maglev: formatAudioDirectorMaglevStatus(
         maglevActive && !disposed,
         computeCurrentMaglevSample(),
         lastMaglevTargets,
       ),
-      soaringWind: resolveAudioDirectorSoaringWindStatus(
+      soaringWind: formatAudioDirectorSoaringWindStatus(
         soaringWindActive && !disposed,
         computeCurrentSoaringWindSample(),
         lastSoaringWindTargets,
       ),
-      excavation: resolveAudioDirectorExcavationStatus(
+      excavation: formatAudioDirectorExcavationStatus(
         excavationActive && !disposed,
         computeCurrentExcavationSample(),
         lastExcavationTargets,
       ),
-      caveDrip: resolveAudioDirectorCaveDripStatus(
+      caveDrip: formatAudioDirectorCaveDripStatus(
         caveDripActive && !disposed,
         computeCurrentCaveDripSample(),
         lastCaveDripTargets,
       ),
-      auroraChoir: resolveAudioDirectorAuroraChoirStatus(
+      auroraChoir: formatAudioDirectorAuroraChoirStatus(
         auroraChoirActive && !disposed,
         computeCurrentAuroraChoirSample(),
         lastAuroraChoirTargets,
       ),
-      tidalEstuary: resolveAudioDirectorTidalEstuaryStatus(
+      tidalEstuary: formatAudioDirectorTidalEstuaryStatus(
         tidalEstuaryActive && !disposed,
         computeCurrentTidalEstuarySample(),
         lastTidalEstuaryTargets,
       ),
-      redwoodCanopy: resolveAudioDirectorRedwoodCanopyStatus(
+      redwoodCanopy: formatAudioDirectorRedwoodCanopyStatus(
         redwoodCanopyActive && !disposed,
         computeCurrentRedwoodCanopySample(),
         lastRedwoodCanopyTargets,
       ),
-      obsidianSteppe: resolveAudioDirectorObsidianSteppeStatus(
+      obsidianSteppe: formatAudioDirectorObsidianSteppeStatus(
         obsidianSteppeActive && !disposed,
         computeCurrentObsidianSteppeSample(),
         lastObsidianSteppeTargets,
       ),
-      coralLagoon: resolveAudioDirectorCoralLagoonStatus(
+      coralLagoon: formatAudioDirectorCoralLagoonStatus(
         coralLagoonActive && !disposed,
         computeCurrentCoralLagoonSample(),
         lastCoralLagoonTargets,
@@ -2889,6 +3058,9 @@ export function attachAudioDirector(
     const fired = music.triggerBloom(kind);
     if (fired) {
       lastBloom = kind;
+      if (kind === 'eclipse' && !auroraChoirHandle && unlocked) {
+        ensureAuroraChoirStarted();
+      }
       if (kind === 'eclipse' && auroraChoirHandle && !director.getMixState().muted) {
         const curAurora = computeCurrentAuroraChoirSample();
         if (!curAurora.wrecked && curAurora.airDensity > 0) {
@@ -3007,11 +3179,34 @@ export function attachAudioDirector(
     return resumePromise;
   };
 
-  const setMuted = (muted: boolean): void => {
+  const syncAllEngineGains = (): void => {
+    syncMusicMix();
+    syncHabitatParams();
+    syncBiomeParams();
+    syncBeaconParams();
+    syncWaterParams();
+    syncCylinderParams();
+    syncVolcanicParams();
+    syncGlacierParams();
+    syncDesertParams();
+    syncShelterParams();
+    syncBuildersGateParams();
+    syncMaglevParams();
+    syncSoaringWindParams();
+    syncExcavationParams();
+    syncCaveDripParams();
+    syncAuroraChoirParams();
+    syncTidalEstuaryParams();
+    syncRedwoodCanopyParams();
+    syncObsidianSteppeParams();
+    syncCoralLagoonParams();
+  };
+
+  function applyMutedState(muted: boolean, broadcast: boolean): void {
     if (disposed) return;
     const next = Boolean(muted);
     director.setMuted(next);
-    syncMusicMix();
+    syncAllEngineGains();
     director.emitCue({
       id: 'audio-director-mute',
       kind: 'ambient',
@@ -3019,7 +3214,25 @@ export function attachAudioDirector(
       intensity: 0.5,
       ttlMs: 2_200,
     });
+    if (broadcast) {
+      broadcastingMute = true;
+      try {
+        publishAudioMutePreference(next, {
+          doc,
+          storage:
+            opts.storage === undefined
+              ? undefined
+              : (opts.storage as Pick<Storage, 'setItem'> | null),
+        });
+      } finally {
+        broadcastingMute = false;
+      }
+    }
     emitStatus();
+  }
+
+  const setMuted = (muted: boolean): void => {
+    applyMutedState(muted, true);
   };
 
   const toggleMute = (): boolean => {
@@ -3150,9 +3363,13 @@ export function attachAudioDirector(
   };
 
   const onWeatherFlash = (ev: Event): void => {
-    if (disposed || ev === lastHandledFlashEv || !stormHandle) return;
+    if (disposed || ev === lastHandledFlashEv) return;
     lastHandledFlashEv = ev;
     if (director.getMixState().muted || getSpecAirDensity() <= 0.01 || stormAirDensity <= 0.01) {
+      return;
+    }
+    if (!stormHandle) {
+      if (unlocked) ensureStormStarted(true);
       return;
     }
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
@@ -3720,7 +3937,9 @@ export function attachAudioDirector(
       ) {
         return;
       }
-      if (excavationHandle && !director.getMixState().muted) {
+      if (!excavationHandle) {
+        if (unlocked) ensureExcavationStarted(true);
+      } else if (!director.getMixState().muted) {
         try {
           excavationHandle.triggerGlassGuardPing(reducedMotion ? 0.5 : 0.85, 0);
         } catch {
@@ -3910,6 +4129,9 @@ export function attachAudioDirector(
             );
             syncTraversalParams();
             syncBeaconParams();
+            if (!grounded && traversalMode !== 'walk') {
+              syncSoaringWindParams();
+            }
             if (traversalHandle) {
               try {
                 traversalHandle.advanceCadence({
@@ -4268,6 +4490,19 @@ export function attachAudioDirector(
       }
       syncCoralLagoonParams();
     }
+    if (unlocked) {
+      ensureWaterStarted();
+      ensureCylinderStarted();
+      ensureVolcanicStarted();
+      ensureGlacierStarted();
+      ensureDesertStarted();
+      ensureAuroraChoirStarted();
+      ensureTidalEstuaryStarted();
+      ensureRedwoodCanopyStarted();
+      ensureObsidianSteppeStarted();
+      ensureCoralLagoonStarted();
+      ensureBeaconsStarted();
+    }
     emitStatus();
   });
 
@@ -4385,9 +4620,9 @@ export function attachAudioDirector(
     startPolling();
   } else if (opts.lightMod !== null) {
     void Promise.all([
-      import('@arcward/light'),
+      import('../shared/light-sample-shim.ts'),
       opts.worldgenMod === undefined
-        ? import('@arcward/worldgen').catch(() => null)
+        ? import('./worldgen-height-shim.ts').catch(() => null)
         : Promise.resolve(opts.worldgenMod),
     ])
       .then(([l, w]) => {
@@ -4483,6 +4718,8 @@ export function attachAudioDirector(
     stop(): void {
       if (disposed) return;
       disposed = true;
+      loadingEngines.clear();
+      failedEngines.clear();
       if (pollTimer !== undefined) {
         clearInterval(pollTimer);
         pollTimer = undefined;
@@ -4494,6 +4731,7 @@ export function attachAudioDirector(
       safeCall(offView);
       safeCall(offRepairs);
       safeCall(() => a11ySub.stop());
+      safeCall(() => muteSub.stop());
       removeGestureListeners();
       safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
       detachWeatherListeners(win);

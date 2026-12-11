@@ -19,6 +19,12 @@ import {
   loadA11yPreferences,
   saveA11yPreferences,
 } from '../a11y-settings/types.ts';
+import {
+  AUDIO_MUTE_CHANGE_EVENT,
+  AUDIO_MUTE_STORAGE_KEY,
+  readStoredAudioMuted,
+  writeStoredAudioMuted,
+} from '../audio-captions/captions.ts';
 
 export const OPTIONS_PANEL_ID = 'options';
 export const OPTIONS_STYLE_ID = 'aw-options-panel-style';
@@ -221,6 +227,13 @@ export function loadOptionsSettings(
   fallbackQuality: Quality = 'high',
 ): OptionsSettings {
   const a11y = loadA11yPreferences(storage);
+  const storedMuteRaw = (() => {
+    try {
+      return storage?.getItem?.(AUDIO_MUTE_STORAGE_KEY) ?? null;
+    } catch {
+      return null;
+    }
+  })();
   const seeded: OptionsSettings = {
     ...DEFAULT_OPTIONS_SETTINGS,
     quality: fallbackQuality === 'low' || fallbackQuality === 'high' ? fallbackQuality : 'high',
@@ -229,6 +242,7 @@ export function loadOptionsSettings(
     highContrast: a11y.highContrast,
     monoAudio: a11y.monoAudio,
     effectsVolume: a11y.effectsGain,
+    audioMuted: storedMuteRaw !== null ? readStoredAudioMuted(storage) : false,
     holdToToggleInput: Boolean(a11y.holdToToggleInput),
     oneHandedPreset: a11y.oneHandedPreset ?? 'standard',
   };
@@ -236,7 +250,14 @@ export function loadOptionsSettings(
   try {
     const raw = storage.getItem(OPTIONS_STORAGE_KEY);
     if (!raw || raw.length > MAX_OPTIONS_STORAGE_BYTES) return seeded;
-    return normalizeOptionsSettings(JSON.parse(raw), seeded);
+    const loaded = normalizeOptionsSettings(JSON.parse(raw), seeded);
+    if (storedMuteRaw !== null) {
+      const canonicalMuted = readStoredAudioMuted(storage);
+      if (loaded.audioMuted !== canonicalMuted) {
+        return { ...loaded, audioMuted: canonicalMuted };
+      }
+    }
+    return loaded;
   } catch {
     return seeded;
   }
@@ -384,11 +405,17 @@ export function applyOptionsToRuntime(opts: {
   const win = doc.defaultView as
     | (Window & { [OPTIONS_AUDIO_GLOBAL_KEY]?: OptionsAudioDirectorLike })
     | null;
+  writeStoredAudioMuted(Boolean(settings.audioMuted), storage);
   applyOptionsAudioToDirector(settings, win?.[OPTIONS_AUDIO_GLOBAL_KEY]);
 
   if (typeof CustomEvent === 'function') {
     try {
       doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, { detail: nextA11y }));
+      doc.dispatchEvent(
+        new CustomEvent(AUDIO_MUTE_CHANGE_EVENT, {
+          detail: { muted: Boolean(settings.audioMuted) },
+        }),
+      );
       doc.dispatchEvent(new CustomEvent(OPTIONS_CHANGE_EVENT, { detail: settings }));
     } catch {
       // Non-fatal in minimal test documents.

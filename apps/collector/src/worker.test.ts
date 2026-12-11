@@ -1,6 +1,7 @@
 // End-to-end: the real Worker in the local Workers runtime with a local D1 database.
 import { dayOf, formatAddress, ringOfTheDay } from '@arcward/address';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { aliasEntityId } from './mcp/id-alias.ts';
 import {
   batch,
   coepViolation,
@@ -745,7 +746,7 @@ describe('Remote Headless MCP Server (/mcp Streamable HTTP inside workerd + D1)'
       result: { structuredContent: { surroundings: { radar: { id: string }[] } } };
     };
     expect(obsBody.result.structuredContent.surroundings.radar.map((r) => r.id)).toContain(
-      'cairn:workerd-cairn-1',
+      `cairn:${aliasEntityId('workerd-cairn-1')}`,
     );
 
     const card = await w.fetch('/mcp', {

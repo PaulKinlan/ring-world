@@ -380,4 +380,54 @@ describe('options panel pure model & guards', () => {
     saveOptionsSettings({ setItem: (_k, v) => writes.push(v) }, next);
     expect(JSON.parse(writes[0] ?? '{}')).toEqual(next);
   });
+
+  it('syncs Options mute state with canonical arcward.audio.muted.v1 and arcward:audio-mute-change (#5012)', () => {
+    const store = memoryStorage();
+    store.setItem('arcward.audio.muted.v1', 'muted');
+    expect(loadOptionsSettings(store).audioMuted).toBe(true);
+
+    const events: Array<{ type: string; detail: unknown }> = [];
+    const doc = {
+      defaultView: null,
+      dispatchEvent(ev: Event) {
+        events.push({ type: ev.type, detail: (ev as CustomEvent<unknown>).detail });
+        return true;
+      },
+    } as unknown as Document;
+
+    applyOptionsToRuntime({
+      settings: { ...DEFAULT_OPTIONS_SETTINGS, audioMuted: true },
+      api: {} as unknown as Parameters<typeof applyOptionsToRuntime>[0]['api'],
+      doc,
+      uiRoot: null,
+      storage: store,
+      applyQuality: false,
+    });
+    expect(store.getItem('arcward.audio.muted.v1')).toBe('muted');
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'arcward:audio-mute-change' &&
+          (e.detail as { muted?: unknown })?.muted === true,
+      ),
+    ).toBe(true);
+
+    events.length = 0;
+    applyOptionsToRuntime({
+      settings: { ...DEFAULT_OPTIONS_SETTINGS, audioMuted: false },
+      api: {} as unknown as Parameters<typeof applyOptionsToRuntime>[0]['api'],
+      doc,
+      uiRoot: null,
+      storage: store,
+      applyQuality: false,
+    });
+    expect(store.getItem('arcward.audio.muted.v1')).toBe('on');
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'arcward:audio-mute-change' &&
+          (e.detail as { muted?: unknown })?.muted === false,
+      ),
+    ).toBe(true);
+  });
 });

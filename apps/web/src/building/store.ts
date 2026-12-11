@@ -1,4 +1,5 @@
 // Fail-safe private per-ring modular building structure store (`?flags=building`, #1382).
+import { requestPersistentStorageOnce } from '../save-registry/persistence.ts';
 import {
   BUILDING_MAX_PARTS,
   BUILDING_PART_KIND_ID,
@@ -188,6 +189,9 @@ export function createBrowserBuildingStore(storage?: Storage | null): BuildingSt
           return;
         }
         backing?.setItem(`${STORAGE_PREFIX}${safeKey}`, serialized);
+        if (clean.parts.length > 0) {
+          void requestPersistentStorageOnce('building');
+        }
       } catch {
         // Ignore quota / private browsing errors cleanly.
       }

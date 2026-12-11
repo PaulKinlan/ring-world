@@ -21,6 +21,7 @@ import {
   type AudioA11yPreferences,
   readStoredAudioA11yPreferences,
   subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import type { UiTransitDirection } from './contract.ts';
@@ -259,7 +260,7 @@ export function createTransitAudioBridge(
     resumeContextQuietly(ownedCtx);
     try {
       handle = creator(ownedCtx, {
-        volume: masterVolume(a11y),
+        volume: muteSub.get() ? 0 : masterVolume(a11y),
         seed: activeSpec?.seed,
         active: false,
         onCue: emitCue,
@@ -298,11 +299,22 @@ export function createTransitAudioBridge(
       a11y = prefs;
       if (!handle) return;
       try {
-        handle.setVolume(masterVolume(prefs));
+        handle.setVolume(muteSub.get() ? 0 : masterVolume(prefs));
       } catch {
         // Isolate setVolume throws on closing audio contexts.
       }
       if (lastRiding) pushSnapshot(handle);
+    },
+    { doc, storage: safeOpts.storage },
+  );
+  const muteSub = subscribeAudioMutePreference(
+    () => {
+      if (!handle) return;
+      try {
+        handle.setVolume(muteSub.get() ? 0 : masterVolume(a11y));
+      } catch {
+        // Isolate setVolume throws on closing audio contexts.
+      }
     },
     { doc, storage: safeOpts.storage },
   );
@@ -454,6 +466,7 @@ export function createTransitAudioBridge(
       gestureUnlock.dispose();
       try {
         a11ySub.stop();
+        muteSub.stop();
       } catch {
         // Ignore teardown errors.
       }
