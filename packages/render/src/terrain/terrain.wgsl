@@ -423,19 +423,17 @@ fn sampleMatFootprint(
     var filtered = c0 * 0.36;
     if (dxSq > FOOTPRINT_MIN_SQ) {
       let ox = clamp(dx * 0.5, -bound, bound);
-      filtered += (
-        textureSampleLevel(materialTex, linearSampler, uv - ox, l, 0.0) +
-        textureSampleLevel(materialTex, linearSampler, uv + ox, l, 0.0)
-      ) * 0.16;
+      filtered +=
+        textureSampleLevel(materialTex, linearSampler, uv - ox, l, 0.0) * 0.16 +
+        textureSampleLevel(materialTex, linearSampler, uv + ox, l, 0.0) * 0.16;
     } else {
       filtered += c0 * 0.32;
     }
     if (dySq > FOOTPRINT_MIN_SQ) {
       let oy = clamp(dy * 0.5, -bound, bound);
-      filtered += (
-        textureSampleLevel(materialTex, linearSampler, uv - oy, l, 0.0) +
-        textureSampleLevel(materialTex, linearSampler, uv + oy, l, 0.0)
-      ) * 0.16;
+      filtered +=
+        textureSampleLevel(materialTex, linearSampler, uv - oy, l, 0.0) * 0.16 +
+        textureSampleLevel(materialTex, linearSampler, uv + oy, l, 0.0) * 0.16;
     } else {
       filtered += c0 * 0.32;
     }
