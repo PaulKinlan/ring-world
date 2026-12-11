@@ -38,7 +38,11 @@ Measured via `estimateSignalFiresSize(10_000)` in `apps/collector/src/signal-fir
 - `estimatedD1Bytes`: `3,200,000 B` (`~3.05 MiB` at `~320 B/row` including 3 indexes)
 
 ## Checks run
-- Targeted checks before off-GPU sweep:
-  - `@arcward/collector` `tsc --noEmit` + `vitest run` (`signal-fires.test.ts`, `signal-fires.worker.test.ts`, `rate-limit-coverage.test.ts`): `3/3` files, `7/7` tests PASS (`3.02 s`, including live `workerd` + D1 multi-client light/list/feed & SPA `/r/` preservation).
+- Targeted verification:
+  - `@arcward/collector` `tsc --noEmit` + `vitest run` (`signal-fires.test.ts`, `signal-fires.worker.test.ts`, `rate-limit-coverage.test.ts`): `3/3` files, `7/7` tests PASS (`3.02 s`, live `workerd` + D1 multi-client light/list/feed & SPA `/r/` preservation).
   - `@arcward/web` `biome check`, `tsc --noEmit`, `vitest run --project node` (`model.test.ts`, `remote.test.ts`): `2/2` files, `12/12` tests PASS (`783 ms`).
-  - Pending `[chromium-slot]` real-Chromium pass for `@arcward/web:test:browser` (`boot.browser.test.ts`) + uncached `pnpm check`.
+- Off-GPU workspace check after merging `origin/main` (`00bfdc6b2`):
+  - `pnpm check --browser=none` (`4768b8ff4`): PASSED in `21 s` (`19/19` repo checks in `2.9 s`, `8/8` Turbo tasks PASS).
+  - `@arcward/collector:test:node`: `46/46` files, `335/335` tests PASS (`46.41 s`), plus `collector dry-run build passed in 6.9 s (apps/web/dist)`.
+  - `@arcward/web:test:node`: `332/332` files, `1,974/1,974` tests PASS (`15.52 s`), `biome check .` (`1,241` files), `tsc --noEmit`, `vite build` (`2,661` modules) PASS.
+  - Pending `[chromium-slot]` real-Chromium pass for `apps/web:test:browser` (`src/signal-fires/boot.browser.test.ts`, `save-registry/completeness.browser.test.ts`) + full uncached `pnpm check`.
