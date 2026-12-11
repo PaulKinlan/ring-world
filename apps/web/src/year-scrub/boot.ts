@@ -280,7 +280,13 @@ export function attachYearScrub(
         sender?.show(offsetDeg, reduced);
         sync();
         await nextFrame();
-        if (session.backend === 'webcodecs') session.captureFrame();
+        if (session.backend === 'webcodecs') {
+          // A busy encoder refuses a frame: give it a few frames to catch up, not a gap.
+          for (let tries = 0; tries < 8 && !session.captureFrame(); tries++) await nextFrame();
+        }
+        if (i % YEAR_CLIP_FPS === 0) {
+          row?.say(`Saving the year… ${Math.round((i / frames) * 100)}%`);
+        }
       }
       const result = await session.finish();
       session = null;

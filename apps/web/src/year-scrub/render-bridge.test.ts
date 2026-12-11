@@ -1,12 +1,14 @@
 // Node tests for the render-worker side of the year scrub (#4950).
 import type { RenderPass, RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
+import { resolveBridgePathForPortMessage } from '../workers/render-bridges-lazy.ts';
 import { keyframeOffsets } from './model.ts';
 import {
   attachRenderBridge,
   ecologyForKeyframe,
   sanitizeYearKeyframes,
   sanitizeYearWeather,
+  YEAR_SCRUB_PORT_FLAG,
   type YearKeyframe,
   type YearScrubPayload,
 } from './render-bridge.ts';
@@ -67,6 +69,15 @@ function setup() {
 }
 
 describe('year-scrub render bridge', () => {
+  it('is found by the render worker from the port message', () => {
+    const { port1, port2 } = new MessageChannel();
+    expect(resolveBridgePathForPortMessage({ [YEAR_SCRUB_PORT_FLAG]: true, port: port2 })).toBe(
+      '../year-scrub/render-bridge.ts',
+    );
+    port1.close();
+    port2.close();
+  });
+
   it('shows a day of the year on the passes and gives the normal state back on leave', () => {
     const { eco, wx, send } = setup();
     const normalEco = { totalProducer: 0.7, seasonPhaseDeg: 40, growthScale: 1.2 };
