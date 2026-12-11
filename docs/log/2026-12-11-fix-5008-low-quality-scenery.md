@@ -37,4 +37,7 @@
   - `apps/web/src/skeleton/wire.test.ts`: `13/13`
   - `apps/web/src/skeleton/bundle-diet.test.ts`: `5/5`
   - `apps/web/src/integration/worldgen-link.test.ts`: `27/27`
-- Post-`origin/main` (`49b11fe98`) merge off-GPU check: verified immediately after this log commit; full `[chromium-slot]` `pnpm check` queued right behind `PR #5004`.
+- Post-`origin/main` (`49b11fe98`) merge off-GPU check (`e131391d6`): `pnpm check passed on e131391d6 in 35 s` (`--browser=none`, `0` cached, `307/307` files / `1,775/1,775` tests).
+- Full uncached workspace + Chromium check (merged onto latest `origin/main` `8ae355f59`, `0` cached):
+  - `pnpm install --frozen-lockfile --prefer-offline && pnpm check`
+  - **`pnpm check passed on 98e069190 in 80 s`** (`19/19` repo checks `8.3 s`; `@arcward/web:test:node` **`311/311` files / `1,810/1,810` tests** `23.19 s`; `@arcward/web:test:browser` **`chromium-isolated` `105/105` / `298/298`** `28.22 s` + `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`** `13.39 s`).
