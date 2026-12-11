@@ -12,7 +12,12 @@ import {
   HourlyQuotaLimiter,
   hourlyQuota,
 } from '../lib/rate-limit.ts';
-import { formatSseFrame, publishRepairNotice, subscribeRepairNotices } from './notices.ts';
+import {
+  formatSseFrame,
+  publishRepairNotice,
+  type RingRepairCompletionNotice,
+  subscribeRepairNotices,
+} from './notices.ts';
 import { parseRingRepairsPath } from './path.ts';
 import { resolveRingFaultCatalog } from './ring.ts';
 import {
@@ -108,10 +113,28 @@ async function handleRepairsEvents(
     );
   }
 
-  const initial = await readRepairNoticesSince(repairsDb(env), catalog.ringKey, sinceSeq);
   const closeAfterSnapshot = parsedUrl.searchParams.get('once') === '1';
 
+  // Subscribe BEFORE the D1 read so a completion that lands during the read round-trip is
+  // buffered rather than lost; buffered notices already covered by the snapshot are skipped.
   let unsubscribe: (() => void) | null = null;
+  let liveSink: ((notice: RingRepairCompletionNotice) => void) | null = null;
+  const pending: RingRepairCompletionNotice[] = [];
+  if (!closeAfterSnapshot) {
+    unsubscribe = subscribeRepairNotices(catalog.ringKey, (notice) => {
+      if (liveSink) liveSink(notice);
+      else if (pending.length < 64) pending.push(notice);
+    });
+  }
+
+  let initial: Awaited<ReturnType<typeof readRepairNoticesSince>>;
+  try {
+    initial = await readRepairNoticesSince(repairsDb(env), catalog.ringKey, sinceSeq);
+  } catch (err) {
+    if (unsubscribe) unsubscribe();
+    throw err;
+  }
+
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const enqueue = (frame: string): void => {
@@ -143,13 +166,34 @@ async function handleRepairsEvents(
       }
 
       if (closeAfterSnapshot || request.signal.aborted) {
+        if (unsubscribe) {
+          unsubscribe();
+          unsubscribe = null;
+        }
         controller.close();
         return;
       }
 
-      unsubscribe = subscribeRepairNotices(catalog.ringKey, (notice) => {
+      // Flush notices buffered during the D1 read (skipping any the snapshot already covered),
+      // then switch to direct live delivery. Concurrent completions in one isolate may publish
+      // slightly out of `seq` order, so de-duplicate by exact `seq` rather than a high-water mark.
+      const snapshotSeq = initial.latestSeq;
+      const delivered = new Set<number>();
+      for (let i = 0; i < initial.notices.length; i++) {
+        const notice = initial.notices[i];
+        if (notice) delivered.add(notice.seq);
+      }
+      const deliver = (notice: RingRepairCompletionNotice): void => {
+        if (notice.seq <= snapshotSeq || delivered.has(notice.seq)) return;
+        delivered.add(notice.seq);
         enqueue(formatSseFrame('repairComplete', notice, notice.seq));
-      });
+      };
+      for (let i = 0; i < pending.length; i++) {
+        const notice = pending[i];
+        if (notice) deliver(notice);
+      }
+      pending.length = 0;
+      liveSink = deliver;
 
       request.signal.addEventListener(
         'abort',

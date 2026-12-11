@@ -14,7 +14,7 @@
 
 ### 2. HTTP Endpoints (`apps/collector/src/ring-repairs/`)
 - `GET / HEAD /r/:ring/repairs[?sinceSeq=N]`: resolves the ring via `@arcward/address` + `@arcward/ringspec` + `ringFaults(ringContext(spec))` (LRU-cached catalog in `ring.ts`) and returns `{ version: 1, ring, repaired, faults, latestSeq, notices }` with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
-- `GET /r/:ring/repairs/events[?sinceSeq=N | Last-Event-ID]`: Server-Sent Events (`text/event-stream`) stream delivering an immediate `snapshot` frame, any missed `repairComplete` notices strictly after `sinceSeq`, and live `repairComplete` push frames to all connected subscribers on that ring (`notices.ts`), with clean abort/cancel teardown.
+- `GET /r/:ring/repairs/events[?sinceSeq=N | Last-Event-ID]`: Server-Sent Events (`text/event-stream`) stream delivering an immediate `snapshot` frame, any missed `repairComplete` notices strictly after `sinceSeq`, and live `repairComplete` push frames to all connected subscribers on that ring (`notices.ts`), with clean abort/cancel teardown. Subscribes to live notices *before* the D1 snapshot read (Part-1 review note `#12578`), buffering anything published during the read round-trip and de-duplicating by exact `seq` against the snapshot, so a completion landing mid-handshake is never lost or sent twice.
 - `POST /r/:ring/repairs/:fault/work`:
   1. Verifies the ring and fault id exist on that ring (`400 unknown_fault` for forged or unknown fault ids before touching D1).
   2. Enforces `application/json`, `512`-byte body cap, and closed schema `{ amount: integer 1..24 }` (`400 unexpected_field` / `invalid_amount`, `413`, `415`).
@@ -31,10 +31,11 @@
 
 - `pnpm --filter @arcward/collector lint` — passed (`133` files, `0` errors / `0` warnings).
 - `pnpm --filter @arcward/collector typecheck` — passed (`0` errors).
-- `pnpm --filter @arcward/collector exec vitest run src/ring-repairs/ring-repairs.test.ts src/ring-repairs/ring-repairs.worker.test.ts src/lib/rate-limit-coverage.test.ts` — `3/3` test files, `8/8` tests passed:
+- `pnpm --filter @arcward/collector exec vitest run src/ring-repairs/ring-repairs.test.ts src/ring-repairs/ring-repairs.worker.test.ts src/lib/rate-limit-coverage.test.ts` — `3/3` test files, `9/9` tests passed:
   - Forged/unknown fault ids and extra/free-text fields refused (`400`)
   - Tampered HMAC cookie (`401`) and unconfigured prod secret (`503`) fail closed
   - Rolling 1-hour per-identity work cap holds (`429` + `Retry-After`) while other identities contribute, and resets after 1 hour
   - Two simultaneous completion requests record strictly `1` completion, `1` notice row, `1` work-log row (loser gets `409 already_repaired`), and both live SSE clients receive `repairComplete` + clean teardown on abort
+  - A completion published while the SSE handshake is still reading D1 is delivered to that client (no lost notice)
   - Live `workerd` + D1 E2E (`ring-repairs.worker.test.ts`): SPA `/r/amber-hollow` preserved, forged fault `400`, multi-player work sums to completion, subsequent post `409`, and two independent clients observe completion + SSE notice
 - Full `pnpm check --browser=none` (`@arcward/collector` has no browser tests): passed in `33 s` (`19/19` repo checks, `@arcward/collector` lint + typecheck + `48/48` test files / `344/344` tests + `collector dry-run build passed in 5.0 s`).

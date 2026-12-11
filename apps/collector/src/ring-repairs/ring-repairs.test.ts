@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
-import { repairNoticeSubscriberCount } from './notices.ts';
+import { publishRepairNotice, repairNoticeSubscriberCount } from './notices.ts';
 import { isRingRepairsPath } from './path.ts';
 import { resolveRingFaultCatalog } from './ring.ts';
 import { handleRingRepairs, type RingRepairsHandlerOptions } from './route.ts';
@@ -413,6 +413,70 @@ describe('collector-ring-repairs (#4937)', () => {
     await reader2.cancel();
     ac1.abort();
     ac2.abort();
+    expect(repairNoticeSubscriberCount(catalog.ringKey)).toBe(0);
+  });
+
+  it('never loses a completion notice published while the SSE handshake is reading D1', async () => {
+    const { db, close } = makeSqliteD1();
+    openDbs.push(close);
+    const catalog = resolveRingFaultCatalog('amber-hollow', '?class=small');
+    const fault = catalog?.faults[0];
+    if (!catalog || !fault) throw new Error('expected a fault');
+
+    // Wrap D1 so a completion is published mid-read (during the `MAX(seq)` round-trip).
+    let fired = false;
+    const racingDb = {
+      prepare(sql: string) {
+        const stmt = db.prepare(sql);
+        if (!sql.includes('MAX(seq)')) return stmt;
+        return {
+          bind(...values: unknown[]) {
+            const bound = stmt.bind(...values);
+            return {
+              async first<T>() {
+                if (!fired) {
+                  fired = true;
+                  publishRepairNotice({
+                    seq: 7,
+                    ringKey: catalog.ringKey,
+                    faultId: fault.id,
+                    faultKind: fault.kind,
+                    completedAt: BASE_TIME_MS,
+                    repaired: [fault.id],
+                  });
+                }
+                return bound.first<T>();
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const ac = new AbortController();
+    const sse = await handleRingRepairs(
+      new Request('https://arcward.app/r/amber-hollow/repairs/events?class=small', {
+        signal: ac.signal,
+      }),
+      makeEnv(racingDb),
+      makeOpts(BASE_TIME_MS),
+    );
+    expect(fired).toBe(true);
+    const reader = sse.body?.getReader();
+    if (!reader) throw new Error('expected SSE reader');
+    const dec = new TextDecoder();
+    let text = '';
+    while (!text.includes('event: repairComplete')) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      text += dec.decode(chunk.value);
+    }
+    expect(text).toContain('event: snapshot');
+    expect(text).toContain('event: repairComplete');
+    expect(text).toContain(`"faultId":"${fault.id}"`);
+
+    await reader.cancel();
+    ac.abort();
     expect(repairNoticeSubscriberCount(catalog.ringKey)).toBe(0);
   });
 });
