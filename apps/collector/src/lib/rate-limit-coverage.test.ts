@@ -17,6 +17,7 @@ import { handleObs } from '../routes/obs.ts';
 import { handleReports } from '../routes/reports.ts';
 import { handleSharedEdits } from '../routes/shared-edits.ts';
 import { handleWorld } from '../routes/world.ts';
+import { handleSignalFires } from '../signal-fires/route.ts';
 import { batch, crash } from '../test/samples.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -75,6 +76,7 @@ function makeFullSqliteD1(): { db: D1Database; close: () => void } {
     '2026-12-09-shared-edits.sql',
     '2026-12-10-echo-stones.sql',
     '2026-12-11-day_atlas.sql',
+    '2026-12-11-signal_fires.sql',
   ]) {
     sqlite.exec(readFileSync(join(collectorRoot, 'migrations', mig), 'utf8'));
   }
@@ -764,6 +766,60 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
               }),
               makeSpyEnv(db, { denyWorldId: 'day-postcard:id:' }).env,
               { now: dayNow },
+            )
+          ).status,
+        ).toBe(429);
+      }
+
+      // 11. POST /r/:ring/fires and POST /r/:ring/fires/:id/feed (#4927)
+      {
+        const s = makeSpyEnv(db);
+        const lightRes = await handleSignalFires(
+          new Request('https://arcward.app/r/amber-hollow/fires', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'CF-Connecting-IP': '203.0.113.95',
+            },
+            body: JSON.stringify({ pos: { ts0: 5, s: 12, u: 0, h: 14 } }),
+          }),
+          s.env,
+        );
+        expect(lightRes.status).toBe(201);
+        expect(s.rlWorldId.calls).toHaveLength(1);
+        expect(s.rlWorldId.calls[0]).toMatch(/^fires:id:p_[0-9a-f]{32}$/);
+        expect(s.rlWorldIp.calls).toEqual(['fires:ip:ip:203.0.113.95']);
+        const issuedCookie = (lightRes.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+        expect(issuedCookie).toMatch(/^arcward_id=p_[0-9a-f]{32}\.[0-9a-f]{64}$/);
+        const fireId = ((await lightRes.json()) as { fire: { id: string } }).fire.id;
+
+        expect(
+          (
+            await handleSignalFires(
+              new Request('https://arcward.app/r/amber-hollow/fires', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'CF-Connecting-IP': '203.0.113.95',
+                },
+                body: JSON.stringify({ pos: { ts0: 8, s: 12, u: 0, h: 14 } }),
+              }),
+              makeSpyEnv(db, { denyWorldIp: 'fires:ip:' }).env,
+            )
+          ).status,
+        ).toBe(429);
+
+        expect(
+          (
+            await handleSignalFires(
+              new Request(`https://arcward.app/r/amber-hollow/fires/${fireId}/feed`, {
+                method: 'POST',
+                headers: {
+                  Cookie: issuedCookie,
+                  'CF-Connecting-IP': '203.0.113.95',
+                },
+              }),
+              makeSpyEnv(db, { denyWorldId: 'fires:id:' }).env,
             )
           ).status,
         ).toBe(429);

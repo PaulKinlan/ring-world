@@ -20,6 +20,7 @@ import { handleObs } from './routes/obs.ts';
 import { handleReports } from './routes/reports.ts';
 import { handleSharedEdits, isSharedEditsPath } from './routes/shared-edits.ts';
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
+import { isSignalFiresPath } from './signal-fires/validate.ts';
 import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
 export const HEALTH_ENDPOINT = '/_/health';
@@ -382,6 +383,12 @@ export async function route(request: Request, env: Env): Promise<Response> {
   // Root `/` serves index.html with origin-resolved Open Graph & Twitter Card tags (#4823).
   if (pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     return serveHtmlWithOgMeta(request, buildHomeOgMeta(parsedUrl), parsedUrl.origin, env);
+  }
+  // Shared Signal Fires API (`/r/:ring/fires`, `/r/:ring/fires/:id/feed`, #4927)
+  // lazily loaded before SPA `/r/<address>` HTML rewrites.
+  if (isSignalFiresPath(pathname)) {
+    const { handleSignalFires } = await import('./signal-fires/route.ts');
+    return handleSignalFires(request, env);
   }
   // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the
   // static-assets layer never redirects characters like commas (1,2 -> 1%2C2),

@@ -1,15 +1,22 @@
-// `?flags=signal-fires` on the page (task web-signal-fires, #4926, design 52): light a fire
-// where you stand, feed it, see your fires in a short list and on the arch.
-// Single-player: fires live in this browser's local storage, one save per ring. Nothing is
-// sent to a server or to other players (the shared version waits for identity, #4859).
+// `?flags=signal-fires` on the page (tasks web-signal-fires #4926 & collector-signal-fires #4927,
+// design 52): light a fire where you stand, feed it, see local and shared fires in a short list
+// and on the arch. On bare `/` and untouched `/r/<ring>`, runs purely locally with zero network
+// traffic; on shared worlds (`/w/<ring>` or `app.route.kind === 'shared'`), syncs via `/r/:ring/fires`.
 import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
+import type { FireRejectReason } from '@arcward/sim';
 import { heightAt } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { type FireStorage, fireReasonText, formatTimeLeft, SignalFiresModel } from './model.ts';
 import { mountSignalFiresPanel, type SignalFiresPanel } from './panel.ts';
+import {
+  createSharedSignalFiresClient,
+  detectSharedSignalFiresWorld,
+  type FetchLike,
+  type SharedSignalFiresClient,
+} from './remote.ts';
 import { createSignalFiresSender, type SignalFiresSender } from './render-bridge.ts';
 
 export { SIGNAL_FIRES_STYLE_ID } from './panel.ts';
@@ -29,11 +36,19 @@ export interface AttachSignalFiresOptions {
   readonly renderPort?: MessagePort | null;
   readonly renderSender?: SignalFiresSender;
   readonly getGroundHeightM?: (spec: RingSpec, pos: RingPos) => number;
+  /** Shared world overrides (defaults to detecting `/w/` or `app.route.kind === 'shared'`). */
+  readonly sharedMode?: boolean;
+  readonly sharedClient?: SharedSignalFiresClient;
+  readonly fetchImpl?: FetchLike | null;
+  readonly collectorOrigin?: string;
+  readonly pollIntervalMs?: number;
 }
 
 export interface SignalFiresController {
   /** Runs the once-a-second update now. */
   refresh(): void;
+  /** Polls shared fires from the collector immediately when on a shared world. */
+  pollShared(): Promise<boolean>;
   stop(): void;
 }
 
@@ -45,8 +60,17 @@ function localStorageOrNull(): FireStorage | null {
   }
 }
 
+function rejectMessage(code: string): string {
+  if (code === 'rate_limited') {
+    return 'Too many fires lit or fed recently. Wait a moment and try again.';
+  }
+  return fireReasonText(code as FireRejectReason);
+}
+
 export function attachSignalFires(
-  app: Pick<App, 'spec' | 'sim' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'sim' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> & {
+    readonly route?: { readonly kind?: string } | null;
+  },
   opts: AttachSignalFiresOptions = {},
 ): SignalFiresController {
   const doc = opts.doc ?? globalThis.document;
@@ -61,18 +85,46 @@ export function attachSignalFires(
   let syncedVersion = -1;
   let syncedAtS = Number.NEGATIVE_INFINITY;
   let syncedPos: RingPos | null = null;
+  let lighting = false;
+  let feeding = false;
+
+  const isShared =
+    opts.sharedMode ?? detectSharedSignalFiresWorld(app, doc.defaultView?.location?.pathname);
+
+  let refreshNow: () => void = () => {};
+  const shared: SharedSignalFiresClient =
+    opts.sharedClient ??
+    createSharedSignalFiresClient({
+      isShared,
+      ...(opts.fetchImpl !== undefined ? { fetchImpl: opts.fetchImpl } : {}),
+      ...(opts.collectorOrigin !== undefined ? { origin: opts.collectorOrigin } : {}),
+      ...(opts.pollIntervalMs !== undefined ? { pollIntervalMs: opts.pollIntervalMs } : {}),
+      onFires(targetKey, fires) {
+        if (stopped || !model || model.ringKey !== targetKey) return;
+        if (model.setSharedFires(fires, now())) refreshNow();
+      },
+      onError(err) {
+        obs.error(err, { kind: 'signal-fires.shared' });
+      },
+    });
 
   const useRing = (next: RingSpec | undefined): void => {
     spec = next;
     model = null;
     syncedVersion = -1;
-    if (!next) return;
+    lighting = false;
+    feeding = false;
+    if (!next) {
+      shared.setRing(null);
+      return;
+    }
     try {
       model = new SignalFiresModel(ringKey(next), next, storage);
       model.load(now());
     } catch (err) {
       obs.error(err, { kind: 'signal-fires.ring' });
     }
+    shared.setRing(model?.ringKey ?? null);
   };
 
   const pose = (): RingPos | null =>
@@ -122,29 +174,110 @@ export function attachSignalFires(
       syncedPos = here;
     }
   };
+  refreshNow = refresh;
 
   const panel: SignalFiresPanel = mountSignalFiresPanel(doc, {
     onLight() {
       const at = pose();
       if (!model || !at) return;
-      const out = model.light(groundAt(at), now());
-      panel.say(out.ok ? 'Fire lit. It burns for 12 hours.' : fireReasonText(out.reason));
-      obs.event('signal-fires.light', { ok: out.ok, reason: out.reason ?? 'none' });
-      refresh();
+      const targetModel = model;
+      const here = groundAt(at);
+      if (!shared.isShared) {
+        const out = targetModel.light(here, now());
+        panel.say(out.ok ? 'Fire lit. It burns for 12 hours.' : fireReasonText(out.reason));
+        obs.event('signal-fires.light', { ok: out.ok, reason: out.reason ?? 'none' });
+        refresh();
+        return;
+      }
+      if (lighting) return;
+      lighting = true;
+      void shared
+        .light(targetModel.ringKey, here)
+        .then((res) => {
+          if (stopped || model !== targetModel) return;
+          if (res.ok) {
+            targetModel.upsertSharedFire(res.fire, now());
+            panel.say('Fire lit. It burns for 12 hours.');
+            obs.event('signal-fires.light', { ok: true, shared: true, reason: 'none' });
+            refresh();
+            return;
+          }
+          if (res.kind === 'rejected') {
+            panel.say(rejectMessage(res.code));
+            obs.event('signal-fires.light', { ok: false, shared: true, reason: res.code });
+            if (res.code === 'too-close' || res.code === 'ring-full') {
+              void shared.pollNow();
+            }
+            return;
+          }
+          const out = targetModel.light(here, now());
+          panel.say(
+            out.ok ? 'Fire lit locally (shared server unreachable).' : fireReasonText(out.reason),
+          );
+          obs.event('signal-fires.light', {
+            ok: out.ok,
+            shared: true,
+            fallback: true,
+            reason: out.reason ?? 'none',
+          });
+          refresh();
+        })
+        .finally(() => {
+          lighting = false;
+        });
     },
     onFeed() {
       const at = pose();
       if (!model || !at) return;
+      const targetModel = model;
       const t = now();
-      const fire = model.fireInReach(groundAt(at), t);
-      const out = fire ? model.feed(fire.id, t) : null;
-      panel.say(
-        out?.ok && out.fire
-          ? `Fed. ${formatTimeLeft(out.fire.burnsOutAtS - t)}.`
-          : fireReasonText(out?.reason ?? 'unknown-fire'),
-      );
-      obs.event('signal-fires.feed', { ok: out?.ok === true });
-      refresh();
+      const fire = targetModel.fireInReach(groundAt(at), t);
+      if (!fire) {
+        panel.say(fireReasonText('unknown-fire'));
+        obs.event('signal-fires.feed', { ok: false });
+        refresh();
+        return;
+      }
+      if (!shared.isShared || !targetModel.isSharedFire(fire.id)) {
+        const out = targetModel.feed(fire.id, t);
+        panel.say(
+          out.ok && out.fire
+            ? `Fed. ${formatTimeLeft(out.fire.burnsOutAtS - t)}.`
+            : fireReasonText(out.reason ?? 'unknown-fire'),
+        );
+        obs.event('signal-fires.feed', { ok: out.ok === true });
+        refresh();
+        return;
+      }
+      if (feeding) return;
+      feeding = true;
+      void shared
+        .feed(targetModel.ringKey, fire.id)
+        .then((res) => {
+          if (stopped || model !== targetModel) return;
+          if (res.ok) {
+            const feedTime = now();
+            targetModel.upsertSharedFire(res.fire, feedTime);
+            panel.say(`Fed. ${formatTimeLeft(res.fire.burnsOutAtS - feedTime)}.`);
+            obs.event('signal-fires.feed', { ok: true, shared: true });
+            refresh();
+            return;
+          }
+          if (res.kind === 'rejected') {
+            if (res.status === 404 || res.code === 'burnt-out' || res.code === 'unknown-fire') {
+              targetModel.removeSharedFire(fire.id);
+              refresh();
+            }
+            panel.say(rejectMessage(res.code));
+            obs.event('signal-fires.feed', { ok: false, shared: true, reason: res.code });
+            return;
+          }
+          panel.say('Shared server unreachable. Try feeding again shortly.');
+          obs.event('signal-fires.feed', { ok: false, shared: true, reason: 'unavailable' });
+        })
+        .finally(() => {
+          feeding = false;
+        });
     },
     onWay(id) {
       const at = pose();
@@ -166,11 +299,15 @@ export function attachSignalFires(
 
   return {
     refresh,
+    pollShared() {
+      return shared.pollNow();
+    },
     stop() {
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
       offRing?.();
+      shared.stop();
       panel.remove();
       if (opts.renderSender) sender?.clear();
       else sender?.close();

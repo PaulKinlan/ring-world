@@ -68,6 +68,12 @@ interface ExecutionContext {
   passThroughOnException(): void;
 }
 
+interface ScheduledController {
+  readonly scheduledTime: number;
+  readonly cron: string;
+}
+
 interface ExportedHandler<E = unknown> {
   fetch?(request: Request, env: E, ctx: ExecutionContext): Response | Promise<Response>;
+  scheduled?(controller: ScheduledController, env: E, ctx: ExecutionContext): void | Promise<void>;
 }

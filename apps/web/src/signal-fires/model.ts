@@ -1,8 +1,7 @@
-// The page's side of signal fires (`?flags=signal-fires`, task web-signal-fires, design 52):
-// one ring's fires, saved locally, with the words and lists the panel and renderer need.
-// Single-player only: nothing here is sent to a server or to another player. The shared
-// version waits for server-issued identity (#4859, task collector-signal-fires).
-import type { RingPos } from '@arcward/core';
+// The page's side of signal fires (`?flags=signal-fires`, task web-signal-fires & collector-signal-fires,
+// design 52, #4926, #4927): one ring's fires, saved locally and merged with shared server fires
+// when on a shared world (`/w/<ring>`), with the words and lists the panel and renderer need.
+import { deltaPosS, type RingPos } from '@arcward/core';
 import {
   FIRE_AUTHOR_LOCAL,
   type FireOutcome,
@@ -44,6 +43,46 @@ export interface RenderFire {
   readonly strength: number;
 }
 
+/** Shared server-persisted signal fire record (never carries a player identifier). */
+export interface SharedFireRecord {
+  readonly id: string;
+  readonly pos: RingPos;
+  readonly litAtS: number;
+  readonly burnsOutAtS: number;
+}
+
+const FIRE_SHARED_DEDUP_M = 1;
+
+function isValidSharedFireRecord(fire: SharedFireRecord): boolean {
+  return (
+    typeof fire.id === 'string' &&
+    fire.id.length > 0 &&
+    Number.isFinite(fire.litAtS) &&
+    Number.isFinite(fire.burnsOutAtS) &&
+    fire.burnsOutAtS > fire.litAtS &&
+    Number.isFinite(fire.pos.ts0) &&
+    Number.isFinite(fire.pos.s) &&
+    Number.isFinite(fire.pos.u) &&
+    Number.isFinite(fire.pos.h)
+  );
+}
+
+function ringFireDistanceM(ring: FireRing, a: RingPos, b: RingPos): number {
+  return Math.hypot(deltaPosS(a, b, ring.circumferenceM), a.u - b.u, a.h - b.h);
+}
+
+function sameSharedFire(a: SharedFireRecord, b: SharedFireRecord): boolean {
+  return (
+    a.id === b.id &&
+    a.litAtS === b.litAtS &&
+    a.burnsOutAtS === b.burnsOutAtS &&
+    a.pos.ts0 === b.pos.ts0 &&
+    a.pos.s === b.pos.s &&
+    a.pos.u === b.pos.u &&
+    a.pos.h === b.pos.h
+  );
+}
+
 export function storageKeyFor(ringKey: string): string {
   return `arcward.signal-fires.v1:${ringKey}`;
 }
@@ -82,15 +121,23 @@ export function formatDistance(metres: number): string {
 
 export class SignalFiresModel {
   readonly ringKey: string;
+  readonly #ring: FireRing;
   readonly #log: RingFireLog;
   readonly #storage: FireStorage | null;
+  readonly #shared = new Map<string, SharedFireRecord>();
   /** Goes up whenever the set of fires changes, so callers know to redraw. */
   version = 0;
 
   constructor(ringKey: string, ring: FireRing, storage: FireStorage | null) {
     this.ringKey = ringKey;
+    this.#ring = ring;
     this.#log = new RingFireLog(ringKey, ring);
     this.#storage = storage;
+  }
+
+  /** Number of shared fires currently merged in memory (never written to localStorage). */
+  get sharedCount(): number {
+    return this.#shared.size;
   }
 
   /** Reads this ring's fires from the save. A missing or damaged save leaves no fires. */
@@ -115,6 +162,65 @@ export class SignalFiresModel {
     }
   }
 
+  /**
+   * Replaces the active shared-fire snapshot from the collector without writing to
+   * localStorage. Increments `version` only when the merged shared set actually changed.
+   */
+  setSharedFires(fires: readonly SharedFireRecord[], nowS: number): boolean {
+    const next = new Map<string, SharedFireRecord>();
+    for (const fire of fires) {
+      if (!isValidSharedFireRecord(fire) || fire.burnsOutAtS <= nowS) continue;
+      const existing = next.get(fire.id);
+      if (!existing || fire.burnsOutAtS > existing.burnsOutAtS) {
+        next.set(fire.id, fire);
+      }
+    }
+    if (next.size === this.#shared.size) {
+      let unchanged = true;
+      for (const [id, item] of next) {
+        const prev = this.#shared.get(id);
+        if (!prev || !sameSharedFire(prev, item)) {
+          unchanged = false;
+          break;
+        }
+      }
+      if (unchanged) return false;
+    }
+    this.#shared.clear();
+    for (const [id, item] of next) this.#shared.set(id, item);
+    this.version += 1;
+    return true;
+  }
+
+  /** Inserts or refreshes a single server-acknowledged shared fire in memory. */
+  upsertSharedFire(fire: SharedFireRecord, nowS: number): boolean {
+    if (!isValidSharedFireRecord(fire) || fire.burnsOutAtS <= nowS) return false;
+    const prev = this.#shared.get(fire.id);
+    if (prev && sameSharedFire(prev, fire)) return false;
+    this.#shared.set(fire.id, fire);
+    this.version += 1;
+    return true;
+  }
+
+  /** Removes a shared fire id (e.g. when the server reports burnt-out / unknown). */
+  removeSharedFire(id: string): boolean {
+    if (!this.#shared.delete(id)) return false;
+    this.version += 1;
+    return true;
+  }
+
+  /** Clears shared fires when switching away from a ring or disabling shared sync. */
+  clearSharedFires(): void {
+    if (this.#shared.size === 0) return;
+    this.#shared.clear();
+    this.version += 1;
+  }
+
+  /** Whether an id currently belongs to the server-synced shared set. */
+  isSharedFire(id: string): boolean {
+    return this.#shared.has(id);
+  }
+
   light(pos: RingPos, nowS: number, author: string = FIRE_AUTHOR_LOCAL): FireOutcome {
     const out = this.#log.lightFire(pos, nowS, author);
     if (out.ok) this.#save();
@@ -127,28 +233,93 @@ export class SignalFiresModel {
     return out;
   }
 
-  /** The alight fire you are standing at, if any. */
+  #mergedFiresNear(
+    pos: RingPos,
+    maxDistanceM: number,
+    nowS: number,
+  ): Array<{
+    readonly fire: FireRecord;
+    readonly isShared: boolean;
+    readonly distanceM: number;
+  }> {
+    const sharedList: SharedFireRecord[] = [];
+    for (const [id, shared] of this.#shared) {
+      if (shared.burnsOutAtS <= nowS) {
+        this.#shared.delete(id);
+        continue;
+      }
+      sharedList.push(shared);
+    }
+
+    const out: Array<{
+      readonly fire: FireRecord;
+      readonly isShared: boolean;
+      readonly distanceM: number;
+    }> = [];
+
+    for (const shared of sharedList) {
+      const distanceM = ringFireDistanceM(this.#ring, pos, shared.pos);
+      if (distanceM <= maxDistanceM) {
+        out.push({
+          fire: {
+            id: shared.id,
+            pos: shared.pos,
+            author: '',
+            litAtS: shared.litAtS,
+            burnsOutAtS: shared.burnsOutAtS,
+            seq: 0,
+          },
+          isShared: true,
+          distanceM,
+        });
+      }
+    }
+
+    for (const { fire, distanceM } of this.#log.firesNear(pos, Number.POSITIVE_INFINITY, nowS)) {
+      const shadowedByShared = sharedList.some(
+        (shared) =>
+          shared.id === fire.id ||
+          ringFireDistanceM(this.#ring, fire.pos, shared.pos) <= FIRE_SHARED_DEDUP_M,
+      );
+      if (shadowedByShared) continue;
+      if (distanceM <= maxDistanceM) {
+        out.push({ fire, isShared: false, distanceM });
+      }
+    }
+
+    out.sort(
+      (a, b) =>
+        a.distanceM - b.distanceM ||
+        a.fire.litAtS - b.fire.litAtS ||
+        a.fire.id.localeCompare(b.fire.id),
+    );
+    return out;
+  }
+
+  /** The alight fire (shared or local) you are standing at, if any. */
   fireInReach(pos: RingPos, nowS: number): FireRecord | null {
-    return this.#log.firesNear(pos, FIRE_FEED_REACH_M, nowS)[0]?.fire ?? null;
+    return this.#mergedFiresNear(pos, FIRE_FEED_REACH_M, nowS)[0]?.fire ?? null;
   }
 
-  /** Fires alight, nearest first, for the list. */
+  /** Fires alight (shared + local merged), nearest first, for the list. */
   rows(pos: RingPos, nowS: number): FireRow[] {
-    return this.#log.firesNear(pos, Number.POSITIVE_INFINITY, nowS).map(({ fire, distanceM }) => ({
-      id: fire.id,
-      pos: fire.pos,
-      timeLeftS: fireTimeLeftS(fire, nowS),
-      distanceM,
-      canFeed: distanceM <= FIRE_FEED_REACH_M,
-    }));
+    return this.#mergedFiresNear(pos, Number.POSITIVE_INFINITY, nowS).map(
+      ({ fire, distanceM }) => ({
+        id: fire.id,
+        pos: fire.pos,
+        timeLeftS: Math.max(0, fire.burnsOutAtS - nowS),
+        distanceM,
+        canFeed: distanceM <= FIRE_FEED_REACH_M,
+      }),
+    );
   }
 
-  /** Fires alight split for the render pass: the nearest four within reach, and the rest. */
+  /** Fires alight (shared + local merged) split for the render pass: nearest 4 within reach, rest far. */
   renderLists(pos: RingPos, nowS: number): { near: RenderFire[]; far: RenderFire[] } {
     const near: RenderFire[] = [];
     const far: RenderFire[] = [];
-    for (const { fire, distanceM } of this.#log.firesNear(pos, Number.POSITIVE_INFINITY, nowS)) {
-      const left = fireTimeLeftS(fire, nowS);
+    for (const { fire, distanceM } of this.#mergedFiresNear(pos, Number.POSITIVE_INFINITY, nowS)) {
+      const left = Math.max(0, fireTimeLeftS(fire, nowS));
       const strength = left >= EMBERS_S ? 1 : EMBERS_FLOOR + (1 - EMBERS_FLOOR) * (left / EMBERS_S);
       const item: RenderFire = { pos: fire.pos, strength };
       if (distanceM <= FIRE_NEAR_REACH_M && near.length < FIRE_MAX_NEAR) near.push(item);
