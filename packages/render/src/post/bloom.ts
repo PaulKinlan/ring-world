@@ -2,6 +2,7 @@
 // firefly suppression (docs/tasks/render-post.md). All downsample and upsample dispatches can be
 // encoded inside one shared `GPUComputePassEncoder` via `prepare()` + `encodeIntoPass()`.
 import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
+import { deviceSupportsSubgroup32 } from '../device/subgroups.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import bloomWgsl from './bloom.wgsl?raw';
 
@@ -23,17 +24,64 @@ export const DEFAULT_FIREFLY_STRENGTH = 0.25;
 export const DEFAULT_BLOOM_RADIUS = 1.0;
 export const BLOOM_WGSL = bloomWgsl;
 
-/** Builds compute bloom WGSL with optional `shader-f16` half-precision registers (#736). */
-export function buildBloomWgsl(useF16: boolean): string {
-  if (!useF16) return BLOOM_WGSL;
-  return `enable f16;\n${BLOOM_WGSL.replace(
-    'alias bf16 = f32;\nalias bvec3 = vec3<f32>;',
-    'alias bf16 = f16;\nalias bvec3 = vec3<f16>;',
-  )}`;
+const BLOOM_QUAD_TILE_DECL = 'var<workgroup> quadTile: array<vec3<f32>, 128>;\n';
+const BLOOM_FUSED_BARRIER_REDUCE = [
+  '  let idx = lid.y * 16u + lid.x;',
+  '  quadTile[idx] = cellCol;',
+  '  workgroupBarrier();',
+  '  if (((lid.x | lid.y) & 1u) == 0u) {',
+  '    let outCoord = gid.xy >> vec2<u32>(1u);',
+  '    if (outCoord.x < dstW && outCoord.y < dstH) {',
+  '      let avg =',
+  '        (quadTile[idx] + quadTile[idx + 1u] + quadTile[idx + 16u] + quadTile[idx + 17u]) * 0.25;',
+  '      textureStore(dstTex, vec2<i32>(outCoord), vec4<f32>(min(avg, MAX_FP16), 1.0));',
+  '    }',
+  '  }',
+].join('\n');
+const BLOOM_FUSED_SUBGROUP_REDUCE = [
+  '  let pairX = cellCol + subgroupShuffleXor(cellCol, 1u);',
+  '  let quadSum = pairX + subgroupShuffleXor(pairX, 16u);',
+  '  if (((lid.x | lid.y) & 1u) == 0u) {',
+  '    let outCoord = gid.xy >> vec2<u32>(1u);',
+  '    if (outCoord.x < dstW && outCoord.y < dstH) {',
+  '      let avg = quadSum * 0.25;',
+  '      textureStore(dstTex, vec2<i32>(outCoord), vec4<f32>(min(avg, MAX_FP16), 1.0));',
+  '    }',
+  '  }',
+].join('\n');
+
+/**
+ * Builds compute bloom WGSL with optional `shader-f16` half-precision registers (#736) and
+ * optional zero-barrier SIMD32+ subgroup quad reduction in `csDownFused` (#4798).
+ */
+export function buildBloomWgsl(useF16: boolean, useSubgroups = false): string {
+  let body = BLOOM_WGSL;
+  if (useF16) {
+    body = body.replace(
+      'alias bf16 = f32;\nalias bvec3 = vec3<f32>;',
+      'alias bf16 = f16;\nalias bvec3 = vec3<f16>;',
+    );
+  }
+  if (useSubgroups) {
+    if (!body.includes(BLOOM_QUAD_TILE_DECL) || !body.includes(BLOOM_FUSED_BARRIER_REDUCE)) {
+      throw new Error('bloom.wgsl subgroup csDownFused anchor not found');
+    }
+    body = body
+      .replace(BLOOM_QUAD_TILE_DECL, '')
+      .replace(BLOOM_FUSED_BARRIER_REDUCE, BLOOM_FUSED_SUBGROUP_REDUCE);
+  }
+  const directives: string[] = [];
+  if (useSubgroups) directives.push('enable subgroups;');
+  if (useF16) directives.push('enable f16;');
+  return directives.length > 0 ? `${directives.join('\n')}\n${body}` : body;
 }
 
 /** Pre-composed `shader-f16` compute bloom WGSL. */
-export const BLOOM_F16_WGSL = buildBloomWgsl(true);
+export const BLOOM_F16_WGSL = buildBloomWgsl(true, false);
+/** Pre-composed zero-barrier SIMD32+ subgroup compute bloom WGSL (`f32`). */
+export const BLOOM_SUBGROUP_WGSL = buildBloomWgsl(false, true);
+/** Pre-composed zero-barrier SIMD32+ subgroup compute bloom WGSL (`shader-f16`). */
+export const BLOOM_F16_SUBGROUP_WGSL = buildBloomWgsl(true, true);
 
 const BLOOM_FORMAT: GPUTextureFormat = 'rgba16float';
 const BLOOM_WG_X = 8;
@@ -235,6 +283,7 @@ export class BloomPyramid {
   readonly #downFusedSpecPending: boolean[] = [false, false];
   readonly #pendingSpecialized = new Set<Promise<void>>();
   #usingF16 = false;
+  #usingSubgroupFused = false;
   readonly #downPipeline: GPUComputePipeline;
   readonly #upPipeline: GPUComputePipeline;
   readonly #gateLayout: GPUBindGroupLayout;
@@ -321,32 +370,61 @@ export class BloomPyramid {
       });
       const hasF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const module = device.createShaderModule({
-        label: 'post.bloom',
-        code: hasF16 ? BLOOM_F16_WGSL : BLOOM_WGSL,
-      });
+      const wantsSubgroups = deviceSupportsSubgroup32(device);
+      const buildBloomPipelines = (useSubgroups: boolean) => {
+        const mod = device.createShaderModule({
+          label: useSubgroups ? 'post.bloom.subgroups' : 'post.bloom',
+          code: useSubgroups
+            ? hasF16
+              ? BLOOM_F16_SUBGROUP_WGSL
+              : BLOOM_SUBGROUP_WGSL
+            : hasF16
+              ? BLOOM_F16_WGSL
+              : BLOOM_WGSL,
+        });
+        return {
+          module: mod,
+          downFirst: device.createComputePipeline({
+            label: 'post.bloom.downFirst',
+            layout: downPipeLayout,
+            compute: { module: mod, entryPoint: 'csDownFirst' },
+          }),
+          downFused: device.createComputePipeline({
+            label: useSubgroups ? 'post.bloom.downFused.subgroups' : 'post.bloom.downFused',
+            layout: downPipeLayout,
+            compute: { module: mod, entryPoint: 'csDownFused' },
+          }),
+          down: device.createComputePipeline({
+            label: 'post.bloom.down',
+            layout: downPipeLayout,
+            compute: { module: mod, entryPoint: 'csDown' },
+          }),
+          up: device.createComputePipeline({
+            label: 'post.bloom.up',
+            layout: upPipeLayout,
+            compute: { module: mod, entryPoint: 'csUp' },
+          }),
+        };
+      };
+      let builtBloom: ReturnType<typeof buildBloomPipelines>;
+      if (wantsSubgroups) {
+        try {
+          builtBloom = buildBloomPipelines(true);
+          this.#usingSubgroupFused = true;
+        } catch {
+          builtBloom = buildBloomPipelines(false);
+          this.#usingSubgroupFused = false;
+        }
+      } else {
+        builtBloom = buildBloomPipelines(false);
+        this.#usingSubgroupFused = false;
+      }
       this.#usingF16 = hasF16;
-      this.#module = module;
-      this.#downFirstPipeline = device.createComputePipeline({
-        label: 'post.bloom.downFirst',
-        layout: downPipeLayout,
-        compute: { module, entryPoint: 'csDownFirst' },
-      });
-      this.#downFusedPipeline = device.createComputePipeline({
-        label: 'post.bloom.downFused',
-        layout: downPipeLayout,
-        compute: { module, entryPoint: 'csDownFused' },
-      });
-      this.#downPipeline = device.createComputePipeline({
-        label: 'post.bloom.down',
-        layout: downPipeLayout,
-        compute: { module, entryPoint: 'csDown' },
-      });
-      this.#upPipeline = device.createComputePipeline({
-        label: 'post.bloom.up',
-        layout: upPipeLayout,
-        compute: { module, entryPoint: 'csUp' },
-      });
+      this.#module = builtBloom.module;
+      this.#downFirstPipeline = builtBloom.downFirst;
+      this.#downFusedPipeline = builtBloom.downFused;
+      this.#downPipeline = builtBloom.down;
+      this.#upPipeline = builtBloom.up;
       gateBaseBuf = device.createBuffer({
         label: 'post.bloom.gate.base',
         size: GATE_BASE_BYTES,
@@ -400,6 +478,11 @@ export class BloomPyramid {
 
   get mipSizes(): readonly BloomMipSize[] {
     return this.#slots;
+  }
+
+  /** True when `csDownFused` uses zero-barrier SIMD32+ subgroup quad reduction (#4798). */
+  get usingSubgroupFused(): boolean {
+    return this.#usingSubgroupFused;
   }
 
   /** Reallocates the pyramid only when the source HDR resolution or mip cap changes. */
