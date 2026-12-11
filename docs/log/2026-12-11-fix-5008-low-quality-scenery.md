@@ -28,5 +28,13 @@
 
 ## Verification
 
-- Off-GPU checks (`pnpm install --frozen-lockfile --prefer-offline && pnpm check --browser=none`): pending commit & final run below.
-- Full `[chromium-slot]` `pnpm check`: queued behind `PR #5004`.
+- Pre-merge off-GPU check (`9ac0362da`):
+  - `pnpm install --frozen-lockfile --prefer-offline && pnpm check --browser=none`
+  - `pnpm check passed on 9ac0362da in 40 s` (`0` cached, `4/4` tasks: `@arcward/web` typecheck, biome lint `1109` files clean, `@arcward/web:test:node` `305/305` files / `1,759/1,759` tests, vite build clean; `19/19` repo checks passed).
+- Targeted tests (`--repeats 5` on new/modified suites):
+  - `apps/web/src/skeleton/low-start.test.ts`: `5/5 × 5` (`4 ms`)
+  - `apps/web/src/skeleton/scenery-defaults.test.ts`: `5/5 × 5` (`42 ms`)
+  - `apps/web/src/skeleton/wire.test.ts`: `13/13`
+  - `apps/web/src/skeleton/bundle-diet.test.ts`: `5/5`
+  - `apps/web/src/integration/worldgen-link.test.ts`: `27/27`
+- Post-`origin/main` (`49b11fe98`) merge off-GPU check: verified immediately after this log commit; full `[chromium-slot]` `pnpm check` queued right behind `PR #5004`.
