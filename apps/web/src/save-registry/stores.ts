@@ -297,6 +297,13 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [local('arcward.ui.audioCaptions')],
     { text: 'text', maxRecordBytes: 64 },
   ),
+  entry(
+    'settings',
+    'flight-stick',
+    `${WEB}/flight-stick`,
+    'Flight stick axis choices and inverts, by stick model',
+    [local('arcward.flight-stick.v1')],
+  ),
   entry('settings', 'sound-mixer', `${WEB}/sound-mixer`, 'Sound mixer levels', [
     local('arcward.soundmixer.v1'),
   ]),
