@@ -75,7 +75,41 @@ export const VISTA_HUNTS_CSS = `
 .aw-vh-day:focus-visible { outline: 2px solid #ffd696; outline-offset: 2px; }
 .aw-vh-day-meta { display: block; color: #cdbf9f; font-size: 11px; }
 @media (forced-colors: active) {
-  .aw-vista-hunt, .aw-vh-btn, .aw-vh-day { border-color: CanvasText; }
+  .aw-vista-hunt {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-vh-clue,
+  .aw-vh-plain,
+  .aw-vh-hint,
+  .aw-vh-day-meta {
+    color: CanvasText;
+  }
+  .aw-vh-btn,
+  .aw-vh-btn:hover,
+  .aw-vh-btn[disabled],
+  .aw-vh-btn[aria-pressed='true'],
+  .aw-vh-day,
+  .aw-vh-day[aria-current='true'] {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonBorder;
+  }
+  .aw-vh-btn[disabled] {
+    color: GrayText;
+    border-color: GrayText;
+  }
+  .aw-vh-btn[aria-pressed='true'],
+  .aw-vh-day[aria-current='true'] {
+    border-color: Highlight;
+  }
+  .aw-vh-btn:focus-visible,
+  .aw-vh-day:focus-visible {
+    outline-color: Highlight;
+    border-color: Highlight;
+  }
 }
 `;
 
