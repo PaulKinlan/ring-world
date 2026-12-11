@@ -56,6 +56,27 @@ export {
   type CloudGloriesPassStats,
   type CloudGloriesSkipReason,
 } from './cloud-glories/types.ts';
+export {
+  buildFeatureRequestAttempts,
+  createTransientRenderAttachment,
+  detectImmediatesSupport,
+  GPU_TEXTURE_USAGE_RENDER_ATTACHMENT,
+  GPU_TEXTURE_USAGE_TRANSIENT_ATTACHMENT,
+  type GpuCapabilities,
+  type GpuCompressionSupport,
+  type GpuImmediatesInfo,
+  hasTransientAttachmentUsageBit,
+  isTransientTextureUsage,
+  OPTIONAL_EXTENSION_FEATURES,
+  type OptionalExtensionFeature,
+  probeGpuCapabilities,
+  probeTransientAttachment,
+  registerTransientAttachmentSupport,
+  selectPreferredCompressionFormat,
+  supportsTransientAttachment,
+  type TransientRenderAttachmentDescriptor,
+  transientAttachmentUsage,
+} from './device/capabilities.ts';
 export { createGpu, type Gpu, NoWebGpuError } from './device/device.ts';
 export {
   attachVramTracker,

@@ -6,6 +6,7 @@
 //   - normalDepthTex (rgba8unorm):      yaw-unrotated local outward unit normal * 0.5 + 0.5 in RGB,
 //                                       normalized ortho view depth (0 back .. 1 front) in A.
 import { floorMod } from '@arcward/core';
+import { transientAttachmentUsage } from '../device/capabilities.ts';
 import impostorBakeWgsl from './impostor-bake.wgsl?raw';
 import {
   MAX_TREE_VARIANTS,
@@ -330,8 +331,6 @@ export class ImpostorAtlas {
     const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
     const stageVertex = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
     const stageFragment = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
-    const texRenderAttachment =
-      typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
     const maxLayers = Math.min(MAX_TREE_VARIANTS, Math.max(1, device.limits.maxTextureArrayLayers));
     const capacity = Math.min(INITIAL_ATLAS_LAYERS, maxLayers);
     const uniformBuffer = device.createBuffer({
@@ -409,11 +408,13 @@ export class ImpostorAtlas {
       uniformBuffer.destroy();
       throw err;
     }
+    // Purely pass-local depth (`depthLoadOp: 'clear'`, `depthStoreOp: 'discard'`):
+    // mark TRANSIENT_ATTACHMENT when supported (#4798) so TBDR GPUs skip the 1 MiB VRAM allocation.
     const depthTex = device.createTexture({
       label: 'impostor bake depth',
       size: [IMPOSTOR_ATLAS_WIDTH, IMPOSTOR_ATLAS_HEIGHT, 1],
       format: 'depth32float',
-      usage: texRenderAttachment,
+      usage: transientAttachmentUsage(device),
     });
     return new ImpostorAtlas(
       device,

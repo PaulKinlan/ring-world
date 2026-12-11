@@ -144,6 +144,28 @@ describe('estimateTextureBytes & estimateBufferBytes', () => {
     expect(estimateBufferBytes({ size: 0, usage: 0 })).toBe(0);
     expect(estimateBufferBytes({ size: Number.NaN, usage: 0 })).toBe(0);
   });
+
+  it('accounts zero backing VRAM for TRANSIENT_ATTACHMENT textures while charging standard attachments (#4798)', () => {
+    const descBase: GPUTextureDescriptor = {
+      label: 'impostor bake depth',
+      size: [1024, 256, 1],
+      format: 'depth32float',
+      usage: 0x10, // RENDER_ATTACHMENT
+    };
+    expect(estimateTextureBytes(descBase)).toBe(1024 * 256 * 4);
+    expect(estimateTextureBytes({ ...descBase, usage: 0x10 | 0x20 })).toBe(0);
+
+    const { device } = makeMockDevice();
+    const tracker = attachVramTracker(device);
+    const transientTex = device.createTexture({ ...descBase, usage: 0x10 | 0x20 });
+    expect(tracker.snapshot().totalBytes).toBe(0);
+    const standardTex = device.createTexture(descBase);
+    expect(tracker.snapshot().totalBytes).toBe(1024 * 256 * 4);
+    transientTex.destroy();
+    standardTex.destroy();
+    expect(tracker.snapshot().totalBytes).toBe(0);
+    tracker.detach();
+  });
 });
 
 describe('classifyVramSubsystem', () => {
