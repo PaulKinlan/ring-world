@@ -61,7 +61,8 @@ the next page. Rows have the same fields as `pnpm logs --json`.
 
 | Path | What | Parameters besides the common ones |
 | --- | --- | --- |
-| `/admin/api/summary` | totals, report types, top errors, builds (default last 24 h) | |
+| `/admin/api/summary` | totals, report types, Chrome capabilities summary, top errors, builds (default last 24 h) | `build`, `session` |
+| `/admin/api/capabilities` | Chrome Capabilities telemetry (`/admin#capabilities`): `storage.persist()` grant rates, `navigator.cpuPerformance` tiers, Compute Pressure states, and WebGPU compatibility-mode probes (default last 24 h) | `db`, `since`, `build`, `session`, `limit` |
 | `/admin/api/errors` | errors grouped by fingerprint, by `last_seen` | `thread`, `build`, `q` (text in message or stack) |
 | `/admin/api/reports` | browser reports: crash, deprecation, intervention, coop, coep | `type`, `build`, `q` (text in body) |
 | `/admin/api/events` | obs events | `name` (or `prefix*`), `thread`, `build` |
@@ -84,7 +85,8 @@ Common parameters: `db` (`prod`, the default, or `preview`), `since` (`30s`, `15
 **Perf in production.** Production sends `hist` and `count` records to Analytics
 Engine (`arcward_obs`), with overflow beyond `250` points per request in D1
 (plan section 10). When the Worker has `CF_ACCOUNT_ID` and `AE_API_TOKEN` set,
-`/admin/api/perf`, `/admin/api/counts`, and `/admin/api/frames` on `db=prod` query
+`/admin/api/perf`, `/admin/api/counts`, `/admin/api/frames`, and capability counter
+metrics in `/admin/api/capabilities` (`/admin/api/summary`) on `db=prod` query
 Workers Analytics Engine directly via its SQL API (`_sample_interval` weighted), falling
 back cleanly to D1 if credentials are absent, when querying a specific `?session=`, or if
 the SQL API fails. Previews (`db=preview`) and local dev keep everything in D1.
