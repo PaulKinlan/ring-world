@@ -14,7 +14,12 @@ import {
   type RingSpec,
   repairSetToArray,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import {
+  type CompiledRingFaults,
+  compileRingFaults,
+  createLightSample,
+  lightAtWithFaultsInto,
+} from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import { ringContext, ringFaults } from '@arcward/worldgen';
@@ -94,6 +99,8 @@ export class RingRepairLog {
   readonly #records = new Map<RingFaultId, InternalFaultRecord>();
   readonly #repaired = new Set<RingFaultId>();
   readonly #listeners = new Set<RepairEventListener>();
+  #repairVersion = 0;
+  #compiledCache: { spec: RingSpec; version: number; compiled: CompiledRingFaults } | null = null;
 
   constructor(
     key: RingKey,
@@ -146,6 +153,20 @@ export class RingRepairLog {
       faults: this.faults,
       repairs: this.repairSet(),
     };
+  }
+
+  /**
+   * Returns a cached immutable `CompiledRingFaults` table for `spec`, re-compiling lazily
+   * only when the ring's `RepairSet` changes (zero per-frame allocation on the hot path).
+   */
+  compiledLightFaults(spec: RingSpec): CompiledRingFaults {
+    const cached = this.#compiledCache;
+    if (cached && cached.spec === spec && cached.version === this.#repairVersion) {
+      return cached.compiled;
+    }
+    const compiled = compileRingFaults(spec, this.faults, this.#repaired);
+    this.#compiledCache = { spec, version: this.#repairVersion, compiled };
+    return compiled;
   }
 
   /**
@@ -323,6 +344,8 @@ export class RingRepairLog {
       this.#repaired.add(id);
     }
 
+    this.#repairVersion += 1;
+    this.#compiledCache = null;
     return true;
   }
 
@@ -342,6 +365,8 @@ export class RingRepairLog {
     if (justCompleted) {
       rec.completedAtS = atS;
       this.#repaired.add(rec.fault.id);
+      this.#repairVersion += 1;
+      this.#compiledCache = null;
     }
 
     this.#emit({
@@ -555,9 +580,10 @@ export function replayRepairOps(
 }
 
 /**
- * Evaluates lighting at `(absS, u, timeS)` honouring the live `RepairSet` held by `log`.
- * Uses `log.artificialRepairedMask()` with `@arcward/light`'s `lightAtInto` today, and will
- * delegate to fault-aware light evaluation directly when `#4935` (`light-ring-repairs`) lands.
+ * Evaluates lighting at `(absS, u, timeS)` honouring the live `RepairSet` held by `log` via
+ * `@arcward/light`'s fault-aware evaluator (`lightAtWithFaultsInto` + cached `CompiledRingFaults`
+ * + Scheme C `artificialRepairedMask()`). Covers stalled shadow-plates on `'squares'` rings as
+ * well as dead `'light-segment'` spans on `'artificial'` and axial-lit `'orbital'` rings.
  */
 export function sampleLightWithRepairs(
   spec: RingSpec,
@@ -568,7 +594,15 @@ export function sampleLightWithRepairs(
   out?: LightSample,
 ): LightSample {
   const target = out ?? createLightSample();
-  return lightAtInto(spec, absS, u, timeS, target, log.artificialRepairedMask());
+  return lightAtWithFaultsInto(
+    spec,
+    absS,
+    u,
+    timeS,
+    target,
+    log.compiledLightFaults(spec),
+    log.artificialRepairedMask(),
+  );
 }
 
 const worldLogs = new WeakMap<World, { key: RingKey; log: RingRepairLog }>();

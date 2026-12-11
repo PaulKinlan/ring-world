@@ -278,4 +278,65 @@ describe('sim-ring-repairs (#4936)', () => {
       expect(absS(firstWorldFault.site.pos)).toBeGreaterThanOrEqual(0);
     }
   });
+
+  it('restores normal day/night light on a failing squares ring when a stalled shadow-plate fault is repaired (#4935 + #4936)', () => {
+    const spec = failingSquaresRing();
+    const ctx = ringContext(spec);
+    const faults = ringFaults(ctx);
+    const plateFault = faults.find((f) => f.kind === 'shadow-plate');
+    expect(plateFault).toBeDefined();
+    if (!plateFault)
+      throw new Error('expected at least one shadow-plate fault on failing squares ring');
+
+    const log = createRingRepairLog(ringKey(spec), spec, faults, {
+      tuning: {
+        [plateFault.id]: {
+          workPerStep: Math.ceil(plateFault.workNeeded / 4),
+          stepDurationS: 5,
+        },
+      },
+    });
+
+    // Sample the center of the stalled shadow-plate band at the phase opposite its stuck mode:
+    //   - `permanent-night` stalled plate -> check at local noon (dayFraction = 0.5)
+    //   - `permanent-day` stalled plate   -> check at local midnight (dayFraction = 0.0)
+    const centerNorm = (plateFault.span.startNorm + plateFault.span.lengthNorm * 0.5) % 1;
+    const centerAbsS = centerNorm * spec.circumferenceM;
+    const isPermNight = plateFault.span.plateState !== 'permanent-day';
+    const checkTimeS = timeForDayFraction(spec, centerAbsS, isPermNight ? 0.5 : 0.0);
+
+    const compiledBefore = log.compiledLightFaults(spec);
+    expect(log.compiledLightFaults(spec)).toBe(compiledBefore); // cached zero-alloc fast path
+
+    const before = sampleLightWithRepairs(spec, centerAbsS, 0, checkTimeS, log);
+    if (isPermNight) {
+      expect(before.sunVisible).toBeLessThan(0.05);
+    } else {
+      expect(before.sunVisible).toBeGreaterThan(0.95);
+    }
+
+    // Complete the sequenced repair at the fault site.
+    let tS = 200;
+    let completed = false;
+    for (let step = 0; step < 16 && !completed; step++) {
+      const outcome = log.performWorkStep(plateFault.id, plateFault.site.pos, tS);
+      expect(outcome.ok).toBe(true);
+      completed = outcome.completed;
+      tS += 5;
+    }
+    expect(completed).toBe(true);
+
+    // Cache invalidates automatically on repairComplete and light returns to normal cycle!
+    const compiledAfter = log.compiledLightFaults(spec);
+    expect(compiledAfter).not.toBe(compiledBefore);
+
+    const after = sampleLightWithRepairs(spec, centerAbsS, 0, checkTimeS, log);
+    if (isPermNight) {
+      expect(after.sunVisible).toBeGreaterThan(0.8);
+      expect(after.skyLight).toBeGreaterThan(before.skyLight + 0.5);
+    } else {
+      expect(after.sunVisible).toBeLessThan(0.1);
+      expect(after.skyLight).toBeLessThan(before.skyLight - 0.5);
+    }
+  });
 });

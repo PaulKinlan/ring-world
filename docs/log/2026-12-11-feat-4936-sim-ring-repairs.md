@@ -2,7 +2,7 @@
 
 - **Tool / Model:** Antigravity (`worldgen-terrain`)
 - **Task:** `docs/tasks/sim-ring-repairs.md` (`Closes #4936`, design `docs/design/55-repairs-you-can-see-from-anywhere.md` — idea G5, *Repairs you can see from anywhere*, flag `?flags=ring-repairs`)
-- **Branch:** `antigravity/feat-4936-sim-ring-repairs` (off `origin/main` `d8d62ac0b`, consuming `@arcward/core` `RingFault`/`RepairSet` `#4933` and `@arcward/worldgen` `ringFaults` `#4934`; kept Draft until `#4935` `light-ring-repairs` merges per `AGENTS.md`)
+- **Branch:** `antigravity/feat-4936-sim-ring-repairs` (merged `origin/main` `35174bd37`, consuming `@arcward/core` `RingFault`/`RepairSet` `#4933`, `@arcward/worldgen` `ringFaults` `#4934`, and `@arcward/light` fault-aware evaluator `#4935`)
 - **Scope:** `packages/sim/src/ring-repairs/**` + generated barrel `packages/sim/src/index.ts` + this log. Pure single-player repair state, work sequence, local save persistence, deterministic replay, and live `RepairSet` emission; zero shared-server code (`#4937`).
 
 ## What changed
@@ -18,12 +18,13 @@
    - `repairWork(faultId, amount)` accumulates work clamped to `workNeeded`, refuses forged/unknown ids, non-positive amounts, and already-completed faults (RP1 permanence), updates the compact `RepairSet`, emits `obs.event('ring.repair.completed', ...)`, and fires `repairComplete` strictly once per fault.
    - `performWorkStep(faultId, playerPos, nowS)` enforces site proximity (`too-far`), real ring-time effort cadence (`cooldown`), and ordered multi-step engineering sequences.
    - `exportSnapshot()` / `importSnapshot()` / `parseRepairSnapshot()` provide closed-key JSON local save persistence per `ringKey` without re-firing `repairComplete` on reload.
-4. **`packages/sim/src/ring-repairs/ring-repairs.test.ts` (written first, 5 tests):**
+4. **`packages/sim/src/ring-repairs/ring-repairs.test.ts` (written first, 6 tests):**
    - Work accumulation + local save persistence + unknown/forged fault refusal + cross-ring snapshot rejection.
    - `repairComplete` fires strictly once, updates `RepairSet` permanently, and stays idempotent across save/restore.
    - Real-effort sequenced site actions (proximity enforcement, cooldown enforcement, custom per-fault tuning).
    - Deterministic replay (`replayRepairOps`) producing bit-identical snapshots, outcomes, completions, and `RepairSet`.
    - Headless sim run completing a dead light-segment repair and observing sampled lighting change.
+   - Headless sim run completing a stalled shadow-plate repair (`#4935` + `#4936`) and observing `compiledLightFaults` cache invalidation + normal day/night restoration.
 
 ## Headless sim light-change verification
 
@@ -39,12 +40,18 @@ Ring: `amber-hollow` (`presets.small`, `light: 'artificial'`, `condition: 'faili
 - **After repair (`RepairSet = { 'ls-0' }`):**
   - `sunVisible = 0.795087` (`+12.5×`), `skyLight = 0.799185` (`+9.7×`)
 
-*(Will also wire directly to `#4935` `light-ring-repairs`'s fault-aware light evaluator once `#4935` lands on `origin/main`, adding a headless stalled shadow-plate before/after test before marking Ready.)*
+### Stalled shadow-plate repair (`#4935` + `#4936` wired end-to-end)
+
+Wired `RingRepairLog.compiledLightFaults(spec)` (version-cached `compileRingFaults`, zero per-frame allocations, automatically invalidated on `repairComplete` / `importSnapshot`) and `sampleLightWithRepairs` directly onto `@arcward/light`'s `lightAtWithFaultsInto`.
+
+Ring: `amber-hollow` (`presets.great`, `light: 'squares'`, `condition: 'failing'`), stalled shadow-plate `sp-1` (`plateState: 'permanent-day'`), sampled at band center `absS = 45,217,992,467 m`, `u = 0`, local midnight `timeS = 324,700.19 s`:
+
+- **Before repair (`RepairSet` empty):** `sunVisible = 1.0`, `skyLight = 1.0` (stuck in permanent daylight at midnight).
+- **After 4-step site sequence (`performWorkStep` -> `repairComplete`, `RepairSet = { 'sp-1' }`):** `sunVisible = 0.0`, `skyLight = 0.02` (normal night sky floor restored).
 
 ## Checks & measurements
 
 - `@arcward/sim` `lint` (`411` files): `0` errors, `0` warnings.
 - `@arcward/sim` `typecheck`: PASS.
-- `src/ring-repairs/ring-repairs.test.ts`: `5/5` tests PASS (`2.19 s`).
-- Off-GPU `pnpm check --browser=none`: PASS (`19/19` repo checks, `11/11` Turbo tasks: `@arcward/sim:test:node` `96 passed | 1 skipped` / `769 passed | 1 skipped`, `@arcward/collector:test:node` `46/46` / `339/339` + dry-run build, `@arcward/web:test:node` `331/331` / `1,971/1,971`).
-- Kept Draft pending `#4935` (`light-ring-repairs`) merge + full Chromium `pnpm check` (`@arcward/sim:test:browser`).
+- `src/ring-repairs/ring-repairs.test.ts`: `6/6` tests PASS (`1.52 s` test time).
+- Off-GPU `pnpm check --browser=none` and final Chromium `pnpm check` (`@arcward/sim:test:browser`) recorded on the latest commit before merge.
