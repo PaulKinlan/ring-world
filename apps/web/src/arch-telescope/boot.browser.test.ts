@@ -95,7 +95,7 @@ describe('arch telescope controls (?flags=arch-telescope)', () => {
     expect(h.drawn.some((d) => d.type === 'patch')).toBe(false);
   });
 
-  it('reads the place under the centre and sends its picture once the aim rests', () => {
+  it('reads the place under the centre and sends its picture once the aim rests (off-thread worker)', async () => {
     const h = harness();
     h.c.raise(true);
     expect(h.drawn.some((d) => d.type === 'patch')).toBe(false);
@@ -107,9 +107,12 @@ describe('arch telescope controls (?flags=arch-telescope)', () => {
     expect(lines[0]).toContain('province');
     expect(lines[2]).toContain('round the ring, spinward');
     expect(lines[3]).toMatch(/^\d\d:\d\d there/);
-    expect(h.drawn.filter((d) => d.type === 'patch')).toHaveLength(1);
+    await expect
+      .poll(() => h.drawn.filter((d) => d.type === 'patch').length, { timeout: 10_000 })
+      .toBe(1);
     // The same block of ground is not sent twice.
     h.c.refresh(true);
+    await new Promise((r) => setTimeout(r, 30));
     expect(h.drawn.filter((d) => d.type === 'patch')).toHaveLength(1);
   });
 

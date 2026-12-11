@@ -14,6 +14,7 @@ import {
   telescopePatchLayout,
 } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
@@ -37,6 +38,7 @@ import {
   telescopeTravel,
   telescopeTravelText,
 } from './model.ts';
+import type { TelescopePatchWorkerRequest, TelescopePatchWorkerResponse } from './patch-worker.ts';
 import { type ArchTelescopeSender, createArchTelescopeSender } from './render-bridge.ts';
 import { mountTelescopeUi, type TelescopeUi } from './ui.ts';
 
@@ -59,6 +61,10 @@ export interface AttachArchTelescopeOptions {
   readonly getContext?: (spec: RingSpec) => RingContext;
   readonly raf?: (cb: FrameRequestCallback) => number;
   readonly cancelRaf?: (id: number) => void;
+  /** Optional dedicated worker factory for off-main-thread `telescopePatch` (tests). */
+  readonly createPatchWorker?: () => Worker;
+  /** Set `false` to disable worker offload and run `telescopePatch` synchronously. */
+  readonly usePatchWorker?: boolean;
 }
 
 export interface ArchTelescopeController {
@@ -132,6 +138,178 @@ export function attachArchTelescope(
   let sentPatchKey = '';
   let wantedPatchKey = '';
   let wantedSince = 0;
+  let inFlightPatchKey = '';
+  let patchReqSeq = 0;
+  let activePatchReqId = 0;
+  let patchWorker: Worker | null = null;
+  let patchWorkerMessageListener: ((ev: MessageEvent) => void) | null = null;
+  let patchWorkerErrorListener: ((ev: Event) => void) | null = null;
+  let workerRingKey = '';
+  let workerFailed = false;
+  let lastSyncCtx: {
+    readonly spec: RingSpec;
+    readonly ctx: RingContext;
+    readonly key: string;
+    readonly patchKey: string;
+    readonly centre: { readonly ts0: number; readonly s: number; readonly u: number };
+    readonly fieldM: number;
+  } | null = null;
+
+  const stopPatchWorker = (): void => {
+    const w = patchWorker;
+    patchWorker = null;
+    workerRingKey = '';
+    if (!w) return;
+    if (patchWorkerMessageListener) {
+      w.removeEventListener('message', patchWorkerMessageListener);
+      patchWorkerMessageListener = null;
+    }
+    if (patchWorkerErrorListener) {
+      w.removeEventListener('error', patchWorkerErrorListener);
+      patchWorkerErrorListener = null;
+    }
+    try {
+      w.terminate();
+    } catch {
+      // Ignore worker termination errors.
+    }
+  };
+
+  const canUsePatchWorker = (): boolean =>
+    opts.usePatchWorker !== false &&
+    !workerFailed &&
+    (typeof opts.createPatchWorker === 'function' || typeof Worker === 'function');
+
+  const cancelInFlightPatch = (): void => {
+    activePatchReqId = ++patchReqSeq;
+    inFlightPatchKey = '';
+    lastSyncCtx = null;
+  };
+
+  const runSyncFallback = (target: NonNullable<typeof lastSyncCtx>): void => {
+    try {
+      const patch: TelescopePatch = telescopePatch(
+        target.ctx,
+        target.centre,
+        target.fieldM,
+        ringTime(target.spec),
+      );
+      sentPatchKey = target.patchKey;
+      inFlightPatchKey = '';
+      sender?.patch(target.key, patch);
+    } catch (err) {
+      obs.error(err, { kind: 'arch-telescope.patch' });
+    }
+  };
+
+  const ensurePatchWorker = (): Worker | null => {
+    if (patchWorker) return patchWorker;
+    if (!canUsePatchWorker()) return null;
+    try {
+      const w =
+        typeof opts.createPatchWorker === 'function'
+          ? opts.createPatchWorker()
+          : seedWorkerDetmath(
+              new Worker(new URL('./patch-worker.ts', import.meta.url), {
+                type: 'module',
+                name: 'arch-telescope-patch',
+              }),
+            );
+      const onMessage = (ev: MessageEvent) => {
+        if (stopped || !raised) return;
+        const msg = ev?.data as Partial<TelescopePatchWorkerResponse> | null | undefined;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.reqId !== activePatchReqId) return;
+        const curKey = app.spec ? keyOf(app.spec) : '';
+        if (typeof msg.ringKey !== 'string' || msg.ringKey !== curKey) return;
+        inFlightPatchKey = '';
+        if (msg.type === 'error') {
+          obs.error(new Error(msg.error ?? 'telescope worker failed'), {
+            kind: 'arch-telescope.patch-worker',
+          });
+          return;
+        }
+        if (msg.type !== 'patch' || !msg.patch || typeof msg.patchKey !== 'string') return;
+        if (msg.patchKey !== wantedPatchKey) return;
+        sentPatchKey = msg.patchKey;
+        sender?.patch(msg.ringKey, msg.patch);
+      };
+      const onError = (ev: Event) => {
+        if (stopped) return;
+        obs.error((ev as ErrorEvent)?.error ?? 'arch-telescope patch worker error', {
+          kind: 'arch-telescope.patch-worker',
+        });
+        workerFailed = true;
+        const pendingFallback = lastSyncCtx;
+        stopPatchWorker();
+        inFlightPatchKey = '';
+        if (raised && pendingFallback && pendingFallback.patchKey === wantedPatchKey) {
+          runSyncFallback(pendingFallback);
+        }
+      };
+      patchWorkerMessageListener = onMessage;
+      patchWorkerErrorListener = onError;
+      w.addEventListener('message', onMessage);
+      w.addEventListener('error', onError);
+      patchWorker = w;
+      return w;
+    } catch (err) {
+      obs.error(err, { kind: 'arch-telescope.patch-worker.spawn' });
+      workerFailed = true;
+      return null;
+    }
+  };
+
+  const dispatchWorkerPatch = (
+    spec: RingSpec,
+    ctx: RingContext,
+    key: string,
+    patchKey: string,
+    centre: { readonly ts0: number; readonly s: number; readonly u: number },
+    fieldM: number,
+  ): void => {
+    const fallbackTarget = { spec, ctx, key, patchKey, centre, fieldM };
+    lastSyncCtx = fallbackTarget;
+    const w = ensurePatchWorker();
+    if (!w) {
+      runSyncFallback(fallbackTarget);
+      return;
+    }
+    if (workerRingKey !== key) {
+      workerRingKey = key;
+      const setMsg: TelescopePatchWorkerRequest = { type: 'setRing', spec };
+      try {
+        w.postMessage(setMsg);
+      } catch (err) {
+        obs.error(err, { kind: 'arch-telescope.patch-worker.setRing' });
+        workerFailed = true;
+        stopPatchWorker();
+        runSyncFallback(fallbackTarget);
+        return;
+      }
+    }
+    const reqId = ++patchReqSeq;
+    activePatchReqId = reqId;
+    inFlightPatchKey = patchKey;
+    const req: TelescopePatchWorkerRequest = {
+      type: 'generate',
+      reqId,
+      ringKey: key,
+      patchKey,
+      centre,
+      widthM: fieldM,
+      timeS: ringTime(spec),
+    };
+    try {
+      w.postMessage(req);
+    } catch (err) {
+      inFlightPatchKey = '';
+      obs.error(err, { kind: 'arch-telescope.patch-worker.generate' });
+      workerFailed = true;
+      stopPatchWorker();
+      runSyncFallback(fallbackTarget);
+    }
+  };
 
   const context = (spec: RingSpec): RingContext | null => {
     try {
@@ -231,10 +409,17 @@ export function attachArchTelescope(
         wantedPatchKey = patchKey;
         wantedSince = t;
       }
-      if (patchKey !== sentPatchKey && (settled || t - wantedSince >= TELESCOPE_SETTLE_MS)) {
-        const patch: TelescopePatch = telescopePatch(ctx, sighting.pos, fieldM, ringTime(spec));
-        sentPatchKey = patchKey;
-        sender?.patch(key, patch);
+      if (
+        patchKey !== sentPatchKey &&
+        patchKey !== inFlightPatchKey &&
+        (settled || t - wantedSince >= TELESCOPE_SETTLE_MS)
+      ) {
+        const centre = { ts0: sighting.pos.ts0, s: sighting.pos.s, u: sighting.pos.u };
+        if (canUsePatchWorker()) {
+          dispatchWorkerPatch(spec, ctx, key, patchKey, centre, fieldM);
+        } else {
+          runSyncFallback({ spec, ctx, key, patchKey, centre, fieldM });
+        }
       }
     } catch (err) {
       obs.error(err, { kind: 'arch-telescope.patch' });
@@ -256,6 +441,7 @@ export function attachArchTelescope(
       lastSent = '';
       sentPatchKey = '';
       wantedPatchKey = '';
+      cancelInFlightPatch();
       readoutAt = Number.NEGATIVE_INFINITY;
       ui.say('');
       refresh();
@@ -263,6 +449,7 @@ export function attachArchTelescope(
     } else {
       if (frame) cancelRaf(frame);
       frame = 0;
+      cancelInFlightPatch();
       sender?.lower();
       sighting = null;
       readout = null;
@@ -425,6 +612,7 @@ export function attachArchTelescope(
       if (stopped) return;
       raise(false);
       stopped = true;
+      stopPatchWorker();
       win.removeEventListener('keydown', onKeyDown, true);
       win.removeEventListener('wheel', onWheel, true);
       win.removeEventListener('pointerdown', onPointerDown, true);

@@ -86,31 +86,50 @@ export interface ArchTelescopeSender {
 /** The page's end of the port. */
 export function createArchTelescopeSender(port: MessagePort): ArchTelescopeSender {
   let closed = false;
-  const post = (payload: Payload): void => {
+  const post = (payload: Payload, transfer?: Transferable[]): void => {
     if (closed) return;
     try {
-      port.postMessage(payload);
+      if (transfer && transfer.length > 0) port.postMessage(payload, transfer);
+      else port.postMessage(payload);
     } catch {
       // The worker has gone; the next page load starts a new one.
     }
   };
+  const standaloneTransfer = (views: readonly ArrayBufferView[]): Transferable[] => {
+    const out = new Set<ArrayBuffer>();
+    for (let i = 0; i < views.length; i++) {
+      const v = views[i];
+      if (
+        v &&
+        v.buffer instanceof ArrayBuffer &&
+        v.byteOffset === 0 &&
+        v.byteLength === v.buffer.byteLength
+      ) {
+        out.add(v.buffer);
+      }
+    }
+    return [...out];
+  };
   return {
     view: (key, dir, zoom) => post({ type: 'view', ringKey: key, dir, zoom }),
-    // Copied by the structured clone: worldgen keeps its cached patch.
+    // Transfer standalone buffers zero-copy when delivered from the off-thread patch worker.
     patch: (key, patch) =>
-      post({
-        type: 'patch',
-        ringKey: key,
-        patch: {
-          tilesAround0: patch.tilesAround0,
-          stepM: patch.stepM,
-          origin: { ts0: patch.origin.ts0, s: patch.origin.s, u: patch.origin.u },
-          heights: patch.heights,
-          albedo: patch.albedo,
-          cloud: patch.cloud,
-          cover: patch.cover,
+      post(
+        {
+          type: 'patch',
+          ringKey: key,
+          patch: {
+            tilesAround0: patch.tilesAround0,
+            stepM: patch.stepM,
+            origin: { ts0: patch.origin.ts0, s: patch.origin.s, u: patch.origin.u },
+            heights: patch.heights,
+            albedo: patch.albedo,
+            cloud: patch.cloud,
+            cover: patch.cover,
+          },
         },
-      }),
+        standaloneTransfer([patch.heights, patch.albedo, patch.cloud, patch.cover]),
+      ),
     lower: () => post({ type: 'close' }),
     close() {
       if (closed) return;
