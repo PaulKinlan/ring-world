@@ -17,6 +17,9 @@
 
 ## Checks Run
 
+- `pnpm --filter @arcward/collector exec vitest run src/routes/admin-page.test.ts --repeats 5`: passed (`8/8` tests × 5 in `428 ms`, zero flakes).
 - `pnpm --filter @arcward/collector lint`: passed (`109` files).
 - `pnpm --filter @arcward/collector typecheck`: passed.
 - `pnpm --filter @arcward/collector test`: passed (`38/38` files, `304/304` tests in `7.22 s`, including live `workerd` + D1 suites).
+- Uncached `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on `f7807a17b` (post-`957d75bab` rebase): passed in `13 s` (`0` cached: `19/19` repo checks in `3.0 s` + `5/5` turbo tasks in `9.087 s`, `38/38` files / `304/304` collector tests in `8.18 s`, `@arcward/web:build` in `3.88 s`, collector dry-run build in `1.6 s`).
+
