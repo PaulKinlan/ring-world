@@ -175,6 +175,41 @@ describe('ui/panels/field-journal (Chromium #1109)', () => {
       pinned: false,
     });
 
+    // 'lap' entries render cleanly with the Lap badge and Laps filter chip (#4964).
+    document.dispatchEvent(
+      new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
+        detail: {
+          active: true,
+          entries: [
+            ...sampleEntries(),
+            {
+              id: 'j-lap-3',
+              seq: 3,
+              kind: 'lap',
+              addressLabel: '/r/amber-hollow/tavu/0,0',
+              provinceId: 3,
+              sectorCode: 'tavu',
+              elevationM: 12,
+              distanceM: 20_480,
+              tags: [],
+              glyph: null,
+              simTimeS: 600,
+              pinned: true,
+            },
+          ],
+          summary: sampleSummary(),
+        },
+      }),
+    );
+    const lapsFilter = [
+      ...(dialog?.querySelectorAll<HTMLButtonElement>('button.aw-journal-chip') ?? []),
+    ].find((b) => b.textContent === 'Laps');
+    expect(lapsFilter).toBeDefined();
+    lapsFilter?.click();
+    const lapCards = dialog?.querySelectorAll('.aw-journal-card') ?? [];
+    expect(lapCards.length).toBe(1);
+    expect(lapCards[0]?.querySelector('.aw-journal-badge')?.textContent).toBe('Lap · Pinned');
+
     // Deactivating closes dialog and hides panel.
     document.dispatchEvent(
       new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
