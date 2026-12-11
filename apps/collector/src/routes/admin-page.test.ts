@@ -1,13 +1,16 @@
-import { Script } from 'node:vm';
+import { runInNewContext, Script } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
   adminPage,
   buildActivityAgentCliJoinCommand,
   buildActivityVisitUrl,
+  buildCrashTagFilterHref,
+  buildCrashTagRows,
   buildLogsActivityCommand,
   buildVisitWorldUrl,
   filterActivityRecords,
   filterWorldRecords,
+  isValidCrashTagKey,
 } from './admin-page.ts';
 
 describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
@@ -60,6 +63,24 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     expect(html).toContain('.filter-group button[aria-pressed="true"]:focus-visible');
     expect(html).toContain('ButtonFace');
     expect(html).toContain('outline: 2px solid Highlight');
+
+    // Exposes window.crashReport tags breakdown (?tag= filter links), crashReportsWithTags,
+    // and LoAF summary (styleDuration/forcedStyleDuration/topScripts) + Perf attribution
+    expect(html).toContain('window.crashReport tags');
+    expect(html).toContain('tagged crash reports');
+    expect(html).toContain('s.crashReportsWithTags');
+    expect(html).toContain('s.crashTags');
+    expect(html).toContain('s.loafSummary');
+    expect(html).toContain('avgStyleDuration');
+    expect(html).toContain('maxForcedStyleDuration');
+    expect(html).toContain('Top LoAF scripts');
+    expect(html).toContain('data-reports-tag-filter');
+    expect(html).toContain('?tag=');
+    expect(html).toContain('Style / Forced');
+    expect(html).toContain('Script / Invoker');
+    expect(html).toContain(
+      'a, a:hover, a:focus-visible, .tag-chip, .tag-chip:hover, .tag-chip:focus-visible { color: LinkText; }',
+    );
 
     // Strictly zero innerHTML / outerHTML / insertAdjacentHTML / document.write
     expect(html).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
@@ -195,5 +216,299 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     expect(
       filterActivityRecords(worlds, entries, 'mcp-explorer').entries.map((e) => e.authorId),
     ).toEqual(['agent:mcp-explorer:scout-1']);
+  });
+
+  it('validates crashReport tag keys, builds safe ?tag= hash URLs, and sorts crashTags cleanly', () => {
+    expect(isValidCrashTagKey('webgpu_vendor')).toBe(true);
+    expect(isValidCrashTagKey('ring.id-1')).toBe(true);
+    expect(isValidCrashTagKey('__proto__')).toBe(false);
+    expect(isValidCrashTagKey('constructor')).toBe(false);
+    expect(isValidCrashTagKey('prototype')).toBe(false);
+    expect(isValidCrashTagKey('1bad')).toBe(false);
+    expect(isValidCrashTagKey('bad:key')).toBe(false);
+    expect(isValidCrashTagKey('a'.repeat(65))).toBe(false);
+
+    expect(buildCrashTagFilterHref('webgpu_vendor', 'apple')).toBe(
+      '#reports?tag=webgpu_vendor%3Aapple',
+    );
+    expect(buildCrashTagFilterHref('build_tier', undefined, { db: 'preview', since: '7d' })).toBe(
+      '#reports?db=preview&since=7d&tag=build_tier',
+    );
+    expect(buildCrashTagFilterHref('__proto__', 'pollute')).toBeNull();
+    expect(buildCrashTagFilterHref('vendor', 'x'.repeat(129))).toBeNull();
+
+    const unsafeInput = JSON.parse(
+      '{"__proto__":{"bad":99},"1invalid":{"ok":5},"vendor":{"apple":5,"mesa":2,"zero":0,"neg":-1},"world":{"amber-hollow":5}}',
+    ) as Record<string, Record<string, number>>;
+    expect(buildCrashTagRows(unsafeInput)).toEqual([
+      { key: 'vendor', value: 'apple', count: 5, tagFilter: 'vendor:apple' },
+      { key: 'world', value: 'amber-hollow', count: 5, tagFilter: 'world:amber-hollow' },
+      { key: 'vendor', value: 'mesa', count: 2, tagFilter: 'vendor:mesa' },
+    ]);
+    expect(buildCrashTagRows(null)).toEqual([]);
+  });
+
+  it('executes inline admin module script cleanly for crashTags, ?tag= reports, and LoAF perf views', async () => {
+    const html = adminPage('paul@example.com', 'dev');
+    const match = html.match(/<script type="module">([\s\S]*?)<\/script>/);
+    expect(match?.[1]).toBeTruthy();
+
+    class FakeNode {
+      readonly tagName: string;
+      readonly attributes = new Map<string, string>();
+      readonly children: FakeNode[] = [];
+      textContent = '';
+      value = '';
+      checked = false;
+      open = false;
+      id = '';
+      className = '';
+      onclick: ((ev: unknown) => unknown) | null = null;
+      onchange: ((ev: unknown) => unknown) | null = null;
+      onsubmit: ((ev: unknown) => unknown) | null = null;
+
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(k: string, v: string) {
+        this.attributes.set(k, String(v));
+        if (k === 'id') this.id = String(v);
+        if (k === 'value') this.value = String(v);
+      }
+      getAttribute(k: string) {
+        return this.attributes.get(k) ?? null;
+      }
+      append(...nodes: (FakeNode | string)[]) {
+        for (const n of nodes) {
+          if (typeof n === 'string') {
+            this.textContent += n;
+            const txt = new FakeNode('#text');
+            txt.textContent = n;
+            this.children.push(txt);
+          } else {
+            this.children.push(n);
+          }
+        }
+      }
+      replaceChildren(...nodes: (FakeNode | string)[]) {
+        this.children.length = 0;
+        this.textContent = '';
+        this.append(...nodes);
+      }
+      querySelector(sel: string): FakeNode | null {
+        const matchCls = sel.startsWith('.') ? sel.slice(1) : null;
+        const queue = [...this.children];
+        while (queue.length) {
+          const cur = queue.shift();
+          if (!cur) continue;
+          if (matchCls && cur.className.split(/\s+/).includes(matchCls)) return cur;
+          if (!matchCls && cur.tagName.toLowerCase() === sel.toLowerCase()) return cur;
+          queue.push(...cur.children);
+        }
+        return null;
+      }
+      allText(): string {
+        return this.tagName === '#TEXT'
+          ? this.textContent
+          : this.children.map((c) => c.allText()).join(' ');
+      }
+      findAll(pred: (n: FakeNode) => boolean): FakeNode[] {
+        const out: FakeNode[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+    }
+
+    const elementsById = new Map<string, FakeNode>();
+    const makeControl = (id: string, value = '') => {
+      const n = new FakeNode('input');
+      n.id = id;
+      n.value = value;
+      elementsById.set(id, n);
+      return n;
+    };
+    const mainEl = makeControl('main');
+    makeControl('tabs');
+    makeControl('db', 'prod');
+    makeControl('since', '24h');
+    makeControl('q', '');
+    makeControl('auto');
+    makeControl('refresh');
+
+    const apiCalls: string[] = [];
+    let rawHash = '#summary';
+    const locationObj = {
+      get hash() {
+        return rawHash;
+      },
+      set hash(v: string) {
+        const s = String(v);
+        rawHash = s.startsWith('#') ? s : `#${s}`;
+      },
+    };
+    const listeners = new Map<string, (() => unknown)[]>();
+    const ctx = {
+      Node: FakeNode,
+      URLSearchParams,
+      location: locationObj,
+      document: {
+        getElementById: (id: string) => elementsById.get(id) ?? null,
+        createElement: (tag: string) => new FakeNode(tag),
+      },
+      addEventListener: (type: string, fn: () => unknown) => {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      fetch: async (url: string) => {
+        apiCalls.push(url);
+        const parsed = new URL(`https://example.test${url}`);
+        let data: unknown = {};
+        if (parsed.pathname === '/admin/api/summary') {
+          data = {
+            analyticsEngine: false,
+            totals: {
+              sessions: 4,
+              errors: 1,
+              errorHits: 2,
+              reports: 3,
+              events: 8,
+              spans: 5,
+              hists: 2,
+            },
+            reportsByType: [{ type: 'crash', n: 2 }],
+            crashReportsWithTags: 2,
+            crashTags: {
+              vendor: { 'apple<script>alert(1)</script>': 2 },
+              __proto__: { evil: 9 },
+            },
+            loafSummary: {
+              count: 4,
+              maxMs: 92.5,
+              avgStyleDuration: 14.5,
+              maxStyleDuration: 28,
+              avgForcedStyleDuration: 4.25,
+              maxForcedStyleDuration: 9.5,
+              histograms: {
+                'main.loaf.style': {
+                  windows: 1,
+                  samples: 4,
+                  p50: 12,
+                  p95: 25,
+                  p99: 28,
+                  max: 28,
+                },
+              },
+              topScripts: [
+                {
+                  src: '/assets/sim-abc.js',
+                  invoker: 'WID:window.postMessage',
+                  count: 3,
+                  totalMs: 120.5,
+                  maxMs: 55,
+                },
+              ],
+            },
+            topErrors: [],
+            builds: [],
+          };
+        } else if (parsed.pathname === '/admin/api/reports') {
+          data = {
+            rows: [
+              {
+                received_at: 1_700_000_000_000,
+                type: 'crash',
+                url: '/r/amber-hollow',
+                user_agent_class: 'Chrome',
+                body: { reason: 'unresponsive' },
+                crashReport: { vendor: 'apple<script>alert(1)</script>', ring: 'amber-hollow' },
+                build: 'b1',
+                session: 'sess-1234',
+              },
+            ],
+            next: null,
+          };
+        } else if (parsed.pathname === '/admin/api/spans') {
+          data = { rows: [], next: null };
+        } else if (parsed.pathname === '/admin/api/frames') {
+          data = { budget: 16.6, source: 'd1', rows: [] };
+        } else if (parsed.pathname === '/admin/api/slow') {
+          data = {
+            frames: [
+              {
+                t0: 1_700_000_000_000,
+                kind: 'loaf',
+                thread: 'main',
+                name: 'loaf',
+                ms: 82,
+                styleDuration: 14.5,
+                forcedStyleDuration: 4.25,
+                scriptSource: '/assets/render.js',
+                invoker: 'RAF',
+                scripts: [{ src: '/assets/render.js', invoker: 'RAF', ms: 60 }],
+                spans: [],
+                session: 'sess-1234',
+              },
+            ],
+          };
+        }
+        return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify(data) };
+      },
+      console,
+    };
+
+    runInNewContext(match?.[1] ?? '', ctx);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Summary rendered crashTags (?tag= link), crashReportsWithTags, and loafSummary without XSS tags
+    const summaryText = mainEl.allText();
+    expect(summaryText).toContain('2 tagged reports');
+    expect(summaryText).toContain('apple<script>alert(1)</script>');
+    expect(summaryText).not.toContain('evil');
+    expect(summaryText).toContain('14.50');
+    expect(summaryText).toContain('9.50');
+    expect(summaryText).toContain('main.loaf.style');
+    expect(summaryText).toContain('/assets/sim-abc.js');
+    expect(summaryText).toContain('WID:window.postMessage');
+    expect(mainEl.findAll((n) => n.tagName === 'SCRIPT')).toHaveLength(0);
+
+    const tagLinks = mainEl.findAll((n) => n.getAttribute('data-tag-filter') !== null);
+    const exactFilterLink = tagLinks.find((n) =>
+      (n.getAttribute('data-tag-filter') ?? '').startsWith('vendor:'),
+    );
+    expect(exactFilterLink?.getAttribute('href')).toContain('#reports?');
+    expect(exactFilterLink?.getAttribute('href')).toContain('tag=vendor%3A');
+
+    // Clicking the tag link navigates to #reports?tag=... and queries /admin/api/reports?tag=...
+    let prevented = false;
+    exactFilterLink?.onclick?.({
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    expect(locationObj.hash).toContain('reports?');
+    expect(locationObj.hash).toContain('tag=vendor%3A');
+    for (const fn of listeners.get('hashchange') ?? []) await fn();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(
+      apiCalls.some((u) => u.includes('/admin/api/reports?') && u.includes('tag=vendor%3A')),
+    ).toBe(true);
+    expect(mainEl.allText()).toContain('ring=amber-hollow');
+    expect(mainEl.allText()).toContain('Clear tag');
+    expect(mainEl.findAll((n) => n.getAttribute('data-reports-tag-filter') !== null)).toHaveLength(
+      1,
+    );
+
+    // Perf view surfaces LoAF Style / Forced and Script / Invoker attribution
+    locationObj.hash = '#perf?since=24h';
+    for (const fn of listeners.get('hashchange') ?? []) await fn();
+    await new Promise((r) => setTimeout(r, 20));
+    const perfText = mainEl.allText();
+    expect(perfText).toContain('style 14.50 ms / forced 4.25 ms');
+    expect(perfText).toContain('/assets/render.js [RAF]');
   });
 });
