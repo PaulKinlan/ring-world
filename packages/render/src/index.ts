@@ -1,6 +1,26 @@
 // @arcward/render: WebGPU in the render worker: device, frame loop, passes (sky, terrain, atmosphere, debug).
 // Public entry point. Other packages may import only from here.
 export {
+  type ArchTelescopeEye,
+  clampTelescopeZoom,
+  telescopeAim,
+  telescopeBasis,
+  telescopeFootprint,
+} from './arch-telescope/geometry.ts';
+export { ARCH_TELESCOPE_SHADER_WGSL, ArchTelescopePass } from './arch-telescope/pass.ts';
+export {
+  ARCH_TELESCOPE_FLAG,
+  ARCH_TELESCOPE_MAX_ZOOM,
+  ARCH_TELESCOPE_MIN_ZOOM,
+  ARCH_TELESCOPE_PASS_ORDER,
+  ARCH_TELESCOPE_PATCH_SIZE,
+  ARCH_TELESCOPE_RADIUS_FRACTION,
+  type ArchTelescopeAim,
+  type ArchTelescopeFootprint,
+  type ArchTelescopePatchInput,
+  type ArchTelescopeView,
+} from './arch-telescope/types.ts';
+export {
   ARTIFACTS_SHADER_F16_WGSL,
   ARTIFACTS_SHADER_WGSL,
   ArtifactsPass,
