@@ -70,18 +70,21 @@ body:has(.aw-ui.aw-clean) .aw-waypoints-root {
   transform: translateX(-50%);
   font-size: 11px;
   line-height: 18px;
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: 4px;
+  border: 1px solid rgba(125, 211, 252, 0.52);
   white-space: nowrap;
   color: #bae6fd;
   background: rgba(15, 23, 42, 0.85);
 }
 .aw-wp-marker[data-kind='pin'] {
-  color: #fde68a;
+  color: #f0e442;
+  border: 1px dashed rgba(240, 228, 66, 0.78);
 }
 .aw-wp-marker[data-locked='true'] {
   color: #08101c;
-  background: #38bdf8;
+  background: #56b4e9;
+  border: 2px solid #f8fafc;
   font-weight: 700;
 }
 .aw-wp-meta {
@@ -180,8 +183,11 @@ body:has(.aw-ui.aw-clean) .aw-waypoints-root {
   border: 1px solid rgba(148, 163, 184, 0.16);
 }
 .aw-wp-row[data-locked='true'] {
-  border-color: rgba(56, 189, 248, 0.72);
+  border: 2px solid #56b4e9;
   background: rgba(14, 116, 144, 0.22);
+}
+.aw-wp-row[data-locked='true'] .aw-wp-row-title::before {
+  content: '▶ ';
 }
 .aw-wp-row-title {
   font-weight: 700;

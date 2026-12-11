@@ -103,8 +103,19 @@ describe('ring-atlas v2 HUD (browser)', () => {
     );
     expect(sectorSummary?.hidden).toBe(false);
     expect(sectorSummary?.textContent).toContain("O'Neill 3+3 Sectors");
-    const initialTarget = dialog?.querySelector<SVGCircleElement>('[data-atlas-marker="target"]');
+    const initialTarget = dialog?.querySelector<SVGElement>('[data-atlas-marker="target"]');
     expect(initialTarget?.getAttribute('display')).toBe('none');
+    expect(initialTarget?.getAttribute('data-marker-shape')).toBe('diamond');
+    expect(
+      dialog?.querySelector('[data-atlas-marker="explorer"]')?.getAttribute('data-marker-shape'),
+    ).toBe('circle');
+    const landmarkShapes = new Set(
+      Array.from(dialog?.querySelectorAll('[data-atlas-marker="landmark"]') ?? []).map((el) =>
+        el.getAttribute('data-marker-shape'),
+      ),
+    );
+    expect(landmarkShapes.has('square')).toBe(true);
+    expect(landmarkShapes.has('triangle')).toBe(true);
     if (initialTarget) expect(getComputedStyle(initialTarget).display).toBe('none');
 
     // v3 Landmark Search, Category Filter (`All | Peaks | Coasts | Structures | Strips`) & 1-Click Copy Pin Link
