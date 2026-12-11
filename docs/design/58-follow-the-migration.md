@@ -1,6 +1,6 @@
 # 58. Follow the migration (idea G8)
 
-Status: **being built behind `?flags=follow-migration`.** The generator and the tracker are built (see "As built"). Idea G8 of
+Status: **built behind `?flags=follow-migration`, off by default** (see "As built"). Paul has not tried it yet. Idea G8 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -67,6 +67,25 @@ Log: `docs/log/2026-12-11-sim-migration-journey.md`.
   journal has a kind for journeys).
 - The saved state holds the whole joined journey, so a reload or a later change to the
   generator cannot move it.
+
+### The page (`web-follow-migration`, #4948)
+
+`apps/web/src/follow-migration`, flag file `apps/web/src/flags/web-follow-migration.ts`.
+Log: `docs/log/2026-12-11-web-follow-migration.md`.
+
+- A card at the top centre, not a page inside the journal (the journal has no kind for
+  journeys yet, #5115). "Follow a migration" finds the herds near the player when asked, in
+  idle time; "Join" follows one.
+- While following: how far and which way the herd is, the stage under way or next, and a
+  folded list of all stages with their windows. Windows are local clock times when the ring
+  keeps real time (`ring-real-time`), and "in 2 h" otherwise.
+- The herd and the next stage are labels placed on the screen where those places are, so a far
+  herd's label is on the arch. No renderer change.
+- A stage you are there for becomes a pinned journal page. The journey ends on a last page with
+  a postcard offer.
+- Saved per ring as `arcward.follow-migration.v1:<ring>` and registered in the save registry.
+- The offer is asked for again at the end of the ring year, an hour after finding nothing, or
+  25 km from where it was made.
 
 ## Choices
 
