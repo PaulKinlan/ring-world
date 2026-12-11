@@ -335,34 +335,31 @@ the recommendation.
 - **SK7. Flight Copilot (#4801):** (a) **fold into the sidekick brain** *(recommended: one
   model path, one tool list)*; (b) keep separate.
 
-## Proposed tasks (after Paul is happy with the design)
+## Tasks (written 2026-12-11 at Paul's go-ahead)
 
-Each a GitHub issue with a `docs/tasks/` file, owning separate folders so they run in
-parallel. Rough order:
+Task files in `docs/tasks/`, one GitHub issue each, all `?flags=sidekick` only and not
+displacing M3. Later, not yet written: Workers AI brain, ACP bridge, Web Push on finish,
+building parts for sidekicks, moving WebMCP and agent-explorer off their main-thread sims.
 
-1. `contract-sidekick-messages`: additive `packages/core` messages (`sidekickTask`,
-   `sidekickState`, `observe`, `localGrid`, `resolveRef`).
-2. `capabilities-registry`: `packages/capabilities` with `defineCapability`, schema
-   validation, build-time search index, generators for WebMCP / remote MCP / Prompt API.
-3. `capabilities-migrate-webmcp`, `capabilities-migrate-remote-mcp`: move the existing tools
-   into the registry with aliases; fixes the copilot drift. (Two shards.)
-4. `sim-sidekick-entity`: sidekick entity, physics, task queue, `follow`, `go_to`, `return`.
-5. `sim-sidekick-terraform`: `terraform` and `dig_down` on top of dig brushes, authored ops,
-   undo by author.
-6. `sim-ref-resolver`: bound references and place memory.
-7. `render-sidekick`: the sidekick's body and its working effects (after SK4).
-7b. `render-sidekick-capture`: small per-plan scene capture, with other players' authored
-    content hidden on shared worlds (SK1, section 9).
-8. `web-sidekick-brain-ondevice`: Prompt API brain, native tools plus JSON fallback,
-   replaces the Flight Copilot path.
-9. `web-sidekick-commands`: no-model grammar, recall hotkey and whistle button.
-10. `web-sidekick-voice`: push to talk, on-device speech, captions.
-11. `web-sidekick-hud`: sidekick panel (state, current task, undo), consistent with the
-    playtest layout work.
-12. `perf-sidekick-gpu-contention`: measure frame time during on-device inference, including
-    the per-plan frame capture and image prompt (SK1).
-13. `collector-sidekick-do`: `SidekickDO` with lease, alarms, caps and result op log
-    (section 7).
-14. `web-sidekick-handoff`: hand-off on tab close, take-back and replay, the `/r/` opt-in.
-15. `collector-sidekick-shared-edits`: `SidekickDO` writing through `RegionShardDO` on `/w/`.
-16. Later: `collector-workers-ai-brain`, `tools-acp-bridge`, Web Push on finish.
+| Wave | Task | Issue | Depends on |
+| --- | --- | --- | --- |
+| 18 | `contract-sidekick-messages` | #4864 | - |
+| 18 | `capabilities-registry` | #4865 | - |
+| 19 | `capabilities-migrate-webmcp` | #4866 | `capabilities-registry` |
+| 19 | `capabilities-migrate-remote-mcp` | #4867 | `capabilities-registry` |
+| 19 | `sim-sidekick-entity` | #4868 | `contract-sidekick-messages` |
+| 19 | `sim-ref-resolver` | #4869 | `contract-sidekick-messages` |
+| 19 | `render-sidekick-drone` | #4870 | `contract-sidekick-messages` |
+| 19 | `render-sidekick-capture` | #4871 | `contract-sidekick-messages` |
+| 19 | `web-sidekick-context-card` | #4872 | `contract-sidekick-messages` |
+| 19 | `web-sidekick-commands` | #4873 | `contract-sidekick-messages` |
+| 19 | `web-sidekick-voice` | #4874 | - |
+| 19 | `web-sidekick-hud` | #4875 | `contract-sidekick-messages` |
+| 20 | `sim-sidekick-terraform` | #4876 | `sim-sidekick-entity` |
+| 20 | `web-sidekick-brain` | #4877 | `capabilities-registry`, `web-sidekick-context-card`, `render-sidekick-capture` |
+| 20 | `collector-sidekick-do` | #4878 | `contract-sidekick-messages`, `sim-sidekick-entity` |
+| 21 | `web-sidekick-handoff` | #4879 | `collector-sidekick-do`, `sim-sidekick-entity` |
+| 21 | `collector-sidekick-shared-edits` | #4880 | `collector-sidekick-do` |
+| 21 | `web-sidekick-integration` | #4881 | `sim-sidekick-entity`, `sim-sidekick-terraform`, `sim-ref-resolver`, `web-sidekick-brain`, `web-sidekick-commands`, `web-sidekick-voice`, `web-sidekick-hud`, `render-sidekick-drone` |
+| 21 | `perf-sidekick-gpu-contention` | #4882 | `web-sidekick-brain`, `render-sidekick-capture` |
+| 21 | `security-sidekick-redteam` | #4883 | `web-sidekick-context-card`, `sim-ref-resolver`, `web-sidekick-brain` |

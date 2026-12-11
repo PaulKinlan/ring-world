@@ -22,3 +22,12 @@ Found:
 - WebMCP and agent-explorer each run a second sim on the main thread.
 
 Next: Paul picks SK1 to SK7 (decision cards), then task files and issues.
+
+## 15:44 to 15:50 UTC: Paul's card picks and tasks
+
+- SK1 (b) a picture with every plan; SK3 (a) act at once, undoable; SK4 (a) small flying
+  survey drone; SK5 (b) design server running now. Decision records
+  `docs/decisions/2026-12-11-sidekick-*.md`; section 7 rewritten for `SidekickDO`.
+  SK2, SK6, SK7 default to the recommendations.
+- Paul chose "write the task issues now": 20 task files in `docs/tasks/` and issues
+  #4864 to #4883 (waves 18 to 21), listed in 39 and on #4849.
