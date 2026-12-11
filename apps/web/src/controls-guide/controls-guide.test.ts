@@ -1,3 +1,4 @@
+import { defaultBindings, rebindAction } from '@arcward/input';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
@@ -6,7 +7,9 @@ import {
   buildControlGroups,
   CONTROLS_A11Y_CHANGE_EVENT,
   CONTROLS_A11Y_STORAGE_KEY,
+  CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT,
   CONTROLS_DEVICE_FILTERS,
+  CONTROLS_OPTIONS_STORAGE_KEY,
   DEFAULT_CONTROLS_A11Y,
   detectInitialInputMode,
   filterControlGroups,
@@ -14,6 +17,7 @@ import {
   MAX_CONTROLS_A11Y_BYTES,
   mergeControlsA11yDetail,
   readControlsA11ySnapshot,
+  readControlsCustomBindings,
   shouldToggleControlsGuideKey,
 } from './bindings.ts';
 import { attachControlsGuide, CONTROLS_GUIDE_CSS } from './boot.ts';
@@ -309,6 +313,23 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
       oneHandedPreset: 'left-hand',
       holdToToggleInput: true,
     });
+
+    const reboundJump = rebindAction(defaultBindings, 'jump', 'KeyF');
+    expect(reboundJump.ok).toBe(true);
+    if (reboundJump.ok) {
+      doc.dispatchEvent(
+        new CustomEvent(CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT, {
+          detail: { bindings: reboundJump.bindings },
+        }),
+      );
+      expect(handle.getCheatSheetMarkdown()).toContain('| Jump / Coyote-Jump | `F` |');
+      doc.dispatchEvent(
+        new CustomEvent(CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT, {
+          detail: { bindings: defaultBindings },
+        }),
+      );
+      expect(handle.getCheatSheetMarkdown()).toContain('| Jump / Coyote-Jump | `Space` |');
+    }
 
     handle.open();
     expect(handle.isOpen()).toBe(true);
@@ -786,5 +807,47 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
     } finally {
       obsSpy.mockRestore();
     }
+  });
+
+  it('reads customBindings from arcward.options.v1 safely and reflects keyboard & gamepad rebinds in Controls Guide rows', () => {
+    expect(readControlsCustomBindings(null)).toBeNull();
+    expect(readControlsCustomBindings({ getItem: () => '{bad' })).toBeNull();
+    expect(
+      readControlsCustomBindings({
+        getItem: () => JSON.stringify({ pad: 'a'.repeat(MAX_CONTROLS_A11Y_BYTES) }),
+      }),
+    ).toBeNull();
+    expect(
+      readControlsCustomBindings({
+        getItem: () =>
+          '{"customBindings":{"version":1,"bindings":{"__proto__":["KeyZ"],"jump":["KeyF"]}}}',
+      }),
+    ).toBeNull();
+
+    const step1 = rebindAction(defaultBindings, 'jump', 'KeyF');
+    expect(step1.ok).toBe(true);
+    if (!step1.ok) return;
+    const step2 = rebindAction(step1.bindings, 'survey', 'Pad5');
+    expect(step2.ok).toBe(true);
+    if (!step2.ok) return;
+
+    const parsed = readControlsCustomBindings({
+      getItem: (k) =>
+        k === CONTROLS_OPTIONS_STORAGE_KEY
+          ? JSON.stringify({
+              fovDeg: 90,
+              customBindings: { version: 1, bindings: step2.bindings },
+            })
+          : null,
+    });
+    expect(parsed).not.toBeNull();
+    if (!parsed) return;
+
+    const kb = buildControlGroups('keyboard', DEFAULT_CONTROLS_A11Y, parsed);
+    expect(kb[0]?.rows.find((r) => r.action.includes('Jump'))?.keys).toBe('F');
+    expect(kb[0]?.rows.find((r) => r.action.includes('Walk ↔ Fly'))?.keys).toBe('Space');
+
+    const pad = buildControlGroups('gamepad', DEFAULT_CONTROLS_A11Y, parsed);
+    expect(pad[1]?.rows.find((r) => r.action.includes('Survey'))?.keys).toBe('Hold RB / R1');
   });
 });

@@ -2,6 +2,7 @@
 // Zero `innerHTML`, `#5106`-compliant CSS (zero `.aw-ui[hidden]`, `body:has(.aw-ui.aw-clean)`),
 // live-adaptive across Keyboard/Trackpad, Touch, Gamepad, `arcward.a11y.v1` motor presets,
 // 4 categorized hotkey sections (`Alt+Shift+0..9` + `Alt+Shift+N`), and live filter searchbox.
+import { type Bindings, defaultBindings, parseBindingsPayload } from '@arcward/input';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
@@ -15,8 +16,10 @@ import {
   buildControlGroups,
   CONTROLS_A11Y_CHANGE_EVENT,
   CONTROLS_A11Y_STORAGE_KEY,
+  CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT,
   CONTROLS_DEVICE_FILTERS,
   CONTROLS_INPUT_MODES,
+  CONTROLS_OPTIONS_STORAGE_KEY,
   type ControlsA11ySnapshot,
   type ControlsDeviceFilter,
   type ControlsGuideKeyEvent,
@@ -28,6 +31,7 @@ import {
   hasOtherModalOpen,
   mergeControlsA11yDetail,
   readControlsA11ySnapshot,
+  readControlsCustomBindings,
   shouldToggleControlsGuideKey,
 } from './bindings.ts';
 
@@ -579,6 +583,7 @@ export function attachControlsGuide(
   let inputMode: ControlsInputMode = safeOpts.initialMode ?? detectInitialInputMode(win);
   let deviceFilter: ControlsDeviceFilter = 'all';
   let a11y: ControlsA11ySnapshot = readControlsA11ySnapshot(storage);
+  let customBindings: Bindings | null = readControlsCustomBindings(storage);
   let filterQuery = '';
   let returnFocusEl: HTMLElement | null = null;
   let copyResetTimer: ReturnType<Window['setTimeout']> | null = null;
@@ -596,7 +601,7 @@ export function attachControlsGuide(
   const deviceFilterBtns = new Map<ControlsDeviceFilter, HTMLButtonElement>();
 
   function getFilteredResult() {
-    const allGroups = buildControlGroups(inputMode, a11y);
+    const allGroups = buildControlGroups(inputMode, a11y, customBindings);
     return filterControlGroups(allGroups, filterQuery, deviceFilter);
   }
 
@@ -1170,9 +1175,30 @@ export function attachControlsGuide(
     }
   };
 
+  const onCustomBindingsChange = (ev: Event): void => {
+    if (stopped) return;
+    const detail = (ev as CustomEvent<{ bindings?: unknown }> | undefined)?.detail;
+    const rawBindings = detail && typeof detail === 'object' ? detail.bindings : undefined;
+    if (rawBindings && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
+      const parsed = parseBindingsPayload({ version: 1, bindings: rawBindings }, defaultBindings);
+      if (parsed.ok) {
+        customBindings = parsed.bindings;
+        renderDialogContent();
+        return;
+      }
+    }
+    customBindings = readControlsCustomBindings(storage);
+    renderDialogContent();
+  };
+
   const onStorage = (ev: Event): void => {
     if (stopped) return;
     const se = ev as Partial<StorageEvent>;
+    if (se.key === null || se.key === undefined || se.key === CONTROLS_OPTIONS_STORAGE_KEY) {
+      customBindings = readControlsCustomBindings(storage);
+      renderDialogContent();
+      if (se.key === CONTROLS_OPTIONS_STORAGE_KEY) return;
+    }
     if (se.key !== null && se.key !== undefined && se.key !== CONTROLS_A11Y_STORAGE_KEY) return;
     const next = readControlsA11ySnapshot(storage);
     if (
@@ -1189,7 +1215,9 @@ export function attachControlsGuide(
   win?.addEventListener('pointerdown', onPointerDown);
   win?.addEventListener('gamepadconnected', onGamepadConnected);
   win?.addEventListener('storage', onStorage);
+  win?.addEventListener(CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT, onCustomBindingsChange);
   doc?.addEventListener(CONTROLS_A11Y_CHANGE_EVENT, onA11yChange);
+  doc?.addEventListener(CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT, onCustomBindingsChange);
 
   return {
     isOpen: () => openState,
@@ -1218,7 +1246,11 @@ export function attachControlsGuide(
         () => win?.removeEventListener('pointerdown', onPointerDown),
         () => win?.removeEventListener('gamepadconnected', onGamepadConnected),
         () => win?.removeEventListener('storage', onStorage),
+        () =>
+          win?.removeEventListener(CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT, onCustomBindingsChange),
         () => doc?.removeEventListener(CONTROLS_A11Y_CHANGE_EVENT, onA11yChange),
+        () =>
+          doc?.removeEventListener(CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT, onCustomBindingsChange),
         () => triggerBtn?.remove(),
         () => dialog?.remove(),
         () => {
