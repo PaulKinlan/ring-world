@@ -55,7 +55,7 @@ export interface FastTravelGeneratorMeta {
 }
 
 export const FAST_TRAVEL_GENERATOR_CATALOG: readonly FastTravelGeneratorMeta[] = Object.freeze([
-  { id: 'ring-v1', name: 'Classic Ringworld', category: 'habitats' },
+  { id: 'ring-v1', name: 'Classic Open Ring', category: 'habitats' },
   { id: 'oneill-habitat-v1', name: "O'Neill Cylinder", category: 'habitats' },
   { id: 'topopolis-v1', name: 'Topopolis', category: 'habitats' },
   { id: 'oneill-banded-v1', name: "O'Neill 3+3 Banded", category: 'habitats' },
@@ -67,7 +67,7 @@ export const FAST_TRAVEL_GENERATOR_CATALOG: readonly FastTravelGeneratorMeta[] =
   { id: 'sea-stacks-v1', name: 'Sea Stacks', category: 'oceans-ice' },
   { id: 'bioluminescent-fjords-v1', name: 'Bioluminescent Fjords', category: 'oceans-ice' },
   { id: 'canyon-rift-v1', name: 'Canyon Rift', category: 'peaks-canyons' },
-  { id: 'fist-of-god-v1', name: 'Fist-of-God Spire', category: 'peaks-canyons' },
+  { id: 'fist-of-god-v1', name: 'Caldera Impact Spire', category: 'peaks-canyons' },
   { id: 'karst-towers-v1', name: 'Karst Towers', category: 'peaks-canyons' },
   { id: 'mesa-buttes-v1', name: 'Mesa Buttes', category: 'peaks-canyons' },
   { id: 'basalt-columns-v1', name: 'Basalt Columns', category: 'peaks-canyons' },
@@ -99,7 +99,7 @@ function titleCaseGeneratorId(id: string): string {
     .replace(/-v\d+$/i, '')
     .split(/[-_\s]+/)
     .filter(Boolean);
-  if (cleaned.length === 0) return 'Ringworld';
+  if (cleaned.length === 0) return 'Open Ring';
   return cleaned.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 }
 
@@ -394,7 +394,7 @@ export function scanScenicDestinations(
   const isCylinder = spec.ends === 'caps';
   const bandPairs = resolveOneillBandPairs(spec);
 
-  // Scan radius tailored cleanly to cylinder vs open Ringworld scale.
+  // Scan radius tailored cleanly to cylinder vs open ring scale.
   const maxScanR = isCylinder ? Math.min(C * 0.22, spec.widthM * 0.28, 6_400) : 9_600;
   const radii = [
     maxScanR * 0.08,
@@ -1556,7 +1556,7 @@ export const GENERATOR_CURATED_SPOTS: Readonly<Record<string, readonly Generator
       {
         id: 'fog-summit-soar',
         label: 'High Stratospheric Vista',
-        tagline: 'Soaring overview framing the colossal Fist-of-God silhouette',
+        tagline: 'Soaring overview framing the colossal impact spire silhouette',
         sFrac: 0.75,
         uFrac: 0.24,
         preferredAglM: 1_100,

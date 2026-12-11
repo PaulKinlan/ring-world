@@ -15,6 +15,13 @@ import {
   type Rgb,
   type RingSpec,
 } from '@arcward/core';
+import {
+  type BloomSeedChannel,
+  bloomSeedChannel,
+  clearBloomSeed,
+  POST_BLOOM_MAX_QUARTER_LEVELS,
+  takeBloomSeed,
+} from '../frame/bloom-seed.ts';
 import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import type { PostToneMapHook } from '../frame/tonemap.ts';
 import { BloomPyramid, DEFAULT_BLOOM_RADIUS, DEFAULT_FIREFLY_STRENGTH } from './bloom.ts';
@@ -139,6 +146,8 @@ export class PostPass implements FrameHookPass {
   #fixedDtS: number | null = null;
   #lastWallMs = -1;
   #frameCounter = 0;
+  #seedChannel: BloomSeedChannel | null = null;
+  #bloomSeedFrames = 0;
   readonly #computePassDesc: GPUComputePassDescriptor = { label: 'post.compute' };
   readonly #hooks: PostToneMapHook[] = [];
   readonly #tonemapParams = new Float32Array(TONEMAP_PARAMS_FLOATS);
@@ -301,12 +310,22 @@ export class PostPass implements FrameHookPass {
     return this.#exposure?.histogramSnapshotBuffer ?? null;
   }
 
+  /** Frames on which `PostPass` consumed a subgroup bloom seed emitted by `ResolvePass` (#4722). */
+  get bloomSeedFrames(): number {
+    return this.#bloomSeedFrames;
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     try {
       this.#exposure = new ExposureStage(device);
       this.#bloom = new BloomPyramid(device);
       this.#tonemap = new PostToneMapStage(device);
+      const ch = bloomSeedChannel(device);
+      ch.consumers++;
+      ch.fireflyStrength = this.#fireflyStrength;
+      this.#seedChannel = ch;
+      this.#bloomSeedFrames = 0;
       this.setRing(ring);
     } catch (err) {
       this.destroy();
@@ -365,6 +384,9 @@ export class PostPass implements FrameHookPass {
       ? Math.max(0, fireflyStrength)
       : DEFAULT_FIREFLY_STRENGTH;
     this.#bloomRadius = Number.isFinite(radius) ? Math.max(0.25, radius) : DEFAULT_BLOOM_RADIUS;
+    if (this.#seedChannel) {
+      this.#seedChannel.fireflyStrength = this.#fireflyStrength;
+    }
   }
 
   /** Attaches an explicit output surface when the host frame loop does not pass one on `ctx`. */
@@ -508,17 +530,31 @@ export class PostPass implements FrameHookPass {
           : 0;
 
       const bloomActive = (this.#tonemapParams[0] ?? 0) > 0;
+      const seed = this.#seedChannel
+        ? takeBloomSeed(this.#seedChannel, opts.sourceView, opts.sourceWidth, opts.sourceHeight)
+        : null;
+      const gateUniforms = opts.artDials === undefined ? opts.frameUniforms : null;
       let bloomView: GPUTextureView;
-      if (bloomActive) {
-        const maxQuarterLevels = 2;
+      if (bloomActive && seed !== null) {
+        bloomView = bloom.prepareFromQuarterSeed(
+          seed.view,
+          opts.sourceWidth,
+          opts.sourceHeight,
+          seed.seedWidth,
+          seed.seedHeight,
+          gateUniforms,
+          POST_BLOOM_MAX_QUARTER_LEVELS,
+        );
+        this.#bloomSeedFrames++;
+      } else if (bloomActive) {
         bloomView = bloom.prepare(
           opts.sourceView,
           opts.sourceWidth,
           opts.sourceHeight,
           this.#fireflyStrength,
           this.#bloomRadius,
-          opts.artDials === undefined ? opts.frameUniforms : null,
-          maxQuarterLevels,
+          gateUniforms,
+          POST_BLOOM_MAX_QUARTER_LEVELS,
         );
       } else {
         bloom.releaseTargets();
@@ -579,6 +615,13 @@ export class PostPass implements FrameHookPass {
   }
 
   destroy(): void {
+    const ch = this.#seedChannel;
+    this.#seedChannel = null;
+    this.#bloomSeedFrames = 0;
+    if (ch) {
+      ch.consumers = Math.max(0, ch.consumers - 1);
+      if (ch.consumers === 0) clearBloomSeed(ch);
+    }
     const exposure = this.#exposure;
     const bloom = this.#bloom;
     const tonemap = this.#tonemap;

@@ -114,7 +114,7 @@ export function wrapExpeditionDeltaS(from: RingPos, to: RingPos, circumferenceM:
   return d === 0 ? 0 : d;
 }
 
-export type HabitatGeometryClass = 'Ringworld' | 'Island Three' | 'Rama';
+export type HabitatGeometryClass = 'Open Ring' | 'Island Three' | 'Deep Cylinder';
 export type JournalFilterMode = 'all' | 'open-ring' | 'oneill' | 'pinned' | 'this-world';
 
 export const JOURNAL_FILTER_MODES: readonly JournalFilterMode[] = [
@@ -127,7 +127,7 @@ export const JOURNAL_FILTER_MODES: readonly JournalFilterMode[] = [
 
 /** Human-readable titles covering all 26 live `@arcward/worldgen` generators. */
 export const JOURNAL_GENERATOR_LABELS: Readonly<Record<string, string>> = {
-  'ring-v1': 'Classic Ringworld',
+  'ring-v1': 'Classic Open Ring',
   'oneill-habitat-v1': "O'Neill Valley",
   'topopolis-v1': 'Topopolis',
   'oneill-banded-v1': "O'Neill Banded",
@@ -141,7 +141,7 @@ export const JOURNAL_GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'glacial-icecap-v1': 'Glacial Icecaps',
   'karst-towers-v1': 'Karst Towers',
   'braided-delta-v1': 'Braided Delta',
-  'fist-of-god-v1': 'Fist of God',
+  'fist-of-god-v1': 'Caldera Impact Spire',
   'mesa-buttes-v1': 'Mesa Buttes',
   'basalt-columns-v1': 'Basalt Columns',
   'salt-flats-v1': 'Mirror Salt Flats',
@@ -180,7 +180,7 @@ export function formatJournalGeneratorName(id: string | null | undefined): strin
       if (w.toLowerCase() === 'oneill') return "O'Neill";
       return `${w[0]?.toUpperCase() ?? ''}${w.slice(1)}`;
     });
-  return words.length > 0 ? words.join(' ') : 'Classic Ringworld';
+  return words.length > 0 ? words.join(' ') : 'Classic Open Ring';
 }
 
 /** Normalizes a journal search query cleanly for case-insensitive matching. */
@@ -189,9 +189,9 @@ export function normalizeJournalSearchQuery(raw: string | null | undefined): str
   return raw.trim().toLowerCase();
 }
 
-/** True when a habitat geometry class is a closed O'Neill-family cylinder (`Island Three` or `Rama`). */
+/** True when a habitat geometry class is a closed O'Neill-family cylinder (`Island Three` or `Deep Cylinder`). */
 export function isJournalOneillHabitat(habitatClass: HabitatGeometryClass): boolean {
-  return habitatClass === 'Island Three' || habitatClass === 'Rama';
+  return habitatClass === 'Island Three' || habitatClass === 'Deep Cylinder';
 }
 
 export type ExpeditionMilestoneId =
@@ -369,20 +369,20 @@ export function resolveJournalBandPairs(
   return 0;
 }
 
-/** Classifies habitat geometry cleanly as `'Ringworld'`, `'Island Three'`, or `'Rama'`. */
+/** Classifies habitat geometry cleanly as `'Open Ring'`, `'Island Three'`, or `'Deep Cylinder'`. */
 export function resolveJournalHabitatClass(
   spec:
     | Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'radiusM' | 'circumferenceM'>
     | null
     | undefined,
 ): HabitatGeometryClass {
-  if (spec?.ends !== 'caps') return 'Ringworld';
+  if (spec?.ends !== 'caps') return 'Open Ring';
   const gen = resolveJournalGeneratorId(spec);
   const radiusM = Number.isFinite(spec.radiusM) ? spec.radiusM : 0;
   const circM = Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 0;
   const bandPairs = resolveJournalBandPairs(spec);
   if (bandPairs === 0 && (gen === 'rama-sea-v1' || radiusM >= 6_000 || circM >= 38_000)) {
-    return 'Rama';
+    return 'Deep Cylinder';
   }
   return 'Island Three';
 }
@@ -477,7 +477,7 @@ export function filterJournalEntries(
   } else if (filter === 'pinned') {
     base = entries.filter((e) => e.pinned);
   } else if (filter === 'open-ring') {
-    base = entries.filter((e) => e.habitatClass === 'Ringworld');
+    base = entries.filter((e) => e.habitatClass === 'Open Ring');
   } else if (filter === 'oneill') {
     base = entries.filter((e) => isJournalOneillHabitat(e.habitatClass));
   } else {
@@ -672,7 +672,11 @@ function sanitizeEntry(raw: unknown): ExpeditionJournalEntry | null {
   if (!id || !ringKey) return null;
   const rawHab = own('habitatClass');
   const habitatClass: HabitatGeometryClass =
-    rawHab === 'Island Three' || rawHab === 'Rama' ? rawHab : 'Ringworld';
+    rawHab === 'Deep Cylinder' || rawHab === 'Rama'
+      ? 'Deep Cylinder'
+      : rawHab === 'Island Three'
+        ? 'Island Three'
+        : 'Open Ring';
   const rawGrav = own('gravityG');
   const gravityG =
     typeof rawGrav === 'number' && Number.isFinite(rawGrav) && rawGrav >= 0 ? rawGrav : null;
@@ -827,7 +831,7 @@ export function formatExpeditionTravelogue(input: {
   const lines = [
     `# Arcward Expedition Travelogue — ${worldName}`,
     '',
-    `- **Habitat:** ${habitatClass ?? (isCylinder ? "O'Neill Cylinder" : 'Open Ringworld')}`,
+    `- **Habitat:** ${habitatClass ?? (isCylinder ? "O'Neill Cylinder" : 'Open Ring')}`,
   ];
   if (generator) {
     lines.push(`- **Generator:** ${formatJournalGeneratorName(generator)} (\`${generator}\`)`);

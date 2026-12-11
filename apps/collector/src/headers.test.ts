@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Env } from './env.ts';
 import {
+  compressionDictionaryHeader,
   hasOptedOut,
   isStaticSubresourcePath,
   securityHeaders,
@@ -165,5 +166,205 @@ describe('withHeaders', () => {
       env,
     );
     expect(explicit.headers.get('Cache-Control')).toBe('no-store');
+  });
+});
+
+describe('compressionDictionaryHeader & RFC 9842 Use-As-Dictionary (Refs #4797)', () => {
+  it('derives RFC 9842 Use-As-Dictionary values for hashed Vite/Rolldown JS & WASM chunks', () => {
+    expect(compressionDictionaryHeader('/assets/main-Ab12Cd34.js')).toBe(
+      'match="/assets/main-*.js", match-dest=("script" "worker")',
+    );
+    // Base64url hashes containing `-` or `_` (real Vite/Rolldown dist filenames).
+    expect(compressionDictionaryHeader('/assets/app-uXpUfIz-.js')).toBe(
+      'match="/assets/app-*.js", match-dest=("script" "worker")',
+    );
+    expect(compressionDictionaryHeader('/assets/audio-B-uq2RO0.js')).toBe(
+      'match="/assets/audio-*.js", match-dest=("script" "worker")',
+    );
+    expect(compressionDictionaryHeader('/assets/boot-_zRW02RH.js')).toBe(
+      'match="/assets/boot-*.js", match-dest=("script" "worker")',
+    );
+    expect(compressionDictionaryHeader('/assets/ambience-boot-DHmDdw6l.js')).toBe(
+      'match="/assets/ambience-boot-*.js", match-dest=("script" "worker")',
+    );
+    expect(compressionDictionaryHeader('/assets/artificial.wgsl-CA3LBlir.js')).toBe(
+      'match="/assets/artificial.wgsl-*.js", match-dest=("script" "worker")',
+    );
+    // AudioWorklet scripts include `"audioworklet"` destination alongside script/worker.
+    expect(compressionDictionaryHeader('/assets/worklet-Ab12Cd34.js')).toBe(
+      'match="/assets/worklet-*.js", match-dest=("script" "worker" "audioworklet")',
+    );
+    expect(compressionDictionaryHeader('/assets/audio-worklet-Ab12Cd34.js')).toBe(
+      'match="/assets/audio-worklet-*.js", match-dest=("script" "worker" "audioworklet")',
+    );
+    // WASM omits match-dest per RFC 9842 §2.1.2 so fetch() destination `""` matches.
+    expect(compressionDictionaryHeader('/assets/capsule-kernel-Ab12Cd34.wasm')).toBe(
+      'match="/assets/capsule-kernel-*.wasm"',
+    );
+    expect(compressionDictionaryHeader('/assets/terrain-0123456789abcdef.wasm')).toBe(
+      'match="/assets/terrain-*.wasm"',
+    );
+  });
+
+  it('rejects unhashed, nested, non-JS/WASM, traversal, and malformed paths', () => {
+    const rejected = [
+      '',
+      '/',
+      '/sw.js',
+      '/icon.svg',
+      '/assets/main.js',
+      '/assets/main-short.js',
+      '/assets/main-Ab12Cd34.js.map',
+      '/assets/main-Ab12Cd34.css',
+      '/assets/models/ruin/plinth.deadbeef.glb',
+      '/assets/sub/chunk-Ab12Cd34.js',
+      '/assets/..evil-Ab12Cd34.js',
+      '/assets/a..b-Ab12Cd34.js',
+      '/assets/trailing--Ab12Cd34.js',
+      '/assets/trailing.-Ab12Cd34.js',
+      '/assets/foo---------js',
+      '/assets/foo-________.js',
+      '/assets/foo"bar-Ab12Cd34.js',
+      `/assets/${'a'.repeat(129)}-Ab12Cd34.js`,
+    ];
+    for (const pathname of rejected) {
+      expect(compressionDictionaryHeader(pathname), pathname).toBeNull();
+    }
+  });
+
+  it('emits valid URLPattern match strings when URLPattern is available', () => {
+    const UrlPatternCtor = (globalThis as { URLPattern?: typeof URLPattern }).URLPattern;
+    if (typeof UrlPatternCtor !== 'function') return;
+
+    const header = compressionDictionaryHeader('/assets/app-uXpUfIz-.js');
+    expect(header).not.toBeNull();
+    const matchStr = /^match="([^"]+)"/.exec(header ?? '')?.[1] ?? '';
+    const pat = new UrlPatternCtor(matchStr, 'https://a.test');
+    expect(pat.test('https://a.test/assets/app-NextHash.js')).toBe(true);
+    expect(pat.test('https://a.test/assets/app-B-uq2RO0.js')).toBe(true);
+    expect(pat.test('https://a.test/assets/other-NextHash.js')).toBe(false);
+    expect(pat.test('https://a.test/assets/app-NextHash.wasm')).toBe(false);
+  });
+
+  it('attaches Use-As-Dictionary on 200/304 hashed JS & WASM in withHeaders without fragmenting cache', () => {
+    const jsOut = withHeaders(
+      new Response('export const x = 1;', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      }),
+      new Request('https://a.test/assets/app-uXpUfIz-.js', {
+        headers: { Cookie: 'arcward_telemetry=off', 'Sec-GPC': '1' },
+      }),
+      env,
+    );
+    expect(jsOut.headers.get('Use-As-Dictionary')).toBe(
+      'match="/assets/app-*.js", match-dest=("script" "worker")',
+    );
+    expect(jsOut.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+    expect(jsOut.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(jsOut.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(jsOut.headers.get('Vary')).toBeNull();
+
+    const wasmOut = withHeaders(
+      new Response(new Uint8Array([0, 97, 115, 109]), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/wasm',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      }),
+      new Request('https://a.test/assets/capsule-kernel-Ab12Cd34.wasm'),
+      { ISOLATION_MODE: 'report-only', ENV: 'dev' } as Env,
+    );
+    expect(wasmOut.headers.get('Use-As-Dictionary')).toBe('match="/assets/capsule-kernel-*.wasm"');
+    expect(wasmOut.headers.get('Cross-Origin-Embedder-Policy-Report-Only')).toBe('require-corp');
+    expect(wasmOut.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(wasmOut.headers.get('Vary')).toBeNull();
+
+    // 304 Not Modified responses often omit Content-Type and still carry Use-As-Dictionary.
+    const notModified = withHeaders(
+      new Response(null, { status: 304 }),
+      new Request('https://a.test/assets/main-Ab12Cd34.js'),
+      env,
+    );
+    expect(notModified.headers.get('Use-As-Dictionary')).toBe(
+      'match="/assets/main-*.js", match-dest=("script" "worker")',
+    );
+  });
+
+  it('omits Use-As-Dictionary on errors, partial responses, wrong MIME, no-store/private, non-hashed assets, and preserves explicit values', () => {
+    // Non-JS/WASM static subresources and /sw.js never get Use-As-Dictionary.
+    const swOut = withHeaders(
+      new Response('self.onfetch = () => {};', {
+        status: 200,
+        headers: { 'Content-Type': 'application/javascript' },
+      }),
+      new Request('https://a.test/sw.js'),
+      env,
+    );
+    expect(swOut.headers.get('Use-As-Dictionary')).toBeNull();
+
+    const modelOut = withHeaders(
+      new Response('glb', { status: 200, headers: { 'Content-Type': 'model/gltf-binary' } }),
+      new Request('https://a.test/assets/models/ruin/plinth.deadbeef.glb'),
+      env,
+    );
+    expect(modelOut.headers.get('Use-As-Dictionary')).toBeNull();
+
+    // Wrong Content-Type (e.g., error text served at a .js URL).
+    const wrongMime = withHeaders(
+      new Response('error', { status: 200, headers: { 'Content-Type': 'text/plain' } }),
+      new Request('https://a.test/assets/main-Ab12Cd34.js'),
+      env,
+    );
+    expect(wrongMime.headers.get('Use-As-Dictionary')).toBeNull();
+
+    // Partial content (206) and error (404) never advertise as compression dictionaries.
+    const partial = withHeaders(
+      new Response('part', { status: 206, headers: { 'Content-Type': 'application/javascript' } }),
+      new Request('https://a.test/assets/main-Ab12Cd34.js'),
+      env,
+    );
+    expect(partial.headers.get('Use-As-Dictionary')).toBeNull();
+
+    const notFound = withHeaders(
+      new Response('missing', {
+        status: 404,
+        headers: { 'Content-Type': 'application/javascript' },
+      }),
+      new Request('https://a.test/assets/main-Ab12Cd34.js'),
+      env,
+    );
+    expect(notFound.headers.get('Use-As-Dictionary')).toBeNull();
+
+    // no-store and private Cache-Control suppress Use-As-Dictionary per RFC 9842 §2.1.
+    for (const cc of ['no-store', 'private, max-age=3600', 'PUBLIC, NO-STORE']) {
+      const noDict = withHeaders(
+        new Response('js', {
+          status: 200,
+          headers: { 'Content-Type': 'application/javascript', 'Cache-Control': cc },
+        }),
+        new Request('https://a.test/assets/main-Ab12Cd34.js'),
+        env,
+      );
+      expect(noDict.headers.get('Use-As-Dictionary'), cc).toBeNull();
+    }
+
+    // Explicit upstream Use-As-Dictionary header is preserved verbatim.
+    const explicit = withHeaders(
+      new Response('js', {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/javascript',
+          'Use-As-Dictionary': 'match="/assets/custom-*.js"',
+        },
+      }),
+      new Request('https://a.test/assets/main-Ab12Cd34.js'),
+      env,
+    );
+    expect(explicit.headers.get('Use-As-Dictionary')).toBe('match="/assets/custom-*.js"');
   });
 });

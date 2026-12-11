@@ -14,6 +14,7 @@ import {
 import { dhypot } from '@arcward/detmath';
 import { evalBuilderRowTerms, type RingContext } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
+import { carveTileGridWasm } from '../water/carve/tile-wasm/runtime.ts';
 import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import {
   assertTileLevel,
@@ -38,6 +39,7 @@ const rowBuilder = { yB: 0, bands: 0 };
 const tileSet = createCarveSet();
 const info = emptyWaterInfo();
 const INV_TILE_BASE = 1 / TILE_BASE_M;
+const EMPTY_WATER_SURFACE = new Float32Array(0);
 
 /** Non-dispatching canonical `ring-v1` tile generator (used by `ringV1Generator`). */
 export function generateRingV1Tile(ctx: RingContext, key: TileKey): TileData {
@@ -134,10 +136,9 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
   const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
   const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
   const nMat = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
-  const waterSurface = new Float32Array(nMat);
-  waterSurface.fill(Number.NaN);
-  const waterFlow = new Int8Array(nMat * 2);
-  const waterKind = new Uint8Array(nMat);
+  let waterSurface: Float32Array | undefined;
+  let waterFlow: Int8Array | undefined;
+  let waterKind: Uint8Array | undefined;
 
   let minH = Number.POSITIVE_INFINITY;
   let maxH = Number.NEGATIVE_INFINITY;
@@ -170,59 +171,77 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
   let anyWater = false;
 
   const invHalfW = ctx.invHalfWidthM;
-  for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
-    const u = (baseTuVert + (row - 1)) * step;
-    const rowOff = row * TILE_HEIGHT_SAMPLES;
-    const interiorRow = row >= 1 && row <= TILE_MATERIAL_SAMPLES;
-    let rowYB = 0;
-    let rowBands = 0;
-    let rowRimScale = 0;
-    if (wasmBaseH === null && coarseOnly) {
-      const uNorm = u * invHalfW;
-      evalBuilderRowTerms(
-        ctx.builderSkew,
-        ctx.builderBandPhase,
-        ctx.builderBandAmp,
-        uNorm,
-        rowBuilder,
-      );
-      rowYB = rowBuilder.yB;
-      rowBands = rowBuilder.bands;
-      rowRimScale = evalRimScale(uNorm < 0 ? -uNorm : uNorm);
-    }
-    for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
-      const base =
-        wasmBaseH !== null
-          ? (wasmBaseH[rowOff + col] as number)
-          : coarseOnly
-            ? evalCoarseBaseAtHoisted(ctx, colXB[col] as number, rowYB, rowBands, rowRimScale)
-            : (useWasm ? evalBaseHeightNormalised : evalBaseHeightNormalisedTs)(
-                ctx,
-                colTs0[col] as number,
-                colS[col] as number,
-                u,
-                octaveEnd,
-              );
-      const interior = interiorRow && col >= 1 && col <= TILE_MATERIAL_SAMPLES;
-      const h = carveInSet(
-        tileSet,
-        colSAbs[col] as number,
-        u,
-        base,
-        gullies,
-        interior ? info : null,
-      );
-      const hf = Math.fround(h);
-      heights[rowOff + col] = hf;
-      if (hf < minH) minH = hf;
-      if (hf > maxH) maxH = hf;
-      if (interior && info.kind !== WATER_KIND_IDS.none) {
-        const m = (row - 1) * TILE_MATERIAL_SAMPLES + (col - 1);
-        waterKind[m] = info.kind;
-        waterSurface[m] = info.surfaceM;
-        if (info.flowS !== 0) waterFlow[2 * m] = quantiseWaterFlow(info.flowS);
-        if (info.flowU !== 0) waterFlow[2 * m + 1] = quantiseWaterFlow(info.flowU);
-        anyWater = true;
+  const wasmCarved =
+    useWasm && wasmBaseH !== null
+      ? carveTileGridWasm(ctx, tileSet, colSAbs, baseTuVert, step, wasmBaseH, gullies, heights)
+      : null;
+
+  if (wasmCarved !== null) {
+    minH = wasmCarved.minH;
+    maxH = wasmCarved.maxH;
+    anyWater = wasmCarved.anyWater;
+    waterSurface = wasmCarved.waterSurface;
+    waterFlow = wasmCarved.waterFlow;
+    waterKind = wasmCarved.waterKind;
+  } else {
+    waterSurface = new Float32Array(nMat);
+    waterSurface.fill(Number.NaN);
+    waterFlow = new Int8Array(nMat * 2);
+    waterKind = new Uint8Array(nMat);
+    for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
+      const u = (baseTuVert + (row - 1)) * step;
+      const rowOff = row * TILE_HEIGHT_SAMPLES;
+      const interiorRow = row >= 1 && row <= TILE_MATERIAL_SAMPLES;
+      let rowYB = 0;
+      let rowBands = 0;
+      let rowRimScale = 0;
+      if (wasmBaseH === null && coarseOnly) {
+        const uNorm = u * invHalfW;
+        evalBuilderRowTerms(
+          ctx.builderSkew,
+          ctx.builderBandPhase,
+          ctx.builderBandAmp,
+          uNorm,
+          rowBuilder,
+        );
+        rowYB = rowBuilder.yB;
+        rowBands = rowBuilder.bands;
+        rowRimScale = evalRimScale(uNorm < 0 ? -uNorm : uNorm);
+      }
+      for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
+        const base =
+          wasmBaseH !== null
+            ? (wasmBaseH[rowOff + col] as number)
+            : coarseOnly
+              ? evalCoarseBaseAtHoisted(ctx, colXB[col] as number, rowYB, rowBands, rowRimScale)
+              : (useWasm ? evalBaseHeightNormalised : evalBaseHeightNormalisedTs)(
+                  ctx,
+                  colTs0[col] as number,
+                  colS[col] as number,
+                  u,
+                  octaveEnd,
+                );
+        const interior = interiorRow && col >= 1 && col <= TILE_MATERIAL_SAMPLES;
+        const h = carveInSet(
+          tileSet,
+          colSAbs[col] as number,
+          u,
+          base,
+          gullies,
+          interior ? info : null,
+        );
+        const hf = Math.fround(h);
+        heights[rowOff + col] = hf;
+        if (hf < minH) minH = hf;
+        if (hf > maxH) maxH = hf;
+        if (interior && info.kind !== WATER_KIND_IDS.none) {
+          const m = (row - 1) * TILE_MATERIAL_SAMPLES + (col - 1);
+          waterKind[m] = info.kind;
+          waterSurface[m] = info.surfaceM;
+          if (info.flowS !== 0) waterFlow[2 * m] = quantiseWaterFlow(info.flowS);
+          if (info.flowU !== 0) waterFlow[2 * m + 1] = quantiseWaterFlow(info.flowU);
+          anyWater = true;
+        }
       }
     }
   }
@@ -231,7 +250,15 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
   // height grid so adjacent tiles compute bit-for-bit identical slopes and materials on edges.
   if (
     !useWasm ||
-    !classifyTileMaterialsWasm(ctx, heights, waterSurface, anyWater, baseTuVert, step, material)
+    !classifyTileMaterialsWasm(
+      ctx,
+      heights,
+      anyWater && waterSurface ? waterSurface : EMPTY_WATER_SURFACE,
+      anyWater,
+      baseTuVert,
+      step,
+      material,
+    )
   ) {
     const invTwoStep = 0.5 / step;
     for (let vy = 0; vy < TILE_MATERIAL_SAMPLES; vy++) {
@@ -257,7 +284,7 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
           hCenter,
           slope,
           snowLineM,
-          waterSurface[mRow + vx] as number,
+          anyWater && waterSurface ? (waterSurface[mRow + vx] as number) : Number.NaN,
         );
       }
     }
@@ -273,6 +300,8 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
     minH: safeMinH,
     maxH: safeMaxH,
     // Dry tiles leave the optional water arrays out.
-    ...(anyWater ? { waterSurface, waterFlow, waterKind } : {}),
+    ...(anyWater && waterSurface && waterFlow && waterKind
+      ? { waterSurface, waterFlow, waterKind }
+      : {}),
   };
 }
