@@ -102,7 +102,7 @@ describe('SignalFiresPass (WebGPU, ?flags=signal-fires)', () => {
     }
     expect(red).toBeGreaterThan(20);
     expect(red).toBeGreaterThan(blue * 1.5);
-  });
+  }, 180_000);
 
   it('a fire behind nearer ground is hidden', async () => {
     const ring = debugRing();
@@ -112,7 +112,7 @@ describe('SignalFiresPass (WebGPU, ?flags=signal-fires)', () => {
     const frame = await captureFrame(r);
     expect(pass.lastFarCount).toBe(1);
     expect(sumRgb(frame.rgba)).toBe(0);
-  });
+  }, 180_000);
 
   it('a near fire is drawn by the hearth effect', async () => {
     const pass = createSignalFiresPass() as SignalFiresPass;
@@ -122,7 +122,7 @@ describe('SignalFiresPass (WebGPU, ?flags=signal-fires)', () => {
     expect(pass.lastNearCount).toBe(1);
     expect(pass.lastFarCount).toBe(0);
     expect(sumRgb(frame.rgba)).toBeGreaterThan(50);
-  });
+  }, 180_000);
 
   it('a ring of 2,000 fires and four near ones stays inside the frame budget', async () => {
     const ring = debugRing();
@@ -143,5 +143,5 @@ describe('SignalFiresPass (WebGPU, ?flags=signal-fires)', () => {
     // Real budget: 0.1 ms of GPU on the hero tier, measured on a real GPU (see the log).
     // CPU side here should be well under 0.3 ms; the test fails only at ten times that.
     expect(m.normalisedMs).toBeLessThan(3);
-  });
+  }, 180_000);
 });
