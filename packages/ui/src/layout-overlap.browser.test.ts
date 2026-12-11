@@ -568,6 +568,7 @@ describe('HUD layout non-overlap invariants (#936)', () => {
       const blRect = bottomLeft.getBoundingClientRect();
       const hintRect = controlsHint.getBoundingClientRect();
       const rotdRect = rotd.getBoundingClientRect();
+      const timeRect = panel('time').getBoundingClientRect();
       const flagRect = panel('flag-hub').getBoundingClientRect();
       const cairnRect = panel('cairns').getBoundingClientRect();
       const artifactRect = panel('artifacts').getBoundingClientRect();
@@ -575,6 +576,7 @@ describe('HUD layout non-overlap invariants (#936)', () => {
       expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top);
       expect(rotdRect.bottom).toBeLessThanOrEqual(blRect.top);
       expect(hintRect.bottom).toBeLessThanOrEqual(blRect.top);
+      expect(timeRect.top).toBeGreaterThanOrEqual(blRect.top - 1);
       expect(blRect.bottom).toBeLessThanOrEqual(720);
       expect(flagRect.bottom).toBeLessThanOrEqual(720);
       expect(bottomLeft.scrollHeight).toBeLessThanOrEqual(bottomLeft.clientHeight + 1);

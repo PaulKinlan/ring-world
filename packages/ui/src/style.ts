@@ -526,61 +526,79 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
     flex: 0 0 auto;
   }
   .aw-ui
-    .aw-bottom-left:has(
-      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    .aw-bottom-left:where(
+      :has(
+        > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+      )
     ) {
     gap: 5px;
   }
   .aw-ui
-    .aw-bottom-left:has(
-      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    .aw-bottom-left:where(
+      :has(
+        > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+      )
     )
     > :not(.aw-p-audio-captions) {
     padding: 0.5em 0.78em;
   }
   .aw-ui
-    .aw-bottom-left:has(
-      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    .aw-bottom-left:where(
+      :has(
+        > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+      )
     )
     > :not(.aw-p-audio-captions)
     h2 {
     margin-bottom: 0.32em;
   }
   .aw-ui
-    .aw-bottom-left:has(
-      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    .aw-bottom-left:where(
+      :has(
+        > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+      )
     )
     .aw-row
     + .aw-row {
     margin-top: 0.28em;
   }
   .aw-ui
-    .aw-bottom-left:has(
-      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    .aw-bottom-left:where(
+      :has(
+        > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+      )
     )
+    > :not(.aw-p-audio-captions)
     button {
     min-height: max(24px, 1.85em);
     padding: 0.2em 0.62em;
   }
 }
 @media (min-width: 641px) and (max-height: 800px) {
-  /* On shorter desktop windows (1280x720, #4980), wrap single-button launcher pills
-     into compact rows rather than stacking one per line and clipping at the edge. */
+  /* On shorter desktop windows (1280x720, #4980), tighten left-column card rhythm and
+     wrap single-button launcher pills onto compact horizontal rows so Time + all pills
+     fit cleanly below controls-hint and Today's Ring without clipping. */
+  .aw-ui .aw-top-left {
+    gap: 6px;
+  }
+  .aw-ui .aw-top-left > .aw-panel {
+    padding: 0.58em 0.8em;
+  }
   .aw-ui
     .aw-bottom-left:has(
       > :is(
@@ -596,9 +614,9 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
-    align-content: flex-end;
-    gap: 5px 6px;
-    max-width: min(32em, calc(50dvw - 24px));
+    align-content: safe flex-end;
+    gap: 4px 6px;
+    max-width: min(28em, calc(50dvw - 24px));
   }
   .aw-ui
     .aw-bottom-left:has(
@@ -636,7 +654,7 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
     > :is(.aw-p-cairns, .aw-p-artifacts, .aw-p-echo-stones):not(
       :has(> :not(style):not(dialog):not([hidden]) ~ :not(style):not(dialog):not([hidden]))
     ) {
-    padding: 0.22em 0.36em;
+    padding: 0.16em 0.3em;
   }
   .aw-ui
     .aw-bottom-left
@@ -650,11 +668,21 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
       .aw-p-universe-chart
     ):not(:has(> :not(style):not(dialog):not([hidden]) ~ :not(style):not(dialog):not([hidden])))
     button {
-    min-height: max(24px, 1.75em);
-    padding: 0.2em 0.52em;
+    min-height: 22px;
+    padding: 0.16em 0.5em;
   }
-  .aw-ui .aw-bottom-left > .aw-p-time {
-    padding: 0.48em 0.72em;
+  .aw-ui .aw-bottom-left > .aw-panel.aw-p-time {
+    padding: 0.4em 0.68em;
+  }
+  .aw-ui .aw-bottom-left > .aw-panel.aw-p-time h2 {
+    margin-bottom: 0.2em;
+  }
+  .aw-ui .aw-bottom-left > .aw-panel.aw-p-time .aw-row + .aw-row {
+    margin-top: 0.2em;
+  }
+  .aw-ui .aw-bottom-left > .aw-panel.aw-p-time button {
+    min-height: 22px;
+    padding: 0.14em 0.5em;
   }
 }
 .aw-panel.aw-p-perf-hud {
