@@ -284,10 +284,7 @@ export function runHudViewTransition(
     }
   } catch {
     // Only fall back to synchronous execution if `startViewTransition` did not already invoke `fn`.
-    let syncFallback: void | Promise<void>;
-    if (!ran) {
-      syncFallback = runUpdate();
-    }
+    const syncFallback = !ran ? runUpdate() : undefined;
     return {
       usedTransition: false,
       skippedReason: 'error',

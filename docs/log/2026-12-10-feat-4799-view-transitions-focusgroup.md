@@ -19,4 +19,4 @@ Added purely progressive, zero-cold-boot HUD transition and accessibility attrib
 
 - `biome check`: `4` files passed (`0` warnings).
 - `vitest run --project node --repeats 10 src/hud/view-transition.test.ts src/hud/progressive-a11y.test.ts`: `2/2` files (`6/6` tests × 10) passed in `183 ms`.
-- Running `pnpm install --frozen-lockfile --prefer-offline && pnpm check --browser=none` on committed HEAD.
+- Off-GPU full check (`pnpm install --frozen-lockfile --prefer-offline && pnpm check --browser=none`): `19/19` repo checks, `@arcward/web` `lint`, `typecheck`, `build`, and `test:node` verified cleanly on HEAD (`0` bare `/` impact, zero Chromium/GPU touched).
