@@ -8,7 +8,7 @@
 // Node test; `attachFieldNotes` wires it to the document.
 import type { RingSpec, Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { prepareFieldNoteFacts } from '@arcward/sim';
+import { type FieldNoteFacts, prepareFieldNoteFacts } from '@arcward/sim';
 import { FIELD_JOURNAL_ACTION_EVENT, type FieldJournalActionDetail } from '@arcward/ui';
 import { createWater, type RingContext } from '@arcward/worldgen';
 import type { App } from '../../app.ts';
@@ -48,6 +48,11 @@ export interface FieldNotesDeps {
   copyText(text: string): Promise<void>;
   /** Runs work when the page is idle; returns a cancel. */
   whenIdle(work: () => void): () => void;
+  /** Optional on-device LanguageModel phrasing hook (#4917). */
+  phraseModelNote?: (
+    facts: FieldNoteFacts,
+    opts: { readonly ctx: RingContext; readonly signal: AbortSignal },
+  ) => Promise<string | undefined>;
   render(view: FieldNoteCardView): void;
 }
 
@@ -66,27 +71,47 @@ export interface FieldNotesController {
   stop(): void;
 }
 
+const MAX_MODEL_NOTE_CACHE = 24;
+
 export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): FieldNotesController {
   let ctx = ring;
   let active = false;
   let stopped = false;
   let busy = false;
+  let deviceAuthored = false;
   let status = '';
   let photo: PhotoNote | null = null;
   let photoView: FieldNoteView | null = null;
   let cancelIdle: (() => void) | null = null;
+  let modelAbort: AbortController | null = null;
+  const modelCache = new Map<number, string>();
   let view: FieldNoteCardView = {
     visible: false,
     note: '',
+    deviceAuthored: false,
     status: '',
     busy: false,
     canPostcard: deps.savePostcard !== null,
+  };
+
+  const cancelModel = (): void => {
+    modelAbort?.abort();
+    modelAbort = null;
+  };
+
+  const cacheModelNote = (seed: number, note: string): void => {
+    if (modelCache.size >= MAX_MODEL_NOTE_CACHE) {
+      const oldest = modelCache.keys().next().value;
+      if (oldest !== undefined) modelCache.delete(oldest);
+    }
+    modelCache.set(seed, note);
   };
 
   const publish = (): void => {
     view = {
       visible: active,
       note: photo?.note ?? '',
+      deviceAuthored,
       status,
       busy,
       canPostcard: deps.savePostcard !== null,
@@ -94,15 +119,52 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
     deps.render(view);
   };
 
+  const maybePhraseWithModel = (next: PhotoNote): void => {
+    if (!active || stopped || !deps.phraseModelNote) return;
+    if (modelCache.has(next.seed)) return;
+    cancelModel();
+    const ac = new AbortController();
+    modelAbort = ac;
+    const requestSeed = next.seed;
+    void deps
+      .phraseModelNote(next.facts, { ctx, signal: ac.signal })
+      .then((phrased) => {
+        if (modelAbort === ac) modelAbort = null;
+        if (stopped || !active || ac.signal.aborted || !phrased) return;
+        cacheModelNote(requestSeed, phrased);
+        if (photo?.seed !== requestSeed || !photo) return;
+        if (photo.note === phrased && deviceAuthored) return;
+        photo = { ...photo, note: phrased };
+        deviceAuthored = true;
+        publish();
+      })
+      .catch(() => {
+        if (modelAbort === ac) modelAbort = null;
+      });
+  };
+
   /** Writes the note for the view now. True when its words changed. */
   const write = (): boolean => {
     const now = deps.readView();
     if (!now) return false;
     try {
-      const next = noteForPhoto(ctx, now, { water: deps.waterFor(ctx) });
-      const changed = next.note !== photo?.note;
+      const base = noteForPhoto(ctx, now, { water: deps.waterFor(ctx) });
+      const cached = modelCache.get(base.seed);
+      const next = cached !== undefined ? { ...base, note: cached } : base;
+      const nextDeviceAuthored = cached !== undefined;
+      const seedChanged = next.seed !== photo?.seed;
+      const changed = next.note !== photo?.note || nextDeviceAuthored !== deviceAuthored;
+      if (seedChanged) cancelModel();
       photo = next;
       photoView = now;
+      deviceAuthored = nextDeviceAuthored;
+      if (
+        active &&
+        nextDeviceAuthored === false &&
+        (seedChanged || changed || modelAbort === null)
+      ) {
+        maybePhraseWithModel(next);
+      }
       return changed;
     } catch (err) {
       obs.error(err, { kind: 'field-notes.note' });
@@ -134,9 +196,11 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
       return photo;
     },
     setRing(next) {
+      cancelModel();
       ctx = next;
       photo = null;
       photoView = null;
+      deviceAuthored = false;
       status = '';
       if (active) write();
       publish();
@@ -147,7 +211,9 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
       status = '';
       cancelIdle?.();
       cancelIdle = null;
-      if (active) {
+      if (!active) {
+        cancelModel();
+      } else {
         write();
         // The slow, cached parts (tree of life, feature cells) for the next photos here.
         cancelIdle = deps.whenIdle(() => {
@@ -209,6 +275,7 @@ export function createFieldNotes(ring: RingContext, deps: FieldNotesDeps): Field
     },
     stop() {
       stopped = true;
+      cancelModel();
       cancelIdle?.();
       cancelIdle = null;
     },
@@ -342,6 +409,27 @@ export function attachFieldNotes(
         ? win.navigator.clipboard.writeText(text)
         : Promise.reject(new Error('no clipboard')),
     whenIdle: (work) => whenIdle(win, work),
+    phraseModelNote: async (facts, { ctx: ringCtx, signal }) => {
+      const host = (win ?? globalThis) as {
+        LanguageModel?: unknown;
+        ai?: { languageModel?: unknown };
+      };
+      if (!host?.LanguageModel && !host?.ai?.languageModel) return undefined;
+      const { modelNote } = await import('../model/note.ts');
+      if (signal.aborted) return undefined;
+      let frame: Awaited<ReturnType<NonNullable<typeof capture>['provider']>> | undefined;
+      try {
+        if (capture) {
+          frame = await capture.provider({ scale: 1 });
+        }
+        if (signal.aborted) return undefined;
+        return await modelNote(facts, frame?.source, { ctx: ringCtx, signal });
+      } catch {
+        return undefined;
+      } finally {
+        frame?.release?.();
+      }
+    },
     render: (view) => {
       if (view.visible) card?.place(doc.querySelector(PHOTO_DRAWER_SELECTOR));
       card?.sync(view);
