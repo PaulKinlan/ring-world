@@ -1,0 +1,21 @@
+<!doctype html><html><body style="margin:0">
+<canvas id="main" width="800" height="600"></canvas>
+<canvas id="host" width="512" height="384" content="drawable" style="position:fixed;left:0;top:0;opacity:0">
+  <div id="el" drawable style="width:512px;height:384px;background:#123;color:#fff;font:24px sans-serif"><h1>Departures</h1><p id="t">0</p></div>
+</canvas>
+<script type="module">
+const R = window.R = { ev: [] };
+const host = document.getElementById('host'), el = document.getElementById('el');
+const a = await navigator.gpu.requestAdapter(); const device = await a.requestDevice();
+device.lost.then(i => R.ev.push('lost ' + i.message));
+host.getContext('webgpu'); const ctx = document.getElementById('main').getContext('webgpu'); ctx.configure({ device, format: 'rgba8unorm' });
+const tex = device.createTexture({ size: [512,384], format: 'rgba8unorm', usage: 0x1f });
+const times = []; let frame = 0;
+host.onpaint = () => { try { const t0 = performance.now(); device.queue.drawElementImageToTexture({ source: el }, { texture: tex, size: { width: 512, height: 384 } }); times.push(performance.now() - t0); } catch (e) { if (R.ev.length < 4) R.ev.push(e.message); }
+  const enc = device.createCommandEncoder(); const cur = ctx.getCurrentTexture();
+  enc.beginRenderPass({ colorAttachments: [{ view: cur.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0.3,0,0,1] }] }).end();
+  enc.copyTextureToTexture({ texture: tex }, { texture: cur, origin: [100,100] }, [512,384]); device.queue.submit([enc.finish()]); };
+const tick = () => { document.getElementById('t').textContent = 'frame ' + frame++; host.requestPaint(); if (frame < 180) requestAnimationFrame(tick); else setTimeout(() => {
+  const s = times.slice(5).sort((x,y)=>x-y); R.main = { n: times.length, median: s[s.length>>1], p95: s[Math.floor(s.length*.95)], max: s.at(-1) }; R.done = true; }, 300); };
+requestAnimationFrame(tick);
+</script></body></html>
