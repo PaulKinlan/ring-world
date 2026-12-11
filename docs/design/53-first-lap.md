@@ -1,6 +1,6 @@
 # 53. First lap (idea G3)
 
-Status: **proposed design; built behind `?flags=first-lap` (`sim-first-lap`, `web-first-lap`), off by default.** Still to do: the lap cairn's own colour on the arch (#4981) and a `lap` journal kind (#4964). Idea G3 of
+Status: **proposed design; built behind `?flags=first-lap` (`sim-first-lap`, `web-first-lap`, lap cairn arch colour `#4981`), off by default.** Still to do: a `lap` journal kind (#4964). Idea G3 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in

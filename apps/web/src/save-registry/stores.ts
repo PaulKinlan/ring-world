@@ -143,6 +143,13 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'field-notes',
+    `${WEB}/field-notes/template`,
+    'Photos that have a field note (where and when, not the words)',
+    [local('arcward.field-notes.v1')],
+  ),
+  entry(
+    'progress',
     'expedition',
     `${WEB}/expedition`,
     'Expedition goals reached, per ring',
@@ -303,6 +310,13 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     'Sound captions on or off',
     [local('arcward.ui.audioCaptions')],
     { text: 'text', maxRecordBytes: 64 },
+  ),
+  entry(
+    'settings',
+    'flight-stick',
+    `${WEB}/flight-stick`,
+    'Flight stick axis choices and inverts, by stick model',
+    [local('arcward.flight-stick.v1')],
   ),
   entry('settings', 'sound-mixer', `${WEB}/sound-mixer`, 'Sound mixer levels', [
     local('arcward.soundmixer.v1'),
