@@ -17,8 +17,11 @@ import {
 import {
   attachEchoStonesRenderBridge,
   createEchoStonesSender,
+  dispatchEchoStonePulse,
+  ECHO_STONE_PULSE_EVENT,
   type EchoStoneRenderItem,
   type EchoStonesPassTaker,
+  hashEchoStoneId,
   isEchoStonesPortMessage,
   MAX_VISIBLE_ECHO_STONES,
   sanitizeEchoStoneRenderItems,
@@ -468,5 +471,125 @@ describe('web/echo-stones/render-bridge', () => {
     expect(() => hooks.onRing?.(null as never)).not.toThrow();
     expect(() => hooks.onPasses?.([null as never, makeFakePass()], ringA)).not.toThrow();
     expect(() => hooks.onPasses?.(null as never, null as never)).not.toThrow();
+  });
+
+  it('pulses individual 3D stone monoliths via pulseStone and ECHO_STONE_PULSE_EVENT without breaking sibling or ring-switch state', async () => {
+    const channel = new MessageChannel();
+    const { scope, dispatchMessage } = makeFakeWorkerScope();
+    const pass = makeFakePass();
+    const hooks = attachEchoStonesRenderBridge(scope);
+    dispatchMessage({ __arcwardEchoStonesPort: true, port: channel.port1 });
+    hooks.onPasses?.([pass], ringA);
+
+    const doc = new FakeDoc() as unknown as Document;
+    const win = {
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      localStorage: { getItem: () => null },
+    } as unknown as Window;
+    const ringListeners = new Set<(next: { spec: typeof ringA }) => void>();
+    const relay = attachEchoStonesRenderRelay(
+      {
+        spec: ringA,
+        onRingChange(cb) {
+          ringListeners.add(cb as (next: { spec: typeof ringA }) => void);
+          return () => ringListeners.delete(cb as (next: { spec: typeof ringA }) => void);
+        },
+      },
+      { renderPort: channel.port2, doc, win, storage: null },
+    );
+
+    try {
+      const detail: EchoStonesPanelDetail = {
+        active: true,
+        stones: [
+          {
+            id: 'stone-1',
+            pos: { ts0: 0, s: 10, u: 0, h: 12 },
+            timbre: 'crystal',
+            cadence: 'beacon',
+            phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'arch' },
+            label: 'Here overlook',
+            patina: 0.1,
+            distanceM: 12,
+            direction: 'center',
+            author: 'local',
+          },
+          {
+            id: 'stone-2',
+            pos: { ts0: 0, s: 22, u: 3, h: 12 },
+            timbre: 'brass',
+            cadence: 'welcome',
+            phrase: { direction: 'port', subject: 'water', distance: 'far', glyph: 'star' },
+            label: 'Port water',
+            patina: 0.4,
+            distanceM: 28,
+            direction: 'left',
+            author: 'local',
+          },
+        ],
+        nearest: {
+          id: 'stone-1',
+          pos: { ts0: 0, s: 10, u: 0, h: 12 },
+          timbre: 'crystal',
+          cadence: 'beacon',
+          phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'arch' },
+          label: 'Here overlook',
+          patina: 0.1,
+          distanceM: 12,
+          direction: 'center',
+          author: 'local',
+        },
+        playback: null,
+      };
+
+      await sendAndWaitPortMessages(channel.port1, 1, () => {
+        doc.dispatchEvent(new CustomEvent(ECHO_STONES_EVENT, { detail }));
+      });
+      expect(pass.batches.at(-1)?.[1]?.activation).toBeCloseTo(0.18 + (1 - 28 / 64) * 0.27, 4);
+      expect(pass.batches.at(-1)?.[1]?.seed).toBe(hashEchoStoneId('stone-2'));
+
+      // Pulse stone-2 via public ECHO_STONE_PULSE_EVENT while keeping stone-1 untouched.
+      await sendAndWaitPortMessages(channel.port1, 1, () => {
+        dispatchEchoStonePulse(doc, { stoneId: 'stone-2', active: true, intensity: 1 });
+      });
+      const pulsedBatch = pass.batches.at(-1);
+      expect(pulsedBatch?.[0]?.activation).toBe(0.65);
+      expect(pulsedBatch?.[1]?.activation).toBe(1);
+      expect(pulsedBatch?.[1]?.scale).toBeCloseTo(1.1, 4);
+
+      // Pulse survives GPU recovery (`onPasses` replay) until explicitly released.
+      hooks.onPasses?.([pass], ringA);
+      expect(pass.batches.at(-1)?.[1]?.activation).toBe(1);
+
+      // Prototype-inherited or invalid pulse payloads are ignored cleanly.
+      doc.dispatchEvent(
+        new CustomEvent(ECHO_STONE_PULSE_EVENT, {
+          detail: Object.create({ stoneId: 'stone-1', active: true }),
+        }),
+      );
+      expect(pass.batches.at(-1)?.[0]?.activation).toBe(0.65);
+
+      // Releasing stone-2 restores baseline activation and scale cleanly.
+      await sendAndWaitPortMessages(channel.port1, 1, () => {
+        dispatchEchoStonePulse(doc, { stoneId: 'stone-2', active: false });
+      });
+      const unlitBatch = pass.batches.at(-1);
+      expect(unlitBatch?.[1]?.activation).toBeLessThan(0.5);
+      expect(unlitBatch?.[1]?.scale).toBe(1);
+
+      // Pulsing then switching rings clears prior pulses cleanly.
+      await sendAndWaitPortMessages(channel.port1, 1, () => {
+        dispatchEchoStonePulse(doc, { seed: hashEchoStoneId('stone-2'), active: true });
+      });
+      expect(pass.batches.at(-1)?.[1]?.activation).toBe(1);
+      await sendAndWaitPortMessages(channel.port1, 1, () => {
+        for (const cb of ringListeners) cb({ spec: ringB });
+        hooks.onRing?.(ringB);
+      });
+      expect(pass.batches.at(-1)).toEqual([]);
+    } finally {
+      relay.stop();
+      channel.port1.close();
+    }
   });
 });
