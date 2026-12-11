@@ -81,6 +81,16 @@ Flag: `?flags=seed-carrying`. 4 tasks, one issue each.
 - Records are local only. The author is a label (`local`), not an identity: nothing is sent
   to a shared world until the identity work (#4859, design 40) is done.
 
+`render-planted-groves-arch` (#4941, 2026-12-11), in `packages/worldgen/src/groves/overview.ts`:
+
+- `groveOverviewPatches(ctx, overview, plantings, timeS)` returns a patch list (texel, new
+  bytes, old bytes); `applyGrovesToOverview` writes it into the overview in place and
+  `undoGroveOverviewPatches` takes it out. The overview is never rebuilt.
+- To scale, a grove only shows where texels are metres across (cylinder worlds). On a ring a
+  texel is kilometres across, so a full-grown grove also marks its one texel, not to scale
+  (proposed decision `2026-12-11-groves-mark-the-arch`, question
+  `docs/questions/2026-12-11-groves-on-the-arch.md`).
+
 ## When
 
 Group 2, "with the Living Ring": starts when M3 is on by default (issue #4853). Tasks in an earlier group can start earlier, as the table shows.
