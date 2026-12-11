@@ -126,6 +126,20 @@ describe('building render-bridge (#1717)', () => {
     hooks.onRing?.(specB);
     expect(received.at(-1)).toBeNull();
 
+    // Carries per-instance preview buffer when present on snapshot.parts (#4839).
+    const previewSnap = makeSnapshot(rkB, 3);
+    const previewArr = new Uint8Array([0, 1, 2]);
+    await sendAndWaitPortMessage(channel.port2, () => {
+      sender.send(
+        {
+          ...previewSnap,
+          parts: { ...previewSnap.parts, preview: previewArr } as typeof previewSnap.parts,
+        },
+        false,
+      );
+    });
+    expect(Array.from(received.at(-1)?.preview ?? [])).toEqual([0, 1, 2]);
+
     sender.close();
     channel.port2.close();
   });
@@ -263,6 +277,20 @@ describe('building render-bridge (#1717)', () => {
           },
         },
       } as MessageEvent);
+    }
+    expect(received).toEqual([]);
+    // Corrupted short or non-TypedArray preview arrays must also be rejected.
+    for (const badPreview of [new Uint8Array(1), { length: 10 }]) {
+      for (const h of messageHandlers) {
+        h({
+          data: {
+            type: 'setBatch',
+            ringKey: rkA,
+            reducedMotion: false,
+            batch: { ...snap.parts, count: 2, ringKey: rkA, preview: badPreview },
+          },
+        } as MessageEvent);
+      }
     }
     expect(received).toEqual([]);
     expect(() => hooks.onRing?.(null as unknown as typeof specA)).not.toThrow();

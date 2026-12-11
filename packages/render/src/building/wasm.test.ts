@@ -213,6 +213,53 @@ describe('render/building WAT/WASM batch packer & mesh builder', () => {
       2,
     );
     expect(scratchW.instanceData[16 + 8]).toBeCloseTo(0.34, 4);
+
+    // Mixed preview/pulse modes (0=solid, 1=valid ghost, 2=blocked ghost, 3=placed pulse, 9=clamped->0):
+    // WASM and TS sort all solids before ghosts and agree bit-exact on counts, offsets & stateMeta.w.
+    const previewBatch: BuildingRenderBatch = {
+      count: 6,
+      ts0: new Int32Array([0, 0, 0, 0, 0, 0]),
+      s: new Float64Array([102, 104, 106, 108, 110, 112]),
+      u: new Float64Array([0, 1, -1, 2, -2, 0]),
+      h: new Float32Array([2, 2, 2, 2, 2, 2]),
+      yawRad: new Float32Array([0, 0.2, 0.4, 0.6, 0.8, 1.0]),
+      partKindId: new Uint8Array([1, 0, 2, 1, 3, 4]),
+      preview: new Uint8Array([1, 0, 2, 3, 9, 1]),
+    };
+    setBuildingWasmDisabled(false);
+    const prevW = packBuildingBatchInto(previewBatch, simCam, debugRing().circumferenceM, scratchW);
+    setBuildingWasmDisabled(true);
+    const prevT = packBuildingBatchInto(previewBatch, simCam, debugRing().circumferenceM, scratchT);
+    expect(prevW).toBe(6);
+    expect(prevT).toBe(6);
+    expect(Array.from(scratchW.partCounts)).toEqual([1, 1, 0, 1, 0]);
+    expect(Array.from(scratchW.ghostCounts)).toEqual([0, 1, 1, 0, 1]);
+    expect(Array.from(scratchW.partCounts)).toEqual(Array.from(scratchT.partCounts));
+    expect(Array.from(scratchW.ghostCounts)).toEqual(Array.from(scratchT.ghostCounts));
+    expect(Array.from(scratchW.ghostOffsets)).toEqual(Array.from(scratchT.ghostOffsets));
+    for (let i = 0; i < 6 * BUILDING_INSTANCE_FLOATS; i++) {
+      expect(
+        Math.abs((scratchW.instanceData[i] ?? 0) - (scratchT.instanceData[i] ?? 0)),
+      ).toBeLessThan(1e-5);
+    }
+    // First 3 slots are solids (0, 3, 0); last 3 slots are ghosts (1, 2, 1).
+    expect(scratchW.instanceData[0 * BUILDING_INSTANCE_FLOATS + 15]).toBe(0);
+    expect(scratchW.instanceData[1 * BUILDING_INSTANCE_FLOATS + 15]).toBe(3);
+    expect(scratchW.instanceData[2 * BUILDING_INSTANCE_FLOATS + 15]).toBe(0);
+    expect(scratchW.instanceData[3 * BUILDING_INSTANCE_FLOATS + 15]).toBe(1);
+    expect(scratchW.instanceData[4 * BUILDING_INSTANCE_FLOATS + 15]).toBe(2);
+    expect(scratchW.instanceData[5 * BUILDING_INSTANCE_FLOATS + 15]).toBe(1);
+
+    // Malformed short preview array safely delegates to TS fallback without throwing.
+    const shortPreviewBatch: BuildingRenderBatch = {
+      ...previewBatch,
+      preview: new Uint8Array([1, 2]),
+    };
+    setBuildingWasmDisabled(false);
+    expect(
+      packBuildingBatchInto(shortPreviewBatch, simCam, debugRing().circumferenceM, scratchW),
+    ).toBe(6);
+    expect(Array.from(scratchW.ghostCounts)).toEqual([1, 1, 0, 0, 0]);
   });
 
   it('packs 2,048 modular parts well under Rule-9 budget via measureBudget', async () => {

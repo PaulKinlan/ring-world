@@ -16,6 +16,10 @@ import {
   BUILDING_PART_COUNT,
   BUILDING_PART_ID,
   BUILDING_PART_KINDS,
+  BUILDING_PREVIEW_BLOCKED,
+  BUILDING_PREVIEW_NONE,
+  BUILDING_PREVIEW_PLACED,
+  BUILDING_PREVIEW_VALID,
   type BuildingRenderBatch,
   type BuildingRenderItem,
   MAX_VISIBLE_BUILDINGS,
@@ -28,6 +32,9 @@ export interface BuildingPackScratch {
   readonly partCounts: Int32Array;
   readonly partOffsets: Int32Array;
   readonly partCursors: Int32Array;
+  readonly ghostCounts: Int32Array;
+  readonly ghostOffsets: Int32Array;
+  readonly ghostCursors: Int32Array;
   readonly bucketIndices: Int32Array;
   readonly bucketDs: Float32Array;
   readonly bucketDu: Float32Array;
@@ -40,10 +47,24 @@ export function createBuildingPackScratch(maxVisible = MAX_VISIBLE_BUILDINGS): B
     partCounts: new Int32Array(BUILDING_PART_COUNT),
     partOffsets: new Int32Array(BUILDING_PART_COUNT),
     partCursors: new Int32Array(BUILDING_PART_COUNT),
+    ghostCounts: new Int32Array(BUILDING_PART_COUNT),
+    ghostOffsets: new Int32Array(BUILDING_PART_COUNT),
+    ghostCursors: new Int32Array(BUILDING_PART_COUNT),
     bucketIndices: new Int32Array(maxVisible),
     bucketDs: new Float32Array(maxVisible),
     bucketDu: new Float32Array(maxVisible),
   };
+}
+
+function normalizePreviewMode(raw: number | undefined): number {
+  if (raw === BUILDING_PREVIEW_VALID) return BUILDING_PREVIEW_VALID;
+  if (raw === BUILDING_PREVIEW_BLOCKED) return BUILDING_PREVIEW_BLOCKED;
+  if (raw === BUILDING_PREVIEW_PLACED) return BUILDING_PREVIEW_PLACED;
+  return BUILDING_PREVIEW_NONE;
+}
+
+function isGhostPreviewMode(mode: number): boolean {
+  return mode === BUILDING_PREVIEW_VALID || mode === BUILDING_PREVIEW_BLOCKED;
 }
 
 function clamp(x: number, lo: number, hi: number): number {
@@ -183,7 +204,15 @@ export function packBuildingBatchInto(
   const counts = scratch.partCounts;
   const offsets = scratch.partOffsets;
   const cursors = scratch.partCursors;
+  const ghostCounts = scratch.ghostCounts;
+  const ghostOffsets = scratch.ghostOffsets;
+  const ghostCursors = scratch.ghostCursors;
   counts.fill(0);
+  offsets.fill(0);
+  cursors.fill(0);
+  ghostCounts.fill(0);
+  ghostOffsets.fill(0);
+  ghostCursors.fill(0);
 
   if (batch.count <= 0 || !(drawDistanceM > 0) || !(circumferenceM > 0)) return 0;
   if (
@@ -230,12 +259,15 @@ export function packBuildingBatchInto(
   const bDu = scratch.bucketDu;
   const tmpPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
+  const previewArr = batch.preview;
   for (let i = 0; i < limit && visible < maxCap; i++) {
     tmpPos.ts0 = batch.ts0 ? (batch.ts0[i] ?? 0) : 0;
     tmpPos.s = batch.s[i] ?? 0;
     tmpPos.u = batch.u[i] ?? 0;
     tmpPos.h = batch.h[i] ?? 0;
-    if (filterOptionB && isBuildingPosInOneillWindow(ring, tmpPos)) continue;
+    const pMode = previewArr && i < previewArr.length ? normalizePreviewMode(previewArr[i]) : 0;
+    const isGhost = isGhostPreviewMode(pMode);
+    if (filterOptionB && !isGhost && isBuildingPosInOneillWindow(ring, tmpPos)) continue;
 
     const ds = safeBuildingDeltaS(camPos, tmpPos, circumferenceM);
     const du = tmpPos.u - camPos.u;
@@ -246,7 +278,11 @@ export function packBuildingBatchInto(
     if (dSq > maxDistSq) continue;
 
     const kId = Math.min(BUILDING_PART_COUNT - 1, Math.max(0, kindsArr[i] ?? 0));
-    counts[kId] = (counts[kId] ?? 0) + 1;
+    if (isGhost) {
+      ghostCounts[kId] = (ghostCounts[kId] ?? 0) + 1;
+    } else {
+      counts[kId] = (counts[kId] ?? 0) + 1;
+    }
     bIdx[visible] = i;
     bDs[visible] = ds;
     bDu[visible] = du;
@@ -261,6 +297,11 @@ export function packBuildingBatchInto(
     cursors[p] = running;
     running += counts[p] ?? 0;
   }
+  for (let p = 0; p < BUILDING_PART_COUNT; p++) {
+    ghostOffsets[p] = running;
+    ghostCursors[p] = running;
+    running += ghostCounts[p] ?? 0;
+  }
 
   const out = scratch.instanceData;
   const fallbackProvince = batch.provinceTint;
@@ -270,8 +311,15 @@ export function packBuildingBatchInto(
   for (let k = 0; k < visible; k++) {
     const srcIdx = bIdx[k] as number;
     const kId = Math.min(BUILDING_PART_COUNT - 1, Math.max(0, kindsArr[srcIdx] ?? 0));
-    const slot = cursors[kId] as number;
-    cursors[kId] = slot + 1;
+    const pMode =
+      previewArr && srcIdx < previewArr.length ? normalizePreviewMode(previewArr[srcIdx]) : 0;
+    const isGhost = isGhostPreviewMode(pMode);
+    const slot = isGhost ? (ghostCursors[kId] as number) : (cursors[kId] as number);
+    if (isGhost) {
+      ghostCursors[kId] = slot + 1;
+    } else {
+      cursors[kId] = slot + 1;
+    }
 
     const ds = bDs[k] as number;
     const du = bDu[k] as number;
@@ -320,11 +368,11 @@ export function packBuildingBatchInto(
     out[base + 10] = clampPbr(b);
     out[base + 11] = sheltered;
 
-    // vec4 stateMeta: kindId, weathering/patina [0..1], seedNorm [-1..1], reserved
+    // vec4 stateMeta: kindId, weathering/patina [0..1], seedNorm [-1..1], previewMode (0..3)
     out[base + 12] = kId;
     out[base + 13] = weather;
     out[base + 14] = seedNorm;
-    out[base + 15] = 1.0;
+    out[base + 15] = pMode;
   }
 
   return visible;
@@ -348,6 +396,7 @@ export function buildBuildingBatchFromItems(
   const tintR = new Float32Array(n);
   const tintG = new Float32Array(n);
   const tintB = new Float32Array(n);
+  let preview: Uint8Array | undefined;
 
   for (let i = 0; i < n; i++) {
     const it = items[i] as BuildingRenderItem;
@@ -366,6 +415,10 @@ export function buildBuildingBatchFromItems(
     tintR[i] = clampPbr(it.tintRgb?.[0] ?? def[0]);
     tintG[i] = clampPbr(it.tintRgb?.[1] ?? def[1]);
     tintB[i] = clampPbr(it.tintRgb?.[2] ?? def[2]);
+    if (it.preview !== undefined) {
+      if (!preview) preview = new Uint8Array(n);
+      preview[i] = normalizePreviewMode(it.preview);
+    }
   }
 
   return {
@@ -381,6 +434,7 @@ export function buildBuildingBatchFromItems(
     kindId,
     sheltered,
     weathering,
+    ...(preview ? { preview } : {}),
     tintR,
     tintG,
     tintB,

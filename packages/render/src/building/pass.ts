@@ -24,13 +24,26 @@ import {
   BUILDING_INSTANCE_FLOATS,
   BUILDING_PART_COUNT,
   BUILDING_PASS_ORDER,
+  BUILDING_PREVIEW_BLOCKED,
+  BUILDING_PREVIEW_NONE,
+  BUILDING_PREVIEW_PLACED,
+  BUILDING_PREVIEW_VALID,
   BUILDING_VERTEX_BYTES,
   type BuildingMeshRange,
   type BuildingPassStats,
+  type BuildingPreviewMode,
   type BuildingRenderBatch,
   type BuildingStateSnapshotLike,
   MAX_VISIBLE_BUILDINGS,
 } from './types.ts';
+
+export {
+  BUILDING_PREVIEW_BLOCKED,
+  BUILDING_PREVIEW_NONE,
+  BUILDING_PREVIEW_PLACED,
+  BUILDING_PREVIEW_VALID,
+  type BuildingPreviewMode,
+};
 
 /** Feature flag gating modular building structures (`?flags=building`). */
 export const flag = BUILDING_FLAG;
@@ -117,6 +130,16 @@ const VERTEX_BUFFERS: GPUVertexBufferLayout[] = [
 
 const COLOR_TARGETS: GPUColorTargetState[] = [{ format: SCENE_COLOR_FORMAT }];
 
+const GHOST_COLOR_TARGETS: GPUColorTargetState[] = [
+  {
+    format: SCENE_COLOR_FORMAT,
+    blend: {
+      color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    },
+  },
+];
+
 const PRIMITIVE_STATE: GPUPrimitiveState = {
   topology: 'triangle-list',
   frontFace: 'cw',
@@ -127,6 +150,13 @@ const DEPTH_STENCIL_STATE: GPUDepthStencilState = {
   format: SCENE_DEPTH_FORMAT,
   depthWriteEnabled: true,
   depthCompare: 'greater',
+};
+
+// `greater-equal` keeps ghosts visible when aimed directly at an already-placed identical part.
+const GHOST_DEPTH_STENCIL_STATE: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: false,
+  depthCompare: 'greater-equal',
 };
 
 export class BuildingPass implements RenderPass {
@@ -152,6 +182,9 @@ export class BuildingPass implements RenderPass {
     SPEC_SLOT_COUNT,
   ).fill(null);
   #specPending = new Uint8Array(SPEC_SLOT_COUNT);
+  #ghostPipeline: GPURenderPipeline | null = null;
+  #ghostLargeRing = false;
+  #ghostPending = false;
   readonly #pendingSpecPromises = new Set<Promise<void>>();
   #destroyWaiter: Promise<void> | null = null;
   #resolveDestroyWaiter: (() => void) | null = null;
@@ -403,6 +436,9 @@ export class BuildingPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#specPipes.fill(null);
       this.#specPending.fill(0);
+      this.#ghostPipeline = null;
+      this.#ghostLargeRing = false;
+      this.#ghostPending = false;
       this.#specPipes[DEFAULT_SPEC_KEY] = pipeline;
       this.#supportsAsyncPipeline = typeof device.createRenderPipelineAsync === 'function';
       this.#usingF16 = usingF16;
@@ -572,7 +608,15 @@ export class BuildingPass implements RenderPass {
     this.stats.lastUploadedBytes = uploadedBytes;
 
     this.#shadows.flush();
-    const activePipeline = this.#resolvePipeline(visible, this.#pipeline);
+    let solidVisible = 0;
+    let ghostVisible = 0;
+    for (let p = 0; p < BUILDING_PART_COUNT; p++) {
+      solidVisible += this.#scratch.partCounts[p] ?? 0;
+      ghostVisible += this.#scratch.ghostCounts[p] ?? 0;
+    }
+    const activePipeline =
+      solidVisible > 0 ? this.#resolvePipeline(solidVisible, this.#pipeline) : this.#pipeline;
+    const ghostPipeline = ghostVisible > 0 ? this.#ensureGhostPipeline() : null;
 
     let pass: GPURenderPassEncoder | null = null;
     let drawCalls = 0;
@@ -600,21 +644,36 @@ export class BuildingPass implements RenderPass {
         );
       }
 
-      pass.setPipeline(activePipeline);
       pass.setBindGroup(0, bg);
       pass.setBindGroup(1, this.#shadows.bindGroup);
       pass.setBindGroup(2, this.#ambient.bindGroup);
       pass.setVertexBuffer(0, this.#vertexBuffer);
       pass.setIndexBuffer(this.#indexBuffer, 'uint16');
 
-      for (let p = 0; p < BUILDING_PART_COUNT; p++) {
-        const count = this.#scratch.partCounts[p] ?? 0;
-        if (count <= 0) continue;
-        const offset = this.#scratch.partOffsets[p] ?? 0;
-        const range = this.#meshRanges[p];
-        if (!range) continue;
-        pass.drawIndexed(range.indexCount, count, range.firstIndex, range.baseVertex, offset);
-        drawCalls++;
+      if (solidVisible > 0) {
+        pass.setPipeline(activePipeline);
+        for (let p = 0; p < BUILDING_PART_COUNT; p++) {
+          const count = this.#scratch.partCounts[p] ?? 0;
+          if (count <= 0) continue;
+          const offset = this.#scratch.partOffsets[p] ?? 0;
+          const range = this.#meshRanges[p];
+          if (!range) continue;
+          pass.drawIndexed(range.indexCount, count, range.firstIndex, range.baseVertex, offset);
+          drawCalls++;
+        }
+      }
+
+      if (ghostVisible > 0) {
+        pass.setPipeline(ghostPipeline ?? this.#pipeline);
+        for (let p = 0; p < BUILDING_PART_COUNT; p++) {
+          const count = this.#scratch.ghostCounts[p] ?? 0;
+          if (count <= 0) continue;
+          const offset = this.#scratch.ghostOffsets[p] ?? 0;
+          const range = this.#meshRanges[p];
+          if (!range) continue;
+          pass.drawIndexed(range.indexCount, count, range.firstIndex, range.baseVertex, offset);
+          drawCalls++;
+        }
       }
     } finally {
       if (!shared) {
@@ -762,9 +821,83 @@ export class BuildingPass implements RenderPass {
     this.#pendingSpecPromises.add(specPromise);
   }
 
+  #ensureGhostPipeline(): GPURenderPipeline | null {
+    const device = this.#device;
+    const mod = this.#shaderModule;
+    const pipeLayout = this.#pipeLayout;
+    const ring = this.#ring;
+    if (!device || !mod || !pipeLayout || !ring || this.#destroyed) return null;
+    const largeRing = ring.radiusM >= 1e6 && this.#drawDistanceM <= 1000;
+    if (this.#ghostPipeline && this.#ghostLargeRing === largeRing) {
+      return this.#ghostPipeline;
+    }
+
+    const desc: GPURenderPipelineDescriptor = {
+      label: largeRing ? 'building-ghost-lr' : 'building-ghost',
+      layout: pipeLayout,
+      vertex: {
+        module: mod,
+        entryPoint: 'vsBuilding',
+        constants: {
+          BLDG_HAS_BEACON: 0,
+          BLDG_HAS_PITCH: 1,
+          BLDG_UNIFORM_SCALE: 0,
+          BLDG_LARGE_RING: largeRing ? 1 : 0,
+        },
+        buffers: VERTEX_BUFFERS,
+      },
+      fragment: {
+        module: mod,
+        entryPoint: 'fsBuilding',
+        constants: {
+          BLDG_HAS_AMBIENT: 0,
+          BLDG_HAS_WEATHERING: 0,
+          BLDG_HAS_BEACON: 0,
+        },
+        targets: GHOST_COLOR_TARGETS,
+      },
+      primitive: PRIMITIVE_STATE,
+      depthStencil: GHOST_DEPTH_STENCIL_STATE,
+    };
+
+    if (typeof device.createRenderPipeline === 'function') {
+      try {
+        const pipe = device.createRenderPipeline(desc);
+        this.#ghostPipeline = pipe;
+        this.#ghostLargeRing = largeRing;
+        return pipe;
+      } catch {
+        return null;
+      }
+    }
+
+    if (!this.#ghostPending && typeof device.createRenderPipelineAsync === 'function') {
+      this.#ghostPending = true;
+      const token = this.#initToken;
+      const p: Promise<void> = device.createRenderPipelineAsync(desc).then(
+        (pipe) => {
+          this.#pendingSpecPromises.delete(p);
+          this.#ghostPending = false;
+          if (this.#destroyed || this.#initToken !== token) return;
+          this.#ghostPipeline = pipe;
+          this.#ghostLargeRing = largeRing;
+        },
+        () => {
+          this.#pendingSpecPromises.delete(p);
+          this.#ghostPending = false;
+        },
+      );
+      this.#pendingSpecPromises.add(p);
+    }
+    return this.#ghostPipeline;
+  }
+
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#ghostPipeline = null;
+    this.#ghostLargeRing = false;
+    this.#ghostPending = false;
     this.#pendingSpecPromises.clear();
     this.#resolveDestroyWaiter?.();
     this.#resolveDestroyWaiter = null;

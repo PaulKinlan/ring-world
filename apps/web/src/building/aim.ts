@@ -5,7 +5,13 @@ import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { digRaycastView } from '@arcward/sim';
 import type { RingContext } from '@arcward/worldgen';
 import { isBuildingPosOnOptionBWindow } from './enclosure.ts';
-import type { BuildingPartKind, BuildingPartRecord } from './types.ts';
+import {
+  BUILDING_PREVIEW_BLOCKED,
+  BUILDING_PREVIEW_NONE,
+  BUILDING_PREVIEW_VALID,
+  type BuildingPartKind,
+  type BuildingPartRecord,
+} from './types.ts';
 
 /** How far away a part can be placed, metres. Close enough to see what you are doing. */
 export const BUILD_REACH_M = 12;
@@ -156,9 +162,23 @@ export function buildAimLabel(aim: BuildAim, kind: BuildingPartKind): string {
   }
 }
 
-/** True when a preview part should be drawn at `aim.pos`. */
+/** True when a preview ghost (valid green or blocked red) should be drawn at `aim.pos`. */
 export function showsBuildPreview(aim: BuildAim): aim is BuildAim & { pos: RingPos } {
-  return aim.state === 'ok' && aim.pos !== null;
+  return (
+    aim.pos !== null &&
+    (aim.state === 'ok' ||
+      aim.state === 'occupied' ||
+      aim.state === 'window' ||
+      aim.state === 'limit')
+  );
+}
+
+/** Preview flag (`1`=valid green ghost, `2`=blocked red ghost, `0`=none) for `aim`. */
+export function buildPreviewMode(
+  aim: BuildAim,
+): typeof BUILDING_PREVIEW_NONE | typeof BUILDING_PREVIEW_VALID | typeof BUILDING_PREVIEW_BLOCKED {
+  if (!showsBuildPreview(aim)) return BUILDING_PREVIEW_NONE;
+  return aim.state === 'ok' ? BUILDING_PREVIEW_VALID : BUILDING_PREVIEW_BLOCKED;
 }
 
 /**

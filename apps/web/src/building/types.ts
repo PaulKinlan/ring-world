@@ -35,6 +35,18 @@ export {
 
 export const BUILDING_RENDER_EVENT = 'arcward:building-render';
 export const BUILDING_AUDIO_CUE_EVENT = 'arcward:building-audio-cue';
+
+/** Per-instance preview/pulse mode matching `@arcward/render` `building` (`stateMeta.w`). */
+export const BUILDING_PREVIEW_NONE = 0;
+export const BUILDING_PREVIEW_VALID = 1;
+export const BUILDING_PREVIEW_BLOCKED = 2;
+export const BUILDING_PREVIEW_PLACED = 3;
+
+export type BuildingPreviewMode =
+  | typeof BUILDING_PREVIEW_NONE
+  | typeof BUILDING_PREVIEW_VALID
+  | typeof BUILDING_PREVIEW_BLOCKED
+  | typeof BUILDING_PREVIEW_PLACED;
 export {
   BUILDING_BIOME_HINTS,
   BUILDING_HINT_GENERATORS,

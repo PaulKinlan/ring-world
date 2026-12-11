@@ -17,7 +17,13 @@ import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-ada
 import { buildBuildingBatchFromItems, generateProceduralSettlementBatch } from './batch.ts';
 import * as localPassModule from './pass.ts';
 import createBuildingPass, { BUILDING_SHADER_F16_WGSL, type BuildingPass, flag } from './pass.ts';
-import { BUILDING_FLAG } from './types.ts';
+import {
+  BUILDING_FLAG,
+  BUILDING_PREVIEW_BLOCKED,
+  BUILDING_PREVIEW_NONE,
+  BUILDING_PREVIEW_PLACED,
+  BUILDING_PREVIEW_VALID,
+} from './types.ts';
 
 async function waitForPassInit(cond: () => boolean, ms = 5000): Promise<void> {
   const end = Date.now() + ms;
@@ -773,5 +779,190 @@ describe('BuildingPass (WebGPU, #1366, ?flags=building)', () => {
       frameUniforms.destroy();
       device.destroy();
     }
+  });
+
+  it('renders translucent green/red ghosts, draws blocked ghost over occupied wall via greater-equal, occludes behind closer walls, and pulses newly placed parts (#4839)', async (t) => {
+    if (!navigator.gpu) return t.skip();
+
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 100, u: 0, h: 3.0, yaw: 0, pitch: -0.06, fovRad: 1.1, timeS: 0 }, true);
+
+    const pass = createBuildingPass() as BuildingPass;
+    pass.setReducedMotion(true);
+    const r = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'backdrop', module: { default: () => backdropWithDepthPass() } },
+        { id: 'building', module: { default: () => pass, flag } },
+      ],
+      quality: 'low',
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('building'));
+
+    const emptyShot = await captureFrame(r);
+
+    // 1. Solid placed stone wall
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('ghost-solid', [
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 108,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 1.4,
+          preview: BUILDING_PREVIEW_NONE,
+        },
+      ]),
+    );
+    const solidShot = await captureFrame(r);
+
+    // 2. Valid green translucent ghost at the same spot over blue backdrop
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('ghost-valid', [
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 108,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 1.4,
+          preview: BUILDING_PREVIEW_VALID,
+        },
+      ]),
+    );
+    const greenShot = await captureFrame(r);
+    expect(diffPixels(emptyShot.rgba, greenShot.rgba)).toBeGreaterThan(100);
+    expect(diffPixels(solidShot.rgba, greenShot.rgba)).toBeGreaterThan(100);
+
+    let gSumR = 0;
+    let gSumG = 0;
+    let gSumB = 0;
+    let gCount = 0;
+    for (let i = 0; i < greenShot.rgba.length; i += 4) {
+      const dr = Math.abs((greenShot.rgba[i] ?? 0) - (emptyShot.rgba[i] ?? 0));
+      const dg = Math.abs((greenShot.rgba[i + 1] ?? 0) - (emptyShot.rgba[i + 1] ?? 0));
+      const db = Math.abs((greenShot.rgba[i + 2] ?? 0) - (emptyShot.rgba[i + 2] ?? 0));
+      if (dr + dg + db > 8) {
+        gSumR += greenShot.rgba[i] ?? 0;
+        gSumG += greenShot.rgba[i + 1] ?? 0;
+        gSumB += greenShot.rgba[i + 2] ?? 0;
+        gCount++;
+      }
+    }
+    expect(gCount).toBeGreaterThan(100);
+    expect(gSumG).toBeGreaterThan(gSumR);
+    // Blue backdrop visibly shows through the translucent blend.
+    expect(gSumB / gCount).toBeGreaterThan(20);
+
+    // 3. Blocked red ghost directly overlapping identical occupied solid stone wall
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('ghost-blocked-occupied', [
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 108,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 1.4,
+          preview: BUILDING_PREVIEW_NONE,
+        },
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 108,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 1.4,
+          preview: BUILDING_PREVIEW_BLOCKED,
+        },
+      ]),
+    );
+    const blockedShot = await captureFrame(r);
+    expect(diffPixels(solidShot.rgba, blockedShot.rgba)).toBeGreaterThan(100);
+    let bSumR = 0;
+    let bSumG = 0;
+    for (let i = 0; i < blockedShot.rgba.length; i += 4) {
+      const d =
+        Math.abs((blockedShot.rgba[i] ?? 0) - (solidShot.rgba[i] ?? 0)) +
+        Math.abs((blockedShot.rgba[i + 1] ?? 0) - (solidShot.rgba[i + 1] ?? 0)) +
+        Math.abs((blockedShot.rgba[i + 2] ?? 0) - (solidShot.rgba[i + 2] ?? 0));
+      if (d > 6) {
+        bSumR += blockedShot.rgba[i] ?? 0;
+        bSumG += blockedShot.rgba[i + 1] ?? 0;
+      }
+    }
+    expect(bSumR).toBeGreaterThan(bSumG);
+
+    // 4. Ghost behind a larger closer opaque stone wall is cleanly occluded by depth
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('ghost-occluded-only-front', [
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 106,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 1.8,
+          preview: BUILDING_PREVIEW_NONE,
+        },
+      ]),
+    );
+    const frontOnly = await captureFrame(r);
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('ghost-occluded-with-back', [
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 106,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 1.8,
+          preview: BUILDING_PREVIEW_NONE,
+        },
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 112,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 0.7,
+          preview: BUILDING_PREVIEW_VALID,
+        },
+      ]),
+    );
+    const frontPlusHiddenGhost = await captureFrame(r);
+    expect(diffPixels(frontOnly.rgba, frontPlusHiddenGhost.rgba)).toBe(0);
+
+    // 5. Newly placed confirmation pulse alters placed part shading cleanly
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('placed-pulse', [
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 108,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 1.4,
+          preview: BUILDING_PREVIEW_PLACED,
+        },
+      ]),
+    );
+    const pulsedShot = await captureFrame(r);
+    expect(diffPixels(solidShot.rgba, pulsedShot.rgba)).toBeGreaterThan(80);
   });
 });

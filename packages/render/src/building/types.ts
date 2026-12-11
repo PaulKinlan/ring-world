@@ -14,6 +14,21 @@ export const BUILDING_PASS_ORDER = PASS_ORDER.terrain + 12; // 212
 /** Maximum GPU-instanced structural parts uploaded and drawn per frame. */
 export const MAX_VISIBLE_BUILDINGS = 2048;
 
+/** Normal solid placed building part (`stateMeta.w = 0`). */
+export const BUILDING_PREVIEW_NONE = 0;
+/** Valid placement preview rendered as a translucent green ghost (`stateMeta.w = 1`). */
+export const BUILDING_PREVIEW_VALID = 1;
+/** Blocked placement preview rendered as a translucent red ghost (`stateMeta.w = 2`). */
+export const BUILDING_PREVIEW_BLOCKED = 2;
+/** Newly placed confirmation pulse rendered solid with brief glow (`stateMeta.w = 3`). */
+export const BUILDING_PREVIEW_PLACED = 3;
+
+export type BuildingPreviewMode =
+  | typeof BUILDING_PREVIEW_NONE
+  | typeof BUILDING_PREVIEW_VALID
+  | typeof BUILDING_PREVIEW_BLOCKED
+  | typeof BUILDING_PREVIEW_PLACED;
+
 /** Outer draw distance (metres) beyond which distant shelters smoothly taper and cull. */
 export const BUILDING_DRAW_DISTANCE_M = 480;
 
@@ -85,6 +100,8 @@ export interface BuildingPartInstanceBufferLike {
   readonly weathering?: Float32Array;
   readonly patina?: Float32Array;
   readonly seed?: Uint32Array;
+  /** Per-instance preview/pulse mode (`0`=solid, `1`=valid green ghost, `2`=blocked red ghost, `3`=placed pulse). */
+  readonly preview?: Uint8Array | Uint16Array | Float32Array;
   readonly tintR?: Float32Array;
   readonly tintG?: Float32Array;
   readonly tintB?: Float32Array;
@@ -114,6 +131,8 @@ export interface BuildingRenderItem {
   readonly sheltered?: boolean;
   readonly weathering?: number;
   readonly tintRgb?: Rgb;
+  /** Optional preview/pulse mode (`0`=solid, `1`=valid green ghost, `2`=blocked red ghost, `3`=placed pulse). */
+  readonly preview?: number;
 }
 
 export interface BuildingPassStats {

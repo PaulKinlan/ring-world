@@ -31,7 +31,7 @@ struct BuildingInstance {
   scalePitch: vec4<f32>,
   // rgb: province-tinted linear PBR [0.02, 0.65], w: sheltered/enclosed (0/1)
   tintSheltered: vec4<f32>,
-  // x: kindId, y: weathering/patina [0..1], z: seedNorm [-1..1], w: reserved
+  // x: kindId, y: weathering/patina [0..1], z: seedNorm [-1..1], w: previewMode (0=solid, 1=valid, 2=blocked, 3=placed)
   stateMeta: vec4<f32>,
 };
 
@@ -55,6 +55,8 @@ struct VOut {
   @location(3) matMeta: b_v4,
   // xyz: object-space scaled architectural coordinate (m), w: per-instance seedNorm [-1..1]
   @location(4) localMeta: vec4<f32>,
+  // x: previewMode (0..3), y: vertex accent mask [0..1]
+  @location(5) previewMeta: b_v2,
 };
 
 @vertex
@@ -76,6 +78,7 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   dead.albedo = b_v3(0.0);
   dead.matMeta = b_v4(0.0);
   dead.localMeta = vec4<f32>(0.0);
+  dead.previewMeta = b_v2(b_f(0.0), b_f(0.0));
   if (!(approxDistSq >= 0.0) || !(approxDistSq < drawDist * drawDist)) {
     return dead;
   }
@@ -177,6 +180,8 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let accentTint = clamp(inst.tintSheltered.rgb * 0.55 + vec3<f32>(0.08, 0.075, 0.07), vec3<f32>(0.02), vec3<f32>(0.65));
 
   let safeWeather = select(0.0, clamp(inst.stateMeta.y, 0.0, 1.0), inst.stateMeta.y > 0.0);
+  let rawPreview = inst.stateMeta.w;
+  let safePreview = select(0.0, clamp(rawPreview, 0.0, 3.0), (rawPreview >= 0.0) && (rawPreview <= 3.0));
   var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.worldNormal = b_v3(worldNormal);
@@ -189,6 +194,7 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     b_f(clamp(inst.tintSheltered.w, 0.0, 1.0)),
   );
   out.localMeta = vec4<f32>(sPos, inst.stateMeta.z);
+  out.previewMeta = b_v2(b_f(safePreview), b_f(clamp(in.posAccent.w, 0.0, 1.0)));
   return out;
 }
 
@@ -199,6 +205,31 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   let N = vec3<f32>(Nh);
   let camRel = in.camRelPos;
   let distSq = dot(camRel, camRel);
+  let pMode = in.previewMeta.x;
+  let motionScale = select(0.0, clamp(bParams.config.z, 0.0, 1.0), (bParams.config.z >= 0.0) && (bParams.config.z <= 1.0));
+
+  // Translucent valid (green) / blocked (red) placement ghosts (#4839): no shadows or patina.
+  if (pMode > b_f(0.5) && pMode < b_f(2.5)) {
+    let invDist = inverseSqrt(max(distSq, 1e-8));
+    let V = -camRel * invDist;
+    let ndotv = clamp(dot(Nh, b_v3(V)), b_f(0.0), b_f(1.0));
+    let omv = b_f(1.0) - ndotv;
+    let rim = omv * omv;
+    let upFactor = b_f(0.5) + b_f(0.5) * Nh.z;
+    let accentMix = clamp(in.previewMeta.y, b_f(0.0), b_f(1.0));
+    let shade = b_f(0.55) + b_f(0.35) * upFactor + b_f(0.45) * rim + b_f(0.15) * accentMix;
+    let isBlocked = pMode >= b_f(1.5);
+    let ghostTint = select(
+      b_v3(b_f(0.10), b_f(0.72), b_f(0.28)),
+      b_v3(b_f(0.84), b_f(0.12), b_f(0.10)),
+      isBlocked,
+    );
+    let breathe = b_f(1.0 + 0.14 * sin(frame.time.x * 3.8) * motionScale);
+    let ghostRgb = vec3<f32>(clampBuildingHdr(ghostTint * (shade * breathe)));
+    let ghostAlpha = select(b_f(0.42), b_f(0.48), isBlocked) + b_f(0.20) * rim;
+    return vec4<f32>(ghostRgb, clamp(f32(ghostAlpha), 0.35, 0.72));
+  }
+
   let sunVis = select(
     0.0,
     clamp(frame.sunDir.w, 0.0, 1.0),
@@ -330,8 +361,18 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   let shelterWarmth =
     albedo * b_v3(b_f(0.11), b_f(0.072), b_f(0.034)) * (in.matMeta.w * (b_f(1.0) - b_f(0.5) * upFactor));
 
+  // Short placement pulse on newly placed part (stateMeta.w = 3; calm static glow when reducedMotion).
+  var placedPulse = b_v3(b_f(0.0));
+  if (pMode >= b_f(2.5)) {
+    let pulseEnv = b_f((0.55 + 0.45 * sin(frame.time.x * 12.0)) * motionScale + 0.65 * (1.0 - motionScale));
+    let invDist = inverseSqrt(max(distSq, 1e-8));
+    let V = -camRel * invDist;
+    let omv = b_f(1.0) - clamp(dot(Nh, b_v3(V)), b_f(0.0), b_f(1.0));
+    placedPulse = b_v3(b_f(0.14), b_f(0.55), b_f(0.24)) * (pulseEnv * (b_f(0.45) + b_f(0.55) * omv));
+  }
+
   let rawColor = vec3<f32>(
-    albedo * hemi * b_f(ao) + direct + sunCol * specAmt + sunRim + hearth + shelterWarmth,
+    albedo * hemi * b_f(ao) + direct + sunCol * specAmt + sunRim + hearth + shelterWarmth + placedPulse,
   );
   let finiteColor = select(
     vec3<f32>(0.0),

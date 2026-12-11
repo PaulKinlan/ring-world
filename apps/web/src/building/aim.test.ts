@@ -3,21 +3,25 @@
 import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, ringContext } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import {
   BUILD_REACH_M,
   buildAimLabel,
+  buildPreviewMode,
   isBuildCellOccupied,
   resolveBuildAim,
   showsBuildPreview,
 } from './aim.ts';
-import { attachBuildingBridge, snapBuildingPos } from './boot.ts';
+import { attachBuildingBridge, BUILD_PLACED_PULSE_MS, snapBuildingPos } from './boot.ts';
 import {
   BUILDING_GRID_M,
   BUILDING_MAX_PARTS,
+  BUILDING_PREVIEW_BLOCKED,
+  BUILDING_PREVIEW_NONE,
+  BUILDING_PREVIEW_PLACED,
+  BUILDING_PREVIEW_VALID,
   type BuildingPartRecord,
-  type BuildingStateSnapshot,
 } from './types.ts';
 
 const { spec } = ringSpecFromName('build-aim-test', { ringClass: 'small' });
@@ -118,7 +122,7 @@ describe('resolveBuildAim', () => {
     ).toBe('unknown');
   });
 
-  it('labels every state in words', () => {
+  it('labels every state in words and maps preview states to green/red ghosts (#4839)', () => {
     expect(
       buildAimLabel({ state: 'ok', pos: eye, distM: 3, ahead: false }, 'stone-wall'),
     ).toContain('B to place stone wall here');
@@ -128,6 +132,23 @@ describe('resolveBuildAim', () => {
     expect(
       buildAimLabel({ state: 'limit', pos: eye, distM: 3, ahead: false }, 'stone-wall'),
     ).toContain('limit');
+
+    expect(showsBuildPreview({ state: 'ok', pos: eye, distM: 3, ahead: false })).toBe(true);
+    expect(buildPreviewMode({ state: 'ok', pos: eye, distM: 3, ahead: false })).toBe(
+      BUILDING_PREVIEW_VALID,
+    );
+    for (const blocked of ['occupied', 'window', 'limit'] as const) {
+      expect(showsBuildPreview({ state: blocked, pos: eye, distM: 3, ahead: false })).toBe(true);
+      expect(buildPreviewMode({ state: blocked, pos: eye, distM: 3, ahead: false })).toBe(
+        BUILDING_PREVIEW_BLOCKED,
+      );
+    }
+    expect(showsBuildPreview({ state: 'no-ground', pos: null, distM: null, ahead: false })).toBe(
+      false,
+    );
+    expect(buildPreviewMode({ state: 'unknown', pos: null, distM: null, ahead: false })).toBe(
+      BUILDING_PREVIEW_NONE,
+    );
   });
 });
 
@@ -135,7 +156,10 @@ describe('attachBuildingBridge aim placement', () => {
   function harness(testSpec: RingSpec) {
     const eye = standingAt(500, 100);
     let look: [number, number] = [0, -0.5];
-    const sent: (BuildingStateSnapshot | null)[] = [];
+    const sent: Array<{
+      type: string;
+      batch?: { count: number; s: Float64Array; preview?: Uint8Array };
+    }> = [];
     const app = {
       spec: testSpec,
       flags: ['building'],
@@ -144,8 +168,11 @@ describe('attachBuildingBridge aim placement', () => {
       onRingChange: () => () => {},
     } as unknown as App;
     const port = {
-      postMessage(msg: { type: string; batch?: { count: number; s: Float64Array } }) {
-        sent.push(msg as unknown as BuildingStateSnapshot);
+      postMessage(msg: {
+        type: string;
+        batch?: { count: number; s: Float64Array; preview?: Uint8Array };
+      }) {
+        sent.push(msg);
       },
       close() {},
     };
@@ -159,10 +186,14 @@ describe('attachBuildingBridge aim placement', () => {
       ctrl,
       eye,
       lastBatchCount: () => {
-        const last = sent.at(-1) as unknown as
-          | { type: string; batch?: { count: number } }
-          | undefined;
+        const last = sent.at(-1);
         return last?.type === 'setBatch' ? (last.batch?.count ?? 0) : 0;
+      },
+      lastPreviewModes: () => {
+        const last = sent.at(-1);
+        if (last?.type !== 'setBatch' || !last.batch) return [];
+        const n = last.batch.count;
+        return Array.from((last.batch.preview ?? new Uint8Array(n)).slice(0, n));
       },
       setLook(next: [number, number]) {
         look = next;
@@ -170,39 +201,63 @@ describe('attachBuildingBridge aim placement', () => {
     };
   }
 
-  it('places at the aim target, shows a preview first, and refuses to stack', () => {
-    const h = harness(spec);
-    // Closed: nothing is drawn.
-    expect(h.lastBatchCount()).toBe(0);
-    h.ctrl.setPanelOpen(true);
-    const target = h.ctrl.getAim();
-    expect(target.state).toBe('ok');
-    // Open with a free target: the renderer gets one preview part, the state holds none.
-    expect(h.lastBatchCount()).toBe(1);
-    expect(h.ctrl.getState().count).toBe(0);
+  it('places at the aim target, shows valid green & blocked red ghosts, pulses placed parts, and refuses to stack (#4832, #4839)', () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness(spec);
+      // Closed: nothing is drawn.
+      expect(h.lastBatchCount()).toBe(0);
+      h.ctrl.setPanelOpen(true);
+      const target = h.ctrl.getAim();
+      expect(target.state).toBe('ok');
+      // Open with a free target: valid green ghost preview sent, zero stored parts.
+      expect(h.lastBatchCount()).toBe(1);
+      expect(h.lastPreviewModes()).toEqual([BUILDING_PREVIEW_VALID]);
+      expect(h.ctrl.getState().count).toBe(0);
 
-    expect(h.ctrl.placeAtAim()).toBe(true);
-    const state = h.ctrl.getState();
-    expect(state.count).toBe(1);
-    expect(state.parts.s[0]).toBeCloseTo((target.pos as RingPos).s, 6);
-    expect(ahead(target.pos as RingPos, h.eye)).toBeGreaterThan(1);
+      expect(h.ctrl.placeAtAim()).toBe(true);
+      const state = h.ctrl.getState();
+      expect(state.count).toBe(1);
+      expect(state.parts.s[0]).toBeCloseTo((target.pos as RingPos).s, 6);
+      expect(ahead(target.pos as RingPos, h.eye)).toBeGreaterThan(1);
 
-    // Same aim again: blocked, nothing added, and no preview on top of the placed part.
-    expect(h.ctrl.getAim().state).toBe('occupied');
-    expect(h.ctrl.placeAtAim()).toBe(false);
-    expect(h.ctrl.getState().count).toBe(1);
-    expect(h.lastBatchCount()).toBe(1);
+      // Same aim again: blocked, nothing added, placed part pulses (3) and blocked preview shows red ghost (2).
+      expect(h.ctrl.getAim().state).toBe('occupied');
+      expect(h.lastBatchCount()).toBe(2);
+      expect(h.lastPreviewModes()).toEqual([BUILDING_PREVIEW_PLACED, BUILDING_PREVIEW_BLOCKED]);
+      expect(h.ctrl.placeAtAim()).toBe(false);
+      expect(h.ctrl.getState().count).toBe(1);
+      expect(h.lastBatchCount()).toBe(2);
 
-    // Look somewhere else: free again, placed part plus preview.
-    h.setLook([Math.PI / 2, -0.5]);
-    expect(h.ctrl.placeAtAim()).toBe(true);
-    expect(h.ctrl.getState().count).toBe(2);
+      // Short confirmation pulse clears cleanly back to normal solid (0) while blocked red ghost stays (2).
+      vi.advanceTimersByTime(BUILD_PLACED_PULSE_MS + 10);
+      expect(h.lastPreviewModes()).toEqual([BUILDING_PREVIEW_NONE, BUILDING_PREVIEW_BLOCKED]);
 
-    // Closing the panel removes the preview.
-    h.setLook([Math.PI, -0.5]);
-    h.ctrl.setPanelOpen(true);
-    h.ctrl.setPanelOpen(false);
-    expect(h.lastBatchCount()).toBe(2);
-    h.ctrl.stop();
+      // Look somewhere else: free again, placed solid part (0) plus valid green ghost (1).
+      h.setLook([Math.PI / 2, -0.5]);
+      h.ctrl.setPanelOpen(true);
+      expect(h.lastPreviewModes()).toEqual([BUILDING_PREVIEW_NONE, BUILDING_PREVIEW_VALID]);
+      expect(h.ctrl.placeAtAim()).toBe(true);
+      expect(h.ctrl.getState().count).toBe(2);
+      expect(h.lastPreviewModes()).toEqual([
+        BUILDING_PREVIEW_NONE,
+        BUILDING_PREVIEW_PLACED,
+        BUILDING_PREVIEW_BLOCKED,
+      ]);
+
+      // Closing the panel removes the ghost preview immediately.
+      h.setLook([Math.PI, -0.5]);
+      h.ctrl.setPanelOpen(true);
+      expect(h.lastBatchCount()).toBe(3);
+      h.ctrl.setPanelOpen(false);
+      expect(h.lastBatchCount()).toBe(2);
+      expect(h.lastPreviewModes()).toEqual([BUILDING_PREVIEW_NONE, BUILDING_PREVIEW_PLACED]);
+
+      vi.advanceTimersByTime(BUILD_PLACED_PULSE_MS + 10);
+      expect(h.lastPreviewModes()).toEqual([BUILDING_PREVIEW_NONE, BUILDING_PREVIEW_NONE]);
+      h.ctrl.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
