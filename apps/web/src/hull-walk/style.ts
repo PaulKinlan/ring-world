@@ -49,6 +49,8 @@ const CSS = `
 @media (forced-colors: active) {
   .aw-hw { border: 1px solid CanvasText; }
   .aw-hw-fill { background: Highlight; }
+  .aw-hw-btn { border-color: ButtonText; }
+  .aw-hw-btn:focus-visible { outline: 2px solid Highlight; }
 }
 `;
 
