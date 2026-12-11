@@ -149,14 +149,14 @@ export function quatAttitude(
 /** Angle in radians between two rotations (0..pi). */
 export function quatAngle(a: Readonly<Quat>, b: Readonly<Quat>): number {
   const d = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
-  return 2 * Math.acos(d > 1 ? 1 : d);
+  return 2 * Math.acos(Math.min(d, 1));
 }
 
 /** Moves `a` the fraction `t` of the way to `b` (shortest way round), normalised, in place. */
 export function quatApproach(a: Quat, b: Readonly<Quat>, t: number): Quat {
   const dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
   const s = dot < 0 ? -1 : 1;
-  const k = t <= 0 ? 0 : t >= 1 ? 1 : t;
+  const k = Math.max(0, Math.min(t, 1));
   const x = a[0] + (s * b[0] - a[0]) * k;
   const y = a[1] + (s * b[1] - a[1]) * k;
   const z = a[2] + (s * b[2] - a[2]) * k;
