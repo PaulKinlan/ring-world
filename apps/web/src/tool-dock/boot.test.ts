@@ -62,12 +62,18 @@ describe('tool-dock web bridge helpers', () => {
 describe('attachToolDock lifecycle & routing', () => {
   const origDoc = globalThis.document;
   const origWin = globalThis.window;
+  const origKeyboardEvent = globalThis.KeyboardEvent;
 
   afterEach(() => {
     if (origDoc === undefined) delete (globalThis as { document?: unknown }).document;
     else globalThis.document = origDoc;
     if (origWin === undefined) delete (globalThis as { window?: unknown }).window;
     else globalThis.window = origWin;
+    if (origKeyboardEvent === undefined) {
+      delete (globalThis as { KeyboardEvent?: unknown }).KeyboardEvent;
+    } else {
+      globalThis.KeyboardEvent = origKeyboardEvent;
+    }
   });
 
   it('publishes catalog on start and READY replay, clicks active DOM triggers, navigates inactive flags, and cleans up', async () => {
@@ -249,6 +255,98 @@ describe('attachToolDock lifecycle & routing', () => {
       ),
     ).not.toThrow();
     expect(navigate).toHaveBeenCalledWith('/r/solace?flags=cairns');
+
+    detach();
+  });
+
+  it('includes transit, lore-decoder, gear, system-space, and a11y-settings in the catalog with hotkey-first routing and selector fallback (#5006)', async () => {
+    const byId = new Map(DEFAULT_TOOL_DOCK_CATALOG.map((e) => [e.id, e]));
+    for (const [id, shortcut] of [
+      ['transit', 'Z'],
+      ['lore-decoder', 'Shift+L'],
+      ['gear', 'Shift+G'],
+      ['system-space', 'Shift+U'],
+      ['a11y-settings', undefined],
+    ] as const) {
+      const entry = byId.get(id);
+      expect(entry, id).toBeDefined();
+      if (shortcut) expect(entry?.shortcut).toBe(shortcut);
+    }
+
+    const items = buildToolDockItems([
+      'transit',
+      'lore-decoder',
+      'gear',
+      'system-space',
+      'a11y-settings',
+    ]);
+    for (const id of ['transit', 'lore-decoder', 'gear', 'system-space', 'a11y-settings']) {
+      expect(items.find((i) => i.id === id)).toMatchObject({ active: true, badge: 'Open' });
+    }
+
+    class StubKeyboardEvent extends Event {
+      readonly code: string;
+      readonly key: string;
+      readonly shiftKey: boolean;
+      constructor(type: string, init: KeyboardEventInit = {}) {
+        super(type, init);
+        this.code = init.code ?? '';
+        this.key = init.key ?? '';
+        this.shiftKey = Boolean(init.shiftKey);
+      }
+    }
+    globalThis.KeyboardEvent = StubKeyboardEvent as unknown as typeof KeyboardEvent;
+
+    const docTarget = new EventTarget();
+    const bodyTarget = new EventTarget();
+    const dispatchedKeys: Array<{ code: string; key: string; shiftKey: boolean }> = [];
+    const fallbackClicks: string[] = [];
+    let transitDialogOpen = false;
+    bodyTarget.addEventListener('keydown', (ev) => {
+      const ke = ev as KeyboardEvent;
+      dispatchedKeys.push({ code: ke.code, key: ke.key, shiftKey: ke.shiftKey });
+      if (ke.code === 'KeyZ' && !ke.shiftKey) transitDialogOpen = true;
+    });
+    const fakeDoc = Object.assign(docTarget, {
+      body: bodyTarget,
+      querySelector: (sel: string) => {
+        if (sel === 'dialog.aw-transit-dialog[open]') return transitDialogOpen ? {} : null;
+        if (sel === '[data-panel="script-decoder"] button.aw-decoder-open') {
+          return { click: () => fallbackClicks.push(sel) };
+        }
+        return null;
+      },
+    });
+    globalThis.document = fakeDoc as unknown as Document;
+    globalThis.window = {
+      location: { href: 'https://arcward.app/r/amber-hollow' },
+    } as unknown as Window & typeof globalThis;
+
+    const app = {
+      flags: ['transit', 'lore-decoder', 'gear', 'system-space', 'a11y-settings'],
+      started: Promise.resolve(true),
+    } as unknown as App;
+    const detach = attachToolDock(app);
+    await app.started;
+    await Promise.resolve();
+
+    // When KeyZ controller handles the shortcut and opens dialog.aw-transit-dialog[open], no duplicate click occurs.
+    docTarget.dispatchEvent(
+      new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
+        detail: { id: 'transit', flag: 'transit', active: true },
+      }),
+    );
+    expect(dispatchedKeys).toEqual([{ code: 'KeyZ', key: 'z', shiftKey: false }]);
+    expect(fallbackClicks).toEqual([]);
+
+    // When a shortcut is not intercepted (UI-only harness), Shift+L still falls back cleanly to button click.
+    docTarget.dispatchEvent(
+      new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
+        detail: { id: 'lore-decoder', flag: 'lore-decoder', active: true },
+      }),
+    );
+    expect(dispatchedKeys.at(-1)).toEqual({ code: 'KeyL', key: 'L', shiftKey: true });
+    expect(fallbackClicks).toEqual(['[data-panel="script-decoder"] button.aw-decoder-open']);
 
     detach();
   });

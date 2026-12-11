@@ -9,6 +9,7 @@ import atmoHifiFlag from '../flags/atmo-hifi.ts';
 import renderHifiFlag from '../flags/render-hifi.ts';
 import { allFlags, flagsOn } from './flags.ts';
 import {
+  DOCKED_TOOLS_DEFAULT_FLAGS,
   isFlagDisabled,
   LIVING_RING_DEFAULT_FLAGS,
   M15_HIFI_VISUAL_FLAGS,
@@ -290,5 +291,24 @@ describe('default Craft 3D model pass wiring across quality tiers (#4854)', () =
     });
     expect(explicitCraftWorker.craftNeedsModelsPass).toBe(true);
     expect(explicitCraftWorker.workerFlags).toContain('models');
+  });
+});
+
+describe('tool-docked default flags & traversal-feel parity (#5006)', () => {
+  it('enables all five tool-docked defaults and traversal-feel on bare High links and skips the five on lowStart', () => {
+    const bare = resolveSkeletonDefaultFlags(new Set());
+    const low = resolveSkeletonDefaultFlags(new Set(), { lowStart: true });
+    for (const flag of DOCKED_TOOLS_DEFAULT_FLAGS) {
+      expect(SKELETON_DEFAULT_FLAGS).toContain(flag);
+      expect(bare).toContain(flag);
+      expect(low).not.toContain(flag);
+      expect(resolveSkeletonDefaultFlags(new Set([`no-${flag}`]))).not.toContain(flag);
+      expect(resolveSkeletonDefaultFlags(new Set([`-${flag}`]))).not.toContain(flag);
+    }
+    expect(SKELETON_DEFAULT_FLAGS).toContain('traversal-feel');
+    expect(bare).toContain('traversal-feel');
+    expect(resolveSkeletonDefaultFlags(new Set(['no-traversal-feel']))).not.toContain(
+      'traversal-feel',
+    );
   });
 });

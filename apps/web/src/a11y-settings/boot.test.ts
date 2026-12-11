@@ -105,11 +105,17 @@ function makeStubApp(initialRing = 'amber-reach') {
 }
 
 describe('a11y-settings/boot (#1364, #1890)', () => {
-  it('stays absent from bare `/` defaults for zero default overhead', () => {
-    expect(SKELETON_DEFAULT_FLAGS).not.toContain(A11Y_SETTINGS_FLAG);
+  it('defaults on at High quality via Tool Dock, stays off on low-quality starts, and honors opt-outs (#5006)', () => {
+    expect(SKELETON_DEFAULT_FLAGS).toContain(A11Y_SETTINGS_FLAG);
     const bare = resolveSkeletonDefaultFlags(parseFlags(''));
-    expect(bare).not.toContain(A11Y_SETTINGS_FLAG);
-    expect(flagsOn(bare, allFlags()).some((f) => f.name === A11Y_SETTINGS_FLAG)).toBe(false);
+    expect(bare).toContain(A11Y_SETTINGS_FLAG);
+    expect(flagsOn(bare, allFlags()).some((f) => f.name === A11Y_SETTINGS_FLAG)).toBe(true);
+    expect(resolveSkeletonDefaultFlags(parseFlags(''), { lowStart: true })).not.toContain(
+      A11Y_SETTINGS_FLAG,
+    );
+    expect(resolveSkeletonDefaultFlags(parseFlags('?flags=no-a11y-settings'))).not.toContain(
+      A11Y_SETTINGS_FLAG,
+    );
   });
 
   it('honors OS reducedMotion across missing, corrupt, non-object, and partial storage in one read', () => {
