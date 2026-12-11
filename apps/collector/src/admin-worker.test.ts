@@ -514,3 +514,163 @@ describe('Analytics Engine SQL routing (#183)', () => {
     expect(queries[1]).not.toContain('toDateTime(');
   });
 });
+
+describe('#4796 window.crashReport tags & extended LoAF attribution in live workerd + D1', () => {
+  let w4796: TestWorker;
+  beforeAll(async () => {
+    w4796 = await startTestWorker();
+    await w4796.fetch('/_/reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/reports+json' },
+      body: JSON.stringify([
+        {
+          type: 'crash',
+          url: 'https://arcward.app/r/amber-hollow',
+          body: {
+            reason: 'oom',
+            is_top_level: true,
+            crash_report_api: {
+              ringClass: 'small',
+              habitat: 'Open Ring',
+              qualityTier: 'high',
+            },
+          },
+        },
+        {
+          type: 'crash',
+          url: 'https://arcward.app/r/island-three',
+          body: {
+            reason: 'unresponsive',
+            crash_report: JSON.stringify({
+              ringClass: 'small',
+              habitat: 'Island Three',
+              qualityTier: 'low',
+            }),
+          },
+        },
+      ]),
+    });
+    await w4796.fetch('/_/obs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        batch(
+          [
+            {
+              k: 'hist',
+              n: 'main.loaf.style',
+              th: 'main',
+              t: 3000,
+              count: 5,
+              p50: 12,
+              p95: 22,
+              p99: 28,
+              max: 30,
+            },
+            {
+              k: 'hist',
+              n: 'main.loaf.forcedStyle',
+              th: 'main',
+              t: 3000,
+              count: 2,
+              p50: 4,
+              p95: 9,
+              p99: 9,
+              max: 10,
+            },
+            {
+              k: 'event',
+              n: 'loaf',
+              th: 'main',
+              t: 2500,
+              d: {
+                start: 2400,
+                ms: 95,
+                styleDuration: 22,
+                forcedStyleDuration: 9,
+                scripts: [
+                  {
+                    src: 'https://arcward.app/assets/boot-a1b2c3d4.js',
+                    invoker: 'requestAnimationFrame',
+                    ms: 70,
+                  },
+                ],
+              },
+            },
+          ],
+          'sess-loaf-4796',
+        ),
+      ),
+    });
+  });
+  afterAll(async () => {
+    await w4796?.dispose();
+  });
+
+  it('surfaces window.crashReport tags, tag filters, main.loaf.style/forcedStyle hists, and top scripts in /admin/api/*', async () => {
+    const filtered = await get(w4796, '/admin/api/reports?type=crash&tag=habitat:Open%20Ring');
+    expect(filtered.res.status).toBe(200);
+    expect(filtered.body.rows).toHaveLength(1);
+    expect(filtered.body.rows[0].crashReport).toEqual({
+      ringClass: 'small',
+      habitat: 'Open Ring',
+      qualityTier: 'high',
+    });
+
+    const keyOnly = await get(w4796, '/admin/api/reports?tag=ringClass');
+    expect(keyOnly.res.status).toBe(200);
+    expect(keyOnly.body.rows).toHaveLength(2);
+
+    expect((await get(w4796, '/admin/api/reports?tag=__proto__:x')).res.status).toBe(400);
+
+    const perfStyle = await get(w4796, '/admin/api/perf?name=main.loaf.*');
+    expect(perfStyle.res.status).toBe(200);
+    expect((perfStyle.body.rows as Array<{ name: string }>).map((r) => r.name).sort()).toEqual([
+      'main.loaf.forcedStyle',
+      'main.loaf.style',
+    ]);
+
+    const slow = await get(w4796, '/admin/api/slow');
+    expect(slow.res.status).toBe(200);
+    expect(slow.body.frames).toMatchObject([
+      {
+        kind: 'loaf',
+        ms: 95,
+        styleDuration: 22,
+        forcedStyleDuration: 9,
+        scriptSource: 'https://arcward.app/assets/boot-a1b2c3d4.js',
+        invoker: 'requestAnimationFrame',
+      },
+    ]);
+
+    const summary = await get(w4796, '/admin/api/summary?since=1h');
+    expect(summary.res.status).toBe(200);
+    expect(summary.body.crashReportsWithTags).toBe(2);
+    expect(summary.body.crashTags).toMatchObject({
+      ringClass: { small: 2 },
+      habitat: { 'Open Ring': 1, 'Island Three': 1 },
+      qualityTier: { high: 1, low: 1 },
+    });
+    expect(summary.body.loafSummary).toMatchObject({
+      count: 1,
+      maxMs: 95,
+      avgStyleDuration: 22,
+      maxStyleDuration: 22,
+      avgForcedStyleDuration: 9,
+      maxForcedStyleDuration: 9,
+      histograms: {
+        'main.loaf.style': { samples: 5, p95: 22, max: 30 },
+        'main.loaf.forcedStyle': { samples: 2, p95: 9, max: 10 },
+      },
+      topScripts: [
+        {
+          src: 'https://arcward.app/assets/boot-a1b2c3d4.js',
+          invoker: 'requestAnimationFrame',
+          count: 1,
+          totalMs: 70,
+          maxMs: 70,
+        },
+      ],
+    });
+  });
+});

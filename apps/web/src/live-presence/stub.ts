@@ -1,0 +1,97 @@
+// Lightweight resting gate for `?flags=live-presence` (Phase-2 shared-world /w/ presence).
+// Loaded lazily inside flag `apply()` so bare `/` (/r/ solo rings) skips `boot.ts` and the
+// 141 kB `net` worker host until the user presses Alt+Shift+P or navigates to `/w/<ring>`.
+import { obs } from '@arcward/obs';
+import type { App } from '../app.ts';
+import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { isSharedWorldPath, resolveWindowPathname } from '../shared-world/pathname.ts';
+import type { LivePresenceController } from './boot.ts';
+
+const HOTKEY_CODE = 'KeyP';
+
+export function attachLivePresenceStub(app: App): () => void {
+  let stopped = false;
+  let upgrading = false;
+  let ctrl: LivePresenceController | undefined;
+  let offRing: (() => void) | undefined;
+
+  const detachStubListeners = () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', onKeyDown, true);
+    }
+    try {
+      offRing?.();
+    } catch {
+      // Ignore ring listener cleanup throws.
+    }
+    offRing = undefined;
+  };
+
+  const upgrade = (startVisible: boolean) => {
+    if (stopped || ctrl || upgrading) return;
+    upgrading = true;
+    detachStubListeners();
+    void import('./boot.ts')
+      .then(({ attachLivePresence }) => {
+        if (stopped) return;
+        ctrl = attachLivePresence(app, startVisible ? { startVisible: true } : undefined);
+      })
+      .catch((err: unknown) => {
+        upgrading = false;
+        if (!stopped) {
+          obs.error(err, { kind: 'flag.apply', flag: 'live-presence' });
+        }
+      });
+  };
+
+  function onKeyDown(ev: Event) {
+    if (stopped || ctrl || upgrading) return;
+    const ke = ev as KeyboardEvent;
+    const doc = typeof document !== 'undefined' ? document : null;
+    if (
+      ke.defaultPrevented ||
+      ke.repeat ||
+      ke.isComposing ||
+      ke.keyCode === 229 ||
+      !ke.altKey ||
+      !ke.shiftKey ||
+      ke.ctrlKey ||
+      ke.metaKey ||
+      ke.code !== HOTKEY_CODE
+    ) {
+      return;
+    }
+    if (isEditableKeyTarget(ke, doc)) return;
+    if (hasOpenModalDialog(doc)) return;
+    if (isCleanViewActive(doc)) return;
+    ke.preventDefault?.();
+    upgrade(true);
+  }
+
+  if (isSharedWorldPath(resolveWindowPathname())) {
+    upgrade(false);
+  } else {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', onKeyDown, true);
+    }
+    if (typeof app.onRingChange === 'function') {
+      try {
+        offRing = app.onRingChange(() => {
+          if (!stopped && isSharedWorldPath(resolveWindowPathname())) {
+            upgrade(false);
+          }
+        });
+      } catch {
+        offRing = undefined;
+      }
+    }
+  }
+
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    detachStubListeners();
+    ctrl?.stop();
+    ctrl = undefined;
+  };
+}
