@@ -589,27 +589,27 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
      Tools (/) and their hotkeys (Z, Shift+L, Shift+G, Shift+U) instead of stacking collapsed
      pills in the left HUD column (#5006). Standalone tests without tool-dock, ?flags=no-ui-tool-dock,
      phone menu sheets, active transit rides, and open <dialog open> modals stay unaffected. */
-  .aw-ui:not(.aw-phone):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
     .aw-bottom-left
     > :is(.aw-p-a11y-settings, .aw-p-gear, .aw-p-script-decoder, .aw-p-universe-chart):not(
       :has(dialog[open])
     ),
-  .aw-ui:not(.aw-phone):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
     .aw-bottom-left
     > .aw-p-transit-ride:not(:has(dialog[open], .aw-transit-ride-card:not([hidden]))) {
     display: none;
   }
-  .aw-ui:not(.aw-phone):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
     .aw-bottom-left
     > :is(.aw-p-a11y-settings, .aw-p-gear, .aw-p-script-decoder, .aw-p-universe-chart):has(
       dialog[open]
     ),
-  .aw-ui:not(.aw-phone):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
     .aw-bottom-left
     > .aw-p-transit-ride:has(dialog[open]):not(:has(.aw-transit-ride-card:not([hidden]))) {
     display: contents;
   }
-  .aw-ui:not(.aw-phone):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
     .aw-bottom-left
     > :is(
       .aw-p-a11y-settings,
