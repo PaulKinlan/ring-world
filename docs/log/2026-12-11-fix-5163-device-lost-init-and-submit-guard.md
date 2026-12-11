@@ -69,3 +69,7 @@ fires the frame loop keeps submitting invalid command buffers.
 - Guarding `getCurrentTexture()` returning an invalid texture on a backgrounded tab (2 reports in
   the same session): there's no synchronous validity check in WebGPU; with the latch and the
   post-loss counting these no longer cascade into reports once the loss is known.
+
+## Chromium check (chromium-slot turn)
+
+Merged origin/main `2c728b4de`. Targeted Chromium `packages/render/src/frame/` 6 files / 19 tests passed. Full `pnpm check` passed on the merge commit `41c567b6f` in 116 s (render and obs browser tests included).
