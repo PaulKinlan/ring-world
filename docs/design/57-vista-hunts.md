@@ -1,6 +1,6 @@
 # 57. Vista hunts (idea G7)
 
-Status: **proposed design; the generator is built (`worldgen-vista-hunt`, #4943), the check and the interface are not.** Idea G7 of
+Status: **proposed design; the generator (`worldgen-vista-hunt`, #4943) and the photo check (`sim-vista-check`, #4944) are built, the interface is not.** Idea G7 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -32,6 +32,8 @@ Each day a card sets a photograph to find: "The star goes dark above a waterfall
 - The player stands at the place (within the tolerance) and frames the star or the arch. Standing there is what makes it the right waterfall.
 - The clue names the province and the kind of place. The feature's own name is not in the text (worldgen cannot reach `packages/address`); the hunt carries its name seed so the interface can show it.
 - If no template fits, the hunt is the star at its height over any feature in reach, or over the landing ground. Templates are dealt in shuffled blocks of six, so two days running never ask for the same one.
+- A hunt is only set where some spot within the allowed distance has a clear view of the subject (ground within 400 m does not hide it). The generator and the photo check share one sight-line function.
+- `checkVista(hunt, pose, fovDeg, timeS, world)` in `packages/sim/src/vista-hunts` answers `solved`, or the first thing missing: `place`, `time`, `framing`, `blocked`. `dailyVistaHunt(ctx, dateUTC)` there is the generator with the real light bound in.
 
 ## Limits and risks
 
