@@ -378,12 +378,14 @@ fn surfaceSamplePlanar(
 
   if (useFine) {
     let fN = sm_v2(textureSampleGrad(surfaceNormalTex, surfaceSampler, uv, layerIdx, duvDx, duvDy).rg);
-    let fHr = sm_v2(textureSampleGrad(surfaceHrTex, surfaceSampler, uv, layerIdx, duvDx, duvDy).rg);
     nXy += (fN * sm_f(2.0) - sm_f(1.0)) * (sm_f(1.35) * ff);
-    hDelta += (fHr.r - mh) * ff;
-    rDelta += (fHr.g - mr) * ff;
+    if (sampleMacroHr) {
+      let fHr = sm_v2(textureSampleGrad(surfaceHrTex, surfaceSampler, uv, layerIdx, duvDx, duvDy).rg);
+      hDelta += (fHr.r - mh) * ff;
+      rDelta += (fHr.g - mr) * ff;
+    }
   }
-  if (useMacro) {
+  if (useMacro && (sampleMacroHr || !useFine)) {
     let fineWeight = select(sm_f(0.0), smoothstep(sm_f(0.005), sm_f(0.25), ff), TER_HAS_FINE);
     let macroW = sm_f(macroFade * macroBlend);
     let mUv = surfaceRotateUv(uv) + vec2<f32>(0.37, 0.71);
@@ -400,12 +402,6 @@ fn surfaceSamplePlanar(
     // so close-up rock cracks stay crisp instead of being washed out by linear normal averaging.
     let macroNormW = sm_f(1.15) * macroW * mix(sm_f(0.88), sm_f(0.62), fineWeight);
     nXy += mSigned * macroNormW;
-    if (sampleMacroHr && !useFine) {
-      let mHr = sm_v2(textureSampleGrad(surfaceHrTex, surfaceSampler, mUv, layerIdx, mDx, mDy).rg);
-      let macroHrW = macroW * sm_f(0.88);
-      hDelta += (mHr.r - mh) * macroHrW;
-      rDelta += (mHr.g - mr) * macroHrW;
-    }
   }
   let nLen2 = dot(nXy, nXy);
   if (nLen2 > sm_f(0.88)) {
@@ -1088,18 +1084,18 @@ fn evaluateTerrainSurfaceGrad(
   let slope = clamp(1.0 - clamp(macroN.z, 0.0, 1.0), 0.0, 1.0);
   let maxLayers = surfaceMat.flags.y;
   let d = max(distM, 0.0);
-  // Beyond ~220 m fine 3 m tiling falls into mip 6+ and macro/geological detail takes over (#1579).
+  // Beyond ~160 m fine 3 m tiling falls into mip 6+ and macro/geological detail takes over (#4722).
   let fineFade = select(
     0.0,
-    1.0 - surfaceSmooth(surfaceMat.distances.x, min(surfaceMat.distances.y, 220.0), d),
+    1.0 - surfaceSmooth(surfaceMat.distances.x, min(surfaceMat.distances.y, 160.0), d),
     TER_HAS_FINE,
   );
-  // Macro rock grain beyond ~520 m transitions seamlessly to analytical `gMid`/`gFar` geological noise (#1579).
-  let macroFade = 1.0 - surfaceSmooth(surfaceMat.distances.z, min(surfaceMat.distances.w, 520.0), d);
+  // Macro rock grain beyond ~360 m transitions seamlessly to analytical `gMid`/`gFar` geological noise (#4722).
+  let macroFade = 1.0 - surfaceSmooth(min(surfaceMat.distances.z, 80.0), min(surfaceMat.distances.w, 360.0), d);
   let macroBlend = select(1.0, smoothstep(8.0, 42.0, d), TER_HAS_FINE);
   // Beyond the detail fade band settle strictly to base area weights and manifest means (no tiling).
   let detailVis = max(fineFade, macroFade * macroBlend * 0.85);
-  let triDistFade = select(0.0, 1.0 - smoothstep(100.0, 260.0, d), TER_HAS_FINE && TER_HAS_TRIPLANAR);
+  let triDistFade = select(0.0, 1.0 - smoothstep(60.0, 160.0, d), TER_HAS_FINE && TER_HAS_TRIPLANAR);
   let triFactor = select(
     0.0,
     surfaceTriplanarFactor(macroN.z, surfaceMat.flags.z, surfaceMat.flags.w) * triDistFade,
@@ -1244,6 +1240,146 @@ fn evaluateTerrainSurfaceGrad(
         flatDetailPos = vec3<f32>(detailPosM.xy + vec2<f32>(warpM), detailPosM.z);
       }
 
+      if (TER_MAX_2_LAYERS) {
+        // Lean 2-slot path (#4722): picks the <= 2 active slots (`iA`, `iB`) so Apple Metal 3 compiles
+        // only 2 surface sample sites instead of 5 unrolled `s0..s3` + `domTap` blocks (halving
+        // VGPR pressure & maximizing SIMDG occupancy across Retina terrain fragments).
+        var iA = 0u;
+        var vA = sampleW.x;
+        var iB = 1u;
+        var vB = sampleW.y;
+        if (vB > vA) {
+          iA = 1u;
+          iB = 0u;
+          vA = sampleW.y;
+          vB = sampleW.x;
+        }
+        if (sampleW.z > vA) {
+          iB = iA;
+          vB = vA;
+          iA = 2u;
+          vA = sampleW.z;
+        } else if (sampleW.z > vB) {
+          iB = 2u;
+          vB = sampleW.z;
+        }
+        if (TER_HAS_WET) {
+          if (sampleW.w > vA) {
+            iB = iA;
+            vB = vA;
+            iA = 3u;
+            vA = sampleW.w;
+          } else if (sampleW.w > vB) {
+            iB = 3u;
+            vB = sampleW.w;
+          }
+        }
+        let idA = select(
+          select(select(flatLayerId, surfaceMat.layerIds.y, iA == 1u), surfaceMat.layerIds.z, iA == 2u),
+          surfaceMat.layerIds.w,
+          iA == 3u,
+        );
+        let idB = select(
+          select(select(flatLayerId, surfaceMat.layerIds.y, iB == 1u), surfaceMat.layerIds.z, iB == 2u),
+          surfaceMat.layerIds.w,
+          iB == 3u,
+        );
+        let posA = select(detailPosM, flatDetailPos, iA == 0u);
+        let posB = select(detailPosM, flatDetailPos, iB == 0u);
+        let doTri = TER_HAS_FINE && TER_HAS_TRIPLANAR && triFactor > 0.004 && vA >= 0.18;
+        var tapA: SurfaceTap;
+        if (doTri) {
+          tapA = surfaceSampleLayer(idA, posA, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, vA);
+        } else {
+          tapA = surfaceSamplePlanarTap(idA, posA, posDx, posDy, macroN, fineFade, macroFade, macroBlend, vA);
+        }
+        let tapB = surfaceSamplePlanarTap(idB, posB, posDx, posDy, macroN, fineFade, macroFade, macroBlend, vB);
+
+        let bA = select(select(select(baseW.x, baseW.y, iA == 1u), baseW.z, iA == 2u), baseW.w, iA == 3u);
+        let bB = select(select(select(baseW.x, baseW.y, iB == 1u), baseW.z, iB == 2u), baseW.w, iB == 3u);
+        let c = max(surfaceMat.strata.z, 0.02);
+        let scA = select(-1.0, bA * (1.0 + clamp(f32(tapA.height), 0.0, 1.0)), bA > 0.0);
+        let scB = select(-1.0, bB * (1.0 + clamp(f32(tapB.height), 0.0, 1.0)), bB > 0.0);
+        let topSc = max(scA, scB);
+        let floorVal = topSc - c;
+        let rA = select(0.0, max(scA - floorVal, 0.0), bA > 0.0);
+        let rB = select(0.0, max(scB - floorVal, 0.0), bB > 0.0);
+        let rSum = rA + rB;
+        let bSum = max(bA + bB, 1e-6);
+        let rawWA = select(bA / bSum, rA / max(rSum, 1e-6), rSum > 1e-6);
+        let rawWB = select(bB / bSum, rB / max(rSum, 1e-6), rSum > 1e-6);
+        let wA = mix(bA / bSum, rawWA, detailVis);
+        let wB = mix(bB / bSum, rawWB, detailVis);
+        let wAH = sm_f(wA);
+        let wBH = sm_f(wB);
+
+        let stA = surfaceMat.layerStats[min(idA, 15u)];
+        let stB = surfaceMat.layerStats[min(idB, 15u)];
+        let cavFlat = select(2.0, 0.92, isOrganicMeadow) * detailVis;
+        let cavRock = 2.75 * detailVis;
+        let isRockA = iA == 1u || iA == 2u;
+        let isRockB = iB == 1u || iB == 2u;
+        let cMinA = select(select(0.56, 0.84, isOrganicMeadow && iA == 0u), select(0.46, 0.44, iA == 2u), isRockA);
+        let cMaxA = select(select(1.30, select(1.32, 1.15, isOrganicMeadow), iA == 0u), select(1.36, 1.38, iA == 2u), isRockA);
+        let cMinB = select(select(0.56, 0.84, isOrganicMeadow && iB == 0u), select(0.46, 0.44, iB == 2u), isRockB);
+        let cMaxB = select(select(1.30, select(1.32, 1.15, isOrganicMeadow), iB == 0u), select(1.36, 1.38, iB == 2u), isRockB);
+        let cA = clamp(sm_f(1.0) + (tapA.height - sm_f(stA.y)) * sm_f(select(cavFlat, cavRock, isRockA)), sm_f(cMinA), sm_f(cMaxA));
+        let cB = clamp(sm_f(1.0) + (tapB.height - sm_f(stB.y)) * sm_f(select(cavFlat, cavRock, isRockB)), sm_f(cMinB), sm_f(cMaxB));
+
+        let safeBaseH = sm_v3(safeBase);
+        let tintA = select(
+          select(select(surfaceMat.layerTint0, surfaceMat.layerTint1, iA == 1u), surfaceMat.layerTint2, iA == 2u),
+          surfaceMat.layerTint3,
+          iA == 3u,
+        );
+        let tintB = select(
+          select(select(surfaceMat.layerTint0, surfaceMat.layerTint1, iB == 1u), surfaceMat.layerTint2, iB == 2u),
+          surfaceMat.layerTint3,
+          iB == 3u,
+        );
+        let colA = mix(safeBaseH, sm_v3(tintA.rgb), sm_f(select(tintBlend, flatTintBlend, iA == 0u))) * cA;
+        let colB = mix(safeBaseH, sm_v3(tintB.rgb), sm_f(select(tintBlend, flatTintBlend, iB == 0u))) * cB;
+        albedo = colA * wAH + colB * wBH;
+        let roughBoostH = sm_f(2.2 * detailVis);
+        let baseRA = select(tintA.a, 0.90, sandOverride && iA == 0u);
+        let baseRB = select(tintB.a, 0.90, sandOverride && iB == 0u);
+        let rAVal = clamp(sm_f(baseRA) + (tapA.roughness - sm_f(stA.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
+        let rBVal = clamp(sm_f(baseRB) + (tapB.roughness - sm_f(stB.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
+        roughness = rAVal * wAH + rBVal * wBH;
+        localN = surfaceSafeNormalizeH(tapA.normal * wAH + tapB.normal * wBH, macroH);
+
+        if (nearPatchVis > 0.005) {
+          let wFlat = select(0.0, wA, iA == 0u) + select(0.0, wB, iB == 0u);
+          let patchTone = (nearPatchA.x - sm_f(0.5)) * sm_f(0.16) + (nearPatchB.x - sm_f(0.5)) * sm_f(0.22);
+          let patchWeight = sm_f(nearPatchVis * (0.45 + 0.55 * wFlat));
+          let meadowHueShift = sm_v3(0.022, 0.012, -0.014) * ((nearPatchB.x - sm_f(0.5)) * sm_f(select(0.25, 1.0, isOrganicMeadow)) * patchWeight);
+          albedo = clamp(albedo * (sm_f(1.0) + patchTone * patchWeight) + meadowHueShift, sm_v3(0.0), sm_v3(1.5));
+          roughness = clamp(roughness + (nearPatchA.x - sm_f(0.5)) * (sm_f(0.10) * patchWeight), sm_f(0.06), sm_f(0.98));
+          let rollSlope = (nearPatchA.yz * sm_f(0.042) + nearPatchB.yz * sm_f(0.032)) * patchWeight;
+          localN = surfaceSafeNormalizeH(
+            sm_v3(localN.x - rollSlope.x, localN.y - rollSlope.y, localN.z),
+            macroH,
+          );
+        }
+
+        if (TER_HAS_STRATA && surfaceMat.strata.x > 0.0 && surfaceMat.strata.y > 0.0) {
+          let wCliff = select(0.0, wA, iA == 2u) + select(0.0, wB, iB == 2u);
+          let wSlope = select(0.0, wA, iA == 1u) + select(0.0, wB, iB == 1u);
+          let rockExposure = clamp(wCliff + wSlope * 0.45 + 0.15 * smoothstep(0.05, 0.25, slope), 0.0, 1.0);
+          if (rockExposure > 0.001) {
+            let strataFade = 1.0 - smoothstep(1800.0, 6000.0, d) * 0.45;
+            let strataMod = surfaceStrataTint(
+              detailPosM.xy,
+              detailPosM.z,
+              surfaceMat.strata.x * rockExposure * strataFade,
+              surfaceMat.strata.y,
+              surfaceMat.strataColorA.rgb,
+              surfaceMat.strataColorB.rgb,
+            );
+            albedo = clamp(albedo * strataMod, sm_v3(0.0), sm_v3(1.5));
+          }
+        }
+      } else {
       // Single unified dominant triplanar dispatch avoids 4x duplicated call-site VGPR bloat and Z-double-sampling.
       let domCutoff = maxTop - 1e-6;
       let doTri = TER_HAS_FINE && TER_HAS_TRIPLANAR && triFactor > 0.004 && maxTop >= 0.18;
@@ -1380,6 +1516,7 @@ fn evaluateTerrainSurfaceGrad(
           );
           albedo = clamp(albedo * strataMod, sm_v3(0.0), sm_v3(1.5));
         }
+      }
       }
     }
 
