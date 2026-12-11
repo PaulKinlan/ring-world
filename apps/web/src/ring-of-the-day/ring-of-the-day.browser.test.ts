@@ -13,6 +13,8 @@ import { rememberDayArrival, resolveDayRoute } from './route.ts';
 import { RING_OF_THE_DAY_STYLE_ID } from './style.ts';
 
 const NOON = Date.parse('2026-12-14T12:00:00Z');
+const ORIGINAL_URL = location.href;
+const ORIGINAL_STATE: unknown = history.state;
 
 interface FakeApp {
   app: App;
@@ -75,7 +77,8 @@ afterEach(() => {
   ctrl?.stop();
   ctrl = undefined;
   rememberDayArrival(undefined);
-  history.replaceState(null, '', location.pathname);
+  // Exactly as it was: other test files share this page and its address.
+  history.replaceState(ORIGINAL_STATE, '', ORIGINAL_URL);
   document.documentElement.classList.remove('aw-clean');
 });
 
