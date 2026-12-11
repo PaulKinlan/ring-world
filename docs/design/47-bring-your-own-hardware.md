@@ -1,7 +1,11 @@
 # 47. Bring your own hardware (idea W7)
 
-Status: **being built.** `input-midi` is built (`packages/input/src/midi`, log
-`docs/log/2026-12-11-input-midi.md`); the other three tasks follow. No real device has been tried yet. Idea W7 of
+Status: **being built.** MIDI is built behind `?flags=midi-instruments`: `input-midi`
+(`packages/input/src/midi`) and `web-midi-instruments` (`apps/web/src/midi-instruments`,
+log `docs/log/2026-12-11-web-midi-instruments.md`). The keyboard plays a stand-in stone
+tone and lights the stones' screen markers; the real echo stone voice and the 3D stones
+are a follow-up. The flight stick tasks follow. No real device has been tried yet.
+Idea W7 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
