@@ -14,7 +14,7 @@ const CSS = `
 .aw-year-sit:focus-visible,.aw-year-scrub button:focus-visible,.aw-year-scrub input:focus-visible{outline:2px solid #f2b33d;outline-offset:2px}
 .aw-year-sit[hidden]{display:none}
 html.aw-clean .aw-year-sit,body.aw-clean .aw-year-sit,body:has(.aw-ui.aw-clean) .aw-year-sit{display:none}
-@media (forced-colors:active){.aw-year-sit{border-color:ButtonText;background:ButtonFace;color:ButtonText}.aw-year-date,.aw-year-status{color:CanvasText}}
+@media (forced-colors:active){.aw-year-sit{border-color:ButtonText;background:ButtonFace;color:ButtonText}.aw-year-date,.aw-year-status{color:CanvasText}.aw-year-sit:focus-visible,.aw-year-scrub button:focus-visible,.aw-year-scrub input:focus-visible{outline:2px solid Highlight}}
 `;
 
 export interface YearRowCallbacks {
