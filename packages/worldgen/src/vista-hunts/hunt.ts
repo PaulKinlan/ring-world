@@ -32,8 +32,15 @@ import type {
 import { vistaWindow } from './window.ts';
 
 const DAY_MS = 86_400_000;
-/** Radius around the landing ground searched for walking-scale places ("ten minute" hunts). */
-const WALK_RADIUS_M = 3000;
+/**
+ * Radii around the landing ground searched in steps for near hunts before falling back to
+ * sector landmarks: starts at walking scale (3 km) and widens only when no solvable place is found.
+ */
+const WALK_RADII_M = [3_000, 10_000, 30_000] as const;
+/** Walking probe radius used around high-relief / coastal coarse anchors at widened radii (> 3 km). */
+const WIDENED_PROBE_RADIUS_M = 2_000;
+/** Maximum widened anchor pockets queried per widened radius step (keeps lookup well under 200 ms). */
+const MAX_WIDENED_ANCHORS = 4;
 /** Sector rings searched outward from the landing ground's sector before giving up on features. */
 const MAX_SECTOR_RING = 3;
 /** Places considered per template, best first. */
@@ -159,20 +166,250 @@ function sectorOf(
   return { i, j: Math.round(pos.u / S), S, countS };
 }
 
-function walkPool(ctx: RingContext, start: RingPos): Candidate[] {
+function candidateFromFeature(feature: Feature, S: number, countS: number): Candidate {
+  // Walking-scale ids are unique within the sector the feature itself lies in.
+  const absS = feature.pos.ts0 * TILE_BASE_M + feature.pos.s;
+  const i = clamp(Math.floor(absS / S), 0, countS - 1);
+  return { feature, ref: { i, j: Math.round(feature.pos.u / S), id: feature.id } };
+}
+
+function horizDistSq(ctx: RingContext, a: RingPos, b: RingPos): number {
+  const ds = deltaPosS(a, b, ctx.spec.circumferenceM);
+  const du = b.u - a.u;
+  return ds * ds + du * du;
+}
+
+/**
+ * Sector-scale landmarks within `radiusM` of `start` (fast: queries only overlapping sectors).
+ */
+function sectorCandidatesWithin(ctx: RingContext, start: RingPos, radiusM: number): Candidate[] {
+  const { i: i0, j: j0, S, countS } = sectorOf(ctx, start);
+  const spanS = Math.min(Math.max(1, Math.ceil(radiusM / S)), Math.ceil(countS / 2));
+  const spanU = Math.max(1, Math.ceil(radiusM / S));
+  const rSq = radiusM * radiusM + 1e-6;
+  const seenSec = new Set<string>();
+  const out: Candidate[] = [];
+  for (let di = -spanS; di <= spanS; di++) {
+    const i = floorMod(i0 + di, countS);
+    for (let dj = -spanU; dj <= spanU; dj++) {
+      const j = j0 + dj;
+      const key = `${i}/${j}`;
+      if (seenSec.has(key)) continue;
+      seenSec.add(key);
+      let features: Feature[];
+      try {
+        features = sectorFeatures(ctx, i, j).features;
+      } catch {
+        continue;
+      }
+      for (const feature of features) {
+        if (horizDistSq(ctx, start, feature.pos) <= rSq) {
+          out.push({ feature, ref: { i, j, id: feature.id } });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Widened near search for radii beyond 3 km (10 km, 30 km): instead of scanning tens of thousands
+ * of 256 m walking cells across empty ocean or flat plains, scans a coarse relief + coastline grid
+ * inside `(prevRadiusM, radiusM]`, probes up to `MAX_WIDENED_ANCHORS` best-separated dry anchors
+ * via `featuresNear(..., WIDENED_PROBE_RADIUS_M)`, and merges with any sector landmarks inside
+ * `radiusM`. Fully deterministic (VH1) and stays well under the 200 ms budget even on open-sea rings.
+ */
+function widenedWalkPool(
+  ctx: RingContext,
+  start: RingPos,
+  prevRadiusM: number,
+  radiusM: number,
+  prior: readonly Candidate[],
+): Candidate[] {
+  const { S, countS } = sectorOf(ctx, start);
+  const C = ctx.spec.circumferenceM;
+  const halfC = C * 0.5;
+  const halfW = ctx.halfWidthM;
+  const waterLevelM = ctx.waterLevelM;
+  const rSq = radiusM * radiusM + 1e-6;
+  const prevMinR = Math.max(0, prevRadiusM - WIDENED_PROBE_RADIUS_M * 0.5);
+  const prevSq = prevMinR * prevMinR;
+
+  const stride = radiusM <= 10_000 ? 1_000 : 1_500;
+  const gridR = Math.ceil(radiusM / stride);
+  const side = gridR * 2 + 1;
+  const gridH = new Float64Array(side * side);
+  gridH.fill(Number.NaN);
+  const outerGridR = radiusM + stride;
+  const outerGridRSq = outerGridR * outerGridR;
+
+  for (let gy = -gridR; gy <= gridR; gy++) {
+    const du = gy * stride;
+    const u = start.u + du;
+    if (Math.abs(u) > halfW) continue;
+    for (let gx = -gridR; gx <= gridR; gx++) {
+      const ds = gx * stride;
+      if (Math.abs(ds) > halfC) continue;
+      if (ds * ds + du * du > outerGridRSq) continue;
+      const p = vistaOffsetPos(ctx.spec, start, ds, du);
+      let h = Number.NaN;
+      try {
+        h = heightAt(ctx, p.ts0, p.s, p.u);
+      } catch {
+        continue;
+      }
+      if (Number.isFinite(h)) {
+        gridH[(gy + gridR) * side + (gx + gridR)] = h;
+      }
+    }
+  }
+
+  interface Anchor {
+    readonly ds: number;
+    readonly du: number;
+    readonly distSq: number;
+    readonly priority: number;
+  }
+  const coastalAnchors: Anchor[] = [];
+  const inlandAnchors: Anchor[] = [];
+  const shoalAnchors: Anchor[] = [];
+  for (let gy = -gridR; gy <= gridR; gy++) {
+    const du = gy * stride;
+    for (let gx = -gridR; gx <= gridR; gx++) {
+      const ds = gx * stride;
+      const dSq = ds * ds + du * du;
+      if (dSq > rSq || dSq < prevSq) continue;
+      const idx = (gy + gridR) * side + (gx + gridR);
+      const h = gridH[idx] as number;
+      if (!Number.isFinite(h)) continue;
+      const isDry = h > waterLevelM + 0.5;
+      if (!isDry && h <= waterLevelM - 45) continue;
+
+      let relief = 0;
+      let nearWater = false;
+      const neighbors = [
+        gx > -gridR ? idx - 1 : -1,
+        gx < gridR ? idx + 1 : -1,
+        gy > -gridR ? idx - side : -1,
+        gy < gridR ? idx + side : -1,
+      ];
+      for (const nIdx of neighbors) {
+        if (nIdx < 0) continue;
+        const nh = gridH[nIdx] as number;
+        if (!Number.isFinite(nh)) continue;
+        const diff = Math.abs(h - nh);
+        if (diff > relief) relief = diff;
+        if (nh <= waterLevelM) nearWater = true;
+      }
+      if (isDry) {
+        const anchor: Anchor = {
+          ds,
+          du,
+          distSq: dSq,
+          priority: relief + Math.max(0, h - waterLevelM) * 0.25,
+        };
+        if (nearWater) coastalAnchors.push(anchor);
+        else inlandAnchors.push(anchor);
+      } else {
+        shoalAnchors.push({
+          ds,
+          du,
+          distSq: dSq,
+          priority: h - waterLevelM + relief,
+        });
+      }
+    }
+  }
+
+  const byPriority = (a: Anchor, b: Anchor) =>
+    b.priority - a.priority || a.distSq - b.distSq || a.ds - b.ds || a.du - b.du;
+  coastalAnchors.sort(byPriority);
+  inlandAnchors.sort(byPriority);
+  shoalAnchors.sort(byPriority);
+
+  const chosenAnchors: Anchor[] = [];
+  const minSep = WIDENED_PROBE_RADIUS_M * 1.6;
+  const minSepSq = minSep * minSep;
+  const pickFrom = (list: readonly Anchor[], limit: number): void => {
+    let picked = 0;
+    for (const a of list) {
+      if (picked >= limit || chosenAnchors.length >= MAX_WIDENED_ANCHORS) break;
+      let tooClose = false;
+      for (const c of chosenAnchors) {
+        const dx = a.ds - c.ds;
+        const dy = a.du - c.du;
+        if (dx * dx + dy * dy < minSepSq) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+      chosenAnchors.push(a);
+      picked++;
+    }
+  };
+
+  // Split widened probes between inland relief (peaks/ridges/canyons) and coasts (shores/basins)
+  // so neither starves the other; fall back to shallow shoals only when no dry grid sample exists.
+  if (inlandAnchors.length > 0 || coastalAnchors.length > 0) {
+    const inlandQuota =
+      coastalAnchors.length > 0 ? Math.ceil(MAX_WIDENED_ANCHORS / 2) : MAX_WIDENED_ANCHORS;
+    pickFrom(inlandAnchors, inlandQuota);
+    pickFrom(coastalAnchors, MAX_WIDENED_ANCHORS);
+    pickFrom(inlandAnchors, MAX_WIDENED_ANCHORS);
+  } else {
+    pickFrom(shoalAnchors, MAX_WIDENED_ANCHORS);
+  }
+
+  const byKey = new Map<string, Candidate>();
+  const addCandidate = (cand: Candidate): void => {
+    const key = `${cand.ref.i}/${cand.ref.j}/${cand.ref.id}`;
+    if (!byKey.has(key)) byKey.set(key, cand);
+  };
+  for (const cand of prior) addCandidate(cand);
+  for (const cand of sectorCandidatesWithin(ctx, start, radiusM)) addCandidate(cand);
+
+  for (const anchor of chosenAnchors) {
+    const pos = vistaOffsetPos(ctx.spec, start, anchor.ds, anchor.du);
+    let features: Feature[];
+    try {
+      features = featuresNear(ctx, pos, WIDENED_PROBE_RADIUS_M);
+    } catch {
+      continue;
+    }
+    for (const feature of features) {
+      if (horizDistSq(ctx, start, feature.pos) <= rSq) {
+        addCandidate(candidateFromFeature(feature, S, countS));
+      }
+    }
+  }
+
+  const merged = [...byKey.values()];
+  merged.sort((a, b) => {
+    if (b.feature.score !== a.feature.score) return b.feature.score - a.feature.score;
+    return a.feature.id - b.feature.id;
+  });
+  return merged;
+}
+
+function walkPool(
+  ctx: RingContext,
+  start: RingPos,
+  radiusM: number,
+  prevRadiusM = 0,
+  prior: readonly Candidate[] = [],
+): Candidate[] {
+  if (radiusM > WALK_RADII_M[0]) {
+    return widenedWalkPool(ctx, start, prevRadiusM, radiusM, prior);
+  }
   let features: Feature[];
   try {
-    features = featuresNear(ctx, start, WALK_RADIUS_M);
+    features = featuresNear(ctx, start, radiusM);
   } catch {
     return [];
   }
   const { S, countS } = sectorOf(ctx, start);
-  return features.map((feature) => {
-    // Walking-scale ids are unique within the sector the feature itself lies in.
-    const absS = feature.pos.ts0 * TILE_BASE_M + feature.pos.s;
-    const i = clamp(Math.floor(absS / S), 0, countS - 1);
-    return { feature, ref: { i, j: Math.round(feature.pos.u / S), id: feature.id } };
-  });
+  return features.map((feature) => candidateFromFeature(feature, S, countS));
 }
 
 /**
@@ -260,13 +497,20 @@ export function vistaHunt(
   const startPos: RingPos = { ...start, u: clamp(start.u, -ctx.halfWidthM, ctx.halfWidthM) };
 
   let landing: RingPos | null = null;
-  let walk: Candidate[] | null = null;
+  const walkByStep: (Candidate[] | undefined)[] = [];
   let sector: Candidate[] | null = null;
-  const pool = (which: 'walk' | 'sector'): Candidate[] => {
-    if (which === 'walk') {
-      walk ??= walkPool(ctx, startPos);
-      return walk;
+  const walkAtStep = (stepIdx: number): Candidate[] => {
+    let cached = walkByStep[stepIdx];
+    if (!cached) {
+      const radiusM = WALK_RADII_M[stepIdx] as number;
+      const prevRadiusM = stepIdx > 0 ? (WALK_RADII_M[stepIdx - 1] as number) : 0;
+      const prior = stepIdx > 0 ? walkAtStep(stepIdx - 1) : [];
+      cached = walkPool(ctx, startPos, radiusM, prevRadiusM, prior);
+      walkByStep[stepIdx] = cached;
     }
+    return cached;
+  };
+  const sectorCandidates = (): Candidate[] => {
     sector ??= sectorPool(ctx, startPos, draws.seed);
     return sector;
   };
@@ -337,16 +581,31 @@ export function vistaHunt(
 
   type Solved = NonNullable<ReturnType<typeof solve>>;
   let chosen: { template: VistaTemplate; cand: Candidate | null; solved: Solved } | null = null;
+  const tryPool = (
+    template: VistaTemplate,
+    candidates: readonly Candidate[],
+    draw: number,
+  ): boolean => {
+    for (const cand of topCandidates(candidates, template.search.kinds, draw)) {
+      const solved = solve(template, cand.feature.pos, cand.feature.sizeM, true);
+      if (solved) {
+        chosen = { template, cand, solved };
+        return true;
+      }
+    }
+    return false;
+  };
   for (const template of order) {
     const draw = draws.next();
     const second = template.search.first === 'walk' ? 'sector' : 'walk';
     for (const which of [template.search.first, second] as const) {
-      for (const cand of topCandidates(pool(which), template.search.kinds, draw)) {
-        const solved = solve(template, cand.feature.pos, cand.feature.sizeM, true);
-        if (solved) {
-          chosen = { template, cand, solved };
-          break;
+      if (which === 'walk') {
+        const steps = template.search.first === 'walk' ? WALK_RADII_M.length : 1;
+        for (let stepIdx = 0; stepIdx < steps; stepIdx++) {
+          if (tryPool(template, walkAtStep(stepIdx), draw)) break;
         }
+      } else {
+        tryPool(template, sectorCandidates(), draw);
       }
       if (chosen) break;
     }
@@ -358,9 +617,17 @@ export function vistaHunt(
     // feature at all, and with no feature, the landing ground.
     const template = vistaTemplate(FALLBACK_TEMPLATE_ID) as VistaTemplate;
     const draw = draws.next();
+    let nearAll: Candidate[] = [];
+    for (let stepIdx = 0; stepIdx < WALK_RADII_M.length; stepIdx++) {
+      const atStep = walkAtStep(stepIdx);
+      if (atStep.length > 0) {
+        nearAll = atStep;
+        break;
+      }
+    }
     const all = [
-      ...topCandidates(pool('walk'), null, draw),
-      ...topCandidates(pool('sector'), null, draw),
+      ...topCandidates(nearAll, null, draw),
+      ...topCandidates(sectorCandidates(), null, draw),
     ];
     for (const mustBeClear of [true, false]) {
       for (const cand of all) {

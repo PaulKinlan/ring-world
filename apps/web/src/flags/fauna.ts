@@ -6,6 +6,7 @@
 import { defaultWorkers } from '../app.ts';
 import type { FaunaController } from '../fauna/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const FAUNA_FLAG = 'fauna';
 const FAUNA_PORT_FLAG = '__arcwardFaunaPort';
@@ -80,7 +81,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: FaunaController | undefined;
 
-    void import('../fauna/boot.ts').then(
+    mountLazyFlag(
+      () => import('../fauna/boot.ts'),
       ({ attachFaunaExperience }) => {
         if (stopped) {
           if (renderPort) closePortQuietly(renderPort);
@@ -88,8 +90,11 @@ const flag: FeatureFlag = {
         }
         controller = attachFaunaExperience(app, { renderPort });
       },
-      () => {
-        if (renderPort) closePortQuietly(renderPort);
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          if (renderPort) closePortQuietly(renderPort);
+        },
       },
     );
 

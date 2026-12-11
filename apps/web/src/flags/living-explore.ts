@@ -13,6 +13,7 @@ import {
   resolveLivingExplorePlan,
 } from '../living-explore/configure.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export { LIVING_EXPLORE_FLAG } from '../living-explore/configure.ts';
 
@@ -36,38 +37,42 @@ const flag: FeatureFlag = {
       for (const f of app.address.flags) requested.add(f);
     }
 
-    void Promise.all([
-      import('../skeleton/flags.ts'),
-      import('../skeleton/wire.ts'),
-      import('../living-explore/boot.ts'),
-    ])
-      .then(
-        ([
-          { applyFlagsStaggered },
-          { resolveSkeletonDefaultFlags },
-          { attachLivingExploreDrawer },
-        ]) => {
-          if (stopped) return;
-          const plan = resolveLivingExplorePlan(
-            requested,
-            discoverSiblingFlags(),
-            [],
-            new Set(resolveSkeletonDefaultFlags(requested)),
-          );
-          void applyFlagsStaggered(plan.delegatedWebFlags, app, {
-            maxSyncOptIn: 2,
-            sliceSize: 2,
-            isStopped: () => stopped,
-            onStop: (off) => stops.push(off),
-            onError: (err, child) =>
-              obs.error(err, { kind: 'living-explore.apply', flag: child.name }),
-          });
-          drawer = attachLivingExploreDrawer(app, plan);
+    mountLazyFlag(
+      () =>
+        Promise.all([
+          import('../skeleton/flags.ts'),
+          import('../skeleton/wire.ts'),
+          import('../living-explore/boot.ts'),
+        ]),
+      ([
+        { applyFlagsStaggered },
+        { resolveSkeletonDefaultFlags },
+        { attachLivingExploreDrawer },
+      ]) => {
+        if (stopped) return;
+        const plan = resolveLivingExplorePlan(
+          requested,
+          discoverSiblingFlags(),
+          [],
+          new Set(resolveSkeletonDefaultFlags(requested)),
+        );
+        void applyFlagsStaggered(plan.delegatedWebFlags, app, {
+          maxSyncOptIn: 2,
+          sliceSize: 2,
+          isStopped: () => stopped,
+          onStop: (off) => stops.push(off),
+          onError: (err, child) =>
+            obs.error(err, { kind: 'living-explore.apply', flag: child.name }),
+        });
+        drawer = attachLivingExploreDrawer(app, plan);
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          obs.error(err, { source: 'living-explore-flag' });
         },
-      )
-      .catch((err: unknown) => {
-        obs.error(err, { source: 'living-explore-flag' });
-      });
+      },
+    );
 
     return () => {
       if (stopped) return;

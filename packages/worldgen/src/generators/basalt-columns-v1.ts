@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalBasaltColumnsTileWasm } from './basalt-columns-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -258,6 +259,28 @@ function basaltGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const stackScaleU = stackPeriod * invC;
   const coveBaseDepth = -clamp(amp * 0.055, 8, 22);
   const stackFbmSeed = (ctx.builderSeed + 211) >>> 0;
+
+  const wasmTile = evalBasaltColumnsTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    headlandCount,
+    stackPeriod,
+    coveBaseDepth,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
 
   const localOct =
     safeOct === TERRAIN_OCTAVES
