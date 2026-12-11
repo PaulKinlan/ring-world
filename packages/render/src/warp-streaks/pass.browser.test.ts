@@ -11,7 +11,10 @@ import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import { WARP_STREAKS_CENTER_EXCLUSION_RADIUS } from './model.ts';
 import * as localPassModule from './pass.ts';
 import createWarpStreaksPass, {
@@ -346,11 +349,17 @@ describe('WarpStreaksPass (WebGPU Metal 3, ?flags=warp-streaks)', () => {
         const p95 =
           samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
         // Real Metal 3 budget is <= 0.12 ms standalone 1080p; Rule-9 10x hardware cap = 1.2 ms (SwiftShader cap = 50 ms).
-        const capMs = isSoftware ? 50.0 : 1.2;
         console.info(
-          `[warp-streaks GPU] ${width}x${height} f16=${String(hasF16)} software=${String(isSoftware)} p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (cap=${capMs} ms)`,
+          `[warp-streaks GPU] ${width}x${height} f16=${String(hasF16)} software=${String(isSoftware)} p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (hwCap=1.2 ms)`,
         );
-        expect(p50).toBeLessThan(capMs);
+        assertHardwareGpuTimestampBudget({
+          label: 'gpu.warp-streaks',
+          p50Ms: p50,
+          p95Ms: p95,
+          hardwareCapMs: 1.2,
+          software: isSoftware,
+          sampleCount: samplesMs.length,
+        });
       }
     } finally {
       pass.destroy();
