@@ -150,6 +150,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `cloud-lightning` | off | Distant Thunderhead Intra-Cloud Sheet Glow & Soft Anvil Illumination (render pass) | render |
 | `cloud-virga` | **on** | Distant rain-curtain virga & sunlit cloudburst squall shafts (render pass) | render |
 | `coastal-surf` | **on** | Procedural Shoreline Breaking Surf & Sunlit Sea-Spray Mist (render pass) | render |
+| `compat-request` | off | A check, only after full WebGPU has failed, of whether this machine could run the simpler compatibility kind of WebGPU; the answer is recorded and the help panel says so | page |
 | `contextual-hud` | **on** | Contextual auto-show HUD declutter hiding dormant telemetry panels until relevant (Alt+Shift+K peek all) | page |
 | `controls-guide` | **on** | Adaptive Quick-Reference Controls Guide (? / Shift+/) reacting to Keyboard, Touch, Gamepad, and A11y presets | page |
 | `copy-snapshots` | off | Snapshots copied over message ports instead of shared memory | page |
@@ -299,6 +300,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `shelter-hearth` | off | M5 warm shelter hearth embers, rising smoke plumes & night-shelter beacon glow | page + render |
 | `shore-glow` | off | Nocturnal Bioluminescent Shoreline Surf & Shallow-Lagoon Glow (render pass) | render |
 | `signal-cairns` | **on** | Player-placed Trail Cairns and Signal Beacons with Tier 1 phrase wheel, OPFS persistence, waypoint tracking (KeyB), and live SignalCairnsPass rendering | page + render |
+| `signal-fires` | off | Signal fires (render pass) | render |
 | `sky-arch-beacons` | off | Ring-wide player presence beacons, sky-arch constellations, and opt-in privacy controls (KeyU); demo explorers until live presence ships | page |
 | `sky-delighters` | **on** | Night-sky spectacles: sister rings, seeded shooting stars, and eclipse corona | page + render |
 | `sky-flocks` | off | High-altitude soaring thermal bird flocks (render pass) | render |
