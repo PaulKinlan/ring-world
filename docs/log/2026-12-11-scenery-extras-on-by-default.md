@@ -27,3 +27,12 @@ left out and why (Earth animals, settlements, duplicates, debug).
 Frame time. Software rendering here says nothing about it. Compare the default page
 with `?flags=no-scenery` using `?flags=perf-profiler` (Alt+Shift+O), at dawn or dusk over
 water where the most passes are in view. Also needs a look by eye for doubled effects.
+
+## Also fixed: the laptop layout test (#4838)
+
+`apps/web/src/mobile/integration.browser.test.ts` "a laptop is unchanged" loads the page
+twice and compares panel boxes. Since `first-light` and `app-sector-link-landing` went on
+by default (PR 4969) the start view moves while the page settles, so the live place text,
+and with it panel widths and stacking, differed between the two loads far more often
+than before. Both loads now leave those two flags out, and the layout is read only after
+two identical readings 300 ms apart. Four runs alone: all pass.
