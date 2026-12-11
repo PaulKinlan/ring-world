@@ -241,6 +241,53 @@ button.aw-uchart-jump:disabled {
   border-color: #414e66;
   cursor: not-allowed;
 }
+@media (prefers-reduced-motion: no-preference) {
+  dialog.aw-uchart-dialog[open] {
+    opacity: 1;
+    translate: 0 0;
+    transition: opacity 0.16s ease, translate 0.16s ease;
+  }
+  @starting-style {
+    dialog.aw-uchart-dialog[open] {
+      opacity: 0.01;
+      translate: 0 8px;
+    }
+  }
+}
+@supports (content-visibility: auto) {
+  .aw-ui button.aw-uchart-sys-btn,
+  button.aw-uchart-sys-btn {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 52px;
+  }
+}
+@supports (reading-flow: grid-rows) {
+  .aw-uchart-layout {
+    reading-flow: grid-rows;
+  }
+}
+@supports (text-box: trim-both cap alphabetic) {
+  .aw-ui button.aw-uchart-open,
+  button.aw-uchart-open,
+  .aw-ui button.aw-uchart-close,
+  button.aw-uchart-close,
+  .aw-ui button.aw-uchart-launch,
+  button.aw-uchart-launch,
+  .aw-ui button.aw-uchart-jump,
+  button.aw-uchart-jump {
+    text-box: trim-both cap alphabetic;
+  }
+}
+@supports (color: contrast-color(red)) {
+  .aw-ui button.aw-uchart-jump,
+  button.aw-uchart-jump {
+    color: contrast-color(#f0b65a);
+  }
+  .aw-ui button.aw-uchart-jump:hover:not(:disabled),
+  button.aw-uchart-jump:hover:not(:disabled) {
+    color: contrast-color(#ffc872);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   dialog.aw-uchart-dialog,
   .aw-ui button.aw-uchart-open,
@@ -250,6 +297,7 @@ button.aw-uchart-jump:disabled {
   .aw-ui button.aw-uchart-jump {
     transition: none;
     animation: none;
+    translate: none;
   }
 }
 .aw-ui button.aw-uchart-open:focus-visible,
@@ -574,6 +622,7 @@ export function mountUniverseChartPanel(
 
     dialog = doc.createElement('dialog');
     dialog.className = 'aw-uchart-dialog';
+    dialog.setAttribute('closedby', 'any');
     dialog.setAttribute('aria-label', 'Discovered Universe Star Chart');
     dialog.append(
       h(

@@ -449,7 +449,9 @@ describe('mountUi', () => {
     const mediaRules = [...(sheet?.cssRules ?? [])].filter(
       (r): r is CSSMediaRule => r instanceof CSSMediaRule,
     );
-    const reduced = mediaRules.find((r) => r.conditionText.includes('prefers-reduced-motion'));
+    const reduced = mediaRules.find((r) =>
+      r.conditionText.includes('prefers-reduced-motion: reduce'),
+    );
     expect(reduced).toBeTruthy();
     const reducedSelectors = [...(reduced?.cssRules ?? [])].map(
       (r) => (r as CSSStyleRule).selectorText,

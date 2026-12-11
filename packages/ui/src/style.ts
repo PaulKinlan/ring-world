@@ -849,6 +849,51 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
   .aw-ui input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .aw-toast.aw-show,
+    .aw-lock-hint.aw-show {
+      opacity: 0;
+    }
+  }
+}
+
+@supports (content-visibility: auto) {
+  .aw-errors li {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 26px;
+  }
+  .aw-bar-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 24px;
+  }
+}
+
+@supports (reading-flow: grid-rows) {
+  @media (max-width: 640px) {
+    .aw-ui {
+      reading-flow: grid-rows;
+    }
+  }
+}
+
+@supports (reading-flow: flex-visual) {
+  .aw-fly-chips {
+    reading-flow: flex-visual;
+  }
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .aw-ui .aw-badge,
+  .aw-ui .aw-restore,
+  .aw-ui .aw-restore kbd,
+  .aw-toast,
+  .aw-lock-hint,
+  .aw-ui .aw-share-btn {
+    text-box: trim-both cap alphabetic;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .aw-toast,
   .aw-lock-hint,

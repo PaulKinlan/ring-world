@@ -330,6 +330,12 @@ describe('ring-picker/panel (#1908)', () => {
     expect(fcBlock).toContain('FieldText');
     expect(fcBlock).toContain('HighlightText');
     expect(fcBlock).toContain('color: GrayText;');
+    expect(RING_PICKER_CSS).toContain('@supports (reading-flow: flex-visual)');
+    expect(RING_PICKER_CSS).toContain('@supports (text-box: trim-both cap alphabetic)');
+    expect(RING_PICKER_CSS).toContain('@supports (color: contrast-color(red))');
+    expect(RING_PICKER_CSS.indexOf('@media (forced-colors: active)')).toBeGreaterThan(
+      RING_PICKER_CSS.indexOf('contrast-color(#ffc872)'),
+    );
   });
 
   it('releases pointer lock/input, restores Tour focus on Exit/Escape, and ref-counts styles across mounts', () => {
