@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalMesaButtesTileWasm } from './mesa-buttes-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -240,12 +241,34 @@ function mesaGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
-  const c = ctx.spec.circumferenceM;
-  const invC = 1 / c;
   const amp = mesaAmplitudeM(ctx);
   const mesaPeriod = mesaCellPeriodS(ctx);
-  const mesaScaleU = mesaPeriod * invC;
   const arroyoCount = arroyoPeriodS(ctx);
+
+  const wasmTile = evalMesaButtesTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    mesaPeriod,
+    arroyoCount,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
+  const c = ctx.spec.circumferenceM;
+  const invC = 1 / c;
+  const mesaScaleU = mesaPeriod * invC;
   const oasisFloorH = -clamp(amp * 0.018, 3.5, 7.5);
   const mesaFbmSeed = (ctx.builderSeed + 101) >>> 0;
 
