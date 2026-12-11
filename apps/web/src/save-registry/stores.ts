@@ -100,6 +100,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward.gear.v1.'), opfsPrefix('arcward.gear.v1.')],
     { perRing: true, maxRecordBytes: 256 * KIB },
   ),
+  entry(
+    'world',
+    'signal-fires',
+    `${WEB}/signal-fires`,
+    'Signal fires lit and when each burns out, per ring',
+    [localPrefix('arcward.signal-fires.v1:')],
+    { perRing: true, maxRecordBytes: 512 * KIB },
+  ),
 
   // What the player found or achieved.
   entry(
