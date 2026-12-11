@@ -21,4 +21,6 @@ Issue: [#5002](https://github.com/PaulKinlan/ring-world/issues/5002) (`Closes #5
   - `src/flags/flag-hub.test.ts`: `47.1 s` parallel (`1,025 ms` standalone) -> **`367 ms` (`×5`)**
   - `src/flag-hub/boot.test.ts`: **`61 ms` (`×5`)**
   - `src/skeleton/wire.test.ts`: **`26 ms` (`×5`)** (`1:1` live parity with `@arcward/render` `PASS_METADATA` verified)
-- Full `pnpm check --browser=none` + `[chromium-slot]` `pnpm check`: running now.
+- **Full uncached `pnpm check --browser=none` (`ea3dd4341`, `0` cached):**
+  - `19/19` repo checks (`2.7 s`), `@arcward/web:lint` (`1108` files, `601 ms`), `@arcward/web:typecheck`, `@arcward/web:build` (`2465` modules), `@arcward/web:test:node` **`304/304` files / `1754/1754` tests in `7.37 s`** (down from `58.52 s` — **`flag-hub.test.ts` `47.1 s -> 85 ms`**, **`catalog.test.ts` `20.1 s` timeout -> `11 ms`**, `boot.test.ts` `12 ms`, `wire.test.ts` `5 ms`), total **`13 s`**.
+- `[chromium-slot]` full `pnpm check`: queued cleanly behind `PR #5003` (`#4978`).
