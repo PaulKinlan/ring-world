@@ -567,10 +567,25 @@ export const system: System = {
         rt.feel.eyeStepOffsetM = 0;
         rt.feel.wasGrounded = false;
       }
-      // Sync resolved capsule velocity back into feel state so steep walls & wading damp momentum cleanly.
-      rt.feel.velS = Number.isFinite(rt.capsule.velS) ? rt.capsule.velS : 0;
-      rt.feel.velU = Number.isFinite(rt.capsule.velU) ? rt.capsule.velU : 0;
-      const resolvedSpeed = Math.hypot(rt.feel.velS, rt.feel.velU);
+      const capVelS = Number.isFinite(rt.capsule.velS) ? rt.capsule.velS : 0;
+      const capVelU = Number.isFinite(rt.capsule.velU) ? rt.capsule.velU : 0;
+      const resolvedSpeed = Math.hypot(capVelS, capVelU);
+      const wading = !swam && getWaterState(world).mode === 'wade';
+      if (wading) {
+        // While wading, `waterStep` already applies `wadeSpeedFactor(depth)` to `wm` each tick;
+        // avoid feeding the wading-scaled velocity back into `rt.feel.vel` (which would compound
+        // the drag factor every tick), and only damp `rt.feel.vel` when a wall/cliff blocks movement.
+        const wishSpeed = Math.hypot(wm.moveS, wm.moveU);
+        if (wishSpeed > 1e-6 && resolvedSpeed < wishSpeed - 1e-4) {
+          const ratio = resolvedSpeed / wishSpeed;
+          rt.feel.velS *= ratio;
+          rt.feel.velU *= ratio;
+        }
+      } else {
+        // Sync resolved capsule velocity back into feel state so steep walls damp momentum cleanly.
+        rt.feel.velS = capVelS;
+        rt.feel.velU = capVelU;
+      }
       if (
         !swam &&
         resolvedSpeed < TRAVERSAL_FEEL.walkSpeedMps * 0.5 &&
