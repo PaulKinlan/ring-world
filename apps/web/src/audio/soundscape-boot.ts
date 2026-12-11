@@ -34,6 +34,8 @@ const TELEPORT_POLL_M = 50_000;
 const GROUNDED_MAX_AGL_M = 2.6;
 /** Maximum horizontal speed still treated as on-foot movement (craft/flight above this stays silent). */
 const GROUNDED_MAX_SPEED_MPS = 22;
+/** Inlined from `@arcward/ui` (pinned strictly equal in `skeleton/bundle-diet.test.ts`, #4765). */
+export const SOUNDSCAPE_BOOT_CUE_EVENT = 'arcward:audio-soundscape-cue';
 
 function safeObsError(err: unknown, where: string): void {
   try {
@@ -99,7 +101,6 @@ export function attachAudioSoundscape(
 
   let audioMod: typeof import('./soundscape-audio-shim.ts') | undefined;
   let lightMod: typeof import('../shared/light-sample-shim.ts') | undefined;
-  let soundscapeCueEvent: string | undefined;
   let lightScratch: LightSample | undefined;
   let cueTracker: SoundscapeCueTracker | undefined;
   let cueScratch: SoundscapeParams | undefined;
@@ -291,10 +292,10 @@ export function attachAudioSoundscape(
     // Keep directional captions updating at 10 Hz even before audio starts or when muted.
     audioMod.mergeSoundscapeParams(cueScratch, patch);
     const events = audioMod.evaluateSoundscapeCues(cueTracker, cueScratch, now);
-    if (soundscapeCueEvent && typeof document !== 'undefined' && events.length > 0) {
+    if (typeof document !== 'undefined' && events.length > 0) {
       for (const ev of events) {
         try {
-          document.dispatchEvent(new CustomEvent(soundscapeCueEvent, { detail: ev }));
+          document.dispatchEvent(new CustomEvent(SOUNDSCAPE_BOOT_CUE_EVENT, { detail: ev }));
         } catch {
           // Ignore DOM dispatch errors so audio parameters still stream.
         }
@@ -354,12 +355,10 @@ export function attachAudioSoundscape(
   const lazyModules = Promise.all([
     import('./soundscape-audio-shim.ts'),
     import('../shared/light-sample-shim.ts'),
-    import('@arcward/ui').then(({ AUDIO_SOUNDSCAPE_CUE_EVENT }) => AUDIO_SOUNDSCAPE_CUE_EVENT),
-  ]).then(([a, l, cueEvent]) => {
+  ]).then(([a, l]) => {
     if (disposed) return;
     audioMod = a;
     lightMod = l;
-    soundscapeCueEvent = cueEvent;
     lightScratch = l.createLightSample();
     cueTracker = a.createSoundscapeCueTracker();
     cueScratch = a.emptySoundscapeParams();

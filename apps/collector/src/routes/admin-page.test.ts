@@ -414,7 +414,157 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
             },
             topErrors: [],
             builds: [],
+            capabilities: {
+              storagePersist: {
+                attempts: 4,
+                granted: 3,
+                denied: 1,
+                alreadyGranted: 1,
+                unsupported: 0,
+                error: 0,
+                eventsTotal: 5,
+                grantRatePct: 75,
+                effectivePersistedPct: 80,
+                byOutcome: [],
+                byTrigger: [],
+                byReason: [],
+              },
+              cpuPerformance: {
+                samples: 4,
+                supportedCount: 3,
+                unsupportedCount: 1,
+                supportRatePct: 75,
+                byTier: [
+                  { tier: 3, label: 'high', count: 2, sharePct: 50 },
+                  { tier: 1, label: 'low', count: 1, sharePct: 25 },
+                ],
+                hardwareConcurrency: { samples: 3, min: 4, max: 16, avg: 8, distribution: [] },
+              },
+              computePressure: {
+                sessions: 2,
+                startEvents: 2,
+                changeEvents: 1,
+                transitionsMetric: 1,
+                stateSamples: 10,
+                avgLevel: 0.7,
+                maxLevel: 2,
+                byState: [
+                  { state: 'nominal', level: 0, gaugeSamples: 6, eventReadings: 1, sharePct: 60 },
+                  { state: 'serious', level: 2, gaugeSamples: 4, eventReadings: 1, sharePct: 40 },
+                ],
+                transitions: [{ from: 'nominal', to: 'serious', count: 1 }],
+                bySource: [{ source: 'cpu', count: 3 }],
+              },
+              webgpuCompat: {
+                probes: 3,
+                compatOnlyCount: 2,
+                coreSupportedCount: 0,
+                noneFoundCount: 1,
+                renderFatalTotal: 5,
+                renderFatalEligible: 4,
+                rescuableSharePct: 50,
+                byCategory: [],
+                byVendor: [],
+                adapters: [],
+              },
+            },
           };
+        } else if (parsed.pathname === '/admin/api/capabilities') {
+          data = {
+            db: 'prod',
+            since: 1_700_000_000_000,
+            countsSource: 'd1',
+            sampledEventRows: 6,
+            totalEventRows: 6,
+            truncated: false,
+            storagePersist: {
+              attempts: 4,
+              granted: 3,
+              denied: 1,
+              alreadyGranted: 1,
+              unsupported: 0,
+              error: 0,
+              eventsTotal: 5,
+              grantRatePct: 75,
+              effectivePersistedPct: 80,
+              byOutcome: [{ outcome: 'granted', count: 3, sharePct: 60 }],
+              byTrigger: [
+                {
+                  trigger: 'auto',
+                  attempts: 4,
+                  granted: 3,
+                  denied: 1,
+                  alreadyGranted: 1,
+                  unsupported: 0,
+                  error: 0,
+                  grantRatePct: 75,
+                },
+              ],
+              byReason: [{ reason: 'world-saved', count: 3 }],
+            },
+            cpuPerformance: {
+              samples: 4,
+              supportedCount: 3,
+              unsupportedCount: 1,
+              supportRatePct: 75,
+              byTier: [{ tier: 3, label: 'high', count: 2, sharePct: 50 }],
+              hardwareConcurrency: {
+                samples: 3,
+                min: 4,
+                max: 16,
+                avg: 8,
+                distribution: [{ cores: 8, count: 2 }],
+              },
+            },
+            computePressure: {
+              sessions: 2,
+              startEvents: 2,
+              changeEvents: 1,
+              transitionsMetric: 1,
+              stateSamples: 10,
+              avgLevel: 0.7,
+              maxLevel: 2,
+              byState: [
+                { state: 'nominal', level: 0, gaugeSamples: 6, eventReadings: 1, sharePct: 60 },
+                { state: 'serious', level: 2, gaugeSamples: 4, eventReadings: 1, sharePct: 40 },
+              ],
+              transitions: [{ from: 'nominal', to: 'serious', count: 1 }],
+              bySource: [{ source: 'cpu', count: 3 }],
+            },
+            webgpuCompat: {
+              probes: 3,
+              compatOnlyCount: 2,
+              coreSupportedCount: 0,
+              noneFoundCount: 1,
+              renderFatalTotal: 5,
+              renderFatalEligible: 4,
+              rescuableSharePct: 50,
+              byCategory: [{ category: 'no-adapter', renderFatal: 4, probes: 3, compatOnly: 2 }],
+              byVendor: [{ vendor: 'intel', probes: 2, compatOnly: 2, coreSupported: 0 }],
+              adapters: [
+                {
+                  vendor: 'intel<img src=x onerror=alert(1)>',
+                  architecture: 'gen-12',
+                  device: 'iris-xe',
+                  description: 'Intel Iris Xe GLES',
+                  probes: 2,
+                  compatOnly: 2,
+                  coreSupported: 0,
+                },
+              ],
+            },
+            recentEvents: [
+              {
+                received_at: 1_700_000_000_000,
+                session: 'sess-1234',
+                build: 'b1',
+                name: 'web.gpu.compat',
+                data: { compatOnly: true },
+              },
+            ],
+          };
+        } else if (parsed.pathname === '/admin/api/events') {
+          data = { rows: [], next: null };
         } else if (parsed.pathname === '/admin/api/reports') {
           data = {
             rows: [
@@ -463,7 +613,7 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     runInNewContext(match?.[1] ?? '', ctx);
     await new Promise((r) => setTimeout(r, 20));
 
-    // Summary rendered crashTags (?tag= link), crashReportsWithTags, and loafSummary without XSS tags
+    // Summary rendered crashTags (?tag= link), crashReportsWithTags, loafSummary, and Chrome capabilities overview without XSS tags
     const summaryText = mainEl.allText();
     expect(summaryText).toContain('2 tagged reports');
     expect(summaryText).toContain('apple<script>alert(1)</script>');
@@ -473,7 +623,48 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     expect(summaryText).toContain('main.loaf.style');
     expect(summaryText).toContain('/assets/sim-abc.js');
     expect(summaryText).toContain('WID:window.postMessage');
+    expect(summaryText).toContain('Chrome capabilities');
+    expect(summaryText).toContain('75.0%');
+    expect(summaryText).toContain('2 (50.0%)');
     expect(mainEl.findAll((n) => n.tagName === 'SCRIPT')).toHaveLength(0);
+    expect(
+      mainEl.findAll((n) => n.getAttribute('data-capabilities-summary') !== null),
+    ).toHaveLength(1);
+
+    // Navigating to #capabilities fetches /admin/api/capabilities and renders all 4 sections safely
+    const capLink = mainEl.findAll((n) => n.getAttribute('data-capabilities-link') !== null)[0];
+    capLink?.onclick?.({ preventDefault: () => {} });
+    expect(locationObj.hash).toContain('capabilities');
+    for (const fn of listeners.get('hashchange') ?? []) await fn();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(apiCalls.some((u) => u.includes('/admin/api/capabilities?'))).toBe(true);
+    const capText = mainEl.allText();
+    expect(capText).toContain('1. storage.persist() grant rates');
+    expect(capText).toContain('2. navigator.cpuPerformance tiers');
+    expect(capText).toContain('3. Compute Pressure states');
+    expect(capText).toContain('4. WebGPU compatibility-mode probes');
+    expect(capText).toContain('nominal -> serious');
+    expect(capText).toContain('Intel Iris Xe GLES');
+    expect(capText).toContain('intel<img src=x onerror=alert(1)>');
+    expect(mainEl.findAll((n) => n.tagName === 'IMG')).toHaveLength(0);
+
+    // Clicking a capability raw-event shortcut sets #events?q=... cleanly
+    const compatEventsLink = mainEl.findAll(
+      (n) => n.getAttribute('data-cap-event-link') === 'web.gpu.compat',
+    )[0];
+    compatEventsLink?.onclick?.({ preventDefault: () => {} });
+    expect(locationObj.hash).toContain('events?');
+    expect(locationObj.hash).toContain('q=web.gpu.compat');
+    for (const fn of listeners.get('hashchange') ?? []) await fn();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(
+      apiCalls.some((u) => u.includes('/admin/api/events?') && u.includes('name=web.gpu.compat')),
+    ).toBe(true);
+
+    // Return to #summary so the existing tag-link flow below runs cleanly
+    locationObj.hash = '#summary?since=24h';
+    for (const fn of listeners.get('hashchange') ?? []) await fn();
+    await new Promise((r) => setTimeout(r, 20));
 
     const tagLinks = mainEl.findAll((n) => n.getAttribute('data-tag-filter') !== null);
     const exactFilterLink = tagLinks.find((n) =>

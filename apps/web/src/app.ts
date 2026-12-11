@@ -155,6 +155,12 @@ export interface AppOptions {
    * drag-to-look and touch off; the `input-touch-and-drag-look` flag turns them on.
    */
   inputOptions?: Partial<Omit<InputOptions, 'onPublish'>>;
+  /**
+   * Ring time (design 61, flag `ring-real-time`): the ring opens at its real time, and a `t`
+   * in the address is a preview of that time of day. Default false: the clock starts at the
+   * address's time of day, as before.
+   */
+  ringRealTime?: boolean;
 }
 
 /** Most recent per-tick view pose read lock-free from the shared `ViewSnapshot`. */
@@ -190,6 +196,8 @@ export interface App {
   readonly hub: Hub;
   /** Whether development telemetry/HUD defaults were requested for this app. */
   readonly dev: boolean;
+  /** True when the ring keeps real time (`AppOptions.ringRealTime`, design 61). */
+  readonly ringRealTime?: boolean;
   /** The address the page was opened at, corrected; then the latest written one. */
   readonly address: WorldAddress;
   readonly spec: RingSpec | undefined;
@@ -528,6 +536,7 @@ export function startApp(opts: AppOptions): App {
   const app = {
     hub,
     dev,
+    ringRealTime: opts.ringRealTime === true,
     address: { ring: '', overrides: {}, flags: [] } as WorldAddress,
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
@@ -1005,7 +1014,13 @@ export function startApp(opts: AppOptions): App {
         // sim's player controller places the eye on the ground when the link has no altitude.
         if (p.altM !== undefined) setRing.altM = p.altM;
         sim.send(setRing);
-        sim.send({ v: 1, type: 'setTime', timeS });
+        if (opts.ringRealTime === true) {
+          // Ring time (61): the ring is at now; a time in the link is a preview of it.
+          sim.send({ v: 1, type: 'setClockMode', mode: 'real', nowMs: Date.now() });
+          if (app.address.t !== undefined) sim.send({ v: 1, type: 'setTime', timeS });
+        } else {
+          sim.send({ v: 1, type: 'setTime', timeS });
+        }
       };
       sendRingUpdate = (next: AppRingUpdate) => {
         if (stopped) return;
@@ -1019,7 +1034,8 @@ export function startApp(opts: AppOptions): App {
         };
         if (next.altM !== undefined) simMsg.altM = next.altM;
         sim.send(simMsg);
-        sim.send({ v: 1, type: 'setTime', timeS: next.timeS });
+        // In ring time (61) the sim keeps the clock: a new ring is at its own now.
+        if (opts.ringRealTime !== true) sim.send({ v: 1, type: 'setTime', timeS: next.timeS });
       };
       stops.push(() => {
         sendRingUpdate = undefined;
