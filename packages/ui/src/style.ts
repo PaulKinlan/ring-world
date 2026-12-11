@@ -59,6 +59,36 @@ export const UI_CSS = `
 .aw-top-right { top: 12px; right: 12px; align-items: flex-end; }
 .aw-bottom-left { bottom: 12px; left: 12px; }
 .aw-bottom-right { bottom: 12px; right: 12px; align-items: flex-end; }
+@media (min-width: 641px) {
+  /* Play controls together on the right (#4827): Tools, then Walk / Fly / Craft, then the
+     open tool's panel. The column stops above whatever sits in the bottom right corner
+     (--aw-br-h, kept by mount.ts) and the tool panel scrolls inside itself. */
+  .aw-ui .aw-top-right {
+    max-height: calc(100% - 24px - var(--aw-br-h, 0px));
+  }
+  .aw-ui .aw-top-right > * { flex: 0 0 auto; }
+  .aw-ui .aw-top-right > .aw-p-building,
+  .aw-ui .aw-top-right > .aw-digging-hud {
+    flex: 0 1 auto;
+    min-height: 150px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  /* The dev-only Performance HUD gives way first. */
+  .aw-ui .aw-top-right > .aw-p-perf-hud {
+    flex: 0 1000 auto;
+    min-height: 0;
+  }
+}
+@media (min-width: 641px) and (max-height: 760px) {
+  /* On a short window with Craft instruments and the privacy notice both up there is no room
+     left under Walk / Fly / Craft, so the dev-only Performance HUD steps aside. */
+  .aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden])):has(.aw-craft-instruments:not([hidden])):has(.aw-privacy-card:not([hidden]))
+    .aw-top-right > .aw-p-perf-hud {
+    display: none;
+  }
+}
 .aw-panel {
   pointer-events: auto;
   background: linear-gradient(180deg, var(--aw-surface-hi), transparent 45%), var(--aw-bg);
@@ -402,6 +432,7 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
   --aw-rh-help: 0px;
   --aw-rh-options: 0px;
   --aw-rh-tool-dock: 0px;
+  --aw-rh-mode: 0px;
   --aw-rh-saved: 0px;
   --aw-rh-craft: 0px;
   --aw-rh-atlas: 0px;
@@ -417,6 +448,7 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
 .aw-ui:has(.aw-p-help:not([hidden])) { --aw-rh-help: 46px; }
 .aw-ui:has(.aw-p-options:not([hidden])) { --aw-rh-options: 46px; }
 .aw-ui:has(.aw-p-tool-dock:not([hidden])) { --aw-rh-tool-dock: 48px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden])) { --aw-rh-mode: 60px; }
 .aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden])) { --aw-rh-saved: 155px; }
 .aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden]) .aw-bm-item ~ .aw-bm-item) { --aw-rh-saved: 230px; }
 .aw-ui:has(.aw-p-craft:not([hidden])) { --aw-rh-craft: 112px; }
@@ -514,7 +546,7 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
   max-height: max(
     44px,
     calc(
-      100dvh - 116px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) -
+      100dvh - 116px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) - var(--aw-rh-mode) -
         var(--aw-rh-saved) - var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-iv2) -
         var(--aw-rh-privacy) - var(--aw-rh-presence)
     )

@@ -195,8 +195,8 @@ function isRelevant(changed: ReadonlySet<keyof UiState> | undefined): boolean {
 
 const panel: Panel = {
   id: 'mode',
-  area: 'bottom-left',
-  order: 10,
+  area: 'top-right',
+  order: 5,
   mount({ api, state, el, set, toast }) {
     const doc = el.ownerDocument;
     let destroyed = false;

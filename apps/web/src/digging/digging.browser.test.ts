@@ -344,6 +344,34 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
       }
 
       activeCtrl.stop();
+
+      // Play controls together on the right (#4827): with a right column present the brush
+      // opens there, directly under Walk / Fly / Craft and above anything that follows.
+      await page.viewport(1440, 900);
+      const topRight = document.createElement('div');
+      topRight.className = 'aw-area aw-top-right';
+      topRight.style.cssText =
+        'position:absolute;top:12px;right:12px;display:flex;flex-direction:column;gap:8px;align-items:flex-end';
+      const rightMode = document.createElement('section');
+      rightMode.className = 'aw-panel aw-p-mode';
+      rightMode.dataset.panel = 'mode';
+      rightMode.style.cssText = 'width:280px;height:44px;box-sizing:border-box';
+      const rightPerf = document.createElement('section');
+      rightPerf.className = 'aw-panel aw-p-perf-hud';
+      rightPerf.style.cssText = 'width:280px;height:60px;box-sizing:border-box';
+      topRight.append(rightMode, rightPerf);
+      uiHost.append(topRight);
+      activeCtrl = attachDiggingBridge(app, { mountHud: true });
+      activeCtrl.setPanelOpen(true);
+      const rightHud = document.querySelector<HTMLElement>('.aw-digging-hud');
+      expect(rightHud?.parentElement).toBe(topRight);
+      expect(rightHud?.previousElementSibling).toBe(rightMode);
+      const rightHudRect = (rightHud as HTMLElement).getBoundingClientRect();
+      expect(rightHudRect.top).toBeGreaterThanOrEqual(rightMode.getBoundingClientRect().bottom);
+      expect(rightHudRect.right).toBeLessThanOrEqual(1440);
+      expect(rectsOverlap(rightHudRect, rightPerf.getBoundingClientRect())).toBe(false);
+
+      activeCtrl.stop();
       uiHost.remove();
 
       // Standalone digging HUD yields cleanly upward for bare-/ audio-captions & toast on 390x844 mobile
