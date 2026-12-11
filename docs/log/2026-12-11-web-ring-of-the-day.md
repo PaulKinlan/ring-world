@@ -43,6 +43,14 @@ All behind `?flags=ring-of-the-day` (off by default; nothing changes on a bare l
   `/r/lokon-fintis/ba-bil/-522.788,0?t=0.38&look=180,8&class=orbital&flags=ring-of-the-day#day=2026-12-11`
   and kept its marker after the address bar sync wrote the position;
   `/day/2030-01-01` opened today's ring with the note.
+- On the preview (`https://7b66515d-arcward.kinlan-test.workers.dev`, commit `1575d13`,
+  headless Chromium without a GPU): `/day/today?flags=ring-of-the-day` became
+  `/r/lokon-fintis?class=orbital&flags=ring-of-the-day#day=2026-12-11`, the card read
+  "Today's ring · Lokon Fintis · Orbital · you are here", "Past days" opened the calendar
+  (`preview-calendar-1440.png`), and `/r/amber-hollow?class=small` with no flag had no card.
+- `pnpm check` first failed two other browser tests (`live-presence/net-worker`,
+  `mobile/integration`): my browser test reset the shared test page's address to its bare
+  path. It now restores the exact address; the whole web browser suite passes (102 files).
 - Link preview for a `/day/` link: none (plain `index.html`, no Open Graph tags). Filed as
   #4979 with what the Worker needs to do.
 
@@ -57,6 +65,7 @@ All behind `?flags=ring-of-the-day` (off by default; nothing changes on a bare l
 | `calendar-1440.png` | The calendar on the first day |
 | `calendar-phone-390.png` | The calendar at 390x844 |
 | `page-1280x720.png` | A short window: see #4980 |
+| `preview-calendar-1440.png` | The calendar on the Cloudflare preview |
 
 Taken with Playwright Chromium from the cloud container (software rendering: HUD only, the
 world is not drawn). Needs a look on a real GPU with the world behind it.
@@ -72,4 +81,3 @@ world is not drawn). Needs a look on a real GPU with the world behind it.
 ## Left unfinished
 
 - Postcards on the calendar (#4978).
-- Tried on the preview URL: see the pull request for the result.
