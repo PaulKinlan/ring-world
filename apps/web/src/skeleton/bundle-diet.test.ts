@@ -208,6 +208,7 @@ describe('cold-boot bundle diet guards', () => {
       'rng',
       'sim',
       'transport',
+      'worldgen',
     ] as const;
 
     for (const pkg of purePackages) {

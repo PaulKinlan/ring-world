@@ -12,7 +12,7 @@ import {
   type WorldLabDetail,
   type WorldLabGeneratorOption,
 } from '@arcward/ui';
-import { listWorldGenerators } from '@arcward/worldgen';
+import { listWorldGeneratorMeta } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 
 export const MAX_WORLD_LAB_URL_CHARS = 2048;
@@ -57,9 +57,9 @@ export function resolveLiveWorldLabGenerators(): readonly WorldLabGeneratorOptio
   const curatedById = new Map<string, WorldLabGeneratorOption>(
     WORLD_LAB_DEFAULT_GENERATORS.map((g) => [g.id, g]),
   );
-  let live: ReturnType<typeof listWorldGenerators>;
+  let live: ReturnType<typeof listWorldGeneratorMeta>;
   try {
-    const rawLive = listWorldGenerators();
+    const rawLive = listWorldGeneratorMeta();
     live = Array.isArray(rawLive) ? rawLive : [];
   } catch {
     live = [];

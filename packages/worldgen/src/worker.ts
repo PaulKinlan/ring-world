@@ -21,6 +21,7 @@ import {
 } from '@arcward/core';
 import { type JobOutput, listen, type PortLike, serveJobs } from '@arcward/transport';
 import { type RingContext, ringContext } from './context/ring-context.ts';
+import { ensureGeneratorForSpec, needsWorldGeneratorLoad } from './generators/lazy.ts';
 
 /** Contract implemented by every `./**\/job.ts` handler module inside `@arcward/worldgen`. */
 export interface WorldgenJobHandler<
@@ -125,6 +126,7 @@ export function startWorldgenWorker(
   // Bounded cache of the most recent rings by RingKey so in-flight jobs during a ring
   // switch resolve cleanly while stale unknown keys fail loudly.
   const contexts = new Map<RingKey, RingContext>();
+  const pendingGenerators = new Map<RingKey, Promise<void>>();
   const ringOrder: RingKey[] = [];
   let current: RingContext | null = null;
   let stopJobs: (() => void) | null = null;
@@ -210,9 +212,27 @@ export function startWorldgenWorker(
     if (existingIdx !== -1) ringOrder.splice(existingIdx, 1);
     ringOrder.push(ctx.ringKey);
     contexts.set(ctx.ringKey, ctx);
+    if (needsWorldGeneratorLoad(ctx.spec)) {
+      const rk = ctx.ringKey;
+      const loadTask = ensureGeneratorForSpec(ctx.spec)
+        .then(() => undefined)
+        .catch((err) => {
+          const e = err instanceof Error ? err : new Error(String(err));
+          postError(`worldgen worker failed loading generator: ${e.message}`, e.stack);
+        })
+        .finally(() => {
+          if (pendingGenerators.get(rk) === loadTask) {
+            pendingGenerators.delete(rk);
+          }
+        });
+      pendingGenerators.set(rk, loadTask);
+    }
     while (ringOrder.length > MAX_CACHED_RINGS) {
       const evicted = ringOrder.shift();
-      if (evicted !== undefined) contexts.delete(evicted);
+      if (evicted !== undefined) {
+        contexts.delete(evicted);
+        pendingGenerators.delete(evicted);
+      }
     }
   };
 
@@ -260,6 +280,19 @@ export function startWorldgenWorker(
           const ctx = contexts.get(job.ringKey);
           if (!ctx) {
             throw new Error(`worldgen worker has no RingContext for ringKey "${job.ringKey}"`);
+          }
+          const pendingGen = pendingGenerators.get(job.ringKey);
+          if (pendingGen) {
+            return pendingGen.then(() => {
+              if (stopped) throw new Error('worldgen worker stopped');
+              return handler.handle(ctx, job);
+            });
+          }
+          if (needsWorldGeneratorLoad(ctx.spec)) {
+            return ensureGeneratorForSpec(ctx.spec).then(() => {
+              if (stopped) throw new Error('worldgen worker stopped');
+              return handler.handle(ctx, job);
+            });
           }
           return handler.handle(ctx, job);
         },
@@ -325,6 +358,7 @@ export function startWorldgenWorker(
       }
       detachErrorListeners();
       contexts.clear();
+      pendingGenerators.clear();
       ringOrder.length = 0;
       current = null;
       if (obsPort) {

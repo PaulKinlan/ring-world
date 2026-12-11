@@ -22,7 +22,11 @@ import {
   packAcousticProbeResult,
 } from './world-probe-protocol.ts';
 
-type WorldgenMod = WorldgenAcousticModule & WorldgenBuildersHallModule;
+type WorldgenMod = WorldgenAcousticModule &
+  WorldgenBuildersHallModule & {
+    readonly needsWorldGeneratorLoad?: (spec: RingSpec) => boolean;
+    readonly ensureGeneratorForSpec?: (spec: RingSpec) => Promise<unknown>;
+  };
 
 export interface AudioProbeWorkerHost {
   onMessage(msg: AudioProbeWorkerRequest | null | undefined): AudioProbeWorkerResponse | null;
@@ -39,6 +43,19 @@ export function createAudioProbeWorkerHost(worldgen: WorldgenMod): AudioProbeWor
   const hallCache = createBuildersHallCache();
   const posScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
+  const rebuildQueries = (spec: RingSpec): void => {
+    try {
+      acousticQueries = createWorldgenAcousticQueries(worldgen, spec);
+    } catch {
+      acousticQueries = null;
+    }
+    try {
+      hallQueries = createWorldgenBuildersHallQueries(worldgen, spec);
+    } catch {
+      hallQueries = null;
+    }
+  };
+
   return {
     onMessage(msg: AudioProbeWorkerRequest | null | undefined): AudioProbeWorkerResponse | null {
       if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return null;
@@ -49,15 +66,24 @@ export function createAudioProbeWorkerHost(worldgen: WorldgenMod): AudioProbeWor
         acousticQueries = null;
         hallQueries = null;
         if (activeSpec) {
-          try {
-            acousticQueries = createWorldgenAcousticQueries(worldgen, activeSpec);
-          } catch {
-            acousticQueries = null;
-          }
-          try {
-            hallQueries = createWorldgenBuildersHallQueries(worldgen, activeSpec);
-          } catch {
-            hallQueries = null;
+          rebuildQueries(activeSpec);
+          if (
+            typeof worldgen.needsWorldGeneratorLoad === 'function' &&
+            typeof worldgen.ensureGeneratorForSpec === 'function' &&
+            worldgen.needsWorldGeneratorLoad(activeSpec)
+          ) {
+            const genAtRequest = activeRingGen;
+            const specAtRequest = activeSpec;
+            void worldgen
+              .ensureGeneratorForSpec(specAtRequest)
+              .then(() => {
+                if (activeRingGen === genAtRequest && activeSpec === specAtRequest) {
+                  rebuildQueries(specAtRequest);
+                }
+              })
+              .catch(() => {
+                // Keep canonical fallback queries if lazy generator chunk fails.
+              });
           }
         }
         return null;
@@ -133,7 +159,7 @@ function isDedicatedWorkerContext(): boolean {
 
 if (isDedicatedWorkerContext()) {
   bootstrapSeededWorker(async () => {
-    const worldgen = await import('@arcward/worldgen');
+    const worldgen = await import('./world-probe-worldgen-boot.ts');
     const host = createAudioProbeWorkerHost(worldgen);
     const scope = self as unknown as WorkerGlobalScopeLike;
     scope.addEventListener('message', (ev: MessageEvent) => {

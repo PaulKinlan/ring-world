@@ -1,9 +1,9 @@
 import { TILE_HEIGHT_SAMPLES } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { ringContext, SEA_LEVEL_M } from '../context/ring-context.ts';
 import { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
-import { getWorldGenerator } from './registry.ts';
+import { getWorldGenerator, registerAllWorldGenerators } from './registry.ts';
 import { topopolisV1Generator } from './topopolis-v1.ts';
 
 function topopolisCtx() {
@@ -28,6 +28,9 @@ function waterStretches(ctx: ReturnType<typeof topopolisCtx>, uM: number): numbe
 }
 
 describe('topopolis-v1 generator', () => {
+  beforeAll(() => {
+    registerAllWorldGenerators();
+  });
   it('is registered under its id and supports closed ends only', () => {
     expect(getWorldGenerator('topopolis-v1')).toBe(topopolisV1Generator);
     expect(topopolisV1Generator.supportsEnds).toEqual(['caps']);

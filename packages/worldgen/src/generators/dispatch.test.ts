@@ -5,7 +5,7 @@ import {
   TILE_MATERIAL_SAMPLES,
 } from '@arcward/core';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { generateOverview } from '../overview/overview.ts';
 import { groundFor } from '../terrain/ground.ts';
@@ -17,12 +17,16 @@ import {
   generatorForSpec,
   getWorldGenerator,
   hasWorldGenerator,
+  registerAllWorldGenerators,
   registerWorldGenerator,
   unregisterWorldGenerator,
 } from './registry.ts';
 import { ringV1Generator } from './ring-v1.ts';
 
 describe('live WorldGenerator entrypoint dispatch (#2219, #3198)', () => {
+  beforeAll(() => {
+    registerAllWorldGenerators();
+  });
   it('fast-paths open rings bit-exact with canonical ring-v1', () => {
     const { spec } = ringSpecFromName('amber-hollow', presets.small);
     const ctx = ringContext(spec);

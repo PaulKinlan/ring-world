@@ -9,7 +9,7 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
-import { groundFor } from '@arcward/worldgen';
+import { groundFor, needsWorldGeneratorLoad } from '@arcward/worldgen';
 import { discretePressCount } from '../core/input.ts';
 import type { System, ViewMode, World } from '../core/types.ts';
 import { copyPos, DEFAULT_FOV_RAD, setMode, teleport } from '../core/world.ts';
@@ -97,7 +97,9 @@ export function defaultGroundForRing(ring: RingSpec): Ground {
   }
   try {
     g = groundFor(sharedRingContext(ring));
-    worldgenGroundCache.set(ring, g);
+    if (!needsWorldGeneratorLoad(ring)) {
+      worldgenGroundCache.set(ring, g);
+    }
     return g;
   } catch {
     return createFlatGround(ring.circumferenceM, 0);

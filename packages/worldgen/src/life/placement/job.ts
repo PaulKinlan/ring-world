@@ -2,8 +2,6 @@
 import type { GenJob, GenResult } from '@arcward/core';
 import type { JobOutput } from '@arcward/transport';
 import type { RingContext } from '../../context/ring-context.ts';
-// Register all built-in pluggable world generators before handling any `genPlants` worker job.
-import '../../generators/registry.ts';
 import type { WorldgenJobHandler } from '../../worker.ts';
 import { placePlants } from './place.ts';
 

@@ -2,6 +2,7 @@ import { floorMod, type Ground, type RingPos, TILE_BASE_M, tilesAround } from '@
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { ensureGeneratorForSpec } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
@@ -378,6 +379,7 @@ describe('sim/fauna M3 living-ring ecology, seed, and terminator migration depth
   it("keeps surface and water fauna off O'Neill Option B glass strips under strong cross-glass wind and meets the tick budget", async () => {
     const baseSpec = ringSpecFromName('amber-arc').spec;
     const optBSpec = { ...baseSpec, ends: 'caps' as const, bands: 4 };
+    await ensureGeneratorForSpec(optBSpec);
     const totalTs0 = tilesAround(0, optBSpec.circumferenceM);
     // Start strictly inside the center of the first land strip (sNorm = 0.125, well inside [0.015, 0.485)).
     const pos: RingPos = { ts0: Math.floor(totalTs0 * 0.125), s: 16, u: 0, h: 20 };

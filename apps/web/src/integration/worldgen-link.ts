@@ -43,7 +43,9 @@ import {
   applyInlandWater,
   baseHeightAt,
   createOverviewInlandWaterForSpec,
+  ensureGeneratorForSpec,
   generatorForSpec,
+  needsWorldGeneratorLoad,
   type OverviewInlandWater,
   overviewProvinceAt,
   overviewProvinceCount,
@@ -1299,6 +1301,15 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     spec = s;
     key = ringKey(s);
     heightSampler.reset();
+    if (needsWorldGeneratorLoad(s)) {
+      void ensureGeneratorForSpec(s)
+        .then(() => {
+          if (spec === s) heightSampler.reset();
+        })
+        .catch(() => {
+          // Keep canonical fallback sampler if lazy generator chunk fails.
+        });
+    }
     craftTelemetry = null;
     craftPrefetch?.reset(pool);
     clearWaterTracking();

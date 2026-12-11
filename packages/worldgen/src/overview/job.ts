@@ -2,7 +2,6 @@
 import type { GenJob, GenResult } from '@arcward/core';
 import type { JobOutput } from '@arcward/transport';
 import type { RingContext } from '../context/ring-context.ts';
-import '../generators/registry.ts';
 import type { WorldgenJobHandler } from '../worker.ts';
 import { generateOverview } from './overview.ts';
 

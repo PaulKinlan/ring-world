@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "The pure world function: heights, materials, tiles, the overview, ground queries, and the worldgen worker.",
   "exports": {
     ".": "./src/index.ts"
