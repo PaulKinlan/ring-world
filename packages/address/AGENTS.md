@@ -2,7 +2,7 @@
 
 World URLs: parse, format, normalise ring names, encode sectors as pronounceable words.
 
-- **Layer:** 2. May depend only on packages of a lower layer: `@arcward/core`.
+- **Layer:** 2. May depend only on packages of a lower layer: `@arcward/core`, `@arcward/rng`.
 - **Tasks:** `address` (see `docs/tasks/`, and the matching GitHub issue).
 - **Plan:** `docs/plan/2026-12-08-implementation-plan.md`.
 
