@@ -42,7 +42,9 @@ const CSS = `
 }
 .aw-hw-btn[hidden] { display: none; }
 .aw-hw-btn:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
-.aw-clean .aw-hw { display: none; }
+html.aw-clean .aw-hw,
+body.aw-clean .aw-hw,
+body:has(.aw-ui.aw-clean) .aw-hw { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .aw-hw-fill { transition: none; }
 }
