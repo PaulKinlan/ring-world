@@ -188,6 +188,8 @@ export const PLUMBING = [
   // for the same reason as mobile-shell.
   'no-input-touch-and-drag-look',
   'no-ui-mobile-layout',
+  // A default with a flag file that changes only the ring spec; left out for the same reason.
+  'no-class-atmosphere',
   // M2 world objects are default page + render flags that do not depend on the M1.5 stack.
   ...WORLD_OBJECTS_DEFAULT_FLAGS.map((f) => `no-${f}`),
 ];

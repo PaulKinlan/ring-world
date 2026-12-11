@@ -19,8 +19,12 @@ const PHONE = { width: 844, height: 390, dpr: 3 } as const;
 const LAPTOP = { width: 1280, height: 720 } as const;
 /** The two flags this task made default; switching both off is main before it. */
 const BEFORE = ['no-input-touch-and-drag-look', 'no-ui-mobile-layout'];
-/** Default flags that move the start view after boot (on by default since 2026-12-11). */
-const STILL = ['no-first-light', 'no-app-sector-link-landing'];
+/**
+ * Defaults (since 2026-12-11) that change the overlay from load to load: the arrival flags
+ * move the start view after boot, and the living ring feeds the contextual HUD, which shows
+ * panels such as the caves readout when world data says so, at a time that varies.
+ */
+const STILL = ['no-first-light', 'no-app-sector-link-landing', 'no-living-ring'];
 
 let sk: Skeleton | undefined;
 let emulating = false;
