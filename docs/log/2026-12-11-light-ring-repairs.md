@@ -69,5 +69,5 @@ All five paths stay strictly within the `<= 10%` overhead budget (with scalar pa
 
 - `pnpm --filter @arcward/light run lint`: PASS (`39` files, `0` errors/warnings).
 - `pnpm --filter @arcward/light run typecheck`: PASS.
-- `pnpm --filter @arcward/light test`: PASS (`10/10` test files, `59/59` tests in `1.44 s`).
-- Full workspace `pnpm install --frozen-lockfile --prefer-offline && pnpm check`: recorded below after commit.
+- `pnpm --filter @arcward/light test`: PASS (`10/10` test files, `59/59` tests in `1.28 s`).
+- Full workspace `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (`1e020e0b9`): **`pnpm check passed on 1e020e0b9 in 14 s`** (`19/19` repo checks, `17/17` affected workspace tasks: `@arcward/light` `10/10` / `59/59`, `@arcward/sim`, `@arcward/render`, `@arcward/collector` `46/46` / `339/339` + dry-run build, `@arcward/web` `331/331` / `1,971/1,971` + `vite build`; `@arcward/light` has no `test:browser`). Re-verified on final merged HEAD after merging latest `origin/main`.
