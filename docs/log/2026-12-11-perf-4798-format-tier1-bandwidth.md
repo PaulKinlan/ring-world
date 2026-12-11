@@ -28,7 +28,7 @@ Progressive WebGPU `texture-formats-tier1` storage-format diet across `@arcward/
 
 ## Bonus Fix Included (Coordinated with `#5074`)
 
-- **`packages/render/src/reflections/ssr.ts` (`#getWetOpaquePipe`) + `packages/render/src/reflections/pass.test.ts`:** Removed unreferenced `SSR_TEMPORAL: 0` and `SSR_USE_WATER_DEPTH: 0` pipeline override constants from `csWetOpaqueSsr` (which only references `SSR_USE_SPEC`, `SSR_HIZ_ENABLED`, `SSR_PROBE_ONLY`), eliminating a strict-WebGPU pipeline-creation validation error on wet-opaque frames (`reflections/pass.test.ts` `13/13` PASS).
+- **`packages/render/src/reflections/ssr.ts` (`#getWetOpaquePipe`) + `packages/render/src/reflections/pass.test.ts` + `packages/render/src/device/pipeline-constants.test.ts`:** Removed unreferenced `SSR_TEMPORAL: 0` and `SSR_USE_WATER_DEPTH: 0` pipeline override constants from `csWetOpaqueSsr` (which only references `SSR_USE_SPEC`, `SSR_HIZ_ENABLED`, `SSR_PROBE_ONLY`), eliminating a strict-WebGPU pipeline-creation validation error on wet-opaque frames (`reflections/pass.test.ts` `13/13` PASS), and removed the final temporary entry from `IN_FLIGHT_PR_EXCEPTIONS` in `device/pipeline-constants.test.ts` (`0` exceptions remaining across `@arcward/render`, `2/2` PASS).
 
 ## Real Apple Metal 3 Hardware Verification
 
@@ -55,12 +55,16 @@ Measured on Apple Silicon (`apple · metal-3`, macOS arm64, Chrome `159.0.8154.6
 - `packages/render/src/ambient/pass.browser.test.ts`: `7/7` PASS (`2,792 ms`, `footAo=0.737 openAo=1.000 behindEdgeAo=1.000`)
 
 ### 2. Live Renderer `macbook-coastal-high` (`2429×1518` settled Retina) & Visual Parity
-- **Live `AmbientPass` VRAM (`render:mem.ambient`, 8-run `ABBAABBA`):** `12,037,884 B -> 11,066,364 B` (**exact `-971,520 B` / `-8.1%` across all 4/4 pairs**, matching `ceil(1215/256)*256 × 759 = 971,520 B` eliminated `#r8StageBuf`), **`0` GPU errors** across all 8 runs.
-- **Control-normalized `ABBAABBA` GPU p50 deltas (measured under concurrent `[chromium-slot]` load; clean zero-contention per-pass Metal 3 timing check queued when both locks are idle):**
-  - `NORM gpu.ambient.p50`: `0.291 ms -> 0.272 ms` (`-0.019 ms`, `-6.5%`)
-  - `NORM gpu.resolve.p50`: `0.897 ms -> 0.844 ms` (`-0.053 ms`, `-5.9%`)
-  - `NORM gpuSumP50Ms`: `7.420 ms -> 7.338 ms` (`-0.082 ms`, `-1.1%`)
-  - Note: raw run-to-run variance was elevated (`run 0–3` coincided with concurrent Chromium WebGPU browser tests on the shared GPU).
+- **Zero-contention 4-run `ABBA` (`tier1=OFF` vs `tier1=ON`, `apple · metal-3`, `0` GPU errors across all runs):**
+  - `gpuSumP50Ms`: **`6.732 ms -> 6.434 ms`** (**`-0.299 ms` / `-4.4%`**, pairs `[-0.207, -0.391]`)
+  - `gpu.frame.p50`: **`6.137 ms -> 5.996 ms`** (**`-0.141 ms` / `-2.3%`**, pairs `[-0.031, -0.252]`, best `5.944 ms`)
+  - `gpu.water.p50` (sampling `ReflectionProbe` `rg11b10ufloat` `349 KB` vs `698 KB` + `CloudShadowMap` `rg16float`): **`0.649 ms -> 0.436 ms`** (**`-0.213 ms` / `-32.8%`**, pairs `[-0.207, -0.219]`)
+  - `gpu.reflections.p50`: **`0.241 ms -> 0.226 ms`** (**`-0.015 ms` / `-6.4%`**, pairs `[-0.028, -0.003]`)
+  - `gpu.post.p50`: **`0.313 ms -> 0.307 ms`** (**`-0.006 ms` / `-1.8%`**, pairs `[-0.010, -0.001]`)
+  - `gpu.clouds.p50`: **`0.264 ms -> 0.261 ms`** (**`-0.003 ms` / `-0.9%`**, pairs `[-0.001, -0.004]`)
+  - `gpu.resolve.p50`: **`0.835 ms -> 0.832 ms`** (**`-0.003 ms` / `-0.4%`**, pairs `[+0.007, -0.013]`)
+  - `gpu.ambient.p50`: `0.132 ms -> 0.146 ms` (`+0.014 ms` inside compute pass timestamp now that fused `r8unorm` store replaces the separate untimed `copyBufferToTexture` blit + `csPackR8`)
+  - **Live `AmbientPass` VRAM (`render:mem.ambient`):** `12,037,884 B -> 11,066,364 B` (**exact `-971,520 B` / `-8.1%`** across every pair, matching `ceil(1215/256)*256 × 759 = 971,520 B` eliminated `#r8StageBuf`).
 - **1920×1080 Visual Parity (`tier1=ON` vs `tier1=OFF`):**
   - Deterministic/static reference shots (`ref-from-the-ridge` `0.0000%` `maxD=1`, `ref-into-the-star` `0.0000%` `maxD=1`, `ref-long-dusk` `0.0004%` `maxD=4`, `ref-first-light` `0.0678%`) match cleanly.
   - Visually inspected `ref-into-the-ground` and `ref-high-day` PNG pairs side by side (no banding, NaN/black pixels, reflection shifts, or halo artifacts; dynamic cloud drift / auto-exposure accounts for cross-launch pixel diffs).
