@@ -54,7 +54,7 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [45-cool-before-it-stutters.md](45-cool-before-it-stutters.md) | Idea W5 (proposed, nothing built): graphics step down when the laptop starts to labour, before frames drop |
 | [46-the-ring-keeps-time.md](46-the-ring-keeps-time.md) | Idea W6 (proposed, nothing built): upcoming eclipses, migrations and storms at the places you care about, in the game and as notifications |
 | [47-bring-your-own-hardware.md](47-bring-your-own-hardware.md) | Idea W7 (proposed, nothing built): play echo stones and wind chimes from a MIDI keyboard; fly with a flight stick |
-| [48-keep-your-world.md](48-keep-your-world.md) | Idea W8 (proposed, nothing built): saves the browser will not clear, and one file you can export, back up or hand to a friend |
+| [48-keep-your-world.md](48-keep-your-world.md) | Idea W8 (proposed; save registry built): saves the browser will not clear, and one file you can export, back up or hand to a friend |
 | [49-field-notes-from-a-photo.md](49-field-notes-from-a-photo.md) | Idea W9 (proposed, nothing built): take an in-game photo and get a short naturalist's note about what is in view, written on the device |
 | [50-reach-more-machines.md](50-reach-more-machines.md) | Idea W10 (proposed, nothing built): run on older Android phones and Linux setups where full WebGPU is not available |
 | [51-ring-of-the-day.md](51-ring-of-the-day.md) | Idea G1 (proposed, nothing built): everyone gets the same new ring each day; its shared atlas fills in over 24 hours, then it is kept as a gallery |

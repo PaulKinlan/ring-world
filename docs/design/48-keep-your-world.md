@@ -1,6 +1,6 @@
 # 48. Keep your world (idea W8)
 
-Status: **proposed design, nothing built.** Idea W8 of
+Status: **proposed design; the save registry (#4912) is built, the file and the buttons are not.** Idea W8 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -18,6 +18,17 @@ One button saves everything you have done (digging, building, cairns, atlas, jou
 - Saving uses the file picker (File System Access) where it exists and a plain download where it does not. Loading uses the picker or a file input.
 - Loading asks: replace everything, or merge. Merge is per store and only where the store says it can (atlas and journal can; settings replace).
 - A loaded file is untrusted input. Every section is checked against its store's schema and size limits before anything is written; names and notes are treated as text, never as markup; a bad file changes nothing.
+
+## The save registry (built, #4912)
+
+`apps/web/src/save-registry/` holds the list: 51 stores, each with a name, a version, a
+kind and the storage names it uses. 40 go into a world file (kinds `world`, `progress`,
+`settings`); caches, per-machine facts and per-tab marks are listed so the tests know them
+and are never exported. Stores are read and written where they live (decision
+`2026-12-11-save-registry-reads-storage-directly`), so no store's own code changed. Merge is
+per record: a ring the player already has is kept. Two tests fail when a store is added
+without an entry: one reads the source, one starts the page. The inventory is in
+`docs/log/2026-12-11-app-save-registry.md`; how to add an entry is in the folder's README.
 
 ## What it builds on (checked on `main` at `4ae639e`)
 
