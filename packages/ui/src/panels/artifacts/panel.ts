@@ -1,6 +1,7 @@
 // Physical World Artifacts UI panel (`?flags=physical-artifacts`, `#194`):
 // completely dormant (`el.hidden = true`, zero DOM, zero rAF) until `boot.ts` activates it.
 import { emptyViewState, type ViewState } from '@arcward/core';
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText, uid } from '../../dom.ts';
 import { formatLength } from '../../format.ts';
 import type { Panel } from '../../types.ts';
@@ -383,15 +384,18 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-artifacts,
   min-height: 36px;
   padding: 0.36em 0.8em;
 }
+${progressiveDialogCss('dialog.aw-artifact-dialog')}
 @media (prefers-reduced-motion: reduce) {
   .aw-ui button.aw-artifact-marker,
   .aw-ui button.aw-artifact-marker[data-audible="true"],
   .aw-artifact-marker,
   .aw-artifact-marker[data-audible="true"],
+  dialog.aw-artifact-dialog,
   .aw-artifact-dialog,
   .aw-artifact-dialog::backdrop {
     transition: none;
     animation: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {
@@ -1251,7 +1255,7 @@ const panel: Panel = {
 
       dialogEl = h(
         'dialog',
-        { class: 'aw-artifact-dialog', 'aria-labelledby': titleId },
+        { class: 'aw-artifact-dialog', closedby: 'any', 'aria-labelledby': titleId },
         h(
           'div',
           { class: 'aw-artifact-dialog-head' },

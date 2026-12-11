@@ -122,6 +122,7 @@ describe('flag-hub v2 browser UI (#3598)', () => {
 
     const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-flaghub-dialog');
     expect(dialog).not.toBeNull();
+    expect(dialog?.getAttribute('closedby')).toBe('any');
     expect(dialog?.open).toBe(true);
 
     // 6 curated Experience Bundles appear first in the preset strip (incl. v3 O'Neill Showcase & AI Agent & Multiplayer).
