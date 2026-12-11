@@ -3,6 +3,8 @@
 // against the collector's `/_/w/:ringKey/{region,ops}` endpoints using exact Level-5
 // (2,048 m) region keys, idempotent `clientOpId` retries, and `hideAgents` filtering.
 // Stays 100% silent (zero network requests) on `/r/` untouched worlds.
+// #4765: Explicit `?flags=shared-world-sync` loads eagerly; bare `/` (/r/) loads a tiny gate
+// keeping `boot.ts` and the `net` worker host unloaded unless `/w/<ring>` opens.
 import type { SharedWorldSyncController } from '../shared-world/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
@@ -20,19 +22,36 @@ const flag: FeatureFlag = {
 
     let stopped = false;
     let controller: SharedWorldSyncController | undefined;
+    let stopStub: (() => void) | undefined;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(SHARED_WORLD_SYNC_FLAG);
 
-    void import('../shared-world/boot.ts').then(
-      ({ attachSharedWorldSync }) => {
-        if (stopped) return;
-        controller = attachSharedWorldSync(app);
-      },
-      () => {
-        // Optional feature flag: dynamic load failure never blocks the game.
-      },
-    );
+    if (explicit) {
+      void import('../shared-world/boot.ts').then(
+        ({ attachSharedWorldSync }) => {
+          if (stopped) return;
+          controller = attachSharedWorldSync(app);
+        },
+        () => {
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
+      );
+    } else {
+      void import('../shared-world/stub.ts').then(
+        ({ attachSharedWorldSyncStub }) => {
+          if (stopped) return;
+          stopStub = attachSharedWorldSyncStub(app);
+        },
+        () => {
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
+      );
+    }
 
     return () => {
       stopped = true;
+      stopStub?.();
+      stopStub = undefined;
       if (controller) {
         controller.stop();
         controller = undefined;
