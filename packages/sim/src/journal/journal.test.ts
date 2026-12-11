@@ -82,6 +82,7 @@ describe('packages/sim/src/journal (#1109)', () => {
     for (const k of JOURNAL_ENTRY_KINDS) expect(isValidJournalEntryKind(k)).toBe(true);
     expect(JOURNAL_ENTRY_KIND_META.map((m) => m.id)).toEqual([...JOURNAL_ENTRY_KINDS]);
     expect(JOURNAL_ENTRY_KIND_META.find((m) => m.id === 'lap')?.label).toBe('Lap');
+    expect(JOURNAL_ENTRY_KIND_META.find((m) => m.id === 'journey')?.label).toBe('Journey');
     for (const t of JOURNAL_FIELD_TAGS) expect(isValidJournalFieldTag(t)).toBe(true);
     for (const g of JOURNAL_BUILDER_GLYPHS) expect(isValidJournalBuilderGlyph(g)).toBe(true);
 
@@ -556,6 +557,15 @@ describe('packages/sim/src/journal (#1109)', () => {
     });
     expect(lapEntry.ok).toBe(true);
     expect(copy.summary().countsByKind.lap).toBe(1);
+    const journeyEntry = copy.recordEntry({
+      kind: 'journey',
+      pos: landPos,
+      elevationM: 12,
+      simTimeS: 650,
+      pinned: true,
+    });
+    expect(journeyEntry.ok).toBe(true);
+    expect(copy.summary().countsByKind.journey).toBe(1);
     expect(
       copy.importSnapshot({
         ...snap,
@@ -563,11 +573,12 @@ describe('packages/sim/src/journal (#1109)', () => {
       }),
     ).toBe(false);
 
-    // A snapshot carrying a valid `lap` entry round-trips intact (#4964).
+    // A snapshot carrying a valid `lap` and `journey` entry round-trips intact (#4964, #5115).
     const lapSnap = copy.exportSnapshot();
     const lapCopy = new FieldJournalLog(log.ringKey, C);
     expect(lapCopy.importSnapshot(structuredClone(lapSnap))).toBe(true);
     expect(lapCopy.summary().countsByKind.lap).toBe(1);
+    expect(lapCopy.summary().countsByKind.journey).toBe(1);
     const inheritedSnap = Object.create(snap) as unknown;
     expect(copy.importSnapshot(inheritedSnap)).toBe(false);
     const inheritedEntry = Object.create(snap.entries[0] ?? null) as unknown;

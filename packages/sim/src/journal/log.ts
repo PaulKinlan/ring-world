@@ -382,6 +382,7 @@ export class FieldJournalLog {
       artifact: 0,
       marking: 0,
       lap: 0,
+      journey: 0,
     };
     const glyphSightings: Record<JournalBuilderGlyph, number> = {
       water: 0,

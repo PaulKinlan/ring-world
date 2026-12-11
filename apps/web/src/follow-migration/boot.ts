@@ -7,9 +7,9 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import {
   type JourneyEvent,
-  journeyChapterRequest,
   journeysOnOffer,
   realTimeMsOfRingTime,
+  type StageWitnessedEvent,
 } from '@arcward/sim';
 import { FIELD_JOURNAL_ACTION_EVENT } from '@arcward/ui';
 import type { Journey } from '@arcward/worldgen';
@@ -38,6 +38,16 @@ type FollowMigrationApp = Pick<
   App,
   'spec' | 'sim' | 'readCurrentView' | 'readLiveView' | 'onRingChange' | 'fovDeg'
 >;
+
+function stageTags(
+  event: StageWitnessedEvent,
+): ('water-source' | 'high-ridge' | 'flora-cluster')[] {
+  const { kind, crossesWater } = event.stage;
+  if (kind === 'crossing' || crossesWater) return ['water-source'];
+  if (kind === 'pass') return ['high-ridge'];
+  if (kind === 'summer-grounds' || kind === 'gathering') return ['flora-cluster'];
+  return [];
+}
 
 /** The game's field of view setting is horizontal, for a 16:9 frame. */
 const DEFAULT_FOV_DEG = 80;
@@ -104,7 +114,7 @@ export function attachFollowMigration(
           detail: {
             action: 'log-entry',
             kind: 'landmark',
-            tags: journeyChapterRequest(event).tags,
+            tags: stageTags(event),
             pinned: true,
           },
         }),

@@ -286,19 +286,25 @@ describe('JourneyTracker (#4947)', () => {
     expect('evil' in (extra.snapshot().active?.journey ?? {})).toBe(false);
   });
 
-  it('writes a journal chapter for a witnessed stage', () => {
+  it('writes a pinned journey journal chapter for a witnessed stage (#5115)', () => {
     const j = journey();
     const t = joined(j);
     const log = new FieldJournalLog(KEY, C);
     const ev = t.update(stageOf(j, 1).pos, mid(stageOf(j, 1))) as StageWitnessedEvent;
     const req = journeyChapterRequest(ev);
+    expect(req.kind).toBe('journey');
     expect(req.pinned).toBe(true);
     expect(req.simTimeS).toBe(ev.witnessedS);
     expect(req.pos).toEqual(stageOf(j, 1).pos);
-    expect(req.tags).toEqual(['water-source']);
+    expect(req.tags).toBeUndefined();
     const out = recordChapterInJournal(log, ev);
     expect(out.ok).toBe(true);
-    if (out.ok) expect(out.entry.pinned).toBe(true);
+    if (out.ok) {
+      expect(out.entry.kind).toBe('journey');
+      expect(out.entry.tags).toEqual([]);
+      expect(out.entry.pinned).toBe(true);
+    }
+    expect(log.summary().countsByKind.journey).toBe(1);
   });
 
   it('offers the journeys of the ring year that holds now, near the player', () => {

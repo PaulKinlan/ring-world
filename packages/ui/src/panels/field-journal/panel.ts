@@ -462,7 +462,7 @@ export const panel: Panel = {
     let status: FieldJournalStatus | null = null;
 
     let filterMode: FilterMode = 'all';
-    let selectedLogKind: Exclude<UiJournalEntryKind, 'province' | 'lap'> = 'survey';
+    let selectedLogKind: Exclude<UiJournalEntryKind, 'province' | 'lap' | 'journey'> = 'survey';
     const selectedTags: UiJournalFieldTag[] = [];
     let selectedGlyph: UiJournalBuilderGlyph | null = null;
     let pinNewEntry = false;
@@ -479,7 +479,10 @@ export const panel: Panel = {
     let glyphGridEl: HTMLDivElement | null = null;
     let listEl: HTMLUListElement | null = null;
     let emptyEl: HTMLParagraphElement | null = null;
-    let kindBtns = new Map<Exclude<UiJournalEntryKind, 'province' | 'lap'>, HTMLButtonElement>();
+    let kindBtns = new Map<
+      Exclude<UiJournalEntryKind, 'province' | 'lap' | 'journey'>,
+      HTMLButtonElement
+    >();
     let tagBtns = new Map<UiJournalFieldTag, HTMLButtonElement>();
     let glyphPickBtns = new Map<UiJournalBuilderGlyph | 'none', HTMLButtonElement>();
     let filterBtns = new Map<FilterMode, HTMLButtonElement>();
@@ -953,6 +956,7 @@ export const panel: Panel = {
         ['artifact', 'Artifacts'],
         ['marking', 'Markings'],
         ['lap', 'Laps'],
+        ['journey', 'Journeys'],
       ];
       for (const [mode, label] of filterOpts) {
         const b = doc.createElement('button');

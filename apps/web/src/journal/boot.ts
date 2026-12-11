@@ -745,7 +745,12 @@ export function attachFieldJournal(
 
     if (action === 'log-entry') {
       const rawKind: unknown = ownProp(detail, 'kind');
-      if (!isValidJournalEntryKind(rawKind) || rawKind === 'province' || rawKind === 'lap') {
+      if (
+        !isValidJournalEntryKind(rawKind) ||
+        rawKind === 'province' ||
+        rawKind === 'lap' ||
+        rawKind === 'journey'
+      ) {
         lastStatus = { kind: 'error', text: 'Choose a valid journal entry kind.' };
         publish();
         return;

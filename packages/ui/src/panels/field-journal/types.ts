@@ -18,7 +18,8 @@ export type UiJournalEntryKind =
   | 'cairn'
   | 'artifact'
   | 'marking'
-  | 'lap';
+  | 'lap'
+  | 'journey';
 
 export type UiJournalFieldTag =
   | 'vista'
@@ -85,7 +86,7 @@ export interface FieldJournalPanelDetail {
 export type FieldJournalActionDetail =
   | {
       readonly action: 'log-entry';
-      readonly kind: Exclude<UiJournalEntryKind, 'province' | 'lap'>;
+      readonly kind: Exclude<UiJournalEntryKind, 'province' | 'lap' | 'journey'>;
       readonly tags: readonly UiJournalFieldTag[];
       readonly glyph: UiJournalBuilderGlyph | null;
       readonly pinned: boolean;
@@ -105,6 +106,7 @@ export const UI_JOURNAL_KIND_LABELS: Readonly<Record<UiJournalEntryKind, string>
   artifact: 'Artifact',
   marking: 'Marking',
   lap: 'Lap',
+  journey: 'Journey',
 };
 
 export const UI_JOURNAL_TAG_LABELS: Readonly<Record<UiJournalFieldTag, string>> = {
@@ -133,14 +135,10 @@ export const UI_JOURNAL_GLYPH_LABELS: Readonly<Record<UiJournalBuilderGlyph, str
   star: 'Star',
 };
 
-export const UI_JOURNAL_LOG_KINDS: readonly Exclude<UiJournalEntryKind, 'province' | 'lap'>[] = [
-  'survey',
-  'postcard',
-  'landmark',
-  'cairn',
-  'artifact',
-  'marking',
-];
+export const UI_JOURNAL_LOG_KINDS: readonly Exclude<
+  UiJournalEntryKind,
+  'province' | 'lap' | 'journey'
+>[] = ['survey', 'postcard', 'landmark', 'cairn', 'artifact', 'marking'];
 
 export const UI_JOURNAL_TAGS: readonly UiJournalFieldTag[] = [
   'vista',

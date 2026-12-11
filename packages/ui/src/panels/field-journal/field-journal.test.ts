@@ -24,8 +24,10 @@ describe('ui/panels/field-journal types (#1109)', () => {
     for (const k of UI_JOURNAL_LOG_KINDS)
       expect(UI_JOURNAL_KIND_LABELS[k].length).toBeGreaterThan(0);
     expect(UI_JOURNAL_KIND_LABELS.lap).toBe('Lap');
+    expect(UI_JOURNAL_KIND_LABELS.journey).toBe('Journey');
     expect(UI_JOURNAL_LOG_KINDS).not.toContain('province');
     expect(UI_JOURNAL_LOG_KINDS).not.toContain('lap');
+    expect(UI_JOURNAL_LOG_KINDS).not.toContain('journey');
     for (const t of UI_JOURNAL_TAGS) expect(UI_JOURNAL_TAG_LABELS[t].length).toBeGreaterThan(0);
     for (const g of UI_JOURNAL_GLYPHS) expect(UI_JOURNAL_GLYPH_LABELS[g].length).toBeGreaterThan(0);
   });
@@ -110,6 +112,23 @@ describe('ui/panels/field-journal types (#1109)', () => {
     expect(withLap?.entries).toHaveLength(1);
     expect(withLap?.entries?.[0]?.kind).toBe('lap');
     expect(withLap?.entries?.[0]?.pinned).toBe(true);
+
+    const withJourney = normalizeFieldJournalDetail({
+      active: true,
+      entries: [
+        {
+          id: 'j-jou-1',
+          seq: 2,
+          kind: 'journey',
+          addressLabel: '/r/amber-hollow/tavu/0,0',
+          elevationM: 12,
+          pinned: true,
+        },
+      ],
+    });
+    expect(withJourney?.entries).toHaveLength(1);
+    expect(withJourney?.entries?.[0]?.kind).toBe('journey');
+    expect(withJourney?.entries?.[0]?.pinned).toBe(true);
   });
 
   it('does not steal focus onto the Journal button when openDialog:false arrives while closed', () => {
