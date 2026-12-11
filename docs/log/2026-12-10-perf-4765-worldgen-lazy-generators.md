@@ -60,3 +60,17 @@ All 6 bare-`/` browser worker static closures now leak **`0`** non-default gener
   - `@arcward/collector`: `lint` (`107` files), `typecheck`, `build` (`collector dry-run build passed`), `test:node` **`37/37` / `291/291`**
   - `@arcward/web`: `lint` (`992` files), `typecheck`, `build`, `test:node` **`278/278` / `1,565/1,565`**
 - Queued in `[chromium-slot QUEUE]` for full uncached `pnpm check` (`@arcward/worldgen:test:browser`, `@arcward/sim:test:browser`, `@arcward/web:test:browser`).
+
+### Full `[chromium-slot]` Verification (Post-`origin/main` `8afa40e16` Merge)
+- Merged cleanly through latest `origin/main` `8afa40e16` (post-`#4784`, `#4786`, `#4789`, `#4791`, `#4795`, `#4803`, `#4815`, `#4816`, `#4819`, `#4821`) with `0` conflicts and `0` non-log code/test delta vs audited `ed5c769a3`.
+- Full uncached `[chromium-slot]` `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on **`88e5afe5e`**: **`pnpm check passed on 88e5afe5e in 87 s`**:
+  - `19/19` repo checks PASS in `2.9 s`.
+  - `14/14` affected Turbo tasks PASS in `44.0 s`:
+    - `@arcward/worldgen:test:node`: **`128 passed | 1 skipped (129)` files / `694 passed | 1 skipped (695)` tests**
+    - `@arcward/sim:test:node`: **`85 passed | 1 skipped (86)` files / `650 passed | 1 skipped (651)` tests**
+    - `@arcward/collector:test:node`: **`38/38` files / `304/304` tests** + `collector dry-run build`
+    - `@arcward/web:test:node`: **`279/279` files / `1,574/1,574` tests** + `vite build`
+  - **`0 cached` across all `3/3` browser suites (`39.6 s`):**
+    - `@arcward/worldgen:test:browser`: **`22/22` files / `33/33` tests PASS**
+    - `@arcward/sim:test:browser`: **`1/1` file / `3/3` tests PASS**
+    - `@arcward/web:test:browser`: `chromium-isolated` **`97/97` files / `258/258` tests PASS** + `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests PASS**
