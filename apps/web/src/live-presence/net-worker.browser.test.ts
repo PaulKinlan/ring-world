@@ -80,13 +80,17 @@ describe('dedicated multiplayer net Web Worker (real Chromium Worker)', () => {
       const preview = buildPreviewAvatars({ ts0: 0, s: 250, u: 0, h: 20 });
       ctrl.ingest(preview);
 
-      await vi.waitFor(() => expect(received.some((b) => b.length === 2)).toBe(true), {
-        interval: 5,
-        timeout: 10_000,
-      });
-
-      const last = received.at(-1) ?? [];
-      expect(last.map((a) => a.id)).toEqual(['human-wayfarer', 'agent:surveyor-01']);
+      // On the shared-buffer path the bridge can push the two avatars once from the attach
+      // message (no ids yet, so placeholder slot ids) and again when the update message brings
+      // the ids. Wait for the named ids rather than the first batch of two (#4838 family flake).
+      await vi.waitFor(
+        () =>
+          expect((received.at(-1) ?? []).map((a) => a.id)).toEqual([
+            'human-wayfarer',
+            'agent:surveyor-01',
+          ]),
+        { interval: 5, timeout: 10_000 },
+      );
 
       // In COOP/COEP isolated Chromium, the net worker upgrades automatically to SharedArrayBuffer
       // seqlock; in copy/non-isolated Chromium, it uses zero-copy Float32Array Transferables.
