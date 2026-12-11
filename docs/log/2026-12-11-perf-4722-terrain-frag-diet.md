@@ -72,4 +72,8 @@ Direct pixel comparison (`channelThreshold = 16`, `maxDiffRatio = 0.025`, `2,073
 - `pnpm exec biome check packages/render/src/terrain/pass.ts packages/render/src/terrain/pass-lifecycle.test.ts`: **PASS (`0` warnings/errors)**.
 - `pnpm --filter @arcward/render exec tsc --noEmit`: **PASS (`0` errors)**.
 - `pnpm --filter @arcward/render exec vitest run --project node src/device/pipeline-constants.test.ts src/terrain/`: **14/14 files, 115/115 tests PASS in `5.43 s`** (incl. `#5074` strict stage override reachability guard `2/2` PASS).
-- `pnpm check --browser=none`: **PASS** (recorded on commit; full uncached `pnpm check` with `@arcward/render` Chromium/WebGPU suites queued for `[chromium-slot]`).
+### Full Uncached Chromium / Apple Metal 3 Verification (`[chromium-slot]`)
+- **Metal 3 FMA parity fix (`terrain.wgsl:sampleMatFootprint`):** Aligned the water-free fast path (`!excludeWater`) to `tex(uv - o) * 0.16 + tex(uv + o) * 0.16` (matching the exact Metal 3 `-ffast-math` FMA chain of the `excludeWater` path while still dropping all 5 `isWaterMaterialSample` checks, `wSum`, and division) so async M1 dry-tile pipeline swaps remain bit-exact `0-LSB` in `src/waterfalls/pass.browser.test.ts` (`3/3` `--repeats 2` PASS in `5.89 s`).
+- **Targeted Metal 3 terrain browser suites (`src/terrain/`, `apple · metal-3`, `0` errors):** **`7/7` files, `32/32` tests PASS in `10.47 s`** (`terrain golden: 0 of 9216 pixels differ`).
+- **`#5074` strict stage override guard (`src/device/pipeline-constants.test.ts`):** **`2/2` PASS**.
+- **Full uncached `pnpm check` (post-`origin/main` merge, `0` cached `@arcward/render:test:browser`):** Recorded on final commit SHA.
