@@ -4,6 +4,7 @@ import { parseFlags } from '@arcward/core';
 import { PASS_METADATA } from '@arcward/render';
 import { describe, expect, it } from 'vitest';
 import type { AppOptions } from '../app.ts';
+import { RENDER_PASS_FLAGS } from '../flag-hub/render-pass-flags.ts';
 import atmoHifiFlag from '../flags/atmo-hifi.ts';
 import renderHifiFlag from '../flags/render-hifi.ts';
 import { allFlags } from './flags.ts';
@@ -211,5 +212,12 @@ describe('scenery defaults (decision 2026-12-11-scenery-extras-on)', () => {
     ]) {
       expect(SCENERY_DEFAULT_FLAGS).not.toContain(f);
     }
+  });
+
+  it('keeps Flag Hub RENDER_PASS_FLAGS strictly 1:1 with @arcward/render PASS_METADATA (#5002)', () => {
+    const expected = Object.keys(PASS_METADATA)
+      .sort()
+      .map((id) => [id, PASS_METADATA[id]?.flag] as const);
+    expect(RENDER_PASS_FLAGS).toEqual(expected);
   });
 });
