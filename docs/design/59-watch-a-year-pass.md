@@ -1,6 +1,6 @@
 # 59. Watch a year pass (idea G9)
 
-Status: **proposed design, nothing built.** Idea G9 of
+Status: **renderer part built (`render-season-preview`, #4949); the dial and the clip (`web-year-scrub`, #4950) are next.** See "As built" below. Idea G9 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -50,3 +50,48 @@ Flag: `?flags=year-scrub`. 2 tasks, one issue each.
 ## When
 
 Group 2, "with the Living Ring": starts when M3 is on by default (issue #4853). Tasks in an earlier group can start earlier, as the table shows.
+
+## As built: the renderer part (#4949, 2026-12-11)
+
+Code: `packages/render/src/season-preview/`. Workbench: `packages/render/workbench/season-preview.html`.
+
+- `SeasonPreview` has `prepare(dayOfYear)`, `ready(dayOfYear)`, `show(dayA, dayB, mix)`, and
+  also `pump()` (one slice of keyframe work, called once a frame), `leave()`,
+  `invalidate()`, `setReducedMotion()` and `destroy()`. A year is `daysPerYear` days, given
+  by the caller; days wrap.
+- A keyframe is the *state* the season-dependent passes are fed on that day, not a picture.
+  Fading is done on that state, so everything stays alive during the fade (rain still falls,
+  motes still drift) and showing costs no GPU time of its own: the passes that already draw
+  simply draw with other inputs. The measured CPU cost of one `show` is in the log.
+- Each input is a **season channel**. Two exist, for the two season inputs the renderer has
+  today: the ecology state (`EcologyPass.setEcologyState`: season phase, growth, wetness,
+  damage) and the weather sample (`WeatherPass.setWeatherSample`: rain or snow, how much,
+  temperature, cloud, wind). The passes have no getter, so a channel wraps the setter on
+  that one pass object: it remembers the latest normal value, holds normal values back
+  while the preview is up, and hands the latest one to the pass on `leave()` (`channel.normal` reads it). No pass was
+  edited.
+- What a day looks like is not decided in the renderer (it may not import worldgen). The
+  caller gives each channel a `sample(dayOfYear)` function; the web app will answer it from
+  worldgen's weather and season. A sample may answer "not known yet", which keeps the
+  keyframe pending, so answers can arrive from another thread.
+- `show(d, d, 0)` passes the keyframe itself to the pass with no arithmetic, so with
+  today's date it is the normal frame exactly (tested on pixels). At any other mix numbers
+  fade linearly, the season phase and storm bearing take the short way round, and rain
+  turns to snow through a dry moment so the amount falling never jumps.
+- With reduced motion `show` steps to the nearer keyframe: no fade.
+- Keyframes: 24 on the laptop tier, 36 on hero (`seasonKeyframeCountForQuality`), 12 offered
+  for the lowest preset; at most 48 held, the oldest not on screen dropped first.
+- Preparing is cut into slices of 2 ms a frame. A channel with heavy work stops at the
+  deadline and carries on next frame. Today's two channels take microseconds; the slicing is
+  there for the channels below.
+
+### What the year does not change yet
+
+Trees, ground cover, terrain and water have **no season input** in the renderer today: leaf
+colour, snow lying on the ground and water level do not depend on the date anywhere, in the
+preview or in the normal game. So turning the dial changes the weather (rain, snow, cloud,
+mist) and the pollen and spore motes, and on tilted orbital rings the light when the web app
+also moves the viewing time, but the valley does not yet green, brown and whiten. That needs
+season inputs on those passes (issue #5103); each then joins the preview as one more
+channel, with no change to `SeasonPreview`.
+

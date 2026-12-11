@@ -255,4 +255,52 @@ describe('skeleton/flags staggered multi-flag apply (#1578)', () => {
       (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = savedRaf;
     }
   });
+
+  it('staggers overflow non-core immediate flags when immediateNames exceeds LARGE_IMMEDIATE_BATCH_THRESHOLD (#5078)', async () => {
+    const applied: string[] = [];
+    let yields = 0;
+    const names = [
+      'ui-onboarding-and-privacy',
+      'mobile-quality-tier',
+      'extra-1',
+      'extra-2',
+      'extra-3',
+      'extra-4',
+      'extra-5',
+      'extra-6',
+    ];
+    const flags: FeatureFlag[] = names.map((name) => ({
+      name,
+      task: 't',
+      turnsOn: name,
+      apply() {
+        applied.push(name);
+        return undefined;
+      },
+    }));
+
+    const promise = applyFlagsStaggered(flags, fakeApp(), {
+      immediateNames: new Set(names),
+      sliceSize: 2,
+      yieldFrame: async () => {
+        yields += 1;
+      },
+    });
+
+    // Core immediate flags (2) + up to MAX_NON_CORE_IMMEDIATE (4) run synchronously;
+    // overflow immediate flags ('extra-5', 'extra-6') stagger across yielded frames.
+    expect(applied).toEqual([
+      'ui-onboarding-and-privacy',
+      'mobile-quality-tier',
+      'extra-1',
+      'extra-2',
+      'extra-3',
+      'extra-4',
+    ]);
+    expect(yields).toBe(1);
+
+    expect(await promise).toBe(true);
+    expect(applied).toEqual(names);
+    expect(yields).toBe(1);
+  });
 });
