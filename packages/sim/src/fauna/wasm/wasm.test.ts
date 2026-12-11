@@ -1,10 +1,14 @@
-// Zero-ULP differential parity, WebAssembly module budget, and Rule-9 measureBudget
-// tests for `packages/sim/src/fauna/wasm/` (zero raw `performance.now()`).
-import { floorMod, type RingPos, TILE_BASE_M, tilesAround } from '@arcward/core';
+// Zero-ULP differential parity, WebAssembly module budget, deterministic trig, and Rule-9
+// measureBudget tests for `packages/sim/src/fauna/wasm/` (no raw wall-clock timers).
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { floorMod, type Ground, type RingPos, TILE_BASE_M, tilesAround } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { type FaunaCatalog, generateFaunaCatalog } from '@arcward/worldgen';
+import { type FaunaCatalog, type FaunaSpecies, generateFaunaCatalog } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
+import { faunaAtan2, faunaCos, faunaSin } from '../det-trig.ts';
 import {
   createFaunaGroundCache,
   type FaunaGroundCache,
@@ -18,7 +22,9 @@ import {
   type FaunaCreatureBuffer,
 } from '../types.ts';
 import { FAUNA_KERNEL_WASM_B64 } from './bytes.ts';
-import { getFaunaSteeringWasmKernel } from './index.ts';
+import { getFaunaSteeringWasmKernel, setFaunaWasmDisabledForTest } from './index.ts';
+
+const wasmDir = dirname(fileURLToPath(import.meta.url));
 
 function makeCreatureBuffer(): FaunaCreatureBuffer {
   return {
@@ -91,6 +97,53 @@ function cloneHerdBuffer(src: ActiveHerdBuffer): ActiveHerdBuffer {
   return dst;
 }
 
+function cloneCache(src: FaunaGroundCache): FaunaGroundCache {
+  const dst = createFaunaGroundCache();
+  dst.groundH.set(src.groundH);
+  dst.lastSampleS.set(src.lastSampleS);
+  dst.lastSampleU.set(src.lastSampleU);
+  dst.hasGround.set(src.hasGround);
+  return dst;
+}
+
+/** Strict IEEE-754 raw byte comparison (catches even 1-ULP or -0/+0 differences). */
+function expectBitExactTypedArray(a: ArrayBufferView, b: ArrayBufferView, label: string): void {
+  const ua = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+  const ub = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  expect(ua.byteLength, `${label} byteLength`).toBe(ub.byteLength);
+  let diffs = 0;
+  let firstDiff = -1;
+  for (let i = 0; i < ua.byteLength; i++) {
+    if (ua[i] !== ub[i]) {
+      if (firstDiff < 0) firstDiff = i;
+      diffs++;
+    }
+  }
+  expect(diffs, `${label} raw IEEE-754 byte diffs (first at byte ${firstDiff})`).toBe(0);
+}
+
+function expectBuffersBitExact(
+  wasmBuf: FaunaCreatureBuffer,
+  tsBuf: FaunaCreatureBuffer,
+  wasmCache: FaunaGroundCache,
+  tsCache: FaunaGroundCache,
+): void {
+  expectBitExactTypedArray(wasmBuf.ts0, tsBuf.ts0, 'ts0');
+  expectBitExactTypedArray(wasmBuf.s, tsBuf.s, 's');
+  expectBitExactTypedArray(wasmBuf.u, tsBuf.u, 'u');
+  expectBitExactTypedArray(wasmBuf.h, tsBuf.h, 'h');
+  expectBitExactTypedArray(wasmBuf.velS, tsBuf.velS, 'velS');
+  expectBitExactTypedArray(wasmBuf.velU, tsBuf.velU, 'velU');
+  expectBitExactTypedArray(wasmBuf.velH, tsBuf.velH, 'velH');
+  expectBitExactTypedArray(wasmBuf.yawRad, tsBuf.yawRad, 'yawRad');
+  expectBitExactTypedArray(wasmBuf.gaitPhase, tsBuf.gaitPhase, 'gaitPhase');
+  expectBitExactTypedArray(wasmBuf.behaviorId, tsBuf.behaviorId, 'behaviorId');
+  expectBitExactTypedArray(wasmCache.groundH, tsCache.groundH, 'cache.groundH');
+  expectBitExactTypedArray(wasmCache.lastSampleS, tsCache.lastSampleS, 'cache.lastSampleS');
+  expectBitExactTypedArray(wasmCache.lastSampleU, tsCache.lastSampleU, 'cache.lastSampleU');
+  expectBitExactTypedArray(wasmCache.hasGround, tsCache.hasGround, 'cache.hasGround');
+}
+
 function seedDenseFlocks(
   catalog: FaunaCatalog,
   circumferenceM: number,
@@ -160,25 +213,46 @@ function seedDenseFlocks(
   return { creatures, herds };
 }
 
-function cloneCache(src: FaunaGroundCache): FaunaGroundCache {
-  const dst = createFaunaGroundCache();
-  dst.groundH.set(src.groundH);
-  dst.lastSampleS.set(src.lastSampleS);
-  dst.lastSampleU.set(src.lastSampleU);
-  dst.hasGround.set(src.hasGround);
-  return dst;
-}
-
 describe('sim/fauna/wasm steering kernel', () => {
-  it('compiles synchronously with zero imports inside the 4,096 B limit', () => {
-    const bytes = Uint8Array.from(atob(FAUNA_KERNEL_WASM_B64), (c) => c.charCodeAt(0));
-    expect(bytes.byteLength).toBeGreaterThan(200);
-    expect(bytes.byteLength).toBeLessThanOrEqual(4096);
-    expect(WebAssembly.validate(bytes)).toBe(true);
-    const mod = new WebAssembly.Module(bytes);
+  it('compiles synchronously with zero imports inside the 4,096 B limit and matches committed .wasm', () => {
+    const committedWasm = new Uint8Array(readFileSync(join(wasmDir, 'fauna-kernel.wasm')));
+    const b64Bytes = Uint8Array.from(Buffer.from(FAUNA_KERNEL_WASM_B64, 'base64'));
+    expect(committedWasm.byteLength).toBeGreaterThan(200);
+    expect(committedWasm.byteLength).toBeLessThanOrEqual(4096);
+    expect(Array.from(b64Bytes)).toEqual(Array.from(committedWasm));
+    expect(WebAssembly.validate(committedWasm)).toBe(true);
+    const mod = new WebAssembly.Module(committedWasm);
     expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
+    const indexSrc = readFileSync(join(wasmDir, 'index.ts'), 'utf8');
+    expect(indexSrc).not.toMatch(/\batob\s*\(|\bBuffer\.from\s*\(/);
     const kernel = getFaunaSteeringWasmKernel();
     expect(kernel).not.toBeNull();
+  });
+
+  it('provides accurate deterministic trig matching IEEE-754 bounds and NaN/huge-angle guards', () => {
+    let maxSinErr = 0;
+    let maxCosErr = 0;
+    for (let i = -2000; i <= 2000; i++) {
+      const x = i * 0.0173;
+      maxSinErr = Math.max(maxSinErr, Math.abs(faunaSin(x) - Math.sin(x)));
+      maxCosErr = Math.max(maxCosErr, Math.abs(faunaCos(x) - Math.cos(x)));
+    }
+    expect(maxSinErr).toBeLessThan(2e-9);
+    expect(maxCosErr).toBeLessThan(2e-9);
+
+    let maxAtan2Err = 0;
+    for (let i = 0; i < 720; i++) {
+      const a = -Math.PI + (2 * Math.PI * i) / 720;
+      const y = Math.sin(a) * (1 + (i % 7) * 0.3);
+      const x = Math.cos(a) * (1 + (i % 5) * 0.3);
+      maxAtan2Err = Math.max(maxAtan2Err, Math.abs(faunaAtan2(y, x) - Math.atan2(y, x)));
+    }
+    expect(maxAtan2Err).toBeLessThan(1e-10);
+    expect(faunaAtan2(0, 0)).toBe(0);
+    expect(faunaAtan2(Number.NaN, 1)).toBe(0);
+    expect(faunaSin(Number.NaN)).toBe(0);
+    expect(faunaCos(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(Math.abs(faunaSin(1e9) - Math.sin(1e9 % (2 * Math.PI)))).toBeLessThan(1e-7);
   });
 
   it('matches pure-TS stepCreaturesInPlace bit-exactly (0 ULP) across full 192-creature dense flocks & seam wrap', () => {
@@ -240,16 +314,159 @@ describe('sim/fauna/wasm steering kernel', () => {
       );
     }
 
-    expect(Array.from(wasmBuf.ts0)).toEqual(Array.from(tsBuf.ts0));
-    expect(Array.from(wasmBuf.s)).toEqual(Array.from(tsBuf.s));
-    expect(Array.from(wasmBuf.u)).toEqual(Array.from(tsBuf.u));
-    expect(Array.from(wasmBuf.h)).toEqual(Array.from(tsBuf.h));
-    expect(Array.from(wasmBuf.velS)).toEqual(Array.from(tsBuf.velS));
-    expect(Array.from(wasmBuf.velU)).toEqual(Array.from(tsBuf.velU));
-    expect(Array.from(wasmBuf.velH)).toEqual(Array.from(tsBuf.velH));
-    expect(Array.from(wasmBuf.yawRad)).toEqual(Array.from(tsBuf.yawRad));
-    expect(Array.from(wasmBuf.gaitPhase)).toEqual(Array.from(tsBuf.gaitPhase));
-    expect(Array.from(wasmBuf.behaviorId)).toEqual(Array.from(tsBuf.behaviorId));
+    expectBuffersBitExact(wasmBuf, tsBuf, wasmCache, tsCache);
+  });
+
+  it('matches pure-TS bit-exactly (0 ULP) with live Ground provider, NaN ground samples, all 5 body plans, curSpd<=1e-4, and partial slice n<192', () => {
+    const spec = ringSpecFromName('fauna-wasm-plans', presets.small).spec;
+    const baseCatalog = generateFaunaCatalog(spec);
+    const plans: FaunaSpecies['bodyPlan'][] = [
+      'grazer',
+      'burrower',
+      'shoaler',
+      'glider',
+      'construct',
+    ];
+    const cycles: FaunaSpecies['activityCycle'][] = ['diurnal', 'nocturnal', 'crepuscular'];
+    const template = baseCatalog.species[0] as FaunaSpecies;
+    const catalog: FaunaCatalog = {
+      ...baseCatalog,
+      species: plans.map((bodyPlan, idx) => ({
+        ...template,
+        id: idx,
+        bodyPlan,
+        activityCycle: cycles[idx % cycles.length] as FaunaSpecies['activityCycle'],
+        cruiseSpeedMps: 2.2 + idx * 0.8,
+        bodyLengthM: 1.1 + idx * 0.5,
+        shoulderHeightM: 0.4 + idx * 0.3,
+      })),
+    };
+
+    const tilesCount = tilesAround(0, spec.circumferenceM);
+    const activeN = 65; // Odd count < 192: exercises partial slice preservation & odd SIMD tail!
+    const { creatures: baseBuf, herds: baseHerds } = seedDenseFlocks(
+      catalog,
+      spec.circumferenceM,
+      tilesCount,
+      activeN,
+    );
+
+    // Stamp sentinels in unused tail slots [activeN .. 191] to prove WASM never clobbers them.
+    for (let i = activeN; i < FAUNA_MAX_CREATURES; i++) {
+      baseBuf.ts0[i] = 777 + i;
+      baseBuf.s[i] = Math.fround(13.25);
+      baseBuf.u[i] = -99.5;
+      baseBuf.h[i] = Math.fround(42.5);
+      baseBuf.velS[i] = Math.fround(1.25);
+      baseBuf.velU[i] = Math.fround(-2.5);
+      baseBuf.yawRad[i] = Math.fround(0.75);
+      baseBuf.behaviorId[i] = 9;
+    }
+
+    // Exercise curSpd <= 1e-4 standing-still trig fallback, NaN h, ±maxU bounce, and herdIndex >= count.
+    baseBuf.velS[2] = 0;
+    baseBuf.velU[2] = 0;
+    baseBuf.yawRad[2] = Math.fround(1.2345);
+    baseBuf.h[3] = Number.NaN;
+    baseBuf.u[4] = spec.widthM * 0.5 + 50;
+    baseBuf.velU[4] = Math.fround(4.0);
+    baseBuf.u[5] = -(spec.widthM * 0.5 + 50);
+    baseBuf.velU[5] = Math.fround(-4.0);
+    baseBuf.herdIndex[6] = 99;
+    baseBuf.ts0[7] = tilesCount - 1;
+    baseBuf.s[7] = Math.fround(63.9999);
+    baseBuf.velS[7] = Math.fround(5.0);
+
+    const synthGround: Ground = {
+      heightAt(ts0, s, u) {
+        // Return NaN periodically to verify cache retention parity.
+        if ((Math.floor(ts0 + s) & 7) === 3) return Number.NaN;
+        return 12 + Math.sin(ts0 * 0.13 + s * 0.07) * 6 + Math.cos(u * 0.03) * 3;
+      },
+    };
+
+    const wasmBuf = cloneCreatureBuffer(baseBuf);
+    const wasmHerds = cloneHerdBuffer(baseHerds);
+    const wasmCache = createFaunaGroundCache();
+
+    const tsBuf = cloneCreatureBuffer(baseBuf);
+    const tsHerds = cloneHerdBuffer(baseHerds);
+    const tsCache = cloneCache(wasmCache);
+
+    const disabledBuf = cloneCreatureBuffer(baseBuf);
+    const disabledHerds = cloneHerdBuffer(baseHerds);
+    const disabledCache = cloneCache(wasmCache);
+
+    const playerPos: RingPos = { ts0: 0, s: 1.5, u: 0.8, h: 20 };
+
+    try {
+      for (let tick = 0; tick < 18; tick++) {
+        const speed = tick < 6 ? 0.5 : tick < 12 ? 4.8 : 1.6;
+        const sunDot = tick < 9 ? 0.7 : -0.3;
+        const waterLevel = tick === 17 ? Number.NaN : 14;
+        setFaunaWasmDisabledForTest(false);
+        stepCreaturesInPlace(
+          wasmBuf,
+          wasmHerds,
+          catalog,
+          playerPos,
+          speed,
+          sunDot,
+          waterLevel,
+          spec.widthM * 0.5,
+          spec.circumferenceM,
+          tilesCount,
+          tick,
+          1 / 60,
+          synthGround,
+          wasmCache,
+        );
+        stepCreaturesInPlaceTs(
+          tsBuf,
+          tsHerds,
+          catalog,
+          playerPos,
+          speed,
+          sunDot,
+          waterLevel,
+          spec.widthM * 0.5,
+          spec.circumferenceM,
+          tilesCount,
+          tick,
+          1 / 60,
+          synthGround,
+          tsCache,
+        );
+        setFaunaWasmDisabledForTest(true);
+        stepCreaturesInPlace(
+          disabledBuf,
+          disabledHerds,
+          catalog,
+          playerPos,
+          speed,
+          sunDot,
+          waterLevel,
+          spec.widthM * 0.5,
+          spec.circumferenceM,
+          tilesCount,
+          tick,
+          1 / 60,
+          synthGround,
+          disabledCache,
+        );
+      }
+    } finally {
+      setFaunaWasmDisabledForTest(false);
+    }
+
+    expectBuffersBitExact(wasmBuf, tsBuf, wasmCache, tsCache);
+    expectBuffersBitExact(disabledBuf, tsBuf, disabledCache, tsCache);
+
+    // Confirm tail slots [activeN .. 191] are untouched.
+    for (let i = activeN; i < FAUNA_MAX_CREATURES; i++) {
+      expect(wasmBuf.ts0[i]).toBe(777 + i);
+      expect(wasmBuf.behaviorId[i]).toBe(9);
+    }
   });
 
   it('meets the 0.40 ms real 192-creature tick budget cleanly via measureBudget (Rule 9 10x limit = 4.0 ms)', async () => {
