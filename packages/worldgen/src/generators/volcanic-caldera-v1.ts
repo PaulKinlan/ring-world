@@ -30,6 +30,7 @@ import {
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
 import type { WorldGenerator } from './types.ts';
+import { evalVolcanicCalderaTileWasm } from './volcanic-caldera-wasm/runtime.ts';
 
 const INV_TILE_BASE = 1 / TILE_BASE_M;
 const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
@@ -348,6 +349,28 @@ function calderaGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const cellsS = calderaCellCountS(ctx);
   const riftWaterBias = (0.35 - clamp(ctx.spec.oceanFraction, 0, 1)) * amp * 0.25;
   const lakeSurfaceH = amp * 0.06;
+
+  const wasmTile = evalVolcanicCalderaTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    cellsS,
+    riftWaterBias,
+    lakeSurfaceH,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
 
   const localOct =
     safeOct === TERRAIN_OCTAVES
