@@ -23,23 +23,28 @@ const KEYS: MidiInputInfo = { id: 'k1', name: 'Test Keys 49', manufacturer: 'Acm
 
 let ctrl: MidiInstrumentsController | undefined;
 let root: HTMLElement | undefined;
+let cleanupEchoBar: (() => void) | undefined;
 
 afterEach(() => {
   ctrl?.stop();
   ctrl = undefined;
+  cleanupEchoBar?.();
+  cleanupEchoBar = undefined;
   root?.remove();
   root = undefined;
 });
 
 /** The echo stones panel's bar and dispatches visible stones as `apps/web/src/echo-stones` does. */
 function mountEchoBar(stoneIds: readonly string[] = ['s1', 's2', 's3']): { bar: HTMLElement } {
+  cleanupEchoBar?.();
   root = document.createElement('div');
   root.className = 'aw-ui';
   const bar = document.createElement('div');
   bar.className = 'aw-echo-bar';
   root.append(bar);
   document.body.append(root);
-  if (stoneIds.length > 0) {
+  const emitStones = () => {
+    if (stoneIds.length === 0) return;
     document.dispatchEvent(
       new CustomEvent(ECHO_STONES_EVENT, {
         detail: {
@@ -60,7 +65,10 @@ function mountEchoBar(stoneIds: readonly string[] = ['s1', 's2', 's3']): { bar: 
         },
       }),
     );
-  }
+  };
+  document.addEventListener(ECHO_STONES_READY_EVENT, emitStones);
+  cleanupEchoBar = () => document.removeEventListener(ECHO_STONES_READY_EVENT, emitStones);
+  emitStones();
   return { bar };
 }
 

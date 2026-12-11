@@ -189,8 +189,9 @@ export function attachMidiInstruments(
     if (!stopped) place();
   };
   doc.addEventListener(ECHO_STONES_READY_EVENT, onReady);
+  const placedInitially = place();
   let floatTimer: ReturnType<typeof setTimeout> | undefined;
-  if (!place()) {
+  if (!placedInitially) {
     floatTimer = setTimeout(() => {
       floatTimer = undefined;
       if (stopped || place()) return;
@@ -220,6 +221,11 @@ export function attachMidiInstruments(
     if (!wrap.isConnected || wrap.classList.contains('aw-midi-float')) place();
   };
   doc.addEventListener(ECHO_STONES_EVENT, onPanel);
+  // If `.aw-echo-bar` already existed before MIDI mounted (deferred opt-in flag), ask
+  // `attachEchoStones` to replay its active stones & timbre once `onPanel` is subscribed.
+  if (placedInitially && typeof CustomEvent === 'function') {
+    doc.dispatchEvent(new CustomEvent(ECHO_STONES_READY_EVENT));
+  }
 
   const offRing = app.onRingChange?.((next) => {
     scale = musicProfileFromRing(next.spec);
