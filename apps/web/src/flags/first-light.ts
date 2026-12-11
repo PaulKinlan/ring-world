@@ -11,6 +11,9 @@ export const FIRST_LIGHT_FLAG = 'first-light';
 const flag: FeatureFlag = {
   name: FIRST_LIGHT_FLAG,
   task: 'first-light',
+  // The arrival the vision asks for; on by default since 2026-12-11 (decision
+  // 2026-12-11-flags-on-as-much-as-possible). `?flags=no-first-light` switches it off.
+  defaultEnabled: true,
   turnsOn:
     'Reactive first-30s arrival: dawn/eclipse timing, scenic arch vista framing, and auto-completing exploration prompt',
   apply(app) {

@@ -1,6 +1,6 @@
 # 57. Vista hunts (idea G7)
 
-Status: **proposed design, nothing built.** Idea G7 of
+Status: **proposed design; the generator is built (`worldgen-vista-hunt`, #4943), the check and the interface are not.** Idea G7 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -23,6 +23,15 @@ Each day a card sets a photograph to find: "The star goes dark above a waterfall
 - `packages/worldgen/src/features` (notable features, ranked).
 - `packages/light` (eclipses and star position as functions of time), `apps/web/src/eclipse-watch`.
 - `apps/web/src/photo-mode`, `postcard`.
+
+## As built (2026-12-11, `worldgen-vista-hunt`)
+
+- `vistaHunt(ctx, dateUTC, light)` in `packages/worldgen/src/vista-hunts`. The light functions are passed in by the caller (`import * as light from '@arcward/light'`): worldgen and light are both layer 4 and may not import each other. The sim, which depends on both, is where it is called.
+- Six templates, as data: the star going dark, the arch in still water, first light, the star at its height, the night watch, the last light. Each is a light phase, a subject to frame (the star or the arch) and the kinds of place that fit.
+- The window is a range of the place's own local day and comes round every day, because the game clock belongs to the session and can be moved. "This afternoon" means the ring's afternoon.
+- The player stands at the place (within the tolerance) and frames the star or the arch. Standing there is what makes it the right waterfall.
+- The clue names the province and the kind of place. The feature's own name is not in the text (worldgen cannot reach `packages/address`); the hunt carries its name seed so the interface can show it.
+- If no template fits, the hunt is the star at its height over any feature in reach, or over the landing ground. Templates are dealt in shuffled blocks of six, so two days running never ask for the same one.
 
 ## Limits and risks
 
