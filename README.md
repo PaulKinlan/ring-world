@@ -150,6 +150,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `cloud-lightning` | off | Distant Thunderhead Intra-Cloud Sheet Glow & Soft Anvil Illumination (render pass) | render |
 | `cloud-virga` | **on** | Distant rain-curtain virga & sunlit cloudburst squall shafts (render pass) | render |
 | `coastal-surf` | **on** | Procedural Shoreline Breaking Surf & Sunlit Sea-Spray Mist (render pass) | render |
+| `compat-request` | off | A check, only after full WebGPU has failed, of whether this machine could run the simpler compatibility kind of WebGPU; the answer is recorded and the help panel says so | page |
 | `contextual-hud` | **on** | Contextual auto-show HUD declutter hiding dormant telemetry panels until relevant (Alt+Shift+K peek all) | page |
 | `controls-guide` | **on** | Adaptive Quick-Reference Controls Guide (? / Shift+/) reacting to Keyboard, Touch, Gamepad, and A11y presets | page |
 | `copy-snapshots` | off | Snapshots copied over message ports instead of shared memory | page |
