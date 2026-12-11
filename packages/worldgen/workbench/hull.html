@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Hull Underside &amp; Hatches</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        background: #090d13;
+        color: #e2e8f0;
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      }
+      h1 {
+        font-size: 16px;
+        margin: 0 0 4px;
+      }
+      p {
+        color: #94a3b8;
+        margin: 0 0 12px;
+        max-width: 78ch;
+      }
+      form {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: end;
+        margin-bottom: 14px;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: #94a3b8;
+      }
+      input,
+      select,
+      button {
+        background: #131b26;
+        color: inherit;
+        border: 1px solid #2b3a4f;
+        border-radius: 6px;
+        padding: 6px 8px;
+        font: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(320px, 640px) minmax(260px, 1fr);
+        gap: 16px;
+        align-items: start;
+      }
+      @media (max-width: 900px) {
+        .layout {
+          grid-template-columns: 1fr;
+        }
+      }
+      .stage {
+        background: #111822;
+        border: 1px solid #2b3a4f;
+        border-radius: 8px;
+        padding: 10px;
+      }
+      canvas {
+        width: 100%;
+        aspect-ratio: 1;
+        image-rendering: pixelated;
+        border-radius: 4px;
+        display: block;
+        cursor: crosshair;
+      }
+      .panel {
+        background: #111822;
+        border: 1px solid #2b3a4f;
+        border-radius: 8px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .stat {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        white-space: pre-line;
+        color: #cbd5e1;
+      }
+      .legend {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+        font-size: 11px;
+        color: #cbd5e1;
+      }
+      .swatch-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .swatch {
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        border: 1px solid #334155;
+        flex-shrink: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Hull Underside &amp; Undercroft Hatches (idea G10, design 60)</h1>
+    <p>
+      Deterministic underside hull generator: 512 m primary girders, 64 m cross-ribs, 32 m modular
+      deck plates, bolted patch bays, meteorite impact scars, glowing thermal radiator louvers,
+      rim-wall buttress roots, sea spill-pipe vents, and airlock hatches verified against carved
+      Builders' undercroft junctions. Click the map to inspect a point.
+    </p>
+    <form id="controls">
+      <label>
+        Ring name
+        <input id="ringName" value="amber-hollow" />
+      </label>
+      <label>
+        Preset / Class
+        <select id="ringClass">
+          <option value="small" selected>small</option>
+          <option value="bishop">bishop</option>
+          <option value="orbital">orbital</option>
+          <option value="tuned">tuned</option>
+          <option value="great">great</option>
+          <option value="oneill">oneill-banded-v1</option>
+        </select>
+      </label>
+      <label>
+        Focus
+        <select id="focus">
+          <option value="hatch" selected>First hatch in sector</option>
+          <option value="rim">Rim-wall root band</option>
+          <option value="seam">s = 0 wrap seam</option>
+        </select>
+      </label>
+      <label>
+        Span (m)
+        <input id="spanM" type="number" min="64" max="16384" step="64" value="2048" />
+      </label>
+      <label>
+        Detail
+        <select id="detail">
+          <option value="coarse">coarse</option>
+          <option value="medium">medium</option>
+          <option value="fine" selected>fine</option>
+        </select>
+      </label>
+      <label>
+        Layer
+        <select id="layer">
+          <option value="shaded" selected>Shaded Hull</option>
+          <option value="material">Material IDs</option>
+          <option value="relief">Relief Height</option>
+          <option value="grip">Boot Grip</option>
+          <option value="emissive">Thermal Emissive</option>
+        </select>
+      </label>
+      <button type="submit">Render</button>
+    </form>
+
+    <div class="layout">
+      <div class="stage">
+        <canvas id="map" width="384" height="384"></canvas>
+      </div>
+      <div class="panel">
+        <div id="legend" class="legend"></div>
+        <div id="summary" class="stat"></div>
+        <div id="probe" class="stat">Click any point on the hull map to inspect telemetry.</div>
+      </div>
+    </div>
+
+    <script type="module">
+      import { TILE_BASE_M } from '@arcward/core';
+      import { presets, ringSpecFromName } from '@arcward/ringspec';
+      import {
+        createHullSurfaceSample,
+        hullFeaturesInSector,
+        hullHatches,
+        hullSurfaceInto,
+        ringContext,
+      } from '@arcward/worldgen';
+
+      const PALETTE = {
+        plate: [74, 84, 98],
+        rib: [130, 144, 162],
+        patch: [112, 102, 86],
+        scar: [118, 72, 62],
+        radiator: [228, 122, 46],
+        'rim-root': [162, 174, 192],
+        'spill-pipe': [92, 168, 214],
+        hatch: [76, 224, 178],
+        'window-frame': [44, 96, 138],
+      };
+
+      const legendEl = document.getElementById('legend');
+      for (const [name, rgb] of Object.entries(PALETTE)) {
+        const row = document.createElement('div');
+        row.className = 'swatch-row';
+        const sw = document.createElement('span');
+        sw.className = 'swatch';
+        sw.style.background = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+        const lbl = document.createElement('span');
+        lbl.textContent = name;
+        row.append(sw, lbl);
+        legendEl.append(row);
+      }
+
+      const canvas = document.getElementById('map');
+      const ctx2d = canvas.getContext('2d');
+      const summaryEl = document.getElementById('summary');
+      const probeEl = document.getElementById('probe');
+      const form = document.getElementById('controls');
+
+      let activeState = null;
+
+      function buildCtx(name, ringClass) {
+        if (ringClass === 'oneill') {
+          return ringContext(
+            ringSpecFromName(name, { ends: 'caps', bands: 6, generator: 'oneill-banded-v1' }).spec,
+          );
+        }
+        if (ringClass === 'small' && presets.small) {
+          return ringContext(ringSpecFromName(name, presets.small).spec);
+        }
+        return ringContext(ringSpecFromName(name, { ringClass }).spec);
+      }
+
+      function render() {
+        const name = document.getElementById('ringName').value.trim() || 'amber-hollow';
+        const ringClass = document.getElementById('ringClass').value;
+        const focus = document.getElementById('focus').value;
+        const spanM = Math.max(64, Math.min(16384, Number(document.getElementById('spanM').value) || 2048));
+        const detail = document.getElementById('detail').value;
+        const layer = document.getElementById('layer').value;
+
+        const wctx = buildCtx(name, ringClass);
+        const hatches = hullHatches(wctx, 0);
+        const feats = hullFeaturesInSector(wctx, 0);
+
+        let centerTs0 = 0;
+        let centerS = 0;
+        let centerU = 0;
+        if (focus === 'hatch' && hatches.length > 0) {
+          centerTs0 = hatches[0].pos.ts0;
+          centerS = hatches[0].pos.s;
+          centerU = hatches[0].pos.u;
+        } else if (focus === 'rim') {
+          centerTs0 = 0;
+          centerS = 0;
+          centerU = wctx.halfWidthM * 0.92;
+        }
+
+        const W = canvas.width;
+        const H = canvas.height;
+        const img = ctx2d.createImageData(W, H);
+        const data = img.data;
+        const sample = createHullSurfaceSample();
+        const t0 = performance.now();
+
+        for (let py = 0; py < H; py++) {
+          const u = centerU + (((py + 0.5) / H) - 0.5) * spanM;
+          for (let px = 0; px < W; px++) {
+            const ds = (((px + 0.5) / W) - 0.5) * spanM;
+            hullSurfaceInto(wctx, { ts0: centerTs0, s: centerS + ds, u }, detail, sample);
+            const idx = (py * W + px) * 4;
+            let r = 0;
+            let g = 0;
+            let b = 0;
+            if (layer === 'shaded') {
+              const base = PALETTE[sample.material] ?? PALETTE.plate;
+              // Hard airless directional sun from spinward-low angle + subtle rim bounce.
+              const ndl = Math.max(
+                0.12,
+                sample.normalS * 0.62 + sample.normalU * 0.34 - sample.normalH * 0.71,
+              );
+              r = Math.min(255, Math.round(base[0] * ndl + sample.emissive * 150));
+              g = Math.min(255, Math.round(base[1] * ndl + sample.emissive * 95));
+              b = Math.min(255, Math.round(base[2] * ndl + sample.emissive * 35));
+            } else if (layer === 'material') {
+              const base = PALETTE[sample.material] ?? PALETTE.plate;
+              [r, g, b] = base;
+            } else if (layer === 'relief') {
+              const v = Math.max(0, Math.min(255, Math.round(128 + sample.reliefM * 14)));
+              r = v;
+              g = v;
+              b = Math.min(255, v + 12);
+            } else if (layer === 'grip') {
+              r = Math.round((1 - sample.grip) * 235);
+              g = Math.round(sample.grip * 220);
+              b = 70;
+            } else {
+              r = Math.round(sample.emissive * 255);
+              g = Math.round(sample.emissive * 150);
+              b = Math.round(sample.emissive * 40);
+            }
+            data[idx] = r;
+            data[idx + 1] = g;
+            data[idx + 2] = b;
+            data[idx + 3] = 255;
+          }
+        }
+        const elapsedMs = performance.now() - t0;
+        ctx2d.putImageData(img, 0, 0);
+
+        // Highlight hatches inside the viewport.
+        ctx2d.strokeStyle = '#5eead4';
+        ctx2d.lineWidth = 2;
+        for (const h of hatches) {
+          const ds = (h.pos.ts0 - centerTs0) * TILE_BASE_M + (h.pos.s - centerS);
+          const du = h.pos.u - centerU;
+          if (Math.abs(ds) <= spanM * 0.5 && Math.abs(du) <= spanM * 0.5) {
+            const x = ((ds / spanM) + 0.5) * W;
+            const y = ((du / spanM) + 0.5) * H;
+            ctx2d.beginPath();
+            ctx2d.arc(x, y, 7, 0, Math.PI * 2);
+            ctx2d.stroke();
+          }
+        }
+
+        const kindCounts = {};
+        for (const f of feats) kindCounts[f.kind] = (kindCounts[f.kind] ?? 0) + 1;
+        summaryEl.textContent = [
+          `Ring: ${name} (${wctx.spec.ringClass}, C=${Math.round(wctx.spec.circumferenceM / 1000)} km, W=${Math.round(wctx.spec.widthM / 1000)} km)`,
+          `Render (${W}x${H} ${detail}): ${elapsedMs.toFixed(1)} ms (${((elapsedMs * 1000) / (W * H)).toFixed(2)} us/sample)`,
+          `Sector 0 hatches: ${hatches.length}`,
+          `Sector 0 survey features (${feats.length}): ${Object.entries(kindCounts)
+            .map(([k, n]) => `${k}=${n}`)
+            .join(', ')}`,
+          hatches[0]
+            ? `First hatch: ${hatches[0].id} · hull h=${hatches[0].pos.h.toFixed(1)} m · undercroft h=${hatches[0].undercroftPos.h.toFixed(1)} m · shaft=${hatches[0].shaftLengthM.toFixed(1)} m`
+            : 'No hatch in sector 0',
+        ].join('\n');
+
+        activeState = { wctx, centerTs0, centerS, centerU, spanM, detail };
+      }
+
+      canvas.addEventListener('click', (ev) => {
+        if (!activeState) return;
+        const rect = canvas.getBoundingClientRect();
+        const fx = (ev.clientX - rect.left) / rect.width;
+        const fy = (ev.clientY - rect.top) / rect.height;
+        const ds = (fx - 0.5) * activeState.spanM;
+        const u = activeState.centerU + (fy - 0.5) * activeState.spanM;
+        const s = createHullSurfaceSample();
+        hullSurfaceInto(
+          activeState.wctx,
+          { ts0: activeState.centerTs0, s: activeState.centerS + ds, u },
+          activeState.detail,
+          s,
+        );
+        probeEl.textContent = [
+          `Probe: ts0=${activeState.centerTs0}, ds=${ds.toFixed(1)} m, u=${u.toFixed(1)} m`,
+          `heightM=${s.heightM.toFixed(2)} m (datum=${s.datumM} m, relief=${s.reliefM.toFixed(2)} m)`,
+          `material=${s.material} (#${s.materialId}) · feature=${s.featureKind ?? 'none'}`,
+          `grip=${s.grip.toFixed(2)} · roughness=${s.roughness.toFixed(2)} · emissive=${s.emissive.toFixed(2)}`,
+          `normal=(${s.normalS.toFixed(3)}, ${s.normalU.toFixed(3)}, ${s.normalH.toFixed(3)})`,
+        ].join('\n');
+      });
+
+      form.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        render();
+      });
+      form.addEventListener('change', render);
+      render();
+    </script>
+  </body>
+</html>
