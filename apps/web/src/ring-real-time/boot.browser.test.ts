@@ -264,7 +264,10 @@ describe('upcoming times in ring time', () => {
 
 class FakeWorker {
   readonly sent: unknown[] = [];
-  constructor(readonly kind: string) {}
+  readonly kind: string;
+  constructor(kind: string) {
+    this.kind = kind;
+  }
   addEventListener(): void {}
   removeEventListener(): void {}
   postMessage(msg: unknown): void {
