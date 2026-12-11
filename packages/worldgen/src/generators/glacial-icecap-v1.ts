@@ -30,6 +30,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalGlacialIcecapTileWasm } from './glacial-icecap-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -239,11 +240,33 @@ function icecapGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
-  const c = ctx.spec.circumferenceM;
-  const invC = 1 / c;
   const amp = icecapAmplitudeM(ctx);
   const outlets = outletValleyCountS(ctx);
   const nunatakPeriodS = nunatakMassifPeriodS(ctx);
+
+  const wasmTile = evalGlacialIcecapTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    outlets,
+    nunatakPeriodS,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
+  const c = ctx.spec.circumferenceM;
+  const invC = 1 / c;
   const nunatakScaleU = nunatakPeriodS * invC;
   const bayFloorH = -0.26 * amp;
 
