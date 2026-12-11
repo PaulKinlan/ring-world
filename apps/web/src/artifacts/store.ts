@@ -1,6 +1,7 @@
 import type { RingKey } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ARTIFACT_SNAPSHOT_VERSION, type ArtifactSnapshot, RingArtifactLog } from '@arcward/sim';
+import { requestPersistentStorageOnce } from '../save-registry/persistence.ts';
 
 export const ARTIFACTS_OPFS_DIR = 'arcward-artifacts';
 export const ARTIFACTS_IDB_NAME = 'arcward-artifacts';
@@ -324,21 +325,21 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
         memoryFallback.set(snap.ringKey, snap);
       }
 
+      let persisted = false;
       if (!opfsFailed) {
-        const ok = await writeOpfsBatch(batch);
-        if (ok) continue;
+        persisted = await writeOpfsBatch(batch);
       }
-      if (!idbFailed) {
-        if (openDb !== null) {
-          const ok = await writeIdbBatchSync(openDb, batch);
-          if (ok) continue;
-        } else {
-          const db = await ensureIdb();
-          if (db !== null) {
-            const ok = await writeIdbBatchSync(db, batch);
-            if (ok) continue;
-          }
+      if (!persisted && !idbFailed) {
+        const db = openDb ?? (await ensureIdb());
+        if (db !== null) {
+          persisted = await writeIdbBatchSync(db, batch);
         }
+      }
+      if (persisted) {
+        if (batch.some((snap) => snap.ops.length > 0)) {
+          void requestPersistentStorageOnce('artifacts');
+        }
+        continue;
       }
       activeBackend = 'memory';
     }

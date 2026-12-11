@@ -19,15 +19,22 @@ describe('startsOnLowQuality', () => {
     expect(startsOnLowQuality('?t=0.4', none, laptop)).toBe(false);
   });
 
-  it('is true for ?q=low, a phone, the forced phone tier, and a remembered lighter choice', () => {
+  it('is true for ?q=low, ?quality=low, programmatic low overrides, a phone, the forced phone tier, and a remembered lighter choice', () => {
     expect(startsOnLowQuality('?q=low', none, laptop)).toBe(true);
+    expect(startsOnLowQuality('?quality=low', none, laptop)).toBe(true);
+    expect(startsOnLowQuality('', none, laptop, { quality: 'low' })).toBe(true);
+    expect(startsOnLowQuality('', none, laptop, { preset: 'low' })).toBe(true);
     expect(startsOnLowQuality('', none, phone)).toBe(true);
     expect(startsOnLowQuality('', new Set(['mobile-quality-tier']), laptop)).toBe(true);
     expect(startsOnLowQuality('', none, tookLighter)).toBe(true);
   });
 
-  it('lets an explicit ?q= win over the phone and the remembered choice', () => {
+  it('lets an explicit ?q=, ?quality=, or programmatic quality/preset override win over phone and remembered choice', () => {
     expect(startsOnLowQuality('?q=high', none, phone)).toBe(false);
+    expect(startsOnLowQuality('?q=medium', none, phone)).toBe(false);
+    expect(startsOnLowQuality('?quality=high', none, phone)).toBe(false);
+    expect(startsOnLowQuality('?q=low', none, phone, { quality: 'high' })).toBe(false);
+    expect(startsOnLowQuality('?q=low', none, phone, { preset: 'medium' })).toBe(false);
     expect(startsOnLowQuality('?q=high', none, tookLighter)).toBe(false);
   });
 

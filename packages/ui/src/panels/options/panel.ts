@@ -16,6 +16,7 @@ import { h, setAttr, setText, uid } from '../../dom.ts';
 import { wireRadioGroup } from '../../radiogroup.ts';
 import type { Panel } from '../../types.ts';
 import type { A11yOneHandedPreset } from '../a11y-settings/types.ts';
+import { AUDIO_MUTE_CHANGE_EVENT } from '../audio-captions/captions.ts';
 import {
   applyOptionsToRuntime,
   buildOptionsFlagPath,
@@ -1190,6 +1191,16 @@ const optionsPanel: Panel = {
         settings.highContrast ? 'High contrast off' : 'High contrast on',
         false,
       );
+    const onAudioMuteEvent = (e: Event): void => {
+      if (destroyed) return;
+      const detail = (e as CustomEvent<{ muted?: unknown }> | undefined)?.detail;
+      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+      if (!Object.hasOwn(detail, 'muted') || typeof detail.muted !== 'boolean') return;
+      if (detail.muted === settings.audioMuted) return;
+      settings = { ...settings, audioMuted: detail.muted };
+      saveOptionsSettings(storage, settings);
+      syncControls();
+    };
     const onPerfHud = (): void =>
       commitSettings(
         { showPerfHud: !settings.showPerfHud },
@@ -1411,6 +1422,7 @@ const optionsPanel: Panel = {
     dialog.addEventListener('close', onDialogClose);
     doc.addEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
     doc.addEventListener(OPTIONS_PERF_HUD_EVENT, onPerfHudEvent);
+    doc.addEventListener(AUDIO_MUTE_CHANGE_EVENT, onAudioMuteEvent);
     win?.addEventListener('keydown', onWindowKeyDown, true);
 
     el.append(triggerBtn, dialog);
@@ -1495,6 +1507,7 @@ const optionsPanel: Panel = {
         doc.removeEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
         clearTimeout(highlightTimer);
         doc.removeEventListener(OPTIONS_PERF_HUD_EVENT, onPerfHudEvent);
+        doc.removeEventListener(AUDIO_MUTE_CHANGE_EVENT, onAudioMuteEvent);
         win?.removeEventListener('keydown', onWindowKeyDown, true);
         releaseStyle?.();
         releaseStyle = null;

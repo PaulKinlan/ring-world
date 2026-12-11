@@ -73,6 +73,65 @@ describe('pnpm dev', () => {
     expect(r.headers['cross-origin-embedder-policy']).toMatch(/^require-corp/);
   });
 
+  it('transforms workbench HTML and resolves ../src, /src, and inline module imports as JavaScript (#4982)', async () => {
+    const pages = [
+      '/wb/render/post.html',
+      '/wb/render/craft.html',
+      '/wb/render/ambient.html',
+      '/wb/render/world-markings.html',
+      '/wb/worldgen/terrain.html',
+      '/wb/render/core.html',
+    ] as const;
+
+    const responses = await Promise.all(pages.map((p) => get(p)));
+    const moduleFetches: Array<Promise<{ page: string; src: string; status: number; ct: string }>> =
+      [];
+
+    for (let i = 0; i < pages.length; i++) {
+      const page = pages[i] as string;
+      const r = responses[i] as Awaited<ReturnType<typeof get>>;
+      expect(r.status, page).toBe(200);
+      expect(r.headers['content-type'], page).toMatch(/^text\/html/);
+      expect(r.headers['cross-origin-embedder-policy'], page).toMatch(/^require-corp/);
+
+      // Extract every external module script tag regardless of attribute order.
+      const tags = [...r.body.matchAll(/<script\b([^>]*)>/gi)];
+      const srcs = tags
+        .filter((m) => /\btype\s*=\s*["']module["']/i.test(m[1] ?? ''))
+        .map((m) => /\bsrc\s*=\s*["']([^"']+)["']/i.exec(m[1] ?? '')?.[1])
+        .filter((s): s is string => Boolean(s) && s !== '/@vite/client')
+        .map((s) => s.replace(/&amp;/g, '&'));
+      expect(srcs.length, `${page} should expose transformed module script`).toBeGreaterThan(0);
+
+      for (const src of srcs) {
+        const resolved = new URL(src, `${base}${page}`).toString();
+        moduleFetches.push(
+          fetch(resolved, { headers: { referer: `${base}${page}` } }).then(async (mr) => ({
+            page,
+            src,
+            status: mr.status,
+            ct: mr.headers.get('content-type') ?? '',
+          })),
+        );
+      }
+    }
+
+    // Also verify direct /wb/src/... resolution with Referer and post.html's workbench module.
+    const [modules, refererRes] = await Promise.all([
+      Promise.all(moduleFetches),
+      fetch(`${base}/wb/src/post/workbench.ts`, {
+        headers: { referer: `${base}/wb/render/post.html` },
+      }),
+    ]);
+
+    for (const m of modules) {
+      expect(m.status, `${m.page} -> ${m.src}`).toBe(200);
+      expect(m.ct, `${m.page} -> ${m.src}`).toMatch(/javascript/);
+    }
+    expect(refererRes.status).toBe(200);
+    expect(refererRes.headers.get('content-type')).toMatch(/javascript/);
+  });
+
   it('serves committed /assets/surfaces/ manifest and KTX2/PNG textures and 404s missing files (#569)', async () => {
     const [manifest, ktxRes, pngRes, headRes, readmeRes, missingRes] = await Promise.all([
       get('/assets/surfaces/manifest.json'),

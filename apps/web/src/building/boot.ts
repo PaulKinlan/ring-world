@@ -14,6 +14,7 @@ import {
   buildAimLabel,
   buildMoveLabel,
   buildPartLabel,
+  buildPreviewMode,
   partIndexAtAim,
   resolveBuildAim,
   showsBuildPreview,
@@ -43,6 +44,8 @@ import {
   BUILDING_MAX_PARTS,
   BUILDING_PART_KIND_ID,
   BUILDING_PART_KINDS,
+  BUILDING_PREVIEW_NONE,
+  BUILDING_PREVIEW_PLACED,
   BUILDING_READY_EVENT,
   BUILDING_RENDER_EVENT,
   type BuildingActionDetail,
@@ -376,6 +379,8 @@ body:has(.aw-ui.aw-clean) .aw-bld-reticle { display: none; }
 
 /** How long "Wall placed · Ctrl+Z to undo" stays by the reticle, ms. */
 export const BUILD_PLACED_FLASH_MS = 2600;
+/** How long a newly placed part keeps its confirmation pulse, ms (#4839). */
+export const BUILD_PLACED_PULSE_MS = 550;
 export const BUILD_RETICLE_CLASS = 'aw-bld-reticle';
 
 const buildingV3StyleRefCount = new WeakMap<Document, number>();
@@ -765,6 +770,7 @@ export function attachBuildingBridge(
   let wasSheltered = false;
   let statusMessage = '';
   const buffer = createBuildingInstanceBuffer(BUILDING_MAX_PARTS);
+  const previewBuffer = new Uint8Array(BUILDING_MAX_PARTS);
   let lastHud: BuildingHudDetail | null = null;
   let lastEnclosure: BuildingEnclosureDetail = evaluateBuildingEnclosure(
     parts,
@@ -804,6 +810,8 @@ export function attachBuildingBridge(
   let aimRaf: SharedRafHandle | null = null;
   let flashTimer: ReturnType<typeof setTimeout> | null = null;
   let flashText = '';
+  let pulsedPartId = 0;
+  let pulseTimer: ReturnType<typeof setTimeout> | null = null;
 
   const onPresetClick = (): void => {
     if (stopped) return;
@@ -966,6 +974,7 @@ export function attachBuildingBridge(
       buffer.enclosed[i] = encFlag;
       buffer.patina[i] = rec.patina;
       buffer.seed[i] = rec.seed;
+      previewBuffer[i] = rec.id === pulsedPartId ? BUILDING_PREVIEW_PLACED : BUILDING_PREVIEW_NONE;
     }
     return buffer;
   }
@@ -1012,13 +1021,19 @@ export function attachBuildingBridge(
   }
 
   /**
-   * What the renderer draws: the placed parts, plus one preview part at the aim target while
-   * Build is open and the target is free. The preview is never stored or counted.
+   * What the renderer draws: the placed parts, plus one translucent green/red ghost preview part
+   * at the aim target while Build is open and ground is in reach (#4832, #4839). The preview is
+   * never stored or counted.
    */
   function buildRenderSnapshot(): BuildingStateSnapshot {
     const state = buildState();
     const n = Math.min(BUILDING_MAX_PARTS, parts.length);
-    if (!panelOpen || !showsBuildPreview(lastAim) || n >= BUILDING_MAX_PARTS) return state;
+    if (!panelOpen || !showsBuildPreview(lastAim) || n >= BUILDING_MAX_PARTS) {
+      return {
+        ...state,
+        parts: { ...buffer, preview: previewBuffer } as BuildingPartInstanceBuffer,
+      };
+    }
     const kindId = BUILDING_PART_KIND_ID[selectedPart];
     buffer.ts0[n] = lastAim.pos.ts0;
     buffer.s[n] = lastAim.pos.s;
@@ -1032,7 +1047,33 @@ export function attachBuildingBridge(
     buffer.enclosed[n] = 0;
     buffer.patina[n] = 0;
     buffer.seed[n] = 1;
-    return { ...state, count: n + 1, parts: { ...buffer, count: n + 1 } };
+    previewBuffer[n] = buildPreviewMode(lastAim);
+    return {
+      ...state,
+      count: n + 1,
+      parts: { ...buffer, count: n + 1, preview: previewBuffer } as BuildingPartInstanceBuffer,
+    };
+  }
+
+  function clearPlacedPulse(): void {
+    if (pulseTimer !== null) {
+      clearTimeout(pulseTimer);
+      pulseTimer = null;
+    }
+    pulsedPartId = 0;
+  }
+
+  function triggerPlacedPulse(partId: number): void {
+    clearPlacedPulse();
+    if (stopped || partId <= 0) return;
+    pulsedPartId = partId;
+    pulseTimer = setTimeout(() => {
+      pulseTimer = null;
+      if (stopped) return;
+      pulsedPartId = 0;
+      packNow();
+      sendRender();
+    }, BUILD_PLACED_PULSE_MS);
   }
 
   function sendRender(): void {
@@ -1092,7 +1133,7 @@ export function attachBuildingBridge(
     lastAim = panelOpen ? computeAim() : { state: 'unknown', pos: null, distM: null, ahead: false };
     const p = lastAim.pos;
     const key = panelOpen
-      ? `${lastAim.state}|${p ? `${p.ts0}:${p.s}:${p.u}:${p.h}` : '-'}|${selectedPart}|${yawDeg}`
+      ? `${lastAim.state}|${p ? `${p.ts0}:${p.s}:${p.u}:${p.h}` : '-'}|${selectedPart}|${yawDeg}|${parts.length}`
       : 'closed';
     const changed = key !== lastAimKey;
     lastAimKey = key;
@@ -1188,6 +1229,7 @@ export function attachBuildingBridge(
     if (idx < 0) return false;
     const [rec] = parts.splice(idx, 1);
     if (!rec) return false;
+    if (rec.id === pulsedPartId) clearPlacedPulse();
     held = { rec, index: idx, prevSelected: selectedPart, prevYawDeg: yawDeg };
     lastMove = null;
     const summary = partSummary(rec);
@@ -1354,6 +1396,7 @@ export function attachBuildingBridge(
   }
 
   function loadForRing(spec: RingSpec | undefined): void {
+    clearPlacedPulse();
     currentSpec = spec;
     statusMessage = '';
     try {
@@ -1443,6 +1486,7 @@ export function attachBuildingBridge(
       // Continue live state even if storage quota is exceeded.
     }
     safeObsEvent('building.part.placed', { kind, count: parts.length });
+    triggerPlacedPulse(rec.id);
     recomputeAndPublish(true);
     const { pos, yawRad } = readLivePosAndYaw();
     try {
@@ -1489,6 +1533,7 @@ export function attachBuildingBridge(
     lastMove = null;
     const [removed] = parts.splice(index, 1);
     if (!removed) return false;
+    if (removed.id === pulsedPartId) clearPlacedPulse();
     statusMessage = `Removed ${removed.kind}`;
     try {
       store.save({ version: 1, ringKey: currentKey, parts });
@@ -1527,6 +1572,7 @@ export function attachBuildingBridge(
     if (parts.length === 0) return false;
     const removed = parts.pop();
     if (!removed) return false;
+    if (removed.id === pulsedPartId) clearPlacedPulse();
     statusMessage = `Undid ${removed.kind}`;
     try {
       store.save({ version: 1, ringKey: currentKey, parts });
@@ -1551,6 +1597,7 @@ export function attachBuildingBridge(
     yawDeg = normalizeBuildingYawDeg(lastBiomeHint.recommendedYawDeg);
     statusMessage = `Applied ${lastBiomeHint.paletteName} (${formatPartShortName(selectedPart)})`;
     recomputeAndPublish(false);
+    if (panelOpen) refreshAim();
     return selectedPart;
   }
 
@@ -1562,6 +1609,7 @@ export function attachBuildingBridge(
     selectedPart = nextKind;
     statusMessage = `Selected ${formatPartShortName(nextKind)}`;
     recomputeAndPublish(false);
+    if (panelOpen) refreshAim();
   }
 
   function setPanelOpen(open: boolean): void {
@@ -1611,6 +1659,7 @@ export function attachBuildingBridge(
       selectedPart = detail.partKind;
       statusMessage = '';
       recomputeAndPublish(false);
+      if (panelOpen) refreshAim();
     } else if (detail.action === 'place-part') {
       if (!Object.hasOwn(detail, 'partKind') || !isValidBuildingPartKind(detail.partKind)) return;
       audioBridge.unlock();
@@ -1630,10 +1679,12 @@ export function attachBuildingBridge(
       }
       yawDeg = normalizeBuildingYawDeg(yawDeg + detail.deltaDeg);
       recomputeAndPublish(false);
+      if (panelOpen) refreshAim();
     } else if (detail.action === 'toggle-snap') {
       if (!Object.hasOwn(detail, 'snapEnabled') || typeof detail.snapEnabled !== 'boolean') return;
       snapEnabled = detail.snapEnabled;
       recomputeAndPublish(false);
+      if (panelOpen) refreshAim();
     } else if (detail.action === 'remove-nearest') {
       audioBridge.unlock();
       let view:
@@ -1742,6 +1793,7 @@ export function attachBuildingBridge(
       aimRaf = null;
       if (flashTimer !== null) clearTimeout(flashTimer);
       flashTimer = null;
+      clearPlacedPulse();
       reticleEl?.remove();
       reticleEl = null;
       reticleMarkEl = null;
