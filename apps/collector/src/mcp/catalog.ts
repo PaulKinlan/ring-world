@@ -8,7 +8,7 @@ import {
   type RingOverrides,
 } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
-import { listWorldGenerators } from '@arcward/worldgen';
+import { hasByLineage, listWorldGenerators, resolveByLineage } from '@arcward/worldgen';
 import { resolveHabitatBands } from './habitat.ts';
 
 const STANDARD_GRAVITY_MPS2 = 9.80665;
@@ -45,12 +45,6 @@ export const CURATED_MCP_GENERATOR_PROFILES: Readonly<
   },
   'oneill-habitat-v1': {
     id: 'oneill-habitat-v1',
-    archetype: 'oneill-continuous',
-    wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'oneill-cylinder', 'endcap-veil'],
-  },
-  'topopolis-v1': {
-    id: 'topopolis-v1',
     archetype: 'oneill-continuous',
     wasmAccelerated: true,
     recommendedRenderFlags: ['living-explore', 'oneill-cylinder', 'endcap-veil'],
@@ -205,7 +199,7 @@ export const CURATED_MCP_GENERATOR_PROFILES: Readonly<
 export function hasCuratedMcpGeneratorProfile(id: string | null | undefined): boolean {
   if (typeof id !== 'string') return false;
   const key = id.trim().toLowerCase();
-  return key.length > 0 && Object.hasOwn(CURATED_MCP_GENERATOR_PROFILES, key);
+  return key.length > 0 && hasByLineage(CURATED_MCP_GENERATOR_PROFILES, key);
 }
 
 /** Resolves a curated built-in generator profile (26/26) or a deterministic neutral 27+ fallback. */
@@ -213,10 +207,9 @@ export function resolveMcpGeneratorProfile(
   id: string | null | undefined,
 ): McpGeneratorCapabilityProfile {
   const key = typeof id === 'string' ? id.trim().toLowerCase() : '';
-  if (key.length > 0 && Object.hasOwn(CURATED_MCP_GENERATOR_PROFILES, key)) {
-    const found = CURATED_MCP_GENERATOR_PROFILES[key];
-    if (found) return { ...found, curated: true };
-  }
+  const found =
+    key.length > 0 ? resolveByLineage(CURATED_MCP_GENERATOR_PROFILES, key, 'id') : undefined;
+  if (found) return { ...found, curated: true };
   return {
     id: key || DEFAULT_WORLD_GENERATOR,
     archetype: 'custom-worldgen',

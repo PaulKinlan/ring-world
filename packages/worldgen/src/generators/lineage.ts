@@ -11,7 +11,9 @@ export type GeneratorParents = Readonly<Record<string, string>>;
  * A change that registers a derived generator adds its entry here, for example
  * `'topopolis-v1': 'oneill-habitat-v1'`; every map then serves it from its parent.
  */
-export const GENERATOR_PARENTS: GeneratorParents = Object.freeze({});
+export const GENERATOR_PARENTS: GeneratorParents = Object.freeze({
+  'topopolis-v1': 'oneill-habitat-v1',
+});
 
 /** The generator `id` inherits from, or `undefined` for a root generator (prototype-safe). */
 export function generatorParent(
@@ -109,4 +111,13 @@ export function lineageValues<T extends object>(
     if (entry !== undefined) out.push(entry);
   }
   return out;
+}
+
+/**
+ * A derived generator's entry written as a delta: `parent` with `delta`'s fields replacing its own
+ * (shallow, so nested values the delta omits stay shared with the parent). Returns a frozen copy;
+ * `delta` should include the entry's id field, since the copy otherwise reports the parent's.
+ */
+export function inheritEntry<T extends object>(parent: T, delta: Partial<T>): T {
+  return Object.freeze({ ...parent, ...delta });
 }

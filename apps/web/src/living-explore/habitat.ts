@@ -1,6 +1,7 @@
 // Pure 26-generator biome parity & defaulted O'Neill Option B 3L+3W classifier
 // for `?flags=living-explore` (Living Explore v8, zero DOM dependencies).
 import type { RingSpec } from '@arcward/core';
+import { inheritEntry } from '@arcward/worldgen';
 import type { SpectacleThemeId } from './compose.ts';
 
 export interface LivingExploreGeneratorProfile {
@@ -18,18 +19,19 @@ export interface LivingExploreHabitatSummary {
   readonly summaryLabel: string;
 }
 
+const ONEILL_HABITAT_LIVING_PROFILE: Omit<LivingExploreGeneratorProfile, 'generatorId'> = {
+  biomeLabel: "O'Neill Cylinder",
+  recommendedTheme: 'oneill-solar-optics',
+};
+
 export const LIVING_EXPLORE_GENERATOR_PROFILES: Readonly<
   Record<string, Omit<LivingExploreGeneratorProfile, 'generatorId'>>
 > = {
   'ring-v1': { biomeLabel: 'Temperate Ringworld', recommendedTheme: 'all-living' },
-  'oneill-habitat-v1': {
-    biomeLabel: "O'Neill Cylinder",
-    recommendedTheme: 'oneill-solar-optics',
-  },
-  'topopolis-v1': {
+  'oneill-habitat-v1': ONEILL_HABITAT_LIVING_PROFILE,
+  'topopolis-v1': inheritEntry(ONEILL_HABITAT_LIVING_PROFILE, {
     biomeLabel: 'Topopolis',
-    recommendedTheme: 'oneill-solar-optics',
-  },
+  }),
   'oneill-banded-v1': {
     biomeLabel: "O'Neill Banded 3L+3W",
     recommendedTheme: 'oneill-solar-optics',

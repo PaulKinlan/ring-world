@@ -292,16 +292,6 @@ const GENERATOR_CAVE_PROFILES: Readonly<Record<string, GeneratorCaveProfile>> = 
     verticalStretchScale: 0.95,
     flavor: 'Closed-Cylinder Hull Undercroft & Structural Conduits',
   },
-  'topopolis-v1': {
-    generatorId: 'topopolis-v1',
-    themeOverride: 'undercroft',
-    tunnelScale: 0.9,
-    cavernScale: 0.86,
-    sinkholeScale: 0.84,
-    starwellRadiusScale: 0.9,
-    verticalStretchScale: 0.95,
-    flavor: 'Closed-Cylinder Hull Undercroft & Structural Conduits',
-  },
 };
 
 /**

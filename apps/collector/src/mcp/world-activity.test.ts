@@ -1,3 +1,4 @@
+import { lineageKeys } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import {
@@ -626,7 +627,7 @@ describe('Remote MCP v5 — list_world_activity tool, activity resource & join-l
     // 1. 100% (26/26) curated WASM coverage + prototype-safe Object.hasOwn + 27+ fallback.
     const catalog = buildWorldGeneratorCatalog();
     expect(catalog.generators.length).toBeGreaterThanOrEqual(26);
-    expect(Object.keys(CURATED_MCP_GENERATOR_PROFILES).length).toBe(27);
+    expect(lineageKeys(CURATED_MCP_GENERATOR_PROFILES).length).toBe(27);
     for (const entry of catalog.generators) {
       expect(hasCuratedMcpGeneratorProfile(entry.id)).toBe(true);
       expect(entry.curated).toBe(true);

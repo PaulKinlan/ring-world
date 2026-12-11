@@ -1,10 +1,11 @@
 // Unit & lifecycle tests for `?flags=fast-travel` Scenic Waypoint Warp & Express Transit (#331, #2219).
 import { parseAddress } from '@arcward/address';
 import { absS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
-import { listWorldGenerators } from '@arcward/worldgen';
+import { hasByLineage, listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flag, { FAST_TRAVEL_FLAG } from '../flags/fast-travel.ts';
+import { lineageEntry } from '../shared/generator-lineage.ts';
 import { placeFromAddress } from '../world.ts';
 import { attachFastTravel, FAST_TRAVEL_CSS } from './boot.ts';
 import {
@@ -1386,8 +1387,8 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     expect(live.length).toBeGreaterThanOrEqual(26);
     for (const g of live) {
       expect(hasCuratedFastTravelGenerator(g.id)).toBe(true);
-      expect(Object.hasOwn(GENERATOR_CURATED_SPOTS, g.id)).toBe(true);
-      expect(GENERATOR_CURATED_SPOTS[g.id]).toHaveLength(3);
+      expect(hasByLineage(GENERATOR_CURATED_SPOTS, g.id)).toBe(true);
+      expect(lineageEntry(GENERATOR_CURATED_SPOTS, g.id)).toHaveLength(3);
       expect(getFastTravelGeneratorMeta(g.id.toUpperCase()).id).toBe(g.id);
     }
 

@@ -512,7 +512,7 @@ describe('mcp-connect Alt+Shift+N hotkey guard, CSS compliance & headless lifecy
     const sharedPrompt = buildExplorerPrompt({
       origin: 'https://arcward.app',
       ringName: 'obsidian-ridge',
-      worldSummary: 'Open Ringworld (great)',
+      worldSummary: 'Open Ring (great)',
       sharedRelativeUrl: '/w/obsidian-ridge?gen=obsidian-steppes-v1&flags=webmcp,live-presence',
       pos: { ts0: 0, s: 120, u: 0, h: 15 },
       spec: { ends: 'rim', generator: 'obsidian-steppes-v1' },
@@ -618,7 +618,7 @@ describe('mcp-connect Alt+Shift+N hotkey guard, CSS compliance & headless lifecy
     const promptWithHealth = buildExplorerPrompt({
       origin: 'https://arcward.app',
       ringName: 'delvor-furraszen',
-      worldSummary: 'Open Ringworld (tuned)',
+      worldSummary: 'Open Ring (tuned)',
       sharedRelativeUrl: sharedSigned,
       worldGeneratorCount: 26,
       hostedHealth: parsedHealth,
@@ -731,7 +731,7 @@ describe('mcp-connect Alt+Shift+N hotkey guard, CSS compliance & headless lifecy
     const prompt = buildExplorerPrompt({
       origin: 'https://arcward.app',
       ringName: 'amber-reach',
-      worldSummary: 'Open Ringworld',
+      worldSummary: 'Open Ring',
       sharedRelativeUrl: '/w/amber-reach',
       pos: { ts0: 1e308, s: 10, u: Number.NaN, h: Number.POSITIVE_INFINITY },
     });

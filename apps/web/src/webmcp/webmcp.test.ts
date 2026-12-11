@@ -12,7 +12,7 @@ import {
 } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import type { AgentLocalGrid } from '@arcward/sim';
-import { listWorldGenerators } from '@arcward/worldgen';
+import { lineageKeys, listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import webMcpFlag, { WEBMCP_FLAG } from '../flags/webmcp.ts';
@@ -1563,7 +1563,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     // 1. 100% (26/26) curated coverage of all live registered generators + prototype-safe + 27+ fallback.
     const registered = listWorldGenerators();
     expect(registered.length).toBeGreaterThanOrEqual(26);
-    expect(Object.keys(CURATED_WEBMCP_GENERATOR_PROFILES).length).toBe(27);
+    expect(lineageKeys(CURATED_WEBMCP_GENERATOR_PROFILES).length).toBe(27);
     for (const g of registered) {
       expect(hasCuratedWebMcpGeneratorProfile(g.id)).toBe(true);
       const prof = resolveWebMcpGeneratorProfile(g.id);

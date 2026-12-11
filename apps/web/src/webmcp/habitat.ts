@@ -190,15 +190,10 @@ function buildCuratedPresets(): readonly WebMcpWorldPresetInfo[] {
     'island-three-banded',
     cylinderPresets.islandThreeBanded,
   ).spec;
-  const rama = ringSpecFromName('rama', cylinderPresets.rama).spec;
+  const deepCylinder = ringSpecFromName('rama', cylinderPresets.rama).spec;
 
   return [
-    presetSummaryFromSpec(
-      'amber-hollow',
-      'Amber Hollow (Open Ringworld)',
-      amber,
-      '/r/amber-hollow',
-    ),
+    presetSummaryFromSpec('amber-hollow', 'Amber Hollow (Open Ring)', amber, '/r/amber-hollow'),
     presetSummaryFromSpec(
       'island-three',
       "Island Three · Continuous (O'Neill Option A)",
@@ -213,8 +208,8 @@ function buildCuratedPresets(): readonly WebMcpWorldPresetInfo[] {
     ),
     presetSummaryFromSpec(
       'rama',
-      "Rama · High-Volume Cylinder (O'Neill 0.7g)",
-      rama,
+      "Deep Cylinder · High-Volume (O'Neill 0.7g)",
+      deepCylinder,
       '/r/rama?flags=oneill-cylinder&cylinder=rama',
     ),
   ];
@@ -231,7 +226,7 @@ function describeRegisteredGenerator(gen: WorldGenerator): WebMcpWorldGeneratorI
 }
 
 /**
- * Lists live registered `@arcward/worldgen` pluggable generators alongside curated Open Ringworld
+ * Lists live registered `@arcward/worldgen` pluggable generators alongside curated Open Ring
  * and O'Neill Cylinder Option A/B presets (parity with Remote MCP `list_world_generators`).
  */
 export function buildWebMcpWorldCatalog(
