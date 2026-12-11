@@ -399,10 +399,22 @@ describe('apps/web/src/journal/boot hardening (#1939)', () => {
     const { spec } = ringSpecFromName('amber-hollow', presets.small);
     const doc = makeFakeDoc();
     const app = makeFakeApp(spec);
+    let savedSnap: FieldJournalSnapshot | null = null;
+    const captureStore: FieldJournalStore = {
+      backend: 'memory',
+      load: async () => null,
+      save: async () => true,
+      scheduleSave: (_key, snapshotFn) => {
+        savedSnap = snapshotFn();
+      },
+      flush: async () => {},
+      dispose: () => {},
+    };
     const ctrl = attachFieldJournal(app as unknown as App, {
       doc: doc as unknown as Document,
       origin: 'javascript:alert(1)',
       provinceIdAt: () => -1,
+      store: captureStore,
     });
     const before = doc.dispatched.length;
     const protoDetail = Object.create({ action: 'log-entry', kind: 'postcard' });
@@ -421,6 +433,64 @@ describe('apps/web/src/journal/boot hardening (#1939)', () => {
       expect(latest?.status).toEqual({ kind: 'error', text: 'Choose a valid journal entry kind.' });
       expect(latest?.entries ?? []).toHaveLength(0);
     }
+
+    // Inherited fields or invalid lap lengths on `record-lap` / `record-journey` are rejected (#5164).
+    const inheritedLap = Object.create({
+      action: 'record-lap',
+      lapLengthM: 20_480,
+      pos: { ts0: 0, s: 10, u: 0, h: 10 },
+    });
+    doc.dispatchEvent(new CustomEvent('arcward:field-journal-action', { detail: inheritedLap }));
+    expect(doc.dispatched.at(-1)?.entries ?? []).toHaveLength(0);
+
+    doc.dispatchEvent(
+      new CustomEvent('arcward:field-journal-action', {
+        detail: { action: 'record-lap', lapLengthM: -5 },
+      }),
+    );
+    expect(doc.dispatched.at(-1)?.status).toEqual({
+      kind: 'error',
+      text: 'Wait for a valid lap length.',
+    });
+    expect(doc.dispatched.at(-1)?.entries ?? []).toHaveLength(0);
+
+    // Earned `record-lap` and `record-journey` actions record pinned entries with exact data (#5164).
+    doc.dispatchEvent(
+      new CustomEvent('arcward:field-journal-action', {
+        detail: {
+          action: 'record-lap',
+          lapLengthM: 20_480,
+          pos: { ts0: 1, s: 32, u: 0, h: 4 },
+          simTimeS: 900,
+        },
+      }),
+    );
+    doc.dispatchEvent(
+      new CustomEvent('arcward:field-journal-action', {
+        detail: {
+          action: 'record-journey',
+          pos: { ts0: 2, s: 16, u: -120, h: 18 },
+          simTimeS: 1200,
+        },
+      }),
+    );
+    const afterEarned = doc.dispatched.at(-1);
+    expect(afterEarned?.entries).toHaveLength(2);
+    expect(afterEarned?.entries?.[0]).toMatchObject({
+      kind: 'journey',
+      pinned: true,
+      tags: [],
+      simTimeS: 1200,
+    });
+    expect(afterEarned?.entries?.[1]).toMatchObject({
+      kind: 'lap',
+      pinned: true,
+      tags: [],
+      simTimeS: 900,
+    });
+    const saved = savedSnap as FieldJournalSnapshot | null;
+    expect(saved?.entries.find((e) => e.kind === 'lap')?.distanceM).toBe(20_480);
+    expect(saved?.entries.find((e) => e.kind === 'journey')?.distanceM).toBe(0);
     ctrl.stop();
   });
 });
