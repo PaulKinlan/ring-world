@@ -26,14 +26,16 @@ Antigravity (`gemini-flash-next`, swarm `player-controller`). Task
 
 ## Real-device Prompt API note
 
-- In this headless CI/worktree session, live on-device Gemini Nano (`LanguageModel` `'available'`) cannot run locally without a user-downloaded Prompt API model; consistent with Choice FN1 ("no model means no prompt and no download"), all behavior was verified deterministically against mock `LanguageModel` sessions, and real-device 5-note + frame-time capture remains pending a Chromium environment with the on-device model enabled (`needs-gpu-check` / device test).
+- In this headless Playwright Chromium 158 environment, live probe observed `typeof globalThis.LanguageModel === 'function'` and `await globalThis.LanguageModel.availability() === 'downloadable'` (no on-device Gemini Nano model pre-installed locally). Consistent with Choice FN1 ("no model means no prompt and no download"), `?flags=field-notes` booted with `0` console/page errors and triggered zero model downloads; all Prompt API refinement, multimodal timeout, schema parsing, and `supportedByFacts` paths were verified deterministically against mock `LanguageModel` sessions, while real on-device 5-note + frame-time capture remains pending a model-enabled Chromium device (`needs-gpu-check`).
 
 ## Checks
 
 - **Tests-first red check:** Observed `src/field-notes/model/model.test.ts` fail before creating `verify.ts`, `prompt.ts`, `note.ts`, and `index.ts`.
-- **Lint & typecheck:** `pnpm exec biome check` (`14` files) PASS; `pnpm --filter @arcward/web exec tsc --noEmit` PASS.
-- **Repeated targeted Node suite (`5×`):**
-  `field-notes/model/model.test.ts` (`11`), `field-notes/template/{model,boot,note}.test.ts` (`5`, `12`, `6`), `builtin-ai/builtin-ai.test.ts` (`6`), and `chrome-caps/ui-triggers.test.ts` (`6`) passed `5/5` (`46/46` per run, `230/230` total).
-- **`pnpm check --browser=none --no-shared-browser`:**
-  Passed uncached (`0/4` cached, `46 s`: `19/19` repo checks `11.5 s`; `@arcward/web:lint` `1,237` files; `typecheck`; `build` `2,635` modules; `@arcward/web:test:node` `331/331` files / `1,965/1,965` tests in `26.51 s`), re-verified clean on committed HEAD.
-- **Pending:** Chromium browser test run (`ui.browser.test.ts`) queued behind `[chromium-slot]`, plus live on-device Prompt API (`LanguageModel` `'available'`) 5-note + frame-time capture on a device with the model installed (`needs-gpu-check` / device-model check).
+- **Pre-merge off-GPU checks (`f45e7d694`):** `biome check` (`14` files), `tsc --noEmit`, `5×` targeted Node (`46/46` per run), and `pnpm check --browser=none --no-shared-browser` (`46 s` uncached / `47 s` on `f45e7d694`: `331/331` files, `1,965/1,965` tests) passed.
+- **Repeated Chromium targeted test (`5×` on `5cf03fe22`):**
+  `vitest run --project chromium-isolated --repeats 4 src/field-notes/template/ui.browser.test.ts` passed (`1/1` file, `5/5` tests × 5 runs, `1.26 s`).
+- **Repeated targeted Node suite (`5×` on `5cf03fe22`):**
+  `field-notes/model/model.test.ts` (`11`), `field-notes/template/{model,boot,note}.test.ts` (`5`, `12`, `6`), `builtin-ai/builtin-ai.test.ts` (`6`), and `chrome-caps/ui-triggers.test.ts` (`6`) passed `6/6` files, `46/46` tests × 5 repeats (`12.62 s`).
+- **Full uncached Chromium check (`5cf03fe22`, `0` cached):**
+  `pnpm check --strict` passed in `83 s` (`19/19` repo checks `2.8 s`; `@arcward/web:build` `2,682` modules; `@arcward/web:test:node` `338/338` files, `2,022/2,022` tests `11.5 s`; `@arcward/web:test:browser` `chromium-isolated` `116/116` files, `384/384` tests + `vitest.copy.config.ts` `chromium` `22 passed | 1 skipped (23)` files, `72 passed | 2 skipped (74)` tests `67.2 s`).
+- **Pending real-device capture (`needs-gpu-check`):** Live on-device Gemini Nano (`LanguageModel.availability() === 'available'`) 5-note + frame-time capture on a model-enabled Chromium device.
