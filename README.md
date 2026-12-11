@@ -301,7 +301,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `shelter-hearth` | off | M5 warm shelter hearth embers, rising smoke plumes & night-shelter beacon glow | page + render |
 | `shore-glow` | off | Nocturnal Bioluminescent Shoreline Surf & Shallow-Lagoon Glow (render pass) | render |
 | `signal-cairns` | **on** | Player-placed Trail Cairns and Signal Beacons with Tier 1 phrase wheel, OPFS persistence, waypoint tracking (KeyB), and live SignalCairnsPass rendering | page + render |
-| `signal-fires` | off | Signal fires (render pass) | render |
+| `signal-fires` | off | Signal fires: light a fire where you stand, feed it, and see your fires in a list and as warm points on the arch (saved in this browser) | page + render |
 | `sky-arch-beacons` | off | Ring-wide player presence beacons, sky-arch constellations, and opt-in privacy controls (KeyU); demo explorers until live presence ships | page |
 | `sky-delighters` | **on** | Night-sky spectacles: sister rings, seeded shooting stars, and eclipse corona | page + render |
 | `sky-flocks` | off | High-altitude soaring thermal bird flocks (render pass) | render |
