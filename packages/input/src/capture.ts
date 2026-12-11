@@ -102,6 +102,14 @@ export interface InputHandle {
    * (`LOOK_RAD_PER_PX` radians each). Publishes at once. No-op when stopped or not finite.
    */
   addLook(dx: number, dy: number, timeMs?: number): void;
+  /**
+   * Set the move axes held by a source outside this capture (a flight stick, design 47):
+   * `x` > 0 is right and `y` > 0 is forward, each -1..1. The value stays until set again,
+   * so pass 0, 0 to let go. It adds to the keyboard, pad and touch move and the sum is
+   * clamped to -1..1, so two sources pushing the same way do not double. Publishes when
+   * the value changes. No-op when stopped or not finite.
+   */
+  setExternalMove(x: number, y: number, timeMs?: number): void;
   /** Request pointer lock on the target element (no-op when stopped or unsupported). */
   requestPointerLock(): void;
   /**
@@ -305,6 +313,8 @@ export function startInput(
     }
   };
   /** Left stick after shaping, added to the keyboard axes. */
+  let extMoveX = 0;
+  let extMoveY = 0;
   let padMoveX = 0;
   let padMoveY = 0;
   /** Pad buttons down at the last poll, one bit per standard index. */
@@ -444,10 +454,10 @@ export function startInput(
     if (touchAutoSprinting || padSprintLatched) buttons |= INPUT_BUTTONS.run;
     state.buttons = buttons;
     state.moveX = clamp1(
-      (down(IDX.right) ? 1 : 0) - (down(IDX.left) ? 1 : 0) + padMoveX + touchMoveX,
+      (down(IDX.right) ? 1 : 0) - (down(IDX.left) ? 1 : 0) + padMoveX + touchMoveX + extMoveX,
     );
     state.moveY = clamp1(
-      (down(IDX.fwd) ? 1 : 0) - (down(IDX.back) ? 1 : 0) + padMoveY + touchMoveY,
+      (down(IDX.fwd) ? 1 : 0) - (down(IDX.back) ? 1 : 0) + padMoveY + touchMoveY + extMoveY,
     );
     state.timeMs = Number.isFinite(timeMs) ? timeMs : performance.now();
     writeInput(views, state);
@@ -680,6 +690,9 @@ export function startInput(
     padMask = 0;
     padMoveX = 0;
     padMoveY = 0;
+    // The outside source sets its move again on its next reading.
+    extMoveX = 0;
+    extMoveY = 0;
     padSprintLatched = false;
     padNeutralSinceMs = -1;
     lastPollMs = -1;
@@ -1204,6 +1217,15 @@ export function startInput(
       if (stopped || !Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return;
       state.lookAccumX = addFinite(state.lookAccumX, dx);
       state.lookAccumY = addFinite(state.lookAccumY, dy);
+      publish(timeMs !== undefined && Number.isFinite(timeMs) ? timeMs : performance.now());
+    },
+    setExternalMove(x: number, y: number, timeMs?: number): void {
+      if (stopped || !Number.isFinite(x) || !Number.isFinite(y)) return;
+      const nx = clamp1(x);
+      const ny = clamp1(y);
+      if (nx === extMoveX && ny === extMoveY) return;
+      extMoveX = nx;
+      extMoveY = ny;
       publish(timeMs !== undefined && Number.isFinite(timeMs) ? timeMs : performance.now());
     },
     requestPointerLock(): void {
