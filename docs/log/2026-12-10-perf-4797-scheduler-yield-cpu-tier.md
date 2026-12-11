@@ -21,4 +21,8 @@
 
 ## Verification
 
-- Verified Biome, TypeScript, `chrome-perf.test.ts --repeats 10`, `flags.test.ts`, `bundle-diet.test.ts`, and `pnpm check --browser=none --no-shared-browser` (`19/19` repo checks + `@arcward/web` `lint`, `typecheck`, `test:node`, `build`; exact timings recorded on PR push).
+- Verified Biome, TypeScript, `chrome-perf.test.ts --repeats 10` (`6/6` × 10 PASS in `538 ms`), `flags.test.ts`, `bundle-diet.test.ts`, and off-GPU `pnpm check --browser=none` (`pnpm check passed on e996ec50e in 52 s`).
+- Full uncached `[chromium-slot]` `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on **`d656077d1`** (merged cleanly with `origin/main` `8afa40e16`, `0` conflicts, `0` non-log code/test delta vs audited `e996ec50e`): **`pnpm check passed on d656077d1 in 51 s`** (`0` cached across all `5/5` Turbo tasks):
+  - `19/19` repo checks PASS in `2.9 s`.
+  - `@arcward/web`: `lint` (`1,012` files), `typecheck`, `build` (`2,399` modules), `test:node` **`280/280` files / `1,580/1,580` tests** in `14.1 s`.
+  - `@arcward/web:test:browser` (`0` cached, `33.0 s`): `chromium-isolated` **`97/97` files / `258/258` tests PASS** + `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests PASS**.
