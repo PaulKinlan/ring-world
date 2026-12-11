@@ -75,8 +75,9 @@ month one. `withGrovePlants` caps a tile at `PLANT_TILE_CAP` and interleaves wil
 plants by share, so which plants make the cut can change as a grove grows (worldgen #4939
 behaviour, not this task's code). Worth checking that a grown tree never vanishes.
 
-Address units: the two numbers in a world link are kilometres, not metres; a camera "90 m back"
-needs 0.09, which landed over the sea 1 km away in my first tries.
+Camera placement by world link did not give a stand-back view in my tries (a link 0.09 off
+along the ring put the camera over the sea about 1 km away), so the pictures are from inside
+the grove.
 
 ## Left unfinished
 
