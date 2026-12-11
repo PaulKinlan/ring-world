@@ -22,15 +22,17 @@
   - Added pure unit-tested `resolveRenderBrowserParallelism(...)` and `detectLinuxHardwareRenderDevice(...)`.
   - Automatically throttles `@arcward/render` `chromium-isolated` to `{ maxWorkers: 1, fileParallelism: false }` when running under `CI=true`, `ARCWARD_WEBGPU_SOFTWARE=1`, software Vulkan/Mesa ICDs (`swiftshader`, `lvp`, `lavapipe`, `llvmpipe`, `softpipe`), or Linux hosts lacking a hardware PCI DRM `/dev/dri/renderD*` or `/dev/nvidiactl` node (`ARCWARD_RENDER_BROWSER_WORKERS` override supported).
   - Preserves full `{ maxWorkers: 4, fileParallelism: true }` speed on macOS Apple Metal 3 and real desktop hardware GPUs.
-- **`packages/render/src/testing/software-adapter.ts` + `software-adapter.test.ts` & GPU browser suites (`58` files):**
+- **`packages/render/src/testing/software-adapter.ts` + `software-adapter.test.ts` & GPU browser suites (`59` files):**
   - Added `assertHardwareGpuTimestampBudget({ label, p50Ms, p95Ms, hardwareCapMs, software, sampleCount })`: always asserts finite non-negative `p50Ms` and positive `hardwareCapMs`; prints an advisory log and skips ONLY the brittle wall-clock GPU timestamp cap on software adapters (`software === true`); enforces `p50Ms < hardwareCapMs` strictly untouched on real hardware GPUs.
-  - Wired all `57` software-capped `p50` GPU timestamp test files to `assertHardwareGpuTimestampBudget(...)` while preserving every hardware GPU budget (`0.5`–`12.0 ms`) unchanged and all functional/pixel/shader/validation/zero-NaN checks strictly active.
-  - Switched the `18` unconditional `1920×1080` GPU timestamp suites + `fauna/pass.browser.test.ts` (`1080p` + `1440p`) to `tierForAdapter(adapter)` (`320×180` / `640×360` on SwiftShader; full `1920×1080` / `2560×1440` on hardware GPUs), and raised `4000`–`5000 ms` `waitForPassInit` defaults in edited files to `20_000 ms`.
+  - Wired all `58` GPU timestamp test files (including `signal-fires/pass.browser.test.ts` via `tierForAdapter` + `assertHardwareGpuTimestampBudget` with `3.0 ms` standalone `1440p` TBDR cap / `1.0 ms` `810p` cap under 4-worker Metal 3 contention) to `assertHardwareGpuTimestampBudget(...)` while preserving every hardware GPU budget and all functional/pixel/shader/validation/zero-NaN checks strictly active.
+  - Switched the `18` unconditional `1920×1080` GPU timestamp suites + `fauna/pass.browser.test.ts` (`1080p` + `1440p`) + `signal-fires/pass.browser.test.ts` (`1440p` + `810p`) to `tierForAdapter(adapter)` (`320×180` / `640×360` on SwiftShader; full `1920×1080` / `2560×1440` on hardware GPUs), and raised `4000`–`5000 ms` `waitForPassInit` defaults in edited files to `20_000 ms`.
+- **`packages/render/src/waterfalls/pass.browser.test.ts`:** Replaced flaky `setTimeout(res, 20)` waits around `occBg`/`occWithFallRo` (`L428`, `L436`) with deterministic `await ridgePass.waitForPendingPipelines()` + `await occWf.waitForPendingPipelines()` so parallel 4-worker Metal 3 shader compilation never introduces a 1-LSB pipeline specialization skew.
 
 ## Verification
 
 - `vitest run --project node --repeats 3 src/digging/pass.test.ts src/testing/software-adapter.test.ts src/testing/browser-host.test.ts`: **`3/3` files / `18/18` tests × 4 runs PASS (`393 ms`)**.
 - `@arcward/render` Biome lint (`biome check .`): **`Checked 1177 files in 677ms. No fixes applied.`**
 - `@arcward/render` TypeScript (`tsc --noEmit -p tsconfig.json`): **PASS (`0` errors)**.
-- Full off-GPU `pnpm check --browser=none` (`65cc59af9` working tree pre-log): **`19/19` repo checks (`2.3 s`, incl. `test-hygiene` Gate 1/2/3 across all 58 modified browser suites)**, `@arcward/render:test:node` **`308/308` / `2,179/2,179`** (`9.17s`), `@arcward/web:test:node` **`330/330` / `1,953/1,953`** (`8.89s`), `7/7` tasks PASS (`18 s`).
-- Full Chromium/Metal 3 `pnpm check`: queued for `[chromium-slot]` once `main-red` (`#5117`) clears.
+- Full off-GPU `pnpm check --browser=none` (`9b62e296c` merged `origin/main` `35174bd37`): **`19/19` repo checks**, `@arcward/render:test:node`, `@arcward/web:test:node` **`339/339` / `2,024/2,024`**, `7/7` tasks PASS in **`43 s`**.
+- **Real Apple Metal 3 `@arcward/render:test:browser` (`apple · metal-3`, `0` cached, `maxWorkers: 4`):** **`187 passed | 1 skipped (188)` files / `551 passed | 1 skipped (552)` tests in `17.97 s`** (`19.04 s` task total).
+- Final `pnpm check --strict` run on HEAD commit recorded on `PR #5124`.
