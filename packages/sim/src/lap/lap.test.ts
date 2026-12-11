@@ -210,7 +210,7 @@ describe('LapTracker (#4928)', () => {
     expect(t.lapProgress()?.direction).toBe('spinward');
   });
 
-  it('writes a pinned journal entry at the cairn', () => {
+  it('writes a pinned lap journal entry at the cairn (#4964)', () => {
     const t = new LapTracker(KEY, C);
     t.startLap('c1', at(700, 12), 5);
     travel(t, 700, 700 + C / 2);
@@ -220,10 +220,10 @@ describe('LapTracker (#4928)', () => {
     expect(out.ok).toBe(true);
     if (out.ok) {
       expect(out.entry).toMatchObject({
-        kind: 'cairn',
+        kind: 'lap',
         pinned: true,
         distanceM: C,
-        tags: ['arch-crossing'],
+        tags: [],
       });
       expect(out.entry.pos.u).toBe(12);
     }
