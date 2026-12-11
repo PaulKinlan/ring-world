@@ -1,6 +1,7 @@
 // Tests first for `web-follow-migration` (#4948): times are local.
-import type { RingKey } from '@arcward/core';
+
 import { featureName } from '@arcward/address';
+import type { RingKey } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
   bearingWords,
@@ -20,12 +21,24 @@ const END = Date.UTC(2026, 11, 12, 20, 10);
 describe('follow-migration words (#4948)', () => {
   it('shows a stage window in the reader’s own time zone', () => {
     const now = Date.UTC(2026, 11, 12, 12, 0);
-    const london = formatLocalWindow(START, END, { timeZone: 'Europe/London', locale: 'en-GB', nowMs: now });
+    const london = formatLocalWindow(START, END, {
+      timeZone: 'Europe/London',
+      locale: 'en-GB',
+      nowMs: now,
+    });
     expect(london).toBe('18:40 to 20:10');
-    const tokyo = formatLocalWindow(START, END, { timeZone: 'Asia/Tokyo', locale: 'en-GB', nowMs: now });
+    const tokyo = formatLocalWindow(START, END, {
+      timeZone: 'Asia/Tokyo',
+      locale: 'en-GB',
+      nowMs: now,
+    });
     // 03:40 to 05:10 the next morning in Tokyo; it is still Saturday evening there now.
     expect(tokyo).toBe('Sun 03:40 to 05:10');
-    const la = formatLocalWindow(START, END, { timeZone: 'America/Los_Angeles', locale: 'en-GB', nowMs: now });
+    const la = formatLocalWindow(START, END, {
+      timeZone: 'America/Los_Angeles',
+      locale: 'en-GB',
+      nowMs: now,
+    });
     expect(la).toBe('10:40 to 12:10');
   });
 
@@ -75,9 +88,9 @@ describe('follow-migration words (#4948)', () => {
     // Looking along +s (yaw 0); the herd is further along +s.
     expect(bearingWords(1000, 0, 0)).toBe('ahead');
     expect(bearingWords(-1000, 0, 0)).toBe('behind you');
-    // +u is to the left when looking along +s (yaw grows towards +u).
-    expect(bearingWords(0, 1000, 0)).toBe('to your left');
-    expect(bearingWords(0, -1000, 0)).toBe('to your right');
+    // +u is to the right when looking along +s (yaw grows towards +u), as in the render camera.
+    expect(bearingWords(0, 1000, 0)).toBe('to your right');
+    expect(bearingWords(0, -1000, 0)).toBe('to your left');
     expect(bearingWords(0, 1000, Math.PI / 2)).toBe('ahead');
     expect(bearingWords(0, 0, 0)).toBe('here');
   });

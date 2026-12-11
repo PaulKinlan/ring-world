@@ -6,13 +6,13 @@ import type { Journey, JourneyStage } from '@arcward/worldgen';
 export const TEST_C = 20_480;
 export const HOUR = 3600;
 export const TEST_YEAR0 = 1_000_000;
+const TEST_TILE = TILE_BASE_M;
 
 export function at(absS: number, u = 0, h = 0): RingPos {
   const wrapped = ((absS % TEST_C) + TEST_C) % TEST_C;
   const ts0 = Math.floor(wrapped / TEST_TILE);
   return { ts0, s: wrapped - ts0 * TEST_TILE, u, h };
 }
-const TEST_TILE = TILE_BASE_M;
 
 export function testJourney(ringKey: RingKey, year = 0, speciesId = 'l1-v0'): Journey {
   const startS = TEST_YEAR0 + year * 10 * HOUR;

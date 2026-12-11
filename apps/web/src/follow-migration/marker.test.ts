@@ -31,11 +31,12 @@ describe('herd marker maths (#4948)', () => {
     expect(Math.abs(out.y - H / 2)).toBeLessThan(20);
   });
 
-  it('puts a place to the left on the left, and hides one behind the camera', () => {
+  it('puts a place towards +u on the right, and hides one behind the camera', () => {
     const out = { x: 0, y: 0, visible: false };
     markerOnScreen(R, TEST_C, at(1000, 0, 2), [0, 0], at(1200, 60, 2), W, H, out);
     expect(out.visible).toBe(true);
-    expect(out.x).toBeLessThan(W / 2);
+    // +u is on the right when looking along +s, as in the render camera.
+    expect(out.x).toBeGreaterThan(W / 2);
     markerOnScreen(R, TEST_C, at(1000, 0, 2), [0, 0], at(800, 0, 2), W, H, out);
     expect(out.visible).toBe(false);
     // Turn round and it is ahead again.

@@ -181,6 +181,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward.first-lap.v1:')],
     { perRing: true, maxRecordBytes: 64 * KIB },
   ),
+  entry(
+    'progress',
+    'follow-migration',
+    `${WEB}/follow-migration`,
+    'The migration journey being followed and the journeys followed before, per ring',
+    [localPrefix('arcward.follow-migration.v1:')],
+    { perRing: true, maxRecordBytes: 64 * KIB },
+  ),
   entry('progress', 'universe', `${WEB}/system-space`, 'Rings and star systems discovered', [
     local('arcward.universe.v1'),
   ]),

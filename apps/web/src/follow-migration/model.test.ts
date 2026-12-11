@@ -178,7 +178,13 @@ describe('follow-migration model (#4948)', () => {
     expect(setup(storage).model.state.phase).toBe('idle');
     storage.setItem(
       FOLLOW_MIGRATION_STORAGE_PREFIX + KEY,
-      JSON.stringify({ version: 1, ringKey: 'other', circumferenceM: 1, active: null, records: [] }),
+      JSON.stringify({
+        version: 1,
+        ringKey: 'other',
+        circumferenceM: 1,
+        active: null,
+        records: [],
+      }),
     );
     expect(setup(storage).model.state.phase).toBe('idle');
   });
