@@ -23,4 +23,4 @@
 - **Unit & dev-server tests:**
   - `apps/web/dev/workbenches.test.ts --repeats 5`: **`7/7` × 5 PASS (`39 ms`)**.
   - `apps/web/dev/serve.test.ts`: **`5/5` PASS (`1.88 s`)** covering `post.html`, `craft.html`, `ambient.html`, `world-markings.html`, `worldgen/terrain.html`, `core.html`, and direct `/wb/src/post/workbench.ts` with `Referer`.
-- **Off-GPU workspace check (`pnpm check --browser=none --no-shared-browser`):** recorded below after commit; full `[chromium-slot]` `pnpm check` will run once `main-red` (`#4990`) clears.
+- **Off-GPU workspace check (`pnpm check --browser=none --no-shared-browser`):** **`pnpm check passed on 0b8963af0 in 47 s`** (`0` cached: `19/19` repo checks in `3.5 s`; `@arcward/web` `lint` `1,098` files, `typecheck`, `build` `2,446` modules, `test:node` **`302/302` files / `1,751/1,751` tests**; `dev/serve.test.ts --repeats 3` `5/5` × 3 PASS in `3.23 s`). Full `[chromium-slot]` `pnpm check` queued once `main-red` (`#4990`) clears.
