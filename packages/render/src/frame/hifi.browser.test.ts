@@ -321,7 +321,9 @@ fn fs() -> @location(0) vec4<f32> {
     if (!adapter) return t.skip();
     const software = isSoftwareWebGpuAdapter(adapter);
     const tier = tierForAdapter(adapter, {
-      software: { width: 96, height: 54 },
+      // Keep 128x72 on both hardware and software adapters so coarser 96x54 pixel centers
+      // do not shift distant coplanar LOD reversed-Z ties (> 2 LSBs); still 9.2k px total.
+      software: { width: 128, height: 72 },
       hardware: { laptop: { width: 128, height: 72 } },
     });
     const ring = debugRing();

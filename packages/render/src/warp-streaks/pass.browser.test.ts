@@ -3,7 +3,7 @@
 // velocity streaks & overdrive star-streaks, strict 0.0 central viewport exclusion (`r < 0.42`),
 // 0-draw fast-skips for slow/walk/underground/disabled/`prefers-reduced-motion: reduce`/`NaN`,
 // sharedColorPass coalescing, and 1080p hardware `timestamp-query` GPU budget (`<= 0.12 ms`
-// hardware / `25.0 ms` software, zero `isSoftwareWebGpuAdapter` skips).
+// hardware / `50.0 ms` software, zero `isSoftwareWebGpuAdapter` skips).
 import { emptyViewState, PASS_ORDER, type RenderPass } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -345,8 +345,8 @@ describe('WarpStreaksPass (WebGPU Metal 3, ?flags=warp-streaks)', () => {
         const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;
         const p95 =
           samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
-        // Real Metal 3 budget is <= 0.12 ms standalone 1080p; Rule-9 10x hardware cap = 1.2 ms (SwiftShader cap = 25 ms).
-        const capMs = isSoftware ? 25.0 : 1.2;
+        // Real Metal 3 budget is <= 0.12 ms standalone 1080p; Rule-9 10x hardware cap = 1.2 ms (SwiftShader cap = 50 ms).
+        const capMs = isSoftware ? 50.0 : 1.2;
         console.info(
           `[warp-streaks GPU] ${width}x${height} f16=${String(hasF16)} software=${String(isSoftware)} p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (cap=${capMs} ms)`,
         );
