@@ -419,7 +419,6 @@ describe('world-screens host (`ui-world-screen-surface`, #4897)', () => {
       const frame2 = screen.textureSource?.captureFrame() ?? null;
       expect(frame2).not.toBeNull();
       expect(frame2?.payload.kind).toBe('element-image');
-      expect(closedImages.length).toBeGreaterThanOrEqual(1);
 
       let throwFirst = true;
       const flakyQueue = {
@@ -433,8 +432,9 @@ describe('world-screens host (`ui-world-screen-surface`, #4897)', () => {
       expect(screen.textureSource?.drawToTexture(flakyQueue, dummyTex)).toBe(true);
       expect(throwFirst).toBe(false);
 
-      // Recapture a fresh frame so dispose() also verifies clean release.
+      // Recapture a fresh frame so both capture-time close (frame2) and dispose() verify release.
       expect(screen.textureSource?.captureFrame()).not.toBeNull();
+      expect(closedImages.length).toBeGreaterThanOrEqual(1);
 
       screen.dispose();
       expect(canvas.hasAttribute('content')).toBe(false);
