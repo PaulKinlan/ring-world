@@ -46,6 +46,20 @@ export const SAND_DEVILS_FROZEN_TIME_S = 31.5;
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
 
+const SAND_DEVILS_NON_ARID_GENERATORS = new Set([
+  'glacial-icecap-v1',
+  'glacial-lagoons-v1',
+  'alpine-fjord-v1',
+  'coral-atoll-v1',
+  'braided-delta-v1',
+  'cloud-forest-v1',
+]);
+
+export function isSandDevilsExcludedGenerator(ring: RingSpec | null | undefined): boolean {
+  const gen = typeof ring?.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return gen.length > 0 && SAND_DEVILS_NON_ARID_GENERATORS.has(gen);
+}
+
 export type SandDevilsSkipReason =
   | 'none'
   | 'inactive'
@@ -187,12 +201,21 @@ export function sandDevilsSkipReason(
   ring: RingSpec,
   daylight: number,
   enabled = true,
+  camH?: number,
 ): SandDevilsSkipReason {
   if (!enabled || !ring) return 'inactive';
   if (isSandWrecked(ring)) return 'wrecked';
   const air = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
   if (air <= SAND_DEVILS_MIN_AIR_DENSITY) return 'airless';
+  if (isSandDevilsExcludedGenerator(ring)) return 'no-basins';
   if (!Number.isFinite(daylight) || daylight < SAND_DEVILS_MIN_DAYLIGHT) return 'night';
+  if (
+    camH !== undefined &&
+    (!Number.isFinite(camH) ||
+      camH > computeSandBasinCeilingM(ring) + 70 + SAND_DEVILS_MAX_RADIUS_M)
+  ) {
+    return 'no-basins';
+  }
   return 'none';
 }
 
@@ -271,10 +294,25 @@ export function packSandDevilsInto(
   camU: number,
   sampler: SandHeightSampler,
   scratch: SandDevilsScratch,
+  camH?: number,
 ): number {
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
   if (C <= 0 || !Number.isFinite(camAbsS) || !Number.isFinite(camU)) {
+    scratch.lastCacheHit = false;
+    scratch.lastProbeCount = 0;
+    return 0;
+  }
+  if (isSandDevilsExcludedGenerator(ring)) {
+    scratch.lastCacheHit = false;
+    scratch.lastProbeCount = 0;
+    return 0;
+  }
+  if (
+    camH !== undefined &&
+    (!Number.isFinite(camH) ||
+      camH > computeSandBasinCeilingM(ring) + 70 + SAND_DEVILS_MAX_RADIUS_M)
+  ) {
     scratch.lastCacheHit = false;
     scratch.lastProbeCount = 0;
     return 0;
@@ -400,6 +438,12 @@ export function packSandDevilsInto(
   }
 
   const maxR2 = SAND_DEVILS_MAX_RADIUS_M * SAND_DEVILS_MAX_RADIUS_M;
+  const hasCamH = camH !== undefined && Number.isFinite(camH);
+  const curveMargin = Math.min(
+    300,
+    maxR2 /
+      (2 * Math.max(500, Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 3200)),
+  );
   const out = scratch.instances;
   let visible = 0;
 
@@ -408,13 +452,22 @@ export function packSandDevilsInto(
     const aU = scratch.anchorU[i] ?? 0;
     const relS = wrapDeltaS(wrappedCamS, aS, C);
     const relU = aU - camU;
-    if (relS * relS + relU * relU > maxR2) continue;
+    const d2dSq = relS * relS + relU * relU;
+    if (d2dSq > maxR2) continue;
+
+    const groundH = scratch.anchorGroundH[i] ?? 40;
+    const heightM = scratch.anchorHeightM[i] ?? 32;
+    if (hasCamH) {
+      const rawDh = Math.abs(groundH + 0.5 * heightM - camH);
+      const minDh = rawDh > curveMargin ? rawDh - curveMargin : 0;
+      if (d2dSq + minDh * minDh > maxR2) continue;
+    }
 
     const base = visible * SAND_DEVILS_INSTANCE_FLOATS;
     out[base] = relS;
     out[base + 1] = relU;
-    out[base + 2] = scratch.anchorGroundH[i] ?? 40;
-    out[base + 3] = scratch.anchorHeightM[i] ?? 32;
+    out[base + 2] = groundH;
+    out[base + 3] = heightM;
 
     out[base + 4] = scratch.anchorBaseWidthM[i] ?? 4;
     out[base + 5] = scratch.anchorTopWidthM[i] ?? 10;

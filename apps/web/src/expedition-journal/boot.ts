@@ -595,6 +595,27 @@ body:has(.aw-ui.aw-clean) dialog.aw-ej-dialog,
     padding: 12px;
   }
 }
+@media (prefers-reduced-motion: no-preference) {
+  dialog.aw-ej-dialog[open] {
+    opacity: 1;
+    transition: opacity 0.16s ease;
+  }
+  @starting-style {
+    dialog.aw-ej-dialog[open] {
+      opacity: 0.01;
+    }
+  }
+}
+@supports (content-visibility: auto) {
+  .aw-ej-entry-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 86px;
+  }
+  .aw-ej-milestone {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 52px;
+  }
+}
 @media (forced-colors: active) {
   dialog.aw-ej-dialog,
   .aw-ej-stat,
@@ -733,6 +754,7 @@ body:has(.aw-ui.aw-clean) dialog.aw-ej-dialog,
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  dialog.aw-ej-dialog,
   .aw-ej-trigger,
   .aw-ej-close,
   .aw-ej-primary,
@@ -743,6 +765,8 @@ body:has(.aw-ui.aw-clean) dialog.aw-ej-dialog,
   dialog.aw-ej-dialog button.aw-ej-log-btn,
   dialog.aw-ej-dialog button.aw-ej-copy-log-btn {
     transition: none;
+    animation: none;
+    scale: none;
   }
 }
 `;
@@ -908,6 +932,7 @@ function mountJournalDom(
     const dialog = doc.createElement('dialog') as HTMLDialogElement;
     dialog.id = DIALOG_ID;
     dialog.className = 'aw-ej-dialog';
+    dialog.setAttribute('closedby', 'any');
     dialog.setAttribute('aria-label', 'Expedition Journal');
 
     const head = doc.createElement('div');
