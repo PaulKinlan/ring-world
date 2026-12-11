@@ -185,16 +185,30 @@ let cachedKernel: Pass2BatchKernel | null = null;
 let initAttempted = false;
 let disabledForTest = false;
 
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_LUT = new Int16Array(128).fill(-1);
+for (let i = 0; i < B64_CHARS.length; i++) B64_LUT[B64_CHARS.charCodeAt(i)] = i;
+
+/** Pure-TS base64 decoder (`atob`/`Buffer`-free for browser, worker, and Node portability). */
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  if (typeof Buffer !== 'undefined') {
-    const raw = Buffer.from(b64, 'base64');
-    const out = new Uint8Array(new ArrayBuffer(raw.byteLength));
-    out.set(raw);
-    return out;
+  const len = b64.length;
+  let pad = 0;
+  if (len > 0 && b64.charCodeAt(len - 1) === 61) pad++;
+  if (len > 1 && b64.charCodeAt(len - 2) === 61) pad++;
+  const out = new Uint8Array(new ArrayBuffer(((len * 3) >> 2) - pad));
+  let o = 0;
+  for (let i = 0; i < len; i += 4) {
+    const a = B64_LUT[b64.charCodeAt(i)] as number;
+    const b = B64_LUT[b64.charCodeAt(i + 1)] as number;
+    const c =
+      i + 2 < len && b64.charCodeAt(i + 2) !== 61 ? (B64_LUT[b64.charCodeAt(i + 2)] as number) : 0;
+    const d =
+      i + 3 < len && b64.charCodeAt(i + 3) !== 61 ? (B64_LUT[b64.charCodeAt(i + 3)] as number) : 0;
+    const bits = (a << 18) | (b << 12) | (c << 6) | d;
+    if (o < out.length) out[o++] = (bits >> 16) & 0xff;
+    if (o < out.length) out[o++] = (bits >> 8) & 0xff;
+    if (o < out.length) out[o++] = bits & 0xff;
   }
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
 
@@ -203,7 +217,7 @@ export function setPass2BatchWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
-/** Compile or return the cached 4-module Pass-2 batch WASM kernel (`null` if unsupported). */
+/** Compile or return the cached 5-module Pass-2 batch WASM kernel (`null` if unsupported). */
 export function getPass2BatchKernel(): Pass2BatchKernel | null {
   if (disabledForTest) return null;
   if (cachedKernel) return cachedKernel;
