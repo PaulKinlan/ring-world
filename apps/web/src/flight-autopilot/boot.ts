@@ -835,7 +835,7 @@ export function attachFlightAutopilot(
     if (cachedSampler && cachedSamplerKey === key) return;
     if (samplerLoadingKey === key) return;
     samplerLoadingKey = key;
-    void import('@arcward/worldgen')
+    void import('../shared/worldgen-height-shim.ts')
       .then((wg) => {
         if (stopped || ringSamplerKey(activeSpec) !== key) return;
         const ctx = wg.ringContext(spec);

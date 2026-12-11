@@ -143,6 +143,13 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'field-notes',
+    `${WEB}/field-notes/template`,
+    'Photos that have a field note (where and when, not the words)',
+    [local('arcward.field-notes.v1')],
+  ),
+  entry(
+    'progress',
     'expedition',
     `${WEB}/expedition`,
     'Expedition goals reached, per ring',
@@ -224,6 +231,13 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     'Places watched for upcoming events, per ring',
     [localPrefix('arcward.upcoming.watch.v1:')],
     { perRing: true, holdsText: true },
+  ),
+  entry(
+    'progress',
+    'arrived',
+    `${WEB}/ring-real-time`,
+    'That this browser has opened a ring before (only the first arrival opens on first light)',
+    [local('arcward.arrived.v1')],
   ),
   entry(
     'progress',
