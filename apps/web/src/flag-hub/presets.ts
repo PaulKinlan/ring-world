@@ -160,7 +160,7 @@ export const MILESTONE_SHOWCASE_BUNDLES: readonly FlagHubPreset[] = [
     id: 'm6-beyond-ring-showcase',
     label: 'M6 Beyond the Ring Showcase',
     summary:
-      'M6 orbital departure & high-altitude flight: whole-ring System Space, Builders’ Jump Gate, rim launch & rim-wall plumes, Ringworld Flight megastructures, Soaring HUD & orbital mini-map.',
+      'M6 orbital departure & high-altitude flight: whole-ring System Space, Builders’ Jump Gate, rim launch & rim-wall plumes, Orbital Flight megastructures, Soaring HUD & orbital mini-map.',
     flags: [
       'system-space',
       'builders-gate',
@@ -198,7 +198,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'living-explore':
     'Flagship Living Explore v5 bundle: 30+ zero-HUD optical & living-world spectacles, living weather, Audio Director, Controls Guide & 4 Preset Packs (Alt+Shift+L).',
   'world-lab':
-    'World Lab v8 switcher for Open Ringworlds, Island Three, Rama O’Neill cylinders, 26+ pluggable world generators, category chips, search & Copy Link (Alt+Shift+0).',
+    'World Lab v8 switcher for Open Rings, Island Three, Deep Cylinder habitats, 26+ pluggable world generators, category chips, search & Copy Link (Alt+Shift+0).',
   'oneill-cylinder':
     'Closed O’Neill habitat cylinder end-caps, Option B 3+3 window bands, axial microgravity & mirrored solar vistas.',
   'habitat-telemetry':
@@ -206,7 +206,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'soaring-hud':
     'Soaring HUD v2: Total-Energy variometer, O’Neill gravity & ceiling envelope, m/s|km/h toggle & Option B strip banner (Alt+Shift+6).',
   'ring-minimap':
-    'Live SVG Ringworld orbital terminator map & O’Neill 3+3 cross-section with radial 0g altitude dot (Alt+Shift+5).',
+    'Live SVG orbital terminator map & O’Neill 3+3 cross-section with radial 0g altitude dot (Alt+Shift+5).',
   'sound-mixer':
     'Sound Mixer v3: interactive category mixer, 5 acoustic presets & live habitat/Option B acoustic status (Alt+Shift+4).',
   'audio-compass':
@@ -248,7 +248,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'field-guide':
     'Live Naturalist & Astrophysics Field Guide with contextual habitat physics cards & auto-discovery milestones (Alt+Shift+3).',
   'flight-autopilot':
-    'Autonomous Ringworld & O’Neill flight autopilot with altitude hold, heading cruise & Option B glass-window avoidance.',
+    'Autonomous Open Ring & O’Neill flight autopilot with altitude hold, heading cruise & Option B glass-window avoidance.',
   'explorer-avatars':
     'Visible 3D explorer & badged AI companion avatars moving live across /w/ shared worlds.',
   'rim-aurora':
@@ -269,7 +269,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'warp-streaks':
     'Relativistic high-speed flight warp streaks radiating across the sky during boost climbs & chord dives.',
   'rim-spires':
-    'Colossal Ringworld rim-wall structural spires & atmospheric tether towers rising along distant horizon flanks.',
+    'Colossal rim-wall structural spires & atmospheric tether towers rising along distant horizon flanks.',
   'space-tethers':
     'Orbital elevator cables & illuminated space-tether ribbons anchoring habitat rims toward zenith.',
   'sky-riders':
@@ -302,8 +302,7 @@ export const WAVE_600_700_RENDER_SPECTACLE_ENTRIES: readonly FlagHubEntry[] = [
     id: 'arch-earthshine',
     label: 'Arch Earthshine',
     milestone: 'm6-beyond-ring',
-    description:
-      'Opposite-wall nocturnal archlight sky bounce illuminating Ringworld night horizons.',
+    description: 'Opposite-wall nocturnal archlight sky bounce illuminating ring night horizons.',
   },
   {
     id: 'endcap-veil',
