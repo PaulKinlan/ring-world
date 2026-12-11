@@ -67,6 +67,7 @@ describe('field-guide (Chromium)', () => {
       expect(host).not.toBeNull();
       expect(pill).not.toBeNull();
       expect(dialog).not.toBeNull();
+      expect(dialog?.getAttribute('closedby')).toBe('any');
       expect(dialog?.open).toBe(false);
       expect(dialog?.getAttribute('aria-modal')).toBeNull();
 

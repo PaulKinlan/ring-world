@@ -552,17 +552,20 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     try {
       const asyncCalls: Array<{
         label?: string;
+        vertexConstants?: Record<string, number>;
         constants?: Record<string, number>;
         resolve: (p: { label: string }) => void;
         reject: (e: Error) => void;
       }> = [];
       (gpu.device as unknown as Record<string, unknown>).createRenderPipelineAsync = (desc: {
         label?: string;
+        vertex?: { constants?: Record<string, number> };
         fragment?: { constants?: Record<string, number> };
       }) =>
         new Promise((resolve, reject) => {
           asyncCalls.push({
             label: desc.label,
+            vertexConstants: desc.vertex?.constants,
             constants: desc.fragment?.constants,
             resolve,
             reject,
@@ -624,12 +627,17 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
         'horizon-skirt pipeline.equal',
       ]);
       expect(asyncCalls.length).toBe(3);
-      expect(asyncCalls[0]?.constants).toMatchObject({ SKIRT_USE_SPEC: 1, SKIRT_HAS_WATER: 0 });
-      expect(asyncCalls[1]?.constants).toMatchObject({
+      expect(asyncCalls[0]?.constants).toEqual({ SKIRT_USE_SPEC: 1, SKIRT_HAS_WATER: 0 });
+      expect(asyncCalls[0]?.vertexConstants).toMatchObject({
+        SKIRT_USE_SPEC: 1,
+        SKIRT_HAS_WATER: 0,
+      });
+      expect(asyncCalls[1]?.constants).toEqual({
         SKIRT_USE_SPEC: 1,
         SKIRT_HAS_AIR: 1,
         SKIRT_HAS_WATER: 0,
       });
+      expect(asyncCalls[1]?.vertexConstants?.SKIRT_HAS_AIR).toBeUndefined();
 
       for (const c of asyncCalls) c.resolve({ label: c.label ?? 'spec' });
       await Promise.resolve();
