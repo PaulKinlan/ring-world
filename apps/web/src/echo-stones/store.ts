@@ -6,6 +6,7 @@ import {
   RingEchoStoneLog,
 } from '@arcward/sim';
 import type { UiEchoPlaybackPolicy } from '@arcward/ui';
+import { requestPersistentStorageOnce } from '../save-registry/persistence.ts';
 
 export const ECHO_STONES_OPFS_DIR = 'arcward-echo-stones';
 export const ECHO_STONES_IDB_NAME = 'arcward-echo-stones';
@@ -387,6 +388,8 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
         }
         if (!persisted) {
           activeBackend = 'memory';
+        } else if (batch.some((snap) => snap.ops.length > 0)) {
+          void requestPersistentStorageOnce('echo-stones');
         }
       } finally {
         for (const snap of batch) {
