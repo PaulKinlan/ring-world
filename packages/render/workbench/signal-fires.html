@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · signal-fires workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        gap: 6px;
+      }
+      #hud select {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.8);
+        color: #eef3fb;
+        font: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-view" title="Where to look">
+        <option value="arch" selected>Up the arch</option>
+        <option value="near">Fires close by</option>
+      </select>
+      <select id="sel-count" title="Fires round the ring">
+        <option value="3">3 fires</option>
+        <option value="200">200 fires</option>
+        <option value="2000" selected>2,000 fires</option>
+      </select>
+      <select id="sel-time" title="Time of day">
+        <option value="0.02" selected>Night</option>
+        <option value="0.27">Dawn</option>
+        <option value="0.5">Noon</option>
+      </select>
+    </div>
+    <script type="module">
+      // Links: ?view=arch|near&n=2000&t=0.02&quality=high&hud=0
+      import { splitSignalFires } from '../src/signal-fires/far.ts';
+      import createSignalFiresPass from '../src/signal-fires/pass.ts';
+      import { SIGNAL_FIRES_FLAG } from '../src/signal-fires/types.ts';
+      import { firesNearby, ringOfFires } from '../src/signal-fires/workbench.ts';
+      import { skyPresetById } from '../src/sky/presets.ts';
+      import { startWorkbenchHost } from './_shared.ts';
+
+      const params = new URLSearchParams(location.search);
+      const viewSel = document.getElementById('sel-view');
+      const countSel = document.getElementById('sel-count');
+      const timeSel = document.getElementById('sel-time');
+      if (params.has('view')) viewSel.value = params.get('view') === 'near' ? 'near' : 'arch';
+      if (params.has('n')) countSel.value = params.get('n');
+      if (params.has('t')) timeSel.value = params.get('t');
+
+      const ring = skyPresetById('tuned').spec;
+      const pass = createSignalFiresPass();
+      const CAM_S = 1000;
+      const camFor = (view) => ({
+        s: CAM_S,
+        u: 0,
+        h: 1.7,
+        yaw: 0,
+        pitch: view === 'near' ? 0.02 : 0.55,
+        fovRad: 1.15,
+      });
+
+      const host = await startWorkbenchHost({
+        id: 'signal-fires',
+        ring,
+        enableTerrain: false,
+        enableAtmosphere: true,
+        initialCamera: camFor(viewSel.value),
+        initialTimeFrac: Number(timeSel.value),
+        flags: [SIGNAL_FIRES_FLAG],
+        extraPasses: [
+          { id: 'signal-fires', module: { default: () => pass, flag: SIGNAL_FIRES_FLAG } },
+        ],
+        formatExtraStats: () =>
+          `fires: near=${pass.lastNearCount} · points on the arch=${pass.lastFarCount} (after clustering)`,
+      });
+
+      const sync = () => {
+        const all = [
+          ...ringOfFires(ring, Number(countSel.value) || 0),
+          ...firesNearby(ring, CAM_S, 0),
+        ];
+        const cam = { ts0: Math.floor(host.camera.s / 64), s: host.camera.s % 64, u: host.camera.u, h: host.camera.h };
+        const { near, far } = splitSignalFires(ring, cam, all);
+        pass.setFires(near, far);
+      };
+      sync();
+      countSel.addEventListener('change', sync);
+      timeSel.addEventListener('change', () => host.handle.setTimeFrac(Number(timeSel.value)));
+      viewSel.addEventListener('change', () => Object.assign(host.camera, camFor(viewSel.value)));
+      window.__signalFires = { pass, handle: host.handle };
+    </script>
+  </body>
+</html>
