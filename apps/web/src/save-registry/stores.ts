@@ -127,6 +127,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'vista-hunts',
+    `${WEB}/vista-hunts`,
+    'Vista hunts solved, per ring',
+    [localPrefix('arcward.vista-hunts.v1.')],
+    { perRing: true },
+  ),
+  entry(
+    'progress',
     'expedition',
     `${WEB}/expedition`,
     'Expedition goals reached, per ring',
