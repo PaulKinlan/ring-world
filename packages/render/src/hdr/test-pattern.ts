@@ -72,7 +72,7 @@ fn vs(@builtin(vertex_index) i: u32) -> VOut {
   return out;
 }
 
-fn patch(i: i32) -> vec3<f32> {
+fn patchColour(i: i32) -> vec3<f32> {
   switch (i) {
     case 0 { return vec3<f32>(1.0, 0.0, 0.0); }
     case 1 { return vec3<f32>(1.0, 1.0, 0.0); }
@@ -91,7 +91,7 @@ fn patternLinear(uv: vec2<f32>) -> vec3<f32> {
   if (uv.y < ${PATTERN_BANDS.patches}) {
     let i = min(i32(floor(x * ${PATCHES.length}.0)), ${PATCHES.length - 1});
     let k = select(${PATTERN_PATCH_BOOST}, 1.0, uv.y < ${(PATTERN_BANDS.ramp + PATTERN_BANDS.patches) / 2});
-    return patch(i) * k;
+    return patchColour(i) * k;
   }
   let f = x * ${PATTERN_WEDGE_STEPS.length}.0;
   let i = min(floor(f), ${PATTERN_WEDGE_STEPS.length - 1}.0);

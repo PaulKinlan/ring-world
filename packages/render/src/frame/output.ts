@@ -64,6 +64,11 @@ export class CanvasOutput implements Output {
     return this.#format;
   }
 
+  /** The format of the standard canvas, which is also what captures use. */
+  get standardFormat(): GPUTextureFormat {
+    return this.#standardFormat;
+  }
+
   /** What was last asked for. */
   get requestedRange(): OutputRange {
     return this.#requested;

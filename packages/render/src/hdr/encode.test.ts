@@ -8,15 +8,20 @@ import {
   SRGB_TO_P3,
 } from './encode.ts';
 
-type M3 = number[][];
-const mul = (a: M3, b: M3): M3 =>
-  a.map((row) => [0, 1, 2].map((j) => row.reduce((s, v, k) => s + v * (b[k]?.[j] ?? 0), 0)));
-const mulV = (a: M3, v: number[]): number[] =>
-  a.map((row) => row.reduce((s, x, k) => s + x * (v[k] ?? 0), 0));
+type V3 = [number, number, number];
+type M3 = [V3, V3, V3];
+const IDX = [0, 1, 2] as const;
+const mulV = (a: M3, v: V3): V3 =>
+  IDX.map((r) => a[r][0] * v[0] + a[r][1] * v[1] + a[r][2] * v[2]) as V3;
+const col = (m: M3, c: 0 | 1 | 2): V3 => [m[0][c], m[1][c], m[2][c]];
+function mul(a: M3, b: M3): M3 {
+  const cols = IDX.map((c) => mulV(a, col(b, c)));
+  return IDX.map((r) => IDX.map((c) => (cols[c] as V3)[r]) as V3) as M3;
+}
 function inv(m: M3): M3 {
-  const [a, b, c] = m[0] as number[];
-  const [d, e, f] = m[1] as number[];
-  const [g, h, i] = m[2] as number[];
+  const [a, b, c] = m[0];
+  const [d, e, f] = m[1];
+  const [g, h, i] = m[2];
   const A = e * i - f * h;
   const B = -(d * i - f * g);
   const C = d * h - e * g;
@@ -28,12 +33,12 @@ function inv(m: M3): M3 {
   ];
 }
 /** RGB to XYZ for a set of primaries and a white point, from chromaticities. */
-function rgbToXyz(prim: [number, number][], white: [number, number]): M3 {
-  const xyz = (x: number, y: number) => [x / y, 1, (1 - x - y) / y];
-  const cols = prim.map(([x, y]) => xyz(x, y));
-  const P: M3 = [0, 1, 2].map((r) => cols.map((c) => c[r] as number));
+function rgbToXyz(prim: [[number, number], [number, number], [number, number]], white: [number, number]): M3 {
+  const xyz = (x: number, y: number): V3 => [x / y, 1, (1 - x - y) / y];
+  const cols = prim.map(([x, y]) => xyz(x, y)) as [V3, V3, V3];
+  const P = IDX.map((r) => IDX.map((c) => cols[c][r]) as V3) as M3;
   const s = mulV(inv(P), xyz(white[0], white[1]));
-  return P.map((row) => row.map((v, j) => v * (s[j] as number)));
+  return IDX.map((r) => IDX.map((c) => P[r][c] * s[c]) as V3) as M3;
 }
 
 describe('extended canvas encoding', () => {
@@ -58,7 +63,7 @@ describe('extended canvas encoding', () => {
     const want = mul(inv(p3), srgb);
     for (let r = 0; r < 3; r++) {
       for (let c = 0; c < 3; c++) {
-        expect(SRGB_TO_P3[r]?.[c], `m[${r}][${c}]`).toBeCloseTo(want[r]?.[c] as number, 5);
+        expect(SRGB_TO_P3[r]?.[c], `m[${r}][${c}]`).toBeCloseTo((want[r] as V3)[c] as number, 5);
       }
     }
   });
