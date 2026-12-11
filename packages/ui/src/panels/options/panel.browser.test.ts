@@ -455,7 +455,7 @@ describe('options panel browser integration', () => {
       expect(defaultRoot.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog')?.open).toBe(true);
       expect(qualityRow?.hasAttribute('data-opt-highlight')).toBe(true);
       expect(document.activeElement).toBe(
-        defaultRoot.querySelector('[data-opt-quality][aria-pressed="true"]'),
+        defaultRoot.querySelector('[data-opt-quality][aria-checked="true"]'),
       );
       expect(defaultRoot.querySelectorAll('[data-quality-preset]')).toHaveLength(0);
     } finally {
@@ -486,36 +486,74 @@ describe('options panel browser integration', () => {
       const btns = [...root.querySelectorAll<HTMLButtonElement>('button[data-quality-preset]')];
       expect(btns.map((b) => b.dataset.qualityPreset)).toEqual(['low', 'medium', 'high', 'ultra']);
       expect(btns.map((b) => b.textContent)).toEqual(['Low', 'Medium', 'High', 'Ultra']);
+      const qualityGroup = btns[0]?.closest<HTMLElement>('[role="radiogroup"]');
+      expect(qualityGroup?.getAttribute('aria-label')).toBe('Graphics quality');
+      for (const b of btns) {
+        expect(b.getAttribute('role')).toBe('radio');
+        expect(b.hasAttribute('aria-pressed')).toBe(false);
+      }
       const qualityHint = btns[0]?.closest('.aw-opt-row')?.querySelector('.aw-opt-hint');
       expect(qualityHint?.textContent).toContain('Medium');
       expect(qualityHint?.textContent).toContain('Ultra');
-      expect(btns[1]?.getAttribute('aria-pressed')).toBe('true');
+      expect(btns[1]?.getAttribute('aria-checked')).toBe('true');
+      expect(btns.map((b) => b.tabIndex)).toEqual([-1, 0, -1, -1]);
 
       // Zero horizontal overflow at 390x844 mobile width.
       expect((dialog as HTMLDialogElement).scrollWidth).toBeLessThanOrEqual(
         (dialog as HTMLDialogElement).clientWidth + 1,
       );
 
+      // ArrowRight from Medium moves focus + selects High cleanly (#4843).
+      btns[1]?.focus();
+      btns[1]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      expect(document.activeElement).toBe(btns[2]);
+      expect(btns[2]?.getAttribute('aria-checked')).toBe('true');
+      expect(btns[1]?.getAttribute('aria-checked')).toBe('false');
+      expect(presetCalls).toEqual(['high']);
+
       // Click Ultra -> persists qualityPreset: 'ultra', invokes setQualityPreset('ultra').
       btns[3]?.click();
-      expect(btns[3]?.getAttribute('aria-pressed')).toBe('true');
-      expect(btns[1]?.getAttribute('aria-pressed')).toBe('false');
-      expect(presetCalls).toEqual(['ultra']);
+      expect(btns[3]?.getAttribute('aria-checked')).toBe('true');
+      expect(btns[2]?.getAttribute('aria-checked')).toBe('false');
+      expect(btns.map((b) => b.tabIndex)).toEqual([-1, -1, -1, 0]);
+      expect(presetCalls).toEqual(['high', 'ultra']);
       expect(JSON.parse(mem.get(OPTIONS_STORAGE_KEY) ?? '{}')).toMatchObject({
         quality: 'high',
         qualityPreset: 'ultra',
       });
 
-      // Live external ui.update({ qualityPreset: 'low' }) syncs button aria-pressed.
+      // Live external ui.update({ qualityPreset: 'low' }) syncs button aria-checked & roving tabindex.
       ui.update({ qualityPreset: 'low' });
       ui.flush();
-      expect(btns[0]?.getAttribute('aria-pressed')).toBe('true');
-      expect(btns[3]?.getAttribute('aria-pressed')).toBe('false');
+      expect(btns[0]?.getAttribute('aria-checked')).toBe('true');
+      expect(btns[3]?.getAttribute('aria-checked')).toBe('false');
+      expect(btns.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1]);
 
       // Reset Defaults resets to High preset.
       root.querySelector<HTMLButtonElement>('.aw-opt-footer button.aw-opt-btn')?.click();
-      expect(btns[2]?.getAttribute('aria-pressed')).toBe('true');
-      expect(presetCalls).toEqual(['ultra', 'high']);
+      expect(btns[2]?.getAttribute('aria-checked')).toBe('true');
+      expect(presetCalls).toEqual(['high', 'ultra', 'high']);
+
+      // Scale, Movement Mode, and Keyboard Layout chips expose radiogroup/radio + arrow navigation too.
+      for (const attr of ['data-opt-scale', 'data-opt-mode', 'data-opt-preset'] as const) {
+        const groupBtns = [...root.querySelectorAll<HTMLButtonElement>(`button[${attr}]`)];
+        expect(groupBtns.length).toBeGreaterThanOrEqual(2);
+        expect(groupBtns[0]?.closest('[role="radiogroup"]')).not.toBeNull();
+        for (const b of groupBtns) {
+          expect(b.getAttribute('role')).toBe('radio');
+          expect(b.hasAttribute('aria-pressed')).toBe(false);
+        }
+        const activeBtn = groupBtns.find((b) => b.getAttribute('aria-checked') === 'true');
+        expect(activeBtn).toBeDefined();
+        activeBtn?.focus();
+        activeBtn?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+        );
+        expect(document.activeElement).not.toBe(activeBtn);
+        expect((document.activeElement as HTMLElement | null)?.getAttribute('aria-checked')).toBe(
+          'true',
+        );
+      }
     } finally {
       ui.destroy();
       root.remove();

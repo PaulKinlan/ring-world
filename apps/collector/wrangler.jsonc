@@ -41,6 +41,40 @@
     }
   ],
   "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs" }],
+  // Workers Rate Limiting bindings shared across isolates in each Cloudflare location (Threat Model S2, #4862).
+  // `period` must be 10 or 60 seconds; previews declare their own namespace_ids below.
+  "ratelimits": [
+    {
+      "name": "RL_WORLD_WRITE_ID",
+      "namespace_id": "1001",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "RL_WORLD_WRITE_IP",
+      "namespace_id": "1002",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_TELEMETRY_ID",
+      "namespace_id": "1003",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "RL_TELEMETRY_IP",
+      "namespace_id": "1004",
+      "simple": { "limit": 120, "period": 60 }
+    },
+    {
+      "name": "RL_MCP_READ_ID",
+      "namespace_id": "1005",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_MCP_READ_IP",
+      "namespace_id": "1006",
+      "simple": { "limit": 120, "period": 60 }
+    }
+  ],
   "vars": {
     // enforce | report-only: report-only sends the -Report-Only isolation headers.
     "ISOLATION_MODE": "enforce",
@@ -75,6 +109,38 @@
       }
     ],
     "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs_preview" }],
+    "ratelimits": [
+      {
+        "name": "RL_WORLD_WRITE_ID",
+        "namespace_id": "2001",
+        "simple": { "limit": 30, "period": 60 }
+      },
+      {
+        "name": "RL_WORLD_WRITE_IP",
+        "namespace_id": "2002",
+        "simple": { "limit": 60, "period": 60 }
+      },
+      {
+        "name": "RL_TELEMETRY_ID",
+        "namespace_id": "2003",
+        "simple": { "limit": 30, "period": 60 }
+      },
+      {
+        "name": "RL_TELEMETRY_IP",
+        "namespace_id": "2004",
+        "simple": { "limit": 120, "period": 60 }
+      },
+      {
+        "name": "RL_MCP_READ_ID",
+        "namespace_id": "2005",
+        "simple": { "limit": 60, "period": 60 }
+      },
+      {
+        "name": "RL_MCP_READ_IP",
+        "namespace_id": "2006",
+        "simple": { "limit": 120, "period": 60 }
+      }
+    ],
     "vars": { "ISOLATION_MODE": "enforce", "ENV": "preview" },
     "observability": { "enabled": true }
   }

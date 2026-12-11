@@ -166,6 +166,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward:lore-decoder:')],
     { perRing: true, maxRecordBytes: 64 * KIB },
   ),
+  entry(
+    'progress',
+    'first-lap',
+    `${WEB}/first-lap`,
+    'The lap of the ring under way and the laps completed, per ring',
+    [localPrefix('arcward.first-lap.v1:')],
+    { perRing: true, maxRecordBytes: 64 * KIB },
+  ),
   entry('progress', 'universe', `${WEB}/system-space`, 'Rings and star systems discovered', [
     local('arcward.universe.v1'),
   ]),
@@ -207,6 +215,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     `${WEB}/waypoints`,
     'Pins dropped, per ring',
     [localPrefix('arcward.waypoints.v1:')],
+    { perRing: true, holdsText: true },
+  ),
+  entry(
+    'progress',
+    'upcoming-watch',
+    `${WEB}/upcoming`,
+    'Places watched for upcoming events, per ring',
+    [localPrefix('arcward.upcoming.watch.v1:')],
     { perRing: true, holdsText: true },
   ),
   entry(

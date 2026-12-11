@@ -285,22 +285,48 @@ describe('bare-root lazy launchers browser verification (1440Ã—900 + mobile 390Ã
     tourBtn.click();
     await new Promise((r) => setTimeout(r, 15));
     expect(loadedEvents).toContain('flight-autopilot');
-    expect(tourBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(tourBtn.getAttribute('role')).toBe('radio');
+    expect(tourBtn.hasAttribute('aria-pressed')).toBe(false);
+    expect(tourBtn.getAttribute('aria-checked')).toBe('true');
+    expect(tourBtn.tabIndex).toBe(0);
+    expect(tourBtn.closest('[role="radiogroup"]')?.getAttribute('aria-label')).toBe(
+      'Flight autopilot mode',
+    );
+    expect(autopilotBtn.getAttribute('aria-pressed')).toBe('true');
 
     // Click Dig, Draw, Build -> lazy loads each with live render port + crisp 1-line hint.
+    const dockStripCheck = mustQuery<HTMLElement>('.aw-bare-dock-strip');
+    expect(dockStripCheck.getAttribute('role')).toBe('radiogroup');
+    expect(digBtn.getAttribute('role')).toBe('radio');
+    expect(digBtn.hasAttribute('aria-pressed')).toBe(false);
+    expect(digBtn.tabIndex).toBe(0);
+    expect(drawBtn.tabIndex).toBe(-1);
+
     digBtn.click();
     await new Promise((r) => setTimeout(r, 15));
     const hintEl = mustQuery<HTMLElement>('.aw-bare-dock-hint');
     expect(hintEl.hidden).toBe(false);
     expect(hintEl.textContent).toBe(BARE_TOOL_HINTS.digging);
+    expect(digBtn.getAttribute('aria-checked')).toBe('true');
 
-    drawBtn.click();
+    // ArrowRight navigates World tools radiogroup -> Draw cleanly (#4843).
+    digBtn.focus();
+    digBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     await new Promise((r) => setTimeout(r, 15));
+    expect(document.activeElement).toBe(drawBtn);
     expect(hintEl.textContent).toBe(BARE_TOOL_HINTS['world-markings']);
+    expect(drawBtn.getAttribute('aria-checked')).toBe('true');
 
     buildBtn.click();
     await new Promise((r) => setTimeout(r, 15));
     expect(hintEl.textContent).toBe(BARE_TOOL_HINTS.building);
+    expect(buildBtn.getAttribute('aria-checked')).toBe('true');
+    expect(digBtn.getAttribute('aria-checked')).toBe('false');
+    expect(
+      [...document.querySelectorAll('[data-aw-kind="choice"]')].some((el) =>
+        el.hasAttribute('aria-pressed'),
+      ),
+    ).toBe(false);
     expect(openedPorts).toEqual([
       '__arcwardDiggingRenderPort',
       '__arcwardWorldMarkingsPort',

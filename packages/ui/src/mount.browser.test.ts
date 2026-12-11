@@ -217,6 +217,7 @@ describe('mountUi', () => {
       (c) => !c.closest('[hidden]'),
     );
     expect(controls.length).toBeGreaterThan(6);
+    const tabStops: HTMLElement[] = [];
     for (const c of controls) {
       const labelledBy = c.getAttribute('aria-labelledby');
       const name =
@@ -225,15 +226,40 @@ describe('mountUi', () => {
         (c.id ? root.querySelector(`label[for="${c.id}"]`)?.textContent : null) ??
         c.textContent;
       expect(name?.trim(), c.outerHTML).toBeTruthy();
-      expect(c.tabIndex).toBeGreaterThanOrEqual(0);
+      const inRadioGroup = c.getAttribute('role') === 'radio' && c.closest('[role="radiogroup"]');
+      if (inRadioGroup) {
+        expect(c.tabIndex).toBeGreaterThanOrEqual(-1);
+        if (c.tabIndex >= 0) tabStops.push(c);
+      } else {
+        expect(c.tabIndex, c.outerHTML).toBeGreaterThanOrEqual(0);
+        tabStops.push(c);
+      }
     }
     (document.activeElement as HTMLElement | null)?.blur();
     const reached = new Set<Element>();
-    for (let i = 0; i < controls.length + 2; i++) {
+    for (let i = 0; i < tabStops.length + 2; i++) {
       await userEvent.tab();
       if (document.activeElement) reached.add(document.activeElement);
     }
-    for (const c of controls) expect(reached.has(c), c.outerHTML).toBe(true);
+    for (const c of tabStops) expect(reached.has(c), c.outerHTML).toBe(true);
+
+    // Radios inside each visible radiogroup are reached via ArrowRight roving movement (#4843).
+    for (const group of root.querySelectorAll<HTMLElement>('[role="radiogroup"]')) {
+      if (group.closest('[hidden]')) continue;
+      const radios = [...group.querySelectorAll<HTMLElement>('[role="radio"]')].filter(
+        (r) => !r.closest('[hidden]'),
+      );
+      if (radios.length === 0) continue;
+      const entry = radios.find((r) => r.tabIndex === 0);
+      expect(entry, group.outerHTML).toBeDefined();
+      entry?.focus();
+      const groupReached = new Set<Element>(document.activeElement ? [document.activeElement] : []);
+      for (let i = 0; i < radios.length; i++) {
+        await userEvent.keyboard('{ArrowRight}');
+        if (document.activeElement) groupReached.add(document.activeElement);
+      }
+      for (const r of radios) expect(groupReached.has(r), r.outerHTML).toBe(true);
+    }
   });
 
   it('costs well under the 1 ms UI budget per update pass', async () => {
@@ -411,14 +437,18 @@ describe('mountUi', () => {
         bg: cs.backgroundImage,
       };
     };
-    // Walk / Fly are a single-choice set: a round mark, filled only on the selected one.
+    // Walk / Fly are a single-choice radiogroup (#4828, #4843): round radio mark + aria-checked.
     const [walk, fly] = [...panel('mode').querySelectorAll<HTMLElement>('button[data-aw-kind]')];
     expect(walk?.dataset.awKind).toBe('choice');
     expect(fly?.dataset.awKind).toBe('choice');
+    expect(walk?.getAttribute('role')).toBe('radio');
+    expect(fly?.getAttribute('role')).toBe('radio');
+    expect(walk?.hasAttribute('aria-pressed')).toBe(false);
+    expect(fly?.hasAttribute('aria-pressed')).toBe(false);
     const walkMark = mark(walk as HTMLElement);
     expect(walkMark.shown).toBe(true);
     expect(Math.abs(walkMark.w - walkMark.h)).toBeLessThan(0.5);
-    const selected = walk?.getAttribute('aria-pressed') === 'true' ? walk : fly;
+    const selected = walk?.getAttribute('aria-checked') === 'true' ? walk : fly;
     const other = selected === walk ? fly : walk;
     expect(mark(selected as HTMLElement).bg).toContain('radial-gradient');
     expect(mark(other as HTMLElement).bg).toBe('none');
@@ -480,7 +510,7 @@ describe('mountUi', () => {
       fly?.focus();
       await userEvent.keyboard(' ');
       ui.flush();
-      expect(fly?.getAttribute('aria-pressed')).toBe('true'); // Space pressed the button
+      expect(fly?.getAttribute('aria-checked')).toBe('true'); // Space selected the radio
       await userEvent.click(walk as HTMLElement);
       walk?.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 }));
       expect(seen).toEqual([]);
