@@ -23,7 +23,11 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
-import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
+import {
+  isAudioContextSettled,
+  runAudioPostUnlock,
+  unlockAudioContextOnGesture,
+} from '../audio/gesture-unlock.ts';
 import type { UiTransitDirection } from './contract.ts';
 
 export {
@@ -320,13 +324,31 @@ export function createTransitAudioBridge(
   );
 
   const gestureUnlock = unlockAudioContextOnGesture(
-    () => {
+    (ev) => {
       if (stopped) return true;
       unlocked = true;
-      // Resume or initialize synchronously inside the user activation turn when audio is enabled,
-      // staying dormant (`active: false`) with zero AudioWorkletNode until riding or triggering a chime.
+      // Resume or initialize AudioContext synchronously inside user activation while yielding
+      // AudioWorklet node creation cleanly onto the post-unlock queue in live browsers.
+      if (enabled && !ownedCtx) {
+        try {
+          ownedCtx = createCtxFn();
+        } catch {
+          ownedCtx = null;
+        }
+      }
       if (ownedCtx) resumeContextQuietly(ownedCtx);
-      if (enabled && !handle) ensureHandle();
+      if (enabled && !handle) {
+        runAudioPostUnlock(
+          ev,
+          () => {
+            if (!stopped && enabled && !handle) ensureHandle();
+          },
+          {
+            forceSync: Boolean(safeOpts.createAudioHandle),
+            isDisposed: () => stopped,
+          },
+        );
+      }
     },
     {
       target: win,
