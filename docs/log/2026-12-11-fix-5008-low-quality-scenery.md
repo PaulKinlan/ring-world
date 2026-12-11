@@ -1,0 +1,32 @@
+# Gate 52 High-Only Default Scenery Passes Off on Low Quality (`Closes #5008`)
+
+- **Date:** 2026-12-11
+- **Agent / Tool:** `[antigravity auto]` (`render-terrain`)
+- **Branch:** `antigravity/fix-5008-low-quality-scenery`
+- **Issue:** `Closes #5008`
+
+## Root Cause
+
+`#4984` enabled 52 scenery render passes (`SCENERY_DEFAULT_FLAGS`) on High quality by default, omitting them only when `startsOnLowQuality(search, requested)` returned `true`. Two Low-quality paths bypassed that gate:
+
+1. **Programmatic / `?quality=low` boot:** `startSkeleton` did not forward `opts.quality` / `opts.preset` to `resolveBrowserDefaultFlags` / `startsOnLowQuality`, and `startsOnLowQuality` checked only `?q=low` (missing `?quality=low` and `opts.quality === 'low'` / `opts.preset === 'low'`).
+2. **Runtime `app.setQuality('low')` / `app.setQualityPreset('low')`:** When a session boots at `high` (such as `great-forest-walk` in `bench/harness.ts` or a laptop player accepting "Use lighter graphics" / selecting Low in Options) and switches to Low at runtime, the 52 default scenery passes stayed mounted in the render worker and continued calling `encode(ctx)` every frame (`+1.654 ms` `gpu.frame` regression on `1080p low`, forcing dynamic resolution downscale `1440x810 -> 1248x702`).
+
+## Changes
+
+- **`apps/web/src/skeleton/scenery-defaults.ts`:**
+  - Extracted the zero-runtime-import `SCENERY_DEFAULT_FLAGS` (52 pass names), worker-only `SCENERY_HIGH_ONLY_FLAG` (`'scenery-high-only'`) and `SCENERY_EXPLICIT_FLAG_PREFIX` (`'scenery-explicit:'`) markers, `resolveSceneryLowQualityGateFlags()`, and `createLowQualitySceneryGate()`.
+  - `createLowQualitySceneryGate()` wraps `pass.encode` (idempotently via `WeakSet<RenderPass>`) only for default-mounted `SCENERY_DEFAULT_FLAGS` passes not explicitly requested via `?flags=<name>`, short-circuiting on line 1 (`0` draws, `0` `writeBuffer` uploads, `0` allocations) whenever `ctx.preset === 'low'` (or `ctx.quality === 'low'` when `preset` is unset), and resuming seamlessly if quality switches back to `medium`/`high`/`ultra`.
+- **`apps/web/src/skeleton/low-start.ts`:**
+  - Added optional `LowStartQualityOptions` (`quality`, `preset`) and `?quality=low` URL support while preserving explicit non-low override precedence.
+- **`apps/web/src/skeleton/wire.ts`:**
+  - Re-exported `SCENERY_DEFAULT_FLAGS` from `./scenery-defaults.ts`, forwarded `opts.quality` and `opts.preset` into `resolveBrowserDefaultFlags()`, and appended `resolveSceneryLowQualityGateFlags(requested, defaults)` to `workerFlags` (keeping `address.flags` / URL unchanged).
+- **`apps/web/src/integration/worldgen-link.ts`:**
+  - Wired `createLowQualitySceneryGate()` into `linkWorldgen().onInit` and `onPasses`, automatically covering both production (`apps/web/src/workers/render-boot.ts`) and benchmark (`apps/web/src/bench/workers/render-boot.ts`) render workers without overlapping `#4977` or `PR #5007`.
+- **`apps/web/src/skeleton/low-start.test.ts` & `apps/web/src/skeleton/scenery-defaults.test.ts`:**
+  - Added tests verifying boot-time omission (`?q=low`, `?quality=low`, `quality: 'low'`, `preset: 'low'`), runtime `setQuality('low')` skipping of all 52 default scenery passes, explicit `?flags=<scenery>` exemption, idempotency across `onPasses`, resume on `high`, and `linkWorldgen()` integration.
+
+## Verification
+
+- Off-GPU checks (`pnpm install --frozen-lockfile --prefer-offline && pnpm check --browser=none`): pending commit & final run below.
+- Full `[chromium-slot]` `pnpm check`: queued behind `PR #5004`.
