@@ -1,7 +1,7 @@
 // Real Chromium DOM, native <dialog>, WCAG 2.2 AA contrast, storage sync & Escape tests (#3540).
 import type { RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachExpeditionJournal, type ExpeditionJournalController } from './boot.ts';
@@ -51,8 +51,40 @@ function contrastRatio(
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
+function createIsolatedStorage(): Storage {
+  const data = new Map<string, string>();
+  return {
+    get length() {
+      return data.size;
+    },
+    clear() {
+      data.clear();
+    },
+    getItem(key: string) {
+      return data.get(key) ?? null;
+    },
+    key(index: number) {
+      return [...data.keys()][index] ?? null;
+    },
+    removeItem(key: string) {
+      data.delete(key);
+    },
+    setItem(key: string, value: string) {
+      data.set(key, String(value));
+    },
+  };
+}
+
 describe('expedition-journal browser UI', () => {
   let activeCtrl: ExpeditionJournalController | null = null;
+
+  beforeEach(() => {
+    try {
+      localStorage.removeItem(EXPEDITION_JOURNAL_STORAGE_KEY);
+    } catch {
+      // Ignore storage cleanup failures.
+    }
+  });
 
   afterEach(() => {
     activeCtrl?.stop();
@@ -93,9 +125,13 @@ describe('expedition-journal browser UI', () => {
       readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: 0, mode }),
     } as unknown as App;
 
+    // Isolate persistence from concurrent `chromium-isolated` suites sharing origin `localStorage` (#4818).
+    const storage = createIsolatedStorage();
+
     activeCtrl = attachExpeditionJournal(app, {
       doc: document,
       win: window,
+      storage,
       sampleMs: 10000,
       now: () => clock,
       copyText: async (txt) => {
@@ -149,7 +185,7 @@ describe('expedition-journal browser UI', () => {
     ).toBe('UNLOCKED');
 
     // Cross-tab storage sync merges higher remote distance losslessly.
-    saveJournalStore(localStorage, {
+    saveJournalStore(storage, {
       v: 1,
       rings: {
         [ringJournalKey(cylSpec)]: {

@@ -3,7 +3,8 @@
 // (2,048 m) `RegionShardDO` + up to 3 read-only border-neighbor shards over 44-byte binary
 // pose packets, defaulting to `'stealth'`, enforcing `/r/` zero-network silence, and feeding
 // decoded human + AI-agent poses directly to `ExplorerAvatarsPass` (`arcward:explorer-avatars`).
-// Cold-boot-diet safe: zero static value imports of heavy workspace packages.
+// #4765: Explicit `?flags=live-presence` loads eagerly; bare `/` (/r/) loads a tiny stub until
+// Alt+Shift+P or navigating to `/w/<ring>`.
 import type { LivePresenceController } from '../live-presence/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
@@ -20,19 +21,36 @@ const flag: FeatureFlag = {
 
     let stopped = false;
     let controller: LivePresenceController | undefined;
+    let stopStub: (() => void) | undefined;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(LIVE_PRESENCE_FLAG);
 
-    void import('../live-presence/boot.ts').then(
-      ({ attachLivePresence }) => {
-        if (stopped) return;
-        controller = attachLivePresence(app);
-      },
-      () => {
-        // Optional feature flag: dynamic load failure never blocks the game.
-      },
-    );
+    if (explicit) {
+      void import('../live-presence/boot.ts').then(
+        ({ attachLivePresence }) => {
+          if (stopped) return;
+          controller = attachLivePresence(app);
+        },
+        () => {
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
+      );
+    } else {
+      void import('../live-presence/stub.ts').then(
+        ({ attachLivePresenceStub }) => {
+          if (stopped) return;
+          stopStub = attachLivePresenceStub(app);
+        },
+        () => {
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
+      );
+    }
 
     return () => {
       stopped = true;
+      stopStub?.();
+      stopStub = undefined;
       if (controller) {
         controller.stop();
         controller = undefined;

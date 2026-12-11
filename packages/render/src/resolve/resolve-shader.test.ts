@@ -26,7 +26,8 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
 
   it('issues raw sceneColor, sceneDepth, and motionTex fetches before toWorkFast ALU in csResolve', () => {
     for (const src of [RESOLVE_COMPUTE_WGSL, RESOLVE_COMPUTE_F16_WGSL]) {
-      const csBody = src.slice(src.indexOf('fn csResolve('));
+      const csBody = src.slice(src.indexOf('fn resolveAt('));
+      expect(src).toContain('textureStore(historyOut, outCoord, resolveAt(outCoord));');
       const colorIdx = csBody.indexOf('let rawC = textureLoad(sceneColor');
       const depthIdx = csBody.indexOf('var nearDepth = textureLoad(sceneDepth');
       const motionIdx = csBody.indexOf('textureLoad(motionTex');

@@ -72,7 +72,7 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(FIELD_GUIDE_MILESTONES.length).toBe(7);
   });
 
-  it("evaluates contextual Ringworld, O'Neill Option B g(h)/strips, dusk archlight, and storm triggers", () => {
+  it("evaluates contextual Open Ring, O'Neill Option B g(h)/strips, dusk archlight, and storm triggers", () => {
     const open = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
     const coast = evaluateFieldGuideContext({
       spec: open,
@@ -82,7 +82,7 @@ describe('field-guide (?flags=field-guide)', () => {
       stormSeverity: 'calm',
     });
     expect(coast.activeEntryIds).toContain('coastal-shelf');
-    expect(coast.activeEntryIds).toContain('ringworld-horizon');
+    expect(coast.activeEntryIds).toContain('open-ring-horizon');
     expect(coast.triggeredMilestones).toContain('coastline');
 
     const banded = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
@@ -318,13 +318,13 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(custom.name).toBe('Basalt Arch');
     expect(custom.geology).toContain('basalt-arch-v2');
 
-    // Habitat geometry classes: Ringworld / Island Three / Rama
+    // Habitat geometry classes: Open Ring / Island Three / Deep Cylinder
     const open = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
     const island3 = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
     const rama = ringSpecFromName('rama', cylinderPresets.rama).spec;
-    expect(resolveHabitatGeometryClass(open)).toBe('Ringworld');
+    expect(resolveHabitatGeometryClass(open)).toBe('Open Ring');
     expect(resolveHabitatGeometryClass(island3)).toBe('Island Three');
-    expect(resolveHabitatGeometryClass(rama)).toBe('Rama');
+    expect(resolveHabitatGeometryClass(rama)).toBe('Deep Cylinder');
 
     // Option B strip sensor normalizes both even bands=6 and odd bands=3 -> 6 alternating 3L+3W strips
     const oddSpec = { ...island3, bands: 3 };
@@ -358,7 +358,7 @@ describe('field-guide (?flags=field-guide)', () => {
     });
     expect(ctx.generatorId).toBe('salt-flats-v1');
     expect(ctx.biomeProfile.name).toBe('Mirror Salt Flats');
-    expect(ctx.habitatClass).toBe('Ringworld');
+    expect(ctx.habitatClass).toBe('Open Ring');
 
     // Field Note builder exports ecology summary, Option B strip readout & discovery count
     const cylCtx = evaluateFieldGuideContext({

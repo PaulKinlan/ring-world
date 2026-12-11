@@ -230,9 +230,20 @@ function createFakeDom() {
     },
   };
 
+  const isCaptureOpt = (opt: boolean | AddEventListenerOptions | undefined): boolean =>
+    typeof opt === 'object' && opt !== null ? Boolean(opt.capture) : Boolean(opt);
+
   const win: Record<string, unknown> & {
-    addEventListener: (type: string, fn: (ev: unknown) => void, capture?: boolean) => void;
-    removeEventListener: (type: string, fn: (ev: unknown) => void, capture?: boolean) => void;
+    addEventListener: (
+      type: string,
+      fn: (ev: unknown) => void,
+      capture?: boolean | AddEventListenerOptions,
+    ) => void;
+    removeEventListener: (
+      type: string,
+      fn: (ev: unknown) => void,
+      capture?: boolean | AddEventListenerOptions,
+    ) => void;
     dispatchKey: (ev: Partial<KeyboardEvent>) => { defaultPrevented: boolean; stopped: boolean };
   } = {
     addEventListener(type: string, fn: (ev: unknown) => void, capture = false) {
@@ -241,13 +252,14 @@ function createFakeDom() {
         set = new Set();
         winListeners.set(type, set);
       }
-      set.add({ fn, capture: Boolean(capture) });
+      set.add({ fn, capture: isCaptureOpt(capture) });
     },
     removeEventListener(type: string, fn: (ev: unknown) => void, capture = false) {
       const set = winListeners.get(type);
       if (!set) return;
+      const cap = isCaptureOpt(capture);
       for (const entry of Array.from(set)) {
-        if (entry.fn === fn && entry.capture === Boolean(capture)) set.delete(entry);
+        if (entry.fn === fn && entry.capture === cap) set.delete(entry);
       }
     },
     dispatchKey(partial: Partial<KeyboardEvent>) {
