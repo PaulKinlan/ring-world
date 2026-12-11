@@ -51,6 +51,8 @@ describe('messages', () => {
       'fatal',
       'setTimeScale',
       'setTime',
+      'setClockMode',
+      'returnToNow',
       'teleport',
       'setMode',
       'setFlySpeed',
