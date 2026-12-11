@@ -1,0 +1,59 @@
+# 46. The ring keeps time while you are away (idea W6)
+
+Status: **proposed design, nothing built.** Idea W6 of
+`docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
+and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
+Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
+`docs/plan/2026-12-11-ideas-schedule.md`.
+
+## What the player gets
+
+A list in the game of what is about to happen at your camp and your cairns: "Eclipse over your camp in ten minutes." "The migration reaches your valley today." With the game installed and notifications allowed, the same lines arrive when the game is closed, and the app icon shows a badge.
+
+## How it works
+
+- Eclipses, seasons, weather and migrations are functions of place and time. So "what happens next here" is a search over the next few days of those functions, done on the player's machine. Nothing has to be simulated while they are away.
+- Part one is the in-game list ("Upcoming"), for watched places the player picks: camp, cairns, pinned waypoints. It is useful with no notifications at all and is built first.
+- Part two is notifications. The game computes the next few events and asks the server to send one short message at each time. The server keeps only: a push subscription, a time, and a line of text made from generated names. It never learns the player's position beyond what the line says.
+- The server side is a table in D1 and a scheduled Worker that sends what is due each minute through Web Push. Sending needs a signing key pair; the private key is a Worker secret set through the Cloudflare connector, not a repository secret.
+- Limits: opt in per kind of event; at most 6 pending alerts per device and 3 a day; quiet hours in the player's local time; one tap to turn everything off. Opening the game clears the badge.
+- Installing: the page already registers a service worker (`apps/web/src/sw.ts`). The install prompt is offered once, after the player has pinned a place, never on arrival.
+
+## What it builds on (checked on `main` at `4ae639e`)
+
+- `packages/light`: eclipse and day or night as a function of time.
+- `packages/worldgen/src/weather` and `ecology`: weather, seasons and migration as functions of time (M3).
+- `apps/web/src/eclipse-watch`, `waypoints`, `cairns`: existing pieces to read before starting.
+- `apps/collector`: the Worker and D1.
+
+## Limits and risks
+
+- Notifications are easy to make annoying. Defaults are few and quiet, and the whole feature is opt in.
+- The generator is not frozen (`generator-version-dev`). A prediction made today can be wrong after a generator change; alerts are recomputed whenever the game opens, and stale ones are cancelled.
+- Server cost: one small D1 row per pending alert and one scheduled run a minute. The weekly cost audit should watch it.
+- Text in a notification must be built from generated names only, never from another player's text (design 40).
+
+## Choices
+
+Each has a default that stands unless Paul says otherwise.
+
+| Id | Choice | Default |
+| --- | --- | --- |
+| RT1 | Send notifications through our server, or keep it in-game only | In-game list first; notifications as the second step |
+| RT2 | Which events | Eclipses and season turns first; migrations and storms once M3 is on by default |
+| RT3 | Limits | 6 pending, 3 a day, quiet hours 22:00 to 08:00 local |
+
+## Flag and tasks
+
+Flag: `?flags=ring-alerts`. 4 tasks, one issue each.
+
+| Task | Package | Size | Group | What |
+| --- | --- | --- | --- | --- |
+| `sim-upcoming-events` | `packages/sim` | M | 1 | What happens next at a place: a search over the time functions |
+| `web-upcoming-panel` | `apps/web` | S | 1 | The "Upcoming" list and watched places |
+| `collector-push-schedule` | `apps/collector` | M | 2 | Store and send timed notifications |
+| `web-ring-alerts` | `apps/web` | M | 2 | Notifications, install prompt and badge for watched places |
+
+## When
+
+Group 2, "with the Living Ring": starts when M3 is on by default (issue #4853). Tasks in an earlier group can start earlier, as the table shows.

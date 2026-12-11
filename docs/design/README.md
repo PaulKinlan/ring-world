@@ -48,6 +48,25 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [39-ai-sidekicks.md](39-ai-sidekicks.md) | AI sidekicks (draft): one capability registry for every surface, tool search, sim-side sidekick behaviours, on-device brain and voice, pluggable brains, cross-player security |
 | [40-security-and-agent-threat-model.md](40-security-and-agent-threat-model.md) | Security threat model: other players must never steer or read your agent; identity, endpoints, admin, audits |
 | [41-webxr-feasibility.md](41-webxr-feasibility.md) | WebXR (VR headsets) feasibility study: platform status, what the renderer, threads, HUD and input would need, risks and a phased plan. Nothing planned |
+| [42-hdr-sky.md](42-hdr-sky.md) | Idea W1 (proposed, nothing built): On an HDR screen the star, the lit arch and the eclipse diamond ring are truly bright; standard screens are unchanged |
+| [43-magic-window.md](43-magic-window.md) | Idea W2 (proposed, nothing built): on a phone, hold it up and turn around to look at the arch, as if the phone were a window onto the ring |
+| [44-screens-in-the-world.md](44-screens-in-the-world.md) | Idea W4 (proposed, nothing built): transit boards, craft cockpits and a hand-held atlas that are real HTML drawn into the 3D scene |
+| [45-cool-before-it-stutters.md](45-cool-before-it-stutters.md) | Idea W5 (proposed, nothing built): graphics step down when the laptop starts to labour, before frames drop |
+| [46-the-ring-keeps-time.md](46-the-ring-keeps-time.md) | Idea W6 (proposed, nothing built): upcoming eclipses, migrations and storms at the places you care about, in the game and as notifications |
+| [47-bring-your-own-hardware.md](47-bring-your-own-hardware.md) | Idea W7 (proposed, nothing built): play echo stones and wind chimes from a MIDI keyboard; fly with a flight stick |
+| [48-keep-your-world.md](48-keep-your-world.md) | Idea W8 (proposed, nothing built): saves the browser will not clear, and one file you can export, back up or hand to a friend |
+| [49-field-notes-from-a-photo.md](49-field-notes-from-a-photo.md) | Idea W9 (proposed, nothing built): take an in-game photo and get a short naturalist's note about what is in view, written on the device |
+| [50-reach-more-machines.md](50-reach-more-machines.md) | Idea W10 (proposed, nothing built): run on older Android phones and Linux setups where full WebGPU is not available |
+| [51-ring-of-the-day.md](51-ring-of-the-day.md) | Idea G1 (proposed, nothing built): everyone gets the same new ring each day; its shared atlas fills in over 24 hours, then it is kept as a gallery |
+| [52-signal-fires-on-the-arch.md](52-signal-fires-on-the-arch.md) | Idea G2 (proposed, nothing built): light a fire and it shows as a point of light on the arch for everyone on the ring |
+| [53-first-lap.md](53-first-lap.md) | Idea G3 (proposed, nothing built): walk all the way round a small ring and arrive back at your own cairn, which you watch coming down the arch towards you |
+| [54-the-arch-telescope.md](54-the-arch-telescope.md) | Idea G4 (proposed, nothing built): zoom into any point on the arch, see its terrain, weather and daylight, pin it and travel there |
+| [55-repairs-you-can-see-from-anywhere.md](55-repairs-you-can-see-from-anywhere.md) | Idea G5 (proposed, nothing built): fix a dead light segment or a stalled shadow plate and the change shows in the sky for the whole ring, for good |
+| [56-seed-carrying.md](56-seed-carrying.md) | Idea G6 (proposed, nothing built): gather seeds in one province and plant them in another; groves grow by the ecology rules and show as colour on the arch |
+| [57-vista-hunts.md](57-vista-hunts.md) | Idea G7 (proposed, nothing built): a daily generated assignment: find the place where an eclipse lines up with a waterfall |
+| [58-follow-the-migration.md](58-follow-the-migration.md) | Idea G8 (proposed, nothing built): travel with a herd or flock across provinces for a season, as a journey with a beginning and an end |
+| [59-watch-a-year-pass.md](59-watch-a-year-pass.md) | Idea G9 (proposed, nothing built): sit on a ridge and scrub time through seasons, not only through a day |
+| [60-the-hull-walk.md](60-the-hull-walk.md) | Idea G10 (proposed, nothing built): go through the foundation to the outside of the ring and walk under the stars, with spin trying to throw you off |
 
 ## The design in one page
 
