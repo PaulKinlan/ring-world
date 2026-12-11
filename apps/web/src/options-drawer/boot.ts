@@ -377,12 +377,59 @@ dialog.aw-opt-dialog::backdrop {
   font-size: 12px;
   color: #bfd6ea;
 }
+@media (prefers-reduced-motion: no-preference) {
+  dialog.aw-opt-dialog[open] {
+    opacity: 1;
+    translate: 0 0;
+    transition: opacity 0.16s ease, translate 0.16s ease;
+  }
+  @starting-style {
+    dialog.aw-opt-dialog[open] {
+      opacity: 0.01;
+      translate: 0 8px;
+    }
+  }
+}
+@supports (content-visibility: auto) {
+  .aw-opt-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 60px;
+  }
+}
+@supports (reading-flow: flex-visual) {
+  .aw-opt-head-actions,
+  .aw-opt-tabs,
+  .aw-opt-quick-row {
+    reading-flow: flex-visual;
+  }
+}
+@supports (reading-flow: grid-rows) {
+  .aw-opt-slider-grid {
+    reading-flow: grid-rows;
+  }
+}
+@supports (text-box: trim-both cap alphabetic) {
+  .aw-opt-trigger,
+  .aw-opt-btn,
+  .aw-opt-tab,
+  .aw-opt-close,
+  .aw-opt-badge {
+    text-box: trim-both cap alphabetic;
+  }
+}
+@supports (color: contrast-color(red)) {
+  .aw-opt-btn[aria-pressed="true"],
+  .aw-opt-tab[aria-selected="true"] {
+    color: contrast-color(#0d5478);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-opt-trigger,
   dialog.aw-opt-dialog,
   dialog.aw-opt-dialog * {
     transition: none;
     animation: none;
+    translate: none;
     scroll-behavior: auto;
   }
 }
@@ -1189,6 +1236,7 @@ export function attachOptionsDrawer(
     const dialog = doc.createElement('dialog') as HTMLDialogElement;
     dialog.id = dialogId;
     dialog.className = 'aw-opt-dialog';
+    dialog.setAttribute('closedby', 'any');
     dialog.setAttribute('aria-label', 'Arcward Options');
     dialogEl = dialog;
 

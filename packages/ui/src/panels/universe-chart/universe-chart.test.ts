@@ -221,5 +221,13 @@ describe('ui/panels/universe-chart pure helpers (#1393)', () => {
 
     expect(UNIVERSE_CHART_CSS).toContain('.aw-clean .aw-panel.aw-p-universe-chart');
     expect(UNIVERSE_CHART_CSS).toContain('width: min(44rem, calc(100dvw - 2rem));');
+    expect(UNIVERSE_CHART_CSS).toContain('@supports (content-visibility: auto)');
+    expect(UNIVERSE_CHART_CSS).toContain('@supports (reading-flow: grid-rows)');
+    expect(UNIVERSE_CHART_CSS).toContain('@supports (text-box: trim-both cap alphabetic)');
+    expect(UNIVERSE_CHART_CSS).toContain('@supports (color: contrast-color(red))');
+    expect(UNIVERSE_CHART_CSS).toContain('@starting-style');
+    expect(UNIVERSE_CHART_CSS.indexOf('@media (forced-colors: active)')).toBeGreaterThan(
+      UNIVERSE_CHART_CSS.indexOf('contrast-color(#f0b65a)'),
+    );
   });
 });

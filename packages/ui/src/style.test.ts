@@ -138,4 +138,22 @@ describe('UI_CSS badge contrast (WCAG AA)', () => {
       }
     }
   });
+
+  it('includes progressive @supports upgrades strictly before forced-colors: active', () => {
+    expect(UI_CSS).not.toContain('!important');
+    expect(UI_CSS).toContain('@supports (content-visibility: auto)');
+    expect(UI_CSS).toContain('content-visibility: auto;');
+    expect(UI_CSS).toContain('@supports (reading-flow: grid-rows)');
+    expect(UI_CSS).toContain('reading-flow: grid-rows;');
+    expect(UI_CSS).toContain('@supports (reading-flow: flex-visual)');
+    expect(UI_CSS).toContain('reading-flow: flex-visual;');
+    expect(UI_CSS).toContain('@supports (text-box: trim-both cap alphabetic)');
+    expect(UI_CSS).toContain('text-box: trim-both cap alphabetic;');
+    expect(UI_CSS).toContain('@starting-style');
+
+    const rmIdx = UI_CSS.indexOf('@media (prefers-reduced-motion: reduce)');
+    const fcIdx = UI_CSS.indexOf('@media (forced-colors: active)');
+    expect(rmIdx).toBeGreaterThan(UI_CSS.indexOf('@starting-style'));
+    expect(fcIdx).toBeGreaterThan(rmIdx);
+  });
 });

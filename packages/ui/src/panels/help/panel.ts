@@ -228,10 +228,44 @@ button.aw-help-close:hover:not(:disabled) {
 .aw-help-health-link:hover {
   color: #bae6fd;
 }
+@media (prefers-reduced-motion: no-preference) {
+  dialog.aw-help-dialog[open] {
+    opacity: 1;
+    translate: 0 0;
+    transition: opacity 0.16s ease, translate 0.16s ease;
+  }
+  @starting-style {
+    dialog.aw-help-dialog[open] {
+      opacity: 0.01;
+      translate: 0 8px;
+    }
+  }
+}
+@supports (content-visibility: auto) {
+  .aw-help-section {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 140px;
+  }
+}
+@supports (reading-flow: grid-rows) {
+  .aw-help-grid {
+    reading-flow: grid-rows;
+  }
+}
+@supports (text-box: trim-both cap alphabetic) {
+  .aw-help-kbd,
+  .aw-ui button.aw-help-close,
+  button.aw-help-close {
+    text-box: trim-both cap alphabetic;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-help-trigger,
-  .aw-help-close {
+  .aw-help-close,
+  dialog.aw-help-dialog {
     transition: none;
+    animation: none;
+    translate: none;
   }
 }
 @media (forced-colors: active) {
@@ -439,6 +473,7 @@ const helpPanel: Panel = {
       'dialog',
       {
         class: 'aw-help-dialog',
+        closedby: 'any',
         'aria-labelledby': titleId,
         hidden: true,
       },

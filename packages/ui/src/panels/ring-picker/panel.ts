@@ -152,6 +152,21 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker,
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
 }
+@supports (reading-flow: flex-visual) {
+  .aw-p-ring-picker .aw-habitat-row {
+    reading-flow: flex-visual;
+  }
+}
+@supports (text-box: trim-both cap alphabetic) {
+  .aw-p-ring-picker button.aw-habitat-btn {
+    text-box: trim-both cap alphabetic;
+  }
+}
+@supports (color: contrast-color(red)) {
+  .aw-p-ring-picker button.aw-habitat-btn[aria-pressed="true"] {
+    color: contrast-color(#ffc872);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-p-ring-picker,
   .aw-p-ring-picker *,

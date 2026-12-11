@@ -124,16 +124,97 @@ ${orderRules}
     max-height: min(65dvh, 460px);
     overflow-y: auto;
   }
+  @supports (anchor-name: --a) and (position-anchor: --a) and (position-try-fallbacks: flip-inline) {
+    @position-try --aw-dock-inline-start {
+      left: anchor(left);
+      right: auto;
+      transform: none;
+    }
+    @position-try --aw-dock-inline-end {
+      right: anchor(right);
+      left: auto;
+      transform: none;
+    }
+    #${HUD_DOCK_ID} > .aw-live-presence { anchor-name: --aw-dock-presence; }
+    #${HUD_DOCK_ID} > .aw-se-root { anchor-name: --aw-dock-edits; }
+    #${HUD_DOCK_ID} > .aw-rm-root { anchor-name: --aw-dock-minimap; }
+    #${HUD_DOCK_ID} > .aw-sm-root { anchor-name: --aw-dock-mixer; }
+    #${HUD_DOCK_ID} .aw-live-presence__drawer { position-anchor: --aw-dock-presence; }
+    #${HUD_DOCK_ID} .aw-se-drawer { position-anchor: --aw-dock-edits; }
+    #${HUD_DOCK_ID} .aw-rm-card { position-anchor: --aw-dock-minimap; }
+    #${HUD_DOCK_ID} .aw-sm-panel { position-anchor: --aw-dock-mixer; }
+    #${HUD_DOCK_ID} .aw-live-presence__drawer,
+    #${HUD_DOCK_ID} .aw-se-drawer,
+    #${HUD_DOCK_ID} .aw-rm-card,
+    #${HUD_DOCK_ID} .aw-sm-panel {
+      position: fixed;
+      inset: auto;
+      bottom: anchor(top);
+      left: anchor(center);
+      transform: translateX(-50%);
+      margin-bottom: 10px;
+      position-try-fallbacks: --aw-dock-inline-start, --aw-dock-inline-end, flip-inline;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    #${HUD_DOCK_ID} .aw-live-presence__drawer:not([hidden]),
+    #${HUD_DOCK_ID} .aw-se-drawer:not([hidden]),
+    #${HUD_DOCK_ID} .aw-rm-card:not([hidden]),
+    #${HUD_DOCK_ID} .aw-sm-panel:not([hidden]) {
+      opacity: 1;
+      translate: 0 0;
+      transition: opacity 0.16s ease, translate 0.16s ease;
+    }
+    @starting-style {
+      #${HUD_DOCK_ID} .aw-live-presence__drawer:not([hidden]),
+      #${HUD_DOCK_ID} .aw-se-drawer:not([hidden]),
+      #${HUD_DOCK_ID} .aw-rm-card:not([hidden]),
+      #${HUD_DOCK_ID} .aw-sm-panel:not([hidden]) {
+        opacity: 0.01;
+        translate: 0 6px;
+      }
+    }
+  }
+  @supports (reading-flow: flex-visual) {
+    #${HUD_DOCK_ID} {
+      reading-flow: flex-visual;
+    }
+  }
+  @supports (text-box: trim-both cap alphabetic) {
+    #${HUD_DOCK_ID} > :is(
+      button,
+      .aw-cg-trigger,
+      .aw-opt-trigger,
+      .aw-atlas-trigger,
+      .aw-chud-peek-pill
+    ),
+    #${HUD_DOCK_ID} > * > :is(
+      button,
+      .aw-fg-pill,
+      .aw-ej-pill,
+      .aw-fa-pill,
+      .aw-rm-trigger,
+      .aw-sm-pill,
+      .aw-se-pill
+    ) {
+      text-box: trim-both cap alphabetic;
+    }
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  #${HUD_DOCK_ID}, #${HUD_DOCK_ID} > * {
+  #${HUD_DOCK_ID}, #${HUD_DOCK_ID} > *, #${HUD_DOCK_ID} > * > * {
     transition: none;
+    translate: none;
   }
 }
 @media (forced-colors: active) {
   #${HUD_DOCK_ID} {
     border: 1px solid CanvasText;
     background: Canvas;
+  }
+  #${HUD_DOCK_ID} button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;

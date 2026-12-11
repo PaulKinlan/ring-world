@@ -141,6 +141,7 @@ describe('ui/panels/universe-chart Chromium (#1393)', () => {
     openBtn?.click();
     const dialog = host.querySelector<HTMLDialogElement>('dialog.aw-uchart-dialog');
     expect(dialog?.open).toBe(true);
+    expect(dialog?.getAttribute('closedby')).toBe('any');
     expect(host.querySelectorAll('input[type="text"], textarea')).toHaveLength(0);
 
     const svg = host.querySelector<SVGSVGElement>('svg.aw-uchart-svg');

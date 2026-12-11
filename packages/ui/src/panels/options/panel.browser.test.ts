@@ -85,6 +85,7 @@ describe('options panel browser integration', () => {
     expect(sharePanel).toBeTruthy();
     if (!trigger || !dialog || !sharePanel) return;
     expect(dialog.hidden).toBe(true);
+    expect(dialog.getAttribute('closedby')).toBe('any');
 
     // Zero overlap against Share and Help panels at 1440x900.
     const helpTrigger = root.querySelector<HTMLButtonElement>('button.aw-help-trigger');
