@@ -549,6 +549,12 @@ export class WorldScreensPass implements RenderPass {
         label: 'world-screens mip',
         colorAttachments: [{ view: dst, loadOp: 'clear', storeOp: 'store' }],
       });
+      // Whole mip level: the viewport is the level's own size, not the scene's.
+      applySharedColorViewport(
+        rp,
+        Math.max(1, mip.width >> level),
+        Math.max(1, mip.height >> level),
+      );
       rp.setPipeline(level === 0 ? copyPipe : down);
       rp.setBindGroup(0, bg);
       rp.draw(3);
