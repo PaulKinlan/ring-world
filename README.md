@@ -356,6 +356,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `webmcp` | off | In-browser WebMCP (navigator.modelContext) agent perception, physics autopilot & Pause / Take Over pill (Alt+Shift+M) | page |
 | `wind-ribbons` | off | 3D atmospheric wind-streamline & ridge-lift ribbon (render pass) | render |
 | `wingtip-trails` | off | High-altitude glider & dirigible condensation contrails (render pass) | render |
+| `world-file` | off | Options gains "Your world": save everything you have made to one .arcward file, and load one back (add to your world or replace it) | page |
 | `world-lab` | **on** | World Lab (Alt+Shift+W): 1-click switcher for Open Ring, Island Three, Rama cylinders & worldgen profiles | page |
 | `world-markings` | off | Discoverable surface markings, Stamp & Stencil Kit (KeyX), projected WebGPU decals, and private OPFS persistence | page + render |
 | `worldgen-notable-features` | off | Debug post + score markers on notable features near the player | page |
