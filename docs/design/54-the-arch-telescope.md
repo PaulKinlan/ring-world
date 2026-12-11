@@ -1,0 +1,55 @@
+# 54. The arch telescope (idea G4)
+
+Status: **proposed design, nothing built.** Idea G4 of
+`docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
+and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
+Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
+`docs/plan/2026-12-11-ideas-schedule.md`.
+
+## What the player gets
+
+Raise the telescope, point at a spot on the arch and zoom. The thread of land overhead becomes coasts, then valleys, then a single lake with cloud over it and evening coming on. Pin it. It is now a waypoint, and where the travel rules allow, a place you can go.
+
+## How it works
+
+- The arch lens that exists already turns a direction in the sky into a position on the ring. The telescope adds magnification.
+- What you see through it is drawn from the same world function as the ground: the overview data for the far view, and one small patch of coarse terrain, plants, water and weather generated for the spot at the centre. It is drawn as an eyepiece image, lit by the real light at that place and time, with the haze of the air you are looking through.
+- Zoom runs from 4 to about 200 times. At the top the patch is a few kilometres across; closer than that you have to go there.
+- A readout names the province and the nearest notable feature and gives the distance round the ring and the local time of day there.
+- Pinning makes a waypoint. Travelling uses the existing quick jump and, later, fast travel under whatever unlock rules those have (`2026-12-08-explore-reward-survey-and-travel`). The telescope itself never unlocks travel.
+
+## What it builds on (checked on `main` at `4ae639e`)
+
+- `apps/web/src/arch-lens` (flag `arch-lens`): reticle to ring position.
+- `packages/worldgen`: overview data and the coarse sampling functions.
+- `apps/web/src/quick-jump`, `waypoints`, `ring-atlas`.
+- M3 weather for cloud and rain at the far place.
+
+## Limits and risks
+
+- Generating a patch for wherever the player points costs worldgen time; patches are small, cached and generated only when the view settles.
+- A true narrow-angle render of the real far terrain would look better but needs the streaming system to load a second place at once. That is a later step if the eyepiece image is not convincing.
+- What the telescope shows must match what you find when you get there. A test compares the two.
+
+## Choices
+
+Each has a default that stands unless Paul says otherwise.
+
+| Id | Choice | Default |
+| --- | --- | --- |
+| AT1 | Eyepiece image or a true zoomed render | Eyepiece image first |
+| AT2 | Can you see other players' fires and buildings through it | Fires yes (design 52); buildings with shared worlds |
+
+## Flag and tasks
+
+Flag: `?flags=arch-telescope`. 3 tasks, one issue each.
+
+| Task | Package | Size | Group | What |
+| --- | --- | --- | --- | --- |
+| `worldgen-telescope-patch` | `packages/worldgen` | M | 2 | A small picture of any place on the ring, from the world function |
+| `render-arch-telescope` | `packages/render` | M | 2 | The telescope eyepiece: the arch magnified, with the far place drawn in |
+| `web-arch-telescope` | `apps/web` | M | 2 | Raise the telescope, zoom, read, pin and go |
+
+## When
+
+Group 2, "with the Living Ring": starts when M3 is on by default (issue #4853). Tasks in an earlier group can start earlier, as the table shows.

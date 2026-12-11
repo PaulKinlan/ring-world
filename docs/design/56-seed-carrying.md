@@ -1,0 +1,58 @@
+# 56. Seed carrying (idea G6)
+
+Status: **proposed design, nothing built.** Idea G6 of
+`docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
+and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
+Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
+`docs/plan/2026-12-11-ideas-schedule.md`.
+
+## What the player gets
+
+Pocket the seeds of a red-leaved tree in one province, carry them a thousand kilometres, and plant them by a river. Come back in a week and there is a stand of saplings; in a month a grove; in a season a red patch you can find on the arch. Plant them in the wrong climate and they fail, which teaches you the ring.
+
+## How it works
+
+- A planting is a record: which lineage, where, when. How big the grove is now is a function of time since planting and of how well the place suits the lineage, using the climate fields (rain, temperature, wetness) and the lineage's tolerances that the tree of life already defines. Nothing ticks.
+- A grove that suits its place spreads outward to a limit over a few real weeks. One that does not stays stunted or dies back, and the survey tool says why.
+- The plants are placed by the same placement code as native plants, as an overlay on top of the generated cover.
+- A large enough grove tints the overview, so it shows on the arch.
+- Seeds are inventory items gathered from mature plants with the survey tool.
+- Shared (M4): plantings in a public world go through shared edits. Limits keep it from becoming vandalism: a few plantings per player per day, a largest size per grove, and no planting inside another player's claim.
+
+## What it builds on (checked on `main` at `4ae639e`)
+
+- `packages/worldgen/src/life`, tree of life, `ecology` and the plants placement code.
+- Climate fields (`/climate.md`, PR 347).
+- `packages/sim/src/inventory`, `survey`.
+- `worldgen-overview-plants`: plant cover on the arch.
+
+## Limits and risks
+
+- Needs the Living Ring on by default (#4853), or groves would be planted in a world without the plants they are made of.
+- Player-made cover must never change the generated world for others outside shared edits; it is always an overlay keyed by its record.
+- Introduced species taking over a province would be interesting but is not designed here; groves have a hard size limit.
+
+## Choices
+
+Each has a default that stands unless Paul says otherwise.
+
+| Id | Choice | Default |
+| --- | --- | --- |
+| SC1 | Growth speed | Saplings in a real week, full grove in about a month |
+| SC2 | Can groves spread on their own without limit | No. A hard limit per planting |
+| SC3 | Can a grove be removed | By its planter at any time; by others only with shared-world rules |
+
+## Flag and tasks
+
+Flag: `?flags=seed-carrying`. 4 tasks, one issue each.
+
+| Task | Package | Size | Group | What |
+| --- | --- | --- | --- | --- |
+| `worldgen-planted-groves` | `packages/worldgen` | M | 2 | Groves from planting records: fit, growth and placement |
+| `sim-seed-carrying` | `packages/sim` | M | 2 | Gather seeds, carry them, plant them |
+| `render-planted-groves-arch` | `packages/worldgen` | S | 2 | Large groves tint the arch |
+| `web-seed-carrying` | `apps/web` | S | 2 | Seed pouch, planting prompt and grove notes |
+
+## When
+
+Group 2, "with the Living Ring": starts when M3 is on by default (issue #4853). Tasks in an earlier group can start earlier, as the table shows.
