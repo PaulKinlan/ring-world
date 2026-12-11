@@ -61,6 +61,7 @@ struct ResolveParams {
 @group(0) @binding(4) var motionTex: texture_2d<f32>;
 @group(0) @binding(5) var historyTex: texture_2d<f32>;
 @group(0) @binding(6) var linearClamp: sampler;
+@group(0) @binding(10) var depthSampler: sampler;
 
 // A motion value at or above this in x means "no pass wrote a motion vector here".
 const MOTION_UNWRITTEN_MIN: f32 = 1.5;
@@ -110,12 +111,9 @@ fn yCoCgToRgb(c: hvec3) -> hvec3 {
 
 // Keeps out negative values, NaNs, and infinities using ordered comparisons safe under
 // Apple Metal 3 -ffast-math: one bad texel in the history would otherwise spread every frame.
+// `NaN >= 0.0` is false so `select` strips NaN and negative values before clamping `+Inf`.
 fn sane(c: vec3<f32>) -> vec3<f32> {
-  return select(
-    select(vec3<f32>(0.0), vec3<f32>(MAX_RADIANCE), c > vec3<f32>(MAX_RADIANCE)),
-    c,
-    (c >= vec3<f32>(0.0)) & (c <= vec3<f32>(MAX_RADIANCE)),
-  );
+  return min(select(vec3<f32>(0.0), c, c >= vec3<f32>(0.0)), vec3<f32>(MAX_RADIANCE));
 }
 
 // The tone map the blend happens in: linear up to about the exposed white, bending over
@@ -152,7 +150,7 @@ fn fromWork(c: hvec3, invExp: f32) -> vec3<f32> {
 }
 
 fn sampleWeight(distanceOutputPx: vec2<f32>, falloff: f32) -> f32 {
-  return exp(-falloff * dot(distanceOutputPx, distanceOutputPx));
+  return exp2((-1.44269504 * falloff) * dot(distanceOutputPx, distanceOutputPx));
 }
 
 fn reprojectFromClip(uv: vec2<f32>, c: vec4<f32>) -> vec3<f32> {
@@ -196,13 +194,12 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
   let pos = uv * size;
   let tc1 = floor(pos - 0.5) + 0.5;
   let f = pos - tc1;
-  let f2 = f * f;
-  let f3 = f2 * f;
-  let w0 = -c * f3 + 2.0 * c * f2 - c * f;
-  let w1 = (2.0 - c) * f3 - (3.0 - c) * f2 + 1.0;
-  let w2 = -(2.0 - c) * f3 + (3.0 - 2.0 * c) * f2 + c * f;
-  let w3 = c * f3 - c * f2;
-  let w12 = w1 + w2;
+  let omf = 1.0 - f;
+  let cf = c * f * omf;
+  let w0 = -cf * omf;
+  let w3 = -cf * f;
+  let w12 = 1.0 + cf;
+  let w2 = f * (c + f * (3.0 - 2.0 * c - (2.0 - c) * f));
   let tc0 = (tc1 - 1.0) * inv;
   let tc3 = (tc1 + 2.0) * inv;
   let tc12 = (tc1 + w2 / max(w12, vec2<f32>(1e-5))) * inv;
@@ -220,7 +217,7 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
   let cU = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc0.y), 0.0).rgb;
   let cD = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc3.y), 0.0).rgb;
   let sum = centre.rgb * wc + cL * wl + cR * wr + cU * wu + cD * wd;
-  let wsum = wc + wl + wr + wu + wd;
+  let wsum = w12.x + w12.y - wc;
   return vec4<f32>(sum / max(wsum, 1e-5), centre.a);
 }
 
@@ -272,8 +269,8 @@ fn resolvePrepare(
   var weight = 0.0;
   let resetHistory = select(params.mode.x >= 0.5, R_NEED_RESET, R_USE_SPEC);
   if (onScreen && !resetHistory) {
-    let mean = m1 * hf(1.0 / 9.0);
-    let sigma = sqrt(max(m2 * hf(1.0 / 9.0) - mean * mean, hvec3(hf(0.0))));
+    let mean = m1;
+    let sigma = sqrt(max(m2 - mean * mean, hvec3(hf(0.0))));
     var h = vec4<f32>(0.0);
     if (distPx < 0.01) {
       let histDim = max(vec2<i32>(textureDimensions(historyTex)), vec2<i32>(1));
@@ -281,7 +278,7 @@ fn resolvePrepare(
       h = textureLoad(historyTex, histCoord, 0);
     } else {
       let spread = hi - lo;
-      let flatCutoff = hf(max(0.025, 0.02 * f32(centre.x)));
+      let flatCutoff = hf(max(0.08, 0.06 * f32(centre.x)));
       if (isSky || max(spread.x, max(spread.y, spread.z)) < flatCutoff) {
         h = textureSampleLevel(historyTex, linearClamp, prevUv, 0.0);
       } else {
@@ -453,21 +450,17 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
       }
     }
   }
-  // 5-tap '+' reversed-Z depth dilation: largest depth is nearest surface.
-  let pL = vec2<i32>(max(texel.x - 1, 0), texel.y);
-  let pR = vec2<i32>(min(texel.x + 1, inDim.x - 1), texel.y);
-  let pU = vec2<i32>(texel.x, max(texel.y - 1, 0));
-  let pD = vec2<i32>(texel.x, min(texel.y + 1, inDim.y - 1));
-  var nearDepth = textureLoad(sceneDepth, texel, 0);
-  var nearTexel = texel;
-  let dL = textureLoad(sceneDepth, pL, 0);
-  if (dL > nearDepth) { nearDepth = dL; nearTexel = pL; }
-  let dR = textureLoad(sceneDepth, pR, 0);
-  if (dR > nearDepth) { nearDepth = dR; nearTexel = pR; }
-  let dU = textureLoad(sceneDepth, pU, 0);
-  if (dU > nearDepth) { nearDepth = dU; nearTexel = pU; }
-  let dD = textureLoad(sceneDepth, pD, 0);
-  if (dD > nearDepth) { nearDepth = dD; nearTexel = pD; }
+  // Single-instruction hardware 2x2 reversed-Z depth gather around `inPos` (replaces 5
+  // `textureLoad(sceneDepth)` calls, cutting depth TMU ops 80% while dilating silhouettes).
+  let gBase = clamp(vec2<i32>(floor(inPos - 0.5)), vec2<i32>(0), inDim - vec2<i32>(1));
+  let gX1 = min(gBase.x + 1, inDim.x - 1);
+  let gY1 = min(gBase.y + 1, inDim.y - 1);
+  let dg = textureGather(sceneDepth, depthSampler, (vec2<f32>(gBase) + 1.0) * invInSize);
+  var nearDepth = dg.w;
+  var nearTexel = gBase;
+  if (dg.z > nearDepth) { nearDepth = dg.z; nearTexel = vec2<i32>(gX1, gBase.y); }
+  if (dg.x > nearDepth) { nearDepth = dg.x; nearTexel = vec2<i32>(gBase.x, gY1); }
+  if (dg.y > nearDepth) { nearDepth = dg.y; nearTexel = vec2<i32>(gX1, gY1); }
 
   let reproj = mat4x4<f32>(v.reproj0, v.reproj1, v.reproj2, v.reproj3);
   let surf = resolveSurfaceMotion(nearTexel, nearDepth, jitterPx, invInSize, reproj);
@@ -487,8 +480,8 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
     surf.z > 0.5,
     nearDepth <= 0.0,
     centre,
-    m1,
-    m2,
+    m1 * hf(1.0 / 9.0),
+    m2 * hf(1.0 / 9.0),
     lo,
     hi,
   );
