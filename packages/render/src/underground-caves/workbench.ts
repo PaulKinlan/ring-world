@@ -1055,10 +1055,10 @@ export async function mountUndergroundCavesWorkbench(
   }
 
   renderer.setRing(initialRing);
-  preloadSyntheticCaveTerrain(terrainPass, initialRing);
   const stepped = controller.stepView(0);
   view.set(stepped.viewState, true);
   await renderer.start();
+  preloadSyntheticCaveTerrain(terrainPass, initialRing);
 
   let rafId = 0;
   let frameCount = 0;
