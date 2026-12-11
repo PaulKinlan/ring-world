@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · hull walk workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        max-width: 560px;
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.8);
+      }
+      #hud select,
+      #hud input {
+        font: inherit;
+        color: #eef3fb;
+        background: rgb(10 14 22 / 0.8);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <label>
+        Ring
+        <select id="sel-ring" title="Ring preset (reloads)">
+          <option value="great" selected>Great (shadow squares)</option>
+          <option value="small">Small</option>
+          <option value="orbital">Orbital</option>
+          <option value="tuned">Tuned</option>
+        </select>
+      </label>
+      <label>
+        Across
+        <input id="across" type="range" min="0" max="1.2" step="0.001" value="0" />
+        <output id="across-out">0.00</output>
+      </label>
+      <label>
+        Clearance
+        <input id="clear" type="range" min="0.3" max="400" step="0.1" value="1.7" />
+        <output id="clear-out">1.7 m</output>
+      </label>
+      <label><input id="lamp" type="checkbox" checked /> Lamp</label>
+      <label><input id="outside" type="checkbox" checked /> Outside</label>
+    </div>
+    <script type="module">
+      // Links: ?ring=great|small|orbital|tuned&across=0..1.2&clear=1.7&lamp=0&pitch=-0.3&quality=high&hud=0
+      // "Across" is the eye's u as a fraction of the half width: past 1 you float beyond the
+      // edge of the band and can see the far side of the ring and (near the rim) the star.
+      import { captureFrame } from '../src/frame/testing.ts';
+      import createHullPass from '../src/hull/pass.ts';
+      import { HULL_WALK_FLAG } from '../src/hull/types.ts';
+      import { skyPresetById } from '../src/sky/presets.ts';
+      import { startWorkbenchHost } from './_shared.ts';
+
+      const params = new URLSearchParams(location.search);
+      const ringSel = document.getElementById('sel-ring');
+      const acrossEl = document.getElementById('across');
+      const acrossOut = document.getElementById('across-out');
+      const clearEl = document.getElementById('clear');
+      const clearOut = document.getElementById('clear-out');
+      const lampEl = document.getElementById('lamp');
+      const outsideEl = document.getElementById('outside');
+      if (params.has('ring')) ringSel.value = params.get('ring');
+      if (params.has('across')) acrossEl.value = params.get('across');
+      if (params.has('clear')) clearEl.value = params.get('clear');
+      if (params.get('lamp') === '0') lampEl.checked = false;
+      if (params.get('hud') === '0') document.getElementById('hud').hidden = true;
+      ringSel.addEventListener('change', () => {
+        params.set('ring', ringSel.value);
+        location.search = params.toString();
+      });
+
+      const ring = skyPresetById(ringSel.value).spec;
+      const DECK_H = -120;
+      const pass = createHullPass();
+      // Hatches near the start, as worldgen's `hullHatchesNear` would hand them over.
+      const hatches = [
+        { pos: { ts0: 0, s: 30, u: 6 }, radiusM: 3.2 },
+        { pos: { ts0: 8, s: 0, u: -40 }, radiusM: 3.2 },
+        { pos: { ts0: 16, s: 0, u: 512 }, radiusM: 3.2 },
+      ];
+      const view = {
+        active: true,
+        pos: { ts0: 0, s: 0, u: 0, h: DECK_H - 1.7 },
+        deckH: DECK_H,
+        yaw: 0,
+        pitch: Number(params.get('pitch') ?? -0.35),
+        fovRad: 1.15,
+        hatches,
+        lampOn: true,
+      };
+
+      const host = await startWorkbenchHost({
+        id: 'hull',
+        ring,
+        enableTerrain: false,
+        enableAtmosphere: false,
+        initialCamera: { s: 0, u: 0, h: 0, yaw: 0, pitch: view.pitch, fovRad: 1.15 },
+        initialTimeFrac: 0.5,
+        flags: [HULL_WALK_FLAG],
+        extraPasses: [{ id: 'hull', module: { default: () => pass, flag: HULL_WALK_FLAG } }],
+        onTick: ({ camera }) => {
+          const across = Number(acrossEl.value);
+          const clear = Number(clearEl.value);
+          acrossOut.textContent = across.toFixed(2);
+          clearOut.textContent = `${clear.toFixed(1)} m`;
+          const absS = camera.s;
+          view.pos.ts0 = Math.floor(absS / 64);
+          view.pos.s = absS - view.pos.ts0 * 64;
+          view.pos.u = across * (ring.widthM / 2) + camera.u;
+          view.pos.h = DECK_H - clear;
+          view.yaw = camera.yaw;
+          view.pitch = camera.pitch;
+          view.fovRad = camera.fovRad;
+          view.lampOn = lampEl.checked;
+          pass.setHullView(outsideEl.checked ? view : null);
+        },
+        formatExtraStats: () =>
+          `hull: ${pass.outside ? 'outside' : 'inside'} · draws=${pass.stats.lastDrawCalls} · coalesced=${pass.stats.lastCoalesced} · upload=${pass.stats.lastUploadedBytes} B · transitions=${pass.stats.transitions}`,
+      });
+
+      // For screenshots without touching the WebGPU canvas: one frame as a PNG data URL.
+      const capturePng = async () => {
+        const f = await captureFrame(host.renderer);
+        const c = document.createElement('canvas');
+        c.width = f.width;
+        c.height = f.height;
+        c.getContext('2d').putImageData(
+          new ImageData(new Uint8ClampedArray(f.rgba.buffer), f.width, f.height),
+          0,
+          0,
+        );
+        return c.toDataURL('image/png');
+      };
+      window.__hull = { pass, view, handle: host.handle, camera: host.camera, capturePng };
+    </script>
+  </body>
+</html>
