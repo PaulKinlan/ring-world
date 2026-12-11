@@ -15,15 +15,15 @@ Follow-up to `#4832` (`PR #4837`).
    - `render-bridge.ts`: Added optional `preview` column transfer (and strict `ArrayBufferView` length validation in `isValidBatchPayload`) across the `building` `MessagePort`.
    - `boot.ts`: Added parallel `previewBuffer` (`Uint8Array(BUILDING_MAX_PARTS)`), emitted `preview` in `buildRenderSnapshot` for both placed pulse (`BUILD_PLACED_PULSE_MS = 550 ms`) and valid/blocked preview slot `n`, cleared stale pulse timers cleanly on remove/pick-up/undo/ring-swap/`stop()`, and refreshed aim preview immediately on panel `select-part`, `rotate-step`, `toggle-snap`, `applyBiomePreset`, and `[`/`]` cycling.
 
-## Checked (off-GPU / Node so far)
+## Checked
 
 - `node packages/render/src/building/wasm/build.ts --check`: `building-kernel.wasm: 2986 bytes (<= 4096)` PASS.
 - `pnpm exec biome check packages/render/src/building apps/web/src/building`: `25` files PASS (`0` errors, `0` warnings).
 - `pnpm --filter @arcward/render typecheck && pnpm --filter @arcward/web typecheck`: PASS.
 - `pnpm --filter @arcward/render exec vitest run --project node --repeats 5 src/building/`: `2/2` files / `19/19` tests × 5 PASS (`1.86 s`, `building-wasm pack(2048)` `0.0226–0.0261 ms` norm vs `2.5 ms` limit).
 - `pnpm --filter @arcward/web exec vitest run --project node --repeats 5 src/building/`: `5/5` files / `36/36` tests × 5 PASS (`1.90 s`, `packNow(512)` `0.0260–0.0275 ms`, `send(64)` `0.0043–0.0056 ms`).
-- `pnpm check --browser=none` (`8b8307db5` uncommitted): passed in `30 s` (`0` cached, `7` tasks): `19/19` repo checks, `@arcward/render:test:node` `298/298` files / `2,112/2,112` tests (`13.33 s`), `@arcward/web:test:node` `304/304` files / `1,754/1,754` tests (`20.90 s`), `@arcward/web:build` PASS.
-
-## Queued
-
-- Live WebGPU browser tests (`packages/render/src/building/pass.browser.test.ts`, `apps/web/src/building/render-bridge.browser.test.ts`), real Metal 3 verification, and full uncached `pnpm check` queued cleanly on `[chromium-slot]`.
+- Real Apple Metal 3 WebGPU (`apple · metal-3`, `f16=true, sw=false`, `0` GPU validation errors):
+  - `pnpm --filter @arcward/render exec vitest run --project chromium-isolated --reporter=verbose --repeats 5 src/building/pass.browser.test.ts`: `1/1` file / `5/5` tests × 5 PASS (`3.93 s`; new ghost/depth-occlusion/pulse test `78 ms` across 5 repeats; `gpu.building` laptop `1920×1080` `512` parts `p50=0.1476–0.1512 ms`; hero `2560×1440` `1024` parts `p50=0.3309–0.3324 ms`).
+  - `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/building/render-bridge.browser.test.ts src/building/building-v3.browser.test.ts`: `2/2` files / `3/3` tests PASS (`5.23 s`: `building-v3` `97 ms`, `render-bridge` `29 ms`; under `--repeats 5`, `building-v3` passed `2/2 × 5` while untouched pre-existing `render-bridge.browser.test.ts` persisted `arcward:building` across same-origin repeats `4..12`).
+- Uncached full workspace + Chromium `pnpm check` on `c6abaf512` (with `origin/main` `4c74226d2` merged in, `0 cached` across all `7` build/Node/lint/typecheck tasks + `2` Chromium browser tasks): **`pnpm check passed on c6abaf512 in 167 s`** (`19/19` repo checks `3.3 s`; `7/7` Node/lint/typecheck/build tasks `41.9 s` — `@arcward/render` `lint` `1,154` files, `typecheck`, `test:node` **`300/300` / `2,136/2,136`**; `@arcward/web` `lint` `1,168` files, `typecheck`, `build` `2,537` modules, `test:node` **`317/317` / `1,846/1,846`**; `@arcward/render:test:browser` **`180 passed | 1 skipped (181)` / `536 passed | 1 skipped (537)`**; `@arcward/web:test:browser` **`107/107` / `320/320`** + `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`**).
+- Merged `origin/main` (`0e9a961de`) cleanly and ran final `pnpm check` on the final pushed commit before marking Ready.
