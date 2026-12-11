@@ -130,7 +130,7 @@ fn reconstructFirelightNormal(
   let nRaw = cross(vX, vY);
   let nLen2 = dot(nRaw, nRaw);
   let scaleW = clipXw * clipYw;
-  if (!(nLen2 > 1e-8 * scaleW * scaleW && nLen2 <= 1e28)) {
+  if (!(nLen2 > 1e-22 * scaleW * scaleW && nLen2 <= 1e28)) {
     return safeFlNorm3(-pC, vec3<f32>(0.0, 0.0, 1.0));
   }
   var n = nRaw * inverseSqrt(nLen2);
@@ -193,8 +193,8 @@ fn vsFirelight(
     u.env.z,
   );
 
-  // Project a tight conservative NDC quad around the 3D light sphere so distant fires shade
-  // only their screen footprint while close fires (camera inside sphere) cover cleanly without clipping.
+  // Project a tight conservative NDC quad around the firelight volume (trimmed vertically around
+  // the ground plane to minimize sky overdraw while never clipping when the camera is inside).
   var minNdc = vec2<f32>(2.0, 2.0);
   var maxNdc = vec2<f32>(-2.0, -2.0);
   let camDistSq = dot(lightPos, lightPos);
@@ -203,11 +203,13 @@ fn vsFirelight(
     minNdc = vec2<f32>(-1.0, -1.0);
     maxNdc = vec2<f32>(1.0, 1.0);
   } else {
+    let zDown = lightRadiusM * 0.55;
+    let zUp = lightRadiusM * 0.72;
     var crossesNear = false;
     for (var ci: u32 = 0u; ci < 8u; ci = ci + 1u) {
       let sx = select(-lightRadiusM, lightRadiusM, (ci & 1u) != 0u);
       let sy = select(-lightRadiusM, lightRadiusM, (ci & 2u) != 0u);
-      let sz = select(-lightRadiusM, lightRadiusM, (ci & 4u) != 0u);
+      let sz = select(-zDown, zUp, (ci & 4u) != 0u);
       let c = frame.viewProj * vec4<f32>(lightPos + vec3<f32>(sx, sy, sz), 1.0);
       if (!(c.w > 0.05)) {
         crossesNear = true;
@@ -285,7 +287,7 @@ fn fsFirelight(in: FirelightVsOut) -> @location(0) vec4<f32> {
 
   // Smooth windowed inverse-square falloff (C1-smooth to 0 at lightR).
   let win = 1.0 - radialT * radialT;
-  let atten = (win * win) / (1.0 + d2 * 0.14);
+  let atten = (win * win) / (1.0 + d2 * 0.19);
 
   // Physically honest Lambertian illumination: facing terrain slopes & rock facets glow brightly,
   // while back faces of occluding boulders/ridges drop cleanly into shadow.
@@ -301,7 +303,7 @@ fn fsFirelight(in: FirelightVsOut) -> @location(0) vec4<f32> {
   let ndh = max(0.0, dot(nC, halfV));
   let spec2 = ndh * ndh;
   let spec4 = spec2 * spec2;
-  let rockRim = spec4 * spec4 * max(0.0, rawNdl) * 0.20;
+  let rockRim = spec4 * spec4 * max(0.0, rawNdl) * 0.22;
 
   let combustionGain = in.lightMeta.x;
   let beaconGain = in.lightMeta.y;
@@ -322,25 +324,25 @@ fn fsFirelight(in: FirelightVsOut) -> @location(0) vec4<f32> {
   let skyLight = clamp(u.motion.w, 0.02, 1.5);
   let sunVis = clamp(u.tuning.w, 0.0, 1.0);
   let dayFactor = clamp(skyLight * 0.65 + sunVis * 0.35, 0.0, 1.0);
-  let dayAtten = mix(1.0, 0.34, smoothstep(0.18, 0.92, dayFactor));
+  let dayAtten = mix(1.0, 0.30, smoothstep(0.18, 0.92, dayFactor));
 
   // Auto-exposure guard keeps firelight rich amber-orange under high night exposure without washing out.
   let rawExp = frame.exposure.x;
   let expVal = select(1.0, rawExp, rawExp > 1e-4 && rawExp <= 64.0);
   let expGuard = 1.0 / clamp(sqrt(max(expVal, 1.0)), 1.0, 2.8);
 
-  // Blackbody warm firelight gradient: bright amber-gold near the coals to deep warm orange outward.
+  // Rich campfire blackbody ground light: vibrant warm orange-amber near coals to deep ember outward.
   let fireCol = mix(
-    vec3<f32>(1.00, 0.54, 0.16),
-    vec3<f32>(0.96, 0.28, 0.05),
-    smoothstep(0.06, 0.86, radialT),
+    vec3<f32>(1.00, 0.43, 0.08),
+    vec3<f32>(0.95, 0.21, 0.025),
+    smoothstep(0.06, 0.82, radialT),
   );
-  let beaconCol = vec3<f32>(1.00, 0.74, 0.34);
+  let beaconCol = vec3<f32>(1.00, 0.72, 0.30);
 
   let lightRgb =
     fireCol * (combustionGain * danceMod) +
     beaconCol * (beaconGain * 0.48);
-  let shaded = lightRgb * (atten * (ndotl + rockRim) * dayAtten * expGuard * 2.15);
+  let shaded = lightRgb * (atten * (ndotl + rockRim) * dayAtten * expGuard * 1.95);
   let outRgb = clampFirelightHdr(shaded, u.tuning.z);
   let peak = max(outRgb.r, max(outRgb.g, outRgb.b));
   if (peak <= 0.0005) {

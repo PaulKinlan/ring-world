@@ -209,18 +209,18 @@ fn shFlameTongue(
   return clamp(body * baseCap * tipCap, 0.0, 1.0);
 }
 
-// Physical 4-stop blackbody campfire ramp: crimson tip -> fiery vermilion -> amber -> white-gold core.
+// Physical 4-stop blackbody campfire ramp: deep crimson tip -> fiery vermilion -> rich orange-amber -> hot white-gold heart.
 fn shFlameBlackbody(temp: f32) -> vec3<f32> {
-  let c0 = vec3<f32>(0.42, 0.04, 0.005);
-  let c1 = vec3<f32>(0.96, 0.26, 0.03);
-  let c2 = vec3<f32>(1.00, 0.64, 0.14);
-  let c3 = vec3<f32>(1.00, 0.95, 0.74);
-  let m01 = mix(c0, c1, smoothstep(0.0, 0.34, temp));
-  let m12 = mix(m01, c2, smoothstep(0.32, 0.68, temp));
-  return mix(m12, c3, smoothstep(0.66, 0.98, temp));
+  let c0 = vec3<f32>(0.38, 0.025, 0.004);
+  let c1 = vec3<f32>(0.94, 0.20, 0.02);
+  let c2 = vec3<f32>(1.00, 0.52, 0.09);
+  let c3 = vec3<f32>(1.00, 0.92, 0.62);
+  let m01 = mix(c0, c1, smoothstep(0.0, 0.36, temp));
+  let m12 = mix(m01, c2, smoothstep(0.34, 0.74, temp));
+  return mix(m12, c3, smoothstep(0.72, 0.99, temp));
 }
 
-// Rising ember spark layer inside the warm thermal updraft column.
+// Rising ember spark layer inside the warm thermal updraft column (aspect-corrected for crisp sparks).
 fn shEmberLayer(
   lx: f32,
   vy: f32,
@@ -229,6 +229,7 @@ fn shEmberLayer(
   cols: f32,
   rows: f32,
   riseSpeed: f32,
+  aspect: f32,
 ) -> f32 {
   let sway = 0.08 * sin(vy * 9.0 - t * 0.9 + seed * SH_TAU);
   let gx = (lx + sway) * cols + seed * 17.3;
@@ -243,8 +244,11 @@ fn shEmberLayer(
     shHash21(cell + vec2<f32>(4.1, 9.7)) - 0.5,
     shHash21(cell + vec2<f32>(11.3, 2.9)) - 0.5,
   ) * 0.52;
-  let d = length(local - jitter);
-  let core = 1.0 - smoothstep(0.04, 0.22, d);
+  let delta = local - jitter;
+  // Compensate billboard tall aspect ratio so sparks read as crisp tiny glowing embers with slight upward streak.
+  let yStretch = clamp((aspect * cols) / max(1.0, rows) * 0.58, 0.6, 2.6);
+  let d = length(vec2<f32>(delta.x, delta.y * yStretch));
+  let core = 1.0 - smoothstep(0.025, 0.14, d);
   let flicker = 0.72 + 0.28 * sin(t * 1.1 + rnd * SH_TAU);
   return core * core * flicker;
 }
@@ -294,7 +298,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   var flameAlpha: f32 = 0.0;
   let vyGround = clamp(0.0926 / aspect, 0.015, 0.08);
   let flameSpanV = clamp(0.62 / aspect, 0.14, 0.34);
-  if (combustionWarmth > 0.01 && vy < vyGround + flameSpanV * 1.38) {
+  if (combustionWarmth > 0.01 && vy < vyGround + flameSpanV * 1.38 && abs(lx) < 0.74) {
     let fy = (vy - vyGround) / flameSpanV;
     let fx = lx * 1.45;
     let flameUv = vec2<f32>(fx, fy);
@@ -333,34 +337,34 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     let coalCracks = shNoise2(vec2<f32>(fx * 9.5 + seed * 5.7, fy * 14.0 - t * 0.35));
     let coalGlow = coalMask * (0.35 + 0.65 * smoothstep(0.28, 0.78, coalCracks)) * hearthBreath;
     let coalCol = mix(
-      vec3<f32>(0.16, 0.03, 0.01),
-      vec3<f32>(1.00, 0.42, 0.07),
+      vec3<f32>(0.14, 0.02, 0.005),
+      vec3<f32>(0.98, 0.34, 0.04),
       clamp(coalGlow * 1.25, 0.0, 1.0),
     );
 
-    // Hot blackbody core-to-tip temperature profile inside the sculpted flame silhouette.
+    // Rich blackbody core-to-tip temperature profile with internal turbulent convection eddies.
     let coreMask =
       flameField *
-      smoothstep(-0.02, 0.14, fy) *
-      (1.0 - smoothstep(0.18, 0.78, fy)) *
-      (1.0 - smoothstep(0.12, 0.52, abs(fx) + (0.5 - turb) * 0.14));
+      smoothstep(-0.01, 0.14, fy) *
+      (1.0 - smoothstep(0.14, 0.56, fy)) *
+      (1.0 - smoothstep(0.06, 0.34, abs(fx) + (0.5 - turb) * 0.12));
     let temp = clamp(
-      flameField * 0.60 + coreMask * 0.54 - smoothstep(0.52, 1.02, fy) * 0.28,
+      flameField * 0.50 + coreMask * 0.54 + (turb - 0.5) * 0.18 - smoothstep(0.42, 0.98, fy) * 0.32,
       0.0,
       1.0,
     );
     let flameCol = shFlameBlackbody(temp);
-    let flameIntensity = flameField * combustionWarmth * flameFlicker * (0.86 + 0.24 * nightBoost);
+    let flameIntensity = flameField * combustionWarmth * flameFlicker * (0.84 + 0.20 * nightBoost);
 
-    // Tight, warm atmospheric air-scatter halo around the sculpted tongues (keeps flame crisp!).
-    let haloR = length(vec2<f32>(fx * 0.92, (fy - 0.26) * 0.96));
-    let haloSoft = 1.0 - smoothstep(0.14, 1.18, haloR);
+    // Tight, warm crimson-amber atmospheric air-scatter halo around the sculpted tongues.
+    let haloR = length(vec2<f32>(fx * 0.95, (fy - 0.25) * 0.98));
+    let haloSoft = 1.0 - smoothstep(0.14, 1.12, haloR);
     let fireHalo = haloSoft * haloSoft * combustionWarmth * flameFlicker;
-    let haloCol = vec3<f32>(0.96, 0.34, 0.06) * (fireHalo * (0.14 + 0.14 * nightBoost));
+    let haloCol = vec3<f32>(0.94, 0.26, 0.03) * (fireHalo * (0.12 + 0.14 * nightBoost));
 
     // Blend coal bed beneath the flame body so the base looks anchored and dark-rimmed at edges.
     let fireLinear = clamp(
-      coalCol * coalMask * (0.65 + 0.25 * nightBoost) +
+      coalCol * coalMask * (0.62 + 0.24 * nightBoost) +
       flameCol * flameIntensity +
       haloCol,
       vec3<f32>(0.0),
@@ -400,8 +404,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
       (1.0 - smoothstep(0.18, 0.68, abs(lx))) *
       smoothstep(0.04, 0.14, vy) *
       (1.0 - smoothstep(0.48, 0.84, vy));
-    let e1 = shEmberLayer(lx, vy, t, seed, 5.0, 9.0, 0.26);
-    let e2 = shEmberLayer(lx * 1.15, vy, t, seed + 0.37, 7.0, 12.0, 0.34);
+    let e1 = shEmberLayer(lx, vy, t, seed, 5.0, 9.0, 0.26, aspect);
+    let e2 = shEmberLayer(lx * 1.15, vy, t, seed + 0.37, 7.0, 12.0, 0.34, aspect);
     let emberGlow = (e1 + e2 * 0.75) * colMask * combustionWarmth * (0.68 + 0.32 * nightBoost);
     let sparkCol = mix(
       vec3<f32>(1.00, 0.72, 0.24),

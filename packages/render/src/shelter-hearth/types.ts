@@ -34,7 +34,7 @@ export const SHELTER_HEARTH_VACUUM_DENSITY = 0.02;
 /** WCAG-calm hue-preserving HDR luminance ceiling (`<= 0.85`). */
 export const SHELTER_HEARTH_HDR_CAP = 0.85;
 /** Hue-preserving HDR ceiling for deferred firelight illuminated onto ground & rocks. */
-export const SHELTER_HEARTH_FIRELIGHT_HDR_CAP = 0.72;
+export const SHELTER_HEARTH_FIRELIGHT_HDR_CAP = 0.56;
 /** Deferred firelight reach multiplier from hearth `radiusM`, clamped to `[13, 28]` m. */
 export const SHELTER_HEARTH_FIRELIGHT_RADIUS_SCALE = 8.5;
 export const SHELTER_HEARTH_FIRELIGHT_MIN_RADIUS_M = 13.0;

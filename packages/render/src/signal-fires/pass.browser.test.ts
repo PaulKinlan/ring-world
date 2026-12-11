@@ -7,12 +7,14 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
+import { obs } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createSignalFiresPass, { flag, type SignalFiresPass } from './pass.ts';
 import type { SignalFireRenderInput } from './types.ts';
 
@@ -298,17 +300,76 @@ describe('SignalFiresPass (WebGPU, ?flags=signal-fires)', () => {
     for (let i = 0; i < 2_000; i++)
       far.push(onRing(ring, 0.01 + (0.98 * i) / 2_000, (i % 9) * 700));
     const near = [12, 20, 28, 36].map((s) => ({ pos: { ts0: 0, s, u: 2, h: 0 } }));
-    const r = await start(pass, [], { width: 1280, height: 720 });
+    let isSoftware = false;
+    let timestampsSupported = false;
+    const r = new Renderer({
+      size: { width: 1280, height: 720 },
+      view: lookingAlongTheRing(0.35),
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-ground-slab', module: { default: () => opaqueGroundSlab() } },
+        { id: 'signal-fires', module: { default: () => pass, flag } },
+      ],
+      quality: 'high',
+      onDevice: (gpu) => {
+        isSoftware = isSoftwareWebGpuAdapter(gpu.adapter);
+        timestampsSupported = gpu.timestamps;
+      },
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
     pass.setFires(near, far);
     await captureFrame(r);
     expect(pass.lastFarCount).toBeGreaterThan(1_000);
     expect(PASS_ORDER.clouds).toBeLessThan(pass.order);
     const m = await measureBudget(() => r.frame());
     console.info(
-      `[render-signal-fires] frame CPU+submit with 4 near + ${pass.lastFarCount} far points: best=${m.ms.toFixed(3)} ms (${m.normalisedMs.toFixed(3)} ms norm, factor ${m.runnerFactor.toFixed(2)}); software GPU, so this is the CPU side only`,
+      `[render-signal-fires] frame CPU+submit with 4 near + ${pass.lastFarCount} far points: best=${m.ms.toFixed(3)} ms (${m.normalisedMs.toFixed(3)} ms norm, factor ${m.runnerFactor.toFixed(2)}); sw=${isSoftware}`,
     );
-    // Real budget: 0.1 ms of GPU on the hero tier, measured on a real GPU (see the log).
-    // CPU side here should be well under 0.3 ms; the test fails only at ten times that.
     expect(m.normalisedMs).toBeLessThan(3);
+
+    if (timestampsSupported && !isSoftware) {
+      for (const [label, size, quality] of [
+        ['1440p high', { width: 2560, height: 1440 }, 'high'],
+        ['810p low', { width: 1440, height: 810 }, 'low'],
+      ] as const) {
+        const bp = createSignalFiresPass() as SignalFiresPass;
+        bp.setFires(near, far);
+        const rb = new Renderer({
+          size,
+          view: lookingAlongTheRing(-0.12),
+          flags: new Set([flag]),
+          passes: [
+            { id: 'test-ground-slab', module: { default: () => opaqueGroundSlab() } },
+            { id: 'signal-fires', module: { default: () => bp, flag } },
+          ],
+          quality,
+        });
+        renderers.push(rb);
+        rb.setRing(ring);
+        await rb.start();
+        for (let i = 0; i < 4; i++) {
+          rb.frame(500 + i * 16.67);
+          await rb.device?.queue.onSubmittedWorkDone();
+        }
+        const hist = obs.hist('gpu.signal-fires');
+        hist.reset();
+        for (let i = 0; i < 24; i++) {
+          rb.frame(1000 + i * 16.67);
+          await rb.device?.queue.onSubmittedWorkDone();
+        }
+        await new Promise((res) => setTimeout(res, 25));
+        if (hist.count > 0) {
+          const p50 = hist.percentile(0.5);
+          const p95 = hist.percentile(0.95);
+          console.info(
+            `gpu.signal-fires ${label} (near=${bp.lastNearCount}, far=${bp.lastFarCount}, firelight=${bp.lastFirelightActive}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
+          );
+          // Hardware budget: <= 0.10 ms hero target (10x CI cap = 1.00 ms).
+          expect(p50).toBeLessThan(1.0);
+        }
+      }
+    }
   }, 180_000);
 });
