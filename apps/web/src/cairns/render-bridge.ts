@@ -10,7 +10,7 @@ import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 /** Render-pass cairn kind expected by `@arcward/render`'s `SignalCairnsPass`. */
-export type SignalCairnRenderKind = 'cairn' | 'beacon';
+export type SignalCairnRenderKind = 'cairn' | 'beacon' | 'lap';
 
 /** Structural mirror of `@arcward/render`'s `SignalCairnRenderInput`. */
 export interface SignalCairnRenderInput {
@@ -114,7 +114,7 @@ export function sanitizeSignalCairnItem(raw: unknown): SignalCairnRenderInput | 
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
   const kind = Object.hasOwn(rec, 'kind') ? rec.kind : undefined;
-  if (kind !== 'cairn' && kind !== 'beacon') return null;
+  if (kind !== 'cairn' && kind !== 'beacon' && kind !== 'lap') return null;
 
   const posRaw = Object.hasOwn(rec, 'pos') ? rec.pos : undefined;
   if (!posRaw || typeof posRaw !== 'object' || Array.isArray(posRaw)) {
