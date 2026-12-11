@@ -1,7 +1,8 @@
 import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
 import { json, methodNotAllowed, noContent, readLimited, TooLarge } from '../lib/body.ts';
-import { scrubJsonValue, scrubPageUrl, stripControlChars, userAgentClass } from '../lib/privacy.ts';
+import { scrubCrashReportBody } from '../lib/crash-loaf.ts';
+import { scrubPageUrl, stripControlChars, userAgentClass } from '../lib/privacy.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { type BrowserReport, checkReports } from '../lib/validate.ts';
 
@@ -10,7 +11,6 @@ const limiter = new RateLimiter(30, 0.5);
 
 const MAX_BYTES = 65536;
 const MAX_BODY_JSON = 16384;
-const UTF8_ENCODER = new TextEncoder();
 
 /** Content types browsers use for Reporting API deliveries (and tools that post JSON). */
 const ACCEPTED = ['application/reports+json', 'application/json'];
@@ -76,25 +76,6 @@ async function reportRow(r: BrowserReport, now: number, headerUa: string | null)
     type: r.type.trim(),
     url: await scrubPageUrl(r.url),
     user_agent_class: userAgentClass(ua),
-    body_json: await scrubBody(r.body),
+    body_json: await scrubCrashReportBody(r.body, MAX_BODY_JSON),
   };
-}
-
-/**
- * Report bodies carry URLs (sourceFile, blockedURL...), messages and stacks, sometimes
- * nested: scrub every string leaf. Fields named like URLs that do not parse as URLs are
- * scrubbed as text.
- */
-async function scrubBody(body: BrowserReport['body']): Promise<string> {
-  if (!body) return '{}';
-  let text: string | undefined;
-  try {
-    text = JSON.stringify(await scrubJsonValue(body));
-  } catch {
-    return JSON.stringify({ truncated: true });
-  }
-  if (text === undefined) return '{}';
-  return UTF8_ENCODER.encode(text).byteLength > MAX_BODY_JSON
-    ? JSON.stringify({ truncated: true })
-    : text;
 }
