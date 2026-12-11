@@ -31,6 +31,7 @@ export const JOURNAL_ENTRY_KIND_META: readonly JournalLabelMeta<JournalEntryKind
   { id: 'artifact', label: 'Artifact' },
   { id: 'marking', label: 'Surface Marking' },
   { id: 'lap', label: 'Lap' },
+  { id: 'journey', label: 'Journey' },
 ];
 
 export const JOURNAL_FIELD_TAG_META: readonly JournalLabelMeta<JournalFieldTag>[] = [
