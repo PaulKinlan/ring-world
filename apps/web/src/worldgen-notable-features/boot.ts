@@ -133,7 +133,7 @@ export function attachNotableFeaturesOverlay(
 
   // Dynamic import keeps @arcward/worldgen out of the default page bundle when the flag is off.
   let activeSpec = spec;
-  let wgMod: typeof import('@arcward/worldgen') | undefined;
+  let wgMod: typeof import('./worldgen-features-shim.ts') | undefined;
   let worldCtx: RingContext | undefined;
   let queryNear:
     | ((
@@ -165,7 +165,7 @@ export function attachNotableFeaturesOverlay(
     offRing = undefined;
   }
 
-  void import('@arcward/worldgen')
+  void import('./worldgen-features-shim.ts')
     .then((wg) => {
       if (stopped) return;
       wgMod = wg;

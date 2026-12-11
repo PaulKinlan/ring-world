@@ -103,13 +103,10 @@ export function attachAudioStings(
 
   let audioMod: typeof import('./stings-audio-shim.ts') | undefined;
   let lightMod: typeof import('../shared/light-sample-shim.ts') | undefined;
-  let worldgenMod: typeof import('@arcward/worldgen') | undefined;
+  let worldgenMod: typeof import('../shared/worldgen-height-shim.ts') | undefined;
   let lightScratch: LightSample | undefined;
   let cachedSpec: RingSpec | undefined;
   let cachedWorldCtx: RingContext | null = null;
-  let cachedCustomGen: {
-    heightAt(ctx: RingContext, ts0: number, s: number, u: number): number;
-  } | null = null;
   let tracker = createEarnedMomentTracker();
   const seenCrossEvents = new WeakSet<Event>();
 
@@ -218,7 +215,6 @@ export function attachAudioStings(
     repairedMask = 0;
     cachedSpec = undefined;
     cachedWorldCtx = null;
-    cachedCustomGen = null;
     if (next.spec) {
       try {
         player?.setSeed(next.spec.seed);
@@ -418,26 +414,15 @@ export function attachAudioStings(
     if (worldgenMod) {
       if (cachedSpec !== spec) {
         cachedSpec = spec;
-        cachedCustomGen = null;
         try {
           cachedWorldCtx = worldgenMod.ringContext(spec);
         } catch {
           cachedWorldCtx = null;
         }
-        const genId = spec.generator;
-        if (genId && genId !== 'ring-v1' && typeof worldgenMod.getWorldGenerator === 'function') {
-          try {
-            cachedCustomGen = worldgenMod.getWorldGenerator(genId) ?? null;
-          } catch {
-            cachedCustomGen = null;
-          }
-        }
       }
       if (cachedWorldCtx) {
         try {
-          const h = cachedCustomGen
-            ? cachedCustomGen.heightAt(cachedWorldCtx, live.pos.ts0, live.pos.s, live.pos.u)
-            : worldgenMod.heightAt(cachedWorldCtx, live.pos.ts0, live.pos.s, live.pos.u);
+          const h = worldgenMod.heightAt(cachedWorldCtx, live.pos.ts0, live.pos.s, live.pos.u);
           if (Number.isFinite(h)) groundH = h;
         } catch {
           groundH = 0;
@@ -460,7 +445,7 @@ export function attachAudioStings(
   const lazyModules = Promise.all([
     import('./stings-audio-shim.ts'),
     import('../shared/light-sample-shim.ts'),
-    import('@arcward/worldgen').catch(() => undefined),
+    import('../shared/worldgen-height-shim.ts').catch(() => undefined),
   ]).then(([a, l, w]) => {
     if (disposed) return;
     audioMod = a;
@@ -522,7 +507,6 @@ export function attachAudioStings(
       }
       cachedSpec = undefined;
       cachedWorldCtx = null;
-      cachedCustomGen = null;
       a11ySub.stop();
       releaseAudio();
     },
