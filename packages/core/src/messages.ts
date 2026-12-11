@@ -12,7 +12,7 @@ import type {
 import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
 import type { PlantJob, PlantJobResult } from './plants.ts';
-import type { QualityPreset } from './quality.ts';
+import type { OutputRange, QualityPreset } from './quality.ts';
 import type { RingKey, RingSpec } from './ring-spec.ts';
 import type { WaterKind } from './water.ts';
 import type { MaterialId, OverviewData, TileData } from './worldgen.ts';
@@ -33,6 +33,10 @@ export type RenderInit = M<
     canvas: OffscreenCanvas;
     quality: Quality;
     preset?: QualityPreset;
+    /** What the screen can show (42-hdr-sky). Absent: `standard`. */
+    outputRange?: OutputRange;
+    /** The player's HDR strength, 1..4 (`clampHdrHeadroom`). Absent: 1, off. */
+    hdrHeadroom?: number;
     flags: string[];
     dpr: number;
     snapshots: SnapshotBuffers;
@@ -83,7 +87,15 @@ export type MainToRender =
   | RenderInit
   | M<'resize', { width: number; height: number; dpr: number }>
   | M<'setRing', { spec: RingSpec }>
-  | M<'setQuality', { quality: Quality; preset?: QualityPreset }>
+  /**
+   * `outputRange` and `hdrHeadroom` (42-hdr-sky) ride here because this is the settings
+   * message: the page sends it again when the screen or the player's choice changes.
+   * Absent: `standard` and 1 (off).
+   */
+  | M<
+      'setQuality',
+      { quality: Quality; preset?: QualityPreset; outputRange?: OutputRange; hdrHeadroom?: number }
+    >
   /** Switch `?flags=shader-debug` pass visualization mode or split position live (#265). */
   | M<'setShaderDebug', { mode: ShaderDebugMode; splitX?: number }>
   /** Request a 1×1 pixel depth/normal probe at normalized `[0, 1]` viewport coordinates (#265). */

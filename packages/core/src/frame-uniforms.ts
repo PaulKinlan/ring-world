@@ -22,7 +22,7 @@ struct FrameUniforms {
   jitter: vec4<f32>,          // xy: this frame's sub-pixel jitter (NDC, already in viewProj: clip.xy += jitter.xy * clip.w); zw: last frame's
   internalSize: vec4<f32>,    // width, height, 1/width, 1/height (px) of the internal resolution
   outputSize: vec4<f32>,      // width, height, 1/width, 1/height (px) of the output after upscaling
-  exposure: vec4<f32>,        // this frame's exposure (same as time.w), last frame's, compensation (stops), unused
+  exposure: vec4<f32>,        // this frame's exposure (same as time.w), last frame's, compensation (stops), hdrHeadroom (0 or 1: off)
   wind: vec4<f32>,            // xy: wind velocity along +s and +u (m/s); z: gust strength 0..1; w: wind time (s)
   artDials: vec4<f32>,        // hazeScale, archBrightness, bloom, grain: multipliers, 1 is the designed look
 };
@@ -55,6 +55,14 @@ export const FRAME_UNIFORMS_BYTES = FRAME_UNIFORM_FLOATS * 4; // 528
 export const LIGHT_BLOCK_FLOATS = 16;
 
 type V4 = readonly [number, number, number, number];
+
+/**
+ * Lane of each value in `exposure`. `hdrHeadroom` (docs/design/42-hdr-sky.md) took the
+ * lane that was unused, so no offset moved. It is how many times brighter than standard
+ * white a highlight may go; a reader treats anything at or below 1 (old writers leave 0)
+ * as off.
+ */
+export const EXPOSURE_LANE = { current: 0, previous: 1, compensation: 2, hdrHeadroom: 3 } as const;
 
 /** Lane of each art dial in `artDials` (34, principle 2). */
 export const ART_DIAL = { hazeScale: 0, archBrightness: 1, bloom: 2, grain: 3 } as const;
@@ -99,8 +107,14 @@ export interface FrameUniformValues {
   internalSize?: V4;
   /** width, height, 1/width, 1/height of the output. Left out: `viewport`. */
   outputSize?: V4;
-  /** This frame's exposure, last frame's, compensation in stops, unused. Left out: `time[3]` twice, then zero. */
+  /** This frame's exposure, last frame's, compensation in stops, hdrHeadroom. Left out: `time[3]` twice, then zero. */
   exposure?: V4;
+  /**
+   * HDR headroom as a multiple of standard white, 1..4 (42-hdr-sky). When set it goes in
+   * `exposure`'s fourth lane, over whatever `exposure` carried there. Left out: the lane
+   * keeps `exposure[3]` (zero without an exposure block), which reads as off.
+   */
+  hdrHeadroom?: number;
   /** Wind along +s and +u (m/s), gust strength 0..1, wind time (s). Left out: still air. */
   wind?: V4;
   /** hazeScale, archBrightness, bloom, grain. Left out: ART_DIAL_DEFAULTS. */
@@ -159,6 +173,7 @@ export function writeFrameUniforms(v: FrameUniformValues, out: Float32Array): vo
     out[O.exposure + 2] = 0;
     out[O.exposure + 3] = 0;
   }
+  if (v.hdrHeadroom !== undefined) out[O.exposure + EXPOSURE_LANE.hdrHeadroom] = v.hdrHeadroom;
   if (v.wind) put(out, O.wind, v.wind, 4);
   else out.fill(0, O.wind, O.wind + 4);
   put(out, O.artDials, v.artDials ?? ART_DIAL_DEFAULTS, 4);
