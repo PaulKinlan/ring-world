@@ -63,6 +63,10 @@ out  = encode(s * gain)
 - `H` is the headroom, as a multiple of standard white. Default 2.5, range 1 to 4, exposed as
   a named art dial (`hdrHeadroom`) in the same way as haze, arch brightness and bloom
   (decision 0011) and as a player setting.
+  As built (`contract-hdr-output`): the four art dial lanes were full, so the dial is the
+  fourth lane of the `exposure` uniform (`EXPOSURE_LANE.hdrHeadroom`), which was unused.
+  Old writers leave 0 there; the shader reads anything at or below 1 as off. The page sends
+  `outputRange` and `hdrHeadroom` on the `init` and `setQuality` messages.
 - Gain is applied to linear colour, so hue does not shift. Colours stay inside the sRGB
   gamut for now, carried in the P3 container. Using the wider gamut for province palettes
   is a later, separate dial (choice H4).
