@@ -1,6 +1,8 @@
 // Deterministic unit tests for Flag Graduation Wave 4:
 // Core Exploration, Comfort HUD, Class Switching, Photo Studio & Audio Director defaults
 // (decision 2026-12-09-graduate-flags-to-core-with-options).
+// `sky-arch-beacons` graduated here but went back off by default on 2026-12-11
+// (decision 2026-12-11-hide-demo-presence-until-real, #4852).
 import { describe, expect, it } from 'vitest';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
@@ -16,11 +18,10 @@ const WAVE_4_FLAGS = [
   'contextual-hud',
   'instant-class-switch',
   'photo-mode',
-  'sky-arch-beacons',
 ] as const;
 
 describe('flag graduation wave 4: core exploration, comfort HUD & atmosphere defaults', () => {
-  it('marks all 5 Wave 4 flags defaultEnabled: true with configure() undefined, lazy dynamic import(), and slim SKELETON_DEFAULT_FLAGS', () => {
+  it('marks all 4 Wave 4 flags defaultEnabled: true with configure() undefined, lazy dynamic import(), and slim SKELETON_DEFAULT_FLAGS', () => {
     const byName = new Map(allFlags().map((flag) => [flag.name, flag]));
 
     for (const name of WAVE_4_FLAGS) {
@@ -42,7 +43,7 @@ describe('flag graduation wave 4: core exploration, comfort HUD & atmosphere def
     }
   });
 
-  it('activates all 5 Wave 4 flags on bare boot and honors independent no-<name> and -<name> opt-outs', () => {
+  it('activates all 4 Wave 4 flags on bare boot and honors independent no-<name> and -<name> opt-outs', () => {
     const flags = allFlags();
     const defaultActive = new Set(flagsOn([], flags).map((flag) => flag.name));
 
@@ -60,5 +61,16 @@ describe('flag graduation wave 4: core exploration, comfort HUD & atmosphere def
         }
       }
     }
+  });
+
+  it('keeps sky-arch-beacons (demo presence feed) off on bare boot but available by ?flags=', () => {
+    const flags = allFlags();
+    const beacons = flags.find((flag) => flag.name === 'sky-arch-beacons');
+    expect(beacons, 'sky-arch-beacons must stay registered').toBeDefined();
+    expect(beacons?.defaultEnabled).toBe(false);
+    expect(flagsOn([], flags).map((flag) => flag.name)).not.toContain('sky-arch-beacons');
+    expect(flagsOn(['sky-arch-beacons'], flags).map((flag) => flag.name)).toContain(
+      'sky-arch-beacons',
+    );
   });
 });
