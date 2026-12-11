@@ -685,7 +685,7 @@ export function attachFastTravel(
     const key = `${ringBookmarkKey(spec)}:${spec.circumferenceM}:${spec.widthM}:${spec.bands ?? 1}`;
     if (cachedSampler && cachedSamplerKey === key) return cachedSampler;
     try {
-      const wg = await import('@arcward/worldgen');
+      const wg = await import('../shared/worldgen-height-shim.ts');
       const ctx = wg.ringContext(spec);
       const sampler: HeightSampler = (ts0, s, u) => wg.heightAt(ctx, ts0, s, u);
       cachedSamplerKey = key;

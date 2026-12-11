@@ -67,6 +67,7 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [58-follow-the-migration.md](58-follow-the-migration.md) | Idea G8 (proposed, nothing built): travel with a herd or flock across provinces for a season, as a journey with a beginning and an end |
 | [59-watch-a-year-pass.md](59-watch-a-year-pass.md) | Idea G9 (proposed, nothing built): sit on a ridge and scrub time through seasons, not only through a day |
 | [60-the-hull-walk.md](60-the-hull-walk.md) | Idea G10 (proposed, nothing built): go through the foundation to the outside of the ring and walk under the stars, with spin trying to throw you off |
+| [61-ring-time.md](61-ring-time.md) | Ring time (decided, not built): every ring keeps real time; pause, speed and jump become a preview with "Return to now" |
 
 ## The design in one page
 

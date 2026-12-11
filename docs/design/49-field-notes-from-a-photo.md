@@ -1,6 +1,10 @@
 # 49. Field notes from a photo (idea W9)
 
-Status: **proposed design, nothing built.** Idea W9 of
+Status: **the first half is built behind `?flags=field-notes` (off by default)**: the facts
+(`sim-field-note-facts`, #4915, `packages/sim/src/field-notes`) and the template note in photo
+mode (`web-field-note-template`, #4916, `apps/web/src/field-notes/template`). The on-device
+model (#4917) is not started. Logs: `docs/log/2026-12-11-sim-field-note-facts.md`,
+`docs/log/2026-12-11-web-field-note-template.md`. Idea W9 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -12,8 +16,8 @@ Take a photo and a few lines appear under it, the kind a travelling naturalist w
 
 ## How it works
 
-- The facts come first. For the photo's position, direction and time, one function gathers what is in view: the province, the notable features in the frame, the plant and animal lineages nearby, the weather, the season, where the star is, whether an eclipse is under way.
-- A note written from those facts by plain templates works on every machine with no AI at all. That is built first and is the fallback.
+- The facts come first. For the photo's position, direction and time, one function gathers what is in view: the province, the notable features in the frame, the plant and animal lineages nearby, the weather, the season, where the star is, whether an eclipse is under way. As built (`fieldNoteFacts`): every string in the bundle is a fixed word, a word from the content tables, or a name made from a seed carried beside it, and `fieldNoteFactsAreGenerated` checks that again at run time, so no player's text can ride in.
+- A note written from those facts by plain templates works on every machine with no AI at all. That is built first and is the fallback. As built: the note sits under photo mode's controls and follows the view; saving a photo saves a record of it (ring, pose and time, never the words) and a photo entry in the journal; the note is written again from the facts whenever it is shown, so stored or imported data cannot carry anyone's text into it. "Save postcard with note" writes it across the top of a postcard.
 - Where Chrome's built-in model is available with image input (the Prompt API), the facts and the photo go to it with a tight brief: three sentences, only what the facts support, no invented names. The answer is constrained to a fixed shape. The model adds a turn of phrase, not information.
 - The model is used only if it is already on the device, or after the player asks for it and accepts the download. Nothing is sent to a server.
 - It shares the on-device session handling with the sidekick work (`web-sidekick-brain`, issue #4877) and follows the same rule about context: only allow-listed, generated facts go in. In a shared world, other players' names, notes and markings are left out of both the facts and, as far as possible, the frame (the sidekick capture task #4871 hides them).

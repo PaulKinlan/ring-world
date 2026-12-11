@@ -36,7 +36,18 @@ import {
   type VolumeBrushOp,
 } from '@arcward/worldgen';
 import { handleClearWaypoint, handleLoadAtlas, handleSetWaypoint } from './atlas/state.ts';
-import { setTime, setTimeScale } from './clock/clock.ts';
+import {
+  type ClockMode,
+  clockMode,
+  enterFreeTime,
+  enterRealTime,
+  isPreviewing,
+  returnToNow,
+  ringNowS,
+  setTime,
+  setTimeScale,
+  syncRingClock,
+} from './clock/clock.ts';
 import { type LoopStep, TickLoop } from './core/loop.ts';
 import { startPath } from './core/path.ts';
 import { wrapPos } from './core/pos.ts';
@@ -49,7 +60,16 @@ import {
   sortSystems,
 } from './core/systems-lazy.ts';
 import type { System, World } from './core/types.ts';
-import { createWorld, setMode, setRing, setSpin, teleport } from './core/world.ts';
+import {
+  clampBaseFovRad,
+  createWorld,
+  horizontalFovDegToVerticalRad,
+  setFovRad,
+  setMode,
+  setRing,
+  setSpin,
+  teleport,
+} from './core/world.ts';
 import {
   type CraftRuntime,
   dismountCraft,
@@ -83,6 +103,8 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'setRing',
   'setTimeScale',
   'setTime',
+  'setClockMode',
+  'returnToNow',
   'setSpin',
   'teleport',
   'setMode',
@@ -133,6 +155,15 @@ export interface DiggingSimPortMessage {
   readonly port: MessagePort;
 }
 
+/** Private sideband message setting the camera's resting field of view without altering `@arcward/core`. */
+export interface CameraFovSimMessage {
+  readonly __arcwardCameraFov: true;
+  /** 16:9 horizontal FOV in degrees (`50..110`, default `80`). */
+  readonly fovDeg?: number;
+  /** Optional vertical FOV in radians (used if `fovDeg` is omitted). */
+  readonly fovRad?: number;
+}
+
 export type DiggingSimPortPayload =
   | { readonly type: 'applyOp'; readonly ringKey?: string; readonly op: VolumeBrushOp }
   | { readonly type: 'undo'; readonly ringKey?: string }
@@ -165,6 +196,19 @@ export function isDiggingSimPortMessage(value: unknown): value is DiggingSimPort
     typeof port === 'object' &&
     port !== null &&
     typeof (port as Partial<MessagePort>).addEventListener === 'function'
+  );
+}
+
+/** Type guard identifying private `__arcwardCameraFov` sideband messages. */
+export function isCameraFovSimMessage(value: unknown): value is CameraFovSimMessage {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (ownProp(rec, '__arcwardCameraFov') !== true) return false;
+  const fovDeg = ownProp(rec, 'fovDeg');
+  const fovRad = ownProp(rec, 'fovRad');
+  return (
+    (typeof fovDeg === 'number' && Number.isFinite(fovDeg)) ||
+    (typeof fovRad === 'number' && Number.isFinite(fovRad))
   );
 }
 
@@ -201,7 +245,7 @@ function createChannelPortSkippingDigPort(scope: WorkerScope): PortLike {
     },
     addEventListener(type: 'message', listener: (ev: MessageEvent) => void) {
       const wrapped = (ev: MessageEvent) => {
-        if (isDiggingSimPortMessage(ev?.data)) return;
+        if (isDiggingSimPortMessage(ev?.data) || isCameraFovSimMessage(ev?.data)) return;
         listener(ev);
       };
       wrappedMap.set(listener, wrapped);
@@ -228,6 +272,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   let disposed = false;
   let diggingPort: MessagePort | null = null;
   let activeDigRingKey: string | null = null;
+  let pendingFovRad: number | null = null;
   const pendingDigMessages: DiggingSimPortPayload[] = [];
   const inputState: InputState = emptyInputState();
   const scratchInput: InputState = emptyInputState();
@@ -371,8 +416,23 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     bindDiggingPort(ev.data.port);
   };
 
+  const onCameraFovMessage = (ev: MessageEvent): void => {
+    if (disposed || !isCameraFovSimMessage(ev?.data)) return;
+    const msg = ev.data;
+    const targetRad =
+      typeof msg.fovDeg === 'number' && Number.isFinite(msg.fovDeg)
+        ? horizontalFovDegToVerticalRad(msg.fovDeg)
+        : clampBaseFovRad(msg.fovRad ?? Number.NaN);
+    pendingFovRad = targetRad;
+    if (run && !run.stopped) {
+      setFovRad(run.world, targetRad);
+      writeViewSnapshot(run);
+    }
+  };
+
   try {
     scope.addEventListener('message', onDiggingPortHandoff as EventListener);
+    scope.addEventListener('message', onCameraFovMessage as EventListener);
   } catch {
     // Isolate worker scope listener registration failures.
   }
@@ -402,7 +462,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
 
   function sendView(world: World): void {
     const p = world.view.pos;
-    channel.send({
+    const msg: Extract<SimToMain, { type: 'view' }> = {
       v: 1,
       type: 'view',
       pos: { ts0: p.ts0, s: p.s, u: p.u, h: p.h },
@@ -412,7 +472,34 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       spinMps: world.spin.spinMps,
       gravityG: world.spin.gravityG,
       effectiveG: world.spin.effectiveG,
-    });
+    };
+    // Ring time (61): only in the clock's `real` mode, so `free` sends the message as before.
+    if (clockMode(world.clock) === 'real') {
+      msg.ringNowS = ringNowS(world.clock);
+      msg.previewing = isPreviewing(world.clock);
+    }
+    channel.send(msg);
+  }
+
+  /** The mode main asked for (61). Kept here so a ring set later, or swapped, enters it too. */
+  let wantedClockMode: ClockMode = 'free';
+
+  /** Real time for ring time: the system clock, which keeps running while the tab sleeps. */
+  function realNowMs(): number {
+    return Date.now();
+  }
+
+  /** Put the world's clock in the wanted mode for its current ring. Drops any preview. */
+  function applyClockMode(r: Running, nowMs?: number): void {
+    if (wantedClockMode === 'real' && r.world.ring) {
+      enterRealTime(
+        r.world.clock,
+        r.world.ring,
+        typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : realNowMs(),
+      );
+    } else if (clockMode(r.world.clock) === 'real') {
+      enterFreeTime(r.world.clock);
+    }
   }
 
   function resetReplayAnchor(r: Running): void {
@@ -544,6 +631,10 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   function pump(): void {
     const r = run;
     if (!r || r.stopped) return;
+    // Ring time follows the real clock (61): correct it after a hidden tab or dropped ticks.
+    if (wantedClockMode === 'real' && syncRingClock(r.world.clock, realNowMs())) {
+      resetReplayAnchor(r);
+    }
     r.loop.advance(performance.now(), step);
     if (step.droppedMs > 0) obs.count('sim.droppedMs', step.droppedMs);
     for (let i = 0; i < step.ticks; i++) {
@@ -586,6 +677,9 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       ? msg.flags.filter((f): f is string => typeof f === 'string')
       : [];
     const world = createWorld(flags);
+    if (pendingFovRad !== null) {
+      setFovRad(world, pendingFovRad);
+    }
     const coreSystems = discoverCoreSystems();
     const currentRun: Running = {
       world,
@@ -708,7 +802,15 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     const seq = ++ringLoadSeq;
     const targetRun = run;
     const prevRepairs = getArtificialRepairedMask(targetRun.world);
+    const prevRingSeed = targetRun.world.ring?.seed;
     setRing(targetRun.world, m.spec, m.spawn, m.look, m.altM);
+    // A new ring has its own ring time; the same ring re-sent (a class swap) keeps its clock.
+    if (
+      wantedClockMode === 'real' &&
+      (clockMode(targetRun.world.clock) !== 'real' || prevRingSeed !== targetRun.world.ring?.seed)
+    ) {
+      applyClockMode(targetRun);
+    }
     const nextRepairs = getArtificialRepairedMask(targetRun.world);
     if (prevRepairs !== nextRepairs) {
       channel.send({ v: 1, type: 'artificialRepairs', repairedMask: nextRepairs });
@@ -749,6 +851,21 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   channel.on('setTime', (m) => {
     if (!run) return;
     setTime(run.world.clock, m.timeS);
+    resetReplayAnchor(run);
+  });
+  channel.on('setClockMode', (m) => {
+    wantedClockMode = m.mode === 'real' ? 'real' : 'free';
+    if (!run) return;
+    applyClockMode(run, m.nowMs);
+    writeViewSnapshot(run);
+    if (run.world.ring) sendView(run.world);
+    resetReplayAnchor(run);
+  });
+  channel.on('returnToNow', () => {
+    if (!run) return;
+    returnToNow(run.world.clock);
+    writeViewSnapshot(run);
+    if (run.world.ring) sendView(run.world);
     resetReplayAnchor(run);
   });
   channel.on('setSpin', (m) => {
@@ -920,11 +1037,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       pendingDigMessages.length = 0;
       closeDiggingPort();
       try {
-        (
-          scope as WorkerScope & {
-            removeEventListener?: (type: string, listener: EventListener) => void;
-          }
-        ).removeEventListener?.('message', onDiggingPortHandoff as EventListener);
+        const removable = scope as WorkerScope & {
+          removeEventListener?: (type: string, listener: EventListener) => void;
+        };
+        removable.removeEventListener?.('message', onDiggingPortHandoff as EventListener);
+        removable.removeEventListener?.('message', onCameraFovMessage as EventListener);
       } catch {
         // Isolate scope listener cleanup failures.
       }

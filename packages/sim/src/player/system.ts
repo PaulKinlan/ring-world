@@ -12,7 +12,7 @@ import {
 import { groundFor, needsWorldGeneratorLoad } from '@arcward/worldgen';
 import { discretePressCount } from '../core/input.ts';
 import type { System, ViewMode, World } from '../core/types.ts';
-import { copyPos, DEFAULT_FOV_RAD, setMode, teleport } from '../core/world.ts';
+import { copyPos, getBaseFovRad, setMode, teleport } from '../core/world.ts';
 import { isCraftControllingView, isGliderControllingView } from '../craft/control.ts';
 import { type WaterMove, waterStep } from '../water/controller.ts';
 import { dryWaterState, getWaterState, sharedRingContext } from '../water/state.ts';
@@ -211,8 +211,8 @@ export function getTraversalFeelState(world: World): TraversalFeelState {
   const cap = rt?.capsule;
   const horiz = cap ? Math.hypot(cap.velS, cap.velU) : 0;
   const fovRad = world?.view?.fovRad;
-  const fovBoostRad =
-    Number.isFinite(fovRad) && fovRad > DEFAULT_FOV_RAD ? fovRad - DEFAULT_FOV_RAD : 0;
+  const baseFovRad = getBaseFovRad(world);
+  const fovBoostRad = Number.isFinite(fovRad) && fovRad > baseFovRad ? fovRad - baseFovRad : 0;
   return {
     enabled: isTraversalFeelEnabled(world),
     walkPaceMps: feel ? feel.walkPaceMps : TRAVERSAL_FEEL.walkSpeedMps,
@@ -296,7 +296,7 @@ export function placePlayer(
     resetTraversalFeelMotion(rt.feel);
     rt.feel.wasGrounded = placed.mode === 'walk';
     if (isTraversalFeelEnabled(world)) {
-      world.view.fovRad = DEFAULT_FOV_RAD;
+      world.view.fovRad = getBaseFovRad(world);
     }
     copyPos(world.view.pos, rt.lastEyePos);
     rt.hasLastEye = placed.mode === 'walk';
@@ -386,7 +386,7 @@ export const system: System = {
         rt.capsule.grounded = false;
         resetTraversalFeelMotion(rt.feel);
         if (isTraversalFeelEnabled(world) && world.path) {
-          view.fovRad = DEFAULT_FOV_RAD;
+          view.fovRad = getBaseFovRad(world);
         }
       }
       rt.lastMode = view.mode;
@@ -429,7 +429,7 @@ export const system: System = {
       resetTraversalFeelMotion(rt.feel);
       rt.feel.wasGrounded = onSurface;
       if (feelEnabled && (ringChanged || (teleported && !modeEntered))) {
-        view.fovRad = DEFAULT_FOV_RAD;
+        view.fovRad = getBaseFovRad(world);
       }
       if (liftedOutOfGround || posWasCorrupt) {
         view.pos.ts0 = rt.capsule.origin.ts0;
@@ -605,7 +605,7 @@ export const system: System = {
           ),
         );
       }
-      stepDynamicFov(view, resolvedSpeed, dtS, reducedMotion);
+      stepDynamicFov(view, resolvedSpeed, dtS, reducedMotion, getBaseFovRad(world));
     }
 
     getFootPos(rt.capsule, C, scratchFoot);
