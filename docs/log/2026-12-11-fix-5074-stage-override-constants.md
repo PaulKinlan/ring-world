@@ -53,9 +53,12 @@ stage-descriptor scanner against transitive WGSL override reachability per entry
      `TER_HAS_AO` in PR `#5051`, and `src/reflections/ssr.ts::csWetOpaqueSsr` `SSR_TEMPORAL` /
      `SSR_USE_WATER_DEPTH` in PR `#5066`), so neither peer files nor `main` are blocked.
 
-## Checked (off-GPU)
+## Checked
 
 - `pnpm exec biome check` on all 9 source/test files: `Checked 9 files in 80ms`, 0 errors.
 - `pnpm --filter @arcward/render run typecheck`: PASS.
 - `pnpm --filter @arcward/render exec vitest run --project node --repeats 4` on `device/pipeline-constants.test.ts`, `horizon-skirt/pass.test.ts`, `fog-bow/pass.test.ts`, `orbital-relays/pass.test.ts`, `subsun-glint/pass.test.ts`, and `waterfalls/pass.test.ts`: `6` test files / `51` tests × `5` runs (`19.13s`), 0 failures.
-- Real Chromium/WebGPU `pnpm check` pending `[chromium-slot]` turn.
+- Off-GPU `pnpm check --browser=none` (`e59b3e661`, `0` cached): `pnpm check passed on e59b3e661 in 87 s` (`19/19` repo checks `11.0 s`, `7/7` tasks `73.9 s`: `@arcward/render:test:node` `302/302` / `2,145/2,145`, `@arcward/web:test:node` `322/322` / `1,895/1,895`).
+- Real Apple Metal 3 Chromium/WebGPU `@arcward/render:test:browser` (`c3b0ffee3`, `0` cached): **`184 passed | 1 skipped (185) / 547 passed | 1 skipped (548)`** in `42.82s` (`45.6 s` task; only `src/models/material/screenshots.browser.test.ts` skipped as standard).
+- Note on `#5060`: initial parallel `pnpm check` run on `c3b0ffee3` hit pre-existing Node flake `src/digging/pass.test.ts:1105` (`expected 1 to be 2` due to `DIG_UPLOAD_SLICE_MS` wall-clock cap under parallel `@arcward/web:build` load; root cause documented on issue `#5060`); subsequent `pnpm check` on `c3b0ffee3` ran uncached `@arcward/render:test:node` cleanly (`306/306` / `2,167/2,167`, `pnpm check passed on c3b0ffee3 in 24 s`).
+- Re-running `pnpm check --strict` after merging latest `origin/main` and recording this log.
