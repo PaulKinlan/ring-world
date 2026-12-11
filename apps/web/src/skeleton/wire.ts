@@ -253,6 +253,50 @@ export interface SkeletonOptions extends AppOptions {
   hud?: boolean;
 }
 
+export interface SkeletonWorkerFlagsResolution {
+  readonly lazyWorkerFlags: readonly string[];
+  readonly sceneryGateFlags: readonly string[];
+  readonly craftNeedsModelsPass: boolean;
+  readonly workerFlags: string[];
+}
+
+/**
+ * Combines resolved default flags, lazy bare-root worker flags, scenery quality gates, and
+ * the `models` render-pass enablement needed for Craft 3D GLBs on low-quality starts (#4854).
+ */
+export function resolveSkeletonWorkerFlags(opts: {
+  readonly requested: ReadonlySet<string>;
+  readonly defaults: readonly string[];
+  readonly on: readonly FeatureFlag[];
+  readonly extraWorkerFlags?: readonly string[];
+  readonly hud?: boolean;
+}): SkeletonWorkerFlagsResolution {
+  const lazyWorkerFlags = resolveBareRootWorkerFlags(opts.requested, opts.hud);
+  const sceneryGateFlags = resolveSceneryLowQualityGateFlags(opts.requested, opts.defaults);
+  const craftNeedsModelsPass =
+    !isFlagDisabled(opts.requested, 'models') &&
+    (lazyWorkerFlags.includes('craft') || opts.on.some((f) => f.name === 'craft'));
+  const workerFlags: string[] = [];
+  const seenWorkerFlags = new Set<string>();
+  const extraWorkerFlags = Array.isArray(opts.extraWorkerFlags) ? opts.extraWorkerFlags : [];
+  for (const f of [
+    ...extraWorkerFlags,
+    ...opts.defaults,
+    ...lazyWorkerFlags,
+    ...sceneryGateFlags,
+  ]) {
+    if (!seenWorkerFlags.has(f)) {
+      seenWorkerFlags.add(f);
+      workerFlags.push(f);
+    }
+  }
+  if (craftNeedsModelsPass && !seenWorkerFlags.has('models')) {
+    seenWorkerFlags.add('models');
+    workerFlags.push('models');
+  }
+  return { lazyWorkerFlags, sceneryGateFlags, craftNeedsModelsPass, workerFlags };
+}
+
 export function startSkeleton(
   opts: SkeletonOptions,
   flags: readonly FeatureFlag[] = allFlags(),
@@ -264,18 +308,18 @@ export function startSkeleton(
     ...(opts.quality !== undefined ? { quality: opts.quality } : {}),
     ...(opts.preset !== undefined ? { preset: opts.preset } : {}),
   });
-  const lazyWorkerFlags = resolveBareRootWorkerFlags(requested, opts.hud);
-  const sceneryGateFlags = resolveSceneryLowQualityGateFlags(requested, defaults);
   const on = flagsOn([...requested, ...defaults], flags);
-  const combinedWorkerFlags: string[] = [];
-  const seenWorkerFlags = new Set<string>();
-  const extraWorkerFlags = Array.isArray(opts.workerFlags) ? opts.workerFlags : [];
-  for (const f of [...extraWorkerFlags, ...defaults, ...lazyWorkerFlags, ...sceneryGateFlags]) {
-    if (!seenWorkerFlags.has(f)) {
-      seenWorkerFlags.add(f);
-      combinedWorkerFlags.push(f);
-    }
-  }
+  const {
+    lazyWorkerFlags,
+    craftNeedsModelsPass,
+    workerFlags: combinedWorkerFlags,
+  } = resolveSkeletonWorkerFlags({
+    requested,
+    defaults,
+    on,
+    ...(Array.isArray(opts.workerFlags) ? { extraWorkerFlags: opts.workerFlags } : {}),
+    ...(opts.hud !== undefined ? { hud: opts.hud } : {}),
+  });
   const boot: AppOptions = {
     ...opts,
     workerFlags: combinedWorkerFlags,
@@ -292,7 +336,7 @@ export function startSkeleton(
   }
   let renderWorker: Worker | null = null;
   let simWorker: Worker | null = null;
-  if (lazyWorkerFlags.length > 0) {
+  if (lazyWorkerFlags.length > 0 || craftNeedsModelsPass) {
     const configuredWorkers = boot.workers ?? defaultWorkers;
     boot.workers = (kind, index) => {
       const worker = configuredWorkers(kind, index);
@@ -321,8 +365,16 @@ export function startSkeleton(
       return null;
     }
   };
-  const openRenderPort = (token: BareRenderPortToken): MessagePort | null =>
-    openWorkerPort(renderWorker, token);
+  const modelsFlagActive = on.some((f) => f.name === 'models');
+  const openRenderPort = (token: BareRenderPortToken): MessagePort | null => {
+    if (
+      token === '__arcwardModelsPort' &&
+      (modelsFlagActive || isFlagDisabled(requested, 'models'))
+    ) {
+      return null;
+    }
+    return openWorkerPort(renderWorker, token);
+  };
   const openSimPort = (token: BareSimPortToken): MessagePort | null =>
     openWorkerPort(simWorker, token);
   let app: App;
@@ -394,6 +446,32 @@ export function startSkeleton(
             })
             .catch((err: unknown) => {
               obs.error(err, { kind: 'bare-launcher.tool-dock' });
+            });
+        }
+      }
+      if (craftNeedsModelsPass && activeFlagNames.has('craft') && !modelsFlagActive) {
+        const modelsPort = openRenderPort('__arcwardModelsPort');
+        if (modelsPort) {
+          void import('../craft/craft-models.ts')
+            .then(({ attachCraftModels }) => {
+              if (stopped) {
+                try {
+                  modelsPort.close();
+                } catch {
+                  // Ignore closed port errors during teardown.
+                }
+                return;
+              }
+              const ctrl = attachCraftModels(app, { renderPort: modelsPort });
+              stops.push(() => ctrl.stop());
+            })
+            .catch((err: unknown) => {
+              try {
+                modelsPort.close();
+              } catch {
+                // Ignore closed port errors during teardown.
+              }
+              obs.error(err, { kind: 'craft.models.load' });
             });
         }
       }

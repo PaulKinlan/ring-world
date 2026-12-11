@@ -9,6 +9,7 @@ import type { App } from '../app.ts';
 import type { BuildingBridgeController } from '../building/boot.ts';
 import type { CraftAudioBridgeHandle } from '../craft/audio.ts';
 import type { CraftController } from '../craft/controller.ts';
+import type { CraftModelsController } from '../craft/craft-models.ts';
 import type { DiggingController } from '../digging/boot.ts';
 import type { FlightAutopilotController } from '../flight-autopilot/boot.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
@@ -45,7 +46,8 @@ export type BareAutopilotQuickMode =
 export type BareRenderPortToken =
   | '__arcwardDiggingRenderPort'
   | '__arcwardWorldMarkingsPort'
-  | '__arcwardBuildingRenderPort';
+  | '__arcwardBuildingRenderPort'
+  | '__arcwardModelsPort';
 
 export type BareSimPortToken = '__arcwardDiggingSimPort';
 
@@ -392,13 +394,19 @@ async function defaultLoadCraft(
     readonly altAglM: number;
     readonly energy: number;
   }) => void,
+  modelsPort: MessagePort | null = null,
 ): Promise<CraftRuntimeHandles> {
-  const [{ createCraftController }, { registerCraftBridge, subscribeCraftTelemetry }, audioMod] =
-    await Promise.all([
-      import('../craft/controller.ts'),
-      import('../craft/bridge.ts'),
-      import('../craft/audio.ts'),
-    ]);
+  const [
+    { createCraftController },
+    { registerCraftBridge, subscribeCraftTelemetry },
+    audioMod,
+    craftModelsMod,
+  ] = await Promise.all([
+    import('../craft/controller.ts'),
+    import('../craft/bridge.ts'),
+    import('../craft/audio.ts'),
+    modelsPort ? import('../craft/craft-models.ts') : Promise.resolve(null),
+  ]);
   const ctrl = createCraftController(app);
   const unregister = registerCraftBridge(app, {
     setCraftTier(tier) {
@@ -416,6 +424,15 @@ async function defaultLoadCraft(
       energy: t.energy,
     });
   });
+  let craftModels: CraftModelsController | undefined;
+  if (modelsPort && craftModelsMod) {
+    try {
+      craftModels = craftModelsMod.attachCraftModels(app, { renderPort: modelsPort });
+    } catch (err) {
+      closePortQuietly(modelsPort);
+      obs.error(err, { kind: 'bare-launcher.craft-models' });
+    }
+  }
   let audio: CraftAudioBridgeHandle | undefined;
   try {
     audio = audioMod.attachCraftAudio(app);
@@ -434,6 +451,11 @@ async function defaultLoadCraft(
         unregister();
       } catch {
         // Isolate bridge cleanup errors.
+      }
+      try {
+        craftModels?.stop();
+      } catch {
+        // Isolate craft-models cleanup errors.
       }
       try {
         audio?.stop();
@@ -712,9 +734,17 @@ export function attachBareRootLaunchers(
       const wasLoaded = Boolean(craftHandles);
       if (!craftHandles) {
         setLoading(id, true);
+        const modelsPort =
+          !loaders.loadCraft && !activeFlagNames.has('models')
+            ? (safeOpts.openRenderPort?.('__arcwardModelsPort') ?? null)
+            : null;
         try {
-          const load = loaders.loadCraft ?? defaultLoadCraft;
-          const next = await load(app, (t) => {
+          const onTelemetry = (t: {
+            readonly tier: CraftTier;
+            readonly speedMps: number;
+            readonly altAglM: number;
+            readonly energy: number;
+          }) => {
             if (stopped) return;
             currentCraftTier = t.tier;
             if (craftMetaEl) {
@@ -724,7 +754,10 @@ export function attachBareRootLaunchers(
               craftMetaEl.textContent = `${t.tier.toUpperCase()} · ${spd} · ${alt} · Energy ${energy}`;
             }
             syncCraftUi();
-          });
+          };
+          const next = loaders.loadCraft
+            ? await loaders.loadCraft(app, onTelemetry)
+            : await defaultLoadCraft(app, onTelemetry, modelsPort);
           if (stopped) {
             next.stop();
             return false;
@@ -732,6 +765,7 @@ export function attachBareRootLaunchers(
           craftHandles = next;
           markLoaded(id);
         } catch (err) {
+          closePortQuietly(modelsPort);
           safeObsError(err, { kind: 'bare-launcher.load', id });
           return false;
         } finally {
