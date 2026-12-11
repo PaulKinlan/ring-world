@@ -27,4 +27,5 @@ Renamed player-facing presets, labels, descriptions, showcase cards, Featured Wo
 
 ## Checks
 
-- Pending `pnpm check --strict` (running off-GPU `--browser=none` first, then full strict check when `[chromium-slot]` clears).
+- Off-GPU workspace check before PR opening: `pnpm check --strict --browser=none passed on 49691d268 in 64 s` (`19/19` repo checks including `ip-hygiene`, `decisions`, `layers`; `29/29` affected Turbo tasks across `@arcward/content`, `@arcward/ringspec`, `@arcward/light`, `@arcward/render`, `@arcward/ui`, `@arcward/sim`, `@arcward/worldgen`, `@arcward/collector`, `@arcward/web`, including `@arcward/web` `344/344` / `2060/2060` Node tests and `@arcward/collector` `50/50` / `349/349`).
+- Pending full Chromium/WebGPU `pnpm check --strict` when `@ui-craft` reaches the front of `[chromium-slot]`.
