@@ -35,7 +35,7 @@ export function attachUndergroundCaves(
   let ctx: AudioContext | null = null;
   let handle: SoundscapeAudioHandle | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
-  let audioMod: typeof import('@arcward/audio') | undefined;
+  let audioMod: typeof import('./audio-shim.ts') | undefined;
   let worldgenMod: typeof import('@arcward/worldgen') | undefined;
   let renderSender: UndergroundCavesSender | null = null;
   let activeSpec: RingSpec | undefined = app.spec;
@@ -270,10 +270,10 @@ export function attachUndergroundCaves(
     if (!disposed) obs.error(err, { where: 'flag.underground-caves.init' });
   });
 
-  let audioPromise: Promise<typeof import('@arcward/audio') | undefined> | undefined;
+  let audioPromise: Promise<typeof import('./audio-shim.ts') | undefined> | undefined;
   const ensureAudioMod = () => {
     if (audioPromise) return audioPromise;
-    audioPromise = import('@arcward/audio')
+    audioPromise = import('./audio-shim.ts')
       .then((a) => {
         if (!disposed) audioMod = a;
         return a;

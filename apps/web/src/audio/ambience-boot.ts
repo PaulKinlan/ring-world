@@ -164,7 +164,7 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
     if (!audioCtx) return;
     ctx = audioCtx;
 
-    void Promise.all([import('@arcward/audio'), resumePromise])
+    void Promise.all([import('./ambience-audio-shim.ts'), resumePromise])
       .then(
         async ([
           { DEFAULT_AIR_THICKNESS_M, airDensityScale, startAmbienceAudio, windStrength },
