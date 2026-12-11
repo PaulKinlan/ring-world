@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  type PressureEnv,
   type PressureSample,
   pressureLevel,
   pressureSources,
@@ -16,7 +15,9 @@ function fakeApi(opts: { knownSources?: readonly string[]; reject?: boolean } = 
     static knownSources = opts.knownSources ?? ['cpu'];
     readonly observing = new Set<string>();
     readonly options: unknown[] = [];
-    constructor(readonly cb: Cb) {
+    readonly cb: Cb;
+    constructor(cb: Cb) {
+      this.cb = cb;
       made.push(this);
     }
     observe(source: string, options?: unknown): Promise<void> {
