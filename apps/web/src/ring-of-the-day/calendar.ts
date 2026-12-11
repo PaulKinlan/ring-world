@@ -19,6 +19,7 @@ import {
   shiftMonth,
   type YearMonth,
 } from './model.ts';
+import type { DayPostcardThumbnail } from './postcards.ts';
 import { dayHref } from './route.ts';
 
 export interface CalendarOptions {
@@ -33,6 +34,8 @@ export interface CalendarOptions {
   readonly search: string;
   /** Progress by ring key; may resolve after the calendar is on screen. */
   readonly progress: Promise<ReadonlyMap<RingKey, AtlasRingSummary>>;
+  /** Saved postcard thumbnails by UTC date; may resolve after the calendar is on screen. */
+  readonly postcards?: Promise<ReadonlyMap<string, readonly DayPostcardThumbnail[]>>;
   readonly keyForDay: (date: string) => RingKey;
   readonly locale?: string;
   readonly onClose?: () => void;
@@ -40,6 +43,7 @@ export interface CalendarOptions {
 
 export interface CalendarHandle {
   readonly element: HTMLDialogElement;
+  updatePostcards(next: ReadonlyMap<string, readonly DayPostcardThumbnail[]>): void;
   close(): void;
 }
 
@@ -68,7 +72,20 @@ export function openCalendar(opts: CalendarOptions): CalendarHandle {
     selected = today;
   }
   let progress: ReadonlyMap<RingKey, AtlasRingSummary> = new Map();
+  let postcards: ReadonlyMap<string, readonly DayPostcardThumbnail[]> = new Map();
+  let thumbUrls: string[] = [];
   let closed = false;
+
+  const revokeThumbs = (): void => {
+    for (const url of thumbUrls) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore object URL revocation failures during teardown.
+      }
+    }
+    thumbUrls = [];
+  };
   const keys = new Map<string, RingKey>();
   const entriesFor = (date: string): number | undefined => {
     let key = keys.get(date);
@@ -112,6 +129,7 @@ export function openCalendar(opts: CalendarOptions): CalendarHandle {
   dialog.append(head, grid, detail, foot);
 
   const renderDetail = (): void => {
+    revokeThumbs();
     const daily = ringOfTheDay(selected);
     const actions = el(doc, 'div', 'aw-rotd-actions');
     if (selected === opts.here) {
@@ -132,7 +150,7 @@ export function openCalendar(opts: CalendarOptions): CalendarHandle {
     dot.dataset.kind = daily.kind;
     dot.setAttribute('aria-hidden', 'true');
     meta.append(dot, el(doc, 'span', '', kindLabel(daily.kind)));
-    detail.replaceChildren(
+    const detailNodes: HTMLElement[] = [
       el(
         doc,
         'div',
@@ -144,8 +162,31 @@ export function openCalendar(opts: CalendarOptions): CalendarHandle {
       el(doc, 'p', 'aw-rotd-name', ringTitle(daily.ring)),
       meta,
       el(doc, 'div', 'aw-rotd-detail-progress', progressText(entriesFor(selected))),
-      actions,
-    );
+    ];
+    const dayShots = postcards.get(selected) ?? [];
+    if (dayShots.length > 0 && typeof URL.createObjectURL === 'function') {
+      const strip = el(doc, 'div', 'aw-rotd-thumbs');
+      strip.setAttribute(
+        'aria-label',
+        `Postcards from ${formatDayLong(selected, locale) || selected}`,
+      );
+      dayShots.forEach((shot, index) => {
+        const blobUrl = URL.createObjectURL(
+          new Blob([new Uint8Array(shot.bytes)], { type: shot.mime }),
+        );
+        thumbUrls.push(blobUrl);
+        const img = doc.createElement('img');
+        img.className = 'aw-rotd-thumb';
+        img.src = blobUrl;
+        img.width = shot.width;
+        img.height = shot.height;
+        img.alt = `${ringTitle(daily.ring)} postcard ${index + 1}`;
+        strip.append(img);
+      });
+      detailNodes.push(strip);
+    }
+    detailNodes.push(actions);
+    detail.replaceChildren(...detailNodes);
   };
 
   const cellButton = (cell: DayCell): HTMLButtonElement => {
@@ -219,6 +260,7 @@ export function openCalendar(opts: CalendarOptions): CalendarHandle {
   const close = (): void => {
     if (closed) return;
     closed = true;
+    revokeThumbs();
     try {
       if (dialog.open) dialog.close();
     } catch {
@@ -250,6 +292,12 @@ export function openCalendar(opts: CalendarOptions): CalendarHandle {
     progress = p;
     render();
   });
+  const updatePostcards = (next: ReadonlyMap<string, readonly DayPostcardThumbnail[]>): void => {
+    if (closed) return;
+    postcards = next;
+    renderDetail();
+  };
+  void opts.postcards?.then(updatePostcards);
 
-  return { element: dialog, close };
+  return { element: dialog, updatePostcards, close };
 }
