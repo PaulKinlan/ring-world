@@ -24,7 +24,7 @@ const CSS = `
 .aw-seed-carrying .aw-seed-sub{opacity:.85}
 .aw-seed-carrying .aw-seed-actions{display:flex;gap:6px;flex-wrap:wrap}
 .aw-seed-carrying label{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}
-.aw-seed-carrying [hidden]{display:none !important}
+.aw-seed-carrying label[hidden],.aw-seed-carrying button[hidden],.aw-seed-carrying p[hidden],.aw-seed-carrying ul[hidden]{display:none}
 html.aw-clean .aw-seed-carrying,body.aw-clean .aw-seed-carrying,body:has(.aw-ui.aw-clean) .aw-seed-carrying{display:none}
 @media (forced-colors: active){
   .aw-seed-carrying button:focus-visible,.aw-seed-carrying summary:focus-visible{outline:2px solid Highlight;outline-offset:2px}
