@@ -20,4 +20,5 @@
 
 ## Checks & Measurements
 
-- Will be recorded from `pnpm check` on the final commit before marking Ready.
+- Uncached `pnpm check` on `4a951b89c`: `pnpm check passed on 4a951b89c in 15 s` (`0 cached, 5 total`, `19/19` repo checks in `2.8 s`; `@arcward/collector:lint` `112` files `39 ms`; `@arcward/collector:typecheck` PASS; `@arcward/collector:build` collector dry-run `1.9 s`; `@arcward/web:build` PASS; `@arcward/collector:test:node` `40/40` files, `319/319` tests in `9.66 s`, including `id-alias.test.ts` and `workerd` E2E tests).
+- `node --test tools/mcp-explorer/src/v9.test.ts tools/mcp-explorer/src/v7.test.ts`: `9/9` passed (`309.7 ms`).
