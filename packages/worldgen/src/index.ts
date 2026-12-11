@@ -5,6 +5,7 @@ export * from './caves/public.ts';
 export * from './climate/public.ts';
 export * from './context/public.ts';
 export * from './ecology/public.ts';
+export * from './faults/public.ts';
 export * from './fauna/public.ts';
 export * from './features/public.ts';
 export * from './generators/public.ts';
