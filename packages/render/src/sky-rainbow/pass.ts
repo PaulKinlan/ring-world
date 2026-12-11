@@ -31,6 +31,8 @@ const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
+/** 48-quad 3D anti-solar annular ring mesh (`48 * 6 = 288` verts, matching `fog-bow`). */
+export const SKY_RAINBOW_RING_VERTS = 288;
 
 const SR_F32_ALIASES = ['alias srf16 = f32;', 'alias srvec3 = vec3<f32>;'].join('\n');
 const SR_F16_ALIASES = ['enable f16;', 'alias srf16 = f16;', 'alias srvec3 = vec3<f16>;'].join(
@@ -378,7 +380,7 @@ export class SkyRainbowPass implements RenderPass {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3);
+      shared.encoder.draw(SKY_RAINBOW_RING_VERTS);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
       this.lastStrength = packed.strength;
@@ -397,7 +399,7 @@ export class SkyRainbowPass implements RenderPass {
       applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(roDepthPipe ?? pipeline);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3);
+      rp.draw(SKY_RAINBOW_RING_VERTS);
     } finally {
       try {
         rp?.end();
