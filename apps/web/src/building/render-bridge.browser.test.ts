@@ -92,8 +92,10 @@ describe('building render-bridge end-to-end with UI panel & BuildingPass (Chromi
     const app = {
       spec,
       flags: ['building'],
-      readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
-      readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: 0, mode: 'walk' as const }),
+      // No view direction: Build cannot aim, so it places at the player's position (the
+      // behaviour before #4832), which is what this render-bridge test is about.
+      readLiveView: () => ({ tick: 1, pos }),
+      readCurrentView: () => ({ pos, timeS: 0, mode: 'walk' as const }),
       onRingChange: () => () => {},
     } as unknown as App;
 
