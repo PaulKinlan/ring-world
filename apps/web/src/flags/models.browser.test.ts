@@ -239,7 +239,7 @@ describe('?flags=models web integration (#1116)', () => {
       () => {
         expect(drawnCount).toBe(1);
       },
-      { interval: 5 },
+      { interval: 5, timeout: 10_000 },
     );
 
     ctrl.stop();
@@ -247,7 +247,7 @@ describe('?flags=models web integration (#1116)', () => {
       () => {
         expect(drawnCount).toBe(0);
       },
-      { interval: 5 },
+      { interval: 5, timeout: 10_000 },
     );
     channel.port2.close();
   });
@@ -259,6 +259,8 @@ describe('?flags=models web integration (#1116)', () => {
     document.body.append(canvas, message);
 
     const { workers, getSim } = makeFakeWorkers();
+    // Omit `[modelsFlag]` here so `startSkeleton` does not spawn a second competing real
+    // `site-worker.ts` alongside the explicit `attachModels` under test (#5082).
     sk = startSkeleton(
       {
         canvas,
@@ -276,7 +278,7 @@ describe('?flags=models web integration (#1116)', () => {
         reload: null,
         genWorkers: 1,
       },
-      [modelsFlag],
+      [],
     );
 
     expect(await sk.app.started).toBe(true);
@@ -334,7 +336,8 @@ describe('?flags=models web integration (#1116)', () => {
         expect(received.baseUrl).toBe('/assets/models/');
         expect(drawnCount).toBeGreaterThanOrEqual(3);
       },
-      { interval: 5, timeout: 5_000 },
+      // Give real `site-worker.ts` cold-bundling + worldgen ruin streaming headroom under full parallel Chromium runs (#5082).
+      { interval: 5, timeout: 20_000 },
     );
     expect(received.manifest?.models.some((m) => m.kind === 'ruin')).toBe(true);
 
@@ -343,8 +346,8 @@ describe('?flags=models web integration (#1116)', () => {
       () => {
         expect(drawnCount).toBe(0);
       },
-      { interval: 5 },
+      { interval: 5, timeout: 10_000 },
     );
     channel.port2.close();
-  });
+  }, 30_000);
 });

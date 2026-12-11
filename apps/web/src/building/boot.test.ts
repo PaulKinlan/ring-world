@@ -809,4 +809,138 @@ describe('building/boot (#1382)', () => {
     expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 10, u: 0, h: 10 }, 0)).toBe(true);
     ctrl.stop();
   });
+
+  it('detaches building gesture listeners once AudioContext runs and keeps AudioContext construction synchronous (#5078)', async () => {
+    const winListeners = new Map<string, Set<EventListener>>();
+    const docListeners = new Map<string, Set<EventListener>>();
+    const win = {
+      addEventListener(type: string, fn: EventListener) {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+    const doc = {
+      addEventListener(type: string, fn: EventListener) {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent() {
+        return true;
+      },
+    } as unknown as Document;
+
+    let ctorCalls = 0;
+    let resumeCalls = 0;
+    let nextState: 'suspended' | 'running' = 'suspended';
+    class FakeAudioCtx {
+      state: 'suspended' | 'running' | 'closed' = 'suspended';
+      destination = {};
+      audioWorklet = {};
+      resume(): Promise<void> {
+        resumeCalls += 1;
+        this.state = nextState;
+        return Promise.resolve();
+      }
+      close(): Promise<void> {
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+    }
+
+    class TrackedAudioCtx extends FakeAudioCtx {
+      constructor() {
+        super();
+        ctorCalls += 1;
+        ctxInstance = this;
+      }
+    }
+    let ctxInstance: FakeAudioCtx | null = null;
+
+    vi.stubGlobal('AudioContext', TrackedAudioCtx);
+
+    try {
+      const bridge = createBuildingAudioBridge({
+        doc,
+        win,
+        enableAudio: true,
+        storage: null,
+        createAudio: () =>
+          ({
+            setParams: () => {},
+            triggerPlace: () => {},
+            triggerRemove: () => {},
+            triggerSelect: () => {},
+            stop: () => {},
+          }) as unknown as BuildingAudioHandle,
+      });
+      const spec = ringSpecFromName('amber-reach').spec;
+      bridge.sync(
+        [],
+        { sheltered: false, shelterCenter: null, radiusM: 0, wallCount: 0, roofCount: 0 },
+        spec,
+        undefined,
+      );
+
+      // Gesture listeners must be armed on pointerdown.
+      expect(winListeners.get('pointerdown')?.size).toBe(1);
+      for (const fn of [...(winListeners.get('pointerdown') ?? [])]) {
+        fn({ type: 'pointerdown' } as Event);
+      }
+      await Promise.resolve();
+      // With createAudio hook, gesture detaches immediately once unlocked if no ownedCtx holds it.
+      bridge.stop();
+
+      // Now verify ownedCtx path with suspended -> running WebKit retry detaches once running.
+      ctxInstance = null;
+      ctorCalls = 0;
+      resumeCalls = 0;
+      nextState = 'suspended';
+      const bridge2 = createBuildingAudioBridge({
+        doc,
+        win,
+        enableAudio: true,
+        storage: null,
+      });
+      bridge2.sync(
+        [],
+        { sheltered: false, shelterCenter: null, radiusM: 0, wallCount: 0, roofCount: 0 },
+        spec,
+        undefined,
+      );
+      for (const fn of [...(winListeners.get('pointerdown') ?? [])]) {
+        fn({ type: 'pointerdown' } as Event);
+      }
+      await Promise.resolve();
+      expect(ctorCalls).toBe(1);
+      expect(resumeCalls).toBe(1);
+      // Listeners remain armed while context is still suspended.
+      expect(winListeners.get('touchend')?.size).toBe(1);
+
+      nextState = 'running';
+      for (const fn of [...(winListeners.get('touchend') ?? [])]) {
+        fn({ type: 'touchend' } as Event);
+      }
+      await Promise.resolve();
+      expect(winListeners.get('pointerdown')?.size ?? 0).toBe(0);
+      expect(winListeners.get('touchend')?.size ?? 0).toBe(0);
+      expect(ctxInstance).not.toBeNull();
+      bridge2.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
