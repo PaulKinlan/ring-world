@@ -1,6 +1,7 @@
 # 51. Ring of the day (idea G1)
 
-Status: **proposed design, nothing built.** Idea G1 of
+Status: **the date-to-ring function is built** (`packages/address/src/daily`, task
+`address-ring-of-the-day`, #4920); the page, calendar and shared parts are not. Idea G1 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -13,6 +14,7 @@ Each day there is one new ring, the same for everyone. Arrive, explore, and see 
 ## How it works
 
 - The day's ring is a function of the date: `ringOfTheDay(dateUTC)` picks a ring key from the date with the seeded generator, from a pool weighted towards rings that show well on arrival (smaller rings with a strong arch, varied classes, cylinders now and then). Any date can be computed by anyone, so there is nothing to host for the single-player version.
+- As built (decision `2026-12-11-ring-of-the-day-pool-and-draw`, proposed): days are dealt in decks of ten, each holding 4 small rings, 2 Bishop rings, 2 tuned rings, 1 orbital and 1 closed cylinder in a shuffled order, so the mix is exact over every ten days. Names are two words from the syllable table and cannot repeat for 140,625 days. `ringOfTheDay` returns the ring's ordinary address (`/r/<name>?class=...`), always with its class, so a day can never come up as a great ring.
 - The day turns at 00:00 UTC for everyone, so "today's ring" is one ring worldwide. The page shows the countdown in the player's local time.
 - Single-player version (now): a "Today's ring" card on arrival, your own atlas progress on it, and a calendar of past days with your own postcards. No streaks, no penalties for missing a day.
 - Shared version (with M4): surveys by anyone fill a shared atlas for the day (which sectors and features have been found, and by how many people, never free text). At the end of the day the atlas and the chosen postcards are frozen into a gallery at a stable address, `/day/2026-12-11`.
