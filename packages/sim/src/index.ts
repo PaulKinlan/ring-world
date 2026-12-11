@@ -35,5 +35,6 @@ export * from './survival/public.ts';
 export * from './system-space/public.ts';
 export * from './thermals/public.ts';
 export * from './transit/public.ts';
+export * from './vista-hunts/public.ts';
 export * from './water/public.ts';
 export * from './weather-terminator/public.ts';
