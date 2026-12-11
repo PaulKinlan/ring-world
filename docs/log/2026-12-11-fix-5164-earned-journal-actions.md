@@ -19,4 +19,5 @@ Added dedicated earned recording actions (`'record-lap'` and `'record-journey'`)
 
 ## Checks
 
-- Pending `pnpm check --strict --browser=none` and full `[chromium-slot]` `pnpm check --strict`.
+- Off-GPU strict check before PR opening: `pnpm check --strict --browser=none passed on fab6cfe82 in 14 s` (`19/19` repo checks, `@arcward/ui` lint/typecheck/Node `69/69`, `@arcward/web` lint/typecheck/build/`344/344` / `2061/2061` Node).
+- Pending full `[chromium-slot]` `pnpm check --strict` once `PR #5179` (`#5178`) lands and `[chromium-slot]` reaches `@ui-craft`.
