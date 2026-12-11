@@ -27,5 +27,8 @@
 
 ## Verification (off-GPU pre-flight)
 
-- Pending run of `biome check`, `@arcward/render:typecheck`, targeted Node tests, and `pnpm check --browser=none`.
+- `pnpm exec biome check` across all 10 touched/inspected files — `0` errors / `0` warnings.
+- `pnpm --filter @arcward/render run typecheck` — PASS (`tsc --noEmit`).
+- Targeted workbench Node suites (`--repeats 4`, `5` files: `ecology`, `inscriptions`, `survey-lens`, `transit-ride`, `underground-caves`) — **`23/23` PASS** in `498 ms`.
+- **`pnpm check passed on 6f4c54789 in 19 s`** (`--browser=none`, `7/7` tasks: `19/19` repo checks, `@arcward/render:lint` `1,173` files, `@arcward/render:typecheck`, `@arcward/render:test:node` **`306/306` files / `2,172/2,172` tests**, `@arcward/web:lint`, `@arcward/web:typecheck`, `@arcward/web:test:node` **`330/330` files / `1,953/1,953` tests**, `@arcward/web:build` `2,617` modules).
 - Real WebGPU Chromium browser verification (`ecology/pass.browser.test.ts` and full uncached `pnpm check`) queued for `[chromium-slot]`.
