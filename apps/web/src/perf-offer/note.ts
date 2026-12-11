@@ -70,6 +70,7 @@ export const GRAPHICS_NOTE_CSS = `
 #${GRAPHICS_NOTE_ID} button:focus-visible { outline: 2px solid #ffd58a; outline-offset: 2px; }
 html.aw-clean #${GRAPHICS_NOTE_ID},
 body.aw-clean #${GRAPHICS_NOTE_ID},
+.aw-clean #${GRAPHICS_NOTE_ID},
 body:has(.aw-ui.aw-clean) #${GRAPHICS_NOTE_ID} { display: none; }
 /* While the note shows, the Options button it talks about is ringed. */
 [data-panel="options"][data-aw-attention] {
