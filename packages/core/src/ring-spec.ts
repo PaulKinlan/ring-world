@@ -1,3 +1,4 @@
+import type { CylinderLightSource } from './cylinder-light.ts';
 import type { Seed } from './ids.ts';
 
 /** The ring classes that ship today. */
@@ -128,6 +129,11 @@ export interface RingSpec {
   bands?: number;
   /** Pluggable world-generation profile id (`'ring-v1'` when omitted). */
   generator?: WorldGeneratorId;
+  /**
+   * Physical light sources of a closed cylinder (`ends === 'caps'`); when omitted the cylinder is
+   * lit by its `light` scheme as before. Ignored on open rings.
+   */
+  lightSources?: readonly CylinderLightSource[];
 }
 
 /** Hand-set properties from the URL (07). Anything absent comes from the name. */
