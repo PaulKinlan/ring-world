@@ -752,7 +752,7 @@ describe('speed', () => {
     }
     const source = world(big);
     const size = Object.values(big).reduce((n, v) => n + v.length, 0);
-    let file = new Uint8Array(0);
+    let file: Uint8Array = new Uint8Array(0);
     const exported = await measureBudget(
       async () => {
         file = await bytesOf(exportWorld({ registry: source.registry }));
