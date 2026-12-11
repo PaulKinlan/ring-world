@@ -20,6 +20,7 @@ import {
   type HabitatStripStatus,
   resolveOptionBPairCount,
 } from './habitat.ts';
+import { aliasRingKey, isCuratedRingKey, MCP_UNTRUSTED_ID_NOTICE } from './id-alias.ts';
 import { buildHabitatProfile } from './profile.ts';
 import { queryWorldActivity, resolveOptionBSafePos } from './world-activity.ts';
 import { createHeadlessMcpSession, resolveRingRuntime } from './world-session.ts';
@@ -385,8 +386,10 @@ export async function buildWorldExpeditionBrief(ringKey: string, env: Env): Prom
     h: round1(Number.isFinite(spawnH) ? Math.max(0, spawnH) + 2 : 2),
   };
 
+  const displayRingKey = aliasRingKey(ringKey);
+  const toolRingKey = isCuratedRingKey(ringKey) ? ringKey : displayRingKey;
   const lines: string[] = [
-    `# Arcward Expedition Brief — \`${ringKey}\``,
+    `# Arcward Expedition Brief — \`${displayRingKey}\``,
     '',
     '## 1. Habitat Class & Astrophysics',
     `- **Habitat Class:** ${habitatClass} (\`ends: "${profile.ends}"\`, \`bands: ${profile.bands}\`, canonical key \`${session.canonicalRingKey}\`)`,
@@ -419,7 +422,8 @@ export async function buildWorldExpeditionBrief(ringKey: string, env: Env): Prom
     );
   }
 
-  lines.push('', `## 4. Recent Shared-World Activity (\`/w/${ringKey}\`)`);
+  lines.push('', `## 4. Recent Shared-World Activity (\`/w/${displayRingKey}\`)`);
+  lines.push(`- **Trust Note:** ${MCP_UNTRUSTED_ID_NOTICE}`);
   if (activity.stats.totalEntries > 0) {
     const s = activity.stats;
     lines.push(
@@ -439,12 +443,12 @@ export async function buildWorldExpeditionBrief(ringKey: string, env: Env): Prom
   }
 
   const observeParams = JSON.stringify({
-    ringKey,
+    ringKey: toolRingKey,
     pos: primaryStartPos,
     ...(profile.ends === 'caps' ? { ends: profile.ends, bands: profile.bands } : {}),
   });
   const routeParams = JSON.stringify({
-    ringKey,
+    ringKey: toolRingKey,
     pos: primaryStartPos,
     target: activity.entries[0]
       ? { kind: 'pos', pos: activity.entries[0].safePos }
