@@ -6,6 +6,7 @@ import { obs } from '@arcward/obs';
 import { type App, defaultWorkers } from '../app.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export type {
   CaveAcousticInput,
@@ -101,8 +102,9 @@ const flag: FeatureFlag = {
       ? null
       : createAudioGestureUnlock('flag.underground-caves');
 
-    void import('../underground-caves/boot.ts')
-      .then(({ attachUndergroundCaves }) => {
+    mountLazyFlag(
+      () => import('../underground-caves/boot.ts'),
+      ({ attachUndergroundCaves }) => {
         if (stopped) {
           if (renderPort) {
             closePortQuietly(renderPort);
@@ -113,15 +115,19 @@ const flag: FeatureFlag = {
         const port = renderPort;
         renderPort = null;
         teardown = attachUndergroundCaves(app, port, gesture);
-      })
-      .catch((err: unknown) => {
-        if (!stopped) obs.error(err, { where: 'flag.underground-caves' });
-        if (renderPort) {
-          closePortQuietly(renderPort);
-          renderPort = null;
-        }
-        gesture?.dispose();
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          if (!stopped) obs.error(err, { where: 'flag.underground-caves' });
+          if (renderPort) {
+            closePortQuietly(renderPort);
+            renderPort = null;
+          }
+          gesture?.dispose();
+        },
+      },
+    );
 
     return () => {
       if (stopped) return;

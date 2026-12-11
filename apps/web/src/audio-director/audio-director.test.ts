@@ -6873,4 +6873,75 @@ describe('apps/web/src/audio-director', () => {
     ctrl.stop();
     director.dispose();
   });
+
+  it('keeps director.resume() synchronous on pointerdown while staggering post-unlock waves via scheduler.yield() (#5078)', async () => {
+    const fake = createFakeApp(makeSpec());
+    const winListeners = new Map<string, Set<EventListener>>();
+    const win = {
+      addEventListener(type: string, fn: EventListener) {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window & Record<string, unknown>;
+
+    let yieldCalls = 0;
+    const pendingYields: Array<() => void> = [];
+    vi.stubGlobal('AudioWorkletNode', function FakeAudioWorkletNode() {});
+    vi.stubGlobal('scheduler', {
+      yield: () => {
+        yieldCalls += 1;
+        return new Promise<void>((resolve) => {
+          pendingYields.push(resolve);
+        });
+      },
+    });
+
+    try {
+      const director = createAudioDirector({ context: null });
+      const resumeSpy = vi.spyOn(director, 'resume');
+      const ctrl = attachAudioDirector(fake.app, {
+        director,
+        doc: null,
+        win,
+        storage: null,
+        pollMs: 0,
+        lightMod: null,
+        worldgenMod: null,
+      });
+
+      const pointerListeners = [...(winListeners.get('pointerdown') ?? [])];
+      expect(pointerListeners.length).toBeGreaterThanOrEqual(1);
+      for (const fn of pointerListeners) {
+        fn({ type: 'pointerdown' } as Event);
+      }
+
+      // director.resume() must remain synchronous inside the user gesture tick,
+      // while subsystem/engine creation defers across scheduler.yield().
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
+      expect(ctrl.getStatus().unlocked).toBe(true);
+      expect(yieldCalls).toBe(1);
+
+      // Flush the initial startSubsystems wave -> schedules the staggered engine waves.
+      pendingYields.shift()?.();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(yieldCalls).toBeGreaterThanOrEqual(2);
+
+      // Stopping mid-stagger cancels remaining queued waves without errors.
+      ctrl.stop();
+      while (pendingYields.length > 0) {
+        pendingYields.shift()?.();
+        for (let i = 0; i < 4; i++) await Promise.resolve();
+      }
+      director.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

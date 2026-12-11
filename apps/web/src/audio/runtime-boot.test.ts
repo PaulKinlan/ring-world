@@ -14,6 +14,8 @@ import { attachAudioAmbience } from './ambience-boot.ts';
 import {
   AUDIO_UNLOCK_GESTURE_EVENTS,
   createAudioGestureUnlock,
+  enqueueAudioPostUnlock,
+  runAudioPostUnlock,
   unlockAudioContextOnGesture,
 } from './gesture-unlock.ts';
 import { computeSlabThicknessM, wrapAudioAbsS } from './slab.ts';
@@ -442,5 +444,117 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
       expect(listeners.get(type)?.size ?? 0).toBe(0);
     }
     retry.dispose();
+  });
+
+  it('defers heavy AudioWorklet post-unlock work across scheduler.yield() on pointerdown while keeping resume() synchronous (#5078)', async () => {
+    const events: string[] = [];
+    let yieldCalls = 0;
+    let releaseYield: (() => void) | undefined;
+
+    vi.stubGlobal('AudioWorkletNode', function FakeAudioWorkletNode() {});
+    vi.stubGlobal('scheduler', {
+      yield: () => {
+        yieldCalls += 1;
+        return new Promise<void>((resolve) => {
+          releaseYield = resolve;
+        });
+      },
+    });
+
+    const listeners = new Map<string, Set<EventListener>>();
+    vi.stubGlobal('window', {
+      addEventListener(type: string, fn: EventListener) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+
+    class FastCtx {
+      state: 'suspended' | 'running' | 'closed' = 'suspended';
+      resume(): Promise<void> {
+        events.push('ctx.resume');
+        this.state = 'running';
+        return Promise.resolve();
+      }
+    }
+    let ctx: FastCtx | null = null;
+    let disposed = false;
+
+    const handle = unlockAudioContextOnGesture(
+      (ev) => {
+        events.push(`gesture:${ev?.type ?? 'none'}`);
+        ctx = new FastCtx();
+        const p = ctx.resume();
+        runAudioPostUnlock(
+          ev,
+          () => {
+            events.push('post-unlock:worklet-1');
+          },
+          { isDisposed: () => disposed },
+        );
+        enqueueAudioPostUnlock(
+          () => {
+            events.push('post-unlock:worklet-2');
+          },
+          { isDisposed: () => disposed },
+        );
+        enqueueAudioPostUnlock(
+          () => {
+            events.push('post-unlock:canceled');
+          },
+          { isDisposed: () => true },
+        );
+        return p;
+      },
+      { getContext: () => ctx },
+    );
+
+    const gestureEv = { type: 'pointerdown' } as Event;
+    for (const fn of [...(listeners.get('pointerdown') ?? [])]) {
+      fn(gestureEv);
+    }
+
+    // Gesture tick ONLY allocates + resumes synchronously; heavy AudioWorklet work waits for yield!
+    expect(events).toEqual(['gesture:pointerdown', 'ctx.resume']);
+    expect(yieldCalls).toBe(1);
+
+    // Flush yielded slice 1 -> runs worklet-1, then yields before worklet-2.
+    releaseYield?.();
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(events).toEqual(['gesture:pointerdown', 'ctx.resume', 'post-unlock:worklet-1']);
+    expect(yieldCalls).toBe(2);
+
+    // Flush yielded slice 2 -> runs worklet-2 and skips canceled task cleanly.
+    releaseYield?.();
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(events).toEqual([
+      'gesture:pointerdown',
+      'ctx.resume',
+      'post-unlock:worklet-1',
+      'post-unlock:worklet-2',
+    ]);
+
+    // Programmatic/forceSync paths stay synchronous immediately.
+    runAudioPostUnlock(undefined, () => {
+      events.push('programmatic-sync');
+    });
+    runAudioPostUnlock(
+      gestureEv,
+      () => {
+        events.push('forced-sync');
+      },
+      { forceSync: true },
+    );
+    expect(events.slice(-2)).toEqual(['programmatic-sync', 'forced-sync']);
+
+    disposed = true;
+    handle.dispose();
   });
 });

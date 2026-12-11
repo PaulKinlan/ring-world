@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readCpuPerformance, reportCpuPerformance } from './cpu-performance.ts';
-import { yieldAnimationFrame, yieldToMain } from './frame-yield.ts';
+import {
+  createBudgetedYieldQueue,
+  mountLazyFlag,
+  yieldAnimationFrame,
+  yieldToMain,
+} from './frame-yield.ts';
 import {
   buildSpeculationRules,
   buildSpeculationRulesJson,
@@ -215,6 +220,142 @@ describe('Chrome performance capabilities Slice 1 (#4797)', () => {
       expect(parsed).toEqual(buildSpeculationRules());
       expect(parsed.prefetch[0].eagerness).toBe('moderate');
       expect('prerender' in parsed).toBe(false);
+    });
+  });
+
+  describe('budgeted yield queue and lazy flag mounter (#5078)', () => {
+    it('runs fast jobs under the 8 ms slice budget synchronously, then yields subsequent jobs FIFO', async () => {
+      let nowMs = 100;
+      let yieldCalls = 0;
+      let resumeDrain: (() => void) | undefined;
+      const q = createBudgetedYieldQueue({
+        budgetMs: 8,
+        now: () => nowMs,
+        yieldFn: () => {
+          yieldCalls += 1;
+          return new Promise<void>((resolve) => {
+            resumeDrain = resolve;
+          });
+        },
+      });
+
+      const order: string[] = [];
+      // First job takes 2 ms (< 8 ms budget): runs synchronously without queueing.
+      q.enqueue(() => {
+        nowMs += 2;
+        order.push('fast-1');
+      });
+      expect(order).toEqual(['fast-1']);
+      expect(yieldCalls).toBe(0);
+
+      // Flush turn-reset microtask so a fresh slice starts, then simulate a 9 ms job exceeding 8 ms.
+      await Promise.resolve();
+      q.enqueue(() => {
+        nowMs += 9;
+        order.push('heavy-2');
+      });
+      expect(order).toEqual(['fast-1', 'heavy-2']);
+
+      // Enqueue two more jobs in the same overloaded turn: must queue and yield before draining.
+      q.enqueue(() => {
+        nowMs += 1;
+        order.push('queued-3');
+      });
+      q.enqueue(() => {
+        nowMs += 1;
+        order.push('queued-4');
+      });
+      expect(order).toEqual(['fast-1', 'heavy-2']);
+      expect(q.pendingCount()).toBe(2);
+      expect(yieldCalls).toBe(1);
+
+      resumeDrain?.();
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      expect(order).toEqual(['fast-1', 'heavy-2', 'queued-3', 'queued-4']);
+      expect(q.pendingCount()).toBe(0);
+    });
+
+    it('alwaysYieldBeforeJob yields before every task, respects cancellation, and isolates errors', async () => {
+      let yieldCalls = 0;
+      const q = createBudgetedYieldQueue({
+        alwaysYieldBeforeJob: true,
+        budgetMs: 8,
+        yieldFn: () => {
+          yieldCalls += 1;
+          return Promise.resolve();
+        },
+      });
+
+      const order: string[] = [];
+      const errors: unknown[] = [];
+      let cancelSecond = false;
+      q.enqueue(
+        () => {
+          order.push('first');
+          throw new Error('job boom');
+        },
+        { onError: (err) => errors.push(err) },
+      );
+      q.enqueue(
+        () => {
+          order.push('second-should-skip');
+        },
+        { isCanceled: () => cancelSecond },
+      );
+      q.enqueue(() => {
+        order.push('third');
+      });
+
+      expect(order).toEqual([]);
+      cancelSecond = true;
+
+      for (let i = 0; i < 6; i++) {
+        await Promise.resolve();
+      }
+      expect(order).toEqual(['first', 'third']);
+      expect(errors).toHaveLength(1);
+      expect(yieldCalls).toBeGreaterThanOrEqual(1);
+    });
+
+    it('mountLazyFlag mounts resolved modules, honors isStopped, and isolates errors', async () => {
+      const mounted: string[] = [];
+      mountLazyFlag(
+        () => Promise.resolve({ attach: () => 'ok' }),
+        (mod) => {
+          mounted.push(mod.attach());
+        },
+      );
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      expect(mounted).toEqual(['ok']);
+
+      let stopped = false;
+      let releaseLoader!: (v: { attach: () => string }) => void;
+      mountLazyFlag(
+        () =>
+          new Promise<{ attach: () => string }>((resolve) => {
+            releaseLoader = resolve;
+          }),
+        (mod) => {
+          mounted.push(mod.attach());
+        },
+        { isStopped: () => stopped },
+      );
+      stopped = true;
+      releaseLoader({ attach: () => 'skipped' });
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      expect(mounted).toEqual(['ok']);
+
+      const caught: unknown[] = [];
+      mountLazyFlag(
+        () => Promise.reject(new Error('load failed')),
+        () => {
+          mounted.push('unreachable');
+        },
+        { onError: (err) => caught.push(err) },
+      );
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      expect(mounted).toEqual(['ok']);
+      expect(caught).toHaveLength(1);
     });
   });
 });

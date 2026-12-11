@@ -6,6 +6,7 @@ import { obs } from '@arcward/obs';
 import { AUDIO_UNLOCK_GESTURE_EVENTS } from '../audio/gesture-unlock.ts';
 import type { AudioDirectorController } from '../audio-director/types.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical query flag matching `AUDIO_DIRECTOR_FLAG` in `@arcward/audio`. */
 export const AUDIO_DIRECTOR_FLAG = 'audio-director';
@@ -52,18 +53,23 @@ const flag: FeatureFlag = {
       }
     }
 
-    void import('../audio-director/boot.ts')
-      .then(({ attachAudioDirector }) => {
+    mountLazyFlag(
+      () => import('../audio-director/boot.ts'),
+      ({ attachAudioDirector }) => {
         removeEarlyListeners();
         if (stopped) return;
         ctrl = attachAudioDirector(app, {
           initialGestureUnlocked: earlyGesture,
         });
-      })
-      .catch((err: unknown) => {
-        removeEarlyListeners();
-        if (!stopped) safeObsError(err, 'audio-director-flag');
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          removeEarlyListeners();
+          if (!stopped) safeObsError(err, 'audio-director-flag');
+        },
+      },
+    );
 
     return () => {
       if (stopped) return;

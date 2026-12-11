@@ -6,6 +6,7 @@
 import { obs } from '@arcward/obs';
 import type { RingAtlasController } from '../ring-atlas/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical query flag enabling the Arcward World Atlas & Bookmark Warp Launcher. */
 export const RING_ATLAS_FLAG = 'ring-atlas';
@@ -20,14 +21,19 @@ const flag: FeatureFlag = {
     let stopped = false;
     let ctrl: RingAtlasController | null = null;
 
-    void import('../ring-atlas/boot.ts')
-      .then(({ attachRingAtlas }) => {
+    mountLazyFlag(
+      () => import('../ring-atlas/boot.ts'),
+      ({ attachRingAtlas }) => {
         if (stopped) return;
         ctrl = attachRingAtlas(app);
-      })
-      .catch((err: unknown) => {
-        if (!stopped) obs.error(err, { source: 'ring-atlas-flag' });
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          if (!stopped) obs.error(err, { source: 'ring-atlas-flag' });
+        },
+      },
+    );
 
     return () => {
       stopped = true;

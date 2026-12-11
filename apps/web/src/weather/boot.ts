@@ -30,7 +30,11 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
-import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
+import {
+  isAudioContextSettled,
+  runAudioPostUnlock,
+  unlockAudioContextOnGesture,
+} from '../audio/gesture-unlock.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
@@ -428,7 +432,7 @@ export function attachWeatherHud(
     }
   }
 
-  function ensureAudio(): void {
+  function ensureAudio(ev?: Event): void {
     if (stopped || !enableAudio || audioStarted || !activeSpec) return;
     audioStarted = true;
     const a11y = a11ySub.get();
@@ -458,14 +462,25 @@ export function attachWeatherHud(
     try {
       const ac = new AudioCtxCtor();
       ownedAudioCtx = ac;
-      const handle = startWeatherAudio(ac, startOpts);
-      audioHandle = handle;
-      void handle.ready.catch(() => {
-        if (audioHandle === handle) stopAudio();
-      });
       if (ac.state === 'suspended') {
         void ac.resume().catch(() => {});
       }
+      runAudioPostUnlock(
+        ev,
+        () => {
+          if (stopped || ownedAudioCtx !== ac || audioHandle) return;
+          try {
+            const handle = startWeatherAudio(ac, startOpts);
+            audioHandle = handle;
+            void handle.ready.catch(() => {
+              if (audioHandle === handle) stopAudio();
+            });
+          } catch {
+            if (ownedAudioCtx === ac) stopAudio();
+          }
+        },
+        { isDisposed: () => stopped || ownedAudioCtx !== ac },
+      );
     } catch {
       stopAudio();
     }
@@ -838,15 +853,16 @@ export function attachWeatherHud(
     ensureAudio();
   }
 
-  const onUserGesture = (): void => {
-    ensureAudio();
+  const onUserGesture = (ev?: Event): void => {
+    ensureAudio(ev);
     if (ownedAudioCtx && !isAudioContextSettled(ownedAudioCtx)) {
       void ownedAudioCtx.resume().catch(() => {});
     }
   };
   const gestureUnlock = unlockAudioContextOnGesture(onUserGesture, {
     target: win,
-    isSettled: () => false,
+    getContext: () => ownedAudioCtx,
+    isSettled: () => audioStarted && isAudioContextSettled(ownedAudioCtx),
   });
 
   const onKeyDown = (e: KeyboardEvent): void => {

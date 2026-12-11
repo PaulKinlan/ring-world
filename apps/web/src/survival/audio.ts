@@ -22,7 +22,11 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
-import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
+import {
+  isAudioContextSettled,
+  runAudioPostUnlock,
+  unlockAudioContextOnGesture,
+} from '../audio/gesture-unlock.ts';
 
 /** Custom document event dispatched when survival audio fires a suit/shelter/hazard cue. */
 export const SURVIVAL_AUDIO_CUE_EVENT = 'arcward:survival-audio-cue';
@@ -208,7 +212,7 @@ export function createSurvivalAudioBridge(
   const desiredActiveNow = (): boolean =>
     !stopped && volumeNow() > 0 && shouldHandleBeActive(currentParams, flagActive);
 
-  const ensureStarted = (forceCueWake = false): SurvivalAudioHandle | null => {
+  const ensureStarted = (forceCueWake = false, gestureEv?: Event): SurvivalAudioHandle | null => {
     if (stopped || !enableAudio || !gestureUnlocked) return null;
     const vol = volumeNow();
     if (vol <= 0) return null;
@@ -249,15 +253,26 @@ export function createSurvivalAudioBridge(
     try {
       const ac = new AudioCtxCtor();
       ownedCtx = ac;
-      const created = startSurvivalAudio(ac, startOpts);
-      handle = created;
-      void Promise.resolve(created.ready).catch(() => {
-        if (handle === created) teardownAudio();
-      });
       if (ac.state === 'suspended') {
         safePromiseVoid(() => ac.resume());
       }
-      return created;
+      runAudioPostUnlock(
+        gestureEv,
+        () => {
+          if (stopped || ownedCtx !== ac || handle) return;
+          try {
+            const created = startSurvivalAudio(ac, startOpts);
+            handle = created;
+            void Promise.resolve(created.ready).catch(() => {
+              if (handle === created) teardownAudio();
+            });
+          } catch {
+            if (ownedCtx === ac) teardownAudio();
+          }
+        },
+        { isDisposed: () => stopped || ownedCtx !== ac },
+      );
+      return handle;
     } catch {
       teardownAudio();
       return null;
@@ -317,14 +332,13 @@ export function createSurvivalAudioBridge(
     { doc, storage: safeOpts.storage },
   );
 
-  const onUserGesture = (): void => {
+  const onUserGesture = (ev?: Event): void => {
     if (stopped) return;
     gestureUnlocked = true;
-    ensureStarted();
+    ensureStarted(false, ev);
   };
 
   const gestureTarget = win ?? doc;
-  // Keep retry listeners active across dormant/active transitions and suspended contexts until stop().
   const muteSub = subscribeAudioMutePreference(
     () => {
       if (stopped) return;
@@ -337,7 +351,8 @@ export function createSurvivalAudioBridge(
   const gestureUnlock = unlockAudioContextOnGesture(onUserGesture, {
     target: gestureTarget,
     capture: true,
-    isSettled: () => false,
+    getContext: () => ownedCtx,
+    isSettled: () => gestureUnlocked && (!audioStarted || isAudioContextSettled(ownedCtx)),
   });
 
   return {

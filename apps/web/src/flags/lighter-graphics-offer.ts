@@ -5,6 +5,7 @@
 import { obs } from '@arcward/obs';
 import { browserOfferEnv, configureOffer, type OfferState } from '../perf-offer/configure.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 let state: OfferState | undefined;
 
@@ -29,14 +30,19 @@ const flag: FeatureFlag = {
     let stopped = false;
     let teardown: (() => void) | undefined;
 
-    void import('../perf-offer/offer.ts')
-      .then(({ applyOffer }) => {
+    mountLazyFlag(
+      () => import('../perf-offer/offer.ts'),
+      ({ applyOffer }) => {
         if (stopped) return;
         teardown = applyOffer(app, active);
-      })
-      .catch((err: unknown) => {
-        if (!stopped) obs.error(err, { source: 'lighter-graphics-offer-flag' });
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          obs.error(err, { source: 'lighter-graphics-offer-flag' });
+        },
+      },
+    );
 
     return () => {
       if (stopped) return;

@@ -6,6 +6,7 @@ import { defaultWorkers } from '../app.ts';
 import type { EcologyHudController } from '../ecology/boot.ts';
 import { isExplicitFlag } from '../skeleton/explicit-flag.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical flag name matching `ECOLOGY_FLAG` in `@arcward/worldgen`. */
 export const ECOLOGY_FLAG = 'ecology';
@@ -82,7 +83,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: EcologyHudController | undefined;
 
-    void import('../ecology/boot.ts').then(
+    mountLazyFlag(
+      () => import('../ecology/boot.ts'),
       ({ attachEcologyHud }) => {
         if (stopped) {
           if (renderPort) closePortQuietly(renderPort);
@@ -95,8 +97,11 @@ const flag: FeatureFlag = {
           initialVisible: isExplicitFlag(app, flag.name),
         });
       },
-      () => {
-        if (renderPort) closePortQuietly(renderPort);
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          if (renderPort) closePortQuietly(renderPort);
+        },
       },
     );
 

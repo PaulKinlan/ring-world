@@ -53,6 +53,7 @@ import {
 import {
   getAudioContextCtor,
   isAudioContextSettled,
+  runAudioPostUnlock,
   unlockAudioContextOnGesture,
 } from '../audio/gesture-unlock.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
@@ -532,7 +533,7 @@ export function attachPhysicalArtifacts(
     publish();
   };
 
-  const startOrResumeAudio = (): Promise<void> | boolean => {
+  const startOrResumeAudio = (ev?: Event): Promise<void> | boolean => {
     if (stopped) return true;
     if (audioStarted) {
       if (ownedAudioCtx && !isAudioContextSettled(ownedAudioCtx)) {
@@ -557,9 +558,30 @@ export function attachPhysicalArtifacts(
           if (!stopped && ownedAudioCtx === ctx) publish();
         })
         .catch(() => {});
-      chimeAudio = opts.startChimeAudioFn ? opts.startChimeAudioFn(ctx) : startChimeAudio(ctx);
-      applyAudioA11y(a11y.get());
-      publish();
+      const targetCtx = ctx;
+      runAudioPostUnlock(
+        ev,
+        () => {
+          if (stopped || ownedAudioCtx !== targetCtx || chimeAudio) return;
+          try {
+            chimeAudio = opts.startChimeAudioFn
+              ? opts.startChimeAudioFn(targetCtx)
+              : startChimeAudio(targetCtx);
+            applyAudioA11y(a11y.get());
+            publish();
+          } catch (err) {
+            if (ownedAudioCtx === targetCtx) {
+              void targetCtx.close().catch(() => {});
+              ownedAudioCtx = null;
+            }
+            obs.error(err, { where: 'artifacts.audio.start' });
+          }
+        },
+        {
+          forceSync: Boolean(opts.startChimeAudioFn),
+          isDisposed: () => stopped || ownedAudioCtx !== targetCtx,
+        },
+      );
       return resumePromise;
     } catch (err) {
       if (ctx) {
@@ -571,7 +593,7 @@ export function attachPhysicalArtifacts(
     }
   };
 
-  const gestureUnlock = unlockAudioContextOnGesture(startOrResumeAudio, {
+  const gestureUnlock = unlockAudioContextOnGesture((ev) => startOrResumeAudio(ev), {
     target: win,
     getContext: () => ownedAudioCtx,
   });

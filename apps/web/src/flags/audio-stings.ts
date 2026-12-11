@@ -8,6 +8,7 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
 import type { StingsBootHandle } from '../audio/stings-boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** DOM event dispatched on `document` whenever an earned sting or waypoint lock fires. */
 export const AUDIO_STING_CAPTION_EVENT = 'arcward:audio-sting-caption';
@@ -75,8 +76,9 @@ const flag: FeatureFlag = {
       }
     });
 
-    void import('../audio/stings-boot.ts')
-      .then(({ attachAudioStings }) => {
+    mountLazyFlag(
+      () => import('../audio/stings-boot.ts'),
+      ({ attachAudioStings }) => {
         if (stopped) return;
         const handle = attachAudioStings(app, gesture, {
           initialTimeS: bufferedTimeS,
@@ -92,11 +94,15 @@ const flag: FeatureFlag = {
           pendingDiscovery = false;
           handle.onDiscovery();
         }
-      })
-      .catch((err: unknown) => {
-        if (!stopped) safeObsError(err, 'flag.audio-stings');
-        safeCall(() => gesture.dispose());
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          if (!stopped) safeObsError(err, 'flag.audio-stings');
+          safeCall(() => gesture.dispose());
+        },
+      },
+    );
 
     return () => {
       if (stopped) return;

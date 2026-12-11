@@ -114,7 +114,12 @@ import {
   subscribeAudioA11yPreferences,
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
-import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
+import {
+  enqueueAudioPostUnlock,
+  isAudioContextSettled,
+  runAudioPostUnlock,
+  unlockAudioContextOnGesture,
+} from '../audio/gesture-unlock.ts';
 import {
   claimDiscoveryMoment,
   createEarnedMomentTracker,
@@ -3144,37 +3149,86 @@ export function attachAudioDirector(
     return fired;
   };
 
-  const runUnlockAttempt = (): Promise<boolean> | boolean => {
+  const runUnlockAttempt = (ev?: Event): Promise<boolean> | boolean => {
     if (disposed) return true;
     const firstUnlock = !unlocked;
     unlocked = true;
     const resumePromise = director.resume();
-    music.unlock();
-    if (firstUnlock) {
-      ensureHabitatStarted();
-      ensureTraversalStarted();
-      ensureStormStarted();
-      ensureBiomeStarted();
-      ensureBeaconsStarted();
-      ensureWaterStarted();
-      ensureCylinderStarted();
-      ensureVolcanicStarted();
-      ensureGlacierStarted();
-      ensureDesertStarted();
-      ensureShelterStarted();
-      ensureBuildersGateStarted();
-      ensureMaglevStarted();
-      ensureSoaringWindStarted();
-      ensureExcavationStarted();
-      ensureCaveDripStarted();
-      ensureAuroraChoirStarted();
-      ensureTidalEstuaryStarted();
-      ensureRedwoodCanopyStarted();
-      ensureObsidianSteppeStarted();
-      ensureCoralLagoonStarted();
-      syncMusicMix();
-      emitStatus();
-    }
+    const syncImmediately =
+      !ev || Boolean(opts.createMusic) || typeof AudioWorkletNode !== 'function';
+    const startSubsystems = () => {
+      if (disposed) return;
+      music.unlock();
+      if (!firstUnlock) return;
+      if (syncImmediately) {
+        ensureHabitatStarted();
+        ensureTraversalStarted();
+        ensureStormStarted();
+        ensureBiomeStarted();
+        ensureBeaconsStarted();
+        ensureWaterStarted();
+        ensureCylinderStarted();
+        ensureVolcanicStarted();
+        ensureGlacierStarted();
+        ensureDesertStarted();
+        ensureShelterStarted();
+        ensureBuildersGateStarted();
+        ensureMaglevStarted();
+        ensureSoaringWindStarted();
+        ensureExcavationStarted();
+        ensureCaveDripStarted();
+        ensureAuroraChoirStarted();
+        ensureTidalEstuaryStarted();
+        ensureRedwoodCanopyStarted();
+        ensureObsidianSteppeStarted();
+        ensureCoralLagoonStarted();
+        syncMusicMix();
+        emitStatus();
+        return;
+      }
+      const waves: ReadonlyArray<() => void> = [
+        () => {
+          ensureHabitatStarted();
+          ensureTraversalStarted();
+          ensureBiomeStarted();
+          ensureBeaconsStarted();
+        },
+        () => {
+          ensureWaterStarted();
+          ensureStormStarted();
+          ensureShelterStarted();
+          ensureSoaringWindStarted();
+        },
+        () => {
+          ensureCylinderStarted();
+          ensureVolcanicStarted();
+          ensureGlacierStarted();
+          ensureDesertStarted();
+        },
+        () => {
+          ensureBuildersGateStarted();
+          ensureMaglevStarted();
+          ensureExcavationStarted();
+          ensureCaveDripStarted();
+        },
+        () => {
+          ensureAuroraChoirStarted();
+          ensureTidalEstuaryStarted();
+          ensureRedwoodCanopyStarted();
+          ensureObsidianSteppeStarted();
+          ensureCoralLagoonStarted();
+          syncMusicMix();
+          emitStatus();
+        },
+      ];
+      for (const runWave of waves) {
+        enqueueAudioPostUnlock(runWave, { isDisposed: () => disposed });
+      }
+    };
+    runAudioPostUnlock(ev, startSubsystems, {
+      forceSync: Boolean(opts.createMusic),
+      isDisposed: () => disposed,
+    });
     if (director.context === null) return true;
     return resumePromise;
   };
@@ -3241,7 +3295,7 @@ export function attachAudioDirector(
     return next;
   };
 
-  const gestureUnlock = unlockAudioContextOnGesture(() => runUnlockAttempt(), {
+  const gestureUnlock = unlockAudioContextOnGesture((ev) => runUnlockAttempt(ev), {
     target: win,
     getContext: () => director.context,
     isSettled: () => director.context === null || isAudioContextSettled(director.context),

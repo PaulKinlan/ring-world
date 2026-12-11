@@ -8,6 +8,7 @@ import { defaultWorkers } from '../app.ts';
 import type { EchoStonesController } from '../echo-stones/boot.ts';
 import type { EchoStonesRenderRelay } from '../echo-stones/render-relay.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const ECHO_STONES_FLAG = 'echo-stones';
 
@@ -83,10 +84,9 @@ const flag: FeatureFlag = {
     let relay: EchoStonesRenderRelay | undefined;
     let controller: EchoStonesController | undefined;
 
-    void Promise.all([
-      import('../echo-stones/boot.ts'),
-      import('../echo-stones/render-relay.ts'),
-    ]).then(
+    mountLazyFlag(
+      () =>
+        Promise.all([import('../echo-stones/boot.ts'), import('../echo-stones/render-relay.ts')]),
       ([{ attachEchoStones }, { attachEchoStonesRenderRelay }]) => {
         if (stopped) {
           if (renderPort) closePortQuietly(renderPort);
@@ -95,9 +95,12 @@ const flag: FeatureFlag = {
         relay = attachEchoStonesRenderRelay(app, { renderPort });
         controller = attachEchoStones(app);
       },
-      () => {
-        if (renderPort) closePortQuietly(renderPort);
-        // Optional feature flag: dynamic load failure never blocks the game.
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          if (renderPort) closePortQuietly(renderPort);
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
       },
     );
 

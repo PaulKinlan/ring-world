@@ -7,6 +7,7 @@
 import { defaultWorkers } from '../app.ts';
 import type { SignalCairnsController } from '../cairns/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const SIGNAL_CAIRNS_FLAG = 'signal-cairns';
 
@@ -98,7 +99,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: SignalCairnsController | undefined;
 
-    void import('../cairns/boot.ts').then(
+    mountLazyFlag(
+      () => import('../cairns/boot.ts'),
       ({ attachSignalCairns }) => {
         if (stopped) {
           closePortQuietly(renderPort);
@@ -109,9 +111,12 @@ const flag: FeatureFlag = {
           ...(renderPort ? { renderPort } : {}),
         });
       },
-      () => {
-        closePortQuietly(renderPort);
-        // Optional feature flag: dynamic load failure never blocks the game.
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          closePortQuietly(renderPort);
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
       },
     );
 

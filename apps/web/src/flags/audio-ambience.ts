@@ -6,6 +6,7 @@ import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { createAudioGestureUnlock, getAudioContextCtor } from '../audio/gesture-unlock.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export { computeSlabThicknessM } from '../audio/slab.ts';
 
@@ -41,15 +42,20 @@ const flag: FeatureFlag = {
     let teardown: (() => void) | undefined;
     const gesture = createAudioGestureUnlock('flag.audio-ambience');
 
-    void import('../audio/ambience-boot.ts')
-      .then(({ attachAudioAmbience }) => {
+    mountLazyFlag(
+      () => import('../audio/ambience-boot.ts'),
+      ({ attachAudioAmbience }) => {
         if (stopped) return;
         teardown = attachAudioAmbience(app, gesture);
-      })
-      .catch((err: unknown) => {
-        if (!stopped) safeObsError(err, 'flag.audio-ambience');
-        safeCall(() => gesture.dispose());
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          if (!stopped) safeObsError(err, 'flag.audio-ambience');
+          safeCall(() => gesture.dispose());
+        },
+      },
+    );
 
     return () => {
       if (stopped) return;

@@ -5,7 +5,7 @@ import type { RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { CaveSample, RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
-import type { AudioGestureUnlock } from '../audio/gesture-unlock.ts';
+import { type AudioGestureUnlock, enqueueAudioPostUnlock } from '../audio/gesture-unlock.ts';
 import { computeSlabThicknessM } from '../audio/slab.ts';
 import {
   type CaveEnclosureProbeResult,
@@ -299,35 +299,52 @@ export function attachUndergroundCaves(
         }
         const spec = app.spec;
         const airThicknessM = computeSlabThicknessM(spec, audioMod.DEFAULT_AIR_THICKNESS_M);
-        const active = audioMod.startSoundscapeAudio(audioCtx, null, {
-          seed: spec.seed ?? 0x9e37_79b9,
-          initialParams: {
-            airDensity:
-              typeof spec.atmosphere?.density === 'number' &&
-              Number.isFinite(spec.atmosphere.density)
-                ? Math.max(0, spec.atmosphere.density)
-                : 0,
-            airThicknessM,
-            windGain: 0,
-            waterGain: 0,
-            rimGain: 0,
-            caveGain: 0,
-            caveDepth: 0,
-            enclosure: 0,
-          },
-        });
-        handle = active;
-        try {
-          await active.ready;
-        } catch {
-          releaseAudio();
-          return;
+        const startWorklet = async () => {
+          const mod = audioMod;
+          if (disposed || !mod) {
+            releaseAudio();
+            return;
+          }
+          const active = mod.startSoundscapeAudio(audioCtx, null, {
+            seed: spec.seed ?? 0x9e37_79b9,
+            initialParams: {
+              airDensity:
+                typeof spec.atmosphere?.density === 'number' &&
+                Number.isFinite(spec.atmosphere.density)
+                  ? Math.max(0, spec.atmosphere.density)
+                  : 0,
+              airThicknessM,
+              windGain: 0,
+              waterGain: 0,
+              rimGain: 0,
+              caveGain: 0,
+              caveDepth: 0,
+              enclosure: 0,
+            },
+          });
+          handle = active;
+          try {
+            await active.ready;
+          } catch {
+            releaseAudio();
+            return;
+          }
+          if (disposed) {
+            releaseAudio();
+            return;
+          }
+          syncFromPose();
+        };
+        if (typeof AudioWorkletNode === 'function') {
+          enqueueAudioPostUnlock(
+            () => {
+              void startWorklet();
+            },
+            { isDisposed: () => disposed },
+          );
+        } else {
+          await startWorklet();
         }
-        if (disposed) {
-          releaseAudio();
-          return;
-        }
-        syncFromPose();
       })
       .catch((err: unknown) => {
         if (!disposed) obs.error(err, { where: 'flag.underground-caves.start' });

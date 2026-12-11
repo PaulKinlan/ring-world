@@ -13,6 +13,7 @@ import {
   type TierState,
 } from '../mobile/quality/configure.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 let state: TierState | undefined;
 let desktopBoot: { opts: AppOptions; env: TierEnv } | undefined;
@@ -47,18 +48,23 @@ const flag: FeatureFlag = {
     let stopped = false;
     let teardown: (() => void) | undefined;
 
-    void import('../mobile/quality/apply-tier.ts')
-      .then(({ applyLowTierDesktopGovernor, applyTier }) => {
+    mountLazyFlag(
+      () => import('../mobile/quality/apply-tier.ts'),
+      ({ applyLowTierDesktopGovernor, applyTier }) => {
         if (stopped) return;
         teardown = activeState
           ? applyTier(app, activeState)
           : activeDesktop
             ? applyLowTierDesktopGovernor(app, activeDesktop.opts, activeDesktop.env)
             : undefined;
-      })
-      .catch((err: unknown) => {
-        if (!stopped) obs.error(err, { source: 'mobile-quality-tier-flag' });
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          obs.error(err, { source: 'mobile-quality-tier-flag' });
+        },
+      },
+    );
 
     return () => {
       if (stopped) return;
