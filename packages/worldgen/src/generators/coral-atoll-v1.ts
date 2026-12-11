@@ -30,6 +30,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalCoralAtollTileWasm } from './coral-atoll-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const INV_TILE_BASE = 1 / TILE_BASE_M;
@@ -288,10 +289,23 @@ function atollGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
-  const c = ctx.spec.circumferenceM;
-  const invC = 1 / c;
   const trenchDepth = atollTrenchDepthM(ctx);
   const cellsS = atollCellCountS(ctx);
+
+  const wasmTile = evalCoralAtollTileWasm(ctx, step, wrappedTs, tu, safeOct, trenchDepth, cellsS);
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
+  const c = ctx.spec.circumferenceM;
+  const invC = 1 / c;
   const isCyl = ctx.spec.ends === 'caps';
   const detailAmp = isCyl ? 4.5 : 8.0;
   const motuScale = isCyl ? 12 : 22;
