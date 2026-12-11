@@ -597,8 +597,8 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
 
 const panel: Panel = {
   id: 'building',
-  area: 'bottom-left',
-  order: 69,
+  area: 'top-right',
+  order: 8,
   mount({ el }) {
     return mountBuildingPanel(el);
   },

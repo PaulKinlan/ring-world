@@ -227,6 +227,10 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
     expect(loadWorldMarkings).toHaveBeenCalledOnce();
     expect(markingsCtrl.toggleKit).toHaveBeenCalledOnce();
     expect(ctrl.getActiveHint()).toBe(BARE_TOOL_HINTS['world-markings']);
+    // One tool at a time (decided 2026-12-11): opening Draw puts the Dig brush away.
+    expect(diggingCtrl.panelOpen).toBe(false);
+    await ctrl.launch('digging');
+    expect(diggingCtrl.panelOpen).toBe(true);
 
     await ctrl.launch('building');
     expect(loadBuilding).toHaveBeenCalledOnce();

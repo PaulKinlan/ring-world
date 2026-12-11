@@ -585,7 +585,7 @@ export function attachBareRootLaunchers(
    * two aim reticles are never on screen together. Draw's kit cannot be asked whether it is
    * open, so it is left as it is; only its pressed state moves.
    */
-  const closeOtherDockTools = (keep: 'digging' | 'building'): void => {
+  const closeOtherDockTools = (keep: 'digging' | 'building' | 'world-markings'): void => {
     try {
       if (keep !== 'digging' && diggingCtrl?.panelOpen) diggingCtrl.setPanelOpen(false);
       if (keep !== 'building' && buildingCtrl?.panelOpen) buildingCtrl.setPanelOpen(false);
@@ -815,6 +815,7 @@ export function attachBareRootLaunchers(
 
     if (id === 'world-markings') {
       if (activeFlagNames.has('world-markings') && !markingsCtrl) {
+        closeOtherDockTools('world-markings');
         activeDockTool = 'world-markings';
         activeDockHint = BARE_TOOL_HINTS['world-markings'];
         if (!triggerExistingSelector('[data-panel="world-markings"] button')) {
@@ -847,6 +848,7 @@ export function attachBareRootLaunchers(
           setLoading(id, false);
         }
       }
+      closeOtherDockTools('world-markings');
       try {
         markingsCtrl.toggleKit();
       } catch (err) {

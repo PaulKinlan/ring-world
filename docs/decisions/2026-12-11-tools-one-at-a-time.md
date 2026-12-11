@@ -1,8 +1,8 @@
 # Tools (Dig, Draw, Build) are one at a time
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
-- Decided by: proposed by Claude Code (Fable 5.2); put to Paul as a card in the thread "Fix the playtest feedback issues"
+- Decided by: Paul, 2026-12-11 14:28 UTC, on a card in the thread "Fix the playtest feedback issues" (option "One tool at a time"); proposed by Claude Code (Fable 5.2)
 
 ## Context
 
@@ -25,3 +25,9 @@ Draw's Stamp Kit cannot be asked whether it is open (`WorldMarkingsController` o
 - If Paul prefers independent tools, remove the two `closeOtherDockTools` calls in
   `apps/web/src/skeleton/bare-launchers.ts` and mark the dock buttons `data-aw-kind="toggle"`.
 - Closing Draw's kit with the others needs an `isOpen` / `setKitOpen` on its controller.
+
+## Update 2026-12-11 (#4827)
+
+Accepted by Paul. Opening Draw now also puts the Dig brush and Builder Kit away. The Stamp Kit
+pill stays in the right column once Draw has been used, because the kit cannot yet be asked
+whether it is open; it is one small row.

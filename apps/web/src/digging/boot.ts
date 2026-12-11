@@ -1469,6 +1469,17 @@ export function attachDiggingBridge(
     pill.append(strataEl, countsEl, statusEl);
 
     const attachToArea = (): boolean => {
+      // Play controls together on the right (#4827): the brush opens in the right column,
+      // directly under Walk / Fly / Craft (or under the Tools dock when those are elsewhere).
+      const right = doc.querySelector?.('.aw-area.aw-top-right');
+      if (right) {
+        const above =
+          right.querySelector?.(':scope > .aw-p-mode') ??
+          right.querySelector?.(':scope > .aw-p-tool-dock');
+        if (above) above.after(pill);
+        else right.append(pill);
+        return true;
+      }
       const area =
         doc.querySelector?.('.aw-area.aw-bottom-left') ??
         doc.querySelector?.('.aw-area.aw-bottom-right');

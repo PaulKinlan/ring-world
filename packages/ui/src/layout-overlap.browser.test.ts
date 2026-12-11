@@ -65,6 +65,8 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     expect(perfEl.hidden).toBe(false);
     expect(craftEl.hidden).toBe(false);
     expect(bottomRight).toBeTruthy();
+    // The right column is capped above the bottom right corner one frame after it changes (#4827).
+    await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
 
     const perfRect = perfEl.getBoundingClientRect();
     const brRect = bottomRight?.getBoundingClientRect();
@@ -276,7 +278,7 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     expect(perfRect.bottom).toBeLessThanOrEqual(atlasRect.top + 1);
   });
 
-  it('compacts and scrolls bottom-left rail cleanly when Fly, Time, Caves HUD, Survival, Pack and Building stack at 1440x900 (#3346)', async () => {
+  it('compacts and scrolls bottom-left rail cleanly when Time, Weather, Caves HUD, Survival, Pack and Gear stack at 1440x900 (#3346)', async () => {
     await page.viewport(1440, 900);
     const { root, panel, ui } = mountFake();
     root.style.width = '1440px';
@@ -288,11 +290,11 @@ describe('HUD layout non-overlap invariants (#936)', () => {
 
     const stackSpecs: ReadonlyArray<readonly [string, number]> = [
       ['time', 110],
-      ['mode', 150],
+      ['weather-hud', 150],
       ['caves-hud', 96],
       ['survival', 142],
       ['inventory', 30],
-      ['building', 120],
+      ['gear', 120],
     ];
     for (const [id, minHeightPx] of stackSpecs) {
       const el = panel(id);
@@ -324,10 +326,10 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     expect(blRect.bottom).toBeLessThanOrEqual(900);
     expect(bottomLeft.scrollHeight).toBeGreaterThan(bottomLeft.clientHeight);
 
-    // Scroll to the bottom of the rail so the final card (`building`) is reachable inside the viewport.
+    // Scroll to the bottom of the rail so the final card (`gear`) is reachable inside the viewport.
     bottomLeft.scrollTop = bottomLeft.scrollHeight;
-    const buildingRect = panel('building').getBoundingClientRect();
-    expect(buildingRect.bottom).toBeLessThanOrEqual(blRect.bottom + 1);
+    const lastRect = panel('gear').getBoundingClientRect();
+    expect(lastRect.bottom).toBeLessThanOrEqual(blRect.bottom + 1);
 
     // Pointer-lock mode releases pointer events on the rail cleanly.
     uiEl.classList.add('aw-locked');
@@ -339,7 +341,7 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     expect(getComputedStyle(bottomLeft).pointerEvents).toBe('none');
   });
 
-  it('prevents flex-shrink crushing on non-.aw-panel docked tools (Dig + Draw + Build) and excludes fixed audio-captions from bottom-left rail gating', async () => {
+  it('prevents flex-shrink crushing on non-.aw-panel docked tools (such as the ecology HUD) and excludes fixed audio-captions from bottom-left rail gating', async () => {
     await page.viewport(1440, 900);
     try {
       const { root, panel, ui } = mountFake();
@@ -361,9 +363,10 @@ describe('HUD layout non-overlap invariants (#936)', () => {
 
       const inFlowPanels: ReadonlyArray<readonly [string, number]> = [
         ['time', 120],
-        ['mode', 40],
-        ['world-markings', 44],
-        ['building', 260],
+        // Walk / Fly / Craft and the tool panels live in the right column since #4827.
+        ['field-journal', 40],
+        ['weather-hud', 44],
+        ['gear', 260],
       ];
       for (const [id, minHeightPx] of inFlowPanels) {
         const el = panel(id);

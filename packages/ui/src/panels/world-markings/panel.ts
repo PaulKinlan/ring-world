@@ -538,8 +538,8 @@ function isFocusableElement(value: unknown): value is HTMLElement {
 
 const panel: Panel = {
   id: 'world-markings',
-  area: 'bottom-left',
-  order: 58,
+  area: 'top-right',
+  order: 7,
   mount({ api, el, toast }) {
     const doc = el.ownerDocument ?? document;
 

@@ -184,6 +184,20 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     areas.set(a, el);
     host.append(el);
   }
+  // The right column stops above the bottom right corner (#4827): publish that corner's
+  // height so CSS can cap the column. Written only when the height changes.
+  let cornerObserver: ResizeObserver | null = null;
+  const cornerEl = areas.get('bottom-right');
+  if (cornerEl && typeof ResizeObserver !== 'undefined') {
+    let last = -1;
+    cornerObserver = new ResizeObserver(() => {
+      const h = Math.ceil(cornerEl.offsetHeight);
+      if (h === last) return;
+      last = h;
+      host.style.setProperty('--aw-br-h', h > 0 ? `${h + 8}px` : '0px');
+    });
+    cornerObserver.observe(cornerEl);
+  }
   const restoreBtn = doc.createElement('button');
   restoreBtn.type = 'button';
   restoreBtn.className = 'aw-restore';
@@ -740,6 +754,8 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      cornerObserver?.disconnect();
+      cornerObserver = null;
       clearTimeout(timer);
       timer = undefined;
       clearTimeout(toastTimer);

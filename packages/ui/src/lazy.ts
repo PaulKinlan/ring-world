@@ -132,8 +132,8 @@ export const DORMANT_PANEL_SPECS: readonly DormantPanelSpec[] = [
   },
   {
     id: 'building',
-    area: 'bottom-left',
-    order: 69,
+    area: 'top-right',
+    order: 8,
     events: [BUILDING_HUD_EVENT],
     readyEvent: BUILDING_READY_EVENT,
     load: () => import('./panels/building/panel.ts'),
@@ -286,8 +286,8 @@ export const DORMANT_PANEL_SPECS: readonly DormantPanelSpec[] = [
   },
   {
     id: 'world-markings',
-    area: 'bottom-left',
-    order: 58,
+    area: 'top-right',
+    order: 7,
     events: [WORLD_MARKINGS_EVENT],
     readyAction: { event: WORLD_MARKINGS_ACTION_EVENT, detail: { type: 'ready' } },
     load: () => import('./panels/world-markings/panel.ts'),
