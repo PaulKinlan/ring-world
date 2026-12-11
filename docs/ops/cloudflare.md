@@ -20,6 +20,8 @@ Actions deploy nothing and GitHub holds no Cloudflare token or secret.
 | D1, previews | `arcward_obs_preview` | `f9347cd7-3ad6-4ebb-adb7-461386e479a4` | Shared by every preview. Bound as `OBS_DB` under `previews`. |
 | Analytics Engine | `arcward_obs`, `arcward_obs_preview` | | Created by the first write. Bound as `OBS_AE`. |
 | Builds connection | `arcward` to `PaulKinlan/ring-world` (GitHub repo id `1487664091`) | repo connection `7d316e4d-7b2b-4da9-a14c-524d4423e9e2` | Production branch `main`, previews on. |
+| Schedule | `* * * * *` on `arcward` | | Once a minute, production only (`wrangler.jsonc` `triggers`): sends the timed notifications that are due (`apps/collector/src/push/sender.ts`, design 46). |
+| Secret | `PUSH_VAPID_PRIVATE_KEY` on `arcward` | | The Web Push signing key, a P-256 private key as JWK text. Made and set through the Cloudflare connector; never in the repo or in GitHub. Unset: nothing is sent. Replacing it makes every stored push subscription useless (browsers subscribe again). |
 | Build token | "wordle-like build token" (reused) | `791f2d5b-0d02-4c88-9153-895fdb6e99e3` | Shared with the `wordle-like` Worker: deleting or rotating it breaks both. Paul chose reuse, see the decision below. |
 
 The ids also live in `apps/collector/wrangler.jsonc` and
