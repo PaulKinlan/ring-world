@@ -24,5 +24,8 @@ Note: the secondary flake noted in `#4838` comment #1 (`apps/web/src/live-presen
 
 ## Verification
 
-- Off-GPU check (`pnpm install --frozen-lockfile --prefer-offline && pnpm check --browser=none`): recorded below after commit.
-- Real Chromium verification (`mobile/integration.browser.test.ts` `--repeats 5` + full uncached `pnpm check`): queued on `[chromium-slot]` alongside `PR #5004` + `PR #5020`.
+- Off-GPU check (`7a93f0edc`): `pnpm check --browser=none` -> `pnpm check passed on 7a93f0edc in 16 s` (`0` cached, `4/4` tasks, `19/19` repo checks, `@arcward/web:test:node` `306/306` / `1,771/1,771` in `7.71 s`).
+- Real Chromium targeted repeats: `pnpm --filter @arcward/web exec vitest run --project chromium-isolated --repeats 5 src/mobile/integration.browser.test.ts` -> `1/1` files, `2/2 × 5` tests PASS (`54.14 s`, `0` flakes).
+- Full uncached workspace + Chromium check (merged onto green `8c824ff1a` while `PR #5028` syncs `#4965` `signal-fires` into `render-pass-flags.ts`):
+  - `pnpm install --frozen-lockfile --prefer-offline && pnpm check`
+  - `pnpm check passed on f93b812c0 in 55 s` (`19/19` repo checks `2.6 s`; `@arcward/web:test:node` `307/307` files / `1,780/1,780` tests `9.92 s`; `@arcward/web:test:browser` `chromium-isolated` `104/104` / `296/296` `26.07 s` + `vitest.copy.config.ts` `22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)` `13.40 s`).
