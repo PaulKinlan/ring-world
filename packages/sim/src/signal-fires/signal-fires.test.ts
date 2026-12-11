@@ -161,7 +161,11 @@ describe('determinism and saves', () => {
 
   it('the same calls replayed give the same fires and ids', () => {
     expect(play().exportSnapshot()).toEqual(play().exportSnapshot());
-    expect(play().list().map((f) => f.id)).toEqual(['fire-1', 'fire-3', 'fire-4']);
+    expect(
+      play()
+        .list()
+        .map((f) => f.id),
+    ).toEqual(['fire-1', 'fire-3', 'fire-4']);
   });
 
   it('a snapshot survives JSON and restores the same answers', () => {
