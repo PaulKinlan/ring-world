@@ -10,7 +10,13 @@ Flag: `?flags=world-screens`. PR #5177.
 All under `packages/render/src/world-screens/`, plus the workbench page
 `packages/render/workbench/world-screens.html` (workbench discovery only finds pages in that
 folder), an additive export block at the end of `packages/render/src/index.ts`, and a short
-"as built" section in design 44.
+"as built" section in design 44. Every new pass needs the same registry entries, so I added
+them:
+
+- `'world-screens'` in `frame/passes-lazy.ts` `PASS_METADATA`;
+- a card in `workbench/index.html`, with the 38 → 39 count in `workbench-index.test.ts`;
+- the row in apps/web `flag-hub/render-pass-flags.ts`;
+- the README flags table (`flags:doc`, 271 → 272).
 
 - `screens.ts` (pure):
   - types `WorldScreenInput`, `WorldScreenPose`, `WorldScreenRay`, `WorldScreenHit`;
@@ -117,6 +123,14 @@ downscaled to 1600 wide, crops 1:1):
 - `workbench-noon-1440p.png`, `workbench-dusk-4-screens-1440p.png` (the 900 m screen is
   culled: 3 draws);
 - `atlas-arm-1440p-1to1.png`, `board-15m-1440p-1to1.png`, `sign-80m-1440p-1to1.png`.
+
+## Checks
+
+- `pnpm check --browser=none passed on 43c542f47 in 19 s`. Two earlier runs caught the four
+  registry entries above and the `beginRenderPass`/`applySharedColorViewport` guard. The mip
+  blits now set the level's own viewport.
+- `pnpm exec vitest run --project chromium-isolated src/world-screens/`: 4/4 on Metal 3 under
+  `[gpu-lock]`, before the viewport fix. A full `pnpm check` runs on my `[chromium-slot]` turn.
 
 ## Left for later
 
