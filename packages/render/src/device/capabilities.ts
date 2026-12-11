@@ -53,7 +53,7 @@ export interface GpuCapabilities {
 
 export interface TransientRenderAttachmentDescriptor {
   readonly label?: string;
-  readonly size: GPUExtent3DStrict;
+  readonly size: GPUExtent3D;
   readonly format: GPUTextureFormat;
   readonly sampleCount?: number;
   readonly mipLevelCount?: number;
@@ -318,7 +318,8 @@ export function probeGpuCapabilities(
   const textureFormatsTier1 = hasFeature(devFeatures, 'texture-formats-tier1');
   const textureFormatsTier2 = hasFeature(devFeatures, 'texture-formats-tier2');
   // Report subgroups & subgroup-size-control availability from either granted device or adapter.
-  const subgroups = hasFeature(devFeatures, 'subgroups') || hasFeature(adapterFeatures, 'subgroups');
+  const subgroups =
+    hasFeature(devFeatures, 'subgroups') || hasFeature(adapterFeatures, 'subgroups');
   const subgroupSizeControl =
     hasFeature(devFeatures, 'subgroup-size-control') ||
     hasFeature(adapterFeatures, 'subgroup-size-control');
