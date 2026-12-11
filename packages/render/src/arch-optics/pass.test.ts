@@ -410,4 +410,63 @@ describe('ArchOpticsPass model, WGSL invariants, and lifecycle (?flags=arch-opti
     expect(codes[1]).not.toContain('enable f16;');
     pass.destroy();
   });
+
+  it('guarantees zero GPU writes when all gains/atmo channels are dormant, encoder is unusable, or uniforms are steady', async () => {
+    const ring = squaresRing();
+    const dryLowAtmo: RingSpec = {
+      ...ring,
+      oceanFraction: 0.004,
+      atmosphere: { ...ring.atmosphere, density: 0.05 },
+    };
+    expect(shouldSkipArchOptics(dryLowAtmo)).toBe(true);
+    expect(shouldSkipArchOptics(ring, { glintGain: 0, terminatorGain: 0, cloudGain: 0 })).toBe(
+      true,
+    );
+    expect(
+      shouldSkipArchOptics({ ...ring, oceanFraction: 0 }, { terminatorGain: 0, cloudGain: 0 }),
+    ).toBe(true);
+    // Orbital midnight still renders far sunlit arch oceans/clouds (`glintGain` / `atmo > 0.05`).
+    expect(shouldSkipArchOptics(ring)).toBe(false);
+
+    const gpu = makeMockGpu();
+    const pass = new ArchOpticsPass();
+    await pass.init(gpu.device, dryLowAtmo);
+
+    // 1. Dormant dryLowAtmo skips before any writeBuffer or draw.
+    pass.encode(gpu.makeCtx({ useShared: true, sharedHasDepth: true }));
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(0);
+    expect(gpu.draws.length).toBe(0);
+
+    // 2. Unusable standalone encoder skips before writeBuffer even on an active ring.
+    pass.setRing(ring);
+    const badEncoderCtx = gpu.makeCtx({ useShared: false });
+    (badEncoderCtx as { encoder: unknown }).encoder = {};
+    pass.encode(badEncoderCtx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(0);
+
+    // 3. Steady-state identical uniforms skip redundant writeBuffer while continuing to draw.
+    const steadyCtx = gpu.makeCtx({ timeS: 120, useShared: true, sharedHasDepth: true });
+    pass.encode(steadyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(ARCH_OPTICS_UNIFORM_BYTES);
+    expect(gpu.writes.length).toBe(1);
+
+    pass.encode(steadyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(1);
+
+    // 4. destroy() + init() resets upload dedup cache cleanly.
+    await pass.init(gpu.device, ring);
+    pass.encode(steadyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(ARCH_OPTICS_UNIFORM_BYTES);
+    expect(gpu.writes.length).toBe(2);
+    pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
+  });
 });

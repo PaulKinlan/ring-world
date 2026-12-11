@@ -4,6 +4,7 @@
 import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKeyForSpec } from '../atlas/state.ts';
+import { ringNowS } from '../clock/clock.ts';
 import type { World } from '../core/types.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
 import { FieldJournalLog } from './log.ts';
@@ -159,7 +160,7 @@ export function recordWorldJournalEntry(
   if (!req || typeof req !== 'object') return { ok: false, reason: 'invalid-kind' };
   const outcome = log.recordEntry({
     ...req,
-    simTimeS: req.simTimeS ?? world.clock.timeS,
+    simTimeS: req.simTimeS ?? ringNowS(world.clock),
   });
   if (outcome.ok) {
     obs.event('journal.entry.add', {
@@ -181,7 +182,7 @@ export function recordWorldProvinceVisit(
   if (!log || !world.ring) return null;
   // Option B transparent glass bays have no terrestrial provinces.
   if (isJournalPosOnOptionBWindow(world.ring, pos)) return null;
-  const outcome = log.recordProvinceVisit(provinceId, pos, world.clock.timeS, extra);
+  const outcome = log.recordProvinceVisit(provinceId, pos, ringNowS(world.clock), extra);
   if (outcome?.ok) {
     obs.event('journal.entry.add', {
       kind: 'province',
@@ -237,6 +238,7 @@ export function importWorldJournalSnapshot(world: World, raw: unknown): boolean 
   const log = getWorldFieldJournal(world);
   if (!log) return false;
   const ok = log.importSnapshot(raw);
-  if (!ok) obs.event('journal.snapshot.rejected', { ringKey: log.ringKey });
+  if (ok) log.reanchorTimestamps(world.clock);
+  else obs.event('journal.snapshot.rejected', { ringKey: log.ringKey });
   return ok;
 }

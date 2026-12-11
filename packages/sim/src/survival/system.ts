@@ -3,6 +3,7 @@
 import { deltaPosS, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
+import { ringNowS } from '../clock/clock.ts';
 import type { System, World } from '../core/types.ts';
 import { DEFAULT_FOV_RAD, teleport } from '../core/world.ts';
 import { airDensityAt } from '../craft/physics.ts';
@@ -411,7 +412,7 @@ export const system: System = {
       const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
       const rawU = Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0;
       const safeU = halfW > 0 ? Math.max(-halfW, Math.min(halfW, rawU)) : 0;
-      const safeTimeS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+      const safeTimeS = ringNowS(world.clock);
       try {
         lightAtInto(ring, safeAbsS, safeU, safeTimeS, scratchLight);
         sunVisible = Number.isFinite(scratchLight.sunVisible) ? scratchLight.sunVisible : 1;

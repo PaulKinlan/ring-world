@@ -661,9 +661,33 @@ describe('CoastalSurfPass (Node unit)', () => {
     // Normal coalesced draw sets lastUsedF16 === true; destroy() resets both.
     pass.encode(harness.makeCtx({ sharedHasDepth: true }));
     expect(pass.lastUsedF16).toBe(true);
+
+    // Steady-state encode skips redundant uniform + instance writeBuffer calls.
+    harness.resetCounts();
+    pass.encode(harness.makeCtx({ timeS: 12, sharedHasDepth: true }));
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(harness.getCounts().writeBufferCalls).toBe(0);
+
+    // Changing timeS skips redundant storageBuffer upload when shoreline instances are unchanged.
+    pass.setReducedMotion(false);
+    pass.encode(harness.makeCtx({ timeS: 100, sharedHasDepth: true }));
+    expect(harness.getCounts().writeBufferCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(48);
+
+    // Unusable layout / missing standalone encoder returns before writeBuffer.
+    harness.resetCounts();
+    const noEncCtx = harness.makeCtx({ timeS: 200, sharedHasDepth: false });
+    (noEncCtx as { encoder: unknown }).encoder = {};
+    pass.encode(noEncCtx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(harness.getCounts().writeBufferCalls).toBe(0);
+
     pass.destroy();
     expect(pass.usingF16).toBe(false);
     expect(pass.useF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });
