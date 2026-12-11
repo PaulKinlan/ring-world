@@ -4,6 +4,7 @@
 // sent anywhere. The card and calendar load on demand; only the small `/day/` route check
 // is part of the main bundle.
 import { obs } from '@arcward/obs';
+import type { DayGalleryController } from '../day-gallery/boot.ts';
 import type { RingOfTheDayController } from '../ring-of-the-day/boot.ts';
 import {
   RING_OF_THE_DAY_FLAG,
@@ -47,6 +48,7 @@ const flag: FeatureFlag = {
   apply(app) {
     let stopped = false;
     let ctrl: RingOfTheDayController | undefined;
+    let gallery: DayGalleryController | undefined;
     void import('../ring-of-the-day/boot.ts').then(
       ({ attachRingOfTheDay }) => {
         if (stopped) return;
@@ -56,10 +58,21 @@ const flag: FeatureFlag = {
         if (!stopped) obs.error(err, { source: 'ring-of-the-day-flag' });
       },
     );
+    void import('../day-gallery/boot.ts').then(
+      ({ attachDayGallery }) => {
+        if (stopped) return;
+        gallery = attachDayGallery(app);
+      },
+      (err: unknown) => {
+        if (!stopped) obs.error(err, { source: 'day-gallery-flag' });
+      },
+    );
     return () => {
       stopped = true;
       ctrl?.stop();
       ctrl = undefined;
+      gallery?.stop();
+      gallery = undefined;
     };
   },
 };
