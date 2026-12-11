@@ -1,10 +1,18 @@
 // The hunts controller with stand-ins for the page (#4945): the card's contents, the live hint
 // in photo mode, a scrubbed preview not counting, and one solve per hunt.
-import type { RingSpec } from '@arcward/core';
+import type { RingSpec, SimToMain } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { FIELD_JOURNAL_ACTION_EVENT } from '@arcward/ui';
 import { ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
-import { createVistaHunts, type VistaHuntsDeps, type VistaView } from './boot.ts';
+import type { App } from '../app.ts';
+import {
+  attachPhotoMode,
+  PHOTO_BEFORE_COMPOSE_EVENT,
+  PHOTO_SAVED_EVENT,
+  type PhotoSavedDetail,
+} from '../photo-mode/boot.ts';
+import { attachVistaHunts, createVistaHunts, type VistaHuntsDeps, type VistaView } from './boot.ts';
 import { VISTA_HUNTS_STORAGE_PREFIX } from './model.ts';
 import type { VistaCardView } from './ui.ts';
 
@@ -183,5 +191,274 @@ describe('createVistaHunts', () => {
     const before = h.state.renders.length;
     ctl.select('2026-12-11');
     expect(h.state.renders.length).toBe(before);
+  });
+
+  it('judges and stages external photos via preparePhoto/commitPhoto without double-solving or counting previews (#5019)', async () => {
+    const h = harness();
+    const ctl = createVistaHunts(ctx, h.deps);
+    h.runIdle();
+    const { dailyVistaHunt } = await import('@arcward/sim');
+    const hunt = dailyVistaHunt(ctx, NOW_MS);
+    const solving: VistaView = { pose: hunt.solution.pose, timeS: hunt.solution.timeS };
+    const day = hunt.window.dayLengthS;
+
+    // 1. Scrubbed preview returns 'preview', updates hint, and commitPhoto() stays a no-op.
+    ctl.onView({ pose: hunt.solution.pose, timeS: hunt.solution.timeS - day / 2 });
+    h.state.nowMs += 500;
+    const preview = ctl.preparePhoto(solving);
+    expect(preview?.attempt.outcome).toBe('preview');
+    expect(ctl.view.solved).toBe(false);
+    expect(ctl.commitPhoto()).toBeNull();
+    expect(h.data.size).toBe(0);
+    expect(h.state.journal).toEqual([]);
+
+    // 2. Natural window solution stages until commitPhoto() runs.
+    const next: VistaView = { pose: solving.pose, timeS: solving.timeS + day };
+    h.state.nowMs += 500;
+    ctl.onView({ pose: solving.pose, timeS: hunt.window.startTimeS + day - 20 });
+    runClockTo(h, ctl, next, hunt.window.startTimeS + day - 20);
+
+    const staged = ctl.preparePhoto(next);
+    expect(staged?.attempt.outcome).toBe('solved');
+    expect(ctl.view.solved).toBe(false);
+    expect(h.data.size).toBe(0);
+
+    // A later non-solving preparePhoto() clears the uncommitted staged solve.
+    const miss = ctl.preparePhoto({
+      pose: { pos: { ts0: 0, s: 0, u: 0, h: 0 }, look: { yaw: 0, pitch: 0 } },
+      timeS: next.timeS,
+    });
+    expect(miss?.attempt.outcome).not.toBe('solved');
+    expect(ctl.commitPhoto()).toBeNull();
+    expect(ctl.view.solved).toBe(false);
+
+    // Stage again and commit on photo-saved.
+    expect(ctl.preparePhoto(next)?.attempt.outcome).toBe('solved');
+    const committed = ctl.commitPhoto();
+    expect(committed?.outcome).toBe('solved');
+    expect(ctl.view.solved).toBe(true);
+    expect(h.state.journal).toEqual([hunt.date]);
+    expect([...h.data.keys()]).toEqual([VISTA_HUNTS_STORAGE_PREFIX + hunt.ringKey]);
+
+    // Subsequent preparePhoto returns already-solved and never re-commits.
+    expect(ctl.preparePhoto(next)?.attempt.outcome).toBe('already-solved');
+    expect(ctl.commitPhoto()).toBeNull();
+    expect(h.state.journal).toHaveLength(1);
+    ctl.stop();
+  });
+
+  it('stamps, solves, and journals a hunt when Photo Mode saves a postcard via its hooks (#5019)', async () => {
+    const { dailyVistaHunt } = await import('@arcward/sim');
+    const hunt = dailyVistaHunt(ctx, NOW_MS);
+    const day = hunt.window.dayLengthS;
+    const solving: VistaView = { pose: hunt.solution.pose, timeS: hunt.solution.timeS + day };
+
+    let nowMs = NOW_MS;
+    let currentView: VistaView = {
+      pose: solving.pose,
+      timeS: hunt.window.startTimeS + day - 20,
+    };
+    const simViewListeners = new Set<(m: SimToMain) => void>();
+    const storageMap = new Map<string, string>();
+    const idleQueue: Array<() => void> = [];
+    const stampLabels: string[] = [];
+    const journalEvents: unknown[] = [];
+    const savedEvents: PhotoSavedDetail[] = [];
+
+    class HookDoc extends EventTarget {
+      readonly documentElement = {
+        classList: { add: () => {}, remove: () => {}, contains: () => false },
+      };
+      readonly body = {
+        appendChild: () => {},
+        classList: { add: () => {}, remove: () => {}, contains: () => false },
+      };
+      querySelector() {
+        return null;
+      }
+      querySelectorAll() {
+        return [];
+      }
+      createElement(tag: string) {
+        if (tag === 'canvas') {
+          return {
+            width: 0,
+            height: 0,
+            getContext(kind: string) {
+              if (kind !== '2d') return null;
+              return {
+                imageSmoothingEnabled: false,
+                imageSmoothingQuality: 'low',
+                shadowColor: '',
+                shadowBlur: 0,
+                fillStyle: '',
+                strokeStyle: '',
+                lineWidth: 1,
+                textAlign: 'left',
+                textBaseline: 'alphabetic',
+                font: '',
+                drawImage: () => {},
+                save: () => {},
+                restore: () => {},
+                translate: () => {},
+                rotate: () => {},
+                beginPath: () => {},
+                arc: () => {},
+                fill: () => {},
+                stroke: () => {},
+                fillText: (text: string) => {
+                  stampLabels.push(text);
+                },
+              };
+            },
+          };
+        }
+        return {
+          href: '',
+          download: '',
+          rel: '',
+          style: {},
+          click: () => {},
+          remove: () => {},
+        };
+      }
+    }
+
+    const doc = new HookDoc();
+    doc.addEventListener(FIELD_JOURNAL_ACTION_EVENT, (ev) => {
+      journalEvents.push((ev as CustomEvent).detail);
+    });
+    doc.addEventListener(PHOTO_SAVED_EVENT, (ev) => {
+      savedEvents.push((ev as CustomEvent<PhotoSavedDetail>).detail);
+    });
+
+    const win = Object.assign(new EventTarget(), {
+      location: { origin: 'https://arcward.app' },
+      localStorage: {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => void storageMap.set(k, v),
+      },
+    });
+
+    const app = {
+      spec,
+      address: { ring: spec.name, overrides: {}, flags: ['photo-mode', 'vista-hunts'], t: 0.38 },
+      flags: ['photo-mode', 'vista-hunts'],
+      sim: {
+        send: () => {},
+        on: (kind: string, cb: (m: SimToMain) => void) => {
+          if (kind === 'view') {
+            simViewListeners.add(cb);
+            return () => simViewListeners.delete(cb);
+          }
+          return () => {};
+        },
+      },
+      readLiveView: () => ({
+        tick: 1,
+        pos: currentView.pose.pos,
+        look: [currentView.pose.look.yaw, currentView.pose.look.pitch] as const,
+      }),
+      readCurrentView: () => ({
+        pos: currentView.pose.pos,
+        look: [currentView.pose.look.yaw, currentView.pose.look.pitch] as const,
+        timeS: currentView.timeS,
+        mode: 'fly' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const capture = {
+      requestRaw: async () => {
+        throw new Error('unused');
+      },
+      provider: async () => ({
+        source: {} as CanvasImageSource,
+        width: 640,
+        height: 360,
+        via: 'provider' as const,
+        nativeScale: 1 as const,
+        release() {},
+      }),
+      dispose() {},
+    };
+
+    const vista = attachVistaHunts(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      now: () => nowMs,
+      whenIdle: (work) => {
+        idleQueue.push(work);
+        return () => {};
+      },
+      capture,
+      mountCard: false,
+    });
+    const photo = attachPhotoMode(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      mountUi: false,
+      capture,
+      composePostcard: async (_source, width, height) => ({
+        blob: new Blob(['png-bytes'], { type: 'image/png' }),
+        width,
+        height,
+      }),
+    });
+
+    try {
+      while (idleQueue.length > 0) idleQueue.shift()?.();
+      expect(vista.controller?.view.solved).toBe(false);
+
+      // Advance the natural clock into today's hunt window.
+      const pushView = (v: VistaView) => {
+        currentView = v;
+        for (const cb of simViewListeners) {
+          cb({
+            kind: 'view',
+            pos: v.pose.pos,
+            look: [v.pose.look.yaw, v.pose.look.pitch],
+            timeS: v.timeS,
+          } as unknown as SimToMain);
+        }
+      };
+      pushView(currentView);
+      for (let t = hunt.window.startTimeS + day - 20; t < solving.timeS; t += 0.5) {
+        nowMs += 500;
+        pushView({ pose: solving.pose, timeS: t });
+      }
+      nowMs += 500;
+      pushView(solving);
+
+      // A cancelled before-compose leaves the hunt open.
+      const cancelOnce = (ev: Event) => ev.preventDefault();
+      doc.addEventListener(PHOTO_BEFORE_COMPOSE_EVENT, cancelOnce);
+      expect(await photo.exportPostcard()).toBe(false);
+      doc.removeEventListener(PHOTO_BEFORE_COMPOSE_EVENT, cancelOnce);
+      expect(vista.controller?.view.solved).toBe(false);
+      expect(savedEvents).toHaveLength(0);
+      expect(journalEvents).toHaveLength(0);
+
+      // Pressing Photo Mode's "Save Postcard PNG" stamps, overrides filename, solves, and journals.
+      expect(await photo.exportPostcard()).toBe(true);
+      expect(stampLabels).toContain('VISTA OF THE DAY');
+      expect(stampLabels).toContain(hunt.date);
+      expect(savedEvents).toHaveLength(1);
+      expect(savedEvents[0]?.filename).toBe(`arcward-vista-tavu-mirel-${hunt.date}.png`);
+      expect(vista.controller?.view.solved).toBe(true);
+      expect(journalEvents).toHaveLength(1);
+      expect(storageMap.has(VISTA_HUNTS_STORAGE_PREFIX + hunt.ringKey)).toBe(true);
+
+      // A second Photo Mode save does not re-stamp, does not override filename, and does not re-log.
+      const stampsAfterSolve = stampLabels.length;
+      expect(await photo.exportPostcard()).toBe(true);
+      expect(stampLabels.length).toBe(stampsAfterSolve);
+      expect(savedEvents).toHaveLength(2);
+      expect(savedEvents[1]?.filename).toMatch(/^arcward-tavu-mirel-\d{2}-\d{2}\.png$/);
+      expect(journalEvents).toHaveLength(1);
+    } finally {
+      photo.stop();
+      vista.stop();
+    }
   });
 });
