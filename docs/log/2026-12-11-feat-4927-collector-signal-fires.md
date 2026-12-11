@@ -40,8 +40,8 @@ Measured via `estimateSignalFiresSize(10_000)` in `apps/collector/src/signal-fir
 - Targeted verification:
   - `@arcward/collector` `tsc --noEmit` + `vitest run` (`signal-fires.test.ts`, `signal-fires.worker.test.ts`, `rate-limit-coverage.test.ts`): `3/3` files, `7/7` tests PASS (`3.02 s`, live `workerd` + D1 multi-client light/list/feed & SPA `/r/` preservation).
   - `@arcward/web` `biome check`, `tsc --noEmit`, `vitest run --project node` (`model.test.ts`, `remote.test.ts`): `2/2` files, `12/12` tests PASS (`783 ms`).
-- Off-GPU workspace check after merging `origin/main` (`00bfdc6b2`):
-  - `pnpm check --browser=none` (`4768b8ff4`): PASSED in `21 s` (`19/19` repo checks in `2.9 s`, `8/8` Turbo tasks PASS).
-  - `@arcward/collector:test:node`: `46/46` files, `335/335` tests PASS (`46.41 s`), plus `collector dry-run build passed in 6.9 s (apps/web/dist)`.
-  - `@arcward/web:test:node`: `332/332` files, `1,974/1,974` tests PASS (`15.52 s`), `biome check .` (`1,241` files), `tsc --noEmit`, `vite build` (`2,661` modules) PASS.
-  - Pending `[chromium-slot]` real-Chromium pass for `apps/web:test:browser` (`src/signal-fires/boot.browser.test.ts`, `save-registry/completeness.browser.test.ts`) + full uncached `pnpm check`.
+- Off-GPU workspace check after merging `origin/main` (`d8d62ac0b`, incl. `PR #5139` `resolveServerIdentity`) & addressing Part-1 audit (`#12539`):
+  - `pnpm check --browser=none` (`fb7bfacd6`, `0 cached`): PASSED in `62 s` (`19/19` repo checks in `5.7 s`, `8/8` Turbo tasks PASS).
+  - `@arcward/collector`: `biome check .` (`130` files), `tsc --noEmit`, `test:node` **`48/48` files / `343/343` tests** PASS (`38.67 s`, incl. `signal-fires.test.ts`, `signal-fires.worker.test.ts` in live `workerd` + D1, `day-atlas.worker.test.ts`, `rate-limit-coverage.test.ts`), and `collector dry-run build` PASS.
+  - `@arcward/web`: `biome check .` (`1,241` files), `tsc --noEmit`, `vite build`, `test:node` **`332/332` files / `1,974/1,974` tests** PASS (`49.19 s`).
+  - Pending `[chromium-slot]` real-Chromium pass for `apps/web:test:browser` (`src/signal-fires/boot.browser.test.ts`) + full uncached `pnpm check`.
