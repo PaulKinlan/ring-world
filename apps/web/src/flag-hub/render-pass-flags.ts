@@ -166,5 +166,6 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['wind-ribbons', 'wind-ribbons'],
   ['wingtip-trails', 'wingtip-trails'],
   ['world-markings', 'world-markings'],
+  ['world-screens', 'world-screens'],
   ['zodiacal-band', 'zodiacal-band'],
 ]);
