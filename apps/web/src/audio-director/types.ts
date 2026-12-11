@@ -2,22 +2,17 @@
 // (`apps/web/src/audio-director/`, Concept Sweep Lens 3 #1c).
 import {
   type AcousticCue,
-  ALPINE_GLACIER_VACUUM_DENSITY,
   type AlpineGlacierBiomeMode,
   type AlpineGlacierHandle,
   type AlpineGlacierSample,
   type AlpineGlacierTargets,
   type AmbientMusicController,
-  AURORA_CHOIR_VACUUM_DENSITY,
   type AudioDirector,
   type AudioMixState,
   type AuroraChoirHandle,
   type AuroraChoirMode,
   type AuroraChoirSample,
   type AuroraChoirTargets,
-  BEACON_CHIMES_MAX_DISTANCE_M,
-  BEACON_CHIMES_MAX_SOURCES,
-  BEACON_CHIMES_VACUUM_DENSITY,
   type BeaconChimeCategory,
   type BeaconChimeParams,
   type BeaconChimeSourceInput,
@@ -25,22 +20,18 @@ import {
   type BiomeAmbienceHandle,
   type BiomeAmbienceSample,
   type BiomeAmbienceTargets,
-  BUILDERS_GATE_VACUUM_DENSITY,
   type BuildersGateHandle,
   type BuildersGatePhase,
   type BuildersGateSample,
   type BuildersGateTargets,
-  CAVE_DRIP_VACUUM_DENSITY,
   type CaveAcousticTheme,
   type CaveDripHandle,
   type CaveDripSample,
   type CaveDripTargets,
-  CORAL_LAGOON_VACUUM_DENSITY,
   type CoralLagoonHandle,
   type CoralLagoonMode,
   type CoralLagoonSample,
   type CoralLagoonTargets,
-  CYLINDER_RESONANCE_VACUUM_DENSITY,
   type CylinderResonanceHandle,
   type CylinderResonanceSample,
   type CylinderResonanceTargets,
@@ -61,12 +52,10 @@ import {
   computeTransitMaglevTargets,
   computeVolcanicGeothermalTargets,
   computeWaterAcousticsTargets,
-  DESERT_CANYON_VACUUM_DENSITY,
   type DesertCanyonBiomeMode,
   type DesertCanyonHandle,
   type DesertCanyonSample,
   type DesertCanyonTargets,
-  EXCAVATION_BED_VACUUM_DENSITY,
   type ExcavationBedHandle,
   type ExcavationBedSample,
   type ExcavationBedTargets,
@@ -74,41 +63,30 @@ import {
   type HabitatAcousticsHandle,
   type HabitatBiomeKind,
   type HabitatRingInput,
-  isBuildersGatePhase,
-  isCaveAcousticTheme,
-  isExcavationStratum,
-  isShelterMaterialKind,
-  isTransitMaglevLineMode,
   type MusicBloomKind,
-  OBSIDIAN_STEPPE_VACUUM_DENSITY,
   type ObsidianSteppeHandle,
   type ObsidianSteppeMode,
   type ObsidianSteppeSample,
   type ObsidianSteppeTargets,
   type PrecipitationKind,
-  REDWOOD_CANOPY_VACUUM_DENSITY,
   type RedwoodCanopyHandle,
   type RedwoodCanopyMode,
   type RedwoodCanopySample,
   type RedwoodCanopyTargets,
   type RingMusicProfile,
   type RingMusicSeedInput,
-  SHELTER_HEARTH_VACUUM_DENSITY,
   type ShelterHearthHandle,
   type ShelterHearthSample,
   type ShelterHearthTargets,
   type ShelterMaterialKind,
-  SOARING_WIND_VACUUM_DENSITY,
   type SoaringWindHandle,
   type SoaringWindSample,
   type SoaringWindTargets,
   type StormFrontAudioHandle,
-  TIDAL_ESTUARY_VACUUM_DENSITY,
   type TidalEstuaryHandle,
   type TidalEstuaryMode,
   type TidalEstuarySample,
   type TidalEstuaryTargets,
-  TRANSIT_MAGLEV_VACUUM_DENSITY,
   type TransitMaglevHandle,
   type TransitMaglevLineMode,
   type TransitMaglevSample,
@@ -116,18 +94,95 @@ import {
   type TraversalAudioHandle,
   type TraversalMode,
   type TraversalSurface,
-  VOLCANIC_GEOTHERMAL_VACUUM_DENSITY,
   type VolcanicGeothermalBiomeMode,
   type VolcanicGeothermalHandle,
   type VolcanicGeothermalSample,
   type VolcanicGeothermalTargets,
-  WATER_ACOUSTICS_SUBMERGED_ALT_M,
-  WATER_ACOUSTICS_VACUUM_DENSITY,
   type WaterAcousticsHandle,
   type WaterAcousticsSample,
   type WaterAcousticsTargets,
 } from '@arcward/audio';
 import { absS, type Condition, deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+
+// Local mirrors of pure `@arcward/audio` scalar thresholds and string guards so `audio-director/boot.ts`
+// does not eagerly pull all 19 `packages/audio/src/*/types.ts` modules into its static closure (#4765).
+// Strictly pinned against canonical `@arcward/audio` exports in `lazy-engines.test.ts`.
+const ALPINE_GLACIER_VACUUM_DENSITY = 0.02;
+const AURORA_CHOIR_VACUUM_DENSITY = 0.005;
+const BEACON_CHIMES_MAX_DISTANCE_M = 600;
+const BEACON_CHIMES_MAX_SOURCES = 4;
+const BEACON_CHIMES_VACUUM_DENSITY = 0.02;
+const BUILDERS_GATE_VACUUM_DENSITY = 0.005;
+const CAVE_DRIP_VACUUM_DENSITY = 0.005;
+const CORAL_LAGOON_VACUUM_DENSITY = 0.005;
+const CYLINDER_RESONANCE_VACUUM_DENSITY = 0.02;
+const DESERT_CANYON_VACUUM_DENSITY = 0.02;
+const EXCAVATION_BED_VACUUM_DENSITY = 0.005;
+const OBSIDIAN_STEPPE_VACUUM_DENSITY = 0.005;
+const REDWOOD_CANOPY_VACUUM_DENSITY = 0.005;
+const SHELTER_HEARTH_VACUUM_DENSITY = 0.02;
+const SOARING_WIND_VACUUM_DENSITY = 0.005;
+const TIDAL_ESTUARY_VACUUM_DENSITY = 0.005;
+const TRANSIT_MAGLEV_VACUUM_DENSITY = 0.005;
+const VOLCANIC_GEOTHERMAL_VACUUM_DENSITY = 0.02;
+const WATER_ACOUSTICS_SUBMERGED_ALT_M = -0.25;
+const WATER_ACOUSTICS_VACUUM_DENSITY = 0.02;
+
+/** Exported threshold mirror table for parity verification in `lazy-engines.test.ts`. */
+export const AUDIO_DIRECTOR_THRESHOLD_MIRRORS = {
+  ALPINE_GLACIER_VACUUM_DENSITY,
+  AURORA_CHOIR_VACUUM_DENSITY,
+  BEACON_CHIMES_MAX_DISTANCE_M,
+  BEACON_CHIMES_MAX_SOURCES,
+  BEACON_CHIMES_VACUUM_DENSITY,
+  BUILDERS_GATE_VACUUM_DENSITY,
+  CAVE_DRIP_VACUUM_DENSITY,
+  CORAL_LAGOON_VACUUM_DENSITY,
+  CYLINDER_RESONANCE_VACUUM_DENSITY,
+  DESERT_CANYON_VACUUM_DENSITY,
+  EXCAVATION_BED_VACUUM_DENSITY,
+  OBSIDIAN_STEPPE_VACUUM_DENSITY,
+  REDWOOD_CANOPY_VACUUM_DENSITY,
+  SHELTER_HEARTH_VACUUM_DENSITY,
+  SOARING_WIND_VACUUM_DENSITY,
+  TIDAL_ESTUARY_VACUUM_DENSITY,
+  TRANSIT_MAGLEV_VACUUM_DENSITY,
+  VOLCANIC_GEOTHERMAL_VACUUM_DENSITY,
+  WATER_ACOUSTICS_SUBMERGED_ALT_M,
+  WATER_ACOUSTICS_VACUUM_DENSITY,
+} as const;
+
+function isBuildersGatePhase(v: unknown): v is BuildersGatePhase {
+  return (
+    v === 'on-ring' ||
+    v === 'rim-port' ||
+    v === 'launching' ||
+    v === 'orbital' ||
+    v === 'gate-transit'
+  );
+}
+
+function isCaveAcousticTheme(v: unknown): v is CaveAcousticTheme {
+  return (
+    v === 'karst-cenote' ||
+    v === 'root-hall' ||
+    v === 'ember-tube' ||
+    v === 'ice-grotto' ||
+    v === 'metal-vault'
+  );
+}
+
+function isExcavationStratum(v: unknown): v is ExcavationStratum {
+  return v === 'soil' || v === 'basalt' || v === 'calcite' || v === 'builderAlloy';
+}
+
+function isShelterMaterialKind(v: unknown): v is ShelterMaterialKind {
+  return v === 'timber' || v === 'stone' || v === 'composite';
+}
+
+function isTransitMaglevLineMode(v: unknown): v is TransitMaglevLineMode {
+  return v === 'under-floor-tube' || v === 'rim-wall';
+}
 
 /** Canonical query flag name matching `AUDIO_DIRECTOR_FLAG` in `@arcward/audio`. */
 export const AUDIO_DIRECTOR_WEB_FLAG = 'audio-director';
@@ -3394,4 +3449,624 @@ export function shouldToggleAudioDirectorMute(
   }
   if (hasBlockingUiState(doc)) return false;
   return true;
+}
+
+// Lightweight zero-import runtime status formatters used by `boot.ts` (#4765): when an engine
+// handle is running, `precomputed` carries the live `Targets` produced by the lazy engine; while
+// dormant/not-yet-loaded, these emit zeroed silent targets without statically bundling all 17
+// `compute*Targets` functions from `packages/audio/src/*/types.ts`.
+
+export function formatAudioDirectorWaterStatus(
+  active: boolean,
+  sample: Readonly<WaterAcousticsSample>,
+  precomputed?: Readonly<WaterAcousticsTargets> | null,
+): AudioDirectorWaterStatus {
+  if (precomputed) {
+    return {
+      active,
+      submerged: precomputed.submerged,
+      hydrophoneRumble: precomputed.hydrophoneRumble,
+      waveLap: precomputed.waveLap,
+      cascadeHiss: precomputed.cascadeHiss,
+      inOptionBWindow: sample.inOptionBWindow,
+      airDensity: sample.airDensity,
+    };
+  }
+  return {
+    active,
+    submerged: false,
+    hydrophoneRumble: 0,
+    waveLap: 0,
+    cascadeHiss: 0,
+    inOptionBWindow: sample.inOptionBWindow,
+    airDensity: sample.airDensity,
+  };
+}
+
+export function formatAudioDirectorCylinderStatus(
+  active: boolean,
+  sample: Readonly<CylinderResonanceSample>,
+  precomputed?: Readonly<CylinderResonanceTargets> | null,
+): AudioDirectorCylinderStatus {
+  if (precomputed) {
+    return {
+      active,
+      coriolisBed: precomputed.coriolisBed,
+      coriolisBaseHz: precomputed.coriolisBaseHz,
+      landDampTone: precomputed.landDampTone,
+      windowShimmer: precomputed.windowShimmer,
+      axialCavernAir: precomputed.axialCavernAir,
+      inOptionBWindow: precomputed.inOptionBWindow,
+      axialRatio: precomputed.axialRatio,
+      airDensity: sample.airDensity,
+    };
+  }
+  return {
+    active,
+    coriolisBed: 0,
+    coriolisBaseHz: 0,
+    landDampTone: 0,
+    windowShimmer: 0,
+    axialCavernAir: 0,
+    inOptionBWindow: Boolean(sample.inOptionBWindow),
+    axialRatio: 0,
+    airDensity: sample.airDensity,
+  };
+}
+
+export function formatAudioDirectorVolcanicStatus(
+  active: boolean,
+  sample: Readonly<VolcanicGeothermalSample>,
+  precomputed?: Readonly<VolcanicGeothermalTargets> | null,
+): AudioDirectorVolcanicStatus {
+  if (precomputed) {
+    return {
+      active,
+      biomeMode: precomputed.biomeMode,
+      fumaroleSteam: precomputed.fumaroleSteam,
+      springBubbles: precomputed.springBubbles,
+      calderaTremor: precomputed.calderaTremor,
+      inOptionBWindow: precomputed.inOptionBWindow,
+      airDensity: sample.airDensity,
+    };
+  }
+  return {
+    active,
+    biomeMode: 'inactive',
+    fumaroleSteam: 0,
+    springBubbles: 0,
+    calderaTremor: 0,
+    inOptionBWindow: sample.inOptionBWindow,
+    airDensity: sample.airDensity,
+  };
+}
+
+export function formatAudioDirectorGlacierStatus(
+  active: boolean,
+  sample: Readonly<AlpineGlacierSample>,
+  precomputed?: Readonly<AlpineGlacierTargets> | null,
+): AudioDirectorGlacierStatus {
+  if (precomputed) {
+    return {
+      active,
+      biomeMode: precomputed.biomeMode,
+      subIceCreak: precomputed.subIceCreak,
+      calvingRate: precomputed.calvingRate,
+      spindriftHiss: precomputed.spindriftHiss,
+      meltRivulet: precomputed.meltRivulet,
+      inOptionBWindow: precomputed.inOptionBWindow,
+      airDensity: sample.airDensity,
+    };
+  }
+  return {
+    active,
+    biomeMode: 'inactive',
+    subIceCreak: 0,
+    calvingRate: 0,
+    spindriftHiss: 0,
+    meltRivulet: 0,
+    inOptionBWindow: sample.inOptionBWindow,
+    airDensity: sample.airDensity,
+  };
+}
+
+export function formatAudioDirectorDesertStatus(
+  active: boolean,
+  sample: Readonly<DesertCanyonSample>,
+  precomputed?: Readonly<DesertCanyonTargets> | null,
+): AudioDirectorDesertStatus {
+  if (precomputed) {
+    return {
+      active,
+      biomeMode: precomputed.biomeMode,
+      singingDune: precomputed.singingDune,
+      canyonWhistle: precomputed.canyonWhistle,
+      saltCrackle: precomputed.saltCrackle,
+      sandSaltation: precomputed.sandSaltation,
+      inOptionBWindow: precomputed.inOptionBWindow,
+      airDensity: sample.airDensity,
+    };
+  }
+  return {
+    active,
+    biomeMode: 'inactive',
+    singingDune: 0,
+    canyonWhistle: 0,
+    saltCrackle: 0,
+    sandSaltation: 0,
+    inOptionBWindow: sample.inOptionBWindow,
+    airDensity: sample.airDensity,
+  };
+}
+
+export function formatAudioDirectorShelterStatus(
+  active: boolean,
+  sample: Readonly<ShelterHearthSample>,
+  precomputed?: Readonly<ShelterHearthTargets> | null,
+): AudioDirectorShelterStatus {
+  if (precomputed) {
+    return {
+      active,
+      enclosure: sample.enclosure,
+      hearthLit: sample.hearthLit,
+      hearthWarmth: sample.hearthWarmth,
+      material: sample.material,
+      beaconLit: sample.beaconLit,
+      pressurized: sample.pressurized,
+      emberBed: precomputed.emberBed,
+      muffledStorm: precomputed.muffledStorm,
+      stormCutoffHz: precomputed.stormCutoffHz,
+      structureCreak: precomputed.structureCreak,
+      beaconResonance: precomputed.beaconResonance,
+      inOptionBWindow: precomputed.inOptionBWindow,
+      airDensity: sample.airDensity,
+    };
+  }
+  return {
+    active,
+    enclosure: sample.enclosure,
+    hearthLit: sample.hearthLit,
+    hearthWarmth: sample.hearthWarmth,
+    material: sample.material,
+    beaconLit: sample.beaconLit,
+    pressurized: sample.pressurized,
+    emberBed: 0,
+    muffledStorm: 0,
+    stormCutoffHz: 0,
+    structureCreak: 0,
+    beaconResonance: 0,
+    inOptionBWindow: sample.inOptionBWindow,
+    airDensity: sample.airDensity,
+  };
+}
+
+export function formatAudioDirectorBuildersGateStatus(
+  active: boolean,
+  sample: Readonly<BuildersGateSample>,
+  precomputed?: Readonly<BuildersGateTargets> | null,
+): AudioDirectorBuildersGateStatus {
+  if (precomputed) {
+    return {
+      active,
+      phase: sample.phase,
+      cabinPressurized: sample.cabinPressurized,
+      airDensity: sample.airDensity,
+      gateProximity: sample.gateProximity,
+      railCharge: sample.railCharge,
+      speedFactor: sample.speedFactor,
+      orbitalHush: sample.orbitalHush,
+      gateChoir: precomputed.gateChoir,
+      orbitalCabinHush: precomputed.orbitalCabinHush,
+      railResonance: precomputed.railResonance,
+      railHz: precomputed.railHz,
+      exteriorVacuumSilent: precomputed.exteriorVacuumSilent,
+    };
+  }
+  return {
+    active,
+    phase: sample.phase,
+    cabinPressurized: sample.cabinPressurized,
+    airDensity: sample.airDensity,
+    gateProximity: sample.gateProximity,
+    railCharge: sample.railCharge,
+    speedFactor: sample.speedFactor,
+    orbitalHush: sample.orbitalHush,
+    gateChoir: 0,
+    orbitalCabinHush: 0,
+    railResonance: 0,
+    railHz: 0,
+    exteriorVacuumSilent: sample.airDensity <= BUILDERS_GATE_VACUUM_DENSITY,
+  };
+}
+
+export function formatAudioDirectorMaglevStatus(
+  active: boolean,
+  sample: Readonly<TransitMaglevSample>,
+  precomputed?: Readonly<TransitMaglevTargets> | null,
+): AudioDirectorMaglevStatus {
+  if (precomputed) {
+    return {
+      active,
+      lineMode: sample.lineMode,
+      speedMps: sample.speedMps,
+      braking: sample.braking,
+      cabinPressurized: sample.cabinPressurized,
+      airDensity: sample.airDensity,
+      coilHum: precomputed.coilHum,
+      coilHz: precomputed.coilHz,
+      tubeWhoosh: precomputed.tubeWhoosh,
+      rimWindShear: precomputed.rimWindShear,
+      bulkheadRateHz: precomputed.bulkheadRateHz,
+      brakeWhine: precomputed.brakeWhine,
+    };
+  }
+  return {
+    active,
+    lineMode: sample.lineMode,
+    speedMps: sample.speedMps,
+    braking: sample.braking,
+    cabinPressurized: sample.cabinPressurized,
+    airDensity: sample.airDensity,
+    coilHum: 0,
+    coilHz: 0,
+    tubeWhoosh: 0,
+    rimWindShear: 0,
+    bulkheadRateHz: 0,
+    brakeWhine: 0,
+  };
+}
+
+export function formatAudioDirectorSoaringWindStatus(
+  active: boolean,
+  sample: Readonly<SoaringWindSample>,
+  precomputed?: Readonly<SoaringWindTargets> | null,
+): AudioDirectorSoaringWindStatus {
+  if (precomputed) {
+    return {
+      active,
+      airspeedMps: sample.airspeedMps,
+      altitudeM: sample.altitudeM,
+      airDensity: sample.airDensity,
+      effectiveDensity: precomputed.effectiveDensity,
+      vacuumSilent: precomputed.vacuumSilent,
+      thermalLift: sample.thermalLift,
+      cloudMoisture: sample.cloudMoisture,
+      bankRad: sample.bankRad,
+      wingWhistle: precomputed.wingWhistle,
+      wingWhistleHz: precomputed.wingWhistleHz,
+      thermalSwell: precomputed.thermalSwell,
+      cloudFlutter: precomputed.cloudFlutter,
+    };
+  }
+  return {
+    active,
+    airspeedMps: sample.airspeedMps,
+    altitudeM: sample.altitudeM,
+    airDensity: sample.airDensity,
+    effectiveDensity: 0,
+    vacuumSilent: sample.airDensity <= SOARING_WIND_VACUUM_DENSITY,
+    thermalLift: sample.thermalLift,
+    cloudMoisture: sample.cloudMoisture,
+    bankRad: sample.bankRad,
+    wingWhistle: 0,
+    wingWhistleHz: 0,
+    thermalSwell: 0,
+    cloudFlutter: 0,
+  };
+}
+
+export function formatAudioDirectorExcavationStatus(
+  active: boolean,
+  sample: Readonly<ExcavationBedSample>,
+  precomputed?: Readonly<ExcavationBedTargets> | null,
+): AudioDirectorExcavationStatus {
+  if (precomputed) {
+    return {
+      active,
+      stratum: sample.stratum,
+      digIntensity: sample.digIntensity,
+      depthM: sample.depthM,
+      airDensity: sample.airDensity,
+      inVacuum: precomputed.inVacuum,
+      surfaceCrunch: precomputed.surfaceCrunch,
+      crunchHz: precomputed.crunchHz,
+      airborneDust: precomputed.airborneDust,
+      solidConduct: precomputed.solidConduct,
+      alloyShimmer: precomputed.alloyShimmer,
+    };
+  }
+  return {
+    active,
+    stratum: sample.stratum,
+    digIntensity: sample.digIntensity,
+    depthM: sample.depthM,
+    airDensity: sample.airDensity,
+    inVacuum: sample.airDensity <= EXCAVATION_BED_VACUUM_DENSITY,
+    surfaceCrunch: 0,
+    crunchHz: 0,
+    airborneDust: 0,
+    solidConduct: 0,
+    alloyShimmer: 0,
+  };
+}
+
+export function formatAudioDirectorCaveDripStatus(
+  active: boolean,
+  sample: Readonly<CaveDripSample>,
+  precomputed?: Readonly<CaveDripTargets> | null,
+): AudioDirectorCaveDripStatus {
+  if (precomputed) {
+    return {
+      active,
+      theme: sample.theme,
+      enclosure: sample.enclosure,
+      wetness: sample.wetness,
+      depthM: sample.depthM,
+      undercroft: sample.undercroft,
+      airDensity: sample.airDensity,
+      inOptionBWindow: sample.inOptionBWindow,
+      vacuumSilent: precomputed.vacuumSilent,
+      cavernDraft: precomputed.cavernDraft,
+      dripRateHz: precomputed.dripRateHz,
+      undercroftHum: precomputed.undercroftHum,
+    };
+  }
+  return {
+    active,
+    theme: sample.theme,
+    enclosure: sample.enclosure,
+    wetness: sample.wetness,
+    depthM: sample.depthM,
+    undercroft: sample.undercroft,
+    airDensity: sample.airDensity,
+    inOptionBWindow: sample.inOptionBWindow,
+    vacuumSilent: sample.airDensity <= CAVE_DRIP_VACUUM_DENSITY,
+    cavernDraft: 0,
+    dripRateHz: 0,
+    undercroftHum: 0,
+  };
+}
+
+export function formatAudioDirectorAuroraChoirStatus(
+  active: boolean,
+  sample: Readonly<AuroraChoirSample>,
+  precomputed?: Readonly<AuroraChoirTargets> | null,
+): AudioDirectorAuroraChoirStatus {
+  if (precomputed) {
+    return {
+      active,
+      mode: sample.mode,
+      auroraIntensity: sample.auroraIntensity,
+      eclipseDepth: sample.eclipseDepth,
+      nightFactor: sample.nightFactor,
+      altitudeM: sample.altitudeM,
+      airDensity: sample.airDensity,
+      wrecked: sample.wrecked,
+      inOptionBWindow: sample.inOptionBWindow,
+      vacuumSilent: precomputed.vacuumSilent,
+      choirLevel: precomputed.choirLevel,
+      whisperLevel: precomputed.whisperLevel,
+      glintRateHz: precomputed.glintRateHz,
+      windowTransmission: precomputed.windowTransmission,
+    };
+  }
+  return {
+    active,
+    mode: sample.mode,
+    auroraIntensity: sample.auroraIntensity,
+    eclipseDepth: sample.eclipseDepth,
+    nightFactor: sample.nightFactor,
+    altitudeM: sample.altitudeM,
+    airDensity: sample.airDensity,
+    wrecked: sample.wrecked,
+    inOptionBWindow: sample.inOptionBWindow,
+    vacuumSilent: sample.wrecked || sample.airDensity <= AURORA_CHOIR_VACUUM_DENSITY,
+    choirLevel: 0,
+    whisperLevel: 0,
+    glintRateHz: 0,
+    windowTransmission: 0,
+  };
+}
+
+export function formatAudioDirectorTidalEstuaryStatus(
+  active: boolean,
+  sample: Readonly<TidalEstuarySample>,
+  precomputed?: Readonly<TidalEstuaryTargets> | null,
+): AudioDirectorTidalEstuaryStatus {
+  if (precomputed) {
+    return {
+      active,
+      mode: sample.mode,
+      wetlandPresence: sample.wetlandPresence,
+      tideSurge: sample.tideSurge,
+      windSpeedMps: sample.windSpeedMps,
+      duskFactor: sample.duskFactor,
+      airDensity: sample.airDensity,
+      wrecked: sample.wrecked,
+      inOptionBWindow: sample.inOptionBWindow,
+      vacuumSilent: precomputed.vacuumSilent,
+      optionBSilent: precomputed.optionBSilent,
+      reedLevel: precomputed.reedLevel,
+      tideLevel: precomputed.tideLevel,
+      bubbleRateHz: precomputed.bubbleRateHz,
+      callRateHz: precomputed.callRateHz,
+    };
+  }
+  return {
+    active,
+    mode: sample.mode,
+    wetlandPresence: sample.wetlandPresence,
+    tideSurge: sample.tideSurge,
+    windSpeedMps: sample.windSpeedMps,
+    duskFactor: sample.duskFactor,
+    airDensity: sample.airDensity,
+    wrecked: sample.wrecked,
+    inOptionBWindow: sample.inOptionBWindow,
+    vacuumSilent: sample.wrecked || sample.airDensity <= TIDAL_ESTUARY_VACUUM_DENSITY,
+    optionBSilent: sample.inOptionBWindow,
+    reedLevel: 0,
+    tideLevel: 0,
+    bubbleRateHz: 0,
+    callRateHz: 0,
+  };
+}
+
+export function formatAudioDirectorRedwoodCanopyStatus(
+  active: boolean,
+  sample: Readonly<RedwoodCanopySample>,
+  precomputed?: Readonly<RedwoodCanopyTargets> | null,
+): AudioDirectorRedwoodCanopyStatus {
+  if (precomputed) {
+    return {
+      active,
+      mode: sample.mode,
+      canopyDensity: sample.canopyDensity,
+      mistMoisture: sample.mistMoisture,
+      windSpeedMps: sample.windSpeedMps,
+      duskFactor: sample.duskFactor,
+      airDensity: sample.airDensity,
+      wrecked: sample.wrecked,
+      inOptionBWindow: sample.inOptionBWindow,
+      vacuumSilent: precomputed.vacuumSilent,
+      optionBSilent: precomputed.optionBSilent,
+      needleLevel: precomputed.needleLevel,
+      trunkLevel: precomputed.trunkLevel,
+      dripRateHz: precomputed.dripRateHz,
+      callRateHz: precomputed.callRateHz,
+    };
+  }
+  return {
+    active,
+    mode: sample.mode,
+    canopyDensity: sample.canopyDensity,
+    mistMoisture: sample.mistMoisture,
+    windSpeedMps: sample.windSpeedMps,
+    duskFactor: sample.duskFactor,
+    airDensity: sample.airDensity,
+    wrecked: sample.wrecked,
+    inOptionBWindow: sample.inOptionBWindow,
+    vacuumSilent: sample.wrecked || sample.airDensity <= REDWOOD_CANOPY_VACUUM_DENSITY,
+    optionBSilent: sample.inOptionBWindow,
+    needleLevel: 0,
+    trunkLevel: 0,
+    dripRateHz: 0,
+    callRateHz: 0,
+  };
+}
+
+export function formatAudioDirectorObsidianSteppeStatus(
+  active: boolean,
+  sample: Readonly<ObsidianSteppeSample>,
+  precomputed?: Readonly<ObsidianSteppeTargets> | null,
+): AudioDirectorObsidianSteppeStatus {
+  if (precomputed) {
+    return {
+      active,
+      mode: sample.mode,
+      steppePresence: sample.steppePresence,
+      mineralDryness: sample.mineralDryness,
+      windSpeedMps: sample.windSpeedMps,
+      thermalShift: sample.thermalShift,
+      airDensity: sample.airDensity,
+      wrecked: sample.wrecked,
+      inOptionBWindow: sample.inOptionBWindow,
+      vacuumSilent: precomputed.vacuumSilent,
+      optionBSilent: precomputed.optionBSilent,
+      harpLevel: precomputed.harpLevel,
+      humLevel: precomputed.humLevel,
+      shardRateHz: precomputed.shardRateHz,
+      columnRateHz: precomputed.columnRateHz,
+    };
+  }
+  return {
+    active,
+    mode: sample.mode,
+    steppePresence: sample.steppePresence,
+    mineralDryness: sample.mineralDryness,
+    windSpeedMps: sample.windSpeedMps,
+    thermalShift: sample.thermalShift,
+    airDensity: sample.airDensity,
+    wrecked: sample.wrecked,
+    inOptionBWindow: sample.inOptionBWindow,
+    vacuumSilent: sample.wrecked || sample.airDensity <= OBSIDIAN_STEPPE_VACUUM_DENSITY,
+    optionBSilent: sample.inOptionBWindow,
+    harpLevel: 0,
+    humLevel: 0,
+    shardRateHz: 0,
+    columnRateHz: 0,
+  };
+}
+
+export function formatAudioDirectorCoralLagoonStatus(
+  active: boolean,
+  sample: Readonly<CoralLagoonSample>,
+  precomputed?: Readonly<CoralLagoonTargets> | null,
+): AudioDirectorCoralLagoonStatus {
+  if (precomputed) {
+    return {
+      active,
+      mode: sample.mode,
+      lagoonPresence: sample.lagoonPresence,
+      reefVitality: sample.reefVitality,
+      windSpeedMps: sample.windSpeedMps,
+      duskFactor: sample.duskFactor,
+      airDensity: sample.airDensity,
+      wrecked: sample.wrecked,
+      inOptionBWindow: sample.inOptionBWindow,
+      vacuumSilent: precomputed.vacuumSilent,
+      optionBSilent: precomputed.optionBSilent,
+      surfLevel: precomputed.surfLevel,
+      swellLevel: precomputed.swellLevel,
+      shrimpRateHz: precomputed.shrimpRateHz,
+      bubbleRateHz: precomputed.bubbleRateHz,
+    };
+  }
+  return {
+    active,
+    mode: sample.mode,
+    lagoonPresence: sample.lagoonPresence,
+    reefVitality: sample.reefVitality,
+    windSpeedMps: sample.windSpeedMps,
+    duskFactor: sample.duskFactor,
+    airDensity: sample.airDensity,
+    wrecked: sample.wrecked,
+    inOptionBWindow: sample.inOptionBWindow,
+    vacuumSilent: sample.wrecked || sample.airDensity <= CORAL_LAGOON_VACUUM_DENSITY,
+    optionBSilent: sample.inOptionBWindow,
+    surfLevel: 0,
+    swellLevel: 0,
+    shrimpRateHz: 0,
+    bubbleRateHz: 0,
+  };
+}
+
+export function formatAudioDirectorBiomeStatus(
+  active: boolean,
+  sample: Readonly<BiomeAmbienceSample>,
+  precomputed?: Readonly<BiomeAmbienceTargets> | null,
+): AudioDirectorBiomeStatus {
+  if (precomputed) {
+    return {
+      active,
+      coastalSurf: precomputed.coastalSurf,
+      canopyRustle: precomputed.canopyRustle,
+      alpineWind: precomputed.alpineWind,
+      avianChorus: precomputed.avianChorus,
+      cricketChorus: precomputed.cricketChorus,
+      axialHum: precomputed.axialHum,
+      inOptionBWindow: sample.inOptionBWindow,
+      submerged: sample.submerged,
+    };
+  }
+  return {
+    active,
+    coastalSurf: 0,
+    canopyRustle: 0,
+    alpineWind: 0,
+    avianChorus: 0,
+    cricketChorus: 0,
+    axialHum: 0,
+    inOptionBWindow: sample.inOptionBWindow,
+    submerged: sample.submerged,
+  };
 }
