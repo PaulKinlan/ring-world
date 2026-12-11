@@ -313,6 +313,7 @@ export function mountOnboardingUi(
     explore.attach(ui);
     app.hub.addSink(ui.sink);
     cleanups.push(() => app.hub.removeSink(ui.sink));
+    let wasPreviewing = false;
     const offView = app.sim?.on('view', (m) => {
       if (
         isStopped() ||
@@ -345,12 +346,17 @@ export function mountOnboardingUi(
       lastViewPos = m.pos;
       lastPos = m.pos;
       const address = addressFromView(activeSpec, app.address, m);
+      // Ring time (design 61): "Return to now" ends a preview in the sim, which also puts
+      // the speed back to 1. Show that in the Time panel.
+      const previewEnded = wasPreviewing && m.previewing !== true;
+      wasPreviewing = m.previewing === true;
       ui.update({
         address,
         dayFraction: dayFractionAt(activeSpec, absS(m.pos), m.timeS),
         mode: m.mode,
         altitudeM: m.pos.h,
         ...(speedMps !== undefined ? { speedMps } : {}),
+        ...(previewEnded ? { timeScale: 1 } : {}),
       });
     });
     if (offView) cleanups.push(offView);

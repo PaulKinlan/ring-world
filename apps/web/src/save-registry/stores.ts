@@ -227,6 +227,13 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'arrived',
+    `${WEB}/ring-real-time`,
+    'That this browser has opened a ring before (only the first arrival opens on first light)',
+    [local('arcward.arrived.v1')],
+  ),
+  entry(
+    'progress',
     'vista-bookmarks',
     `${UI}/panels/share`,
     'Saved vistas',
