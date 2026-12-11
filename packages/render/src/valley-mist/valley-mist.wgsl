@@ -107,30 +107,24 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   return out;
 }
 
-fn vmHashFinalize(seed: u32) -> f32 {
-  var h = (seed ^ (seed >> 13u)) * 1274126177u;
-  h = h ^ (h >> 16u);
-  return f32(h & 0x00ffffffu) / 16777216.0;
-}
-
 fn vmVnoise2(p: vec2<f32>, salt: u32) -> vmf16 {
   let f = floor(p);
   let i = vec2<i32>(i32(f.x), i32(f.y));
   let u = vmvec2(fract(p));
   let s = u * u * (vmvec2(vmf16(3.0)) - vmf16(2.0) * u);
-  // Factor shared row/column hash multipliers (0-ULP identical to 4x full vmHash21, #4722).
+  // Vectorized 4-corner hash (0-ULP bit-identical to 4x scalar vmHashFinalize, #4722).
   let ux0 = bitcast<u32>(i.x);
   let uy0 = bitcast<u32>(i.y);
-  let hx0 = ux0 * 374761393u;
-  let hx1 = (ux0 + 1u) * 374761393u;
   let saltMix = salt * 2246822519u;
-  let hy0 = (uy0 * 668265263u) ^ saltMix;
-  let hy1 = ((uy0 + 1u) * 668265263u) ^ saltMix;
-  let a = vmf16(vmHashFinalize(hx0 ^ hy0));
-  let b = vmf16(vmHashFinalize(hx1 ^ hy0));
-  let c = vmf16(vmHashFinalize(hx0 ^ hy1));
-  let d = vmf16(vmHashFinalize(hx1 ^ hy1));
-  return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+  let hx = vec4<u32>(ux0, ux0 + 1u, ux0, ux0 + 1u) * 374761393u;
+  let hy = (vec4<u32>(uy0, uy0, uy0 + 1u, uy0 + 1u) * 668265263u) ^ vec4<u32>(saltMix);
+  let seed = hx ^ hy;
+  var h = (seed ^ (seed >> vec4<u32>(13u))) * 1274126177u;
+  h = h ^ (h >> vec4<u32>(16u));
+  let v = vec4<f32>(h & vec4<u32>(0x00ffffffu)) * (1.0 / 16777216.0);
+  let lo = mix(vmf16(v.x), vmf16(v.y), s.x);
+  let hi = mix(vmf16(v.z), vmf16(v.w), s.x);
+  return mix(lo, hi, s.y);
 }
 
 fn vmHgPhase(cosTheta: vmf16, g: vmf16) -> vmf16 {
@@ -158,7 +152,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (!(abs(clipPos.w) > 1e-6)) {
     return vec4<f32>(0.0);
   }
-  let rel = clipPos.xyz / clipPos.w;
+  let invClipW = 1.0 / clipPos.w;
+  let rel = clipPos.xyz * invClipW;
 
   let dist2 = dot(rel, rel);
   // Distance <= 8 m produces nearFade == 0.0 identically.
@@ -187,7 +182,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (abs(dhScaled) < 1e-3) {
     avgExp = exp2(clamp(0.5 * (h0 + h1) * negInvScaleLog2e, -80.0, 0.0));
   } else {
-    avgExp = (in.miscExp.x - exp2(clamp(h1 * negInvScaleLog2e, -80.0, 0.0))) / dhScaled;
+    let exp1 = select(1.0, exp2(clamp(h1 * negInvScaleLog2e, -80.0, 0.0)), h1 > 0.0);
+    avgExp = (in.miscExp.x - exp1) / dhScaled;
   }
   avgExp = clamp(avgExp, 0.0, 1.0);
   // Keep mountain peaks & high ridges crisp above the low-lying basin mist ceiling.
