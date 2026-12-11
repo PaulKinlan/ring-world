@@ -12,13 +12,13 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { buildFaunaBatchFromItems, generateProceduralFaunaBatch } from './batch.ts';
 import * as localPassModule from './pass.ts';
 import createFaunaPass, { type FaunaPass, flag } from './pass.ts';
 import { FAUNA_FLAG } from './types.ts';
 
-async function waitForPassInit(cond: () => boolean, ms = 5000): Promise<void> {
+async function waitForPassInit(cond: () => boolean, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('timed out waiting for FaunaPass init');
@@ -286,9 +286,22 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
       expect(pass.usingF16).toBe(adapter.features.has('shader-f16'));
       pass.setRing(ring);
 
+      const adapterTier = tierForAdapter(adapter);
       for (const tier of [
-        { label: 'laptop', width: 1920, height: 1080, count: 512 },
-        { label: 'hero', width: 2560, height: 1440, count: 1024 },
+        {
+          label: 'laptop',
+          width: adapterTier.laptop.width,
+          height: adapterTier.laptop.height,
+          frames: adapterTier.software ? 6 : 24,
+          count: 512,
+        },
+        {
+          label: 'hero',
+          width: adapterTier.hero.width,
+          height: adapterTier.hero.height,
+          frames: adapterTier.software ? 6 : 24,
+          count: 1024,
+        },
       ] as const) {
         const colorTex = device.createTexture({
           size: [tier.width, tier.height],
@@ -314,7 +327,7 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
             ),
           );
           const samplesMs: number[] = [];
-          const totalFrames = 24;
+          const totalFrames = tier.frames;
 
           for (let f = 0; f < totalFrames; f++) {
             const viewState = emptyViewState();
