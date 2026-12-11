@@ -1,5 +1,6 @@
 // The .arcward format over a fake localStorage (Node): round trip, refusals that leave
 // storage untouched, old versions, ring-only files, rollback and a fuzz test.
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import {
   createSaveRegistry,
@@ -751,18 +752,25 @@ describe('speed', () => {
     }
     const source = world(big);
     const size = Object.values(big).reduce((n, v) => n + v.length, 0);
-    const t0 = performance.now();
-    const file = await bytesOf(exportWorld({ registry: source.registry }));
-    const exportMs = performance.now() - t0;
+    let file = new Uint8Array(0);
+    const exported = await measureBudget(
+      async () => {
+        file = await bytesOf(exportWorld({ registry: source.registry }));
+      },
+      { warmups: 0, rounds: 3 },
+    );
     const target = world({});
-    const t1 = performance.now();
-    await importWorld(streamOf(file, 16_384), { mode: 'replace', registry: target.registry });
-    const importMs = performance.now() - t1;
-    console.log(
-      `world file: ${(size / 1048576).toFixed(1)} MiB of saves -> ${(file.byteLength / 1048576).toFixed(1)} MiB file, ` +
-        `export ${exportMs.toFixed(0)} ms, import ${importMs.toFixed(0)} ms`,
+    const imported = await measureBudget(
+      async () => {
+        await importWorld(streamOf(file, 16_384), { mode: 'replace', registry: target.registry });
+      },
+      { warmups: 0, rounds: 3 },
+    );
+    console.info(
+      `[world-file] ${(size / 1048576).toFixed(1)} MiB of saves -> ${(file.byteLength / 1048576).toFixed(1)} MiB file, ` +
+        `export ${exported.ms.toFixed(0)} ms, import ${imported.ms.toFixed(0)} ms (budget: export under 5000 ms, 10x cap 50000 ms)`,
     );
     expect(target.local.snapshot()).toBe(source.local.snapshot());
-    expect(exportMs).toBeLessThan(50_000);
+    expect(exported.normalisedMs).toBeLessThan(50_000);
   }, 120_000);
 });
