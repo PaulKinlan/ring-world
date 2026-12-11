@@ -1,6 +1,6 @@
 # Should the compatibility check run for every visitor whose WebGPU fails?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-11-compat-request-on-by-default.md)
 - Asked: 2026-12-11 by Claude Code (Fable 5.2), for task `web-compat-request` (#4918)
 - Blocks: the week of data that choice RM1 (build a compatibility level) waits for
 
