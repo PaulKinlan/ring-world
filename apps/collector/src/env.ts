@@ -29,6 +29,10 @@ export interface Env {
   WORLD_DB?: D1Database;
   /** Optional R2 bucket for shared-world Echo-Stone audio clips; falls back to D1 `echo_stone_audio.blob`. */
   ECHO_AUDIO_BUCKET?: R2Bucket;
+  /** Optional R2 bucket for Ring of the Day offered postcards; falls back to D1 `day_atlas_postcard_blobs.blob`. */
+  DAY_POSTCARDS_BUCKET?: R2Bucket;
+  /** Worker secret signing server-issued anonymous player identity cookies (`arcward_id`, Threat Model 40 §6, #4859). */
+  IDENTITY_SECRET?: string;
   OBS_AE?: AnalyticsEngineDataset;
   /** Workers Rate Limiting bindings shared across isolates (`wrangler.jsonc` `ratelimits`). */
   RL_WORLD_WRITE_ID?: RateLimit;
