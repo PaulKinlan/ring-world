@@ -21,6 +21,10 @@ import {
   normalizeA11yPreferences,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import {
+  attachOptionsChromeCaps,
+  type ChromeCapsTriggerHandle,
+} from '../chrome-caps/ui-triggers.ts';
 import { buildFlagHubUrl } from '../flag-hub/url.ts';
 import { appendKeptQueryExtras } from '../instant-class-switch/transform.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
@@ -281,6 +285,21 @@ dialog.aw-opt-dialog::backdrop {
   color: #f4f7fc;
   font: inherit;
 }
+.aw-opt-select {
+  min-height: 30px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(147, 229, 255, 0.4);
+  background: #121c2c;
+  color: #f4f7fc;
+  font: inherit;
+  font-size: 12px;
+}
+.aw-opt-select:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 2px;
+}
 .aw-opt-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -464,6 +483,16 @@ dialog.aw-opt-dialog::backdrop {
     background: HighlightText;
     color: Highlight;
     border-color: HighlightText;
+  }
+  .aw-opt-select {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border: 1px solid ButtonText;
+  }
+  .aw-opt-select:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
   .aw-opt-trigger,
   .aw-opt-trigger:hover:not(:disabled),
@@ -765,6 +794,7 @@ export function attachOptionsDrawer(
   let quickWorldBoxEl: HTMLElement | null = null;
   let quickAudioBoxEl: HTMLElement | null = null;
   let quickComfortBoxEl: HTMLElement | null = null;
+  let chromeCapsHandle: ChromeCapsTriggerHandle | null = null;
 
   const commitA11yPatch = (patch: Partial<A11yPreferences>): void => {
     a11yPrefs = normalizeA11yPreferences({ ...a11yPrefs, ...patch });
@@ -1190,6 +1220,7 @@ export function attachOptionsDrawer(
     if (dialogEl) {
       if (open) {
         syncUi();
+        chromeCapsHandle?.onOpen();
         if (typeof dialogEl.showModal === 'function') {
           try {
             if (!dialogEl.open) dialogEl.showModal();
@@ -1625,6 +1656,22 @@ export function attachOptionsDrawer(
     quickComfort.appendChild(comfortSliders);
     quickComfortBoxEl = quickComfort;
     dialog.appendChild(quickComfort);
+
+    chromeCapsHandle = attachOptionsChromeCaps({
+      app,
+      doc,
+      win: win as Parameters<typeof attachOptionsChromeCaps>[0]['win'],
+      pipHost: comfortRow,
+      audioHost: quickAudio,
+      onStatus(msg) {
+        statusText = msg;
+        if (statusEl && !stopped) statusEl.textContent = msg;
+      },
+    });
+    removers.push(() => {
+      chromeCapsHandle?.dispose();
+      chromeCapsHandle = null;
+    });
 
     const listWrap = doc.createElement('section');
     listWrap.className = 'aw-opt-section';
