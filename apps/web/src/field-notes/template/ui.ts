@@ -36,6 +36,12 @@ export const FIELD_NOTE_CSS = `
   margin: 0;
   font: 400 0.9rem/1.5 ui-serif, Georgia, 'Times New Roman', serif;
 }
+.aw-fn-badge {
+  margin: 0;
+  font-size: 0.72rem;
+  letter-spacing: 0.03em;
+  color: rgba(244, 238, 226, 0.58);
+}
 .aw-fn-status {
   margin: 0;
   min-height: 1.2em;
@@ -69,6 +75,8 @@ export interface FieldNoteCardView {
   /** The card shows while photo mode is open. */
   readonly visible: boolean;
   readonly note: string;
+  /** True when phrased on the user's device by Chrome's built-in LanguageModel (#4917). */
+  readonly deviceAuthored?: boolean;
   /** What just happened ("Saved with this photo."), or empty. */
   readonly status: string;
   /** A postcard is being made. */
@@ -120,6 +128,8 @@ export function createFieldNoteCard(
   root.hidden = true;
   const title = el(doc, 'h3', 'aw-fn-title', 'Field note');
   const note = el(doc, 'p', 'aw-fn-note');
+  const badge = el(doc, 'p', 'aw-fn-badge', 'written on your device');
+  badge.hidden = true;
   const status = el(doc, 'p', 'aw-fn-status');
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
@@ -129,7 +139,7 @@ export function createFieldNoteCard(
   const postcardBtn = el(doc, 'button', 'aw-fn-btn', 'Save postcard with note');
   postcardBtn.type = 'button';
   row.append(copyBtn, postcardBtn);
-  root.append(title, note, status, row);
+  root.append(title, note, badge, status, row);
 
   copyBtn.addEventListener('click', () => handlers.onCopy());
   postcardBtn.addEventListener('click', () => handlers.onPostcard());
@@ -147,6 +157,7 @@ export function createFieldNoteCard(
     sync(view) {
       root.hidden = !view.visible || view.note.length === 0;
       if (note.textContent !== view.note) note.textContent = view.note;
+      badge.hidden = view.deviceAuthored !== true || view.note.length === 0;
       if (status.textContent !== view.status) status.textContent = view.status;
       copyBtn.disabled = view.note.length === 0;
       postcardBtn.disabled = view.busy || !view.canPostcard || view.note.length === 0;
