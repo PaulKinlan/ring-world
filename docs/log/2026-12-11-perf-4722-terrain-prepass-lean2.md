@@ -74,4 +74,5 @@ All 7 reference views pass well under the `2.5%` (`channelThreshold = 16`) visua
 - `pnpm exec biome check` on all edited TS files: **PASS (`0` issues)**.
 - `pnpm --filter @arcward/render exec vitest run --project node src/terrain/`: **13/13 files, 112/112 tests PASS** (`pass-lifecycle.test.ts` + `materials.test.ts` `--repeats 5`: `2/2`, `36/36 x 5` PASS in `1.98 s`).
 - `pnpm check --browser=none`: **PASS in `19 s`** (`19/19` repo checks, `@arcward/render` lint/typecheck/298 Node test files, `@arcward/web` lint/typecheck/build/306 Node test files / 1,771 tests).
-- Pending `[chromium-slot]`: terrain Chromium/WebGPU browser suite + full uncached `pnpm check` on merged `origin/main`.
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/terrain/`: **7/7 files, 32/32 tests PASS** on Apple Metal 3.
+- Uncached full workspace + Chromium/WebGPU `pnpm check` (`e2d343522`, `0` cached): **`pnpm check passed on e2d343522 in 43 s`** (`19/19` repo checks `2.3 s`; `@arcward/render:test:node` `300/300` / `2,134/2,134`; `@arcward/web:test:node` `312/312` / `1,815/1,815`; `@arcward/render:test:browser` `180 passed | 1 skipped (181)` / `535 passed | 1 skipped (536)` in `17.6 s`).
