@@ -22,7 +22,9 @@ Implemented the two zero-regression Chrome observability capabilities approved i
 
 ## Checks
 
-- `pnpm exec biome check`: PASS (`0` errors, `0` warnings)
-- `pnpm --filter @arcward/obs exec vitest run --project node --repeats 3 src/browser-sources.test.ts`: PASS (`9/9` × 3)
+- `pnpm exec biome check` (6 touched source/test files): PASS (`0` errors, `0` warnings)
+- `pnpm --filter @arcward/obs exec vitest run --project node --repeats 5 src/browser-sources.test.ts`: PASS (`9/9` × 5 in `1.59 s`, `0` flakes)
+- `pnpm --filter @arcward/web exec vitest run --project node --repeats 5 src/skeleton/crash-report.test.ts`: PASS (`3/3` × 5 in `1.11 s`, `0` flakes)
 - `pnpm --filter @arcward/web exec vitest run --project node --repeats 3 src/skeleton/crash-report.test.ts src/skeleton/wire.test.ts src/skeleton/bundle-diet.test.ts`: PASS (`13/13` × 3)
-- Off-GPU `pnpm check --browser=none --no-shared-browser`: pending below
+- Off-GPU `pnpm check --browser=none --no-shared-browser` (merged with `origin/main` `e4c4b292c`): PASS (`pnpm check passed on d00e821bf in 54 s`; `19/19` repo checks + `23/23` Turbo tasks across `@arcward/{audio,collector,obs,render,sim,ui,web}`, incl. `@arcward/obs` `9/9` / `102/102`, `@arcward/web` `typecheck`, `lint`, `build`, `test:node` `279/279` / `1,570/1,570`, and `@arcward/collector:build`)
+- Full Chromium `[chromium-slot]` `pnpm check` (`@arcward/obs:test:browser` + `@arcward/web:test:browser`): queued pending `[chromium-slot]` handoff
