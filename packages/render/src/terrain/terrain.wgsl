@@ -79,18 +79,17 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
   @location(1) atlasUv: vec2<f32>,
-  @location(2) parentUv: vec2<f32>,
-  @location(3) detailCoord: vec2<f32>,
+  @location(2) detailCoord: vec2<f32>,
   // x: cosTheta, y: sinTheta, z: morph in [0, 1], w: flat-water suppression factor in [0, 1]
-  @location(4) cylAndMorph: vec4<f32>,
+  @location(3) cylAndMorph: vec4<f32>,
   // x: height above water level (m, clamped when flat water active), y: water-vertex coverage (0..1),
   // z: true unclamped signed height above water level (m) for smooth sub-quad coastline contours,
   // w: unwrapped Option B cylinder strip-pair coordinate `sNorm * bandPairs` (0 on open rings & Option A)
-  @location(5) waterState: vec4<f32>,
+  @location(4) waterState: vec4<f32>,
   // x: resident layer, y: packedParent bitfield
-  @location(6) @interpolate(flat) layerInfo: vec2<u32>,
+  @location(5) @interpolate(flat) layerInfo: vec2<u32>,
   // Camera-relative tangent (ds, du) in metres for exact digging cutout discard (DCE'd when !TER_HAS_DIG_CUTOUT)
-  @location(7) digSU: vec2<f32>,
+  @location(6) digSU: vec2<f32>,
 };
 
 fn isInDigCutout(su: vec2<f32>) -> bool {
@@ -359,6 +358,15 @@ fn sampleCoarseHeight(
 const MAT_UV_MIN: f32 = 0.5 / 65.0;
 const MAT_UV_MAX: f32 = 64.5 / 65.0;
 
+// Derives exact 65x65 parent material/slope texel UV from child `matUv` + `packedParent` quadrant
+// bits when `hasParent` is set (`residentLevel == selectedLevel`, so `uvOff == 0`, `uvScale == 1`),
+// eliminating the `@location(2) parentUv` varying and unconditional parent UV derivatives (#4722).
+fn terrainParentMatUv(matUv: vec2<f32>, packedParent: u32) -> vec2<f32> {
+  let subS = f32(packedParent & 1u);
+  let subU = f32((packedParent >> 1u) & 1u);
+  return matUv * 0.5 + vec2<f32>(subS * 32.0 + 0.25, subU * 32.0 + 0.25) * (1.0 / 65.0);
+}
+
 fn isWaterMaterialSample(c: vec4<f32>) -> bool {
   let drgb = c.rgb - terrain.waterMaterial.rgb;
   return dot(drgb, drgb) < 0.0036 &&
@@ -409,7 +417,31 @@ fn sampleMatFootprint(
   let edgeMargin = min(uv - minUv, maxUv - uv);
   let bound = min(edgeMargin, maxSpan);
   let l = i32(layer);
-  let c0Water = excludeWater && isWaterMaterialSample(c0);
+  // Water-free fast path (compile-time active when `!TER_HAS_WATER`): weights sum identically to 1.0,
+  // avoiding all 5 `isWaterMaterialSample` checks, `wSum` accumulation, and division (#4722).
+  if (!excludeWater) {
+    var filtered = c0 * 0.36;
+    if (dxSq > FOOTPRINT_MIN_SQ) {
+      let ox = clamp(dx * 0.5, -bound, bound);
+      filtered += (
+        textureSampleLevel(materialTex, linearSampler, uv - ox, l, 0.0) +
+        textureSampleLevel(materialTex, linearSampler, uv + ox, l, 0.0)
+      ) * 0.16;
+    } else {
+      filtered += c0 * 0.32;
+    }
+    if (dySq > FOOTPRINT_MIN_SQ) {
+      let oy = clamp(dy * 0.5, -bound, bound);
+      filtered += (
+        textureSampleLevel(materialTex, linearSampler, uv - oy, l, 0.0) +
+        textureSampleLevel(materialTex, linearSampler, uv + oy, l, 0.0)
+      ) * 0.16;
+    } else {
+      filtered += c0 * 0.32;
+    }
+    return mix(c0, filtered, smoothstep(0.85, 1.85, footprint));
+  }
+  let c0Water = isWaterMaterialSample(c0);
   var wSum = select(0.36, 0.0, c0Water);
   var acc = c0 * wSum;
   // Skip texture taps along screen axes whose footprint is already sub-texel.
@@ -417,8 +449,8 @@ fn sampleMatFootprint(
     let ox = clamp(dx * 0.5, -bound, bound);
     let c1 = textureSampleLevel(materialTex, linearSampler, uv - ox, l, 0.0);
     let c2 = textureSampleLevel(materialTex, linearSampler, uv + ox, l, 0.0);
-    let w1 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c1));
-    let w2 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c2));
+    let w1 = select(0.16, 0.0, isWaterMaterialSample(c1));
+    let w2 = select(0.16, 0.0, isWaterMaterialSample(c2));
     acc += c1 * w1 + c2 * w2;
     wSum += w1 + w2;
   } else {
@@ -430,8 +462,8 @@ fn sampleMatFootprint(
     let oy = clamp(dy * 0.5, -bound, bound);
     let c3 = textureSampleLevel(materialTex, linearSampler, uv - oy, l, 0.0);
     let c4 = textureSampleLevel(materialTex, linearSampler, uv + oy, l, 0.0);
-    let w3 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c3));
-    let w4 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c4));
+    let w3 = select(0.16, 0.0, isWaterMaterialSample(c3));
+    let w4 = select(0.16, 0.0, isWaterMaterialSample(c4));
     acc += c3 * w3 + c4 * w4;
     wSum += w3 + w4;
   } else {
@@ -556,13 +588,12 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
     );
   }
 
-  let subS = f32(packedParent & 1u);
-  let subU = f32((packedParent >> 1u) & 1u);
-  let parentUv = vec2<f32>(subS * 0.5, subU * 0.5) + vec2<f32>(morphedNorm.x, sampleNormU) * 0.5;
-
   // Blend height and water mask smoothly toward the resident parent tile during CDLOD morph
   // so omitted fine octaves never pop at L / L+1 boundaries.
   if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
+    let subS = f32(packedParent & 1u);
+    let subU = f32((packedParent >> 1u) & 1u);
+    let parentUv = vec2<f32>(subS * 0.5, subU * 0.5) + vec2<f32>(morphedNorm.x, sampleNormU) * 0.5;
     let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
     let parentOriginS = tileOriginS - subS * edgeM;
     let parentOriginU = tileOriginU - subU * edgeM;
@@ -631,7 +662,6 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.camRelPos = camRelPos;
   out.atlasUv = atlasUv;
-  out.parentUv = parentUv;
   out.detailCoord =
     vec2<f32>(tile.atlasUvAndStep.w, tile.morphParams.w) + vec2<f32>(morphedNorm.x, sampleNormU) * edgeM;
   out.cylAndMorph = vec4<f32>(cosTheta, sinTheta, morph, effectiveSuppress);
@@ -653,40 +683,44 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let minUv = vec2<f32>(MAT_UV_MIN);
   let maxUv = vec2<f32>(MAT_UV_MAX);
   let matUv = clamp((in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
-  let pMatUv = clamp((in.parentUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
   let uvDx = dpdx(matUv);
   let uvDy = dpdy(matUv);
-  let pUvDx = dpdx(pMatUv);
-  let pUvDy = dpdy(pMatUv);
-  let rawSignedH = in.waterState.z;
-  let rawSignedFw = max(fwidth(rawSignedH), 0.04);
+  var rawSignedFw: f32 = 0.04;
+  if (TER_HAS_WATER) {
+    rawSignedFw = max(fwidth(in.waterState.z), 0.04);
+  }
 
   let layer = in.layerInfo.x;
   let packedParent = in.layerInfo.y;
   let morph = in.cylAndMorph.z;
   let waterClearanceM = in.waterState.x;
-  let excludeWater = rawSignedH > 0.05;
+  let rawSignedH = select(waterClearanceM, in.waterState.z, TER_HAS_WATER);
+  let excludeWater = TER_HAS_WATER && rawSignedH > 0.05;
 
   // Open water lies strictly flat at waterLevelM. Close-up (< 1.8 km) uses vertical clearance so
   // steep coastal cliffs stay dry rock right down to sea level; mid/high-altitude coastlines
   // (> 3.5 km, where quad footprints are wide) blend smoothly to the anti-aliased sub-quad
   // `rawSignedH = 0` contour so bays, coves, and islands never stair-step into 90-deg squares (#1055).
-  // Evaluate shoreWater ahead of texture fetches (after derivatives above) so pure open-ocean
-  // fragments bypass footprint/slope/morph lookups cleanly (#794).
+  // Dry buckets (`!TER_HAS_WATER`) dead-code eliminate all water mask, contour, and glint paths (#4722).
   let dist2 = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(dist2, 1e-8));
   let distM = dist2 * invDist;
-  let waterMask = clamp(in.waterState.y, 0.0, 1.0);
-  let farOceanBlend = smoothstep(1600.0, 3600.0, distM);
-  let suppressFrac = clamp(in.cylAndMorph.w, 0.0, 1.0) * (1.0 - farOceanBlend);
-  let closeShoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
-  let contourWater = select(1.0 - smoothstep(-rawSignedFw, 0.0, rawSignedH), 1.0, waterMask >= 0.999) * (1.0 - suppressFrac);
-  let farContourBlend = smoothstep(1800.0, 3500.0, distM);
-  let shoreWater = mix(closeShoreWater, contourWater, farContourBlend);
+  var suppressFrac: f32 = 0.0;
+  var farContourBlend: f32 = 0.0;
+  var shoreWater: f32 = 0.0;
+  if (TER_HAS_WATER) {
+    let waterMask = clamp(in.waterState.y, 0.0, 1.0);
+    let farOceanBlend = smoothstep(1600.0, 3600.0, distM);
+    suppressFrac = clamp(in.cylAndMorph.w, 0.0, 1.0) * (1.0 - farOceanBlend);
+    let closeShoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+    let contourWater = select(1.0 - smoothstep(-rawSignedFw, 0.0, rawSignedH), 1.0, waterMask >= 0.999) * (1.0 - suppressFrac);
+    farContourBlend = smoothstep(1800.0, 3500.0, distM);
+    shoreWater = mix(closeShoreWater, contourWater, farContourBlend);
+  }
 
   var mat: vec4<f32>;
   var slope: vec2<f32>;
-  if (shoreWater >= 0.9999 && suppressFrac <= 0.0) {
+  if (TER_HAS_WATER && shoreWater >= 0.9999 && suppressFrac <= 0.0) {
     mat = terrain.waterMaterial;
     slope = vec2<f32>(0.0);
   } else {
@@ -695,26 +729,36 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
     if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
       let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
-      let pMat = sampleMatFootprint(pMatUv, pUvDx, pUvDy, parentLayer, excludeWater);
+      let pMatUv = terrainParentMatUv(matUv, packedParent);
+      // Parent tile is already 2x coarser in world space; a single hardware bilinear tap avoids
+      // compiling a second 5-tap anisotropic footprint filter inside fs (#4722).
+      let pMat = textureSampleLevel(materialTex, linearSampler, pMatUv, i32(parentLayer), 0.0);
       let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
-      // Keep dry children from morphing into an all-water parent's colour/slope; waterState handles water.
-      let pDiffRgb = pMat.rgb - terrain.waterMaterial.rgb;
-      var pIsWater = 0.0;
-      if (dot(pDiffRgb, pDiffRgb) < 0.0064) {
-        pIsWater =
-          (1.0 - smoothstep(0.01, 0.08, length(pDiffRgb))) *
-          (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
+      if (TER_HAS_WATER) {
+        // Keep dry children from morphing into an all-water parent's colour/slope; waterState handles water.
+        let pDiffRgb = pMat.rgb - terrain.waterMaterial.rgb;
+        var pIsWater = 0.0;
+        if (dot(pDiffRgb, pDiffRgb) < 0.0064) {
+          pIsWater =
+            (1.0 - smoothstep(0.01, 0.08, length(pDiffRgb))) *
+            (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
+        }
+        mat = mix(mat, mix(pMat, mat, pIsWater), morph);
+        slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
+      } else {
+        mat = mix(mat, pMat, morph);
+        slope = mix(slope, pSlope, morph);
       }
-      mat = mix(mat, mix(pMat, mat, pIsWater), morph);
-      slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
     }
 
-    mat = mix(mat, terrain.waterMaterial, shoreWater);
-    slope = slope * (1.0 - shoreWater);
+    if (TER_HAS_WATER) {
+      mat = mix(mat, terrain.waterMaterial, shoreWater);
+      slope = slope * (1.0 - shoreWater);
+    }
   }
   // Display coastal seabed fallback on suppressed water-tagged texels only after morph pIsWater
   // filtering so dry children morphing toward water parents retain their true land material.
-  if (TER_HAS_SUPPRESS) {
+  if (TER_HAS_WATER && TER_HAS_SUPPRESS) {
     if (suppressFrac > 0.0 && waterClearanceM < 12.0) {
       let wDiffRgb = mat.rgb - terrain.waterMaterial.rgb;
       if (dot(wDiffRgb, wDiffRgb) < 0.0064 || mat.a < 0.78) {
@@ -728,6 +772,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           var cleanMat = sampleMatSuppressed(matUv, layer, suppressFrac);
           if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
             let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+            let pMatUv = terrainParentMatUv(matUv, packedParent);
             let cleanParent = sampleMatSuppressed(pMatUv, parentLayer, suppressFrac);
             cleanMat = mix(cleanMat, cleanParent, morph);
           }
@@ -869,7 +914,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     spec = landSpec;
 
     // Anisotropic micro-ripple Fresnel star glint on M1 water (materialId == 0, #252).
-    if (shoreWater > 0.02) {
+    if (TER_HAS_WATER && shoreWater > 0.02) {
       let rippleFade = 1.0 - smoothstep(400.0, 8000.0, distM);
       var Nwh = Nh;
       if (rippleFade > 0.001) {
@@ -922,7 +967,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // when M1.5 water suppression is active (`terrain.detail.y > 0`) so the 14..16.1 km WaterPass
   // fade-out and 16..40 km mid-field ocean transition seamlessly into the horizon (#1319).
   // Gated by `terrain.detail.y > 0` so M1 flat-water baselines stay bit-for-bit unchanged.
-  if (TER_HAS_SUPPRESS) {
+  if (TER_HAS_WATER && TER_HAS_SUPPRESS) {
     if (shoreWater > 0.01 && terrain.detail.y > 0.0 && distM > 2000.0) {
       let Vwh = tv3(-in.camRelPos * invDist);
       let nwh = tv3(tf(-sinTheta), tf(0.0), tf(cosTheta));
