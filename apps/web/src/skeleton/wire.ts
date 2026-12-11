@@ -355,6 +355,16 @@ export function startSkeleton(
           statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
         );
       }
+      if (opts.hud !== false) {
+        void import('../save-registry/persistence-ui.ts')
+          .then(({ attachStoragePersistenceOptions }) => {
+            if (stopped) return;
+            stops.push(attachStoragePersistenceOptions());
+          })
+          .catch((err: unknown) => {
+            obs.error(err, { kind: 'storage-persistence.load' });
+          });
+      }
       if (enableBareLaunchers) {
         const launchers = attachBareRootLaunchers(app, {
           openRenderPort,
