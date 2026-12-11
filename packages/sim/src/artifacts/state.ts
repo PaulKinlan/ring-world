@@ -5,6 +5,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { featuresNear } from '@arcward/worldgen';
 import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
+import { ringNowS } from '../clock/clock.ts';
 import { TICK_S } from '../core/sim.ts';
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
@@ -160,7 +161,7 @@ export function placeWorldBottle(
   const { bottle, op } = log.applyPlaceBottle(
     req.pos,
     req.phrase,
-    world.clock.timeS,
+    ringNowS(world.clock),
     world.ring.circumferenceM,
     req.author,
   );
@@ -198,7 +199,7 @@ export function placeWorldChime(
     req.pos,
     req.scale,
     req.material,
-    world.clock.timeS,
+    ringNowS(world.clock),
     world.ring.circumferenceM,
     req.author,
   );
@@ -212,7 +213,7 @@ export function placeWorldChime(
 export function removeWorldArtifact(world: World, id: string, author?: string): ArtifactOp | null {
   const log = getWorldArtifactLog(world);
   if (!log) return null;
-  return log.applyRemove(id, world.clock.timeS, author);
+  return log.applyRemove(id, ringNowS(world.clock), author);
 }
 
 /** Lists all artifacts on the active ring (empty when disabled or no ring). */
@@ -226,7 +227,7 @@ export function queryVisibleWorldArtifacts(world: World, maxCount = 12): Visible
   if (!world.ring) return [];
   const log = getWorldArtifactLog(world);
   if (!log) return [];
-  return log.queryVisible(world.ring, world.view.pos, world.clock.timeS, maxCount);
+  return log.queryVisible(world.ring, world.view.pos, ringNowS(world.clock), maxCount);
 }
 
 /** Queries audible wind chimes around `world.view.pos` in listener camera stereo frame. */
@@ -248,7 +249,9 @@ export function importWorldArtifactSnapshot(world: World, snapshot: unknown): bo
   if (!world.ring) return false;
   const log = getWorldArtifactLog(world);
   if (!log) return false;
-  return log.importSnapshot(snapshot, world.ring.circumferenceM, world.ring);
+  const ok = log.importSnapshot(snapshot, world.ring.circumferenceM, world.ring);
+  if (ok) log.reanchorTimestamps(world.clock);
+  return ok;
 }
 
 /**

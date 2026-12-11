@@ -116,7 +116,10 @@ export interface AgentPose {
 export interface AgentSurroundings {
   readonly version: typeof AGENT_API_VERSION;
   readonly tick: number;
+  /** Time currently on show (`world.clock.timeS`; moved by pause/speed/jump previews). */
   readonly simTimeS: number;
+  /** Authoritative ring time (`ringNowS(world.clock)`); equals `simTimeS` in `free` mode. */
+  readonly ringTimeS: number;
   readonly pose: AgentPose;
   readonly environment: AgentEnvironment;
   readonly radar: readonly AgentRadarItem[];
