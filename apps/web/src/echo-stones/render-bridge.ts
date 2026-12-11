@@ -10,8 +10,41 @@ import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const ECHO_STONES_FLAG = 'echo-stones';
+export const ECHO_STONE_PULSE_EVENT = 'arcward:echo-stone-pulse';
 export const MAX_VISIBLE_ECHO_STONES = 48;
 export const MAX_ECHO_STONES_RING_KEY_CHARS = 256;
+
+export interface EchoStonePulseDetail {
+  readonly stoneId?: string;
+  readonly seed?: number;
+  readonly active: boolean;
+  readonly intensity?: number;
+}
+
+/** Deterministic non-zero uint32 hash matching stone render items across main thread and render bridge. */
+export function hashEchoStoneId(id: string): number {
+  let h = 0x811c_9dc5;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 0x0100_0193);
+  }
+  return h >>> 0 || 1;
+}
+
+/** Dispatches a public 3D Echo-Stone monolith pulse event cleanly (no-op if Echo-Stones bridge is inactive). */
+export function dispatchEchoStonePulse(
+  target: Pick<EventTarget, 'dispatchEvent'> | null | undefined,
+  detail: EchoStonePulseDetail,
+): void {
+  if (!target || typeof target.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') {
+    return;
+  }
+  try {
+    target.dispatchEvent(new CustomEvent<EchoStonePulseDetail>(ECHO_STONE_PULSE_EVENT, { detail }));
+  } catch {
+    // Isolate detached or stub EventTarget errors from callers.
+  }
+}
 
 export const ECHO_TIMBRES = ['crystal', 'brass', 'basalt', 'reed'] as const;
 export type EchoTimbre = (typeof ECHO_TIMBRES)[number];
@@ -53,6 +86,13 @@ export type EchoStonesPortPayload =
       readonly items: readonly EchoStoneRenderItem[];
     }
   | {
+      readonly type: 'pulseStone';
+      readonly ringKey: RingKey;
+      readonly seed: number;
+      readonly active: boolean;
+      readonly intensity?: number;
+    }
+  | {
       readonly type: 'setReducedMotion';
       readonly reduced: boolean;
     }
@@ -70,6 +110,7 @@ export interface EchoStonesPassTaker {
 
 export interface EchoStonesSender {
   sendStones(rk: RingKey, items: readonly EchoStoneRenderItem[]): void;
+  pulseStone(rk: RingKey, stoneOrSeed: number | string, active: boolean, intensity?: number): void;
   setReducedMotion(reduced: boolean): void;
   clear(rk?: RingKey): void;
   close(): void;
@@ -222,6 +263,17 @@ export function isEchoStonesPortMessage(value: unknown): value is EchoStonesPort
   );
 }
 
+function normalizePulseSeed(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const u = Math.trunc(raw) >>> 0;
+    return u === 0 ? 1 : u;
+  }
+  if (typeof raw === 'string' && raw.length > 0 && raw.length <= 64) {
+    return hashEchoStoneId(raw);
+  }
+  return 0;
+}
+
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
 export function createEchoStonesSender(port: MessagePort | null | undefined): EchoStonesSender {
   let closed = false;
@@ -242,6 +294,25 @@ export function createEchoStonesSender(port: MessagePort | null | undefined): Ec
         type: 'setStones',
         ringKey: cleanKey,
         items: sanitizeEchoStoneRenderItems(items),
+      });
+    },
+    pulseStone(
+      rk: RingKey,
+      stoneOrSeed: number | string,
+      active: boolean,
+      intensity?: number,
+    ): void {
+      const cleanKey = normalizeRingKey(rk);
+      const cleanSeed = normalizePulseSeed(stoneOrSeed);
+      if (!cleanKey || cleanSeed === 0) return;
+      const isActive = Boolean(active);
+      const cleanIntensity = clamp01(intensity, isActive ? 1 : 0);
+      post({
+        type: 'pulseStone',
+        ringKey: cleanKey,
+        seed: cleanSeed,
+        active: isActive && cleanIntensity > 0,
+        intensity: cleanIntensity,
       });
     },
     setReducedMotion(reduced: boolean): void {
@@ -281,7 +352,32 @@ export function attachEchoStonesRenderBridge(
     readonly ringKey: RingKey;
     readonly items: readonly EchoStoneRenderItem[];
   } | null = null;
+  let pulseRingKey: RingKey | null = null;
+  const activePulses = new Map<number, number>();
   let takers: EchoStonesPassTaker[] = [];
+
+  const applyPulsesToItems = (
+    rk: RingKey,
+    items: readonly EchoStoneRenderItem[],
+  ): readonly EchoStoneRenderItem[] => {
+    if (activePulses.size === 0 || pulseRingKey !== rk || items.length === 0) {
+      return items;
+    }
+    let out: EchoStoneRenderItem[] | null = null;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (!item || item.seed === undefined) continue;
+      const pulse = activePulses.get(item.seed);
+      if (pulse === undefined) continue;
+      if (!out) out = items.slice();
+      out[i] = {
+        ...item,
+        activation: Math.max(item.activation ?? 0.25, pulse),
+        scale: Math.max(item.scale ?? 1, 1 + 0.1 * pulse),
+      };
+    }
+    return out ?? items;
+  };
 
   const pushStonesToTakers = (items: readonly EchoStoneRenderItem[]): void => {
     for (let i = 0; i < takers.length; i++) {
@@ -319,7 +415,7 @@ export function attachEchoStonesRenderBridge(
     if (takers.length === 0) return;
     pushReducedMotionToTakers(reducedMotion);
     if (latestBatch !== null && (activeRingKey === null || latestBatch.ringKey === activeRingKey)) {
-      pushStonesToTakers(latestBatch.items);
+      pushStonesToTakers(applyPulsesToItems(latestBatch.ringKey, latestBatch.items));
     } else {
       pushStonesToTakers([]);
     }
@@ -337,12 +433,18 @@ export function attachEchoStonesRenderBridge(
         if (latestBatch?.ringKey === cleanKey) {
           latestBatch = null;
         }
+        if (pulseRingKey === cleanKey) {
+          activePulses.clear();
+          pulseRingKey = null;
+        }
         if (activeRingKey === null || cleanKey === activeRingKey) {
           pushStonesToTakers([]);
         }
         return;
       }
       latestBatch = null;
+      activePulses.clear();
+      pulseRingKey = null;
       pushStonesToTakers([]);
       return;
     }
@@ -354,13 +456,47 @@ export function attachEchoStonesRenderBridge(
       }
       return;
     }
+    if (msgType === 'pulseStone') {
+      const cleanKey = normalizeRingKey(own(data, 'ringKey'));
+      if (!cleanKey) return;
+      const seed = normalizePulseSeed(own(data, 'seed'));
+      if (seed === 0) return;
+      const isActive = own(data, 'active') === true;
+      const rawIntensity = own(data, 'intensity');
+      const intensity = clamp01(
+        typeof rawIntensity === 'number' ? rawIntensity : undefined,
+        isActive ? 1 : 0,
+      );
+      if (pulseRingKey !== cleanKey) {
+        activePulses.clear();
+        pulseRingKey = cleanKey;
+      }
+      if (isActive && intensity > 0) {
+        if (!activePulses.has(seed) && activePulses.size >= MAX_VISIBLE_ECHO_STONES) {
+          const oldest = activePulses.keys().next().value;
+          if (oldest !== undefined) activePulses.delete(oldest);
+        }
+        activePulses.set(seed, intensity);
+      } else {
+        activePulses.delete(seed);
+      }
+      if (
+        takers.length > 0 &&
+        latestBatch !== null &&
+        latestBatch.ringKey === cleanKey &&
+        (activeRingKey === null || cleanKey === activeRingKey)
+      ) {
+        pushStonesToTakers(applyPulsesToItems(latestBatch.ringKey, latestBatch.items));
+      }
+      return;
+    }
     if (msgType === 'setStones') {
       const cleanKey = normalizeRingKey(own(data, 'ringKey'));
       if (!cleanKey) return;
       const sanitized = sanitizeEchoStoneRenderItems(own(data, 'items'));
       latestBatch = { ringKey: cleanKey, items: sanitized };
       if (activeRingKey === null || cleanKey === activeRingKey) {
-        pushStonesToTakers(sanitized);
+        pushStonesToTakers(applyPulsesToItems(cleanKey, sanitized));
       }
     }
   };
@@ -410,6 +546,8 @@ export function attachEchoStonesRenderBridge(
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
+        activePulses.clear();
+        pulseRingKey = null;
         replayActive();
       }
       try {
