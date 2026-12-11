@@ -1276,7 +1276,7 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     expect(EXPEDITION_JOURNAL_CSS).toContain('@starting-style');
     expect(EXPEDITION_JOURNAL_CSS).toContain('@supports (content-visibility: auto)');
     expect(EXPEDITION_JOURNAL_CSS).toContain('contain-intrinsic-size: auto 86px;');
-    expect(EXPEDITION_JOURNAL_CSS).toContain('translate: none;');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('scale: none;');
     expect(EXPEDITION_JOURNAL_CSS).not.toContain('!important');
   });
 

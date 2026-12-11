@@ -332,7 +332,7 @@ ${progressiveDialogCss('dialog.aw-journal-dialog', [
   .aw-ui button.aw-journal-chip {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {

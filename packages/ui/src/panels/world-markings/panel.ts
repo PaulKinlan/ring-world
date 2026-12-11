@@ -404,7 +404,7 @@ ${progressiveDialogCss('dialog.aw-markings-dialog', [
   .aw-markings-roll-btn {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {

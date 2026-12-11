@@ -423,7 +423,7 @@ ${progressiveDialogCss('dialog.aw-echo-dialog', [
   .aw-echo-progress-fill {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {

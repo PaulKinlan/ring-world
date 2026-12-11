@@ -458,13 +458,13 @@ export const FIELD_GUIDE_CSS = `
 @media (prefers-reduced-motion: no-preference) {
   .aw-fg-dialog[open] {
     opacity: 1;
-    translate: 0 0;
-    transition: opacity 0.16s ease, translate 0.16s ease;
+    scale: 1;
+    transition: opacity 0.16s ease, scale 0.16s ease;
   }
   @starting-style {
     .aw-fg-dialog[open] {
       opacity: 0.01;
-      translate: 0 8px;
+      scale: 0.985;
     }
   }
 }
@@ -485,7 +485,7 @@ export const FIELD_GUIDE_CSS = `
   .aw-fg-btn {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {

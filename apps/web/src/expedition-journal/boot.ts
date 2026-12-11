@@ -598,13 +598,13 @@ body:has(.aw-ui.aw-clean) dialog.aw-ej-dialog,
 @media (prefers-reduced-motion: no-preference) {
   dialog.aw-ej-dialog[open] {
     opacity: 1;
-    translate: 0 0;
-    transition: opacity 0.16s ease, translate 0.16s ease;
+    scale: 1;
+    transition: opacity 0.16s ease, scale 0.16s ease;
   }
   @starting-style {
     dialog.aw-ej-dialog[open] {
       opacity: 0.01;
-      translate: 0 8px;
+      scale: 0.985;
     }
   }
 }
@@ -768,7 +768,7 @@ body:has(.aw-ui.aw-clean) dialog.aw-ej-dialog,
   dialog.aw-ej-dialog button.aw-ej-copy-log-btn {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
   }
 }
 `;

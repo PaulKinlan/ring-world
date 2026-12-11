@@ -642,7 +642,7 @@ ${progressiveDialogCss('dialog.aw-flaghub-dialog', [
   dialog.aw-flaghub-dialog * {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
     scroll-behavior: auto;
   }
 }

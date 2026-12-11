@@ -25,10 +25,10 @@ describe('dialog-motion progressive CSS builders (#4799)', () => {
     expect(css).toContain('@media (prefers-reduced-motion: no-preference)');
     expect(css).toContain('dialog.aw-demo-dialog[open]');
     expect(css).toContain('opacity: 1;');
-    expect(css).toContain('translate: 0 0;');
+    expect(css).toContain('scale: 1;');
     expect(css).toContain('@starting-style');
     expect(css).toContain('opacity: 0.01;');
-    expect(css).toContain('translate: 0 8px;');
+    expect(css).toContain('scale: 0.985;');
     expect(css).not.toContain('!important');
     expect(css).not.toContain('.aw-ui[hidden]');
   });
@@ -155,7 +155,7 @@ describe('dialog-motion progressive CSS builders (#4799)', () => {
       expect(p.css, `${p.name}: prefers-reduced-motion: reduce`).toContain(
         '@media (prefers-reduced-motion: reduce)',
       );
-      expect(p.css, `${p.name}: translate: none`).toContain('translate: none;');
+      expect(p.css, `${p.name}: scale: none`).toContain('scale: none;');
       expect(p.css, `${p.name}: forced-colors: active`).toContain('@media (forced-colors: active)');
       expect(
         p.css.indexOf('@media (forced-colors: active)'),

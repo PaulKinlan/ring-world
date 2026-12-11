@@ -346,7 +346,7 @@ ${progressiveDialogCss('dialog.aw-inv-dialog', [
   .aw-ui button.aw-inv-overflow {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {

@@ -407,7 +407,7 @@ ${progressiveDialogCss('dialog.aw-transit-dialog', [
   dialog.aw-transit-dialog::backdrop {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {

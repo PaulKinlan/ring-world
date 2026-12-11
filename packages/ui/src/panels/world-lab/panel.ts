@@ -536,7 +536,7 @@ ${progressiveDialogCss('dialog.aw-worldlab-dialog', [
   dialog.aw-worldlab-dialog * {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
     scroll-behavior: auto;
   }
 }

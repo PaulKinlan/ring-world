@@ -257,7 +257,7 @@ ${progressiveDialogCss('dialog.aw-a11y-dialog', [
   .aw-ui button.aw-a11y-toggle {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {

@@ -313,7 +313,7 @@ describe('ui-flag-hub types & flag list helpers', () => {
     expect(FLAG_HUB_CSS).toContain('@starting-style');
     expect(FLAG_HUB_CSS).toContain('@supports (content-visibility: auto)');
     expect(FLAG_HUB_CSS).toContain('contain-intrinsic-size: auto 64px;');
-    expect(FLAG_HUB_CSS).toContain('translate: none;');
+    expect(FLAG_HUB_CSS).toContain('scale: none;');
     expect(FLAG_HUB_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     expect(FLAG_HUB_CSS).toContain('html.aw-clean .aw-panel.aw-p-flag-hub');
     expect(FLAG_HUB_CSS).toContain('body.aw-clean .aw-panel.aw-p-flag-hub');

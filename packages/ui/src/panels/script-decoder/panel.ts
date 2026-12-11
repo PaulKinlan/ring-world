@@ -297,7 +297,7 @@ ${progressiveDialogCss('dialog.aw-decoder-dialog', [
   .aw-ui button.aw-decoder-card {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {

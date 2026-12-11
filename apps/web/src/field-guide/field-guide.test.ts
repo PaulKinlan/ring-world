@@ -997,7 +997,7 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(FIELD_GUIDE_CSS).toContain('@starting-style');
     expect(FIELD_GUIDE_CSS).toContain('@supports (content-visibility: auto)');
     expect(FIELD_GUIDE_CSS).toContain('contain-intrinsic-size: auto 96px;');
-    expect(FIELD_GUIDE_CSS).toContain('translate: none;');
+    expect(FIELD_GUIDE_CSS).toContain('scale: none;');
     expect(FIELD_GUIDE_CSS).not.toContain('!important');
   });
 });

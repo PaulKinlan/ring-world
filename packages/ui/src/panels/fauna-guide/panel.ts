@@ -304,7 +304,7 @@ ${progressiveDialogCss('dialog.aw-fguide-dialog', [
   .aw-fguide-list {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
     scroll-behavior: auto;
   }
 }

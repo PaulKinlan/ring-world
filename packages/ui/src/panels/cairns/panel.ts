@@ -385,7 +385,7 @@ ${progressiveDialogCss('dialog.aw-cairn-dialog')}
   .aw-cairn-dialog::backdrop {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {

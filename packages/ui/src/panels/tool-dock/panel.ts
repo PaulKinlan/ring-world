@@ -209,7 +209,7 @@ ${progressiveDialogCss('dialog.aw-tooldock-dialog', [
   dialog.aw-tooldock-dialog * {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
     scroll-behavior: auto;
   }
 }

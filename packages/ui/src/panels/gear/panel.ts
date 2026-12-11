@@ -305,7 +305,7 @@ ${progressiveDialogCss('dialog.aw-gear-dialog', [
   dialog.aw-gear-dialog * {
     transition: none;
     animation: none;
-    translate: none;
+    scale: none;
     scroll-behavior: auto;
   }
 }
