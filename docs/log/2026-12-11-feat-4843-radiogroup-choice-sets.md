@@ -23,4 +23,11 @@
 
 ## Checks
 
-- Off-GPU check (`pnpm check --browser=none`) and full `[chromium-slot]` `pnpm check` results: recorded on the PR after check completion.
+- Uncached full workspace + Chromium `pnpm check` on merged commit `3f1d89714`:
+  - `pnpm check passed on 3f1d89714 in 101 s` (`0 cached, 7 total` node/lint/typecheck/build + `0 cached, 2 total` browser tasks)
+  - `repo checks`: 19/19 passed (`2.5 s`)
+  - `@arcward/ui:lint`: Checked 273 files (`374 ms`), `@arcward/ui:typecheck`: PASS, `@arcward/ui:test:node`: 67 passed (67) / 330 passed (330) (`1.84 s`)
+  - `@arcward/ui:test:browser` (Chromium): 55 passed (55) / 306 passed (306) (`5.60 s`)
+  - `@arcward/web:lint`: Checked 1176 files (`1247 ms`), `@arcward/web:typecheck`: PASS, `@arcward/web:build`: built in `8.00 s`, `@arcward/web:test:node`: 319 passed (319) / 1864 passed (1864) (`23.47 s`)
+  - `@arcward/web:test:browser` (`chromium-isolated`): 108 passed (108) / 323 passed (323) (`49.95 s`); `vitest.copy.config.ts`: 22 passed | 1 skipped (23) / 72 passed | 2 skipped (74) (`11.86 s`)
+- Prior off-GPU run (`1ad66d6b1`): `pnpm check passed on 1ad66d6b1 in 11 s` (`--browser=none`, `19/19` repo checks, `@arcward/web` 306 passed / 1,771 tests, `@arcward/ui` 67 passed / 329 tests on `cc15b0e7c`).
