@@ -20,3 +20,9 @@
   - Consolidated `/`, `/r/*`, `/w/*`, and `isDayPath(pathname)` onto `serveHtmlWithOgMeta(..., { cacheControl, dayPreboot })` with `405` on non-`GET`/`HEAD`, empty-body `HEAD`, `Cache-Control: no-store` whenever `dependsOnToday` is true (never caching `/day/today` or clamped future dates past 00:00 UTC), and `Cache-Control: no-cache` on fixed dates.
 - Tests (`apps/collector/src/og/moderate.test.ts`, `apps/collector/src/worker.test.ts`):
   - Added unit + `node:vm` preboot execution tests (fixed date, UTC 23:59:59 -> 00:00:00 flip, future/XSS clamping, cylinder deck variant, `ring-of-the-day` flag yield vs flag-free rewrite) and live `workerd` E2E HTTP tests (`GET`/`HEAD`/`POST` `/day/2026-12-11`, `/day/today`, `/day`, `/day/2099-12-31`, `/day/not-a-date`).
+
+## Checks Run (`0` Chromium/GPU touched)
+
+- `pnpm --filter @arcward/collector exec vitest run src/og/moderate.test.ts --repeats 5`: passed (`1/1` file, `9/9` tests × 5 in `254 ms`, zero flakes).
+- Uncached `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on `01274d701` (rebased onto `origin/main` `7d5d5f064`): **`pnpm check passed on 01274d701 in 16 s`** (`0` cached: `19/19` repo checks in `3.4 s` + `5/5` Turbo tasks in `11.24 s`, `@arcward/collector` `lint` `110` files / `typecheck` / `test:node` **`39/39` files, `316/316` tests** incl. live `workerd` suites in `9.96 s`, `@arcward/web:build` in `5.0 s`, collector dry-run build in `1.9 s`).
+
