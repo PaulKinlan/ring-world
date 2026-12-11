@@ -648,6 +648,58 @@ describe('GpuTimer', () => {
     timer.destroy();
   });
 
+  it('preserves > 64 segments and > 128 pass writes for 52+ High scenery passes + tail resolve/post (#4984)', async () => {
+    expect(MAX_SEGMENTS).toBeGreaterThanOrEqual(128);
+    expect(MAX_PASS_WRITES).toBeGreaterThanOrEqual(256);
+
+    const gpu = createFakeGpu();
+    const totals: number[] = [];
+    const timer = new GpuTimer(gpu.device, true, (ms) => totals.push(ms));
+    const prefix = Array.from({ length: 78 }, (_, i) => `scenery-${i}`);
+    const segments = [...prefix, 'resolve', 'post'];
+    expect(segments.length).toBe(80);
+    timer.setSegments(segments);
+
+    // 78 segments x 2 passes = 156 writes (> old 128 cap), plus resolve (1) and post (1) = 158 writes.
+    const words: number[] = [];
+    for (let i = 0; i < 156; i++) {
+      const start = BigInt(i * 100_000);
+      words.push(...nsPair(start, start + 25_000n)); // 0.025 ms per pass = 0.05 ms per prefix segment
+    }
+    words.push(...nsPair(20_000_000n, 20_750_000n)); // resolve = 0.75 ms
+    words.push(...nsPair(21_000_000n, 21_350_000n)); // post = 0.35 ms
+    gpu.setNextWords(words);
+
+    for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+    const raw = gpu.makeEncoder();
+    const enc = timer.begin(raw);
+    for (let s = 0; s < prefix.length; s++) {
+      timer.beginSegment(s);
+      enc.beginRenderPass({ colorAttachments: [] }).end();
+      enc.beginComputePass().end();
+    }
+    timer.beginSegment(78);
+    enc.beginRenderPass({ colorAttachments: [] }).end();
+    timer.beginSegment(79);
+    enc.beginRenderPass({ colorAttachments: [] }).end();
+    timer.endSegment();
+    timer.resolve(raw);
+    timer.afterSubmit();
+    await Promise.resolve();
+
+    expect(gpu.resolves).toEqual([{ firstQuery: 0, queryCount: 158 * 2 }]);
+    await drain();
+
+    const byName = new Map(records.filter((r) => r.k === 'hist').map((r) => [r.n, r]));
+    expect(byName.get('gpu.scenery-0')).toMatchObject({ count: 1 });
+    expect(byName.get('gpu.scenery-77')).toMatchObject({ count: 1 });
+    expect(byName.get('gpu.resolve')).toMatchObject({ count: 1, max: 0.75 });
+    expect(byName.get('gpu.post')).toMatchObject({ count: 1, max: 0.35 });
+    expect(totals).toHaveLength(1);
+    expect(totals[0]).toBeCloseTo(78 * 0.05 + 0.75 + 0.35, 6);
+    timer.destroy();
+  });
+
   it('operates without WebGPU globals, recovers from sync mapAsync throw, isolates callback throws, and completes destroy on throwing buffers', async () => {
     const prevUsage = g.GPUBufferUsage;
     const prevMap = g.GPUMapMode;
