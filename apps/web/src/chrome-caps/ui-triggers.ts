@@ -892,8 +892,16 @@ export function attachFieldGuideAiTranslate(
 
   dismissBtn.addEventListener('click', onDismiss);
   translateBtn.addEventListener('click', onTranslateClick);
-  opts.actionsHost.insertBefore(langSelect, opts.actionsHost.firstChild);
-  opts.actionsHost.insertBefore(translateBtn, langSelect.nextSibling);
+  const firstChild = opts.actionsHost.firstChild ?? null;
+  const lastChild = opts.actionsHost.lastChild ?? null;
+  const anchor = firstChild && lastChild && firstChild !== lastChild ? lastChild : null;
+  if (anchor && typeof opts.actionsHost.insertBefore === 'function') {
+    opts.actionsHost.insertBefore(langSelect, anchor);
+    opts.actionsHost.insertBefore(translateBtn, anchor);
+  } else {
+    opts.actionsHost.appendChild(langSelect);
+    opts.actionsHost.appendChild(translateBtn);
+  }
   if (opts.insertBeforeEl && opts.insertBeforeEl.parentNode === opts.cardParent) {
     opts.cardParent.insertBefore(card, opts.insertBeforeEl);
   } else {

@@ -112,9 +112,10 @@ export const FIELD_GUIDE_CSS = `
 }
 .aw-fg-head-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
+  max-width: 100%;
 }
 .aw-fg-title {
   margin: 0;
@@ -311,6 +312,7 @@ export const FIELD_GUIDE_CSS = `
 }
 .aw-fg-select {
   min-height: 28px;
+  max-width: 100%;
   padding: 3px 8px;
   border-radius: 8px;
   border: 1px solid rgba(176, 222, 255, 0.4);
@@ -445,7 +447,8 @@ export const FIELD_GUIDE_CSS = `
   .aw-fg-pill,
   .aw-fg-btn,
   .aw-fg-tab,
-  .aw-fg-search {
+  .aw-fg-search,
+  .aw-fg-select {
     min-height: 36px;
   }
 }
