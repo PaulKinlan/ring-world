@@ -472,7 +472,7 @@ fn sampleMatFootprint(
   if (wSum <= 1e-4) {
     return c0;
   }
-  let filtered = acc / wSum;
+  let filtered = select(acc / wSum, acc, wSum >= 0.999);
   if (c0Water) {
     return filtered;
   }
