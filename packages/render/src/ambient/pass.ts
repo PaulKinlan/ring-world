@@ -27,6 +27,7 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
+import { supportsR8UnormStorage } from '../device/capabilities.ts';
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import ambientAtWgsl from './ambient-at.wgsl?raw';
@@ -56,9 +57,46 @@ const GPU_TEX_STORAGE =
 const GPU_TEX_RENDER =
   typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
 
-/** Builds the composed half-res GTAO + temporal bilateral WGSL with optional `shader-f16` math. */
-export function buildGtaoShaderWgsl(enableF16: boolean): string {
-  const body = composeWgsl(FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL, gtaoWgsl);
+const GTAO_PACKED_OUT_DECL =
+  '@group(0) @binding(7) var packedOut: texture_storage_2d<r32uint, write>;';
+const GTAO_EARLY_STORE_DECL =
+  '    textureStore(packedOut, coord, vec4<u32>(packAoDepth(1.0, centerZ), 0u, 0u, 0u));';
+const GTAO_FINAL_STORE_DECL =
+  '  textureStore(packedOut, coord, vec4<u32>(packAoDepth(f32(finalAo), centerZ), 0u, 0u, 0u));';
+
+/**
+ * Builds the composed half-res GTAO + temporal bilateral WGSL with optional `shader-f16` math
+ * and optional `texture-formats-tier1` fused direct `r8unorm` storage output (`#4798`), removing
+ * the separate `csPackR8` dispatch, staging buffer, and `copyBufferToTexture` pass.
+ */
+export function buildGtaoShaderWgsl(enableF16: boolean, directR8Storage = false): string {
+  let body = composeWgsl(FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL, gtaoWgsl);
+  if (directR8Storage) {
+    if (
+      !body.includes(GTAO_PACKED_OUT_DECL) ||
+      !body.includes(GTAO_EARLY_STORE_DECL) ||
+      !body.includes(GTAO_FINAL_STORE_DECL)
+    ) {
+      throw new Error('gtao.wgsl direct r8unorm storage anchor not found');
+    }
+    body = body
+      .replace(
+        GTAO_PACKED_OUT_DECL,
+        `${GTAO_PACKED_OUT_DECL}\n@group(0) @binding(8) var ambientOut: texture_storage_2d<r8unorm, write>;`,
+      )
+      .replace(
+        GTAO_EARLY_STORE_DECL,
+        `${GTAO_EARLY_STORE_DECL}\n    textureStore(ambientOut, coord, vec4<f32>(1.0, 0.0, 0.0, 1.0));`,
+      )
+      .replace(
+        GTAO_FINAL_STORE_DECL,
+        [
+          '  let outAo = select(1.0, clamp(f32(finalAo), 0.0, 1.0), f32(finalAo) >= 0.0);',
+          '  textureStore(packedOut, coord, vec4<u32>(packAoDepth(outAo, centerZ), 0u, 0u, 0u));',
+          '  textureStore(ambientOut, coord, vec4<f32>(outAo, 0.0, 0.0, 1.0));',
+        ].join('\n'),
+      );
+  }
   if (!enableF16) return body;
   return `enable f16;\n${body
     .replace('alias gt_f = f32;', 'alias gt_f = f16;')
@@ -308,6 +346,8 @@ export class AmbientPass implements RenderPass {
   #computeBgl: GPUBindGroupLayout | null = null;
   #gtaoPipeline: GPUComputePipeline | null = null;
   #denoisePipeline: GPUComputePipeline | null = null;
+  #denoiseDirectBgl: GPUBindGroupLayout | null = null;
+  #denoiseDirectPipeline: GPUComputePipeline | null = null;
   #packBgl: GPUBindGroupLayout | null = null;
   #packPipeline: GPUComputePipeline | null = null;
   #blitBgl: GPUBindGroupLayout | null = null;
@@ -332,6 +372,7 @@ export class AmbientPass implements RenderPass {
 
   #gtaoBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
   #denoiseBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
+  #denoiseDirectBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
   #packBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
   #blitBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
 
@@ -339,6 +380,8 @@ export class AmbientPass implements RenderPass {
   #boundDepthView: GPUTextureView | null = null;
   #boundNormalRoughView: GPUTextureView | null = null;
   #boundMotionView: GPUTextureView | null = null;
+  #boundDirectAmbientView: GPUTextureView | null = null;
+  #lastUsedDirectR8 = false;
 
   #external: AmbientExternalInputs | null = null;
   #internalWidth = 0;
@@ -367,6 +410,16 @@ export class AmbientPass implements RenderPass {
   /** Telemetry mirror of `usingF16` (`false` before `init`, after `destroy`, or on `f16 -> f32` fallback). */
   get lastUsedF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** True when the device compiled the `texture-formats-tier1` fused direct `r8unorm` denoise pipeline (#4798). */
+  get supportsDirectR8Storage(): boolean {
+    return this.#denoiseDirectPipeline !== null;
+  }
+
+  /** True when the most recent `encode()` wrote `r8unorm` directly from `csTemporalBilateral` (zero staging/copy/blit). */
+  get lastUsedDirectR8Storage(): boolean {
+    return this.#lastUsedDirectR8;
   }
 
   /** Byte count uploaded by the most recent GTAO uniform upload (`0` when disabled or bit-identical). */
@@ -419,38 +472,39 @@ export class AmbientPass implements RenderPass {
     this.#pendingPipelines = 1;
     const nextRingKey = ringKey(ring);
     try {
+      const computeEntries: GPUBindGroupLayoutEntry[] = [
+        { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'depth' } },
+        {
+          binding: 3,
+          visibility: GPU_STAGE_COMPUTE,
+          texture: { sampleType: 'float', viewDimension: '2d' },
+        },
+        {
+          binding: 4,
+          visibility: GPU_STAGE_COMPUTE,
+          texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
+        },
+        {
+          binding: 5,
+          visibility: GPU_STAGE_COMPUTE,
+          texture: { sampleType: 'uint', viewDimension: '2d' },
+        },
+        {
+          binding: 6,
+          visibility: GPU_STAGE_COMPUTE,
+          texture: { sampleType: 'uint', viewDimension: '2d' },
+        },
+        {
+          binding: 7,
+          visibility: GPU_STAGE_COMPUTE,
+          storageTexture: { access: 'write-only', format: 'r32uint', viewDimension: '2d' },
+        },
+      ];
       const computeBgl = device.createBindGroupLayout({
         label: 'ambient gtao',
-        entries: [
-          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'depth' } },
-          {
-            binding: 3,
-            visibility: GPU_STAGE_COMPUTE,
-            texture: { sampleType: 'float', viewDimension: '2d' },
-          },
-          {
-            binding: 4,
-            visibility: GPU_STAGE_COMPUTE,
-            texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
-          },
-          {
-            binding: 5,
-            visibility: GPU_STAGE_COMPUTE,
-            texture: { sampleType: 'uint', viewDimension: '2d' },
-          },
-          {
-            binding: 6,
-            visibility: GPU_STAGE_COMPUTE,
-            texture: { sampleType: 'uint', viewDimension: '2d' },
-          },
-          {
-            binding: 7,
-            visibility: GPU_STAGE_COMPUTE,
-            storageTexture: { access: 'write-only', format: 'r32uint', viewDimension: '2d' },
-          },
-        ],
+        entries: computeEntries,
       });
       const computeLayout = device.createPipelineLayout({
         label: 'ambient gtao',
@@ -537,6 +591,47 @@ export class AmbientPass implements RenderPass {
       }
       if (gen !== this.#initGen) return;
 
+      let denoiseDirectBgl: GPUBindGroupLayout | null = null;
+      let denoiseDirectPipeline: GPUComputePipeline | null = null;
+      if (supportsR8UnormStorage(device)) {
+        try {
+          const directBgl = device.createBindGroupLayout({
+            label: 'ambient gtao direct r8',
+            entries: [
+              ...computeEntries,
+              {
+                binding: 8,
+                visibility: GPU_STAGE_COMPUTE,
+                storageTexture: { access: 'write-only', format: 'r8unorm', viewDimension: '2d' },
+              },
+            ],
+          });
+          const directLayout = device.createPipelineLayout({
+            label: 'ambient gtao direct r8',
+            bindGroupLayouts: [directBgl],
+          });
+          const directMod = device.createShaderModule({
+            label: usingF16 ? 'ambient gtao.f16.r8' : 'ambient gtao.r8',
+            code: buildGtaoShaderWgsl(usingF16, true),
+          });
+          const directDesc: GPUComputePipelineDescriptor = {
+            label: 'ambient csTemporalBilateral.r8',
+            layout: directLayout,
+            compute: { module: directMod, entryPoint: 'csTemporalBilateral' },
+          };
+          const directPipe =
+            typeof device.createComputePipelineAsync === 'function'
+              ? await device.createComputePipelineAsync(directDesc)
+              : device.createComputePipeline(directDesc);
+          if (gen !== this.#initGen) return;
+          denoiseDirectBgl = directBgl;
+          denoiseDirectPipeline = directPipe;
+        } catch {
+          denoiseDirectBgl = null;
+          denoiseDirectPipeline = null;
+        }
+      }
+
       const blitBgl = device.createBindGroupLayout({
         label: 'ambient blit',
         entries: [
@@ -599,6 +694,8 @@ export class AmbientPass implements RenderPass {
       this.#computeBgl = computeBgl;
       this.#gtaoPipeline = gtaoPipeline;
       this.#denoisePipeline = denoisePipeline;
+      this.#denoiseDirectBgl = denoiseDirectBgl;
+      this.#denoiseDirectPipeline = denoiseDirectPipeline;
       this.#packBgl = packBgl;
       this.#packPipeline = packPipeline;
       this.#blitBgl = blitBgl;
@@ -689,6 +786,7 @@ export class AmbientPass implements RenderPass {
     ) {
       if (this.stats.enabled) this.resetHistory();
       this.stats.enabled = false;
+      this.#lastUsedDirectR8 = false;
       this.#lastUploadedBytes = 0;
       this.#resources?.clear();
       // Defer-retire half-res GTAO targets on laptop downgrade so any pre-order pass in this
@@ -709,6 +807,7 @@ export class AmbientPass implements RenderPass {
     if (!depthView || !normalRoughView || !motionView) {
       if (this.stats.enabled) this.resetHistory();
       this.stats.enabled = false;
+      this.#lastUsedDirectR8 = false;
       this.#lastUploadedBytes = 0;
       this.#resources?.clear();
       this.stats.lastEncodeCpuMs = performance.now() - t0;
@@ -725,6 +824,17 @@ export class AmbientPass implements RenderPass {
     )?.textures;
     const externalAmbientTex = ext?.ambientTexture ?? targetTextures?.ambient ?? null;
     const needFallbackAmbient = !this.#skipR8Blit && externalAmbient === undefined;
+    const externalAmbientDirectFits =
+      externalAmbientTex !== null &&
+      externalAmbient !== undefined &&
+      ((externalAmbientTex.usage ?? 0) & GPU_TEX_STORAGE) !== 0 &&
+      externalAmbientTex.width >= halfW &&
+      externalAmbientTex.height >= halfH;
+    const canDirectR8 =
+      !this.#skipR8Blit &&
+      this.#denoiseDirectPipeline !== null &&
+      this.#denoiseDirectBgl !== null &&
+      (externalAmbientTex !== null ? externalAmbientDirectFits : needFallbackAmbient);
     const externalAmbientFits =
       externalAmbientTex !== null &&
       ((externalAmbientTex.usage ?? 0) & GPU_TEX_COPY_DST) !== 0 &&
@@ -732,6 +842,7 @@ export class AmbientPass implements RenderPass {
       externalAmbientTex.height >= halfH;
     const canCopyPack =
       !this.#skipR8Blit &&
+      !canDirectR8 &&
       typeof ctx.encoder.copyBufferToTexture === 'function' &&
       this.#packPipeline !== null &&
       this.#packBgl !== null &&
@@ -747,13 +858,22 @@ export class AmbientPass implements RenderPass {
       needFallbackAmbient,
       canCopyPack,
     );
-    this.#ensureBindGroups(this.#device, ctx.frameUniforms, depthView, normalRoughView, motionView);
+    const directAmbientView = canDirectR8 ? (externalAmbient ?? this.#fallbackAmbientView) : null;
+    this.#ensureBindGroups(
+      this.#device,
+      ctx.frameUniforms,
+      depthView,
+      normalRoughView,
+      motionView,
+      directAmbientView,
+    );
 
     const gtaoBgs = this.#gtaoBindGroups;
     const denoiseBgs = this.#denoiseBindGroups;
     const blitBgs = this.#blitBindGroups;
     if (!gtaoBgs || !denoiseBgs || !blitBgs) {
       this.stats.enabled = false;
+      this.#lastUsedDirectR8 = false;
       this.#resources?.clear();
       this.stats.lastEncodeCpuMs = performance.now() - t0;
       return;
@@ -762,10 +882,20 @@ export class AmbientPass implements RenderPass {
     const curr = this.#historyIndex;
     this.#writeUniforms(ctx, internalW, internalH, halfW, halfH);
 
+    const directBgs = this.#denoiseDirectBindGroups;
+    const useDirectR8 =
+      canDirectR8 &&
+      this.#denoiseDirectPipeline !== null &&
+      directBgs !== null &&
+      directAmbientView !== null;
     const ambientTexOut = externalAmbientTex ?? this.#fallbackAmbientTex;
     const packBgs = this.#packBindGroups;
     const useComputePack =
-      canCopyPack && ambientTexOut !== null && this.#r8StageBuf !== null && packBgs !== null;
+      !useDirectR8 &&
+      canCopyPack &&
+      ambientTexOut !== null &&
+      this.#r8StageBuf !== null &&
+      packBgs !== null;
 
     const groupsX = (halfW + 7) >> 3;
     const groupsY = (halfH + 7) >> 3;
@@ -775,19 +905,28 @@ export class AmbientPass implements RenderPass {
       cpass.setPipeline(this.#gtaoPipeline);
       cpass.setBindGroup(0, gtaoBgs[curr]);
       cpass.dispatchWorkgroups(groupsX, gtaoGroupsY);
-      cpass.setPipeline(this.#denoisePipeline);
-      cpass.setBindGroup(0, denoiseBgs[curr]);
-      cpass.dispatchWorkgroups((halfW + 15) >> 4, groupsY);
-      if (useComputePack && this.#packPipeline) {
-        cpass.setPipeline(this.#packPipeline);
-        cpass.setBindGroup(0, packBgs[curr]);
-        cpass.dispatchWorkgroups((((halfW + 3) >> 2) + 15) >> 4, (halfH + 3) >> 2);
+      if (useDirectR8 && this.#denoiseDirectPipeline) {
+        cpass.setPipeline(this.#denoiseDirectPipeline);
+        cpass.setBindGroup(0, directBgs[curr]);
+        cpass.dispatchWorkgroups((halfW + 15) >> 4, groupsY);
+      } else {
+        cpass.setPipeline(this.#denoisePipeline);
+        cpass.setBindGroup(0, denoiseBgs[curr]);
+        cpass.dispatchWorkgroups((halfW + 15) >> 4, groupsY);
+        if (useComputePack && this.#packPipeline) {
+          cpass.setPipeline(this.#packPipeline);
+          cpass.setBindGroup(0, packBgs[curr]);
+          cpass.dispatchWorkgroups((((halfW + 3) >> 2) + 15) >> 4, (halfH + 3) >> 2);
+        }
       }
     } finally {
       cpass.end();
     }
+    this.#lastUsedDirectR8 = useDirectR8;
 
-    if (useComputePack && this.#r8StageBuf && ambientTexOut) {
+    if (useDirectR8) {
+      // r8unorm output already written directly inside csTemporalBilateral (#4798).
+    } else if (useComputePack && this.#r8StageBuf && ambientTexOut) {
       this.#copySrc.buffer = this.#r8StageBuf;
       this.#copySrc.bytesPerRow = this.#r8StageBytesPerRow;
       this.#copyDst.texture = ambientTexOut;
@@ -1010,11 +1149,17 @@ export class AmbientPass implements RenderPass {
       if (needFallbackAmbient && !this.#fallbackAmbientTex) {
         let fallbackTex: GPUTexture | null = null;
         try {
+          const fallbackUsage =
+            GPU_TEX_RENDER |
+            GPU_TEX_BINDING |
+            GPU_TEX_COPY_SRC |
+            GPU_TEX_COPY_DST |
+            (this.#denoiseDirectPipeline !== null ? GPU_TEX_STORAGE : 0);
           fallbackTex = device.createTexture({
             label: 'ambient r8unorm fallback',
             size: { width: halfW, height: halfH },
             format: AMBIENT_TARGET_FORMAT,
-            usage: GPU_TEX_RENDER | GPU_TEX_BINDING | GPU_TEX_COPY_SRC | GPU_TEX_COPY_DST,
+            usage: fallbackUsage,
           });
           const fallbackView = fallbackTex.createView();
           this.#fallbackAmbientTex = fallbackTex;
@@ -1077,6 +1222,7 @@ export class AmbientPass implements RenderPass {
     depthView: GPUTextureView,
     normalRoughView: GPUTextureView,
     motionView: GPUTextureView,
+    directAmbientView: GPUTextureView | null,
   ): void {
     const historyViews = this.#historyViews;
     if (
@@ -1108,14 +1254,19 @@ export class AmbientPass implements RenderPass {
       ];
     }
 
+    const baseRefsMatch =
+      this.#boundFrameUniforms === frameUniforms &&
+      this.#boundDepthView === depthView &&
+      this.#boundNormalRoughView === normalRoughView &&
+      this.#boundMotionView === motionView;
+
     if (
       this.#gtaoBindGroups &&
       this.#denoiseBindGroups &&
       this.#blitBindGroups &&
-      this.#boundFrameUniforms === frameUniforms &&
-      this.#boundDepthView === depthView &&
-      this.#boundNormalRoughView === normalRoughView &&
-      this.#boundMotionView === motionView
+      baseRefsMatch &&
+      this.#boundDirectAmbientView === directAmbientView &&
+      (directAmbientView === null || this.#denoiseDirectBindGroups !== null)
     ) {
       return;
     }
@@ -1125,63 +1276,108 @@ export class AmbientPass implements RenderPass {
     const rawView = this.#rawView;
     if (!computeBgl || !blitBgl || !uniformBuffer || !rawView || !historyViews) return;
 
-    const makeComputeBg = (
-      label: string,
-      auxIn: GPUTextureView,
-      historyPrev: GPUTextureView,
-      packedOut: GPUTextureView,
-    ): GPUBindGroup =>
-      device.createBindGroup({
-        label,
-        layout: computeBgl,
-        entries: [
-          { binding: 0, resource: { buffer: frameUniforms } },
-          { binding: 1, resource: { buffer: uniformBuffer } },
-          { binding: 2, resource: depthView },
-          { binding: 3, resource: normalRoughView },
-          { binding: 4, resource: motionView },
-          { binding: 5, resource: auxIn },
-          { binding: 6, resource: historyPrev },
-          { binding: 7, resource: packedOut },
-        ],
-      });
+    if (
+      !this.#gtaoBindGroups ||
+      !this.#denoiseBindGroups ||
+      !this.#blitBindGroups ||
+      !baseRefsMatch
+    ) {
+      const makeComputeBg = (
+        label: string,
+        auxIn: GPUTextureView,
+        historyPrev: GPUTextureView,
+        packedOut: GPUTextureView,
+      ): GPUBindGroup =>
+        device.createBindGroup({
+          label,
+          layout: computeBgl,
+          entries: [
+            { binding: 0, resource: { buffer: frameUniforms } },
+            { binding: 1, resource: { buffer: uniformBuffer } },
+            { binding: 2, resource: depthView },
+            { binding: 3, resource: normalRoughView },
+            { binding: 4, resource: motionView },
+            { binding: 5, resource: auxIn },
+            { binding: 6, resource: historyPrev },
+            { binding: 7, resource: packedOut },
+          ],
+        });
 
-    // For csGtao, bind `history[prev]` to unused read slots 5 and 6 so `rawView` is strictly write-only.
-    this.#gtaoBindGroups = [
-      makeComputeBg('ambient gtao 0', historyViews[1], historyViews[1], rawView),
-      makeComputeBg('ambient gtao 1', historyViews[0], historyViews[0], rawView),
-    ];
-    this.#denoiseBindGroups = [
-      makeComputeBg('ambient denoise 0', rawView, historyViews[1], historyViews[0]),
-      makeComputeBg('ambient denoise 1', rawView, historyViews[0], historyViews[1]),
-    ];
-    this.#blitBindGroups = [
-      device.createBindGroup({
-        label: 'ambient blit 0',
-        layout: blitBgl,
-        entries: [{ binding: 0, resource: historyViews[0] }],
-      }),
-      device.createBindGroup({
-        label: 'ambient blit 1',
-        layout: blitBgl,
-        entries: [{ binding: 0, resource: historyViews[1] }],
-      }),
-    ];
-    this.#boundFrameUniforms = frameUniforms;
-    this.#boundDepthView = depthView;
-    this.#boundNormalRoughView = normalRoughView;
-    this.#boundMotionView = motionView;
+      // For csGtao, bind `history[prev]` to unused read slots 5 and 6 so `rawView` is strictly write-only.
+      this.#gtaoBindGroups = [
+        makeComputeBg('ambient gtao 0', historyViews[1], historyViews[1], rawView),
+        makeComputeBg('ambient gtao 1', historyViews[0], historyViews[0], rawView),
+      ];
+      this.#denoiseBindGroups = [
+        makeComputeBg('ambient denoise 0', rawView, historyViews[1], historyViews[0]),
+        makeComputeBg('ambient denoise 1', rawView, historyViews[0], historyViews[1]),
+      ];
+      this.#blitBindGroups = [
+        device.createBindGroup({
+          label: 'ambient blit 0',
+          layout: blitBgl,
+          entries: [{ binding: 0, resource: historyViews[0] }],
+        }),
+        device.createBindGroup({
+          label: 'ambient blit 1',
+          layout: blitBgl,
+          entries: [{ binding: 0, resource: historyViews[1] }],
+        }),
+      ];
+      this.#boundFrameUniforms = frameUniforms;
+      this.#boundDepthView = depthView;
+      this.#boundNormalRoughView = normalRoughView;
+      this.#boundMotionView = motionView;
+      this.#denoiseDirectBindGroups = null;
+      this.#boundDirectAmbientView = null;
+    }
+
+    if (directAmbientView !== null && this.#denoiseDirectBgl) {
+      if (this.#boundDirectAmbientView !== directAmbientView || !this.#denoiseDirectBindGroups) {
+        const directBgl = this.#denoiseDirectBgl;
+        const makeDirectBg = (
+          label: string,
+          historyPrev: GPUTextureView,
+          packedOut: GPUTextureView,
+        ): GPUBindGroup =>
+          device.createBindGroup({
+            label,
+            layout: directBgl,
+            entries: [
+              { binding: 0, resource: { buffer: frameUniforms } },
+              { binding: 1, resource: { buffer: uniformBuffer } },
+              { binding: 2, resource: depthView },
+              { binding: 3, resource: normalRoughView },
+              { binding: 4, resource: motionView },
+              { binding: 5, resource: rawView },
+              { binding: 6, resource: historyPrev },
+              { binding: 7, resource: packedOut },
+              { binding: 8, resource: directAmbientView },
+            ],
+          });
+        this.#denoiseDirectBindGroups = [
+          makeDirectBg('ambient denoise r8 0', historyViews[1], historyViews[0]),
+          makeDirectBg('ambient denoise r8 1', historyViews[0], historyViews[1]),
+        ];
+        this.#boundDirectAmbientView = directAmbientView;
+      }
+    } else {
+      this.#denoiseDirectBindGroups = null;
+      this.#boundDirectAmbientView = null;
+    }
   }
 
   #invalidateBindGroups(): void {
     this.#gtaoBindGroups = null;
     this.#denoiseBindGroups = null;
+    this.#denoiseDirectBindGroups = null;
     this.#packBindGroups = null;
     this.#blitBindGroups = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#boundNormalRoughView = null;
     this.#boundMotionView = null;
+    this.#boundDirectAmbientView = null;
   }
 
   #flushRetired(): void {
@@ -1294,6 +1490,9 @@ export class AmbientPass implements RenderPass {
     this.#computeBgl = null;
     this.#gtaoPipeline = null;
     this.#denoisePipeline = null;
+    this.#denoiseDirectBgl = null;
+    this.#denoiseDirectPipeline = null;
+    this.#lastUsedDirectR8 = false;
     this.#packBgl = null;
     this.#packPipeline = null;
     this.#blitBgl = null;

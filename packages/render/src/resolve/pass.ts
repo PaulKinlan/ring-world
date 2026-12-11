@@ -35,6 +35,11 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import {
+  type HdrRgbStorageFormat,
+  MAX_RG11B10_FLOAT,
+  selectHdrRgbStorageFormat,
+} from '../device/capabilities.ts';
+import {
   type BloomSeedChannel,
   bloomSeedChannel,
   bloomSeedQuarterSize,
@@ -96,9 +101,34 @@ export function buildResolveComputeWgsl(useShaderF16 = false): string {
   return `${buildResolveWgsl(useShaderF16)}\n${resolveComputeBodyWgsl}`;
 }
 
+const RESOLVE_SEED_STORAGE_DECL = 'var bloomSeedOut: texture_storage_2d<rgba16float, write>;';
+const RESOLVE_SEED_MAX_DECL = 'const SEED_MAX_FP16: vec3<f32> = vec3<f32>(65504.0);';
+
+function resolveSeedBodyForFormat(seedFormat: HdrRgbStorageFormat): string {
+  if (seedFormat !== 'rg11b10ufloat') return resolveSeedBodyWgsl;
+  if (
+    !resolveSeedBodyWgsl.includes(RESOLVE_SEED_STORAGE_DECL) ||
+    !resolveSeedBodyWgsl.includes(RESOLVE_SEED_MAX_DECL)
+  ) {
+    throw new Error('resolve-seed.wgsl storage format anchor not found');
+  }
+  return resolveSeedBodyWgsl
+    .replace(
+      RESOLVE_SEED_STORAGE_DECL,
+      'var bloomSeedOut: texture_storage_2d<rg11b10ufloat, write>;',
+    )
+    .replace(
+      RESOLVE_SEED_MAX_DECL,
+      `const SEED_MAX_FP16: vec3<f32> = vec3<f32>(${MAX_RG11B10_FLOAT.toFixed(1)});`,
+    );
+}
+
 /** Builds the zero-barrier subgroup bloom-seed compute resolve WGSL (`enable subgroups;`). */
-export function buildResolveSeedWgsl(useShaderF16 = false): string {
-  return `enable subgroups;\n${buildResolveComputeWgsl(useShaderF16)}\n${resolveSeedBodyWgsl}`;
+export function buildResolveSeedWgsl(
+  useShaderF16 = false,
+  seedFormat: HdrRgbStorageFormat = 'rgba16float',
+): string {
+  return `enable subgroups;\n${buildResolveComputeWgsl(useShaderF16)}\n${resolveSeedBodyForFormat(seedFormat)}`;
 }
 
 export const RESOLVE_WGSL = buildResolveWgsl(false);
@@ -116,6 +146,25 @@ const RESOLVE_COMPUTE_MOTION_WGSL = `${RESOLVE_WGSL}\n${RESOLVE_COMPUTE_MOTION_B
 const RESOLVE_COMPUTE_MOTION_F16_WGSL = `${RESOLVE_F16_WGSL}\n${RESOLVE_COMPUTE_MOTION_BODY}`;
 const RESOLVE_SEED_MOTION_WGSL = `enable subgroups;\n${RESOLVE_COMPUTE_MOTION_WGSL}\n${resolveSeedBodyWgsl}`;
 const RESOLVE_SEED_MOTION_F16_WGSL = `enable subgroups;\n${RESOLVE_COMPUTE_MOTION_F16_WGSL}\n${resolveSeedBodyWgsl}`;
+
+function resolveSeedModuleCode(
+  useShaderF16: boolean,
+  hasMotion: boolean,
+  seedFormat: HdrRgbStorageFormat,
+): string {
+  if (seedFormat === 'rgba16float') {
+    if (hasMotion) return useShaderF16 ? RESOLVE_SEED_MOTION_F16_WGSL : RESOLVE_SEED_MOTION_WGSL;
+    return useShaderF16 ? RESOLVE_SEED_F16_WGSL : RESOLVE_SEED_WGSL;
+  }
+  const base = hasMotion
+    ? useShaderF16
+      ? RESOLVE_COMPUTE_MOTION_F16_WGSL
+      : RESOLVE_COMPUTE_MOTION_WGSL
+    : useShaderF16
+      ? RESOLVE_COMPUTE_F16_WGSL
+      : RESOLVE_COMPUTE_WGSL;
+  return `enable subgroups;\n${base}\n${resolveSeedBodyForFormat(seedFormat)}`;
+}
 
 /** Floats in the ResolveParams uniform block of resolve.wgsl: three vec4. */
 const PARAM_FLOATS = 12;
@@ -292,6 +341,7 @@ export class ResolvePass implements RenderPass {
     null,
   ];
   #seedChannel: BloomSeedChannel | null = null;
+  #seedFormat: HdrRgbStorageFormat = 'rgba16float';
   #seedLayout: GPUBindGroupLayout | null = null;
   #seedPipelineLayout: GPUPipelineLayout | null = null;
   #seedModule: GPUShaderModule | null = null;
@@ -473,6 +523,11 @@ export class ResolvePass implements RenderPass {
   /** The 1/4-res bloom seed texture view written by `csResolveSeed`, when allocated. */
   get bloomSeedView(): GPUTextureView | null {
     return this.#seedView;
+  }
+
+  /** Storage/sampled texture format used by `resolve.bloom.seed` (`rg11b10ufloat` on tier-1 GPUs). */
+  get bloomSeedFormat(): HdrRgbStorageFormat {
+    return this.#seedFormat;
   }
 
   get sharpness(): number {
@@ -687,6 +742,7 @@ export class ResolvePass implements RenderPass {
       this.#device = device;
       this.#useShaderF16 = actualUseF16;
       this.#canSubgroupSeed = supportsSubgroup32BloomSeed(device);
+      this.#seedFormat = selectHdrRgbStorageFormat(device);
       this.#seedChannel = bloomSeedChannel(device);
       this.#lastUploadedBytes = 0;
       this.#layout = layout;
@@ -1137,6 +1193,7 @@ export class ResolvePass implements RenderPass {
     }
     this.#seedChannel = null;
     this.#canSubgroupSeed = false;
+    this.#seedFormat = 'rgba16float';
     this.#seedLayout = null;
     this.#seedPipelineLayout = null;
     this.#seedModule = null;
@@ -1191,7 +1248,7 @@ export class ResolvePass implements RenderPass {
           {
             binding: 8,
             visibility: stageCompute,
-            storageTexture: { access: 'write-only', format: 'rgba16float' },
+            storageTexture: { access: 'write-only', format: this.#seedFormat },
           },
           { binding: 9, visibility: stageCompute, buffer: { type: 'uniform' } },
         ],
@@ -1217,7 +1274,7 @@ export class ResolvePass implements RenderPass {
       const next = device.createTexture({
         label: 'resolve.bloom.seed',
         size: { width: sz.width, height: sz.height },
-        format: 'rgba16float',
+        format: this.#seedFormat,
         usage: texUsage,
       });
       this.#seedTex = next;
@@ -1264,12 +1321,12 @@ export class ResolvePass implements RenderPass {
       if (hasMotion) {
         this.#seedMotionModule ??= device.createShaderModule({
           label: 'resolve compute seed motion',
-          code: this.#useShaderF16 ? RESOLVE_SEED_MOTION_F16_WGSL : RESOLVE_SEED_MOTION_WGSL,
+          code: resolveSeedModuleCode(this.#useShaderF16, true, this.#seedFormat),
         });
       } else {
         this.#seedModule ??= device.createShaderModule({
           label: 'resolve compute seed',
-          code: this.#useShaderF16 ? RESOLVE_SEED_F16_WGSL : RESOLVE_SEED_WGSL,
+          code: resolveSeedModuleCode(this.#useShaderF16, false, this.#seedFormat),
         });
       }
       const mod = hasMotion ? this.#seedMotionModule : this.#seedModule;

@@ -14,6 +14,17 @@ export const GPU_TEXTURE_USAGE_RENDER_ATTACHMENT = 0x10;
 export const GPU_TEXTURE_USAGE_TRANSIENT_ATTACHMENT = 0x20;
 
 /**
+ * Largest finite value representable across all three channels of `rg11b10ufloat`
+ * (`(1 + 31/32) * 2^15 = 64512`, exact in 10-bit blue float, 11-bit R/G float, and fp16).
+ * Clamping HDR radiance to `<= MAX_RG11B10_FLOAT` prevents `+Inf` overflow on the 10-bit B channel.
+ */
+export const MAX_RG11B10_FLOAT = 64512;
+
+export type HdrRgbStorageFormat = 'rg11b10ufloat' | 'rgba16float';
+export type RgFloatStorageFormat = 'rg16float' | 'rgba16float';
+export type ScalarFloatStorageFormat = 'r16float' | 'rgba16float';
+
+/**
  * Optional next-gen WebGPU features negotiated opportunistically alongside baseline features
  * (`timestamp-query`, `texture-compression-bc`, `shader-f16`). Unknown or unsupported names are
  * filtered out via `adapter.features.has(...)` before calling `requestDevice`.
@@ -68,6 +79,78 @@ interface LimitsLike {
 }
 
 const transientSupportCache = new WeakMap<object, boolean>();
+let tier1StorageFormatsEnabled = true;
+
+/** Enables or disables progressive `texture-formats-tier1` compact storage formats globally (default `true`). */
+export function setTier1StorageFormatsEnabled(enabled: boolean): void {
+  tier1StorageFormatsEnabled = enabled === true;
+}
+
+/** Reports whether progressive `texture-formats-tier1` compact storage formats are enabled. */
+export function isTier1StorageFormatsEnabled(): boolean {
+  return tier1StorageFormatsEnabled;
+}
+
+function hasWgslTier1Feature(): boolean {
+  const nav = (
+    globalThis as unknown as {
+      navigator?: { gpu?: { wgslLanguageFeatures?: FeatureSetLike } };
+    }
+  ).navigator;
+  const langFeatures = nav?.gpu?.wgslLanguageFeatures;
+  // In pure-Node or older polyfills without `wgslLanguageFeatures`, rely on device feature negotiation.
+  if (!langFeatures || typeof langFeatures.has !== 'function') return true;
+  return hasFeature(langFeatures, 'texture_formats_tier1');
+}
+
+/**
+ * True when `device` negotiated WebGPU `'texture-formats-tier1'`, the browser's WGSL compiler
+ * exposes `'texture_formats_tier1'` (when `navigator.gpu.wgslLanguageFeatures` is present), and
+ * the global A/B toggle is enabled. Unlocks `STORAGE_BINDING` on compact formats (`rg11b10ufloat`,
+ * `rg16float`, `r16float`, `r8unorm`).
+ */
+export function supportsTextureFormatsTier1(device: GPUDevice | null | undefined): boolean {
+  if (!tier1StorageFormatsEnabled) return false;
+  if (!hasFeature(device?.features as FeatureSetLike | undefined, 'texture-formats-tier1')) {
+    return false;
+  }
+  return hasWgslTier1Feature();
+}
+
+/**
+ * Picks `'rg11b10ufloat'` (`4 B/px`, `-50%` VRAM & bandwidth) for non-negative RGB-only HDR
+ * storage+sampled intermediates on `texture-formats-tier1` devices, else `'rgba16float'` (`8 B/px`).
+ */
+export function selectHdrRgbStorageFormat(
+  device: GPUDevice | null | undefined,
+): HdrRgbStorageFormat {
+  return supportsTextureFormatsTier1(device) ? 'rg11b10ufloat' : 'rgba16float';
+}
+
+/**
+ * Picks `'rg16float'` (`4 B/px`, `-50%` VRAM & bandwidth, bit-exact fp16 `.rg`) for 2-channel
+ * float storage+sampled targets on `texture-formats-tier1` devices, else `'rgba16float'` (`8 B/px`).
+ */
+export function selectRgFloatStorageFormat(
+  device: GPUDevice | null | undefined,
+): RgFloatStorageFormat {
+  return supportsTextureFormatsTier1(device) ? 'rg16float' : 'rgba16float';
+}
+
+/**
+ * Picks `'r16float'` (`2 B/px`, `-75%` VRAM & bandwidth, bit-exact fp16 `.r`) for 1-channel
+ * float storage+sampled targets on `texture-formats-tier1` devices, else `'rgba16float'` (`8 B/px`).
+ */
+export function selectScalarFloatStorageFormat(
+  device: GPUDevice | null | undefined,
+): ScalarFloatStorageFormat {
+  return supportsTextureFormatsTier1(device) ? 'r16float' : 'rgba16float';
+}
+
+/** True when `device` supports direct `texture_storage_2d<r8unorm, write>` (`1 B/px`, `texture-formats-tier1`). */
+export function supportsR8UnormStorage(device: GPUDevice | null | undefined): boolean {
+  return supportsTextureFormatsTier1(device);
+}
 
 function hasFeature(set: FeatureSetLike | null | undefined, name: string): boolean {
   if (!set || typeof set.has !== 'function') return false;

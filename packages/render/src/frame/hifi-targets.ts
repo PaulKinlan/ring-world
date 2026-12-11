@@ -13,6 +13,7 @@ import {
   type RenderTargetSpec,
   renderTargetExtent,
 } from '@arcward/core';
+import { supportsR8UnormStorage } from '../device/capabilities.ts';
 import type { HifiFrameTargets } from './hifi-hooks.ts';
 import { SCENE_DEPTH_FORMAT } from './targets.ts';
 
@@ -52,6 +53,7 @@ export function formatBytesPerPixel(format: GPUTextureFormat): number {
     case 'bgra8unorm':
     case 'bgra8unorm-srgb':
     case 'rg16float':
+    case 'rg11b10ufloat':
     case 'r32float':
     case 'depth32float':
       return 4;
@@ -72,11 +74,22 @@ const TEX_TEXTURE_BINDING = 0x04;
 const TEX_STORAGE_BINDING = 0x08;
 const TEX_RENDER_ATTACHMENT = 0x10;
 
-/** Baseline WebGPU usages valid for the target's declared format and pipeline role. */
-export function targetUsageForSpec(spec: RenderTargetSpec): GPUTextureUsageFlags {
+/**
+ * WebGPU usages valid for the target's declared format and pipeline role.
+ * Adds `STORAGE_BINDING` to `r8unorm` (e.g. half-res `ambient`) when `device` supports
+ * `texture-formats-tier1` (#4798), allowing `AmbientPass` to write `r8unorm` directly from compute
+ * without a staging buffer, pack pass, or `copyBufferToTexture`.
+ */
+export function targetUsageForSpec(
+  spec: RenderTargetSpec,
+  device?: TextureCreator | GPUDevice | null,
+): GPUTextureUsageFlags {
   const base = TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING | TEX_COPY_SRC | TEX_COPY_DST;
   // `rg16float` and `r8unorm` do not allow STORAGE_BINDING in baseline WebGPU.
   if (spec.format === 'rgba16float' || spec.format === 'rgba8unorm') {
+    return base | TEX_STORAGE_BINDING;
+  }
+  if (spec.format === 'r8unorm' && supportsR8UnormStorage(device as GPUDevice | null | undefined)) {
     return base | TEX_STORAGE_BINDING;
   }
   return base;
@@ -379,7 +392,8 @@ export class HifiTargets {
         this.#syncDouble(name, slot);
       } else {
         const slot = this.#singles[name] as SingleSlot;
-        created += ensureSingleSlot(device, slot, slot.label, w, h, spec.format, slot.usage);
+        const usage = targetUsageForSpec(spec, device);
+        created += ensureSingleSlot(device, slot, slot.label, w, h, spec.format, usage);
         ext.width = w;
         ext.height = h;
         views[name] = slot.view as GPUTextureView;

@@ -1,9 +1,15 @@
-// Octahedral sky-and-arch HDR reflection probe (`256×256 rgba16float`, 5 roughness mip levels).
+// Octahedral sky-and-arch HDR reflection probe (`256×256`, 5 roughness mip levels:
+// `rg11b10ufloat` `4 B/px` on `texture-formats-tier1` GPUs, `rgba16float` `8 B/px` fallback).
 // Reuses `SKY_ATMOS_WGSL` and `OCTAHEDRAL_WGSL` so reflections share the sky pass's atmosphere
 // model. Rebuilt only when ring geometry, star direction, irradiance, warmth, or arch brightness
 // change beyond tight tolerances.
 import type { Rgb, RingSpec } from '@arcward/core';
 import atmosCommonWgsl from '../atmosphere-hifi/common.wgsl?raw';
+import {
+  type HdrRgbStorageFormat,
+  MAX_RG11B10_FLOAT,
+  selectHdrRgbStorageFormat,
+} from '../device/capabilities.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
@@ -14,7 +20,7 @@ export const PROBE_SIZE = 256;
 export const PROBE_MIPS = 5;
 export const DEFAULT_ARCH_BRIGHTNESS = 1.0;
 
-const PROBE_FORMAT: GPUTextureFormat = 'rgba16float';
+const PROBE_FALLBACK_FORMAT: HdrRgbStorageFormat = 'rgba16float';
 const PROBE_WG_SIZE = 8;
 const PROBE_PARAMS_FLOATS = 32; // 8 vec4<f32>
 const PROBE_PARAMS_BYTES = PROBE_PARAMS_FLOATS * 4; // 128
@@ -26,6 +32,23 @@ export const PROBE_WGSL = composeWgsl(
   atmosCommonWgsl,
   probeBodyWgsl,
 );
+
+const PROBE_STORAGE_DECL = 'var dstMip: texture_storage_2d<rgba16float, write>;';
+
+/**
+ * Builds the octahedral probe bake + roughness prefilter WGSL for `storageFormat`
+ * (`rg11b10ufloat` clamps to `64512.0` so the 10-bit blue channel never rounds to `+Inf`).
+ */
+export function buildProbeWgsl(storageFormat: HdrRgbStorageFormat = 'rgba16float'): string {
+  if (storageFormat !== 'rg11b10ufloat') return PROBE_WGSL;
+  if (!PROBE_WGSL.includes(PROBE_STORAGE_DECL) || !PROBE_WGSL.includes('65504.0')) {
+    throw new Error('probe.wgsl storage format anchor not found');
+  }
+  return PROBE_WGSL.replace(
+    PROBE_STORAGE_DECL,
+    'var dstMip: texture_storage_2d<rg11b10ufloat, write>;',
+  ).replaceAll('65504.0', MAX_RG11B10_FLOAT.toFixed(1));
+}
 
 export interface ProbeLightState {
   readonly ring: RingSpec;
@@ -240,6 +263,7 @@ export function buildProbeUniformData(
 
 /** GPU sky-and-arch octahedral probe with pre-filtered roughness mip chain. */
 export class ReflectionProbe {
+  readonly format: HdrRgbStorageFormat;
   readonly texture: GPUTexture;
   readonly view: GPUTextureView;
   readonly sampler: GPUSampler;
@@ -281,22 +305,71 @@ export class ReflectionProbe {
       typeof GPUTextureUsage !== 'undefined'
         ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
         : 0x04 | 0x02;
+    const probeFormat = selectHdrRgbStorageFormat(device);
+    let activeFormat: HdrRgbStorageFormat = probeFormat;
     let texture: GPUTexture | null = null;
     let dummySkyTex: GPUTexture | null = null;
     try {
-      texture = device.createTexture({
-        label: 'reflections.probe',
-        size: { width: PROBE_SIZE, height: PROBE_SIZE },
-        mipLevelCount: PROBE_MIPS,
-        format: PROBE_FORMAT,
-        usage: probeTexUsage,
-      });
-      this.texture = texture;
-      this.view = texture.createView({
-        label: 'reflections.probe.all',
-        baseMipLevel: 0,
-        mipLevelCount: PROBE_MIPS,
-      });
+      const buildPipelinesForFormat = (fmt: HdrRgbStorageFormat) => {
+        const filterLayout = device.createBindGroupLayout({
+          label: 'reflections.probe.shared',
+          entries: [
+            { binding: 0, visibility: computeVisibility, buffer: { type: 'uniform' } },
+            {
+              binding: 1,
+              visibility: computeVisibility,
+              storageTexture: { access: 'write-only', format: fmt },
+            },
+            { binding: 2, visibility: computeVisibility, texture: { sampleType: 'float' } },
+            { binding: 3, visibility: computeVisibility, sampler: { type: 'filtering' } },
+          ],
+        });
+        const sharedPipelineLayout = device.createPipelineLayout({
+          bindGroupLayouts: [filterLayout],
+        });
+        const module = device.createShaderModule({
+          label: 'reflections.probe',
+          code: buildProbeWgsl(fmt),
+        });
+        const bakePipeline = device.createComputePipeline({
+          label: 'reflections.probe.bake',
+          layout: sharedPipelineLayout,
+          compute: { module, entryPoint: 'csBakeProbe' },
+        });
+        const filterPipeline = device.createComputePipeline({
+          label: 'reflections.probe.filter',
+          layout: sharedPipelineLayout,
+          compute: { module, entryPoint: 'csPrefilterProbe' },
+        });
+        return { filterLayout, bakePipeline, filterPipeline };
+      };
+
+      const allocateProbeTexture = (fmt: HdrRgbStorageFormat) => {
+        const tex = device.createTexture({
+          label: 'reflections.probe',
+          size: { width: PROBE_SIZE, height: PROBE_SIZE },
+          mipLevelCount: PROBE_MIPS,
+          format: fmt,
+          usage: probeTexUsage,
+        });
+        const allView = tex.createView({
+          label: 'reflections.probe.all',
+          baseMipLevel: 0,
+          mipLevelCount: PROBE_MIPS,
+        });
+        const mipViews: GPUTextureView[] = [];
+        for (let m = 0; m < PROBE_MIPS; m++) {
+          mipViews.push(
+            tex.createView({
+              label: `reflections.probe.mip${m}`,
+              baseMipLevel: m,
+              mipLevelCount: 1,
+            }),
+          );
+        }
+        return { tex, allView, mipViews };
+      };
+
       this.sampler = device.createSampler({
         label: 'reflections.probe.sampler',
         magFilter: 'linear',
@@ -305,15 +378,7 @@ export class ReflectionProbe {
         addressModeU: 'clamp-to-edge',
         addressModeV: 'clamp-to-edge',
       });
-
       for (let m = 0; m < PROBE_MIPS; m++) {
-        this.#mipViews.push(
-          texture.createView({
-            label: `reflections.probe.mip${m}`,
-            baseMipLevel: m,
-            mipLevelCount: 1,
-          }),
-        );
         this.#uniforms.push(
           device.createBuffer({
             label: `reflections.probe.u${m}`,
@@ -337,34 +402,38 @@ export class ReflectionProbe {
         { width: 1, height: 1 },
       );
       this.#dummySkyView = dummySkyTex.createView();
-      const filterLayout = device.createBindGroupLayout({
-        label: 'reflections.probe.shared',
-        entries: [
-          { binding: 0, visibility: computeVisibility, buffer: { type: 'uniform' } },
-          {
-            binding: 1,
-            visibility: computeVisibility,
-            storageTexture: { access: 'write-only', format: PROBE_FORMAT },
-          },
-          { binding: 2, visibility: computeVisibility, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: computeVisibility, sampler: { type: 'filtering' } },
-        ],
-      });
+
+      let builtPipes: ReturnType<typeof buildPipelinesForFormat>;
+      let alloc: ReturnType<typeof allocateProbeTexture>;
+      if (probeFormat !== PROBE_FALLBACK_FORMAT) {
+        try {
+          alloc = allocateProbeTexture(probeFormat);
+          texture = alloc.tex;
+          builtPipes = buildPipelinesForFormat(probeFormat);
+        } catch {
+          texture?.destroy();
+          texture = null;
+          activeFormat = PROBE_FALLBACK_FORMAT;
+          alloc = allocateProbeTexture(PROBE_FALLBACK_FORMAT);
+          texture = alloc.tex;
+          builtPipes = buildPipelinesForFormat(PROBE_FALLBACK_FORMAT);
+        }
+      } else {
+        alloc = allocateProbeTexture(PROBE_FALLBACK_FORMAT);
+        texture = alloc.tex;
+        builtPipes = buildPipelinesForFormat(PROBE_FALLBACK_FORMAT);
+      }
+
+      this.format = activeFormat;
+      this.texture = alloc.tex;
+      this.view = alloc.allView;
+      for (let m = 0; m < alloc.mipViews.length; m++) {
+        this.#mipViews.push(alloc.mipViews[m] as GPUTextureView);
+      }
+      const { filterLayout, bakePipeline, filterPipeline } = builtPipes;
       this.#sharedLayout = filterLayout;
-      const sharedPipelineLayout = device.createPipelineLayout({
-        bindGroupLayouts: [filterLayout],
-      });
-      const module = device.createShaderModule({ label: 'reflections.probe', code: PROBE_WGSL });
-      this.#bakePipeline = device.createComputePipeline({
-        label: 'reflections.probe.bake',
-        layout: sharedPipelineLayout,
-        compute: { module, entryPoint: 'csBakeProbe' },
-      });
-      this.#filterPipeline = device.createComputePipeline({
-        label: 'reflections.probe.filter',
-        layout: sharedPipelineLayout,
-        compute: { module, entryPoint: 'csPrefilterProbe' },
-      });
+      this.#bakePipeline = bakePipeline;
+      this.#filterPipeline = filterPipeline;
       this.#boundSkyView = this.#dummySkyView;
       this.#boundSkySampler = this.sampler;
       this.#bakeBindGroup = this.#createBakeBindGroup(this.#dummySkyView, this.sampler);

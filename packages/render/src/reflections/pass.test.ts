@@ -1520,8 +1520,6 @@ describe('ReflectionsPass contract', () => {
           constants: {
             SSR_USE_SPEC: 1,
             SSR_HIZ_ENABLED: 1,
-            SSR_TEMPORAL: 0,
-            SSR_USE_WATER_DEPTH: 0,
             SSR_PROBE_ONLY: 0,
           },
         },
