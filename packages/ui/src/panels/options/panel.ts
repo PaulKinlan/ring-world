@@ -13,6 +13,7 @@ import {
   resolveQualityPreset,
 } from '@arcward/core';
 import { h, setAttr, setText, uid } from '../../dom.ts';
+import { wireRadioGroup } from '../../radiogroup.ts';
 import type { Panel } from '../../types.ts';
 import type { A11yOneHandedPreset } from '../a11y-settings/types.ts';
 import {
@@ -236,13 +237,17 @@ button.aw-opt-chip:hover:not(:disabled) {
   border-color: var(--aw-accent, #ffc872);
 }
 .aw-ui button.aw-opt-chip[aria-pressed="true"],
-button.aw-opt-chip[aria-pressed="true"] {
+button.aw-opt-chip[aria-pressed="true"],
+.aw-ui button.aw-opt-chip[aria-checked="true"],
+button.aw-opt-chip[aria-checked="true"] {
   background: #f8d288;
   color: #0b1220;
   border-color: #f8d288;
 }
 .aw-ui button.aw-opt-chip[aria-pressed="true"]:hover:not(:disabled),
-button.aw-opt-chip[aria-pressed="true"]:hover:not(:disabled) {
+button.aw-opt-chip[aria-pressed="true"]:hover:not(:disabled),
+.aw-ui button.aw-opt-chip[aria-checked="true"]:hover:not(:disabled),
+button.aw-opt-chip[aria-checked="true"]:hover:not(:disabled) {
   background: #fde0a2;
   color: #0b1220;
   border-color: #fde0a2;
@@ -332,7 +337,9 @@ button.aw-opt-launcher:hover:not(:disabled) {
 }
 @supports (color: contrast-color(red)) {
   .aw-ui button.aw-opt-chip[aria-pressed="true"],
-  button.aw-opt-chip[aria-pressed="true"] {
+  button.aw-opt-chip[aria-pressed="true"],
+  .aw-ui button.aw-opt-chip[aria-checked="true"],
+  button.aw-opt-chip[aria-checked="true"] {
     color: contrast-color(#f8d288);
   }
 }
@@ -395,7 +402,11 @@ button.aw-opt-launcher:hover:not(:disabled) {
   .aw-ui button.aw-opt-chip[aria-pressed="true"],
   button.aw-opt-chip[aria-pressed="true"],
   .aw-ui button.aw-opt-chip[aria-pressed="true"]:hover:not(:disabled),
-  button.aw-opt-chip[aria-pressed="true"]:hover:not(:disabled) {
+  button.aw-opt-chip[aria-pressed="true"]:hover:not(:disabled),
+  .aw-ui button.aw-opt-chip[aria-checked="true"],
+  button.aw-opt-chip[aria-checked="true"],
+  .aw-ui button.aw-opt-chip[aria-checked="true"]:hover:not(:disabled),
+  button.aw-opt-chip[aria-checked="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -545,12 +556,17 @@ const optionsPanel: Panel = {
     // --- Graphics & Display controls ---
     const qualityHighBtn = h(
       'button',
-      { type: 'button', class: 'aw-opt-chip', 'data-opt-quality': 'high' },
+      {
+        type: 'button',
+        class: 'aw-opt-chip',
+        'data-opt-quality': 'high',
+        'data-aw-kind': 'choice',
+      },
       'High',
     );
     const qualityLowBtn = h(
       'button',
-      { type: 'button', class: 'aw-opt-chip', 'data-opt-quality': 'low' },
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-quality': 'low', 'data-aw-kind': 'choice' },
       // "Lighter" is the word the slow-device card uses for this level (#4829).
       'Low (lighter)',
     );
@@ -562,6 +578,7 @@ const optionsPanel: Panel = {
               type: 'button',
               class: 'aw-opt-chip',
               'data-quality-preset': preset,
+              'data-aw-kind': 'choice',
               'aria-label': `${qualityPresetLabels[preset]} quality preset`,
             },
             qualityPresetLabels[preset],
@@ -575,6 +592,7 @@ const optionsPanel: Panel = {
           type: 'button',
           class: 'aw-opt-chip',
           'data-opt-scale': String(scale),
+          'data-aw-kind': 'choice',
         },
         `${Math.round(scale * 100)}%`,
       ),
@@ -649,12 +667,12 @@ const optionsPanel: Panel = {
     // --- Controls & Flight ---
     const walkModeBtn = h(
       'button',
-      { type: 'button', class: 'aw-opt-chip', 'data-opt-mode': 'walk' },
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-mode': 'walk', 'data-aw-kind': 'choice' },
       'Walk',
     );
     const flyModeBtn = h(
       'button',
-      { type: 'button', class: 'aw-opt-chip', 'data-opt-mode': 'fly' },
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-mode': 'fly', 'data-aw-kind': 'choice' },
       'Fly',
     );
     const sensValue = h('span', { class: 'aw-opt-value' }, '1.00x');
@@ -684,7 +702,16 @@ const optionsPanel: Panel = {
       { id: 'right-hand', label: 'Right' },
     ];
     const presetBtns = presetDefs.map((p) =>
-      h('button', { type: 'button', class: 'aw-opt-chip', 'data-opt-preset': p.id }, p.label),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-opt-chip',
+          'data-opt-preset': p.id,
+          'data-aw-kind': 'choice',
+        },
+        p.label,
+      ),
     );
 
     // --- Quick Launchers ---
@@ -700,6 +727,21 @@ const optionsPanel: Panel = {
         h('span', { class: 'aw-opt-launcher-hint' }, entry.hint),
       ),
     );
+
+    const qualityGroupEl = h(
+      'div',
+      { class: 'aw-opt-group', 'aria-label': 'Graphics quality' },
+      ...(fourTierEnabled ? qualityPresetBtns : [qualityHighBtn, qualityLowBtn]),
+    );
+    const qualityGroup = wireRadioGroup(qualityGroupEl, {
+      buttons: fourTierEnabled ? qualityPresetBtns : [qualityHighBtn, qualityLowBtn],
+      label: 'Graphics quality',
+    });
+    const scaleGroupEl = h('div', { class: 'aw-opt-group' }, ...scaleBtns);
+    const scaleGroup = wireRadioGroup(scaleGroupEl, {
+      buttons: scaleBtns,
+      label: 'UI Scale',
+    });
 
     const graphicsSection = h(
       'section',
@@ -722,11 +764,7 @@ const optionsPanel: Panel = {
             'div',
             { class: 'aw-opt-row', 'data-opt-row': 'quality' },
             h('span', { class: 'aw-opt-label' }, 'Graphics quality'),
-            h(
-              'div',
-              { class: 'aw-opt-group', role: 'group', 'aria-label': 'Graphics quality' },
-              ...qualityPresetBtns,
-            ),
+            qualityGroupEl,
             h(
               'p',
               { class: 'aw-opt-hint' },
@@ -737,7 +775,7 @@ const optionsPanel: Panel = {
             'div',
             { class: 'aw-opt-row', 'data-opt-row': 'quality' },
             h('span', { class: 'aw-opt-label' }, 'Graphics quality'),
-            h('div', { class: 'aw-opt-group' }, qualityHighBtn, qualityLowBtn),
+            qualityGroupEl,
             h(
               'p',
               { class: 'aw-opt-hint' },
@@ -748,7 +786,7 @@ const optionsPanel: Panel = {
         'div',
         { class: 'aw-opt-row' },
         h('span', { class: 'aw-opt-label' }, 'UI Scale'),
-        h('div', { class: 'aw-opt-group' }, ...scaleBtns),
+        scaleGroupEl,
       ),
       h(
         'div',
@@ -824,6 +862,17 @@ const optionsPanel: Panel = {
       ),
     );
 
+    const modeGroupEl = h('div', { class: 'aw-opt-group' }, walkModeBtn, flyModeBtn);
+    const modeGroup = wireRadioGroup(modeGroupEl, {
+      buttons: [walkModeBtn, flyModeBtn],
+      label: 'Movement Mode',
+    });
+    const presetGroupEl = h('div', { class: 'aw-opt-group' }, ...presetBtns);
+    const presetGroup = wireRadioGroup(presetGroupEl, {
+      buttons: presetBtns,
+      label: 'Keyboard Layout',
+    });
+
     const controlsSection = h(
       'section',
       { class: 'aw-opt-section aw-opt-section-wide', 'data-opt-section': 'controls' },
@@ -832,7 +881,7 @@ const optionsPanel: Panel = {
         'div',
         { class: 'aw-opt-row' },
         h('span', { class: 'aw-opt-label' }, 'Movement Mode'),
-        h('div', { class: 'aw-opt-group' }, walkModeBtn, flyModeBtn),
+        modeGroupEl,
       ),
       h(
         'div',
@@ -861,7 +910,7 @@ const optionsPanel: Panel = {
         'div',
         { class: 'aw-opt-row' },
         h('span', { class: 'aw-opt-label' }, 'Keyboard Layout'),
-        h('div', { class: 'aw-opt-group' }, ...presetBtns),
+        presetGroupEl,
       ),
     );
 
@@ -912,24 +961,15 @@ const optionsPanel: Panel = {
           settings.quality,
           settings.qualityPreset ?? state.qualityPreset ?? api.getQualityInfo?.().preset,
         );
-        for (let i = 0; i < qualityPresetBtns.length; i += 1) {
-          const btn = qualityPresetBtns[i];
-          const preset = QUALITY_PRESETS[i];
-          if (btn && preset) {
-            setAttr(btn, 'aria-pressed', activePreset === preset ? 'true' : 'false');
-          }
-        }
+        const idx = QUALITY_PRESETS.indexOf(activePreset);
+        qualityGroup.sync(idx >= 0 ? (qualityPresetBtns[idx] ?? null) : null);
       } else {
-        setAttr(qualityHighBtn, 'aria-pressed', settings.quality === 'high' ? 'true' : 'false');
-        setAttr(qualityLowBtn, 'aria-pressed', settings.quality === 'low' ? 'true' : 'false');
+        qualityGroup.sync(settings.quality === 'high' ? qualityHighBtn : qualityLowBtn);
       }
-      for (let i = 0; i < scaleBtns.length; i += 1) {
-        const btn = scaleBtns[i];
-        const sc = OPTIONS_UI_SCALE_CHOICES[i] ?? 1;
-        if (btn) {
-          setAttr(btn, 'aria-pressed', Math.abs(settings.uiScale - sc) < 0.01 ? 'true' : 'false');
-        }
-      }
+      const scaleIdx = OPTIONS_UI_SCALE_CHOICES.findIndex(
+        (sc) => Math.abs(settings.uiScale - sc) < 0.01,
+      );
+      scaleGroup.sync(scaleIdx >= 0 ? (scaleBtns[scaleIdx] ?? null) : null);
       setAttr(reducedMotionBtn, 'aria-pressed', settings.reducedMotion ? 'true' : 'false');
       setText(reducedMotionBtn, settings.reducedMotion ? 'On' : 'Off');
       setAttr(highContrastBtn, 'aria-pressed', settings.highContrast ? 'true' : 'false');
@@ -948,21 +988,15 @@ const optionsPanel: Panel = {
       effectsRange.value = String(Math.round(settings.effectsVolume * 100));
       setText(effectsValue, `${Math.round(settings.effectsVolume * 100)}%`);
 
-      setAttr(walkModeBtn, 'aria-pressed', currentMode === 'walk' ? 'true' : 'false');
-      setAttr(flyModeBtn, 'aria-pressed', currentMode === 'fly' ? 'true' : 'false');
+      modeGroup.sync(currentMode === 'walk' ? walkModeBtn : flyModeBtn);
       sensRange.value = String(Math.round(settings.lookSensitivity * 100));
       setText(sensValue, `${settings.lookSensitivity.toFixed(2)}x`);
       setAttr(invertYBtn, 'aria-pressed', settings.invertY ? 'true' : 'false');
       setText(invertYBtn, settings.invertY ? 'On' : 'Off');
       setAttr(holdToggleBtn, 'aria-pressed', settings.holdToToggleInput ? 'true' : 'false');
       setText(holdToggleBtn, settings.holdToToggleInput ? 'On' : 'Off');
-      for (let i = 0; i < presetBtns.length; i += 1) {
-        const btn = presetBtns[i];
-        const p = presetDefs[i];
-        if (btn) {
-          setAttr(btn, 'aria-pressed', settings.oneHandedPreset === p?.id ? 'true' : 'false');
-        }
-      }
+      const presetIdx = presetDefs.findIndex((p) => settings.oneHandedPreset === p.id);
+      presetGroup.sync(presetIdx >= 0 ? (presetBtns[presetIdx] ?? null) : null);
     };
 
     const commitSettings = (
@@ -1309,7 +1343,7 @@ const optionsPanel: Panel = {
       row.setAttribute('data-opt-highlight', '');
       clearTimeout(highlightTimer);
       highlightTimer = setTimeout(() => row.removeAttribute('data-opt-highlight'), 4000);
-      row.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus();
+      row.querySelector<HTMLElement>('[aria-checked="true"], [aria-pressed="true"]')?.focus();
     };
     const onOpenEvent = (ev: Event): void => {
       if (destroyed) return;
@@ -1406,8 +1440,7 @@ const optionsPanel: Panel = {
         if (destroyed) return;
         if (changed.size === 0 || changed.has('mode')) {
           currentMode = state.mode;
-          setAttr(walkModeBtn, 'aria-pressed', currentMode === 'walk' ? 'true' : 'false');
-          setAttr(flyModeBtn, 'aria-pressed', currentMode === 'fly' ? 'true' : 'false');
+          modeGroup.sync(currentMode === 'walk' ? walkModeBtn : flyModeBtn);
         }
         if (
           fourTierEnabled &&
@@ -1426,6 +1459,10 @@ const optionsPanel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        qualityGroup.destroy();
+        scaleGroup.destroy();
+        modeGroup.destroy();
+        presetGroup.destroy();
         ownerDoc = OPTIONS_NO_ACTIVE_DOC;
         detachQualitySub();
         if (dialog.open) closeModal(false);

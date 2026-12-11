@@ -85,6 +85,20 @@ describe('craft panel (#331)', () => {
     calmBtn?.click();
     ui.flush();
     expect(reducedCalls).toEqual([true]);
+
+    // Tier bar exposes radiogroup/radio semantics with arrow-key movement (#4843).
+    const tierRow = section.querySelector<HTMLElement>('.aw-craft-tiers');
+    expect(tierRow?.getAttribute('role')).toBe('radiogroup');
+    const flyBtn = section.querySelector<HTMLButtonElement>('button[data-craft-tier="flycycle"]');
+    expect(shipBtn?.getAttribute('role')).toBe('radio');
+    expect(shipBtn?.hasAttribute('aria-pressed')).toBe(false);
+    expect(shipBtn?.getAttribute('aria-checked')).toBe('true');
+    expect(shipBtn?.tabIndex).toBe(0);
+    expect(flyBtn?.tabIndex).toBe(-1);
+    shipBtn?.focus();
+    shipBtn?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(document.activeElement).toBe(flyBtn);
+    expect(setCraftTierCalls).toEqual(['ship', 'flycycle']);
   });
 
   it('cycles tiers via KeyG while honoring typing, modifier, dialog, and clean-view guards', () => {

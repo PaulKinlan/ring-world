@@ -155,6 +155,34 @@ function auditOverlay(root: HTMLElement, label: string): void {
   }
   for (const el of root.querySelectorAll<HTMLElement>('[aria-pressed]')) {
     expect(['true', 'false']).toContain(el.getAttribute('aria-pressed'));
+    expect(el.getAttribute('role'), `${label}: radio with aria-pressed ${el.outerHTML}`).not.toBe(
+      'radio',
+    );
+    expect(
+      el.dataset.awKind,
+      `${label}: choice control with aria-pressed ${el.outerHTML}`,
+    ).not.toBe('choice');
+  }
+  for (const el of root.querySelectorAll<HTMLElement>('[aria-checked]')) {
+    expect(['true', 'false']).toContain(el.getAttribute('aria-checked'));
+  }
+  for (const group of root.querySelectorAll<HTMLElement>('[role="radiogroup"]')) {
+    expect(accessibleName(root, group), `${label}: unnamed radiogroup`).toBeTruthy();
+    const radios = [...group.querySelectorAll<HTMLElement>('[role="radio"]')];
+    expect(radios.length, `${label}: empty radiogroup`).toBeGreaterThan(0);
+    for (const r of radios) {
+      expect(['true', 'false'], `${label}: radio missing aria-checked`).toContain(
+        r.getAttribute('aria-checked'),
+      );
+      expect(r.hasAttribute('aria-pressed'), `${label}: radio has aria-pressed`).toBe(false);
+    }
+    const visibleUsable = radios.filter(
+      (r) => isVisible(r) && !(r as unknown as { disabled?: boolean }).disabled,
+    );
+    if (visibleUsable.length > 0) {
+      const zeroTabs = visibleUsable.filter((r) => r.tabIndex === 0);
+      expect(zeroTabs.length, `${label}: roving tabindex count`).toBe(1);
+    }
   }
   for (const m of root.querySelectorAll<HTMLElement>('[role="meter"]')) {
     const min = Number(m.getAttribute('aria-valuemin'));
