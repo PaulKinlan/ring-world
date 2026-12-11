@@ -24,12 +24,14 @@ function buildMetaTagsHtml(meta: OgCardMeta): string {
   const desc = escapeHtml(meta.description);
   const canonical = escapeHtml(meta.canonicalUrl);
   const image = escapeHtml(meta.imageUrl);
+  const imageType = escapeHtml(meta.imageType || 'image/jpeg');
   const alt = escapeHtml(meta.imageAlt);
   const width = Number.isFinite(meta.imageWidth) ? Math.max(1, Math.floor(meta.imageWidth)) : 1200;
   const height = Number.isFinite(meta.imageHeight)
     ? Math.max(1, Math.floor(meta.imageHeight))
     : 630;
   return [
+    `<meta name="description" content="${desc}">`,
     `<link rel="canonical" href="${canonical}">`,
     `<meta property="og:type" content="website">`,
     `<meta property="og:site_name" content="Arcward">`,
@@ -39,17 +41,29 @@ function buildMetaTagsHtml(meta: OgCardMeta): string {
     `<meta property="og:image" content="${image}">`,
     `<meta property="og:image:width" content="${width}">`,
     `<meta property="og:image:height" content="${height}">`,
+    `<meta property="og:image:type" content="${imageType}">`,
     `<meta property="og:image:alt" content="${alt}">`,
     `<meta name="twitter:card" content="summary_large_image">`,
     `<meta name="twitter:title" content="${title}">`,
     `<meta name="twitter:description" content="${desc}">`,
     `<meta name="twitter:image" content="${image}">`,
+    `<meta name="twitter:image:alt" content="${alt}">`,
   ].join('');
 }
 
+function stripExistingSocialTags(html: string): string {
+  return html
+    .replace(/<link\b[^>]*\brel\s*=\s*["']canonical["'][^>]*>\s*/gi, '')
+    .replace(
+      /<meta\b[^>]*\b(?:property\s*=\s*["']og:[^"']*["']|name\s*=\s*["'](?:twitter:[^"']*|description)["'])[^>]*>\s*/gi,
+      '',
+    );
+}
+
 /**
- * Injects Open Graph, Twitter Card, canonical URL, and escaped `<title>` into a `200 text/html`
- * response for `/r/*` and `/w/*`. Non-HTML or non-200 responses pass through untouched.
+ * Injects Open Graph, Twitter Card, description, canonical URL, and escaped `<title>` into a
+ * `200 text/html` response for `/`, `/r/*`, and `/w/*`, replacing any static fallback tags so
+ * origin-resolved tags never duplicate. Non-HTML or non-200 responses pass through untouched.
  */
 export async function injectOgMeta(response: Response, meta: OgCardMeta): Promise<Response> {
   if (!response || !meta || typeof meta !== 'object') return response;
@@ -67,7 +81,7 @@ export async function injectOgMeta(response: Response, meta: OgCardMeta): Promis
     });
   }
 
-  const html = await response.text();
+  const html = stripExistingSocialTags(await response.text());
   const titleTag = `<title>${escapeHtml(meta.title)}</title>`;
   const tagsHtml = buildMetaTagsHtml(meta);
 

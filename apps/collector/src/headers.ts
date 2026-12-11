@@ -72,6 +72,23 @@ export function securityHeaders(opts: HeaderOptions): [string, string][] {
 
 const STATIC_EXACT_PATHS = new Set(['/icon.svg', '/manifest.webmanifest', '/sw.js']);
 
+const PUBLIC_PNG_ICON_PATHS = new Set([
+  '/apple-touch-icon.png',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/favicon-32.png',
+]);
+
+/**
+ * True when `pathname` is a public social-preview image or PNG app icon that crawlers and
+ * cross-origin unfurlers fetch without credentials: `/_/og/card.png`, `/og/*`, or PNG icons.
+ */
+export function isPublicSocialAssetPath(pathname: string): boolean {
+  if (typeof pathname !== 'string') return false;
+  if (pathname === OG_CARD_ENDPOINT || PUBLIC_PNG_ICON_PATHS.has(pathname)) return true;
+  return pathname.startsWith('/og/') && !pathname.includes('..') && !pathname.includes('\\');
+}
+
 // Immutable hashed `/assets/<prefix>-<hash>.(js|wasm)` patterns for RFC 9842 Compression
 // Dictionary Transport (`Use-As-Dictionary`). Checked strictly against top-level `/assets/*`
 // filenames (no nested slashes, no `..`, bounded prefix length) so URLPattern `match` strings
@@ -194,18 +211,21 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
   // Never re-wrap WebSocket 101 Switching Protocols responses.
   if (response.status === 101) return response;
   const url = new URL(request.url);
-  if (url.pathname === OG_CARD_ENDPOINT) {
-    // Public, cookie-independent Open Graph image: allow cross-origin embedding and omit Vary: Cookie, Sec-GPC.
+  const ct = (response.headers.get('Content-Type') ?? '').toLowerCase();
+  const isHtml = ct.startsWith('text/html');
+  const isOkOrNotModified = response.ok || response.status === 304;
+  if (isPublicSocialAssetPath(url.pathname) && isOkOrNotModified && !isHtml) {
+    // Public, cookie-independent social card / PNG icon: allow cross-origin unfurling and omit Vary: Cookie, Sec-GPC.
     const out = new Response(response.body, response);
     out.headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
     out.headers.set('X-Content-Type-Options', 'nosniff');
+    if (url.pathname !== OG_CARD_ENDPOINT && !out.headers.has('Cache-Control')) {
+      out.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    }
     return out;
   }
   const mode: Env['ISOLATION_MODE'] =
     env.ISOLATION_MODE === 'report-only' ? 'report-only' : 'enforce';
-  const ct = (response.headers.get('Content-Type') ?? '').toLowerCase();
-  const isHtml = ct.startsWith('text/html');
-  const isOkOrNotModified = response.ok || response.status === 304;
 
   // Successful static subresources & worker scripts stay cookie-independent so Cloudflare CDN
   // and browsers never fragment or bypass cache on Cookie / Sec-GPC.

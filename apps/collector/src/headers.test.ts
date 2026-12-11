@@ -3,6 +3,7 @@ import type { Env } from './env.ts';
 import {
   compressionDictionaryHeader,
   hasOptedOut,
+  isPublicSocialAssetPath,
   isStaticSubresourcePath,
   securityHeaders,
   staticAssetHeaders,
@@ -87,7 +88,17 @@ describe('withHeaders', () => {
     expect(vary.headers.get('Vary')).toBe('Accept-Encoding, Cookie, Sec-GPC');
   });
 
-  it('sets CORP: cross-origin and omits Vary strictly on /_/og/card.png (#175)', () => {
+  it('sets CORP: cross-origin and omits Vary strictly on /_/og/card.png, /og/*, and PNG icons (#175, #4823)', () => {
+    expect(isPublicSocialAssetPath('/_/og/card.png')).toBe(true);
+    expect(isPublicSocialAssetPath('/og/home.jpg')).toBe(true);
+    expect(isPublicSocialAssetPath('/og/world-great.jpg')).toBe(true);
+    expect(isPublicSocialAssetPath('/apple-touch-icon.png')).toBe(true);
+    expect(isPublicSocialAssetPath('/icon-192.png')).toBe(true);
+    expect(isPublicSocialAssetPath('/icon-512.png')).toBe(true);
+    expect(isPublicSocialAssetPath('/favicon-32.png')).toBe(true);
+    expect(isPublicSocialAssetPath('/og/../secret.jpg')).toBe(false);
+    expect(isPublicSocialAssetPath('/icon.svg')).toBe(false);
+
     const imgRes = new Response(new Uint8Array([137, 80, 78, 71]), {
       status: 200,
       headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400, immutable' },
@@ -97,6 +108,46 @@ describe('withHeaders', () => {
     expect(out.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(out.headers.get('Vary')).toBeNull();
     expect(out.headers.get('Cross-Origin-Opener-Policy')).toBeNull();
+
+    for (const [path, ct] of [
+      ['/og/home.jpg', 'image/jpeg'],
+      ['/og/world-bishop.jpg', 'image/jpeg'],
+      ['/apple-touch-icon.png', 'image/png'],
+      ['/icon-192.png', 'image/png'],
+      ['/icon-512.png', 'image/png'],
+      ['/favicon-32.png', 'image/png'],
+    ] as const) {
+      const staticSocial = withHeaders(
+        new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: { 'Content-Type': ct },
+        }),
+        new Request(`https://a.test${path}`, {
+          headers: { Cookie: 'arcward_telemetry=off', 'Sec-GPC': '1' },
+        }),
+        env,
+      );
+      expect(staticSocial.headers.get('Cross-Origin-Resource-Policy'), path).toBe('cross-origin');
+      expect(staticSocial.headers.get('X-Content-Type-Options'), path).toBe('nosniff');
+      expect(staticSocial.headers.get('Cache-Control'), path).toBe(
+        'public, max-age=31536000, immutable',
+      );
+      expect(staticSocial.headers.get('Vary'), path).toBeNull();
+      expect(staticSocial.headers.get('Cross-Origin-Opener-Policy'), path).toBeNull();
+      expect(staticSocial.headers.get('Reporting-Endpoints'), path).toBeNull();
+    }
+
+    // 404/HTML error responses on /og/* must never receive CORP: cross-origin or immutable cache headers.
+    const notFound = withHeaders(
+      new Response('{"error":"not found"}', {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      new Request('https://a.test/og/missing.jpg'),
+      env,
+    );
+    expect(notFound.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(notFound.headers.get('Cache-Control')).toBeNull();
   });
 
   it('omits Vary: Cookie, COOP, Reporting-Endpoints and Document-Policy on static subresources while keeping COEP/CORP', () => {
