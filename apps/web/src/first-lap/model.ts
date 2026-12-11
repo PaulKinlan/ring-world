@@ -16,7 +16,7 @@ import {
 
 export const FIRST_LAP_STORAGE_PREFIX = 'arcward.first-lap.v1:';
 /** A stored snapshot larger than this is ignored without parsing. */
-export const FIRST_LAP_MAX_STORED_BYTES = 64_000;
+export const FIRST_LAP_MAX_STORED_BYTES = 64 * 1024;
 /** "Start a lap here" uses an existing cairn within this distance, metres. */
 export const LAP_CAIRN_REACH_M = 12;
 /** A step faster than this with no craft or fly camera is fast travel, m/s. */

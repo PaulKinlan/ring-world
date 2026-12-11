@@ -1,7 +1,6 @@
 // The first-lap HUD (#4929, design 53): a small card that offers a lap, then a thin ring with
 // a dot for the lap cairn and a dot for you, then the completion card. Draws `FirstLapState`
 // and nothing else; every colour is its own because this is HUD chrome, not the world.
-import { HUD_Z_LAUNCHER } from '../hud/z-ladder.ts';
 import {
   formatLapDistance,
   formatLapDuration,
@@ -25,7 +24,7 @@ export const FIRST_LAP_CSS = `
   left: 50%;
   top: max(96px, calc(env(safe-area-inset-top, 0px) + 96px));
   transform: translateX(-50%);
-  z-index: var(--aw-z-hud-pill, ${HUD_Z_LAUNCHER});
+  z-index: var(--aw-z-hud-pill, 15);
   width: 248px;
   box-sizing: border-box;
   padding: 12px 14px;
