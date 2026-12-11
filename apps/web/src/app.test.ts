@@ -868,4 +868,97 @@ describe('startApp lifecycle and guards (#693)', () => {
       }
     }
   });
+
+  it('hydrates saved non-default camera FOV from arcward.options.v1 on boot and forwards clamped live setFov() updates to simWorker (#4857)', async () => {
+    cleanupDom = installNodeDomStubs();
+    const store = new Map<string, string>([
+      ['arcward.options.v1', JSON.stringify({ version: 1, fovDeg: 94 })],
+    ]);
+    const origLs = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+      configurable: true,
+    });
+    try {
+      const workers: FakeWorker[] = [];
+      const app = startApp({
+        canvas: makeFakeCanvas(),
+        message: makeFakeMessage(),
+        location: { pathname: '/r/amber-hollow/basne-gen', search: '', hash: '' },
+        history: { state: null, replaceState: () => {} },
+        workers: (kind, index) => {
+          const w = new FakeWorker(kind, index);
+          workers.push(w);
+          return w as unknown as Worker;
+        },
+        hasWebGPU: true,
+        sharedMemory: false,
+        genWorkers: 1,
+        telemetry: false,
+        reload: null,
+      });
+      await app.started;
+      const simWorker = workers.find((w) => w.kind === 'sim');
+      expect(app.fovDeg).toBe(94);
+      const fovMsgs = () =>
+        (simWorker?.sent ?? []).filter(
+          (m) =>
+            typeof m === 'object' &&
+            m !== null &&
+            (m as { __arcwardCameraFov?: unknown }).__arcwardCameraFov === true,
+        ) as Array<{ __arcwardCameraFov: true; fovDeg: number }>;
+
+      expect(fovMsgs()).toEqual([{ __arcwardCameraFov: true, fovDeg: 94 }]);
+
+      // Live updates clamp into [50, 110] and ignore NaN.
+      app.setFov?.(Number.NaN);
+      expect(app.fovDeg).toBe(94);
+      app.setFov?.(20);
+      expect(app.fovDeg).toBe(50);
+      app.setFov?.(180);
+      expect(app.fovDeg).toBe(110);
+      app.setFov?.(80);
+      expect(app.fovDeg).toBe(80);
+      expect(fovMsgs().map((m) => m.fovDeg)).toEqual([94, 50, 110, 80]);
+      app.stop();
+
+      // Default (unset) storage boots at 80 deg without posting a redundant FOV message.
+      store.clear();
+      const workers2: FakeWorker[] = [];
+      const app2 = startApp({
+        canvas: makeFakeCanvas(),
+        message: makeFakeMessage(),
+        location: { pathname: '/r/amber-hollow/basne-gen', search: '', hash: '' },
+        history: { state: null, replaceState: () => {} },
+        workers: (kind, index) => {
+          const w = new FakeWorker(kind, index);
+          workers2.push(w);
+          return w as unknown as Worker;
+        },
+        hasWebGPU: true,
+        sharedMemory: false,
+        genWorkers: 1,
+        telemetry: false,
+        reload: null,
+      });
+      await app2.started;
+      const sim2 = workers2.find((w) => w.kind === 'sim');
+      expect(app2.fovDeg).toBe(80);
+      expect(
+        (sim2?.sent ?? []).some(
+          (m) =>
+            typeof m === 'object' &&
+            m !== null &&
+            (m as { __arcwardCameraFov?: unknown }).__arcwardCameraFov === true,
+        ),
+      ).toBe(false);
+      app2.stop();
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { value: origLs, configurable: true });
+    }
+  });
 });
