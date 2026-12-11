@@ -17,6 +17,7 @@ export * from './overview/plants/public.ts';
 export * from './overview/public.ts';
 export * from './terrain/public.ts';
 export * from './transit/public.ts';
+export * from './vista-hunts/public.ts';
 export * from './volume/public.ts';
 export * from './water/network/public.ts';
 export * from './water/public.ts';
