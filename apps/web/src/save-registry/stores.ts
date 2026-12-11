@@ -135,6 +135,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'vista-hunts',
+    `${WEB}/vista-hunts`,
+    'Vista hunts solved, per ring',
+    [localPrefix('arcward.vista-hunts.v1.')],
+    { perRing: true },
+  ),
+  entry(
+    'progress',
     'expedition',
     `${WEB}/expedition`,
     'Expedition goals reached, per ring',
@@ -156,6 +164,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     `${WEB}/lore-decoder`,
     'Inscriptions studied and decoded, per ring',
     [localPrefix('arcward:lore-decoder:')],
+    { perRing: true, maxRecordBytes: 64 * KIB },
+  ),
+  entry(
+    'progress',
+    'first-lap',
+    `${WEB}/first-lap`,
+    'The lap of the ring under way and the laps completed, per ring',
+    [localPrefix('arcward.first-lap.v1:')],
     { perRing: true, maxRecordBytes: 64 * KIB },
   ),
   entry('progress', 'universe', `${WEB}/system-space`, 'Rings and star systems discovered', [
@@ -199,6 +215,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     `${WEB}/waypoints`,
     'Pins dropped, per ring',
     [localPrefix('arcward.waypoints.v1:')],
+    { perRing: true, holdsText: true },
+  ),
+  entry(
+    'progress',
+    'upcoming-watch',
+    `${WEB}/upcoming`,
+    'Places watched for upcoming events, per ring',
+    [localPrefix('arcward.upcoming.watch.v1:')],
     { perRing: true, holdsText: true },
   ),
   entry(

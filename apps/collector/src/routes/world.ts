@@ -9,7 +9,12 @@
 // 1-action moderator rollback-by-author.
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
-import { clientIpRateKey, RateLimiter } from '../lib/rate-limit.ts';
+import {
+  checkDualRateLimit,
+  clientIpRateKey,
+  RateLimiter,
+  tokenBucketQuota,
+} from '../lib/rate-limit.ts';
 import {
   checkWorldOpInput,
   isWorldOpKind,
@@ -290,14 +295,23 @@ async function handleOpsPost(
   const now = (opts.now ?? Date.now)();
   const ipKey = clientIpRateKey(request);
   const ipLim = opts.ipLimiter ?? opsIpLimiter;
-  if (!ipLim.hasToken(ipKey, now)) {
-    return noStoreJson({ error: 'rate limited' }, 429);
-  }
   const limiter =
     op.authorKind === 'agent'
       ? (opts.agentLimiter ?? agentLimiter)
       : (opts.humanLimiter ?? humanLimiter);
-  if (!limiter.take(`${op.authorKind}:${op.authorId}`, now) || !ipLim.take(ipKey, now)) {
+  const rl = await checkDualRateLimit({
+    identityMemory: tokenBucketQuota(limiter, `${op.authorKind}:${op.authorId}`, now),
+    ipMemory: tokenBucketQuota(ipLim, ipKey, now),
+    identityBinding: {
+      binding: env.RL_WORLD_WRITE_ID,
+      key: `wops:id:${op.authorKind}:${op.authorId}`,
+    },
+    ipBinding: {
+      binding: env.RL_WORLD_WRITE_IP,
+      key: `wops:ip:${ipKey}`,
+    },
+  });
+  if (!rl.allowed) {
     return noStoreJson({ error: 'rate limited' }, 429);
   }
 

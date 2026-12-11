@@ -22,6 +22,7 @@ import {
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
+import { deviceHasSubgroups } from '../device/subgroups.ts';
 import {
   applySharedColorViewport,
   type FrameHookPass,
@@ -671,17 +672,82 @@ export function buildGroundCoverRockShaderWgsl(useF16 = false): string {
   );
 }
 
-/** Composes scatter.wgsl with optional shader-f16 aliases and FrameUniforms (`cs`). */
-export function buildGroundCoverScatterShaderWgsl(useF16 = false): string {
-  return composeWgsl(
-    useF16 ? GROUNDCOVER_F16_ALIASES_WGSL : GROUNDCOVER_F32_ALIASES_WGSL,
-    FRAME_UNIFORMS_WGSL,
-    scatterWgsl,
-  );
+const SCATTER_WG_DECLS = [
+  'var<workgroup> wgClumpCount: atomic<u32>;',
+  'var<workgroup> wgClumpBase: u32;',
+].join('\n');
+
+const SCATTER_BARRIER_COMPACT = [
+  '  if (lid == 0u) {',
+  '    atomicStore(&wgClumpCount, 0u);',
+  '  }',
+  '  workgroupBarrier();',
+  '',
+  '  var localClump = 0u;',
+  '  if (hasClump) {',
+  '    localClump = atomicAdd(&wgClumpCount, 1u);',
+  '  }',
+  '  workgroupBarrier();',
+  '',
+  '  if (lid == 0u) {',
+  '    let cc = atomicLoad(&wgClumpCount);',
+  '    if (cc > 0u) {',
+  '      wgClumpBase = atomicAdd(&indirect.instanceCount, cc);',
+  '    }',
+  '  }',
+  '  workgroupBarrier();',
+  '',
+  '  if (hasClump) {',
+  '    let outIdx = wgClumpBase + localClump;',
+  '    if (outIdx < maxClumps) {',
+  '      outClumps[outIdx] = clumpInst;',
+  '    }',
+  '  }',
+].join('\n');
+
+const SCATTER_SUBGROUP_COMPACT = [
+  '  let hasVal = select(0u, 1u, hasClump);',
+  '  let sgCount = subgroupAdd(hasVal);',
+  '  let sgRank = subgroupExclusiveAdd(hasVal);',
+  '  var sgBase: u32 = 0u;',
+  '  if (subgroupElect() && sgCount > 0u) {',
+  '    sgBase = atomicAdd(&indirect.instanceCount, sgCount);',
+  '  }',
+  '  let outIdx = subgroupBroadcastFirst(sgBase) + sgRank;',
+  '  if (hasClump && outIdx < maxClumps) {',
+  '    outClumps[outIdx] = clumpInst;',
+  '  }',
+].join('\n');
+
+/**
+ * Composes scatter.wgsl with optional `shader-f16` aliases, optional zero-barrier WebGPU
+ * `subgroups` clump compaction (`#4798`), and FrameUniforms (`cs`).
+ */
+export function buildGroundCoverScatterShaderWgsl(useF16 = false, useSubgroups = false): string {
+  let body = scatterWgsl;
+  if (useSubgroups) {
+    if (!body.includes(SCATTER_WG_DECLS) || !body.includes(SCATTER_BARRIER_COMPACT)) {
+      throw new Error('scatter.wgsl subgroup compaction anchor not found');
+    }
+    body = body
+      .replace(`${SCATTER_WG_DECLS}\n`, '')
+      .replace(SCATTER_BARRIER_COMPACT, SCATTER_SUBGROUP_COMPACT);
+  }
+  const aliases = useF16 ? GROUNDCOVER_F16_ALIASES_WGSL : GROUNDCOVER_F32_ALIASES_WGSL;
+  const header = useSubgroups ? `enable subgroups;\n${aliases}` : aliases;
+  return composeWgsl(header, FRAME_UNIFORMS_WGSL, body);
 }
 
-export const GROUNDCOVER_SCATTER_SHADER_WGSL = buildGroundCoverScatterShaderWgsl(false);
-export const GROUNDCOVER_SCATTER_SHADER_F16_WGSL = buildGroundCoverScatterShaderWgsl(true);
+export const GROUNDCOVER_SCATTER_SHADER_WGSL = buildGroundCoverScatterShaderWgsl(false, false);
+export const GROUNDCOVER_SCATTER_SHADER_F16_WGSL = buildGroundCoverScatterShaderWgsl(true, false);
+export const GROUNDCOVER_SCATTER_SHADER_SUBGROUP_WGSL = buildGroundCoverScatterShaderWgsl(
+  false,
+  true,
+);
+export const GROUNDCOVER_SCATTER_SHADER_F16_SUBGROUP_WGSL = buildGroundCoverScatterShaderWgsl(
+  true,
+  true,
+);
 export const GROUNDCOVER_SHADER_WGSL = buildGroundCoverShaderWgsl(false);
 export const GROUNDCOVER_SHADER_F16_WGSL = buildGroundCoverShaderWgsl(true);
 export const GROUNDCOVER_PREPASS_SHADER_WGSL = buildGroundCoverPrepassShaderWgsl(false);
@@ -847,6 +913,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #windStrength: number;
   #reducedMotion: boolean;
   #usingF16 = false;
+  #usingSubgroupScatter = false;
   #pendingPipelines = 0;
   #initPromise: Promise<void> | null = null;
   #speciesCount = 0;
@@ -925,6 +992,11 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   /** True when active grass and rock lit pipelines compiled with hardware `shader-f16`. */
   get usingF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** True when the compute scatter pass uses zero-barrier WebGPU subgroup compaction (#4798). */
+  get usingSubgroupScatter(): boolean {
+    return this.#usingSubgroupScatter;
   }
 
   /** Mirror of `usingF16` matching other core render passes' diagnostic interface. */
@@ -1209,33 +1281,62 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
 
       const hasF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const wantsSubgroups = deviceHasSubgroups(device);
       const computePipelineLayout = device.createPipelineLayout({
         bindGroupLayouts: [this.#computeLayout],
       });
-      const buildComputePipeline = (useF16: boolean) => {
-        const computeModule = device.createShaderModule({
-          label: useF16 ? 'groundcover cull.f16' : 'groundcover cull',
-          code: useF16 ? GROUNDCOVER_SCATTER_SHADER_F16_WGSL : GROUNDCOVER_SCATTER_SHADER_WGSL,
-        });
+      const buildComputePipeline = (useF16: boolean, useSubgroups: boolean) => {
+        const label = `groundcover cull${useF16 ? '.f16' : ''}${useSubgroups ? '.subgroups' : ''}`;
+        const code = useSubgroups
+          ? useF16
+            ? GROUNDCOVER_SCATTER_SHADER_F16_SUBGROUP_WGSL
+            : GROUNDCOVER_SCATTER_SHADER_SUBGROUP_WGSL
+          : useF16
+            ? GROUNDCOVER_SCATTER_SHADER_F16_WGSL
+            : GROUNDCOVER_SCATTER_SHADER_WGSL;
+        const computeModule = device.createShaderModule({ label, code });
         return device.createComputePipelineAsync({
-          label: useF16 ? 'groundcover cull.f16' : 'groundcover cull',
+          label,
           layout: computePipelineLayout,
           compute: { module: computeModule, entryPoint: 'cs' },
         });
       };
       const compileComputePipeline = async (): Promise<{
         usedF16: boolean;
+        usedSubgroups: boolean;
         pipeline: GPUComputePipeline;
       }> => {
-        if (!hasF16) {
-          return { usedF16: false, pipeline: await buildComputePipeline(false) };
+        const attempts: readonly [boolean, boolean][] =
+          hasF16 && wantsSubgroups
+            ? [
+                [true, true],
+                [true, false],
+                [false, true],
+                [false, false],
+              ]
+            : hasF16
+              ? [
+                  [true, false],
+                  [false, false],
+                ]
+              : wantsSubgroups
+                ? [
+                    [false, true],
+                    [false, false],
+                  ]
+                : [[false, false]];
+        let lastErr: unknown;
+        for (let i = 0; i < attempts.length; i++) {
+          const [tryF16, trySubgroups] = attempts[i] as [boolean, boolean];
+          try {
+            const pipeline = await buildComputePipeline(tryF16, trySubgroups);
+            return { usedF16: tryF16, usedSubgroups: trySubgroups, pipeline };
+          } catch (err) {
+            if (gen !== this.#initGen) throw err;
+            lastErr = err;
+          }
         }
-        try {
-          return { usedF16: true, pipeline: await buildComputePipeline(true) };
-        } catch (err) {
-          if (gen !== this.#initGen) throw err;
-          return { usedF16: false, pipeline: await buildComputePipeline(false) };
-        }
+        throw lastErr;
       };
       this.#shadows?.release();
       const shadows = ShadowResources.acquire(device);
@@ -1455,6 +1556,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       this.#rockRenderPipelineEqual = rockRenderPipelineEqual;
       this.#rockPrepassPipeline = rockPrepassPipeline;
       this.#usingF16 = computeRes.usedF16 && drawRes.usedF16;
+      this.#usingSubgroupScatter = computeRes.usedSubgroups;
     } catch (err) {
       if (gen === this.#initGen) this.#destroyGpuResources();
       throw err;
@@ -1932,6 +2034,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#rockRenderPipelineEqual = null;
     this.#rockPrepassPipeline = null;
     this.#usingF16 = false;
+    this.#usingSubgroupScatter = false;
     this.#hasUploadedParams = false;
     this.#lastParamsUploadedBytes = 0;
     this.#hasPrevWind = false;
