@@ -408,6 +408,17 @@ describe('apps/web/src/journal/boot hardening (#1939)', () => {
     const protoDetail = Object.create({ action: 'log-entry', kind: 'postcard' });
     doc.dispatchEvent(new CustomEvent('arcward:field-journal-action', { detail: protoDetail }));
     expect(doc.dispatched.length).toBe(before);
+
+    // Earned `lap` (like `province`) cannot be faked via manual `log-entry` action (#4964).
+    app.setLiveView({ pos: { ts0: 0, s: 10, u: 0, h: 10 }, look: [0, 0] });
+    doc.dispatchEvent(
+      new CustomEvent('arcward:field-journal-action', {
+        detail: { action: 'log-entry', kind: 'lap', tags: [], glyph: null, pinned: true },
+      }),
+    );
+    const latest = doc.dispatched.at(-1);
+    expect(latest?.status).toEqual({ kind: 'error', text: 'Choose a valid journal entry kind.' });
+    expect(latest?.entries ?? []).toHaveLength(0);
     ctrl.stop();
   });
 });

@@ -23,6 +23,9 @@ describe('ui/panels/field-journal types (#1109)', () => {
     ).toBe(3);
     for (const k of UI_JOURNAL_LOG_KINDS)
       expect(UI_JOURNAL_KIND_LABELS[k].length).toBeGreaterThan(0);
+    expect(UI_JOURNAL_KIND_LABELS.lap).toBe('Lap');
+    expect(UI_JOURNAL_LOG_KINDS).not.toContain('province');
+    expect(UI_JOURNAL_LOG_KINDS).not.toContain('lap');
     for (const t of UI_JOURNAL_TAGS) expect(UI_JOURNAL_TAG_LABELS[t].length).toBeGreaterThan(0);
     for (const g of UI_JOURNAL_GLYPHS) expect(UI_JOURNAL_GLYPH_LABELS[g].length).toBeGreaterThan(0);
   });
@@ -90,6 +93,23 @@ describe('ui/panels/field-journal types (#1109)', () => {
 
     const badEntries = normalizeFieldJournalDetail({ active: true, entries: 'not-an-array' });
     expect(badEntries?.entries).toEqual([]);
+
+    const withLap = normalizeFieldJournalDetail({
+      active: true,
+      entries: [
+        {
+          id: 'j-lap-1',
+          seq: 1,
+          kind: 'lap',
+          addressLabel: '/r/amber-hollow/tavu/0,0',
+          distanceM: 20_480,
+          pinned: true,
+        },
+      ],
+    });
+    expect(withLap?.entries).toHaveLength(1);
+    expect(withLap?.entries?.[0]?.kind).toBe('lap');
+    expect(withLap?.entries?.[0]?.pinned).toBe(true);
   });
 
   it('does not steal focus onto the Journal button when openDialog:false arrives while closed', () => {

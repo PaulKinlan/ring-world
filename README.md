@@ -353,6 +353,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `weather` | **on** | Synoptic weather telemetry HUD (Shift+W), live weather render bridge, and procedural rainfall & delayed thunder audio | page |
 | `weather-coupled` | off | World-coupled living storms: 3D wind-slanted rain/snow/dust sheets, directional sheet lightning, storm-front horizon darkening, and wet-basin sheen | page |
 | `weather-precip` | **on** | GPU rain streaks, snow crystals, desert dust sheets, wet-surface sheen, WCAG-safe lightning flashes, and synoptic barometer HUD | page + render |
+| `web-pressure-signal` | off | Recording of the machine’s compute pressure (nominal to critical) once a second next to frame times, on desktop Chrome; it changes nothing on screen | page |
 | `webmcp` | off | In-browser WebMCP (navigator.modelContext) agent perception, physics autopilot & Pause / Take Over pill (Alt+Shift+M) | page |
 | `wind-ribbons` | off | 3D atmospheric wind-streamline & ridge-lift ribbon (render pass) | render |
 | `wingtip-trails` | off | High-altitude glider & dirigible condensation contrails (render pass) | render |

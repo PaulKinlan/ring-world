@@ -1,5 +1,31 @@
-// HTML Open Graph & Twitter Card meta tag injection for `/r/*` and `/w/*` links (#175).
+// HTML Open Graph & Twitter Card meta tag injection for `/`, `/r/*`, `/w/*`, and `/day/*` (#175, #4823, #4979).
 import type { OgCardMeta } from './moderate.ts';
+
+export interface DayPrebootRewrite {
+  readonly targetPathAndSearch: string;
+  readonly date: string;
+}
+
+const SAFE_DAY_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SAFE_DAY_TARGET_RE = /^\/r\/[a-z0-9-]+(?:\?[a-z0-9=&.,_-]+)?$/;
+
+function buildDayPrebootScriptHtml(dayPreboot: DayPrebootRewrite | undefined): string {
+  if (!dayPreboot || typeof dayPreboot !== 'object') return '';
+  if (
+    typeof dayPreboot.targetPathAndSearch !== 'string' ||
+    typeof dayPreboot.date !== 'string' ||
+    !SAFE_DAY_TARGET_RE.test(dayPreboot.targetPathAndSearch) ||
+    !SAFE_DAY_DATE_RE.test(dayPreboot.date)
+  ) {
+    return '';
+  }
+  const safeTarget = JSON.stringify(dayPreboot.targetPathAndSearch).replace(/</g, '\\u003c');
+  const safeDate = JSON.stringify(dayPreboot.date).replace(/</g, '\\u003c');
+  // Runs synchronously before `<script type="module" src="/src/main.ts">` so `/day/<date>` opens
+  // the daily ring without needing `?flags=ring-of-the-day`, while yielding to `?flags=ring-of-the-day`
+  // when that flag is active so client-side refusal banners still render.
+  return `<script>(function(){try{var s=location.search||'';var fl=new URLSearchParams(s).getAll('flags').join(',').split(',');if(fl.indexOf('ring-of-the-day')>=0)return;var u=new URL(${safeTarget},location.origin);new URLSearchParams(s).forEach(function(v,k){if(!u.searchParams.has(k))u.searchParams.append(k,v);});var q=u.search.replace(/%2C/gi,',');var raw=(location.hash||'').replace(/^#/,'');var parts=raw?raw.split('&').filter(function(x){return x&&x!=='day'&&x.indexOf('day=')!==0;}):[];parts.push('day='+${safeDate});history.replaceState(history.state,'',u.pathname+q+'#'+parts.join('&'));}catch(e){}})();</script>`;
+}
 
 /** Escapes attribute and text content against HTML breakout and control bytes. */
 export function escapeHtml(raw: string): string {
@@ -61,11 +87,16 @@ function stripExistingSocialTags(html: string): string {
 }
 
 /**
- * Injects Open Graph, Twitter Card, description, canonical URL, and escaped `<title>` into a
- * `200 text/html` response for `/`, `/r/*`, and `/w/*`, replacing any static fallback tags so
- * origin-resolved tags never duplicate. Non-HTML or non-200 responses pass through untouched.
+ * Injects Open Graph, Twitter Card, description, canonical URL, escaped `<title>`, and optional
+ * `/day/*` pre-boot location rewrite script into a `200 text/html` response for `/`, `/r/*`,
+ * `/w/*`, and `/day/*`, replacing any static fallback tags so origin-resolved tags never
+ * duplicate. Non-HTML or non-200 responses pass through untouched.
  */
-export async function injectOgMeta(response: Response, meta: OgCardMeta): Promise<Response> {
+export async function injectOgMeta(
+  response: Response,
+  meta: OgCardMeta,
+  dayPreboot?: DayPrebootRewrite,
+): Promise<Response> {
   if (!response || !meta || typeof meta !== 'object') return response;
   if (response.status !== 200) return response;
   const ct = (response.headers.get('content-type') ?? '').toLowerCase();
@@ -84,14 +115,16 @@ export async function injectOgMeta(response: Response, meta: OgCardMeta): Promis
   const html = stripExistingSocialTags(await response.text());
   const titleTag = `<title>${escapeHtml(meta.title)}</title>`;
   const tagsHtml = buildMetaTagsHtml(meta);
+  const scriptHtml = buildDayPrebootScriptHtml(dayPreboot);
+  const headPayload = `${titleTag}${tagsHtml}${scriptHtml}`;
 
   let nextHtml: string;
   if (/<title>[\s\S]*?<\/title>/i.test(html)) {
-    nextHtml = html.replace(/<title>[\s\S]*?<\/title>/i, () => `${titleTag}${tagsHtml}`);
+    nextHtml = html.replace(/<title>[\s\S]*?<\/title>/i, () => headPayload);
   } else if (/<\/head>/i.test(html)) {
-    nextHtml = html.replace(/<\/head>/i, () => `${titleTag}${tagsHtml}</head>`);
+    nextHtml = html.replace(/<\/head>/i, () => `${headPayload}</head>`);
   } else {
-    nextHtml = `${html}${titleTag}${tagsHtml}`;
+    nextHtml = `${html}${headPayload}`;
   }
 
   const headers = new Headers(response.headers);

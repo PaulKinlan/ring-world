@@ -230,6 +230,84 @@ describe('packed Float32Array & SharedArrayBuffer avatar codec', () => {
       channel.port2.close();
     }
   });
+
+  it('never leaks placeholder slot IDs during SharedArrayBuffer attachAvatarsSab + sabUpdate (#4986/#4987)', async () => {
+    const spec = makeSpec('amber-hollow');
+    const key = ringKey(spec);
+    const scopeListeners: ((ev: MessageEvent) => void)[] = [];
+    const hooks = attachExplorerAvatarsRenderBridge({
+      addEventListener: (_type, fn) => scopeListeners.push(fn as (ev: MessageEvent) => void),
+    });
+
+    const received: AvatarBridgeItem[][] = [];
+    const rawMsgTypes: string[] = [];
+    const taker: ExplorerAvatarsPassTaker = {
+      name: 'explorer-avatars',
+      order: 349,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setAvatars(list) {
+        received.push([...list]);
+      },
+      clearAvatars() {
+        received.push([]);
+      },
+    };
+
+    const channel = new MessageChannel();
+    channel.port2.addEventListener('message', (ev) => {
+      if (ev.data && typeof ev.data.type === 'string') rawMsgTypes.push(ev.data.type);
+    });
+    for (const fn of scopeListeners) {
+      fn({ data: { __arcwardExplorerAvatarsPort: true, port: channel.port2 } } as MessageEvent);
+    }
+    hooks.onRing?.(spec);
+    hooks.onPasses?.([taker as RenderPass], spec);
+
+    const sender = createExplorerAvatarsSender(channel.port1, { useSab: true });
+    try {
+      sender.send(key, [
+        {
+          id: 'human-wayfarer',
+          actorKind: 'human',
+          form: 'explorer',
+          pos: { ts0: 0, s: 250, u: 0, h: 20 },
+          yawRad: 0,
+        },
+        {
+          id: 'agent:surveyor-01',
+          actorKind: 'agent',
+          form: 'flycycle',
+          pos: { ts0: 0, s: 260, u: 4, h: 22 },
+          yawRad: 0.2,
+        },
+      ]);
+
+      await vi.waitFor(
+        () =>
+          expect((received.at(-1) ?? []).map((a) => a.id)).toEqual([
+            'human-wayfarer',
+            'agent:surveyor-01',
+          ]),
+        { interval: 1, timeout: 3_000 },
+      );
+
+      if (sender.transportMode === 'sab') {
+        expect(rawMsgTypes).toContain('attachAvatarsSab');
+        expect(rawMsgTypes).toContain('sabUpdate');
+      }
+      for (const batch of received) {
+        for (const item of batch) {
+          expect(item.id).not.toContain(':slot-');
+        }
+      }
+    } finally {
+      sender.close();
+      channel.port2.close();
+    }
+  });
 });
 
 describe('dedicated multiplayer net Web Worker runtime (live-presence + direct avatars + shared-world + shared-edits)', () => {
