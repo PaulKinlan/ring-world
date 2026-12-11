@@ -11,7 +11,7 @@ afterEach(async () => {
 });
 
 describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
-  it('registers uniquely in allFlags() and stays strictly off bare `/` defaults', () => {
+  it('registers uniquely in allFlags() and is on by default as a page-only flag, with no-first-light as the way back', () => {
     expect(FIRST_LIGHT_FLAG).toBe('first-light');
     expect(firstLightFlag.name).toBe(FIRST_LIGHT_FLAG);
     expect(firstLightFlag.task).toBe('first-light');
@@ -22,12 +22,20 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
     expect(matches).toHaveLength(1);
     expect(matches[0]?.turnsOn).toMatch(/arrival|dawn|eclipse/i);
 
+    // On by default since 2026-12-11 (decision 2026-12-11-flags-on-as-much-as-possible).
+    // Page-only, so it is `defaultEnabled` and never sent to the workers.
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(FIRST_LIGHT_FLAG);
+    expect(firstLightFlag.defaultEnabled).toBe(true);
     const resolvedDefaults = resolveSkeletonDefaultFlags(new Set());
     expect(resolvedDefaults).not.toContain(FIRST_LIGHT_FLAG);
     expect(flagsOn(resolvedDefaults, registered).some((f) => f.name === FIRST_LIGHT_FLAG)).toBe(
-      false,
+      true,
     );
+    expect(
+      flagsOn(['no-first-light', ...resolvedDefaults], registered).some(
+        (f) => f.name === FIRST_LIGHT_FLAG,
+      ),
+    ).toBe(false);
   });
 
   it('is a no-op when app.spec is missing and handles immediate or deferred teardown cleanly', async () => {
