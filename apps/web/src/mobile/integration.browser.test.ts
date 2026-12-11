@@ -411,7 +411,16 @@ async function laptopPage(search: string) {
   );
   const frame = await Promise.race([p.sk.app.firstFrame, sleep(20_000).then(() => -1)]);
   await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-  const layout = overlayLayout();
+  // Controls mount as their features load, so a pill can still grow after the first frames: measure
+  // once two reads 100 ms apart agree (a layout that never settles fails the comparison below).
+  let layout = overlayLayout();
+  for (let i = 0; i < 50; i++) {
+    await sleep(100);
+    const next = overlayLayout();
+    const settled = JSON.stringify(next) === JSON.stringify(layout);
+    layout = next;
+    if (settled) break;
+  }
   const phone = document.querySelector('#arcward-ui .aw-phone') !== null;
   const startStep = document.querySelector('.aw-mobile-start') !== null;
   // The canvas box (the drawing buffer belongs to the render worker once transferred).
