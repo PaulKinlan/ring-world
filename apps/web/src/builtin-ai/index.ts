@@ -1,0 +1,66 @@
+// Public barrel for lazy on-device Chrome Built-in AI helpers (#4801).
+// Never imported eagerly by cold-boot `src/skeleton/*` or `src/flags/*`.
+export {
+  type DetectBuiltinAiOptions,
+  detectBuiltinAiCapabilities,
+  getLanguageDetectorAvailability,
+  getLanguageModelAvailability,
+  getSummarizerAvailability,
+  getTranslatorAvailability,
+  hasBuiltinAiApis,
+  normalizeBuiltinAiAvailability,
+  resolveBuiltinAiEnv,
+  resolveLanguageDetectorApi,
+  resolveLanguageModelApi,
+  resolveSummarizerApi,
+  resolveTranslatorApi,
+} from './capabilities.ts';
+export {
+  ALLOWED_FLIGHT_COPILOT_TOOLS,
+  type CreateFlightCopilotOptions,
+  createFlightCopilot,
+  type FlightCopilotCommand,
+  type FlightCopilotController,
+  type FlightCopilotPlanResult,
+  type FlightCopilotToolName,
+  parseFlightCopilotResponse,
+} from './copilot.ts';
+export {
+  type ExpeditionDigestEntry,
+  formatExpeditionDigestInput,
+  type SummarizeExpeditionOptions,
+  type SummarizeExpeditionResult,
+  summarizeExpedition,
+} from './summarizer.ts';
+export {
+  type DetectLanguageOptions,
+  detectTextLanguage,
+  isValidBcp47Tag,
+  type TranslateFieldTextOptions,
+  type TranslateFieldTextResult,
+  translateFieldText,
+} from './translator.ts';
+export type {
+  BuiltinAiAvailability,
+  BuiltinAiCapabilities,
+  BuiltinAiDownloadMonitor,
+  BuiltinAiDownloadProgress,
+  BuiltinAiEnvironment,
+  BuiltinAiMonitorCallback,
+  LanguageDetectionCandidate,
+  LanguageDetectorApiLike,
+  LanguageDetectorSessionLike,
+  LanguageModelApiLike,
+  LanguageModelCreateOptions,
+  LanguageModelPromptMessage,
+  LanguageModelSessionLike,
+  SummarizerApiLike,
+  SummarizerCreateOptions,
+  SummarizerFormat,
+  SummarizerLength,
+  SummarizerSessionLike,
+  SummarizerType,
+  TranslatorApiLike,
+  TranslatorCreateOptions,
+  TranslatorSessionLike,
+} from './types.ts';
