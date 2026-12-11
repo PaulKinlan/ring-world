@@ -233,7 +233,8 @@ function featureRef(ctx: RingContext, feature: Feature): { i: number; j: number;
   const S = sectorSizeM(ctx.spec);
   const countS = Math.max(1, Math.ceil(ctx.spec.circumferenceM / S));
   const i = clamp(Math.floor(absS(feature.pos) / S), 0, countS - 1);
-  return { i, j: Math.round(feature.pos.u / S), id: feature.id };
+  // `+ 0`: never -0, which JSON would turn into 0.
+  return { i, j: Math.round(feature.pos.u / S) + 0, id: feature.id };
 }
 
 function provinceName(ctx: RingContext, pos: RingPos): string {

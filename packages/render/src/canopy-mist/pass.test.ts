@@ -525,5 +525,44 @@ describe('CanopyMistPass (Node unit, ?flags=canopy-mist)', () => {
     expect(pass.usingF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
     expect(pass.stats.lastUploadedBytes).toBe(0);
+
+    // Dry/glacial/atoll/volcanic biomes skip as 'no-canopy' with 0 probes, 0 writes, and 0 draws.
+    for (const gen of [
+      'desert-dunes-v1',
+      'salt-flats-v1',
+      'mesa-buttes-v1',
+      'badlands-hoodoos-v1',
+      'glacial-icecap-v1',
+      'coral-atoll-v1',
+      'volcanic-caldera-v1',
+    ]) {
+      expect(canopyMistSkipReason({ ...openRing, generator: gen }, 150, true), gen).toBe(
+        'no-canopy',
+      );
+    }
+    const skipCache = new CanopyMistCellCache();
+    const skipRes: PackCanopyMistResult = { count: 0, cacheHit: false, probes: 0 };
+    expect(
+      packCanopyMistInto(
+        { ...openRing, generator: 'desert-dunes-v1' },
+        { ...emptyViewState(), h: 150 },
+        () => 85,
+        skipCache,
+        new Float32Array(CANOPY_MIST_MAX_WISPS * CANOPY_MIST_INSTANCE_FLOATS),
+        skipRes,
+      ),
+    ).toBe(0);
+    expect(skipRes.probes).toBe(0);
+
+    await pass.init(fakeDevice, { ...openRing, generator: 'desert-dunes-v1' });
+    const writesBeforeSkip = writeCalls;
+    pass.encode({
+      ...roSharedCtx,
+      ring: { ...openRing, generator: 'desert-dunes-v1' },
+    } as never);
+    expect(pass.stats.lastSkipReason).toBe('no-canopy');
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(writeCalls).toBe(writesBeforeSkip);
+    pass.destroy();
   });
 });
