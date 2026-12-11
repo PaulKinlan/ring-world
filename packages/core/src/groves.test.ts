@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { capPlantings, MAX_PLANTINGS_PER_RING, type Planting } from './groves.ts';
-import { isMessage, type MainToRender } from './messages.ts';
+import {
+  capPlantings,
+  GROVE_REACH_M,
+  type GrovePlantsJob,
+  MAX_PLANTINGS_PER_RING,
+  type Planting,
+} from './groves.ts';
+import { type GenJob, type GenResultOf, isMessage, type MainToRender } from './messages.ts';
 import type { RingKey } from './ring-spec.ts';
 
 const ringKey: RingKey = 'amber-hollow/basne-gen';
@@ -39,5 +45,21 @@ describe('planted groves contract', () => {
     const few = many.slice(0, 10);
     expect(capPlantings(few)).toBe(few);
     expect(capPlantings([])).toEqual([]);
+  });
+});
+
+describe('grove plant tile job', () => {
+  it('resolves to a plants result and survives the port', () => {
+    const job: GenJob = {
+      kind: 'genGrovePlants',
+      ringKey,
+      key: { level: 2, ts: 3, tu: -1 },
+      plantings: [planting(4)],
+      timeS: 1_700_500_000,
+    };
+    expect(structuredClone(job)).toEqual(job);
+    const check: GenResultOf<GrovePlantsJob>['kind'] = 'plants';
+    expect(check).toBe('plants');
+    expect(GROVE_REACH_M).toBe(96);
   });
 });

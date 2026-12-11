@@ -3,7 +3,7 @@
 // storage, one save per ring) and sends the whole list to the render worker with
 // `setPlantings`, so planted trees can be drawn. Everything else (fit, growth, which plants
 // stand in a tile) is a pure function of the record and a time, in `@arcward/worldgen`.
-import type { RingPos } from './coords.ts';
+import type { RingPos, TileKey } from './coords.ts';
 import type { RingKey } from './ring-spec.ts';
 
 /** Where on the ring floor: `RingPos` without the height. */
@@ -26,6 +26,13 @@ export interface Planting {
 /** Most plantings one ring holds, and so the most one `setPlantings` carries (design 56). */
 export const MAX_PLANTINGS_PER_RING = 256;
 
+/**
+ * Furthest a planted grove can ever reach from its centre, metres: a hard limit, whatever the
+ * fit or age. A plant tile farther than this from every planting never changes. Equal to
+ * `GROVE_MAX_RADIUS_M` in `@arcward/worldgen` (its test holds them together).
+ */
+export const GROVE_REACH_M = 96;
+
 /** Payload of `setPlantings` (main -> render). */
 export interface PlantingsUpdate {
   readonly ringKey: RingKey;
@@ -36,6 +43,20 @@ export interface PlantingsUpdate {
    * previewed clock; the Seeds panel's look-ahead may send a later time on purpose.
    */
   readonly ringTimeS: number;
+}
+
+/**
+ * Worldgen job (render -> worldgen): the plant tile `key` with the planted groves `plantings`
+ * grown to ring time `timeS` laid over the wild plants. Resolves to the same `plants` result
+ * as `genPlants`. Render sends it instead of `genPlants` only for tiles a planting can reach,
+ * with only those plantings.
+ */
+export interface GrovePlantsJob {
+  kind: 'genGrovePlants';
+  ringKey: RingKey;
+  key: TileKey;
+  plantings: readonly Planting[];
+  timeS: number;
 }
 
 /**
