@@ -33,5 +33,8 @@
 
 ## Verification (off-GPU pre-flight)
 
-- Pending run of `biome check`, `@arcward/web:typecheck`, `--repeats 4` targeted Node tests, and `pnpm check --browser=none`.
+- `pnpm exec biome check apps/web/src/photo-mode/ apps/web/src/vista-hunts/` — `15` files, `0` errors / `0` warnings.
+- `pnpm --filter @arcward/web run typecheck` — PASS (`tsconfig.json` + `tsconfig.node.json`).
+- Targeted Node tests (`--repeats 4`, `3` files: `photo-mode.test.ts` `10/10`, `vista-hunts/boot.test.ts` `6/6`, `skeleton/bundle-diet.test.ts` `5/5`) — **`21/21` PASS** in `3.21 s`.
+- **`pnpm check passed on 86228618c in 37 s`** (`--browser=none`, `0 cached, 4 total`: `19/19` repo checks, `@arcward/web:lint` `1,232` files, `@arcward/web:typecheck`, `@arcward/web:test:node` **`330/330` files / `1,957/1,957` tests**, `@arcward/web:build` `2,604` modules).
 - Real Chromium browser verification (`photo-mode.browser.test.ts`, `vista-hunts/ui.browser.test.ts`, and full uncached `pnpm check`) queued for `[chromium-slot]`.
