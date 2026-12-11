@@ -4,6 +4,7 @@ import type { Env } from '../env.ts';
 import { parseRingKey } from '../routes/world-validate.ts';
 import { buildWorldGeneratorCatalog } from './catalog.ts';
 import { buildWorldExpeditionBrief } from './compare-brief.ts';
+import { aliasRingKey, MCP_UNTRUSTED_ID_NOTICE } from './id-alias.ts';
 import { buildHabitatProfile } from './profile.ts';
 import { buildWorldTransitAndCaves, validateStrictRingKey } from './v9-orbital-shared-transit.ts';
 import { buildWorldTerrainProfile } from './vista-profile.ts';
@@ -87,15 +88,13 @@ export const MCP_RESOURCE_TEMPLATES: readonly McpResourceTemplateDescriptor[] = 
   {
     uriTemplate: 'arcward://world/{ringKey}/activity',
     name: 'Shared World Live Activity & Collaborator Breakdown',
-    description:
-      'JSON snapshot of recent shared edits, community cairns/annotations, agent-vs-human collaborator breakdown, and Option B safe coordinates for any canonical ring key.',
+    description: `JSON snapshot of recent shared edits, community cairns/annotations, agent-vs-human collaborator breakdown, and Option B safe coordinates for any canonical ring key. ${MCP_UNTRUSTED_ID_NOTICE}`,
     mimeType: 'application/json',
   },
   {
     uriTemplate: 'arcward://world/{ringKey}/expedition-brief',
     name: 'LLM-Ready World Expedition Field Briefing',
-    description:
-      'Concise 1-page Markdown field briefing combining habitat class (Open Ring / Island Three / Deep Cylinder), active generator, Option B safe Land Strip coordinates, recent D1 activity totals, and copy-ready observe_surroundings / plan_route parameters.',
+    description: `Concise 1-page Markdown field briefing combining habitat class (Open Ring / Island Three / Deep Cylinder), active generator, Option B safe Land Strip coordinates, recent D1 activity totals, and copy-ready observe_surroundings / plan_route parameters. ${MCP_UNTRUSTED_ID_NOTICE}`,
     mimeType: 'text/markdown',
   },
   {
@@ -330,12 +329,13 @@ export async function readMcpResource(
       limit: 25,
       authorType: 'all',
     });
+    const displayRingKey = aliasRingKey(ringKey);
     return {
       ok: true,
       result: {
         contents: [
           {
-            uri: `arcward://world/${encodeURIComponent(ringKey)}/activity`,
+            uri: `arcward://world/${encodeURIComponent(displayRingKey)}/activity`,
             mimeType: 'application/json',
             text: JSON.stringify(snapshot, null, 2),
           },
@@ -360,12 +360,13 @@ export async function readMcpResource(
     if (!briefMd) {
       return { ok: false, message: `unable to resolve ringKey "${ringKey}"` };
     }
+    const displayRingKey = aliasRingKey(ringKey);
     return {
       ok: true,
       result: {
         contents: [
           {
-            uri: `arcward://world/${encodeURIComponent(ringKey)}/expedition-brief`,
+            uri: `arcward://world/${encodeURIComponent(displayRingKey)}/expedition-brief`,
             mimeType: 'text/markdown',
             text: briefMd,
           },
