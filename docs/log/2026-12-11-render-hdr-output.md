@@ -64,6 +64,9 @@ something asks for `extended`:
 - `packages/render/src/worker.ts`: `init` and `setQuality` pass `outputRange` on, through
   `outputRangeFor`.
 - `packages/render/workbench/hdr.ts`: a three-line entry next to the page (see "Found").
+- `packages/render/workbench/index.html` and `src/workbench-index.test.ts`: a card for the
+  page and the counts the test pins (34 to 35 pages), because that test fails for any new
+  workbench page that is not in the hand-kept index.
 
 ## Tests (written first for output, encoding and pattern)
 
@@ -85,6 +88,14 @@ something asks for `extended`:
   switch tests really exercise both ranges ("ranges seen extended, standard").
 - All 28 new tests pass, and the existing frame, worker and post tests pass, except
   `frame/hifi.browser.test.ts`, which fails the same way on `main` (#4976).
+
+## The check
+
+`pnpm check` runs the whole render browser suite for this change (about 11 minutes here on
+a software GPU). Under that load 10 browser test files failed on the first run, most on
+timeouts. Re-run by themselves, 7 of the 10 pass; the 3 that still fail are
+`terrain/ocean-seam`, `frame/hifi` and `waterfalls/pass`, which fail the same way on a
+clean `main` (#4976). The final result is in the pull request's check comment.
 
 ## Seen running
 
@@ -119,7 +130,5 @@ check is a link.
 - The tone map does not write the extended encoding yet: `render-hdr-tonemap` (#4893).
   Until then an extended canvas would show the standard picture slightly over-saturated
   (sRGB values read as P3). Nothing can ask for extended before `web-hdr-sky`.
-- `packages/render/workbench/index.html` is a hand-kept list that this task does not own;
-  the page is reachable from `/wb/` and by its URL.
 - Bench baselines: no baseline changes, because the texture output and the standard
   canvas path are byte for byte what they were.
