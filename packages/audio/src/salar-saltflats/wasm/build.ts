@@ -36,7 +36,7 @@ export function resolveWat2Wasm(): string | null {
   return null;
 }
 
-function validateKernelBytes(bytes: Uint8Array): void {
+function validateKernelBytes(bytes: Uint8Array<ArrayBuffer>): void {
   if (!WebAssembly.validate(bytes)) {
     throw new Error(`${KERNEL_NAME}.wasm failed WebAssembly.validate`);
   }
@@ -56,7 +56,7 @@ function validateKernelBytes(bytes: Uint8Array): void {
   }
 }
 
-function compileWat(wat2wasm: string, outPath: string): Uint8Array {
+function compileWat(wat2wasm: string, outPath: string): Uint8Array<ArrayBuffer> {
   const watPath = join(wasmDir, `${KERNEL_NAME}.wat`);
   execFileSync(wat2wasm, [watPath, '-o', outPath], { stdio: 'inherit' });
   const bytes = new Uint8Array(readFileSync(outPath));
