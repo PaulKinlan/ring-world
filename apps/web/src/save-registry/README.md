@@ -31,7 +31,7 @@ file system or Cache Storage. Add one entry to `SAVE_SPECS` in `stores.ts`:
 | `maxRecordBytes` | Your own size cap, if you have one. |
 
 Name new storage so it starts with `arcward` (keys: `arcward.<feature>.v1`). The tests look
-for that.
+for that. A test that opens its own database or folder puts `-test-` in the name.
 
 If a name the scan found is not storage at all (an address, an event name), add it to
 `NOT_STORAGE` in `stores.test.ts` with the reason.

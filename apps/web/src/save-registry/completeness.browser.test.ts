@@ -5,8 +5,9 @@
 // - Everything this page itself opened or wrote while the game ran (watched here). Strict:
 //   every name must be registered.
 // - Everything the browser lists afterwards, which also shows what the workers wrote. Other
-//   test files' leftovers are in that list too, so only names that follow the game's
-//   naming rule (they start with `arcward` or `aw-`) are held to the registry.
+//   test files' leftovers are in that list too, so only names that were not there before
+//   the game started, follow the game's naming rule (they start with `arcward` or `aw-`)
+//   and are not marked as a test's own (`-test-` in the name) are held to the registry.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   boot,
@@ -21,6 +22,7 @@ import type { ObservedStore } from './types.ts';
 const state = installSkeletonTestLifecycle();
 const registry = createGameSaveRegistry();
 const GAME_NAME = /^(arcward|aw-)/;
+const TEST_NAME = /(^|[-.:_])test([-.:_]|$)/;
 
 const used: ObservedStore[] = [];
 const opfsCalls: { dir: FileSystemDirectoryHandle; name: string }[] = [];
@@ -75,6 +77,7 @@ const HELP =
 
 describe('everything the running game stores is registered', () => {
   it('boots the default page and checks what it wrote', async () => {
+    const before = new Set((await observeBrowserStorage()).map((o) => `${o.area}\n${o.name}`));
     const page = boot(state, []);
     // A first frame where the machine can draw one; either way give the stores time to
     // open, then let them flush the way a closing tab would.
@@ -93,7 +96,10 @@ describe('everything the running game stores is registered', () => {
 
     expect(describeNames(registry.findUnregistered(used)), HELP).toEqual([]);
 
-    const listed = (await observeBrowserStorage()).filter((o) => GAME_NAME.test(o.name));
+    const listed = (await observeBrowserStorage()).filter(
+      (o) =>
+        GAME_NAME.test(o.name) && !TEST_NAME.test(o.name) && !before.has(`${o.area}\n${o.name}`),
+    );
     expect(describeNames(registry.findUnregistered(listed)), HELP).toEqual([]);
 
     // The page did store something, so the check above was not looking at nothing.
