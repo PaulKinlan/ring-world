@@ -341,7 +341,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           const limited = guardObserveRate('arcward_observe_surroundings');
           if (limited) return limited;
           const synced = rt.shadow.sync(rt.app);
-          if (!synced) return errResult('Ringworld is not initialized yet.');
+          if (!synced) return errResult('World is not initialized yet.');
           const safeArgs = args && typeof args === 'object' ? args : {};
           const radiusM = readFiniteNumber(safeArgs, 'radiusM') ?? DEFAULT_RADAR_RADIUS_M;
           const maxItems = readFiniteNumber(safeArgs, 'maxItems') ?? DEFAULT_RADAR_MAX_ITEMS;
@@ -378,7 +378,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           const limited = guardObserveRate('arcward_sample_local_grid');
           if (limited) return limited;
           const synced = rt.shadow.sync(rt.app);
-          if (!synced) return errResult('Ringworld is not initialized yet.');
+          if (!synced) return errResult('World is not initialized yet.');
           const safeArgs = args && typeof args === 'object' ? args : {};
           const size = readFiniteNumber(safeArgs, 'size') ?? DEFAULT_LOCAL_GRID_SIZE;
           const stepM = readFiniteNumber(safeArgs, 'stepM') ?? 4;
@@ -416,7 +416,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           const limited = guardObserveRate('arcward_scout_for');
           if (limited) return limited;
           const synced = rt.shadow.sync(rt.app);
-          if (!synced) return errResult('Ringworld is not initialized yet.');
+          if (!synced) return errResult('World is not initialized yet.');
           const safeArgs = args && typeof args === 'object' ? args : {};
           const goal = safeArgs.goal as AgentScoutGoal;
           if (!VALID_SCOUT_GOALS.has(goal)) {
@@ -481,7 +481,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
             rt.app,
             mode === 'flycycle' || mode === 'ship' ? ['craft'] : [],
           );
-          if (!synced) return errResult('Ringworld is not initialized yet.');
+          if (!synced) return errResult('World is not initialized yet.');
 
           let target: AgentNavTarget | null = null;
           const parsedPos = parseRingPos(safeArgs.pos);
@@ -714,7 +714,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
       name: 'arcward_list_world_generators',
       title: 'List World Generators & Habitat Presets',
       description:
-        "Returns all registered pluggable @arcward/worldgen generators, curated Open Ringworld & O'Neill Cylinder Option A/B presets with physical parameters, and the currently loaded world summary.",
+        "Returns all registered pluggable @arcward/worldgen generators, curated Open Ring & O'Neill Cylinder Option A/B presets with physical parameters, and the currently loaded world summary.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {
         type: 'object',
@@ -761,7 +761,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           const limited = guardObserveRate('arcward_plan_route');
           if (limited) return limited;
           const synced = rt.shadow.sync(rt.app);
-          if (!synced) return errResult('Ringworld is not initialized yet.');
+          if (!synced) return errResult('World is not initialized yet.');
           const safeArgs = args && typeof args === 'object' ? args : {};
           let target: WebMcpPlanRouteTarget | null = null;
           const parsedPos = parseRingPos(safeArgs.pos);
@@ -816,7 +816,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           const weather = rt.getLatestWeather?.() ?? null;
           const liveActivity = rt.getLiveActivity?.() ?? null;
           const telemetry = buildWebMcpEnvironmentTelemetry(rt.app, weather, liveActivity);
-          if (!telemetry) return errResult('Ringworld is not initialized yet.');
+          if (!telemetry) return errResult('World is not initialized yet.');
           return okResult(telemetry);
         }),
     },
@@ -871,7 +871,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
       name: 'arcward_get_world_catalog',
       title: 'Get Dynamic World Generator Catalog & Active Habitat',
       description:
-        "Dynamically reads @arcward/worldgen's live pluggable generator registry (id, label, summary, rim/caps support) and reports the active world's habitat class (Ringworld / Island Three / Rama), ends, bands, normalized Option B strip counts, and current land-vs-window strip classification.",
+        "Dynamically reads @arcward/worldgen's live pluggable generator registry (id, label, summary, rim/caps support) and reports the active world's habitat class (Open Ring / Island Three / Deep Cylinder), ends, bands, normalized Option B strip counts, and current land-vs-window strip classification.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {
         type: 'object',
@@ -887,7 +887,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
     },
     {
       name: 'arcward_navigate_habitat',
-      title: 'Navigate Safely Across Ringworld or O’Neill Habitat',
+      title: 'Navigate Safely Across Open Ring or O’Neill Habitat',
       description:
         'Teleport-safe habitat navigation accepting { s?, u?, altitudeM?, mode?, avoidWindowStrips?, landStripIndex? }. Normalizes even & odd Option B bands (3L+3W), automatically snaps avoidWindowStrips!==false targets off glass window strips onto the nearest Land Strip interior, supports direct landStripIndex jumps, and clamps rim/end-cap/cylinder ceiling bounds.',
       annotations: { readOnlyHint: false },
@@ -907,7 +907,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
         runTool('arcward_navigate_habitat', () => {
           const sim = rt.app?.sim;
           const spec = rt.app?.spec;
-          if (!sim || !spec) return errResult('Ringworld or sim channel is not initialized yet.');
+          if (!sim || !spec) return errResult('World or sim channel is not initialized yet.');
           const safeArgs = args && typeof args === 'object' ? args : {};
 
           const s = readFiniteNumber(safeArgs, 's');
@@ -1025,7 +1025,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
       name: 'arcward_get_expedition_brief',
       title: 'Get Active World Expedition Field Briefing',
       description:
-        'Synthesizes a concise structured JSON + 1-page Markdown field briefing of the live active world: habitat class (Ringworld / Island Three / Rama), active generator, live coordinates, normalized even/odd Option B Land Strip status & coordinates, and suggested next WebMCP exploration calls.',
+        'Synthesizes a concise structured JSON + 1-page Markdown field briefing of the live active world: habitat class (Open Ring / Island Three / Deep Cylinder), active generator, live coordinates, normalized even/odd Option B Land Strip status & coordinates, and suggested next WebMCP exploration calls.',
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {
         type: 'object',
@@ -1036,7 +1036,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
         runTool('arcward_get_expedition_brief', () => {
           const limited = guardObserveRate('arcward_get_expedition_brief');
           if (limited) return limited;
-          if (!rt.app?.spec) return errResult('Ringworld is not initialized yet.');
+          if (!rt.app?.spec) return errResult('World is not initialized yet.');
           const synced = rt.shadow.sync(rt.app);
           const brief = buildWebMcpExpeditionBrief(
             rt.app.spec,
@@ -1052,7 +1052,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
       name: 'arcward_plan_scenic_circuit',
       title: 'Plan Scenic Expedition Circuit & Optionally Launch Stop 1',
       description:
-        "Deterministically builds a wrap-safe multi-waypoint scenic circuit (3..6 stops) on the live loaded Ringworld or O'Neill cylinder (all 18+ built-in generators), guaranteeing Option B land-strip targeting (normalizing even 6 & odd 3 bands -> 3L+3W), ocean-surface floor & <= 0.85 R cylinder ceiling clamping, leg distances, total km, and share URL. Pass startNow: true to smoothly orient and jump to Stop 1.",
+        "Deterministically builds a wrap-safe multi-waypoint scenic circuit (3..6 stops) on the live loaded Open Ring or O'Neill cylinder (all 18+ built-in generators), guaranteeing Option B land-strip targeting (normalizing even 6 & odd 3 bands -> 3L+3W), ocean-surface floor & <= 0.85 R cylinder ceiling clamping, leg distances, total km, and share URL. Pass startNow: true to smoothly orient and jump to Stop 1.",
       annotations: { readOnlyHint: false },
       inputSchema: {
         type: 'object',
@@ -1071,7 +1071,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
       execute: (args) =>
         runTool('arcward_plan_scenic_circuit', () => {
           const spec = rt.app?.spec;
-          if (!spec) return errResult('Ringworld is not initialized yet.');
+          if (!spec) return errResult('World is not initialized yet.');
           const safeArgs = args && typeof args === 'object' ? args : {};
 
           const stops = readFiniteNumber(safeArgs, 'stops');
@@ -1176,7 +1176,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
       execute: (args) =>
         runTool('arcward_find_landmark_vista', () => {
           const spec = rt.app?.spec;
-          if (!spec) return errResult('Ringworld is not initialized yet.');
+          if (!spec) return errResult('World is not initialized yet.');
           const safeArgs = args && typeof args === 'object' ? args : {};
 
           const rawFeature = safeArgs.feature;
@@ -1254,7 +1254,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
       name: 'arcward_get_terrain_profile',
       title: 'Get Geographic Terrain Cross-Section Profile',
       description:
-        "Returns a compact geographic cross-section digest of the live loaded Ringworld or O'Neill cylinder: active generator (20+ built-in), habitat class, elevation min/max/mean/relief, ocean %, highest sampled land peak, 12-slice cross-section, Option B strip geometry, and curated live render flags.",
+        "Returns a compact geographic cross-section digest of the live loaded Open Ring or O'Neill cylinder: active generator (20+ built-in), habitat class, elevation min/max/mean/relief, ocean %, highest sampled land peak, 12-slice cross-section, Option B strip geometry, and curated live render flags.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {
         type: 'object',
@@ -1266,7 +1266,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           const limited = guardObserveRate('arcward_get_terrain_profile');
           if (limited) return limited;
           const spec = rt.app?.spec;
-          if (!spec) return errResult('Ringworld is not initialized yet.');
+          if (!spec) return errResult('World is not initialized yet.');
           const synced = rt.shadow.sync(rt.app);
           const ringKey = rt.app?.address?.ring ?? spec.name;
           const profile = buildWebMcpTerrainProfile(
@@ -1283,7 +1283,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
       name: 'arcward_plan_orbital_launch',
       title: 'Plan M6 Orbital Launch & Jump Gate Bearing',
       description:
-        "Plans an M6 Beyond-the-Ring orbital launch from the live loaded Ringworld or O'Neill cylinder: returns nearest Rim Launch Port or O'Neill Axial Docking Hub (<= 0.85 * R, Option B even 6 / odd 3 -> 3L+3W Land-Strip safe), launch azimuth, solar-mirror geometry, Builders' Jump Gate bearing, and direct share URL (?flags=system-space,builders-gate,rim-launch-plumes,orbital-relays).",
+        "Plans an M6 Beyond-the-Ring orbital launch from the live loaded Open Ring or O'Neill cylinder: returns nearest Rim Launch Port or O'Neill Axial Docking Hub (<= 0.85 * R, Option B even 6 / odd 3 -> 3L+3W Land-Strip safe), launch azimuth, solar-mirror geometry, Builders' Jump Gate bearing, and direct share URL (?flags=system-space,builders-gate,rim-launch-plumes,orbital-relays).",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {
         type: 'object',
@@ -1300,7 +1300,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           const limited = guardObserveRate('arcward_plan_orbital_launch');
           if (limited) return limited;
           const spec = rt.app?.spec;
-          if (!spec) return errResult('Ringworld is not initialized yet.');
+          if (!spec) return errResult('World is not initialized yet.');
           const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
           if (args.targetRingKey !== undefined && typeof args.targetRingKey !== 'string') {
             return errResult('targetRingKey must be a string.');
@@ -1365,7 +1365,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
             return errResult('AI Explorer is paused by the human explorer.');
           }
           const spec = rt.app?.spec;
-          if (!spec) return errResult('Ringworld is not initialized yet.');
+          if (!spec) return errResult('World is not initialized yet.');
           const synced = rt.shadow.sync(rt.app);
           if (!synced) return errResult('World context is not initialized yet.');
           if (args.radiusM !== undefined && typeof args.radiusM !== 'number') {

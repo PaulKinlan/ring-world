@@ -259,7 +259,7 @@ function formatGeneratorDisplayName(generatorId: string): string {
     .replace(/-v\d+$/i, '')
     .replace(/[-_]+/g, ' ')
     .trim();
-  if (!cleaned) return 'Ringworld';
+  if (!cleaned) return 'Open Ring';
   return cleaned
     .split(/\s+/)
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
@@ -269,7 +269,7 @@ function formatGeneratorDisplayName(generatorId: string): string {
 const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfile>> = {
   'ring-v1': {
     generatorId: 'ring-v1',
-    title: 'Ringworld Scenic Flyover',
+    title: 'Open Ring Scenic Flyover',
     stops: [
       {
         label: 'Coastal Bay Glide',
@@ -288,7 +288,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Dawn Arch Vista',
-        subtitle: 'Framing the sunlit Ringworld arch and terminator bands overhead',
+        subtitle: 'Framing the sunlit Open Ring arch and terminator bands overhead',
         aglM: 165,
       },
       {
@@ -319,7 +319,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Oceanic Arch Horizon',
-        subtitle: 'Framing the illuminated Ringworld arch above open archipelago waters',
+        subtitle: 'Framing the illuminated Open Ring arch above open archipelago waters',
         aglM: 145,
       },
       {
@@ -381,7 +381,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Alpine Dawn Arch Vista',
-        subtitle: 'Framing backlit summits against the overhead Ringworld arch',
+        subtitle: 'Framing backlit summits against the overhead Open Ring arch',
         aglM: 190,
       },
       {
@@ -474,7 +474,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Atoll Horizon Arch Vista',
-        subtitle: 'Framing glowing reef rings beneath the distant Ringworld arch',
+        subtitle: 'Framing glowing reef rings beneath the distant Open Ring arch',
         aglM: 140,
       },
       {
@@ -505,7 +505,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Golden Erg Arch Vista',
-        subtitle: 'Framing sunbaked sand-seas beneath the gleaming Ringworld arch',
+        subtitle: 'Framing sunbaked sand-seas beneath the gleaming Open Ring arch',
         aglM: 165,
       },
       {
@@ -610,7 +610,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
   },
   'fist-of-god-v1': {
     generatorId: 'fist-of-god-v1',
-    title: 'Fist-of-God Spire & Basin Tour',
+    title: 'Impact Spire & Basin Tour',
     stops: [
       {
         label: 'Basalt Crater Rim',
@@ -618,7 +618,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
         aglM: 42,
       },
       {
-        label: 'Fist-of-God Spire Crest',
+        label: 'Impact Spire Crest',
         subtitle: 'Climbing beside the monumental terraced mountain piercing the cloud deck',
         aglM: 88,
       },
@@ -629,12 +629,12 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Spire Shadow Arch Vista',
-        subtitle: 'Framing the towering peak silhouette beneath the overhead Ringworld arch',
+        subtitle: 'Framing the towering peak silhouette beneath the overhead Open Ring arch',
         aglM: 195,
       },
       {
         label: 'Titan Crater Horizon Cruise',
-        subtitle: '720 m AGL panorama circling the Fist-of-God summit and outer plains',
+        subtitle: '720 m AGL panorama circling the Impact Spire summit and outer plains',
         aglM: 720,
       },
     ],
@@ -691,7 +691,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Sea-Stack Arch Vista',
-        subtitle: 'Framing dark volcanic pillars against the bright Ringworld sky arch',
+        subtitle: 'Framing dark volcanic pillars against the bright Open Ring sky arch',
         aglM: 165,
       },
       {
@@ -722,7 +722,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Sky-Mirror Arch Vista',
-        subtitle: 'Viewing the Ringworld arch mirrored cleanly across calm salt waters',
+        subtitle: 'Viewing the Open Ring arch mirrored cleanly across calm salt waters',
         aglM: 145,
       },
       {
@@ -753,7 +753,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Cloud-Canopy Arch Vista',
-        subtitle: 'Framing sunlit tepui crowns against the sweeping overhead Ringworld arch',
+        subtitle: 'Framing sunlit tepui crowns against the sweeping overhead Open Ring arch',
         aglM: 185,
       },
       {
@@ -815,7 +815,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Iceberg Lagoon Arch Vista',
-        subtitle: 'Framing pale blue tabular bergs beneath the sunlit overhead Ringworld arch',
+        subtitle: 'Framing pale blue tabular bergs beneath the sunlit overhead Open Ring arch',
         aglM: 175,
       },
       {
@@ -846,7 +846,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Headland Arch Horizon',
-        subtitle: 'Framing jagged sea-stack silhouettes against the illuminated Ringworld arch',
+        subtitle: 'Framing jagged sea-stack silhouettes against the illuminated Open Ring arch',
         aglM: 165,
       },
       {
@@ -877,7 +877,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Cenote Canopy Arch Vista',
-        subtitle: 'Framing luminous sinkhole mirrors beneath the sweeping overhead Ringworld arch',
+        subtitle: 'Framing luminous sinkhole mirrors beneath the sweeping overhead Open Ring arch',
         aglM: 160,
       },
       {
@@ -1001,7 +1001,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Estuary Canopy Arch Vista',
-        subtitle: 'Framing woven emerald delta waterways beneath the glowing Ringworld arch',
+        subtitle: 'Framing woven emerald delta waterways beneath the glowing Open Ring arch',
         aglM: 150,
       },
       {
@@ -1033,7 +1033,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Obsidian Horizon Arch Vista',
-        subtitle: 'Framing reflective volcanic plains beneath the sunlit overhead Ringworld arch',
+        subtitle: 'Framing reflective volcanic plains beneath the sunlit overhead Open Ring arch',
         aglM: 175,
       },
       {
@@ -1067,7 +1067,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
       {
         label: 'Fjordland Arch Reflection',
-        subtitle: 'Framing mirror-calm deep glacial inlets beneath the rising Ringworld arch',
+        subtitle: 'Framing mirror-calm deep glacial inlets beneath the rising Open Ring arch',
         aglM: 170,
       },
       {

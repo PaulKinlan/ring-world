@@ -470,7 +470,7 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
     }
 
     // Spot-check the 5 newly curated v4 generators.
-    expect(getScenicGeneratorProfile('fist-of-god-v1').title).toContain('Fist-of-God');
+    expect(getScenicGeneratorProfile('fist-of-god-v1').title).toContain('Impact Spire');
     expect(getScenicGeneratorProfile('mesa-buttes-v1').title).toContain('Mesas');
     expect(getScenicGeneratorProfile('basalt-columns-v1').title).toContain('Basalt Columns');
     expect(getScenicGeneratorProfile('salt-flats-v1').title).toContain('Salt Flats');

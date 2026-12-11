@@ -180,7 +180,7 @@ const ATLAS_GENERATOR_LANDMARK_TITLES: Readonly<
   'coral-atoll-v1': { peak: 'Coral Cay Highpoint', coast: 'Turquoise Lagoon Atoll' },
   'desert-dunes-v1': { peak: 'Star-Dune Crest', coast: 'Oasis Salt-Pan Edge' },
   'glacial-icecap-v1': { peak: 'Nunatak Ice Spire', coast: 'Ice-Shelf Calving Bay' },
-  'fist-of-god-v1': { peak: 'Fist-of-God Crown', coast: 'Impact Sea Shoreline' },
+  'fist-of-god-v1': { peak: 'Impact Spire Crown', coast: 'Impact Sea Shoreline' },
   'karst-towers-v1': { peak: 'Karst Spire Ridge', coast: 'Limestone River Bend' },
   'braided-delta-v1': { peak: 'Alluvial Bluff Overlook', coast: 'Braided Delta Estuary' },
   'mesa-buttes-v1': { peak: 'Sunlit Mesa Crown', coast: 'Redrock Wash Basin' },
@@ -623,9 +623,9 @@ export function buildFeaturedWorlds(currentRingName?: string | null): FeaturedWo
   return [
     {
       id: 'classic-dawn',
-      title: 'Classic Ringworld — Dawn Overlook',
-      badge: 'Ringworld',
-      description: 'Canonical open ringworld in golden morning sunlight.',
+      title: 'Classic Open Ring — Dawn Overlook',
+      badge: 'Open Ring',
+      description: 'Canonical open ring in golden morning sunlight.',
       url: '/r/amber-hollow?t=0.38',
     },
     {
@@ -644,7 +644,7 @@ export function buildFeaturedWorlds(currentRingName?: string | null): FeaturedWo
     },
     {
       id: 'rama-hollow',
-      title: 'Rama Hollow Cylinder',
+      title: 'Deep Hollow Cylinder',
       badge: 'Cylinder · 50 km',
       description: '50 km × 16 km monumental hollow cylinder with axial zero-g skylight.',
       url: '/r/rama-habitat?flags=oneill-cylinder&preset=rama&ends=caps&bands=1&gen=oneill-habitat-v1',

@@ -824,7 +824,7 @@ const panel: Panel = {
 
     const syncControls = () => {
       if (subEl) {
-        subEl.textContent = `Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and ${generators.length} pluggable worldgen profiles.`;
+        subEl.textContent = `Switch between Open Rings, Island Three, Deep Cylinder habitats, and ${generators.length} pluggable worldgen profiles.`;
       }
       for (const [id, btn] of presetButtons) {
         setAttr(btn, 'aria-pressed', String(selection.preset === id));
@@ -877,7 +877,7 @@ const panel: Panel = {
       if (bandNoteEl) {
         bandNoteEl.textContent = isCaps
           ? 'Switch between continuous landscape (Option A) and alternating land/window bands (Option B).'
-          : 'Select Island Three or Rama (closed end caps) to toggle cylinder window bands.';
+          : 'Select Island Three or Deep Cylinder (closed end caps) to toggle cylinder window bands.';
       }
       if (genSelect) {
         if (genSelect.value !== selection.generator) {
@@ -1467,7 +1467,7 @@ const panel: Panel = {
       subEl = h(
         'p',
         { class: 'aw-worldlab-sub' },
-        `Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and ${generators.length} pluggable worldgen profiles.`,
+        `Switch between Open Rings, Island Three, Deep Cylinder habitats, and ${generators.length} pluggable worldgen profiles.`,
       ) as HTMLParagraphElement;
 
       const dlg = h(

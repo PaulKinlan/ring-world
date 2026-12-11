@@ -134,7 +134,7 @@ export const MCP_PROMPT_DIRECTORY: readonly McpPromptDirectoryEntry[] = [
   {
     name: 'explore-ringworld',
     args: '<ringKey> [goal]',
-    summary: 'Autonomous Ringworld expedition with terrain scan, route plan & horizon card.',
+    summary: 'Autonomous Open Ring expedition with terrain scan, route plan & horizon card.',
   },
   {
     name: 'survey-oneill-cylinder',
@@ -752,7 +752,7 @@ export function isSafeRelativeNavigationUrl(url: string): boolean {
 export function describeWorldPreset(
   spec?: Pick<RingSpec, 'name' | 'ringClass' | 'ends' | 'bands' | 'generator'> | null,
 ): string {
-  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return 'Open Ringworld';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return 'Open Ring';
   if (spec.ends === 'caps') {
     const info = describeOptionBBands(spec);
     const bands = info.isOptionB
@@ -764,7 +764,7 @@ export function describeWorldPreset(
     return `O'Neill Cylinder${bands}${gen}`;
   }
   const cls = typeof spec.ringClass === 'string' && spec.ringClass ? ` (${spec.ringClass})` : '';
-  return `Open Ringworld${cls}`;
+  return `Open Ring${cls}`;
 }
 
 export interface ExplorerPromptInput {
@@ -815,7 +815,7 @@ export function buildExplorerPrompt(input: ExplorerPromptInput): string {
   const worldSummary =
     typeof safeInput.worldSummary === 'string' && safeInput.worldSummary.trim().length > 0
       ? safeInput.worldSummary
-      : 'Open Ringworld';
+      : 'Open Ring';
 
   const lines = [
     `Join me as an AI Explorer in Arcward!`,
