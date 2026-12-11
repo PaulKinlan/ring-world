@@ -70,6 +70,10 @@ export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = [
   'underground-caves',
   'caves-lighting',
   'terminator-weather',
+  // Seasonal sky migrations and storms tied to the weather field (added 2026-12-11, log
+  // `2026-12-11-migrations-storms-and-class-skies-on-by-default`).
+  'migration-flocks',
+  'weather-coupled',
 ];
 
 /**
@@ -180,6 +184,10 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   'render-terrain',
   ...M15_HIFI_VISUAL_FLAGS,
   'ui-onboarding-and-privacy',
+  // Each ring class gets its own star colour and air (#287, design decision D1). It only
+  // changes numbers in the ring spec built on the page, so it costs nothing per frame and
+  // stays on at every quality level.
+  'class-atmosphere',
   // Phone mode (task mobile-shell, #378): installs only on coarse-pointer devices.
   'mobile-shell',
   // Checks the pointer itself: only phones and tablets (or ?flags=mobile-quality-tier) change.
