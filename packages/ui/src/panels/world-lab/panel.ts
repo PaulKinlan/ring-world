@@ -2,6 +2,7 @@
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `WORLD_LAB_EVENT`. Zero `style.ts` edits; zero `innerHTML`.
 import { h, setAttr, uid } from '../../dom.ts';
+import { formatShortcut } from '../../key-labels.ts';
 import type { Panel, UiApi } from '../../types.ts';
 import {
   buildShowcaseCardUrl,
@@ -1004,7 +1005,7 @@ const panel: Panel = {
           'aria-controls': dialogId,
           'aria-expanded': 'false',
           'aria-keyshortcuts': 'Alt+Shift+0',
-          title: 'Open World Lab geometry & generator switcher (Alt+Shift+0)',
+          title: `Open World Lab geometry & generator switcher (${formatShortcut('Alt+Shift+0', { nav: doc.defaultView?.navigator })})`,
         },
         'World Lab',
       ) as HTMLButtonElement;

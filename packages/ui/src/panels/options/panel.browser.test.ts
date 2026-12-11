@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
+import { formatShortcut } from '../../key-labels.ts';
 import { mountUi } from '../../mount.ts';
 import { fakeApi, fakeState } from '../../testing.ts';
 import {
@@ -373,7 +374,7 @@ describe('options panel browser integration', () => {
       const firstRow = graphics?.querySelector('.aw-opt-row');
       expect(firstRow?.getAttribute('data-opt-row')).toBe('fps');
       expect(firstRow?.querySelector('.aw-opt-label')?.textContent).toBe(
-        'FPS counter (Alt+Shift+O)',
+        `FPS counter (${formatShortcut('Alt+Shift+O')})`,
       );
       const btn = firstRow?.querySelector<HTMLButtonElement>(
         'button[data-opt-toggle="showPerfHud"]',

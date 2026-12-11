@@ -1,6 +1,11 @@
 // Pure adaptive control-binding tables, A11y storage reader, and `?` (`Shift+/`) hotkey guard
 // for `?flags=controls-guide`. Zero DOM construction and zero heavy package imports.
-import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  isEditableKeyTarget,
+  localizeShortcutLabel,
+} from '../keyboard-guards.ts';
 
 export const CONTROLS_GUIDE_FLAG = 'controls-guide';
 export const CONTROLS_A11Y_STORAGE_KEY = 'arcward.a11y.v1';
@@ -516,6 +521,7 @@ export function filterControlGroups(
             (row) =>
               row.action.toLowerCase().includes(q) ||
               row.keys.toLowerCase().includes(q) ||
+              localizeShortcutLabel(row.keys).toLowerCase().includes(q) ||
               (row.note?.toLowerCase().includes(q) ?? false),
           );
     if (rows.length > 0) {

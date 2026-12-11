@@ -2,6 +2,7 @@
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `FLAG_HUB_EVENT`. Zero `style.ts` edits.
 import { h, setAttr, setText } from '../../dom.ts';
+import { formatShortcut } from '../../key-labels.ts';
 import type { Panel, PanelInstance, UiApi } from '../../types.ts';
 import {
   applyPresetToFlags,
@@ -951,7 +952,11 @@ export function mountFlagHubPanel(
           'data-active': ctrl.flag ? 'false' : 'true',
         });
         const topRow = h('div', { class: 'aw-flaghub-ctrl-top' });
-        const kbdEl = h('kbd', { class: 'aw-flaghub-kbd' }, ctrl.keys);
+        const kbdEl = h(
+          'kbd',
+          { class: 'aw-flaghub-kbd' },
+          formatShortcut(ctrl.keys, { nav: doc.defaultView?.navigator }),
+        );
         const badgeEl = h(
           'span',
           { class: 'aw-flaghub-ctrl-badge' },

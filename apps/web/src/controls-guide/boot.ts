@@ -5,10 +5,12 @@
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
+  isAppleKeyboardPlatform,
   isCleanViewActive,
   isEditableKeyTarget,
   type KeyboardEventLike,
   type KeyboardGuardDocumentLike,
+  localizeShortcutLabel,
   shouldHandlePanelEscape,
 } from '../keyboard-guards.ts';
 import {
@@ -675,7 +677,7 @@ export function attachControlsGuide(
         actionEl.textContent = row.action;
         const kbdEl = doc.createElement('kbd');
         kbdEl.className = 'aw-cg-kbd';
-        kbdEl.textContent = row.keys;
+        kbdEl.textContent = localizeShortcutLabel(row.keys, win?.navigator);
         top.appendChild(actionEl);
         top.appendChild(kbdEl);
         li.appendChild(top);
@@ -768,7 +770,9 @@ export function attachControlsGuide(
     searchInput.className = 'aw-cg-search-input';
     searchInput.setAttribute('role', 'searchbox');
     searchInput.setAttribute('aria-label', 'Filter controls and hotkeys');
-    searchInput.placeholder = 'Filter hotkeys, tools, O’Neill, Alt+Shift…';
+    searchInput.placeholder = isAppleKeyboardPlatform(win?.navigator)
+      ? 'Filter hotkeys, tools, O’Neill, Option+Shift…'
+      : 'Filter hotkeys, tools, O’Neill, Alt+Shift…';
     searchInput.addEventListener('input', () => {
       if (!stopped) setFilterQuery(searchInput.value);
     });

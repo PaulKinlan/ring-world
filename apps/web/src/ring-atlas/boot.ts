@@ -9,6 +9,7 @@
 //   via collision-free `Alt+Shift+Z`, capture-phase `Escape`, Clean View safe, idempotent `stop()`.
 import { floorMod, fromAbsS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import {
   ATLAS_LANDMARK_FILTERS,
   type AtlasLandmarkEntry,
@@ -1198,7 +1199,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
   const renderBookmarks = (): void => {
     if (triggerBtn) {
-      triggerBtn.textContent = `Atlas · ${bookmarks.length} (Alt+Shift+Z)`;
+      triggerBtn.textContent = `Atlas · ${bookmarks.length} (${localizeShortcutLabel('Alt+Shift+Z', win?.navigator)})`;
     }
     if (!doc || !bookmarkListEl) return;
     bookmarkListEl.replaceChildren();
