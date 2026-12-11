@@ -364,6 +364,14 @@ export function startSkeleton(
           .catch((err: unknown) => {
             obs.error(err, { kind: 'storage-persistence.load' });
           });
+        void import('../options-drawer/bindings-editor.ts')
+          .then(({ attachBindingsEditorOptions }) => {
+            if (stopped) return;
+            stops.push(attachBindingsEditorOptions({ input: app.input }));
+          })
+          .catch((err: unknown) => {
+            obs.error(err, { kind: 'bindings-editor.load' });
+          });
       }
       if (enableBareLaunchers) {
         const launchers = attachBareRootLaunchers(app, {
