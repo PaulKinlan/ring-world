@@ -1,6 +1,12 @@
 // Vista hunts (idea G7, design 57, task `worldgen-vista-hunt`): the day's photograph to find.
 export { type VistaHuntOptions, vistaDayIndex, vistaHunt } from './hunt.ts';
 export { ARCH_ELEVATION_RAD, vistaFacts, vistaHolds, vistaSubjectDirs } from './predicate.ts';
+export {
+  VISTA_SIGHT_RANGE_M,
+  type VistaGround,
+  vistaOffsetPos,
+  vistaSightBlocked,
+} from './sight.ts';
 export { VISTA_TEMPLATES, vistaTemplate } from './templates.ts';
 export {
   VISTA_HUNTS_FLAG,
