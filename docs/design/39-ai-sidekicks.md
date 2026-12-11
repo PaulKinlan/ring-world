@@ -269,6 +269,9 @@ Paul (2026-12-11): one of the worst outcomes would be another player influencing
 agent or pulling information out of it. This is a hard requirement, not a choice. It lines up
 with the project threat model being written by the security audit thread.
 
+The project threat model, `40-security-and-agent-threat-model.md`, adopts these rules (as
+"39 §9.n"); where 39 and 40 differ, the stricter rule wins until Paul decides.
+
 **What we protect:** your commands, your agent's context (position, place memory, private
 `/r/` worlds, anything a bring-your-own agent can reach on your machine), and your agent's
 actions.
@@ -280,13 +283,16 @@ actions.
    text ever reaches a brain.** Shared-world content is closed vocabulary already (MP2); the
    context card carries only typed, enumerated fields (`cairn: trail/beacon`, a phrase id),
    never raw strings from others, and the card builder rejects any field not on its
-   allow-list. Pictures (sent with every plan, SK1) can carry shapes or letters other players
+   allow-list. **Ids are free text too** (author ids, agent slugs, ring keys can spell out
+   instructions), so the card replaces every id with a local alias (`player-3`, `ring-A`)
+   and never passes a raw id (rule A1.2 in 40, #4860). Pictures (sent with every plan, SK1) can carry shapes or letters other players
    built into the world, so on `/w/` shared worlds the capture hides other players' authored
    content (builds, markings, cairns, avatars) unless you ask about them in that moment, and
    a picture can never widen the tools allowed for a plan: those are fixed from your own
    command before the picture is read.
 2. **Commands from someone who is not the owner.** Rule: a sidekick takes commands only from
-   its owner's own session (signed owner id on every `sidekickTask`); the sim and the region
+   its owner's own session (signed owner id on every `sidekickTask`; needs the server-issued
+   identity in #4859, since author ids are client-chosen today); the sim and the region
    server reject tasks for a sidekick whose owner did not send them. No voice or text
    channel from other players exists. Other players' sidekicks are just actors to yours.
 3. **Leaking through what the agent does.** An injected or confused agent could encode your

@@ -33,3 +33,7 @@ Tests pass.
 ## Out of scope
 
 Anything on `/r/`.
+
+## Notes
+
+Owner checks and owner tokens need the server-issued identity from #4859 (40 section 6). Until it lands, keep the check behind an interface and only run on private `/r/` worlds; do not enable server-run or shared-world sidekicks before #4859 closes.

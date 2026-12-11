@@ -38,3 +38,5 @@ Calling a model.
 ## Notes
 
 Security: this is the boundary in 39 section 9 rule 1.
+
+Replace every id (author ids, agent slugs, ring keys, feature ids from others) with a local alias such as `player-3` or `ring-A`; never pass a raw id (40 rule A1.2, #4860). Add hostile-id cases to the tests.
