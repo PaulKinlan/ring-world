@@ -6,8 +6,12 @@ log `docs/log/2026-12-11-web-midi-instruments.md`). The keyboard plays a stand-i
 tone and lights the stones' screen markers; the real echo stone voice and the 3D stones
 are a follow-up. The stick profile is built (`input-flight-stick`,
 `packages/input/src/flight-stick`, log `docs/log/2026-12-11-input-flight-stick.md`): the
-game's pad code ignored sticks before, because they have no standard mapping. Flying the
-craft from it (`web-flight-stick`) follows. No real device has been tried yet.
+game's pad code ignored sticks before, because they have no standard mapping. `web-flight-stick`
+(`apps/web/src/flight-stick`, flag `flight-stick`, log
+`docs/log/2026-12-11-web-flight-stick.md`) flies the Flycycle and Ship from it and adds a
+"Flight stick" section to the controls guide. All four tasks are built, both flags off by
+default. **No real MIDI keyboard or flight stick has been tried yet**: everything was
+tried with virtual devices, and each issue carries a request for a real one.
 Idea W7 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
