@@ -30,8 +30,6 @@ const MAX_H_M = 100_000;
 
 const RING_KEY_RE = /^[a-z0-9][a-z0-9._:,-]{0,95}$/i;
 const FIRE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
-const AUTHOR_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
-const AGENT_AUTHOR_RE = /^agent:[a-z0-9][a-z0-9_-]{0,23}:[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
 
 const POST_KEYS = ['pos'] as const;
 const POS_KEYS = ['ts0', 's', 'u', 'h'] as const;
@@ -109,19 +107,6 @@ export function parseSignalFireId(raw: unknown): string | null {
     return null;
   }
   return trimmed;
-}
-
-/** Validates an explicit author header (`X-Arcward-Player-Id` / `X-Arcward-Author-Id`). */
-export function parseSignalFireAuthorId(
-  raw: unknown,
-): { id: string; kind: 'human' | 'agent' } | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || hasControlChar(trimmed)) return null;
-  if (trimmed.startsWith('agent:')) {
-    return AGENT_AUTHOR_RE.test(trimmed) ? { id: trimmed, kind: 'agent' } : null;
-  }
-  return AUTHOR_ID_RE.test(trimmed) ? { id: trimmed, kind: 'human' } : null;
 }
 
 /** True when `pathname` targets `/r/:ring/fires` or `/r/:ring/fires/:id/feed`. */

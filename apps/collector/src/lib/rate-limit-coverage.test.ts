@@ -779,7 +779,6 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              'X-Arcward-Player-Id': 'walker-fires-1',
               'CF-Connecting-IP': '203.0.113.95',
             },
             body: JSON.stringify({ pos: { ts0: 5, s: 12, u: 0, h: 14 } }),
@@ -787,8 +786,11 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
           s.env,
         );
         expect(lightRes.status).toBe(201);
-        expect(s.rlWorldId.calls).toEqual(['fires:id:author:walker-fires-1']);
+        expect(s.rlWorldId.calls).toHaveLength(1);
+        expect(s.rlWorldId.calls[0]).toMatch(/^fires:id:p_[0-9a-f]{32}$/);
         expect(s.rlWorldIp.calls).toEqual(['fires:ip:ip:203.0.113.95']);
+        const issuedCookie = (lightRes.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+        expect(issuedCookie).toMatch(/^arcward_id=p_[0-9a-f]{32}\.[0-9a-f]{64}$/);
         const fireId = ((await lightRes.json()) as { fire: { id: string } }).fire.id;
 
         expect(
@@ -798,7 +800,6 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
-                  'X-Arcward-Player-Id': 'walker-fires-rot',
                   'CF-Connecting-IP': '203.0.113.95',
                 },
                 body: JSON.stringify({ pos: { ts0: 8, s: 12, u: 0, h: 14 } }),
@@ -814,7 +815,7 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
               new Request(`https://arcward.app/r/amber-hollow/fires/${fireId}/feed`, {
                 method: 'POST',
                 headers: {
-                  'X-Arcward-Player-Id': 'walker-fires-1',
+                  Cookie: issuedCookie,
                   'CF-Connecting-IP': '203.0.113.95',
                 },
               }),

@@ -195,8 +195,7 @@ function createSharedMockCollector(nowRef: { now: number }) {
             status: 400,
           });
         }
-        const headers = new Headers(init.headers);
-        const author = headers.get('X-Arcward-Player-Id') ?? 'anonymous';
+        const author = 'cookie-player';
         const pos = raw.pos as RingPos;
         const list = (firesByRing.get(key) ?? []).filter((f) => f.burnsOutAtS > nowRef.now);
         const activeByAuthor = list.filter((f) => f.author === author).length;
@@ -321,7 +320,9 @@ describe('shared signal fires client & model merge (#4927)', () => {
     const clock = { now: T0 };
     const collector = createSharedMockCollector(clock);
     const seenBodies: unknown[] = [];
+    const seenCredentials: Array<RequestCredentials | undefined> = [];
     const spyingFetch: FetchLike = async (url, init) => {
+      seenCredentials.push(init?.credentials);
       if (init?.method === 'POST' && url.endsWith('/fires')) {
         seenBodies.push(JSON.parse(String(init.body ?? '{}')));
       }
@@ -372,8 +373,10 @@ describe('shared signal fires client & model merge (#4927)', () => {
     lightBtnA.click();
     await new Promise((r) => setTimeout(r, 10));
 
-    // Request payload must contain strictly `{ pos }` only.
+    // Request payload must contain strictly `{ pos }` only, and fetches pass `same-origin` credentials.
     expect(seenBodies).toEqual([{ pos: { ts0: 10, s: 5, u: 0, h: 100 } }]);
+    expect(seenCredentials.length).toBeGreaterThanOrEqual(2);
+    expect(seenCredentials.every((c) => c === 'same-origin')).toBe(true);
 
     // Now Browser B mounts fresh on the same shared ring (~6.4 km down the arch).
     const ctrlB = attachSignalFires(appB, {

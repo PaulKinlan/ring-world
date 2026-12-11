@@ -1,13 +1,12 @@
 // Client-side collector HTTP sync for shared signal fires (`/r/:ring/fires`, task #4927,
 // design 52). Strictly silent (zero network requests, zero timers) outside shared worlds
-// (`/w/<ring>` or `app.route?.kind === 'shared'`).
+// (`/w/<ring>` or `app.route?.kind === 'shared'`). Relies on server-issued `HttpOnly`
+// `arcward_id` cookies (`credentials: 'same-origin'`), storing no player identity in JS storage.
 import type { RingPos } from '@arcward/core';
-import type { FireStorage, SharedFireRecord } from './model.ts';
+import type { SharedFireRecord } from './model.ts';
 
 /** Poll cadence aligned with collector `Cache-Control: public, max-age=60`. */
 export const SIGNAL_FIRES_POLL_INTERVAL_MS = 60_000;
-const PLAYER_ID_STORAGE_KEY = 'arcward.signal-fires.player-id.v1';
-const PLAYER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -37,7 +36,6 @@ export interface SharedSignalFiresClient {
 
 export interface CreateSharedSignalFiresClientOptions {
   readonly isShared: boolean;
-  readonly storage?: FireStorage | null;
   readonly fetchImpl?: FetchLike | null;
   readonly origin?: string;
   readonly pollIntervalMs?: number;
@@ -61,35 +59,6 @@ export function detectSharedSignalFiresWorld(
     }
   }
   return pathname === '/w' || pathname.startsWith('/w/');
-}
-
-function generateAuthorId(): string {
-  const bytes = new Uint8Array(12);
-  if (typeof globalThis.crypto?.getRandomValues === 'function') {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `sf-${hex}`;
-}
-
-export function loadOrCreateSignalFireAuthorId(storage: FireStorage | null | undefined): string {
-  try {
-    const saved = storage?.getItem(PLAYER_ID_STORAGE_KEY);
-    if (saved && PLAYER_ID_RE.test(saved)) return saved;
-  } catch {
-    // Ignore storage read failures and issue an ephemeral id.
-  }
-  const created = generateAuthorId();
-  try {
-    storage?.setItem(PLAYER_ID_STORAGE_KEY, created);
-  } catch {
-    // Ignore storage write failures (private browsing / quota).
-  }
-  return created;
 }
 
 function parseServerFire(raw: unknown): SharedFireRecord | null {
@@ -154,7 +123,6 @@ export function createSharedSignalFiresClient(
   const fetchImpl = opts.fetchImpl === undefined ? defaultFetch() : opts.fetchImpl;
   const origin = opts.origin ?? '';
   const pollIntervalMs = opts.pollIntervalMs ?? SIGNAL_FIRES_POLL_INTERVAL_MS;
-  const authorId = loadOrCreateSignalFireAuthorId(opts.storage);
 
   let stopped = false;
   let activeRingKey: string | null = null;
@@ -183,6 +151,7 @@ export function createSharedSignalFiresClient(
     try {
       const res = await fetchImpl(collectionUrl(requestedRing), {
         method: 'GET',
+        credentials: 'same-origin',
         signal: controller.signal,
       });
       if (!res.ok) return false;
@@ -219,9 +188,9 @@ export function createSharedSignalFiresClient(
     try {
       const res = await fetchImpl(url, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          'X-Arcward-Player-Id': authorId,
         },
         body: jsonBody,
       });

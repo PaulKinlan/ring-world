@@ -141,7 +141,6 @@ describe('collector/signal-fires validation, limits, privacy & cleanup (#4927)',
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              'X-Arcward-Player-Id': 'player-secret-a',
             },
             body: JSON.stringify(body),
           }),
@@ -164,6 +163,32 @@ describe('collector/signal-fires validation, limits, privacy & cleanup (#4927)',
       );
       expect(badFeed.status).toBe(400);
 
+      // Tampered server identity cookie -> 401; production without IDENTITY_SECRET -> 503 fail closed.
+      const badCookieRes = await handleSignalFires(
+        new Request('https://arcward.app/r/amber-hollow/fires', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: 'arcward_id=p_00000000000000000000000000000000.deadbeef',
+          },
+          body: JSON.stringify({ pos: { ts0: 1, s: 10, u: 0, h: 12 } }),
+        }),
+        env,
+        opts,
+      );
+      expect(badCookieRes.status).toBe(401);
+
+      const unconfiguredRes = await handleSignalFires(
+        new Request('https://arcward.app/r/amber-hollow/fires', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pos: { ts0: 1, s: 10, u: 0, h: 12 } }),
+        }),
+        { ...env, ENV: 'prod' },
+        opts,
+      );
+      expect(unconfiguredRes.status).toBe(503);
+
       // Zero fires were stored.
       const list = await handleSignalFires(
         new Request('https://arcward.app/r/amber-hollow/fires'),
@@ -183,14 +208,14 @@ describe('collector/signal-fires validation, limits, privacy & cleanup (#4927)',
       const env = makeEnv(db);
       const clock = { value: T0_MS };
       const opts = makeOpts(clock);
-      const postFire = (sM: number, playerId: string, ip = '203.0.113.10') =>
+      const postFire = (sM: number, cookie?: string, ip = '203.0.113.10') =>
         handleSignalFires(
           new Request('https://arcward.app/r/amber-hollow/fires', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'CF-Connecting-IP': ip,
-              'X-Arcward-Player-Id': playerId,
+              ...(cookie ? { Cookie: cookie } : {}),
             },
             body: JSON.stringify({ pos: { ts0: Math.floor(sM / 64), s: sM % 64, u: 0, h: 12 } }),
           }),
@@ -198,26 +223,41 @@ describe('collector/signal-fires validation, limits, privacy & cleanup (#4927)',
           opts,
         );
 
-      // Player A lights 3 fires -> 201 each; 4th -> 409 limit.
-      for (const sM of [100, 300, 600]) {
-        const r = await postFire(sM, 'secret-player-alpha');
+      // First POST without cookie mints a server-signed HttpOnly arcward_id cookie.
+      const firstA = await postFire(100);
+      expect(firstA.status).toBe(201);
+      const setCookieA = firstA.headers.get('set-cookie') ?? '';
+      expect(setCookieA).toContain('HttpOnly');
+      expect(setCookieA).toContain('SameSite=Strict');
+      const cookieA = setCookieA.split(';')[0] ?? '';
+      const playerIdA = cookieA.slice('arcward_id='.length).split('.')[0] ?? '';
+      expect(playerIdA).toMatch(/^p_[0-9a-f]{32}$/);
+      assertNoAuthorOrPlayerIds(await firstA.json(), [playerIdA, '203.0.113.10']);
+
+      // Reusing cookieA lights fires 2 and 3; 4th -> 409 limit.
+      for (const sM of [300, 600]) {
+        const r = await postFire(sM, cookieA);
         expect(r.status).toBe(201);
-        const body = await r.json();
-        assertNoAuthorOrPlayerIds(body, ['secret-player-alpha', '203.0.113.10']);
+        expect(r.headers.get('set-cookie')).toBeNull();
+        assertNoAuthorOrPlayerIds(await r.json(), [playerIdA, '203.0.113.10']);
       }
 
-      const fourthA = await postFire(900, 'secret-player-alpha');
+      const fourthA = await postFire(900, cookieA);
       expect(fourthA.status).toBe(409);
       expect(await fourthA.json()).toMatchObject({ ok: false, code: 'limit' });
 
-      // Within 50 m of an existing fire -> refused even for Player B.
-      const tooClose = await postFire(130, 'secret-player-beta', '203.0.113.20');
+      // Within 50 m of an existing fire -> refused even for Player B (new identity).
+      const tooClose = await postFire(130, undefined, '203.0.113.20');
       expect(tooClose.status).toBe(409);
       expect(await tooClose.json()).toMatchObject({ ok: false, code: 'too-close' });
 
       // Different identity > 50 m away succeeds cleanly.
-      const okB = await postFire(1200, 'secret-player-beta', '203.0.113.20');
+      const okB = await postFire(1200, undefined, '203.0.113.20');
       expect(okB.status).toBe(201);
+      const cookieB = (okB.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+      const playerIdB = cookieB.slice('arcward_id='.length).split('.')[0] ?? '';
+      expect(playerIdB).toMatch(/^p_[0-9a-f]{32}$/);
+      expect(playerIdB).not.toBe(playerIdA);
       const okBBody = (await okB.json()) as {
         fire: { id: string; litAtS: number; burnsOutAtS: number };
       };
@@ -234,19 +274,14 @@ describe('collector/signal-fires validation, limits, privacy & cleanup (#4927)',
         fires: Array<{ id: string; burnsOutAtS: number }>;
       };
       expect(listBody.fires).toHaveLength(4);
-      assertNoAuthorOrPlayerIds(listBody, [
-        'secret-player-alpha',
-        'secret-player-beta',
-        '203.0.113.10',
-        '203.0.113.20',
-      ]);
+      assertNoAuthorOrPlayerIds(listBody, [playerIdA, playerIdB, '203.0.113.10', '203.0.113.20']);
 
       // Advance 6 hours and feed Beta's fire (+12h = 18h left; second feed clamps at +24h from now).
       clock.value += 6 * 3600 * 1000;
       const feed1 = await handleSignalFires(
         new Request(`https://arcward.app/r/amber-hollow/fires/${okBBody.fire.id}/feed`, {
           method: 'POST',
-          headers: { 'X-Arcward-Player-Id': 'secret-player-alpha' },
+          headers: { Cookie: cookieA },
         }),
         env,
         opts,
@@ -260,7 +295,7 @@ describe('collector/signal-fires validation, limits, privacy & cleanup (#4927)',
       const feed2 = await handleSignalFires(
         new Request(`https://arcward.app/r/amber-hollow/fires/${okBBody.fire.id}/feed`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', Cookie: cookieA },
           body: '{}',
         }),
         env,
@@ -283,7 +318,7 @@ describe('collector/signal-fires validation, limits, privacy & cleanup (#4927)',
       expect(afterExpiry.fires.map((f) => f.id)).toEqual([okBBody.fire.id]);
 
       // Player A can light again after their old fires burnt out.
-      const relightA = await postFire(1800, 'secret-player-alpha');
+      const relightA = await postFire(1800, cookieA);
       expect(relightA.status).toBe(201);
 
       // Scheduled cleanup deletes expired fires while keeping alight fires intact.

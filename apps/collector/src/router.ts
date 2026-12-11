@@ -20,7 +20,6 @@ import { handleObs } from './routes/obs.ts';
 import { handleReports } from './routes/reports.ts';
 import { handleSharedEdits, isSharedEditsPath } from './routes/shared-edits.ts';
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
-import { handleSignalFires } from './signal-fires/route.ts';
 import { isSignalFiresPath } from './signal-fires/validate.ts';
 import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
@@ -386,8 +385,9 @@ export async function route(request: Request, env: Env): Promise<Response> {
     return serveHtmlWithOgMeta(request, buildHomeOgMeta(parsedUrl), parsedUrl.origin, env);
   }
   // Shared Signal Fires API (`/r/:ring/fires`, `/r/:ring/fires/:id/feed`, #4927)
-  // must match before SPA `/r/<address>` HTML rewrites.
+  // lazily loaded before SPA `/r/<address>` HTML rewrites.
   if (isSignalFiresPath(pathname)) {
+    const { handleSignalFires } = await import('./signal-fires/route.ts');
     return handleSignalFires(request, env);
   }
   // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the

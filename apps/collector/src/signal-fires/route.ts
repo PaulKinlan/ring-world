@@ -3,6 +3,7 @@
 //   - `POST /r/:ring/fires` -> `201` `{ ok, fire }` (strict `{ pos }` only, S2 dual rate limits, `no-store`)
 //   - `POST /r/:ring/fires/:id/feed` -> `200` `{ ok, fire }` (`no-store`, S2 dual rate limits)
 import { ringKey as computeRingKey, presets, ringSpecFromName } from '@arcward/ringspec';
+import { resolveServerIdentity } from '../day-atlas/identity.ts';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
 import { clientIpRateKey } from '../lib/rate-limit.ts';
@@ -11,11 +12,9 @@ import {
   HourlyFireRateLimiter,
   lightSharedSignalFire,
   listAlightSharedSignalFires,
-  type SignalFireAuthor,
 } from './store.ts';
 import {
   checkSignalFireFeedBody,
-  parseSignalFireAuthorId,
   parseSignalFiresPath,
   SIGNAL_FIRES_LIST_CACHE_S,
   SIGNAL_FIRES_MAX_POST_BYTES,
@@ -39,9 +38,10 @@ function worldDb(env: Env): D1Database {
   return env.WORLD_DB ?? env.OBS_DB;
 }
 
-function noStoreJson(body: unknown, status = 200): Response {
+function noStoreJson(body: unknown, status = 200, setCookie: string | null = null): Response {
   const res = json(body, status);
   res.headers.set('Cache-Control', 'no-store');
+  if (setCookie) res.headers.append('Set-Cookie', setCookie);
   return res;
 }
 
@@ -77,22 +77,6 @@ function resolveRingBounds(key: string): SignalFireRingBounds {
   }
   ringBoundsCache.set(key, bounds);
   return bounds;
-}
-
-function resolveRequestAuthor(
-  request: Request,
-  ipKey: string,
-): { ok: true; author: SignalFireAuthor } | { ok: false; error: string } {
-  const headerRaw =
-    request.headers.get('X-Arcward-Player-Id') ?? request.headers.get('X-Arcward-Author-Id');
-  if (headerRaw === null) {
-    return { ok: true, author: { id: `anon:${ipKey}`, kind: 'human' } };
-  }
-  const parsed = parseSignalFireAuthorId(headerRaw);
-  if (!parsed) {
-    return { ok: false, error: 'invalid author header' };
-  }
-  return { ok: true, author: { id: `author:${parsed.id}`, kind: parsed.kind } };
 }
 
 export async function handleSignalFires(
@@ -151,12 +135,6 @@ export async function handleSignalFires(
       );
     }
 
-    const ipKey = clientIpRateKey(request);
-    const resolvedAuthor = resolveRequestAuthor(request, ipKey);
-    if (!resolvedAuthor.ok) {
-      return noStoreJson({ ok: false, code: 'invalid_input', error: resolvedAuthor.error }, 400);
-    }
-
     let text: string;
     try {
       text = await readLimited(request, SIGNAL_FIRES_MAX_POST_BYTES);
@@ -177,32 +155,45 @@ export async function handleSignalFires(
       return noStoreJson({ ok: false, code: 'invalid_input', error: 'body is not JSON' }, 400);
     }
 
-    const result = await lightSharedSignalFire(db, target.ringKey, resolvedAuthor.author, raw, {
-      ring: opts.ringBounds ?? resolveRingBounds(target.ringKey),
-      limiter,
-      ipLimiter,
-      identityBinding: env.RL_WORLD_WRITE_ID,
-      ipBinding: env.RL_WORLD_WRITE_IP,
-      ipKey,
-      nowMs,
-      ...(opts.generateId ? { generateId: opts.generateId } : {}),
-    });
+    const identity = await resolveServerIdentity(request, env);
+    if (!identity.ok) {
+      return noStoreJson(
+        { ok: false, code: identity.code, error: identity.error },
+        identity.status,
+      );
+    }
+
+    const ipKey = clientIpRateKey(request);
+    const result = await lightSharedSignalFire(
+      db,
+      target.ringKey,
+      { id: identity.playerId, kind: 'human' },
+      raw,
+      {
+        ring: opts.ringBounds ?? resolveRingBounds(target.ringKey),
+        limiter,
+        ipLimiter,
+        identityBinding: env.RL_WORLD_WRITE_ID,
+        ipBinding: env.RL_WORLD_WRITE_IP,
+        ipKey,
+        nowMs,
+        ...(opts.generateId ? { generateId: opts.generateId } : {}),
+      },
+    );
 
     if (!result.ok) {
-      return noStoreJson({ ok: false, code: result.code, error: result.error }, result.status);
+      return noStoreJson(
+        { ok: false, code: result.code, error: result.error },
+        result.status,
+        result.status === 429 ? null : identity.setCookie,
+      );
     }
-    return noStoreJson({ ok: true, fire: result.fire }, 201);
+    return noStoreJson({ ok: true, fire: result.fire }, 201, identity.setCookie);
   }
 
   // `POST /r/:ring/fires/:id/feed`
   if (request.method !== 'POST') {
     return methodNotAllowed('POST');
-  }
-
-  const ipKey = clientIpRateKey(request);
-  const resolvedAuthor = resolveRequestAuthor(request, ipKey);
-  if (!resolvedAuthor.ok) {
-    return noStoreJson({ ok: false, code: 'invalid_input', error: resolvedAuthor.error }, 400);
   }
 
   let feedText: string;
@@ -237,11 +228,17 @@ export async function handleSignalFires(
     return noStoreJson({ ok: false, code: 'invalid_input', error: feedCheck.error }, 400);
   }
 
+  const identity = await resolveServerIdentity(request, env);
+  if (!identity.ok) {
+    return noStoreJson({ ok: false, code: identity.code, error: identity.error }, identity.status);
+  }
+
+  const ipKey = clientIpRateKey(request);
   const feedResult = await feedSharedSignalFire(
     db,
     target.ringKey,
     target.fireId,
-    resolvedAuthor.author,
+    { id: identity.playerId, kind: 'human' },
     {
       limiter,
       ipLimiter,
@@ -255,7 +252,8 @@ export async function handleSignalFires(
     return noStoreJson(
       { ok: false, code: feedResult.code, error: feedResult.error },
       feedResult.status,
+      feedResult.status === 429 ? null : identity.setCookie,
     );
   }
-  return noStoreJson({ ok: true, fire: feedResult.fire }, 200);
+  return noStoreJson({ ok: true, fire: feedResult.fire }, 200, identity.setCookie);
 }

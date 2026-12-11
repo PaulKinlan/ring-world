@@ -414,13 +414,6 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     'Which saved records were loaded from someone else\u2019s world file',
     [local('arcward.world-file.foreign.v1')],
   ),
-  entry(
-    'device',
-    'signal-fires-player-id',
-    `${WEB}/signal-fires`,
-    'Pseudonymous browser identity sent when lighting or feeding shared signal fires',
-    [local('arcward.signal-fires.player-id.v1')],
-  ),
 
   // Can be rebuilt. Never exported.
   entry('cache', 'worldgen-cache', `${WEB}/integration`, 'Generated terrain tiles', [

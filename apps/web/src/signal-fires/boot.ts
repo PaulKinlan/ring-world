@@ -96,7 +96,6 @@ export function attachSignalFires(
     opts.sharedClient ??
     createSharedSignalFiresClient({
       isShared,
-      storage,
       ...(opts.fetchImpl !== undefined ? { fetchImpl: opts.fetchImpl } : {}),
       ...(opts.collectorOrigin !== undefined ? { origin: opts.collectorOrigin } : {}),
       ...(opts.pollIntervalMs !== undefined ? { pollIntervalMs: opts.pollIntervalMs } : {}),

@@ -123,10 +123,7 @@ function rowToPublicFire(row: FireDbRow): PublicSignalFire {
 }
 
 function defaultFireId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `sf-${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
-  }
-  return `sf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `sf-${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
 }
 
 async function enforceFireWriteQuota(

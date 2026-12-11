@@ -19,7 +19,6 @@ describe('G2 Signal fires HTTP routes in live workerd + D1 (#4927)', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Arcward-Player-Id': 'browser-client-one',
       },
       body: JSON.stringify({
         pos: { ts0: 20, s: 12, u: 4, h: 10 },
@@ -28,18 +27,32 @@ describe('G2 Signal fires HTTP routes in live workerd + D1 (#4927)', () => {
     });
     expect(badRes.status).toBe(400);
 
-    // 2. Client 1 lights a fire at ts0=20, s=12, u=4, h=10.
+    // 1b. Forged identity cookie is rejected fail-closed (401).
+    const forgedRes = await w.fetch('/r/amber-hollow/fires', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: 'arcward_id=p_00000000000000000000000000000000.deadbeef',
+      },
+      body: JSON.stringify({ pos: { ts0: 20, s: 12, u: 4, h: 10 } }),
+    });
+    expect(forgedRes.status).toBe(401);
+
+    // 2. Client 1 lights a fire at ts0=20, s=12, u=4, h=10 -> mints signed HttpOnly cookie.
     const lightRes = await w.fetch('/r/amber-hollow/fires', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Arcward-Player-Id': 'browser-client-one',
       },
       body: JSON.stringify({ pos: { ts0: 20, s: 12, u: 4, h: 10 } }),
     });
     expect(lightRes.status).toBe(201);
     expect(lightRes.headers.get('cache-control')).toBe('no-store');
     expect(lightRes.headers.get('cross-origin-opener-policy')).toBeTruthy();
+    const setCookie = lightRes.headers.get('set-cookie') ?? '';
+    const cookie1 = setCookie.split(';')[0] ?? '';
+    expect(cookie1).toMatch(/^arcward_id=p_[0-9a-f]{32}\.[0-9a-f]{64}$/);
+    const playerId1 = cookie1.slice('arcward_id='.length).split('.')[0] ?? '';
 
     const lightBody = (await lightRes.json()) as {
       ok: boolean;
@@ -51,14 +64,14 @@ describe('G2 Signal fires HTTP routes in live workerd + D1 (#4927)', () => {
     };
     expect(lightBody.ok).toBe(true);
     expect(lightBody.fire.pos).toEqual({ ts0: 20, s: 12, u: 4, h: 10 });
-    expect(JSON.stringify(lightBody)).not.toContain('browser-client-one');
+    expect(JSON.stringify(lightBody)).not.toContain(playerId1);
 
     // 3. Client 2 fetches GET /r/amber-hollow/fires -> sees Client 1's fire, cacheable 60 s, zero player ids.
     const listRes = await w.fetch('/r/amber-hollow/fires');
     expect(listRes.status).toBe(200);
     expect(listRes.headers.get('cache-control')).toBe('public, max-age=60');
     const listText = await listRes.text();
-    expect(listText).not.toContain('browser-client-one');
+    expect(listText).not.toContain(playerId1);
     const listJson = JSON.parse(listText) as {
       ok: boolean;
       fires: Array<{ id: string; burnsOutAtS: number; pos: { ts0: number } }>;
@@ -71,11 +84,11 @@ describe('G2 Signal fires HTTP routes in live workerd + D1 (#4927)', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Arcward-Player-Id': 'browser-client-two',
       },
       body: '{}',
     });
     expect(feedRes.status).toBe(200);
+    expect(feedRes.headers.get('set-cookie') ?? '').toMatch(/^arcward_id=p_[0-9a-f]{32}\./);
     const feedBody = (await feedRes.json()) as {
       ok: boolean;
       fire: { id: string; burnsOutAtS: number };
@@ -89,7 +102,7 @@ describe('G2 Signal fires HTTP routes in live workerd + D1 (#4927)', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Arcward-Player-Id': 'browser-client-one',
+        Cookie: cookie1,
       },
       body: JSON.stringify({ pos: { ts0: 25, s: 8, u: 0, h: 12 } }),
     });
