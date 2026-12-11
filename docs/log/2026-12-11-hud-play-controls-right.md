@@ -24,5 +24,7 @@ Rule: a panel opens next to the control that opened it.
 - Paul accepted "one tool at a time" (card, 14:28 UTC). Draw now closes Dig and Build too.
 - Phones: the Tools dock is not shown on a phone (Menu and touch pad only), and Walk / Fly is
   in the Menu, so the phone layout is unchanged. Checked at 390x844 and 844x390.
-- Paul's layout decision record is in PR 4835, which is still open, so it is not linked from
-  code here.
+- Decision record: `docs/decisions/2026-12-11-hud-play-controls-on-the-right.md`.
+- First full check on a779051 failed on two web browser tests: the Draw wayfinding test placed
+  a stand-in Share box outside the column (fixed, it now sits in the column like the real one)
+  and the known flaky net-worker test (#4838), which passed alone.

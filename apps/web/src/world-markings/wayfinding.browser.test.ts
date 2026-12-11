@@ -131,8 +131,9 @@ describe('apps/web/src/world-markings v3 (Chromium 1440×900)', () => {
     const panelEl = root.querySelector<HTMLElement>('.aw-p-world-markings');
     expect(panelEl).toBeTruthy();
     const shareStub = document.createElement('div');
-    shareStub.style.cssText = 'position:fixed;top:12px;right:14px;width:146px;height:34px;';
-    document.body.appendChild(shareStub);
+    // The Stamp Kit pill lives in the right column since #4827, where Share is the first row.
+    shareStub.style.cssText = 'width:146px;height:34px;';
+    root.querySelector('.aw-top-right')?.prepend(shareStub);
     if (panelEl) {
       expect(rectsOverlap(panelEl.getBoundingClientRect(), shareStub.getBoundingClientRect())).toBe(
         false,
