@@ -58,3 +58,8 @@ were read from the bare page's own `init` message to its render worker.
 
 - The harness test passes (3 tests, Chromium 158, software WebGPU).
 - Control run: 0 errors in 88 passes, in both `high` and `low`.
+- `pnpm check` did not pass as a whole, twice (7d66bba, d0de573): each time a different
+  handful of `@arcward/render` browser tests failed on wall-clock limits under parallel
+  software rendering (17 tests, then 15), in passes this work does not touch. All 24 files
+  pass when run one at a time. Reported as #5060. Everything else in the check passed.
+  Merging waits for Paul's choice.
