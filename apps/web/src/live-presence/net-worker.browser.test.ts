@@ -80,23 +80,33 @@ describe('dedicated multiplayer net Web Worker (real Chromium Worker)', () => {
       const preview = buildPreviewAvatars({ ts0: 0, s: 250, u: 0, h: 20 });
       ctrl.ingest(preview);
 
-      await vi.waitFor(() => expect(received.some((b) => b.length === 2)).toBe(true), {
-        interval: 5,
-        timeout: 10_000,
-      });
+      // Wait for the named avatar batch AND the worker's `av:status` transportMode report
+      // together (renderPort & Worker channels race independently under load; #4986/#4987).
+      await vi.waitFor(
+        () => {
+          expect((received.at(-1) ?? []).map((a) => a.id)).toEqual([
+            'human-wayfarer',
+            'agent:surveyor-01',
+          ]);
+          // In COOP/COEP isolated Chromium, the net worker upgrades automatically to SharedArrayBuffer
+          // seqlock; in copy/non-isolated Chromium, it uses zero-copy Float32Array Transferables.
+          if (globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer === 'function') {
+            expect(transportModes).toContain('sab');
+            expect(rawRenderMsgTypes).toContain('attachAvatarsSab');
+            expect(rawRenderMsgTypes).toContain('sabUpdate');
+          } else {
+            expect(transportModes).toContain('transferable');
+            expect(rawRenderMsgTypes).toContain('setAvatarsPacked');
+          }
+        },
+        { interval: 5, timeout: 10_000 },
+      );
 
-      const last = received.at(-1) ?? [];
-      expect(last.map((a) => a.id)).toEqual(['human-wayfarer', 'agent:surveyor-01']);
-
-      // In COOP/COEP isolated Chromium, the net worker upgrades automatically to SharedArrayBuffer
-      // seqlock; in copy/non-isolated Chromium, it uses zero-copy Float32Array Transferables.
-      if (globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer === 'function') {
-        expect(transportModes).toContain('sab');
-        expect(rawRenderMsgTypes).toContain('attachAvatarsSab');
-        expect(rawRenderMsgTypes).toContain('sabUpdate');
-      } else {
-        expect(transportModes).toContain('transferable');
-        expect(rawRenderMsgTypes).toContain('setAvatarsPacked');
+      // Attach must never emit placeholder `*:slot-N` IDs into taker batches (#4986).
+      for (const batch of received) {
+        for (const item of batch) {
+          expect(item.id).not.toContain(':slot-');
+        }
       }
 
       // Human sovereignty: hideAgents filters AI agent inside the real Web Worker.

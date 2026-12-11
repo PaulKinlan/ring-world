@@ -346,6 +346,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward.obs.alive:')],
   ),
 
+  entry(
+    'device',
+    'foreign-text',
+    `${WEB}/world-file/ui`,
+    'Which saved records were loaded from someone else\u2019s world file',
+    [local('arcward.world-file.foreign.v1')],
+  ),
+
   // Can be rebuilt. Never exported.
   entry('cache', 'worldgen-cache', `${WEB}/integration`, 'Generated terrain tiles', [
     opfs('arcward-worldgen-cache-v1'),

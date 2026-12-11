@@ -88,6 +88,76 @@ export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] = [
   'sky-living-artefact-signals',
 ];
 
+/**
+ * Scenery: sky optics, weather wisps, water, ice and geology effects that Antigravity
+ * built and Paul chose to turn on (card, 2026-12-11 16:59 UTC: "Scenery on, tools stay in
+ * panel"; decision `2026-12-11-scenery-extras-on`). Render passes only: no page code and
+ * no controls. Each draws only where and when its phenomenon occurs and skips otherwise.
+ *
+ * Left out on a low-quality start (never phones or Low), and all go at once with
+ * `?flags=no-scenery` or with the M1.5 stack; `?flags=no-<name>` switches one off.
+ * What is NOT in the list, and why, is in the decision record.
+ */
+export const SCENERY_DEFAULT_FLAGS: readonly string[] = [
+  'airglow-limb',
+  'alpine-spindrift',
+  'anticrepuscular-rays',
+  'arch-earthshine',
+  'arch-optics',
+  'axial-beams',
+  'banner-clouds',
+  'blossom-drift',
+  'brash-ice',
+  'caldera-glow',
+  'canopy-mist',
+  'canyon-shimmer',
+  'cirrus-wisps',
+  'cliff-spray',
+  'cloud-glory',
+  'cloud-virga',
+  'coastal-surf',
+  'diamond-dust',
+  'dune-saltation',
+  'endcap-veil',
+  'fog-bow',
+  'galactic-band',
+  'gegenschein',
+  'geothermal-plumes',
+  'glacier-calving',
+  'gorge-spraybows',
+  'green-flash',
+  'halo-sundogs',
+  'iceberg-drift',
+  'lagoon-shafts',
+  'langmuir-foam',
+  'lenticular-caps',
+  'lunar-moonbow',
+  'nacreous-clouds',
+  'noctilucent-clouds',
+  'oneill-mirror-glint',
+  'parhelic-circle',
+  'river-rapids',
+  'salt-mirage',
+  'sand-devils',
+  'sea-phosphor',
+  'sea-smoke',
+  'sky-rainbow',
+  'summit-alpenglow',
+  'sun-glitter',
+  'sun-pillars',
+  'tangent-halo',
+  'twilight-arch',
+  'upper-sprites',
+  'valley-mist',
+  'volcanic-embers',
+  'water-caustics',
+];
+
+/** The umbrella opt-out for `SCENERY_DEFAULT_FLAGS`: `?flags=no-scenery`. */
+export const SCENERY_UMBRELLA = 'scenery';
+
+const SCENERY_SET = new Set<string>(SCENERY_DEFAULT_FLAGS);
+
 /** The umbrella opt-out for `LIVING_RING_DEFAULT_FLAGS`: `?flags=no-living-ring`. */
 export const LIVING_RING_UMBRELLA = 'living-ring';
 
@@ -123,6 +193,8 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   ...LIVING_RING_DEFAULT_FLAGS,
   // M2 world objects (see WORLD_OBJECTS_DEFAULT_FLAGS): also left out on a low-quality start.
   ...WORLD_OBJECTS_DEFAULT_FLAGS,
+  // Scenery passes (see SCENERY_DEFAULT_FLAGS): also left out on a low-quality start.
+  ...SCENERY_DEFAULT_FLAGS,
 ];
 
 /** True when `requested` explicitly opts out of `flag` via `no-<flag>` or `-<flag>`. */
@@ -169,10 +241,13 @@ export function resolveSkeletonDefaultFlags(
   // also left off a low-quality start and by its own umbrella opt-out.
   const livingOff =
     options?.lowStart === true || hifiDisabled || isFlagDisabled(safeReq, LIVING_RING_UMBRELLA);
+  const sceneryOff =
+    options?.lowStart === true || hifiDisabled || isFlagDisabled(safeReq, SCENERY_UMBRELLA);
   for (const f of SKELETON_DEFAULT_FLAGS) {
     if (hifiDisabled && M15_HIFI_VISUAL_SET.has(f)) continue;
     if (livingOff && LIVING_RING_SET.has(f)) continue;
     if (options?.lowStart === true && WORLD_OBJECTS_SET.has(f)) continue;
+    if (sceneryOff && SCENERY_SET.has(f)) continue;
     if (isFlagDisabled(safeReq, f)) continue;
     add(f);
   }
