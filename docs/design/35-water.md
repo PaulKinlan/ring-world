@@ -167,7 +167,7 @@ depth, pushed by the current in proportion (0 at 0.4 m, the full flow at 1.4 m);
 at 1.2 m/s, the bed and banks still solid. Falling into deep water ends in a float; there is
 no fall damage anywhere yet. Fly mode and camera paths ignore water. The survey reports
 `SurveyResult.water` (kind and depth where the ray meets the surface). Groundwater is not
-surface water: you cannot wade in it. Tuning: proposed decision `2026-12-08-sim-water-tuning`.
+surface water: you cannot wade in it. Tuning: decision `2026-12-08-sim-water-tuning` (accepted).
 
 ## When players change water (WA2, WA3)
 
