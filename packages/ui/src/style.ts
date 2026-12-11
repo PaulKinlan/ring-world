@@ -451,6 +451,7 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
   --aw-lh-orrery: 0px;
   --aw-lh-controls: 0px;
   --aw-lh-presence: 0px;
+  --aw-lh-rotd: 0px;
 }
 .aw-ui:has(.aw-p-help:not([hidden])) { --aw-rh-help: 46px; }
 .aw-ui:has(.aw-p-options:not([hidden])) { --aw-rh-options: 46px; }
@@ -465,18 +466,46 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
 .aw-ui:has(.aw-privacy-card:not([hidden])) { --aw-rh-privacy: 228px; }
 .aw-ui:has(.aw-p-presence:not([hidden])) { --aw-rh-presence: 52px; }
 .aw-ui:has(.aw-p-ring-picker:not([hidden])) { --aw-lh-ring: 58px; }
-.aw-ui:has(.aw-p-ring-picker:not([hidden]) > .aw-body:not([hidden])) { --aw-lh-ring: 216px; }
+.aw-ui:has(.aw-p-ring-picker:not([hidden]) > .aw-body:not([hidden])) { --aw-lh-ring: 262px; }
 .aw-ui:has(.aw-p-ring-picker:not([hidden]) [data-tour="bar"]:not([hidden])) { --aw-lh-tour: 120px; }
 .aw-ui:has(.aw-p-ring-picker:not([hidden]) [data-orrery="panel"]:not([hidden])) { --aw-lh-orrery: 118px; }
 .aw-ui:has(.aw-p-controls-hint:not([hidden])) { --aw-lh-controls: 100px; }
 .aw-ui:has(.aw-top-left > .aw-p-presence:not([hidden])) { --aw-lh-presence: 52px; }
+.aw-ui:has(.aw-top-left > .aw-rotd:not([hidden])) { --aw-lh-rotd: 112px; }
 @media (min-width: 641px) {
+  /* Share left-column vertical budget (#4980): cap .aw-top-left when bottom-left is
+     active, and cap .aw-bottom-left using the ResizeObserver-measured --aw-tl-h with a
+     CSS fallback sum for synchronous first paint. */
+  .aw-ui .aw-top-left {
+    max-height: calc(100% - 24px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: 6px;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.36) transparent;
+  }
+  .aw-ui:has(.aw-bottom-left > :not([hidden]):not(:empty)) .aw-top-left {
+    max-height: max(64px, calc(100% - 174px));
+  }
+  .aw-ui .aw-top-left > .aw-panel,
+  .aw-ui .aw-top-left > * {
+    flex: 0 0 auto;
+  }
   .aw-ui .aw-bottom-left {
     max-height: max(
-      140px,
+      120px,
       calc(
-        100dvh - 36px - var(--aw-lh-ring) - var(--aw-lh-tour) - var(--aw-lh-orrery) -
-          var(--aw-lh-controls) - var(--aw-lh-presence)
+        100% - 24px - min(
+          calc(100% - 160px),
+          max(
+            var(--aw-tl-h, 0px),
+            calc(
+              var(--aw-lh-ring) + var(--aw-lh-tour) + var(--aw-lh-orrery) + var(--aw-lh-controls) +
+                var(--aw-lh-presence) + var(--aw-lh-rotd) + 14px
+            )
+          )
+        )
       )
     );
     overflow-x: hidden;
@@ -497,56 +526,163 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
     flex: 0 0 auto;
   }
   .aw-ui
-    .aw-bottom-left:has(
-      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    .aw-bottom-left:where(
+      :has(
+        > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+      )
     ) {
     gap: 5px;
   }
   .aw-ui
-    .aw-bottom-left:has(
-      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    .aw-bottom-left:where(
+      :has(
+        > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+      )
     )
     > :not(.aw-p-audio-captions) {
     padding: 0.5em 0.78em;
   }
   .aw-ui
-    .aw-bottom-left:has(
-      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    .aw-bottom-left:where(
+      :has(
+        > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+      )
     )
     > :not(.aw-p-audio-captions)
     h2 {
     margin-bottom: 0.32em;
   }
   .aw-ui
-    .aw-bottom-left:has(
-      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    .aw-bottom-left:where(
+      :has(
+        > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+      )
     )
     .aw-row
     + .aw-row {
     margin-top: 0.28em;
   }
   .aw-ui
-    .aw-bottom-left:has(
-      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
-        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    .aw-bottom-left:where(
+      :has(
+        > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+          ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+      )
     )
+    > :not(.aw-p-audio-captions)
     button {
     min-height: max(24px, 1.85em);
     padding: 0.2em 0.62em;
+  }
+}
+@media (min-width: 641px) and (max-height: 800px) {
+  /* On shorter desktop windows (1280x720, #4980), tighten left-column card rhythm and
+     wrap single-button launcher pills onto compact horizontal rows so Time + all pills
+     fit cleanly below controls-hint and Today's Ring without clipping. */
+  .aw-ui .aw-top-left {
+    gap: 6px;
+  }
+  .aw-ui .aw-top-left > .aw-panel {
+    padding: 0.58em 0.8em;
+  }
+  .aw-ui
+    .aw-bottom-left:has(
+      > :is(
+          .aw-p-cairns,
+          .aw-p-artifacts,
+          .aw-p-echo-stones,
+          .aw-p-fauna-guide,
+          .aw-p-field-journal,
+          .aw-p-flag-hub,
+          .aw-p-universe-chart
+        ):not([hidden]):not(:empty)
+    ) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    align-content: safe flex-end;
+    gap: 4px 6px;
+    max-width: min(31em, calc(50dvw - 24px));
+  }
+  .aw-ui
+    .aw-bottom-left:has(
+      > :is(
+          .aw-p-cairns,
+          .aw-p-artifacts,
+          .aw-p-echo-stones,
+          .aw-p-fauna-guide,
+          .aw-p-field-journal,
+          .aw-p-flag-hub,
+          .aw-p-universe-chart
+        ):not([hidden]):not(:empty)
+    )
+    > * {
+    flex: 1 0 100%;
+    max-width: 100%;
+  }
+  .aw-ui
+    .aw-bottom-left
+    > :is(
+      .aw-p-cairns,
+      .aw-p-artifacts,
+      .aw-p-echo-stones,
+      .aw-p-fauna-guide,
+      .aw-p-field-journal,
+      .aw-p-flag-hub,
+      .aw-p-universe-chart
+    ):not(:has(> :not(style):not(dialog):not([hidden]) ~ :not(style):not(dialog):not([hidden]))) {
+    flex: 0 0 auto;
+    width: auto;
+    max-width: 100%;
+  }
+  .aw-ui
+    .aw-bottom-left
+    > :is(.aw-p-cairns, .aw-p-artifacts, .aw-p-echo-stones):not(
+      :has(> :not(style):not(dialog):not([hidden]) ~ :not(style):not(dialog):not([hidden]))
+    ) {
+    padding: 0.14em 0.28em;
+  }
+  .aw-ui
+    .aw-bottom-left
+    > :is(
+      .aw-p-cairns,
+      .aw-p-artifacts,
+      .aw-p-echo-stones,
+      .aw-p-fauna-guide,
+      .aw-p-field-journal,
+      .aw-p-flag-hub,
+      .aw-p-universe-chart
+    ):not(:has(> :not(style):not(dialog):not([hidden]) ~ :not(style):not(dialog):not([hidden])))
+    button {
+    min-height: 24px;
+    padding: 0.14em 0.44em;
+  }
+  .aw-ui .aw-bottom-left > .aw-panel.aw-p-time {
+    padding: 0.36em 0.64em;
+  }
+  .aw-ui .aw-bottom-left > .aw-panel.aw-p-time h2 {
+    margin-bottom: 0.2em;
+  }
+  .aw-ui .aw-bottom-left > .aw-panel.aw-p-time .aw-row + .aw-row {
+    margin-top: 0.2em;
+  }
+  .aw-ui .aw-bottom-left > .aw-panel.aw-p-time button {
+    min-height: 24px;
+    padding: 0.14em 0.48em;
   }
 }
 .aw-panel.aw-p-perf-hud {
@@ -878,7 +1014,8 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
 }
 
 @supports (reading-flow: flex-visual) {
-  .aw-fly-chips {
+  .aw-fly-chips,
+  .aw-ui .aw-bottom-left {
     reading-flow: flex-visual;
   }
 }
