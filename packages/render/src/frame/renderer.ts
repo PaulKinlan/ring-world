@@ -82,6 +82,13 @@ import { emptyOrigin, interpolateView, tickAlpha, updateOrigin } from './view.ts
 /** Device losses recovered per session before giving up (plan section 8). */
 export const MAX_RECOVERIES = 3;
 
+/**
+ * Maximum render passes initialized concurrently in `#initPasses` and `#mountAdditionalPasses` (#5009).
+ * Keeps multi-threaded Dawn/Metal shader compilation saturated while bounding peak synchronous
+ * main-thread shader-module creation work and compiler memory.
+ */
+export const PASS_INIT_CONCURRENCY = 8;
+
 const DEFAULT_FRAME_MS = 1000 / 60;
 const MAX_FRAME_DELTA_MS = 250;
 /**
@@ -1329,6 +1336,60 @@ export class Renderer {
     }
   }
 
+  async #initPassBatch(
+    slots: readonly PassSlot[],
+    device: GPUDevice,
+    ring: RingSpec,
+    isStale: () => boolean,
+  ): Promise<Array<{ slot: PassSlot; pass: RenderPass }>> {
+    if (slots.length === 0 || this.#destroyed || isStale()) return [];
+    const pendingLoads = new Map<PassSlot, Promise<PassModule>>();
+    for (const s of slots) {
+      if (s.module === null) {
+        const loadPromise = this.#loadSlot(s);
+        loadPromise.catch(() => {});
+        pendingLoads.set(s, loadPromise);
+      }
+    }
+    const results: Array<{ slot: PassSlot; pass: RenderPass } | null> = new Array(
+      slots.length,
+    ).fill(null);
+    let nextIdx = 0;
+    const workerCount = Math.min(PASS_INIT_CONCURRENCY, slots.length);
+    const runWorker = async (): Promise<void> => {
+      while (true) {
+        if (this.#destroyed || isStale()) return;
+        const idx = nextIdx++;
+        if (idx >= slots.length) return;
+        const slot = slots[idx] as PassSlot;
+        const pass = await this.#initSinglePass(
+          slot,
+          device,
+          ring,
+          pendingLoads.get(slot),
+          isStale,
+        );
+        if (!pass) continue;
+        if (this.#destroyed || isStale()) {
+          this.#guard(pass, () => pass.destroy(), 'destroy');
+          return;
+        }
+        results[idx] = { slot, pass };
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    const made: Array<{ slot: PassSlot; pass: RenderPass }> = [];
+    for (let i = 0; i < results.length; i++) {
+      const item = results[i];
+      if (item) made.push(item);
+    }
+    if (this.#destroyed || isStale()) {
+      for (const item of made) this.#guard(item.pass, () => item.pass.destroy(), 'destroy');
+      return [];
+    }
+    return made;
+  }
+
   async #mountAdditionalPasses(
     slots: readonly PassSlot[],
     ring: RingSpec,
@@ -1341,23 +1402,7 @@ export class Renderer {
     if (!gpu || isStale()) {
       return;
     }
-    const pendingLoads = new Map<PassSlot, Promise<PassModule>>();
-    for (const s of slots) {
-      if (s.module === null) {
-        const loadPromise = this.#loadSlot(s);
-        loadPromise.catch(() => {});
-        pendingLoads.set(s, loadPromise);
-      }
-    }
-    const made: Array<{ slot: PassSlot; pass: RenderPass }> = [];
-    for (const s of slots) {
-      if (isStale()) {
-        for (const item of made) this.#guard(item.pass, () => item.pass.destroy(), 'destroy');
-        return;
-      }
-      const pass = await this.#initSinglePass(s, gpu.device, ring, pendingLoads.get(s), isStale);
-      if (pass) made.push({ slot: s, pass });
-    }
+    const made = await this.#initPassBatch(slots, gpu.device, ring, isStale);
     if (isStale()) {
       for (const item of made) this.#guard(item.pass, () => item.pass.destroy(), 'destroy');
       return;
@@ -1398,24 +1443,12 @@ export class Renderer {
     const ring = this.#ring;
     if (!gpu || !ring) return;
     this.#initPassesInFlight = true;
-    const made: Array<{ slot: PassSlot; pass: RenderPass }> = [];
+    let made: Array<{ slot: PassSlot; pass: RenderPass }> = [];
     const isStale = (): boolean =>
       gen !== this.#setupGen || this.#destroyed || this.#passes.length > 0;
     try {
       const candidates = this.#candidateSlots(ring);
-      const pendingLoads = new Map<PassSlot, Promise<PassModule>>();
-      for (const s of candidates) {
-        if (s.module === null) {
-          const loadPromise = this.#loadSlot(s);
-          loadPromise.catch(() => {});
-          pendingLoads.set(s, loadPromise);
-        }
-      }
-      for (const s of candidates) {
-        if (gen !== this.#setupGen || this.#destroyed) break;
-        const pass = await this.#initSinglePass(s, gpu.device, ring, pendingLoads.get(s), isStale);
-        if (pass) made.push({ slot: s, pass });
-      }
+      made = await this.#initPassBatch(candidates, gpu.device, ring, isStale);
     } finally {
       if (gen === this.#setupGen) {
         this.#initPassesInFlight = false;
