@@ -4,7 +4,7 @@ import type { Env } from './env.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
 import { MCP_ENDPOINT } from './mcp/types.ts';
 import { injectOgMeta } from './og/html.ts';
-import { buildOgMeta } from './og/moderate.ts';
+import { buildHomeOgMeta, buildOgMeta, type OgCardMeta } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleEchoStones, isEchoStonesPath } from './routes/echo-stones.ts';
@@ -28,10 +28,94 @@ function isAdminPath(pathname: string): boolean {
 
 const SURFACES_PREFIX = '/assets/surfaces/';
 const MODELS_PREFIX = '/assets/models/';
+const OG_STATIC_PREFIX = '/og/';
+const PUBLIC_PNG_ICON_PATHS = new Set([
+  '/apple-touch-icon.png',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/favicon-32.png',
+]);
+const PUBLIC_OG_IMAGE_RE = /^\/og\/[a-z0-9][a-z0-9._-]*\.(?:jpg|jpeg|png|webp)$/i;
 const HASHED_GLB_RE = /\.[0-9a-f]{8}\.glb$/;
 const HASHED_VITE_ASSET_RE = /^\/assets\/.*-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|png|webp|svg|woff2)$/;
 const SW_PATH = '/sw.js';
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+
+function contentTypeForSocialImage(pathname: string): string {
+  const lower = pathname.toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return 'image/png';
+}
+
+async function handlePublicSocialAsset(
+  request: Request,
+  pathname: string,
+  env: Env,
+): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return methodNotAllowed();
+  }
+  if (
+    hasPathTraversal(pathname) ||
+    (!PUBLIC_PNG_ICON_PATHS.has(pathname) && !PUBLIC_OG_IMAGE_RE.test(pathname))
+  ) {
+    return json({ error: 'not found' }, 404);
+  }
+  const res = await env.ASSETS.fetch(request);
+  if (res.status === 304) {
+    await res.body?.cancel().catch(() => {});
+    const out = new Response(null, res);
+    out.headers.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
+    return out;
+  }
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  // Never serve Wrangler's SPA index.html fallback for missing /og/* cards or PNG icons.
+  if (!res.ok || ct.startsWith('text/html')) {
+    await res.body?.cancel().catch(() => {});
+    return json({ error: 'not found' }, 404);
+  }
+  const out = new Response(res.body, res);
+  out.headers.set('Content-Type', contentTypeForSocialImage(pathname));
+  out.headers.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
+  return out;
+}
+
+async function resolveLiveOgMeta(meta: OgCardMeta, origin: string, env: Env): Promise<OgCardMeta> {
+  try {
+    const probe = await env.ASSETS.fetch(
+      new Request(new URL(meta.imagePath, origin), { method: 'HEAD' }),
+    );
+    await probe.body?.cancel().catch(() => {});
+    const probeCt = (probe.headers.get('content-type') ?? '').toLowerCase();
+    if (probe.ok && !probeCt.startsWith('text/html')) return meta;
+  } catch {
+    // Fall back to deterministic /_/og/card.png if static /og/*.jpg is not in ASSETS yet.
+  }
+  return { ...meta, imageUrl: meta.fallbackImageUrl, imageType: meta.fallbackImageType };
+}
+
+async function serveHtmlWithOgMeta(
+  request: Request,
+  meta: OgCardMeta,
+  origin: string,
+  env: Env,
+): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return methodNotAllowed();
+  }
+  const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
+  if (request.method === 'HEAD') {
+    await res.body?.cancel().catch(() => {});
+    const headers = new Headers(res.headers);
+    headers.delete('content-length');
+    headers.delete('etag');
+    headers.set('Cache-Control', 'no-cache');
+    return new Response(null, { status: res.status, statusText: res.statusText, headers });
+  }
+  const liveMeta = await resolveLiveOgMeta(meta, origin, env);
+  return withNoCacheHtml(await injectOgMeta(res, liveMeta));
+}
 
 function safeDecodeSegment(seg: string): string {
   try {
@@ -273,27 +357,23 @@ export async function route(request: Request, env: Env): Promise<Response> {
   if (pathname.startsWith(SURFACES_PREFIX)) return handleSurfaceAsset(request, pathname, env);
   // Static 3D model library (manifest.json and content-hashed *.glb meshes, #1416).
   if (pathname.startsWith(MODELS_PREFIX)) return handleModelAsset(request, pathname, env);
+  // Public static Open Graph social cards (/og/*) and PNG app icons (#4823).
+  if (pathname.startsWith(OG_STATIC_PREFIX) || PUBLIC_PNG_ICON_PATHS.has(pathname)) {
+    return handlePublicSocialAsset(request, pathname, env);
+  }
   // Content-hashed Vite build assets (/assets/*-<hash>.{js,css,wasm,...}) get immutable caching.
   if (HASHED_VITE_ASSET_RE.test(pathname)) return handleHashedViteAsset(request, pathname, env);
   // Service Worker script always revalidates so deploys propagate immediately.
   if (pathname === SW_PATH) return handleServiceWorkerAsset(request, env);
+  // Root `/` serves index.html with origin-resolved Open Graph & Twitter Card tags (#4823).
+  if (pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
+    return serveHtmlWithOgMeta(request, buildHomeOgMeta(parsedUrl), parsedUrl.origin, env);
+  }
   // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the
   // static-assets layer never redirects characters like commas (1,2 -> 1%2C2),
-  // and inject verified Open Graph / Twitter Card metadata (#175).
+  // and inject verified Open Graph / Twitter Card metadata (#175, #4823).
   if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      return methodNotAllowed();
-    }
-    const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
-    if (request.method === 'HEAD') {
-      await res.body?.cancel().catch(() => {});
-      const headers = new Headers(res.headers);
-      headers.delete('content-length');
-      headers.delete('etag');
-      headers.set('Cache-Control', 'no-cache');
-      return new Response(null, { status: res.status, statusText: res.statusText, headers });
-    }
-    return withNoCacheHtml(await injectOgMeta(res, buildOgMeta(parsedUrl)));
+    return serveHtmlWithOgMeta(request, buildOgMeta(parsedUrl), parsedUrl.origin, env);
   }
   // Everything else is the game: files from the Vite build, and index.html for
   // / and other SPA fallbacks (not_found_handling: single-page-application).

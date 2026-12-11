@@ -86,7 +86,14 @@ const ONSETS = 'bdfghklmnprstvz';
 const VOWELS = 'aeiou';
 const CODAS = 'nrls';
 
-const CURATED_RING_NAMES = new Set(['amber-hollow', 'bishop-vista', 'quiet-band']);
+const CURATED_RING_NAMES = new Set([
+  'amber-hollow',
+  'bishop-vista',
+  'quiet-band',
+  'island-three',
+  'island-three-banded',
+  'heavens-river',
+]);
 
 // Compact deterministic safety blocklist applied to normalized ring names (22-multiplayer.md).
 const BLOCKED_TERMS = [
@@ -136,15 +143,31 @@ export function normalizePreviewRingClass(raw: string | null | undefined): Known
   return 'tuned';
 }
 
+export type OgStaticVariant =
+  | 'home'
+  | 'world-small'
+  | 'world-tuned'
+  | 'world-bishop'
+  | 'world-orbital'
+  | 'world-great'
+  | 'world-island-three'
+  | 'world-island-three-banded'
+  | 'world-topopolis'
+  | 'world-dusk';
+
 export interface OgCardMeta {
   readonly title: string;
   readonly description: string;
   readonly canonicalUrl: string;
+  readonly imagePath: `/og/${OgStaticVariant}.jpg`;
   readonly imageUrl: string;
+  readonly imageType: 'image/jpeg' | 'image/png';
   readonly imageAlt: string;
   readonly imageWidth: typeof CARD_WIDTH;
   readonly imageHeight: typeof CARD_HEIGHT;
-  readonly worldMode: 'Untouched ring' | 'Shared world';
+  readonly fallbackImageUrl: string;
+  readonly fallbackImageType: 'image/png';
+  readonly worldMode: 'Home' | 'Untouched ring' | 'Shared world';
   readonly verifiedName: string | null;
 }
 
@@ -235,29 +258,50 @@ function fnv1a32(input: string): string {
   return fnv1a32Num(input).toString(16).padStart(8, '0');
 }
 
-function resolvePreviewRingSpec(name: string, overrides: RingOverrides): PreviewRingSpec {
+function resolvePreviewRingSpec(
+  name: string,
+  overrides: RingOverrides,
+  special: SpecialHabitatKind | null = null,
+): PreviewRingSpec {
   const seed = fnv1a32Num(name || 'amber-hollow');
   const ringClass: KnownRingClass = normalizePreviewRingClass(overrides.ringClass);
   const base = CLASS_PROFILES[ringClass];
+  const defaultRadiusM =
+    special === 'topopolis'
+      ? 88_658.22
+      : special === 'island-three' || special === 'island-three-banded'
+        ? 3_259.5
+        : base.radiusM;
+  const defaultWidthM =
+    special === 'topopolis'
+      ? 500_000
+      : special === 'island-three' || special === 'island-three-banded'
+        ? 32_000
+        : base.widthM;
+  const defaultGravityG = special === 'topopolis' ? 0.86 : base.gravityG;
   const rawRadiusM =
     typeof overrides.radiusM === 'number' &&
     Number.isFinite(overrides.radiusM) &&
     overrides.radiusM > 0
       ? overrides.radiusM
-      : base.radiusM;
+      : overrides.ringClass
+        ? base.radiusM
+        : defaultRadiusM;
   const radiusM = Number.isFinite(2 * Math.PI * rawRadiusM) ? rawRadiusM : base.radiusM;
   const widthM =
     typeof overrides.widthM === 'number' &&
     Number.isFinite(overrides.widthM) &&
     overrides.widthM > 0
       ? overrides.widthM
-      : base.widthM;
+      : overrides.ringClass
+        ? base.widthM
+        : defaultWidthM;
   const gravityG =
     typeof overrides.gravityG === 'number' &&
     Number.isFinite(overrides.gravityG) &&
     overrides.gravityG > 0
       ? overrides.gravityG
-      : base.gravityG;
+      : defaultGravityG;
   const starClass =
     typeof overrides.starClass === 'string'
       ? (overrides.starClass as KnownStarClass)
@@ -359,22 +403,131 @@ function buildCardImageUrl(
   return `${origin}/_/og/card.png?${q.toString()}`;
 }
 
+type SpecialHabitatKind = 'topopolis' | 'island-three-banded' | 'island-three';
+
+function resolveSpecialHabitat(
+  ringNorm: string,
+  searchParams: URLSearchParams,
+  overrides: RingOverrides,
+): SpecialHabitatKind | null {
+  const gen = (searchParams.get('gen') ?? '').trim().toLowerCase();
+  const cyl = (searchParams.get('cylinder') ?? '').trim().toLowerCase();
+  if (
+    gen === 'topopolis-v1' ||
+    cyl === 'heavens-river' ||
+    cyl === 'topopolis' ||
+    ringNorm === 'heavens-river' ||
+    ringNorm === 'topopolis'
+  ) {
+    return 'topopolis';
+  }
+  if (
+    gen === 'oneill-banded-v1' ||
+    cyl === 'island-three-banded' ||
+    (overrides.ends === 'caps' && typeof overrides.bands === 'number' && overrides.bands >= 2) ||
+    ringNorm === 'island-three-banded'
+  ) {
+    return 'island-three-banded';
+  }
+  if (
+    gen === 'oneill-habitat-v1' ||
+    cyl === 'island-three' ||
+    overrides.ends === 'caps' ||
+    ringNorm === 'island-three'
+  ) {
+    return 'island-three';
+  }
+  return null;
+}
+
+export function resolveWorldOgVariant(
+  url: URL,
+  ringClass: KnownRingClass,
+  overrides: RingOverrides,
+  ringNorm: string,
+  t: number | undefined,
+): Exclude<OgStaticVariant, 'home'> {
+  const special = resolveSpecialHabitat(ringNorm, url.searchParams, overrides);
+  if (special === 'topopolis') return 'world-topopolis';
+  if (special === 'island-three-banded') return 'world-island-three-banded';
+  if (special === 'island-three') return 'world-island-three';
+  if (t !== undefined && Number.isFinite(t)) {
+    const wrapped = ((t % 1) + 1) % 1;
+    if (wrapped < 0.3 || wrapped > 0.7) return 'world-dusk';
+  }
+  return `world-${normalizePreviewRingClass(ringClass)}`;
+}
+
+const HABITAT_ALT_DESCRIPTIONS: Readonly<Record<Exclude<OgStaticVariant, 'home'>, string>> = {
+  'world-small': 'Arcward Small Ring vista under clear daylight sky beneath the illuminated arch',
+  'world-tuned': 'Arcward Tuned Ring vista under clear daylight sky beneath the illuminated arch',
+  'world-bishop': 'Arcward Bishop Ring vista over coastal terrain and distant rim arch',
+  'world-orbital': 'Arcward Orbital Ring vista rising across deep ocean and cloud banks',
+  'world-great': 'Arcward Great Ring vista stretching to an orbital horizon arch',
+  'world-island-three': "Arcward Island Three O'Neill cylinder interior vista with closed end-caps",
+  'world-island-three-banded':
+    'Arcward banded Island Three habitat with alternating land and illuminated window strips',
+  'world-topopolis': 'Arcward Topopolis cylindrical habitat landscape with winding river valley',
+  'world-dusk': 'Arcward twilight orbital ring vista beneath a glowing arch at dusk',
+};
+
+function safeOriginFromUrl(url: URL | null | undefined): string {
+  const safeUrl = url instanceof URL ? url : new URL('https://arcward.app/');
+  return safeUrl.origin && safeUrl.origin !== 'null' ? safeUrl.origin : 'https://arcward.app';
+}
+
+/**
+ * Resolves Open Graph and Twitter Card metadata for the root `/` homepage (`home.jpg`).
+ */
+export function buildHomeOgMeta(url: URL): OgCardMeta {
+  const safeOrigin = safeOriginFromUrl(url);
+  return {
+    title: 'Arcward — Explore Procedural Orbital Rings in WebGPU',
+    description: 'Walk a procedural orbital ring under its star in WebGPU.',
+    canonicalUrl: `${safeOrigin}/`,
+    imagePath: '/og/home.jpg',
+    imageUrl: `${safeOrigin}/og/home.jpg`,
+    imageType: 'image/jpeg',
+    imageAlt: 'Arcward procedural orbital ring landscape rising into a starlit arch',
+    imageWidth: CARD_WIDTH,
+    imageHeight: CARD_HEIGHT,
+    fallbackImageUrl: `${safeOrigin}/_/og/card.png?c=tuned&t=0.50`,
+    fallbackImageType: 'image/png',
+    worldMode: 'Home',
+    verifiedName: null,
+  };
+}
+
 /**
  * Resolves verified, XSS-safe Open Graph and Twitter Card metadata for a `/r/` or `/w/`
- * world URL, deriving geometry and atmospheric descriptors deterministically from ring overrides
- * and design class profiles.
+ * world URL, deriving geometry, real-engine `/og/world-<variant>.jpg` selection, and
+ * atmospheric descriptors deterministically from ring overrides and design class profiles.
  */
 export function buildOgMeta(url: URL): OgCardMeta {
   const safeUrl = url instanceof URL ? url : new URL('https://arcward.app/');
-  const safeOrigin =
-    safeUrl.origin && safeUrl.origin !== 'null' ? safeUrl.origin : 'https://arcward.app';
+  const safeOrigin = safeOriginFromUrl(safeUrl);
   const parsed = safeParseWorldUrl(safeUrl);
   const worldMode: OgCardMeta['worldMode'] = parsed.shared ? 'Shared world' : 'Untouched ring';
-  const spec = resolvePreviewRingSpec(parsed.ringNorm || 'amber-hollow', parsed.overrides);
+  const special = resolveSpecialHabitat(parsed.ringNorm, safeUrl.searchParams, parsed.overrides);
+  const spec = resolvePreviewRingSpec(parsed.ringNorm || 'amber-hollow', parsed.overrides, special);
+  const variant = resolveWorldOgVariant(
+    safeUrl,
+    spec.ringClass as KnownRingClass,
+    parsed.overrides,
+    parsed.ringNorm,
+    parsed.address?.t,
+  );
 
   const verifiedName =
     parsed.ringNorm && isVerifiedPreviewRingName(parsed.ringNorm) ? parsed.ringNorm : null;
-  const classLabel = formatRingClass(spec.ringClass);
+  const classLabel =
+    variant === 'world-topopolis'
+      ? 'Topopolis Habitat'
+      : variant === 'world-island-three-banded'
+        ? "Banded O'Neill Cylinder"
+        : variant === 'world-island-three'
+          ? "O'Neill Cylinder"
+          : formatRingClass(spec.ringClass);
   const title = verifiedName
     ? `${verifiedName} — ${classLabel} · Arcward`
     : `${classLabel} · Arcward`;
@@ -402,22 +555,33 @@ export function buildOgMeta(url: URL): OgCardMeta {
   const canonicalUrl = new URL(canonicalPath, safeOrigin).href;
 
   const phase = describeSkyPhase(parsed.address?.t);
+  const baseAlt = HABITAT_ALT_DESCRIPTIONS[variant];
   const atmoDesc =
     spec.atmosphereDensity <= 0.05
       ? ' under vacuum stars'
       : spec.atmosphereDensity < 0.4
         ? ' through thin air'
         : '';
-  const imageAlt = `Arcward ${classLabel} vista: ${phase} sky${atmoDesc} beneath an illuminated orbital arch`;
+  const imageAlt =
+    variant === 'world-topopolis' ||
+    variant === 'world-island-three' ||
+    variant === 'world-island-three-banded'
+      ? baseAlt
+      : `Arcward ${classLabel} vista: ${phase} sky${atmoDesc} beneath an illuminated orbital arch`;
 
+  const imagePath = `/og/${variant}.jpg` as const;
   return {
     title,
     description,
     canonicalUrl,
-    imageUrl: buildCardImageUrl(safeOrigin, spec, parsed.address?.t, verifiedName),
+    imagePath,
+    imageUrl: `${safeOrigin}${imagePath}`,
+    imageType: 'image/jpeg',
     imageAlt,
     imageWidth: CARD_WIDTH,
     imageHeight: CARD_HEIGHT,
+    fallbackImageUrl: buildCardImageUrl(safeOrigin, spec, parsed.address?.t, verifiedName),
+    fallbackImageType: 'image/png',
     worldMode,
     verifiedName,
   };

@@ -1,7 +1,18 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomRingName } from '@arcward/address';
 import { describe, expect, it } from 'vitest';
 import { escapeHtml, injectOgMeta } from './html.ts';
-import { buildOgMeta, isVerifiedPreviewRingName, normalizePreviewRingClass } from './moderate.ts';
+import {
+  buildHomeOgMeta,
+  buildOgMeta,
+  isVerifiedPreviewRingName,
+  normalizePreviewRingClass,
+} from './moderate.ts';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const WEB_INDEX_HTML_PATH = resolve(HERE, '../../../../apps/web/index.html');
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -48,10 +59,46 @@ describe('OG ring name moderation & metadata (#175)', () => {
     expect(meta.canonicalUrl).toBe(
       'https://arcward.app/r/amber-hollow/tavu-mirel?t=0.5&class=great',
     );
-    expect(meta.imageUrl.startsWith('https://arcward.app/_/og/card.png?')).toBe(true);
+    expect(meta.imageUrl).toBe('https://arcward.app/og/world-great.jpg');
+    expect(meta.imageType).toBe('image/jpeg');
+    expect(meta.fallbackImageUrl.startsWith('https://arcward.app/_/og/card.png?')).toBe(true);
+    expect(meta.fallbackImageType).toBe('image/png');
     expect(meta.imageWidth).toBe(1200);
     expect(meta.imageHeight).toBe(630);
     expect(meta.imageAlt).toContain('Ring');
+  });
+
+  it('resolves root / home.jpg metadata and all world OG card variants cleanly (#4823)', () => {
+    const home = buildHomeOgMeta(new URL('https://preview.arcward.app/'));
+    expect(home.title).toContain('Arcward');
+    expect(home.canonicalUrl).toBe('https://preview.arcward.app/');
+    expect(home.imageUrl).toBe('https://preview.arcward.app/og/home.jpg');
+    expect(home.imageType).toBe('image/jpeg');
+    expect(home.imageWidth).toBe(1200);
+    expect(home.imageHeight).toBe(630);
+    expect(home.fallbackImageUrl).toContain('https://preview.arcward.app/_/og/card.png?');
+
+    const cases = [
+      ['https://arcward.app/r/amber-hollow?class=small&t=0.5', '/og/world-small.jpg'],
+      ['https://arcward.app/r/amber-hollow?class=tuned&t=0.5', '/og/world-tuned.jpg'],
+      ['https://arcward.app/r/amber-hollow?class=bishop&t=0.5', '/og/world-bishop.jpg'],
+      ['https://arcward.app/r/amber-hollow?class=orbital&t=0.5', '/og/world-orbital.jpg'],
+      ['https://arcward.app/r/amber-hollow?class=great&t=0.5', '/og/world-great.jpg'],
+      ['https://arcward.app/r/island-three', '/og/world-island-three.jpg'],
+      ['https://arcward.app/w/island-three-banded', '/og/world-island-three-banded.jpg'],
+      ['https://arcward.app/r/amber-hollow?ends=caps&bands=6', '/og/world-island-three-banded.jpg'],
+      ['https://arcward.app/r/tavu-mirel?gen=topopolis-v1', '/og/world-topopolis.jpg'],
+      ['https://arcward.app/w/heavens-river', '/og/world-topopolis.jpg'],
+      ['https://arcward.app/r/amber-hollow?class=great&t=0.1', '/og/world-dusk.jpg'],
+      ['https://arcward.app/r/amber-hollow?class=great&t=0.85', '/og/world-dusk.jpg'],
+    ] as const;
+
+    for (const [href, expectedPath] of cases) {
+      const m = buildOgMeta(new URL(href));
+      expect(m.imagePath, href).toBe(expectedPath);
+      expect(m.imageUrl, href).toBe(`https://arcward.app${expectedPath}`);
+      expect(m.imageType, href).toBe('image/jpeg');
+    }
   });
 
   it('never leaks unverified typed ring names or XSS payloads into public OG fields', () => {
@@ -89,11 +136,13 @@ describe('OG ring name moderation & metadata (#175)', () => {
     const bogusClass = buildOgMeta(new URL('https://arcward.app/r/amber-hollow?class=nonexistent'));
     expect(bogusClass.title).toBe('amber-hollow — Tuned Ring · Arcward');
     expect(bogusClass.description).toContain('Tuned Ring');
-    expect(bogusClass.imageUrl).toContain('c=tuned');
+    expect(bogusClass.imageUrl).toBe('https://arcward.app/og/world-tuned.jpg');
+    expect(bogusClass.fallbackImageUrl).toContain('c=tuned');
 
     for (const star of ['__proto__', 'toString', 'constructor']) {
       const protoStar = buildOgMeta(new URL(`https://arcward.app/r/amber-hollow?star=${star}`));
-      expect(protoStar.imageUrl).toMatch(/star=[0-9a-f]{6}/);
+      expect(protoStar.imageUrl).toBe('https://arcward.app/og/world-tuned.jpg');
+      expect(protoStar.fallbackImageUrl).toMatch(/star=[0-9a-f]{6}/);
     }
   });
 
@@ -147,7 +196,8 @@ describe('OG ring name moderation & metadata (#175)', () => {
 
     const opaque = buildOgMeta(new URL('data:text/plain,hello'));
     expect(opaque.canonicalUrl).toBe('https://arcward.app/');
-    expect(opaque.imageUrl.startsWith('https://arcward.app/_/og/card.png?')).toBe(true);
+    expect(opaque.imageUrl).toBe('https://arcward.app/og/world-tuned.jpg');
+    expect(opaque.fallbackImageUrl.startsWith('https://arcward.app/_/og/card.png?')).toBe(true);
 
     const nullUrlMeta = buildOgMeta(null as unknown as URL);
     expect(nullUrlMeta.canonicalUrl).toBe('https://arcward.app/');
@@ -157,5 +207,60 @@ describe('OG ring name moderation & metadata (#175)', () => {
       headers: { 'content-type': 'text/html' },
     });
     expect(await injectOgMeta(res, null as never)).toBe(res);
+  });
+
+  it('replaces static fallback social tags in apps/web/index.html cleanly without duplicates (#4823)', async () => {
+    const rawIndex = readFileSync(WEB_INDEX_HTML_PATH, 'utf8');
+    expect(rawIndex).toContain('<link rel="icon" href="/favicon-32.png"');
+    expect(rawIndex).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png"');
+    expect(rawIndex).toContain(
+      '<meta property="og:image" content="https://arcward.app/og/home.jpg"',
+    );
+    expect(rawIndex).toContain('<meta property="og:image:type" content="image/jpeg"');
+    expect(rawIndex).toContain('<meta name="twitter:image:alt"');
+
+    const previewHome = buildHomeOgMeta(new URL('https://preview.arcward.app/'));
+    const injected = await injectOgMeta(
+      new Response(rawIndex, {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      }),
+      previewHome,
+    );
+    const out = await injected.text();
+    expect(out.match(/<title>/g)).toHaveLength(1);
+    expect(out.match(/rel="canonical"/g)).toHaveLength(1);
+    expect(out.match(/name="description"/g)).toHaveLength(1);
+    expect(out.match(/property="og:image"/g)).toHaveLength(1);
+    expect(out.match(/property="og:image:type"/g)).toHaveLength(1);
+    expect(out.match(/name="twitter:image"/g)).toHaveLength(1);
+    expect(out.match(/name="twitter:image:alt"/g)).toHaveLength(1);
+    expect(out).toContain('content="https://preview.arcward.app/og/home.jpg"');
+    expect(out).not.toContain('https://arcward.app/og/home.jpg');
+
+    const publicDir = resolve(HERE, '../../../../apps/web/public');
+    const manifest = JSON.parse(
+      readFileSync(resolve(publicDir, 'manifest.webmanifest'), 'utf8'),
+    ) as {
+      icons: { src: string; sizes: string; type: string }[];
+    };
+    expect(manifest.icons.some((i) => i.src === '/icon-192.png' && i.sizes === '192x192')).toBe(
+      true,
+    );
+    expect(manifest.icons.some((i) => i.src === '/icon-512.png' && i.sizes === '512x512')).toBe(
+      true,
+    );
+    for (const [name, size] of [
+      ['favicon-32.png', 32],
+      ['apple-touch-icon.png', 180],
+      ['icon-192.png', 192],
+      ['icon-512.png', 512],
+    ] as const) {
+      const bytes = new Uint8Array(readFileSync(resolve(publicDir, name)));
+      expect([...bytes.subarray(0, 8)], name).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      expect(dv.getUint32(16, false), name).toBe(size);
+      expect(dv.getUint32(20, false), name).toBe(size);
+    }
   });
 });
