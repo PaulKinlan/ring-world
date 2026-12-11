@@ -14,9 +14,14 @@
 // `compatOnly: true` over `render.fatal` events with category `no-adapter` or
 // `device-create`. The names are outside the shared metric table on purpose
 // (`classifyMetric` gives null): recorded and sent, not drawn by the frame HUD.
-import { GPU_HELP_ID } from '../gpu-help/panel.ts';
 import { classifyRenderFatal, needsGpuHelp, type RenderFatalCategory } from '../gpu-help/text.ts';
 import { type CompatProbeResult, probeCompatibility } from './probe.ts';
+
+/**
+ * The help panel's element id (`GPU_HELP_ID` in `gpu-help/panel.ts`; a test holds the two
+ * equal). Not imported, so that this small module does not pull the panel and its styles in.
+ */
+export const COMPAT_PANEL_ID = 'aw-gpu-help';
 
 export const COMPAT_ONLY_METRIC = 'web.gpu.compat_only';
 export const COMPAT_EVENT = 'web.gpu.compat';
@@ -71,7 +76,7 @@ export function browserCompatDoc(
   if (!doc || typeof doc.getElementById !== 'function' || !doc.body) return undefined;
   return {
     panel() {
-      const root = doc.getElementById(GPU_HELP_ID);
+      const root = doc.getElementById(COMPAT_PANEL_ID);
       if (!root) return null;
       const detail = root.querySelector('.aw-gh-detail')?.textContent ?? '';
       return {
@@ -82,7 +87,7 @@ export function browserCompatDoc(
           const p = doc.createElement('p');
           p.textContent = text;
           p.setAttribute(attr, '');
-          const body = doc.getElementById(`${GPU_HELP_ID}-body`);
+          const body = doc.getElementById(`${COMPAT_PANEL_ID}-body`);
           if (body && body.parentNode === root) body.after(p);
           else root.prepend(p);
         },

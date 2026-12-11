@@ -1,7 +1,7 @@
 # 50. Reach more machines (idea W10)
 
-Status: **both tasks done, no compatibility level built.** The check is behind
-`?flags=compat-request` (#4918) and the audit report is
+Status: **both tasks done, no compatibility level built.** The check is on by default
+(flag `compat-request`, #4918, decision `2026-12-11-compat-request-on-by-default`) and the audit report is
 `docs/perf/2026-12-compat-audit.md` (#4919): 81 of 88 default-on passes fail today, for
 three reasons, and the fixes are about two small and two medium tasks. Originally a proposed design. Idea W10 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
@@ -40,7 +40,7 @@ Each has a default that stands unless Paul says otherwise.
 
 | Id | Choice | Default |
 | --- | --- | --- |
-| RM1 | Build a compatibility level | Decide after the audit and a week of data on how many visitors it would rescue |
+| RM1 | Build a compatibility level | Decide after the audit (done) and a week of data on how many visitors it would rescue (collecting since 2026-12-11; look again on or after 2026-12-18) |
 
 ## Flag and tasks
 

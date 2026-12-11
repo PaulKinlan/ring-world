@@ -20,6 +20,30 @@ export {
   type TouchOptions,
   type TouchStickState,
 } from './capture.ts';
+export {
+  applyStickOverride,
+  DEFAULT_STICK_PROFILE,
+  detectStick,
+  emptyStickActions,
+  guessStickProfile,
+  knownSticks,
+  mergeStickActions,
+  readHat,
+  type StickActions,
+  type StickAxis,
+  type StickDetection,
+  type StickKind,
+  type StickOverride,
+  type StickOverrides,
+  type StickProfile,
+  type StickSnapshot,
+  type StickThrottle,
+  sanitizeStickOverride,
+  shapeStickAxis,
+  shapeThrottle,
+  stickToActions,
+  stickVendorProduct,
+} from './flight-stick/index.ts';
 export { type GamepadOptions, PAD, padCode, shapeStick } from './gamepad.ts';
 export {
   type ConnectMidiOptions,
