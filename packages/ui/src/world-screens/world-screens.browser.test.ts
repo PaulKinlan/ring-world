@@ -111,4 +111,75 @@ describe('world-screens browser behavior (#4897)', () => {
     expect(hitInput).toBe(input);
     expect(document.activeElement).toBe(input);
   });
+
+  it('draws a live 512x384 element into a WebGPU texture on HTML-in-canvas Chromium builds', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    const device = await adapter?.requestDevice();
+    if (!adapter || !device) return;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 384;
+    const gpuCtx = canvas.getContext('webgpu');
+    gpuCtx?.configure({
+      device,
+      format: navigator.gpu.getPreferredCanvasFormat(),
+      alphaMode: 'premultiplied',
+    });
+    document.body.append(canvas);
+    disposers.push(() => canvas.remove());
+
+    const card = document.createElement('div');
+    card.style.cssText = 'width:512px;height:384px;background:#204060;color:#fff;padding:16px;';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.style.cssText = 'width:200px;height:48px;';
+    btn.textContent = 'Activate';
+    card.append(btn);
+
+    const screen = createWorldScreen({
+      element: card,
+      widthPx: 512,
+      heightPx: 384,
+      canvas,
+      title: 'GPU Texture Card',
+    });
+    disposers.push(() => screen.dispose());
+
+    if (!screen.supported || !screen.textureSource) {
+      expect(screen.route).toBe('panel-fallback');
+      return;
+    }
+
+    const tex = device.createTexture({
+      size: [512, 384, 1],
+      format: 'rgba8unorm',
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    disposers.push(() => tex.destroy());
+
+    let drewOk = false;
+    await new Promise<void>((resolve) => {
+      const stop = screen.textureSource?.onUpdate(() => {
+        drewOk = screen.textureSource?.drawToTexture(device.queue, tex) ?? false;
+        stop?.();
+        resolve();
+      });
+      screen.paintNow();
+      setTimeout(resolve, 150);
+    });
+
+    expect(drewOk).toBe(true);
+    expect(screen.panelOpen).toBe(false);
+
+    let clicks = 0;
+    btn.addEventListener('click', () => {
+      clicks++;
+    });
+    expect(screen.pointerAt(0.15, 0.08, 'click')).toBe(btn);
+    expect(clicks).toBe(1);
+  });
 });
