@@ -147,11 +147,14 @@ describe('web-ring-repairs UI & Atlas integration (#4938)', () => {
     expect(faultsPage).not.toBeNull();
     expect(faultsPage?.querySelectorAll('li').length).toBe(faults.length);
 
-    // Switching to the Faults tab shows Faults and hides Discoveries; Waypoint action sends setWaypoint.
+    // Switching to the Faults tab shows Faults and hides Discoveries; Waypoint retains focus across ticks.
     faultsTab?.click();
     expect(faultsPage?.hidden).toBe(false);
     expect(sheet.querySelector<HTMLElement>('.aw-atlas-empty')?.hidden).toBe(true);
     const wpBtn = faultsPage?.querySelector<HTMLButtonElement>('button[data-action="waypoint"]');
+    wpBtn?.focus();
+    h.emitView({ ts0: 1, s: 12, u: 0, h: 0 }, 5);
+    expect(document.activeElement).toBe(wpBtn);
     wpBtn?.click();
     expect(h.simSent.some((m) => m.type === 'setWaypoint')).toBe(true);
 

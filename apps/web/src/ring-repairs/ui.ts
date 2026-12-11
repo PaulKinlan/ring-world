@@ -75,81 +75,150 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function buildFaultListNode(
-  doc: Document,
-  rows: readonly FaultRowView[],
-  handlers: RingRepairsUiHandlers,
-): HTMLElement {
-  const ul = createEl(doc, 'ul');
-  for (const row of rows) {
+interface FaultListItemDom {
+  readonly li: HTMLElement;
+  readonly title: HTMLElement;
+  readonly badge: HTMLElement;
+  readonly meta: HTMLElement;
+  readonly access: HTMLElement;
+  readonly bar: HTMLElement;
+  readonly fill: HTMLElement;
+  readonly wpBtn: HTMLButtonElement;
+  readonly lookBtn: HTMLButtonElement;
+  readonly stepBtn: HTMLButtonElement;
+  faultId: RingFaultId;
+}
+
+class KeyedFaultList {
+  readonly #doc: Document;
+  readonly #handlers: RingRepairsUiHandlers;
+  readonly #ul: HTMLElement;
+  readonly #items = new Map<RingFaultId, FaultListItemDom>();
+  #lastOrderKey = '';
+
+  constructor(doc: Document, host: HTMLElement, handlers: RingRepairsUiHandlers) {
+    this.#doc = doc;
+    this.#handlers = handlers;
+    this.#ul = createEl(doc, 'ul');
+    host.replaceChildren(this.#ul);
+  }
+
+  sync(rows: readonly FaultRowView[]): void {
+    const orderKey = rows.map((r) => r.fault.id).join('\0');
+    if (orderKey !== this.#lastOrderKey) {
+      this.#lastOrderKey = orderKey;
+      const keep = new Set(rows.map((r) => r.fault.id));
+      for (const [id, dom] of this.#items) {
+        if (!keep.has(id)) {
+          dom.li.remove();
+          this.#items.delete(id);
+        }
+      }
+      for (const row of rows) {
+        let dom = this.#items.get(row.fault.id);
+        if (!dom) {
+          dom = this.#createItem(row.fault.id);
+          this.#items.set(row.fault.id, dom);
+        }
+        this.#ul.append(dom.li);
+      }
+    }
+
+    for (const row of rows) {
+      const dom = this.#items.get(row.fault.id);
+      if (dom) this.#updateItem(dom, row);
+    }
+  }
+
+  #createItem(faultId: RingFaultId): FaultListItemDom {
+    const doc = this.#doc;
     const li = createEl(doc, 'li');
-    li.dataset.faultId = row.fault.id;
+    li.dataset.faultId = faultId;
 
     const head = createEl(doc, 'div', 'aw-repair-row');
-    const title = createEl(doc, 'strong', undefined, row.title);
-    const badge = createEl(
-      doc,
-      'span',
-      'aw-repair-meta',
-      row.completed ? `${row.scaleLabel} · Repaired` : `${row.scaleLabel} · ${row.percent}%`,
-    );
+    const title = createEl(doc, 'strong');
+    const badge = createEl(doc, 'span', 'aw-repair-meta');
     head.append(title, badge);
 
-    const meta = createEl(
-      doc,
-      'div',
-      'aw-repair-meta',
-      `${row.kindLabel} · ${row.distanceLabel} · ${Math.round(row.workDone)}/${Math.round(row.workNeeded)} work`,
-    );
-    const access = createEl(doc, 'div', 'aw-repair-meta', row.accessNote);
+    const meta = createEl(doc, 'div', 'aw-repair-meta');
+    const access = createEl(doc, 'div', 'aw-repair-meta');
 
     const bar = createEl(doc, 'div', 'aw-repair-bar');
     bar.setAttribute('role', 'progressbar');
-    bar.setAttribute('aria-label', `${row.title} repair progress`);
     bar.setAttribute('aria-valuemin', '0');
-    bar.setAttribute('aria-valuemax', String(Math.round(row.workNeeded)));
-    bar.setAttribute('aria-valuenow', String(Math.round(row.workDone)));
     const fill = createEl(doc, 'div', 'aw-repair-bar-fill');
-    fill.style.width = `${Math.max(0, Math.min(100, row.percent))}%`;
-    fill.dataset.complete = String(row.completed);
     bar.append(fill);
 
     const actions = createEl(doc, 'div', 'aw-repair-actions');
     const wpBtn = createEl(doc, 'button', undefined, 'Waypoint');
     wpBtn.type = 'button';
     wpBtn.dataset.action = 'waypoint';
-    wpBtn.dataset.faultId = row.fault.id;
-    wpBtn.setAttribute('aria-label', `Set waypoint for ${row.title}`);
-    wpBtn.addEventListener('click', () => handlers.onWaypoint(row.fault.id));
-    actions.append(wpBtn);
+    wpBtn.dataset.faultId = faultId;
+    wpBtn.addEventListener('click', () => this.#handlers.onWaypoint(dom.faultId));
 
-    if (row.completed) {
-      const lookBtn = createEl(doc, 'button', undefined, 'Look at arch');
-      lookBtn.type = 'button';
-      lookBtn.dataset.action = 'look-arch';
-      lookBtn.dataset.faultId = row.fault.id;
-      lookBtn.addEventListener('click', () => handlers.onLookArch(row.fault.id));
-      actions.append(lookBtn);
-    } else if (row.insideSite) {
-      const stepBtn = createEl(
-        doc,
-        'button',
-        undefined,
+    const lookBtn = createEl(doc, 'button', undefined, 'Look at arch');
+    lookBtn.type = 'button';
+    lookBtn.dataset.action = 'look-arch';
+    lookBtn.dataset.faultId = faultId;
+    lookBtn.hidden = true;
+    lookBtn.addEventListener('click', () => this.#handlers.onLookArch(dom.faultId));
+
+    const stepBtn = createEl(doc, 'button');
+    stepBtn.type = 'button';
+    stepBtn.dataset.action = 'work-list';
+    stepBtn.dataset.faultId = faultId;
+    stepBtn.hidden = true;
+    stepBtn.addEventListener('click', () => this.#handlers.onWorkStep(dom.faultId));
+
+    actions.append(wpBtn, lookBtn, stepBtn);
+    li.append(head, meta, access, bar, actions);
+
+    const dom: FaultListItemDom = {
+      li,
+      title,
+      badge,
+      meta,
+      access,
+      bar,
+      fill,
+      wpBtn,
+      lookBtn,
+      stepBtn,
+      faultId,
+    };
+    return dom;
+  }
+
+  #updateItem(dom: FaultListItemDom, row: FaultRowView): void {
+    dom.faultId = row.fault.id;
+    dom.title.textContent = row.title;
+    const badgeText = row.completed
+      ? `${row.scaleLabel} · Repaired`
+      : `${row.scaleLabel} · ${row.percent}%`;
+    if (dom.badge.textContent !== badgeText) dom.badge.textContent = badgeText;
+
+    const metaText = `${row.kindLabel} · ${row.distanceLabel} · ${Math.round(row.workDone)}/${Math.round(row.workNeeded)} work`;
+    if (dom.meta.textContent !== metaText) dom.meta.textContent = metaText;
+    if (dom.access.textContent !== row.accessNote) dom.access.textContent = row.accessNote;
+
+    dom.bar.setAttribute('aria-label', `${row.title} repair progress`);
+    dom.bar.setAttribute('aria-valuemax', String(Math.round(row.workNeeded)));
+    dom.bar.setAttribute('aria-valuenow', String(Math.round(row.workDone)));
+    dom.fill.style.width = `${Math.max(0, Math.min(100, row.percent))}%`;
+    dom.fill.dataset.complete = String(row.completed);
+
+    dom.wpBtn.setAttribute('aria-label', `Set waypoint for ${row.title}`);
+    dom.lookBtn.hidden = !row.completed;
+    const showStep = !row.completed && row.insideSite;
+    dom.stepBtn.hidden = !showStep;
+    if (showStep) {
+      const label =
         row.cooldownLeftS > 0
           ? `${row.stepLabel ?? 'Work'} (${Math.max(1, Math.ceil(row.cooldownLeftS))}s)`
-          : (row.stepLabel ?? 'Do repair step'),
-      );
-      stepBtn.type = 'button';
-      stepBtn.dataset.action = 'work-list';
-      stepBtn.dataset.faultId = row.fault.id;
-      stepBtn.addEventListener('click', () => handlers.onWorkStep(row.fault.id));
-      actions.append(stepBtn);
+          : (row.stepLabel ?? 'Do repair step');
+      if (dom.stepBtn.textContent !== label) dom.stepBtn.textContent = label;
     }
-
-    li.append(head, meta, access, bar, actions);
-    ul.append(li);
   }
-  return ul;
 }
 
 function updateSitePromptNode(
@@ -237,6 +306,7 @@ export function mountRingRepairsUi(doc: Document, handlers: RingRepairsUiHandler
   const drawerSummary = createEl(doc, 'summary', undefined, 'Faults');
   const drawerSummaryText = createEl(doc, 'p', 'aw-repair-meta');
   const drawerListHost = createEl(doc, 'div');
+  const drawerList = new KeyedFaultList(doc, drawerListHost, handlers);
   drawer.append(drawerSummary, drawerSummaryText, drawerListHost);
 
   const statusLine = createEl(doc, 'p');
@@ -253,7 +323,7 @@ export function mountRingRepairsUi(doc: Document, handlers: RingRepairsUiHandler
   let atlasFaultsBtn: HTMLButtonElement | null = null;
   let atlasFaultsPage: HTMLElement | null = null;
   let atlasSummaryText: HTMLElement | null = null;
-  let atlasListHost: HTMLElement | null = null;
+  let atlasList: KeyedFaultList | null = null;
   let atlasStatus: HTMLElement | null = null;
   const hiddenByFaults = new Set<HTMLElement>();
 
@@ -302,7 +372,7 @@ export function mountRingRepairsUi(doc: Document, handlers: RingRepairsUiHandler
     atlasFaultsBtn = null;
     atlasFaultsPage = null;
     atlasSummaryText = null;
-    atlasListHost = null;
+    atlasList = null;
     atlasStatus = null;
     activeAtlasTab = 'discoveries';
   }
@@ -347,6 +417,7 @@ export function mountRingRepairsUi(doc: Document, handlers: RingRepairsUiHandler
 
     const summary = createEl(doc, 'p', 'aw-repair-meta');
     const listHost = createEl(doc, 'div');
+    const faultList = new KeyedFaultList(doc, listHost, handlers);
     const status = createEl(doc, 'p');
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
@@ -376,7 +447,7 @@ export function mountRingRepairsUi(doc: Document, handlers: RingRepairsUiHandler
     atlasFaultsBtn = faultsBtn;
     atlasFaultsPage = page;
     atlasSummaryText = summary;
-    atlasListHost = listHost;
+    atlasList = faultList;
     atlasStatus = status;
     applyAtlasTabSelection();
     return sheet;
@@ -433,14 +504,15 @@ export function mountRingRepairsUi(doc: Document, handlers: RingRepairsUiHandler
     updateSitePromptNode(promptSection, promptTitle, promptDetail, promptWorkBtn, snap.sitePrompt);
 
     const summaryStr = `${snap.repairedCount} of ${snap.totalCount} faults repaired (${Math.round(snap.totalWorkDone)}/${Math.round(snap.totalWorkNeeded)} work).`;
-    drawerSummary.textContent = `Faults (${snap.repairedCount}/${snap.totalCount})`;
-    drawerSummaryText.textContent = summaryStr;
-    drawerListHost.replaceChildren(buildFaultListNode(doc, snap.rows, handlers));
+    const summaryTitle = `Faults (${snap.repairedCount}/${snap.totalCount})`;
+    if (drawerSummary.textContent !== summaryTitle) drawerSummary.textContent = summaryTitle;
+    if (drawerSummaryText.textContent !== summaryStr) drawerSummaryText.textContent = summaryStr;
+    drawerList.sync(snap.rows);
 
-    if (atlasFaultsBtn && atlasSummaryText && atlasListHost) {
-      atlasFaultsBtn.textContent = `Faults (${snap.repairedCount}/${snap.totalCount})`;
-      atlasSummaryText.textContent = summaryStr;
-      atlasListHost.replaceChildren(buildFaultListNode(doc, snap.rows, handlers));
+    if (atlasFaultsBtn && atlasSummaryText && atlasList) {
+      if (atlasFaultsBtn.textContent !== summaryTitle) atlasFaultsBtn.textContent = summaryTitle;
+      if (atlasSummaryText.textContent !== summaryStr) atlasSummaryText.textContent = summaryStr;
+      atlasList.sync(snap.rows);
       applyAtlasTabSelection();
     }
   }
