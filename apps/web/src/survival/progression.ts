@@ -14,6 +14,7 @@ import {
   type InventoryRecipeStatus,
   removePackItem,
 } from '@arcward/sim';
+import { inheritEntry } from '@arcward/worldgen';
 
 /** CustomEvent carrying live M5 progression, biome, camp & relay status. */
 export const SURVIVAL_PROGRESSION_EVENT = 'arcward:survival-progression';
@@ -201,26 +202,23 @@ const DEFAULT_BIOME: SurvivalBiomeProfile = {
   climateHint: 'Temperate ring plains & river valleys',
 };
 
+const ONEILL_HABITAT_SURVIVAL_PROFILE: SurvivalBiomeProfile = {
+  id: 'oneill-habitat-v1',
+  label: "O'Neill Cylinder",
+  biomeHeatC: 1,
+  floraPool: ['reed-fibre', 'native-fruit', 'resin-wood'],
+  terrainPool: ['soil', 'clay', 'stone'],
+  salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+  climateHint: 'Regulated pressurized habitat valley',
+};
+
 const BIOME_PROFILES: Readonly<Record<string, SurvivalBiomeProfile>> = {
   'ring-v1': DEFAULT_BIOME,
-  'oneill-habitat-v1': {
-    id: 'oneill-habitat-v1',
-    label: "O'Neill Cylinder",
-    biomeHeatC: 1,
-    floraPool: ['reed-fibre', 'native-fruit', 'resin-wood'],
-    terrainPool: ['soil', 'clay', 'stone'],
-    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
-    climateHint: 'Regulated pressurized habitat valley',
-  },
-  'topopolis-v1': {
+  'oneill-habitat-v1': ONEILL_HABITAT_SURVIVAL_PROFILE,
+  'topopolis-v1': inheritEntry(ONEILL_HABITAT_SURVIVAL_PROFILE, {
     id: 'topopolis-v1',
     label: 'Topopolis',
-    biomeHeatC: 1,
-    floraPool: ['reed-fibre', 'native-fruit', 'resin-wood'],
-    terrainPool: ['soil', 'clay', 'stone'],
-    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
-    climateHint: 'Regulated pressurized habitat valley',
-  },
+  }),
   'oneill-banded-v1': {
     id: 'oneill-banded-v1',
     label: "O'Neill 3+3 Banded",

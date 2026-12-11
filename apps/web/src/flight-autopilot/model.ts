@@ -23,6 +23,8 @@ import {
   resetFlightAutopilotState,
   stepFlightAutopilot,
 } from '@arcward/sim';
+import { hasByLineage, lineageKeys } from '@arcward/worldgen';
+import { lineageEntry } from '../shared/generator-lineage.ts';
 
 /** Collision-free keyboard shortcut code for opening/closing the Flight Autopilot panel (`Alt+Shift+=`). */
 export const FLIGHT_AUTOPILOT_HOTKEY_CODE = 'Equal';
@@ -502,17 +504,6 @@ const CIRCUIT_GENERATOR_PROFILES: Readonly<Record<string, CircuitGeneratorProfil
     defaultAglM: 180,
     speedMps: 85,
   },
-  'topopolis-v1': {
-    title: "O'Neill Continuous Cylinder Circuit",
-    stops: [
-      'Valley Floor Glide',
-      'Mid-Cylinder Curve',
-      'End-Cap Approach',
-      'Opposite Ridge Return',
-    ],
-    defaultAglM: 180,
-    speedMps: 85,
-  },
   'oneill-banded-v1': {
     title: "O'Neill Option B Land-Strip Circuit",
     stops: ['Land Strip 1 South', 'Land Strip 1 Rim', 'Land Strip 1 North', 'Land Strip 1 Center'],
@@ -583,7 +574,7 @@ const CIRCUIT_GENERATOR_PROFILES: Readonly<Record<string, CircuitGeneratorProfil
 };
 
 export const FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS: readonly string[] = Object.freeze(
-  Object.keys(CIRCUIT_GENERATOR_PROFILES),
+  lineageKeys(CIRCUIT_GENERATOR_PROFILES),
 );
 
 /** Returns true when `generatorId` has a bespoke curated autopilot cruise & circuit profile. */
@@ -592,7 +583,7 @@ export function hasCuratedAutopilotGenerator(generatorId?: string): boolean {
     typeof generatorId === 'string' && generatorId.trim().length > 0
       ? generatorId.trim().toLowerCase()
       : DEFAULT_WORLD_GENERATOR;
-  return Object.hasOwn(CIRCUIT_GENERATOR_PROFILES, normalized);
+  return hasByLineage(CIRCUIT_GENERATOR_PROFILES, normalized);
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
@@ -646,9 +637,7 @@ export function resolveAutopilotGeneratorDefaults(
   )
     .trim()
     .toLowerCase();
-  const known = Object.hasOwn(CIRCUIT_GENERATOR_PROFILES, rawGen)
-    ? CIRCUIT_GENERATOR_PROFILES[rawGen]
-    : undefined;
+  const known = lineageEntry(CIRCUIT_GENERATOR_PROFILES, rawGen);
   if (known) {
     return {
       generatorId: rawGen,
@@ -1168,9 +1157,7 @@ export function buildAutopilotScenicCircuit(
   )
     .trim()
     .toLowerCase();
-  const profile = (Object.hasOwn(CIRCUIT_GENERATOR_PROFILES, rawGen)
-    ? CIRCUIT_GENERATOR_PROFILES[rawGen]
-    : undefined) ?? {
+  const profile = lineageEntry(CIRCUIT_GENERATOR_PROFILES, rawGen) ?? {
     title: `${rawGen.replace(/-v\d+$/i, '').replace(/[-_]+/g, ' ')} 4-Stop Circuit`,
     stops: ['Origin Leg', 'Ridge Crest', 'Valley Sweep', 'Horizon Return'] as const,
     defaultAglM: 180,
@@ -1681,9 +1668,7 @@ export function buildAutopilotTelemetry(
   const stopLabel = plan?.waypoints[stopIndex]?.label ?? 'Ready';
   const circuitTitle =
     plan?.title ??
-    (Object.hasOwn(CIRCUIT_GENERATOR_PROFILES, rawGen)
-      ? CIRCUIT_GENERATOR_PROFILES[rawGen]?.title
-      : undefined) ??
+    lineageEntry(CIRCUIT_GENERATOR_PROFILES, rawGen)?.title ??
     '4-Stop Scenic Circuit';
   const circuit: FlightAutopilotCircuitStatus = {
     active: circuitActive,

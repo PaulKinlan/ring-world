@@ -2,6 +2,8 @@
 // strip classifier for `?flags=ecology` (`apps/web/src/ecology/flavor.ts`).
 // Zero DOM dependencies; future-proof slug fallback for 27+ registered generators.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { hasByLineage, lineageKeys } from '@arcward/worldgen';
+import { lineageEntry } from '../shared/generator-lineage.ts';
 
 /** Curated seasonal migration & biome flavor metadata for a pluggable world generator. */
 export interface EcologyGeneratorFlavor {
@@ -34,11 +36,6 @@ export const ECOLOGY_GENERATOR_FLAVORS: Readonly<
     seasonalCue: 'Broadleaf valleys & coastal plains',
   },
   'oneill-habitat-v1': {
-    biomeLabel: "O'Neill Full-Hull Cylinder",
-    corridorFlavor: 'Endcap Thermal Circuit',
-    seasonalCue: 'Artificial mirror-cycle daylight',
-  },
-  'topopolis-v1': {
     biomeLabel: "O'Neill Full-Hull Cylinder",
     corridorFlavor: 'Endcap Thermal Circuit',
     seasonalCue: 'Artificial mirror-cycle daylight',
@@ -195,13 +192,13 @@ function humanizeGeneratorSlug(id: string): string {
 
 /** Lists all 26 curated generator IDs in the Ecology migration flavor table. */
 export function listEcologyFlavorGeneratorIds(): readonly string[] {
-  return Object.keys(ECOLOGY_GENERATOR_FLAVORS);
+  return lineageKeys(ECOLOGY_GENERATOR_FLAVORS);
 }
 
 /** Prototype-safe case-insensitive check for whether `raw` matches a curated Ecology generator. */
 export function hasCuratedEcologyGenerator(raw: string | undefined): boolean {
   const key = typeof raw === 'string' ? stripControlChars(raw).trim().toLowerCase() : '';
-  return key.length > 0 && Object.hasOwn(ECOLOGY_GENERATOR_FLAVORS, key);
+  return key.length > 0 && hasByLineage(ECOLOGY_GENERATOR_FLAVORS, key);
 }
 
 /** Resolves curated seasonal migration flavor for any built-in (26/26) or future (27+) generator. */
@@ -221,13 +218,8 @@ export function resolveEcologyMigrationFlavor(
         : 'oneill-habitat-v1'
       : 'ring-v1');
   const normalizedKey = fallbackId.toLowerCase();
-  if (Object.hasOwn(ECOLOGY_GENERATOR_FLAVORS, normalizedKey)) {
-    const entry = ECOLOGY_GENERATOR_FLAVORS[normalizedKey] as Omit<
-      EcologyGeneratorFlavor,
-      'generatorId'
-    >;
-    return { generatorId: normalizedKey, ...entry };
-  }
+  const entry = lineageEntry(ECOLOGY_GENERATOR_FLAVORS, normalizedKey);
+  if (entry) return { generatorId: normalizedKey, ...entry };
   const label = humanizeGeneratorSlug(fallbackId) || 'Ring Habitat';
   return {
     generatorId: fallbackId,

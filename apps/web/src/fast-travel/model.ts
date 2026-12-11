@@ -13,6 +13,7 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { clamp, dcos, dhypot, dsin } from '@arcward/detmath';
+import { lineageEntry } from '../shared/generator-lineage.ts';
 import { placeFromAddress, sectorOf } from '../world.ts';
 
 export const FAST_TRAVEL_STORAGE_KEY = 'arcward.fasttravel.v1';
@@ -1216,37 +1217,6 @@ export const GENERATOR_CURATED_SPOTS: Readonly<Record<string, readonly Generator
         preferFly: true,
       },
     ],
-    'topopolis-v1': [
-      {
-        id: 'habitat-parkland',
-        label: 'Cylindrical Valley Parkland',
-        tagline: 'Lush interior river valley curving gently overhead',
-        sFrac: 0.12,
-        uFrac: 0.08,
-        preferredAglM: WALK_EYE_CLEARANCE_M,
-        look: [Math.PI * 0.5, 0.04],
-      },
-      {
-        id: 'habitat-endcap-overlook',
-        label: 'End-Cap Horizon Ridge',
-        tagline: 'Elevated ridge looking toward the axial docking hemisphere',
-        sFrac: 0.44,
-        uFrac: 0.42,
-        preferredAglM: 220,
-        look: [Math.PI * 0.5, -0.05],
-        preferFly: true,
-      },
-      {
-        id: 'habitat-lowg-axis',
-        label: 'Low-G Axial Promenade',
-        tagline: 'High-altitude glide beneath the central spin axis',
-        sFrac: 0.76,
-        uFrac: -0.14,
-        preferredAglM: 1_200,
-        look: [0, -0.12],
-        preferFly: true,
-      },
-    ],
     'oneill-banded-v1': [
       {
         id: 'banded-strip-one',
@@ -2022,9 +1992,7 @@ function buildCuratedSpotsForGenerator(
   const normOrigin = normalisePos(origin, C);
   const normalizedGenId = genId.trim().toLowerCase();
   const spots =
-    (Object.hasOwn(GENERATOR_CURATED_SPOTS, normalizedGenId)
-      ? GENERATOR_CURATED_SPOTS[normalizedGenId]
-      : undefined) ??
+    lineageEntry(GENERATOR_CURATED_SPOTS, normalizedGenId) ??
     GENERATOR_CURATED_SPOTS['ring-v1'] ??
     [];
   const bandPairs = resolveOneillBandPairs(spec);

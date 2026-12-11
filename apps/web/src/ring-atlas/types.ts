@@ -3,6 +3,8 @@
 // 1-click pin link builder, JSON import/export validation, and collision-free `Alt+Shift+Z`
 // guards for `?flags=ring-atlas` (v3, #4173, Refs #2219).
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { hasByLineage } from '@arcward/worldgen';
+import { lineageEntry } from '../shared/generator-lineage.ts';
 
 /** Canonical query flag enabling the Arcward World Atlas & Bookmark Warp Launcher. */
 export const RING_ATLAS_FLAG = 'ring-atlas';
@@ -170,7 +172,6 @@ const ATLAS_GENERATOR_LANDMARK_TITLES: Readonly<
 > = {
   'ring-v1': { peak: 'High Arch Summit', coast: 'Spinward Coastal Bay' },
   'oneill-habitat-v1': { peak: 'Cylinder Ridge Crest', coast: 'Axial Reservoir Shore' },
-  'topopolis-v1': { peak: 'Cylinder Ridge Crest', coast: 'Axial Reservoir Shore' },
   'oneill-banded-v1': { peak: 'Land-Strip Ridge', coast: 'Mullion Cove Basin' },
   'archipelago-v1': { peak: 'Volcanic Island Peak', coast: 'Archipelago Reef Sound' },
   'canyon-rift-v1': { peak: 'Rift Rim Escarpment', coast: 'Sunken Gorge Confluence' },
@@ -202,7 +203,7 @@ export function hasCuratedAtlasGenerator(id: unknown): boolean {
   if (typeof id !== 'string') return false;
   const clean = id.trim().toLowerCase();
   if (!clean) return false;
-  return Object.hasOwn(ATLAS_GENERATOR_LANDMARK_TITLES, clean);
+  return hasByLineage(ATLAS_GENERATOR_LANDMARK_TITLES, clean);
 }
 
 /** Formats a concise habitat badge label for the Ring Atlas header. */
@@ -409,9 +410,7 @@ export function buildAtlasLandmarks(spec: RingSpec | null | undefined): AtlasLan
   const landFrac2 = isBanded ? 2.5 / stripCount : 0.42;
   const landFrac3 = isBanded ? 4.5 / stripCount : 0.76;
 
-  const curatedTitles = Object.hasOwn(ATLAS_GENERATOR_LANDMARK_TITLES, gen)
-    ? ATLAS_GENERATOR_LANDMARK_TITLES[gen]
-    : undefined;
+  const curatedTitles = lineageEntry(ATLAS_GENERATOR_LANDMARK_TITLES, gen);
   const peakTitle = curatedTitles?.peak ?? 'High Arch Summit';
   const coastTitle = curatedTitles?.coast ?? 'Spinward Coastal Bay';
 

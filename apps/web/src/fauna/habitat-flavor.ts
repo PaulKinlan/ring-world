@@ -4,6 +4,7 @@
 // - 4-selector Clean View (`html.aw-clean`, `body.aw-clean`, `.aw-clean`, `.aw-ui.aw-clean`),
 //   isolated `NO_ACTIVE_DOC` capture-phase Escape guard, and zero-`!important` forced-colors CSS.
 import type { RingPos, RingSpec } from '@arcward/core';
+import { inheritEntry } from '@arcward/worldgen';
 import { isPosOnOptionBGlass, optionBFaunaWindowPairCount } from './calls.ts';
 
 /** Sentinel document object ensuring Escape handlers never match across unrelated documents. */
@@ -42,20 +43,20 @@ const DEFAULT_FAUNA_FLAVOR: FaunaBiomeHabitatFlavor = {
   faunaNote: 'Migratory grazers and ridge gliders follow river terraces across broad ring plains',
 };
 
+const ONEILL_HABITAT_FAUNA_FLAVOR: FaunaBiomeHabitatFlavor = {
+  id: 'oneill-habitat-v1',
+  label: "O'Neill Cylinder",
+  habitatNoun: 'pressurized valley meadows',
+  faunaNote: 'Low-gravity central-axis thermals let gliders soar across the full cylinder span',
+};
+
 const FAUNA_BIOME_FLAVORS: Readonly<Record<string, FaunaBiomeHabitatFlavor>> = {
   'ring-v1': DEFAULT_FAUNA_FLAVOR,
-  'oneill-habitat-v1': {
-    id: 'oneill-habitat-v1',
-    label: "O'Neill Cylinder",
-    habitatNoun: 'pressurized valley meadows',
-    faunaNote: 'Low-gravity central-axis thermals let gliders soar across the full cylinder span',
-  },
-  'topopolis-v1': {
+  'oneill-habitat-v1': ONEILL_HABITAT_FAUNA_FLAVOR,
+  'topopolis-v1': inheritEntry(ONEILL_HABITAT_FAUNA_FLAVOR, {
     id: 'topopolis-v1',
     label: 'Topopolis',
-    habitatNoun: 'pressurized valley meadows',
-    faunaNote: 'Low-gravity central-axis thermals let gliders soar across the full cylinder span',
-  },
+  }),
   'oneill-banded-v1': {
     id: 'oneill-banded-v1',
     label: "O'Neill 3+3 Banded",

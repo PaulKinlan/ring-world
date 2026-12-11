@@ -9,7 +9,12 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
-import { listWorldGenerators } from '@arcward/worldgen';
+import {
+  hasByLineage,
+  lineageKeys,
+  listWorldGenerators,
+  resolveByLineage,
+} from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { classifyWebMcpHabitatStrip, resolveWebMcpOptionBBands } from './habitat.ts';
 import { normalizeOptionBStrips, resolveWebMcpHabitatClass } from './navigation-v4.ts';
@@ -52,13 +57,6 @@ export const CURATED_WEBMCP_GENERATOR_PROFILES: Readonly<
   },
   'oneill-habitat-v1': {
     id: 'oneill-habitat-v1',
-    archetype: 'oneill-continuous',
-    wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'oneill-cylinder', 'endcap-veil'],
-    highlight: 'Continuous 360° O’Neill cylinder interior with sunlit endcap bowls.',
-  },
-  'topopolis-v1': {
-    id: 'topopolis-v1',
     archetype: 'oneill-continuous',
     wasmAccelerated: true,
     recommendedRenderFlags: ['living-explore', 'oneill-cylinder', 'endcap-veil'],
@@ -238,7 +236,7 @@ export const CURATED_WEBMCP_GENERATOR_PROFILES: Readonly<
 export function hasCuratedWebMcpGeneratorProfile(id: string | null | undefined): boolean {
   if (typeof id !== 'string') return false;
   const key = id.trim().toLowerCase();
-  return key.length > 0 && Object.hasOwn(CURATED_WEBMCP_GENERATOR_PROFILES, key);
+  return key.length > 0 && hasByLineage(CURATED_WEBMCP_GENERATOR_PROFILES, key);
 }
 
 /**
@@ -249,11 +247,10 @@ export function resolveWebMcpGeneratorProfile(
   id: string | null | undefined,
 ): WebMcpGeneratorCapabilityProfile {
   const key = typeof id === 'string' ? id.trim().toLowerCase() : '';
-  if (key.length > 0 && Object.hasOwn(CURATED_WEBMCP_GENERATOR_PROFILES, key)) {
-    const curated = CURATED_WEBMCP_GENERATOR_PROFILES[key];
-    if (curated) {
-      return { ...curated, curated: true };
-    }
+  const curated =
+    key.length > 0 ? resolveByLineage(CURATED_WEBMCP_GENERATOR_PROFILES, key, 'id') : undefined;
+  if (curated) {
+    return { ...curated, curated: true };
   }
   const safeId = key || DEFAULT_WORLD_GENERATOR;
   return {
@@ -508,7 +505,7 @@ export async function inspectWebMcpSessionCapabilities(
   const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
 
   const registered = listWorldGenerators();
-  const curatedProfileCount = Object.keys(CURATED_WEBMCP_GENERATOR_PROFILES).length;
+  const curatedProfileCount = lineageKeys(CURATED_WEBMCP_GENERATOR_PROFILES).length;
   const allRegisteredCurated = registered.every((g) => hasCuratedWebMcpGeneratorProfile(g.id));
   const wasmAcceleratedCount = registered.filter(
     (g) => resolveWebMcpGeneratorProfile(g.id).wasmAccelerated,

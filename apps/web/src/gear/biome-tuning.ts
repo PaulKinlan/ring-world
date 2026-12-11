@@ -3,6 +3,7 @@
 // `bioluminescent-fjords-v1` & `redwood-calderas-v1` (`26` curated entries)
 // plus deterministic fallback for future `27+` slugs (#5220).
 import type { RingSpec } from '@arcward/core';
+import { inheritEntry } from '@arcward/worldgen';
 
 export type GearThermalCloakTier = 'standard-jacket' | 'insulated-cloak' | 'pressurized-shell';
 export type GearTorchOutputMode = 'low-glare' | 'warm-amber' | 'high-beam' | 'cryo-flare';
@@ -17,6 +18,15 @@ export interface GearBiomeTuning {
 }
 
 /** Curated cloak, torch & shelter-beacon tuning across 26 built-in worldgen generators. */
+const ONEILL_HABITAT_GEAR_TUNING: GearBiomeTuning = Object.freeze({
+  generator: 'oneill-habitat-v1',
+  biomeName: "O'Neill Habitat Cylinder",
+  thermalCloakTier: 'standard-jacket',
+  torchOutputMode: 'warm-amber',
+  beaconWarmthRadiusM: 28,
+  fieldNote: 'Controlled cylinder climate favors light field jacket & warm-amber night torch.',
+});
+
 export const GEAR_BIOME_TUNINGS: Readonly<Record<string, GearBiomeTuning>> = Object.freeze({
   'alpine-fjord-v1': Object.freeze({
     generator: 'alpine-fjord-v1',
@@ -170,21 +180,10 @@ export const GEAR_BIOME_TUNINGS: Readonly<Record<string, GearBiomeTuning>> = Obj
     beaconWarmthRadiusM: 30,
     fieldNote: 'Low-glare torch avoids mirror glare; anchor beacons strictly on 3L+3W Land Strips.',
   }),
-  'oneill-habitat-v1': Object.freeze({
-    generator: 'oneill-habitat-v1',
-    biomeName: "O'Neill Habitat Cylinder",
-    thermalCloakTier: 'standard-jacket',
-    torchOutputMode: 'warm-amber',
-    beaconWarmthRadiusM: 28,
-    fieldNote: 'Controlled cylinder climate favors light field jacket & warm-amber night torch.',
-  }),
-  'topopolis-v1': Object.freeze({
+  'oneill-habitat-v1': ONEILL_HABITAT_GEAR_TUNING,
+  'topopolis-v1': inheritEntry(ONEILL_HABITAT_GEAR_TUNING, {
     generator: 'topopolis-v1',
     biomeName: 'Topopolis Cylinder',
-    thermalCloakTier: 'standard-jacket',
-    torchOutputMode: 'warm-amber',
-    beaconWarmthRadiusM: 28,
-    fieldNote: 'Controlled cylinder climate favors light field jacket & warm-amber night torch.',
   }),
   'redwood-calderas-v1': Object.freeze({
     generator: 'redwood-calderas-v1',

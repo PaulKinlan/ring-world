@@ -10,7 +10,13 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { groundFor, ringContext } from '@arcward/worldgen';
+import {
+  groundFor,
+  hasByLineage,
+  lineageKeys,
+  resolveByLineage,
+  ringContext,
+} from '@arcward/worldgen';
 
 export const SCENIC_TOUR_FLAG = 'scenic-tour';
 export const SCENIC_TOUR_HOTKEY_CODE = 'KeyU';
@@ -918,37 +924,6 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
     ],
   },
-  'topopolis-v1': {
-    generatorId: 'topopolis-v1',
-    title: "O'Neill Continuous Habitat Flythrough",
-    stops: [
-      {
-        label: 'Land-Strip Valley Glide',
-        subtitle: 'Curving interior valley beneath the rotating cylinder sky',
-        aglM: 24,
-      },
-      {
-        label: 'Curved Valley Panorama',
-        subtitle: 'Continuous green cylinder bowl curving seamlessly overhead',
-        aglM: 95,
-      },
-      {
-        label: 'High Zero-G Axis Panorama',
-        subtitle: 'Weightless drift near the spin axis overlooking the inverted sky-valley',
-        aglM: 600,
-      },
-      {
-        label: 'End-Cap Basin Approach',
-        subtitle: 'Framing the terraced hemispherical end-cap wall and axial docking hub',
-        aglM: 220,
-      },
-      {
-        label: 'Opposite Cylinder Ridge',
-        subtitle: 'Full-habitat sweep across curving valleys, interior clouds, and end-caps',
-        aglM: 420,
-      },
-    ],
-  },
   'oneill-banded-v1': {
     generatorId: 'oneill-banded-v1',
     title: "O'Neill Island Three 3+3 Banded Flythrough",
@@ -1117,7 +1092,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
 
 /** Generator ids with a hand-written Scenic Tour itinerary. Any other generator gets a derived one. */
 export const SCENIC_TOUR_CURATED_GENERATORS: readonly string[] = Object.freeze(
-  Object.keys(GENERATOR_TOUR_PROFILES),
+  lineageKeys(GENERATOR_TOUR_PROFILES),
 );
 
 /** Returns true when `generatorId` has a bespoke hand-written Scenic Tour itinerary. */
@@ -1126,7 +1101,7 @@ export function hasCuratedScenicGeneratorProfile(generatorId?: string): boolean 
     typeof generatorId === 'string' && generatorId.trim().length > 0
       ? generatorId.trim().toLowerCase()
       : DEFAULT_WORLD_GENERATOR;
-  return Object.hasOwn(GENERATOR_TOUR_PROFILES, normalized);
+  return hasByLineage(GENERATOR_TOUR_PROFILES, normalized);
 }
 
 function normalizeAltitudeProfile(profile?: ScenicAltitudeProfile): ScenicAltitudeProfile {
@@ -1147,10 +1122,8 @@ export function getScenicGeneratorProfile(generatorId?: string): ScenicGenerator
     typeof generatorId === 'string' && generatorId.trim().length > 0
       ? generatorId.trim().toLowerCase()
       : DEFAULT_WORLD_GENERATOR;
-  if (Object.hasOwn(GENERATOR_TOUR_PROFILES, normalized)) {
-    const known = GENERATOR_TOUR_PROFILES[normalized];
-    if (known) return known;
-  }
+  const known = resolveByLineage(GENERATOR_TOUR_PROFILES, normalized, 'generatorId');
+  if (known) return known;
 
   const displayName = formatGeneratorDisplayName(normalized);
   const base = GENERATOR_TOUR_PROFILES['ring-v1'] as ScenicGeneratorTourProfile;

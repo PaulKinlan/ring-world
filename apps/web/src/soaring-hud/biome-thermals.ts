@@ -2,6 +2,7 @@
 // `@arcward/worldgen` generators (including `bioluminescent-fjords-v1` &
 // `redwood-calderas-v1`) plus deterministic fallback for future `27+` slugs (#5304).
 import type { RingSpec } from '@arcward/core';
+import { inheritEntry } from '@arcward/worldgen';
 
 export type SoaringThermalRegimeClass = 'strong' | 'ridge' | 'wave' | 'marine' | 'orbital';
 
@@ -14,6 +15,14 @@ export interface SoaringBiomeThermalContext {
 }
 
 /** Curated soaring & thermal lift profiles across all 26 built-in worldgen generators. */
+const ONEILL_HABITAT_THERMALS: SoaringBiomeThermalContext = Object.freeze({
+  generator: 'oneill-habitat-v1',
+  biomeName: "O'Neill Habitat Cylinder",
+  thermalClass: 'orbital',
+  liftBiasLabel: 'Full-Hull Axial Boost · 0.85 R Cap',
+  ridgeTip: 'Gentle axial updrafts carry sailplanes toward low-gravity high-L/D cruise corridors.',
+});
+
 export const SOARING_BIOME_THERMALS: Readonly<Record<string, SoaringBiomeThermalContext>> =
   Object.freeze({
     'alpine-fjord-v1': Object.freeze({
@@ -154,21 +163,10 @@ export const SOARING_BIOME_THERMALS: Readonly<Record<string, SoaringBiomeThermal
       ridgeTip:
         'Climb above Land Strips for low-g L/D boost; avoid landing over recessed glass bays.',
     }),
-    'oneill-habitat-v1': Object.freeze({
-      generator: 'oneill-habitat-v1',
-      biomeName: "O'Neill Habitat Cylinder",
-      thermalClass: 'orbital',
-      liftBiasLabel: 'Full-Hull Axial Boost · 0.85 R Cap',
-      ridgeTip:
-        'Gentle axial updrafts carry sailplanes toward low-gravity high-L/D cruise corridors.',
-    }),
-    'topopolis-v1': Object.freeze({
+    'oneill-habitat-v1': ONEILL_HABITAT_THERMALS,
+    'topopolis-v1': inheritEntry(ONEILL_HABITAT_THERMALS, {
       generator: 'topopolis-v1',
       biomeName: 'Topopolis Cylinder',
-      thermalClass: 'orbital',
-      liftBiasLabel: 'Full-Hull Axial Boost · 0.85 R Cap',
-      ridgeTip:
-        'Gentle axial updrafts carry sailplanes toward low-gravity high-L/D cruise corridors.',
     }),
     'redwood-calderas-v1': Object.freeze({
       generator: 'redwood-calderas-v1',

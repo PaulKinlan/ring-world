@@ -46,13 +46,6 @@ const GENERATOR_ECOLOGY_PROFILES: Readonly<Record<string, GeneratorEcologyProfil
       seasonalityScale: 0.78,
       preferredHabitat: 'land',
     }),
-    'topopolis-v1': Object.freeze({
-      generatorId: 'topopolis-v1',
-      productivityScale: 1.08,
-      migrationScale: 0.92,
-      seasonalityScale: 0.78,
-      preferredHabitat: 'land',
-    }),
     'oneill-banded-v1': Object.freeze({
       generatorId: 'oneill-banded-v1',
       productivityScale: 1.06,

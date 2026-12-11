@@ -4,6 +4,7 @@ import {
   generatorLineage,
   generatorParent,
   hasByLineage,
+  inheritEntry,
   lineageKeys,
   lineageValues,
   resolveByLineage,
@@ -56,5 +57,14 @@ describe('generator lineage', () => {
         .sort(),
     ).toEqual(['child-v1', 'grandchild-v1', 'root-v1']);
     expect(lineageKeys(rootOnly)).toEqual(['root-v1']);
+  });
+
+  it('writes a derived entry as a frozen delta over its parent, tracking later parent changes', () => {
+    const parent = { id: 'root-v1', name: 'Root', tags: ['a'] };
+    const child = inheritEntry(parent, { id: 'child-v1', name: 'Child' });
+    expect(child).toEqual({ id: 'child-v1', name: 'Child', tags: ['a'] });
+    expect(child.tags).toBe(parent.tags);
+    expect(Object.isFrozen(child)).toBe(true);
+    expect(parent.id).toBe('root-v1');
   });
 });

@@ -7,7 +7,7 @@
 //                    `prompts/list`, `prompts/get`
 // Enforces scoped `agent:<provider>:<slug>` identity, optional Bearer API token allowlist
 // (`env.MCP_API_TOKENS`), per-agent read/write rate limits, and 100% MP2 closed vocabularies.
-import { listWorldGenerators } from '@arcward/worldgen';
+import { lineageKeys, listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
 import { PUBLIC_HEALTH_ENDPOINT, resolveBuildMetadata } from '../routes/health.ts';
@@ -169,7 +169,7 @@ export async function handleMcp(
       build,
       worldgen: {
         registeredGeneratorsCount: registered.length,
-        curatedProfileCount: Object.keys(CURATED_MCP_GENERATOR_PROFILES).length,
+        curatedProfileCount: lineageKeys(CURATED_MCP_GENERATOR_PROFILES).length,
         allRegisteredCurated: registered.every((g) => hasCuratedMcpGeneratorProfile(g.id)),
         wasmAcceleratedCount: registered.filter(
           (g) => resolveMcpGeneratorProfile(g.id).wasmAccelerated,

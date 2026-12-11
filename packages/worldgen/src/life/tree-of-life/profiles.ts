@@ -86,16 +86,6 @@ export const GENERATOR_BIOSPHERE_PROFILES: Readonly<
     0.55,
     false,
   ),
-  'topopolis-v1': profile(
-    'topopolis-v1',
-    'Curated Cylindrical Pastoral Biosphere',
-    'Orchard Groves & Axial River Willows',
-    'Low-Spin Pollinators & Meadow Grazers',
-    1.1,
-    0.85,
-    0.55,
-    false,
-  ),
   'oneill-banded-v1': profile(
     'oneill-banded-v1',
     'Tri-Strip Speciation Archipelago (3L+3W)',

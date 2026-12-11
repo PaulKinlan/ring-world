@@ -10,7 +10,9 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
+import { hasByLineage, lineageKeys } from '@arcward/worldgen';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { lineageEntry } from '../shared/generator-lineage.ts';
 
 /** DOM event dispatched on `doc` whenever a player dig op yields salvageable materials. */
 export const DIG_SALVAGE_YIELD_EVENT = 'arcward:dig-salvage-yield';
@@ -254,14 +256,6 @@ const GENERATOR_STRATA_PROFILES: Readonly<
     alloyDepthM: 18.0,
     yieldScale: { soil: 1.25, basalt: 1.0, calcite: 1.0, builderAlloy: 1.1 },
   },
-  'topopolis-v1': {
-    flavorLabel: 'Engineered Cylinder Soil',
-    soilDepthM: 3.5,
-    midStratum: 'soil',
-    deepBasaltDepthM: 7.0,
-    alloyDepthM: 18.0,
-    yieldScale: { soil: 1.25, basalt: 1.0, calcite: 1.0, builderAlloy: 1.1 },
-  },
   'oneill-banded-v1': {
     flavorLabel: 'Land-Strip Soil (Glass Hull Guarded)',
     soilDepthM: 3.5,
@@ -274,7 +268,7 @@ const GENERATOR_STRATA_PROFILES: Readonly<
 
 /** All 26 curated built-in generator strata profile IDs (future 27+ slugs fall back cleanly). */
 export const DIG_STRATA_GENERATORS: readonly string[] = Object.freeze(
-  Object.keys(GENERATOR_STRATA_PROFILES),
+  lineageKeys(GENERATOR_STRATA_PROFILES),
 );
 
 const MAX_GENERATOR_ID_LEN = 128;
@@ -295,7 +289,7 @@ export function hasCuratedWebDigStrataProfile(generatorId?: string): boolean {
   const rawGen = stripControlChars(generatorId ?? DEFAULT_WORLD_GENERATOR)
     .trim()
     .toLowerCase();
-  return rawGen.length > 0 && Object.hasOwn(GENERATOR_STRATA_PROFILES, rawGen);
+  return rawGen.length > 0 && hasByLineage(GENERATOR_STRATA_PROFILES, rawGen);
 }
 
 /** Resolves generator-honest excavation strata profile for all 26 built-in & future 27+ slugs. */
@@ -309,10 +303,8 @@ export function resolveWebDigStrataProfile(
     .trim()
     .slice(0, MAX_GENERATOR_ID_LEN)
     .toLowerCase();
-  if (Object.hasOwn(GENERATOR_STRATA_PROFILES, rawGen)) {
-    const found = GENERATOR_STRATA_PROFILES[rawGen];
-    if (found) return { generatorId: rawGen, ...found };
-  }
+  const found = lineageEntry(GENERATOR_STRATA_PROFILES, rawGen);
+  if (found) return { generatorId: rawGen, ...found };
   return {
     generatorId: rawGen || DEFAULT_WORLD_GENERATOR,
     flavorLabel: 'Loam & Ring Basalt',

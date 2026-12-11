@@ -1,7 +1,7 @@
 import { type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
-import { listWorldGenerators } from '@arcward/worldgen';
+import { lineageKeys, listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
@@ -302,7 +302,7 @@ describe('M3 Live Seasonal Migration Corridors & Option B Ecology Bridge (apps/w
 
     // All 26 curated generators + every live registered generator + synthetic future 27+ slug fallback.
     expect(listEcologyFlavorGeneratorIds().length).toBe(27);
-    expect(Object.keys(ECOLOGY_GENERATOR_FLAVORS).length).toBe(27);
+    expect(lineageKeys(ECOLOGY_GENERATOR_FLAVORS).length).toBe(27);
     for (const g of listWorldGenerators()) {
       const fl = resolveEcologyMigrationFlavor({ ends: 'rim', bands: 0, generator: g.id });
       expect(fl.generatorId).toBe(g.id);

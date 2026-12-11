@@ -1,6 +1,7 @@
 // Pure state, persistence, acoustic environment classification, AudioDirector bridge syncing,
 // and hotkey guards for `?flags=sound-mixer`. Zero eager heavy-package runtime imports.
 import type { RingSpec } from '@arcward/core';
+import { inheritEntry } from '@arcward/worldgen';
 
 /** LocalStorage key persisting user sound mixer settings. */
 export const SOUND_MIXER_STORAGE_KEY = 'arcward.soundmixer.v1';
@@ -922,6 +923,11 @@ export function classifySoundMixerHabitatStatus(
 }
 
 /** Procedural soundscape layer inventory across all 20 live built-in world generators. */
+const ONEILL_HABITAT_SOUNDSCAPE: { readonly label: string; readonly layers: readonly string[] } = {
+  label: "O'Neill Interior FDN",
+  layers: ['cylinder-resonance', 'biome-bed', 'water-acoustics', 'fauna', 'beacons'],
+};
+
 const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   Record<string, { readonly label: string; readonly layers: readonly string[] }>
 > = {
@@ -929,14 +935,10 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
     label: 'Open Ring Temperate',
     layers: ['biome-bed', 'water-acoustics', 'weather', 'fauna', 'beacons'],
   },
-  'oneill-habitat-v1': {
-    label: "O'Neill Interior FDN",
-    layers: ['cylinder-resonance', 'biome-bed', 'water-acoustics', 'fauna', 'beacons'],
-  },
-  'topopolis-v1': {
+  'oneill-habitat-v1': ONEILL_HABITAT_SOUNDSCAPE,
+  'topopolis-v1': inheritEntry(ONEILL_HABITAT_SOUNDSCAPE, {
     label: 'Topopolis',
-    layers: ['cylinder-resonance', 'biome-bed', 'water-acoustics', 'fauna', 'beacons'],
-  },
+  }),
   'oneill-banded-v1': {
     label: "O'Neill Banded Interior",
     layers: [
