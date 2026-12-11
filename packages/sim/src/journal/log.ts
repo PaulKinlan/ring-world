@@ -2,6 +2,8 @@
 // province odometer, builder-script decoding progression, and atomic snapshot validation
 // (docs/tasks/field-journal.md, #1109). Zero `Date.now()` calls.
 import { deltaPosS, type RingKey, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { computeSimTimestampShiftS, shiftSimTimestamp } from '../clock/timestamp-bridge.ts';
+import type { Clock } from '../core/types.ts';
 import {
   isValidJournalBuilderGlyph,
   isValidJournalEntryKind,
@@ -566,6 +568,26 @@ export class FieldJournalLog {
     this.#nextSeq = Math.max(snap.nextSeq, maxSeenSeq + 1);
     this.#distanceTraveledM = snap.distanceTraveledM;
     return true;
+  }
+
+  /** Re-anchors saved timestamps on cross-epoch (`free` <-> `real`) load; no-op within same epoch. */
+  reanchorTimestamps(clock: Clock): number {
+    if (this.#entries.length === 0) return 0;
+    const shiftS = computeSimTimestampShiftS(
+      this.#entries.map((e) => e.simTimeS),
+      clock,
+    );
+    if (shiftS === 0) return 0;
+    for (let i = 0; i < this.#entries.length; i++) {
+      const prev = this.#entries[i] as FieldJournalEntry;
+      const next: FieldJournalEntry = {
+        ...prev,
+        simTimeS: shiftSimTimestamp(prev.simTimeS, shiftS),
+      };
+      this.#entries[i] = next;
+      this.#byId.set(next.id, next);
+    }
+    return shiftS;
   }
 }
 

@@ -2,6 +2,7 @@ import { obs } from '@arcward/obs';
 import { type App, defaultWorkers } from '../app.ts';
 import type { PhysicalArtifactsRenderController } from '../artifacts/render-sync.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Query flag activating river bottles and procedural wind chimes (`?flags=physical-artifacts`, #194). */
 export const PHYSICAL_ARTIFACTS_FLAG = 'physical-artifacts';
@@ -88,7 +89,8 @@ const flag: FeatureFlag = {
     let controller: PhysicalArtifactsController | undefined;
     let renderController: PhysicalArtifactsRenderController | undefined;
 
-    void import('../artifacts/boot.ts').then(
+    mountLazyFlag(
+      () => import('../artifacts/boot.ts'),
       ({ attachPhysicalArtifacts }) => {
         if (stopped) return;
         controller = attachPhysicalArtifacts(
@@ -96,13 +98,12 @@ const flag: FeatureFlag = {
           capturedSearch !== undefined ? { search: capturedSearch } : undefined,
         );
       },
-      () => {
-        // Optional feature flag: dynamic load failure never blocks the game.
-      },
+      { isStopped: () => stopped },
     );
 
-    void import('../artifacts/render-sync.ts')
-      .then(({ attachPhysicalArtifactsRenderSync }) => {
+    mountLazyFlag(
+      () => import('../artifacts/render-sync.ts'),
+      ({ attachPhysicalArtifactsRenderSync }) => {
         if (stopped) {
           closePortQuietly(renderPort);
           return;
@@ -111,11 +112,15 @@ const flag: FeatureFlag = {
           app,
           ...(renderPort ? [{ renderPort }] : []),
         );
-      })
-      .catch((err) => {
-        obs.error(err, { kind: 'flags.physical-artifacts.render-sync' });
-        closePortQuietly(renderPort);
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          obs.error(err, { kind: 'flags.physical-artifacts.render-sync' });
+          closePortQuietly(renderPort);
+        },
+      },
+    );
 
     return () => {
       stopped = true;

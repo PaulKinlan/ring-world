@@ -2,6 +2,7 @@
 // Enables GPU screen-anchored precipitation sheets, wet-surface sheen, and WCAG-safe lightning
 // flashes in `@arcward/render`, and lazily mounts the synoptic Barometer & Forecast HUD bridge.
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import type { SynopticWeatherHudController } from '../weather/hud.ts';
 
 export const WEATHER_PRECIP_FLAG = 'weather-precip';
@@ -16,14 +17,13 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: SynopticWeatherHudController | undefined;
 
-    void import('../weather/hud.ts').then(
+    mountLazyFlag(
+      () => import('../weather/hud.ts'),
       ({ attachSynopticWeatherHud }) => {
         if (stopped) return;
         controller = attachSynopticWeatherHud(app);
       },
-      () => {
-        // Optional UI telemetry bridge: dynamic load failure never blocks the page.
-      },
+      { isStopped: () => stopped },
     );
 
     return () => {
