@@ -7,9 +7,11 @@ import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { packShelterHearthsInto } from './model.ts';
 import * as localPassModule from './pass.ts';
 import {
+  buildShelterHearthFirelightShaderWgsl,
   buildShelterHearthShaderWgsl,
   createShelterHearthPass,
   flag,
+  SHELTER_HEARTH_FIRELIGHT_SHADER_WGSL,
   SHELTER_HEARTH_HDR_CAP,
   SHELTER_HEARTH_PASS_ORDER,
   SHELTER_HEARTH_SHADER_F16_WGSL,
@@ -21,11 +23,15 @@ import {
   isShelterHearthInOneillWindow,
   isShelterHearthPosInOneillWindow,
   isShelterHearthVacuum,
+  SHELTER_HEARTH_FIRELIGHT_HDR_CAP,
+  SHELTER_HEARTH_FIRELIGHT_MAX_RADIUS_M,
+  SHELTER_HEARTH_FIRELIGHT_MIN_RADIUS_M,
   SHELTER_HEARTH_INSTANCE_FLOATS,
   SHELTER_HEARTH_MAX_AGL_M,
   SHELTER_HEARTH_MAX_INSTANCES,
   SHELTER_HEARTH_VERTS_PER_INSTANCE,
   type ShelterHearthSource,
+  shelterHearthFirelightRadiusM,
   shelterHearthOneillBandPairCount,
 } from './types.ts';
 
@@ -86,14 +92,24 @@ describe('ShelterHearthPass (?flags=shelter-hearth, order 311)', () => {
   it('keeps WGSL power-free, derivative-free, strictly ordered smoothstep(lo < hi), and dual f16/f32 clean', () => {
     const f32Code = buildShelterHearthShaderWgsl(false);
     const f16Code = buildShelterHearthShaderWgsl(true);
+    const flCode = buildShelterHearthFirelightShaderWgsl();
     expect(f32Code).toBe(SHELTER_HEARTH_SHADER_WGSL);
     expect(f16Code).toBe(SHELTER_HEARTH_SHADER_F16_WGSL);
+    expect(flCode).toBe(SHELTER_HEARTH_FIRELIGHT_SHADER_WGSL);
     expect(f32Code).not.toContain('enable f16;');
     expect(f16Code).toContain('enable f16;');
     expect(f16Code).toContain('alias shf16 = f16;');
     expect(f32Code).toContain('alias shf16 = f32;');
+    expect(f32Code).toContain('fn shFlameFbm(');
+    expect(f32Code).toContain('fn shFlameTongue(');
+    expect(f32Code).toContain('fn shFlameBlackbody(');
+    expect(flCode).toContain('fn vsFirelight(');
+    expect(flCode).toContain('fn fsFirelight(');
+    expect(flCode).toContain('fn reconstructFirelightNormal(');
+    expect(flCode).toContain('fn clampFirelightHdr(');
+    expect(flCode).toContain('var depthTex: texture_depth_2d;');
 
-    for (const src of [f32Code, f16Code]) {
+    for (const src of [f32Code, f16Code, flCode]) {
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       expect(src).not.toMatch(/\bmeta\s*:/);
@@ -106,8 +122,13 @@ describe('ShelterHearthPass (?flags=shelter-hearth, order 311)', () => {
         expect(lo).toBeLessThan(hi);
         checked++;
       }
-      expect(checked).toBeGreaterThanOrEqual(12);
+      expect(checked).toBeGreaterThanOrEqual(src === flCode ? 3 : 12);
     }
+
+    expect(SHELTER_HEARTH_FIRELIGHT_HDR_CAP).toBeLessThanOrEqual(0.85);
+    expect(shelterHearthFirelightRadiusM(0.5)).toBe(SHELTER_HEARTH_FIRELIGHT_MIN_RADIUS_M);
+    expect(shelterHearthFirelightRadiusM(1.6)).toBeCloseTo(13.6, 4);
+    expect(shelterHearthFirelightRadiusM(5.5)).toBe(SHELTER_HEARTH_FIRELIGHT_MAX_RADIUS_M);
   });
 
   it('enforces O’Neill Option B even 6 & odd 3 glass-strip exclusion with radius margin', () => {
@@ -375,8 +396,24 @@ describe('ShelterHearthPass (?flags=shelter-hearth, order 311)', () => {
       pass.encode(baseCtx);
       expect(sharedSetViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
       expect(sharedDraw).toHaveBeenCalledWith(SHELTER_HEARTH_VERTS_PER_INSTANCE, 1, 0, 0);
+      expect(sharedDraw).toHaveBeenCalledTimes(2); // deferred firelight + flame billboard in same pass
       expect(pass.getStats().lastCoalesced).toBe(true);
+      expect(pass.getStats().firelightDrawCalls).toBe(1);
+      expect(pass.getStats().drawCalls).toBe(2);
       expect(pass.getLastUniforms()[0]).toBeCloseTo(42.5, 4);
+      expect(pass.getLastUniforms()[20]).toBe(1); // Hero quality tier
+      expect(pass.getLastUniforms()[21]).toBe(1); // firelight enabled
+
+      // Laptop quality tier + firelight toggle drops to 1 draw call cleanly.
+      pass.setFirelightEnabled(false);
+      sharedDraw.mockClear();
+      pass.encode({ ...baseCtx, quality: 'low' });
+      expect(sharedDraw).toHaveBeenCalledTimes(1);
+      expect(pass.getStats().firelightDrawCalls).toBe(0);
+      expect(pass.getStats().drawCalls).toBe(1);
+      expect(pass.getLastUniforms()[20]).toBe(0); // Laptop quality tier
+      expect(pass.getLastUniforms()[21]).toBe(0);
+      pass.setFirelightEnabled(true);
 
       // Standalone path + reducedMotion freeze.
       pass.setReducedMotion(true);

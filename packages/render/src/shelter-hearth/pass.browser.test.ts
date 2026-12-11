@@ -10,6 +10,7 @@ import * as localPassModule from './pass.ts';
 import {
   createShelterHearthPass,
   flag,
+  SHELTER_HEARTH_FIRELIGHT_SHADER_WGSL,
   SHELTER_HEARTH_PASS_ORDER,
   SHELTER_HEARTH_SHADER_F16_WGSL,
   SHELTER_HEARTH_SHADER_WGSL,
@@ -167,11 +168,12 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
     expect(device).not.toBeNull();
     device?.pushErrorScope('validation');
 
-    // 1. Night atmospheric shelter hearth renders warm amber-orange embers, dome, beacon & smoke plume.
+    // 1. Night atmospheric shelter hearth renders warm amber-orange flames, embers, beacon & smoke plume.
     const t0Frame = await captureFrame(r);
     const t0Stats = pass.getStats();
     const t0Rgb = rgbTotals(t0Frame.rgba, 256);
-    expect(t0Stats.drawCalls).toBe(1);
+    expect(t0Stats.drawCalls).toBe(2);
+    expect(t0Stats.firelightDrawCalls).toBe(1);
     expect(t0Stats.visibleCount).toBe(1);
     expect(t0Stats.vacuumMode).toBe(false);
     expect(t0Rgb.lit).toBeGreaterThan(250);
@@ -196,11 +198,11 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
     pass.setReducedMotion(false);
 
-    // 3. Strict vacuum honesty: combustion smoke & upper sparks drop to 0 while electric induction beacon glows.
+    // 3. Strict vacuum honesty: combustion flames, smoke & upper sparks drop to 0 while electric induction beacon glows.
     r.setRing(vacuumRing);
     view.set({ timeS: 10.0 }, true);
     const vacFrame = await captureFrame(r);
-    expect(pass.getStats().drawCalls).toBe(1);
+    expect(pass.getStats().drawCalls).toBe(2);
     expect(pass.getStats().vacuumMode).toBe(true);
     const vacUpper = rgbTotals(vacFrame.rgba, 256, 0, 48);
     const vacTotal = rgbTotals(vacFrame.rgba, 256);
@@ -224,7 +226,7 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
       view.set({ s: landS - 34, u: 0, h: 18, timeS: 10.0 }, true);
       pass.setHearths([{ s: landS, u: 0, h: 10, warmth: 0.9, beaconLit: true }]);
       const landFrame = await captureFrame(r);
-      expect(pass.getStats().drawCalls).toBe(1);
+      expect(pass.getStats().drawCalls).toBe(2);
       expect(rgbTotals(landFrame.rgba, 256).lit).toBeGreaterThan(200);
     }
 
@@ -247,14 +249,16 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
     const validationErr = await device?.popErrorScope();
     expect(validationErr).toBeNull();
 
-    // Verify both pure-f32 and conditional shader-f16 WGSL compile cleanly with 0 errors.
+    // Verify pure-f32, conditional shader-f16, and deferred firelight WGSL compile cleanly with 0 errors.
     const ad32 = await navigator.gpu.requestAdapter();
     expect(ad32).not.toBeNull();
     if (ad32) {
       const dev32 = await ad32.requestDevice();
-      const mod32 = dev32.createShaderModule({ code: SHELTER_HEARTH_SHADER_WGSL });
-      const info32 = await mod32.getCompilationInfo();
-      expect(info32.messages.filter((m) => m.type === 'error')).toEqual([]);
+      for (const code of [SHELTER_HEARTH_SHADER_WGSL, SHELTER_HEARTH_FIRELIGHT_SHADER_WGSL]) {
+        const mod32 = dev32.createShaderModule({ code });
+        const info32 = await mod32.getCompilationInfo();
+        expect(info32.messages.filter((m) => m.type === 'error')).toEqual([]);
+      }
       dev32.destroy();
     }
     if (ad32?.features.has('shader-f16')) {
@@ -289,7 +293,7 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
     rOcc.setRing(ring);
     await rOcc.start();
     const occFrame = await captureFrame(rOcc);
-    expect(occPass.getStats().drawCalls).toBe(1);
+    expect(occPass.getStats().drawCalls).toBe(2);
     expect(rgbTotals(occFrame.rgba, 128).total).toBe(0);
   });
 
@@ -370,7 +374,8 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     const stats = benchPass.getStats();
-    expect(stats.drawCalls).toBe(1);
+    expect(stats.drawCalls).toBe(2);
+    expect(stats.firelightDrawCalls).toBe(1);
     expect(stats.visibleCount).toBe(12);
     if (timestampsSupported && hist.count > 0) {
       const p50 = hist.percentile(0.5);
