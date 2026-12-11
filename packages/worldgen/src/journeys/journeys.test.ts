@@ -1,0 +1,297 @@
+// Tests first for `worldgen-migration-journeys` (#4946, design 58, idea G8): stages lie on the
+// route in time order, `herdAt` agrees with the ecology functions, and every stage is on
+// standable ground.
+import { absS, deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { type RingContext, ringContext } from '../context/ring-context.ts';
+import {
+  classifySeasonQuarter,
+  createEcologyMigrationFlow,
+  sampleMigrationFlowInto,
+} from '../ecology/migration.ts';
+import { createSeasonForcing, deriveSeasonCycle, evalSeasonForcing } from '../ecology/season.ts';
+import { probeStandableAbs } from '../features/probe.ts';
+import {
+  herdAt,
+  JOURNEY_START_SEARCH_M,
+  JOURNEY_WITH_HERD_M,
+  type Journey,
+  journeyEcologyGrid,
+  journeyStageAt,
+  journeyYearAt,
+  journeyYearStartS,
+  migrationJourneys,
+} from './index.ts';
+
+const ALL_PRESETS = { ...presets, ...cylinderPresets } as Record<string, object>;
+const RING_NAMES = ['amber-hollow', 'tavu-mirel', 'saffron-deep'];
+
+const ctxCache = new Map<string, RingContext>();
+function ctxFor(preset: string, name: string): RingContext {
+  const key = `${preset}/${name}`;
+  let ctx = ctxCache.get(key);
+  if (!ctx) {
+    const { spec } = ringSpecFromName(name, ALL_PRESETS[preset] as never) as { spec: RingSpec };
+    ctx = ringContext(spec);
+    ctxCache.set(key, ctx);
+  }
+  return ctx;
+}
+
+function distanceM(spec: RingSpec, a: RingPos, b: RingPos): number {
+  const ds = deltaPosS(a, b, spec.circumferenceM);
+  const du = b.u - a.u;
+  return Math.sqrt(ds * ds + du * du);
+}
+
+const cases: { preset: string; name: string }[] = [];
+for (const preset of Object.keys(ALL_PRESETS)) {
+  for (const name of RING_NAMES) cases.push({ preset, name });
+}
+
+// Year 3 of every ring, generated once for the whole file.
+const yearThree = new Map<string, Journey[]>();
+function journeysFor(preset: string, name: string): Journey[] {
+  let journeys = yearThree.get(`${preset}/${name}`);
+  if (!journeys) {
+    journeys = migrationJourneys(ctxFor(preset, name), 3);
+    yearThree.set(`${preset}/${name}`, journeys);
+  }
+  return journeys;
+}
+
+function everyJourney(fn: (j: Journey, ctx: RingContext, label: string) => void): number {
+  let n = 0;
+  for (const { preset, name } of cases) {
+    const ctx = ctxFor(preset, name);
+    for (const j of journeysFor(preset, name)) {
+      fn(j, ctx, `${preset}/${name}/${j.id}`);
+      n++;
+    }
+  }
+  return n;
+}
+
+describe('migrationJourneys', () => {
+  it('gives a ring one or two journeys a year, each of another lineage', () => {
+    let withJourneys = 0;
+    for (const { preset, name } of cases) {
+      const journeys = journeysFor(preset, name);
+      // Rings whose landing ground is far out at sea have none in reach; cylinders always do.
+      if (preset in cylinderPresets) {
+        expect(journeys.length, `${preset}/${name}`).toBeGreaterThanOrEqual(1);
+      }
+      expect(journeys.length).toBeLessThanOrEqual(2);
+      expect(new Set(journeys.map((j) => j.speciesId)).size).toBe(journeys.length);
+      expect(new Set(journeys.map((j) => j.id)).size).toBe(journeys.length);
+      if (journeys.length > 0) withJourneys++;
+    }
+    const one = migrationJourneys(ctxFor('rama', 'tavu-mirel'), 3, { maxJourneys: 1 });
+    expect(one).toEqual(journeysFor('rama', 'tavu-mirel').slice(0, 1));
+    // Measured: 22 of 27 (five landing grounds are more than 40 km out at sea).
+    expect(withJourneys).toBeGreaterThanOrEqual(20);
+  });
+
+  it('goes again next year: the same places, one year later', () => {
+    const ctx = ctxFor('heavensRiver', 'amber-hollow');
+    const a = migrationJourneys(ctx, 4);
+    const b = migrationJourneys(ctx, 5);
+    expect(a.length).toBeGreaterThan(0);
+    expect(b.length).toBe(a.length);
+    a.forEach((j, k) => {
+      const next = b[k] as Journey;
+      expect(next.speciesId).toBe(j.speciesId);
+      expect(next.id).not.toBe(j.id);
+      expect(next.startS).toBeCloseTo(j.endS, 6);
+      j.stages.forEach((stage, i) => {
+        expect(next.stages[i]?.pos).toEqual(stage.pos);
+        expect(next.stages[i]?.kind).toBe(stage.kind);
+        expect(next.stages[i]?.startS).toBeCloseTo(stage.startS + j.periodS, 6);
+      });
+    });
+  });
+
+  it('is pure and deterministic: the same ring and year give the same journeys', () => {
+    const { spec } = ringSpecFromName('saffron-deep', presets.bishop as never) as {
+      spec: RingSpec;
+    };
+    const a = migrationJourneys(ringContext(spec), 7);
+    const b = migrationJourneys(ringContext(spec), 7);
+    expect(a.length).toBeGreaterThan(0);
+    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+    // Plain data: survives a structured clone (it crosses threads and is stored).
+    expect(structuredClone(a)).toEqual(a);
+  });
+
+  it('spans exactly its year, which starts when spring starts', () => {
+    const n = everyJourney((j, ctx) => {
+      const cycle = deriveSeasonCycle(ctx.spec);
+      expect(j.periodS).toBe(cycle.periodGameS);
+      expect(j.startS).toBeCloseTo(journeyYearStartS(ctx.spec, j.year), 6);
+      expect(j.endS - j.startS).toBeCloseTo(j.periodS, 6);
+      expect(journeyYearAt(ctx.spec, j.startS + 1)).toBe(j.year);
+      expect(journeyYearAt(ctx.spec, j.endS - 1)).toBe(j.year);
+      expect(journeyYearAt(ctx.spec, j.endS + 1)).toBe(j.year + 1);
+      const f = evalSeasonForcing(cycle, j.startS + 1, 1, createSeasonForcing());
+      expect(classifySeasonQuarter(f.phaseQ16)).toBe('spring-bloom');
+    });
+    expect(n).toBeGreaterThan(0);
+  });
+
+  it('puts the stages in time order, with gaps to travel in, first to last across the year', () => {
+    everyJourney((j, _ctx, label) => {
+      expect(j.stages.length, label).toBeGreaterThanOrEqual(4);
+      expect(j.stages.length).toBeLessThanOrEqual(6);
+      expect(j.stages[0]?.kind).toBe('wintering');
+      expect(j.stages[0]?.startS).toBeCloseTo(j.startS, 6);
+      expect(j.stages.at(-1)?.kind).toBe('winter-refuge');
+      expect(j.stages.at(-1)?.endS).toBeCloseTo(j.endS, 6);
+      expect(j.stages.filter((s) => s.kind === 'summer-grounds').length).toBe(1);
+      let prevEnd = Number.NEGATIVE_INFINITY;
+      j.stages.forEach((stage, i) => {
+        expect(stage.index).toBe(i);
+        expect(stage.endS).toBeGreaterThan(stage.startS);
+        expect(stage.startS).toBeGreaterThan(prevEnd);
+        expect(stage.province.length).toBeGreaterThan(0);
+        prevEnd = stage.endS;
+      });
+    });
+  });
+
+  it('puts every stage on standable ground', () => {
+    everyJourney((j, ctx, label) => {
+      for (const stage of j.stages) {
+        const probe = probeStandableAbs(ctx, absS(stage.pos), stage.pos.u);
+        expect(probe, `${label} stage ${stage.index}`).not.toBeNull();
+        expect(stage.pos.h).toBeCloseTo(probe?.pos.h ?? Number.NaN, 3);
+      }
+    });
+  });
+
+  it('keeps the herd at each stage for the whole of its window', () => {
+    everyJourney((j, ctx) => {
+      for (const stage of j.stages) {
+        for (const share of [0, 0.5, 1]) {
+          const t = stage.startS + (stage.endS - stage.startS) * share;
+          const herd = herdAt(j, t);
+          expect(distanceM(ctx.spec, herd.pos, stage.pos)).toBeLessThan(1);
+          expect(herd.stageIndex).toBe(stage.index);
+          expect(herd.spreadM).toBeLessThan(JOURNEY_WITH_HERD_M);
+        }
+        expect(journeyStageAt(j, (stage.startS + stage.endS) / 2)).toBe(stage.index);
+      }
+    });
+  });
+
+  it('moves the herd between stages without a jump, at a pace a walker can keep', () => {
+    everyJourney((j, ctx, label) => {
+      const steps = 400;
+      const dt = (j.endS - j.startS) / steps;
+      let prev = herdAt(j, j.startS).pos;
+      let moved = 0;
+      for (let k = 1; k <= steps; k++) {
+        const herd = herdAt(j, j.startS + k * dt);
+        const d = distanceM(ctx.spec, prev, herd.pos);
+        // Walking pace: never faster than 2.5 m/s.
+        expect(d / dt, label).toBeLessThanOrEqual(2.5);
+        expect(herd.spreadM).toBeGreaterThan(0);
+        expect(Math.abs(herd.pos.u)).toBeLessThanOrEqual(ctx.halfWidthM);
+        moved += d;
+        prev = herd.pos;
+      }
+      // Worth following: the herd goes somewhere.
+      expect(moved, label).toBeGreaterThan(500);
+      // Between stages the herd is on its way: no stage counts.
+      const a = j.stages[0];
+      const b = j.stages[1];
+      if (a && b) expect(herdAt(j, (a.endS + b.startS) / 2).stageIndex).toBe(-1);
+    });
+  });
+
+  it('holds the herd at the first stage before the year and at the last after it', () => {
+    everyJourney((j, ctx) => {
+      const first = j.stages[0] as Journey['stages'][number];
+      const last = j.stages.at(-1) as Journey['stages'][number];
+      expect(distanceM(ctx.spec, herdAt(j, j.startS - 1e6).pos, first.pos)).toBeLessThan(1);
+      expect(distanceM(ctx.spec, herdAt(j, j.endS + 1e6).pos, last.pos)).toBeLessThan(1);
+      expect(distanceM(ctx.spec, herdAt(j, Number.NaN).pos, first.pos)).toBeLessThan(1);
+    });
+  });
+
+  it('agrees with the ecology functions: each leg travels with the seasonal flow', () => {
+    const flow = createEcologyMigrationFlow();
+    const forcing = createSeasonForcing();
+    let legs = 0;
+    let withFlow = 0;
+    everyJourney((j, ctx) => {
+      const grid = journeyEcologyGrid(ctx);
+      expect(grid.foodWeb.species.some((s) => s.id === j.speciesId)).toBe(true);
+      for (let i = 1; i < j.stages.length; i++) {
+        const from = j.stages[i - 1] as Journey['stages'][number];
+        const to = j.stages[i] as Journey['stages'][number];
+        const ds = deltaPosS(from.pos, to.pos, ctx.spec.circumferenceM);
+        const du = to.pos.u - from.pos.u;
+        const len = Math.hypot(ds, du);
+        if (len < 1) continue; // The herd stayed: nothing to compare.
+        evalSeasonForcing(grid.season, (from.endS + to.startS) / 2, 1, forcing);
+        sampleMigrationFlowInto(grid, absS(from.pos), from.pos.u, flow, {
+          seasonForcing: forcing,
+          habitat: 'land',
+          ring: ctx.spec,
+        });
+        legs++;
+        if ((ds * flow.dirS + du * flow.dirU) / len > 0) withFlow++;
+      }
+    });
+    expect(legs).toBeGreaterThan(20);
+    // Every leg that moves goes with the flow field at its own place and season.
+    expect(withFlow).toBe(legs);
+  });
+
+  it('starts near the place asked for, the landing ground by default', () => {
+    const reachM = (JOURNEY_START_SEARCH_M.at(-1) as number) + 1000;
+    const ctx = ctxFor('bishop', 'saffron-deep');
+    const origin: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    const here = migrationJourneys(ctx, 1);
+    expect(here.length).toBeGreaterThan(0);
+    // Land is at hand on this ring: the first journey winters within a walk of the landing ground.
+    expect(distanceM(ctx.spec, origin, here[0]?.stages[0]?.pos as RingPos)).toBeLessThan(4000);
+    const far: RingPos = { ts0: 9000, s: 10, u: 40_000, h: 0 };
+    const there = migrationJourneys(ctx, 1, { near: far });
+    expect(there.length).toBeGreaterThan(0);
+    for (const j of there) {
+      expect(distanceM(ctx.spec, far, j.stages[0]?.pos as RingPos)).toBeLessThan(reachM);
+    }
+    expect(there[0]?.stages[0]?.pos).not.toEqual(here[0]?.stages[0]?.pos);
+  });
+
+  it('gives none on a ring nothing lives on, and throws on bad input', () => {
+    const { spec } = ringSpecFromName('saffron-deep', presets.bishop as never) as {
+      spec: RingSpec;
+    };
+    const wrecked = ringContext({ ...spec, condition: 'wrecked' });
+    expect(migrationJourneys(wrecked, 0)).toEqual([]);
+    expect(() => migrationJourneys(ringContext(spec), 0.5)).toThrow(RangeError);
+    expect(() => migrationJourneys(null as never, 0)).toThrow(RangeError);
+  });
+
+  it("builds a ring's journeys within its budget", async () => {
+    // Budget: 400 ms cold for one ring (an ecology grid of 4,096 cells and two journeys). Fails
+    // only at ten times that (AGENTS.md rule 9); the measured number is printed and logged.
+    const BUDGET_MS = 400;
+    const { spec } = ringSpecFromName('low-kettle', presets.small as never) as { spec: RingSpec };
+    const m = await measureBudget(
+      () => {
+        // A fresh ring context each time: nothing cached.
+        migrationJourneys(ringContext(spec), 0);
+      },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
+    );
+    console.log(
+      `migrationJourneys: ${m.normalisedMs.toFixed(1)} ms (raw ${m.ms.toFixed(1)} ms; budget ${BUDGET_MS} ms)`,
+    );
+    expect(m.normalisedMs).toBeLessThan(BUDGET_MS * 10);
+  });
+});

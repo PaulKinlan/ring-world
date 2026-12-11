@@ -9,6 +9,7 @@ export * from './fauna/public.ts';
 export * from './features/public.ts';
 export * from './generators/public.ts';
 export * from './groves/public.ts';
+export * from './journeys/public.ts';
 export * from './life/placement/public.ts';
 export * from './life/shapes/public.ts';
 export * from './life/tree-of-life/public.ts';

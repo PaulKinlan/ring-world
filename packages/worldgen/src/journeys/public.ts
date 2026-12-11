@@ -1,0 +1,21 @@
+// Public exports for packages/worldgen/src/journeys (idea G8, design 58, #4946).
+export {
+  FOLLOW_MIGRATION_FLAG,
+  HERD_GATHERED_SPREAD_M,
+  HERD_TRAVEL_SPREAD_M,
+  HERD_WALK_SPEED_MS,
+  herdAt,
+  JOURNEY_GRID_MAX_CELLS,
+  JOURNEY_START_SEARCH_M,
+  JOURNEY_WITH_HERD_M,
+  type Journey,
+  type JourneyHerd,
+  type JourneyStage,
+  type JourneyStageKind,
+  journeyEcologyGrid,
+  journeyStageAt,
+  journeyYearAt,
+  journeyYearStartS,
+  type MigrationJourneysOptions,
+  migrationJourneys,
+} from './index.ts';
