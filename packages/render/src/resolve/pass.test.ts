@@ -945,7 +945,7 @@ describe('frame hooks', () => {
         R_SCALE_ONE: 0,
       });
       const motionMod = modules.find((m) => m.label === 'resolve compute motion');
-      const csBody = motionMod?.code.slice(motionMod.code.indexOf('fn csResolve')) ?? '';
+      const csBody = motionMod?.code.slice(motionMod.code.indexOf('fn resolveAt')) ?? '';
       expect(csBody).toContain('if (true)');
       expect(csBody).not.toContain('if (params.mode.y <= 0.5)');
 

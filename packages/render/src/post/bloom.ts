@@ -255,6 +255,19 @@ export class BloomPyramid {
   #requestedMaxQuarter = 0;
   #level0DownBindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
   #level0DownBindGroup: GPUBindGroup | null = null;
+  #seedDownUniform: GPUBuffer | null = null;
+  #seedDownBindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
+  #seedDownBindGroup: GPUBindGroup | null = null;
+  #seedDownActive = false;
+  #seedDownWgX = 0;
+  #seedDownWgY = 0;
+  #seedDownSrcW = 0;
+  #seedDownSrcH = 0;
+  #seedDownDstW = 0;
+  #seedDownDstH = 0;
+  #seedGateBaseBuf: GPUBuffer | null = null;
+  readonly #seedGateBaseScratch = new Uint32Array(BLOOM_LEVELS * 4);
+  #seedGateBindGroups = new WeakMap<GPUBuffer, GPUBindGroup>();
   #gateBindGroups = new WeakMap<GPUBuffer, GPUBindGroup>();
   #activeGateBindGroup: GPUBindGroup | null = null;
   #lastFirefly = -1;
@@ -411,16 +424,17 @@ export class BloomPyramid {
     const { sizes, quarterMode } = computePyramidSizes(w, h, this.#levels, maxQuarterLevels);
     const sz0 = sizes[0];
     const sz1 = sizes[1];
-    // When 2-level quarter-res bloom has an exact 2:1 step from quarter-res (down0) to 1/8-res
-    // (down1), fuse both passes into one `csDownFused` 16x8 dispatch writing `down1` directly
-    // (eliminates `down0` VRAM, its write/read bandwidth, compute barrier, and second dispatch).
+    // Any 2-level quarter-res bloom (>= 512 px, including odd Retina 2429x1518 -> 303x189)
+    // fuses down0+down1 into one `csDownFused` 16x8 dispatch writing `down1` directly over the
+    // full [0, 1] UV domain (virtual quarter `2 * down1`), eliminating `down0` VRAM, its
+    // write/read bandwidth, compute barrier, and second dispatch (#4722).
     const fusedQuarter =
       quarterMode &&
       sizes.length === 2 &&
       sz0 !== undefined &&
       sz1 !== undefined &&
-      sz0.width === sz1.width * 2 &&
-      sz0.height === sz1.height * 2;
+      sz1.width >= 1 &&
+      sz1.height >= 1;
     this.#quarterMode = quarterMode;
     this.#fusedQuarter = fusedQuarter;
     this.#requestedMaxQuarter = reqMax;
@@ -452,8 +466,8 @@ export class BloomPyramid {
         slots.push({
           width: sz1.width,
           height: sz1.height,
-          wgX: Math.ceil(sz0.width / BLOOM_FUSED_WG_X),
-          wgY: Math.ceil(sz0.height / BLOOM_FUSED_WG_Y),
+          wgX: Math.ceil((sz1.width * 2) / BLOOM_FUSED_WG_X),
+          wgY: Math.ceil((sz1.height * 2) / BLOOM_FUSED_WG_Y),
           downTexture: dt,
           downView,
           downUniform,
@@ -666,6 +680,7 @@ export class BloomPyramid {
     gateFrameUniforms: GPUBuffer | null = null,
     maxQuarterLevels?: number,
   ): GPUTextureView {
+    this.#seedDownActive = false;
     if (this.#destroyed) {
       this.#level0DownBindGroup = null;
       this.#activeGateBindGroup = null;
@@ -713,6 +728,131 @@ export class BloomPyramid {
       this.#activeGateBindGroup = null;
     }
     return this.#resolvedOutputView() ?? level0.downView;
+  }
+
+  /**
+   * Prepares a single lightweight 1/4 -> 1/8 `csDown` pass from a pre-reduced quarter-res Karis
+   * bloom seed emitted by `ResolvePass` (`csResolveSeed`), reusing `down1` and skipping the
+   * full-resolution resolved history readback (#4722).
+   */
+  prepareFromQuarterSeed(
+    seedView: GPUTextureView,
+    sourceWidth: number,
+    sourceHeight: number,
+    seedWidth: number,
+    seedHeight: number,
+    gateFrameUniforms: GPUBuffer | null = null,
+    maxQuarterLevels?: number,
+  ): GPUTextureView {
+    if (this.#destroyed) {
+      this.#seedDownActive = false;
+      this.#seedDownBindGroup = null;
+      this.#activeGateBindGroup = null;
+      return seedView;
+    }
+    this.#flushRetiredSlots();
+    this.ensure(sourceWidth, sourceHeight, maxQuarterLevels);
+    const dst = this.#slots[this.#slots.length - 1];
+    if (!dst) {
+      this.#seedDownActive = false;
+      this.#seedDownBindGroup = null;
+      this.#activeGateBindGroup = null;
+      return seedView;
+    }
+    if (!this.#seedDownUniform) {
+      this.#seedDownUniform = this.#device.createBuffer({
+        label: 'post.bloom.seedDown.u',
+        size: BLOOM_PARAMS_BYTES,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
+      });
+    }
+    if (gateFrameUniforms && !this.#seedGateBaseBuf) {
+      this.#seedGateBaseBuf = this.#device.createBuffer({
+        label: 'post.bloom.seedGate.base',
+        size: GATE_BASE_BYTES,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
+      });
+    }
+    const safeSeedW = Number.isFinite(seedWidth) ? Math.max(1, Math.floor(seedWidth)) : 1;
+    const safeSeedH = Number.isFinite(seedHeight) ? Math.max(1, Math.floor(seedHeight)) : 1;
+    if (
+      this.#seedDownSrcW !== safeSeedW ||
+      this.#seedDownSrcH !== safeSeedH ||
+      this.#seedDownDstW !== dst.width ||
+      this.#seedDownDstH !== dst.height
+    ) {
+      const s = this.#scratch;
+      s[0] = 1 / safeSeedW;
+      s[1] = 1 / safeSeedH;
+      s[2] = 1 / dst.width;
+      s[3] = 1 / dst.height;
+      s[4] = dst.width;
+      s[5] = dst.height;
+      s[6] = 0;
+      s[7] = 0;
+      this.#device.queue.writeBuffer(
+        this.#seedDownUniform,
+        0,
+        s.buffer,
+        s.byteOffset,
+        BLOOM_PARAMS_BYTES,
+      );
+      this.#seedDownWgX = Math.ceil(dst.width / BLOOM_WG_X);
+      this.#seedDownWgY = Math.ceil(dst.height / BLOOM_WG_Y);
+      if (this.#seedGateBaseBuf) {
+        this.#seedGateBaseScratch.fill(0);
+        this.#seedGateBaseScratch[0] = this.#seedDownWgX;
+        this.#seedGateBaseScratch[1] = this.#seedDownWgY;
+        this.#seedGateBaseScratch[2] = 1;
+        this.#device.queue.writeBuffer(this.#seedGateBaseBuf, 0, this.#seedGateBaseScratch);
+      }
+      this.#seedDownSrcW = safeSeedW;
+      this.#seedDownSrcH = safeSeedH;
+      this.#seedDownDstW = dst.width;
+      this.#seedDownDstH = dst.height;
+    } else if (this.#seedGateBaseBuf && this.#seedGateBaseScratch[0] !== this.#seedDownWgX) {
+      this.#seedGateBaseScratch.fill(0);
+      this.#seedGateBaseScratch[0] = this.#seedDownWgX;
+      this.#seedGateBaseScratch[1] = this.#seedDownWgY;
+      this.#seedGateBaseScratch[2] = 1;
+      this.#device.queue.writeBuffer(this.#seedGateBaseBuf, 0, this.#seedGateBaseScratch);
+    }
+
+    let bg = this.#seedDownBindGroups.get(seedView);
+    if (!bg) {
+      bg = this.#device.createBindGroup({
+        label: 'post.bloom.seedDown.bg',
+        layout: this.#downLayout,
+        entries: [
+          { binding: 0, resource: seedView },
+          { binding: 1, resource: this.#sampler },
+          { binding: 2, resource: dst.downView },
+          { binding: 3, resource: { buffer: this.#seedDownUniform } },
+        ],
+      });
+      this.#seedDownBindGroups.set(seedView, bg);
+    }
+    this.#seedDownBindGroup = bg;
+    if (gateFrameUniforms && this.#seedGateBaseBuf) {
+      let gateBg = this.#seedGateBindGroups.get(gateFrameUniforms);
+      if (!gateBg) {
+        gateBg = this.#device.createBindGroup({
+          label: 'post.bloom.seedGate',
+          layout: this.#gateLayout,
+          entries: [
+            { binding: 0, resource: { buffer: gateFrameUniforms } },
+            { binding: 1, resource: { buffer: this.#seedGateBaseBuf } },
+            { binding: 2, resource: { buffer: this.#indirectBuf } },
+          ],
+        });
+        this.#seedGateBindGroups.set(gateFrameUniforms, gateBg);
+      }
+      this.#activeGateBindGroup = gateBg;
+    } else {
+      this.#activeGateBindGroup = null;
+    }
+    this.#seedDownActive = true;
+    return dst.downView;
   }
 
   /** True when the bloom pyramid compiled with hardware `shader-f16` (false after `destroy()`). */
@@ -818,6 +958,24 @@ export class BloomPyramid {
   /** Dispatches all downsample and upsample levels inside an open `GPUComputePassEncoder`. */
   encodeIntoPass(pass: GPUComputePassEncoder): void {
     if (this.#destroyed) return;
+    if (this.#seedDownActive) {
+      const bg = this.#seedDownBindGroup;
+      if (!bg) return;
+      const gateBg = this.#activeGateBindGroup;
+      if (gateBg) {
+        pass.setPipeline(this.#gatePipeline);
+        pass.setBindGroup(0, gateBg);
+        pass.dispatchWorkgroups(1);
+      }
+      pass.setPipeline(this.#downPipeline);
+      pass.setBindGroup(0, bg);
+      if (gateBg) {
+        pass.dispatchWorkgroupsIndirect(this.#indirectBuf, 0);
+      } else {
+        pass.dispatchWorkgroups(this.#seedDownWgX, this.#seedDownWgY, 1);
+      }
+      return;
+    }
     const level0 = this.#slots[0];
     if (!level0 || !this.#level0DownBindGroup) return;
     const gateBg = this.#activeGateBindGroup;
@@ -930,6 +1088,11 @@ export class BloomPyramid {
     this.#lastRadius = -1;
     this.#level0DownBindGroups = new WeakMap();
     this.#level0DownBindGroup = null;
+    this.#seedDownBindGroups = new WeakMap();
+    this.#seedDownBindGroup = null;
+    this.#seedDownActive = false;
+    this.#seedDownDstW = 0;
+    this.#seedDownDstH = 0;
   }
 
   destroy(): void {
@@ -940,6 +1103,16 @@ export class BloomPyramid {
     this.#destroySlotList(this.#retireSlotsNow);
     safeDestroy(this.#gateBaseBuf);
     safeDestroy(this.#indirectBuf);
+    safeDestroy(this.#seedDownUniform);
+    safeDestroy(this.#seedGateBaseBuf);
+    this.#seedDownUniform = null;
+    this.#seedGateBaseBuf = null;
+    this.#seedGateBindGroups = new WeakMap();
+    this.#seedDownSrcW = 0;
+    this.#seedDownSrcH = 0;
+    this.#seedDownWgX = 0;
+    this.#seedDownWgY = 0;
+    this.#seedGateBaseScratch.fill(0);
     this.#downFirstSpec.fill(null);
     this.#downFirstSpecPending.fill(false);
     this.#downFusedSpec.fill(null);

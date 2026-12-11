@@ -1,7 +1,7 @@
 // Unit tests for WebGPU adapter feature negotiation in createGpu (#1088).
 import { stopObs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createGpu, NoWebGpuError } from './device.ts';
+import { createGpu, deviceSubgroupInfo, NoWebGpuError } from './device.ts';
 
 function makeMockGpu(adapterFeatures: readonly string[]) {
   const requested: GPUFeatureName[][] = [];
@@ -208,5 +208,87 @@ describe('createGpu feature negotiation', () => {
     expect(res.timestamps).toBe(false);
     expect(res.features).toEqual([]);
     res.vram.detach();
+  });
+
+  it('requests subgroups optionally when supported, records subgroup size bounds, and falls back without losing shader-f16 (#4722)', async () => {
+    const requested: GPUFeatureName[][] = [];
+    const adapterWithSubgroups = {
+      features: new Set(['timestamp-query', 'shader-f16', 'subgroups']),
+      info: {
+        vendor: 'apple',
+        architecture: 'metal-3',
+        device: '',
+        description: '',
+        subgroupMinSize: 32,
+        subgroupMaxSize: 32,
+      },
+      async requestDevice(desc?: GPUDeviceDescriptor): Promise<GPUDevice> {
+        const req = [...(desc?.requiredFeatures ?? [])];
+        requested.push(req);
+        return {
+          features: new Set(req),
+          limits: { maxTextureDimension2D: 8192 },
+          lost: new Promise<GPUDeviceLostInfo>(() => {}),
+          addEventListener() {},
+          removeEventListener() {},
+          createTexture: () => ({ destroy() {} }),
+          createBuffer: () => ({ destroy() {} }),
+          destroy() {},
+        } as unknown as GPUDevice;
+      },
+    };
+    const okRes = await createGpu({
+      async requestAdapter() {
+        return adapterWithSubgroups as unknown as GPUAdapter;
+      },
+    } as unknown as GPU);
+    expect(requested).toEqual([['timestamp-query', 'shader-f16', 'subgroups']]);
+    expect(okRes.features).toEqual(['shader-f16', 'subgroups', 'timestamp-query']);
+    expect(okRes.info.subgroupMinSize).toBe('32');
+    expect(okRes.info.subgroupMaxSize).toBe('32');
+    expect(deviceSubgroupInfo(okRes.device)).toEqual({ minSize: 32, maxSize: 32 });
+    okRes.vram.detach();
+
+    const fallbackCalls: GPUFeatureName[][] = [];
+    const rejectSubgroupsAdapter = {
+      features: new Set(['timestamp-query', 'shader-f16', 'subgroups']),
+      info: {
+        vendor: 'test',
+        architecture: 'test',
+        device: '',
+        description: '',
+        subgroupMinSize: 32,
+        subgroupMaxSize: 32,
+      },
+      async requestDevice(desc?: GPUDeviceDescriptor): Promise<GPUDevice> {
+        const req = [...(desc?.requiredFeatures ?? [])];
+        fallbackCalls.push(req);
+        if (req.includes('subgroups')) {
+          throw new TypeError('subgroups rejected');
+        }
+        return {
+          features: new Set(req),
+          limits: { maxTextureDimension2D: 8192 },
+          lost: new Promise<GPUDeviceLostInfo>(() => {}),
+          addEventListener() {},
+          removeEventListener() {},
+          createTexture: () => ({ destroy() {} }),
+          createBuffer: () => ({ destroy() {} }),
+          destroy() {},
+        } as unknown as GPUDevice;
+      },
+    };
+    const fbRes = await createGpu({
+      async requestAdapter() {
+        return rejectSubgroupsAdapter as unknown as GPUAdapter;
+      },
+    } as unknown as GPU);
+    expect(fallbackCalls).toEqual([
+      ['timestamp-query', 'shader-f16', 'subgroups'],
+      ['timestamp-query', 'shader-f16'],
+    ]);
+    expect(fbRes.features).toEqual(['shader-f16', 'timestamp-query']);
+    expect(deviceSubgroupInfo(fbRes.device)).toBeNull();
+    fbRes.vram.detach();
   });
 });

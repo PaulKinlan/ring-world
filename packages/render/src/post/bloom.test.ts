@@ -191,14 +191,35 @@ describe('dual-filter bloom mip pyramid', () => {
       expect((outQuarter as unknown as { label: string }).label).toBe('post.bloom.down1');
       expect(dispatches).toEqual([[40, 45, 1]]);
 
-      // Odd quarter dimensions (1004x604 -> 251x151 -> 125x75) fall back cleanly to 2 textures & 2 dispatches.
+      // Odd quarter dimensions (1004x604 -> 251x151 -> 125x75 and Retina 2429x1518 -> 607x379 -> 303x189)
+      // also fuse down0+down1 into 1 texture (`down1`) and 1 `csDownFused` 16x8 dispatch over virtual
+      // quarter `2 * down1`, eliminating `down0` VRAM (1.84 MB at Retina) and compute barrier (#4722).
       textures.length = 0;
       dispatches.length = 0;
       const outOdd = pyramid.prepare(srcView, 1004, 604, 1.0, 1.0, null, 2);
       pyramid.encodeIntoPass(pass);
-      expect(textures).toEqual(['post.bloom.down0', 'post.bloom.down1']);
+      expect(textures).toEqual(['post.bloom.down1']);
       expect((outOdd as unknown as { label: string }).label).toBe('post.bloom.down1');
-      expect(dispatches).toHaveLength(2);
+      expect(dispatches).toEqual([[16, 19, 1]]);
+
+      textures.length = 0;
+      dispatches.length = 0;
+      const outRetina = pyramid.prepare(srcView, 2429, 1518, 1.0, 1.0, null, 2);
+      pyramid.encodeIntoPass(pass);
+      expect(textures).toEqual(['post.bloom.down1']);
+      expect((outRetina as unknown as { label: string }).label).toBe('post.bloom.down1');
+      expect(dispatches).toEqual([[38, 48, 1]]);
+
+      // Quarter-res subgroup bloom seed reuses the exact `down1` texture with zero reallocation
+      // and dispatches only one lightweight 8x8 `csDown` pass (ceil(303/8) x ceil(189/8) = 38x24).
+      textures.length = 0;
+      dispatches.length = 0;
+      const seedView = { label: 'resolve.bloom.seed' } as unknown as GPUTextureView;
+      const outSeeded = pyramid.prepareFromQuarterSeed(seedView, 2429, 1518, 607, 379, null, 2);
+      pyramid.encodeIntoPass(pass);
+      expect(textures).toEqual([]);
+      expect((outSeeded as unknown as { label: string }).label).toBe('post.bloom.down1');
+      expect(dispatches).toEqual([[38, 24, 1]]);
 
       // Below 512 px keeps the full 11-texture half-res pyramid and 11 dispatches (6 down + 5 up).
       textures.length = 0;
@@ -337,9 +358,16 @@ describe('dual-filter bloom mip pyramid', () => {
       expect(withF16.usedPipelines[0]).toBe(specFusedPipe);
       expect(withF16.pending).toHaveLength(1);
 
-      // Odd quarter dimensions fall back to csDownFirst and lazily specialize it too.
+      // Odd 2-level quarter dimensions (e.g. 1004x604 / Retina 2429x1518) also reuse specialized csDownFused.
       withF16.usedPipelines.length = 0;
       pyramid.prepare(srcView, 1004, 604, 0.25, 1.0, null, 2);
+      pyramid.encodeIntoPass(withF16.pass);
+      expect(withF16.usedPipelines[0]).toBe(specFusedPipe);
+      expect(withF16.pending).toHaveLength(1);
+
+      // Multi-level quarter pyramids (maxQuarterLevels > 2) use csDownFirst and lazily specialize it too.
+      withF16.usedPipelines.length = 0;
+      pyramid.prepare(srcView, 1004, 604, 0.25, 1.0, null, 3);
       pyramid.encodeIntoPass(withF16.pass);
       expect(withF16.usedPipelines[0]).toBe(withF16.baseDownFirst);
       expect(withF16.pending).toHaveLength(2);
