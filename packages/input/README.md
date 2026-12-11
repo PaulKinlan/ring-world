@@ -57,6 +57,14 @@ X survey, Y fly toggle, d-pad up/down fly speed. `buttons` always reflects the c
 held state with no tap latch; `jump`, `flyToggle`, and `survey` also increment wrapping
 `uint32` press counters on each unheld-to-held transition so the sim never misses fast taps.
 
+## MIDI keyboards
+
+Task `input-midi` (design 47). `connectMidi()` asks Chrome for MIDI access (call it from a
+press, never on load) and resolves to `{ inputs, onNote(cb), onInputsChange(cb), close() }`.
+Notes arrive as `{ note, velocity, on, channel, at }`; keyboards plugged in later are picked
+up. `createMidiParser()` / `parseMidi()` are the pure byte parser. Notes do not go into the
+input snapshot: they are for the page (the echo stones). Workbench: `/wb/input/midi.html`.
+
 ## Not here yet
 
 Touch, the remapping UI, gamepad settings UI and per-pad button glyphs (design 26 and
