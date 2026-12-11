@@ -396,4 +396,58 @@ describe('groundFor', () => {
     expect(Number.isFinite(nanHit.pos.s)).toBe(true);
     expect(Number.isFinite(nanHit.pos.h)).toBe(true);
   });
+
+  it('reports accurate local slope normals across concave valleys, small ridge crests, and gentle slopes (#4785)', () => {
+    const C = 16 * 64;
+    const halfW = 1000;
+    const r = 0.35;
+
+    // 1. Concave V-valley crease where +-rOuter straddles the trough and inverts the wide gradient:
+    // behind x = -0.2 slopes up steeply (-0.4 m/m), ahead of x = -0.2 rises gently (+0.105 m/m).
+    const valley = groundFromHeight(C, halfW, (ts0, s) => {
+      const x = ts0 * 64 + s - 10;
+      return x < -0.2 ? 10 - 0.4 * (x + 0.2) : 10 + 0.105 * (x + 0.2);
+    });
+    const gVal = valley.heightAt(0, 10, 0);
+    const valHit = valley.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: gVal + 0.002 },
+      { ts0: 0, s: 10.08, u: 0, h: gVal + 0.002 },
+      r,
+      1.8,
+    );
+    expect(valHit.hitNormal).toBeDefined();
+    // Must see the real +0.105 uphill slope ahead (ns ~ -0.104), never flat [0,0,1] or inverted ns > 0.
+    expect(valHit.hitNormal?.[0] ?? 0).toBeLessThan(-0.07);
+    expect(valHit.hitNormal?.[2] ?? 0).toBeGreaterThan(0.95);
+
+    // 2. Small ridge crest/bump at +0.2 m along pure cardinal -u whose +-rOuter cardinals sit lower:
+    // forward cardinal mid-radius probe must detect the bump and report its tilted normal.
+    const bump = groundFromHeight(C, halfW, (_ts0, _s, u) => {
+      const d = u + 0.2;
+      return 10 + 0.08 * Math.exp(-(d * d) / (2 * 0.14 * 0.14));
+    });
+    const gBump = bump.heightAt(0, 10, 0);
+    const bumpHit = bump.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: gBump + 0.002 },
+      { ts0: 0, s: 10, u: -0.08, h: gBump + 0.002 },
+      r,
+      1.8,
+    );
+    expect(bumpHit.hitNormal).toBeDefined();
+    expect(bumpHit.hitNormal?.[1] ?? 0).toBeGreaterThan(0.08);
+    expect(bumpHit.hitNormal?.[2] ?? 0).toBeGreaterThan(0.9);
+
+    // 3. Very gentle 0.3-degree slope (tan = 0.005) must still report its tilted normal instead of [0,0,1].
+    const gentle = groundFromHeight(C, halfW, (ts0, s) => (ts0 * 64 + s) * 0.005);
+    const gGentle = gentle.heightAt(0, 10, 0);
+    const gentleHit = gentle.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: gGentle + 1 },
+      { ts0: 0, s: 10, u: 0, h: gGentle - 1 },
+      r,
+      1.8,
+    );
+    expect(gentleHit.hitNormal).toBeDefined();
+    expect(gentleHit.hitNormal?.[0] ?? 0).toBeLessThan(-0.003);
+    expect(gentleHit.hitNormal?.[2] ?? 0).toBeGreaterThan(0.9999);
+  });
 });
