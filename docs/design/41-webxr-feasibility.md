@@ -1,8 +1,9 @@
 # 41. WebXR: is it feasible, and what would it take?
 
 Status: **feasibility study, nothing is planned or built.** Asked by Paul on 2026-12-11
-after someone asked him whether Arcward works in WebXR. The choice of what to do next is
-`docs/questions/2026-12-11-webxr-next-step.md`. Until this study, `26-input-and-devices.md`
+after someone asked him whether Arcward works in WebXR. Paul chose to wait and watch
+(decision `2026-12-11-webxr-wait-and-watch`): phase 0 only, revisit when Chrome turns the
+binding on by default or after M3. Until this study, `26-input-and-devices.md`
 listed VR as "not planned" and `00-vision.md` as "not ruled out; not designed for yet".
 
 ## Verdict
