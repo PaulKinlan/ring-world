@@ -618,6 +618,11 @@ export async function mountSurveyLensWorkbench(
 
   renderer.setRing(ring);
   try {
+    const groundH = syntheticHeightAt(ring, 0, controller.snapshot().camera.s, 0, 1);
+    if (opts.camera?.h === undefined) {
+      controller.setCamera({ h: groundH + 14 });
+    }
+    await renderer.start();
     for (const level of [4, 3, 2, 1, 0]) {
       for (let ts = -1; ts <= 1; ts++) {
         const wTs = wrapTs(ts, level, ring.circumferenceM);
@@ -627,11 +632,6 @@ export async function mountSurveyLensWorkbench(
         }
       }
     }
-    const groundH = syntheticHeightAt(ring, 0, controller.snapshot().camera.s, 0, 1);
-    if (opts.camera?.h === undefined) {
-      controller.setCamera({ h: groundH + 14 });
-    }
-    await renderer.start();
     ready = true;
   } catch (err) {
     fatal = err instanceof Error ? err.message : String(err);

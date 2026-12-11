@@ -1,16 +1,24 @@
 // Pure Node Vitest tests for EcologyPass interactive workbench presets, overrides, camera orbit,
 // reduced-motion behavior, and disposal (0 raw performance.now() calls).
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { emptyViewState, LOOK_PITCH_LIMIT_RAD } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import type { EcologySkipReason } from './pass.ts';
-import type { EcologyDebugOverride, EcologyFieldState } from './types.ts';
+import {
+  ECOLOGY_ALTITUDE_FADE_END_M,
+  type EcologyDebugOverride,
+  type EcologyFieldState,
+} from './types.ts';
 import {
   createEcologyWorkbenchController,
   ECOLOGY_WORKBENCH_PRESETS,
   type EcologyPassTarget,
   ecologyWorkbenchPresetById,
   listEcologyWorkbenchPresets,
+  resolveMountedEcologyAltitudeM,
 } from './workbench.ts';
 
 function makeMockEcologyPass(): EcologyPassTarget & {
@@ -152,5 +160,67 @@ describe('packages/render/ecology/workbench', () => {
     // NaN/negative dtS never goes backward.
     const v3 = ctrl.stepView(Number.NaN, viewOut);
     expect(v3.timeS).toBeCloseTo(t1 + 1.0, 6);
+  });
+
+  it('defaults mounted altitude overrides to meadow height (< ECOLOGY_ALTITUDE_FADE_END_M) while preserving alpine-dormant (#5104)', () => {
+    for (const preset of ECOLOGY_WORKBENCH_PRESETS) {
+      const alt = resolveMountedEcologyAltitudeM(preset);
+      if (preset.id === 'alpine-dormant') {
+        expect(alt).toBeGreaterThanOrEqual(ECOLOGY_ALTITUDE_FADE_END_M);
+      } else {
+        expect(alt).toBeGreaterThanOrEqual(0);
+        expect(alt).toBeLessThan(ECOLOGY_ALTITUDE_FADE_END_M);
+      }
+    }
+    expect(resolveMountedEcologyAltitudeM(ecologyWorkbenchPresetById('lush-bloom'), 55)).toBe(55);
+    expect(resolveMountedEcologyAltitudeM(ecologyWorkbenchPresetById('lush-bloom'), -12)).toBe(0);
+  });
+
+  it('preloads synthetic terrain strictly after await renderer.start() in every mounted render workbench (#5104)', () => {
+    const srcRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+    const checked: string[] = [];
+    for (const entry of readdirSync(srcRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const wbPath = join(srcRoot, entry.name, 'workbench.ts');
+      let source: string;
+      try {
+        source = readFileSync(wbPath, 'utf8');
+      } catch {
+        continue;
+      }
+      const mountIdx = source.search(
+        /export\s+async\s+function\s+mount[A-Za-z0-9_]*Workbench\s*\(/,
+      );
+      if (mountIdx < 0) continue;
+      const mountBody = source.slice(mountIdx);
+      const startIdx = mountBody.indexOf('await renderer.start()');
+      if (startIdx < 0) continue;
+      const hasPreload = /\b(?:terrainPass\.preloadTile|preloadSynthetic[A-Za-z0-9_]*)\s*\(/.test(
+        mountBody,
+      );
+      if (!hasPreload) continue;
+      checked.push(entry.name);
+      const beforeStart = mountBody.slice(0, startIdx);
+      const afterStart = mountBody.slice(startIdx);
+      expect(
+        /\b(?:terrainPass\.preloadTile|preloadSynthetic[A-Za-z0-9_]*|preloadVisibleTiles)\s*\(/.test(
+          afterStart,
+        ),
+        `${entry.name}/workbench.ts must preload terrain after await renderer.start()`,
+      ).toBe(true);
+      expect(
+        /\bpreloadSynthetic[A-Za-z0-9_]*\s*\(/.test(beforeStart),
+        `${entry.name}/workbench.ts must not call preloadSynthetic* before await renderer.start()`,
+      ).toBe(false);
+    }
+    expect(checked).toEqual(
+      expect.arrayContaining([
+        'ecology',
+        'inscriptions',
+        'survey-lens',
+        'transit-ride',
+        'underground-caves',
+      ]),
+    );
   });
 });

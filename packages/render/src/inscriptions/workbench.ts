@@ -1042,10 +1042,10 @@ export async function mountInscriptionsWorkbench(
   }
 
   renderer.setRing(initialRing);
-  preloadSyntheticTerrain(terrainPass, initialRing);
   const stepped = controller.stepView(0);
   view.set(stepped.viewState, true);
   await renderer.start();
+  preloadSyntheticTerrain(terrainPass, initialRing);
 
   let rafId = 0;
   let frameCount = 0;
