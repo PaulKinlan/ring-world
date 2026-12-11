@@ -358,6 +358,7 @@ export class ResolvePass implements RenderPass {
   readonly #seedWritten = new Float32Array(SEED_PARAM_FLOATS).fill(Number.NaN);
   #seededFrames = 0;
   #sampler: GPUSampler | null = null;
+  #depthSampler: GPUSampler | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   /** 1x1, stands in for a missing motion or history target. */
   #blank: GPUTexture | null = null;
@@ -646,6 +647,7 @@ export class ResolvePass implements RenderPass {
         { binding: 4, visibility: stageFragment, texture: { sampleType: 'float' } },
         { binding: 5, visibility: stageFragment, texture: { sampleType: 'float' } },
         { binding: 6, visibility: stageFragment, sampler: { type: 'filtering' } },
+        { binding: 10, visibility: stageFragment, sampler: { type: 'non-filtering' } },
       ],
     });
     const pipelineLayout = device.createPipelineLayout({
@@ -672,6 +674,7 @@ export class ResolvePass implements RenderPass {
             visibility: stageCompute,
             storageTexture: { access: 'write-only', format: RENDER_TARGETS.history.format },
           },
+          { binding: 10, visibility: stageCompute, sampler: { type: 'non-filtering' } },
         ],
       });
       csPipelineLayout = device.createPipelineLayout({
@@ -757,6 +760,13 @@ export class ResolvePass implements RenderPass {
         label: 'resolve linear clamp',
         magFilter: 'linear',
         minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      this.#depthSampler = device.createSampler({
+        label: 'resolve depth nearest',
+        magFilter: 'nearest',
+        minFilter: 'nearest',
         addressModeU: 'clamp-to-edge',
         addressModeV: 'clamp-to-edge',
       });
@@ -958,6 +968,7 @@ export class ResolvePass implements RenderPass {
     this.#csPending.fill(false);
     this.#csPromises.fill(null);
     this.#sampler = null;
+    this.#depthSampler = null;
     this.#device = null;
     this.#useShaderF16 = false;
     this.#lastUploadedBytes = 0;
@@ -1071,6 +1082,7 @@ export class ResolvePass implements RenderPass {
       { binding: 4, resource: motion },
       { binding: 5, resource: history },
       { binding: 6, resource: this.#sampler as GPUSampler },
+      { binding: 10, resource: this.#depthSampler as GPUSampler },
     ];
   }
 
@@ -1251,6 +1263,7 @@ export class ResolvePass implements RenderPass {
             storageTexture: { access: 'write-only', format: this.#seedFormat },
           },
           { binding: 9, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 10, visibility: stageCompute, sampler: { type: 'non-filtering' } },
         ],
       });
       this.#seedPipelineLayout = device.createPipelineLayout({
