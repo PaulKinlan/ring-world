@@ -47,4 +47,6 @@ Measured directly from `apps/web/dist/assets/` (raw bytes and `zlib.gzipSync`, `
 - `pnpm --filter @arcward/web exec vitest run --project node src/audio-director/lazy-engines.test.ts --repeats 5`: `5/5` tests × 5 repeats PASS (`42 ms`).
 - `pnpm --filter @arcward/web exec vitest run --project node src/audio-director/audio-director.test.ts src/skeleton/bundle-diet.test.ts src/flags/audio-flags-safety.test.ts dev/worklet-dist.test.ts`: `4/4` files, `33/33` tests PASS (`2.25 s`, `34` self-contained AudioWorklets verified).
 - Off-GPU check (`pnpm install --frozen-lockfile --prefer-offline && pnpm check --browser=none`, `0 cached`): **`pnpm check passed on 53fd0a085 in 19 s`** (`19/19` repo checks in `2.7 s`; `@arcward/web` `lint` `1,130` files, `typecheck`, `build`, `test:node` **`304/304` files / `1,757/1,757` tests** in `13.96 s`).
-- Full `[chromium-slot]` `pnpm check`: queued behind active `[chromium-slot]` queue for final Ready-for-Review verification.
+- Full uncached workspace + Chromium check (merged onto green `8c824ff1a`, `0` cached):
+  - `pnpm install --frozen-lockfile --prefer-offline && pnpm check`
+  - **`pnpm check passed on ff2941257 in 168 s`** (`19/19` repo checks `7.0 s`; `@arcward/web:test:node` **`308/308` files / `1,785/1,785` tests** in `8.52 s`; `@arcward/web:test:browser` `chromium-isolated` **`104/104` / `296/296`** `97.68 s` + `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`** `35.93 s`).
