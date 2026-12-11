@@ -616,7 +616,7 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
     align-items: center;
     align-content: safe flex-end;
     gap: 4px 6px;
-    max-width: min(28em, calc(50dvw - 24px));
+    max-width: min(31em, calc(50dvw - 24px));
   }
   .aw-ui
     .aw-bottom-left:has(
@@ -654,7 +654,7 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
     > :is(.aw-p-cairns, .aw-p-artifacts, .aw-p-echo-stones):not(
       :has(> :not(style):not(dialog):not([hidden]) ~ :not(style):not(dialog):not([hidden]))
     ) {
-    padding: 0.16em 0.3em;
+    padding: 0.14em 0.28em;
   }
   .aw-ui
     .aw-bottom-left
@@ -668,11 +668,11 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
       .aw-p-universe-chart
     ):not(:has(> :not(style):not(dialog):not([hidden]) ~ :not(style):not(dialog):not([hidden])))
     button {
-    min-height: 22px;
-    padding: 0.16em 0.5em;
+    min-height: 24px;
+    padding: 0.14em 0.44em;
   }
   .aw-ui .aw-bottom-left > .aw-panel.aw-p-time {
-    padding: 0.4em 0.68em;
+    padding: 0.36em 0.64em;
   }
   .aw-ui .aw-bottom-left > .aw-panel.aw-p-time h2 {
     margin-bottom: 0.2em;
@@ -681,8 +681,8 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
     margin-top: 0.2em;
   }
   .aw-ui .aw-bottom-left > .aw-panel.aw-p-time button {
-    min-height: 22px;
-    padding: 0.14em 0.5em;
+    min-height: 24px;
+    padding: 0.14em 0.48em;
   }
 }
 .aw-panel.aw-p-perf-hud {
