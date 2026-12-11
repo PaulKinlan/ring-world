@@ -6,6 +6,7 @@
 //   isolated `NO_ACTIVE_DOC` capture-phase Escape guard, and zero-`!important` forced-colors CSS.
 import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import type { UiMarkingPigmentId, UiMarkingStampId } from '@arcward/ui';
+import { inheritEntry } from '@arcward/worldgen';
 
 /** Passive CustomEvent emitted on `document` carrying live M4 wayfinding & habitat strip context. */
 export const WORLD_MARKINGS_WAYFINDING_EVENT = 'arcward:world-markings-wayfinding';
@@ -59,24 +60,22 @@ const DEFAULT_FLAVOR: MarkingsBiomeFlavor = {
   flavorNote: 'Warm ochre stands out cleanly across river-valley limestone and rimstone',
 };
 
+const ONEILL_HABITAT_MARKINGS_FLAVOR: MarkingsBiomeFlavor = {
+  id: 'oneill-habitat-v1',
+  label: "O'Neill Cylinder",
+  surfaceNoun: 'habitat abutment stone',
+  recommendedPigment: 'chalk',
+  recommendedStamp: 'glyph-station',
+  flavorNote: 'Crisp chalk marks read cleanly against shaded valley masonry and bulkheads',
+};
+
 const BIOME_FLAVORS: Readonly<Record<string, MarkingsBiomeFlavor>> = {
   'ring-v1': DEFAULT_FLAVOR,
-  'oneill-habitat-v1': {
-    id: 'oneill-habitat-v1',
-    label: "O'Neill Cylinder",
-    surfaceNoun: 'habitat abutment stone',
-    recommendedPigment: 'chalk',
-    recommendedStamp: 'glyph-station',
-    flavorNote: 'Crisp chalk marks read cleanly against shaded valley masonry and bulkheads',
-  },
-  'topopolis-v1': {
+  'oneill-habitat-v1': ONEILL_HABITAT_MARKINGS_FLAVOR,
+  'topopolis-v1': inheritEntry(ONEILL_HABITAT_MARKINGS_FLAVOR, {
     id: 'topopolis-v1',
     label: 'Topopolis',
-    surfaceNoun: 'habitat abutment stone',
-    recommendedPigment: 'chalk',
-    recommendedStamp: 'glyph-station',
-    flavorNote: 'Crisp chalk marks read cleanly against shaded valley masonry and bulkheads',
-  },
+  }),
   'oneill-banded-v1': {
     id: 'oneill-banded-v1',
     label: "O'Neill 3+3 Banded",

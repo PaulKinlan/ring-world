@@ -1,6 +1,8 @@
 // Pure zero-DOM M2/M6 Ringworld Flight envelope sanitizer, O'Neill <= 0.85 R ceiling & Option B
 // 3L+3W Land-Strip descent advisor, and 24-generator flight readiness catalog (#331, #2219, #1411).
 import { DEFAULT_WORLD_GENERATOR, type RingSpec } from '@arcward/core';
+import { hasByLineage, lineageKeys } from '@arcward/worldgen';
+import { lineageEntry } from '../shared/generator-lineage.ts';
 
 /** Passive DOM CustomEvent dispatched by `?flags=craft` (`#3410`) with live flight-envelope telemetry. */
 export const RINGWORLD_FLIGHT_ENVELOPE_EVENT = 'arcward:craft-flight-envelope';
@@ -212,12 +214,6 @@ const GENERATOR_FLIGHT_PROFILES: Readonly<Record<string, GeneratorFlightProfile>
     baseAglM: 180,
     advisory: 'Closed cylinder interior — keep altitude <= 0.85 R and watch end-cap turns.',
   },
-  'topopolis-v1': {
-    title: "O'Neill Continuous Cylinder",
-    recommendedMode: 'Axis Cruise',
-    baseAglM: 180,
-    advisory: 'Closed cylinder interior — keep altitude <= 0.85 R and watch end-cap turns.',
-  },
   'oneill-banded-v1': {
     title: "O'Neill Option B Cylinder (3L+3W)",
     recommendedMode: 'Land-Strip Corridor',
@@ -228,7 +224,7 @@ const GENERATOR_FLIGHT_PROFILES: Readonly<Record<string, GeneratorFlightProfile>
 
 /** All 26 curated world-generator flight readiness IDs (future 27+ generators fall back gracefully). */
 export const RINGWORLD_FLIGHT_READY_GENERATORS: readonly string[] = Object.freeze(
-  Object.keys(GENERATOR_FLIGHT_PROFILES),
+  lineageKeys(GENERATOR_FLIGHT_PROFILES),
 );
 
 /** Maximum sanitized character length for passive flight-envelope advisory/warning text. */
@@ -238,7 +234,7 @@ export const MAX_RINGWORLD_FLIGHT_WARNING_CHARS = 180;
 export function hasCuratedRingworldFlightGenerator(id: unknown): boolean {
   if (typeof id !== 'string') return false;
   const clean = id.trim().toLowerCase();
-  return clean.length > 0 && Object.hasOwn(GENERATOR_FLIGHT_PROFILES, clean);
+  return clean.length > 0 && hasByLineage(GENERATOR_FLIGHT_PROFILES, clean);
 }
 
 /** Strips C0/DEL/C1 control characters, collapses whitespace, and caps length for safe display. */
@@ -378,9 +374,7 @@ export function resolveRingworldFlightGeneratorReadiness(
   const rawGen =
     sanitizeRingworldFlightText(spec?.generator ?? DEFAULT_WORLD_GENERATOR, 64).toLowerCase() ||
     DEFAULT_WORLD_GENERATOR;
-  const profile = Object.hasOwn(GENERATOR_FLIGHT_PROFILES, rawGen)
-    ? GENERATOR_FLIGHT_PROFILES[rawGen]
-    : undefined;
+  const profile = lineageEntry(GENERATOR_FLIGHT_PROFILES, rawGen);
   const bandPairs = resolveRingworldFlightBandPairs(spec);
   const ceilingM = resolveRingworldFlightCeilingM(spec);
   const fallbackTitle = rawGen

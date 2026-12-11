@@ -1,6 +1,7 @@
 // Curated M4 Transit Corridor & Station Flavor Catalog covering all 26 live
 // `@arcward/worldgen` generators plus graceful fallback for future `27+` slugs (#5124).
 import type { RingSpec } from '@arcward/core';
+import { hasByLineage, lineageKeys, resolveByLineage } from '@arcward/worldgen';
 
 export interface WebTransitGeneratorFlavor {
   readonly generator: string;
@@ -138,12 +139,6 @@ export const TRANSIT_GENERATOR_FLAVORS: Readonly<Record<string, WebTransitGenera
       tubeProfile: 'Full-hull spinward loop with low-g endcap axial ascents',
       stationPrefix: 'Axial',
     }),
-    'topopolis-v1': Object.freeze({
-      generator: 'topopolis-v1',
-      corridorTitle: 'Cylinder Axial Trunk',
-      tubeProfile: 'Full-hull spinward loop with low-g endcap axial ascents',
-      stationPrefix: 'Axial',
-    }),
     'ring-v1': Object.freeze({
       generator: 'ring-v1',
       corridorTitle: 'Foundation Under-Floor Trunk',
@@ -178,7 +173,7 @@ export const TRANSIT_GENERATOR_FLAVORS: Readonly<Record<string, WebTransitGenera
 
 /** Frozen list of all curated transit flavor generator keys (`26` live worldgen generators). */
 export const TRANSIT_FLAVOR_GENERATORS: readonly string[] = Object.freeze(
-  Object.keys(TRANSIT_GENERATOR_FLAVORS),
+  lineageKeys(TRANSIT_GENERATOR_FLAVORS),
 );
 
 /** Prototype-key-safe check for whether `id` has a curated transit corridor flavor (`26/26` live generators). */
@@ -187,8 +182,8 @@ export function hasCuratedTransitGenerator(id: string | null | undefined): boole
   const trimmed = id.trim();
   if (trimmed.length === 0) return false;
   return (
-    Object.hasOwn(TRANSIT_GENERATOR_FLAVORS, trimmed) ||
-    Object.hasOwn(TRANSIT_GENERATOR_FLAVORS, trimmed.toLowerCase())
+    hasByLineage(TRANSIT_GENERATOR_FLAVORS, trimmed) ||
+    hasByLineage(TRANSIT_GENERATOR_FLAVORS, trimmed.toLowerCase())
   );
 }
 
@@ -218,13 +213,10 @@ export function resolveWebTransitGeneratorFlavor(
     typeof spec?.generator === 'string' && spec.generator.trim().length > 0
       ? spec.generator.trim()
       : 'ring-v1';
-  if (Object.hasOwn(TRANSIT_GENERATOR_FLAVORS, raw)) {
-    return TRANSIT_GENERATOR_FLAVORS[raw] as WebTransitGeneratorFlavor;
-  }
-  const lower = raw.toLowerCase();
-  if (Object.hasOwn(TRANSIT_GENERATOR_FLAVORS, lower)) {
-    return TRANSIT_GENERATOR_FLAVORS[lower] as WebTransitGeneratorFlavor;
-  }
+  const exact = resolveByLineage(TRANSIT_GENERATOR_FLAVORS, raw, 'generator');
+  if (exact) return exact;
+  const lowered = resolveByLineage(TRANSIT_GENERATOR_FLAVORS, raw.toLowerCase(), 'generator');
+  if (lowered) return lowered;
   const label = humanizeGeneratorSlug(raw);
   return {
     generator: raw,

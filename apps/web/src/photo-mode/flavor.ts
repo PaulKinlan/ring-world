@@ -6,6 +6,7 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
+import { inheritEntry } from '@arcward/worldgen';
 import type { PhotoModeGuide } from './state.ts';
 
 export interface PhotoModeGeneratorProfile {
@@ -30,6 +31,13 @@ export const PHOTO_MODE_FALLBACK_PROFILE: PhotoModeGeneratorProfile = {
 };
 
 /** Curated golden-hour lighting & framing presets for all 26 live registered world generators. */
+const ONEILL_HABITAT_PHOTO_PROFILE: PhotoModeGeneratorProfile = {
+  label: 'O’Neill Habitat',
+  recommendedT: 0.34,
+  recommendedGuide: 'golden',
+  tip: 'Tilt skyward to capture the inverted upper farms and endcap spoke.',
+};
+
 export const PHOTO_MODE_CURATED_GENERATORS: Readonly<Record<string, PhotoModeGeneratorProfile>> = {
   'ring-v1': {
     label: 'Ringworld',
@@ -37,18 +45,10 @@ export const PHOTO_MODE_CURATED_GENERATORS: Readonly<Record<string, PhotoModeGen
     recommendedGuide: 'thirds',
     tip: 'Frame the rising arch on the upper third against morning valley mist.',
   },
-  'oneill-habitat-v1': {
-    label: 'O’Neill Habitat',
-    recommendedT: 0.34,
-    recommendedGuide: 'golden',
-    tip: 'Tilt skyward to capture the inverted upper farms and endcap spoke.',
-  },
-  'topopolis-v1': {
+  'oneill-habitat-v1': ONEILL_HABITAT_PHOTO_PROFILE,
+  'topopolis-v1': inheritEntry(ONEILL_HABITAT_PHOTO_PROFILE, {
     label: 'Topopolis',
-    recommendedT: 0.34,
-    recommendedGuide: 'golden',
-    tip: 'Tilt skyward to capture the inverted upper farms and endcap spoke.',
-  },
+  }),
   'oneill-banded-v1': {
     label: 'O’Neill Banded 3L+3W',
     recommendedT: 0.32,

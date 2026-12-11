@@ -6,6 +6,7 @@
 import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import {
   type GeneratorWeatherProfile,
+  hasByLineage,
   isWeatherPosInOneillWindow,
   oneillWeatherBandPairCount,
   resolveWeatherProfileForSpec,
@@ -56,7 +57,6 @@ function resolveOptionBPairCountSafe(spec: RingSpec | null | undefined): number 
 const WEATHER_CURATED_GENERATOR_IDS: Readonly<Record<string, true>> = {
   'ring-v1': true,
   'oneill-habitat-v1': true,
-  'topopolis-v1': true,
   'oneill-banded-v1': true,
   'archipelago-v1': true,
   'canyon-rift-v1': true,
@@ -88,7 +88,7 @@ export function hasCuratedWeatherGenerator(id: unknown): boolean {
   if (typeof id !== 'string') return false;
   const key = stripControlChars(id).trim().toLowerCase();
   if (!key) return false;
-  return Object.hasOwn(WEATHER_CURATED_GENERATOR_IDS, key);
+  return hasByLineage(WEATHER_CURATED_GENERATOR_IDS, key);
 }
 
 function resolveOptionBWindowSafe(
