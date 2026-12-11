@@ -1,15 +1,22 @@
 // Zero-barrier, zero-workgroup-memory subgroup bloom seed for the compute temporal resolve
-// (Refs #4722). Appended after resolve-compute.wgsl with `enable subgroups;` prepended ONLY
-// for the `csResolveSeed` shader module on devices with `subgroups` and `subgroupMinSize >= 32`.
+// (Refs #4722, #4798). Appended after resolve-compute.wgsl with `enable subgroups;` prepended
+// ONLY for `csResolveSeed` on devices with `subgroups` and `subgroupMinSize >= 32`.
 //
-// Each 32-thread workgroup (`@workgroup_size(32, 1, 1)`) covers an 8x4 output tile (two 4x4
-// quarter-res bloom cells). Deriving `(lx, ly)` directly from `subgroup_invocation_id` makes
-// XOR shuffle pairs spec-exact on every SIMD32/wave64 driver:
-//   - `^ 1u` and `^ 8u`: exact 2x2 quad averages matching PostPass's 4 bilinear taps at 4:1,
-//   - `^ 2u` and `^ 16u`: Karis-weighted 4x4 cell sum packed as `vec4<f32>(q * w, w)`,
-//   - lanes 0 and 4 write the left and right 1/4-res cells to `bloomSeedOut`.
-// PostPass then runs only a lightweight 1/4 -> 1/8 `csDown` pass, skipping the full-res
-// resolved history readback (~41.5 MB at Retina 2880x1800) with zero workgroupBarrier() stalls.
+// Each 64-thread workgroup (`@workgroup_size(64, 1, 1)`) covers a 16x4 output tile — matching
+// `csResolve`'s exact 81,000-workgroup footprint at 2880x1800 so Metal 3 keeps full threadgroup
+// occupancy without the 32-thread p95 dispatch cliff. Each 32-lane half covers an 8x4 tile
+// (two 4x4 quarter-res bloom cells) in row-major order:
+//   - On SIMD32 (Apple Metal 3, NVIDIA): two independent subgroups (`sg = subgroupBroadcastFirst(lid.x) >> 5u`,
+//     `lane = sgId & 31u`), zero cross-subgroup sync.
+//   - On Wave64+ (AMD RDNA/GCN): one subgroup (`sg = sgId >> 5u`, `lane = sgId & 31u`); XOR masks
+//     `1u, 8u, 2u, 16u` never flip bit 5 (32), so both 32-lane halves reduce independently.
+//   - `^ 1u` and `^ 8u`: exact 2x2 quad averages matching PostPass's 4 bilinear taps at 4:1.
+//   - `^ 2u` and `^ 16u`: Karis-weighted 4x4 cell sum packed as `vec4<f32>(q * w, w)`.
+//   - Cell leaders `((outCoord.x | outCoord.y) & 3) == 0` write the four 1/4-res cells to
+//     `bloomSeedOut`, keeping `wid`/`lid`/`sgId`/`sgSize` dead before `resolveAt()` (zero extra
+//     live registers across the resolve neighborhood fetch!).
+// PostPass then runs only a lightweight 1/4 -> 1/8 `csDown` pass, skipping the ~41.5 MB full-res
+// resolved history readback with zero `workgroupBarrier()` stalls and zero `var<workgroup>`.
 
 struct BloomSeedParams {
   // x: Karis firefly strength k (0 = plain box), y: seed width (1/4 res), z: seed height, w: unused.
@@ -26,47 +33,51 @@ fn seedSanitize(c: vec3<f32>) -> vec3<f32> {
   return min(select(vec3<f32>(0.0), c, c >= vec3<f32>(0.0)), SEED_MAX_FP16);
 }
 
-@compute @workgroup_size(32, 1, 1)
+@compute @workgroup_size(64, 1, 1)
 fn csResolveSeed(
   @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
   @builtin(subgroup_invocation_id) sgId: u32,
+  @builtin(subgroup_size) sgSize: u32,
 ) {
   let storageDim = vec2<i32>(textureDimensions(historyOut));
   let outDim = min(
     vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5)),
     storageDim,
   );
-  let lx = sgId & 7u;
-  let ly = sgId >> 3u;
-  let outCoord = vec2<i32>(i32(wid.x * 8u + lx), i32(wid.y * 4u + ly));
+  let sg = select(subgroupBroadcastFirst(lid.x) >> 5u, sgId >> 5u, sgSize >= 64u);
+  let lane = sgId & 31u;
+  let lx = sg * 8u + (lane & 7u);
+  let ly = lane >> 3u;
+  let outCoord = vec2<i32>(i32(wid.x * 16u + lx), i32(wid.y * 4u + ly));
   var seedCol = vec3<f32>(0.0);
   if (outCoord.x < outDim.x && outCoord.y < outDim.y) {
     let resolved = resolveAt(outCoord);
     textureStore(historyOut, outCoord, resolved);
     seedCol = seedSanitize(resolved.rgb);
   }
-  // 2x2 averages via 2 register shuffles (all 32 lanes participate uniformly; no early return).
+  // 2x2 averages via 2 register shuffles (all lanes participate uniformly; no early return).
   var q = (seedCol + subgroupShuffleXor(seedCol, 1u)) * 0.5;
   q = (q + subgroupShuffleXor(q, 8u)) * 0.5;
 
   // 4x4 Karis-weighted cell reduction via 2 vec4 register shuffles:
-  // lane 0 accumulates the left 4x4 cell (lx in 0..3), lane 4 the right 4x4 cell (lx in 4..7).
+  // lanes 0 and 4 in each 32-lane half hold the left and right 4x4 cell totals.
   let k = seedParams.cfg.x;
   let w = select(1.0, 1.0 / (1.0 + dot(q, SEED_LUMA * k)), k > 0.0);
   var acc = vec4<f32>(q * w, w);
   acc += subgroupShuffleXor(acc, 2u);
   acc += subgroupShuffleXor(acc, 16u);
 
-  if (sgId == 0u || sgId == 4u) {
-    let cellX = wid.x * 2u + (sgId >> 2u);
-    let cellY = wid.y;
-    let seedW = u32(max(seedParams.cfg.y, 0.0));
-    let seedH = u32(max(seedParams.cfg.z, 0.0));
+  if (((outCoord.x | outCoord.y) & 3) == 0) {
+    let cellX = outCoord.x >> 2;
+    let cellY = outCoord.y >> 2;
+    let seedW = i32(max(seedParams.cfg.y, 0.0));
+    let seedH = i32(max(seedParams.cfg.z, 0.0));
     if (cellX < seedW && cellY < seedH) {
       let cell = acc.rgb * (1.0 / max(acc.w, 1e-6));
       textureStore(
         bloomSeedOut,
-        vec2<i32>(i32(cellX), i32(cellY)),
+        vec2<i32>(cellX, cellY),
         vec4<f32>(min(cell, SEED_MAX_FP16), 1.0),
       );
     }

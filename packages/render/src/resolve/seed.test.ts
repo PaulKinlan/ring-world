@@ -130,7 +130,7 @@ describe('subgroup resolve bloom seed WGSL & pass integration (#4722)', () => {
     for (const seed of [RESOLVE_SEED_WGSL, RESOLVE_SEED_F16_WGSL]) {
       expect(seed.startsWith('enable subgroups;\n')).toBe(true);
       const body = stripComments(seed.slice(seed.indexOf('fn csResolveSeed(')));
-      expect(seed).toContain('@compute @workgroup_size(32, 1, 1)');
+      expect(seed).toContain('@compute @workgroup_size(64, 1, 1)');
       expect(seed).toContain(
         '@group(0) @binding(8) var bloomSeedOut: texture_storage_2d<rgba16float, write>;',
       );
@@ -139,8 +139,9 @@ describe('subgroup resolve bloom seed WGSL & pass integration (#4722)', () => {
       expect(body).not.toContain('var<workgroup>');
       expect(body).not.toContain('return;');
       expect(body.match(/subgroupShuffleXor\(/g)?.length).toBe(4);
-      expect(body).toContain('let lx = sgId & 7u;');
-      expect(body).toContain('let ly = sgId >> 3u;');
+      expect(body).toContain('let lane = sgId & 31u;');
+      expect(body).toContain('let lx = sg * 8u + (lane & 7u);');
+      expect(body).toContain('let ly = lane >> 3u;');
     }
     expect(RESOLVE_SEED_F16_WGSL.startsWith('enable subgroups;\nenable f16;\n')).toBe(true);
   });
@@ -227,11 +228,11 @@ describe('subgroup resolve bloom seed WGSL & pass integration (#4722)', () => {
     expect(resolve.seededFrames).toBe(0);
     await resolve.waitForPendingPipelines();
 
-    // Frame 3 (2880x1800 Retina): dispatches csResolveSeed 360x450 writing 720x450 seed!
+    // Frame 3 (2880x1800 Retina): dispatches csResolveSeed 180x450 writing 720x450 seed!
     sgMock.dispatches.length = 0;
     resolve.encode(makeCtx(sgMock.makeEncoder(), 2880, 1800, histView));
     expect(resolve.seededFrames).toBe(1);
-    expect(sgMock.dispatches).toEqual([{ pipe: 'resolve csResolveSeed', x: 360, y: 450 }]);
+    expect(sgMock.dispatches).toEqual([{ pipe: 'resolve csResolveSeed', x: 180, y: 450 }]);
     expect(
       sgMock.textures.some((t) => t.label === 'resolve.bloom.seed' && t.w === 720 && t.h === 450),
     ).toBe(true);
@@ -261,11 +262,11 @@ describe('subgroup resolve bloom seed WGSL & pass integration (#4722)', () => {
     ).toBe(true);
     expect(sgMock.dispatches.some((d) => d.pipe.includes('downFused'))).toBe(false);
 
-    // Frame 4 (odd Retina 2429x1518): resizes seed to 607x379, dispatches 304x380.
+    // Frame 4 (odd Retina 2429x1518): resizes seed to 607x379, dispatches 152x380.
     sgMock.dispatches.length = 0;
     resolve.encode(makeCtx(sgMock.makeEncoder(), 2429, 1518, histView));
     expect(resolve.seededFrames).toBe(2);
-    expect(sgMock.dispatches).toEqual([{ pipe: 'resolve csResolveSeed', x: 304, y: 380 }]);
+    expect(sgMock.dispatches).toEqual([{ pipe: 'resolve csResolveSeed', x: 152, y: 380 }]);
     expect(
       sgMock.textures.some((t) => t.label === 'resolve.bloom.seed' && t.w === 607 && t.h === 379),
     ).toBe(true);
