@@ -2,7 +2,7 @@
 
 - **Tool / Model:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/feat-4801-webmcp-builtin-ai`
-- **Base `origin/main`:** `49e36dc87`
+- **Base `origin/main`:** `8afa40e16` (post-`#4803` / `#4819`, merged cleanly after initial branch off `49e36dc87`)
 
 ## What Was Done
 
@@ -27,4 +27,4 @@
 - `pnpm biome check` (`9` files): **passed** (`0` warnings/errors).
 - `pnpm --filter @arcward/web typecheck`: **passed** (`0` errors).
 - `pnpm --filter @arcward/web exec vitest run --project node --repeats 5 src/builtin-ai/builtin-ai.test.ts src/webmcp/webmcp.test.ts`: **`2/2` files / `22/22` tests × 5 passed in `6.27 s`** (`builtin-ai.test.ts` `6/6` in `11 ms`, `webmcp.test.ts` `16/16` in `2.74 s`).
-- `pnpm check --browser=none` result recorded below after final commit.
+- Uncached `[chromium-slot]` full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (`907cb6445`, post-`origin/main` `8afa40e16` merge): **`pnpm check passed on 907cb6445 in 50 s`** (`0` cached across `4/4` Turbo `@arcward/web` tasks + `@arcward/web:test:browser`; `repo checks` `19/19` in `2.9 s`; `@arcward/web` `lint` `1016` files, `typecheck`, `build` `2397` modules, `test:node` **`280 passed (280)` files / `1581 passed (1581)` tests** in `6.27 s`; `@arcward/web:test:browser` **`chromium-isolated` `97 passed (97)` / `258 passed (258)`** in `20.15 s` + **`vitest.copy.config.ts` `22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`** in `11.35 s`).
