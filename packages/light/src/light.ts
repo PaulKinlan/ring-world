@@ -1,6 +1,11 @@
 // Scheme dispatch and public CPU functions for @arcward/light (plan section 9).
 
-import { LIGHT_BLOCK_FLOATS, type LightSample, type RingSpec } from '@arcward/core';
+import {
+  LIGHT_BLOCK_FLOATS,
+  type LightFaultOptions,
+  type LightSample,
+  type RingSpec,
+} from '@arcward/core';
 import { floorMod } from '@arcward/detmath';
 import {
   artificialDayFractionAt,
@@ -10,6 +15,11 @@ import {
   artificialPackUniforms,
   artificialTimeForDayFraction,
 } from './artificial/index.ts';
+import {
+  type CompiledRingFaults,
+  lightAtWithFaultsInto,
+  lightUniformsWithFaults,
+} from './faults/index.ts';
 import {
   orbitalDayFractionAt,
   orbitalDayLengthS,
@@ -143,7 +153,11 @@ export function lightAtInto(
   timeS: number,
   out: LightSample,
   repairedMask = 0,
+  faults?: CompiledRingFaults | LightFaultOptions,
 ): LightSample {
+  if (faults !== undefined) {
+    return lightAtWithFaultsInto(spec, absS, u, timeS, out, faults, repairedMask);
+  }
   if (!isPlainRecord(out) || !Array.isArray(out.sunDirLocal) || out.sunDirLocal.length < 3) {
     throw new RangeError('lightAtInto: out must be a valid LightSample');
   }
@@ -179,8 +193,9 @@ export function lightAt(
   timeS: number,
   out?: LightSample,
   repairedMask = 0,
+  faults?: CompiledRingFaults | LightFaultOptions,
 ): LightSample {
-  return lightAtInto(spec, absS, u, timeS, out ?? createLightSample(), repairedMask);
+  return lightAtInto(spec, absS, u, timeS, out ?? createLightSample(), repairedMask, faults);
 }
 
 /**
@@ -192,7 +207,12 @@ export function lightUniforms(
   timeS: number,
   out: Float32Array,
   repairedMask = 0,
+  faults?: CompiledRingFaults | LightFaultOptions,
 ): void {
+  if (faults !== undefined) {
+    lightUniformsWithFaults(spec, timeS, out, faults, repairedMask);
+    return;
+  }
   if (
     !out ||
     typeof out.length !== 'number' ||
