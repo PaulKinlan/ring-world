@@ -1,7 +1,7 @@
 // Types and physical defaults for hull-walk movement, magnetic boot limits, free-drift trajectory,
 // and automatic tether return (docs/tasks/sim-hull-walk.md, docs/design/60-the-hull-walk.md).
 import type { RingPos } from '@arcward/core';
-import type { HullFeatureKind, HullHatch, HullMaterial } from './hull-surface-mirror.ts';
+import type { HullFeatureKind, HullHatch, HullMaterial } from './hull-surface.ts';
 
 /** Execution order for `hullWalkSystem` (runs cleanly after `fly`, `player`, `craft`, `system-space`). */
 export const HULL_WALK_SYSTEM_ORDER = 245;

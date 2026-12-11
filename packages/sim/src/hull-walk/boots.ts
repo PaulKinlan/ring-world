@@ -1,7 +1,7 @@
 // Magnetic boot adhesion and release limit evaluation on the underside hull
 // (docs/tasks/sim-hull-walk.md, docs/design/60-the-hull-walk.md).
 import { STANDARD_GRAVITY_MPS2 } from '@arcward/core';
-import type { HullSurfaceSample } from './hull-surface-mirror.ts';
+import type { HullSurfaceSample } from './hull-surface.ts';
 import { type HullPhysicsSpec, outwardSpinGravityMps2 } from './physics.ts';
 import {
   type BootHoldEvaluation,

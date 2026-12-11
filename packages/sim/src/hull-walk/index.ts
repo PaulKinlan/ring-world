@@ -25,6 +25,8 @@ export {
 export {
   createFlatHullSampler,
   createHullSurfaceSample,
+  createWorldgenHatchesProvider,
+  createWorldgenHullSampler,
   HULL_WALK_FLAG,
   type HullDetail,
   type HullFeatureKind,
@@ -32,7 +34,7 @@ export {
   type HullMaterial,
   type HullSurfaceSample,
   type HullSurfaceSampler,
-} from './hull-surface-mirror.ts';
+} from './hull-surface.ts';
 export {
   createFreeDriftSample,
   evaluateFreeDriftAt,

@@ -19,11 +19,13 @@ import { createBootHoldEvaluation, evaluateBootHoldInto } from './boots.ts';
 import {
   createFlatHullSampler,
   createHullSurfaceSample,
+  createWorldgenHatchesProvider,
+  createWorldgenHullSampler,
   HULL_WALK_FLAG,
   type HullHatch,
   type HullSurfaceSample,
   type HullSurfaceSampler,
-} from './hull-surface-mirror.ts';
+} from './hull-surface.ts';
 import { createFreeDriftSample, evaluateFreeDriftInto, outwardSpinGravityMps2 } from './physics.ts';
 import {
   type BootHoldEvaluation,
@@ -53,6 +55,11 @@ interface HullWalkRuntime {
   lastRing: RingSpec | null;
   sampler: HullSurfaceSampler;
   hatchesProvider: ((pos: RingPos, radiusM: number) => readonly HullHatch[]) | null;
+  /** True once a caller attached its own sampler / provider; otherwise worldgen's are used. */
+  customSampler: boolean;
+  customHatches: boolean;
+  /** The ring the default worldgen sampler / provider were built for. */
+  defaultsRing: RingSpec | null;
   bootConfig: HullBootConfig;
   comfort: HullWalkComfort;
   lastHatch: HullHatch | null;
@@ -115,6 +122,9 @@ function createRuntime(ring: RingSpec | null): HullWalkRuntime {
     lastRing: ring,
     sampler: createFlatHullSampler(-520, 1),
     hatchesProvider: null,
+    customSampler: false,
+    customHatches: false,
+    defaultsRing: null,
     bootConfig: DEFAULT_HULL_BOOT_CONFIG,
     comfort: {
       reducedMotion: false,
@@ -285,10 +295,26 @@ function engageTether(rt: HullWalkRuntime, world: World): void {
   });
 }
 
+/**
+ * Uses the ring's generated underside (`@arcward/worldgen` `hullSurfaceInto` / `hullHatchesNear`)
+ * unless a caller attached its own; partial specs keep the flat stand-in.
+ */
+function ensureWorldgenDefaults(rt: HullWalkRuntime, ring: RingSpec): void {
+  if (rt.defaultsRing === ring) return;
+  rt.defaultsRing = ring;
+  if (!rt.customSampler) {
+    rt.sampler = createWorldgenHullSampler(ring) ?? createFlatHullSampler(-520, 1);
+  }
+  if (!rt.customHatches) {
+    rt.hatchesProvider = createWorldgenHatchesProvider(ring);
+  }
+}
+
 /** Attaches a custom hull surface sampler (e.g. `@arcward/worldgen` `hullSurfaceInto` or test terrain). */
 export function setHullSurfaceSampler(world: World, sampler: HullSurfaceSampler): void {
   const rt = getOrCreateRuntime(world);
   rt.sampler = sampler;
+  rt.customSampler = true;
 }
 
 /** Attaches a nearby-hatch query provider so walking past another hatch updates `lastHatch`. */
@@ -298,6 +324,7 @@ export function setHullHatchesProvider(
 ): void {
   const rt = getOrCreateRuntime(world);
   rt.hatchesProvider = provider;
+  rt.customHatches = provider !== null;
 }
 
 /** Overrides magnetic boot hold parameters (primarily for tests or difficulty presets). */
@@ -346,6 +373,7 @@ export function enterHullWalk(world: World, hatch: HullHatch): boolean {
   if (!world.flags.has(HULL_WALK_FLAG) || !world.ring || !hatch) return false;
   const rt = getOrCreateRuntime(world);
   rt.lastRing = world.ring;
+  ensureWorldgenDefaults(rt, world.ring);
   rt.lastHatch = hatch;
   copyPosInto(hatch.pos, rt.footPos);
   wrapPos(rt.footPos, world.ring.circumferenceM);

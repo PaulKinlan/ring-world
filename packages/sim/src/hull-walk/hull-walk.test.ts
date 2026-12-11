@@ -9,12 +9,14 @@ import {
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
+import { hullHatches, hullSurface } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { wrapPos } from '../core/pos.ts';
 import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { input } from '../core/test-fixtures.ts';
 import { createWorld, setRing, setSpin } from '../core/world.ts';
+import { sharedRingContext } from '../water/state.ts';
 import {
   createFlatHullSampler,
   createFreeDriftSample,
@@ -551,5 +553,70 @@ describe('sim-hull-walk (#4952, Idea G10, design 60)', () => {
       `[sim-hull-walk] 1024 ticks: raw=${budget.ms.toFixed(3)} ms, norm=${budget.normalisedMs.toFixed(3)} ms (factor=${budget.runnerFactor.toFixed(2)})`,
     );
     expect(budget.normalisedMs).toBeLessThan(20);
+  });
+  it('walks the real generated underside of amber-hollow from a worldgen hatch, falls, and is returned', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const ctx = sharedRingContext(spec);
+    const hatch = hullHatches(ctx, 0)[0];
+    expect(hatch).toBeDefined();
+    if (!hatch) return;
+
+    const world = createWorld([HULL_WALK_FLAG]);
+    setRing(world, spec, hatch.undercroftPos, [0, 0]);
+    const events: HullWalkEvent[] = [];
+    onHullWalkEvent(world, (e) => events.push(e));
+
+    // No sampler attached: the walk uses worldgen's own hull surface and hatches.
+    expect(enterHullWalk(world, hatch)).toBe(true);
+    const start = getHullWalkState(world);
+    const surf = hullSurface(ctx, hatch.pos, 'fine');
+    expect(start.footPos.h).toBeCloseTo(surf.heightM, 9);
+    expect(start.surfaceMaterial).toBe('hatch');
+    expect(start.footPos.h).toBeLessThan(hatch.foundationH);
+
+    // Slow walk spinward for 6 s over real ribs, plates and seams: boots never let go, and the
+    // feet follow the generated surface exactly.
+    world.view.yaw = 0;
+    for (let t = 0; t < 360; t++) {
+      world.input.prev = world.input.cur;
+      world.input.cur = input({ moveY: 1 });
+      world.input.primed = true;
+      world.tick++;
+      world.clock.timeS += DT;
+      stepHullWalk(world, DT);
+    }
+    const walked = getHullWalkState(world);
+    expect(walked.phase).toBe('walking');
+    expect(events).toHaveLength(0);
+    expect(walked.footPos.h).toBeCloseTo(hullSurface(ctx, walked.footPos, 'fine').heightM, 9);
+    expect(deltaPosS(hatch.pos, walked.footPos, spec.circumferenceM)).toBeGreaterThan(10);
+
+    // Jump off: exact free drift, the tether catches, and reels back to the worldgen hatch.
+    world.input.prev = input();
+    world.input.cur = input({ buttons: INPUT_BUTTONS.jump });
+    world.tick++;
+    world.clock.timeS += DT;
+    stepHullWalk(world, DT);
+    expect(getHullWalkState(world).phase).toBe('drifting');
+    for (let t = 0; t < 900 && getHullWalkState(world).phase !== 'walking'; t++) {
+      world.input.prev = world.input.cur;
+      world.input.cur = input();
+      world.tick++;
+      world.clock.timeS += DT;
+      stepHullWalk(world, DT);
+    }
+    const back = getHullWalkState(world);
+    expect(back.phase).toBe('walking');
+    expect(back.lastHatchId).toBe(hatch.id);
+    expect(Math.abs(deltaPosS(back.footPos, hatch.pos, spec.circumferenceM))).toBeLessThan(1e-6);
+    expect(events.map((e) => (e.type === 'released' ? e.reason : e.stage))).toEqual([
+      'jump',
+      'engaged',
+      'arrived',
+    ]);
+
+    // Cycle back in to the verified undercroft chamber above the hatch.
+    expect(exitHullWalk(world)).toBe(true);
+    expect(world.view.pos.h).toBeCloseTo(hatch.undercroftPos.h, 6);
   });
 });

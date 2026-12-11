@@ -32,3 +32,9 @@
 ## Follow-ups before Ready for Review
 
 1. Once `PR #5149` (`#4951` `worldgen-hull`) lands on `main`, merge `origin/main`, remove the local mirror types in `hull-surface-mirror.ts`, wire default `HullSurfaceSampler` + `HullHatchesProvider` directly to `@arcward/worldgen` (`hullSurfaceInto` + `hullHatchesNear`), add an integration test over real `worldgen` `amber-hollow` hull terrain + hatches, update `docs/design/60-the-hull-walk.md` "As built", and run final `[chromium-slot]` uncached `pnpm check`!
+
+## Update after `#4951` merged (`PR #5149`)
+
+- Merged `origin/main`; `hull-surface-mirror.ts` became `hull-surface.ts`, which now re-exports `@arcward/worldgen`'s `HullHatch` / `HullSurfaceSample` / `HULL_WALK_FLAG` and adds `createWorldgenHullSampler` / `createWorldgenHatchesProvider` (via `sharedRingContext`). With no sampler attached, the walk uses the ring's real generated underside and hatches; partial specs keep the flat stand-in. Sim's public exports no longer duplicate worldgen's hull names.
+- New test walks `amber-hollow`'s real underside from `hullHatches(ctx, 0)[0]` for 6 s (feet match `hullSurface` to `1e-9 m`, no release), jumps, is caught and reeled back to that hatch (`jump`, `engaged`, `arrived`), and cycles back in to the undercroft chamber. `5/5` tests, `--repeats 2`.
+- `docs/design/60-the-hull-walk.md` "As built" now covers the sim.
