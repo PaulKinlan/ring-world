@@ -158,6 +158,8 @@ describe('SeasonPreview', () => {
     const later = ecologyAt(11);
     eco.set(later);
     expect(eco.current).not.toEqual(later);
+    expect(ecoCh.normal).toBe(later);
+    expect(ecoCh.holding).toBe(true);
 
     preview.leave();
     expect(preview.active).toBe(false);

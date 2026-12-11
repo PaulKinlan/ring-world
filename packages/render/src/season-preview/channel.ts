@@ -34,6 +34,11 @@ export interface SetterChannelOptions<S> {
 export interface SetterChannel<S> extends SeasonChannel<S> {
   /** True while normal values are held back. */
   readonly holding: boolean;
+  /**
+   * The latest normal value anyone gave the setter (or `initial`). A `sample` function may
+   * read it to build a day's state on top of what does not depend on the season.
+   */
+  readonly normal: S | null;
   dispose(): void;
 }
 
@@ -65,6 +70,9 @@ export function createSetterChannel<S>(opts: SetterChannelOptions<S>): SetterCha
     name: opts.name,
     get holding(): boolean {
       return holding;
+    },
+    get normal(): S | null {
+      return normal;
     },
     prepare(dayOfYear: number, slot: SeasonSlot<S>): boolean {
       const s = opts.sample(dayOfYear);

@@ -68,7 +68,7 @@ Code: `packages/render/src/season-preview/`. Workbench: `packages/render/workben
   damage) and the weather sample (`WeatherPass.setWeatherSample`: rain or snow, how much,
   temperature, cloud, wind). The passes have no getter, so a channel wraps the setter on
   that one pass object: it remembers the latest normal value, holds normal values back
-  while the preview is up, and hands the latest one to the pass on `leave()`. No pass was
+  while the preview is up, and hands the latest one to the pass on `leave()` (`channel.normal` reads it). No pass was
   edited.
 - What a day looks like is not decided in the renderer (it may not import worldgen). The
   caller gives each channel a `sample(dayOfYear)` function; the web app will answer it from
