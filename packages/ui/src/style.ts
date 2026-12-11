@@ -75,6 +75,13 @@ export const UI_CSS = `
     overscroll-behavior: contain;
     scrollbar-width: thin;
   }
+  /* Walk / Fly / Craft can grow tall in Fly with Craft and Autopilot open. When the column is
+     full it gives way together with the tool panels and scrolls inside itself (it has
+     overflow-y: auto) instead of pushing into the bottom right corner. */
+  .aw-ui .aw-top-right > .aw-p-mode {
+    flex: 0 1 auto;
+    min-height: 52px;
+  }
   /* The dev-only Performance HUD gives way first. */
   .aw-ui .aw-top-right > .aw-p-perf-hud {
     flex: 0 1000 auto;
