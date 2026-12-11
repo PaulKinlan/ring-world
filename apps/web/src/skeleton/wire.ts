@@ -72,10 +72,27 @@ export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = [
   'terminator-weather',
 ];
 
+/**
+ * M2 things to find and leave in the world, on by default since 2026-12-11 (decisions
+ * `2026-12-09-extra-m2-features-kept` and `2026-12-11-flags-on-as-much-as-possible`): 3D
+ * ruins, stations and craft models, trail cairns, echo stones, river bottles and wind
+ * chimes, and the sky signals of living-artefact rings. Each has a render pass, so the
+ * names must reach the workers. Left off a low-quality start like the living ring;
+ * `?flags=no-<name>` switches one off.
+ */
+export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] = [
+  'models',
+  'signal-cairns',
+  'echo-stones',
+  'physical-artifacts',
+  'sky-living-artefact-signals',
+];
+
 /** The umbrella opt-out for `LIVING_RING_DEFAULT_FLAGS`: `?flags=no-living-ring`. */
 export const LIVING_RING_UMBRELLA = 'living-ring';
 
 const LIVING_RING_SET = new Set<string>(LIVING_RING_DEFAULT_FLAGS);
+const WORLD_OBJECTS_SET = new Set<string>(WORLD_OBJECTS_DEFAULT_FLAGS);
 
 /**
  * Flags every worker gets by default; `?flags=no-<flag>` or `?flags=-<flag>` turns one off,
@@ -104,6 +121,8 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   'ui-mobile-layout',
   // M3 (see LIVING_RING_DEFAULT_FLAGS): left out again on a low-quality start.
   ...LIVING_RING_DEFAULT_FLAGS,
+  // M2 world objects (see WORLD_OBJECTS_DEFAULT_FLAGS): also left out on a low-quality start.
+  ...WORLD_OBJECTS_DEFAULT_FLAGS,
 ];
 
 /** True when `requested` explicitly opts out of `flag` via `no-<flag>` or `-<flag>`. */
@@ -153,6 +172,7 @@ export function resolveSkeletonDefaultFlags(
   for (const f of SKELETON_DEFAULT_FLAGS) {
     if (hifiDisabled && M15_HIFI_VISUAL_SET.has(f)) continue;
     if (livingOff && LIVING_RING_SET.has(f)) continue;
+    if (options?.lowStart === true && WORLD_OBJECTS_SET.has(f)) continue;
     if (isFlagDisabled(safeReq, f)) continue;
     add(f);
   }

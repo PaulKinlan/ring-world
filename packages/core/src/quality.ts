@@ -225,3 +225,50 @@ export function qualityPresetFromLegacy(quality: Quality): QualityPreset {
 export function resolveQualityPreset(quality: Quality, preset?: QualityPreset): QualityPreset {
   return isQualityPreset(preset) ? preset : qualityPresetFromLegacy(quality);
 }
+
+/**
+ * What the final picture may hold (docs/design/42-hdr-sky.md). `standard` is today's
+ * picture: nothing brighter than white. `extended` asks for a canvas that can show
+ * highlights above white on a high dynamic range screen. The page decides (a worker
+ * cannot ask `matchMedia('(dynamic-range: high)')`) and tells the render worker on the
+ * `init` and `setQuality` messages. Absent means `standard`.
+ */
+export type OutputRange = 'standard' | 'extended';
+
+export const OUTPUT_RANGES: readonly OutputRange[] = ['standard', 'extended'];
+
+/** Runtime guard checking whether an unknown value is a valid `OutputRange`. */
+export function isOutputRange(value: unknown): value is OutputRange {
+  return value === 'standard' || value === 'extended';
+}
+
+/** The range a message asks for: `standard` unless it says `extended`. */
+export function resolveOutputRange(range?: OutputRange): OutputRange {
+  return range === 'extended' ? 'extended' : 'standard';
+}
+
+/** Presets that may use `extended` output. Low never does (42, "What stays standard"). */
+export const QUALITY_PRESET_ALLOWS_HDR: Readonly<Record<QualityPreset, boolean>> = {
+  low: false,
+  medium: true,
+  high: true,
+  ultra: true,
+};
+
+/**
+ * The `hdrHeadroom` dial: how many times brighter than standard white the brightest
+ * highlights may go (42, choice H2). 1 is off: the standard picture, byte for byte.
+ */
+export const HDR_HEADROOM_OFF = 1;
+/** The designed headroom when HDR is on. */
+export const HDR_HEADROOM_DEFAULT = 2.5;
+/** The top of the player's slider. */
+export const HDR_HEADROOM_MAX = 4;
+
+/** A headroom inside 1..4. Absent, not a number or below 1 reads as off (1). */
+export function clampHdrHeadroom(headroom?: number): number {
+  if (headroom === undefined || Number.isNaN(headroom) || headroom <= HDR_HEADROOM_OFF) {
+    return HDR_HEADROOM_OFF;
+  }
+  return Math.min(headroom, HDR_HEADROOM_MAX);
+}
