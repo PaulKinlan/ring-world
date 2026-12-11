@@ -432,19 +432,16 @@ async function canPresent(): Promise<boolean> {
 }
 
 /**
- * Feature flags whose dormant `@arcward/ui` panels hydrate asynchronously inside
+ * Eagerly-hydrating feature flags whose `@arcward/ui` panels load asynchronously inside
  * `#arcward-ui [data-panel="<id>"]` after boot (`packages/ui/src/lazy.ts`, #5050).
+ * Dormant zero-import flags (`flag-hub`, `world-lab`, `coriolis-hops`, `rim-ascender`,
+ * `hydro-skimmer`) intentionally stay empty until triggered by hotkey/launcher and are excluded.
  */
 const LAZY_FLAG_TO_PANEL: readonly (readonly [flagName: string, panelId: string])[] = [
   ['physical-artifacts', 'artifacts'],
   ['signal-cairns', 'cairns'],
   ['echo-stones', 'echo-stones'],
   ['fauna', 'fauna-guide'],
-  ['flag-hub', 'flag-hub'],
-  ['world-lab', 'world-lab'],
-  ['coriolis-hops', 'coriolis-hops'],
-  ['rim-ascender', 'rim-ascender'],
-  ['hydro-skimmer', 'hydro-skimmer'],
 ];
 
 async function laptopPage(search: string) {
