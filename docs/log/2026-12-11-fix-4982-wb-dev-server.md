@@ -1,0 +1,26 @@
+# 2026-12-11 — Fix `/wb/` Workbench Dev-Server Resolution (`Closes #4982`)
+
+- **Tool / Agent:** Antigravity (`render-taa`)
+- **Branch:** `antigravity/fix-4982-wb-dev-server` (base: `origin/main` `7d5d5f064`)
+- **Issue:** `Closes #4982`
+
+## Root Cause
+
+`apps/web/dev/workbenches.ts` rewrote `/wb/<pkg>/<file>.html` directly to `/@fs<repo>/packages/<pkg>/workbench/<file>.html`. Vite's static `/@fs` middleware served those `.html` files as raw bytes without running `transformIndexHtml`, leaving:
+1. Inline `<script type="module">` imports (`../src/...`, `@arcward/*`, `./_shared.ts`) untransformed (26 workbenches across `packages/render/workbench/` and `packages/worldgen/workbench/`).
+2. External `<script type="module" src="../src/...">` tags (9 workbenches) resolving in the browser to `/wb/src/...` (which `workbenchTarget` mapped to nonexistent `packages/src/workbench/...`, causing the SPA fallback to answer `text/html`).
+3. External `<script type="module" src="/src/...">` tags (`ambient.html`, `atmosphere.html`, `atmosphere-hifi.html`, `resolve.html`) resolving to nonexistent `apps/web/src/...`.
+
+## Fix (`apps/web/dev/workbenches.ts`)
+
+1. **`rewriteWorkbenchHtml(html, repo, pkg)`**: Rewrites `<script src>` and `<link href>` attributes pointing to `../src/...` or package-local `/src/...` (when present inside `packages/<pkg>/src/`) into `/@fs` URLs while leaving HTML comments, inline script bodies, and traversal paths untouched.
+2. **Vite HTML transformation with Collector Worker headers preserved**: Runs workbench `.html` page requests (both `/wb/<pkg>/<file>.html` and custom `/wb/<pkg>/` hubs, skipping non-page queries like `?raw`/`?html-proxy`) through `rewriteWorkbenchHtml` + `server.transformIndexHtml('/@fs<filePath>', rewritten, originalUrl)` so Vite compiles inline `<script type="module">` blocks (`../src/...`, `@arcward/*`, `./...`) via `?html-proxy` relative to the real source file, caching the transformed HTML under `cacheDir/pages/<pkg>/...` so the collector Worker still serves it with `COOP`, `COEP`, `CORP`, and `Reporting-Endpoints`.
+3. **`workbenchSrcTarget(repo, url, referer)`**: Rejects `pkg === 'src'` in `workbenchTarget` and resolves `/wb/src/<file>` requests carrying a `/wb/<pkg>/...` `Referer` to `packages/<pkg>/src/<file>` with the same strict traversal/encoding/backslash/NUL guard (supporting direct relative fetches and `curl` checks).
+
+## Verification
+
+- **Live all-workbench sweep (`pnpm dev` Vite + Collector Worker):** verified **`54/54`** `packages/*/workbench/*.html` pages (`htmlOk: 54`, `scriptsOk: 52/52` module scripts returning `200 text/javascript` + `COEP: require-corp`, `0` failures) plus direct `/wb/src/post/workbench.ts` with `Referer` returning `200 text/javascript`.
+- **Unit & dev-server tests:**
+  - `apps/web/dev/workbenches.test.ts --repeats 5`: **`7/7` × 5 PASS (`39 ms`)**.
+  - `apps/web/dev/serve.test.ts`: **`5/5` PASS (`1.88 s`)** covering `post.html`, `craft.html`, `ambient.html`, `world-markings.html`, `worldgen/terrain.html`, `core.html`, and direct `/wb/src/post/workbench.ts` with `Referer`.
+- **Off-GPU workspace check (`pnpm check --browser=none --no-shared-browser`):** recorded below after commit; full `[chromium-slot]` `pnpm check` will run once `main-red` (`#4990`) clears.
