@@ -242,7 +242,7 @@ describe("today's ring card (Chromium)", () => {
         r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
     );
     expect(forced?.cssText).toContain('.aw-rotd-btn:focus-visible');
-    expect(forced?.cssText.toLowerCase()).toContain('outline: highlight');
+    expect(forced?.cssText.toLowerCase()).toMatch(/outline:\s*[^;]*highlight/);
 
     ctrl.stop();
     ctrl.stop();

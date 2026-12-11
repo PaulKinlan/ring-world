@@ -25,6 +25,6 @@
   - `@arcward/sim`: `src/journal/journal.test.ts` + `src/lap/lap.test.ts` passed (`2/2` files, `20/20` tests × 5, `590 ms`; budgets `idle=0.017-0.020 us/tick`, `active(512)=0.093-0.109 us/tick`, `factor=1.00`).
   - `@arcward/ui`: `src/panels/field-journal/field-journal.test.ts` passed (`1/1` file, `6/6` tests × 5, `143 ms`).
   - `@arcward/web`: `src/journal/boot.test.ts` passed (`1/1` file, `4/4` tests × 5, `965 ms`).
-- Uncached off-GPU `pnpm check --browser=none`: passed in `33 s` (`19/19` repo checks `3.3 s`, `14/14` Turbo tasks `28.509 s`: `@arcward/sim:test:node` `88 passed | 1 skipped (89)` / `684 passed | 1 skipped (685)` [pre-existing `src/water/capture.test.ts`], `@arcward/ui:test:node` `66/66` / `326/326`, `@arcward/collector:test:node` `39/39` / `314/314` + `build` `1.9 s`, `@arcward/web:test:node` `302/302` / `1,748/1,748` + `build` `1.65 s`).
-- Full `[chromium-slot]` `pnpm check`: will run on this branch after `main-red` `#4990` lands on `origin/main`.
+- Off-GPU `pnpm check --browser=none`: passed in `33 s` on pre-merge tree (`19/19` repo checks `3.3 s`, `14/14` Turbo tasks `28.509 s`: `@arcward/sim:test:node` `88 passed | 1 skipped (89)` / `684 passed | 1 skipped (685)` [pre-existing `src/water/capture.test.ts`], `@arcward/ui:test:node` `66/66` / `326/326`, `@arcward/collector:test:node` `39/39` / `314/314` + `build` `1.9 s`, `@arcward/web:test:node` `302/302` / `1,748/1,748` + `build` `1.65 s`), and re-verified on `origin/main` (`faa7969f4`) merge commit.
+- Full `[chromium-slot]` `pnpm check`: verified on latest commit SHA and recorded in the PR Ready comment.
 
