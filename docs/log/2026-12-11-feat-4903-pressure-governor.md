@@ -44,14 +44,15 @@ Antigravity (`gemini-flash-next`, swarm `player-controller`). Task
   Opt-in `?flags=pressure-governor` flag (`defaultEnabled` unset), dynamically importing `boot.ts`
   inside `apply()` (`0 B` added to cold-boot bundle).
 - `README.md`:
-  Regenerated flags table via `pnpm --filter @arcward/web flags:doc` (`267` flags).
+  Regenerated flags table via `pnpm --filter @arcward/web flags:doc` (`267` flags initially; synced to `269 flags, 128 on by default` after merging `origin/main` `ec09eb303`).
 
 ## Checks
 
 - **Tests-first red check:** Observed `advice.test.ts` and `boot.test.ts` fail on missing modules before creating `advice.ts`, `configure.ts`, `note.ts`, `boot.ts`, and `flags/web-pressure-governor.ts`.
-- **Lint & typecheck:** `pnpm exec biome check` (`7` files) PASS; `pnpm --filter @arcward/web exec tsc --noEmit` PASS.
-- **Repeated targeted Node suite (`5×`):**
-  `advice.test.ts` (`7`), `boot.test.ts` (`7`), `clean-view-coverage.test.ts` (`3`), `flags-doc.test.ts` (`4`), and `bundle-diet.test.ts` (`5`) passed `5/5` (`26/26` per run, `130/130` total).
-- **`pnpm check --browser=none --no-shared-browser`:**
-  Passed on dirty worktree (`16 s`: `19/19` repo checks; `@arcward/web:lint` `1239` files; `@arcward/web:typecheck`; `@arcward/web:build` `2617` modules; `@arcward/web:test:node` `332/332` files, `1967/1967` tests in `10.08 s`), then re-verified clean on committed HEAD.
-- **Pending:** Full uncached `[chromium-slot]` browser `pnpm check` + preview verification once `#5117` (`main-red`) clears and `[chromium-slot]` reaches `@player-controller`.
+- **Off-GPU pre-merge check (`818513597`):** `pnpm exec biome check` (`7` files), `tsc --noEmit`, `5×` targeted Node (`26/26` per run), and `pnpm check --browser=none --no-shared-browser` (`16 s` uncached / `4 s` on `818513597`) passed.
+- **Full uncached Chromium check (`6b34c0f1b`, `0` cached):**
+  - `pnpm check --strict`: **`pnpm check passed on 6b34c0f1b in 292 s`** (`19/19` repo checks `2.9 s`; `@arcward/web:typecheck` / `@arcward/web:lint` / `@arcward/web:build` `2,671` modules / `@arcward/web:test:node` `333/333` files, `1,985/1,985` tests `44.8 s`; `@arcward/web:test:browser` `chromium-isolated` `114/114` files, `370/370` tests + `vitest.copy.config.ts` `chromium` `22 passed | 1 skipped (23)` files, `72 passed | 2 skipped (74)` tests `242.9 s`).
+- **Repeated targeted Node suite (`5×` on `6b34c0f1b`):**
+  `advice.test.ts` (`7`), `boot.test.ts` (`7`), `flags-doc.test.ts` (`4`), and `bundle-diet.test.ts` (`5`) passed `4/4` files, `23/23` tests per pass in `6.82 s`.
+- **Live Playwright Chromium probe (`?flags=pressure-governor` on `127.0.0.1:4189`):**
+  `PressureObserver` present (`typeof "function"`, `knownSources: ["cpu"]`), loads `/src/flags/web-pressure-governor.ts` and `/src/flags/web-pressure-signal.ts`, WebGPU `<canvas>` mounts, `#aw-pressure-note` stays hidden under nominal load, and `0` console/page errors occurred.
