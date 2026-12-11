@@ -7,6 +7,7 @@
 // Every helper here therefore listens on all four gesture events and retries `resume()` / `unlock()`
 // until the context reaches `'running'` (or `'closed'` / `dispose()`).
 import { obs } from '@arcward/obs';
+import { createBudgetedYieldQueue } from '../skeleton/frame-yield.ts';
 
 /** Canonical user-gesture events capable of unlocking Web Audio across desktop and iOS WebKit. */
 export const AUDIO_UNLOCK_GESTURE_EVENTS = ['pointerdown', 'touchend', 'click', 'keydown'] as const;
@@ -79,6 +80,45 @@ function safeObsError(err: unknown, where: string): void {
   } catch {
     // Telemetry errors must never break gesture unlock or teardown.
   }
+}
+
+const audioPostUnlockQueue = createBudgetedYieldQueue({
+  alwaysYieldBeforeJob: true,
+});
+
+export interface AudioPostUnlockOptions {
+  readonly isDisposed?: () => boolean;
+}
+
+/**
+ * Schedules heavy Web Audio graph/worklet initialization in a serialized FIFO queue separated by
+ * `yieldToMain()` (`scheduler.yield()`), keeping user-gesture handlers fast (<5 ms INP) while
+ * leaving synchronous `new AudioContext()` + `ctx.resume()` inside the gesture turn.
+ */
+export function enqueueAudioPostUnlock(task: () => void, opts: AudioPostUnlockOptions = {}): void {
+  audioPostUnlockQueue.enqueue(task, { isCanceled: opts.isDisposed });
+}
+
+export interface RunAudioPostUnlockOptions extends AudioPostUnlockOptions {
+  readonly forceSync?: boolean;
+}
+
+/**
+ * Runs `task` immediately for programmatic `.unlock()` calls (`ev === undefined`), custom test
+ * mocks (`forceSync: true`), or headless Node environments without native `AudioWorkletNode`;
+ * in live browsers with DOM gesture events, schedules it cleanly via `enqueueAudioPostUnlock`.
+ */
+export function runAudioPostUnlock(
+  ev: Event | undefined,
+  task: () => void,
+  opts: RunAudioPostUnlockOptions = {},
+): void {
+  if (opts.isDisposed?.()) return;
+  if (opts.forceSync || !ev || typeof AudioWorkletNode !== 'function') {
+    task();
+    return;
+  }
+  enqueueAudioPostUnlock(task, { isDisposed: opts.isDisposed });
 }
 
 /** Returns `AudioContext` or legacy `webkitAudioContext` constructor when available on `globalThis`. */

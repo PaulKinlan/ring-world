@@ -5,6 +5,7 @@
 import { defaultWorkers } from '../app.ts';
 import { isExplicitFlag } from '../skeleton/explicit-flag.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import type { WeatherHudController } from '../weather/boot.ts';
 
 /** Canonical flag name matching `WEATHER_FLAG` in `@arcward/worldgen`. */
@@ -91,7 +92,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: WeatherHudController | undefined;
 
-    void import('../weather/boot.ts').then(
+    mountLazyFlag(
+      () => import('../weather/boot.ts'),
       ({ attachWeatherHud }) => {
         if (stopped) {
           closePortQuietly(renderPort);
@@ -104,9 +106,12 @@ const flag: FeatureFlag = {
           initialVisible: isExplicitFlag(app, flag.name),
         });
       },
-      () => {
-        closePortQuietly(renderPort);
-        // Optional feature flag: dynamic load failure never blocks the page.
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          closePortQuietly(renderPort);
+          // Optional feature flag: dynamic load failure never blocks the page.
+        },
       },
     );
 
