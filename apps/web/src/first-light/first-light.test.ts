@@ -32,6 +32,7 @@ function makeFakeApp(
     name?: string;
     explicitT?: number;
     explicitSector?: { i: number; j: number };
+    explicitLook?: readonly [number, number];
     pos?: RingPos;
   } = {},
 ) {
@@ -68,6 +69,7 @@ function makeFakeApp(
       flags: ['first-light'],
       ...(opts.explicitT !== undefined ? { t: opts.explicitT } : {}),
       ...(opts.explicitSector !== undefined ? { sector: opts.explicitSector } : {}),
+      ...(opts.explicitLook !== undefined ? { look: opts.explicitLook } : {}),
     },
     flags: ['first-light'],
     sim,
@@ -385,6 +387,21 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
       expect(shared.sent.some((m) => m.type === 'setTime')).toBe(false);
       expect(shared.sent.some((m) => m.type === 'teleport')).toBe(false);
       sharedCtrl.stop();
+
+      // Bare ring link with explicit ?look= preserves camera look (never overwritten by arrival framing, #4990).
+      const looked = makeFakeApp({
+        name: 'amber-reach',
+        explicitT: 0.45,
+        explicitLook: [0, (40 * Math.PI) / 180],
+      });
+      const lookedCtrl = attachFirstLight(looked.app, {
+        doc: dom.doc,
+        win: dom.win,
+        getRingContext: () => null,
+      });
+      expect(looked.sent.some((m) => m.type === 'setTime')).toBe(false);
+      expect(looked.sent.some((m) => m.type === 'teleport')).toBe(false);
+      lookedCtrl.stop();
     } finally {
       vi.useRealTimers();
     }

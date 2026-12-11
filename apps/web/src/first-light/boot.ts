@@ -287,10 +287,15 @@ export function attachFirstLight(
     const ctx = getCtx(spec);
     const target = pickFirstLightTarget(spec, ctx, pos);
 
-    // On a fresh start (no explicit ?t= or sector in URL), time arrival to an upcoming dawn/eclipse
-    // and gently aim toward the scenic landmark + rising ring arch without moving the player's spot.
+    // On a fresh start (no explicit ?t=, sector, or ?look= in URL), time arrival to an upcoming
+    // dawn/eclipse and gently aim toward the scenic landmark + rising ring arch without moving the
+    // player's spot.
     const hasExplicitTime = app.address?.t !== undefined && Number.isFinite(app.address.t);
     const hasExplicitPlace = app.address?.sector !== undefined;
+    const hasExplicitLook =
+      Array.isArray(app.address?.look) &&
+      Number.isFinite(app.address.look[0]) &&
+      Number.isFinite(app.address.look[1]);
 
     if (applyArrivalFraming && !hasExplicitTime && spectacleChoice && app.sim) {
       try {
@@ -305,7 +310,13 @@ export function attachFirstLight(
     }
 
     let framedYaw = initialYaw;
-    if (applyArrivalFraming && !hasExplicitPlace && app.sim && isFinitePos(rawPos)) {
+    if (
+      applyArrivalFraming &&
+      !hasExplicitPlace &&
+      !hasExplicitLook &&
+      app.sim &&
+      isFinitePos(rawPos)
+    ) {
       framedYaw = target ? target.yawRad : initialYaw;
       const framedPitch = target ? target.pitchRad : FIRST_LIGHT_ARCH_PITCH_RAD;
       try {
