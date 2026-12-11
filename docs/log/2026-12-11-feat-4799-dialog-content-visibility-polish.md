@@ -20,4 +20,10 @@
 
 ## Checks
 
-- Off-GPU check (`pnpm check --browser=none`) and full `[chromium-slot]` uncached `pnpm check` results: recorded below once complete.
+- Full uncached workspace + Chromium `pnpm check` on `8bd31d34a`:
+  - `pnpm check passed on 8bd31d34a in 101 s` (`0 cached, 7 total` node/lint/typecheck/build + `0 cached, 2 total` browser tasks)
+  - `repo checks`: 19/19 passed
+  - `@arcward/ui:lint`: Checked 275 files (`180 ms`), `@arcward/ui:typecheck`: PASS, `@arcward/ui:test:node`: 68 passed (68) / 333 passed (333) (`1.07 s`), `@arcward/ui:test:browser`: 55 passed (55) / 306 passed (306) (`4.60 s`)
+  - `@arcward/web:lint`: Checked 1232 files (`579 ms`), `@arcward/web:typecheck`: PASS, `@arcward/web:build`: built in `4.79 s`, `@arcward/web:test:node`: 330 passed (330) / 1953 passed (1953) (`11.55 s`)
+  - `@arcward/web:test:browser` (`chromium-isolated`): 113 passed (113) / 364 passed (364) (`49.59 s`); `vitest.copy.config.ts`: 22 passed | 1 skipped (23) / 72 passed | 2 skipped (74) (`27.57 s`)
+- Prior off-GPU check (`69a214de6`): `pnpm check passed on 69a214de6 in 135 s` (`--browser=none`, `0 cached, 7 total`) and 5× targeted Node repeats (`@arcward/ui` `3/3` / `17/17`, `@arcward/web` `2/2` / `19/19`).
