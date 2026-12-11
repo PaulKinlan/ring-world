@@ -27,6 +27,7 @@
 - Updated [`apps/web/src/signal-fires/model.ts`](../../apps/web/src/signal-fires/model.ts): added `SharedFireRecord`, `setSharedFires()`, `upsertSharedFire()`, `removeSharedFire()`, and merged `fireInReach()` / `rows()` / `renderLists()` deduplicating within `1 m` (preferring server IDs for feeding) while leaving `localStorage` purely local.
 - Added [`apps/web/src/signal-fires/remote.ts`](../../apps/web/src/signal-fires/remote.ts): `detectSharedSignalFiresWorld()` matches `detectSharedEchoWorld` (`/w/...` or `app.route?.kind === 'shared'`; strictly silent with zero fetches/timers on `/` and `/r/...`), polls `/r/:ring/fires` every `60 s`, and posts strictly `{ pos }` (`POST /r/:ring/fires`) and `{}` (`POST /r/:ring/fires/:id/feed`) with `X-Arcward-Player-Id`.
 - Wired [`apps/web/src/signal-fires/boot.ts`](../../apps/web/src/signal-fires/boot.ts) so shared fires feed `SignalFiresPass` (`near`/`far`) and panel rows alongside local ones, falling back cleanly to local storage when offline/5xx.
+- Updated [`apps/web/src/save-registry/stores.ts`](../../apps/web/src/save-registry/stores.ts): registered the unexported `'device'` key `'arcward.signal-fires.player-id.v1'` (`signal-fires-player-id`).
 - Added [`apps/web/src/signal-fires/remote.test.ts`](../../apps/web/src/signal-fires/remote.test.ts) and extended [`apps/web/src/signal-fires/boot.browser.test.ts`](../../apps/web/src/signal-fires/boot.browser.test.ts).
 
 ## Budget & Size Estimate (10,000 alight fires)
