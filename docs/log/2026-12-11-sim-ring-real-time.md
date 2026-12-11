@@ -60,7 +60,7 @@ Moved: none inside `packages/sim` needed moving in the folders this task owns.
 
 - Float64 at 3e7 s resolves about 4 ns, so ticked ring time drifts under 1 ms an hour; the
   0.25 s pull-back covers the rest.
-- Tests: `src/clock/real-time.test.ts` (18), `src/clock/worker-real-time.test.ts` (4),
+- Tests: `src/clock/real-time.test.ts` (15), `src/clock/worker-real-time.test.ts` (4),
   `src/clock/clock.test.ts` (7, untouched).
 
 ## Left for later
