@@ -218,6 +218,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'upcoming-watch',
+    `${WEB}/upcoming`,
+    'Places watched for upcoming events, per ring',
+    [localPrefix('arcward.upcoming.watch.v1:')],
+    { perRing: true, holdsText: true },
+  ),
+  entry(
+    'progress',
     'vista-bookmarks',
     `${UI}/panels/share`,
     'Saved vistas',
