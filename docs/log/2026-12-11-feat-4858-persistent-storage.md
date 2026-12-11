@@ -21,4 +21,4 @@
 
 - Focused Node `--repeats 5` (`persistence.test.ts`, `stores.test.ts`, `bundle-diet.test.ts`, `bare-launchers.test.ts`): passed (`4/4` files, `20/20` tests × 5, `18.55 s`).
 - Uncached off-GPU `pnpm check --browser=none` (`49b11fe98` merged): passed in `29 s` (`19/19` repo checks, `4/4` Turbo tasks `21.654 s`: `@arcward/web` `lint` `1,115` files, `typecheck`, `build`, `test:node` `307/307` files / `1,775/1,775` tests in `18.79 s`).
-- Full `[chromium-slot]` `pnpm check`: verified on latest commit SHA and recorded in PR Ready comment.
+- Full uncached `[chromium-slot]` `pnpm check` on `c6fe951f8` (merged latest `origin/main`): `pnpm check passed on c6fe951f8 in 74 s` (`0` cached; `19/19` repo checks `3.6 s`; `typecheck, lint, Node tests, and build (affected)` `4/4` tasks `14.8 s`, `@arcward/web:test:node` `313/313` files / `1,824/1,824` tests; `@arcward/web:test:browser` `55.0 s`, `chromium-isolated` `105/105` / `298/298` + `vitest.copy.config.ts` `22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`).
