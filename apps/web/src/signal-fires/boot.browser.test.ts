@@ -139,4 +139,101 @@ describe('signal fires panel (?flags=signal-fires)', () => {
     document.documentElement.classList.add('aw-clean');
     expect(root && getComputedStyle(root).display).toBe('none');
   });
+
+  it('merges shared fires across two browser sessions and feeds remote fires without leaking local fetches', async () => {
+    const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'small' });
+    let timeS = T0;
+    const fires: Array<{
+      id: string;
+      pos: RingPos;
+      litAtS: number;
+      burnsOutAtS: number;
+    }> = [];
+    const fetchStub = async (input: string, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input, 'https://arcward.test');
+      if (url.pathname.endsWith('/feed') && init?.method === 'POST') {
+        const fire = fires[0];
+        if (!fire)
+          return new Response(JSON.stringify({ ok: false, code: 'unknown-fire' }), { status: 404 });
+        fire.burnsOutAtS = Math.min(timeS + 24 * 3600, fire.burnsOutAtS + 12 * 3600);
+        return new Response(JSON.stringify({ ok: true, fire }), { status: 200 });
+      }
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { pos: RingPos };
+        const created = {
+          id: `remote-${fires.length + 1}`,
+          pos: body.pos,
+          litAtS: timeS,
+          burnsOutAtS: timeS + 12 * 3600,
+        };
+        fires.push(created);
+        return new Response(JSON.stringify({ ok: true, fire: created }), { status: 201 });
+      }
+      return new Response(
+        JSON.stringify({ ok: true, ringKey: 'amber-hollow', serverTimeS: timeS, fires }),
+        { status: 200 },
+      );
+    };
+
+    const drawnA: { near: readonly RenderFire[]; far: readonly RenderFire[] }[] = [];
+    const drawnB: { near: readonly RenderFire[]; far: readonly RenderFire[] }[] = [];
+    const posA: RingPos = { ts0: 10, s: 5, u: 0, h: 101.65 };
+    const appA = {
+      spec,
+      route: { kind: 'shared' },
+      sim: { send() {} },
+      readLiveView: () => ({ tick: 1, pos: posA, look: [0, 0] as const }),
+      exitPointerLock() {},
+    } as unknown as App;
+
+    const first = attachSignalFires(appA, {
+      now: () => timeS,
+      getGroundHeightM: () => 100,
+      fetchImpl: fetchStub,
+      pollIntervalMs: 0,
+      renderSender: {
+        send: (_k, near, far) => void drawnA.push({ near, far }),
+        clear() {},
+        close() {},
+      },
+    });
+    cleanups.push(() => first.stop());
+    document.querySelector<HTMLButtonElement>('.aw-signal-fires [data-action="light"]')?.click();
+    await new Promise((r) => setTimeout(r, 15));
+    first.stop();
+
+    timeS += 3600;
+    const posB: RingPos = { ts0: 10, s: 7, u: 0, h: 101.65 };
+    const appB = {
+      spec,
+      route: { kind: 'shared' },
+      sim: { send() {} },
+      readLiveView: () => ({ tick: 1, pos: posB, look: [0, 0] as const }),
+      exitPointerLock() {},
+    } as unknown as App;
+
+    const second = attachSignalFires(appB, {
+      now: () => timeS,
+      getGroundHeightM: () => 100,
+      fetchImpl: fetchStub,
+      pollIntervalMs: 0,
+      renderSender: {
+        send: (_k, near, far) => void drawnB.push({ near, far }),
+        clear() {},
+        close() {},
+      },
+    });
+    cleanups.push(() => second.stop());
+    await second.pollShared();
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(drawnB.at(-1)?.near).toHaveLength(1);
+    const feedBtn = document.querySelector<HTMLButtonElement>(
+      '.aw-signal-fires [data-action="feed"]',
+    );
+    expect(feedBtn?.hidden).toBe(false);
+    feedBtn?.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(fires[0]?.burnsOutAtS).toBe(timeS + 23 * 3600);
+  });
 });

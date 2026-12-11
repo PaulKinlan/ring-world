@@ -15,22 +15,36 @@ import {
 import { lightAtWithFaultsInto } from '@arcward/light';
 import { ringKey } from '@arcward/ringspec';
 import {
+  checkSiteProximity,
+  createRingRepairLog,
+  type FaultRepairState,
+  parseRepairSnapshot,
+  type RepairRejectReason,
+  type RepairWorkOutcome,
+  type RingRepairLog,
+} from '@arcward/sim';
+import {
   describeRingFaults,
   type RingContext,
   type RingFaultDetail,
   type RingFaultScale,
   ringContext,
 } from '@arcward/worldgen';
-import {
-  checkSiteProximity,
-  createRingRepairLog,
-  type FaultRepairState,
-  isValidRingPos,
-  parseRepairSnapshot,
-  type RepairRejectReason,
-  type RepairWorkOutcome,
-  type RingRepairLog,
-} from './sim-mirror.ts';
+
+function isValidRingPos(pos: unknown): pos is RingPos {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
+  const p = pos as RingPos;
+  return (
+    typeof p.ts0 === 'number' &&
+    Number.isFinite(p.ts0) &&
+    typeof p.s === 'number' &&
+    Number.isFinite(p.s) &&
+    typeof p.u === 'number' &&
+    Number.isFinite(p.u) &&
+    typeof p.h === 'number' &&
+    Number.isFinite(p.h)
+  );
+}
 
 const TWO_PI = 2 * Math.PI;
 const ARTIFICIAL_SEGMENTS = 24;
@@ -239,7 +253,9 @@ export function computeOverheadArchLook(
       ? spec.circumferenceM
       : safeR * TWO_PI;
   const camYaw = Number.isFinite(currentLook[0]) ? floorMod(currentLook[0], TWO_PI) : 0;
-  const maxPitch = LOOK_PITCH_LIMIT_RAD - 0.04;
+  // Cap upward arch gaze near ~54° (0.95 rad) so both the overhead luminous spine/arch and the
+  // curving ring band stay clearly framed without staring straight up into the zenith pole.
+  const maxPitch = Math.min(LOOK_PITCH_LIMIT_RAD - 0.04, 0.95);
 
   const targetSNorm = floorMod(fault.span.startNorm + fault.span.lengthNorm * 0.5, 1);
   const camSNorm = isValidRingPos(playerPos)
@@ -264,11 +280,12 @@ export function computeOverheadArchLook(
   const dz = safeR - camH - q * safeR * Math.cos(phi);
   const horiz = Math.hypot(dx, dy);
 
-  // When standing straight beneath the center of an axial/plate span, preserve horizontal facing
-  // cleanly while tilting clearly skyward so the lit segment above fills the frame.
+  // When near the fault's ring longitude (`|dx| < 0.025 * R`), keep facing cleanly along the ring
+  // arch rather than snapping 90° sideways solely because `u` sits off centerline, while tilting
+  // clearly skyward toward the overhead spine / arch span.
   const minPitch = fault.kind === 'transit-line' ? 0.36 : 0.62;
-  if (horiz < safeR * 0.0025 && dz > 0) {
-    const pitch = Math.min(maxPitch, Math.max(currentLook[1] || 0, 1.16));
+  if (Math.abs(dx) < safeR * 0.025 && dz > 0) {
+    const pitch = Math.min(maxPitch, Math.max(currentLook[1] || 0, 0.78));
     return [camYaw, pitch];
   }
 

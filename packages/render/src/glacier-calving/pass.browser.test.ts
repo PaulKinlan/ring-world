@@ -5,7 +5,10 @@ import { debugRing } from '../debug/ring.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+} from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import { createGlacierCalvingPass, flag, GLACIER_CALVING_PASS_ORDER } from './pass.ts';
 import type { GlacierCalvingHeightSampler } from './placement.ts';
@@ -320,7 +323,14 @@ describe('GlacierCalvingPass (WebGPU, ?flags=glacier-calving)', () => {
       console.info(
         `gpu.glacier-calving ${isSoftware ? '320x180' : '1080p'} high (f16=${benchPass.stats.usedF16}, sw=${isSoftware}, drawn=${benchPass.stats.visibleCount}, calls=${benchPass.stats.drawCalls}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );
-      expect(p50).toBeLessThan(isSoftware ? 25.0 : 2.0);
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.glacier-calving',
+        p50Ms: p50,
+        p95Ms: p95,
+        hardwareCapMs: 2.0,
+        software: isSoftware,
+        sampleCount: hist.count,
+      });
     }
   });
 });

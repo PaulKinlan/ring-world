@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  assertHardwareGpuTimestampBudget,
   DEFAULT_HARDWARE_HERO_TIER,
   DEFAULT_HARDWARE_LAPTOP_TIER,
   DEFAULT_SOFTWARE_HERO_TIER,
@@ -123,5 +124,82 @@ describe('testing/software-adapter (#1496)', () => {
       tierForAdapter(throwingAdapter, null as unknown as Parameters<typeof tierForAdapter>[1])
         .laptop,
     ).toEqual(DEFAULT_HARDWARE_LAPTOP_TIER);
+  });
+
+  it('enforces strict hardware GPU p50 budgets while skipping brittle wall-clock caps on software adapters (#5060)', () => {
+    expect(
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.rim-lightning',
+        p50Ms: 0.21,
+        p95Ms: 0.35,
+        hardwareCapMs: 2.5,
+        software: false,
+        sampleCount: 24,
+      }),
+    ).toBe(true);
+
+    expect(() =>
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.rim-lightning',
+        p50Ms: 2.5,
+        hardwareCapMs: 2.5,
+        software: false,
+      }),
+    ).toThrow(/exceeded budget 2\.5 ms/);
+
+    expect(() =>
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.rim-lightning',
+        p50Ms: 4.1,
+        hardwareCapMs: 2.5,
+        software: false,
+      }),
+    ).toThrow(/4\.1000 ms exceeded budget 2\.5 ms/);
+
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      // High software timing (e.g. 232 ms SwiftShader load spike) logs cleanly and does not fail.
+      expect(
+        assertHardwareGpuTimestampBudget({
+          label: 'gpu.rim-lightning',
+          p50Ms: 232.0,
+          p95Ms: 310.5,
+          hardwareCapMs: 2.5,
+          software: true,
+          sampleCount: 6,
+        }),
+      ).toBe(false);
+      expect(infoSpy).toHaveBeenCalledWith(
+        expect.stringContaining('software WebGPU p50=232.0000 ms p95=310.5000 ms (n=6)'),
+      );
+    } finally {
+      infoSpy.mockRestore();
+    }
+
+    // Invalid/NaN/negative readings still fail on both hardware and software adapters.
+    expect(() =>
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.bad',
+        p50Ms: Number.NaN,
+        hardwareCapMs: 2.5,
+        software: true,
+      }),
+    ).toThrow(/finite non-negative/);
+    expect(() =>
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.bad',
+        p50Ms: -0.1,
+        hardwareCapMs: 2.5,
+        software: true,
+      }),
+    ).toThrow(/finite non-negative/);
+    expect(() =>
+      assertHardwareGpuTimestampBudget({
+        label: 'gpu.bad',
+        p50Ms: 0.1,
+        hardwareCapMs: 0,
+        software: false,
+      }),
+    ).toThrow(/positive finite hardwareCapMs/);
   });
 });

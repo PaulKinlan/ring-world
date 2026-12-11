@@ -1046,7 +1046,7 @@ describe('DiggingPass Phase 2 WGSL f16 and lazy specialization', () => {
     expect(isDiggingPosInOneillWindow(optA, { ts0: 48, s: 0, u: 0, h: 0 })).toBe(false);
 
     // Verify pass-level usingF16, reducedMotion, pendingSpecializedPipelineCount & Option B exclusion.
-    const pass = createDiggingPass({ reducedMotion: true });
+    const pass = createDiggingPass({ reducedMotion: true, uploadSliceMs: 0 });
     expect(pass.reducedMotion).toBe(true);
     expect(pass.usingF16).toBe(false);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
@@ -1287,7 +1287,7 @@ describe('DiggingPass Phase 2 WGSL f16 and lazy specialization', () => {
       queue: { writeBuffer },
     } as unknown as GPUDevice;
 
-    const pass = new DiggingPass();
+    const pass = new DiggingPass({ uploadSliceMs: 0 });
     await pass.init(mockDevice, optBTrimmed);
     expect(pass.usingF16).toBe(false);
     expect(pass.stats.usingF16).toBe(false);

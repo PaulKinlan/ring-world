@@ -1,150 +1,45 @@
-// Temporary local mirror of PR #5150 (`packages/sim/src/ring-repairs`, #4936) so
-// `web-ring-repairs` (#4938) builds cleanly in parallel inside its `owns` directory while
-// `PR #5150` lands on `main`. Delete this file and swap imports to `@arcward/sim` once
-// `PR #5150` merges (AGENTS.md parallel dependency rule).
+// Single-player ring repair progression, local save persistence, deterministic replay,
+// and live `RepairSet` emission for `@arcward/light` (#4936, design 55 / idea G5).
 import {
   createRepairSet,
-  deltaPosS,
   isRingFault,
   isRingFaultId,
   type LightFaultOptions,
+  type LightSample,
   type RepairSet,
   type RingFault,
   type RingFaultId,
-  type RingFaultKind,
   type RingKey,
   type RingPos,
   type RingSpec,
   repairSetToArray,
 } from '@arcward/core';
+import {
+  type CompiledRingFaults,
+  compileRingFaults,
+  createLightSample,
+  lightAtWithFaultsInto,
+} from '@arcward/light';
 import { obs } from '@arcward/obs';
-import { classifyFaultScale } from '@arcward/worldgen';
-
-/** Local-save snapshot format version for ring repairs. */
-export const RING_REPAIR_SNAPSHOT_VERSION = 1;
-
-/** Default work-zone radius (metres) when a fault omits `site.radiusM`. */
-export const DEFAULT_REPAIR_SITE_RADIUS_M = 24;
-
-/** Maximum vertical tolerance (metres) added to horizontal work-zone reach for shaft/rim sites. */
-export const DEFAULT_REPAIR_VERTICAL_TOLERANCE_M = 8;
-
-/** Ordered engineering work actions performed at a repair site, keyed by `RingFaultKind`. */
-export const DEFAULT_REPAIR_SEQUENCES: Readonly<Record<RingFaultKind, readonly string[]>> =
-  Object.freeze({
-    'light-segment': Object.freeze([
-      'isolate-bus',
-      'replace-emitter',
-      'rebalance-rail',
-      'restore-power',
-    ]),
-    'shadow-plate': Object.freeze(['unlock-brake', 'clear-bearing', 'sync-drive', 'release-plate']),
-    'transit-line': Object.freeze([
-      'inspect-break',
-      'weld-guideway',
-      'align-coil',
-      'energise-span',
-    ]),
-  });
-
-export interface FaultWorkTuning {
-  readonly workPerStep?: number;
-  readonly stepDurationS?: number;
-  readonly siteRadiusM?: number;
-  readonly sequence?: readonly string[];
-}
-
-export interface ResolvedFaultTuning {
-  readonly workPerStep: number;
-  readonly stepDurationS: number;
-  readonly siteRadiusM: number;
-  readonly sequence: readonly string[];
-}
-
-export interface RingRepairLogOptions {
-  readonly tuning?: Readonly<Record<RingFaultId, FaultWorkTuning>>;
-}
-
-export type RepairRejectReason =
-  | 'unknown-fault'
-  | 'already-repaired'
-  | 'invalid-amount'
-  | 'invalid-time'
-  | 'invalid-pos'
-  | 'too-far'
-  | 'cooldown';
-
-export interface FaultRepairState {
-  readonly fault: RingFault;
-  readonly workDone: number;
-  readonly workNeeded: number;
-  readonly progress: number;
-  readonly completed: boolean;
-  readonly completedAtS: number | null;
-  readonly stepsCompleted: number;
-  readonly stepsRemaining: number;
-  readonly currentStep: string | null;
-  readonly stepDurationS: number;
-  readonly workPerStep: number;
-  readonly siteRadiusM: number;
-  readonly cooldownLeftS: number;
-}
-
-export interface RepairWorkOutcome {
-  readonly ok: boolean;
-  readonly reason?: RepairRejectReason;
-  readonly faultId: RingFaultId;
-  readonly workAdded: number;
-  readonly workDone: number;
-  readonly workNeeded: number;
-  readonly completed: boolean;
-  readonly actionId?: string;
-  readonly distanceM?: number;
-  readonly cooldownLeftS?: number;
-}
-
-export interface RepairWorkOptions {
-  readonly atS?: number;
-  readonly pos?: RingPos;
-  readonly enforceProximity?: boolean;
-}
-
-export type RepairEvent =
-  | {
-      readonly type: 'repairProgress';
-      readonly faultId: RingFaultId;
-      readonly workAdded: number;
-      readonly workDone: number;
-      readonly workNeeded: number;
-      readonly stepIndex: number;
-      readonly actionId?: string;
-      readonly atS: number;
-    }
-  | {
-      readonly type: 'repairComplete';
-      readonly faultId: RingFaultId;
-      readonly fault: RingFault;
-      readonly completedAtS: number;
-      readonly repairs: RepairSet;
-      readonly lightOptions: LightFaultOptions;
-    };
-
-export type RepairEventListener = (event: RepairEvent) => void;
-
-export interface RingRepairSnapshotEntry {
-  readonly faultId: RingFaultId;
-  readonly workDone: number;
-  readonly stepsCompleted: number;
-  readonly lastActionS: number | null;
-  readonly completedAtS: number | null;
-}
-
-export interface RingRepairSnapshot {
-  readonly version: typeof RING_REPAIR_SNAPSHOT_VERSION;
-  readonly ringKey: RingKey;
-  readonly repaired: readonly RingFaultId[];
-  readonly entries: readonly RingRepairSnapshotEntry[];
-}
+import { ringKey } from '@arcward/ringspec';
+import { ringContext, ringFaults } from '@arcward/worldgen';
+import type { World } from '../core/types.ts';
+import { checkSiteProximity, isValidRingPos, resolveFaultTuning } from './steps.ts';
+import {
+  type FaultRepairState,
+  type RepairEvent,
+  type RepairEventListener,
+  type RepairOp,
+  type RepairRejectReason,
+  type RepairReplayResult,
+  type RepairWorkOptions,
+  type RepairWorkOutcome,
+  type ResolvedFaultTuning,
+  RING_REPAIR_SNAPSHOT_VERSION,
+  type RingRepairLogOptions,
+  type RingRepairSnapshot,
+  type RingRepairSnapshotEntry,
+} from './types.ts';
 
 interface InternalFaultRecord {
   readonly fault: RingFault;
@@ -155,15 +50,6 @@ interface InternalFaultRecord {
   completedAtS: number | null;
 }
 
-const SNAPSHOT_KEYS = ['version', 'ringKey', 'repaired', 'entries'] as const;
-const ENTRY_KEYS = [
-  'faultId',
-  'workDone',
-  'stepsCompleted',
-  'lastActionS',
-  'completedAtS',
-] as const;
-
 const isValidTime = (t: unknown): t is number =>
   typeof t === 'number' && Number.isFinite(t) && t >= 0;
 
@@ -172,81 +58,14 @@ function hasOnlyKeys(value: object, allowed: readonly string[]): boolean {
   return keys.length === allowed.length && keys.every((k) => allowed.includes(k));
 }
 
-export function isValidRingPos(pos: unknown): pos is RingPos {
-  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
-  const p = pos as RingPos;
-  return (
-    typeof p.ts0 === 'number' &&
-    Number.isFinite(p.ts0) &&
-    typeof p.s === 'number' &&
-    Number.isFinite(p.s) &&
-    typeof p.u === 'number' &&
-    Number.isFinite(p.u) &&
-    typeof p.h === 'number' &&
-    Number.isFinite(p.h)
-  );
-}
-
-export function resolveFaultTuning(
-  fault: RingFault,
-  override?: FaultWorkTuning,
-): ResolvedFaultTuning {
-  const scale = classifyFaultScale(fault.workNeeded);
-  const defaultWorkPerStep = scale === 'solo' ? 4 : scale === 'party' ? 8 : 12;
-  const defaultDurationS = scale === 'solo' ? 4 : scale === 'party' ? 6 : 8;
-  const defaultRadiusM =
-    typeof fault.site.radiusM === 'number' &&
-    Number.isFinite(fault.site.radiusM) &&
-    fault.site.radiusM > 0
-      ? fault.site.radiusM
-      : DEFAULT_REPAIR_SITE_RADIUS_M;
-  const defaultSeq = DEFAULT_REPAIR_SEQUENCES[fault.kind];
-
-  const workPerStep =
-    override?.workPerStep !== undefined &&
-    Number.isFinite(override.workPerStep) &&
-    override.workPerStep > 0
-      ? override.workPerStep
-      : defaultWorkPerStep;
-
-  const stepDurationS =
-    override?.stepDurationS !== undefined &&
-    Number.isFinite(override.stepDurationS) &&
-    override.stepDurationS >= 0
-      ? override.stepDurationS
-      : defaultDurationS;
-
-  const siteRadiusM =
-    override?.siteRadiusM !== undefined &&
-    Number.isFinite(override.siteRadiusM) &&
-    override.siteRadiusM > 0
-      ? override.siteRadiusM
-      : defaultRadiusM;
-
-  const customSeq =
-    Array.isArray(override?.sequence) &&
-    override.sequence.length > 0 &&
-    override.sequence.every((s) => typeof s === 'string' && s.length > 0)
-      ? override.sequence
-      : defaultSeq;
-
-  return { workPerStep, stepDurationS, siteRadiusM, sequence: customSeq };
-}
-
-export function checkSiteProximity(
-  playerPos: RingPos,
-  sitePos: RingPos,
-  circumferenceM: number,
-  siteRadiusM: number,
-): { readonly inside: boolean; readonly distanceM: number } {
-  const ds = deltaPosS(playerPos, sitePos, circumferenceM);
-  const du = playerPos.u - sitePos.u;
-  const dh = Math.abs(playerPos.h - sitePos.h);
-  const horizM = Math.sqrt(ds * ds + du * du);
-  const dist3dM = Math.sqrt(horizM * horizM + dh * dh);
-  const inside = horizM <= siteRadiusM && dh <= siteRadiusM + DEFAULT_REPAIR_VERTICAL_TOLERANCE_M;
-  return { inside, distanceM: dist3dM };
-}
+const SNAPSHOT_KEYS = ['version', 'ringKey', 'repaired', 'entries'] as const;
+const ENTRY_KEYS = [
+  'faultId',
+  'workDone',
+  'stepsCompleted',
+  'lastActionS',
+  'completedAtS',
+] as const;
 
 function refuseOutcome(
   faultId: RingFaultId,
@@ -267,65 +86,11 @@ function refuseOutcome(
   };
 }
 
-export function parseRepairSnapshot(value: unknown): RingRepairSnapshot | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  if (!hasOnlyKeys(value, SNAPSHOT_KEYS)) return null;
-  const raw = value as Record<string, unknown>;
-  if (raw.version !== RING_REPAIR_SNAPSHOT_VERSION) return null;
-  if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return null;
-  if (!Array.isArray(raw.repaired) || !Array.isArray(raw.entries)) return null;
-
-  const repairedSet = new Set<RingFaultId>();
-  for (let i = 0; i < raw.repaired.length; i++) {
-    const id = raw.repaired[i];
-    if (!isRingFaultId(id)) return null;
-    repairedSet.add(id);
-  }
-
-  const entries: RingRepairSnapshotEntry[] = [];
-  const seenEntry = new Set<RingFaultId>();
-  for (let i = 0; i < raw.entries.length; i++) {
-    const item = raw.entries[i];
-    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
-    if (!hasOnlyKeys(item, ENTRY_KEYS)) return null;
-    const e = item as Record<string, unknown>;
-    if (!isRingFaultId(e.faultId) || seenEntry.has(e.faultId)) return null;
-    seenEntry.add(e.faultId);
-
-    if (typeof e.workDone !== 'number' || !Number.isFinite(e.workDone) || e.workDone < 0) {
-      return null;
-    }
-    if (
-      typeof e.stepsCompleted !== 'number' ||
-      !Number.isInteger(e.stepsCompleted) ||
-      e.stepsCompleted < 0
-    ) {
-      return null;
-    }
-    const lastActionS =
-      e.lastActionS === null ? null : isValidTime(e.lastActionS) ? e.lastActionS : undefined;
-    if (lastActionS === undefined) return null;
-    const completedAtS =
-      e.completedAtS === null ? null : isValidTime(e.completedAtS) ? e.completedAtS : undefined;
-    if (completedAtS === undefined) return null;
-
-    entries.push({
-      faultId: e.faultId,
-      workDone: e.workDone,
-      stepsCompleted: e.stepsCompleted,
-      lastActionS,
-      completedAtS,
-    });
-  }
-
-  return {
-    version: RING_REPAIR_SNAPSHOT_VERSION,
-    ringKey: raw.ringKey,
-    repaired: repairSetToArray(repairedSet),
-    entries,
-  };
-}
-
+/**
+ * Pure, deterministic single-player repair state log for one ring.
+ * Tracks per-fault work progress, enforces site proximity + effort cadence on `performWorkStep`,
+ * emits `repairComplete` strictly once per fault, and maintains a compact `RepairSet` for light.
+ */
 export class RingRepairLog {
   readonly ringKey: RingKey;
   readonly circumferenceM: number;
@@ -334,6 +99,8 @@ export class RingRepairLog {
   readonly #records = new Map<RingFaultId, InternalFaultRecord>();
   readonly #repaired = new Set<RingFaultId>();
   readonly #listeners = new Set<RepairEventListener>();
+  #repairVersion = 0;
+  #compiledCache: { spec: RingSpec; version: number; compiled: CompiledRingFaults } | null = null;
 
   constructor(
     key: RingKey,
@@ -367,6 +134,7 @@ export class RingRepairLog {
     this.faults = Object.freeze(cleanFaults);
   }
 
+  /** Subscribes to `repairProgress` and `repairComplete` events. Returns unsubscribe function. */
   onRepairEvent(listener: RepairEventListener): () => void {
     this.#listeners.add(listener);
     return () => {
@@ -374,10 +142,12 @@ export class RingRepairLog {
     };
   }
 
+  /** Returns a fresh compact `RepairSet` snapshot of all completed fault ids. */
   repairSet(): RepairSet {
     return createRepairSet(this.#repaired);
   }
 
+  /** Returns the `{ faults, repairs }` bundle ready for fault-aware light evaluation. */
   lightFaultOptions(): LightFaultOptions {
     return {
       faults: this.faults,
@@ -385,6 +155,24 @@ export class RingRepairLog {
     };
   }
 
+  /**
+   * Returns a cached immutable `CompiledRingFaults` table for `spec`, re-compiling lazily
+   * only when the ring's `RepairSet` changes (zero per-frame allocation on the hot path).
+   */
+  compiledLightFaults(spec: RingSpec): CompiledRingFaults {
+    const cached = this.#compiledCache;
+    if (cached && cached.spec === spec && cached.version === this.#repairVersion) {
+      return cached.compiled;
+    }
+    const compiled = compileRingFaults(spec, this.faults, this.#repaired);
+    this.#compiledCache = { spec, version: this.#repairVersion, compiled };
+    return compiled;
+  }
+
+  /**
+   * Returns a 24-bit repaired segment mask for Scheme C `'artificial'` rings (`bit i = 1`
+   * for every repaired `'light-segment'` fault with a valid `segmentIndex` in `0..23`).
+   */
   artificialRepairedMask(): number {
     let mask = 0;
     for (const id of this.#repaired) {
@@ -400,12 +188,14 @@ export class RingRepairLog {
     return mask >>> 0;
   }
 
+  /** Reads the current progress and site-sequence state of `faultId`, or `null` if unknown. */
   repairState(faultId: RingFaultId, nowS?: number): FaultRepairState | null {
     const rec = this.#records.get(faultId);
     if (!rec) return null;
     return this.#toState(rec, nowS);
   }
 
+  /** Returns current states for every fault on this ring, in deterministic fault order. */
   allRepairStates(nowS?: number): FaultRepairState[] {
     const out: FaultRepairState[] = [];
     for (let i = 0; i < this.faults.length; i++) {
@@ -417,6 +207,11 @@ export class RingRepairLog {
     return out;
   }
 
+  /**
+   * Applies `amount` units of repair work to `faultId`.
+   * Caps at `workNeeded`, completes permanently on reaching `workNeeded`, and emits
+   * `repairComplete` strictly once.
+   */
   repairWork(faultId: RingFaultId, amount: number, opts?: RepairWorkOptions): RepairWorkOutcome {
     const rec = this.#records.get(faultId);
     if (!rec) return refuseOutcome(faultId, 'unknown-fault');
@@ -437,14 +232,16 @@ export class RingRepairLog {
         rec.tuning.siteRadiusM,
       );
       distanceM = prox.distanceM;
-      if (!prox.inside) {
-        return refuseOutcome(faultId, 'too-far', rec, { distanceM: prox.distanceM });
-      }
+      if (!prox.inside) return refuseOutcome(faultId, 'too-far', rec, { distanceM });
     }
 
     return this.#applyWork(rec, amount, atS, undefined, distanceM);
   }
 
+  /**
+   * Executes one real-effort sequenced work action at `faultId`'s repair site.
+   * Requires standing within `siteRadiusM` and waiting `stepDurationS` ring seconds between steps.
+   */
   performWorkStep(faultId: RingFaultId, playerPos: RingPos, nowS: number): RepairWorkOutcome {
     const rec = this.#records.get(faultId);
     if (!rec) return refuseOutcome(faultId, 'unknown-fault');
@@ -480,6 +277,7 @@ export class RingRepairLog {
     return this.#applyWork(rec, rec.tuning.workPerStep, nowS, actionId, prox.distanceM);
   }
 
+  /** Exports a compact, JSON-serialisable local save snapshot of this ring's repairs. */
   exportSnapshot(): RingRepairSnapshot {
     const entries: RingRepairSnapshotEntry[] = [];
     for (let i = 0; i < this.faults.length; i++) {
@@ -504,6 +302,11 @@ export class RingRepairLog {
     };
   }
 
+  /**
+   * Restores persisted local repair progress for this ring. Returns `false` if the snapshot
+   * targets a different ring or is malformed. Does not re-fire `repairComplete` for already
+   * persisted completions.
+   */
   importSnapshot(snapshot: RingRepairSnapshot): boolean {
     const clean = parseRepairSnapshot(snapshot);
     if (!clean || clean.ringKey !== this.ringKey) return false;
@@ -541,6 +344,8 @@ export class RingRepairLog {
       this.#repaired.add(id);
     }
 
+    this.#repairVersion += 1;
+    this.#compiledCache = null;
     return true;
   }
 
@@ -560,6 +365,8 @@ export class RingRepairLog {
     if (justCompleted) {
       rec.completedAtS = atS;
       this.#repaired.add(rec.fault.id);
+      this.#repairVersion += 1;
+      this.#compiledCache = null;
     }
 
     this.#emit({
@@ -647,6 +454,7 @@ export class RingRepairLog {
   }
 }
 
+/** Creates a deterministic `RingRepairLog` for one ring and its generated fault list. */
 export function createRingRepairLog(
   key: RingKey,
   spec: Pick<RingSpec, 'circumferenceM'>,
@@ -654,4 +462,173 @@ export function createRingRepairLog(
   options?: RingRepairLogOptions,
 ): RingRepairLog {
   return new RingRepairLog(key, spec, faults, options);
+}
+
+/** Convenience wrapper calling `log.repairWork(faultId, amount, opts)`. */
+export function repairWork(
+  log: RingRepairLog,
+  faultId: RingFaultId,
+  amount: number,
+  opts?: RepairWorkOptions,
+): RepairWorkOutcome {
+  return log.repairWork(faultId, amount, opts);
+}
+
+/** Convenience wrapper calling `log.repairState(faultId, nowS)`. */
+export function repairState(
+  log: RingRepairLog,
+  faultId: RingFaultId,
+  nowS?: number,
+): FaultRepairState | null {
+  return log.repairState(faultId, nowS);
+}
+
+/** Validates and parses a JSON-decoded `RingRepairSnapshot`, or returns `null` if malformed. */
+export function parseRepairSnapshot(value: unknown): RingRepairSnapshot | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (!hasOnlyKeys(value, SNAPSHOT_KEYS)) return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.version !== RING_REPAIR_SNAPSHOT_VERSION) return null;
+  if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return null;
+  if (!Array.isArray(raw.repaired) || !Array.isArray(raw.entries)) return null;
+
+  const repairedSet = new Set<RingFaultId>();
+  for (let i = 0; i < raw.repaired.length; i++) {
+    const id = raw.repaired[i];
+    if (!isRingFaultId(id)) return null;
+    repairedSet.add(id);
+  }
+
+  const entries: RingRepairSnapshotEntry[] = [];
+  const seenEntries = new Set<RingFaultId>();
+  for (let i = 0; i < raw.entries.length; i++) {
+    const item = raw.entries[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    if (!hasOnlyKeys(item, ENTRY_KEYS)) return null;
+    const e = item as Record<string, unknown>;
+    if (!isRingFaultId(e.faultId) || seenEntries.has(e.faultId)) return null;
+    if (typeof e.workDone !== 'number' || !Number.isFinite(e.workDone) || e.workDone < 0) {
+      return null;
+    }
+    if (
+      typeof e.stepsCompleted !== 'number' ||
+      !Number.isSafeInteger(e.stepsCompleted) ||
+      e.stepsCompleted < 0
+    ) {
+      return null;
+    }
+    if (e.lastActionS !== null && !isValidTime(e.lastActionS)) return null;
+    if (e.completedAtS !== null && !isValidTime(e.completedAtS)) return null;
+    seenEntries.add(e.faultId);
+    entries.push({
+      faultId: e.faultId,
+      workDone: e.workDone,
+      stepsCompleted: e.stepsCompleted,
+      lastActionS: e.lastActionS,
+      completedAtS: e.completedAtS,
+    });
+  }
+
+  return {
+    version: RING_REPAIR_SNAPSHOT_VERSION,
+    ringKey: raw.ringKey,
+    repaired: repairSetToArray(repairedSet),
+    entries,
+  };
+}
+
+/**
+ * Deterministically replays a sequence of recorded `RepairOp`s on a fresh `RingRepairLog`,
+ * returning identical snapshot, outcomes, completions, and final `RepairSet` on every run.
+ */
+export function replayRepairOps(
+  key: RingKey,
+  spec: Pick<RingSpec, 'circumferenceM'>,
+  faults: readonly RingFault[],
+  ops: readonly RepairOp[],
+  options?: RingRepairLogOptions,
+): RepairReplayResult {
+  const log = createRingRepairLog(key, spec, faults, options);
+  const completions: Extract<RepairEvent, { readonly type: 'repairComplete' }>[] = [];
+  log.onRepairEvent((ev) => {
+    if (ev.type === 'repairComplete') completions.push(ev);
+  });
+
+  const outcomes: RepairWorkOutcome[] = [];
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    if (!op) continue;
+    if (op.op === 'step') {
+      outcomes.push(log.performWorkStep(op.faultId, op.pos, op.atS));
+    } else {
+      outcomes.push(
+        log.repairWork(op.faultId, op.amount, {
+          atS: op.atS,
+          ...(op.pos !== undefined ? { pos: op.pos } : {}),
+          ...(op.enforceProximity !== undefined ? { enforceProximity: op.enforceProximity } : {}),
+        }),
+      );
+    }
+  }
+
+  return {
+    snapshot: log.exportSnapshot(),
+    repairs: log.repairSet(),
+    outcomes,
+    completions,
+  };
+}
+
+/**
+ * Evaluates lighting at `(absS, u, timeS)` honouring the live `RepairSet` held by `log` via
+ * `@arcward/light`'s fault-aware evaluator (`lightAtWithFaultsInto` + cached `CompiledRingFaults`
+ * + Scheme C `artificialRepairedMask()`). Covers stalled shadow-plates on `'squares'` rings as
+ * well as dead `'light-segment'` spans on `'artificial'` and axial-lit `'orbital'` rings.
+ */
+export function sampleLightWithRepairs(
+  spec: RingSpec,
+  absS: number,
+  u: number,
+  timeS: number,
+  log: RingRepairLog,
+  out?: LightSample,
+): LightSample {
+  const target = out ?? createLightSample();
+  return lightAtWithFaultsInto(
+    spec,
+    absS,
+    u,
+    timeS,
+    target,
+    log.compiledLightFaults(spec),
+    log.artificialRepairedMask(),
+  );
+}
+
+const worldLogs = new WeakMap<World, { key: RingKey; log: RingRepairLog }>();
+
+/**
+ * Returns the active `RingRepairLog` bound to `world` (re-initializing automatically if
+ * `world.ring` changes). Keeps `World` itself untouched (`owns: packages/sim/src/ring-repairs/**`).
+ */
+export function getRingRepairLog(world: World, options?: RingRepairLogOptions): RingRepairLog {
+  const spec = world.ring;
+  if (!spec) {
+    throw new Error('getRingRepairLog: world has no active ring');
+  }
+  const key = ringKey(spec);
+  const cached = worldLogs.get(world);
+  if (cached && cached.key === key) {
+    return cached.log;
+  }
+  const ctx = ringContext(spec);
+  const faults = ringFaults(ctx);
+  const log = createRingRepairLog(key, spec, faults, options);
+  worldLogs.set(world, { key, log });
+  return log;
+}
+
+/** Clears the cached `RingRepairLog` bound to `world`. */
+export function resetRingRepairLog(world: World): void {
+  worldLogs.delete(world);
 }

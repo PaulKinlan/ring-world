@@ -15,7 +15,11 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import {
+  assertHardwareGpuTimestampBudget,
+  isSoftwareWebGpuAdapter,
+  tierForAdapter,
+} from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import createSeaPhosphorPass, {
   buildSeaPhosphorShaderWgsl,
@@ -400,8 +404,9 @@ describe('SeaPhosphorPass (WebGPU, ?flags=sea-phosphor)', () => {
 
       await pass.init(device, ring);
 
-      const width = 1920;
-      const height = 1080;
+      const adapterTier = tierForAdapter(adapter);
+      const width = adapterTier.width;
+      const height = adapterTier.height;
       const colorTex = device.createTexture({
         size: { width, height },
         format: SCENE_COLOR_FORMAT,
@@ -536,7 +541,14 @@ describe('SeaPhosphorPass (WebGPU, ?flags=sea-phosphor)', () => {
           );
           // Real Metal 3 budget is <= 0.20 ms (measured ~0.175-0.185 ms standalone at 1080p high);
           // Rule-9 10x hardware cap = 2.0 ms (SwiftShader software cap = 25 ms).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 2.0);
+          assertHardwareGpuTimestampBudget({
+            label: 'gpu.sea-phosphor',
+            p50Ms: p50,
+            p95Ms: p95,
+            hardwareCapMs: 2.0,
+            software: isSoftware,
+            sampleCount: samplesMs.length,
+          });
         }
       } finally {
         colorTex.destroy();
