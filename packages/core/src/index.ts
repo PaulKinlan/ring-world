@@ -8,6 +8,7 @@ export * from './cylinder-light.ts';
 export * from './explore.ts';
 export * from './flags.ts';
 export * from './frame-uniforms.ts';
+export * from './groves.ts';
 export * from './ids.ts';
 export * from './layouts/input-snapshot.ts';
 export * from './layouts/seqlock.ts';
