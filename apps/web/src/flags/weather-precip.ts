@@ -9,7 +9,14 @@ export const WEATHER_PRECIP_FLAG = 'weather-precip';
 
 const flag: FeatureFlag = {
   name: WEATHER_PRECIP_FLAG,
+  defaults: { group: 'living-ring', order: 3 },
   task: 'render-weather',
+  hub: {
+    label: 'Weather Precip',
+    milestone: 'm3-living-ring',
+    description: 'GPU rain streaks, snow crystals, dust sheets & WCAG lightning flashes.',
+    implies: ['weather'],
+  },
   turnsOn:
     'GPU rain streaks, snow crystals, desert dust sheets, wet-surface sheen, WCAG-safe lightning flashes, and synoptic barometer HUD',
   apply(app) {

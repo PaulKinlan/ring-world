@@ -25,8 +25,8 @@ export const UI_CSS = `
   pointer-events: none;
   color-scheme: dark;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  font-size: calc(0.8125rem * var(--aw-sc));
-  line-height: 1.38;
+  font-size: calc(0.875rem * var(--aw-sc));
+  line-height: 1.45;
   color: var(--aw-text);
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
@@ -70,7 +70,7 @@ export const UI_CSS = `
   .aw-ui .aw-top-right > .aw-p-building,
   .aw-ui .aw-top-right > .aw-digging-hud {
     flex: 0 1 auto;
-    min-height: 150px;
+    min-height: 120px;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
@@ -398,9 +398,9 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 .aw-toast.aw-show { opacity: 1; transform: translate(-50%, 0); }
-:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-toast { bottom: 64px; }
-:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-toast { bottom: 116px; }
-:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-toast { bottom: 152px; }
+:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-toast { bottom: 72px; }
+:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-toast { bottom: 126px; }
+:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-toast { bottom: 164px; }
 .aw-ui.aw-locked .aw-panel {
   pointer-events: none;
   opacity: 0.78;
@@ -460,21 +460,21 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
   --aw-lh-presence: 0px;
   --aw-lh-rotd: 0px;
 }
-.aw-ui:has(.aw-p-help:not([hidden])) { --aw-rh-help: 46px; }
-.aw-ui:has(.aw-p-options:not([hidden])) { --aw-rh-options: 46px; }
-.aw-ui:has(.aw-p-tool-dock:not([hidden])) { --aw-rh-tool-dock: 48px; }
-.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden])) { --aw-rh-mode: 60px; }
-.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-fly-tools:not([hidden])) { --aw-rh-mode: 210px; }
-.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-bare-craft-bar:not([hidden])) { --aw-rh-mode: 120px; }
-.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-fly-tools:not([hidden])):has(.aw-bare-craft-bar:not([hidden])) { --aw-rh-mode: 270px; }
-.aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden])) { --aw-rh-saved: 155px; }
-.aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden]) .aw-bm-item ~ .aw-bm-item) { --aw-rh-saved: 230px; }
-.aw-ui:has(.aw-p-craft:not([hidden])) { --aw-rh-craft: 112px; }
-.aw-ui:has(.aw-p-craft:not([hidden]) .aw-craft-instruments:not([hidden])) { --aw-rh-craft: 290px; }
-.aw-ui:has(.aw-p-atlas:not([hidden])) { --aw-rh-atlas: 60px; }
-.aw-ui:has(.aw-iv2-pill:not([hidden])) { --aw-rh-iv2: 54px; }
-.aw-ui:has(.aw-privacy-card:not([hidden])) { --aw-rh-privacy: 228px; }
-.aw-ui:has(.aw-p-presence:not([hidden])) { --aw-rh-presence: 52px; }
+.aw-ui:has(.aw-p-help:not([hidden])) { --aw-rh-help: 48px; }
+.aw-ui:has(.aw-p-options:not([hidden])) { --aw-rh-options: 48px; }
+.aw-ui:has(.aw-p-tool-dock:not([hidden])) { --aw-rh-tool-dock: 50px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden])) { --aw-rh-mode: 64px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-fly-tools:not([hidden])) { --aw-rh-mode: 224px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-bare-craft-bar:not([hidden])) { --aw-rh-mode: 128px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-fly-tools:not([hidden])):has(.aw-bare-craft-bar:not([hidden])) { --aw-rh-mode: 288px; }
+.aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden])) { --aw-rh-saved: 165px; }
+.aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden]) .aw-bm-item ~ .aw-bm-item) { --aw-rh-saved: 244px; }
+.aw-ui:has(.aw-p-craft:not([hidden])) { --aw-rh-craft: 120px; }
+.aw-ui:has(.aw-p-craft:not([hidden]) .aw-craft-instruments:not([hidden])) { --aw-rh-craft: 306px; }
+.aw-ui:has(.aw-p-atlas:not([hidden])) { --aw-rh-atlas: 64px; }
+.aw-ui:has(.aw-iv2-pill:not([hidden])) { --aw-rh-iv2: 58px; }
+.aw-ui:has(.aw-privacy-card:not([hidden])) { --aw-rh-privacy: 246px; }
+.aw-ui:has(.aw-p-presence:not([hidden])) { --aw-rh-presence: 56px; }
 .aw-ui:has(.aw-p-ring-picker:not([hidden])) { --aw-lh-ring: 58px; }
 .aw-ui:has(.aw-p-ring-picker:not([hidden]) > .aw-body:not([hidden])) { --aw-lh-ring: 262px; }
 .aw-ui:has(.aw-p-ring-picker:not([hidden]) [data-tour="bar"]:not([hidden])) { --aw-lh-tour: 120px; }
@@ -736,7 +736,7 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
   max-height: max(
     92px,
     calc(
-      100dvh - 116px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) - var(--aw-rh-mode) -
+      100dvh - 124px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) - var(--aw-rh-mode) -
         var(--aw-rh-saved) - var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-iv2) -
         var(--aw-rh-privacy) - var(--aw-rh-presence) - var(--aw-rh-narrow-bl)
     )
@@ -840,7 +840,7 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
   align-items: center;
   justify-content: center;
   gap: 0.25em;
-  font-size: 0.78em;
+  font-size: max(0.82em, 0.6875rem);
   font-weight: 700;
   letter-spacing: 0.04em;
   line-height: 1.1;
@@ -987,9 +987,11 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
   }
   .aw-area {
     position: static;
+    gap: 4px;
     max-width: 100%;
     min-width: 0;
   }
+  .aw-panel { padding: 0.42em 0.62em; }
   .aw-top-left { grid-area: tl; align-self: start; }
   .aw-top-right { grid-area: tr; align-self: start; max-width: 48dvw; }
   .aw-bottom-left { grid-area: bl; align-self: end; }

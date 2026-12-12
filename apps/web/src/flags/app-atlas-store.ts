@@ -8,6 +8,11 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'app-atlas-store',
   task: 'app-atlas-store',
+  hub: {
+    label: 'Atlas IDB Store',
+    milestone: 'm6-beyond-ring',
+    description: 'Persist each visited ring atlas locally in IndexedDB between sessions.',
+  },
   defaultEnabled: true,
   turnsOn: 'Persist each ring atlas locally in IndexedDB between visits',
   apply(app) {

@@ -10,6 +10,12 @@ export const SOARING_HUD_FLAG = 'soaring-hud';
 const flag: FeatureFlag = {
   name: SOARING_HUD_FLAG,
   task: 'feat-web-soaring-hud',
+  hub: {
+    label: 'Soaring Hud',
+    milestone: 'other',
+    description:
+      'Soaring HUD v2: Total-Energy variometer, O’Neill gravity & ceiling envelope, m/s|km/h toggle & Option B strip banner (Alt+Shift+6).',
+  },
   turnsOn:
     'Sailplane Total-Energy variometer bar, thermal-core centering hint, O’Neill low-g L/D ratio & cross-country best distance (Alt+Shift+6)',
   apply(app) {

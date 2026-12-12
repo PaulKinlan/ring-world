@@ -29,6 +29,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: STARWELL_BEAMS_FLAG,
   task: 'feat-render-starwell-beams',
+  hub: {
+    label: 'Starwell Beams',
+    milestone: 'other',
+    description:
+      'Volumetric sunlit starwell crepuscular rays shining across distant orbital arches.',
+  },
   turnsOn:
     'Volumetric azure-cyan Starwell skylight & bioluminescent vent optical beams (Alt+Shift+W)',
   configure(opts) {
