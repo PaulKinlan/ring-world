@@ -33,6 +33,6 @@
 
 ## Verification
 
-- Targeted Node tests (`packages/render/src/trees/*.test.ts`): pending run below.
-- Off-GPU `pnpm check --strict --browser=none`: pending run below.
+- Targeted Node tests (`packages/render/src/trees/*.test.ts`): `7/7` files, `61/61` tests PASS in `758 ms`.
+- Off-GPU `pnpm check --strict --browser=none` on `cf270b06b` (merged `origin/main` `e65aef93b`): `pnpm check passed on cf270b06b in 27 s` (`19/19` repo checks incl. `wgsl`, `determinism`, `layers`, `exports`, `pr-quality-guards`; `@arcward/render` lint, typecheck, `317/317` files / `2,295/2,295` Node tests; `@arcward/web` lint, typecheck, `352/352` files / `2,136/2,136` Node tests, `vite build` PASS).
 - Real-GPU Metal 3 verification (trees workbench 4-season screenshots in `docs/log/ui/`, laptop/hero GPU delta timing, distant thinning shimmer check, and full `TURBO_FORCE=true pnpm check --strict`): pending `PR #5240` merge + `[chromium-slot]` turn (`needs-gpu-check`).
