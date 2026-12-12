@@ -1,6 +1,38 @@
 import { expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { mountSidekickWhistle } from './controls.ts';
+import { mountSidekickCommands } from './index.ts';
+
+it('installs only behind the flag and sends straight to the sim without a model', () => {
+  const root = document.createElement('div');
+  const send = vi.fn();
+  const options = {
+    root,
+    ownerId: 'pilot',
+    sidekick: 'pilot:1',
+    send,
+    nextCommandId: () => 'owner-input',
+    lastEditTaskId: () => undefined,
+  };
+  expect(mountSidekickCommands({ ...options, flags: [] })).toBeNull();
+  expect(root.childElementCount).toBe(0);
+  expect(shortcut(document)).toBe(true);
+  const commands = mountSidekickCommands({ ...options, flags: ['sidekick'] });
+  try {
+    expect(commands?.handle('undo that')).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    shortcut(document);
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      v: 1,
+      type: 'sidekickRecall',
+      ownerId: 'pilot',
+      sidekick: 'pilot:1',
+      commandId: 'owner-input',
+    });
+  } finally {
+    commands?.dispose();
+  }
+});
 
 function shortcut(target: EventTarget, options: KeyboardEventInit = {}) {
   const event = new KeyboardEvent('keydown', {
