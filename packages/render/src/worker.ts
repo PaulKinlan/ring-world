@@ -6,6 +6,7 @@
 import {
   clampHdrHeadroom,
   FRAME_BUDGET_MS,
+  type HullWalkRenderView,
   INPUT_SNAPSHOT_BYTES,
   isMessage,
   isQualityPreset,
@@ -217,7 +218,8 @@ function isCoalescableEarly(m: MainToRender): boolean {
     m.type === 'setShaderDebug' ||
     m.type === 'setArtificialRepairs' ||
     m.type === 'setCraftState' ||
-    m.type === 'setPlantings'
+    m.type === 'setPlantings' ||
+    m.type === 'setHullView'
   );
 }
 
@@ -234,6 +236,9 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   let renderer: Renderer | null = null;
   let input: SnapshotReader | null = null;
   let stopViewListen: (() => void) | null = null;
+  type HullViewSink = { setHullView(view: HullWalkRenderView | null): void };
+  let activeHullPass: HullViewSink | null = null;
+  let pendingHullView: HullWalkRenderView | null = null;
   let snapshotPort: MessagePort | null = null;
   let initializing = false;
   let running = false;
@@ -446,6 +451,8 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         }
         case 'setRing':
           r.uniforms.artificialRepairs = 0;
+          pendingHullView = null;
+          activeHullPass?.setHullView(null);
           r.setRing(m.spec);
           break;
         case 'setArtificialRepairs':
@@ -520,6 +527,10 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         case 'setPlantings':
           renderGroves.set(m);
+          break;
+        case 'setHullView':
+          pendingHullView = m.view;
+          activeHullPass?.setHullView(m.view);
           break;
         case 'probeShaderDebug':
           void Promise.resolve(r.probeShaderDebug(m.normX, m.normY)).then(
@@ -600,6 +611,17 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           wireTerrainGroundSamplers(passes);
           wireResolveTierTelemetry(passes, () => flushObs());
           activeResolve = wireResolvePacing(passes, pacing);
+          activeHullPass = null;
+          for (const p of passes) {
+            if (
+              p.name === 'hull' &&
+              typeof (p as Partial<HullViewSink>).setHullView === 'function'
+            ) {
+              activeHullPass = p as unknown as HullViewSink;
+              activeHullPass.setHullView(pendingHullView);
+              break;
+            }
+          }
           try {
             onPassesHook?.(passes, ring);
           } catch (e) {
