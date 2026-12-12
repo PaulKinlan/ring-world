@@ -70,18 +70,45 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     if (!v0) throw new Error('view missing');
     expect(v0.mode).toBe('walk');
 
-    // 1. Sustained KeyW hold for 1.6 s with OS key-repeat events: every 400 ms window must keep moving.
+    type ViewSnapshot = typeof v0;
+    const waitSimDelta = async (
+      minDeltaS: number,
+      onPoll?: (view: ViewSnapshot, elapsedSimS: number) => void,
+      maxWallMs = 15_000,
+    ): Promise<ViewSnapshot> => {
+      const start = readView();
+      expect(start).not.toBeNull();
+      if (!start) throw new Error('view missing');
+      const deadline = Date.now() + maxWallMs;
+      let latest = start;
+      while (Date.now() < deadline) {
+        await waitMs(25);
+        const cur = readView();
+        if (cur) {
+          latest = cur;
+          const elapsedSimS = cur.timeS - start.timeS;
+          onPoll?.(cur, elapsedSimS);
+          if (elapsedSimS >= minDeltaS) return cur;
+        }
+      }
+      throw new Error(
+        `sim time stalled: wanted +${minDeltaS.toFixed(2)}s, got +${(latest.timeS - start.timeS).toFixed(3)}s over ${maxWallMs} ms (#5199)`,
+      );
+    };
+
+    // 1. Sustained KeyW hold for 1.6 s of sim time with OS key-repeat events: every 0.4 s sim window must keep moving.
     keyEvt('keydown', 'KeyW', 'w', false);
     let prev = v0.pos;
     let totalWalkM = 0;
     for (let windowIdx = 0; windowIdx < 4; windowIdx++) {
-      for (let r = 0; r < 4; r++) {
-        await waitMs(100);
-        keyEvt('keydown', 'KeyW', 'w', true);
-      }
-      const cur = readView();
-      expect(cur).not.toBeNull();
-      if (!cur) throw new Error('view missing');
+      let lastRepeatAt = Date.now();
+      const cur = await waitSimDelta(0.4, () => {
+        const now = Date.now();
+        if (now - lastRepeatAt >= 90) {
+          lastRepeatAt = now;
+          keyEvt('keydown', 'KeyW', 'w', true);
+        }
+      });
       const stepM = Math.hypot(deltaPosS(prev, cur.pos, spec.circumferenceM), cur.pos.u - prev.u);
       expect(stepM, `walk window ${windowIdx}`).toBeGreaterThan(0.6);
       totalWalkM += stepM;
@@ -89,54 +116,59 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     }
     expect(totalWalkM).toBeGreaterThan(3.5);
 
-    // 2. Engage Shift sprint while holding KeyW for 600 ms: speed must exceed walk pace.
+    // 2. Engage Shift sprint while holding KeyW for 0.6 s of sim time: speed must exceed walk pace.
     const preSprint = readView()?.pos ?? prev;
     keyEvt('keydown', 'ShiftLeft', 'Shift', false);
-    for (let r = 0; r < 6; r++) {
-      await waitMs(100);
-      keyEvt('keydown', 'KeyW', 'w', true);
-    }
-    const postSprint = readView()?.pos ?? prev;
+    let lastSprintRepeatAt = Date.now();
+    const postSprintView = await waitSimDelta(0.6, () => {
+      const now = Date.now();
+      if (now - lastSprintRepeatAt >= 90) {
+        lastSprintRepeatAt = now;
+        keyEvt('keydown', 'KeyW', 'w', true);
+      }
+    });
     const sprintM = Math.hypot(
-      deltaPosS(preSprint, postSprint, spec.circumferenceM),
-      postSprint.u - preSprint.u,
+      deltaPosS(preSprint, postSprintView.pos, spec.circumferenceM),
+      postSprintView.pos.u - preSprint.u,
     );
     expect(sprintM).toBeGreaterThan(2.5);
     keyEvt('keyup', 'ShiftLeft', 'Shift', false);
     keyEvt('keyup', 'KeyW', 'w', false);
 
     // 3. Strafe right (KeyD) and walk backward (KeyS) both produce clean movement.
-    await waitMs(120);
-    const preStrafe = readView()?.pos ?? postSprint;
+    await waitSimDelta(0.12);
+    const preStrafe = readView()?.pos ?? postSprintView.pos;
     keyEvt('keydown', 'KeyD', 'd', false);
-    await waitMs(400);
+    const postStrafe = (await waitSimDelta(0.4)).pos;
     keyEvt('keyup', 'KeyD', 'd', false);
-    const postStrafe = readView()?.pos ?? preStrafe;
     expect(
       Math.hypot(deltaPosS(preStrafe, postStrafe, spec.circumferenceM), postStrafe.u - preStrafe.u),
     ).toBeGreaterThan(0.5);
 
     const preBack = readView()?.pos ?? postStrafe;
     keyEvt('keydown', 'KeyS', 's', false);
-    await waitMs(400);
+    const postBack = (await waitSimDelta(0.4)).pos;
     keyEvt('keyup', 'KeyS', 's', false);
-    const postBack = readView()?.pos ?? preBack;
     expect(
       Math.hypot(deltaPosS(preBack, postBack, spec.circumferenceM), postBack.u - preBack.u),
     ).toBeGreaterThan(0.5);
 
-    // 4. Jump (Space) lifts vertically and lands back in walk mode.
-    await waitMs(150);
-    const preJumpH = readView()?.pos.h ?? postBack.h;
+    // 4. Jump (Space) lifts vertically and lands back in walk mode (#5199: drive by sim timeS rather than wall sleep).
+    const settled = await waitSimDelta(0.18);
+    const preJumpH = settled.pos.h;
     keyEvt('keydown', 'Space', ' ', false);
+    let releasedSpace = false;
     let maxH = preJumpH;
-    for (let i = 0; i < 12; i++) {
-      await waitMs(40);
-      const h = readView()?.pos.h ?? preJumpH;
-      if (h > maxH) maxH = h;
-      if (i === 4) keyEvt('keyup', 'Space', ' ', false);
-    }
+    const postJump = await waitSimDelta(1.0, (cur, elapsedSimS) => {
+      if (cur.pos.h > maxH) maxH = cur.pos.h;
+      if (!releasedSpace && elapsedSimS >= 0.18) {
+        releasedSpace = true;
+        keyEvt('keyup', 'Space', ' ', false);
+      }
+    });
+    if (!releasedSpace) keyEvt('keyup', 'Space', ' ', false);
+    if (postJump.pos.h > maxH) maxH = postJump.pos.h;
     expect(maxH - preJumpH).toBeGreaterThan(0.4);
-    expect(readView()?.mode).toBe('walk');
+    expect(postJump.mode).toBe('walk');
   }, 60_000);
 });
