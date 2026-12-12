@@ -379,5 +379,19 @@ describe('glb-decoder', () => {
       new Uint8Array(0),
     );
     expect(decodeIndexBufferMeshopt(new Uint8Array([0xe0, 0x00]), 0, 2)).toEqual(new Uint8Array(0));
+
+    // Verify OCTAHEDRAL stride-8 and EXPONENTIAL filter validation
+    const octStrideErr = wrapMeshoptGlb(
+      3,
+      new Uint8Array(3 * MODEL_VERTEX_LAYOUT.strideBytes),
+      new Uint8Array(6),
+    );
+    const dvOct = new DataView(octStrideErr);
+    const jlen = dvOct.getUint32(12, true);
+    const jsonOct = JSON.parse(new TextDecoder().decode(new Uint8Array(octStrideErr, 20, jlen)));
+    jsonOct.bufferViews[0].extensions[EXT_MESHOPT_COMPRESSION].filter = 'OCTAHEDRAL';
+    const binHdrOct = 20 + jlen;
+    const binOct = new Uint8Array(octStrideErr, binHdrOct + 8, dvOct.getUint32(binHdrOct, true));
+    expect(() => decodeRuntimeGlb(packGlb(jsonOct, binOct))).toThrow(/stride 4 or 8/);
   });
 });

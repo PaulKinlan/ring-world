@@ -392,23 +392,28 @@ function unapplyFilter(bytes: Uint8Array, count: number, stride: number, filter:
       fail(`OCTAHEDRAL filter requires stride 4 or 8, got ${stride}`);
     }
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const step = stride === 4 ? 1 : 2;
+    const lim = step === 1 ? 127 : 32767;
     for (let i = 0; i < count; i++) {
       const off = i * stride;
-      if (stride === 4) {
-        const x = dv.getInt8(off);
-        const y = dv.getInt8(off + 1);
-        const w = dv.getInt8(off + 2);
-        const ax = x < 0 ? -x : x;
-        const ay = y < 0 ? -y : y;
-        const z = (w < 0 ? -w : w) - ax - ay;
-        const nx = z < 0 ? (x >= 0 ? (w < 0 ? -w : w) - ay : -((w < 0 ? -w : w) - ay)) : x;
-        const ny = z < 0 ? (y >= 0 ? (w < 0 ? -w : w) - ax : -((w < 0 ? -w : w) - ax)) : y;
+      const x = step === 1 ? dv.getInt8(off) : dv.getInt16(off, true);
+      const y = step === 1 ? dv.getInt8(off + 1) : dv.getInt16(off + 2, true);
+      const w = step === 1 ? dv.getInt8(off + 2) : dv.getInt16(off + 4, true);
+      const one = w < 0 ? -w : w;
+      const ax = x < 0 ? -x : x;
+      const ay = y < 0 ? -y : y;
+      const z = one - ax - ay;
+      const nx = z < 0 ? (x >= 0 ? one - ay : -(one - ay)) : x;
+      const ny = z < 0 ? (y >= 0 ? one - ax : -(one - ax)) : y;
+      const cz = z > lim ? lim : Math.max(z, -lim);
+      if (step === 1) {
         dv.setInt8(off, nx);
         dv.setInt8(off + 1, ny);
-        dv.setInt8(off + 2, z > 127 ? 127 : Math.max(z, -127));
+        dv.setInt8(off + 2, cz);
       } else {
-        const z = dv.getInt16(off + 4, true);
-        dv.setInt16(off + 4, z, true);
+        dv.setInt16(off, nx, true);
+        dv.setInt16(off + 2, ny, true);
+        dv.setInt16(off + 4, cz, true);
       }
     }
     return;

@@ -4,7 +4,7 @@ Implemented deterministic pure-TypeScript `EXT_meshopt_compression` v0 encoding/
 
 ## Summary of Changes
 
-- `packages/render/src/models/glb-decoder.ts` (`593` LOC):
+- `packages/render/src/models/glb-decoder.ts` (`598` LOC):
   - `EXT_MESHOPT_COMPRESSION` (`'EXT_meshopt_compression'`) and `MAX_GLB_BYTES` (`64 * 1024 * 1024`).
   - `isMeshoptCompressedGlb(bytes)`: non-throwing fast header + JSON check for `EXT_meshopt_compression` in `extensionsUsed` or `extensionsRequired`.
   - `decodeVertexBufferMeshopt(encoded, count, stride)`: deterministic v0 (`0xa0`) block decoder supporting raw fallback (`0x00`), byte-transposed LZ4 (`0x01`), and byte-transposed delta + LZ4 (`0x02`), with integer-only arithmetic and strict `MAX_GLB_BYTES` bounds guards.
