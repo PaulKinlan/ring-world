@@ -17,6 +17,7 @@ import {
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { canonicalOneillPresetId } from '../oneill-cylinder/model.ts';
 import { classifyWebMcpHabitatStrip, safeWebMcpAbsS } from './habitat.ts';
 import { normalizeOptionBStrips, resolveWebMcpHabitatClass } from './navigation-v4.ts';
 import type {
@@ -78,23 +79,18 @@ function snapOffOptionBWindow(spec: Readonly<RingSpec>, pos: Readonly<RingPos>):
   return posFromAbsS(spec, safeAbsS, pos.u, pos.h);
 }
 
-const CYLINDER_KEY_PRESETS: Readonly<Record<string, RingOverrides>> = {
+const CANONICAL_CYLINDER_PRESETS: Readonly<Record<string, RingOverrides>> = {
   'closed-cylinder': cylinderPresets.closedCylinder,
-  'island-three': cylinderPresets.islandThree,
-  islandthree: cylinderPresets.islandThree,
   'banded-cylinder': cylinderPresets.bandedCylinder,
-  'island-three-banded': cylinderPresets.islandThreeBanded,
-  'islandthree-banded': cylinderPresets.islandThreeBanded,
   'deep-cylinder': cylinderPresets.deepCylinder,
-  rama: cylinderPresets.rama,
   topopolis: cylinderPresets.topopolis,
-  'heavens-river': cylinderPresets.heavensRiver,
-  heavensriver: cylinderPresets.heavensRiver,
 };
 
 function resolveCylinderPresetOverridesForKey(rawKey: string): RingOverrides | undefined {
-  const key = rawKey.trim().toLowerCase();
-  if (Object.hasOwn(CYLINDER_KEY_PRESETS, key)) return CYLINDER_KEY_PRESETS[key];
+  const canonical = canonicalOneillPresetId(rawKey);
+  if (canonical && Object.hasOwn(CANONICAL_CYLINDER_PRESETS, canonical)) {
+    return CANONICAL_CYLINDER_PRESETS[canonical];
+  }
   return undefined;
 }
 
