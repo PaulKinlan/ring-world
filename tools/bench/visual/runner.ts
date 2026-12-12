@@ -793,7 +793,9 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
         pooledPages.push(reusableProbePage);
         const probe = await probeWorkerWebGpu(context, server.url, reusableProbePage);
         if (launch.requireSoftware && (!probe.canPresent || !probe.isSoftware)) {
-          throw new Error(`Expected a presenting software WebGPU adapter, got ${probe.adapterLabel}`);
+          throw new Error(
+            `Expected a presenting software WebGPU adapter, got ${probe.adapterLabel}`,
+          );
         }
         const baselineIsSoftware = await readManifestIsSoftware(baselinesRootDir, mode);
         skippedReason = softwareBaselineSkipReason(probe, {
