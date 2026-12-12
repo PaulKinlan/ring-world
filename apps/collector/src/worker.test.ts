@@ -18,6 +18,7 @@ const REQUIRED = [
   'cross-origin-resource-policy',
   'reporting-endpoints',
   'document-policy',
+  'permissions-policy',
 ];
 
 let w: TestWorker;
@@ -221,6 +222,7 @@ describe('headers on every response', () => {
       expect(res.headers.get('cross-origin-opener-policy'), path).toBeNull();
       expect(res.headers.get('reporting-endpoints'), path).toBeNull();
       expect(res.headers.get('document-policy'), path).toBeNull();
+      expect(res.headers.get('permissions-policy'), path).toBeNull();
     }
 
     // Missing hashed Vite chunk must 404 JSON instead of serving SPA index.html.
@@ -273,6 +275,7 @@ describe('headers on every response', () => {
       await res.arrayBuffer();
       expect(res.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
       expect(res.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+      expect(res.headers.get('permissions-policy')).toBe('compute-pressure=(self)');
       expect(res.headers.get('reporting-endpoints')).toBeNull();
       expect(res.headers.get('document-policy')).toBeNull();
     }

@@ -19,8 +19,10 @@ import { refreshFromIntervals } from '../mobile/quality/configure.ts';
 import { GOVERNOR_DEFAULTS } from '../mobile/quality/governor.ts';
 import {
   PRESSURE_SAMPLE_MS,
+  type PressureEnv,
   type PressureSample,
   type PressureState,
+  type WatchPressureOptions,
   watchPressure,
 } from '../pressure/watch.ts';
 import { type PressureHistorySample, pressureAdvice } from './advice.ts';
@@ -41,7 +43,12 @@ export interface PressureGovernorHandle {
 
 export interface AttachPressureGovernorOptions {
   readonly config?: PressureGovernorConfig;
-  readonly watch?: (cb: (sample: PressureSample) => void) => () => void;
+  readonly watch?: (
+    cb: (sample: PressureSample) => void,
+    env?: PressureEnv,
+    opts?: WatchPressureOptions,
+  ) => () => void;
+  readonly env?: PressureEnv;
   readonly every?: (fn: () => void, ms: number) => () => void;
   readonly now?: () => number;
   readonly doc?: Document;
@@ -415,15 +422,28 @@ export function attachPressureGovernor(
     rafId = raf(tick);
   }
 
-  stopWatch = (safeOpts.watch ?? watchPressure)((sample) => {
-    if (stopped || manualLocked) return;
-    latestState = sample.state;
-    history.push({ state: sample.state, at: sample.at });
-    if (history.length > MAX_HISTORY_SAMPLES) {
-      history = history.slice(history.length - MAX_HISTORY_SAMPLES);
-    }
-    evaluate();
-  });
+  stopWatch = (safeOpts.watch ?? watchPressure)(
+    (sample) => {
+      if (stopped || manualLocked) return;
+      latestState = sample.state;
+      history.push({ state: sample.state, at: sample.at });
+      if (history.length > MAX_HISTORY_SAMPLES) {
+        history = history.slice(history.length - MAX_HISTORY_SAMPLES);
+      }
+      evaluate();
+    },
+    safeOpts.env,
+    {
+      onUnavailable: (reason) => {
+        if (stopped) return;
+        try {
+          obs.event('pressure.unavailable', { reason });
+        } catch {
+          // Telemetry failures must never break runtime setup.
+        }
+      },
+    },
+  );
 
   stopTimer = (safeOpts.every ?? everyInterval)(() => {
     evaluate();

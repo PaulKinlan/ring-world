@@ -22,6 +22,7 @@ describe('securityHeaders', () => {
     expect(h.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
     expect(h.get('Reporting-Endpoints')).toBe('default="https://a.test/_/reports"');
     expect(h.get('Document-Policy')).toBe('include-js-call-stacks-in-crash-reports');
+    expect(h.get('Permissions-Policy')).toBe('compute-pressure=(self)');
   });
 
   it('uses the -Report-Only forms in report-only mode', () => {
@@ -31,6 +32,7 @@ describe('securityHeaders', () => {
     expect(h.has('Cross-Origin-Opener-Policy')).toBe(false);
     expect(h.get('Cross-Origin-Opener-Policy-Report-Only')).toContain('same-origin');
     expect(h.get('Cross-Origin-Embedder-Policy-Report-Only')).toContain('require-corp');
+    expect(h.get('Permissions-Policy')).toBe('compute-pressure=(self)');
   });
 
   it('leaves out every reporting header when opted out, but keeps isolation', () => {
@@ -39,6 +41,7 @@ describe('securityHeaders', () => {
     );
     expect(h.get('Cross-Origin-Opener-Policy')).toBe('same-origin');
     expect(h.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+    expect(h.get('Permissions-Policy')).toBe('compute-pressure=(self)');
     expect(h.has('Reporting-Endpoints')).toBe(false);
     expect(h.has('Document-Policy')).toBe(false);
     for (const v of h.values()) expect(v).not.toContain('report-to');
@@ -184,6 +187,7 @@ describe('withHeaders', () => {
       expect(out.headers.get('Cross-Origin-Opener-Policy'), url).toBeNull();
       expect(out.headers.get('Reporting-Endpoints'), url).toBeNull();
       expect(out.headers.get('Document-Policy'), url).toBeNull();
+      expect(out.headers.get('Permissions-Policy'), url).toBeNull();
     }
 
     // Report-only isolation mode uses COEP-Report-Only for static subresources too.
@@ -207,6 +211,35 @@ describe('withHeaders', () => {
       'same-origin; report-to="default"',
     );
     expect(htmlOut.headers.get('Vary')).toBe('Cookie, Sec-GPC');
+    expect(htmlOut.headers.get('Permissions-Policy')).toBe('compute-pressure=(self)');
+
+    const merged = withHeaders(
+      new Response('<!doctype html>', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Permissions-Policy': 'geolocation=()',
+        },
+      }),
+      new Request('https://a.test/'),
+      env,
+    );
+    expect(merged.headers.get('Permissions-Policy')).toBe(
+      'geolocation=(), compute-pressure=(self)',
+    );
+
+    const preserved = withHeaders(
+      new Response('<!doctype html>', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Permissions-Policy': 'compute-pressure=()',
+        },
+      }),
+      new Request('https://a.test/'),
+      env,
+    );
+    expect(preserved.headers.get('Permissions-Policy')).toBe('compute-pressure=()');
 
     const explicit = withHeaders(
       new Response('<!doctype html>', {

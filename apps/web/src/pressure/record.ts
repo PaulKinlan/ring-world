@@ -12,12 +12,20 @@
 //
 // The names are outside the shared metric table on purpose (`classifyMetric` gives null):
 // they are recorded and sent, and the frame HUD does not draw them.
-import { type PressureSample, type PressureState, pressureLevel, watchPressure } from './watch.ts';
+import {
+  type PressureEnv,
+  type PressureSample,
+  type PressureState,
+  pressureLevel,
+  type WatchPressureOptions,
+  watchPressure,
+} from './watch.ts';
 
 export const PRESSURE_STATE_METRIC = 'web.pressure.state';
 export const PRESSURE_TRANSITIONS_METRIC = 'web.pressure.transitions';
 export const PRESSURE_START_EVENT = 'web.pressure.start';
 export const PRESSURE_CHANGE_EVENT = 'web.pressure.change';
+export const PRESSURE_UNAVAILABLE_EVENT = 'pressure.unavailable';
 
 /** One sample a second. */
 export const PRESSURE_RECORD_MS = 1000;
@@ -29,7 +37,13 @@ export interface PressureRecorderDeps {
     event(name: string, data?: Record<string, unknown>): void;
   };
   /** Default: the browser's `watchPressure`. */
-  readonly watch?: (cb: (s: PressureSample) => void) => () => void;
+  readonly watch?: (
+    cb: (s: PressureSample) => void,
+    env?: PressureEnv,
+    opts?: WatchPressureOptions,
+  ) => () => void;
+  /** Optional `PressureEnv` passed through to `watch` (used by tests). */
+  readonly env?: PressureEnv | undefined;
   /** Default: `setInterval`. Returns the function that stops it. */
   readonly every?: (fn: () => void, ms: number) => () => void;
   /** Default: `document`. */
@@ -50,19 +64,27 @@ export function recordPressure(deps: PressureRecorderDeps): () => void {
   let state: PressureState | undefined;
   let stopped = false;
 
-  const stopWatch = (deps.watch ?? watchPressure)((s) => {
-    if (stopped) return;
-    if (source !== undefined && s.source !== source) return;
-    source = s.source;
-    const level = pressureLevel(s.state) ?? 0;
-    if (state === undefined) {
-      obs.event(PRESSURE_START_EVENT, { state: s.state, level, source: s.source });
-    } else if (s.state !== state) {
-      obs.count(PRESSURE_TRANSITIONS_METRIC, 1);
-      obs.event(PRESSURE_CHANGE_EVENT, { from: state, to: s.state, level, source: s.source });
-    }
-    state = s.state;
-  });
+  const stopWatch = (deps.watch ?? watchPressure)(
+    (s) => {
+      if (stopped) return;
+      if (source !== undefined && s.source !== source) return;
+      source = s.source;
+      const level = pressureLevel(s.state) ?? 0;
+      if (state === undefined) {
+        obs.event(PRESSURE_START_EVENT, { state: s.state, level, source: s.source });
+      } else if (s.state !== state) {
+        obs.count(PRESSURE_TRANSITIONS_METRIC, 1);
+        obs.event(PRESSURE_CHANGE_EVENT, { from: state, to: s.state, level, source: s.source });
+      }
+      state = s.state;
+    },
+    deps.env,
+    {
+      onUnavailable: (reason) => {
+        if (!stopped) obs.event(PRESSURE_UNAVAILABLE_EVENT, { reason });
+      },
+    },
+  );
 
   const stopTimer = (deps.every ?? everyInterval)(() => {
     if (stopped) return;

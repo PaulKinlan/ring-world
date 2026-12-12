@@ -60,6 +60,8 @@ export function securityHeaders(opts: HeaderOptions): [string, string][] {
     ['Cross-Origin-Resource-Policy', 'same-origin'],
     // The headers depend on the opt-out cookie and GPC, so caches must key on them.
     ['Vary', 'Cookie, Sec-GPC'],
+    // Allow first-party Compute Pressure API samples for the automatic quality governor (#5316).
+    ['Permissions-Policy', 'compute-pressure=(self)'],
   ];
   if (!opts.optedOut) {
     const safeOrigin = sanitizeHeaderOrigin(opts.origin);
@@ -255,6 +257,7 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
   };
   for (const [name, value] of securityHeaders(opts)) {
     if (name === 'Vary') appendVary(out.headers, value);
+    else if (name === 'Permissions-Policy') appendPermissionsPolicy(out.headers, value);
     else out.headers.set(name, value);
   }
   if (isHtml && isOkOrNotModified && !out.headers.has('Cache-Control')) {
@@ -275,4 +278,30 @@ function appendVary(headers: Headers, value: string): void {
     .map((s) => s.trim())
     .filter((s) => !have.has(s.toLowerCase()));
   if (add.length > 0) headers.set('Vary', `${existing}, ${add.join(', ')}`);
+}
+
+function appendPermissionsPolicy(headers: Headers, value: string): void {
+  const existing = headers.get('Permissions-Policy');
+  if (!existing) {
+    headers.set('Permissions-Policy', value);
+    return;
+  }
+  const have = new Set<string>();
+  for (const part of existing.split(',')) {
+    const eq = part.indexOf('=');
+    const key = (eq >= 0 ? part.slice(0, eq) : part).trim().toLowerCase();
+    if (key) have.add(key);
+  }
+  const add: string[] = [];
+  for (const part of value.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf('=');
+    const key = (eq >= 0 ? trimmed.slice(0, eq) : trimmed).trim().toLowerCase();
+    if (key && !have.has(key)) {
+      have.add(key);
+      add.push(trimmed);
+    }
+  }
+  if (add.length > 0) headers.set('Permissions-Policy', `${existing}, ${add.join(', ')}`);
 }
