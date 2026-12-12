@@ -1523,4 +1523,58 @@ describe('linkWorldgen', () => {
     standalone.reset();
     expect(standalone.sample(badlandsSpec, 5, 24, -180)).toBe(expectedBadlands);
   });
+
+  it('dispatches patchOverview only when every overview taker supports it and isolates throwing takers (#5202)', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const link = linkWorldgen({ makePool: () => fakePool().pool });
+    const patches = [{ x: 12, y: 4, rgb: [40, 180, 60] as const }];
+
+    // No takers registered -> false.
+    expect(link.patchOverview(patches)).toBe(false);
+
+    // Mixed takers (one missing patchOverview) -> false, without calling the other taker.
+    let patchedA = 0;
+    const takerWithPatch = {
+      name: 'sky',
+      uploadOverview() {},
+      patchOverview() {
+        patchedA++;
+        return true;
+      },
+    } as unknown as RenderPass;
+    const takerWithoutPatch = {
+      name: 'legacy-sky',
+      uploadOverview() {},
+    } as unknown as RenderPass;
+    link.onPasses?.([takerWithPatch, takerWithoutPatch], spec);
+    expect(link.patchOverview(patches)).toBe(false);
+    expect(patchedA).toBe(0);
+
+    // All takers implement patchOverview -> dispatches to every taker and returns true.
+    let patchedB = 0;
+    const secondWithPatch = {
+      name: 'horizon-skirt',
+      uploadOverview() {},
+      patchOverview() {
+        patchedB++;
+        return true;
+      },
+    } as unknown as RenderPass;
+    link.onPasses?.([takerWithPatch, secondWithPatch], spec);
+    expect(link.patchOverview(patches)).toBe(true);
+    expect(patchedA).toBe(1);
+    expect(patchedB).toBe(1);
+
+    // A throwing or declining taker returns false while still running remaining takers safely.
+    const throwingTaker = {
+      name: 'bad-sky',
+      uploadOverview() {},
+      patchOverview() {
+        throw new Error('patch boom');
+      },
+    } as unknown as RenderPass;
+    link.onPasses?.([throwingTaker, secondWithPatch], spec);
+    expect(link.patchOverview(patches)).toBe(false);
+    expect(patchedB).toBe(2);
+  });
 });
