@@ -8,6 +8,7 @@ import {
   browserTest,
   CI_BROWSER_MAX_WORKERS,
   defaultBrowserMaxWorkers,
+  patchVitestBrowserClientConnectTimeout,
   resolveBrowserParallelism,
   resolveBrowserWsEndpoint,
   webgpuLaunchArgs,
@@ -22,6 +23,7 @@ describe('browserTest', () => {
     vi.stubEnv('ARCWARD_NODE_ONLY', '');
     vi.stubEnv(BROWSER_WORKERS_ENV, '');
     vi.stubEnv('ARCWARD_WEBGPU_SOFTWARE', '');
+    vi.stubEnv('VITEST_BROWSER_IFRAME_TIMEOUT', '');
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -206,5 +208,80 @@ describe('browserTest', () => {
       test?: { isolate?: boolean };
     };
     expect(fastNode.test?.isolate).toBe(false);
+  });
+
+  it('supports maxWorkersCap while preserving CI/software throttling and ARCWARD_BROWSER_WORKERS overrides (#5412)', () => {
+    vi.stubEnv('CI', '');
+    const serialCap = browserTest({ maxWorkersCap: 1 });
+    const serialProj = (serialCap.test?.projects ?? [])[1] as {
+      test?: { maxWorkers?: number; fileParallelism?: boolean };
+    };
+    expect(serialProj.test?.maxWorkers).toBe(1);
+    expect(serialProj.test?.fileParallelism).toBe(false);
+
+    vi.stubEnv('ARCWARD_WEBGPU_SOFTWARE', '1');
+    const softCap = browserTest({ maxWorkersCap: 2 });
+    const softProj = (softCap.test?.projects ?? [])[1] as {
+      test?: { maxWorkers?: number; fileParallelism?: boolean };
+    };
+    expect(softProj.test?.maxWorkers).toBe(1);
+    expect(softProj.test?.fileParallelism).toBe(false);
+
+    vi.stubEnv(BROWSER_WORKERS_ENV, '3');
+    const overrideCap = browserTest({ maxWorkersCap: 1 });
+    const overrideProj = (overrideCap.test?.projects ?? [])[1] as {
+      test?: { maxWorkers?: number; fileParallelism?: boolean };
+    };
+    expect(overrideProj.test?.maxWorkers).toBe(3);
+    expect(overrideProj.test?.fileParallelism).toBe(true);
+  });
+
+  it('aligns Vitest browser client connectTimeout and iframe ack timeout with BROWSER_CONNECT_TIMEOUT_MS (#5412)', () => {
+    const cfg = browserTest();
+    const browserProj = (cfg.test?.projects ?? [])[1] as {
+      test?: { env?: Record<string, string> };
+    };
+    expect(browserProj.test?.env?.VITEST_BROWSER_IFRAME_TIMEOUT).toBe(
+      String(BROWSER_CONNECT_TIMEOUT_MS),
+    );
+
+    vi.stubEnv('VITEST_BROWSER_IFRAME_TIMEOUT', '120000');
+    const customEnvCfg = browserTest();
+    const customEnvProj = (customEnvCfg.test?.projects ?? [])[1] as {
+      test?: { env?: Record<string, string> };
+    };
+    expect(customEnvProj.test?.env?.VITEST_BROWSER_IFRAME_TIMEOUT).toBe('120000');
+    vi.stubEnv('VITEST_BROWSER_IFRAME_TIMEOUT', '');
+
+    expect(
+      patchVitestBrowserClientConnectTimeout(
+        'function createClient() {\n\tconst connectTimeout = 6e4;\n}',
+      ),
+    ).toBe(`function createClient() {\n\tconst connectTimeout = ${BROWSER_CONNECT_TIMEOUT_MS};\n}`);
+    expect(patchVitestBrowserClientConnectTimeout('const connectTimeout = 90000;')).toBeNull();
+
+    const plugin = (cfg.plugins ?? [])[0] as {
+      name?: string;
+      transform?: (code: string, id: string) => { code: string; map: null } | null;
+    };
+    expect(plugin?.name).toBe('arcward-vitest-browser-connect-timeout');
+    expect(
+      plugin?.transform?.(
+        'const connectTimeout = 6e4;',
+        '/repo/node_modules/@vitest/browser/dist/client.js?v=abc123',
+      ),
+    ).toEqual({ code: `const connectTimeout = ${BROWSER_CONNECT_TIMEOUT_MS};`, map: null });
+    expect(
+      plugin?.transform?.(
+        'const connectTimeout = 6e4;',
+        'C:\\repo\\node_modules\\@vitest\\browser\\dist\\client.js',
+      ),
+    ).toEqual({ code: `const connectTimeout = ${BROWSER_CONNECT_TIMEOUT_MS};`, map: null });
+    expect(
+      plugin?.transform?.('const connectTimeout = 6e4;', '/repo/apps/web/src/client.js'),
+    ).toBeNull();
+
+    vi.stubEnv('ARCWARD_NODE_ONLY', '1');
+    expect(browserTest().plugins).toBeUndefined();
   });
 });
