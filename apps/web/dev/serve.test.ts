@@ -2,6 +2,7 @@
 import { resolve } from 'node:path';
 import { createServer, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { COLLECTOR_STATE, cloudflareDevOptions } from '../vite.config.ts';
 
 const web = resolve(import.meta.dirname, '..');
 let server: ViteDevServer;
@@ -167,5 +168,17 @@ describe('pnpm dev', () => {
 
     expect(readmeRes.status).toBe(404);
     expect(missingRes.status).toBe(404);
+  });
+
+  it('disables inspectorPort and persists ephemerally under Vitest while preserving collector state in pnpm dev (#5200)', () => {
+    expect(cloudflareDevOptions(true)).toEqual({
+      persistState: false,
+      inspectorPort: false,
+    });
+    const devOpts = cloudflareDevOptions(false);
+    expect(devOpts).toEqual({
+      persistState: { path: COLLECTOR_STATE },
+    });
+    expect('inspectorPort' in devOpts).toBe(false);
   });
 });

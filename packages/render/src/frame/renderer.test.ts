@@ -3,6 +3,8 @@ import { flushObs, initObs, obs, stopObs } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { NoWebGpuError } from '../device/device.ts';
+import { HullPass } from '../hull/pass.ts';
+import { HullFrameGate } from '../hull/policy.ts';
 import { PrepassPass } from '../prepass/pass.ts';
 import { type FrameHookPass, resolveInternalSize } from './hifi-hooks.ts';
 import { CLOSED_CYLINDER_AUTO_FLAGS, type PassEntry } from './pass-filter.ts';
@@ -1638,6 +1640,368 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       stopObs();
     }
     expect(destroyed).toBeGreaterThan(0);
+  });
+
+  it('skips HullFrameGate-suppressed passes across all frame hooks outside the ring, resets history once per side change before any pass runs, and keeps postPassIndex & GpuTimer segments aligned (#5174)', async () => {
+    const ring = debugRing();
+    const fake = makeFrameCapableFakeGpu({
+      timestamps: true,
+      timestampDurationNs: (label) => {
+        if (label === 'hull' || label === 'shared-color-pass') return 1_200_000;
+        if (label === 'post') return 400_000;
+        if (label === 'terrain') return 3_000_000;
+        return 100_000;
+      },
+    });
+    const hull = new HullPass();
+    const events: string[] = [];
+    const counts = new Map<string, number>();
+    const bump = (key: string) => {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      events.push(key);
+    };
+    let postSawOutputView = 0;
+
+    const makeTrackedPass = (
+      name: string,
+      order: number,
+      hooks: {
+        uniforms?: boolean;
+        shadows?: boolean;
+        prepass?: boolean;
+        preComposite?: boolean;
+        draw?: boolean;
+      } = {},
+    ): PassEntry => ({
+      id: name,
+      module: {
+        default: () => {
+          const pass: FrameHookPass = {
+            name,
+            order,
+            async init() {},
+            setRing() {},
+            resetHistory() {
+              bump(`${name}.reset`);
+            },
+            encode(ctx) {
+              bump(`${name}.encode`);
+              if (name === 'post' && (ctx as { outputView?: unknown }).outputView) {
+                postSawOutputView++;
+              }
+              if (hooks.draw) {
+                const rp = ctx.encoder.beginRenderPass({
+                  label: name,
+                  colorAttachments: [
+                    {
+                      view: ctx.colorView,
+                      loadOp: 'load',
+                      storeOp: 'store',
+                    },
+                  ],
+                });
+                rp.end();
+              }
+            },
+            destroy() {},
+          };
+          if (hooks.uniforms) {
+            pass.prepareFrameUniforms = () => bump(`${name}.uniforms`);
+          }
+          if (hooks.shadows) {
+            pass.prepareShadows = () => bump(`${name}.shadows`);
+          }
+          if (hooks.prepass) {
+            pass.preparePrepass = () => bump(`${name}.prepass`);
+          }
+          if (hooks.preComposite) {
+            pass.preparePreComposite = () => bump(`${name}.preComposite`);
+          }
+          return pass;
+        },
+      },
+    });
+
+    const entries: PassEntry[] = [
+      makeTrackedPass('atmosphere-hifi', PASS_ORDER.prepare, { uniforms: true }),
+      makeTrackedPass('shadows', PASS_ORDER.shadows, { shadows: true }),
+      makeTrackedPass('prepass', PASS_ORDER.prepass),
+      makeTrackedPass('terrain', PASS_ORDER.terrain, {
+        uniforms: true,
+        prepass: true,
+        draw: true,
+      }),
+      makeTrackedPass('clouds', PASS_ORDER.clouds, { uniforms: true, preComposite: true }),
+      makeTrackedPass('sky', PASS_ORDER.sky),
+      makeTrackedPass('water', PASS_ORDER.water),
+      { id: 'hull', module: { default: () => hull } },
+      makeTrackedPass('resolve', PASS_ORDER.resolve, { preComposite: true }),
+      makeTrackedPass('post', PASS_ORDER.post, { uniforms: true, draw: true }),
+      makeTrackedPass('debug', PASS_ORDER.debug),
+    ];
+
+    const r = new Renderer({
+      size: { width: 64, height: 32 },
+      flags: new Set(['render-hifi', 'hull-walk']),
+      quality: 'low',
+      passes: entries,
+      gpu: fake.gpu,
+    });
+    try {
+      await r.start();
+      r.setRing(ring);
+      await new Promise((res) => setTimeout(res, 0));
+
+      // Frame 1 (inside): every inside pass runs, hull does not draw, no side-change reset.
+      r.frame(1000);
+      for (const name of [
+        'atmosphere-hifi',
+        'shadows',
+        'prepass',
+        'terrain',
+        'clouds',
+        'sky',
+        'water',
+        'resolve',
+        'post',
+        'debug',
+      ]) {
+        expect(counts.get(`${name}.encode`)).toBe(1);
+      }
+      expect(counts.get('atmosphere-hifi.uniforms')).toBe(1);
+      expect(counts.get('shadows.shadows')).toBe(1);
+      expect(counts.get('terrain.uniforms')).toBe(1);
+      expect(counts.get('clouds.uniforms')).toBe(1);
+      expect(counts.get('clouds.preComposite')).toBe(1);
+      expect(counts.get('resolve.preComposite')).toBe(1);
+      expect(counts.get('post.uniforms')).toBe(1);
+      expect(hull.stats.lastDrawCalls).toBe(0);
+      expect(postSawOutputView).toBe(1);
+      expect(counts.get('terrain.reset') ?? 0).toBe(0);
+      expect(counts.get('resolve.reset') ?? 0).toBe(0);
+
+      // Move outside: suppressed passes skip every hook; history resets ONCE before any hook runs.
+      events.length = 0;
+      counts.clear();
+      hull.setHullView({
+        active: true,
+        pos: { ts0: 0, s: 0, u: 0, h: -2002 },
+        yaw: 0,
+        pitch: -0.2,
+        fovRad: 1,
+      });
+
+      // Run 4 outside frames so at least one GpuTimer-timed frame flushes while outside.
+      for (let f = 0; f < 4; f++) {
+        r.frame(1016 + f * 16);
+      }
+      for (let t = 0; t < 10; t++) await Promise.resolve();
+
+      // Suppressed passes had zero calls across all 4 outside frames.
+      for (const name of [
+        'atmosphere-hifi',
+        'shadows',
+        'prepass',
+        'terrain',
+        'clouds',
+        'sky',
+        'water',
+      ]) {
+        expect(counts.get(`${name}.encode`) ?? 0).toBe(0);
+        expect(counts.get(`${name}.uniforms`) ?? 0).toBe(0);
+        expect(counts.get(`${name}.shadows`) ?? 0).toBe(0);
+        expect(counts.get(`${name}.prepass`) ?? 0).toBe(0);
+        expect(counts.get(`${name}.preComposite`) ?? 0).toBe(0);
+      }
+      // Kept passes ran every outside frame, and post still received outputView (postPassIndex intact).
+      expect(counts.get('resolve.preComposite')).toBe(4);
+      expect(counts.get('resolve.encode')).toBe(4);
+      expect(counts.get('post.uniforms')).toBe(4);
+      expect(counts.get('post.encode')).toBe(4);
+      expect(counts.get('debug.encode')).toBe(4);
+      expect(postSawOutputView).toBe(5);
+      expect(hull.stats.lastDrawCalls).toBe(1);
+
+      // History reset fired EXACTLY ONCE across the 4 outside frames, BEFORE any pass ran.
+      expect(counts.get('terrain.reset')).toBe(1);
+      expect(counts.get('resolve.reset')).toBe(1);
+      expect(counts.get('post.reset')).toBe(1);
+      const firstNonResetIdx = events.findIndex((e) => !e.endsWith('.reset'));
+      expect(firstNonResetIdx).toBeGreaterThan(0);
+      expect(events.slice(firstNonResetIdx).some((e) => e.endsWith('.reset'))).toBe(false);
+
+      // GpuTimer recorded hull & post under their true pass names (not shifted indices), while
+      // skipped terrain recorded 0 ms on the outside timed frame.
+      const hullHist = obs.hist('gpu.hull').summary();
+      const postHist = obs.hist('gpu.post').summary();
+      const terrainHist = obs.hist('gpu.terrain').summary();
+      expect(hullHist.count).toBeGreaterThanOrEqual(1);
+      expect(hullHist.max).toBeGreaterThan(1.1);
+      expect(hullHist.max).toBeLessThan(1.3);
+      expect(postHist.count).toBeGreaterThanOrEqual(1);
+      expect(postHist.max).toBeGreaterThan(0.3);
+      expect(postHist.max).toBeLessThan(0.5);
+      expect(terrainHist.count).toBeGreaterThanOrEqual(1);
+      expect(terrainHist.max).toBe(0);
+
+      // Return inside: history resets ONCE BEFORE inside passes (< 760) run, and all passes resume.
+      events.length = 0;
+      counts.clear();
+      hull.setHullView(null);
+      r.frame(1100);
+      expect(counts.get('terrain.reset')).toBe(1);
+      expect(counts.get('resolve.reset')).toBe(1);
+      const firstBackInsideWork = events.findIndex((e) => !e.endsWith('.reset'));
+      expect(firstBackInsideWork).toBeGreaterThan(0);
+      expect(events.slice(firstBackInsideWork).some((e) => e.endsWith('.reset'))).toBe(false);
+      expect(counts.get('atmosphere-hifi.uniforms')).toBe(1);
+      expect(counts.get('shadows.shadows')).toBe(1);
+      expect(counts.get('terrain.encode')).toBe(1);
+      expect(counts.get('clouds.preComposite')).toBe(1);
+      expect(counts.get('post.encode')).toBe(1);
+      expect(hull.stats.lastDrawCalls).toBe(0);
+    } finally {
+      r.destroy();
+      stopObs();
+    }
+  });
+
+  it('drops a faulting frame-gate pass cleanly and resets history when an active outside gate drops (#5174)', async () => {
+    const ring = debugRing();
+    const fake = makeFrameCapableFakeGpu();
+    let terrainEncodes = 0;
+    let terrainResets = 0;
+    let throwInEncode = false;
+    const gate = new HullFrameGate();
+
+    const entries: PassEntry[] = [
+      {
+        id: 'terrain',
+        module: {
+          default: () =>
+            ({
+              name: 'terrain',
+              order: PASS_ORDER.terrain,
+              async init() {},
+              setRing() {},
+              resetHistory() {
+                terrainResets++;
+              },
+              encode() {
+                terrainEncodes++;
+              },
+              destroy() {},
+            }) as FrameHookPass,
+        },
+      },
+      {
+        id: 'hull',
+        module: {
+          default: () => ({
+            name: 'hull',
+            order: PASS_ORDER.resolve - 40,
+            outside: true,
+            gate,
+            async init() {},
+            setRing() {},
+            encode() {
+              if (throwInEncode) throw new Error('simulated hull encode fault');
+            },
+            destroy() {},
+          }),
+        },
+      },
+    ];
+
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes: entries,
+      gpu: fake.gpu,
+    });
+    try {
+      await r.start();
+      r.setRing(ring);
+      await new Promise((res) => setTimeout(res, 0));
+
+      // Frame 1: outside gate active -> terrain skipped, 1 transition reset.
+      r.frame(1000);
+      expect(terrainEncodes).toBe(0);
+      expect(terrainResets).toBe(1);
+
+      // Frame 2: hull throws in encode -> dropped, schedules history reset for next frame.
+      throwInEncode = true;
+      r.frame(1016);
+      expect(r.stats.passes).toEqual(['terrain']);
+
+      // Frame 3: terrain resumes with a fresh history reset.
+      r.frame(1032);
+      expect(terrainEncodes).toBe(1);
+      expect(terrainResets).toBe(2);
+    } finally {
+      r.destroy();
+    }
+
+    // A gate pass whose setOutside() throws is dropped cleanly before pass encoding proceeds.
+    const fake2 = makeFrameCapableFakeGpu();
+    let terrainRuns2 = 0;
+    const r2 = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes: [
+        {
+          id: 'terrain',
+          module: {
+            default: () => ({
+              name: 'terrain',
+              order: PASS_ORDER.terrain,
+              async init() {},
+              setRing() {},
+              encode() {
+                terrainRuns2++;
+              },
+              destroy() {},
+            }),
+          },
+        },
+        {
+          id: 'broken-gate',
+          module: {
+            default: () => ({
+              name: 'broken-gate',
+              order: PASS_ORDER.resolve - 40,
+              outside: true,
+              gate: {
+                outside: false,
+                setOutside() {
+                  throw new Error('simulated gate sync fault');
+                },
+                shouldEncode() {
+                  return true;
+                },
+              },
+              async init() {},
+              setRing() {},
+              encode() {},
+              destroy() {},
+            }),
+          },
+        },
+      ],
+      gpu: fake2.gpu,
+    });
+    try {
+      await r2.start();
+      r2.setRing(ring);
+      await new Promise((res) => setTimeout(res, 0));
+      r2.frame(1000);
+      expect(r2.stats.passes).toEqual(['terrain']);
+      expect(terrainRuns2).toBe(1);
+    } finally {
+      r2.destroy();
+    }
   });
 });
 

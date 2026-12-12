@@ -32,6 +32,7 @@ describe('season preview on the real passes', () => {
 
     // Time stands still (dt 0), so the only thing that can change the picture is the preview.
     h.stepFrames(4, 1 / 60);
+    await h.waitForPendingPipelines();
     h.stepFrames(1, 0);
     const normal = await captureFrame(h.renderer);
 
@@ -47,6 +48,7 @@ describe('season preview on the real passes', () => {
     expect(differingPixels(normal.rgba, winter.rgba)).toBeGreaterThan(50);
 
     h.leave();
+    await h.waitForPendingPipelines();
     h.stepFrames(1, 0);
     expect(h.preview.active).toBe(false);
     const after = await captureFrame(h.renderer);

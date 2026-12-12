@@ -10,6 +10,7 @@ import {
   provinceBlendAt,
   type RingContext,
   sampleCoarse,
+  sectorFeatures,
 } from '@arcward/worldgen';
 import { formatDistanceCompact } from '../arch-lens/model.ts';
 import {
@@ -18,7 +19,7 @@ import {
   type QuickJumpLanding,
 } from '../quick-jump/target.ts';
 import type { WaypointRecord } from '../waypoints/model.ts';
-import { sectorOf } from '../world.ts';
+import { sectorOf, sectorSizeM } from '../world.ts';
 
 export const ARCH_TELESCOPE_FLAG = 'arch-telescope';
 /** The flag whose rules decide travel. The telescope never unlocks travel by itself. */
@@ -41,6 +42,13 @@ export const TELESCOPE_MIN_FIELD_M = 150;
 /** Looking for a notable feature this far round the aim at least, metres. */
 const FEATURE_MIN_RADIUS_M = 2_000;
 const FEATURE_MAX_RADIUS_M = 40_000;
+/**
+ * Only probe walking-scale 256 m grid cells when zoomed in tightly (`fieldM <= 1 km`), and bound
+ * that walking probe to `<= 512 m` (~25 cells max) so wide arch views never stall the UI thread
+ * scanning tens of thousands of 256 m walking cells (#5193).
+ */
+const WALK_FEATURE_MAX_FIELD_M = 1_000;
+const WALK_FEATURE_MAX_RADIUS_M = 512;
 
 /** `zoom` kept between 4 and `maxZoom` (default 200; see `telescopeMaxZoom`). */
 export function clampTelescopeZoom(zoom: number, maxZoom = TELESCOPE_MAX_ZOOM): number {
@@ -210,34 +218,124 @@ function signedArcM(fromAbsS: number, toAbsS: number, circumferenceM: number): n
   return d;
 }
 
-/** The notable feature nearest the centre of the eyepiece, or null when none is in reach. */
+function sectorSpanDistanceSq(
+  absPos: number,
+  u: number,
+  sStart: number,
+  sEnd: number,
+  uStart: number,
+  uEnd: number,
+  circumferenceM: number,
+): number {
+  const ds =
+    absPos >= sStart && absPos <= sEnd
+      ? 0
+      : Math.min(
+          Math.abs(signedArcM(absPos, sStart, circumferenceM)),
+          Math.abs(signedArcM(absPos, sEnd, circumferenceM)),
+        );
+  const du = u < uStart ? uStart - u : u > uEnd ? u - uEnd : 0;
+  return ds * ds + du * du;
+}
+
+/**
+ * The notable feature nearest the centre of the eyepiece, or null when none is in reach.
+ *
+ * Uses sector-scale notable features (`sectorFeatures`, cached per sector in `@arcward/worldgen`)
+ * across the at-most `3×3` overlapping sectors instead of running `featuresNear(..., 40_000)`,
+ * whose `WALK_CELL_M = 256 m` loop otherwise probes ~76,700 walking cells (~1.2–1.8 s UI stall,
+ * #5193). Walking-scale cells are queried only on tight close-up zoom (`fieldM <= 1 km`) with a
+ * strictly bounded `<= 512 m` disk.
+ */
 export function nearestTelescopeFeature(
   spec: RingSpec,
   ctx: RingContext,
   sighting: TelescopeSighting,
   fieldM: number,
 ): TelescopeFeatureReading | null {
-  const radius = Math.min(FEATURE_MAX_RADIUS_M, Math.max(FEATURE_MIN_RADIUS_M, fieldM));
-  let found: Feature[] = [];
-  try {
-    found = featuresNear(ctx, sighting.pos, radius);
-  } catch {
-    return null;
-  }
+  const safeFieldM = Number.isFinite(fieldM) ? fieldM : FEATURE_MIN_RADIUS_M;
+  const radius = Math.min(FEATURE_MAX_RADIUS_M, Math.max(FEATURE_MIN_RADIUS_M, safeFieldM));
+  const rSq = radius * radius;
+  const C = spec.circumferenceM;
+  const halfW = spec.widthM * 0.5;
+  if (!(C > 0) || !(halfW > 0)) return null;
+
   let best: TelescopeFeatureReading | null = null;
-  for (const f of found) {
-    if (!f?.pos) continue;
-    const ds = signedArcM(sighting.absS, absS(f.pos), spec.circumferenceM);
-    const d = Math.hypot(ds, f.pos.u - sighting.pos.u);
-    if (!Number.isFinite(d) || (best && d >= best.distanceM)) continue;
-    best = { name: featureName(f.kind, f.nameSeed), kind: f.kind, distanceM: d, pos: f.pos };
+  const consider = (list: readonly Feature[], limitM: number): void => {
+    for (let k = 0; k < list.length; k++) {
+      const f = list[k];
+      if (!f?.pos) continue;
+      const ds = signedArcM(sighting.absS, absS(f.pos), C);
+      const d = Math.hypot(ds, f.pos.u - sighting.pos.u);
+      if (!Number.isFinite(d) || d > limitM + 1e-6 || (best && d >= best.distanceM)) continue;
+      best = { name: featureName(f.kind, f.nameSeed), kind: f.kind, distanceM: d, pos: f.pos };
+    }
+  };
+
+  // 1. Sector-scale notable landmarks across at most the 3×3 sectors overlapping the search disk.
+  try {
+    const S = sectorSizeM(spec);
+    if (Number.isFinite(S) && S > 0) {
+      const secCountS = Math.max(1, Math.ceil(C / S));
+      const centerI = Math.min(secCountS - 1, Math.max(0, Math.floor(sighting.absS / S)));
+      const centerJ = Math.round(sighting.pos.u / S);
+
+      const sIndices: number[] = [centerI];
+      if (secCountS > 1) {
+        const prevI = (centerI - 1 + secCountS) % secCountS;
+        const nextI = (centerI + 1) % secCountS;
+        if (prevI !== centerI) sIndices.push(prevI);
+        if (nextI !== centerI && nextI !== prevI) sIndices.push(nextI);
+      }
+
+      for (let iIdx = 0; iIdx < sIndices.length; iIdx++) {
+        const si = sIndices[iIdx] as number;
+        const sStart = si * S;
+        const sEnd = Math.min((si + 1) * S, C);
+        if (sEnd <= sStart) continue;
+        for (let dj = -1; dj <= 1; dj++) {
+          const rawJ = centerJ + dj;
+          const sj = rawJ === 0 ? 0 : rawJ;
+          const uStart = Math.max((sj - 0.5) * S, -halfW);
+          const uEnd = Math.min((sj + 0.5) * S, halfW);
+          if (uEnd <= uStart) continue;
+          if (
+            sectorSpanDistanceSq(sighting.absS, sighting.pos.u, sStart, sEnd, uStart, uEnd, C) > rSq
+          ) {
+            continue;
+          }
+          const sec = sectorFeatures(ctx, si, sj);
+          consider(sec.features, radius);
+        }
+      }
+    }
+  } catch {
+    // Fall through to bounded walking probe / null if sector features are unavailable.
   }
+
+  // 2. Tight close-up zoom only: bounded <= 512 m walking-scale feature probe.
+  if (safeFieldM <= WALK_FEATURE_MAX_FIELD_M) {
+    const walkRadius = Math.min(
+      WALK_FEATURE_MAX_RADIUS_M,
+      Math.max(TELESCOPE_MIN_FIELD_M, safeFieldM),
+    );
+    try {
+      consider(featuresNear(ctx, sighting.pos, walkRadius), walkRadius);
+    } catch {
+      // Ignore walking-feature errors and keep any sector landmark found above.
+    }
+  }
+
   return best;
 }
 
 /**
  * What the readout says about a sighting. `ringTimeS` must be the ring's own time: the
  * local time shown is the time there now, not a previewed clock.
+ *
+ * When `featureOverride` is passed (`TelescopeFeatureReading | null`), uses it directly instead
+ * of running `nearestTelescopeFeature` synchronously (used when the off-thread patch worker
+ * resolves cold sector landmarks alongside `telescopePatch`, #5193).
  */
 export function readTelescopeSighting(
   spec: RingSpec,
@@ -246,6 +344,7 @@ export function readTelescopeSighting(
   sighting: TelescopeSighting,
   ringTimeS: number,
   fieldM = FEATURE_MIN_RADIUS_M,
+  featureOverride?: TelescopeFeatureReading | null,
 ): TelescopeReadout {
   const arc = signedArcM(absS(eye), sighting.absS, spec.circumferenceM);
   let dayFraction = 0;
@@ -258,7 +357,10 @@ export function readTelescopeSighting(
   return {
     province: provinceNameAt(ctx, sighting.pos),
     sector: sectorOf(spec, sighting.pos).sector,
-    feature: nearestTelescopeFeature(spec, ctx, sighting, fieldM),
+    feature:
+      featureOverride !== undefined
+        ? featureOverride
+        : nearestTelescopeFeature(spec, ctx, sighting, fieldM),
     roundRingM: Math.abs(arc),
     spinward: arc >= 0,
     dayFraction,

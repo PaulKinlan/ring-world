@@ -7,6 +7,7 @@ import {
   type DecodedModel,
   emptyViewState,
   MODEL_INSTANCE_FIELD as F,
+  FRAME_UNIFORMS_BYTES,
   MODEL_INSTANCE_STRIDE,
   type RingSpec,
 } from '@arcward/core';
@@ -116,7 +117,7 @@ function makeTestGpu() {
 
   const frameUniforms = {
     label: 'frameUniforms',
-    size: 528,
+    size: FRAME_UNIFORMS_BYTES,
     destroy: () => {},
   } as unknown as GPUBuffer;
   const colorView = { label: 'scene.color' } as unknown as GPUTextureView;
