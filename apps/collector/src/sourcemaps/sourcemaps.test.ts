@@ -9,6 +9,8 @@ import { batch } from '../test/samples.ts';
 import { formatResolvedFrame, framePathname } from './frames.ts';
 import {
   createAssetsMapStore,
+  createCompositeMapStore,
+  createR2MapStore,
   decodeMappings,
   decodeVlqValue,
   isBlockedSourceMapPath,
@@ -18,6 +20,7 @@ import {
   parseSourceMap,
   parseStackFrame,
   privateMapPath,
+  r2MapKey,
   resolveStack,
   type SourceMapStore,
 } from './index.ts';
@@ -746,5 +749,137 @@ describe('collector obs ingest wiring and deploy map relocation', () => {
     );
     expect(await fileOriginStore.get('/assets/main.js')).toBeNull();
     expect(fetchedNonHttp).toBe(0);
+  });
+
+  it('r2MapKey validates buildId and script paths while rejecting traversal and non-JS paths', () => {
+    expect(r2MapKey('abc1234', '/assets/main-abc12345.js')).toBe(
+      'sourcemaps/abc1234/assets/main-abc12345.js.map',
+    );
+    expect(r2MapKey('abc1234', '/assets/worker.mjs')).toBe(
+      'sourcemaps/abc1234/assets/worker.mjs.map',
+    );
+    expect(r2MapKey('../evil', '/assets/main.js')).toBeNull();
+    expect(r2MapKey('a/b', '/assets/main.js')).toBeNull();
+    expect(r2MapKey('abc\n123', '/assets/main.js')).toBeNull();
+    expect(r2MapKey('', '/assets/main.js')).toBeNull();
+    expect(r2MapKey('abc1234', '/assets/%2e%2e/secret.js')).toBeNull();
+    expect(r2MapKey('abc1234', '/assets/style.css')).toBeNull();
+  });
+
+  it('createR2MapStore enforces LRU caching, negative-miss caching, maxMapBytes pre-read check, and error isolation', async () => {
+    const mapJson = makeTestMap(
+      [{ genLine: 0, genCol: 4, sourceIdx: 0, origLine: 12, origCol: 2 }],
+      ['../../packages/render/src/pass.ts'],
+    );
+    const calls: string[] = [];
+    let hugeBuffered = 0;
+    const bucket = {
+      async get(key: string) {
+        calls.push(key);
+        if (key === 'sourcemaps/b1/assets/main.js.map') {
+          return {
+            key,
+            size: mapJson.length,
+            async arrayBuffer() {
+              return new TextEncoder().encode(mapJson).buffer;
+            },
+          };
+        }
+        if (key === 'sourcemaps/b1/assets/huge.js.map') {
+          return {
+            key,
+            size: 32,
+            async arrayBuffer() {
+              hugeBuffered++;
+              return new ArrayBuffer(32);
+            },
+          };
+        }
+        if (key === 'sourcemaps/b1/assets/boom.js.map') {
+          throw new Error('R2 temporary outage');
+        }
+        return null;
+      },
+      async put() {
+        return null;
+      },
+    };
+
+    const store = createR2MapStore(bucket, 'b1', { maxEntries: 2, maxMapBytes: 1024 });
+    expect((await store.get('/assets/main.js'))?.sources).toEqual(['packages/render/src/pass.ts']);
+    // Cache hit avoids second bucket.get().
+    expect(await store.get('/assets/main.js')).not.toBeNull();
+    expect(calls).toEqual(['sourcemaps/b1/assets/main.js.map']);
+
+    // Negative miss is cached too.
+    expect(await store.get('/assets/missing.js')).toBeNull();
+    expect(await store.get('/assets/missing.js')).toBeNull();
+    expect(calls.filter((k) => k.includes('missing.js'))).toHaveLength(1);
+
+    // Oversized object is rejected before calling arrayBuffer().
+    const tinyCapStore = createR2MapStore(bucket, 'b1', { maxMapBytes: 16 });
+    expect(await tinyCapStore.get('/assets/huge.js')).toBeNull();
+    expect(hugeBuffered).toBe(0);
+
+    // R2 errors isolate cleanly to null.
+    expect(await store.get('/assets/boom.js')).toBeNull();
+  });
+
+  it('createCompositeMapStore prefers R2 when present and falls back to env.ASSETS on miss or unset bucket', async () => {
+    const r2Map = makeTestMap(
+      [{ genLine: 0, genCol: 0, sourceIdx: 0, origLine: 5, origCol: 1 }],
+      ['../../apps/web/src/r2-source.ts'],
+    );
+    const assetMap = makeTestMap(
+      [{ genLine: 0, genCol: 0, sourceIdx: 0, origLine: 9, origCol: 3 }],
+      ['../../apps/web/src/assets-fallback.ts'],
+    );
+    const assets = {
+      async fetch(req: Request) {
+        if (new URL(req.url).pathname === '/__sourcemaps__/assets/fallback.js.map') {
+          return new Response(assetMap, { status: 200 });
+        }
+        return new Response('missing', { status: 404 });
+      },
+    };
+    const r2Bucket = {
+      async get(key: string) {
+        if (key === 'sourcemaps/b2/assets/r2only.js.map') {
+          return {
+            key,
+            size: r2Map.length,
+            async arrayBuffer() {
+              return new TextEncoder().encode(r2Map).buffer;
+            },
+          };
+        }
+        return null;
+      },
+      async put() {
+        return null;
+      },
+    };
+
+    const withR2 = createCompositeMapStore({
+      r2: r2Bucket,
+      buildId: 'b2',
+      assets,
+      origin: 'https://arcward.app',
+    });
+    expect((await withR2.get('/assets/r2only.js'))?.sources).toEqual(['apps/web/src/r2-source.ts']);
+    expect((await withR2.get('/assets/fallback.js'))?.sources).toEqual([
+      'apps/web/src/assets-fallback.ts',
+    ]);
+
+    const withoutR2 = createCompositeMapStore({
+      r2: null,
+      buildId: 'b2',
+      assets,
+      origin: 'https://arcward.app',
+    });
+    expect((await withoutR2.get('/assets/fallback.js'))?.sources).toEqual([
+      'apps/web/src/assets-fallback.ts',
+    ]);
+    expect(await withoutR2.get('/assets/r2only.js')).toBeNull();
   });
 });

@@ -3,10 +3,54 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { build as viteBuild } from 'vite';
+import { type PluginOption, type UserConfig, build as viteBuild } from 'vite';
 import { describe, expect, it } from 'vitest';
+import webViteConfig from '../vite.config.ts';
 
 const WEB_ROOT = resolve(import.meta.dirname, '..');
+
+// Real unloaded production build + asset-scan budget is <= 18 s (measured ~2.2-2.7 s unloaded on
+// Apple Silicon; under heavy concurrent `pnpm check` load, Vite + Rolldown can exceed 60 s, #5473).
+// Per AGENTS.md Rule 9, set the integration-test deadline to 10x the real budget (180 s).
+const PRODUCTION_BUILD_BUDGET_MS = 18_000;
+const PRODUCTION_BUILD_TIMEOUT_MS = PRODUCTION_BUILD_BUDGET_MS * 10;
+
+// Static binary asset-copy plugins (`~136 MB` of `.ktx2`/`.png`/`.glb` files) run in `closeBundle`
+// without participating in JS/TS/AudioWorklet bundling and are tested separately in
+// `dev/surfaces.test.ts` and `dev/models.test.ts`. Skipping them here avoids heavy `/tmp` disk I/O
+// contention during parallel `pnpm check` runs while keeping the JS/worklet/sw build identical.
+const STATIC_ASSET_COPY_PLUGINS = new Set(['arcward-surfaces', 'arcward-models']);
+
+function stripStaticAssetCopyPlugins(plugins: PluginOption[] | undefined): PluginOption[] {
+  if (!plugins) return [];
+  return plugins.flatMap((entry): PluginOption[] => {
+    if (Array.isArray(entry)) {
+      return [stripStaticAssetCopyPlugins(entry)];
+    }
+    if (
+      entry &&
+      typeof entry === 'object' &&
+      'name' in entry &&
+      typeof entry.name === 'string' &&
+      STATIC_ASSET_COPY_PLUGINS.has(entry.name)
+    ) {
+      return [];
+    }
+    return [entry];
+  });
+}
+
+async function resolveProductionBuildConfig(): Promise<UserConfig> {
+  if (typeof webViteConfig === 'function') {
+    return await webViteConfig({
+      command: 'build',
+      mode: 'production',
+      isSsrBuild: false,
+      isPreview: false,
+    });
+  }
+  return await webViteConfig;
+}
 
 function collectRelativeFiles(rootDir: string, prefix = ''): string[] {
   const out: string[] = [];
@@ -22,61 +66,89 @@ function collectRelativeFiles(rootDir: string, prefix = ''): string[] {
 }
 
 describe('production dist AudioWorklet build output (#4780)', () => {
-  it('emits zero raw .ts files, zero data:video/mp2t URIs, and self-contained reachable worklet JS bundles', async () => {
-    const outDir = mkdtempSync(join(tmpdir(), 'arcward-worklet-dist-'));
-    try {
-      await viteBuild({
-        root: WEB_ROOT,
-        configFile: resolve(WEB_ROOT, 'vite.config.ts'),
-        mode: 'production',
-        logLevel: 'silent',
-        build: {
-          outDir,
-          emptyOutDir: true,
-          sourcemap: false,
-          reportCompressedSize: false,
-        },
-      });
+  it(
+    'emits zero raw .ts files, zero data:video/mp2t URIs, and self-contained reachable worklet JS bundles',
+    async () => {
+      const startedAt = Date.now();
+      const outDir = mkdtempSync(join(tmpdir(), 'arcward-worklet-dist-'));
+      try {
+        const prodConfig = await resolveProductionBuildConfig();
+        const plugins = stripStaticAssetCopyPlugins(prodConfig.plugins);
+        // Sanity check that we are running the real production Vite config (ES workers + SW plugin).
+        expect(prodConfig.worker?.format).toBe('es');
+        expect(
+          plugins.some(
+            (p) =>
+              p !== null &&
+              typeof p === 'object' &&
+              'name' in p &&
+              p.name === 'arcward-service-worker',
+          ),
+        ).toBe(true);
 
-      const allFiles = collectRelativeFiles(outDir);
-      const tsFiles = allFiles.filter((file) => file.endsWith('.ts'));
-      expect(tsFiles).toEqual([]);
+        await viteBuild({
+          ...prodConfig,
+          root: WEB_ROOT,
+          configFile: false,
+          mode: 'production',
+          logLevel: 'silent',
+          plugins,
+          build: {
+            ...prodConfig.build,
+            outDir,
+            emptyOutDir: true,
+            sourcemap: false,
+            reportCompressedSize: false,
+          },
+        });
+        const buildMs = Date.now() - startedAt;
 
-      const assetsDir = join(outDir, 'assets');
-      const assetFiles = readdirSync(assetsDir);
-      const jsAssets = assetFiles.filter((file) => file.endsWith('.js'));
+        const allFiles = collectRelativeFiles(outDir);
+        const tsFiles = allFiles.filter((file) => file.endsWith('.ts'));
+        expect(tsFiles).toEqual([]);
 
-      const videoMp2tBundles: string[] = [];
-      const workletJsFiles: string[] = [];
-      const workletsMissingRegister: string[] = [];
-      const workletsWithExternalImports: string[] = [];
+        const assetsDir = join(outDir, 'assets');
+        const assetFiles = readdirSync(assetsDir);
+        const jsAssets = assetFiles.filter((file) => file.endsWith('.js'));
 
-      for (const file of jsAssets) {
-        const code = readFileSync(join(assetsDir, file), 'utf8');
-        if (code.includes('video/mp2t')) {
-          videoMp2tBundles.push(file);
-        }
-        // Identify AudioWorklets by `registerProcessor(` so non-worklet chunks such as
-        // `wind-params-*.js` or split render `wind-*.js` passes are not misclassified.
-        if (/\bregisterProcessor\s*\(/.test(code)) {
-          workletJsFiles.push(file);
-          if (/\bimport\s+[^;]+from\s+['"][^'"]+['"]/.test(code)) {
-            workletsWithExternalImports.push(file);
+        const videoMp2tBundles: string[] = [];
+        const workletJsFiles: string[] = [];
+        const workletsMissingRegister: string[] = [];
+        const workletsWithExternalImports: string[] = [];
+
+        for (const file of jsAssets) {
+          const code = readFileSync(join(assetsDir, file), 'utf8');
+          if (code.includes('video/mp2t')) {
+            videoMp2tBundles.push(file);
           }
-        } else if (/^worklet-.+\.js$/.test(file)) {
-          workletsMissingRegister.push(file);
+          // Identify AudioWorklets by `registerProcessor(` so non-worklet chunks such as
+          // `wind-params-*.js` or split render `wind-*.js` passes are not misclassified.
+          if (/\bregisterProcessor\s*\(/.test(code)) {
+            workletJsFiles.push(file);
+            if (/\bimport\s+[^;]+from\s+['"][^'"]+['"]/.test(code)) {
+              workletsWithExternalImports.push(file);
+            }
+          } else if (/^worklet-.+\.js$/.test(file)) {
+            workletsMissingRegister.push(file);
+          }
         }
-      }
 
-      // Tree-shaking `@arcward/audio` keeps all 34 AudioWorklets imported by `apps/web` self-contained
-      // while omitting the 3 unreferenced package worklets (`salar-saltflats`, `unified-worklet`, `wind`).
-      expect(workletJsFiles.length).toBeGreaterThanOrEqual(34);
-      expect(workletJsFiles.length).toBeLessThanOrEqual(37);
-      expect(workletsMissingRegister).toEqual([]);
-      expect(videoMp2tBundles).toEqual([]);
-      expect(workletsWithExternalImports).toEqual([]);
-    } finally {
-      rmSync(outDir, { recursive: true, force: true });
-    }
-  }, 60_000);
+        const totalMs = Date.now() - startedAt;
+        console.info(
+          `[worklet-dist] build=${buildMs}ms total=${totalMs}ms budget=${PRODUCTION_BUILD_BUDGET_MS}ms timeout=${PRODUCTION_BUILD_TIMEOUT_MS}ms worklets=${workletJsFiles.length} jsAssets=${jsAssets.length}`,
+        );
+
+        // Tree-shaking `@arcward/audio` keeps all 34 AudioWorklets imported by `apps/web` self-contained
+        // while omitting the 3 unreferenced package worklets (`salar-saltflats`, `unified-worklet`, `wind`).
+        expect(workletJsFiles.length).toBeGreaterThanOrEqual(34);
+        expect(workletJsFiles.length).toBeLessThanOrEqual(37);
+        expect(workletsMissingRegister).toEqual([]);
+        expect(videoMp2tBundles).toEqual([]);
+        expect(workletsWithExternalImports).toEqual([]);
+      } finally {
+        rmSync(outDir, { recursive: true, force: true });
+      }
+    },
+    PRODUCTION_BUILD_TIMEOUT_MS,
+  );
 });

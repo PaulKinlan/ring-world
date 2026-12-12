@@ -90,6 +90,91 @@ export interface SharedWorldRegionPage {
 
 export type SharedWorldRejectionKind = 'permanent' | 'exhausted' | 'evicted';
 
+/** Upper bound on `SharedWorldSyncClientOptions.maxPendingOps` (`1..1024`). */
+export const SHARED_WORLD_MAX_PENDING_OPS_LIMIT = 1024;
+const MIN_TRACKED_OPTIMISTIC_OPS = 256;
+
+export interface SharedWorldRejectedOp {
+  readonly op: SharedWorldOpSubmission;
+  readonly status: number;
+  readonly reason: string;
+  readonly kind?: SharedWorldRejectionKind;
+}
+
+export interface SharedWorldAckOp {
+  readonly ringKey: string;
+  readonly op: SharedWorldOpSubmission;
+  readonly duplicate: boolean;
+}
+
+/** Derives the optimistic rollback tracking floor from a client's `maxPendingOps` (#5352). */
+export function resolveMaxTrackedOptimisticOps(rawMaxPending: unknown): number {
+  return Math.max(
+    MIN_TRACKED_OPTIMISTIC_OPS,
+    typeof rawMaxPending === 'number' && Number.isFinite(rawMaxPending) && rawMaxPending > 0
+      ? Math.floor(rawMaxPending)
+      : SHARED_WORLD_MAX_PENDING_OPS_LIMIT,
+  );
+}
+
+/** Trims tracked optimistic rollback records once queue depth settles beyond the active pending cap (#5352). */
+export function trimOptimisticRollbackMap(
+  optimistic: Map<string, SharedWorldOpSubmission>,
+  maxTrackedOptimisticOps: number,
+  pendingCount: unknown,
+): void {
+  if (optimistic.size <= maxTrackedOptimisticOps) return;
+  const cap = Math.max(
+    maxTrackedOptimisticOps,
+    typeof pendingCount === 'number' && Number.isFinite(pendingCount) && pendingCount > 0
+      ? Math.min(maxTrackedOptimisticOps * 2, Math.floor(pendingCount))
+      : 0,
+  );
+  while (optimistic.size > cap) {
+    const oldest = optimistic.keys().next().value;
+    if (oldest === undefined) break;
+    optimistic.delete(oldest);
+  }
+}
+
+const INT32_MIN = -0x80000000;
+const INT32_MAX = 0x7fffffff;
+
+/** Inserts `value` into a bounded FIFO `Set`, evicting the oldest entry once `maxSize` is reached. */
+export function addBoundedSet<T>(set: Set<T>, value: T, maxSize: number): void {
+  if (set.has(value)) return;
+  if (set.size >= maxSize) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(value);
+}
+
+/** Validates an untrusted remote `RingPos` payload before applying it to local op-logs. */
+export function isValidSharedWorldPos(raw: unknown): raw is RingPos {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
+  const p = raw as Record<string, unknown>;
+  const ts0 = Object.hasOwn(p, 'ts0') ? p.ts0 : undefined;
+  const s = Object.hasOwn(p, 's') ? p.s : undefined;
+  const u = Object.hasOwn(p, 'u') ? p.u : undefined;
+  const h = Object.hasOwn(p, 'h') ? p.h : undefined;
+  return (
+    typeof ts0 === 'number' &&
+    Number.isSafeInteger(ts0) &&
+    ts0 >= INT32_MIN &&
+    ts0 <= INT32_MAX &&
+    typeof s === 'number' &&
+    Number.isFinite(s) &&
+    Math.abs(s) <= 1e6 &&
+    typeof u === 'number' &&
+    Number.isFinite(u) &&
+    Math.abs(u) <= 1e10 &&
+    typeof h === 'number' &&
+    Number.isFinite(h) &&
+    Math.abs(h) <= 1e7
+  );
+}
+
 export interface SharedWorldRegionHandoffEvent {
   readonly ringKey: string;
   readonly from: SharedWorldRegionCoord | null;

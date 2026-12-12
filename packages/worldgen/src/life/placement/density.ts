@@ -44,6 +44,7 @@ import {
   resolveGeneratorCanopyProfileForSpec,
   resolvePlantOptionBBandPairs,
 } from './profiles.ts';
+import { applySlopeRidgeEmbed } from './slope-embed.ts';
 import type { PlacementNoiseKernel } from './wasm/runtime.ts';
 
 /**
@@ -2027,14 +2028,10 @@ function evalCustomGeneratorTerrainProb(
   const coverSlopeFactor = slope <= slopeStart ? 1 : 1 - smoothstep(slopeStart, slopeEnd, slope);
   const cover = clamp(baseCovAfterH * matFactor * coverSlopeFactor, 0, 1);
   if (cover <= 0) return -1;
-
-  const spSlopeFade =
-    slope <= sp.slopeMaxRise * 0.85
-      ? 1
-      : 1 - smoothstep(sp.slopeMaxRise * 0.85, sp.slopeMaxRise, slope);
-  const exactP = baseProbAfterH * cover * spSlopeFade;
-  if (uAccept >= exactP) return -1;
-  return h;
+  const slope085 = sp.slopeMaxRise * 0.85;
+  const spSlopeFade = slope <= slope085 ? 1 : 1 - smoothstep(slope085, sp.slopeMaxRise, slope);
+  if (uAccept >= baseProbAfterH * cover * spSlopeFade) return -1;
+  return applySlopeRidgeEmbed(h, hPlusS + hMinusS, hPlusU + hMinusU, slope, ctx.waterLevelM);
 }
 
 export function evalCellTerrainProb(
@@ -2671,12 +2668,8 @@ export function evalCellTerrainProb(
   const coverSlopeFactor = slope <= 0.45 ? 1 : 1 - smoothstep(0.45, 1.15, slope);
   const cover = clamp(baseCovAfterH * matFactor * coverSlopeFactor, 0, 1);
   if (cover <= 0) return -1;
-
-  const spSlopeFade =
-    slope <= sp.slopeMaxRise * 0.85
-      ? 1
-      : 1 - smoothstep(sp.slopeMaxRise * 0.85, sp.slopeMaxRise, slope);
-  const exactP = baseProbAfterH * cover * spSlopeFade;
-  if (uAccept >= exactP) return -1;
-  return h;
+  const slope085 = sp.slopeMaxRise * 0.85;
+  const spSlopeFade = slope <= slope085 ? 1 : 1 - smoothstep(slope085, sp.slopeMaxRise, slope);
+  if (uAccept >= baseProbAfterH * cover * spSlopeFade) return -1;
+  return applySlopeRidgeEmbed(h, hPlusS + hMinusS, hPlusU + hMinusU, slope, ctx.waterLevelM);
 }

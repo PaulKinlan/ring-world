@@ -9,6 +9,7 @@
         "bench/**",
         "public/**",
         "*.config.ts",
+        "*.config.test.ts",
         "tsconfig.json",
         "tsconfig.node.json",
         "package.json",
@@ -35,6 +36,7 @@
         "public/**",
         "index.html",
         "*.config.ts",
+        "*.config.test.ts",
         "package.json",
         "$TURBO_ROOT$/apps/collector/src/**",
         "$TURBO_ROOT$/apps/collector/wrangler.jsonc"
@@ -48,6 +50,7 @@
         "public/**",
         "index.html",
         "*.config.ts",
+        "*.config.test.ts",
         "package.json",
         "$TURBO_ROOT$/apps/collector/src/**",
         "$TURBO_ROOT$/apps/collector/wrangler.jsonc"
