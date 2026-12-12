@@ -878,4 +878,65 @@ describe('HUD layout non-overlap invariants (#936)', () => {
       }
     });
   }
+
+  it('keeps synchronous top-left controls-hint + ring-picker clear of bottom-left rail under wider/taller fallback font metrics (#5525)', async () => {
+    await page.viewport(1440, 900);
+    const { root, panel, ui } = mountFake();
+    root.style.width = '1440px';
+    root.style.height = '900px';
+
+    // Simulate Linux headless sans-serif fallback metrics (wider glyph advance / taller line box)
+    // forcing wrap/taller text before ResizeObserver publishes --aw-tl-h.
+    const metricStyle = document.createElement('style');
+    metricStyle.textContent = `
+      .aw-ui {
+        font-family: "Liberation Sans", "DejaVu Sans", sans-serif;
+        letter-spacing: 0.03em;
+      }
+    `;
+    root.append(metricStyle);
+    ui.flush();
+
+    panel('controls-hint').hidden = false;
+    for (const [id, minHeightPx] of [
+      ['time', 120],
+      ['field-journal', 40],
+      ['weather-hud', 44],
+      ['gear', 260],
+    ] as const) {
+      const el = panel(id);
+      el.hidden = false;
+      if (el.childElementCount === 0) {
+        const box = document.createElement('div');
+        box.style.minHeight = `${minHeightPx}px`;
+        box.textContent = id;
+        el.append(box);
+      }
+    }
+
+    const topLeft = root.querySelector<HTMLElement>('.aw-top-left');
+    const bottomLeft = root.querySelector<HTMLElement>('.aw-bottom-left');
+    expect(topLeft && bottomLeft).toBeTruthy();
+    if (!topLeft || !bottomLeft) return;
+
+    const tlRect = topLeft.getBoundingClientRect();
+    const blRect = bottomLeft.getBoundingClientRect();
+    expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top + 1);
+    expect(tlRect.bottom).toBeLessThanOrEqual(185);
+
+    // Even when forced onto 3 lines by wider monospace fallback glyphs + taller line box,
+    // --aw-lh-controls fallback clearance keeps synchronous blRect.top cleanly below topLeft.
+    metricStyle.textContent = `
+      .aw-ui {
+        font-family: "Courier New", monospace;
+        letter-spacing: 0.04em;
+      }
+      .aw-p-controls-hint .aw-hint-text {
+        line-height: 1.45;
+      }
+    `;
+    const forcedTl = topLeft.getBoundingClientRect();
+    const forcedBl = bottomLeft.getBoundingClientRect();
+    expect(forcedTl.bottom).toBeLessThanOrEqual(forcedBl.top + 1);
+  });
 });

@@ -160,6 +160,10 @@ describe('UI_CSS badge contrast (WCAG AA)', () => {
   it('caps both left-column areas via --aw-tl-h / --aw-lh-rotd and wraps launcher pills under 800px height (#4980)', () => {
     expect(UI_CSS).toContain('--aw-lh-rotd: 0px;');
     expect(UI_CSS).toContain('--aw-tl-h');
+    expect(UI_CSS).toContain('--aw-lh-controls: 124px;');
+    expect(UI_CSS).toContain('--aw-lh-controls: 112px;');
+    expect(UI_CSS).toContain('line-height: 1.25;');
+    expect(UI_CSS).toContain('.aw-head-label { flex: 0 0 auto; white-space: nowrap; }');
     expect(UI_CSS).toContain('@media (min-width: 641px) and (max-height: 800px)');
     expect(UI_CSS).toContain('.aw-ui .aw-top-left');
   });
