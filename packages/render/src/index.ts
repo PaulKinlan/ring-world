@@ -150,6 +150,46 @@ export { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from './frame/targets.ts';
 export type { PostToneMapHook } from './frame/tonemap.ts';
 export { defaultLight, type LightFill } from './frame/uniforms.ts';
 export { REBASE_M } from './frame/view.ts';
+export {
+  type AdaptiveScrimResult,
+  computeAdaptiveScrimAlpha,
+  createGlassHudPass,
+  createGlassHudRenderPass,
+  GLASS_HUD_DEFAULT_CORNER_RADIUS_PX,
+  GLASS_HUD_DEFAULT_REFRACTION_PX,
+  GLASS_HUD_DEFAULT_TEXT_SRGB,
+  GLASS_HUD_DEFAULT_TINT,
+  GLASS_HUD_FLAG,
+  GLASS_HUD_HEADER_VEC4S,
+  GLASS_HUD_ITEM_VEC4S,
+  GLASS_HUD_MAX_CORNER_RADIUS_PX,
+  GLASS_HUD_MAX_REFRACTION_PX,
+  GLASS_HUD_METAL3_BUDGET_MS,
+  GLASS_HUD_MIN_CONTRAST_RATIO,
+  GLASS_HUD_PASS_NAME,
+  GLASS_HUD_PASS_ORDER,
+  GLASS_HUD_SHADER_WGSL,
+  GLASS_HUD_UNIFORM_BYTES,
+  GLASS_HUD_UNIFORM_FLOATS,
+  type GlassHudFrameContext,
+  type GlassHudOutputTarget,
+  type GlassHudPackOptions,
+  type GlassHudPanelInput,
+  GlassHudPass,
+  type GlassHudPassHandle,
+  type GlassHudPassStats,
+  type GlassHudRectPx,
+  GlassHudRenderPass,
+  type GlassHudSkipReason,
+  isGlassHudRenderPass,
+  linearToSrgbChannel,
+  MAX_GLASS_HUD_PANELS,
+  packGlassHudPanelsInto,
+  relativeLuminance,
+  type StandaloneGlassHudOptions,
+  srgbToLinearChannel,
+  wcagContrastRatio,
+} from './glass-hud/index.ts';
 export { type GroveChange, GroveStore, renderGroves } from './groves/index.ts';
 export { HdrTestPattern } from './hdr/test-pattern.ts';
 export { HULL_SHADER_WGSL, HullPass } from './hull/pass.ts';

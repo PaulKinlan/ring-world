@@ -245,12 +245,18 @@ export interface HifiFrameContext extends FrameContext {
   resolvedHistory?: boolean;
   /** Frame interval (seconds) derived from `frame(nowMs)` timestamps. */
   dtS?: number;
-  /** Output target view supplied only to the final pass at `PASS_ORDER.post` (850). */
+  /** Output target view supplied to `PASS_ORDER.post` (850) and post-tonemap overlay passes (< `debug`). */
   outputView?: GPUTextureView;
-  /** Output texture supplied only to the final pass at `PASS_ORDER.post` (850). */
+  /** Output texture supplied to `PASS_ORDER.post` (850) and post-tonemap overlay passes (< `debug`). */
   outputTexture?: GPUTexture;
   /** Format of `outputTexture` / `outputView`. */
   outputFormat?: GPUTextureFormat;
+  /** Non-aliasing scene texture view exposed to post-tonemap glass overlays (HDR radiance). */
+  sceneBackdropView?: GPUTextureView;
+  /** Texture backing `sceneBackdropView`. */
+  sceneBackdropTexture?: GPUTexture;
+  /** True when `sceneBackdropView` contains linear HDR scene radiance. */
+  sceneBackdropIsHdr?: boolean;
   /** What the output shows this frame (42-hdr-sky). Left out: `standard`. */
   outputRange?: OutputRange;
   /** Registered post-tone-map hooks (e.g. accessibility flash limiter). */
@@ -460,4 +466,56 @@ export function resolveInternalSize(
   }
   out2[0] = Math.max(1, Math.min(safeMax, renderTargetExtent(ow, scale)));
   out2[1] = Math.max(1, Math.min(safeMax, renderTargetExtent(oh, scale)));
+}
+
+/** Exposes output target + non-aliasing HDR backdrop to post-tonemap overlay passes (`order` 850..<900). */
+export function populatePostOverlayContext(
+  ctx: HifiFrameContext,
+  outputView: GPUTextureView,
+  outputTexture: GPUTexture,
+  outputFormat: GPUTextureFormat,
+): void {
+  ctx.outputView = outputView;
+  ctx.outputTexture = outputTexture;
+  ctx.outputFormat = outputFormat;
+  const targets = ctx.targets;
+  const useResolved = Boolean(ctx.resolvedHistory && targets?.historyWrite);
+  ctx.sceneBackdropView = useResolved
+    ? targets?.historyWrite
+    : (targets?.views?.sceneCopy ?? ctx.colorView);
+  ctx.sceneBackdropTexture = useResolved
+    ? targets?.historyWriteTexture
+    : (targets?.textures?.sceneCopy ?? targets?.sceneColorTexture);
+  ctx.sceneBackdropIsHdr = true;
+}
+
+/** Clears per-frame output target and backdrop fields once post-tonemap passes complete. */
+export function clearPostOverlayContext(ctx: HifiFrameContext): void {
+  ctx.outputView = undefined;
+  ctx.outputTexture = undefined;
+  ctx.sceneBackdropView = undefined;
+  ctx.sceneBackdropTexture = undefined;
+  ctx.sceneBackdropIsHdr = undefined;
+}
+
+/** Keeps post-tonemap output & backdrop views active only for `PASS_ORDER.post < order < PASS_ORDER.debug`. */
+export function syncPostOverlayContextForPass(
+  ctx: HifiFrameContext,
+  order: number,
+  postEncoded: boolean,
+  outputFormat: GPUTextureFormat,
+  canvasTexture: GPUTexture | undefined,
+  canvasView: GPUTextureView | undefined,
+): void {
+  if (
+    postEncoded &&
+    order > PASS_ORDER.post &&
+    order < PASS_ORDER.debug &&
+    canvasTexture &&
+    canvasView
+  ) {
+    populatePostOverlayContext(ctx, canvasView, canvasTexture, outputFormat);
+  } else if (order >= PASS_ORDER.debug) {
+    clearPostOverlayContext(ctx);
+  }
 }

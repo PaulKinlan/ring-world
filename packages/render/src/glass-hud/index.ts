@@ -35,3 +35,11 @@ export {
   type GlassHudSkipReason,
   type StandaloneGlassHudOptions,
 } from './glass-hud-pass.ts';
+export {
+  createGlassHudRenderPass,
+  GLASS_HUD_FLAG,
+  GLASS_HUD_PASS_NAME,
+  type GlassHudPassHandle,
+  GlassHudRenderPass,
+  isGlassHudRenderPass,
+} from './render-pass.ts';
