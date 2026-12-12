@@ -3,6 +3,7 @@
 // `import(...)` failures when online, emits one deduplicated `web.stale-chunk` telemetry event
 // (instead of spamming `obs.error`), and surfaces a gentle non-blocking reload notice.
 import { obs } from '@arcward/obs';
+import { type ChunkReloadStorage, tryGuardedStaleChunkReload } from './chunk-reload.ts';
 
 const STYLE_ID = 'aw-stale-chunk-style';
 const NOTICE_CLASS = 'aw-stale-chunk-notice';
@@ -98,6 +99,14 @@ export interface StaleChunkRecoveryOptions {
   readonly doc?: Document | null;
   readonly isOnline?: () => boolean;
   readonly onReload?: () => void;
+  /** Enables once-per-60s guarded reload via `tryGuardedStaleChunkReload` (defaults to false in tests). */
+  readonly autoReload?: boolean;
+  /** True for the early `main.ts` fallback handler so `wire.ts` overrides/restores it cleanly. */
+  readonly isBootFallback?: boolean;
+  /** Optional `sessionStorage` override passed through to `tryGuardedStaleChunkReload` in tests. */
+  readonly reloadStorage?: ChunkReloadStorage | null;
+  /** Optional clock override (`Date.now`) for `autoReload` cooldown testing. */
+  readonly now?: () => number;
 }
 
 export interface StaleChunkRecoveryHandle {
@@ -154,6 +163,7 @@ export function isStaleChunkError(err: unknown, opts: StaleChunkMatchOptions = {
 }
 
 let activeHandler: StaleChunkRecoveryHandle | null = null;
+let bootFallbackHandler: StaleChunkRecoveryHandle | null = null;
 let styleRefCount = 0;
 
 function acquireStyle(doc: Document): boolean {
@@ -222,6 +232,9 @@ export function installStaleChunkRecovery(
       }
     });
 
+  const isBootFallback = opts.isBootFallback === true;
+  const useAutoReload =
+    opts.autoReload ?? (!isBootFallback && opts.win === undefined && bootFallbackHandler !== null);
   let stopped = false;
   let reported = false;
   let interceptedCount = 0;
@@ -284,9 +297,25 @@ export function installStaleChunkRecovery(
       seenPreloadErrors.add(err);
     }
     interceptedCount++;
+    const chunk = extractChunkName(err);
+    if (useAutoReload) {
+      const outcome = tryGuardedStaleChunkReload({
+        source,
+        ...(chunk ? { chunk } : {}),
+        isOnline: checkOnline,
+        ...(opts.reloadStorage !== undefined ? { storage: opts.reloadStorage } : {}),
+        ...(opts.now !== undefined ? { now: opts.now } : {}),
+        onReload: doReload,
+      });
+      if (outcome === 'reloaded') {
+        return true;
+      }
+      if (outcome === 'offline') {
+        return false;
+      }
+    }
     if (!reported) {
       reported = true;
-      const chunk = extractChunkName(err);
       try {
         obs.event('web.stale-chunk', chunk ? { source, chunk } : { source });
       } catch {
@@ -298,6 +327,7 @@ export function installStaleChunkRecovery(
   };
 
   const onPreloadError = (ev: Event): void => {
+    if (isBootFallback && activeHandler !== handle) return;
     const payload =
       (ev as Event & { payload?: unknown; detail?: unknown }).payload ??
       (ev as CustomEvent).detail ??
@@ -308,6 +338,7 @@ export function installStaleChunkRecovery(
   };
 
   const onUnhandledRejection = (ev: Event): void => {
+    if (isBootFallback && activeHandler !== handle) return;
     const reason = (ev as PromiseRejectionEvent).reason;
     if (handleError(reason, 'unhandledrejection', false)) {
       ev.preventDefault();
@@ -330,7 +361,12 @@ export function installStaleChunkRecovery(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (activeHandler === handle) activeHandler = null;
+      if (isBootFallback && bootFallbackHandler === handle) {
+        bootFallbackHandler = null;
+      }
+      if (activeHandler === handle) {
+        activeHandler = isBootFallback ? null : bootFallbackHandler;
+      }
       if (win && typeof win.removeEventListener === 'function') {
         try {
           win.removeEventListener('vite:preloadError', onPreloadError);
@@ -352,6 +388,11 @@ export function installStaleChunkRecovery(
     },
   };
 
-  activeHandler = handle;
+  if (isBootFallback) {
+    bootFallbackHandler = handle;
+    if (!activeHandler) activeHandler = handle;
+  } else {
+    activeHandler = handle;
+  }
   return handle;
 }

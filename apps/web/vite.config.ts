@@ -5,7 +5,13 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { cloudflare } from '@cloudflare/vite-plugin';
-import { defineConfig, type Plugin, build as viteBuild } from 'vite';
+import {
+  type BuildOptions,
+  defineConfig,
+  type InlineConfig,
+  type Plugin,
+  build as viteBuild,
+} from 'vite';
 import { models } from './dev/models.ts';
 import { surfaces } from './dev/surfaces.ts';
 import { workbenches } from './dev/workbenches.ts';
@@ -66,13 +72,138 @@ function buildCommitSha(): string {
   }
 }
 
+type RolldownOutputConfig = Exclude<
+  NonNullable<NonNullable<BuildOptions['rolldownOptions']>['output']>,
+  readonly unknown[]
+>;
+export type RolldownCodeSplittingConfig = Exclude<
+  NonNullable<RolldownOutputConfig['codeSplitting']>,
+  boolean
+>;
+
+/** Minimum target byte size for grouped shared chunks (`#5442`). */
+export const MIN_SHARED_CHUNK_BYTES = 4096;
+
+const LAYERS_CHUNK_GROUP = {
+  name: 'layers',
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:terrain[\\/](?:layers|wasm[\\/])|water[\\/](?:carve|fine|network|wasm)|climate[\\/]|generators[\\/]dispatch\.ts$)/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  priority: 20,
+  includeDependenciesRecursively: false,
+} as const;
+
+const RENDER_SHARED_GROUP = {
+  name: 'render-shared',
+  test: /packages[\\/]render[\\/]src[\\/](?!(?:.*[\\/])?(?:pass|boot)\.ts$)/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  maxSize: 200_000,
+  maxModuleSize: 16_384,
+  priority: 15,
+  includeDependenciesRecursively: false,
+} as const;
+
+const SIM_SHARED_GROUP = {
+  name: 'sim-shared',
+  test: /packages[\\/]sim[\\/]src[\\/](?!(?:.*[\\/])?boot\.ts$)/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  maxSize: 200_000,
+  maxModuleSize: 16_384,
+  priority: 15,
+  includeDependenciesRecursively: false,
+} as const;
+
+const WORLDGEN_SHARED_GROUP = {
+  name: 'worldgen-shared',
+  test: /packages[\\/]worldgen[\\/]src[\\/](?!generators[\\/][^\\/]+-v\d+\.ts$)/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  maxSize: 200_000,
+  maxModuleSize: 16_384,
+  priority: 5,
+  includeDependenciesRecursively: false,
+} as const;
+
+const WORKER_CORE_SHARED_GROUP = {
+  name: 'core-shared',
+  test: /packages[\\/](?:core|detmath|rng|noise|ringspec|address|content|obs|transport)[\\/]src[\\/]/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  maxSize: 200_000,
+  maxModuleSize: 16_384,
+  priority: 25,
+  includeDependenciesRecursively: false,
+} as const;
+
+const WORKER_AUDIO_LIGHT_SHARED_GROUP = {
+  name: 'audio-light-shared',
+  test: /packages[\\/](?:audio|light)[\\/]src[\\/](?!(?:.*[\\/])?(?:worklet(?:[\\/]wind)?|panel|start|player)\.ts$)/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  maxSize: 200_000,
+  maxModuleSize: 16_384,
+  priority: 15,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Rolldown `codeSplitting` configuration consolidating shared `layers` and tiny `< 4 kB`
+ * internal package fragments while keeping lazy feature/route/pass/generator/worklet boundaries
+ * intact (`#5442`). Worker builds also consolidate core/audio/light helpers without bloating the
+ * main page's cold-boot preload graph.
+ */
+export function createRolldownChunkConfig(
+  target: 'main' | 'worker' = 'main',
+): RolldownCodeSplittingConfig {
+  const groups =
+    target === 'worker'
+      ? [
+          WORKER_CORE_SHARED_GROUP,
+          LAYERS_CHUNK_GROUP,
+          RENDER_SHARED_GROUP,
+          SIM_SHARED_GROUP,
+          WORLDGEN_SHARED_GROUP,
+          WORKER_AUDIO_LIGHT_SHARED_GROUP,
+        ]
+      : [LAYERS_CHUNK_GROUP, RENDER_SHARED_GROUP, SIM_SHARED_GROUP, WORLDGEN_SHARED_GROUP];
+  return {
+    minSize: MIN_SHARED_CHUNK_BYTES,
+    groups,
+  };
+}
+
+/** Builds the standalone Service Worker bundle config with hidden sourcemaps (`#5442`). */
+export function createServiceWorkerBuildConfig(outDir: string, buildIdValue: string): InlineConfig {
+  const swEntry = resolve(import.meta.dirname, 'src/sw.ts');
+  return {
+    configFile: false,
+    logLevel: 'silent',
+    define: {
+      'import.meta.env.ARCWARD_BUILD': JSON.stringify(buildIdValue),
+    },
+    build: {
+      outDir,
+      emptyOutDir: false,
+      sourcemap: 'hidden',
+      target: 'es2023',
+      lib: {
+        entry: swEntry,
+        name: 'ArcwardServiceWorker',
+        formats: ['iife'],
+        fileName: () => 'sw.js',
+      },
+    },
+  };
+}
+
 /**
  * Emits the standalone, zero-import COOP/COEP-safe Service Worker at `/sw.js` (`dist/sw.js`)
  * with `import.meta.env.ARCWARD_BUILD` baked into the script so every deploy triggers a
  * clean byte-diff update, and serves `/sw.js` in `vite dev` when `?sw=1` is tested locally.
  */
 function serviceWorker(buildIdValue: string): Plugin {
-  const swEntry = resolve(import.meta.dirname, 'src/sw.ts');
   let outDir = resolve(import.meta.dirname, 'dist');
   let emitted = false;
 
@@ -107,25 +238,7 @@ function serviceWorker(buildIdValue: string): Plugin {
     async closeBundle() {
       if (emitted) return;
       emitted = true;
-      await viteBuild({
-        configFile: false,
-        logLevel: 'silent',
-        define: {
-          'import.meta.env.ARCWARD_BUILD': JSON.stringify(buildIdValue),
-        },
-        build: {
-          outDir,
-          emptyOutDir: false,
-          sourcemap: true,
-          target: 'es2023',
-          lib: {
-            entry: swEntry,
-            name: 'ArcwardServiceWorker',
-            formats: ['iife'],
-            fileName: () => 'sw.js',
-          },
-        },
-      });
+      await viteBuild(createServiceWorkerBuildConfig(outDir, buildIdValue));
     },
   };
 }
@@ -139,15 +252,25 @@ export default defineConfig(({ command }) => {
       'import.meta.env.ARCWARD_BUILD_TIME': JSON.stringify(new Date().toISOString()),
     },
     // Workers are ES modules in development and in the build.
-    worker: { format: 'es' },
+    worker: {
+      format: 'es',
+      rolldownOptions: {
+        output: {
+          codeSplitting: createRolldownChunkConfig('worker'),
+        },
+      },
+    },
     build: {
       target: 'es2023',
-      sourcemap: true,
+      sourcemap: 'hidden',
       // The game, and the phone report page at /bench/phone/ (task bench-phone-report).
       rolldownOptions: {
         input: {
           main: resolve(import.meta.dirname, 'index.html'),
           phone: resolve(import.meta.dirname, 'bench/phone/index.html'),
+        },
+        output: {
+          codeSplitting: createRolldownChunkConfig('main'),
         },
       },
     },
