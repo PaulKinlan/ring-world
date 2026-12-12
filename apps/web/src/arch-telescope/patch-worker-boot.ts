@@ -7,3 +7,4 @@ export {
   ringContext,
   telescopePatch,
 } from '@arcward/worldgen';
+export { nearestTelescopeFeature } from './model.ts';

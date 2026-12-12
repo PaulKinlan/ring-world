@@ -61,6 +61,17 @@ export interface SwGlobalScope {
   readonly crossOriginIsolated?: boolean;
   readonly clients?: {
     claim?: () => Promise<void>;
+    matchAll?: (options?: {
+      type?: 'window';
+      includeUncontrolled?: boolean;
+    }) => Promise<ReadonlyArray<SwWindowClient>>;
+    openWindow?: (url: string) => Promise<unknown>;
+  };
+  readonly registration?: {
+    showNotification(title: string, options?: SwNotificationOptions): Promise<void>;
+  };
+  readonly navigator?: {
+    setAppBadge?: (count?: number) => Promise<void>;
   };
   skipWaiting?: () => Promise<void>;
   fetch: typeof fetch;
@@ -68,6 +79,33 @@ export interface SwGlobalScope {
   addEventListener(type: 'activate', listener: (event: SwExtendableEvent) => void): void;
   addEventListener(type: 'fetch', listener: (event: SwFetchEvent) => void): void;
   addEventListener(type: 'message', listener: (event: SwMessageEvent) => void): void;
+  addEventListener(type: 'push', listener: (event: SwPushEvent) => void): void;
+  addEventListener(
+    type: 'notificationclick',
+    listener: (event: SwNotificationClickEvent) => void,
+  ): void;
+}
+
+export interface SwWindowClient {
+  readonly url: string;
+  focus?: () => Promise<unknown>;
+  navigate?: (url: string) => Promise<unknown>;
+}
+
+export interface SwNotificationOptions {
+  readonly body: string;
+  readonly tag: string;
+  readonly icon: string;
+  readonly badge: string;
+  readonly data: { readonly path: string };
+}
+
+export interface SwPushEvent extends SwExtendableEvent {
+  readonly data?: { text(): string } | null;
+}
+
+export interface SwNotificationClickEvent extends SwExtendableEvent {
+  readonly notification: { close(): void; readonly data?: unknown };
 }
 
 export interface SwHandlerOptions {
@@ -668,7 +706,120 @@ export function handleSwMessage(
   }
 }
 
-/** Wires `install`, `activate`, `fetch`, and `message` listeners onto a Service Worker global scope. */
+/** A timed notification as the server sends it (apps/collector/src/push, task #4906). */
+export interface SwPushLine {
+  readonly title: string;
+  readonly body: string;
+  /** Where a tap goes: a ring's page on this site, `/r/<ring>`. */
+  readonly path: string;
+  readonly tag: string;
+}
+
+const SW_PUSH_PATH_RE = /^\/r\/[^/?#\\\s]{1,200}$/;
+
+function swPushText(value: unknown, max: number): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > max) return null;
+  // One line of plain text: no control characters.
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return null;
+  }
+  return value;
+}
+
+/**
+ * Reads a push message. Anything that is not exactly the server's shape is refused, so a
+ * push can only ever show a short line of text and open a ring's page on this site.
+ */
+export function parseSwPush(text: string | null | undefined): SwPushLine | null {
+  if (typeof text !== 'string' || text.length > 2048) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  if (rec.v !== 1) return null;
+  const title = swPushText(rec.title, 80);
+  const body = swPushText(rec.body, 120);
+  const tag = swPushText(rec.tag, 120);
+  const path = swPushText(rec.path, 204);
+  if (title === null || body === null || tag === null || path === null) return null;
+  if (!SW_PUSH_PATH_RE.test(path)) return null;
+  return { title, body, path, tag };
+}
+
+/** `push`: show the line and put a badge on the installed app's icon (task web-ring-alerts, #4907). */
+export function handleSwPush(scope: SwGlobalScope, event: SwPushEvent): void {
+  let text: string | null = null;
+  try {
+    text = event.data?.text() ?? null;
+  } catch {
+    text = null;
+  }
+  const line = parseSwPush(text);
+  // A push must show something or the browser shows its own "updated in the background".
+  const shown: SwPushLine = line ?? {
+    title: 'Arcward',
+    body: 'Something is about to happen on your ring.',
+    path: '/',
+    tag: 'arcward',
+  };
+  event.waitUntil(
+    (async () => {
+      await scope.registration?.showNotification(shown.title, {
+        body: shown.body,
+        tag: shown.tag,
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
+        data: { path: shown.path },
+      });
+      try {
+        // No count: a dot. The page clears it when the game is opened.
+        await scope.navigator?.setAppBadge?.();
+      } catch {
+        // No badge on this platform.
+      }
+    })(),
+  );
+}
+
+/** `notificationclick`: close it and bring the game to that ring. */
+export function handleSwNotificationClick(
+  scope: SwGlobalScope,
+  event: SwNotificationClickEvent,
+): void {
+  event.notification.close();
+  const data = event.notification.data as { path?: unknown } | null | undefined;
+  const path =
+    typeof data?.path === 'string' && (data.path === '/' || SW_PUSH_PATH_RE.test(data.path))
+      ? data.path
+      : '/';
+  event.waitUntil(
+    (async () => {
+      const target = new URL(path, scope.location.origin);
+      const windows = (await scope.clients?.matchAll?.({ type: 'window' })) ?? [];
+      for (const client of windows) {
+        let url: URL;
+        try {
+          url = new URL(client.url);
+        } catch {
+          continue;
+        }
+        // The game is already open on that ring: show it rather than load it again.
+        if (url.origin === target.origin && (path === '/' || url.pathname === target.pathname)) {
+          await client.focus?.();
+          return;
+        }
+      }
+      await scope.clients?.openWindow?.(target.href);
+    })().catch(() => {}),
+  );
+}
+
+/** Wires `install`, `activate`, `fetch`, `message`, `push` and `notificationclick` listeners onto a Service Worker global scope. */
 export function installSwListeners(scope: SwGlobalScope, buildId: string = SW_BUILD_ID): void {
   const onFetch = createSwFetchHandler({
     origin: scope.location.origin,
@@ -696,6 +847,14 @@ export function installSwListeners(scope: SwGlobalScope, buildId: string = SW_BU
 
   scope.addEventListener('message', (event) => {
     handleSwMessage(scope, event, buildId);
+  });
+
+  scope.addEventListener('push', (event) => {
+    handleSwPush(scope, event);
+  });
+
+  scope.addEventListener('notificationclick', (event) => {
+    handleSwNotificationClick(scope, event);
   });
 }
 
