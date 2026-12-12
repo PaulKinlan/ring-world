@@ -51,10 +51,10 @@ staged cleanly in parallel while `PR #5181` (`#4899` `web-world-screen-atlas`) d
 - `transit-board.test.ts` (4 Node tests): no station -> no board; readable platform pose + `@arcward/render`
   `hitWorldScreen` hit/miss + pointer ray parity; departure rows + `board-route` / `select-station`
   action mapping + timetable formatting; CPU budget (`0.008 ms`).
-- `transit-board.browser.test.ts` (3 Chromium DOM tests): dormant when `?flags=transit` is off and
+- `transit-board.browser.test.ts` (4 Chromium DOM tests): dormant when `?flags=transit` is off and
   zero boards when far from stations; end-to-end integration with real `attachTransitBoot` proving
   clicking a departure row starts the live transit ride; canvas pointer ray forwarding, Clean View
-  hiding, and clean `stop()` teardown.
+  hiding, and clean `stop()` teardown; `attachWorldScreens` multiplex + `transit` flag gating.
 
 ## Wired into `apps/web/src/world-screens/boot.ts` (post-`PR #5181`)
 
@@ -69,8 +69,25 @@ staged cleanly in parallel while `PR #5181` (`#4899` `web-world-screen-atlas`) d
 - `view.ts`: updated `@media (forced-colors: active)` button rules to use `ButtonFace` /
   `ButtonText` / `GrayText` with matched hover/focus/disabled specificity (`19/19` repo checks pass).
 
-## Remaining before Ready
+## Live Metal-3 verification & screenshots at a station
 
-- On our `[chromium-slot]` turn: capture and embed a real station departures board screenshot in
-  this log, run `transit-board.browser.test.ts` + uncached `TURBO_FORCE=true pnpm check --strict`,
-  and mark `PR #5197` Ready.
+Captured from production `apps/web/dist` served over COOP/COEP in headless Chromium 159 (Apple Metal 3,
+`1280×720`, `/r/amber-hollow/ben-bes/-184.844,-5.534?t=0.45&look=90,8&flags=world-screens,transit,no-first-light,no-ui-onboarding-and-privacy,no-weather,no-weather-precip`
+standing on the platform of `st:0:0` — `Surface Hub LNU (6631 km)`):
+
+- **In-world HTML-in-canvas departures board (`station-board-in-world.png`):** `protoSupported: true`,
+  `hasHostCanvas: true`, `boardPresent: true`, `rowCount: 6`, `errors: 0` — crisp perspective-foreshortened
+  3D board standing at the station beside the ring hillside and water, showing live routes (`North Rim
+  Terminal 14F`, `Surface Hub N20`, `Surface Hub FXF`, `South Rim Terminal BVS`, `Undercroft Vault`) and
+  `Rim Express` / countdown badges.
+- **Plain-panel fallback (`station-board-fallback.png`, `--disable-blink-features=CanvasDrawElement`):**
+  `protoSupported: false`, `hasHostCanvas: false`, `boardPresent: true`, `rowCount: 6`, `errors: 0` —
+  opens cleanly on approach when HTML-in-canvas is absent.
+- **Close-up DOM render (`station-board-closeup.png`):** verified legible hierarchy, status badges, and
+  zero clipping.
+
+![In-world departures board at Surface Hub LNU](./2026-12-11-feat-4900-world-screen-transit-board/station-board-in-world.png)
+
+![Plain-panel fallback at Surface Hub LNU](./2026-12-11-feat-4900-world-screen-transit-board/station-board-fallback.png)
+
+![Departures board close-up](./2026-12-11-feat-4900-world-screen-transit-board/station-board-closeup.png)
