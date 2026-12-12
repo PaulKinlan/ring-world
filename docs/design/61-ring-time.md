@@ -67,6 +67,9 @@ W6's notification tasks (#4906, #4907) start only after both have merged.
 
 - `ringTimeS` and the clock's `real` mode are in `packages/sim/src/clock/clock.ts`. The
   per-ring offset is a hash of the seed spread over one of the ring's own days.
+- **Same-seed class swaps re-anchor.** `isSameRingForClock` (`clock.ts`) keeps the real-time
+  anchor only for an identical (or structured-cloned) ring; a change of seed, circumference,
+  width, spin, light or ring class re-anchors the offset and day length (4ccaac6bf, #5366).
 - Main asks for the mode with `setClockMode` and leaves a preview with `returnToNow`; the
   sim's `view` message carries `ringNowS` and `previewing` in `real` mode.
 - **Old-style times fold.** Everything in the page that sets a time (the link's `t`, the Time

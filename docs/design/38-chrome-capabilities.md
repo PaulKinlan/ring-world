@@ -44,4 +44,4 @@ Status: **approved roadmap** (Paul selected Bundles B, C, D + Crash Reporting & 
 - **Built-in AI (`LanguageModel`, `Summarizer`, `Translator` — Gemini Nano):** 100% lazy, zero-cost, offline progressive enhancements for Expedition Journal summaries, natural-language Flight Copilot backed by Arcward's WebMCP tools, and on-device Field Guide translation (hidden when unsupported).
 
 ### Deferred (Held for Later)
-- **Bundle A Security Headers** (`CSP` / Trusted Types / `Permissions-Policy` / `Connection-Allowlist` / `Document-Isolation-Policy` / HTML Sanitizer API) — documented in the audit and held until explicitly prioritized.
+- **Bundle A Security Headers** (`CSP` / Trusted Types / `Connection-Allowlist` / `Document-Isolation-Policy` / HTML Sanitizer API) — documented in the audit and held until explicitly prioritized. `Permissions-Policy` is no longer wholly deferred: `compute-pressure=(self)` ships for the automatic quality governor (`apps/collector/src/headers.ts`, 433ceae3a #5369); the rest of the policy stays held.
