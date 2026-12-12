@@ -25,7 +25,6 @@ function closePortQuietly(port: MessagePort): void {
 
 const gearFlag: FeatureFlag = {
   name: GEAR_WEB_FLAG,
-  defaults: { group: 'docked-tools', order: 2 },
   task: 'web-gear-flag',
   hub: {
     label: 'Field Gear',

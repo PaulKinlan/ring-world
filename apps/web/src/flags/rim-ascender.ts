@@ -28,7 +28,6 @@ const PREVIEW_CODE = 'Backquote';
 const flag: FeatureFlag = {
   name: RIM_ASCENDER_FLAG,
   task: 'sim-rim-ascender',
-  defaultEnabled: true,
   turnsOn:
     "Rim-wall barometric atmosphere, vacuum sky-track & ascender telemetry bridge (Alt+Shift+' toggle, Alt+Shift+` 3-phase preview)",
   apply(app) {

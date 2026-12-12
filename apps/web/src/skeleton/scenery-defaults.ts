@@ -4,23 +4,27 @@
 import type { FrameContext, RenderInit, RenderPass } from '@arcward/core';
 
 /**
- * Scenery: sky optics, weather wisps, water, ice and geology effects that Antigravity
- * built and Paul chose to turn on (card, 2026-12-11 16:59 UTC: "Scenery on, tools stay in
- * panel"; decision `2026-12-11-scenery-extras-on`). Render passes only: no page code and
- * no controls. Each draws only where and when its phenomenon occurs and skips otherwise.
+ * Default High-only scenery pass list kept on bare `/` under the Deep Sweep Serene Core
+ * baseline (`2026-12-12-deep-sweep-serene-core-and-pruning`, `#5374`). `arch-optics` stays ON
+ * by default for the overhead Ringworld arch silhouette; the remaining 50 spectacle passes sit in
+ * `SCENERY_EXTRAS_FLAGS` and are reachable via `?flags=<name>` or `?flags=scenery`.
  *
  * Left out on a low-quality start (never phones or Low), gated off at runtime whenever
  * `app.setQuality('low')` / `preset === 'low'` is active unless explicitly requested via
  * `?flags=<name>`, and all go at once with `?flags=no-scenery` or with the M1.5 stack;
- * `?flags=no-<name>` switches one off. What is NOT in the list, and why, is in the
- * decision record.
+ * `?flags=no-<name>` switches one off.
  */
-export const SCENERY_DEFAULT_FLAGS: readonly string[] = [
+export const SCENERY_DEFAULT_FLAGS: readonly string[] = ['arch-optics'];
+
+/**
+ * The 50 High-only scenery spectacle passes demoted off bare `/` defaults to opt-in (`#5374`).
+ * Request any pass individually with `?flags=<name>` or enable the full set with `?flags=scenery`.
+ */
+export const SCENERY_EXTRAS_FLAGS: readonly string[] = [
   'airglow-limb',
   'alpine-spindrift',
   'anticrepuscular-rays',
   'arch-earthshine',
-  'arch-optics',
   'axial-beams',
   'banner-clouds',
   'blossom-drift',

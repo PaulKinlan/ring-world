@@ -25,13 +25,18 @@ import {
 } from './default-flags.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
 import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
-import { resolveSceneryLowQualityGateFlags, SCENERY_DEFAULT_FLAGS } from './scenery-defaults.ts';
+import {
+  resolveSceneryLowQualityGateFlags,
+  SCENERY_DEFAULT_FLAGS,
+  SCENERY_EXTRAS_FLAGS,
+} from './scenery-defaults.ts';
 import { installStaleChunkRecovery } from './stale-chunk.ts';
 
 export {
   BARE_ROOT_LAZY_WORKER_FLAGS,
   LIVING_RING_UMBRELLA,
   SCENERY_DEFAULT_FLAGS,
+  SCENERY_EXTRAS_FLAGS,
   SCENERY_UMBRELLA,
 };
 
@@ -149,6 +154,12 @@ export function resolveSkeletonDefaultFlags(
   }
   if (hifiRequested) {
     for (const f of M15_HIFI_VISUAL_FLAGS) {
+      if (isFlagDisabled(safeReq, f)) continue;
+      add(f);
+    }
+  }
+  if (safeReq.has(SCENERY_UMBRELLA)) {
+    for (const f of SCENERY_EXTRAS_FLAGS) {
       if (isFlagDisabled(safeReq, f)) continue;
       add(f);
     }
