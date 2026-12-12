@@ -32,6 +32,8 @@ const NOT_A_SETTING: Readonly<Record<string, string>> = {
   'wb-trees-only': 'read only by the trees workbench worker, a developer tool with no page',
   'no-internal-pixel-cap':
     'an opt-out for an always-on pixel budget; the Flag Hub models opt-outs as `no-<listed flag>` and the cap is not a listed flag, tracked for the registry refactor',
+  sidekick:
+    'early wave-19 leaf component guard (`sidekick/voice/index.ts`, #5311); `apps/web/src/flags/sidekick.ts` lands in #4881 (web-sidekick-integration), when the stale-exemption check will remove this entry',
 };
 
 function flagsReadInCode(): Map<string, string[]> {
