@@ -137,7 +137,6 @@ describe('audio mix & dynamic-range audit (#5273, Refs #5231)', () => {
     expect(wStats.peakDbfs).toBeLessThan(-20);
     expect(wStats.maxDelta).toBeLessThan(0.06);
 
-    const fauna = new FaunaVoice(SR, 12345);
     const fParams = {
       ...emptyFaunaAudioParams(),
       ecologyHealth: 0.9,
@@ -149,6 +148,7 @@ describe('audio mix & dynamic-range audit (#5273, Refs #5231)', () => {
       airDensity: 1,
       faunaGain: 1,
     };
+    const fauna = new FaunaVoice(SR, 12345, fParams);
     const fStats = measureVoice(DEFAULT_FAUNA_VOLUME, 500, (l, r, b) => {
       if (b === 10) fauna.triggerCall('bird', 0.2, 0.9);
       if (b === 140) fauna.triggerCall('glider', -0.3, 0.9);
@@ -161,7 +161,7 @@ describe('audio mix & dynamic-range audit (#5273, Refs #5231)', () => {
     expect(fStats.peakDbfs).toBeLessThan(-20);
     expect(fStats.maxDelta).toBeLessThan(0.05);
 
-    const craft = new CraftAudioVoice(SR, 12345);
+    const craft = new CraftAudioVoice(SR);
     const cStats = measureVoice(DEFAULT_CRAFT_VOLUME, 400, (l, r, b) => {
       const p =
         b < 20
@@ -186,8 +186,8 @@ describe('audio mix & dynamic-range audit (#5273, Refs #5231)', () => {
     const steps = new FootstepVoice(SR, 12345);
     const fsParams = { ...emptyFootstepParams(), airDensity: 1, gain: 1 };
     const fsStats = measureVoice(DEFAULT_FOOTSTEP_VOLUME, 450, (l, r, b) => {
-      if (b === 10 || b === 180) steps.trigger('stone', 'step', 0.85, 0);
-      if (b === 320) steps.trigger('stone', 'land', 1, 0);
+      if (b === 10 || b === 180) steps.trigger('rock', 'step', 0.85, 0);
+      if (b === 320) steps.trigger('rock', 'land', 1, 0);
       steps.render(l, r, BLOCK, fsParams);
     });
     expect(fsStats.nonFinite).toBe(0);

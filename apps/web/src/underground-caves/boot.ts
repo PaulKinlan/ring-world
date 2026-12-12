@@ -418,12 +418,12 @@ export function attachUndergroundCaves(
       renderPort = null;
     }
     try {
-      a11ySub.dispose();
+      a11ySub.stop();
     } catch {
       // Ignore subscription cleanup errors.
     }
     try {
-      muteSub.dispose();
+      muteSub.stop();
     } catch {
       // Ignore subscription cleanup errors.
     }
