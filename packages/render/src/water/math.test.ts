@@ -6,7 +6,7 @@
 // - Coarse log depth stays safely below float16 overflow (65,504) at great-ring scale (#349).
 // - All shipped `@arcward/content` water looks pack cleanly into finite uniform lanes.
 import { waterLooks } from '@arcward/content';
-import { WATER_KIND_IDS } from '@arcward/core';
+import { NEUTRAL_SEASON_LOOK, WATER_KIND_IDS } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
   absorbWaterRadiance,
@@ -24,9 +24,17 @@ import {
   WATER_F0,
   WATER_FLY_ALT_FULL_M,
   WATER_FLY_ALT_START_M,
+  WATER_ICE_ROUGHNESS_FROST,
+  WATER_ICE_ROUGHNESS_GLAZE,
+  WATER_ICE_SNOW_LO,
   waterBathymetryScale,
   waterFlyingAltitudeFactor,
   waterFresnel,
+  waterIceAlbedo,
+  waterIceDrive,
+  waterIceFactor,
+  waterIceFrostDust,
+  waterIceRoughness,
   waveKindScale,
 } from './math.ts';
 
@@ -237,5 +245,75 @@ describe('Gerstner waves, foam, coarse log depth, and WaterLook packing', () => 
     expect(isWaterSpanStrictlyInOneillWindow(0, -32, 32, C, 3)).toBe(false);
     // Tile wider than one window strip is never culled on CPU (GPU discards per-fragment).
     expect(isWaterSpanStrictlyInOneillWindow(4_000, 0, 4_096, C, 3)).toBe(false);
+  });
+
+  it('freezes still lakes shore-first in deep winter while leaving neutral, rivers, streams, and seas unfrozen (#5212)', () => {
+    const n = NEUTRAL_SEASON_LOOK;
+    // Neutral look: strictly 0 everywhere.
+    expect(waterIceDrive(n.snow, n.leaf, n.snowLineShiftM)).toBe(0);
+    expect(waterIceFactor(n.snow, n.leaf, n.snowLineShiftM, WATER_KIND_IDS.lake, 0, 0.1)).toBe(0);
+    expect(waterIceFactor(n.snow, n.leaf, n.snowLineShiftM, WATER_KIND_IDS.lake, 0, 6.0)).toBe(0);
+
+    // Light frost below threshold stays liquid.
+    expect(waterIceDrive(WATER_ICE_SNOW_LO, 0.2, -500)).toBe(0);
+    expect(waterIceFactor(0.3, 0, -900, WATER_KIND_IDS.lake, 0, 0.1)).toBe(0);
+
+    // Deep winter: rivers, streams, seas, and dry tiles remain strictly 0 (unfrozen).
+    for (const kind of [
+      WATER_KIND_IDS.none,
+      WATER_KIND_IDS.sea,
+      WATER_KIND_IDS.river,
+      WATER_KIND_IDS.stream,
+    ]) {
+      expect(waterIceFactor(1.0, 0.0, -1200, kind, 0.0, 0.1)).toBe(0);
+      expect(waterIceFactor(1.0, 0.0, -1200, kind, 1.5, 2.0)).toBe(0);
+    }
+
+    // Fast inflow mouth inside a lake stays unfrozen even in deep winter.
+    expect(waterIceFactor(1.0, 0.0, -1200, WATER_KIND_IDS.lake, 0.5, 0.3)).toBe(0);
+    expect(waterIceFactor(1.0, 0.0, -1200, WATER_KIND_IDS.lake, 0.25, 0.3)).toBeGreaterThan(0);
+    expect(waterIceFactor(1.0, 0.0, -1200, WATER_KIND_IDS.lake, 0.25, 0.3)).toBeLessThan(1);
+
+    // Early winter freezes shallow shorelines first while deep lake centers stay liquid.
+    const shoreEarly = waterIceFactor(0.55, 0.15, -400, WATER_KIND_IDS.lake, 0, 0.15, 0.5);
+    const midEarly = waterIceFactor(0.55, 0.15, -400, WATER_KIND_IDS.lake, 0, 2.2, 0.5);
+    const deepEarly = waterIceFactor(0.55, 0.15, -400, WATER_KIND_IDS.lake, 0, 6.0, 0.5);
+    expect(shoreEarly).toBeGreaterThan(0.8);
+    expect(shoreEarly).toBeGreaterThan(midEarly);
+    expect(deepEarly).toBe(0);
+
+    // Deep winter freezes the entire still lake from shore to deep center.
+    expect(waterIceFactor(0.92, 0.0, -900, WATER_KIND_IDS.lake, 0, 0.15, 0.5)).toBe(1);
+    expect(waterIceFactor(0.92, 0.0, -900, WATER_KIND_IDS.lake, 0, 6.0, 0.5)).toBe(1);
+
+    // Colder winter (lower leaf / snow line) strengthens ice drive over warm snow alone.
+    expect(waterIceDrive(0.7, 0.0, -800)).toBeGreaterThan(waterIceDrive(0.7, 1.0, 0));
+
+    // Ice albedo and roughness stay cool/bright and bounded within [glaze, frost].
+    const frostShore = waterIceFrostDust(0.2, 0.9, 0.8);
+    const frostCenter = waterIceFrostDust(5.0, 0.9, 0.2);
+    expect(frostShore).toBeGreaterThan(frostCenter);
+    expect(waterIceRoughness(0)).toBeCloseTo(WATER_ICE_ROUGHNESS_GLAZE, 10);
+    expect(waterIceRoughness(1)).toBeCloseTo(WATER_ICE_ROUGHNESS_FROST, 10);
+    const glazedAlbedo = waterIceAlbedo(5.0, 0);
+    const frostedAlbedo = waterIceAlbedo(0.2, 1);
+    expect(glazedAlbedo[2]).toBeGreaterThan(glazedAlbedo[0]); // glacial blue tint
+    expect(frostedAlbedo[0]).toBeGreaterThan(glazedAlbedo[0]); // brighter snow-dusted frost
+
+    // Non-finite inputs never leak NaN or Infinity.
+    expect(waterIceDrive(Number.NaN, Number.NaN, Number.POSITIVE_INFINITY)).toBe(0);
+    expect(
+      waterIceFactor(
+        Number.NaN,
+        Number.NaN,
+        Number.NaN,
+        WATER_KIND_IDS.lake,
+        Number.NaN,
+        Number.NaN,
+        Number.NaN,
+      ),
+    ).toBe(0);
+    expect(Number.isFinite(waterIceRoughness(Number.NaN))).toBe(true);
+    expect(waterIceAlbedo(Number.NaN, Number.NaN).every((v) => Number.isFinite(v))).toBe(true);
   });
 });

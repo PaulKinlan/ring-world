@@ -404,3 +404,92 @@ export function isWaterSpanStrictlyInOneillWindow(
   const pSpan = (totalSpan / circumferenceM) * bandPairs;
   return p0 >= 0.5 && p0 + pSpan <= 1.0;
 }
+
+/** Snow fraction where still water starts forming shore ice (deep winter, choice SL4 / #5212). */
+export const WATER_ICE_SNOW_LO = 0.35;
+/** Snow fraction where still-water freeze drive saturates before cold scaling. */
+export const WATER_ICE_SNOW_HI = 0.85;
+/** Downward snow-line shift (m) corresponding to full winter cold boost (~4 °C cooling). */
+export const WATER_ICE_COLD_SHIFT_M = 600;
+/** Air-ice Schlick Fresnel reflectance (`n_ice ≈ 1.31`). */
+export const WATER_ICE_F0 = 0.018;
+/** Glazed clear-ice roughness (shows crisp winter sky/arch reflections). */
+export const WATER_ICE_ROUGHNESS_GLAZE = 0.14;
+/** Frosted / snow-dusted ice roughness. */
+export const WATER_ICE_ROUGHNESS_FROST = 0.42;
+
+/**
+ * Computes the global winter freeze drive in `[0, 1]` from `SeasonLook` fields
+ * (`snow`, `leaf`, `snowLineShiftM`), mirroring `waterIceDriveW()` in `water.wgsl`.
+ * Strictly `0` at `NEUTRAL_SEASON_LOOK` (`snow = 0, leaf = 1, snowLineShiftM = 0`) and for
+ * light frost (`snow <= WATER_ICE_SNOW_LO`).
+ */
+export function waterIceDrive(snow: number, leaf: number, snowLineShiftM: number): number {
+  const s = finiteClamp(snow, 0, 1, 0);
+  if (s <= WATER_ICE_SNOW_LO) return 0;
+  const l = finiteClamp(leaf, 0, 1, 1);
+  const shift = finiteOr(snowLineShiftM, 0);
+  const snowTerm = smoothstep(WATER_ICE_SNOW_LO, WATER_ICE_SNOW_HI, s);
+  const coldShift = clamp(-shift / WATER_ICE_COLD_SHIFT_M, 0, 1);
+  const coldCue = clamp(Math.max(1 - l, coldShift), 0, 1);
+  return snowTerm * (0.55 + 0.45 * coldCue);
+}
+
+/**
+ * Computes still-water winter ice coverage in `[0, 1]`, mirroring `waterIceFactorW()` in
+ * `water.wgsl` (docs/tasks/render-water-ice.md, choice SL4):
+ * - Strictly `0` at neutral and on flowing/open kinds (`river`, `stream`, `sea`, `none`).
+ * - Strictly `0` in fast inflow/outflow mouths (`speedMps >= 0.45 m/s`).
+ * - Freezes shallow shorelines first (`depthM` small) before advancing across deeper centers.
+ */
+export function waterIceFactor(
+  snow: number,
+  leaf: number,
+  snowLineShiftM: number,
+  kindId: number,
+  speedMps: number,
+  depthM: number,
+  patchNoise01 = 0.5,
+): number {
+  if (kindId !== WATER_KIND_IDS.lake) return 0;
+  const drive = waterIceDrive(snow, leaf, snowLineShiftM);
+  if (drive <= 1e-4) return 0;
+  const speed = Math.max(0, finiteOr(speedMps, 0));
+  const stillMask = 1 - smoothstep(0.12, 0.45, speed);
+  if (stillMask <= 1e-4) return 0;
+  const depth = Math.max(0, finiteOr(depthM, 0));
+  const noise = finiteClamp(patchNoise01, 0, 1, 0.5);
+  const depthNorm = clamp(depth / 5.0, 0, 1);
+  const threshold = 0.08 + depthNorm * 0.62 + (noise - 0.5) * 0.16;
+  return smoothstep(threshold - 0.1, threshold + 0.14, drive) * stillMask;
+}
+
+/** Computes ice frost/snow dusting factor in `[0, 1]` from static noise, depth, and `snow`. */
+export function waterIceFrostDust(depthM: number, snow: number, patchNoise01: number): number {
+  const s = finiteClamp(snow, 0, 1, 0);
+  const d = Math.max(0, finiteOr(depthM, 0));
+  const n = finiteClamp(patchNoise01, 0, 1, 0.5);
+  const frostPatch = smoothstep(0.32, 0.82, n) * (0.45 + 0.55 * s);
+  const shoreDrift = (1 - smoothstep(0, 2.2, d)) * 0.25 * s;
+  return clamp(frostPatch + shoreDrift, 0, 1);
+}
+
+/** Computes ice surface roughness in `[WATER_ICE_ROUGHNESS_GLAZE, WATER_ICE_ROUGHNESS_FROST]`. */
+export function waterIceRoughness(frostDust: number): number {
+  const f = finiteClamp(frostDust, 0, 1, 0);
+  return WATER_ICE_ROUGHNESS_GLAZE + (WATER_ICE_ROUGHNESS_FROST - WATER_ICE_ROUGHNESS_GLAZE) * f;
+}
+
+/** Computes linear RGB ice albedo blending deeper glacial blue-ice with snow-dusted frost. */
+export function waterIceAlbedo(
+  depthM: number,
+  frostDust: number,
+): readonly [number, number, number] {
+  const d = Math.max(0, finiteOr(depthM, 0));
+  const f = finiteClamp(frostDust, 0, 1, 0);
+  const deepT = smoothstep(0.5, 5.0, d);
+  const baseR = 0.58 + (0.44 - 0.58) * deepT;
+  const baseG = 0.72 + (0.61 - 0.72) * deepT;
+  const baseB = 0.82 + (0.75 - 0.82) * deepT;
+  return [baseR + (0.8 - baseR) * f, baseG + (0.86 - baseG) * f, baseB + (0.91 - baseB) * f];
+}

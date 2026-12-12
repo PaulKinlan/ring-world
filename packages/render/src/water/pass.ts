@@ -43,6 +43,7 @@ import {
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { deltaAlong, ringFraction } from '../frame/view.ts';
 import { REFLECTION_AT_WGSL } from '../reflections/pass.ts';
+import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   buildTerrainCoarseIndices,
@@ -152,6 +153,7 @@ export function waterOneillBandPairCount(ring: RingSpec | null | undefined): num
 
 export const WATER_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
+  SEASON_LOOK_WGSL,
   OCTAHEDRAL_WGSL,
   REFLECTION_AT_WGSL,
   waterBodyWgsl,

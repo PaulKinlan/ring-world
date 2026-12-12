@@ -2248,4 +2248,18 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
     expect(maxEdgeErr).toBeLessThan(1e-3);
     expect(maxMacroErr).toBeLessThan(2e-3);
   });
+
+  it('wires still-water deep-winter ice through season-look helpers in both f32 and f16 water WGSL (#5212)', () => {
+    for (const src of [WATER_SHADER_WGSL, WATER_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn waterIceDriveW() -> f32');
+      expect(src).toContain('fn waterIceFactorW(');
+      expect(src).toContain('seasonSnowOnFlat(1.0, 0.0)');
+      expect(src).toContain('seasonLeaf()');
+      expect(src).toContain('seasonSnowLineM(0.0)');
+      expect(src).toContain('kindId != 2u');
+      expect(src).toContain('kindId == 2u && frame.season.z > WATER_ICE_SNOW_LO');
+      expect(src).toContain('kindIdFs == 2u && frame.season.z > WATER_ICE_SNOW_LO');
+      expect(src).toContain('iceCover < 0.999');
+    }
+  });
 });
