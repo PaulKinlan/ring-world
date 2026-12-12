@@ -3,19 +3,19 @@ import {
   FRAME_UNIFORM_FLOATS,
   FRAME_UNIFORM_OFFSETS,
   FRAME_UNIFORMS_BYTES,
+  type FrameUniformValues,
   LIGHT_BLOCK_FLOATS,
   writeFrameUniforms,
-  type FrameUniformValues,
 } from './frame-uniforms.ts';
 import {
   copySeasonLook,
   createSeasonLook,
   NEUTRAL_SEASON_LOOK,
-  sanitizeSeasonLook,
   SEASON_EXTRA_LANE,
   SEASON_LANE,
   SEASON_SNOW_LINE_SHIFT_MAX_M,
   type SeasonLook,
+  sanitizeSeasonLook,
 } from './season-look.ts';
 
 const ID = Array.from({ length: 16 }, (_, i) => (i % 5 === 0 ? 1 : 0));
@@ -162,7 +162,10 @@ describe('sanitizeSeasonLook', () => {
   });
 
   it('copySeasonLook copies all eight fields', () => {
-    const src = sanitizeSeasonLook({ leaf: 0.3, snow: 0.6, phaseSin: 1, phaseCos: 0 }, createSeasonLook());
+    const src = sanitizeSeasonLook(
+      { leaf: 0.3, snow: 0.6, phaseSin: 1, phaseCos: 0 },
+      createSeasonLook(),
+    );
     expect(copySeasonLook(src, createSeasonLook())).toEqual(src);
   });
 
