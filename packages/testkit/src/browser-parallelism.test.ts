@@ -88,6 +88,14 @@ describe('testkit/browser-parallelism (#5172)', () => {
         defaultMaxWorkers: BROWSER_MAX_WORKERS,
       }),
     ).toEqual({ maxWorkers: 4, fileParallelism: true, reason: 'default' });
+
+    expect(
+      resolveBrowserParallelism({
+        platform: 'darwin',
+        env: {},
+        defaultMaxWorkers: 1,
+      }),
+    ).toEqual({ maxWorkers: 1, fileParallelism: false, reason: 'default' });
   });
 
   it('honors ARCWARD_BROWSER_WORKERS override and ignores invalid or inherited values', () => {

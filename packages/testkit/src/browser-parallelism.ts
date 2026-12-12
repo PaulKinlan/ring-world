@@ -124,8 +124,12 @@ export function resolveBrowserParallelism(
     return serial('env:ARCWARD_WEBGPU_SOFTWARE');
   }
 
-  if (isCiEnv(env) || base <= 1) {
+  if (isCiEnv(env)) {
     return serial('ci');
+  }
+
+  if (base <= 1) {
+    return serial('default');
   }
 
   if (platform === 'linux') {
