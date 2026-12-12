@@ -46,9 +46,25 @@
   - Updated bare-`/` assertions and explicit-flag parity tests in `flags/{defer-slice-2c,field-journal,flight-autopilot,ring-minimap,audio-soundscape}.test.ts`, `flags/audio-soundscape.browser.test.ts`, `skeleton/bare-launchers.{test,browser.test}.ts`, and `tool-dock/boot.test.ts`.
   - Added `apps/web/src/skeleton/minimal-hud.browser.test.ts` covering `1440×900` + `390×844` zero-overlap/zero-duplicate layout, Tools/Options in-page opens, and explicit `?flags=...` restoration.
 
+### Slice 3 — Chromium integration fixes & live bare-`/` visual verification
+- **`apps/web/src/tool-dock/boot.ts` & `apps/web/src/skeleton/wire.ts`**: passed `activeFlagNames` (runtime `on` default-enabled main-thread flags from `startSkeleton`) into `attachToolDock` so default-on tucked panels (`world-lab`, `sound-mixer`, `ring-minimap`, `ring-atlas`, `field-guide`, `field-journal`, `expedition-journal`, `controls-guide`, `live-presence`, `shared-edits`, etc.) show `"Open"` in `Tools` and cancel `arcward:open-tool` in-page instead of falling back to `?flags=...` URL reloads (`app.flags` only holds `workerFlags` / URL tokens). Updated `apps/web/src/tool-dock/boot.test.ts`.
+- **`apps/web/src/{world-lab,cairns,echo-stones}/boot.ts`**: fixed first-wake lazy panel race (`packages/ui/src/lazy.ts` drops buffered `WORLD_LAB_EVENT` / `SIGNAL_CAIRNS_EVENT` / `ECHO_STONES_EVENT` if `onReady` publishes synchronously during `mount()`): retained `pendingOpen` / `pendingOpenNonce` until `*_READY_EVENT` fires so clicking a tucked tool via `Tools` / `Options` opens the dialog immediately on first click.
+- **`packages/ui/src/panels/audio-captions/panel.ts`**: added narrow desktop (`:not(.aw-phone)`) media rules (`max-width: 640px` flows static cleanly in `.aw-bottom-left` above/beside collapsed `Time`; `641px–719px` constrains width to `min(20em, max(140px, calc(100dvw - 420px)))`) so live ambient cues never overlap `Time` at `390×844`.
+- **Browser test alignment**: updated collapsed-by-default test interactions in `packages/ui/src/{a11y,layout-overlap,mount,panels/survey-readout/panel}.browser.test.ts` (`56/56` files, `312/312` tests pass in `8.32s`), corrected `.aw-cap-controls` selector in `apps/web/src/flags/audio-soundscape.browser.test.ts`, and verified `apps/web/src/skeleton/minimal-hud.browser.test.ts` (`3/3` pass in `3.31s`).
+- **Live WebGPU bare-`/` screenshots captured & inspected (`docs/log/2026-12-11-feat-5224-minimal-default-hud/`, `0` console/page errors):**
+  - `bare-desktop-1440x900.png`: uncluttered corner HUD (compass, collapsed `Ring` & `Time` chips, top-right `Share | Photo | Live | Saved`, `? Help`, `Options`, `Tools /`, `Walk | Fly · gol-bel · 44 m`, bottom-right `Privacy`), zero `#aw-hud-dock`, zero bare-launcher strips, zero duplicate buttons.
+  - `bare-tools-open.png`: `Tools` dialog lists tucked panels cleanly with `"Open"` badges (in-page open).
+  - `bare-options-open.png`: `Options` dialog surfaces `Sound Captions` + `Quick Launch` buttons.
+  - `bare-mobile-390x844.png`: mobile layout folds HUD behind `Menu`, leaving touch zones clear (`Tap to start`, thumb controls).
+
 ## Checks (Slice 1 + Slice 2, off-GPU on `9c278d8f8`)
 - `TURBO_FORCE=true pnpm check --strict --browser=none` — `pnpm check passed on 9c278d8f8 in 20 s` (`7/7` Turbo tasks, `0` cached):
   - `node --experimental-strip-types tools/check/src/cli.ts --browser=none` — `repo checks passed` (`19/19` in `2.9 s`)
   - `@arcward/ui` `lint` (`biome check .`, `289` files, 0 errors), `typecheck` (`tsc --noEmit`), `test:node` (`vitest run --project node` — `70` files / `343` tests passed)
   - `@arcward/web` `lint` (`biome check .`, `1323` files, 0 warnings/errors), `typecheck`, `vite build`, `test:node` (`vitest run --project node` — `353` files / `2144` tests passed in `14.12s`)
-- *Browser tests (`chromium-isolated`), Playwright screenshots on bare `/`, and full uncached `pnpm check --strict` will run once `[chromium-slot]` is available.*
+
+## Checks (Slice 3, targeted Chromium re-runs before full `pnpm check --strict`)
+- `pnpm --filter @arcward/ui test:browser` — `56 passed (56)` / `312 passed (312)` in `8.32s`
+- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/skeleton/minimal-hud.browser.test.ts` — `3 passed (3)` in `3.31s`
+- `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated src/panels/audio-captions/captions.browser.test.ts src/a11y.browser.test.ts src/layout-overlap.browser.test.ts` — `3 passed (3)` / `25 passed (25)` in `1.39s`
+- *(Running final uncached `TURBO_FORCE=true pnpm check --strict` next on HEAD; exact receipt recorded on PR `#5253` and below if amended.)*

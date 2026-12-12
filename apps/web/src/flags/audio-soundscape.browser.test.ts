@@ -233,8 +233,8 @@ describe('audio-soundscape browser flag (#178)', () => {
 
     // Bare `/` hides standalone audio mute/captions buttons while keeping captions functional (#5224).
     expect(document.documentElement.getAttribute('data-arcward-audio-controls')).toBe('off');
-    const bareBar = captionsPanel.el.querySelector<HTMLElement>('.aw-cap-bar');
-    expect(bareBar?.hidden).toBe(true);
+    const bareControls = captionsPanel.el.querySelector<HTMLElement>('.aw-cap-controls');
+    expect(bareControls?.hidden).toBe(true);
 
     // Directional captions still render while sound controls live in Options.
     document.dispatchEvent(

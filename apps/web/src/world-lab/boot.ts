@@ -105,6 +105,8 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
       : resolveLiveWorldLabGenerators();
   let disposed = false;
   let offRing: (() => void) | undefined;
+  let seenReady = false;
+  let pendingOpen = safeOpts.openOnStart === true;
 
   const currentHref = (): string => {
     try {
@@ -158,7 +160,11 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
   };
 
   const onReady = () => {
-    if (!disposed) publish();
+    if (disposed) return;
+    seenReady = true;
+    const open = pendingOpen ? true : undefined;
+    pendingOpen = false;
+    publish(open);
   };
 
   const onApply = (ev: Event) => {
@@ -212,6 +218,7 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
   const onOpenWorldLab = (ev: Event) => {
     if (disposed) return;
     ev.preventDefault();
+    if (!seenReady) pendingOpen = true;
     publish(true);
   };
 

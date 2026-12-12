@@ -487,6 +487,7 @@ export function startSkeleton(
               const detachDock = attachToolDock(app, {
                 lazyLaunchers,
                 isLazyLoaded: (id) => launchers.isLoaded(id as BareLauncherId),
+                activeFlagNames,
               });
               stops.push(detachDock);
             })

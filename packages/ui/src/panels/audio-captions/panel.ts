@@ -54,6 +54,21 @@ const CSS = `
     width: min(28em, max(188px, calc(100dvw - 676px)));
   }
 }
+@media (min-width: 641px) and (max-width: 719px) {
+  .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions {
+    width: min(20em, max(140px, calc(100dvw - 420px)));
+  }
+}
+@media (max-width: 640px) {
+  .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions {
+    position: static;
+    left: auto;
+    bottom: auto;
+    transform: none;
+    width: 100%;
+    max-width: 100%;
+  }
+}
 .aw-panel.aw-p-audio-captions:empty,
 .aw-panel.aw-p-audio-captions[hidden],
 html.aw-clean .aw-panel.aw-p-audio-captions,

@@ -436,6 +436,8 @@ export interface AttachToolDockOptions {
   readonly lazyLaunchers?: Readonly<Record<string, () => Promise<boolean> | boolean>>;
   /** Optional probe reporting whether a lazy-launched tool id is already loaded in-page. */
   readonly isLazyLoaded?: (id: string) => boolean;
+  /** Additional runtime-active flag names (e.g. defaultEnabled main-thread flags not on `app.flags`). */
+  readonly activeFlagNames?: Iterable<string>;
 }
 
 /** Attaches the `?flags=ui-tool-dock` bridge once `app.started` resolves. */
@@ -447,6 +449,21 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     ? (safeOpts.lazyLaunchers as Readonly<Record<string, () => Promise<boolean> | boolean>>)
     : undefined;
   const lazyIds = lazyLaunchers ? new Set(Object.keys(lazyLaunchers)) : undefined;
+  const extraActiveFlags = new Set<string>();
+  if (
+    safeOpts.activeFlagNames &&
+    typeof (safeOpts.activeFlagNames as Iterable<unknown>)[Symbol.iterator] === 'function'
+  ) {
+    for (const name of safeOpts.activeFlagNames) {
+      if (typeof name === 'string' && name) extraActiveFlags.add(name);
+    }
+  }
+  const resolvedFlags = (): readonly string[] => {
+    const appFlags = Array.isArray(app?.flags) ? app.flags : [];
+    const addrFlags = Array.isArray(app?.address?.flags) ? app.address.flags : [];
+    if (extraActiveFlags.size === 0 && addrFlags.length === 0) return appFlags;
+    return [...new Set([...appFlags, ...addrFlags, ...extraActiveFlags])];
+  };
   let disposed = false;
 
   const collectLoadedIds = (): ReadonlySet<string> | undefined => {
@@ -468,7 +485,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
       active: true,
       ...(open !== undefined ? { open } : {}),
       items: buildToolDockItems(
-        Array.isArray(app?.flags) ? app.flags : [],
+        resolvedFlags(),
         catalog,
         lazyIds,
         collectLoadedIds(),
@@ -543,6 +560,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     if (entry.alwaysActive) return true;
     if (lazyIds?.has(entry.id)) return true;
     if (!entry.flag) return false;
+    if (extraActiveFlags.has(entry.flag)) return true;
     const flags = app.flags;
     if (Array.isArray(flags) && flags.includes(entry.flag)) return true;
     const addrFlags = app.address?.flags;

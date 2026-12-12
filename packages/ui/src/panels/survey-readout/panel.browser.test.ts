@@ -125,6 +125,11 @@ describe('survey-readout', () => {
     expect(el.querySelector('.aw-survey-feature-kind')?.textContent).toBe('Vista');
     expect(el.querySelector<HTMLElement>('.aw-survey-new')?.hidden).toBe(false);
 
+    // Survey starts collapsed at rest; expanding reveals the Mark control.
+    const collapseBtn = el.querySelector<HTMLButtonElement>('button.aw-collapse');
+    expect(collapseBtn?.getAttribute('aria-expanded')).toBe('false');
+    collapseBtn?.click();
+
     // Clicking Mark on a snapped feature passes the generated name and feature ref.
     const markBtn = el.querySelector<HTMLButtonElement>('.aw-mark-btn');
     expect(markBtn).not.toBeNull();

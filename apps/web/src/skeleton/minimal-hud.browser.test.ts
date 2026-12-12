@@ -151,7 +151,7 @@ async function bootRoute(search: string): Promise<Skeleton> {
       if (!document.querySelector('[data-panel="help"] .aw-help-trigger')) {
         throw new Error('waiting for UI mount');
       }
-      if (!document.querySelector('[data-panel="tool-dock"] .aw-td-trigger')) {
+      if (!document.querySelector('[data-panel="tool-dock"] .aw-tooldock-open')) {
         throw new Error('waiting for tool-dock activation');
       }
     },
@@ -178,12 +178,21 @@ describe('minimal default HUD on bare / (#5224)', () => {
     ).not.toBeNull();
     expect(visibleRect(document.querySelector('[data-panel="options"] button'))).not.toBeNull();
     expect(
-      visibleRect(document.querySelector('[data-panel="tool-dock"] .aw-td-trigger')),
+      visibleRect(document.querySelector('[data-panel="tool-dock"] .aw-tooldock-open')),
     ).not.toBeNull();
     expect(visibleRect(document.querySelector('[data-panel="mode"]'))).not.toBeNull();
     expect(visibleRect(document.querySelector('[data-panel="ring-picker"]'))).not.toBeNull();
+    expect(
+      document
+        .querySelector('[data-panel="ring-picker"] button.aw-collapse')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('false');
     expect(visibleRect(document.querySelector('[data-panel="time"]'))).not.toBeNull();
-    expect(visibleRect(document.querySelector('[data-panel="survey-readout"]'))).not.toBeNull();
+    expect(
+      document.querySelector('[data-panel="time"] button.aw-collapse')?.getAttribute('aria-expanded'),
+    ).toBe('false');
+    // Survey remains hidden until a surface hit arrives, and starts collapsed once populated.
+    expect(document.querySelector('[data-panel="survey-readout"]')).not.toBeNull();
     expect(visibleRect(document.querySelector('[data-panel="share"]'))).not.toBeNull();
     expect(visibleRect(document.querySelector('[data-panel="telemetry-notice"]'))).not.toBeNull();
 
@@ -199,7 +208,7 @@ describe('minimal default HUD on bare / (#5224)', () => {
       '.aw-se-pill',
       '.aw-live-presence',
       '[data-panel="cairns"] button',
-      '[data-panel="physical-artifacts"] button',
+      '[data-panel="artifacts"] button',
       '[data-panel="echo-stones"] button',
       '[data-panel="fauna-guide"] button',
       '[data-panel="field-journal"] button',
@@ -269,12 +278,12 @@ describe('minimal default HUD on bare / (#5224)', () => {
 
     // Open Sound Mixer & Controls Guide via Tools dock buttons without page reload.
     const tdTrigger = document.querySelector<HTMLButtonElement>(
-      '[data-panel="tool-dock"] .aw-td-trigger',
+      '[data-panel="tool-dock"] .aw-tooldock-open',
     );
     tdTrigger?.click();
     const tdDialog = await vi.waitFor(
       () => {
-        const d = document.querySelector<HTMLDialogElement>('dialog.aw-td-dialog');
+        const d = document.querySelector<HTMLDialogElement>('dialog.aw-tooldock-dialog');
         if (!d?.open) throw new Error('waiting for tool-dock dialog');
         return d;
       },
@@ -292,7 +301,7 @@ describe('minimal default HUD on bare / (#5224)', () => {
       },
       { interval: 10, timeout: 5_000 },
     );
-    document.querySelector<HTMLButtonElement>('.aw-sm-panel .aw-sm-close')?.click();
+    document.querySelector<HTMLButtonElement>('.aw-sm-panel .aw-sm-head button')?.click();
 
     // Open Ring Minimap via `arcward:open-tool` and verify it mounts & opens without resting pill.
     const openMap = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {

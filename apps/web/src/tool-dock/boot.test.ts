@@ -397,10 +397,13 @@ describe('attachToolDock lifecycle & routing', () => {
     });
 
     const app = {
-      flags: expectedPairs.map(([, flag]) => flag),
+      flags: [],
       started: Promise.resolve(true),
     } as unknown as App;
-    const detach = attachToolDock(app, { navigate });
+    const detach = attachToolDock(app, {
+      navigate,
+      activeFlagNames: expectedPairs.map(([, flag]) => flag),
+    });
     await app.started;
     await Promise.resolve();
 

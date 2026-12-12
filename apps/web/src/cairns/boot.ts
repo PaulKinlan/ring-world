@@ -204,6 +204,8 @@ export function attachSignalCairns(
   let loadGen = 0;
   let ringDirty = false;
   let openComposerNonce = 0;
+  let pendingOpenNonce = 0;
+  let seenReady = false;
   let statusNonce = 0;
   let activeSpec: RingSpec | undefined = app.spec;
   let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
@@ -739,6 +741,7 @@ export function attachSignalCairns(
     if (stopped) return;
     app.exitPointerLock();
     openComposerNonce++;
+    if (!seenReady) pendingOpenNonce = openComposerNonce;
     publish({ openComposerNonce });
   };
 
@@ -751,7 +754,10 @@ export function attachSignalCairns(
 
   const onReady = (): void => {
     if (stopped) return;
-    publish();
+    seenReady = true;
+    const nonce = pendingOpenNonce > 0 ? pendingOpenNonce : undefined;
+    pendingOpenNonce = 0;
+    publish(nonce !== undefined ? { openComposerNonce: nonce } : undefined);
   };
 
   const syncReducedMotion = (): void => {
