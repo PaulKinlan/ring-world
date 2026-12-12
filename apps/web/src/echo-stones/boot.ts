@@ -12,7 +12,8 @@ import {
   floorMod,
   type RingPos,
   type RingSpec,
-  TILE_BASE_M,
+  tileEdgeM,
+  tilesAround,
   type ViewState,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -43,6 +44,7 @@ import {
   type UiEchoPlaybackPolicy,
   type UiEchoStoneItem,
 } from '@arcward/ui';
+import { MODEL_SITE_TILE_LEVEL, type RingContext, ringContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import {
   subscribeAudioA11yPreferences,
@@ -50,11 +52,25 @@ import {
 } from '../audio/a11y-bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
+  DEFAULT_ANCIENT_ECHO_STONE_COUNT,
+  ECHO_STONE_AUTHOR_ANCIENT,
+  isAncientEchoStone,
+  seedAncientEchoStones,
+} from './ancient-seed.ts';
+import {
   createSharedEchoStonesClient,
   detectSharedEchoWorld,
   type ReportRemoteEchoStoneResult,
   type SharedEchoStonesClient,
 } from './remote.ts';
+import {
+  isEchoStoneRingSilent,
+  isWebEchoStonePosOnOptionBWindow,
+  resolveWebEchoStoneOptionBPairs,
+  WEB_ECHO_STONE_OPTION_B_SEAM_MARGIN,
+  WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD,
+  wrapWebEchoStoneAbsS,
+} from './ring-guards.ts';
 import {
   createEchoStoneStore,
   type EchoStoneStore,
@@ -63,6 +79,17 @@ import {
   type StorageLike,
   saveEchoPlaybackPolicy,
 } from './store.ts';
+
+export {
+  ECHO_STONE_AUTHOR_ANCIENT,
+  isAncientEchoStone,
+  isEchoStoneRingSilent,
+  isWebEchoStonePosOnOptionBWindow,
+  resolveWebEchoStoneOptionBPairs,
+  WEB_ECHO_STONE_OPTION_B_SEAM_MARGIN,
+  WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD,
+  wrapWebEchoStoneAbsS,
+};
 
 export interface EchoStonesController {
   readonly ready: Promise<void>;
@@ -120,6 +147,8 @@ export interface AttachEchoStonesOptions extends EchoStoneStoreOptions {
   readonly showTrigger?: boolean;
   /** Inject a custom `SharedEchoStonesClient` (tests). */
   readonly remote?: SharedEchoStonesClient;
+  /** Override or disable deterministic ancient Builder Echo-Stone seeding (tests). */
+  readonly seedAncient?: ((spec: RingSpec, pos: RingPos) => readonly EchoStoneRecord[]) | false;
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
@@ -136,84 +165,6 @@ function monotonicNowMs(): number {
   return typeof globalThis.performance?.now === 'function'
     ? globalThis.performance.now()
     : Date.now();
-}
-
-/** Conservative seam margin (fraction of one Option B pair) around glass skylight bays. */
-export const WEB_ECHO_STONE_OPTION_B_SEAM_MARGIN = 0.04;
-
-/** Atmosphere density at or below which acoustic Echo-Stone propagation is silent (vacuum). */
-export const WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD = 0.005;
-
-/**
- * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
- * omitted/non-finite `bands` on `ends === 'caps'` + trimmed lowercase `oneill-banded-v1`),
- * returning `0` on open rings (`ends !== 'caps'`) and explicit Option A (`bands < 2`).
- */
-export function resolveWebEchoStoneOptionBPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
-): number {
-  if (spec?.ends !== 'caps') return 0;
-  const raw = spec.bands;
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    if (raw < 2) return 0;
-    const n = Math.floor(raw);
-    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
-  }
-  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
-  return gen === 'oneill-banded-v1' ? 3 : 0;
-}
-
-/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
-export function wrapWebEchoStoneAbsS(
-  pos: Pick<RingPos, 'ts0' | 's'>,
-  circumferenceM: number,
-): number {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
-  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
-  const s = Number.isFinite(pos.s) ? pos.s : 0;
-  const raw = ts0 * TILE_BASE_M + s;
-  if (Number.isFinite(raw)) {
-    const w = floorMod(raw, circumferenceM);
-    return w === 0 ? 0 : w;
-  }
-  const tilesAround = circumferenceM / TILE_BASE_M;
-  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return 0;
-  const wrappedTs0 = floorMod(ts0, tilesAround);
-  const wrappedS = floorMod(s, circumferenceM);
-  const w = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
-  return w === 0 ? 0 : w;
-}
-
-/** True when `pos` lies on an O'Neill Option B recessed glass window bay or seam margin. */
-export function isWebEchoStonePosOnOptionBWindow(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
-  pos: Pick<RingPos, 'ts0' | 's'>,
-  margin = WEB_ECHO_STONE_OPTION_B_SEAM_MARGIN,
-): boolean {
-  const pairs = resolveWebEchoStoneOptionBPairs(spec);
-  if (pairs <= 0 || !spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
-    return false;
-  }
-  const safeMargin = Number.isFinite(margin) ? Math.max(0, Math.min(0.2, margin)) : 0;
-  const sAbs = wrapWebEchoStoneAbsS(pos, spec.circumferenceM);
-  const phase = floorMod((sAbs / spec.circumferenceM) * pairs, 1);
-  return phase >= 0.5 - safeMargin || phase < safeMargin;
-}
-
-/**
- * True when acoustic Echo-Stones cannot propagate on this ring: airless vacuum
- * (`atmosphere.density <= 0.005`) or `'wrecked'` hulk condition.
- */
-export function isEchoStoneRingSilent(
-  spec: Pick<RingSpec, 'atmosphere' | 'condition'> | null | undefined,
-): boolean {
-  if (!spec) return false;
-  if (spec.condition === 'wrecked') return true;
-  const rawDensity = spec.atmosphere?.density;
-  if (typeof rawDensity === 'number' && Number.isFinite(rawDensity)) {
-    return rawDensity <= WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD;
-  }
-  return false;
 }
 
 /**
@@ -402,6 +353,11 @@ export function attachEchoStones(
   let statusNonce = 0;
   let activeSpec: RingSpec | undefined = app.spec;
   let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
+  let activeCtx: RingContext | null = null;
+  let ancientSectorKey = '';
+  let ancientStones: readonly EchoStoneRecord[] = [];
+  let ancientStonesById = new Map<string, EchoStoneRecord>();
+  const hiddenAncientIds = new Set<string>();
   let log: RingEchoStoneLog | null = activeSpec ? new RingEchoStoneLog(activeRingKey) : null;
   let spawnAnchor: RingPos | null = isFinitePos(opts.initialSpawnAnchor)
     ? { ...opts.initialSpawnAnchor }
@@ -515,12 +471,59 @@ export function attachEchoStones(
   };
 
   const isStoneHidden = (id: string, author: string, authorKind: 'human' | 'agent'): boolean => {
-    if (remote.isStoneReported(id)) return true;
+    if (hiddenAncientIds.has(id) || remote.isStoneReported(id)) return true;
     if (remote.isAuthorMuted(author)) return true;
     if (remote.getHideAgents() && (authorKind === 'agent' || author.startsWith('agent:'))) {
       return true;
     }
     return false;
+  };
+
+  const ensureAncientForPose = (spec: RingSpec, pos: RingPos): void => {
+    if (
+      opts.seedAncient === false ||
+      isEchoStoneRingSilent(spec) ||
+      !Number.isFinite(spec.circumferenceM) ||
+      spec.circumferenceM <= 0 ||
+      !isFinitePos(pos)
+    ) {
+      if (ancientStones.length > 0) {
+        ancientStones = [];
+        ancientStonesById = new Map();
+      }
+      ancientSectorKey = activeRingKey;
+      return;
+    }
+    const edgeM = tileEdgeM(MODEL_SITE_TILE_LEVEL);
+    const around = tilesAround(MODEL_SITE_TILE_LEVEL, spec.circumferenceM);
+    if (!Number.isFinite(edgeM) || edgeM <= 0 || !Number.isFinite(around) || around <= 0) return;
+    const ts = floorMod(Math.floor(wrapWebEchoStoneAbsS(pos, spec.circumferenceM) / edgeM), around);
+    const tu = Math.floor(pos.u / edgeM);
+    const sectorKey = `${activeRingKey}|${ts}|${tu}`;
+    if (sectorKey === ancientSectorKey) return;
+    ancientSectorKey = sectorKey;
+
+    let next: readonly EchoStoneRecord[];
+    if (typeof opts.seedAncient === 'function') {
+      next = opts.seedAncient(spec, pos);
+    } else {
+      if (!activeCtx || activeCtx.spec !== spec) {
+        activeCtx = ringContext(spec);
+      }
+      next = seedAncientEchoStones(activeCtx, pos, DEFAULT_ANCIENT_ECHO_STONE_COUNT);
+    }
+    const filtered: EchoStoneRecord[] = [];
+    const byId = new Map<string, EchoStoneRecord>();
+    for (const stone of next) {
+      if (!stone || !isFinitePos(stone.pos) || isWebEchoStonePosOnOptionBWindow(spec, stone.pos)) {
+        continue;
+      }
+      if (byId.has(stone.id)) continue;
+      filtered.push(stone);
+      byId.set(stone.id, stone);
+    }
+    ancientStones = filtered;
+    ancientStonesById = byId;
   };
 
   const toResolvedLocal = (stone: EchoStoneRecord): ResolvedEchoStone => ({
@@ -544,19 +547,28 @@ export function attachEchoStones(
       return isStoneHidden(resolved.id, resolved.author, resolved.authorKind) ? null : resolved;
     }
     const rem = remote.getStone(id);
-    if (!rem) return null;
-    return {
-      id: rem.objectId,
-      pos: rem.pos,
-      timbre: rem.timbre,
-      cadence: rem.cadence,
-      phrase: REMOTE_DEFAULT_PHRASE,
-      label: rem.transcript,
-      author: rem.authorId,
-      authorKind: rem.authorKind,
-      createdSimS: rem.createdSimS,
-      seq: rem.seq,
-    };
+    if (rem) {
+      return {
+        id: rem.objectId,
+        pos: rem.pos,
+        timbre: rem.timbre,
+        cadence: rem.cadence,
+        phrase: REMOTE_DEFAULT_PHRASE,
+        label: rem.transcript,
+        author: rem.authorId,
+        authorKind: rem.authorKind,
+        createdSimS: rem.createdSimS,
+        seq: rem.seq,
+      };
+    }
+    if (activeSpec && !isEchoStoneRingSilent(activeSpec)) {
+      const ancient = ancientStonesById.get(id);
+      if (ancient && !isWebEchoStonePosOnOptionBWindow(activeSpec, ancient.pos)) {
+        const resolved = toResolvedLocal(ancient);
+        return isStoneHidden(resolved.id, resolved.author, resolved.authorKind) ? null : resolved;
+      }
+    }
+    return null;
   };
 
   const queryVisibleNearby = (
@@ -610,6 +622,26 @@ export function attachEchoStones(
           patina: computeEchoPatina(rem, simTimeS),
         });
       }
+
+      if (!isEchoStoneRingSilent(spec)) {
+        for (const ancient of ancientStones) {
+          if (seenIds.has(ancient.id)) continue;
+          if (!isFinitePos(ancient.pos) || isWebEchoStonePosOnOptionBWindow(spec, ancient.pos)) {
+            continue;
+          }
+          const resolved = toResolvedLocal(ancient);
+          if (isStoneHidden(resolved.id, resolved.author, resolved.authorKind)) continue;
+          const ds = deltaPosS(posePos, ancient.pos, spec.circumferenceM);
+          const distM = Math.hypot(ds, ancient.pos.u - posePos.u, ancient.pos.h - posePos.h);
+          if (!Number.isFinite(distM) || distM > maxRangeM) continue;
+          seenIds.add(ancient.id);
+          out.push({
+            stone: resolved,
+            distanceM: distM,
+            patina: computeEchoPatina(ancient, simTimeS),
+          });
+        }
+      }
     }
 
     out.sort(
@@ -625,6 +657,7 @@ export function attachEchoStones(
     let total = 0;
     for (const stone of currentLog.list()) {
       seen.add(stone.id);
+      if (isAncientEchoStone(stone)) continue;
       const kind = stone.author.startsWith('agent:') ? 'agent' : 'human';
       if (!isStoneHidden(stone.id, stone.author, kind)) {
         total += 1;
@@ -672,6 +705,7 @@ export function attachEchoStones(
     }
 
     const pose = currentPose() ?? { pos: { ts0: 0, s: 0, u: 0, h: 0 }, yaw: 0 };
+    ensureAncientForPose(spec, pose.pos);
     const nearby = queryVisibleNearby(
       spec,
       currentLog,
@@ -868,6 +902,7 @@ export function attachEchoStones(
       lastAutoPlayedId = null;
       return;
     }
+    ensureAncientForPose(activeSpec, pos);
     const hits = queryVisibleNearby(
       activeSpec,
       log,
@@ -897,6 +932,10 @@ export function attachEchoStones(
 
     activeSpec = spec;
     activeRingKey = ringKey(spec);
+    activeCtx = null;
+    ancientSectorKey = '';
+    ancientStones = [];
+    ancientStonesById = new Map();
     log = new RingEchoStoneLog(activeRingKey);
     lastPlaceTick = -100_000;
     lastStatus = null;
@@ -967,6 +1006,20 @@ export function attachEchoStones(
     }
     if (lastAutoPlayedId === objectId) {
       lastAutoPlayedId = null;
+    }
+    if (objectId.startsWith('ancient:') || isAncientEchoStone(ancientStonesById.get(objectId))) {
+      hiddenAncientIds.add(objectId);
+      publish();
+      return {
+        ok: true,
+        status: 0,
+        localOnly: true,
+        reported: true,
+        duplicate: false,
+        reportCount: 0,
+        hiddenForReporter: true,
+        hiddenGlobally: false,
+      };
     }
     const resultPromise = remote.reportStone(objectId, reason);
     publish();
