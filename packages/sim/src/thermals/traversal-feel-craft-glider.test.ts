@@ -4,8 +4,22 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
 import { input } from '../core/test-fixtures.ts';
-import { createWorld, DEFAULT_FOV_RAD, setRing } from '../core/world.ts';
-import { setCraftGround, setCraftReducedMotion, setCraftTier } from '../craft/state.ts';
+import {
+  createWorld,
+  DEFAULT_FOV_RAD,
+  horizontalFovDegToVerticalRad,
+  setFovDeg,
+  setMode,
+  setRing,
+  teleport,
+} from '../core/world.ts';
+import { isCraftControllingView, isGliderControllingView } from '../craft/control.ts';
+import {
+  getCraftState,
+  setCraftGround,
+  setCraftReducedMotion,
+  setCraftTier,
+} from '../craft/state.ts';
 import { system as craft } from '../craft/system.ts';
 import { CRAFT_FLAG } from '../craft/types.ts';
 import { createFlatGround, EYE_HEIGHT_M } from '../player/capsule.ts';
@@ -184,6 +198,91 @@ describe('traversal-feel PR B: Suit boost-hop -> Glider handoff & craft/glider d
       stepWorld(wLocked, SYSTEMS, input({ moveY: 1, jumpPresses: 2 }), cl);
     }
     expect(wLocked.view.fovRad).toBe(DEFAULT_FOV_RAD);
+  });
+
+  it('does not let Suit boost hijack active MV2 Glider on Space flare taps and restores custom base FOV (#5287)', () => {
+    const w = makeWorld([CRAFT_FLAG, RING_THERMALS_FLAG, TRAVERSAL_FEEL_FLAG], 0);
+    setCraftTier(w, 'suit');
+    const customBaseFov = setFovDeg(w, 95);
+    expect(customBaseFov).toBeCloseTo(horizontalFovDegToVerticalRad(95), 8);
+    expect(customBaseFov).toBeGreaterThan(DEFAULT_FOV_RAD + 0.1);
+
+    const c = { x: 0, y: 0 };
+    stepWorld(w, SYSTEMS, input(), c);
+
+    // 1. Launch into MV2 Glider via high-elevation Suit boost-hop handoff from a mesa (`h = 60 m`).
+    const highGround = createFlatGround(C, 60);
+    setPlayerGround(w, highGround);
+    setCraftGround(w, highGround);
+    setThermalsGround(w, highGround);
+    placePlayer(w, highGround, { ts0: 10, s: 0, u: 0, h: 60 }, [0, 0]);
+    stepWorld(w, SYSTEMS, input(), c);
+    stepWorld(w, SYSTEMS, input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 1 }), c);
+    for (let i = 0; i < 8; i++) stepWorld(w, SYSTEMS, input({ moveY: 1, jumpPresses: 1 }), c);
+    stepWorld(w, SYSTEMS, input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 2 }), c);
+
+    let handedOff = false;
+    for (let i = 0; i < 90; i++) {
+      stepWorld(w, SYSTEMS, input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 2 }), c);
+      if (getGliderState(w)?.active) {
+        handedOff = true;
+        break;
+      }
+    }
+    expect(handedOff).toBe(true);
+    expect(isGliderControllingView(w)).toBe(true);
+    expect(isCraftControllingView(w)).toBe(false);
+
+    // 2. Cruise long enough for Suit capacitor to recharge above boostMinEnergy (0.35), then
+    // press/tap Space to flare the glider: Suit must NOT hijack view control or clobber speed.
+    for (let i = 0; i < 120 && getGliderState(w)?.active; i++) {
+      stepWorld(w, SYSTEMS, input({ moveY: 1, jumpPresses: 2 }), c);
+    }
+    expect(getGliderState(w)?.active).toBe(true);
+    expect(getCraftState(w)?.energy ?? 0).toBeGreaterThanOrEqual(0.35);
+
+    for (let flareTap = 0; flareTap < 4; flareTap++) {
+      const presses = 3 + flareTap;
+      stepWorld(
+        w,
+        SYSTEMS,
+        input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: presses }),
+        c,
+      );
+      stepWorld(w, SYSTEMS, input({ moveY: 1, jumpPresses: presses }), c);
+      expect(getGliderState(w)?.active).toBe(true);
+      expect(isGliderControllingView(w)).toBe(true);
+      expect(isCraftControllingView(w)).toBe(false);
+      expect(getGliderState(w)?.airspeedMps ?? 0).toBeGreaterThan(10);
+      expect(Math.hypot(getCraftState(w)?.velS ?? 0, getCraftState(w)?.velU ?? 0)).toBeGreaterThan(
+        10,
+      );
+      expect(w.view.fovRad).toBeGreaterThan(customBaseFov);
+    }
+
+    // 3. Dive directly to touchdown WITH Suit still equipped -> restores custom base FOV cleanly
+    // and re-allows subsequent jump -> Suit dash on the next airborne takeoff.
+    for (let i = 0; i < 600 && getGliderState(w)?.active; i++) {
+      stepWorld(w, SYSTEMS, input({ moveY: 1, buttons: INPUT_BUTTONS.crouch, jumpPresses: 6 }), c);
+    }
+    expect(getGliderState(w)?.active).toBe(false);
+    expect(w.view.fovRad).toBeCloseTo(customBaseFov, 6);
+
+    stepWorld(w, SYSTEMS, input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 7 }), c);
+    for (let i = 0; i < 8; i++) stepWorld(w, SYSTEMS, input({ moveY: 1, jumpPresses: 7 }), c);
+    stepWorld(w, SYSTEMS, input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 8 }), c);
+    expect(isCraftControllingView(w)).toBe(true);
+
+    // 4. Yielding an active glider to fly mode also restores custom base FOV cleanly.
+    setCraftTier(w, 'none');
+    teleport(w, { ts0: 10, s: 0, u: 0, h: 100 }, [0, 0]);
+    stepWorld(w, SYSTEMS, input({ jumpPresses: 8 }), c);
+    stepWorld(w, SYSTEMS, input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 9 }), c);
+    expect(getGliderState(w)?.active).toBe(true);
+    setMode(w, 'fly');
+    stepWorld(w, SYSTEMS, input({ jumpPresses: 9 }), c);
+    expect(getGliderState(w)?.active).toBe(false);
+    expect(w.view.fovRad).toBeCloseTo(customBaseFov, 6);
   });
 
   it('meets steady-state craft + thermals + traversal-feel CPU budget via measureBudget', async () => {

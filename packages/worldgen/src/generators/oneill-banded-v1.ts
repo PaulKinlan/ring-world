@@ -40,6 +40,7 @@ import {
   stripPhaseAt,
   type WindowBandSample,
 } from './oneill-banded-math.ts';
+import { generateCylinderOverviewWasm } from './overview-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 import {
   buildCylinderGround,
@@ -505,6 +506,9 @@ function bandedGenerateOverview(
   height: number,
   rows?: readonly [number, number],
 ): OverviewData {
+  const fast = generateCylinderOverviewWasm('oneill-banded-v1', ctx, width, height, rows);
+  if (fast !== null) return fast;
+
   const { w, h, rowStart, rowEnd } = resolveOverviewBand(width, height, rows);
   const rowCount = rowEnd - rowStart;
 

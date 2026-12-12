@@ -8,7 +8,7 @@ import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
 import type { System, World } from '../core/types.ts';
-import { activeSpinRing, copyPos, DEFAULT_FOV_RAD } from '../core/world.ts';
+import { activeSpinRing, copyPos, getBaseFovRad } from '../core/world.ts';
 import {
   consumeSuitGlideHandoff,
   isCraftControllingView,
@@ -272,7 +272,7 @@ function clearStalePlayerVelocityOnGlideEnd(world: World, reason: 'touchdown' | 
 function resetGlideFovIfNeeded(world: World, yieldToCraft = false): void {
   if (yieldToCraft || !world.view) return;
   if (isTraversalFeelEnabled(world)) {
-    world.view.fovRad = DEFAULT_FOV_RAD;
+    world.view.fovRad = getBaseFovRad(world);
   }
 }
 
@@ -416,7 +416,7 @@ export const system: System = {
       view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
       if (feelEnabled && rt.glider.active) {
         const speedMps = Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH);
-        stepDynamicFov(view, speedMps, dtS, feelReducedMotion);
+        stepDynamicFov(view, speedMps, dtS, feelReducedMotion, getBaseFovRad(world));
       }
       copyPos(view.pos, rt.lastEyePos);
       rt.hasLastEye = rt.glider.active;
@@ -498,7 +498,7 @@ export const system: System = {
       view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
       if (feelEnabled && rt.glider.active) {
         const speedMps = Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH);
-        stepDynamicFov(view, speedMps, dtS, feelReducedMotion);
+        stepDynamicFov(view, speedMps, dtS, feelReducedMotion, getBaseFovRad(world));
       }
       copyPos(view.pos, rt.lastEyePos);
       rt.hasLastEye = rt.glider.active;
@@ -520,7 +520,7 @@ export const system: System = {
     }
 
     if (feelEnabled && ringChanged) {
-      view.fovRad = DEFAULT_FOV_RAD;
+      view.fovRad = getBaseFovRad(world);
     }
     setGliderControllingView(world, false);
 
