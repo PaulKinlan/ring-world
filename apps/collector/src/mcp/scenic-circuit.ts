@@ -14,12 +14,16 @@ import {
   TILE_BASE_M,
   type WorldGeneratorId,
 } from '@arcward/core';
-import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
 import { classifyHabitatLabel, normalizeOptionBBandPairs } from './compare-brief.ts';
 import { classifyHabitatStrip, type HabitatStripStatus } from './habitat.ts';
 import { resolveOptionBSafePos } from './world-activity.ts';
-import { resolveRingRuntime } from './world-session.ts';
+import {
+  buildCylinderOverridesFromRuntime,
+  buildLivingExploreLaunchUrl,
+  resolveRingRuntime,
+} from './world-session.ts';
 
 export type ScenicCircuitMode = 'fly' | 'soar' | 'walk';
 export type ScenicCircuitEndsInput = 'open' | 'rim' | 'caps';
@@ -28,7 +32,6 @@ export const MIN_CIRCUIT_STOPS = 3;
 export const MAX_CIRCUIT_STOPS = 6;
 export const DEFAULT_CIRCUIT_STOPS = 4;
 
-const LAUNCH_BASE_URL = 'https://arcward.app';
 const CRUISE_SPEED_MPS: Record<ScenicCircuitMode, number> = {
   walk: 6.5,
   soar: 38,
@@ -130,19 +133,6 @@ function classifyScenicFeature(
   return { feature: 'shoreline-plain', labelPrefix: 'Shoreline Plain' };
 }
 
-function buildShareUrl(ringKey: string, genId: string, ends: RingEnds, bands: number): string {
-  const flags = ['living-explore', ...(ends === 'caps' ? ['oneill-cylinder'] : [])];
-  const params = new URLSearchParams();
-  if (ends === 'caps') {
-    params.set('ends', 'caps');
-    params.set('cylinder', bands >= 2 ? 'island-three-banded' : 'island-three');
-    if (bands >= 2) params.set('bands', String(bands));
-  }
-  if (genId !== DEFAULT_WORLD_GENERATOR) params.set('gen', genId);
-  params.set('flags', flags.join(','));
-  return `${LAUNCH_BASE_URL}/r/${encodeURIComponent(ringKey)}?${params.toString()}`;
-}
-
 /**
  * Deterministically plans a wrap-safe multi-waypoint scenic expedition circuit across
  * any Open Ring or O'Neill cylinder habitat (`plan_scenic_circuit`, 17th MCP tool).
@@ -218,18 +208,11 @@ export function planScenicCircuit(
 
   const overrides: RingOverrides =
     effectiveEnds === 'caps'
-      ? {
-          ...(presetRuntime?.spec.ends === 'caps'
-            ? {
-                radiusM: presetRuntime.spec.radiusM,
-                widthM: presetRuntime.spec.widthM,
-                gravityG: presetRuntime.spec.gravityG,
-              }
-            : cylinderPresets.islandThree),
-          ends: 'caps',
-          bands: effectiveBands,
-          generator: genEntry.id as WorldGeneratorId,
-        }
+      ? buildCylinderOverridesFromRuntime(
+          presetRuntime,
+          genEntry.id as WorldGeneratorId,
+          effectiveBands,
+        )
       : {
           ends: 'rim',
           bands: DEFAULT_RING_BANDS,
@@ -401,10 +384,9 @@ export function planScenicCircuit(
       totalDistanceM,
       estimatedDurationS,
       waypoints,
-      shareUrl: buildShareUrl(
+      shareUrl: buildLivingExploreLaunchUrl(
         ringKey,
-        genEntry.id,
-        effectiveEnds,
+        effectiveSpec,
         effectiveSpec.bands ?? DEFAULT_RING_BANDS,
       ),
     },
