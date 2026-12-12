@@ -36,5 +36,5 @@ refs the issue rather than closing it.
 
 ## Left unfinished
 
-Nothing. The follow-up waits for the dedicated merger like any PR; main-red #5340
-still blocks landing until its fix merges.
+Nothing. The follow-up waits for the dedicated merger like any PR. main-red #5340
+closed at 18:10:59 UTC via #5343 (`d7495a4d`), which is merged into this branch.
