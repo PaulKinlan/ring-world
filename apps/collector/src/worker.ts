@@ -19,7 +19,7 @@ export default {
     return withHeaders(response, request, env);
   },
   // Two schedules (wrangler.jsonc `triggers.crons`), told apart by `controller.cron`:
-  //   - `* * * * *`: send the timed notifications that are due (src/push/sender.ts, #4906);
+  //   - `*/5 * * * *`: send the timed notifications that are due (src/push/sender.ts, #4906, #5419);
   //   - `0 * * * *`: clear burnt-out signal fires (src/signal-fires/store.ts, #4927).
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === PUSH_CRON) {
