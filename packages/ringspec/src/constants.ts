@@ -55,8 +55,8 @@ export const ARTIFICIAL_CONDITION = {
 
 /**
  * Radius and axial length ranges (metres) for closed O'Neill cylinders (`ends === 'caps'`, #2219):
- * covers Kalpana One (~1 km), Island Three (~3.26–3.91 km × 32 km), Rama (~7.82 km × 50 km),
- * and McKendree cylinders up to 100 km radius × 500 km length.
+ * covers Kalpana One (~1 km), compact 32 km closed cylinders (~3.26–3.91 km × 32 km),
+ * deep 50 km closed cylinders (~7.82 km × 50 km), and McKendree cylinders up to 100 km × 500 km.
  */
 export const CYLINDER_RADIUS_RANGE_M: readonly [number, number] = [1_000, 100_000];
 export const CYLINDER_WIDTH_RANGE_M: readonly [number, number] = [2_000, 500_000];

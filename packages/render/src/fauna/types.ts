@@ -36,9 +36,36 @@ export const FAUNA_PLAN_ID: Record<FaunaBodyPlan, number> = {
 
 export const FAUNA_PLAN_COUNT = FAUNA_BODY_PLANS.length;
 
-/** Vertex stride in floats (`vec4 posTone` + `vec4 normPart` = 8 floats = 32 bytes). */
-export const FAUNA_VERTEX_FLOATS = 8;
+/**
+ * Vertex stride in floats (`vec4 posTone` + `vec4 normPart` + `vec4 uvAoMat` = 12 floats = 48 bytes):
+ * - `@location(0) posTone` (offset 0): `(x, y, z, tone [0..1])`
+ * - `@location(1) normPart` (offset 16): `(nx, ny, nz, partId [0..5])`
+ * - `@location(2) uvAoMat` (offset 32): `(u [0..1], v [0..1], ao [0..1], materialId [0..7])`
+ */
+export const FAUNA_VERTEX_FLOATS = 12;
 export const FAUNA_VERTEX_BYTES = FAUNA_VERTEX_FLOATS * 4;
+
+/** Anatomical material region IDs packed into `@location(2) uvAoMat.w` (#5228, #5229, #5230). */
+export const FAUNA_MATERIAL_ID = {
+  body: 0,
+  belly: 1,
+  crest: 2,
+  eye: 3,
+  horn: 4,
+  membrane: 5,
+  emissive: 6,
+  trim: 7,
+} as const;
+
+export type FaunaMaterialName = keyof typeof FAUNA_MATERIAL_ID;
+export type FaunaMaterialId = (typeof FAUNA_MATERIAL_ID)[FaunaMaterialName];
+
+/** Number of geometric detail levels stored per body plan in `FaunaMeshAtlas.lodRanges`. */
+export const FAUNA_LOD_COUNT = 3;
+export type FaunaLodLevel = 0 | 1 | 2;
+
+/** Distance thresholds (metres) separating LOD0 (< 35 m), LOD1 (35–90 m), and LOD2 (> 90 m). */
+export const FAUNA_LOD_DISTANCES_M = [35, 90] as const;
 
 /** GPU instance stride in floats (`4 x vec4<f32>` = 16 floats = 64 bytes). */
 export const FAUNA_INSTANCE_FLOATS = 16;
@@ -98,17 +125,21 @@ export interface FaunaRenderItem {
 /** Submesh draw range inside the shared static fauna vertex/index buffer. */
 export interface FaunaMeshRange {
   readonly planId: number;
+  readonly lod?: FaunaLodLevel;
   readonly firstIndex: number;
   readonly indexCount: number;
   readonly baseVertex: number;
   readonly vertexCount: number;
 }
 
-/** Combined CPU geometry payload for all 5 body-plan archetypes. */
+/** Combined CPU geometry payload for all 5 body-plan archetypes across LOD0/LOD1/LOD2. */
 export interface FaunaMeshAtlas {
   readonly vertices: Float32Array;
   readonly indices: Uint32Array;
+  /** LOD0 draw ranges indexed by `planId` (`0..4`, matches `lodRanges[planId][0]`). */
   readonly ranges: readonly FaunaMeshRange[];
+  /** Full multi-LOD draw ranges indexed `[planId][lod]` (`5 plans × 3 LODs`). */
+  readonly lodRanges: readonly (readonly [FaunaMeshRange, FaunaMeshRange, FaunaMeshRange])[];
 }
 
 /** Diagnostics exposed by `FaunaPass` for automated tests and benchmarks. */

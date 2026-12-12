@@ -269,3 +269,73 @@ export function shouldHandlePanelEscape(
   if (isCleanViewActive(doc)) return false;
   return true;
 }
+
+const MAC_KEY_PLATFORM_RE = /mac|iphone|ipad|ipod|darwin/i;
+
+export interface ShortcutNavigatorLike {
+  readonly platform?: string;
+  readonly userAgent?: string;
+  readonly userAgentData?: { readonly platform?: string } | null;
+}
+
+/** Returns `true` when the active device uses an Apple keyboard (`Option ⌥` / `Command ⌘`). */
+export function isAppleKeyboardPlatform(nav?: ShortcutNavigatorLike | null): boolean {
+  const target =
+    nav !== undefined
+      ? nav
+      : typeof navigator !== 'undefined'
+        ? (navigator as unknown as ShortcutNavigatorLike)
+        : null;
+  if (!target || typeof target !== 'object') return false;
+  try {
+    const chPlatform = target.userAgentData?.platform;
+    if (typeof chPlatform === 'string' && chPlatform.length > 0) {
+      return MAC_KEY_PLATFORM_RE.test(chPlatform);
+    }
+  } catch {
+    // Ignore restricted userAgentData getters.
+  }
+  try {
+    if (typeof target.platform === 'string' && MAC_KEY_PLATFORM_RE.test(target.platform)) {
+      return true;
+    }
+  } catch {
+    // Ignore restricted platform getters.
+  }
+  try {
+    if (typeof target.userAgent === 'string' && MAC_KEY_PLATFORM_RE.test(target.userAgent)) {
+      return true;
+    }
+  } catch {
+    // Ignore restricted userAgent getters.
+  }
+  return false;
+}
+
+/**
+ * Localizes modifier labels inside visible shortcut strings for the active keyboard platform
+ * (`Alt+Shift+D` -> `⌥ Option+Shift+D` on macOS; unchanged on Windows/Linux).
+ * Keep `aria-keyshortcuts` canonical per WAI-ARIA 1.2 and use this helper for visible labels/titles.
+ */
+export function localizeShortcutLabel(
+  shortcut: string,
+  nav?: ShortcutNavigatorLike | null,
+): string {
+  if (typeof shortcut !== 'string' || shortcut.length === 0) return '';
+  if (!isAppleKeyboardPlatform(nav)) return shortcut;
+  return shortcut
+    .split(' · ')
+    .map((seg) =>
+      seg
+        .split('+')
+        .map((part) => {
+          const t = part.trim();
+          if (t === 'Alt') return '⌥ Option';
+          if (t === 'Ctrl' || t === 'Control') return '⌃ Control';
+          if (t === 'Meta' || t === 'Cmd' || t === 'Command') return '⌘ Command';
+          return part;
+        })
+        .join('+'),
+    )
+    .join(' · ');
+}

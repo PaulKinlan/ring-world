@@ -3,6 +3,9 @@
 // of Vite-only `import.meta.glob`, so `wrangler` / `esbuild` bundles `@arcward/content` cleanly.
 import type { RingClass, StarClass } from '@arcward/core';
 import { type LoadedPlantSpecies, loadPlantSpecies } from './life/load.ts';
+
+export { autumnColourOf, DEFAULT_AUTUMN_COLOUR, leafHabitOf } from './life/leaf-habit.ts';
+
 import {
   type ContentIssue,
   formatIssues,
@@ -48,6 +51,7 @@ export type {
   PlantCrown,
   PlantKind,
   PlantLeaf,
+  PlantLeafHabit,
   PlantShape,
   PlantSpecies,
   PlantSpeciesBase,

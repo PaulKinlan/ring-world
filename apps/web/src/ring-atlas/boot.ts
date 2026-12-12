@@ -2,7 +2,7 @@
 // - Interactive Ring & O'Neill Option B 3+3 Sector-Annotated Strip Map with safe walk/fly teleport
 // - Landmark Search & Category Filter (`All | Peaks | Coasts | Structures | Strips`) + 1-click Copy Pin Link
 // - Active Generator & Habitat badges + 1-click Recenter on Explorer & Copy Shareable Coord Link
-// - Featured Worlds Gallery (Ringworld, O'Neill Option A & B, Rama, Living Explore, Shared /w/)
+// - Featured Worlds Gallery (Open Ring, O'Neill Option A & B, Deep Cylinder, Living Explore, Shared /w/)
 // - Personal Waypoint Bookmarks (`localStorage` `arcward.atlas.v1`, cross-tab sync, Copy URL,
 //   Delete, validated JSON Export/Import, bounded to 50 entries)
 // - Accessible WCAG 2.2 AA (`>= 4.5:1`), zero-`innerHTML`, `#5106`-compliant `<dialog>` toggled
@@ -10,6 +10,7 @@
 import { floorMod, fromAbsS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import { ATLAS_MARKER_PALETTE, buildSvgMarkerSpec } from '../a11y-settings/colorblind-palette.ts';
 import type { App } from '../app.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import {
   ATLAS_LANDMARK_FILTERS,
   type AtlasLandmarkEntry,
@@ -1221,7 +1222,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
   const renderBookmarks = (): void => {
     if (triggerBtn) {
-      triggerBtn.textContent = `Atlas · ${bookmarks.length} (Alt+Shift+Z)`;
+      triggerBtn.textContent = `Atlas · ${bookmarks.length} (${localizeShortcutLabel('Alt+Shift+Z', win?.navigator)})`;
     }
     if (!doc || !bookmarkListEl) return;
     bookmarkListEl.replaceChildren();
