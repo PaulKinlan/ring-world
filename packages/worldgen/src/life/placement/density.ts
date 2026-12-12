@@ -44,6 +44,7 @@ import {
   resolveGeneratorCanopyProfileForSpec,
   resolvePlantOptionBBandPairs,
 } from './profiles.ts';
+import { applySlopeRidgeEmbed } from './slope-embed.ts';
 import type { PlacementNoiseKernel } from './wasm/runtime.ts';
 
 /**
@@ -1941,26 +1942,6 @@ export function ensureLifePass2RingParams(ctx: RingContext, pass2Kernel: LifePas
  * bit-identical to `groundAndWaterAt` / `heightAt`.
  * Returns terrain `h` on acceptance, or `-1` on rejection.
  */
-/**
- * Slope- and convex-ridge-aware downward trunk base embed (`#5432`).
- * Seats flared collars flush on steep slopes and convex ridge crests even under coarser
- * terrain clipmap LODs while preserving `h > waterLevelM` and leaving flat ground untouched.
- */
-function applySlopeRidgeEmbed(
-  h: number,
-  lapS: number,
-  lapU: number,
-  slope: number,
-  waterLevelM: number,
-): number {
-  const ridgeDrop = (lapS + lapU) * 0.5;
-  const slopeEmbed = Math.min(0.45, Math.max(0, (slope - 0.15) * 0.45));
-  const ridgeEmbed = Math.min(0.55, Math.max(0, (ridgeDrop - 0.05) * 0.85));
-  const totalEmbed = Math.min(0.75, slopeEmbed + ridgeEmbed);
-  const waterCap = Math.max(0, (h - waterLevelM) * 0.5);
-  return h - Math.min(totalEmbed, waterCap);
-}
-
 function evalCustomGeneratorTerrainProb(
   ctx: RingContext,
   customGen: WorldGenerator,
@@ -2047,16 +2028,10 @@ function evalCustomGeneratorTerrainProb(
   const coverSlopeFactor = slope <= slopeStart ? 1 : 1 - smoothstep(slopeStart, slopeEnd, slope);
   const cover = clamp(baseCovAfterH * matFactor * coverSlopeFactor, 0, 1);
   if (cover <= 0) return -1;
-
-  const spSlopeFade =
-    slope <= sp.slopeMaxRise * 0.85
-      ? 1
-      : 1 - smoothstep(sp.slopeMaxRise * 0.85, sp.slopeMaxRise, slope);
-  const exactP = baseProbAfterH * cover * spSlopeFade;
-  if (uAccept >= exactP) return -1;
-  const lapS = Math.max(0, h - (hPlusS + hMinusS) * 0.5);
-  const lapU = Math.max(0, h - (hPlusU + hMinusU) * 0.5);
-  return applySlopeRidgeEmbed(h, lapS, lapU, slope, ctx.waterLevelM);
+  const slope085 = sp.slopeMaxRise * 0.85;
+  const spSlopeFade = slope <= slope085 ? 1 : 1 - smoothstep(slope085, sp.slopeMaxRise, slope);
+  if (uAccept >= baseProbAfterH * cover * spSlopeFade) return -1;
+  return applySlopeRidgeEmbed(h, hPlusS + hMinusS, hPlusU + hMinusU, slope, ctx.waterLevelM);
 }
 
 export function evalCellTerrainProb(
@@ -2693,14 +2668,8 @@ export function evalCellTerrainProb(
   const coverSlopeFactor = slope <= 0.45 ? 1 : 1 - smoothstep(0.45, 1.15, slope);
   const cover = clamp(baseCovAfterH * matFactor * coverSlopeFactor, 0, 1);
   if (cover <= 0) return -1;
-
-  const spSlopeFade =
-    slope <= sp.slopeMaxRise * 0.85
-      ? 1
-      : 1 - smoothstep(sp.slopeMaxRise * 0.85, sp.slopeMaxRise, slope);
-  const exactP = baseProbAfterH * cover * spSlopeFade;
-  if (uAccept >= exactP) return -1;
-  const lapS = Math.max(0, h - (hPlusS + hMinusS) * 0.5);
-  const lapU = Math.max(0, h - (hPlusU + hMinusU) * 0.5);
-  return applySlopeRidgeEmbed(h, lapS, lapU, slope, ctx.waterLevelM);
+  const slope085 = sp.slopeMaxRise * 0.85;
+  const spSlopeFade = slope <= slope085 ? 1 : 1 - smoothstep(slope085, sp.slopeMaxRise, slope);
+  if (uAccept >= baseProbAfterH * cover * spSlopeFade) return -1;
+  return applySlopeRidgeEmbed(h, hPlusS + hMinusS, hPlusU + hMinusU, slope, ctx.waterLevelM);
 }
