@@ -72,3 +72,11 @@ export {
   type SeasonCycle,
   type SeasonForcing,
 } from './season.ts';
+export {
+  createSeasonPlace,
+  SEASON_LOOK_RULES,
+  type SeasonPlace,
+  seasonLookInto,
+  seasonPhaseTurns,
+  seasonPlaceInto,
+} from './season-look.ts';
