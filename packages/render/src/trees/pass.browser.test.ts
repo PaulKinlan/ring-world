@@ -1702,25 +1702,31 @@ fn main() {
 
     // Verify impostor-bake.wgsl discards subterranean skirt (modelPos.y < -0.05) on Band 2 billboards:
     // draw an impostor with a wide subterranean skirt at h = 0 viewed horizontally at h = 0.0.
+    const flatImpRing = { ...debugRing(), radiusM: 200_000, circumferenceM: 20_480, widthM: 8_192 };
+    const flatImpRk = computeRingKey(flatImpRing);
     const {
       r: impR,
       view: impView,
       pass: impPass,
     } = createHarness({ windStrength: 0, bakeViewsPerFrame: 16 }, 'low', { current: 1 }, tierSize);
     await impR.start();
-    impR.setRing(ring);
+    impR.setRing(flatImpRing);
     await waitFor(() => impR.stats.passes.includes('trees'));
     await impPass.waitForPendingPipelines();
     impPass.preloadMesh(buildFlaredTrunkMesh(true));
-    const farInst = new Float32Array(PLANT_INSTANCE_FLOATS);
-    farInst[PLANT_FIELD.ds] = 100;
-    farInst[PLANT_FIELD.du] = 32;
-    farInst[PLANT_FIELD.h] = 0;
-    farInst[PLANT_FIELD.scale] = 2.0;
+    const uList = [20, 26, 32, 38, 44];
+    const farInst = new Float32Array(uList.length * PLANT_INSTANCE_FLOATS);
+    for (let idx = 0; idx < uList.length; idx++) {
+      const o = idx * PLANT_INSTANCE_FLOATS;
+      farInst[o + PLANT_FIELD.ds] = 70;
+      farInst[o + PLANT_FIELD.du] = uList[idx] as number;
+      farInst[o + PLANT_FIELD.h] = 0;
+      farInst[o + PLANT_FIELD.scale] = 3.0;
+    }
     impPass.preloadTile({
-      key: { level: PLANT_TILE_LEVEL, ts: 2, tu: 0 }, // s in [512, 768) -> Band 2 impostor at dist ~612 m
-      ringKey: rk,
-      count: 1,
+      key: { level: PLANT_TILE_LEVEL, ts: 1, tu: 0 }, // s = 326 m -> pure Band 2 on low
+      ringKey: flatImpRk,
+      count: uList.length,
       instances: farInst,
     });
     impPass.flushImpostorsNextFrame();
@@ -1730,7 +1736,7 @@ fn main() {
     }
     impR.frame();
     const impShot = await captureFrame(impR);
-    // Above horizon (top half) draws the trunk; deep below ground plane (bottom third) stays empty.
+    // Above horizon (top half) draws the trunk; deep below ground plane stays empty.
     let topLit = 0;
     let deepBelowGroundLit = 0;
     for (let py = 0; py < impShot.height; py++) {
@@ -1742,10 +1748,10 @@ fn main() {
           (impShot.rgba[i + 2] ?? 0) > 2;
         if (!lit) continue;
         if (py < Math.floor(impShot.height * 0.5)) topLit++;
-        if (py > Math.floor(impShot.height * 0.62)) deepBelowGroundLit++;
+        if (py > Math.floor(impShot.height * 0.56)) deepBelowGroundLit++;
       }
     }
-    expect(topLit).toBeGreaterThan(0);
+    expect(topLit).toBeGreaterThan(5);
     expect(deepBelowGroundLit).toBe(0);
   }, 60_000);
 });
