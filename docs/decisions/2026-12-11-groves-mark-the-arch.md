@@ -1,8 +1,8 @@
 # A full-grown planted grove marks its texel on the arch, not to scale
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
-- Decided by: proposed by Claude Code (Fable 5.2) while building `render-planted-groves-arch` (#4941); question `docs/questions/2026-12-11-groves-on-the-arch.md` is with Paul
+- Decided by: Paul, 2026-12-12 00:17 UTC, on a card in the thread "Build seed carrying" (option "Mark its texel, not to scale"); proposed by Claude Code (Fable 5.2) while building `render-planted-groves-arch` (#4941); question `docs/questions/2026-12-11-groves-on-the-arch.md`
 
 ## Context
 
