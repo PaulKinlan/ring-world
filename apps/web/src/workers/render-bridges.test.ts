@@ -265,6 +265,99 @@ describe('workers/render-bridges import.meta.glob auto-discovery (#1494)', () =>
     expect(faunaLoader).toHaveBeenCalledTimes(1);
   });
 
+  it('forwards and replays RenderWorkerHooks.onSeasonLook in composeLazyRenderWorkerBridges with error isolation (#5258)', async () => {
+    const scopeListeners: EventListener[] = [];
+    const scope = {
+      addEventListener(type: string, fn: EventListener) {
+        if (type === 'message') scopeListeners.push(fn);
+      },
+    } as unknown as Pick<WorkerScope, 'addEventListener'>;
+
+    const fakePort = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      start: vi.fn(),
+      close: vi.fn(),
+    } as unknown as MessagePort;
+
+    type Target = Parameters<NonNullable<RenderWorkerHooks['onSeasonLook']>>[0];
+    const target1: Target = { setSeasonLook: vi.fn() };
+    const target2: Target = { setSeasonLook: vi.fn() };
+    const seen: Array<{ who: string; target: Target }> = [];
+    const order: string[] = [];
+
+    const seasonLoader = vi.fn(async () => ({
+      attachSeasonLookRenderBridge(
+        subScope: Pick<WorkerScope, 'addEventListener'>,
+      ): RenderWorkerHooks {
+        subScope.addEventListener('message', () => {
+          order.push('season:port');
+        });
+        return {
+          onPasses: () => order.push('season:passes'),
+          onSeasonLook: (t: Target) => {
+            order.push('season:look');
+            seen.push({ who: 'season', target: t });
+          },
+        };
+      },
+    }));
+
+    const throwingLoader = vi.fn(async () => ({
+      attachThrowingRenderBridge(): RenderWorkerHooks {
+        return {
+          onSeasonLook: () => {
+            throw new Error('bridge onSeasonLook exploded');
+          },
+        };
+      },
+    }));
+
+    const baseOnSeasonLook = vi.fn((t: Target) => {
+      seen.push({ who: 'base', target: t });
+      if (t === target2) throw new Error('base onSeasonLook exploded');
+    });
+
+    const lazyHooks = composeLazyRenderWorkerBridges(
+      scope,
+      { onSeasonLook: baseOnSeasonLook },
+      {
+        '../throwing/render-bridge.ts': throwingLoader,
+        '../season-look/render-bridge.ts': seasonLoader,
+      },
+    );
+
+    const { spec } = ringSpecFromName('lazy-season-look-test', { ringClass: 'small' });
+    lazyHooks.onPasses?.([] as readonly RenderPass[], spec);
+    lazyHooks.onSeasonLook?.(target1);
+    expect(seen).toEqual([{ who: 'base', target: target1 }]);
+    expect(seasonLoader).not.toHaveBeenCalled();
+
+    // Activate throwing bridge first, then season-look bridge via auto-resolved kebab slug.
+    scopeListeners[0]?.({ data: { __arcwardThrowingPort: true, port: fakePort } } as MessageEvent);
+    scopeListeners[0]?.({
+      data: { __arcwardSeasonLookPort: true, port: fakePort },
+    } as MessageEvent);
+
+    await vi.waitFor(() => {
+      expect(order).toContain('season:port');
+    });
+    expect(order).toEqual(['season:passes', 'season:look', 'season:port']);
+    expect(seen).toEqual([
+      { who: 'base', target: target1 },
+      { who: 'season', target: target1 },
+    ]);
+
+    // Subsequent onSeasonLook isolates both base and throwing sibling failures.
+    lazyHooks.onSeasonLook?.(target2);
+    expect(seen).toEqual([
+      { who: 'base', target: target1 },
+      { who: 'season', target: target1 },
+      { who: 'base', target: target2 },
+      { who: 'season', target: target2 },
+    ]);
+  });
+
   it('sends zero-copy ArrayBuffer Transferables across all 6 high-frequency render bridges and caches fauna species', () => {
     type CapturedPost = { payload: Record<string, unknown>; transfer: Transferable[] | undefined };
     const makeCapturePort = () => {

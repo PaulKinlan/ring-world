@@ -189,6 +189,10 @@ export function composeLazyRenderWorkerBridges(
   let hasPasses = false;
   let lastPasses: readonly RenderPass[] = [];
   let lastPassesSpec: RingSpec | undefined;
+  let hasSeasonLook = false;
+  let lastSeasonLookTarget:
+    | Parameters<NonNullable<RenderWorkerHooks['onSeasonLook']>>[0]
+    | undefined;
 
   const activated = new Map<string, ActivatedBridge>();
   const pending = new Map<string, MessageEvent[]>();
@@ -225,6 +229,17 @@ export function composeLazyRenderWorkerBridges(
         hooks.onPasses(lastPasses, lastPassesSpec);
       } catch {
         // Isolate bridge onPasses failures.
+      }
+    }
+    if (
+      hasSeasonLook &&
+      lastSeasonLookTarget !== undefined &&
+      typeof hooks.onSeasonLook === 'function'
+    ) {
+      try {
+        hooks.onSeasonLook(lastSeasonLookTarget);
+      } catch {
+        // Isolate bridge onSeasonLook failures.
       }
     }
   };
@@ -353,6 +368,22 @@ export function composeLazyRenderWorkerBridges(
           entry.hooks.onPasses?.(passes, spec);
         } catch {
           // Isolate bridge onPasses errors.
+        }
+      }
+    },
+    onSeasonLook(target) {
+      hasSeasonLook = true;
+      lastSeasonLookTarget = target;
+      try {
+        safeBase.onSeasonLook?.(target);
+      } catch {
+        // Isolate base hook errors.
+      }
+      for (const entry of activated.values()) {
+        try {
+          entry.hooks.onSeasonLook?.(target);
+        } catch {
+          // Isolate bridge onSeasonLook errors.
         }
       }
     },
