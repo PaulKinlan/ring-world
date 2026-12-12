@@ -10,6 +10,7 @@ export {
   ISOLATION_HEADERS,
   type NodeTestOptions,
   nodeTest,
+  patchVitestBrowserClientConnectTimeout,
   resolveBrowserWsEndpoint,
   TEST_TIMEOUT_MS,
   webgpuLaunchArgs,

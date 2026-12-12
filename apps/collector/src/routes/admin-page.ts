@@ -662,7 +662,7 @@ const views = {
   async perf({ since, q }) {
     const [frames, slow] = await Promise.all([api('/frames', { since }), api('/slow', { since, limit: 50 })]);
     return [
-      el('h2', {}, 'Frame and timing histograms (over ' + frames.budget + ' ms p95 marked)'),
+      el('h2', {}, 'Frame and timing histograms (over ' + frames.budget + ' ms p95 marked) · ', el('a', { href: '/admin/perf' }, 'Open Perf Command Center (/admin/perf) →')),
       el('p', { class: 'note' }, frames.source === 'analytics-engine'
         ? 'Source: Workers Analytics Engine (sample-interval weighted).'
         : 'Source: D1 telemetry tables.'),

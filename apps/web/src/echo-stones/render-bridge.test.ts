@@ -592,4 +592,57 @@ describe('web/echo-stones/render-bridge', () => {
       channel.port1.close();
     }
   });
+
+  it('relays seeded ancient Builder Echo-Stones alongside user stones onto EchoStonesPass with weathered patina', async () => {
+    const channel = new MessageChannel();
+    const { scope, dispatchMessage } = makeFakeWorkerScope();
+    const pass = makeFakePass();
+    const hooks = attachEchoStonesRenderBridge(scope);
+    dispatchMessage({ __arcwardEchoStonesPort: true, port: channel.port1 });
+    hooks.onPasses?.([pass], ringA);
+
+    const doc = new FakeDoc() as unknown as Document;
+    const win = {
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      localStorage: { getItem: () => null },
+    } as unknown as Window;
+    const relay = attachEchoStonesRenderRelay(
+      { spec: ringA, onRingChange: () => () => {} },
+      { renderPort: channel.port2, doc, win, storage: null },
+    );
+
+    try {
+      const detail: EchoStonesPanelDetail = {
+        active: true,
+        stones: [
+          {
+            id: 'ancient:site:0000cafe',
+            pos: { ts0: 0, s: 24, u: 2, h: 12 },
+            timbre: 'basalt',
+            cadence: 'mystery',
+            phrase: { direction: 'spinward', subject: 'ruin', distance: '40m', glyph: 'arch' },
+            label: 'Spinward builder ruin 40 m',
+            patina: 0.92,
+            distanceM: 18,
+            direction: 'center',
+            author: 'ancient:builders',
+          },
+        ],
+        nearest: null,
+        playback: null,
+      };
+      await sendAndWaitPortMessages(channel.port1, 1, () => {
+        doc.dispatchEvent(new CustomEvent(ECHO_STONES_EVENT, { detail }));
+      });
+      const relayed = pass.batches.at(-1);
+      expect(relayed).toHaveLength(1);
+      expect(relayed?.[0]?.timbre).toBe('basalt');
+      expect(relayed?.[0]?.cadence).toBe('mystery');
+      expect(relayed?.[0]?.patina).toBeCloseTo(0.92, 4);
+      expect(relayed?.[0]?.seed).toBe(hashEchoStoneId('ancient:site:0000cafe'));
+    } finally {
+      relay.stop();
+      channel.port1.close();
+    }
+  });
 });
