@@ -790,7 +790,8 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     const seenIds = new Set<string>();
     const seenFlags = new Set<string>();
     const registeredMap = new Map(allFlags().map((f) => [f.name, f]));
-    const ipBannedRe = /\b(niven|ringworld|kzin|scrith|rama|gundam|nms)\b/i;
+    const ipBannedRe =
+      /\b(niven|ringworld|kzin|scrith|rama|gundam|nms|island[- ]?three|heaven['’]?s[- ]?river)\b/i;
 
     for (const cat of OPTION_CATEGORIES) {
       expect(Object.isFrozen(cat)).toBe(true);
