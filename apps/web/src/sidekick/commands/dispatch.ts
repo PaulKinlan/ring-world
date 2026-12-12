@@ -28,7 +28,6 @@ export function createSidekickCommands(session: CommandSession) {
       type: 'sidekickRecall',
       ownerId,
       sidekick,
-      commandId: session.nextCommandId(),
     });
   }
 
@@ -46,7 +45,6 @@ export function createSidekickCommands(session: CommandSession) {
           type: 'sidekickUndo',
           ownerId,
           sidekick,
-          commandId: session.nextCommandId(),
           taskId,
         });
     } else {

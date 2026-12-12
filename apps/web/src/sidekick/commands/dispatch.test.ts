@@ -22,14 +22,10 @@ it('sends recall inline for either phrase and the whistle without waiting for a 
   expect(send).toHaveBeenCalledTimes(1);
   expect(handle('come back')).toBe(true);
   recall();
-  expect(send.mock.calls.map(([message]) => message)).toEqual(
-    [1, 2, 3].map((n) => ({
-      v: 1,
-      type: 'sidekickRecall',
-      ...identity,
-      commandId: `input-${n}`,
-    })),
-  );
+  expect(send).toHaveBeenCalledTimes(3);
+  for (const [message] of send.mock.calls) {
+    expect(message).toEqual({ v: 1, type: 'sidekickRecall', ...identity });
+  }
 });
 
 it.each([
@@ -55,7 +51,6 @@ it('targets the last edit, not a task ID dictated by the user', () => {
     v: 1,
     type: 'sidekickUndo',
     ...identity,
-    commandId: 'input-1',
     taskId: 'previous-edit',
   });
 });

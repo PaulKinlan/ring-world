@@ -27,7 +27,6 @@ it('installs only behind the flag and sends straight to the sim without a model'
       type: 'sidekickRecall',
       ownerId: 'pilot',
       sidekick: 'pilot:1',
-      commandId: 'owner-input',
     });
   } finally {
     commands?.dispose();
