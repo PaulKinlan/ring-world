@@ -22,10 +22,7 @@ import {
   evalSeasonForcing,
   FAUNA_CELL_SIZE_M,
   type FaunaCatalog,
-  type FaunaSpecies,
   generateFaunaCatalog,
-  type HerdTile,
-  placeFaunaCell,
   type RingContext,
   type SeasonCycle,
   type SeasonForcing,
@@ -42,8 +39,14 @@ import type { TerminatorWeatherPhase } from '../weather-terminator/types.ts';
 import { faunaAtan2, faunaCos, faunaHypot2, faunaSin, faunaWrapAnglePi } from './det-trig.ts';
 import { getFaunaHerdWasmKernel } from './herd-wasm/runtime.ts';
 import {
+  createFaunaWindowState,
+  type FaunaWindowState,
+  invalidateFaunaWindowTileCache,
+  materializeAndCullWindow,
+  reloadLocalHerdsWindow,
+} from './local-window.ts';
+import {
   isFaunaPosInOptionBWindow,
-  isFaunaRingSterile,
   isFaunaWindowStripS,
   resolveFaunaOptionBBandPairs,
 } from './option-b.ts';
@@ -61,7 +64,6 @@ import {
   FAUNA_BEHAVIOR_ID,
   FAUNA_DEFAULT_BECKON_RADIUS_M,
   FAUNA_DEFAULT_SOOTHE_RADIUS_M,
-  FAUNA_DESPAWN_RADIUS_M,
   FAUNA_MAX_ACTIVE_HERDS,
   FAUNA_MAX_CREATURES,
   type FaunaBehaviorState,
@@ -110,10 +112,6 @@ interface FaunaRuntime {
   seasonCycle: SeasonCycle | null;
   seasonForcing: SeasonForcing;
   lastSeasonPhase: number;
-  loadedCenterCellS: number;
-  loadedCenterCellU: number;
-  loadedSeasonBucket: number;
-  hasLoadedCells: boolean;
   lastPlayerPos: RingPos;
   hasLastPlayerPos: boolean;
   beckonOrigin: RingPos;
@@ -147,15 +145,7 @@ interface FaunaRuntime {
   cachedRingSeedU32: number;
   cachedRingSeedBaseBias: number;
   cachedRingSeedPhaseRad: number;
-  tileCacheSeasonBucket: number;
-  tileCacheValid: boolean;
-  tileCachePrevCount: number;
-  tileCachePrevCS: Int32Array;
-  tileCachePrevCU: Int32Array;
-  tileCachePrevTiles: (HerdTile | null)[];
-  tileCacheNextCS: Int32Array;
-  tileCacheNextCU: Int32Array;
-  tileCacheNextTiles: (HerdTile | null)[];
+  window: FaunaWindowState;
   groundCache: FaunaGroundCache;
   herds: ActiveHerdBuffer;
   creatures: FaunaCreatureBuffer;
@@ -240,10 +230,6 @@ function getOrCreateRuntime(world: World): FaunaRuntime {
       seasonCycle: null,
       seasonForcing: createSeasonForcing(),
       lastSeasonPhase: 0,
-      loadedCenterCellS: 0,
-      loadedCenterCellU: 0,
-      loadedSeasonBucket: -1,
-      hasLoadedCells: false,
       lastPlayerPos: { ts0: 0, s: 0, u: 0, h: 0 },
       hasLastPlayerPos: false,
       beckonOrigin: { ts0: 0, s: 0, u: 0, h: 0 },
@@ -277,15 +263,7 @@ function getOrCreateRuntime(world: World): FaunaRuntime {
       cachedRingSeedU32: 1,
       cachedRingSeedBaseBias: 0,
       cachedRingSeedPhaseRad: 0,
-      tileCacheSeasonBucket: -1,
-      tileCacheValid: false,
-      tileCachePrevCount: 0,
-      tileCachePrevCS: new Int32Array(9),
-      tileCachePrevCU: new Int32Array(9),
-      tileCachePrevTiles: new Array<HerdTile | null>(9).fill(null),
-      tileCacheNextCS: new Int32Array(9),
-      tileCacheNextCU: new Int32Array(9),
-      tileCacheNextTiles: new Array<HerdTile | null>(9).fill(null),
+      window: createFaunaWindowState(),
       groundCache: createFaunaGroundCache(),
       herds: createHerdBuffer(),
       creatures: createCreatureBuffer(),
@@ -318,9 +296,7 @@ function mixSeed(seed: number, salt: number): number {
 }
 
 function invalidateFaunaTileCache(rt: FaunaRuntime): void {
-  rt.tileCacheValid = false;
-  rt.tileCachePrevCount = 0;
-  rt.tileCacheSeasonBucket = -1;
+  invalidateFaunaWindowTileCache(rt.window);
 }
 
 function resetFaunaRuntime(rt: FaunaRuntime): void {
@@ -337,8 +313,8 @@ function resetFaunaRuntime(rt: FaunaRuntime): void {
   rt.beckonCount = 0;
   rt.sootheCount = 0;
   rt.hasBeckonOrigin = false;
-  rt.loadedSeasonBucket = -1;
-  rt.hasLoadedCells = false;
+  rt.window.loadedSeasonBucket = -1;
+  rt.window.hasLoadedCells = false;
   rt.hasLastPlayerPos = false;
   rt.hasLightSample = false;
   rt.lastLightClockS = Number.NaN;
@@ -387,237 +363,36 @@ function reloadLocalHerds(
   seasonBucket: number,
   cellsAround: number,
 ): void {
-  const ctx = rt.ctx;
-  const catalog = rt.catalog;
-  if (!ctx || !catalog) return;
-
-  rt.loadedCenterCellS = centerCellS;
-  rt.loadedCenterCellU = centerCellU;
-  rt.loadedSeasonBucket = seasonBucket;
-  rt.hasLoadedCells = true;
+  if (!rt.ctx || !rt.catalog) return;
   rt.hasLightSample = false;
-  rt.herds.count = 0;
-  rt.creatures.count = 0;
-  resetSteeringGroundCache(rt.groundCache);
-
-  const seasonPhase = seasonBucket / 16;
-  const herds = rt.herds;
-  const totalTs0 = tilesAround(0, ring.circumferenceM);
-  const sterile = isFaunaRingSterile(ring);
-  const canCacheTiles = rt.ecology === null;
-  const usePrevCache =
-    canCacheTiles && rt.tileCacheValid && rt.tileCacheSeasonBucket === seasonBucket;
-  const prevCount = usePrevCache ? rt.tileCachePrevCount : 0;
-  const prevCS = rt.tileCachePrevCS;
-  const prevCU = rt.tileCachePrevCU;
-  const prevTiles = rt.tileCachePrevTiles;
-  const nextCS = rt.tileCacheNextCS;
-  const nextCU = rt.tileCacheNextCU;
-  const nextTiles = rt.tileCacheNextTiles;
-  let nextCount = 0;
-
-  for (let du = -1; du <= 1; du++) {
-    const cu = centerCellU + du;
-    for (let ds = -1; ds <= 1; ds++) {
-      if (herds.count >= FAUNA_MAX_ACTIVE_HERDS) break;
-      const cs = floorMod(centerCellS + ds, cellsAround);
-      let tile: HerdTile | null = null;
-      if (usePrevCache) {
-        for (let c = 0; c < prevCount; c++) {
-          if (prevCS[c] === cs && prevCU[c] === cu) {
-            tile = prevTiles[c] ?? null;
-            break;
-          }
-        }
-      }
-      if (!tile) {
-        tile = placeFaunaCell(ctx, catalog, cs, cu, seasonPhase, rt.ecology ?? undefined);
-      }
-      if (canCacheTiles && nextCount < 9) {
-        nextCS[nextCount] = cs;
-        nextCU[nextCount] = cu;
-        nextTiles[nextCount] = tile;
-        nextCount++;
-      }
-      const ts0Cell = tile.cellS * TILES_PER_FAUNA_CELL;
-      for (let i = 0; i < tile.herdCount && herds.count < FAUNA_MAX_ACTIVE_HERDS; i++) {
-        const spId = tile.speciesId[i] as number;
-        const sp = catalog.species[spId];
-        // Airless vacuum rings and wrecked hulks cannot sustain biological surface wildlife
-        // (autonomous Builder 'construct' patrol drones remain permitted).
-        if (sterile && sp && sp.bodyPlan !== 'construct') continue;
-        // Never spawn ground- or water-bound herds onto recessed O'Neill Option B glass strips
-        // (only aerial 'glider' flocks fly cleanly over sky-window apertures).
-        if (sp && sp.bodyPlan !== 'glider') {
-          const anchorAbsS = ts0Cell * TILE_BASE_M + (tile.s[i] as number);
-          if (isFaunaWindowStripS(ring, anchorAbsS)) continue;
-        }
-        const idx = herds.count++;
-        writeNormalizedTileS(
-          herds.anchorTs0,
-          herds.anchorS,
-          idx,
-          ts0Cell,
-          tile.s[i] as number,
-          totalTs0,
-        );
-        herds.anchorU[idx] = tile.u[i] as number;
-        herds.baseH[idx] = tile.h[i] as number;
-        herds.headingRad[idx] = tile.headingRad[i] as number;
-        herds.targetCount[idx] = tile.count[i] as number;
-        herds.speciesId[idx] = spId;
-        herds.seed[idx] = tile.seed[i] as number;
-        herds.materialized[idx] = 0;
-        herds.fleeTimerS[idx] = 0;
-        if (herds.beckonTimerS) herds.beckonTimerS[idx] = 0;
-      }
-    }
-  }
-
-  if (canCacheTiles) {
-    rt.tileCachePrevCS = nextCS;
-    rt.tileCachePrevCU = nextCU;
-    rt.tileCachePrevTiles = nextTiles;
-    rt.tileCacheNextCS = prevCS;
-    rt.tileCacheNextCU = prevCU;
-    rt.tileCacheNextTiles = prevTiles;
-    rt.tileCachePrevCount = nextCount;
-    rt.tileCacheSeasonBucket = seasonBucket;
-    rt.tileCacheValid = true;
-  } else {
-    invalidateFaunaTileCache(rt);
-  }
+  reloadLocalHerdsWindow(
+    rt.window,
+    rt.ctx,
+    rt.catalog,
+    rt.ecology,
+    rt.herds,
+    rt.creatures,
+    rt.groundCache,
+    ring,
+    centerCellS,
+    centerCellU,
+    seasonBucket,
+    cellsAround,
+  );
 }
 
 function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonly<RingPos>): void {
-  const catalog = rt.catalog;
-  if (!catalog) return;
-
-  const C = ring.circumferenceM;
-  const totalTs0 = tilesAround(0, C);
-  const herds = rt.herds;
-  const buf = rt.creatures;
-  const activeGround = rt.customGround ?? rt.defaultGround;
-  const waterLevelM = rt.ctx?.waterLevelM ?? 0;
-
-  // 1. Cull creatures that drifted beyond FAUNA_DESPAWN_RADIUS_M using swap-with-last.
-  let i = 0;
-  while (i < buf.count) {
-    tmpAnchorPos.ts0 = buf.ts0[i] as number;
-    tmpAnchorPos.s = buf.s[i] as number;
-    tmpAnchorPos.u = buf.u[i] as number;
-    const ds = deltaPosS(playerPos, tmpAnchorPos, C);
-    const du = tmpAnchorPos.u - playerPos.u;
-    if (ds * ds + du * du <= FAUNA_DESPAWN_RADIUS_M * FAUNA_DESPAWN_RADIUS_M) {
-      i++;
-      continue;
-    }
-    const last = --buf.count;
-    if (i !== last) {
-      buf.ts0[i] = buf.ts0[last] as number;
-      buf.s[i] = buf.s[last] as number;
-      buf.u[i] = buf.u[last] as number;
-      buf.h[i] = buf.h[last] as number;
-      buf.velS[i] = buf.velS[last] as number;
-      buf.velU[i] = buf.velU[last] as number;
-      buf.velH[i] = buf.velH[last] as number;
-      buf.yawRad[i] = buf.yawRad[last] as number;
-      buf.gaitPhase[i] = buf.gaitPhase[last] as number;
-      buf.speciesId[i] = buf.speciesId[last] as number;
-      buf.behaviorId[i] = buf.behaviorId[last] as number;
-      buf.herdIndex[i] = buf.herdIndex[last] as number;
-      buf.seed[i] = buf.seed[last] as number;
-      rt.groundCache.groundH[i] = rt.groundCache.groundH[last] as number;
-      rt.groundCache.lastSampleS[i] = rt.groundCache.lastSampleS[last] as number;
-      rt.groundCache.lastSampleU[i] = rt.groundCache.lastSampleU[last] as number;
-      rt.groundCache.hasGround[i] = rt.groundCache.hasGround[last] as number;
-    }
-    rt.groundCache.hasGround[last] = 0;
-  }
-
-  // Re-evaluate materialized flags strictly from remaining active creatures or outer bounds.
-  for (let hIdx = 0; hIdx < herds.count; hIdx++) {
-    if (herds.materialized[hIdx]) {
-      tmpAnchorPos.ts0 = herds.anchorTs0[hIdx] as number;
-      tmpAnchorPos.s = herds.anchorS[hIdx] as number;
-      tmpAnchorPos.u = herds.anchorU[hIdx] as number;
-      const ds = deltaPosS(playerPos, tmpAnchorPos, C);
-      const du = tmpAnchorPos.u - playerPos.u;
-      if (ds * ds + du * du > FAUNA_DESPAWN_RADIUS_M * FAUNA_DESPAWN_RADIUS_M) {
-        herds.materialized[hIdx] = 0;
-      }
-    }
-  }
-
-  // 2. Spawn unmaterialized herds inside FAUNA_ACTIVE_RADIUS_M while pool has capacity.
-  for (let hIdx = 0; hIdx < herds.count && buf.count < buf.capacity; hIdx++) {
-    if (herds.materialized[hIdx]) continue;
-    tmpAnchorPos.ts0 = herds.anchorTs0[hIdx] as number;
-    tmpAnchorPos.s = herds.anchorS[hIdx] as number;
-    tmpAnchorPos.u = herds.anchorU[hIdx] as number;
-    const ds = deltaPosS(playerPos, tmpAnchorPos, C);
-    const du = tmpAnchorPos.u - playerPos.u;
-    if (ds * ds + du * du > FAUNA_ACTIVE_RADIUS_M * FAUNA_ACTIVE_RADIUS_M) continue;
-
-    herds.materialized[hIdx] = 1;
-    const spId = herds.speciesId[hIdx] as number;
-    const sp = catalog.species[spId] as FaunaSpecies | undefined;
-    if (!sp) continue;
-
-    const targetN = herds.targetCount[hIdx] as number;
-    const baseSeed = herds.seed[hIdx] as number;
-    const heading = herds.headingRad[hIdx] as number;
-    const baseH = herds.baseH[hIdx] as number;
-    const spreadM = Math.max(4, sp.bodyLengthM * 2.5);
-
-    const checkCreatureGlass = sp.bodyPlan !== 'glider' && resolveFaunaOptionBBandPairs(ring) > 0;
-    const anchorTs0 = herds.anchorTs0[hIdx] as number;
-    const anchorS = herds.anchorS[hIdx] as number;
-
-    for (let m = 0; m < targetN && buf.count < buf.capacity; m++) {
-      const slot = buf.count++;
-      const cSeed = mixSeed(baseSeed, m + 1);
-      const ang = ((cSeed & 0xffff) / 65536) * TWO_PI;
-      const rad = (((cSeed >>> 16) & 0xffff) / 65536) * spreadM;
-      let rawS = anchorS + Math.cos(ang) * rad;
-      if (checkCreatureGlass && isFaunaWindowStripS(ring, anchorTs0 * TILE_BASE_M + rawS)) {
-        rawS = anchorS;
-      }
-      writeNormalizedTileS(buf.ts0, buf.s, slot, anchorTs0, rawS, totalTs0);
-      const ts0 = buf.ts0[slot] as number;
-      const normS = buf.s[slot] as number;
-      const cU = (herds.anchorU[hIdx] as number) + Math.sin(ang) * rad;
-      let spawnH = baseH;
-      if (activeGround) {
-        const gh = activeGround.heightAt(ts0, normS, cU);
-        if (Number.isFinite(gh)) {
-          if (sp.bodyPlan === 'glider') spawnH = Math.max(gh, waterLevelM) + 22;
-          else if (sp.bodyPlan === 'shoaler') spawnH = Math.min(gh + 1, waterLevelM - 0.1);
-          else spawnH = Math.max(gh, waterLevelM);
-        }
-      }
-
-      buf.u[slot] = cU;
-      buf.h[slot] = spawnH;
-      rt.groundCache.hasGround[slot] = 0;
-      buf.velS[slot] = Math.cos(heading) * sp.cruiseSpeedMps;
-      buf.velU[slot] = Math.sin(heading) * sp.cruiseSpeedMps;
-      buf.velH[slot] = 0;
-      buf.yawRad[slot] = heading;
-      buf.gaitPhase[slot] = ((cSeed & 0xff) / 256) * TWO_PI;
-      buf.speciesId[slot] = spId;
-      buf.behaviorId[slot] =
-        sp.bodyPlan === 'shoaler'
-          ? FAUNA_BEHAVIOR_ID.swim
-          : sp.bodyPlan === 'glider'
-            ? FAUNA_BEHAVIOR_ID.glide
-            : sp.bodyPlan === 'construct'
-              ? FAUNA_BEHAVIOR_ID.patrol
-              : FAUNA_BEHAVIOR_ID.roam;
-      buf.herdIndex[slot] = hIdx;
-      buf.seed[slot] = cSeed;
-    }
-  }
+  if (!rt.catalog) return;
+  materializeAndCullWindow(
+    rt.catalog,
+    rt.herds,
+    rt.creatures,
+    rt.groundCache,
+    rt.customGround ?? rt.defaultGround,
+    rt.ctx?.waterLevelM ?? 0,
+    ring,
+    playerPos,
+  );
 }
 
 /** True when `?flags=fauna` is active on `world`. */
@@ -656,7 +431,7 @@ export function getFaunaState(world: World): FaunaStateSnapshot | null {
 export function setFaunaGroundProvider(world: World, ground: Ground | null): void {
   const rt = getOrCreateRuntime(world);
   rt.customGround = ground;
-  rt.hasLoadedCells = false;
+  rt.window.hasLoadedCells = false;
   resetSteeringGroundCache(rt.groundCache);
 }
 
@@ -666,7 +441,7 @@ export function setFaunaEcologyProvider(world: World, ecology: EcologyGrid | nul
   rt.ecology = ecology;
   rt.explicitEcology = ecology !== null;
   rt.ecoSlotGrid = null;
-  rt.hasLoadedCells = false;
+  rt.window.hasLoadedCells = false;
   invalidateFaunaTileCache(rt);
 }
 
@@ -1427,8 +1202,8 @@ export function stepFauna(world: World, dtS: number): void {
     rt.beckonCount = 0;
     rt.sootheCount = 0;
     rt.hasBeckonOrigin = false;
-    rt.loadedSeasonBucket = -1;
-    rt.hasLoadedCells = false;
+    rt.window.loadedSeasonBucket = -1;
+    rt.window.hasLoadedCells = false;
     rt.hasLastPlayerPos = false;
     rt.hasLightSample = false;
     rt.lastLightClockS = Number.NaN;
@@ -1448,7 +1223,7 @@ export function stepFauna(world: World, dtS: number): void {
     if (liveEcology !== rt.ecology) {
       rt.ecology = liveEcology;
       rt.ecoSlotGrid = null;
-      rt.hasLoadedCells = false;
+      rt.window.hasLoadedCells = false;
       invalidateFaunaTileCache(rt);
     }
   }
@@ -1467,10 +1242,10 @@ export function stepFauna(world: World, dtS: number): void {
   const cellsAround = Math.max(1, Math.round(rt.ctx.tilesAround0 / TILES_PER_FAUNA_CELL));
 
   const movedCells =
-    !rt.hasLoadedCells ||
-    cellS !== rt.loadedCenterCellS ||
-    cellU !== rt.loadedCenterCellU ||
-    seasonBucket !== rt.loadedSeasonBucket;
+    !rt.window.hasLoadedCells ||
+    cellS !== rt.window.loadedCenterCellS ||
+    cellU !== rt.window.loadedCenterCellU ||
+    seasonBucket !== rt.window.loadedSeasonBucket;
 
   if (movedCells) {
     reloadLocalHerds(rt, ring, cellS, cellU, seasonBucket, cellsAround);
