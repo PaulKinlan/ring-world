@@ -68,7 +68,7 @@ Not there yet:
 ## As built: notifications (`collector-push-schedule` #4906, `web-ring-alerts` #4907)
 
 The choices made while building are in decision
-`2026-12-11-ring-notifications-as-built` (proposed).
+`2026-12-11-ring-notifications-as-built` (accepted by Paul, 2026-12-12).
 
 **On the page.** Each line of the Upcoming list has a "Notify me" button. Pressing it is the
 only thing that makes the browser ask for permission. It turns that kind of event on (eclipses
