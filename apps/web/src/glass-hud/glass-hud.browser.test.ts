@@ -288,7 +288,7 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
     if (!adapter) return;
     const device = await adapter.requestDevice();
 
-    const { uiRoot, telemetry } = mountTestHud();
+    const { ui, telemetry } = mountTestHud();
     const surfaceCanvas = document.createElement('canvas');
     surfaceCanvas.width = 256;
     surfaceCanvas.height = 128;
@@ -366,7 +366,7 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
       { spec: SPEC, onRingChange: () => () => {} },
       {
         doc: document,
-        root: uiRoot,
+        root: ui,
         canvas: surfaceCanvas,
         surfaceCanvas,
         renderPort: channel.port1,

@@ -3,12 +3,12 @@
 // `?flags=glass-hud` on/off in 1 click from Options & Settings with zero cold-boot bloat on bare `/`.
 import { probeWorldScreenSupport } from '@arcward/ui';
 
-export const OPTIONS_DIALOG_SELECTOR = 'dialog.aw-opt-dialog';
-export const GLASS_HUD_OPTION_SECTION_ATTR = 'data-opt-section';
-export const GLASS_HUD_OPTION_SECTION_VALUE = 'glass-hud';
-export const GLASS_HUD_TOGGLE_EVENT = 'arcward:glass-hud-toggle';
+const OPTIONS_DIALOG_SELECTOR = 'dialog.aw-opt-dialog';
+const GLASS_HUD_OPTION_SECTION_ATTR = 'data-opt-section';
+const GLASS_HUD_OPTION_SECTION_VALUE = 'glass-hud';
+const GLASS_HUD_TOGGLE_EVENT = 'arcward:glass-hud-toggle';
 
-export interface GlassHudOptionsSectionOptions {
+interface GlassHudOptionsSectionOptions {
   readonly doc?: Document;
   readonly host: HTMLElement;
   readonly insertBefore?: Node | null;
@@ -18,13 +18,13 @@ export interface GlassHudOptionsSectionOptions {
   readonly forcedSupported?: boolean;
 }
 
-export interface GlassHudOptionsSectionHandle {
+interface GlassHudOptionsSectionHandle {
   readonly section: HTMLElement;
   sync(enabled?: boolean): void;
   stop(): void;
 }
 
-export interface GlassHudOptionsToggleBootOptions {
+interface GlassHudOptionsToggleBootOptions {
   readonly doc?: Document;
   readonly activeFlags?: readonly string[];
   readonly getHref?: () => string;

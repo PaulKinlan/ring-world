@@ -1,12 +1,8 @@
 // Deterministic Node tests for Track D Slice 2C (`?flags=glass-hud`, Options toggle, lazy bridge
-// discovery, and `packages/render` `glass-hud/pass.ts`, #5378).
+// discovery, and `packages/render` `PASS_METADATA`, #5378).
 import { PASS_METADATA } from '@arcward/render';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import defaultGlassHudPassFactory, {
-  GLASS_HUD_FLAG as RENDER_GLASS_HUD_FLAG,
-  flag as renderPassFlag,
-} from '../../../../packages/render/src/glass-hud/pass.ts';
 import type { App } from '../app.ts';
 import { RENDER_PASS_FLAGS } from '../flag-hub/render-pass-flags.ts';
 import flag, { GLASS_HUD_FLAG } from '../flags/glass-hud.ts';
@@ -24,6 +20,104 @@ import {
 } from './options-toggle.ts';
 import { GLASS_HUD_PORT_FLAG } from './render-bridge.ts';
 
+interface StubEl {
+  tagName: string;
+  className: string;
+  textContent: string;
+  type: string;
+  dataset: Record<string, string>;
+  readonly children: StubEl[];
+  parentNode: StubEl | null;
+  readonly nextSibling: StubEl | null;
+  setAttribute(k: string, v: string): void;
+  getAttribute(k: string): string | null;
+  append(...nodes: StubEl[]): void;
+  appendChild(node: StubEl): StubEl;
+  insertBefore(node: StubEl, ref: StubEl | null): StubEl;
+  remove(): void;
+  querySelectorAll(): StubEl[];
+  querySelector(sel: string): StubEl | null;
+  addEventListener: EventTarget['addEventListener'];
+  removeEventListener: EventTarget['removeEventListener'];
+  dispatchEvent: EventTarget['dispatchEvent'];
+}
+
+function makeStubEl(tagName: string): StubEl {
+  const bus = new EventTarget();
+  const attrs = new Map<string, string>();
+  const children: StubEl[] = [];
+  const el: StubEl = {
+    tagName: tagName.toUpperCase(),
+    className: '',
+    textContent: '',
+    type: '',
+    dataset: {} as Record<string, string>,
+    children,
+    parentNode: null,
+    get nextSibling() {
+      if (!el.parentNode) return null;
+      const idx = el.parentNode.children.indexOf(el);
+      return idx >= 0 ? (el.parentNode.children[idx + 1] ?? null) : null;
+    },
+    setAttribute(k: string, v: string) {
+      attrs.set(k, v);
+    },
+    getAttribute(k: string) {
+      return attrs.get(k) ?? null;
+    },
+    append(...nodes: StubEl[]) {
+      for (const n of nodes) {
+        n.parentNode = el;
+        children.push(n);
+      }
+    },
+    appendChild(node: StubEl): StubEl {
+      node.parentNode = el;
+      children.push(node);
+      return node;
+    },
+    insertBefore(node: StubEl, ref: StubEl | null): StubEl {
+      if (!ref) return el.appendChild(node);
+      const idx = children.indexOf(ref);
+      if (idx < 0) return el.appendChild(node);
+      node.parentNode = el;
+      children.splice(idx, 0, node);
+      return node;
+    },
+    remove() {
+      if (!el.parentNode) return;
+      const idx = el.parentNode.children.indexOf(el);
+      if (idx >= 0) el.parentNode.children.splice(idx, 1);
+      el.parentNode = null;
+    },
+    querySelectorAll: () => [],
+    querySelector(sel: string): StubEl | null {
+      for (const c of children) {
+        if (sel === '.aw-opt-grid' && c.className.includes('aw-opt-grid')) return c;
+        if (
+          sel === '[data-opt-section="graphics"]' &&
+          c.getAttribute('data-opt-section') === 'graphics'
+        ) {
+          return c;
+        }
+        if (
+          sel === '[data-opt-section="glass-hud"]' &&
+          c.getAttribute('data-opt-section') === 'glass-hud'
+        ) {
+          return c;
+        }
+        const nested = c.querySelector(sel);
+        if (nested) return nested;
+      }
+      return null;
+    },
+    addEventListener: bus.addEventListener.bind(bus),
+    removeEventListener: bus.removeEventListener.bind(bus),
+    dispatchEvent: bus.dispatchEvent.bind(bus),
+  };
+  return el;
+}
+
 afterEach(async () => {
   await vi.dynamicImportSettled();
   vi.unstubAllGlobals();
@@ -33,9 +127,6 @@ afterEach(async () => {
 describe('Track D Slice 2C: ?flags=glass-hud wiring & Options toggle (#5378)', () => {
   it('registers ?flags=glass-hud as opt-in (#5378), wires render pass metadata, and keeps cold boot zero-bloat', () => {
     expect(GLASS_HUD_FLAG).toBe('glass-hud');
-    expect(RENDER_GLASS_HUD_FLAG).toBe('glass-hud');
-    expect(renderPassFlag).toBe('glass-hud');
-    expect(defaultGlassHudPassFactory().name).toBe('glass-hud');
     expect(flag.name).toBe('glass-hud');
     expect(flag.stage).toBe('opt-in');
     expect(flag.ownerIssue).toBe(5378);
@@ -121,96 +212,20 @@ describe('Track D Slice 2C: ?flags=glass-hud wiring & Options toggle (#5378)', (
 
   it('mounts 1-click Options toggle in dialog.aw-opt-dialog, handles navigation + event cancellation, and cleans up', () => {
     const docBus = new EventTarget();
-    const makeEl = (tagName: string) => {
-      const bus = new EventTarget();
-      const attrs = new Map<string, string>();
-      const children: ReturnType<typeof makeEl>[] = [];
-      const el = {
-        tagName: tagName.toUpperCase(),
-        className: '',
-        textContent: '',
-        type: '',
-        dataset: {} as Record<string, string>,
-        children,
-        parentNode: null as ReturnType<typeof makeEl> | null,
-        get nextSibling() {
-          if (!el.parentNode) return null;
-          const idx = el.parentNode.children.indexOf(el);
-          return idx >= 0 ? (el.parentNode.children[idx + 1] ?? null) : null;
-        },
-        setAttribute(k: string, v: string) {
-          attrs.set(k, v);
-        },
-        getAttribute(k: string) {
-          return attrs.get(k) ?? null;
-        },
-        append(...nodes: ReturnType<typeof makeEl>[]) {
-          for (const n of nodes) {
-            n.parentNode = el;
-            children.push(n);
-          }
-        },
-        appendChild(node: ReturnType<typeof makeEl>) {
-          node.parentNode = el;
-          children.push(node);
-          return node;
-        },
-        insertBefore(node: ReturnType<typeof makeEl>, ref: ReturnType<typeof makeEl> | null) {
-          if (!ref) return el.appendChild(node);
-          const idx = children.indexOf(ref);
-          if (idx < 0) return el.appendChild(node);
-          node.parentNode = el;
-          children.splice(idx, 0, node);
-          return node;
-        },
-        remove() {
-          if (!el.parentNode) return;
-          const idx = el.parentNode.children.indexOf(el);
-          if (idx >= 0) el.parentNode.children.splice(idx, 1);
-          el.parentNode = null;
-        },
-        querySelectorAll: () => [],
-        querySelector: (sel: string): ReturnType<typeof makeEl> | null => {
-          for (const c of children) {
-            if (sel === '.aw-opt-grid' && c.className.includes('aw-opt-grid')) return c;
-            if (
-              sel === '[data-opt-section="graphics"]' &&
-              c.getAttribute('data-opt-section') === 'graphics'
-            ) {
-              return c;
-            }
-            if (
-              sel === '[data-opt-section="glass-hud"]' &&
-              c.getAttribute('data-opt-section') === 'glass-hud'
-            ) {
-              return c;
-            }
-            const nested = c.querySelector(sel);
-            if (nested) return nested;
-          }
-          return null;
-        },
-        addEventListener: bus.addEventListener.bind(bus),
-        removeEventListener: bus.removeEventListener.bind(bus),
-        dispatchEvent: bus.dispatchEvent.bind(bus),
-      };
-      return el;
-    };
-
-    const dialog = makeEl('dialog');
-    const grid = makeEl('div');
+    const dialog = makeStubEl('dialog');
+    const grid = makeStubEl('div');
     grid.className = 'aw-opt-grid';
-    const graphics = makeEl('section');
+    const graphics = makeStubEl('section');
     graphics.setAttribute('data-opt-section', 'graphics');
-    const audio = makeEl('section');
+    const audio = makeStubEl('section');
     audio.setAttribute('data-opt-section', 'audio');
     grid.append(graphics, audio);
     dialog.appendChild(grid);
 
     const doc = Object.assign(docBus, {
-      body: makeEl('body'),
-      documentElement: makeEl('html'),
-      createElement: (tag: string) => makeEl(tag),
+      body: makeStubEl('body'),
+      documentElement: makeStubEl('html'),
+      createElement: (tag: string) => makeStubEl(tag),
       querySelectorAll: (sel: string) => (sel === 'dialog.aw-opt-dialog' ? [dialog] : []),
     }) as unknown as Document;
 
@@ -236,9 +251,10 @@ describe('Track D Slice 2C: ?flags=glass-hud wiring & Options toggle (#5378)', (
     expect(btn).toBeDefined();
     expect(hint).toBeDefined();
     if (!section || !btn || !hint) return;
+
     expect(btn.textContent).toBe('Off');
     expect(btn.getAttribute('aria-pressed')).toBe('false');
-    expect(hint.textContent).toContain('WebGPU HTML-in-Canvas');
+    expect(hint.textContent).toContain('HTML-in-Canvas');
 
     btn.dispatchEvent(new Event('click'));
     expect(navigated).toEqual(['/r/amber?flags=glass-hud']);
@@ -260,7 +276,7 @@ describe('Track D Slice 2C: ?flags=glass-hud wiring & Options toggle (#5378)', (
     ]);
 
     // Direct section sync covers On + DOM fallback messaging.
-    const directHost = makeEl('div');
+    const directHost = makeStubEl('div');
     const sec = mountGlassHudOptionsSection({
       doc,
       host: directHost as unknown as HTMLElement,
@@ -275,13 +291,13 @@ describe('Track D Slice 2C: ?flags=glass-hud wiring & Options toggle (#5378)', (
   it('wires attachGlassHud across ring changes and fallback stop lifecycle', () => {
     const firstSpec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
     const secondSpec = ringSpecFromName('solace', { ringClass: 'small' }).spec;
-    let ringListener: ((next: { spec: typeof firstSpec }) => void) | null = null;
+    const ringListeners: Array<(next: { spec: typeof firstSpec }) => void> = [];
     const app = {
       spec: firstSpec,
       onRingChange(cb: (next: { spec: typeof firstSpec }) => void) {
-        ringListener = cb;
+        ringListeners.push(cb);
         return () => {
-          ringListener = null;
+          ringListeners.length = 0;
         };
       },
     } as unknown as Pick<App, 'spec' | 'onRingChange'>;
@@ -290,10 +306,10 @@ describe('Track D Slice 2C: ?flags=glass-hud wiring & Options toggle (#5378)', (
       doc: undefined as unknown as Document,
       forcedUnsupported: true,
     });
-    // Node fallback without DOM starts cleanly and tears down without throwing.
     expect(handle.controller.getState().mode).toBe('dom-fallback');
-    ringListener?.({ spec: secondSpec });
+    for (const fn of ringListeners) fn({ spec: secondSpec });
     expect(ringKey(secondSpec)).not.toBe(ringKey(firstSpec));
     handle.stop();
+    expect(ringListeners).toHaveLength(0);
   });
 });

@@ -22,6 +22,7 @@ import {
   SKELETON_DEFAULT_FLAGS,
   statusText,
   viewSpeedMps,
+  WORLD_OBJECTS_DEFAULT_FLAGS,
 } from './wire.ts';
 
 describe('default M1.5 visual stack & render-hifi umbrella', () => {
