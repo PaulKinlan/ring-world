@@ -1008,4 +1008,55 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     expect(almostClear).toBeLessThan(8.999);
     expect(f16(almostClear)).toBe(9);
   });
+
+  it('builds subgroups + direct-bilateral WGSL variants and falls back cleanly on subgroup rejection', async () => {
+    vi.unstubAllGlobals();
+    const plain = buildGtaoShaderWgsl(true, true, { subgroups: false, directBilateral: false });
+    expect(plain.startsWith('enable f16;\n')).toBe(true);
+    expect(plain).not.toContain('enable subgroups;');
+    // Both sky/far return AND allClear return must write ambientOut when directR8Storage is on.
+    expect(plain.split('textureStore(ambientOut,').length - 1).toBe(3);
+
+    const sgDirect = buildGtaoShaderWgsl(true, true, { subgroups: true, directBilateral: true });
+    expect(sgDirect.startsWith('enable subgroups;\nenable f16;\n')).toBe(true);
+    expect(sgDirect).toContain('if (subgroupAll(!needsWork))');
+    expect(sgDirect).toContain('if (subgroupAll(!isSurface))');
+    expect(sgDirect).not.toContain('workgroupBarrier()');
+    expect(sgDirect).not.toContain('tileAoZ');
+    expect(sgDirect.split('textureStore(ambientOut,').length - 1).toBe(3);
+
+    const compiled: string[] = [];
+    const device = {
+      features: new Set<string>(['shader-f16', 'subgroups']),
+      queue: { writeBuffer() {}, writeTexture() {} },
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        compiled.push(desc.code);
+        return { code: desc.code };
+      },
+      createComputePipelineAsync: async (desc: GPUComputePipelineDescriptor) => {
+        const mod = desc.compute.module as unknown as { code?: string };
+        if (mod.code?.includes('enable subgroups;')) {
+          throw new Error('simulated subgroup compile failure');
+        }
+        return {};
+      },
+      createRenderPipelineAsync: async () => ({}),
+    } as unknown as GPUDevice;
+
+    const pass = new AmbientPass({ directBilateral: true });
+    const ring = ringSpecFromSeed(1n, 'ambient-subgroup-fallback', presets.orbital).spec;
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.usesSubgroups).toBe(false);
+    expect(compiled.some((c) => c.includes('enable subgroups;'))).toBe(true);
+    expect(
+      compiled.some((c) => c.includes('enable f16;') && !c.includes('enable subgroups;')),
+    ).toBe(true);
+    pass.destroy();
+  });
 });

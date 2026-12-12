@@ -11,7 +11,6 @@
 //
 // Steady-state `encode(ctx)` performs zero GPU or JS object allocations.
 import {
-  FRAME_UNIFORMS_WGSL,
   type FrameContext,
   GPU_PASS_BUDGETS_MS,
   memMetric,
@@ -28,11 +27,18 @@ import {
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import { supportsR8UnormStorage } from '../device/capabilities.ts';
+import { deviceHasSubgroups } from '../device/subgroups.ts';
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
-import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
-import ambientAtWgsl from './ambient-at.wgsl?raw';
 import { DEFAULT_GTAO_CONFIG, type GtaoConfig } from './gtao.ts';
-import gtaoWgsl from './gtao.wgsl?raw';
+import {
+  AMBIENT_BLIT_WGSL,
+  AMBIENT_PACK_R8_WGSL,
+  buildGtaoShaderWgsl,
+  GTAO_SHADER_F16_WGSL,
+  GTAO_SHADER_WGSL,
+  GTAO_UNIFORM_BYTES,
+  PACK_R8_UNIFORM_BYTES,
+} from './gtao-shader.ts';
 import { AmbientResources } from './resources.ts';
 
 export const PASS_ORDER_AMBIENT = PASS_ORDER.ambient;
@@ -57,151 +63,6 @@ const GPU_TEX_STORAGE =
 const GPU_TEX_RENDER =
   typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
 
-const GTAO_PACKED_OUT_DECL =
-  '@group(0) @binding(7) var packedOut: texture_storage_2d<r32uint, write>;';
-const GTAO_EARLY_STORE_DECL =
-  '    textureStore(packedOut, coord, vec4<u32>(packAoDepth(1.0, centerZ), 0u, 0u, 0u));';
-const GTAO_FINAL_STORE_DECL =
-  '  textureStore(packedOut, coord, vec4<u32>(packAoDepth(f32(finalAo), centerZ), 0u, 0u, 0u));';
-
-/**
- * Builds the composed half-res GTAO + temporal bilateral WGSL with optional `shader-f16` math
- * and optional `texture-formats-tier1` fused direct `r8unorm` storage output (`#4798`), removing
- * the separate `csPackR8` dispatch, staging buffer, and `copyBufferToTexture` pass.
- */
-export function buildGtaoShaderWgsl(enableF16: boolean, directR8Storage = false): string {
-  let body = composeWgsl(FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL, gtaoWgsl);
-  if (directR8Storage) {
-    if (
-      !body.includes(GTAO_PACKED_OUT_DECL) ||
-      !body.includes(GTAO_EARLY_STORE_DECL) ||
-      !body.includes(GTAO_FINAL_STORE_DECL)
-    ) {
-      throw new Error('gtao.wgsl direct r8unorm storage anchor not found');
-    }
-    body = body
-      .replace(
-        GTAO_PACKED_OUT_DECL,
-        `${GTAO_PACKED_OUT_DECL}\n@group(0) @binding(8) var ambientOut: texture_storage_2d<r8unorm, write>;`,
-      )
-      .replace(
-        GTAO_EARLY_STORE_DECL,
-        `${GTAO_EARLY_STORE_DECL}\n    textureStore(ambientOut, coord, vec4<f32>(1.0, 0.0, 0.0, 1.0));`,
-      )
-      .replace(
-        GTAO_FINAL_STORE_DECL,
-        [
-          '  let outAo = select(1.0, clamp(f32(finalAo), 0.0, 1.0), f32(finalAo) >= 0.0);',
-          '  textureStore(packedOut, coord, vec4<u32>(packAoDepth(outAo, centerZ), 0u, 0u, 0u));',
-          '  textureStore(ambientOut, coord, vec4<f32>(outAo, 0.0, 0.0, 1.0));',
-        ].join('\n'),
-      );
-  }
-  if (!enableF16) return body;
-  return `enable f16;\n${body
-    .replace('alias gt_f = f32;', 'alias gt_f = f16;')
-    .replace('alias gt_v2 = vec2<f32>;', 'alias gt_v2 = vec2<f16>;')
-    .replace('alias gt_v3 = vec3<f32>;', 'alias gt_v3 = vec3<f16>;')
-    .replace('alias gt_v4 = vec4<f32>;', 'alias gt_v4 = vec4<f16>;')
-    .replace('alias bilat_v2 = vec2<f32>;', 'alias bilat_v2 = vec2<f16>;')}`;
-}
-
-/** Composed half-res GTAO + temporal bilateral compute WGSL module source (`f32` baseline). */
-export const GTAO_SHADER_WGSL = buildGtaoShaderWgsl(false);
-/** Composed half-res GTAO + temporal bilateral compute WGSL module source (`shader-f16` bilateral). */
-export const GTAO_SHADER_F16_WGSL = buildGtaoShaderWgsl(true);
-
-/** Reusable lit-pass occlusion hook WGSL (`ambientAt`, `combineAmbientOcclusion`, `applyAmbientOcclusion`). */
-export const AMBIENT_AT_WGSL = ambientAtWgsl;
-
-/** Fullscreen half-res blit unpacking `.x` visibility from `r32uint` into `r8unorm` (fallback when target lacks `COPY_DST`). */
-export const AMBIENT_BLIT_WGSL = /* wgsl */ `
-@group(0) @binding(0) var packedAoTex: texture_2d<u32>;
-
-@vertex
-fn vsFullscreen(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
-  let x = f32((vid << 1u) & 2u) * 2.0 - 1.0;
-  let y = 1.0 - f32(vid & 2u) * 2.0;
-  return vec4<f32>(x, y, 0.0, 1.0);
-}
-
-@fragment
-fn fsBlitAmbient(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
-  let dims = vec2<i32>(textureDimensions(packedAoTex));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
-  }
-  let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let packed = unpack2x16float(textureLoad(packedAoTex, coord, 0).r);
-  let ao = select(1.0, clamp(packed.x, 0.0, 1.0), packed.x >= 0.0);
-  return vec4<f32>(ao, 0.0, 0.0, 1.0);
-}
-`;
-
-/**
- * Compute shader packing 4 horizontal half-res `r32uint` AO texels into one `u32` (`4 x r8unorm`
- * bytes) inside the GTAO compute pass so `copyBufferToTexture` populates `r8unorm` with zero
- * `Compute -> Render` TBDR pass transition on Apple Metal 3.
- */
-export const AMBIENT_PACK_R8_WGSL = /* wgsl */ `
-struct PackR8Params {
-  halfW: u32,
-  halfH: u32,
-  u32PerRow: u32,
-  pad: u32,
-};
-
-@group(0) @binding(0) var<uniform> p: PackR8Params;
-@group(0) @binding(1) var packedAoTex: texture_2d<u32>;
-@group(0) @binding(2) var<storage, read_write> r8Out: array<u32>;
-
-fn loadAoScalar(x: u32, y: i32, dims: vec2<i32>) -> f32 {
-  if (x >= p.halfW || dims.x <= 0 || dims.y <= 0) {
-    return 0.0;
-  }
-  let coord = clamp(vec2<i32>(i32(x), y), vec2<i32>(0), dims - vec2<i32>(1));
-  let v = unpack2x16float(textureLoad(packedAoTex, coord, 0).r).x;
-  return select(1.0, clamp(v, 0.0, 1.0), v >= 0.0);
-}
-
-@compute @workgroup_size(16, 4)
-fn csPackR8(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let x0 = gid.x * 4u;
-  if (x0 >= p.halfW || gid.y >= p.halfH) {
-    return;
-  }
-  let dims = vec2<i32>(textureDimensions(packedAoTex));
-  if (dims.x <= 0 || dims.y <= 0) {
-    r8Out[gid.y * p.u32PerRow + gid.x] = 0u;
-    return;
-  }
-  let y = i32(gid.y);
-  var aoVec: vec4<f32>;
-  if (x0 + 3u < p.halfW && dims.x >= i32(p.halfW) && y < dims.y) {
-    let xi = i32(x0);
-    let raw4 = vec4<f32>(
-      unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi, y), 0).r).x,
-      unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi + 1, y), 0).r).x,
-      unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi + 2, y), 0).r).x,
-      unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi + 3, y), 0).r).x,
-    );
-    aoVec = select(
-      vec4<f32>(1.0),
-      clamp(raw4, vec4<f32>(0.0), vec4<f32>(1.0)),
-      raw4 >= vec4<f32>(0.0),
-    );
-  } else {
-    aoVec = vec4<f32>(
-      loadAoScalar(x0, y, dims),
-      loadAoScalar(x0 + 1u, y, dims),
-      loadAoScalar(x0 + 2u, y, dims),
-      loadAoScalar(x0 + 3u, y, dims),
-    );
-  }
-  r8Out[gid.y * p.u32PerRow + gid.x] = pack4x8unorm(aoVec);
-}
-`;
-
 export { renderTargetExtent } from '@arcward/core';
 export {
   applyAmbientOcclusion,
@@ -212,6 +73,15 @@ export {
   gtaoIntegrateSlice,
   temporalVarianceClamp,
 } from './gtao.ts';
+export {
+  AMBIENT_AT_WGSL,
+  AMBIENT_BLIT_WGSL,
+  AMBIENT_PACK_R8_WGSL,
+  buildGtaoShaderWgsl,
+  GTAO_SHADER_F16_WGSL,
+  GTAO_SHADER_WGSL,
+  type GtaoShaderOptions,
+} from './gtao-shader.ts';
 export {
   bakeHorizonOcclusionCpu,
   HORIZON_ANGLE_OFFSET_RAD,
@@ -247,6 +117,10 @@ export interface AmbientExternalInputs {
 export interface AmbientPassOptions {
   /** Freezes temporal R2 noise rotation under `prefers-reduced-motion` (`false` by default). */
   readonly reducedMotion?: boolean;
+  /** Enable WebGPU `'subgroups'` wave-uniform sky/far early exits when supported (`true` by default). */
+  readonly enableSubgroups?: boolean;
+  /** Use lock-free L1-cached `csTemporalBilateral` (no `workgroupBarrier` / `tileAoZ`). */
+  readonly directBilateral?: boolean;
 }
 
 export interface AmbientPassStats {
@@ -261,9 +135,6 @@ export interface AmbientPassStats {
   lastEncodeCpuMs: number;
   vramBytes: number;
 }
-
-const GTAO_UNIFORM_BYTES = 128;
-const PACK_R8_UNIFORM_BYTES = 16;
 
 function align256(n: number): number {
   return (n + 255) & ~255;
@@ -393,13 +264,18 @@ export class AmbientPass implements RenderPass {
   #frameIndex = 0;
   #skipR8Blit = false;
   #reducedMotion = false;
+  readonly #enableSubgroups: boolean;
+  readonly #directBilateral: boolean;
   #usingF16 = false;
+  #usingSubgroups = false;
   #pendingPipelines = 0;
   #initPromise: Promise<void> | null = null;
   #initGen = 0;
 
   constructor(opts: AmbientPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
+    this.#enableSubgroups = opts.enableSubgroups !== false;
+    this.#directBilateral = Boolean(opts.directBilateral);
   }
 
   /** True when active GTAO bilateral compute pipelines compiled with hardware `shader-f16`. */
@@ -410,6 +286,11 @@ export class AmbientPass implements RenderPass {
   /** Telemetry mirror of `usingF16` (`false` before `init`, after `destroy`, or on `f16 -> f32` fallback). */
   get lastUsedF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** True when active compute pipelines compiled with WebGPU `'subgroups'` wave early-outs. */
+  get usesSubgroups(): boolean {
+    return this.#usingSubgroups;
   }
 
   /** True when the device compiled the `texture-formats-tier1` fused direct `r8unorm` denoise pipeline (#4798). */
@@ -512,6 +393,7 @@ export class AmbientPass implements RenderPass {
       });
       const requestedF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const requestedSubgroups = this.#enableSubgroups && deviceHasSubgroups(device);
       const packBgl = device.createBindGroupLayout({
         label: 'ambient pack r8',
         entries: [
@@ -539,11 +421,20 @@ export class AmbientPass implements RenderPass {
       };
       const compileComputePair = async (
         useF16: boolean,
+        useSubgroups: boolean,
       ): Promise<[GPUComputePipeline, GPUComputePipeline]> => {
-        const computeModule = device.createShaderModule({
-          label: useF16 ? 'ambient gtao.f16' : 'ambient gtao',
-          code: useF16 ? GTAO_SHADER_F16_WGSL : GTAO_SHADER_WGSL,
-        });
+        const directBilat = this.#directBilateral;
+        const code =
+          !useSubgroups && !directBilat
+            ? useF16
+              ? GTAO_SHADER_F16_WGSL
+              : GTAO_SHADER_WGSL
+            : buildGtaoShaderWgsl(useF16, false, {
+                subgroups: useSubgroups,
+                directBilateral: directBilat,
+              });
+        const label = `ambient gtao${useF16 ? '.f16' : ''}${useSubgroups ? '.subgroups' : ''}`;
+        const computeModule = device.createShaderModule({ label, code });
         const gtaoDesc: GPUComputePipelineDescriptor = {
           label: 'ambient csGtao',
           layout: computeLayout,
@@ -566,29 +457,27 @@ export class AmbientPass implements RenderPass {
           ? device.createComputePipelineAsync(packDesc)
           : Promise.resolve(device.createComputePipeline(packDesc));
       let usingF16 = requestedF16;
+      let usingSubgroups = requestedSubgroups;
       let gtaoPipeline: GPUComputePipeline;
       let denoisePipeline: GPUComputePipeline;
-      let packPipeline: GPUComputePipeline;
-      if (requestedF16) {
-        const packP = createPackPipeline();
-        try {
-          [[gtaoPipeline, denoisePipeline], packPipeline] = await Promise.all([
-            compileComputePair(true),
-            packP,
-          ]);
-        } catch {
+      const packP = createPackPipeline();
+      try {
+        [gtaoPipeline, denoisePipeline] = await compileComputePair(usingF16, usingSubgroups);
+      } catch {
+        if (usingSubgroups) {
+          usingSubgroups = false;
+          try {
+            [gtaoPipeline, denoisePipeline] = await compileComputePair(usingF16, false);
+          } catch {
+            usingF16 = false;
+            [gtaoPipeline, denoisePipeline] = await compileComputePair(false, false);
+          }
+        } else {
           usingF16 = false;
-          [[gtaoPipeline, denoisePipeline], packPipeline] = await Promise.all([
-            compileComputePair(false),
-            packP,
-          ]);
+          [gtaoPipeline, denoisePipeline] = await compileComputePair(false, false);
         }
-      } else {
-        [[gtaoPipeline, denoisePipeline], packPipeline] = await Promise.all([
-          compileComputePair(false),
-          createPackPipeline(),
-        ]);
       }
+      const packPipeline = await packP;
       if (gen !== this.#initGen) return;
 
       let denoiseDirectBgl: GPUBindGroupLayout | null = null;
@@ -611,8 +500,11 @@ export class AmbientPass implements RenderPass {
             bindGroupLayouts: [directBgl],
           });
           const directMod = device.createShaderModule({
-            label: usingF16 ? 'ambient gtao.f16.r8' : 'ambient gtao.r8',
-            code: buildGtaoShaderWgsl(usingF16, true),
+            label: `ambient gtao${usingF16 ? '.f16' : ''}${usingSubgroups ? '.subgroups' : ''}.r8`,
+            code: buildGtaoShaderWgsl(usingF16, true, {
+              subgroups: usingSubgroups,
+              directBilateral: this.#directBilateral,
+            }),
           });
           const directDesc: GPUComputePipelineDescriptor = {
             label: 'ambient csTemporalBilateral.r8',
@@ -703,6 +595,7 @@ export class AmbientPass implements RenderPass {
       this.#uniformBuffer = uniformBuffer;
       this.#packParamsBuf = packParamsBuf;
       this.#usingF16 = usingF16;
+      this.#usingSubgroups = usingSubgroups;
       this.#hasUploadedUniforms = false;
       this.#lastUploadedBytes = 0;
       this.resetHistory();
@@ -1478,6 +1371,7 @@ export class AmbientPass implements RenderPass {
     const resources = this.#resources;
     this.#initGen++;
     this.#usingF16 = false;
+    this.#usingSubgroups = false;
     this.#hasUploadedUniforms = false;
     this.#lastUploadedBytes = 0;
     this.#pendingPipelines = 0;
