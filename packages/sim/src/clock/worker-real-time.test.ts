@@ -7,11 +7,19 @@ import {
   VIEW_SNAPSHOT_BYTES,
   type WorkerScope,
 } from '@arcward/core';
+import { dayLengthS } from '@arcward/light';
 import { stopObs } from '@arcward/obs';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type SimWorkerHandle, startSimWorker } from '../worker.ts';
-import { clockMode, isPreviewing, ringNowS, ringTimeS } from './clock.ts';
+import {
+  clockMode,
+  isPreviewing,
+  type RingClock,
+  ringNowS,
+  ringOffsetS,
+  ringTimeS,
+} from './clock.ts';
 
 type ViewMsg = Extract<SimToMain, { type: 'view' }>;
 
@@ -146,7 +154,7 @@ describe('sim worker ring time', () => {
     expect(ringNowS(world.clock)).toBeCloseTo(ringTimeS(b, T0), 3);
     expect(ringTimeS(a, T0)).not.toBe(ringTimeS(b, T0));
 
-    // The same ring sent again (a class swap keeps the seed) keeps its clock and its preview.
+    // The same ring re-sent keeps its clock and its preview.
     s.deliver({ v: 1, type: 'setTime', timeS: ringNowS(world.clock) + 60 });
     s.deliver({
       v: 1,
@@ -156,6 +164,72 @@ describe('sim worker ring time', () => {
       look: [0, 0],
     });
     expect(isPreviewing(world.clock)).toBe(true);
+  });
+
+  it('re-anchors ringOffsetS and dayS on a same-seed class swap while keeping identical re-sends (#5322)', async () => {
+    vi.useFakeTimers({ now: T0 });
+    const s = fakeScope();
+    const world = start(s);
+    s.deliver({ v: 1, type: 'setClockMode', mode: 'real' });
+
+    const smallSpec = ringSpecFromName('same-seed-swap', presets.small).spec;
+    const greatSpec = ringSpecFromName('same-seed-swap', { ringClass: 'great' }).spec;
+    expect(greatSpec.seed).toBe(smallSpec.seed);
+    expect(dayLengthS(greatSpec)).not.toBe(dayLengthS(smallSpec));
+    expect(ringOffsetS(greatSpec)).not.toBe(ringOffsetS(smallSpec));
+
+    s.deliver({
+      v: 1,
+      type: 'setRing',
+      spec: smallSpec,
+      spawn: { ts0: 0, s: 10, u: 0, h: 20 },
+      look: [0, 0],
+    });
+    const clock = world.clock as RingClock;
+    expect(clock.ringOffsetS).toBe(ringOffsetS(smallSpec));
+    expect(clock.dayS).toBe(dayLengthS(smallSpec));
+    expect(ringNowS(world.clock)).toBeCloseTo(ringTimeS(smallSpec, T0), 6);
+
+    // Preview on smallSpec should not carry over across a same-seed class swap.
+    s.deliver({ v: 1, type: 'setTime', timeS: ringNowS(world.clock) + 120 });
+    expect(isPreviewing(world.clock)).toBe(true);
+
+    // Same-seed class swap (small -> great): must re-anchor ringOffsetS, dayS, and ringNowS.
+    s.deliver({
+      v: 1,
+      type: 'setRing',
+      spec: greatSpec,
+      spawn: { ts0: 0, s: 10, u: 0, h: 20 },
+      look: [0, 0],
+    });
+    expect(isPreviewing(world.clock)).toBe(false);
+    expect(clock.ringOffsetS).toBe(ringOffsetS(greatSpec));
+    expect(clock.dayS).toBe(dayLengthS(greatSpec));
+    expect(ringNowS(world.clock)).toBeCloseTo(ringTimeS(greatSpec, T0), 6);
+    expect(s.lastView()).toMatchObject({
+      ringNowS: ringTimeS(greatSpec, T0),
+      previewing: false,
+    });
+
+    // Subsequent real-clock pump/sync uses the new ring's offset rather than reverting to smallSpec.
+    vi.setSystemTime(T0 + 60_000);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(Math.abs(ringNowS(world.clock) - ringTimeS(greatSpec, T0 + 60_100))).toBeLessThan(0.5);
+
+    // Structured-cloned re-send of the exact same greatSpec still keeps its clock and preview.
+    s.deliver({ v: 1, type: 'setTime', timeS: ringNowS(world.clock) + 300 });
+    expect(isPreviewing(world.clock)).toBe(true);
+    const clonedGreat = structuredClone(greatSpec);
+    s.deliver({
+      v: 1,
+      type: 'setRing',
+      spec: clonedGreat,
+      spawn: { ts0: 0, s: 14, u: 0, h: 20 },
+      look: [0, 0],
+    });
+    expect(isPreviewing(world.clock)).toBe(true);
+    expect(clock.ringOffsetS).toBe(ringOffsetS(greatSpec));
+    expect(clock.dayS).toBe(dayLengthS(greatSpec));
   });
 
   it('follows the real clock across a gap with no ticks (a hidden tab)', async () => {

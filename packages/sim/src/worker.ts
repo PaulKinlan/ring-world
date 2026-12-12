@@ -45,6 +45,7 @@ import {
   enterFreeTime,
   enterRealTime,
   isPreviewing,
+  isSameRingForClock,
   returnToNow,
   ringNowS,
   setTime,
@@ -889,13 +890,15 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     const seq = ++ringLoadSeq;
     const targetRun = run;
     const prevRepairs = getArtificialRepairedMask(targetRun.world);
-    const prevRingSeed = targetRun.world.ring?.seed;
+    const prevRing = targetRun.world.ring;
     setRing(targetRun.world, m.spec, m.spawn, m.look, m.altM);
-    // A new ring has its own ring time; the same ring re-sent (a class swap) keeps its clock.
-    if (
+    // A new ring (including a same-seed class swap or geometry/light change) gets its own ring
+    // time; only an identical ring re-sent keeps its clock and preview (#5322).
+    const reanchoredRealClock =
       wantedClockMode === 'real' &&
-      (clockMode(targetRun.world.clock) !== 'real' || prevRingSeed !== targetRun.world.ring?.seed)
-    ) {
+      (clockMode(targetRun.world.clock) !== 'real' ||
+        !isSameRingForClock(prevRing, targetRun.world.ring));
+    if (reanchoredRealClock) {
       applyClockMode(targetRun);
     }
     const nextRepairs = getArtificialRepairedMask(targetRun.world);
@@ -905,6 +908,10 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     const deferGround = needsWorldGeneratorLoad(m.spec);
     if (!deferGround) {
       placePlayerOnRing(targetRun, m);
+      if (reanchoredRealClock) {
+        writeViewSnapshot(targetRun);
+        sendView(targetRun.world);
+      }
     }
     activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
     if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
