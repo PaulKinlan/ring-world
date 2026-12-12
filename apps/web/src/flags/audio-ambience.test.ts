@@ -21,7 +21,12 @@ vi.mock('@arcward/audio', () => ({
   startAmbienceAudio: (...args: unknown[]) => startAmbienceMock(...args),
 }));
 
-import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_A11Y_STORAGE_KEY } from '../audio/a11y-bridge.ts';
+import {
+  AUDIO_A11Y_CHANGE_EVENT,
+  AUDIO_A11Y_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
+} from '../audio/a11y-bridge.ts';
+import { AMBIENCE_BASE_VOLUME, AMBIENCE_WITH_SOUNDSCAPE_VOLUME } from '../audio/ambience-boot.ts';
 import flag, { computeSlabThicknessM } from './audio-ambience.ts';
 
 function fakeEnv(storedA11y?: Record<string, unknown>) {
@@ -333,7 +338,7 @@ describe('audio-ambience flag', () => {
       expect.anything(),
       null,
       expect.objectContaining({
-        volume: 0.3,
+        volume: AMBIENCE_BASE_VOLUME * 0.5,
         initialParams: expect.objectContaining({ mono: true }),
       }),
     );
@@ -343,10 +348,67 @@ describe('audio-ambience flag', () => {
         detail: { monoAudio: false, ambienceGain: 0.25, effectsGain: 1, uiGain: 1 },
       }),
     );
-    expect(setVolume).toHaveBeenLastCalledWith(0.15);
+    expect(setVolume).toHaveBeenLastCalledWith(AMBIENCE_BASE_VOLUME * 0.25);
     expect(setParams).toHaveBeenLastCalledWith({ mono: false });
 
     dispose?.();
     expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
+    expect(docListeners.get(AUDIO_SOUNDSCAPE_STATE_EVENT)?.size ?? 0).toBe(0);
+  });
+
+  it('keeps ambient base volume subtle and ducks further when audio-soundscape is active (#5231)', async () => {
+    expect(AMBIENCE_BASE_VOLUME).toBeGreaterThan(0);
+    expect(AMBIENCE_BASE_VOLUME).toBeLessThanOrEqual(0.2);
+    expect(AMBIENCE_WITH_SOUNDSCAPE_VOLUME).toBeLessThan(AMBIENCE_BASE_VOLUME);
+    expect(AMBIENCE_WITH_SOUNDSCAPE_VOLUME).toBeLessThanOrEqual(0.1);
+
+    vi.useFakeTimers();
+    const { win, doc, docListeners } = fakeEnv();
+    const setParams = vi.fn();
+    const setVolume = vi.fn();
+    startAmbienceMock.mockReturnValue({
+      ready: Promise.resolve(),
+      setParams,
+      setVolume,
+      setWindOverride: vi.fn(),
+      stop: vi.fn(),
+    });
+
+    const appWithFlag = {
+      ...fakeApp({}, () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] })),
+      flags: ['audio-ambience', 'audio-soundscape'],
+    } as unknown as App;
+    const disposeFlagged = flag.apply?.(appWithFlag);
+    win.dispatch('pointerdown');
+    await vi.waitFor(() => expect(startAmbienceMock).toHaveBeenCalledTimes(1));
+    expect(startAmbienceMock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      null,
+      expect.objectContaining({ volume: AMBIENCE_WITH_SOUNDSCAPE_VOLUME }),
+    );
+    disposeFlagged?.();
+
+    // Without app.flags, live AUDIO_SOUNDSCAPE_STATE_EVENT ducks and unducks smoothly.
+    startAmbienceMock.mockClear();
+    setVolume.mockClear();
+    const disposeLive = flag.apply?.(
+      fakeApp({}, () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] })),
+    );
+    win.dispatch('pointerdown');
+    await vi.waitFor(() => expect(startAmbienceMock).toHaveBeenCalledTimes(1));
+    expect(startAmbienceMock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      null,
+      expect.objectContaining({ volume: AMBIENCE_BASE_VOLUME }),
+    );
+
+    doc.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_STATE_EVENT, { detail: { active: true } }));
+    expect(setVolume).toHaveBeenLastCalledWith(AMBIENCE_WITH_SOUNDSCAPE_VOLUME);
+
+    doc.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_STATE_EVENT, { detail: { active: false } }));
+    expect(setVolume).toHaveBeenLastCalledWith(AMBIENCE_BASE_VOLUME);
+
+    disposeLive?.();
+    expect(docListeners.get(AUDIO_SOUNDSCAPE_STATE_EVENT)?.size ?? 0).toBe(0);
   });
 });

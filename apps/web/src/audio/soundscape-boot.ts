@@ -26,8 +26,10 @@ import { computeSoundscapeSnapshotParams } from './soundscape-params.ts';
 import { createAudioWorldProbeClient } from './world-probe-client.ts';
 
 const POLL_MS = 100;
-const SOUNDSCAPE_BASE_VOLUME = 0.6;
-const FOOTSTEP_BASE_VOLUME = 0.55;
+/** Subtle macro-space ambient soundscape bed (`#5231`). */
+export const SOUNDSCAPE_BASE_VOLUME = 0.18;
+/** Footstep transient bed kept clear above the subtle ambient floor (`#5231`). */
+export const FOOTSTEP_BASE_VOLUME = 0.3;
 /** Distances larger than this in one 100 ms poll are treated as teleports/ring jumps, not speed. */
 const TELEPORT_POLL_M = 50_000;
 /** Maximum height above terrain (eye height + step clearance) still considered grounded. */

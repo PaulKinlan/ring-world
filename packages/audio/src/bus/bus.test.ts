@@ -6,6 +6,8 @@ import {
   createAcousticCueBus,
   createAudioDirector,
   DEFAULT_AUDIO_LIMITER_CONFIG,
+  DEFAULT_CATEGORY_GAINS,
+  DEFAULT_MASTER_VOLUME,
   getSharedAudioDirector,
   isAcousticCueKind,
   isAudioBusCategory,
@@ -497,5 +499,25 @@ describe('audio/bus — AcousticCueBus spatial hearing & WCAG caption stream', (
     expect(emitted?.id).toBe('wind:1');
     expect(bus.activeCues(undefined, [] as unknown as undefined)).toHaveLength(1);
     bus.dispose();
+  });
+
+  it('keeps subtle default bus gains, master volume, and limiter ceiling (#5231)', () => {
+    expect(DEFAULT_MASTER_VOLUME).toBeGreaterThan(0);
+    expect(DEFAULT_MASTER_VOLUME).toBeLessThanOrEqual(0.7);
+    expect(DEFAULT_AUDIO_LIMITER_CONFIG.thresholdDb).toBeLessThanOrEqual(-6);
+    expect(DEFAULT_CATEGORY_GAINS.ambience).toBeLessThanOrEqual(0.45);
+    expect(DEFAULT_CATEGORY_GAINS.soundscape).toBeLessThanOrEqual(0.45);
+    expect(DEFAULT_CATEGORY_GAINS.weather).toBeLessThanOrEqual(0.5);
+    expect(DEFAULT_CATEGORY_GAINS.fauna).toBeLessThanOrEqual(0.5);
+    expect(DEFAULT_CATEGORY_GAINS.stings).toBeLessThanOrEqual(0.6);
+
+    const ctx = makeMockAudioContext('running');
+    const dir = createAudioDirector({ context: ctx });
+    const state = dir.getMixState();
+    expect(state.master).toBe(DEFAULT_MASTER_VOLUME);
+    for (const cat of AUDIO_BUS_CATEGORIES) {
+      expect(state.categories[cat]).toBe(DEFAULT_CATEGORY_GAINS[cat]);
+    }
+    dir.dispose();
   });
 });

@@ -6944,4 +6944,42 @@ describe('apps/web/src/audio-director', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('keeps every ambient bed & cue base gain within subtle mix ceilings (#5231)', () => {
+    const ambientBeds = [
+      AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
+      AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
+      AUDIO_DIRECTOR_BIOME_BASE_GAIN,
+      AUDIO_DIRECTOR_WATER_BASE_GAIN,
+      AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
+      AUDIO_DIRECTOR_VOLCANIC_BASE_GAIN,
+      AUDIO_DIRECTOR_GLACIER_BASE_GAIN,
+      AUDIO_DIRECTOR_DESERT_BASE_GAIN,
+      AUDIO_DIRECTOR_SHELTER_BASE_GAIN,
+      AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
+      AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
+      AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN,
+      AUDIO_DIRECTOR_AURORA_CHOIR_BASE_GAIN,
+      AUDIO_DIRECTOR_TIDAL_ESTUARY_BASE_GAIN,
+      AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN,
+      AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN,
+      AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN,
+    ];
+    for (const gain of ambientBeds) {
+      expect(gain).toBeGreaterThanOrEqual(0.1);
+      expect(gain).toBeLessThanOrEqual(0.2);
+    }
+
+    const interactiveCues = [
+      AUDIO_DIRECTOR_BEACON_BASE_GAIN,
+      AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN,
+      AUDIO_DIRECTOR_MAGLEV_BASE_GAIN,
+      AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN,
+      AUDIO_DIRECTOR_STORM_BASE_GAIN,
+    ];
+    for (const gain of interactiveCues) {
+      expect(gain).toBeGreaterThanOrEqual(0.2);
+      expect(gain).toBeLessThanOrEqual(0.32);
+    }
+  });
 });

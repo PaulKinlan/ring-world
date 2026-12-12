@@ -4,12 +4,20 @@ import type { AmbienceAudioHandle } from '@arcward/audio';
 import { deltaPosS, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { subscribeAudioA11yPreferences, subscribeAudioMutePreference } from './a11y-bridge.ts';
+import {
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
+  subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
+} from './a11y-bridge.ts';
 import { type AudioGestureUnlock, enqueueAudioPostUnlock } from './gesture-unlock.ts';
 import { computeSlabThicknessM } from './slab.ts';
 
 const POLL_MS = 100;
-const AMBIENCE_BASE_VOLUME = 0.6;
+/** Subtle wind & shoreline bed when `audio-ambience` runs alone (`#5231`). */
+export const AMBIENCE_BASE_VOLUME = 0.16;
+/** Ducked wind/water volume when `audio-soundscape` is also active so layers do not double-stack (`#5231`). */
+export const AMBIENCE_WITH_SOUNDSCAPE_VOLUME = 0.08;
 const SHORE_RANGE_M = 18;
 const SUBMERGE_DEPTH_M = 2;
 const TELEPORT_POLL_M = 50_000;
@@ -41,17 +49,52 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
   const prevPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   let hasPrev = false;
   let prevTimeMs = 0;
+  const hasSoundscapeFlag = Array.isArray(app?.flags) && app.flags.includes('audio-soundscape');
+  const readSoundscapeActive = (): boolean => {
+    if (hasSoundscapeFlag) return true;
+    try {
+      return (
+        typeof document !== 'undefined' &&
+        document.documentElement?.getAttribute?.(AUDIO_SOUNDSCAPE_ACTIVE_ATTR) === 'on'
+      );
+    } catch {
+      return false;
+    }
+  };
+  let soundscapeActive = readSoundscapeActive();
+  const effectiveBaseVolume = () =>
+    soundscapeActive ? AMBIENCE_WITH_SOUNDSCAPE_VOLUME : AMBIENCE_BASE_VOLUME;
 
   const applyOutputVolume = () => {
     if (disposed || !handle) return;
     const prefs = a11ySub.get();
     const muteFactor = muteSub.get() ? 0 : 1;
     try {
-      handle.setVolume(AMBIENCE_BASE_VOLUME * prefs.ambienceGain * muteFactor);
+      handle.setVolume(effectiveBaseVolume() * prefs.ambienceGain * muteFactor);
     } catch {
       // Ignore post-teardown handle errors.
     }
   };
+
+  const onSoundscapeState = (ev: Event) => {
+    if (disposed) return;
+    const detail = (ev as CustomEvent<{ active?: unknown }>).detail;
+    const next =
+      hasSoundscapeFlag ||
+      (detail && typeof detail === 'object' && Object.hasOwn(detail, 'active')
+        ? detail.active === true
+        : readSoundscapeActive());
+    if (next === soundscapeActive) return;
+    soundscapeActive = next;
+    applyOutputVolume();
+  };
+  try {
+    if (typeof document !== 'undefined') {
+      document.addEventListener?.(AUDIO_SOUNDSCAPE_STATE_EVENT, onSoundscapeState);
+    }
+  } catch {
+    // Ignore restricted document environments cleanly.
+  }
 
   const a11ySub = subscribeAudioA11yPreferences((prefs) => {
     if (disposed || !handle) return;
@@ -210,7 +253,7 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
               return;
             }
             const active = startAmbienceAudio(audioCtx, null, {
-              volume: AMBIENCE_BASE_VOLUME * a11y.ambienceGain * muteFactor,
+              volume: effectiveBaseVolume() * a11y.ambienceGain * muteFactor,
               seed: spec?.seed ?? 0x9e37_79b9,
               initialParams: {
                 airDensity: initialScale * initialScale,
@@ -262,6 +305,13 @@ export function attachAudioAmbience(app: App, gesture: AudioGestureUnlock): () =
       offRingChange?.();
     } catch {
       // Ignore ring listener cleanup errors.
+    }
+    try {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener?.(AUDIO_SOUNDSCAPE_STATE_EVENT, onSoundscapeState);
+      }
+    } catch {
+      // Ignore soundscape state cleanup errors.
     }
     a11ySub.stop();
     muteSub.stop();
