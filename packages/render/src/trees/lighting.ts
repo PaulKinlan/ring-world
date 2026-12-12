@@ -132,6 +132,39 @@ fn treeDitherKeep(fragXY: vec2<f32>, fadeCode: f32) -> bool {
   return n >= (1.0 + fadeCode);
 }
 
+// Deterministic integer-mixed object-space cell hashes in [0, 1) for seasonal leaf thinning (#5208).
+// Locked to tree model / billboard UV space (never screen clipPos.xy) so TAA never flickers.
+fn treeLeafHash3(cellPos: vec3<f32>) -> f32 {
+  let c = vec3<i32>(floor(cellPos));
+  var h = bitcast<u32>(c.x) * 0x9e3779b1u;
+  h = (h ^ (bitcast<u32>(c.y) * 0x85ebca77u)) * 0xc2b2ae3du;
+  h = (h ^ (bitcast<u32>(c.z) * 0x27d4eb2fu)) * 0x165667b1u;
+  h = h ^ (h >> 15u);
+  h = h * 0x2c1b3c6du;
+  h = h ^ (h >> 12u);
+  return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+fn treeLeafHash2(cellPos: vec2<f32>) -> f32 {
+  let c = vec2<i32>(floor(cellPos));
+  var h = bitcast<u32>(c.x) * 0x9e3779b1u;
+  h = (h ^ (bitcast<u32>(c.y) * 0x85ebca77u)) * 0xc2b2ae3du;
+  h = h ^ (h >> 15u);
+  h = h * 0x2c1b3c6du;
+  h = h ^ (h >> 12u);
+  return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+fn treeLeafThinKeep(cellPos: vec3<f32>, keepThresh: f32) -> bool {
+  if (keepThresh >= 0.999) {
+    return true;
+  }
+  if (keepThresh <= 0.01) {
+    return false;
+  }
+  return treeLeafHash3(cellPos) < keepThresh;
+}
+
 fn safeNormalizeTree(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len2 = dot(v, v);
   return select(fallback, v * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);

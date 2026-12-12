@@ -12,6 +12,7 @@
 import type { ProvinceStyleData } from '@arcward/content';
 import {
   type CraftTelemetry,
+  createSeasonLook,
   deltaPosS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -25,12 +26,15 @@ import {
   type RingKey,
   type RingPos,
   type RingSpec,
+  type SeasonLook,
+  sanitizeSeasonLook,
   TILE_BASE_M,
   TILE_QUADS,
   type TileData,
   type TileKey,
   tileEdgeM,
   tilesAround,
+  type ViewState,
   wrapTs,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
@@ -49,7 +53,9 @@ import {
   type MutableCraftTelemetry,
 } from '../craft/pass.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import type { UniformInputs } from '../frame/uniforms.ts';
 import { deltaAlong } from '../frame/view.ts';
+import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { windowBandPairCount } from '../sky/oneill.ts';
@@ -67,8 +73,11 @@ import {
   type TileSlot,
 } from './cache.ts';
 import {
+  computeEffectiveSnowLineM,
+  computeTerrainSnowAltitudeThresholdM,
   createSurfaceLibrary,
   DEFAULT_SURFACE_BIND_GROUP,
+  hasSeasonLyingSnow,
   type ProvinceSurfaceSet,
   type SurfaceLibrary,
   type SurfaceLibraryOptions,
@@ -544,6 +553,9 @@ fn evaluateTerrainSurfaceFar(
       }
     }
 
+    // Seasonal dry-grass straw tint (#5210, matching evaluateTerrainSurfaceGrad).
+    albedo = surfaceApplyDryGrass(albedo, slope, materialId);
+
     // Province-canopy-matched macro forest continuity (> 260 m, matching evaluateTerrainSurfaceGrad).
     if (TER_HAS_CANOPY && materialId == 2u && d > 260.0 && d < 26000.0 && slope < 0.38 && snowMask < 0.95) {
       let canopyRes = applyFarForestCanopyCore(
@@ -845,6 +857,24 @@ const TERRAIN_NORMAL_M1_ROTATED = [
   '  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
   '  let cosTheta = in.cylAndMorph.x;',
   '  let sinTheta = in.cylAndMorph.y;',
+  '  if (shoreWater <= 0.5 && (frame.season.z > 0.0 || frame.season.w > 0.0 || frame.seasonExtra.w < 0.0)) {',
+  '    let m1MatId = classifyTerrainSurfaceId(shoreWater, mat.rgb, mat.a, localN.z);',
+  '    let m1Slope = clamp(1.0 - clamp(localN.z, 0.0, 1.0), 0.0, 1.0);',
+  '    if (m1MatId == 2u && frame.season.w > 0.0) {',
+  '      let grassMask = 1.0 - smoothstep(0.20, 0.42, m1Slope);',
+  '      if (grassMask > 0.001) {',
+  '        albedo = mix(albedo, tv3(seasonDryTint(vec3<f32>(albedo))), tf(grassMask));',
+  '      }',
+  '    }',
+  '    if (frame.season.z > 0.0 || frame.seasonExtra.w < 0.0) {',
+  '      let m1Snow = surfaceSnowFactor(in.waterState.x, m1Slope, m1MatId, 420.0);',
+  '      if (m1Snow > 0.005) {',
+  '        let snowMaskH = tf(m1Snow);',
+  '        albedo = mix(albedo, tv3(0.84, 0.87, 0.91), snowMaskH);',
+  '        roughness = mix(roughness, tf(0.42), snowMaskH);',
+  '      }',
+  '    }',
+  '  }',
   '  let N = vec3<f32>(',
   '    localN.x * cosTheta - localN.z * sinTheta,',
   '    localN.y,',
@@ -1051,6 +1081,7 @@ export function buildTerrainShaderWgsl(useShaderF16 = false): string {
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_FAR_HOOKED);
   let composed = composeWgsl(
     FRAME_UNIFORMS_WGSL,
+    SEASON_LOOK_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
     shadowAtWgsl(1, useShaderF16),
@@ -1356,6 +1387,7 @@ export class TerrainPass implements RenderPass {
   #lastSelected = 0;
   #lastDrawn = 0;
   #lastEncodeCpuMs = 0;
+  readonly #seasonLook: SeasonLook = createSeasonLook();
   readonly #uploadLayer = (layer: number, data: TileData): void => {
     this.#cache?.uploadLayer(layer, data);
   };
@@ -1396,6 +1428,44 @@ export class TerrainPass implements RenderPass {
       frustumCull: opts.frustumCull ?? true,
       tileHeightBounds: (level, ts, tu) => this.#lookupTileHeightBounds(level, ts, tu),
     };
+  }
+
+  /**
+   * Synchronises the CPU-side snow altitude threshold and bucket snow flag with `Renderer`'s
+   * active `SeasonLook` (62, #5210) before `writeFrameUniforms`, allocating nothing and
+   * triggering zero tile re-uploads.
+   */
+  prepareFrameUniforms(
+    _ring: RingSpec,
+    _view: Readonly<ViewState>,
+    _timeS: number,
+    _quality: Quality,
+    inputs: UniformInputs,
+  ): void {
+    if (inputs.season !== undefined) {
+      sanitizeSeasonLook(inputs.season, this.#seasonLook);
+    }
+  }
+
+  /**
+   * Updates the pass's CPU-side `SeasonLook` directly (#5210). `null` restores neutral.
+   * Allocates nothing and triggers zero tile re-uploads.
+   */
+  setSeasonLook(look: Readonly<SeasonLook> | null): void {
+    sanitizeSeasonLook(look, this.#seasonLook);
+  }
+
+  /** Active effective snow line in metres (`province.snowLineM + season.snowLineShiftM`). */
+  get effectiveSnowLineM(): number {
+    return computeEffectiveSnowLineM(this.#surfaces?.province.snowLineM ?? 420, this.#seasonLook);
+  }
+
+  /** Active snow altitude threshold in metres (`effectiveSnowLineM - 90`), matching `surfaceSnowFactor`. */
+  get snowAltitudeThresholdM(): number {
+    return computeTerrainSnowAltitudeThresholdM(
+      this.#surfaces?.province.snowLineM ?? 420,
+      this.#seasonLook,
+    );
   }
 
   /** Attaches or replaces the worldgen JobPool<GenJob, GenResult> (workaround for #148). */
@@ -2813,7 +2883,8 @@ export class TerrainPass implements RenderPass {
     const probePre = this.#probeKey;
     const rootLevelPre = maxTerrainLevelForCircumference(C);
     const snowLineM = this.#surfaces?.province.snowLineM ?? 420;
-    const snowAltThresholdM = snowLineM - 90;
+    const snowAltThresholdM = computeTerrainSnowAltitudeThresholdM(snowLineM, this.#seasonLook);
+    const seasonLyingSnow = hasSeasonLyingSnow(this.#seasonLook);
 
     const invTwoR = 0.5 / Math.max(1000, ctx.ring.radiusM);
 
@@ -2850,7 +2921,7 @@ export class TerrainPass implements RenderPass {
           if (parentSlot.maxH > maxH) maxH = parentSlot.maxH;
         }
       }
-      if ((flags & TILE_LAYER_FLAG_SNOW_MAT) !== 0 || maxH > snowAltThresholdM) {
+      if (seasonLyingSnow || (flags & TILE_LAYER_FLAG_SNOW_MAT) !== 0 || maxH > snowAltThresholdM) {
         flags |= TILE_BAND_FLAG_SNOW;
       }
 
