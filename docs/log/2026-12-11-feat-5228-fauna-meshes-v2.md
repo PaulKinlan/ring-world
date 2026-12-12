@@ -38,10 +38,27 @@ Measured with `node --experimental-strip-types` calling `buildAllFaunaMeshes()` 
 | `burrower` | `2,178` / `2,202` | `528` / `702` | `153` / `229` | `0` | `0.0000` | `[0.27, 1.00]` | `7` | `0` |
 | `construct` | `2,370` / `1,822` | `546` / `702` | `162` / `242` | `0` | `0.2680` | `[0.23, 1.00]` | `5` | `0` |
 
+## Real-GPU Metal 3 Close-Ups (`workbench/fauna.html`, `960×540` high, `0` console/GPU errors)
+
+Captured via headless Chromium (`--enable-unsafe-webgpu --use-angle=metal`, `?quality=high&hud=0&spin=0&gait=0&angle=front34&light=morning`) against the newly merged `#5227` turntable workbench (`lastCoalesced: true`, `0` errors) and visually verified:
+
+![Meshes v2 all 5 fauna body plans lineup on the grounded metric turntable](./2026-12-11-feat-5228-fauna-meshes-v2/meshes-v2-lineup-all.png)
+![Meshes v2 grazer close-up: smooth organic deer/antelope silhouette grounded on z = 0](./2026-12-11-feat-5228-fauna-meshes-v2/meshes-v2-grazer.png)
+![Meshes v2 glider close-up: cambered swept wings, feathered wingtips, and fanned tail plumes](./2026-12-11-feat-5228-fauna-meshes-v2/meshes-v2-glider.png)
+![Meshes v2 shoaler close-up: teardrop hydrodynamic body, recessed gills, and forked tail](./2026-12-11-feat-5228-fauna-meshes-v2/meshes-v2-shoaler.png)
+![Meshes v2 burrower close-up: segmented armoured carapace, mandibles, 6 articulated legs on z = 0, and digging claws](./2026-12-11-feat-5228-fauna-meshes-v2/meshes-v2-burrower.png)
+![Meshes v2 construct close-up: cohesive beveled ovoid chassis, recessed visor + optic core, integrated coaxial neck collar + rotating turret, zero floating parts](./2026-12-11-feat-5228-fauna-meshes-v2/meshes-v2-construct.png)
+
+### Real-GPU Metal 3 Pass Timing (`src/fauna/pass.browser.test.ts`, `f16=true`, `software=false`)
+
+- `512` fauna `render.frame` CPU: `0.1500 ms` (`drawn=269`, `calls=5`)
+- `gpu.fauna` laptop (`1920×1080`, `drawn=264`, `calls=5`): **`p50 = 0.2032 ms`**, `p95 = 0.5426 ms`
+- `gpu.fauna` hero (`2560×1440`, `drawn=517`, `calls=5`): **`p50 = 0.2287 ms`**, `p95 = 0.2305 ms`
+
 ## Checks run
 
 - `pnpm --filter @arcward/render lint` (`biome check .`) — PASS (`0` warnings across `1,219` files)
 - `pnpm --filter @arcward/render typecheck` — PASS
 - `pnpm --filter @arcward/render exec vitest run --project node src/fauna/fauna.test.ts src/fauna/pass.test.ts src/fauna/wasm.test.ts` — PASS (`3/3` files, `18/18` tests in `786 ms`; `fauna.test.ts` `9/9` in `108 ms`)
-- `pnpm check --browser=none` — PASS (`47 s`, `19/19` repo checks, `0 cached, 7 total`: `@arcward/render` + `@arcward/web` `347/347` files / `2,077/2,077` tests)
-- Chromium/WebGPU `pass.browser.test.ts` & uncached `TURBO_FORCE=true pnpm check --strict` — queued for `[chromium-slot]` turn (close-up Metal 3 workbench PNGs will be captured once `#5227` `fauna.html` lands or during the `[chromium-slot]` turn).
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/fauna/pass.browser.test.ts` — PASS (`3/3` tests in `201 ms`, `0` WebGPU validation errors)
+- `TURBO_FORCE=true pnpm check --strict` — run on latest commit (receipt recorded on `PR #5243`).
