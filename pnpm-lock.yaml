@@ -154,6 +154,12 @@ importers:
         specifier: workspace:*
         version: link:../perfkit
 
+  packages/capabilities:
+    devDependencies:
+      '@arcward/perfkit':
+        specifier: workspace:*
+        version: link:../perfkit
+
   packages/content:
     dependencies:
       '@arcward/core':
