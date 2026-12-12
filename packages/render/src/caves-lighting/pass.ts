@@ -801,7 +801,8 @@ export class CavesLightingPass implements RenderPass {
       const du = src[oBase + 1] ?? 0;
       const topH = src[oBase + 2] ?? 0;
       const rawR = src[oBase + 3] ?? 0;
-      if (rawR <= 1e-4) continue;
+      const gain = src[mBase + 3] ?? 0;
+      if (rawR <= 1e-4 || !(gain > 0)) continue;
       const bottomH = src[mBase] ?? 0;
       const decayM = Math.max(src[mBase + 1] ?? 0, 1e-3);
       const radiusM = Math.max(rawR, 1e-3);
@@ -820,7 +821,9 @@ export class CavesLightingPass implements RenderPass {
         if (Math.abs(vy) * invNormY - vz * (tanHy * invNormY) > sphereR) continue;
       }
 
-      const minDist = Math.max(0, Math.hypot(ds, du) - maxSpotR);
+      const dHoriz = Math.max(0, Math.hypot(ds, du) - maxSpotR);
+      const dVert = topH + 6 < 0 ? -(topH + 6) : Math.max(bottomH - 6, 0);
+      const minDist = Math.hypot(dHoriz, dVert);
       const sBase = keptShafts * 12;
       this.#shaftScratch[sBase] = ds;
       this.#shaftScratch[sBase + 1] = du;
@@ -829,7 +832,7 @@ export class CavesLightingPass implements RenderPass {
       this.#shaftScratch[sBase + 4] = radiusM;
       this.#shaftScratch[sBase + 5] = 1 / decayM;
       this.#shaftScratch[sBase + 6] = -LOG2_E / decayM;
-      this.#shaftScratch[sBase + 7] = src[mBase + 3] ?? 0;
+      this.#shaftScratch[sBase + 7] = gain;
       const isStarwell = (src[mBase + 2] ?? 0) > 0.5 ? 1 : 0;
       activeStarwells += isStarwell;
       this.#shaftScratch[sBase + 8] = isStarwell;
