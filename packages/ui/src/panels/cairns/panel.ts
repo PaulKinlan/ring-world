@@ -545,6 +545,7 @@ const panel: Panel = {
     el.hidden = true;
 
     let active = false;
+    let showTrigger = true;
     let mountedDom = false;
     let destroyed = false;
     let rafId = 0;
@@ -561,6 +562,7 @@ const panel: Panel = {
 
     const slots: CairnMarkerSlot[] = [];
     let markersLayer: HTMLDivElement | null = null;
+    let barEl: HTMLDivElement | null = null;
     let openBtn: HTMLButtonElement | null = null;
     let badgeEl: HTMLSpanElement | null = null;
     let arrivalEl: HTMLDivElement | null = null;
@@ -632,12 +634,28 @@ const panel: Panel = {
       if (badgeEl) setText(badgeEl, String(counts.trail + counts.beacon));
     };
 
+    const hasVisibleUi = (): boolean =>
+      Boolean(
+        showTrigger ||
+          dialogEl?.open ||
+          dialogEl?.hasAttribute('open') ||
+          (arrivalEl && !arrivalEl.hidden) ||
+          (inspectorEl && !inspectorEl.hidden),
+      );
+
+    const syncPanelVisibility = (): void => {
+      if (barEl) barEl.hidden = !showTrigger;
+      if (openBtn) openBtn.hidden = !showTrigger;
+      el.hidden = !active || !hasVisibleUi();
+    };
+
     const renderInspector = (): void => {
       if (!inspectorEl || !inspectorKindEl || !inspectorPhraseEl || !inspectorMetaEl) return;
       const item = findSelected();
       if (!item) {
         selectedCairnId = null;
         inspectorEl.hidden = true;
+        syncPanelVisibility();
         return;
       }
       inspectorEl.hidden = false;
@@ -649,11 +667,13 @@ const panel: Panel = {
         inspectorMetaEl,
         `${distText} · ${formatPatinaState(item.patina)} (${patinaPct}% patina)`,
       );
+      syncPanelVisibility();
     };
 
     const openComposer = (): void => {
       if (destroyed || !dialogEl) return;
       if (dialogEl.open) return;
+      el.hidden = false;
       const activeEl = doc.activeElement;
       returnFocusTo =
         activeEl && typeof (activeEl as HTMLElement).focus === 'function'
@@ -687,6 +707,7 @@ const panel: Panel = {
       if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
         target.focus();
       }
+      syncPanelVisibility();
     };
 
     const closeComposer = (): void => {
@@ -977,7 +998,8 @@ const panel: Panel = {
         if (!destroyed) openComposer();
       });
       arrivalEl = h('div', { class: 'aw-cairn-arrival', hidden: true, role: 'status' });
-      frag.append(h('div', { class: 'aw-cairn-bar' }, openBtn), arrivalEl);
+      barEl = h('div', { class: 'aw-cairn-bar' }, openBtn);
+      frag.append(barEl, arrivalEl);
 
       // 3. Compact Cairn Inspector Card
       inspectorKindEl = h('span', { class: 'aw-cairn-inspector-kind' });
@@ -1264,7 +1286,9 @@ const panel: Panel = {
       }
 
       active = true;
-      el.hidden = false;
+      if (detail.showTrigger !== undefined) {
+        showTrigger = detail.showTrigger;
+      }
       ensureDom();
       if (markersLayer) markersLayer.hidden = false;
 
@@ -1309,6 +1333,7 @@ const panel: Panel = {
 
       updateKindButtons();
       renderInspector();
+      syncPanelVisibility();
       projectMarkers();
       syncLoop();
 

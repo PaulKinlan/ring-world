@@ -460,6 +460,8 @@ export interface AttachLivePresenceOptions
   readonly manualTickOnly?: boolean;
   /** Open the Solo `/r/` or Shared `/w/` pill immediately upon attach (used by lazy `Alt+Shift+P` activation). */
   readonly startVisible?: boolean;
+  /** Keep resting trigger visibility allowed (bare `/` passes `false` until opened via hotkey or Tools). */
+  readonly mountTrigger?: boolean;
 }
 
 export interface LivePresenceController {
@@ -1318,8 +1320,23 @@ export function attachLivePresence(
     client.handleOffline();
   };
 
+  const onOpenPresence = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    if (!pillVisible) {
+      pillVisible = true;
+      rosterOpen = true;
+    } else {
+      rosterOpen = !rosterOpen;
+    }
+    const status = client.status();
+    renderPill(status);
+    renderDrawer(status);
+  };
+
   safeCall(() => win?.addEventListener?.('keydown', onCaptureKeyDown, true));
   safeCall(() => win?.addEventListener?.('keydown', onKeyDown));
+  safeCall(() => doc?.addEventListener?.('arcward:open-live-presence', onOpenPresence));
   safeCall(() => win?.addEventListener?.('online', onOnline, { passive: true }));
   safeCall(() => win?.addEventListener?.('offline', onOffline, { passive: true }));
   safeCall(() =>
@@ -1393,6 +1410,7 @@ export function attachLivePresence(
       }
       safeCall(() => win?.removeEventListener?.('keydown', onCaptureKeyDown, true));
       safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
+      safeCall(() => doc?.removeEventListener?.('arcward:open-live-presence', onOpenPresence));
       safeCall(() => win?.removeEventListener?.('online', onOnline));
       safeCall(() => win?.removeEventListener?.('offline', onOffline));
       safeCall(() => doc?.removeEventListener?.('visibilitychange', onVisibilityChange));

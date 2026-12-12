@@ -1,8 +1,8 @@
 // Lightweight resting `?` trigger & hotkey listener for `?flags=controls-guide` (#4765).
 // Loaded lazily inside flag `apply()` so bare `/` skips `boot.ts` (33.4 kB) until clicked or `?` pressed.
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { ControlsGuideHandle } from './boot.ts';
 
 const STYLE_ID = 'aw-controls-guide-stub-style';
@@ -98,7 +98,15 @@ body:has(.aw-ui.aw-clean) button.aw-cg-trigger {
 }
 `;
 
-export function attachControlsGuideStub(app: App): () => void {
+export interface AttachControlsGuideStubOptions {
+  readonly mountTrigger?: boolean;
+}
+
+export function attachControlsGuideStub(
+  app: App,
+  opts: AttachControlsGuideStubOptions = {},
+): () => void {
+  const mountTrigger = opts?.mountTrigger !== false;
   let stopped = false;
   let upgrading = false;
   let handle: ControlsGuideHandle | undefined;
@@ -118,6 +126,12 @@ export function attachControlsGuideStub(app: App): () => void {
     }
   };
 
+  const onOpenEvent = (ev: Event) => {
+    if (stopped || handle || upgrading) return;
+    ev.preventDefault?.();
+    upgrade();
+  };
+
   const upgrade = () => {
     if (stopped || handle || upgrading) return;
     upgrading = true;
@@ -130,18 +144,18 @@ export function attachControlsGuideStub(app: App): () => void {
           return;
         }
         cleanupStubDom();
-        const mounted = attachControlsGuide(app);
+        const mounted = attachControlsGuide(app, { mountTrigger });
         handle = mounted;
         mounted.open();
       })
       .catch((err: unknown) => {
         upgrading = false;
         if (triggerBtn) triggerBtn.disabled = false;
-        if (typeof window !== 'undefined' && !stopped) {
+        if (mountTrigger && typeof window !== 'undefined' && !stopped) {
           window.addEventListener('keydown', onKeyDown, true);
         }
         if (!stopped) {
-          obs.error(err, { source: 'controls-guide-flag' });
+          reportLazyImportError(err, 'controls-guide-flag');
         }
       });
   };
@@ -170,7 +184,11 @@ export function attachControlsGuideStub(app: App): () => void {
     upgrade();
   }
 
-  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+  if (
+    mountTrigger &&
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function'
+  ) {
     if (document.head && !document.getElementById(STYLE_ID)) {
       styleEl = document.createElement('style');
       styleEl.id = STYLE_ID;
@@ -192,14 +210,20 @@ export function attachControlsGuideStub(app: App): () => void {
     }
   }
 
-  if (typeof window !== 'undefined') {
+  if (mountTrigger && typeof window !== 'undefined') {
     window.addEventListener('keydown', onKeyDown, true);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('arcward:open-controls-guide', onOpenEvent);
   }
 
   return () => {
     if (stopped) return;
     stopped = true;
     detachKeyListener();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('arcward:open-controls-guide', onOpenEvent);
+    }
     cleanupStubDom();
     handle?.stop();
     handle = undefined;

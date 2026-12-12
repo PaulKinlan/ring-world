@@ -381,4 +381,39 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
     expect(openedTokens).toEqual(['__arcwardModelsPort']);
     lowCtrl.stop();
   });
+
+  it('defaults injectDomUi to false on bare / and delegates flight-autopilot via arcward:open-flight-autopilot without duplicate controllers (#5224)', async () => {
+    expect(wireSrc).toContain('injectDomUi: false');
+    expect(wireSrc).toContain('activeFlagNames: explicitFlagNames');
+
+    const headEls: Array<{ id: string }> = [];
+    const bodyEls: unknown[] = [];
+    const autopilotEvents: Array<{ mode?: unknown }> = [];
+    const docTarget = new EventTarget();
+    docTarget.addEventListener('arcward:open-flight-autopilot', (ev) => {
+      autopilotEvents.push((ev as CustomEvent<{ mode?: unknown }>).detail ?? {});
+      ev.preventDefault();
+    });
+    const fakeDoc = Object.assign(docTarget, {
+      head: { appendChild: (el: { id: string }) => headEls.push(el) },
+      body: { appendChild: (el: unknown) => bodyEls.push(el) },
+      createElement: () => ({}),
+      getElementById: () => null,
+      querySelector: () => null,
+    }) as unknown as Document;
+
+    const loadAutopilotSpy = vi.fn();
+    const bareCtrl = attachBareRootLaunchers({} as App, {
+      doc: fakeDoc,
+      activeFlagNames: new Set<string>(),
+      loaders: { loadFlightAutopilot: loadAutopilotSpy },
+    });
+
+    expect(headEls).toHaveLength(0);
+    expect(bodyEls).toHaveLength(0);
+    expect(await bareCtrl.launch('flight-autopilot', { autopilotMode: 'cruise' })).toBe(true);
+    expect(autopilotEvents).toEqual([{ open: true, mode: 'cruise' }]);
+    expect(loadAutopilotSpy).not.toHaveBeenCalled();
+    bareCtrl.stop();
+  });
 });

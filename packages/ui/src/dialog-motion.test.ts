@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   contentVisibilityCss,
   dialogEntryMotionCss,
+  handleDialogTabTrap,
   progressiveDialogCss,
 } from './dialog-motion.ts';
 import { A11Y_SETTINGS_CSS } from './panels/a11y-settings/panel.ts';
@@ -170,5 +171,89 @@ describe('dialog-motion progressive CSS builders (#4799)', () => {
         }
       }
     }
+  });
+});
+
+describe('handleDialogTabTrap (#5283)', () => {
+  it('wraps Tab and Shift+Tab across visible focusables inside an open dialog', () => {
+    let active: unknown = null;
+    const makeEl = (opts: { hidden?: boolean; tabIndex?: number } = {}) => {
+      const el = {
+        hidden: opts.hidden ?? false,
+        tabIndex: opts.tabIndex ?? 0,
+        closest: (selector: string) => (selector === '[hidden]' && el.hidden ? el : null),
+        focus: () => {
+          active = el;
+        },
+      } as unknown as HTMLElement;
+      return el;
+    };
+    const first = makeEl();
+    const middle = makeEl();
+    const skippedHidden = makeEl({ hidden: true });
+    const skippedNegative = makeEl({ tabIndex: -1 });
+    const last = makeEl();
+    const elements = [first, middle, skippedHidden, skippedNegative, last];
+
+    const dialog = {
+      open: true,
+      querySelectorAll: () => elements,
+      contains: (node: unknown) => elements.includes(node as HTMLElement),
+      ownerDocument: {
+        get activeElement() {
+          return active;
+        },
+      },
+    } as unknown as HTMLDialogElement;
+
+    const makeTabEvent = (shiftKey = false, ctrlKey = false) => {
+      let prevented = false;
+      return {
+        ev: {
+          key: 'Tab',
+          shiftKey,
+          ctrlKey,
+          metaKey: false,
+          altKey: false,
+          preventDefault: () => {
+            prevented = true;
+          },
+        } as unknown as KeyboardEvent,
+        isPrevented: () => prevented,
+      };
+    };
+
+    // Middle element passes through without intercepting browser focus advance.
+    active = middle;
+    const midEvt = makeTabEvent(false);
+    expect(handleDialogTabTrap(midEvt.ev, dialog)).toBe(false);
+    expect(midEvt.isPrevented()).toBe(false);
+
+    // Forward Tab from last wraps to first.
+    active = last;
+    const forwardWrap = makeTabEvent(false);
+    expect(handleDialogTabTrap(forwardWrap.ev, dialog)).toBe(true);
+    expect(forwardWrap.isPrevented()).toBe(true);
+    expect(active).toBe(first);
+
+    // Backward Shift+Tab from first wraps to last (skipping hidden / tabIndex -1 elements).
+    const backWrap = makeTabEvent(true);
+    expect(handleDialogTabTrap(backWrap.ev, dialog)).toBe(true);
+    expect(backWrap.isPrevented()).toBe(true);
+    expect(active).toBe(last);
+
+    // Focus outside the dialog pulls into first (or last on Shift+Tab).
+    active = null;
+    const outsideTab = makeTabEvent(false);
+    expect(handleDialogTabTrap(outsideTab.ev, dialog)).toBe(true);
+    expect(active).toBe(first);
+
+    // Modifier chords and closed dialogs are ignored.
+    const ctrlTab = makeTabEvent(false, true);
+    expect(handleDialogTabTrap(ctrlTab.ev, dialog)).toBe(false);
+    (dialog as { open: boolean }).open = false;
+    active = last;
+    const closedTab = makeTabEvent(false);
+    expect(handleDialogTabTrap(closedTab.ev, dialog)).toBe(false);
   });
 });

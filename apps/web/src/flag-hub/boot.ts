@@ -49,6 +49,7 @@ export interface FlagHubController {
 }
 
 export interface AttachFlagHubOptions {
+  readonly showTrigger?: boolean;
   readonly doc?: Document;
   readonly win?: Window;
   readonly availableFlags?: readonly FlagCatalogEntry[];
@@ -312,6 +313,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
   const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const showTrigger = safeOpts.showTrigger !== false;
   let catalog: readonly FlagCatalogEntry[] = sanitizeCatalog(safeOpts.availableFlags);
 
   let stopped = false;
@@ -441,6 +443,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
     return {
       active: true,
       visible: open,
+      showTrigger,
       activeFlags,
       availableFlags,
       entries,
@@ -570,8 +573,15 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
     setOpen(!currentlyOpen);
   };
 
+  const onOpenFlagHub = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault();
+    setOpen(!isFlagHubDialogOpen(doc, open));
+  };
+
   safeCall(() => doc?.addEventListener(FLAG_HUB_READY_EVENT, onReady as EventListener));
   safeCall(() => doc?.addEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener));
+  safeCall(() => doc?.addEventListener('arcward:open-flag-hub', onOpenFlagHub));
   safeCall(() => win?.addEventListener('keydown', onKeyDown as EventListener, true));
 
   let offRing: (() => void) | undefined;
@@ -610,6 +620,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
       safeCall(offRing);
       safeCall(() => doc?.removeEventListener(FLAG_HUB_READY_EVENT, onReady as EventListener));
       safeCall(() => doc?.removeEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener));
+      safeCall(() => doc?.removeEventListener('arcward:open-flag-hub', onOpenFlagHub));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
       if (doc) {
         emitEvent(doc, FLAG_HUB_EVENT, {
