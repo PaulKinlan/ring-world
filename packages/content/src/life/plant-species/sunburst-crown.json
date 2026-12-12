@@ -3,59 +3,22 @@
   "id": "sunburst-crown",
   "name": "Sunburst Crown",
   "kind": "tree",
-  "provinceStyles": [
-    "bloom-downs",
-    "needle-sea"
-  ],
-  "materials": [
-    "grass",
-    "sand"
-  ],
+  "provinceStyles": ["bloom-downs", "needle-sea"],
+  "materials": ["grass", "sand"],
   "slopeMaxDeg": 26,
-  "altitudeM": [
-    2,
-    420
-  ],
+  "altitudeM": [2, 420],
   "waterAffinity": 0.3,
   "densityPerHa": 74,
   "clumping": 0.35,
-  "heightM": [
-    10,
-    20
-  ],
-  "barkColour": [
-    0.28,
-    0.22,
-    0.14
-  ],
-  "leafColours": [
-    [
-      0.34,
-      0.68,
-      0.04
-    ],
-    [
-      0.92,
-      0.78,
-      0.05
-    ]
-  ],
+  "heightM": [10, 20],
+  "barkColour": [0.28, 0.22, 0.14],
+  "leafColours": [[0.34, 0.68, 0.04], [0.92, 0.78, 0.05]],
   "leafHabit": "deciduous",
-  "autumnColour": [
-    0.9,
-    0.42,
-    0.03
-  ],
+  "autumnColour": [0.9, 0.42, 0.03],
   "shape": {
     "trunkTaper": 0.64,
-    "branchAngleDeg": [
-      32,
-      50
-    ],
-    "branchesPerNode": [
-      2,
-      3
-    ],
+    "branchAngleDeg": [32, 50],
+    "branchesPerNode": [2, 3],
     "lengthRatio": 0.7,
     "levels": 4,
     "gravitropism": 0.18,

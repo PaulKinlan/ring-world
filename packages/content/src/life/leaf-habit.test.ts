@@ -44,7 +44,9 @@ describe('leaf habit and autumn colour (design 62)', () => {
     expect(issuesFor(cover({ autumnColour: [1.4, 0, 0] }))).toContain(
       'test-cover.json: /autumnColour/0: 1.4 is above the maximum 1',
     );
-    expect(issuesFor(cover({ autumnColour: [0.5, 0.5] }))).toContain('test-cover.json: /autumnColour');
+    expect(issuesFor(cover({ autumnColour: [0.5, 0.5] }))).toContain(
+      'test-cover.json: /autumnColour',
+    );
   });
 
   it('counts a species with no habit as evergreen and gives it a warm amber (SL3, SL5)', () => {

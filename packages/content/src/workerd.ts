@@ -5,6 +5,7 @@ import type { RingClass, StarClass } from '@arcward/core';
 import { type LoadedPlantSpecies, loadPlantSpecies } from './life/load.ts';
 
 export { autumnColourOf, DEFAULT_AUTUMN_COLOUR, leafHabitOf } from './life/leaf-habit.ts';
+
 import {
   type ContentIssue,
   formatIssues,
