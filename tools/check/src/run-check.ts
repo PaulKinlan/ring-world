@@ -18,9 +18,14 @@
 //   pnpm check --no-shared-browser  disable shared Chromium server reuse
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { availableParallelism } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  acquireCheckSlot,
+  type CheckSlotLease,
+  resolveCheckConcurrency,
+  resolveCheckSlots,
+} from './check-slots.ts';
 import { stripNonImportCode } from './imports.ts';
 import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
 
@@ -475,9 +480,10 @@ async function main() {
 
   const turboPrefix = ['exec', 'turbo', 'run'];
   const quiet = ['--output-logs=new-only', '--continue'];
-  // Each Vitest package spawns its own worker pool; capping Turbo package concurrency to
-  // ~cores/4 (minimum 2, max 4) avoids 80+ concurrent Node forks oversubscribing the host.
-  const dagConcurrency = String(Math.min(4, Math.max(2, Math.floor(availableParallelism() / 4))));
+  // Bound Turbo package concurrency across active Phase 2a check slots so concurrent worktrees
+  // never multiply into host-wide CPU/RAM/swap oversubscription (#5389).
+  const checkSlots = resolveCheckSlots();
+  const dagConcurrency = String(resolveCheckConcurrency({ slots: checkSlots }));
   const coreTasks = ['typecheck', 'lint', 'test:node', ...(noBuild ? [] : ['build'])];
   const recordedTasks = ['repo-checks', ...coreTasks, ...(willRunBrowser ? ['test:browser'] : [])];
 
@@ -485,10 +491,17 @@ async function main() {
   const repoRes = await runStreaming('repo checks', 'node', ['tools/check/src/cli.ts']);
   let ok = repoRes.ok;
 
-  // Phase 2: Node DAG first, then serialized browser tests against one shared Chromium server.
+  // Phase 2: acquire cross-worktree Phase 2a slot, run Node DAG, release slot BEFORE Phase 2b
+  // (`test:browser`) so check and browser locks can never nest or deadlock (#5389).
   let cancelled = false;
+  let checkLease: CheckSlotLease | null = null;
   let sharedBrowser: SharedBrowserHandle | null = null;
   let sharedBrowserPromise: Promise<SharedBrowserStartResult> | null = null;
+  const releaseCheckLease = () => {
+    const lease = checkLease;
+    checkLease = null;
+    lease?.release();
+  };
   const cleanupSharedBrowser = async () => {
     let handle = sharedBrowser;
     if (!handle && sharedBrowserPromise) {
@@ -501,46 +514,68 @@ async function main() {
   };
   const onSignal = () => {
     cancelled = true;
+    releaseCheckLease();
     void cleanupSharedBrowser().finally(() => process.exit(130));
   };
+
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
 
   const outputs: string[] = [];
   try {
     const coreScope = !base || rootChanged ? [] : ['--affected'];
 
-    // Pre-warm the shared Playwright Chromium server while Phase 2a runs Node tasks so it is
-    // ready without CPU-competing during browser execution (#4620).
-    if (willRunBrowser && !noSharedBrowser) {
-      process.once('SIGINT', onSignal);
-      process.once('SIGTERM', onSignal);
-      sharedBrowserPromise = startSharedBrowserServer().then(async (res) => {
-        if (cancelled) {
-          await res.handle?.close();
-          return { handle: null };
-        }
-        sharedBrowser = res.handle;
-        return res;
-      });
-    }
+    let slotReady = false;
+    try {
+      try {
+        checkLease = await acquireCheckSlot({
+          slots: checkSlots,
+          prefix: 'check',
+          shouldAbort: () => cancelled,
+        });
+        slotReady = !cancelled;
+      } catch (err) {
+        ok = false;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`  Phase 2a check slot error: ${msg}`);
+      }
 
-    // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
-    // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).
-    const mainLabel =
-      !base || rootChanged || all
-        ? 'typecheck, lint, Node tests, and build (all packages)'
-        : 'typecheck, lint, Node tests, and build (affected)';
-    const mainRes = await runStreaming(
-      mainLabel,
-      'pnpm',
-      [...turboPrefix, ...coreTasks, ...coreScope, ...quiet, `--concurrency=${dagConcurrency}`],
-      env,
-    );
-    ok = mainRes.ok && ok;
-    outputs.push(mainRes.output);
+      if (slotReady) {
+        // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot
+        // is acquired so queued worktrees do not hold idle Chromium servers in memory (#5389).
+        if (willRunBrowser && !noSharedBrowser) {
+          sharedBrowserPromise = startSharedBrowserServer().then(async (res) => {
+            if (cancelled) {
+              await res.handle?.close();
+              return { handle: null };
+            }
+            sharedBrowser = res.handle;
+            return res;
+          });
+        }
+
+        // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
+        // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).
+        const mainLabel =
+          !base || rootChanged || all
+            ? 'typecheck, lint, Node tests, and build (all packages)'
+            : 'typecheck, lint, Node tests, and build (affected)';
+        const mainRes = await runStreaming(
+          mainLabel,
+          'pnpm',
+          [...turboPrefix, ...coreTasks, ...coreScope, ...quiet, `--concurrency=${dagConcurrency}`],
+          env,
+        );
+        ok = mainRes.ok && ok;
+        outputs.push(mainRes.output);
+      }
+    } finally {
+      releaseCheckLease();
+    }
 
     // Phase 2b: run browser tests strictly one package at a time (`--concurrency=1`) so
     // `@arcward/render` and `@arcward/web` never contend on one Chromium GPU process (#4620).
-    if (willRunBrowser) {
+    if (willRunBrowser && slotReady && !cancelled) {
       if (sharedBrowserPromise) {
         const startRes = await sharedBrowserPromise;
         sharedBrowser = startRes.handle;
@@ -579,6 +614,7 @@ async function main() {
     }
   } finally {
     cancelled = true;
+    releaseCheckLease();
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
     await cleanupSharedBrowser();
