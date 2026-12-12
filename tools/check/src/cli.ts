@@ -24,7 +24,10 @@ import { checkWasmBudget } from './wasm-budget.ts';
 import { checkWgsl } from './wgsl.ts';
 import { readWorkspace } from './workspace.ts';
 
-export function runAll(root: string): string[] {
+export function runAll(
+  root: string,
+  options: { readonly skipBundleBudget?: boolean } = {},
+): string[] {
   return withRepoSnapshot(root, () => {
     const pkgs = readWorkspace(root);
     return [
@@ -48,14 +51,15 @@ export function runAll(root: string): string[] {
       ...checkTestHygiene(root),
       ...checkPrQualityGuards(root),
       ...checkFlagLifecycle(root),
-      ...runRatchets(root),
+      ...runRatchets(root, { skipBundleBudget: options.skipBundleBudget === true }),
     ];
   });
 }
 
 if (import.meta.main) {
   const root = resolve(import.meta.dirname, '../../..');
-  const errors = runAll(root);
+  const skipBundleBudget = process.argv.includes('--skip-bundle-budget');
+  const errors = runAll(root, { skipBundleBudget });
   if (errors.length) {
     console.error(`repo checks failed (${errors.length}):`);
     for (const e of errors) console.error(`  ${e}`);

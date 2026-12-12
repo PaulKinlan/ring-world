@@ -27,4 +27,6 @@ Per `@coordinator` decision (`#13359`), Option 2 was selected: place `flag-lifec
 ## Measurements & Verification
 
 - `LEGACY_UNSTAGED_FLAGS` baseline count: `174` files (`apps/web/src/flags/*.ts`, `0` unowned glob exclusions needed).
-- `@arcward/tool-check` (`node` tests + `cli.ts`) + `@arcward/web` (`build`, `typecheck`, `flag-lifecycle`, `clean-view-coverage`, `flags`, `flags-doc`, `bundle-diet`, `flag-registry-single-source`) verification recorded after off-GPU `TURBO_FORCE=true pnpm check --strict --browser=none`.
+- Warm `RepoSnapshot` runtime for `checkFlagLifecycle`: `9.52 ms` CPU time (`< 30 ms` spec budget, `0` errors).
+- Off-GPU strict check (`4195482d8`): `pnpm install --frozen-lockfile --prefer-offline && TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on 4195482d8 in 35 s` (`21/21` repo checks `4.2 s`; `7/7` Turbo tasks `0` cached in `30.1 s` — `@arcward/tool-check` lint `67`, `tsc`, `20/20` `151/151` incl. `flag-lifecycle.test.ts` `3/3` in `383ms`; `@arcward/web` lint `1392`, `tsc`, `vite build` `2846` modules `4.00s`, `371/371` `2274/2274` incl. `flag-lifecycle.test.ts` `4/4` in `2ms`).
+- Final `[chromium-slot]` uncached `TURBO_FORCE=true pnpm check --strict` result on the ready commit is recorded on PR `#5514`.

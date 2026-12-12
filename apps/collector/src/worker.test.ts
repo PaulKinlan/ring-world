@@ -1,7 +1,9 @@
 // End-to-end: the real Worker in the local Workers runtime with a local D1 database.
+import http from 'node:http';
 import { dayOf, formatAddress, ringOfTheDay } from '@arcward/address';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { aliasEntityId } from './mcp/id-alias.ts';
+import { decodePosePacket, encodePosePacket, POSE_PACKET_BYTES } from './presence-do/codec.ts';
 import {
   batch,
   coepViolation,
@@ -843,5 +845,294 @@ describe('Remote Headless MCP Server (/mcp Streamable HTTP inside workerd + D1)'
       result: { structuredContent: { counts: { total: number } } };
     };
     expect(activityBody.result.structuredContent.counts.total).toBeGreaterThanOrEqual(1);
+  });
+});
+
+function probeWsUpgradeStatus(baseUrl: URL, path: string, headers: Record<string, string> = {}) {
+  return new Promise<{ statusCode: number; upgradeHeader?: string }>((resolve, reject) => {
+    const req = http.request(new URL(path, baseUrl), {
+      method: 'GET',
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        'Sec-WebSocket-Version': '13',
+        Origin: baseUrl.origin,
+        ...headers,
+      },
+    });
+    req.on('upgrade', (res, socket) => {
+      socket.destroy();
+      resolve({ statusCode: res.statusCode ?? 101, upgradeHeader: res.headers.upgrade });
+    });
+    req.on('response', (res) => {
+      res.resume();
+      resolve({ statusCode: res.statusCode ?? 0 });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function openRealWs(url: string): Promise<{
+  ws: WebSocket;
+  nextJson: (
+    predicate?: (msg: Record<string, unknown>) => boolean,
+  ) => Promise<Record<string, unknown>>;
+  nextBinary: () => Promise<Uint8Array>;
+  close: () => Promise<void>;
+}> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    ws.binaryType = 'arraybuffer';
+    const jsonQueue: Record<string, unknown>[] = [];
+    const binQueue: Uint8Array[] = [];
+    const jsonWaiters: Array<{
+      predicate?: (msg: Record<string, unknown>) => boolean;
+      resolve: (msg: Record<string, unknown>) => void;
+    }> = [];
+    const binWaiters: Array<(bytes: Uint8Array) => void> = [];
+
+    ws.addEventListener('message', (ev) => {
+      if (typeof ev.data === 'string') {
+        const parsed = JSON.parse(ev.data) as Record<string, unknown>;
+        const idx = jsonWaiters.findIndex((w) => !w.predicate || w.predicate(parsed));
+        if (idx >= 0) {
+          const [waiter] = jsonWaiters.splice(idx, 1);
+          waiter?.resolve(parsed);
+        } else {
+          jsonQueue.push(parsed);
+        }
+      } else if (ev.data instanceof ArrayBuffer) {
+        const bytes = new Uint8Array(ev.data);
+        const waiter = binWaiters.shift();
+        if (waiter) waiter(bytes);
+        else binQueue.push(bytes);
+      }
+    });
+
+    const timer = setTimeout(() => reject(new Error(`WebSocket open timeout: ${url}`)), 10_000);
+    ws.addEventListener('open', () => {
+      clearTimeout(timer);
+      resolve({
+        ws,
+        nextJson(predicate) {
+          const idx = jsonQueue.findIndex((m) => !predicate || predicate(m));
+          if (idx >= 0) {
+            return Promise.resolve(jsonQueue.splice(idx, 1)[0] as Record<string, unknown>);
+          }
+          return new Promise((res, rej) => {
+            const t = setTimeout(() => rej(new Error(`WS json timeout: ${url}`)), 10_000);
+            jsonWaiters.push({
+              predicate,
+              resolve: (m) => {
+                clearTimeout(t);
+                res(m);
+              },
+            });
+          });
+        },
+        nextBinary() {
+          if (binQueue.length > 0) return Promise.resolve(binQueue.shift() as Uint8Array);
+          return new Promise((res, rej) => {
+            const t = setTimeout(() => rej(new Error(`WS binary timeout: ${url}`)), 10_000);
+            binWaiters.push((b) => {
+              clearTimeout(t);
+              res(b);
+            });
+          });
+        },
+        close() {
+          return new Promise((res) => {
+            if (ws.readyState === WebSocket.CLOSED) {
+              res();
+              return;
+            }
+            ws.addEventListener('close', () => res(), { once: true });
+            ws.close(1000, 'test-done');
+          });
+        },
+      });
+    });
+    ws.addEventListener('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+describe('Phase-2 live-presence Durable Objects in real workerd (#5490)', () => {
+  const canonicalRing = '1-dev%3A6e849f727f1b56b4%3A4cf6d643b0d48af9';
+  const shardPath = `/_/w/${canonicalRing}/shard/437/-93/ws`;
+  const presenceWsPath = `/_/w/${canonicalRing}/presence/ws`;
+
+  it('upgrades /_/w/1-dev.../shard/437/-93/ws (101) through RegionShardDO and relays pings + 44-byte poses', async () => {
+    const probe = await probeWsUpgradeStatus(w.url, shardPath);
+    expect(probe.statusCode).toBe(101);
+
+    const wsOrigin = `ws://${w.url.host}`;
+    const clientA = await openRealWs(`${wsOrigin}${shardPath}`);
+    const clientB = await openRealWs(`${wsOrigin}${shardPath}`);
+    try {
+      const welcomeA = await clientA.nextJson((m) => m.type === 'welcome');
+      const welcomeB = await clientB.nextJson((m) => m.type === 'welcome');
+      expect(welcomeA.actorKind).toBe('human');
+      expect(welcomeB.actorKind).toBe('human');
+      expect(welcomeA.entityId).not.toBe(welcomeB.entityId);
+
+      clientA.ws.send(JSON.stringify({ type: 'ping', ts: 4242 }));
+      const pong = await clientA.nextJson((m) => m.type === 'pong');
+      expect(pong.ts).toBe(4242);
+
+      const poseBytes = encodePosePacket({
+        version: 1,
+        actorKind: 'human',
+        mode: 'walk',
+        emote: 'wave',
+        entityId: 999,
+        simTick: 7,
+        sRegionM: 320,
+        uRegionM: 140,
+        h: 22,
+        yawRad: 0.5,
+        pitchRad: 0,
+        vx: 3.5,
+        vy: 0,
+        vz: 0,
+        rs: 437,
+        ru: -93,
+      });
+      clientA.ws.send(poseBytes.slice());
+      const received = await clientB.nextBinary();
+      expect(received.byteLength).toBe(POSE_PACKET_BYTES);
+      const decoded = decodePosePacket(received);
+      expect(decoded?.entityId).toBe(welcomeA.entityId);
+      expect(decoded?.actorKind).toBe('human');
+      expect(decoded?.sRegionM).toBeCloseTo(320, 2);
+    } finally {
+      await clientA.close();
+      await clientB.close();
+    }
+  });
+
+  it('upgrades /_/w/1-dev.../presence/ws (101) through RingPresenceDO and serves HTTP heartbeat/constellations', async () => {
+    const probe = await probeWsUpgradeStatus(w.url, presenceWsPath);
+    expect(probe.statusCode).toBe(101);
+
+    const wsOrigin = `ws://${w.url.host}`;
+    const client = await openRealWs(`${wsOrigin}${presenceWsPath}`);
+    try {
+      const initialSummary = await client.nextJson((m) => m.type === 'summary');
+      expect(initialSummary.humanCount).toBeGreaterThanOrEqual(1);
+
+      client.ws.send(
+        JSON.stringify({
+          type: 'hello',
+          entityId: 11,
+          actorKind: 'human',
+          visibility: 'stealth',
+          hideAgents: false,
+        }),
+      );
+      const helloAck = await client.nextJson((m) => m.type === 'hello_ack');
+      expect(helloAck.visibility).toBe('stealth');
+
+      client.ws.send(
+        JSON.stringify({
+          type: 'heartbeat',
+          entityId: 11,
+          actorKind: 'human',
+          visibility: 'public',
+          activity: 'walk',
+          ts: 77_000,
+          rs: 437,
+          ru: -93,
+        }),
+      );
+      const hbAck = await client.nextJson((m) => m.type === 'heartbeat_ack');
+      expect(hbAck.ts).toBe(77_000);
+
+      client.ws.send(JSON.stringify({ type: 'ping', ts: 88_000 }));
+      const pong = await client.nextJson((m) => m.type === 'pong');
+      expect(pong.ts).toBe(88_000);
+
+      const constRes = await w.fetch(`/_/w/${canonicalRing}/presence/constellations`);
+      expect(constRes.status).toBe(200);
+      const constBody = (await constRes.json()) as {
+        totalHumans: number;
+        sectors: { sectorKey: string }[];
+      };
+      expect(constBody.totalHumans).toBeGreaterThanOrEqual(1);
+      expect(constBody.sectors.some((s) => s.sectorKey === 'r437:-93')).toBe(true);
+    } finally {
+      await client.close();
+    }
+
+    // HTTP POST/DELETE heartbeat on RingPresenceDO.
+    const postHb = await w.fetch('/_/w/amber-hollow/presence/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        authorId: 'guest:e2e-http',
+        actorKind: 'human',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'exploring',
+      }),
+    });
+    expect(postHb.status).toBe(200);
+    const delHb = await w.fetch('/_/w/amber-hollow/presence/heartbeat?authorId=guest:e2e-http', {
+      method: 'DELETE',
+    });
+    expect(delHb.status).toBe(200);
+  });
+
+  it('rejects cross-origin Origin (403), spoofed agent: authorId (403), spoofed agent heartbeats/deletes (403), and non-upgrade (426) in workerd', async () => {
+    const crossOrigin = await probeWsUpgradeStatus(w.url, shardPath, {
+      Origin: 'https://evil.example',
+    });
+    expect(crossOrigin.statusCode).toBe(403);
+
+    const spoofed = await probeWsUpgradeStatus(w.url, `${shardPath}?authorId=agent:claude:spoof`);
+    expect(spoofed.statusCode).toBe(403);
+
+    const noUpgrade = await w.fetch(shardPath);
+    expect(noUpgrade.status).toBe(426);
+    await noUpgrade.arrayBuffer();
+
+    const spoofedAgentHb = await w.fetch('/_/w/amber-hollow/presence/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        authorId: 'agent:claude:spoof',
+        actorKind: 'agent',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'surveying',
+      }),
+    });
+    expect(spoofedAgentHb.status).toBe(403);
+    await spoofedAgentHb.arrayBuffer();
+
+    const spoofedAgentDel = await w.fetch(
+      '/_/w/amber-hollow/presence/heartbeat?authorId=agent:claude:spoof',
+      { method: 'DELETE' },
+    );
+    expect(spoofedAgentDel.status).toBe(403);
+    await spoofedAgentDel.arrayBuffer();
+
+    const crossOriginHb = await w.fetch('/_/w/amber-hollow/presence/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({
+        authorId: 'guest:e2e-http',
+        actorKind: 'human',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'exploring',
+      }),
+    });
+    expect(crossOriginHb.status).toBe(403);
+    await crossOriginHb.arrayBuffer();
   });
 });
