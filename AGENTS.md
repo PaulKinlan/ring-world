@@ -107,6 +107,24 @@ needs a GPU your machine lacks keeps the `needs-gpu-check` label as before. Neve
 on a check you did not run, a check on an older commit, or a check that skipped
 failures.
 
+**The one exception: render browser tests that pass alone** (decision
+`2026-12-12-render-merge-when-failures-pass-alone`). The `packages/render` browser tests
+are unreliable under load (#4976). When they are the only failing step of `pnpm check`,
+the pull request may merge if every test that failed passes when its file is run alone on
+the same commit:
+
+- Every other step must pass: repo checks, typecheck, lint, Node tests, build and every
+  other package's tests. Read every step of the log, not only the test failures (#5084
+  was a repo checks failure that sat in the log unread).
+- Re-run each failed file alone once, on the same commit. A test that fails again alone
+  is a real failure and blocks the merge.
+- The check comment names each file that failed and what its re-run showed, in place of
+  the plain `pnpm check passed` line, for example:
+  `pnpm check on <short sha>: all steps pass except render browser tests; <file> failed
+  in the full run and passed alone (1 re-run)`. A file that needed more than one attempt
+  alone is named as such.
+- This covers no other package and no other step.
+
 | Stage | What you do |
 | --- | --- |
 | **Claim** | Assign the task's issue to yourself and comment `Claimed by <tool and model>, <time>`. Every tool works with Paul's GitHub login, so the comment is the only way to tell who holds a task. |
@@ -124,7 +142,8 @@ failures.
 
 - **`pnpm check` fails on your branch.** Read the output, find the cause, fix it. Do
   not re-run in the hope it passes, do not skip or weaken a test, and do not merge
-  anyway. If the failure is in a package you did not touch and `main` shows the
+  anyway. The only re-run that counts is the one for render browser tests described
+  under "Running the check". If the failure is in a package you did not touch and `main` shows the
   same failure, say so on the pull request and look for an open `main-red` issue.
 - **`main` is red** (an open issue labelled `main-red`). Nothing merges except its fix.
   Keep working on your branch; do not merge `main` into it until the issue closes.
