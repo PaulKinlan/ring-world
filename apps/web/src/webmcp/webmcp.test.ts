@@ -33,6 +33,7 @@ import {
   parseHostedHealthResponse,
   resolveWebMcpGeneratorProfile,
 } from './capabilities.ts';
+import { compareWebMcpGenerators } from './compare-brief.ts';
 import {
   classifyWebMcpHabitatStrip,
   resolveWebMcpOptionBBands,
@@ -2031,5 +2032,180 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     await Promise.resolve();
     ctrl.stop();
     expect(unregistered).toBe(ctrl.tools.length);
+  });
+
+  it('preserves non-Island-Three cylinder geometry and canonical cylinder= launch URLs in compareWebMcpGenerators (#5370)', () => {
+    const openSpec = ringSpecFromName('amber-hollow').spec;
+    const ramaSpec = ringSpecFromName('rama', cylinderPresets.rama).spec;
+    const topoSpec = ringSpecFromName('topopolis', cylinderPresets.topopolis).spec;
+
+    // 1. Active rama cylinder preserves Deep Cylinder geometry & cylinder=deep-cylinder (not Island Three)
+    const activeRama = compareWebMcpGenerators(
+      { generators: ['oneill-habitat-v1', 'alpine-fjord-v1'] },
+      ramaSpec,
+      'rama',
+    );
+    expect(activeRama.ok).toBe(true);
+    if (activeRama.ok) {
+      expect(activeRama.result.ringKey).toBe('rama');
+      for (const item of activeRama.result.comparisons) {
+        expect(item.ends).toBe('caps');
+        expect(item.bands).toBe(1);
+        const url = new URL(item.launchUrl);
+        expect(url.searchParams.get('ends')).toBe('caps');
+        expect(url.searchParams.get('cylinder')).toBe('deep-cylinder');
+        expect(url.searchParams.get('bands')).toBeNull();
+      }
+    }
+
+    // 2. Active topopolis preserves Topopolis geometry & cylinder=topopolis
+    const activeTopo = compareWebMcpGenerators(
+      { generators: ['topopolis-v1'] },
+      topoSpec,
+      'topopolis',
+    );
+    expect(activeTopo.ok).toBe(true);
+    if (activeTopo.ok) {
+      const item = activeTopo.result.comparisons[0];
+      expect(item).toBeDefined();
+      if (item) {
+        expect(item.ends).toBe('caps');
+        // Verify sampling occurred on Topopolis (500 km width / 557 km circ), not Island Three (32 km / 20.5 km)
+        expect(Math.abs(item.safePos.u) > 12_000 || item.safePos.ts0 > 320).toBe(true);
+        const url = new URL(item.launchUrl);
+        expect(url.searchParams.get('cylinder')).toBe('topopolis');
+        expect(url.searchParams.get('gen')).toBe('topopolis-v1');
+        expect(url.searchParams.get('bands')).toBeNull();
+      }
+    }
+
+    // 3. Explicit cylinder preset ringKey from an open ring resolves its preset geometry & cylinder= param
+    const presetCases = [
+      {
+        ringKey: 'closed-cylinder',
+        generator: 'oneill-habitat-v1',
+        expectedCylinder: 'closed-cylinder',
+        expectedBandsParam: null,
+      },
+      {
+        ringKey: 'island-three',
+        generator: 'oneill-habitat-v1',
+        expectedCylinder: 'closed-cylinder',
+        expectedBandsParam: null,
+      },
+      {
+        ringKey: 'banded-cylinder',
+        generator: 'oneill-banded-v1',
+        expectedCylinder: 'banded-cylinder',
+        expectedBandsParam: '6',
+      },
+      {
+        ringKey: 'island-three-banded',
+        generator: 'oneill-banded-v1',
+        expectedCylinder: 'banded-cylinder',
+        expectedBandsParam: '6',
+      },
+      {
+        ringKey: 'deep-cylinder',
+        generator: 'oneill-habitat-v1',
+        expectedCylinder: 'deep-cylinder',
+        expectedBandsParam: null,
+      },
+      {
+        ringKey: 'rama',
+        generator: 'oneill-habitat-v1',
+        expectedCylinder: 'deep-cylinder',
+        expectedBandsParam: null,
+      },
+      {
+        ringKey: 'topopolis',
+        generator: 'topopolis-v1',
+        expectedCylinder: 'topopolis',
+        expectedBandsParam: null,
+      },
+      {
+        ringKey: 'heavens-river',
+        generator: 'topopolis-v1',
+        expectedCylinder: 'topopolis',
+        expectedBandsParam: null,
+      },
+    ] as const;
+
+    for (const c of presetCases) {
+      const out = compareWebMcpGenerators(
+        { ringKey: c.ringKey, generators: [c.generator] },
+        openSpec,
+        'amber-hollow',
+      );
+      expect(out.ok, c.ringKey).toBe(true);
+      if (out.ok) {
+        const item = out.result.comparisons[0];
+        expect(item?.ends, c.ringKey).toBe('caps');
+        const url = new URL(item?.launchUrl ?? '');
+        expect(url.searchParams.get('cylinder'), c.ringKey).toBe(c.expectedCylinder);
+        expect(url.searchParams.get('bands'), c.ringKey).toBe(c.expectedBandsParam);
+      }
+    }
+
+    // 4. Explicit rama with bands: 6 emits cylinder=deep-cylinder & bands=6, and differs from Island Three geometry
+    const ramaBanded = compareWebMcpGenerators(
+      { ringKey: 'rama', generators: ['oneill-banded-v1'], ends: 'caps', bands: 6 },
+      openSpec,
+      'amber-hollow',
+    );
+    const islandBanded = compareWebMcpGenerators(
+      { ringKey: 'island-three-banded', generators: ['oneill-banded-v1'], ends: 'caps', bands: 6 },
+      openSpec,
+      'amber-hollow',
+    );
+    expect(ramaBanded.ok).toBe(true);
+    expect(islandBanded.ok).toBe(true);
+    if (ramaBanded.ok && islandBanded.ok) {
+      const rItem = ramaBanded.result.comparisons[0];
+      const iItem = islandBanded.result.comparisons[0];
+      expect(rItem).toBeDefined();
+      expect(iItem).toBeDefined();
+      if (rItem && iItem) {
+        const url = new URL(rItem.launchUrl);
+        expect(url.searchParams.get('cylinder')).toBe('deep-cylinder');
+        expect(url.searchParams.get('bands')).toBe('6');
+        expect(rItem.safePos).not.toEqual(iItem.safePos);
+      }
+    }
+
+    // 5. Custom ringKey with topopolis-v1 uses Topopolis preset (not Island Three) & cylinder=topopolis
+    const customTopo = compareWebMcpGenerators(
+      { ringKey: 'custom-loop', generators: ['topopolis-v1'], ends: 'caps' },
+      openSpec,
+      'amber-hollow',
+    );
+    expect(customTopo.ok).toBe(true);
+    if (customTopo.ok) {
+      const item = customTopo.result.comparisons[0];
+      expect(item).toBeDefined();
+      if (item) {
+        const url = new URL(item.launchUrl);
+        expect(url.searchParams.get('cylinder')).toBe('topopolis');
+        expect(url.searchParams.get('gen')).toBe('topopolis-v1');
+      }
+    }
+
+    // 6. Custom active ring key with rama activeSpec preserves activeSpec geometry & cylinder=deep-cylinder
+    const customActiveDeep = compareWebMcpGenerators(
+      { generators: ['oneill-habitat-v1'] },
+      ramaSpec,
+      'my-deep-habitat',
+    );
+    expect(customActiveDeep.ok).toBe(true);
+    if (customActiveDeep.ok) {
+      const item = customActiveDeep.result.comparisons[0];
+      expect(item).toBeDefined();
+      if (item) {
+        expect(item.ends).toBe('caps');
+        const url = new URL(item.launchUrl);
+        expect(url.searchParams.get('cylinder')).toBe('deep-cylinder');
+        expect(url.searchParams.get('bands')).toBeNull();
+      }
+    }
   });
 });
