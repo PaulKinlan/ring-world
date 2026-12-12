@@ -42,11 +42,11 @@ describe('ground-sweep-cache (Design 64 iter #3, Refs #5376)', () => {
   it('ringV1GroundFor matches uncached groundFromHeight 0-ULP across presets, seams, rims, and >256m sweeps', () => {
     for (const presetName of ['small', 'tuned', 'great'] as const) {
       for (const cond of ['pristine', 'wrecked'] as const) {
-        const { spec } = ringSpecFromName(`sweep-parity-${presetName}-${cond}`, {
-          ...presets[presetName],
-          condition: cond,
-        });
-        const ctx = ringContext(spec);
+        const { spec } = ringSpecFromName(
+          `sweep-parity-${presetName}-${cond}`,
+          presets[presetName],
+        );
+        const ctx = ringContext({ ...spec, condition: cond });
         const refGround = groundFromHeight(
           ctx.spec.circumferenceM,
           ctx.halfWidthM,
