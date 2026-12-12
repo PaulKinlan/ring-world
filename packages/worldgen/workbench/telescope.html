@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Telescope patches</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        background: #0b1016;
+        color: #e2e8f0;
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      }
+      h1 {
+        font-size: 16px;
+        margin: 0 0 4px;
+      }
+      p {
+        color: #94a3b8;
+        margin: 0 0 12px;
+        max-width: 70ch;
+      }
+      form {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        align-items: end;
+        margin-bottom: 16px;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: #94a3b8;
+      }
+      input,
+      select {
+        background: #131a23;
+        color: inherit;
+        border: 1px solid #273244;
+        border-radius: 6px;
+        padding: 6px 8px;
+        font: inherit;
+      }
+      #places {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+        gap: 16px;
+      }
+      figure {
+        margin: 0;
+        background: #131a23;
+        border: 1px solid #273244;
+        border-radius: 8px;
+        padding: 10px;
+      }
+      canvas {
+        width: 100%;
+        aspect-ratio: 1;
+        image-rendering: pixelated;
+        border-radius: 4px;
+        display: block;
+      }
+      figcaption {
+        margin-top: 8px;
+        color: #94a3b8;
+        white-space: pre-line;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Telescope patches (idea G4, design 54)</h1>
+    <p>
+      Five places on one ring, each as the 128 by 128 patch the arch telescope asks for: albedo
+      with hill shading, water in blue, cloud in white. Left is against the spin, top is the
+      low-u rim side.
+    </p>
+    <form id="controls">
+      <label>
+        Ring name
+        <input id="ringName" value="amber-hollow" />
+      </label>
+      <label>
+        Ring class
+        <select id="ringClass">
+          <option>small</option>
+          <option>bishop</option>
+          <option selected>orbital</option>
+          <option>tuned</option>
+          <option>great</option>
+        </select>
+      </label>
+      <label>
+        Width asked for, metres
+        <input id="widthM" type="number" min="16" step="any" value="3000" />
+      </label>
+      <label>
+        Ring time, seconds
+        <input id="timeS" type="number" step="any" value="0" />
+      </label>
+      <label>
+        Layer
+        <select id="layer">
+          <option value="picture" selected>Picture</option>
+          <option value="cover">Cover classes</option>
+          <option value="height">Height</option>
+          <option value="cloud">Cloud</option>
+        </select>
+      </label>
+    </form>
+    <div id="places"></div>
+    <script type="module">
+      import { TILE_BASE_M } from '@arcward/core';
+      import { ringSpecFromName } from '@arcward/ringspec';
+      import {
+        ringContext,
+        TELESCOPE_COVER,
+        TELESCOPE_PATCH_SIZE,
+        telescopePatch,
+      } from '../src/index.ts';
+
+      const N = TELESCOPE_PATCH_SIZE;
+      // Five places: fractions round the ring and across it.
+      const PLACES = [
+        { label: 'Centre line', s: 0.1, u: 0 },
+        { label: 'Spinward quarter', s: 0.27, u: 0.3 },
+        { label: 'Far side', s: 0.5, u: -0.45 },
+        { label: 'Three quarters round', s: 0.76, u: 0.6 },
+        { label: 'At the rim', s: 0.9, u: 1 },
+      ];
+      const COVER_COLOURS = {
+        [TELESCOPE_COVER.offRing]: [0, 0, 0],
+        [TELESCOPE_COVER.sea]: [20, 60, 140],
+        [TELESCOPE_COVER.lake]: [50, 110, 200],
+        [TELESCOPE_COVER.river]: [90, 170, 240],
+        [TELESCOPE_COVER.sand]: [220, 200, 140],
+        [TELESCOPE_COVER.dryland]: [170, 150, 90],
+        [TELESCOPE_COVER.grass]: [90, 160, 70],
+        [TELESCOPE_COVER.woodland]: [30, 100, 50],
+        [TELESCOPE_COVER.rock]: [120, 120, 120],
+        [TELESCOPE_COVER.snow]: [245, 245, 250],
+        [TELESCOPE_COVER.foundation]: [70, 60, 90],
+        [TELESCOPE_COVER.other]: [200, 50, 200],
+      };
+      const COVER_NAMES = Object.fromEntries(
+        Object.entries(TELESCOPE_COVER).map(([name, id]) => [id, name]),
+      );
+
+      const el = (id) => document.getElementById(id);
+      const toSrgb = (v) => Math.round(255 * Math.min(1, Math.max(0, v / 255)) ** (1 / 2.2));
+
+      function draw(canvas, patch, layer) {
+        const g = canvas.getContext('2d');
+        const img = g.createImageData(N, N);
+        const range = Math.max(1, patch.maxHeightM - patch.minHeightM);
+        for (let j = 0; j < N; j++) {
+          for (let i = 0; i < N; i++) {
+            const k = j * N + i;
+            const o = k * 4;
+            let rgb;
+            if (patch.cover[k] === TELESCOPE_COVER.offRing) rgb = [0, 0, 0];
+            else if (layer === 'cover') rgb = COVER_COLOURS[patch.cover[k]];
+            else if (layer === 'height') {
+              const v = Math.round((255 * (patch.heights[k] - patch.minHeightM)) / range);
+              rgb = [v, v, v];
+            } else if (layer === 'cloud') rgb = [patch.cloud[k], patch.cloud[k], patch.cloud[k]];
+            else {
+              // Albedo, shaded by the slope toward the top left, with cloud on top.
+              const iw = Math.max(0, i - 1);
+              const jn = Math.max(0, j - 1);
+              const slope =
+                (patch.heights[k] - patch.heights[j * N + iw] + patch.heights[k] - patch.heights[jn * N + i]) /
+                patch.stepM;
+              const shade = patch.water[k] ? 1 : Math.min(1.4, Math.max(0.45, 1 + slope * 1.5));
+              const cloud = (patch.cloud[k] / 255) * 0.7;
+              rgb = [0, 1, 2].map((c) => {
+                const lit = Math.min(255, patch.albedo[o + c] * shade * 2.2);
+                return toSrgb(lit * (1 - cloud) + 235 * cloud);
+              });
+            }
+            img.data[o] = rgb[0];
+            img.data[o + 1] = rgb[1];
+            img.data[o + 2] = rgb[2];
+            img.data[o + 3] = 255;
+          }
+        }
+        g.putImageData(img, 0, 0);
+      }
+
+      function render() {
+        const { spec } = ringSpecFromName(el('ringName').value || 'amber-hollow', {
+          ringClass: el('ringClass').value,
+        });
+        const ctx = ringContext(spec);
+        const widthM = Math.max(16, Number(el('widthM').value) || 3000);
+        const timeS = Number(el('timeS').value) || 0;
+        const layer = el('layer').value;
+        const host = el('places');
+        host.textContent = '';
+        for (const place of PLACES) {
+          const x = place.s * ctx.tilesAround0;
+          const ts0 = Math.floor(x);
+          const centre = { ts0, s: (x - ts0) * TILE_BASE_M, u: place.u * ctx.halfWidthM };
+          const t0 = performance.now();
+          const patch = telescopePatch(ctx, centre, widthM, timeS);
+          const ms = performance.now() - t0;
+          const counts = new Map();
+          for (const c of patch.cover) counts.set(c, (counts.get(c) ?? 0) + 1);
+          const top = [...counts.entries()]
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3)
+            .map(([c, n]) => `${COVER_NAMES[c]} ${Math.round((100 * n) / (N * N))}%`)
+            .join(', ');
+          const figure = document.createElement('figure');
+          const canvas = document.createElement('canvas');
+          canvas.width = N;
+          canvas.height = N;
+          draw(canvas, patch, layer);
+          const caption = document.createElement('figcaption');
+          caption.textContent =
+            `${place.label} (s ${place.s}, u ${place.u})\n` +
+            `${patch.widthM} m wide, ${patch.stepM} m a texel, ${patch.carved ? 'carved tiles' : 'terrain function'}\n` +
+            `${patch.minHeightM.toFixed(0)} to ${patch.maxHeightM.toFixed(0)} m; ${top}\n` +
+            `made in ${ms.toFixed(1)} ms`;
+          figure.append(canvas, caption);
+          host.append(figure);
+        }
+      }
+
+      el('controls').addEventListener('input', render);
+      el('controls').addEventListener('submit', (e) => e.preventDefault());
+      render();
+    </script>
+  </body>
+</html>

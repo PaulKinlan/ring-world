@@ -24,6 +24,7 @@ import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.t
 import createEcologyPass, { type EcologyPass, type EcologySkipReason } from './pass.ts';
 import {
   computeEcologyBlendInto,
+  ECOLOGY_ALTITUDE_FADE_END_M,
   ECOLOGY_FLAG,
   type EcologyDebugOverride,
   type EcologyFieldState,
@@ -186,6 +187,28 @@ export function ecologyWorkbenchPresetById(id: EcologyWorkbenchPresetId): Ecolog
     ECOLOGY_WORKBENCH_PRESETS.find((p) => p.id === id) ??
     (ECOLOGY_WORKBENCH_PRESETS[0] as EcologyWorkbenchPreset)
   );
+}
+
+/**
+ * Resolves the effective altitude override (metres) for a mounted ecology workbench whose camera
+ * stands over synthetic hills (typically 200–330 m above datum, above `ECOLOGY_ALTITUDE_FADE_END_M`).
+ * Preserves any explicit preset altitude (such as `alpine-dormant`'s 165 m fade test) and defaults
+ * presets without one to a meadow height below `ECOLOGY_ALTITUDE_FADE_END_M` (#5104).
+ */
+export function resolveMountedEcologyAltitudeM(
+  preset: EcologyWorkbenchPreset,
+  existingAltitudeM?: number,
+): number {
+  if (typeof existingAltitudeM === 'number' && Number.isFinite(existingAltitudeM)) {
+    return Math.max(0, existingAltitudeM);
+  }
+  const presetAlt = preset.override?.altitudeM;
+  if (typeof presetAlt === 'number' && Number.isFinite(presetAlt)) {
+    return Math.max(0, presetAlt);
+  }
+  const meadowCap = Math.max(0, ECOLOGY_ALTITUDE_FADE_END_M - 20);
+  const raw = Number.isFinite(preset.cameraHeightM) ? preset.cameraHeightM : 10;
+  return Math.max(0, Math.min(raw, meadowCap));
 }
 
 export type EcologyPassTarget = Pick<
@@ -538,6 +561,7 @@ export interface EcologyWorkbenchMountHandle {
   readonly controller: EcologyWorkbenchController;
   readonly renderer: Renderer;
   readonly pass: EcologyPass;
+  readonly terrainPass: TerrainPass;
   readonly ready: boolean;
   readonly fatal: string;
   stepFrames(count: number, dtS?: number): void;
@@ -579,8 +603,29 @@ export async function mountEcologyWorkbench(
     },
   });
 
+  const syncMountedCameraAndAltitude = (): void => {
+    const snap = controller.snapshot();
+    const preset = ecologyWorkbenchPresetById(snap.preset);
+    const groundH = syntheticHeightAt(ring, snap.camera.ts0, snap.camera.s, snap.camera.u, 1);
+    if (opts.camera?.h === undefined) {
+      controller.setCamera({ h: groundH + preset.cameraHeightM });
+      if (snap.override?.altitudeM === undefined) {
+        controller.setOverride({ altitudeM: resolveMountedEcologyAltitudeM(preset) });
+      }
+    }
+    if (opts.controls?.altitudeInput) {
+      const nextAlt = controller.snapshot().override?.altitudeM;
+      if (nextAlt !== undefined) {
+        opts.controls.altitudeInput.value = String(nextAlt);
+      }
+    }
+  };
+
   renderer.setRing(ring);
   try {
+    syncMountedCameraAndAltitude();
+    await renderer.start();
+    // Preload synthetic terrain after `renderer.start()` so `TerrainPass` has initialized its GPU cache (#5104).
     for (const level of [4, 3, 2, 1, 0]) {
       for (let ts = -1; ts <= 1; ts++) {
         const wTs = wrapTs(ts, level, ring.circumferenceM);
@@ -590,11 +635,6 @@ export async function mountEcologyWorkbench(
         }
       }
     }
-    const groundH = syntheticHeightAt(ring, 0, controller.snapshot().camera.s, 0, 1);
-    if (opts.camera?.h === undefined && controller.snapshot().override?.altitudeM === undefined) {
-      controller.setCamera({ h: groundH + 10 });
-    }
-    await renderer.start();
     ready = true;
   } catch (err) {
     fatal = err instanceof Error ? err.message : String(err);
@@ -662,10 +702,19 @@ export async function mountEcologyWorkbench(
     cleanups.push(() => el.removeEventListener(type, fn));
   };
 
+  const mountedController: EcologyWorkbenchController = {
+    ...controller,
+    applyPreset(nextId: EcologyWorkbenchPresetId): EcologyWorkbenchSnapshot {
+      controller.applyPreset(nextId);
+      syncMountedCameraAndAltitude();
+      return controller.snapshot();
+    },
+  };
+
   if (controls?.presetSel) {
-    controls.presetSel.value = controller.snapshot().preset;
+    controls.presetSel.value = mountedController.snapshot().preset;
     bind(controls.presetSel, 'change', () => {
-      controller.applyPreset(controls.presetSel?.value as EcologyWorkbenchPresetId);
+      mountedController.applyPreset(controls.presetSel?.value as EcologyWorkbenchPresetId);
       updateHudText();
     });
   }
@@ -739,9 +788,10 @@ export async function mountEcologyWorkbench(
   }
 
   return {
-    controller,
+    controller: mountedController,
     renderer,
     pass,
+    terrainPass,
     get ready() {
       return ready;
     },

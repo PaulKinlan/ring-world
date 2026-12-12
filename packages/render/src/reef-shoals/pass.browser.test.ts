@@ -20,7 +20,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import { tierForAdapter } from '../testing/software-adapter.ts';
+import { assertHardwareGpuTimestampBudget, tierForAdapter } from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import { buildReefShoalsShaderWgsl, createReefShoalsPass, flag, ReefShoalsPass } from './pass.ts';
 import { REEF_SHOALS_FLAG, REEF_SHOALS_FROZEN_TIME_S } from './placement.ts';
@@ -527,7 +527,14 @@ describe('ReefShoalsPass (WebGPU, ?flags=reef-shoals)', () => {
           );
           // Real Metal 3 budget is <= 0.20 ms standalone 1080p high (< 0.05 ms coalesced; ~0.145 ms isolated);
           // Rule-9 10x hardware cap = 2.0 ms (SwiftShader software cap = 25 ms).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 2.0);
+          assertHardwareGpuTimestampBudget({
+            label: 'gpu.reef-shoals',
+            p50Ms: p50,
+            p95Ms: p95,
+            hardwareCapMs: 2.0,
+            software: isSoftware,
+            sampleCount: samplesMs.length,
+          });
         }
       } finally {
         colorTex.destroy();

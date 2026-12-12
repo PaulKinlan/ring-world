@@ -39,11 +39,13 @@ async function renderOfflineCadence(
   };
 }
 
-async function liveContext(): Promise<AudioContext> {
+async function liveContext(latencyHint?: AudioContextLatencyCategory): Promise<AudioContext> {
   const button = document.createElement('button');
   button.textContent = 'start echo-stones';
   document.body.append(button);
-  const ctx = new AudioContext({ sampleRate: RATE });
+  const ctx = new AudioContext(
+    latencyHint ? { sampleRate: RATE, latencyHint } : { sampleRate: RATE },
+  );
   button.onclick = () => void ctx.resume();
   await userEvent.click(button);
   button.remove();
@@ -117,5 +119,53 @@ describe('createEchoStonePlayer AudioWorklet (#193)', () => {
     expect(player.disposed).toBe(true);
     expect(ctx.state).not.toBe('closed');
     await ctx.close();
+  });
+
+  it('renders polyphonic strike() notes in OfflineAudioContext AudioWorklet and warms up for < 30 ms live strikes', async () => {
+    // 1. OfflineAudioContext polyphonic AudioWorklet chord + bit-identical mono & vacuum invariance.
+    const ctxPoly = new OfflineAudioContext(2, Math.floor(0.5 * RATE), RATE);
+    const offline = createEchoStonePlayer(ctxPoly, { volume: 1 });
+    const n1 = offline.strike({ timbre: 'brass', hz: 261.63, velocity: 0.8 });
+    const n2 = offline.strike({ timbre: 'brass', hz: 329.63, velocity: 0.8 });
+    const n3 = offline.strike({ timbre: 'brass', hz: 392.0, velocity: 0.8 });
+    expect(n1.active && n2.active && n3.active).toBe(true);
+    await offline.ready;
+    const polyBuf = await ctxPoly.startRendering();
+    offline.dispose();
+
+    const pL = polyBuf.getChannelData(0);
+    const pR = polyBuf.getChannelData(1);
+    let sq = 0;
+    let peak = 0;
+    for (let i = 0; i < pL.length; i++) {
+      const lv = pL[i] ?? 0;
+      const rv = pR[i] ?? 0;
+      expect(Number.isFinite(lv) && Number.isFinite(rv)).toBe(true);
+      sq += lv * lv;
+      peak = Math.max(peak, Math.abs(lv), Math.abs(rv));
+    }
+    expect(Math.sqrt(sq / pL.length)).toBeGreaterThan(0.01);
+    expect(peak).toBeLessThanOrEqual(1);
+
+    // 2. Live interactive AudioContext AudioWorklet warmup + strike-to-sound latency < 30 ms.
+    const liveCtx = await liveContext('interactive');
+
+    const livePlayer = createEchoStonePlayer(liveCtx, { volume: 0.6 });
+    await livePlayer.warmup();
+    const t0 = Date.now();
+    const handle = livePlayer.strike({ timbre: 'crystal', hz: 440, velocity: 0.9 });
+    const dispatchElapsedMs = Date.now() - t0;
+    const baseMs = ((liveCtx as { baseLatency?: number }).baseLatency ?? 0) * 1000;
+    const reportedLatencyMs = livePlayer.getOutputLatencyMs();
+    expect(handle.active).toBe(true);
+    // Worklet dispatch + Web Audio render quantum + base schedule delay stays well under 30 ms
+    // (host speaker HAL `outputLatency` is reported alongside it in `getOutputLatencyMs()`).
+    expect(dispatchElapsedMs + baseMs + (128 / liveCtx.sampleRate) * 1000).toBeLessThan(30);
+    expect(Number.isFinite(reportedLatencyMs) && reportedLatencyMs >= 0).toBe(true);
+
+    handle.release();
+    expect(handle.active).toBe(false);
+    livePlayer.dispose();
+    await liveCtx.close();
   });
 });

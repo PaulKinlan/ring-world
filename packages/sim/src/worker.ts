@@ -36,7 +36,18 @@ import {
   type VolumeBrushOp,
 } from '@arcward/worldgen';
 import { handleClearWaypoint, handleLoadAtlas, handleSetWaypoint } from './atlas/state.ts';
-import { setTime, setTimeScale } from './clock/clock.ts';
+import {
+  type ClockMode,
+  clockMode,
+  enterFreeTime,
+  enterRealTime,
+  isPreviewing,
+  returnToNow,
+  ringNowS,
+  setTime,
+  setTimeScale,
+  syncRingClock,
+} from './clock/clock.ts';
 import { type LoopStep, TickLoop } from './core/loop.ts';
 import { startPath } from './core/path.ts';
 import { wrapPos } from './core/pos.ts';
@@ -79,6 +90,7 @@ import {
 } from './player/system.ts';
 import { CRASH_REPLAY_FLAG } from './replay/types.ts';
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
+import { forecastMigrations, migrationForecastContext } from './upcoming/forecast.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
 /** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
@@ -92,6 +104,8 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'setRing',
   'setTimeScale',
   'setTime',
+  'setClockMode',
+  'returnToNow',
   'setSpin',
   'teleport',
   'setMode',
@@ -105,6 +119,7 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'exportCrashReplay',
   'setCraftTier',
   'setCraftOptions',
+  'forecastMigrations',
   'snapshot',
 ];
 
@@ -449,7 +464,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
 
   function sendView(world: World): void {
     const p = world.view.pos;
-    channel.send({
+    const msg: Extract<SimToMain, { type: 'view' }> = {
       v: 1,
       type: 'view',
       pos: { ts0: p.ts0, s: p.s, u: p.u, h: p.h },
@@ -459,7 +474,34 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       spinMps: world.spin.spinMps,
       gravityG: world.spin.gravityG,
       effectiveG: world.spin.effectiveG,
-    });
+    };
+    // Ring time (61): only in the clock's `real` mode, so `free` sends the message as before.
+    if (clockMode(world.clock) === 'real') {
+      msg.ringNowS = ringNowS(world.clock);
+      msg.previewing = isPreviewing(world.clock);
+    }
+    channel.send(msg);
+  }
+
+  /** The mode main asked for (61). Kept here so a ring set later, or swapped, enters it too. */
+  let wantedClockMode: ClockMode = 'free';
+
+  /** Real time for ring time: the system clock, which keeps running while the tab sleeps. */
+  function realNowMs(): number {
+    return Date.now();
+  }
+
+  /** Put the world's clock in the wanted mode for its current ring. Drops any preview. */
+  function applyClockMode(r: Running, nowMs?: number): void {
+    if (wantedClockMode === 'real' && r.world.ring) {
+      enterRealTime(
+        r.world.clock,
+        r.world.ring,
+        typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : realNowMs(),
+      );
+    } else if (clockMode(r.world.clock) === 'real') {
+      enterFreeTime(r.world.clock);
+    }
   }
 
   function resetReplayAnchor(r: Running): void {
@@ -591,6 +633,10 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   function pump(): void {
     const r = run;
     if (!r || r.stopped) return;
+    // Ring time follows the real clock (61): correct it after a hidden tab or dropped ticks.
+    if (wantedClockMode === 'real' && syncRingClock(r.world.clock, realNowMs())) {
+      resetReplayAnchor(r);
+    }
     r.loop.advance(performance.now(), step);
     if (step.droppedMs > 0) obs.count('sim.droppedMs', step.droppedMs);
     for (let i = 0; i < step.ticks; i++) {
@@ -758,7 +804,15 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     const seq = ++ringLoadSeq;
     const targetRun = run;
     const prevRepairs = getArtificialRepairedMask(targetRun.world);
+    const prevRingSeed = targetRun.world.ring?.seed;
     setRing(targetRun.world, m.spec, m.spawn, m.look, m.altM);
+    // A new ring has its own ring time; the same ring re-sent (a class swap) keeps its clock.
+    if (
+      wantedClockMode === 'real' &&
+      (clockMode(targetRun.world.clock) !== 'real' || prevRingSeed !== targetRun.world.ring?.seed)
+    ) {
+      applyClockMode(targetRun);
+    }
     const nextRepairs = getArtificialRepairedMask(targetRun.world);
     if (prevRepairs !== nextRepairs) {
       channel.send({ v: 1, type: 'artificialRepairs', repairedMask: nextRepairs });
@@ -799,6 +853,21 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   channel.on('setTime', (m) => {
     if (!run) return;
     setTime(run.world.clock, m.timeS);
+    resetReplayAnchor(run);
+  });
+  channel.on('setClockMode', (m) => {
+    wantedClockMode = m.mode === 'real' ? 'real' : 'free';
+    if (!run) return;
+    applyClockMode(run, m.nowMs);
+    writeViewSnapshot(run);
+    if (run.world.ring) sendView(run.world);
+    resetReplayAnchor(run);
+  });
+  channel.on('returnToNow', () => {
+    if (!run) return;
+    returnToNow(run.world.clock);
+    writeViewSnapshot(run);
+    if (run.world.ring) sendView(run.world);
     resetReplayAnchor(run);
   });
   channel.on('setSpin', (m) => {
@@ -951,6 +1020,12 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     const rt = peekCraftRuntime(run.world);
     if (rt) emitCraftTelemetry(run, rt);
     resetReplayAnchor(run);
+  });
+  channel.on('forecastMigrations', (m) => {
+    // #5053: the Upcoming panel asks when migrations pass its watched places. Always answer,
+    // with `available: false` before init or while ecology is off, so the page never waits.
+    const ctx = run ? migrationForecastContext(run.world) : null;
+    channel.send({ v: 1, type: 'migrationForecast', ...forecastMigrations(ctx, m) });
   });
   channel.on('setCraftOptions', (m) => {
     if (!run?.world.flags.has(CRAFT_FLAG)) return;

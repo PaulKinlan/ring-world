@@ -29,6 +29,8 @@ import {
   PACING_METRIC_EVENT,
 } from './frame/pacing.ts';
 import { Renderer } from './frame/renderer.ts';
+import { renderGroves } from './groves/index.ts';
+import { outputRangeFor } from './hdr/range.ts';
 import { skyLightFill } from './sky/light-compat.ts';
 
 export interface RenderWorker {
@@ -207,7 +209,8 @@ function isCoalescableEarly(m: MainToRender): boolean {
     m.type === 'setQuality' ||
     m.type === 'setShaderDebug' ||
     m.type === 'setArtificialRepairs' ||
-    m.type === 'setCraftState'
+    m.type === 'setCraftState' ||
+    m.type === 'setPlantings'
   );
 }
 
@@ -444,6 +447,8 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           } else {
             r.setQuality(m.quality);
           }
+          // The settings message also says what the screen can show (42-hdr-sky).
+          r.setOutputRange(outputRangeFor(m.outputRange, m.quality, nextPreset));
           activeQuality = m.quality;
           activePreset = nextPreset;
           pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality, nextPreset));
@@ -500,6 +505,9 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         case 'setCraftState':
           r.setCraftState(m);
+          break;
+        case 'setPlantings':
+          renderGroves.set(m);
           break;
         case 'probeShaderDebug':
           void Promise.resolve(r.probeShaderDebug(m.normX, m.normY)).then(
@@ -572,6 +580,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         flags,
         quality: m.quality,
         ...(initPreset ? { preset: initPreset } : {}),
+        outputRange: outputRangeFor(m.outputRange, m.quality, initPreset),
         view,
         input,
         onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),

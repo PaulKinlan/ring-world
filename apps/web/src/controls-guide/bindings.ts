@@ -1,6 +1,16 @@
 // Pure adaptive control-binding tables, A11y storage reader, and `?` (`Shift+/`) hotkey guard
 // for `?flags=controls-guide`. Zero DOM construction and zero heavy package imports.
 import {
+  type Action,
+  type BindingDeviceGroup,
+  type Bindings,
+  bindingDeviceGroup,
+  classifyBindingDevice,
+  defaultBindings,
+  formatBindingCode,
+  parseBindingsPayload,
+} from '@arcward/input';
+import {
   hasOpenModalDialog,
   isCleanViewActive,
   isEditableKeyTarget,
@@ -10,8 +20,11 @@ import {
 export const CONTROLS_GUIDE_FLAG = 'controls-guide';
 export const CONTROLS_A11Y_STORAGE_KEY = 'arcward.a11y.v1';
 export const CONTROLS_A11Y_CHANGE_EVENT = 'arcward:a11y-settings-change';
+export const CONTROLS_OPTIONS_STORAGE_KEY = 'arcward.options.v1';
+export const CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT = 'arcward:custom-bindings-change';
 /** Hard UTF-8 byte cap before `JSON.parse` when reading `arcward.a11y.v1` from storage. */
 export const MAX_CONTROLS_A11Y_BYTES = 16_384;
+const FORBIDDEN_OPTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const textEncoder = new TextEncoder();
 
@@ -167,10 +180,83 @@ export function formatOneHandedPresetLabel(preset: ControlsOneHandedPreset): str
   return 'Standard';
 }
 
+/** Reads custom `arcward.options.v1` bindings safely or returns `null` when absent/invalid. */
+export function readControlsCustomBindings(
+  storage: Pick<Storage, 'getItem'> | null | undefined,
+): Bindings | null {
+  if (!storage || typeof storage.getItem !== 'function') return null;
+  try {
+    const raw = storage.getItem(CONTROLS_OPTIONS_STORAGE_KEY);
+    if (!raw) return null;
+    if (
+      raw.length > MAX_CONTROLS_A11Y_BYTES ||
+      textEncoder.encode(raw).byteLength > MAX_CONTROLS_A11Y_BYTES
+    ) {
+      return null;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    if (!Object.hasOwn(rec, 'customBindings') || FORBIDDEN_OPTION_KEYS.has('customBindings')) {
+      return null;
+    }
+    const outcome = parseBindingsPayload(rec.customBindings, defaultBindings);
+    return outcome.ok ? outcome.bindings : null;
+  } catch {
+    return null;
+  }
+}
+
+function codesInGroup(list: readonly string[], group: BindingDeviceGroup): string[] {
+  const out: string[] = [];
+  for (const code of list) {
+    const dev = classifyBindingDevice(code);
+    if (dev !== 'unknown' && bindingDeviceGroup(dev) === group) {
+      out.push(code);
+    }
+  }
+  return out;
+}
+
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function customGroupDisplay(
+  customBindings: Bindings | null | undefined,
+  action: Action,
+  group: BindingDeviceGroup,
+): string | null {
+  if (!customBindings) return null;
+  const cur = codesInGroup(customBindings[action], group);
+  const def = codesInGroup(defaultBindings[action], group);
+  if (sameList(cur, def)) return null;
+  return cur.length > 0 ? cur.map((c) => formatBindingCode(c)).join(' · ') : 'Unbound';
+}
+
+function customMovementDisplay(customBindings: Bindings | null | undefined): string | null {
+  if (!customBindings) return null;
+  const dirs: readonly Action[] = ['moveForward', 'moveLeft', 'moveBack', 'moveRight'];
+  let changed = false;
+  const labels: string[] = [];
+  for (const action of dirs) {
+    const cur = codesInGroup(customBindings[action], 'pointer-key');
+    const def = codesInGroup(defaultBindings[action], 'pointer-key');
+    if (!sameList(cur, def)) changed = true;
+    labels.push(cur[0] ? formatBindingCode(cur[0]) : '—');
+  }
+  return changed ? labels.join(' ') : null;
+}
+
 /** Builds live-adaptive Traversal and Exploration control rows for the active mode & A11y state. */
 export function buildControlGroups(
   mode: ControlsInputMode,
   a11y: ControlsA11ySnapshot,
+  customBindings?: Bindings | null,
 ): readonly ControlBindingGroup[] {
   const toggleMode = a11y.holdToToggleInput;
   const holdVerb = toggleMode ? 'Toggle' : 'Hold';
@@ -219,7 +305,12 @@ export function buildControlGroups(
       },
     ];
   } else if (mode === 'gamepad') {
-    surveyKey = toggleMode ? 'X / Square (Toggle)' : 'Hold X / Square';
+    const customSurveyPad = customGroupDisplay(customBindings, 'survey', 'gamepad');
+    const customRunPad = customGroupDisplay(customBindings, 'run', 'gamepad');
+    const customJumpPad = customGroupDisplay(customBindings, 'jump', 'gamepad');
+    const customFlyPad = customGroupDisplay(customBindings, 'flyToggle', 'gamepad');
+    const surveyPadLabel = customSurveyPad ?? 'X / Square';
+    surveyKey = toggleMode ? `${surveyPadLabel} (Toggle)` : `Hold ${surveyPadLabel}`;
     traversalRows = [
       {
         action: 'Move & Look',
@@ -229,19 +320,19 @@ export function buildControlGroups(
       },
       {
         action: 'Sprint / Strider',
-        keys: 'L3 Click (Toggle)',
+        keys: customRunPad ?? 'L3 Click (Toggle)',
         note: 'Auto-releases cleanly when stick returns to neutral',
         devices: ['gamepad'],
       },
       {
         action: 'Jump / Coyote-Jump',
-        keys: 'A / Cross',
+        keys: customJumpPad ?? 'A / Cross',
         note: 'Tap aloft to deploy glider',
         devices: ['gamepad'],
       },
       {
         action: 'Walk ↔ Fly & Altitude',
-        keys: 'Y / Triangle · R2 / L2',
+        keys: `${customFlyPad ?? 'Y / Triangle'} · R2 / L2`,
         note: 'Analog R2 ascend, L2 descend while flying',
         devices: ['gamepad'],
       },
@@ -261,24 +352,38 @@ export function buildControlGroups(
   } else {
     const isLeft = a11y.oneHandedPreset === 'left-hand';
     const isRight = a11y.oneHandedPreset === 'right-hand';
-    const moveKeys = isRight ? 'I J K L / Arrows' : 'W A S D';
+    const customMove = customMovementDisplay(customBindings);
+    const customRun = customGroupDisplay(customBindings, 'run', 'pointer-key');
+    const customJump = customGroupDisplay(customBindings, 'jump', 'pointer-key');
+    const customFly = customGroupDisplay(customBindings, 'flyToggle', 'pointer-key');
+    const customSurvey = customGroupDisplay(customBindings, 'survey', 'pointer-key');
+
+    const moveKeys = customMove ?? (isRight ? 'I J K L / Arrows' : 'W A S D');
     const lookKeys = isLeft
       ? 'Q / E Turn · R / F Pitch'
       : isRight
         ? 'U / O Turn · H / N Pitch'
         : 'Drag Trackpad · L Lock';
-    const sprintKey = isRight ? 'Right Shift' : 'Shift';
-    surveyKey = isLeft ? `${holdVerb} G` : isRight ? `${holdVerb} P / Click` : `${holdVerb} Click`;
+    const sprintKey = customRun ?? (isRight ? 'Right Shift' : 'Shift');
+    surveyKey = customSurvey
+      ? `${holdVerb} ${customSurvey}`
+      : isLeft
+        ? `${holdVerb} G`
+        : isRight
+          ? `${holdVerb} P / Click`
+          : `${holdVerb} Click`;
 
     traversalRows = [
       {
         action: 'Walk / Strafe',
         keys: moveKeys,
-        note: isLeft
-          ? 'Left-Hand one-handed preset active'
-          : isRight
-            ? 'Right-Hand one-handed preset active'
-            : 'Standard movement',
+        note: customMove
+          ? 'Custom movement bindings active'
+          : isLeft
+            ? 'Left-Hand one-handed preset active'
+            : isRight
+              ? 'Right-Hand one-handed preset active'
+              : 'Standard movement',
         devices: ['keyboard', 'gamepad'],
       },
       {
@@ -300,13 +405,13 @@ export function buildControlGroups(
       },
       {
         action: 'Jump / Coyote-Jump',
-        keys: 'Space',
+        keys: customJump ?? 'Space',
         note: 'Tap again in midair to deploy glider',
         devices: ['keyboard', 'gamepad'],
       },
       {
         action: 'Walk ↔ Fly',
-        keys: 'Double-Tap Space · F',
+        keys: customFly ?? 'Double-Tap Space · F',
         note: 'Switch smoothly between ground and flight',
         devices: ['keyboard', 'gamepad'],
       },

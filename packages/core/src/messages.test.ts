@@ -43,6 +43,7 @@ describe('messages', () => {
       'probeShaderDebug',
       'shaderDebugProbe',
       'setCraftState',
+      'setHullView',
       'captureFrame',
       'capturedFrame',
       'snapshot',
@@ -63,6 +64,8 @@ describe('messages', () => {
       'exportCrashReplay',
       'setCraftTier',
       'setCraftOptions',
+      'forecastMigrations',
+      'hullWalk',
       'view',
       'survey',
       'pathDone',
@@ -71,6 +74,8 @@ describe('messages', () => {
       'artificialRepairs',
       'crashReplay',
       'craft',
+      'migrationForecast',
+      'hullWalkState',
       'obs',
     ];
     for (const type of allTypes) {

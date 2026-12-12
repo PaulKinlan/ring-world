@@ -1,6 +1,6 @@
 # 56. Seed carrying (idea G6)
 
-Status: **proposed design, nothing built.** Idea G6 of
+Status: **being built behind `?flags=seed-carrying`** (see "As built" below). Idea G6 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -52,6 +52,57 @@ Flag: `?flags=seed-carrying`. 4 tasks, one issue each.
 | `sim-seed-carrying` | `packages/sim` | M | 2 | Gather seeds, carry them, plant them |
 | `render-planted-groves-arch` | `packages/worldgen` | S | 2 | Large groves tint the arch |
 | `web-seed-carrying` | `apps/web` | S | 2 | Seed pouch, planting prompt and grove notes |
+
+## As built
+
+`worldgen-planted-groves` (#4939, 2026-12-11), in `packages/worldgen/src/groves/`:
+
+- A lineage is a plant species from `plantSpecies()`. Its comfort bands for temperature and
+  wetness are measured from where it grows wild on the ring it is planted on.
+- Fit is the lowest of: ground (under water, wrong material), slope, altitude, temperature,
+  wetness. The lowest one is the "limiting factor" the survey tool names.
+- A planting's time is ring time (`ringTimeS`, design 61), never the previewed clock.
+- SC1 as defaulted: saplings at 7 days, size limit at 30 days, each plant full size 30 days
+  after the grove's edge reaches it. SC2: the hard limit is a 96 m radius (about 200 trees).
+  A fit under 0.25 sprouts and dies back within 30 days.
+- Only trees are placed. A tile carries at most 208 grove plants (the 0.3 ms budget).
+
+`sim-seed-carrying` (#4940, 2026-12-11), in `packages/sim/src/seeds/` (`RingSeedLog`):
+
+- Seeds come from the nearest tree within 4 m, wild or planted, and only when it is mature
+  (at least 70% of full size; wild trees always are). One gathering gives 3 seeds.
+- The seed pouch is its own small store (12 seeds a plant, 36 in all), not the survival
+  pack, so seed carrying works without `?flags=survival`.
+- Planting uses one seed. It is refused with a reason under water, on bare rock or
+  foundation, on ground the plant never roots in, within 32 m of another planting, after 3
+  plantings by the same author in 24 hours, or past 256 records on a ring. A place the plant
+  only dislikes is accepted, and the grove fails in its own time.
+- The survey readout for a planting gives fit, limiting factor, age, stage and radius.
+- Records are local only. The author is a label (`local`), not an identity: nothing is sent
+  to a shared world until the identity work (#4859, design 40) is done.
+
+`render-planted-groves-arch` (#4941, 2026-12-11), in `packages/worldgen/src/groves/overview.ts`:
+
+- `groveOverviewPatches(ctx, overview, plantings, timeS)` returns a patch list (texel, new
+  bytes, old bytes); `applyGrovesToOverview` writes it into the overview in place and
+  `undoGroveOverviewPatches` takes it out. The overview is never rebuilt.
+- To scale, a grove only shows where texels are metres across (cylinder worlds). On a ring a
+  texel is kilometres across, so a full-grown grove also marks its one texel, not to scale
+  (proposed decision `2026-12-11-groves-mark-the-arch`, question
+  `docs/questions/2026-12-11-groves-on-the-arch.md`).
+
+`web-seed-carrying` (#4942, 2026-12-11), in `apps/web/src/seed-carrying/`, flag `seed-carrying`:
+
+- A "Seeds" panel: a gather prompt beside a full-grown tree, the seed pouch with a "Plant
+  here" button for each seed that would be accepted where the player stands (a reason is
+  shown when none would), and the player's groves with stage, age, how each is doing, a way
+  marker and a remove button.
+- Grove age is ring time (design 61). The game's time controls do not age a grove. The panel
+  can show the list as it will be in a week, a month or a season.
+- Plantings are kept in the browser, per ring (`arcward.seed-carrying.v1:<ring key>`), and
+  travel in the world file.
+- Not yet drawn in the world or on the arch: the render worker cannot see the plantings.
+  Tasks `contract-planted-groves` and `render-planted-groves-world` do that.
 
 ## When
 

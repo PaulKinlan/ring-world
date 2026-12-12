@@ -3,6 +3,7 @@
 import { obs } from '@arcward/obs';
 import type { ExpeditionJournalController } from '../expedition-journal/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const EXPEDITION_JOURNAL_FLAG = 'expedition-journal';
 
@@ -16,14 +17,19 @@ const flag: FeatureFlag = {
     let stopped = false;
     let ctrl: ExpeditionJournalController | null = null;
 
-    void import('../expedition-journal/boot.ts')
-      .then(({ attachExpeditionJournal }) => {
+    mountLazyFlag(
+      () => import('../expedition-journal/boot.ts'),
+      ({ attachExpeditionJournal }) => {
         if (stopped) return;
         ctrl = attachExpeditionJournal(app);
-      })
-      .catch((err: unknown) => {
-        obs.error(err, { source: 'expedition-journal-flag' });
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          obs.error(err, { source: 'expedition-journal-flag' });
+        },
+      },
+    );
 
     return () => {
       if (stopped) return;
