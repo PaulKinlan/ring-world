@@ -1,7 +1,7 @@
 # Log: #5332 + #5333 — `web/gpu-help` unwrapped shell command & above-the-fold primary actions
 
 - **Issues:** `Closes #5332`, `Closes #5333`
-- **Branch:** `antigravity/fix-5332-5333-gpu-help-mobile-fold` (from `origin/main` `338ab0a06`)
+- **Branch:** `antigravity/fix-5332-5333-gpu-help-mobile-fold` (synced with `origin/main` `f9b2d910d`)
 - **Date:** 2026-12-12
 
 ## Problem
@@ -21,4 +21,5 @@
 
 ## Verification
 
-- Pending off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`) and final `[chromium-slot]` uncached `TURBO_FORCE=true pnpm check --strict`.
+- Off-GPU strict check on `7d94a17dd`: `pnpm install --frozen-lockfile --prefer-offline && TURBO_FORCE=true pnpm check --strict --browser=none` passed in `21 s` (`0` cached: `19/19` repo checks in `3.4 s`; `4/4` Turbo tasks in `17.6 s`, `@arcward/web` lint, `tsc`, `vite build`, and Node `368/368` files / `2258/2258` tests in `15.58 s`).
+- Final full Chromium + Node verification (`TURBO_FORCE=true pnpm check --strict` after merging latest `origin/main`): recorded on PR #5411 for the final HEAD commit.
