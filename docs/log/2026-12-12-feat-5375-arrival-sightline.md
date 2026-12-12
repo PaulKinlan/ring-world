@@ -34,4 +34,4 @@
   - `oneill-habitat-v1` (`closedCylinder`, real generator): `best = 77.0 ms`, `norm = 77.0 ms` (`factor = 1.00`, `< 350 ms` CI cap)
   - `oneill-banded-v1` (`bandedCylinder`, omitted `bands`, real generator): `best = 10.7 ms`, `norm = 10.7 ms` (`factor = 1.00`)
 - `[web-first-light] advanceView`: `0.12 us/view` (budget `100 us`).
-- Off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`) & full Chromium `pnpm check --strict`: pending `[chromium-slot]`.
+- Off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none` on `4ce37b286`): **`pnpm check passed on 4ce37b286 in 71 s`** (`20/20` repo checks incl. `ratchets`, `4/4` uncached Turbo tasks, `369/369` Node test files / `2278/2278` tests); filed `found` bug `#5497` for `packages/worldgen` `baseHeightAt`. Full Chromium `pnpm check --strict`: pending `[chromium-slot]`.
