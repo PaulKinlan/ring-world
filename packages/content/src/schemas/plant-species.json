@@ -95,6 +95,14 @@
       "maxItems": 2,
       "items": { "$ref": "#/$defs/rgb" }
     },
+    "leafHabit": {
+      "description": "Whether the plant drops its leaves (trees) or dies back (ground cover) in the cold season (design 62). Absent counts as evergreen.",
+      "enum": ["evergreen", "deciduous"]
+    },
+    "autumnColour": {
+      "$ref": "#/$defs/rgb",
+      "description": "Linear RGB the foliage turns to before it falls (design 62). Absent means a warm amber."
+    },
     "shape": {
       "$ref": "#/$defs/plantShape",
       "description": "Branching and crown rules. Required when kind is tree; omitted when kind is groundcover."

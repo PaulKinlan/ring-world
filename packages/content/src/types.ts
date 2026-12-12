@@ -157,7 +157,21 @@ export interface PlantSpeciesBase {
   barkColour: Rgb;
   /** Linear RGB [a, b] foliage colours; per-instance tint interpolates between them. */
   leafColours: readonly [Rgb, Rgb];
+  /**
+   * Whether the plant drops its leaves (trees) or dies back (ground cover) in the cold season
+   * (62-the-land-through-the-year). Absent counts as evergreen (choice SL3): read it with
+   * `leafHabitOf`.
+   */
+  leafHabit?: PlantLeafHabit;
+  /**
+   * Linear RGB the foliage turns to before it falls. Absent means a warm amber (choice SL5):
+   * read it with `autumnColourOf`.
+   */
+  autumnColour?: Rgb;
 }
+
+/** Evergreen plants keep their foliage all year; deciduous ones turn and drop it. */
+export type PlantLeafHabit = 'evergreen' | 'deciduous';
 
 export interface TreeSpecies extends PlantSpeciesBase {
   kind: 'tree';

@@ -13,6 +13,8 @@
   "heightM": [14, 26],
   "barkColour": [0.24, 0.21, 0.28],
   "leafColours": [[0.36, 0.05, 0.68], [0.76, 0.22, 0.94]],
+  "leafHabit": "deciduous",
+  "autumnColour": [0.55, 0.2, 0.06],
   "shape": {
     "trunkTaper": 0.56,
     "branchAngleDeg": [14, 26],

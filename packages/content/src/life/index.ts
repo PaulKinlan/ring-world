@@ -7,6 +7,7 @@ import {
   validatePlantSpecies,
 } from './load.ts';
 
+export { autumnColourOf, DEFAULT_AUTUMN_COLOUR, leafHabitOf } from './leaf-habit.ts';
 export {
   type LoadedPlantSpecies,
   loadPlantSpecies,

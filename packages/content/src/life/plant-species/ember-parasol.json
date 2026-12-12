@@ -13,6 +13,7 @@
   "heightM": [12, 22],
   "barkColour": [0.18, 0.09, 0.05],
   "leafColours": [[0.82, 0.16, 0.03], [0.98, 0.44, 0.06]],
+  "leafHabit": "evergreen",
   "shape": {
     "trunkTaper": 0.68,
     "branchAngleDeg": [46, 66],
