@@ -1,4 +1,4 @@
-# 67 · R2 Public Media Offload and Private Sourcemaps
+# 68 · R2 Public Media Offload and Private Sourcemaps
 
 Status: Proposed cutover architecture & collector implementation (`#5451`, Wave 34, parent `#5421`).
 

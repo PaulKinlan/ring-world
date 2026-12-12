@@ -1977,3 +1977,186 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     ctrl.stop();
   });
 });
+
+describe('web/live-presence — graceful unavailable fallback on repeated upgrade failures (#5490)', () => {
+  it('stops reconnect churn after repeated never-opened failures, formats calm solo status, and recovers on wakeup', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const sockets: MockWebSocket[] = [];
+    let now = 10_000;
+    const statuses: LivePresenceStatus[] = [];
+
+    const client = createLivePresenceClient({
+      ringKey: ringKey(spec),
+      circumferenceM: spec.circumferenceM,
+      sharedMode: true,
+      origin: 'https://arcward.app',
+      localEntityId: 55,
+      maxConnectFailures: 3,
+      reconnectBackoff: { baseMs: 1_000, maxMs: 1_000, jitterFraction: 0 },
+      nowMs: () => now,
+      createSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      onStatusChange: (st) => statuses.push(st),
+    });
+
+    const sample = { pos: { ts0: 16, s: 0, u: 1024, h: 10 }, yaw: 0, pitch: 0 };
+
+    // Attempt 1 (initial): both presence and shard fail without opening -> still reconnecting.
+    client.tick(sample);
+    expect(sockets).toHaveLength(2);
+    for (const s of sockets) s.simulateDisconnect();
+    expect(client.status().unavailable).toBe(false);
+    expect(client.status().reconnecting).toBe(true);
+
+    // Attempt 2: advance past backoff, fail without opening again.
+    now += 1_000;
+    client.tick(sample);
+    expect(sockets).toHaveLength(4);
+    for (const s of sockets.slice(2)) s.simulateDisconnect();
+    expect(client.status().unavailable).toBe(false);
+    expect(client.status().reconnecting).toBe(true);
+
+    // Attempt 3: final failure triggers calm unavailable fallback and cancels reconnect churn!
+    now += 1_000;
+    client.tick(sample);
+    expect(sockets).toHaveLength(6);
+    for (const s of sockets.slice(4)) s.simulateDisconnect();
+    expect(client.status().unavailable).toBe(true);
+    expect(client.status().reconnecting).toBe(false);
+    expect(client.status().reconnectInMs).toBeNull();
+
+    // Format health readout calmly when unavailable.
+    const health = formatLivePresenceHealth(client.status());
+    expect(health).toMatchObject({
+      text: 'Live presence unavailable — exploring solo',
+      tone: 'offline',
+    });
+
+    // Subsequent ticks over a long period MUST NOT open any new sockets (zero reconnect churn!).
+    for (let i = 0; i < 10; i++) {
+      now += 5_000;
+      client.tick(sample);
+    }
+    expect(sockets).toHaveLength(6);
+
+    // Tab wakeup / network online clears unavailable state and allows clean recovery!
+    client.handleWakeup();
+    expect(client.status().unavailable).toBe(false);
+    expect(sockets).toHaveLength(8);
+    for (const s of sockets.slice(6)) s.open();
+    expect(client.status().presenceConnected).toBe(true);
+    expect(client.status().connectedShards).toBe(1);
+    expect(statuses.some((s) => s.unavailable)).toBe(true);
+
+    client.stop();
+  });
+
+  it('surfaces "Live presence unavailable — exploring solo" in the pill and disables Go Public while unavailable', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const sockets: MockWebSocket[] = [];
+    let now = 30_000;
+
+    interface MiniEl {
+      className: string;
+      textContent: string;
+      title: string;
+      type: string;
+      hidden: boolean;
+      disabled: boolean;
+      attrs: Map<string, string>;
+      children: MiniEl[];
+      setAttribute(k: string, v: string): void;
+      getAttribute(k: string): string | null;
+      removeAttribute(k: string): void;
+      appendChild(c: MiniEl): MiniEl;
+      addEventListener(): void;
+      removeEventListener(): void;
+      remove(): void;
+    }
+    const makeEl = (): MiniEl => ({
+      className: '',
+      textContent: '',
+      title: '',
+      type: '',
+      hidden: false,
+      disabled: false,
+      attrs: new Map(),
+      children: [],
+      setAttribute(k, v) {
+        this.attrs.set(k, v);
+      },
+      getAttribute(k) {
+        return this.attrs.get(k) ?? null;
+      },
+      removeAttribute(k) {
+        this.attrs.delete(k);
+      },
+      appendChild(c) {
+        this.children.push(c);
+        return c;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      remove() {},
+    });
+
+    const head = makeEl();
+    const body = makeEl();
+    const stubDoc = {
+      head,
+      body,
+      visibilityState: 'visible',
+      createElement: () => makeEl(),
+      getElementById: () => null,
+      dispatchEvent: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      documentElement: { classList: { contains: () => false } },
+      querySelector: () => null,
+    } as unknown as Document;
+
+    const app = {
+      spec,
+      readLiveView: () => ({
+        pos: { ts0: 16, s: 0, u: 1024, h: 10 },
+        look: [0, 0] as [number, number],
+      }),
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>;
+
+    const ctrl = attachLivePresence(app, {
+      pathname: '/w/amber-hollow',
+      doc: stubDoc,
+      win: null,
+      manualTickOnly: true,
+      maxConnectFailures: 2,
+      reconnectBackoff: { baseMs: 500, maxMs: 500, jitterFraction: 0 },
+      nowMs: () => now,
+      createSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    ctrl.tickNow();
+    for (const s of sockets) s.simulateDisconnect();
+    now += 500;
+    ctrl.tickNow();
+    for (const s of sockets.slice(2)) s.simulateDisconnect();
+
+    const pill = body.children[0] as MiniEl;
+    const healthSpan = pill.children.find((c) => c.getAttribute('data-role') === 'link-health');
+    const visBtn = pill.children.find((c) => c.getAttribute('data-role') === 'visibility-toggle');
+    expect(ctrl.status().unavailable).toBe(true);
+    expect(healthSpan?.textContent).toBe('Live presence unavailable — exploring solo');
+    expect(healthSpan?.getAttribute('data-health')).toBe('offline');
+    expect(visBtn?.disabled).toBe(true);
+
+    ctrl.stop();
+  });
+});

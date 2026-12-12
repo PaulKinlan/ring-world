@@ -1,13 +1,8 @@
 // `pnpm check`: the local merge gate every agent and contributor runs (decision 2026-12-10-agents-run-the-check).
-//
-// It does only what the change needs, as fast as possible:
-//   1. Repo checks (`tools/check/src/cli.ts`) using a shared file snapshot;
-//   2. Turbo DAG (`typecheck`, `lint`, `test:node`, `build`) for affected packages, followed by
-//      serialized `test:browser` (`--concurrency=1`, #4620)
-//      for packages whose own files changed (using one shared Playwright Chromium server when
-//      available via `ARCWARD_BROWSER_WS_ENDPOINT`);
-//   3. Writes a SHA-bound `.git/arcward-check-receipt.json` on pass so `.githooks/pre-push` and
-//      `pnpm pr:merge <pr>` can verify the exact commit was checked.
+//   1. Repo checks (`tools/check/src/cli.ts --skip-bundle-budget`) using a shared file snapshot;
+//   2. Turbo DAG (`typecheck`, `lint`, `test:node`, `build`) + post-build `bundle-budget` ratchet (#5477),
+//      followed by serialized `test:browser` (`--concurrency=1`, #4620) with shared Playwright Chromium;
+//   3. Writes a SHA-bound `.git/arcward-check-receipt.json` on pass for pre-push / `pnpm pr:merge`.
 //
 //   pnpm check                 the gate (leaf-targeted browser tests + smoke by default)
 //   pnpm check --strict        also fail if working tree is dirty or origin/main is not merged
@@ -32,6 +27,7 @@ import {
   resolveCheckSlots,
 } from './check-slots.ts';
 import { stripNonImportCode } from './imports.ts';
+import { runPostBuildBundleBudget } from './ratchets/bundle-budget.ts';
 import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -512,8 +508,9 @@ async function main() {
   const coreTasks = ['typecheck', 'lint', 'test:node', ...(noBuild ? [] : ['build'])];
   const recordedTasks = ['repo-checks', ...coreTasks, ...(willRunBrowser ? ['test:browser'] : [])];
 
-  // Phase 1: fast repository static checks (~1-2 s with shared RepoSnapshot).
-  const repoRes = await runStreaming('repo checks', 'node', ['tools/check/src/cli.ts']);
+  // Phase 1: fast repository static checks (defer bundle-budget until after Phase 2a web:build, #5477).
+  const cliArgs = ['tools/check/src/cli.ts', '--skip-bundle-budget'];
+  const repoRes = await runStreaming('repo checks', 'node', cliArgs);
   let ok = repoRes.ok;
 
   // Phase 2: acquire cross-worktree Phase 2a slot, run Node DAG, release slot BEFORE Phase 2b
@@ -600,6 +597,7 @@ async function main() {
         );
         ok = mainRes.ok && ok;
         outputs.push(mainRes.output);
+        if (!runPostBuildBundleBudget(ROOT, mainRes.output, noBuild)) ok = false;
       }
     } finally {
       releaseCheckLease();
