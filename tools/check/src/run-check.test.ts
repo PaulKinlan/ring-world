@@ -178,4 +178,14 @@ describe('run-check smart browser filtering', () => {
     expect(src).toContain("process.once('SIGINT', onSignal)");
     expect(src).toContain("process.once('SIGTERM', onSignal)");
   });
+
+  it('wires resolveSharedTurboCacheArgs, buildPhase2bBrowserSchedule, and receipt browser mapping', () => {
+    const src = readFileSync(join(REPO_ROOT, 'tools/check/src/run-check.ts'), 'utf8');
+    expect(src).toContain('resolveSharedTurboCacheArgs(process.env)');
+    expect(src).toContain('...sharedCache.args');
+    expect(src).toContain('buildPhase2bBrowserSchedule({');
+    expect(src).toContain("args.includes('--full-tests')");
+    expect(src).toContain("browserArg === 'affected'");
+    expect(src).toContain("browser: browser === 'affected' ? 'changed' : browser");
+  });
 });

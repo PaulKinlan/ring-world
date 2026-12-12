@@ -9,17 +9,22 @@
 //   3. Writes a SHA-bound `.git/arcward-check-receipt.json` on pass so `.githooks/pre-push` and
 //      `pnpm pr:merge <pr>` can verify the exact commit was checked.
 //
-//   pnpm check                 the gate
+//   pnpm check                 the gate (leaf-targeted browser tests + smoke by default)
 //   pnpm check --strict        also fail if working tree is dirty or origin/main is not merged
 //   pnpm check --all           every package, every test (Node + Browser + Build)
+//   pnpm check --full-tests    force full-package browser suites for affected packages
+//   pnpm check --browser=affected  targeted leaf browser tests + core smoke (default)
+//   pnpm check --browser=changed   full-package browser tests for changed browser packages
 //   pnpm check --browser=all   browser tests in every affected package
 //   pnpm check --browser=none  Node tests + build only
 //   pnpm check --no-build      skip build tasks during fast local iteration
 //   pnpm check --no-shared-browser  disable shared Chromium server reuse
+//   ARCWARD_TURBO_CACHE_DIR=/abs/dir  opt-in shared cross-worktree Turbo cache
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildPhase2bBrowserSchedule, resolveSharedTurboCacheArgs } from './affected-tests.ts';
 import {
   acquireCheckSlot,
   type CheckSlotLease,
@@ -46,7 +51,7 @@ export const ROOT_INPUTS = [
 // Repo-wide asset/hook directories whose edits should trigger broad verification.
 export const ROOT_INPUT_PREFIXES = ['assets/models/', 'assets/surfaces/', '.githooks/'] as const;
 
-export type BrowserMode = 'changed' | 'all' | 'none';
+export type BrowserMode = 'changed' | 'affected' | 'all' | 'none';
 
 function git(args: string[]): string | undefined {
   const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' });
@@ -444,9 +449,19 @@ async function main() {
   const strict = args.includes('--strict');
   const noBuild = args.includes('--no-build');
   const noSharedBrowser = args.includes('--no-shared-browser');
+  const fullTests = args.includes('--full-tests');
   const browserArg = args.find((a) => a.startsWith('--browser='))?.split('=')[1];
   const browser: BrowserMode =
-    browserArg === 'all' || browserArg === 'none' ? browserArg : all ? 'all' : 'changed';
+    browserArg === 'all' ||
+    browserArg === 'none' ||
+    browserArg === 'changed' ||
+    browserArg === 'affected'
+      ? browserArg
+      : all
+        ? 'all'
+        : fullTests
+          ? 'changed'
+          : 'affected';
   const start = performance.now();
 
   const gitState = readGitState(ROOT);
@@ -467,16 +482,26 @@ async function main() {
     console.warn(`⚠ ${msg}`);
   }
 
+  const sharedCache = resolveSharedTurboCacheArgs(process.env);
+  if (sharedCache.warning) {
+    console.warn(`⚠ ${sharedCache.warning}`);
+  } else if (sharedCache.cacheDir) {
+    console.log(`  [turbo-cache] using shared cache dir: ${sharedCache.cacheDir}`);
+  }
+
   const base = all ? undefined : findBase();
   const env: NodeJS.ProcessEnv = base ? { TURBO_SCM_BASE: base } : {};
   if (!all && !base) console.log('No origin/main to compare with: checking everything.');
 
   const files = base ? changedFiles(base) : [];
   const rootChanged = base ? isRootInputChanged(files) : true;
-  const changedBrowserNames = base ? resolveChangedBrowserNames(files, browser, ROOT) : [];
+  const lookupBrowser: 'changed' | 'all' | 'none' = browser === 'affected' ? 'changed' : browser;
+  const changedBrowserNames = base ? resolveChangedBrowserNames(files, lookupBrowser, ROOT) : [];
 
   const runAllBrowser = browser === 'all' || (!base && browser !== 'none');
-  const willRunBrowser = runAllBrowser || (browser === 'changed' && changedBrowserNames.length > 0);
+  const willRunBrowser =
+    runAllBrowser ||
+    ((browser === 'changed' || browser === 'affected') && changedBrowserNames.length > 0);
 
   const turboPrefix = ['exec', 'turbo', 'run'];
   const quiet = ['--output-logs=new-only', '--continue'];
@@ -563,7 +588,14 @@ async function main() {
         const mainRes = await runStreaming(
           mainLabel,
           'pnpm',
-          [...turboPrefix, ...coreTasks, ...coreScope, ...quiet, `--concurrency=${dagConcurrency}`],
+          [
+            ...turboPrefix,
+            ...coreTasks,
+            ...coreScope,
+            ...sharedCache.args,
+            ...quiet,
+            `--concurrency=${dagConcurrency}`,
+          ],
           env,
         );
         ok = mainRes.ok && ok;
@@ -597,20 +629,29 @@ async function main() {
             no_proxy: loopbackNoProxy,
           }
         : env;
-      const browserFilters = runAllBrowser
-        ? coreScope
-        : changedBrowserNames.map((n) => `--filter=${n}`);
-      const browserLabel = runAllBrowser
-        ? 'browser tests (all affected)'
-        : `browser tests (${changedBrowserNames.join(', ')})`;
-      const browserRes = await runStreaming(
-        browserLabel,
-        'pnpm',
-        [...turboPrefix, 'test:browser', ...browserFilters, ...quiet, '--concurrency=1'],
-        turboEnv,
-      );
-      ok = browserRes.ok && ok;
-      outputs.push(browserRes.output);
+
+      const schedule = buildPhase2bBrowserSchedule({
+        browser,
+        runAllBrowser,
+        fullTests,
+        base,
+        all,
+        rootChanged,
+        changedFiles: files,
+        changedBrowserNames,
+        coreScope,
+        turboPrefix,
+        cacheArgs: sharedCache.args,
+        quiet,
+        repoRoot: ROOT,
+      });
+      for (const line of schedule.logs) console.log(line);
+      for (const cmd of schedule.commands) {
+        if (cancelled) break;
+        const browserRes = await runStreaming(cmd.label, 'pnpm', cmd.args, turboEnv);
+        ok = browserRes.ok && ok;
+        outputs.push(browserRes.output);
+      }
     }
   } finally {
     cancelled = true;
@@ -642,7 +683,7 @@ async function main() {
       originMainMerged: finalState.originMainMerged,
       dirty: finalState.dirty,
       mode: !base || all ? 'all' : 'affected',
-      browser,
+      browser: browser === 'affected' ? 'changed' : browser,
       tasks: recordedTasks,
       durationSec: Number(total.toFixed(2)),
       timestamp: new Date().toISOString(),
