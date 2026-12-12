@@ -385,6 +385,9 @@ describe('GlacierCalvingPass (?flags=glacier-calving, order 373)', () => {
       packOptions: { spawnChance: 1 },
     });
     await pass.init(device, ring);
+    // Lazy boot: init() compiles 0 GPU resources until warmupGpu() or first active encode().
+    expect(pass.stats.usedF16).toBe(false);
+    await pass.warmupGpu();
     expect(pass.stats.usedF16).toBe(true);
 
     const depthView = { label: 'depth' } as unknown as GPUTextureView;
@@ -503,11 +506,13 @@ describe('GlacierCalvingPass (?flags=glacier-calving, order 373)', () => {
       packOptions: { spawnChance: 1 },
     });
     await fbPass.init(fbMock.device, ring);
+    expect(fbMock.createRenderPipeline).toHaveBeenCalledTimes(0);
+    await fbPass.warmupGpu();
     expect(fbMock.createRenderPipeline).toHaveBeenCalledTimes(1);
     expect(fbPass.usingF16).toBe(false);
     fbPass.destroy();
 
-    // 5. Mid-init destroy() aborts cleanly without leaking buffers.
+    // 5. Mid-warmup destroy() aborts cleanly without leaking buffers.
     let resolvePipe!: (v: { label: string }) => void;
     const slowDevice = makeMockDevice(false);
     slowDevice.createRenderPipelineAsync.mockImplementation(
@@ -517,10 +522,11 @@ describe('GlacierCalvingPass (?flags=glacier-calving, order 373)', () => {
         }),
     );
     const pass2 = createGlacierCalvingPass();
-    const initPromise = pass2.init(slowDevice.device, ring);
+    await pass2.init(slowDevice.device, ring);
+    const warmupPromise = pass2.warmupGpu();
     pass2.destroy();
     resolvePipe({ label: 'stale' });
-    await initPromise;
+    await warmupPromise;
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
 
@@ -540,6 +546,7 @@ describe('GlacierCalvingPass (?flags=glacier-calving, order 373)', () => {
       packOptions: { spawnChance: 1 },
     });
     await syncPass.init(syncDevice, ring);
+    await syncPass.warmupGpu();
     expect(syncPass.stats.usedF16).toBe(true);
     slowDevice.writeBuffer.mockClear();
     syncPass.encode({

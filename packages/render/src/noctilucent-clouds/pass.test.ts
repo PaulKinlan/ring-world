@@ -275,6 +275,8 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     const pass = createNoctilucentCloudsPass();
     pass.setDebugOverride({ sunDir: [Math.cos(-0.175), 0, Math.sin(-0.175)] });
     await pass.init(device, ring);
+    expect(createRenderPipelineAsync).not.toHaveBeenCalled();
+    await pass.warmupGpu();
     expect(pass.stats.usedF16).toBe(true);
 
     const depthView = { label: 'depth' } as unknown as GPUTextureView;
@@ -357,20 +359,23 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     expect(destroyed).toContain('noctilucent-clouds.uniforms');
     expect(pass.stats.lastSkipReason).toBe('uninitialized');
 
-    // 4. Mid-init destroy() aborts cleanly without leaving resources behind.
-    let resolvePipe!: (v: { label: string }) => void;
+    // 4. Mid-warmup destroy() aborts cleanly without leaving resources behind.
+    const resolvePipes: Array<(v: { label: string }) => void> = [];
     const slowDevice = makeMockDevice(false);
     slowDevice.createRenderPipelineAsync.mockImplementation(
       () =>
         new Promise((resolve) => {
-          resolvePipe = resolve;
+          resolvePipes.push(resolve);
         }),
     );
     const pass2 = createNoctilucentCloudsPass();
-    const initPromise = pass2.init(slowDevice.device, ring);
+    await pass2.init(slowDevice.device, ring);
+    const warmupPromise = pass2.warmupGpu();
     pass2.destroy();
-    resolvePipe({ label: 'stale' });
-    await initPromise;
+    while (resolvePipes.length > 0) {
+      resolvePipes.shift()?.({ label: 'stale' });
+    }
+    await warmupPromise;
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
   });
@@ -426,6 +431,7 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     const pass = createNoctilucentCloudsPass({ reducedMotion: true });
     pass.setDebugOverride({ sunDir });
     await pass.init(mock.device, ring);
+    await pass.warmupGpu();
     expect(pass.stats.usedF16).toBe(false);
     expect(shaderCodes[0]).toContain('enable f16;');
     expect(shaderCodes[1]).not.toContain('enable f16;');

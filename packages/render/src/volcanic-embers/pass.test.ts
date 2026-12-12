@@ -381,6 +381,9 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
     const { device, writeBuffer, createShaderModule } = makeMockDevice(true);
     const pass = new VolcanicEmbersPass({ heightSampler: calderaRidgeSampler });
     await pass.init(device, calderaRing);
+    // Lazy boot: init() compiles 0 GPU resources until warmupGpu() or first active encode().
+    expect(createShaderModule).not.toHaveBeenCalled();
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(true);
     expect(createShaderModule.mock.calls[0]?.[0]?.code).toContain('enable f16;');
 
@@ -439,6 +442,8 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
 
     const pass = new VolcanicEmbersPass({ heightSampler: calderaRidgeSampler });
     await pass.init(fallbackDevice, calderaRing);
+    expect(syncCreate).toHaveBeenCalledTimes(0);
+    await pass.warmupGpu();
     expect(syncCreate).toHaveBeenCalledTimes(1);
     expect(pass.usedF16).toBe(false);
     pass.setDebugOverride({ sunDir: [0.99, 0, -0.1], sunVisible: 0 });
@@ -579,6 +584,8 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
 
     const pass = new VolcanicEmbersPass({ heightSampler: calderaRidgeSampler });
     await pass.init(fallbackDevice, calderaRing);
+    expect(shaderAttempts).toBe(0);
+    await pass.warmupGpu();
     expect(shaderAttempts).toBe(2);
     expect(pass.usedF16).toBe(false);
     pass.setDebugOverride({ sunDir: [0.99, 0, -0.1], sunVisible: 0 });
