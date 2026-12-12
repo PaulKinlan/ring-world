@@ -2,11 +2,11 @@
 // submersion muffling, and shoreline water ambience in an AudioWorklet behind
 // `?flags=audio-ambience`. Starts strictly on the first user gesture (docs/design/31-onboarding.md)
 // and leaves default page audio unchanged when the flag is absent.
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { createAudioGestureUnlock, getAudioContextCtor } from '../audio/gesture-unlock.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 export { computeSlabThicknessM } from '../audio/slab.ts';
 
@@ -20,11 +20,7 @@ function safeCall(fn: (() => void) | undefined): void {
 }
 
 function safeObsError(err: unknown, where: string): void {
-  try {
-    obs.error(err, { where });
-  } catch {
-    // Telemetry errors must never break flag teardown.
-  }
+  reportLazyImportError(err, where, { where });
 }
 
 const flag: FeatureFlag = {

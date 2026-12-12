@@ -2,9 +2,9 @@
 // Lazy-loaded Cinematic Photo & Ring-Day Timelapse drawer, solar fraction scrubber, framing guides,
 // HUD hide toggle, and Ring-Address Postcard PNG export (Shift+P).
 // #4765: Explicit `?flags=photo-mode` loads eagerly; bare `/` keeps only a Shift+P listener stub.
-import { obs } from '@arcward/obs';
 import type { PhotoModeController } from '../photo-mode/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 export const PHOTO_MODE_FLAG = 'photo-mode';
 
@@ -28,7 +28,7 @@ const flag: FeatureFlag = {
           ctrl = attachPhotoMode(app);
         })
         .catch((err: unknown) => {
-          obs.error(err, { source: 'photo-mode-flag' });
+          reportLazyImportError(err, 'photo-mode-flag');
         });
     } else {
       void import('../photo-mode/stub.ts')
@@ -37,7 +37,7 @@ const flag: FeatureFlag = {
           stopStub = attachPhotoModeStub(app);
         })
         .catch((err: unknown) => {
-          obs.error(err, { source: 'photo-mode-flag' });
+          reportLazyImportError(err, 'photo-mode-flag');
         });
     }
 
