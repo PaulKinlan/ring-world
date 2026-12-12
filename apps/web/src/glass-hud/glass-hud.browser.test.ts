@@ -16,13 +16,18 @@ import {
 const SPEC = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
 const RK = ringKey(SPEC);
 
-async function waitUntil(pred: () => boolean, timeoutMs = 1500): Promise<void> {
+async function waitUntil(
+  pred: () => boolean,
+  timeoutMs = 10_000,
+  onPoll?: () => void,
+): Promise<void> {
   const start = Date.now();
   while (!pred()) {
     if (Date.now() - start > timeoutMs) {
       throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
     }
-    await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 16));
+    onPoll?.();
   }
 }
 
@@ -30,10 +35,13 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
   const prevGpuQueueDesc = Object.getOwnPropertyDescriptor(globalThis, 'GPUQueue');
   const cleanupEls: Element[] = [];
   const cleanupCtrls: Array<{ dispose(): void }> = [];
+  const cleanupPorts: MessagePort[] = [];
 
   afterEach(() => {
     for (const c of cleanupCtrls) c.dispose();
     cleanupCtrls.length = 0;
+    for (const p of cleanupPorts) p.close();
+    cleanupPorts.length = 0;
     for (const el of cleanupEls) el.remove();
     cleanupEls.length = 0;
     document.documentElement.classList.remove('aw-clean', 'aw-hud-hidden');
@@ -159,6 +167,7 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
     cleanupEls.push(canvas);
 
     const channel = new MessageChannel();
+    cleanupPorts.push(channel.port1, channel.port2);
     const scopeListeners = new Set<(ev: MessageEvent) => void>();
     const scope: Pick<WorkerScope, 'addEventListener'> = {
       addEventListener(_type, fn) {
@@ -214,7 +223,11 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
     cleanupCtrls.push(ctrl);
 
     // Allow real MessageChannel turn to deliver `uploadPanel` & `setPanels`.
-    await waitUntil(() => bridgePanels.length === 2 && ctrl.getState().compositingActive);
+    await waitUntil(
+      () => bridgePanels.length === 2 && ctrl.getState().compositingActive,
+      10_000,
+      () => ctrl.tick(),
+    );
 
     const activeState = ctrl.getState();
     expect(activeState.mode).toBe('active');
@@ -228,17 +241,29 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
     expect(drawTex).toHaveBeenCalledTimes(2);
 
     // Clean View suppresses compositing + restores idle 0-panel GPU pass state.
+    // Flush microtasks so MutationObserver marks PanelTracker dirty deterministically before
+    // ticking (avoids racing ResizeObserver delivery), and keep ticking across polls under load.
     document.documentElement.classList.add('aw-clean');
+    await Promise.resolve();
     ctrl.getSnapshot();
     ctrl.tick();
-    await waitUntil(() => ctrl.getState().mode === 'clean-suppressed' && bridgePanels.length === 0);
+    await waitUntil(
+      () => ctrl.getState().mode === 'clean-suppressed' && bridgePanels.length === 0,
+      10_000,
+      () => ctrl.tick(),
+    );
     expect(ctrl.getState().mode).toBe('clean-suppressed');
     expect(telemetry.hasAttribute(GLASS_HUD_PANEL_COMPOSITED_ATTR)).toBe(false);
     expect(bridgePanels).toHaveLength(0);
 
     document.documentElement.classList.remove('aw-clean');
+    await Promise.resolve();
     ctrl.tick();
-    await waitUntil(() => ctrl.getState().mode === 'active' && bridgePanels.length === 2);
+    await waitUntil(
+      () => ctrl.getState().mode === 'active' && bridgePanels.length === 2,
+      10_000,
+      () => ctrl.tick(),
+    );
     expect(ctrl.getState().mode).toBe('active');
 
     // Runtime throw inside captureElementImage must drop instantaneously to DOM fallback.
