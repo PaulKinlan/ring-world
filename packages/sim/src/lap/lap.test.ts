@@ -8,7 +8,7 @@ import { LapTracker, lapModeFor } from './tracker.ts';
 import { LAP_FINISH_RADIUS_M, type LapCompleteEvent, type LapMode } from './types.ts';
 
 const KEY = 'test-ring' as RingKey;
-/** Island Three: 5 x 4,096 m. */
+/** Closed Cylinder: 5 x 4,096 m. */
 const C = 20_480;
 
 function at(absS: number, u = 0): RingPos {
@@ -247,12 +247,12 @@ describe('lap time table (#4928 step 1)', () => {
       orbital: 'none',
       small: 'craft',
       tuned: 'craft',
-      islandThree: 'foot',
-      islandThreeBanded: 'foot',
-      rama: 'foot',
-      heavensRiver: 'craft',
+      closedCylinder: 'foot',
+      bandedCylinder: 'foot',
+      deepCylinder: 'foot',
+      topopolis: 'craft',
     });
-    // Island Three: 20,480 m at 1.4 m/s is a little over four hours.
+    // Closed Cylinder: 20,480 m at 1.4 m/s is a little over four hours.
     expect(estimateLapTimes(20_480).walkS / 3600).toBeCloseTo(4.06, 2);
     expect(() => estimateLapTimes(0)).toThrow(RangeError);
   });

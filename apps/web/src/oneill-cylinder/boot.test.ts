@@ -74,32 +74,44 @@ describe('web oneill-cylinder flag & boot (#2219)', () => {
     expect(oneillFlag.task).toBe('oneill-cylinder-renderer');
   });
 
-  it('parses ?cylinder= / ?preset= / ?bands= query overrides safely with rama default', () => {
-    expect(resolveInitialCylinderSelection('')).toBe('rama');
-    expect(resolveInitialCylinderSelection('?flags=oneill-cylinder')).toBe('rama');
+  it('parses ?cylinder= / ?preset= / ?bands= query overrides safely with deep-cylinder default and legacy aliases', () => {
+    expect(resolveInitialCylinderSelection('')).toBe('deep-cylinder');
+    expect(resolveInitialCylinderSelection('?flags=oneill-cylinder')).toBe('deep-cylinder');
+    expect(resolveInitialCylinderSelection('?flags=oneill-cylinder&cylinder=closed-cylinder')).toBe(
+      'closed-cylinder',
+    );
     expect(resolveInitialCylinderSelection('?flags=oneill-cylinder&cylinder=island-three')).toBe(
-      'island-three',
+      'closed-cylinder',
+    );
+    expect(resolveInitialCylinderSelection('?flags=oneill-cylinder&preset=banded-cylinder')).toBe(
+      'banded-cylinder',
     );
     expect(
       resolveInitialCylinderSelection('?flags=oneill-cylinder&preset=island-three-banded'),
-    ).toBe('island-three-banded');
+    ).toBe('banded-cylinder');
+    expect(resolveInitialCylinderSelection('?flags=oneill-cylinder&cylinder=rama')).toBe(
+      'deep-cylinder',
+    );
+    expect(resolveInitialCylinderSelection('?flags=oneill-cylinder&cylinder=heavens-river')).toBe(
+      'topopolis',
+    );
     expect(resolveInitialCylinderSelection('?flags=oneill-cylinder&ends=caps&bands=6')).toBe(
-      'island-three-banded',
+      'banded-cylinder',
     );
     expect(resolveInitialCylinderSelection('?cylinder=OPEN')).toBe('open');
     expect(resolveInitialCylinderSelection('?flags=oneill-cylinder&cylinder=topopolis')).toBe(
       'topopolis',
     );
-    expect(resolveInitialCylinderSelection('?cylinder=unknown')).toBe('rama');
+    expect(resolveInitialCylinderSelection('?cylinder=unknown')).toBe('deep-cylinder');
   });
 
-  it('switches into Rama on boot, toggles Island Three and Open Ring, and cleans up on stop()', async () => {
+  it('switches into Deep Cylinder on boot, toggles Closed/Banded Cylinder and Open Ring, and cleans up on stop()', async () => {
     const { app, updates, simSent, resolveStarted } = makeMockApp(baseSpec);
     const ctrl = attachOneillCylinder(app, {
       document: undefined,
       search: '?flags=oneill-cylinder',
     });
-    expect(ctrl.selection).toBe('rama');
+    expect(ctrl.selection).toBe('deep-cylinder');
     expect(updates).toHaveLength(0);
 
     resolveStarted(true);
@@ -111,21 +123,21 @@ describe('web oneill-cylinder flag & boot (#2219)', () => {
     expect(isCappedCylinder(first.spec)).toBe(true);
     expect(first.spec.radiusM).toBe(8_000);
     expect(first.spec.widthM).toBe(50_000);
-    expect(first.spec.circumferenceM).toBe(ONEILL_CYLINDER_PRESETS.rama.circumferenceM);
+    expect(first.spec.circumferenceM).toBe(ONEILL_CYLINDER_PRESETS['deep-cylinder'].circumferenceM);
     expect(first.spec.circumferenceM).toBe(49_152);
     expect(first.spec.rimWallHeightM).toBe(0);
     expect(first.altM).toBe(4_800);
     expect(first.look[0]).toBeCloseTo(Math.PI / 2, 5);
     expect(simSent).toContainEqual({ v: 1, type: 'setMode', mode: 'fly' });
 
-    ctrl.select('island-three-banded');
+    ctrl.select('banded-cylinder');
     expect(updates).toHaveLength(2);
     const second = updates[1] as AppRingUpdate;
     expect(isCappedCylinder(second.spec)).toBe(true);
     expect(second.spec.radiusM).toBe(3_200);
     expect(second.spec.widthM).toBe(32_000);
     expect(second.spec.circumferenceM).toBe(
-      ONEILL_CYLINDER_PRESETS['island-three-banded'].circumferenceM,
+      ONEILL_CYLINDER_PRESETS['banded-cylinder'].circumferenceM,
     );
     expect(second.spec.circumferenceM).toBe(20_480);
     expect(second.spec.bands).toBe(6);
@@ -140,7 +152,7 @@ describe('web oneill-cylinder flag & boot (#2219)', () => {
     expect(third.spec.radiusM).toBe(baseSpec.radiusM);
 
     ctrl.stop();
-    ctrl.select('rama');
+    ctrl.select('deep-cylinder');
     expect(updates).toHaveLength(3);
   });
 
@@ -165,7 +177,7 @@ describe('web oneill-cylinder flag & boot (#2219)', () => {
 
   it('ignores boot activation when app.started resolves false or stops before ready', async () => {
     const { app, updates, resolveStarted } = makeMockApp(baseSpec);
-    const ctrl = attachOneillCylinder(app, { search: '?cylinder=rama' });
+    const ctrl = attachOneillCylinder(app, { search: '?cylinder=deep-cylinder' });
     ctrl.stop();
     resolveStarted(true);
     await Promise.resolve();
@@ -189,7 +201,7 @@ describe('oneill-cylinder HUD v2 telemetry, warps, preset links & capture-phase 
     };
     const bandedOdd: RingSpec = { ...bandedEven, bands: 3 };
     const optionA: RingSpec = { ...bandedEven, bands: 1 };
-    const rama: RingSpec = {
+    const deep: RingSpec = {
       ...baseSpec,
       ends: 'caps',
       bands: 0,
@@ -208,7 +220,7 @@ describe('oneill-cylinder HUD v2 telemetry, warps, preset links & capture-phase 
     // Effective spin gravity g(h) = g_surface * max(0, 1 - h / R).
     expect(computeOneillEffectiveGravityG(baseSpec, 100)).toBeNull();
     expect(computeOneillEffectiveGravityG(bandedEven, 1_600)).toBeCloseTo(0.5, 5);
-    expect(computeOneillEffectiveGravityG(rama, 4_000)).toBeCloseTo(0.25, 5);
+    expect(computeOneillEffectiveGravityG(deep, 4_000)).toBeCloseTo(0.25, 5);
 
     // Safe ceiling clamping <= 0.85 R.
     expect(clampOneillCylinderAltitudeM(bandedEven, 9_999)).toBe(
@@ -216,9 +228,9 @@ describe('oneill-cylinder HUD v2 telemetry, warps, preset links & capture-phase 
     );
     expect(clampOneillCylinderAltitudeM(bandedEven, 10)).toBe(60);
 
-    // Strip readouts for Land Strip 1/3, Window Strip 1/3, Continuous Land, Rama & Open Ring.
+    // Strip readouts for Land Strip 1/3, Window Strip 1/3, Continuous Land, Deep Cylinder & Open Ring.
     const landReadout = buildOneillHudReadout(bandedEven, { ts0: 0, s: 1_700, u: 0, h: 1_600 });
-    expect(landReadout.habitatClass).toBe('Island Three · 3+3 Banded');
+    expect(landReadout.habitatClass).toBe('Closed Cylinder · 3+3 Banded');
     expect(landReadout.stripKind).toBe('land');
     expect(landReadout.stripLabel).toBe('Land Strip 1/3');
     expect(landReadout.radiusLabel).toBe('3.20 km');
@@ -230,12 +242,12 @@ describe('oneill-cylinder HUD v2 telemetry, warps, preset links & capture-phase 
     expect(winReadout.stripLabel).toBe('Window Strip 1/3');
 
     const contReadout = buildOneillHudReadout(optionA, { ts0: 0, s: 100, u: 0, h: 800 });
-    expect(contReadout.habitatClass).toBe('Island Three · Option A');
+    expect(contReadout.habitatClass).toBe('Closed Cylinder · Option A');
     expect(contReadout.stripLabel).toBe('Continuous Land');
 
-    const ramaReadout = buildOneillHudReadout(rama, { ts0: 0, s: 100, u: 0, h: 4_000 });
-    expect(ramaReadout.habitatClass).toBe('Rama · 49 km');
-    expect(ramaReadout.gravityLabel).toBe('0.25 g');
+    const deepReadout = buildOneillHudReadout(deep, { ts0: 0, s: 100, u: 0, h: 4_000 });
+    expect(deepReadout.habitatClass).toBe('Deep Cylinder · 49 km');
+    expect(deepReadout.gravityLabel).toBe('0.25 g');
 
     const openReadout = buildOneillHudReadout(baseSpec, { ts0: 0, s: 100, u: 0, h: 50 });
     expect(openReadout.isCylinder).toBe(false);
@@ -272,29 +284,29 @@ describe('oneill-cylinder HUD v2 telemetry, warps, preset links & capture-phase 
     expect(buildLandStripWarpPose(baseSpec, 1)).toBeNull();
     expect(buildAxisVistaWarpPose(baseSpec)).toBeNull();
 
-    // Shareable preset URLs preserve existing flags and path.
+    // Shareable preset URLs preserve existing flags and path, normalizing legacy aliases.
     const urlBanded = buildOneillPresetUrl(
-      'island-three-banded',
-      '?flags=living-explore,oneill-cylinder&preset=rama',
+      'banded-cylinder',
+      '?flags=living-explore,oneill-cylinder&preset=deep-cylinder',
       '/r/velvet-ridge',
     );
     expect(urlBanded).toContain('/r/velvet-ridge?');
     expect(urlBanded).toContain('flags=living-explore%2Coneill-cylinder');
-    expect(urlBanded).toContain('cylinder=island-three-banded');
+    expect(urlBanded).toContain('cylinder=banded-cylinder');
     expect(urlBanded).toContain('bands=6');
     expect(urlBanded).not.toContain('preset=');
 
-    const urlRama = buildOneillPresetUrl('rama', '?cylinder=island-three-banded&bands=6', '/');
-    expect(urlRama).toContain('flags=oneill-cylinder');
-    expect(urlRama).toContain('cylinder=rama');
-    expect(urlRama).not.toContain('bands=');
+    const urlDeep = buildOneillPresetUrl('rama', '?cylinder=banded-cylinder&bands=6', '/');
+    expect(urlDeep).toContain('flags=oneill-cylinder');
+    expect(urlDeep).toContain('cylinder=deep-cylinder');
+    expect(urlDeep).not.toContain('bands=');
   });
 
   it('dispatches fly-mode teleports for Land Strip 1/2/3 & Axis Vista and blocks warps on Open Ring', async () => {
     const { app, simSent, resolveStarted } = makeMockApp(baseSpec);
     const ctrl = attachOneillCylinder(app, {
       document: undefined,
-      search: '?flags=oneill-cylinder&cylinder=island-three-banded',
+      search: '?flags=oneill-cylinder&cylinder=banded-cylinder',
     });
     resolveStarted(true);
     await Promise.resolve();
@@ -374,9 +386,9 @@ describe('oneill-cylinder HUD v2 telemetry, warps, preset links & capture-phase 
     expect(formatDistanceKmOrM(9_999.6)).toBe('10.0 km');
 
     // Protocol-relative & control-char paths neutralized in buildOneillPresetUrl.
-    expect(buildOneillPresetUrl('rama', '', '//evil.example')).toMatch(/^\/\?/);
-    expect(buildOneillPresetUrl('rama', '', '/\\evil.example')).toMatch(/^\/\?/);
-    expect(buildOneillPresetUrl('rama', '', '/bad\npath')).toMatch(/^\/\?/);
+    expect(buildOneillPresetUrl('deep-cylinder', '', '//evil.example')).toMatch(/^\/\?/);
+    expect(buildOneillPresetUrl('deep-cylinder', '', '/\\evil.example')).toMatch(/^\/\?/);
+    expect(buildOneillPresetUrl('deep-cylinder', '', '/bad\npath')).toMatch(/^\/\?/);
 
     // 5 Clean View selectors + mobile 100dvw/100dvh/36px before forced-colors.
     expect(ONEILL_CYLINDER_CSS).not.toContain('!important');
@@ -395,8 +407,8 @@ describe('oneill-cylinder HUD v2 telemetry, warps, preset links & capture-phase 
       started: Promise.reject(new Error('boot aborted')),
     } as unknown as App;
     const ctrl = attachOneillCylinder(rejectedApp, { document: undefined });
-    ctrl.select('toString' as unknown as 'rama');
-    expect(ctrl.selection).toBe('rama');
+    ctrl.select('toString' as unknown as 'deep-cylinder');
+    expect(ctrl.selection).toBe('deep-cylinder');
     await Promise.resolve();
     ctrl.stop();
   });
