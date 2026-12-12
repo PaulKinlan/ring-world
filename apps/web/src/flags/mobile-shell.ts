@@ -28,6 +28,7 @@ function disposeShell(mine: MobileShell): void {
 
 const flag: FeatureFlag = {
   name: MOBILE_SHELL_FLAG,
+  defaults: { group: 'core', order: 2 },
   task: 'mobile-shell',
   hub: {
     label: 'Mobile Shell',

@@ -27,6 +27,7 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: TRANSIT_FLAG,
+  defaults: { group: 'docked-tools', order: 0 },
   task: 'web-transit-flag',
   hub: {
     label: 'Transit',

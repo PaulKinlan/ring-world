@@ -20,6 +20,7 @@ let desktopBoot: { opts: AppOptions; env: TierEnv } | undefined;
 
 const flag: FeatureFlag = {
   name: 'mobile-quality-tier',
+  defaults: { group: 'core', order: 3 },
   task: 'mobile-quality-tier',
   hub: {
     label: 'Mobile Quality Tier',

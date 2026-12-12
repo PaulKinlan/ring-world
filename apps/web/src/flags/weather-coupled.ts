@@ -35,6 +35,7 @@ function closePortQuietly(port: MessagePort | null | undefined): void {
 
 const flag: FeatureFlag = {
   name: WEATHER_COUPLED_FLAG,
+  defaults: { group: 'living-ring', order: 9 },
   task: 'weather-coupled-storms',
   hub: {
     label: 'Weather Coupled',
