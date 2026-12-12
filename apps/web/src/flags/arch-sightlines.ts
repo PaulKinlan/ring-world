@@ -9,6 +9,11 @@ let configuredCanvas: HTMLCanvasElement | undefined;
 const flag: FeatureFlag = {
   name: 'arch-sightlines',
   task: 'arch-sightlines',
+  hub: {
+    label: 'Arch Sightlines',
+    milestone: 'm2-craft-audio',
+    description: 'Overhead ring-arch landmark callouts, gaze readout & shadow sightlines (KeyO).',
+  },
   turnsOn: 'Overhead ring-arch landmark callouts, gaze readout, and shadow-square sightlines (O)',
   configure(opts) {
     configuredCanvas = opts.canvas;

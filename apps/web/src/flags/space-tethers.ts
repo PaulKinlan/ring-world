@@ -29,6 +29,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: SPACE_TETHERS_FLAG,
   task: 'feat-render-space-tethers',
+  hub: {
+    label: 'Space Tethers',
+    milestone: 'other',
+    description:
+      'Orbital elevator cables & illuminated space-tether ribbons anchoring habitat rims toward zenith.',
+  },
   turnsOn:
     'Orbital space-elevator tether ribbons & climbing cargo light-pods anchored on highland stations',
   configure(opts) {

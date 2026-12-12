@@ -2,14 +2,13 @@
 // (Refs #1413, #1644, #331, #3598). Layered cleanly atop `@arcward/ui` defaults without altering
 // upstream package constants or `demos/m2-m6-showcase` preset IDs.
 import {
-  FLAG_HUB_CATALOG,
-  FLAG_HUB_FLAG,
   FLAG_HUB_PRESETS,
   type FlagHubDetail,
   type FlagHubEntry,
   type FlagHubPreset,
   normalizeFlagHubDetail,
 } from '@arcward/ui';
+import { allFlags, type FeatureFlag, type FlagHubListing } from '../skeleton/flags.ts';
 
 export interface FlagHubCatalogInput {
   readonly name: string;
@@ -191,110 +190,6 @@ const EXTRA_WEB_PRESETS: readonly FlagHubPreset[] = [
     ],
   },
 ];
-
-const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
-  digging:
-    'Smooth Surface Nets terrain excavation, core sampling & OPFS edit persistence (Q carve/apply, Shift+Q HUD).',
-  'living-explore':
-    'Flagship Living Explore v5 bundle: 30+ zero-HUD optical & living-world spectacles, living weather, Audio Director, Controls Guide & 4 Preset Packs (Alt+Shift+L).',
-  'world-lab':
-    'World Lab v8 switcher for Open Rings, Closed Cylinders, Deep Cylinders, 26+ pluggable world generators, category chips, search & Copy Link (Alt+Shift+0).',
-  'oneill-cylinder':
-    'Closed O’Neill habitat cylinder end-caps, Option B 3+3 window bands, axial microgravity & mirrored solar vistas.',
-  'habitat-telemetry':
-    'Habitat Telemetry v3: generator physics profile, Option B seam proximity, live tAt() solar clock & Copy Telemetry Snapshot (Alt+Shift+Y).',
-  'soaring-hud':
-    'Soaring HUD v2: Total-Energy variometer, O’Neill gravity & ceiling envelope, m/s|km/h toggle & Option B strip banner (Alt+Shift+6).',
-  'ring-minimap':
-    'Live SVG orbital terminator map & O’Neill 3+3 cross-section with radial 0g altitude dot (Alt+Shift+5).',
-  'sound-mixer':
-    'Sound Mixer v3: interactive category mixer, 5 acoustic presets & live habitat/Option B acoustic status (Alt+Shift+4).',
-  'audio-compass':
-    'Audio Compass v7: directional spatial sound radar, 26+-generator soundscape profiles & Copy Acoustic Snapshot (Alt+Shift+8).',
-  'shared-directory':
-    'Shared Worlds Directory v3: browse active /w/ worlds with habitat/generator filters, live counts & MCP join CLI copy (Alt+Shift+7).',
-  'photo-studio':
-    'Photo Studio v4: 26+ generator postcard stamps, 4:3 framing, live compass bearing, WCAG AAA copy & PNG export (Alt+Shift+9).',
-  'scenic-tour':
-    'Scenic Tour v3: O’Neill cylinder interior flythrough & pluggable world-generator spline tours with instant player take-over (Alt+Shift+U).',
-  'ring-atlas':
-    'Ring Atlas v3: visual landmark search/filter, Option B 3+3 sector overlay, bookmarks & 1-click Copy Pin Link (Alt+Shift+Z).',
-  'offline-cache':
-    'Bounded 32 MiB static asset pre-warm cache & instant last-spot session resume (Alt+Shift+Q).',
-  'agent-explorer':
-    'Autonomous AI Explorer v3 with 4 exploration personas, O’Neill Option B safe pathing, live perception readout & MCP prompt copy (Alt+Shift+G).',
-  'mcp-connect':
-    'MCP Connect v5: WebMCP v7 (18 tools) & Remote MCP v8 (18 tools / 6 resources) directories, habitat-aware CLI snippets & 1-click Copy (Alt+Shift+N).',
-  'controls-guide':
-    'Controls Guide v3: Wave 600+ hotkey reference, input-device filter & 1-click Markdown Cheat Sheet copy (?).',
-  'contextual-hud':
-    'Quietly fades idle HUD chrome during exploration; hover edges or press Alt+Shift+K to reveal.',
-  'weather-coupled':
-    'World-coupled living rainstorms, gusts, shifting cloud decks & localized downpours.',
-  'audio-director':
-    'Adaptive soundscape director mixing biome, altitude, storm & habitat acoustics with WCAG captions (Alt+Shift+D).',
-  'thermal-plumes':
-    'Diegetic sunlit mist & pollen rising thermal updraft ribbons for soaring flight.',
-  'shared-edits':
-    'Phase-3 collaborative synced digging & building on /w/ shared worlds with optimistic rollback (Alt+Shift+X).',
-  'live-presence':
-    'Live Presence v2: /r/ <-> /w/ mode toggle, Human+AI co-explorer roster drawer, 1-click /w/ invite & stealth default (Alt+Shift+P).',
-  'perf-profiler':
-    'Live 300-frame sparkline, p50/p95/p99 frame times, GPU pass bars & JSON snapshot copy (Alt+Shift+O).',
-  'expedition-journal':
-    'Expedition Journal v4: searchbox, habitat/bookmark filters, 26+-generator Markdown log & discovered landmark milestones (Alt+Shift+1).',
-  'fast-travel':
-    'Scenic Waypoint Warp launcher for 1-click leaps across ring sectors & curated overlooks (Alt+Shift+2).',
-  'field-guide':
-    'Live Naturalist & Astrophysics Field Guide with contextual habitat physics cards & auto-discovery milestones (Alt+Shift+3).',
-  'flight-autopilot':
-    'Autonomous Open Ring & O’Neill flight autopilot with altitude hold, heading cruise & Option B glass-window avoidance.',
-  'explorer-avatars':
-    'Visible 3D explorer & badged AI companion avatars moving live across /w/ shared worlds.',
-  'rim-aurora':
-    'Nocturnal orbital rim aurora curtains & geomagnetic glow across high-latitude night skies.',
-  'starwell-beams':
-    'Volumetric sunlit starwell crepuscular rays shining across distant orbital arches.',
-  'arch-sunbeams':
-    'High-altitude orbital arch sunbeams piercing cloud layers along the spinward horizon.',
-  'landing-beacons':
-    'Illuminated ground & harbour landing beacons guiding dusk and night flight approaches.',
-  'craft-boost-gates':
-    'Aerial slipstream boost gates & luminous flight rings along high-speed soaring corridors.',
-  'craft-slipstream':
-    'Aerodynamic wingtip & fuselage slipstream ribbons trailing high-speed flight craft.',
-  'flight-trials': 'Timed aerial checkpoint courses & precision glider/flycycle soaring trials.',
-  'ringworld-flight':
-    'Curated Great Ring & high-speed aerial flight showcase combining 3D craft, orbital megastructures & flight spectacles.',
-  'warp-streaks':
-    'Relativistic high-speed flight warp streaks radiating across the sky during boost climbs & chord dives.',
-  'rim-spires':
-    'Colossal rim-wall structural spires & atmospheric tether towers rising along distant horizon flanks.',
-  'space-tethers':
-    'Orbital elevator cables & illuminated space-tether ribbons anchoring habitat rims toward zenith.',
-  'sky-riders':
-    'Distant high-altitude patrol gliders and orbital skiffs cruising along sunlit ring corridors.',
-  'craft-sonic-cone':
-    'Transonic vapor condensation cone & shock shimmer forming around craft approaching Mach 1.',
-  'boost-overdrive':
-    'High-energy craft overdrive thruster plumes & peak-Mach surge visual feedback.',
-  'starship-docks':
-    'Illuminated orbital starship dock silhouettes and beacon pylons poised above ring ports.',
-  'builders-gate':
-    'Colossal Builders’ Inter-Ring Jump Gate megastructure & luminous harmonic aperture above rim orbit.',
-  'rim-launch-plumes':
-    'High-altitude magnetic rim-wall launch plume exhaust ribbons & orbital transfer vapour trails.',
-  'orbital-relays':
-    'High-altitude sunlit orbital relay constellation & harmonic inter-ring beacon flashes.',
-  'migration-flocks':
-    'Ecology-coupled seasonal bird & glider migration flocks banking along live wind corridors.',
-  'rim-wall-plumes':
-    'Giant atmospheric rim-wall spill plumes & high-altitude vapour sheets venting along ring walls.',
-  'cloud-glories':
-    'Diffractive Brocken-spectre cloud glory rings & sunlit water-droplet coronas over cloud decks.',
-  'physical-artifacts':
-    '3D WebGPU physical Builders’ relics, cairn prisms & wayfinding artifacts grounded across the habitat.',
-};
 
 /** Verified live Wave 600–700 render-worker spectacle passes on `main` selectable via `?flags=<id>`. */
 export const WAVE_600_700_RENDER_SPECTACLE_ENTRIES: readonly FlagHubEntry[] = [
@@ -543,33 +438,29 @@ function formatFlagLabel(flagName: string): string {
     .join(' ');
 }
 
-/** Prototype-key-safe check for whether `flagId` has a curated Flag Hub description override. */
-export function hasCuratedFlagHubDescription(flagId: string | null | undefined): boolean {
-  return (
-    typeof flagId === 'string' &&
-    flagId.length > 0 &&
-    Object.hasOwn(ENTRY_DESCRIPTION_OVERRIDES, flagId)
-  );
+/** The Flag Hub entry for a flag that declares a `hub` listing in its own file. */
+function entryOf(flag: FeatureFlag, hub: FlagHubListing): FlagHubEntry {
+  return {
+    id: flag.name,
+    label: hub.label,
+    milestone: hub.milestone,
+    description: hub.description ?? flag.turnsOn,
+    ...(hub.implies === undefined ? {} : { implies: hub.implies }),
+  };
 }
 
+/**
+ * The entries the Flag Hub lists: flags that declare a `hub` listing first (in `allFlags()` order), then the render-pass spectacles, then every other discovered flag under "Other" with a label made from its name.
+ */
 export function buildWebEntries(
   discoveredFlags: readonly FlagHubCatalogInput[] = [],
 ): readonly FlagHubEntry[] {
-  const out: FlagHubEntry[] = FLAG_HUB_CATALOG.map((entry) => {
-    const nextDesc = hasCuratedFlagHubDescription(entry.id)
-      ? ENTRY_DESCRIPTION_OVERRIDES[entry.id]
-      : undefined;
-    return nextDesc ? { ...entry, description: nextDesc } : entry;
-  });
-  const seen = new Set(out.map((e) => e.id));
-  if (!seen.has(FLAG_HUB_FLAG)) {
-    out.push({
-      id: FLAG_HUB_FLAG,
-      label: 'Flag Hub Explorer',
-      milestone: 'other',
-      description: 'Interactive Milestone Flag Explorer & curated preset switcher (Shift+F).',
-    });
-    seen.add(FLAG_HUB_FLAG);
+  const out: FlagHubEntry[] = [];
+  const seen = new Set<string>();
+  for (const flag of allFlags()) {
+    if (flag.hub === undefined) continue;
+    out.push(entryOf(flag, flag.hub));
+    seen.add(flag.name);
   }
   for (const spectacle of WAVE_600_700_RENDER_SPECTACLE_ENTRIES) {
     if (seen.has(spectacle.id)) continue;
@@ -578,10 +469,7 @@ export function buildWebEntries(
   }
   for (const flag of discoveredFlags) {
     if (seen.has(flag.name)) continue;
-    const curatedDesc = hasCuratedFlagHubDescription(flag.name)
-      ? ENTRY_DESCRIPTION_OVERRIDES[flag.name]
-      : undefined;
-    const rawDesc = curatedDesc ?? (flag.turnsOn || flag.task || flag.name).trim();
+    const rawDesc = (flag.turnsOn || flag.task || flag.name).trim();
     out.push({
       id: flag.name,
       label: formatFlagLabel(flag.name) || flag.name,

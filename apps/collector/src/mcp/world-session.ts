@@ -3,6 +3,9 @@
 // into the world's `RingCairnLog`/`RingEchoStoneLog`, and provides a zero-`import.meta.glob`
 // headless physics system for `runAutopilotSimulation`.
 import {
+  DEFAULT_RING_BANDS,
+  DEFAULT_RING_ENDS,
+  DEFAULT_WORLD_GENERATOR,
   floorMod,
   type Ground,
   INPUT_BUTTONS,
@@ -68,18 +71,117 @@ export interface RingHabitatOverrides {
   readonly generator?: WorldGeneratorId;
 }
 
+const LAUNCH_BASE_URL = 'https://arcward.app';
+
+const CYLINDER_KEY_PRESETS: Readonly<Record<string, RingOverrides>> = {
+  'closed-cylinder': cylinderPresets.closedCylinder,
+  'island-three': cylinderPresets.islandThree,
+  islandthree: cylinderPresets.islandThree,
+  'banded-cylinder': cylinderPresets.bandedCylinder,
+  'island-three-banded': cylinderPresets.islandThreeBanded,
+  'islandthree-banded': cylinderPresets.islandThreeBanded,
+  'deep-cylinder': cylinderPresets.deepCylinder,
+  rama: cylinderPresets.rama,
+  topopolis: cylinderPresets.topopolis,
+  'heavens-river': cylinderPresets.heavensRiver,
+  heavensriver: cylinderPresets.heavensRiver,
+};
+
 function resolvePresetOverrides(key: string): RingOverrides | undefined {
   if (Object.hasOwn(presets, key)) return presets[key];
-  if (key === 'island-three' || key === 'islandthree') return cylinderPresets.islandThree;
-  if (key === 'island-three-banded' || key === 'islandthree-banded') {
-    return {
-      ...cylinderPresets.islandThree,
-      bands: 6,
-      generator: 'oneill-banded-v1',
-    };
-  }
-  if (key === 'rama') return cylinderPresets.rama;
+  if (Object.hasOwn(CYLINDER_KEY_PRESETS, key)) return CYLINDER_KEY_PRESETS[key];
   return undefined;
+}
+
+/**
+ * Derives the canonical `?cylinder=` preset query identifier from a resolved cylinder `RingSpec`
+ * (`topopolis`, `deep-cylinder`, `banded-cylinder`, or `closed-cylinder`).
+ */
+export function resolveCylinderPresetIdForSpec(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'radiusM' | 'widthM' | 'generator'>,
+  bandsOverride?: number,
+): string {
+  const bands =
+    bandsOverride !== undefined && Number.isFinite(bandsOverride)
+      ? Math.floor(bandsOverride)
+      : typeof spec.bands === 'number' && Number.isFinite(spec.bands)
+        ? Math.floor(spec.bands)
+        : DEFAULT_RING_BANDS;
+  const genLower = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  if (
+    spec.radiusM >= 50_000 ||
+    spec.widthM >= 200_000 ||
+    (genLower === 'topopolis-v1' && spec.radiusM >= 6_000)
+  ) {
+    return 'topopolis';
+  }
+  if (spec.radiusM >= 6_000 || spec.widthM >= 45_000) {
+    return 'deep-cylinder';
+  }
+  if (bands >= 2 || genLower === 'oneill-banded-v1') {
+    return 'banded-cylinder';
+  }
+  return 'closed-cylinder';
+}
+
+/**
+ * Derives `RingOverrides` for `ends: 'caps'` comparisons/circuits from an existing
+ * `CachedRingRuntime` so requested cylinder presets keep their resolved radius, length, gravity,
+ * light, and ocean properties instead of reverting to Island Three defaults.
+ */
+export function buildCylinderOverridesFromRuntime(
+  presetRuntime: CachedRingRuntime | null | undefined,
+  generatorId: WorldGeneratorId,
+  bands: number,
+): RingOverrides {
+  const base: RingOverrides =
+    presetRuntime?.spec.ends === 'caps'
+      ? {
+          ringClass: presetRuntime.spec.ringClass,
+          radiusM: presetRuntime.spec.radiusM,
+          widthM: presetRuntime.spec.widthM,
+          gravityG: presetRuntime.spec.gravityG,
+          light: presetRuntime.spec.light.kind,
+          oceanFraction: presetRuntime.spec.oceanFraction,
+        }
+      : generatorId === 'topopolis-v1'
+        ? cylinderPresets.topopolis
+        : cylinderPresets.closedCylinder;
+  return {
+    ...base,
+    ends: 'caps',
+    bands,
+    generator: generatorId,
+  };
+}
+
+/**
+ * Builds an Arcward `/r/<ringKey>` launch/share URL whose `?cylinder=` parameter derives from
+ * the resolved `RingSpec` rather than hardcoding Island Three.
+ */
+export function buildLivingExploreLaunchUrl(
+  ringKey: string,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'radiusM' | 'widthM' | 'generator'>,
+  bandsOverride?: number,
+): string {
+  const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
+  const genId = spec.generator ?? DEFAULT_WORLD_GENERATOR;
+  const bands =
+    bandsOverride !== undefined && Number.isFinite(bandsOverride)
+      ? Math.floor(bandsOverride)
+      : typeof spec.bands === 'number' && Number.isFinite(spec.bands)
+        ? Math.floor(spec.bands)
+        : DEFAULT_RING_BANDS;
+  const flags = ['living-explore', ...(ends === 'caps' ? ['oneill-cylinder'] : [])];
+  const params = new URLSearchParams();
+  if (ends === 'caps') {
+    params.set('ends', 'caps');
+    params.set('cylinder', resolveCylinderPresetIdForSpec(spec, bands));
+    if (bands >= 2) params.set('bands', String(bands));
+  }
+  if (genId !== DEFAULT_WORLD_GENERATOR) params.set('gen', genId);
+  params.set('flags', flags.join(','));
+  return `${LAUNCH_BASE_URL}/r/${encodeURIComponent(ringKey)}?${params.toString()}`;
 }
 
 /** Resolves a ring key / preset (incl. O'Neill cylinder presets) deterministically with bounded LRU cache. */

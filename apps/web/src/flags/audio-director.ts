@@ -18,6 +18,12 @@ function safeObsError(err: unknown, source: string): void {
 const flag: FeatureFlag = {
   name: AUDIO_DIRECTOR_FLAG,
   task: 'feat-web-audio-director',
+  hub: {
+    label: 'Audio Director',
+    milestone: 'other',
+    description:
+      'Adaptive soundscape director mixing biome, altitude, storm & habitat acoustics with WCAG captions (Alt+Shift+D).',
+  },
   defaultEnabled: true,
   turnsOn:
     'Unified shared-context AudioDirector, ring-seeded generative ambient music blooms & WCAG AcousticCueBus captions (Alt+Shift+D mute)',

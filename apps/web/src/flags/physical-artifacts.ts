@@ -32,7 +32,14 @@ function closePortQuietly(port: MessagePort | null): void {
 
 const flag: FeatureFlag = {
   name: PHYSICAL_ARTIFACTS_FLAG,
+  defaults: { group: 'world-objects', order: 3 },
   task: 'physical-artifacts',
+  hub: {
+    label: 'Artifacts',
+    milestone: 'm4-transit-lore-building',
+    description:
+      '3D WebGPU physical Builders’ relics, cairn prisms & wayfinding artifacts grounded across the habitat.',
+  },
   turnsOn:
     'Deterministic river bottles and procedural wind chimes with OPFS persistence, 3D WebGPU pass, and spatial chime audio (KeyY)',
   configure(opts) {

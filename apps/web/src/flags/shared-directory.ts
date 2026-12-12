@@ -9,6 +9,12 @@ export const SHARED_DIRECTORY_FLAG = 'shared-directory';
 const flag: FeatureFlag = {
   name: SHARED_DIRECTORY_FLAG,
   task: 'shared-worlds-directory',
+  hub: {
+    label: 'Shared Directory',
+    milestone: 'other',
+    description:
+      'Shared Worlds Directory v3: browse active /w/ worlds with habitat/generator filters, live counts & MCP join CLI copy (Alt+Shift+7).',
+  },
   turnsOn:
     'Privacy-first active /w/ shared-worlds directory modal, AI Explorers badges & 1-click Join World (Alt+Shift+7)',
   apply(app) {

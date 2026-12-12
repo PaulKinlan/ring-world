@@ -32,7 +32,14 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: ECOLOGY_FLAG,
+  defaults: { group: 'living-ring', order: 1 },
   task: 'worldgen-ecology-grid',
+  hub: {
+    label: 'Ecology',
+    milestone: 'm3-living-ring',
+    description:
+      'Whole-ring seasonal vitality render bridge, pollen haze & Field Readout (Shift+E).',
+  },
   turnsOn:
     'Whole-ring seasonal ecology simulation, GPU pollen/spore field pass, and Field Readout HUD (Shift+E)',
   configure(boot) {

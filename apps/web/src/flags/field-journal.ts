@@ -13,6 +13,11 @@ export interface FieldJournalHandle {
 const flag: FeatureFlag = {
   name: FIELD_JOURNAL_FLAG,
   task: 'field-journal',
+  hub: {
+    label: 'Field Journal',
+    milestone: 'm4-transit-lore-building',
+    description: 'Private expedition journal, photo-survey notes & OPFS/IDB storage (KeyJ).',
+  },
   defaultEnabled: true,
   turnsOn:
     'Private Expedition Field Journal & Ring-Scale Photo-Survey Logbook with OPFS/IDB storage (KeyJ)',

@@ -15,7 +15,13 @@ export const KEYBOARD_LOOK_FLAG = 'keyboard-look';
 
 const flag: FeatureFlag = {
   name: 'input-touch-and-drag-look',
+  defaults: { group: 'core', order: 4 },
   task: 'input-touch-and-drag-look',
+  hub: {
+    label: 'Touch & Drag Look',
+    milestone: 'm5-survival-inventory',
+    description: 'Dual-thumb touch sticks/buttons, mouse drag-to-look & keyboard look.',
+  },
   turnsOn:
     'Touch controls (left thumb moves, right thumb looks, buttons), mouse drag-to-look, keyboard look',
   configure(opts) {

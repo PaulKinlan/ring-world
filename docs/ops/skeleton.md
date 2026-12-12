@@ -17,8 +17,14 @@ at a time as the work becomes the default.
    `@arcward/input` (keyboard, mouse with pointer lock, gamepad);
 4. once the workers have started, calls each flag's `apply(app)`.
 
-Flags that need no page code (render passes that export `flag`, sim's `fly`) work without a
-file: every name in `?flags=` reaches every worker.
+Flags that need no page code (render passes that export `flag`) work without a file: every name
+in `?flags=` reaches every worker. A name the code reads still has to be registered, as a page flag
+file here or as a render pass flag, so the Flag Hub (Shift+F, needs `?flags=flag-hub` or a bare
+link) can list it: `apps/web/src/flag-hub/flag-registry-single-source.test.ts` scans
+`apps/web/src` and `packages/render/src` for `*_FLAG` constants and `*flags`/`*Flags`
+`.includes`/`.has` reads, and fails on any flag name registered in neither place. A name that is
+deliberately not a setting (a worker-only sentinel, a developer workbench switch) goes in that
+test's `NOT_A_SETTING` table with its reason.
 
 ## Adding your flag
 
@@ -26,7 +32,25 @@ Add one file, `apps/web/src/flags/<your-task-id>.ts`. It is found by `import.met
 there is no list to edit. Then run `pnpm --filter @arcward/web flags:doc` and commit
 `README.md`: its "All feature flags" table is generated from the flag files and render
 passes, and a web test fails while it is out of date. `turnsOn` is the description shown
-there, so make it one clear sentence.
+there, so make it one clear sentence. The `hub` field is where the settings UI entry
+lives: its label, milestone group, optional description and the flags it implies. The Flag
+Hub is built from the flag files, so there is no separate catalogue to edit, and a web test
+fails if a `hub` names a milestone that does not exist.
+
+To make a flag on by default, give its file a `defaults` field: `{ group, order }`. The
+`group` is one of the `DefaultGroup` names in `skeleton/flags.ts` (`core`, `m15-hifi`,
+`living-ring`, `world-objects`, `docked-tools`, `baseline-render`, `scenery`,
+`bare-root-lazy`) and decides what switches it off: the umbrella opt-out
+(`?flags=no-living-ring`, `no-scenery`), a low-quality start, `no-render-hifi`
+(`DEFAULT_GROUP_POLICY` in `skeleton/default-flags.ts`). `order` is its position in the
+group's list (unique within a group; a collision throws). `SKELETON_DEFAULT_FLAGS` and the
+group constants in `wire.ts` are derived from these fields, so there is no list to edit.
+It is not `defaultEnabled`, which makes `flagsOn` run the file's `apply()` without the name
+reaching the workers. A default that is only a render pass has no page file to hold the
+field: those names are the `RENDER_ONLY_DEFAULTS` in `skeleton/default-flags.ts` and, for
+scenery, `SCENERY_DEFAULT_FLAGS` in `skeleton/scenery-defaults.ts` (which the render worker
+also imports, so it cannot depend on the flag files). `default-flags.test.ts` fails if such a
+name gains a page file, so it moves into that file's `defaults`.
 
 ```ts
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -35,6 +59,16 @@ const flag: FeatureFlag = {
   name: 'audio',                 // ?flags=audio; lower-case letters, digits, dashes
   task: 'audio-skeleton',        // docs/tasks/<task>.md
   turnsOn: 'wind sound from the AudioWorklet',
+  // Optional: on by default, and its name reaches the workers. See the paragraph above.
+  // defaults: { group: 'living-ring', order: 10 },
+  // Optional: where the settings UI (the Flag Hub) lists it. Without one it still appears,
+  // under "Other Registered Flags", labelled from its name and described by `turnsOn`.
+  hub: {
+    label: 'Audio',
+    milestone: 'm2-craft-audio',   // an id from FLAG_HUB_MILESTONES in @arcward/ui
+    description: 'Wind from the AudioWorklet',   // optional; defaults to turnsOn
+    implies: [],                   // optional; flags switched on together with this one
+  },
   // Optional, before boot: change AppOptions (e.g. sharedMemory).
   configure(opts) {},
   // Optional, after the workers start. Import heavy code here, dynamically: every flag
