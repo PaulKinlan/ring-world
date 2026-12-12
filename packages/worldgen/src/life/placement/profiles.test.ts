@@ -301,7 +301,10 @@ describe('tailored non-ring-v1 generator canopy & biome-flora profiles', () => {
           const ts0 = baseTs0 + sub;
           const s = ds - sub * TILE_BASE_M;
           const u = uTileMin + du;
-          expect(hInst).toBe(Math.fround(heightAt(ctx, ts0, s, u)));
+          const exactH = heightAt(ctx, ts0, s, u);
+          expect(hInst).toBeLessThanOrEqual(Math.fround(exactH));
+          expect(hInst).toBeGreaterThanOrEqual(Math.fround(exactH - 0.75));
+          expect(hInst).toBeGreaterThan(ctx.waterLevelM);
           const mat = materialAt(ctx, ts0, s, u);
           expect(mat).not.toBe(ctx.materialIds.water);
           expect(mat).not.toBe(ctx.materialIds.foundation);

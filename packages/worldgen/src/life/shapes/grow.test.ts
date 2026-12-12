@@ -180,7 +180,7 @@ describe('growTree (worldgen-tree-shapes)', () => {
           }
         }
 
-        expect(minY).toBeGreaterThanOrEqual(-1e-4);
+        expect(minY).toBeLessThanOrEqual(-1.2);
         expect(maxY).toBeCloseTo(mesh.heightM, 3);
         expect(maxR).toBeCloseTo(mesh.radiusM, 3);
         expect(baseVertCount).toBeGreaterThanOrEqual(3);
@@ -681,5 +681,82 @@ describe('growTree (worldgen-tree-shapes)', () => {
       false,
     );
     expect(folB.vCount).toBe(6);
+  });
+
+  it('builds a rigid subterranean fluted root-collar skirt without inflating above-ground heightM/radiusM (#5432)', () => {
+    for (const { species, index } of treeEntries) {
+      const mesh = growTree(species, index, ringSeed, 0);
+      let skirtMinY = Number.POSITIVE_INFINITY;
+      let minCollarR = Number.POSITIVE_INFINITY;
+      let maxCollarR = 0;
+
+      // Inspect LOD 0 vertices: skirt extends below -1.2 m, all y <= 0 bark vertices have sway = 0,
+      // and fluted collar exhibits non-circular radial buttress modulation.
+      const lod0End = mesh.lods[0].first + mesh.lods[0].count;
+      const lod0Verts = new Set<number>();
+      for (let i = mesh.lods[0].first; i < lod0End; i++) {
+        lod0Verts.add(mesh.indices[i] as number);
+      }
+      for (const v of lod0Verts) {
+        const y = mesh.positions[v * 3 + 1] as number;
+        if (y <= 1e-4) {
+          const x = mesh.positions[v * 3] as number;
+          const z = mesh.positions[v * 3 + 2] as number;
+          const r = Math.hypot(x, z);
+          if (y < skirtMinY) skirtMinY = y;
+          if (y >= -1e-4) {
+            if (r < minCollarR) minCollarR = r;
+            if (r > maxCollarR) maxCollarR = r;
+          }
+          expect(mesh.attrs[v * 2]).toBe(0);
+          expect(mesh.attrs[v * 2 + 1]).toBe(0);
+        }
+      }
+      expect(skirtMinY, `${species.id} skirtMinY`).toBeLessThanOrEqual(-1.2);
+      expect(maxCollarR / Math.max(minCollarR, 1e-5), `${species.id} buttress flutes`).toBeGreaterThan(
+        1.1,
+      );
+    }
+
+    // MeshBuilder.bounds() and finalize() must measure radiusM strictly from y >= 0.
+    const mb = new MeshBuilder(64, 128);
+    mb.emitTube(
+      [
+        {
+          pos: v3(0, -1.5, 0),
+          dir: v3(0, 1, 0),
+          u: v3(1, 0, 0),
+          v: v3(0, 0, 1),
+          radius: 8.0,
+          slope: 0,
+          sway: 0,
+        },
+        {
+          pos: v3(0, 0, 0),
+          dir: v3(0, 1, 0),
+          u: v3(1, 0, 0),
+          v: v3(0, 0, 1),
+          radius: 1.0,
+          slope: 0,
+          sway: 0,
+          lockGround: true,
+        },
+        {
+          pos: v3(0, 10, 0),
+          dir: v3(0, 1, 0),
+          u: v3(1, 0, 0),
+          v: v3(0, 0, 1),
+          radius: 0.5,
+          slope: 0,
+          sway: 0.5,
+        },
+      ],
+      8,
+      false,
+    );
+    expect(mb.bounds().maxR).toBeCloseTo(1.0, 5);
+    const finalized = mb.finalize(10);
+    expect(finalized.heightM).toBeCloseTo(10, 4);
+    expect(finalized.radiusM).toBeCloseTo(1.0, 4);
   });
 });

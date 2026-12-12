@@ -107,6 +107,9 @@ export interface TubeRing {
   readonly slope: number;
   readonly sway: number;
   readonly lockGround?: boolean;
+  readonly fluteLobes?: number;
+  readonly fluteAmp?: number;
+  readonly flutePhase?: number;
 }
 
 /**
@@ -254,7 +257,15 @@ export class MeshBuilder {
    */
   emitTube(rings: readonly TubeRing[], radialSides: number, closeTip: boolean): void {
     if (!rings || rings.length < 2 || !Number.isInteger(radialSides) || radialSides < 3) return;
-    if (tryEmitTubeWasm(this, rings, radialSides, closeTip)) return;
+    let hasFlutes = false;
+    for (let r = 0; r < rings.length; r++) {
+      const amp = rings[r]?.fluteAmp ?? 0;
+      if (amp !== 0) {
+        hasFlutes = true;
+        break;
+      }
+    }
+    if (!hasFlutes && tryEmitTubeWasm(this, rings, radialSides, closeTip)) return;
     const ringStarts: number[] = new Array(rings.length);
 
     for (let r = 0; r < rings.length; r++) {
@@ -263,6 +274,9 @@ export class MeshBuilder {
       ringStarts[r] = start;
       const yPos = ring.lockGround ? 0 : ring.pos.y;
       const sway = ring.lockGround ? 0 : ring.sway;
+      const fluteAmp = ring.fluteAmp ?? 0;
+      const fluteLobes = ring.fluteLobes ?? 4;
+      const flutePhase = ring.flutePhase ?? 0;
 
       for (let k = 0; k < radialSides; k++) {
         const theta = (k / radialSides) * TWO_PI;
@@ -272,14 +286,34 @@ export class MeshBuilder {
         const ry = ring.u.y * cs + ring.v.y * sn;
         const rz = ring.u.z * cs + ring.v.z * sn;
 
-        const px = ring.pos.x + rx * ring.radius;
-        const py = ring.lockGround ? 0 : yPos + ry * ring.radius;
-        const pz = ring.pos.z + rz * ring.radius;
+        let effRadius = ring.radius;
+        let nxTilt = 0;
+        let nyTilt = 0;
+        let nzTilt = 0;
+        if (fluteAmp !== 0) {
+          const a1 = fluteLobes * theta + flutePhase;
+          const a2 = 3 * theta - flutePhase * 0.7;
+          const wave = 0.72 * dcos(a1) + 0.28 * dsin(a2);
+          const dWave = -0.72 * fluteLobes * dsin(a1) + 0.84 * dcos(a2);
+          const rScale = Math.max(0.25, 1 + fluteAmp * wave);
+          effRadius = ring.radius * rScale;
+          const fluteSlope = -(fluteAmp * dWave) / rScale;
+          const tx = -ring.u.x * sn + ring.v.x * cs;
+          const ty = -ring.u.y * sn + ring.v.y * cs;
+          const tz = -ring.u.z * sn + ring.v.z * cs;
+          nxTilt = fluteSlope * tx;
+          nyTilt = fluteSlope * ty;
+          nzTilt = fluteSlope * tz;
+        }
+
+        const px = ring.pos.x + rx * effRadius;
+        const py = ring.lockGround ? 0 : yPos + ry * effRadius;
+        const pz = ring.pos.z + rz * effRadius;
 
         const n = norm3({
-          x: rx + ring.slope * ring.dir.x,
-          y: ry + ring.slope * ring.dir.y,
-          z: rz + ring.slope * ring.dir.z,
+          x: rx + ring.slope * ring.dir.x + nxTilt,
+          y: ry + ring.slope * ring.dir.y + nyTilt,
+          z: rz + ring.slope * ring.dir.z + nzTilt,
         });
         this.addVertex({ x: px, y: py, z: pz }, n, 0, sway);
       }
@@ -378,7 +412,7 @@ export class MeshBuilder {
     }
   }
 
-  /** Highest y and largest horizontal distance from the trunk axis over the vertices so far. */
+  /** Highest y and largest horizontal distance from the trunk axis over above-ground vertices (y >= 0). */
   bounds(): { maxY: number; maxR: number } {
     let maxY = 0;
     let maxRSq = 0;
@@ -388,8 +422,10 @@ export class MeshBuilder {
       const y = this.pos[p3 + 1] as number;
       const z = this.pos[p3 + 2] as number;
       if (y > maxY) maxY = y;
-      const rSq = x * x + z * z;
-      if (rSq > maxRSq) maxRSq = rSq;
+      if (y >= -1e-5) {
+        const rSq = x * x + z * z;
+        if (rSq > maxRSq) maxRSq = rSq;
+      }
     }
     return { maxY, maxR: maxRSq > 0 ? dsqrt(maxRSq) : 0 };
   }
@@ -457,8 +493,10 @@ export class MeshBuilder {
       const fy = positions[p3 + 1] as number;
       const fz = positions[p3 + 2] as number;
       if (fy > maxY) maxY = fy;
-      const rSq = fx * fx + fz * fz;
-      if (rSq > maxRSq) maxRSq = rSq;
+      if (fy >= -1e-5) {
+        const rSq = fx * fx + fz * fz;
+        if (rSq > maxRSq) maxRSq = rSq;
+      }
     }
 
     const normals = new Float32Array(this.vCount * 3);

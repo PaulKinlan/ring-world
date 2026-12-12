@@ -80,12 +80,39 @@ function buildCurvedBranch(
   let dir = norm3(opts.initDir);
   let frame = orthonormalFrame(dir);
   const slope = opts.length > 1e-4 ? (opts.r0 - opts.r1) / opts.length : 0;
+  const flutePhase = opts.flareBase
+    ? (((opts.r0 * 97.13 + dir.x * 53.7 + dir.z * 31.1 + id * 2.3999632) % TWO_PI) + TWO_PI) % TWO_PI
+    : 0;
+
+  if (opts.flareBase) {
+    // Subterranean root-collar skirt so trunks seated on steep slopes, convex ridge crests, or
+    // coarse terrain clipmap LODs stay embedded into the hillside without exposing floating bases.
+    const skirtDepth = Math.max(1.35, opts.r0 * 2.85);
+    const skirtFrame = orthonormalFrame(v3(0, 1, 0), frame.u);
+    rings.push({
+      pos: v3(
+        pos.x - dir.x * skirtDepth * 0.35,
+        pos.y - skirtDepth,
+        pos.z - dir.z * skirtDepth * 0.35,
+      ),
+      dir: frame.dir,
+      u: skirtFrame.u,
+      v: skirtFrame.v,
+      radius: Math.max(0.012, opts.r0 * 1.48),
+      slope,
+      sway: 0,
+      lockGround: false,
+      fluteLobes: 4,
+      fluteAmp: 0.26,
+      flutePhase,
+    });
+  }
 
   for (let i = 0; i <= opts.segments; i++) {
     const t = i / opts.segments;
     const isBase = opts.flareBase && i === 0;
     const taperRadius = lerp(opts.r0, opts.r1, dpow(t, 0.88));
-    const radius = isBase ? taperRadius * 1.32 : taperRadius;
+    const radius = isBase ? taperRadius * 1.34 : taperRadius;
     const distAxis = dsqrt(pos.x * pos.x + pos.z * pos.z);
     const sway = isBase ? 0 : swayWeight(pos.y, distAxis, targetHeightM, opts.level);
 
@@ -98,6 +125,7 @@ function buildCurvedBranch(
       slope,
       sway,
       lockGround: isBase,
+      ...(isBase ? { fluteLobes: 4, fluteAmp: 0.2, flutePhase } : {}),
     });
 
     if (i === opts.segments) break;
@@ -145,10 +173,11 @@ function sampleAlongBranch(
   t: number,
 ): { pos: Vec3; dir: Vec3; u: Vec3; v: Vec3; radius: number; sway: number } {
   const rings = branch.rings;
-  const maxIdx = rings.length - 1;
-  const scaled = clamp(t, 0, 1) * maxIdx;
-  const i0 = Math.min(maxIdx - 1, Math.floor(scaled));
-  const frac = scaled - i0;
+  const baseIdx = rings[0] && rings[0].pos.y < -1e-4 ? 1 : 0;
+  const span = Math.max(1, rings.length - 1 - baseIdx);
+  const scaled = clamp(t, 0, 1) * span;
+  const i0 = baseIdx + Math.min(span - 1, Math.floor(scaled));
+  const frac = scaled - (i0 - baseIdx);
   const a = rings[i0] as TubeRing;
   const b = rings[i0 + 1] as TubeRing;
   const pos = v3(
@@ -731,8 +760,18 @@ function growDecurrentTree(ctx: BuildContext): void {
   }
 }
 
-/** Reduce rings cleanly for LOD 1 coarse bark geometry while preserving trunk curve. */
+/** Reduce rings cleanly for LOD 1 coarse bark geometry while preserving subterranean skirt and trunk curve. */
 function thinRingsForLod1(rings: readonly TubeRing[]): TubeRing[] {
+  if (rings[0] && rings[0].pos.y < -1e-4) {
+    if (rings.length <= 4) return [...rings];
+    const midIdx = 1 + Math.floor((rings.length - 2) / 2);
+    return [
+      rings[0] as TubeRing,
+      rings[1] as TubeRing,
+      rings[midIdx] as TubeRing,
+      rings[rings.length - 1] as TubeRing,
+    ];
+  }
   if (rings.length <= 3) return [...rings];
   const midIdx = Math.floor((rings.length - 1) / 2);
   return [rings[0] as TubeRing, rings[midIdx] as TubeRing, rings[rings.length - 1] as TubeRing];

@@ -6,7 +6,7 @@
       "ts": 0,
       "tu": -3,
       "count": 74,
-      "hash": "67d0e643875575e6"
+      "hash": "2367ab7e958d9e5b"
     },
     {
       "preset": "bishop",
@@ -14,7 +14,7 @@
       "ts": 703,
       "tu": -7,
       "count": 772,
-      "hash": "f730bb535e9a0fc3"
+      "hash": "dfafc1344e364826"
     },
     {
       "preset": "bishop",
@@ -30,7 +30,7 @@
       "ts": 0,
       "tu": 312500,
       "count": 252,
-      "hash": "709c4b0c620e1c3e"
+      "hash": "02e123ba89470cd1"
     },
     {
       "preset": "great",
@@ -38,7 +38,7 @@
       "ts": 1502074061,
       "tu": 156250,
       "count": 1154,
-      "hash": "172445fcc2f5b0d4"
+      "hash": "8548ff1a957f42ac"
     },
     {
       "preset": "great",
@@ -46,7 +46,7 @@
       "ts": 375518515,
       "tu": -312500,
       "count": 99,
-      "hash": "5b9be94a9b90cb13"
+      "hash": "da99cdba2ea793fb"
     },
     {
       "preset": "orbital",
@@ -54,7 +54,7 @@
       "ts": 0,
       "tu": -10546,
       "count": 40,
-      "hash": "5c994c776960119d"
+      "hash": "dc4b95b6b1a26199"
     },
     {
       "preset": "orbital",
@@ -62,7 +62,7 @@
       "ts": 1121,
       "tu": -32,
       "count": 240,
-      "hash": "6844bdc6d026b0db"
+      "hash": "eb77c4b83449d64c"
     },
     {
       "preset": "orbital",
@@ -70,7 +70,7 @@
       "ts": 1007,
       "tu": 7,
       "count": 11,
-      "hash": "0eeb029dcad2b13b"
+      "hash": "e92b6bd7fc0c82de"
     },
     {
       "preset": "small",
@@ -78,7 +78,7 @@
       "ts": 0,
       "tu": -562,
       "count": 7,
-      "hash": "3525b6d7015ca66a"
+      "hash": "84e05d9474ac3b63"
     },
     {
       "preset": "small",
@@ -86,7 +86,7 @@
       "ts": 266,
       "tu": -23,
       "count": 376,
-      "hash": "784ad7310fb8e961"
+      "hash": "ae3495b9632c301b"
     },
     {
       "preset": "small",
@@ -94,7 +94,7 @@
       "ts": 19,
       "tu": -33,
       "count": 6,
-      "hash": "64d580ec1958356b"
+      "hash": "0ac767e404cf86cc"
     },
     {
       "preset": "tuned",
@@ -102,7 +102,7 @@
       "ts": 0,
       "tu": -5,
       "count": 24,
-      "hash": "ab8536df3c331e43"
+      "hash": "3d37fd4ba41d8289"
     },
     {
       "preset": "tuned",
@@ -110,7 +110,7 @@
       "ts": 38,
       "tu": -6,
       "count": 183,
-      "hash": "00ada641de7f4246"
+      "hash": "2527ccc44325bfc0"
     },
     {
       "preset": "tuned",
@@ -118,7 +118,7 @@
       "ts": 114,
       "tu": -19,
       "count": 21,
-      "hash": "d1074e9d47c1122d"
+      "hash": "3b81fa8f949aeb47"
     }
   ]
 }

@@ -160,9 +160,11 @@
     (local $altEdge f64) (local $altMin f64) (local $altMax f64)
     (local $spAltFade f64) (local $lowEnd f64) (local $highStart f64)
     (local $wetness f64) (local $affDiff f64) (local $affMatch f64)
-    (local.set $spAltFade (f64.const 1.0))
+    (local $z f64) (local $one f64)
+    (local.set $one (f64.const 1.0))
+    (local.set $spAltFade (local.get $one))
     (local.set $altEdge (f64.load (i32.const 72)))
-    (if (f64.gt (local.get $altEdge) (f64.const 0.0))
+    (if (f64.gt (local.get $altEdge) (local.get $z))
       (then
         (local.set $altMin (f64.load (i32.const 56)))
         (local.set $altMax (f64.load (i32.const 64)))
@@ -174,11 +176,11 @@
               (f64.mul
                 (if (result f64) (f64.lt (local.get $h) (local.get $lowEnd))
                   (then (call $smoothstep (local.get $altMin) (local.get $lowEnd) (local.get $h)))
-                  (else (f64.const 1.0))
+                  (else (local.get $one))
                 )
                 (if (result f64) (f64.gt (local.get $h) (local.get $highStart))
                   (then (call $one_minus_smooth (local.get $highStart) (local.get $altMax) (local.get $h)))
-                  (else (f64.const 1.0))
+                  (else (local.get $one))
                 )
               )
             )
@@ -189,18 +191,18 @@
     (local.set $wetness
       (f64.sub
         (if (result f64) (f64.lt (local.get $h) (f64.const 60.0))
-          (then (f64.mul (call $one_minus_smooth (f64.const 0.0) (f64.const 60.0) (local.get $h)) (f64.const 0.9)))
-          (else (f64.const 0.0))
+          (then (f64.mul (call $one_minus_smooth (local.get $z) (f64.const 60.0) (local.get $h)) (f64.const 0.9)))
+          (else (local.get $z))
         )
         (if (result f64) (f64.gt (local.get $h) (f64.const 350.0))
           (then (f64.mul (call $smoothstep (f64.const 350.0) (f64.const 1400.0) (local.get $h)) (f64.const 0.85)))
-          (else (f64.const 0.0))
+          (else (local.get $z))
         )
       )
     )
     (local.set $affDiff (f64.sub (local.get $wetness) (f64.load (i32.const 80))))
     (local.set $affMatch
-      (call $clamp (f64.sub (f64.const 1.0) (f64.mul (f64.abs (local.get $affDiff)) (f64.const 0.5))) (f64.const 0.0) (f64.const 1.0))
+      (call $clamp (f64.sub (local.get $one) (f64.mul (f64.abs (local.get $affDiff)) (f64.const 0.5))) (local.get $z) (local.get $one))
     )
     (f64.mul (local.get $spAltFade) (f64.add (f64.const 0.65) (f64.mul (f64.const 0.55) (local.get $affMatch))))
   )
@@ -352,24 +354,27 @@
     (result i32)
     (local $dhds f64) (local $absDhds f64) (local $slopeMax f64) (local $slope085 f64)
     (local $covUB f64) (local $spUB f64) (local $matUB f64) (local $allowed i32) (local $covProd f64)
+    (local $z f64) (local $half f64) (local $one f64)
 
-    (local.set $dhds (f64.mul (f64.sub (local.get $hPlusS) (local.get $hMinusS)) (f64.const 0.5)))
+    (local.set $half (f64.const 0.5))
+    (local.set $one (f64.const 1.0))
+    (local.set $dhds (f64.mul (f64.sub (local.get $hPlusS) (local.get $hMinusS)) (local.get $half)))
     (local.set $absDhds (f64.abs (local.get $dhds)))
     (local.set $slopeMax (f64.load (i32.const 88)))
     (if (f64.gt (local.get $absDhds) (local.get $slopeMax)) (then (return (i32.const 0))))
 
-    (if (i32.or (f64.gt (local.get $absDhds) (f64.const 0.35)) (f64.gt (local.get $slopeMax) (f64.const 0.0)))
+    (if (i32.or (f64.gt (local.get $absDhds) (f64.const 0.35)) (f64.gt (local.get $slopeMax) (local.get $z)))
       (then
         (local.set $slope085 (f64.load (i32.const 96)))
         (local.set $covUB
           (if (result f64) (f64.le (local.get $absDhds) (f64.const 0.45))
-            (then (f64.const 1.0))
+            (then (local.get $one))
             (else (call $one_minus_smooth (f64.const 0.45) (f64.const 1.15) (local.get $absDhds)))
           )
         )
         (local.set $spUB
           (if (result f64) (f64.le (local.get $absDhds) (local.get $slope085))
-            (then (f64.const 1.0))
+            (then (local.get $one))
             (else (call $one_minus_smooth (local.get $slope085) (local.get $slopeMax) (local.get $absDhds)))
           )
         )
@@ -391,13 +396,18 @@
           )
         )
         (local.set $covProd (f64.mul (f64.mul (f64.load (i32.const 104)) (local.get $matUB)) (local.get $covUB)))
-        (if (f64.gt (local.get $covProd) (f64.const 1.0)) (then (local.set $covProd (f64.const 1.0))))
+        (if (f64.gt (local.get $covProd) (local.get $one)) (then (local.set $covProd (local.get $one))))
         (if (f64.ge (local.get $uAccept) (f64.mul (f64.mul (f64.load (i32.const 112)) (local.get $covProd)) (local.get $spUB)))
           (then (return (i32.const 0)))
         )
       )
     )
     (f64.store (i32.const 136) (local.get $dhds))
+    (f64.store (i32.const 152)
+      (f64.max (local.get $z)
+        (f64.sub (local.get $h) (f64.mul (f64.add (local.get $hPlusS) (local.get $hMinusS)) (local.get $half)))
+      )
+    )
     (i32.const 1)
   )
 
@@ -406,9 +416,12 @@
     (result f64)
     (local $dhds f64) (local $dhdu f64) (local $slope f64) (local $slopeMax f64) (local $slope085 f64)
     (local $matFactor f64) (local $covSlope f64) (local $cover f64) (local $spFade f64)
+    (local $z f64) (local $half f64) (local $one f64)
 
+    (local.set $half (f64.const 0.5))
+    (local.set $one (f64.const 1.0))
     (local.set $dhds (f64.load (i32.const 136)))
-    (local.set $dhdu (f64.mul (f64.sub (local.get $hPlusU) (local.get $hMinusU)) (f64.const 0.5)))
+    (local.set $dhdu (f64.mul (f64.sub (local.get $hPlusU) (local.get $hMinusU)) (local.get $half)))
     (local.set $slope
       (f64.sqrt (f64.add (f64.mul (local.get $dhds) (local.get $dhds)) (f64.mul (local.get $dhdu) (local.get $dhdu))))
     )
@@ -416,34 +429,53 @@
     (if (f64.gt (local.get $slope) (local.get $slopeMax)) (then (return (f64.const -1.0))))
 
     (local.set $matFactor (call $classify_mat_factor (local.get $h) (local.get $slope) (local.get $uAbs) (local.get $surfaceM)))
-    (if (f64.le (local.get $matFactor) (f64.const 0.0)) (then (return (f64.const -1.0))))
+    (if (f64.le (local.get $matFactor) (local.get $z)) (then (return (f64.const -1.0))))
 
     (local.set $covSlope
       (if (result f64) (f64.le (local.get $slope) (f64.const 0.45))
-        (then (f64.const 1.0))
+        (then (local.get $one))
         (else (call $one_minus_smooth (f64.const 0.45) (f64.const 1.15) (local.get $slope)))
       )
     )
     (local.set $cover
       (call $clamp
         (f64.mul (f64.mul (f64.load (i32.const 104)) (local.get $matFactor)) (local.get $covSlope))
-        (f64.const 0.0)
-        (f64.const 1.0)
+        (local.get $z)
+        (local.get $one)
       )
     )
-    (if (f64.le (local.get $cover) (f64.const 0.0)) (then (return (f64.const -1.0))))
+    (if (f64.le (local.get $cover) (local.get $z)) (then (return (f64.const -1.0))))
 
     (local.set $slope085 (f64.load (i32.const 96)))
     (local.set $spFade
       (if (result f64) (f64.le (local.get $slope) (local.get $slope085))
-        (then (f64.const 1.0))
+        (then (local.get $one))
         (else (call $one_minus_smooth (local.get $slope085) (local.get $slopeMax) (local.get $slope)))
       )
     )
     (if (f64.ge (local.get $uAccept) (f64.mul (f64.mul (f64.load (i32.const 112)) (local.get $cover)) (local.get $spFade)))
       (then (return (f64.const -1.0)))
     )
-    (local.get $h)
+    (f64.sub (local.get $h)
+      (f64.min
+        (f64.min (f64.const 0.75)
+          (f64.add
+            (f64.min (f64.const 0.45) (f64.max (local.get $z) (f64.mul (f64.sub (local.get $slope) (f64.const 0.15)) (f64.const 0.45))))
+            (f64.min (f64.const 0.55) (f64.max (local.get $z)
+              (f64.mul
+                (f64.sub
+                  (f64.mul
+                    (f64.add
+                      (f64.load (i32.const 152))
+                      (f64.max (local.get $z) (f64.sub (local.get $h) (f64.mul (f64.add (local.get $hPlusU) (local.get $hMinusU)) (local.get $half)))))
+                    (local.get $half))
+                  (f64.const 0.05))
+                (f64.const 0.85))))
+          )
+        )
+        (f64.max (local.get $z) (f64.mul (f64.sub (local.get $h) (f64.load (i32.const 8))) (local.get $half)))
+      )
+    )
   )
 
   ;; Batch species habitat suitability & density evaluator across up to 2,048 cells per call.
@@ -595,7 +627,7 @@
     (loop $lp_init
       (if (i32.lt_u (local.get $i) (local.get $count))
         (then
-          (i32.store (i32.add (i32.const 51200) (i32.shl (local.get $i) (i32.const 2))) (local.get $i))
+          (i32.store offset=51200 (i32.shl (local.get $i) (i32.const 2)) (local.get $i))
           (local.set $i (i32.add (local.get $i) (i32.const 1)))
           (br $lp_init)
         )
@@ -619,27 +651,18 @@
   )
 
   (func (export "is_blocked_in_cell") (param $cellIdx i32) (param $ds f64) (param $du f64) (result i32)
-    (local $existing i32) (local $dds f64) (local $ddu f64)
-    (local.set $existing (i32.load (i32.add (i32.const 2048) (i32.shl (local.get $cellIdx) (i32.const 2)))))
+    (local $existing i32) (local $exOff i32) (local $dds f64) (local $ddu f64)
+    (local.set $existing (i32.load offset=2048 (i32.shl (local.get $cellIdx) (i32.const 2))))
     (loop $lp
       (if (i32.ne (local.get $existing) (i32.const -1))
         (then
-          (local.set $dds
-            (f64.sub
-              (local.get $ds)
-              (f64.promote_f32 (f32.load (i32.add (i32.const 198656) (i32.shl (local.get $existing) (i32.const 2)))))
-            )
-          )
-          (local.set $ddu
-            (f64.sub
-              (local.get $du)
-              (f64.promote_f32 (f32.load (i32.add (i32.const 231424) (i32.shl (local.get $existing) (i32.const 2)))))
-            )
-          )
+          (local.set $exOff (i32.shl (local.get $existing) (i32.const 2)))
+          (local.set $dds (f64.sub (local.get $ds) (f64.promote_f32 (f32.load offset=198656 (local.get $exOff)))))
+          (local.set $ddu (f64.sub (local.get $du) (f64.promote_f32 (f32.load offset=231424 (local.get $exOff)))))
           (if (f64.lt (f64.add (f64.mul (local.get $dds) (local.get $dds)) (f64.mul (local.get $ddu) (local.get $ddu))) (f64.const 0.25))
             (then (return (i32.const 1)))
           )
-          (local.set $existing (i32.load (i32.add (i32.const 165888) (i32.shl (local.get $existing) (i32.const 2)))))
+          (local.set $existing (i32.load offset=165888 (local.get $exOff)))
           (br $lp)
         )
       )
@@ -651,14 +674,11 @@
     (param $idx i32) (param $cellIdx i32) (param $h f64) (param $attrSeedEff i32) (param $cellLo i32) (param $cellU i32)
     (result i32)
     (local $accepted i32) (local $base i32) (local $hAttr1 i32) (local $hAttr2 i32)
-    (local $headPtr i32) (local $idxOff i32)
+    (local $headPtr i32) (local $idxOff i32) (local $inv65536 f64)
     (local.set $idxOff (i32.shl (local.get $idx) (i32.const 2)))
-    (local.set $headPtr (i32.add (i32.const 2048) (i32.shl (local.get $cellIdx) (i32.const 2))))
-    (i32.store
-      (i32.add (i32.const 165888) (local.get $idxOff))
-      (i32.load (local.get $headPtr))
-    )
-    (i32.store (local.get $headPtr) (local.get $idx))
+    (local.set $headPtr (i32.shl (local.get $cellIdx) (i32.const 2)))
+    (i32.store offset=165888 (local.get $idxOff) (i32.load offset=2048 (local.get $headPtr)))
+    (i32.store offset=2048 (local.get $headPtr) (local.get $idx))
 
     (local.set $hAttr1 (call $hash2 (local.get $attrSeedEff) (local.get $cellLo) (local.get $cellU)))
     (local.set $hAttr2 (call $hash2 (i32.xor (local.get $attrSeedEff) (i32.const 0x9e3779b9)) (local.get $cellLo) (local.get $cellU)))
@@ -666,15 +686,16 @@
     (local.set $accepted (i32.load (i32.const 148)))
     (i32.store (i32.const 148) (i32.add (local.get $accepted) (i32.const 1)))
     (local.set $base (i32.add (i32.const 264192) (i32.shl (local.get $accepted) (i32.const 5))))
+    (local.set $inv65536 (f64.const 1.52587890625e-5))
 
     ;; OUT_INSTANCES[0..7]: ds, du, h, yaw, scale, species, variant, tint
-    (f32.store (local.get $base) (f32.load (i32.add (i32.const 198656) (local.get $idxOff))))
-    (f32.store offset=4 (local.get $base) (f32.load (i32.add (i32.const 231424) (local.get $idxOff))))
+    (f32.store (local.get $base) (f32.load offset=198656 (local.get $idxOff)))
+    (f32.store offset=4 (local.get $base) (f32.load offset=231424 (local.get $idxOff)))
     (f32.store offset=8 (local.get $base) (f32.demote_f64 (local.get $h)))
     (f32.store offset=12 (local.get $base)
       (f32.demote_f64
         (f64.mul
-          (f64.mul (f64.convert_i32_u (i32.and (local.get $hAttr1) (i32.const 0xffff))) (f64.const 1.52587890625e-5))
+          (f64.mul (f64.convert_i32_u (i32.and (local.get $hAttr1) (i32.const 0xffff))) (local.get $inv65536))
           (f64.const 6.283185307179586)
         )
       )
@@ -684,21 +705,21 @@
         (f64.add
           (f64.const 0.75)
           (f64.mul
-            (f64.mul (f64.convert_i32_u (i32.shr_u (local.get $hAttr1) (i32.const 16))) (f64.const 1.52587890625e-5))
+            (f64.mul (f64.convert_i32_u (i32.shr_u (local.get $hAttr1) (i32.const 16))) (local.get $inv65536))
             (f64.const 0.5)
           )
         )
       )
     )
     (f32.store offset=20 (local.get $base)
-      (f32.convert_i32_s (i32.load (i32.add (i32.const 116736) (local.get $idxOff))))
+      (f32.convert_i32_s (i32.load offset=116736 (local.get $idxOff)))
     )
     (f32.store offset=24 (local.get $base)
       (f32.convert_i32_u (i32.and (i32.shr_u (local.get $hAttr2) (i32.const 30)) (i32.const 3)))
     )
     (f32.store offset=28 (local.get $base)
       (f32.demote_f64
-        (f64.mul (f64.convert_i32_u (i32.and (local.get $hAttr2) (i32.const 0xffff))) (f64.const 1.52587890625e-5))
+        (f64.mul (f64.convert_i32_u (i32.and (local.get $hAttr2) (i32.const 0xffff))) (local.get $inv65536))
       )
     )
     (i32.add (local.get $accepted) (i32.const 1))

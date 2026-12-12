@@ -79,16 +79,28 @@ fn shadeBakeAlbedo(
   );
   let leafShade = mix(0.64, 1.12, crownExposure);
 
-  let rootCollar = mix(0.72, 1.0, smoothstep(0.0, 0.14, hNorm));
+  let soilContact = mix(0.48, 1.0, smoothstep(-0.18, 0.26, modelPos.y));
+  let rootCollar = soilContact * mix(0.76, 1.0, smoothstep(0.0, 0.14, hNorm));
   let underCanopy = 1.0 - 0.18 * smoothstep(0.45, 0.85, hNorm) * (1.0 - 0.5 * rNorm);
   let hasAngle = rSq > 1e-8;
   let angle = select(0.0, atan2(modelPos.z, select(1.0, modelPos.x, hasAngle)), hasAngle);
   let furrow = sin(angle * 7.0 + modelPos.y * 0.45) * 0.65 +
     cos(angle * 13.0 - modelPos.y * 0.9) * 0.35;
+  let soilBand = 1.0 - smoothstep(-0.08, 0.52, modelPos.y);
+  let mossFade = 1.0 - smoothstep(0.0, 1.4, max(modelPos.y, 0.0));
+  let upFlare = clamp(upN, 0.0, 1.0);
+  let mossWeight = mossFade * (0.18 + 0.52 * upFlare) * (0.78 + 0.22 * clamp(furrow, -1.0, 1.0));
+  let soilTone = vec3<f32>(0.088, 0.074, 0.054);
+  let mossTone = mix(vec3<f32>(0.082, 0.108, 0.052), leafA * 0.42, 0.32);
+  let collarBark = mix(
+    mix(bark, mossTone, clamp(mossWeight * 0.55, 0.0, 0.55)),
+    soilTone,
+    soilBand * 0.45,
+  );
   let barkFurrow = 0.98 + 0.10 * furrow;
   let barkShade = rootCollar * underCanopy * barkFurrow;
 
-  let baseCol = mix(bark, leafCol, isLeaf);
+  let baseCol = mix(collarBark, leafCol, isLeaf);
   let shadeFactor = mix(barkShade, leafShade, isLeaf);
   return clamp(baseCol * shadeFactor, vec3<f32>(0.0), vec3<f32>(1.0));
 }
@@ -116,6 +128,10 @@ fn vs(in: VIn) -> VOut {
 
 @fragment
 fn fs(in: VOut) -> FOut {
+  // Clip subterranean root-collar skirt so Band-2 impostor billboards never bake underground geometry.
+  if (in.modelPos.y < -0.05) {
+    discard;
+  }
   let spIdx = min(u32(max(0.0, bake.viewDirAndSpecies.w + 0.5)), 63u);
   let colors = palette.entries[spIdx];
 
