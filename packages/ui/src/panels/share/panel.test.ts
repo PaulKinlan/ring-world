@@ -2,7 +2,9 @@
 // style tests for `packages/ui/src/panels/share/panel.ts` (#1908).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
-import panel, { liveShareUrl, SHARE_CSS, SHARE_STYLE_ID, shareUrl } from './panel.ts';
+import { liveShareUrl } from './actions.ts';
+import { SHARE_CSS } from './css.ts';
+import panel, { SHARE_STYLE_ID, shareUrl } from './panel.ts';
 
 class FakeNode {
   readonly ownerDocument: FakeDocument;
@@ -403,7 +405,7 @@ describe('share/panel (#1908)', () => {
     expect(doc.getElementById(SHARE_STYLE_ID)).toBeNull();
   });
 
-  it('ignores KeyB in body.aw-clean / aria-modal overlays and falls back cleanly on invalid shareUrl origins', () => {
+  it('ignores KeyB in body.aw-clean / aria-modal overlays and falls back cleanly on invalid shareUrl origins', async () => {
     const addr = makeTestState().address;
     expect(shareUrl('not-a-url', addr)).toBe('/r/brightwater/kalo/1,2?t=0.25&look=90,5');
     expect(shareUrl('javascript:alert(1)', addr)).toBe('/r/brightwater/kalo/1,2?t=0.25&look=90,5');
@@ -481,7 +483,7 @@ describe('share/panel (#1908)', () => {
     for (const fn of doc.docListeners.get('keydown') ?? []) {
       fn(new FakeEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true }));
     }
-    expect(toasts).toHaveLength(1);
+    await vi.waitFor(() => expect(toasts).toHaveLength(1));
     inst.destroy?.();
   });
 

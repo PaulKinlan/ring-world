@@ -24,7 +24,7 @@ function contrastRatio(fg: string, bg: string): number {
 }
 
 describe('tool-dock panel', () => {
-  it('stays dormant until activated, opens on / with guards, filters & invokes via keyboard, and restores focus', () => {
+  it('stays dormant until activated, opens on / with guards, filters & invokes via keyboard, and restores focus', async () => {
     const exitPointerLock = vi.fn();
     const releaseGameInput = vi.fn();
     const { panel, ui } = mountFake({ exitPointerLock, releaseGameInput });
@@ -94,7 +94,7 @@ describe('tool-dock panel', () => {
     document.dispatchEvent(
       new KeyboardEvent('keydown', { code: 'Slash', key: '/', bubbles: true, cancelable: true }),
     );
-    expect(dialog.open).toBe(true);
+    await vi.waitFor(() => expect(dialog.open).toBe(true));
     expect(exitPointerLock).toHaveBeenCalledTimes(1);
     expect(releaseGameInput).toHaveBeenCalledTimes(1);
     const search = dialog.querySelector<HTMLInputElement>(
@@ -126,7 +126,7 @@ describe('tool-dock panel', () => {
 
       // Re-open, press ArrowDown -> visual row 1 ('photo-mode'), Enter invokes 'photo-mode'.
       openBtn.click();
-      expect(dialog.open).toBe(true);
+      await vi.waitFor(() => expect(dialog.open).toBe(true));
       search.dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'ArrowDown',
@@ -213,7 +213,7 @@ describe('tool-dock panel', () => {
       const dialog = panel('tool-dock').querySelector<HTMLDialogElement>(
         'dialog.aw-tooldock-dialog',
       );
-      expect(dialog?.open).toBe(true);
+      await vi.waitFor(() => expect(dialog?.open).toBe(true));
       expect(getComputedStyle(dialog as Element).maxHeight).toBe('354px');
       const rect = dialog?.getBoundingClientRect();
       expect(Math.round(rect?.height ?? 0)).toBeGreaterThanOrEqual(340);
@@ -245,9 +245,9 @@ describe('tool-dock panel', () => {
       );
       const openBtn = el.querySelector<HTMLButtonElement>('.aw-tooldock-open');
       const dialog = el.querySelector<HTMLDialogElement>('dialog.aw-tooldock-dialog');
+      await vi.waitFor(() => expect(dialog?.open).toBe(true));
       const list = el.querySelector<HTMLElement>('.aw-tooldock-list');
       const search = el.querySelector<HTMLInputElement>('.aw-tooldock-search');
-      expect(dialog?.open).toBe(true);
       expect(dialog && dialog.scrollWidth <= dialog.clientWidth).toBe(true);
       expect(list && list.scrollWidth <= list.clientWidth).toBe(true);
 
