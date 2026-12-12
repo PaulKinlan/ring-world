@@ -26,8 +26,8 @@ Audited bare `/` in real headless Chromium with WebGPU enabled across desktop (`
    - **Fix:** Balanced `.aw-top-right > .aw-p-mode:has(.aw-fly-tools:not([hidden]))` (`flex: 0 8 auto; min-height: 92px; overflow-y: auto`), `.aw-top-right > .aw-p-perf-hud` (`flex: 0 2 auto; min-height: 0`), `--aw-rh-mode` scaling (`210px`/`120px`/`270px`), and `.aw-panel.aw-p-perf-hud` `max(92px, ...)`.
 
 3. **Narrow `<= 640px` launcher stack & `perf-hud` overlap (`packages/ui/src/style.ts`, `packages/ui/src/layout-overlap.browser.test.ts`)**
-   - **Cause:** At `390×844` without `?flags=ui-mobile-layout`, the `#5006` rule suppressing the 5 standalone bottom-left launcher panels (`a11y-settings`, `gear`, `script-decoder`, `transit-ride`, `universe-chart`) when `.aw-p-tool-dock` is present was nested inside `@media (min-width: 641px)`, causing all 5 to stack at `390×844`; additionally, `@media (max-width: 640px)` did not cap `.aw-top-right > .aw-p-perf-hud`, allowing it to spill into `.aw-p-telemetry-notice`.
-   - **Fix:** Moved the `#5006` suppression rule outside `@media (min-width: 641px)` and added `.aw-ui:not(:has(.aw-menu-btn)) .aw-top-right > .aw-p-perf-hud { max-height: min(140px, 20dvh); }` inside `@media (max-width: 640px)`.
+   - **Cause:** At `390×844` without `?flags=ui-mobile-layout`, the `#5006` rule suppressing the 5 standalone bottom-left launcher panels (`a11y-settings`, `gear`, `script-decoder`, `transit-ride`, `universe-chart`) when `.aw-p-tool-dock` is present was nested inside `@media (min-width: 641px)`, causing all 5 to stack at `390×844`; additionally, `@media (max-width: 640px)` spans `.aw-bottom-left` below `.aw-bottom-right` without accounting for `.aw-bottom-left`'s height in `.aw-panel.aw-p-perf-hud`'s `max-height`, allowing `perf-hud` to spill into `.aw-p-telemetry-notice`.
+   - **Fix:** Moved the `#5006` suppression rule outside `@media (min-width: 641px)`, added `--aw-rh-narrow-bl` to `.aw-panel.aw-p-perf-hud`'s `calc(...)`, and set `--aw-rh-narrow-bl: 120px` inside `@media (max-width: 640px)` on `.aw-ui:not(:has(.aw-menu-btn)):has(.aw-bottom-left > :not([hidden]):not(:empty))`.
 
 ## Measurements
 
@@ -38,6 +38,6 @@ Audited bare `/` in real headless Chromium with WebGPU enabled across desktop (`
   - `.aw-p-perf-hud` `Copy JSON`, `High`, and `Low` buttons all returned `hitMatches: true`, `clicked: true` with toast confirmation.
 - **Live narrow `390×844` bare `/` probe (`probe-diag-2.mjs`):**
   - Suppressed panels (`a11y-settings`, `gear`, `script-decoder`, `transit-ride`, `universe-chart`): `0` rendered.
-  - `perf-hud`: `x=195, y=210, w=187, h=140` (`bottom=350`), leaving a `150 px` gap above `telemetry-notice` (`x=8, y=500, w=374, h=228`).
-- **UI Chromium suite (`packages/ui`):** `src/panels/share/panel.browser.test.ts` (`7`), `src/layout-overlap.browser.test.ts` (`14`), `src/mobile-layout.browser.test.ts` (`22`) — **43/43 passed**.
+  - `perf-hud`: `x=195, y=210, w=187, h=92` (`bottom=302`), leaving a `198 px` gap above `telemetry-notice` (`x=8, y=500, w=374, h=228`).
+- **UI Chromium suite (`packages/ui`):** `src/panels/share/panel.browser.test.ts` (`7`), `src/layout-overlap.browser.test.ts` (`14`), `src/mobile-layout.browser.test.ts` (`22`), `src/mount.browser.test.ts` (`26`) — **69/69 passed**.
 - **Full repo check (`TURBO_FORCE=true pnpm check --strict`):** run on final commit SHA before marking PR #5242 ready (recorded in PR #5242 check comment).

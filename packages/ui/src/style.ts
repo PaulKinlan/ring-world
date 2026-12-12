@@ -452,6 +452,7 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
   --aw-rh-iv2: 0px;
   --aw-rh-privacy: 0px;
   --aw-rh-presence: 0px;
+  --aw-rh-narrow-bl: 0px;
   --aw-lh-ring: 0px;
   --aw-lh-tour: 0px;
   --aw-lh-orrery: 0px;
@@ -737,7 +738,7 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
     calc(
       100dvh - 116px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) - var(--aw-rh-mode) -
         var(--aw-rh-saved) - var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-iv2) -
-        var(--aw-rh-privacy) - var(--aw-rh-presence)
+        var(--aw-rh-privacy) - var(--aw-rh-presence) - var(--aw-rh-narrow-bl)
     )
   );
   overflow-y: auto;
@@ -1008,8 +1009,9 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
     overflow: hidden;
   }
   .aw-ui .aw-hud { width: 100%; }
-  .aw-ui:not(:has(.aw-menu-btn)) .aw-top-right > .aw-p-perf-hud {
-    max-height: min(140px, 20dvh);
+  /* Narrow grid moves bottom-left below bottom-right, trimming perf-hud's vertical budget (#5225). */
+  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-bottom-left > :not([hidden]):not(:empty)) {
+    --aw-rh-narrow-bl: 120px;
   }
   .aw-ui .aw-errors { width: 100%; }
 }

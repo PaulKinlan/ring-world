@@ -503,6 +503,7 @@ describe('share/panel (#1908)', () => {
       const api: UiApi = {
         presets: [],
         initial: state,
+        dev: false,
         origin: 'https://arcward.test',
         copyText: async (text) => {
           copied.push(text);

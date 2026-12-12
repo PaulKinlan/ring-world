@@ -388,7 +388,9 @@ function isAbortError(err: unknown): boolean {
 type StandaloneShareAttempt = 'shared' | 'aborted' | 'unavailable';
 
 async function invokeStandaloneShare(
-  nav: (Navigator & { share?: (data: ShareData) => Promise<void>; webdriver?: boolean }) | undefined,
+  nav:
+    | (Navigator & { share?: (data: ShareData) => Promise<void>; webdriver?: boolean })
+    | undefined,
   data: ShareData,
 ): Promise<StandaloneShareAttempt> {
   if (!nav || typeof nav.share !== 'function' || nav.webdriver === true) {
