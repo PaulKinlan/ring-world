@@ -910,9 +910,9 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       expect(entry?.applyMode).toBe('live');
     }
     expect(byFlag.get('chord-drive')?.defaultOn).toBe(true);
-    // Flag Graduation Wave 7: the three travel mechanics are core defaults (gauges hidden until hotkey).
+    // Flag Graduation Wave 7: coriolis-hops & hydro-skimmer stay defaultOn; rim-ascender demoted to opt-in (#5374).
     expect(byFlag.get('coriolis-hops')?.defaultOn).toBe(true);
-    expect(byFlag.get('rim-ascender')?.defaultOn).toBe(true);
+    expect(byFlag.get('rim-ascender')?.defaultOn).toBe(false);
     expect(byFlag.get('hydro-skimmer')?.defaultOn).toBe(true);
 
     // Category count badges sum to `all` for empty and filtered queries.
@@ -936,9 +936,9 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(isFieldPackFullyEnabled(packOff, new Set(), new Set())).toBe(false);
 
     // Ring Travel Pack (#173) helpers count and toggle all 6 cleanly (honoring URL opt-outs).
-    // Flag Graduation Wave 7: all 6 travel mechanics are core defaults.
-    expect(countRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, new Set(), new Set())).toBe(6);
-    expect(isRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, new Set(), new Set())).toBe(true);
+    // Rim-ascender is opt-in under #5374, so 5/6 core travel mechanics are default-on.
+    expect(countRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, new Set(), new Set())).toBe(5);
+    expect(isRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, new Set(), new Set())).toBe(false);
     const defaultsOff = setRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, false);
     expect(countRingTravelPackEnabled(defaultsOff, new Set(), new Set())).toBe(0);
     expect(isRingTravelPackEnabled(defaultsOff, new Set(), new Set())).toBe(false);
@@ -1114,22 +1114,14 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(travelPackBtn).toBeDefined();
     expect(travelPackBtn?.children[0]?.textContent).toBe('Ring Travel Pack (All 6)');
     expect(travelPackBtn?.parent).toBe(fieldPackBtn?.parent);
-    // Since Flag Graduation Wave 7 all 6 travel mechanics are core defaults, so the pack starts pressed.
-    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('true');
-    expect(travelPackBadge?.textContent).toBe('6/6');
-
-    // Clicking while all 6 are on turns all 6 off (`0/6`).
-    travelPackBtn?.click();
+    // Rim-ascender is opt-in under #5374, so 5/6 core travel mechanics start active (`aria-pressed="false"`).
     expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
-    expect(travelPackBadge?.textContent).toBe('0/6');
-    // Boot-loaded `craft` (in `app.flags`) queues 1 reload when disabled via the pack.
-    expect(ctrl.pendingReloadCount).toBe(1);
+    expect(travelPackBadge?.textContent).toBe('5/6');
 
-    // Clicking again turns all 6 on (`6/6`), re-activates registered live travel flags, skips unregistered cleanly.
+    // First click enables all 6 travel mechanics (`6/6`, `aria-pressed="true"`).
     travelPackBtn?.click();
     expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('true');
     expect(travelPackBadge?.textContent).toBe('6/6');
-    expect(ctrl.pendingReloadCount).toBe(0);
     const savedAfterTravel = loadOptionsPreferences(env.storage);
     for (const f of RING_TRAVEL_PACK_FLAGS) {
       expect(savedAfterTravel.flagOverrides[f] ?? true).toBe(true);
@@ -1138,7 +1130,18 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(applied).toContain('coriolis-hops');
     expect(applied).toContain('rim-ascender');
 
-    // Disabling one travel mechanic drops badge to `5/6` and unpresses the pack button.
+    // Clicking while all 6 are on turns all 6 off (`0/6`).
+    travelPackBtn?.click();
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(travelPackBadge?.textContent).toBe('0/6');
+    // Boot-loaded `craft` (in `app.flags`) queues 1 reload when disabled via the pack.
+    expect(ctrl.pendingReloadCount).toBe(1);
+
+    // Clicking restores all 6 (`6/6`), then disabling one drops badge to `5/6`.
+    travelPackBtn?.click();
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(travelPackBadge?.textContent).toBe('6/6');
+    expect(ctrl.pendingReloadCount).toBe(0);
     expect(ctrl.toggleOption('coriolis-hops', false)).toBe(false);
     expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
     expect(travelPackBadge?.textContent).toBe('5/6');
@@ -1155,14 +1158,14 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(stopped).toContain('chord-drive');
     expect(ctrl.pendingReloadCount).toBe(1);
 
-    // Direct controller API + Reset to Core Defaults restores the default `6/6` state cleanly.
+    // Direct controller API + Reset to Core Defaults restores core (`5/6`) state cleanly.
     expect(ctrl.toggleRingTravelPack(true)).toBe(true);
     expect(travelPackBadge?.textContent).toBe('6/6');
     expect(ctrl.toggleOption('rim-ascender', false)).toBe(false);
     expect(travelPackBadge?.textContent).toBe('5/6');
     resetBtn?.click();
-    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('true');
-    expect(travelPackBadge?.textContent).toBe('6/6');
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(travelPackBadge?.textContent).toBe('5/6');
     expect(ctrl.pendingReloadCount).toBe(0);
 
     ctrl.stop();
