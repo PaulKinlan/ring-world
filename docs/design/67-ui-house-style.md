@@ -51,7 +51,7 @@ Cataloged during the `#5335` audit on `146c7633a` (intentionally not modified in
 | `--aw-scale` | `1` (user-adjustable in Accessibility/Options) | Raw UI scale multiplier |
 | `--aw-sc` | `clamp(0.75, var(--aw-scale, 1), 2)` | Safe clamped scale factor |
 | Font family | `system-ui, -apple-system, "Segoe UI", sans-serif` | Native system UI sans; `font-variant-numeric: tabular-nums` on `.aw-ui` so numeric readouts never jitter |
-| Base body type (`#5334`) | `calc(0.875rem * var(--aw-sc))` (`14px` at scale `1`), `line-height: 1.45` | Raised from `13px/1.35` for desktop and mobile readability |
+| Base body type (`#5334`) | `calc(0.875rem * var(--aw-sc))` (`14px` at scale `1`), `line-height: 1.45` | Raised from `13px/1.38` for desktop and mobile readability |
 | Panel title (`.aw-title`) | `1.25em`, `font-weight: 600`, `letter-spacing: 0.01em` | Primary card header |
 | Section heading (`.aw-panel h2`) | `0.85em`, `font-weight: 600`, `letter-spacing: 0.08em`, `uppercase`, `--aw-dim` | Quiet uppercase category header |
 | Status badge (`.aw-badge`, `#5334`) | `font-size: max(0.82em, 0.6875rem)` (`11px` floor), `font-weight: 700`, `line-height: 1.1` | Never shrinks below `11px` at scale `1` |
@@ -92,7 +92,7 @@ Defined in `apps/web/src/hud/z-ladder.ts` and enforced statically across `apps/w
 ## 4. Contrast, Accessibility & View Modes
 
 - **Adaptive Scrim (`packages/ui/src/scrim.ts`):** `SCRIM_ALPHA_MIN = 0.76` (default `0.78`, max `0.88` in noon glare) guarantees WCAG 2.2 AA (`>= 4.5:1`) for `--aw-text` even over `#ffffff` sky/glare beneath `.aw-panel`'s `--aw-surface-hi` highlight.
-- **Focus Indicator:** `.aw-ui :focus-visible` uses `2px solid var(--aw-accent)` with `outline-offset: 2px` (`3px` under `prefers-contrast: more`, `2px solid Highlight` under `forced-colors: active`).
+- **Focus Indicator:** `.aw-ui :focus-visible` uses `2px solid var(--aw-accent)` with `outline-offset: 2px` (`outline-width: 3px` and `outline-offset: 2px` under `prefers-contrast: more`, `2px solid Highlight` under `forced-colors: active`).
 - **Never Color Alone (`#4828`, `#4843`):**
   - Exclusive choices (`data-aw-kind="choice"`, `role="radio"`, `aria-checked`) render a leading radio ring/dot.
   - Independent toggles (`data-aw-kind="toggle"`, `aria-pressed`) render a leading pill switch.
