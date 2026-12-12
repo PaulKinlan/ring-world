@@ -129,6 +129,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.6, daylight: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(midday.active).toBe(true);
     expect(midday.mode).toBe('open-ring');
@@ -146,6 +147,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.02, daylight: 0.2 },
       scratch,
       out,
+      false,
     );
     expect(twilight).toBe(scratch.result);
     expect(twilight.active).toBe(true);
@@ -162,6 +164,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.5, daylight: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(optB6.active).toBe(true);
     expect(optB6.mode).toBe('oneill-option-b');
@@ -177,6 +180,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.5, daylight: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(optB3.active).toBe(true);
     expect(optB3.bandPairs).toBe(3);
@@ -212,6 +216,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.5, daylight: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('option-a');
     expect(
@@ -225,6 +230,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.5, daylight: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('vacuum');
     expect(
@@ -238,6 +244,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
         { sunElevRad: -0.35, daylight: 0.0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('deep-night');
     const wrecked = { ...openRingSpec(1.0), condition: '  WReCkEd  ' } as unknown as RingSpec;
@@ -252,6 +259,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.5, daylight: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('wrecked');
     expect(
@@ -265,6 +273,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.5, daylight: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('zero-viewport');
     expect(
@@ -278,6 +287,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.5, daylight: 0.9, strength: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('disabled');
   });
@@ -303,6 +313,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.4, daylight: 0.9, timeS: 10 },
       scratch,
       out1,
+      false,
     );
     packCirrusWispsInto(
       ring,
@@ -314,6 +325,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.4, daylight: 0.9, timeS: 810 },
       scratch,
       out2,
+      false,
     );
     expect(Array.from(out1)).toEqual(Array.from(out2));
     expect(out1[18]).toBe(0);
@@ -499,6 +511,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.5, daylight: 0.9 },
         scratch,
         out,
+        false,
       );
     });
 

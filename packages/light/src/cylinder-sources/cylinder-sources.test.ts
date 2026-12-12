@@ -1,9 +1,8 @@
+import type { AxialLine, SunThroughWindows } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
-  type AxialLine,
   axialLineIrradiance,
   cylinderSourcesIrradiance,
-  type SunThroughWindows,
   sunThroughWindowsIrradiance,
   windowMirrorState,
 } from './cylinder-sources.ts';

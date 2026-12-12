@@ -1,8 +1,9 @@
 // Pure CPU fast-skip gates, conservative antisolar frustum cone check, analytic O(1) O'Neill Option B
 // barrel window mask, left-handed Arcward camera basis, and uniform packing for `?flags=gegenschein`.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   GEGENSCHEIN_MAX_HDR,
@@ -209,6 +210,7 @@ export function packGegenscheinInto(
   override: GegenscheinDebugOverride | null,
   scratch: GegenscheinScratch,
   out: Float32Array,
+  cylinderSources: boolean,
   resultOut?: MutableGegenscheinPackResult,
 ): GegenscheinPackResult {
   const writeResult = (
@@ -270,7 +272,7 @@ export function packGegenscheinInto(
   }
 
   const camAbsS = wrapGegenscheinAbsS(view, ring.circumferenceM);
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light, cylinderSources);
 
   const rawSunX = finiteOr(scratch.light.sunDirLocal[0], 1);
   const rawSunY = finiteOr(scratch.light.sunDirLocal[1], 0);

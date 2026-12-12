@@ -18,6 +18,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { isCappedCylinder } from '../sky/oneill.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import { createOneillMirrorGlintScratch, packOneillMirrorGlintInto } from './model.ts';
@@ -69,6 +70,14 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export class OneillMirrorGlintPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'oneill-mirror-glint';
   readonly order = ONEILL_MIRROR_GLINT_PASS_ORDER;
 
@@ -428,6 +437,7 @@ export class OneillMirrorGlintPass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#cylinderSources,
     );
     if (!packed.active) {
       this.lastSkipReason = packed.reason;

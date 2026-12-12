@@ -11,7 +11,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
@@ -19,6 +19,8 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL } from '../wgsl/index.ts';
 import {
   computeShoreGlowNightStrength,
@@ -70,6 +72,14 @@ export const SHORE_GLOW_SHADER_F16_WGSL = buildShoreGlowShaderWgsl(true);
 export { SHORE_GLOW_PASS_ORDER };
 
 export class ShoreGlowPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'shore-glow';
   readonly order = SHORE_GLOW_PASS_ORDER;
 
@@ -241,7 +251,7 @@ export class ShoreGlowPass implements RenderPass {
         : 0;
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const lightTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
-    lightAtInto(ring, camAbsS, camU, lightTimeS, this.#scratchLight);
+    frameLightAtInto(ring, camAbsS, camU, lightTimeS, this.#scratchLight, this.#cylinderSources);
     const sunVis = Number.isFinite(this.#scratchLight.sunVisible)
       ? this.#scratchLight.sunVisible
       : 1;

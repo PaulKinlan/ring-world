@@ -1,9 +1,11 @@
 // Shared Hillaire atmosphere uniform buffer packer (256 bytes = 64 floats, zero allocations).
 import { absS, type RingSpec } from '@arcward/core';
-import { type createLightSample, lightAtInto, lightUniforms } from '@arcward/light';
+import type { createLightSample } from '@arcward/light';
 import { ringFraction } from '../frame/view.ts';
 import { skyVerticalTau } from '../sky/atmosphere.ts';
+import { hasCylinderLightSources } from '../sky/cylinder-sources.ts';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto, frameLightUniforms } from '../sky/light-compat.ts';
 import { clamp, type HifiAtmosParams, hifiAtmosParams, smoothstep } from './model.ts';
 import { effectiveSkyVis } from './skylight.ts';
 import type { HifiArtDials, HifiAtmosTierSettings } from './tiers.ts';
@@ -18,12 +20,21 @@ export interface PackedFrameLight {
   readonly sunDir: [number, number, number];
   readonly sunVisible: number;
   readonly sunHorizonVis: number;
+  /** How lit the air is for the sky-view lookup table: `effectiveSkyVis` under the ring's scheme, the camera's `skyLight` under a closed cylinder's own sources. */
+  readonly skyVis: number;
   readonly params: HifiAtmosParams;
 }
 
 /**
  * Computes camera-relative sun direction + slab constants in float64 and writes all 64 floats
  * of `HifiAtmosUniforms` into `out` with zero heap allocations on steady frames.
+ *
+ * `cylinderSources` (`?flags=cylinder-light-sources`): on a closed cylinder that lists light sources
+ * the light comes from them, as the frame light does (`frameLightAtInto`, `frameLightUniforms`): the
+ * sun direction and visibility are the sources' at the camera, the air is lit by the camera's
+ * `skyLight` (the flux the sources admit, down to the habitat's night floor) instead of a sun above
+ * the horizon, and the light block at floats 48 to 63 is the kind-3 block. Off, or on any other
+ * ring, the output is the ring's scheme byte for byte.
  */
 export function packHifiAtmosUniforms(
   ring: RingSpec,
@@ -37,6 +48,7 @@ export function packHifiAtmosUniforms(
   lightScratch: LocalLightSample,
   lightBlockOut: Float32Array,
   out: Float32Array,
+  cylinderSources: boolean,
 ): PackedFrameLight {
   const params = hifiAtmosParams(ring, dials);
   const R = ring.radiusM;
@@ -52,12 +64,18 @@ export function packHifiAtmosUniforms(
 
   const camUClamped = clamp(uMetres, -halfW, halfW);
   const absCamS = absS({ ts0, s, u: uMetres, h: effH });
-  lightAtInto(ring, absCamS, camUClamped, timeS, lightScratch);
+  frameLightAtInto(ring, absCamS, camUClamped, timeS, lightScratch, cylinderSources);
+  const fromSources = cylinderSources && hasCylinderLightSources(ring);
 
   let sunDx = 0;
   let sunDy = 0;
   let sunDz = 1;
-  if (ring.light.kind === 'squares') {
+  if (fromSources) {
+    // cylinderSourcesLightInto writes a unit direction; the copy keeps the sun direction finite.
+    sunDx = lightScratch.sunDirLocal[0];
+    sunDy = lightScratch.sunDirLocal[1];
+    sunDz = lightScratch.sunDirLocal[2];
+  } else if (ring.light.kind === 'squares') {
     const sy = -u0OverR;
     const sz = rc;
     const hyp = Math.hypot(sy, sz);
@@ -82,7 +100,9 @@ export function packHifiAtmosUniforms(
     : 0;
   // On orbital rings, atmospheric scattering carries twilight smoothly across the horizon even
   // after direct surface illumination sets at sunDz = 0; on square rings, shadow plates modulate sky.
-  const skyVis = effectiveSkyVis(ring, sunVisible);
+  const skyVis = fromSources
+    ? clamp(lightScratch.skyLight, 0, 1)
+    : effectiveSkyVis(ring, sunVisible);
   const sunHorizonVis = smoothstep(-0.12, 0.06, sunDz) * skyVis;
   const farVerticalTau = params.isVacuum ? 0 : skyVerticalTau(ring) * params.hazeScale;
 
@@ -146,7 +166,7 @@ export function packHifiAtmosUniforms(
   out[46] = u0Norm;
   out[47] = u0OverR;
 
-  lightUniforms(ring, timeS, lightBlockOut);
+  frameLightUniforms(ring, timeS, lightBlockOut, cylinderSources);
   for (let i = 0; i < 16; i++) {
     out[48 + i] = lightBlockOut[i] ?? 0;
   }
@@ -156,6 +176,7 @@ export function packHifiAtmosUniforms(
     sunDir: [sunDx, sunDy, sunDz],
     sunVisible,
     sunHorizonVis,
+    skyVis,
     params,
   };
 }

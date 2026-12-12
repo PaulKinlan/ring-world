@@ -310,6 +310,7 @@ describe('SummitAlpenglowPass', () => {
       alpinePeaksSampler,
       { sunDir: [0.998, 0.05, 0.02] },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(out.summitCount).toBeGreaterThan(8);
@@ -341,6 +342,7 @@ describe('SummitAlpenglowPass', () => {
       alpinePeaksSampler,
       { sunDir: [0.998, 0.05, 0.02] },
       outA,
+      false,
     );
     packSummitAlpenglowInto(
       scratchB,
@@ -355,6 +357,7 @@ describe('SummitAlpenglowPass', () => {
       alpinePeaksSampler,
       { sunDir: [0.998, 0.05, 0.02] },
       outB,
+      false,
     );
     expect(scratchA.uniforms[0]).toBe(0);
     expect(scratchB.uniforms[0]).toBe(0);
@@ -396,6 +399,7 @@ describe('SummitAlpenglowPass', () => {
       alpinePeaksSampler,
       { sunDir: [0.998, 0.05, 0.02] },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(out.cacheHit).toBe(false);
@@ -415,6 +419,7 @@ describe('SummitAlpenglowPass', () => {
       alpinePeaksSampler,
       { sunDir: [0.998, 0.05, 0.02] },
       out,
+      false,
     );
     expect(out.cacheHit).toBe(true);
     expect(out.probes).toBe(0);
@@ -433,6 +438,7 @@ describe('SummitAlpenglowPass', () => {
       alpinePeaksSampler,
       { sunDir: [0.998, 0.05, 0.02] },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(out.summitCount).toBeGreaterThan(0);
@@ -456,6 +462,7 @@ describe('SummitAlpenglowPass', () => {
       alpinePeaksSampler,
       { sunDir: [0.998, 0.05, 0.02] },
       out,
+      false,
     );
     expect(out.summitCount).toBeLessThanOrEqual(SUMMIT_ALPENGLOW_LOW_MAX_SUMMITS);
 
@@ -473,6 +480,7 @@ describe('SummitAlpenglowPass', () => {
       alpinePeaksSampler,
       { sunDir: [0.998, 0.05, 0.02] },
       out,
+      false,
     );
     let step = 0;
     const budget = await measureBudget(
@@ -490,6 +498,7 @@ describe('SummitAlpenglowPass', () => {
           alpinePeaksSampler,
           { sunDir: [0.998, 0.05, 0.02] },
           out,
+          false,
         );
       },
       { rounds: 10, warmups: 2, pauseMs: 1 },
@@ -534,6 +543,7 @@ describe('SummitAlpenglowPass', () => {
         alpinePeaksSampler,
         { sunDir: [0.998, 0.05, 0.02] },
         out,
+        false,
       );
       expect(out.skip).toBe(false);
       expect(out.summitCount).toBeGreaterThan(0);
@@ -732,6 +742,7 @@ describe('SummitAlpenglowPass', () => {
         alpinePeaksSampler,
         { sunDir: [0.998, 0.05, 0.02] },
         out,
+        false,
       );
       for (let i = 0; i < out.summitCount; i++) {
         const base = i * SUMMIT_ALPENGLOW_INSTANCE_FLOATS;

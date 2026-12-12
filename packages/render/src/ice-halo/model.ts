@@ -1,7 +1,8 @@
 // Physical 22-degree atmospheric ice-crystal halo & twin sundogs (parhelia) math & uniform packing
 // (`?flags=ice-halo`). Zero GPU API dependencies; zero per-frame heap allocations.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 
@@ -183,6 +184,7 @@ export function packIceHaloUniformsInto(
     sunVisible: number;
     dotFwd: number;
   },
+  cylinderSources: boolean,
 ): IceHaloPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -264,7 +266,7 @@ export function packIceHaloUniformsInto(
   } else {
     const camS = wrapIceHaloAbsS(view, ring.circumferenceM);
     const camU = Number.isFinite(view.u) ? view.u : 0;
-    lightAtInto(ring, camS, camU, safeTime, scratch.light);
+    frameLightAtInto(ring, camS, camU, safeTime, scratch.light, cylinderSources);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];

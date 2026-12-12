@@ -9,7 +9,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { computeAtmosWarmth } from '../atmosphere/lut.ts';
 import {
   applySharedColorViewport,
@@ -17,6 +17,8 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL } from '../wgsl/index.ts';
 import {
   computeValleyMistStrength,
@@ -100,6 +102,14 @@ export const VALLEY_MIST_SHADER_F16_WGSL = buildValleyMistShaderWgsl(true);
 export { VALLEY_MIST_HDR_CAP, VALLEY_MIST_PASS_ORDER };
 
 export class ValleyMistPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'valley-mist';
   readonly order = VALLEY_MIST_PASS_ORDER;
 
@@ -377,7 +387,7 @@ export class ValleyMistPass implements RenderPass {
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const rawLightTime = this.#reducedMotion ? (ctx.view.timeS ?? 0) : ctx.timeS;
     const lightTimeS = Number.isFinite(rawLightTime) ? rawLightTime : 0;
-    lightAtInto(ring, camAbsS, camU, lightTimeS, this.#scratchLight);
+    frameLightAtInto(ring, camAbsS, camU, lightTimeS, this.#scratchLight, this.#cylinderSources);
 
     const override = this.#debugOverride;
     const sunVis = Number.isFinite(this.#scratchLight.sunVisible)

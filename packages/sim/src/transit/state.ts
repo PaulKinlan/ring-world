@@ -1,6 +1,7 @@
 // Per-world transit runtime: station discovery/unlock state, repair map, snapshots,
 // ride progression, and WeakMap pre-allocation (`0` heap allocs during tick).
 import { absS, deltaPosS, isZeroSpinRing, type RingPos, type RingSpec } from '@arcward/core';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { clampPitch, wrapAngle } from '../core/look.ts';
 import type { World } from '../core/types.ts';
@@ -911,6 +912,7 @@ export function stepTransit(world: World, dtS: number): void {
     speedS,
     speedU,
     rt.reducedMotion,
+    world.flags.has(CYLINDER_LIGHT_SOURCES_FLAG),
     r.flicker,
   );
 

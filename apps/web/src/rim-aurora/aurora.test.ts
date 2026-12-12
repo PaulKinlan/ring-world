@@ -26,22 +26,22 @@ describe('rim-aurora activity, render-bridge, and HUD (#5106)', () => {
     const C = spec.circumferenceM;
 
     const rimPos = fromAbsS(1200, C, spec.widthM * 0.44, 60);
-    const resA = computeRimAuroraActivity(spec, rimPos, 0);
-    const resB = computeRimAuroraActivity(spec, rimPos, 0);
+    const resA = computeRimAuroraActivity(spec, rimPos, 0, false);
+    const resB = computeRimAuroraActivity(spec, rimPos, 0, false);
     expect(resA).toEqual(resB);
     expect(resA.activity.activityLevel).toBeGreaterThan(0.2);
 
     // Extreme ts0 = 1e308 must not yield NaN/Infinity curtains or negative zeros.
     const extremePos = { ts0: 1e308, s: 12, u: 0, h: 40 };
-    const extremeRes = computeRimAuroraActivity(spec, extremePos, 15);
+    const extremeRes = computeRimAuroraActivity(spec, extremePos, 15, false);
     expect(Number.isFinite(extremeRes.activity.activityLevel)).toBe(true);
     expect(Object.is(extremeRes.activity.eclipseBoost, -0)).toBe(false);
 
     // Vacuum ring returns empty quiescent result.
     const vacuumSpec = { ...spec, atmosphere: { ...spec.atmosphere, density: 0 } };
-    expect(computeRimAuroraActivity(vacuumSpec, rimPos, 0).curtains.length).toBe(0);
+    expect(computeRimAuroraActivity(vacuumSpec, rimPos, 0, false).curtains.length).toBe(0);
     expect(
-      computeRimAuroraActivity(spec, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, 0).stormPercent,
+      computeRimAuroraActivity(spec, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, 0, false).stormPercent,
     ).toBe(0);
   });
 

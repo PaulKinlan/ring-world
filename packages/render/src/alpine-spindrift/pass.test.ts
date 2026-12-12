@@ -153,11 +153,11 @@ describe('AlpineSpindriftPass (Node unit)', () => {
     const baseView = { ts0: 0, s: C - 30, u: 0, h: 420, yaw: 0, pitch: 0.05, fovRad: 1.15 };
 
     // 1. Low warm plains & flat non-convex plateau fast-skip as 'no-peaks'.
-    packAlpineSpindriftInto(ring, baseView, 10, false, flatPlains, null, scratch, res);
+    packAlpineSpindriftInto(ring, baseView, 10, false, flatPlains, null, scratch, res, false);
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('no-peaks');
 
-    packAlpineSpindriftInto(ring, baseView, 10, false, flatPlateau, null, scratch, res);
+    packAlpineSpindriftInto(ring, baseView, 10, false, flatPlateau, null, scratch, res, false);
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('no-peaks');
 
@@ -171,6 +171,7 @@ describe('AlpineSpindriftPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.reason).toBe('vacuum');
 
@@ -183,6 +184,7 @@ describe('AlpineSpindriftPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.reason).toBe('wrecked');
 
@@ -196,6 +198,7 @@ describe('AlpineSpindriftPass (Node unit)', () => {
       { sunDir: [0.98, 0, 0.12], sunVisible: 1, skyLight: 0.7 },
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(res.reason).toBe('ok');
@@ -218,6 +221,7 @@ describe('AlpineSpindriftPass (Node unit)', () => {
       { sunDir: [0.98, 0, 0.12], sunVisible: 1, skyLight: 0.7 },
       scratch,
       res,
+      false,
     );
     expect(res.cacheHit).toBe(true);
     expect(new Uint8Array(scratch.uniforms.buffer)).toEqual(uSnap);
@@ -266,6 +270,7 @@ describe('AlpineSpindriftPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('no-peaks');
@@ -288,6 +293,7 @@ describe('AlpineSpindriftPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(res.bannerCount).toBeGreaterThan(2);
@@ -544,6 +550,7 @@ describe('AlpineSpindriftPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.reason).toBe('wrecked');
 
@@ -588,6 +595,7 @@ describe('AlpineSpindriftPass (Node unit)', () => {
         null,
         scratch,
         res,
+        false,
       );
       expect(res.skip, gen).toBe(true);
       expect(res.reason, gen).toBe('no-peaks');

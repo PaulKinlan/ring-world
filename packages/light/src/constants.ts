@@ -7,6 +7,11 @@ export const HALF_PI = Math.PI / 2;
 export const LIGHT_KIND_SQUARES = 0;
 export const LIGHT_KIND_ORBITAL = 1;
 export const LIGHT_KIND_ARTIFICIAL = 2;
+/**
+ * A closed cylinder lit by its own physical sources (`cylinderSourcesUniforms`). Never produced by
+ * `lightUniforms`, which packs the ring's scheme: a caller selects it explicitly.
+ */
+export const LIGHT_KIND_CYLINDER_SOURCES = 3;
 
 /** Minimum diffuse sky light at deep night (arch-shine and star corona). */
 export const NIGHT_SKY_FLOOR = 0.02;

@@ -4,8 +4,9 @@
 // excludes O'Neill Option B glass window strips (`bands >= 2`), clamps safely below `0.55 * R`
 // on closed cylinders, and fast-skips airless, wrecked, or flat/ocean frames with 0 GPU work.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { BoundedCellCache } from '../frame/cell-cache.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -475,6 +476,7 @@ export function packLenticularCapsInto(
   sampler: LenticularHeightSampler | undefined,
   override: LenticularCapsDebugOverride | null,
   resultOut: LenticularCapsPackResult,
+  cylinderSources: boolean,
 ): LenticularCapsPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -566,7 +568,7 @@ export function packLenticularCapsInto(
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
     skyLight = clamp(override.skyLight ?? Math.max(0.2, sunVis), 0.08, 1);
   } else {
-    lightAtInto(ring, wrappedCamS, camU, safeTime, scratch.light);
+    frameLightAtInto(ring, wrappedCamS, camU, safeTime, scratch.light, cylinderSources);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];

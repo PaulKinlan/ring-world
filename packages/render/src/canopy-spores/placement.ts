@@ -8,7 +8,8 @@
 // (even `6` & odd `3` bands, 1.5% margin), WCAG-calm 0.38 HDR cap, and exact 0-byte
 // `reducedMotion` freeze.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 import {
@@ -461,6 +462,7 @@ export function packCanopySporesIntoTs(
   heightSampler: CanopySporesHeightSampler | null,
   override: CanopySporesDebugOverride | null,
   scratch: CanopySporesScratch,
+  cylinderSources: boolean,
 ): CanopySporesPackResult {
   return packCanopySporesImpl(
     ring,
@@ -475,6 +477,7 @@ export function packCanopySporesIntoTs(
     override,
     scratch,
     true,
+    cylinderSources,
   );
 }
 
@@ -494,6 +497,7 @@ export function packCanopySporesInto(
   heightSampler: CanopySporesHeightSampler | null,
   override: CanopySporesDebugOverride | null,
   scratch: CanopySporesScratch,
+  cylinderSources: boolean,
 ): CanopySporesPackResult {
   return packCanopySporesImpl(
     ring,
@@ -508,6 +512,7 @@ export function packCanopySporesInto(
     override,
     scratch,
     false,
+    cylinderSources,
   );
 }
 
@@ -524,6 +529,7 @@ function packCanopySporesImpl(
   override: CanopySporesDebugOverride | null,
   scratch: CanopySporesScratch,
   forceTs: boolean,
+  cylinderSources: boolean,
 ): CanopySporesPackResult {
   const res = scratch.result;
   res.active = false;
@@ -586,7 +592,7 @@ function packCanopySporesImpl(
   if (override?.sunElevRad !== undefined && Number.isFinite(override.sunElevRad)) {
     sunElevRad = clamp(override.sunElevRad, -Math.PI * 0.5, Math.PI * 0.5);
   } else {
-    lightAtInto(ring, camS, view.u, safeTime, scratch.light);
+    frameLightAtInto(ring, camS, view.u, safeTime, scratch.light, cylinderSources);
     sunElevRad = Math.asin(clamp(scratch.light.sunDirLocal[2], -1, 1));
   }
   res.sunElevRad = sunElevRad;

@@ -14,9 +14,11 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
@@ -107,6 +109,14 @@ export interface RiverRapidsDebugOverride {
 }
 
 export class RiverRapidsPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'river-rapids';
   readonly order = RIVER_RAPIDS_PASS_ORDER;
 
@@ -432,7 +442,7 @@ export class RiverRapidsPass implements RenderPass {
       this.#sunVisOverride === null ||
       this.#skyLightOverride === null
     ) {
-      lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+      frameLightAtInto(ring, camS, camU, safeViewTime, this.#lightSample, this.#cylinderSources);
     }
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
     const sunVis =

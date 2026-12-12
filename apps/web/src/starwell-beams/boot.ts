@@ -4,6 +4,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
+import { cylinderLightSourcesOn } from '../flags/cylinder-light-sources.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { createStarwellBeamsSender, type StarwellBeamsSender } from './render-bridge.ts';
 import { computeStarwellBeamField } from './shafts.ts';
@@ -285,6 +286,8 @@ export function attachStarwellBeams(
   let stopped = false;
   let visible = true;
   let reducedMotion = false;
+  // `?flags=cylinder-light-sources`: the render worker picks its light fill from the page's flags once, at start, so this reads them once too.
+  const cylinderSources = cylinderLightSourcesOn(app);
   let activeSpec: RingSpec | null = null;
   let activeKey = '';
   let lastRefreshMs = -1000;
@@ -340,7 +343,7 @@ export function attachStarwellBeams(
     }
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 45 };
     const timeS = typeof view?.timeS === 'number' && Number.isFinite(view.timeS) ? view.timeS : 0;
-    const sample = computeStarwellBeamField(activeSpec, pos, timeS, reducedMotion);
+    const sample = computeStarwellBeamField(activeSpec, pos, timeS, cylinderSources, reducedMotion);
 
     try {
       sender?.send(activeKey, visible ? sample.beams : [], sample.skyLight, {

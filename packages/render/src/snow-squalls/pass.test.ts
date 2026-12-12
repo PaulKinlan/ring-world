@@ -393,6 +393,7 @@ describe('snow-squalls pass & placement', () => {
       glacialRidgeSampler,
       null,
       scratch,
+      false,
     );
 
     const { normalisedMs } = await measureBudget(() => {
@@ -409,6 +410,7 @@ describe('snow-squalls pass & placement', () => {
           glacialRidgeSampler,
           null,
           scratch,
+          false,
         );
       }
     });
@@ -478,6 +480,7 @@ describe('snow-squalls pass & placement', () => {
       glacialRidgeSampler,
       null,
       scratch,
+      false,
     );
     expect(wreckedRes.reason).toBe('wrecked');
 

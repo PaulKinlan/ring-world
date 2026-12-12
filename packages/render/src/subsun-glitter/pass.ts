@@ -20,6 +20,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import { packSubsunGlitterInto } from './model.ts';
 import subsunGlitterBodyWgsl from './subsun-glitter.wgsl?raw';
@@ -76,6 +77,14 @@ export interface SubsunGlitterPassOptions {
 }
 
 export class SubsunGlitterPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'subsun-glitter';
   readonly order = SUBSUN_GLITTER_PASS_ORDER;
 
@@ -335,6 +344,7 @@ export class SubsunGlitterPass implements RenderPass {
       this.#scratch,
       this.#packResult,
       this.#uniforms,
+      this.#cylinderSources,
     );
     if (!packed.active) {
       this.#recordSkip(packed.skipReason, packed.habitatMode, packed.bandPairs, packed.subsunDot);

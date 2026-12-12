@@ -135,6 +135,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
         { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
         scratch,
         out,
+        false,
       ),
     };
     expect(airless.active).toBe(true);
@@ -153,6 +154,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
         { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
         scratch,
         out,
+        false,
       ),
     };
     expect(dense.active).toBe(true);
@@ -170,6 +172,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
       { daylight: 0.04, sunElevRad: 0.5, sunVisible: 0 },
       scratch,
       out,
+      false,
     );
     expect(eclipse.active).toBe(true);
     expect(eclipse.mode).toBe('open-ring');
@@ -185,6 +188,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
       { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
       scratch,
       out,
+      false,
     );
     expect(optB6.active).toBe(true);
     expect(optB6.mode).toBe('oneill-option-b');
@@ -200,6 +204,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
       { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
       scratch,
       out,
+      false,
     );
     expect(optB3.active).toBe(true);
     expect(optB3.bandPairs).toBe(3);
@@ -235,6 +240,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
         { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('option-a');
 
@@ -250,6 +256,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
         { daylight: 0.85, sunElevRad: 0.5, sunVisible: 1 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('daylight');
 
@@ -266,6 +273,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
         { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('wrecked');
     expect(
@@ -279,6 +287,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
         { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('zero-viewport');
     expect(
@@ -292,6 +301,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
         { daylight: 0, sunElevRad: -0.4, sunVisible: 0, strength: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('disabled');
   });
@@ -320,6 +330,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
       { daylight: 0, sunElevRad: -0.4, sunVisible: 0, timeS: 15 },
       scratch,
       out1,
+      false,
     );
     packGalacticRiftInto(
       ring,
@@ -331,6 +342,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
       { daylight: 0, sunElevRad: -0.4, sunVisible: 0, timeS: 915 },
       scratch,
       out2,
+      false,
     );
     expect(Array.from(out1)).toEqual(Array.from(out2));
     expect(out1[32]).toBe(0);
@@ -552,6 +564,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
       { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
       scratch,
       out,
+      false,
     );
     expect(sampleRes).toBe(scratch.result);
 
@@ -566,6 +579,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
         { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
         scratch,
         out,
+        false,
       );
     });
 

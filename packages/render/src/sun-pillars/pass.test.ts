@@ -189,12 +189,24 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
         { sunElevRad: 0.1 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'vacuum' });
 
     const wrecked = { ...open, condition: 'wrecked' } as unknown as RingSpec;
     expect(
-      packSunPillarsInto(wrecked, view, 0, 1920, 1080, false, { sunElevRad: 0.1 }, scratch, out),
+      packSunPillarsInto(
+        wrecked,
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        { sunElevRad: 0.1 },
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
     expect(
@@ -208,15 +220,38 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
         { sunElevRad: 0.1 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'cylinder-enclosed' });
 
     expect(
-      packSunPillarsInto(open, view, 0, 1920, 1080, false, { sunElevRad: -0.2 }, scratch, out),
+      packSunPillarsInto(
+        open,
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        { sunElevRad: -0.2 },
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'night' });
 
     expect(
-      packSunPillarsInto(open, view, 0, 1920, 1080, false, { sunElevRad: 0.9 }, scratch, out),
+      packSunPillarsInto(
+        open,
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        { sunElevRad: 0.9 },
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'high-noon' });
 
     // Low dawn/dusk sun at ground level: strong Vertical Sun Pillar, zero Subsun
@@ -230,6 +265,7 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
       { sunElevRad: 0.03, aglM: 40 },
       scratch,
       out,
+      false,
     );
     expect(low.active).toBe(true);
     expect(low.pillarWeight).toBeGreaterThan(0.9);
@@ -248,6 +284,7 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
       { sunElevRad: 0.36, aglM: 600 },
       scratch,
       out,
+      false,
     );
     expect(fly.active).toBe(true);
     expect(fly.czaWeight).toBeGreaterThan(0.9);
@@ -270,6 +307,7 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
       { sunElevRad: 0.15 },
       scratch,
       out,
+      false,
     );
     expect(res).toBe(scratch.result);
     expect(res.active).toBe(true);
@@ -289,7 +327,18 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
     const n = 200;
     const m = await measureBudget(() => {
       for (let i = 0; i < n; i++) {
-        packSunPillarsInto(ring, v0, 12.5, 1920, 1080, false, { sunElevRad: 0.15 }, scratch, out);
+        packSunPillarsInto(
+          ring,
+          v0,
+          12.5,
+          1920,
+          1080,
+          false,
+          { sunElevRad: 0.15 },
+          scratch,
+          out,
+          false,
+        );
       }
     });
     const perFrameMs = m.normalisedMs / n;
@@ -509,6 +558,7 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
         { sunElevRad: 0.08 },
         scratch,
         out,
+        false,
       ).active,
     ).toBe(true);
 

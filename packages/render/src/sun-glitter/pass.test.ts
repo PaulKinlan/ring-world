@@ -206,6 +206,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
       oceanSampler,
       lowSun,
       res,
+      false,
     );
     expect(r1.skip).toBe(false);
     expect(r1.reason).toBe('ok');
@@ -226,6 +227,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
       oceanSampler,
       lowSun,
       res,
+      false,
     );
     expect(r2.skip).toBe(false);
     expect(r2.cacheHit).toBe(true);
@@ -243,6 +245,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
       oceanSampler,
       lowSun,
       res,
+      false,
     );
     expect(rRm.skip).toBe(false);
     expect(scratch.uniforms[0]).toBe(0);
@@ -261,6 +264,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
         drySampler,
         lowSun,
         res,
+        false,
       ).reason,
     ).toBe('no-ocean');
     expect(
@@ -275,6 +279,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
         beachSampler,
         lowSun,
         res,
+        false,
       ).reason,
     ).toBe('no-ocean');
 
@@ -291,6 +296,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
         oceanSampler,
         lowSun,
         res,
+        false,
       ).reason,
     ).toBe('away-from-sun');
 
@@ -307,6 +313,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
         oceanSampler,
         { sunDir: [1, 0, 0.005], sunVisible: 1 },
         res,
+        false,
       ).reason,
     ).toBe('night');
     expect(
@@ -321,6 +328,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
         oceanSampler,
         lowSun,
         res,
+        false,
       ).reason,
     ).toBe('vacuum');
     expect(
@@ -335,6 +343,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
         oceanSampler,
         lowSun,
         res,
+        false,
       ).reason,
     ).toBe('wrecked');
     expect(
@@ -349,6 +358,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
         oceanSampler,
         lowSun,
         res,
+        false,
       ).reason,
     ).toBe('dry-world');
     expect(computeSunGlitterStrength(ring, 1, 0.2)).toBeGreaterThan(0.9);
@@ -385,6 +395,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
       windowOceanOnly,
       axialSun,
       res,
+      false,
     );
     expect(onWin.skip).toBe(true);
     expect(onWin.reason).toBe('no-ocean');
@@ -400,6 +411,7 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
       oceanSampler,
       axialSun,
       res,
+      false,
     );
     expect(onLand.skip).toBe(false);
     expect(onLand.patchCount).toBeGreaterThan(10);

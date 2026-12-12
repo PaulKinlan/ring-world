@@ -241,7 +241,7 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
     // Open ringworld -> 0-draw skip
     const open = debugRing();
     expect(
-      packAxialBeamsInto(open, view, 0, 1920, 1080, 0, false, null, scratch, out),
+      packAxialBeamsInto(open, view, 0, 1920, 1080, 0, false, null, scratch, out, false),
     ).toMatchObject({
       active: false,
       reason: 'open-ring',
@@ -250,7 +250,7 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
     // Vacuum cylinder -> 0-draw skip
     const vac = islandThreeRing(6, { atmosphere: { ...open.atmosphere, density: 0 } });
     expect(
-      packAxialBeamsInto(vac, view, 0, 1920, 1080, 0, false, null, scratch, out),
+      packAxialBeamsInto(vac, view, 0, 1920, 1080, 0, false, null, scratch, out, false),
     ).toMatchObject({
       active: false,
       reason: 'vacuum',
@@ -259,7 +259,7 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
     // Wrecked cylinder -> 0-draw skip
     const wrecked = { ...islandThreeRing(6), condition: 'wrecked' } as unknown as RingSpec;
     expect(
-      packAxialBeamsInto(wrecked, view, 0, 1920, 1080, 0, false, null, scratch, out),
+      packAxialBeamsInto(wrecked, view, 0, 1920, 1080, 0, false, null, scratch, out, false),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
     // Night cylinder -> 0-draw skip
@@ -277,11 +277,12 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
         { daylight: 0.02 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'night' });
 
     // Option B daytime -> active with bandPairs = 3, zero-alloc scratch.result reuse
-    const resB = packAxialBeamsInto(optB, view, 0, 1920, 1080, 3, false, null, scratch, out);
+    const resB = packAxialBeamsInto(optB, view, 0, 1920, 1080, 3, false, null, scratch, out, false);
     expect(resB).toBe(scratch.result);
     expect(resB.active).toBe(true);
     expect(resB.mode).toBe('option-b');
@@ -291,7 +292,7 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
 
     // Option A daytime -> active with bandPairs = 0, reuses same scratch.result instance
     const optA = islandThreeRing(1);
-    const resA = packAxialBeamsInto(optA, view, 0, 1920, 1080, 3, false, null, scratch, out);
+    const resA = packAxialBeamsInto(optA, view, 0, 1920, 1080, 3, false, null, scratch, out, false);
     expect(resA).toBe(scratch.result);
     expect(resA).toBe(resB);
     expect(resA.active).toBe(true);
@@ -305,7 +306,7 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
     const scratch = createAxialBeamsScratch();
     const ring = islandThreeRing(6);
     const v0 = defaultView({ yaw: 0, pitch: 0 });
-    const res = packAxialBeamsInto(ring, v0, 45.2, 1920, 1080, 17, true, null, scratch, out);
+    const res = packAxialBeamsInto(ring, v0, 45.2, 1920, 1080, 17, true, null, scratch, out, false);
     expect(res.active).toBe(true);
     // Forward = (1, 0, 0), Right = (0, 1, 0), Up = (0, 0, 1)
     expect(out[0]).toBeCloseTo(1, 6);
@@ -326,7 +327,7 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
     const n = 200;
     const m = await measureBudget(() => {
       for (let i = 0; i < n; i++) {
-        packAxialBeamsInto(ring, v0, 12.5, 1920, 1080, i, false, null, scratch, out);
+        packAxialBeamsInto(ring, v0, 12.5, 1920, 1080, i, false, null, scratch, out, false);
       }
     });
     const perFrameMs = m.normalisedMs / n;
@@ -521,6 +522,7 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
       null,
       scratch,
       out,
+      false,
     );
     expect(resDef.active).toBe(true);
     expect(resDef.mode).toBe('option-b');

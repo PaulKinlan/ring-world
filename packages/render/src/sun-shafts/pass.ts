@@ -17,6 +17,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import {
   createSunShaftsScratch,
   packSunShaftsInto,
@@ -70,6 +71,14 @@ export interface SunShaftsPassOptions {
 }
 
 export class SunShaftsPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'sun-shafts';
   readonly order = SUN_SHAFTS_PASS_ORDER;
 
@@ -360,6 +369,7 @@ export class SunShaftsPass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#cylinderSources,
     );
     if (!packed.active) {
       this.lastSkipReason = packed.reason;

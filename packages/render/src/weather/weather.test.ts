@@ -51,8 +51,8 @@ describe('weather render model & WCAG flash limiter', () => {
     const spec = makeSpec();
     const a = createWeatherVisualState();
     const b = createWeatherVisualState();
-    evaluateWeatherVisualInto(spec, 12_000, 15_000, 12, 6_400, 0.3, null, null, a);
-    evaluateWeatherVisualInto(spec, 12_000, 15_000, 12, 6_400, 0.3, null, null, b);
+    evaluateWeatherVisualInto(spec, 12_000, 15_000, 12, 6_400, 0.3, null, null, a, false);
+    evaluateWeatherVisualInto(spec, 12_000, 15_000, 12, 6_400, 0.3, null, null, b, false);
     expect(a).toEqual(b);
 
     const snow = evaluateWeatherVisualInto(
@@ -70,6 +70,7 @@ describe('weather render model & WCAG flash limiter', () => {
       }),
       null,
       createWeatherVisualState(),
+      false,
     );
     expect(snow.precipKindCode).toBe(2);
     expect(snow.precipRate).toBeCloseTo(0.8, 5);
@@ -87,6 +88,7 @@ describe('weather render model & WCAG flash limiter', () => {
       makeSample({ precipKind: 'rain', precipRate: 0.9 }),
       null,
       createWeatherVisualState(),
+      false,
     );
     expect(clearVac.precipKindCode).toBe(0);
     expect(clearVac.precipRate).toBe(0);
@@ -105,6 +107,7 @@ describe('weather render model & WCAG flash limiter', () => {
       null,
       null,
       createWeatherVisualState(),
+      false,
     );
     expect(highAlt.airDensity).toBeLessThan(0.007);
     expect(highAlt.precipKindCode).toBe(0);
@@ -128,6 +131,7 @@ describe('weather render model & WCAG flash limiter', () => {
       }),
       null,
       createWeatherVisualState(),
+      false,
     );
     expect(aboveDeckSample.precipKindCode).toBe(0);
     expect(aboveDeckSample.precipRate).toBe(0);
@@ -145,6 +149,7 @@ describe('weather render model & WCAG flash limiter', () => {
       makeSample({ precipKind: 'rain', precipRate: 1.0 }),
       null,
       createWeatherVisualState(),
+      false,
     );
     expect(midDeck.precipRate).toBeCloseTo(0.5, 4);
 
@@ -165,6 +170,7 @@ describe('weather render model & WCAG flash limiter', () => {
         null,
         null,
         createWeatherVisualState(),
+        false,
       );
       if (s.precipRate === 0) nightQuietCount++;
     }
@@ -221,6 +227,7 @@ describe('weather render model & WCAG flash limiter', () => {
       null,
       null,
       createWeatherVisualState(),
+      false,
     );
     const buf = new Float32Array(WEATHER_UNIFORM_FLOATS);
     packWeatherUniforms(buf, state, Number.NaN, Number.NaN, Number.NaN, spec.star.colorRGB);
@@ -242,6 +249,7 @@ describe('weather render model & WCAG flash limiter', () => {
             null,
             null,
             state,
+            false,
           );
           packWeatherUniforms(buf, state, 20, k * 0.1, 0.4, spec.star.colorRGB);
         }
@@ -640,6 +648,7 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       }),
       null,
       state,
+      false,
       0.35,
       0,
     );
@@ -673,6 +682,7 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       }),
       null,
       state,
+      false,
       Number.NaN,
       0,
     );
@@ -880,6 +890,7 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       makeSample({ precipKind: 'rain', precipRate: 0.95, airDensity: 0.9 }),
       null,
       createWeatherVisualState(),
+      false,
     );
     expect(state.precipKindCode).toBe(0);
     expect(state.precipRate).toBe(0);

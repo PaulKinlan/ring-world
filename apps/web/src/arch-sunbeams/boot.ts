@@ -4,6 +4,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
+import { cylinderLightSourcesOn } from '../flags/cylinder-light-sources.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { computeArchSunbeamShafts } from './rays.ts';
 import { type ArchSunbeamsSender, createArchSunbeamsSender } from './render-bridge.ts';
@@ -235,6 +236,8 @@ export function attachArchSunbeams(
   let stopped = false;
   let visible = true;
   let reducedMotion = false;
+  // `?flags=cylinder-light-sources`: the render worker picks its light fill from the page's flags once, at start, so this reads them once too.
+  const cylinderSources = cylinderLightSourcesOn(app);
   let activeSpec: RingSpec | null = null;
   let activeKey = '';
   let lastPhase = 'ZENITH';
@@ -288,7 +291,7 @@ export function attachArchSunbeams(
     }
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 45 };
     const timeS = typeof view?.timeS === 'number' && Number.isFinite(view.timeS) ? view.timeS : 0;
-    const result = computeArchSunbeamShafts(activeSpec, pos, timeS);
+    const result = computeArchSunbeamShafts(activeSpec, pos, timeS, cylinderSources);
 
     try {
       sender?.send(activeKey, visible ? result.shafts : [], result.lighting, {

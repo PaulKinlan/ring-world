@@ -11,7 +11,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
@@ -19,6 +19,8 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import haloSundogsBodyWgsl from './halo-sundogs.wgsl?raw';
 import {
@@ -83,6 +85,14 @@ export interface HaloSundogsDebugOverride {
 }
 
 export class HaloSundogsPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'halo-sundogs';
   readonly order = HALO_SUNDOGS_PASS_ORDER;
 
@@ -371,7 +381,14 @@ export class HaloSundogsPass implements RenderPass {
       const safeViewTime =
         this.#reducedMotion || !Number.isFinite(ctx.view.timeS) ? 0 : ctx.view.timeS;
       const camAbsS = wrapHaloSundogsAbsS(ctx.view, ring.circumferenceM);
-      lightAtInto(ring, camAbsS, ctx.view.u, safeViewTime, this.#lightSample);
+      frameLightAtInto(
+        ring,
+        camAbsS,
+        ctx.view.u,
+        safeViewTime,
+        this.#lightSample,
+        this.#cylinderSources,
+      );
       if (this.#sunDirOverride !== null) {
         this.#sunDirScratch[0] = this.#sunDirOverride[0];
         this.#sunDirScratch[1] = this.#sunDirOverride[1];

@@ -2,7 +2,8 @@
 // Draws analytic ring arch + overview + arch's own thin air limb + `archBrightness` art dial,
 // rim walls, star disc/plates/glare, and inertial starfield, composited with the Hillaire (2020)
 // multi-scattering `SkyViewLUT` (seamlessly matching `apply.wgsl` at the horizon).
-// Prepended with FRAME_UNIFORMS_WGSL, SKY_LIGHT_WGSL, SKY_ATMOS_WGSL, SKY_ARTIFICIAL_WGSL, and common.wgsl.
+// Prepended with FRAME_UNIFORMS_WGSL, SKY_LIGHT_WGSL, SKY_ATMOS_WGSL, SKY_ARTIFICIAL_WGSL,
+// SKY_ENDCAP_WGSL, CYLINDER_SOURCES_SKY_WGSL and common.wgsl.
 
 // Pipeline-overridable constants let `HifiSkyPass` specialize away unused lighting schemes
 // (notably the Scheme C artificial-source code path), exosphere/outer-hull cylinder branches,
@@ -12,6 +13,9 @@ override HSKY_LIGHT_KIND: u32 = 3u;
 override HSKY_STAR_MODE: u32 = 2u;
 override HSKY_INSIDE_AIR: bool = false;
 override HSKY_IS_CAPPED: u32 = 2u;
+// Closed-cylinder light sources (`?flags=cylinder-light-sources`, sky/cylinder-sources.ts): 0 = the
+// ring's own light scheme, 1 = hero (window strip loop), 2 = laptop (nearest landing patch).
+override HSKY_CYL_SOURCES: u32 = 0u;
 
 const HSKY_PI: f32 = 3.141592653589793;
 const HSKY_TWO_PI: f32 = 6.283185307179586;
@@ -47,6 +51,10 @@ struct HifiSkyUniforms {
   fallback1: vec4<f32>,
   fallback2: vec4<f32>,
   fallback3: vec4<f32>,
+  // Packed cylinder light sources (packCylinderSourceUniforms); read only when HSKY_CYL_SOURCES != 0.
+  cylWin: vec4<f32>,
+  cylLamp: vec4<f32>,
+  cylClock: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -116,6 +124,10 @@ fn hskyLightKind() -> u32 {
 // Specializes surface lighting on HSKY_LIGHT_KIND so orbital/squares pipelines dead-code-eliminate
 // unused schemes (notably Scheme C artificial bitmasks) instead of compiling all three into every shader.
 fn hskySampleSurfaceLight(sNorm: f32, uNorm: f32) -> LightSampleWgsl {
+  if (HSKY_CYL_SOURCES != 0u) {
+    let cyl = cylSkySurfaceLight(sky.cylWin, sky.cylLamp, sky.cylClock, sNorm, HSKY_CYL_SOURCES == 2u);
+    return LightSampleWgsl(cyl.sunDirLocal, cyl.sunVisible, cyl.skyLight);
+  }
   let useFrame = frame.light[0].y > 0.0;
   let l0 = select(sky.fallback0, frame.light[0], useFrame);
   let l1 = select(sky.fallback1, frame.light[1], useFrame);
@@ -569,7 +581,10 @@ fn hskyEvalStar(
       gAmt = (gCore + 0.011 / (ang + 0.011)) * glareBase * select(1.0, 0.25, hitWall || hitRing);
     }
     glare = mix(starCol, fvec3(1.0, 0.58, 0.28), ff16(lowWarm * 0.55)) * ff16(min(gAmt, 4.0));
-  } else {
+  } else if (HSKY_CYL_SOURCES == 0u || (sky.cylLamp.x <= 0.0 && sky.cylWin.x < 2.0)) {
+    // Scheme C's own source (hoop or track sun). Skipped for a closed cylinder lit by its own
+    // sources (an axial lamp, whose line is drawn after this, or a window source), where it would be
+    // a light that is not there; col and glare keep their values.
     let useFrameLight = frame.light[0].y > 0.0;
     let l1 = select(sky.fallback1, frame.light[1], useFrameLight);
     let l2 = select(sky.fallback2, frame.light[2], useFrameLight);
@@ -875,6 +890,13 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
         if (fract(fract(sNorm) * bandPairs) < 0.5) {
           landCol = hskyShadeInnerArch(dir, pixAng, tRing, ringUNorm, isVacuum, tau2, qx, qz, sNorm);
         }
+        // Under the cylinder sources with a window source packed, the window strips follow its
+        // mirrors (open fraction and tilt), not the ring scheme's clock.
+        let winSourcesLit = HSKY_CYL_SOURCES != 0u && sky.cylWin.x >= 2.0;
+        var winMirror = vec2<f32>(0.0);
+        if (winSourcesLit) {
+          winMirror = windowMirrorStateWgsl(sky.cylWin.y, sky.cylWin.z, sky.cylWin.w, sky.cylClock.x);
+        }
         let winEval = evalOneillWindowBand(
           dir,
           rc,
@@ -890,6 +912,8 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
           sky.starInfo.xyz,
           sky.atmos.xyz,
           vec3<f32>(landCol),
+          winSourcesLit,
+          winMirror,
         );
         shaded = hifiToF16Rgb(winEval.col);
         surfaceCov = bandCov * winEval.cov;
@@ -916,6 +940,18 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
     col = vec3<f32>(starRes.col) * f32(starFade * sv.a) + vec3<f32>(sv.rgb) + vec3<f32>(starRes.glare) * f32(ff16(0.25) + ff16(0.75) * sv.a);
   } else {
     col = vec3<f32>(starRes.col) + vec3<f32>(starRes.glare);
+  }
+  // Axial lamp of a closed cylinder: a dark housing at night, a glowing line when lit.
+  if (HSKY_CYL_SOURCES != 0u && sky.cylLamp.x > 0.0) {
+    let tube = cylLampTube(dir, rc, sky.band.w, halfWOverR, tEnd, pixAng);
+    if (tube.x > 0.001 || tube.y > 1e-4) {
+      let level = cylLampLevel(sky.cylLamp, sky.cylClock);
+      let emitTint = mix(CYL_LAMP_RGB, vec3<f32>(1.0, 0.52, 0.18), sky.localMeta.y * 0.5);
+      let housing = vec3<f32>(0.014, 0.017, 0.022);
+      let lit = emitTint * (35.0 * level);
+      col = mix(col, mix(housing, lit, smoothstep(0.01, 0.12, level)), tube.x * (1.0 - surfaceCov * 0.18));
+      col += emitTint * (tube.y * level);
+    }
   }
   // Metal-3-fast-math-safe ordered-comparison NaN strip + hue-preserving 42.0 HDR cap (matching SKY_HDR_CAP).
   let nonNeg = select(vec3<f32>(0.0), col, col >= vec3<f32>(0.0));

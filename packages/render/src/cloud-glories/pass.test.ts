@@ -180,6 +180,7 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('night');
@@ -197,6 +198,7 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('vacuum');
@@ -214,6 +216,7 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('underground');
@@ -231,6 +234,7 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('space');
@@ -248,6 +252,7 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('wrecked');
@@ -265,6 +270,7 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('looking-away');
@@ -287,6 +293,7 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
             scratch,
             res,
             uniforms,
+            false,
           );
         }
       },

@@ -337,6 +337,14 @@ export {
   type SignalFireRenderInput,
 } from './signal-fires/types.ts';
 export {
+  CYLINDER_LIGHT_SOURCES_FLAG,
+  CYLINDER_SOURCES_HERO,
+  CYLINDER_SOURCES_LAPTOP,
+  type CylinderSourcesMode,
+  cylinderSourcesTierForQuality,
+} from './sky/cylinder-sources.ts';
+export { frameLightAtInto } from './sky/light-compat.ts';
+export {
   type BuildOneillCylinderOptions,
   buildOneillCylinderRingSpec,
   type EndCapHit,

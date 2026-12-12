@@ -307,6 +307,7 @@ describe('CloudLightningPass', () => {
       'high',
       { skyLight: 0.08, sunVisible: 0.0 },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(out.cellCount).toBeGreaterThan(0);
@@ -338,6 +339,7 @@ describe('CloudLightningPass', () => {
       'high',
       { skyLight: 0.08, sunVisible: 0.0 },
       outA,
+      false,
     );
     packCloudLightningInto(
       scratchB,
@@ -351,6 +353,7 @@ describe('CloudLightningPass', () => {
       'high',
       { skyLight: 0.08, sunVisible: 0.0 },
       outB,
+      false,
     );
     expect(outA.cellCount).toBe(outB.cellCount);
     expect(scratchA.uniforms[0]).toBe(CLOUD_LIGHTNING_REDUCED_MOTION_TIME_S);
@@ -385,6 +388,7 @@ describe('CloudLightningPass', () => {
       'high',
       { skyLight: 0.1, sunVisible: 0.0 },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(out.cacheHit).toBe(false);
@@ -404,6 +408,7 @@ describe('CloudLightningPass', () => {
       'high',
       { skyLight: 0.1, sunVisible: 0.0 },
       out,
+      false,
     );
     expect(out.cacheHit).toBe(true);
     expect(out.cellsScanned).toBe(0);
@@ -422,6 +427,7 @@ describe('CloudLightningPass', () => {
       'high',
       { skyLight: 0.1, sunVisible: 0.0 },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(out.cellCount).toBeGreaterThan(0);
@@ -444,6 +450,7 @@ describe('CloudLightningPass', () => {
       'low',
       { skyLight: 0.1, sunVisible: 0.0 },
       out,
+      false,
     );
     expect(out.cellCount).toBeLessThanOrEqual(CLOUD_LIGHTNING_LOW_MAX_CELLS);
 
@@ -460,6 +467,7 @@ describe('CloudLightningPass', () => {
       'high',
       { skyLight: 0.1, sunVisible: 0.0 },
       out,
+      false,
     );
     let step = 0;
     const budget = await measureBudget(
@@ -476,6 +484,7 @@ describe('CloudLightningPass', () => {
           'high',
           { skyLight: 0.1, sunVisible: 0.0 },
           out,
+          false,
         );
       },
       { rounds: 10, warmups: 2, pauseMs: 1 },
@@ -519,6 +528,7 @@ describe('CloudLightningPass', () => {
         'high',
         { skyLight: 0.1, sunVisible: 0.0, stormActivity: 0.85 },
         out,
+        false,
       );
 
       expect(out.skip).toBe(false);
@@ -661,6 +671,7 @@ describe('CloudLightningPass', () => {
       'high',
       { skyLight: 0.08, sunVisible: 0.0, stormActivity: 0.95 },
       out,
+      false,
     );
     expect(out.cellCount).toBeGreaterThanOrEqual(8);
 

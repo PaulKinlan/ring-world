@@ -12,9 +12,11 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import icebergDriftBodyWgsl from './iceberg-drift.wgsl?raw';
@@ -93,6 +95,14 @@ export interface IcebergDriftDebugOverride {
 }
 
 export class IcebergDriftPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'iceberg-drift';
   readonly order = ICEBERG_DRIFT_PASS_ORDER;
 
@@ -450,7 +460,14 @@ export class IcebergDriftPass implements RenderPass {
       const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
       const safeAbsS = wrapIcebergDriftAbsS(ctx.view, ring.circumferenceM);
       const safeU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
-      lightAtInto(ring, safeAbsS, safeU, safeViewTime, this.#lightSample);
+      frameLightAtInto(
+        ring,
+        safeAbsS,
+        safeU,
+        safeViewTime,
+        this.#lightSample,
+        this.#cylinderSources,
+      );
       if (this.#sunDirOverride !== null) {
         sunX = this.#sunDirOverride[0];
         sunY = this.#sunDirOverride[1];

@@ -108,6 +108,7 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
   let transVOff = 0.5 / max(transDim.y, 1.0);
   let msVScale = (msDim.y - 1.0) / max(msDim.y, 1.0);
   let msVOff = 0.5 / max(msDim.y, 1.0);
+  let msScale = hifiMultiScatterScale(u);
   let invSunZ = 1.0 / max(sunDir.z, 0.06);
   let lowSunWeight = 1.0 - smoothstep(0.05, 0.55, abs(sunDir.z));
   let shaftBlend = lowSunWeight * clamp(u.sun.w, 0.0, 1.0) * 0.85;
@@ -146,7 +147,7 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
       let me = u.ext.w * mieD;
       let medTotalScat = rs + vec3<f32>(msScat);
       let medTotalExt = rs + vec3<f32>(me) + u.ext.xyz * ozD;
-      let ms = textureSampleLevel(msTex, lutSampler, vec2<f32>(sunMsU, msVOff + hNorm * msVScale), 0.0).rgb;
+      let ms = textureSampleLevel(msTex, lutSampler, vec2<f32>(sunMsU, msVOff + hNorm * msVScale), 0.0).rgb * msScale;
 
       let stepT = exp2(medTotalExt * (-1.44269504 * dt));
       let safeExt = max(medTotalExt, vec3<f32>(1e-12));

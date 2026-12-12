@@ -11,7 +11,7 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
@@ -19,6 +19,8 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import {
   BOOST_GATES_HEADER_VEC4S,
   BOOST_GATES_ITEM_VEC4S,
@@ -68,6 +70,14 @@ export type CraftBoostGatesSkipReason =
   | 'zero-viewport';
 
 export class CraftBoostGatesPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'craft-boost-gates';
   readonly order = CRAFT_BOOST_GATES_PASS_ORDER;
 
@@ -314,7 +324,14 @@ export class CraftBoostGatesPass implements RenderPass {
     this.#camPos.h = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
 
     const lightTimeS = this.#reducedMotion ? 0 : safeTimeS;
-    const light = lightAtInto(ring, camAbsS, camUClamped, lightTimeS, this.#lightSample);
+    const light = frameLightAtInto(
+      ring,
+      camAbsS,
+      camUClamped,
+      lightTimeS,
+      this.#lightSample,
+      this.#cylinderSources,
+    );
     const packed = packBoostGatesInto(
       this.#uniforms,
       this.#scratch,

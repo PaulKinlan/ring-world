@@ -11,7 +11,8 @@
 // - Strict `0`-draw skips on `vacuum` (`<= 0.02`), `wrecked`, `inactive`, `zero-viewport`,
 //   and `clear-arid` desert midday / zero-storm frames.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating distant thunderhead intra-cloud sheet glow (`?flags=cloud-lightning`). */
@@ -451,6 +452,7 @@ export function packCloudLightningInto(
   quality: 'low' | 'high',
   override: CloudLightningDebugOverride | null,
   out: CloudLightningPackResult,
+  cylinderSources: boolean,
 ): CloudLightningPackResult {
   const staticReason = cloudLightningStaticSkipReason(ring, active, width, height);
   if (staticReason !== 'ok' || !ring) {
@@ -506,7 +508,7 @@ export function packCloudLightningInto(
     skyLight = clamp01(override.skyLight);
     sunVisible = clamp01(override.sunVisible);
   } else {
-    lightAtInto(ring, camS, camU, animTimeS, scratch.light);
+    frameLightAtInto(ring, camS, camU, animTimeS, scratch.light, cylinderSources);
     skyLight =
       override?.skyLight !== undefined && override.skyLight !== null
         ? clamp01(override.skyLight)

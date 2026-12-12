@@ -32,23 +32,23 @@ describe('arch-sunbeams rays, render-bridge, and HUD (#5106)', () => {
 
     const pos = fromAbsS(400, C, 120, 45);
     const litTimeS = dayLengthS(spec) * 0.45;
-    const a = computeArchSunbeamShafts(spec, pos, litTimeS);
-    const b = computeArchSunbeamShafts(spec, pos, litTimeS);
+    const a = computeArchSunbeamShafts(spec, pos, litTimeS, false);
+    const b = computeArchSunbeamShafts(spec, pos, litTimeS, false);
     expect(a).toEqual(b);
     expect(a.lighting.penumbraFactor).toBeGreaterThan(0);
     expect(a.rayCount).toBeGreaterThan(0);
 
     // Extreme ts0 = 1e308 wraps cleanly with finite sunDirLocal and zero -0.
-    const extreme = computeArchSunbeamShafts(spec, { ts0: 1e308, s: 20, u: 0, h: 45 }, 10);
+    const extreme = computeArchSunbeamShafts(spec, { ts0: 1e308, s: 20, u: 0, h: 45 }, 10, false);
     expect(Number.isFinite(extreme.lighting.skyLight)).toBe(true);
     expect(Object.is(extreme.lighting.penumbraFactor, -0)).toBe(false);
 
     // Vacuum ring emits zero sunbeam shafts cleanly.
     const vacSpec = { ...spec, atmosphere: { ...spec.atmosphere, density: 0 } };
-    expect(computeArchSunbeamShafts(vacSpec, pos, 5).shafts.length).toBe(0);
-    expect(computeArchSunbeamShafts(spec, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, 0).rayCount).toBe(
-      0,
-    );
+    expect(computeArchSunbeamShafts(vacSpec, pos, 5, false).shafts.length).toBe(0);
+    expect(
+      computeArchSunbeamShafts(spec, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, 0, false).rayCount,
+    ).toBe(0);
   });
 
   it('sanitizes payloads, guards malformed ports/passes, and delivers async MessageChannel updates', async () => {

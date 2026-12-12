@@ -14,8 +14,9 @@
 //   `non-arid`, `night`, `high-altitude` (`> 320 m AGL`), `no-dunes`, `zero-viewport`.
 // - WCAG-calm premultiplied alpha HDR cap (`<= 0.34`) & exact `0`-byte `reducedMotion` freeze.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { BoundedCellCache } from '../frame/cell-cache.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -421,6 +422,7 @@ export function packDuneSaltationInto(
   sampler: DuneHeightSampler | undefined,
   override: DuneSaltationDebugOverride | null,
   out: DuneSaltationPackResult,
+  cylinderSources: boolean,
 ): DuneSaltationPackResult {
   out.skip = true;
   out.reason = 'uninitialized';
@@ -488,7 +490,7 @@ export function packDuneSaltationInto(
     sunG = override.sunColor?.[1] ?? 0.92;
     sunB = override.sunColor?.[2] ?? 0.78;
   } else {
-    lightAtInto(ring, camS, camU, safeTime, scratch.light);
+    frameLightAtInto(ring, camS, camU, safeTime, scratch.light, cylinderSources);
     const lx = scratch.light.sunDirLocal[0];
     const ly = scratch.light.sunDirLocal[1];
     const lz = scratch.light.sunDirLocal[2];

@@ -4,6 +4,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
+import { cylinderLightSourcesOn } from '../flags/cylinder-light-sources.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { computeRimAuroraActivity } from './activity.ts';
@@ -233,6 +234,8 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
   let stopped = false;
   let visible = true;
   let reducedMotion = false;
+  // `?flags=cylinder-light-sources`: the render worker picks its light fill from the page's flags once, at start, so this reads them once too.
+  const cylinderSources = cylinderLightSourcesOn(app);
   let activeSpec: RingSpec | null = null;
   let activeKey = '';
   let lastPhase = 'QUIET';
@@ -276,7 +279,7 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
     }
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 45 };
     const timeS = typeof view?.timeS === 'number' && Number.isFinite(view.timeS) ? view.timeS : 0;
-    const result = computeRimAuroraActivity(activeSpec, pos, timeS);
+    const result = computeRimAuroraActivity(activeSpec, pos, timeS, cylinderSources);
 
     try {
       sender?.send(activeKey, visible ? result.curtains : [], result.activity, {

@@ -6,6 +6,7 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type OverviewData,
   type RenderPass,
   type RingSpec,
@@ -15,6 +16,17 @@ import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-h
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from '../sky/artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
+import {
+  CYLINDER_LIGHT_SOURCES_FLAG,
+  CYLINDER_SOURCE_UNIFORM_FLOATS,
+  CYLINDER_SOURCES_SKY_WGSL,
+  type CylinderSourcesMode,
+  createCylinderSkyLight,
+  cylinderSkyLightAt,
+  cylinderSourcesModeFor,
+  packCylinderSourceUniforms,
+  reportCylinderSourcesOverCap,
+} from '../sky/cylinder-sources.ts';
 import {
   clampSkyBasinHeightM,
   makeSkyCameraSetup,
@@ -41,7 +53,7 @@ import { hifiPrecisionHeaderWgsl } from './wgsl-precision.ts';
 
 /** Builds the order-500 hi-fi sky shader with `f16` or `f32` precision aliases. */
 export function buildHifiSkyShaderWgsl(useF16 = false): string {
-  return `${hifiPrecisionHeaderWgsl(useF16)}\n${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${SKY_ENDCAP_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
+  return `${hifiPrecisionHeaderWgsl(useF16)}\n${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${SKY_ENDCAP_WGSL}\n${CYLINDER_SOURCES_SKY_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
 }
 
 export const HIFI_SKY_SHADER_WGSL = buildHifiSkyShaderWgsl(false);
@@ -49,8 +61,12 @@ export const HIFI_SKY_SHADER_WGSL = buildHifiSkyShaderWgsl(false);
 // The same order as the M1 sky pass this one stands in for: after every opaque pass, so
 // early-Z skips the pixels they cover, and not equal to any of their orders (#338).
 const HIFI_SKY_PASS_ORDER = SKY_PASS_ORDER;
-const HIFI_SKY_UNIFORM_FLOATS = 64; // 12 vec4s + 4 vec4s fallback = 256 bytes
+// 12 vec4s + 4 vec4s fallback (256 bytes) + 3 vec4s cylinder sources = 304 bytes.
+const HIFI_SKY_CYL_SOURCES_OFFSET = 64;
+const HIFI_SKY_UNIFORM_FLOATS = HIFI_SKY_CYL_SOURCES_OFFSET + CYLINDER_SOURCE_UNIFORM_FLOATS;
 const HIFI_SKY_UNIFORM_BYTES = HIFI_SKY_UNIFORM_FLOATS * 4;
+/** Pipeline variants: 36 scheme-lit (see `#slot`) times 3 cylinder-source modes. */
+const HIFI_SKY_PIPELINE_SLOTS = 36 * 3;
 
 // Numeric WebGPU bitflag fallbacks so headless Node environments without DOM GPU globals work cleanly.
 const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x01;
@@ -142,12 +158,12 @@ export class HifiSkyPass implements RenderPass {
   #shaderModule: GPUShaderModule | null = null;
   #pipelineLayout: GPUPipelineLayout | null = null;
   // Specialized single-draw pipelines indexed by
-  // `((lightKind * 3 + starMode) * 2 + (insideAir ? 1 : 0)) * 2 + (isCapped ? 1 : 0)`.
+  // `(((lightKind * 3 + starMode) * 2 + (insideAir ? 1 : 0)) * 2 + (isCapped ? 1 : 0)) * 3 + cylMode`.
   // `lightKind` in {0: squares, 1: orbital, 2: artificial}; `starMode` in {0: day/off, 1: twilight
   // bright layer, 2: night/exosphere/vacuum full two-layer starfield + galactic dust band}.
-  readonly #pipelines: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(36).fill(
-    null,
-  );
+  readonly #pipelines: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
+    HIFI_SKY_PIPELINE_SLOTS,
+  ).fill(null);
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #overviewSampler: GPUSampler | null = null;
@@ -168,6 +184,9 @@ export class HifiSkyPass implements RenderPass {
   #boundLutSampler: GPUSampler | null = null;
   #usingF16 = false;
   #reducedMotion = false;
+  #cylinderSourcesEnabled = false;
+  readonly #cylLight = createCylinderSkyLight();
+  #lastUploadedCylMode: CylinderSourcesMode = 0;
   #lastUploadedBytes = 0;
   readonly #lastUploadedUniforms = new Float32Array(HIFI_SKY_UNIFORM_FLOATS);
   #hasUploadedUniforms = false;
@@ -219,6 +238,19 @@ export class HifiSkyPass implements RenderPass {
   /** Bytes uploaded to the hi-fi sky uniform buffer on the most recent `encode()` (`0` when deduplicated). */
   get lastUploadedBytes(): number {
     return this.#lastUploadedBytes;
+  }
+
+  /**
+   * Reads the worker's render flags (called by the Renderer after mounting): `cylinder-light-sources`
+   * lights closed cylinders from `RingSpec.lightSources` instead of the ring's light scheme.
+   */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSourcesEnabled = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
+  /** True when `?flags=cylinder-light-sources` is on for this pass. */
+  get cylinderLightSources(): boolean {
+    return this.#cylinderSourcesEnabled;
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -306,8 +338,17 @@ export class HifiSkyPass implements RenderPass {
     }
   }
 
-  #slot(lightKind: 0 | 1 | 2, starMode: 0 | 1 | 2, insideAir: boolean, isCapped: boolean): number {
-    return ((lightKind * 3 + starMode) * 2 + (insideAir ? 1 : 0)) * 2 + (isCapped ? 1 : 0);
+  #slot(
+    lightKind: 0 | 1 | 2,
+    starMode: 0 | 1 | 2,
+    insideAir: boolean,
+    isCapped: boolean,
+    cylMode: CylinderSourcesMode = 0,
+  ): number {
+    return (
+      (((lightKind * 3 + starMode) * 2 + (insideAir ? 1 : 0)) * 2 + (isCapped ? 1 : 0)) * 3 +
+      cylMode
+    );
   }
 
   #pipelineDesc(
@@ -317,9 +358,10 @@ export class HifiSkyPass implements RenderPass {
     starMode: 0 | 1 | 2,
     insideAir: boolean,
     isCapped: boolean,
+    cylMode: CylinderSourcesMode = 0,
   ): GPURenderPipelineDescriptor {
     return {
-      label: `hifi-sky k${lightKind}-s${starMode}-${insideAir ? 'air' : 'gen'}-${isCapped ? 'cap' : 'rim'}`,
+      label: `hifi-sky k${lightKind}-s${starMode}-${insideAir ? 'air' : 'gen'}-${isCapped ? 'cap' : 'rim'}${cylMode !== 0 ? `-cyl${cylMode}` : ''}`,
       layout,
       vertex: { module, entryPoint: 'vs' },
       fragment: {
@@ -331,6 +373,7 @@ export class HifiSkyPass implements RenderPass {
           HSKY_STAR_MODE: starMode,
           HSKY_INSIDE_AIR: insideAir ? 1 : 0,
           HSKY_IS_CAPPED: isCapped ? 1 : 0,
+          ...(cylMode !== 0 ? { HSKY_CYL_SOURCES: cylMode } : {}),
         },
       },
       depthStencil: {
@@ -348,8 +391,9 @@ export class HifiSkyPass implements RenderPass {
     starMode: 0 | 1 | 2,
     insideAir: boolean,
     isCapped: boolean,
+    cylMode: CylinderSourcesMode,
   ): GPURenderPipeline | null {
-    const slot = this.#slot(lightKind, starMode, insideAir, isCapped);
+    const slot = this.#slot(lightKind, starMode, insideAir, isCapped, cylMode);
     const cached = this.#pipelines[slot];
     if (cached) return cached;
     if (!this.#shaderModule || !this.#pipelineLayout) return null;
@@ -361,6 +405,7 @@ export class HifiSkyPass implements RenderPass {
         starMode,
         insideAir,
         isCapped,
+        cylMode,
       ),
     );
     this.#pipelines[slot] = created;
@@ -606,12 +651,26 @@ export class HifiSkyPass implements RenderPass {
     d[22] = 1 / Math.max(1, this.#overviewW);
     d[23] = 1 / Math.max(1, this.#overviewH);
 
-    d[24] = sd[0];
-    d[25] = sd[1];
-    d[26] = sd[2];
-    d[27] = clamp(this.#localLight.sunVisible, 0, 1);
-    d[28] = Math.max(0, this.#localLight.skyLight);
-    d[29] = warmth;
+    // Closed cylinders under ?flags=cylinder-light-sources: the light the camera's surroundings get
+    // comes from the sources; the star's position, disc and glare stay on the ring's scheme.
+    const cylMode = cylinderSourcesModeFor(this.#cylinderSourcesEnabled, ring, ctx.quality);
+    const cylSources = cylMode !== 0 ? ring.lightSources : undefined;
+    const cylLight =
+      cylSources !== undefined
+        ? cylinderSkyLightAt(
+            cylSources,
+            ring.radiusM,
+            floorMod(absS(ctx.view) / ring.circumferenceM, 1),
+            timeS,
+            this.#cylLight,
+          )
+        : undefined;
+    d[24] = cylLight ? cylLight.sunDirLocal[0] : sd[0];
+    d[25] = cylLight ? cylLight.sunDirLocal[1] : sd[1];
+    d[26] = cylLight ? cylLight.sunDirLocal[2] : sd[2];
+    d[27] = cylLight ? cylLight.sunVisible : clamp(this.#localLight.sunVisible, 0, 1);
+    d[28] = cylLight ? cylLight.skyLight : Math.max(0, this.#localLight.skyLight);
+    d[29] = cylLight ? cylLight.warmth : warmth;
     d[30] = lKind;
     d[31] = starAlpha;
 
@@ -653,7 +712,11 @@ export class HifiSkyPass implements RenderPass {
     } else {
       coneEdge = 0.08;
       const art = ring.light.kind === 'artificial' ? ring.light.artificial : null;
-      const phase = art ? (((timeS / Math.max(1, art.dayLengthS) + art.phase) % 1) + 1) % 1 : 0.5;
+      // `ArtificialLight.phase` is in radians: the day fraction of `@arcward/light` (`safeDayFrac`),
+      // which the M1 sky reads from the light block, so both passes draw the source on one clock.
+      const phase = art
+        ? floorMod(timeS / Math.max(1, art.dayLengthS) + art.phase / (2 * Math.PI), 1)
+        : 0.5;
       const dDist = Math.abs(phase - 0.5);
       sAuxX = clamp(art?.condition ?? 1, 0, 1);
       sAuxW = smoothstep(0.14, 0.32, dDist);
@@ -707,20 +770,33 @@ export class HifiSkyPass implements RenderPass {
 
     packSkyLightBlock(ring, timeS, this.#lightBlock);
     for (let i = 0; i < 16; i++) d[48 + i] = this.#lightBlock[i] ?? 0;
+    if (cylSources !== undefined) {
+      const dropped = packCylinderSourceUniforms(
+        cylSources,
+        ring.radiusM,
+        timeS,
+        d,
+        HIFI_SKY_CYL_SOURCES_OFFSET,
+      );
+      reportCylinderSourcesOverCap(ring, dropped, this.name);
+    }
 
     const rawStarMode = selectHifiSkyStarMode(starCover);
     const starMode: 0 | 1 | 2 = windowBandPairCount(ring) > 0 ? 2 : rawStarMode;
     const isCapped = (d[8] ?? 0) < -0.5;
-    const pipeline = this.#getPipeline(device, lKind, starMode, insideAir, isCapped);
+    const pipeline = this.#getPipeline(device, lKind, starMode, insideAir, isCapped, cylMode);
     if (!pipeline) {
       this.#lastUploadedBytes = 0;
       return;
     }
 
+    // Scheme-lit pipelines never read the cylinder rows, so they upload exactly the 256 bytes they
+    // always did; a change of mode re-uploads.
+    const uploadFloats = cylMode !== 0 ? HIFI_SKY_UNIFORM_FLOATS : HIFI_SKY_CYL_SOURCES_OFFSET;
     const prevU = this.#lastUploadedUniforms;
-    let uniformsDirty = !this.#hasUploadedUniforms;
+    let uniformsDirty = !this.#hasUploadedUniforms || cylMode !== this.#lastUploadedCylMode;
     if (!uniformsDirty) {
-      for (let i = 0; i < HIFI_SKY_UNIFORM_FLOATS; i++) {
+      for (let i = 0; i < uploadFloats; i++) {
         if (d[i] !== prevU[i]) {
           uniformsDirty = true;
           break;
@@ -730,8 +806,9 @@ export class HifiSkyPass implements RenderPass {
     if (uniformsDirty) {
       prevU.set(d);
       this.#hasUploadedUniforms = true;
-      device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, HIFI_SKY_UNIFORM_BYTES);
-      this.#lastUploadedBytes = HIFI_SKY_UNIFORM_BYTES;
+      this.#lastUploadedCylMode = cylMode;
+      device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, uploadFloats * 4);
+      this.#lastUploadedBytes = uploadFloats * 4;
     } else {
       this.#lastUploadedBytes = 0;
     }

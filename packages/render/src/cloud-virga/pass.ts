@@ -12,9 +12,11 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import cloudVirgaBodyWgsl from './cloud-virga.wgsl?raw';
@@ -98,6 +100,14 @@ export interface CloudVirgaDebugOverride {
 }
 
 export class CloudVirgaPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'cloud-virga';
   readonly order = CLOUD_VIRGA_PASS_ORDER;
 
@@ -425,12 +435,13 @@ export class CloudVirgaPass implements RenderPass {
           : 0;
       const wrappedAbsS = wrapCloudVirgaAbsS(ctx.view, ring.circumferenceM);
       const safeU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
-      lightAtInto(
+      frameLightAtInto(
         ring,
         Number.isFinite(wrappedAbsS) ? wrappedAbsS : 0,
         safeU,
         safeViewTime,
         this.#lightSample,
+        this.#cylinderSources,
       );
       if (this.#sunDirOverride !== null) {
         sunX = this.#sunDirOverride[0];

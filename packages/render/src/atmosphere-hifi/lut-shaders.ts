@@ -1,7 +1,22 @@
 // Split compute shaders for Hillaire (2020) LUT stages so each stage's bind group binds
 // only its own read textures and write-only storage target (zero WebGPU read/write conflicts).
+import { LIGHT_KIND_CYLINDER_SOURCES } from '@arcward/light';
+import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import commonWgsl from './common.wgsl?raw';
 import { hifiPrecisionHeaderWgsl } from './wgsl-precision.ts';
+
+/**
+ * WGSL, after `SKY_LIGHT_WGSL` and `common.wgsl`: `hifiMultiScatterScale(u)` scales the multiple-scattered light of the sky-view table and the froxels. Under the ring's own scheme it is exactly 1, so `ms * hifiMultiScatterScale(u)` equals `ms` bit for bit: the multiple-scattering table already carries the sun's elevation. Under a closed cylinder's own sources (`u.light0.x` is `LIGHT_KIND_CYLINDER_SOURCES`, packed by `packHifiAtmosUniforms` with the flag) it is the camera's `skyLight` from the block (the flux the sources admit, down to the habitat's night floor), because that table, built from the overhead lamp's or beam's elevation alone, would otherwise light the air whether the sources are on or off. Uniform per dispatch: call it once, outside the march.
+ */
+export const HIFI_MULTI_SCATTER_SCALE_WGSL: string = /* wgsl */ `
+fn hifiMultiScatterScale(u: HifiAtmosUniforms) -> f32 {
+  if (u.light0.x < ${LIGHT_KIND_CYLINDER_SOURCES - 0.5}) {
+    return 1.0;
+  }
+  let camLight = lightSampleAtVec4x4(u.light0, u.light1, u.light2, u.light3, u.cam1.x, u.geom.z);
+  return clamp(camLight.skyLight, 0.0, 1.0);
+}
+`;
 
 /** Builds the transmittance LUT compute shader (optical-depth integration stays in `f32`). */
 export function buildHifiTransShaderWgsl(useF16 = false): string {
@@ -169,7 +184,9 @@ fn buildMultiScatter(
 export function buildHifiSkyViewShaderWgsl(useF16 = false): string {
   return /* wgsl */ `
 ${hifiPrecisionHeaderWgsl(useF16)}
+${SKY_LIGHT_WGSL}
 ${commonWgsl}
+${HIFI_MULTI_SCATTER_SCALE_WGSL}
 @group(0) @binding(0) var<uniform> u: HifiAtmosUniforms;
 @group(0) @binding(1) var lutSampler: sampler;
 @group(0) @binding(2) var transTexIn: texture_2d<f32>;
@@ -219,6 +236,7 @@ fn buildSkyView(@builtin(global_invocation_id) id: vec3<u32>) {
   let msDim = vec2<f32>(textureDimensions(msTexIn, 0));
   let sunTransU = hifiTexelUv(hifiTransCosToU(sunDir.z), transDim.x);
   let sunMsU = hifiTexelUv(clamp(sunDir.z * 0.5 + 0.5, 0.0, 1.0), msDim.x);
+  let msScale = hifiMultiScatterScale(u);
   let invRayHLog2 = select(0.0, -1.44269504 / max(u.slab0.y, 1.0), u.slab0.y > 0.0);
   let invMieHLog2 = select(0.0, -1.44269504 / max(u.slab0.z, 1.0), u.slab0.z > 0.0);
   let invOzW = select(0.0, 1.0 / max(u.slab1.x, 1.0), u.slab1.x > 0.0);
@@ -240,7 +258,7 @@ fn buildSkyView(@builtin(global_invocation_id) id: vec3<u32>) {
     let med = HifiMedium(rs, msScat, rs + vec3<f32>(msScat), rs + vec3<f32>(me) + u.ext.xyz * ozD);
 
     let sunT = hifiSampleTransPreU(transTexIn, lutSampler, u, y, sunDir.z, sunTransU, transDim.y);
-    let ms = hifiSampleMsPreU(msTexIn, lutSampler, u, y, sunMsU, msDim.y);
+    let ms = hifiSampleMsPreU(msTexIn, lutSampler, u, y, sunMsU, msDim.y) * msScale;
 
     let stepT = exp2(med.totalExt * (-1.44269504 * dt));
     let safeExt = max(med.totalExt, vec3<f32>(1e-12));

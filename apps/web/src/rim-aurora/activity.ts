@@ -2,7 +2,8 @@
 // (`?flags=rim-aurora`, Refs #736). Uses `@arcward/light` + `@arcward/detmath` (0 banned Math/Date/**).
 import { floorMod, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { clamp, smoothstep } from '@arcward/detmath';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '@arcward/render';
 import type {
   AuroraActivityInput,
   AuroraCurtainRenderInput,
@@ -58,11 +59,15 @@ export function wrapRimAuroraAbsS(pos: RingPos, circM: number): number {
 /**
  * Evaluates geomagnetic aurora intensity, eclipse/twilight enhancement, rim proximity, and
  * deterministic aurora curtain arcs flanking both Ringworld rimwalls around `pos`.
+ * `cylinderSources` is the page's `?flags=cylinder-light-sources`: with it, a closed cylinder that
+ * lists light sources is lit by them (`frameLightAtInto`), as the frame light is; otherwise, and on
+ * any other ring, by the ring's scheme.
  */
 export function computeRimAuroraActivity(
   spec: RingSpec | null | undefined,
   pos: RingPos | null | undefined,
   timeS: number,
+  cylinderSources: boolean,
 ): RimAuroraComputeResult {
   if (
     !isPlainRecord(spec) ||
@@ -111,7 +116,7 @@ export function computeRimAuroraActivity(
   const absS = wrapRimAuroraAbsS(pos as RingPos, C);
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
 
-  lightAtInto(spec, absS, clampedU, safeTime, lightScratch);
+  frameLightAtInto(spec, absS, clampedU, safeTime, lightScratch, cylinderSources);
   const skyLight = clamp(
     Number.isFinite(lightScratch.skyLight) ? lightScratch.skyLight : 0.5,
     0,

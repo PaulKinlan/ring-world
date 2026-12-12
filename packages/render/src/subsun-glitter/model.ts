@@ -1,7 +1,8 @@
 // Zero-allocation optical physics & uniform packer for M3 High-Altitude Ice-Cloud Subsun &
 // Plate-Crystal Mirror Pillar (`?flags=subsun-glitter`).
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { windowBandPairCount } from '../sky/oneill.ts';
 import {
   isSubsunGlitterVacuum,
@@ -101,6 +102,7 @@ export function packSubsunGlitterInto(
   scratch: SubsunGlitterScratch,
   outResult: SubsunGlitterPackResult,
   outUniforms: Float32Array,
+  cylinderSources: boolean,
 ): SubsunGlitterPackResult {
   const habitatMode = resolveSubsunGlitterHabitatMode(ring);
   const bandPairs = windowBandPairCount(ring);
@@ -141,7 +143,7 @@ export function packSubsunGlitterInto(
   const camS = wrapSubsunGlitterAbsS(view, circM);
   const camU = Number.isFinite(view.u) ? view.u : 0;
   const safeViewTime = Number.isFinite(view.timeS) ? view.timeS : 0;
-  lightAtInto(ring, camS, camU, safeViewTime, SHARED_LIGHT_SAMPLE);
+  frameLightAtInto(ring, camS, camU, safeViewTime, SHARED_LIGHT_SAMPLE, cylinderSources);
 
   const rawSun = override?.sunDir ?? SHARED_LIGHT_SAMPLE.sunDirLocal;
   const sx = rawSun[0] ?? 0;

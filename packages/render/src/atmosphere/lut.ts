@@ -8,6 +8,11 @@
 import { floorMod, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { evalFarAtmosphere, evalNearAtmosphere, skyVerticalTau } from '../sky/atmosphere.ts';
+import {
+  createCylinderSkyLight,
+  cylinderSkyLightAt,
+  hasCylinderLightSources,
+} from '../sky/cylinder-sources.ts';
 import { ringAirThicknessM, type SkyCameraSetup } from '../sky/geometry.ts';
 import { tryBuildAtmosLutsWasm } from './wasm/index.ts';
 
@@ -478,6 +483,43 @@ export function computeAtmosWarmth(
     return lowWarm * smoothstep(-0.18, 0.04, sunDirZ);
   }
   return 0;
+}
+
+// Synchronous scratch for `frameAtmosWarmth`, which runs in `encode` and allocates nothing.
+const scratchCylinderLight = createCylinderSkyLight();
+
+/**
+ * The atmosphere warmth of the frame light at `absSM`: under `?flags=cylinder-light-sources` (`cylinderSources`) on a closed cylinder that lists light sources, the M1 sky pass's dusk tint for those sources (`cylinderSkyLightAt`); otherwise `computeAtmosWarmth(ring.light.kind, sunVisible, sunDirZ)`, with `sunVisible` and `sunDirZ` read from the frame light there (`frameLightAtInto` with the same flag). Allocates nothing.
+ */
+export function frameAtmosWarmth(
+  ring: RingSpec,
+  absSM: number,
+  timeS: number,
+  sunVisible: number,
+  sunDirZ: number,
+  cylinderSources: boolean,
+): number {
+  const sources = ring.lightSources;
+  if (cylinderSources && sources !== undefined && hasCylinderLightSources(ring)) {
+    const c = ring.circumferenceM;
+    return cylinderSkyLightAt(
+      sources,
+      ring.radiusM,
+      floorMod(absSM, c) / c,
+      timeS,
+      scratchCylinderLight,
+    ).warmth;
+  }
+  return computeAtmosWarmth(ring.light.kind, sunVisible, sunDirZ);
+}
+
+/**
+ * Lower clamp of the cosine between a view ray and the frame light's direction, as `sky.wgsl` uses it: 0 when the light can never come from below the floor (the artificial scheme, or a closed cylinder's own lamp and mirror beams under `cylinderSources`), -1 otherwise.
+ */
+export function frameAtmosSunCosFloor(ring: RingSpec, cylinderSources: boolean): number {
+  return ring.light.kind === 'artificial' || (cylinderSources && hasCylinderLightSources(ring))
+    ? 0
+    : -1;
 }
 
 /** Computes `sunCos` matching `sky.wgsl` across all three light schemes. */

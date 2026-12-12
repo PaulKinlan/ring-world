@@ -5,6 +5,7 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type OverviewData,
   PASS_ORDER,
   type RenderPass,
@@ -17,6 +18,17 @@ import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-h
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
+import {
+  CYLINDER_LIGHT_SOURCES_FLAG,
+  CYLINDER_SOURCE_UNIFORM_FLOATS,
+  CYLINDER_SOURCES_SKY_WGSL,
+  type CylinderSourcesMode,
+  createCylinderSkyLight,
+  cylinderSkyLightAt,
+  cylinderSourcesModeFor,
+  packCylinderSourceUniforms,
+  reportCylinderSourcesOverCap,
+} from './cylinder-sources.ts';
 import {
   clampSkyBasinHeightM,
   SKY_FRUSTUM_PLATES_BIT,
@@ -61,7 +73,7 @@ const GPU_TEX_BINDING =
 /** Builds the complete sky WGSL module, optionally enabling hardware `shader-f16` (`enable f16;`). */
 export function buildSkyShaderWgsl(useF16 = false): string {
   const body = useF16 ? skyBodyWgsl.replace('alias hf = f32;', 'alias hf = f16;') : skyBodyWgsl;
-  const full = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${SKY_ENDCAP_WGSL}\n${body}`;
+  const full = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${SKY_ENDCAP_WGSL}\n${CYLINDER_SOURCES_SKY_WGSL}\n${body}`;
   return useF16 ? `enable f16;\n${full}` : full;
 }
 
@@ -71,7 +83,10 @@ export const SKY_SHADER_WGSL = buildSkyShaderWgsl(false);
 /** Full composed `shader-f16` WGSL source for the sky pass. */
 export const SKY_SHADER_F16_WGSL = buildSkyShaderWgsl(true);
 
-const SKY_UNIFORM_FLOATS = 76; // 11 vec4s + 4 vec4s fallbackLight + 4 vec4s atmosPre = 304 bytes
+// 11 vec4s + 4 vec4s fallbackLight + 4 vec4s atmosPre + 3 vec4s cylinder sources = 352 bytes.
+const SKY_UNIFORM_FLOATS = 76 + CYLINDER_SOURCE_UNIFORM_FLOATS;
+/** Float offset of the packed cylinder sources (`cylWin`, `cylLamp`, `cylClock`). */
+const SKY_CYL_SOURCES_OFFSET = 76;
 const SKY_UNIFORM_BYTES = SKY_UNIFORM_FLOATS * 4;
 const TWO_PI = Math.PI * 2;
 
@@ -178,10 +193,13 @@ export class SkyPass implements RenderPass {
   readonly order = SKY_PASS_ORDER;
 
   #reducedMotion: boolean;
+  #cylinderSourcesEnabled = false;
+  readonly #cylLight = createCylinderSkyLight();
   #usingF16 = false;
   #lastUploadedBytes = 0;
   readonly #lastUploadedUniforms = new Float32Array(SKY_UNIFORM_FLOATS);
   #hasUploadedUniforms = false;
+  #lastUploadedCylMode: CylinderSourcesMode = 0;
   readonly #pendingPrewarm = new Set<Promise<void>>();
   #device: GPUDevice | null = null;
   #shaderModule: GPUShaderModule | null = null;
@@ -263,6 +281,19 @@ export class SkyPass implements RenderPass {
     this.#reducedMotion = Boolean(reduced);
   }
 
+  /**
+   * Reads the worker's render flags (called by the Renderer after mounting): `cylinder-light-sources`
+   * lights closed cylinders from `RingSpec.lightSources` instead of the ring's light scheme.
+   */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSourcesEnabled = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
+  /** True when `?flags=cylinder-light-sources` is on for this pass. */
+  get cylinderLightSources(): boolean {
+    return this.#cylinderSourcesEnabled;
+  }
+
   /** Number of in-flight async background sky pipeline prewarm compilations currently pending. */
   get pendingSpecializedPipelineCount(): number {
     return this.#pendingPrewarm.size;
@@ -301,11 +332,12 @@ export class SkyPass implements RenderPass {
     hasAtmos: boolean,
     hasPlates: boolean,
     isCapped: boolean,
+    cylMode: CylinderSourcesMode = 0,
   ): GPURenderPipelineDescriptor {
     const module = this.#shaderModule as GPUShaderModule;
     const layout = this.#pipelineLayout as GPUPipelineLayout;
     return {
-      label: `sky (lightKind=${kind},in=${camInside ? 1 : 0},w=${hasWall ? 1 : 0},a=${hasAtmos ? 1 : 0},p=${hasPlates ? 1 : 0}${isCapped ? ',c=1' : ''})`,
+      label: `sky (lightKind=${kind},in=${camInside ? 1 : 0},w=${hasWall ? 1 : 0},a=${hasAtmos ? 1 : 0},p=${hasPlates ? 1 : 0}${isCapped ? ',c=1' : ''}${cylMode !== 0 ? `,cyl=${cylMode}` : ''})`,
       layout,
       vertex: { module, entryPoint: 'vs' },
       fragment: {
@@ -318,6 +350,7 @@ export class SkyPass implements RenderPass {
           SKY_HAS_ATMOS: hasAtmos ? 1 : 0,
           SKY_HAS_PLATES: hasPlates ? 1 : 0,
           ...(isCapped ? { SKY_IS_CAPPED: 1 } : {}),
+          ...(cylMode !== 0 ? { SKY_CYL_SOURCES: cylMode } : {}),
         },
         targets: [{ format: SCENE_COLOR_FORMAT }],
       },
@@ -338,9 +371,12 @@ export class SkyPass implements RenderPass {
     hasAtmos: boolean,
     hasPlates: boolean,
     isCapped: boolean,
+    cylMode: CylinderSourcesMode,
   ): GPURenderPipeline {
     const effPlates = kind === 0 ? hasPlates : false;
+    // The per-kind fast path holds only scheme-lit pipelines; cylinder-source variants are keyed below.
     if (
+      cylMode === 0 &&
       camInside &&
       hasWall === this.#initHasWall &&
       hasAtmos === this.#initHasAtmos &&
@@ -362,11 +398,12 @@ export class SkyPass implements RenderPass {
       ((hasWall ? 1 : 0) << 3) |
       ((hasAtmos ? 1 : 0) << 4) |
       ((effPlates ? 1 : 0) << 5) |
-      ((isCapped ? 1 : 0) << 6);
+      ((isCapped ? 1 : 0) << 6) |
+      (cylMode << 7);
     let pipeline = this.#specPipes.get(key);
     if (!pipeline) {
       pipeline = device.createRenderPipeline(
-        this.#pipelineDesc(kind, camInside, hasWall, hasAtmos, effPlates, isCapped),
+        this.#pipelineDesc(kind, camInside, hasWall, hasAtmos, effPlates, isCapped, cylMode),
       );
       this.#specPipes.set(key, pipeline);
     }
@@ -756,6 +793,20 @@ export class SkyPass implements RenderPass {
     const localLight = this.#localLight;
     lightAtInto(ring, absS(ctx.view), camUClamped, timeS, localLight);
 
+    // Closed cylinders under ?flags=cylinder-light-sources: surface and sky light from the sources.
+    const cylMode = cylinderSourcesModeFor(this.#cylinderSourcesEnabled, ring, ctx.quality);
+    const cylSources = cylMode !== 0 ? ring.lightSources : undefined;
+    const cylLight =
+      cylSources !== undefined
+        ? cylinderSkyLightAt(
+            cylSources,
+            ring.radiusM,
+            floorMod(absS(ctx.view) / ring.circumferenceM, 1),
+            timeS,
+            this.#cylLight,
+          )
+        : undefined;
+
     const lightKind = finiteOr(fb[0], 0);
     const rawAlpha = finiteNonNeg(fb[1], 0);
     const fallbackAlpha = finiteNonNeg(ring.star.angularRadiusRad, 0.00465);
@@ -862,12 +913,16 @@ export class SkyPass implements RenderPass {
       }
     }
 
-    d[24] = sunDirX;
-    d[25] = sunDirY;
-    d[26] = sunDirZ;
-    d[27] = sunVis;
-    d[28] = skyLight;
-    d[29] = clamp(warmth, 0, 1);
+    // The star's position, disc and glare stay on the ring's scheme; the light it casts on the
+    // camera's surroundings comes from the cylinder sources when they are on.
+    const surfaceSkyLight = cylLight ? cylLight.skyLight : skyLight;
+    const surfaceWarmth = cylLight ? cylLight.warmth : warmth;
+    d[24] = cylLight ? cylLight.sunDirLocal[0] : sunDirX;
+    d[25] = cylLight ? cylLight.sunDirLocal[1] : sunDirY;
+    d[26] = cylLight ? cylLight.sunDirLocal[2] : sunDirZ;
+    d[27] = cylLight ? cylLight.sunVisible : sunVis;
+    d[28] = surfaceSkyLight;
+    d[29] = clamp(surfaceWarmth, 0, 1);
     d[30] = this.#reducedMotion ? -1 : lightKind;
     d[31] = starAlpha;
     d[32] = finiteOr(starAxisX, 0);
@@ -898,8 +953,8 @@ export class SkyPass implements RenderPass {
     const airOverR = finiteNonNeg(d[9], 0);
     const effVerticalTau = finiteNonNeg(d[11], 0);
     const tauPerR = airOverR > 0 && effVerticalTau > 0 ? effVerticalTau / airOverR : 0;
-    const clampedWarmth = clamp(warmth, 0, 1);
-    const skyLightScale = skyLight * 1.45;
+    const clampedWarmth = clamp(surfaceWarmth, 0, 1);
+    const skyLightScale = surfaceSkyLight * 1.45;
     const cosConeEdge = Math.cos(Math.min(Math.PI, coneEdge + 0.06));
     const coreAlpha = lightKind < 0.5 ? effAlpha : lightKind < 1.5 ? starAlpha : effAlpha;
     const coreCoeff = lightKind < 0.5 ? 24 : lightKind < 1.5 ? 28 : 24;
@@ -921,11 +976,24 @@ export class SkyPass implements RenderPass {
     d[73] = tintG * 0.011;
     d[74] = tintB * 0.016;
     d[75] = finiteNonNeg(invStarCoreDenom, 1);
+    if (cylSources !== undefined) {
+      const dropped = packCylinderSourceUniforms(
+        cylSources,
+        ring.radiusM,
+        timeS,
+        d,
+        SKY_CYL_SOURCES_OFFSET,
+      );
+      reportCylinderSourcesOverCap(ring, dropped, this.name);
+    }
 
+    // Scheme-lit pipelines never read the cylinder rows, so they upload exactly the 304 bytes they
+    // always did; a change of mode re-uploads.
+    const uploadFloats = cylMode !== 0 ? SKY_UNIFORM_FLOATS : SKY_CYL_SOURCES_OFFSET;
     const prevU = this.#lastUploadedUniforms;
-    let uniformsDirty = !this.#hasUploadedUniforms;
+    let uniformsDirty = !this.#hasUploadedUniforms || cylMode !== this.#lastUploadedCylMode;
     if (!uniformsDirty) {
-      for (let i = 0; i < SKY_UNIFORM_FLOATS; i++) {
+      for (let i = 0; i < uploadFloats; i++) {
         if (d[i] !== prevU[i]) {
           uniformsDirty = true;
           break;
@@ -935,8 +1003,9 @@ export class SkyPass implements RenderPass {
     if (uniformsDirty) {
       prevU.set(d);
       this.#hasUploadedUniforms = true;
-      device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, SKY_UNIFORM_BYTES);
-      this.#lastUploadedBytes = SKY_UNIFORM_BYTES;
+      this.#lastUploadedCylMode = cylMode;
+      device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, uploadFloats * 4);
+      this.#lastUploadedBytes = uploadFloats * 4;
     } else {
       this.#lastUploadedBytes = 0;
     }
@@ -1001,6 +1070,7 @@ export class SkyPass implements RenderPass {
       hasAtmos,
       hasPlates,
       isCapped,
+      cylMode,
     );
     // Coalesce into the open depth-attached TBDR pass (e.g. TerrainPass / opaque stack, #1219).
     const shared = hifiCtx.sharedColorPass;

@@ -242,7 +242,18 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     const dayOvr = { sunElevRad: 0.45 };
 
     expect(
-      packOneillMirrorGlintInto(debugRing(), view, 0, 1920, 1080, false, dayOvr, scratch, out),
+      packOneillMirrorGlintInto(
+        debugRing(),
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        dayOvr,
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'open-ring' });
 
     expect(
@@ -256,6 +267,7 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
         dayOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'option-a' });
 
@@ -270,6 +282,7 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
         dayOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -284,11 +297,23 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.01 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'night' });
 
     expect(
-      packOneillMirrorGlintInto(islandThreeRing(6), view, 0, 0, 1080, false, dayOvr, scratch, out),
+      packOneillMirrorGlintInto(
+        islandThreeRing(6),
+        view,
+        0,
+        0,
+        1080,
+        false,
+        dayOvr,
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'zero-viewport' });
 
     expect(
@@ -302,6 +327,7 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.45, strength: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'disabled' });
   });
@@ -321,6 +347,7 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.45 },
       scratch,
       out6,
+      false,
     );
     const res3 = packOneillMirrorGlintInto(
       islandThreeRing(3),
@@ -332,6 +359,7 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.45 },
       scratch,
       out3,
+      false,
     );
     expect(res6.active).toBe(true);
     expect(res6.bandPairs).toBe(3);
@@ -501,6 +529,7 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
           override,
           scratch,
           out,
+          false,
         );
       }
     });
@@ -540,6 +569,7 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.45 },
       scratch,
       out,
+      false,
     );
     expect(packed.active).toBe(true);
     expect(packed.bandPairs).toBe(3);

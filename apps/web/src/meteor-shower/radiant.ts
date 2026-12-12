@@ -2,7 +2,8 @@
 // for `?flags=meteor-shower` (`@arcward/light` + `@arcward/detmath`, Refs #736).
 import { fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { dcos, dsin, floorMod } from '@arcward/detmath';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '@arcward/render';
 import type { MeteorIonPalette, MeteorStreakInput } from './render-bridge.ts';
 
 export const METEOR_CELL_M = 20_000;
@@ -81,11 +82,15 @@ export function wrapMeteorAbsS(pos: RingPos | null | undefined, circM: number): 
 /**
  * Evaluates local Ringworld solar visibility (`0` umbra .. `1` bright noon) via `@arcward/light`
  * and produces deterministic radiant meteoroid ablation streaks when dusk/umbra conditions hold.
+ * `cylinderSources` is the page's `?flags=cylinder-light-sources`: with it, a closed cylinder that
+ * lists light sources is lit by them (`frameLightAtInto`), as the frame light is; otherwise, and on
+ * any other ring, by the ring's scheme.
  */
 export function buildMeteorRadiantSample(
   spec: RingSpec,
   observerPos: RingPos,
   ringTimeS: number,
+  cylinderSources: boolean,
   reducedMotion = false,
 ): MeteorRadiantSample {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
@@ -111,7 +116,7 @@ export function buildMeteorRadiantSample(
 
   let daylight = 0;
   try {
-    lightAtInto(spec, obsAbsS, obsU, safeRingTime, sharedLightSample);
+    frameLightAtInto(spec, obsAbsS, obsU, safeRingTime, sharedLightSample, cylinderSources);
     daylight = Number.isFinite(sharedLightSample.sunVisible)
       ? Math.min(Math.max(sharedLightSample.sunVisible, 0), 1)
       : 0;

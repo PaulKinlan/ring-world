@@ -9,8 +9,8 @@ import {
   dayFractionAt,
   dayLengthS,
   duskDurationS,
-  lightAtInto,
 } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating terminator weather rendering and audio/caption wiring. */
@@ -168,6 +168,7 @@ export function evaluateTerminatorVisualInto(
   uM: number,
   heightM: number,
   timeS: number,
+  cylinderSources: boolean,
   repairedMask = 0,
   out: TerminatorVisualState = createTerminatorVisualState(),
   override: TerminatorWeatherVisualOverride | null = null,
@@ -201,7 +202,7 @@ export function evaluateTerminatorVisualInto(
   const mask = Number.isFinite(repairedMask) ? repairedMask >>> 0 : 0;
 
   // Compute star colour & sun direction even when visual override is supplied.
-  lightAtInto(spec, wrappedAbsS, uM, tWrapped, lightNow, mask);
+  frameLightAtInto(spec, wrappedAbsS, uM, tWrapped, lightNow, cylinderSources, mask);
   out.sunDirS = Number.isFinite(lightNow.sunDirLocal[0]) ? lightNow.sunDirLocal[0] : 0;
   out.sunDirU = Number.isFinite(lightNow.sunDirLocal[1]) ? lightNow.sunDirLocal[1] : 0;
   out.sunDirH = Number.isFinite(lightNow.sunDirLocal[2]) ? lightNow.sunDirLocal[2] : 1;
@@ -255,8 +256,8 @@ export function evaluateTerminatorVisualInto(
   const dtProbe = validDusk ? clamp(rawDuskS * 0.05, 1, 60) : 5;
   const safeDuskS = validDusk ? rawDuskS : 100;
 
-  lightAtInto(spec, wrappedAbsS, uM, tWrapped - dtProbe, lightPrev, mask);
-  lightAtInto(spec, wrappedAbsS, uM, tWrapped + dtProbe, lightNext, mask);
+  frameLightAtInto(spec, wrappedAbsS, uM, tWrapped - dtProbe, lightPrev, cylinderSources, mask);
+  frameLightAtInto(spec, wrappedAbsS, uM, tWrapped + dtProbe, lightNext, cylinderSources, mask);
 
   const sunNow = clamp01(lightNow.sunVisible);
   const sunPrev = clamp01(lightPrev.sunVisible);
@@ -266,8 +267,8 @@ export function evaluateTerminatorVisualInto(
 
   if (isDegradedArtificial) {
     const dtMacro = periodS > 0 ? Math.min(safeDuskS * 0.45, periodS * 0.2) : safeDuskS * 0.45;
-    lightAtInto(spec, wrappedAbsS, uM, tWrapped - dtMacro, lightPrev, mask);
-    lightAtInto(spec, wrappedAbsS, uM, tWrapped + dtMacro, lightNext, mask);
+    frameLightAtInto(spec, wrappedAbsS, uM, tWrapped - dtMacro, lightPrev, cylinderSources, mask);
+    frameLightAtInto(spec, wrappedAbsS, uM, tWrapped + dtMacro, lightNext, cylinderSources, mask);
     const macroDelta = clamp01(lightNext.sunVisible) - clamp01(lightPrev.sunVisible);
     if (Math.abs(macroDelta) <= 0.15) return resetVisual(out);
     rate = macroDelta;

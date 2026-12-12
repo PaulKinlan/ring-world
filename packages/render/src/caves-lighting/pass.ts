@@ -11,9 +11,11 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import cavesLightingBodyWgsl from './caves-lighting.wgsl?raw';
 import {
   CAVES_LIGHTING_FLAG,
@@ -146,6 +148,14 @@ interface MutableCaveLightingPackParams {
 }
 
 export class CavesLightingPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'caves-lighting';
   readonly order = CAVES_LIGHTING_PASS_ORDER;
 
@@ -512,7 +522,14 @@ export class CavesLightingPass implements RenderPass {
     const depthBelowM =
       this.#surfaceHeightM !== null ? Math.max(0, this.#surfaceHeightM - camH) : Math.max(0, -camH);
 
-    const light = lightAtInto(ring, camAbsS, camU, safeTimeS, this.#lightSample);
+    const light = frameLightAtInto(
+      ring,
+      camAbsS,
+      camU,
+      safeTimeS,
+      this.#lightSample,
+      this.#cylinderSources,
+    );
     const starTint = ring.star.colorRGB;
     const yaw = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
     const pitch = Number.isFinite(ctx.view.pitch) ? ctx.view.pitch : 0;

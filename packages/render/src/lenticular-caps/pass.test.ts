@@ -204,6 +204,7 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
       alpinePeaksSampler,
       daySun,
       res,
+      false,
     );
     expect(r1.skip).toBe(false);
     expect(r1.reason).toBe('ok');
@@ -223,6 +224,7 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
       alpinePeaksSampler,
       daySun,
       res,
+      false,
     );
     expect(r2.skip).toBe(false);
     expect(r2.cacheHit).toBe(true);
@@ -238,6 +240,7 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
       alpinePeaksSampler,
       daySun,
       res,
+      false,
     );
     expect(rRm.skip).toBe(false);
     expect(scratch.uniforms[0]).toBe(0);
@@ -245,11 +248,21 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
 
     // 3. Flat high plateau & ocean reject cleanly with no-peaks.
     expect(
-      packLenticularCapsInto(scratch, ring, makeView(), 12.0, false, flatPlateau, daySun, res)
-        .reason,
+      packLenticularCapsInto(
+        scratch,
+        ring,
+        makeView(),
+        12.0,
+        false,
+        flatPlateau,
+        daySun,
+        res,
+        false,
+      ).reason,
     ).toBe('no-peaks');
     expect(
-      packLenticularCapsInto(scratch, ring, makeView(), 12.0, false, ocean, daySun, res).reason,
+      packLenticularCapsInto(scratch, ring, makeView(), 12.0, false, ocean, daySun, res, false)
+        .reason,
     ).toBe('no-peaks');
 
     // 4. Vacuum & wrecked fast-skip cleanly.
@@ -263,6 +276,7 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
         alpinePeaksSampler,
         daySun,
         res,
+        false,
       ).reason,
     ).toBe('vacuum');
     expect(
@@ -275,6 +289,7 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
         alpinePeaksSampler,
         daySun,
         res,
+        false,
       ).reason,
     ).toBe('wrecked');
 
@@ -308,6 +323,7 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
       windowOnlyPeak,
       daySun,
       res,
+      false,
     );
     expect(onWin.skip).toBe(true);
     expect(onWin.reason).toBe('no-peaks');
@@ -322,6 +338,7 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
       alpinePeaksSampler,
       daySun,
       res,
+      false,
     );
     expect(onLand.skip).toBe(false);
     expect(onLand.tierCount).toBeGreaterThan(4);
@@ -467,6 +484,7 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
         alpinePeaksSampler,
         daySun,
         res,
+        false,
       ).reason,
     ).toBe('wrecked');
     expect(
@@ -479,6 +497,7 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
         alpinePeaksSampler,
         daySun,
         res,
+        false,
       ).reason,
     ).toBe('wrecked');
     expect(isLenticularInOneillWindow(ring, Number.NaN, 280)).toBe(false);
@@ -492,6 +511,7 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
       alpinePeaksSampler,
       daySun,
       res,
+      false,
     );
     expect(negTimeRes.skip).toBe(false);
     expect(scratch.uniforms[0]).toBeCloseTo(3575, 4);

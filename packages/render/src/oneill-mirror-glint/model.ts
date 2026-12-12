@@ -1,8 +1,9 @@
 // Pure CPU fast-skip gates, Option B band normalization, left-handed Arcward camera basis, and uniform packing.
 import { absS, floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { ringFraction } from '../frame/view.ts';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   ONEILL_MIRROR_GLINT_MAX_HDR,
@@ -139,6 +140,7 @@ export function packOneillMirrorGlintInto(
   override: OneillMirrorGlintDebugOverride | null,
   scratch: OneillMirrorGlintScratch,
   out: Float32Array,
+  cylinderSources: boolean,
 ): OneillMirrorGlintPackResult {
   const res = scratch.result;
   if (!ring || typeof ring !== 'object') {
@@ -177,7 +179,7 @@ export function packOneillMirrorGlintInto(
 
   const camAbsS = wrapMirrorGlintAbsS(view, ring.circumferenceM);
   const lightTimeS = reducedMotion ? 0 : timeS;
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light, cylinderSources);
   const sdx = finiteOr(scratch.light.sunDirLocal[0], 0);
   const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
   const sdz = finiteOr(scratch.light.sunDirLocal[2], 1);

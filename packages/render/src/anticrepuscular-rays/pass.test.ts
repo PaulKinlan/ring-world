@@ -232,6 +232,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'cylinder' });
 
@@ -246,6 +247,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'vacuum' });
 
@@ -260,6 +262,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -281,6 +284,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ).active,
     ).toBe(true);
 
@@ -295,6 +299,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         { sunElevRad: -0.1, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'deep-night' });
 
@@ -309,6 +314,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.3, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'high-sun' });
 
@@ -324,6 +330,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'away-from-antisolar' });
 
@@ -338,6 +345,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.03, sunAzRad: 0, strength: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'disabled' });
   });
@@ -357,6 +365,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.04, sunAzRad: Math.PI },
       scratch,
       out,
+      false,
     );
     expect(res.active).toBe(true);
     expect(res.reason).toBe('active');
@@ -399,6 +408,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.04, sunAzRad: Math.PI },
       scratch,
       out,
+      false,
     );
     expect(frozen).toBe(scratch.result);
     expect(frozen).toBe(res);
@@ -529,6 +539,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
           override,
           scratch,
           out,
+          false,
         );
       }
     });

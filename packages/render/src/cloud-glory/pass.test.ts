@@ -195,6 +195,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('vacuum');
@@ -211,6 +212,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('low-altitude');
@@ -227,6 +229,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir, sunVisible: CLOUD_GLORY_MIN_SUN_VIS },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('night');
@@ -243,6 +246,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir: [1, 0, 0.04], sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('below-horizon');
@@ -259,6 +263,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('behind-camera');
@@ -276,6 +281,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('off-screen');
@@ -296,6 +302,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir: backSun, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(res.reason).toBe('ok');
@@ -317,6 +324,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir: backSun, sunVisible: 1 },
       res,
+      false,
     );
     expect(new Uint8Array(uniforms.buffer)).toEqual(snap);
 

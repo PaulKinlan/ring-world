@@ -119,6 +119,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
       { sunElevRad: 0.35, sunVisible: 0.08, sunDir: sunAim },
       scratch,
       out,
+      false,
     );
     expect(active.active).toBe(true);
     expect(active.reason).toBe('active');
@@ -139,13 +140,14 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
       { sunElevRad: 0.35, sunVisible: 0.08, sunDir: sunAim },
       scratch,
       out,
+      false,
     );
     expect(airless.active).toBe(true);
     expect(airless.strength).toBeGreaterThanOrEqual(active.strength);
 
     // 3. All strict 0-draw skips
     expect(
-      packEclipseCoronaInto(null, view, 100, 1920, 1080, false, null, scratch, out).reason,
+      packEclipseCoronaInto(null, view, 100, 1920, 1080, false, null, scratch, out, false).reason,
     ).toBe('uninitialized');
     expect(
       packEclipseCoronaInto(
@@ -158,6 +160,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
         { sunElevRad: 0.35, sunVisible: 0.08, sunDir: sunAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('option-a');
     expect(
@@ -171,6 +174,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
         { sunElevRad: 0.35, sunVisible: 0.08, sunDir: sunAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('wrecked');
     expect(
@@ -184,6 +188,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
         { sunElevRad: 0.35, sunVisible: ECLIPSE_CORONA_MAX_SUN_VISIBLE + 0.05, sunDir: sunAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('full-sun');
     expect(
@@ -197,6 +202,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
         { sunElevRad: ECLIPSE_CORONA_MIN_SUN_ELEV_RAD - 0.01, sunVisible: 0.08, sunDir: sunAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('total-night');
     expect(
@@ -210,6 +216,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
         { sunElevRad: 0.35, sunVisible: ECLIPSE_CORONA_MIN_SUN_VISIBLE - 0.005, sunDir: sunAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('total-night');
     expect(
@@ -223,6 +230,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
         { sunElevRad: 0.35, sunVisible: 0.08, sunDir: sunAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('away');
     expect(
@@ -236,6 +244,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
         { sunElevRad: 0.35, sunVisible: 0.08, sunDir: sunAim, strength: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('disabled');
     expect(
@@ -249,6 +258,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
         { sunElevRad: 0.35, sunVisible: 0.08, sunDir: sunAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('zero-viewport');
     expect(
@@ -262,6 +272,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
         { sunElevRad: 0.35, sunVisible: 0.08, sunDir: sunAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('invalid-view');
 
@@ -286,6 +297,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
       { sunElevRad: 0.45, sunVisible: 0.08, sunDir: sunAim },
       scratch,
       out6,
+      false,
     );
     const r3 = packEclipseCoronaInto(
       optionBRingSpec(3),
@@ -297,6 +309,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
       { sunElevRad: 0.45, sunVisible: 0.08, sunDir: sunAim },
       scratch,
       out3,
+      false,
     );
     expect(r6.active).toBe(true);
     expect(r6.mode).toBe('oneill-option-b');
@@ -328,6 +341,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
       { sunElevRad: 0.35, sunVisible: 0.08, sunDir: sunAim, timeS: 10 },
       scratch,
       u1,
+      false,
     );
     packEclipseCoronaInto(
       ring,
@@ -339,6 +353,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
       { sunElevRad: 0.35, sunVisible: 0.08, sunDir: sunAim, timeS: 987.65 },
       scratch,
       u2,
+      false,
     );
 
     expect(u1[19]).toBe(0); // animPhase locked to 0
@@ -391,6 +406,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
         { sunElevRad: 0.35, sunVisible: 0.08, sunDir: sunAim },
         scratch,
         out,
+        false,
       );
     });
     // Real budget: <= 0.05 ms; CI 10x cap: 0.50 ms.
@@ -612,6 +628,7 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
       { sunElevRad: 0.45, sunVisible: 0.08, sunDir: sunAim },
       scratch,
       out,
+      false,
       scratch.result,
     );
     expect(resDef).toBe(scratch.result);

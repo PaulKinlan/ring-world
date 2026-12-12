@@ -1,8 +1,10 @@
 // Parametric O'Neill cylinder end-cap geometry, reference presets (32 km Continuous/Banded, 50 km Deep, 500 km Topopolis),
 // and shared analytic end-cap WGSL shading for SkyPass & HifiSkyPass (#2219 Option A, #4855).
 import {
+  type AxialLine,
   CIRC_QUANTUM_M,
   CYLINDER_CIRC_QUANTUM_M,
+  type CylinderLightSource,
   DEFAULT_RING_ENDS,
   floorMod,
   type RingEnds,
@@ -95,6 +97,75 @@ export function isOneillWindowStrip(
   return p >= 0.5;
 }
 
+/** A cylinder's day: the clock its light sources run on, taken from its base ring spec. */
+export interface CylinderDayClock {
+  /** Seconds in one day, > 0. */
+  readonly dayLengthS: number;
+  /** Day fraction at `timeS = 0`, in [0, 1). */
+  readonly phase: number;
+}
+
+/**
+ * Day clock of a ring spec for its cylinder sources: the orbital or artificial scheme's own
+ * `dayLengthS` and `phase`, otherwise (squares) one spin `rotationS` from phase 0. A scheme's
+ * `phase` is in radians (the light package reads it as `phase / 2 pi` of a day), while a source's
+ * `phase` is a day fraction, so the clock divides by `2 pi` and wraps into `[0, 1)`.
+ */
+export function cylinderDayClock(base: RingSpec): CylinderDayClock {
+  const light = base.light;
+  if (light.kind === 'orbital') {
+    return { dayLengthS: light.orbit.dayLengthS, phase: floorMod(light.orbit.phase / TWO_PI, 1) };
+  }
+  if (light.kind === 'artificial') {
+    return {
+      dayLengthS: light.artificial.dayLengthS,
+      phase: floorMod(light.artificial.phase / TWO_PI, 1),
+    };
+  }
+  return { dayLengthS: base.rotationS, phase: 0 };
+}
+
+/** Wall irradiance, W/m^2, that an axial lamp gives at full output (about one solar constant). */
+const AXIAL_LAMP_WALL_IRRADIANCE_W_M2 = 1_000;
+
+/** Largest beam tilt from a window's normal for 45 degree mirrors, radians. */
+const MIRROR_45_MAX_TILT_RAD = Math.PI / 4;
+
+/**
+ * Sources of a closed cylinder of radius `radiusM` whose circumferential strip count is `bands`:
+ * with window strips (`bands >= 2`) the star enters through them, redirected by 45 degree mirrors;
+ * continuous land (`bands < 2`) has no window to admit the star, so it is lit by one axial lamp.
+ * `axialLineIrradiance` gives `powerWPerM / (2 pi R)` at the wall, so `powerWPerM = E * 2 pi R`
+ * for a full-output wall irradiance `E`. A lamp built from several axial strips is one line
+ * source of the combined power, because the model has no circumferential structure to a lamp.
+ * Strip counts follow `windowBandPairCount`: an odd `bands` n means n pairs, 2n strips.
+ */
+function cylinderSourcesFor(
+  radiusM: number,
+  clock: CylinderDayClock,
+  bands: number,
+): readonly CylinderLightSource[] {
+  const pairs = windowBandPairCount({ ends: 'caps', bands });
+  if (pairs >= 1) {
+    return [
+      {
+        kind: 'sun-through-windows',
+        bands: 2 * pairs,
+        dayLengthS: clock.dayLengthS,
+        phase: clock.phase,
+        maxTiltRad: MIRROR_45_MAX_TILT_RAD,
+      },
+    ];
+  }
+  const lamp: AxialLine = {
+    kind: 'axial-line',
+    powerWPerM: AXIAL_LAMP_WALL_IRRADIANCE_W_M2 * TWO_PI * radiusM,
+    dayLengthS: clock.dayLengthS,
+    phase: clock.phase,
+  };
+  return [lamp];
+}
+
 export type OneillCylinderPresetId =
   | 'closed-cylinder'
   | 'banded-cylinder'
@@ -118,6 +189,12 @@ export interface OneillCylinderPreset {
   readonly ends: 'caps';
   readonly bands: 1 | 6;
   readonly generator: 'oneill-habitat-v1' | 'oneill-banded-v1' | 'topopolis-v1';
+  /**
+   * Physical light sources for this preset at the given day clock and strip count (decision
+   * 2026-12-11-cylinder-light-scenario-sources): sun through windows where there are window
+   * strips, otherwise one axial lamp sized to this preset's radius.
+   */
+  readonly lightSources: (clock: CylinderDayClock, bands: number) => readonly CylinderLightSource[];
 }
 
 function quantiseCylinderCircumferenceM(radiusM: number): number {
@@ -128,43 +205,51 @@ function quantiseCylinderCircumferenceM(radiusM: number): number {
   );
 }
 
+const CLOSED_CYLINDER_RADIUS_M = 3_200;
+const DEEP_CYLINDER_RADIUS_M = 8_000;
+const TOPOPOLIS_RADIUS_M = 88_658;
+
 const CLOSED_CYLINDER_PRESET: OneillCylinderPreset = {
   id: 'closed-cylinder',
   label: 'Closed Cylinder',
   summary: '6.4 km diameter × 32 km long, 1 g spin, continuous land & closed end caps',
-  radiusM: 3_200,
+  radiusM: CLOSED_CYLINDER_RADIUS_M,
   widthM: 32_000,
-  circumferenceM: quantiseCylinderCircumferenceM(3_200), // 20,480 m = 5 × 4,096 m
+  circumferenceM: quantiseCylinderCircumferenceM(CLOSED_CYLINDER_RADIUS_M), // 20,480 m = 5 × 4,096 m
   gravityG: 1,
   ends: 'caps',
   bands: 1,
   generator: 'oneill-habitat-v1',
+  lightSources: (clock, bands) => cylinderSourcesFor(CLOSED_CYLINDER_RADIUS_M, clock, bands),
 };
 
 const BANDED_CYLINDER_PRESET: OneillCylinderPreset = {
   id: 'banded-cylinder',
   label: 'Banded Cylinder',
   summary: '6.4 km diameter × 32 km long, 3 land + 3 window strips with 45° external solar mirrors',
-  radiusM: 3_200,
+  radiusM: CLOSED_CYLINDER_RADIUS_M,
   widthM: 32_000,
-  circumferenceM: quantiseCylinderCircumferenceM(3_200), // 20,480 m = 5 × 4,096 m
+  circumferenceM: quantiseCylinderCircumferenceM(CLOSED_CYLINDER_RADIUS_M), // 20,480 m = 5 × 4,096 m
   gravityG: 1,
   ends: 'caps',
   bands: 6,
   generator: 'oneill-banded-v1',
+  lightSources: (clock, bands) => cylinderSourcesFor(CLOSED_CYLINDER_RADIUS_M, clock, bands),
 };
 
 const DEEP_CYLINDER_PRESET: OneillCylinderPreset = {
   id: 'deep-cylinder',
   label: 'Deep Cylinder',
   summary: '16 km diameter × 50 km long, 1 g spin, deep enclosed habitat with end caps',
-  radiusM: 8_000,
+  radiusM: DEEP_CYLINDER_RADIUS_M,
   widthM: 50_000,
-  circumferenceM: quantiseCylinderCircumferenceM(8_000), // 49,152 m = 12 × 4,096 m
+  circumferenceM: quantiseCylinderCircumferenceM(DEEP_CYLINDER_RADIUS_M), // 49,152 m = 12 × 4,096 m
   gravityG: 1,
   ends: 'caps',
   bands: 1,
   generator: 'oneill-habitat-v1',
+  // The three axial light strips act as one line source of their combined power.
+  lightSources: (clock, bands) => cylinderSourcesFor(DEEP_CYLINDER_RADIUS_M, clock, bands),
 };
 
 const TOPOPOLIS_PRESET: OneillCylinderPreset = {
@@ -172,13 +257,15 @@ const TOPOPOLIS_PRESET: OneillCylinderPreset = {
   label: 'Topopolis',
   summary:
     '177 km diameter, a 500 km section, 0.86 g, four meandering rivers and mountain end barriers',
-  radiusM: 88_658,
+  radiusM: TOPOPOLIS_RADIUS_M,
   widthM: 500_000,
-  circumferenceM: quantiseCylinderCircumferenceM(88_658), // 557,056 m = 136 × 4,096 m
+  circumferenceM: quantiseCylinderCircumferenceM(TOPOPOLIS_RADIUS_M), // 557,056 m = 136 × 4,096 m
   gravityG: 0.86,
   ends: 'caps',
   bands: 1,
   generator: 'topopolis-v1',
+  // The central light rod is one line source.
+  lightSources: (clock, bands) => cylinderSourcesFor(TOPOPOLIS_RADIUS_M, clock, bands),
 };
 
 /**
@@ -234,6 +321,7 @@ export function buildOneillCylinderRingSpec(
       : preset.bands;
   const generator =
     bands >= 2 && preset.generator === 'oneill-habitat-v1' ? 'oneill-banded-v1' : preset.generator;
+  const lightSources = preset.lightSources(cylinderDayClock(base), bands);
   return {
     ...base,
     radiusM: preset.radiusM,
@@ -246,6 +334,7 @@ export function buildOneillCylinderRingSpec(
     ends: preset.ends,
     bands,
     generator,
+    lightSources,
   };
 }
 
@@ -537,6 +626,13 @@ struct OneillWindowEval {
 // Option B alternating land/window strips (bands >= 2, e.g. bands = 6 -> bandPairs = 3)
 // with beveled structural border mullions, armored glass Fresnel tint, and analytic external
 // 45-degree solar mirrors hinged at +W/2 reflecting sunlight onto the opposite land strips.
+// sourcesLit: the cylinder is lit by its own window source (?flags=cylinder-light-sources), and
+// mirror is that source's state (windowMirrorStateWgsl: x = beam tilt in radians, y = open in
+// [0, 1]). Then the mirror panel covers the window in proportion to open, so the glazing and the
+// stars beyond it show once the mirrors are shut, and its lit face is the admitted fraction
+// open * cos(tilt), 0 at the source's night; the frame steel loses its starlit floor. Otherwise
+// all three follow skyLight, the ring scheme's light at the camera, exactly as before (each choice
+// is a select whose false arm is the previous expression, so that path is unchanged).
 fn evalOneillWindowBand(
   dir: vec3<f32>,
   rc: f32,
@@ -552,6 +648,8 @@ fn evalOneillWindowBand(
   starCol: vec3<f32>,
   tintRGB: vec3<f32>,
   landCol: vec3<f32>,
+  sourcesLit: bool,
+  mirror: vec2<f32>,
 ) -> OneillWindowEval {
   let f = fract(sNorm);
   let scaled = f * bandPairs;
@@ -564,7 +662,10 @@ fn evalOneillWindowBand(
   let dEdgeMid = abs(phase - 0.5);
   let borderDist = min(dEdge0, dEdgeMid);
   let borderRib = 1.0 - smoothstep(0.015, 0.015 + dp, borderDist);
-  let ribCol = vec3<f32>(0.34, 0.38, 0.44) * (starCol * (0.38 + 0.62 * skyLight) + vec3<f32>(0.04, 0.05, 0.065));
+  // Under the sources, skyLight is the light the mirrors admit (night floor to 1), so the steel has
+  // no starlit floor of its own and darkens with the interior at the sources' night.
+  let ribLight = select(0.38 + 0.62 * skyLight, skyLight, sourcesLit);
+  let ribCol = vec3<f32>(0.34, 0.38, 0.44) * (starCol * ribLight + vec3<f32>(0.04, 0.05, 0.065));
 
   if (phase < 0.5) {
     // Land strip: subtle warm reflected bounce from the opposite 45-degree solar mirror + border collar.
@@ -610,13 +711,14 @@ fn evalOneillWindowBand(
       let mAA = clamp(tMirror * pixAng * 0.65, 0.004, 0.06);
       let inU = smoothstep(0.0, mAA, uPanel) * (1.0 - smoothstep(1.0 - mAA, 1.0, uPanel));
       let inV = 1.0 - smoothstep(1.0 - mAA, 1.0 + mAA, abs(vPanel));
-      mirrorCov = clamp(inU * inV, 0.0, 1.0);
+      let panelCov = clamp(inU * inV, 0.0, 1.0);
+      mirrorCov = select(panelCov, panelCov * mirror.y, sourcesLit);
       if (mirrorCov > 0.001) {
         let seamU = 1.0 - smoothstep(0.012, 0.012 + mAA * 2.0, abs(fract(uPanel * 10.0) - 0.5));
         let seamV = 1.0 - smoothstep(0.015, 0.015 + mAA * 2.0, abs(fract((vPanel * 0.5 + 0.5) * 4.0) - 0.5));
         let panelGrid = max(seamU, seamV) * 0.42;
         let mirrorSpec = clamp(0.50 + 0.50 * (-denom), 0.35, 1.0);
-        let dayBoost = 0.28 + 0.72 * clamp(skyLight, 0.0, 1.0);
+        let dayBoost = select(0.28 + 0.72 * clamp(skyLight, 0.0, 1.0), mirror.y * cos(mirror.x), sourcesLit);
         let metalTint = mix(vec3<f32>(0.94, 0.96, 1.0), starCol, 0.52);
         mirrorCol = metalTint * (2.15 * mirrorSpec * dayBoost * (1.0 - panelGrid)) +
           vec3<f32>(0.12, 0.15, 0.20) * panelGrid;

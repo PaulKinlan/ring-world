@@ -1,5 +1,10 @@
 // Unit tests for O'Neill cylinder Option A end-cap geometry, presets, and uniform packing (#2219).
-import { CIRC_QUANTUM_M, CYLINDER_CIRC_QUANTUM_M, DEFAULT_RING_ENDS } from '@arcward/core';
+import {
+  CIRC_QUANTUM_M,
+  CYLINDER_CIRC_QUANTUM_M,
+  DEFAULT_RING_ENDS,
+  isCylinderLightSource,
+} from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
   intersectRimWalls,
@@ -9,6 +14,7 @@ import {
 } from './geometry.ts';
 import {
   buildOneillCylinderRingSpec,
+  cylinderDayClock,
   encodeOneillWallSentinel,
   intersectEndCaps,
   intersectExternalSolarMirror,
@@ -19,7 +25,7 @@ import {
   SKY_ENDCAP_SENTINEL,
   windowBandPairCount,
 } from './oneill.ts';
-import { skyPresetById } from './presets.ts';
+import { skyPresetById, withLightKind } from './presets.ts';
 
 describe('render/sky O’Neill cylinder end-cap geometry & presets (#2219)', () => {
   const baseRing = skyPresetById('orbital').spec;
@@ -248,5 +254,111 @@ describe('render/sky O’Neill cylinder end-cap geometry & presets (#2219)', () 
       intersectExternalSolarMirror(setup, -outX / len, -0.8, -outZ / len, 0.5, 1.75 / 3, 3),
     ).toBeNull();
     expect(intersectExternalSolarMirror(setup, Number.NaN, 0, 1, 0.5, 0.58, 3)).toBeNull();
+  });
+});
+
+describe('O’Neill cylinder light source lists (decision 2026-12-11-cylinder-light-scenario-sources)', () => {
+  const baseRing = skyPresetById('orbital').spec;
+  const orbital = baseRing.light.kind === 'orbital' ? baseRing.light.orbit : null;
+
+  it('leaves the open ring and any spec not built from a cylinder preset without sources', () => {
+    expect(baseRing.lightSources).toBeUndefined();
+    expect(withLightKind(baseRing, 'artificial').lightSources).toBeUndefined();
+  });
+
+  it('takes the day clock from the base light scheme, else the spin period', () => {
+    expect(orbital).not.toBeNull();
+    expect(cylinderDayClock(baseRing)).toEqual({
+      dayLengthS: orbital?.dayLengthS,
+      phase: (orbital?.phase ?? 0) / (2 * Math.PI),
+    });
+    const artificial = withLightKind(baseRing, 'artificial');
+    const art = artificial.light.kind === 'artificial' ? artificial.light.artificial : null;
+    expect(cylinderDayClock(artificial)).toEqual({
+      dayLengthS: art?.dayLengthS,
+      phase: (art?.phase ?? 0) / (2 * Math.PI),
+    });
+    const squares = withLightKind(baseRing, 'squares');
+    expect(cylinderDayClock(squares)).toEqual({ dayLengthS: squares.rotationS, phase: 0 });
+  });
+
+  it('converts the scheme phase from radians to a day fraction, as the light package reads it', () => {
+    // OrbitalLight.phase and ArtificialLight.phase are radians (safeDayFrac divides by 2 pi).
+    if (baseRing.light.kind !== 'orbital') throw new Error('orbital preset expected');
+    const quarter = {
+      ...baseRing,
+      light: { kind: 'orbital' as const, orbit: { ...baseRing.light.orbit, phase: Math.PI / 2 } },
+    };
+    expect(cylinderDayClock(quarter).phase).toBeCloseTo(0.25, 12);
+    const negative = {
+      ...baseRing,
+      light: { kind: 'orbital' as const, orbit: { ...baseRing.light.orbit, phase: -Math.PI / 2 } },
+    };
+    expect(cylinderDayClock(negative).phase).toBeCloseTo(0.75, 12);
+    const wrapped = {
+      ...baseRing,
+      light: { kind: 'orbital' as const, orbit: { ...baseRing.light.orbit, phase: 5 * Math.PI } },
+    };
+    expect(cylinderDayClock(wrapped).phase).toBeCloseTo(0.5, 12);
+  });
+
+  it('lights continuous presets with one axial lamp at about one solar constant on the wall', () => {
+    for (const id of ['island-three', 'rama', 'topopolis'] as const) {
+      const spec = buildOneillCylinderRingSpec(baseRing, id);
+      const radiusM = ONEILL_CYLINDER_PRESETS[id].radiusM;
+      expect(spec.lightSources).toEqual([
+        {
+          kind: 'axial-line',
+          powerWPerM: 1_000 * 2 * Math.PI * radiusM,
+          dayLengthS: orbital?.dayLengthS,
+          phase: orbital?.phase,
+        },
+      ]);
+    }
+  });
+
+  it('lights the banded preset with one sun-through-windows source and 45 degree mirrors', () => {
+    const spec = buildOneillCylinderRingSpec(baseRing, 'island-three-banded');
+    expect(spec.lightSources).toEqual([
+      {
+        kind: 'sun-through-windows',
+        bands: 6,
+        dayLengthS: orbital?.dayLengthS,
+        phase: orbital?.phase,
+        maxTiltRad: Math.PI / 4,
+      },
+    ]);
+  });
+
+  it('follows opts.bands: strips give windows, one band gives the lamp', () => {
+    const banded = buildOneillCylinderRingSpec(baseRing, 'rama', { bands: 4 });
+    expect(banded.lightSources?.map((s) => s.kind)).toEqual(['sun-through-windows']);
+    expect(banded.lightSources?.[0]).toMatchObject({ bands: 4 });
+    // An odd count means that many land and window pairs, as windowBandPairCount reads it.
+    expect(
+      buildOneillCylinderRingSpec(baseRing, 'topopolis', { bands: 3 }).lightSources?.[0],
+    ).toMatchObject({ kind: 'sun-through-windows', bands: 6 });
+    const flat = buildOneillCylinderRingSpec(baseRing, 'island-three-banded', { bands: 1 });
+    expect(flat.lightSources?.map((s) => s.kind)).toEqual(['axial-line']);
+  });
+
+  it('builds only well-formed sources that survive structuredClone, on every preset and clock', () => {
+    const clocks = [
+      baseRing,
+      withLightKind(baseRing, 'artificial'),
+      withLightKind(baseRing, 'squares'),
+    ];
+    for (const base of clocks) {
+      for (const id of Object.keys(
+        ONEILL_CYLINDER_PRESETS,
+      ) as (keyof typeof ONEILL_CYLINDER_PRESETS)[]) {
+        for (const bands of [undefined, 1, 2, 6]) {
+          const spec = buildOneillCylinderRingSpec(base, id, bands === undefined ? {} : { bands });
+          expect(spec.lightSources?.length).toBe(1);
+          for (const src of spec.lightSources ?? []) expect(isCylinderLightSource(src)).toBe(true);
+          expect(structuredClone(spec).lightSources).toEqual(spec.lightSources);
+        }
+      }
+    }
   });
 });

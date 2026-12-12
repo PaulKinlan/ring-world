@@ -229,7 +229,18 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
     const nightOvr = { sunElevRad: -0.25, sunAzRad: 0 };
 
     expect(
-      packZodiacalBandInto(cylinderRing(), view, 0, 1920, 1080, false, nightOvr, scratch, out),
+      packZodiacalBandInto(
+        cylinderRing(),
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        nightOvr,
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'cylinder' });
 
     expect(
@@ -243,6 +254,7 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
         nightOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -257,11 +269,12 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.25, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'daylight' });
 
     expect(
-      packZodiacalBandInto(openNightRing(), view, 0, 0, 1080, false, nightOvr, scratch, out),
+      packZodiacalBandInto(openNightRing(), view, 0, 0, 1080, false, nightOvr, scratch, out, false),
     ).toMatchObject({ active: false, reason: 'zero-viewport' });
 
     expect(
@@ -275,6 +288,7 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
         { sunElevRad: -0.25, sunAzRad: 0, strength: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'disabled' });
 
@@ -289,6 +303,7 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
       nightOvr,
       scratch,
       out,
+      false,
     );
     expect(vac).toBe(scratch.result);
     const vacActive = vac.active;
@@ -303,6 +318,7 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
       nightOvr,
       scratch,
       out,
+      false,
     );
     expect(dense).toBe(scratch.result);
     expect(vacActive).toBe(true);
@@ -325,6 +341,7 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.25, sunAzRad: 0.4, eclipticTiltRad: 0.42 },
       scratch,
       out,
+      false,
     );
     expect(res.active).toBe(true);
     expect(res.reason).toBe('active');
@@ -364,6 +381,7 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.25, sunAzRad: 0.4, eclipticTiltRad: 0.42 },
       scratch,
       out,
+      false,
     );
     expect(frozen.active).toBe(true);
     expect(out[19]).toBe(0);
@@ -480,7 +498,18 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
     const n = 200;
     const m = await measureBudget(() => {
       for (let i = 0; i < n; i++) {
-        packZodiacalBandInto(ring, view, 42 + i * 0.016, 1920, 1080, false, override, scratch, out);
+        packZodiacalBandInto(
+          ring,
+          view,
+          42 + i * 0.016,
+          1920,
+          1080,
+          false,
+          override,
+          scratch,
+          out,
+          false,
+        );
       }
     });
     const perFrameMs = m.normalisedMs / n;
@@ -631,6 +660,7 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
         { sunElevRad: -0.25, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -644,6 +674,7 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.25, sunAzRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(numSeedRes.active).toBe(true);
     expect(out[19]).toBeGreaterThanOrEqual(0);

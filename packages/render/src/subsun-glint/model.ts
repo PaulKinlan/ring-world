@@ -14,7 +14,8 @@
 //   plus exact left-handed Arcward camera basis matching `frame/camera.ts`.
 // - WCAG-calm HDR cap (`<= 0.36`), exact `0`-byte `reducedMotion` freeze, zero per-frame allocs.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder } from '../sky/oneill.ts';
 
 /** Feature flag gating high-altitude aviator's subsun ice-plate reflection (`?flags=subsun-glint`). */
@@ -186,6 +187,7 @@ export function packSubsunGlintUniformsInto(
   scratch: SubsunGlintPackScratch,
   override: SubsunGlintDebugOverride | null,
   resultOut: SubsunGlintPackResult,
+  cylinderSources: boolean,
 ): SubsunGlintPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -242,7 +244,7 @@ export function packSubsunGlintUniformsInto(
   } else {
     const camS = wrapSubsunGlintAbsS(view, ring.circumferenceM);
     const camU = Number.isFinite(view.u) ? view.u : 0;
-    lightAtInto(ring, camS, camU, safeTime, scratch.light);
+    frameLightAtInto(ring, camS, camU, safeTime, scratch.light, cylinderSources);
     const lx = scratch.light.sunDirLocal[0];
     const ly = scratch.light.sunDirLocal[1];
     const lz = scratch.light.sunDirLocal[2];

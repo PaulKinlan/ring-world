@@ -3,7 +3,8 @@
 // arch own air limb) into `(up, side, down, sunAtCam)` for any surface pass to read.
 import type { RingSpec } from '@arcward/core';
 import { absS } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { type AtmosLut2D, sampleSkyViewLutCpu, sampleTransmittanceLutCpu } from './luts.ts';
 import {
   clamp,
@@ -38,6 +39,7 @@ export function evalArchAndOwnAirCpu(
   timeS: number,
   dir: readonly [number, number, number],
   sunVis: number,
+  cylinderSources: boolean,
 ): [number, number, number] {
   const R = ring.radiusM;
   const halfW = 0.5 * ring.widthM;
@@ -69,7 +71,14 @@ export function evalArchAndOwnAirCpu(
   const hitSNorm = (((camSNorm + phi / HIFI_TWO_PI) % 1) + 1) % 1;
   const hitS = hitSNorm * ring.circumferenceM;
 
-  lightAtInto(ring, hitS, clamp(uHit, -halfW, halfW), timeS, scratchArchLight);
+  frameLightAtInto(
+    ring,
+    hitS,
+    clamp(uHit, -halfW, halfW),
+    timeS,
+    scratchArchLight,
+    cylinderSources,
+  );
   const sL = scratchArchLight.sunDirLocal;
   const hitLit = scratchArchLight.sunVisible * smoothstep(-0.02, 0.08, sL[2]);
 
@@ -119,6 +128,7 @@ export function integrateSkyLightCpu(
   timeS: number,
   sunDir: readonly [number, number, number],
   sunVis: number,
+  cylinderSources: boolean,
 ): SkyLightSample {
   const dw = HIFI_TWO_PI / SKY_LIGHT_SAMPLES;
   let upR = 0;
@@ -146,6 +156,7 @@ export function integrateSkyLightCpu(
       timeS,
       [dx, dy, dz],
       sunVis,
+      cylinderSources,
     );
 
     const lr = sv.inScatter[0] + sv.transmittance * arch[0];

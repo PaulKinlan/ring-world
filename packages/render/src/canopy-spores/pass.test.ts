@@ -416,6 +416,7 @@ describe('canopy-spores pass & placement', () => {
       woodlandSampler,
       { sunElevRad: 0.4 },
       scratch,
+      false,
     );
     expect(extremeRes.active).toBe(true);
     expect(extremeRes.sporeCount).toBeGreaterThan(0);
@@ -434,6 +435,7 @@ describe('canopy-spores pass & placement', () => {
       woodlandSampler,
       { sunElevRad: 0.4 },
       scratch,
+      false,
     );
     expect(wreckedRes.reason).toBe('wrecked');
 
@@ -532,6 +534,7 @@ describe('canopy-spores pass & placement', () => {
       woodlandSampler,
       override,
       scratch,
+      false,
     );
 
     const { normalisedMs } = await measureBudget(() => {
@@ -548,6 +551,7 @@ describe('canopy-spores pass & placement', () => {
           woodlandSampler,
           override,
           scratch,
+          false,
         );
       }
     });

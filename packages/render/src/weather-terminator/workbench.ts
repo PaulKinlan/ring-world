@@ -605,6 +605,7 @@ export class WeatherTerminatorWorkbenchController {
       this.#camera.u,
       this.#camera.h,
       this.#timeS,
+      false,
       this.#repairedMask,
       this.#visualScratch,
       this.#effectiveOverride(),

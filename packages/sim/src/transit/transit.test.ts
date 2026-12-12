@@ -423,7 +423,7 @@ describe('sim-transit (?flags=transit)', () => {
     const great = ringSpecFromName('amber-reach', { ringClass: 'great' }).spec;
     // Ultra-fast compressed ride across shadow squares exceeds 3 Hz visually -> must clamp!
     const fastVisualSpeedS = great.circumferenceM * 0.25;
-    sampleShadowFlickerInto(great, 0, 0, 0, fastVisualSpeedS, 0, false, flicker);
+    sampleShadowFlickerInto(great, 0, 0, 0, fastVisualSpeedS, 0, false, false, flicker);
     expect(flicker.sunVisible).toBeGreaterThanOrEqual(0);
     expect(flicker.sunVisible).toBeLessThanOrEqual(1);
     expect(flicker.bandPhase).toBeGreaterThanOrEqual(0);
@@ -436,7 +436,7 @@ describe('sim-transit (?flags=transit)', () => {
 
     // Reduced-motion tightens safety ceiling further (`<= 1.5 Hz`).
     const normalGain = flicker.safePulseGain;
-    sampleShadowFlickerInto(great, 0, 0, 0, fastVisualSpeedS, 0, true, flicker);
+    sampleShadowFlickerInto(great, 0, 0, 0, fastVisualSpeedS, 0, true, false, flicker);
     expect(flicker.safePulseGain).toBeCloseTo(normalGain * 0.5, 6);
 
     // Orbital and artificial ring light models must never yield NaN or throw.
@@ -445,7 +445,7 @@ describe('sim-transit (?flags=transit)', () => {
       kind: 'orbital',
       orbit: { tiltRad: 0.1, dayLengthS: 86_400, phase: 0 },
     };
-    sampleShadowFlickerInto(orbitalSpec, 1000, 0, 1200, 5000, 0, false, flicker);
+    sampleShadowFlickerInto(orbitalSpec, 1000, 0, 1200, 5000, 0, false, false, flicker);
     expect(Number.isFinite(flicker.sunVisible)).toBe(true);
     expect(Number.isFinite(flicker.bandPhase)).toBe(true);
 
@@ -454,7 +454,7 @@ describe('sim-transit (?flags=transit)', () => {
       kind: 'artificial',
       artificial: { kind: 'axis-line', dayLengthS: 43_200, phase: 0, condition: 0.5 },
     };
-    sampleShadowFlickerInto(artSpec, 1000, 0, 1200, 5000, 0, false, flicker);
+    sampleShadowFlickerInto(artSpec, 1000, 0, 1200, 5000, 0, false, false, flicker);
     expect(Number.isFinite(flicker.sunVisible)).toBe(true);
     expect(Number.isFinite(flicker.bandPhase)).toBe(true);
   });
@@ -914,6 +914,7 @@ describe('sim-transit (?flags=transit)', () => {
       100,
       0,
       false,
+      false,
       flickerOut,
     );
     expect(flickerOut.sunVisible).toBe(1);
@@ -923,7 +924,7 @@ describe('sim-transit (?flags=transit)', () => {
     if (badPlatesSpec.light.kind === 'squares') {
       (badPlatesSpec.light.plates as { count: number }).count = Number.NaN;
     }
-    sampleShadowFlickerInto(badPlatesSpec, 100, 0, 10, 500, 0, false, flickerOut);
+    sampleShadowFlickerInto(badPlatesSpec, 100, 0, 10, 500, 0, false, false, flickerOut);
     expect(Number.isFinite(flickerOut.flickerHz)).toBe(true);
     expect(Number.isFinite(flickerOut.safePulseGain)).toBe(true);
 

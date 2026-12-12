@@ -329,6 +329,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
         sc.sampler,
         sc.override,
         sTs,
+        false,
       );
       const rWasm = packCanyonShimmerInto(
         sc.ring,
@@ -342,6 +343,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
         sc.sampler,
         sc.override,
         sWasm,
+        false,
       );
 
       expect(rWasm.active, `${sc.name} active`).toBe(rTs.active);
@@ -383,6 +385,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
           sc.sampler,
           sc.override,
           sTs,
+          false,
         );
         const wWasm = packCanyonShimmerInto(
           sc.ring,
@@ -396,6 +399,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
           sc.sampler,
           sc.override,
           sWasm,
+          false,
         );
         expect(wWasm.cacheHit).toBe(true);
         expect(wWasm.probes).toBe(0);
@@ -434,6 +438,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       { sunElevRad: 0.5 },
       scratchA,
+      false,
     );
     packCanyonShimmerIntoTs(
       ringA,
@@ -447,6 +452,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       { sunElevRad: 0.5 },
       refA,
+      false,
     );
 
     packCanyonShimmerInto(
@@ -461,6 +467,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       { sunElevRad: 0.6 },
       scratchB,
+      false,
     );
     packCanyonShimmerIntoTs(
       ringB,
@@ -474,6 +481,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       { sunElevRad: 0.6 },
       refB,
+      false,
     );
 
     // Interleave A -> B -> A warm ticks across different scratches.
@@ -493,6 +501,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
         badlandsSampler,
         { sunElevRad: 0.5 },
         scratchA,
+        false,
       );
       const rta = packCanyonShimmerIntoTs(
         ringA,
@@ -506,6 +515,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
         badlandsSampler,
         { sunElevRad: 0.5 },
         refA,
+        false,
       );
       expect(ra.cacheHit).toBe(true);
       assertZeroUlpParity(
@@ -527,6 +537,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
         badlandsSampler,
         { sunElevRad: 0.6 },
         scratchB,
+        false,
       );
       const rtb = packCanyonShimmerIntoTs(
         ringB,
@@ -540,6 +551,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
         badlandsSampler,
         { sunElevRad: 0.6 },
         refB,
+        false,
       );
       expect(rb.cacheHit).toBe(true);
       assertZeroUlpParity(
@@ -565,6 +577,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       { sunElevRad: 0.5 },
       scratchA,
+      false,
     );
     const rFallA = packCanyonShimmerIntoTs(
       ringA,
@@ -578,6 +591,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       { sunElevRad: 0.5 },
       refA,
+      false,
     );
     expect(fallA.cacheHit).toBe(true);
     assertZeroUlpParity(
@@ -602,6 +616,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       { sunElevRad: 0.5 },
       scratchA,
+      false,
     );
     const rReload = packCanyonShimmerIntoTs(
       ringA,
@@ -615,6 +630,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       { sunElevRad: 0.5 },
       refA,
+      false,
     );
     expect(reloaded.cacheHit).toBe(true);
     assertZeroUlpParity(
@@ -640,6 +656,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       { sunElevRad: 0.5 },
       sHugeWasm,
+      false,
     );
     const rHugeTs = packCanyonShimmerIntoTs(
       ringA,
@@ -653,6 +670,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       { sunElevRad: 0.5 },
       sHugeTs,
+      false,
     );
     expect(rHugeWasm.reason).toBe(rHugeTs.reason);
     expect(rHugeWasm.veilCount).toBe(rHugeTs.veilCount);
@@ -678,6 +696,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       override,
       sWasm,
+      false,
     );
     packCanyonShimmerIntoTs(
       ring,
@@ -691,6 +710,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
       badlandsSampler,
       override,
       sTs,
+      false,
     );
     expect(sWasm.veilCount).toBe(CANYON_SHIMMER_MAX_HIGH);
     assertZeroUlpParity(
@@ -714,6 +734,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
           badlandsSampler,
           override,
           sWasm,
+          false,
         );
       }
     });
@@ -731,6 +752,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
           badlandsSampler,
           override,
           sTs,
+          false,
         );
       }
     });
@@ -759,6 +781,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
           badlandsSampler,
           override,
           sWasm,
+          false,
         );
       }
     });
@@ -778,6 +801,7 @@ describe('canyon-shimmer zero-import WASM placement kernel', () => {
           badlandsSampler,
           override,
           sTs,
+          false,
         );
       }
     });

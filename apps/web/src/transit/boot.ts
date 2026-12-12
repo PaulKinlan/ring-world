@@ -23,6 +23,7 @@ import {
   type TransitStation,
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
+import { cylinderLightSourcesOn } from '../flags/cylinder-light-sources.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { yieldAnimationFrame } from '../skeleton/frame-yield.ts';
@@ -594,7 +595,7 @@ export function shouldCloseTransitOnEscape(
  */
 export function attachTransitBoot(
   app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange' | 'exitPointerLock'> &
-    Partial<Pick<App, 'sim'>>,
+    Partial<Pick<App, 'sim' | 'flags'>>,
   opts: AttachTransitBootOptions = {},
 ): TransitBootHandle {
   const safeOpts: AttachTransitBootOptions =
@@ -671,6 +672,8 @@ export function attachTransitBoot(
     safePulseGain: 1,
     epilepsySafeClamped: false,
   };
+  // `?flags=cylinder-light-sources`: the render worker picks its light fill from the page's flags once, at start, so the flicker reads them once too.
+  const cylinderSources = cylinderLightSourcesOn(app);
   let lastEffectiveG = 1;
   let lastWeightless = false;
 
@@ -1194,6 +1197,7 @@ export function attachTransitBoot(
       speedS_Mps,
       speedU_Mps,
       reducedMotion,
+      cylinderSources,
       flickerScratch,
     );
 

@@ -14,7 +14,8 @@
 //   bounds (`draw(6)`), WCAG-calm HDR cap (`<= 0.24`), exact `0`-byte `reducedMotion` freeze,
 //   and zero per-frame allocations.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder } from '../sky/oneill.ts';
 
 /** Feature flag gating the 360-degree parhelic circle & anthelion pass (`?flags=parhelic-circle`). */
@@ -199,6 +200,7 @@ export function packParhelicCircleUniformsInto(
   scratch: ParhelicCirclePackScratch,
   override: ParhelicCircleDebugOverride | null,
   resultOut: ParhelicCirclePackResult,
+  cylinderSources: boolean,
 ): ParhelicCirclePackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -251,7 +253,7 @@ export function packParhelicCircleUniformsInto(
     const camS = wrapParhelicCircleAbsS(view, ring.circumferenceM);
     const camU = Number.isFinite(view.u) ? view.u : 0;
     const lightTime = reducedMotion ? 0 : safeTime;
-    lightAtInto(ring, camS, camU, lightTime, scratch.light);
+    frameLightAtInto(ring, camS, camU, lightTime, scratch.light, cylinderSources);
     const lx = scratch.light.sunDirLocal[0];
     const ly = scratch.light.sunDirLocal[1];
     const lz = scratch.light.sunDirLocal[2];

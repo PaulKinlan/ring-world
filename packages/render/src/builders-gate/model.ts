@@ -2,8 +2,9 @@
 // analytic O(1) Option B barrel window mask, CPU frustum cull, and 144 B uniform packer for
 // `?flags=builders-gate` (M6 Builders' Inter-Ring Jump Gate & Wormhole Portal).
 import { absS, floorMod, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   BUILDERS_GATE_DEFAULT_RADIUS_RAD,
@@ -227,6 +228,7 @@ export function packBuildersGateInto(
   state: BuildersGateState | null,
   scratch: BuildersGateScratch,
   out: Float32Array,
+  cylinderSources: boolean,
   resultOut?: BuildersGatePackResult,
 ): BuildersGatePackResult {
   const res = resultOut ?? createBuildersGatePackResult();
@@ -297,7 +299,7 @@ export function packBuildersGateInto(
 
   const rawAbsS = absS(view);
   const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light, cylinderSources);
   const sunX = finiteOr(scratch.light.sunDirLocal[0], 0);
   const sunY = finiteOr(scratch.light.sunDirLocal[1], 0);
   const sunZ = finiteOr(scratch.light.sunDirLocal[2], 1);

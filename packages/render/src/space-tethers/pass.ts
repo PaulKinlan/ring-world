@@ -19,9 +19,11 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
 import { buildSpaceTetherMeshData, SPACE_TETHER_VERTEX_STRIDE } from './mesh.ts';
@@ -109,6 +111,14 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export class SpaceTethersPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'space-tethers';
   readonly order = SPACE_TETHERS_PASS_ORDER;
 
@@ -461,7 +471,14 @@ export class SpaceTethersPass implements RenderPass {
       const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 1;
       const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
       const camUClamped = Math.min(halfW, Math.max(-halfW, rawU));
-      lightAtInto(ring, camAbsS, camUClamped, lightTimeS, this.#scratchLight);
+      frameLightAtInto(
+        ring,
+        camAbsS,
+        camUClamped,
+        lightTimeS,
+        this.#scratchLight,
+        this.#cylinderSources,
+      );
       sunVis = Number.isFinite(this.#scratchLight.sunVisible) ? this.#scratchLight.sunVisible : 0.5;
     }
 

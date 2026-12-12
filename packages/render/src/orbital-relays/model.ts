@@ -2,8 +2,9 @@
 // relay satellites & traffic lanes; O'Neill Cylinder external mirror-maintenance drones & beacon
 // trains), analytic O(1) Option B barrel window mask, and 128 B uniform packer for `?flags=orbital-relays`.
 import { absS, floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   ORBITAL_RELAYS_MAX_HDR,
@@ -206,6 +207,7 @@ export function packOrbitalRelaysInto(
   override: OrbitalRelaysOverride | null,
   scratch: OrbitalRelaysScratch,
   out: Float32Array,
+  cylinderSources: boolean,
   resultOut?: OrbitalRelaysPackResult,
 ): OrbitalRelaysPackResult {
   const res = resultOut ?? createOrbitalRelaysPackResult();
@@ -274,7 +276,7 @@ export function packOrbitalRelaysInto(
   const safeLightTimeS = effectiveReducedMotion ? 0 : finiteOr(lightTimeS, 0);
 
   const camAbsS = wrapOrbitalRelaysAbsS(view, ring.circumferenceM);
-  lightAtInto(ring, camAbsS, view.u, safeLightTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, safeLightTimeS, scratch.light, cylinderSources);
   const sunZ = clamp(finiteOr(scratch.light.sunDirLocal[2], 0.25), -1, 1);
   // High-orbit solar collectors catch starlight well into twilight & night (`sunZ > -0.35`).
   const sunlitFactor = smoothstepOR(-0.35, 0.15, sunZ);

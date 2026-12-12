@@ -14,6 +14,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
   createParhelicCirclePackScratch,
@@ -62,6 +63,14 @@ export interface ParhelicCirclePassOptions {
 }
 
 export class ParhelicCirclePass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'parhelic-circle';
   readonly order = PARHELIC_CIRCLE_PASS_ORDER;
 
@@ -327,6 +336,7 @@ export class ParhelicCirclePass implements RenderPass {
       this.#packScratch,
       this.#override,
       this.#packResult,
+      this.#cylinderSources,
     );
     this.lastSunElevRad = packed.sunElevRad;
     if (packed.skip) {

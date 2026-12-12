@@ -1,7 +1,8 @@
 // Electric-blue twilight noctilucent mesospheric clouds model & uniform packing
 // (`?flags=noctilucent`, order 266). Zero GPU API dependencies; zero per-frame heap allocations.
 import { absS, type RingSpec } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 
@@ -124,6 +125,7 @@ export function packNoctilucentUniformsInto(
     intensity: number;
     sunZ: number;
   },
+  cylinderSources: boolean,
 ): NoctilucentPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -198,7 +200,7 @@ export function packNoctilucentUniformsInto(
     }
     sunVis = clamp(override.sunVisible ?? 0.25, 0, 1);
   } else {
-    lightAtInto(ring, absS(view), view.u, safeTime, scratch.light);
+    frameLightAtInto(ring, absS(view), view.u, safeTime, scratch.light, cylinderSources);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];

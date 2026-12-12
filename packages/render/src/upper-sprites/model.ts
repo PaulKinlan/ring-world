@@ -1,8 +1,9 @@
 // Pure CPU fast-skip gates, analytic O(1) O'Neill Option B barrel window mask, left-handed Arcward
 // camera basis, and uniform packing for `?flags=upper-sprites`.
 import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   UPPER_SPRITES_MAX_HDR,
@@ -224,6 +225,7 @@ export function packUpperSpritesInto(
   override: UpperSpritesDebugOverride | null,
   scratch: UpperSpritesScratch,
   out: Float32Array,
+  cylinderSources: boolean,
   resultOut?: MutableUpperSpritesPackResult,
 ): UpperSpritesPackResult {
   if (!ring || typeof ring !== 'object') {
@@ -271,7 +273,7 @@ export function packUpperSpritesInto(
   const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const camAbsS = wrapUpperSpritesAbsS(view, ring.circumferenceM);
   const safeLightTime = effectiveReducedMotion ? 0 : finiteOr(lightTimeS, 0);
-  lightAtInto(ring, camAbsS, view.u, safeLightTime, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, safeLightTime, scratch.light, cylinderSources);
 
   const rawSunZ = Math.max(-1, Math.min(1, finiteOr(scratch.light.sunDirLocal[2], 0)));
   const computedElevRad = Math.asin(rawSunZ);

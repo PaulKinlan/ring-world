@@ -247,6 +247,7 @@ describe('IceHaloPass (Node unit)', () => {
       scratch,
       { sunDir: lowSunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('vacuum');
@@ -263,6 +264,7 @@ describe('IceHaloPass (Node unit)', () => {
       scratch,
       { sunDir: lowSunDir, sunVisible: ICE_HALO_MIN_SUN_VIS },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('night');
@@ -279,6 +281,7 @@ describe('IceHaloPass (Node unit)', () => {
       scratch,
       { sunDir: lowSunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('behind-camera');
@@ -296,6 +299,7 @@ describe('IceHaloPass (Node unit)', () => {
       scratch,
       { sunDir: [0.98, 0, -0.15], sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('below-horizon');
@@ -312,6 +316,7 @@ describe('IceHaloPass (Node unit)', () => {
       scratch,
       { sunDir: lowSunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('cylinder-enclosed');
@@ -327,6 +332,7 @@ describe('IceHaloPass (Node unit)', () => {
       scratch,
       { sunDir: lowSunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(res.reason).toBe('ok');
@@ -344,6 +350,7 @@ describe('IceHaloPass (Node unit)', () => {
       scratch,
       { sunDir: lowSunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(res.reason).toBe('ok');
@@ -365,6 +372,7 @@ describe('IceHaloPass (Node unit)', () => {
       scratch,
       { sunDir: lowSunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(new Uint8Array(uniforms.buffer)).toEqual(snap);
   });
@@ -529,6 +537,7 @@ describe('IceHaloPass (Node unit)', () => {
       scratch,
       { sunDir: lowSunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(uniforms[11]).toBeGreaterThanOrEqual(0);
@@ -546,6 +555,7 @@ describe('IceHaloPass (Node unit)', () => {
       scratch,
       { sunDir: lowSunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('wrecked');

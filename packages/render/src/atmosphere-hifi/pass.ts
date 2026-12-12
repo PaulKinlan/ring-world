@@ -15,6 +15,7 @@ import {
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import commonWgsl from './common.wgsl?raw';
 import froxelBodyWgsl from './froxel.wgsl?raw';
@@ -22,10 +23,11 @@ import {
   buildHifiMsShaderWgsl,
   buildHifiSkyViewShaderWgsl,
   buildHifiTransShaderWgsl,
+  HIFI_MULTI_SCATTER_SCALE_WGSL,
 } from './lut-shaders.ts';
 import { buildMultiScatterLutCpu, buildSkyViewLutCpu, buildTransmittanceLutCpu } from './luts.ts';
 import { DeferredTextureRetirer } from './retire.ts';
-import { effectiveSkyVis, HIFI_SKYLIGHT_WGSL, integrateSkyLightCpu } from './skylight.ts';
+import { HIFI_SKYLIGHT_WGSL, integrateSkyLightCpu } from './skylight.ts';
 import skylightBodyWgsl from './skylight.wgsl?raw';
 import {
   DEFAULT_HIFI_ART_DIALS,
@@ -48,7 +50,7 @@ export const flag = 'atmo-hifi';
 
 /** Builds the order-20 froxel compute shader with `f16` or `f32` precision aliases. */
 export function buildHifiFroxelShaderWgsl(useF16 = false): string {
-  return `${hifiPrecisionHeaderWgsl(useF16)}\n${FRAME_UNIFORMS_WGSL}\n${commonWgsl}\n${froxelBodyWgsl}`;
+  return `${hifiPrecisionHeaderWgsl(useF16)}\n${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${commonWgsl}\n${HIFI_MULTI_SCATTER_SCALE_WGSL}\n${froxelBodyWgsl}`;
 }
 
 /** Builds the order-20 skylight compute shader with `f16` or `f32` precision aliases. */
@@ -97,6 +99,9 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 export class AtmosphereHifiPass implements RenderPass {
   readonly name = 'atmosphere-hifi';
   readonly order = PASS_ORDER.prepare;
+
+  /** `?flags=cylinder-light-sources`: a closed cylinder's air is lit by its own sources, as the frame light is (`packHifiAtmosUniforms`). */
+  #cylinderSources = false;
 
   #device: GPUDevice | null = null;
   #initToken = 0;
@@ -290,8 +295,9 @@ export class AtmosphereHifiPass implements RenderPass {
       tmpLight,
       tmpBlock,
       tmpOut,
+      this.#cylinderSources,
     );
-    const skyVis = effectiveSkyVis(ctx.ring, packed.sunVisible);
+    const skyVis = packed.skyVis;
     const trans = buildTransmittanceLutCpu(packed.params, 64, 16, 24);
     const ms = buildMultiScatterLutCpu(packed.params, trans, 16, 12);
     const sv = buildSkyViewLutCpu(
@@ -316,7 +322,13 @@ export class AtmosphereHifiPass implements RenderPass {
       ctx.timeS,
       packed.sunDir,
       packed.sunVisible,
+      this.#cylinderSources,
     );
+  }
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
@@ -727,6 +739,7 @@ export class AtmosphereHifiPass implements RenderPass {
       this.#localLight,
       this.#lightBlock,
       this.#uniformData,
+      this.#cylinderSources,
     );
     const u = this.#uniformData;
     const prevU = this.#lastUploadedUniforms;

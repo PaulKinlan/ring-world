@@ -1,9 +1,10 @@
 // Pure CPU physics & uniform packing for `?flags=lunar-moonbow` (order 388).
 // Zero GPU API dependencies; zero per-frame heap allocations.
 import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   LUNAR_MOONBOW_MAX_HDR_CAP,
@@ -259,6 +260,7 @@ export function packLunarMoonbowInto(
   override: LunarMoonbowDebugOverride | null,
   scratch: LunarMoonbowScratch,
   outUniforms: Float32Array,
+  cylinderSources: boolean,
 ): LunarMoonbowPackResult {
   const res = scratch.result;
   res.active = false;
@@ -344,7 +346,7 @@ export function packLunarMoonbowInto(
       sunElevRad = Math.asin(clamp(sunZ, -1, 1));
     }
   } else {
-    lightAtInto(ring, camS, view.u, lightTimeS, scratch.light);
+    frameLightAtInto(ring, camS, view.u, lightTimeS, scratch.light, cylinderSources);
     const dir = scratch.light.sunDirLocal;
     sunX = dir[0];
     sunY = dir[1];

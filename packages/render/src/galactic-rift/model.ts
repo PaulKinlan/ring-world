@@ -1,8 +1,9 @@
 // Pure CPU fast-skip gates, dual-habitat Option B cylinder window mask, orthonormal galactic plane
 // basis, left-handed Arcward camera basis, and uniform packing for `?flags=galactic-rift`.
 import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   GALACTIC_RIFT_ECLIPSE_SUN_VIS,
@@ -168,6 +169,7 @@ export function packGalacticRiftInto(
   override: GalacticRiftDebugOverride | null,
   scratch: GalacticRiftScratch,
   out: Float32Array,
+  cylinderSources: boolean,
   resultOut: MutableGalacticRiftPackResult = scratch.result,
 ): GalacticRiftPackResult {
   if (!ring || typeof ring !== 'object') {
@@ -209,7 +211,7 @@ export function packGalacticRiftInto(
   const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const camAbsS = wrapGalacticRiftAbsS(view, ring.circumferenceM);
   const sampleTimeS = effectiveReducedMotion ? 0 : finiteOr(timeS, 0);
-  lightAtInto(ring, camAbsS, view.u, sampleTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, sampleTimeS, scratch.light, cylinderSources);
 
   const rawSunZ = Math.max(-1, Math.min(1, finiteOr(scratch.light.sunDirLocal[2], 0)));
   const computedElevRad = Math.asin(rawSunZ);

@@ -653,12 +653,12 @@ describe('BoundedCellCache', () => {
         probes: 0,
       };
       const resCold = { ...resSlide };
-      packWaterCausticsInto(sSlide, great, v0, 10, false, sampler, override, resSlide);
+      packWaterCausticsInto(sSlide, great, v0, 10, false, sampler, override, resSlide, false);
       probes = 0;
-      packWaterCausticsInto(sSlide, great, v1, 10, false, sampler, override, resSlide);
+      packWaterCausticsInto(sSlide, great, v1, 10, false, sampler, override, resSlide, false);
       const slideProbes = probes;
       probes = 0;
-      packWaterCausticsInto(sCold, great, v1, 10, false, sampler, override, resCold);
+      packWaterCausticsInto(sCold, great, v1, 10, false, sampler, override, resCold, false);
       const coldProbes = probes;
       expect(resSlide.patchCount).toBeGreaterThan(0);
       expect(resSlide.patchCount).toBe(resCold.patchCount);
@@ -693,12 +693,12 @@ describe('BoundedCellCache', () => {
         probes: 0,
       };
       const resCold = { ...resSlide };
-      packVolcanicEmbersInto(sSlide, caldera, v0, 10, false, sampler, override, resSlide);
+      packVolcanicEmbersInto(sSlide, caldera, v0, 10, false, sampler, override, resSlide, false);
       probes = 0;
-      packVolcanicEmbersInto(sSlide, caldera, v1, 10, false, sampler, override, resSlide);
+      packVolcanicEmbersInto(sSlide, caldera, v1, 10, false, sampler, override, resSlide, false);
       const slideProbes = probes;
       probes = 0;
-      packVolcanicEmbersInto(sCold, caldera, v1, 10, false, sampler, override, resCold);
+      packVolcanicEmbersInto(sCold, caldera, v1, 10, false, sampler, override, resCold, false);
       const coldProbes = probes;
       expect(resSlide.emberCount).toBe(resCold.emberCount);
       expect(sSlide.instances.subarray(0, resSlide.emberCount * 8)).toEqual(
@@ -742,6 +742,7 @@ describe('BoundedCellCache', () => {
         sampler,
         override,
         resSlide,
+        false,
       );
       probes = 0;
       packDuneSaltationInto(
@@ -757,6 +758,7 @@ describe('BoundedCellCache', () => {
         sampler,
         override,
         resSlide,
+        false,
       );
       const slideProbes = probes;
       probes = 0;
@@ -773,6 +775,7 @@ describe('BoundedCellCache', () => {
         sampler,
         override,
         resCold,
+        false,
       );
       const coldProbes = probes;
       expect(resSlide.streamerCount).toBeGreaterThan(0);
@@ -823,12 +826,12 @@ describe('BoundedCellCache', () => {
       };
       const resCold = { ...resSlide };
       const override = { sunDir: [0, 0, 1] as const, sunVisible: 1, skyLight: 1 };
-      packLenticularCapsInto(sSlide, alpine, v0, 10, false, sampler, override, resSlide);
+      packLenticularCapsInto(sSlide, alpine, v0, 10, false, sampler, override, resSlide, false);
       probes = 0;
-      packLenticularCapsInto(sSlide, alpine, v1, 10, false, sampler, override, resSlide);
+      packLenticularCapsInto(sSlide, alpine, v1, 10, false, sampler, override, resSlide, false);
       const slideProbes = probes;
       probes = 0;
-      packLenticularCapsInto(sCold, alpine, v1, 10, false, sampler, override, resCold);
+      packLenticularCapsInto(sCold, alpine, v1, 10, false, sampler, override, resCold, false);
       const coldProbes = probes;
       expect(resSlide.tierCount).toBeGreaterThan(0);
       expect(resSlide.tierCount).toBe(resCold.tierCount);
@@ -857,12 +860,12 @@ describe('BoundedCellCache', () => {
         cacheHit: false,
       };
       const resCold = { ...resSlide };
-      packCoastalSurfInto(alpine, v0, 10, false, sampler, null, sSlide, resSlide);
+      packCoastalSurfInto(alpine, v0, 10, false, sampler, null, sSlide, resSlide, false);
       probes = 0;
-      packCoastalSurfInto(alpine, v1, 10, false, sampler, null, sSlide, resSlide);
+      packCoastalSurfInto(alpine, v1, 10, false, sampler, null, sSlide, resSlide, false);
       const slideProbes = probes;
       probes = 0;
-      packCoastalSurfInto(alpine, v1, 10, false, sampler, null, sCold, resCold);
+      packCoastalSurfInto(alpine, v1, 10, false, sampler, null, sCold, resCold, false);
       const coldProbes = probes;
       expect(resSlide.instanceCount).toBeGreaterThan(0);
       expect(resSlide.instanceCount).toBe(resCold.instanceCount);
@@ -891,12 +894,12 @@ describe('BoundedCellCache', () => {
         snowlineM: 0,
       };
       const resCold = { ...resSlide };
-      packAlpineSpindriftInto(alpine, v0, 10, false, sampler, null, sSlide, resSlide);
+      packAlpineSpindriftInto(alpine, v0, 10, false, sampler, null, sSlide, resSlide, false);
       probes = 0;
-      packAlpineSpindriftInto(alpine, v1, 10, false, sampler, null, sSlide, resSlide);
+      packAlpineSpindriftInto(alpine, v1, 10, false, sampler, null, sSlide, resSlide, false);
       const slideProbes = probes;
       probes = 0;
-      packAlpineSpindriftInto(alpine, v1, 10, false, sampler, null, sCold, resCold);
+      packAlpineSpindriftInto(alpine, v1, 10, false, sampler, null, sCold, resCold, false);
       const coldProbes = probes;
       expect(resSlide.bannerCount).toBeGreaterThan(0);
       expect(resSlide.bannerCount).toBe(resCold.bannerCount);
@@ -958,6 +961,7 @@ describe('BoundedCellCache', () => {
         sampler,
         override,
         sSlide,
+        false,
       );
       probes = 0;
       const resSlide = packCalderaGlowInto(
@@ -972,6 +976,7 @@ describe('BoundedCellCache', () => {
         sampler,
         override,
         sSlide,
+        false,
       );
       const slideProbes = probes;
       probes = 0;
@@ -987,6 +992,7 @@ describe('BoundedCellCache', () => {
         sampler,
         override,
         sCold,
+        false,
       );
       const coldProbes = probes;
       expect(resSlide.ventCount).toBeGreaterThan(0);
@@ -1032,6 +1038,7 @@ describe('BoundedCellCache', () => {
         sampler,
         override,
         resSlide,
+        false,
       );
       probes = 0;
       packSummitAlpenglowInto(
@@ -1047,6 +1054,7 @@ describe('BoundedCellCache', () => {
         sampler,
         override,
         resSlide,
+        false,
       );
       const slideProbes = probes;
       probes = 0;
@@ -1063,6 +1071,7 @@ describe('BoundedCellCache', () => {
         sampler,
         override,
         resCold,
+        false,
       );
       const coldProbes = probes;
       expect(resSlide.summitCount).toBeGreaterThan(0);
@@ -1120,12 +1129,12 @@ describe('BoundedCellCache', () => {
         probes: 0,
       };
       const resCold = { ...resSlide };
-      packDiamondDustInto(sSlide, alpine, v0, 10, false, sampler, override, resSlide);
+      packDiamondDustInto(sSlide, alpine, v0, 10, false, sampler, override, resSlide, false);
       probes = 0;
-      packDiamondDustInto(sSlide, alpine, v1, 10, false, sampler, override, resSlide);
+      packDiamondDustInto(sSlide, alpine, v1, 10, false, sampler, override, resSlide, false);
       const slideProbes = probes;
       probes = 0;
-      packDiamondDustInto(sCold, alpine, v1, 10, false, sampler, override, resCold);
+      packDiamondDustInto(sCold, alpine, v1, 10, false, sampler, override, resCold, false);
       const coldProbes = probes;
       expect(resSlide.crystalCount).toBeGreaterThan(0);
       expect(resSlide.crystalCount).toBe(resCold.crystalCount);

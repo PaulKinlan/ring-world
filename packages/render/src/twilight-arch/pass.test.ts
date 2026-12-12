@@ -185,6 +185,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
         null,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'cylinder' });
 
@@ -200,18 +201,41 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
         { sunElevRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'vacuum' });
 
     // Wrecked -> 0-draw skip
     const wrecked = { ...open, condition: 'wrecked' } as unknown as RingSpec;
     expect(
-      packTwilightArchInto(wrecked, view, 0, 1920, 1080, false, { sunElevRad: 0 }, scratch, out),
+      packTwilightArchInto(
+        wrecked,
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        { sunElevRad: 0 },
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
     // Bright midday (`sunElev = 0.6 > 0.14 rad`) -> 0-draw skip
     expect(
-      packTwilightArchInto(open, view, 0, 1920, 1080, false, { sunElevRad: 0.6 }, scratch, out),
+      packTwilightArchInto(
+        open,
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        { sunElevRad: 0.6 },
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'daylight' });
 
     // Dawn/Dusk twilight (`sunElev = -0.01 rad`) -> Belt of Venus + Antitwilight Arch active, zodiacal = 0
@@ -225,6 +249,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
       { sunElevRad: -0.01 },
       scratch,
       out,
+      false,
     );
     expect(tw).toBe(scratch.result);
     expect(tw.active).toBe(true);
@@ -244,6 +269,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
       { sunElevRad: -0.45 },
       scratch,
       out,
+      false,
     );
     expect(zod).toBe(scratch.result);
     expect(zod.active).toBe(true);
@@ -267,6 +293,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
       { sunElevRad: -0.01 },
       scratch,
       out,
+      false,
     );
     expect(res.active).toBe(true);
     expect(out[0]).toBeCloseTo(1, 6);
@@ -295,6 +322,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
           { sunElevRad: -0.01 },
           scratch,
           out,
+          false,
         );
       }
     });

@@ -157,6 +157,7 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('night');
@@ -174,6 +175,7 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('vacuum');
@@ -191,6 +193,7 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('underground');
@@ -208,6 +211,7 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('space');
@@ -225,6 +229,7 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('wrecked');
@@ -242,6 +247,7 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(false);
     expect(res.skipReason).toBe('looking-away');
@@ -264,6 +270,7 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
             scratch,
             res,
             uniforms,
+            false,
           );
         }
       },
@@ -431,6 +438,7 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.active).toBe(true);
     expect(uniforms[20]).toBeGreaterThanOrEqual(0);
@@ -450,6 +458,7 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       scratch,
       res,
       uniforms,
+      false,
     );
     expect(res.skipReason).toBe('wrecked');
 

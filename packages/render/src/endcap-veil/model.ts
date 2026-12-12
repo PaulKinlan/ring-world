@@ -1,9 +1,10 @@
 // Pure CPU fast-skip gates, conservative end-cap frustum visibility check, left-handed Arcward
 // camera basis, and uniform packing for `?flags=endcap-veil`.
 import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   ENDCAP_VEIL_MAX_HDR,
@@ -187,6 +188,7 @@ export function packEndcapVeilInto(
   override: EndcapVeilDebugOverride | null,
   scratch: EndcapVeilScratch,
   out: Float32Array,
+  cylinderSources: boolean,
   resultOut?: EndcapVeilPackResult,
 ): EndcapVeilPackResult {
   if (!ring || typeof ring !== 'object') {
@@ -229,7 +231,7 @@ export function packEndcapVeilInto(
 
   const safeTimeS = finiteOr(timeS, 0);
   const camAbsS = wrapEndcapAbsS(view, ring.circumferenceM);
-  lightAtInto(ring, camAbsS, view.u, safeTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, safeTimeS, scratch.light, cylinderSources);
   const sunVis = clamp01(finiteOr(scratch.light.sunVisible, 0));
   const skyLight = clamp01(finiteOr(scratch.light.skyLight, 0));
   const computedDaylight = clamp01(Math.max(sunVis, skyLight * 0.92));

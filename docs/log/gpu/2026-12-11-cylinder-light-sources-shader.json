@@ -1,0 +1,5325 @@
+{
+  "v": 1,
+  "commit": "c5e7b8046d86",
+  "adapter": "apple · metal-3",
+  "isSoftwareAdapter": false,
+  "resolution": "1920x1080",
+  "timestamp": "2026-12-11T20:59:50.554Z",
+  "taskId": "cylinder-light-sources-shader",
+  "timestamps": true,
+  "scenes": {
+    "cylinder-sources-banded-hero": {
+      "gpu.frame": {
+        "group": "thread",
+        "count": 161,
+        "p50": 2.98,
+        "p95": 5.256,
+        "p99": 5.734,
+        "max": 5.951,
+        "budget": null
+      },
+      "main.loaf": {
+        "group": "thread",
+        "count": 2,
+        "p50": 52.861,
+        "p95": 102.02,
+        "p99": 102.02,
+        "max": 102.02,
+        "budget": null
+      },
+      "render.frame": {
+        "group": "thread",
+        "count": 645,
+        "p50": 1.496,
+        "p95": 2.924,
+        "p99": 19.544,
+        "max": 46.39,
+        "budget": null
+      },
+      "render.interval": {
+        "group": "thread",
+        "count": 644,
+        "p50": 17.217,
+        "p95": 17.858,
+        "p99": 35.433,
+        "max": 99.995,
+        "budget": null
+      },
+      "sim.tick": {
+        "group": "thread",
+        "count": 599,
+        "p50": 0.197,
+        "p95": 0.437,
+        "p99": 1.758,
+        "max": 49.645,
+        "budget": null
+      },
+      "ui.update": {
+        "group": "thread",
+        "count": 21,
+        "p50": 0.125,
+        "p95": 1.058,
+        "p99": 1.095,
+        "max": 1.095,
+        "budget": null
+      },
+      "gpu.airglow-limb": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.alpine-spindrift": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ambient": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.072,
+        "p95": 0.123,
+        "p99": 0.13,
+        "max": 0.13,
+        "budget": null
+      },
+      "gpu.anticrepuscular-rays": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-earthshine": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-optics": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.artifacts": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.atmo-hifi-apply": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.atmosphere-hifi": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.045,
+        "p95": 0.127,
+        "p99": 0.197,
+        "max": 0.197,
+        "budget": null
+      },
+      "gpu.axial-beams": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.banner-clouds": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.blossom-drift": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.brash-ice": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.building": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caldera-glow": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canopy-mist": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canyon-shimmer": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caves-lighting": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cirrus-wisps": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cliff-spray": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-glory": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-virga": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.clouds": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.277,
+        "p95": 0.54,
+        "p99": 0.565,
+        "max": 0.565,
+        "budget": null
+      },
+      "gpu.coastal-surf": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.contact-shadows": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.062,
+        "p95": 0.104,
+        "p99": 0.11,
+        "max": 0.11,
+        "budget": null
+      },
+      "gpu.craft": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cylinder-cityglow": {
+        "group": "pass",
+        "count": 148,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.diamond-dust": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.digging": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.dune-saltation": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.echo-stones": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ecology": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.endcap-veil": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fauna": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fog-bow": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.galactic-band": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gegenschein": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.geothermal-plumes": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.glacier-calving": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gorge-spraybows": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.green-flash": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.groundcover": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.habitat-lights": {
+        "group": "pass",
+        "count": 148,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.halo-sundogs": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.hifi-sky": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0.052,
+        "p99": 0.406,
+        "max": 0.406,
+        "budget": 0.5
+      },
+      "gpu.horizon-skirt": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.407,
+        "p95": 0.831,
+        "p99": 0.903,
+        "max": 0.941,
+        "budget": null
+      },
+      "gpu.iceberg-drift": {
+        "group": "pass",
+        "count": 150,
+        "p50": 1.42,
+        "p95": 2.873,
+        "p99": 3.107,
+        "max": 3.107,
+        "budget": null
+      },
+      "gpu.lagoon-shafts": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.langmuir-foam": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lenticular-caps": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lunar-moonbow": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.micro-life": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.migration-flocks": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.models": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.nacreous-clouds": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.noctilucent-clouds": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.oneill-mirror-glint": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.parhelic-circle": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.post": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.117,
+        "p95": 0.24,
+        "p99": 0.357,
+        "max": 0.362,
+        "budget": null
+      },
+      "gpu.prepass": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.094,
+        "p95": 0.32,
+        "p99": 0.357,
+        "max": 0.36,
+        "budget": null
+      },
+      "gpu.reflections": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.036,
+        "p95": 0.108,
+        "p99": 0.259,
+        "max": 0.259,
+        "budget": null
+      },
+      "gpu.resolve": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.301,
+        "p95": 0.668,
+        "p99": 0.699,
+        "max": 0.699,
+        "budget": null
+      },
+      "gpu.river-rapids": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.salt-mirage": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sand-devils": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.scene-copy": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-phosphor": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-smoke": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.shadows": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.signal-cairns": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-delighters": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-living-artefact": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-rainbow": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.summit-alpenglow": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sun-glitter": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sun-pillars": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.surfaces": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tangent-halo": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tonemap": {
+        "group": "pass",
+        "count": 11,
+        "p50": 0.103,
+        "p95": 0.11,
+        "p99": 0.11,
+        "max": 0.11,
+        "budget": null
+      },
+      "gpu.trees": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.049,
+        "p95": 0.137,
+        "p99": 0.165,
+        "max": 0.171,
+        "budget": null
+      },
+      "gpu.twilight-arch": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.underground-caves": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.upper-sprites": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.valley-mist": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.volcanic-embers": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.water-caustics": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather-terminator": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.world-markings": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "render.encode": {
+        "group": "pass",
+        "count": 645,
+        "p50": 1.402,
+        "p95": 2.733,
+        "p99": 18.089,
+        "max": 46.11,
+        "budget": null
+      },
+      "render.read": {
+        "group": "pass",
+        "count": 645,
+        "p50": 0.015,
+        "p95": 0.052,
+        "p99": 0.054,
+        "max": 0.115,
+        "budget": null
+      },
+      "render.submit": {
+        "group": "pass",
+        "count": 645,
+        "p50": 0.027,
+        "p95": 0.051,
+        "p99": 0.054,
+        "max": 0.055,
+        "budget": null
+      },
+      "render.uniforms": {
+        "group": "pass",
+        "count": 645,
+        "p50": 0.072,
+        "p95": 0.258,
+        "p99": 0.649,
+        "max": 1.945,
+        "budget": null
+      }
+    },
+    "cylinder-sources-banded-laptop": {
+      "gpu.frame": {
+        "group": "thread",
+        "count": 147,
+        "p50": 1.197,
+        "p95": 2.178,
+        "p99": 2.446,
+        "max": 2.568,
+        "budget": null
+      },
+      "render.frame": {
+        "group": "thread",
+        "count": 590,
+        "p50": 0.598,
+        "p95": 1.524,
+        "p99": 8.988,
+        "max": 26.675,
+        "budget": null
+      },
+      "render.interval": {
+        "group": "thread",
+        "count": 588,
+        "p50": 16.67,
+        "p95": 17.834,
+        "p99": 17.89,
+        "max": 33.335,
+        "budget": null
+      },
+      "sim.tick": {
+        "group": "thread",
+        "count": 599,
+        "p50": 0.172,
+        "p95": 0.428,
+        "p99": 1.394,
+        "max": 49.015,
+        "budget": null
+      },
+      "ui.update": {
+        "group": "thread",
+        "count": 19,
+        "p50": 0.122,
+        "p95": 0.777,
+        "p99": 0.795,
+        "max": 0.795,
+        "budget": null
+      },
+      "gpu.airglow-limb": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.alpine-spindrift": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ambient": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.anticrepuscular-rays": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-earthshine": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-optics": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.artifacts": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.atmo-hifi-apply": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0.049,
+        "p95": 0.098,
+        "p99": 0.178,
+        "max": 0.181,
+        "budget": null
+      },
+      "gpu.atmosphere-hifi": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0.033,
+        "p95": 0.063,
+        "p99": 0.141,
+        "max": 0.147,
+        "budget": null
+      },
+      "gpu.axial-beams": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.banner-clouds": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.blossom-drift": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.brash-ice": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.building": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caldera-glow": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canopy-mist": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canyon-shimmer": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caves-lighting": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cirrus-wisps": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cliff-spray": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-glory": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-virga": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.clouds": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0.154,
+        "p95": 0.294,
+        "p99": 0.308,
+        "max": 0.308,
+        "budget": null
+      },
+      "gpu.coastal-surf": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.contact-shadows": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.craft": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cylinder-cityglow": {
+        "group": "pass",
+        "count": 135,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.diamond-dust": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.digging": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.dune-saltation": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.echo-stones": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ecology": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.endcap-veil": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fauna": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fog-bow": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.galactic-band": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gegenschein": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.geothermal-plumes": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.glacier-calving": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gorge-spraybows": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.green-flash": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.groundcover": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.habitat-lights": {
+        "group": "pass",
+        "count": 135,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.halo-sundogs": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.hifi-sky": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0.052,
+        "p99": 0.261,
+        "max": 0.269,
+        "budget": 0.5
+      },
+      "gpu.horizon-skirt": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0.209,
+        "p95": 0.428,
+        "p99": 0.715,
+        "max": 0.733,
+        "budget": null
+      },
+      "gpu.iceberg-drift": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lagoon-shafts": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.langmuir-foam": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lenticular-caps": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lunar-moonbow": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.micro-life": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.migration-flocks": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0.16,
+        "p95": 0.299,
+        "p99": 0.33,
+        "max": 0.333,
+        "budget": null
+      },
+      "gpu.models": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.nacreous-clouds": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.noctilucent-clouds": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.oneill-mirror-glint": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.parhelic-circle": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.post": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0.134,
+        "p95": 0.245,
+        "p99": 0.305,
+        "max": 0.308,
+        "budget": null
+      },
+      "gpu.prepass": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0.041,
+        "p95": 0.086,
+        "p99": 0.567,
+        "max": 0.578,
+        "budget": null
+      },
+      "gpu.reflections": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0.027,
+        "p95": 0.052,
+        "p99": 0.151,
+        "max": 0.154,
+        "budget": null
+      },
+      "gpu.resolve": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0.296,
+        "p95": 0.683,
+        "p99": 0.896,
+        "max": 0.896,
+        "budget": null
+      },
+      "gpu.river-rapids": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.salt-mirage": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sand-devils": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.scene-copy": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-phosphor": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-smoke": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.shadows": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.signal-cairns": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-delighters": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-living-artefact": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-rainbow": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.summit-alpenglow": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sun-glitter": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sun-pillars": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.surfaces": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tangent-halo": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tonemap": {
+        "group": "pass",
+        "count": 10,
+        "p50": 0.093,
+        "p95": 0.226,
+        "p99": 0.231,
+        "max": 0.231,
+        "budget": null
+      },
+      "gpu.trees": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0.046,
+        "p95": 0.116,
+        "p99": 0.612,
+        "max": 0.632,
+        "budget": null
+      },
+      "gpu.twilight-arch": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.underground-caves": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.upper-sprites": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.valley-mist": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.volcanic-embers": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.water-caustics": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather-terminator": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.world-markings": {
+        "group": "pass",
+        "count": 137,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "render.encode": {
+        "group": "pass",
+        "count": 590,
+        "p50": 0.513,
+        "p95": 1.306,
+        "p99": 8.319,
+        "max": 26.235,
+        "budget": null
+      },
+      "render.read": {
+        "group": "pass",
+        "count": 590,
+        "p50": 0.015,
+        "p95": 0.051,
+        "p99": 0.054,
+        "max": 0.105,
+        "budget": null
+      },
+      "render.submit": {
+        "group": "pass",
+        "count": 590,
+        "p50": 0.027,
+        "p95": 0.052,
+        "p99": 0.054,
+        "max": 0.07,
+        "budget": null
+      },
+      "render.uniforms": {
+        "group": "pass",
+        "count": 590,
+        "p50": 0.07,
+        "p95": 0.189,
+        "p99": 0.44,
+        "max": 1.25,
+        "budget": null
+      }
+    },
+    "cylinder-sources-lamp-hero": {
+      "gpu.frame": {
+        "group": "thread",
+        "count": 144,
+        "p50": 2.494,
+        "p95": 4.645,
+        "p99": 4.748,
+        "max": 4.748,
+        "budget": null
+      },
+      "main.loaf": {
+        "group": "thread",
+        "count": 1,
+        "p50": 87.406,
+        "p95": 89.305,
+        "p99": 89.305,
+        "max": 89.305,
+        "budget": null
+      },
+      "render.frame": {
+        "group": "thread",
+        "count": 578,
+        "p50": 1.295,
+        "p95": 3.268,
+        "p99": 18.187,
+        "max": 79.025,
+        "budget": null
+      },
+      "render.interval": {
+        "group": "thread",
+        "count": 577,
+        "p50": 17.217,
+        "p95": 17.849,
+        "p99": 79.165,
+        "max": 133.325,
+        "budget": null
+      },
+      "sim.tick": {
+        "group": "thread",
+        "count": 599,
+        "p50": 0.143,
+        "p95": 0.364,
+        "p99": 1.256,
+        "max": 49.12,
+        "budget": null
+      },
+      "ui.update": {
+        "group": "thread",
+        "count": 19,
+        "p50": 0.115,
+        "p95": 0.839,
+        "p99": 0.84,
+        "max": 0.84,
+        "budget": null
+      },
+      "gpu.airglow-limb": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.alpine-spindrift": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ambient": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.075,
+        "p95": 0.119,
+        "p99": 0.119,
+        "max": 0.119,
+        "budget": null
+      },
+      "gpu.anticrepuscular-rays": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-earthshine": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-optics": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.artifacts": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.atmo-hifi-apply": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.038,
+        "p95": 1.033,
+        "p99": 1.033,
+        "max": 1.033,
+        "budget": null
+      },
+      "gpu.atmosphere-hifi": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.042,
+        "p95": 0.085,
+        "p99": 0.111,
+        "max": 0.114,
+        "budget": null
+      },
+      "gpu.axial-beams": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.banner-clouds": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.blossom-drift": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.brash-ice": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.building": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caldera-glow": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canopy-mist": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canyon-shimmer": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caves-lighting": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cirrus-wisps": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cliff-spray": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-glory": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-virga": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.clouds": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.438,
+        "p95": 0.804,
+        "p99": 0.829,
+        "max": 0.829,
+        "budget": null
+      },
+      "gpu.coastal-surf": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.contact-shadows": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.07,
+        "p95": 0.107,
+        "p99": 0.109,
+        "max": 0.109,
+        "budget": null
+      },
+      "gpu.craft": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cylinder-cityglow": {
+        "group": "pass",
+        "count": 132,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.diamond-dust": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.digging": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.dune-saltation": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.echo-stones": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ecology": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.endcap-veil": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fauna": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fog-bow": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.galactic-band": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gegenschein": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.geothermal-plumes": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.038,
+        "p95": 1.315,
+        "p99": 1.315,
+        "max": 1.315,
+        "budget": null
+      },
+      "gpu.glacier-calving": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gorge-spraybows": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.green-flash": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.groundcover": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.habitat-lights": {
+        "group": "pass",
+        "count": 132,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.halo-sundogs": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.hifi-sky": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0.052,
+        "p99": 0.77,
+        "max": 0.77,
+        "budget": 0.5
+      },
+      "gpu.horizon-skirt": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.333,
+        "p95": 0.666,
+        "p99": 0.666,
+        "max": 0.666,
+        "budget": null
+      },
+      "gpu.iceberg-drift": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lagoon-shafts": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.langmuir-foam": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lenticular-caps": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lunar-moonbow": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.micro-life": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.migration-flocks": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.models": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.nacreous-clouds": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.noctilucent-clouds": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.oneill-mirror-glint": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.parhelic-circle": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.post": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.132,
+        "p95": 0.233,
+        "p99": 0.306,
+        "max": 0.307,
+        "budget": null
+      },
+      "gpu.prepass": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.081,
+        "p95": 0.162,
+        "p99": 0.357,
+        "max": 0.366,
+        "budget": null
+      },
+      "gpu.reflections": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0.053,
+        "p99": 0.14,
+        "max": 0.14,
+        "budget": null
+      },
+      "gpu.resolve": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.349,
+        "p95": 0.668,
+        "p99": 0.708,
+        "max": 0.716,
+        "budget": null
+      },
+      "gpu.river-rapids": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.salt-mirage": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sand-devils": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.scene-copy": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-phosphor": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-smoke": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.shadows": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.signal-cairns": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-delighters": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-living-artefact": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-rainbow": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.summit-alpenglow": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sun-glitter": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.632,
+        "p95": 1.457,
+        "p99": 1.482,
+        "max": 1.482,
+        "budget": null
+      },
+      "gpu.sun-pillars": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.surfaces": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tangent-halo": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tonemap": {
+        "group": "pass",
+        "count": 10,
+        "p50": 0.063,
+        "p95": 0.389,
+        "p99": 0.391,
+        "max": 0.391,
+        "budget": null
+      },
+      "gpu.trees": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0.052,
+        "p95": 0.127,
+        "p99": 0.138,
+        "max": 0.138,
+        "budget": null
+      },
+      "gpu.twilight-arch": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.underground-caves": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.upper-sprites": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.valley-mist": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.volcanic-embers": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.water-caustics": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather-terminator": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.world-markings": {
+        "group": "pass",
+        "count": 134,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "render.encode": {
+        "group": "pass",
+        "count": 578,
+        "p50": 1.202,
+        "p95": 3.102,
+        "p99": 16.833,
+        "max": 78.51,
+        "budget": null
+      },
+      "render.read": {
+        "group": "pass",
+        "count": 578,
+        "p50": 0.025,
+        "p95": 0.052,
+        "p99": 0.054,
+        "max": 0.12,
+        "budget": null
+      },
+      "render.submit": {
+        "group": "pass",
+        "count": 578,
+        "p50": 0.028,
+        "p95": 0.053,
+        "p99": 0.068,
+        "max": 0.085,
+        "budget": null
+      },
+      "render.uniforms": {
+        "group": "pass",
+        "count": 578,
+        "p50": 0.07,
+        "p95": 0.173,
+        "p99": 0.457,
+        "max": 1.255,
+        "budget": null
+      }
+    },
+    "cylinder-sources-lamp-laptop": {
+      "gpu.frame": {
+        "group": "thread",
+        "count": 147,
+        "p50": 1.232,
+        "p95": 2.348,
+        "p99": 2.855,
+        "max": 2.942,
+        "budget": null
+      },
+      "render.frame": {
+        "group": "thread",
+        "count": 589,
+        "p50": 0.684,
+        "p95": 1.665,
+        "p99": 9.718,
+        "max": 21.69,
+        "budget": null
+      },
+      "render.interval": {
+        "group": "thread",
+        "count": 587,
+        "p50": 16.67,
+        "p95": 17.839,
+        "p99": 33.335,
+        "max": 33.335,
+        "budget": null
+      },
+      "sim.tick": {
+        "group": "thread",
+        "count": 659,
+        "p50": 0.15,
+        "p95": 0.392,
+        "p99": 1.506,
+        "max": 47.905,
+        "budget": null
+      },
+      "ui.update": {
+        "group": "thread",
+        "count": 21,
+        "p50": 0.104,
+        "p95": 0.88,
+        "p99": 0.88,
+        "max": 0.88,
+        "budget": null
+      },
+      "gpu.airglow-limb": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.alpine-spindrift": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ambient": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.anticrepuscular-rays": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-earthshine": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-optics": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.artifacts": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.atmo-hifi-apply": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0.073,
+        "p95": 0.161,
+        "p99": 0.176,
+        "max": 0.179,
+        "budget": null
+      },
+      "gpu.atmosphere-hifi": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0.033,
+        "p95": 0.063,
+        "p99": 0.066,
+        "max": 0.066,
+        "budget": null
+      },
+      "gpu.axial-beams": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.banner-clouds": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.blossom-drift": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.brash-ice": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.building": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caldera-glow": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canopy-mist": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canyon-shimmer": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caves-lighting": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cirrus-wisps": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cliff-spray": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-glory": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-virga": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.clouds": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0.201,
+        "p95": 0.381,
+        "p99": 0.392,
+        "max": 0.392,
+        "budget": null
+      },
+      "gpu.coastal-surf": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.contact-shadows": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.craft": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cylinder-cityglow": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.diamond-dust": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.digging": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.dune-saltation": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.echo-stones": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ecology": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.endcap-veil": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fauna": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fog-bow": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.galactic-band": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gegenschein": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.geothermal-plumes": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.glacier-calving": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gorge-spraybows": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.green-flash": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.groundcover": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.habitat-lights": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.halo-sundogs": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.hifi-sky": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": 0.5
+      },
+      "gpu.horizon-skirt": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0.2,
+        "p95": 0.392,
+        "p99": 0.662,
+        "max": 0.662,
+        "budget": null
+      },
+      "gpu.iceberg-drift": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lagoon-shafts": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.langmuir-foam": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lenticular-caps": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lunar-moonbow": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.micro-life": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.migration-flocks": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0.173,
+        "p95": 0.353,
+        "p99": 0.367,
+        "max": 0.367,
+        "budget": null
+      },
+      "gpu.models": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.nacreous-clouds": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.noctilucent-clouds": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.oneill-mirror-glint": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.parhelic-circle": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.post": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0.122,
+        "p95": 0.235,
+        "p99": 0.24,
+        "max": 0.24,
+        "budget": null
+      },
+      "gpu.prepass": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0.039,
+        "p95": 0.086,
+        "p99": 0.357,
+        "max": 0.362,
+        "budget": null
+      },
+      "gpu.reflections": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.resolve": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0.322,
+        "p95": 0.674,
+        "p99": 0.677,
+        "max": 0.677,
+        "budget": null
+      },
+      "gpu.river-rapids": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.salt-mirage": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sand-devils": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.scene-copy": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-phosphor": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-smoke": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.shadows": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.signal-cairns": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-delighters": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-living-artefact": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-rainbow": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.summit-alpenglow": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sun-glitter": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sun-pillars": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.surfaces": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tangent-halo": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tonemap": {
+        "group": "pass",
+        "count": 11,
+        "p50": 0.109,
+        "p95": 0.616,
+        "p99": 0.625,
+        "max": 0.625,
+        "budget": null
+      },
+      "gpu.trees": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0.039,
+        "p95": 0.126,
+        "p99": 0.51,
+        "max": 0.51,
+        "budget": null
+      },
+      "gpu.twilight-arch": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.underground-caves": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.upper-sprites": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.valley-mist": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.volcanic-embers": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.water-caustics": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather-terminator": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.world-markings": {
+        "group": "pass",
+        "count": 136,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "render.encode": {
+        "group": "pass",
+        "count": 589,
+        "p50": 0.582,
+        "p95": 1.413,
+        "p99": 9.718,
+        "max": 21.47,
+        "budget": null
+      },
+      "render.read": {
+        "group": "pass",
+        "count": 589,
+        "p50": 0.027,
+        "p95": 0.052,
+        "p99": 0.054,
+        "max": 0.15,
+        "budget": null
+      },
+      "render.submit": {
+        "group": "pass",
+        "count": 589,
+        "p50": 0.027,
+        "p95": 0.052,
+        "p99": 0.054,
+        "max": 0.095,
+        "budget": null
+      },
+      "render.uniforms": {
+        "group": "pass",
+        "count": 589,
+        "p50": 0.082,
+        "p95": 0.166,
+        "p99": 0.407,
+        "max": 1.62,
+        "budget": null
+      }
+    },
+    "cylinder-sources-banded-hero-m1": {
+      "gpu.frame": {
+        "group": "thread",
+        "count": 161,
+        "p50": 2.667,
+        "p95": 4.973,
+        "p99": 5.619,
+        "max": 5.619,
+        "budget": null
+      },
+      "main.loaf": {
+        "group": "thread",
+        "count": 1,
+        "p50": 59.366,
+        "p95": 60.13,
+        "p99": 60.13,
+        "max": 60.13,
+        "budget": null
+      },
+      "render.frame": {
+        "group": "thread",
+        "count": 644,
+        "p50": 1.584,
+        "p95": 2.984,
+        "p99": 18.117,
+        "max": 44.405,
+        "budget": null
+      },
+      "render.interval": {
+        "group": "thread",
+        "count": 643,
+        "p50": 16.67,
+        "p95": 17.848,
+        "p99": 35.142,
+        "max": 133.33,
+        "budget": null
+      },
+      "sim.tick": {
+        "group": "thread",
+        "count": 659,
+        "p50": 0.18,
+        "p95": 0.551,
+        "p99": 1.29,
+        "max": 48.39,
+        "budget": null
+      },
+      "ui.update": {
+        "group": "thread",
+        "count": 21,
+        "p50": 0.115,
+        "p95": 0.83,
+        "p99": 0.83,
+        "max": 0.83,
+        "budget": null
+      },
+      "gpu.airglow-limb": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.alpine-spindrift": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ambient": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.071,
+        "p95": 0.121,
+        "p99": 0.121,
+        "max": 0.121,
+        "budget": null
+      },
+      "gpu.anticrepuscular-rays": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-earthshine": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-optics": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.artifacts": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.atmosphere": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.axial-beams": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.banner-clouds": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.blossom-drift": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.brash-ice": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.building": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caldera-glow": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canopy-mist": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canyon-shimmer": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caves-lighting": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cirrus-wisps": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cliff-spray": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-glory": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-virga": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.clouds": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.254,
+        "p95": 0.529,
+        "p99": 0.599,
+        "max": 0.604,
+        "budget": null
+      },
+      "gpu.coastal-surf": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.contact-shadows": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.06,
+        "p95": 0.093,
+        "p99": 0.11,
+        "max": 0.11,
+        "budget": null
+      },
+      "gpu.craft": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cylinder-cityglow": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.diamond-dust": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.digging": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.dune-saltation": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.echo-stones": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ecology": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.endcap-veil": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fauna": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fog-bow": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.galactic-band": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gegenschein": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.geothermal-plumes": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.glacier-calving": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gorge-spraybows": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.green-flash": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.groundcover": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.habitat-lights": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.halo-sundogs": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.horizon-skirt": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.371,
+        "p95": 0.849,
+        "p99": 0.877,
+        "max": 0.877,
+        "budget": null
+      },
+      "gpu.iceberg-drift": {
+        "group": "pass",
+        "count": 150,
+        "p50": 1.284,
+        "p95": 2.816,
+        "p99": 3.049,
+        "max": 3.049,
+        "budget": null
+      },
+      "gpu.lagoon-shafts": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.langmuir-foam": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lenticular-caps": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lunar-moonbow": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.micro-life": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.migration-flocks": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.models": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.nacreous-clouds": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.noctilucent-clouds": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.oneill-mirror-glint": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.parhelic-circle": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.post": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.116,
+        "p95": 0.229,
+        "p99": 0.245,
+        "max": 0.251,
+        "budget": null
+      },
+      "gpu.prepass": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.089,
+        "p95": 0.346,
+        "p99": 0.537,
+        "max": 0.537,
+        "budget": null
+      },
+      "gpu.reflections": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.027,
+        "p95": 0.052,
+        "p99": 0.06,
+        "max": 0.06,
+        "budget": null
+      },
+      "gpu.resolve": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.291,
+        "p95": 0.663,
+        "p99": 0.7,
+        "max": 0.726,
+        "budget": null
+      },
+      "gpu.river-rapids": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.salt-mirage": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sand-devils": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.scene-copy": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-phosphor": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-smoke": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.shadows": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.signal-cairns": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": 0.5
+      },
+      "gpu.sky-delighters": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-living-artefact": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-rainbow": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.summit-alpenglow": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sun-glitter": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sun-pillars": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.surfaces": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tangent-halo": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tonemap": {
+        "group": "pass",
+        "count": 11,
+        "p50": 0.066,
+        "p95": 0.614,
+        "p99": 0.614,
+        "max": 0.614,
+        "budget": null
+      },
+      "gpu.trees": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0.041,
+        "p95": 0.142,
+        "p99": 0.235,
+        "max": 0.235,
+        "budget": null
+      },
+      "gpu.twilight-arch": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.underground-caves": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.upper-sprites": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.valley-mist": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.volcanic-embers": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.water-caustics": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather-terminator": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.world-markings": {
+        "group": "pass",
+        "count": 150,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "render.encode": {
+        "group": "pass",
+        "count": 644,
+        "p50": 1.458,
+        "p95": 2.79,
+        "p99": 16.768,
+        "max": 44.29,
+        "budget": null
+      },
+      "render.read": {
+        "group": "pass",
+        "count": 644,
+        "p50": 0.027,
+        "p95": 0.052,
+        "p99": 0.054,
+        "max": 0.115,
+        "budget": null
+      },
+      "render.submit": {
+        "group": "pass",
+        "count": 644,
+        "p50": 0.027,
+        "p95": 0.052,
+        "p99": 0.054,
+        "max": 0.12,
+        "budget": null
+      },
+      "render.uniforms": {
+        "group": "pass",
+        "count": 644,
+        "p50": 0.074,
+        "p95": 0.254,
+        "p99": 0.554,
+        "max": 1.215,
+        "budget": null
+      }
+    },
+    "cylinder-sources-banded-laptop-m1": {
+      "gpu.frame": {
+        "group": "thread",
+        "count": 161,
+        "p50": 1.143,
+        "p95": 2.011,
+        "p99": 2.065,
+        "max": 2.065,
+        "budget": null
+      },
+      "render.frame": {
+        "group": "thread",
+        "count": 647,
+        "p50": 0.579,
+        "p95": 1.438,
+        "p99": 11.362,
+        "max": 48.09,
+        "budget": null
+      },
+      "render.interval": {
+        "group": "thread",
+        "count": 645,
+        "p50": 16.67,
+        "p95": 17.853,
+        "p99": 34.889,
+        "max": 50,
+        "budget": null
+      },
+      "sim.tick": {
+        "group": "thread",
+        "count": 599,
+        "p50": 0.172,
+        "p95": 0.427,
+        "p99": 1.627,
+        "max": 49.115,
+        "budget": null
+      },
+      "ui.update": {
+        "group": "thread",
+        "count": 21,
+        "p50": 0.179,
+        "p95": 0.95,
+        "p99": 0.95,
+        "max": 0.95,
+        "budget": null
+      },
+      "gpu.airglow-limb": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.alpine-spindrift": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ambient": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.anticrepuscular-rays": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-earthshine": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.arch-optics": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.artifacts": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.atmosphere": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0.155,
+        "p95": 0.286,
+        "p99": 0.299,
+        "max": 0.299,
+        "budget": null
+      },
+      "gpu.axial-beams": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.banner-clouds": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.blossom-drift": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.brash-ice": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.building": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caldera-glow": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canopy-mist": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.canyon-shimmer": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.caves-lighting": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cirrus-wisps": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cliff-spray": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-glory": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cloud-virga": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.clouds": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0.162,
+        "p95": 0.291,
+        "p99": 0.31,
+        "max": 0.31,
+        "budget": null
+      },
+      "gpu.coastal-surf": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.contact-shadows": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.craft": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.cylinder-cityglow": {
+        "group": "pass",
+        "count": 151,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.diamond-dust": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.digging": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.dune-saltation": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.echo-stones": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.ecology": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.endcap-veil": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fauna": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.fog-bow": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.galactic-band": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gegenschein": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.geothermal-plumes": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.glacier-calving": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.gorge-spraybows": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.green-flash": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.groundcover": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.habitat-lights": {
+        "group": "pass",
+        "count": 151,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.halo-sundogs": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.horizon-skirt": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0.225,
+        "p95": 0.425,
+        "p99": 0.525,
+        "max": 0.547,
+        "budget": null
+      },
+      "gpu.iceberg-drift": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lagoon-shafts": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.langmuir-foam": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lenticular-caps": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.lunar-moonbow": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.micro-life": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.migration-flocks": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.models": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.nacreous-clouds": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.noctilucent-clouds": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.oneill-mirror-glint": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.parhelic-circle": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.post": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0.141,
+        "p95": 0.235,
+        "p99": 0.25,
+        "max": 0.253,
+        "budget": null
+      },
+      "gpu.prepass": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0.041,
+        "p95": 0.171,
+        "p99": 0.441,
+        "max": 0.441,
+        "budget": null
+      },
+      "gpu.reflections": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0.026,
+        "p99": 0.026,
+        "max": 0.026,
+        "budget": null
+      },
+      "gpu.resolve": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0.359,
+        "p95": 0.665,
+        "p99": 0.665,
+        "max": 0.665,
+        "budget": null
+      },
+      "gpu.river-rapids": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.salt-mirage": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sand-devils": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.scene-copy": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-phosphor": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sea-smoke": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.shadows": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.signal-cairns": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0.052,
+        "p99": 0.112,
+        "max": 0.116,
+        "budget": 0.5
+      },
+      "gpu.sky-delighters": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-living-artefact": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sky-rainbow": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.summit-alpenglow": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sun-glitter": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.sun-pillars": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.surfaces": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tangent-halo": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.tonemap": {
+        "group": "pass",
+        "count": 9,
+        "p50": 0.049,
+        "p95": 0.334,
+        "p99": 0.335,
+        "max": 0.335,
+        "budget": null
+      },
+      "gpu.trees": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0.043,
+        "p95": 0.185,
+        "p99": 0.486,
+        "max": 0.506,
+        "budget": null
+      },
+      "gpu.twilight-arch": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.underground-caves": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.upper-sprites": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.valley-mist": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.volcanic-embers": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.water-caustics": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.weather-terminator": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "gpu.world-markings": {
+        "group": "pass",
+        "count": 152,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "budget": null
+      },
+      "render.encode": {
+        "group": "pass",
+        "count": 647,
+        "p50": 0.489,
+        "p95": 1.243,
+        "p99": 10.516,
+        "max": 47.65,
+        "budget": null
+      },
+      "render.read": {
+        "group": "pass",
+        "count": 647,
+        "p50": 0.015,
+        "p95": 0.052,
+        "p99": 0.054,
+        "max": 0.11,
+        "budget": null
+      },
+      "render.submit": {
+        "group": "pass",
+        "count": 647,
+        "p50": 0.027,
+        "p95": 0.052,
+        "p99": 0.054,
+        "max": 0.06,
+        "budget": null
+      },
+      "render.uniforms": {
+        "group": "pass",
+        "count": 647,
+        "p50": 0.071,
+        "p95": 0.186,
+        "p99": 0.476,
+        "max": 1.12,
+        "budget": null
+      }
+    }
+  }
+}

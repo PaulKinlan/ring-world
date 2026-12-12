@@ -294,6 +294,7 @@ describe('SolarCoronaPass', () => {
       scratch,
       { sunDir, sunVisible: 0.0 },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(out.totalityStrength).toBeGreaterThan(0.8);
@@ -318,6 +319,7 @@ describe('SolarCoronaPass', () => {
       scratch,
       { sunDir, sunVisible: 0.0 },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(out.totalityStrength).toBeGreaterThan(0.95);
@@ -337,6 +339,7 @@ describe('SolarCoronaPass', () => {
       scratch,
       { sunDir, sunVisible: 0.08 },
       out,
+      false,
     );
     packSolarCoronaUniformsInto(
       uRmB,
@@ -350,6 +353,7 @@ describe('SolarCoronaPass', () => {
       scratch,
       { sunDir, sunVisible: 0.08 },
       out,
+      false,
     );
     expect(uRmA[11]).toBe(0);
     expect(uRmB[11]).toBe(0);
@@ -372,6 +376,7 @@ describe('SolarCoronaPass', () => {
           scratch,
           { sunDir, sunVisible: 0.05 },
           out,
+          false,
         );
       },
       { rounds: 10, warmups: 2, pauseMs: 1 },
@@ -554,6 +559,7 @@ describe('SolarCoronaPass', () => {
       scratch,
       { sunDir, sunVisible: 0.08 },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(uniforms[11]).toBeGreaterThanOrEqual(0);
@@ -575,6 +581,7 @@ describe('SolarCoronaPass', () => {
       scratch,
       { sunDir: [Number.NaN, Number.POSITIVE_INFINITY, Number.NaN], sunVisible: 0.08 },
       out,
+      false,
     );
     expect(out.skip).toBe(true);
     expect(Number.isFinite(out.sunElevRad)).toBe(true);
