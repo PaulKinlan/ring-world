@@ -16,9 +16,9 @@ export const ADMIN_PERF_CENTER_API_PATH = '/admin/api/perf/center';
 const DEFAULT_FRAME_BUDGET_MS = FRAME_BUDGET_MS.total;
 const REGRESSION_THRESHOLD_PCT = 5;
 
-export type PerfGroupBy = 'build' | 'gpu' | 'device';
+type PerfGroupBy = 'build' | 'gpu' | 'device';
 
-export interface PerfCenterQuery {
+interface PerfCenterQuery {
   readonly db: 'prod' | 'preview';
   readonly since?: number;
   readonly limit: number;
@@ -29,7 +29,7 @@ export interface PerfCenterQuery {
   readonly session?: string;
 }
 
-export interface PerfBuildSlice {
+interface PerfBuildSlice {
   readonly key: string;
   readonly build: string;
   readonly deviceClass: string;
@@ -46,7 +46,7 @@ export interface PerfBuildSlice {
   readonly regressed: boolean;
 }
 
-export interface ColdBootWaterfallStage {
+interface ColdBootWaterfallStage {
   readonly stage: string;
   readonly samples: number;
   readonly p50Ms: number;
@@ -54,7 +54,7 @@ export interface ColdBootWaterfallStage {
   readonly maxMs: number;
 }
 
-export interface GpuPassTimingRow {
+interface GpuPassTimingRow {
   readonly pass: string;
   readonly samples: number;
   readonly p50Ms: number;
@@ -63,13 +63,13 @@ export interface GpuPassTimingRow {
   readonly overBudget: boolean;
 }
 
-export interface QualityDownshiftSummary {
+interface QualityDownshiftSummary {
   readonly totalDownshifts: number;
   readonly pressureEvents: number;
   readonly downshiftRate: number;
 }
 
-export interface PerfRunSummaryRow {
+interface PerfRunSummaryRow {
   readonly id: string;
   readonly received_at: number;
   readonly build: string;
@@ -88,7 +88,7 @@ export interface PerfRunSummaryRow {
   readonly cold_boot_ms: number | null;
 }
 
-export interface PerfCommandCenterResponse {
+interface PerfCommandCenterResponse {
   readonly db: 'prod' | 'preview';
   readonly source: 'analytics-engine' | 'd1';
   readonly groupBy: PerfGroupBy;
@@ -509,7 +509,7 @@ export async function buildPerfCommandCenterData(
   return aggregateCenter(d1.hists, d1.counts, runs, query, 'd1');
 }
 
-export function parsePerfGroupBy(raw: string | null): PerfGroupBy {
+function parsePerfGroupBy(raw: string | null): PerfGroupBy {
   if (!raw || raw === 'build') return 'build';
   if (raw === 'gpu' || raw === 'device') return raw;
   throw new Error('groupBy: expected build, gpu, or device');

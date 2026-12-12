@@ -22,7 +22,7 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const idLimiter = new RateLimiter(10, 0.2);
 const ipLimiter = new RateLimiter(60, 1);
 
-export interface PerfRunHandlerOptions {
+interface PerfRunHandlerOptions {
   readonly idLimiter?: RateLimiter;
   readonly ipLimiter?: RateLimiter;
   readonly now?: () => number;
