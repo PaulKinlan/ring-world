@@ -37,6 +37,7 @@ describe('@arcward/render workbench gallery index', () => {
     expect(htmlFiles).toHaveLength(41);
     for (const required of [
       'craft.html',
+      'fauna.html',
       'world-markings.html',
       'system-space.html',
       'ecology.html',
