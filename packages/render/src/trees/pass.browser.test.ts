@@ -42,6 +42,7 @@ import { ShadowsPass } from '../shadows/pass.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { TerrainPass, flag as terrainFlag } from '../terrain/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import { createFallbackHiZTexture, TREE_CULL_CONFIG_BYTES } from './hiz-cull.ts';
 import impostorBakeWgsl from './impostor-bake.wgsl?raw';
 import * as localPassModule from './pass.ts';
 import {
@@ -560,7 +561,7 @@ describe('TreePass (WebGPU)', () => {
 
     const maxMesh = 200;
     const maxImp = 50;
-    const cfgData = new Uint32Array(40);
+    const cfgData = new Uint32Array(TREE_CULL_CONFIG_BYTES / 4);
     cfgData[32] = 64;
     cfgData[33] = 0;
     cfgData[34] = maxMesh;
@@ -853,6 +854,11 @@ describe('TreePass (WebGPU)', () => {
         { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
         { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        {
+          binding: 11,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
+        },
       ],
     });
     const layout = gpu.device.createPipelineLayout({ bindGroupLayouts: [bgl] });
@@ -896,7 +902,7 @@ describe('TreePass (WebGPU)', () => {
     });
     gpu.device.queue.writeBuffer(frameBuf, 0, frameData);
 
-    const cfgData = new ArrayBuffer(160);
+    const cfgData = new ArrayBuffer(TREE_CULL_CONFIG_BYTES);
     const cfgF32 = new Float32Array(cfgData);
     const cfgU32 = new Uint32Array(cfgData);
     // Frustum: +s >= 15 m passes plane0; wide open on planes 1..4.
@@ -1013,7 +1019,9 @@ describe('TreePass (WebGPU)', () => {
       size: 64 * 32,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     });
+    const fbHiZ = createFallbackHiZTexture(gpu.device);
     cleanups.push(() => {
+      fbHiZ.texture.destroy();
       frameBuf.destroy();
       cfgBuf.destroy();
       varBuf.destroy();
@@ -1043,6 +1051,7 @@ describe('TreePass (WebGPU)', () => {
         { binding: 8, resource: { buffer: visibleBuf } },
         { binding: 9, resource: { buffer: treeParamsBuf } },
         { binding: 10, resource: { buffer: visibleAuxBuf } },
+        { binding: 11, resource: fbHiZ.view },
       ],
     });
 

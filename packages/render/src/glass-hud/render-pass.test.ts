@@ -4,7 +4,9 @@ import { emptyViewState, type FrameContext, PASS_ORDER, type RenderPass } from '
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { PASS_METADATA } from '../frame/passes-lazy.ts';
 import { Renderer } from '../frame/renderer.ts';
+import glassHudPassFactory, { GLASS_HUD_FLAG, flag as glassHudPassFlag } from './pass.ts';
 import {
   createGlassHudRenderPass,
   GLASS_HUD_PASS_NAME,
@@ -310,5 +312,14 @@ describe('GlassHudRenderPass adapter & Renderer handoff (Design 66, #5378)', () 
     expect(glassBackdropView).toBeDefined();
     expect(glassBackdropView).not.toBe(glassOutputView);
     expect(debugOutputView).toBeUndefined();
+  });
+
+  it('auto-discovers pass.ts behind ?flags=glass-hud and produces GlassHudRenderPass (#5378)', () => {
+    expect(GLASS_HUD_FLAG).toBe('glass-hud');
+    expect(glassHudPassFlag).toBe('glass-hud');
+    expect(PASS_METADATA['glass-hud']).toEqual({ flag: 'glass-hud' });
+    const pass = glassHudPassFactory();
+    expect(pass).toBeInstanceOf(GlassHudRenderPass);
+    expect(pass.name).toBe('glass-hud');
   });
 });

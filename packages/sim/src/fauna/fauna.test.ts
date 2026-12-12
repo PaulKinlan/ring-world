@@ -24,6 +24,7 @@ import {
   FAUNA_BEHAVIOR_ID,
   FAUNA_MAX_CREATURES,
   faunaEnabled,
+  getFaunaHerdsBufferForTest,
   getFaunaState,
   SIM_FAUNA_FLAG,
   setFaunaEcologyProvider,
@@ -651,5 +652,34 @@ describe('sim-fauna (?flags=fauna)', () => {
       expect(Number.isFinite(wasmState.herds.anchorU[0])).toBe(true);
       expect(Number.isFinite(tsState.herds.anchorU[0])).toBe(true);
     }
+  });
+
+  it('preserves overlapping herds and scatter state incrementally across fauna cell boundaries', () => {
+    const spec = makeSpec('great', 'fauna-incremental-cell');
+    const world = createWorld([SIM_FAUNA_FLAG]);
+    setFaunaGroundProvider(world, makeFlatLandGround(20));
+    // Start inside cellS = 2, step across boundary into cellS = 3 (TILES_PER_FAUNA_CELL = 8).
+    setRing(world, spec, { ts0: 23, s: 60, u: 0, h: 22 }, [0, 0]);
+    world.clock.timeS = 43_200;
+    stepOnce(world, 1 / 60);
+
+    const before = getFaunaState(world);
+    expect(before).not.toBeNull();
+    expect(before?.creatureCount).toBeGreaterThan(0);
+    const startled = triggerFaunaScatter(world, world.view.pos, 320);
+    expect(startled).toBeGreaterThan(0);
+
+    // Cross into next cell (ts0=24); surviving overlapping herds retain flee timers instead of full wipe.
+    teleport(world, { ts0: 24, s: 2, u: 0, h: 22 }, [0, 0]);
+    stepOnce(world, 1 / 60);
+    const herdsBuf = getFaunaHerdsBufferForTest(world);
+    expect(herdsBuf).not.toBeNull();
+    let activeFleeHerds = 0;
+    if (herdsBuf) {
+      for (let h = 0; h < herdsBuf.count; h++) {
+        if ((herdsBuf.fleeTimerS[h] as number) > 0) activeFleeHerds++;
+      }
+    }
+    expect(activeFleeHerds).toBeGreaterThan(0);
   });
 });
