@@ -6,81 +6,81 @@
       "id": "crimson-dome",
       "speciesIndex": 0,
       "variant": 0,
-      "lod0Tris": 2717,
-      "lod1Tris": 598,
+      "lod0Tris": 2733,
+      "lod1Tris": 606,
       "heightM": 28.430696487426758,
       "radiusM": 18.747441138109387,
-      "fingerprint": "a3057d2077da84b8"
+      "fingerprint": "45574831d013ebd8"
     },
     {
       "id": "ember-parasol",
       "speciesIndex": 1,
       "variant": 0,
-      "lod0Tris": 2352,
-      "lod1Tris": 432,
+      "lod0Tris": 2368,
+      "lod1Tris": 440,
       "heightM": 15.487354278564453,
       "radiusM": 10.398898851566782,
-      "fingerprint": "f47b7b97fac11038"
+      "fingerprint": "f30eb54098d34f7b"
     },
     {
       "id": "frost-larch",
       "speciesIndex": 2,
       "variant": 0,
-      "lod0Tris": 2993,
-      "lod1Tris": 479,
+      "lod0Tris": 3009,
+      "lod1Tris": 487,
       "heightM": 7.640277862548828,
       "radiusM": 4.0972965276906805,
-      "fingerprint": "2e9467fa2f3860eb"
+      "fingerprint": "a33a77dc257f4cd8"
     },
     {
       "id": "glacier-cone",
       "speciesIndex": 3,
       "variant": 0,
-      "lod0Tris": 4102,
-      "lod1Tris": 626,
+      "lod0Tris": 4118,
+      "lod1Tris": 634,
       "heightM": 11.686779975891113,
       "radiusM": 6.253688077903957,
-      "fingerprint": "b93459ddfb7cd730"
+      "fingerprint": "604a761710ad5b93"
     },
     {
       "id": "mirror-willow",
       "speciesIndex": 5,
       "variant": 0,
-      "lod0Tris": 2650,
-      "lod1Tris": 345,
+      "lod0Tris": 2666,
+      "lod1Tris": 353,
       "heightM": 11.13271713256836,
       "radiusM": 8.098314184576552,
-      "fingerprint": "ef29caaac29bb27b"
+      "fingerprint": "06dfec34a91c4e1f"
     },
     {
       "id": "orchid-spire",
       "speciesIndex": 6,
       "variant": 0,
-      "lod0Tris": 3101,
-      "lod1Tris": 667,
+      "lod0Tris": 3117,
+      "lod1Tris": 675,
       "heightM": 21.208093643188477,
       "radiusM": 2.4046321786959197,
-      "fingerprint": "39ed641da520267c"
+      "fingerprint": "abdf7893d17b608e"
     },
     {
       "id": "sunburst-crown",
       "speciesIndex": 10,
       "variant": 0,
-      "lod0Tris": 2638,
-      "lod1Tris": 582,
+      "lod0Tris": 2654,
+      "lod1Tris": 590,
       "heightM": 16.73013687133789,
       "radiusM": 8.377523085141735,
-      "fingerprint": "c47da121954a1be2"
+      "fingerprint": "caf4e4f81883d842"
     },
     {
       "id": "turquoise-frond",
       "speciesIndex": 11,
       "variant": 0,
-      "lod0Tris": 2406,
-      "lod1Tris": 292,
+      "lod0Tris": 2422,
+      "lod1Tris": 300,
       "heightM": 14.608026504516602,
       "radiusM": 8.355721662467786,
-      "fingerprint": "7067fa34f643de49"
+      "fingerprint": "bba5e11cea770058"
     }
   ]
 }

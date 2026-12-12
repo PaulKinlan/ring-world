@@ -219,6 +219,13 @@ describe('impostor atlas layout math', () => {
     expect(impostorBakeWgsl).toContain('in.localNormal / max(nLen, 1e-5)');
     expect(impostorBakeWgsl).toContain('bake.dims.x,');
     expect(impostorBakeWgsl).toContain('bake.dims.y,');
+    expect(impostorBakeWgsl).toContain('in.modelPos.y < -0.05');
+    expect(impostorBakeWgsl).toContain(
+      'let soilContact = mix(0.48, 1.0, smoothstep(-0.18, 0.26, modelPos.y));',
+    );
+    expect(TREE_SURFACE_VARIATION_WGSL).toContain(
+      'let soilContact = mix(0.48, 1.0, smoothstep(-0.18, 0.26, modelPos.y));',
+    );
     expect(impostorBakeWgsl).not.toContain('shadeTreeVertexAlbedo(');
     // Per-instance impostor azimuth selection in cull.wgsl guards straight-down atan2(0,0),
     // impostor-draw.wgsl guards eager-select hLen division (#1704) and consumes precomputed visibleAux (#736).
@@ -254,7 +261,8 @@ describe('impostor atlas layout math', () => {
       const upN = clamp(normalY, -1, 1);
       const crownExposure = clamp(0.36 * hNorm + 0.34 * rNorm + 0.3 * (0.5 + 0.5 * upN), 0, 1);
       const leafShade = mix(0.64, 1.12, crownExposure);
-      const rootCollar = mix(0.72, 1.0, smoothstep(0, 0.14, hNorm));
+      const soilContact = mix(0.48, 1.0, smoothstep(-0.18, 0.26, y));
+      const rootCollar = soilContact * mix(0.76, 1.0, smoothstep(0, 0.14, hNorm));
       const underCanopy = 1.0 - 0.18 * smoothstep(0.45, 0.85, hNorm) * (1.0 - 0.5 * rNorm);
       const angle = rSq > 1e-8 ? Math.atan2(z, x) : 0;
       const furrow = Math.sin(angle * 7 + y * 0.45) * 0.65 + Math.cos(angle * 13 - y * 0.9) * 0.35;
@@ -269,11 +277,13 @@ describe('impostor atlas layout math', () => {
     expect(outerTipLeaf).toBeGreaterThan(1.06);
     expect(outerTipLeaf).toBeLessThanOrEqual(1.12);
 
+    const buriedBark = evalShadeFactor(0, -0.2, 0, 0, 20, 6, 0);
     const rootBark = evalShadeFactor(0, 0, 0, 0, 20, 6, 0);
     const midBark = evalShadeFactor(0.4, 5, 0, 0, 20, 6, 0);
     const underCrownBark = evalShadeFactor(0.3, 15, 0, 0, 20, 6, 0);
     expect(Number.isFinite(rootBark)).toBe(true);
-    expect(rootBark).toBeLessThan(0.8);
+    expect(buriedBark).toBeLessThan(rootBark);
+    expect(rootBark).toBeLessThan(0.55);
     expect(midBark).toBeGreaterThan(rootBark);
     expect(underCrownBark).toBeLessThan(midBark);
   });

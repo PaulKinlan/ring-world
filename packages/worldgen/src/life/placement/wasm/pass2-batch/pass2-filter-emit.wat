@@ -36,6 +36,7 @@
 ;;   327680  .. 344063 : EMIT_DU[4096] (f32)
 ;;   344064  .. 360447 : EMIT_NEXT[4096] (i32)
 ;;   360448  .. 491519 : OUT_INSTANCES[4096 * 8] (f32)
+;;   491520  .. 507903 : S_LAPS[2048] (f64)
 
 (module
   (memory (export "mem") 8)
@@ -173,9 +174,9 @@
             (local.set $sMax (f64.load offset=32 (local.get $spPtr)))
             (br_if $next (f64.gt (local.get $absD) (local.get $sMax)))
 
+            (local.set $h (f64.load (i32.add (i32.const 122880) (local.get $k8))))
             (if (i32.or (f64.gt (local.get $absD) (f64.const 0.35)) (f64.gt (local.get $sMax) (f64.const 0.0)))
               (then
-                (local.set $h (f64.load (i32.add (i32.const 122880) (local.get $k8))))
                 (local.set $covUB (if (result f64) (f64.le (local.get $absD) (f64.const 0.45))
                   (then (f64.const 1.0)) (else (f64.sub (f64.const 1.0) (call $ss (f64.const 0.45) (f64.const 1.15) (local.get $absD))))))
                 (local.set $sMax085 (f64.load offset=40 (local.get $spPtr)))
@@ -205,6 +206,9 @@
                       (local.get $spUB))))))
 
             (f64.store (i32.add (i32.const 221184) (local.get $k8)) (local.get $dhds))
+            (f64.store (i32.add (i32.const 491520) (local.get $k8))
+              (f64.max (f64.const 0.0)
+                (f64.sub (local.get $h) (f64.mul (f64.add (f64.load offset=0 (local.get $pOff)) (f64.load offset=8 (local.get $pOff))) (f64.const 0.5)))))
             (i32.store (i32.add (i32.const 245760) (i32.shl (local.get $s2) (i32.const 2))) (local.get $k))
             (local.set $s2 (i32.add (local.get $s2) (i32.const 1))))
           (local.set $j (i32.add (local.get $j) (i32.const 1)))
@@ -329,6 +333,25 @@
               (then (f64.const 1.0)) (else (f64.sub (f64.const 1.0) (call $ss (local.get $sMax085) (local.get $sMax) (local.get $slope))))))
             (br_if $next (f64.ge (f64.load (i32.add (i32.const 20480) (local.get $idx8)))
                                  (f64.mul (f64.mul (f64.load (i32.add (i32.const 172032) (local.get $k8))) (local.get $cov)) (local.get $spS))))
+
+            ;; Slope + convex-ridge embed (#5432), matching applySlopeRidgeEmbed 0-ULP.
+            (f64.store (i32.add (i32.const 122880) (local.get $k8))
+              (f64.sub (local.get $h)
+                (f64.min
+                  (f64.min (f64.const 0.75)
+                    (f64.add
+                      (f64.min (f64.const 0.45) (f64.max (f64.const 0.0) (f64.mul (f64.sub (local.get $slope) (f64.const 0.15)) (f64.const 0.45))))
+                      (f64.min (f64.const 0.55) (f64.max (f64.const 0.0)
+                        (f64.mul
+                          (f64.sub
+                            (f64.mul
+                              (f64.add
+                                (f64.load (i32.add (i32.const 491520) (local.get $k8)))
+                                (f64.max (f64.const 0.0) (f64.sub (local.get $h) (f64.mul (f64.add (f64.load offset=0 (local.get $pOff)) (f64.load offset=8 (local.get $pOff))) (f64.const 0.5)))))
+                              (f64.const 0.5))
+                            (f64.const 0.05))
+                          (f64.const 0.85))))))
+                  (f64.max (f64.const 0.0) (f64.mul (f64.sub (local.get $h) (f64.load (i32.const 0))) (f64.const 0.5))))))
 
             (i32.store (i32.add (i32.const 253952) (i32.shl (local.get $nAcc) (i32.const 2))) (local.get $k))
             (local.set $nAcc (i32.add (local.get $nAcc) (i32.const 1))))

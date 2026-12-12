@@ -126,7 +126,9 @@ describe('placePlants', () => {
         expect(Math.abs(pos.u)).toBeLessThanOrEqual(ctx.halfWidthM);
 
         const exactH = heightAt(ctx, pos.ts0, pos.s, pos.u);
-        expect(hInst).toBe(Math.fround(exactH));
+        expect(hInst).toBeLessThanOrEqual(Math.fround(exactH));
+        expect(hInst).toBeGreaterThanOrEqual(Math.fround(exactH - 0.75));
+        expect(hInst).toBeGreaterThan(ctx.waterLevelM);
         expect(exactH).toBeGreaterThan(ctx.waterLevelM);
         expect(exactH).toBeGreaterThanOrEqual(sp.altitudeM[0]);
         expect(exactH).toBeLessThanOrEqual(sp.altitudeM[1]);
@@ -470,7 +472,10 @@ describe('placePlants', () => {
       const hInst = tile.instances[base + PLANT_FIELD.h] as number;
       const spIdx = tile.instances[base + PLANT_FIELD.species] as number;
       const pos = posFromInstance(ctx, highKey, ds, du);
-      expect(hInst).toBe(Math.fround(heightAt(ctx, pos.ts0, pos.s, pos.u)));
+      const exactH = heightAt(ctx, pos.ts0, pos.s, pos.u);
+      expect(hInst).toBeLessThanOrEqual(Math.fround(exactH));
+      expect(hInst).toBeGreaterThanOrEqual(Math.fround(exactH - 0.75));
+      expect(hInst).toBeGreaterThan(ctx.waterLevelM);
       const mat = materialAt(ctx, pos.ts0, pos.s, pos.u);
       expect(allSp[spIdx]?.materials).toContain(ctx.materialsById[mat]?.key ?? '');
     }
@@ -633,5 +638,52 @@ describe('placePlants', () => {
   it('exposes 4 m cell constant matching the 4,096 per-tile cap', () => {
     expect(PLANT_CELL_SIZE_M).toBe(4);
     expect(PLANT_TILE_EDGE_M).toBe(256);
+  });
+
+  it('embeds trunks slightly downward on steep slopes and convex ridges while keeping flat ground exact (#5432)', () => {
+    const { spec } = ringSpecFromName('place-slope-embed', presets.tuned);
+    const ctx = ringContext(spec);
+    const count2 = tilesAround(PLANT_TILE_LEVEL, spec.circumferenceM);
+    let flatVerified = 0;
+    let slopeVerified = 0;
+
+    for (let i = 0; i < 400 && (flatVerified < 20 || slopeVerified < 20); i++) {
+      const key = {
+        level: PLANT_TILE_LEVEL,
+        ts: (i * 19) % count2,
+        tu: (i % 9) - 4,
+      };
+      const tile = placePlants(ctx, key);
+      for (let p = 0; p < tile.count; p++) {
+        const base = p * PLANT_INSTANCE_FLOATS;
+        const ds = tile.instances[base + PLANT_FIELD.ds] as number;
+        const du = tile.instances[base + PLANT_FIELD.du] as number;
+        const hInst = tile.instances[base + PLANT_FIELD.h] as number;
+        const pos = posFromInstance(ctx, key, ds, du);
+        const h = heightAt(ctx, pos.ts0, pos.s, pos.u);
+        const hpS = heightAt(ctx, pos.ts0, pos.s + 1, pos.u);
+        const hmS = heightAt(ctx, pos.ts0, pos.s - 1, pos.u);
+        const hpU = heightAt(ctx, pos.ts0, pos.s, pos.u + 1);
+        const hmU = heightAt(ctx, pos.ts0, pos.s, pos.u - 1);
+        const dhds = (hpS - hmS) * 0.5;
+        const dhdu = (hpU - hmU) * 0.5;
+        const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
+        const lapS = Math.max(0, h - (hpS + hmS) * 0.5);
+        const lapU = Math.max(0, h - (hpU + hmU) * 0.5);
+        const ridgeDrop = (lapS + lapU) * 0.5;
+
+        if (slope <= 0.15 && ridgeDrop <= 0.05) {
+          expect(hInst).toBe(Math.fround(h));
+          flatVerified++;
+        } else if (slope > 0.35 && h > ctx.waterLevelM + 2) {
+          expect(hInst).toBeLessThan(Math.fround(h));
+          expect(h - hInst).toBeGreaterThanOrEqual((slope - 0.15) * 0.45 - 1e-3);
+          expect(h - hInst).toBeLessThanOrEqual(0.75 + 1e-3);
+          slopeVerified++;
+        }
+      }
+    }
+    expect(flatVerified).toBeGreaterThan(0);
+    expect(slopeVerified).toBeGreaterThan(0);
   });
 });
