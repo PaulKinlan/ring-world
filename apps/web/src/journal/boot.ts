@@ -29,8 +29,10 @@ import {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
   FIELD_JOURNAL_READY_EVENT,
+  FIELD_JOURNAL_ROW_NOTE_EVENT,
   type FieldJournalActionDetail,
   type FieldJournalPanelDetail,
+  type FieldJournalRowNoteDetail,
   type FieldJournalStatus,
   type UiJournalEntry,
   type UiJournalSummary,
@@ -39,6 +41,7 @@ import { provinceBlendAt, type RingContext, ringContext } from '@arcward/worldge
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { addressFromView, sectorOf } from '../world.ts';
+import { FIELD_JOURNAL_ENTRY_NOTE_EVENT, type FieldJournalEntryNoteDetail } from './note-event.ts';
 import { createFieldJournalStore, type FieldJournalStore } from './store.ts';
 
 export interface AttachFieldJournalOptions {
@@ -989,8 +992,46 @@ export function attachFieldJournal(
     publish({ openDialog: true });
   };
 
+  const onRowNote = (ev: Event): void => {
+    if (stopped || !doc) return;
+    const spec = activeSpec;
+    if (!spec) return;
+    const detail = (ev as CustomEvent<FieldJournalRowNoteDetail | undefined>).detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const rowEntry = ownProp(detail, 'entry');
+    const id = ownProp(rowEntry, 'id');
+    if (typeof id !== 'string' || id.length === 0) return;
+    const stored = log.get(id);
+    if (!stored) return;
+    const entryDetail: FieldJournalEntryNoteDetail = {
+      entry: {
+        id: stored.id,
+        kind: stored.kind,
+        spec,
+        pos: { ...stored.pos },
+        look: [stored.yawRad, stored.pitchRad],
+        simTimeS: stored.simTimeS,
+        provinceId: stored.provinceId,
+        sectorCode: stored.sectorCode,
+        elevationM: stored.elevationM,
+      },
+      text: '',
+    };
+    safeCall(() =>
+      doc.dispatchEvent(
+        new CustomEvent<FieldJournalEntryNoteDetail>(FIELD_JOURNAL_ENTRY_NOTE_EVENT, {
+          detail: entryDetail,
+        }),
+      ),
+    );
+    if (typeof entryDetail.text === 'string' && entryDetail.text.trim().length > 0) {
+      detail.text = entryDetail.text;
+    }
+  };
+
   safeCall(() => doc?.addEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction));
   safeCall(() => doc?.addEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
+  safeCall(() => doc?.addEventListener(FIELD_JOURNAL_ROW_NOTE_EVENT, onRowNote));
   safeCall(() => win?.addEventListener('keydown', onKeyDown));
 
   if (activeSpec) {
@@ -1008,6 +1049,8 @@ export function attachFieldJournal(
       lastSurveyPos = null;
       earlyEntries = [];
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction));
+      safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
+      safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_ROW_NOTE_EVENT, onRowNote));
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown));
       safeCall(offView);

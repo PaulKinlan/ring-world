@@ -5,8 +5,10 @@ import {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
   FIELD_JOURNAL_READY_EVENT,
+  FIELD_JOURNAL_ROW_NOTE_EVENT,
   type FieldJournalActionDetail,
   type FieldJournalPanelDetail,
+  type FieldJournalRowNoteDetail,
   type UiJournalEntry,
   type UiJournalSummary,
 } from './types.ts';
@@ -243,6 +245,69 @@ describe('ui/panels/field-journal (Chromium #1109)', () => {
     );
     expect(dialog?.open).toBe(false);
     expect(host.hidden).toBe(true);
+  });
+
+  it('requests row notes only while dialog is open and renders sanitized .aw-journal-note prose (#5061)', () => {
+    const mounted = mountFake();
+    cleanups.push(() => mounted.ui.destroy());
+    const host = mounted.panel('field-journal');
+
+    let noteRequests = 0;
+    const onRowNote = (ev: Event): void => {
+      noteRequests++;
+      const d = (ev as CustomEvent<FieldJournalRowNoteDetail>).detail;
+      if (d.entry.id === 'p-boom') throw new Error('row note listener boom');
+      if (d.entry.kind === 'postcard') {
+        d.text = 'A quiet ridge under broken cloud.\u0000';
+      }
+    };
+    document.addEventListener(FIELD_JOURNAL_ROW_NOTE_EVENT, onRowNote);
+    cleanups.push(() => document.removeEventListener(FIELD_JOURNAL_ROW_NOTE_EVENT, onRowNote));
+
+    const photoEntry: UiJournalEntry = {
+      id: 'p-1',
+      seq: 1,
+      kind: 'postcard',
+      addressLabel: '/r/amber-hollow/tavu/12,0',
+      provinceId: 1,
+      sectorCode: 'tavu',
+      elevationM: 22,
+      distanceM: 0,
+      tags: [],
+      glyph: null,
+      simTimeS: 300,
+      pinned: false,
+    };
+    const boomEntry: UiJournalEntry = {
+      ...photoEntry,
+      id: 'p-boom',
+      seq: 2,
+    };
+
+    // Closed dialog performs zero row-note lookups.
+    document.dispatchEvent(
+      new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
+        detail: { active: true, entries: [photoEntry, boomEntry], summary: sampleSummary() },
+      }),
+    );
+    expect(noteRequests).toBe(0);
+
+    // Opening the dialog resolves and renders sanitized row notes while isolating listener errors.
+    document.dispatchEvent(
+      new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
+        detail: {
+          active: true,
+          openDialog: true,
+          entries: [photoEntry, boomEntry],
+          summary: sampleSummary(),
+        },
+      }),
+    );
+    expect(noteRequests).toBe(2);
+    const notes = host.querySelectorAll('.aw-journal-note');
+    expect(notes.length).toBe(1);
+    expect(notes[0]?.textContent).toBe('A quiet ridge under broken cloud.');
+    expect(host.querySelectorAll('.aw-journal-card').length).toBe(2);
   });
 
   it('meets < 0.10 ms idle panel update budget via measureBudget', async () => {
