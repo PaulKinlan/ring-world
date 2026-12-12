@@ -49,18 +49,41 @@ function gitInitCommit(dir: string): void {
 }
 
 describe('turbo.json & workspace script architecture', () => {
-  it('covers all global dependencies, pass-through env vars, and split tasks in root turbo.json', () => {
-    const rootTurbo = JSON.parse(readFileSync(join(REPO_ROOT, 'turbo.json'), 'utf8')) as {
-      globalDependencies: string[];
-      globalPassThroughEnv: string[];
-      tasks: Record<string, unknown>;
-    };
-    expect(rootTurbo.globalDependencies).toContain('assets/surfaces/**');
-    expect(rootTurbo.globalDependencies).toContain('assets/models/**');
+  it('scopes asset dependencies out of root turbo.json and onto asset-reading packages', () => {
+    const readTurbo = (rel: string) =>
+      JSON.parse(readFileSync(join(REPO_ROOT, rel), 'utf8')) as {
+        globalDependencies?: string[];
+        globalPassThroughEnv?: string[];
+        tasks: Record<string, { inputs?: string[] }>;
+      };
+
+    const rootTurbo = readTurbo('turbo.json');
+    expect(rootTurbo.globalDependencies ?? []).not.toContain('assets/surfaces/**');
+    expect(rootTurbo.globalDependencies ?? []).not.toContain('assets/models/**');
     expect(rootTurbo.globalPassThroughEnv).toContain('ARCWARD_BROWSER_WS_ENDPOINT');
     expect(Object.keys(rootTurbo.tasks)).toEqual(
       expect.arrayContaining(['typecheck', 'lint', 'test', 'test:node', 'test:browser', 'build']),
     );
+
+    const webTurbo = readTurbo('apps/web/turbo.json');
+    for (const task of ['test', 'test:node', 'test:browser', 'build']) {
+      expect(webTurbo.tasks[task]?.inputs).toEqual(
+        expect.arrayContaining([
+          '$TURBO_ROOT$/assets/surfaces/**',
+          '$TURBO_ROOT$/assets/models/**',
+        ]),
+      );
+    }
+
+    const renderTurbo = readTurbo('packages/render/turbo.json');
+    for (const task of ['test', 'test:node', 'test:browser']) {
+      expect(renderTurbo.tasks[task]?.inputs).toEqual(
+        expect.arrayContaining([
+          '$TURBO_ROOT$/assets/surfaces/**',
+          '$TURBO_ROOT$/assets/models/**',
+        ]),
+      );
+    }
   });
 
   it('closes all 8 package turbo.json false-cache-hit holes', () => {
