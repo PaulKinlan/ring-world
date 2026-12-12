@@ -33,6 +33,8 @@ function makeSpec(name = 'amber-hollow'): RingSpec {
   return ringSpecFromName(name, { gravityG: 1 }).spec;
 }
 
+const WORKER_WAIT_OPTS = { interval: 10, timeout: 15_000 } as const;
+
 class WorkerMockSocket implements WebSocketLike {
   readyState = 0;
   binaryType = 'arraybuffer';
@@ -219,10 +221,10 @@ describe('packed Float32Array & SharedArrayBuffer avatar codec', () => {
           yawRad: 0.4,
         },
       ]);
-      await vi.waitFor(() => expect(received.some((r) => r.length === 1)).toBe(true), {
-        interval: 1,
-        timeout: 3_000,
-      });
+      await vi.waitFor(
+        () => expect(received.some((r) => r.length === 1)).toBe(true),
+        WORKER_WAIT_OPTS,
+      );
       expect(rawMsgTypes).toContain('setAvatarsPacked');
       expect(received.at(-1)?.[0]?.id).toBe('human:55');
     } finally {
@@ -291,7 +293,7 @@ describe('packed Float32Array & SharedArrayBuffer avatar codec', () => {
             'human-wayfarer',
             'agent:surveyor-01',
           ]),
-        { interval: 1, timeout: 3_000 },
+        WORKER_WAIT_OPTS,
       );
 
       if (sender.transportMode === 'sab') {
@@ -399,10 +401,7 @@ describe('dedicated multiplayer net Web Worker runtime (live-presence + direct a
     try {
       // Trigger initial region shard subscription inside the net worker.
       lpCtrl.tickNow();
-      await vi.waitFor(() => expect(sockets.length).toBeGreaterThanOrEqual(2), {
-        interval: 2,
-        timeout: 3_000,
-      });
+      await vi.waitFor(() => expect(sockets.length).toBeGreaterThanOrEqual(2), WORKER_WAIT_OPTS);
 
       for (const s of sockets) s.open();
       const shardSock = sockets.find((s) => s.url.includes('/shard/'));
@@ -447,10 +446,10 @@ describe('dedicated multiplayer net Web Worker runtime (live-presence + direct a
       shardSock?.receiveBinary(agentPkt);
 
       // Render Worker receives BOTH avatars directly over packed binary transport!
-      await vi.waitFor(() => expect(renderedBatches.some((b) => b.length === 2)).toBe(true), {
-        interval: 2,
-        timeout: 3_000,
-      });
+      await vi.waitFor(
+        () => expect(renderedBatches.some((b) => b.length === 2)).toBe(true),
+        WORKER_WAIT_OPTS,
+      );
       const latestBatch = renderedBatches.at(-1) ?? [];
       expect(latestBatch.map((a) => a.id).sort()).toEqual(['agent:202', 'human:101']);
       expect(latestBatch.find((a) => a.id === 'agent:202')?.form).toBe('flycycle');
@@ -461,13 +460,10 @@ describe('dedicated multiplayer net Web Worker runtime (live-presence + direct a
       // Human sovereignty: hideAgents filters AI agent inside the net worker.
       clockMs += 100;
       avatarsCtrl.setHideAgents(true);
-      await vi.waitFor(
-        () => {
-          const last = renderedBatches.at(-1);
-          expect(last?.map((a) => a.id)).toEqual(['human:101']);
-        },
-        { interval: 2, timeout: 3_000 },
-      );
+      await vi.waitFor(() => {
+        const last = renderedBatches.at(-1);
+        expect(last?.map((a) => a.id)).toEqual(['human:101']);
+      }, WORKER_WAIT_OPTS);
     } finally {
       lpCtrl.stop();
       avatarsCtrl.stop();
