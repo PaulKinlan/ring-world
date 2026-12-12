@@ -44,6 +44,7 @@ import {
   baseHeightAt,
   createOverviewInlandWaterForSpec,
   ensureGeneratorForSpec,
+  type GroveOverviewPatch,
   generatorForSpec,
   needsWorldGeneratorLoad,
   type OverviewInlandWater,
@@ -64,7 +65,12 @@ import {
   computePredictiveFocusS,
 } from '../craft/lookahead.ts';
 import type { OverviewPlantsTinter } from '../overview-plants/tinter.ts';
-import { withArchGroves } from '../seed-carrying/arch-groves.ts';
+import {
+  applyArchGrovePatches,
+  archGrovePatches,
+  diffArchGrovePatches,
+  indexArchGrovePatches,
+} from '../seed-carrying/arch-groves.ts';
 import { createLowQualitySceneryGate } from '../skeleton/scenery-defaults.ts';
 import { createOpfsWorldgenCache, type OpfsWorldgenCache } from './opfs-tile-cache.ts';
 
@@ -988,16 +994,18 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     }
   };
 
-  // Planted groves on the arch (#5133, decision 2026-12-11-groves-mark-the-arch). Bands
-  // uploaded with grove texels are remembered so a removed grove's band goes up plain again.
-  const groveBands = new WeakSet<OverviewData>();
+  // Planted groves on the arch (#5133, decision 2026-12-11-groves-mark-the-arch). Each band's
+  // currently applied grove texels (including `before` RGB) are tracked so grove updates patch
+  // only the changed/removed texels via `safePatchOverview` (#5202, #5279) instead of rebuilding
+  // and re-uploading whole bands; falls back to full-band upload only when a taker declines.
+  const grovePatchesByBand = new WeakMap<OverviewData, Map<number, GroveOverviewPatch>>();
   let groveCtx: RingContext | null = null;
   let groveCtxKey: RingKey | null = null;
   const archGroves = (band: OverviewData): OverviewData => {
     if (!spec || !key || band.ringKey !== key) return band;
     const plantings = renderGroves.plantings(key);
     if (plantings.length === 0) {
-      groveBands.delete(band);
+      grovePatchesByBand.delete(band);
       return band;
     }
     try {
@@ -1005,22 +1013,64 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         groveCtx = ringContext(spec);
         groveCtxKey = key;
       }
-      const out = withArchGroves(groveCtx, band, plantings, renderGroves.timeS(key));
-      if (out === band) groveBands.delete(band);
-      else groveBands.add(band);
-      return out;
+      const patches = archGrovePatches(groveCtx, band, plantings, renderGroves.timeS(key));
+      const indexed = indexArchGrovePatches(band.width, patches);
+      if (indexed) grovePatchesByBand.set(band, indexed);
+      else grovePatchesByBand.delete(band);
+      return applyArchGrovePatches(band, patches);
     } catch (e) {
       obs.error(e, { kind: 'worldgen.overview-groves' });
       return band;
     }
   };
   renderGroves.subscribe((change) => {
-    if (change.ringKey !== key || overviewTakers.length === 0) return;
-    for (const b of bands) {
-      const shown = (overviewPlantsEnabled && tintedOverviewBands.get(b)) || b;
-      const had = groveBands.has(shown);
-      const out = archGroves(shown);
-      if (out !== shown || had) uploadRaw(out);
+    if (change.ringKey !== key || overviewTakers.length === 0 || !spec || bands.length === 0) {
+      return;
+    }
+    const plantings = renderGroves.plantings(key);
+    const timeS = renderGroves.timeS(key);
+    try {
+      if (plantings.length > 0 && (groveCtxKey !== key || !groveCtx)) {
+        groveCtx = ringContext(spec);
+        groveCtxKey = key;
+      }
+      const deltaPatches: OverviewTexelPatch[] = [];
+      const changedBands: {
+        shown: OverviewData;
+        nextPatches: readonly GroveOverviewPatch[];
+        nextMap: Map<number, GroveOverviewPatch> | null;
+      }[] = [];
+      for (const b of bands) {
+        const shown = (overviewPlantsEnabled && tintedOverviewBands.get(b)) || b;
+        if (shown.ringKey !== key) continue;
+        const prev = grovePatchesByBand.get(shown);
+        const nextPatches =
+          plantings.length > 0 && groveCtx
+            ? archGrovePatches(groveCtx, shown, plantings, timeS)
+            : [];
+        const { delta, nextMap } = diffArchGrovePatches(shown.width, prev, nextPatches);
+        if (delta.length === 0) continue;
+        for (let i = 0; i < delta.length; i++) {
+          const p = delta[i];
+          if (p) deltaPatches.push(p);
+        }
+        changedBands.push({ shown, nextPatches, nextMap });
+      }
+      if (deltaPatches.length === 0) return;
+      if (safePatchOverview(deltaPatches)) {
+        for (const entry of changedBands) {
+          if (entry.nextMap) grovePatchesByBand.set(entry.shown, entry.nextMap);
+          else grovePatchesByBand.delete(entry.shown);
+        }
+        return;
+      }
+      for (const entry of changedBands) {
+        if (entry.nextMap) grovePatchesByBand.set(entry.shown, entry.nextMap);
+        else grovePatchesByBand.delete(entry.shown);
+        uploadRaw(applyArchGrovePatches(entry.shown, entry.nextPatches));
+      }
+    } catch (e) {
+      obs.error(e, { kind: 'worldgen.overview-groves' });
     }
   });
 

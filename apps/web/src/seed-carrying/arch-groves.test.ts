@@ -11,7 +11,12 @@ import {
   ringContext,
 } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
-import { withArchGroves } from './arch-groves.ts';
+import {
+  archGrovePatches,
+  diffArchGrovePatches,
+  indexArchGrovePatches,
+  withArchGroves,
+} from './arch-groves.ts';
 
 const { spec } = ringSpecFromName('amber-hollow', presets.small) as { spec: RingSpec };
 const ctx = ringContext(spec);
@@ -73,5 +78,40 @@ describe('withArchGroves', () => {
     expect(withArchGroves(ctx, band, [p], 60)).toBe(band);
     const other = y >= height / 2 ? flatBand([0, 1]) : flatBand([height - 1, height]);
     expect(withArchGroves(ctx, other, [p], GROVE_FULL_S * 2)).toBe(other);
+  });
+
+  it('diffs added, unchanged, colour-changed, and removed grove patches cleanly (#5279)', () => {
+    const band = flatBand([0, height]);
+    const patches = archGrovePatches(ctx, band, [p], GROVE_FULL_S * 2);
+    expect(patches.length).toBeGreaterThan(0);
+
+    // 1. Add from empty -> emits all added texel RGBs.
+    const added = diffArchGrovePatches(width, undefined, patches);
+    expect(added.delta).toEqual(patches.map((t) => ({ x: t.x, y: t.y, rgb: t.rgb })));
+    expect(added.nextMap?.size).toBe(patches.length);
+
+    // 2. Identical patches -> empty delta (no GPU work).
+    const same = diffArchGrovePatches(width, added.nextMap ?? undefined, patches);
+    expect(same.delta).toEqual([]);
+    expect(same.nextMap?.size).toBe(patches.length);
+
+    // 3. Colour change on one texel -> emits only the changed texel.
+    const first = patches[0];
+    if (!first) throw new Error('expected at least one patch');
+    const recoloured = [
+      { ...first, rgb: [12, 34, 56] as readonly [number, number, number] },
+      ...patches.slice(1),
+    ];
+    const updated = diffArchGrovePatches(width, added.nextMap ?? undefined, recoloured);
+    expect(updated.delta).toEqual([{ x: first.x, y: first.y, rgb: [12, 34, 56] }]);
+
+    // 4. Remove all groves -> restores each texel's `before` RGB and clears nextMap.
+    const prevIndexed = indexArchGrovePatches(width, patches);
+    const removed = diffArchGrovePatches(width, prevIndexed ?? undefined, []);
+    expect(removed.nextMap).toBeNull();
+    expect(removed.delta).toEqual(patches.map((t) => ({ x: t.x, y: t.y, rgb: t.before })));
+    for (const d of removed.delta) {
+      expect(d.rgb).toEqual([140, 120, 90]);
+    }
   });
 });
