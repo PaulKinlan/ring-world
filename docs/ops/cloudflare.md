@@ -20,7 +20,7 @@ Actions deploy nothing and GitHub holds no Cloudflare token or secret.
 | D1, previews | `arcward_obs_preview` | `f9347cd7-3ad6-4ebb-adb7-461386e479a4` | Shared by every preview. Bound as `OBS_DB` under `previews`. |
 | Analytics Engine | `arcward_obs`, `arcward_obs_preview` | | Created by the first write. Bound as `OBS_AE`. |
 | Builds connection | `arcward` to `PaulKinlan/ring-world` (GitHub repo id `1487664091`) | repo connection `7d316e4d-7b2b-4da9-a14c-524d4423e9e2` | Production branch `main`, previews on. |
-| Schedules | `* * * * *` and `0 * * * *` on `arcward` | | Production only (`wrangler.jsonc` `triggers`); `scheduled()` in `src/worker.ts` tells them apart by cron. Every minute: send the timed notifications that are due (`src/push/sender.ts`, design 46). On the hour: clear burnt-out signal fires (#4927). |
+| Schedules | `*/5 * * * *` and `0 * * * *` on `arcward` | | Production only (`wrangler.jsonc` `triggers`); `scheduled()` in `src/worker.ts` tells them apart by cron. Every 5 minutes: send the timed notifications that are due (`src/push/sender.ts`, design 46). On the hour: clear burnt-out signal fires (#4927). |
 | Secret | `PUSH_VAPID_PRIVATE_KEY` on `arcward` | | The Web Push signing key, a P-256 private key as JWK text. Made and set through the Cloudflare connector; never in the repo or in GitHub. Unset: nothing is sent. Replacing it makes every stored push subscription useless (browsers subscribe again). |
 | Build token | "wordle-like build token" (reused) | `791f2d5b-0d02-4c88-9153-895fdb6e99e3` | Shared with the `wordle-like` Worker: deleting or rotating it breaks both. Paul chose reuse, see the decision below. |
 
@@ -47,9 +47,18 @@ Workers Builds settings (the same for production and previews except the last co
   `npx wrangler d1 migrations apply OBS_DB --remote -c wrangler.preview-migrations.jsonc && npx wrangler preview`
   (`wrangler d1 migrations apply` reads only top-level databases, so the preview
   database is named at the top level of a second, migrations-only config file.)
-- Watch paths: include `*`; exclude `docs/*`, `assets/*`, `demos/*`, `*.md`. A push
-  that changes only those starts no build.
+- Watch paths: include `*`; exclude `docs/*`, `assets/*`, `demos/*`, `*.md`, `tools/*`, `**/*.test.ts`. A push
+  that changes only those starts no build (skipping pure tooling or test-only PRs).
+- Build cache: keep the root pnpm store cached across Workers Builds runs when enabled in Cloudflare Workers & Pages build settings so `--frozen-lockfile` avoids re-downloading workspace tarballs on unchanged lockfiles.
 - Pull requests from forks are not built.
+
+## Static Asset Routing, `_headers`, and 103 Early Hints (`#5419`)
+
+- `wrangler.jsonc` configures `assets.run_worker_first` with an explicit dynamic/HTML route allowlist (`/`, `/r/*`, `/w/*`, `/day/*`, `/_/*`, `/admin`, `/admin/*`, `/mcp`, `/mcp/*`, `/health`, `/__*`, `/*.map`, `/assets/models/*.md`) and `not_found_handling: "none"`.
+- Existing static files under `/assets/*`, `/og/*`, PNG app icons, `/icon.svg`, `/manifest.webmanifest`, and `/sw.js` are served directly from Cloudflare Workers Static Assets with zero Worker invocations, while internal artifacts (`/__build-meta.json`, `/__early-hints.json`, `/__sourcemaps__/*`), blocked `.map` URLs, and missing `/assets/*` or `/og/*` paths still hit the Worker and return `404 JSON`.
+- `apps/collector/scripts/build-for-deploy.mjs` emits:
+  - `apps/web/dist/_headers`: applies `Cross-Origin-Embedder-Policy: require-corp`, `Cross-Origin-Resource-Policy` (`same-origin` for app assets/`/sw.js`, `cross-origin` for `/og/*` & PNG icons), `X-Content-Type-Options: nosniff`, immutable/revalidation `Cache-Control`, and RFC 9842 `Use-As-Dictionary` rules for core boot/worker JS and WASM chunks (capped safely under Cloudflare's 100-rule `_headers` limit).
+  - `apps/web/dist/__early-hints.json`: lists critical `<link rel="modulepreload">` / stylesheet `/assets/*` URLs parsed from `dist/index.html`; `src/router.ts` caches it per isolate and emits `Link` headers on `/` and `/r/*` HTML responses so Cloudflare dispatches **103 Early Hints** while OG metadata is injected.
 
 What each deployment gets (`wrangler.jsonc`): production has `ENV=prod`, `arcward_obs`
 and the `arcward_obs` dataset; previews have `ENV=preview`, `arcward_obs_preview` and the
