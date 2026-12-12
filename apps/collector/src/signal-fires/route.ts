@@ -110,6 +110,7 @@ export async function handleSignalFires(
           headers: {
             'Content-Type': 'application/json; charset=utf-8',
             'Cache-Control': cacheControl,
+            'X-Content-Type-Options': 'nosniff',
           },
         });
         return res;
