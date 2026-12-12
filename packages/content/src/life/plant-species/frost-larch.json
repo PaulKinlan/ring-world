@@ -3,20 +3,61 @@
   "id": "frost-larch",
   "name": "Frost Larch",
   "kind": "tree",
-  "provinceStyles": ["blue-shelf", "stillwater-pans"],
-  "materials": ["snow", "rock", "sand", "grass"],
+  "provinceStyles": [
+    "blue-shelf",
+    "stillwater-pans"
+  ],
+  "materials": [
+    "snow",
+    "rock",
+    "sand",
+    "grass"
+  ],
   "slopeMaxDeg": 44,
-  "altitudeM": [2, 1850],
+  "altitudeM": [
+    2,
+    1850
+  ],
   "waterAffinity": 0.2,
   "densityPerHa": 105,
   "clumping": 0.5,
-  "heightM": [5, 14],
-  "barkColour": [0.32, 0.36, 0.44],
-  "leafColours": [[0.36, 0.44, 0.88], [0.74, 0.88, 0.98]],
+  "heightM": [
+    5,
+    14
+  ],
+  "barkColour": [
+    0.32,
+    0.36,
+    0.44
+  ],
+  "leafColours": [
+    [
+      0.36,
+      0.44,
+      0.88
+    ],
+    [
+      0.74,
+      0.88,
+      0.98
+    ]
+  ],
+  "leafHabit": "deciduous",
+  "autumnColour": [
+    0.86,
+    0.6,
+    0.12
+  ],
   "shape": {
     "trunkTaper": 0.58,
-    "branchAngleDeg": [20, 38],
-    "branchesPerNode": [2, 3],
+    "branchAngleDeg": [
+      20,
+      38
+    ],
+    "branchesPerNode": [
+      2,
+      3
+    ],
     "lengthRatio": 0.68,
     "levels": 3,
     "gravitropism": -0.35,

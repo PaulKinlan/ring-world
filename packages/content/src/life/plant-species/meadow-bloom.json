@@ -3,14 +3,47 @@
   "id": "meadow-bloom",
   "name": "Meadow Bloom",
   "kind": "groundcover",
-  "provinceStyles": ["bloom-downs", "needle-sea"],
-  "materials": ["grass", "sand"],
+  "provinceStyles": [
+    "bloom-downs",
+    "needle-sea"
+  ],
+  "materials": [
+    "grass",
+    "sand"
+  ],
   "slopeMaxDeg": 32,
-  "altitudeM": [1, 650],
+  "altitudeM": [
+    1,
+    650
+  ],
   "waterAffinity": 0.15,
   "densityPerHa": 22000,
   "clumping": 0.55,
-  "heightM": [0.2, 0.75],
-  "barkColour": [0.12, 0.3, 0.05],
-  "leafColours": [[0.22, 0.72, 0.08], [0.68, 0.16, 0.92]]
+  "heightM": [
+    0.2,
+    0.75
+  ],
+  "barkColour": [
+    0.12,
+    0.3,
+    0.05
+  ],
+  "leafColours": [
+    [
+      0.22,
+      0.72,
+      0.08
+    ],
+    [
+      0.68,
+      0.16,
+      0.92
+    ]
+  ],
+  "leafHabit": "deciduous",
+  "autumnColour": [
+    0.62,
+    0.5,
+    0.2
+  ]
 }

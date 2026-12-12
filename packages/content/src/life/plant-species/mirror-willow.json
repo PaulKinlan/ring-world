@@ -3,20 +3,59 @@
   "id": "mirror-willow",
   "name": "Mirror Willow",
   "kind": "tree",
-  "provinceStyles": ["stillwater-pans", "redwold"],
-  "materials": ["sand", "grass"],
+  "provinceStyles": [
+    "stillwater-pans",
+    "redwold"
+  ],
+  "materials": [
+    "sand",
+    "grass"
+  ],
   "slopeMaxDeg": 18,
-  "altitudeM": [0, 180],
+  "altitudeM": [
+    0,
+    180
+  ],
   "waterAffinity": 0.85,
   "densityPerHa": 64,
   "clumping": 0.6,
-  "heightM": [8, 17],
-  "barkColour": [0.42, 0.36, 0.38],
-  "leafColours": [[0.88, 0.32, 0.54], [0.96, 0.72, 0.78]],
+  "heightM": [
+    8,
+    17
+  ],
+  "barkColour": [
+    0.42,
+    0.36,
+    0.38
+  ],
+  "leafColours": [
+    [
+      0.88,
+      0.32,
+      0.54
+    ],
+    [
+      0.96,
+      0.72,
+      0.78
+    ]
+  ],
+  "leafHabit": "deciduous",
+  "autumnColour": [
+    0.85,
+    0.72,
+    0.25
+  ],
   "shape": {
     "trunkTaper": 0.66,
-    "branchAngleDeg": [48, 72],
-    "branchesPerNode": [2, 3],
+    "branchAngleDeg": [
+      48,
+      72
+    ],
+    "branchesPerNode": [
+      2,
+      3
+    ],
     "lengthRatio": 0.78,
     "levels": 3,
     "gravitropism": -0.62,

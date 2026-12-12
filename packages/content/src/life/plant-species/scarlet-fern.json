@@ -3,14 +3,48 @@
   "id": "scarlet-fern",
   "name": "Scarlet Fern",
   "kind": "groundcover",
-  "provinceStyles": ["redwold", "banded-reach"],
-  "materials": ["grass", "rock", "sand"],
+  "provinceStyles": [
+    "redwold",
+    "banded-reach"
+  ],
+  "materials": [
+    "grass",
+    "rock",
+    "sand"
+  ],
   "slopeMaxDeg": 35,
-  "altitudeM": [2, 1000],
+  "altitudeM": [
+    2,
+    1000
+  ],
   "waterAffinity": 0.35,
   "densityPerHa": 14000,
   "clumping": 0.6,
-  "heightM": [0.35, 1.05],
-  "barkColour": [0.16, 0.05, 0.04],
-  "leafColours": [[0.64, 0.05, 0.1], [0.94, 0.28, 0.08]]
+  "heightM": [
+    0.35,
+    1.05
+  ],
+  "barkColour": [
+    0.16,
+    0.05,
+    0.04
+  ],
+  "leafColours": [
+    [
+      0.64,
+      0.05,
+      0.1
+    ],
+    [
+      0.94,
+      0.28,
+      0.08
+    ]
+  ],
+  "leafHabit": "deciduous",
+  "autumnColour": [
+    0.4,
+    0.12,
+    0.03
+  ]
 }

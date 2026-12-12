@@ -3,20 +3,56 @@
   "id": "turquoise-frond",
   "name": "Turquoise Frond",
   "kind": "tree",
-  "provinceStyles": ["needle-sea", "stillwater-pans", "banded-reach"],
-  "materials": ["sand", "grass", "rock"],
+  "provinceStyles": [
+    "needle-sea",
+    "stillwater-pans",
+    "banded-reach"
+  ],
+  "materials": [
+    "sand",
+    "grass",
+    "rock"
+  ],
   "slopeMaxDeg": 42,
-  "altitudeM": [1, 900],
+  "altitudeM": [
+    1,
+    900
+  ],
   "waterAffinity": 0.7,
   "densityPerHa": 95,
   "clumping": 0.5,
-  "heightM": [7, 16],
-  "barkColour": [0.38, 0.34, 0.28],
-  "leafColours": [[0.03, 0.56, 0.48], [0.18, 0.88, 0.42]],
+  "heightM": [
+    7,
+    16
+  ],
+  "barkColour": [
+    0.38,
+    0.34,
+    0.28
+  ],
+  "leafColours": [
+    [
+      0.03,
+      0.56,
+      0.48
+    ],
+    [
+      0.18,
+      0.88,
+      0.42
+    ]
+  ],
+  "leafHabit": "evergreen",
   "shape": {
     "trunkTaper": 0.78,
-    "branchAngleDeg": [42, 62],
-    "branchesPerNode": [3, 5],
+    "branchAngleDeg": [
+      42,
+      62
+    ],
+    "branchesPerNode": [
+      3,
+      5
+    ],
     "lengthRatio": 0.66,
     "levels": 2,
     "gravitropism": -0.22,

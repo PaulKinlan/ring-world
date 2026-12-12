@@ -3,20 +3,55 @@
   "id": "ember-parasol",
   "name": "Ember Parasol",
   "kind": "tree",
-  "provinceStyles": ["redwold", "banded-reach"],
-  "materials": ["grass", "rock", "sand"],
+  "provinceStyles": [
+    "redwold",
+    "banded-reach"
+  ],
+  "materials": [
+    "grass",
+    "rock",
+    "sand"
+  ],
   "slopeMaxDeg": 32,
-  "altitudeM": [10, 950],
+  "altitudeM": [
+    10,
+    950
+  ],
   "waterAffinity": -0.2,
   "densityPerHa": 58,
   "clumping": 0.45,
-  "heightM": [12, 22],
-  "barkColour": [0.18, 0.09, 0.05],
-  "leafColours": [[0.82, 0.16, 0.03], [0.98, 0.44, 0.06]],
+  "heightM": [
+    12,
+    22
+  ],
+  "barkColour": [
+    0.18,
+    0.09,
+    0.05
+  ],
+  "leafColours": [
+    [
+      0.82,
+      0.16,
+      0.03
+    ],
+    [
+      0.98,
+      0.44,
+      0.06
+    ]
+  ],
+  "leafHabit": "evergreen",
   "shape": {
     "trunkTaper": 0.68,
-    "branchAngleDeg": [46, 66],
-    "branchesPerNode": [2, 4],
+    "branchAngleDeg": [
+      46,
+      66
+    ],
+    "branchesPerNode": [
+      2,
+      4
+    ],
     "lengthRatio": 0.76,
     "levels": 3,
     "gravitropism": -0.05,

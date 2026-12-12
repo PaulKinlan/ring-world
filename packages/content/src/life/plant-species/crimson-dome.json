@@ -3,20 +3,59 @@
   "id": "crimson-dome",
   "name": "Crimson Dome",
   "kind": "tree",
-  "provinceStyles": ["redwold", "bloom-downs"],
-  "materials": ["grass", "sand"],
+  "provinceStyles": [
+    "redwold",
+    "bloom-downs"
+  ],
+  "materials": [
+    "grass",
+    "sand"
+  ],
   "slopeMaxDeg": 28,
-  "altitudeM": [5, 650],
+  "altitudeM": [
+    5,
+    650
+  ],
   "waterAffinity": 0.25,
   "densityPerHa": 42,
   "clumping": 0.65,
-  "heightM": [24, 42],
-  "barkColour": [0.12, 0.04, 0.05],
-  "leafColours": [[0.62, 0.03, 0.14], [0.92, 0.14, 0.34]],
+  "heightM": [
+    24,
+    42
+  ],
+  "barkColour": [
+    0.12,
+    0.04,
+    0.05
+  ],
+  "leafColours": [
+    [
+      0.62,
+      0.03,
+      0.14
+    ],
+    [
+      0.92,
+      0.14,
+      0.34
+    ]
+  ],
+  "leafHabit": "deciduous",
+  "autumnColour": [
+    0.32,
+    0.04,
+    0.05
+  ],
   "shape": {
     "trunkTaper": 0.62,
-    "branchAngleDeg": [34, 54],
-    "branchesPerNode": [2, 3],
+    "branchAngleDeg": [
+      34,
+      54
+    ],
+    "branchesPerNode": [
+      2,
+      3
+    ],
     "lengthRatio": 0.72,
     "levels": 4,
     "gravitropism": 0.12,
