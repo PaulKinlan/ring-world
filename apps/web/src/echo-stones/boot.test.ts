@@ -967,4 +967,130 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
 
     ctrl.stop();
   });
+
+  it('seeds read-only ancient Echo-Stones on fresh /r/ rings without fetch, autoplay, or consuming 24-stone cap', async () => {
+    const { spec } = ringSpecFromName('amber-reach');
+    const doc = new FakeDoc();
+    const win = new FakeWin();
+    const { player, calls } = makeFakePlayer();
+    const { store, saved } = makeMockStore();
+    const fetchSpy = vi.fn<typeof fetch>();
+    const panels: EchoStonesPanelDetail[] = [];
+    const cues: AudioCaptionCue[] = [];
+    doc.addEventListener(ECHO_STONES_EVENT, (ev) => {
+      panels.push((ev as CustomEvent<EchoStonesPanelDetail>).detail);
+    });
+    doc.addEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, (ev) => {
+      cues.push((ev as CustomEvent<AudioCaptionCue>).detail);
+    });
+
+    const sector0Stone = {
+      id: 'ancient:site:0000cafe',
+      pos: { ts0: 0, s: 80, u: 0, h: 1 },
+      timbre: 'crystal' as const,
+      cadence: 'wonder' as const,
+      phrase: {
+        direction: 'spinward' as const,
+        subject: 'ruin' as const,
+        distance: '40m' as const,
+        glyph: 'arch' as const,
+      },
+      author: 'ancient:builders',
+      createdSimS: -259_200,
+      seq: 77,
+    };
+    const sector2Stone = {
+      ...sector0Stone,
+      id: 'ancient:site:0000babe',
+      pos: { ts0: 8, s: 40, u: 0, h: 1 },
+      timbre: 'brass' as const,
+      cadence: 'beacon' as const,
+      seq: 88,
+    };
+
+    const harness = makeMockApp(spec, { ts0: 0, s: 70, u: 0, h: 1 });
+    const ctrl = attachEchoStones(harness.app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store,
+      player,
+      policyStorage: null,
+      pathname: '/r/amber-reach',
+      fetchFn: fetchSpy,
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 0 },
+      seedAncient: (_s, p) => (p.ts0 >= 6 ? [sector2Stone] : [sector0Stone]),
+    });
+    await ctrl.ready;
+
+    // Fresh arrival exposes the nearby ancient monolith while preserving totalCount === 0 and press-to-play.
+    const latest = panels.at(-1);
+    expect(latest?.stones?.map((s) => s.id)).toEqual(['ancient:site:0000cafe']);
+    expect(latest?.stones?.[0]?.author).toBe('ancient:builders');
+    expect(latest?.totalCount).toBe(0);
+    expect(ctrl.getPolicy()).toBe('manual');
+    expect(calls.some((c) => c.startsWith('play:'))).toBe(false);
+    expect(fetchSpy).toHaveBeenCalledTimes(0);
+
+    // Explicit Play plays the ancient monolith and emits its Tier 1 caption cue.
+    expect(ctrl.playStone('ancient:site:0000cafe')).toBe(true);
+    expect(calls).toContain('play:crystal:wonder');
+    expect(cues.at(-1)?.label).toContain('Echo-Stone:');
+
+    // Mute Ancient Stones stops active playback and hides ancient monoliths; unmute restores them.
+    expect(ctrl.muteAuthor('ancient:builders')).toBe(true);
+    expect(calls.at(-1)).toBe('stop');
+    expect(panels.at(-1)?.stones).toEqual([]);
+    expect(ctrl.unmuteAuthor('ancient:builders')).toBe(true);
+    expect(panels.at(-1)?.stones?.map((s) => s.id)).toEqual(['ancient:site:0000cafe']);
+
+    // Crossing sectors updates nearby ancient monoliths cleanly.
+    harness.emitView({ ts0: 8, s: 32, u: 0, h: 1 }, 10);
+    expect(panels.at(-1)?.stones?.map((s) => s.id)).toEqual(['ancient:site:0000babe']);
+
+    // Ancient stones never consume the user's 24-stone placement cap and are never written to store.save.
+    for (let i = 0; i < 24; i++) {
+      harness.emitView({ ts0: 10 + i * 2, s: 10, u: 0, h: 1 }, 20 + i * 15);
+      doc.dispatchEvent(
+        new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+          detail: {
+            type: 'place',
+            timbre: 'crystal',
+            cadence: 'beacon',
+            phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'compass' },
+          },
+        }),
+      );
+    }
+    expect(panels.at(-1)?.totalCount).toBe(24);
+    expect(saved.at(-1)?.stones.some((s) => s.author === 'ancient:builders')).toBe(false);
+
+    // The 25th user stone hits capacity cleanly.
+    harness.emitView({ ts0: 60, s: 10, u: 0, h: 1 }, 500);
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+        detail: {
+          type: 'place',
+          timbre: 'crystal',
+          cadence: 'beacon',
+          phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'compass' },
+        },
+      }),
+    );
+    expect(panels.at(-1)?.statusMessage?.kind).toBe('error');
+    expect(panels.at(-1)?.statusMessage?.text).toContain('24');
+
+    // Airless vacuum ring hides ancient monoliths cleanly.
+    const vacuumSpec: RingSpec = {
+      ...spec,
+      atmosphere: { ...spec.atmosphere, density: WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD },
+    };
+    harness.emitRingChange(vacuumSpec, { ts0: 0, s: 70, u: 0, h: 1 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(panels.at(-1)?.stones).toEqual([]);
+    expect(ctrl.playStone('ancient:site:0000cafe')).toBe(false);
+    expect(fetchSpy).toHaveBeenCalledTimes(0);
+
+    ctrl.stop();
+  });
 });
