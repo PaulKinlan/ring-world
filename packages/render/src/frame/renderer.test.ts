@@ -2095,7 +2095,10 @@ describe('device-loss recovery retries (#5315)', () => {
     return {
       gpu,
       loseFirst: (info) =>
-        firstLose?.({ reason: info?.reason ?? 'unknown', message: info?.message ?? 'TDR' }),
+        firstLose?.({
+          reason: info?.reason ?? 'unknown',
+          message: info?.message ?? 'TDR',
+        } as unknown as GPUDeviceLostInfo),
       requestAdapterCalls: () => adapterCalls,
     };
   }
