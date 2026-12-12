@@ -24,7 +24,7 @@ Even after aggressive `#4722` and `#4798` optimizations, measured unquantized Ap
 
 **Three structural observations drive this research:**
 
-1. **Terrain shading + geometry (`gpu.terrain` + `gpu.prepass`) is still ~61%–67% of the Retina GPU frame** (`3.85 ms` combined in `into-the-ground`, `3.45 ms` in `coastal`), dominated by `evaluateTerrainSurfaceGrad` material blending, multi-layer texture fetches, and overdraw behind foreground terrain, trees, and groundcover.
+1. **Terrain shading + geometry (`gpu.terrain` + `gpu.prepass`) is still ~46%–61% of the Retina GPU frame** (`3.85 ms` combined in `into-the-ground`, `3.45 ms` in `coastal`), dominated by `evaluateTerrainSurfaceGrad` material blending, multi-layer texture fetches, and overdraw behind foreground terrain, trees, and groundcover.
 2. **Compute-indirect architecture is uneven across passes:** `trees` (`cull.wgsl` + `shadow-cull.wgsl`), `groundcover` (`scatter.wgsl`), and `clouds` (`CLOUD_MARCH_WGSL` / tile reprojection) already use GPU compute compaction + `drawIndirect`/`drawIndexedIndirect`, whereas `terrain` (`TerrainPass` CPU bucket sorting + `pass.drawIndexed`), `fauna` (`FaunaHorizontalFrustum` CPU partitioning), and most scenery overlay passes still encode on CPU (`render.encode` `1.54–1.73 ms`, `+0.28–0.41 ms` across `52` scenery passes in Scoreboard v6).
 3. **Several partial next-gen primitives already exist waiting to be generalized:**
    - `packages/render/src/reflections/hiz.wgsl` computes a **single** quarter-res reversed-Z conservative `max` mip (`hizMip1`) for SSR only — not a full mip pyramid for occlusion culling.
@@ -40,7 +40,7 @@ Even after aggressive `#4722` and `#4798` optimizations, measured unquantized Ap
 #### Current Arcward Baseline & Cost
 - **Prepass + Forward Color Separation:** `PrepassPass` (`packages/render/src/prepass/pass.ts`, `PASS_ORDER.prepass = 150`) rasterizes opaque depth (`depth32float`), `normalRoughness`, and `motion` (`rg16float`, `MOTION_CLEAR_VALUE = 2`). Afterward, `TerrainPass` (`PASS_ORDER.terrain = 200`), `TreePass` (`PASS_ORDER.trees = 220`), and `GroundCoverPass` (`PASS_ORDER.groundcover = 240`) re-transform and shade into `rgba16float` scene color.
 - **Measured Metal 3 Cost:**
-  - In Scoreboard v6 (`macbook-into-the-ground-high`), `surfaces` in `gpu.terrain` (`2.471 ms`) + `surfaces` in `gpu.prepass` (`0.343 ms`) cost **`2.801 ms` (`38.3%`)** of the frame before `#4722` prepass removal (`terrain-prepass-lean2.md`).
+  - In Scoreboard v6 (`macbook-into-the-ground-high`), `surfaces` in `gpu.terrain` (`2.471 ms`) + `surfaces` in `gpu.prepass` (`0.343 ms`) cost **`2.814 ms` (`35.4%`)** of the frame before `#4722` prepass removal (`terrain-prepass-lean2.md`).
   - Even after `#4722` macro-only prepass, `TER_MAX_2_LAYERS: 1`, `TER_HAS_WATER` specialization, and `terrainParentMatUv`, **`gpu.terrain` remains `2.609–2.935 ms`** on `coastal` / `into-the-ground`, while `gpu.prepass` costs `0.788–0.911 ms`.
   - Crucially, `TerrainPass` still executes `evaluateTerrainSurfaceGrad` in fragment shaders across every visible/partially-occluded terrain quad inside `gpu.terrain`, while `TreePass` Band 0/1 alpha-cutout and dither cross-fade buckets (`buckets 128..255` in `trees/cull.wgsl`) incur `discard` HSR disruption on Apple TBDR when not separated into opaque vs fade draws.
 
@@ -315,5 +315,5 @@ To stay aligned with Arcward's multi-agent discipline (small disjoint PRs inside
 
 ## 5. Recommended Next Execution Steps
 
-1. **Do NOT touch core shared targets across multiple passes until Prototype #1 or #2 proves out cleanly behind `?flags=`** using `apps/web` + `tools/bench` Design 64 `ABBAABBA` paired runs (`--headless --enable-dawn-features=disable_timestamp_query_quantization`).
-2. **Track in `#5376`:** Feed `gpu.terrain`, `gpu.prepass`, `gpu.resolve`, and `render.encode` numbers from Prototype #1 (`terrain-clipmap`), Prototype #2 (`hiz-cull`), and Prototype #3 (`taau-reactive`, `froxel-volumetrics`) directly into the Design 64 Perf Dashboard (`tools/bench/src/auto-research/`) so every future shader change is judged automatically on real Apple Metal 3 distributions.
+1. **Do NOT touch core shared targets across multiple passes until Prototype #1 or #2 proves out cleanly behind `?flags=`** using `apps/web` + `tools/bench` for the planned Design 64 `ABBAABBA` paired runs (#5374 Phase 1 — not yet landed; `--headless --enable-dawn-features=disable_timestamp_query_quantization`).
+2. **Track in `#5376`:** Feed `gpu.terrain`, `gpu.prepass`, `gpu.resolve`, and `render.encode` numbers from Prototype #1 (`terrain-clipmap`), Prototype #2 (`hiz-cull`), and Prototype #3 (`taau-reactive`, `froxel-volumetrics`) directly into the planned Design 64 Perf Dashboard (`tools/bench/src/auto-research/`, #5374 Phase 1 — not yet landed) so every future shader change is judged automatically on real Apple Metal 3 distributions.
