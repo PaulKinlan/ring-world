@@ -124,13 +124,13 @@ describe('attachToolDock lifecycle & routing', () => {
     expect(clicked).toEqual(['[data-flag="photo-mode"]']);
     expect(navigate).not.toHaveBeenCalled();
 
-    // Invoking inactive cairns navigates cleanly to enable ?flags=...,cairns.
+    // Invoking inactive cairns navigates cleanly to enable ?flags=...,signal-cairns.
     docTarget.dispatchEvent(
       new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
-        detail: { id: 'cairns', flag: 'cairns', active: false },
+        detail: { id: 'cairns', flag: 'signal-cairns', active: false },
       }),
     );
-    expect(navigate).toHaveBeenCalledWith('/r/solace?flags=ui-tool-dock%2Ccairns');
+    expect(navigate).toHaveBeenCalledWith('/r/solace?flags=ui-tool-dock%2Csignal-cairns');
 
     // Teardown publishes dormant { active: false } cleanly.
     detach();
@@ -347,6 +347,92 @@ describe('attachToolDock lifecycle & routing', () => {
     );
     expect(dispatchedKeys.at(-1)).toEqual({ code: 'KeyL', key: 'L', shiftKey: true });
     expect(fallbackClicks).toEqual(['[data-panel="script-decoder"] button.aw-decoder-open']);
+
+    detach();
+  });
+
+  it('routes all bare-/ tucked tools and Options arcward:open-tool requests in-page without reloads', async () => {
+    const docTarget = new EventTarget();
+    const dispatchedOpenEvents: string[] = [];
+    const expectedPairs = [
+      ['sound-mixer', 'sound-mixer', 'arcward:open-sound-mixer'],
+      ['ring-minimap', 'ring-minimap', 'arcward:open-ring-minimap'],
+      ['ring-atlas', 'ring-atlas', 'arcward:open-ring-atlas'],
+      ['field-guide', 'field-guide', 'arcward:open-field-guide'],
+      ['field-journal', 'field-journal', 'arcward:open-field-journal'],
+      ['expedition-journal', 'expedition-journal', 'arcward:open-expedition-journal'],
+      ['shared-edits', 'shared-edits', 'arcward:open-shared-edits'],
+      ['live-presence', 'live-presence', 'arcward:open-live-presence'],
+      ['world-lab', 'world-lab', 'arcward:open-world-lab'],
+      ['artifacts', 'physical-artifacts', 'arcward:open-artifacts'],
+      ['fauna', 'fauna', 'arcward:open-fauna-guide'],
+      ['controls-guide', 'controls-guide', 'arcward:open-controls-guide'],
+      ['cairns', 'signal-cairns', 'arcward:open-cairns'],
+      ['echo-stones', 'echo-stones', 'arcward:open-echo-stones'],
+      ['flag-hub', 'flag-hub', 'arcward:open-flag-hub'],
+      ['flight-autopilot', 'flight-autopilot', 'arcward:open-flight-autopilot'],
+    ] as const;
+
+    for (const [, , eventName] of expectedPairs) {
+      docTarget.addEventListener(eventName, (ev) => {
+        dispatchedOpenEvents.push(eventName);
+        ev.preventDefault();
+      });
+    }
+
+    const fakeDoc = Object.assign(docTarget, {
+      body: new EventTarget(),
+      querySelector: () => null,
+    });
+    const navigate = vi.fn();
+    globalThis.document = fakeDoc as unknown as Document;
+    globalThis.window = {
+      location: { href: 'https://arcward.app/' },
+    } as unknown as Window & typeof globalThis;
+
+    let publishedItems: ToolDockDetail['items'] = [];
+    docTarget.addEventListener(TOOL_DOCK_EVENT, (ev) => {
+      const detail = (ev as CustomEvent<ToolDockDetail>).detail;
+      if (detail.active) publishedItems = detail.items;
+    });
+
+    const app = {
+      flags: expectedPairs.map(([, flag]) => flag),
+      started: Promise.resolve(true),
+    } as unknown as App;
+    const detach = attachToolDock(app, { navigate });
+    await app.started;
+    await Promise.resolve();
+
+    // Every tucked bare-/ tool appears in the published catalog with its exact flag.
+    for (const [id, flag] of expectedPairs) {
+      expect(publishedItems.find((item) => item.id === id)?.flag).toBe(flag);
+      expect(publishedItems.find((item) => item.id === id)?.active).toBe(true);
+    }
+
+    // Dispatching Options' arcward:open-tool by id OR by flag opens in-page and calls preventDefault().
+    for (const [id, flag, eventName] of expectedPairs) {
+      const evById = new CustomEvent('arcward:open-tool', {
+        cancelable: true,
+        detail: { id, flag },
+      });
+      expect(docTarget.dispatchEvent(evById)).toBe(false);
+      expect(dispatchedOpenEvents.at(-1)).toBe(eventName);
+    }
+    const evByFlagAlias = new CustomEvent('arcward:open-tool', {
+      cancelable: true,
+      detail: { id: 'signal-cairns', flag: 'signal-cairns' },
+    });
+    expect(docTarget.dispatchEvent(evByFlagAlias)).toBe(false);
+    expect(dispatchedOpenEvents.at(-1)).toBe('arcward:open-cairns');
+
+    // Inactive/unknown tool does NOT call preventDefault() so URL fallback stays intact.
+    const evInactive = new CustomEvent('arcward:open-tool', {
+      cancelable: true,
+      detail: { id: 'photo-mode', flag: 'photo-mode' },
+    });
+    expect(docTarget.dispatchEvent(evInactive)).toBe(true);
+    expect(navigate).not.toHaveBeenCalled();
 
     detach();
   });

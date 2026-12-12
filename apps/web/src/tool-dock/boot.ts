@@ -3,6 +3,8 @@
 // to active in-page tools or cleanly enables the tool's feature flag via navigation.
 import { obs } from '@arcward/obs';
 import {
+  OPTIONS_OPEN_TOOL_EVENT,
+  type OptionsOpenToolDetail,
   TOOL_DOCK_ACTION_EVENT,
   TOOL_DOCK_EVENT,
   TOOL_DOCK_READY_EVENT,
@@ -20,6 +22,7 @@ export interface ToolDockCatalogEntry {
   readonly category: ToolDockCategory;
   readonly shortcut?: string;
   readonly flag?: string;
+  readonly openEvent?: string;
   readonly alwaysActive?: boolean;
   readonly selector?: string;
   readonly dialogSelector?: string;
@@ -80,6 +83,7 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     category: 'explore',
     shortcut: 'Alt+Shift+=',
     flag: 'flight-autopilot',
+    openEvent: 'arcward:open-flight-autopilot',
     selector: '.aw-fa-pill',
   },
   {
@@ -128,6 +132,7 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     description: 'Leave harmonic pentatonic resonance markers on the ring.',
     category: 'build',
     flag: 'echo-stones',
+    openEvent: 'arcward:open-echo-stones',
     selector: '[data-panel="echo-stones"] button',
   },
   {
@@ -135,7 +140,8 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     label: 'Signal Cairns',
     description: 'Place stacked stone trail markers along your route.',
     category: 'build',
-    flag: 'cairns',
+    flag: 'signal-cairns',
+    openEvent: 'arcward:open-cairns',
     selector: '[data-panel="cairns"] button',
   },
   {
@@ -144,6 +150,7 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     description: 'Browse curated presets and toggle optional milestone features.',
     category: 'settings',
     flag: 'flag-hub',
+    openEvent: 'arcward:open-flag-hub',
     selector: '.aw-flaghub-open',
   },
   {
@@ -190,6 +197,129 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     dialogSelector: 'dialog.aw-gear-dialog',
     preferTriggerKey: true,
     triggerKey: { code: 'KeyG', key: 'G', shiftKey: true },
+  },
+  {
+    id: 'ring-minimap',
+    label: 'Ring Minimap',
+    description: 'Live overhead terrain, horizon seam & landmark minimap.',
+    category: 'explore',
+    shortcut: 'Alt+Shift+5',
+    flag: 'ring-minimap',
+    openEvent: 'arcward:open-ring-minimap',
+    selector: '.aw-rm-trigger',
+  },
+  {
+    id: 'ring-atlas',
+    label: 'World Atlas & Orrery',
+    description: 'Inspect ring geography, stations, bands & heliocentric orrery.',
+    category: 'explore',
+    shortcut: 'Alt+Shift+Z',
+    flag: 'ring-atlas',
+    openEvent: 'arcward:open-ring-atlas',
+    selector: '.aw-atlas-trigger',
+    dialogSelector: 'dialog.aw-atlas-dialog',
+  },
+  {
+    id: 'field-guide',
+    label: 'Field Guide',
+    description: 'Browse discovered flora, geology, ruins & sky phenomena.',
+    category: 'explore',
+    shortcut: 'Alt+Shift+3',
+    flag: 'field-guide',
+    openEvent: 'arcward:open-field-guide',
+    selector: '.aw-fg-pill',
+    dialogSelector: 'dialog.aw-fg-dialog',
+  },
+  {
+    id: 'field-journal',
+    label: 'Field Journal',
+    description: 'Record field notes, telemetry snapshots & ring sketches.',
+    category: 'explore',
+    flag: 'field-journal',
+    openEvent: 'arcward:open-field-journal',
+    selector: '[data-panel="field-journal"] button',
+    dialogSelector: 'dialog.aw-fj-dialog',
+  },
+  {
+    id: 'expedition-journal',
+    label: 'Expedition Journal',
+    description: 'Track distance traveled, elevation & ring exploration milestones.',
+    category: 'explore',
+    shortcut: 'Alt+Shift+1',
+    flag: 'expedition-journal',
+    openEvent: 'arcward:open-expedition-journal',
+    selector: '.aw-ej-pill',
+    dialogSelector: 'dialog.aw-ej-dialog',
+  },
+  {
+    id: 'fauna',
+    label: 'Fauna Guide',
+    description: 'Inspect spotted ring wildlife species, habitats & behaviors.',
+    category: 'explore',
+    flag: 'fauna',
+    openEvent: 'arcward:open-fauna-guide',
+    selector: '[data-panel="fauna-guide"] button',
+    dialogSelector: 'dialog.aw-fauna-dialog',
+  },
+  {
+    id: 'artifacts',
+    label: 'Physical Artifacts',
+    description: 'Survey & archive physical ring relics near your position.',
+    category: 'build',
+    flag: 'physical-artifacts',
+    openEvent: 'arcward:open-artifacts',
+    selector: '[data-panel="physical-artifacts"] button',
+    dialogSelector: 'dialog.aw-artifacts-dialog',
+  },
+  {
+    id: 'shared-edits',
+    label: 'Shared Edits',
+    description: 'Inspect & sync collaborative edits on shared worlds.',
+    category: 'build',
+    shortcut: 'Alt+Shift+X',
+    flag: 'shared-edits',
+    openEvent: 'arcward:open-shared-edits',
+    selector: '.aw-se-pill',
+  },
+  {
+    id: 'live-presence',
+    label: 'Live Presence',
+    description: 'View active explorers and shared-world presence roster.',
+    category: 'settings',
+    shortcut: 'Alt+Shift+P',
+    flag: 'live-presence',
+    openEvent: 'arcward:open-live-presence',
+    selector: '.aw-live-presence__pill',
+  },
+  {
+    id: 'sound-mixer',
+    label: 'Sound Mixer',
+    description: 'Tune music, ambience, SFX & voice volume sliders.',
+    category: 'settings',
+    shortcut: 'Alt+Shift+4',
+    flag: 'sound-mixer',
+    openEvent: 'arcward:open-sound-mixer',
+    selector: '.aw-sm-pill',
+  },
+  {
+    id: 'world-lab',
+    label: 'World Lab',
+    description: 'Switch ring seeds, climates, seasons & visual presets live.',
+    category: 'settings',
+    shortcut: 'Alt+Shift+0',
+    flag: 'world-lab',
+    openEvent: 'arcward:open-world-lab',
+  },
+  {
+    id: 'controls-guide',
+    label: 'Controls Guide',
+    description: 'Browse full keyboard, mouse, flight & gamepad bindings.',
+    category: 'settings',
+    shortcut: '?',
+    flag: 'controls-guide',
+    openEvent: 'arcward:open-controls-guide',
+    selector: '.aw-cg-trigger',
+    dialogSelector: 'dialog.aw-cg-dialog',
   },
   {
     id: 'system-space',
@@ -355,15 +485,71 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     if (!disposed) publish();
   };
 
-  const onAction = (ev: Event) => {
-    if (disposed || typeof document === 'undefined') return;
-    const rawDetail = (ev as CustomEvent<ToolDockActionDetail | undefined>).detail;
-    if (!isPlainRecord(rawDetail)) return;
-    const rawId = Object.hasOwn(rawDetail, 'id') ? rawDetail.id : undefined;
-    if (typeof rawId !== 'string') return;
-    const entry = byId.get(rawId);
-    if (!entry) return;
-    const active = Object.hasOwn(rawDetail, 'active') ? Boolean(rawDetail.active) : false;
+  const isDialogOpen = (dialogSelector: string | undefined): boolean => {
+    if (!dialogSelector || typeof document.querySelector !== 'function') return false;
+    try {
+      return document.querySelector(`${dialogSelector}[open]`) !== null;
+    } catch {
+      return false;
+    }
+  };
+
+  const dispatchTrigger = (trigger: NonNullable<ToolDockCatalogEntry['triggerKey']>): void => {
+    if (typeof KeyboardEvent === 'undefined') return;
+    try {
+      const target = document.body ?? document;
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          code: trigger.code,
+          key: trigger.key,
+          shiftKey: Boolean(trigger.shiftKey),
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    } catch {
+      // Isolate synthetic keyboard dispatch failures.
+    }
+  };
+
+  const clickSelector = (selector: string | undefined): boolean => {
+    if (!selector || typeof document.querySelector !== 'function') return false;
+    try {
+      const btn = document.querySelector<HTMLElement>(selector);
+      if (btn && typeof btn.click === 'function') {
+        btn.click();
+        return true;
+      }
+    } catch {
+      // Fall through to keyboard shortcut fallback.
+    }
+    return false;
+  };
+
+  const dispatchOpenEvent = (entry: ToolDockCatalogEntry): boolean => {
+    if (!entry.openEvent || typeof document.dispatchEvent !== 'function') return false;
+    try {
+      const openEv = new CustomEvent(entry.openEvent, {
+        cancelable: true,
+        detail: { open: true, id: entry.id, ...(entry.flag ? { flag: entry.flag } : {}) },
+      });
+      return !document.dispatchEvent(openEv);
+    } catch {
+      return false;
+    }
+  };
+
+  const isEntryActive = (entry: ToolDockCatalogEntry): boolean => {
+    if (entry.alwaysActive) return true;
+    if (lazyIds?.has(entry.id)) return true;
+    if (!entry.flag) return false;
+    const flags = app.flags;
+    if (Array.isArray(flags) && flags.includes(entry.flag)) return true;
+    const addrFlags = app.address?.flags;
+    return Array.isArray(addrFlags) && addrFlags.includes(entry.flag);
+  };
+
+  const invokeEntry = (entry: ToolDockCatalogEntry, active: boolean): void => {
     try {
       obs.event('tool_dock.invoke', { id: entry.id, active });
     } catch {
@@ -392,48 +578,10 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
       return;
     }
 
-    const isDialogOpen = (dialogSelector: string | undefined): boolean => {
-      if (!dialogSelector || typeof document.querySelector !== 'function') return false;
-      try {
-        return document.querySelector(`${dialogSelector}[open]`) !== null;
-      } catch {
-        return false;
-      }
-    };
-
-    const dispatchTrigger = (trigger: NonNullable<ToolDockCatalogEntry['triggerKey']>): void => {
-      if (typeof KeyboardEvent === 'undefined') return;
-      try {
-        const target = document.body ?? document;
-        target.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            code: trigger.code,
-            key: trigger.key,
-            shiftKey: Boolean(trigger.shiftKey),
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      } catch {
-        // Isolate synthetic keyboard dispatch failures.
-      }
-    };
-
-    const clickSelector = (selector: string | undefined): boolean => {
-      if (!selector || typeof document.querySelector !== 'function') return false;
-      try {
-        const btn = document.querySelector<HTMLElement>(selector);
-        if (btn && typeof btn.click === 'function') {
-          btn.click();
-          return true;
-        }
-      } catch {
-        // Fall through to keyboard shortcut fallback.
-      }
-      return false;
-    };
-
     if (active) {
+      if (dispatchOpenEvent(entry)) {
+        return;
+      }
       if (entry.preferTriggerKey && entry.triggerKey) {
         dispatchTrigger(entry.triggerKey);
         if (isDialogOpen(entry.dialogSelector)) return;
@@ -472,12 +620,49 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     }
   };
 
+  const onAction = (ev: Event) => {
+    if (disposed || typeof document === 'undefined') return;
+    const rawDetail = (ev as CustomEvent<ToolDockActionDetail | undefined>).detail;
+    if (!isPlainRecord(rawDetail)) return;
+    const rawId = Object.hasOwn(rawDetail, 'id') ? rawDetail.id : undefined;
+    if (typeof rawId !== 'string') return;
+    const entry = byId.get(rawId);
+    if (!entry) return;
+    const active = Object.hasOwn(rawDetail, 'active') ? Boolean(rawDetail.active) : false;
+    invokeEntry(entry, active);
+  };
+
+  const onOpenTool = (ev: Event) => {
+    if (disposed || typeof document === 'undefined') return;
+    const rawDetail = (ev as CustomEvent<OptionsOpenToolDetail | undefined>).detail;
+    if (!isPlainRecord(rawDetail)) return;
+    const rawId = Object.hasOwn(rawDetail, 'id') ? rawDetail.id : undefined;
+    const rawFlag = Object.hasOwn(rawDetail, 'flag') ? rawDetail.flag : undefined;
+    let entry: ToolDockCatalogEntry | undefined;
+    if (typeof rawId === 'string') {
+      entry = byId.get(rawId);
+    }
+    if (!entry && typeof rawFlag === 'string') {
+      for (const candidate of byId.values()) {
+        if (candidate.flag === rawFlag || candidate.id === rawFlag) {
+          entry = candidate;
+          break;
+        }
+      }
+    }
+    if (!entry) return;
+    if (!isEntryActive(entry)) return;
+    ev.preventDefault();
+    invokeEntry(entry, true);
+  };
+
   void app.started.then(
     (ok) => {
       if (!ok || disposed || typeof document === 'undefined') return;
       try {
         document.addEventListener(TOOL_DOCK_READY_EVENT, onReady);
         document.addEventListener(TOOL_DOCK_ACTION_EVENT, onAction);
+        document.addEventListener(OPTIONS_OPEN_TOOL_EVENT, onOpenTool);
       } catch {
         // Ignore synthetic listener registration throws.
       }
@@ -495,6 +680,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
       try {
         document.removeEventListener(TOOL_DOCK_READY_EVENT, onReady);
         document.removeEventListener(TOOL_DOCK_ACTION_EVENT, onAction);
+        document.removeEventListener(OPTIONS_OPEN_TOOL_EVENT, onOpenTool);
         document.dispatchEvent(
           new CustomEvent<ToolDockDetail>(TOOL_DOCK_EVENT, {
             detail: { active: false, items: [] },

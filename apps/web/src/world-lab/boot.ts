@@ -209,12 +209,19 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
     }
   };
 
+  const onOpenWorldLab = (ev: Event) => {
+    if (disposed) return;
+    ev.preventDefault();
+    publish(true);
+  };
+
   void app.started.then(
     (ok) => {
       if (!ok || disposed || typeof document === 'undefined') return;
       try {
         document.addEventListener(WORLD_LAB_READY_EVENT, onReady);
         document.addEventListener(WORLD_LAB_APPLY_EVENT, onApply);
+        document.addEventListener('arcward:open-world-lab', onOpenWorldLab);
       } catch {
         // Ignore synthetic listener registration errors.
       }
@@ -246,6 +253,7 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
       try {
         document.removeEventListener(WORLD_LAB_READY_EVENT, onReady);
         document.removeEventListener(WORLD_LAB_APPLY_EVENT, onApply);
+        document.removeEventListener('arcward:open-world-lab', onOpenWorldLab);
         document.dispatchEvent(
           new CustomEvent<WorldLabDetail>(WORLD_LAB_EVENT, {
             detail: {

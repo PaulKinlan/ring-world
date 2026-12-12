@@ -426,6 +426,7 @@ export function startSkeleton(
   const enableBareLaunchers =
     opts.hud !== false && on.some((f) => f.name === 'ui-onboarding-and-privacy');
   const activeFlagNames = new Set(on.map((f) => f.name));
+  const explicitFlagNames = new Set(Array.isArray(app.address?.flags) ? app.address.flags : []);
   const applied = app.started.then(
     (ok) => {
       if (!ok || stopped) return false;
@@ -458,7 +459,8 @@ export function startSkeleton(
         const launchers = attachBareRootLaunchers(app, {
           openRenderPort,
           openSimPort,
-          activeFlagNames,
+          activeFlagNames: explicitFlagNames,
+          injectDomUi: false,
         });
         stops.push(() => launchers.stop());
         if (!isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock')) {

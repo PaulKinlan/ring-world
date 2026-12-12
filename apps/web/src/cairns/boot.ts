@@ -54,6 +54,7 @@ export interface SignalCairnsController {
 const RENDER_WEATHERING_RESYNC_S = 300;
 
 export interface AttachSignalCairnsOptions extends CairnStoreOptions {
+  readonly showTrigger?: boolean;
   /** Dedicated MessagePort connected to `apps/web/src/workers/render.ts`. */
   readonly renderPort?: MessagePort | null;
   /** Injectable render sender (tests). */
@@ -186,6 +187,7 @@ export function attachSignalCairns(
 ): SignalCairnsController {
   const doc = opts.doc ?? globalThis.document;
   const win = opts.win ?? globalThis.window;
+  const showTrigger = opts.showTrigger !== false;
   const ownsStore = opts.store === undefined;
   const store = opts.store ?? createCairnStore(opts);
   const ownsSender = opts.renderSender === undefined && opts.renderPort != null;
@@ -440,6 +442,7 @@ export function attachSignalCairns(
 
     const detail: SignalCairnsPanelDetail = {
       active: true,
+      showTrigger,
       cairns: items,
       counts: {
         trail: currentLog.trailCount,
@@ -804,9 +807,16 @@ export function attachSignalCairns(
     syncReducedMotion();
   };
 
+  const onOpenCairns = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault();
+    openComposer();
+  };
+
   doc?.addEventListener(SIGNAL_CAIRNS_ACTION_EVENT, onAction);
   doc?.addEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady);
   doc?.addEventListener(A11Y_SETTINGS_EVENT, onA11ySettings);
+  doc?.addEventListener('arcward:open-cairns', onOpenCairns);
   win?.addEventListener('keydown', onKeyDown);
 
   const initialView = app.readCurrentView?.();
@@ -859,6 +869,7 @@ export function attachSignalCairns(
       safeCall(() => doc?.removeEventListener(SIGNAL_CAIRNS_ACTION_EVENT, onAction));
       safeCall(() => doc?.removeEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady));
       safeCall(() => doc?.removeEventListener(A11Y_SETTINGS_EVENT, onA11ySettings));
+      safeCall(() => doc?.removeEventListener('arcward:open-cairns', onOpenCairns));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown));
       lapCairn = null;
       groundCache.clear();

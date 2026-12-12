@@ -45,6 +45,7 @@ import { FIELD_JOURNAL_ENTRY_NOTE_EVENT, type FieldJournalEntryNoteDetail } from
 import { createFieldJournalStore, type FieldJournalStore } from './store.ts';
 
 export interface AttachFieldJournalOptions {
+  readonly showTrigger?: boolean;
   readonly doc?: Document;
   readonly win?: Window;
   readonly store?: FieldJournalStore;
@@ -355,6 +356,7 @@ export function attachFieldJournal(
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const ownsStore = safeOpts.store === undefined;
+  const showTrigger = safeOpts.showTrigger !== false;
   const origin = parseSafeJournalOrigin(safeOpts.origin ?? win?.location?.origin);
   const copyText = typeof safeOpts.copyText === 'function' ? safeOpts.copyText : defaultCopyText;
   const provinceIdAt =
@@ -490,6 +492,7 @@ export function attachFieldJournal(
 
     const detail: FieldJournalPanelDetail = {
       active: true,
+      showTrigger,
       ...(extra.openDialog ? { openDialog: true } : {}),
       entries,
       summary,
@@ -1029,9 +1032,16 @@ export function attachFieldJournal(
     }
   };
 
+  const onOpenFieldJournal = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    publish({ openDialog: true });
+  };
+
   safeCall(() => doc?.addEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction));
   safeCall(() => doc?.addEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
   safeCall(() => doc?.addEventListener(FIELD_JOURNAL_ROW_NOTE_EVENT, onRowNote));
+  safeCall(() => doc?.addEventListener('arcward:open-field-journal', onOpenFieldJournal));
   safeCall(() => win?.addEventListener('keydown', onKeyDown));
 
   if (activeSpec) {
@@ -1051,6 +1061,7 @@ export function attachFieldJournal(
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction));
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_ROW_NOTE_EVENT, onRowNote));
+      safeCall(() => doc?.removeEventListener('arcward:open-field-journal', onOpenFieldJournal));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown));
       safeCall(offView);
       safeCall(offSurvey);

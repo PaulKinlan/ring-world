@@ -1,0 +1,328 @@
+// Real Chromium verification for #5224 minimal default HUD on bare `/`:
+// - Removes bottom-center `#aw-hud-dock` and bare-launcher DOM strips
+// - Suppresses duplicate triggers and resting secondary pills on bare `/`
+// - Preserves standalone triggers under explicit `?flags=<name>` deep links
+// - Verifies zero overlaps at 1440x900 desktop & 390x844 phone viewports
+// - Opens tucked secondary tools in-page from Tools & Options (`arcward:open-tool`) without reload
+import { PROTOCOL_VERSION } from '@arcward/core';
+import {
+  AUDIO_CAPTIONS_STORAGE_KEY,
+  AUDIO_MUTE_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
+  OPTIONS_OPEN_TOOL_EVENT,
+} from '@arcward/ui';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import type { WorkerFactory, WorkerKind } from '../app.ts';
+import audioSoundscapeFlag from '../flags/audio-soundscape.ts';
+import controlsGuideFlag from '../flags/controls-guide.ts';
+import craftFlag from '../flags/craft.ts';
+import echoStonesFlag from '../flags/echo-stones.ts';
+import expeditionJournalFlag from '../flags/expedition-journal.ts';
+import faunaFlag from '../flags/fauna.ts';
+import fieldGuideFlag from '../flags/field-guide.ts';
+import fieldJournalFlag from '../flags/field-journal.ts';
+import flagHubFlag from '../flags/flag-hub.ts';
+import flightAutopilotFlag from '../flags/flight-autopilot.ts';
+import livePresenceFlag from '../flags/live-presence.ts';
+import physicalArtifactsFlag from '../flags/physical-artifacts.ts';
+import ringAtlasFlag from '../flags/ring-atlas.ts';
+import ringMinimapFlag from '../flags/ring-minimap.ts';
+import sharedEditsFlag from '../flags/shared-edits.ts';
+import signalCairnsFlag from '../flags/signal-cairns.ts';
+import soundMixerFlag from '../flags/sound-mixer.ts';
+import uiFlag from '../flags/ui-onboarding-and-privacy.ts';
+import worldLabFlag from '../flags/world-lab.ts';
+import { type Skeleton, startSkeleton } from './wire.ts';
+
+class FakeWorker extends EventTarget {
+  readonly kind: WorkerKind;
+
+  constructor(kind: WorkerKind) {
+    super();
+    this.kind = kind;
+  }
+
+  emit(data: unknown): void {
+    this.dispatchEvent(new MessageEvent('message', { data }));
+  }
+
+  postMessage(data: unknown): void {
+    const m = data as { type?: string };
+    if (m.type === 'init' && (this.kind === 'render' || this.kind === 'sim')) {
+      queueMicrotask(() => {
+        this.emit({
+          v: PROTOCOL_VERSION,
+          type: 'ready',
+          adapter: { vendor: 'test', description: 'fake' },
+        });
+      });
+    }
+    if (m.type === 'setRing' && this.kind === 'render') {
+      queueMicrotask(() => this.emit({ v: PROTOCOL_VERSION, type: 'firstFrame' }));
+    }
+  }
+
+  terminate(): void {}
+}
+
+function visibleRect(el: Element | null): DOMRect | null {
+  if (!el) return null;
+  if (el.closest('[hidden], .aw-clean')) return null;
+  const style = getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden') return null;
+  const r = el.getBoundingClientRect();
+  return r.width > 1 && r.height > 1 ? r : null;
+}
+
+function rectsOverlap(a: DOMRect, b: DOMRect, tol = 2): boolean {
+  return !(
+    a.right <= b.left + tol ||
+    b.right <= a.left + tol ||
+    a.bottom <= b.top + tol ||
+    b.bottom <= a.top + tol
+  );
+}
+
+const BARE_HUD_FLAGS = [
+  uiFlag,
+  audioSoundscapeFlag,
+  controlsGuideFlag,
+  craftFlag,
+  ringMinimapFlag,
+  ringAtlasFlag,
+  fieldGuideFlag,
+  expeditionJournalFlag,
+  flightAutopilotFlag,
+  soundMixerFlag,
+  livePresenceFlag,
+  sharedEditsFlag,
+  fieldJournalFlag,
+  flagHubFlag,
+  signalCairnsFlag,
+  physicalArtifactsFlag,
+  echoStonesFlag,
+  faunaFlag,
+  worldLabFlag,
+] as const;
+
+let sk: Skeleton | undefined;
+
+afterEach(async () => {
+  sk?.stop();
+  sk = undefined;
+  try {
+    localStorage.removeItem(AUDIO_MUTE_STORAGE_KEY);
+    localStorage.removeItem(AUDIO_CAPTIONS_STORAGE_KEY);
+  } catch {
+    // Ignore restricted storage cleanup errors.
+  }
+  document.documentElement.removeAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
+  document.documentElement.removeAttribute('data-arcward-audio-controls');
+  document.body.replaceChildren();
+  await page.viewport(1440, 900);
+});
+
+async function bootRoute(search: string): Promise<Skeleton> {
+  const canvas = document.createElement('canvas');
+  const message = document.createElement('div');
+  document.body.append(canvas, message);
+  const workers: WorkerFactory = (kind) => new FakeWorker(kind) as unknown as Worker;
+  const skeleton = startSkeleton(
+    {
+      canvas,
+      message,
+      location: { pathname: '/', search, hash: '' },
+      history: { replaceState: () => {}, state: null },
+      workers,
+      hasWebGPU: true,
+      workerFlags: [],
+      dev: false,
+      telemetry: false,
+      reload: null,
+      genWorkers: 1,
+    },
+    BARE_HUD_FLAGS,
+  );
+  await expect(skeleton.app.started).resolves.toBe(true);
+  await expect(skeleton.applied).resolves.toBe(true);
+  await vi.waitFor(
+    () => {
+      if (!document.querySelector('[data-panel="help"] .aw-help-trigger')) {
+        throw new Error('waiting for UI mount');
+      }
+      if (!document.querySelector('[data-panel="tool-dock"] .aw-td-trigger')) {
+        throw new Error('waiting for tool-dock activation');
+      }
+    },
+    { interval: 10, timeout: 15_000 },
+  );
+  // Allow deferred lazy flag microtasks/timers to finish settling.
+  await new Promise((r) => setTimeout(r, 80));
+  return skeleton;
+}
+
+describe('minimal default HUD on bare / (#5224)', () => {
+  it('mounts only compact corner essentials with zero #aw-hud-dock, duplicates, or overlaps at 1440x900 and 390x844', async () => {
+    await page.viewport(1440, 900);
+    sk = await bootRoute('?telemetry=off');
+
+    // Bottom launcher dock and injected launcher strips are completely gone.
+    expect(document.getElementById('aw-hud-dock')).toBeNull();
+    expect(document.querySelectorAll('.aw-bare-dock-strip, [data-aw-launcher]')).toHaveLength(0);
+
+    // Core essentials remain mounted and compact.
+    expect(visibleRect(document.querySelector('[data-panel="compass"]'))).not.toBeNull();
+    expect(
+      visibleRect(document.querySelector('[data-panel="help"] .aw-help-trigger')),
+    ).not.toBeNull();
+    expect(visibleRect(document.querySelector('[data-panel="options"] button'))).not.toBeNull();
+    expect(
+      visibleRect(document.querySelector('[data-panel="tool-dock"] .aw-td-trigger')),
+    ).not.toBeNull();
+    expect(visibleRect(document.querySelector('[data-panel="mode"]'))).not.toBeNull();
+    expect(visibleRect(document.querySelector('[data-panel="ring-picker"]'))).not.toBeNull();
+    expect(visibleRect(document.querySelector('[data-panel="time"]'))).not.toBeNull();
+    expect(visibleRect(document.querySelector('[data-panel="survey-readout"]'))).not.toBeNull();
+    expect(visibleRect(document.querySelector('[data-panel="share"]'))).not.toBeNull();
+    expect(visibleRect(document.querySelector('[data-panel="telemetry-notice"]'))).not.toBeNull();
+
+    // Every secondary resting pill/trigger is absent or hidden on bare `/`.
+    const secondarySelectors = [
+      '.aw-cg-trigger',
+      '.aw-rm-trigger',
+      '.aw-atlas-trigger',
+      '.aw-fg-pill',
+      '.aw-ej-trigger',
+      '.aw-fa-pill',
+      '.aw-sm-pill',
+      '.aw-se-pill',
+      '.aw-live-presence',
+      '[data-panel="cairns"] button',
+      '[data-panel="physical-artifacts"] button',
+      '[data-panel="echo-stones"] button',
+      '[data-panel="fauna-guide"] button',
+      '[data-panel="field-journal"] button',
+      '.aw-flaghub-open',
+      '.aw-cap-mute',
+      '.aw-cap-toggle',
+    ];
+    for (const sel of secondarySelectors) {
+      expect(
+        visibleRect(document.querySelector(sel)),
+        `${sel} must stay hidden on bare /`,
+      ).toBeNull();
+    }
+
+    // Zero duplicate visible `?` / Journal / Autopilot / Mute triggers at rest.
+    const visibleButtons = [...document.querySelectorAll('button')].filter(
+      (b) => visibleRect(b) !== null,
+    );
+    const helpTriggers = visibleButtons.filter((b) => (b.textContent ?? '').includes('?'));
+    expect(helpTriggers).toHaveLength(1);
+    expect(
+      visibleButtons.filter((b) =>
+        /\b(Journal|Autopilot|Ring Map|Sound:)\b/.test(b.textContent ?? ''),
+      ),
+    ).toHaveLength(0);
+
+    // Check zero pairwise collisions among visible HUD cards at 1440x900 and 390x844.
+    for (const [w, h] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await page.viewport(w, h);
+      await new Promise((r) => setTimeout(r, 40));
+      const panels = [...document.querySelectorAll('#arcward-ui .aw-panel')]
+        .map((el) => ({ id: el.getAttribute('data-panel') ?? 'unknown', rect: visibleRect(el) }))
+        .filter((item): item is { id: string; rect: DOMRect } => item.rect !== null);
+      for (let i = 0; i < panels.length; i++) {
+        for (let j = i + 1; j < panels.length; j++) {
+          const a = panels[i];
+          const b = panels[j];
+          if (!a || !b) continue;
+          expect(rectsOverlap(a.rect, b.rect), `${a.id} and ${b.id} overlapped at ${w}x${h}`).toBe(
+            false,
+          );
+        }
+      }
+    }
+  });
+
+  it('opens tucked secondary panels cleanly via Tools and Options arcward:open-tool without page reload', async () => {
+    sk = await bootRoute('?telemetry=off');
+
+    // Open World Lab via Options quick launcher event (`arcward:open-tool`) cleanly without reload.
+    const openWorldLab = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {
+      cancelable: true,
+      detail: { id: 'world-lab', flag: 'world-lab' },
+    });
+    expect(document.dispatchEvent(openWorldLab)).toBe(false);
+    await vi.waitFor(
+      () => {
+        const dlg = document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog');
+        if (!dlg?.open) throw new Error('waiting for world-lab dialog open');
+      },
+      { interval: 10, timeout: 10_000 },
+    );
+    document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog')?.close();
+
+    // Open Sound Mixer & Controls Guide via Tools dock buttons without page reload.
+    const tdTrigger = document.querySelector<HTMLButtonElement>(
+      '[data-panel="tool-dock"] .aw-td-trigger',
+    );
+    tdTrigger?.click();
+    const tdDialog = await vi.waitFor(
+      () => {
+        const d = document.querySelector<HTMLDialogElement>('dialog.aw-td-dialog');
+        if (!d?.open) throw new Error('waiting for tool-dock dialog');
+        return d;
+      },
+      { interval: 10, timeout: 5_000 },
+    );
+    const mixerBtn = tdDialog.querySelector<HTMLButtonElement>(
+      'button[data-tool-id="sound-mixer"]',
+    );
+    expect(mixerBtn).not.toBeNull();
+    mixerBtn?.click();
+    await vi.waitFor(
+      () => {
+        const panel = document.querySelector<HTMLElement>('.aw-sm-panel');
+        if (!panel || panel.hidden) throw new Error('waiting for sound mixer panel open');
+      },
+      { interval: 10, timeout: 5_000 },
+    );
+    document.querySelector<HTMLButtonElement>('.aw-sm-panel .aw-sm-close')?.click();
+
+    // Open Ring Minimap via `arcward:open-tool` and verify it mounts & opens without resting pill.
+    const openMap = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {
+      cancelable: true,
+      detail: { id: 'ring-minimap', flag: 'ring-minimap' },
+    });
+    expect(document.dispatchEvent(openMap)).toBe(false);
+    await vi.waitFor(
+      () => {
+        const card = document.querySelector<HTMLElement>('.aw-rm-card');
+        if (!card || card.hidden) throw new Error('waiting for ring-minimap card open');
+      },
+      { interval: 10, timeout: 5_000 },
+    );
+    expect(document.querySelector('.aw-rm-trigger')).toBeNull();
+  });
+
+  it('preserves visible standalone triggers when flags are explicitly listed in ?flags=<name>', async () => {
+    sk = await bootRoute(
+      '?flags=ring-minimap,flight-autopilot,signal-cairns,audio-soundscape&telemetry=off',
+    );
+
+    await vi.waitFor(
+      () => {
+        expect(visibleRect(document.querySelector('.aw-rm-trigger'))).not.toBeNull();
+        expect(visibleRect(document.querySelector('.aw-fa-pill'))).not.toBeNull();
+        expect(visibleRect(document.querySelector('[data-panel="cairns"] button'))).not.toBeNull();
+        expect(visibleRect(document.querySelector('.aw-cap-mute'))).not.toBeNull();
+      },
+      { interval: 10, timeout: 15_000 },
+    );
+  });
+});

@@ -55,6 +55,7 @@ afterEach(() => {
     // Ignore storage restriction.
   }
   document.documentElement.removeAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
+  document.documentElement.removeAttribute('data-arcward-audio-controls');
   document.body.replaceChildren();
 });
 
@@ -230,22 +231,72 @@ describe('audio-soundscape browser flag (#178)', () => {
       { interval: 5, timeout: 15_000 },
     );
 
-    expect(captionsPanel.mute.getAttribute('aria-pressed')).toBe('false');
-    expect(captionsPanel.mute.textContent).toBe('Sound: On');
-    expect(captionsPanel.toggle.getAttribute('aria-pressed')).toBe('true');
+    // Bare `/` hides standalone audio mute/captions buttons while keeping captions functional (#5224).
+    expect(document.documentElement.getAttribute('data-arcward-audio-controls')).toBe('off');
+    const bareBar = captionsPanel.el.querySelector<HTMLElement>('.aw-cap-bar');
+    expect(bareBar?.hidden).toBe(true);
 
-    captionsPanel.mute.click();
-    expect(captionsPanel.mute.getAttribute('aria-pressed')).toBe('true');
-    expect(captionsPanel.mute.textContent).toBe('Sound: Muted');
-    expect(localStorage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe('muted');
-
-    // Directional captions continue working even while sound is muted.
+    // Directional captions still render while sound controls live in Options.
     document.dispatchEvent(
       new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
         detail: { kind: 'rim-shear', label: 'Rim-wall shear', direction: 'left' },
       }),
     );
     expect(captionsPanel.el.textContent).toContain('Rim-wall shear');
+
+    // Explicit `?flags=audio-soundscape` surfaces the standalone mute + captions controls.
+    sk.stop();
+    sk = undefined;
+    document.body.replaceChildren();
+    const canvasEx = document.createElement('canvas');
+    const messageEx = document.createElement('div');
+    document.body.append(canvasEx, messageEx);
+
+    sk = startSkeleton(
+      {
+        canvas: canvasEx,
+        message: messageEx,
+        location: {
+          pathname: '/',
+          search: '?flags=audio-soundscape&telemetry=off',
+          hash: '',
+        },
+        history: { replaceState: () => {}, state: null },
+        workers,
+        hasWebGPU: true,
+        workerFlags: [],
+        dev: false,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag, soundscapeFlag],
+    );
+    await expect(sk.app.started).resolves.toBe(true);
+    await expect(sk.applied).resolves.toBe(true);
+    expect(document.documentElement.getAttribute('data-arcward-audio-controls')).toBe('on');
+
+    const explicitPanel = await vi.waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+        const mute = el?.querySelector<HTMLButtonElement>('.aw-cap-mute');
+        const toggle = el?.querySelector<HTMLButtonElement>('.aw-cap-toggle');
+        if (!el || !mute || !toggle || mute.closest('[hidden]')) {
+          throw new Error('waiting for visible explicit mute and caption controls');
+        }
+        return { el, mute, toggle };
+      },
+      { interval: 5, timeout: 15_000 },
+    );
+
+    expect(explicitPanel.mute.getAttribute('aria-pressed')).toBe('false');
+    expect(explicitPanel.mute.textContent).toBe('Sound: On');
+    expect(explicitPanel.toggle.getAttribute('aria-pressed')).toBe('true');
+
+    explicitPanel.mute.click();
+    expect(explicitPanel.mute.getAttribute('aria-pressed')).toBe('true');
+    expect(explicitPanel.mute.textContent).toBe('Sound: Muted');
+    expect(localStorage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe('muted');
 
     sk.stop();
     sk = undefined;

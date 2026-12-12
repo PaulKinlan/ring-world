@@ -29,8 +29,22 @@
 - **Browser & Node tests updated in `@arcward/ui`:**
   - Updated collapsed-by-default assertions in `ring-picker`, `time`, `mode`, `survey-readout` `.browser.test.ts` and `options/panel.test.ts`; added `showTrigger: false` coverage in `cairns`, `fauna-guide`, `field-journal`, and `flag-hub` `.test.ts`.
 
-### Slice 2 — `apps/web` bare-`/` decluttering, unified `Tools` catalog & verification
-- *Pending next commit.*
+### Slice 2 — `apps/web` bare-`/` decluttering, unified `Tools` catalog & in-page routing
+- **Decision (`docs/decisions/2026-12-12-minimal-default-hud.md`, `Status: proposed`)**: documented minimal default HUD policy keeping compact corner essentials on bare `/` while preserving explicit `?flags=<name>` standalone triggers.
+- **`apps/web/src/ui/onboarding-boot.ts`**: removed `attachLauncherDock(document)` (`#aw-hud-dock`) so the bottom-center pill bar no longer mounts.
+- **`apps/web/src/skeleton/wire.ts` & `apps/web/src/skeleton/bare-launchers.ts`**:
+  - Passed `activeFlagNames: explicitFlagNames` (`app.address?.flags`) and `injectDomUi: false` (now the default) so bare `/` stops injecting `.aw-bare-dock-strip` / `Craft` / `PILOT` / `Dig|Draw|Build` DOM strips.
+  - Wired `launch('flight-autopilot')` to delegate first via cancelable `arcward:open-flight-autopilot` (`ev.preventDefault()`) and `launch('craft')` to reuse `craftUiApi(app)` / `[data-panel="craft"] button`, preventing duplicate controllers or broken selectors.
+- **`apps/web/src/tool-dock/boot.ts`**:
+  - Fixed `id: 'cairns'` from `flag: 'cairns'` to `flag: 'signal-cairns'` (`#5225` alignment).
+  - Added bare-`/` tucked tools (`ring-minimap`, `ring-atlas`, `field-guide`, `field-journal`, `expedition-journal`, `fauna`, `artifacts`, `shared-edits`, `live-presence`, `sound-mixer`, `world-lab`, `controls-guide`) with `openEvent` bindings.
+  - Subscribed to `@arcward/ui`'s `OPTIONS_OPEN_TOOL_EVENT` (`arcward:open-tool`, `ev.preventDefault()` for active/lazy tools) so `Options` quick launchers open panels in-page with zero full-page reload.
+- **Secondary flags, stubs & bridges (`flags/*.ts`, stubs, boots)**:
+  - `flags/audio-soundscape.ts`: sets `data-arcward-audio-controls="off"` on bare `/` (`"on"` when explicit), syncing `showControls` in `arcward:audio-soundscape-state`.
+  - `controls-guide`, `ring-minimap`, `ring-atlas`, `field-guide`, `expedition-journal`, `flight-autopilot`, `sound-mixer`, `live-presence`, `shared-edits`, `field-journal`, `flag-hub`, `signal-cairns`, `physical-artifacts`, `echo-stones`, `fauna`, `world-lab`: added `mountTrigger` / `showTrigger` / `showGuideTrigger` options (`false` on bare `/` default, `true` when explicitly listed in `app.address.flags` or called directly, plus shared `/w/` for `shared-edits`), suppressed bare-`/` `?` override in `controls-guide` so `@arcward/ui` `Help` owns `?`, and wired `arcward:open-*` cancelable listeners for in-page open/toggle.
+- **Tests updated/added in `apps/web`**:
+  - Updated bare-`/` assertions and explicit-flag parity tests in `flags/{defer-slice-2c,field-journal,flight-autopilot,ring-minimap,audio-soundscape}.test.ts`, `flags/audio-soundscape.browser.test.ts`, `skeleton/bare-launchers.{test,browser.test}.ts`, and `tool-dock/boot.test.ts`.
+  - Added `apps/web/src/skeleton/minimal-hud.browser.test.ts` covering `1440×900` + `390×844` zero-overlap/zero-duplicate layout, Tools/Options in-page opens, and explicit `?flags=...` restoration.
 
 ## Checks (Slice 1, off-GPU)
 - `node tools/check/src/exports-cli.ts --write --mode public --pkg packages/ui` — clean
