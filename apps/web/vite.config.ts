@@ -16,6 +16,21 @@ export const COLLECTOR_STATE = resolve(repo, 'apps/collector/.wrangler/state');
 export const COLLECTOR_CONFIG = resolve(repo, 'apps/collector/wrangler.jsonc');
 
 /**
+ * Shared Cloudflare Vite plugin options. Under Vitest (`VITEST` set), uses ephemeral Worker state
+ * and disables the fixed `9229` inspector port so concurrent worktrees and parallel test runners
+ * never contend on `SQLITE_BUSY` or `EADDRINUSE 127.0.0.1:9229` (#5200).
+ */
+export function cloudflareDevOptions(isVitest = Boolean(process.env.VITEST)): {
+  readonly persistState: false | { readonly path: string };
+  readonly inspectorPort?: false;
+} {
+  if (isVitest) {
+    return { persistState: false, inspectorPort: false };
+  }
+  return { persistState: { path: COLLECTOR_STATE } };
+}
+
+/**
  * The build id every telemetry record carries (08): the commit Workers Builds is building,
  * else the local checkout's commit, else `dev`. A local build with uncommitted changes
  * gets `-dirty`.
@@ -154,7 +169,7 @@ export default defineConfig(({ command }) => {
               // wrangler.jsonc's top level is production; local runs set ENV=dev themselves
               // (docs/ops/cloudflare.md), which turns on /_/dev/recent.
               config: (c) => ({ vars: { ...c.vars, ENV: 'dev' } }),
-              persistState: { path: COLLECTOR_STATE },
+              ...cloudflareDevOptions(),
             }),
           ]
         : [surfaces(repo), models(repo), serviceWorker(currentBuildId)],
