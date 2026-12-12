@@ -2,7 +2,12 @@
 // Loaded lazily inside flag `apply()` so bare `/` cold boot skips `@arcward/sim` and `@arcward/worldgen`.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  isEditableKeyTarget,
+  localizeShortcutLabel,
+} from '../keyboard-guards.ts';
 import type { FlightAutopilotController } from './boot.ts';
 
 const HOTKEY_CODE = 'Equal';
@@ -164,13 +169,15 @@ export function attachFlightAutopilotStub(app: App): () => void {
     pill.dataset.active = 'false';
     pill.setAttribute('aria-haspopup', 'dialog');
     pill.setAttribute('aria-expanded', 'false');
-    pill.setAttribute('aria-label', `Flight Autopilot: Off (${HOTKEY_LABEL})`);
+    const shortcutLabel = localizeShortcutLabel(HOTKEY_LABEL, doc.defaultView?.navigator);
+    pill.setAttribute('aria-keyshortcuts', HOTKEY_LABEL);
+    pill.setAttribute('aria-label', `Flight Autopilot: Off (${shortcutLabel})`);
 
     const label = doc.createElement('span');
     label.textContent = 'Autopilot · Off';
     const kbd = doc.createElement('span');
     kbd.className = 'aw-fa-kbd';
-    kbd.textContent = HOTKEY_LABEL;
+    kbd.textContent = shortcutLabel;
     pill.append(label, kbd);
     pill.addEventListener('click', activate);
 
