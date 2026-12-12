@@ -112,6 +112,7 @@ export function fourTierQualityUiBridge(app: unknown): {
 
 const flag: FeatureFlag = {
   name: 'ui-onboarding-and-privacy',
+  defaults: { group: 'core', order: 0 },
   task: 'ui-onboarding-and-privacy',
   hub: {
     label: 'Onboarding & Privacy',

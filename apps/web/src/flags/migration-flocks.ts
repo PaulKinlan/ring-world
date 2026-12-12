@@ -28,6 +28,7 @@ function closePortQuietly(port: MessagePort | null): void {
 
 const flag: FeatureFlag = {
   name: MIGRATION_FLOCKS_FLAG,
+  defaults: { group: 'living-ring', order: 8 },
   task: 'feat-render-migration-flocks',
   turnsOn: 'M3 seasonal sky-migration V-formations & high-altitude thermal flocks',
   configure(opts) {
