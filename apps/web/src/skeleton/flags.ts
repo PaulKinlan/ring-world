@@ -6,6 +6,7 @@
 // the default. How to add one: docs/ops/skeleton.md.
 import type { FlagHubMilestoneId } from '@arcward/ui';
 import type { App, AppOptions } from '../app.ts';
+import type { FlagLifecycleStage } from './flag-lifecycle.ts';
 import { mountLazyFlag, yieldAnimationFrame } from './frame-yield.ts';
 
 export { mountLazyFlag };
@@ -80,6 +81,12 @@ export interface FeatureFlag {
   readonly replacesSkeletonHud?: boolean;
   /** True when graduated to core default-on (opt out via `no-<name>` or `-<name>`). */
   readonly defaultEnabled?: boolean;
+  /** Governance lifecycle stage (`apps/web/src/skeleton/flag-lifecycle.ts`). */
+  readonly stage?: FlagLifecycleStage;
+  /** Tracking GitHub issue number; required for `'experimental'` and `'deprecated'` flags. */
+  readonly ownerIssue?: number;
+  /** Optional target review ISO date (`YYYY-MM-DD`). */
+  readonly reviewBy?: string;
   /**
    * Before boot: change the options the page starts with. Runs synchronously.
    * May return a teardown callback that runs on `skeleton.stop()` even if boot fails
