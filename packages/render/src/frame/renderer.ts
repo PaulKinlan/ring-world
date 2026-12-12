@@ -65,7 +65,6 @@ import {
   type FrameHooks,
   findFrameHooks,
   finishPostOverlayFrame,
-  type HifiFrameContext,
   hasPostOverlayPass,
   NO_INTERNAL_PIXEL_CAP_FLAG,
   needsHifiTargets,
@@ -75,6 +74,12 @@ import {
   syncPostOverlayContextForPass,
 } from './hifi-hooks.ts';
 import { HifiTargets } from './hifi-targets.ts';
+import {
+  createInitialFrameContext,
+  type NextGenFrameContext,
+  NextGenFramePlumbing,
+  type NextGenRendererOptions,
+} from './nextgen-hooks.ts';
 import { CanvasOutput, type Output, TextureOutput } from './output.ts';
 import {
   isPassEnabled,
@@ -121,7 +126,7 @@ export interface SnapshotSource {
   sequence(): number;
 }
 
-export interface RendererOptions {
+export interface RendererOptions extends NextGenRendererOptions {
   /** Where frames are shown. Leave out to draw into a texture of `size` instead (tests, benches). */
   canvas?: OffscreenCanvas | HTMLCanvasElement;
   /** Drawing size without a canvas, device pixels. Default 640 x 360. */
@@ -316,7 +321,8 @@ export class Renderer {
   readonly #commands: GPUCommandBuffer[] = [];
   readonly #hooks: PostToneMapHook[] = [];
   readonly #hist: Hists;
-  readonly #ctx: HifiFrameContext;
+  readonly #nextGen: NextGenFramePlumbing;
+  readonly #ctx: NextGenFrameContext;
   #explicitFrameHooks: FrameHooks | null = null;
   #passFrameHooks: FrameHooks | null = null;
   #hifiActive = false;
@@ -408,32 +414,31 @@ export class Renderer {
       submit: obs.hist(renderPhaseMetric('submit')),
       frame: obs.hist(frameMetric('render')),
     };
-    this.#ctx = {
-      device: undefined as unknown as GPUDevice,
-      encoder: undefined as unknown as GPUCommandEncoder,
-      colorView: undefined as unknown as GPUTextureView,
-      depthView: undefined as unknown as GPUTextureView,
-      frameUniforms: undefined as unknown as GPUBuffer,
-      view: this.view,
-      origin: { absS: 0, u: 0, h: 0 },
-      ring: undefined as unknown as RingSpec,
-      timeS: 0,
-      quality: opts.quality,
-      width: 1,
-      height: 1,
-      targets: undefined,
-      passes: this.#passes,
-      prepassRan: false,
-      prepassPreparedSeq: -1,
-      resolvedHistory: false,
-      dtS: DEFAULT_FRAME_MS / 1000,
-      outputView: undefined,
-      outputTexture: undefined,
-      outputFormat: undefined,
-      postToneMapHooks: undefined,
-      postToneMapHooksRan: false,
-      artDials: this.uniforms.artDials,
-    };
+    this.#nextGen = new NextGenFramePlumbing(opts);
+    this.#ctx = createInitialFrameContext(
+      this.view,
+      opts.quality,
+      this.#passes,
+      this.uniforms.artDials,
+      DEFAULT_FRAME_MS / 1000,
+    );
+  }
+
+  /** Accessor for opt-in next-gen Hi-Z, reactive mask, and RCAS plumbing. */
+  get nextGen(): NextGenFramePlumbing {
+    return this.#nextGen;
+  }
+
+  setHiZOcclusion(enabled: boolean): void {
+    this.#nextGen.setHizOcclusion(enabled, this.#passes);
+  }
+
+  setReactiveMask(enabled: boolean): void {
+    this.#nextGen.setReactiveMask(enabled, this.#passes);
+  }
+
+  setRcasSharpness(sharpness: number): void {
+    this.#nextGen.setRcasSharpness(sharpness, this.#passes);
   }
 
   /** Creates the device and everything on it. Rejects with NoWebGpuError when there is no WebGPU. */
@@ -969,6 +974,7 @@ export class Renderer {
       if (ring) {
         ctx.ring = ring;
         const passes = this.#passes;
+        this.#nextGen.prepareFrame(device, passEncoder, ctx, width, height, passes);
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i] as FrameHookPass;
           if (!p.prepareShadows) continue;
@@ -1064,6 +1070,7 @@ export class Renderer {
           if (p.order === PASS_ORDER.resolve && this.#hifiActive) {
             ctx.resolvedHistory = true;
           }
+          this.#nextGen.afterPass(device, passEncoder, p, ctx, coalescer, passes);
           if (i === postIdx && ctx.outputTexture && ctx.outputView) {
             coalescer.flush();
             endPostPassContext(ctx, hasPostOverlay, this.#hooks, passEncoder);
@@ -1087,6 +1094,7 @@ export class Renderer {
       this.#coalescer.abandon();
       ctx.sharedColorPass = undefined;
       clearPostOverlayContext(ctx);
+      this.#nextGen.finishFrame(ctx);
       ctx.postToneMapHooks = undefined;
       this.#encoding = false;
     }
@@ -1641,6 +1649,7 @@ export class Renderer {
       const p = this.#passes[i];
       if (takesRenderFlags(p)) p.setRenderFlags(flags);
     }
+    this.#nextGen.applyToPasses(this.#passes);
   }
 
   #applyShaderDebugState(): void {
@@ -1693,6 +1702,8 @@ export class Renderer {
 
   #teardown(): void {
     this.#coalescer.abandon();
+    this.#nextGen.finishFrame(this.#ctx);
+    this.#nextGen.teardown();
     this.#ctx.sharedColorPass = undefined;
     this.#ctx.encoder = undefined as unknown as GPUCommandEncoder;
     this.#ctx.colorView = undefined as unknown as GPUTextureView;
