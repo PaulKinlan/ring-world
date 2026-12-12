@@ -4,6 +4,7 @@ import { checkContentManifest } from './content-manifest.ts';
 import { checkDecisions } from './decisions.ts';
 import { checkDeterminism } from './determinism.ts';
 import { checkExports } from './exports.ts';
+import { checkFlagLifecycle } from './flag-lifecycle.ts';
 import { checkHudZLadder } from './hud-z-ladder.ts';
 import { checkImports } from './imports.ts';
 import { checkIpHygiene } from './ip-hygiene.ts';
@@ -49,6 +50,7 @@ export function runAll(
       ...checkContentManifest(root),
       ...checkTestHygiene(root),
       ...checkPrQualityGuards(root),
+      ...checkFlagLifecycle(root),
       ...runRatchets(root, { skipBundleBudget: options.skipBundleBudget === true }),
     ];
   });
@@ -64,6 +66,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, ratchets',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, ratchets',
   );
 }
