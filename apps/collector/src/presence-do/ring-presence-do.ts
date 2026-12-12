@@ -1,34 +1,47 @@
 // Phase-2 `RingPresenceDO`: ring-wide coarse sector heartbeat & constellation aggregator
 // (`docs/design/37-mcp-webmcp-and-shared-worlds.md`, `docs/design/32-telemetry-privacy.md`).
-//   - `POST   /heartbeat`                  -> upsert actor heartbeat (`TTL 180 s`, `'stealth'` default)
-//   - `DELETE /heartbeat?authorId=<id>`    -> clean sign-off removal
+//   - `GET    /ws`                          -> Hibernating WebSocket (`hello`/`heartbeat`/`ping`/`visibility`/`set_hide_agents`)
+//   - `POST   /heartbeat`                   -> upsert actor heartbeat (`TTL 180 s`, `'stealth'` default)
+//   - `DELETE /heartbeat?authorId=<id>`     -> clean sign-off removal
 //   - `GET    /constellations?hideAgents=1` -> sector constellations & active human/agent counts
 //
 // Privacy & safety guarantees:
 //   1. Default visibility is `'stealth'` (zero public sector disclosure unless opted into `'public'`/`'rally'`).
 //   2. `exactPos` is strictly stripped unless `visibility === 'rally'`.
 //   3. Closed activity enum + mandatory `agent:` prefix discipline (zero free text, zero spoofing).
-import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
+import type { Env } from '../env.ts';
+import { readLimited, TooLarge } from '../lib/body.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { parseAuthorId, parseRingKey } from '../routes/world-validate.ts';
 import {
+  acquireWsPair,
+  buildConstellationsSnapshot,
+  isValidPresenceAttachment,
+  parseExactRallyPos,
+  parsePresenceWsControl,
+  type RingPresenceSocketAttachment,
+  safePresenceClose,
+  safePresenceSend,
+  sanitizeStoredHeartbeat,
+} from './ring-presence-ws.ts';
+import { noStoreJson, noStoreMethodNotAllowed, parseBoolParam } from './shard-helpers.ts';
+import {
   type DoStateLike,
+  type DoWebSocketLike,
   type ExactRallyPos,
   isPresenceActivity,
   isPresenceVisibility,
   MAX_SHARD_TEXT_BYTES,
   PRESENCE_HEARTBEAT_TTL_MS,
-  type PresenceActivity,
   type PresenceVisibility,
   parseSectorKey,
   type RingConstellationsResponse,
   type RingPresenceHeartbeat,
   ringPresenceDoId,
-  type SectorConstellation,
   validatePresenceAuthor,
 } from './types.ts';
 
-export { ringPresenceDoId };
+export { type RingPresenceSocketAttachment, ringPresenceDoId };
 
 const STORAGE_KEY_HEARTBEATS = 'v1:heartbeats';
 const MAX_STORED_HEARTBEATS = 4_096;
@@ -38,98 +51,20 @@ export interface RingPresenceDoOptions {
   readonly ttlMs?: number;
   readonly now?: () => number;
   readonly limiter?: RateLimiter;
+  /** Optional custom WebSocket pair factory for Node tests (defaults to `workerd` `WebSocketPair`). */
+  readonly createSocketPair?: () => { client: unknown; server: DoWebSocketLike };
 }
-
-const INT32_MIN = -0x80000000;
-const INT32_MAX = 0x7fffffff;
 
 type OptionalAlarmDeleteStorage = NonNullable<DoStateLike['storage']> & {
   deleteAlarm?: () => Promise<void>;
 };
 
-function normZero(n: number): number {
-  return Object.is(n, -0) ? 0 : n;
-}
-
-function noStoreJson(body: unknown, status = 200): Response {
-  const res = json(body, status);
-  res.headers.set('Cache-Control', 'no-store');
-  res.headers.set('X-Content-Type-Options', 'nosniff');
-  return res;
-}
-
-function noStoreMethodNotAllowed(allow: string): Response {
-  const res = methodNotAllowed(allow);
-  res.headers.set('Cache-Control', 'no-store');
-  res.headers.set('X-Content-Type-Options', 'nosniff');
-  return res;
-}
-
-function parseBoolParam(raw: string | null): boolean {
-  const v = (raw ?? '').trim().toLowerCase();
-  return v === '1' || v === 'true';
-}
+type OptionalBlockConcurrencyState = DoStateLike & {
+  blockConcurrencyWhile?: <T>(callback: () => Promise<T>) => Promise<T>;
+};
 
 function own(obj: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
-}
-
-function parseExactRallyPos(raw: unknown): ExactRallyPos | null {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-  const p = raw as Record<string, unknown>;
-  const ts0 = own(p, 'ts0');
-  const s = own(p, 's');
-  const u = own(p, 'u');
-  const h = own(p, 'h');
-  if (
-    typeof ts0 !== 'number' ||
-    !Number.isSafeInteger(ts0) ||
-    ts0 < INT32_MIN ||
-    ts0 > INT32_MAX ||
-    typeof s !== 'number' ||
-    !Number.isFinite(s) ||
-    Math.abs(s) > 1e6 ||
-    typeof u !== 'number' ||
-    !Number.isFinite(u) ||
-    Math.abs(u) > 1e10 ||
-    typeof h !== 'number' ||
-    !Number.isFinite(h) ||
-    h < -20_000 ||
-    h > 500_000
-  ) {
-    return null;
-  }
-  return {
-    ts0: normZero(ts0),
-    s: normZero(s),
-    u: normZero(u),
-    h: normZero(h),
-  };
-}
-
-function sanitizeStoredHeartbeat(raw: unknown): RingPresenceHeartbeat | null {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  const author = validatePresenceAuthor(r.authorId, r.actorKind);
-  if (!author) return null;
-  const sectorKey = parseSectorKey(r.sectorKey);
-  if (!sectorKey) return null;
-  if (!isPresenceVisibility(r.visibility)) return null;
-  if (!isPresenceActivity(r.activity)) return null;
-  if (typeof r.updatedAtMs !== 'number' || !Number.isFinite(r.updatedAtMs)) return null;
-  const exactPos =
-    r.visibility === 'rally' && r.exactPos !== undefined
-      ? (parseExactRallyPos(r.exactPos) ?? undefined)
-      : undefined;
-  return {
-    authorId: author.authorId,
-    actorKind: author.actorKind,
-    visibility: r.visibility,
-    sectorKey,
-    activity: r.activity,
-    ...(exactPos ? { exactPos } : {}),
-    updatedAtMs: r.updatedAtMs,
-  };
 }
 
 /**
@@ -141,24 +76,36 @@ export class RingPresenceDO {
   readonly #ttlMs: number;
   readonly #now: () => number;
   readonly #limiter: RateLimiter;
+  readonly #createSocketPair?: () => { client: unknown; server: DoWebSocketLike };
 
   #ringKey: string;
   #loaded = false;
   #loadingPromise: Promise<void> | null = null;
   readonly #heartbeats = new Map<string, RingPresenceHeartbeat>();
 
-  constructor(state: DoStateLike, opts: RingPresenceDoOptions = {}) {
-    const safeOpts: RingPresenceDoOptions =
-      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  constructor(state: DoStateLike, opts: RingPresenceDoOptions | Env = {}) {
+    const safeOpts =
+      opts && typeof opts === 'object' && !Array.isArray(opts)
+        ? (opts as Partial<RingPresenceDoOptions>)
+        : {};
     this.#state = state;
-    this.#ringKey = safeOpts.ringKey ? (parseRingKey(safeOpts.ringKey) ?? '') : '';
+    this.#ringKey =
+      typeof safeOpts.ringKey === 'string' ? (parseRingKey(safeOpts.ringKey) ?? '') : '';
     this.#ttlMs =
       typeof safeOpts.ttlMs === 'number' && Number.isFinite(safeOpts.ttlMs) && safeOpts.ttlMs > 0
         ? safeOpts.ttlMs
         : PRESENCE_HEARTBEAT_TTL_MS;
-    this.#now = safeOpts.now ?? (() => Date.now());
+    this.#now = typeof safeOpts.now === 'function' ? safeOpts.now : () => Date.now();
     // Heartbeats arrive every 30-60s; allow 6 burst + 0.2/s per author.
-    this.#limiter = safeOpts.limiter ?? new RateLimiter(6, 0.2);
+    this.#limiter =
+      safeOpts.limiter instanceof RateLimiter ? safeOpts.limiter : new RateLimiter(6, 0.2);
+    if (typeof safeOpts.createSocketPair === 'function') {
+      this.#createSocketPair = safeOpts.createSocketPair;
+    }
+    const blockConcurrency = (this.#state as OptionalBlockConcurrencyState).blockConcurrencyWhile;
+    if (typeof blockConcurrency === 'function') {
+      void blockConcurrency.call(this.#state, () => this.#ensureLoaded());
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -174,6 +121,15 @@ export class RingPresenceDO {
     );
     if (headerRing && !this.#ringKey) this.#ringKey = headerRing;
 
+    const upgrade = (request.headers.get('upgrade') ?? '').trim().toLowerCase();
+    if (url.pathname === '/ws' || (url.pathname === '/' && upgrade === 'websocket')) {
+      if (request.method !== 'GET') return noStoreMethodNotAllowed('GET');
+      if (upgrade !== 'websocket') {
+        return noStoreJson({ error: 'expected WebSocket upgrade' }, 426);
+      }
+      return this.#handleWsUpgrade(request, url);
+    }
+
     if (url.pathname === '/heartbeat') {
       if (request.method === 'POST') return this.#handleHeartbeatPost(request);
       if (request.method === 'DELETE') return this.#handleHeartbeatDelete(url);
@@ -187,6 +143,146 @@ export class RingPresenceDO {
     }
 
     return noStoreJson({ error: 'not found' }, 404);
+  }
+
+  /** Hibernating WebSocket message handler matching `apps/web/src/live-presence/client.ts`. */
+  async webSocketMessage(ws: DoWebSocketLike, message: unknown): Promise<void> {
+    await this.#ensureLoaded();
+    const att = this.#readAttachment(ws);
+    if (!att) {
+      safePresenceClose(ws, 1008, 'missing session attachment');
+      return;
+    }
+    const ctrl = parsePresenceWsControl(message);
+    if (!ctrl.ok) {
+      safePresenceSend(ws, JSON.stringify({ type: 'warn', code: ctrl.code }));
+      return;
+    }
+    const rawNow = this.#now();
+    const nowMs = Number.isFinite(rawNow) ? rawNow : Date.now();
+
+    if (ctrl.type === 'ping') {
+      safePresenceSend(ws, JSON.stringify({ type: 'pong', ts: ctrl.ts ?? nowMs }));
+      return;
+    }
+    if (ctrl.type === 'set_hide_agents') {
+      att.hideAgents = ctrl.hideAgents;
+      try {
+        ws.serializeAttachment(att);
+      } catch {
+        return;
+      }
+      safePresenceSend(ws, JSON.stringify({ type: 'hide_agents_ack', hideAgents: att.hideAgents }));
+      this.#sendSummary(ws, att, nowMs);
+      return;
+    }
+    if (ctrl.type === 'hello') {
+      att.visibility = ctrl.visibility;
+      if (ctrl.hideAgents !== null) att.hideAgents = ctrl.hideAgents;
+      try {
+        ws.serializeAttachment(att);
+      } catch {
+        return;
+      }
+      this.#upsertRecord(
+        {
+          authorId: att.authorId,
+          actorKind: att.actorKind,
+          visibility: att.visibility,
+          sectorKey: att.visibility === 'stealth' ? 'stealth' : 'sector:0',
+          activity: 'exploring',
+          updatedAtMs: nowMs,
+        },
+        nowMs,
+      );
+      await this.#persist();
+      await this.#scheduleNextAlarm();
+      safePresenceSend(
+        ws,
+        JSON.stringify({
+          type: 'hello_ack',
+          authorId: att.authorId,
+          visibility: att.visibility,
+          hideAgents: att.hideAgents,
+        }),
+      );
+      this.#broadcastSummary(nowMs);
+      return;
+    }
+    if (ctrl.type === 'visibility') {
+      att.visibility = ctrl.visibility;
+      try {
+        ws.serializeAttachment(att);
+      } catch {
+        return;
+      }
+      const prev = this.#heartbeats.get(att.authorId);
+      this.#upsertRecord(
+        {
+          authorId: att.authorId,
+          actorKind: att.actorKind,
+          visibility: ctrl.visibility,
+          sectorKey: ctrl.visibility === 'stealth' ? 'stealth' : (prev?.sectorKey ?? 'sector:0'),
+          activity: prev?.activity ?? 'exploring',
+          updatedAtMs: nowMs,
+        },
+        nowMs,
+      );
+      await this.#persist();
+      await this.#scheduleNextAlarm();
+      safePresenceSend(ws, JSON.stringify({ type: 'visibility_ack', visibility: att.visibility }));
+      this.#broadcastSummary(nowMs);
+      return;
+    }
+    // `heartbeat`
+    if (!this.#limiter.take(att.authorId, nowMs)) {
+      safePresenceSend(ws, JSON.stringify({ type: 'warn', code: 'rate_limit' }));
+      return;
+    }
+    att.visibility = ctrl.visibility;
+    try {
+      ws.serializeAttachment(att);
+    } catch {
+      return;
+    }
+    this.#upsertRecord(
+      {
+        authorId: att.authorId,
+        actorKind: att.actorKind,
+        visibility: ctrl.visibility,
+        sectorKey: ctrl.sectorKey,
+        activity: ctrl.activity,
+        updatedAtMs: nowMs,
+      },
+      nowMs,
+    );
+    await this.#persist();
+    await this.#scheduleNextAlarm();
+    const ackTs = ctrl.ts ?? nowMs;
+    safePresenceSend(ws, JSON.stringify({ type: 'heartbeat_ack', ts: ackTs }));
+    this.#broadcastSummary(nowMs, ws, ctrl.ts);
+  }
+
+  /** Hibernating WebSocket close handler removing the departed session's heartbeat cleanly. */
+  async webSocketClose(ws: DoWebSocketLike, code = 1000, reason = ''): Promise<void> {
+    await this.#ensureLoaded();
+    const att = this.#readAttachment(ws);
+    const echoCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
+    safePresenceClose(ws, echoCode, reason);
+    if (!att) return;
+    const stillOpen = this.#getSockets().some(
+      (other) => other !== ws && this.#readAttachment(other)?.authorId === att.authorId,
+    );
+    if (!stillOpen && this.#heartbeats.delete(att.authorId)) {
+      await this.#persist();
+      await this.#scheduleNextAlarm();
+      this.#broadcastSummary(this.#now(), undefined, null, ws);
+    }
+  }
+
+  /** Hibernating WebSocket error handler. */
+  async webSocketError(ws: DoWebSocketLike): Promise<void> {
+    await this.webSocketClose(ws);
   }
 
   /** Alarm handler pruning expired heartbeats (`TTL 180 s`) so idle DOs clear cleanly. */
@@ -204,79 +300,7 @@ export class RingPresenceDO {
     if (this.#pruneExpired(nowMs) > 0) {
       await this.#persist();
     }
-
-    let totalHumans = 0;
-    let totalAgents = 0;
-
-    interface SectorAccum {
-      humanCount: number;
-      agentCount: number;
-      activityCounts: Map<PresenceActivity, number>;
-      rallyPoints: SectorConstellation['rallyPoints'][number][];
-    }
-    const sectors = new Map<string, SectorAccum>();
-
-    for (const hb of this.#heartbeats.values()) {
-      if (hb.actorKind === 'agent') {
-        totalAgents += 1;
-        if (hideAgents) continue;
-      } else {
-        totalHumans += 1;
-      }
-      // Privacy default: 'stealth' actors are never disclosed in sector constellations.
-      if (hb.visibility === 'stealth') continue;
-
-      let acc = sectors.get(hb.sectorKey);
-      if (!acc) {
-        acc = { humanCount: 0, agentCount: 0, activityCounts: new Map(), rallyPoints: [] };
-        sectors.set(hb.sectorKey, acc);
-      }
-      if (hb.actorKind === 'agent') acc.agentCount += 1;
-      else acc.humanCount += 1;
-      acc.activityCounts.set(hb.activity, (acc.activityCounts.get(hb.activity) ?? 0) + 1);
-      if (hb.visibility === 'rally' && hb.exactPos) {
-        acc.rallyPoints.push({
-          authorId: hb.authorId,
-          actorKind: hb.actorKind,
-          activity: hb.activity,
-          pos: hb.exactPos,
-        });
-      }
-    }
-
-    const sectorList: SectorConstellation[] = [];
-    for (const [sectorKey, acc] of sectors.entries()) {
-      let primaryActivity: PresenceActivity = 'exploring';
-      let bestCount = -1;
-      for (const [act, count] of acc.activityCounts.entries()) {
-        if (count > bestCount || (count === bestCount && act < primaryActivity)) {
-          primaryActivity = act;
-          bestCount = count;
-        }
-      }
-      acc.rallyPoints.sort((a, b) => a.authorId.localeCompare(b.authorId));
-      sectorList.push({
-        sectorKey,
-        humanCount: acc.humanCount,
-        agentCount: acc.agentCount,
-        primaryActivity,
-        rallyPoints: acc.rallyPoints,
-      });
-    }
-    sectorList.sort(
-      (a, b) =>
-        b.humanCount + b.agentCount - (a.humanCount + a.agentCount) ||
-        a.sectorKey.localeCompare(b.sectorKey),
-    );
-
-    return {
-      ringKey: this.#ringKey,
-      totalHumans,
-      totalAgents: hideAgents ? 0 : totalAgents,
-      visibleClusters: sectorList.length,
-      hideAgents,
-      sectors: sectorList,
-    };
+    return buildConstellationsSnapshot(this.#ringKey, this.#heartbeats.values(), hideAgents);
   }
 
   async #handleHeartbeatPost(request: Request): Promise<Response> {
@@ -345,9 +369,73 @@ export class RingPresenceDO {
       if (rk && !this.#ringKey) this.#ringKey = rk;
     }
 
+    const record: RingPresenceHeartbeat = {
+      authorId: author.authorId,
+      actorKind: author.actorKind,
+      visibility,
+      sectorKey,
+      activity: rawActivity,
+      ...(exactPos ? { exactPos } : {}),
+      updatedAtMs: nowMs,
+    };
+    this.#upsertRecord(record, nowMs);
+    await this.#persist();
+    await this.#scheduleNextAlarm();
+
+    return noStoreJson({
+      ok: true,
+      ttlMs: this.#ttlMs,
+      visibility: record.visibility,
+      exactPosStored: Boolean(record.exactPos),
+    });
+  }
+
+  async #handleWsUpgrade(request: Request, url: URL): Promise<Response> {
+    const author = validatePresenceAuthor(
+      request.headers.get('x-arcward-author-id') ?? url.searchParams.get('authorId'),
+      request.headers.get('x-arcward-actor-kind') ?? url.searchParams.get('actorKind') ?? 'human',
+    );
+    if (!author) {
+      return noStoreJson(
+        { error: 'invalid authorId or actorKind (agents must use agent:<provider>:<slug>)' },
+        400,
+      );
+    }
+    const pair = acquireWsPair(this.#createSocketPair);
+    if (!pair) {
+      return noStoreJson({ error: 'WebSocketPair unavailable in this runtime' }, 501);
+    }
+    const attachment: RingPresenceSocketAttachment = {
+      authorId: author.authorId,
+      actorKind: author.actorKind,
+      visibility: 'stealth',
+      hideAgents: parseBoolParam(url.searchParams.get('hideAgents')),
+    };
+    this.#state.acceptWebSocket(pair.server, [author.actorKind]);
+    pair.server.serializeAttachment(attachment);
+    const nowMs = this.#now();
+    this.#upsertRecord(
+      {
+        authorId: author.authorId,
+        actorKind: author.actorKind,
+        visibility: 'stealth',
+        sectorKey: 'stealth',
+        activity: 'exploring',
+        updatedAtMs: Number.isFinite(nowMs) ? nowMs : Date.now(),
+      },
+      Number.isFinite(nowMs) ? nowMs : Date.now(),
+    );
+    await this.#persist();
+    await this.#scheduleNextAlarm();
+    this.#sendSummary(pair.server, attachment, nowMs);
+
+    const init = { status: 101, webSocket: pair.client } as ResponseInit & { webSocket: unknown };
+    return new Response(null, init);
+  }
+
+  #upsertRecord(record: RingPresenceHeartbeat, nowMs: number): void {
     this.#pruneExpired(nowMs);
-    if (!this.#heartbeats.has(author.authorId) && this.#heartbeats.size >= MAX_STORED_HEARTBEATS) {
-      // Evict oldest heartbeat when full.
+    if (!this.#heartbeats.has(record.authorId) && this.#heartbeats.size >= MAX_STORED_HEARTBEATS) {
       let oldestKey: string | null = null;
       let oldestAt = Number.POSITIVE_INFINITY;
       for (const [k, v] of this.#heartbeats.entries()) {
@@ -358,26 +446,74 @@ export class RingPresenceDO {
       }
       if (oldestKey) this.#heartbeats.delete(oldestKey);
     }
+    this.#heartbeats.set(record.authorId, record);
+  }
 
-    const record: RingPresenceHeartbeat = {
-      authorId: author.authorId,
-      actorKind: author.actorKind,
-      visibility,
-      sectorKey,
-      activity: rawActivity,
-      ...(exactPos ? { exactPos } : {}),
-      updatedAtMs: nowMs,
-    };
-    this.#heartbeats.set(author.authorId, record);
-    await this.#persist();
-    await this.#scheduleNextAlarm();
+  #getSockets(): DoWebSocketLike[] {
+    return typeof this.#state.getWebSockets === 'function' ? this.#state.getWebSockets() : [];
+  }
 
-    return noStoreJson({
-      ok: true,
-      ttlMs: this.#ttlMs,
-      visibility: record.visibility,
-      exactPosStored: Boolean(record.exactPos),
-    });
+  #readAttachment(ws: DoWebSocketLike): RingPresenceSocketAttachment | null {
+    try {
+      const raw = ws.deserializeAttachment();
+      return isValidPresenceAttachment(raw) ? raw : null;
+    } catch {
+      return null;
+    }
+  }
+
+  #countActive(nowMs: number): { humanCount: number; agentCount: number } {
+    this.#pruneExpired(nowMs);
+    let humanCount = 0;
+    let agentCount = 0;
+    for (const hb of this.#heartbeats.values()) {
+      if (hb.actorKind === 'agent') agentCount += 1;
+      else humanCount += 1;
+    }
+    return { humanCount, agentCount };
+  }
+
+  #sendSummary(
+    ws: DoWebSocketLike,
+    att: RingPresenceSocketAttachment,
+    nowMs: number,
+    ts?: number | null,
+  ): void {
+    const counts = this.#countActive(nowMs);
+    safePresenceSend(
+      ws,
+      JSON.stringify({
+        type: 'summary',
+        humanCount: counts.humanCount,
+        agentCount: att.hideAgents ? 0 : counts.agentCount,
+        ...(typeof ts === 'number' && Number.isFinite(ts) ? { ts } : {}),
+      }),
+    );
+  }
+
+  #broadcastSummary(
+    nowMs: number,
+    senderWs?: DoWebSocketLike,
+    senderTs: number | null = null,
+    excludeWs?: DoWebSocketLike,
+  ): void {
+    const counts = this.#countActive(nowMs);
+    for (const peerWs of this.#getSockets()) {
+      if (peerWs === excludeWs) continue;
+      const att = this.#readAttachment(peerWs);
+      if (!att) continue;
+      const includeTs =
+        peerWs === senderWs && typeof senderTs === 'number' && Number.isFinite(senderTs);
+      safePresenceSend(
+        peerWs,
+        JSON.stringify({
+          type: 'summary',
+          humanCount: counts.humanCount,
+          agentCount: att.hideAgents ? 0 : counts.agentCount,
+          ...(includeTs ? { ts: senderTs } : {}),
+        }),
+      );
+    }
   }
 
   async #handleHeartbeatDelete(url: URL): Promise<Response> {

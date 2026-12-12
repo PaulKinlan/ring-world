@@ -871,9 +871,11 @@ export function attachLivePresence(
     clearElementChildren(rosterListEl);
     if (roster.length === 0) {
       emptyEl.hidden = false;
-      emptyEl.textContent = st.sharedMode
-        ? 'No nearby explorers in this 2 km region yet — copy the /w/ invite link or connect an MCP agent.'
-        : 'Presence paused on private /r/. Click Enter /w/ to join the shared world.';
+      emptyEl.textContent = !st.sharedMode
+        ? 'Presence paused on private /r/. Click Enter /w/ to join the shared world.'
+        : st.unavailable
+          ? 'Live presence unavailable — exploring solo.'
+          : 'No nearby explorers in this 2 km region yet — copy the /w/ invite link or connect an MCP agent.';
       return;
     }
 
@@ -941,13 +943,11 @@ export function attachLivePresence(
       healthEl.hidden = false;
       healthEl.setAttribute('data-health', health.tone);
       healthEl.title = health.title;
-      if (healthEl.textContent !== health.text) {
-        healthEl.textContent = health.text;
-      }
+      if (healthEl.textContent !== health.text) healthEl.textContent = health.text;
     }
     visBtn.textContent = st.visibility === 'public' ? 'Go Stealth' : 'Go Public';
     visBtn.setAttribute('aria-pressed', st.visibility === 'public' ? 'true' : 'false');
-    visBtn.disabled = !st.sharedMode;
+    visBtn.disabled = !st.sharedMode || st.unavailable;
     agentsBtn.textContent = st.hideAgents ? 'AI Hidden' : 'AI Visible';
     agentsBtn.setAttribute('aria-pressed', st.hideAgents ? 'false' : 'true');
     if (modeToggleBtn) {

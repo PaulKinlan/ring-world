@@ -58,6 +58,19 @@
     }
   ],
   "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs" }],
+  // Phase-2 live-presence Hibernating WebSocket Durable Objects (#5490, decision 2026-12-12-enable-live-presence-durable-objects).
+  "durable_objects": {
+    "bindings": [
+      { "name": "REGION_SHARD_DO", "class_name": "RegionShardDO" },
+      { "name": "RING_PRESENCE_DO", "class_name": "RingPresenceDO" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RegionShardDO", "RingPresenceDO"]
+    }
+  ],
   // Workers Rate Limiting bindings shared across isolates in each Cloudflare location (Threat Model S2, #4862).
   // `period` must be 10 or 60 seconds; previews declare their own namespace_ids below.
   "ratelimits": [
@@ -130,6 +143,12 @@
       }
     ],
     "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs_preview" }],
+    "durable_objects": {
+      "bindings": [
+        { "name": "REGION_SHARD_DO", "class_name": "RegionShardDO" },
+        { "name": "RING_PRESENCE_DO", "class_name": "RingPresenceDO" }
+      ]
+    },
     "ratelimits": [
       {
         "name": "RL_WORLD_WRITE_ID",
