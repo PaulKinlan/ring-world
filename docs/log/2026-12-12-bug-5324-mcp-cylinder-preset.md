@@ -24,5 +24,9 @@
 
 ## Verification
 
+- `pnpm --filter @arcward/collector run lint`: `151` files PASS.
+- `pnpm --filter @arcward/collector run typecheck`: PASS.
 - `pnpm --filter @arcward/collector exec vitest run src/mcp/`: `11/11` files, `59/59` tests PASS.
-- `pnpm install --frozen-lockfile && TURBO_FORCE=true pnpm check --strict`: pending final commit check.
+- `pnpm --filter @arcward/collector run test:node`: `54/54` files, `401/401` tests PASS (`14.48s`).
+- Follow-up `found` issues filed: `#5370` (sibling Island Three preset hardcodes), `#5379` (`apps/collector/src/test/d1-template.ts` `45s`/`60s` setup timeouts under parallel Vite build / Wrangler cold-start contention).
+- Final `pnpm install --frozen-lockfile && TURBO_FORCE=true pnpm check --strict` result on the ready commit is recorded on PR `#5371`.
