@@ -23,8 +23,8 @@ import { classifyHabitatLabel, normalizeOptionBBandPairs } from './compare-brief
 import { classifyHabitatStrip, type HabitatStripStatus, resolveHabitatBands } from './habitat.ts';
 import { resolveOptionBSafePos } from './world-activity.ts';
 import {
+  appendCylinderShareParams,
   buildCylinderOverridesFromRuntime,
-  resolveCylinderPresetIdForSpec,
   resolveRingRuntime,
 } from './world-session.ts';
 
@@ -197,11 +197,7 @@ function buildVistaShareUrl(
   bandPairs: number,
 ): string {
   const params = new URLSearchParams();
-  if (ends === 'caps') {
-    params.set('ends', 'caps');
-    params.set('cylinder', resolveCylinderPresetIdForSpec(spec, bandPairs > 0 ? bands : 1));
-    if (bandPairs > 0) params.set('bands', String(bands));
-  }
+  appendCylinderShareParams(params, spec, ends, bands, bandPairs);
   if (genId !== DEFAULT_WORLD_GENERATOR) params.set('gen', genId);
   params.set('flags', recommendRenderFlagsForSpec(genId, ends, bandPairs).join(','));
   return `${LAUNCH_BASE_URL}/r/${encodeURIComponent(ringKey)}?${params.toString()}`;

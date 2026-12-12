@@ -43,8 +43,8 @@ import {
 import { aliasRingKey, isCuratedRingKey } from './id-alias.ts';
 import { queryWorldActivityInternal, resolveOptionBSafePos } from './world-activity.ts';
 import {
+  appendCylinderShareParams,
   buildCylinderOverridesFromRuntime,
-  resolveCylinderPresetIdForSpec,
   resolveRingRuntime,
 } from './world-session.ts';
 
@@ -302,14 +302,7 @@ function buildOrbitalShareUrl(
   targetRingKey: string | null,
 ): string {
   const params = new URLSearchParams();
-  if (spec.ends === 'caps') {
-    params.set('ends', 'caps');
-    params.set(
-      'cylinder',
-      resolveCylinderPresetIdForSpec(spec, bandPairs > 0 ? (spec.bands ?? 6) : 1),
-    );
-    if (bandPairs > 0) params.set('bands', String(spec.bands ?? 6));
-  }
+  appendCylinderShareParams(params, spec, spec.ends ?? 'rim', spec.bands ?? 6, bandPairs);
   const genId = spec.generator ?? DEFAULT_WORLD_GENERATOR;
   if (genId !== DEFAULT_WORLD_GENERATOR) params.set('gen', genId);
   if (targetRingKey) params.set('target', targetRingKey);
@@ -659,11 +652,7 @@ export function buildWorldTransitAndCaves(ringKey: string): WorldTransitAndCaves
   }
 
   const params = new URLSearchParams();
-  if (ends === 'caps') {
-    params.set('ends', 'caps');
-    params.set('cylinder', resolveCylinderPresetIdForSpec(spec, bandPairs > 0 ? bands : 1));
-    if (bandPairs > 0) params.set('bands', String(bands));
-  }
+  appendCylinderShareParams(params, spec, ends, bands, bandPairs);
   const genId = spec.generator ?? DEFAULT_WORLD_GENERATOR;
   if (genId !== DEFAULT_WORLD_GENERATOR) params.set('gen', genId);
   params.set('flags', 'transit,underground-caves,caves-lighting,starwell-beams');
