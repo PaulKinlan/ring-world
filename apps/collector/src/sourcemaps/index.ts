@@ -13,6 +13,12 @@ export {
   parseSourceMap,
 } from './map.ts';
 export {
+  type CompositeMapStoreOptions,
+  createCompositeMapStore,
+  createR2MapStore,
+  r2MapKey,
+} from './r2-store.ts';
+export {
   DEFAULT_MAX_RESOLVED_FRAMES,
   type ResolvedFrame,
   type ResolvedStackResult,
