@@ -111,7 +111,7 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   function applyBackoff(ms: number, reason: 'server' | 'network'): void {
     const t = safeNow();
     if (!Number.isFinite(t)) return;
-    if (t < backoffSetAt) clearBackoff(false);
+    if (t < backoffSetAt || t >= backoffUntil) clearBackoff(false);
     const clamped = Math.min(Math.max(0, ms), NETWORK_MAX_BACKOFF_MS);
     backoffSetAt = t;
     backoffUntil = Math.max(backoffUntil, t + clamped);

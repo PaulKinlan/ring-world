@@ -781,10 +781,19 @@ describe('network sink', () => {
       for (const fn of listeners.get('online') ?? []) fn();
       await sink.idle();
       expect(attempts).toHaveLength(countAt429);
+
+      // Once the 429 window expires, a fetch rejection marks backoff as 'network' so 'online' clears it immediately.
+      mode = 'reject';
+      sink.write([ev('busy-3')], ctxA);
       t += 15_001;
       sink.flush?.(false);
       await sink.idle();
       expect(attempts).toHaveLength(countAt429 + 1);
+      t += 10;
+      mode = 'ok';
+      for (const fn of listeners.get('online') ?? []) fn();
+      await sink.idle();
+      expect(attempts[attempts.length - 1]).toBe(`${t}:ok`);
       sink.close?.();
     } finally {
       vi.unstubAllGlobals();

@@ -26,5 +26,6 @@ Identified in `docs/reviews/2026-12-12-server-offload-and-offline-audit.md` (`Ga
 
 - `pnpm --filter @arcward/obs exec biome check src/sinks/network.ts src/network.test.ts`: PASS (`2` files, `0` errors).
 - `pnpm --filter @arcward/obs run typecheck`: PASS (`tsc --noEmit`).
-- `pnpm --filter @arcward/obs run test:node`: `9/9` files, `107/107` tests PASS (`network.test.ts` `20/20` in `78ms`, total `552ms`).
-- Pending uncached off-GPU `TURBO_FORCE=true pnpm check --strict --browser=none` and `[chromium-slot]` full `TURBO_FORCE=true pnpm check --strict`.
+- `pnpm --filter @arcward/obs run test:node`: `9/9` files, `107/107` tests PASS (`network.test.ts` `20/20` in `67ms`, total `660ms`; includes Part-1 fix `t >= backoffUntil` in `applyBackoff` + expired-`429` -> fetch-rejection -> `'online'` test).
+- Off-GPU check (`97f2759eb`): `TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on 97f2759eb in 130 s` (`repo checks: passed in 5.5 s`, `23/23` Turbo tasks `0` cached: `@arcward/obs`, `@arcward/ui`, `@arcward/audio`, `@arcward/sim`, `@arcward/render`, `@arcward/web`, `@arcward/collector` all lint/typecheck/build/Node tests PASS).
+- Final `[chromium-slot]` uncached `TURBO_FORCE=true pnpm check --strict` result on the ready commit is recorded on PR `#5418`.
