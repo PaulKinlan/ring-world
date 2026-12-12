@@ -688,6 +688,23 @@ describe('star-class white balance and art dials', () => {
     }
   });
 
+  // Pure IEEE-754 binary16 round-to-nearest-even helper (matches GPU f16 arithmetic without ES2025 lib).
+  const roundF16 = (x: number): number => {
+    if (!Number.isFinite(x) || x === 0) return x;
+    const sign = x < 0 ? -1 : 1;
+    const ax = Math.abs(x);
+    if (ax > 65504) return sign * Number.POSITIVE_INFINITY;
+    if (ax < 2 ** -24) return sign * 0;
+    const exp = Math.max(-14, Math.floor(Math.log2(ax)));
+    const scale = 2 ** (10 - exp);
+    const scaled = ax * scale;
+    const fl = Math.floor(scaled);
+    const frac = scaled - fl;
+    const rounded = frac > 0.5 || (frac === 0.5 && fl % 2 === 1) ? fl + 1 : fl;
+    const out = rounded / scale;
+    return out > 65504 ? sign * Number.POSITIVE_INFINITY : sign * out;
+  };
+
   it('runs ACES + exposure + split-tone in FTZ-safe tf16/tvec3 with <= 1/255 sRGB parity across [0, 65504] (#736)', () => {
     for (const wgsl of [POST_TONEMAP_WGSL, buildTonemapWgsl(true)]) {
       expect(wgsl).toContain('fn acesFitted(x: tvec3) -> tvec3 {');
@@ -710,22 +727,6 @@ describe('star-class white balance and art dials', () => {
     ] as const;
     const srgb = (u: number): number =>
       u <= 0.0031308 ? u * 12.92 : 1.055 * u ** (1 / 2.4) - 0.055;
-    // Pure IEEE-754 binary16 round-to-nearest-even helper (matches GPU f16 arithmetic without ES2025 lib).
-    const roundF16 = (x: number): number => {
-      if (!Number.isFinite(x) || x === 0) return x;
-      const sign = x < 0 ? -1 : 1;
-      const ax = Math.abs(x);
-      if (ax > 65504) return sign * Number.POSITIVE_INFINITY;
-      if (ax < 2 ** -24) return sign * 0;
-      const exp = Math.max(-14, Math.floor(Math.log2(ax)));
-      const scale = 2 ** (10 - exp);
-      const scaled = ax * scale;
-      const fl = Math.floor(scaled);
-      const frac = scaled - fl;
-      const rounded = frac > 0.5 || (frac === 0.5 && fl % 2 === 1) ? fl + 1 : fl;
-      const out = rounded / scale;
-      return out > 65504 ? sign * Number.POSITIVE_INFINITY : sign * out;
-    };
     const hIeee = roundF16;
     const hFtz = (x: number): number => {
       const y = roundF16(x);
@@ -787,10 +788,11 @@ describe('star-class white balance and art dials', () => {
     }
   });
 
-  it('uses half-SFU sqrt minimax linearToSrgb, f16 vignette & vec4<tf16> output with <= 1 LSB parity across all 15,361 f16 values (#5297)', () => {
+  it('uses half-SFU sqrt minimax linearToSrgb, f32-radial vignette & vec4<tf16> output with <= 1 LSB parity across all 15,361 f16 values (#5297)', () => {
     for (const wgsl of [POST_TONEMAP_WGSL, buildTonemapWgsl(true)]) {
       expect(wgsl).toContain('fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {');
-      expect(wgsl).toContain('let q = vec2<tf16>(in.uv) - vec2<tf16>(tf16(0.5));');
+      expect(wgsl).toContain('let q = in.uv - vec2<f32>(0.5);');
+      expect(wgsl).toContain('co *= tf16(clamp(1.0 - dot(q, q) * vigRaw, 0.0, 1.0));');
       const srgbBody = wgsl.slice(wgsl.indexOf('fn linearToSrgb('), wgsl.indexOf('fn fsTonemap('));
       expect(srgbBody).toContain('sqrt(max(x, tvec3(tf16(0.0031308))))');
       expect(srgbBody).not.toContain('exp2(');
@@ -800,21 +802,6 @@ describe('star-class white balance and art dials', () => {
     const exact = (x: number): number =>
       x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055;
     const c5 = [0.536862, 0.987228, -0.146707, 0.10491, -0.315585, 0.415639] as const;
-    const roundF16 = (x: number): number => {
-      if (!Number.isFinite(x) || x === 0) return x;
-      const sign = x < 0 ? -1 : 1;
-      const ax = Math.abs(x);
-      if (ax > 65504) return sign * Number.POSITIVE_INFINITY;
-      if (ax < 2 ** -24) return sign * 0;
-      const exp = Math.max(-14, Math.floor(Math.log2(ax)));
-      const scale = 2 ** (10 - exp);
-      const scaled = ax * scale;
-      const fl = Math.floor(scaled);
-      const frac = scaled - fl;
-      const rounded = frac > 0.5 || (frac === 0.5 && fl % 2 === 1) ? fl + 1 : fl;
-      const out = rounded / scale;
-      return out > 65504 ? sign * Number.POSITIVE_INFINITY : sign * out;
-    };
     const roundF16Ftz = (x: number): number => {
       const y = roundF16(x);
       return Math.abs(y) < 2 ** -14 ? 0 : y;
@@ -860,6 +847,42 @@ describe('star-class white balance and art dials', () => {
       }
       expect(maxErr).toBeLessThan(maxAbsBudget);
       expect(max8).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('keeps vignette radial math in f32 so Retina 2880x1800 edge pixels at vignette=16 preserve <= 1 LSB parity (#5297)', () => {
+    const srgbRef = (x: number): number =>
+      x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055;
+    const f32 = Math.fround;
+    const co = roundF16(0.8);
+    const vig = 16;
+
+    for (const [uv, expectCollapse] of [
+      [[(2159 + 0.5) / 2880, (900 + 0.5) / 1800], true],
+      [[2159 / 2880, 900 / 1800], false],
+    ] as const) {
+      const qx = f32(f32(uv[0]) - 0.5);
+      const qy = f32(f32(uv[1]) - 0.5);
+      const factorF32 = Math.min(1, Math.max(0, f32(1 - f32(f32(qx * qx + qy * qy) * vig))));
+      const outF32Radial = roundF16(co * roundF16(factorF32));
+      const outRef = co * factorF32;
+
+      const u8F32Radial = Math.round(srgbRef(outF32Radial) * 255);
+      const u8Ref = Math.round(srgbRef(outRef) * 255);
+      expect(u8Ref).toBeGreaterThanOrEqual(3);
+      expect(u8F32Radial).toBeGreaterThanOrEqual(3);
+      expect(Math.abs(u8F32Radial - u8Ref)).toBeLessThanOrEqual(1);
+
+      if (expectCollapse) {
+        // Verify why f16 pre-rounding of in.uv was rejected: at Retina pixel center (2159, 900) it collapses to 0.
+        const qx16 = roundF16(roundF16(uv[0]) - roundF16(0.5));
+        const qy16 = roundF16(roundF16(uv[1]) - roundF16(0.5));
+        const collapsed = Math.min(
+          1,
+          Math.max(0, roundF16(1 - roundF16(roundF16(qx16 * qx16 + qy16 * qy16) * vig))),
+        );
+        expect(collapsed).toBe(0);
+      }
     }
   });
 });

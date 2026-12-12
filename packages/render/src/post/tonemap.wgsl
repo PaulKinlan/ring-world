@@ -235,9 +235,9 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {
   let satVal = select(1.0, min(params.highlightTintSat.w, 64.0), params.highlightTintSat.w >= 0.0);
   co = max(mix(tvec3(lumaOut), co, tf16(satVal)), tvec3(tf16(0.0)));
   if (!TM_USE_SPEC || TM_HAS_VIGNETTE) {
-    let q = vec2<tf16>(in.uv) - vec2<tf16>(tf16(0.5));
-    let vigRaw = tf16(select(0.0, min(params.whiteBalanceVignette.w, 16.0), params.whiteBalanceVignette.w >= 0.0));
-    co *= clamp(tf16(1.0) - dot(q, q) * vigRaw, tf16(0.0), tf16(1.0));
+    let q = in.uv - vec2<f32>(0.5);
+    let vigRaw = select(0.0, min(params.whiteBalanceVignette.w, 16.0), params.whiteBalanceVignette.w >= 0.0);
+    co *= tf16(clamp(1.0 - dot(q, q) * vigRaw, 0.0, 1.0));
   }
 
   if (TM_HDR) {

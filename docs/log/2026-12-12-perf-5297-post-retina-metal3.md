@@ -6,11 +6,11 @@
 
 ## What changed (strictly inside `packages/render/src/post/**`)
 
-1. **`tonemap.wgsl` — Half-SFU `linearToSrgb`, `tf16` vignette, `vec4<tf16>` output & single tail clamp:**
+1. **`tonemap.wgsl` — Half-SFU `linearToSrgb`, `f32`-radial vignette, `vec4<tf16>` output & single tail clamp:**
    - Replaced `linearToSrgb`'s 6 SFU calls/pixel (`3x log2 + 3x exp2` = 31M SFU ops/frame at Retina `2880x1800`) with 3 hardware `sqrt(max(x, 0.0031308))` calls (`-50%` SFU) + centered degree-5 Horner minimax FMA fit in `u = sqrt(x) - 0.5`:
      - Strictly monotonic (`0` non-monotonic transitions) across all `15,361` `f16` bit patterns in `[0, 1]` (both IEEE and FTZ).
      - Max abs error `<= 0.00048` (`f32`) and `<= 0.00112` (`f16`, tighter than the prior `f16 exp2/log2`'s `0.00126`), `<= 1 LSB` 8-bit, exact `0.0` at `0` and `1.0` at `1` in `f16`.
-   - Moved radial vignette (`q`, `dot(q, q) * vigRaw`) into native `vec2<tf16>` / `tf16`.
+   - Kept radial vignette (`q = in.uv - vec2<f32>(0.5)`, `dot(q, q) * vigRaw`) in `f32` and cast only the clamped scalar factor to `tf16` (`co *= tf16(...)`), preventing `f16` UV pre-rounding from collapsing Retina `2880x1800` near-edge pixels like `(2159, 900)` at `vignette = 16` (`PRRT_kwDOWKvz287DUWzs`).
    - Returned `@location(0) vec4<tf16>` directly from `fsTonemap` (supported natively by `bgra8unorm`/`rgba8unorm`/`rgba16float`) and removed the redundant clamp inside the grain branch.
 
 2. **`bloom.wgsl` + `bloom.ts` — Native `bf16`/`bvec3` sequential Karis & `subgroupShuffleXor` in `csDownFused` and `csDown`:**
