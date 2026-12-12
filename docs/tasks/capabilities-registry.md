@@ -32,7 +32,7 @@ META_TOOLS: find_tools, use_tool, sidekick_say                         // the on
 
 ## Steps
 
-1. Create the package with `pnpm new-package capabilities` (tools/new-package); no third-party dependencies.
+1. Create the package with `pnpm new:package capabilities --layer 4` (tools/new-package); no third-party dependencies.
 2. Tests first: schema rejection, clamping, prototype-pollution keys ignored, search ranks `flatten` above unrelated tools, generators keep names and aliases.
 3. Log every search miss through `@arcward/obs` (`sidekick.search.miss`).
 
