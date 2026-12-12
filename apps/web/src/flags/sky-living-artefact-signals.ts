@@ -7,6 +7,11 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'sky-living-artefact-signals',
   task: 'sky-living-artefact-signals',
+  hub: {
+    label: 'Living-Artefact Signals',
+    milestone: 'm3-living-ring',
+    description: 'Thrusters, rim vents & fault arcs on weathered, failing & wrecked rings.',
+  },
   turnsOn:
     'Living-artefact sky macro-signals on weathered, failing, and wrecked rings (station-keeping thrusters, rim vents, arch beacons, and artificial fault arcs)',
 };

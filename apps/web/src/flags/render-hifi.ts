@@ -6,6 +6,12 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'render-hifi',
   task: 'render-hifi-integration',
+  hub: {
+    label: 'Render HiFi',
+    milestone: 'm6-beyond-ring',
+    description:
+      'Full M1.5/M6 visual stack (Hillaire sky, PBR, 3D craft/fauna models, water, TAA & post).',
+  },
   turnsOn:
     'Full M1.5 visual stack umbrella (Hillaire atmosphere, PBR surfaces, shadows, water, reflections, trees, groundcover, clouds, ambient occlusion, micro-life, waterfalls, horizon skirt, sky delighters, TAA, and post)',
 };

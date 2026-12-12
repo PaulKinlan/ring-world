@@ -621,13 +621,17 @@ export class PostPass implements FrameHookPass {
         bloomView = opts.sourceView;
       }
 
-      // Combine histogram metering, adaptation, and the entire 6-level dual-filter bloom pyramid
-      // into one compute pass encoder (eliminates 12 per-pass encoder boundaries on tile GPUs).
+      // Combine histogram metering, adaptation, and the bloom pyramid into one compute pass
+      // scheduled in 2 disjoint-buffer waves (#5297): Wave 1 (`csGateBloom` || `csHistogram`)
+      // followed by Wave 2 (`csReduce` || `csDown`/`csDownFused`), collapsing 3 serial GPU
+      // barrier stages into 2 with bit-exact results.
       if (autoExp || bloomActive) {
         const computePass = opts.encoder.beginComputePass(this.#computePassDesc);
         try {
-          if (autoExp) exposure.encodeIntoPass(computePass);
-          if (bloomActive) bloom.encodeIntoPass(computePass);
+          if (bloomActive) bloom.encodeGateIntoPass(computePass);
+          if (autoExp) exposure.encodeHistogramIntoPass(computePass);
+          if (autoExp) exposure.encodeReduceIntoPass(computePass);
+          if (bloomActive) bloom.encodeDispatchesIntoPass(computePass);
         } finally {
           computePass.end();
         }

@@ -8,6 +8,11 @@ export const FLIGHT_TRIALS_FLAG = 'flight-trials';
 const flag: FeatureFlag = {
   name: FLIGHT_TRIALS_FLAG,
   task: 'feat-ring-flight-trials',
+  hub: {
+    label: 'Flight Trials',
+    milestone: 'other',
+    description: 'Timed aerial checkpoint courses & precision glider/flycycle soaring trials.',
+  },
   turnsOn: 'Flycycle & Ship time-trial courses with split gates, medals & PBs via Alt+Shift+T',
   apply(app) {
     let stopped = false;

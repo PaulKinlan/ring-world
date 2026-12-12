@@ -4,6 +4,7 @@
 // export is a FeatureFlag. Files are found, not listed (docs/design/09), so no two tasks
 // edit the same file. Task m1-integration deletes them one at a time as the work becomes
 // the default. How to add one: docs/ops/skeleton.md.
+import type { FlagHubMilestoneId } from '@arcward/ui';
 import type { App, AppOptions } from '../app.ts';
 import { mountLazyFlag, yieldAnimationFrame } from './frame-yield.ts';
 
@@ -25,6 +26,20 @@ const CORE_IMMEDIATE_FLAGS = new Set([
 const LARGE_IMMEDIATE_BATCH_THRESHOLD = 6;
 const MAX_NON_CORE_IMMEDIATE = 4;
 
+/**
+ * How a flag appears in the settings UI (the Flag Hub). A flag without one still appears, under "Other Registered Flags" with a label made from its name and its `turnsOn` as the description.
+ */
+export interface FlagHubListing {
+  /** The name shown on the toggle. */
+  readonly label: string;
+  /** The milestone group the toggle sits under. */
+  readonly milestone: FlagHubMilestoneId;
+  /** What the toggle says it does; defaults to the flag's `turnsOn`. */
+  readonly description?: string;
+  /** Flags that are switched on together with this one when it is toggled on in the settings UI. */
+  readonly implies?: readonly string[];
+}
+
 export interface FeatureFlag {
   /** The name in `?flags=`: lower-case letters, digits and dashes. */
   readonly name: string;
@@ -32,6 +47,8 @@ export interface FeatureFlag {
   readonly task: string;
   /** One line: what switching it on does. */
   readonly turnsOn: string;
+  /** Where the settings UI lists this flag; see {@link FlagHubListing}. */
+  readonly hub?: FlagHubListing;
   /** True when this flag mounts its own overlay replacing the walking-skeleton hint and status bar. */
   readonly replacesSkeletonHud?: boolean;
   /** True when graduated to core default-on (opt out via `no-<name>` or `-<name>`). */

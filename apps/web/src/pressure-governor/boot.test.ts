@@ -5,7 +5,7 @@ import {
   type Quality,
   type QualityPreset,
 } from '@arcward/core';
-import type { Hub, Sink } from '@arcward/obs';
+import { type Hub, obs, type Sink } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import flag, { PRESSURE_GOVERNOR_FLAG } from '../flags/web-pressure-governor.ts';
@@ -673,5 +673,50 @@ describe('web-pressure-governor (#4903)', () => {
     await vi.dynamicImportSettled();
     undoConfigure?.();
     expect(mock.sinkCount()).toBe(0);
+  });
+
+  it('records a single pressure.unavailable event when policy blocks Compute Pressure, and stays silent when missing', () => {
+    class FakeObserver {
+      static knownSources = ['cpu'];
+      observe() {}
+      disconnect() {}
+    }
+    const clock = createFakeClock(0);
+    const doc = makeStubDoc();
+    cleanups.push(() => doc.cleanup());
+    const mock = createMockApp({ initialPreset: 'high', flags: ['pressure-governor'] });
+    const config = configurePressureGovernor(
+      { location: { search: '' } as Location },
+      { storage: createMemoryStorage(), nowMs: () => 500 },
+    );
+    const spy = vi.spyOn(obs, 'event').mockImplementation(() => {});
+    try {
+      const blocked = attachPressureGovernor(mock as unknown as App, {
+        config,
+        env: {
+          PressureObserver: FakeObserver,
+          doc: { permissionsPolicy: { allowsFeature: () => false } },
+        },
+        every: clock.every,
+        now: clock.now,
+        doc: doc as unknown as Document,
+      });
+      blocked.stop();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith('pressure.unavailable', { reason: 'policy' });
+
+      spy.mockClear();
+      const missing = attachPressureGovernor(mock as unknown as App, {
+        config,
+        env: {},
+        every: clock.every,
+        now: clock.now,
+        doc: doc as unknown as Document,
+      });
+      missing.stop();
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

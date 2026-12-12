@@ -29,6 +29,12 @@ function closePortQuietly(port: MessagePort): void {
 const flag: FeatureFlag = {
   name: CAVES_LIGHTING_FLAG,
   task: 'web-caves-lighting-flag',
+  hub: {
+    label: 'Caves Lighting',
+    milestone: 'm4-transit-lore-building',
+    description: 'Starwell skylight shafts, Caves Depth/Flood HUD & suit headlamp (Shift+C).',
+    implies: ['underground-caves'],
+  },
   turnsOn:
     'Skylight/starwell shafts, subterranean SDF enclosure lighting, and suit headlamp (Shift+C) inside caves',
   configure(boot) {

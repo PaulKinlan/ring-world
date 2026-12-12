@@ -36,6 +36,12 @@ function closePortQuietly(port: MessagePort | null | undefined): void {
 const flag: FeatureFlag = {
   name: WEATHER_COUPLED_FLAG,
   task: 'weather-coupled-storms',
+  hub: {
+    label: 'Weather Coupled',
+    milestone: 'other',
+    description:
+      'World-coupled living rainstorms, gusts, shifting cloud decks & localized downpours.',
+  },
   turnsOn:
     'World-coupled living storms: 3D wind-slanted rain/snow/dust sheets, directional sheet lightning, storm-front horizon darkening, and wet-basin sheen',
   configure(boot) {
