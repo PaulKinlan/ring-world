@@ -167,8 +167,12 @@ export default defineConfig(({ command }) => {
             cloudflare({
               configPath: COLLECTOR_CONFIG,
               // wrangler.jsonc's top level is production; local runs set ENV=dev themselves
-              // (docs/ops/cloudflare.md), which turns on /_/dev/recent.
-              config: (c) => ({ vars: { ...c.vars, ENV: 'dev' } }),
+              // (docs/ops/cloudflare.md), which turns on /_/dev/recent, and route every Vite dev
+              // request through the collector Worker since `dist/_headers` only exists in builds (#5471).
+              config: (c) => ({
+                vars: { ...c.vars, ENV: 'dev' },
+                assets: { ...c.assets, run_worker_first: true },
+              }),
               ...cloudflareDevOptions(),
             }),
           ]
