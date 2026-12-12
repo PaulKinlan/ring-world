@@ -31,6 +31,29 @@ import {
 
 const INLINE_ATTR = 'data-aw-world-screen-inline';
 
+export const WORLD_SCREEN_ATLAS_CSS = `
+dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"] {
+  position: static;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  box-sizing: border-box;
+  overflow: auto;
+}
+dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"][open] {
+  display: block;
+}
+html.aw-clean dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"],
+body.aw-clean dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"],
+.aw-clean dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"],
+.aw-ui.aw-clean dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"],
+body:has(.aw-ui.aw-clean) dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"] {
+  display: none;
+}
+`;
+
 export interface AtlasViewState {
   readonly spec: RingSpec;
   readonly pos: RingPos;
@@ -310,6 +333,7 @@ export function createWorldScreenAtlasController(
   };
 
   const openAtlasDom = (): void => {
+    if (isCleanView(doc)) return;
     syncGuard = true;
     try {
       if (screen.supported) {
