@@ -3,16 +3,19 @@
 // space), so tests can check the geometry without a GPU.
 import { type LightSample, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { lightAt } from '@arcward/light';
+import { isValidHullSurfacePatch } from './patch.ts';
 import {
   HULL_CELL_M,
   HULL_DEFAULT_DECK_H,
   HULL_HATCH_VEC4,
   HULL_LIGHT_STRIP_SAMPLES,
   HULL_MAX_HATCHES,
+  HULL_PATCH_VEC4,
   HULL_STRIP_VEC4,
   HULL_UNIFORM_FLOATS,
   type HullCameraBasis,
   type HullRayHit,
+  type HullSurfacePatch,
   type HullView,
 } from './types.ts';
 
@@ -335,7 +338,8 @@ const _hatchR = new Float64Array(HULL_MAX_HATCHES);
  *  9: hatch count, half width / R, eye u / R, eye u phase mod 2048 m
  *  10..13: hatches: ds from the eye (m, wrapped), du from the eye (m), collar radius (m), 1
  *  14..45: far ring light round the circumference, 128 samples
- *  46: half width - eye u (m), half width + eye u (m), eye 2048 m row index mod 8192, 0
+ *  46: half width - eye u (m), half width + eye u (m), eye 2048 m row index mod 8192, patch size (0 = none)
+ *  47: near-field patch ds from eye (m, wrapped), du from eye (m), 1/spanM (0 = none), texelM (spanM/size)
  */
 export function buildHullUniformsInto(
   ring: RingSpec,
@@ -344,6 +348,7 @@ export function buildHullUniformsInto(
   height: number,
   timeS: number,
   out: Float32Array,
+  patch?: HullSurfacePatch | null,
 ): boolean {
   if (!(out instanceof Float32Array) || out.length < HULL_UNIFORM_FLOATS) return false;
   if (!(width >= 1) || !(height >= 1)) return false;
@@ -449,6 +454,22 @@ export function buildHullUniformsInto(
   out[184] = scene.halfWidthM - scene.eyeU;
   out[185] = scene.halfWidthM + scene.eyeU;
   out[186] = wrap(Math.floor(scene.eyeU / HULL_CELL_M), CELL_WRAP);
+
+  // Near-field worldgen surface patch transform (#5175): exact f64 wrapped delta from the eye.
+  if (isValidHullSurfacePatch(patch)) {
+    const ps = finite(patch.center.ts0, 0) * TILE_BASE_M + finite(patch.center.s, 0);
+    let ds = wrap(ps - scene.eyeAbsS, circ);
+    if (ds >= circ / 2) ds -= circ;
+    const du = finite(patch.center.u, 0) - scene.eyeU;
+    if (Number.isFinite(ds) && Number.isFinite(du)) {
+      const pBase = HULL_PATCH_VEC4 * 4;
+      out[187] = patch.size;
+      out[pBase] = ds;
+      out[pBase + 1] = du;
+      out[pBase + 2] = 1 / patch.spanM;
+      out[pBase + 3] = patch.spanM / patch.size;
+    }
+  }
 
   // The far ring's light: what the one light function says, round the whole circumference.
   const stripBase = HULL_STRIP_VEC4 * 4;

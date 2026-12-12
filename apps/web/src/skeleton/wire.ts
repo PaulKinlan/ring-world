@@ -19,6 +19,7 @@ import { attachSkeletonCrashReportTags } from './crash-report.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
 import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
 import { resolveSceneryLowQualityGateFlags, SCENERY_DEFAULT_FLAGS } from './scenery-defaults.ts';
+import { installStaleChunkRecovery } from './stale-chunk.ts';
 
 export { BARE_ROOT_LAZY_WORKER_FLAGS, SCENERY_DEFAULT_FLAGS };
 
@@ -354,6 +355,8 @@ export function startSkeleton(
     workerFlags: combinedWorkerFlags,
   };
   const stops: Array<() => void> = [];
+  const staleChunk = installStaleChunkRecovery();
+  stops.push(() => staleChunk.stop());
   let stopped = false;
   for (const f of on) {
     try {
@@ -444,7 +447,9 @@ export function startSkeleton(
             stops.push(attachStoragePersistenceOptions());
           })
           .catch((err: unknown) => {
-            obs.error(err, { kind: 'storage-persistence.load' });
+            if (!staleChunk.handleError(err, 'storage-persistence.load')) {
+              obs.error(err, { kind: 'storage-persistence.load' });
+            }
           });
         void import('../options-drawer/bindings-editor.ts')
           .then(({ attachBindingsEditorOptions }) => {
@@ -452,7 +457,9 @@ export function startSkeleton(
             stops.push(attachBindingsEditorOptions({ input: app.input }));
           })
           .catch((err: unknown) => {
-            obs.error(err, { kind: 'bindings-editor.load' });
+            if (!staleChunk.handleError(err, 'bindings-editor.load')) {
+              obs.error(err, { kind: 'bindings-editor.load' });
+            }
           });
       }
       if (enableBareLaunchers) {
@@ -484,7 +491,9 @@ export function startSkeleton(
               stops.push(detachDock);
             })
             .catch((err: unknown) => {
-              obs.error(err, { kind: 'bare-launcher.tool-dock' });
+              if (!staleChunk.handleError(err, 'bare-launcher.tool-dock')) {
+                obs.error(err, { kind: 'bare-launcher.tool-dock' });
+              }
             });
         }
       }
@@ -510,7 +519,9 @@ export function startSkeleton(
               } catch {
                 // Ignore closed port errors during teardown.
               }
-              obs.error(err, { kind: 'craft.models.load' });
+              if (!staleChunk.handleError(err, 'craft.models.load')) {
+                obs.error(err, { kind: 'craft.models.load' });
+              }
             });
         }
       }
@@ -519,7 +530,11 @@ export function startSkeleton(
         isStopped: () => stopped,
         onStop: (off) => stops.push(off),
         // One broken flag must not take the page down with it.
-        onError: (e, f) => obs.error(e, { kind: 'flag.apply', flag: f.name }),
+        onError: (e, f) => {
+          if (!staleChunk.handleError(e, `flag.apply:${f.name}`)) {
+            obs.error(e, { kind: 'flag.apply', flag: f.name });
+          }
+        },
       });
     },
     () => false,
