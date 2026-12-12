@@ -2,6 +2,7 @@
 // eyepiece, is centred on the aim, is the carved ground close in and the terrain function
 // far out, and stays inside its time budget in a worker.
 import { TILE_BASE_M } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
@@ -72,15 +73,21 @@ describe('telescopeView', () => {
     expect(b.cloud).toEqual(a.cloud);
   });
 
-  it('is quick enough for a worker: far views well under a quarter second', () => {
-    const times: number[] = [];
-    for (let k = 0; k < 4; k++) {
-      const t = performance.now();
-      telescopeView(amber, { ts0: 1_000_000 + k * 7_919_000, s: 0, u: k * 100_000 }, 900_000, 0);
-      times.push(performance.now() - t);
-    }
-    times.sort((x, y) => x - y);
-    // Median of four; a cloud container under load is far slower than a laptop.
-    expect(times[1]).toBeLessThan(250);
+  it('is quick enough for a worker: far views well under a quarter second', async () => {
+    let k = 0;
+    const budget = await measureBudget(
+      () => {
+        k++;
+        return telescopeView(
+          amber,
+          { ts0: 1_000_000 + k * 7_919_000, s: 0, u: (k % 4) * 100_000 },
+          900_000,
+          0,
+        ).size;
+      },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
+    );
+    // Real budget: about 100 ms a far view in a worker; Rule-9 CI guard 10x would be 1 s, kept at 250 ms normalised.
+    expect(budget.normalisedMs).toBeLessThan(250);
   });
 });
