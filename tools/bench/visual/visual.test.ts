@@ -11,9 +11,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseVisualArgs } from './cli.ts';
-import { compareRgba, decodePng, encodePng, type RgbaImage } from './png.ts';
+import { compareRgba, decodePng, encodePng, inspectUniformFrame, type RgbaImage } from './png.ts';
 import { buildComparisonHtml } from './report.ts';
 import {
+  assertNonUniformCapture,
   buildShotUrl,
   CORE_REFERENCE_VIEW_IDS,
   defaultBaselinesDir,
@@ -72,6 +73,33 @@ describe('bench visual unit helpers', () => {
     expect(diff.diffPixels).toBe(16);
     expect(diff.maxChannelDiff).toBe(180);
     expect(diff.diffImage.data[0]).toBe(255);
+  });
+
+  it('rejects solid black or single-colour compositor captures before compare or --update (#5355)', () => {
+    const black = solidImage(16, 12, 0, 0, 0);
+    expect(inspectUniformFrame(black)).toEqual({ uniform: true, rgb: [0, 0, 0] });
+    expect(() => assertNonUniformCapture(black, 'ref-first-light', 'google · swiftshader')).toThrow(
+      /solid rgb\(0, 0, 0\) compositor frame.*ref-first-light.*google · swiftshader/,
+    );
+
+    const flatBlue = solidImage(8, 8, 12, 34, 56);
+    expect(inspectUniformFrame(flatBlue)).toEqual({ uniform: true, rgb: [12, 34, 56] });
+    expect(() => assertNonUniformCapture(flatBlue, 'ref-high-day', 'software')).toThrow(
+      /solid rgb\(12, 34, 56\)/,
+    );
+
+    // Even a single differing pixel passes the uniform-frame guard.
+    const rendered = solidImage(16, 12, 0, 0, 0);
+    rendered.data[(16 * 12 - 1) * 4 + 2] = 1;
+    expect(inspectUniformFrame(rendered)).toEqual({ uniform: false, rgb: [0, 0, 0] });
+    expect(() =>
+      assertNonUniformCapture(rendered, 'ref-first-light', 'google · swiftshader'),
+    ).not.toThrow();
+
+    // Truncated RGBA buffers still fail loudly.
+    expect(() => inspectUniformFrame({ width: 4, height: 4, data: new Uint8Array(8) })).toThrow(
+      /RGBA buffer truncated/,
+    );
   });
 
   it('renders escaped side-by-side HTML comparison panels', () => {

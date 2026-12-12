@@ -385,3 +385,38 @@ export function compareRgba(
     diffImage: { width, height, data: diffData },
   };
 }
+
+export interface UniformFrameCheck {
+  /** True when every pixel in the image shares the exact same RGB triple (for example, a solid black compositor frame). */
+  uniform: boolean;
+  /** First pixel's RGB triple (0-255), or `[0, 0, 0]` for empty images. */
+  rgb: readonly [number, number, number];
+}
+
+/**
+ * Checks whether an RGBA image is a single flat solid colour across all pixels (#5355).
+ * Exits on the first differing pixel, so non-uniform rendered scenes return in O(1) pixels.
+ */
+export function inspectUniformFrame(image: RgbaImage): UniformFrameCheck {
+  const totalPixels = image.width * image.height;
+  const expectedBytes = totalPixels * 4;
+  if (image.data.length < expectedBytes) {
+    throw new Error(`RGBA buffer truncated: actual=${image.data.length}, needed=${expectedBytes}`);
+  }
+  if (totalPixels <= 0) {
+    return { uniform: true, rgb: [0, 0, 0] };
+  }
+  const r0 = byteAt(image.data, 0);
+  const g0 = byteAt(image.data, 1);
+  const b0 = byteAt(image.data, 2);
+  for (let idx = 4; idx < expectedBytes; idx += 4) {
+    if (
+      byteAt(image.data, idx) !== r0 ||
+      byteAt(image.data, idx + 1) !== g0 ||
+      byteAt(image.data, idx + 2) !== b0
+    ) {
+      return { uniform: false, rgb: [r0, g0, b0] };
+    }
+  }
+  return { uniform: true, rgb: [r0, g0, b0] };
+}
