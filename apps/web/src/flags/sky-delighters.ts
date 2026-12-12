@@ -6,7 +6,13 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 
 const flag: FeatureFlag = {
   name: 'sky-delighters',
+  defaults: { group: 'm15-hifi', order: 13 },
   task: 'sky-delighters',
+  hub: {
+    label: 'Sky Delighters',
+    milestone: 'm3-living-ring',
+    description: 'Sister rings, seeded meteors, eclipse corona & upper-band spectacle.',
+  },
   turnsOn: 'Night-sky spectacles: sister rings, seeded shooting stars, and eclipse corona',
 };
 

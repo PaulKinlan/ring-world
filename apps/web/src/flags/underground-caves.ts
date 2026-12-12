@@ -39,7 +39,13 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: UNDERGROUND_CAVES_FLAG,
+  defaults: { group: 'living-ring', order: 5 },
   task: 'underground-caves',
+  hub: {
+    label: 'Underground Caves',
+    milestone: 'm4-transit-lore-building',
+    description: 'Bioluminescent mineral/fungal caverns & dynamic CaveReverb acoustics.',
+  },
   turnsOn:
     'subterranean bioluminescent mineral/fungal cavern glow pass and dynamic CaveReverb acoustic coupling',
   configure(boot) {

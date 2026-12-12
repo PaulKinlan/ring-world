@@ -911,6 +911,66 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
     client.stop();
   });
 
+  it('keeps a cairn acknowledged by a held 201 when the only queue slot is in flight', async () => {
+    const log = new RingCairnLog('amber-hollow');
+    const acked: string[] = [];
+    const post: { release?: () => void } = {};
+    const response = new Promise<Response>((resolve) => {
+      post.release = () => resolve(new Response('{}', { status: 201 }));
+    });
+    const client = createSharedWorldSyncClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      sharedMode: true,
+      maxPendingOps: 1,
+      useWorker: false,
+      fetchFn: () => response,
+      now: () => 10_000,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+      onOpAck: ({ op }) => acked.push(op.entityId),
+    });
+    const bridge = createSharedWorldStoreBridge(client, {
+      circumferenceM: () => SMALL_CIRC_M,
+      authorId: 'guest:local',
+      cairns: { log },
+    });
+    const place = (id: string) =>
+      log.applyPlace(
+        makePos(4200, 100),
+        'trail',
+        VALID_PHRASE,
+        1,
+        SMALL_CIRC_M,
+        'guest:local',
+        id,
+        undefined,
+        false,
+      ).op;
+    try {
+      const first = place('first');
+      expect(bridge.pushCairnOp(first)).toBe(true);
+      const flushing = client.flushQueue();
+      expect(bridge.pushCairnOp(first)).toBe(false);
+      const queued = bridge.pushCairnOp(place('second'));
+      expect(post.release).toBeDefined();
+      post.release?.();
+      expect(await flushing).toEqual({ sent: 1, failed: 0, remaining: 0 });
+      expect(log.get('first')).not.toBeNull();
+      expect(acked).toEqual(['first']);
+      expect(queued).toBe(false);
+      expect(log.get('second')).toBeNull();
+      expect(client.telemetry()).toMatchObject({ sentCount: 1, evictedCount: 1 });
+      expect(bridge.rollbackCount()).toBe(1);
+      expect(bridge.pendingOptimisticCount()).toBe(0);
+    } finally {
+      bridge.stop();
+      client.stop();
+    }
+  });
+
   it('honors Retry-After, records retry/exhausted/evicted telemetry, and rolls back rejected optimistic store ops', async () => {
     let clock = 50_000;
     let retryHits = 0;
@@ -1416,7 +1476,7 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
     });
     expect(getCalls).toBe(0);
 
-    // Mid-flight queue eviction must NOT splice the surviving op when the evicted op's POST resolves!
+    // Overflow must evict the oldest waiting op, not the one already being posted.
     const mkOp = (id: string): SharedWorldOpSubmission => ({
       rs: 0,
       ru: 0,
@@ -1433,16 +1493,13 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
     expect(client.enqueueOp(mkOp('op-2'))).toBe(true);
     const flushPromise = client.flushQueue();
     await waitForPost();
-    // Evict op-1 while op-1's POST is still in flight by enqueuing op-3 (maxPendingOps=2)!
     expect(client.enqueueOp(mkOp('op-3'))).toBe(true);
-    // Resolve op-1's stale POST -> must NOT delete op-2; op-2 & op-3 must both flush cleanly!
-    resolvers.shift()?.();
-    await waitForPost();
+    expect(client.status().pendingCount).toBe(2);
     resolvers.shift()?.();
     await waitForPost();
     resolvers.shift()?.();
     await flushPromise;
-    expect(acked).toEqual(['op-2', 'op-3']);
+    expect(acked).toEqual(['op-1', 'op-3']);
     expect(client.status().pendingCount).toBe(0);
 
     // 3. store-bridge rejects int32-overflow pos, zero-length normal/tangent, and out-of-range marking radiusM

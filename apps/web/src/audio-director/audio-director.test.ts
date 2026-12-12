@@ -925,6 +925,43 @@ describe('apps/web/src/audio-director', () => {
     expect(
       resolveTraversalSurfaceForPose(oneillBanded, { ts0: 80, s: 0, u: 0, h: 5 }, 5, 0), // 5120 / 20480 = 0.25 -> window strip 1!
     ).toBe('metal');
+    // Defaulted `oneill-banded-v1` cylinder omits `bands` (`generate.ts` omits `DEFAULT_RING_BANDS`),
+    // yet must still classify window strips & mullions as `metal` and land interior as terrain (#5323).
+    const oneillDefaulted = makeSpec({
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+      circumferenceM: 20_480,
+      oceanFraction: 0,
+    });
+    expect(
+      resolveTraversalSurfaceForPose(oneillDefaulted, { ts0: 80, s: 0, u: 0, h: 5 }, 5, 0), // 5120 / 20480 = 0.25 -> window strip 1
+    ).toBe('metal');
+    expect(
+      resolveTraversalSurfaceForPose(oneillDefaulted, { ts0: 26, s: 0, u: 0, h: 5 }, 5, 0), // 1664 / 20480 = 0.08125 -> land strip 0 center
+    ).toBe('grass');
+    expect(
+      resolveTraversalSurfaceForPose(oneillDefaulted, { ts0: 0, s: 20, u: 0, h: 5 }, 5, 0), // frac < 0.025 -> mullion border
+    ).toBe('metal');
+    // Odd `bands: 3` (= 3 pairs = 6 strips) aligns strip 1 (5120 m) as window `metal` and strip 2 (8500 m) as land.
+    const oneillOdd = { ...oneillDefaulted, bands: 3 };
+    expect(resolveTraversalSurfaceForPose(oneillOdd, { ts0: 80, s: 0, u: 0, h: 5 }, 5, 0)).toBe(
+      'metal',
+    );
+    expect(resolveTraversalSurfaceForPose(oneillOdd, { ts0: 0, s: 8_500, u: 0, h: 5 }, 5, 0)).toBe(
+      'grass',
+    );
+    // Continuous Option A cylinder (`oneill-habitat-v1`) with omitted `bands` remains normal terrain.
+    const oneillOptionA = makeSpec({
+      ends: 'caps',
+      generator: 'oneill-habitat-v1',
+      bands: undefined,
+      circumferenceM: 20_480,
+      oceanFraction: 0,
+    });
+    expect(resolveTraversalSurfaceForPose(oneillOptionA, { ts0: 80, s: 0, u: 0, h: 5 }, 5, 0)).toBe(
+      'grass',
+    );
     expect(resolveTraversalSurfaceForPose(openSpec, { ts0: 0, s: 0, u: 0, h: 1 }, 0.8, 0.2)).toBe(
       'shallow_water',
     );

@@ -31,7 +31,13 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: ECHO_STONES_FLAG,
+  defaults: { group: 'world-objects', order: 2 },
   task: 'audio-echo-stones',
+  hub: {
+    label: 'Echo Stones',
+    milestone: 'm4-transit-lore-building',
+    description: 'Procedural resonance Echo-Stones with harmonic motifs & captions (KeyN).',
+  },
   turnsOn:
     'Procedural Resonance Echo-Stones with 3D WebGPU monoliths, harmonic motifs, Tier 1 captions, press-to-play default, and OPFS persistence (KeyN)',
   configure(boot) {
