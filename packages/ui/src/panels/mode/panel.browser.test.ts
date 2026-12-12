@@ -247,4 +247,28 @@ describe('mode', () => {
     });
     expect(panel('mode').querySelector('[data-role="fly-tools"]')).toBeNull();
   });
+
+  it('surfaces MV2 Ring Glider tooltips on Walk/Fly and compact hint inside expanded fly tools without resting clutter (#5283)', () => {
+    const { panel, ui } = mountFake();
+    const modePanel = panel('mode');
+    const [walk, fly] = [...modePanel.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(walk?.title).toContain('Ring Glider');
+    expect(walk?.title).toContain('Shift+Space');
+    expect(fly?.title).toContain('Free flight');
+
+    // Collapsed by default on Walk & resting Fly so minimal HUD stays clean.
+    const tools = modePanel.querySelector<HTMLElement>('[data-role="fly-tools"]');
+    const hint = modePanel.querySelector<HTMLElement>('[data-role="fly-glider-hint"]');
+    expect(hint).not.toBeNull();
+    expect(tools?.hidden).toBe(true);
+
+    pointerClick(fly);
+    ui.flush();
+    expect(tools?.hidden).toBe(true);
+
+    modePanel.querySelector<HTMLButtonElement>('[data-role="fly-tools-toggle"]')?.click();
+    expect(tools?.hidden).toBe(false);
+    expect(hint?.textContent).toContain('Ring Glider (in Walk)');
+    expect(hint?.textContent).toContain('Shift+Space');
+  });
 });

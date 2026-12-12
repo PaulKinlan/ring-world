@@ -1,7 +1,7 @@
 // Dormant 1-button / `/` Command & Tool Dock panel (`?flags=ui-tool-dock`).
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `TOOL_DOCK_EVENT`. Zero `style.ts` edits; zero `innerHTML`.
-import { progressiveDialogCss } from '../../dialog-motion.ts';
+import { handleDialogTabTrap, progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, uid } from '../../dom.ts';
 import { formatShortcut } from '../../key-labels.ts';
 import type { Panel, UiApi } from '../../types.ts';
@@ -132,7 +132,8 @@ button.aw-tooldock-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.65rem;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.65rem;
   width: 100%;
   min-height: 44px;
   padding: 0.45rem 0.65rem;
@@ -155,20 +156,24 @@ button.aw-tooldock-item[data-selected="true"] {
   flex-direction: column;
   gap: 0.12rem;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 13rem;
 }
 .aw-tooldock-item-label {
   font-weight: 600;
   color: #f4f7fc;
+  overflow-wrap: anywhere;
 }
 .aw-tooldock-item-desc {
   font-size: 0.82em;
   color: #c2d2e8;
+  overflow-wrap: anywhere;
 }
 .aw-tooldock-item-meta {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.4rem;
+  max-width: 100%;
   flex: 0 0 auto;
 }
 .aw-tooldock-badge {
@@ -199,6 +204,20 @@ button.aw-tooldock-item[data-selected="true"] {
 .aw-tooldock-search:focus-visible {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
+}
+@media (max-width: 520px) {
+  dialog.aw-tooldock-dialog {
+    width: calc(100dvw - 16px);
+    padding: 0.75rem 0.85rem;
+  }
+  .aw-ui button.aw-tooldock-item,
+  button.aw-tooldock-item {
+    align-items: flex-start;
+  }
+  .aw-tooldock-item-meta {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 ${progressiveDialogCss('dialog.aw-tooldock-dialog', [
   { selector: '.aw-ui button.aw-tooldock-item, button.aw-tooldock-item', intrinsicHeightPx: 52 },
@@ -456,8 +475,14 @@ const panel: Panel = {
       }
     };
 
-    const renderList = () => {
+    const renderList = (scrollSelected = false) => {
       if (!listEl) return;
+      const focusedToolId =
+        dialog?.open &&
+        doc.activeElement instanceof HTMLElement &&
+        listEl.contains(doc.activeElement)
+          ? doc.activeElement.getAttribute('data-tool-id')
+          : null;
       const query = searchInput?.value ?? '';
       const filtered = filterToolDockItems(items, query);
       if (filtered.length === 0) {
@@ -479,6 +504,8 @@ const panel: Panel = {
       renderedItems = ordered;
       selectedIndex = Math.max(0, Math.min(selectedIndex, renderedItems.length - 1));
       const frag = doc.createDocumentFragment();
+      let selectedBtn: HTMLButtonElement | null = null;
+      let focusedBtn: HTMLButtonElement | null = null;
       let flatIdx = 0;
       for (const grp of groups) {
         const group = h(
@@ -524,11 +551,19 @@ const panel: Panel = {
           btn.addEventListener('click', () => {
             if (!destroyed) invokeItem(item);
           });
+          if (idx === selectedIndex) selectedBtn = btn;
+          if (focusedToolId && item.id === focusedToolId) focusedBtn = btn;
           group.append(btn);
         }
         frag.append(group);
       }
       listEl.replaceChildren(frag);
+      if (focusedBtn && dialog?.open) {
+        focusedBtn.focus();
+      }
+      if (scrollSelected && selectedBtn && typeof selectedBtn.scrollIntoView === 'function') {
+        selectedBtn.scrollIntoView({ block: 'nearest' });
+      }
     };
 
     const openDialog = () => {
@@ -601,11 +636,11 @@ const panel: Panel = {
         if (e.key === 'ArrowDown' && renderedItems.length > 0) {
           e.preventDefault();
           selectedIndex = (selectedIndex + 1) % renderedItems.length;
-          renderList();
+          renderList(true);
         } else if (e.key === 'ArrowUp' && renderedItems.length > 0) {
           e.preventDefault();
           selectedIndex = (selectedIndex - 1 + renderedItems.length) % renderedItems.length;
-          renderList();
+          renderList(true);
         } else if (e.key === 'Enter' && renderedItems.length > 0) {
           e.preventDefault();
           const chosen = renderedItems[selectedIndex] ?? renderedItems[0];
@@ -640,13 +675,20 @@ const panel: Panel = {
       dialog.addEventListener?.('close', () => {
         if (!closingDialog && !destroyed) finishClosedDialog();
       });
-      dialog.addEventListener('keydown', (e) => {
-        if (destroyed || e.isComposing || e.keyCode === 229) return;
-        if (e.key === 'Escape' && !e.defaultPrevented) {
-          e.preventDefault();
-          closeDialog();
-        }
-      });
+      dialog.addEventListener(
+        'keydown',
+        (e) => {
+          if (!dialog || destroyed || e.isComposing || e.keyCode === 229) return;
+          if ((e.code === 'Escape' || e.key === 'Escape') && !e.defaultPrevented) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeDialog();
+            return;
+          }
+          handleDialogTabTrap(e, dialog);
+        },
+        { capture: true },
+      );
       dialog.addEventListener('click', (e) => {
         if (destroyed || !dialog || e.target !== dialog) return;
         if (typeof dialog.getBoundingClientRect !== 'function') return;

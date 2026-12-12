@@ -77,6 +77,12 @@ export const HELP_CONTROL_SECTIONS: readonly HelpControlSection[] = Object.freez
         label: 'Jump',
         detail: 'Crisp variable-height jump with coyote time & input buffer',
       },
+      {
+        keys: ['Shift+Space', 'Space'],
+        label: 'Ring Glider (Walk)',
+        detail:
+          'Sprint-jump then tap Space aloft (or hold Space at Suit apex) to glide; Space flares, C dives',
+      },
     ],
   },
   {
@@ -113,7 +119,8 @@ export const HELP_CONTROL_SECTIONS: readonly HelpControlSection[] = Object.freez
       {
         keys: ['1', '2', '3'],
         label: 'Craft Tiers',
-        detail: 'Switch hover, aero-glider & orbital ship tiers when active',
+        detail:
+          'Switch Suit, Flycycle & Personal Ship tiers when active; hold Space at Suit apex to glide',
       },
     ],
   },

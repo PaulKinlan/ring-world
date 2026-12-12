@@ -50,6 +50,12 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode,
 :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
   max-height: calc(100dvh - 328px);
 }
+.aw-p-mode .aw-fly-hint {
+  margin: 0.22em 0 0;
+  font-size: 0.76em;
+  line-height: 1.32;
+  color: var(--aw-dim);
+}
 .aw-p-mode button:focus-visible {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
@@ -70,7 +76,8 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode,
     border-color: CanvasText;
   }
   .aw-p-mode .aw-mode-readout,
-  .aw-p-mode .aw-fly-label {
+  .aw-p-mode .aw-fly-label,
+  .aw-p-mode .aw-fly-hint {
     color: CanvasText;
   }
   .aw-p-mode button,
@@ -221,7 +228,18 @@ const panel: Panel = {
     };
     let prevMode = state.mode;
     const buttons = MODES.map((m) => {
-      const b = h('button', { type: 'button', 'data-aw-kind': 'choice' }, LABELS[m]);
+      const b = h(
+        'button',
+        {
+          type: 'button',
+          'data-aw-kind': 'choice',
+          title:
+            m === 'walk'
+              ? 'Walk on foot — Shift+Space then Space aloft deploys Ring Glider'
+              : 'Free flight — Space up, C down, scroll or [ / ] speed',
+        },
+        LABELS[m],
+      );
       b.addEventListener('click', (e) => {
         if (destroyed) return;
         // Release focus on pointer click so Space ascends instead of re-activating the button
@@ -440,6 +458,13 @@ const panel: Panel = {
           ),
         );
       }
+      rows.push(
+        h(
+          'p',
+          { class: 'aw-fly-hint', 'data-role': 'fly-glider-hint' },
+          'Ring Glider (in Walk): Shift+Space jump, tap Space aloft (or hold Space at Suit apex) · Space flare · C dive.',
+        ),
+      );
       flyTools = h('div', { class: 'aw-fly-tools', 'data-role': 'fly-tools' }, ...rows);
       el.append(flyTools);
     }

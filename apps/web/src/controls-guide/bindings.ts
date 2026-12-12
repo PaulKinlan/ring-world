@@ -298,9 +298,9 @@ export function buildControlGroups(
         devices: ['mouse'],
       },
       {
-        action: 'Craft & Glider',
-        keys: 'Craft Dock · Jump Aloft',
-        note: 'Deploy ring glider in midair',
+        action: 'Ring Glider & Craft',
+        keys: 'Sprint+Jump → Jump Aloft · Craft',
+        note: 'Tap Jump aloft after Sprint-Jump to deploy MV2 Ring Glider, or mount Flycycle/Ship',
         devices: ['mouse'],
       },
     ];
@@ -327,7 +327,13 @@ export function buildControlGroups(
       {
         action: 'Jump / Coyote-Jump',
         keys: customJumpPad ?? 'A / Cross',
-        note: 'Tap aloft to deploy glider',
+        note: 'Sprint-jump then tap again aloft to deploy Ring Glider',
+        devices: ['gamepad'],
+      },
+      {
+        action: 'Ring Glider (Soar)',
+        keys: `${customJumpPad ?? 'A / Cross'} (Aloft) · L2 Dive`,
+        note: 'Flare with Jump, dive with L2, or hold Jump at Suit apex to glide',
         devices: ['gamepad'],
       },
       {
@@ -406,7 +412,13 @@ export function buildControlGroups(
       {
         action: 'Jump / Coyote-Jump',
         keys: customJump ?? 'Space',
-        note: 'Tap again in midair to deploy glider',
+        note: 'Sprint-jump (Shift+Space) then tap Space aloft for Ring Glider',
+        devices: ['keyboard', 'gamepad'],
+      },
+      {
+        action: 'Ring Glider (Soar)',
+        keys: `${customJump ?? 'Space'} (Aloft) · C Dive`,
+        note: 'Tap Jump aloft (or hold Space at Suit apex) to open Glider; hold Jump to flare, C to dive',
         devices: ['keyboard', 'gamepad'],
       },
       {
@@ -434,9 +446,9 @@ export function buildControlGroups(
         devices: ['keyboard', 'mouse'],
       },
       {
-        action: 'Craft & Glider',
+        action: 'Craft Tiers',
         keys: '1–4 Craft · Alt+Shift+F',
-        note: 'Cycle Suit/Flycycle/Ship; toggle Flight Deck',
+        note: 'Switch Foot, Suit, Flycycle & Ship tiers; toggle Flight Deck',
         devices: ['keyboard', 'gamepad'],
       },
       {

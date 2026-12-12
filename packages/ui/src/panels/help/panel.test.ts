@@ -227,4 +227,16 @@ describe('panels/help (#5323 Item #8 & #5333 hosted commit link)', () => {
       HELP_CSS.indexOf('@starting-style'),
     );
   });
+
+  it('documents Ring Glider deployment and Suit-apex glide in movement and craft sections (#5283)', () => {
+    const movement = HELP_CONTROL_SECTIONS.find((s) => s.id === 'movement');
+    const glider = movement?.items.find((item) => item.label === 'Ring Glider (Walk)');
+    expect(glider).toBeDefined();
+    expect(glider?.keys).toEqual(['Shift+Space', 'Space']);
+    expect(glider?.detail).toContain('Suit apex');
+
+    const craft = HELP_CONTROL_SECTIONS.find((s) => s.id === 'craft');
+    const tiers = craft?.items.find((item) => item.label === 'Craft Tiers');
+    expect(tiers?.detail).toContain('hold Space at Suit apex to glide');
+  });
 });

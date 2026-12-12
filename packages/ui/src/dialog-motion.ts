@@ -58,3 +58,42 @@ export function progressiveDialogCss(
   if (listRules.length > 0) parts.push(contentVisibilityCss(listRules));
   return parts.join('\n');
 }
+
+const DIALOG_FOCUSABLE_SELECTOR =
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+function isVisibleFocusable(el: HTMLElement): boolean {
+  if (el.hidden || el.closest('[hidden]') !== null || el.tabIndex < 0) return false;
+  if (typeof getComputedStyle === 'function') {
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+  }
+  return true;
+}
+
+/**
+ * Keeps keyboard `Tab` / `Shift+Tab` focus wrapped cleanly inside an open `<dialog>` in both
+ * `showModal()` top-layer mode and non-`:modal` fallbacks (#5283).
+ */
+export function handleDialogTabTrap(ev: KeyboardEvent, dialog: HTMLDialogElement): boolean {
+  if (!dialog.open || ev.key !== 'Tab' || ev.ctrlKey || ev.metaKey || ev.altKey) return false;
+  const focusables = [...dialog.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE_SELECTOR)].filter(
+    isVisibleFocusable,
+  );
+  if (focusables.length === 0) return false;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!first || !last) return false;
+  const active = dialog.ownerDocument?.activeElement as HTMLElement | null;
+  if (!dialog.contains(active) || (ev.shiftKey && active === first)) {
+    ev.preventDefault();
+    (ev.shiftKey ? last : first).focus();
+    return true;
+  }
+  if (!ev.shiftKey && active === last) {
+    ev.preventDefault();
+    first.focus();
+    return true;
+  }
+  return false;
+}
