@@ -36,7 +36,7 @@ export function mountHdrTestPattern(doc: Document = document): HdrTestPatternHan
   const root = doc.createElement('div');
   root.id = HDR_TEST_PATTERN_ID;
   root.style.cssText =
-    'position:fixed;inset:0;z-index:2147483000;background:#000;color:#fff;display:flex;flex-direction:column;font:14px/1.4 system-ui,sans-serif;';
+    'position:fixed;inset:0;z-index:var(--aw-z-hud-popover, 50);background:#000;color:#fff;display:flex;flex-direction:column;font:14px/1.4 system-ui,sans-serif;';
   const bar = doc.createElement('div');
   bar.style.cssText = 'display:flex;gap:8px;align-items:center;padding:8px 12px;flex-wrap:wrap;';
   const title = doc.createElement('strong');
@@ -78,7 +78,7 @@ export function mountHdrTestPattern(doc: Document = document): HdrTestPatternHan
   let raf = 0;
 
   const ready = (async () => {
-    const { CanvasOutput, HdrTestPattern } = await import('@arcward/render');
+    const { CanvasOutput, HdrTestPattern } = await import('./render-shim.ts');
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter) throw new Error('WebGPU is not available in this browser.');
     device = await adapter.requestDevice();
