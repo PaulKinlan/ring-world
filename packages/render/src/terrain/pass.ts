@@ -95,6 +95,7 @@ import {
   buildTerrainGridMesh,
   GRID_VERTEX_STRIDE_BYTES,
 } from './mesh.ts';
+import { computeRimSlabDepthM, RimEdgeRenderer } from './rim-edge.ts';
 import {
   createSelectScratch,
   MAX_TILE_LEVEL,
@@ -103,6 +104,18 @@ import {
   type SelectParams,
   selectTilesInto,
 } from './select.ts';
+import {
+  buildM1SpecConstants,
+  buildM1VertSpecConstants,
+  buildPrepassFarSpecConstants,
+  buildPrepassFarVertSpecConstants,
+  buildPrepassSpecConstants,
+  buildPrepassVertSpecConstants,
+  buildSurfFarSpecConstants,
+  buildSurfFarVertSpecConstants,
+  buildSurfSpecConstants,
+  buildSurfVertSpecConstants,
+} from './spec-constants.ts';
 import {
   type CraftTileBiasContext,
   type ResolvedDrawTile,
@@ -186,7 +199,7 @@ const TERRAIN_NORMAL_ANCHOR = [
   '  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
   '  let cosTheta = in.cylAndMorph.x;',
   '  let sinTheta = in.cylAndMorph.y;',
-  '  let N = normalize(vec3<f32>(',
+  '  var N = normalize(vec3<f32>(',
   '    localN.x * cosTheta - localN.z * sinTheta,',
   '    localN.y,',
   '    localN.x * sinTheta + localN.z * cosTheta,',
@@ -641,6 +654,7 @@ struct PrepassVOut {
   @location(5) @interpolate(flat) layerInfo: vec2<u32>,
   @location(6) prevClip: vec4<f32>,
   @location(7) digSU: vec2<f32>,
+  @location(8) rimFaceSign: f32,
 };
 
 @vertex
@@ -656,6 +670,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   out.layerInfo = base.layerInfo;
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
   out.digSU = base.digSU;
+  out.rimFaceSign = base.rimState.x;
   return out;
 }
 
@@ -670,6 +685,7 @@ struct PrepassFarVOut {
   // xy: cylCosSin, z: unwrapped Option B cylinder sBandCoord
   @location(1) cylCosSin: vec3<f32>,
   @location(2) digSU: vec2<f32>,
+  @location(3) rimFaceSign: f32,
 };
 
 @vertex
@@ -680,6 +696,7 @@ fn vsPrepassFar(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassFarVOu
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
   out.cylCosSin = vec3<f32>(base.cylAndMorph.xy, base.waterState.w);
   out.digSU = base.digSU;
+  out.rimFaceSign = base.rimState.x;
   return out;
 }
 
@@ -719,8 +736,10 @@ fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
     motionUv = curUv - prevUv;
   }
   let cylUp = tv3(-tf(in.cylCosSin.y), tf(0.0), tf(in.cylCosSin.x));
+  let isRim = abs(in.rimFaceSign) > 0.0001;
+  let preN = select(cylUp, tv3(tf(0.0), tf(select(-1.0, 1.0, in.rimFaceSign > 0.0)), tf(0.0)), isRim);
   var out: PrepassOut;
-  out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(cylUp)), 0.85, 1.0 / 255.0);
+  out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(preN)), select(0.85, 0.52, isRim), 1.0 / 255.0);
   out.motion = motionUv;
   return out;
 }
@@ -761,6 +780,11 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
 
   var out: PrepassOut;
   out.motion = motionUv;
+  if (abs(in.rimFaceSign) > 0.0001) {
+    let rimN = tv3(tf(0.0), tf(select(-1.0, 1.0, in.rimFaceSign > 0.0)), tf(0.0));
+    out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(rimN)), 0.52, 1.0 / 255.0);
+    return out;
+  }
 
   // GTAO exits at 220 m, contact shadows exit at 45 m, and SSR skips terrain (nr.a <= 0.01).
   // Beyond 225 m only depth, motion, and coarse flag metadata are needed — skip all tile/surface taps.
@@ -875,7 +899,7 @@ const TERRAIN_NORMAL_M1_ROTATED = [
   '      }',
   '    }',
   '  }',
-  '  let N = vec3<f32>(',
+  '  var N = vec3<f32>(',
   '    localN.x * cosTheta - localN.z * sinTheta,',
   '    localN.y,',
   '    localN.x * sinTheta + localN.z * cosTheta,',
@@ -909,118 +933,6 @@ const F16_TERRAIN_ALIASES_ENABLED = [
   'alias tv3 = vec3<f16>;',
   'alias tv4 = vec4<f16>;',
 ].join('\n');
-
-function buildM1SpecConstants(key: number): Record<string, number> {
-  return {
-    TER_HAS_AO: (key & 1) !== 0 ? 1 : 0,
-    TER_HAS_DETAIL: (key & 2) !== 0 ? 1 : 0,
-    TER_HAS_SUPPRESS: (key & 4) !== 0 ? 1 : 0,
-    TER_HAS_WINDOW_CUTOUT: (key & 8) !== 0 ? 1 : 0,
-    TER_HAS_WATER: (key & 32) !== 0 ? 1 : 0,
-    TER_HAS_DIG_CUTOUT: (key & 64) !== 0 ? 1 : 0,
-  };
-}
-
-function buildSurfSpecConstants(key: number): Record<string, number> {
-  return {
-    TER_HAS_AO: (key & 1) !== 0 ? 1 : 0,
-    TER_HAS_DETAIL: 0,
-    TER_HAS_SUPPRESS: (key & 2) !== 0 ? 1 : 0,
-    TER_HAS_STRATA: (key & 4) !== 0 ? 1 : 0,
-    TER_HAS_CANOPY: (key & 8) !== 0 ? 1 : 0,
-    TER_HAS_SNOW: (key & 16) !== 0 ? 1 : 0,
-    TER_HAS_WET: (key & 32) !== 0 ? 1 : 0,
-    TER_HAS_TRIPLANAR: (key & 64) !== 0 ? 1 : 0,
-    TER_HAS_GEOLOGY: (key & 128) !== 0 ? 1 : 0,
-    TER_HAS_FINE: (key & 256) !== 0 ? 1 : 0,
-    TER_MAX_2_LAYERS: (key & 512) !== 0 ? 1 : 0,
-    TER_HAS_WINDOW_CUTOUT: (key & 1024) !== 0 ? 1 : 0,
-    TER_HAS_WATER: (key & 4096) !== 0 ? 1 : 0,
-    TER_HAS_DIG_CUTOUT: (key & 8192) !== 0 ? 1 : 0,
-    TER_HAS_NORMAL_ROUGHNESS: 0,
-    TER_SURFACES_ACTIVE: 1,
-  };
-}
-
-function buildSurfFarSpecConstants(key: number): Record<string, number> {
-  return {
-    TER_HAS_DETAIL: 0,
-    TER_HAS_SUPPRESS: (key & 1) !== 0 ? 1 : 0,
-    TER_HAS_STRATA: (key & 2) !== 0 ? 1 : 0,
-    TER_HAS_CANOPY: (key & 4) !== 0 ? 1 : 0,
-    TER_HAS_SNOW: (key & 8) !== 0 ? 1 : 0,
-    TER_HAS_GEOLOGY: (key & 16) !== 0 ? 1 : 0,
-    TER_HAS_WINDOW_CUTOUT: (key & 32) !== 0 ? 1 : 0,
-    TER_HAS_WATER: (key & 128) !== 0 ? 1 : 0,
-    TER_HAS_DIG_CUTOUT: (key & 256) !== 0 ? 1 : 0,
-    TER_HAS_WET: (key & 512) !== 0 ? 1 : 0,
-    TER_MAX_2_LAYERS: 1,
-    TER_HAS_NORMAL_ROUGHNESS: 0,
-    TER_SURFACES_ACTIVE: 1,
-  };
-}
-
-function buildPrepassSpecConstants(key: number): Record<string, number> {
-  const cutout = (key & 2) !== 0 ? 1 : 0;
-  const digCutout = (key & 128) !== 0 ? 1 : 0;
-  if ((key & 1) === 0) {
-    return {
-      TER_SURFACES_ACTIVE: 0,
-      TER_HAS_WINDOW_CUTOUT: cutout,
-      TER_HAS_DIG_CUTOUT: digCutout,
-    };
-  }
-  return {
-    TER_SURFACES_ACTIVE: 1,
-    TER_HAS_WINDOW_CUTOUT: cutout,
-    TER_HAS_DIG_CUTOUT: digCutout,
-    TER_HAS_SNOW: (key & 4) !== 0 ? 1 : 0,
-    TER_HAS_WET: (key & 8) !== 0 ? 1 : 0,
-    TER_MAX_2_LAYERS: (key & 16) !== 0 ? 1 : 0,
-  };
-}
-
-function buildPrepassFarSpecConstants(key: number): Record<string, number> {
-  return {
-    TER_HAS_WINDOW_CUTOUT: (key & 1) !== 0 ? 1 : 0,
-    TER_HAS_DIG_CUTOUT: (key & 8) !== 0 ? 1 : 0,
-  };
-}
-
-function buildVertSpecConstants(
-  hasWater: boolean,
-  hasSuppress: boolean,
-  hasCutout: boolean,
-): Record<string, number> {
-  return {
-    TER_HAS_WATER: hasWater ? 1 : 0,
-    TER_HAS_SUPPRESS: hasSuppress ? 1 : 0,
-    TER_HAS_WINDOW_CUTOUT: hasCutout ? 1 : 0,
-  };
-}
-
-function buildM1VertSpecConstants(key: number): Record<string, number> {
-  const hasWater = (key & 32) !== 0;
-  return buildVertSpecConstants(hasWater, hasWater && (key & 4) !== 0, (key & 8) !== 0);
-}
-
-function buildSurfVertSpecConstants(key: number): Record<string, number> {
-  const hasWater = (key & 4096) !== 0;
-  return buildVertSpecConstants(hasWater, hasWater && (key & 2) !== 0, (key & 1024) !== 0);
-}
-
-function buildSurfFarVertSpecConstants(key: number): Record<string, number> {
-  const hasWater = (key & 128) !== 0;
-  return buildVertSpecConstants(hasWater, hasWater && (key & 1) !== 0, (key & 32) !== 0);
-}
-
-function buildPrepassVertSpecConstants(key: number): Record<string, number> {
-  return buildVertSpecConstants((key & 32) !== 0, (key & 64) !== 0, (key & 2) !== 0);
-}
-
-function buildPrepassFarVertSpecConstants(key: number): Record<string, number> {
-  return buildVertSpecConstants((key & 2) !== 0, (key & 4) !== 0, (key & 1) !== 0);
-}
 
 const TERRAIN_COLOR_TARGETS: GPUColorTargetState[] = [{ format: 'rgba16float' }];
 const TERRAIN_PREPASS_TARGETS: GPUColorTargetState[] = [
@@ -1312,6 +1224,7 @@ export class TerrainPass implements RenderPass {
   };
 
   #device: GPUDevice | null = null;
+  readonly #rimEdge = new RimEdgeRenderer();
   #initToken = 0;
   #useShaderF16 = false;
   #shaderModule: GPUShaderModule | null = null;
@@ -2026,6 +1939,8 @@ export class TerrainPass implements RenderPass {
         return { mod, vState, preVState, preFarVState, pipes };
       };
 
+      const rimInitPromise = this.#rimEdge.init(device);
+      rimInitPromise.catch(() => {});
       const requestedF16 = Boolean(device.features?.has('shader-f16'));
       let useF16 = requestedF16;
       let compiled: Awaited<ReturnType<typeof compileTerrainPipelines>>;
@@ -2039,6 +1954,7 @@ export class TerrainPass implements RenderPass {
       } else {
         compiled = await compileTerrainPipelines(false);
       }
+      await rimInitPromise;
       if (token !== this.#initToken) return;
       const {
         mod: module,
@@ -2198,6 +2114,7 @@ export class TerrainPass implements RenderPass {
           )
         : farFallback;
       this.#drawGeometry(pass, activePrepass, vertexBuffer, indexBuffer, true, activePrepassFar);
+      this.#rimEdge.draw(pass, 'prepass');
     }
     this.#lastEncodeCpuMs = performance.now() - t0;
   }
@@ -2576,6 +2493,7 @@ export class TerrainPass implements RenderPass {
           null,
           useBucketPipes ? this.#colorBucketPipes : null,
         );
+        this.#rimEdge.draw(pass, useEqual ? 'color-equal' : 'color');
       } finally {
         pass.end();
       }
@@ -2788,6 +2706,7 @@ export class TerrainPass implements RenderPass {
     cam.h = v.h;
 
     this.#uploadDigCutouts(device, cam, C);
+    this.#rimEdge.prepare(ctx);
 
     // Estimate ground elevation directly under the camera from the finest resident tile
     // so standing 2 m above a high mountain still selects level 0 underfoot.
@@ -3095,6 +3014,7 @@ export class TerrainPass implements RenderPass {
     resetCraftLookaheadVector(this.#craftLookahead);
     this.#craftPrefetchSeen.clear();
     this.#tileSource = null;
+    this.#rimEdge.destroy();
     this.#cache?.destroy();
     this.#cache = null;
     this.#vertexBuffer?.destroy();
@@ -3527,6 +3447,11 @@ export class TerrainPass implements RenderPass {
           this.#suppressFlatWaterBeforeM > 0
             ? this.#boundsScratch[0] - margin
             : Math.max(WATER_LEVEL_M, this.#boundsScratch[0] - margin);
+        const wM = this.#ring?.widthM ?? 0;
+        const eM = tileEdgeM(level);
+        if (wM > 0 && (tu * eM <= -0.5 * wM || (tu + 1) * eM >= 0.5 * wM)) {
+          this.#boundsScratch[0] = Math.min(this.#boundsScratch[0], -computeRimSlabDepthM(wM));
+        }
         this.#boundsScratch[1] = Math.max(WATER_LEVEL_M, this.#boundsScratch[1] + margin);
         return this.#boundsScratch;
       }
