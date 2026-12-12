@@ -47,12 +47,24 @@ staged cleanly in parallel while `PR #5181` (`#4899` `web-world-screen-atlas`) d
 - `cockpit.test.ts` (4 Node tests): Flycycle/Ship activation guard; exact Flight Deck HUD readout
   parity for Speed, Height, Heading, and Next Waypoint; distinct Flycycle vs Ship placement verified
   against `@arcward/render` `hitWorldScreen`; CPU budget measurement.
-- `cockpit.browser.test.ts` (Chromium DOM test): zero DOM on foot/suit, Flycycle mount + 10 Hz
+- `cockpit.browser.test.ts` (2 Chromium DOM tests): zero DOM on foot/suit, Flycycle mount + 10 Hz
   throttle + HUD value parity + no unsolicited fallback overlay, live switch to Ship placement,
-  and immediate removal of screen/DOM/styles on leaving the craft.
+  and immediate removal of screen/DOM/styles on leaving the craft; `attachWorldScreens` boot wiring,
+  craft mount/dismount lifecycle, and clean `stop()` teardown.
 
-## Next (once PR #5181 lands)
+## Wired into `apps/web/src/world-screens/boot.ts` (post-`PR #5197`)
 
-- Merge `origin/main`, wire `createWorldScreenCockpitController` into `apps/web/src/world-screens/boot.ts`
-  alongside atlas (and transit board), capture screenshots from both Flycycle and Ship for this log,
-  run full `pnpm check` on `[chromium-slot]`, and mark Ready.
+- `boot.ts`: wires `createWorldScreenCockpitController` alongside `atlas` and `transit-board`,
+  multiplexing all three screen lists into one `setScreens` payload on `renderPort` so none
+  overwrites `latestScreens` in `render-bridge.ts`; drives per-frame camera-relative pose updates
+  via `scheduleLoop()` strictly while the cockpit is active (zero rAF when on foot/unmounted) and
+  disposes cleanly on `stop()`.
+- `apps/web/src/flags/web-world-screen-atlas.ts` + `README.md` (`flags:doc`): updated `world-screens`
+  `turnsOn` copy to list the hand-held atlas tablet, station departures boards, and Flycycle/Ship
+  cockpit panels.
+
+## Remaining before Ready
+
+- On our next `[chromium-slot]` turn: capture and embed real Metal-3 Flycycle & Ship cockpit
+  screenshots in this log, run `cockpit.browser.test.ts` + uncached `TURBO_FORCE=true pnpm check --strict`,
+  and mark `PR #5216` Ready.

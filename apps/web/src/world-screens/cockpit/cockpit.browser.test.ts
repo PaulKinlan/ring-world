@@ -11,6 +11,7 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../../app.ts';
 import { clearCraftTelemetry, publishCraftTelemetry } from '../../craft/bridge.ts';
+import { attachWorldScreens } from '../boot.ts';
 import {
   COCKPIT_PLACEMENT_BY_CRAFT,
   COCKPIT_REFRESH_MS,
@@ -150,5 +151,52 @@ describe('World-screen craft cockpit panel (Chromium, #4901)', () => {
     nowMs += COCKPIT_REFRESH_MS;
     ctrl.tick(nowMs);
     expect(ctrl.isActive()).toBe(false);
+  });
+
+  it('wires cockpit controller into attachWorldScreens boot and tears down cleanly on stop', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec as RingSpec;
+    const pos: RingPos = { ts0: 10, s: 10, u: 0, h: 160 };
+    const look: readonly [number, number] = [0, 0];
+
+    const fakeApp = {
+      spec,
+      fovDeg: 80,
+      flags: ['world-screens'],
+      readLiveView: () => ({ tick: 1, pos, look }),
+      readCurrentView: () => ({ pos, look, timeS: 100, mode: 'fly' as const }),
+      onRingChange: () => () => {},
+      exitPointerLock: () => {},
+    } as unknown as App;
+    cleanups.push(() => clearCraftTelemetry(fakeApp));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 800;
+    canvas.height = 600;
+    document.body.appendChild(canvas);
+    cleanups.push(() => canvas.remove());
+
+    const boot = attachWorldScreens(fakeApp, {
+      doc: document,
+      canvas,
+      forcedUnsupported: true,
+    });
+    cleanups.push(() => boot.stop());
+
+    const cockpit = boot.getCockpitController();
+    expect(cockpit).not.toBeNull();
+    expect(cockpit?.isActive()).toBe(false);
+
+    publishCraftTelemetry(fakeApp, makeCraft({ tier: 'flycycle', speedMps: 105.0, altAglM: 72 }));
+    expect(cockpit?.isActive()).toBe(true);
+    expect(cockpit?.getActivePanel()?.tier).toBe('flycycle');
+
+    publishCraftTelemetry(fakeApp, makeCraft({ tier: 'none', mounted: false, speedMps: 0 }));
+    expect(cockpit?.isActive()).toBe(false);
+
+    publishCraftTelemetry(fakeApp, makeCraft({ tier: 'ship', speedMps: 420.0, altAglM: 800 }));
+    expect(cockpit?.isActive()).toBe(true);
+    boot.stop();
+    expect(boot.getCockpitController()).toBeNull();
+    expect(document.getElementById(COCKPIT_STYLE_ID)).toBeNull();
   });
 });

@@ -58,6 +58,7 @@ export interface WorldScreenCockpitOptions {
   readonly prefersReducedMotion?: boolean;
   readonly forcedUnsupported?: boolean;
   readonly now?: () => number;
+  readonly onActiveChange?: (active: boolean) => void;
   readonly onScreensChange?: (ring: RingKey, screens: readonly CockpitScreenDesc[]) => void;
   readonly onUploadFrame?: (ring: RingKey, frame: WorldScreenTransferFrame) => void;
 }
@@ -168,6 +169,7 @@ export function createWorldScreenCockpitController(
     lastSignature = '';
     lastTextRefreshMs = -Infinity;
     publish(lastRingKey, true);
+    options.onActiveChange?.(false);
   };
 
   const mountCockpit = (tier: CockpitCraftTier): void => {
@@ -203,6 +205,7 @@ export function createWorldScreenCockpitController(
     mountedTier = tier;
     lastSignature = '';
     lastTextRefreshMs = -Infinity;
+    options.onActiveChange?.(true);
   };
 
   const tick = (nowMs = now()): void => {
@@ -256,6 +259,8 @@ export function createWorldScreenCockpitController(
         latestCraft = telemetry;
         if (!isCockpitCraft(telemetry)) {
           unmountCockpit();
+        } else {
+          tick();
         }
       })
     : undefined;
