@@ -15,7 +15,7 @@ function collectGroupTests(target: 'main' | 'worker') {
       const group = groups.find((g) => g.name === groupName);
       if (!group?.test) return false;
       if (group.test instanceof RegExp) return group.test.test(moduleId);
-      if (typeof group.test === 'function') return group.test(moduleId);
+      if (typeof group.test === 'function') return Boolean(group.test(moduleId));
       return moduleId.includes(group.test);
     },
   };
