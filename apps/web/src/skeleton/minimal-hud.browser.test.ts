@@ -336,4 +336,96 @@ describe('minimal default HUD on bare / (#5224)', () => {
       { interval: 10, timeout: 15_000 },
     );
   });
+
+  it('graduates vista-hunts & first-lap on bare / tucked inside Discovery & Goals in Tools and Clean-View safe (#5375)', async () => {
+    sk = await bootRoute('?telemetry=off');
+
+    await vi.waitFor(
+      () => {
+        const names = new Set(sk?.flags.map((f) => f.name));
+        expect(names.has('hero-landmarks')).toBe(true);
+        expect(names.has('habitat-lights')).toBe(true);
+        expect(names.has('season-look')).toBe(true);
+        expect(names.has('vista-hunts')).toBe(true);
+        expect(names.has('first-lap')).toBe(true);
+        expect(names.has('arch-telescope')).toBe(false);
+      },
+      { interval: 10, timeout: 10_000 },
+    );
+
+    // At rest on bare /, vista-hunts, first-lap, and post-first-light banner stay tucked off screen.
+    expect(visibleRect(document.querySelector('.aw-vista-hunt'))).toBeNull();
+    expect(visibleRect(document.querySelector('.aw-fl-host'))).toBeNull();
+    expect(visibleRect(document.querySelector('.aw-fl-next'))).toBeNull();
+
+    // Opening Tools shows Discovery & Goals collapsed by default, then opens Vista Hunt cleanly.
+    document
+      .querySelector<HTMLButtonElement>('[data-panel="tool-dock"] .aw-tooldock-open')
+      ?.click();
+    const details = await vi.waitFor(
+      () => {
+        const el = document.querySelector<HTMLDetailsElement>(
+          'dialog.aw-tooldock-dialog details.aw-tooldock-discovery',
+        );
+        if (!el) throw new Error('waiting for Discovery & Goals details inside Tools');
+        return el;
+      },
+      { interval: 10, timeout: 5_000 },
+    );
+    expect(details.open).toBe(false);
+    details.querySelector('summary')?.click();
+    expect(details.open).toBe(true);
+
+    const vistaBtn = details.querySelector<HTMLButtonElement>('button[data-tool-id="vista-hunts"]');
+    expect(vistaBtn).not.toBeNull();
+    vistaBtn?.click();
+    await vi.waitFor(
+      () => {
+        expect(visibleRect(document.querySelector('.aw-vista-hunt'))).not.toBeNull();
+      },
+      { interval: 10, timeout: 5_000 },
+    );
+
+    // Clean view hides revealed vista-hunts, first-lap, and post-first-light continuation prompt.
+    document.dispatchEvent(new CustomEvent('arcward:open-first-lap', { cancelable: true }));
+    window.dispatchEvent(
+      new CustomEvent('first-light:next', {
+        detail: {
+          ringName: 'amber-reach',
+          pos: { ts0: 0, s: 0, u: 0, h: 0 },
+          target: null,
+          discoveredName: 'Monolith',
+          suggestions: ['vista-hunts', 'first-lap', 'lore-decoder'],
+        },
+      }),
+    );
+    const nextPrompt = await vi.waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>('.aw-fl-next');
+        if (!el) throw new Error('waiting for .aw-fl-next prompt');
+        return el;
+      },
+      { interval: 10, timeout: 5_000 },
+    );
+    document.documentElement.classList.add('aw-clean');
+    const vistaRoot = document.querySelector('.aw-vista-hunt');
+    expect(vistaRoot).not.toBeNull();
+    expect(getComputedStyle(vistaRoot as Element).display).toBe('none');
+    expect(getComputedStyle(nextPrompt).display).toBe('none');
+    const lapHost = document.querySelector('.aw-fl-host');
+    if (lapHost) {
+      expect(getComputedStyle(lapHost).display).toBe('none');
+    }
+    document.documentElement.classList.remove('aw-clean');
+  });
+
+  it('preserves visible standalone vista-hunts trigger when explicitly requested via ?flags=vista-hunts', async () => {
+    sk = await bootRoute('?flags=vista-hunts&telemetry=off');
+    await vi.waitFor(
+      () => {
+        expect(visibleRect(document.querySelector('.aw-vista-hunt'))).not.toBeNull();
+      },
+      { interval: 10, timeout: 10_000 },
+    );
+  });
 });

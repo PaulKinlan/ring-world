@@ -14,6 +14,13 @@ import {
   type ToolDockItem,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import {
+  attachDiscoveryGoals,
+  buildFlagEnableUrl,
+  DISCOVERY_TOOL_CATALOG_ENTRIES,
+} from './discovery-goals.ts';
+
+export { buildFlagEnableUrl };
 
 export interface ToolDockCatalogEntry {
   readonly id: string;
@@ -352,53 +359,11 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
     alwaysActive: true,
     triggerKey: { code: 'KeyH', key: 'h' },
   },
+  ...DISCOVERY_TOOL_CATALOG_ENTRIES,
 ];
-
-const MAX_TOOL_DOCK_FLAG_CHARS = 64;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function hasControlChars(raw: string): boolean {
-  for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i);
-    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) return true;
-  }
-  return false;
-}
-
-/** Pure helper: appends `flag` into a URL's `?flags=` query parameter without duplicates. */
-export function buildFlagEnableUrl(href: string, flag: string): string {
-  const safeHref = typeof href === 'string' && !hasControlChars(href) ? href : '/';
-  const trimmed =
-    typeof flag === 'string' &&
-    !hasControlChars(flag) &&
-    flag.trim().length <= MAX_TOOL_DOCK_FLAG_CHARS
-      ? flag.trim()
-      : '';
-  if (!trimmed) return safeHref.startsWith('/') && !safeHref.startsWith('//') ? safeHref : '/';
-  try {
-    const url = new URL(safeHref, 'https://arcward.app');
-    const safePath =
-      url.pathname.startsWith('/') &&
-      !url.pathname.startsWith('//') &&
-      !url.pathname.startsWith('/\\')
-        ? url.pathname
-        : '/';
-    const current = url.searchParams
-      .getAll('flags')
-      .flatMap((v) => v.split(','))
-      .map((t) => t.trim())
-      .filter((t) => t && t !== `no-${trimmed}` && t !== `-${trimmed}`);
-    if (!current.includes(trimmed)) current.push(trimmed);
-    url.searchParams.delete('flags');
-    url.searchParams.set('flags', current.join(','));
-    const safeHash = !hasControlChars(url.hash) ? url.hash : '';
-    return `${safePath}${url.search}${safeHash}`;
-  } catch {
-    return '/';
-  }
 }
 
 /** Pure builder turning `DEFAULT_TOOL_DOCK_CATALOG` + active flags into `ToolDockItem[]`. */
@@ -445,10 +410,9 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
   const safeOpts: AttachToolDockOptions = isPlainRecord(opts) ? opts : {};
   const catalog = Array.isArray(safeOpts.catalog) ? safeOpts.catalog : DEFAULT_TOOL_DOCK_CATALOG;
   const byId = new Map(catalog.map((c) => [c.id, c]));
-  const lazyLaunchers = isPlainRecord(safeOpts.lazyLaunchers)
+  const baseLazyLaunchers = isPlainRecord(safeOpts.lazyLaunchers)
     ? (safeOpts.lazyLaunchers as Readonly<Record<string, () => Promise<boolean> | boolean>>)
     : undefined;
-  const lazyIds = lazyLaunchers ? new Set(Object.keys(lazyLaunchers)) : undefined;
   const extraActiveFlags = new Set<string>();
   if (
     safeOpts.activeFlagNames &&
@@ -464,14 +428,32 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     if (extraActiveFlags.size === 0 && addrFlags.length === 0) return appFlags;
     return [...new Set([...appFlags, ...addrFlags, ...extraActiveFlags])];
   };
+  const hasFlagName = (flag: string): boolean => {
+    if (extraActiveFlags.has(flag)) return true;
+    const appFlags = app?.flags;
+    if (Array.isArray(appFlags) && appFlags.includes(flag)) return true;
+    const addrFlags = app?.address?.flags;
+    return Array.isArray(addrFlags) && addrFlags.includes(flag);
+  };
+  const discoveryGoals = attachDiscoveryGoals({ app, hasActiveFlag: hasFlagName });
+  const lazyLaunchers: Readonly<Record<string, () => Promise<boolean> | boolean>> | undefined =
+    app?.spec && !hasFlagName('waypoints') && !baseLazyLaunchers?.waypoints
+      ? { ...(baseLazyLaunchers ?? {}), waypoints: () => discoveryGoals.launchWaypoints() }
+      : baseLazyLaunchers;
+  const lazyIds = lazyLaunchers ? new Set(Object.keys(lazyLaunchers)) : undefined;
   let disposed = false;
 
   const collectLoadedIds = (): ReadonlySet<string> | undefined => {
-    if (!lazyIds || typeof safeOpts.isLazyLoaded !== 'function') return undefined;
+    if (!lazyIds) return undefined;
     const set = new Set<string>();
     for (const id of lazyIds) {
       try {
-        if (safeOpts.isLazyLoaded(id)) set.add(id);
+        if (
+          safeOpts.isLazyLoaded?.(id) ||
+          (id === 'waypoints' && discoveryGoals.isWaypointsLoaded())
+        ) {
+          set.add(id);
+        }
       } catch {
         // Isolate caller-supplied isLazyLoaded errors.
       }
@@ -689,6 +671,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
   return () => {
     if (disposed) return;
     disposed = true;
+    discoveryGoals.stop();
     if (typeof document !== 'undefined') {
       try {
         document.removeEventListener(TOOL_DOCK_READY_EVENT, onReady);

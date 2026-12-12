@@ -221,7 +221,7 @@ describe('scenery defaults (decision 2026-12-11-scenery-extras-on)', () => {
   it('leaves out passes that clash with decisions or duplicate something already on', () => {
     for (const f of [
       'ocean-dolphins', // Earth animals: life is native to each ring
-      'habitat-lights', // settlements: nobody has decided the ring is inhabited
+      'sea-phosphor', // demoted spectacle (#5374): still opt-in via ?flags=sea-phosphor or ?flags=scenery
       'ice-halo', // duplicate of halo-sundogs
       'eclipse-corona', // sky-delighters already draws the eclipse corona
       'cloud-virga', // disabled by default (#5223); still opt-in via ?flags=cloud-virga
@@ -363,5 +363,41 @@ describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () 
     expect(resolveSkeletonDefaultFlags(new Set(['no-traversal-feel']))).not.toContain(
       'traversal-feel',
     );
+  });
+
+  it('graduates hero-landmarks, habitat-lights, season-look, vista-hunts, and first-lap onto bare / while keeping lowStart and opt-out gates clean (#5375, #4853)', () => {
+    const registered = allFlags();
+    for (const renderName of ['hero-landmarks', 'habitat-lights', 'season-look'] as const) {
+      expect(LIVING_RING_DEFAULT_FLAGS).toContain(renderName);
+      expect(SKELETON_DEFAULT_FLAGS).toContain(renderName);
+
+      const high = resolveBrowserDefaultFlags(new Set(), '', { lowStart: false });
+      expect(high).toContain(renderName);
+
+      const low = resolveBrowserDefaultFlags(new Set(), '', { lowStart: true });
+      expect(low).not.toContain(renderName);
+
+      expect(resolveBrowserDefaultFlags(parseFlags(`?flags=no-${renderName}`), '')).not.toContain(
+        renderName,
+      );
+      expect(resolveBrowserDefaultFlags(parseFlags(`?flags=-${renderName}`), '')).not.toContain(
+        renderName,
+      );
+    }
+
+    const defaultActive = new Set(flagsOn([], registered).map((f) => f.name));
+    for (const uiName of ['vista-hunts', 'first-lap'] as const) {
+      expect(SKELETON_DEFAULT_FLAGS).not.toContain(uiName);
+      expect(defaultActive.has(uiName)).toBe(true);
+      expect(flagsOn([`no-${uiName}`], registered).some((f) => f.name === uiName)).toBe(false);
+      expect(flagsOn([`-${uiName}`], registered).some((f) => f.name === uiName)).toBe(false);
+    }
+
+    expect(defaultActive.has('arch-telescope')).toBe(false);
+    expect(SKELETON_DEFAULT_FLAGS).not.toContain('arch-telescope');
+    expect(flagsOn(['arch-telescope'], registered).some((f) => f.name === 'arch-telescope')).toBe(
+      true,
+    );
+    expect(DOCKED_TOOLS_DEFAULT_FLAGS).toEqual(['a11y-settings']);
   });
 });

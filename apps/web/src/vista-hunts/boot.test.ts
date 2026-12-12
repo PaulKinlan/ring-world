@@ -461,4 +461,64 @@ describe('createVistaHunts', () => {
       vista.stop();
     }
   });
+
+  it('starts tucked on bare / when initialVisible is false and opens on arcward:open-vista-hunts (#5375)', () => {
+    const { win, doc } = makeEnv();
+    const spec = ringSpecFromSeed(7n, 'Tavu Mirel', { preset: 'amber-reach' }).spec;
+    const app = {
+      spec,
+      address: { ring: spec.name, overrides: {}, flags: [] },
+      flags: [],
+      sim: { send: () => {}, on: () => () => {} },
+      readLiveView: () => null,
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const handle = attachVistaHunts(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      whenIdle: () => () => {},
+      capture: {
+        requestRaw: async () => {
+          throw new Error('unused');
+        },
+        dispose() {},
+      },
+      initialVisible: false,
+    });
+    const findRoot = () => {
+      const stack = [...doc.body.children];
+      while (stack.length) {
+        const cur = stack.shift();
+        if (!cur) continue;
+        if (cur.className.includes('aw-vista-hunt')) return cur;
+        stack.push(...cur.children);
+      }
+      return undefined;
+    };
+    const root = findRoot();
+    expect((root as { hidden?: boolean } | undefined)?.hidden).toBe(true);
+
+    const openEv = new Event('arcward:open-vista-hunts', { cancelable: true });
+    expect(doc.dispatchEvent(openEv)).toBe(false);
+    expect((root as { hidden?: boolean } | undefined)?.hidden).toBe(false);
+
+    // Clicking Close returns the card cleanly out of view without destroying the controller.
+    const findClose = (node: typeof root): typeof root | undefined => {
+      if (!node) return undefined;
+      if (node.className.includes('aw-vh-close')) return node;
+      for (const ch of node.children) {
+        const found = findClose(ch);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    const closeBtn = findClose(root);
+    expect(closeBtn).toBeDefined();
+    closeBtn?.dispatchEvent(new Event('click'));
+    expect((root as { hidden?: boolean } | undefined)?.hidden).toBe(true);
+
+    handle.stop();
+  });
 });

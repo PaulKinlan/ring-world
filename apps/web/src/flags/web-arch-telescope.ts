@@ -30,6 +30,12 @@ function closeQuietly(port: MessagePort | null | undefined): void {
 const flag: FeatureFlag = {
   name: ARCH_TELESCOPE_FLAG,
   task: 'web-arch-telescope',
+  hub: {
+    label: 'Arch Telescope',
+    milestone: 'm3-living-ring',
+    description:
+      'Raise a 4x-200x telescope (.) to inspect distant terrain & arch structures and pin waypoints.',
+  },
   turnsOn:
     'Arch telescope: press . to raise it, zoom on the arch with the wheel or a pinch, read the place, pin it as a waypoint (travel needs quick-jump)',
   configure(opts) {

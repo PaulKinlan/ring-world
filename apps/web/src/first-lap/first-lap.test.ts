@@ -435,6 +435,44 @@ describe('first-lap words', () => {
     expect(formatLapPercent(1)).toBe('99.9%');
     expect(lapOfferLine(estimateFor(island))).toBe('20.5 km round. About 4.1 h on foot.');
   });
+
+  it('tucks idle card on bare / when initialVisible is false and reveals via arcward:open-first-lap or Not now (#5375)', () => {
+    const doc = new FakeDoc();
+    const storage = memoryStorage();
+    const app = {
+      spec: island,
+      ringRealTime: false,
+      readCurrentView: () => ({
+        pos: at(150),
+        look: [0, 0] as [number, number],
+        timeS: 10,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+      sim: { on: () => () => {} },
+    } as unknown as App;
+
+    const ctrl = attachFirstLap(app, {
+      doc: doc as unknown as Document,
+      storage,
+      initialVisible: false,
+      playChime: () => {},
+    });
+    const host = doc.body.children.find((c) => c.className === 'aw-fl-host');
+    expect(host?.hidden).toBe(true);
+
+    const openEv = new Event('arcward:open-first-lap', { cancelable: true });
+    expect(doc.dispatchEvent(openEv)).toBe(false);
+    expect(host?.hidden).toBe(false);
+
+    doc.body
+      .findButtons()
+      .find((b) => b.textContent === 'Not now')
+      ?.dispatchEvent(new Event('click'));
+    expect(host?.hidden).toBe(true);
+
+    ctrl.stop();
+  });
 });
 
 function estimateFor(spec: RingSpec) {
