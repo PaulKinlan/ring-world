@@ -11,6 +11,7 @@ import type {
 } from './explore.ts';
 import type { MigrationForecastRequest, MigrationForecastResult } from './forecast.ts';
 import type { GrovePlantsJob, PlantingsUpdate } from './groves.ts';
+import type { HullWalkCommand, HullWalkRenderView, HullWalkUpdate } from './hull-walk.ts';
 import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
 import type { PlantJob, PlantJobResult } from './plants.ts';
@@ -115,6 +116,8 @@ export type MainToRender =
    * (design 56, `contract-planted-groves`).
    */
   | M<'setPlantings', PlantingsUpdate>
+  /** Update the exterior hull-walk view for `HullPass` (`null` when inside, design 60, #4954). */
+  | M<'setHullView', { readonly view: HullWalkRenderView | null }>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -178,6 +181,8 @@ export type MainToSim =
   | M<'setCraftOptions', { reducedMotion?: boolean }>
   /** Ask when migrations pass the given places; answered by `migrationForecast` (46, #5053). */
   | M<'forecastMigrations', MigrationForecastRequest>
+  /** Control the hull walk (cycle out/in, tether recall, comfort settings) behind `?flags=hull-walk` (60, #4954). */
+  | M<'hullWalk', HullWalkCommand>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -265,7 +270,9 @@ export type SimToMain =
   /** Bounded craft HUD telemetry emitted by sim while `?flags=craft` is active (#331). */
   | M<'craft', CraftTelemetry>
   /** The answer to a `forecastMigrations` request, with the same `id` (46, #5053). */
-  | M<'migrationForecast', MigrationForecastResult>;
+  | M<'migrationForecast', MigrationForecastResult>
+  /** Hull-walk live state and events (`released`, `tetherReturn`) behind `?flags=hull-walk` (60, #4954). */
+  | M<'hullWalkState', HullWalkUpdate>;
 
 // main -> each worldgen worker, once
 export type MainToGen = M<
@@ -366,6 +373,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   setSpin: true,
   setCraftState: true,
   setPlantings: true,
+  setHullView: true,
   captureFrame: true,
   capturedFrame: true,
   snapshot: true,
@@ -389,6 +397,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   setCraftTier: true,
   setCraftOptions: true,
   forecastMigrations: true,
+  hullWalk: true,
   view: true,
   survey: true,
   pathDone: true,
@@ -398,6 +407,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   crashReplay: true,
   craft: true,
   migrationForecast: true,
+  hullWalkState: true,
   obs: true,
 };
 

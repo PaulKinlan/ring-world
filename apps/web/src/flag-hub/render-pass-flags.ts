@@ -68,6 +68,7 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['hero-landmarks', 'hero-landmarks'],
   ['hifi-sky', 'atmo-hifi'],
   ['horizon-skirt', 'overview-skirt'],
+  ['hull', 'hull-walk'],
   ['ice-halo', 'ice-halo'],
   ['iceberg-drift', 'iceberg-drift'],
   ['inscriptions', 'lore-decoder'],
@@ -166,5 +167,6 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['wind-ribbons', 'wind-ribbons'],
   ['wingtip-trails', 'wingtip-trails'],
   ['world-markings', 'world-markings'],
+  ['world-screens', 'world-screens'],
   ['zodiacal-band', 'zodiacal-band'],
 ]);
