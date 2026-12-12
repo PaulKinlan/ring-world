@@ -41,7 +41,10 @@ const NON_HUD_DOM_ALLOWLIST = new Set([
  * Modules that build the DOM while their stylesheet (with the Clean View rules) lives in a
  * sibling module. The sibling is checked instead, so the rules cannot go missing there.
  */
-const CLEAN_VIEW_CSS_IN_SIBLING = new Map([['weather/boot.ts', 'weather/profiles.ts']]);
+const CLEAN_VIEW_CSS_IN_SIBLING = new Map([
+  ['weather/boot.ts', 'weather/profiles.ts'],
+  ['world-screens/boot.ts', 'world-screens/atlas/model.ts'],
+]);
 
 /** Modules wired into `@arcward/ui`'s `.aw-ui` root container rather than standalone custom CSS. */
 const ARCWARD_UI_MOUNT_MODULES = new Set([
