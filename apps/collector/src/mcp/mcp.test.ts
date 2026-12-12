@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,7 +11,6 @@ import { classifyHabitatStrip, describeHabitatGeometry, resolveHabitatBands } fr
 import { handleMcp } from './handler.ts';
 import { aliasEntityId } from './id-alias.ts';
 import { classifyWorldAccess, emitAgentPresencePose } from './presence-hook.ts';
-import { MCP_TOOLS } from './tools.ts';
 import { MCP_PROTOCOL_VERSION, parseMcpAgentIdentity } from './types.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -121,7 +121,7 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
       expect(getRes.headers.get('mcp-protocol-version')).toBe(MCP_PROTOCOL_VERSION);
       const discovery = (await getRes.json()) as { tools: string[]; endpoint: string };
       expect(discovery.endpoint).toBe('/mcp');
-      expect(discovery.tools).toHaveLength(MCP_TOOLS.length);
+      expect(discovery.tools).toHaveLength(20);
 
       const initRes = await handleMcp(
         postMcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
@@ -146,7 +146,12 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
       );
       expect(listRes.status).toBe(200);
       const listBody = (await listRes.json()) as { result: { tools: { name: string }[] } };
-      expect(listBody.result.tools.map((t) => t.name)).toEqual([
+      // Serialized pre-registry tools/list (bc39b44ef), including all descriptions, schemas and hints.
+      expect(createHash('sha256').update(JSON.stringify(listBody.result.tools)).digest('hex')).toBe(
+        '050f355c41be6f8f04a2b5a6c066a8be382459509bdb698f395fbd54c862c8a2',
+      );
+      expect(listBody.result.tools.map((t) => t.name)).toEqual(discovery.tools);
+      expect(discovery.tools).toEqual([
         'observe_surroundings',
         'sample_local_grid',
         'move_to',
@@ -168,6 +173,28 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
         'plan_orbital_launch',
         'list_active_shared_worlds',
       ]);
+
+      const call = (name: string) =>
+        handleMcp(
+          postMcp(
+            { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: [] } },
+            { 'X-Arcward-Agent-Id': 'agent:test:registry' },
+          ),
+          makeEnv(db, { MCP_WRITE_TOKENS: 'locked' }),
+        );
+      for (const name of discovery.tools) {
+        const write = ['place_cairn', 'place_echo_stone', 'submit_shared_edit'].includes(name);
+        const response = await call(name);
+        expect(response.status, name).toBe(write ? 401 : 400);
+        expect(await response.json()).toMatchObject({
+          error: write ? { code: -32001 } : { code: -32602, message: 'tool arguments must be an object' },
+        });
+      }
+      for (const name of ['arcward_place_cairn', 'arcward_move_to', 'constructor', '__proto__']) {
+        expect(await (await call(name)).json()).toMatchObject({
+          error: { code: -32602, message: `unknown tool: ${name}` },
+        });
+      }
 
       const badMethod = await handleMcp(
         new Request('https://arcward.app/mcp', { method: 'DELETE' }),
