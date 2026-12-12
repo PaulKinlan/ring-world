@@ -5,19 +5,30 @@
 // The page sends the season state of 24 days round the year (computed from worldgen), then
 // "show the view N degrees of year past today" or "leave". This side owns a `SeasonPreview`
 // (`@arcward/render`) over the ecology and weather passes. It never touches a clock.
-import type { RenderPass, RingSpec, WorkerScope } from '@arcward/core';
+import {
+  createSeasonLook,
+  type RenderPass,
+  type RingSpec,
+  type SeasonLook,
+  sanitizeSeasonLook,
+  type WorkerScope,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import {
   bracketSeasonDayInto,
   type EcologySeasonTarget,
   ecologySeasonChannel,
-  type RenderWorkerHooks,
   type SeasonChannel,
   SeasonPreview,
   type SetterChannel,
   type WeatherSeasonTarget,
   weatherSeasonChannel,
 } from '@arcward/render';
+import {
+  type SeasonLookTarget,
+  type SeasonLookWorkerHooks,
+  seasonLookChannel,
+} from '../season-look/channel-mirror.ts';
 import { wrapDeg, YEAR_DEGREES, YEAR_KEYFRAMES, YEAR_STEP_DEG } from './model.ts';
 
 export const YEAR_SCRUB_PORT_FLAG = '__arcwardYearScrubPort';
@@ -41,6 +52,8 @@ export interface YearKeyframe {
   readonly wetnessScale: number;
   /** The weather that day where the player stands, or null if weather is unknown. */
   readonly weather: WeatherSample | null;
+  /** The season look that day where the player stands (`#5211`, Design 62), or null if absent. */
+  readonly seasonLook?: SeasonLook | null;
 }
 
 export type YearScrubPayload =
@@ -114,6 +127,25 @@ export function sanitizeYearWeather(raw: unknown): WeatherSample | null {
   };
 }
 
+/** Checks a season look that arrived over the port; anything odd becomes safe clamped values. */
+export function sanitizeYearSeasonLook(raw: unknown): SeasonLook | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  return sanitizeSeasonLook(
+    {
+      leaf: own(r, 'leaf') as number,
+      turn: own(r, 'turn') as number,
+      snow: own(r, 'snow') as number,
+      dry: own(r, 'dry') as number,
+      bloom: own(r, 'bloom') as number,
+      phaseSin: own(r, 'phaseSin') as number,
+      phaseCos: own(r, 'phaseCos') as number,
+      snowLineShiftM: own(r, 'snowLineShiftM') as number,
+    },
+    createSeasonLook(),
+  );
+}
+
 /** Checks the keyframe list: at most 24, each on a 15 degree step, the last one for a step wins. */
 export function sanitizeYearKeyframes(raw: unknown): Map<number, YearKeyframe> {
   const out = new Map<number, YearKeyframe>();
@@ -124,12 +156,14 @@ export function sanitizeYearKeyframes(raw: unknown): Map<number, YearKeyframe> {
     const o = own(f, 'offsetDeg');
     if (typeof o !== 'number' || !Number.isFinite(o)) continue;
     const offsetDeg = wrapDeg(Math.round(o / YEAR_STEP_DEG) * YEAR_STEP_DEG);
+    const seasonLook = sanitizeYearSeasonLook(own(f, 'seasonLook'));
     out.set(offsetDeg, {
       offsetDeg,
       phaseDeg: wrapDeg(num(own(f, 'phaseDeg'), -1e6, 1e6, 0)),
       growthScale: num(own(f, 'growthScale'), 0, 4, 1),
       wetnessScale: num(own(f, 'wetnessScale'), 0, 4, 1),
       weather: sanitizeYearWeather(own(f, 'weather')),
+      ...(seasonLook !== null ? { seasonLook } : {}),
     });
   }
   return out;
@@ -177,18 +211,23 @@ const takesWeather = (p: RenderPass): p is RenderPass & WeatherSeasonTarget =>
 /** The render worker's end: receives the port, then previews the year on the passes it finds. */
 export function attachRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
-  baseHooks: RenderWorkerHooks = {},
-): RenderWorkerHooks {
+  baseHooks: SeasonLookWorkerHooks = {},
+): SeasonLookWorkerHooks {
   let frames = new Map<number, YearKeyframe>();
   let preview: SeasonPreview | null = null;
+  let lastPasses: readonly RenderPass[] = [];
+  let seasonTarget: SeasonLookTarget | null = null;
+  let lastSeasonChannel: SetterChannel<SeasonLook> | null = null;
   const bracket = { dayA: 0, dayB: 0, mix: 0 };
 
-  const build = (passes: readonly RenderPass[]): void => {
+  const build = (): void => {
+    const prevSeasonNormal = lastSeasonChannel?.normal ?? null;
     preview?.destroy();
     preview = null;
-    // biome-ignore lint/suspicious/noExplicitAny: channels of two state types share the list.
+    lastSeasonChannel = null;
+    // biome-ignore lint/suspicious/noExplicitAny: channels of three state types share the list.
     const channels: SeasonChannel<any>[] = [];
-    for (const pass of passes) {
+    for (const pass of lastPasses) {
       if (takesEcology(pass)) {
         const ch: SetterChannel<EcologyState> = ecologySeasonChannel(pass, (deg) => {
           const f = frames.get(deg);
@@ -204,6 +243,20 @@ export function attachRenderBridge(
         });
         channels.push(ch);
       }
+    }
+    if (seasonTarget) {
+      const ch: SetterChannel<SeasonLook> = seasonLookChannel(
+        seasonTarget,
+        (deg) => {
+          const f = frames.get(deg);
+          if (!f) return undefined;
+          if (deg === 0) return ch.normal ?? f.seasonLook ?? null;
+          return f.seasonLook ?? null;
+        },
+        prevSeasonNormal,
+      );
+      lastSeasonChannel = ch;
+      channels.push(ch);
     }
     if (channels.length > 0) {
       preview = new SeasonPreview({ daysPerYear: YEAR_DEGREES, channels });
@@ -262,10 +315,20 @@ export function attachRenderBridge(
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
       baseHooks.onPasses?.(passes, ring);
+      lastPasses = passes;
       try {
-        build(passes);
+        build();
       } catch (err) {
         obs.error(err, { kind: 'render.year-scrub.passes' });
+      }
+    },
+    onSeasonLook(target: SeasonLookTarget) {
+      baseHooks.onSeasonLook?.(target);
+      seasonTarget = target;
+      try {
+        build();
+      } catch (err) {
+        obs.error(err, { kind: 'render.year-scrub.season-look' });
       }
     },
   };
