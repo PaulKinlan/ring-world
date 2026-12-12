@@ -28,11 +28,34 @@ Implemented five strictly lossless (bit-exact or `< 1e-3` binary16 parity) Apple
 
 ## Verification
 
-### Off-GPU Checks (pending real Apple Metal 3 GPU verification under `[chromium-slot]`)
+### Off-GPU Checks
 - `pnpm --filter @arcward/render exec vitest run --project node src/clouds/ src/device/subgroups.test.ts src/device/tier1-formats.test.ts`: `6/6` files (`59/59` tests) passed in `1.77 s`.
-- `TURBO_FORCE=true pnpm check --strict --browser=none`: *(recorded on PR after run)*
+- `TURBO_FORCE=true pnpm check --strict --browser=none` (`e99d55390`): `pnpm check passed on e99d55390 in 78 s` (`0 cached, 7 total`).
 
-### Real Apple Metal 3 GPU Checks (`needs-gpu-check`, pending `[chromium-slot]`)
-- `src/clouds/pass.browser.test.ts`, `src/clouds/noise.browser.test.ts`, `src/device/tier1-formats.browser.test.ts`, `src/device/subgroups.browser.test.ts` on Apple Metal 3 (`f16=true`, `texture-formats-tier1`, `subgroups`, `0` WebGPU errors).
-- Interleaved `ABBA` Retina `2880x1800 -> 2429x1518` High `gpu.clouds` hardware-timestamp measurements (`macbook-great-bare-high`, `macbook-coastal-high`).
-- Full uncached `TURBO_FORCE=true pnpm check --strict`.
+### Real Apple Metal 3 Targeted Browser Tests (`apple · metal-3`, `f16=true`, `tier1=true`, `sw=false`, `0` WebGPU errors)
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/clouds/pass.browser.test.ts src/clouds/noise.browser.test.ts src/device/tier1-formats.browser.test.ts src/device/subgroups.browser.test.ts`: **`4/4` files (`9/9` tests) PASS in `3.75 s`**:
+  - `src/clouds/pass.browser.test.ts`: `6/6` (`2,005 ms`; `shadowRelErr=0.17%`, `encodeMs=0.025 ms`, `f16=true`, `sw=false`, `maxChan=5.375`, `frozenDiffs=0`, `0` validation errors).
+  - `src/clouds/noise.browser.test.ts`: `1/1` (`141 ms`, `bakeShape 128^3 wall: 4.34 ms`).
+  - `src/device/tier1-formats.browser.test.ts`: `1/1` (`1,274 ms`, `tier1=true`, `maxAmbDiff=0/255`).
+  - `src/device/subgroups.browser.test.ts`: `1/1` (`2,300 ms`, exact subgroup parity vs fallback).
+
+### Real Apple Metal 3 Interleaved `BAAB` Retina Benchmark (`2880x1800 -> 2429x1518` High)
+
+Command (`apple · metal-3`, Chrome `159.0.8154.6`, `--headless --duration 3 --chrome-arg --enable-dawn-features=disable_timestamp_query_quantization`, `0` errors across all 8 scene runs):
+`A` = `origin/main` (`5b6da7c56`), `B` = `antigravity/perf-5293-clouds-retina-metal3` (`6fcf70cd9`), run order `b1 -> a1 -> a2 -> b2`:
+
+| Scene (`2880x1800 -> 2429x1518` High) | Run | `n` | `gpu.clouds` `p50 / p95` (ms) | `gpu.resolve` `p50` (ms) | `clouds / resolve` | Errors |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `macbook-coastal-high` | `a1` (`5b6da7c56`) | 53 | `0.3480 / 0.5650` | `0.9830` | `0.3540` | 0 |
+| `macbook-coastal-high` | `a2` (`5b6da7c56`) | 61 | `0.3380 / 0.5930` | `1.0000` | `0.3380` | 0 |
+| `macbook-coastal-high` | **`b1` (`#5293`)** | 61 | **`0.2520 / 0.4360`** | `0.9690` | **`0.2601`** | 0 |
+| `macbook-coastal-high` | **`b2` (`#5293`)** | 63 | **`0.2400 / 0.4340`** | `0.7820` | **`0.3069`** | 0 |
+| **`macbook-coastal-high` Mean (`A -> B`)** | | | **`0.3430 -> 0.2460` (`-0.0970 ms`, `-28.3%` p50; `-24.9%` p95)** | | **`0.3460 -> 0.2835` (`-18.1%`)** | **0** |
+| `macbook-great-bare-high` | `a1` (`5b6da7c56`) | 53 | `0.3980 / 0.6600` | `0.8300` | `0.4795` | 0 |
+| `macbook-great-bare-high` | `a2` (`5b6da7c56`) | 60 | `0.4710 / 0.7210` | `0.9670` | `0.4871` | 0 |
+| `macbook-great-bare-high` | **`b1` (`#5293`)** | 10 | **`0.3460 / 0.8810`** | `0.7800` | **`0.4436`** | 0 |
+| `macbook-great-bare-high` | **`b2` (`#5293`)** | 59 | **`0.3780 / 0.4230`** | `0.8440` | **`0.4479`** | 0 |
+| **`macbook-great-bare-high` Mean (`A -> B`)** | | | **`0.4345 -> 0.3620` (`-0.0725 ms`, `-16.7%` p50; settled p95 `-38.7%`)** | | **`0.4833 -> 0.4457` (`-7.8%`)** | **0** |
+
+- **3D Volume VRAM:** `128^3` shape + `32^3` detail `8.125 MiB` (`rgba8unorm`) -> **`2.031 MiB` (`r8unorm`, `-6.094 MiB` / `-75%`)**.
+- **Full Uncached Check:** `TURBO_FORCE=true pnpm check --strict` recorded on the PR commit comment.
