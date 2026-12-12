@@ -138,6 +138,76 @@ describe('anti-bloat ratchets (#5445)', () => {
         expect(runPostBuildBundleBudget(root, webBuiltLog, false)).toBe(false);
       });
     });
+
+    it('counts only the active build onboarding-boot chunk when stale hashed generations remain in dist (#5527)', () => {
+      const html = [
+        '<!doctype html><html><head>',
+        '<link rel="modulepreload" href="/assets/layout-new.js">',
+        '<script type="module" src="/assets/main-new.js"></script>',
+        '</head></html>',
+      ].join('\n');
+
+      // Generate ~600 B incompressible-ish JS chunks (> 300 B gz each) so 1 passes 500 B gz while 2 exceed it.
+      const makeChunk = (tag: string) =>
+        Array.from({ length: 40 }, (_, i) => `export const ${tag}_${i} = ${i * 2654435761};`).join(
+          '\n',
+        );
+      const activeOb = makeChunk('active');
+      const staleOb = makeChunk('stale');
+
+      withTempRepo(
+        {
+          'apps/web/dist/index.html': html,
+          'apps/web/dist/assets/main-new.js': 'import "./layout-new.js";\n',
+          'apps/web/dist/assets/layout-new.js':
+            'export async function load() { return import("./onboarding-boot-NEW12345.js"); }\n',
+          'apps/web/dist/assets/layout-old.js':
+            'export async function load() { return import("./onboarding-boot-OLD99999.js"); }\n',
+          'apps/web/dist/assets/onboarding-boot-NEW12345.js': activeOb,
+          'apps/web/dist/assets/onboarding-boot-OLD99999.js': staleOb,
+        },
+        (root) => {
+          // Each chunk is ~350-450 B gz: combined > 550 B gz, single <= 550 B gz.
+          expect(
+            checkBundleBudget(root, {
+              requireDist: true,
+              budgets: { initialHtmlAndPreloadGz: 5000, onboardingBootGz: 550 },
+            }),
+          ).toEqual([]);
+
+          // When the active chunk genuinely exceeds the ceiling, it still fails and names only the active chunk.
+          const overErrs = checkBundleBudget(root, {
+            requireDist: true,
+            budgets: { initialHtmlAndPreloadGz: 5000, onboardingBootGz: 100 },
+          });
+          expect(overErrs).toHaveLength(1);
+          expect(overErrs[0]).toContain('onboarding-boot-NEW12345.js');
+          expect(overErrs[0]).not.toContain('onboarding-boot-OLD99999.js');
+        },
+      );
+
+      // Multi-hop active graph (index.html -> main-new.js -> helper-new.js -> onboarding-boot-NEW12345.js)
+      // also resolves only the active chunk while ignoring stale unreferenced generations.
+      withTempRepo(
+        {
+          'apps/web/dist/index.html':
+            '<!doctype html><html><head><script type="module" src="/assets/main-new.js"></script></head></html>',
+          'apps/web/dist/assets/main-new.js': 'import "./helper-new.js";\n',
+          'apps/web/dist/assets/helper-new.js':
+            'export const load = () => import("assets/onboarding-boot-NEW12345.js");\n',
+          'apps/web/dist/assets/onboarding-boot-NEW12345.js': activeOb,
+          'apps/web/dist/assets/onboarding-boot-OLD99999.js': staleOb,
+        },
+        (root) => {
+          expect(
+            checkBundleBudget(root, {
+              requireDist: true,
+              budgets: { initialHtmlAndPreloadGz: 5000, onboardingBootGz: 550 },
+            }),
+          ).toEqual([]);
+        },
+      );
+    });
   });
 
   describe('default-flags-ceiling', () => {

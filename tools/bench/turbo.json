@@ -49,7 +49,7 @@
       ]
     },
     "test:browser": {
-      "env": ["ARCWARD_WEBGPU_SOFTWARE", "VK_DRIVER_FILES"],
+      "env": ["$TURBO_EXTENDS$", "ARCWARD_WEBGPU_SOFTWARE", "VK_DRIVER_FILES"],
       "inputs": [
         "src/**",
         "visual/**",
