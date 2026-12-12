@@ -163,4 +163,10 @@ describe('UI_CSS badge contrast (WCAG AA)', () => {
     expect(UI_CSS).toContain('@media (min-width: 641px) and (max-height: 800px)');
     expect(UI_CSS).toContain('.aw-ui .aw-top-left');
   });
+
+  it('enforces >= 44px coarse-pointer tap targets cleanly (#5290)', () => {
+    const coarse = UI_CSS.slice(UI_CSS.indexOf('@media (pointer: coarse)'));
+    expect(coarse).toContain('min-height: 44px;');
+    expect(coarse).toContain('width: 24px; height: 24px;');
+  });
 });
