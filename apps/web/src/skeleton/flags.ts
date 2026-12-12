@@ -4,6 +4,7 @@
 // export is a FeatureFlag. Files are found, not listed (docs/design/09), so no two tasks
 // edit the same file. Task m1-integration deletes them one at a time as the work becomes
 // the default. How to add one: docs/ops/skeleton.md.
+import type { FlagHubMilestoneId } from '@arcward/ui';
 import type { App, AppOptions } from '../app.ts';
 import { mountLazyFlag, yieldAnimationFrame } from './frame-yield.ts';
 
@@ -25,6 +26,43 @@ const CORE_IMMEDIATE_FLAGS = new Set([
 const LARGE_IMMEDIATE_BATCH_THRESHOLD = 6;
 const MAX_NON_CORE_IMMEDIATE = 4;
 
+/**
+ * How a flag appears in the settings UI (the Flag Hub). A flag without one still appears, under "Other Registered Flags" with a label made from its name and its `turnsOn` as the description.
+ */
+export interface FlagHubListing {
+  /** The name shown on the toggle. */
+  readonly label: string;
+  /** The milestone group the toggle sits under. */
+  readonly milestone: FlagHubMilestoneId;
+  /** What the toggle says it does; defaults to the flag's `turnsOn`. */
+  readonly description?: string;
+  /** Flags that are switched on together with this one when it is toggled on in the settings UI. */
+  readonly implies?: readonly string[];
+}
+
+/**
+ * The sets of flags that are on by default, each with its own rules (`default-flags.ts` holds what each group does: the umbrella opt-out that switches it off, whether a low-quality start or `no-render-hifi` drops it). A flag belongs to at most one group.
+ */
+export type DefaultGroup =
+  | 'baseline-render'
+  | 'm15-hifi'
+  | 'core'
+  | 'living-ring'
+  | 'world-objects'
+  | 'docked-tools'
+  | 'scenery'
+  | 'bare-root-lazy';
+
+/**
+ * Where a flag that is on by default is listed. The flag's own file is the definition: the default-on lists (`SKELETON_DEFAULT_FLAGS` and the group constants in `wire.ts`) are derived from it.
+ */
+export interface FlagDefaults {
+  /** The default-on group the flag belongs to. */
+  readonly group: DefaultGroup;
+  /** Position among the group's flags, ascending: the order the resolved default list keeps. Unique within a group (a collision throws when the lists are derived). */
+  readonly order: number;
+}
+
 export interface FeatureFlag {
   /** The name in `?flags=`: lower-case letters, digits and dashes. */
   readonly name: string;
@@ -32,6 +70,12 @@ export interface FeatureFlag {
   readonly task: string;
   /** One line: what switching it on does. */
   readonly turnsOn: string;
+  /** Where the settings UI lists this flag; see {@link FlagHubListing}. */
+  readonly hub?: FlagHubListing;
+  /**
+   * Set when the flag is on by default and its name must reach the workers (`resolveSkeletonDefaultFlags`). Not the same as `defaultEnabled`, which only makes `flagsOn` apply this file's `apply()` with no name in the flag list.
+   */
+  readonly defaults?: FlagDefaults;
   /** True when this flag mounts its own overlay replacing the walking-skeleton hint and status bar. */
   readonly replacesSkeletonHud?: boolean;
   /** True when graduated to core default-on (opt out via `no-<name>` or `-<name>`). */

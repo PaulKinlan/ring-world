@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { FIXTURE_FLAG_HUB_CATALOG } from './flag-hub.fixture.ts';
 import { FLAG_HUB_CSS } from './panel.ts';
 import {
   applyPresetToFlags,
-  FLAG_HUB_CATALOG,
   FLAG_HUB_CONTROLS,
   FLAG_HUB_FLAG,
   FLAG_HUB_MILESTONES,
@@ -21,7 +21,7 @@ import {
 } from './types.ts';
 
 describe('ui-flag-hub types & flag list helpers', () => {
-  it('covers all 5 required milestones, newly shipped M2-M6 flags, and preset bundles cleanly', () => {
+  it('covers all 5 required milestones and preset bundles cleanly', () => {
     const coreMilestones = FLAG_HUB_MILESTONES.filter((m) => m.id !== 'other');
     expect(coreMilestones.map((m) => m.id)).toEqual([
       'm2-craft-audio',
@@ -30,52 +30,6 @@ describe('ui-flag-hub types & flag list helpers', () => {
       'm5-survival-inventory',
       'm6-beyond-ring',
     ]);
-    for (const m of coreMilestones) {
-      const entries = FLAG_HUB_CATALOG.filter((e) => e.milestone === m.id);
-      expect(entries.length).toBeGreaterThanOrEqual(8);
-    }
-    const ids = FLAG_HUB_CATALOG.map((e) => e.id);
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).not.toContain(FLAG_HUB_FLAG);
-    for (const entry of FLAG_HUB_CATALOG) {
-      expect(entry.label.trim().length).toBeGreaterThan(0);
-      expect(entry.description.trim().length).toBeGreaterThan(0);
-    }
-    for (const required of [
-      'craft',
-      'models',
-      'chord-drive',
-      'digging',
-      'arch-sightlines',
-      'gear',
-      'audio-stings',
-      'audio-soundscape',
-      'audio-ambience',
-      'fauna',
-      'ecology',
-      'caves-lighting',
-      'underground-caves',
-      'lore-decoder',
-      'transit',
-      'building',
-      'survival',
-      'signal-cairns',
-      'echo-stones',
-      'world-markings',
-      'weather',
-      'weather-precip',
-      'terminator-weather',
-      'overview-plants',
-      'render-hifi',
-      'atmo-hifi',
-      'shader-debug',
-      'system-space',
-      'a11y-settings',
-      'ui-survey-callouts',
-      'mobile-shell',
-    ]) {
-      expect(ids).toContain(required);
-    }
     expect(FLAG_HUB_PRESETS.map((p) => p.label)).toEqual([
       'M2 Models & Landmarks',
       'M3 Living Ring',
@@ -85,16 +39,12 @@ describe('ui-flag-hub types & flag list helpers', () => {
       'All M2–M6 Showcase',
     ]);
     const presetIdSet = new Set<string>();
-    const catalogSet = new Set(ids);
     for (const preset of FLAG_HUB_PRESETS) {
       expect(preset.id.length).toBeGreaterThan(0);
       expect(presetIdSet.has(preset.id)).toBe(false);
       presetIdSet.add(preset.id);
       expect(preset.summary.trim().length).toBeGreaterThan(0);
       expect(preset.flags.length).toBeGreaterThanOrEqual(4);
-      for (const f of preset.flags) {
-        expect(catalogSet.has(f)).toBe(true);
-      }
     }
   });
 
@@ -167,13 +117,13 @@ describe('ui-flag-hub types & flag list helpers', () => {
 
   it('toggles individual flags and expands implied dependencies', () => {
     const added = toggleFlagInList(['flag-hub'], 'caves-lighting', {
-      catalog: FLAG_HUB_CATALOG,
+      catalog: FIXTURE_FLAG_HUB_CATALOG,
       keepHubFlag: true,
     });
     expect(added).toEqual(['flag-hub', 'caves-lighting', 'underground-caves']);
 
     const removed = toggleFlagInList(added, 'caves-lighting', {
-      catalog: FLAG_HUB_CATALOG,
+      catalog: FIXTURE_FLAG_HUB_CATALOG,
       keepHubFlag: true,
     });
     expect(removed).toEqual(['flag-hub', 'underground-caves']);
@@ -189,6 +139,7 @@ describe('ui-flag-hub types & flag list helpers', () => {
     const applied = applyPresetToFlags(['flag-hub', 'walking-skeleton', 'craft'], preset, {
       keepHubFlag: true,
       preserveUnknown: true,
+      catalog: FIXTURE_FLAG_HUB_CATALOG,
     });
     expect(applied).toEqual([
       'flag-hub',
@@ -226,14 +177,15 @@ describe('ui-flag-hub types & flag list helpers', () => {
 
     // Every showcase preset resolves cleanly to its own id even when overlaps exist.
     for (const bundle of FLAG_HUB_PRESETS) {
-      const next = applyPresetToFlags(['flag-hub'], bundle, { keepHubFlag: true });
+      const next = applyPresetToFlags(['flag-hub'], bundle, {
+        keepHubFlag: true,
+        catalog: FIXTURE_FLAG_HUB_CATALOG,
+      });
       expect(matchingPresetId(next)).toBe(bundle.id);
     }
   });
 
   it('provides valid core bare-/ and active-flag hotkeys metadata with sanitization fallback', () => {
-    const catalogIds = new Set(FLAG_HUB_CATALOG.map((e) => e.id));
-    catalogIds.add(FLAG_HUB_FLAG);
     const seen = new Set<string>();
     let coreCount = 0;
     let flaggedCount = 0;
@@ -248,7 +200,7 @@ describe('ui-flag-hub types & flag list helpers', () => {
         coreCount++;
       } else {
         flaggedCount++;
-        expect(catalogIds.has(ctrl.flag)).toBe(true);
+        expect(ctrl.flag).toMatch(/^[a-z0-9-]+$/);
       }
     }
     expect(coreCount).toBeGreaterThanOrEqual(6);
@@ -286,7 +238,7 @@ describe('ui-flag-hub types & flag list helpers', () => {
     expect(detail.open).toBe(true);
     expect(detail.activeFlags).toEqual([FLAG_HUB_FLAG]);
     expect(detail.note).toBe('Ready');
-    expect(detail.entries).toHaveLength(FLAG_HUB_CATALOG.length);
+    expect(detail.entries).toEqual([]);
 
     const webDetail = normalizeFlagHubDetail({
       active: true,

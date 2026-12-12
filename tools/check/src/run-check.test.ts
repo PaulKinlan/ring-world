@@ -161,4 +161,21 @@ describe('run-check smart browser filtering', () => {
     expect(mainIdx).toBeGreaterThan(prewarmIdx);
     expect(cleanupIdx).toBeGreaterThan(mainIdx);
   });
+
+  it('acquires Phase 2a check slot before Chromium pre-warm, releases it before Phase 2b, and handles signals', () => {
+    const src = readFileSync(join(REPO_ROOT, 'tools/check/src/run-check.ts'), 'utf8');
+    const slotAcquireIdx = src.indexOf('checkLease = await acquireCheckSlot(');
+    const prewarmIdx = src.indexOf('sharedBrowserPromise = startSharedBrowserServer()');
+    const mainIdx = src.indexOf('const mainRes = await runStreaming(');
+    const releaseBeforeBrowserIdx = src.indexOf('releaseCheckLease();', mainIdx);
+    const phase2bIdx = src.indexOf('if (willRunBrowser && slotReady && !cancelled)');
+    expect(slotAcquireIdx).toBeGreaterThan(-1);
+    expect(prewarmIdx).toBeGreaterThan(slotAcquireIdx);
+    expect(mainIdx).toBeGreaterThan(prewarmIdx);
+    expect(releaseBeforeBrowserIdx).toBeGreaterThan(mainIdx);
+    expect(phase2bIdx).toBeGreaterThan(releaseBeforeBrowserIdx);
+    expect(src).toContain('resolveCheckConcurrency');
+    expect(src).toContain("process.once('SIGINT', onSignal)");
+    expect(src).toContain("process.once('SIGTERM', onSignal)");
+  });
 });

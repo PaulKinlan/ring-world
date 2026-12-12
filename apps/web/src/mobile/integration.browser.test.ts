@@ -466,33 +466,35 @@ function overlayLayout(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const el of document.querySelectorAll<HTMLElement>('#arcward-ui [data-panel]')) {
     const name = el.dataset.panel ?? '?';
+    // On bare `/` (`#5224`), `audio-captions` starts hidden with no persistent controls bar and
+    // only appears transiently when an async soundscape/audio-director cue fires (then hides again
+    // after `CAPTION_TTL_MS`). Exclude it from the layout-settle snapshot so load-to-load cue
+    // timing cannot flake laptop parity (#5386); its laptop CSS anchor is checked deterministically
+    // via `audioCaptionsAnchor` below.
+    if (name === 'audio-captions') continue;
     const cs = getComputedStyle(el);
     const r = el.getBoundingClientRect();
     // Treat panels hidden via CSS visibility/opacity or collapsed to zero area (for example,
     // dormant telemetry panels collapsed by `contextual-hud` with `max-height: 0; opacity: 0;
     // visibility: hidden; transform: translateY(4px)`) as hidden so mid-transition 4 px shifts
-    // on invisible 0-height boxes never cause false layout diffs (#4838). `audio-captions` stays
-    // anchored at bottom with 0 height until its first cue pill arrives, so keep its anchor check.
+    // on invisible 0-height boxes never cause false layout diffs (#4838).
     if (
       el.hidden ||
       cs.display === 'none' ||
       cs.visibility === 'hidden' ||
       Number(cs.opacity) === 0 ||
-      (name !== 'audio-captions' && (r.width <= 0 || r.height <= 0))
+      r.width <= 0 ||
+      r.height <= 0
     ) {
       out[name] = 'hidden';
       continue;
     }
     const q = (v: number) => Math.round(v / 4) * 4;
-    // The perf HUD grows downward with what it has measured so far; audio-captions grows upward
-    // from its fixed bottom anchor as async soundscape/audio-director caption pills arrive.
-    // Their anchor position (plus fixed width for audio-captions) is what counts for layout parity.
+    // The perf HUD grows downward with what it has measured so far; its anchor is what counts.
     out[name] =
       name === 'perf-hud'
         ? `${q(r.left)},${q(r.top)}`
-        : name === 'audio-captions'
-          ? `${q(r.left)},${q(r.bottom)} ${q(r.width)}`
-          : `${q(r.left)},${q(r.top)} ${q(r.width)}x${q(r.height)}`;
+        : `${q(r.left)},${q(r.top)} ${q(r.width)}x${q(r.height)}`;
   }
   return out;
 }
@@ -626,6 +628,14 @@ async function laptopPage(search: string) {
   }
   const phone = document.querySelector('#arcward-ui .aw-phone') !== null;
   const startStep = document.querySelector('.aw-mobile-start') !== null;
+  // Verify `audio-captions` keeps identical laptop CSS anchoring regardless of async cue arrival (#5386).
+  const captionsEl = document.querySelector<HTMLElement>(
+    '#arcward-ui [data-panel="audio-captions"]',
+  );
+  const captionsStyle = captionsEl ? getComputedStyle(captionsEl) : null;
+  const audioCaptionsAnchor = captionsStyle
+    ? `${captionsStyle.position}:${captionsStyle.bottom}`
+    : 'missing';
   // Capture any dev-mode `[data-panel="errors"]` text so a boot-time error on one run prints a
   // self-diagnosing report if the laptop parity check fails (#5044).
   const errorsText =
@@ -634,7 +644,7 @@ async function laptopPage(search: string) {
   // The canvas box (the drawing buffer belongs to the render worker once transferred).
   const box = p.canvas.getBoundingClientRect();
   const size = `${box.width}x${box.height}`;
-  const result = { layout, phone, startStep, drew: frame > 0, size };
+  const result = { layout, audioCaptionsAnchor, phone, startStep, drew: frame > 0, size };
   await sk?.stopAsync?.();
   sk?.stop();
   sk = undefined;

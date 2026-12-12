@@ -47,7 +47,7 @@ import {
   defaultCraftTelemetry,
   type MutableCraftTelemetry,
 } from '../craft/telemetry.ts';
-import { createGpu, type Gpu, NoWebGpuError } from '../device/device.ts';
+import { createGpu, type Gpu, isDeviceLossError, NoWebGpuError } from '../device/device.ts';
 import { GpuTimer, MAX_SEGMENTS } from '../device/gpu-timer.ts';
 import {
   alignedBytesPerRow,
@@ -85,6 +85,9 @@ import { emptyOrigin, interpolateView, tickAlpha, updateOrigin } from './view.ts
 /** Device losses recovered per session before giving up (plan section 8). */
 export const MAX_RECOVERIES = 3;
 
+/** Backoff delays between device-recreation retries after GPU device loss/TDR (#5315). */
+const DEFAULT_RECOVERY_RETRY_DELAYS_MS: readonly number[] = [150, 350, 750];
+
 /**
  * Maximum render passes initialized concurrently in `#initPasses` and `#mountAdditionalPasses` (#5009).
  * Keeps multi-threaded Dawn/Metal shader compilation saturated while bounding peak synchronous
@@ -92,28 +95,7 @@ export const MAX_RECOVERIES = 3;
  */
 export const PASS_INIT_CONCURRENCY = 8;
 
-/**
- * Error text Dawn/Chrome produce once the GPU device or its instance is gone (#5163): pipeline
- * creation rejects with `A valid external Instance reference no longer exists`, error scopes with
- * `Instance dropped`, and calls on a destroyed/lost device with `Device is lost`. These say nothing
- * about the pass that hit them, so they are not pass failures.
- */
-const DEVICE_LOSS_MESSAGE =
-  /instance dropped|valid external instance reference no longer exists|device (?:is|was) lost|device lost/i;
-
-/** True when `err` is a device/instance-loss rejection rather than a fault in the caller (#5163). */
-export function isDeviceLossError(err: unknown): boolean {
-  let message = '';
-  try {
-    if (typeof err === 'string') message = err;
-    else if (err && typeof (err as { message?: unknown }).message === 'string') {
-      message = (err as { message: string }).message;
-    }
-  } catch {
-    return false;
-  }
-  return message.length > 0 && DEVICE_LOSS_MESSAGE.test(message);
-}
+export { isDeviceLossError };
 
 const DEFAULT_FRAME_MS = 1000 / 60;
 const MAX_FRAME_DELTA_MS = 250;
@@ -169,6 +151,8 @@ export interface RendererOptions {
   onPasses?: (passes: readonly RenderPass[], ring: RingSpec) => void;
   /** Initial art-dial multipliers `[hazeScale, archBrightness, bloom, grain]`. Defaults to `ART_DIAL_DEFAULTS`. */
   artDials?: readonly [number, number, number, number];
+  /** Optional backoff delays (ms) between device-recreation retries after device loss (#5315). */
+  recoveryRetryDelaysMs?: readonly number[];
 }
 
 export interface RendererStats {
@@ -370,6 +354,8 @@ export class Renderer {
    */
   #lostDevice: GPUDevice | null = null;
   #setupGen = 0;
+  #recoveryToken = 0;
+  #cancelRecoveryWait: (() => void) | null = null;
   #reconcileGen = 0;
   #initPassesInFlight = false;
   #encoding = false;
@@ -1210,6 +1196,8 @@ export class Renderer {
   /** Releases everything. The renderer cannot be used again. */
   destroy(): void {
     this.#destroyed = true;
+    this.#recoveryToken++;
+    this.#cancelRecoveryWait?.();
     const gpu = this.#gpu;
     this.#gpu = null;
     try {
@@ -1355,40 +1343,51 @@ export class Renderer {
       if (this.#destroyed) {
         throw new Error('renderer destroyed during start');
       }
+      if (this.#setupGen !== gen && this.#gpu) {
+        return this.#gpu;
+      }
     } catch (e) {
-      const owned = !this.#destroyed || this.#gpu === gpu;
-      if (this.#gpu === gpu) this.#gpu = null;
-      if (owned) {
-        const activeTimer = this.#timer ?? timer;
-        this.#timer = null;
-        try {
-          activeTimer?.destroy();
-        } catch {
-          // Ignore cleanup errors during failed setup.
+      if (this.#setupGen === gen) {
+        const owned = !this.#destroyed || this.#gpu === gpu;
+        if (this.#gpu === gpu) this.#gpu = null;
+        if (owned) {
+          const activeTimer = this.#timer ?? timer;
+          this.#timer = null;
+          try {
+            activeTimer?.destroy();
+          } catch {
+            // Ignore cleanup errors during failed setup.
+          }
+          const activeUniforms = this.#uniformBuffer ?? uniformBuffer;
+          this.#uniformBuffer = null;
+          try {
+            activeUniforms?.destroy();
+          } catch {
+            // Ignore cleanup errors during failed setup.
+          }
+          const activeOut = this.#out ?? out;
+          this.#out = null;
+          try {
+            activeOut?.destroy();
+          } catch {
+            // Ignore cleanup errors during failed setup.
+          }
+          try {
+            this.#teardown();
+          } catch {
+            // Ignore teardown errors during failed setup.
+          }
+          try {
+            device.destroy();
+          } catch {
+            // Ignore cleanup errors during failed setup.
+          }
         }
-        const activeUniforms = this.#uniformBuffer ?? uniformBuffer;
-        this.#uniformBuffer = null;
-        try {
-          activeUniforms?.destroy();
-        } catch {
-          // Ignore cleanup errors during failed setup.
-        }
-        const activeOut = this.#out ?? out;
-        this.#out = null;
-        try {
-          activeOut?.destroy();
-        } catch {
-          // Ignore cleanup errors during failed setup.
-        }
-        try {
-          this.#teardown();
-        } catch {
-          // Ignore teardown errors during failed setup.
-        }
+      } else if (this.#gpu !== gpu) {
         try {
           device.destroy();
         } catch {
-          // Ignore cleanup errors during failed setup.
+          // Ignore cleanup errors during superseded setup.
         }
       }
       throw e;
@@ -1790,8 +1789,32 @@ export class Renderer {
     void this.#onLost(device, info);
   }
 
+  #sleepRecovery(delayMs: number, token: number): Promise<boolean> {
+    if (this.#destroyed || this.#recoveryToken !== token) return Promise.resolve(false);
+    if (delayMs <= 0) {
+      return Promise.resolve(!this.#destroyed && this.#recoveryToken === token);
+    }
+    return new Promise<boolean>((resolve) => {
+      let done = false;
+      const finish = (ok: boolean): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (this.#cancelRecoveryWait === cancel) this.#cancelRecoveryWait = null;
+        resolve(ok);
+      };
+      const cancel = (): void => finish(false);
+      const timer = setTimeout(
+        () => finish(!this.#destroyed && this.#recoveryToken === token),
+        delayMs,
+      );
+      this.#cancelRecoveryWait = cancel;
+    });
+  }
+
   async #onLost(device: GPUDevice, info: GPUDeviceLostInfo): Promise<void> {
     if (this.#destroyed || this.#gpu?.device !== device) return;
+    const token = ++this.#recoveryToken;
     this.#teardown();
     this.#gpu = null;
     if (this.stats.recoveries >= MAX_RECOVERIES) {
@@ -1802,17 +1825,43 @@ export class Renderer {
     }
     this.stats.recoveries++;
     const t0 = performance.now();
-    try {
-      await this.#setup();
-      obs.event('gpu.recovered', {
-        attempt: this.stats.recoveries,
-        reason: info.reason,
-        ms: Math.round(performance.now() - t0),
-      });
-    } catch (e) {
-      const reason = `GPU device could not be recreated: ${e instanceof Error ? e.message : String(e)}`;
-      obs.error(reason, { kind: 'render.fatal' });
-      this.#opts.onFatal?.(reason);
+    const retryDelays = this.#opts.recoveryRetryDelaysMs ?? DEFAULT_RECOVERY_RETRY_DELAYS_MS;
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      if (attempt > 0) {
+        const ok = await this.#sleepRecovery(retryDelays[attempt - 1] ?? 0, token);
+        if (!ok) return;
+      }
+      if (this.#destroyed || this.#recoveryToken !== token) return;
+      try {
+        await this.#setup();
+        if (this.#destroyed || this.#recoveryToken !== token) return;
+        obs.event('gpu.recovered', {
+          attempt: this.stats.recoveries,
+          retries: attempt,
+          reason: info.reason,
+          ms: Math.round(performance.now() - t0),
+        });
+        return;
+      } catch (e) {
+        lastError = e;
+        if (this.#destroyed || this.#recoveryToken !== token) return;
+        if (e instanceof NoWebGpuError && /WebGPU is not available/i.test(e.message)) {
+          break;
+        }
+      }
     }
+    if (this.#destroyed || this.#recoveryToken !== token) return;
+    const reason = formatRecreateFailure(lastError, info);
+    obs.error(reason, { kind: 'render.fatal' });
+    this.#opts.onFatal?.(reason);
   }
+}
+
+function formatRecreateFailure(err: unknown, info: GPUDeviceLostInfo): string {
+  if (err instanceof NoWebGpuError && err.message === 'no WebGPU adapter') {
+    const detail = info.message ? `: ${info.message}` : '';
+    return `GPU device could not be recreated after device loss (${info.reason}${detail}): graphics adapter unavailable`;
+  }
+  return `GPU device could not be recreated: ${err instanceof Error ? err.message : String(err)}`;
 }
