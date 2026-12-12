@@ -88,14 +88,14 @@ describe('migrationJourneys', () => {
       expect(new Set(journeys.map((j) => j.id)).size).toBe(journeys.length);
       if (journeys.length > 0) withJourneys++;
     }
-    const one = migrationJourneys(ctxFor('rama', 'tavu-mirel'), 3, { maxJourneys: 1 });
-    expect(one).toEqual(journeysFor('rama', 'tavu-mirel').slice(0, 1));
+    const one = migrationJourneys(ctxFor('deepCylinder', 'tavu-mirel'), 3, { maxJourneys: 1 });
+    expect(one).toEqual(journeysFor('deepCylinder', 'tavu-mirel').slice(0, 1));
     // Measured: 22 of 27 (five landing grounds are more than 40 km out at sea).
     expect(withJourneys).toBeGreaterThanOrEqual(20);
   });
 
   it('goes again next year: the same places, one year later', () => {
-    const ctx = ctxFor('heavensRiver', 'amber-hollow');
+    const ctx = ctxFor('topopolis', 'amber-hollow');
     const a = migrationJourneys(ctx, 4);
     const b = migrationJourneys(ctx, 5);
     expect(a.length).toBeGreaterThan(0);

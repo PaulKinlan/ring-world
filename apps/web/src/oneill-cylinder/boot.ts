@@ -1,6 +1,6 @@
 // ?flags=oneill-cylinder (#2219 Option A + HUD v2):
-// Interactive O'Neill cylinder habitat switcher (Island Three, Rama, Open Ring) backed by
-// closed analytic end-cap discs in SkyPass & HifiSkyPass (`ends: 'caps'`), with expandable
+// Interactive O'Neill cylinder habitat switcher (Closed Cylinder, Deep Cylinder, Topopolis, Open Ring)
+// backed by closed analytic end-cap discs in SkyPass & HifiSkyPass (`ends: 'caps'`), with expandable
 // Option B strip readout, 1-click Land Strip 1/2/3 & Zero-G Axis Vista warps, and preset links.
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
 import { PROTOCOL_VERSION, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
@@ -8,6 +8,7 @@ import {
   buildOneillCylinderRingSpec,
   ONEILL_CYLINDER_FLAG,
   ONEILL_CYLINDER_PRESETS,
+  type OneillCylinderPresetAliasId,
   type OneillCylinderPresetId,
 } from '@arcward/render';
 import type { App } from '../app.ts';
@@ -18,6 +19,7 @@ import {
   buildLandStripWarpPose,
   buildOneillHudReadout,
   buildOneillPresetUrl,
+  canonicalOneillPresetId,
   ONEILL_HUD_PRESET_LINKS,
   type OneillHudReadout,
 } from './model.ts';
@@ -28,7 +30,7 @@ export type CylinderSelection = OneillCylinderPresetId | 'open';
 export interface OneillCylinderController {
   readonly selection: CylinderSelection;
   readonly inspectorOpen: boolean;
-  select(next: CylinderSelection): void;
+  select(next: CylinderSelection | OneillCylinderPresetAliasId): void;
   setInspectorOpen(open: boolean): void;
   warpToLandStrip(stripNumber: 1 | 2 | 3): boolean;
   warpToAxisVista(): boolean;
@@ -539,31 +541,29 @@ function shouldHandleOneillEscape(ev: KeyboardEvent, doc: Document | null | unde
   return true;
 }
 
-/** Parses optional `?cylinder=` / `?preset=` / `?bands=` query override (defaults to `'rama'`). */
+/** Parses optional `?cylinder=` / `?preset=` / `?bands=` query override (defaults to `'deep-cylinder'`). */
 export function resolveInitialCylinderSelection(search: string | undefined): CylinderSelection {
-  if (!search) return 'rama';
+  if (!search) return 'deep-cylinder';
   try {
     const params = new URLSearchParams(search);
     const raw = (params.get('cylinder') ?? params.get('preset'))?.trim().toLowerCase();
-    if (raw === 'island-three-banded') return 'island-three-banded';
-    if (raw === 'island-three') {
-      const bands = Number(params.get('bands'));
-      return Number.isFinite(bands) && bands >= 2 ? 'island-three-banded' : 'island-three';
-    }
-    if (raw === 'rama') return 'rama';
-    if (raw === 'topopolis') return 'topopolis';
     if (raw === 'open') return 'open';
     const bands = Number(params.get('bands'));
-    if (Number.isFinite(bands) && bands >= 2) return 'island-three-banded';
+    const canonical = canonicalOneillPresetId(raw);
+    if (canonical === 'closed-cylinder') {
+      return Number.isFinite(bands) && bands >= 2 ? 'banded-cylinder' : 'closed-cylinder';
+    }
+    if (canonical) return canonical;
+    if (Number.isFinite(bands) && bands >= 2) return 'banded-cylinder';
   } catch {
-    // Ignore malformed query strings and fall back to Rama.
+    // Ignore malformed query strings and fall back to Deep Cylinder.
   }
-  return 'rama';
+  return 'deep-cylinder';
 }
 
 function buildSelectionSpec(base: RingSpec, sel: CylinderSelection): RingSpec {
   if (sel === 'open') return base;
-  // Native O'Neill cylinder circumference (`20,480 m` Island Three, `49,152 m` Rama):
+  // Native O'Neill cylinder circumference (`20,480 m` Closed Cylinder, `49,152 m` Deep Cylinder):
   // backed end-to-end by dynamic CDLOD root levels (#2669), live WorldGenerator dispatch (#2535),
   // and Option B window-strip cutouts across terrain, skirt, water, trees, and groundcover.
   return buildOneillCylinderRingSpec(base, sel);
@@ -575,14 +575,14 @@ function axialCameraPose(sel: CylinderSelection): {
   readonly h: number;
   readonly look: readonly [number, number];
 } {
-  if (sel === 'rama') {
+  if (sel === 'deep-cylinder') {
     return { u: 0, h: 4_800, look: [Math.PI / 2, 0.06] };
   }
   if (sel === 'topopolis') {
     // Mid-height over the central river lanes, looking down the +u axis toward the far barrier.
     return { u: 0, h: 20_000, look: [Math.PI / 2, 0.08] };
   }
-  if (sel === 'island-three-banded') {
+  if (sel === 'banded-cylinder') {
     // Center in Land Strip 0 (sNorm = 1/12) looking down the +u axis slightly upward so the
     // +W/2 end-cap, flanking deep-space window strips, 45° solar mirrors, and overhead land
     // strips all frame symmetrically.
@@ -735,12 +735,12 @@ export function attachOneillCylinder(
     }
   };
 
-  const applySelection = (next: CylinderSelection): void => {
+  const applySelection = (rawNext: CylinderSelection | OneillCylinderPresetAliasId): void => {
     if (stopped || !app || typeof app !== 'object') return;
-    if (
-      next !== 'open' &&
-      !(typeof next === 'string' && Object.hasOwn(ONEILL_CYLINDER_PRESETS, next))
-    ) {
+    const next: CylinderSelection | undefined =
+      rawNext === 'open' ? 'open' : canonicalOneillPresetId(rawNext);
+    if (!next) return;
+    if (next !== 'open' && !Object.hasOwn(ONEILL_CYLINDER_PRESETS, next)) {
       return;
     }
     selection = next;
@@ -859,16 +859,20 @@ export function attachOneillCylinder(
 
     const choices: ReadonlyArray<readonly [CylinderSelection, string, string]> = [
       [
-        'island-three-banded',
-        ONEILL_CYLINDER_PRESETS['island-three-banded'].label,
-        ONEILL_CYLINDER_PRESETS['island-three-banded'].summary,
+        'banded-cylinder',
+        ONEILL_CYLINDER_PRESETS['banded-cylinder'].label,
+        ONEILL_CYLINDER_PRESETS['banded-cylinder'].summary,
       ],
       [
-        'island-three',
-        ONEILL_CYLINDER_PRESETS['island-three'].label,
-        ONEILL_CYLINDER_PRESETS['island-three'].summary,
+        'closed-cylinder',
+        ONEILL_CYLINDER_PRESETS['closed-cylinder'].label,
+        ONEILL_CYLINDER_PRESETS['closed-cylinder'].summary,
       ],
-      ['rama', ONEILL_CYLINDER_PRESETS.rama.label, ONEILL_CYLINDER_PRESETS.rama.summary],
+      [
+        'deep-cylinder',
+        ONEILL_CYLINDER_PRESETS['deep-cylinder'].label,
+        ONEILL_CYLINDER_PRESETS['deep-cylinder'].summary,
+      ],
       [
         'topopolis',
         ONEILL_CYLINDER_PRESETS.topopolis.label,

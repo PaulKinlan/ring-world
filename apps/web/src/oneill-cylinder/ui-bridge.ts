@@ -12,8 +12,8 @@ import { cylinderControllerOf } from './registry.ts';
  */
 export const HABITAT_CHOICES: readonly UiHabitatChoice[] = Object.freeze([
   { id: 'open', name: 'Open ring' },
-  { id: 'island-three', name: 'Island Three' },
-  { id: 'island-three-banded', name: 'Island Three (Banded)' },
+  { id: 'closed-cylinder', name: 'Closed Cylinder' },
+  { id: 'banded-cylinder', name: 'Banded Cylinder' },
   { id: 'topopolis', name: 'Topopolis' },
 ]);
 

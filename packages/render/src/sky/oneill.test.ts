@@ -51,22 +51,36 @@ describe('render/sky O’Neill cylinder end-cap geometry & presets (#2219)', () 
     );
   });
 
-  it('exposes physically valid Island Three and Rama reference presets', () => {
-    const islandThree = ONEILL_CYLINDER_PRESETS['island-three'];
-    expect(islandThree.radiusM).toBe(3_200);
-    expect(islandThree.widthM).toBe(32_000);
-    expect(islandThree.circumferenceM).toBe(20_480);
-    expect(islandThree.circumferenceM % CYLINDER_CIRC_QUANTUM_M).toBe(0);
-    expect(islandThree.ends).toBe('caps');
+  it('exposes physically valid neutral Closed and Deep Cylinder reference presets with legacy aliases (#4855)', () => {
+    const closed = ONEILL_CYLINDER_PRESETS['closed-cylinder'];
+    expect(closed.label).toBe('Closed Cylinder');
+    expect(closed.radiusM).toBe(3_200);
+    expect(closed.widthM).toBe(32_000);
+    expect(closed.circumferenceM).toBe(20_480);
+    expect(closed.circumferenceM % CYLINDER_CIRC_QUANTUM_M).toBe(0);
+    expect(closed.ends).toBe('caps');
 
-    const rama = ONEILL_CYLINDER_PRESETS.rama;
-    expect(rama.radiusM).toBe(8_000);
-    expect(rama.widthM).toBe(50_000);
-    expect(rama.circumferenceM).toBe(49_152);
-    expect(rama.circumferenceM % CYLINDER_CIRC_QUANTUM_M).toBe(0);
-    expect(rama.ends).toBe('caps');
+    const deep = ONEILL_CYLINDER_PRESETS['deep-cylinder'];
+    expect(deep.label).toBe('Deep Cylinder');
+    expect(deep.radiusM).toBe(8_000);
+    expect(deep.widthM).toBe(50_000);
+    expect(deep.circumferenceM).toBe(49_152);
+    expect(deep.circumferenceM % CYLINDER_CIRC_QUANTUM_M).toBe(0);
+    expect(deep.ends).toBe('caps');
 
-    const spec = buildOneillCylinderRingSpec(baseRing, 'island-three');
+    expect(Object.keys(ONEILL_CYLINDER_PRESETS)).toEqual([
+      'closed-cylinder',
+      'banded-cylinder',
+      'deep-cylinder',
+      'topopolis',
+    ]);
+    expect(ONEILL_CYLINDER_PRESETS['island-three']).toBe(closed);
+    expect(ONEILL_CYLINDER_PRESETS['island-three-banded']).toBe(
+      ONEILL_CYLINDER_PRESETS['banded-cylinder'],
+    );
+    expect(ONEILL_CYLINDER_PRESETS.rama).toBe(deep);
+
+    const spec = buildOneillCylinderRingSpec(baseRing, 'closed-cylinder');
     expect(spec.ends).toBe('caps');
     expect(spec.bands).toBe(1);
     expect(spec.generator).toBe('oneill-habitat-v1');
@@ -77,7 +91,7 @@ describe('render/sky O’Neill cylinder end-cap geometry & presets (#2219)', () 
     expect(spec.spinMps).toBeCloseTo(Math.sqrt(9.80665 * 3_200), 5);
     expect(spec.rotationS).toBeCloseTo((2 * Math.PI * 3_200) / spec.spinMps, 4);
 
-    const terrainSafe = buildOneillCylinderRingSpec(baseRing, 'rama', {
+    const terrainSafe = buildOneillCylinderRingSpec(baseRing, 'deep-cylinder', {
       terrainSafeCircumference: true,
     });
     expect(terrainSafe.radiusM).toBe(8_000);

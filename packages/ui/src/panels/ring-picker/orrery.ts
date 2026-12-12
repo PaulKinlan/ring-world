@@ -34,7 +34,7 @@ export interface OrreryGeometry {
   readonly summary: string;
 }
 
-/** Formats apparent angular width compactly without lying on tiny Niven rings. */
+/** Formats apparent angular width compactly without lying on tiny great rings. */
 export function formatArchAngularWidth(deg: number): string {
   if (!Number.isFinite(deg) || deg <= 0) return '0°';
   if (deg >= 1) return `${deg.toFixed(1)}°`;

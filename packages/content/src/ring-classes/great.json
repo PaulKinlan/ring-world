@@ -2,7 +2,7 @@
   "$schema": "../schemas/ring-class.schema.json",
   "id": "great",
   "name": "Great ring",
-  "summary": "Niven scale. The star sits at the centre; ground flat to the eye, the arch a thin ribbon behind the star.",
+  "summary": "Star-centred great scale. The star sits at the centre; ground flat to the eye, the arch a thin ribbon behind the star.",
   "starInside": true,
   "drawWeight": 0.3,
   "radiusM": [1.0e10, 7.5e11],

@@ -1,6 +1,6 @@
 // ?flags=world-lab (#2219): Geometry & Generator Switcher letting players jump between
-// Open Rings, Island Three, enclosed O'Neill cylinders (Option A continuous land vs
-// Option B alternating land/window bands), and pluggable worldgen profiles in 1 click.
+// Open Rings, Closed Cylinders (Option A continuous land vs Option B alternating land/window bands),
+// Deep Cylinders, and pluggable worldgen profiles in 1 click.
 // Explicit `?flags=world-lab` loads immediately; bare `/` boots keep `@arcward/worldgen`
 // and `world-lab/boot.ts` completely off the main thread until `Alt+Shift+0` or an explicit
 // open/apply event (#4765).
@@ -24,7 +24,7 @@ const flag: FeatureFlag = {
   task: 'world-lab',
   defaultEnabled: true,
   turnsOn:
-    'World Lab (Alt+Shift+W): 1-click switcher for Open Ring, Island Three, Rama cylinders & worldgen profiles',
+    'World Lab (Alt+Shift+W): 1-click switcher for Open Ring, Closed Cylinder, Deep Cylinder & worldgen profiles',
   apply(app) {
     let stopped = false;
     let loading = false;

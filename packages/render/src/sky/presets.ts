@@ -68,7 +68,7 @@ export const SKY_PRESETS: readonly SkyPresetInfo[] = [
     id: 'great',
     label: 'Great ring',
     summary:
-      'Niven scale (r = 153M km, w = 1.6M km). Star at the centre, 20 shadow plates casting day and night dashes along the arch.',
+      'Star-centred scale (r = 153M km, w = 1.6M km). Star at the centre, 20 shadow plates casting day and night dashes along the arch.',
     defaultPitch: 0.42,
     defaultFovDeg: 80,
     spec: quantisedSpec({

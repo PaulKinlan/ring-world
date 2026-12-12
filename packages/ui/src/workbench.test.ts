@@ -166,7 +166,7 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
     expect(payloads.toolDock.active).toBe(true);
     expect(payloads.toolDock.items.length).toBeGreaterThanOrEqual(2);
     expect(payloads.worldLab.active).toBe(true);
-    expect(payloads.worldLab.selection.preset).toBe('island-three');
+    expect(payloads.worldLab.selection.preset).toBe('closed-cylinder');
     expect(payloads.worldMarkings.counts?.ringCount).toBeGreaterThanOrEqual(1);
     expect(UI_MARKING_STAMP_IDS.length).toBe(16);
     expect(UI_MARKING_PIGMENT_IDS.length).toBe(6);

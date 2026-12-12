@@ -26,30 +26,42 @@ describe("parametric O'Neill cylinder ringspec & presets (#2219)", () => {
     expect(ringKey(explicit.spec)).toBe(ringKey(spec));
   });
 
-  it('builds valid Island Three and Rama closed-cylinder presets on 4,096 m quantum', () => {
-    const island = ringSpecFromName('island-three-alpha', cylinderPresets.islandThree);
-    expect(specProblems(island.spec)).toEqual([]);
-    expect(island.spec.ends).toBe('caps');
-    expect(island.spec.generator).toBe('oneill-habitat-v1');
-    expect(island.spec.circumferenceM).toBe(5 * CYLINDER_CIRC_QUANTUM_M); // 20,480 m
-    expect(island.spec.radiusM).toBeCloseTo(3259.49, 1);
-    expect(island.spec.widthM).toBe(32_000);
-    expect(island.spec.rimWallHeightM).toBeCloseTo(island.spec.radiusM, 6);
+  it('builds valid neutral closed-cylinder presets on 4,096 m quantum and keeps legacy key aliases (#2219, #4855)', () => {
+    const closed = ringSpecFromName('closed-cylinder-alpha', cylinderPresets.closedCylinder);
+    expect(specProblems(closed.spec)).toEqual([]);
+    expect(closed.spec.ends).toBe('caps');
+    expect(closed.spec.generator).toBe('oneill-habitat-v1');
+    expect(closed.spec.circumferenceM).toBe(5 * CYLINDER_CIRC_QUANTUM_M); // 20,480 m
+    expect(closed.spec.radiusM).toBeCloseTo(3259.49, 1);
+    expect(closed.spec.widthM).toBe(32_000);
+    expect(closed.spec.rimWallHeightM).toBeCloseTo(closed.spec.radiusM, 6);
 
-    const banded = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded);
+    const banded = ringSpecFromName('banded-cylinder', cylinderPresets.bandedCylinder);
     expect(specProblems(banded.spec)).toEqual([]);
     expect(banded.spec.ends).toBe('caps');
     expect(banded.spec.bands).toBe(6);
     expect(banded.spec.generator).toBe('oneill-banded-v1');
     expect(banded.spec.circumferenceM).toBe(5 * CYLINDER_CIRC_QUANTUM_M);
 
-    const rama = ringSpecFromName('rama-prime', cylinderPresets.rama);
-    expect(specProblems(rama.spec)).toEqual([]);
-    expect(rama.spec.ends).toBe('caps');
-    expect(rama.spec.circumferenceM).toBe(12 * CYLINDER_CIRC_QUANTUM_M); // 49,152 m
-    expect(rama.spec.radiusM).toBeCloseTo(7822.78, 1);
-    expect(rama.spec.widthM).toBe(50_000);
-    expect(rama.spec.gravityG).toBe(0.7);
+    const deep = ringSpecFromName('deep-cylinder-prime', cylinderPresets.deepCylinder);
+    expect(specProblems(deep.spec)).toEqual([]);
+    expect(deep.spec.ends).toBe('caps');
+    expect(deep.spec.circumferenceM).toBe(12 * CYLINDER_CIRC_QUANTUM_M); // 49,152 m
+    expect(deep.spec.radiusM).toBeCloseTo(7822.78, 1);
+    expect(deep.spec.widthM).toBe(50_000);
+    expect(deep.spec.gravityG).toBe(0.7);
+
+    // Decision 0008 / #4855: legacy keys resolve cleanly to identical specs without inflating enumeration.
+    expect(Object.keys(cylinderPresets)).toEqual([
+      'closedCylinder',
+      'bandedCylinder',
+      'deepCylinder',
+      'topopolis',
+    ]);
+    expect(cylinderPresets.islandThree).toBe(cylinderPresets.closedCylinder);
+    expect(cylinderPresets.islandThreeBanded).toBe(cylinderPresets.bandedCylinder);
+    expect(cylinderPresets.rama).toBe(cylinderPresets.deepCylinder);
+    expect(cylinderPresets.heavensRiver).toBe(cylinderPresets.topopolis);
   });
 
   it('idempotently round-trips corrected overrides and normalises bands / starInside classes', () => {

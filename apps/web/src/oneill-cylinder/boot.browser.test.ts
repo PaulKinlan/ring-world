@@ -106,7 +106,7 @@ describe('oneill-cylinder HUD v2 browser UI, WCAG 2.2 AA contrast & capture Esca
     activeCtrl = attachOneillCylinder(app, {
       document,
       win: window,
-      search: '?flags=oneill-cylinder&cylinder=island-three-banded',
+      search: '?flags=oneill-cylinder&cylinder=banded-cylinder',
       pathname: '/r/velvet-ridge',
     });
 
@@ -157,16 +157,18 @@ describe('oneill-cylinder HUD v2 browser UI, WCAG 2.2 AA contrast & capture Esca
     ).toBe('polite');
 
     // Shareable Habitat Preset Switcher links carry exact deep links and hot-swap live on click.
-    const ramaLink = document.querySelector<HTMLAnchorElement>('a[data-preset-link="rama"]');
-    expect(ramaLink?.getAttribute('href')).toContain('cylinder=rama');
-    const updatesBefore = updates.length;
-    ramaLink?.click();
-    expect(updates.length).toBe(updatesBefore + 1);
-    expect(activeCtrl.selection).toBe('rama');
-    expect(document.querySelector<HTMLElement>('[data-oneill-habitat]')?.textContent).toBe(
-      'Rama · 49 km',
+    const deepLink = document.querySelector<HTMLAnchorElement>(
+      'a[data-preset-link="deep-cylinder"]',
     );
-    expect(ramaLink?.getAttribute('aria-current')).toBe('page');
+    expect(deepLink?.getAttribute('href')).toContain('cylinder=deep-cylinder');
+    const updatesBefore = updates.length;
+    deepLink?.click();
+    expect(updates.length).toBe(updatesBefore + 1);
+    expect(activeCtrl.selection).toBe('deep-cylinder');
+    expect(document.querySelector<HTMLElement>('[data-oneill-habitat]')?.textContent).toBe(
+      'Deep Cylinder · 49 km',
+    );
+    expect(deepLink?.getAttribute('aria-current')).toBe('page');
 
     // WCAG 2.2 AA contrast >= 4.5:1 over white sky backdrop across pill, buttons, popover, badges & links.
     const checkContrast = (el: HTMLElement | null) => {
@@ -180,7 +182,7 @@ describe('oneill-cylinder HUD v2 browser UI, WCAG 2.2 AA contrast & capture Esca
     checkContrast(stripEl);
     checkContrast(document.querySelector<HTMLElement>('button[data-warp="land-1"]'));
     checkContrast(document.querySelector<HTMLElement>('button[data-warp="axis-vista"]'));
-    checkContrast(ramaLink);
+    checkContrast(deepLink);
 
     // Capture-phase Escape respects open <dialog open>, then closes popover & restores focus.
     const dlg = document.createElement('dialog');
