@@ -1,6 +1,6 @@
 // Lifecycle, TAA dynamic-resolution target/viewport sizing, and 2-frame deferred GPU retirement
 // tests for CloudsPass (#1332).
-import { emptyViewState, type FrameContext } from '@arcward/core';
+import { emptyViewState, FRAME_UNIFORMS_BYTES, type FrameContext } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext, HifiFrameTargets } from '../frame/hifi-hooks.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -129,7 +129,11 @@ function makeMockGpu() {
     },
   } as unknown as GPUDevice;
 
-  const frameUniforms = makeBuf({ label: 'frameUniforms', size: 528, usage: 0 });
+  const frameUniforms = makeBuf({
+    label: 'frameUniforms',
+    size: FRAME_UNIFORMS_BYTES,
+    usage: 0,
+  });
   const colorView = { label: 'scene.color' } as unknown as GPUTextureView;
   const depthView = { label: 'scene.depth' } as unknown as GPUTextureView;
 

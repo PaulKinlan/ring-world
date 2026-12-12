@@ -6,6 +6,7 @@ import {
   type DecodedModel,
   emptyViewState,
   MODEL_INSTANCE_FIELD as F,
+  FRAME_UNIFORMS_BYTES,
   MODEL_INSTANCE_STRIDE,
   type ModelManifest,
   type RingPos,
@@ -194,7 +195,11 @@ function makeMockGpu(opts?: { deferAsyncPipelines?: boolean; failPipeline?: bool
       },
     }) as unknown as GPUCommandEncoder;
 
-  const frameUniforms = makeBuf({ label: 'frameUniforms', size: 528, usage: 0 });
+  const frameUniforms = makeBuf({
+    label: 'frameUniforms',
+    size: FRAME_UNIFORMS_BYTES,
+    usage: 0,
+  });
   const colorView = { label: 'scene.color' } as unknown as GPUTextureView;
   const depthView = { label: 'scene.depth' } as unknown as GPUTextureView;
 
