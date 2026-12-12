@@ -99,3 +99,49 @@ export function checkBundleBudget(root: string, options: BundleBudgetOptions = {
 
   return errors;
 }
+
+const WEB_BUILD_TASK_RE = /^@arcward\/web:build:/m;
+const WEB_BUILD_FAILED_RE = /@arcward\/web#build\b/;
+
+function stripAnsi(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 0x1b && text.charCodeAt(i + 1) === 0x5b) {
+      i += 2;
+      while (i < text.length && text.charCodeAt(i) !== 0x6d) i++;
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
+/**
+ * True when Turbo Phase 2a executed (or cache-restored) `@arcward/web:build` without failing it.
+ */
+export function didWebBuildSucceed(turboOutput: string): boolean {
+  const clean = stripAnsi(turboOutput);
+  return WEB_BUILD_TASK_RE.test(clean) && !WEB_BUILD_FAILED_RE.test(clean);
+}
+
+/**
+ * Evaluates `checkBundleBudget` with `requireDist: true` only after Phase 2a `@arcward/web:build`
+ * has produced fresh `apps/web/dist` output, avoiding stale pre-build `dist/` false failures (#5477).
+ */
+export function runPostBuildBundleBudget(
+  root: string,
+  turboOutput: string,
+  noBuild: boolean,
+  options: Omit<BundleBudgetOptions, 'requireDist'> = {},
+): boolean {
+  if (noBuild || !didWebBuildSucceed(turboOutput)) return true;
+  console.log('\n▶ bundle-budget ratchet (post-build)');
+  const errors = checkBundleBudget(root, { ...options, requireDist: true });
+  if (errors.length > 0) {
+    for (const err of errors) console.error(`  ${err}`);
+    console.error('  bundle-budget: FAILED');
+    return false;
+  }
+  console.log('  bundle-budget: passed');
+  return true;
+}
