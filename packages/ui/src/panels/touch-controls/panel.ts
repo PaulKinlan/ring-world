@@ -466,7 +466,8 @@ const panel: Panel = {
     } catch {
       coarse = undefined;
     }
-    let touched = false;
+    let touched = el.dataset?.awTouchSeen === '1';
+    if (el.dataset) delete el.dataset.awTouchSeen;
     const syncVisible = () => {
       el.hidden = !(touched || coarse?.matches === true);
     };
