@@ -1,4 +1,5 @@
 export {
+  assertNonUniformCapture,
   type CompareOptions,
   type CompareResult,
   compareRgba,
@@ -14,7 +15,6 @@ export {
   type VisualViewReport,
 } from './report.ts';
 export {
-  assertNonUniformCapture,
   buildShotUrl,
   CORE_REFERENCE_VIEW_IDS,
   defaultBaselinesDir,

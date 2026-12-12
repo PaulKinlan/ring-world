@@ -11,10 +11,16 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseVisualArgs } from './cli.ts';
-import { compareRgba, decodePng, encodePng, inspectUniformFrame, type RgbaImage } from './png.ts';
-import { buildComparisonHtml } from './report.ts';
 import {
   assertNonUniformCapture,
+  compareRgba,
+  decodePng,
+  encodePng,
+  inspectUniformFrame,
+  type RgbaImage,
+} from './png.ts';
+import { buildComparisonHtml } from './report.ts';
+import {
   buildShotUrl,
   CORE_REFERENCE_VIEW_IDS,
   defaultBaselinesDir,

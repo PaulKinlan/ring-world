@@ -420,3 +420,22 @@ export function inspectUniformFrame(image: RgbaImage): UniformFrameCheck {
   }
   return { uniform: true, rgb: [r0, g0, b0] };
 }
+
+/**
+ * Refuses solid single-colour compositor captures (such as solid black frames when Dawn presents
+ * on SwiftShader while Viz/ANGLE is on a different Vulkan ICD, #5340 / #5355) before comparing
+ * or writing `--update` baselines.
+ */
+export function assertNonUniformCapture(
+  image: RgbaImage,
+  sceneId: string,
+  adapterLabel: string,
+): void {
+  const check = inspectUniformFrame(image);
+  if (check.uniform) {
+    const [r, g, b] = check.rgb;
+    throw new Error(
+      `captured solid rgb(${r}, ${g}, ${b}) compositor frame for ${sceneId} (${adapterLabel}); refusing to compare or update baseline — check that Dawn and the compositor share the same Vulkan/SwiftShader driver (#5340, #5355)`,
+    );
+  }
+}
