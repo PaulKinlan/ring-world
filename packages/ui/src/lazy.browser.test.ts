@@ -171,8 +171,10 @@ describe('mountUi lazy dormant panels (Chromium, #4765)', () => {
     ui.toggleHud(false);
     expect(perfEl.hidden).toBe(true);
 
-    // First touchstart on a desktop device loads touch-controls and replays awTouchSeen visibility.
-    document.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    // First touch pointerdown on a desktop device loads touch-controls and replays awTouchSeen visibility.
+    document.dispatchEvent(
+      new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }),
+    );
     await vi.waitFor(
       () => {
         expect(touchEl.childElementCount).toBeGreaterThan(0);
