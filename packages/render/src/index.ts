@@ -240,13 +240,31 @@ export {
   type RimWallPlumesSkipReason,
 } from './rim-wall-plumes/types.ts';
 export {
+  SEASON_DRY_MAX,
+  SEASON_LOOK_WGSL,
+  SEASON_LUMA,
+  SEASON_SNOW_SLOPE_EDGES,
+  SEASON_SNOW_UP_EDGES,
+  SEASON_STRAW,
+  seasonBloomCpu,
+  seasonDryTintCpu,
+  seasonLeafCpu,
+  seasonPhaseCpu,
+  seasonSnowLineMCpu,
+  seasonSnowOnFlatCpu,
+  seasonTurnTintCpu,
+} from './season-look/index.ts';
+export {
   blendEcologySeasonState,
+  blendSeasonLook,
   blendWeatherSeasonSample,
   createSetterChannel,
   type EcologySeasonTarget,
   ecologySeasonChannel,
+  type SeasonLookTarget,
   type SetterChannel,
   type SetterChannelOptions,
+  seasonLookChannel,
   type WeatherSeasonTarget,
   weatherSeasonChannel,
 } from './season-preview/channel.ts';

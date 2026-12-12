@@ -1,12 +1,14 @@
-// Fills core's 528-byte FrameUniforms block for one frame (M1 base plus M1.5 temporal, sizing,
-// exposure, wind and art-dial tail). One object, reused every frame: nothing here allocates
+// Fills core's 560-byte FrameUniforms block for one frame (M1 base plus M1.5 temporal, sizing,
+// exposure, wind, art-dial and season-look tail). One object, reused every frame: nothing here allocates
 // after construction.
 import {
   ART_DIAL_DEFAULTS,
   FRAME_UNIFORM_FLOATS,
   type FrameUniformValues,
   LIGHT_BLOCK_FLOATS,
+  NEUTRAL_SEASON_LOOK,
   type RingSpec,
+  type SeasonLook,
   TILE_BASE_M,
   type ViewState,
   writeFrameUniforms,
@@ -47,6 +49,11 @@ export interface UniformInputs {
   wind?: readonly [number, number, number, number];
   /** Art-dial multipliers: hazeScale, archBrightness, bloom, grain (defaults to all 1). */
   artDials?: readonly [number, number, number, number];
+  /**
+   * Season look at the camera's place (62), already sanitised (`Renderer.setSeasonLook` does
+   * that). Defaults to `NEUTRAL_SEASON_LOOK`, today's look.
+   */
+  season?: Readonly<SeasonLook>;
   /** Forces `prevViewProj` to match the current unjittered `viewProj` (no cross-frame reprojection). */
   resetHistory?: boolean;
 }
@@ -83,7 +90,7 @@ export const defaultLight: LightFill = (ring, view, sunDir, sunColor, light, tim
 };
 
 export class FrameUniformWriter {
-  /** The bytes to upload: FRAME_UNIFORMS_BYTES (528 bytes). */
+  /** The bytes to upload: FRAME_UNIFORMS_BYTES (560 bytes). */
   readonly data = new Float32Array(FRAME_UNIFORM_FLOATS);
   /** Jittered camera-relative view-projection matrix for this frame. */
   readonly viewProj = mat4();
@@ -308,6 +315,7 @@ export class FrameUniformWriter {
     v.artDials[1] = finiteOr(dials[1], ART_DIAL_DEFAULTS[1]);
     v.artDials[2] = finiteOr(dials[2], ART_DIAL_DEFAULTS[2]);
     v.artDials[3] = finiteOr(dials[3], ART_DIAL_DEFAULTS[3]);
+    v.season = i.season ?? NEUTRAL_SEASON_LOOK;
 
     writeFrameUniforms(v, this.data);
 

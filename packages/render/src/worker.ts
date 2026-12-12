@@ -32,6 +32,7 @@ import { Renderer } from './frame/renderer.ts';
 import { renderGroves } from './groves/index.ts';
 import { outputRangeFor } from './hdr/range.ts';
 import { skyLightFill } from './sky/light-compat.ts';
+import type { SeasonLookTarget } from './season-preview/channel.ts';
 
 export interface RenderWorker {
   /** Set once `init` has been handled. */
@@ -47,6 +48,11 @@ export interface RenderWorkerHooks {
   onRing?: (spec: RingSpec) => void;
   /** See `RendererOptions.onPasses`. */
   onPasses?: (passes: readonly RenderPass[], ring: RingSpec) => void;
+  /**
+   * Called once the renderer exists, with the setter that writes the season look into the
+   * frame uniforms (62). The web bridge for `?flags=season-look` and the year dial use it.
+   */
+  onSeasonLook?: (target: SeasonLookTarget) => void;
 }
 
 const MAX_EARLY_MESSAGES = 64;
@@ -194,7 +200,7 @@ export function wireResolvePacing(
 
 function ownHook<T extends (...args: never[]) => unknown>(
   hooks: unknown,
-  key: 'onInit' | 'onRing' | 'onPasses',
+  key: 'onInit' | 'onRing' | 'onPasses' | 'onSeasonLook',
 ): T | undefined {
   if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return undefined;
   if (!Object.hasOwn(hooks, key)) return undefined;
@@ -219,6 +225,10 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   const onInitHook = ownHook<NonNullable<RenderWorkerHooks['onInit']>>(hooks, 'onInit');
   const onRingHook = ownHook<NonNullable<RenderWorkerHooks['onRing']>>(hooks, 'onRing');
   const onPassesHook = ownHook<NonNullable<RenderWorkerHooks['onPasses']>>(hooks, 'onPasses');
+  const onSeasonLookHook = ownHook<NonNullable<RenderWorkerHooks['onSeasonLook']>>(
+    hooks,
+    'onSeasonLook',
+  );
 
   let renderer: Renderer | null = null;
   let input: SnapshotReader | null = null;
@@ -599,6 +609,14 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       // as in the sky and atmosphere workbenches. Without it every pass saw a fixed overhead
       // star, so terrain stayed in full daylight at night.
       r.uniforms.lightFill = skyLightFill;
+      if (onSeasonLookHook) {
+        const target = r;
+        try {
+          onSeasonLookHook({ setSeasonLook: (look) => target.setSeasonLook(look) });
+        } catch (e) {
+          safeObsError(e, { kind: 'render.onSeasonLook' });
+        }
+      }
       const gpu = await r.start();
       if (stopped) {
         safeDestroyRenderer(r);

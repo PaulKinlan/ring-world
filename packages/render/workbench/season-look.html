@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · season look workbench</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 13px/1.4 system-ui, sans-serif;
+      }
+      #canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #readout,
+      #panel {
+        position: fixed;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.8);
+        border: 1px solid rgb(160 190 230 / 0.25);
+        border-radius: 8px;
+      }
+      #readout {
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+        white-space: pre;
+        pointer-events: none;
+      }
+      #panel {
+        top: 10px;
+        right: 10px;
+        width: 300px;
+        display: grid;
+        gap: 6px;
+      }
+      #panel label {
+        display: grid;
+        grid-template-columns: 96px 1fr 52px;
+        align-items: center;
+        gap: 6px;
+      }
+      #panel output {
+        font: 12px ui-monospace, Menlo, monospace;
+        text-align: right;
+      }
+      #panel .row {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      button {
+        background: #1b2636;
+        color: inherit;
+        border: 1px solid rgb(160 190 230 / 0.35);
+        border-radius: 6px;
+        padding: 4px 9px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button.active {
+        background: #2f4c74;
+      }
+      .note {
+        font-size: 12px;
+        opacity: 0.75;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <pre id="readout">starting…</pre>
+    <div id="panel">
+      <div class="row" id="preset-row">
+        <button id="btn-neutral" data-preset="neutral">neutral</button>
+        <button data-preset="spring">spring</button>
+        <button data-preset="summer">summer</button>
+        <button data-preset="autumn">autumn</button>
+        <button data-preset="winter">winter</button>
+      </div>
+      <div id="sliders"></div>
+      <p class="note">
+        Writes frame.season / frame.seasonExtra (design 62). Passes answer once their own task
+        lands (trees #5208, ground cover #5209, terrain #5210, water ice #5212); until then the
+        picture does not change and the read-out shows the uniform bytes.
+      </p>
+    </div>
+    <script type="module" src="./season-look.ts"></script>
+  </body>
+</html>

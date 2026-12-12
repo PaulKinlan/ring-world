@@ -6,6 +6,7 @@
 // setter on that one pass object: it remembers the last normal value, and while the preview is
 // up it keeps normal values back and passes preview values on. `restore()` hands the pass the
 // latest normal value. Nothing in the pass changes, and other passes are untouched.
+import { type SeasonLook, createSeasonLook, sanitizeSeasonLook } from '@arcward/core';
 import type { EcologyFieldState } from '../ecology/types.ts';
 import type { PrecipKind, WeatherRenderSample } from '../weather/types.ts';
 import type { SeasonChannel, SeasonSlot } from './types.ts';
@@ -270,6 +271,57 @@ export function weatherSeasonChannel(
       tempC: 0,
       airDensity: 0,
     }),
+    initial,
+  });
+}
+
+const SEASON_LOOK_LINEAR_KEYS = ['leaf', 'turn', 'snow', 'dry', 'bloom', 'snowLineShiftM'] as const;
+
+/**
+ * Fades one season look into another (62). The numbers fade straight; the phase turns round
+ * the circle the short way, so a fade across the turn of the year does not pass through
+ * summer. Writes a sanitised look into `out` and returns it.
+ */
+export function blendSeasonLook(
+  a: Readonly<SeasonLook>,
+  b: Readonly<SeasonLook>,
+  mix: number,
+  out: SeasonLook,
+): SeasonLook {
+  const t = safeMix(mix);
+  for (let i = 0; i < SEASON_LOOK_LINEAR_KEYS.length; i++) {
+    const k = SEASON_LOOK_LINEAR_KEYS[i] as (typeof SEASON_LOOK_LINEAR_KEYS)[number];
+    out[k] = lerp(a[k], b[k], t);
+  }
+  const angA = Math.atan2(fin(a.phaseSin, 0), fin(a.phaseCos, 1));
+  const angB = Math.atan2(fin(b.phaseSin, 0), fin(b.phaseCos, 1));
+  const ang = lerpWrapped(angA, angB, t, 2 * Math.PI);
+  out.phaseSin = Math.sin(ang);
+  out.phaseCos = Math.cos(ang);
+  return sanitizeSeasonLook(out, out);
+}
+
+/** The part of `Renderer` the season look channel needs. */
+export interface SeasonLookTarget {
+  setSeasonLook(look: Readonly<SeasonLook> | null): void;
+}
+
+/**
+ * The season look (leaf, colour, snow, dryness, bloom, phase, snow line) as one season
+ * channel over the renderer's setter: the whole land joins the preview through it.
+ */
+export function seasonLookChannel(
+  renderer: SeasonLookTarget,
+  sample: (dayOfYear: number) => SeasonLook | null | undefined,
+  initial: SeasonLook | null = null,
+): SetterChannel<SeasonLook> {
+  return createSetterChannel<SeasonLook>({
+    name: 'season-look',
+    target: renderer,
+    method: 'setSeasonLook',
+    sample,
+    blend: blendSeasonLook,
+    create: createSeasonLook,
     initial,
   });
 }
