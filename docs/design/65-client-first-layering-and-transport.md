@@ -10,11 +10,13 @@
 
 ## 1. Architectural Principle
 
-Arcward must run as a **100% self-contained client engine** once its assets load, requiring **zero server round-trips** for exploring, flying, digging, building, audio, saves, and ring switching, while keeping shared-world persistence and multiplayer strictly additive in two outer layers:
+Arcward must run as a **100% self-contained client engine** once its assets load, requiring **zero server round-trips** for exploring, flying, digging, building, audio, saves, and ring switching, while keeping shared-world persistence and multiplayer strictly additive in two outer runtime tiers.
+
+> **Terminology note (Runtime Tiers vs. Package Dependency Layers):** This document names the three runtime deployment tiers **Tier 0 / Tier 1 / Tier 2** (superseding the informal "Layer 0/1/2" labels in the historical audit `docs/reviews/2026-12-12-server-offload-and-offline-audit.md`). Numbered **Layers 0–7** in this repository are reserved exclusively for the workspace package dependency hierarchy enforced by `tools/check/src/layers.ts` (`docs/plan/2026-12-08-implementation-plan.md`, e.g., `core` = Layer 0, `transport` = Layer 3, `worldgen` = Layer 4, `render` = Layer 6, `apps/web` = Layer 7).
 
 ```mermaid
 flowchart TD
-  subgraph L0["Layer 0: 100% Client and Offline Core (/, /r/*)"]
+  subgraph T0["Tier 0: 100% Client and Offline Core (/, /r/*)"]
     Browser["Main Thread Shell and SPA Router"]
     SW["Service Worker (/sw.js: Shell + Immutable Assets + Manifests)"]
     WG["Worldgen Workers (Pure CPU @arcward/worldgen + OPFS Sync Cache)"]
@@ -29,7 +31,7 @@ flowchart TD
     Sim -->|"0-server solo persistence (.arcward / IDB / OPFS)"| Browser
   end
 
-  subgraph L1["Layer 1: Thin Edge Persistence and Discovery (Cloudflare Workers + D1 + R2)"]
+  subgraph T1["Tier 1: Thin Edge Persistence and Discovery (Cloudflare Workers + D1 + R2)"]
     Worker["Collector Worker (apps/collector)"]
     D1["D1: world_ops, shared_edits, echo_stones, day_atlas, ring_repairs, fires, obs"]
     R2["R2: Echo Audio (<=128 KiB) and Day Postcards"]
@@ -39,7 +41,7 @@ flowchart TD
     Worker --> MCP
   end
 
-  subgraph L2["Layer 2: Pluggable Real-Time TransportAdapter (/w/* Only)"]
+  subgraph T2["Tier 2: Pluggable Real-Time TransportAdapter (/w/* Only)"]
     Net["Web Net Worker (apps/web/src/workers/net.ts)"]
     DO["RingPresenceDO + RegionShardDO (WebSocket Hibernation)"]
     RTC["Optional WebRTC DataChannel Overlay (Cloudflare Realtime STUN/TURN)"]
@@ -56,14 +58,14 @@ flowchart TD
 
 ---
 
-## 2. Layer 0 — Pure Client & Offline Core (`/`, `/r/*`)
+## 2. Tier 0 — Pure Client & Offline Core (`/`, `/r/*`)
 
 ### Hard Invariants
 1. **Zero server dependency after initial load:** World generation (`@arcward/worldgen`), physics/controller (`@arcward/sim`), rendering (`@arcward/render`), audio (`@arcward/audio`), ring configuration (`@arcward/ringspec`), and local player progress run exclusively inside browser threads.
 2. **Strict `/r/` and bare `/` network silence:** Multiplayer, shared-world polling, and shared-edit endpoints never fire on `/` or `/r/<ring>` (`apps/web/src/shared-world/client.ts`, `echo-stones/remote.ts`, `live-presence/stub.ts`).
 3. **Zero boot blocking from edge services:** No network fetch (including `/_/obs`, `/health`, `/assets/models/manifest.json`, `/assets/surfaces/manifest.json`) is on the critical path to first WebGPU frame (`1x1` surface textures and zero-GLB models render immediately).
 
-### Concrete Layer-0 Completions Needed (Identified in Audit)
+### Concrete Tier-0 Completions Needed (Identified in Audit)
 
 #### 2.1 Offline PWA Navigation & Asset Integrity (`apps/web/src/sw.ts`)
 Currently `apps/web/src/sw.ts:233-235` bypasses every document navigation (`request.mode === 'navigate' || request.destination === 'document'`) and has no precached shell, icons, or `/manifest.webmanifest`. Reloading `/` or `/r/amber-hollow` offline fails.
@@ -91,9 +93,9 @@ Eight UI surfaces (`ui/onboarding-boot.ts`, `ring-atlas/boot.ts`, `tool-dock/boo
 
 ---
 
-## 3. Layer 1 — Thin Edge Persistence & Discovery (Workers + D1 + R2)
+## 3. Tier 1 — Thin Edge Persistence & Discovery (Workers + D1 + R2)
 
-Layer 1 handles **optional asynchronous durability and discovery** via stateless HTTP handlers in `apps/collector/src/router.ts`:
+Tier 1 handles **optional asynchronous durability and discovery** via stateless HTTP handlers in `apps/collector/src/router.ts`:
 
 - **Canonical Shared-World Async Ops (`/w/:ringKey`):**
   - `GET /_/w/:ringKey/region/:rs/:ru?since=&limit=&hideAgents=1` and `POST /_/w/:ringKey/ops` (idempotent `clientOpId`, MP2 closed-vocabulary validation, rate-limited by `RL_WORLD_WRITE_{ID,IP}`).
@@ -105,14 +107,14 @@ Layer 1 handles **optional asynchronous durability and discovery** via stateless
 - **Headless AI Explorer Exception (`POST /mcp`):**
   - Streamable HTTP MCP executes `@arcward/worldgen` + `@arcward/sim` CPU code inside `apps/collector` **solely for headless AI clients** that have no browser or WebGPU (`37-mcp-webmcp-and-shared-worlds.md`). Human clients never run worldgen or sim on the server.
 
-### Layer-1 Client Contract
-1. **Zero boot dependency:** All Layer-1 fetches run lazily after boot or user interaction (`shared-world/stub.ts`, `shared-directory/boot.ts`, `day-gallery/client.ts`).
+### Tier-1 Client Contract
+1. **Zero boot dependency:** All Tier-1 fetches run lazily after boot or user interaction (`shared-world/stub.ts`, `shared-directory/boot.ts`, `day-gallery/client.ts`).
 2. **Idempotent offline tolerance:** Outgoing client ops carry `clientOpId`, persist/queue locally within a bounded ring cap, pause when `navigator.onLine === false`, and flush on reconnect or rollback cleanly on `403`/`409`.
 3. **Production R2 readiness:** Bind `ECHO_AUDIO_BUCKET` and `DAY_POSTCARDS_BUCKET` in `apps/collector/wrangler.jsonc` (`env.ts:31-33` already types both `R2Bucket` bindings).
 
 ---
 
-## 4. Layer 2 — Pluggable Real-Time `TransportAdapter` (`/w/*` Only)
+## 4. Tier 2 — Pluggable Real-Time `TransportAdapter` (`/w/*` Only)
 
 ### 4.1 2026 Cloudflare `workerd` Ground Truth (WebTransport vs WebSockets vs WebRTC)
 
@@ -126,7 +128,7 @@ Checked directly against Cloudflare Workers / `workerd` documentation and runtim
    - **Already implemented in repo:** `apps/collector/src/presence-do/region-shard-do.ts` and `packages/transport/src/ws-port.ts` (`WebSocketPort`) already implement the Hibernation + Attachment + Alarm + 44 B binary `PosePacket` architecture!
    - **Mitigating TCP Head-of-Line (HoL) blocking:** A client connects only to `RingPresenceDO` (low-rate coarse constellations) + its active `RegionShardDO` + at most 3 read-only border `RegionShardDO`s. Each `44 B` binary `PosePacket` is a stateless snapshot (`s_region_m`, `u_region_m`, `h`, quantized yaw/pitch/vel, `simTick`), so `WebAvatarInterpolator` simply keeps the newest `simTick` and skips queued frames under congestion.
 3. **WebRTC DataChannels (`{ ordered: false, maxRetransmits: 0 }`) + Cloudflare Realtime STUN/TURN: Production unreliable UDP today.**
-   - When real-time co-exploration needs true unordered/unreliable UDP datagrams (zero TCP HoL under lossy mobile/Wi-Fi links), browsers establish `RTCPeerConnection` DataChannels directly (or via **Cloudflare Realtime Anycast TURN / SFU**, bypassing Worker CPU for every 10–15 Hz pose packet), using the existing Layer-2 DO WebSocket **as the signaling channel** (SDP offer/answer + ICE candidates + short-lived HMAC TURN credentials).
+   - When real-time co-exploration needs true unordered/unreliable UDP datagrams (zero TCP HoL under lossy mobile/Wi-Fi links), browsers establish `RTCPeerConnection` DataChannels directly (or via **Cloudflare Realtime Anycast TURN / SFU**, bypassing Worker CPU for every 10–15 Hz pose packet), using the existing Tier-2 DO WebSocket **as the signaling channel** (SDP offer/answer + ICE candidates + short-lived HMAC TURN credentials).
    - **Automatic fallback:** If a strict firewall blocks UDP, TURN credentials expire/fail, or local peer count exceeds P2P mesh threshold (`> 8` close neighbors), pose traffic stays transparently on the already-open `RegionShardDO` WebSocket binary channel.
 
 ### 4.2 Transport Evolution Matrix
@@ -140,9 +142,11 @@ Checked directly against Cloudflare Workers / `workerd` documentation and runtim
 | **Topology** | Star per `2,048 m` `RegionShardDO` (+ `RingPresenceDO`) | Hybrid: DO WS control + P2P/TURN UDP mesh for nearest `<= 8` peers | Star per `RegionShardDO` / QUIC relay |
 | **Wire Format Compatibility** | `44 B` binary `PosePacket` + JSON control (`64 KiB` cap) | Identical `44 B` binary `PosePacket` over DataChannel | Identical `44 B` binary `PosePacket` over QUIC datagram + JSON over stream |
 
-### 4.3 Concrete TypeScript Contract (`@arcward/transport`)
+### 4.3 Canonical Transport Contract Home (`@arcward/transport`)
 
-Unifies `packages/transport/src/{port.ts,channel.ts,ws-port.ts,link-quality.ts}` and eliminates the duplicate `openManagedSocket` in `apps/web/src/live-presence/wire.ts:506`:
+The **single canonical home** for Arcward's transport contract is the Layer-3 package **`@arcward/transport`** (`packages/transport/src/index.ts`), anchored on **`packages/transport/src/port.ts`** (`PortLike`, `listen`, error types) alongside `channel.ts` (`Channel`), `snapshot.ts`, `ws-port.ts` (`WebSocketPort`), `link-quality.ts`, and `presence-wire.ts`. This supersedes earlier pre-implementation shorthand (`net` in `05-architecture.md` and `core/transport` in `14-threads-and-workers.md`; `@arcward/core` owns message and buffer schemas, not transport).
+
+The `TransportAdapter` contract below is a **proposed additive extension** inside `@arcward/transport` (building directly on `PortLike` from `packages/transport/src/port.ts` in a new `packages/transport/src/adapter.ts` module) to unify `port.ts`/`channel.ts`/`ws-port.ts`/`link-quality.ts` and eliminate the duplicate `openManagedSocket` in `apps/web/src/live-presence/wire.ts:506`:
 
 ```ts
 // Proposed addition to packages/transport/src/adapter.ts (exported from @arcward/transport)
@@ -244,6 +248,6 @@ export type TransportAdapterFactory = (
 
 | Phase | Deliverables | Key Files | Dependencies |
 | --- | --- | --- | --- |
-| **Phase A — Layer 0 Offline & Nav Completion** | 1. Network-first navigation fallback + `/` shell & icon/manifest precache in `/sw.js`<br>2. Reconcile `32 MiB` prewarm vs `160 MiB` immutable SW cache budget<br>3. Client-side SPA `app.setRing` + `pushState`/`popstate` across Ring Atlas, Onboarding, World Lab, Options<br>4. `navigator.onLine` guard in `obs` `networkSink` + quiet offline asset errors<br>5. Wire `workers/opfs-tile-cache.ts` (`FileSystemSyncAccessHandle`) into `workers/worldgen.ts` & graduate `.arcward` save UI | `apps/web/src/sw.ts`, `apps/web/src/offline-cache/*`, `apps/web/src/ring-atlas/*`, `apps/web/src/ui/onboarding-boot.ts`, `packages/obs/src/sinks/network.ts`, `apps/web/src/workers/worldgen.ts` | None (`0` server changes) |
-| **Phase B — Layer 2 DO Production Wiring** | 1. Add `durable_objects` bindings + SQLite `migrations` (`RingPresenceDO`, `RegionShardDO`) and optional R2 bindings (`ECHO_AUDIO_BUCKET`, `DAY_POSTCARDS_BUCKET`) to `apps/collector/wrangler.jsonc`<br>2. Route `/_/w/:ringKey/presence/*` & `/_/w/:ringKey/shard/:rs/:ru/ws` in `apps/collector/src/router.ts` and add `/presence/ws` WebSocket handling in `ring-presence-do.ts`<br>3. Add `TransportAdapter` + `WebSocketDoAdapter` in `@arcward/transport` and migrate `apps/web/src/live-presence/wire.ts` off custom `openManagedSocket` | `apps/collector/wrangler.jsonc`, `apps/collector/src/{router.ts,env.ts}`, `apps/collector/src/presence-do/*`, `packages/transport/src/*`, `apps/web/src/live-presence/wire.ts` | Phase A independent (can run in parallel; DO binding changes wait for Cloudflare account verification) |
-| **Phase C — Layer 2 Unreliable UDP Overlay** | 1. Worker endpoint minting ephemeral Cloudflare Realtime TURN credentials (`/w/` authenticated)<br>2. `WebRtcDataChannelAdapter` in `@arcward/transport` (`{ ordered: false, maxRetransmits: 0 }`) with automatic DO WebSocket fallback when `peers > 8` or ICE fails<br>3. Keep `WebTransportAdapter` slot unmounted until `workerd` ships native incoming WebTransport | `packages/transport/src/*`, `apps/collector/src/presence-do/*`, `apps/web/src/workers/net.ts` | Phase B |
+| **Phase A — Tier 0 Offline & Nav Completion** | 1. Network-first navigation fallback + `/` shell & icon/manifest precache in `/sw.js`<br>2. Reconcile `32 MiB` prewarm vs `160 MiB` immutable SW cache budget<br>3. Client-side SPA `app.setRing` + `pushState`/`popstate` across Ring Atlas, Onboarding, World Lab, Options<br>4. `navigator.onLine` guard in `obs` `networkSink` + quiet offline asset errors<br>5. Wire `workers/opfs-tile-cache.ts` (`FileSystemSyncAccessHandle`) into `workers/worldgen.ts` & graduate `.arcward` save UI | `apps/web/src/sw.ts`, `apps/web/src/offline-cache/*`, `apps/web/src/ring-atlas/*`, `apps/web/src/ui/onboarding-boot.ts`, `packages/obs/src/sinks/network.ts`, `apps/web/src/workers/worldgen.ts` | None (`0` server changes) |
+| **Phase B — Tier 2 DO Production Wiring** | 1. Add `durable_objects` bindings + SQLite `migrations` (`RingPresenceDO`, `RegionShardDO`) and optional R2 bindings (`ECHO_AUDIO_BUCKET`, `DAY_POSTCARDS_BUCKET`) to `apps/collector/wrangler.jsonc`<br>2. Route `/_/w/:ringKey/presence/*` & `/_/w/:ringKey/shard/:rs/:ru/ws` in `apps/collector/src/router.ts` and add `/presence/ws` WebSocket handling in `ring-presence-do.ts`<br>3. Add `TransportAdapter` + `WebSocketDoAdapter` in `@arcward/transport` and migrate `apps/web/src/live-presence/wire.ts` off custom `openManagedSocket` | `apps/collector/wrangler.jsonc`, `apps/collector/src/{router.ts,env.ts}`, `apps/collector/src/presence-do/*`, `packages/transport/src/*`, `apps/web/src/live-presence/wire.ts` | Phase A independent (can run in parallel; DO binding changes wait for Cloudflare account verification) |
+| **Phase C — Tier 2 Unreliable UDP Overlay** | 1. Worker endpoint minting ephemeral Cloudflare Realtime TURN credentials (`/w/` authenticated)<br>2. `WebRtcDataChannelAdapter` in `@arcward/transport` (`{ ordered: false, maxRetransmits: 0 }`) with automatic DO WebSocket fallback when `peers > 8` or ICE fails<br>3. Keep `WebTransportAdapter` slot unmounted until `workerd` ships native incoming WebTransport | `packages/transport/src/*`, `apps/collector/src/presence-do/*`, `apps/web/src/workers/net.ts` | Phase B |
