@@ -20,8 +20,16 @@
 - **Version choice:** each is the newest release of its current major that is at least
   24 days old. Newer ones exist and are too young (wrangler 4.165.0+ of 2026-11-18,
   vite-plugin 1.70.1+ of 2026-11-19). No `minimumReleaseAgeExclude`.
-- **Pulled through:** `workerd` 1.20261113.1 -> 1.20261117.1 and `miniflare`
-  5.20261110.0-beta -> 5.20261117.0-beta, both as the plugin's own peers/dependencies.
+- **Pulled through, one pair per path — the dev server and wrangler end up on
+  different `workerd` builds:** the Vite plugin's own `miniflare`
+  5.20261110.0-beta -> **5.20261116.0-beta**, which pins `workerd`
+  **1.20261116.1**; `wrangler` 4.164.0's `miniflare` 5.20261117.0-beta pins
+  `workerd` **1.20261117.1**. Both pairs are exact upstream pins, so the repo
+  carries two `workerd` builds: `pnpm dev` (the plugin) runs the 11-16 build,
+  `wrangler` (deploy, `d1 migrations`, `dev:fixture`) the 11-17 one. The skew
+  narrows from three days at `main` to one day here, and closes when
+  `@cloudflare/vite-plugin` 1.70.1 (which takes miniflare 5.20261117.0-beta)
+  ages past 2026-12-13.
 - **Lockfile:** the single `ws` resolution stays 8.23.0 with the `pnpm.overrides` entry
   from #5312 in force; nothing un-patches the advisory fix.
 - **Not a fix for `ring-world-rbm`:** these releases still bundle their own unpatched
