@@ -1,7 +1,7 @@
 ---
 id: web-quiet-wonder-core-graduation
 title: "Graduate hero-landmarks, habitat-lights, season-look, and unified quiet goals into serene core"
-milestone: M3-M4
+milestone: M3
 wave: 32
 package: apps/web
 owns:
@@ -50,7 +50,7 @@ Bring M3 ("The Living Ring", `#4853`) and M4/Quiet Wonder discovery (`#5375`) on
 ## Steps
 
 1. Coordinate with `#5374` (`2026-12-12-deep-sweep-serene-core-and-pruning.md`) so `wire.ts` flag changes stay cleanly inside the ~35–45 serene core count.
-2. Update `apps/web/src/skeleton/wire.test.ts` (replacing obsolete `L210` `habitat-lights` note per accepted `2026-12-12-quiet-wonder-discovery-loop.md`) and `minimal-hud.browser.test.ts` assertions first.
+2. Update `apps/web/src/skeleton/wire.test.ts` (replacing `L210`'s blanket `habitat-lights` exclusion per Paul's accepted `2026-12-12-quiet-wonder-discovery-loop.md` point 1 while preserving per-ring population variance from `2026-12-07-tone-varies-per-ring.md` and `?flags=no-habitat-lights` / Options control for empty rings) and `minimal-hud.browser.test.ts` assertions first.
 3. Add standalone `hero-landmarks.ts` & `habitat-lights.ts` flag descriptors, wire worker pass graduation + `season-look`, tuck resting `vista-hunts` / `first-lap` pills behind `Tools` / post-`first-light` opt-in card on bare `/` (keeping explicit `?flags=` standalone mode unchanged), and remove premature `gear` from `DOCKED_TOOLS_DEFAULT_FLAGS`.
 4. Run `pnpm --filter @arcward/web flags:doc` so `README.md` flag table and `flags-doc.test.ts` match identically.
 5. Capture real Apple Metal 3 GPU frame timings confirming `hero-landmarks` + `habitat-lights` + `season-look` keep whole-frame hero `<= 12.0 ms` and laptop `lowStart` skips them cleanly.
