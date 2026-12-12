@@ -122,6 +122,5 @@ or, from this folder, `pnpm vitest run`.
 
 ## Do not touch
 
-Files outside `tools/bench/**` (except `apps/web/src/bench/**` and `.github/workflows/nightly.yml`
-owned by `bench-harness`). Note that `tools/bench/gpu-checks/<task-id>.ts` files belong to their
+Files outside `tools/bench/**` (except `apps/web/src/bench/**` owned by `bench-harness`). Note that `tools/bench/gpu-checks/<task-id>.ts` files belong to their
 own tasks. Root files and the lock file change only in dependency pull requests.

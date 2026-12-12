@@ -3,7 +3,6 @@
 import {
   DEFAULT_RING_BANDS,
   DEFAULT_RING_ENDS,
-  DEFAULT_WORLD_GENERATOR,
   floorMod,
   type RingEnds,
   type RingOverrides,
@@ -12,7 +11,7 @@ import {
   TILE_BASE_M,
   type WorldGeneratorId,
 } from '@arcward/core';
-import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import {
@@ -23,12 +22,16 @@ import {
 import { aliasRingKey, isCuratedRingKey, MCP_UNTRUSTED_ID_NOTICE } from './id-alias.ts';
 import { buildHabitatProfile } from './profile.ts';
 import { queryWorldActivity, resolveOptionBSafePos } from './world-activity.ts';
-import { createHeadlessMcpSession, resolveRingRuntime } from './world-session.ts';
+import {
+  buildCylinderOverridesFromRuntime,
+  buildLivingExploreLaunchUrl,
+  createHeadlessMcpSession,
+  resolveRingRuntime,
+} from './world-session.ts';
 
 export const MAX_COMPARE_GENERATORS = 6;
 const SAMPLE_GRID_S = 8;
 const SAMPLE_GRID_U = 8;
-const LAUNCH_BASE_URL = 'https://arcward.app';
 
 const DEFAULT_RIM_COMPARE_IDS = [
   'ring-v1',
@@ -115,19 +118,6 @@ function posFromAbsS(spec: Readonly<RingSpec>, absS: number, u: number, h: numbe
   const ts0 = floorMod(rawTile, tilesPerRing);
   const s = round1(wrappedS - rawTile * TILE_BASE_M);
   return { ts0, s, u: round1(u), h: round1(h) };
-}
-
-function buildLaunchUrl(ringKey: string, genId: string, ends: RingEnds, bands: number): string {
-  const flags = ['living-explore', ...(ends === 'caps' ? ['oneill-cylinder'] : [])];
-  const params = new URLSearchParams();
-  if (ends === 'caps') {
-    params.set('ends', 'caps');
-    params.set('cylinder', bands >= 2 ? 'island-three-banded' : 'island-three');
-    if (bands >= 2) params.set('bands', String(bands));
-  }
-  if (genId !== DEFAULT_WORLD_GENERATOR) params.set('gen', genId);
-  params.set('flags', flags.join(','));
-  return `${LAUNCH_BASE_URL}/r/${encodeURIComponent(ringKey)}?${params.toString()}`;
 }
 
 /**
@@ -217,12 +207,11 @@ export function compareWorldGenerators(
 
     const overrides: RingOverrides =
       effectiveEnds === 'caps'
-        ? {
-            ...cylinderPresets.islandThree,
-            ends: 'caps',
-            bands: defaultBands,
-            generator: entry.id as WorldGeneratorId,
-          }
+        ? buildCylinderOverridesFromRuntime(
+            presetRuntime,
+            entry.id as WorldGeneratorId,
+            defaultBands,
+          )
         : {
             ends: 'rim',
             bands: DEFAULT_RING_BANDS,
@@ -310,7 +299,7 @@ export function compareWorldGenerators(
       safePos,
       stripStatus: finalStrip.stripStatus,
       optionBSafe: finalStrip.stripStatus !== 'window',
-      launchUrl: buildLaunchUrl(ringKey, entry.id, effectiveEnds, defaultBands),
+      launchUrl: buildLivingExploreLaunchUrl(ringKey, spec, defaultBands),
     });
   }
 
