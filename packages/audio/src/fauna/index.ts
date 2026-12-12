@@ -10,6 +10,7 @@ export {
 export {
   type CreateFaunaAudioControllerOptions,
   createFaunaAudioController,
+  DEFAULT_FAUNA_VOLUME,
   type FaunaAudioController,
   type FaunaAudioFrame,
   type FaunaAudioStats,

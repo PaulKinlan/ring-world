@@ -8,6 +8,7 @@ import {
   isEditableKeyTarget,
   localizeShortcutLabel,
 } from '../keyboard-guards.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { RingMinimapController } from './boot.ts';
 
 const HOTKEY_LABEL = 'Alt+Shift+5';
@@ -162,7 +163,7 @@ export function attachRingMinimapStub(
       .catch((err: unknown) => {
         loading = false;
         if (stubTrigger && !stopped) stubTrigger.disabled = false;
-        obs.error(err, { source: 'ring-minimap-flag' });
+        reportLazyImportError(err, 'ring-minimap-flag');
       });
   };
 

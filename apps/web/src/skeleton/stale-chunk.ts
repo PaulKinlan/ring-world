@@ -179,6 +179,23 @@ export function reportIfStaleChunk(err: unknown, source?: string): boolean {
 }
 
 /**
+ * Handles a caught lazy-import error: suppresses `obs.error` via `reportIfStaleChunk` when caused
+ * by a stale hashed chunk, and falls back cleanly to isolated `obs.error(err, data)` otherwise.
+ */
+export function reportLazyImportError(
+  err: unknown,
+  source: string,
+  data: Record<string, unknown> = { source },
+): void {
+  if (reportIfStaleChunk(err, source)) return;
+  try {
+    obs.error(err, data);
+  } catch {
+    // Isolate telemetry failures from lazy-import recovery paths.
+  }
+}
+
+/**
  * Installs `vite:preloadError` and `unhandledrejection` listeners for stale hashed-chunk recovery
  * and activates `reportIfStaleChunk` for lazy loaders/flags during this skeleton session.
  */
@@ -203,6 +220,7 @@ export function installStaleChunkRecovery(
   let interceptedCount = 0;
   let styleHeld = false;
   let noticeEl: HTMLDivElement | null = null;
+  const seenPreloadErrors = new WeakSet<object>();
 
   const ensureNotice = (): void => {
     if (stopped || !doc?.body || typeof doc.createElement !== 'function') return;
@@ -246,8 +264,17 @@ export function installStaleChunkRecovery(
     fromPreloadEvent = false,
   ): boolean => {
     if (stopped) return false;
-    if (!isStaleChunkError(err, { online: checkOnline(), fromPreloadEvent })) {
+    const knownPreload = err !== null && typeof err === 'object' && seenPreloadErrors.has(err);
+    if (
+      !isStaleChunkError(err, {
+        online: checkOnline(),
+        fromPreloadEvent: fromPreloadEvent || knownPreload,
+      })
+    ) {
       return false;
+    }
+    if (fromPreloadEvent && err !== null && typeof err === 'object') {
+      seenPreloadErrors.add(err);
     }
     interceptedCount++;
     if (!reported) {
@@ -268,9 +295,9 @@ export function installStaleChunkRecovery(
       (ev as Event & { payload?: unknown; detail?: unknown }).payload ??
       (ev as CustomEvent).detail ??
       ev;
-    if (handleError(payload, 'vite-preload', true)) {
-      ev.preventDefault();
-    }
+    // Do NOT call ev.preventDefault(): Vite's __vitePreload checks `if (!e.defaultPrevented) throw err`
+    // and otherwise resolves dynamic `import()` to `undefined`, crashing destructuring callers (#5286).
+    handleError(payload, 'vite-preload', true);
   };
 
   const onUnhandledRejection = (ev: Event): void => {

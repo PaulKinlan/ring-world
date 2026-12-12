@@ -5,6 +5,7 @@ import type { Sink } from '@arcward/obs';
 import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { App, AppOptions } from '../../app.ts';
+import { readBrowserSmartQualityEnv, resolveQualityPresetStart } from '../../quality.ts';
 import { type Skeleton, startSkeleton } from '../../skeleton/wire.ts';
 import {
   applyLowTierDesktopGovernor,
@@ -176,6 +177,24 @@ describe('configureTier', () => {
     expect(await sk.app.started).toBe(false);
     await Promise.resolve();
     expect(document.getElementById(UNSUPPORTED_ID)).toBeNull();
+    // With four-tier-quality graduated to default-on (#4603), bare desktop `/` uses the smart
+    // GPU default (e.g. `medium` -> base `'low'` on Apple Silicon, `'high'` on discrete GPUs),
+    // while `?flags=no-four-tier-quality` restores legacy `'high'`.
+    const expected = resolveQualityPresetStart('', readBrowserSmartQualityEnv(), {
+      smartDefaultEnabled: true,
+    });
+    expect(sk.app.quality).toBe(expected.quality);
+    sk.stop();
+    sk = startSkeleton({
+      canvas,
+      message,
+      hasWebGPU: false,
+      location: { pathname: '/r/tessaly-dawn', search: '?flags=no-four-tier-quality', hash: '' },
+      history: { state: null, replaceState: () => {} },
+      telemetry: false,
+      reload: null,
+    });
+    expect(await sk.app.started).toBe(false);
     expect(sk.app.quality).toBe('high');
   });
 });
