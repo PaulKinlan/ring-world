@@ -1,5 +1,6 @@
 // W3C WebMCP tool implementations for `?flags=webmcp` (Lens 4 Phase 1B).
 // Enforces rate limits, closed schemas, human pause/take-over sovereignty, and real sim physics.
+import { defineCapability, type InputSchema, toWebMcpTools } from '@arcward/capabilities';
 import {
   fromAbsS,
   type PathKeyframe,
@@ -31,6 +32,7 @@ import {
   type WorkerFrameCaptureHandle,
 } from '../postcard/worker-capture.ts';
 import { inspectWebMcpSessionCapabilities } from './capabilities.ts';
+import { SCOUT_GOALS, webMcpCatalog } from './catalog.ts';
 import {
   buildWebMcpExpeditionBrief,
   compareWebMcpGenerators,
@@ -70,6 +72,7 @@ import {
   type WebMcpProbeResponse,
   type WebMcpScoutResponse,
   type WebMcpToolDefinition,
+  type WebMcpToolName,
   type WebMcpToolResult,
   type WebMcpWeatherTelemetry,
 } from './types.ts';
@@ -82,14 +85,7 @@ import {
 } from './vista-profile.ts';
 
 const DEG_TO_RAD = Math.PI / 180;
-const VALID_SCOUT_GOALS = new Set<AgentScoutGoal>([
-  'overlook',
-  'waterfall',
-  'ruin',
-  'transit',
-  'rim_cascade',
-  'nearest_explorer',
-]);
+const VALID_SCOUT_GOALS = new Set<AgentScoutGoal>(SCOUT_GOALS);
 const VALID_NAV_MODES = new Set<AgentNavMode>(['walk', 'glide', 'flycycle', 'ship']);
 const VALID_CRAFT_TIERS = new Set<CraftTier>(['none', 'suit', 'flycycle', 'ship']);
 
@@ -321,13 +317,15 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
     }
   }
 
-  const tools: WebMcpToolDefinition[] = [
+  // Keep the sim-dependent schema bounds and session closures out of the connect panel.
+  const bindings: Record<
+    WebMcpToolName,
     {
-      name: 'arcward_observe_surroundings',
-      title: 'Observe Surroundings',
-      description:
-        "Returns structured explorer pose, ring environment (sun/time/weather/thermals), O'Neill cylinder / ring habitat geometry & local effective gravity g(h), sorted nearby radar contacts, and forward obstacle/stuck hints.",
-      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: InputSchema;
+      execute: WebMcpToolDefinition['execute'];
+    }
+  > = {
+    arcward_observe_surroundings: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -359,12 +357,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(enriched);
         }),
     },
-    {
-      name: 'arcward_sample_local_grid',
-      title: 'Sample Local Terrain Grid',
-      description:
-        'Returns an ego-oriented quantized terrain/water/walkability grid (default 17x17) around the explorer for geometric path planning at ~1% the token cost of screenshots.',
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_sample_local_grid: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -392,18 +385,13 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(grid);
         }),
     },
-    {
-      name: 'arcward_scout_for',
-      title: 'Scout Nearby Destinations',
-      description:
-        'Finds and ranks nearby landmarks or destinations matching a goal (overlook, waterfall, ruin, transit, rim_cascade, nearest_explorer).',
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_scout_for: {
       inputSchema: {
         type: 'object',
         properties: {
           goal: {
             type: 'string',
-            enum: ['overlook', 'waterfall', 'ruin', 'transit', 'rim_cascade', 'nearest_explorer'],
+            enum: SCOUT_GOALS,
           },
           radiusM: { type: 'number', minimum: 100, maximum: 50_000 },
           maxItems: { type: 'integer', minimum: 1, maximum: MAX_RADAR_ITEMS },
@@ -439,12 +427,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(payload);
         }),
     },
-    {
-      name: 'arcward_move_to',
-      title: 'Move via Physics Autopilot',
-      description:
-        'Navigates toward a RingPos or (bearingDeg, distM) target using real sim physics with automatic stuck recovery (never teleports; <= 30 s per call; immediately abortable by human Pause / Take Over).',
-      annotations: { readOnlyHint: false },
+    arcward_move_to: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -559,12 +542,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           }
         }),
     },
-    {
-      name: 'arcward_set_locomotion',
-      title: 'Set Locomotion or Look Direction',
-      description:
-        'Switches walk/fly mode, selects craft tier (none, suit, flycycle, ship), and/or smoothly turns look direction (yawDeg, pitchDeg) without teleporting.',
-      annotations: { readOnlyHint: false },
+    arcward_set_locomotion: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -632,12 +610,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(payload);
         }),
     },
-    {
-      name: 'arcward_capture_view',
-      title: 'Capture Current Viewport Snapshot',
-      description:
-        'Captures a one-shot clean GPU frame from the active render worker (maxDim 128-1024 px, rate-limited to <= 1 request per 3 seconds). Prefer observe_surroundings / sample_local_grid for navigation loops.',
-      annotations: { readOnlyHint: true },
+    arcward_capture_view: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -684,12 +657,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(payload);
         }),
     },
-    {
-      name: 'arcward_probe_reticle',
-      title: 'Probe Depth & Surface Normal at Viewport Coordinates',
-      description:
-        'Runs a 1x1 GPU depth/normal raycast at normalized [0, 1] screen coordinates (defaults to center reticle 0.5, 0.5).',
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_probe_reticle: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -710,12 +678,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(payload);
         }),
     },
-    {
-      name: 'arcward_list_world_generators',
-      title: 'List World Generators & Habitat Presets',
-      description:
-        "Returns all registered pluggable @arcward/worldgen generators, curated Open Ring & O'Neill Cylinder Option A/B presets with physical parameters, and the currently loaded world summary.",
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_list_world_generators: {
       inputSchema: {
         type: 'object',
         properties: {},
@@ -728,12 +691,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(buildWebMcpWorldCatalog(rt.app?.spec ?? null));
         }),
     },
-    {
-      name: 'arcward_plan_route',
-      title: 'Plan Deterministic Waypoint Route',
-      description:
-        "Computes a pure-CPU wrap-safe waypoint route over @arcward/worldgen with elevation profile (min/max height), slope/boundary warnings, optional O'Neill Option B window-strip ground avoidance, and recommended locomotion mode.",
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_plan_route: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -798,12 +756,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(planWebMcpRoute(synced, target, steps, { avoidWindowStrips }));
         }),
     },
-    {
-      name: 'arcward_get_environment_telemetry',
-      title: 'Get Live Environment & Habitat Telemetry',
-      description:
-        "Returns structured live context: habitat geometry (ends, bands, generator, radiusM, circumferenceM), exact O'Neill g(h) gravity, land-vs-window strip classification, tAt() daylight & solar phase, latest arcward:weather snapshot, and active feature flags.",
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_get_environment_telemetry: {
       inputSchema: {
         type: 'object',
         properties: {},
@@ -820,12 +773,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(telemetry);
         }),
     },
-    {
-      name: 'arcward_preview_world_generator',
-      title: 'Preview Pluggable World Generator',
-      description:
-        'Evaluates a registered @arcward/worldgen generator (discovered dynamically via listWorldGenerators) over a compact deterministic terrain grid, returning min/max/mean elevation, ocean fraction, rim/caps compatibility, and a validated shareable launch URL.',
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_preview_world_generator: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -867,12 +815,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(preview.result);
         }),
     },
-    {
-      name: 'arcward_get_world_catalog',
-      title: 'Get Dynamic World Generator Catalog & Active Habitat',
-      description:
-        "Dynamically reads @arcward/worldgen's live pluggable generator registry (id, label, summary, rim/caps support) and reports the active world's habitat class (Open Ring / Island Three / Deep Cylinder), ends, bands, normalized Option B strip counts, and current land-vs-window strip classification.",
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_get_world_catalog: {
       inputSchema: {
         type: 'object',
         properties: {},
@@ -885,12 +828,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(buildWebMcpDetailedWorldCatalog(rt.app));
         }),
     },
-    {
-      name: 'arcward_navigate_habitat',
-      title: 'Navigate Safely Across Open Ring or O’Neill Habitat',
-      description:
-        'Teleport-safe habitat navigation accepting { s?, u?, altitudeM?, mode?, avoidWindowStrips?, landStripIndex? }. Normalizes even & odd Option B bands (3L+3W), automatically snaps avoidWindowStrips!==false targets off glass window strips onto the nearest Land Strip interior, supports direct landStripIndex jumps, and clamps rim/end-cap/cylinder ceiling bounds.',
-      annotations: { readOnlyHint: false },
+    arcward_navigate_habitat: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -955,12 +893,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(planned.result);
         }),
     },
-    {
-      name: 'arcward_compare_generators',
-      title: 'Compare Multiple World Generators Side-by-Side',
-      description:
-        'Compares up to 6 live @arcward/worldgen generators in one read-only call: returns deterministic elevation range (minH, maxH, reliefM), landFraction/waterFraction, Option B ground-safe safePos, and canonical launchUrl for each biome.',
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_compare_generators: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -1021,12 +954,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(compared.result);
         }),
     },
-    {
-      name: 'arcward_get_expedition_brief',
-      title: 'Get Active World Expedition Field Briefing',
-      description:
-        'Synthesizes a concise structured JSON + 1-page Markdown field briefing of the live active world: habitat class (Open Ring / Island Three / Deep Cylinder), active generator, live coordinates, normalized even/odd Option B Land Strip status & coordinates, and suggested next WebMCP exploration calls.',
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_get_expedition_brief: {
       inputSchema: {
         type: 'object',
         properties: {},
@@ -1048,12 +976,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(brief);
         }),
     },
-    {
-      name: 'arcward_plan_scenic_circuit',
-      title: 'Plan Scenic Expedition Circuit & Optionally Launch Stop 1',
-      description:
-        "Deterministically builds a wrap-safe multi-waypoint scenic circuit (3..6 stops) on the live loaded Open Ring or O'Neill cylinder (all 18+ built-in generators), guaranteeing Option B land-strip targeting (normalizing even 6 & odd 3 bands -> 3L+3W), ocean-surface floor & <= 0.85 R cylinder ceiling clamping, leg distances, total km, and share URL. Pass startNow: true to smoothly orient and jump to Stop 1.",
-      annotations: { readOnlyHint: false },
+    arcward_plan_scenic_circuit: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -1150,12 +1073,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(outcome.planned.response);
         }),
     },
-    {
-      name: 'arcward_find_landmark_vista',
-      title: 'Find Scenic Landmark Vistas & Optionally Jump to Rank',
-      description:
-        "Deterministically sweeps the live loaded ring's @arcward/worldgen heightfield across all 20+ built-in generators to rank top scenic viewpoints (1..5 vistas: peak, shoreline, valley, ridge, or option-b-seam) with Option B Land-Strip safety (normalizing even 6 & odd 3 bands -> 3L+3W) and <= 0.85 R cylinder altitude clamping. Pass jumpToRank (1..count) to teleport and orient the camera directly to that vista.",
-      annotations: { readOnlyHint: false },
+    arcward_find_landmark_vista: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -1250,12 +1168,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(outcome.found.response);
         }),
     },
-    {
-      name: 'arcward_get_terrain_profile',
-      title: 'Get Geographic Terrain Cross-Section Profile',
-      description:
-        "Returns a compact geographic cross-section digest of the live loaded Open Ring or O'Neill cylinder: active generator (20+ built-in), habitat class, elevation min/max/mean/relief, ocean %, highest sampled land peak, 12-slice cross-section, Option B strip geometry, and curated live render flags.",
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_get_terrain_profile: {
       inputSchema: {
         type: 'object',
         properties: {},
@@ -1279,12 +1192,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(profile);
         }),
     },
-    {
-      name: 'arcward_plan_orbital_launch',
-      title: 'Plan M6 Orbital Launch & Jump Gate Bearing',
-      description:
-        "Plans an M6 Beyond-the-Ring orbital launch from the live loaded Open Ring or O'Neill cylinder: returns nearest Rim Launch Port or O'Neill Axial Docking Hub (<= 0.85 * R, Option B even 6 / odd 3 -> 3L+3W Land-Strip safe), launch azimuth, solar-mirror geometry, Builders' Jump Gate bearing, and direct share URL (?flags=system-space,builders-gate,rim-launch-plumes,orbital-relays).",
-      annotations: { readOnlyHint: true, idempotentHint: true },
+    arcward_plan_orbital_launch: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -1317,12 +1225,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(outcome.response);
         }),
     },
-    {
-      name: 'arcward_get_transit_and_caves',
-      title: 'Discover Nearby Option B–Safe Transit Hubs & Caves/Starwells',
-      description:
-        "Returns nearby Option B–safe Rim/Tube transit hubs and natural cave/starwell entrances on the active ring. Pass optional jumpToHubIndex (1..hubCount) to teleport the camera directly to that transit hub's safe approach perch (respecting Human Pause / Take Over sovereignty).",
-      annotations: { readOnlyHint: false, idempotentHint: false },
+    arcward_get_transit_and_caves: {
       inputSchema: {
         type: 'object',
         properties: {
@@ -1409,12 +1312,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(outcome.found.response);
         }),
     },
-    {
-      name: 'arcward_get_session_capabilities',
-      title: 'Inspect Live Session Capabilities & Hosted Health',
-      description:
-        "Read-only snapshot of live Arcward capabilities: 26/26 curated WASM worldgen generator discovery (+ 27+ fallback), O'Neill Option B 3L+3W safe-strip status, bare-/ traversal/craft/autopilot/share launcher state, and optional hosted GET /health build/commit metadata.",
-      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    arcward_get_session_capabilities: {
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -1442,7 +1340,29 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           return okResult(res);
         }),
     },
-  ];
+  };
+
+  const capabilities = webMcpCatalog.map(({ wireName, ...metadata }) => {
+    const binding = bindings[wireName];
+    return defineCapability({ ...metadata, input: binding.inputSchema, run: binding.execute });
+  });
+  const tools: WebMcpToolDefinition[] = toWebMcpTools(capabilities, undefined).map(
+    (tool, index) => {
+      const entry = webMcpCatalog[index];
+      const capability = capabilities[index];
+      if (!entry || !capability || entry.wireName !== tool.name) {
+        throw new Error(`Unexpected WebMCP alias: ${tool.name}`);
+      }
+      // The generic executor clamps input and throws on validation failure. The existing
+      // browser contract checks pause/rate limits first and returns structured errors.
+      return {
+        ...tool,
+        title: entry.title,
+        annotations: entry.annotations,
+        execute: capability.run,
+      };
+    },
+  );
 
   return {
     tools,
