@@ -22,7 +22,9 @@ export function visualLaunchSettings(
   platform: string = process.platform,
   software = process.env.ARCWARD_WEBGPU_SOFTWARE,
 ) {
-  const swiftShader = mode === 'software' && platform === 'linux' && software === '1';
+  const requested = (software ?? '').trim().toLowerCase();
+  const swiftShader =
+    mode === 'software' && platform === 'linux' && !['', '0', 'false'].includes(requested);
   return {
     args: swiftShader ? ['--use-vulkan=swiftshader', '--enable-unsafe-swiftshader'] : [],
     concurrency: swiftShader ? 1 : undefined,
@@ -55,7 +57,7 @@ export interface VisualRunOptions {
   repoRoot?: string;
   /** Return skippedReason instead of failing when headless Chromium lacks a WebGPU adapter. Default: false. */
   skipIfNoWebGpu?: boolean;
-  /** Number of Playwright pages capturing scenes in parallel (`software` defaults to `min(scenes, 2)`; `hardware` defaults to `1`). */
+  /** Concurrent pages: one for hardware or explicitly requested Linux SwiftShader, otherwise up to two. */
   concurrency?: number;
   /** Optional logger callback. */
   log?: (line: string) => void;
@@ -787,16 +789,20 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
     const pooledPages: Page[] = [];
 
     try {
-      let reusableProbePage: Page | undefined;
-      if (options.skipIfNoWebGpu) {
-        reusableProbePage = await context.newPage();
+      let probe: WebGpuProbeResult | undefined;
+      if (options.skipIfNoWebGpu || launch.requireSoftware) {
+        const reusableProbePage = await context.newPage();
         pooledPages.push(reusableProbePage);
-        const probe = await probeWorkerWebGpu(context, server.url, reusableProbePage);
-        if (launch.requireSoftware && (!probe.canPresent || !probe.isSoftware)) {
-          throw new Error(
-            `Expected a presenting software WebGPU adapter, got ${probe.adapterLabel}`,
-          );
+        probe = await probeWorkerWebGpu(context, server.url, reusableProbePage);
+        if (
+          launch.requireSoftware &&
+          (!probe.canPresent || !/swiftshader/i.test(probe.adapterLabel))
+        ) {
+          throw new Error(`Expected a presenting SwiftShader adapter, got ${probe.adapterLabel}`);
         }
+      }
+      // The CLI must probe an explicit SwiftShader request without opting into test-only skips.
+      if (options.skipIfNoWebGpu && probe) {
         const baselineIsSoftware = await readManifestIsSoftware(baselinesRootDir, mode);
         skippedReason = softwareBaselineSkipReason(probe, {
           mode,

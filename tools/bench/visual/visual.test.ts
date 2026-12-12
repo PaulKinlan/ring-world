@@ -457,7 +457,9 @@ describe('visual browser launch', () => {
       concurrency: 1,
       requireSoftware: true,
     });
+    expect(visualLaunchSettings('software', 'linux', 'true').requireSoftware).toBe(true);
     const native = { args: [], concurrency: undefined, requireSoftware: false };
+    expect(visualLaunchSettings('software', 'linux', 'false')).toEqual(native);
     expect(visualLaunchSettings('hardware', 'linux', '1')).toEqual(native);
     expect(visualLaunchSettings('software', 'darwin', '1')).toEqual(native);
     expect(visualLaunchSettings('software', 'linux', '0')).toEqual(native);
