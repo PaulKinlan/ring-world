@@ -327,4 +327,88 @@ describe('bare-/ Share Screenshot & Live Location actions (#5323 Items #1 & #2)'
     expect(liveRes.outcome).toBe('fallback');
     expect(liveRes.liveSyncActivated).toBe(true);
   });
+
+  it('bypasses blocking native share under webdriver and falls back on stalled share promises (#5225)', async () => {
+    const addr = makeAddress();
+    const app = makeFakeApp(addr);
+    const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+    const capturePngBlob = vi.fn(async () => ({
+      blob: pngBlob,
+      filename: 'arcward-amber-hollow.png',
+    }));
+
+    // 1. WebDriver session skips navigator.share and completes download + clipboard copy immediately.
+    const webdriverShare = vi.fn(async () => new Promise<void>(() => {}));
+    const downloadWd = vi.fn();
+    const copyWd = vi.fn(async () => {});
+    const resWdPhoto = await captureAndShareScreenshot(app, addr, {
+      origin: 'https://arcward.app',
+      capturePngBlob,
+      downloadBlob: downloadWd,
+      navigator: {
+        webdriver: true,
+        canShare: () => true,
+        share: webdriverShare,
+        clipboard: { writeText: copyWd },
+      },
+    });
+    expect(resWdPhoto).toMatchObject({ outcome: 'downloaded', copiedUrl: true });
+    expect(webdriverShare).not.toHaveBeenCalled();
+    expect(downloadWd).toHaveBeenCalledOnce();
+    expect(copyWd).toHaveBeenCalledOnce();
+
+    const resWdLive = await activateAndShareLiveLocation(
+      app,
+      addr,
+      { alreadyActivated: true, onActivated: () => {} },
+      {
+        origin: 'https://arcward.app',
+        history: { replaceState: () => {} },
+        activateLiveSync: async () => () => {},
+        navigator: {
+          webdriver: true,
+          share: webdriverShare,
+          clipboard: { writeText: copyWd },
+        },
+      },
+    );
+    expect(resWdLive.outcome).toBe('copied');
+    expect(webdriverShare).not.toHaveBeenCalled();
+
+    // 2. Non-webdriver stalled navigator.share falls back cleanly once shareTimeoutMs expires.
+    const hangingShare = vi.fn(() => new Promise<void>(() => {}));
+    const downloadTimeout = vi.fn();
+    const copyTimeout = vi.fn(async () => {});
+    const resTimedPhoto = await captureAndShareScreenshot(app, addr, {
+      origin: 'https://arcward.app',
+      capturePngBlob,
+      downloadBlob: downloadTimeout,
+      shareTimeoutMs: 20,
+      navigator: {
+        canShare: () => true,
+        share: hangingShare,
+        clipboard: { writeText: copyTimeout },
+      },
+    });
+    expect(resTimedPhoto).toMatchObject({ outcome: 'downloaded', copiedUrl: true });
+    expect(downloadTimeout).toHaveBeenCalledOnce();
+    expect(copyTimeout).toHaveBeenCalledOnce();
+
+    const resTimedLive = await activateAndShareLiveLocation(
+      app,
+      addr,
+      { alreadyActivated: true, onActivated: () => {} },
+      {
+        origin: 'https://arcward.app',
+        history: { replaceState: () => {} },
+        activateLiveSync: async () => () => {},
+        shareTimeoutMs: 20,
+        navigator: {
+          share: hangingShare,
+          clipboard: { writeText: copyTimeout },
+        },
+      },
+    );
+    expect(resTimedLive.outcome).toBe('copied');
+  });
 });
