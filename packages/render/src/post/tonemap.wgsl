@@ -42,7 +42,7 @@ struct TonemapParams {
   // xyz: highlight gain, w: > 0.5 to multiply bloom & grain by frame.artDials.zw
   gainPad: vec4<f32>,
   // x: > 0.5 to add frame.exposure.z compensation stops; y: eclipse penumbra temperature grade strength (0..2);
-  // z: reserved; w: HDR gain limit 0..1 (areaLimit * flashLimit from post/hdr-gain.ts), read only when TM_HDR.
+  // z: RCAS sharpening strength (0..1, 0 = bypass); w: HDR gain limit 0..1, read only when TM_HDR.
   reserved: vec4<f32>,
 };
 
@@ -132,6 +132,37 @@ fn linearToSrgb(c: tvec3) -> tvec3 {
   return select(hi, lo, x <= tvec3(tf16(0.0031308)));
 }
 
+fn karisFwdH(c: tvec3) -> tvec3 {
+  let mx = max(c.r, max(c.g, c.b));
+  return c * (tf16(1.0) / (tf16(1.0) + mx));
+}
+
+fn applyRcasHdr(uv: vec2<f32>, centerHdr: tvec3, sharpness: f32) -> tvec3 {
+  let nRaw = textureSampleLevel(sceneTex, linSampler, uv, 0.0, vec2<i32>(0, -1)).rgb;
+  let sRaw = textureSampleLevel(sceneTex, linSampler, uv, 0.0, vec2<i32>(0, 1)).rgb;
+  let wRaw = textureSampleLevel(sceneTex, linSampler, uv, 0.0, vec2<i32>(-1, 0)).rgb;
+  let eRaw = textureSampleLevel(sceneTex, linSampler, uv, 0.0, vec2<i32>(1, 0)).rgb;
+  let maxH = tvec3(tf16(65504.0));
+  let zeroH = tvec3(tf16(0.0));
+  let cK = karisFwdH(centerHdr);
+  let nK = karisFwdH(min(max(tvec3(nRaw), zeroH), maxH));
+  let sK = karisFwdH(min(max(tvec3(sRaw), zeroH), maxH));
+  let wK = karisFwdH(min(max(tvec3(wRaw), zeroH), maxH));
+  let eK = karisFwdH(min(max(tvec3(eRaw), zeroH), maxH));
+  let mn4 = min(min(nK, sK), min(wK, eK));
+  let mx4 = max(max(nK, sK), max(wK, eK));
+  let mn = min(cK, mn4);
+  let mx = max(cK, mx4);
+  let hitMin = mn / max(tf16(4.0) * mx4, tvec3(tf16(1e-3)));
+  let hitMax = (tf16(1.0) - mx) / max(tf16(4.0) - tf16(4.0) * mn4, tvec3(tf16(1e-3)));
+  let lobeRgb = max(-hitMin, -hitMax);
+  let lobe = tf16(clamp(f32(max(lobeRgb.r, max(lobeRgb.g, lobeRgb.b))), -0.1875, 0.0) * clamp(sharpness, 0.0, 1.0));
+  let invNorm = tf16(1.0) / max(tf16(1.0) + tf16(4.0) * lobe, tf16(0.25));
+  let rcasK = clamp(fma(nK + sK + wK + eK, tvec3(lobe), cK) * invNorm, zeroH, tvec3(tf16(0.9995)));
+  let invDen = max(tf16(1.0) - max(rcasK.r, max(rcasK.g, rcasK.b)), tf16(1e-3));
+  return min(rcasK * (tf16(1.0) / invDen), maxH);
+}
+
 @fragment
 fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {
   // Screen-constant uniform math hoisted into Metal 3 hardware preamble constant registers.
@@ -183,7 +214,11 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {
   // dynamic resolution scaling; -8.6%..-9.2% faster than clamped integer textureLoad on Metal 3).
   // Sanitize NaN/Inf/negative HDR texels to finite [0, 65504] before f16 conversion and ACES.
   let rawHdr = textureSampleLevel(sceneTex, linSampler, in.uv, 0.0).rgb;
-  let hdr = tvec3(min(select(vec3<f32>(0.0), rawHdr, rawHdr >= vec3<f32>(0.0)), vec3<f32>(65504.0)));
+  var hdr = tvec3(min(select(vec3<f32>(0.0), rawHdr, rawHdr >= vec3<f32>(0.0)), vec3<f32>(65504.0)));
+  let rcasSharp = clamp(params.reserved.z, 0.0, 1.0);
+  if (rcasSharp > 0.0) {
+    hdr = applyRcasHdr(in.uv, hdr, rcasSharp);
+  }
   var c = hdr;
   if (select(bloomMix > 0.0, TM_HAS_BLOOM && (!TM_CHECK_ART_DIAL || bloomMix > 0.0), TM_USE_SPEC)) {
     let rawBloom = textureSampleLevel(bloomTex, linSampler, in.uv, 0.0).rgb;
