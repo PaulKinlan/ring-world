@@ -281,7 +281,10 @@ fn boxOccludedByHiZ(
     return false;
   }
   let usePrev = params.hizConfig.x > 1.5;
-  let vp = select(frame.viewProj, frame.prevViewProj, usePrev);
+  var vp = frame.viewProj;
+  if (usePrev) {
+    vp = frame.prevViewProj;
+  }
   let row3 = vec3<f32>(vp[0].w, vp[1].w, vp[2].w);
   if (dot(row3, row3) < 0.5) {
     return false;
