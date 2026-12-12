@@ -233,6 +233,19 @@ button.aw-help-close:hover:not(:disabled) {
 .aw-help-health-link:hover {
   color: #bae6fd;
 }
+@media (pointer: coarse) {
+  .aw-ui button.aw-help-trigger,
+  button.aw-help-trigger,
+  .aw-ui button.aw-help-close,
+  button.aw-help-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  dialog.aw-help-dialog {
+    width: min(44em, calc(100dvw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    max-height: calc(100dvh - 36px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
   dialog.aw-help-dialog[open] {
     opacity: 1;

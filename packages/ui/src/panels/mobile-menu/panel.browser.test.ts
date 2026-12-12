@@ -112,4 +112,45 @@ describe('mobile-menu/panel full-100dvh modal sheet (real Chromium)', () => {
   it('keeps dialog.aw-sheet full 390px height in landscape 844x390 with active captions, toast, and banners', async () => {
     await assertFullHeightSheet(844, 390);
   });
+
+  it('wraps Tab and Shift+Tab focus cleanly inside dialog.aw-sheet (#5290)', async () => {
+    await page.viewport(390, 844);
+    const root = document.createElement('div');
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+    document.body.append(root);
+    const ui = mountUi(root, fakeApi({ dev: true, mobileLayout: true, storage: memoryStorage() }));
+    live.push({ ui, root, extras: [] });
+
+    const menuBtn = root.querySelector<HTMLButtonElement>('.aw-menu-btn');
+    const sheet = root.querySelector<HTMLDialogElement>('dialog.aw-sheet');
+    expect(menuBtn && sheet).toBeTruthy();
+    menuBtn?.click();
+    expect(sheet?.open).toBe(true);
+
+    const focusables = [
+      ...(sheet?.querySelectorAll<HTMLElement>(
+        'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      ) ?? []),
+    ].filter(
+      (n) =>
+        !n.hidden &&
+        n.closest('[hidden]') === null &&
+        n.tabIndex >= 0 &&
+        getComputedStyle(n).display !== 'none',
+    );
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    expect(first && last && first !== last).toBe(true);
+
+    last?.focus();
+    sheet?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(first);
+
+    sheet?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(last);
+  });
 });

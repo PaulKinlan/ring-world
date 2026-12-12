@@ -65,19 +65,21 @@ const devtools = () =>
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Emulates the phone: viewport, device pixel ratio, mobile, touch (coarse, no hover). */
-async function emulatePhone(): Promise<void> {
-  await page.viewport(PHONE.width, PHONE.height);
+async function emulatePhone(
+  dims: { width: number; height: number; dpr: number } = PHONE,
+): Promise<void> {
+  await page.viewport(dims.width, dims.height);
   const s = devtools();
   await s.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await s.send('Emulation.setDeviceMetricsOverride', {
-    width: PHONE.width,
-    height: PHONE.height,
-    deviceScaleFactor: PHONE.dpr,
+    width: dims.width,
+    height: dims.height,
+    deviceScaleFactor: dims.dpr,
     mobile: true,
   });
   emulating = true;
   await until(
-    () => matchMedia('(pointer: coarse)').matches && innerWidth === PHONE.width,
+    () => matchMedia('(pointer: coarse)').matches && innerWidth === dims.width,
     5_000,
     'phone emulation',
   );
@@ -345,6 +347,116 @@ describe('mobile first slice on an emulated phone (844x390, touch, dpr 3)', () =
       'the full-screen return button',
     );
     expect(inThumbZone(full.getBoundingClientRect(), innerWidth, innerHeight)).toBeNull();
+    expect(thumbZoneOffenders()).toEqual([]);
+  }, 60_000);
+
+  it('keeps 390x844 portrait rotate hint unclipped, >=44px coarse tap targets across HUD & Fly controls, Tab trap inside Menu, and thumb zones clear (#5290)', async () => {
+    const PORTRAIT = { width: 390, height: 844, dpr: 3 } as const;
+    await emulatePhone(PORTRAIT);
+    expect(matchMedia('(pointer: coarse)').matches).toBe(true);
+    const p = boot();
+    expect(await p.sk.app.started).toBe(true);
+    expect(await p.sk.applied).toBe(true);
+
+    const start = await until(
+      () => document.querySelector<HTMLButtonElement>('.aw-mobile-start'),
+      5_000,
+      'portrait tap-to-start',
+    );
+    await tapOn(start);
+    await until(() => !start.isConnected, 5_000, 'portrait tap-to-start dismiss');
+
+    const menu = await until(
+      () => document.querySelector<HTMLButtonElement>('#arcward-ui .aw-phone .aw-menu-btn'),
+      20_000,
+      'portrait menu button',
+    );
+    const pad = await until(
+      () => document.querySelector<HTMLElement>('[data-panel="touch-controls"]:not([hidden])'),
+      10_000,
+      'portrait touch controls',
+    );
+    const full = await until(
+      () => document.querySelector<HTMLButtonElement>('.aw-mobile-full:not([hidden])'),
+      5_000,
+      'portrait fullscreen button',
+    );
+    const hint = await until(
+      () => document.querySelector<HTMLElement>('.aw-mobile-hint:not([hidden])'),
+      5_000,
+      'portrait rotate hint',
+    );
+
+    const fullRect = full.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const hintRect = hint.getBoundingClientRect();
+    expect(fullRect.width).toBeGreaterThanOrEqual(44);
+    expect(fullRect.height).toBeGreaterThanOrEqual(44);
+    expect(menuRect.width).toBeGreaterThanOrEqual(44);
+    expect(menuRect.height).toBeGreaterThanOrEqual(44);
+    expect(hint.scrollHeight).toBeLessThanOrEqual(hint.clientHeight + 2);
+    expect(hintRect.left).toBeGreaterThanOrEqual(fullRect.right - 1);
+    expect(hintRect.right).toBeLessThanOrEqual(menuRect.left + 1);
+
+    const phoneTop = document.querySelector<HTMLElement>('.aw-phone-top');
+    if (phoneTop) {
+      expect(phoneTop.getBoundingClientRect().top).toBeGreaterThanOrEqual(hintRect.bottom - 1);
+    }
+
+    // Touch controls buttons and Fly speed slider both meet >= 44px tap targets cleanly.
+    const flyBtn = pad.querySelector<HTMLButtonElement>('[data-action="fly"]') as HTMLButtonElement;
+    expect(flyBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    expect(flyBtn.getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
+    await tapOn(flyBtn);
+    const range = await until(
+      () =>
+        pad.querySelector<HTMLInputElement>('.aw-touch-speed:not([hidden]) input[type="range"]'),
+      5_000,
+      'portrait fly speed slider',
+    );
+    expect(range.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+
+    // Open Menu sheet: interactive buttons meet >= 44px coarse targets and Tab wraps cleanly.
+    await tapOn(menu);
+    const sheet = await until(
+      () => document.querySelector<HTMLDialogElement>('dialog.aw-sheet[open]'),
+      5_000,
+      'portrait menu sheet',
+    );
+    const closeBtn = sheet.querySelector<HTMLButtonElement>('.aw-sheet-close') as HTMLButtonElement;
+    expect(closeBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    expect(closeBtn.getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
+    for (const sel of ['.aw-help-trigger', '.aw-opt-trigger', '.aw-p-quality button']) {
+      const btn = sheet.querySelector<HTMLElement>(sel);
+      if (btn && !btn.closest('[hidden]') && getComputedStyle(btn).display !== 'none') {
+        const r = btn.getBoundingClientRect();
+        expect(r.height, `${sel} height`).toBeGreaterThanOrEqual(44);
+        expect(r.width, `${sel} width`).toBeGreaterThanOrEqual(44);
+      }
+    }
+
+    const focusables = [
+      ...sheet.querySelectorAll<HTMLElement>(
+        'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      ),
+    ].filter(
+      (n) =>
+        !n.hidden &&
+        n.closest('[hidden]') === null &&
+        n.tabIndex >= 0 &&
+        getComputedStyle(n).display !== 'none',
+    );
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    expect(first && last && first !== last).toBe(true);
+    last?.focus();
+    sheet.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(first);
+
+    await tapOn(closeBtn);
+    await until(() => !sheet.open, 5_000, 'portrait sheet close');
     expect(thumbZoneOffenders()).toEqual([]);
   }, 60_000);
 });

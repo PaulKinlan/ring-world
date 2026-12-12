@@ -1037,10 +1037,18 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
 }
 
 @media (pointer: coarse) {
-  .aw-ui button, .aw-ui .aw-fly-chips button, .aw-ui select { min-height: 36px; }
-  .aw-ui input[type="range"] { min-height: 36px; }
-  .aw-ui input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -8px; }
-  .aw-ui input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; }
+  .aw-ui button,
+  .aw-ui .aw-fly-chips button,
+  .aw-ui select,
+  .aw-ui [role="button"],
+  .aw-ui [role="radio"],
+  .aw-ui input[type="range"],
+  .aw-ui input[type="search"],
+  .aw-ui input[type="text"] {
+    min-height: 44px;
+  }
+  .aw-ui input[type="range"]::-webkit-slider-thumb { width: 24px; height: 24px; margin-top: -8px; }
+  .aw-ui input[type="range"]::-moz-range-thumb { width: 24px; height: 24px; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

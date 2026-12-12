@@ -219,6 +219,20 @@ button.aw-tooldock-item[data-selected="true"] {
     justify-content: flex-end;
   }
 }
+@media (pointer: coarse) {
+  .aw-ui button.aw-tooldock-open,
+  button.aw-tooldock-open,
+  .aw-ui button.aw-tooldock-close,
+  button.aw-tooldock-close,
+  .aw-tooldock-search {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  dialog.aw-tooldock-dialog {
+    width: min(36rem, calc(100dvw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    max-height: calc(100dvh - 36px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+}
 ${progressiveDialogCss('dialog.aw-tooldock-dialog', [
   { selector: '.aw-ui button.aw-tooldock-item, button.aw-tooldock-item', intrinsicHeightPx: 52 },
 ])}

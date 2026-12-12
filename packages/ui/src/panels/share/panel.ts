@@ -203,6 +203,15 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share,
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
 }
+@media (pointer: coarse) {
+  .aw-p-share .aw-bm-del {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .aw-p-share .aw-bm-note {
+    min-height: 44px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-p-share,
   .aw-p-share * {

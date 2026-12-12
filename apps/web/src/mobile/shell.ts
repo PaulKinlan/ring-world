@@ -159,8 +159,8 @@ body:has(.aw-ui.aw-phone) .aw-mobile-full {
 /* In portrait phone mode, keep the rotate hint strictly between the top-left fullscreen
    button (.aw-mobile-full) and top-right Menu button (.aw-menu-btn) above .aw-phone-top (#1154). */
 body:has(.aw-ui.aw-phone) .aw-mobile-hint {
-  left: calc(max(0.6rem, env(safe-area-inset-left, 0px)) + 52px);
-  right: calc(max(8px, env(safe-area-inset-right, 0px)) + 106px);
+  left: calc(max(0.6rem, env(safe-area-inset-left, 0px)) + 50px);
+  right: calc(max(8px, env(safe-area-inset-right, 0px)) + 98px);
   top: max(8px, env(safe-area-inset-top, 0px));
   transform: none;
   white-space: normal;
@@ -170,7 +170,7 @@ body:has(.aw-ui.aw-phone) .aw-mobile-hint {
   padding: 0.3rem 0.55rem;
   border-radius: 12px;
   box-sizing: border-box;
-  max-height: 52px;
+  max-height: 60px;
   overflow: hidden;
 }
 @media (forced-colors: active) {

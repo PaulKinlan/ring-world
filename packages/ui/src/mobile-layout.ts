@@ -237,10 +237,14 @@ export const PHONE_CSS = `
   left: 50%;
   transform: translateX(-50%);
   width: max-content;
-  max-width: min(27.5em, calc(100vw - 2 * (48px + 24px)));
+  max-width: min(
+    27.5em,
+    calc(100vw - 2 * (max(16px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)) + 102px))
+  );
   /* Keep out of the thumb zones: they start 40% of the way down. */
   max-height: calc(40dvh - max(8px, env(safe-area-inset-top, 0px)) - 4px);
   overflow: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -257,6 +261,7 @@ export const PHONE_CSS = `
   width: calc(100vw / 3 - 16px);
   max-height: calc(100dvh - 40dvh - 16px);
   overflow: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -264,13 +269,13 @@ export const PHONE_CSS = `
   pointer-events: none;
 }
 .aw-ui.aw-phone .aw-phone-bottom > .aw-panel { max-width: 100%; }
-/* Portrait: the survey readout and hints share one column under the Menu button. */
+/* Portrait: the survey readout and hints share one column under the Menu button and rotate hint. */
 @media (orientation: portrait) {
   .aw-ui.aw-phone .aw-phone-top {
-    top: calc(max(8px, env(safe-area-inset-top, 0px)) + 60px);
+    top: calc(max(8px, env(safe-area-inset-top, 0px)) + 66px);
     width: calc(100vw - 32px);
-    max-width: calc(100vw - 32px);
-    max-height: calc(40dvh - max(8px, env(safe-area-inset-top, 0px)) - 64px);
+    max-width: calc(100vw - 32px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    max-height: calc(40dvh - max(8px, env(safe-area-inset-top, 0px)) - 70px);
     align-items: stretch;
   }
 }
@@ -328,7 +333,7 @@ body.aw-clean .aw-ui.aw-phone .aw-phone-bottom,
     max(8px, env(safe-area-inset-top, 0px))
     max(12px, env(safe-area-inset-right, 0px))
     8px
-    16px;
+    max(16px, env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--aw-line);
 }
 .aw-ui.aw-phone .aw-sheet-head h2 {
@@ -355,7 +360,7 @@ body.aw-clean .aw-ui.aw-phone .aw-phone-bottom,
     12px
     max(12px, env(safe-area-inset-right, 0px))
     max(12px, env(safe-area-inset-bottom, 0px))
-    12px;
+    max(12px, env(safe-area-inset-left, 0px));
 }
 .aw-ui.aw-phone .aw-sheet-body > .aw-panel {
   max-width: none;
@@ -366,8 +371,13 @@ body.aw-clean .aw-ui.aw-phone .aw-phone-bottom,
 }
 .aw-ui.aw-phone .aw-sheet-body > .aw-hud,
 .aw-ui.aw-phone .aw-sheet-body > .aw-p-perf-hud { width: auto; }
-.aw-ui.aw-phone .aw-sheet button,
-.aw-ui.aw-phone .aw-sheet select { min-height: 44px; }
+.aw-ui.aw-phone :is(.aw-sheet, .aw-phone-top, .aw-phone-bottom) button,
+.aw-ui.aw-phone :is(.aw-sheet, .aw-phone-top, .aw-phone-bottom) select,
+.aw-ui.aw-phone :is(.aw-sheet, .aw-phone-top, .aw-phone-bottom) input[type="range"],
+.aw-ui.aw-phone :is(.aw-sheet, .aw-phone-top, .aw-phone-bottom) input[type="text"],
+.aw-ui.aw-phone :is(.aw-sheet, .aw-phone-top, .aw-phone-bottom) input[type="search"] {
+  min-height: 44px;
+}
 .aw-ui.aw-phone .aw-quality-row { flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) {
   .aw-ui.aw-phone .aw-sheet[open] { animation: none; }

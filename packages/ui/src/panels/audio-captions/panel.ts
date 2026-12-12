@@ -193,6 +193,15 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions,
 .aw-ui.aw-phone .aw-panel.aw-p-audio-captions .aw-cap-label {
   overflow-wrap: anywhere;
 }
+@media (pointer: coarse) {
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"],
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute[aria-pressed="true"] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill,
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,

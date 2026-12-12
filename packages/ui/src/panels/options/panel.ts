@@ -272,6 +272,24 @@ button.aw-opt-chip[aria-checked="true"]:hover:not(:disabled) {
     padding: 0.85em 0.9em;
   }
 }
+@media (pointer: coarse) {
+  .aw-ui button.aw-opt-trigger,
+  button.aw-opt-trigger,
+  .aw-ui button.aw-opt-btn,
+  button.aw-opt-btn,
+  .aw-ui button.aw-opt-chip,
+  button.aw-opt-chip,
+  .aw-ui button.aw-opt-launcher,
+  button.aw-opt-launcher,
+  .aw-opt-range {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  dialog.aw-opt-dialog {
+    width: min(44em, calc(100dvw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    max-height: calc(100dvh - 36px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+}
 .aw-ui button.aw-opt-launcher,
 button.aw-opt-launcher {
   display: flex;

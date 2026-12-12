@@ -11,6 +11,7 @@ import {
   type QualityPreset,
   resolveQualityPreset,
 } from '@arcward/core';
+import { handleDialogTabTrap } from '../../dialog-motion.ts';
 import { h, setAttr, uid } from '../../dom.ts';
 import {
   BOTTOM_CENTRE_PANEL_IDS,
@@ -499,7 +500,9 @@ const panel: Panel = {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         closeSheet();
+        return;
       }
+      handleDialogTabTrap(e, sheet);
     });
     // Some panels blur their button after a press (Mode, fly speed, hops). Keep focus in the
     // open sheet, so keys still stop at the overlay instead of reaching the game.
