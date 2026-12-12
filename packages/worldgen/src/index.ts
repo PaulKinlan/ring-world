@@ -12,6 +12,7 @@ export * from './generators/public.ts';
 export * from './groves/public.ts';
 export * from './hull/public.ts';
 export * from './journeys/public.ts';
+export * from './landmarks/public.ts';
 export * from './life/placement/public.ts';
 export * from './life/shapes/public.ts';
 export * from './life/tree-of-life/public.ts';
