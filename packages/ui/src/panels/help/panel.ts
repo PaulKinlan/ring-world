@@ -6,6 +6,11 @@
 // all 6 `#3053`/`#3088` progressive `max-height` tiers, `NO_ACTIVE_DOC` Escape isolation,
 // and complete `@media (forced-colors: active)` system-color parity.
 import { h, setAttr, setText, uid } from '../../dom.ts';
+import {
+  formatShortcut,
+  type KeyboardLayoutMapLike,
+  primeKeyboardLayoutMap,
+} from '../../key-labels.ts';
 import type { Panel } from '../../types.ts';
 import {
   HELP_CONTROL_SECTIONS,
@@ -397,6 +402,7 @@ const helpPanel: Panel = {
       'Close',
     );
 
+    const kbdBindings: Array<{ readonly el: HTMLElement; readonly canonical: string }> = [];
     const grid = h(
       'div',
       { class: 'aw-help-grid' },
@@ -415,7 +421,15 @@ const helpPanel: Panel = {
                 h(
                   'div',
                   { class: 'aw-help-row-top' },
-                  ...item.keys.map((k) => h('kbd', { class: 'aw-help-kbd' }, k)),
+                  ...item.keys.map((k) => {
+                    const kbd = h(
+                      'kbd',
+                      { class: 'aw-help-kbd' },
+                      formatShortcut(k, { nav: win?.navigator }),
+                    );
+                    kbdBindings.push({ el: kbd, canonical: k });
+                    return kbd;
+                  }),
                   h('span', { class: 'aw-help-label' }, item.label),
                 ),
                 h('div', { class: 'aw-help-detail' }, item.detail),
@@ -425,6 +439,12 @@ const helpPanel: Panel = {
         ),
       ),
     );
+    const cancelLayoutPrime = primeKeyboardLayoutMap((layoutMap: KeyboardLayoutMapLike) => {
+      if (destroyed) return;
+      for (const b of kbdBindings) {
+        setText(b.el, formatShortcut(b.canonical, { nav: win?.navigator, layoutMap }));
+      }
+    }, win?.navigator);
 
     const buildPrefix = h('span', {}, 'Running build:');
     const commitSlot = h('span', { 'data-help-build-slot': '1' });
@@ -646,6 +666,7 @@ const helpPanel: Panel = {
         if (destroyed) return;
         destroyed = true;
         ownerDoc = NO_ACTIVE_DOC;
+        cancelLayoutPrime();
         healthAbort?.abort();
         healthAbort = null;
         if (dialog.open) closeModal(false);

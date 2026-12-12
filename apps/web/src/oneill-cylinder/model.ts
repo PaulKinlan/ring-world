@@ -1,9 +1,27 @@
 // Pure O'Neill cylinder HUD v2 telemetry, Option B strip normalization, safe cylinder ceiling
 // warp poses, and shareable preset link helpers (`?flags=oneill-cylinder`, Refs #2219).
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import type { OneillCylinderPresetId } from '@arcward/render';
+import type { OneillCylinderPresetAliasId, OneillCylinderPresetId } from '@arcward/render';
 
 export type OneillStripKind = 'land' | 'window' | 'continuous' | 'open';
+
+const ONEILL_PRESET_ALIAS_MAP: Readonly<Record<string, OneillCylinderPresetId>> = {
+  'closed-cylinder': 'closed-cylinder',
+  'banded-cylinder': 'banded-cylinder',
+  'deep-cylinder': 'deep-cylinder',
+  topopolis: 'topopolis',
+  'island-three': 'closed-cylinder',
+  'island-three-banded': 'banded-cylinder',
+  rama: 'deep-cylinder',
+  'heavens-river': 'topopolis',
+};
+
+/** Resolves canonical or legacy O'Neill cylinder preset identifiers to the canonical preset ID. */
+export function canonicalOneillPresetId(raw: unknown): OneillCylinderPresetId | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const key = raw.trim().toLowerCase();
+  return Object.hasOwn(ONEILL_PRESET_ALIAS_MAP, key) ? ONEILL_PRESET_ALIAS_MAP[key] : undefined;
+}
 
 /** Safe cylinder flight ceiling fraction (`<= 0.85 * R`, matching `@arcward/sim` & autopilot). */
 export const ONEILL_SAFE_CEILING_FRAC = 0.85;
@@ -14,9 +32,9 @@ export interface OneillHudReadout {
   readonly isCylinder: boolean;
   readonly habitatClass:
     | 'Open Ring'
-    | 'Island Three · 3+3 Banded'
-    | 'Island Three · Option A'
-    | 'Rama · 49 km';
+    | 'Closed Cylinder · 3+3 Banded'
+    | 'Closed Cylinder · Option A'
+    | 'Deep Cylinder · 49 km';
   readonly bandPairs: number;
   readonly stripKind: OneillStripKind;
   readonly stripNumber: number | null;
@@ -49,23 +67,23 @@ export interface OneillPresetLinkDescriptor {
 
 export const ONEILL_HUD_PRESET_LINKS: readonly OneillPresetLinkDescriptor[] = [
   {
-    id: 'island-three-banded',
-    label: 'Island Three 3+3 Banded',
+    id: 'banded-cylinder',
+    label: 'Banded Cylinder · 3+3',
     summary: '3.2 km radius · 32 km long · 3 land + 3 glass window strips',
   },
   {
-    id: 'island-three',
-    label: 'Island Three Option A',
+    id: 'closed-cylinder',
+    label: 'Closed Cylinder · Option A',
     summary: '3.2 km radius · 32 km long · continuous 360° terrain barrel',
   },
   {
-    id: 'rama',
-    label: 'Rama 49 km',
-    summary: '8.0 km radius · 50 km long · Cylindrical Sea megastructure',
+    id: 'deep-cylinder',
+    label: 'Deep Cylinder · 50 km',
+    summary: '8.0 km radius · 50 km long · enclosed axial ocean megastructure',
   },
   {
     id: 'topopolis',
-    label: 'Topopolis 500 km',
+    label: 'Topopolis · 500 km',
     summary: '88.7 km radius · 500 km long · four meandering rivers, mountain end barriers',
   },
 ];
@@ -187,11 +205,16 @@ export function buildOneillHudReadout(
     const genLower =
       typeof safeSpec?.generator === 'string' ? safeSpec.generator.trim().toLowerCase() : '';
     if (bandPairs > 0) {
-      habitatClass = 'Island Three · 3+3 Banded';
-    } else if (genLower === 'rama-sea-v1' || radiusM >= 6_000 || circumferenceM >= 38_000) {
-      habitatClass = 'Rama · 49 km';
+      habitatClass = 'Closed Cylinder · 3+3 Banded';
+    } else if (
+      genLower === 'rama-sea-v1' ||
+      genLower === 'deep-cylinder' ||
+      radiusM >= 6_000 ||
+      circumferenceM >= 38_000
+    ) {
+      habitatClass = 'Deep Cylinder · 49 km';
     } else {
-      habitatClass = 'Island Three · Option A';
+      habitatClass = 'Closed Cylinder · Option A';
     }
   }
 
@@ -331,17 +354,11 @@ export function buildAxisVistaWarpPose(
 
 /** Builds a clean shareable deep link URL for an O'Neill habitat preset while preserving existing flags. */
 export function buildOneillPresetUrl(
-  presetId: OneillCylinderPresetId,
+  presetId: OneillCylinderPresetAliasId | OneillCylinderPresetId,
   currentSearch = '',
   currentPathname = '/',
 ): string {
-  const safePreset: OneillCylinderPresetId =
-    presetId === 'island-three-banded' ||
-    presetId === 'island-three' ||
-    presetId === 'rama' ||
-    presetId === 'topopolis'
-      ? presetId
-      : 'rama';
+  const safePreset: OneillCylinderPresetId = canonicalOneillPresetId(presetId) ?? 'deep-cylinder';
   const safePath =
     typeof currentPathname === 'string' &&
     currentPathname.startsWith('/') &&
@@ -366,7 +383,7 @@ export function buildOneillPresetUrl(
   params.set('flags', rawFlags.join(','));
   params.set('cylinder', safePreset);
   params.delete('preset');
-  if (safePreset === 'island-three-banded') {
+  if (safePreset === 'banded-cylinder') {
     params.set('bands', '6');
   } else {
     params.delete('bands');

@@ -39,6 +39,10 @@ export interface UpcomingLine {
   readonly placeId: string;
   readonly placeName: string;
   readonly kind: UpcomingKind;
+  /** The search's own detail for the event: the season's name, the kind of storm. */
+  readonly detail: string;
+  /** Where the watched place came from. */
+  readonly source: WatchSource;
   /** "Eclipse over Ridge cairn". */
   readonly text: string;
   /** "now, until 14:32", "in 10 min · 14:05", "tomorrow 09:10". */
@@ -213,6 +217,8 @@ export function buildLines(
     placeId: place.id,
     placeName: place.name,
     kind: event.kind,
+    detail: typeof event.detail === 'string' ? event.detail : '',
+    source: place.source,
     ringWide: event.kind === 'season-turn',
     text:
       event.kind === 'season-turn'

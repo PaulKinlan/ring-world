@@ -12,5 +12,6 @@
   "clumping": 0.7,
   "heightM": [0.3, 1.35],
   "barkColour": [0.34, 0.28, 0.24],
-  "leafColours": [[0.08, 0.68, 0.56], [0.94, 0.42, 0.58]]
+  "leafColours": [[0.08, 0.68, 0.56], [0.94, 0.42, 0.58]],
+  "leafHabit": "evergreen"
 }

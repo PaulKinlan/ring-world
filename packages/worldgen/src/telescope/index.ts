@@ -13,3 +13,11 @@ export {
   type TelescopePatchResult,
   type TelescopePlace,
 } from './types.ts';
+export {
+  TELESCOPE_VIEW_FINE_SIZE,
+  TELESCOPE_VIEW_FINE_STEP_M,
+  TELESCOPE_VIEW_MIN_WIDTH_M,
+  TELESCOPE_VIEW_SIZE,
+  type TelescopeView,
+  telescopeView,
+} from './view.ts';
