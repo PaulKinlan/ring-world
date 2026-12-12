@@ -23,6 +23,7 @@ export const LIVE_SHARE_FLAGS = ['live-presence', 'shared-edits'] as const;
 export const MAX_SHARE_FLAGS = 128;
 export const MAX_SHARE_FLAG_CHARS = 64;
 export const MAX_SHARE_LABEL_CHARS = 96;
+export const DEFAULT_NATIVE_SHARE_TIMEOUT_MS = 12_000;
 
 const VALID_SHARE_FLAG_RE = /^[a-z0-9-]+$/;
 
@@ -43,6 +44,7 @@ function sanitizeShareLabel(raw: unknown, fallback = 'arcward'): string {
 }
 
 export interface ShareNavigatorLike {
+  readonly webdriver?: boolean;
   share?(data: ShareData): Promise<void>;
   canShare?(data?: ShareData): boolean;
   clipboard?: {
@@ -56,6 +58,7 @@ export interface ShareActionDeps {
   readonly doc?: Pick<Document, 'createElement' | 'body'>;
   readonly history?: Pick<History, 'replaceState'>;
   readonly downloadBlob?: (blob: Blob, filename: string) => void;
+  readonly shareTimeoutMs?: number;
   readonly capturePngBlob?: (
     app: App,
     address: WorldAddress,
@@ -73,6 +76,43 @@ function isAbortError(err: unknown): boolean {
   return Boolean(
     err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError',
   );
+}
+
+type NativeShareAttempt = 'shared' | 'aborted' | 'unavailable';
+
+async function invokeNativeWebShare(
+  nav: ShareNavigatorLike | undefined,
+  data: ShareData,
+  timeoutMs?: number,
+): Promise<NativeShareAttempt> {
+  // Automated/headless WebDriver sessions (notably macOS Chromium's NSSharingServicePicker)
+  // can leave `navigator.share()` pending forever with no window to dismiss; skip straight
+  // to PNG download + clipboard copy, and bound interactive calls against stalled OS pickers.
+  if (!nav || typeof nav.share !== 'function' || nav.webdriver === true) {
+    return 'unavailable';
+  }
+  const safeTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : DEFAULT_NATIVE_SHARE_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const sharePromise = Promise.resolve(nav.share(data));
+    // Suppress late rejections if the share sheet settles after the timeout fallback ran.
+    void sharePromise.catch(() => {});
+    const timedOut = await Promise.race([
+      sharePromise.then(() => false as const),
+      new Promise<true>((resolve) => {
+        timer = setTimeout(() => resolve(true), safeTimeoutMs);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+    return timedOut ? 'unavailable' : 'shared';
+  } catch (err) {
+    return isAbortError(err) ? 'aborted' : 'unavailable';
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function parseSafeHttpOrigin(candidate: unknown): string | null {
@@ -374,7 +414,7 @@ export async function captureAndShareScreenshot(
     }
   };
 
-  if (nav && typeof nav.share === 'function') {
+  if (nav && typeof nav.share === 'function' && nav.webdriver !== true) {
     const pngFile =
       typeof File === 'function' ? new File([blob], filename, { type: 'image/png' }) : null;
     let canShareFile = false;
@@ -386,26 +426,23 @@ export async function captureAndShareScreenshot(
       }
     }
     if (pngFile && canShareFile) {
-      try {
-        await nav.share({ files: [pngFile], title, text, url });
-        return { outcome: 'shared-file', filename, url };
-      } catch (err) {
-        if (isAbortError(err)) {
-          return { outcome: 'cancelled', filename, url };
-        }
-        // Non-abort share error: fall through cleanly to download + link share.
-      }
+      const fileShare = await invokeNativeWebShare(
+        nav,
+        { files: [pngFile], title, text, url },
+        safeDeps.shareTimeoutMs,
+      );
+      if (fileShare === 'shared') return { outcome: 'shared-file', filename, url };
+      if (fileShare === 'aborted') return { outcome: 'cancelled', filename, url };
     }
 
     safeDownload();
-    try {
-      await nav.share({ title, text, url });
-      return { outcome: 'shared-link', filename, url };
-    } catch (err) {
-      if (isAbortError(err)) {
-        return { outcome: 'downloaded', filename, url, copiedUrl: false };
-      }
-    }
+    const linkShare = await invokeNativeWebShare(
+      nav,
+      { title, text, url },
+      safeDeps.shareTimeoutMs,
+    );
+    if (linkShare === 'shared') return { outcome: 'shared-link', filename, url };
+    if (linkShare === 'aborted') return { outcome: 'downloaded', filename, url, copiedUrl: false };
   } else {
     safeDownload();
   }
@@ -475,20 +512,17 @@ export async function activateAndShareLiveLocation(
     (typeof navigator !== 'undefined' ? (navigator as unknown as ShareNavigatorLike) : undefined);
   const safeRing = sanitizeShareLabel(liveAddress.ring, 'ring');
 
-  if (nav && typeof nav.share === 'function') {
-    try {
-      await nav.share({
-        title: `Join me live on Arcward — ${safeRing}`,
-        text: `Meet me at my live location in /w/${safeRing} on Arcward`,
-        url,
-      });
-      return { outcome: 'shared', url, liveSyncActivated };
-    } catch (err) {
-      if (isAbortError(err)) {
-        return { outcome: 'cancelled', url, liveSyncActivated };
-      }
-    }
-  }
+  const liveShare = await invokeNativeWebShare(
+    nav,
+    {
+      title: `Join me live on Arcward — ${safeRing}`,
+      text: `Meet me at my live location in /w/${safeRing} on Arcward`,
+      url,
+    },
+    safeDeps.shareTimeoutMs,
+  );
+  if (liveShare === 'shared') return { outcome: 'shared', url, liveSyncActivated };
+  if (liveShare === 'aborted') return { outcome: 'cancelled', url, liveSyncActivated };
 
   if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
     try {

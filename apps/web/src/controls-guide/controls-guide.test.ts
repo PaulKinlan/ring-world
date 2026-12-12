@@ -850,4 +850,27 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
     const pad = buildControlGroups('gamepad', DEFAULT_CONTROLS_A11Y, parsed);
     expect(pad[1]?.rows.find((r) => r.action.includes('Survey'))?.keys).toBe('Hold RB / R1');
   });
+
+  it('surfaces MV2 Ring Glider controls cleanly across keyboard, gamepad, touch, and cheat sheet (#5283)', () => {
+    const kb = buildControlGroups('keyboard', DEFAULT_CONTROLS_A11Y);
+    expect(kb[0]?.rows.find((r) => r.action === 'Ring Glider (Soar)')?.keys).toBe(
+      'Space (Aloft) · C Dive',
+    );
+
+    const pad = buildControlGroups('gamepad', DEFAULT_CONTROLS_A11Y);
+    expect(pad[0]?.rows.find((r) => r.action === 'Ring Glider (Soar)')?.keys).toBe(
+      'A / Cross (Aloft) · L2 Dive',
+    );
+
+    const touch = buildControlGroups('touch', DEFAULT_CONTROLS_A11Y);
+    expect(touch[0]?.rows.find((r) => r.action === 'Ring Glider & Craft')?.note).toContain(
+      'MV2 Ring Glider',
+    );
+
+    const markdown = formatControlsMarkdownCheatSheet(kb, {
+      mode: 'keyboard',
+      a11y: DEFAULT_CONTROLS_A11Y,
+    });
+    expect(markdown).toContain('Ring Glider (Soar)');
+  });
 });

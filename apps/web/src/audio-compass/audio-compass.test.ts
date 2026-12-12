@@ -1333,4 +1333,83 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     expect(ctrl.getStatus().habitat.isOneillOptionB).toBe(true);
     ctrl.stop();
   });
+
+  it('ramps landmark overtone and variometer LFO gain smoothly to prevent oscillator clicks (#5273)', () => {
+    const gains: Array<{
+      value: number;
+      setValueAtTime: ReturnType<typeof vi.fn>;
+      exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
+      setTargetAtTime: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+    const oscs: Array<{
+      type: string;
+      frequency: { value: number; setTargetAtTime: ReturnType<typeof vi.fn> };
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+      onended?: (() => void) | null;
+    }> = [];
+    const fakeCtx = {
+      currentTime: 10,
+      destination: {},
+      createGain: () => {
+        const g = {
+          value: 1,
+          setValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+          setTargetAtTime: vi.fn(),
+          disconnect: vi.fn(),
+        };
+        gains.push(g);
+        return { gain: g, connect: vi.fn(), disconnect: g.disconnect };
+      },
+      createOscillator: () => {
+        const o = {
+          type: 'sine',
+          frequency: { value: 440, setTargetAtTime: vi.fn() },
+          start: vi.fn(),
+          stop: vi.fn(),
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          onended: null as (() => void) | null,
+        };
+        oscs.push(o);
+        return o;
+      },
+      createStereoPanner: () => ({ pan: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() }),
+    } as unknown as AudioContext;
+
+    const synth = createSpatialAudioCompassSynth({ context: fakeCtx });
+    synth.playLandmarkPing(0.3, 400, { muted: false, gain: 1, mono: false, reducedMotion: false });
+    // Second gain node is the triangle overtone gain; it must fade exponentially before stop.
+    const overGain = gains[1];
+    expect(overGain?.setValueAtTime).toHaveBeenCalledWith(0.28, 10);
+    expect(overGain?.exponentialRampToValueAtTime).toHaveBeenCalledTimes(1);
+
+    // Variometer climb with pulsing LFO: depth starts at 0 and ramps up smoothly.
+    synth.updateVariometer(50, 3.5, true, {
+      muted: false,
+      gain: 1,
+      mono: false,
+      reducedMotion: false,
+    });
+    const lfoDepth = gains.at(-1);
+    const lfoOsc = oscs.at(-1);
+    expect(lfoDepth?.value).toBe(0);
+    expect(lfoDepth?.setTargetAtTime).toHaveBeenCalledWith(expect.any(Number), 10, 0.03);
+
+    // Switching to steady descent (pulseHz = 0) ramps LFO depth to 0 before stopping after tail.
+    synth.updateVariometer(50, -3.5, true, {
+      muted: false,
+      gain: 1,
+      mono: false,
+      reducedMotion: false,
+    });
+    expect(lfoDepth?.setTargetAtTime).toHaveBeenLastCalledWith(0, 10, 0.02);
+    expect(lfoOsc?.stop).toHaveBeenCalledWith(10 + 0.09);
+
+    synth.stop();
+  });
 });

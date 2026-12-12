@@ -12,6 +12,8 @@ struct SpeciesColor {
   bark: vec4<f32>,
   leafA: vec4<f32>,
   leafB: vec4<f32>,
+  // rgb: autumn colour (linear RGB), a: 1.0 deciduous / 0.0 evergreen
+  autumn: vec4<f32>,
 };
 
 struct SpeciesPalette {
@@ -53,6 +55,8 @@ struct VOut {
   // x: isLeaf, y: precomputed backScatter
   @location(2) shadeData: vec2<f32>,
   @location(4) @interpolate(flat) fadeCode: f32,
+  // xyz: object-space leaf tuft cell coord, w: leaf retention threshold (1.0 = keep all)
+  @location(5) leafCellAndKeep: vec4<f32>,
 };
 
 struct TreeMeshGeom {
@@ -155,12 +159,31 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let camRelPos = g.camRelPos;
   let worldNormal = g.worldNormal;
 
-  // Precompute palette lookup, organic canopy/bark depth, distance calming, brightTrim, and
-  // backlit scatter per vertex (isLeaf is 0 or 1 per triangle).
+  // Precompute palette lookup, seasonal foliage/snow, organic canopy/bark depth, distance calming,
+  // brightTrim, and backlit scatter per vertex (isLeaf is 0 or 1 per triangle).
   let spIdx = min(bucket.ids.y, 63u);
   let colors = palette.entries[spIdx];
   let isLeaf = clamp(in.attrs.x, 0.0, 1.0);
-  let albedo = shadeTreeVertexAlbedo(
+  let isDeciduous = colors.autumn.a;
+  let leafKeepThresh = select(1.0, seasonLeaf(), isDeciduous > 0.5 && isLeaf > 0.5);
+  var leafA = colors.leafA.rgb;
+  var leafB = colors.leafB.rgb;
+  if (isLeaf > 0.0 && (frame.season.y > 0.0 || frame.season.x < 1.0)) {
+    if (isDeciduous > 0.5) {
+      if (frame.season.y > 0.0) {
+        let autA = colors.autumn.rgb * 0.88;
+        let autB = min(colors.autumn.rgb * 1.12, vec3<f32>(1.0));
+        leafA = seasonTurnTint(leafA, autA);
+        leafB = seasonTurnTint(leafB, autB);
+      }
+    } else if (frame.season.x < 1.0) {
+      // Evergreens keep their leaves and darken slightly as winter deepens (62).
+      let winterDark = mix(1.0, 0.82, 1.0 - seasonLeaf());
+      leafA *= winterDark;
+      leafB *= winterDark;
+    }
+  }
+  var albedo = shadeTreeVertexAlbedo(
     in.position,
     in.normal.y,
     bucket.dims.x,
@@ -168,9 +191,17 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     isLeaf,
     clamp(inst.yawTintFadePhase.y, 0.0, 1.0),
     colors.bark.rgb,
-    colors.leafA.rgb,
-    colors.leafB.rgb,
+    leafA,
+    leafB,
   );
+  if (frame.season.z > 0.0) {
+    let normalUp = clamp(in.normal.y, 0.0, 1.0);
+    let snowCover = seasonSnowOnFlat(normalUp, 1.0 - normalUp);
+    if (snowCover > 0.0) {
+      let canopySnowW = snowCover * (0.85 * isLeaf + 0.35 * (1.0 - isLeaf));
+      albedo = mix(albedo, vec3<f32>(0.88, 0.91, 0.96), canopySnowW);
+    }
+  }
   let rawLuma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
   let distM = length(camRelPos);
   let distCalm = clamp((distM - 500.0) * (1.0 / 3500.0), 0.0, 0.22);
@@ -188,11 +219,20 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   }
 
   var out: VOut;
-  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
+  // Bare deciduous leaf triangles collapse off-screen so winter branches rasterize zero leaf pixels.
+  out.clipPos = select(
+    frame.viewProj * vec4<f32>(camRelPos, 1.0),
+    vec4<f32>(2.0, 2.0, 2.0, 1.0),
+    leafKeepThresh <= 0.01,
+  );
   out.worldNormal = worldNormal;
   out.shadedAlbedo = shadedAlbedo;
   out.shadeData = vec2<f32>(isLeaf, backScatter);
   out.fadeCode = inst.yawTintFadePhase.z;
+  out.leafCellAndKeep = vec4<f32>(
+    in.position * 2.2 + vec3<f32>(inst.yawTintFadePhase.w * 7.13),
+    leafKeepThresh,
+  );
   return out;
 }
 
@@ -202,10 +242,13 @@ fn fsOpaque(in: VOut) -> @location(0) vec4<f32> {
   return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);
 }
 
-// Dithered cross-fade entry point used strictly inside the 20% band transition zones.
+// Dithered cross-fade & seasonal leaf-thinning entry point.
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (!treeDitherKeep(in.clipPos.xy, in.fadeCode)) {
+    discard;
+  }
+  if (!treeLeafThinKeep(in.leafCellAndKeep.xyz, in.leafCellAndKeep.w)) {
     discard;
   }
   return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);

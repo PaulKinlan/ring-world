@@ -145,7 +145,8 @@ describe('mountUi', () => {
     expect(restore?.hidden).toBe(true);
     for (const a of areas) expect(a.hidden).toBe(false);
 
-    // Focusing a <select> must ignore H so native select type-ahead still works.
+    // Expanding ring-picker and focusing a <select> must ignore H so native select type-ahead still works.
+    panel('ring-picker').querySelector<HTMLButtonElement>('button.aw-collapse')?.click();
     const select = panel('ring-picker').querySelector('select') as HTMLSelectElement;
     select.focus();
     await userEvent.keyboard('h');
@@ -670,8 +671,11 @@ describe('mountUi', () => {
     const time = panel('time');
     const share = panel('share');
 
-    // Collapse ring picker first so the hotkey must expand it before focusing.
+    // Ring picker starts collapsed at rest; confirm expand->collapse keeps it collapsed for KeyR.
     const collapseBtn = ring.querySelector<HTMLButtonElement>('button.aw-collapse');
+    expect(collapseBtn?.getAttribute('aria-expanded')).toBe('false');
+    collapseBtn?.click();
+    expect(collapseBtn?.getAttribute('aria-expanded')).toBe('true');
     collapseBtn?.click();
     expect(collapseBtn?.getAttribute('aria-expanded')).toBe('false');
 
@@ -721,6 +725,7 @@ describe('mountUi', () => {
 
     let locked = false;
     const { panel } = mountFake({ isPointerLocked: () => locked, showLockHint: false });
+    panel('time').querySelector<HTMLButtonElement>('button.aw-collapse')?.click();
     const pauseBtn = panel('time').querySelector<HTMLButtonElement>('button[data-action="pause"]');
     pauseBtn?.focus();
     expect(document.activeElement).toBe(pauseBtn);
@@ -1015,6 +1020,7 @@ describe('mountUi', () => {
       expect(dialog.open).toBe(false);
 
       // Outside a modal dialog, Escape on a regular overlay control still blurs back to the world.
+      panel('time').querySelector<HTMLButtonElement>('button.aw-collapse')?.click();
       const pauseBtn = panel('time').querySelector<HTMLButtonElement>(
         'button[data-action="pause"]',
       );

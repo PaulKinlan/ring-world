@@ -18,6 +18,7 @@ struct SpeciesColor {
   bark: vec4<f32>,
   leafA: vec4<f32>,
   leafB: vec4<f32>,
+  autumn: vec4<f32>,
 };
 
 struct SpeciesPalette {

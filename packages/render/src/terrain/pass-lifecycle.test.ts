@@ -1,6 +1,8 @@
 import {
   emptyViewState,
   type FrameContext,
+  NEUTRAL_SEASON_LOOK,
+  type SeasonLook,
   TILE_HEIGHT_SAMPLES,
   TILE_MATERIAL_SAMPLES,
 } from '@arcward/core';
@@ -540,7 +542,9 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(wgsl).toContain('if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5)');
     expect(wgsl).toContain('if (!TER_HAS_WET || heightAboveWaterM >= 12.0 || localNz <= 0.65)');
     expect(wgsl).toContain('fn surfaceSamplePlanarTap(');
-    expect(wgsl).toContain('if (materialId != 4u && heightM <= snowLineM - 90.0)');
+    expect(wgsl).toContain(
+      'if (materialId != 4u && heightM <= effSnowLineM - 90.0 && lyingSnow <= 0.0)',
+    );
     expect(wgsl).toContain('if (rockExposure > 0.001)');
     expect(wgsl).toContain('if (d > 70.0 && d < 24000.0)');
     expect(wgsl).toContain('fn applyFarForestCanopy(');
@@ -2337,6 +2341,152 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       });
       expect(p.constants).not.toHaveProperty('TER_HAS_AO');
     }
+
+    pass.destroy();
+  });
+
+  it('tracks SeasonLook snow threshold and TER_HAS_SNOW buckets with zero tile re-uploads (#5210)', async () => {
+    for (const f16 of [false, true]) {
+      const wgsl = buildTerrainShaderWgsl(f16);
+      expect(wgsl).toContain('fn seasonSnowLineM(');
+      expect(wgsl).toContain('fn seasonSnowOnFlat(');
+      expect(wgsl).toContain('fn seasonDryTint(');
+      expect(wgsl).toContain('fn surfaceApplyDryGrass(');
+    }
+
+    const { device: baseDevice } = makeMockDevice();
+    let textureUploads = 0;
+    const createdPipelines: Array<{ label?: string; constants?: Record<string, number> }> = [];
+    const device = {
+      ...baseDevice,
+      queue: {
+        ...baseDevice.queue,
+        writeTexture(...args: Parameters<GPUQueue['writeTexture']>) {
+          textureUploads++;
+          return baseDevice.queue.writeTexture(...args);
+        },
+      },
+      createRenderPipelineAsync(desc: GPURenderPipelineDescriptor) {
+        createdPipelines.push({
+          label: desc.label,
+          constants: desc.fragment?.constants,
+        });
+        return Promise.resolve({ label: desc.label } as unknown as GPURenderPipeline);
+      },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = new TerrainPass({
+      ringKey: 'season-ring',
+      initialQuality: 'high',
+      surfaces: true,
+      frustumCull: false,
+      surfaceAutoStream: false,
+    });
+    await pass.init(device, ring);
+
+    // Low flat tile (maxH = 20 m): below neutral snow threshold (province snowLineM - 90).
+    const hN = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+    const mN = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+    const makeFlatTile = (level: number, ts: number, tu: number, h: number) => ({
+      key: { level, ts, tu },
+      ringKey: 'season-ring',
+      heights: new Float32Array(hN).fill(h),
+      material: new Uint8Array(mN).fill(2),
+      minH: h,
+      maxH: h,
+    });
+    for (let level = 0; level <= 4; level++) {
+      pass.preloadTile(makeFlatTile(level, 0, 0, 20));
+    }
+
+    const passEnc = {
+      setPipeline() {},
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      end() {},
+    };
+    const mkCtx = (seq: number): FrameContext =>
+      ({
+        encoder: { beginRenderPass: () => passEnc, copyTextureToTexture() {} },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: 0,
+          s: 16,
+          u: 16,
+          h: 45,
+          yaw: 0,
+          pitch: -0.3,
+          fovRad: 1.2,
+        },
+        origin: { absS: 16, u: 16, h: 45 },
+        ring,
+        timeS: seq,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        frameSeq: seq,
+        prepassRan: false,
+      }) as unknown as FrameContext;
+
+    // 1. Neutral season: snow threshold equals baseSnowLine - 90 and low-altitude tile has TER_HAS_SNOW = 0.
+    createdPipelines.length = 0;
+    const baseSnowLine = pass.effectiveSnowLineM;
+    expect(pass.snowAltitudeThresholdM).toBe(baseSnowLine - 90);
+    pass.encode(mkCtx(1));
+    await pass.waitForPendingPipelines();
+    const neutralUploads = textureUploads;
+    const neutralSurfPipes = createdPipelines.filter((p) =>
+      p.label?.startsWith('terrain.surfaces'),
+    );
+    expect(neutralSurfPipes.length).toBeGreaterThan(0);
+    for (const p of neutralSurfPipes) {
+      expect(p.constants?.TER_HAS_SNOW).toBe(0);
+    }
+
+    // 2. Deep winter via prepareFrameUniforms: threshold drops and lying snow enables TER_HAS_SNOW = 1
+    //    without re-uploading any terrain tiles.
+    createdPipelines.length = 0;
+    const winter: SeasonLook = {
+      ...NEUTRAL_SEASON_LOOK,
+      leaf: 0.05,
+      snow: 0.9,
+      snowLineShiftM: -350,
+    };
+    pass.prepareFrameUniforms(ring, emptyViewState(), 2, 'high', {
+      season: winter,
+    } as unknown as Parameters<TerrainPass['prepareFrameUniforms']>[4]);
+    expect(pass.effectiveSnowLineM).toBe(baseSnowLine - 350);
+    expect(pass.snowAltitudeThresholdM).toBe(baseSnowLine - 440);
+    pass.encode(mkCtx(2));
+    await pass.waitForPendingPipelines();
+    expect(textureUploads).toBe(neutralUploads);
+    const winterSurfPipes = createdPipelines.filter((p) => p.label?.startsWith('terrain.surfaces'));
+    expect(winterSurfPipes.some((p) => p.constants?.TER_HAS_SNOW === 1)).toBe(true);
+
+    // 3. Lowering snow line alone (snow = 0, shift = -(baseSnowLine + 20)) still activates TER_HAS_SNOW = 1
+    //    for the h = 20 m tile with zero tile uploads.
+    createdPipelines.length = 0;
+    pass.setSeasonLook({ ...NEUTRAL_SEASON_LOOK, snowLineShiftM: -(baseSnowLine + 20) });
+    expect(pass.snowAltitudeThresholdM).toBe(-110);
+    pass.encode(mkCtx(3));
+    await pass.waitForPendingPipelines();
+    expect(textureUploads).toBe(neutralUploads);
+
+    // 4. Dry summer + null reset restore neutral snow line with zero tile uploads.
+    pass.setSeasonLook({ ...NEUTRAL_SEASON_LOOK, dry: 1.0, snowLineShiftM: 250 });
+    expect(pass.effectiveSnowLineM).toBe(baseSnowLine + 250);
+    pass.encode(mkCtx(4));
+    pass.setSeasonLook(null);
+    expect(pass.effectiveSnowLineM).toBe(baseSnowLine);
+    expect(pass.snowAltitudeThresholdM).toBe(baseSnowLine - 90);
+    pass.encode(mkCtx(5));
+    expect(textureUploads).toBe(neutralUploads);
 
     pass.destroy();
   });

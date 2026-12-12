@@ -1,10 +1,18 @@
 // WebGPU compile, GPU-vs-TS mirror parity, flat-to-streamed `SurfaceLibrary` fallback/upload,
 // and 3-province x 3-distance (2 m, 50 m, 1 km) render checks for `render-surface-materials` (#161).
-import { FRAME_UNIFORMS_BYTES, FRAME_UNIFORMS_WGSL, writeFrameUniforms } from '@arcward/core';
+import {
+  FRAME_UNIFORMS_BYTES,
+  FRAME_UNIFORMS_WGSL,
+  NEUTRAL_SEASON_LOOK,
+  type SeasonLook,
+  writeFrameUniforms,
+} from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createGpu } from '../../device/device.ts';
+import { SEASON_LOOK_WGSL } from '../../season-look/index.ts';
 import { composeWgsl } from '../../wgsl/index.ts';
 import {
+  applySeasonDryGrass,
   computeLayerWeights,
   computeSnowFactor,
   computeTriplanarFactor,
@@ -162,6 +170,7 @@ function makeSyntheticTexture(kind: 'normal' | 'hr', seed: number, size = 32): S
 
 const PARITY_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
+  SEASON_LOOK_WGSL,
   terrainMaterialWgsl(1),
   /* wgsl */ `
 struct CaseIn {
@@ -176,10 +185,12 @@ struct CaseOut {
   layerW: vec4<f32>,         // surfaceLayerWeights
   blendedW: vec4<f32>,       // surfaceHeightBlend
   strataAndSnow: vec4<f32>,  // strataTint.rgb, snowFactor
+  dryGrass: vec4<f32>,       // surfaceApplyDryGrass(grassRgb).rgb, 0
 };
 
-@group(0) @binding(0) var<storage, read> cases: array<CaseIn>;
-@group(0) @binding(1) var<storage, read_write> results: array<CaseOut>;
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<storage, read> cases: array<CaseIn>;
+@group(0) @binding(2) var<storage, read_write> results: array<CaseOut>;
 
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -197,11 +208,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     vec3<f32>(0.34, 0.22, 0.18),
   );
   let sn = surfaceSnowFactor(c.env.x, c.normalAndSlope.w, u32(c.env.z), 700.0);
+  let dg = surfaceApplyDryGrass(vec3<f32>(0.14, 0.34, 0.10), c.normalAndSlope.w, u32(c.env.z));
   var o: CaseOut;
   o.triAndFactor = vec4<f32>(tw, tf);
   o.layerW = lw;
   o.blendedW = bw;
   o.strataAndSnow = vec4<f32>(st, sn);
+  o.dryGrass = vec4<f32>(dg, 0.0);
   results[gid.x] = o;
 }
 `,
@@ -282,19 +295,26 @@ describe('terrain surface materials (WebGPU, #161)', () => {
       inData.set([r.s, r.u, r.st, r.inv], b + 12);
     });
 
+    const outStrideFloats = 20;
+    const outBytes = rows.length * outStrideFloats * 4;
+    const frameBuf = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
     const inBuf = device.createBuffer({
       size: inData.byteLength,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     const outBuf = device.createBuffer({
-      size: inData.byteLength,
+      size: outBytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
     const readBuf = device.createBuffer({
-      size: inData.byteLength,
+      size: outBytes,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     });
     cleanups.push(() => {
+      frameBuf.destroy();
       inBuf.destroy();
       outBuf.destroy();
       readBuf.destroy();
@@ -304,58 +324,87 @@ describe('terrain surface materials (WebGPU, #161)', () => {
     const bg = device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
       entries: [
-        { binding: 0, resource: { buffer: inBuf } },
-        { binding: 1, resource: { buffer: outBuf } },
+        { binding: 0, resource: { buffer: frameBuf } },
+        { binding: 1, resource: { buffer: inBuf } },
+        { binding: 2, resource: { buffer: outBuf } },
       ],
     });
-    const enc = device.createCommandEncoder();
-    const cp = enc.beginComputePass();
-    cp.setPipeline(pipeline);
-    cp.setBindGroup(0, bg);
-    cp.dispatchWorkgroups(rows.length);
-    cp.end();
-    enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, outBuf.size);
-    device.queue.submit([enc.finish()]);
-    await device.queue.onSubmittedWorkDone();
-
-    await readBuf.mapAsync(GPUMapMode.READ);
-    const got = new Float32Array(readBuf.getMappedRange().slice(0));
-    readBuf.unmap();
-
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      if (!r) continue;
-      const b = i * 16;
-      const expTri = computeTriplanarWeights(r.n[0], r.n[1], r.n[2], 4.0);
-      const expTf = computeTriplanarFactor(r.n[2], 0.78, 0.56);
-      const expLw = computeLayerWeights({
-        slope: r.slope,
-        heightM: r.h,
-        moisture: r.m,
-        materialId: r.mat,
-        maxLayers: r.maxL,
-      });
-      const expBw = heightBlendWeights(expLw, r.hs, 0.18);
-      const expSt = evaluateStrataTint(
-        r.s,
-        r.u,
-        r.h,
-        r.st,
-        r.inv,
-        [0.88, 0.68, 0.48],
-        [0.34, 0.22, 0.18],
+    const fCpu = new Float32Array(FRAME_UNIFORMS_BYTES / 4);
+    const ident = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const looks: readonly SeasonLook[] = [
+      NEUTRAL_SEASON_LOOK,
+      { ...NEUTRAL_SEASON_LOOK, leaf: 0.1, snow: 0.9, snowLineShiftM: -350 },
+      { ...NEUTRAL_SEASON_LOOK, dry: 1.0, snowLineShiftM: 250 },
+    ];
+    for (const season of looks) {
+      writeFrameUniforms(
+        {
+          viewProj: ident,
+          invViewProj: ident,
+          originToCamera: [0, 0, 0, 10],
+          ring: [50_000_000, 1_000_000, 200_000, 1],
+          cameraRing: [0, 0, 10, 0],
+          sunDir: [0, 0, 1, 1],
+          sunColor: [1, 1, 1, 0.01],
+          light: new Float32Array(16),
+          viewport: [64, 64, 1 / 64, 1 / 64],
+          time: [0, 0.5, 0, 1],
+          season,
+        },
+        fCpu,
       );
-      const expSn = computeSnowFactor(r.h, r.slope, r.mat, 700.0);
-      for (let k = 0; k < 3; k++) {
-        expect(got[b + k]).toBeCloseTo(expTri[k] ?? 0, 3);
-        expect(got[b + 12 + k]).toBeCloseTo(expSt[k] ?? 0, 3);
+      device.queue.writeBuffer(frameBuf, 0, fCpu);
+      const enc = device.createCommandEncoder();
+      const cp = enc.beginComputePass();
+      cp.setPipeline(pipeline);
+      cp.setBindGroup(0, bg);
+      cp.dispatchWorkgroups(rows.length);
+      cp.end();
+      enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, outBuf.size);
+      device.queue.submit([enc.finish()]);
+      await device.queue.onSubmittedWorkDone();
+
+      await readBuf.mapAsync(GPUMapMode.READ);
+      const got = new Float32Array(readBuf.getMappedRange().slice(0));
+      readBuf.unmap();
+
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (!r) continue;
+        const b = i * outStrideFloats;
+        const expTri = computeTriplanarWeights(r.n[0], r.n[1], r.n[2], 4.0);
+        const expTf = computeTriplanarFactor(r.n[2], 0.78, 0.56);
+        const expLw = computeLayerWeights({
+          slope: r.slope,
+          heightM: r.h,
+          moisture: r.m,
+          materialId: r.mat,
+          maxLayers: r.maxL,
+        });
+        const expBw = heightBlendWeights(expLw, r.hs, 0.18);
+        const expSt = evaluateStrataTint(
+          r.s,
+          r.u,
+          r.h,
+          r.st,
+          r.inv,
+          [0.88, 0.68, 0.48],
+          [0.34, 0.22, 0.18],
+        );
+        const expSn = computeSnowFactor(r.h, r.slope, r.mat, 700.0, season);
+        const expDry = applySeasonDryGrass([0.14, 0.34, 0.1], r.slope, r.mat, season);
+        for (let k = 0; k < 3; k++) {
+          expect(got[b + k]).toBeCloseTo(expTri[k] ?? 0, 3);
+          expect(got[b + 12 + k]).toBeCloseTo(expSt[k] ?? 0, 3);
+          expect(got[b + 16 + k]).toBeCloseTo(expDry[k] ?? 0, 3);
+        }
+        expect(got[b + 3]).toBeCloseTo(expTf, 3);
+        for (let k = 0; k < 4; k++) {
+          expect(got[b + 4 + k]).toBeCloseTo(expLw[k] ?? 0, 3);
+          expect(got[b + 8 + k]).toBeCloseTo(expBw[k] ?? 0, 3);
+        }
+        expect(got[b + 15]).toBeCloseTo(expSn, 3);
       }
-      expect(got[b + 3]).toBeCloseTo(expTf, 3);
-      for (let k = 0; k < 4; k++) {
-        expect(got[b + 4 + k]).toBeCloseTo(expLw[k] ?? 0, 3);
-        expect(got[b + 8 + k]).toBeCloseTo(expBw[k] ?? 0, 3);
-      }
-      expect(got[b + 15]).toBeCloseTo(expSn, 3);
     }
   });
 
@@ -450,7 +499,12 @@ describe('terrain surface materials (WebGPU, #161)', () => {
     const fCpu = new Float32Array(FRAME_UNIFORMS_BYTES / 4);
     const ident = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
-    const renderShot = async (camPos: [number, number, number], pitch: number, matId: number) => {
+    const renderShot = async (
+      camPos: [number, number, number],
+      pitch: number,
+      matId: number,
+      season?: Readonly<SeasonLook>,
+    ) => {
       writeFrameUniforms(
         {
           viewProj: ident,
@@ -464,6 +518,7 @@ describe('terrain surface materials (WebGPU, #161)', () => {
           viewport: [W, H, 1 / W, 1 / H],
           time: [0, 0.36, 0, 1.0],
           wind: [0, 0, 0, 0],
+          ...(season ? { season } : {}),
         },
         fCpu,
       );
@@ -581,5 +636,30 @@ describe('terrain surface materials (WebGPU, #161)', () => {
     lib.setQuality('high');
     const toggledShot = await renderShot([0, 0, 2.2], -0.78, 2);
     expect(statsOf(toggledShot).mean[0]).toBeGreaterThan(20);
+
+    // Season look (#5210): neutral matches omitted bit-for-bit, deep winter whitens flat
+    // grassland strongly, and dry summer shifts grass warmer toward straw.
+    lib.setProvince('bloom-downs');
+    const omittedGrass = await renderShot([0, 0, 2.2], -0.78, 2);
+    const neutralGrass = await renderShot([0, 0, 2.2], -0.78, 2, NEUTRAL_SEASON_LOOK);
+    expect(neutralGrass).toEqual(omittedGrass);
+    const winterGrass = await renderShot([0, 0, 2.2], -0.78, 2, {
+      ...NEUTRAL_SEASON_LOOK,
+      leaf: 0.05,
+      snow: 0.95,
+      snowLineShiftM: -450,
+    });
+    const dryGrass = await renderShot([0, 0, 2.2], -0.78, 2, {
+      ...NEUTRAL_SEASON_LOOK,
+      dry: 1.0,
+      snowLineShiftM: 250,
+    });
+    const sNeutral = statsOf(neutralGrass).mean;
+    const sWinter = statsOf(winterGrass).mean;
+    const sDry = statsOf(dryGrass).mean;
+    const lumaNeutral = sNeutral[0] + sNeutral[1] + sNeutral[2];
+    const lumaWinter = sWinter[0] + sWinter[1] + sWinter[2];
+    expect(lumaWinter).toBeGreaterThan(lumaNeutral + 90);
+    expect(sDry[0] - sDry[1]).toBeGreaterThan(sNeutral[0] - sNeutral[1] + 6);
   });
 });

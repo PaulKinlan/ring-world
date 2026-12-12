@@ -291,12 +291,30 @@ fn surfaceHeightBlend(baseW: vec4<f32>, heights: vec4<f32>, contrast: f32) -> ve
 }
 
 fn surfaceSnowFactor(heightM: f32, slope: f32, materialId: u32, snowLineM: f32) -> f32 {
-  if (materialId != 4u && heightM <= snowLineM - 90.0) {
+  let effSnowLineM = seasonSnowLineM(snowLineM);
+  let s = clamp(slope, 0.0, 1.0);
+  let lyingSnow = select(0.0, seasonSnowOnFlat(1.0 - s, s), materialId != 0u && frame.season.z > 0.0);
+  if (materialId != 4u && heightM <= effSnowLineM - 90.0 && lyingSnow <= 0.0) {
     return 0.0;
   }
-  let flatBias = 1.0 - smoothstep(0.28, 0.52, clamp(slope, 0.0, 1.0));
-  let altSnow = surfaceSmooth(snowLineM - 90.0, snowLineM + 140.0, heightM) * flatBias;
-  return select(altSnow, max(altSnow, 0.85 * flatBias + 0.15), materialId == 4u);
+  let flatBias = 1.0 - smoothstep(0.28, 0.52, s);
+  let altSnow = surfaceSmooth(effSnowLineM - 90.0, effSnowLineM + 140.0, heightM) * flatBias;
+  let baseSnow = select(altSnow, max(altSnow, 0.85 * flatBias + 0.15), materialId == 4u);
+  return max(baseSnow, lyingSnow);
+}
+
+// Tints flat/rolling grass (`materialId == 2u`) toward luma-matched straw by `frame.season.w`
+// (`dry`, #5210). At neutral (`dry <= 0`), returns `albedo` untouched with zero tint math.
+fn surfaceApplyDryGrass(albedo: sm_v3, slope: f32, materialId: u32) -> sm_v3 {
+  if (materialId != 2u || frame.season.w <= 0.0) {
+    return albedo;
+  }
+  let grassMask = 1.0 - smoothstep(0.20, 0.42, clamp(slope, 0.0, 1.0));
+  if (grassMask <= 0.001) {
+    return albedo;
+  }
+  let dryAlb = seasonDryTint(vec3<f32>(albedo));
+  return mix(albedo, sm_v3(dryAlb), sm_f(grassMask));
 }
 
 // Dual-scale gently warped horizontal sedimentary strata modulation for banded provinces.
@@ -1588,6 +1606,10 @@ fn evaluateTerrainSurfaceGrad(
         localN = cliffRes.localNormal;
       }
     }
+
+    // Seasonal dry-grass straw tint (#5210): tints flat/rolling grassland (`materialId == 2u`)
+    // toward luma-matched straw by `frame.season.w`; skipped at neutral (`dry == 0`).
+    albedo = surfaceApplyDryGrass(albedo, slope, materialId);
 
     // Province-canopy-matched macro forest continuity (> 260 m) for flying & vista draw distance.
     if (TER_HAS_CANOPY && materialId == 2u && d > 260.0 && d < 26000.0 && slope < 0.38 && snowMask < 0.95) {
