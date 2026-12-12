@@ -86,6 +86,28 @@ const MICRO_KIND_POLLEN: u32 = 3u;
 const MAX_ROCK_INSTANCES: u32 = 8192u;
 const FAR_THIN_START_M: f32 = 26.0;
 const FAR_THIN_START_SQ: f32 = FAR_THIN_START_M * FAR_THIN_START_M;
+// Season look (62, #5209) snow-burial & dormancy thresholds matching season.ts.
+const GC_SNOW_FULL_BURIAL: f32 = 0.85;
+const GC_SNOW_REED_FULL_BURIAL: f32 = 0.9;
+const GC_SNOW_LITTER_BURIAL: f32 = 0.3;
+const GC_SNOW_POLLEN_MAX: f32 = 0.1;
+const GC_LEAF_POLLEN_MIN: f32 = 0.35;
+
+fn gcApplySeasonStraw(col: vec3<f32>, isDeciduous: bool) -> vec3<f32> {
+  let dormant = clamp(1.0 - seasonLeaf(), 0.0, 1.0);
+  if (frame.season.w <= 1e-5 && dormant <= 1e-5) {
+    return col;
+  }
+  var tinted = seasonDryTint(col);
+  if (dormant > 1e-5) {
+    let straw = vec3<f32>(0.6, 0.48, 0.24);
+    let lumaW = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let strawMatched = straw * (dot(tinted, lumaW) / dot(straw, lumaW));
+    let leafFactor = select(0.22, 0.72, isDeciduous);
+    tinted = mix(tinted, strawMatched, dormant * leafFactor);
+  }
+  return tinted;
+}
 
 var<workgroup> wgClumpCount: atomic<u32>;
 var<workgroup> wgClumpBase: u32;
@@ -392,6 +414,11 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
   let isGrassMat = matId == grassId;
   let hAboveWater = groundH - waterLevel;
   let nearFieldFade = select(0.0, 1.0 - smoothstep(17.5, MICRO_MAX_RANGE_M, dist3d), isNearField && dist3d < MICRO_MAX_RANGE_M);
+  let terrainNormalUp = inverseSqrt(1.0 + dot(slope, slope));
+  let terrainSlopeSin = clamp(slopeTan * terrainNormalUp, 0.0, 1.0);
+  let localSnow = seasonSnowOnFlat(terrainNormalUp, terrainSlopeSin);
+  let seasonLeafVal = seasonLeaf();
+  let seasonBloomVal = seasonBloom();
   let slopeTanH = gcf16(min(slopeTan, 64.0));
   let fadeH = gcf16(fade);
   let nearFieldFadeH = gcf16(nearFieldFade);
@@ -569,7 +596,7 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
   }
 
   var emittedGrass = false;
-  if (canGrass) {
+  if (canGrass && localSnow < GC_SNOW_FULL_BURIAL) {
     let spCount = min(params.gridDims.z, 8u);
     let matBit = 1u << matId;
     let shoreBiasH = gcf16(1.0) - smoothstep(gcf16(0.5), gcf16(22.0), hAboveWaterH);
@@ -621,7 +648,14 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
         let shrubHeightMul = select(1.0, 1.35, isShrubTuft);
         let shrubWidthMul = select(1.0, 1.55, isShrubTuft);
         let shrubToneMulH = select(gcf16(1.0), gcf16(0.82), isShrubTuft);
-        let cellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * shrubHeightMul * fade * shoreThin;
+        let rawCellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * shrubHeightMul * fade * shoreThin;
+        let burialThreshold = clamp(0.55 + rawCellHeightM * 0.35, 0.55, GC_SNOW_FULL_BURIAL);
+        let snowVis = select(
+          1.0 - smoothstep(0.05, burialThreshold, localSnow),
+          1.0,
+          localSnow <= 1e-5,
+        );
+        let cellHeightM = rawCellHeightM * snowVis;
         if (cellHeightM >= 0.015 && !sphereOutsideView(toRoot, groundH, dh, 1.6 + 2.0 * cellHeightM)) {
           let tintUH = gcf16(hashToUnit(hashCell2D(cs, cu, 83u)));
           let rawTintH = clamp(mix(tintUH, driftH, gcf16(0.62)), gcf16(0.0), gcf16(1.0));
@@ -630,28 +664,41 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
           let leafANormH = leafAH * inverseSqrt(max(dot(leafAH, leafAH), gcf16(1e-4)));
           let leafBNormH = leafBH * inverseSqrt(max(dot(leafBH, leafBH), gcf16(1e-4)));
           let cosPairH = dot(leafANormH, leafBNormH);
+          let bloomLoH = select(gcf16(0.74), gcf16(max(0.32, 0.74 - 0.36 * seasonBloomVal)), seasonBloomVal > 1e-5);
+          let bloomHiH = select(gcf16(0.96), gcf16(max(0.68, 0.96 - 0.22 * seasonBloomVal)), seasonBloomVal > 1e-5);
           let tintH = select(
-            smoothstep(gcf16(0.74), gcf16(0.96), rawTintH),
+            smoothstep(bloomLoH, bloomHiH, rawTintH),
             rawTintH,
             cosPairH > gcf16(0.72),
           );
           let rawLeafH = mix(leafAH, leafBH, tintH) * (gcf16(0.44) * shrubToneMulH);
 
-          let foliageColH = mix(matRgbH * gcf16(1.04), rawLeafH, gcf16(0.35) + gcf16(0.65) * fadeH);
-          let rootColH = mix(matRgbH * gcf16(0.90), rawLeafH * gcf16(0.85), gcf16(0.35));
+          let clumpFade = fade * select(0.25 + 0.75 * snowVis, 1.0, localSnow <= 1e-5);
+          let clumpFadeH = gcf16(clumpFade);
+          let isDeciduous = sp.leafA.w >= 0.0;
+          let baseFoliage = vec3<f32>(mix(matRgbH * gcf16(1.04), rawLeafH, gcf16(0.35) + gcf16(0.65) * clumpFadeH));
+          let baseRoot = vec3<f32>(mix(matRgbH * gcf16(0.90), rawLeafH * gcf16(0.85), gcf16(0.35)));
+          let foliageCol = gcApplySeasonStraw(baseFoliage, isDeciduous);
+          let rootCol = gcApplySeasonStraw(baseRoot, isDeciduous);
 
           let farWidthMul = select(1.0, 1.0 + 0.45 * farT, farDistActive);
-          let widthM = (0.020 + 0.012 * hashToUnit(hashCell2D(cs, cu, 149u))) * sp.leafA.w * shrubWidthMul * (0.45 + 0.55 * fade) * farWidthMul;
+          let widthM = (0.020 + 0.012 * hashToUnit(hashCell2D(cs, cu, 149u))) * abs(sp.leafA.w) * shrubWidthMul * (0.45 + 0.55 * clumpFade) * farWidthMul;
 
           let angleU = hashToUnit(hashCell2D(cs, cu, 67u));
           let angleBits = u32(round(angleU * 65535.0)) & 0xffffu;
-          let bloomBits = (u32(round(clamp(f32(tintH) * sp.leafB.w, 0.0, 1.0) * 255.0)) & 0xffu) << 16u;
+          let bloomBase = f32(tintH) * sp.leafB.w;
+          let bloomVal = select(
+            bloomBase,
+            clamp(bloomBase + seasonBloomVal * sp.leafB.w * (0.35 + 0.65 * f32(rawTintH)), 0.0, 1.0),
+            seasonBloomVal > 1e-5,
+          );
+          let bloomBits = (u32(round(clamp(bloomVal, 0.0, 1.0) * 255.0)) & 0xffu) << 16u;
 
           (*outClump).rootAndHeight = vec4<f32>(toRoot.x, toRoot.y, groundH, cellHeightM);
-          (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, fade, widthM);
+          (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, clumpFade, widthM);
           (*outClump).packed = vec4<u32>(
-            pack4x8unorm(vec4<f32>(vec3<f32>(foliageColH), 1.0)),
-            pack4x8unorm(vec4<f32>(vec3<f32>(rootColH), 1.0)),
+            pack4x8unorm(vec4<f32>(foliageCol, 1.0)),
+            pack4x8unorm(vec4<f32>(rootCol, 1.0)),
             hashCell2D(cs, cu, 131u),
             angleBits | bloomBits | (MICRO_KIND_GRASS << 24u),
           );
@@ -680,7 +727,7 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
   let microDrawH = gcf16(microDraw);
 
   // 1. Shoreline reeds & sedge clusters along wet/sand banks (0.04..3.2 m above water).
-  if ((isSandMat || isGrassMat) && slopeTan < 0.45 && hAboveWater >= 0.04 && hAboveWater <= 3.2) {
+  if ((isSandMat || isGrassMat) && slopeTan < 0.45 && hAboveWater >= 0.04 && hAboveWater <= 3.2 && localSnow < GC_SNOW_REED_FULL_BURIAL) {
     let reedBandH =
       smoothstep(gcf16(0.04), gcf16(0.26), hAboveWaterH) *
       (gcf16(1.0) - smoothstep(gcf16(1.9), gcf16(3.2), hAboveWaterH));
@@ -690,7 +737,12 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
       reedBandH *
       (gcf16(0.35) + gcf16(0.65) * reedPatchH);
     if (microDrawH < reedProbH) {
-      let reedH = mix(0.42, 1.06, mHeightU * mHeightU) * (0.75 + 0.35 * f32(reedPatchH)) * nearFieldFade * fade;
+      let reedSnowVis = select(
+        1.0 - smoothstep(0.10, GC_SNOW_REED_FULL_BURIAL, localSnow),
+        1.0,
+        localSnow <= 1e-5,
+      );
+      let reedH = mix(0.42, 1.06, mHeightU * mHeightU) * (0.75 + 0.35 * f32(reedPatchH)) * nearFieldFade * fade * reedSnowVis;
       if (reedH >= 0.04 && !sphereOutsideView(toRoot, groundH, dh, 1.4 + 1.8 * reedH)) {
         let reedW = (0.015 + 0.008 * mWidthU) * (0.55 + 0.45 * nearFieldFade);
         let rootColH = mix(
@@ -703,14 +755,18 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
           gcvec3(gcf16(0.34), gcf16(0.29), gcf16(0.13)),
           mTintUH,
         );
-        let foliageColH = mix(matRgbH * gcf16(0.90), stalkColH, gcf16(0.45) + gcf16(0.55) * nearFieldFadeH);
+        let foliageCol = gcApplySeasonStraw(
+          vec3<f32>(mix(matRgbH * gcf16(0.90), stalkColH, gcf16(0.45) + gcf16(0.55) * nearFieldFadeH)),
+          true,
+        );
+        let rootCol = gcApplySeasonStraw(vec3<f32>(rootColH), true);
         let bloomBits = (u32(round(f32(mix(gcf16(0.55), gcf16(1.0), mTintUH)) * 255.0)) & 0xffu) << 16u;
 
         (*outClump).rootAndHeight = vec4<f32>(toRoot.x, toRoot.y, groundH, reedH);
-        (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, nearFieldFade * fade, reedW);
+        (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, nearFieldFade * fade * reedSnowVis, reedW);
         (*outClump).packed = vec4<u32>(
-          pack4x8unorm(vec4<f32>(vec3<f32>(foliageColH), 1.0)),
-          pack4x8unorm(vec4<f32>(vec3<f32>(rootColH), 1.0)),
+          pack4x8unorm(vec4<f32>(foliageCol, 1.0)),
+          pack4x8unorm(vec4<f32>(rootCol, 1.0)),
           hashCell2D(cs, cu, 773u),
           mAngleBits | bloomBits | (MICRO_KIND_REED << 24u),
         );
@@ -720,13 +776,18 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
   }
 
   // 2. Fallen forest-floor botanical litter, fallen leaves & damp moss tufts (< 25 m).
-  if (isGrassMat && slopeTan < 0.65 && hAboveWater > 2.0) {
+  if (isGrassMat && slopeTan < 0.65 && hAboveWater > 2.0 && localSnow < GC_SNOW_LITTER_BURIAL) {
     let litterPatchH = gcf16(cellClumpNoise(cs - 251, cu + 409));
     let litterProbH =
       (gcf16(0.012) + gcf16(0.046) * smoothstep(gcf16(0.40), gcf16(0.78), litterPatchH)) *
       (gcf16(1.0) - smoothstep(gcf16(0.45), gcf16(0.65), slopeTanH));
     if (microDrawH < litterProbH) {
-      let litterH = mix(0.032, 0.085, mHeightU) * nearFieldFade * fade;
+      let litterSnowVis = select(
+        1.0 - smoothstep(0.02, GC_SNOW_LITTER_BURIAL, localSnow),
+        1.0,
+        localSnow <= 1e-5,
+      );
+      let litterH = mix(0.032, 0.085, mHeightU) * nearFieldFade * fade * litterSnowVis;
       if (litterH >= 0.012 && !sphereOutsideView(toRoot, groundH, dh, 0.8 + 2.0 * litterH)) {
         let litterW = (0.036 + 0.024 * mWidthU) * (0.60 + 0.40 * nearFieldFade);
         let amberLeaf = gcvec3(gcf16(0.29), gcf16(0.17), gcf16(0.07));
@@ -742,7 +803,7 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
         let bloomBits = (u32(round(clamp((1.0 - f32(mTintUH)) * 0.45, 0.0, 1.0) * 255.0)) & 0xffu) << 16u;
 
         (*outClump).rootAndHeight = vec4<f32>(toRoot.x, toRoot.y, groundH, litterH);
-        (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, nearFieldFade * fade, litterW);
+        (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, nearFieldFade * fade * litterSnowVis, litterW);
         (*outClump).packed = vec4<u32>(
           pack4x8unorm(vec4<f32>(vec3<f32>(foliageColH), 1.0)),
           pack4x8unorm(vec4<f32>(vec3<f32>(rootColH), 1.0)),
@@ -761,8 +822,11 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
     rawSunVis,
     rawSunVis >= 0.0 && rawSunVis <= 1.0,
   );
+  let pollenThreshold = select(0.0055, min(0.010, 0.0055 * (1.0 + 0.85 * seasonBloomVal)), seasonBloomVal > 1e-5);
   if (
-    pollenDraw < 0.0055 &&
+    pollenDraw < pollenThreshold &&
+    localSnow <= GC_SNOW_POLLEN_MAX &&
+    seasonLeafVal >= GC_LEAF_POLLEN_MIN &&
     sunVis > 0.15 &&
     frame.sunDir.z > 0.08 &&
     dist3d > 1.2 &&

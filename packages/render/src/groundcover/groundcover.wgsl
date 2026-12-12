@@ -237,6 +237,26 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     bladeCol = mix(rootCol, foliageCol, clamp(0.5 + 0.5 * pollenFy, 0.0, 1.0));
     let pollenShimmer = select(0.84 + 0.16 * sin(driftT * 1.15 + pollenPhase), 0.90, motionScale < 0.5) * clamp(fade, 0.0, 1.0);
     ao = -max(0.05, pollenShimmer);
+  } else {
+    // Season look (62, #5209): spring blossom tips on flower-bearing blades (zero ALU at neutral).
+    let bloomVal = seasonBloom();
+    if (!isLitter && bloomVal > 1e-5 && bloomAccent > 1e-5) {
+      let tipMask = smoothstep(0.55, 0.96, lv) * bloomAccent * bloomVal;
+      let petalCol = clamp(
+        max(foliageCol * vec3<f32>(1.45, 1.20, 1.55), vec3<f32>(0.72, 0.56, 0.24)),
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+      );
+      bladeCol = mix(bladeCol, petalCol, tipMask * 0.65);
+    }
+  }
+  if (!isPollen && frame.season.z > 1e-5) {
+    let slopeSin = clamp(length(slope) * terrainLocalN.z, 0.0, 1.0);
+    let localSnow = seasonSnowOnFlat(terrainLocalN.z, slopeSin);
+    if (localSnow > 1e-5) {
+      let snowRoot = (1.0 - smoothstep(0.0, 0.70, lv)) * localSnow * 0.72;
+      bladeCol = mix(bladeCol, vec3<f32>(0.86, 0.90, 0.95), snowRoot);
+    }
   }
 
   var out: VOut;

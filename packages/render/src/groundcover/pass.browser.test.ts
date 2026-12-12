@@ -34,6 +34,7 @@ import {
   GroundCoverPass,
   flag as groundCoverFlag,
 } from './pass.ts';
+import { GROUNDCOVER_SEASON_PRESETS } from './season.ts';
 import { resolveGroundCoverSpecies } from './species.ts';
 
 const W = 128;
@@ -1206,6 +1207,111 @@ describe('GroundCoverPass (WebGPU)', () => {
     const nanShot = await captureFrame(r);
     expect(countLitHalf(nanShot.rgba, nanShot.width, nanShot.height, 80, 122)).toBeGreaterThan(200);
   });
+
+  it('responds to season look: spring flowers, dry straw, snow shortening, and deep-winter burial culling (#5209)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const size = isSoft ? { width: 64, height: 36 } : { width: W, height: H };
+    const areaScale = (size.width * size.height) / (W * H);
+
+    const ring = debugRing();
+    const ringKey = computeRingKey(ring);
+    const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
+
+    const h = createHarness('low', true, 'bloom-downs', size);
+    h.groundCover.setWindStrength(0);
+    h.r.setSeasonLook(GROUNDCOVER_SEASON_PRESETS.neutral);
+    await h.r.start();
+    h.r.setRing(ring);
+    await waitFor(() => h.r.stats.passes.includes('groundcover'));
+    preloadNeighborhood(h.terrain, h.groundCover, makeFlatGrassGrid(ringKey));
+
+    const cam = {
+      ts0: 1,
+      s: 32,
+      u: 32,
+      h: 26.8,
+      yaw: 0.1,
+      pitch: -0.35,
+      fovRad: 1.2,
+      timeS: dayS,
+    };
+    h.view.set(cam, true);
+
+    // 1. Neutral baseline
+    const neutralShot = (await captureFrame(h.r)).rgba;
+    const neutralCount = await h.groundCover.readClumpCount();
+    expect(neutralCount).toBeGreaterThan(100);
+
+    // 2. Spring peak bloom: flower accents visibly lift tips while keeping meadow density
+    h.r.setSeasonLook(GROUNDCOVER_SEASON_PRESETS.spring);
+    const springShot = (await captureFrame(h.r)).rgba;
+    const springCount = await h.groundCover.readClumpCount();
+    expect(springCount).toBeGreaterThanOrEqual(neutralCount);
+    expect(diffPixels(neutralShot, springShot)).toBeGreaterThan(Math.round(40 * areaScale));
+
+    // 3. Dry summer: lush green shifts toward warm straw (higher R/G ratio on grass pixels)
+    h.r.setSeasonLook(GROUNDCOVER_SEASON_PRESETS.drySummer);
+    const dryShot = (await captureFrame(h.r)).rgba;
+    expect(diffPixels(neutralShot, dryShot)).toBeGreaterThan(Math.round(100 * areaScale));
+    let nR = 0;
+    let nG = 0;
+    let dR = 0;
+    let dG = 0;
+    for (let i = 0; i < dryShot.length; i += 4) {
+      const dr = Math.abs((dryShot[i] ?? 0) - (neutralShot[i] ?? 0));
+      const dg = Math.abs((dryShot[i + 1] ?? 0) - (neutralShot[i + 1] ?? 0));
+      const db = Math.abs((dryShot[i + 2] ?? 0) - (neutralShot[i + 2] ?? 0));
+      if (dr + dg + db > 12) {
+        nR += neutralShot[i] ?? 0;
+        nG += neutralShot[i + 1] ?? 0;
+        dR += dryShot[i] ?? 0;
+        dG += dryShot[i + 1] ?? 0;
+      }
+    }
+    expect(dR / Math.max(1, dG)).toBeGreaterThan(nR / Math.max(1, nG) + 0.08);
+
+    // 4. Shallow snow: shortens & thins meadow clumps without burying everything
+    h.r.setSeasonLook(GROUNDCOVER_SEASON_PRESETS.shallowSnow);
+    await captureFrame(h.r);
+    const shallowCount = await h.groundCover.readClumpCount();
+    expect(shallowCount).toBeGreaterThan(0);
+    expect(shallowCount).toBeLessThan(neutralCount);
+
+    // 5. Deep winter on flat meadow: 100% of buried clumps culled in compute (winter costs less)
+    h.r.setSeasonLook(GROUNDCOVER_SEASON_PRESETS.deepWinter);
+    await captureFrame(h.r);
+    const winterFlatCount = await h.groundCover.readClumpCount();
+    expect(winterFlatCount).toBe(0);
+
+    // 6. Steep slope under deep winter (`slopeTan = 0.60 <= meadow-bloom 0.625`, `slopeSin = 0.514 > 0.5`):
+    // snow slides off steep ground so hardy tufts still spawn.
+    const steepTiles: TileData[] = [];
+    for (let tu = -1; tu <= 1; tu++) {
+      for (let ts = 10; ts <= 12; ts++) {
+        steepTiles.push(makeFlatTile(ringKey, { level: 0, ts, tu }, 25, 2, 0.6));
+      }
+    }
+    preloadNeighborhood(h.terrain, h.groundCover, steepTiles);
+    h.view.set(
+      {
+        ts0: 11,
+        s: 32,
+        u: 32,
+        h: 25 + 32 * 0.6 + 2.2,
+        yaw: 0.1,
+        pitch: -0.35,
+        fovRad: 1.2,
+        timeS: dayS,
+      },
+      true,
+    );
+    await captureFrame(h.r);
+    const winterSteepCount = await h.groundCover.readClumpCount();
+    expect(winterSteepCount).toBeGreaterThan(0);
+    expect(h.fatalErrors).toEqual([]);
+  }, 90_000);
 });
 
 function makeFlatGrassGrid(ringKey: string): TileData[] {

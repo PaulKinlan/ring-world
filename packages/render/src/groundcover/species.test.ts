@@ -114,6 +114,14 @@ describe('groundcover species packing & clump mesh', () => {
       expect(u32[o + 7]).toBe(materialMaskForSpecies(sp, DEFAULT_TERRAIN_MATERIALS));
       // Water material bit 0 must never be enabled for prototype groundcover species.
       expect(((u32[o + 7] ?? 0) & (1 << matSpec.waterId)) === 0).toBe(true);
+      // leafA.w packs bladeWidthScale magnitude with sign encoding deciduous (+) vs evergreen (-).
+      const signedWidth = f32[o + 15] ?? 0;
+      expect(Math.abs(signedWidth)).toBeGreaterThanOrEqual(1);
+      if (sp.leafHabit === 'deciduous') {
+        expect(signedWidth).toBeGreaterThan(0);
+      } else {
+        expect(signedWidth).toBeLessThan(0);
+      }
     }
   });
 });

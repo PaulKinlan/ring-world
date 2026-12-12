@@ -1,6 +1,11 @@
 // Packs @arcward/content groundcover species and terrain material classifiers into fixed-size
 // GPU uniform arrays. Supports optional provinceStyleId filtering.
-import { type GroundcoverSpecies, plantSpecies, plantSpeciesFor } from '@arcward/content';
+import {
+  type GroundcoverSpecies,
+  leafHabitOf,
+  plantSpecies,
+  plantSpeciesFor,
+} from '@arcward/content';
 import { DEFAULT_TERRAIN_MATERIALS, type TerrainMaterialColor } from '../terrain/materials.ts';
 import { CELLS_PER_HA } from './cell.ts';
 
@@ -131,11 +136,13 @@ export function packSpeciesUniforms(
     outF32[o + 10] = sp.barkColour[2];
     outF32[o + 11] = sp.waterAffinity;
 
-    // leafA: leafColours[0].rgb, bladeWidthScale
+    // leafA: leafColours[0].rgb, signed bladeWidthScale (>0 deciduous, <0 evergreen via leafHabitOf)
+    const widthScale = sp.id === 'scarlet-fern' ? 1.45 : sp.id === 'salt-sedge' ? 1.1 : 1.0;
+    const habitSign = leafHabitOf(sp) === 'evergreen' ? -1 : 1;
     outF32[o + 12] = sp.leafColours[0][0];
     outF32[o + 13] = sp.leafColours[0][1];
     outF32[o + 14] = sp.leafColours[0][2];
-    outF32[o + 15] = sp.id === 'scarlet-fern' ? 1.45 : sp.id === 'salt-sedge' ? 1.1 : 1.0;
+    outF32[o + 15] = widthScale * habitSign;
 
     // leafB: leafColours[1].rgb, bloomAccent
     outF32[o + 16] = sp.leafColours[1][0];
