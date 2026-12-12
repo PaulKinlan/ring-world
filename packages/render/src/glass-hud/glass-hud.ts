@@ -1,9 +1,6 @@
 // Pure layout packing, WCAG AA contrast adaptation, and WGSL types for GlassHudPass (Design 66, #5378).
 import { PASS_ORDER } from '@arcward/core';
 
-/** Feature flag planned for Slice 2 (`?flags=glass-hud`). Not registered on `pass.ts` yet. */
-export const GLASS_HUD_FLAG = 'glass-hud';
-
 /** Pass order: after `PASS_ORDER.post` (850), strictly before `PASS_ORDER.debug` (900). */
 export const GLASS_HUD_PASS_ORDER = PASS_ORDER.post + 20; // 870
 
