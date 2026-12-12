@@ -705,7 +705,7 @@ async function defaultApplyHabitatSpec(
   const { buildOneillCylinderRingSpec } = await import('./oneill-spec.ts');
   return buildOneillCylinderRingSpec(
     base,
-    presetId === 'banded-habitat' ? 'island-three-banded' : 'island-three',
+    presetId === 'banded-habitat' ? 'banded-cylinder' : 'closed-cylinder',
   );
 }
 
