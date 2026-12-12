@@ -15,9 +15,9 @@ Added dedicated earned recording actions (`'record-lap'` and `'record-journey'`)
   - Added handling for `'record-lap'` (requires finite positive `lapLengthM` and finite position) and `'record-journey'` (uses witnessed stage position & simTimeS with `tags: []` and `pinned: true`).
 - **`apps/web/src/first-lap/boot.ts`:** Replaced the temporary `kind: 'cairn'` (`tags: ['arch-crossing']`) dispatch on lap completion with `{ action: 'record-lap', pos: lap.cairnPos, lapLengthM: lap.lapLengthM, simTimeS: Math.max(0, lap.completedSimS) }`.
 - **`apps/web/src/follow-migration/boot.ts`:** Removed the temporary `stageTags()` workaround and switched witnessed journey chapters to `{ action: 'record-journey', pos: req.pos, simTimeS: req.simTimeS }` backed by `journeyChapterRequest(event)`.
-- **Tests:** Expanded `apps/web/src/journal/boot.test.ts` (`record-lap`, `record-journey`, inherited/invalid payload guards), added lap-completion journal dispatch coverage in `apps/web/src/first-lap/first-lap.test.ts`, and updated `apps/web/src/follow-migration/ui.browser.test.ts`.
+- **Tests:** Expanded `apps/web/src/journal/boot.test.ts` (`record-lap`, `record-journey`, inherited/invalid payload guards), added lap-completion journal dispatch coverage in `apps/web/src/first-lap/first-lap.test.ts`, and updated `apps/web/src/follow-migration/ui.browser.test.ts` (asserting stage witnessing on the first arrival at `stage.startS + 30` and deduplication on the repeat at `stage.startS + 60`).
 
 ## Checks
 
 - Off-GPU strict check before PR opening: `pnpm check --strict --browser=none passed on fab6cfe82 in 14 s` (`19/19` repo checks, `@arcward/ui` lint/typecheck/Node `69/69`, `@arcward/web` lint/typecheck/build/`344/344` / `2061/2061` Node).
-- Pending full `[chromium-slot]` `pnpm check --strict` once `PR #5179` (`#5178`) lands and `[chromium-slot]` reaches `@ui-craft`.
+- Final `[chromium-slot]` verification: targeted `src/follow-migration/ui.browser.test.ts` (`6/6` passed) + full uncached `TURBO_FORCE=true pnpm check --strict` recorded in the PR check comment after merging latest `origin/main`.

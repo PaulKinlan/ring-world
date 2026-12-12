@@ -261,7 +261,7 @@ describe('follow the migration on the page', () => {
       {
         action: 'record-journey',
         pos: stage.pos,
-        simTimeS: stage.startS + 60,
+        simTimeS: stage.startS + 30,
       },
     ]);
     expect(host.querySelector('[role="status"]')?.textContent).toContain(
