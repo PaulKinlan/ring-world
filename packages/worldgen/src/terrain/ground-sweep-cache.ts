@@ -9,13 +9,13 @@ const PROBE_CACHE_CAP = 128;
 const PROBE_CACHE_MASK = PROBE_CACHE_CAP - 1;
 const MAX_GATHER_SPAN_M = 256;
 
-export type HeightSampler = (ts0: number, s: number, u: number) => number;
+type HeightSampler = (ts0: number, s: number, u: number) => number;
 
 /**
  * Fixed-size 2-way associative `(ts0, s, u) -> z` float64 cache cleared in O(1) via generation
  * counter so vertical/repeated sweep probes skip redundant height evaluations with 0-ULP parity.
  */
-export interface SweepProbeCache {
+interface SweepProbeCache {
   readonly cachedNormalised: HeightSampler;
   readonly cachedWrapped: HeightSampler;
   beginSweep(): void;
