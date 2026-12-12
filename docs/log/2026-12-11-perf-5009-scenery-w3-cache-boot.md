@@ -43,7 +43,8 @@ Wave 3 of `#5009` tackles both remaining bottlenecks across the default-on scene
 
 ## Verification
 
-- Biome (`biome check --write` across all 17 modified files): **PASS (`0` issues)**.
+- Biome (`biome check` across all modified files): **PASS (`0` issues)**.
 - TypeScript (`tsc --noEmit -p packages/render/tsconfig.json`): **PASS (`0` errors)**.
-- Node Vitest (`--repeats 3` across `src/frame/cell-cache.test.ts` + all 13 modified scenery `pass.test.ts` suites): **`14/14` files / `84/84` tests × 3 repeats PASS (`3.19 s`)**, proving `0`-ULP cross-cell output parity, `65–85%+` cross-cell terrain probe reduction across all `8` Wave 3 passes, and `0`-pipeline boot init + lazy activation across all `6` ring-static passes.
-- Full workspace off-GPU `pnpm check --strict --browser=none` run on final commit before requesting Part-1 Audit (`needs-gpu-check` until `[chromium-slot]` real Apple Metal 3 browser tests & boot-to-world verification).
+- Node Vitest (`--repeats 3` across `src/frame/cell-cache.test.ts` + all 13 modified scenery `pass.test.ts` suites): **`14/14` files / `84/84` tests × 3 repeats PASS (`3.19 s`)**, proving `0`-ULP cross-cell output parity, `65–85%+` cross-cell terrain probe reduction across all `8` Wave 3 passes, and `0`-pipeline boot init + lazy activation + async/sync teardown race safety across all `6` ring-static passes.
+- **Real-GPU Apple Metal 3 targeted Chromium browser tests** (all 13 modified scenery passes: `alpine-spindrift`, `axial-beams`, `caldera-glow`, `canopy-mist`, `canyon-shimmer`, `coastal-surf`, `diamond-dust`, `endcap-veil`, `lenticular-caps`, `oneill-mirror-glint`, `sand-devils`, `summit-alpenglow`, `sun-glitter`): **`13/13` files / `27/27` tests PASS in `1.67 s`** (`f16=true, sw=false`, `cacheHit=true, probes=0`; e.g., `axial-beams` `0.0450 ms`, `endcap-veil` `0.0250 ms`, `oneill-mirror-glint` `0.0300 ms`, `caldera-glow` `0.0266 ms`, `canyon-shimmer` `0.0225 ms`, `sun-glitter` `0.030 ms`, `lenticular-caps` `0.055 ms`, `coastal-surf` `0.050 ms`, `alpine-spindrift` `0.035 ms`, `summit-alpenglow` `0.025 ms`, `diamond-dust` `0.050 ms`).
+- **Full uncached Metal 3 check:** `TURBO_FORCE=true pnpm check --strict` run on the final commit (recorded in the PR check comment).
