@@ -141,7 +141,8 @@ describe('WaterPass prepass scheduling and stride-2 mid-range mesh (#794)', () =
 
       pass.encode(ctx3);
       expect(litDraws).toEqual([
-        { indexCount: fineIndexCount, instanceCount: 2, firstInstance: 0 },
+        { indexCount: fineIndexCount, instanceCount: 1, firstInstance: 0 },
+        { indexCount: fineIndexCount, instanceCount: 1, firstInstance: 1 },
       ]);
 
       pass.destroy();

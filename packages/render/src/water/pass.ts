@@ -15,7 +15,7 @@
 //   below the local water surface. Zero per-frame heap allocations in steady state.
 import { type WaterLook, waterLookFor } from '@arcward/content';
 import {
-  FRAME_UNIFORMS_WGSL,
+  createSeasonLook,
   type FrameContext,
   floorMod,
   PASS_ORDER,
@@ -26,12 +26,15 @@ import {
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
+  type SeasonLook,
+  sanitizeSeasonLook,
   TILE_BASE_M,
   TILE_LEVELS,
   TILE_QUADS,
   type TileData,
   type TileKey,
   tileEdgeM,
+  type ViewState,
 } from '@arcward/core';
 import { NEAR_M } from '../frame/camera.ts';
 import {
@@ -42,21 +45,29 @@ import {
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { deltaAlong, ringFraction } from '../frame/view.ts';
-import { REFLECTION_AT_WGSL } from '../reflections/pass.ts';
-import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   buildTerrainCoarseIndices,
   buildTerrainGridMesh,
   GRID_VERTEX_STRIDE_BYTES,
 } from '../terrain/mesh.ts';
-import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   DEFAULT_FLOW_CYCLE_S,
   DEFAULT_FLOW_STRENGTH_M,
   isWaterSpanStrictlyInOneillWindow,
   packWaterLook,
 } from './math.ts';
+import { UNDERWATER_FOG_WGSL, WATER_SHADER_F16_WGSL, WATER_SHADER_WGSL } from './shaders.ts';
+import {
+  buildWaterLitSpecConstants,
+  buildWaterPrepassSpecConstants,
+  buildWaterVertSpecConstants,
+  drawWaterLitSlices,
+  type WaterLitSpecOpts,
+  type WaterPrepassSpecOpts,
+  waterLitPipelineKey,
+  waterPrepassPipelineKey,
+} from './spec-constants.ts';
 import { createFallbackSkyArchProbe } from './synthetic.ts';
 import {
   createWaterRippleTexture,
@@ -67,7 +78,8 @@ import {
   WATER_SAMPLE_COUNT,
   waterCacheCapacity,
 } from './tiles.ts';
-import waterBodyWgsl from './water.wgsl?raw';
+
+export { WATER_SHADER_F16_WGSL, WATER_SHADER_WGSL };
 
 /** Tunable whitewater rapids & waterfall plunge-pool foam controls (#325). */
 export interface RapidsTuning {
@@ -109,12 +121,13 @@ const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
 const WATER_PARAMS_FLOATS = 32; // 8 * vec4<f32> = 128 bytes
 const WATER_PARAMS_BYTES = WATER_PARAMS_FLOATS * 4;
 const UNDERWATER_PARAMS_BYTES = 48; // 3 * vec4<f32>
-const WATER_LIT_VARIANTS = 256; // 8 boolean override bits (hero, emissive, sceneCopy, refl, canFly, hasMicro, hasOneill, hasFarFade)
-const WATER_PREPASS_VARIANTS = 32; // 5 boolean override bits (canFly, hasMicro, hasOneill, hasFarFade, noDiscard)
+const WATER_ICE_SNOW_LO = 0.35;
 /** Camera clearance <= 38 m guarantees `camAboveWater <= 40 m` (`flyFactor === 0.0` bit-exact). */
 const WATER_GROUND_FLY_THRESHOLD_M = 38;
 /** Minimum 3D distance above which `distM >= 110 m` on every drawn pixel (`W_HAS_MICRO = false`). */
 const WATER_MICRO_DETAIL_CLEAR_DIST_M = 120;
+/** Minimum 3D distance above which `distM >= 260 m` (skip refraction, caustics, and capillary glint). */
+const WATER_NEAR_DETAIL_DIST_M = 260;
 
 /** Hue-preserving HDR radiance cap enforced on water surface highlights and glints. */
 export const WATER_HDR_CAP = 6.0;
@@ -150,58 +163,6 @@ export function waterOneillBandPairCount(ring: RingSpec | null | undefined): num
   }
   return 0;
 }
-
-export const WATER_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  SEASON_LOOK_WGSL,
-  OCTAHEDRAL_WGSL,
-  REFLECTION_AT_WGSL,
-  waterBodyWgsl,
-);
-
-export const WATER_SHADER_F16_WGSL = `enable f16;\n${WATER_SHADER_WGSL.replace(
-  'alias wf16 = f32;\nalias wvec2 = vec2<f32>;\nalias wvec3 = vec3<f32>;\nalias wvec4 = vec4<f32>;',
-  'alias wf16 = f16;\nalias wvec2 = vec2<f16>;\nalias wvec3 = vec3<f16>;\nalias wvec4 = vec4<f16>;',
-)}`;
-
-const UNDERWATER_FOG_WGSL = /* wgsl */ `
-struct UnderwaterParams {
-  // xyz: absorptionPerM, w: submersionDepthM
-  absorptionAndDepth: vec4<f32>,
-  // xyz: deep underwater scatter tint (linear), w: nearM
-  tintAndNear: vec4<f32>,
-  // xyz: emissiveRGB, w: sunVis (0..1)
-  emissiveAndSun: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> uw: UnderwaterParams;
-@group(0) @binding(1) var depthTex: texture_depth_2d;
-
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-  let x = f32((i << 1u) & 2u) * 2.0 - 1.0;
-  let y = f32(i & 2u) * 2.0 - 1.0;
-  return vec4<f32>(x, y, 0.0, 1.0);
-}
-
-@fragment
-fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-  let dims = vec2<i32>(textureDimensions(depthTex));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(0.0);
-  }
-  let px = clamp(vec2<i32>(pos.xy), vec2<i32>(0), max(vec2<i32>(0), dims - vec2<i32>(1)));
-  let rawD = textureLoad(depthTex, px, 0);
-  let distM = select(120.0, min(120.0, uw.tintAndNear.w / max(rawD, 1e-6)), rawD > 0.0);
-  let meanAbs = max(0.08, (uw.absorptionAndDepth.x + uw.absorptionAndDepth.y + uw.absorptionAndDepth.z) * 0.42);
-  let depthAtten = exp(-uw.absorptionAndDepth.w * 0.09);
-  let fog = 1.0 - exp(-distM * meanAbs);
-  let lightGain = (0.18 + 0.82 * uw.emissiveAndSun.w) * depthAtten;
-  let col = uw.tintAndNear.xyz * lightGain + uw.emissiveAndSun.xyz * 0.85;
-  let alpha = clamp(0.18 + fog * 0.80, 0.0, 0.96);
-  return vec4<f32>(col, alpha);
-}
-`;
 
 export interface WaterFrameContext extends HifiFrameContext {
   /** Optional explicit octahedral sky-and-arch probe (overrides `ReflectionsPass.probeView`). */
@@ -370,24 +331,21 @@ export class WaterPass implements RenderPass {
   #depthLayout: GPUBindGroupLayout | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
-  readonly #litPipelines: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
-    WATER_LIT_VARIANTS,
-  ).fill(null);
-  readonly #litReadOnlyDepthPipelines: (GPURenderPipeline | null)[] =
-    new Array<GPURenderPipeline | null>(WATER_LIT_VARIANTS).fill(null);
-  readonly #litPending = new Uint8Array(WATER_LIT_VARIANTS);
-  readonly #litReadOnlyDepthPending = new Uint8Array(WATER_LIT_VARIANTS);
+  readonly #litPipelines = new Map<number, GPURenderPipeline>();
+  readonly #litReadOnlyDepthPipelines = new Map<number, GPURenderPipeline>();
+  readonly #litPending = new Set<number>();
+  readonly #litReadOnlyDepthPending = new Set<number>();
   #litDescTemplate: GPURenderPipelineDescriptor | null = null;
   #litReadOnlyDepthDescTemplate: GPURenderPipelineDescriptor | null = null;
   #litVertexBase: GPUVertexState | null = null;
   #litFragmentBase: GPUFragmentState | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
-  readonly #prepassPipelines: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
-    WATER_PREPASS_VARIANTS,
-  ).fill(null);
-  readonly #prepassPending = new Uint8Array(WATER_PREPASS_VARIANTS);
+  readonly #prepassPipelines = new Map<number, GPURenderPipeline>();
+  readonly #prepassPending = new Set<number>();
   #prepassDescTemplate: GPURenderPipelineDescriptor | null = null;
   #prepassFragmentBase: GPUFragmentState | null = null;
+  readonly #seasonLook: SeasonLook = createSeasonLook();
+  #hasExplicitSeason = false;
   #underwaterLayout: GPUBindGroupLayout | null = null;
   #underwaterPipeline: GPURenderPipeline | null = null;
   #underwaterReadOnlyDepthPipeline: GPURenderPipeline | null = null;
@@ -455,8 +413,10 @@ export class WaterPass implements RenderPass {
   #preparedCoarseCount = 0;
   #preparedCanFly = true;
   #preparedHasMicro = true;
+  #preparedHasNearDetail = true;
   #preparedHasOneill = true;
   #preparedHasFarFade = true;
+  #preparedCoarsePreDist3DSq = Number.POSITIVE_INFINITY;
   #prepassEnabled = false;
   #lastDrawn = 0;
   #lastUnderwaterDepthM = 0;
@@ -544,6 +504,30 @@ export class WaterPass implements RenderPass {
     this.#look = look;
   }
 
+  /** Synchronizes CPU-side SeasonLook with Renderer so non-winter frames compile with W_HAS_ICE=0. */
+  prepareFrameUniforms(
+    _ring: RingSpec,
+    _view: Readonly<ViewState>,
+    _timeS: number,
+    _quality: Quality,
+    inputs: { readonly season?: Readonly<SeasonLook> },
+  ): void {
+    if (inputs.season !== undefined) {
+      sanitizeSeasonLook(inputs.season, this.#seasonLook);
+      this.#hasExplicitSeason = true;
+    }
+  }
+
+  /** Updates CPU-side SeasonLook directly; null restores neutral. */
+  setSeasonLook(look: Readonly<SeasonLook> | null): void {
+    sanitizeSeasonLook(look, this.#seasonLook);
+    this.#hasExplicitSeason = true;
+  }
+
+  #hasIceNow(): boolean {
+    return !this.#hasExplicitSeason || this.#seasonLook.snow > WATER_ICE_SNOW_LO;
+  }
+
   setWindWaveGain(gain: number): void {
     if (Number.isFinite(gain)) this.#windWaveGain = Math.max(0, gain);
   }
@@ -623,6 +607,7 @@ export class WaterPass implements RenderPass {
     this.#preparedCoarsePrepassCount = 0;
     this.#preparedCoarsePreNoDiscCount = 0;
     this.#preparedCoarseCount = 0;
+    this.#preparedCoarsePreDist3DSq = Number.POSITIVE_INFINITY;
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -720,15 +705,21 @@ export class WaterPass implements RenderPass {
 
     const initIsHero = QUALITY_LEVEL_OF[this.#quality] === 'hero';
     const initHasEmissive = this.#hasEmissiveLook();
-    const initKey =
-      (initIsHero ? 128 : 0) |
-      (initHasEmissive ? 64 : 0) |
-      (initIsHero ? 32 : 0) |
-      (initIsHero ? 16 : 0) |
-      8 |
-      4 |
-      2 |
-      1;
+    const initLitOpts: WaterLitSpecOpts = {
+      isHero: initIsHero,
+      hasEmissive: initHasEmissive,
+      hasSceneCopy: initIsHero,
+      hasRefl: initIsHero,
+      canFly: true,
+      hasMicro: true,
+      hasOneill: true,
+      hasFarFade: true,
+      hwDepth: false,
+      hasIce: true,
+      hasNearDetail: true,
+      isMidOrFar: false,
+    };
+    const initKey = waterLitPipelineKey(initLitOpts);
 
     const litFragmentBase: GPUFragmentState = {
       module: waterMod,
@@ -763,30 +754,20 @@ export class WaterPass implements RenderPass {
         depthCompare: 'greater',
       },
     };
-    const initLitConstants = {
-      W_IS_HERO: initIsHero ? 1 : 0,
-      W_HAS_EMISSIVE: initHasEmissive ? 1 : 0,
-      W_HAS_SCENE_COPY: initIsHero ? 1 : 0,
-      W_HAS_REFL: initIsHero ? 1 : 0,
-      W_CAN_FLY: 1,
-      W_HAS_MICRO: 1,
-      W_HAS_ONEILL_LIT: 1,
-      W_HAS_FAR_LIT: 1,
-    };
     const litDesc: GPURenderPipelineDescriptor = {
       ...litDescTemplate,
-      vertex: { ...vertexState, constants: { W_IS_HERO: initIsHero ? 1 : 0 } },
+      vertex: { ...vertexState, constants: buildWaterVertSpecConstants(initIsHero, true) },
       fragment: {
         ...litFragmentBase,
-        constants: { ...initLitConstants, W_HW_DEPTH: 0 },
+        constants: buildWaterLitSpecConstants(initLitOpts),
       },
     };
     const litReadOnlyDepthDesc: GPURenderPipelineDescriptor = {
       ...litReadOnlyDepthDescTemplate,
-      vertex: { ...vertexState, constants: { W_IS_HERO: initIsHero ? 1 : 0 } },
+      vertex: { ...vertexState, constants: buildWaterVertSpecConstants(initIsHero, true) },
       fragment: {
         ...litFragmentBase,
-        constants: { ...initLitConstants, W_HW_DEPTH: 1 },
+        constants: buildWaterLitSpecConstants({ ...initLitOpts, hwDepth: true }),
       },
     };
     const prepassFragmentBase: GPUFragmentState = {
@@ -800,7 +781,11 @@ export class WaterPass implements RenderPass {
     const prepassDescTemplate: GPURenderPipelineDescriptor = {
       label: 'water.prepass',
       layout: prepassPipelineLayout,
-      vertex: { ...vertexState, entryPoint: 'vsPrepass', constants: { W_IS_HERO: 1 } },
+      vertex: {
+        ...vertexState,
+        entryPoint: 'vsPrepass',
+        constants: buildWaterVertSpecConstants(true, true),
+      },
       fragment: prepassFragmentBase,
       primitive: {
         topology: 'triangle-list',
@@ -813,17 +798,19 @@ export class WaterPass implements RenderPass {
         depthCompare: 'greater',
       },
     };
+    const initPrepassOpts = {
+      canFly: true,
+      hasMicro: true,
+      hasOneill: true,
+      hasFarFade: true,
+      noDiscard: false,
+      hasIce: true,
+    };
     const prepassDesc: GPURenderPipelineDescriptor = {
       ...prepassDescTemplate,
       fragment: {
         ...prepassFragmentBase,
-        constants: {
-          W_CAN_FLY: 1,
-          W_HAS_MICRO: 1,
-          W_HAS_ONEILL_PREPASS: 1,
-          W_HAS_FAR_PREPASS: 1,
-          W_PREPASS_DISCARD: 1,
-        },
+        constants: buildWaterPrepassSpecConstants(initPrepassOpts),
       },
     };
     const uwDesc: GPURenderPipelineDescriptor = {
@@ -970,21 +957,21 @@ export class WaterPass implements RenderPass {
       this.#rippleTex = ripples.texture;
       this.#rippleView = ripples.view;
       this.#rippleSampler = ripples.sampler;
-      this.#litPipelines.fill(null);
-      this.#litReadOnlyDepthPipelines.fill(null);
-      this.#litPending.fill(0);
-      this.#litReadOnlyDepthPending.fill(0);
-      this.#litPipelines[initKey] = pipeline;
-      this.#litReadOnlyDepthPipelines[initKey] = readOnlyDepthPipeline;
+      this.#litPipelines.clear();
+      this.#litReadOnlyDepthPipelines.clear();
+      this.#litPending.clear();
+      this.#litReadOnlyDepthPending.clear();
+      this.#litPipelines.set(initKey, pipeline);
+      this.#litReadOnlyDepthPipelines.set(initKey, readOnlyDepthPipeline);
       this.#litDescTemplate = litDescTemplate;
       this.#litReadOnlyDepthDescTemplate = litReadOnlyDepthDescTemplate;
       this.#litVertexBase = vertexState;
       this.#litFragmentBase = litFragmentBase;
       this.#pipeline = pipeline;
       this.#readOnlyDepthPipeline = readOnlyDepthPipeline;
-      this.#prepassPipelines.fill(null);
-      this.#prepassPending.fill(0);
-      this.#prepassPipelines[30] = prepassPipeline;
+      this.#prepassPipelines.clear();
+      this.#prepassPending.clear();
+      this.#prepassPipelines.set(waterPrepassPipelineKey(initPrepassOpts), prepassPipeline);
       this.#prepassDescTemplate = prepassDescTemplate;
       this.#prepassFragmentBase = prepassFragmentBase;
       this.#prepassPipeline = prepassPipeline;
@@ -1007,27 +994,31 @@ export class WaterPass implements RenderPass {
 
   #drawBatches(
     pass: GPURenderPassEncoder,
-    pipeline: GPURenderPipeline,
+    nearPipe: GPURenderPipeline | null,
+    midPipe: GPURenderPipeline | null,
+    farPipe: GPURenderPipeline | null,
+    coarsePrePipe: GPURenderPipeline | null,
     depthBindGroup: GPUBindGroup | null,
   ): void {
     if (!this.#bindGroup || !this.#vertexBuffer || !this.#indexBuffer) return;
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    if (depthBindGroup) {
-      pass.setBindGroup(1, depthBindGroup);
-    }
-    pass.setVertexBuffer(0, this.#vertexBuffer);
-    const fineCount =
-      this.#preparedNearFineCount + this.#preparedMidFineCount + this.#preparedMidLitOnlyCount;
-    const coarseCount = this.#preparedCoarseCount;
-    if (fineCount > 0) {
-      pass.setIndexBuffer(this.#indexBuffer, 'uint16');
-      pass.drawIndexed(this.#indexCount, fineCount, 0, 0, 0);
-    }
-    if (coarseCount > 0 && this.#coarseIndexBuffer) {
-      pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
-      pass.drawIndexed(this.#coarseIndexCount, coarseCount, 0, 0, fineCount);
-    }
+    drawWaterLitSlices(pass, {
+      bindGroup: this.#bindGroup,
+      depthBindGroup,
+      vertexBuffer: this.#vertexBuffer,
+      indexBuffer: this.#indexBuffer,
+      coarseIndexBuffer: this.#coarseIndexBuffer,
+      indexCount: this.#indexCount,
+      coarseIndexCount: this.#coarseIndexCount,
+      nearCount: this.#preparedNearFineCount,
+      midCount: this.#preparedMidFineCount,
+      midLitCount: this.#preparedMidLitOnlyCount,
+      coarseCount: this.#preparedCoarseCount,
+      coarsePreCount: this.#preparedCoarsePrepassCount,
+      nearPipe,
+      midPipe,
+      farPipe,
+      coarsePrePipe,
+    });
   }
 
   #drawPrepassGroup(
@@ -1172,27 +1163,28 @@ export class WaterPass implements RenderPass {
     const totalPrepass =
       this.#preparedNearFineCount + this.#preparedMidFineCount + this.#preparedCoarsePrepassCount;
     const discCount = totalPrepass - noDiscCount;
+    const hasIce = this.#hasIceNow();
     const noDiscPipe =
       noDiscCount > 0
-        ? (this.#resolvePrepassPipeline(
-            device,
-            this.#preparedCanFly,
-            this.#preparedHasMicro,
-            this.#preparedHasOneill,
-            this.#preparedHasFarFade,
-            true,
-          ) ?? prepassPipeline)
+        ? (this.#resolvePrepassPipeline(device, {
+            canFly: this.#preparedCanFly,
+            hasMicro: this.#preparedHasMicro,
+            hasOneill: this.#preparedHasOneill,
+            hasFarFade: this.#preparedHasFarFade,
+            noDiscard: true,
+            hasIce,
+          }) ?? prepassPipeline)
         : null;
     const discPipe =
       discCount > 0
-        ? (this.#resolvePrepassPipeline(
-            device,
-            this.#preparedCanFly,
-            this.#preparedHasMicro,
-            this.#preparedHasOneill,
-            this.#preparedHasFarFade,
-            false,
-          ) ?? prepassPipeline)
+        ? (this.#resolvePrepassPipeline(device, {
+            canFly: this.#preparedCanFly,
+            hasMicro: this.#preparedHasMicro,
+            hasOneill: this.#preparedHasOneill,
+            hasFarFade: this.#preparedHasFarFade,
+            noDiscard: false,
+            hasIce,
+          }) ?? prepassPipeline)
         : null;
     this.#drawPrepassBatches(pass, noDiscPipe, discPipe);
   }
@@ -1229,78 +1221,124 @@ export class WaterPass implements RenderPass {
         const hasEmissive = em0 * em0 + em1 * em1 + em2 * em2 > 1e-8;
         const hasSceneCopy = (p[19] ?? 0) > 0.5;
         const hasRefl = (p[23] ?? 0) > 0.5;
-        const useHwDepth =
-          sharedObj !== undefined
-            ? Boolean(sharedObj.hasDepth && sharedObj.hasReadOnlyDepth)
-            : Boolean(ctx.depthView && this.#readOnlyDepthPipeline);
-        const litDepthless = !useHwDepth
-          ? (this.#resolveLitPipeline(
-              device,
-              isHero,
-              hasEmissive,
-              hasSceneCopy,
-              hasRefl,
-              this.#preparedCanFly,
-              this.#preparedHasMicro,
-              this.#preparedHasOneill,
-              this.#preparedHasFarFade,
-              false,
-            ) ?? pipeline)
-          : pipeline;
-        const litReadOnlyDepth = useHwDepth
-          ? (this.#resolveLitPipeline(
-              device,
-              isHero,
-              hasEmissive,
-              hasSceneCopy,
-              hasRefl,
-              this.#preparedCanFly,
-              this.#preparedHasMicro,
-              this.#preparedHasOneill,
-              this.#preparedHasFarFade,
-              true,
-            ) ?? this.#readOnlyDepthPipeline)
-          : this.#readOnlyDepthPipeline;
-        const sharedLitPipe = resolveSharedColorPipeline(sharedObj, litDepthless, litReadOnlyDepth);
-        if (sharedObj && sharedLitPipe) {
-          applySharedColorViewport(
-            sharedObj.encoder,
-            ctx.targets?.internalWidth,
-            ctx.targets?.internalHeight,
-            ctx.width,
-            ctx.height,
-          );
-          this.#drawBatches(sharedObj.encoder, sharedLitPipe, this.#depthBindGroup);
-        } else if (ctx.colorView && ctx.encoder) {
-          const standaloneHwDepth = Boolean(ctx.depthView && litReadOnlyDepth);
-          let pass: GPURenderPassEncoder | null = null;
-          try {
-            this.#colorAttachment.view = ctx.colorView;
-            if (standaloneHwDepth) {
-              this.#depthReadOnlyAttachment.view = ctx.depthView;
-              pass = ctx.encoder.beginRenderPass(this.#passDescHwDepth);
-            } else {
-              pass = ctx.encoder.beginRenderPass(this.#passDesc);
-            }
+        const canDrawShared = Boolean(
+          sharedObj?.encoder &&
+            (!sharedObj.hasDepth || (sharedObj.hasReadOnlyDepth && this.#readOnlyDepthPipeline)),
+        );
+        const useHwDepth = canDrawShared
+          ? Boolean(sharedObj?.hasDepth && sharedObj?.hasReadOnlyDepth)
+          : Boolean(ctx.depthView && this.#readOnlyDepthPipeline);
+        if (canDrawShared || (ctx.colorView && ctx.encoder)) {
+          const fallbackPipe = (useHwDepth ? this.#readOnlyDepthPipeline : pipeline) ?? pipeline;
+          const baseOpts: WaterLitSpecOpts = {
+            isHero,
+            hasEmissive,
+            hasSceneCopy,
+            hasRefl,
+            canFly: this.#preparedCanFly,
+            hasMicro: this.#preparedHasMicro,
+            hasOneill: this.#preparedHasOneill,
+            hasFarFade: this.#preparedHasFarFade,
+            hwDepth: useHwDepth,
+            hasIce: this.#hasIceNow(),
+            hasNearDetail: this.#preparedHasNearDetail,
+            isMidOrFar: !this.#preparedHasNearDetail,
+          };
+          const nearCount = this.#preparedNearFineCount;
+          const midCount = this.#preparedMidFineCount;
+          const coarsePreCount = this.#preparedCoarsePrepassCount;
+          const farCount =
+            this.#preparedMidLitOnlyCount + (this.#preparedCoarseCount - coarsePreCount);
+          const coarsePreDistSq = this.#preparedCoarsePreDist3DSq;
+          const coarsePreNear =
+            coarsePreDistSq < WATER_NEAR_DETAIL_DIST_M * WATER_NEAR_DETAIL_DIST_M;
+          const coarsePreMicro =
+            coarsePreDistSq < WATER_MICRO_DETAIL_CLEAR_DIST_M * WATER_MICRO_DETAIL_CLEAR_DIST_M;
+          const needMidPipe = midCount > 0 || (coarsePreCount > 0 && !coarsePreNear);
+          const nearPipe =
+            nearCount > 0 ? (this.#resolveLitPipeline(device, baseOpts) ?? fallbackPipe) : null;
+          const midPipe = needMidPipe
+            ? (this.#resolveLitPipeline(device, {
+                ...baseOpts,
+                hasMicro: false,
+                hasNearDetail: false,
+                isMidOrFar: true,
+              }) ?? fallbackPipe)
+            : null;
+          const farPipe =
+            farCount > 0
+              ? (this.#resolveLitPipeline(device, {
+                  ...baseOpts,
+                  hasRefl: false,
+                  hasMicro: false,
+                  hasNearDetail: false,
+                  isMidOrFar: true,
+                }) ?? fallbackPipe)
+              : null;
+          const coarsePrePipe =
+            coarsePreCount === 0
+              ? null
+              : !coarsePreNear
+                ? midPipe
+                : nearPipe &&
+                    coarsePreMicro === baseOpts.hasMicro &&
+                    coarsePreNear === baseOpts.hasNearDetail
+                  ? nearPipe
+                  : (this.#resolveLitPipeline(device, {
+                      ...baseOpts,
+                      hasMicro: coarsePreMicro,
+                      hasNearDetail: true,
+                      isMidOrFar: false,
+                    }) ?? fallbackPipe);
+          if (canDrawShared && sharedObj) {
             applySharedColorViewport(
-              pass,
+              sharedObj.encoder,
               ctx.targets?.internalWidth,
               ctx.targets?.internalHeight,
               ctx.width,
               ctx.height,
             );
             this.#drawBatches(
-              pass,
-              standaloneHwDepth && litReadOnlyDepth ? litReadOnlyDepth : litDepthless,
+              sharedObj.encoder,
+              nearPipe,
+              midPipe,
+              farPipe,
+              coarsePrePipe,
               this.#depthBindGroup,
             );
-          } finally {
+          } else if (ctx.colorView && ctx.encoder) {
+            let pass: GPURenderPassEncoder | null = null;
             try {
-              pass?.end();
+              this.#colorAttachment.view = ctx.colorView;
+              if (useHwDepth) {
+                this.#depthReadOnlyAttachment.view = ctx.depthView;
+                pass = ctx.encoder.beginRenderPass(this.#passDescHwDepth);
+              } else {
+                pass = ctx.encoder.beginRenderPass(this.#passDesc);
+              }
+              applySharedColorViewport(
+                pass,
+                ctx.targets?.internalWidth,
+                ctx.targets?.internalHeight,
+                ctx.width,
+                ctx.height,
+              );
+              this.#drawBatches(
+                pass,
+                nearPipe,
+                midPipe,
+                farPipe,
+                coarsePrePipe,
+                this.#depthBindGroup,
+              );
             } finally {
-              const none = undefined as unknown as GPUTextureView;
-              this.#colorAttachment.view = none;
-              this.#depthReadOnlyAttachment.view = none;
+              try {
+                pass?.end();
+              } finally {
+                const none = undefined as unknown as GPUTextureView;
+                this.#colorAttachment.view = none;
+                this.#depthReadOnlyAttachment.view = none;
+              }
             }
           }
         }
@@ -1422,33 +1460,31 @@ export class WaterPass implements RenderPass {
 
   #resolvePipelineVariant(
     device: GPUDevice,
-    cache: (GPURenderPipeline | null)[],
-    pending: Uint8Array,
+    cache: Map<number, GPURenderPipeline>,
+    pending: Set<number>,
     key: number,
     fallbackKey: number,
     baseFallback: GPURenderPipeline | null,
     makeDesc: () => GPURenderPipelineDescriptor | null,
   ): GPURenderPipeline | null {
-    const cached = cache[key];
+    const cached = cache.get(key);
     if (cached) return cached;
-    const fallback = cache[fallbackKey] ?? baseFallback;
-    if (pending[key]) return fallback;
+    const fallback = cache.get(fallbackKey) ?? baseFallback;
+    if (pending.has(key)) return fallback;
     const desc = makeDesc();
     if (!desc) return fallback;
     if (typeof device.createRenderPipelineAsync === 'function') {
-      pending[key] = 1;
+      pending.add(key);
       const gen = this.#initGen;
       const p = device
         .createRenderPipelineAsync(desc)
         .then(
           (compiled) => {
-            pending[key] = 0;
-            if (this.#initGen === gen && this.#device === device) {
-              cache[key] = compiled;
-            }
+            pending.delete(key);
+            if (this.#initGen === gen && this.#device === device) cache.set(key, compiled);
           },
           () => {
-            pending[key] = 0;
+            pending.delete(key);
           },
         )
         .finally(() => {
@@ -1460,88 +1496,43 @@ export class WaterPass implements RenderPass {
     if (typeof device.createRenderPipeline !== 'function') return fallback;
     try {
       const compiled = device.createRenderPipeline(desc);
-      cache[key] = compiled;
+      cache.set(key, compiled);
       return compiled;
     } catch {
       return fallback;
     }
   }
 
-  #resolveLitPipeline(
-    device: GPUDevice,
-    isHero: boolean,
-    hasEmissive: boolean,
-    hasSceneCopy: boolean,
-    hasRefl: boolean,
-    canFly: boolean,
-    hasMicro: boolean,
-    hasOneill: boolean,
-    hasFarFade: boolean,
-    hwDepth: boolean,
-  ): GPURenderPipeline | null {
-    const key =
-      (isHero ? 128 : 0) |
-      (hasEmissive ? 64 : 0) |
-      (hasSceneCopy ? 32 : 0) |
-      (hasRefl ? 16 : 0) |
-      (canFly ? 8 : 0) |
-      (hasMicro ? 4 : 0) |
-      (hasOneill ? 2 : 0) |
-      (hasFarFade ? 1 : 0);
+  #resolveLitPipeline(device: GPUDevice, opts: WaterLitSpecOpts): GPURenderPipeline | null {
+    const key = waterLitPipelineKey(opts);
     return this.#resolvePipelineVariant(
       device,
-      hwDepth ? this.#litReadOnlyDepthPipelines : this.#litPipelines,
-      hwDepth ? this.#litReadOnlyDepthPending : this.#litPending,
+      opts.hwDepth ? this.#litReadOnlyDepthPipelines : this.#litPipelines,
+      opts.hwDepth ? this.#litReadOnlyDepthPending : this.#litPending,
       key,
-      key | 15,
-      hwDepth ? this.#readOnlyDepthPipeline : this.#pipeline,
+      (key & ~127) | 126,
+      opts.hwDepth ? this.#readOnlyDepthPipeline : this.#pipeline,
       () => {
-        const tpl = hwDepth ? this.#litReadOnlyDepthDescTemplate : this.#litDescTemplate;
+        const tpl = opts.hwDepth ? this.#litReadOnlyDepthDescTemplate : this.#litDescTemplate;
         const vBase = this.#litVertexBase;
         const fBase = this.#litFragmentBase;
         if (!tpl || !vBase || !fBase) return null;
         return {
           ...tpl,
-          vertex: { ...vBase, constants: { W_IS_HERO: isHero ? 1 : 0 } },
-          fragment: {
-            ...fBase,
-            constants: {
-              W_IS_HERO: isHero ? 1 : 0,
-              W_HAS_EMISSIVE: hasEmissive ? 1 : 0,
-              W_HAS_SCENE_COPY: hasSceneCopy ? 1 : 0,
-              W_HAS_REFL: hasRefl ? 1 : 0,
-              W_CAN_FLY: canFly ? 1 : 0,
-              W_HAS_MICRO: hasMicro ? 1 : 0,
-              W_HW_DEPTH: hwDepth ? 1 : 0,
-              W_HAS_ONEILL_LIT: hasOneill ? 1 : 0,
-              W_HAS_FAR_LIT: hasFarFade ? 1 : 0,
-            },
-          },
+          vertex: { ...vBase, constants: buildWaterVertSpecConstants(opts.isHero, opts.hasIce) },
+          fragment: { ...fBase, constants: buildWaterLitSpecConstants(opts) },
         };
       },
     );
   }
 
-  #resolvePrepassPipeline(
-    device: GPUDevice,
-    canFly: boolean,
-    hasMicro: boolean,
-    hasOneill: boolean,
-    hasFarFade: boolean,
-    noDiscard: boolean,
-  ): GPURenderPipeline | null {
-    const key =
-      (canFly ? 16 : 0) |
-      (hasMicro ? 8 : 0) |
-      (hasOneill ? 4 : 0) |
-      (hasFarFade ? 2 : 0) |
-      (noDiscard ? 1 : 0);
+  #resolvePrepassPipeline(device: GPUDevice, opts: WaterPrepassSpecOpts): GPURenderPipeline | null {
     return this.#resolvePipelineVariant(
       device,
       this.#prepassPipelines,
       this.#prepassPending,
-      key,
-      30,
+      waterPrepassPipelineKey(opts),
+      61,
       this.#prepassPipeline,
       () => {
         const tpl = this.#prepassDescTemplate;
@@ -1549,16 +1540,8 @@ export class WaterPass implements RenderPass {
         if (!tpl || !fBase) return null;
         return {
           ...tpl,
-          fragment: {
-            ...fBase,
-            constants: {
-              W_CAN_FLY: canFly ? 1 : 0,
-              W_HAS_MICRO: hasMicro ? 1 : 0,
-              W_HAS_ONEILL_PREPASS: hasOneill ? 1 : 0,
-              W_HAS_FAR_PREPASS: hasFarFade ? 1 : 0,
-              W_PREPASS_DISCARD: noDiscard ? 0 : 1,
-            },
-          },
+          vertex: { ...tpl.vertex, constants: buildWaterVertSpecConstants(true, opts.hasIce) },
+          fragment: { ...fBase, constants: buildWaterPrepassSpecConstants(opts) },
         };
       },
     );
@@ -1732,6 +1715,7 @@ export class WaterPass implements RenderPass {
     let coarsePreDiscCount = 0;
     let coarseLitOnlyCount = 0;
     let minDrawnDist3DSq = Number.POSITIVE_INFINITY;
+    let minCoarsePreDist3DSq = Number.POSITIVE_INFINITY;
     let minDrawnSurfaceM = Number.POSITIVE_INFINITY;
     this.#preparedCanFly = true;
     this.#preparedHasMicro = true;
@@ -1898,6 +1882,9 @@ export class WaterPass implements RenderPass {
       let idx: number;
       if (useCoarse) {
         if (inPrepassRange) {
+          if (nearDist3DSq < minCoarsePreDist3DSq) {
+            minCoarsePreDist3DSq = nearDist3DSq;
+          }
           if (noDiscardTile) {
             dst = coarsePreOut;
             idx = coarsePreNoDiscCount++;
@@ -1952,6 +1939,7 @@ export class WaterPass implements RenderPass {
     this.#preparedCoarsePrepassCount = coarsePrepassCount;
     this.#preparedCoarsePreNoDiscCount = coarsePreNoDiscCount;
     this.#preparedCoarseCount = coarseCount;
+    this.#preparedCoarsePreDist3DSq = minCoarsePreDist3DSq;
     this.#preparedHasFarFade = needFarFadePrepass;
     if (drawCount === 0) return 0;
     this.#preparedCanFly = !(
@@ -1964,6 +1952,11 @@ export class WaterPass implements RenderPass {
       hasView &&
       hasCamH &&
       minDrawnDist3DSq >= WATER_MICRO_DETAIL_CLEAR_DIST_M * WATER_MICRO_DETAIL_CLEAR_DIST_M
+    );
+    this.#preparedHasNearDetail = !(
+      hasView &&
+      hasCamH &&
+      minDrawnDist3DSq >= WATER_NEAR_DETAIL_DIST_M * WATER_NEAR_DETAIL_DIST_M
     );
 
     if (!this.#refreshBindings(device, ctx, cache, false)) {
@@ -2374,21 +2367,23 @@ export class WaterPass implements RenderPass {
     this.#lastUnderwaterDepthM = 0;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
-    this.#litPipelines.fill(null);
-    this.#litReadOnlyDepthPipelines.fill(null);
-    this.#litPending.fill(0);
-    this.#litReadOnlyDepthPending.fill(0);
+    this.#litPipelines.clear();
+    this.#litReadOnlyDepthPipelines.clear();
+    this.#litPending.clear();
+    this.#litReadOnlyDepthPending.clear();
     this.#litDescTemplate = null;
     this.#litReadOnlyDepthDescTemplate = null;
     this.#litVertexBase = null;
     this.#litFragmentBase = null;
     this.#prepassPipeline = null;
-    this.#prepassPipelines.fill(null);
-    this.#prepassPending.fill(0);
+    this.#prepassPipelines.clear();
+    this.#prepassPending.clear();
     this.#prepassDescTemplate = null;
     this.#prepassFragmentBase = null;
     this.#preparedCanFly = true;
     this.#preparedHasMicro = true;
+    this.#preparedHasNearDetail = true;
+    this.#preparedCoarsePreDist3DSq = Number.POSITIVE_INFINITY;
     this.#underwaterPipeline = null;
     this.#underwaterReadOnlyDepthPipeline = null;
     this.#usingF16 = false;
