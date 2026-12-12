@@ -1,3 +1,19 @@
-// @arcward/capabilities: Shared capability definitions and offline tool search
-// Public entry point. Other packages may import only from here.
-export {};
+export {
+  type Capability,
+  type CapabilityMetadata,
+  type CapabilitySummary,
+  defineCapability,
+  META_TOOLS,
+  type Surface,
+  toPromptApiTools,
+  toRemoteMcpTools,
+  toWebMcpTools,
+} from './registry.ts';
+export { buildSearchIndex, createToolSearch, findTools, type SearchObserver } from './search.ts';
+export {
+  type Args,
+  type InputSchema,
+  type Schema,
+  type Validation,
+  validateArgs,
+} from './validate.ts';
