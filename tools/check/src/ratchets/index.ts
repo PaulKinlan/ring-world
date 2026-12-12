@@ -5,6 +5,8 @@ import { checkDefaultFlagsCeiling, type DefaultFlagsOptions } from './default-fl
 import { checkMaxSourceLoc, type MaxLocOptions } from './max-loc.ts';
 
 export interface RatchetOptions {
+  /** Skip `checkBundleBudget` (used by Phase 1 `pnpm check` before Phase 2a `@arcward/web:build`, #5477). */
+  readonly skipBundleBudget?: boolean;
   readonly bundleBudget?: BundleBudgetOptions;
   readonly defaultFlags?: DefaultFlagsOptions;
   readonly maxLoc?: MaxLocOptions;
@@ -14,7 +16,7 @@ export interface RatchetOptions {
 /** Runs all four anti-bloat ratchets on the active `RepoSnapshot`. */
 export function runRatchets(root: string, options: RatchetOptions = {}): string[] {
   return [
-    ...checkBundleBudget(root, options.bundleBudget),
+    ...(options.skipBundleBudget ? [] : checkBundleBudget(root, options.bundleBudget)),
     ...checkDefaultFlagsCeiling(root, options.defaultFlags),
     ...checkMaxSourceLoc(root, options.maxLoc),
     ...checkDeadPassesAndExports(root, options.deadCode),
