@@ -6,8 +6,10 @@ import { aliasRingKey } from './id-alias.ts';
 import { MCP_RESOURCE_TEMPLATES, MCP_RESOURCES } from './resources-prompts.ts';
 import { MCP_TOOLS } from './tools.ts';
 import {
+  buildWorldTransitAndCaves,
   type ListActiveSharedWorldsResult,
   type PlanOrbitalLaunchResult,
+  planOrbitalLaunch,
   validateStrictRingKey,
   type WorldTransitAndCavesResource,
 } from './v9-orbital-shared-transit.ts';
@@ -274,6 +276,117 @@ describe('Remote MCP v9 — plan_orbital_launch (19th), list_active_shared_world
       if (key === 'island-three-banded') {
         expect(data.normalizedBandPairs).toBe(3);
       }
+    }
+  });
+
+  it('preserves non-Island-Three cylinder geometry and cylinder= share URLs in plan_orbital_launch and transit-and-caves (#5370)', () => {
+    const presetCases = [
+      {
+        ringKey: 'closed-cylinder',
+        expectedCylinder: 'closed-cylinder',
+        expectedClass: 'Island Three',
+        expectedMinAbsU: 15_000,
+        expectedBandsParam: null,
+      },
+      {
+        ringKey: 'island-three',
+        expectedCylinder: 'closed-cylinder',
+        expectedClass: 'Island Three',
+        expectedMinAbsU: 15_000,
+        expectedBandsParam: null,
+      },
+      {
+        ringKey: 'banded-cylinder',
+        expectedCylinder: 'banded-cylinder',
+        expectedClass: 'Island Three',
+        expectedMinAbsU: 15_000,
+        expectedBandsParam: '6',
+      },
+      {
+        ringKey: 'island-three-banded',
+        expectedCylinder: 'banded-cylinder',
+        expectedClass: 'Island Three',
+        expectedMinAbsU: 15_000,
+        expectedBandsParam: '6',
+      },
+      {
+        ringKey: 'deep-cylinder',
+        expectedCylinder: 'deep-cylinder',
+        expectedClass: 'Deep Cylinder',
+        expectedMinAbsU: 24_000,
+        expectedBandsParam: null,
+      },
+      {
+        ringKey: 'rama',
+        expectedCylinder: 'deep-cylinder',
+        expectedClass: 'Deep Cylinder',
+        expectedMinAbsU: 24_000,
+        expectedBandsParam: null,
+      },
+      {
+        ringKey: 'topopolis',
+        expectedCylinder: 'topopolis',
+        expectedClass: 'Deep Cylinder',
+        expectedMinAbsU: 240_000,
+        expectedBandsParam: null,
+      },
+      {
+        ringKey: 'heavens-river',
+        expectedCylinder: 'topopolis',
+        expectedClass: 'Deep Cylinder',
+        expectedMinAbsU: 240_000,
+        expectedBandsParam: null,
+      },
+    ] as const;
+
+    for (const c of presetCases) {
+      const launch = planOrbitalLaunch({ ringKey: c.ringKey });
+      expect(launch.ok, c.ringKey).toBe(true);
+      if (launch.ok) {
+        expect(launch.result.habitatClass, c.ringKey).toBe(c.expectedClass);
+        expect(Math.abs(launch.result.port.pos.u), c.ringKey).toBeGreaterThanOrEqual(
+          c.expectedMinAbsU,
+        );
+        const launchUrl = new URL(launch.result.shareUrl);
+        expect(launchUrl.searchParams.get('ends'), c.ringKey).toBe('caps');
+        expect(launchUrl.searchParams.get('cylinder'), c.ringKey).toBe(c.expectedCylinder);
+        expect(launchUrl.searchParams.get('bands'), c.ringKey).toBe(c.expectedBandsParam);
+      }
+
+      const transit = buildWorldTransitAndCaves(c.ringKey);
+      expect(transit, c.ringKey).not.toBeNull();
+      if (transit) {
+        expect(transit.habitatClass, c.ringKey).toBe(c.expectedClass);
+        const transitUrl = new URL(transit.shareUrl);
+        expect(transitUrl.searchParams.get('ends'), c.ringKey).toBe('caps');
+        expect(transitUrl.searchParams.get('cylinder'), c.ringKey).toBe(c.expectedCylinder);
+        expect(transitUrl.searchParams.get('bands'), c.ringKey).toBe(c.expectedBandsParam);
+      }
+    }
+
+    // Overriding bands on rama / topopolis must preserve their cylinder radius & length (never shrink to Island Three).
+    for (const bands of [3, 6] as const) {
+      const ramaBanded = planOrbitalLaunch({ ringKey: 'rama', ends: 'caps', bands });
+      expect(ramaBanded.ok).toBe(true);
+      if (ramaBanded.ok) {
+        expect(ramaBanded.result.habitatClass).toBe('Deep Cylinder');
+        expect(ramaBanded.result.normalizedBandPairs).toBe(3);
+        expect(Math.abs(ramaBanded.result.port.pos.u)).toBeGreaterThanOrEqual(24_000);
+        const url = new URL(ramaBanded.result.shareUrl);
+        expect(url.searchParams.get('cylinder')).toBe('deep-cylinder');
+        expect(url.searchParams.get('bands')).toBe('6');
+      }
+    }
+
+    const topoBanded = planOrbitalLaunch({ ringKey: 'topopolis', ends: 'caps', bands: 6 });
+    expect(topoBanded.ok).toBe(true);
+    if (topoBanded.ok) {
+      expect(topoBanded.result.habitatClass).toBe('Deep Cylinder');
+      expect(Math.abs(topoBanded.result.port.pos.u)).toBeGreaterThanOrEqual(240_000);
+      const url = new URL(topoBanded.result.shareUrl);
+      expect(url.searchParams.get('cylinder')).toBe('topopolis');
+      expect(url.searchParams.get('gen')).toBe('topopolis-v1');
+      expect(url.searchParams.get('bands')).toBe('6');
     }
   });
 

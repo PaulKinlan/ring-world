@@ -211,6 +211,122 @@ describe('Remote MCP v8 — find_landmark_vista (18th tool), terrain-profile (6t
     expect(buildWorldTerrainProfile('island-three')?.habitatClass).toBe('Island Three');
   });
 
+  it('preserves non-Island-Three cylinder presets and canonical cylinder= share URLs (#5370)', () => {
+    const presetCases = [
+      {
+        ringKey: 'closed-cylinder',
+        expectedCylinder: 'closed-cylinder',
+        expectedClass: 'Island Three',
+        expectedBandsParam: null,
+        expectedMinWidthM: 32_000,
+      },
+      {
+        ringKey: 'island-three',
+        expectedCylinder: 'closed-cylinder',
+        expectedClass: 'Island Three',
+        expectedBandsParam: null,
+        expectedMinWidthM: 32_000,
+      },
+      {
+        ringKey: 'banded-cylinder',
+        expectedCylinder: 'banded-cylinder',
+        expectedClass: 'Island Three',
+        expectedBandsParam: '6',
+        expectedMinWidthM: 32_000,
+      },
+      {
+        ringKey: 'island-three-banded',
+        expectedCylinder: 'banded-cylinder',
+        expectedClass: 'Island Three',
+        expectedBandsParam: '6',
+        expectedMinWidthM: 32_000,
+      },
+      {
+        ringKey: 'deep-cylinder',
+        expectedCylinder: 'deep-cylinder',
+        expectedClass: 'Deep Cylinder',
+        expectedBandsParam: null,
+        expectedMinWidthM: 50_000,
+      },
+      {
+        ringKey: 'rama',
+        expectedCylinder: 'deep-cylinder',
+        expectedClass: 'Deep Cylinder',
+        expectedBandsParam: null,
+        expectedMinWidthM: 50_000,
+      },
+      {
+        ringKey: 'topopolis',
+        expectedCylinder: 'topopolis',
+        expectedClass: 'Deep Cylinder',
+        expectedBandsParam: null,
+        expectedMinWidthM: 500_000,
+      },
+      {
+        ringKey: 'heavens-river',
+        expectedCylinder: 'topopolis',
+        expectedClass: 'Deep Cylinder',
+        expectedBandsParam: null,
+        expectedMinWidthM: 500_000,
+      },
+    ] as const;
+
+    for (const c of presetCases) {
+      const prof = buildWorldTerrainProfile(c.ringKey);
+      expect(prof, c.ringKey).not.toBeNull();
+      if (prof) {
+        expect(prof.habitatClass, c.ringKey).toBe(c.expectedClass);
+        expect(prof.dimensions.widthM, c.ringKey).toBeGreaterThanOrEqual(c.expectedMinWidthM);
+        const profUrl = new URL(prof.shareUrl);
+        expect(profUrl.searchParams.get('ends'), c.ringKey).toBe('caps');
+        expect(profUrl.searchParams.get('cylinder'), c.ringKey).toBe(c.expectedCylinder);
+        expect(profUrl.searchParams.get('bands'), c.ringKey).toBe(c.expectedBandsParam);
+      }
+
+      const vista = findLandmarkVista({ ringKey: c.ringKey, feature: 'peak', count: 2 });
+      expect(vista.ok, c.ringKey).toBe(true);
+      if (vista.ok) {
+        expect(vista.result.habitatClass, c.ringKey).toBe(c.expectedClass);
+        const vistaUrl = new URL(vista.result.shareUrl);
+        expect(vistaUrl.searchParams.get('ends'), c.ringKey).toBe('caps');
+        expect(vistaUrl.searchParams.get('cylinder'), c.ringKey).toBe(c.expectedCylinder);
+        expect(vistaUrl.searchParams.get('bands'), c.ringKey).toBe(c.expectedBandsParam);
+      }
+    }
+
+    // Banded vista on rama preserves deep-cylinder preset + emits bands=6.
+    const ramaBanded = findLandmarkVista({
+      ringKey: 'rama',
+      feature: 'option-b-seam',
+      ends: 'caps',
+      bands: 6,
+      count: 2,
+    });
+    expect(ramaBanded.ok).toBe(true);
+    if (ramaBanded.ok) {
+      expect(ramaBanded.result.habitatClass).toBe('Deep Cylinder');
+      const url = new URL(ramaBanded.result.shareUrl);
+      expect(url.searchParams.get('cylinder')).toBe('deep-cylinder');
+      expect(url.searchParams.get('bands')).toBe('6');
+    }
+
+    // Custom ring key with topopolis-v1 uses Topopolis preset (not Island Three) & cylinder=topopolis.
+    const customTopo = findLandmarkVista({
+      ringKey: 'custom-topopolis-loop',
+      generatorId: 'topopolis-v1',
+      ends: 'caps',
+      count: 2,
+    });
+    expect(customTopo.ok).toBe(true);
+    if (customTopo.ok) {
+      expect(customTopo.result.habitatClass).toBe('Deep Cylinder');
+      const url = new URL(customTopo.result.shareUrl);
+      expect(url.searchParams.get('cylinder')).toBe('topopolis');
+      expect(url.searchParams.get('gen')).toBe('topopolis-v1');
+      expect(url.searchParams.get('bands')).toBeNull();
+    }
+  });
+
   it('rejects invalid find_landmark_vista and terrain-profile inputs cleanly (-32602)', async () => {
     const env = makeEnv();
     const invalidCalls: Record<string, unknown>[] = [
