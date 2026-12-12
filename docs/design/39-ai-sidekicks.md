@@ -104,7 +104,8 @@ The model sees **three always-on tools** plus a short context card, never the wh
   budget, then runs it.
 - `sidekick_say(text)` for replies (captions, optional speech).
 
-The index is built **at build time** (keyword scoring over name, summary and tags, a few KB),
+The index is built **at build time** (keyword scoring over name, summary and tags, with interned
+input schemas; ~74 KiB for 100 capabilities as measured in #5314, not the few KB first estimated),
 so search is instant and works offline with any brain. A small **context pack** of tools is
 added automatically when it obviously applies (holding the dig tool adds `terrain.*`; flying
 adds `follow` and `land`), which saves a search round trip on the slow on-device model.
