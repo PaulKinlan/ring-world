@@ -23,18 +23,13 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { resolvePlacement } from '@arcward/sim';
-import {
-  baseHeightAt,
-  groundFor,
-  type HeroLandmarkSite,
-  heroLandmarksNear,
-  isHeroLandmarkPosInOneillWindow,
-  MODEL_SITE_TILE_LEVEL,
-  modelSitesFor,
-  type RingContext,
-  ringContext,
-} from '@arcward/worldgen';
+import { baseHeightAt, groundFor, type RingContext, ringContext } from '@arcward/worldgen';
 import type { Place } from '../world.ts';
+import {
+  type ArrivalSightlineEnv,
+  findArrivalSightlineSteps,
+  isStartPosInOptionBWindow,
+} from './arrival-sightline.ts';
 
 const DEG = Math.PI / 180;
 const TWO_PI = Math.PI * 2;
@@ -87,30 +82,6 @@ const MAX_OVERLOOK_COUNT = 24;
 /** Emit throttled `boot.start-view.progress` telemetry once main-thread slicing passes 3 slices. */
 const PROGRESS_MIN_SLICE = 4;
 const PROGRESS_EVERY_SLICES = 4;
-
-/** Arrival sightline framing bounds & candidate sampling (Wave 32, #5375). */
-const ARRIVAL_LANDMARK_MIN_M = 150;
-const ARRIVAL_LANDMARK_MAX_M = 600;
-const ARRIVAL_LANDMARK_IDEAL_M = 280;
-const ARRIVAL_MAX_PITCH_RAD = 18 * DEG;
-const ARRIVAL_OPTION_B_FRAC = 0.012;
-const ARRIVAL_OPTION_B_MARGIN_M = 64;
-const ARRIVAL_SIGHTLINE_RADII_M = [260, 380, 180, 520] as const;
-const ARRIVAL_VIEWER_OFFSETS_RAD = [
-  Math.PI,
-  0,
-  Math.PI - 25 * DEG,
-  Math.PI + 25 * DEG,
-  -25 * DEG,
-  25 * DEG,
-  Math.PI - 55 * DEG,
-  Math.PI + 55 * DEG,
-  -55 * DEG,
-  55 * DEG,
-] as const;
-const ARRIVAL_LOS_FRACTIONS = [0.2, 0.4, 0.6, 0.8] as const;
-const MAX_ARRIVAL_TARGETS = 6;
-const MAX_ARRIVAL_SIGHTLINE_VERIFY = 8;
 
 /** Height query in normalised `(ts0, s, u)` ring coordinates, metres above datum. */
 export type HeightSample = (ts0: number, s: number, u: number) => number;
@@ -201,44 +172,79 @@ function canRepeatInOuterSquare(
   return squareIndex < maxSquares - 1 && i % SQUARE_GROWTH === 0 && j % SQUARE_GROWTH === 0;
 }
 
-function isStartPosInOptionBWindow(spec: RingSpec, absSM: number, circumferenceM: number): boolean {
-  if (spec.ends !== 'caps') return false;
-  const marginM = Math.max(ARRIVAL_OPTION_B_MARGIN_M, circumferenceM * ARRIVAL_OPTION_B_FRAC);
-  return isHeroLandmarkPosInOneillWindow(
+function makeSearchEnv(
+  spec: RingSpec,
+  ground: Ground,
+  waterLevelM: number,
+  probeHeight?: HeightSample,
+) {
+  const c = spec.circumferenceM;
+  const halfW = spec.widthM / 2;
+  const safeWaterM = Number.isFinite(waterLevelM) ? waterLevelM : 0;
+  const cellCache = new Map<string, CachedCell | null>();
+  const groundAt = (s: number, u: number) => {
+    const p = fromAbsS(s, c, u, 0);
+    return ground.heightAt(p.ts0, p.s, p.u);
+  };
+  const probeAt = probeHeight
+    ? (s: number, u: number) => {
+        const p = fromAbsS(s, c, u, 0);
+        return probeHeight(p.ts0, p.s, p.u);
+      }
+    : groundAt;
+  const standsExactly = (s: number, u: number) => {
+    const placed = resolvePlacement(ground, fromAbsS(s, c, u, 0), {
+      circumferenceM: c,
+      widthM: spec.widthM,
+      waterLevelM: safeWaterM,
+    });
+    return placed.exact && placed.mode === 'walk';
+  };
+  const checkStanding = (cell: CachedCell | undefined, s: number, u: number) => {
+    if (cell?.standing !== undefined) return cell.standing;
+    const ok = standsExactly(s, u);
+    if (cell) cell.standing = ok;
+    return ok;
+  };
+  return {
     spec,
-    { ts0: 0, s: floorMod(absSM, circumferenceM) },
-    marginM,
-  );
+    c,
+    halfW,
+    safeWaterM,
+    hasProbe: Boolean(probeHeight),
+    cellCache,
+    groundAt,
+    probeAt,
+    standsExactly,
+    checkStanding,
+  };
 }
 
+type SearchEnv = ReturnType<typeof makeSearchEnv>;
+
 function readOrProbeCell(
-  spec: RingSpec,
-  circumferenceM: number,
-  probeAt: (s: number, u: number) => number,
-  cache: Map<string, CachedCell | null>,
+  env: SearchEnv,
   spotKey: string,
   shouldCache: boolean,
   s: number,
   u: number,
-  halfW: number,
-  waterLevelM: number,
 ): { h: number; cell?: CachedCell } | null {
-  if (cache.has(spotKey)) {
-    const cached = cache.get(spotKey) ?? null;
+  if (env.cellCache.has(spotKey)) {
+    const cached = env.cellCache.get(spotKey) ?? null;
     return cached ? { h: cached.h, cell: cached } : null;
   }
-  if (Math.abs(u) > halfW - 50 || isStartPosInOptionBWindow(spec, s, circumferenceM)) {
-    if (shouldCache) cache.set(spotKey, null);
+  if (Math.abs(u) > env.halfW - 50 || isStartPosInOptionBWindow(env.spec, s, env.c)) {
+    if (shouldCache) env.cellCache.set(spotKey, null);
     return null;
   }
-  const h = probeAt(s, u);
-  if (h <= waterLevelM + 1 || exceedsSlope(probeAt, s, u, h)) {
-    if (shouldCache) cache.set(spotKey, null);
+  const h = env.probeAt(s, u);
+  if (h <= env.safeWaterM + 1 || exceedsSlope(env.probeAt, s, u, h)) {
+    if (shouldCache) env.cellCache.set(spotKey, null);
     return null;
   }
   if (shouldCache) {
     const cell: CachedCell = { h };
-    cache.set(spotKey, cell);
+    env.cellCache.set(spotKey, cell);
     return { h, cell };
   }
   return { h };
@@ -289,10 +295,9 @@ function toStartView(
   circumferenceM: number,
   pitchOverride?: number,
 ): StartView {
-  const pitch = pitchOverride ?? Math.max(horizon, 0) + START_PITCH_RAD;
   return {
     pos: fromAbsS(s, circumferenceM, u, h),
-    look: [floorMod(yaw, TWO_PI), pitch],
+    look: [floorMod(yaw, TWO_PI), pitchOverride ?? Math.max(horizon, 0) + START_PITCH_RAD],
     horizonRad: horizon,
   };
 }
@@ -348,15 +353,49 @@ function scanHorizonYaw(
   return scanHorizonRayBasis(at, s, u, eye, Math.cos(yaw), Math.sin(yaw), 0, limit, false);
 }
 
+function makeProbeCandidate(
+  s: number,
+  u: number,
+  dir: 1 | -1,
+  nearness: number,
+  horizon: number,
+  order: number,
+  spotKey: string,
+): ProbeCandidate {
+  return {
+    s,
+    u,
+    dir,
+    nearness,
+    probeScore: scoreOf(horizon, nearness),
+    probeHorizon: horizon,
+    order,
+    spotKey,
+  };
+}
+
+function makeDeferred(
+  s: number,
+  u: number,
+  h: number,
+  dir: 1 | -1,
+  nearness: number,
+  order: number,
+  spotKey: string,
+  cell?: CachedCell,
+): DeferredBlocked {
+  return { s, u, h, eye: h + EYE_M, dir, nearness, order, spotKey, cell };
+}
+
 function* hydrateDeferredBlocked(
-  probeAt: (s: number, u: number) => number,
+  env: SearchEnv,
   deferred: DeferredBlocked[],
   out: ProbeCandidate[],
 ): Generator<void, void, void> {
   for (const item of deferred) {
     yield;
     const horizon = scanCachedHorizon(
-      probeAt,
+      env.probeAt,
       item.cell,
       item.dir,
       item.s,
@@ -365,16 +404,17 @@ function* hydrateDeferredBlocked(
       item.nearness,
       Number.POSITIVE_INFINITY,
     );
-    out.push({
-      s: item.s,
-      u: item.u,
-      dir: item.dir,
-      nearness: item.nearness,
-      probeScore: scoreOf(horizon, item.nearness),
-      probeHorizon: horizon,
-      order: item.order,
-      spotKey: item.spotKey,
-    });
+    out.push(
+      makeProbeCandidate(
+        item.s,
+        item.u,
+        item.dir,
+        item.nearness,
+        horizon,
+        item.order,
+        item.spotKey,
+      ),
+    );
   }
   deferred.length = 0;
 }
@@ -388,24 +428,13 @@ function compareOverlookCandidates(a: ProbeCandidate, b: ProbeCandidate): number
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
-  return (
-    pos != null &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
-  );
+  return pos != null && [pos.ts0, pos.s, pos.u, pos.h].every(Number.isFinite);
 }
 
 function isValidRingDimensions(spec: RingSpec | null | undefined): spec is RingSpec {
   return (
     spec != null &&
-    Number.isFinite(spec.radiusM) &&
-    spec.radiusM > 0 &&
-    Number.isFinite(spec.widthM) &&
-    spec.widthM > 0 &&
-    Number.isFinite(spec.circumferenceM) &&
-    spec.circumferenceM > 0
+    [spec.radiusM, spec.widthM, spec.circumferenceM].every((v) => Number.isFinite(v) && v > 0)
   );
 }
 
@@ -414,8 +443,7 @@ function safeWrappedAbsS(pos: RingPos, circumferenceM: number): number {
   if (Number.isFinite(raw) && Math.abs(pos.ts0) <= 1e12) return raw;
   const tiles = circumferenceM / TILE_BASE_M;
   if (!Number.isFinite(tiles) || !(tiles > 0)) return 0;
-  const wrappedTiles = floorMod(pos.ts0, tiles);
-  const s = wrappedTiles * TILE_BASE_M + pos.s;
+  const s = floorMod(pos.ts0, tiles) * TILE_BASE_M + pos.s;
   return Number.isFinite(s) ? floorMod(s, circumferenceM) : 0;
 }
 
@@ -429,270 +457,97 @@ function isSeparated(
   for (const existing of picked) {
     const ds = deltaPosS(existing.pos, pos, circumferenceM);
     const du = existing.pos.u - pos.u;
-    if (Number.isFinite(ds) && Number.isFinite(du) && ds * ds + du * du < minSepSq) {
-      return false;
-    }
+    if (Number.isFinite(ds) && Number.isFinite(du) && ds * ds + du * du < minSepSq) return false;
   }
   return true;
 }
 
-function makeSamplers(spec: RingSpec, ground: Ground, probeHeight?: HeightSample) {
-  const c = spec.circumferenceM;
-  const groundAt = (s: number, u: number) => {
-    const p = fromAbsS(s, c, u, 0);
-    return ground.heightAt(p.ts0, p.s, p.u);
-  };
-  const probeAt = probeHeight
-    ? (s: number, u: number) => {
-        const p = fromAbsS(s, c, u, 0);
-        return probeHeight(p.ts0, p.s, p.u);
+function* scanSquareCells(
+  env: SearchEnv,
+  s0: number,
+  u0: number,
+  step: number,
+  mul: number,
+  k: number,
+  maxSquares: number,
+  nextOrder: () => number,
+  openCandidates: ProbeCandidate[],
+  deferredBlocked: DeferredBlocked[],
+  directLimit: () => number,
+  onDirectHorizon: (
+    s: number,
+    u: number,
+    h: number,
+    dir: 1 | -1,
+    nearness: number,
+    horizon: number,
+    spotKey: string,
+    cell: CachedCell | undefined,
+  ) => void,
+): Generator<void, void, void> {
+  for (let i = -CELLS; i <= CELLS; i++) {
+    for (let j = -CELLS; j <= CELLS; j++) {
+      yield;
+      const s = s0 + i * step;
+      const u = u0 + j * step;
+      const spotKey = `${i * mul}:${j * mul}`;
+      const probed = readOrProbeCell(
+        env,
+        spotKey,
+        canRepeatInOuterSquare(k, maxSquares, i, j),
+        s,
+        u,
+      );
+      if (!probed) continue;
+      const { h, cell } = probed;
+      const eye = h + EYE_M;
+      const nearness = (Math.hypot(i, j) / CELLS) * DEG;
+      for (const dir of [1, -1] as const) {
+        const at = env.hasProbe ? env.probeAt : env.groundAt;
+        const limit = env.hasProbe ? OPEN_SCORE_LIMIT : directLimit();
+        const horizon = scanCachedHorizon(at, cell, dir, s, u, eye, nearness, limit);
+        if (!env.hasProbe) {
+          onDirectHorizon(s, u, h, dir, nearness, horizon, spotKey, cell);
+        } else if (horizon <= OPEN_RAD) {
+          openCandidates.push(
+            makeProbeCandidate(s, u, dir, nearness, horizon, nextOrder(), spotKey),
+          );
+        } else {
+          deferredBlocked.push(makeDeferred(s, u, h, dir, nearness, nextOrder(), spotKey, cell));
+        }
       }
-    : groundAt;
-  return { groundAt, probeAt };
+    }
+  }
+}
+
+function toBestView(best: Best, c: number): StartView {
+  return toStartView(best.s, best.u, best.h, best.yaw, best.horizon, c, best.pitch);
+}
+
+function yawOf(dir: 1 | -1): number {
+  return dir > 0 ? 0 : Math.PI;
+}
+
+function pickBest(
+  cur: Best | undefined,
+  s: number,
+  u: number,
+  h: number,
+  dir: 1 | -1,
+  horizon: number,
+  nearness: number,
+  canStand: () => boolean,
+): Best | undefined {
+  const score = scoreOf(horizon, nearness);
+  if ((!cur || score < cur.score) && canStand()) {
+    return { s, u, h, yaw: yawOf(dir), horizon, score };
+  }
+  return cur;
 }
 
 /**
- * The search, one candidate per step: `next()` until done gives the open start near `from`
- * (the ring's default place). `look` points along the ring: the arch rises ahead in either
- * direction.
- *
- * When `probeHeight` is passed (for example uncarved `baseHeightAt`), each square is
- * screened without touching `ground`, and `ground` is queried only to verify ranked
- * candidates in ascending score order (deferring blocked candidates unless no open spot
- * is found across the ring width).
+ * The search, one candidate per step: `next()` until done gives the open start near `from`.
  */
-function shortestAbsDeltaS(fromAbsS: number, toAbsS: number, circumferenceM: number): number {
-  let d = floorMod(toAbsS - fromAbsS, circumferenceM);
-  if (d > circumferenceM * 0.5) d -= circumferenceM;
-  return d === 0 ? 0 : d;
-}
-
-interface ArrivalTarget {
-  absS: number;
-  u: number;
-  h: number;
-  priority: 0 | 1 | 2;
-  anchorDistM: number;
-}
-
-interface ArrivalSightlineCandidate {
-  s: number;
-  u: number;
-  yaw: number;
-  distM: number;
-  horizon: number;
-  target: ArrivalTarget;
-  score: number;
-  order: number;
-}
-
-function isSightlineClear(
-  at: (s: number, u: number) => number,
-  vS: number,
-  vU: number,
-  eyeH: number,
-  dsToT: number,
-  duToT: number,
-  targetEyeH: number,
-): boolean {
-  for (const frac of ARRIVAL_LOS_FRACTIONS) {
-    const sampleH = at(vS + dsToT * frac, vU + duToT * frac);
-    const rayH = eyeH + (targetEyeH - eyeH) * frac + 2.0;
-    if (sampleH > rayH) return false;
-  }
-  return true;
-}
-
-function collectModelTargets(
-  ctx: RingContext,
-  anchorAbsS: number,
-  anchorU: number,
-  c: number,
-  halfW: number,
-  minTileRadius: number,
-  maxTileRadius: number,
-  seen: Set<string>,
-  out: ArrivalTarget[],
-): void {
-  const tileSizeM = TILE_BASE_M * (1 << MODEL_SITE_TILE_LEVEL);
-  const cTs = Math.floor(floorMod(anchorAbsS, c) / tileSizeM);
-  const cTu = Math.floor(anchorU / tileSizeM);
-  const tilesAround = Math.max(1, Math.round(c / tileSizeM));
-  for (let dtu = -maxTileRadius; dtu <= maxTileRadius; dtu++) {
-    for (let dts = -maxTileRadius; dts <= maxTileRadius; dts++) {
-      if (Math.max(Math.abs(dts), Math.abs(dtu)) < minTileRadius) continue;
-      const ts = floorMod(cTs + dts, tilesAround);
-      const { sites } = modelSitesFor(ctx, { level: MODEL_SITE_TILE_LEVEL, ts, tu: cTu + dtu });
-      for (const site of sites) {
-        if (site.modelKind !== 'ruin' && site.modelKind !== 'station') continue;
-        if (Math.abs(site.pos.u) > halfW - 50) continue;
-        const sAbs = floorMod(absS(site.pos), c);
-        if (isStartPosInOptionBWindow(ctx.spec, sAbs, c)) continue;
-        const key = `m:${Math.round(sAbs)}:${Math.round(site.pos.u)}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const ds = shortestAbsDeltaS(anchorAbsS, sAbs, c);
-        const du = site.pos.u - anchorU;
-        out.push({
-          absS: sAbs,
-          u: site.pos.u,
-          h: site.pos.h,
-          priority: site.modelKind === 'ruin' ? 1 : 2,
-          anchorDistM: Math.hypot(ds, du),
-        });
-      }
-    }
-  }
-}
-
-function gatherArrivalTargets(
-  ctx: RingContext,
-  anchorPos: RingPos,
-  anchorAbsS: number,
-  c: number,
-  halfW: number,
-): ArrivalTarget[] {
-  const out: ArrivalTarget[] = [];
-  const seen = new Set<string>();
-
-  let heroSites: HeroLandmarkSite[];
-  try {
-    heroSites = heroLandmarksNear(ctx, anchorPos, 2_400, 12);
-    if (heroSites.length < 2) {
-      heroSites = heroLandmarksNear(ctx, anchorPos, 6_000, 16);
-    }
-  } catch {
-    heroSites = [];
-  }
-  for (const hl of heroSites) {
-    if (Math.abs(hl.pos.u) > halfW - 50) continue;
-    const sAbs = floorMod(absS(hl.pos), c);
-    const key = `h:${hl.cellS}:${hl.cellU}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({
-      absS: sAbs,
-      u: hl.pos.u,
-      h: hl.pos.h,
-      priority: 0,
-      anchorDistM: hl.distanceM,
-    });
-  }
-
-  if (out.length < 2) {
-    collectModelTargets(ctx, anchorAbsS, anchorPos.u, c, halfW, 0, 2, seen, out);
-  }
-  if (out.length < 1) {
-    collectModelTargets(ctx, anchorAbsS, anchorPos.u, c, halfW, 3, 4, seen, out);
-  }
-
-  out.sort((a, b) => a.priority - b.priority || a.anchorDistM - b.anchorDistM);
-  if (out.length > MAX_ARRIVAL_TARGETS) out.length = MAX_ARRIVAL_TARGETS;
-  return out;
-}
-
-function* findArrivalSightlineSteps(
-  ctx: RingContext,
-  baseOpen: Best,
-  c: number,
-  halfW: number,
-  safeWaterM: number,
-  probeAt: (s: number, u: number) => number,
-  groundAt: (s: number, u: number) => number,
-  standsExactly: (s: number, u: number) => boolean,
-): Generator<void, Best | null, void> {
-  const anchorAbsS = floorMod(baseOpen.s, c);
-  const anchorPos = fromAbsS(anchorAbsS, c, baseOpen.u, baseOpen.h);
-  const targets = gatherArrivalTargets(ctx, anchorPos, anchorAbsS, c, halfW);
-  if (targets.length === 0) return null;
-
-  const candidates: ArrivalSightlineCandidate[] = [];
-  let order = 0;
-
-  for (const target of targets) {
-    const tProbeH = Number.isFinite(target.h) ? target.h : probeAt(target.absS, target.u);
-    for (const r of ARRIVAL_SIGHTLINE_RADII_M) {
-      for (const theta of ARRIVAL_VIEWER_OFFSETS_RAD) {
-        yield;
-        const vS = target.absS + Math.cos(theta) * r;
-        const vU = target.u + Math.sin(theta) * r;
-        if (Math.abs(vU) > halfW - 50) continue;
-        if (isStartPosInOptionBWindow(ctx.spec, vS, c)) continue;
-
-        const dsToT = shortestAbsDeltaS(floorMod(vS, c), target.absS, c);
-        const duToT = target.u - vU;
-        const distM = Math.hypot(dsToT, duToT);
-        if (distM < ARRIVAL_LANDMARK_MIN_M || distM > ARRIVAL_LANDMARK_MAX_M) continue;
-        if (isStartPosInOptionBWindow(ctx.spec, vS + dsToT * 0.5, c)) continue;
-
-        const h = probeAt(vS, vU);
-        if (h <= safeWaterM + 1 || exceedsSlope(probeAt, vS, vU, h)) continue;
-
-        const eye = h + EYE_M;
-        if (!isSightlineClear(probeAt, vS, vU, eye, dsToT, duToT, tProbeH + EYE_M)) continue;
-
-        const yaw = floorMod(Math.atan2(duToT, dsToT), TWO_PI);
-        const horizon = scanHorizonYaw(probeAt, vS, vU, eye, yaw, OPEN_SCORE_LIMIT);
-        if (horizon > OPEN_RAD) continue;
-
-        const score =
-          target.priority * 0.5 +
-          target.anchorDistM / 10_000 +
-          Math.abs(distM - ARRIVAL_LANDMARK_IDEAL_M) / 2_000 +
-          (1 - Math.abs(Math.cos(yaw))) * 0.25 +
-          Math.max(0, horizon) * 0.5;
-        candidates.push({
-          s: floorMod(vS, c),
-          u: vU,
-          yaw,
-          distM,
-          horizon,
-          target,
-          score,
-          order: order++,
-        });
-        if (candidates.length >= 3) break;
-      }
-      if (candidates.length >= 3) break;
-    }
-    if (candidates.length >= 3) break;
-  }
-
-  candidates.sort((a, b) => a.score - b.score || a.order - b.order);
-  const limit = Math.min(candidates.length, MAX_ARRIVAL_SIGHTLINE_VERIFY);
-  for (let i = 0; i < limit; i++) {
-    const cand = candidates[i] as ArrivalSightlineCandidate;
-    yield;
-    const h = groundAt(cand.s, cand.u);
-    if (h <= safeWaterM + 1 || exceedsSlope(groundAt, cand.s, cand.u, h)) continue;
-
-    const dsToT = shortestAbsDeltaS(cand.s, cand.target.absS, c);
-    const duToT = cand.target.u - cand.u;
-    const targetGroundH = groundAt(cand.target.absS, cand.target.u);
-    const eye = h + EYE_M;
-    if (!isSightlineClear(groundAt, cand.s, cand.u, eye, dsToT, duToT, targetGroundH + EYE_M)) {
-      continue;
-    }
-
-    const horizon = scanHorizonYaw(groundAt, cand.s, cand.u, eye, cand.yaw, OPEN_SCORE_LIMIT);
-    if (horizon > OPEN_RAD) continue;
-    if (!standsExactly(cand.s, cand.u)) continue;
-
-    const elevBias = Math.max(0, Math.atan2(targetGroundH + 10 - eye, cand.distM) * 0.4);
-    const pitch = Math.min(ARRIVAL_MAX_PITCH_RAD, Math.max(horizon, elevBias, 0) + START_PITCH_RAD);
-    return {
-      s: cand.s,
-      u: cand.u,
-      h,
-      yaw: cand.yaw,
-      horizon,
-      score: cand.score,
-      pitch,
-    };
-  }
-  return null;
-}
-
 export function* openStartSteps(
   spec: RingSpec,
   ground: Ground,
@@ -705,20 +560,8 @@ export function* openStartSteps(
   if (!isValidRingDimensions(spec) || !isFinitePos(from)) {
     return { pos: fallbackFrom, look: [0, START_PITCH_RAD], horizonRad: 0 };
   }
-  const c = spec.circumferenceM;
-  const halfW = spec.widthM / 2;
-  const safeWaterM = Number.isFinite(waterLevelM) ? waterLevelM : 0;
-  const s0 = safeWrappedAbsS(from, c);
-  const { groundAt, probeAt } = makeSamplers(spec, ground, probeHeight);
-  const standsExactly = (s: number, u: number) => {
-    const placed = resolvePlacement(ground, fromAbsS(s, c, u, 0), {
-      circumferenceM: c,
-      widthM: spec.widthM,
-      waterLevelM: safeWaterM,
-    });
-    return placed.exact && placed.mode === 'walk';
-  };
-
+  const env = makeSearchEnv(spec, ground, waterLevelM, probeHeight);
+  const s0 = safeWrappedAbsS(from, env.c);
   const found: { best?: Best } = {};
   const blocked: ProbeCandidate[] = [];
   const deferredBlocked: DeferredBlocked[] = [];
@@ -733,20 +576,17 @@ export function* openStartSteps(
     let verified = 0;
     for (const cand of candidates) {
       if (found.best && found.best.horizon <= OPEN_RAD && cand.nearness >= found.best.score) {
-        // For probe-open candidates, probeScore === nearness so ascending order guarantees no
-        // later entry can win; probe-blocked entries are ordered by horizon too, so skip only.
         if (orderedByNearness) break;
         continue;
       }
       if (found.best && maxAfterHit !== undefined && verified >= maxAfterHit) break;
       yield;
       verified++;
-      const h = groundAt(cand.s, cand.u);
-      if (h <= safeWaterM + 1) continue;
-      if (exceedsSlope(groundAt, cand.s, cand.u, h)) continue;
+      const h = env.groundAt(cand.s, cand.u);
+      if (h <= env.safeWaterM + 1 || exceedsSlope(env.groundAt, cand.s, cand.u, h)) continue;
       const limit = found.best?.score ?? Number.POSITIVE_INFINITY;
       const horizon = scanHorizon(
-        groundAt,
+        env.groundAt,
         cand.s,
         cand.u,
         h + EYE_M,
@@ -754,104 +594,44 @@ export function* openStartSteps(
         cand.nearness,
         limit,
       );
-      const score = scoreOf(horizon, cand.nearness);
-      // Only a spot sim will put the player on as asked: otherwise sim moves the
-      // player and the view tested here is not the one they get.
-      if ((!found.best || score < found.best.score) && standsExactly(cand.s, cand.u)) {
-        found.best = { s: cand.s, u: cand.u, h, yaw: cand.dir > 0 ? 0 : Math.PI, horizon, score };
-      }
+      found.best = pickBest(found.best, cand.s, cand.u, h, cand.dir, horizon, cand.nearness, () =>
+        env.standsExactly(cand.s, cand.u),
+      );
     }
   }
-
-  const cellCache = new Map<string, CachedCell | null>();
-  const checkStanding = (cell: CachedCell | undefined, s: number, u: number) => {
-    if (cell?.standing !== undefined) return cell.standing;
-    const ok = standsExactly(s, u);
-    if (cell) cell.standing = ok;
-    return ok;
-  };
 
   for (
     let k = 0, mul = 1, half = FIRST_HALF_M;
     k < MAX_SQUARES;
     k++, mul *= SQUARE_GROWTH, half *= SQUARE_GROWTH
   ) {
-    const step = half / CELLS;
     const openCandidates: ProbeCandidate[] = [];
-    for (let i = -CELLS; i <= CELLS; i++) {
-      for (let j = -CELLS; j <= CELLS; j++) {
-        yield;
-        const s = s0 + i * step;
-        const u = from.u + j * step;
-        const spotKey = `${i * mul}:${j * mul}`;
-        const probed = readOrProbeCell(
-          spec,
-          c,
-          probeAt,
-          cellCache,
-          spotKey,
-          canRepeatInOuterSquare(k, MAX_SQUARES, i, j),
-          s,
-          u,
-          halfW,
-          safeWaterM,
+    yield* scanSquareCells(
+      env,
+      s0,
+      from.u,
+      half / CELLS,
+      mul,
+      k,
+      MAX_SQUARES,
+      () => order++,
+      openCandidates,
+      deferredBlocked,
+      () => found.best?.score ?? Number.POSITIVE_INFINITY,
+      (s, u, h, dir, nearness, horizon, _spotKey, cell) => {
+        found.best = pickBest(found.best, s, u, h, dir, horizon, nearness, () =>
+          env.checkStanding(cell, s, u),
         );
-        if (!probed) continue;
-        const { h, cell } = probed;
-        const eye = h + EYE_M;
-        const nearness = (Math.hypot(i, j) / CELLS) * DEG;
-        for (const dir of [1, -1] as const) {
-          if (probeHeight) {
-            // Stop at OPEN_SCORE_LIMIT so blocked views prune on their first elevated sample;
-            // cached cells still re-score with this square's `nearness` for blocked fallback.
-            const horizon = scanCachedHorizon(
-              probeAt,
-              cell,
-              dir,
-              s,
-              u,
-              eye,
-              nearness,
-              OPEN_SCORE_LIMIT,
-            );
-            if (horizon <= OPEN_RAD) {
-              openCandidates.push({
-                s,
-                u,
-                dir,
-                nearness,
-                probeScore: scoreOf(horizon, nearness),
-                probeHorizon: horizon,
-                order: order++,
-                spotKey,
-              });
-            } else {
-              deferredBlocked.push({ s, u, h, eye, dir, nearness, order: order++, spotKey, cell });
-            }
-          } else {
-            // Stop sampling a view once it cannot beat the best so far.
-            const limit = found.best?.score ?? Number.POSITIVE_INFINITY;
-            const horizon = scanCachedHorizon(groundAt, cell, dir, s, u, eye, nearness, limit);
-            const score = scoreOf(horizon, nearness);
-            // Only a spot sim will put the player on as asked: otherwise sim moves the
-            // player and the view tested here is not the one they get.
-            if ((!found.best || score < found.best.score) && checkStanding(cell, s, u)) {
-              found.best = { s, u, h, yaw: dir > 0 ? 0 : Math.PI, horizon, score };
-            }
-          }
-        }
-      }
-    }
-    if (probeHeight) {
-      if (openCandidates.length > 0) {
-        yield* verifyCandidates(openCandidates, true);
-      }
+      },
+    );
+    if (env.hasProbe) {
+      if (openCandidates.length > 0) yield* verifyCandidates(openCandidates, true);
       if (
         (!found.best || found.best.horizon > OPEN_RAD) &&
         (half > spec.widthM || k === MAX_SQUARES - 1) &&
         (deferredBlocked.length > 0 || blocked.length > 0)
       ) {
-        yield* hydrateDeferredBlocked(probeAt, deferredBlocked, blocked);
+        yield* hydrateDeferredBlocked(env, deferredBlocked, blocked);
         yield* verifyCandidates(blocked, false, MAX_BLOCKED_VERIFY);
         blocked.length = 0;
       }
@@ -862,26 +642,35 @@ export function* openStartSteps(
   let best = found.best;
   if (!best) return { pos: from, look: [0, START_PITCH_RAD], horizonRad: 0 };
   if (opts?.ctx && best.horizon <= OPEN_RAD) {
+    const sightlineEnv: ArrivalSightlineEnv = {
+      ...env,
+      eyeM: EYE_M,
+      openRad: OPEN_RAD,
+      openScoreLimit: OPEN_SCORE_LIMIT,
+      startPitchRad: START_PITCH_RAD,
+      exceedsSlope,
+      scanHorizonYaw,
+    };
     const upgraded = yield* findArrivalSightlineSteps(
+      sightlineEnv,
       opts.ctx,
-      best,
-      c,
-      halfW,
-      safeWaterM,
-      probeAt,
-      groundAt,
-      standsExactly,
+      best.s,
+      best.u,
+      best.h,
     );
     if (upgraded) best = upgraded;
   }
-  return toStartView(best.s, best.u, best.h, best.yaw, best.horizon, c, best.pitch);
+  return toBestView(best, env.c);
+}
+
+function clampOptInt(value: number | undefined, fallback: number, max: number): number {
+  const n = value !== undefined && Number.isFinite(value) ? value : fallback;
+  return Math.max(1, Math.min(max, Math.floor(n)));
 }
 
 /**
  * Incrementally collects up to `count` deterministic, walkable, open scenic overlooks spaced
- * at least `minSeparationM` apart (measured around the ring seam via `deltaPosS`, #296).
- * Falls back to the lowest-horizon verified dry spot when no open overlook is found, or `[]`
- * when no walkable dry candidate exists.
+ * at least `minSeparationM` apart.
  */
 export function* collectOverlooksSteps(
   spec: RingSpec,
@@ -891,16 +680,9 @@ export function* collectOverlooksSteps(
   probeHeight?: HeightSample,
   opts: CollectOverlooksOptions = {},
 ): Generator<void, StartView[], void> {
-  if (!isValidRingDimensions(spec) || !isFinitePos(from)) {
-    return [];
-  }
-  if (opts.count !== undefined && (!Number.isFinite(opts.count) || opts.count <= 0)) {
-    return [];
-  }
-  const targetCount = Math.max(
-    1,
-    Math.min(MAX_OVERLOOK_COUNT, Math.floor(opts.count ?? DEFAULT_OVERLOOK_COUNT)),
-  );
+  if (!isValidRingDimensions(spec) || !isFinitePos(from)) return [];
+  if (opts.count !== undefined && (!Number.isFinite(opts.count) || opts.count <= 0)) return [];
+  const targetCount = clampOptInt(opts.count, DEFAULT_OVERLOOK_COUNT, MAX_OVERLOOK_COUNT);
   const minSepM =
     opts.minSeparationM !== undefined &&
     Number.isFinite(opts.minSeparationM) &&
@@ -908,243 +690,126 @@ export function* collectOverlooksSteps(
       ? opts.minSeparationM
       : DEFAULT_OVERLOOK_SEPARATION_M;
   const minSepSq = minSepM * minSepM;
-  const maxSquares = Math.max(
-    1,
-    Math.min(
-      MAX_SQUARES,
-      Math.floor(
-        opts.maxSquares !== undefined && Number.isFinite(opts.maxSquares)
-          ? opts.maxSquares
-          : MAX_SQUARES,
-      ),
-    ),
-  );
+  const maxSquares = clampOptInt(opts.maxSquares, MAX_SQUARES, MAX_SQUARES);
 
-  const c = spec.circumferenceM;
-  const halfW = spec.widthM / 2;
-  const safeWaterM = Number.isFinite(waterLevelM) ? waterLevelM : 0;
-  const s0 = safeWrappedAbsS(from, c);
-  const { groundAt, probeAt } = makeSamplers(spec, ground, probeHeight);
-  const standsExactly = (s: number, u: number) => {
-    const placed = resolvePlacement(ground, fromAbsS(s, c, u, 0), {
-      circumferenceM: c,
-      widthM: spec.widthM,
-      waterLevelM: safeWaterM,
-    });
-    return placed.exact && placed.mode === 'walk';
-  };
-
+  const env = makeSearchEnv(spec, ground, waterLevelM, probeHeight);
+  const s0 = safeWrappedAbsS(from, env.c);
   const picked: StartView[] = [];
   const seenSpots = new Set<string>();
   const blocked: ProbeCandidate[] = [];
   const deferredBlocked: DeferredBlocked[] = [];
   const carvedBlockedFallback: DeferredBlocked[] = [];
-  const cellCache = new Map<string, CachedCell | null>();
   const carvedCache = new Map<string, CachedCell>();
-  const checkStanding = (cell: CachedCell | undefined, s: number, u: number) => {
-    if (cell?.standing !== undefined) return cell.standing;
-    const ok = standsExactly(s, u);
-    if (cell) cell.standing = ok;
-    return ok;
-  };
   let bestBlocked: Best | undefined;
   let order = 0;
+
+  function* verifyOverlookList(
+    list: ProbeCandidate[],
+    isOpenPass: boolean,
+  ): Generator<void, void, void> {
+    list.sort(compareOverlookCandidates);
+    let verified = 0;
+    for (const cand of list) {
+      if (picked.length >= targetCount) break;
+      if (seenSpots.has(cand.spotKey)) continue;
+      if (isOpenPass || picked.length > 0) {
+        if (!isSeparated(picked, fromAbsS(cand.s, env.c, cand.u, 0), env.c, minSepSq)) continue;
+      } else if (bestBlocked && verified >= MAX_BLOCKED_VERIFY) {
+        break;
+      }
+      yield;
+      verified++;
+      const h = env.groundAt(cand.s, cand.u);
+      if (
+        h <= env.safeWaterM + 1 ||
+        ((!isOpenPass || env.hasProbe) && exceedsSlope(env.groundAt, cand.s, cand.u, h))
+      ) {
+        continue;
+      }
+      const limit =
+        isOpenPass || picked.length > 0
+          ? OPEN_SCORE_LIMIT
+          : (bestBlocked?.score ?? Number.POSITIVE_INFINITY);
+      const horizon =
+        isOpenPass && !env.hasProbe
+          ? cand.probeHorizon
+          : scanHorizon(env.groundAt, cand.s, cand.u, h + EYE_M, cand.dir, cand.nearness, limit);
+      if (horizon <= OPEN_RAD) {
+        if (env.standsExactly(cand.s, cand.u)) {
+          seenSpots.add(cand.spotKey);
+          picked.push(toStartView(cand.s, cand.u, h, yawOf(cand.dir), horizon, env.c));
+        }
+        continue;
+      }
+      if (picked.length > 0) continue;
+      if (isOpenPass && env.hasProbe) {
+        const cell = carvedCache.get(cand.spotKey) ?? { h };
+        if (!carvedCache.has(cand.spotKey)) carvedCache.set(cand.spotKey, cell);
+        carvedBlockedFallback.push(
+          makeDeferred(cand.s, cand.u, h, cand.dir, cand.nearness, cand.order, cand.spotKey, cell),
+        );
+      } else if (!isOpenPass) {
+        bestBlocked = pickBest(
+          bestBlocked,
+          cand.s,
+          cand.u,
+          h,
+          cand.dir,
+          horizon,
+          cand.nearness,
+          () => env.standsExactly(cand.s, cand.u),
+        );
+      }
+    }
+  }
 
   for (
     let k = 0, mul = 1, half = FIRST_HALF_M;
     k < maxSquares;
     k++, mul *= SQUARE_GROWTH, half *= SQUARE_GROWTH
   ) {
-    const step = half / CELLS;
     const openCandidates: ProbeCandidate[] = [];
-    for (let i = -CELLS; i <= CELLS; i++) {
-      for (let j = -CELLS; j <= CELLS; j++) {
-        yield;
-        const s = s0 + i * step;
-        const u = from.u + j * step;
-        const spotKey = `${i * mul}:${j * mul}`;
-        const probed = readOrProbeCell(
-          spec,
-          c,
-          probeAt,
-          cellCache,
-          spotKey,
-          canRepeatInOuterSquare(k, maxSquares, i, j),
-          s,
-          u,
-          halfW,
-          safeWaterM,
-        );
-        if (!probed) continue;
-        const { h, cell } = probed;
-        const eye = h + EYE_M;
-        const nearness = (Math.hypot(i, j) / CELLS) * DEG;
-        for (const dir of [1, -1] as const) {
-          if (probeHeight) {
-            const horizon = scanCachedHorizon(
-              probeAt,
-              cell,
-              dir,
-              s,
-              u,
-              eye,
-              nearness,
-              OPEN_SCORE_LIMIT,
-            );
-            if (horizon <= OPEN_RAD) {
-              openCandidates.push({
-                s,
-                u,
-                dir,
-                nearness,
-                probeScore: scoreOf(horizon, nearness),
-                probeHorizon: horizon,
-                order: order++,
-                spotKey,
-              });
-            } else {
-              deferredBlocked.push({ s, u, h, eye, dir, nearness, order: order++, spotKey, cell });
-            }
-          } else {
-            const limit =
-              picked.length > 0
-                ? OPEN_SCORE_LIMIT
-                : (bestBlocked?.score ?? Number.POSITIVE_INFINITY);
-            const horizon = scanCachedHorizon(groundAt, cell, dir, s, u, eye, nearness, limit);
-            if (horizon <= OPEN_RAD) {
-              openCandidates.push({
-                s,
-                u,
-                dir,
-                nearness,
-                probeScore: scoreOf(horizon, nearness),
-                probeHorizon: horizon,
-                order: order++,
-                spotKey,
-              });
-            } else if (picked.length === 0) {
-              const score = scoreOf(horizon, nearness);
-              if ((!bestBlocked || score < bestBlocked.score) && checkStanding(cell, s, u)) {
-                bestBlocked = { s, u, h, yaw: dir > 0 ? 0 : Math.PI, horizon, score };
-              }
-            }
-          }
+    yield* scanSquareCells(
+      env,
+      s0,
+      from.u,
+      half / CELLS,
+      mul,
+      k,
+      maxSquares,
+      () => order++,
+      openCandidates,
+      deferredBlocked,
+      () =>
+        picked.length > 0 ? OPEN_SCORE_LIMIT : (bestBlocked?.score ?? Number.POSITIVE_INFINITY),
+      (s, u, h, dir, nearness, horizon, spotKey, cell) => {
+        if (horizon <= OPEN_RAD) {
+          openCandidates.push(makeProbeCandidate(s, u, dir, nearness, horizon, order++, spotKey));
+        } else if (picked.length === 0) {
+          bestBlocked = pickBest(bestBlocked, s, u, h, dir, horizon, nearness, () =>
+            env.checkStanding(cell, s, u),
+          );
         }
-      }
-    }
+      },
+    );
 
-    if (openCandidates.length > 0) {
-      openCandidates.sort(compareOverlookCandidates);
-      for (const cand of openCandidates) {
-        if (picked.length >= targetCount) break;
-        if (seenSpots.has(cand.spotKey)) continue;
-        const probePos = fromAbsS(cand.s, c, cand.u, 0);
-        if (!isSeparated(picked, probePos, c, minSepSq)) continue;
-        yield;
-        const h = groundAt(cand.s, cand.u);
-        if (h <= safeWaterM + 1) continue;
-        if (probeHeight && exceedsSlope(groundAt, cand.s, cand.u, h)) continue;
-        const horizon = probeHeight
-          ? scanHorizon(
-              groundAt,
-              cand.s,
-              cand.u,
-              h + EYE_M,
-              cand.dir,
-              cand.nearness,
-              OPEN_SCORE_LIMIT,
-            )
-          : cand.probeHorizon;
-        if (horizon > OPEN_RAD) {
-          if (probeHeight && picked.length === 0) {
-            let carvedCell = carvedCache.get(cand.spotKey);
-            if (!carvedCell) {
-              carvedCell = { h };
-              carvedCache.set(cand.spotKey, carvedCell);
-            }
-            carvedBlockedFallback.push({
-              s: cand.s,
-              u: cand.u,
-              h,
-              eye: h + EYE_M,
-              dir: cand.dir,
-              nearness: cand.nearness,
-              order: cand.order,
-              spotKey: cand.spotKey,
-              cell: carvedCell,
-            });
-          }
-          continue;
-        }
-        if (!standsExactly(cand.s, cand.u)) continue;
-        seenSpots.add(cand.spotKey);
-        picked.push(toStartView(cand.s, cand.u, h, cand.dir > 0 ? 0 : Math.PI, horizon, c));
-      }
-    }
-
+    if (openCandidates.length > 0) yield* verifyOverlookList(openCandidates, true);
     if (picked.length >= targetCount) break;
     if (
-      probeHeight &&
+      env.hasProbe &&
       picked.length === 0 &&
       (half > spec.widthM || k === maxSquares - 1) &&
       (deferredBlocked.length > 0 || blocked.length > 0 || carvedBlockedFallback.length > 0)
     ) {
-      yield* hydrateDeferredBlocked(probeAt, deferredBlocked, blocked);
-      blocked.sort(compareOverlookCandidates);
-      let verified = 0;
-      for (const cand of blocked) {
-        if (picked.length >= targetCount) break;
-        if (seenSpots.has(cand.spotKey)) continue;
-        if (picked.length > 0) {
-          const probePos = fromAbsS(cand.s, c, cand.u, 0);
-          if (!isSeparated(picked, probePos, c, minSepSq)) continue;
-        } else if (bestBlocked && verified >= MAX_BLOCKED_VERIFY) {
-          break;
-        }
-        yield;
-        verified++;
-        const h = groundAt(cand.s, cand.u);
-        if (h <= safeWaterM + 1) continue;
-        if (exceedsSlope(groundAt, cand.s, cand.u, h)) continue;
-        const limit =
-          picked.length > 0 ? OPEN_SCORE_LIMIT : (bestBlocked?.score ?? Number.POSITIVE_INFINITY);
-        const horizon = scanHorizon(
-          groundAt,
-          cand.s,
-          cand.u,
-          h + EYE_M,
-          cand.dir,
-          cand.nearness,
-          limit,
-        );
-        if (horizon <= OPEN_RAD) {
-          if (standsExactly(cand.s, cand.u)) {
-            seenSpots.add(cand.spotKey);
-            picked.push(toStartView(cand.s, cand.u, h, cand.dir > 0 ? 0 : Math.PI, horizon, c));
-          }
-          continue;
-        }
-        if (picked.length === 0) {
-          const score = scoreOf(horizon, cand.nearness);
-          if ((!bestBlocked || score < bestBlocked.score) && standsExactly(cand.s, cand.u)) {
-            bestBlocked = {
-              s: cand.s,
-              u: cand.u,
-              h,
-              yaw: cand.dir > 0 ? 0 : Math.PI,
-              horizon,
-              score,
-            };
-          }
-        }
-      }
+      yield* hydrateDeferredBlocked(env, deferredBlocked, blocked);
+      yield* verifyOverlookList(blocked, false);
       blocked.length = 0;
-      if (picked.length === 0 && carvedBlockedFallback.length > 0) {
+      if (picked.length === 0) {
         for (const item of carvedBlockedFallback) {
           yield;
           const limit = bestBlocked?.score ?? Number.POSITIVE_INFINITY;
           const horizon = scanCachedHorizon(
-            groundAt,
+            env.groundAt,
             item.cell,
             item.dir,
             item.s,
@@ -1153,20 +818,16 @@ export function* collectOverlooksSteps(
             item.nearness,
             limit,
           );
-          const score = scoreOf(horizon, item.nearness);
-          if (
-            (!bestBlocked || score < bestBlocked.score) &&
-            checkStanding(item.cell, item.s, item.u)
-          ) {
-            bestBlocked = {
-              s: item.s,
-              u: item.u,
-              h: item.h,
-              yaw: item.dir > 0 ? 0 : Math.PI,
-              horizon,
-              score,
-            };
-          }
+          bestBlocked = pickBest(
+            bestBlocked,
+            item.s,
+            item.u,
+            item.h,
+            item.dir,
+            horizon,
+            item.nearness,
+            () => env.checkStanding(item.cell, item.s, item.u),
+          );
         }
       }
       carvedBlockedFallback.length = 0;
@@ -1175,19 +836,7 @@ export function* collectOverlooksSteps(
   }
 
   if (picked.length > 0) return picked;
-  if (bestBlocked) {
-    return [
-      toStartView(
-        bestBlocked.s,
-        bestBlocked.u,
-        bestBlocked.h,
-        bestBlocked.yaw,
-        bestBlocked.horizon,
-        c,
-      ),
-    ];
-  }
-  return [];
+  return bestBlocked ? [toBestView(bestBlocked, env.c)] : [];
 }
 
 /** Synchronously collects spatially separated open overlooks around `from` (#296). */
