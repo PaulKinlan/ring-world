@@ -216,4 +216,14 @@ describe('TreeShadowCaster tileCascadeOverlapMask (#1067)', () => {
     expect(maxErr).toBeLessThan(2e-2);
     expect(maxRelErr).toBeLessThan(2e-3);
   });
+
+  it('includes seasonal leaf thinning and deciduous bucket flag in depth-only shadow-draw.wgsl (#5208)', () => {
+    expect(TREE_SHADOW_DRAW_SHADER_WGSL).toContain('season: vec4<f32>,');
+    expect(TREE_SHADOW_DRAW_SHADER_WGSL).toContain('let seasonLeaf = drawParams.season.x;');
+    expect(TREE_SHADOW_DRAW_SHADER_WGSL).toContain(
+      'if (seasonLeaf < 0.999 && bucket.ids.y != 0u && in.attrs.x > 0.5)',
+    );
+    expect(TREE_SHADOW_DRAW_SHADER_WGSL).toContain('if (seasonLeaf <= 0.05)');
+    expect(TREE_SHADOW_DRAW_SHADER_WGSL).not.toContain('@fragment');
+  });
 });

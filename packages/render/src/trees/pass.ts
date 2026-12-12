@@ -12,6 +12,7 @@
 //   `encode()` allocates nothing in steady state.
 import type { PlantSpecies } from '@arcward/content';
 import {
+  createSeasonLook,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
@@ -26,9 +27,12 @@ import {
   type RingKey,
   type RingPos,
   type RingSpec,
+  type SeasonLook,
+  sanitizeSeasonLook,
   TILE_BASE_M,
   type TreeMesh,
   VIEW_MODE,
+  type ViewState,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
@@ -36,6 +40,7 @@ import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import { NEAR_M } from '../frame/camera.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import type { UniformInputs } from '../frame/uniforms.ts';
 import { groveTileKeys, renderGroves, withGroveJobs } from '../groves/index.ts';
 import { registerShadowCaster } from '../shadows/casters.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -105,6 +110,7 @@ import {
   type TreeResidencyConfig,
   treeOneillBandPairCount,
 } from './residency.ts';
+import { SEASON_LOOK_TREES_MIRROR_WGSL } from './season-mirror.ts';
 import { TreeShadowCaster, type TreeShadowSources } from './shadow-caster.ts';
 import treesWgsl from './trees.wgsl?raw';
 
@@ -302,6 +308,8 @@ struct TreeMeshPrepassVOut {
   @location(1) prevUvNum: vec3<f32>,
   // x: signed fadeCode (flat per instance), y: isLeaf
   @location(2) prepassMeta: vec2<f32>,
+  // xyz: object-space leaf tuft cell coord, w: leaf retention threshold (1.0 = keep all)
+  @location(3) leafCellAndKeep: vec4<f32>,
 };
 
 struct TreePrepassOut {
@@ -345,15 +353,27 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassV
   }
   let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
   let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);
+  let spIdx = min(bucket.ids.y, 63u);
+  let isLeaf = clamp(in.attrs.x, 0.0, 1.0);
+  let isDeciduous = palette.entries[spIdx].autumn.a;
+  let leafKeepThresh = select(1.0, seasonLeaf(), isDeciduous > 0.5 && isLeaf > 0.5);
   var out: TreeMeshPrepassVOut;
-  out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
+  out.clipPos = select(
+    frame.viewProj * vec4<f32>(g.camRelPos, 1.0),
+    vec4<f32>(2.0, 2.0, 2.0, 1.0),
+    leafKeepThresh <= 0.01,
+  );
   out.worldNormal = g.worldNormal;
   out.prevUvNum = vec3<f32>(
     prevClip.x * 0.5 + prevClip.w * pBias.x,
     prevClip.w * pBias.y - prevClip.y * 0.5,
     prevClip.w,
   );
-  out.prepassMeta = vec2<f32>(g.inst.yawTintFadePhase.z, clamp(in.attrs.x, 0.0, 1.0));
+  out.prepassMeta = vec2<f32>(g.inst.yawTintFadePhase.z, isLeaf);
+  out.leafCellAndKeep = vec4<f32>(
+    in.position * 2.2 + vec3<f32>(g.inst.yawTintFadePhase.w * 7.13),
+    leafKeepThresh,
+  );
   return out;
 }
 
@@ -393,6 +413,9 @@ fn fsPrepassFade(in: TreeMeshPrepassVOut) -> TreePrepassOut {
   if (!treeDitherKeep(in.clipPos.xy, in.prepassMeta.x)) {
     discard;
   }
+  if (!treeLeafThinKeep(in.leafCellAndKeep.xyz, in.leafCellAndKeep.w)) {
+    discard;
+  }
   return buildTreeMeshPrepass(in);
 }
 `;
@@ -409,6 +432,7 @@ struct TreeImpPrepassVOut {
   // x: azimuthIndex * invAzimuths, y: elevT (0..1), z: signed fadeCode, w: distM
   @location(3) @interpolate(flat) impMeta: vec4<f32>,
   @location(4) @interpolate(flat) farOct: vec2<f32>,
+  @location(5) @interpolate(flat) instPhase: f32,
 };
 
 struct TreeImpPrepassOut {
@@ -447,6 +471,7 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
   out.rotTrig = g.rotTrig;
   out.impMeta = vec4<f32>(g.atlasMeta.x, g.atlasMeta.y, g.atlasMeta.z, g.distM);
   out.farOct = octEncode(vec3<f32>(-g.rotTrig.z, 0.0, g.rotTrig.w));
+  out.instPhase = g.windMeta.x;
   return out;
 }
 
@@ -482,6 +507,14 @@ fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
   let layer = i32(bucket.ids.z);
   let albedoSample = textureSampleLevel(albedoAtlas, linearSampler, atlasUv, layer, 0.0);
   if (albedoSample.a < 0.45) {
+    discard;
+  }
+  if (!impostorSeasonKeep(
+    albedoSample.rgb / max(albedoSample.a, 0.45),
+    in.quadUv,
+    in.instPhase,
+    palette.entries[min(bucket.ids.y, 63u)],
+  )) {
     discard;
   }
   var encN = in.farOct;
@@ -572,6 +605,7 @@ export function buildTreeMeshShaderWgsl(useF16 = false): string {
   return composeWgsl(
     useF16 ? TREE_F16_ALIASES_WGSL : TREE_F32_ALIASES_WGSL,
     FRAME_UNIFORMS_WGSL,
+    SEASON_LOOK_TREES_MIRROR_WGSL,
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(TREE_AMBIENT_BIND_GROUP),
@@ -625,6 +659,7 @@ export function buildTreeImpostorShaderWgsl(useF16 = false): string {
   return composeWgsl(
     useF16 ? TREE_F16_ALIASES_WGSL : TREE_F32_ALIASES_WGSL,
     FRAME_UNIFORMS_WGSL,
+    SEASON_LOOK_TREES_MIRROR_WGSL,
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(TREE_AMBIENT_BIND_GROUP),
@@ -852,6 +887,8 @@ export class TreePass implements RenderPass {
   #shadowCaster: TreeShadowCaster | null = null;
   #unregisterShadowCaster: (() => void) | null = null;
   readonly #variantHeightsM = new Float32Array(MAX_TREE_VARIANTS);
+  readonly #variantDeciduous = new Uint8Array(MAX_TREE_VARIANTS);
+  readonly #seasonLook: SeasonLook = createSeasonLook();
   readonly #shadowSourcesScratch: {
     ringKey: RingKey;
     slots: readonly import('./residency.ts').PlantTileSlot[];
@@ -863,6 +900,8 @@ export class TreePass implements RenderPass {
     windStrength: number;
     variantCount: number;
     bucketHeightsM: Float32Array;
+    seasonLeaf: number;
+    variantDeciduous: Uint8Array;
   } = {
     ringKey: '',
     slots: [],
@@ -874,6 +913,8 @@ export class TreePass implements RenderPass {
     windStrength: 0,
     variantCount: 0,
     bucketHeightsM: this.#variantHeightsM,
+    seasonLeaf: 1,
+    variantDeciduous: this.#variantDeciduous,
   };
   #treeParamsFrameSeq = -1;
   #ambient: AmbientResources | null = null;
@@ -1001,6 +1042,36 @@ export class TreePass implements RenderPass {
     this.#species = species;
     packSpeciesPalette(species, this.#speciesPaletteData);
     this.#paletteDirty = true;
+    this.#variantsDirty = true;
+    this.#shadowCaster?.markVariantsDirty();
+  }
+
+  /**
+   * Synchronises the pass's CPU-side `SeasonLook` (62, #5208) with `Renderer` before
+   * `writeFrameUniforms`, driving leaf-thinning pipeline routing and shadow-caster thinning
+   * with zero allocations and zero impostor re-bakes.
+   */
+  prepareFrameUniforms(
+    _ring: RingSpec,
+    _view: Readonly<ViewState>,
+    _timeS: number,
+    _quality: Quality,
+    inputs: UniformInputs,
+  ): void {
+    const sl = (inputs as { season?: Readonly<SeasonLook> }).season;
+    if (sl !== undefined) {
+      sanitizeSeasonLook(sl, this.#seasonLook);
+    }
+  }
+
+  /** Updates the pass's CPU-side `SeasonLook` directly (#5208). `null` restores neutral. */
+  setSeasonLook(look: Readonly<SeasonLook> | null): void {
+    sanitizeSeasonLook(look, this.#seasonLook);
+  }
+
+  /** Active CPU-side `SeasonLook` used for leaf-thinning pipeline & shadow routing. */
+  get seasonLook(): Readonly<SeasonLook> {
+    return this.#seasonLook;
   }
 
   /** True when active mesh and impostor pipelines compiled with hardware `shader-f16`. */
@@ -1303,6 +1374,11 @@ export class TreePass implements RenderPass {
           },
           { binding: 6, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
           { binding: 7, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+          {
+            binding: 8,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
         ],
       });
 
@@ -1683,6 +1759,10 @@ export class TreePass implements RenderPass {
     ) {
       return;
     }
+    const thinningActive = this.#seasonLook.leaf < 0.999;
+    // When deciduous leaves are partially thinned, defer opaque mesh buckets to prepass() Phase (c)
+    // using the discard-capable #meshFadePrepassPipeline so object-space leaf thinning writes exact depth.
+    if (thinningActive) return;
     const impPrepass =
       this.#preparedImpSkipCloseNormal && this.#impostorPrepassFarPipeline
         ? this.#impostorPrepassFarPipeline
@@ -1722,10 +1802,11 @@ export class TreePass implements RenderPass {
       this.#preparedImpSkipCloseNormal && this.#impostorPrepassFarPipeline
         ? this.#impostorPrepassFarPipeline
         : this.#impostorPrepassPipeline;
+    const thinningActive = this.#seasonLook.leaf < 0.999;
     this.#opaquePrepassFrameSeq = -1;
     this.#recordDraws(
       rpass,
-      this.#meshOpaquePrepassPipeline,
+      thinningActive ? this.#meshFadePrepassPipeline : this.#meshOpaquePrepassPipeline,
       this.#meshFadePrepassPipeline,
       impPrepass,
       true,
@@ -1746,9 +1827,14 @@ export class TreePass implements RenderPass {
     if (!this.#preparedReady) return;
 
     const useEqual = ctx.prepassRan === true;
-    const opaqueP = useEqual ? this.#meshOpaqueEqualPipeline : this.#meshOpaquePipeline;
-    // After PrepassPass already executed dither rejection, fading meshes reuse the discard-free
-    // equal-depth pipeline so Metal 3 TBDR Early-Z stays active and one setPipeline switch is saved.
+    const thinningActive = this.#seasonLook.leaf < 0.999;
+    const opaqueP = useEqual
+      ? this.#meshOpaqueEqualPipeline
+      : thinningActive
+        ? this.#meshFadePipeline
+        : this.#meshOpaquePipeline;
+    // After PrepassPass already executed dither & leaf-thinning rejection, meshes reuse the
+    // discard-free equal-depth pipeline so Metal 3 TBDR Early-Z stays active and one setPipeline switch is saved.
     const fadeP = useEqual ? this.#meshOpaqueEqualPipeline : this.#meshFadePipeline;
     const impostorP = useEqual ? this.#impostorEqualPipeline : this.#impostorPipeline;
     if (!opaqueP || !fadeP || !impostorP) return;
@@ -2423,6 +2509,9 @@ export class TreePass implements RenderPass {
       vf[vo + 10] = halfExtent;
       vf[vo + 11] = halfExtent;
       this.#variantHeightsM[v] = s.heightM;
+      const spSlot = Math.min(s.species >>> 0, MAX_TREE_SPECIES - 1);
+      this.#variantDeciduous[v] =
+        (this.#speciesPaletteData[spSlot * SPECIES_COLOR_FLOATS + 15] ?? 0) > 0.5 ? 1 : 0;
 
       for (let group = 0; group < BUCKET_GROUPS; group++) {
         const bucket = group * MAX_TREE_VARIANTS + v;
@@ -2525,6 +2614,8 @@ export class TreePass implements RenderPass {
     s.windStrength = this.#reducedMotion ? 0 : this.#windStrength;
     s.variantCount = variantCount;
     s.bucketHeightsM = this.#variantHeightsM;
+    s.seasonLeaf = this.#seasonLook.leaf;
+    s.variantDeciduous = this.#variantDeciduous;
     return s;
   }
 
@@ -2650,6 +2741,7 @@ export class TreePass implements RenderPass {
       (uniformsChanged || atlasChanged || !this.#impostorBindGroup) &&
       this.#impostorBgl &&
       this.#treeParamsBuffer &&
+      this.#speciesPaletteBuffer &&
       this.#countersBuffer &&
       this.#visibleInstancesBuffer &&
       this.#sampler &&
@@ -2667,6 +2759,7 @@ export class TreePass implements RenderPass {
           { binding: 5, resource: impostors.normalDepthView },
           { binding: 6, resource: this.#sampler },
           { binding: 7, resource: { buffer: this.#visibleAuxBuffer } },
+          { binding: 8, resource: { buffer: this.#speciesPaletteBuffer } },
         ],
       });
     }
