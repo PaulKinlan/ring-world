@@ -15,6 +15,10 @@ import {
 import { clamp } from '@arcward/detmath';
 import { type RingContext, SEA_LEVEL_M, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
+import {
+  type CylinderOverviewKind,
+  generateCylinderOverviewWasm,
+} from './overview-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 import { buildCylinderGround, resolveOverviewBand, wrapCylindricalMeters } from './wasm/runtime.ts';
 
@@ -83,12 +87,23 @@ export function createCylinderGenerator(terrain: CylinderTerrain): WorldGenerato
     return { heightM, albedo, water, material };
   };
 
+  const wasmOverviewKind: CylinderOverviewKind | null =
+    terrain.id === 'oneill-habitat-v1'
+      ? 'oneill-habitat-v1'
+      : terrain.id === 'topopolis-v1'
+        ? 'topopolis-v1'
+        : null;
+
   const generateOverview = (
     ctx: RingContext,
     width: number,
     height: number,
     rows?: readonly [number, number],
   ): OverviewData => {
+    if (wasmOverviewKind !== null) {
+      const fast = generateCylinderOverviewWasm(wasmOverviewKind, ctx, width, height, rows);
+      if (fast !== null) return fast;
+    }
     const { w, h, rowStart, rowEnd } = resolveOverviewBand(width, height, rows);
     const rowCount = rowEnd - rowStart;
 
