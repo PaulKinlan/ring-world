@@ -198,6 +198,18 @@ export interface GpuCheckSpec {
   readonly flags?: readonly string[];
   /** Scene ids (from `tools/bench/scenes/`) or inline scenes to benchmark. */
   readonly scenes?: readonly (string | BenchScene)[];
+  /** Reject invalid measurements before publishing artifacts. Flash scenes use their own flags. */
+  readonly validate?: (
+    reports: readonly SceneReport[],
+    checkFlash: (
+      scenes: readonly BenchScene[],
+      options: {
+        viewport: BenchViewport;
+        durationS: number;
+        sampleIntervalMs: number;
+      },
+    ) => Promise<boolean>,
+  ) => Promise<void>;
   /** Full-resolution screenshots to capture. */
   readonly screenshots?: readonly GpuCheckShot[];
   /** Short captures (WebM video via Playwright) to record. */
