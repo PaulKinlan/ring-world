@@ -32,7 +32,13 @@ function closePortQuietly(port: MessagePort | null): void {
 
 const flag: FeatureFlag = {
   name: SIGNAL_CAIRNS_FLAG,
+  defaults: { group: 'world-objects', order: 1 },
   task: 'sim-signal-cairns',
+  hub: {
+    label: 'Signal Cairns',
+    milestone: 'm4-transit-lore-building',
+    description: 'GPU-rendered Trail Cairns with beacon plumes, phrase wheel & tracking (KeyB).',
+  },
   turnsOn:
     'Player-placed Trail Cairns and Signal Beacons with Tier 1 phrase wheel, OPFS persistence, waypoint tracking (KeyB), and live SignalCairnsPass rendering',
   configure(opts) {

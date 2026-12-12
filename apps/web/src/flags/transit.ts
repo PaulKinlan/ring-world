@@ -27,7 +27,13 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: TRANSIT_FLAG,
+  defaults: { group: 'docked-tools', order: 0 },
   task: 'web-transit-flag',
+  hub: {
+    label: 'Transit',
+    milestone: 'm4-transit-lore-building',
+    description: 'Rim express tubes, maglev AudioWorklet hum, station chimes & HUD (KeyZ).',
+  },
   turnsOn:
     'Under-floor tube & rim-wall transit selector (KeyZ), compressed 8-22 s journeys, and WCAG-safe shadow flicker HUD',
   configure(boot) {

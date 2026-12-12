@@ -3,7 +3,6 @@ import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
   applyPresetToFlags,
-  FLAG_HUB_CATALOG,
   FLAG_HUB_PRESETS,
   matchingPresetId,
   normalizeFlagHubDetail,
@@ -21,7 +20,6 @@ import { attachFlagHub } from './boot.ts';
 import {
   buildWebEntries,
   EXPERIENCE_BUNDLE_PRESETS,
-  hasCuratedFlagHubDescription,
   MILESTONE_SHOWCASE_BUNDLES,
   WAVE_600_700_RENDER_SPECTACLE_ENTRIES,
   WEB_FLAG_HUB_CONTROLS,
@@ -177,9 +175,6 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
 
   it('verifies all Flag Hub showcase presets, catalog entries, and hotkey flags exist in allFlags()', () => {
     const registeredNames = new Set(allFlags().map((f) => f.name));
-    for (const entry of FLAG_HUB_CATALOG) {
-      expect(registeredNames.has(entry.id)).toBe(true);
-    }
     for (const preset of FLAG_HUB_PRESETS) {
       for (const flagName of preset.flags) {
         expect(registeredNames.has(flagName)).toBe(true);
@@ -529,11 +524,7 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
     expect(FLAG_HUB_SEARCH_CSS).toContain('opacity: 1;');
     expect(FLAG_HUB_SEARCH_CSS).not.toContain('!important');
 
-    // v4: prototype-key safety in ENTRY_DESCRIPTION_OVERRIDES & refreshed 26+ generator catalog copy.
-    expect(hasCuratedFlagHubDescription('audio-compass')).toBe(true);
-    expect(hasCuratedFlagHubDescription('toString')).toBe(false);
-    expect(hasCuratedFlagHubDescription('constructor')).toBe(false);
-    expect(hasCuratedFlagHubDescription('__proto__')).toBe(false);
+    // v4: prototype-key safety (a flag named after an Object.prototype member is an ordinary discovered flag).
     const protoEntries = buildWebEntries([
       { name: 'toString', task: 't', turnsOn: 'Safe custom flag description' },
       { name: 'constructor', task: 't', turnsOn: 'Safe constructor flag description' },

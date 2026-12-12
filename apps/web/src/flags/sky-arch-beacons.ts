@@ -13,6 +13,11 @@ export const SKY_ARCH_BEACONS_FLAG = 'sky-arch-beacons';
 const flag: FeatureFlag = {
   name: SKY_ARCH_BEACONS_FLAG,
   task: 'sky-arch-beacons',
+  hub: {
+    label: 'Arch Beacons',
+    milestone: 'm3-living-ring',
+    description: 'Long-range ring-arch constellations & privacy presence sightlines (KeyU).',
+  },
   defaultEnabled: false,
   turnsOn:
     'Ring-wide player presence beacons, sky-arch constellations, and opt-in privacy controls (KeyU); demo explorers until live presence ships',

@@ -7,6 +7,11 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'postcard',
   task: 'postcard-capture',
+  hub: {
+    label: 'Postcard Capture',
+    milestone: 'm5-survival-inventory',
+    description: 'Clean PNG postcard export with optional ring address caption & share URL (KeyP).',
+  },
   turnsOn: 'One-click clean postcard PNG capture with optional address caption and link copy',
   apply(app) {
     let stopped = false;

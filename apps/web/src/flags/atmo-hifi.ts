@@ -7,7 +7,13 @@ const SUPERSEDED_M1_FLAGS = new Set(['render-sky', 'render-atmosphere']);
 
 const flag: FeatureFlag = {
   name: 'atmo-hifi',
+  defaults: { group: 'm15-hifi', order: 1 },
   task: 'render-atmosphere-hifi',
+  hub: {
+    label: 'Atmo HiFi',
+    milestone: 'm6-beyond-ring',
+    description: 'Hillaire multi-scattering atmosphere, froxel haze & volumetric shafts.',
+  },
   turnsOn:
     'Hillaire multi-scattering atmosphere, froxel haze, light shafts, and sky light (replaces M1 sky and atmosphere)',
   configure(opts) {
