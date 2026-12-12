@@ -29,6 +29,7 @@ import {
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { JobPool, serveJobs } from '@arcward/transport';
 import { afterEach, describe, expect, it } from 'vitest';
+import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
@@ -1488,7 +1489,10 @@ fn main() {
   it('seats flared trunk bases flush on steep ridge crests without sky gaps and clips baked impostors below -0.05 m (#5432)', async (t) => {
     const tier = await getWebGpuTier();
     if (!tier.available) return t.skip();
-    const tierSize = rendererSizeForTier(tier.software);
+    const dumpPath = import.meta.env.VITE_RIDGE_SHOTS as string | undefined;
+    const tierSize = dumpPath
+      ? { width: 320, height: 180, areaScale: (320 * 180) / (W * H) }
+      : rendererSizeForTier(tier.software);
     const ring = { ...debugRing(), circumferenceM: 20_480, widthM: 8_192 };
     const rk = computeRingKey(ring);
 
@@ -1644,6 +1648,34 @@ fn main() {
 
     const beforeImg = await runRidgeScenario(false, 24.0);
     const afterImg = await runRidgeScenario(true, 23.35);
+    if (dumpPath) {
+      const c = new OffscreenCanvas(beforeImg.width * 2 + 8, beforeImg.height + 24);
+      const g = c.getContext('2d');
+      if (g) {
+        g.fillStyle = '#18202c';
+        g.fillRect(0, 0, c.width, c.height);
+        g.fillStyle = '#f0f4f8';
+        g.font = '13px monospace';
+        g.fillText('BEFORE (flat y=0 base on ridge)', 8, 16);
+        g.fillText('AFTER (subterranean fluted skirt + embed + AO)', beforeImg.width + 16, 16);
+        g.putImageData(
+          new ImageData(new Uint8ClampedArray(beforeImg.rgba), beforeImg.width, beforeImg.height),
+          0,
+          24,
+        );
+        g.putImageData(
+          new ImageData(new Uint8ClampedArray(afterImg.rgba), afterImg.width, afterImg.height),
+          beforeImg.width + 8,
+          24,
+        );
+        const buf = new Uint8Array(
+          await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer(),
+        );
+        let bin = '';
+        for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i] ?? 0);
+        await commands.writeFile(dumpPath, btoa(bin), { encoding: 'base64' });
+      }
+    }
 
     // Inspect center trunk column band around base contact: AFTER eliminates exposed clear-background
     // gap underneath the flared trunk shoulders.
