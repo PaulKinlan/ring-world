@@ -5,9 +5,12 @@ import {
   FAUNA_BODY_PLANS,
   FAUNA_DRAW_DISTANCE_M,
   FAUNA_INSTANCE_FLOATS,
+  FAUNA_LOD_COUNT,
+  FAUNA_LOD_DISTANCES_M,
   FAUNA_PLAN_COUNT,
   FAUNA_PLAN_ID,
   type FaunaBodyPlan,
+  type FaunaLodLevel,
   type FaunaRenderBatch,
   type FaunaRenderItem,
   type FaunaSpeciesRenderSpec,
@@ -15,13 +18,7 @@ import {
 } from './types.ts';
 import { packFaunaBatchIntoWasm } from './wasm.ts';
 
-/** Number of distance LOD tiers per body plan (`LOD0`, `LOD1`, `LOD2`, `#5228`/`#5229`). */
-export const FAUNA_LOD_COUNT = 3;
-
-/** Distance thresholds (metres) separating `LOD0 (< 35 m)`, `LOD1 (35–90 m)`, and `LOD2 (> 90 m)`. */
-export const FAUNA_LOD_DISTANCES_M = [35, 90] as const;
-
-export type FaunaLodLevel = 0 | 1 | 2;
+export { FAUNA_LOD_COUNT, FAUNA_LOD_DISTANCES_M, type FaunaLodLevel };
 
 /** Reusable scratch buffers for allocation-free per-frame GPU instance packing and LOD bucketing. */
 export interface FaunaPackScratch {

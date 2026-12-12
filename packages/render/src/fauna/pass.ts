@@ -19,9 +19,6 @@ import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
 import {
   createFaunaPackScratch,
-  FAUNA_LOD_COUNT,
-  FAUNA_LOD_DISTANCES_M,
-  type FaunaLodLevel,
   packFaunaBatchInto,
   partitionFaunaInstancesByLod,
 } from './batch.ts';
@@ -32,11 +29,12 @@ import {
   FAUNA_FLAG,
   FAUNA_INSTANCE_BYTES,
   FAUNA_INSTANCE_FLOATS,
+  FAUNA_LOD_COUNT,
+  FAUNA_LOD_DISTANCES_M,
   FAUNA_PASS_ORDER,
   FAUNA_PLAN_COUNT,
   FAUNA_VERTEX_BYTES,
-  FAUNA_VERTEX_FLOATS,
-  type FaunaMeshAtlas,
+  type FaunaLodLevel,
   type FaunaMeshRange,
   type FaunaPassStats,
   type FaunaRenderBatch,
@@ -106,58 +104,6 @@ const FAUNA_PARAMS_BYTES = 16;
 export const FAUNA_CONTACT_SHADOW_DIST_M = 85;
 /** Body plans that cast grounded contact AO discs (`0` grazer, `3` burrower, `4` construct). */
 export const FAUNA_CONTACT_SHADOW_PLANS = [0, 3, 4] as const;
-
-const FAUNA_V2_VERTEX_FLOATS = 12;
-const FAUNA_V2_VERTEX_BYTES = FAUNA_V2_VERTEX_FLOATS * 4;
-
-type FaunaAtlasWithOptionalLods = FaunaMeshAtlas & {
-  readonly lodRanges?: readonly (readonly FaunaMeshRange[])[];
-};
-
-/**
- * Temporary bridge while staged ahead of `#5228` (`FAUNA_VERTEX_FLOATS: 8 -> 12`).
- * Once `#5228` lands with 12-float vertices (`FAUNA_VERTEX_BYTES === 48`), returns `atlas.vertices`
- * directly with zero allocation.
- */
-function resolveAtlasVerticesV2(atlas: FaunaMeshAtlas): Float32Array<ArrayBuffer> {
-  if (FAUNA_VERTEX_BYTES >= FAUNA_V2_VERTEX_BYTES) {
-    return atlas.vertices as Float32Array<ArrayBuffer>;
-  }
-  const src = atlas.vertices;
-  const vCount = Math.floor(src.length / FAUNA_VERTEX_FLOATS);
-  const dst = new Float32Array(vCount * FAUNA_V2_VERTEX_FLOATS);
-  for (let i = 0; i < vCount; i++) {
-    const sb = i * FAUNA_VERTEX_FLOATS;
-    const db = i * FAUNA_V2_VERTEX_FLOATS;
-    const x = src[sb + 0] ?? 0;
-    const y = src[sb + 1] ?? 0;
-    const z = src[sb + 2] ?? 0;
-    const tone = src[sb + 3] ?? 0;
-    dst[db + 0] = x;
-    dst[db + 1] = y;
-    dst[db + 2] = z;
-    dst[db + 3] = tone;
-    dst[db + 4] = src[sb + 4] ?? 0;
-    dst[db + 5] = src[sb + 5] ?? 0;
-    dst[db + 6] = src[sb + 6] ?? 1;
-    dst[db + 7] = src[sb + 7] ?? 0;
-    // Synthesized body UV, soft vertical AO, and default materialId until #5228 supplies native attributes.
-    dst[db + 8] = Math.min(1, Math.max(0, x + 0.5));
-    dst[db + 9] = Math.min(1, Math.max(0, y + 0.5));
-    dst[db + 10] = Math.min(1, Math.max(0.45, 0.55 + z * 0.6));
-    dst[db + 11] = tone > 0.72 ? 2 : 0;
-  }
-  return dst as Float32Array<ArrayBuffer>;
-}
-
-function resolveAtlasLodRanges(
-  atlas: FaunaAtlasWithOptionalLods,
-): readonly (readonly FaunaMeshRange[])[] {
-  if (Array.isArray(atlas.lodRanges) && atlas.lodRanges.length === FAUNA_PLAN_COUNT) {
-    return atlas.lodRanges;
-  }
-  return atlas.ranges.map((r) => [r, r, r] as const);
-}
 
 // Spec-defined WebGPU bitflag fallbacks for headless Node runtimes without browser globals.
 const GPU_SHADER_STAGE_VERTEX = 0x1;
@@ -437,7 +383,7 @@ export class FaunaPass implements RenderPass {
             entryPoint: 'vsFauna',
             buffers: [
               {
-                arrayStride: FAUNA_V2_VERTEX_BYTES,
+                arrayStride: FAUNA_VERTEX_BYTES,
                 attributes: [
                   { shaderLocation: 0, offset: 0, format: 'float32x4' },
                   { shaderLocation: 1, offset: 16, format: 'float32x4' },
@@ -529,13 +475,12 @@ export class FaunaPass implements RenderPass {
         return;
       }
 
-      const vertexData = resolveAtlasVerticesV2(atlas);
       vertexBuffer = device.createBuffer({
         label: 'fauna-vertices',
-        size: vertexData.byteLength,
+        size: atlas.vertices.byteLength,
         usage: bufUsage.VERTEX | bufUsage.COPY_DST,
       });
-      device.queue.writeBuffer(vertexBuffer, 0, vertexData);
+      device.queue.writeBuffer(vertexBuffer, 0, atlas.vertices as Float32Array<ArrayBuffer>);
 
       indexBuffer = device.createBuffer({
         label: 'fauna-indices',
@@ -576,7 +521,7 @@ export class FaunaPass implements RenderPass {
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
       this.#meshRanges = atlas.ranges;
-      this.#lodRanges = resolveAtlasLodRanges(atlas as FaunaAtlasWithOptionalLods);
+      this.#lodRanges = atlas.lodRanges;
       for (const [planId, ov] of this.#pendingOverrides) {
         this.#uploadPlanOverride(device, planId, ov);
       }
