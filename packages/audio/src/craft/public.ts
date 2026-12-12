@@ -3,6 +3,7 @@ export {
   type CraftAudioController,
   type CreateCraftAudioControllerOptions,
   createCraftAudioController,
+  DEFAULT_CRAFT_VOLUME,
 } from './player.ts';
 export {
   CRAFT_AUDIO_FLAG,

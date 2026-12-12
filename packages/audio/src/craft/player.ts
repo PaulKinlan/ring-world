@@ -24,6 +24,9 @@ import workletUrl from './worklet.ts?worker&url';
 
 const MAX_PENDING_MESSAGES = 16;
 
+/** Calmed default linear master volume for standalone craft audio (`#5273`, `Refs #5231`). */
+export const DEFAULT_CRAFT_VOLUME = 0.28;
+
 export interface CreateCraftAudioControllerOptions {
   /** Master output linear volume in `[0, 2]`. Default `0.75`. */
   readonly volume?: number;
@@ -120,7 +123,8 @@ export function createCraftAudioController(
   let ownsContext = false;
   let contextAttempted = Boolean(ctx);
   let unlocked = false;
-  let masterVolume = safeOpts.volume === undefined ? 0.75 : clampFinite(safeOpts.volume, 0, 2, 0);
+  let masterVolume =
+    safeOpts.volume === undefined ? DEFAULT_CRAFT_VOLUME : clampFinite(safeOpts.volume, 0, 2, 0);
 
   let output: GainNode | null = null;
   let outputConnected = false;

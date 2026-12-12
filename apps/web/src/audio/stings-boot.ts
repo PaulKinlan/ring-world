@@ -39,8 +39,9 @@ const CAVES_HUD_EVENT_NAME = 'arcward:caves-hud';
 const SYSTEM_SPACE_RENDER_EVENT_NAME = 'arcward:system-space-render';
 
 const POLL_MS = 500;
-const STING_UI_BASE_GAIN = 0.7;
-const STING_MUSIC_BASE_GAIN = 0.65;
+/** Calmed linear base gains for UI and earned-moment stings (`#5273`, `Refs #5231`). */
+export const STING_UI_BASE_GAIN = 0.3;
+export const STING_MUSIC_BASE_GAIN = 0.28;
 
 function clamp01(x: number): number {
   if (!(x > 0)) return 0;
