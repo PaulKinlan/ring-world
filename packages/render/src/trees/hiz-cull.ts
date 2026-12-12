@@ -29,12 +29,12 @@ export interface TreeHiZSource {
   readonly biasEpsilon?: number;
 }
 
-export interface TreeCamRelAabb {
+interface TreeCamRelAabb {
   readonly min: readonly [number, number, number];
   readonly max: readonly [number, number, number];
 }
 
-export interface TreeCullConfigInputs {
+interface TreeCullConfigInputs {
   readonly yaw: number;
   readonly pitch: number;
   readonly fovRad: number;
