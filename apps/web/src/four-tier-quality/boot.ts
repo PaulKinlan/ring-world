@@ -12,6 +12,7 @@ import {
   parseTierHeavyRecord,
   probeWebGpuAdapterInfo,
   type QualityPreset,
+  type QualityPresetStorageLike,
   readBrowserSmartQualityEnv,
   shouldStepDownPresetOnTierHeavy,
   type WebGpuAdapterProbeInfo,
@@ -29,6 +30,7 @@ export interface AttachFourTierQualityOptions {
   readonly nowMs?: () => number;
   readonly probeAdapter?: () => Promise<WebGpuAdapterProbeInfo | null>;
   readonly cooldownMs?: number;
+  readonly storage?: QualityPresetStorageLike | null;
 }
 
 function isFixedOrBenchSearch(search: string): boolean {
@@ -78,6 +80,11 @@ export function attachFourTierQuality(
   let userChanged = false;
   let downshifting = false;
 
+  // Explicit `?q=` or a tier manually picked in Options (persisted in storage or changed live)
+  // always wins over both async GPU-default refinement and automatic downshift (#4603).
+  const hasExplicitUrl = parseQualityPresetParam(search) !== undefined;
+  const hasSaved = loadSavedQualityPreset(safeOpts.storage) !== undefined;
+
   const offQuality =
     typeof app.onQualityChange === 'function'
       ? app.onQualityChange(() => {
@@ -90,8 +97,9 @@ export function attachFourTierQuality(
   const sink: Sink = {
     name: 'four-tier-quality-downshift',
     write(records: readonly ObsRecord[]) {
-      if (stopped || !Array.isArray(records)) return;
+      if (stopped || hasExplicitUrl || hasSaved || userChanged || !Array.isArray(records)) return;
       for (const rec of records) {
+        if (stopped || userChanged) return;
         const heavy = parseTierHeavyRecord(rec);
         if (!heavy) continue;
         const currentPreset: QualityPreset =
@@ -103,7 +111,9 @@ export function attachFourTierQuality(
         lastDownshiftMs = Number.isFinite(now) ? now : 0;
         downshifting = true;
         try {
-          app.setQualityPreset?.(next, { persist: true });
+          // Never persist automatic downshifts into arcward.quality-preset.v1 so storage strictly
+          // reflects explicit player Options choices.
+          app.setQualityPreset?.(next, { persist: false });
         } finally {
           downshifting = false;
         }
@@ -126,8 +136,6 @@ export function attachFourTierQuality(
 
   // Refine ambiguous desktop smart-default once async WebGPU adapter metadata settles
   // (never overrides explicit `?q=`, saved preference, or manual user change).
-  const hasExplicitUrl = parseQualityPresetParam(search) !== undefined;
-  const hasSaved = loadSavedQualityPreset() !== undefined;
   if (!hasExplicitUrl && !hasSaved) {
     const probe = safeOpts.probeAdapter ?? (() => probeWebGpuAdapterInfo());
     void Promise.resolve(probe()).then(

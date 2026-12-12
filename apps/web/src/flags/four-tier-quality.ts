@@ -1,7 +1,8 @@
-// ?flags=four-tier-quality (Refs #4603):
-// Enables smart integrated-GPU default (`medium` on Apple Silicon / integrated laptops, `low` on
+// four-tier-quality (Closes #4603, decision 2026-12-10-four-tier-quality-and-smart-default):
+// Default-on smart integrated-GPU default (`medium` on Apple Silicon / integrated laptops, `low` on
 // mobile, `high` on discrete desktop GPUs) and automatic `ultra -> high -> medium -> low`
-// downshift on sustained `render.tier-heavy` signals. Zero bare `/` bundle/runtime cost.
+// downshift on sustained `render.tier-heavy` signals when neither `?q=` nor an Options pick pins
+// the tier. `?flags=no-four-tier-quality` restores legacy 2-tier behavior. Heavy boot stays lazy.
 import { obs } from '@arcward/obs';
 import type { FourTierQualityHandle } from '../four-tier-quality/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -10,6 +11,7 @@ export const FOUR_TIER_QUALITY_FLAG = 'four-tier-quality';
 
 const flag: FeatureFlag = {
   name: FOUR_TIER_QUALITY_FLAG,
+  defaultEnabled: true,
   task: 'feat-4603-four-tier-quality-engine-and-smart-default',
   turnsOn:
     'Smart integrated-GPU default (`medium` on Apple Silicon / laptops) and automatic `ultra -> high -> medium -> low` downshift on sustained GPU contention',
