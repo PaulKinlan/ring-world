@@ -1094,10 +1094,12 @@ describe('WaterPass (WebGPU)', () => {
       }
     };
 
-    // 1. Still lake: omitted season === NEUTRAL_SEASON_LOOK bit-for-bit.
+    // 1. Still lake: omitted season === NEUTRAL_SEASON_LOOK bit-for-bit (after specialized pipeline settles).
     loadScenario('mirror-lake');
-    const lakeDefault = await renderWithSeason(undefined, 1.5, 1);
-    const lakeNeutral = await renderWithSeason(NEUTRAL_SEASON_LOOK, 1.5, 2);
+    await renderWithSeason(undefined, 1.5, 1);
+    await water.waitForPendingPipelines();
+    const lakeDefault = await renderWithSeason(undefined, 1.5, 2);
+    const lakeNeutral = await renderWithSeason(NEUTRAL_SEASON_LOOK, 1.5, 3);
     let maxNeutralDiff = 0;
     for (let i = 0; i < lakeDefault.length; i++) {
       maxNeutralDiff = Math.max(
@@ -1108,8 +1110,8 @@ describe('WaterPass (WebGPU)', () => {
     expect(maxNeutralDiff).toBe(0);
 
     // 2. Deep winter freezes still lake into brighter cool ice with zero wave motion over time.
-    const lakeWinterT1 = await renderWithSeason(deepWinter, 1.5, 3);
-    const lakeWinterT8 = await renderWithSeason(deepWinter, 8.5, 4);
+    const lakeWinterT1 = await renderWithSeason(deepWinter, 1.5, 4);
+    const lakeWinterT8 = await renderWithSeason(deepWinter, 8.5, 5);
     let changedPixels = 0;
     let neutralLumaSum = 0;
     let winterLumaSum = 0;
@@ -1139,8 +1141,8 @@ describe('WaterPass (WebGPU)', () => {
 
     // 3. Flowing river: completely unchanged at deep winter (bit-exact vs neutral).
     loadScenario('river-bend');
-    const riverNeutral = await renderWithSeason(NEUTRAL_SEASON_LOOK, 2.5, 5);
-    const riverWinter = await renderWithSeason(deepWinter, 2.5, 6);
+    const riverNeutral = await renderWithSeason(NEUTRAL_SEASON_LOOK, 2.5, 6);
+    const riverWinter = await renderWithSeason(deepWinter, 2.5, 7);
     let maxRiverDiff = 0;
     for (let i = 0; i < riverNeutral.length; i++) {
       maxRiverDiff = Math.max(

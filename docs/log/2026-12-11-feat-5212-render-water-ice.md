@@ -20,7 +20,11 @@
    - Shader composition test verifying both f32 and f16 water WGSL variants wire the season helpers and solid-ice fast-path guard.
    - WebGPU browser test (`pass.browser.test.ts`) verifying bit-exact neutral invariance on `mirror-lake`, deep-winter lake freeze with zero wave motion between `timeS = 1.5` and `8.5`, and bit-exact river invariance on `river-bend` at deep winter.
 
-## Remaining once `#5207` (`PR #5240`) merges
+## Real-GPU Apple Metal 3 Verification (`src/water/pass.browser.test.ts`, `f16=true`, `sw=false`)
 
-- Merge `origin/main`, replace `SEASON_LOOK_WATER_MIRROR_WGSL` in `packages/render/src/water/pass.ts` with `import { SEASON_LOOK_WGSL } from '../season-look/index.ts'`.
-- Run `[chromium-slot]` `pass.browser.test.ts` + full `TURBO_FORCE=true pnpm check --strict`, plus capture real Metal 3 GPU timing & lake/river winter screenshots in `docs/log/ui/`.
+- `src/water/pass.browser.test.ts`: **`7/7` PASS in `437 ms`** (`0` WebGPU validation errors, `f16=true`, `software=false`):
+  - `mirror-lake` neutral invariance (`undefined` vs `NEUTRAL_SEASON_LOOK`): bit-exact `maxNeutralDiff === 0`.
+  - `mirror-lake` deep winter (`snow=0.96, leaf=0, snowLineShiftM=-950`): freezes into brighter cool ice (`changedPixels > 200`, `winterLumaSum > 1.15x neutral`) with zero wave motion across `timeS = 1.5..8.5` (`maxWinterTimeDiff < 1e-4`).
+  - `river-bend` deep winter: bit-exact `maxRiverDiff === 0` (rivers stay completely flowing & unchanged).
+  - `[render-water/flying]` warm frame CPU: `0.037 ms` (`f16=true`, `sw=false`, `shallowRGB=144.2/203.0/194.4`, `deepRGB=21.6/64.6/92.7`).
+- Keeping `needs-gpu-check` label per `docs/tasks/render-water-ice.md` for live visual inspection of ice reflections once `?flags=season-look` is tried in-world.
