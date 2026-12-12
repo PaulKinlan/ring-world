@@ -322,7 +322,13 @@ const panel: Panel = {
     const body = h('div', { class: 'aw-sheet-body' });
     const sheet = h(
       'dialog',
-      { id: sheetId, class: 'aw-sheet', 'aria-labelledby': titleId, tabindex: '-1' },
+      {
+        id: sheetId,
+        class: 'aw-sheet',
+        closedby: 'any',
+        'aria-labelledby': titleId,
+        tabindex: '-1',
+      },
       h('div', { class: 'aw-sheet-head' }, h('h2', { id: titleId }, 'Menu'), close),
       body,
     ) as HTMLDialogElement;

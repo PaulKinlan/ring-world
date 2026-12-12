@@ -7,9 +7,16 @@ import { checkVista, dailyVistaHunt, type VistaWorld, vistaWorldFor } from '@arc
 import { FIELD_JOURNAL_ACTION_EVENT, type FieldJournalActionDetail } from '@arcward/ui';
 import type { RingContext, VistaHunt, VistaPose } from '@arcward/worldgen';
 import type { App } from '../app.ts';
-import { buildPhotoPostcardCaption } from '../photo-mode/postcard.ts';
-import { composePostcardBlob } from '../postcard/compose.ts';
-import { createWorkerFrameCapture } from '../postcard/worker-capture.ts';
+import {
+  exportPhotoPostcard,
+  PHOTO_BEFORE_COMPOSE_EVENT,
+  PHOTO_SAVED_EVENT,
+  type PhotoBeforeComposeDetail,
+} from '../photo-mode/postcard.ts';
+import {
+  createWorkerFrameCapture,
+  type WorkerFrameCaptureHandle,
+} from '../postcard/worker-capture.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   judgeVistaPhoto,
@@ -54,6 +61,11 @@ export interface VistaHuntsDeps {
   render(view: VistaCardView): void;
 }
 
+export interface VistaPreparedPhoto {
+  readonly hunt: VistaHunt;
+  readonly attempt: VistaAttempt;
+}
+
 export interface VistaHuntsController {
   readonly view: VistaCardView;
   /** Feed each view reading (position, look, game time). */
@@ -62,6 +74,17 @@ export interface VistaHuntsController {
   setPhotoMode(active: boolean): void;
   select(date: string): void;
   takePhoto(): Promise<VistaAttempt | null>;
+  /**
+   * Judges an external photo (Photo Mode's `arcward:photo-before-compose` hook, #5019) against
+   * the selected hunt without mutating the book yet. When solved, the solve is staged until
+   * `commitPhoto()` runs on `arcward:photo-saved`.
+   */
+  preparePhoto(view: VistaView): VistaPreparedPhoto | null;
+  /**
+   * Commits a solve staged by `preparePhoto()` once the external photo has been saved
+   * (`arcward:photo-saved`, #5019).
+   */
+  commitPhoto(): VistaAttempt | null;
   setRing(ctx: RingContext): void;
   stop(): void;
 }
@@ -79,6 +102,7 @@ export function createVistaHunts(ctx: RingContext, deps: VistaHuntsDeps): VistaH
   let photoMode = false;
   let today = vistaDayIndexOf(deps.now());
   let cancelIdle: (() => void) | null = null;
+  let pendingPhoto: VistaPreparedPhoto | null = null;
   const guard = new VistaClockGuard();
 
   const current = (): VistaHunt | undefined => hunts.find((h) => h.date === selected);
@@ -160,11 +184,13 @@ export function createVistaHunts(ctx: RingContext, deps: VistaHuntsDeps): VistaH
     },
     select(date) {
       if (stopped || !hunts.some((h) => h.date === date)) return;
+      pendingPhoto = null;
       selected = date;
       hint = '';
       publish();
     },
     async takePhoto() {
+      pendingPhoto = null;
       const hunt = current();
       const v = deps.readView();
       if (stopped || busy || !hunt) return null;
@@ -216,8 +242,59 @@ export function createVistaHunts(ctx: RingContext, deps: VistaHuntsDeps): VistaH
       publish();
       return attempt;
     },
+    preparePhoto(v) {
+      pendingPhoto = null;
+      const hunt = current();
+      if (stopped || busy || !hunt) return null;
+      guard.observe(v.timeS, deps.now());
+      const check = checkVista(hunt, v.pose, VISTA_CAMERA_FOV_DEG, v.timeS, world);
+      const attempt = judgeVistaPhoto({
+        hunt,
+        book,
+        check,
+        clockMoved: guard.movedIntoWindow(hunt, v.timeS, check.facts.dayFraction),
+        nowMs: deps.now(),
+      });
+      if (attempt.outcome === 'solved') {
+        pendingPhoto = { hunt, attempt };
+        return { hunt, attempt };
+      }
+      if (attempt.outcome !== 'already-solved') {
+        hint = attempt.message;
+        publish();
+      }
+      return { hunt, attempt };
+    },
+    commitPhoto() {
+      if (stopped || !pendingPhoto) return null;
+      const { hunt, attempt } = pendingPhoto;
+      pendingPhoto = null;
+      if (attempt.book.ringKey !== book.ringKey || Object.hasOwn(book.solved, hunt.date)) {
+        return null;
+      }
+      book = attempt.book;
+      saveVistaBook(deps.storage, book);
+      hint = attempt.message;
+      try {
+        deps.writeJournal(hunt);
+      } catch (err) {
+        obs.error(err, { source: 'vista-hunts.journal' });
+      }
+      try {
+        obs.event('vista-hunts.solved', {
+          template: hunt.template,
+          daysLate: book.solved[hunt.date]?.daysLate ?? 0,
+          postcard: true,
+        });
+      } catch {
+        // Telemetry never gets in the way of the hunt.
+      }
+      publish();
+      return attempt;
+    },
     setRing(next) {
       if (stopped) return;
+      pendingPhoto = null;
       ring = next;
       world = vistaWorldFor(next);
       book = loadVistaBook(deps.storage, next.ringKey);
@@ -228,6 +305,7 @@ export function createVistaHunts(ctx: RingContext, deps: VistaHuntsDeps): VistaH
     },
     stop() {
       stopped = true;
+      pendingPhoto = null;
       cancelIdle?.();
       cancelIdle = null;
     },
@@ -251,10 +329,19 @@ function whenIdle(win: Window | undefined, work: () => void): () => void {
   return () => clearTimeout(id);
 }
 
+export interface AttachVistaHuntsOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  readonly now?: () => number;
+  readonly whenIdle?: (work: () => void) => () => void;
+  readonly capture?: WorkerFrameCaptureHandle;
+  readonly mountCard?: boolean;
+}
+
 /** Mounts vista hunts on the running page. */
 export function attachVistaHunts(
   app: App,
-  opts: { doc?: Document; win?: Window } = {},
+  opts: AttachVistaHuntsOptions = {},
 ): { stop(): void; readonly controller: VistaHuntsController | null } {
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
@@ -262,10 +349,12 @@ export function attachVistaHunts(
   if (!doc || !spec) return { stop() {}, controller: null };
 
   let card: VistaCardHandle | null = null;
+  const ownsCapture = !opts.capture;
   const capture =
-    app.render && typeof app.render.on === 'function' && typeof app.render.send === 'function'
+    opts.capture ??
+    (app.render && typeof app.render.on === 'function' && typeof app.render.send === 'function'
       ? createWorkerFrameCapture(app.render)
-      : null;
+      : null);
 
   const readView = (): VistaView | null => {
     try {
@@ -282,50 +371,29 @@ export function attachVistaHunts(
 
   const savePostcard = async (hunt: VistaHunt, v: VistaView): Promise<boolean> => {
     if (!capture || !spec) return false;
-    const frame = await capture.provider({ scale: 1 });
-    try {
-      const canvas = doc.createElement('canvas');
-      canvas.width = frame.width;
-      canvas.height = frame.height;
-      try {
-        const ctx2d = canvas.getContext('2d');
-        if (!ctx2d) return false;
-        ctx2d.drawImage(frame.source, 0, 0, frame.width, frame.height);
-        drawVistaStamp(ctx2d, frame.width, frame.height, {
-          date: hunt.date,
-          province: hunt.place.province,
-        });
-        const caption = buildPhotoPostcardCaption({
-          spec,
-          baseAddress: app.address,
-          pos: v.pose.pos,
-          look: [v.pose.look.yaw, v.pose.look.pitch],
-          timeS: v.timeS,
-          origin: typeof win?.location?.origin === 'string' ? win.location.origin : '',
-        });
-        const composed = await composePostcardBlob(canvas, frame.width, frame.height, {
-          scale: 1,
-          caption,
-          embedUrl: caption.fullUrl,
-        });
-        const url = URL.createObjectURL(composed.blob);
-        const link = doc.createElement('a');
-        link.href = url;
-        link.download = vistaPostcardFilename(spec.name, hunt.date);
-        link.rel = 'noopener';
-        link.style.display = 'none';
-        doc.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        return true;
-      } finally {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
-    } finally {
-      frame.release?.();
-    }
+    await exportPhotoPostcard({
+      capture,
+      doc,
+      scale: 1,
+      decorators: [
+        (ctx2d, width, height) => {
+          drawVistaStamp(ctx2d, width, height, {
+            date: hunt.date,
+            province: hunt.place.province,
+          });
+        },
+      ],
+      filename: vistaPostcardFilename(spec.name, hunt.date),
+      meta: {
+        spec,
+        baseAddress: app.address,
+        pos: v.pose.pos,
+        look: [v.pose.look.yaw, v.pose.look.pitch],
+        timeS: v.timeS,
+        origin: typeof win?.location?.origin === 'string' ? win.location.origin : '',
+      },
+    });
+    return true;
   };
 
   const writeJournal = (): void => {
@@ -343,25 +411,27 @@ export function attachVistaHunts(
 
   const controller = createVistaHunts(sharedMainRingContext(spec), {
     storage: safeStorage(win),
-    now: () => Date.now(),
+    now: opts.now ?? (() => Date.now()),
     readView,
     savePostcard,
     writeJournal,
-    whenIdle: (work) => whenIdle(win, work),
+    whenIdle: opts.whenIdle ?? ((work) => whenIdle(win, work)),
     render: (view) => card?.sync(view),
   });
-  card = createVistaCard(doc, {
-    onTakePhoto: () => void controller.takePhoto(),
-    onSelect: (date) => controller.select(date),
-    onPlainClue: () => {
-      try {
-        obs.event('vista-hunts.plain-clue', {});
-      } catch {
-        // Telemetry never gets in the way of the hunt.
-      }
-    },
-  });
-  card.sync(controller.view);
+  if (opts.mountCard !== false) {
+    card = createVistaCard(doc, {
+      onTakePhoto: () => void controller.takePhoto(),
+      onSelect: (date) => controller.select(date),
+      onPlainClue: () => {
+        try {
+          obs.event('vista-hunts.plain-clue', {});
+        } catch {
+          // Telemetry never gets in the way of the hunt.
+        }
+      },
+    });
+    card.sync(controller.view);
+  }
 
   const offView = app.sim?.on?.('view', (m) => {
     if (!m?.pos || !Number.isFinite(m.timeS)) return;
@@ -379,17 +449,56 @@ export function attachVistaHunts(
     const detail = (ev as CustomEvent<{ active?: unknown } | undefined>).detail;
     controller.setPhotoMode(detail?.active === true);
   };
+  const onPhotoBeforeCompose = (ev: Event): void => {
+    if (ev.defaultPrevented) return;
+    const detail = (ev as CustomEvent<PhotoBeforeComposeDetail | undefined>).detail;
+    if (
+      !detail ||
+      typeof detail !== 'object' ||
+      !detail.pos ||
+      !Number.isFinite(detail.timeS) ||
+      !Array.isArray(detail.decorators)
+    ) {
+      return;
+    }
+    const yaw = Array.isArray(detail.look) && Number.isFinite(detail.look[0]) ? detail.look[0] : 0;
+    const pitch =
+      Array.isArray(detail.look) && Number.isFinite(detail.look[1]) ? detail.look[1] : 0;
+    const prep = controller.preparePhoto({
+      pose: { pos: detail.pos, look: { yaw, pitch } },
+      timeS: detail.timeS,
+    });
+    if (prep?.attempt.outcome !== 'solved') return;
+    const { hunt } = prep;
+    detail.decorators.push((ctx2d, width, height) => {
+      drawVistaStamp(ctx2d, width, height, {
+        date: hunt.date,
+        province: hunt.place.province,
+      });
+    });
+    const ringName = detail.spec?.name || spec?.name || '';
+    if (!detail.filename && ringName) {
+      detail.filename = vistaPostcardFilename(ringName, hunt.date);
+    }
+  };
+  const onPhotoSaved = (): void => {
+    controller.commitPhoto();
+  };
   doc.addEventListener(PHOTO_MODE_EVENT, onPhotoMode);
+  doc.addEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onPhotoBeforeCompose);
+  doc.addEventListener(PHOTO_SAVED_EVENT, onPhotoSaved);
 
   return {
     controller,
     stop() {
       controller.stop();
       doc.removeEventListener(PHOTO_MODE_EVENT, onPhotoMode);
+      doc.removeEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onPhotoBeforeCompose);
+      doc.removeEventListener(PHOTO_SAVED_EVENT, onPhotoSaved);
       try {
         offView?.();
         offRing?.();
-        capture?.dispose();
+        if (ownsCapture) capture?.dispose();
       } catch {
         // Teardown never throws.
       }

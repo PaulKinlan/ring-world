@@ -249,10 +249,12 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     expect(gathers).toHaveLength(4);
 
     const cascAt = fnBody('shadowCascadesAt');
-    expect(cascAt).toContain('shadowCascadeOne(worldPos, normal, 0)');
-    expect(cascAt).toContain('shadowCascadeOne(worldPos, normal, 1)');
-    expect(cascAt).toContain('shadowCascadeOne(worldPos, normal, 2)');
-    expect(cascAt).toContain('shadowCascadeOne(worldPos, normal, 3)');
+    expect(cascAt).toContain('shadowCascadeOne(worldPos, normal, i)');
+    expect(cascAt).toContain('shadowCascadeOneFast(worldPos, normal, i + 1)');
+    expect(fnBody('shadowCascadeOne')).toContain('shadowCascadeSample(clip, 0)');
+    expect(fnBody('shadowCascadeOne')).toContain('shadowCascadeSampleFast(clip, c)');
+    expect(fnBody('shadowCascadeSampleFast')).toContain('textureSampleCompareLevel(');
+    expect(fnBody('shadowCascadesFarAt')).not.toContain('shadowCascadeSample(');
 
     // Exact equivalence between 9 bilinear taps and 4 gather quads weighted [1-f, 1, 1, f].
     const N = 16;

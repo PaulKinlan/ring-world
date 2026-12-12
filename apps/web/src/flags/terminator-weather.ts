@@ -5,6 +5,7 @@
 // Heavy modules stay behind a dynamic import so default pages add zero bytes and zero CPU.
 import { defaultWorkers } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import type { TerminatorWeatherController } from '../weather-terminator/boot.ts';
 
 export const TERMINATOR_WEATHER_FLAG = 'terminator-weather';
@@ -92,7 +93,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: TerminatorWeatherController | undefined;
 
-    void import('../weather-terminator/boot.ts').then(
+    mountLazyFlag(
+      () => import('../weather-terminator/boot.ts'),
       ({ attachTerminatorWeather }) => {
         if (stopped) {
           closePortQuietly(renderPort);
@@ -100,9 +102,12 @@ const flag: FeatureFlag = {
         }
         controller = attachTerminatorWeather(app, { renderPort });
       },
-      () => {
-        closePortQuietly(renderPort);
-        // Optional feature flag: dynamic load failure never blocks the game.
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          closePortQuietly(renderPort);
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
       },
     );
 

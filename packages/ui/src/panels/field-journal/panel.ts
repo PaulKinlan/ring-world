@@ -1,6 +1,7 @@
 // Dormant Expedition Field Journal & Ring-Scale Photo-Survey Logbook panel
 // (docs/tasks/field-journal.md, #1109). Strictly `hidden`, zero DOM nodes, and zero
 // per-frame work until `?flags=field-journal` activates it via `FIELD_JOURNAL_EVENT`.
+import { progressiveDialogCss } from '../../dialog-motion.ts';
 import type { Panel, PanelContext, PanelInstance } from '../../types.ts';
 import {
   FIELD_JOURNAL_ACTION_EVENT,
@@ -321,6 +322,9 @@ dialog.aw-journal-dialog::backdrop {
   font-size: 12px;
   color: #cbd5e1;
 }
+${progressiveDialogCss('dialog.aw-journal-dialog', [
+  { selector: '.aw-journal-card', intrinsicHeightPx: 88 },
+])}
 @media (prefers-reduced-motion: reduce) {
   dialog.aw-journal-dialog,
   .aw-ui button.aw-journal-open-btn,
@@ -328,6 +332,7 @@ dialog.aw-journal-dialog::backdrop {
   .aw-ui button.aw-journal-chip {
     transition: none;
     animation: none;
+    scale: none;
   }
 }
 @media (forced-colors: active) {
@@ -457,7 +462,7 @@ export const panel: Panel = {
     let status: FieldJournalStatus | null = null;
 
     let filterMode: FilterMode = 'all';
-    let selectedLogKind: Exclude<UiJournalEntryKind, 'province' | 'lap'> = 'survey';
+    let selectedLogKind: Exclude<UiJournalEntryKind, 'province' | 'lap' | 'journey'> = 'survey';
     const selectedTags: UiJournalFieldTag[] = [];
     let selectedGlyph: UiJournalBuilderGlyph | null = null;
     let pinNewEntry = false;
@@ -474,7 +479,10 @@ export const panel: Panel = {
     let glyphGridEl: HTMLDivElement | null = null;
     let listEl: HTMLUListElement | null = null;
     let emptyEl: HTMLParagraphElement | null = null;
-    let kindBtns = new Map<Exclude<UiJournalEntryKind, 'province' | 'lap'>, HTMLButtonElement>();
+    let kindBtns = new Map<
+      Exclude<UiJournalEntryKind, 'province' | 'lap' | 'journey'>,
+      HTMLButtonElement
+    >();
     let tagBtns = new Map<UiJournalFieldTag, HTMLButtonElement>();
     let glyphPickBtns = new Map<UiJournalBuilderGlyph | 'none', HTMLButtonElement>();
     let filterBtns = new Map<FilterMode, HTMLButtonElement>();
@@ -521,20 +529,8 @@ export const panel: Panel = {
       renderDialogBody();
     }
 
-    function closeDialog(): void {
-      if (!dialog || (!dialog.open && !dialog.hasAttribute?.('open'))) {
-        returnFocusEl = null;
-        return;
-      }
-      if (dialog.open && typeof dialog.close === 'function') {
-        try {
-          dialog.close();
-        } catch {
-          dialog.removeAttribute('open');
-        }
-      } else {
-        dialog.removeAttribute('open');
-      }
+    let closingProgrammatically = false;
+    function restoreClosedFocus(): void {
       if (!destroyed) {
         if (isFocusableElement(returnFocusEl) && doc.contains(returnFocusEl)) {
           returnFocusEl.focus();
@@ -543,6 +539,27 @@ export const panel: Panel = {
         }
       }
       returnFocusEl = null;
+    }
+    function closeDialog(): void {
+      if (!dialog || (!dialog.open && !dialog.hasAttribute?.('open'))) {
+        returnFocusEl = null;
+        return;
+      }
+      closingProgrammatically = true;
+      try {
+        if (dialog.open && typeof dialog.close === 'function') {
+          try {
+            dialog.close();
+          } catch {
+            dialog.removeAttribute('open');
+          }
+        } else {
+          dialog.removeAttribute('open');
+        }
+      } finally {
+        closingProgrammatically = false;
+      }
+      restoreClosedFocus();
     }
 
     function syncComposerControls(): void {
@@ -735,10 +752,14 @@ export const panel: Panel = {
 
       dialog = doc.createElement('dialog');
       dialog.className = 'aw-journal-dialog';
+      dialog.setAttribute('closedby', 'any');
       dialog.setAttribute('aria-labelledby', 'aw-journal-heading');
       dialog.addEventListener('cancel', (e) => {
         e.preventDefault();
         if (!destroyed) closeDialog();
+      });
+      dialog.addEventListener?.('close', () => {
+        if (!closingProgrammatically && !destroyed) restoreClosedFocus();
       });
 
       const head = doc.createElement('div');
@@ -935,6 +956,7 @@ export const panel: Panel = {
         ['artifact', 'Artifacts'],
         ['marking', 'Markings'],
         ['lap', 'Laps'],
+        ['journey', 'Journeys'],
       ];
       for (const [mode, label] of filterOpts) {
         const b = doc.createElement('button');

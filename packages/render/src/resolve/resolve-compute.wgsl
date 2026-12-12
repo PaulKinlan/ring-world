@@ -46,16 +46,18 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
   let rawD0 = textureLoad(sceneColor, pD0, 0).rgb;
   let rawD1 = textureLoad(sceneColor, pD1, 0).rgb;
 
-  var nearDepth = textureLoad(sceneDepth, texel, 0);
-  var nearTexel = texel;
-  let dL = textureLoad(sceneDepth, pL, 0);
-  let dR = textureLoad(sceneDepth, pR, 0);
-  let dU = textureLoad(sceneDepth, pU, 0);
-  let dD = textureLoad(sceneDepth, pD, 0);
-  if (dL > nearDepth) { nearDepth = dL; nearTexel = pL; }
-  if (dR > nearDepth) { nearDepth = dR; nearTexel = pR; }
-  if (dU > nearDepth) { nearDepth = dU; nearTexel = pU; }
-  if (dD > nearDepth) { nearDepth = dD; nearTexel = pD; }
+  // Single-instruction hardware 2x2 reversed-Z depth gather around `inPos` (replaces 5
+  // `textureLoad(sceneDepth)` calls, cutting depth TMU ops 80% while preserving silhouette
+  // motion dilation). WGSL textureGather order: .w=(x0,y0), .z=(x1,y0), .x=(x0,y1), .y=(x1,y1).
+  let gBase = clamp(vec2<i32>(floor(inPos - 0.5)), vec2<i32>(0), inDim - vec2<i32>(1));
+  let gX1 = min(gBase.x + 1, inDim.x - 1);
+  let gY1 = min(gBase.y + 1, inDim.y - 1);
+  let dg = textureGather(sceneDepth, depthSampler, (vec2<f32>(gBase) + 1.0) * invInSize);
+  var nearDepth = dg.w;
+  var nearTexel = gBase;
+  if (dg.z > nearDepth) { nearDepth = dg.z; nearTexel = vec2<i32>(gX1, gBase.y); }
+  if (dg.x > nearDepth) { nearDepth = dg.x; nearTexel = vec2<i32>(gBase.x, gY1); }
+  if (dg.y > nearDepth) { nearDepth = dg.y; nearTexel = vec2<i32>(gX1, gY1); }
 
   var motion = vec2<f32>(0.0);
   var hasMotion = false;
@@ -77,8 +79,8 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
   { let c = toWorkFast(rawD, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
   { let c = toWorkFast(rawD0, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
   { let c = toWorkFast(rawD1, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  let m1 = sum1 * hf(9.0 / 7.0);
-  let m2 = sum2 * hf(9.0 / 7.0);
+  let m1 = sum1 * hf(1.0 / 7.0);
+  let m2 = sum2 * hf(1.0 / 7.0);
   var inFront = true;
   if (!hasMotion) {
     let nearUv = (vec2<f32>(nearTexel) + 0.5 - jitterPx) * invInSize;

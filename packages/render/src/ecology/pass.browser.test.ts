@@ -10,6 +10,7 @@ import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import createEcologyPass, { ECOLOGY_PASS_ORDER, type EcologyPass, flag } from './pass.ts';
 import { ECOLOGY_HERO_COUNT } from './types.ts';
+import { mountEcologyWorkbench } from './workbench.ts';
 
 function maxByteDiff(a: Uint8Array, b: Uint8Array): number {
   let diff = 0;
@@ -236,6 +237,44 @@ describe('EcologyPass (WebGPU, ?flags=ecology)', () => {
     );
     if (!isSoftware) {
       expect(m.normalisedMs).toBeLessThan(50);
+    }
+  });
+
+  it('mounts ecology workbench with preloaded synthetic terrain tiles and active meadow motes (#5104)', async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 90;
+    document.body.appendChild(canvas);
+    const handle = await mountEcologyWorkbench({
+      canvas,
+      autoPlay: false,
+      quality: 'low',
+    });
+    try {
+      expect(handle.fatal).toBe('');
+      expect(handle.ready).toBe(true);
+      expect(handle.terrainPass.stats.residentTiles).toBeGreaterThan(0);
+
+      handle.stepFrames(2);
+      expect(handle.terrainPass.stats.drawnTiles).toBeGreaterThan(0);
+      expect(handle.pass.lastActive).toBe(true);
+      expect(handle.pass.lastSkipReason).toBe('ok');
+      expect(handle.pass.lastInstanceCount).toBeGreaterThan(0);
+
+      // Switching to alpine-dormant preserves its 165 m fade-out override; switching back to
+      // live-baseline keeps meadow altitude active over the synthetic hills.
+      handle.controller.applyPreset('alpine-dormant');
+      handle.stepFrames(1);
+      expect(handle.pass.lastActive).toBe(false);
+      expect(handle.pass.lastSkipReason).toBe('altitude');
+
+      handle.controller.applyPreset('live-baseline');
+      handle.stepFrames(1);
+      expect(handle.pass.lastActive).toBe(true);
+      expect(handle.pass.lastSkipReason).toBe('ok');
+    } finally {
+      handle.destroy();
+      canvas.remove();
     }
   });
 });

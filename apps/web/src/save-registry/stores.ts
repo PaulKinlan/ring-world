@@ -108,6 +108,22 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward.signal-fires.v1:')],
     { perRing: true, maxRecordBytes: 512 * KIB },
   ),
+  entry(
+    'world',
+    'seed-carrying',
+    `${WEB}/seed-carrying`,
+    'Seeds carried and groves planted, per ring',
+    [localPrefix('arcward.seed-carrying.v1:')],
+    { perRing: true, maxRecordBytes: 256 * KIB },
+  ),
+  entry(
+    'world',
+    'ring-repairs',
+    `${WEB}/ring-repairs`,
+    'Single-player ring fault repair progress and completions, per ring',
+    [localPrefix('arcward.ring-repairs.v1:')],
+    { perRing: true, maxRecordBytes: 256 * KIB },
+  ),
 
   // What the player found or achieved.
   entry(
@@ -143,6 +159,13 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'field-notes',
+    `${WEB}/field-notes/template`,
+    'Photos that have a field note (where and when, not the words)',
+    [local('arcward.field-notes.v1')],
+  ),
+  entry(
+    'progress',
     'expedition',
     `${WEB}/expedition`,
     'Expedition goals reached, per ring',
@@ -172,6 +195,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     `${WEB}/first-lap`,
     'The lap of the ring under way and the laps completed, per ring',
     [localPrefix('arcward.first-lap.v1:')],
+    { perRing: true, maxRecordBytes: 64 * KIB },
+  ),
+  entry(
+    'progress',
+    'follow-migration',
+    `${WEB}/follow-migration`,
+    'The migration journey being followed and the journeys followed before, per ring',
+    [localPrefix('arcward.follow-migration.v1:')],
     { perRing: true, maxRecordBytes: 64 * KIB },
   ),
   entry('progress', 'universe', `${WEB}/system-space`, 'Rings and star systems discovered', [
@@ -303,6 +334,13 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     'Sound captions on or off',
     [local('arcward.ui.audioCaptions')],
     { text: 'text', maxRecordBytes: 64 },
+  ),
+  entry(
+    'settings',
+    'flight-stick',
+    `${WEB}/flight-stick`,
+    'Flight stick axis choices and inverts, by stick model',
+    [local('arcward.flight-stick.v1')],
   ),
   entry('settings', 'sound-mixer', `${WEB}/sound-mixer`, 'Sound mixer levels', [
     local('arcward.soundmixer.v1'),

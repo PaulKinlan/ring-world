@@ -11,7 +11,7 @@ override CAIRN_REDUCED_MOTION: bool = false;
 override CAIRN_HAS_CHARGE: bool = true;
 
 struct CairnInstance {
-  // xyz: camera-relative base origin (m), w: kind (0 = trail cairn, 1 = signal beacon)
+  // xyz: camera-relative base origin (m), w: kind (0 = trail cairn, 1 = signal beacon, 2 = lap cairn)
   posKind: vec4<f32>,
   // x: charge [0,1], y: scale [0.5,2.5], z: patina [0,1], w: distanceM
   attrs: vec4<f32>,
@@ -37,7 +37,7 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   // uv in [-1, 1] x [0, 1]: (0, 0) = base stone center, (0, 1) = top/lantern
   @location(0) uv: sc_v2,
-  // x: kind (0 = cairn, 1 = beacon), y: distFade, z: glowFade, w: catchFactor * distFade
+  // x: kind (0 = cairn, 1 = beacon, 2 = lap), y: distFade, z: glowFade, w: catchFactor * distFade
   @location(1) @interpolate(flat) metaGlowFade: sc_v4,
   @location(2) @interpolate(flat) stoneLitFade: sc_v3,
 };
@@ -102,7 +102,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   let inst = cairns.items[iid];
   let basePos = inst.posKind.xyz;
-  let isBeacon = select(inst.posKind.w > 0.5, CAIRN_KIND_MODE == 2u, CAIRN_KIND_MODE != 0u);
+  let isLap = CAIRN_KIND_MODE == 0u && inst.posKind.w > 1.5;
+  let isBeacon = isLap || select(inst.posKind.w > 0.5, CAIRN_KIND_MODE == 2u, CAIRN_KIND_MODE != 0u);
   let charge = clamp(inst.attrs.x, 0.0, 1.0);
   let scale = max(inst.attrs.y, 0.25);
   let patina = clamp(inst.attrs.z, 0.0, 1.0);
@@ -113,18 +114,29 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let distM = max(rawDistM, 0.35);
 
   let maxRange = select(20000.0, 500000.0, isBeacon);
-  let distFade = 1.0 - smoothstep(maxRange * 0.72, maxRange, distM);
+  let distFade = select(1.0 - smoothstep(maxRange * 0.72, maxRange, distM), 1.0, isLap);
   if (!(distFade > 0.002)) {
     return out;
   }
 
-  // Physical height & billboard half-width scale gently with distance so far 500 km beacons stay legible.
+  // Physical height & billboard half-width scale gently with distance so far 500 km beacons and
+  // full-ring lap cairns climbing overhead stay legible across the entire arch (#4981).
   let heightM = select(1.45, 5.8, isBeacon) * scale;
-  let minVisRadius = distM * 0.0045;
+  let minVisRadius = distM * select(0.0045, 0.015, isLap);
   let halfWidthM = max(select(0.85, 1.85, isBeacon) * scale, minVisRadius);
   let totalHeightM = max(heightM, halfWidthM * 2.1);
 
-  let midWorld = basePos + vec3<f32>(0.0, 0.0, totalHeightM * 0.5);
+  // Stand upright along ring local +Z near the ground, and smoothly tilt to face the camera as a
+  // marker climbs high overhead on the arch so zenith markers never collapse edge-on (#4981).
+  let toCam = safeNorm3(-basePos, vec3<f32>(-1.0, 0.0, 0.0));
+  let horizRight = safeNorm3(vec3<f32>(-toCam.y, toCam.x, 0.0), cairns.camRight.xyz);
+  let elev = clamp(basePos.z / distM, 0.0, 1.0);
+  let archTilt = smoothstep(0.25, 0.70, elev);
+  let camFacingUp = safeNorm3(cross(toCam, horizRight), vec3<f32>(0.0, 0.0, 1.0));
+  let billUp = safeNorm3(mix(vec3<f32>(0.0, 0.0, 1.0), camFacingUp, archTilt), camFacingUp);
+  let anchorPos = basePos + toCam * (archTilt * halfWidthM * 0.65);
+
+  let midWorld = anchorPos + billUp * (totalHeightM * 0.5);
   let centerClip = frame.viewProj * vec4<f32>(midWorld, 1.0);
   if (!(centerClip.w > 1e-6 && centerClip.w <= 1e20)) {
     return out;
@@ -149,10 +161,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   }
 
   let q = quadUv(vid);
-  // Align billboard upright in ring local +Z while facing the camera horizontally.
-  let toCam = safeNorm3(-basePos, vec3<f32>(-1.0, 0.0, 0.0));
-  let horizRight = safeNorm3(vec3<f32>(-toCam.y, toCam.x, 0.0), cairns.camRight.xyz);
-  let worldPos = basePos + horizRight * (q.x * halfWidthM) + vec3<f32>(0.0, 0.0, q.y * totalHeightM);
+  let worldPos = anchorPos + horizRight * (q.x * halfWidthM) + billUp * (q.y * totalHeightM);
   let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
 
   // Pre-compute stone shading color and lantern breath modulation once per vertex.
@@ -186,15 +195,16 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
       let wave = sin(t * freq * CAIRN_TWO_PI + patina * CAIRN_TWO_PI);
       breath = 0.84 + 0.16 * (wave * wave);
     }
-    let nightBoost = mix(1.45, 0.55, skyW);
+    let nightBoost = mix(1.45, select(0.55, 0.92, isLap), skyW);
     glowFade = charge * breath * nightBoost * select(0.95, 1.65, isBeacon) * distFade;
   }
 
   let distFadeH = sc_f(clamp(distFade, 0.0, 1.0));
+  let kindTagH = select(select(sc_f(0.0), sc_f(1.0), isBeacon), sc_f(2.0), isLap);
   out.pos = clip;
   out.uv = sc_v2(q);
   out.metaGlowFade = sc_v4(
-    select(sc_f(0.0), sc_f(1.0), isBeacon),
+    kindTagH,
     distFadeH,
     cairnSafeF16Scalar(glowFade, 16.0),
     (sc_f(0.14) + sc_f(0.24) * skyWH) * distFadeH,
@@ -225,10 +235,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let p = in.uv;
-  let isBeacon = select(in.metaGlowFade.x > sc_f(0.5), CAIRN_KIND_MODE == 2u, CAIRN_KIND_MODE != 0u);
+  let isLap = CAIRN_KIND_MODE == 0u && in.metaGlowFade.x > sc_f(1.5);
+  let isBeacon = isLap || select(in.metaGlowFade.x > sc_f(0.5), CAIRN_KIND_MODE == 2u, CAIRN_KIND_MODE != 0u);
   var minEdge = sc_f(1024.0);
   var lanternCenter = sc_v2(sc_f(0.0), sc_f(0.72));
-  var invHalo = sc_f(1.0 / 0.28);
+  var invHalo = sc_v2(sc_f(1.0 / 0.28), sc_f(1.0 / 0.28));
 
   if (!isBeacon) {
     // 4 stacked river-cobble / slab tiers narrowing upward cleanly from y = 0.05..0.68.
@@ -243,15 +254,24 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       ),
     );
     lanternCenter = sc_v2(sc_f(0.0), sc_f(0.67));
-    invHalo = sc_f(1.0 / 0.24);
+    invHalo = sc_v2(sc_f(1.0 / 0.24), sc_f(1.0 / 0.24));
   } else {
     // Slender weathered Signal Beacon pedestal + tapered obelisk shaft.
     minEdge = min(
       stoneBoxEdge(p, sc_v2(sc_f(0.0), sc_f(0.12)), sc_v2(sc_f(0.36), sc_f(0.10))),
       stoneBoxEdge(p, sc_v2(sc_f(0.0), sc_f(0.44)), sc_v2(sc_f(0.16), sc_f(0.28))),
     );
-    lanternCenter = sc_v2(sc_f(0.0), sc_f(0.78));
-    invHalo = sc_f(1.0 / 0.40);
+    if (isLap) {
+      // Distinct diamond crest crowning the player's lap cairn (shape + colour redundancy, #4981).
+      let crest = abs(p.x) + abs(p.y - sc_f(0.68)) * sc_f(0.85) - sc_f(0.16);
+      minEdge = min(minEdge, crest);
+    }
+    lanternCenter = sc_v2(sc_f(0.0), select(sc_f(0.78), sc_f(0.68), isLap));
+    invHalo = select(
+      sc_v2(sc_f(1.0 / 0.40), sc_f(1.0 / 0.40)),
+      sc_v2(sc_f(1.0 / 0.72), sc_f(1.0 / 0.46)),
+      isLap,
+    );
   }
 
   let dVec = (p - lanternCenter) * invHalo;
@@ -273,22 +293,34 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (CAIRN_HAS_CHARGE && stoneMask > sc_f(0.01) && in.metaGlowFade.z > sc_f(0.001)) {
     let seamWave = abs(sin(p.y * sc_f(19.5) + p.x * sc_f(3.2)));
     let veinLine = sc_f(1.0) - smoothstep(sc_f(0.02), sc_f(0.16), seamWave);
-    let veinCol = sc_v3(sc_f(0.45), sc_f(0.84), sc_f(0.96));
+    let veinCol = select(
+      sc_v3(sc_f(0.45), sc_f(0.84), sc_f(0.96)),
+      sc_v3(sc_f(0.94), sc_f(0.46), sc_f(0.86)),
+      isLap,
+    );
     let veinAmp = veinLine * stoneMask * clamp(in.metaGlowFade.z, sc_f(0.0), sc_f(1.6)) * sc_f(0.14);
     outRgb16 = outRgb16 + veinCol * veinAmp;
   }
 
-  // Warm lantern ember core + soft inverse-quadratic HDR glow (power-free math).
+  // Lantern ember core + soft inverse-quadratic HDR glow (power-free math).
+  // Trail Cairns & Signal Beacons glow warm amber-gold; the player's Lap Cairn glows unmistakable
+  // rose-violet / orchid-magenta so it stands out on the arch against sky, forest, and beacons (#4981).
   if (CAIRN_HAS_CHARGE && r2 >= sc_f(0.0) && r2 < sc_f(1.0)) {
     let w = clamp(sc_f(1.0) - r2, sc_f(0.0), sc_f(1.0));
     let w2 = w * w;
     let w4 = w2 * w2;
     let w8 = w4 * w4;
-    let lanternHue = mix(
+    let lanternOuter = select(
       sc_v3(sc_f(1.0), sc_f(0.72), sc_f(0.28)),
-      sc_v3(sc_f(1.0), sc_f(0.90), sc_f(0.56)),
-      w2,
+      sc_v3(sc_f(0.96), sc_f(0.36), sc_f(0.78)),
+      isLap,
     );
+    let lanternCore = select(
+      sc_v3(sc_f(1.0), sc_f(0.90), sc_f(0.56)),
+      sc_v3(sc_f(1.0), sc_f(0.84), sc_f(0.96)),
+      isLap,
+    );
+    let lanternHue = mix(lanternOuter, lanternCore, w2);
     outRgb16 =
       outRgb16 +
       lanternHue * clamp((w4 * sc_f(0.45) + w8 * sc_f(1.15)) * in.metaGlowFade.z, sc_f(0.0), sc_f(64.0));
