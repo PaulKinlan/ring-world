@@ -2,7 +2,12 @@
 // Loaded lazily inside flag `apply()` so bare `/` cold boot skips `@arcward/worldgen` and SVG diagram code until clicked or hotkeyed.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  isEditableKeyTarget,
+  localizeShortcutLabel,
+} from '../keyboard-guards.ts';
 import type { RingMinimapController } from './boot.ts';
 
 const HOTKEY_LABEL = 'Alt+Shift+5';
@@ -174,7 +179,7 @@ export function attachRingMinimapStub(app: App): () => void {
     trigger.setAttribute('aria-expanded', 'false');
     trigger.setAttribute('aria-controls', CARD_ID);
     trigger.setAttribute('aria-keyshortcuts', HOTKEY_LABEL);
-    trigger.textContent = `Ring Map · ${HOTKEY_LABEL}`;
+    trigger.textContent = `Ring Map · ${localizeShortcutLabel(HOTKEY_LABEL, doc.defaultView?.navigator)}`;
     trigger.addEventListener('click', activate);
     root.appendChild(trigger);
     doc.body.appendChild(root);

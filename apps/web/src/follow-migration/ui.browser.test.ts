@@ -258,7 +258,11 @@ describe('follow the migration on the page', () => {
     send(stage.pos, stage.startS + 60);
     document.removeEventListener(FIELD_JOURNAL_ACTION_EVENT, onEntry);
     expect(entries).toEqual([
-      { action: 'log-entry', kind: 'landmark', tags: ['water-source'], pinned: true },
+      {
+        action: 'record-journey',
+        pos: stage.pos,
+        simTimeS: stage.startS + 30,
+      },
     ]);
     expect(host.querySelector('[role="status"]')?.textContent).toContain(
       'You were there for the crossing',

@@ -9,7 +9,7 @@ import {
   publishAudioMutePreference,
   readStoredAudioMuted,
 } from '../audio/a11y-bridge.ts';
-import { isCleanViewActive } from '../keyboard-guards.ts';
+import { isCleanViewActive, localizeShortcutLabel } from '../keyboard-guards.ts';
 import {
   A11Y_SETTINGS_CHANGE_EVENT_NAME,
   A11Y_SETTINGS_EVENT_NAME,
@@ -669,9 +669,10 @@ export function attachSoundMixer(
     if (stopped || !pillBtn) return;
     pillBtn.setAttribute('aria-expanded', String(expanded));
     const pct = Math.round(state.master * 100);
+    const mixerKey = localizeShortcutLabel('Alt+Shift+4', win?.navigator);
     pillBtn.textContent = state.muted
-      ? `Mixer · Muted · ${env.shortLabel} (Alt+Shift+4)`
-      : `Mixer · ${pct}% · ${env.shortLabel} (Alt+Shift+4)`;
+      ? `Mixer · Muted · ${env.shortLabel} (${mixerKey})`
+      : `Mixer · ${pct}% · ${env.shortLabel} (${mixerKey})`;
 
     if (badgeEl && badgeTitleEl && badgeDetailEl) {
       badgeEl.dataset.kind = env.kind;
