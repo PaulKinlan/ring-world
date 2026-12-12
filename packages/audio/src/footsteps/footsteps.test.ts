@@ -1,6 +1,6 @@
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { startFootstepAudio } from './start.ts';
+import { DEFAULT_FOOTSTEP_VOLUME, startFootstepAudio } from './start.ts';
 import {
   advanceFootstepCadence,
   createFootstepCadence,
@@ -541,7 +541,7 @@ describe('FootstepVoice & stride cadence (#1172)', () => {
       } as unknown as BaseAudioContext;
       const protoOpts = Object.create({ volume: 1.7 });
       const hClosed = startFootstepAudio(closedCtx, protoOpts);
-      expect(closedOutput.gain.value).toBe(0.55);
+      expect(closedOutput.gain.value).toBe(DEFAULT_FOOTSTEP_VOLUME);
       await hClosed.ready;
       expect(addModuleClosed).not.toHaveBeenCalled();
       expect(closedOutput.disconnect).toHaveBeenCalledTimes(1);

@@ -37,6 +37,7 @@ import {
   OVERVIEW_BAND_MAX_RETRIES,
   OVERVIEW_CACHE_MAX_RINGS,
   OVERVIEW_PRIORITY,
+  type OverviewTexelPatch,
   WATER_CACHE_MIN_SLOTS,
   WATER_FAR_FADE_END_M,
   WATER_MAX_TILE_LEVEL,
@@ -1639,6 +1640,266 @@ describe('linkWorldgen planted groves on the arch (#5133)', () => {
     uploads.length = 0;
     renderGroves.set({ ringKey: k, plantings: [], ringTimeS: GROVE_FULL_S * 2 });
     expect(uploads).toEqual([base]);
+    renderGroves.clear();
+  });
+
+  it('patches only changed/removed grove texels via safePatchOverview with zero full-band re-uploads (#5279)', async () => {
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    const k = ringKey(small);
+    const ctx = ringContext(small);
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    const uploads: OverviewData[] = [];
+    const skyPatches: (readonly OverviewTexelPatch[])[] = [];
+    const skirtPatches: (readonly OverviewTexelPatch[])[] = [];
+
+    link.onInit?.(init(2));
+    link.onRing?.(small);
+    link.onPasses?.(
+      [
+        {
+          name: 'sky',
+          uploadOverview: (d: OverviewData) => uploads.push(d),
+          patchOverview: (patches: readonly OverviewTexelPatch[]) => {
+            skyPatches.push(patches);
+            return true;
+          },
+        } as unknown as RenderPass,
+        {
+          name: 'horizon-skirt',
+          uploadOverview: () => {},
+          patchOverview: (patches: readonly OverviewTexelPatch[]) => {
+            skirtPatches.push(patches);
+            return true;
+          },
+        } as unknown as RenderPass,
+      ],
+      small,
+    );
+    // Give base bands non-zero RGB so restore-on-remove proves `before` restores base colour.
+    for (const s of f.sent.slice()) {
+      if (s.job.kind === 'genOverview') {
+        const res = band(s.job);
+        if (res.kind === 'overview') {
+          for (let i = 0; i < res.data.albedo.length; i += 4) {
+            res.data.albedo[i] = 140;
+            res.data.albedo[i + 1] = 120;
+            res.data.albedo[i + 2] = 90;
+            res.data.albedo[i + 3] = 0;
+          }
+        }
+        s.resolve(res);
+      }
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploads.length).toBe(2);
+
+    let best: { p: Planting; score: number } | null = null;
+    const trees = groveLineages(ctx).filter((l) => l.isTree);
+    for (let i = 0; i < 120 && (!best || best.score < 0.95); i++) {
+      const pos = {
+        ts0: Math.floor(((i * 0.618034) % 1) * ctx.tilesAround0),
+        s: 17,
+        u: (((i * 0.3819) % 1) * 1.2 - 0.6) * ctx.halfWidthM,
+      };
+      for (const l of trees) {
+        const score = groveFit(ctx, l, pos).score;
+        if (!best || score > best.score) {
+          best = { p: { id: `p${i}`, speciesIndex: l.speciesIndex, pos, plantedAtS: 0 }, score };
+        }
+      }
+    }
+    if (!best) throw new Error('no tree');
+
+    // 1. Planting a full-grown grove -> patches only changed texels, 0 full-band uploads.
+    uploads.length = 0;
+    skyPatches.length = 0;
+    skirtPatches.length = 0;
+    renderGroves.set({ ringKey: k, plantings: [best.p], ringTimeS: GROVE_FULL_S * 2 });
+    expect(uploads.length).toBe(0);
+    expect(skyPatches.length).toBe(1);
+    expect(skirtPatches.length).toBe(1);
+    const added = skyPatches[0] as readonly OverviewTexelPatch[];
+    expect(added.length).toBeGreaterThan(0);
+    expect(skirtPatches[0]).toEqual(added);
+    for (const t of added) {
+      expect(t.rgb).not.toEqual([140, 120, 90]);
+    }
+
+    // 2. Unchanged time tick -> 0 patchOverview calls and 0 uploadOverview calls.
+    skyPatches.length = 0;
+    skirtPatches.length = 0;
+    renderGroves.set({ ringKey: k, plantings: [best.p], ringTimeS: GROVE_FULL_S * 3 });
+    expect(uploads.length).toBe(0);
+    expect(skyPatches.length).toBe(0);
+    expect(skirtPatches.length).toBe(0);
+
+    // 3. Removing the grove -> patches exact `before` RGB back, 0 full-band uploads.
+    renderGroves.set({ ringKey: k, plantings: [], ringTimeS: GROVE_FULL_S * 3 });
+    expect(uploads.length).toBe(0);
+    expect(skyPatches.length).toBe(1);
+    expect(skirtPatches.length).toBe(1);
+    const restored = skyPatches[0] as readonly OverviewTexelPatch[];
+    expect(restored.length).toBe(added.length);
+    for (const t of restored) {
+      expect(t.rgb).toEqual([140, 120, 90]);
+    }
+
+    // 4. Subsequent empty update -> 0 calls.
+    skyPatches.length = 0;
+    skirtPatches.length = 0;
+    renderGroves.set({ ringKey: k, plantings: [], ringTimeS: GROVE_FULL_S * 4 });
+    expect(uploads.length).toBe(0);
+    expect(skyPatches.length).toBe(0);
+    expect(skirtPatches.length).toBe(0);
+
+    renderGroves.clear();
+  });
+
+  it('falls back to full-band upload when any taker declines patchOverview, then patches cleanly once accepted (#5279)', async () => {
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    const k = ringKey(small);
+    const ctx = ringContext(small);
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    const uploads: OverviewData[] = [];
+    const skyPatches: (readonly OverviewTexelPatch[])[] = [];
+    let skirtReady = false;
+
+    link.onInit?.(init(2));
+    link.onRing?.(small);
+    link.onPasses?.(
+      [
+        {
+          name: 'sky',
+          uploadOverview: (d: OverviewData) => uploads.push(d),
+          patchOverview: (patches: readonly OverviewTexelPatch[]) => {
+            skyPatches.push(patches);
+            return true;
+          },
+        } as unknown as RenderPass,
+        {
+          name: 'horizon-skirt',
+          uploadOverview: () => {},
+          patchOverview: () => skirtReady,
+        } as unknown as RenderPass,
+      ],
+      small,
+    );
+    for (const s of f.sent.slice()) if (s.job.kind === 'genOverview') s.resolve(band(s.job));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploads.length).toBe(2);
+
+    let best: { p: Planting; score: number } | null = null;
+    const trees = groveLineages(ctx).filter((l) => l.isTree);
+    for (let i = 0; i < 120 && (!best || best.score < 0.95); i++) {
+      const pos = {
+        ts0: Math.floor(((i * 0.618034) % 1) * ctx.tilesAround0),
+        s: 17,
+        u: (((i * 0.3819) % 1) * 1.2 - 0.6) * ctx.halfWidthM,
+      };
+      for (const l of trees) {
+        const score = groveFit(ctx, l, pos).score;
+        if (!best || score > best.score) {
+          best = { p: { id: `fb${i}`, speciesIndex: l.speciesIndex, pos, plantedAtS: 0 }, score };
+        }
+      }
+    }
+    if (!best) throw new Error('no tree');
+
+    // Skirt declines -> falls back to full-band upload for the 1 affected band.
+    uploads.length = 0;
+    skyPatches.length = 0;
+    renderGroves.set({ ringKey: k, plantings: [best.p], ringTimeS: GROVE_FULL_S * 2 });
+    expect(skyPatches.length).toBe(1);
+    expect(uploads.length).toBe(1);
+
+    // Now skirt accepts -> removing the grove patches texels with 0 full-band uploads.
+    skirtReady = true;
+    uploads.length = 0;
+    skyPatches.length = 0;
+    renderGroves.set({ ringKey: k, plantings: [], ringTimeS: GROVE_FULL_S * 2 });
+    expect(uploads.length).toBe(0);
+    expect(skyPatches.length).toBe(1);
+    expect((skyPatches[0] as readonly OverviewTexelPatch[]).length).toBeGreaterThan(0);
+
+    renderGroves.clear();
+  });
+
+  it('tracks groves applied during initial band upload so removing them uses safePatchOverview (#5279)', async () => {
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    const k = ringKey(small);
+    const ctx = ringContext(small);
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    const uploads: OverviewData[] = [];
+    const patches: (readonly OverviewTexelPatch[])[] = [];
+
+    let best: { p: Planting; score: number } | null = null;
+    const trees = groveLineages(ctx).filter((l) => l.isTree);
+    for (let i = 0; i < 120 && (!best || best.score < 0.95); i++) {
+      const pos = {
+        ts0: Math.floor(((i * 0.618034) % 1) * ctx.tilesAround0),
+        s: 17,
+        u: (((i * 0.3819) % 1) * 1.2 - 0.6) * ctx.halfWidthM,
+      };
+      for (const l of trees) {
+        const score = groveFit(ctx, l, pos).score;
+        if (!best || score > best.score) {
+          best = { p: { id: `init${i}`, speciesIndex: l.speciesIndex, pos, plantedAtS: 0 }, score };
+        }
+      }
+    }
+    if (!best) throw new Error('no tree');
+
+    // Grove already exists before overview bands arrive.
+    renderGroves.set({ ringKey: k, plantings: [best.p], ringTimeS: GROVE_FULL_S * 2 });
+    link.onInit?.(init(2));
+    link.onRing?.(small);
+    link.onPasses?.(
+      [
+        {
+          name: 'sky',
+          uploadOverview: (d: OverviewData) => uploads.push(d),
+          patchOverview: (list: readonly OverviewTexelPatch[]) => {
+            patches.push(list);
+            return true;
+          },
+        } as unknown as RenderPass,
+      ],
+      small,
+    );
+    for (const s of f.sent.slice()) {
+      if (s.job.kind === 'genOverview') {
+        const res = band(s.job);
+        if (res.kind === 'overview') {
+          for (let i = 0; i < res.data.albedo.length; i += 4) {
+            res.data.albedo[i] = 100;
+            res.data.albedo[i + 1] = 110;
+            res.data.albedo[i + 2] = 120;
+            res.data.albedo[i + 3] = 0;
+          }
+        }
+        s.resolve(res);
+      }
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploads.length).toBe(2);
+
+    // Removing the pre-existing grove patches exact base RGB back with 0 full-band uploads.
+    uploads.length = 0;
+    patches.length = 0;
+    renderGroves.set({ ringKey: k, plantings: [], ringTimeS: GROVE_FULL_S * 2 });
+    expect(uploads.length).toBe(0);
+    expect(patches.length).toBe(1);
+    const restored = patches[0] as readonly OverviewTexelPatch[];
+    expect(restored.length).toBeGreaterThan(0);
+    for (const t of restored) {
+      expect(t.rgb).toEqual([100, 110, 120]);
+    }
     renderGroves.clear();
   });
 });

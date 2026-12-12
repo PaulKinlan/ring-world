@@ -4,13 +4,13 @@
 // slipstream, shadow-edge stillness per docs/design/25-audio.md) paired with WCAG 2.2 AA
 // directional captions (`docs/design/30-accessibility.md`). Starts AudioContext strictly on first
 // user gesture (`docs/design/31-onboarding.md`) while keeping captions active regardless of mute.
-import { obs } from '@arcward/obs';
 import type { App, AppRingUpdate } from '../app.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
 import type { SoundscapeBootHandle } from '../audio/soundscape-boot.ts';
 import { isExplicitFlag } from '../skeleton/explicit-flag.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 export type { SoundscapeAudioMath, SoundscapePoseInput } from '../audio/soundscape-params.ts';
 
@@ -34,11 +34,7 @@ function safeCall(fn: (() => void) | undefined): void {
 }
 
 function safeObsError(err: unknown, where: string): void {
-  try {
-    obs.error(err, { where });
-  } catch {
-    // Telemetry errors must never break flag teardown.
-  }
+  reportLazyImportError(err, where, { where });
 }
 
 function publishSoundscapeState(active: boolean, showControls: boolean): void {

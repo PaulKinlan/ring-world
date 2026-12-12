@@ -5,6 +5,10 @@ import type { RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { CaveSample, RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import {
+  subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
+} from '../audio/a11y-bridge.ts';
 import { type AudioGestureUnlock, enqueueAudioPostUnlock } from '../audio/gesture-unlock.ts';
 import { computeSlabThicknessM } from '../audio/slab.ts';
 import {
@@ -16,6 +20,8 @@ import type { UndergroundCavesSender } from './render-bridge.ts';
 
 const UNDERGROUND_CAVE_ACOUSTICS_EVENT = 'arcward:underground-cave-acoustics';
 const POLL_MS = 100;
+/** Calmed linear base volume for underground-caves soundscape matching `#5231` (`#5273`). */
+export const UNDERGROUND_CAVES_AUDIO_BASE_VOLUME = 0.18;
 
 function closePortQuietly(port: MessagePort): void {
   try {
@@ -43,6 +49,25 @@ export function attachUndergroundCaves(
   let cachedCtx: RingContext | null = null;
   let centerCaveScratch: CaveSample | null = null;
   let probeCaveScratch: CaveSample | null = null;
+
+  const applyAudioMix = (): void => {
+    if (disposed || !handle) return;
+    const prefs = a11ySub.get();
+    const muteFactor = muteSub.get() ? 0 : 1;
+    try {
+      handle.setVolume(UNDERGROUND_CAVES_AUDIO_BASE_VOLUME * prefs.ambienceGain * muteFactor);
+      handle.setParams({ mono: prefs.monoAudio });
+    } catch {
+      // Ignore post-teardown audio updates.
+    }
+  };
+
+  const a11ySub = subscribeAudioA11yPreferences(() => {
+    applyAudioMix();
+  });
+  const muteSub = subscribeAudioMutePreference(() => {
+    applyAudioMix();
+  });
   let lastUnderground: boolean | null = null;
 
   const releaseAudio = () => {
@@ -305,7 +330,10 @@ export function attachUndergroundCaves(
             releaseAudio();
             return;
           }
+          const prefs = a11ySub.get();
+          const muteFactor = muteSub.get() ? 0 : 1;
           const active = mod.startSoundscapeAudio(audioCtx, null, {
+            volume: UNDERGROUND_CAVES_AUDIO_BASE_VOLUME * prefs.ambienceGain * muteFactor,
             seed: spec.seed ?? 0x9e37_79b9,
             initialParams: {
               airDensity:
@@ -320,9 +348,11 @@ export function attachUndergroundCaves(
               caveGain: 0,
               caveDepth: 0,
               enclosure: 0,
+              mono: prefs.monoAudio,
             },
           });
           handle = active;
+          applyAudioMix();
           try {
             await active.ready;
           } catch {
@@ -386,6 +416,16 @@ export function attachUndergroundCaves(
     } else if (renderPort) {
       closePortQuietly(renderPort);
       renderPort = null;
+    }
+    try {
+      a11ySub.stop();
+    } catch {
+      // Ignore subscription cleanup errors.
+    }
+    try {
+      muteSub.stop();
+    } catch {
+      // Ignore subscription cleanup errors.
     }
     releaseAudio();
   };
