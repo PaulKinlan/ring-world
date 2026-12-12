@@ -18,6 +18,7 @@ class Recognition {
   }
   stop = vi.fn();
   abort = vi.fn();
+  onstart?: () => void;
   onend?: () => void;
   onerror?: (event: { error: string }) => void;
   onresult?: (event: unknown) => void;
@@ -40,6 +41,9 @@ function button() {
   const control = root.querySelector('button');
   if (!control) throw new Error('Expected voice control');
   return control;
+}
+function status() {
+  return root.querySelector('[role="status"]')?.textContent;
 }
 function key(type: string, repeat = false) {
   button().dispatchEvent(new KeyboardEvent(type, { key: ' ', repeat }));
@@ -114,6 +118,7 @@ it('aborts on focus loss and teardown; ignores callbacks from cancelled holds', 
   const old = Recognition.current;
   window.dispatchEvent(new Event('blur'));
   expect(old.abort).toHaveBeenCalledOnce();
+  expect(status()).toContain('cancelled');
   key('keydown');
   old.result('stale');
   old.onend?.();
@@ -130,21 +135,89 @@ it('never listens after a failed install or a late install after disposal', asyn
   voice = mount();
   await voice?.ready;
   button().click();
+  expect(status()).toContain('Setting up');
   await vi.waitFor(() => expect(button().textContent).toContain('Retry'));
+  expect(status()).toContain('Setup failed');
   button().click();
   voice?.dispose();
   await Promise.resolve();
   expect(root.childElementCount).toBe(0);
 });
 
-it('removes the microphone on permission failure without retrying online', async () => {
+it.each([
+  ['not-allowed', 'blocked'],
+  ['audio-capture', 'Check your microphone'],
+  ['network', 'Voice input stopped'],
+  ['no-speech', 'hear anything'],
+])('keeps focus and explains %s without retrying online', async (error, reason) => {
+  voice = mount();
+  await voice?.ready;
+  button().focus();
+  key('keydown');
+  const first = Recognition.current;
+  first.onerror?.({ error });
+  expect(document.activeElement).toBe(button());
+  expect(status()).toContain(reason);
+  first.result('late');
+  expect(transcript).not.toHaveBeenCalled();
+  key('keyup');
+  key('keydown');
+  expect(Recognition.current).not.toBe(first);
+  expect(Recognition.current.processLocally).toBe(true);
+});
+
+it('keeps the focused button usable if start throws', async () => {
+  vi.stubGlobal(
+    'SpeechRecognition',
+    class extends Recognition {
+      override start() {
+        throw new Error('capture unavailable');
+      }
+    },
+  );
+  voice = mount();
+  await voice?.ready;
+  button().focus();
+  key('keydown');
+  expect(document.activeElement).toBe(button());
+  expect(status()).toContain('could not start');
+});
+
+it('waits for capture, blocks re-holds while finishing and ignores a late start', async () => {
   voice = mount();
   await voice?.ready;
   key('keydown');
-  Recognition.current.onerror?.({ error: 'not-allowed' });
-  expect(root.querySelector('button')).toBeNull();
-  Recognition.current.result('late');
-  expect(transcript).not.toHaveBeenCalled();
+  const first = Recognition.current;
+  expect(status()).toContain('Starting');
+  first.onstart?.();
+  expect(status()).toBe('Listening…');
+  key('keyup');
+  key('keydown');
+  expect(Recognition.current).toBe(first);
+  expect(button().ariaDisabled).toBe('true');
+  expect(status()).toContain('Finishing');
+  first.onend?.();
+  expect(status()).toContain('hear anything');
+  expect(button().ariaDisabled).toBe('false');
+  key('keydown');
+  key('keyup');
+  Recognition.current.onstart?.();
+  expect(status()).toContain('Finishing');
+});
+
+it('reports playback errors without replacing the reply or reporting deliberate cancellation', async () => {
+  const speak = vi.fn<(utterance: SpeechSynthesisUtterance) => void>();
+  const fail = () => speak.mock.calls.at(-1)?.[0].dispatchEvent(new Event('error'));
+  vi.stubGlobal('speechSynthesis', { speak, cancel: fail });
+  voice = mount();
+  await voice?.ready;
+  root.querySelector('input')?.click();
+  voice?.reply('Ready');
+  voice?.reply('Here');
+  expect(status()).not.toContain('failed');
+  fail();
+  expect(status()).toContain('Read-aloud failed');
+  expect(root.querySelector('output')?.textContent).toBe('Here');
 });
 
 it('keeps captions as text and only speaks after opt-in', async () => {

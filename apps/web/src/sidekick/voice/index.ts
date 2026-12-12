@@ -5,6 +5,7 @@ interface Recognition {
   start(): void;
   stop(): void;
   abort(): void;
+  onstart: () => void;
   onresult: (event: SpeechRecognitionEvent) => void;
   onerror: (event: SpeechRecognitionErrorEvent) => void;
   onend: () => void;
@@ -38,12 +39,15 @@ export function createPushToTalk({
   const caption = document.createElement('output');
   caption.style.flexBasis = '100%';
   caption.style.fontSize = 'calc(1em * var(--aw-caption-scale, 1))';
+  const notice = document.createElement('span');
+  notice.setAttribute('role', 'status');
   const aloud = document.createElement('input');
   aloud.type = 'checkbox';
   let speaking: SpeechSynthesisUtterance | null = null;
   function silence() {
-    if (speaking) window.speechSynthesis.cancel();
+    if (!speaking) return;
     speaking = null;
+    window.speechSynthesis.cancel();
   }
   if (window.speechSynthesis && window.SpeechSynthesisUtterance) {
     aloud.addEventListener('change', silence, { signal });
@@ -51,7 +55,7 @@ export function createPushToTalk({
     label.append(aloud, ' Read replies aloud');
     panel.append(label);
   }
-  panel.append(caption);
+  panel.append(caption, notice);
   root.append(panel);
 
   const control = document.createElement('button');
@@ -60,33 +64,38 @@ export function createPushToTalk({
   const pack: Pack = { langs: [lang], processLocally: true };
   let active: Recognition | null = null;
   let held: number | string | null = null;
-  function showIdle() {
+  const empty = 'Did not hear anything. Hold to try again.';
+  let delivered = false;
+  function reset(message: string) {
+    active = null;
     held = null;
     control.ariaPressed = 'false';
+    control.ariaDisabled = 'false';
     control.textContent = 'Hold to talk';
-  }
-  function reset() {
-    active = null;
-    showIdle();
+    notice.textContent = message;
   }
   function cancel() {
     const session = active;
-    reset();
-    session?.abort();
+    if (!session) return;
+    reset(delivered ? 'Voice input ended.' : 'Talk cancelled. Nothing sent.');
+    session.abort();
   }
   function release(id: string | number) {
     if (held !== id) return;
-    showIdle();
+    held = null;
+    control.ariaPressed = 'false';
+    control.ariaDisabled = 'true';
+    notice.textContent = 'Finishing…';
     // stop (unlike abort) lets the final recognition result arrive after release.
     active?.stop();
   }
 
   function enable(Api: RecognitionApi) {
     if (signal.aborted) return;
-    control.disabled = false;
-    reset();
+    reset('On-device speech ready. Hold to talk.');
     function start(id: number | string) {
       if (active || signal.aborted || !control.isConnected) return;
+      delivered = false;
       try {
         const session = new Api();
         // Never make an expando on a cloud-only recognizer look like support.
@@ -94,7 +103,9 @@ export function createPushToTalk({
         session.processLocally = true;
         if (!session.processLocally) throw new Error('Local speech disabled');
         session.lang = lang;
-        let delivered = false;
+        session.onstart = () => {
+          if (active === session && held !== null) notice.textContent = 'Listening…';
+        };
         session.onresult = ({ results }) => {
           const result = results[0];
           if (active !== session || !result?.isFinal) return;
@@ -104,22 +115,31 @@ export function createPushToTalk({
           onTranscript(text);
         };
         session.onend = () => {
-          if (active === session) reset();
+          if (active === session) reset(delivered ? 'Voice input sent.' : empty);
         };
         session.onerror = ({ error }) => {
           if (active !== session) return;
-          reset();
-          if (error !== 'no-speech' && error !== 'aborted') control.remove();
+          if (delivered) return reset('Voice input ended.');
+          switch (error) {
+            case 'no-speech':
+              return reset(empty);
+            case 'not-allowed':
+            case 'service-not-allowed':
+              return reset('Microphone access is blocked. Allow it in site settings, then retry.');
+            case 'audio-capture':
+              return reset('Check your microphone, then hold to try again.');
+            default:
+              reset('Voice input stopped. Nothing sent. Hold to retry.');
+          }
         };
         active = session;
         held = id;
         silence();
         control.ariaPressed = 'true';
-        control.textContent = 'Listening…';
+        notice.textContent = 'Starting microphone…';
         session.start();
       } catch {
-        reset();
-        control.remove();
+        reset('Voice input could not start. Nothing sent. Hold to retry.');
       }
     }
     control.addEventListener(
@@ -183,8 +203,9 @@ export function createPushToTalk({
     if (!Api.install || (status !== 'downloadable' && status !== 'downloading')) return;
     control.textContent = `Set up on-device speech (${lang})`;
     control.onclick = async () => {
-      control.disabled = true;
-      control.textContent = `Setting up speech (${lang})…`;
+      if (control.ariaDisabled === 'true') return;
+      control.ariaDisabled = 'true';
+      notice.textContent = `Setting up speech (${lang})…`;
       try {
         if (await Api.install?.(pack)) {
           control.onclick = null;
@@ -194,7 +215,8 @@ export function createPushToTalk({
       } catch {
         // Permission or pack download failed. Never try remote recognition.
       }
-      control.disabled = false;
+      control.ariaDisabled = 'false';
+      notice.textContent = 'Setup failed. Retry to use voice input.';
       control.textContent = `Retry on-device speech setup (${lang})`;
     };
     panel.prepend(control);
@@ -212,10 +234,20 @@ export function createPushToTalk({
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = lang;
       speaking = utterance;
-      utterance.onend = utterance.onerror = () => {
+      utterance.onend = () => {
         if (speaking === utterance) speaking = null;
       };
-      window.speechSynthesis.speak(utterance);
+      function playbackFailed() {
+        if (speaking !== utterance) return;
+        speaking = null;
+        notice.textContent = 'Read-aloud failed. The reply is shown above.';
+      }
+      utterance.onerror = playbackFailed;
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        playbackFailed();
+      }
     },
     dispose() {
       lifetime.abort();

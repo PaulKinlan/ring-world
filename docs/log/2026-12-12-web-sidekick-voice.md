@@ -27,3 +27,15 @@ With a mock recognizer, I pressed the button, saw “Listening…”, moved outs
 released and verified the “Heard: stay” caption and local-only setting. Captures on
 the test VM: `/tmp/voice-native.png`, `/tmp/voice-held.png`, `/tmp/voice-released.png`.
 No physical microphone, pack download or real audio transcription was tested.
+
+## PR #5311 review follow-up
+
+Kept the button focused and retryable on recognizer errors. Added a separate polite
+status for setup, startup, capture, finishing, cancellation and playback failures,
+so replies stay visible. Only `onstart` marks a held microphone as listening.
+Intentional speech cancellation clears the current utterance before cancelling.
+The updated 17 Chrome tests passed (112 ms test time); web typecheck and Biome
+passed. With a deferred mock in Playwright, Tab and Space drove startup, capture,
+release and another hold. Permission denial left focus on the button and showed
+site-settings recovery advice. Captures: `/tmp/voice-finishing.png` and
+`/tmp/voice-permission.png`. Live transcription remains unverified.
