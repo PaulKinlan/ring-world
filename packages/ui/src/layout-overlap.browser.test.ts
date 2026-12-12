@@ -504,6 +504,119 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     }
   });
 
+  it('keeps Perf HUD Copy JSON and High/Low tier buttons visible and clickable in Fly mode alongside Telemetry Notice (#5225)', async () => {
+    window.localStorage.clear();
+    const cases = [
+      { width: 1280, height: 720, openPrivacyCard: true },
+      { width: 1280, height: 720, openPrivacyCard: false },
+      { width: 1440, height: 900, openPrivacyCard: true },
+    ];
+    try {
+      for (const { width, height, openPrivacyCard } of cases) {
+        window.localStorage.clear();
+        await page.viewport(width, height);
+        const { root, panel, ui } = mountFake({
+          dev: true,
+          telemetry: true,
+          setQuality: () => {},
+        });
+        root.style.width = `${width}px`;
+        root.style.height = `${height}px`;
+
+        const toolDock = panel('tool-dock');
+        toolDock.hidden = false;
+        if (toolDock.childElementCount === 0) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = 'Tools /';
+          btn.style.height = '38px';
+          toolDock.append(btn);
+        }
+
+        const modeEl = panel('mode');
+        const craftBar = document.createElement('div');
+        craftBar.className = 'aw-bare-craft-bar';
+        craftBar.style.cssText = 'display:flex;gap:4px;min-height:48px;';
+        const suitBtn = document.createElement('button');
+        suitBtn.type = 'button';
+        suitBtn.textContent = 'Suit';
+        craftBar.append(suitBtn);
+        modeEl.append(craftBar);
+
+        ui.update({ mode: 'fly' });
+        ui.toggleHud(true);
+        const now = Date.now();
+        ui.sink.write(
+          [
+            'gpu.ambient',
+            'gpu.clouds',
+            'gpu.post',
+            'gpu.prepass',
+            'gpu.shadows',
+            'gpu.terrain',
+            'gpu.tonemap',
+            'gpu.water',
+          ].map((name) => ({
+            k: 'hist' as const,
+            n: name,
+            th: 'render' as const,
+            t: now,
+            count: 60,
+            p50: 0.4,
+            p95: 0.8,
+            p99: 1.0,
+            max: 1.2,
+          })),
+        );
+        ui.flush();
+
+        const privacyEl = panel('telemetry-notice');
+        const card = privacyEl.querySelector<HTMLElement>('.aw-privacy-card');
+        if (openPrivacyCard) {
+          if (card?.hidden) {
+            privacyEl.querySelector<HTMLButtonElement>('.aw-privacy-trigger')?.click();
+          }
+          expect(card?.hidden).toBe(false);
+        } else {
+          if (card && !card.hidden) {
+            privacyEl.querySelector<HTMLButtonElement>('[data-action="dismiss"]')?.click();
+          }
+          expect(card?.hidden).toBe(true);
+        }
+        ui.flush();
+        await new Promise((r) => setTimeout(r, 40));
+
+        const perfEl = panel('perf-hud');
+        const modeRect = modeEl.getBoundingClientRect();
+        const perfRect = perfEl.getBoundingClientRect();
+        const privacyRect = privacyEl.getBoundingClientRect();
+        expect(getComputedStyle(perfEl).overflowY).toBe('auto');
+        expect(modeRect.bottom).toBeLessThanOrEqual(perfRect.top + 1);
+        expect(perfRect.bottom).toBeLessThanOrEqual(privacyRect.top + 1);
+
+        for (const sel of ['.aw-hud-copy', '[data-quality="high"]', '[data-quality="low"]']) {
+          const btn = perfEl.querySelector<HTMLButtonElement>(sel);
+          expect(btn, `${width}x${height} missing ${sel}`).not.toBeNull();
+          if (!btn) continue;
+          const r = btn.getBoundingClientRect();
+          expect(r.height).toBeGreaterThan(16);
+          expect(r.top).toBeGreaterThanOrEqual(perfRect.top - 1);
+          expect(r.bottom).toBeLessThanOrEqual(perfRect.bottom + 1);
+          const hit = document.elementFromPoint(
+            Math.round(r.left + r.width / 2),
+            Math.round(r.top + r.height / 2),
+          );
+          expect(hit === btn || btn.contains(hit)).toBe(true);
+        }
+        ui.destroy();
+        root.remove();
+      }
+    } finally {
+      window.localStorage.clear();
+      await page.viewport(1280, 720);
+    }
+  });
+
   it('wraps compact launcher pills and keeps left column non-overlapping at 1280x720 with ring-of-the-day (#4980)', async () => {
     window.localStorage.clear();
     await page.viewport(1280, 720);

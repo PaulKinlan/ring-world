@@ -77,14 +77,23 @@ export const UI_CSS = `
   }
   /* Walk / Fly / Craft can grow tall in Fly with Craft and Autopilot open. When the column is
      full it gives way together with the tool panels and scrolls inside itself (it has
-     overflow-y: auto) instead of pushing into the bottom right corner. */
+     overflow-y: auto) instead of pushing into the bottom right corner or crushing the
+     Performance HUD's quality buttons out of view (#5225). */
   .aw-ui .aw-top-right > .aw-p-mode {
     flex: 0 1 auto;
     min-height: 52px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
   }
-  /* The dev-only Performance HUD gives way first. */
+  .aw-ui .aw-top-right > .aw-p-mode:has(.aw-fly-tools:not([hidden])) {
+    flex: 0 8 auto;
+    min-height: 92px;
+  }
+  /* The dev-only Performance HUD yields before Building / Digging, while preserving room for
+     Copy JSON and High / Low quality buttons when tall Fly controls share the rail. */
   .aw-ui .aw-top-right > .aw-p-perf-hud {
-    flex: 0 1000 auto;
+    flex: 0 2 auto;
     min-height: 0;
   }
 }
@@ -454,6 +463,9 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
 .aw-ui:has(.aw-p-options:not([hidden])) { --aw-rh-options: 46px; }
 .aw-ui:has(.aw-p-tool-dock:not([hidden])) { --aw-rh-tool-dock: 48px; }
 .aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden])) { --aw-rh-mode: 60px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-fly-tools:not([hidden])) { --aw-rh-mode: 210px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-bare-craft-bar:not([hidden])) { --aw-rh-mode: 120px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-fly-tools:not([hidden])):has(.aw-bare-craft-bar:not([hidden])) { --aw-rh-mode: 270px; }
 .aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden])) { --aw-rh-saved: 155px; }
 .aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden]) .aw-bm-item ~ .aw-bm-item) { --aw-rh-saved: 230px; }
 .aw-ui:has(.aw-p-craft:not([hidden])) { --aw-rh-craft: 112px; }
@@ -720,7 +732,7 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
 }
 .aw-panel.aw-p-perf-hud {
   max-height: max(
-    44px,
+    92px,
     calc(
       100dvh - 116px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) - var(--aw-rh-mode) -
         var(--aw-rh-saved) - var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-iv2) -
